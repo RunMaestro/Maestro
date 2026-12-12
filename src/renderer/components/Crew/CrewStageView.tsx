@@ -51,6 +51,10 @@ import { useTabStore } from '../../stores/tabStore';
 import { useThoughtStreamStore } from '../../stores/thoughtStreamStore';
 import { useComposerInputStore } from '../../stores/composerInputStore';
 import { notifyToast } from '../../stores/notificationStore';
+import {
+	computeCrewWorkspaceHash,
+	getCachedCrewWorkspaceHash,
+} from '../../utils/crewWorkspaceHash';
 import { CrewProgressBar, diagnoseTaskFaults } from './CrewProgressBar';
 import { CrewLiveSessionsPanel, type CrewSessionSubTab } from './CrewLiveSessionsPanel';
 import { CrewSessionRosterTab } from './CrewSessionRosterTab';
@@ -79,7 +83,7 @@ export interface CrewStageViewProps {
 	colorBlindMode: boolean;
 	paused: boolean;
 	boardFilterInputRef?: RefObject<HTMLInputElement>;
-	onOpenDossier: (personaId: string) => void;
+	onOpenDossier?: (personaId: string) => void;
 	onParkForTabJump?: () => void;
 }
 
@@ -131,6 +135,7 @@ export function CrewStageView({
 	const federationPeers = useCrewStore((s) => s.federationPeers);
 	const selectedPeerId = useCrewStore((s) => s.selectedPeerId);
 	const federationSnapshot = useCrewStore((s) => s.federationSnapshot);
+	const federationLoading = useCrewStore((s) => s.federationLoading);
 	const selectFederationPeer = useCrewStore((s) => s.selectFederationPeer);
 	const liveSessions = useSessionStore((s) => s.sessions);
 	const thoughtBuffers = useThoughtStreamStore((s) => s.buffers);
@@ -145,9 +150,44 @@ export function CrewStageView({
 		: 'Hosted read-only mirror. Manage Crew directly on that host.';
 
 	const hasLocalSessions = !isViewingHostedPeer && !sampleRunActive && liveSessions.length > 0;
-	const isDrilledIntoSession =
-		hasLocalSessions &&
-		Boolean(selectedLiveSessionId && liveSessions.some((s) => s.id === selectedLiveSessionId));
+	const drilledSession = useMemo(() => {
+		if (!hasLocalSessions || !selectedLiveSessionId) return null;
+		return liveSessions.find((s) => s.id === selectedLiveSessionId) ?? null;
+	}, [hasLocalSessions, selectedLiveSessionId, liveSessions]);
+	const isDrilledIntoSession = Boolean(drilledSession);
+
+	const [drilledSessionWsHash, setDrilledSessionWsHash] = useState<string | undefined>(() =>
+		drilledSession
+			? getCachedCrewWorkspaceHash(drilledSession.cwd || drilledSession.projectRoot)
+			: undefined
+	);
+
+	useEffect(() => {
+		if (!drilledSession) {
+			setDrilledSessionWsHash(undefined);
+			return;
+		}
+		const wsPath = drilledSession.cwd || drilledSession.projectRoot;
+		if (!wsPath) {
+			setDrilledSessionWsHash(undefined);
+			return;
+		}
+		const cached = getCachedCrewWorkspaceHash(wsPath);
+		if (cached) {
+			setDrilledSessionWsHash(cached);
+			return;
+		}
+		setDrilledSessionWsHash(undefined);
+		let cancelled = false;
+		void computeCrewWorkspaceHash(wsPath).then((hash) => {
+			if (!cancelled) {
+				setDrilledSessionWsHash(hash);
+			}
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [drilledSession]);
 
 	const [topStageTab, setTopStageTab] = useState<CrewTopStageTab>(() =>
 		hasLocalSessions ? 'sessions' : 'workflow'
@@ -188,12 +228,6 @@ export function CrewStageView({
 		}
 	}, [sampleRunActive, isViewingHostedPeer, hasLocalSessions, topStageTab]);
 
-	const openPushbackCount = useMemo(
-		() => pushbacks.filter((pb) => pb.status === 'open').length,
-		[pushbacks]
-	);
-	const hasOpenPushbacks = openPushbackCount > 0;
-
 	const sampleTask = useMemo(
 		() => (sampleRunActive ? buildSampleCrewTask() : null),
 		[sampleRunActive]
@@ -203,11 +237,26 @@ export function CrewStageView({
 		[sampleRunActive, roster]
 	);
 
-	const effectiveTasks: CrewTaskSession[] = useMemo(() => {
+	const allEffectiveTasks: CrewTaskSession[] = useMemo(() => {
 		if (sampleTask) return [sampleTask];
-		if (isViewingHostedPeer) return federationSnapshot?.tasks ?? [];
+		if (isViewingHostedPeer) {
+			return federationSnapshot?.peerId === selectedPeerId ? federationSnapshot.tasks : [];
+		}
 		return tasks;
-	}, [sampleTask, isViewingHostedPeer, federationSnapshot, tasks]);
+	}, [sampleTask, isViewingHostedPeer, federationSnapshot, selectedPeerId, tasks]);
+
+	const effectiveTasks: CrewTaskSession[] = useMemo(() => {
+		if (!drilledSession) return allEffectiveTasks;
+		const resolvedHash =
+			drilledSessionWsHash ??
+			getCachedCrewWorkspaceHash(drilledSession.cwd || drilledSession.projectRoot);
+		return allEffectiveTasks.filter((t) => {
+			if (t.maestroSessionId) {
+				return t.maestroSessionId === drilledSession.id;
+			}
+			return Boolean(resolvedHash && t.workspaceHash === resolvedHash);
+		});
+	}, [drilledSession, drilledSessionWsHash, allEffectiveTasks]);
 
 	const activeTask: CrewTaskSession | null = useMemo(() => {
 		if (sampleTask) return sampleTask;
@@ -219,6 +268,29 @@ export function CrewStageView({
 
 	const activeTaskId = activeTask?.taskId ?? null;
 	const activeTaskSessionId = activeTask?.maestroSessionId ?? undefined;
+
+	// When drilled into a session whose workspace hash resolves after click, sync selectedTaskId
+	// to the matched task so its graph loads and Workflow/Board Stream stay strictly scoped.
+	useEffect(() => {
+		if (isDrilledIntoSession && activeTask && selectedTaskId !== activeTask.taskId) {
+			setSelectedTaskId(activeTask.taskId);
+		}
+	}, [isDrilledIntoSession, activeTask, selectedTaskId, setSelectedTaskId]);
+
+	const effectivePushbacks = useMemo(() => {
+		if (isViewingHostedPeer) return [];
+		if (isDrilledIntoSession) {
+			if (!activeTask) return [];
+			return pushbacks.filter((pb) => pb.taskId === activeTask.taskId);
+		}
+		return pushbacks;
+	}, [isViewingHostedPeer, isDrilledIntoSession, activeTask, pushbacks]);
+
+	const openPushbackCount = useMemo(
+		() => effectivePushbacks.filter((pb) => pb.status === 'open').length,
+		[effectivePushbacks]
+	);
+	const hasOpenPushbacks = openPushbackCount > 0;
 
 	// Invalidate any playbook preview or in-flight preview request whenever the selected
 	// task or its review inputs change so confirmation can never save an unreviewed task.
@@ -241,10 +313,19 @@ export function CrewStageView({
 			: null;
 	const draftPlaybookPreview = matchingDraftPreview?.receipt ?? null;
 
-	const effectiveGraph: CrewGraphModel | null =
-		isViewingHostedPeer && activeTask
-			? (federationSnapshot?.graphsByTaskId?.[activeTask.taskId] ?? null)
-			: graph;
+	// Hosted peer views NEVER fall back to the local graph; drilled sessions never render another
+	// task's stale graph while a newly matched task graph is loading.
+	const effectiveGraph: CrewGraphModel | null = isViewingHostedPeer
+		? activeTask && federationSnapshot?.peerId === selectedPeerId
+			? (federationSnapshot.graphsByTaskId?.[activeTask.taskId] ?? null)
+			: null
+		: isDrilledIntoSession
+			? activeTask && graph?.taskId === activeTask.taskId
+				? graph
+				: null
+			: activeTask && graph && graph.taskId !== activeTask.taskId
+				? null
+				: graph;
 
 	const activeFaultCount = useMemo(
 		() => (activeTask ? diagnoseTaskFaults(activeTask, effectiveGraph).length : 0),
@@ -253,9 +334,11 @@ export function CrewStageView({
 
 	const effectiveRoster: CrewPersonaProfile[] = useMemo(() => {
 		if (sampleRoster) return sampleRoster;
-		if (isViewingHostedPeer) return federationSnapshot?.roster ?? [];
+		if (isViewingHostedPeer) {
+			return federationSnapshot?.peerId === selectedPeerId ? federationSnapshot.roster : [];
+		}
 		return roster;
-	}, [sampleRoster, isViewingHostedPeer, federationSnapshot, roster]);
+	}, [sampleRoster, isViewingHostedPeer, federationSnapshot, selectedPeerId, roster]);
 
 	// Detect Crew personas actively operating across live Maestro sessions
 	const liveOperatingByPersona = useMemo(() => {
@@ -871,28 +954,30 @@ export function CrewStageView({
 				</div>
 			)}
 
-			{/* Signal-only Pushback Decision Cards (0px steady-state height when 0 open pushbacks) */}
-			<CrewPushbackStrip
-				theme={theme}
-				colorBlindMode={colorBlindMode}
-				pushbacks={pushbacks}
-				resolvingPushbackId={resolvingPushbackId}
-				focusedPushbackId={focusedPushbackId}
-				lastReceipt={lastPushbackReceipt}
-				onResolve={resolvePushback}
-				readOnly={isViewingHostedPeer}
-				readOnlyReason={hostedReadOnlyReason}
-				onJumpToNode={(personaId) => {
-					const matchingNode = effectiveGraph?.nodes.find((n) => n.personaId === personaId);
-					if (matchingNode) {
-						setSelectedNodeId(matchingNode.id);
-					}
-				}}
-				onOpenSetup={() => getModalActions().openSettings('encore', 'encore-crew-setup')}
-			/>
+			{/* Signal-only Pushback Decision Cards (Local host only; omitted in hosted read-only mirror) */}
+			{!isViewingHostedPeer && (
+				<CrewPushbackStrip
+					theme={theme}
+					colorBlindMode={colorBlindMode}
+					pushbacks={effectivePushbacks}
+					resolvingPushbackId={resolvingPushbackId}
+					focusedPushbackId={focusedPushbackId}
+					lastReceipt={lastPushbackReceipt}
+					onResolve={resolvePushback}
+					readOnly={false}
+					readOnlyReason={hostedReadOnlyReason}
+					onJumpToNode={(personaId) => {
+						const matchingNode = effectiveGraph?.nodes.find((n) => n.personaId === personaId);
+						if (matchingNode) {
+							setSelectedNodeId(matchingNode.id);
+						}
+					}}
+					onOpenSetup={() => getModalActions().openSettings('encore', 'encore-crew-setup')}
+				/>
+			)}
 
-			{/* Non-blocking [crew-meter] Watchdog pill (0px when no active meters or alerts) */}
-			{meterSnapshot && (
+			{/* Non-blocking [crew-meter] Watchdog pill (Local host only; hidden in read-only mirror) */}
+			{!isViewingHostedPeer && meterSnapshot && (
 				<CrewWatchdogBadge
 					theme={theme}
 					colorBlindMode={colorBlindMode}
@@ -924,11 +1009,17 @@ export function CrewStageView({
 						onAtStepChange={setAtStep}
 						onExport={handleExport}
 						onJumpToTab={handleJumpToTab}
-						onOpenDossier={onOpenDossier}
-						onStartSampleRun={handleStartSampleRun}
+						onOpenDossier={isViewingHostedPeer ? undefined : onOpenDossier}
+						onStartSampleRun={isViewingHostedPeer ? undefined : handleStartSampleRun}
 						onRetry={handleRetry}
-						loading={loading || graphLoading}
-						error={graphError ?? error}
+						loading={isViewingHostedPeer ? federationLoading : loading || graphLoading}
+						error={
+							isViewingHostedPeer
+								? federationSnapshot?.peerId === selectedPeerId
+									? (federationSnapshot.error ?? null)
+									: null
+								: (graphError ?? error)
+						}
 						partialNotice={null}
 						sanitizedShareMode={sanitizedShareMode}
 						isSampleRun={sampleRunActive}
@@ -1067,7 +1158,7 @@ export function CrewStageView({
 							>
 								Jump to Tab
 							</button>
-							{selectedNode.personaId && (
+							{selectedNode.personaId && onOpenDossier && !isViewingHostedPeer && (
 								<button
 									type="button"
 									onClick={() => onOpenDossier(selectedNode.personaId!)}
@@ -1466,7 +1557,7 @@ export function CrewStageView({
 					theme={theme}
 					colorBlindMode={colorBlindMode}
 					paused={paused}
-					linkedTasks={effectiveTasks}
+					linkedTasks={allEffectiveTasks}
 					activeTask={activeTask}
 					activeGraph={effectiveGraph}
 					banterEnabled={banterEnabled}
@@ -1481,7 +1572,7 @@ export function CrewStageView({
 					workflowTabSlot={workflowTabContent}
 					boardStreamTabSlot={boardStreamTabContent}
 					onSelectCrewTask={setSelectedTaskId}
-					onOpenDossier={onOpenDossier}
+					onOpenDossier={isViewingHostedPeer ? undefined : onOpenDossier}
 					onParkForTabJump={onParkForTabJump}
 				/>
 			) : (
@@ -1536,7 +1627,7 @@ export function CrewStageView({
 								theme={theme}
 								colorBlindMode={colorBlindMode}
 								paused={paused}
-								linkedTasks={effectiveTasks}
+								linkedTasks={allEffectiveTasks}
 								activeTask={activeTask}
 								activeGraph={effectiveGraph}
 								banterEnabled={banterEnabled}
@@ -1549,7 +1640,7 @@ export function CrewStageView({
 								workflowTabSlot={workflowTabContent}
 								boardStreamTabSlot={boardStreamTabContent}
 								onSelectCrewTask={setSelectedTaskId}
-								onOpenDossier={onOpenDossier}
+								onOpenDossier={isViewingHostedPeer ? undefined : onOpenDossier}
 								onParkForTabJump={onParkForTabJump}
 							/>
 						</div>
@@ -1580,7 +1671,7 @@ export function CrewStageView({
 								activePokeBubble={hasOpenPushbacks ? null : activePokeBubble}
 								onDismissPokeBubble={() => setActivePokeBubble(null)}
 								onDeskPoke={(profile) => void handleDeskPoke(profile)}
-								onOpenDossier={onOpenDossier}
+								onOpenDossier={isViewingHostedPeer ? undefined : onOpenDossier}
 								onJumpToTab={handleJumpToSessionTab}
 							/>
 						</div>

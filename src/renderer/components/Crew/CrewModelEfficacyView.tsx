@@ -28,6 +28,7 @@ import {
 	ChevronDown,
 	ChevronRight,
 	Copy,
+	Eye,
 	FileJson,
 	Layers,
 	RefreshCw,
@@ -265,6 +266,8 @@ export function CrewModelEfficacyView({
 	const workspaceHash = useCrewStore((s) => s.workspaceHash);
 	const selectedPeerId = useCrewStore((s) => s.selectedPeerId);
 	const federationPeers = useCrewStore((s) => s.federationPeers);
+	const selectFederationPeer = useCrewStore((s) => s.selectFederationPeer);
+	const isViewingHostedPeer = Boolean(selectedPeerId);
 
 	const setLens = useCrewStore((s) => s.setModelEfficacyLens);
 	const setHorizon = useCrewStore((s) => s.setModelEfficacyHorizon);
@@ -303,9 +306,13 @@ export function CrewModelEfficacyView({
 
 	const workspaceChanged = scopeTracker.identity !== workspaceIdentity;
 	const activeStaleReport = workspaceChanged ? lastSeenReportRef.current : scopeTracker.staleReport;
-	const report =
-		storeReport && activeStaleReport && storeReport === activeStaleReport ? null : storeReport;
-	const drawer = workspaceChanged ? null : storeDrawer;
+	// Never display local model telemetry under a hosted Federation peer context.
+	const report = isViewingHostedPeer
+		? null
+		: storeReport && activeStaleReport && storeReport === activeStaleReport
+			? null
+			: storeReport;
+	const drawer = isViewingHostedPeer || workspaceChanged ? null : storeDrawer;
 
 	useEffect(() => {
 		if (scopeTracker.identity !== workspaceIdentity) {
@@ -578,6 +585,64 @@ export function CrewModelEfficacyView({
 	}, [report?.recommendations, drawer]);
 
 	const drawerOpen = drawer !== null;
+
+	// Model Efficacy telemetry and model-profiles.json tuning are strictly local-only.
+	// Never display local metrics under a hosted Federation peer mirror.
+	if (isViewingHostedPeer) {
+		const hostLabel = selectedPeer?.hostLabel ?? selectedPeerId ?? 'hosted peer';
+		return (
+			<div
+				className="h-full overflow-y-auto p-4 flex flex-col items-center justify-center"
+				style={{
+					backgroundColor: theme.colors.bgMain,
+					color: theme.colors.textMain,
+				}}
+				data-testid="crew-model-efficacy-view"
+				data-ui-state="hosted-unavailable"
+			>
+				<div
+					className="max-w-lg w-full rounded-lg border p-6 text-center flex flex-col items-center gap-3"
+					style={{
+						backgroundColor: theme.colors.bgSidebar,
+						borderColor: theme.colors.border,
+					}}
+					data-testid="crew-models-hosted-unavailable"
+				>
+					<span
+						className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs font-semibold"
+						style={{
+							backgroundColor: theme.colors.bgActivity,
+							borderColor: theme.colors.border,
+							color: theme.colors.textDim,
+						}}
+					>
+						<Eye className="w-3 h-3" aria-hidden="true" />
+						Read-Only Mirror · {hostLabel}
+					</span>
+					<h3 className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
+						Model Efficacy is local-only
+					</h3>
+					<p className="text-xs leading-relaxed" style={{ color: theme.colors.textDim }}>
+						{effectiveReadOnlyReason ??
+							`Hosted on ${hostLabel} (read-only mirror). Model efficacy telemetry and harness profile tuning are only available on the local host and are not mirrored from remote peers.`}
+					</p>
+					<button
+						type="button"
+						onClick={() => void selectFederationPeer(null)}
+						className="inline-flex items-center gap-1.5 rounded border px-3 py-1.5 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-offset-2"
+						style={{
+							backgroundColor: accentColor,
+							borderColor: accentColor,
+							color: primaryBtnText,
+						}}
+						data-testid="crew-models-switch-local-btn"
+					>
+						Switch to Local Host
+					</button>
+				</div>
+			</div>
+		);
+	}
 
 	return (
 		<div

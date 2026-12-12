@@ -549,7 +549,9 @@ export async function runOfflineCrewAction<T>(
 			case 'standupDigest':
 				return (await service.getStandupDigest(params as unknown as CrewStandupDigestRequest)) as T;
 			case 'exportPlaybook':
-				return service.exportDagAsPlaybook(params as unknown as CrewPlaybookExportRequest) as T;
+				return (await service.exportDagAsPlaybook(
+					params as unknown as CrewPlaybookExportRequest
+				)) as T;
 			case 'exportReview':
 				return service.exportExecutiveReview(params as unknown as CrewExecutiveReviewRequest) as T;
 			case 'exportYearbook':

@@ -730,4 +730,145 @@ describe('Phase 7 UI: GitDiffViewer Attribution, Quadrant, Chemistry & Trophy Ca
 			(window as unknown as { maestro?: unknown }).maestro = originalMaestro;
 		}
 	});
+
+	it('isolates CrewRosterView to hosted peer snapshot data, blocks local analytics fetches, and disables local mutations in read-only mode', async () => {
+		const getEfficiencyQuadrant = vi.fn();
+		const getChemistryMatrix = vi.fn();
+		const triggerBanterMock = vi.fn().mockResolvedValue(null);
+		const refreshHighlightMock = vi.fn().mockResolvedValue(undefined);
+		const applyRosterActionMock = vi.fn().mockResolvedValue(null);
+		const selectFederationPeerMock = vi.fn().mockResolvedValue(null);
+
+		const originalMaestro = (window as unknown as { maestro?: unknown }).maestro;
+		(window as unknown as { maestro: unknown }).maestro = {
+			...(typeof originalMaestro === 'object' && originalMaestro ? originalMaestro : {}),
+			crew: {
+				getEfficiencyQuadrant,
+				getChemistryMatrix,
+			},
+		};
+
+		const localOnlyProfile = {
+			id: 'local-only-persona',
+			handle: 'localonly',
+			displayName: 'LocalOnly',
+			version: '1.0.0',
+			kind: 'universal' as const,
+			squad: 'build' as const,
+			roleSummary: 'Only exists on local machine.',
+			wireEnvelope: '[LOCAL]',
+			storeFile: 'local.md',
+			skills: ['local'],
+			gates: ['Gate A'],
+			pushbackDomain: 'build',
+			alterEgos: [{ id: 'loc', name: 'Local Lou' }],
+			activeAlterEgoId: 'loc',
+			avatarDataUrl: null,
+			accentColor: '0',
+			installed: true,
+			hired: true,
+			engagementStatus: 'engaged' as const,
+			rigorLevel: 'full' as const,
+			banterLevel: 'playful' as const,
+			nickname: null,
+			source: 'registry' as const,
+		};
+
+		const peerProfile = {
+			...localOnlyProfile,
+			id: 'peer-persona',
+			handle: 'peerbot',
+			displayName: 'PeerPersona',
+			roleSummary: 'Mirrored from studio-mac.',
+		};
+
+		try {
+			useCrewStore.setState({
+				roster: [localOnlyProfile],
+				selectedPeerId: 'peer-studio-mac',
+				selectedPersonaId: 'local-only-persona',
+				federationPeers: [
+					{
+						peerId: 'peer-studio-mac',
+						hostLabel: 'studio-mac',
+						connectionState: 'connected',
+						stale: false,
+						offline: false,
+						latencyMs: 11,
+						syncedAtMs: 1_750_000_000_000,
+						activeTaskCount: 0,
+						quarantinedEnclaveCount: 0,
+					},
+				],
+				federationSnapshot: {
+					peerId: 'peer-studio-mac',
+					hostLabel: 'studio-mac',
+					connectionState: 'connected',
+					stale: false,
+					offline: false,
+					readOnly: true,
+					latencyMs: 11,
+					syncedAtMs: 1_750_000_000_000,
+					tasks: [],
+					roster: [peerProfile],
+					alerts: [],
+					graphsByTaskId: {},
+					quarantinedEnclaveCount: 0,
+				},
+				federationLoading: false,
+				selectFederationPeer: selectFederationPeerMock,
+				triggerBanter: triggerBanterMock,
+				refreshHighlight: refreshHighlightMock,
+				applyRosterAction: applyRosterActionMock,
+			});
+
+			const { rerender } = render(
+				<CrewRosterView theme={mockTheme} colorBlindMode={false} readOnly={true} />
+			);
+
+			// Renders ONLY peer roster (never local roster, never opens local dossier)
+			expect(screen.getByTestId('crew-roster-hosted-banner')).toBeTruthy();
+			expect(screen.getByTestId('crew-roster-card-peer-persona')).toBeTruthy();
+			expect(screen.queryByTestId('crew-roster-card-local-only-persona')).toBeNull();
+			expect(screen.queryByTestId('crew-open-dossier-peer-persona')).toBeNull();
+			expect((screen.getByTestId('crew-hire-btn-peer-persona') as HTMLButtonElement).disabled).toBe(
+				true
+			);
+
+			// Quadrant and Chemistry tabs show local-only unavailable notice and NEVER fire local fetches
+			fireEvent.click(screen.getByTestId('crew-roster-subtab-quadrant'));
+			expect(screen.getByTestId('crew-roster-hosted-analytics-unavailable').textContent).toContain(
+				'Efficiency Quadrant is local-only'
+			);
+			expect(getEfficiencyQuadrant).not.toHaveBeenCalled();
+
+			fireEvent.click(screen.getByTestId('crew-roster-subtab-chemistry'));
+			expect(screen.getByTestId('crew-roster-hosted-analytics-unavailable').textContent).toContain(
+				'Chemistry Matrix is local-only'
+			);
+			expect(getChemistryMatrix).not.toHaveBeenCalled();
+
+			fireEvent.click(screen.getByTestId('crew-roster-analytics-switch-local-btn'));
+			expect(selectFederationPeerMock).toHaveBeenCalledWith(null);
+
+			// In local read-only mode (selectedPeerId === null, readOnly === true), Chemistry hides Send to Watercooler
+			act(() => {
+				useCrewStore.setState({ selectedPeerId: null, selectedPersonaId: null });
+			});
+			rerender(
+				<CrewRosterView
+					theme={mockTheme}
+					colorBlindMode={false}
+					readOnly={true}
+					initialSubTab="chemistry"
+					initialChemistryReport={makeChemistryReport()}
+				/>
+			);
+			fireEvent.click(screen.getByTestId('crew-chemistry-cell-neckbeard-edgelord'));
+			expect(screen.queryByTestId('crew-chemistry-send-watercooler')).toBeNull();
+			expect(triggerBanterMock).not.toHaveBeenCalled();
+		} finally {
+			(window as unknown as { maestro?: unknown }).maestro = originalMaestro;
+		}
+	});
 });

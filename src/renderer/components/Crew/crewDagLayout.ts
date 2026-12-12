@@ -253,6 +253,7 @@ export function computeCrewDiagramLayout(args: {
 	// View 1: Chronological Sequence Diagram (spacious actor headers & lifelines)
 	// =========================================================================
 	if (view === 'sequence') {
+		const BOARD_NODE_ID = 'all';
 		const nodeW = 184;
 		const nodeH = 66;
 		const colGap = 224;
@@ -261,20 +262,60 @@ export function computeCrewDiagramLayout(args: {
 		const headerY = padY + 26;
 		const steps = graph.sequenceSteps.slice(0, MAX_VISIBLE_GRAPH_EDGES);
 		const rowGap = 58;
-		const lifelineStartY = headerY + nodeH + 14;
-		const lifelineEndY = lifelineStartY + Math.max(2, steps.length) * rowGap + 24;
-		const width = Math.max(760, padX * 2 + Math.max(1, visibleNodes.length - 1) * colGap + nodeW);
-		const contentBottomY = Math.max(300, lifelineEndY + 20);
-		const legendY = contentBottomY + 14;
-		const height = legendY + LEGEND_STRIP_H;
 
-		const positionedNodes: PositionedNode[] = visibleNodes.map((node, idx) => ({
+		const visibleNodeIds = new Set(visibleNodes.map((n) => n.id));
+		const isBoardEndpoint = (nodeId: string): boolean => {
+			if (visibleNodeIds.has(nodeId)) return false;
+			const lowered = nodeId.trim().toLowerCase();
+			return lowered === 'all' || lowered === 'board';
+		};
+
+		const needsBoardLifeline = steps.some((step) => {
+			const fromIsBoard = isBoardEndpoint(step.fromNodeId);
+			const toIsBoard = isBoardEndpoint(step.toNodeId);
+			if (!fromIsBoard && !toIsBoard) return false;
+			const fromOk = fromIsBoard || visibleNodeIds.has(step.fromNodeId);
+			const toOk = toIsBoard || visibleNodeIds.has(step.toNodeId);
+			return fromOk && toOk;
+		});
+
+		const sequenceNodes: CrewGraphNode[] = needsBoardLifeline
+			? [
+					...visibleNodes,
+					{
+						id: BOARD_NODE_ID,
+						personaId: null,
+						displayName: 'Board',
+						role: 'Broadcast',
+						kind: 'coordinator',
+						status: graph.overallProgressPct >= 100 ? 'verified' : 'working',
+						progressPct: graph.overallProgressPct,
+						ownedPaths: [],
+						checksHandles: [],
+						waveNumber: 1,
+						layer: 0,
+						laneIndex: visibleNodes.length,
+						tokensTotal: 0,
+						costUsd: 0,
+						vvProduced: 0,
+						reviewRounds: 0,
+						maxReviewRounds: 0,
+						lastActivityAtMs: graph.generatedAtMs,
+						clusterId: null,
+					},
+				]
+			: [...visibleNodes];
+
+		const positionedNodes: PositionedNode[] = sequenceNodes.map((node, idx) => ({
 			node,
 			x: padX + idx * colGap,
 			y: headerY,
 			width: nodeW,
 			height: nodeH,
-			color: getCrewPersonaTokens(node.personaId ?? node.id, theme, colorBlindMode).solid,
+			color:
+				node.id === BOARD_NODE_ID && needsBoardLifeline
+					? getCrewSemanticColor('accent', theme, colorBlindMode)
+					: getCrewPersonaTokens(node.personaId ?? node.id, theme, colorBlindMode).solid,
 			isFocal: focalNodeIds.has(node.id),
 		}));
 
@@ -283,17 +324,48 @@ export function computeCrewDiagramLayout(args: {
 			nodeCenterX.set(pn.node.id, Math.round(pn.x + pn.width / 2));
 		}
 
-		const positionedEdges: PositionedEdge[] = steps
-			.map((step: CrewSequenceStep, idx: number) => {
-				const fromX = nodeCenterX.get(step.fromNodeId);
-				const toX = nodeCenterX.get(step.toNodeId);
+		const resolveEndpointId = (nodeId: string): string =>
+			needsBoardLifeline && isBoardEndpoint(nodeId) ? BOARD_NODE_ID : nodeId;
+
+		const drawableSteps = steps
+			.map((step) => {
+				const resolvedFromId = resolveEndpointId(step.fromNodeId);
+				const resolvedToId = resolveEndpointId(step.toNodeId);
+				const fromX = nodeCenterX.get(resolvedFromId);
+				const toX = nodeCenterX.get(resolvedToId);
 				if (fromX === undefined || toX === undefined) return null;
+				return { step, resolvedFromId, resolvedToId, fromX, toX };
+			})
+			.filter(
+				(
+					entry
+				): entry is {
+					step: CrewSequenceStep;
+					resolvedFromId: string;
+					resolvedToId: string;
+					fromX: number;
+					toX: number;
+				} => entry !== null
+			);
+
+		const lifelineStartY = headerY + nodeH + 14;
+		const lifelineEndY = lifelineStartY + Math.max(2, drawableSteps.length) * rowGap + 24;
+		const width = Math.max(
+			760,
+			padX * 2 + Math.max(1, positionedNodes.length - 1) * colGap + nodeW
+		);
+		const contentBottomY = Math.max(300, lifelineEndY + 20);
+		const legendY = contentBottomY + 14;
+		const height = legendY + LEGEND_STRIP_H;
+
+		const positionedEdges: PositionedEdge[] = drawableSteps.map(
+			({ step, resolvedFromId, resolvedToId, fromX, toX }, idx) => {
 				const y = lifelineStartY + idx * rowGap + 28;
 				const fullLabel = sanitizeBoardDisplayText(step.wireTag ?? step.summary);
 				const label = fullLabel.length > 26 ? `${fullLabel.slice(0, 25)}...` : fullLabel;
 				const labelWidth = Math.max(76, Math.min(200, Math.round(label.length * 6.3 + 18)));
 				const isCriticLoop = step.kind === 'review_reject' || step.verdict === 'reject';
-				const isLastStep = idx === steps.length - 1;
+				const isLastStep = idx === drawableSteps.length - 1;
 				const color = isCriticLoop
 					? getCrewSemanticColor('error', theme, colorBlindMode)
 					: step.verdict === 'pass'
@@ -317,13 +389,13 @@ export function computeCrewDiagramLayout(args: {
 
 				return {
 					id: `seq-${step.stepIndex}`,
-					fromNodeId: step.fromNodeId,
-					toNodeId: step.toNodeId,
+					fromNodeId: resolvedFromId,
+					toNodeId: resolvedToId,
 					pathD,
 					label,
 					fullLabel,
 					color,
-					dashed: isCriticLoop || step.kind === 'sync',
+					dashed: isCriticLoop || step.kind === 'sync' || step.kind === 'tool_event',
 					active: isLastStep,
 					isCriticLoop,
 					labelX: isSelf
@@ -334,14 +406,14 @@ export function computeCrewDiagramLayout(args: {
 					labelHeight: LABEL_H,
 					showLabel: true,
 				};
-			})
-			.filter((edge): edge is PositionedEdge => edge !== null);
+			}
+		);
 
 		const zones: PositionedZone[] = [
 			{
 				id: 'zone-sequence-stage',
 				label: 'CHRONOLOGICAL WIRE-ENVELOPE SEQUENCE',
-				countLabel: `${steps.length} handoff${steps.length === 1 ? '' : 's'}`,
+				countLabel: `${positionedEdges.length} handoff${positionedEdges.length === 1 ? '' : 's'}`,
 				x: 14,
 				y: 12,
 				width: width - 28,

@@ -50,6 +50,8 @@ import { ToggleButtonGroup } from './ToggleButtonGroup';
 import { WorktreeRunSection } from './WorktreeRunSection';
 import { applyCrewDraftPreamble, CrewSquadDraftPicker } from './Crew/CrewSquadDraftPicker';
 import type { CrewSquadDraft } from '../../shared/crew/types';
+import { useCrewStore } from '../stores/crewStore';
+import { computeCrewWorkspaceHash, getCachedCrewWorkspaceHash } from '../utils/crewWorkspaceHash';
 import {
 	ScheduleRunSection,
 	fromDateTimeLocalValue,
@@ -308,6 +310,67 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 	// Crew squad draft scoped strictly to this Batch Runner modal (never reads or mutates
 	// the interactive composer's shared `crewStore.activeDraft`).
 	const [batchCrewDraft, setBatchCrewDraft] = useState<CrewSquadDraft | null>(null);
+	const [batchCrewDraftPending, setBatchCrewDraftPending] = useState(false);
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
+	const batchTargetSessionId = !worktreeTarget
+		? sessionId
+		: worktreeTarget.mode === 'existing-open'
+			? worktreeTarget.sessionId
+			: undefined;
+	const batchTargetWorkspacePath = !worktreeTarget
+		? activeSession?.cwd || activeSession?.projectRoot || null
+		: worktreeTarget.mode === 'existing-open'
+			? discoverySession?.cwd ||
+				discoverySession?.projectRoot ||
+				worktreeTarget.worktreePath ||
+				null
+			: worktreeTarget.worktreePath || null;
+	const batchTargetScopeKey = !worktreeTarget
+		? `session:${sessionId}:${batchTargetWorkspacePath ?? ''}`
+		: `${worktreeTarget.mode}:${worktreeTarget.sessionId ?? ''}:${worktreeTarget.worktreePath ?? ''}:${worktreeTarget.newBranchName ?? ''}`;
+	const batchTargetHostHash = useCrewStore((s) => {
+		if (!crewEnabled || !batchTargetSessionId) return undefined;
+		const matching = s.tasks.find(
+			(task) =>
+				task.maestroSessionId === batchTargetSessionId &&
+				typeof task.workspaceHash === 'string' &&
+				task.workspaceHash.trim().length > 0 &&
+				task.workspaceHash.trim() !== 'unknown-workspace'
+		);
+		return matching?.workspaceHash.trim();
+	});
+	const [batchTargetWorkspaceHash, setBatchTargetWorkspaceHash] = useState<string | null>(
+		() => batchTargetHostHash ?? getCachedCrewWorkspaceHash(batchTargetWorkspacePath) ?? null
+	);
+	useEffect(() => {
+		if (!crewEnabled) {
+			setBatchTargetWorkspaceHash(null);
+			return;
+		}
+		if (batchTargetHostHash) {
+			setBatchTargetWorkspaceHash(batchTargetHostHash);
+			return;
+		}
+		if (!batchTargetWorkspacePath) {
+			setBatchTargetWorkspaceHash(null);
+			return;
+		}
+		const cached = getCachedCrewWorkspaceHash(batchTargetWorkspacePath);
+		if (cached) {
+			setBatchTargetWorkspaceHash(cached);
+			return;
+		}
+		setBatchTargetWorkspaceHash(null);
+		let cancelled = false;
+		void computeCrewWorkspaceHash(batchTargetWorkspacePath).then((hash) => {
+			if (!cancelled) {
+				setBatchTargetWorkspaceHash(hash ?? null);
+			}
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [crewEnabled, batchTargetHostHash, batchTargetWorkspacePath]);
 
 	// Goal-Driven Auto Run: tab, goal, exit criteria, max iterations, and
 	// debounced persistence back onto the session.
@@ -510,6 +573,7 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 	// scheduled for 6am has no reason to care what the agent is doing at 11pm.
 	// The engine re-checks readiness when the run actually fires.
 	const isGoDisabled =
+		batchCrewDraftPending ||
 		isPreparingWorktree ||
 		isScheduling ||
 		scheduleError !== null ||
@@ -580,6 +644,7 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 	 * user would just find that their run never happened.
 	 */
 	const handleSchedule = async () => {
+		if (batchCrewDraftPending) return;
 		const validationError = validateScheduledStart(scheduledStart);
 		if (validationError) {
 			notifyToast({ color: 'red', title: 'Cannot schedule run', message: validationError });
@@ -658,6 +723,7 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 	};
 
 	const handleGo = async () => {
+		if (batchCrewDraftPending) return;
 		// A scheduled start hands the run to Cue rather than launching it. Checked
 		// first so none of the launch-time side effects below (worktree prep,
 		// batch dispatch) run for a run that is not starting yet.
@@ -1132,6 +1198,10 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 						isolated
 						draft={batchCrewDraft}
 						onDraftChange={setBatchCrewDraft}
+						workspaceHash={batchTargetWorkspaceHash}
+						workspacePath={batchTargetWorkspacePath}
+						workspaceScopeKey={batchTargetScopeKey}
+						onPendingChange={setBatchCrewDraftPending}
 					/>
 
 					{/* Spec-Driven config: Fresh-context selector + Agent Prompt. Hidden in
@@ -1628,31 +1698,33 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 								backgroundColor: isGoDisabled ? theme.colors.textDim : theme.colors.accent,
 							}}
 							title={
-								isPreparingWorktree
-									? 'Preparing worktree...'
-									: scheduleError
-										? scheduleError
-										: isScheduled
-											? 'Schedule this Auto Run to start at the chosen time'
-											: isBatchRunningForSession
-												? 'An Auto Run is already active for this agent - stop it before launching another'
-												: blocksLaunchWhileBusy
-													? 'Agent is thinking - finish or interrupt the current task before launching auto-run'
-													: goalMode
-														? isGoalEmpty
-															? 'Enter a goal to launch a Goal-Driven run'
-															: 'Start goal-driven auto-run'
-														: isPromptEmpty
-															? 'Agent prompt cannot be empty'
-															: !hasValidPrompt
-																? 'Agent prompt must reference Markdown tasks (e.g., checkbox syntax "- [ ]")'
-																: documents.length === 0
-																	? 'No documents selected'
-																	: documents.length === missingDocCount
-																		? 'All selected documents are missing'
-																		: hasNoTasks
-																			? 'No unchecked tasks in documents'
-																			: 'Start auto-run'
+								batchCrewDraftPending
+									? 'Resolving Crew squad draft...'
+									: isPreparingWorktree
+										? 'Preparing worktree...'
+										: scheduleError
+											? scheduleError
+											: isScheduled
+												? 'Schedule this Auto Run to start at the chosen time'
+												: isBatchRunningForSession
+													? 'An Auto Run is already active for this agent - stop it before launching another'
+													: blocksLaunchWhileBusy
+														? 'Agent is thinking - finish or interrupt the current task before launching auto-run'
+														: goalMode
+															? isGoalEmpty
+																? 'Enter a goal to launch a Goal-Driven run'
+																: 'Start goal-driven auto-run'
+															: isPromptEmpty
+																? 'Agent prompt cannot be empty'
+																: !hasValidPrompt
+																	? 'Agent prompt must reference Markdown tasks (e.g., checkbox syntax "- [ ]")'
+																	: documents.length === 0
+																		? 'No documents selected'
+																		: documents.length === missingDocCount
+																			? 'All selected documents are missing'
+																			: hasNoTasks
+																				? 'No unchecked tasks in documents'
+																				: 'Start auto-run'
 							}
 						>
 							{isPreparingWorktree || isScheduling ? (

@@ -182,8 +182,16 @@ async function dispatchCrewAction(
 			return service.getModelEfficacyReport(params as unknown as CrewModelEfficacyRequest);
 		case 'modelProfileUpdate':
 			return service.updateModelProfile(params as unknown as CrewModelProfilePatchRequest);
-		case 'modelProfileReset':
-			return service.resetModelProfile(typeof params.modelKey === 'string' ? params.modelKey : '');
+		case 'modelProfileReset': {
+			const modelKey = typeof params.modelKey === 'string' ? params.modelKey : '';
+			const expectedUpdatedAt =
+				typeof params.expectedUpdatedAt === 'string' || params.expectedUpdatedAt === null
+					? params.expectedUpdatedAt
+					: undefined;
+			return service.resetModelProfile(
+				expectedUpdatedAt !== undefined ? { modelKey, expectedUpdatedAt } : { modelKey }
+			);
+		}
 		case 'standupDigest':
 			return service.getStandupDigest(params as unknown as CrewStandupDigestRequest);
 		case 'exportPlaybook':

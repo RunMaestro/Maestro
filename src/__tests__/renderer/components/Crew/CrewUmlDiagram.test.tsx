@@ -39,16 +39,21 @@ function buildLargeGraph(nodeCount: number, edgeCount: number): CrewGraphModel {
 		clusterId: null,
 	}));
 
-	const edges: CrewGraphEdge[] = Array.from({ length: edgeCount }, (_, idx) => ({
-		id: `edge-${idx}`,
-		fromNodeId: `node-${idx % Math.max(1, nodeCount - 1)}`,
-		toNodeId: `node-${(idx + 1) % nodeCount}`,
-		kind: idx % 7 === 0 ? 'review_reject' : 'handoff',
-		label: `[WIRE-${idx}]`,
-		active: idx === 0,
-		postNumber: idx + 1,
-		timestampMs: 1_750_000_000_000 - idx * 500,
-	}));
+	const edges: CrewGraphEdge[] = Array.from({ length: edgeCount }, (_, idx) => {
+		const fromIdx = idx % nodeCount;
+		const hop = (Math.floor(idx / nodeCount) % Math.max(1, nodeCount - 1)) + 1;
+		const toIdx = (fromIdx + hop) % nodeCount;
+		return {
+			id: `edge-${idx}`,
+			fromNodeId: `node-${fromIdx}`,
+			toNodeId: `node-${toIdx}`,
+			kind: idx % 7 === 0 ? 'review_reject' : 'handoff',
+			label: `[WIRE-${idx}]`,
+			active: idx === 0,
+			postNumber: idx + 1,
+			timestampMs: 1_750_000_000_000 - idx * 500,
+		};
+	});
 
 	return {
 		taskId: 'large-task',
@@ -68,7 +73,7 @@ function buildLargeGraph(nodeCount: number, edgeCount: number): CrewGraphModel {
 		edges,
 		sequenceSteps: [
 			{
-				stepIndex: 0,
+				stepIndex: 1,
 				postNumber: 1,
 				fromNodeId: 'node-0',
 				toNodeId: 'node-1',
@@ -80,7 +85,7 @@ function buildLargeGraph(nodeCount: number, edgeCount: number): CrewGraphModel {
 				latencyMs: 1200,
 			},
 			{
-				stepIndex: 1,
+				stepIndex: 2,
 				postNumber: 2,
 				fromNodeId: 'node-1',
 				toNodeId: 'node-2',
@@ -92,7 +97,7 @@ function buildLargeGraph(nodeCount: number, edgeCount: number): CrewGraphModel {
 				latencyMs: 900,
 			},
 			{
-				stepIndex: 2,
+				stepIndex: 3,
 				postNumber: 3,
 				fromNodeId: 'node-2',
 				toNodeId: 'node-1',
@@ -104,7 +109,7 @@ function buildLargeGraph(nodeCount: number, edgeCount: number): CrewGraphModel {
 				latencyMs: 650,
 			},
 			{
-				stepIndex: 3,
+				stepIndex: 4,
 				postNumber: 4,
 				fromNodeId: 'node-1',
 				toNodeId: 'node-2',
@@ -191,7 +196,7 @@ describe('CrewUmlDiagram', () => {
 	});
 
 	it('auto-clusters above 9 nodes in overview and enforces 32-node / 64-edge hard cap in expanded mode', () => {
-		const largeGraph = buildLargeGraph(40, 80);
+		const largeGraph = buildLargeGraph(40, 120);
 
 		const { container } = render(
 			<CrewUmlDiagram
@@ -217,7 +222,7 @@ describe('CrewUmlDiagram', () => {
 		const expandedNodes = container.querySelectorAll('[data-testid^="crew-uml-node-"]');
 		const expandedEdges = container.querySelectorAll('g[data-layer="arrows"] > g');
 		expect(expandedNodes.length).toBe(32);
-		expect(expandedEdges.length).toBeLessThanOrEqual(64);
+		expect(expandedEdges.length).toBe(64);
 		expect(screen.getByTestId('crew-uml-overflow-pill').textContent).toContain('+8 omitted');
 	});
 
@@ -487,7 +492,7 @@ describe('CrewUmlDiagram', () => {
 			expect(lb.x).toBeGreaterThanOrEqual(0);
 			expect(lb.x + lb.width).toBeLessThanOrEqual(layout.width);
 			for (const node of layout.positionedNodes) {
-				expect(overlaps(lb, node, 6), `Label ${lb.id} overlapped node ${node.node.id}`).toBe(false);
+				expect(overlaps(lb, node, 8), `Label ${lb.id} overlapped node ${node.node.id}`).toBe(false);
 			}
 			for (let j = i + 1; j < visibleLabelBoxes.length; j += 1) {
 				expect(
@@ -519,5 +524,85 @@ describe('CrewUmlDiagram', () => {
 		fireEvent.click(fitBtn);
 		expect(fitBtn.textContent).toBe('Fit');
 		expect(diagramSvg?.getAttribute('width')).toBe('100%');
+	});
+
+	it('renders sequence steps addressed to Board (all/Board) on a Board lifeline while filtering omitted actors and counting drawn connectors', () => {
+		const baseGraph = buildLargeGraph(2, 1);
+		const graphWithBoardSteps: CrewGraphModel = {
+			...baseGraph,
+			sequenceSteps: [
+				{
+					stepIndex: 1,
+					postNumber: null,
+					fromNodeId: 'node-0',
+					toNodeId: 'all',
+					kind: 'tool_event',
+					wireTag: '[NECKBEARD-LIVE]',
+					summary: 'Broadcast tool event to board',
+					verdict: 'info',
+					timestampMs: 1_750_000_000_000 - 3000,
+					latencyMs: null,
+				},
+				{
+					stepIndex: 2,
+					postNumber: 2,
+					fromNodeId: 'node-1',
+					toNodeId: 'Board',
+					kind: 'sync',
+					wireTag: '[BOARD-UPDATE]',
+					summary: 'Status post to Board',
+					verdict: 'pass',
+					timestampMs: 1_750_000_000_000 - 2000,
+					latencyMs: 120,
+				},
+				{
+					stepIndex: 3,
+					postNumber: 3,
+					fromNodeId: 'omitted-actor',
+					toNodeId: 'node-1',
+					kind: 'handoff',
+					wireTag: '[OMITTED]',
+					summary: 'From genuinely omitted actor',
+					verdict: 'info',
+					timestampMs: 1_750_000_000_000 - 1000,
+					latencyMs: 90,
+				},
+			],
+		};
+
+		const layout = computeCrewDiagramLayout({
+			view: 'sequence',
+			graph: graphWithBoardSteps,
+			visibleNodes: graphWithBoardSteps.nodes,
+			visibleEdges: graphWithBoardSteps.edges,
+			focalNodeIds: new Set(['node-1']),
+			theme: mockTheme,
+			colorBlindMode: false,
+		});
+
+		const boardNode = layout.positionedNodes.find((pn) => pn.node.id === 'all');
+		expect(boardNode).toBeDefined();
+		expect(boardNode?.node.displayName).toBe('Board');
+		expect(layout.positionedEdges).toHaveLength(2);
+		expect(layout.positionedEdges.map((e) => e.id)).toEqual(['seq-1', 'seq-2']);
+		expect(layout.positionedEdges.every((e) => e.toNodeId === 'all')).toBe(true);
+		expect(layout.zones[0].countLabel).toBe('2 handoffs');
+
+		const { container } = render(
+			<CrewUmlDiagram
+				theme={mockTheme}
+				colorBlindMode={false}
+				graph={graphWithBoardSteps}
+				view="sequence"
+				onViewChange={vi.fn()}
+				selectedNodeId={null}
+				onSelectNode={vi.fn()}
+				atStep={null}
+				onAtStepChange={vi.fn()}
+			/>
+		);
+
+		expect(container.querySelector('[data-testid="crew-uml-node-all"]')).not.toBeNull();
+		expect(container.querySelectorAll('g[data-layer="arrows"] > g')).toHaveLength(2);
 	});
 });

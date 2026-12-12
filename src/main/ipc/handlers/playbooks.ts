@@ -9,6 +9,7 @@ import { createIpcHandler, CreateHandlerOptions } from '../../utils/ipcHandler';
 import {
 	resolvePlaybookDocumentPathLexical,
 	resolvePlaybooksJsonPathLexical,
+	withPlaybookSessionLock,
 } from '../../playbooks/playbook-store';
 import {
 	hasGitMetadataSegment,
@@ -235,48 +236,50 @@ export function registerPlaybooksHandlers(deps: PlaybooksHandlerDependencies): v
 					};
 				}
 			) => {
-				const playbooks = await readPlaybooks(app, sessionId);
+				return withPlaybookSessionLock(app.getPath('userData'), sessionId, async () => {
+					const playbooks = await readPlaybooks(app, sessionId);
 
-				// Create new playbook with generated ID and timestamps
-				const now = Date.now();
-				const newPlaybook: {
-					id: string;
-					name: string;
-					createdAt: number;
-					updatedAt: number;
-					documents: any[];
-					loopEnabled: boolean;
-					maxLoops?: number | null;
-					prompt: string;
-					taskSelectionMode?: 'task' | 'document';
-					worktreeSettings?: {
-						branchNameTemplate: string;
-						createPROnCompletion: boolean;
-						prTargetBranch?: string;
+					// Create new playbook with generated ID and timestamps
+					const now = Date.now();
+					const newPlaybook: {
+						id: string;
+						name: string;
+						createdAt: number;
+						updatedAt: number;
+						documents: any[];
+						loopEnabled: boolean;
+						maxLoops?: number | null;
+						prompt: string;
+						taskSelectionMode?: 'task' | 'document';
+						worktreeSettings?: {
+							branchNameTemplate: string;
+							createPROnCompletion: boolean;
+							prTargetBranch?: string;
+						};
+					} = {
+						id: crypto.randomUUID(),
+						name: playbook.name,
+						createdAt: now,
+						updatedAt: now,
+						documents: playbook.documents,
+						loopEnabled: playbook.loopEnabled,
+						maxLoops: playbook.maxLoops,
+						prompt: playbook.prompt,
+						taskSelectionMode: playbook.taskSelectionMode,
 					};
-				} = {
-					id: crypto.randomUUID(),
-					name: playbook.name,
-					createdAt: now,
-					updatedAt: now,
-					documents: playbook.documents,
-					loopEnabled: playbook.loopEnabled,
-					maxLoops: playbook.maxLoops,
-					prompt: playbook.prompt,
-					taskSelectionMode: playbook.taskSelectionMode,
-				};
 
-				// Include worktree settings if provided
-				if (playbook.worktreeSettings) {
-					newPlaybook.worktreeSettings = playbook.worktreeSettings;
-				}
+					// Include worktree settings if provided
+					if (playbook.worktreeSettings) {
+						newPlaybook.worktreeSettings = playbook.worktreeSettings;
+					}
 
-				// Add to list and save
-				playbooks.push(newPlaybook);
-				await writePlaybooks(app, sessionId, playbooks);
+					// Add to list and save
+					playbooks.push(newPlaybook);
+					await writePlaybooks(app, sessionId, playbooks);
 
-				logger.info(`Created playbook "${playbook.name}" for session ${sessionId}`, LOG_CONTEXT);
-				return { playbook: newPlaybook };
+					logger.info(`Created playbook "${playbook.name}" for session ${sessionId}`, LOG_CONTEXT);
+					return { playbook: newPlaybook };
+				});
 			}
 		)
 	);
@@ -304,29 +307,31 @@ export function registerPlaybooksHandlers(deps: PlaybooksHandlerDependencies): v
 					};
 				}>
 			) => {
-				const playbooks = await readPlaybooks(app, sessionId);
+				return withPlaybookSessionLock(app.getPath('userData'), sessionId, async () => {
+					const playbooks = await readPlaybooks(app, sessionId);
 
-				// Find the playbook to update
-				const index = playbooks.findIndex((p: any) => p.id === playbookId);
-				if (index === -1) {
-					throw new Error('Playbook not found');
-				}
+					// Find the playbook to update
+					const index = playbooks.findIndex((p: any) => p.id === playbookId);
+					if (index === -1) {
+						throw new Error('Playbook not found');
+					}
 
-				// Update the playbook
-				const updatedPlaybook = {
-					...playbooks[index],
-					...updates,
-					updatedAt: Date.now(),
-				};
-				playbooks[index] = updatedPlaybook;
+					// Update the playbook
+					const updatedPlaybook = {
+						...playbooks[index],
+						...updates,
+						updatedAt: Date.now(),
+					};
+					playbooks[index] = updatedPlaybook;
 
-				await writePlaybooks(app, sessionId, playbooks);
+					await writePlaybooks(app, sessionId, playbooks);
 
-				logger.info(
-					`Updated playbook "${updatedPlaybook.name}" for session ${sessionId}`,
-					LOG_CONTEXT
-				);
-				return { playbook: updatedPlaybook };
+					logger.info(
+						`Updated playbook "${updatedPlaybook.name}" for session ${sessionId}`,
+						LOG_CONTEXT
+					);
+					return { playbook: updatedPlaybook };
+				});
 			}
 		)
 	);
@@ -335,22 +340,24 @@ export function registerPlaybooksHandlers(deps: PlaybooksHandlerDependencies): v
 	ipcMain.handle(
 		'playbooks:delete',
 		createIpcHandler(handlerOpts('delete'), async (sessionId: string, playbookId: string) => {
-			const playbooks = await readPlaybooks(app, sessionId);
+			return withPlaybookSessionLock(app.getPath('userData'), sessionId, async () => {
+				const playbooks = await readPlaybooks(app, sessionId);
 
-			// Find the playbook to delete
-			const index = playbooks.findIndex((p: any) => p.id === playbookId);
-			if (index === -1) {
-				throw new Error('Playbook not found');
-			}
+				// Find the playbook to delete
+				const index = playbooks.findIndex((p: any) => p.id === playbookId);
+				if (index === -1) {
+					throw new Error('Playbook not found');
+				}
 
-			const deletedName = playbooks[index].name;
+				const deletedName = playbooks[index].name;
 
-			// Remove from list and save
-			playbooks.splice(index, 1);
-			await writePlaybooks(app, sessionId, playbooks);
+				// Remove from list and save
+				playbooks.splice(index, 1);
+				await writePlaybooks(app, sessionId, playbooks);
 
-			logger.info(`Deleted playbook "${deletedName}" from session ${sessionId}`, LOG_CONTEXT);
-			return {};
+				logger.info(`Deleted playbook "${deletedName}" from session ${sessionId}`, LOG_CONTEXT);
+				return {};
+			});
 		})
 	);
 
@@ -358,17 +365,19 @@ export function registerPlaybooksHandlers(deps: PlaybooksHandlerDependencies): v
 	ipcMain.handle(
 		'playbooks:deleteAll',
 		createIpcHandler(handlerOpts('deleteAll'), async (sessionId: string) => {
-			const filePath = getPlaybooksFilePath(app, sessionId);
-			try {
-				await fs.unlink(filePath);
-				logger.info(`Deleted all playbooks for session ${sessionId}`, LOG_CONTEXT);
-			} catch (error) {
-				// File doesn't exist, that's fine
-				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-					throw error;
+			return withPlaybookSessionLock(app.getPath('userData'), sessionId, async () => {
+				const filePath = getPlaybooksFilePath(app, sessionId);
+				try {
+					await fs.unlink(filePath);
+					logger.info(`Deleted all playbooks for session ${sessionId}`, LOG_CONTEXT);
+				} catch (error) {
+					// File doesn't exist, that's fine
+					if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+						throw error;
+					}
 				}
-			}
-			return {};
+				return {};
+			});
 		})
 	);
 
@@ -496,6 +505,9 @@ export function registerPlaybooksHandlers(deps: PlaybooksHandlerDependencies): v
 		createIpcHandler(
 			handlerOpts('import'),
 			async (sessionId: string, autoRunFolderPath: string) => {
+				// Validate sessionId before touching dialogs or extracting archive files.
+				getPlaybooksFilePath(app, sessionId);
+
 				const mainWindow = getMainWindow();
 				if (!mainWindow) {
 					throw new Error('No main window available');
@@ -632,26 +644,33 @@ export function registerPlaybooksHandlers(deps: PlaybooksHandlerDependencies): v
 					logger.debug(`Imported asset: ${asset.filename}`, LOG_CONTEXT);
 				}
 
-				// Create new playbook entry
-				const playbooks = await readPlaybooks(app, sessionId);
-				const now = Date.now();
+				// Create new playbook entry under the per-session metadata lock.
+				const newPlaybook = await withPlaybookSessionLock(
+					app.getPath('userData'),
+					sessionId,
+					async () => {
+						const playbooks = await readPlaybooks(app, sessionId);
+						const now = Date.now();
 
-				const newPlaybook = {
-					id: crypto.randomUUID(),
-					name: manifest.name,
-					createdAt: now,
-					updatedAt: now,
-					documents: manifest.documents,
-					loopEnabled: manifest.loopEnabled ?? false,
-					maxLoops: manifest.maxLoops,
-					prompt: manifest.prompt || '',
-					taskSelectionMode: manifest.taskSelectionMode,
-					worktreeSettings: manifest.worktreeSettings,
-				};
+						const created = {
+							id: crypto.randomUUID(),
+							name: manifest.name,
+							createdAt: now,
+							updatedAt: now,
+							documents: manifest.documents,
+							loopEnabled: manifest.loopEnabled ?? false,
+							maxLoops: manifest.maxLoops,
+							prompt: manifest.prompt || '',
+							taskSelectionMode: manifest.taskSelectionMode,
+							worktreeSettings: manifest.worktreeSettings,
+						};
 
-				// Add to list and save
-				playbooks.push(newPlaybook);
-				await writePlaybooks(app, sessionId, playbooks);
+						// Add to list and save
+						playbooks.push(created);
+						await writePlaybooks(app, sessionId, playbooks);
+						return created;
+					}
+				);
 
 				logger.info(
 					`Imported playbook "${manifest.name}" with ${importedDocs.length} documents and ${importedAssets.length} assets`,

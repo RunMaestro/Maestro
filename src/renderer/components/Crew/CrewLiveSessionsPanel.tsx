@@ -479,6 +479,22 @@ export function CrewLiveSessionsPanel({
 		}
 	}, [selectedLiveSessionId, selectedItem, setSelectedLiveSessionId]);
 
+	// Resolve the inspected session's matched task; if a session's workspace hash resolves after
+	// drilling in while an unrelated task is still selected, select the session's first matched task.
+	const matchedSessionTask = useMemo(() => {
+		if (!selectedItem || selectedItem.matchingCrewTasks.length === 0 || !activeTask) {
+			return null;
+		}
+		return selectedItem.matchingCrewTasks.find((t) => t.taskId === activeTask.taskId) ?? null;
+	}, [selectedItem, activeTask]);
+
+	useEffect(() => {
+		if (!selectedItem || selectedItem.matchingCrewTasks.length === 0) return;
+		if (!matchedSessionTask && onSelectCrewTask) {
+			onSelectCrewTask(selectedItem.matchingCrewTasks[0].taskId);
+		}
+	}, [selectedItem, matchedSessionTask, onSelectCrewTask]);
+
 	const filteredSessions = useMemo(() => {
 		const q = searchQuery.trim().toLowerCase();
 		return summarizedSessions.filter((item) => {
@@ -749,20 +765,22 @@ export function CrewLiveSessionsPanel({
 									: String(sortedTabs.length),
 						},
 					];
-					const hasMatchingBoard = matchingCrewTasks.length > 0;
+					const hasScopedMatch = matchedSessionTask !== null;
+					const hasMatchingGraph =
+						hasScopedMatch && activeGraph?.taskId === matchedSessionTask.taskId;
 					if (workflowTabSlot !== undefined) {
 						sessionTabs.push({
 							id: 'workflow',
 							label: 'Workflow & Gates',
 							icon: GitBranch,
-							badge: hasMatchingBoard
+							badge: hasScopedMatch
 								? faultCount > 0
 									? `${faultCount} fault${faultCount === 1 ? '' : 's'}`
 									: openPushbackCount > 0
 										? `${openPushbackCount} open`
 										: undefined
 								: undefined,
-							badgeColor: hasMatchingBoard
+							badgeColor: hasScopedMatch
 								? faultCount > 0
 									? errorColor
 									: openPushbackCount > 0
@@ -776,7 +794,10 @@ export function CrewLiveSessionsPanel({
 							id: 'board',
 							label: 'Board Stream',
 							icon: FileText,
-							badge: hasMatchingBoard && boardStepCount > 0 ? String(boardStepCount) : undefined,
+							badge:
+								hasScopedMatch && hasMatchingGraph && boardStepCount > 0
+									? String(boardStepCount)
+									: undefined,
 						});
 					}
 					return (
@@ -1382,8 +1403,24 @@ export function CrewLiveSessionsPanel({
 				{/* Tab 3: Workflow, Faults & UML Gates */}
 				{currentSessionTab === 'workflow' && workflowTabSlot !== undefined && (
 					<div role="tabpanel" aria-label="Workflow and Gates" className="space-y-3">
-						{matchingCrewTasks.length > 0 ? (
+						{matchedSessionTask ? (
 							workflowTabSlot
+						) : matchingCrewTasks.length > 0 ? (
+							<div
+								className="rounded-lg border p-4 text-xs"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: theme.colors.border,
+									color: theme.colors.textDim,
+								}}
+								data-testid="crew-live-session-syncing-workflow"
+							>
+								Loading linked workflow for{' '}
+								<strong style={{ color: theme.colors.textMain }}>
+									{sanitizeBoardDisplayText(matchingCrewTasks[0].title)}
+								</strong>
+								...
+							</div>
 						) : (
 							<div
 								className="rounded-lg border p-4 text-xs"
@@ -1404,8 +1441,24 @@ export function CrewLiveSessionsPanel({
 				{/* Tab 4: Board & Handoff Stream */}
 				{currentSessionTab === 'board' && boardStreamTabSlot !== undefined && (
 					<div role="tabpanel" aria-label="Board Stream" className="space-y-3">
-						{matchingCrewTasks.length > 0 ? (
+						{matchedSessionTask ? (
 							boardStreamTabSlot
+						) : matchingCrewTasks.length > 0 ? (
+							<div
+								className="rounded-lg border p-4 text-xs"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: theme.colors.border,
+									color: theme.colors.textDim,
+								}}
+								data-testid="crew-live-session-syncing-board"
+							>
+								Loading board stream for{' '}
+								<strong style={{ color: theme.colors.textMain }}>
+									{sanitizeBoardDisplayText(matchingCrewTasks[0].title)}
+								</strong>
+								...
+							</div>
 						) : (
 							<div
 								className="rounded-lg border p-4 text-xs"
@@ -1569,7 +1622,7 @@ export function CrewLiveSessionsPanel({
 								tabIndex={0}
 								onClick={() => handleDrillIntoSession(session.id, matchingCrewTasks)}
 								onKeyDown={(e) => {
-									if (e.key === 'Enter' || e.key === ' ') {
+									if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
 										e.preventDefault();
 										handleDrillIntoSession(session.id, matchingCrewTasks);
 									}

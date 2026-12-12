@@ -12,6 +12,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+	Eye,
 	Grid3X3,
 	LayoutGrid,
 	ScatterChart,
@@ -120,9 +121,21 @@ export function CrewRosterView({
 	const roster = useCrewStore((s) => s.roster);
 	const loading = useCrewStore((s) => s.loading);
 	const selectedPeerId = useCrewStore((s) => s.selectedPeerId);
-	const effectiveReadOnly = readOnly || Boolean(selectedPeerId);
+	const federationPeers = useCrewStore((s) => s.federationPeers);
+	const federationSnapshot = useCrewStore((s) => s.federationSnapshot);
+	const federationLoading = useCrewStore((s) => s.federationLoading);
+	const selectFederationPeer = useCrewStore((s) => s.selectFederationPeer);
+	const isViewingHostedPeer = Boolean(selectedPeerId);
+	const selectedHostedPeer = useMemo(
+		() => federationPeers.find((p) => p.peerId === selectedPeerId) ?? null,
+		[federationPeers, selectedPeerId]
+	);
+	const effectiveReadOnly = readOnly || isViewingHostedPeer;
 	const effectiveReadOnlyReason =
-		readOnlyReason ?? 'Hosted read-only mirror. Manage roster directly on that host.';
+		readOnlyReason ??
+		(selectedHostedPeer
+			? `Hosted on ${selectedHostedPeer.hostLabel} (read-only mirror). Manage roster directly on that host.`
+			: 'Hosted read-only mirror. Manage roster directly on that host.');
 	const selectedPersonaId = useCrewStore((s) => s.selectedPersonaId);
 	const setSelectedPersonaId = useCrewStore((s) => s.setSelectedPersonaId);
 	const setActiveTab = useCrewStore((s) => s.setActiveTab);
@@ -200,6 +213,7 @@ export function CrewRosterView({
 	}, [storeWorkspaceScope]);
 
 	const fetchQuadrant = useCallback(async () => {
+		if (isViewingHostedPeer) return;
 		const bridge = typeof window !== 'undefined' ? window.maestro?.crew : null;
 		if (!bridge?.getEfficiencyQuadrant) return;
 		const reqSeq = ++quadrantReqSeqRef.current;
@@ -228,6 +242,7 @@ export function CrewRosterView({
 			}
 		}
 	}, [
+		isViewingHostedPeer,
 		analyticsHorizon,
 		analyticsRequestKey,
 		analyticsScope,
@@ -236,6 +251,7 @@ export function CrewRosterView({
 	]);
 
 	const fetchChemistry = useCallback(async () => {
+		if (isViewingHostedPeer) return;
 		const bridge = typeof window !== 'undefined' ? window.maestro?.crew : null;
 		if (!bridge?.getChemistryMatrix) return;
 		const reqSeq = ++chemistryReqSeqRef.current;
@@ -264,6 +280,7 @@ export function CrewRosterView({
 			}
 		}
 	}, [
+		isViewingHostedPeer,
 		analyticsHorizon,
 		analyticsRequestKey,
 		analyticsScope,
@@ -272,6 +289,11 @@ export function CrewRosterView({
 	]);
 
 	useEffect(() => {
+		if (isViewingHostedPeer) {
+			quadrantReqSeqRef.current += 1;
+			setQuadrantLoading(false);
+			return undefined;
+		}
 		if (subTab === 'quadrant' && !initialQuadrantReport) {
 			void fetchQuadrant();
 			return () => {
@@ -280,9 +302,14 @@ export function CrewRosterView({
 			};
 		}
 		return undefined;
-	}, [subTab, fetchQuadrant, initialQuadrantReport]);
+	}, [isViewingHostedPeer, subTab, fetchQuadrant, initialQuadrantReport]);
 
 	useEffect(() => {
+		if (isViewingHostedPeer) {
+			chemistryReqSeqRef.current += 1;
+			setChemistryLoading(false);
+			return undefined;
+		}
 		if (subTab === 'chemistry' && !initialChemistryReport) {
 			void fetchChemistry();
 			return () => {
@@ -291,24 +318,32 @@ export function CrewRosterView({
 			};
 		}
 		return undefined;
-	}, [subTab, fetchChemistry, initialChemistryReport]);
+	}, [isViewingHostedPeer, subTab, fetchChemistry, initialChemistryReport]);
 
 	const handleSendPairToWatercooler = useCallback(
 		(writerId: string, verifierId: string) => {
+			if (effectiveReadOnly) return;
 			void triggerBanter('roast', writerId, verifierId);
 			setActiveTab('watercooler');
 		},
-		[triggerBanter, setActiveTab]
+		[effectiveReadOnly, triggerBanter, setActiveTab]
 	);
 
 	const { sortKey, direction, isDescending, toggleSort } = useTableSort<RosterSortKey>('status', {
 		defaultDirectionFor: (key) => (key === 'name' || key === 'squad' ? 'asc' : 'desc'),
 	});
 
-	const effectiveRoster = useMemo(
-		() => (roster.length > 0 ? roster : buildFallbackCatalogProfiles()),
-		[roster]
-	);
+	const peerRoster = useMemo(() => {
+		if (!isViewingHostedPeer) return [];
+		return federationSnapshot?.peerId === selectedPeerId ? federationSnapshot.roster : [];
+	}, [isViewingHostedPeer, federationSnapshot, selectedPeerId]);
+
+	const effectiveRoster = useMemo(() => {
+		if (isViewingHostedPeer) return peerRoster;
+		return roster.length > 0 ? roster : buildFallbackCatalogProfiles();
+	}, [isViewingHostedPeer, peerRoster, roster]);
+
+	const effectiveLoading = isViewingHostedPeer ? federationLoading : loading;
 
 	const filteredSorted = useMemo(() => {
 		const q = rosterFilterQuery.trim().toLowerCase();
@@ -397,8 +432,8 @@ export function CrewRosterView({
 		[exportDossier]
 	);
 
-	// Inline Dossier View when a persona is selected
-	if (selectedPersonaId) {
+	// Inline Dossier View when a persona is selected (Local host only; never open local dossier for a hosted peer)
+	if (selectedPersonaId && !isViewingHostedPeer) {
 		return (
 			<CrewDossierView
 				theme={theme}
@@ -406,7 +441,9 @@ export function CrewRosterView({
 				dossier={dossier?.profile.id === selectedPersonaId ? dossier : null}
 				roster={effectiveRoster}
 				autonomyLevel={settings?.autonomyLevel ?? 'critical_only'}
-				banterEnabled={(settings?.defaultBanterLevel ?? 'playful') !== 'off'}
+				banterEnabled={
+					effectiveReadOnly ? false : (settings?.defaultBanterLevel ?? 'playful') !== 'off'
+				}
 				aiPolishEnabled={settings?.spotlightAiPolishEnabled ?? false}
 				sanitizedShareMode={sanitizedShareMode}
 				horizon={dossierHorizon}
@@ -418,16 +455,54 @@ export function CrewRosterView({
 				onRetry={() => void loadDossier(selectedPersonaId)}
 				onBack={() => setSelectedPersonaId(null)}
 				onRosterAction={effectiveReadOnly ? undefined : applyRosterAction}
-				onTriggerBanter={(kind, pid) => triggerBanter(kind, pid)}
-				onRefreshHighlight={(pid, h, ai) => refreshHighlight(pid, h, ai)}
+				onTriggerBanter={effectiveReadOnly ? undefined : (kind, pid) => triggerBanter(kind, pid)}
+				onRefreshHighlight={
+					effectiveReadOnly ? undefined : (pid, h, ai) => refreshHighlight(pid, h, ai)
+				}
 				onExportDossier={handleExportDossier}
 				onSelectTeammate={(pid) => setSelectedPersonaId(pid)}
 			/>
 		);
 	}
 
+	const hostedHostLabel = selectedHostedPeer?.hostLabel ?? selectedPeerId ?? 'hosted peer';
+
 	return (
 		<div className="flex flex-col gap-3 p-4 overflow-y-auto h-full" data-testid="crew-roster-view">
+			{isViewingHostedPeer && (
+				<div
+					className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
+					style={{
+						backgroundColor: theme.colors.bgSidebar,
+						borderColor: theme.colors.border,
+						color: theme.colors.textDim,
+					}}
+					data-testid="crew-roster-hosted-banner"
+				>
+					<span className="inline-flex items-center gap-1.5">
+						<Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+						<span>
+							Viewing read-only roster mirror from{' '}
+							<strong style={{ color: theme.colors.textMain }}>{hostedHostLabel}</strong>. Local
+							dossiers, analytics, and roster edits are disabled.
+						</span>
+					</span>
+					<button
+						type="button"
+						onClick={() => void selectFederationPeer(null)}
+						className="px-2.5 py-1 rounded border text-2xs font-semibold shrink-0"
+						style={{
+							backgroundColor: theme.colors.bgActivity,
+							borderColor: theme.colors.accent,
+							color: getCrewSemanticTextColor('accent', theme, colorBlindMode),
+						}}
+						data-testid="crew-roster-switch-local-btn"
+					>
+						Switch to Local Host
+					</button>
+				</div>
+			)}
+
 			{/* Sub-View Switcher: Roster | Quadrant | Chemistry (keeps Live Stage clean) */}
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<SegmentedControl<RosterSubTab>
@@ -459,7 +534,39 @@ export function CrewRosterView({
 				/>
 			</div>
 
-			{subTab === 'quadrant' ? (
+			{isViewingHostedPeer && (subTab === 'quadrant' || subTab === 'chemistry') ? (
+				<div
+					className="rounded-lg border p-6 text-center flex flex-col items-center gap-2.5"
+					style={{
+						backgroundColor: theme.colors.bgSidebar,
+						borderColor: theme.colors.border,
+					}}
+					data-testid="crew-roster-hosted-analytics-unavailable"
+				>
+					<Eye className="w-5 h-5" style={{ color: theme.colors.textDim }} aria-hidden="true" />
+					<h3 className="text-sm font-semibold" style={{ color: theme.colors.textMain }}>
+						{subTab === 'quadrant' ? 'Efficiency Quadrant' : 'Chemistry Matrix'} is local-only
+					</h3>
+					<p className="text-xs max-w-md" style={{ color: theme.colors.textDim }}>
+						Read-only Federation mirror snapshots from {hostedHostLabel} do not include{' '}
+						{subTab === 'quadrant' ? 'Efficiency Quadrant' : 'Writer x Verifier Chemistry'}{' '}
+						analytics. Switch back to Local Host to inspect your local workspace analytics.
+					</p>
+					<button
+						type="button"
+						onClick={() => void selectFederationPeer(null)}
+						className="px-3 py-1.5 rounded border text-xs font-semibold"
+						style={{
+							backgroundColor: theme.colors.accentDim,
+							borderColor: theme.colors.accent,
+							color: getCrewSemanticTextColor('accent', theme, colorBlindMode),
+						}}
+						data-testid="crew-roster-analytics-switch-local-btn"
+					>
+						Switch to Local Host
+					</button>
+				</div>
+			) : subTab === 'quadrant' ? (
 				<div className="space-y-2">
 					{quadrantError && !quadrantLoading && (
 						<div
@@ -537,9 +644,11 @@ export function CrewRosterView({
 						onHorizonChange={setAnalyticsHorizon}
 						workspaceScope={analyticsScope}
 						onWorkspaceScopeChange={setAnalyticsScope}
-						banterEnabled={(settings?.defaultBanterLevel ?? 'playful') !== 'off'}
-						onSendToWatercooler={handleSendPairToWatercooler}
-						onSelectPersona={(pid) => setSelectedPersonaId(pid)}
+						banterEnabled={
+							effectiveReadOnly ? false : (settings?.defaultBanterLevel ?? 'playful') !== 'off'
+						}
+						onSendToWatercooler={effectiveReadOnly ? undefined : handleSendPairToWatercooler}
+						onSelectPersona={isViewingHostedPeer ? undefined : (pid) => setSelectedPersonaId(pid)}
 					/>
 				</div>
 			) : (
@@ -611,7 +720,7 @@ export function CrewRosterView({
 						</div>
 					</div>
 
-					{roster.length === 0 && !loading && (
+					{!isViewingHostedPeer && roster.length === 0 && !loading && (
 						<div
 							className="rounded border px-3 py-2 text-xs"
 							style={{
@@ -626,7 +735,23 @@ export function CrewRosterView({
 						</div>
 					)}
 
-					{loading && roster.length === 0 ? (
+					{isViewingHostedPeer && !effectiveLoading && effectiveRoster.length === 0 && (
+						<div
+							className="rounded border px-3 py-4 text-xs text-center space-y-2"
+							style={{
+								backgroundColor: theme.colors.bgSidebar,
+								borderColor: theme.colors.border,
+								color: theme.colors.textDim,
+							}}
+							data-testid="crew-roster-hosted-empty-notice"
+						>
+							<p>
+								No mirrored Crew roster personas are currently available from {hostedHostLabel}.
+							</p>
+						</div>
+					)}
+
+					{effectiveLoading && effectiveRoster.length === 0 ? (
 						<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3" aria-busy="true">
 							{Array.from({ length: 6 }, (_, i) => (
 								<SkeletonBox key={i} theme={theme} style={{ height: 132 }} />
@@ -661,8 +786,12 @@ export function CrewRosterView({
 											<div className="flex items-start justify-between gap-2">
 												<button
 													type="button"
-													onClick={() => setSelectedPersonaId(profile.id)}
-													className="flex items-center gap-2.5 text-left min-w-0 flex-1"
+													disabled={isViewingHostedPeer}
+													title={isViewingHostedPeer ? effectiveReadOnlyReason : undefined}
+													onClick={() => {
+														if (!isViewingHostedPeer) setSelectedPersonaId(profile.id);
+													}}
+													className="flex items-center gap-2.5 text-left min-w-0 flex-1 disabled:cursor-default"
 												>
 													<CrewAvatar
 														profile={profile}
@@ -782,15 +911,23 @@ export function CrewRosterView({
 											className="flex items-center justify-between gap-2 pt-2 border-t"
 											style={{ borderColor: theme.colors.border }}
 										>
-											<button
-												type="button"
-												onClick={() => setSelectedPersonaId(profile.id)}
-												className="text-xs font-medium hover:underline"
-												style={{ color: getCrewSemanticTextColor('accent', theme, colorBlindMode) }}
-												data-testid={`crew-open-dossier-${profile.id}`}
-											>
-												Open Dossier
-											</button>
+											{isViewingHostedPeer ? (
+												<span className="text-2xs" style={{ color: theme.colors.textDim }}>
+													Read-only mirror
+												</span>
+											) : (
+												<button
+													type="button"
+													onClick={() => setSelectedPersonaId(profile.id)}
+													className="text-xs font-medium hover:underline"
+													style={{
+														color: getCrewSemanticTextColor('accent', theme, colorBlindMode),
+													}}
+													data-testid={`crew-open-dossier-${profile.id}`}
+												>
+													Open Dossier
+												</button>
+											)}
 
 											<button
 												type="button"
@@ -927,8 +1064,12 @@ export function CrewRosterView({
 												>
 													<button
 														type="button"
-														onClick={() => setSelectedPersonaId(profile.id)}
-														className="flex items-center gap-2 text-left"
+														disabled={isViewingHostedPeer}
+														title={isViewingHostedPeer ? effectiveReadOnlyReason : undefined}
+														onClick={() => {
+															if (!isViewingHostedPeer) setSelectedPersonaId(profile.id);
+														}}
+														className="flex items-center gap-2 text-left disabled:cursor-default"
 													>
 														<CrewAvatar
 															profile={profile}
@@ -988,16 +1129,18 @@ export function CrewRosterView({
 												</td>
 												<td className="py-2 px-3 text-right">
 													<div className="inline-flex items-center gap-2">
-														<button
-															type="button"
-															onClick={() => setSelectedPersonaId(profile.id)}
-															className="text-2xs font-medium hover:underline"
-															style={{
-																color: getCrewSemanticTextColor('accent', theme, colorBlindMode),
-															}}
-														>
-															Dossier
-														</button>
+														{!isViewingHostedPeer && (
+															<button
+																type="button"
+																onClick={() => setSelectedPersonaId(profile.id)}
+																className="text-2xs font-medium hover:underline"
+																style={{
+																	color: getCrewSemanticTextColor('accent', theme, colorBlindMode),
+																}}
+															>
+																Dossier
+															</button>
+														)}
 														<button
 															type="button"
 															disabled={effectiveReadOnly}

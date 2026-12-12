@@ -8,6 +8,7 @@ import {
 	buildHardenedGitFlags,
 	buildScrubbedChildEnv,
 	CrewSetupService,
+	runSafeExecFile,
 	validateSafeReposDir,
 	type CrewExecFileRequest,
 	type CrewExecFileResult,
@@ -964,6 +965,39 @@ describe('CrewSetupService (Enablement Readiness & Host-Owned One-Click Installe
 		expect(receipt.readiness.missingComponents.some((m) => m.id === 'missing-harness-codex')).toBe(
 			true
 		);
+	});
+
+	it('never accepts a successful exit after the setup deadline and terminates stubborn children within bounded time (POSIX)', async () => {
+		if (process.platform === 'win32') return;
+
+		// Case 1: Child traps SIGTERM and exits with code 0 AFTER deadline expiry
+		const trapAndExitZero = await runSafeExecFile({
+			command: process.execPath,
+			args: [
+				'-e',
+				"process.on('SIGTERM', () => { setTimeout(() => process.exit(0), 60); }); setTimeout(() => process.exit(0), 5000);",
+			],
+			env: buildScrubbedChildEnv(configDir),
+			shell: false,
+			timeoutMs: 120,
+		});
+		expect(trapAndExitZero.exitCode).not.toBe(0);
+		expect(trapAndExitZero.timedOut).toBe(true);
+		expect(trapAndExitZero.stderr).toMatch(/timed out/i);
+
+		// Case 2: Child ignores SIGTERM completely and must be escalated to SIGKILL within bounded time
+		const t0 = Date.now();
+		const stubborn = await runSafeExecFile({
+			command: process.execPath,
+			args: ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"],
+			env: buildScrubbedChildEnv(configDir),
+			shell: false,
+			timeoutMs: 120,
+		});
+		const elapsed = Date.now() - t0;
+		expect(stubborn.exitCode).not.toBe(0);
+		expect(stubborn.timedOut).toBe(true);
+		expect(elapsed).toBeLessThan(3_000);
 	});
 
 	it('remains 100% Electron-free and dash-clean', () => {

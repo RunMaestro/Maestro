@@ -222,7 +222,7 @@ export function CrewModal({
 		void loadFederationPeers();
 		const activeDossierId =
 			useCrewStore.getState().dossierModalPersonaId ?? useCrewStore.getState().selectedPersonaId;
-		if (activeDossierId) {
+		if (activeDossierId && !useCrewStore.getState().selectedPeerId) {
 			void loadDossier(activeDossierId);
 		}
 	}, [
@@ -236,12 +236,19 @@ export function CrewModal({
 		loadDossier,
 	]);
 
-	// Hydrate Model Efficacy telemetry on open or tab-switch to Models.
+	// Hydrate Model Efficacy telemetry on open or tab-switch to Models (Local host only).
 	// Workspace scope/hash changes are already reloaded by crewStore.setWorkspaceScope/setWorkspaceHash.
 	useEffect(() => {
-		if (!isOpen || activeTab !== 'models') return;
+		if (!isOpen || activeTab !== 'models' || selectedPeerId) return;
 		void loadModelEfficacy();
-	}, [isOpen, activeTab, loadModelEfficacy]);
+	}, [isOpen, activeTab, selectedPeerId, loadModelEfficacy]);
+
+	// Close any local dossier modal immediately if switching to a read-only hosted peer mirror.
+	useEffect(() => {
+		if (selectedPeerId && dossierModalPersonaId) {
+			setDossierModalPersonaId(null);
+		}
+	}, [selectedPeerId, dossierModalPersonaId, setDossierModalPersonaId]);
 
 	// Re-hydrate scoped Crew telemetry when the active session's workspaceHash changes while open.
 	const prevWorkspaceHashRef = useRef<string | undefined>(workspaceHash);
@@ -254,7 +261,7 @@ export function CrewModal({
 		void loadPosture();
 		void loadMeter();
 		const activeDossierId = dossierModalPersonaId ?? useCrewStore.getState().selectedPersonaId;
-		if (activeDossierId) {
+		if (activeDossierId && !useCrewStore.getState().selectedPeerId) {
 			void loadDossier(activeDossierId);
 		}
 	}, [
@@ -365,6 +372,7 @@ export function CrewModal({
 
 	const handleOpenDossier = useCallback(
 		(personaId: string) => {
+			if (useCrewStore.getState().selectedPeerId) return;
 			setDossierModalPersonaId(personaId);
 		},
 		[setDossierModalPersonaId]
@@ -614,7 +622,7 @@ export function CrewModal({
 							colorBlindMode={colorBlindMode}
 							paused={isPaused}
 							boardFilterInputRef={boardFilterInputRef}
-							onOpenDossier={handleOpenDossier}
+							onOpenDossier={selectedPeerId ? undefined : handleOpenDossier}
 							onParkForTabJump={handleParkForTabJump}
 						/>
 					)}
@@ -653,7 +661,7 @@ export function CrewModal({
 
 			{dossierDetailModalSlot ?? (
 				<CrewDossierModal
-					isOpen={Boolean(isOpen && dossierModalPersonaId)}
+					isOpen={Boolean(isOpen && !selectedPeerId && dossierModalPersonaId)}
 					onClose={() => setDossierModalPersonaId(null)}
 					theme={theme}
 					colorBlindMode={colorBlindMode}

@@ -80,8 +80,9 @@ export function diagnoseTaskFaults(
 	task: CrewTaskSession,
 	graph: CrewGraphModel | null
 ): CrewFaultDiagnostic[] {
-	const gates = graph?.boardAuditGates ?? task.boardAuditGates;
-	const nodes = graph?.nodes ?? [];
+	const matchedGraph = graph && graph.taskId === task.taskId ? graph : null;
+	const gates = matchedGraph?.boardAuditGates ?? task.boardAuditGates;
+	const nodes = matchedGraph?.nodes ?? [];
 	const faults: CrewFaultDiagnostic[] = [];
 	const boardPath = task.flashmobSlug
 		? `.crew/flashmob/${task.flashmobSlug}/board.md`
@@ -237,17 +238,18 @@ export function CrewProgressBar({
 	const [expanded, setExpanded] = useState(false);
 	const [faultDrawerOpen, setFaultDrawerOpen] = useState(false);
 
-	const segments = graph?.segments ?? [];
-	const gates = graph?.boardAuditGates ?? task.boardAuditGates;
-	const nodes = graph?.nodes ?? [];
+	const matchedGraph = graph && graph.taskId === task.taskId ? graph : null;
+	const segments = matchedGraph?.segments ?? [];
+	const gates = matchedGraph?.boardAuditGates ?? task.boardAuditGates;
+	const nodes = matchedGraph?.nodes ?? [];
 	const totalTokens = task.tokensInput + task.tokensOutput;
 	const elapsedLabel = formatElapsedDurationMs(task.startedAtMs, task.endedAtMs ?? Date.now());
 	const overallPct = Math.max(
 		0,
-		Math.min(100, Math.round(graph?.overallProgressPct ?? task.progressPct))
+		Math.min(100, Math.round(matchedGraph?.overallProgressPct ?? task.progressPct))
 	);
 
-	const faults = useMemo(() => diagnoseTaskFaults(task, graph), [task, graph]);
+	const faults = useMemo(() => diagnoseTaskFaults(task, matchedGraph), [task, matchedGraph]);
 	const hasFaults = task.gateLedgerBadge === 'FAULT' || faults.length > 0;
 	const fixPrompt = useMemo(
 		() => (faults.length > 0 ? buildFaultFixPrompt(task, faults) : ''),
@@ -310,7 +312,7 @@ export function CrewProgressBar({
 					>
 						{task.title}
 					</span>
-					{graph?.activePhaseLabel && (
+					{matchedGraph?.activePhaseLabel && (
 						<span
 							className="text-2xs px-1.5 py-0.5 rounded border shrink-0"
 							style={{
@@ -319,7 +321,7 @@ export function CrewProgressBar({
 								color: theme.colors.textDim,
 							}}
 						>
-							{graph.activePhaseLabel}
+							{matchedGraph.activePhaseLabel}
 						</span>
 					)}
 				</div>

@@ -1949,4 +1949,42 @@ describe('CrewModelEfficacyView', () => {
 		);
 		expect(screen.queryByTestId('crew-models-undo-banner')).toBeNull();
 	});
+
+	it('hides local model telemetry when a hosted Federation peer is selected and lets the user switch back to Local Host', async () => {
+		const localReport = buildPopulatedReport();
+		const selectFederationPeerMock = vi.fn().mockResolvedValue(null);
+		useCrewStore.setState({
+			modelEfficacy: localReport,
+			selectedPeerId: 'peer-studio-mac',
+			federationPeers: [
+				{
+					peerId: 'peer-studio-mac',
+					hostLabel: 'studio-mac',
+					connectionState: 'connected',
+					stale: false,
+					offline: false,
+					latencyMs: 12,
+					syncedAtMs: 1_750_000_000_000,
+					activeTaskCount: 1,
+					quarantinedEnclaveCount: 0,
+				},
+			],
+			selectFederationPeer: selectFederationPeerMock,
+		});
+
+		render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+
+		expect(screen.getByTestId('crew-model-efficacy-view').getAttribute('data-ui-state')).toBe(
+			'hosted-unavailable'
+		);
+		const notice = screen.getByTestId('crew-models-hosted-unavailable');
+		expect(notice.textContent).toContain('Model Efficacy is local-only');
+		expect(notice.textContent).toContain('studio-mac');
+		expect(screen.queryByTestId('crew-models-toolbar')).toBeNull();
+		expect(screen.queryByTestId('crew-models-radar-svg')).toBeNull();
+		expect(screen.queryByTestId('crew-models-tuning-btn')).toBeNull();
+
+		fireEvent.click(screen.getByTestId('crew-models-switch-local-btn'));
+		expect(selectFederationPeerMock).toHaveBeenCalledWith(null);
+	});
 });

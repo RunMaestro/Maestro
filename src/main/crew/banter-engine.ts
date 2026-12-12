@@ -356,14 +356,16 @@ export class CrewBanterEngine {
 					return turnWsHash !== null && turnWsHash === requestedWsHash;
 				}
 				if (requestedWsContext !== null) {
-					if (turnWsContext !== null) {
-						return turnWsContext === requestedWsContext;
-					}
 					if (turnWsHash !== null) {
 						return false;
 					}
+					if (turnWsContext !== null) {
+						return turnWsContext === requestedWsContext;
+					}
+					return true;
 				}
-				return true;
+				// No workspace resolved: accept only explicitly unscoped turns so workspace history never leaks.
+				return turnWsHash === null && turnWsContext === null;
 			})
 			.slice(-4)
 			.map((turn) => ({ promptLabel: turn.promptLabel, reply: turn.reply }));

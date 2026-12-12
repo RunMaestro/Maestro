@@ -21,7 +21,7 @@
  *   `CrewSetupValidationReceipt`.
  */
 
-import { execFile } from 'child_process';
+import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -159,6 +159,7 @@ export interface CrewExecFileResult {
 	stdout: string;
 	stderr: string;
 	cancelled?: boolean;
+	timedOut?: boolean;
 }
 
 export type CrewCommandRunner = (request: CrewExecFileRequest) => Promise<CrewExecFileResult>;
@@ -436,51 +437,223 @@ export function validateSafeReposDir(
 }
 
 /**
- * Default safe host-owned `execFile` runner enforcing `shell: false` and `AbortSignal`.
+ * Default safe host-owned command runner enforcing `shell: false`, `AbortSignal`,
+ * independent deadline tracking, and bounded SIGTERM -> SIGKILL termination before settling.
  */
 export function runSafeExecFile(request: CrewExecFileRequest): Promise<CrewExecFileResult> {
 	return new Promise((resolvePromise) => {
-		const child = execFile(
-			request.command,
-			[...request.args],
-			{
+		if (request.signal?.aborted === true) {
+			resolvePromise({
+				exitCode: 1,
+				stdout: '',
+				stderr: 'Operation cancelled',
+				cancelled: true,
+				timedOut: false,
+			});
+			return;
+		}
+
+		const timeoutMs = Math.max(1, request.timeoutMs ?? 120_000);
+		const maxBuffer = MAX_SETUP_LOG_TAIL_BYTES * 2;
+		const killGraceMs = Math.min(2_000, Math.max(100, Math.floor(timeoutMs / 2)));
+		const forceSettleMs = 500;
+
+		let settled = false;
+		let timedOut = false;
+		let cancelled = false;
+		let overflowed = false;
+		const stdoutChunks: Buffer[] = [];
+		const stderrChunks: Buffer[] = [];
+		let stdoutBytes = 0;
+		let stderrBytes = 0;
+		let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+		let killTimer: ReturnType<typeof setTimeout> | null = null;
+		let forceSettleTimer: ReturnType<typeof setTimeout> | null = null;
+
+		const cleanup = (): void => {
+			if (deadlineTimer !== null) {
+				clearTimeout(deadlineTimer);
+				deadlineTimer = null;
+			}
+			if (killTimer !== null) {
+				clearTimeout(killTimer);
+				killTimer = null;
+			}
+			if (forceSettleTimer !== null) {
+				clearTimeout(forceSettleTimer);
+				forceSettleTimer = null;
+			}
+			request.signal?.removeEventListener('abort', onAbort);
+		};
+
+		const finish = (result: CrewExecFileResult): void => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			resolvePromise(result);
+		};
+
+		let child: ReturnType<typeof spawn>;
+		const onAbort = (): void => {
+			cancelled = true;
+			terminateChild();
+		};
+
+		const terminateChild = (): void => {
+			if (settled) return;
+			try {
+				child.kill('SIGTERM');
+			} catch {
+				// Ignore if child already exited
+			}
+			if (killTimer !== null) return;
+			killTimer = setTimeout(() => {
+				if (settled) return;
+				try {
+					child.kill('SIGKILL');
+				} catch {
+					// Ignore if child already exited
+				}
+				forceSettleTimer = setTimeout(() => {
+					const outStr = Buffer.concat(stdoutChunks).toString('utf8');
+					const errStr = Buffer.concat(stderrChunks).toString('utf8');
+					finish({
+						exitCode: 1,
+						stdout: outStr,
+						stderr: timedOut
+							? errStr || `Command timed out after ${timeoutMs}ms`
+							: cancelled
+								? errStr || 'Operation cancelled'
+								: errStr || `Command output exceeded maxBuffer (${maxBuffer} bytes)`,
+						cancelled: !timedOut && cancelled,
+						timedOut,
+					});
+				}, forceSettleMs);
+			}, killGraceMs);
+		};
+
+		try {
+			child = spawn(request.command, [...request.args], {
 				cwd: request.cwd,
 				env: request.env,
 				shell: false,
-				signal: request.signal,
-				timeout: request.timeoutMs ?? 120_000,
-				maxBuffer: MAX_SETUP_LOG_TAIL_BYTES * 2,
 				windowsHide: true,
-			},
-			(error, stdout, stderr) => {
-				const outStr = typeof stdout === 'string' ? stdout : String(stdout ?? '');
-				const errStr = typeof stderr === 'string' ? stderr : String(stderr ?? '');
-				if (!error) {
-					resolvePromise({ exitCode: 0, stdout: outStr, stderr: errStr });
-					return;
-				}
-				const errObj = error as NodeJS.ErrnoException & {
-					code?: number | string;
-					killed?: boolean;
-				};
-				const cancelled =
-					request.signal?.aborted === true ||
-					errObj.name === 'AbortError' ||
-					errObj.code === 'ABORT_ERR';
-				const exitCode = typeof errObj.code === 'number' ? errObj.code : 1;
-				resolvePromise({
-					exitCode,
-					stdout: outStr,
-					stderr: errStr || error.message,
-					cancelled,
-				});
+				stdio: [request.stdin !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+			});
+		} catch (err) {
+			const e = err as NodeJS.ErrnoException;
+			finish({
+				exitCode: 1,
+				stdout: '',
+				stderr: e?.message ?? String(err),
+				cancelled: Boolean(request.signal?.aborted),
+				timedOut: false,
+			});
+			return;
+		}
+
+		const appendChunk = (
+			chunk: Buffer | string,
+			target: Buffer[],
+			currentBytes: number
+		): number => {
+			const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+			if (currentBytes + buf.byteLength > maxBuffer) {
+				const remaining = Math.max(0, maxBuffer - currentBytes);
+				if (remaining > 0) target.push(buf.subarray(0, remaining));
+				overflowed = true;
+				terminateChild();
+				return maxBuffer;
 			}
-		);
+			target.push(buf);
+			return currentBytes + buf.byteLength;
+		};
+
+		child.stdout?.on('data', (chunk: Buffer | string) => {
+			stdoutBytes = appendChunk(chunk, stdoutChunks, stdoutBytes);
+		});
+		child.stderr?.on('data', (chunk: Buffer | string) => {
+			stderrBytes = appendChunk(chunk, stderrChunks, stderrBytes);
+		});
+
+		request.signal?.addEventListener('abort', onAbort, { once: true });
+
+		deadlineTimer = setTimeout(() => {
+			timedOut = true;
+			terminateChild();
+		}, timeoutMs);
+
 		if (request.stdin !== undefined && child.stdin) {
+			child.stdin.on('error', () => {
+				// Ignore EPIPE if child exits before consuming stdin
+			});
 			child.stdin.end(request.stdin, 'utf8');
 		}
-		child.on('error', () => {
-			// Handled via execFile callback
+
+		child.on('error', (err: NodeJS.ErrnoException) => {
+			const outStr = Buffer.concat(stdoutChunks).toString('utf8');
+			const errStr = Buffer.concat(stderrChunks).toString('utf8');
+			finish({
+				exitCode: 1,
+				stdout: outStr,
+				stderr: errStr || err.message,
+				cancelled: !timedOut && (cancelled || request.signal?.aborted === true),
+				timedOut,
+			});
+		});
+
+		child.on('close', (code, signal) => {
+			const outStr = Buffer.concat(stdoutChunks).toString('utf8');
+			const errStr = Buffer.concat(stderrChunks).toString('utf8');
+			if (timedOut) {
+				finish({
+					exitCode: typeof code === 'number' && code !== 0 ? code : 1,
+					stdout: outStr,
+					stderr: errStr || `Command timed out after ${timeoutMs}ms`,
+					cancelled: false,
+					timedOut: true,
+				});
+				return;
+			}
+			if (cancelled || request.signal?.aborted === true) {
+				finish({
+					exitCode: typeof code === 'number' && code !== 0 ? code : 1,
+					stdout: outStr,
+					stderr: errStr || 'Operation cancelled',
+					cancelled: true,
+					timedOut: false,
+				});
+				return;
+			}
+			if (overflowed) {
+				finish({
+					exitCode: typeof code === 'number' && code !== 0 ? code : 1,
+					stdout: outStr,
+					stderr: errStr || `Command output exceeded maxBuffer (${maxBuffer} bytes)`,
+					cancelled: false,
+					timedOut: false,
+				});
+				return;
+			}
+			if (code === 0) {
+				finish({
+					exitCode: 0,
+					stdout: outStr,
+					stderr: errStr,
+					cancelled: false,
+					timedOut: false,
+				});
+				return;
+			}
+			finish({
+				exitCode: typeof code === 'number' ? code : 1,
+				stdout: outStr,
+				stderr:
+					errStr ||
+					(signal ? `Process terminated by ${signal}` : `Process exited with code ${code ?? 1}`),
+				cancelled: false,
+				timedOut: false,
+			});
 		});
 	});
 }

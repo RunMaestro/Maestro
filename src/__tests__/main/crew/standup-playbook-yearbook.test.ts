@@ -4,6 +4,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	exportCrewDagAsPlaybook,
+	exportCrewDagAsPlaybookAsync,
 	sanitizePlaybookUntrustedText,
 } from '../../../main/crew/playbook-exporter';
 import {
@@ -16,6 +17,7 @@ import {
 	generateYearbookCard,
 } from '../../../main/crew/yearbook-generator';
 import {
+	createPlaybookRecord,
 	createPlaybookRecordAsync,
 	isStrictlyContainedPath,
 	isValidPlaybookFilename,
@@ -704,13 +706,27 @@ describe('Phase 8A: Playbook Exporter & Path Containment (Floor #9)', () => {
 
 		// Also enforce expectedContentFingerprint on single-file outputPath saves
 		const singleFilePath = path.join(autoRunDir, 'single-export.md');
+		const previewSingle = exportCrewDagAsPlaybook({
+			taskId: 'task-pass-01',
+			sessionId: 'session-fp-01',
+			playbookName: 'Auth Hardening',
+			outputPath: singleFilePath,
+			dryRun: true,
+			task: makePassingTask(),
+			graph: makePassingGraph(),
+			board: initialBoard,
+			nowMs: NOW_MS,
+		});
+		expect(previewSingle.ok).toBe(true);
+		expect(previewSingle.contentFingerprint).toMatch(/^[a-f0-9]{64}$/);
+
 		const staleSingleSave = exportCrewDagAsPlaybook({
 			taskId: 'task-pass-01',
 			sessionId: 'session-fp-01',
 			playbookName: 'Auth Hardening',
 			outputPath: singleFilePath,
 			dryRun: false,
-			expectedContentFingerprint: preview1.contentFingerprint,
+			expectedContentFingerprint: previewSingle.contentFingerprint,
 			task: makePassingTask(),
 			graph: makePassingGraph(),
 			board: mutatedBoard,
@@ -719,6 +735,22 @@ describe('Phase 8A: Playbook Exporter & Path Containment (Floor #9)', () => {
 		expect(staleSingleSave.ok).toBe(false);
 		expect(staleSingleSave.errorCode).toBe('CONTENT_CHANGED');
 		expect(fs.existsSync(singleFilePath)).toBe(false);
+
+		const confirmedSingleSave = exportCrewDagAsPlaybook({
+			taskId: 'task-pass-01',
+			sessionId: 'session-fp-01',
+			playbookName: 'Auth Hardening',
+			outputPath: singleFilePath,
+			dryRun: false,
+			expectedContentFingerprint: previewSingle.contentFingerprint,
+			task: makePassingTask(),
+			graph: makePassingGraph(),
+			board: initialBoard,
+			nowMs: NOW_MS,
+		});
+		expect(confirmedSingleSave.ok).toBe(true);
+		expect(fs.existsSync(singleFilePath)).toBe(true);
+		fs.unlinkSync(singleFilePath);
 
 		// 4. Re-preview on the mutated board produces a new fingerprint, and confirming with it succeeds
 		const preview2 = exportCrewDagAsPlaybook({
@@ -755,6 +787,244 @@ describe('Phase 8A: Playbook Exporter & Path Containment (Floor #9)', () => {
 			expect(fs.existsSync(path.join(autoRunDir, wf.relativePath))).toBe(true);
 		}
 		expect(readPlaybooksForSession(userDataDir, 'session-fp-01')).toHaveLength(1);
+	});
+
+	it('enforces pass on all board audit gates, neutral sanitized default name, session root containment, non-dir preflight, userData anchoring, and async lock serialization', async () => {
+		// 1. Require 'pass' (reject 'unknown' and 'fail') on every required board audit gate
+		const unknownTaskGate = exportCrewDagAsPlaybook({
+			taskId: 'task-pass-01',
+			dryRun: true,
+			task: makePassingTask({
+				boardAuditGates: {
+					disjointOwnership: 'unknown',
+					verified1to4: 'pass',
+					idempotentBoard: 'pass',
+				},
+			}),
+			graph: makePassingGraph(),
+		});
+		expect(unknownTaskGate.ok).toBe(false);
+		expect(unknownTaskGate.errorCode).toBe('TASK_NOT_PASSING');
+
+		const unknownGraphGate = exportCrewDagAsPlaybook({
+			taskId: 'task-pass-01',
+			dryRun: true,
+			task: makePassingTask(),
+			graph: makePassingGraph({
+				boardAuditGates: {
+					disjointOwnership: 'pass',
+					verified1to4: 'unknown',
+					idempotentBoard: 'pass',
+				},
+			}),
+		});
+		expect(unknownGraphGate.ok).toBe(false);
+		expect(unknownGraphGate.errorCode).toBe('TASK_NOT_PASSING');
+
+		// 2. Neutral default name when sanitized: true and playbookName is omitted
+		const secretTitleTask = makePassingTask({ title: 'Project Falcon Confidential Rewrite' });
+		const sanitizedDefault = exportCrewDagAsPlaybook({
+			taskId: 'task-pass-01',
+			dryRun: true,
+			sanitized: true,
+			task: secretTitleTask,
+			graph: makePassingGraph(),
+			nowMs: NOW_MS,
+		});
+		expect(sanitizedDefault.ok).toBe(true);
+		expect(sanitizedDefault.playbookName).toBe('Crew Draft Playbook');
+		expect(sanitizedDefault.writtenFiles[0].relativePath).toMatch(/^crew-draft-playbook\//);
+		expect(sanitizedDefault.writtenFiles[0].previewMarkdown).not.toContain('Project Falcon');
+
+		// Non-sanitized default still uses task title; explicit sanitized name is preserved
+		const unsanitizedDefault = exportCrewDagAsPlaybook({
+			taskId: 'task-pass-01',
+			dryRun: true,
+			sanitized: false,
+			task: secretTitleTask,
+			graph: makePassingGraph(),
+			nowMs: NOW_MS,
+		});
+		expect(unsanitizedDefault.ok).toBe(true);
+		expect(unsanitizedDefault.playbookName).toContain('Project Falcon');
+
+		const sanitizedExplicit = exportCrewDagAsPlaybook({
+			taskId: 'task-pass-01',
+			dryRun: true,
+			sanitized: true,
+			playbookName: 'Custom Safe Runbook',
+			task: secretTitleTask,
+			graph: makePassingGraph(),
+			nowMs: NOW_MS,
+		});
+		expect(sanitizedExplicit.ok).toBe(true);
+		expect(sanitizedExplicit.playbookName).toBe('Custom Safe Runbook');
+
+		// 3. Reject non-directory intermediate components during dry-run preflight
+		const preflightDir = path.join(tmpRoot, 'preflight-nondir');
+		fs.mkdirSync(preflightDir, { recursive: true });
+		fs.writeFileSync(path.join(preflightDir, 'blocked-slug'), 'not-a-directory', 'utf8');
+		const nonDirCheck = resolveSafePlaybookPath(preflightDir, ['blocked-slug', '01-wave-1.md']);
+		expect(nonDirCheck.ok).toBe(false);
+		if (!nonDirCheck.ok) {
+			expect(nonDirCheck.errorCode).toBe('IO_ERROR');
+		}
+
+		// 4. Register only files strictly contained under the session's Auto Run root
+		const userDataDir = path.join(tmpRoot, 'userdata-root-check');
+		const sessionRootA = path.join(tmpRoot, 'autorun-root-a');
+		const outsideTargetB = path.join(tmpRoot, 'autorun-outside-b');
+		const nestedInsideA = path.join(sessionRootA, 'crew-exports');
+		fs.mkdirSync(userDataDir, { recursive: true });
+		fs.mkdirSync(sessionRootA, { recursive: true });
+		fs.mkdirSync(outsideTargetB, { recursive: true });
+		fs.mkdirSync(nestedInsideA, { recursive: true });
+		fs.writeFileSync(
+			path.join(userDataDir, 'maestro-sessions.json'),
+			JSON.stringify({
+				sessions: [
+					{
+						id: 'sess-root-a',
+						name: 'Session A',
+						toolType: 'claude-code',
+						cwd: sessionRootA,
+						projectRoot: sessionRootA,
+						autoRunFolderPath: sessionRootA,
+					},
+				],
+			}),
+			'utf8'
+		);
+
+		const outsideExport = await exportCrewDagAsPlaybookAsync({
+			taskId: 'task-pass-01',
+			sessionId: 'sess-root-a',
+			playbookName: 'Outside Export',
+			targetFolder: outsideTargetB,
+			userDataDir,
+			task: makePassingTask(),
+			graph: makePassingGraph(),
+			nowMs: NOW_MS,
+		});
+		expect(outsideExport.ok).toBe(true);
+		expect(outsideExport.playbookId).toBeNull();
+		expect(readPlaybooksForSession(userDataDir, 'sess-root-a')).toHaveLength(0);
+		for (const wf of outsideExport.writtenFiles) {
+			expect(fs.existsSync(path.join(outsideTargetB, wf.relativePath))).toBe(true);
+		}
+
+		const nestedExport = await exportCrewDagAsPlaybookAsync({
+			taskId: 'task-pass-01',
+			sessionId: 'sess-root-a',
+			playbookName: 'Nested Export',
+			targetFolder: nestedInsideA,
+			userDataDir,
+			task: makePassingTask(),
+			graph: makePassingGraph(),
+			nowMs: NOW_MS + 1,
+		});
+		expect(nestedExport.ok).toBe(true);
+		expect(nestedExport.playbookId).toBeTruthy();
+		const registered = readPlaybooksForSession(userDataDir, 'sess-root-a');
+		expect(registered).toHaveLength(1);
+		expect(registered[0].documents[0].filename).toMatch(/^crew-exports\/nested-export\/01-wave-1$/);
+
+		// 5. Anchor session metadata containment at userData, rejecting symlinked <userData>/playbooks
+		const symUserData = path.join(tmpRoot, 'userdata-sym');
+		const symOutside = path.join(tmpRoot, 'outside-playbooks');
+		fs.mkdirSync(symUserData, { recursive: true });
+		fs.mkdirSync(symOutside, { recursive: true });
+		let canCreateDirSymlink = false;
+		try {
+			fs.symlinkSync(symOutside, path.join(symUserData, 'playbooks'), 'dir');
+			canCreateDirSymlink = true;
+		} catch {
+			canCreateDirSymlink = false;
+		}
+		if (canCreateDirSymlink) {
+			expect(() => readPlaybooksForSession(symUserData, 'sess-sym')).toThrow(/symlink/i);
+			expect(() =>
+				createPlaybookRecord(symUserData, 'sess-sym', {
+					name: 'Blocked',
+					documents: [],
+					prompt: '',
+				})
+			).toThrow(/symlink/i);
+			const symExport = await exportCrewDagAsPlaybookAsync({
+				taskId: 'task-pass-01',
+				sessionId: 'sess-sym',
+				playbookName: 'Blocked Symlink Metadata',
+				targetFolder: sessionRootA,
+				userDataDir: symUserData,
+				task: makePassingTask(),
+				graph: makePassingGraph(),
+				nowMs: NOW_MS,
+			});
+			expect(symExport.ok).toBe(false);
+			expect(fs.readdirSync(symOutside)).toEqual([]);
+		}
+
+		// 6. Concurrent exportCrewDagAsPlaybookAsync + locked desktop mutation serialize under a barrier
+		let releaseBarrier!: () => void;
+		const desktopReadReached = new Promise<void>((resolve) => {
+			void resolve;
+		});
+		let signalDesktopInLock!: () => void;
+		const desktopInLock = new Promise<void>((resolve) => {
+			signalDesktopInLock = resolve;
+		});
+		const barrier = new Promise<void>((resolve) => {
+			releaseBarrier = resolve;
+		});
+		void desktopReadReached;
+
+		const desktopTask = mutatePlaybooksForSession(userDataDir, 'sess-barrier', async (existing) => {
+			signalDesktopInLock();
+			await barrier;
+			const added = {
+				id: 'desktop-barrier-1',
+				name: 'Desktop Barrier Playbook',
+				createdAt: NOW_MS,
+				updatedAt: NOW_MS,
+				documents: [],
+				loopEnabled: false,
+				maxLoops: null,
+				prompt: '',
+				taskSelectionMode: 'task' as const,
+			};
+			return { next: [...existing, added], result: added };
+		});
+
+		await desktopInLock;
+		let crewFinishedBeforeBarrier = false;
+		const crewTask = exportCrewDagAsPlaybookAsync({
+			taskId: 'task-pass-01',
+			sessionId: 'sess-barrier',
+			playbookName: 'Crew Barrier Draft',
+			targetFolder: sessionRootA,
+			userDataDir,
+			task: makePassingTask(),
+			graph: makePassingGraph(),
+			nowMs: NOW_MS + 2,
+		}).then((res) => {
+			crewFinishedBeforeBarrier = true;
+			return res;
+		});
+
+		// Yield microtasks: Crew async registration must wait for the session metadata lock.
+		await new Promise((r) => setTimeout(r, 15));
+		expect(crewFinishedBeforeBarrier).toBe(false);
+
+		releaseBarrier();
+		const [desktopRes, crewRes] = await Promise.all([desktopTask, crewTask]);
+		expect(desktopRes.id).toBe('desktop-barrier-1');
+		expect(crewRes.ok).toBe(true);
+		expect(crewRes.playbookId).toBeTruthy();
+		const merged = readPlaybooksForSession(userDataDir, 'sess-barrier');
+		expect(merged.map((p) => p.name).sort()).toEqual([
+			'Crew Barrier Draft',
+			'Desktop Barrier Playbook',
+		]);
 	});
 });
 

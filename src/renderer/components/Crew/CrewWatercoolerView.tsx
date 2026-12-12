@@ -120,6 +120,12 @@ export function CrewWatercoolerView({
 	const localInferenceActive =
 		storeSettings?.localInference?.enabled === true &&
 		Boolean(storeSettings.localInference.model?.trim());
+	const aiSpicedBanterEnabled = storeSettings?.banterMode === 'ai_spiced';
+	const configuredCliProvider = storeSettings?.spotlightProvider?.trim() || 'auto';
+	const cliProviderLabel =
+		configuredCliProvider === 'auto'
+			? 'configured CLI AI provider (zero-tool)'
+			: `${configuredCliProvider} CLI provider (zero-tool)`;
 
 	const effectiveRoster: CrewPersonaProfile[] = useMemo(() => {
 		if (rosterOverride) return rosterOverride;
@@ -447,7 +453,9 @@ export function CrewWatercoolerView({
 								<Cpu className="w-3 h-3" aria-hidden="true" />
 								{localInferenceActive
 									? `Local AI (${storeSettings?.localInference?.model}) · Non-VV`
-									: '$0 deterministic default · Non-VV'}
+									: aiSpicedBanterEnabled
+										? `External CLI AI (${cliProviderLabel}) · Non-VV`
+										: 'Quick banter: $0 deterministic default · Chat may use CLI AI · Non-VV'}
 							</span>
 							{!localInferenceActive && (
 								<button
@@ -830,6 +838,38 @@ export function CrewWatercoolerView({
 									</p>
 								</div>
 							)}
+
+							{/* Pre-send AI Synthesis Disclosure for Interactive Chat */}
+							<div
+								className="flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-2xs"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: localInferenceActive ? theme.colors.border : warningColor,
+									color: theme.colors.textDim,
+								}}
+								data-testid="crew-watercooler-composer-disclosure"
+							>
+								<span className="inline-flex items-center gap-1.5">
+									<Cpu
+										className="w-3 h-3 shrink-0"
+										style={{ color: localInferenceActive ? accentText : warningText }}
+										aria-hidden="true"
+									/>
+									{localInferenceActive ? (
+										<span>
+											Interactive chat routes to Local AI ({storeSettings?.localInference?.model})
+											over loopback, with $0 deterministic Studio Voice fallback if offline.
+										</span>
+									) : (
+										<span>
+											Interactive chat and starters send your message to an external{' '}
+											<strong style={{ color: theme.colors.textMain }}>{cliProviderLabel}</strong>{' '}
+											for AI synthesis when available (read-only), or fall back to $0 deterministic
+											Studio Voice if unavailable.
+										</span>
+									)}
+								</span>
+							</div>
 
 							{/* Interactive Chat Composer */}
 							<form

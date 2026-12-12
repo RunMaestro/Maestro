@@ -213,4 +213,40 @@ describe('CrewProgressBar Fault Diagnostics & Resolution', () => {
 
 		expect(screen.queryByTestId('crew-board-audit-gates')).toBeNull();
 	});
+
+	it('rejects a stale graph whose taskId does not match the displayed task', () => {
+		const staleGraphA = makeFaultGraph(); // taskId = 'ws-1:auth-hardening', has FAULT gates & blocked neckbeard
+		const taskB = makeFaultTask({
+			taskId: 'ws-2:billing-cleanup',
+			flashmobSlug: 'billing-cleanup',
+			title: 'Billing Cleanup FlashMob',
+			status: 'running',
+			progressPct: 75,
+			gateLedgerBadge: 'BULLETPROOF',
+			boardAuditGates: {
+				disjointOwnership: 'pass',
+				verified1to4: 'pass',
+				idempotentBoard: 'pass',
+			},
+		});
+
+		// Pure diagnostic helper ignores mismatched graph A and reports 0 faults for clean task B
+		expect(diagnoseTaskFaults(taskB, staleGraphA)).toEqual([]);
+
+		// Component uses task B's own progress/gates/badge and ignores stale graph A's segments/phase/nodes
+		const { container } = render(
+			<CrewProgressBar theme={mockTheme} colorBlindMode={false} task={taskB} graph={staleGraphA} />
+		);
+
+		const bar = screen.getByTestId('crew-progress-bar');
+		expect(bar.textContent).toContain('Billing Cleanup FlashMob');
+		expect(bar.textContent).toContain('75%');
+		expect(bar.textContent).not.toContain('Blocked on Gate');
+		expect(bar.textContent).not.toContain('40%');
+		expect(screen.getByTestId('crew-gate-ledger-badge').textContent).toContain('BULLETPROOF');
+		expect(screen.queryByTestId('crew-progress-expand-toggle')).toBeNull();
+		expect(container.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe(
+			'75'
+		);
+	});
 });

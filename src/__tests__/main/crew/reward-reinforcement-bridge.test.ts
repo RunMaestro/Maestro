@@ -288,6 +288,103 @@ module.exports = {
 		clearTimeout(tickTimer);
 		expect(timerTickedWhileRunning).toBe(true);
 		expect(timeoutReceipt.status).toBe('error');
+		expect(timeoutReceipt.detail).toMatch(/unresolved/i);
 		expect(timeoutReceipt.detail).toMatch(/timed out/i);
+		expect(timeoutReceipt.detail).not.toMatch(/declined/i);
+	});
+
+	it('waits for child termination with SIGKILL escalation on timeout and reports unresolved instead of recorded or declined (POSIX)', async () => {
+		if (process.platform === 'win32') return;
+		const reposDir = path.join(tempDir, 'repos');
+		const cfgDir = path.join(tempDir, 'cfg-term');
+		fs.mkdirSync(cfgDir, { recursive: true });
+		const pidFile = path.join(cfgDir, 'child.pid');
+		const lateMarkerFile = path.join(cfgDir, 'late-mutation.txt');
+
+		// Case 1: Child traps SIGTERM and ignores it while trying to mutate disk later
+		const hooksDir = path.join(reposDir, 'NeckBeard', 'hooks');
+		fs.mkdirSync(hooksDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(hooksDir, 'memory.js'),
+			`'use strict';
+const fs = require('fs');
+const path = require('path');
+process.on('SIGTERM', () => {});
+module.exports = {
+  recordGrpoSignal(_sig, _opts, env) {
+    fs.writeFileSync(path.join(env.CREW_CONFIG_DIR, 'child.pid'), String(process.pid), 'utf8');
+    setTimeout(() => {
+      fs.writeFileSync(path.join(env.CREW_CONFIG_DIR, 'late-mutation.txt'), 'mutated', 'utf8');
+      process.exit(0);
+    }, 5000);
+    // Keep process alive past timeout until SIGKILL
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);
+  },
+  addMemory() {},
+};`,
+			'utf8'
+		);
+
+		const t0 = Date.now();
+		const receipt = await dispatchAwardToCrewReinforcement({
+			personaId: 'neckbeard',
+			stamp: 'MVP',
+			note: 'Stubborn child termination test',
+			reposDir,
+			configDirOverride: cfgDir,
+			timeoutMs: 120,
+		});
+		const elapsed = Date.now() - t0;
+
+		expect(receipt.status).toBe('error');
+		expect(receipt.detail).toMatch(/unresolved/i);
+		expect(receipt.detail).not.toMatch(/declined/i);
+		expect(elapsed).toBeLessThan(3_000);
+		expect(fs.existsSync(lateMarkerFile)).toBe(false);
+
+		// Confirm child PID is actually terminated before dispatch resolved
+		if (fs.existsSync(pidFile)) {
+			const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+			expect(Number.isInteger(pid) && pid > 0).toBe(true);
+			expect(() => process.kill(pid, 0)).toThrow();
+		}
+
+		// Case 2: Child traps SIGTERM and exits 0 after deadline must NEVER report recorded
+		const rainHooksDir = path.join(reposDir, 'RainMaker', 'hooks');
+		fs.mkdirSync(rainHooksDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(rainHooksDir, 'memory.js'),
+			`'use strict';
+process.on('SIGTERM', () => {
+  setTimeout(() => {
+    process.stdout.write(JSON.stringify({ ok: true, engine: 'hooks/memory.js', bucket: 'preferences', grpoDelta: 1 }));
+    process.exit(0);
+  }, 40);
+});
+module.exports = {
+  recordGrpoSignal() {
+    const start = Date.now();
+    // Wait asynchronously via nested event-loop block is not needed; spin briefly would block SIGTERM,
+    // so keep running with active timer via sync wrapper? Instead use top-level timer wait before exit.
+    return { id: 'pending' };
+  },
+  addMemory() {
+    // Keep child alive via unref=false timer after module exports return
+    setTimeout(() => {}, 5000);
+  },
+};`,
+			'utf8'
+		);
+		const lateExitReceipt = await dispatchAwardToCrewReinforcement({
+			personaId: 'rainmaker',
+			stamp: 'MVP',
+			note: 'Late exit 0 test',
+			reposDir,
+			configDirOverride: cfgDir,
+			timeoutMs: 120,
+		});
+		expect(lateExitReceipt.status).toBe('error');
+		expect(lateExitReceipt.detail).toMatch(/unresolved/i);
+		expect(lateExitReceipt.detail).not.toMatch(/declined/i);
 	});
 });

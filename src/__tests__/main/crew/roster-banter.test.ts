@@ -604,4 +604,110 @@ describe('CrewRosterService & Playful Banter Engine (INV-CREW-FUN-01)', () => {
 		expect(capturedPrompts[0]).not.toContain('ALPHA_ONLY_HISTORY_TOKEN');
 		expect(capturedPrompts[0]).not.toContain('UNTAGGED_HISTORY_TOKEN');
 	});
+
+	it('does not reuse workspace-tagged history when no workspace is resolved', async () => {
+		const capturedPrompts: string[] = [];
+		const engine = new CrewBanterEngine({
+			cacheDb,
+			synthesizer: {
+				resolveAgent: () => ({ id: 'local-inference', noToolsArgs: ['--local-zero-tools'] }),
+				groom: async (req: ZeroToolGroomRequest) => {
+					capturedPrompts.push(req.prompt);
+					return 'Unscoped watercooler reply.';
+				},
+			},
+		});
+
+		const res = await engine.generate({
+			kind: 'watercooler',
+			persona: edgelord,
+			globalBanterLevel: 'playful',
+			allowAiBanter: true,
+			requestAi: true,
+			userMessage: 'Any general advice today?',
+			recentTurns: [
+				{
+					promptLabel: 'Workspace A question',
+					reply: 'WS_ALPHA_PRIVATE_TURN',
+					workspaceHash: 'ws-alpha',
+				},
+				{
+					promptLabel: 'Workspace B ref question',
+					reply: 'WS_BETA_RECEIPT_TURN',
+					receiptRefs: ['workspace:ws-beta'],
+				},
+				{
+					promptLabel: 'Workspace C context question',
+					reply: 'WS_GAMMA_CONTEXT_TURN',
+					workspaceContext: 'GammaRepo',
+				},
+				{
+					promptLabel: 'Unscoped intro',
+					reply: 'EXPLICIT_UNSCOPED_TURN',
+				},
+			],
+			nowMs: 1_760_000_030_000,
+		});
+
+		expect(res.ok).toBe(true);
+		expect(capturedPrompts).toHaveLength(1);
+		expect(capturedPrompts[0]).toContain('EXPLICIT_UNSCOPED_TURN');
+		expect(capturedPrompts[0]).not.toContain('WS_ALPHA_PRIVATE_TURN');
+		expect(capturedPrompts[0]).not.toContain('WS_BETA_RECEIPT_TURN');
+		expect(capturedPrompts[0]).not.toContain('WS_GAMMA_CONTEXT_TURN');
+	});
+
+	it('excludes withheld regulated workspace commendations and banter from getSocialStats', () => {
+		const roster = new CrewRosterService(cacheDb);
+		roster.addKudos('edgelord', 'Commercial win', {
+			stamp: 'MVP',
+			workspaceHash: 'ws-commercial-1111',
+			nowMs: 1_000,
+		});
+		roster.addKudos('edgelord', 'Regulated enclave secret win', {
+			stamp: 'Promoted',
+			workspaceHash: 'ws-regulated-9999',
+			nowMs: 2_000,
+		});
+		roster.addKudos('edgelord', 'General unscoped praise', {
+			workspaceHash: null,
+			nowMs: 1_500,
+		});
+
+		cacheDb.insertBanterEvent({
+			banterId: 'banter-reg-1',
+			personaId: 'edgelord',
+			alterEgoId: 'edgelord-canonical',
+			kind: 'roast',
+			mode: 'deterministic',
+			promptLabel: 'Regulated roast',
+			reply: 'Regulated reply secret',
+			receiptRefsJson: JSON.stringify(['workspace:ws-regulated-9999']),
+			createdAtMs: 2_500,
+		});
+		cacheDb.insertBanterEvent({
+			banterId: 'banter-comm-1',
+			personaId: 'edgelord',
+			alterEgoId: 'edgelord-canonical',
+			kind: 'roast',
+			mode: 'deterministic',
+			promptLabel: 'Commercial roast',
+			reply: 'Commercial reply',
+			receiptRefsJson: JSON.stringify(['workspace:ws-commercial-1111']),
+			createdAtMs: 2_400,
+		});
+
+		const social = roster.getSocialStats('edgelord', 20, {
+			excludeWorkspaceHashes: new Set(['ws-regulated-9999']),
+		});
+		expect(social.kudosCount).toBe(2);
+		expect(social.commendations.map((c) => c.note)).toEqual([
+			'General unscoped praise',
+			'Commercial win',
+		]);
+		expect(social.managerStamp?.label).toBe('MVP');
+		expect(social.banterCount).toBe(1);
+		expect(social.roastsSurvivedCount).toBe(1);
+		expect(social.recentBanter.map((b) => b.banterId)).toEqual(['banter-comm-1']);
+	});
 });

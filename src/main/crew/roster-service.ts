@@ -30,6 +30,7 @@ import type {
 	CrewRigorLevel,
 } from '../../shared/crew/types';
 import { generateUUID } from '../../shared/uuid';
+import { extractBanterWorkspaceHash } from './banter-engine';
 import type { CrewCacheDB, CrewRosterPrefRow } from './crew-cache-db';
 import { redactCrewText } from './dlp-redactor';
 import type { WorkspaceSidecarsSnapshot } from './ingestors/sidecar-reader';
@@ -57,6 +58,34 @@ export interface AddKudosOptions {
 	taskTitle?: string | null;
 	reinforcement?: CrewRewardReinforcementReceipt | null;
 	nowMs?: number;
+}
+
+export interface GetSocialStatsOptions {
+	/** Workspace hashes belonging to withheld/regulated compartments that must never appear. */
+	excludeWorkspaceHashes?: ReadonlySet<string>;
+	/** Optional commercial workspace hash filter (keeps matching workspace rows and unscoped rows). */
+	workspaceHash?: string | null;
+}
+
+function isWorkspaceHashExcluded(
+	workspaceHash: string | null | undefined,
+	excluded?: ReadonlySet<string>
+): boolean {
+	if (!workspaceHash || !excluded || excluded.size === 0) return false;
+	const trimmed = workspaceHash.trim();
+	if (!trimmed) return false;
+	const lower = trimmed.toLowerCase();
+	return excluded.has(trimmed) || excluded.has(lower) || excluded.has(lower.slice(0, 16));
+}
+
+function matchesWorkspaceHash(
+	candidate: string | null | undefined,
+	targetWorkspaceHash: string
+): boolean {
+	if (!candidate) return false;
+	const c = candidate.trim().toLowerCase();
+	const t = targetWorkspaceHash.trim().toLowerCase();
+	return c === t || c.slice(0, 16) === t.slice(0, 16);
 }
 
 export interface MergeRosterOptions {
@@ -415,12 +444,63 @@ export class CrewRosterService {
 
 	/**
 	 * Build `CrewDossierSocialStats` strictly from isolated `INV-CREW-FUN-01` tables
-	 * (`crew_commendations` + `crew_banter_history`).
+	 * (`crew_commendations` + `crew_banter_history`), excluding any rows tagged with
+	 * withheld regulated workspaces.
 	 */
-	getSocialStats(personaId: string, limit = 20): CrewDossierSocialStats {
+	getSocialStats(
+		personaId: string,
+		limit = 20,
+		options: GetSocialStatsOptions = {}
+	): CrewDossierSocialStats {
 		const id = assertValidPersonaId(personaId);
-		const commRows = this.cacheDb.listCommendations(id, Math.max(limit, 50));
-		const banterRows = this.cacheDb.listBanterHistory(id, Math.max(limit, 50));
+		const fetchCap = Math.max(limit, 500);
+		const rawCommRows = this.cacheDb.listCommendations(id, fetchCap);
+		const rawBanterRows = this.cacheDb.listBanterHistory(id, fetchCap);
+		const excluded = options.excludeWorkspaceHashes;
+		const targetWorkspaceHash = options.workspaceHash?.trim() || null;
+
+		const commRows = rawCommRows.filter((row) => {
+			if (isWorkspaceHashExcluded(row.workspaceHash, excluded)) {
+				return false;
+			}
+			if (
+				targetWorkspaceHash !== null &&
+				row.workspaceHash !== null &&
+				row.workspaceHash.trim().length > 0 &&
+				!matchesWorkspaceHash(row.workspaceHash, targetWorkspaceHash)
+			) {
+				return false;
+			}
+			return true;
+		});
+
+		const parsedBanterRows = rawBanterRows
+			.map((b) => {
+				let receiptRefs: string[] = [];
+				try {
+					const parsed: unknown = JSON.parse(b.receiptRefsJson);
+					if (Array.isArray(parsed)) {
+						receiptRefs = parsed.filter((x): x is string => typeof x === 'string');
+					}
+				} catch {
+					receiptRefs = [];
+				}
+				return { row: b, receiptRefs };
+			})
+			.filter(({ receiptRefs }) => {
+				const banterWsHash = extractBanterWorkspaceHash(receiptRefs);
+				if (isWorkspaceHashExcluded(banterWsHash, excluded)) {
+					return false;
+				}
+				if (
+					targetWorkspaceHash !== null &&
+					banterWsHash !== null &&
+					!matchesWorkspaceHash(banterWsHash, targetWorkspaceHash)
+				) {
+					return false;
+				}
+				return true;
+			});
 
 		const commendations: CrewCommendation[] = commRows.slice(0, limit).map((r) => {
 			let reinforcement: CrewRewardReinforcementReceipt | null = null;
@@ -458,17 +538,9 @@ export class CrewRosterService {
 				}
 			: null;
 
-		const recentBanter: CrewBanterEvent[] = banterRows.slice(0, limit).map((b) => {
-			let receiptRefs: string[] = [];
-			try {
-				const parsed: unknown = JSON.parse(b.receiptRefsJson);
-				if (Array.isArray(parsed)) {
-					receiptRefs = parsed.filter((x): x is string => typeof x === 'string');
-				}
-			} catch {
-				receiptRefs = [];
-			}
-			return {
+		const recentBanter: CrewBanterEvent[] = parsedBanterRows
+			.slice(0, limit)
+			.map(({ row: b, receiptRefs }) => ({
 				banterId: b.banterId,
 				personaId: b.personaId,
 				alterEgoId: b.alterEgoId,
@@ -479,15 +551,14 @@ export class CrewRosterService {
 				receiptRefs,
 				nonVvBadge: true,
 				createdAtMs: b.createdAtMs,
-			};
-		});
+			}));
 
-		const roastsSurvivedCount = banterRows.filter((b) => b.kind === 'roast').length;
+		const roastsSurvivedCount = parsedBanterRows.filter(({ row: b }) => b.kind === 'roast').length;
 
 		return {
 			kudosCount: commRows.length,
 			roastsSurvivedCount,
-			banterCount: banterRows.length,
+			banterCount: parsedBanterRows.length,
 			managerStamp,
 			commendations,
 			recentBanter,

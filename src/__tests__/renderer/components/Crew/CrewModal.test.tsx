@@ -19,13 +19,15 @@ vi.mock('../../../../renderer/components/Crew/CrewStageView', () => ({
 		onOpenDossier,
 	}: {
 		boardFilterInputRef?: React.RefObject<HTMLInputElement>;
-		onOpenDossier: (id: string) => void;
+		onOpenDossier?: (id: string) => void;
 	}) => (
-		<div data-testid="mock-crew-stage-view">
+		<div data-testid="mock-crew-stage-view" data-has-open-dossier={String(Boolean(onOpenDossier))}>
 			<input ref={boardFilterInputRef} aria-label="Filter board posts" />
-			<button type="button" onClick={() => onOpenDossier('hipster')}>
-				Open Mock Dossier
-			</button>
+			{onOpenDossier && (
+				<button type="button" onClick={() => onOpenDossier('hipster')}>
+					Open Mock Dossier
+				</button>
+			)}
 		</div>
 	),
 }));
@@ -773,5 +775,54 @@ describe('CrewModal & buildCrewCommands', () => {
 		// Third Escape parks Crew HQ
 		fireEvent.keyDown(window, { key: 'Escape' });
 		expect(onClose).toHaveBeenCalledTimes(1);
+	});
+
+	it('omits local dossier actions and skips local Model Efficacy fetch when a hosted Federation peer is selected', () => {
+		useCrewStore.setState({
+			activeTab: 'stage',
+			selectedPeerId: 'peer-studio-mac',
+			federationPeers: [
+				{
+					peerId: 'peer-studio-mac',
+					hostLabel: 'studio-mac',
+					connectionState: 'connected',
+					stale: false,
+					offline: false,
+					latencyMs: 14,
+					syncedAtMs: 1_750_000_000_000,
+					activeTaskCount: 1,
+					quarantinedEnclaveCount: 0,
+				},
+			],
+			dossierModalPersonaId: 'hipster',
+		});
+
+		render(
+			<LayerStackProvider>
+				<CrewModal
+					theme={mockTheme}
+					isOpen={true}
+					onClose={vi.fn()}
+					setupBannerSlot={<div />}
+					rosterTabSlot={<div />}
+					modelsTabSlot={<div data-testid="mock-models-slot" />}
+					watercoolerTabSlot={<div />}
+					dossierDetailModalSlot={<div />}
+				/>
+			</LayerStackProvider>
+		);
+
+		// Hosted Stage receives no local onOpenDossier handler and clears any open local dossier modal
+		expect(screen.getByTestId('mock-crew-stage-view').getAttribute('data-has-open-dossier')).toBe(
+			'false'
+		);
+		expect(screen.queryByText('Open Mock Dossier')).toBeNull();
+		expect(useCrewStore.getState().dossierModalPersonaId).toBeNull();
+
+		// Switching to Models tab while inspecting a hosted peer does NOT fire local loadModelEfficacy
+		loadModelEfficacyMock.mockClear();
+		fireEvent.click(screen.getByTestId('crew-modal-tabs-models'));
+		expect(screen.getByTestId('mock-models-slot')).toBeTruthy();
+		expect(loadModelEfficacyMock).not.toHaveBeenCalled();
 	});
 });

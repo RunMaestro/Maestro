@@ -966,4 +966,188 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 				})
 		).not.toThrow();
 	});
+
+	it('normalizes and validates workspaceHash before dispatch, journal writes, lookups, and durable recovery', async () => {
+		let execCalls = 0;
+		const execRunner: CrewCliExecRunner = async () => {
+			execCalls += 1;
+			return { exitCode: 0, stdout: '{"ok":true}', stderr: '', timedOut: false, notFound: false };
+		};
+
+		const liveCard: CrewPushbackItem = {
+			pushbackId: 'PB-WS-NORM',
+			taskId: 't-ws',
+			effortId: 'EFF-WS',
+			workspaceHash: '  ws-canonical  ',
+			workspaceLabel: 'maestro',
+			personaId: 'edgelord',
+			severity: 'strategic',
+			safeGateHardBlock: false,
+			title: 'Workspace normalization card',
+			askSummary: 'Confirm',
+			recommendedCall: 'Approve',
+			status: 'open',
+			resolutionReason: null,
+			resolutionSource: null,
+			createdAtMs: 1_700_001_000_000,
+			resolvedAtMs: null,
+		};
+
+		const bridge = new CrewCliBridge({
+			cacheDb,
+			configDir,
+			crewBinaryPath: fakeCrewBin,
+			execRunner,
+			resolvePushbackMeta: (id) => (id === liveCard.pushbackId ? liveCard : null),
+		});
+
+		// 1. Overlong (> 128 chars) or blank workspaceHash is rejected BEFORE dispatch so it can never
+		//    produce an unreplayable recovery row.
+		const tooLong = await bridge.resolvePushback({
+			pushbackId: 'PB-WS-LONG',
+			action: 'approve',
+			expectedStatus: 'open',
+			workspaceHash: 'w'.repeat(129),
+		});
+		expect(tooLong.ok).toBe(false);
+		expect(tooLong.errorCode).toBe('INVALID_INPUT');
+
+		const blankWs = await bridge.resolvePushback({
+			pushbackId: 'PB-WS-BLANK',
+			action: 'approve',
+			expectedStatus: 'open',
+			workspaceHash: '   ',
+		});
+		expect(blankWs.ok).toBe(false);
+		expect(blankWs.errorCode).toBe('INVALID_INPUT');
+
+		// 2. Conflicting request workspaceHash vs live card workspaceHash is rejected before dispatch.
+		const conflicting = await bridge.resolvePushback({
+			pushbackId: 'PB-WS-NORM',
+			action: 'approve',
+			expectedStatus: 'open',
+			workspaceHash: 'ws-other',
+		});
+		expect(conflicting.ok).toBe(false);
+		expect(conflicting.errorCode).toBe('CONFLICT');
+		expect(execCalls).toBe(0);
+
+		// 3. Padded matching workspaceHash writes trimmed canonical workspaceId; retry hits CONFLICT
+		//    even while the board still reports status 'open'.
+		const first = await bridge.resolvePushback({
+			pushbackId: 'PB-WS-NORM',
+			action: 'approve',
+			expectedStatus: 'open',
+			workspaceHash: '  ws-canonical  ',
+		});
+		expect(first.ok).toBe(true);
+		expect(execCalls).toBe(1);
+		expect(cacheDb.getLatestDecisionForPushback('PB-WS-NORM', 'ws-canonical')).toMatchObject({
+			pushbackId: 'PB-WS-NORM',
+			workspaceId: 'ws-canonical',
+		});
+
+		const duplicateRetry = await bridge.resolvePushback({
+			pushbackId: 'PB-WS-NORM',
+			action: 'approve',
+			expectedStatus: 'open',
+			workspaceHash: 'ws-canonical',
+		});
+		expect(duplicateRetry.ok).toBe(false);
+		expect(duplicateRetry.errorCode).toBe('CONFLICT');
+		expect(execCalls).toBe(1);
+	});
+
+	it('allows authoritative reconciliation to release a confirmed uncommitted timeout while keeping ambiguous timeouts blocked', async () => {
+		let execCalls = 0;
+		let timeoutVerdict: 'unknown' | 'committed' | 'not_committed' = 'unknown';
+
+		const execRunner: CrewCliExecRunner = async () => {
+			execCalls += 1;
+			if (execCalls === 1) {
+				return {
+					exitCode: null,
+					stdout: '',
+					stderr: '',
+					timedOut: true,
+					notFound: false,
+					errorMessage: 'crew CLI timed out',
+				};
+			}
+			return { exitCode: 0, stdout: '{"ok":true}', stderr: '', timedOut: false, notFound: false };
+		};
+
+		const openCard: CrewPushbackItem = {
+			pushbackId: 'PB-TIMEOUT-REC',
+			taskId: 't-rec',
+			effortId: 'EFF-REC',
+			workspaceHash: 'ws-rec',
+			workspaceLabel: 'maestro',
+			personaId: 'edgelord',
+			severity: 'strategic',
+			safeGateHardBlock: false,
+			title: 'Timeout reconciliation card',
+			askSummary: 'Confirm',
+			recommendedCall: 'Approve',
+			status: 'open',
+			resolutionReason: null,
+			resolutionSource: null,
+			createdAtMs: 1_700_002_000_000,
+			resolvedAtMs: null,
+		};
+
+		const bridge = new CrewCliBridge({
+			cacheDb,
+			configDir,
+			crewBinaryPath: fakeCrewBin,
+			execRunner,
+			resolvePushbackMeta: (id) => (id === openCard.pushbackId ? openCard : null),
+			reconcileTimeoutStatus: async () => timeoutVerdict,
+		});
+
+		const timedOut = await bridge.resolvePushback({
+			pushbackId: 'PB-TIMEOUT-REC',
+			action: 'approve',
+			expectedStatus: 'open',
+			workspaceHash: 'ws-rec',
+		});
+		expect(timedOut.ok).toBe(false);
+		expect(timedOut.errorCode).toBe('TIMEOUT');
+		expect(bridge.hasUnresolvedTimeout('PB-TIMEOUT-REC')).toBe(true);
+		expect(execCalls).toBe(1);
+
+		// While outcome is ambiguous ('unknown'), retry and explicit reconcile MUST stay blocked
+		const blockedRetry = await bridge.resolvePushback({
+			pushbackId: 'PB-TIMEOUT-REC',
+			action: 'approve',
+			expectedStatus: 'open',
+			workspaceHash: 'ws-rec',
+		});
+		expect(blockedRetry.ok).toBe(false);
+		expect(blockedRetry.errorCode).toBe('CONFLICT');
+		expect(execCalls).toBe(1);
+
+		const unknownReconcile = await bridge.reconcileUnresolvedTimeout('PB-TIMEOUT-REC', async () => {
+			throw new Error('probe unreachable');
+		});
+		expect(unknownReconcile.status).toBe('still_unresolved');
+		expect(bridge.hasUnresolvedTimeout('PB-TIMEOUT-REC')).toBe(true);
+
+		// Once authoritative check confirms the prior command did NOT commit, reconciliation releases it
+		timeoutVerdict = 'not_committed';
+		const released = await bridge.reconcileUnresolvedTimeout('PB-TIMEOUT-REC');
+		expect(released.status).toBe('released_uncommitted');
+		expect(bridge.hasUnresolvedTimeout('PB-TIMEOUT-REC')).toBe(false);
+
+		// Retry now succeeds cleanly
+		const succeeded = await bridge.resolvePushback({
+			pushbackId: 'PB-TIMEOUT-REC',
+			action: 'approve',
+			expectedStatus: 'open',
+			workspaceHash: 'ws-rec',
+		});
+		expect(succeeded.ok).toBe(true);
+		expect(succeeded.status).toBe('approved');
+		expect(execCalls).toBe(2);
+	});
 });

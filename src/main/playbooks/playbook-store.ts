@@ -279,9 +279,12 @@ export function resolveSafePlaybookPath(
 		};
 	}
 
-	// Walk every segment beneath `realRoot` with `lstatSync` to reject symlinks.
+	// Walk every segment beneath `realRoot` with `lstatSync` to reject symlinks
+	// and non-directory intermediate components during preflight.
 	let cursor = realRoot;
-	for (const seg of relativeSegments) {
+	for (let i = 0; i < relativeSegments.length; i++) {
+		const seg = relativeSegments[i];
+		const isIntermediate = i < relativeSegments.length - 1;
 		cursor = path.join(cursor, seg);
 		try {
 			const lst = fs.lstatSync(cursor);
@@ -292,10 +295,24 @@ export function resolveSafePlaybookPath(
 					error: `Symlink component rejected inside playbook path: "${seg}"`,
 				};
 			}
+			if (isIntermediate && !lst.isDirectory()) {
+				return {
+					ok: false,
+					errorCode: 'IO_ERROR',
+					error: `Expected directory at "${seg}"`,
+				};
+			}
 		} catch (err) {
 			const code = (err as NodeJS.ErrnoException | null)?.code;
-			if (code === 'ENOENT' || code === 'ENOTDIR') {
+			if (code === 'ENOENT') {
 				break;
+			}
+			if (code === 'ENOTDIR') {
+				return {
+					ok: false,
+					errorCode: 'IO_ERROR',
+					error: `Playbook path traverses non-directory component before "${seg}"`,
+				};
 			}
 			return {
 				ok: false,
@@ -500,13 +517,13 @@ export function writePlaybookFileAtomicNoFollow(
 
 /**
  * Read playbooks for a validated `sessionId` from `<userDataDir>/playbooks/<sessionId>.json`.
+ * Containment is anchored at `userDataDir` so a symlinked `playbooks` child cannot escape.
  */
 export function readPlaybooksForSession(userDataDir: string, sessionId: string): Playbook[] {
 	if (!isValidPlaybookSessionId(sessionId)) {
 		throw new Error(`Invalid playbook sessionId: "${String(sessionId).slice(0, 64)}"`);
 	}
-	const playbooksDir = path.join(userDataDir, 'playbooks');
-	const check = resolveSafePlaybookPath(playbooksDir, [`${sessionId}.json`], {
+	const check = resolveSafePlaybookPath(userDataDir, ['playbooks', `${sessionId}.json`], {
 		validateLeafFilename: false,
 	});
 	if (!check.ok) {
@@ -527,7 +544,13 @@ export function readPlaybooksForSession(userDataDir: string, sessionId: string):
 const sessionWriteQueues = new Map<string, Promise<void>>();
 
 function sessionQueueKey(userDataDir: string, sessionId: string): string {
-	return `${path.resolve(userDataDir)}::${sessionId}`;
+	let canonicalDir = path.resolve(userDataDir);
+	try {
+		canonicalDir = realpathThroughAncestor(canonicalDir);
+	} catch {
+		// Fall back to resolved path when realpath is unavailable in unit-test mocks.
+	}
+	return `${foldPathCase(canonicalDir)}::${sessionId}`;
 }
 
 /**
@@ -574,12 +597,11 @@ export async function mutatePlaybooksForSession<T>(
 	) => Promise<{ next: Playbook[]; result: T }> | { next: Playbook[]; result: T }
 ): Promise<T> {
 	return withPlaybookSessionLock(userDataDir, sessionId, async () => {
-		const playbooksDir = path.join(userDataDir, 'playbooks');
 		const existing = readPlaybooksForSession(userDataDir, sessionId);
 		const { next, result } = await mutator([...existing]);
 		const writeResult = writePlaybookFileAtomicNoFollow(
-			playbooksDir,
-			[`${sessionId}.json`],
+			userDataDir,
+			['playbooks', `${sessionId}.json`],
 			JSON.stringify({ playbooks: next }, null, 2),
 			{ validateLeafFilename: false }
 		);
@@ -591,15 +613,14 @@ export async function mutatePlaybooksForSession<T>(
 }
 
 function appendPlaybookRecordSync(userDataDir: string, sessionId: string, record: Playbook): void {
-	const playbooksDir = path.join(userDataDir, 'playbooks');
 	const existing = readPlaybooksForSession(userDataDir, sessionId);
 	if (existing.some((p) => p.id === record.id)) {
 		return;
 	}
 	const next = [...existing, record];
 	const writeResult = writePlaybookFileAtomicNoFollow(
-		playbooksDir,
-		[`${sessionId}.json`],
+		userDataDir,
+		['playbooks', `${sessionId}.json`],
 		JSON.stringify({ playbooks: next }, null, 2),
 		{ validateLeafFilename: false }
 	);

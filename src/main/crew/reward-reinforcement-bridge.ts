@@ -22,7 +22,7 @@
  * - Fails cleanly (`not_installed` / `error`) when Crew repos are absent without failing the award.
  */
 
-import { execFile } from 'child_process';
+import { spawn } from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -174,6 +174,8 @@ export interface CrewRewardNodeScriptResult {
 	exitCode: number;
 	stdout: string;
 	stderr: string;
+	timedOut?: boolean;
+	unresolved?: boolean;
 }
 
 export interface CrewRewardBridgeInput {
@@ -372,46 +374,178 @@ function runAsyncNodeScript(input: {
 	timeoutMs: number;
 }): Promise<CrewRewardNodeScriptResult> {
 	return new Promise((resolvePromise) => {
-		const signal = AbortSignal.timeout(input.timeoutMs);
-		const child = execFile(
-			'node',
-			['-e', input.script],
-			{
+		const clampedTimeout = Math.max(50, Math.min(input.timeoutMs, REWARD_BRIDGE_TIMEOUT_MS));
+		const killGraceMs = Math.min(500, Math.max(50, Math.floor(clampedTimeout / 2)));
+		const forceSettleMs = 500;
+
+		let settled = false;
+		let timedOut = false;
+		let overflowed = false;
+		const stdoutChunks: Buffer[] = [];
+		const stderrChunks: Buffer[] = [];
+		let stdoutBytes = 0;
+		let stderrBytes = 0;
+		let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+		let killTimer: ReturnType<typeof setTimeout> | null = null;
+		let forceSettleTimer: ReturnType<typeof setTimeout> | null = null;
+
+		const clearTimers = (): void => {
+			if (deadlineTimer !== null) {
+				clearTimeout(deadlineTimer);
+				deadlineTimer = null;
+			}
+			if (killTimer !== null) {
+				clearTimeout(killTimer);
+				killTimer = null;
+			}
+			if (forceSettleTimer !== null) {
+				clearTimeout(forceSettleTimer);
+				forceSettleTimer = null;
+			}
+		};
+
+		const finish = (result: CrewRewardNodeScriptResult): void => {
+			if (settled) return;
+			settled = true;
+			clearTimers();
+			resolvePromise(result);
+		};
+
+		let child: ReturnType<typeof spawn>;
+		try {
+			child = spawn('node', ['-e', input.script], {
 				env: input.env,
 				shell: false,
-				signal,
-				maxBuffer: REWARD_BRIDGE_MAX_BUFFER,
 				windowsHide: true,
-			},
-			(error, stdout, stderr) => {
-				const outStr = typeof stdout === 'string' ? stdout : String(stdout ?? '');
-				const errStr = typeof stderr === 'string' ? stderr : String(stderr ?? '');
-				if (!error) {
-					resolvePromise({ exitCode: 0, stdout: outStr, stderr: errStr });
-					return;
-				}
-				const errObj = error as NodeJS.ErrnoException & {
-					code?: number | string;
-					killed?: boolean;
-				};
-				const timedOut =
-					signal.aborted ||
-					errObj.name === 'AbortError' ||
-					errObj.name === 'TimeoutError' ||
-					errObj.code === 'ABORT_ERR';
-				const exitCode = typeof errObj.code === 'number' ? errObj.code : 1;
-				resolvePromise({
-					exitCode,
-					stdout: outStr,
-					stderr: timedOut ? `timed out after ${input.timeoutMs}ms` : errStr || error.message,
-				});
+				stdio: ['pipe', 'pipe', 'pipe'],
+			});
+		} catch (err) {
+			const e = err as NodeJS.ErrnoException;
+			finish({
+				exitCode: 1,
+				stdout: '',
+				stderr: e?.message ?? String(err),
+				timedOut: false,
+				unresolved: false,
+			});
+			return;
+		}
+
+		const terminateChild = (): void => {
+			if (settled) return;
+			try {
+				child.kill('SIGTERM');
+			} catch {
+				// Ignore if child already exited
 			}
-		);
+			if (killTimer !== null) return;
+			killTimer = setTimeout(() => {
+				if (settled) return;
+				try {
+					child.kill('SIGKILL');
+				} catch {
+					// Ignore if child already exited
+				}
+				forceSettleTimer = setTimeout(() => {
+					finish({
+						exitCode: 1,
+						stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+						stderr: timedOut
+							? `timed out after ${clampedTimeout}ms; child termination unconfirmed`
+							: `output exceeded maxBuffer (${REWARD_BRIDGE_MAX_BUFFER} bytes)`,
+						timedOut,
+						unresolved: timedOut,
+					});
+				}, forceSettleMs);
+			}, killGraceMs);
+		};
+
+		const appendChunk = (
+			chunk: Buffer | string,
+			target: Buffer[],
+			currentBytes: number
+		): number => {
+			const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+			if (currentBytes + buf.byteLength > REWARD_BRIDGE_MAX_BUFFER) {
+				const remaining = Math.max(0, REWARD_BRIDGE_MAX_BUFFER - currentBytes);
+				if (remaining > 0) target.push(buf.subarray(0, remaining));
+				overflowed = true;
+				terminateChild();
+				return REWARD_BRIDGE_MAX_BUFFER;
+			}
+			target.push(buf);
+			return currentBytes + buf.byteLength;
+		};
+
+		child.stdout?.on('data', (chunk: Buffer | string) => {
+			stdoutBytes = appendChunk(chunk, stdoutChunks, stdoutBytes);
+		});
+		child.stderr?.on('data', (chunk: Buffer | string) => {
+			stderrBytes = appendChunk(chunk, stderrChunks, stderrBytes);
+		});
+
+		deadlineTimer = setTimeout(() => {
+			timedOut = true;
+			terminateChild();
+		}, clampedTimeout);
+
 		if (child.stdin) {
+			child.stdin.on('error', () => {
+				// Ignore EPIPE if child exits before consuming stdin
+			});
 			child.stdin.end(input.stdinJson, 'utf8');
 		}
-		child.on('error', () => {
-			// Handled via execFile callback
+
+		child.on('error', (err: NodeJS.ErrnoException) => {
+			finish({
+				exitCode: 1,
+				stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+				stderr: Buffer.concat(stderrChunks).toString('utf8') || err.message,
+				timedOut,
+				unresolved: timedOut,
+			});
+		});
+
+		child.on('close', (code, signal) => {
+			const outStr = Buffer.concat(stdoutChunks).toString('utf8');
+			const errStr = Buffer.concat(stderrChunks).toString('utf8');
+			if (timedOut) {
+				finish({
+					exitCode: typeof code === 'number' && code !== 0 ? code : 1,
+					stdout: outStr,
+					stderr: `timed out after ${clampedTimeout}ms`,
+					timedOut: true,
+					unresolved: true,
+				});
+				return;
+			}
+			if (overflowed) {
+				finish({
+					exitCode: typeof code === 'number' && code !== 0 ? code : 1,
+					stdout: outStr,
+					stderr: errStr || `output exceeded maxBuffer (${REWARD_BRIDGE_MAX_BUFFER} bytes)`,
+					timedOut: false,
+					unresolved: false,
+				});
+				return;
+			}
+			if (code === 0) {
+				finish({
+					exitCode: 0,
+					stdout: outStr,
+					stderr: errStr,
+					timedOut: false,
+					unresolved: false,
+				});
+				return;
+			}
+			finish({
+				exitCode: typeof code === 'number' ? code : 1,
+				stdout: outStr,
+				stderr: errStr || (signal ? `terminated by ${signal}` : 'bridge exited non-zero'),
+				timedOut: false,
+				unresolved: false,
+			});
 		});
 	});
 }
@@ -511,6 +645,19 @@ export async function dispatchAwardToCrewReinforcement(
 			env,
 			timeoutMs: effectiveTimeoutMs,
 		});
+		if (result.timedOut || result.unresolved) {
+			const safeErr = redactBridgeOutput(
+				result.stderr || `timed out after ${effectiveTimeoutMs}ms`,
+				140
+			);
+			return {
+				status: 'error',
+				engine: found.engine,
+				bucket: null,
+				grpoDelta: null,
+				detail: `Crew memory reinforcement outcome unresolved (${safeErr || 'timed out'})`,
+			};
+		}
 		if (result.exitCode !== 0) {
 			const safeErr = redactBridgeOutput(result.stderr || 'bridge exited non-zero', 140);
 			return {

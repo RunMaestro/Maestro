@@ -3,7 +3,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { mockTheme } from '../../../helpers/mockTheme';
 import { CrewWatercoolerView } from '../../../../renderer/components/Crew/CrewWatercoolerView';
 import { useCrewStore } from '../../../../renderer/stores/crewStore';
@@ -265,5 +265,79 @@ describe('CrewWatercoolerView', () => {
 			'Fresh Hipster kudos note'
 		);
 		expect(screen.queryByTestId('crew-kudos-saved')).toBeNull();
+	});
+
+	it('explicitly discloses external CLI AI synthesis before sending interactive chat when Local Inference is off', () => {
+		useCrewStore.setState({
+			settings: {
+				configDirOverride: null,
+				reposDirOverride: null,
+				defaultBanterLevel: 'playful',
+				banterMode: 'deterministic',
+				spotlightAiPolishEnabled: false,
+				spotlightProvider: 'claude',
+				localInference: {
+					enabled: false,
+					endpoint: 'http://127.0.0.1:11434',
+					protocol: 'ollama',
+					model: '',
+					timeoutMs: 12000,
+				},
+				powerUserMode: false,
+				customDraftDirectiveTemplate: null,
+				workspaceScope: 'current',
+				defaultWindowMode: 'rolling_30d',
+				autonomyLevel: 'critical_only',
+				showLiveStatusBarChip: true,
+				notifyOnGateRejection: true,
+			},
+		});
+
+		const { rerender } = render(
+			<CrewWatercoolerView
+				theme={mockTheme}
+				colorBlindMode={false}
+				banterLevelOverride="playful"
+				banterHistoryOverride={[]}
+			/>
+		);
+
+		// Header and composer both disclose external CLI AI synthesis BEFORE any message is sent
+		expect(screen.getByTestId('crew-watercooler-cost-disclosure').textContent).toContain(
+			'Chat may use CLI AI'
+		);
+		const composerDisclosure = screen.getByTestId('crew-watercooler-composer-disclosure');
+		expect(composerDisclosure.textContent).toContain('claude CLI provider (zero-tool)');
+		expect(composerDisclosure.textContent).toContain('external');
+
+		// When Local Inference is active, composer discloses loopback Local AI instead of external CLI
+		act(() => {
+			useCrewStore.setState((prev) => ({
+				settings: prev.settings
+					? {
+							...prev.settings,
+							localInference: {
+								...prev.settings.localInference,
+								enabled: true,
+								model: 'qwen2.5:7b',
+							},
+						}
+					: null,
+			}));
+		});
+		rerender(
+			<CrewWatercoolerView
+				theme={mockTheme}
+				colorBlindMode={false}
+				banterLevelOverride="playful"
+				banterHistoryOverride={[]}
+			/>
+		);
+		expect(screen.getByTestId('crew-watercooler-composer-disclosure').textContent).toContain(
+			'Local AI (qwen2.5:7b) over loopback'
+		);
+		expect(screen.getByTestId('crew-watercooler-composer-disclosure').textContent).not.toContain(
+			'external'
+		);
 	});
 });

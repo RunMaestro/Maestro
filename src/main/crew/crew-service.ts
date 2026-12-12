@@ -226,7 +226,7 @@ import {
 import { dispatchAwardToCrewReinforcement } from './reward-reinforcement-bridge';
 import { CrewSpotlightEngine } from './spotlight-engine';
 import { SquadDraftService, type HistoricalSliceWeightSample } from './squad-draft-service';
-import { exportCrewDagAsPlaybook } from './playbook-exporter';
+import { exportCrewDagAsPlaybookAsync } from './playbook-exporter';
 import { generateStandupDigest, type StandupAiPolishDeps } from './standup-service';
 import { evaluatePersonaTrophyCase } from './trophy-evaluator';
 import {
@@ -1962,7 +1962,11 @@ export class CrewService {
 			nowMs: this.now(),
 		});
 
-		const socialStats = this.rosterService.getSocialStats(personaId);
+		const commercialLedger = this.getLedgerForCompartment(null);
+		const withheldHashes = this.collectWithheldRegulatedWorkspaceHashes(commercialLedger);
+		const socialStats = this.rosterService.getSocialStats(personaId, 20, {
+			excludeWorkspaceHashes: withheldHashes,
+		});
 		const collaborators = this.computeRealCollaborators(personaId, roster, {
 			workspaceHash: req.workspaceHash,
 			workspaceScope: req.workspaceScope ?? settings.workspaceScope,
@@ -2589,6 +2593,14 @@ export class CrewService {
 		let resolvedFlashmobSlug: string | null = null;
 		let resolvedWorkSummary: string | null = null;
 		let resolvedWorkspaceHash = options.workspaceHash?.trim() || null;
+		const commercialLedger = this.getLedgerForCompartment(null);
+		const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap(commercialLedger);
+		if (
+			resolvedWorkspaceHash &&
+			!this.isWorkspaceAllowedForCompartment(resolvedWorkspaceHash, null, wsEnclaveMeta)
+		) {
+			throw new Error('Cannot record commercial Crew kudos for a regulated enclave workspace.');
+		}
 
 		if (trimmedTaskId) {
 			const matchedTask = this.listTasks({}).find((t) => t.taskId === trimmedTaskId) ?? null;
@@ -2597,7 +2609,6 @@ export class CrewService {
 				resolvedFlashmobSlug = matchedTask.flashmobSlug ?? null;
 				if (!resolvedWorkspaceHash) resolvedWorkspaceHash = matchedTask.workspaceHash;
 			}
-			const commercialLedger = this.getLedgerForCompartment(null);
 			const withheldHashes = this.collectWithheldRegulatedWorkspaceHashes(commercialLedger);
 			const matchingRuns = this.cacheDb
 				.listLocalPersonaRuns({
@@ -2616,6 +2627,13 @@ export class CrewService {
 				}
 				resolvedWorkSummary = matchingRuns[0].summary || null;
 			}
+		}
+
+		if (
+			resolvedWorkspaceHash &&
+			!this.isWorkspaceAllowedForCompartment(resolvedWorkspaceHash, null, wsEnclaveMeta)
+		) {
+			throw new Error('Cannot record commercial Crew kudos for a regulated enclave workspace.');
 		}
 
 		// Validate and persist the commendation FIRST so invalid personaId/note/stamp inputs
@@ -2779,7 +2797,9 @@ export class CrewService {
 						};
 					})
 					.filter((turn) =>
-						effectiveWorkspaceHash !== null ? turn.workspaceHash === effectiveWorkspaceHash : true
+						effectiveWorkspaceHash !== null
+							? turn.workspaceHash === effectiveWorkspaceHash
+							: turn.workspaceHash === null
 					)
 					.slice(0, 4)
 					.reverse()
@@ -4246,7 +4266,7 @@ export class CrewService {
 	 * Export a completed passing Crew DAG into a safe Draft Auto Run Playbook (Floor #9).
 	 * Strictly Draft-only (`draftOnly: true, autoRunBlocked: true`), never auto-launches.
 	 */
-	exportDagAsPlaybook(req: CrewPlaybookExportRequest): CrewPlaybookExportReceipt {
+	async exportDagAsPlaybook(req: CrewPlaybookExportRequest): Promise<CrewPlaybookExportReceipt> {
 		this.requireCrew();
 		const ledger = this.ensureAnalyticsInputsLoaded(null);
 		const allowedWorkspaces = this.filterWorkspacesForCompartment(
@@ -4276,7 +4296,7 @@ export class CrewService {
 
 		const userDataDir = this.explicitUserDataDir ?? path.dirname(this.cacheDb.path);
 
-		return exportCrewDagAsPlaybook({
+		return await exportCrewDagAsPlaybookAsync({
 			...req,
 			task,
 			graph,

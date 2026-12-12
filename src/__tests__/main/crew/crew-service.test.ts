@@ -1608,6 +1608,45 @@ module.exports = {
 		const rosterAfterLegacy = service.getRoster({ workspaceScope: 'all' });
 		const nbAfterLegacy = rosterAfterLegacy.find((p) => p.id === 'neckbeard');
 		expect(nbAfterLegacy?.vvuStats?.totalVvu ?? 0).toBe(0);
+
+		// 4. Regulated kudos are rejected on write AND excluded from commercial dossiers in both scopes
+		await expect(
+			service.addKudos('neckbeard', 'Regulated defense accolade', {
+				stamp: 'MVP',
+				workspaceHash: regHash,
+			})
+		).rejects.toThrow(/regulated enclave/i);
+
+		await service.addKudos('neckbeard', 'Commercial kudos note', {
+			stamp: 'Promoted',
+			workspaceHash: commHash,
+		});
+		const cacheForKudos = new Database(cacheDbPath);
+		cacheForKudos
+			.prepare(
+				`INSERT INTO crew_commendations (commendation_id, persona_id, workspace_hash, task_id, task_title, note, stamp_label, reinforcement_json, non_vv_badge, created_at_ms)
+				 VALUES ('comm-reg-legacy', 'neckbeard', ?, 'task-reg-1', 'Secret Defense Task', 'Secret Defense Kudos', 'MVP', NULL, 1, ?)`
+			)
+			.run(regHash, nowMs + 5000);
+		cacheForKudos.close();
+
+		const dossierAll = await service.getDossier({
+			personaId: 'neckbeard',
+			workspaceScope: 'all',
+		});
+		const dossierCurrent = await service.getDossier({
+			personaId: 'neckbeard',
+			workspaceHash: commHash,
+			workspaceScope: 'current',
+		});
+		for (const dossier of [dossierAll, dossierCurrent]) {
+			expect(dossier.socialStats.kudosCount).toBe(1);
+			expect(dossier.socialStats.commendations.map((c) => c.note)).toEqual([
+				'Commercial kudos note',
+			]);
+			expect(dossier.socialStats.managerStamp?.label).toBe('Promoted');
+			expect(JSON.stringify(dossier.socialStats)).not.toContain('Secret Defense');
+		}
 	});
 
 	it('Greptile P1 #3: MaestroSessionTap usage and [crew-meter] lines feed AnomalyWatchdog live meters and INV-LLM-07 alerts', async () => {
@@ -1924,7 +1963,7 @@ module.exports = {
 		expect(validReset.removed).toBe(true);
 	});
 
-	it('selects matching board by BOTH workspaceHash and flashmobSlug when exporting a DAG playbook', () => {
+	it('selects matching board by BOTH workspaceHash and flashmobSlug when exporting a DAG playbook', async () => {
 		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
 		const nowMs = Date.parse('2026-12-10T18:00:00.000Z');
 		const wsOtherDir = path.join(tmpDir, 'ws-other-listed-first');
@@ -1998,7 +2037,7 @@ module.exports = {
 		);
 		expect(targetTask).toBeDefined();
 
-		const exportReceipt = service.exportDagAsPlaybook({
+		const exportReceipt = await service.exportDagAsPlaybook({
 			taskId: targetTask!.taskId,
 			dryRun: true,
 		});

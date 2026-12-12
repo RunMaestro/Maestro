@@ -22,6 +22,7 @@ import {
 	CrewSquadDraftPicker,
 	stripCrewDraftPreamble,
 } from '../../../../renderer/components/Crew/CrewSquadDraftPicker';
+import { computeCrewWorkspaceHash } from '../../../../renderer/utils/crewWorkspaceHash';
 import { CrewPushbackStrip } from '../../../../renderer/components/Crew/CrewPushbackStrip';
 import { CrewPostureControls } from '../../../../renderer/components/Crew/CrewPostureControls';
 import { CrewWatchdogBadge } from '../../../../renderer/components/Crew/CrewWatchdogBadge';
@@ -693,5 +694,288 @@ describe('CP-07-04: Phase 6 Control Loop & Watchdog UI', () => {
 		} finally {
 			(window as unknown as { maestro?: unknown }).maestro = origWindowMaestro;
 		}
+	});
+
+	it('binds isolated and shared CrewSquadDraftPicker requests to the target workspace, invalidates on scope switch, and exposes pending state', async () => {
+		act(() => {
+			useSettingsStore.setState((state) => ({
+				encoreFeatures: { ...state.encoreFeatures, crew: true },
+			}));
+			useCrewStore.setState({ workspaceHash: 'ws-stale-a' });
+		});
+
+		let resolveDraft: ((value: unknown) => void) | null = null;
+		const draftSquadMock = vi.fn(
+			() =>
+				new Promise((resolve) => {
+					resolveDraft = resolve;
+				})
+		);
+		const origWindowMaestro = (window as unknown as { maestro?: unknown }).maestro;
+		(window as unknown as { maestro: unknown }).maestro = {
+			...(typeof origWindowMaestro === 'object' && origWindowMaestro ? origWindowMaestro : {}),
+			crew: {
+				draftSquad: draftSquadMock,
+			},
+		};
+
+		const makeDraftReply = (workspaceHash: string) => ({
+			presetId: 'fast-spike' as const,
+			personas: ['neckbeard', 'edgelord'],
+			preamble: `[CREW-DRAFT preset=fast-spike ws=${workspaceHash}]`,
+			autonomy: 'critical-only' as const,
+			verificationMode: 'single_verifier' as const,
+			expectedWaves: 1,
+			targetMode: 'autorun' as const,
+			workspaceHash,
+			generatedAtMs: Date.now(),
+			weightEstimate: {
+				label: 'Estimated Relative Weight' as const,
+				relativeWeight: 1.8,
+				weightTier: 'moderate' as const,
+				confidence: 'heuristic_prior' as const,
+				verificationMode: 'single_verifier' as const,
+				verificationMultiplier: 1.15,
+				expectedWaves: 1,
+				waveMultiplier: 1,
+				historicalMedianTokensPerSlice: null,
+				personas: [],
+				historicalCostBandNote: null,
+				disclaimer: 'Prior',
+			},
+		});
+
+		try {
+			// 1. Isolated batch picker uses explicit target workspaceHash (never stale store hash),
+			//    reports pending state immediately, and clears pending + draft when scope switches.
+			const onDraftChange = vi.fn();
+			const onPendingChange = vi.fn();
+			const batch = render(
+				<CrewSquadDraftPicker
+					theme={mockTheme}
+					surface="batch-section"
+					isolated
+					workspaceHash="ws-worktree-b"
+					workspaceScopeKey="existing-open:wt-b"
+					onDraftChange={onDraftChange}
+					onPendingChange={onPendingChange}
+				/>
+			);
+
+			fireEvent.click(screen.getByTestId('crew-batch-squad-toggle'));
+			fireEvent.click(screen.getByTestId('crew-draft-preset-fast-spike'));
+
+			await waitFor(() => expect(draftSquadMock).toHaveBeenCalledTimes(1));
+			expect(draftSquadMock).toHaveBeenLastCalledWith(
+				expect.objectContaining({
+					workspaceHash: 'ws-worktree-b',
+					presetId: 'fast-spike',
+					targetMode: 'autorun',
+				})
+			);
+			expect(onPendingChange).toHaveBeenCalledWith(true);
+
+			// Switching worktree target while request is in flight invalidates pending draft immediately
+			batch.rerender(
+				<CrewSquadDraftPicker
+					theme={mockTheme}
+					surface="batch-section"
+					isolated
+					workspaceHash={null}
+					workspacePath="/tmp/maestro-worktree-c"
+					workspaceScopeKey="existing-closed:/tmp/maestro-worktree-c"
+					onDraftChange={onDraftChange}
+					onPendingChange={onPendingChange}
+				/>
+			);
+			expect(onPendingChange).toHaveBeenLastCalledWith(false);
+			expect(onDraftChange).toHaveBeenLastCalledWith(null);
+
+			// Stale response from ws-worktree-b must be ignored after target switch
+			resolveDraft?.(makeDraftReply('ws-worktree-b'));
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(onDraftChange).toHaveBeenLastCalledWith(null);
+
+			// Selecting a preset when workspaceHash is null resolves from workspacePath before calling host
+			const expectedHashC = await computeCrewWorkspaceHash('/tmp/maestro-worktree-c');
+			fireEvent.click(screen.getByTestId('crew-draft-preset-fast-spike'));
+			await waitFor(() => expect(draftSquadMock).toHaveBeenCalledTimes(2));
+			expect(draftSquadMock).toHaveBeenLastCalledWith(
+				expect.objectContaining({
+					workspaceHash: expectedHashC,
+					presetId: 'fast-spike',
+				})
+			);
+
+			// Resolving clears pending state and publishes draft
+			resolveDraft?.(makeDraftReply(expectedHashC ?? 'ws-c'));
+			await waitFor(() =>
+				expect(onDraftChange).toHaveBeenLastCalledWith(
+					expect.objectContaining({ workspaceHash: expectedHashC ?? 'ws-c' })
+				)
+			);
+			await waitFor(() => expect(onPendingChange).toHaveBeenLastCalledWith(false));
+			batch.unmount();
+
+			// 2. Shared composer picker clears stale activeDraft from workspace A and sends workspace B
+			act(() => {
+				useCrewStore.getState().setActiveDraft(makeDraftReply('ws-stale-a'));
+			});
+			expect(useCrewStore.getState().activeDraft?.workspaceHash).toBe('ws-stale-a');
+
+			const composer = render(
+				<LayerStackProvider>
+					<CrewSquadDraftPicker
+						theme={mockTheme}
+						surface="toolbar"
+						workspaceHash="ws-composer-b"
+						workspaceScopeKey="sess-b::/repo/b"
+					/>
+				</LayerStackProvider>
+			);
+
+			await waitFor(() => expect(useCrewStore.getState().activeDraft).toBeNull());
+
+			fireEvent.click(screen.getByTestId('crew-draft-pill-toolbar'));
+			fireEvent.click(screen.getByTestId('crew-draft-preset-fast-spike'));
+			await waitFor(() => expect(draftSquadMock).toHaveBeenCalledTimes(3));
+			expect(draftSquadMock).toHaveBeenLastCalledWith(
+				expect.objectContaining({
+					workspaceHash: 'ws-composer-b',
+					presetId: 'fast-spike',
+					targetMode: 'composer',
+				})
+			);
+
+			resolveDraft?.(makeDraftReply('ws-composer-b'));
+			await waitFor(() =>
+				expect(useCrewStore.getState().activeDraft?.workspaceHash).toBe('ws-composer-b')
+			);
+
+			// Switching composer session scope clears the active draft immediately
+			composer.rerender(
+				<LayerStackProvider>
+					<CrewSquadDraftPicker
+						theme={mockTheme}
+						surface="toolbar"
+						workspaceHash="ws-composer-c"
+						workspaceScopeKey="sess-c::/repo/c"
+					/>
+				</LayerStackProvider>
+			);
+			await waitFor(() => expect(useCrewStore.getState().activeDraft).toBeNull());
+			composer.unmount();
+
+			// 3. Verify BatchRunnerModal and InputArea wire workspace scope and pending launch guards
+			const batchSource = fs.readFileSync(
+				path.resolve(process.cwd(), 'src/renderer/components/BatchRunnerModal.tsx'),
+				'utf8'
+			);
+			expect(batchSource).toContain('onPendingChange={setBatchCrewDraftPending}');
+			expect(batchSource).toContain('workspaceHash={batchTargetWorkspaceHash}');
+			expect(batchSource).toContain('workspaceScopeKey={batchTargetScopeKey}');
+			expect(batchSource).toContain('batchCrewDraftPending ||');
+
+			const inputAreaSource = fs.readFileSync(
+				path.resolve(process.cwd(), 'src/renderer/components/InputArea/InputArea.tsx'),
+				'utf8'
+			);
+			expect(inputAreaSource).toContain('workspaceHash={composerWorkspaceHash}');
+			expect(inputAreaSource).toContain('workspaceScopeKey={composerWorkspaceScopeKey}');
+		} finally {
+			(window as unknown as { maestro?: unknown }).maestro = origWindowMaestro;
+		}
+	});
+
+	it('returns null in read-only hosted mirror mode instead of presenting local pushbacks or journal notices', async () => {
+		const onResolve = vi.fn(async () => null);
+		const localPushback = makePushback({ pushbackId: 'PB-LOCAL-1' });
+		const localReceipt = {
+			ok: true,
+			journalId: 'dec_local_1',
+			pushbackId: 'PB-LOCAL-0',
+			action: 'approve' as const,
+			status: 'approved' as const,
+			persistedTo: 'maestro_local_journal' as const,
+			crewCliSynced: false,
+			cliExitCode: null,
+			reasonRedacted: null,
+			actor: 'human-desktop',
+			resolvedAtMs: 1_750_000_000_001,
+			item: null,
+		};
+
+		const { container, rerender } = render(
+			<CrewPushbackStrip
+				theme={mockTheme}
+				colorBlindMode={false}
+				pushbacks={[localPushback]}
+				resolvingPushbackId={null}
+				lastReceipt={localReceipt}
+				onResolve={onResolve}
+				readOnly={true}
+				readOnlyReason="Hosted on studio-mac (read-only mirror)."
+			/>
+		);
+
+		expect(container.firstChild).toBeNull();
+		expect(screen.queryByTestId('crew-pushback-strip')).toBeNull();
+		expect(screen.queryByTestId('crew-pushback-local-journal-notice')).toBeNull();
+
+		// Even with 0 open pushbacks and a local-journal receipt, readOnly mirror renders null
+		rerender(
+			<CrewPushbackStrip
+				theme={mockTheme}
+				colorBlindMode={false}
+				pushbacks={[]}
+				resolvingPushbackId={null}
+				lastReceipt={localReceipt}
+				onResolve={onResolve}
+				readOnly={true}
+				readOnlyReason="Hosted on studio-mac (read-only mirror)."
+			/>
+		);
+		expect(container.firstChild).toBeNull();
+
+		// Switching back to local mode restores the strip and scopes async results to originating card
+		let resolveCardA: ((val: unknown) => void) | null = null;
+		const onResolveScoped = vi.fn(
+			() =>
+				new Promise((resolve) => {
+					resolveCardA = resolve;
+				})
+		);
+		const pbA = makePushback({ pushbackId: 'PB-A', title: 'Card A' });
+		const pbB = makePushback({ pushbackId: 'PB-B', title: 'Card B' });
+		rerender(
+			<CrewPushbackStrip
+				theme={mockTheme}
+				colorBlindMode={false}
+				pushbacks={[pbA, pbB]}
+				resolvingPushbackId={null}
+				onResolve={onResolveScoped as never}
+				readOnly={false}
+			/>
+		);
+
+		fireEvent.click(screen.getByTestId('crew-pushback-approve-btn'));
+		fireEvent.click(screen.getByLabelText('Next pushback'));
+		fireEvent.click(screen.getByTestId('crew-pushback-override-toggle'));
+		fireEvent.change(screen.getByTestId('crew-pushback-override-input'), {
+			target: { value: 'Card B rationale' },
+		});
+
+		await act(async () => {
+			resolveCardA?.({
+				ok: false,
+				error: 'Card A failed',
+			});
+		});
+
+		expect(screen.queryByTestId('crew-pushback-error')).toBeNull();
+		expect((screen.getByTestId('crew-pushback-override-input') as HTMLInputElement).value).toBe(
+			'Card B rationale'
+		);
 	});
 });

@@ -13,7 +13,7 @@
  * - Zero hardcoded hex colors and zero raw HTML injection.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
 	AlertOctagon,
 	CheckCircle2,
@@ -69,13 +69,20 @@ export function CrewPushbackStrip({
 	readOnly = false,
 	readOnlyReason,
 }: CrewPushbackStripProps) {
-	const openPushbacks = useMemo(() => pushbacks.filter((pb) => pb.status === 'open'), [pushbacks]);
+	// In read-only hosted mirror mode, peer pushbacks are not mirrored; never present local
+	// pushbacks or local-journal notices as hosted decisions.
+	const openPushbacks = useMemo(
+		() => (readOnly ? [] : pushbacks.filter((pb) => pb.status === 'open')),
+		[pushbacks, readOnly]
+	);
 
 	const [activeIndex, setActiveIndex] = useState(0);
 	const [overrideOpen, setOverrideOpen] = useState(false);
 	const [overrideReason, setOverrideReason] = useState('');
 	const [inlineError, setInlineError] = useState<string | null>(null);
 	const [dismissedJournalId, setDismissedJournalId] = useState<string | null>(null);
+	const activeCardIdRef = useRef<string | null>(null);
+	const formInstanceRef = useRef(0);
 
 	useEffect(() => {
 		if (!focusedPushbackId) return;
@@ -92,8 +99,10 @@ export function CrewPushbackStrip({
 	}, [activeIndex, openPushbacks.length]);
 
 	const currentCard = openPushbacks[activeIndex] ?? null;
+	activeCardIdRef.current = currentCard?.pushbackId ?? null;
 
 	useEffect(() => {
+		formInstanceRef.current += 1;
 		setOverrideOpen(false);
 		setOverrideReason('');
 		setInlineError(null);
@@ -102,6 +111,7 @@ export function CrewPushbackStrip({
 	// Close any open override confirmation immediately if Crew switches to a read-only hosted mirror.
 	useEffect(() => {
 		if (!readOnly) return;
+		formInstanceRef.current += 1;
 		setOverrideOpen(false);
 		setOverrideReason('');
 		setInlineError(null);
@@ -109,14 +119,19 @@ export function CrewPushbackStrip({
 
 	const handleApprove = useCallback(async () => {
 		if (!currentCard || readOnly) return;
+		const targetId = currentCard.pushbackId;
+		const instanceId = formInstanceRef.current;
 		setInlineError(null);
 		const receipt = await onResolve({
-			pushbackId: currentCard.pushbackId,
+			pushbackId: targetId,
 			action: 'approve',
 			expectedStatus: 'open',
 			personaId: currentCard.personaId,
 			safeGateHardBlock: currentCard.safeGateHardBlock,
 		});
+		if (activeCardIdRef.current !== targetId || formInstanceRef.current !== instanceId) {
+			return;
+		}
 		if (receipt && !receipt.ok) {
 			setInlineError(receipt.error ?? 'Failed to record pushback approval.');
 		} else {
@@ -136,15 +151,20 @@ export function CrewPushbackStrip({
 			setInlineError(`Reason must be ${MAX_PUSHBACK_REASON_CHARS} characters or fewer.`);
 			return;
 		}
+		const targetId = currentCard.pushbackId;
+		const instanceId = formInstanceRef.current;
 		setInlineError(null);
 		const receipt = await onResolve({
-			pushbackId: currentCard.pushbackId,
+			pushbackId: targetId,
 			action: 'override',
 			reason: trimmed,
 			expectedStatus: 'open',
 			personaId: currentCard.personaId,
 			safeGateHardBlock: currentCard.safeGateHardBlock,
 		});
+		if (activeCardIdRef.current !== targetId || formInstanceRef.current !== instanceId) {
+			return;
+		}
 		if (receipt && !receipt.ok) {
 			setInlineError(receipt.error ?? 'Failed to record pushback override.');
 		} else {
@@ -158,6 +178,7 @@ export function CrewPushbackStrip({
 		? `${lastReceipt.pushbackId}:${lastReceipt.resolvedAtMs}`
 		: null;
 	const showLocalJournalNotice =
+		!readOnly &&
 		openPushbacks.length === 0 &&
 		lastReceipt?.ok === true &&
 		lastReceipt.persistedTo === 'maestro_local_journal' &&

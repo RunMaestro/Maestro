@@ -735,4 +735,339 @@ describe('CrewLiveSessionsPanel (Live Stage Active Sessions & Drill-Down)', () =
 			'Implemented PKCE verifier check'
 		);
 	});
+
+	it('never falls back to local graph, pushbacks, watchdog alerts, or local dossier actions in hosted peer mode', () => {
+		const localTask: CrewTaskSession = {
+			taskId: 'local-ws:local-board',
+			workspaceHash: 'local-ws',
+			workspaceLabel: 'local-repo',
+			maestroSessionId: null,
+			maestroTabId: null,
+			flashmobSlug: 'local-board',
+			effortId: null,
+			provenance: 'flashmob_telemetry',
+			title: 'Local Secret Effort',
+			promptPreview: 'Local work',
+			status: 'running',
+			progressPct: 50,
+			engagedPersonaIds: ['neckbeard'],
+			hiredPersonaIds: ['neckbeard'],
+			tokensInput: 1000,
+			tokensOutput: 500,
+			tokensCacheRead: 0,
+			tokensCacheWrite: 0,
+			costUsd: 0.05,
+			vvProduced: 1,
+			startedAtMs: FIXED_NOW_MS - 30_000,
+			updatedAtMs: FIXED_NOW_MS,
+			endedAtMs: null,
+			boardAuditGates: {
+				disjointOwnership: 'pass',
+				verified1to4: 'pass',
+				idempotentBoard: 'pass',
+			},
+			gateLedgerBadge: 'BULLETPROOF',
+		};
+		const localGraph: CrewGraphModel = {
+			taskId: localTask.taskId,
+			revision: 1,
+			generatedAtMs: FIXED_NOW_MS,
+			overallProgressPct: 50,
+			activePhaseLabel: 'Local Wave 1',
+			atStep: null,
+			totalSteps: 1,
+			boardAuditGates: localTask.boardAuditGates,
+			segments: [],
+			nodes: [
+				{
+					id: 'local-node',
+					personaId: 'neckbeard',
+					displayName: 'LocalNeckBeard',
+					role: 'Implementer',
+					status: 'working',
+					completionPct: 50,
+					ownedPaths: ['src/local.ts'],
+					checksHandles: [],
+					waveNumber: 1,
+					tokensTotal: 1500,
+					costUsd: 0.05,
+					vvProduced: 1,
+					reviewRounds: 0,
+					maxReviewRounds: 2,
+					postNumbers: [1],
+				},
+			],
+			edges: [],
+			sequenceSteps: [
+				{
+					stepIndex: 0,
+					postNumber: 1,
+					fromNodeId: 'local-node',
+					toNodeId: 'edgelord',
+					kind: 'handoff',
+					wireTag: '[LOCAL-DONE]',
+					summary: 'LOCAL_ONLY_BOARD_STEP_SECRET',
+					verdict: 'pass',
+					timestampMs: FIXED_NOW_MS - 5_000,
+					latencyMs: 120,
+				},
+			],
+			overflowClusters: [],
+			truncated: { nodesOmitted: 0, edgesOmitted: 0, stepsOmitted: 0 },
+			boardParseWarning: null,
+		};
+
+		const onOpenDossier = vi.fn();
+		act(() => {
+			useSessionStore.setState({ sessions: [], activeSessionId: '' });
+			useCrewStore.setState({
+				tasks: [localTask],
+				selectedTaskId: localTask.taskId,
+				graph: localGraph,
+				selectedNodeId: 'local-node',
+				selectedLiveSessionId: null,
+				sampleRunActive: false,
+				selectedPeerId: 'peer-remote-1',
+				federationPeers: [
+					{
+						peerId: 'peer-remote-1',
+						hostLabel: 'remote-studio',
+						connectionState: 'connected',
+						stale: false,
+						offline: false,
+						latencyMs: 18,
+						syncedAtMs: FIXED_NOW_MS,
+						activeTaskCount: 0,
+						quarantinedEnclaveCount: 0,
+					},
+				],
+				federationSnapshot: {
+					peerId: 'peer-remote-1',
+					hostLabel: 'remote-studio',
+					connectionState: 'connected',
+					stale: false,
+					offline: false,
+					readOnly: true,
+					latencyMs: 18,
+					syncedAtMs: FIXED_NOW_MS,
+					tasks: [],
+					roster: [],
+					alerts: [],
+					graphsByTaskId: {},
+					quarantinedEnclaveCount: 0,
+				},
+				federationLoading: false,
+				pushbacks: [
+					{
+						pushbackId: 'PB-LOCAL-HOST',
+						taskId: localTask.taskId,
+						effortId: 'e1',
+						workspaceHash: 'local-ws',
+						workspaceLabel: 'local-repo',
+						personaId: 'edgelord',
+						severity: 'critical',
+						safeGateHardBlock: false,
+						title: 'Local pushback must stay hidden',
+						askSummary: 'Should never appear on hosted mirror.',
+						recommendedCall: 'Approve',
+						status: 'open',
+						resolutionReason: null,
+						resolutionSource: null,
+						createdAtMs: FIXED_NOW_MS,
+						resolvedAtMs: null,
+					},
+				],
+				meterSnapshot: {
+					meters: [
+						{
+							runOrSliceKey: 's-1',
+							personaId: 'neckbeard',
+							workspaceId: 'local-ws',
+							kTurns: 4,
+							elapsedActiveMs: 60_000,
+							observedBillableTokens: 50_000,
+							billableTokensPerMin: 50_000,
+							projectedNext3TurnsBillable: 90_000,
+							pricingStatus: 'unpriced_model',
+							estimatedCostUsd: null,
+							observedCostUsd: null,
+							costBurnRateUsdPerHr: null,
+							projectedNext3TurnsCostUsd: null,
+							updatedAtMs: FIXED_NOW_MS,
+						},
+					],
+					alerts: [
+						{
+							alertId: 'wd-local-1',
+							runOrSliceKey: 's-1',
+							personaId: 'neckbeard',
+							workspaceId: 'local-ws',
+							severity: 'critical',
+							triggeredRules: ['inv_llm_07_retry_loop'],
+							invLlm07Reason: 'Local watchdog alert must stay hidden',
+							baselineN: 10,
+							baselineP50Billable: 10_000,
+							baselineEffectiveIqr: 2_000,
+							iqrThresholdBillable: 16_000,
+							p95ThresholdBillable: 20_000,
+							observedTurnBillable: 50_000,
+							attemptCount: 4,
+							stallDurationMs: null,
+							meter: {
+								runOrSliceKey: 's-1',
+								personaId: 'neckbeard',
+								workspaceId: 'local-ws',
+								kTurns: 4,
+								elapsedActiveMs: 60_000,
+								observedBillableTokens: 50_000,
+								billableTokensPerMin: 50_000,
+								projectedNext3TurnsBillable: 90_000,
+								pricingStatus: 'unpriced_model',
+								estimatedCostUsd: null,
+								observedCostUsd: null,
+								costBurnRateUsdPerHr: null,
+								projectedNext3TurnsCostUsd: null,
+								updatedAtMs: FIXED_NOW_MS,
+							},
+							acknowledged: false,
+							emittedAtMs: FIXED_NOW_MS,
+						},
+					],
+					updatedAtMs: FIXED_NOW_MS,
+				},
+			});
+		});
+
+		render(
+			<LayerStackProvider>
+				<CrewStageView
+					theme={mockTheme}
+					colorBlindMode={false}
+					paused={false}
+					onOpenDossier={onOpenDossier}
+				/>
+			</LayerStackProvider>
+		);
+
+		// Hosted peer has 0 tasks: local graph, pushback strip, watchdog badge, and node drawer MUST NOT render
+		expect(screen.queryByTestId('crew-pushback-strip')).toBeNull();
+		expect(screen.queryByTestId('crew-watchdog-badge')).toBeNull();
+		expect(screen.queryByTestId('crew-node-detail-drawer')).toBeNull();
+		expect(screen.getByTestId('crew-stage-view').textContent).not.toContain('LocalNeckBeard');
+
+		// Switch to Board Stream tab: local board steps MUST NOT leak into hosted peer stream
+		fireEvent.click(screen.getByTestId('crew-stage-tab-board'));
+		expect(screen.getByTestId('crew-live-board-stream').textContent).not.toContain(
+			'LOCAL_ONLY_BOARD_STEP_SECRET'
+		);
+	});
+
+	it('scopes Workflow and Board Stream strictly to the inspected session and never renders an unrelated task slot', () => {
+		const sessionA = makeSession({
+			id: 'sess-a',
+			name: 'Session Alpha',
+			cwd: '/repos/alpha',
+		});
+		const sessionB = makeSession({
+			id: 'sess-b',
+			name: 'Session Beta',
+			cwd: '/repos/beta',
+		});
+		const taskA: CrewTaskSession = {
+			taskId: 'ws-a:alpha-board',
+			workspaceHash: 'ws-a',
+			workspaceLabel: 'alpha',
+			maestroSessionId: 'sess-a',
+			maestroTabId: null,
+			flashmobSlug: 'alpha-board',
+			effortId: null,
+			provenance: 'flashmob_telemetry',
+			title: 'Alpha Task',
+			promptPreview: 'Alpha',
+			status: 'running',
+			progressPct: 30,
+			engagedPersonaIds: ['neckbeard'],
+			hiredPersonaIds: ['neckbeard'],
+			tokensInput: 100,
+			tokensOutput: 100,
+			tokensCacheRead: 0,
+			tokensCacheWrite: 0,
+			costUsd: null,
+			vvProduced: 0,
+			startedAtMs: FIXED_NOW_MS - 10_000,
+			updatedAtMs: FIXED_NOW_MS,
+			endedAtMs: null,
+			boardAuditGates: {
+				disjointOwnership: 'fail',
+				verified1to4: 'pass',
+				idempotentBoard: 'pass',
+			},
+			gateLedgerBadge: 'FAULT',
+		};
+		const taskB: CrewTaskSession = {
+			...taskA,
+			taskId: 'ws-b:beta-board',
+			workspaceHash: 'ws-b',
+			workspaceLabel: 'beta',
+			maestroSessionId: 'sess-b',
+			flashmobSlug: 'beta-board',
+			title: 'Beta Task',
+			boardAuditGates: {
+				disjointOwnership: 'pass',
+				verified1to4: 'pass',
+				idempotentBoard: 'pass',
+			},
+			gateLedgerBadge: 'BULLETPROOF',
+		};
+
+		const onSelectCrewTask = vi.fn();
+		act(() => {
+			useSessionStore.setState({ sessions: [sessionA, sessionB], activeSessionId: 'sess-b' });
+			useCrewStore.setState({ selectedLiveSessionId: 'sess-b', roster: [] });
+		});
+
+		// Render CrewLiveSessionsPanel drilled into session B while parent still has unrelated taskA active
+		const { rerender } = render(
+			<CrewLiveSessionsPanel
+				theme={mockTheme}
+				colorBlindMode={false}
+				paused={false}
+				linkedTasks={[taskA, taskB]}
+				activeTask={taskA}
+				activeGraph={null}
+				activeSubTab="workflow"
+				faultCount={3}
+				boardStepCount={9}
+				workflowTabSlot={<div data-testid="slot-workflow">TASK_A_WORKFLOW_CONTENT</div>}
+				boardStreamTabSlot={<div data-testid="slot-board">TASK_A_BOARD_CONTENT</div>}
+				onSelectCrewTask={onSelectCrewTask}
+			/>
+		);
+
+		// Must request taskB selection and MUST NOT render taskA's slot or taskA's fault/board badges
+		expect(onSelectCrewTask).toHaveBeenCalledWith('ws-b:beta-board');
+		expect(screen.queryByTestId('slot-workflow')).toBeNull();
+		expect(screen.getByTestId('crew-live-session-syncing-workflow')).toBeTruthy();
+		expect(screen.getByTestId('crew-session-tab-workflow').textContent).not.toContain('3 faults');
+		expect(screen.getByTestId('crew-session-tab-board').textContent).not.toContain('9');
+
+		// Once parent updates activeTask to taskB, the scoped slot renders cleanly
+		rerender(
+			<CrewLiveSessionsPanel
+				theme={mockTheme}
+				colorBlindMode={false}
+				paused={false}
+				linkedTasks={[taskA, taskB]}
+				activeTask={taskB}
+				activeGraph={null}
+				activeSubTab="workflow"
+				faultCount={0}
+				boardStepCount={0}
+				workflowTabSlot={<div data-testid="slot-workflow">TASK_B_WORKFLOW_CONTENT</div>}
+				boardStreamTabSlot={<div data-testid="slot-board">TASK_B_BOARD_CONTENT</div>}
+				onSelectCrewTask={onSelectCrewTask}
+			/>
+		);
+		expect(screen.getByTestId('slot-workflow').textContent).toBe('TASK_B_WORKFLOW_CONTENT');
+	});
 });

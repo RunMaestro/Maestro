@@ -144,15 +144,17 @@ const mockCrewService = {
 		previousProfile: null,
 		updatedAt: '2026-12-10T00:00:00.000Z',
 	})),
-	resetModelProfile: vi.fn((modelKey: string) => ({
-		ok: true,
-		action: 'reset',
-		modelKey,
-		profile: null,
-		previousProfile: null,
-		removed: true,
-		updatedAt: '2026-12-10T00:00:00.000Z',
-	})),
+	resetModelProfile: vi.fn(
+		(req: string | { modelKey: string; expectedUpdatedAt?: string | null }) => ({
+			ok: true,
+			action: 'reset',
+			modelKey: typeof req === 'string' ? req : req.modelKey,
+			profile: null,
+			previousProfile: null,
+			removed: true,
+			updatedAt: '2026-12-10T00:00:00.000Z',
+		})
+	),
 	getStandupDigest: vi.fn(async () => ({
 		days: 7,
 		narrativeSource: 'deterministic',
@@ -618,6 +620,61 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			requestId: 'mirror-req-big',
 			success: false,
 			supported: true,
+		});
+	});
+
+	it('preserves expectedUpdatedAt on authenticated CLI modelProfileReset requests and keeps unconditional reset when omitted', async () => {
+		const cliClient = createMockClient(true);
+
+		// 1. Forward expectedUpdatedAt when provided
+		handler.handleMessage(cliClient, {
+			type: 'crew_command',
+			requestId: 'reset-cas-1',
+			action: 'modelProfileReset',
+			params: {
+				modelKey: 'claude-opus-4-6',
+				expectedUpdatedAt: '2026-12-10T00:00:00.000Z',
+			},
+		});
+		await flush();
+		expect(lastReply(cliClient)).toMatchObject({
+			type: 'crew_result',
+			requestId: 'reset-cas-1',
+			success: true,
+		});
+		expect(mockCrewService.resetModelProfile).toHaveBeenLastCalledWith({
+			modelKey: 'claude-opus-4-6',
+			expectedUpdatedAt: '2026-12-10T00:00:00.000Z',
+		});
+
+		// 2. Forward explicit null expectedUpdatedAt (optimistic create/reset check)
+		handler.handleMessage(cliClient, {
+			type: 'crew_command',
+			requestId: 'reset-cas-null',
+			action: 'modelProfileReset',
+			params: {
+				modelKey: 'claude-opus-4-6',
+				expectedUpdatedAt: null,
+			},
+		});
+		await flush();
+		expect(mockCrewService.resetModelProfile).toHaveBeenLastCalledWith({
+			modelKey: 'claude-opus-4-6',
+			expectedUpdatedAt: null,
+		});
+
+		// 3. Omitting expectedUpdatedAt preserves unconditional reset
+		handler.handleMessage(cliClient, {
+			type: 'crew_command',
+			requestId: 'reset-unconditional',
+			action: 'modelProfileReset',
+			params: {
+				modelKey: 'claude-opus-4-6',
+			},
+		});
+		await flush();
+		expect(mockCrewService.resetModelProfile).toHaveBeenLastCalledWith({
+			modelKey: 'claude-opus-4-6',
 		});
 	});
 });

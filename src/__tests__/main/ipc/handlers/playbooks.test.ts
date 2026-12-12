@@ -1001,5 +1001,76 @@ describe('playbooks IPC handlers', () => {
 			expect(fs.mkdir).not.toHaveBeenCalled();
 			expect(fs.writeFile).not.toHaveBeenCalled();
 		});
+
+		it('should reject import with an invalid sessionId before opening dialogs or writing files', async () => {
+			const handler = handlers.get('playbooks:import');
+			const result = await handler!({} as any, '../escape', '/autorun/path');
+
+			expect(result.success).toBe(false);
+			expect(result.error).toMatch(/invalid playbook sessionId/i);
+			expect(dialog.showOpenDialog).not.toHaveBeenCalled();
+			expect(fs.mkdir).not.toHaveBeenCalled();
+			expect(fs.writeFile).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('session metadata lock serialization', () => {
+		it('serializes concurrent playbooks:create operations under a deterministic read barrier so both records survive', async () => {
+			let storedContent = JSON.stringify({ playbooks: [] });
+			let signalFirstRead!: () => void;
+			const firstReadReached = new Promise<void>((resolve) => {
+				signalFirstRead = resolve;
+			});
+			let releaseFirstRead!: () => void;
+			const firstReadBarrier = new Promise<void>((resolve) => {
+				releaseFirstRead = resolve;
+			});
+			let readCount = 0;
+
+			vi.mocked(crypto.randomUUID)
+				.mockReturnValueOnce('pb-desktop-1')
+				.mockReturnValueOnce('pb-desktop-2');
+			vi.mocked(fs.mkdir).mockResolvedValue(undefined);
+			vi.mocked(fs.readFile).mockImplementation(async () => {
+				readCount += 1;
+				if (readCount === 1) {
+					signalFirstRead();
+					await firstReadBarrier;
+				}
+				return storedContent;
+			});
+			vi.mocked(fs.writeFile).mockImplementation(async (_filePath, data) => {
+				storedContent = String(data);
+			});
+
+			const createHandler = handlers.get('playbooks:create')!;
+			const firstCreate = createHandler({} as any, 'session-lock-1', {
+				name: 'First Playbook',
+				documents: [],
+				loopEnabled: false,
+				prompt: 'First prompt',
+			});
+
+			await firstReadReached;
+
+			const secondCreate = createHandler({} as any, 'session-lock-1', {
+				name: 'Second Playbook',
+				documents: [],
+				loopEnabled: false,
+				prompt: 'Second prompt',
+			});
+
+			// Second create must wait for the first lock holder before reading.
+			await new Promise((r) => setTimeout(r, 15));
+			expect(readCount).toBe(1);
+
+			releaseFirstRead();
+			const [firstRes, secondRes] = await Promise.all([firstCreate, secondCreate]);
+
+			expect(firstRes.success).toBe(true);
+			expect(secondRes.success).toBe(true);
+			const persisted = JSON.parse(storedContent) as { playbooks: Array<{ name: string }> };
+			expect(persisted.playbooks.map((p) => p.name)).toEqual(['First Playbook', 'Second Playbook']);
+		});
 	});
 });

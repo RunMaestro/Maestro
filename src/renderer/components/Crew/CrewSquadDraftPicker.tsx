@@ -39,6 +39,7 @@ import { getModalActions } from '../../stores/modalStore';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { PhoneSheetOptionRow, PhoneSheetSection } from '../ui/PhoneSheetRows';
+import { computeCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
 import { CrewAvatar, getCrewSemanticColor, getCrewSemanticTextColor } from './crewTheme';
 
 export type CrewSquadDraftSurface = 'toolbar' | 'prompt-modal' | 'phone-sheet' | 'batch-section';
@@ -85,6 +86,26 @@ export interface CrewSquadDraftPickerProps {
 	draft?: CrewSquadDraft | null;
 	/** Optional callback invoked whenever the selected draft changes or is cleared (`null`). */
 	onDraftChange?: (draft: CrewSquadDraft | null) => void;
+	/**
+	 * Explicit workspace hash for the session or worktree that will receive this draft.
+	 * Overrides `useCrewStore.workspaceHash` and prevents cross-workspace draft leakage.
+	 */
+	workspaceHash?: string | null;
+	/**
+	 * Optional workspace path used to resolve the target `workspaceHash` on demand if
+	 * `workspaceHash` has not finished hashing yet when the user picks a squad.
+	 */
+	workspacePath?: string | null;
+	/**
+	 * Optional scope identifier (e.g. session ID or worktree target key) whose change
+	 * invalidates pending and resolved drafts immediately.
+	 */
+	workspaceScopeKey?: string;
+	/**
+	 * Optional callback invoked whenever a squad draft request is pending (`true`) or settles,
+	 * falls back, or is cleared (`false`).
+	 */
+	onPendingChange?: (pending: boolean) => void;
 	/** Optional override for test environments. */
 	forceEnabled?: boolean;
 }
@@ -111,7 +132,8 @@ function buildLocalFallbackDraft(
 	presetId: CrewSquadDraftPreset,
 	personas: string[],
 	targetMode: 'composer' | 'autorun',
-	customDirectiveTemplate?: string | null
+	customDirectiveTemplate?: string | null,
+	workspaceHash?: string
 ): CrewSquadDraft {
 	const safePersonas = personas.slice(0, MAX_SQUAD_DRAFT_PERSONAS);
 	const isAutoDynamic = presetId === 'auto' && safePersonas.length === 0;
@@ -176,6 +198,7 @@ function buildLocalFallbackDraft(
 				: 'Estimated Relative Weight compares expected billable token load against a 1.0x solo turn. No exact USD guaranteed.',
 		},
 		preamble,
+		...(workspaceHash ? { workspaceHash } : {}),
 		generatedAtMs: Date.now(),
 	};
 }
@@ -198,6 +221,10 @@ export function CrewSquadDraftPicker({
 	isolated = false,
 	draft: controlledDraft,
 	onDraftChange,
+	workspaceHash: explicitWorkspaceHashProp,
+	workspacePath,
+	workspaceScopeKey,
+	onPendingChange,
 	forceEnabled,
 }: CrewSquadDraftPickerProps) {
 	const encoreCrewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
@@ -207,13 +234,24 @@ export function CrewSquadDraftPicker({
 	const roster = useCrewStore((s) => s.roster);
 	const loadSnapshot = useCrewStore((s) => s.loadSnapshot);
 	const crewSettings = useCrewStore((s) => s.settings);
-	const workspaceHash = useCrewStore((s) => s.workspaceHash);
+	const storeWorkspaceHash = useCrewStore((s) => s.workspaceHash);
 	const storeActiveDraft = useCrewStore((s) => s.activeDraft);
 	const storeDraftLoading = useCrewStore((s) => s.draftLoading);
 	const storeDraftError = useCrewStore((s) => s.draftError);
 	const requestDraftSquad = useCrewStore((s) => s.requestDraftSquad);
 	const setStoreActiveDraft = useCrewStore((s) => s.setActiveDraft);
 	const clearStoreActiveDraft = useCrewStore((s) => s.clearActiveDraft);
+
+	const hasExplicitWorkspaceScope =
+		explicitWorkspaceHashProp !== undefined ||
+		workspacePath !== undefined ||
+		workspaceScopeKey !== undefined;
+	const explicitWorkspaceHash = explicitWorkspaceHashProp
+		? explicitWorkspaceHashProp.trim() || undefined
+		: undefined;
+	const effectiveWorkspaceHash = hasExplicitWorkspaceScope
+		? explicitWorkspaceHash
+		: storeWorkspaceHash;
 
 	const [localDraft, setLocalDraft] = useState<CrewSquadDraft | null>(controlledDraft ?? null);
 	const [localDraftLoading, setLocalDraftLoading] = useState(false);
@@ -236,6 +274,93 @@ export function CrewSquadDraftPicker({
 	const [customizeOpen, setCustomizeOpen] = useState(false);
 	const containerRef = useRef<HTMLDivElement | null>(null);
 	const pickerIntentRef = useRef(0);
+	const onPendingChangeRef = useRef(onPendingChange);
+	onPendingChangeRef.current = onPendingChange;
+
+	const resolvedScopeKey =
+		workspaceScopeKey !== undefined
+			? workspaceScopeKey
+			: explicitWorkspaceHashProp !== undefined
+				? `hash:${explicitWorkspaceHash ?? ''}`
+				: workspacePath !== undefined
+					? `path:${workspacePath ?? ''}`
+					: null;
+	const prevScopeKeyRef = useRef<string | null>(resolvedScopeKey);
+
+	useEffect(() => {
+		onPendingChangeRef.current?.(draftLoading);
+	}, [draftLoading]);
+
+	useEffect(() => {
+		return () => {
+			onPendingChangeRef.current?.(false);
+		};
+	}, []);
+
+	// Invalidate any pending or resolved draft whenever the target workspace/worktree changes.
+	useEffect(() => {
+		if (resolvedScopeKey === null) return;
+		if (prevScopeKeyRef.current === resolvedScopeKey) return;
+		const previous = prevScopeKeyRef.current;
+		prevScopeKeyRef.current = resolvedScopeKey;
+		if (previous === null) return;
+
+		pickerIntentRef.current += 1;
+		if (isolated) {
+			setLocalDraft(null);
+			setLocalDraftLoading(false);
+			setLocalDraftError(null);
+			onPendingChangeRef.current?.(false);
+			onDraftChange?.(null);
+		} else {
+			clearStoreActiveDraft();
+			onPendingChangeRef.current?.(false);
+			onDraftChange?.(null);
+		}
+		onClearPreamble?.();
+	}, [clearStoreActiveDraft, isolated, onClearPreamble, onDraftChange, resolvedScopeKey]);
+
+	// Clear any pre-existing draft whose recorded workspaceHash belongs to a different workspace.
+	useEffect(() => {
+		if (!hasExplicitWorkspaceScope || !effectiveWorkspaceHash) return;
+		if (!activeDraft?.workspaceHash || activeDraft.workspaceHash === effectiveWorkspaceHash) {
+			return;
+		}
+		pickerIntentRef.current += 1;
+		if (isolated) {
+			setLocalDraft(null);
+			setLocalDraftLoading(false);
+			setLocalDraftError(null);
+			onPendingChangeRef.current?.(false);
+			onDraftChange?.(null);
+		} else {
+			clearStoreActiveDraft();
+			onPendingChangeRef.current?.(false);
+			onDraftChange?.(null);
+		}
+		onClearPreamble?.();
+	}, [
+		activeDraft?.workspaceHash,
+		clearStoreActiveDraft,
+		effectiveWorkspaceHash,
+		hasExplicitWorkspaceScope,
+		isolated,
+		onClearPreamble,
+		onDraftChange,
+	]);
+
+	const resolveTargetWorkspaceHash = useCallback(async (): Promise<string | undefined> => {
+		if (!hasExplicitWorkspaceScope) {
+			return storeWorkspaceHash;
+		}
+		if (explicitWorkspaceHash) {
+			return explicitWorkspaceHash;
+		}
+		if (workspacePath) {
+			return computeCrewWorkspaceHash(workspacePath);
+		}
+		return undefined;
+	}, [explicitWorkspaceHash, hasExplicitWorkspaceScope, storeWorkspaceHash, workspacePath]);
 
 	useEffect(() => {
 		if (!enabled || roster.length > 0) return;
@@ -312,12 +437,16 @@ export function CrewSquadDraftPicker({
 						).maestro?.crew
 					: undefined;
 			let remote: CrewSquadDraft | null = null;
+			let targetWorkspaceHash: string | undefined = effectiveWorkspaceHash;
 			if (bridge?.draftSquad) {
 				setLocalDraftLoading(true);
 				setLocalDraftError(null);
+				onPendingChangeRef.current?.(true);
 				try {
+					targetWorkspaceHash = await resolveTargetWorkspaceHash();
+					if (pickerIntentRef.current !== token) return;
 					remote = await bridge.draftSquad({
-						workspaceHash,
+						...(targetWorkspaceHash !== undefined ? { workspaceHash: targetWorkspaceHash } : {}),
 						...req,
 					});
 				} catch (err) {
@@ -326,8 +455,13 @@ export function CrewSquadDraftPicker({
 				} finally {
 					if (pickerIntentRef.current === token) {
 						setLocalDraftLoading(false);
+						onPendingChangeRef.current?.(false);
 					}
 				}
+			} else {
+				targetWorkspaceHash = await resolveTargetWorkspaceHash();
+				if (pickerIntentRef.current !== token) return;
+				onPendingChangeRef.current?.(false);
 			}
 			if (pickerIntentRef.current !== token) return;
 			const resolved =
@@ -336,7 +470,8 @@ export function CrewSquadDraftPicker({
 					req.presetId,
 					fallbackPersonas,
 					req.targetMode,
-					customDirectiveTemplate
+					customDirectiveTemplate,
+					targetWorkspaceHash
 				);
 			setLocalDraft(resolved);
 			onDraftChange?.(resolved);
@@ -344,7 +479,14 @@ export function CrewSquadDraftPicker({
 				onApplyPreamble?.(resolved.preamble, resolved);
 			}
 		},
-		[customDirectiveTemplate, onApplyPreamble, onDraftChange, surface, workspaceHash]
+		[
+			customDirectiveTemplate,
+			effectiveWorkspaceHash,
+			onApplyPreamble,
+			onDraftChange,
+			resolveTargetWorkspaceHash,
+			surface,
+		]
 	);
 
 	const selectPreset = useCallback(
@@ -356,7 +498,15 @@ export function CrewSquadDraftPicker({
 				return;
 			}
 			const localToken = ++pickerIntentRef.current;
-			const reqPromise = requestDraftSquad({ presetId, targetMode });
+			const targetWorkspaceHash = await resolveTargetWorkspaceHash();
+			if (pickerIntentRef.current !== localToken) {
+				return;
+			}
+			const reqPromise = requestDraftSquad({
+				presetId,
+				targetMode,
+				...(hasExplicitWorkspaceScope ? { workspaceHash: targetWorkspaceHash } : {}),
+			});
 			const expectedStoreSeq = useCrewStore.getState().draftIntentSeq;
 			const remote = await reqPromise;
 			if (
@@ -367,7 +517,13 @@ export function CrewSquadDraftPicker({
 			}
 			const resolved =
 				remote ??
-				buildLocalFallbackDraft(presetId, fallbackPersonas, targetMode, customDirectiveTemplate);
+				buildLocalFallbackDraft(
+					presetId,
+					fallbackPersonas,
+					targetMode,
+					customDirectiveTemplate,
+					targetWorkspaceHash
+				);
 			if (!remote) {
 				setStoreActiveDraft(resolved);
 			}
@@ -378,11 +534,13 @@ export function CrewSquadDraftPicker({
 		},
 		[
 			customDirectiveTemplate,
+			hasExplicitWorkspaceScope,
 			isolated,
 			onApplyPreamble,
 			onDraftChange,
 			requestDraftSquad,
 			requestIsolatedDraft,
+			resolveTargetWorkspaceHash,
 			setStoreActiveDraft,
 			surface,
 			targetMode,
@@ -395,9 +553,11 @@ export function CrewSquadDraftPicker({
 			setLocalDraft(null);
 			setLocalDraftLoading(false);
 			setLocalDraftError(null);
+			onPendingChangeRef.current?.(false);
 			onDraftChange?.(null);
 		} else {
 			clearStoreActiveDraft();
+			onPendingChangeRef.current?.(false);
 			onDraftChange?.(null);
 		}
 		onClearPreamble?.();
@@ -425,10 +585,15 @@ export function CrewSquadDraftPicker({
 				return;
 			}
 			const localToken = ++pickerIntentRef.current;
+			const targetWorkspaceHash = await resolveTargetWorkspaceHash();
+			if (pickerIntentRef.current !== localToken) {
+				return;
+			}
 			const reqPromise = requestDraftSquad({
 				presetId: 'custom',
 				personas: next,
 				targetMode,
+				...(hasExplicitWorkspaceScope ? { workspaceHash: targetWorkspaceHash } : {}),
 			});
 			const expectedStoreSeq = useCrewStore.getState().draftIntentSeq;
 			const remote = await reqPromise;
@@ -439,7 +604,14 @@ export function CrewSquadDraftPicker({
 				return;
 			}
 			const resolved =
-				remote ?? buildLocalFallbackDraft('custom', next, targetMode, customDirectiveTemplate);
+				remote ??
+				buildLocalFallbackDraft(
+					'custom',
+					next,
+					targetMode,
+					customDirectiveTemplate,
+					targetWorkspaceHash
+				);
 			if (!remote) {
 				setStoreActiveDraft(resolved);
 			}
@@ -452,11 +624,13 @@ export function CrewSquadDraftPicker({
 			activeDraft?.personas,
 			customDirectiveTemplate,
 			handleClear,
+			hasExplicitWorkspaceScope,
 			isolated,
 			onApplyPreamble,
 			onDraftChange,
 			requestDraftSquad,
 			requestIsolatedDraft,
+			resolveTargetWorkspaceHash,
 			setStoreActiveDraft,
 			surface,
 			targetMode,
