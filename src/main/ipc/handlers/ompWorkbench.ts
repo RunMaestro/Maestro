@@ -52,9 +52,12 @@ import {
 	warmAcpSessionManager,
 } from '../../process-manager/spawners/WarmAcpSessionManager';
 import { logger } from '../../utils/logger';
-import { getSessionStorage } from '../../agents';
+import { resolveAgentAccountDir } from '../../agents/provider-account-dirs';
+import { readOwnedAgentSessionMessages } from './agentSessions';
 import { broadcastBridgeEvent } from '../../web-server/handlers/bridgeHandlers';
+import { canonicalJson } from '../../../shared/canonicalJson';
 import { mergeExternalTailLogs } from '../../../shared/externalTranscriptMerge';
+import type { NativeSessionBinding } from '../../../shared/maestro-lib/agents/providerSwap';
 import {
 	stripSynopsisTurns,
 	transcriptMessagesToLogEntries,
@@ -552,7 +555,21 @@ export function registerOmpWorkbenchHandlers(deps: OmpWorkbenchHandlerDependenci
 			if (!request?.provider || !request?.sessionId) {
 				return { found: false, fingerprint: null, modifiedAt: 0, sizeBytes: 0 };
 			}
-			return getSessionDiskSyncState(request);
+			let configDir: string | undefined;
+			if (request.ownerAgentId) {
+				const storedSessions = (sessionsStore.get('sessions', []) ?? []) as Array<
+					Record<string, unknown>
+				>;
+				const owner = storedSessions.find((s) => s?.id === request.ownerAgentId);
+				const sshConfig = owner?.sessionSshRemoteConfig as { enabled?: boolean } | undefined;
+				const isSshEnabled =
+					sshConfig !== undefined ? Boolean(sshConfig.enabled) : Boolean(owner?.sshRemoteId);
+				if (isSshEnabled) {
+					return { found: false, fingerprint: null, modifiedAt: 0, sizeBytes: 0 };
+				}
+				configDir = resolveAgentAccountDir(request.ownerAgentId, { sessions: storedSessions });
+			}
+			return getSessionDiskSyncState({ ...request, configDir });
 		}
 	);
 
@@ -581,6 +598,7 @@ export function registerOmpWorkbenchHandlers(deps: OmpWorkbenchHandlerDependenci
 			type PersistedTab = {
 				id: string;
 				agentSessionId?: string | null;
+				nativeSessionBinding?: NativeSessionBinding;
 				state?: string;
 				logs?: PersistedLog[];
 			};
@@ -588,6 +606,15 @@ export function registerOmpWorkbenchHandlers(deps: OmpWorkbenchHandlerDependenci
 				id: string;
 				toolType?: string;
 				cwd?: string;
+				projectRoot?: string;
+				remoteCwd?: string;
+				sshRemoteId?: string;
+				sessionSshRemoteConfig?: {
+					enabled?: boolean;
+					remoteId?: string | null;
+					workingDirOverride?: string;
+				};
+				customEnvVars?: Record<string, string>;
 				aiTabs?: PersistedTab[];
 			};
 
@@ -609,14 +636,35 @@ export function registerOmpWorkbenchHandlers(deps: OmpWorkbenchHandlerDependenci
 
 			const provider = session.toolType;
 			const expectedAgentSessionId = tab.agentSessionId;
+			const expectedBindingKey =
+				provider === 'grok' ? canonicalJson(tab.nativeSessionBinding ?? null) : null;
 			const cwd = session.cwd ?? '';
+			const sshEnabled =
+				session.sessionSshRemoteConfig !== undefined
+					? Boolean(session.sessionSshRemoteConfig.enabled)
+					: Boolean(session.sshRemoteId);
+			const readProjectPath =
+				(sshEnabled
+					? session.remoteCwd ||
+						session.sessionSshRemoteConfig?.workingDirOverride ||
+						session.projectRoot
+					: session.projectRoot) || cwd;
+			const accountConfigDir = sshEnabled
+				? undefined
+				: resolveAgentAccountDir(request.sessionId, {
+						sessions: sessions as unknown as Array<Record<string, unknown>>,
+					});
 			const diskState =
 				request.prefetchedDiskState ??
-				(await getSessionDiskSyncState({
-					provider,
-					sessionId: expectedAgentSessionId,
-					cwd,
-				}));
+				(sshEnabled
+					? { found: false, fingerprint: null, modifiedAt: 0, sizeBytes: 0 }
+					: await getSessionDiskSyncState({
+							provider,
+							sessionId: expectedAgentSessionId,
+							cwd,
+							ownerAgentId: request.sessionId,
+							configDir: accountConfigDir,
+						}));
 
 			const lookupId =
 				provider === 'omp' ? extractBareOmpId(expectedAgentSessionId) : expectedAgentSessionId;
@@ -642,17 +690,30 @@ export function registerOmpWorkbenchHandlers(deps: OmpWorkbenchHandlerDependenci
 			}
 
 			if (freshLogs.length === 0 && provider !== 'pi') {
-				const storage = getSessionStorage(provider as Parameters<typeof getSessionStorage>[0]);
-				if (storage) {
-					const res = await storage.readSessionMessages(cwd, lookupId, {
-						offset: 0,
-						limit: 120,
-					});
-					if (res?.messages && res.messages.length > 0) {
-						freshLogs = transcriptMessagesToLogEntries(
-							stripSynopsisTurns(res.messages as TranscriptMessage[])
-						) as PersistedLog[];
-					}
+				const retainedBinding =
+					provider === 'grok' && tab.nativeSessionBinding !== undefined
+						? structuredClone(tab.nativeSessionBinding)
+						: undefined;
+				const res = await readOwnedAgentSessionMessages(provider, readProjectPath, lookupId, {
+					offset: 0,
+					limit: 120,
+					ownerAgentId: request.sessionId,
+					...(retainedBinding !== undefined ? { nativeSessionBinding: retainedBinding } : {}),
+				});
+				if (res?.source?.provider === 'grok' && res.source.status !== 'available') {
+					return {
+						ok: false,
+						changed: false,
+						ambiguous: false,
+						messageCount: 0,
+						diskState,
+						reason: res.source.reason ?? 'unavailable',
+					};
+				}
+				if (res?.messages && res.messages.length > 0) {
+					freshLogs = transcriptMessagesToLogEntries(
+						stripSynopsisTurns(res.messages as TranscriptMessage[])
+					) as PersistedLog[];
 				}
 			}
 
@@ -666,7 +727,9 @@ export function registerOmpWorkbenchHandlers(deps: OmpWorkbenchHandlerDependenci
 				!latestSession ||
 				!latestTab ||
 				latestTab.agentSessionId !== expectedAgentSessionId ||
-				latestTab.state === 'busy'
+				latestTab.state === 'busy' ||
+				(expectedBindingKey !== null &&
+					canonicalJson(latestTab.nativeSessionBinding ?? null) !== expectedBindingKey)
 			) {
 				return {
 					ok: false,

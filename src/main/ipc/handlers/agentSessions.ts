@@ -704,6 +704,159 @@ function aggregateProviderStats(
 }
 
 /**
+ * Read messages for a provider session using the canonical history ownership,
+ * account directory, SSH remote, and Grok `nativeSessionBinding` checks shared
+ * by `agentSessions:read` and host-side external session refresh.
+ */
+export async function readOwnedAgentSessionMessages(
+	agentId: string,
+	projectPath: string,
+	sessionId: string,
+	options?: SessionReadOptions & { ownerAgentId?: string },
+	sshRemoteId?: string
+): Promise<SessionMessagesResult> {
+	const retained = options?.nativeSessionBinding;
+	if (
+		retained !== undefined &&
+		(retained?.version !== 1 ||
+			retained.state !== 'bound' ||
+			retained.provider !== agentId ||
+			retained.nativeSessionId !== sessionId ||
+			!options?.ownerAgentId ||
+			agentId !== 'grok')
+	) {
+		throw new Error('History ownership is unknown, mismatched or unsupported.');
+	}
+	const retainedKey = retained === undefined ? undefined : canonicalJson(retained);
+	const storage = getSessionStorage(agentId);
+	if (!storage) {
+		logger.warn(`No session storage available for agent: ${agentId}`, LOG_CONTEXT);
+		return { messages: [], total: 0, hasMore: false };
+	}
+
+	const scope = resolveHistoryScope(
+		agentId,
+		sshRemoteId,
+		options?.ownerAgentId,
+		options?.configDir,
+		retained !== undefined
+	);
+	const { sshConfig } = scope;
+	let configDir = scope.configDir;
+	let readProjectPath = projectPath;
+	// A retained Grok binding names the launch directory. A saved project
+	// root can stay fixed when the agent's working directory changes.
+	const requestedCwd = retained ? (scope.ownerProjectPath ?? projectPath) : projectPath;
+	let observed: Awaited<ReturnType<typeof observeGrokHistoryScope>> | undefined;
+	const assertCurrentSelection = () => {
+		if (
+			resolveHistoryScope(
+				agentId,
+				sshRemoteId,
+				options?.ownerAgentId,
+				options?.configDir,
+				retained !== undefined
+			).selectionKey !== scope.selectionKey
+		) {
+			throw new Error('History owner settings changed during the read. Refresh the selection.');
+		}
+	};
+	if (agentId === 'grok' && options?.ownerAgentId !== undefined) {
+		observed = await observeGrokHistoryScope(scope, requestedCwd, sessionId);
+		assertCurrentSelection();
+		if (observed.binding.state !== 'bound') {
+			return {
+				messages: [],
+				total: 0,
+				hasMore: false,
+				nativeSessionBinding: observed.binding,
+				source: {
+					provider: 'grok',
+					status: 'unavailable',
+					reason: observed.unavailableReason ?? 'history-scope-unobserved',
+				},
+			};
+		}
+		if (retainedKey !== undefined && retainedKey !== canonicalJson(observed.binding)) {
+			throw new Error('History ownership does not match the selected account, host or cwd.');
+		}
+		configDir = observed.configDir;
+		readProjectPath = observed.binding.cwd;
+	}
+
+	// Rehydrate an aged-out starred session: on the initial load of a LOCAL
+	// session, if the provider transcript is gone but we hold a mirror, copy
+	// it back to the provider's path so the read below (and a later native
+	// --resume) finds it. No-op/cheap when the provider file still exists.
+	// Mirrors have no account/host identity and cannot restore Grok's
+	// multi-file native state. Scoped reads must never rewrite another pool.
+	if (
+		agentId !== 'grok' &&
+		!sshConfig &&
+		options?.ownerAgentId === undefined &&
+		configDir === undefined &&
+		!options?.offset
+	) {
+		await restoreStarredTranscript({ agentId, projectPath, sessionId });
+	}
+
+	const result = await storage.readSessionMessages(
+		readProjectPath,
+		sessionId,
+		options?.ownerAgentId === undefined
+			? // Forward only the read window and the validated account selection;
+				// a renderer never supplies native ingestion options of its own.
+				options && {
+					offset: options.offset,
+					limit: options.limit,
+					includeNativeRecords: options.includeNativeRecords,
+					configDir: options.configDir,
+				}
+			: {
+					offset: options.offset,
+					limit: options.limit,
+					includeNativeRecords: options.includeNativeRecords,
+					configDir,
+					...(observed ? { nativeSessionBinding: structuredClone(observed.binding) } : {}),
+				},
+		sshConfig
+	);
+	if (observed) {
+		assertCurrentSelection();
+		const rechecked = await observeGrokHistoryScope(scope, requestedCwd, sessionId);
+		assertCurrentSelection();
+		if (canonicalJson(rechecked) !== canonicalJson(observed)) {
+			throw new Error('History account, host or cwd changed during the read.');
+		}
+		if (result.nativeSessionBinding?.state === 'bound') {
+			if (canonicalJson(result.nativeSessionBinding) !== canonicalJson(observed.binding)) {
+				throw new Error('The native transcript does not match the observed history scope.');
+			}
+		} else {
+			// A requested scope is not evidence of the source the adapter read.
+			return {
+				...result,
+				nativeSessionBinding: { version: 1, state: 'unknown', reason: 'unobserved' },
+			};
+		}
+	}
+	logger.info(
+		`Read ${result.messages.length} messages for session ${sessionId} (agent: ${agentId})${sshRemoteId ? ' (remote via SSH)' : ''}`,
+		LOG_CONTEXT
+	);
+	return agentId === 'grok'
+		? {
+				...result,
+				nativeSessionBinding: observed?.binding ?? {
+					version: 1,
+					state: 'unknown',
+					reason: 'legacy',
+				},
+			}
+		: result;
+}
+
+/**
  * Register all agent sessions IPC handlers.
  */
 export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDependencies): void {
@@ -796,149 +949,8 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 				sessionId: string,
 				options?: SessionReadOptions & { ownerAgentId?: string },
 				sshRemoteId?: string
-			): Promise<SessionMessagesResult> => {
-				const retained = options?.nativeSessionBinding;
-				if (
-					retained !== undefined &&
-					(retained?.version !== 1 ||
-						retained.state !== 'bound' ||
-						retained.provider !== agentId ||
-						retained.nativeSessionId !== sessionId ||
-						!options?.ownerAgentId ||
-						agentId !== 'grok')
-				) {
-					throw new Error('History ownership is unknown, mismatched or unsupported.');
-				}
-				const retainedKey = retained === undefined ? undefined : canonicalJson(retained);
-				const storage = getSessionStorage(agentId);
-				if (!storage) {
-					logger.warn(`No session storage available for agent: ${agentId}`, LOG_CONTEXT);
-					return { messages: [], total: 0, hasMore: false };
-				}
-
-				const scope = resolveHistoryScope(
-					agentId,
-					sshRemoteId,
-					options?.ownerAgentId,
-					options?.configDir,
-					retained !== undefined
-				);
-				const { sshConfig } = scope;
-				let configDir = scope.configDir;
-				let readProjectPath = projectPath;
-				// A retained Grok binding names the launch directory. A saved project
-				// root can stay fixed when the agent's working directory changes.
-				const requestedCwd = retained ? (scope.ownerProjectPath ?? projectPath) : projectPath;
-				let observed: Awaited<ReturnType<typeof observeGrokHistoryScope>> | undefined;
-				const assertCurrentSelection = () => {
-					if (
-						resolveHistoryScope(
-							agentId,
-							sshRemoteId,
-							options?.ownerAgentId,
-							options?.configDir,
-							retained !== undefined
-						).selectionKey !== scope.selectionKey
-					) {
-						throw new Error(
-							'History owner settings changed during the read. Refresh the selection.'
-						);
-					}
-				};
-				if (agentId === 'grok' && options?.ownerAgentId !== undefined) {
-					observed = await observeGrokHistoryScope(scope, requestedCwd, sessionId);
-					assertCurrentSelection();
-					if (observed.binding.state !== 'bound') {
-						return {
-							messages: [],
-							total: 0,
-							hasMore: false,
-							nativeSessionBinding: observed.binding,
-							source: {
-								provider: 'grok',
-								status: 'unavailable',
-								reason: observed.unavailableReason ?? 'history-scope-unobserved',
-							},
-						};
-					}
-					if (retainedKey !== undefined && retainedKey !== canonicalJson(observed.binding)) {
-						throw new Error('History ownership does not match the selected account, host or cwd.');
-					}
-					configDir = observed.configDir;
-					readProjectPath = observed.binding.cwd;
-				}
-
-				// Rehydrate an aged-out starred session: on the initial load of a LOCAL
-				// session, if the provider transcript is gone but we hold a mirror, copy
-				// it back to the provider's path so the read below (and a later native
-				// --resume) finds it. No-op/cheap when the provider file still exists.
-				// Mirrors have no account/host identity and cannot restore Grok's
-				// multi-file native state. Scoped reads must never rewrite another pool.
-				if (
-					agentId !== 'grok' &&
-					!sshConfig &&
-					options?.ownerAgentId === undefined &&
-					configDir === undefined &&
-					!options?.offset
-				) {
-					await restoreStarredTranscript({ agentId, projectPath, sessionId });
-				}
-
-				const result = await storage.readSessionMessages(
-					readProjectPath,
-					sessionId,
-					options?.ownerAgentId === undefined
-						? // Forward only the read window and the validated account selection;
-							// a renderer never supplies native ingestion options of its own.
-							options && {
-								offset: options.offset,
-								limit: options.limit,
-								includeNativeRecords: options.includeNativeRecords,
-								configDir: options.configDir,
-							}
-						: {
-								offset: options.offset,
-								limit: options.limit,
-								includeNativeRecords: options.includeNativeRecords,
-								configDir,
-								...(observed ? { nativeSessionBinding: structuredClone(observed.binding) } : {}),
-							},
-					sshConfig
-				);
-				if (observed) {
-					assertCurrentSelection();
-					const rechecked = await observeGrokHistoryScope(scope, requestedCwd, sessionId);
-					assertCurrentSelection();
-					if (canonicalJson(rechecked) !== canonicalJson(observed)) {
-						throw new Error('History account, host or cwd changed during the read.');
-					}
-					if (result.nativeSessionBinding?.state === 'bound') {
-						if (canonicalJson(result.nativeSessionBinding) !== canonicalJson(observed.binding)) {
-							throw new Error('The native transcript does not match the observed history scope.');
-						}
-					} else {
-						// A requested scope is not evidence of the source the adapter read.
-						return {
-							...result,
-							nativeSessionBinding: { version: 1, state: 'unknown', reason: 'unobserved' },
-						};
-					}
-				}
-				logger.info(
-					`Read ${result.messages.length} messages for session ${sessionId} (agent: ${agentId})${sshRemoteId ? ' (remote via SSH)' : ''}`,
-					LOG_CONTEXT
-				);
-				return agentId === 'grok'
-					? {
-							...result,
-							nativeSessionBinding: observed?.binding ?? {
-								version: 1,
-								state: 'unknown',
-								reason: 'legacy',
-							},
-						}
-					: result;
-			}
+			): Promise<SessionMessagesResult> =>
+				readOwnedAgentSessionMessages(agentId, projectPath, sessionId, options, sshRemoteId)
 		)
 	);
 

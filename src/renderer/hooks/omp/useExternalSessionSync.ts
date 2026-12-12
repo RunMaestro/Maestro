@@ -139,6 +139,7 @@ export function useExternalSessionSync(
 					provider,
 					sessionId: agentSessionId,
 					cwd,
+					ownerAgentId: session?.id,
 				});
 				// Drop stale response if the user switched tabs while disk stat was in-flight.
 				if (checkGenRef.current !== myGen) return;

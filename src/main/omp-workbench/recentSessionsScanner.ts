@@ -1158,8 +1158,12 @@ async function findFileInSubdirs(
 	return null;
 }
 
-async function findCodexRolloutPath(homeDir: string, sessionId: string): Promise<string | null> {
-	const root = path.join(homeDir, '.codex', 'sessions');
+async function findCodexRolloutPath(
+	homeDir: string,
+	sessionId: string,
+	configDir?: string
+): Promise<string | null> {
+	const root = path.join(configDir ?? path.join(homeDir, '.codex'), 'sessions');
 	let years: string[];
 	try {
 		years = (await fsPromises.readdir(root)).sort().reverse();
@@ -1246,10 +1250,10 @@ export async function resolveOmpSessionJsonlPath(
  * reopen unchanged databases.
  */
 export async function getSessionDiskSyncState(
-	request: OmpSessionSyncRequest,
+	request: OmpSessionSyncRequest & { configDir?: string },
 	homeDir = os.homedir()
 ): Promise<OmpSessionSyncState> {
-	const { provider, sessionId, cwd } = request;
+	const { provider, sessionId, cwd, configDir } = request;
 	const notFound: OmpSessionSyncState = {
 		found: false,
 		fingerprint: null,
@@ -1258,7 +1262,9 @@ export async function getSessionDiskSyncState(
 	};
 	if (!provider || !sessionId) return notFound;
 
-	const cacheKey = `${homeDir}::${provider}::${sessionId}`;
+	const cacheKey = configDir
+		? `${homeDir}::${configDir}::${provider}::${sessionId}`
+		: `${homeDir}::${provider}::${sessionId}`;
 
 	// 1. OMP & Pi JSONL files
 	if (provider === 'omp' || provider === 'pi') {
@@ -1399,6 +1405,7 @@ export async function getSessionDiskSyncState(
 
 	// 3. Claude Code JSONL
 	if (provider === 'claude-code') {
+		const claudeProjectsRoot = path.join(configDir ?? path.join(homeDir, '.claude'), 'projects');
 		const cached = resolvedSessionPathCache.get(cacheKey);
 		if (cached) {
 			const hit = await statFileSyncStateAsync(cached);
@@ -1407,9 +1414,7 @@ export async function getSessionDiskSyncState(
 		}
 		if (cwd) {
 			const directPath = path.join(
-				homeDir,
-				'.claude',
-				'projects',
+				claudeProjectsRoot,
 				encodeClaudeProjectPath(cwd),
 				`${sessionId}.jsonl`
 			);
@@ -1421,7 +1426,7 @@ export async function getSessionDiskSyncState(
 		}
 		if (isNegativelyCached(cacheKey)) return notFound;
 		const foundPath = await findFileInSubdirs(
-			path.join(homeDir, '.claude', 'projects'),
+			claudeProjectsRoot,
 			(f) => f === `${sessionId}.jsonl`
 		);
 		if (!foundPath) {
@@ -1441,7 +1446,7 @@ export async function getSessionDiskSyncState(
 			resolvedSessionPathCache.delete(cacheKey);
 		}
 		if (isNegativelyCached(cacheKey)) return notFound;
-		const foundPath = await findCodexRolloutPath(homeDir, sessionId);
+		const foundPath = await findCodexRolloutPath(homeDir, sessionId, configDir);
 		if (!foundPath) {
 			recordNegativeLookup(cacheKey);
 			return notFound;
@@ -1530,7 +1535,12 @@ export async function getSessionDiskSyncState(
 
 	// 6. Copilot CLI events.jsonl
 	if (provider === 'copilot-cli') {
-		const eventsPath = path.join(homeDir, '.copilot', 'session-state', sessionId, 'events.jsonl');
+		const eventsPath = path.join(
+			configDir ?? path.join(homeDir, '.copilot'),
+			'session-state',
+			sessionId,
+			'events.jsonl'
+		);
 		return statFileSyncStateAsync(eventsPath);
 	}
 
@@ -1564,7 +1574,7 @@ export async function getSessionDiskSyncState(
 			resolvedSessionPathCache.delete(cacheKey);
 		}
 		if (isNegativelyCached(cacheKey)) return notFound;
-		const root = path.join(homeDir, '.grok', 'sessions');
+		const root = path.join(configDir ?? path.join(homeDir, '.grok'), 'sessions');
 		let cwdDirs: fs.Dirent[];
 		try {
 			cwdDirs = await fsPromises.readdir(root, { withFileTypes: true });

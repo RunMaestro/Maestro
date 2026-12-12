@@ -768,6 +768,8 @@ export interface OmpSessionSyncRequest {
 	provider: string;
 	sessionId: string;
 	cwd?: string;
+	/** Owning Maestro agent ID so account-scoped directories (e.g. custom GROK_HOME) are respected. */
+	ownerAgentId?: string;
 }
 
 export interface OmpSessionSyncState {

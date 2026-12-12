@@ -310,4 +310,38 @@ describe('recentSessionsScanner', () => {
 		expect(missing.found).toBe(false);
 		expect(missing.fingerprint).toBeNull();
 	});
+
+	it('respects custom configDir (e.g. GROK_HOME) in getSessionDiskSyncState', async () => {
+		const customGrokHome = path.join(tempHome, 'custom-grok-account');
+		const historyPath = path.join(
+			customGrokHome,
+			'sessions',
+			'C%3A%2FWork%2FProj',
+			'grok-alt-1',
+			'chat_history.jsonl'
+		);
+		writeFileWithMtime(
+			historyPath,
+			JSON.stringify({ role: 'user', content: 'from custom GROK_HOME' }) + '\n',
+			nowMs - 5_000
+		);
+
+		const defaultLookup = await getSessionDiskSyncState(
+			{ provider: 'grok', sessionId: 'grok-alt-1', cwd: 'C:/Work/Proj' },
+			tempHome
+		);
+		expect(defaultLookup.found).toBe(false);
+
+		const scopedLookup = await getSessionDiskSyncState(
+			{
+				provider: 'grok',
+				sessionId: 'grok-alt-1',
+				cwd: 'C:/Work/Proj',
+				configDir: customGrokHome,
+			},
+			tempHome
+		);
+		expect(scopedLookup.found).toBe(true);
+		expect(scopedLookup.fingerprint).toBeTruthy();
+	});
 });
