@@ -11,6 +11,7 @@
  */
 
 import { app } from 'electron';
+import { errorText } from '../../../../shared/serializeError';
 import type { StatsTimeRange, UsageExportFormat } from '../../../../shared/stats-types';
 import { getSettingsStore } from '../../../stores/getters';
 import {
@@ -52,10 +53,6 @@ function fail(
 	text: string
 ): void {
 	ctx.sendError(client, text, { requestId: message.requestId });
-}
-
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 function reply(

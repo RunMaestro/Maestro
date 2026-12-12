@@ -22,6 +22,7 @@ import {
 import { TERMINAL_AGENT_RUN_STATUSES } from '../../shared/agent-run/lifecycle';
 import { assertSerializedJsonIsSafe } from '../../shared/jsonUtils';
 import { serializeWithMemoizedArray } from '../../shared/memoizedJsonSerialize';
+import { isRecord } from '../../shared/typeGuards';
 import { getConfigDirectory } from './storage';
 import { withStoreLock } from './agent-run-lock';
 
@@ -302,10 +303,6 @@ function readSnapshot<T>(
 		});
 	}
 	return readWrapped(parsed);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function assertAgentRun(run: AgentRun): AgentRun {

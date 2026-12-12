@@ -8,17 +8,18 @@
  */
 
 import { ipcMain } from 'electron';
-import { withIpcErrorLogging } from '../../utils/ipcHandler';
+import { createHandlerOpts, requireDependency, withIpcErrorLogging } from '../../utils/ipcHandler';
 import { getMaestroRunService } from '../../maestro-run';
 import type { MaestroRunService } from '../../maestro-run';
 
 const LOG_CONTEXT = '[MaestroRun]';
 
-function requireService(): MaestroRunService {
-	const service = getMaestroRunService();
-	if (!service) throw new Error('MaestroRun is not available in this session');
-	return service;
-}
+const requireService = (): MaestroRunService =>
+	requireDependency(
+		getMaestroRunService,
+		'MaestroRun',
+		'MaestroRun is not available in this session'
+	);
 
 /**
  * Installing and granting act for the user who turned the feature on, so both
@@ -30,9 +31,7 @@ function requireEnabledService(): MaestroRunService {
 	return service;
 }
 
-function opts(operation: string) {
-	return { context: LOG_CONTEXT, operation };
-}
+const opts = createHandlerOpts(LOG_CONTEXT);
 
 export function registerMaestroRunHandlers(): void {
 	ipcMain.handle(

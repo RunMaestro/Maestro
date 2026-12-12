@@ -9,7 +9,7 @@
 import * as path from 'path';
 import { app, ipcMain } from 'electron';
 import Store from 'electron-store';
-import { withIpcErrorLogging, type CreateHandlerOptions } from '../../utils/ipcHandler';
+import { withIpcErrorLogging, createHandlerOpts } from '../../utils/ipcHandler';
 import {
 	createCueBackup,
 	deleteCueBackup,
@@ -31,10 +31,7 @@ import type {
 
 const LOG_CONTEXT = '[CueBackup]';
 
-const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context: LOG_CONTEXT,
-	operation,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 export interface CueBackupHandlerDependencies {
 	sessionsStore: Store<SessionsData>;

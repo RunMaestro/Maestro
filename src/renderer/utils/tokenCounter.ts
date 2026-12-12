@@ -8,7 +8,7 @@
  */
 
 import type { Tiktoken } from 'js-tiktoken/lite';
-import { estimateTokenCount } from '../../shared/formatters';
+import { estimateTokenCount, formatTokensCompact } from '../../shared/formatters';
 import { logger } from './logger';
 import type { TokenCountRequest, TokenCountResponse } from '../workers/tokenCount.worker';
 
@@ -139,11 +139,5 @@ export const estimateTokens = (text: string): number => estimateTokenCount(text)
  * @returns Formatted string (e.g., "1.2k", "15k", "1.5M")
  */
 export function formatTokenCount(count: number): string {
-	if (count >= 1_000_000) {
-		return `${(count / 1_000_000).toFixed(1)}M`;
-	}
-	if (count >= 1_000) {
-		return `${(count / 1_000).toFixed(1)}k`;
-	}
-	return count.toString();
+	return formatTokensCompact(count).replace('K', 'k');
 }

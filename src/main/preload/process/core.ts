@@ -11,7 +11,13 @@ import type {
 	HarnessInteractionSettledEvent,
 } from '../../../shared/harness-control/types';
 import type { NativeSessionLaunch } from '../../process-manager/types';
+import type {
+	IpcProcessConfig as ProcessConfig,
+	SessionSshRemoteConfig,
+} from '../../../shared/processConfigTypes';
 import { generateUUID } from '../../../shared/uuid';
+
+export type { ProcessConfig };
 
 /** Local correlation only; ownership still comes from the host's launch receipt. */
 export type ProcessSpawnAttempt = Readonly<{
@@ -24,45 +30,6 @@ export type ProcessSpawnAttempt = Readonly<{
 
 // Shared by API instances in this preload lifetime, including colliding UUIDs.
 let nativeSessionRequestSequence = 0;
-
-/**
- * Configuration for spawning a process
- */
-export interface ProcessConfig {
-	/** Submitted native transcript row; a missing boundary disables full-turn observation. */
-	transcriptBoundaryId?: string;
-	sessionId: string;
-	pianolaDispatchId?: string;
-	/** Owning desktop queue consumer only; host releases and claims within this spawn request. */
-	pianolaQueueItemId?: string;
-	pianolaQueueStepId?: string;
-	toolType: string;
-	cwd: string;
-	command: string;
-	args: string[];
-	prompt?: string;
-	shell?: string;
-	images?: string[]; // Base64 data URLs for images
-	// Agent-specific spawn options (used to build args via agent config)
-	agentSessionId?: string; // For session resume (uses agent's resumeArgs builder)
-	readOnlyMode?: boolean; // For read-only/plan mode (uses agent's readOnlyArgs)
-	modelId?: string; // For model selection (uses agent's modelArgs builder)
-	yoloMode?: boolean; // For YOLO/full-access mode (uses agent's yoloModeArgs)
-	permissionMode?: 'full' | 'standard' | 'readonly'; // 3-way permission mode (overrides readOnlyMode/yoloMode)
-	// System prompt delivery (separate from user message for token efficiency)
-	appendSystemPrompt?: string; // System prompt to pass via --append-system-prompt or embed in prompt
-	// Stdin-based prompt delivery (Windows workaround for CLI length limits)
-	sendPromptViaStdin?: boolean; // If true, send prompt via stdin as JSON (for stream-json compatible agents)
-	sendPromptViaStdinRaw?: boolean; // If true, send prompt via stdin as raw text (for agents without stream-json)
-	// Stats tracking options
-	querySource?: 'user' | 'auto'; // Whether this query is user-initiated or from Auto Run
-	tabId?: string; // Tab ID for multi-tab tracking
-	// The Auto Run this spawn is a task of (MAESTRO_CALLER_AUTORUN_ID), so a
-	// `maestro-cli dispatch` it runs reports its result back to the run.
-	autoRunId?: string;
-	/** Codex transport fallback when the session has not yet flushed to disk. */
-	codexTransport?: import('../../../shared/codexTransport').CodexTransport;
-}
 
 /**
  * Response from spawning a process
@@ -84,11 +51,7 @@ export interface RunCommandConfig {
 	command: string;
 	cwd: string;
 	shell?: string;
-	sessionSshRemoteConfig?: {
-		enabled: boolean;
-		remoteId: string | null;
-		workingDirOverride?: string;
-	};
+	sessionSshRemoteConfig?: SessionSshRemoteConfig;
 }
 
 /**

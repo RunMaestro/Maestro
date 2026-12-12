@@ -108,6 +108,7 @@ import type {
 } from '../../../renderer/types';
 import {
 	createMockAITab as createMockTab,
+	createMockBrowserTab,
 	createMockDesignPick,
 	createMockFileTab,
 } from '../../helpers/mockTab';
@@ -118,22 +119,6 @@ import { clearLiveDraft, setLiveDraft } from '../../../renderer/utils/liveDraftS
 vi.mock('../../../renderer/utils/ids', () => ({
 	generateId: vi.fn(() => 'mock-generated-id'),
 }));
-
-// createMockSession, createMockTab, and createMockFileTab are imported from
-// shared factories (mockSession and mockTab) via the imports at the top.
-
-function createMockBrowserTab(overrides: Record<string, unknown> = {}) {
-	return {
-		id: 'browser-tab-1',
-		url: 'https://example.com/',
-		title: 'Example',
-		createdAt: Date.now(),
-		canGoBack: false,
-		canGoForward: false,
-		isLoading: false,
-		...overrides,
-	};
-}
 
 describe('tabHelpers', () => {
 	beforeEach(() => {

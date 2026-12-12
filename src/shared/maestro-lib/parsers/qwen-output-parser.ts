@@ -19,9 +19,9 @@
  */
 
 import { ClaudeOutputParser } from './claude-output-parser';
+import { extractNestedErrorMessage } from './base-output-parser';
 import type { ToolType, AgentError } from '../../types';
 import type { ParsedEvent } from './agent-output-parser';
-import { getErrorPatterns, matchErrorPattern } from './error-patterns';
 import { FALLBACK_CONTEXT_WINDOW } from '../../agentConstants';
 
 /**
@@ -118,20 +118,15 @@ export class QwenOutputParser extends ClaudeOutputParser {
 		return event;
 	}
 
-	detectErrorFromParsed(parsed: unknown): AgentError | null {
+	override detectErrorFromParsed(parsed: unknown): AgentError | null {
 		if (this.isFailedResult(parsed)) {
 			const errorText = this.extractResultErrorText(parsed);
-			const match = matchErrorPattern(getErrorPatterns(this.agentId), errorText, {
-				minLength: 0,
-			});
-			return {
-				type: match?.type ?? 'agent_crashed',
-				message: match?.message ?? errorText,
-				recoverable: match?.recoverable ?? false,
-				agentId: this.agentId,
-				timestamp: Date.now(),
+			return this.classifyErrorText(errorText, {
+				fallbackType: 'agent_crashed',
+				fallbackRecoverable: false,
 				parsedJson: parsed,
-			};
+				matchOptions: { minLength: 0 },
+			});
 		}
 		return super.detectErrorFromParsed(parsed);
 	}
@@ -154,7 +149,7 @@ export class QwenOutputParser extends ClaudeOutputParser {
 		// Qwen's stream-json failure payload carries the provider message in
 		// `error.message` (mirrors the Qwen SDK's `error.get("message", ...)`),
 		// which the inherited Claude extraction (result / message.content) never inspects.
-		const errorMessage = this.extractErrorMessage(msg.error);
+		const errorMessage = extractNestedErrorMessage(msg.error);
 		if (errorMessage) {
 			return errorMessage;
 		}
@@ -162,19 +157,5 @@ export class QwenOutputParser extends ClaudeOutputParser {
 			return `Qwen Code result failed: ${msg.subtype}`;
 		}
 		return 'Qwen Code reported a failed result.';
-	}
-
-	/** Non-empty message string from a Qwen `error` field (string or `{ message }`). */
-	private extractErrorMessage(error: unknown): string | null {
-		if (typeof error === 'string' && error.trim()) {
-			return error;
-		}
-		if (error && typeof error === 'object') {
-			const message = (error as { message?: unknown }).message;
-			if (typeof message === 'string' && message.trim()) {
-				return message;
-			}
-		}
-		return null;
 	}
 }

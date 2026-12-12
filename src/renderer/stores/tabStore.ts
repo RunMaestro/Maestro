@@ -25,14 +25,7 @@
  */
 
 import { create } from 'zustand';
-import type {
-	AITab,
-	FilePreviewTab,
-	Session,
-	LogEntry,
-	SnoozeContent,
-	SnoozedTabEntry,
-} from '../types';
+import type { LogEntry, SnoozeContent, SnoozedTabEntry } from '../types';
 import type { GistInfo } from '../components/GistPublishModal';
 import {
 	createTab as createTabHelper,
@@ -63,7 +56,14 @@ import {
 	setTerminalTabStartupCommand as setTerminalTabStartupCommandHelper,
 	getTerminalSessionId,
 } from '../utils/terminalTabHelpers';
-import { useSessionStore, selectActiveSession, updateSessionWith } from './sessionStore';
+import {
+	useSessionStore,
+	getActiveSession,
+	getSessionById,
+	updateSessionWith,
+	updateAiTab as updateSessionAiTab,
+	updateFileTab as updateSessionFileTab,
+} from './sessionStore';
 import {
 	renameGroup as renameGroupHelper,
 	setGroupEmoji as setGroupEmojiHelper,
@@ -428,59 +428,7 @@ export type TabStore = TabStoreState & TabStoreActions;
 // Helpers
 // ============================================================================
 
-/**
- * Get the active session from sessionStore.
- * Returns null if no active session exists.
- */
-function getActiveSession(): Session | null {
-	return selectActiveSession(useSessionStore.getState());
-}
-
-/**
- * Update the active session in sessionStore with a modified session.
- * Uses setSessions with a map to replace the session by ID.
- */
-function updateActiveSession(updatedSession: Session): void {
-	const { activeSessionId } = useSessionStore.getState();
-	useSessionStore
-		.getState()
-		.setSessions((prev) => prev.map((s) => (s.id === activeSessionId ? updatedSession : s)));
-}
-
-/**
- * Update a specific AI tab within the active session.
- * More efficient than full session replacement for single-tab updates.
- */
-function updateAiTab(tabId: string, updates: Partial<AITab>): void {
-	const { activeSessionId } = useSessionStore.getState();
-	useSessionStore.getState().setSessions((prev) =>
-		prev.map((s) => {
-			if (s.id !== activeSessionId) return s;
-			const tabIndex = s.aiTabs.findIndex((t) => t.id === tabId);
-			if (tabIndex === -1) return s;
-			const newTabs = [...s.aiTabs];
-			newTabs[tabIndex] = { ...newTabs[tabIndex], ...updates };
-			return { ...s, aiTabs: newTabs };
-		})
-	);
-}
-
-/**
- * Update a specific file preview tab within the active session.
- */
-function updateFileTab(tabId: string, updates: Partial<FilePreviewTab>): void {
-	const { activeSessionId } = useSessionStore.getState();
-	useSessionStore.getState().setSessions((prev) =>
-		prev.map((s) => {
-			if (s.id !== activeSessionId) return s;
-			const tabIndex = s.filePreviewTabs.findIndex((t) => t.id === tabId);
-			if (tabIndex === -1) return s;
-			const newTabs = [...s.filePreviewTabs];
-			newTabs[tabIndex] = { ...newTabs[tabIndex], ...updates };
-			return { ...s, filePreviewTabs: newTabs };
-		})
-	);
-}
+const activeSessionId = () => useSessionStore.getState().activeSessionId;
 
 // ============================================================================
 // Store Implementation
@@ -518,7 +466,7 @@ export const useTabStore = create<TabStore>()((set) => ({
 		if (!session) return null;
 		const result = createTabHelper(session, options);
 		if (!result) return null;
-		updateActiveSession(result.session);
+		updateSessionWith(activeSessionId(), () => result.session);
 		return result;
 	},
 
@@ -528,7 +476,7 @@ export const useTabStore = create<TabStore>()((set) => ({
 		const showUnreadOnly = false; // Caller can pass showUnreadOnly via closeTab options if needed
 		const result = closeTabHelper(session, tabId, showUnreadOnly, options);
 		if (!result) return null;
-		updateActiveSession(result.session);
+		updateSessionWith(activeSessionId(), () => result.session);
 		return result;
 	},
 
@@ -537,7 +485,7 @@ export const useTabStore = create<TabStore>()((set) => ({
 		if (!session) return null;
 		const result = closeFileTabHelper(session, tabId);
 		if (!result) return null;
-		updateActiveSession(result.session);
+		updateSessionWith(activeSessionId(), () => result.session);
 		return result;
 	},
 
@@ -547,7 +495,7 @@ export const useTabStore = create<TabStore>()((set) => ({
 		if (reopenDesktopTabIfNeeded(session)) return null;
 		const result = reopenUnifiedClosedTabHelper(session);
 		if (!result) return null;
-		updateActiveSession(result.session);
+		updateSessionWith(activeSessionId(), () => result.session);
 		return result;
 	},
 
@@ -557,7 +505,7 @@ export const useTabStore = create<TabStore>()((set) => ({
 		if (!session) return null;
 		const result = setActiveTabHelper(session, tabId);
 		if (!result) return null;
-		updateActiveSession(result.session);
+		updateSessionWith(activeSessionId(), () => result.session);
 		return result;
 	},
 
@@ -566,13 +514,13 @@ export const useTabStore = create<TabStore>()((set) => ({
 		if (!session) return;
 		// Verify the file tab exists
 		if (!session.filePreviewTabs.some((t) => t.id === tabId)) return;
-		updateActiveSession({
+		updateSessionWith(activeSessionId(), () => ({
 			...session,
 			activeFileTabId: tabId,
 			activeBrowserTabId: null,
 			activeTerminalTabId: null,
 			inputMode: 'ai',
-		});
+		}));
 	},
 
 	navigateToNext: (showUnreadOnly?) => {
@@ -580,7 +528,7 @@ export const useTabStore = create<TabStore>()((set) => ({
 		if (!session) return null;
 		const result = navigateToNextHelper(session, showUnreadOnly);
 		if (!result) return null;
-		updateActiveSession(result.session);
+		updateSessionWith(activeSessionId(), () => result.session);
 		return result;
 	},
 
@@ -589,7 +537,7 @@ export const useTabStore = create<TabStore>()((set) => ({
 		if (!session) return null;
 		const result = navigateToPrevHelper(session, showUnreadOnly);
 		if (!result) return null;
-		updateActiveSession(result.session);
+		updateSessionWith(activeSessionId(), () => result.session);
 		return result;
 	},
 
@@ -598,7 +546,7 @@ export const useTabStore = create<TabStore>()((set) => ({
 		if (!session) return null;
 		const result = navigateToIndexHelper(session, index, showUnreadOnly);
 		if (!result) return null;
-		updateActiveSession(result.session);
+		updateSessionWith(activeSessionId(), () => result.session);
 		return result;
 	},
 
@@ -607,22 +555,20 @@ export const useTabStore = create<TabStore>()((set) => ({
 		if (!session) return null;
 		const result = navigateToLastHelper(session, showUnreadOnly);
 		if (!result) return null;
-		updateActiveSession(result.session);
+		updateSessionWith(activeSessionId(), () => result.session);
 		return result;
 	},
 
 	// Tab metadata
 	starTab: (tabId) => {
-		const session = getActiveSession();
-		if (!session) return;
-		const tab = session.aiTabs.find((t) => t.id === tabId);
-		if (!tab) return;
-		updateAiTab(tabId, { starred: !tab.starred });
+		updateSessionAiTab(activeSessionId(), tabId, (tab) => ({ ...tab, starred: !tab.starred }));
 	},
 
-	markUnread: (tabId, unread = true) => updateAiTab(tabId, { hasUnread: unread }),
+	markUnread: (tabId, unread = true) =>
+		updateSessionAiTab(activeSessionId(), tabId, (tab) => ({ ...tab, hasUnread: unread })),
 
-	updateTabName: (tabId, name) => updateAiTab(tabId, { name }),
+	updateTabName: (tabId, name) =>
+		updateSessionAiTab(activeSessionId(), tabId, (tab) => ({ ...tab, name })),
 
 	renameGroup: (groupId, name, fallbackName) => {
 		const session = getActiveSession();
@@ -638,9 +584,7 @@ export const useTabStore = create<TabStore>()((set) => ({
 
 	// Snooze - see utils/snoozeHelpers.ts for why snoozed tabs leave aiTabs entirely
 	snoozeTab: (tabId, wakeAt, content, showUnreadOnly, sessionId) => {
-		const session = sessionId
-			? useSessionStore.getState().sessions.find((s) => s.id === sessionId)
-			: getActiveSession();
+		const session = sessionId ? getSessionById(sessionId) : getActiveSession();
 		if (!session) return null;
 		// One id, two shapes: the tab strip hands this the id of whatever the user
 		// right-clicked, and a tiled group is not a tab. Resolve which it is here
@@ -650,15 +594,14 @@ export const useTabStore = create<TabStore>()((set) => ({
 			? snoozeTabGroupHelper(session, tabId, wakeAt, content)
 			: snoozeTabHelper(session, tabId, wakeAt, content, showUnreadOnly);
 		if (!result) return null;
-		// Written by id rather than through `updateActiveSession`, which keys on
-		// `activeSessionId`: a CLI snooze names its own agent, and that agent is
-		// usually not the one on screen.
+		// Written by id rather than through `activeSessionId`, since a CLI snooze
+		// names its own agent, which is usually not the one on screen.
 		updateSessionWith(session.id, () => result.session);
 		return result.entry;
 	},
 
 	unsnoozeTab: (sessionId, snoozeId) => {
-		const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+		const session = getSessionById(sessionId);
 		if (!session) return null;
 		// A group rebuilds a layout, so it takes the group entry point. Pulled back
 		// by hand, every member is restored: the user is watching, and dropping a
@@ -698,37 +641,44 @@ export const useTabStore = create<TabStore>()((set) => ({
 	},
 
 	toggleReadOnly: (tabId) => {
-		const session = getActiveSession();
-		if (!session) return;
-		const tab = session.aiTabs.find((t) => t.id === tabId);
-		if (!tab) return;
-		updateAiTab(tabId, toggleReadOnlyModeFields(tab));
+		updateSessionAiTab(activeSessionId(), tabId, (tab) => ({
+			...tab,
+			...toggleReadOnlyModeFields(tab),
+		}));
 	},
 
 	toggleSaveToHistory: (tabId) => {
-		const session = getActiveSession();
-		if (!session) return;
-		const tab = session.aiTabs.find((t) => t.id === tabId);
-		if (!tab) return;
-		updateAiTab(tabId, { saveToHistory: !tab.saveToHistory });
+		updateSessionAiTab(activeSessionId(), tabId, (tab) => ({
+			...tab,
+			saveToHistory: !tab.saveToHistory,
+		}));
 	},
 
 	setTabModel: (tabId, model) => {
-		updateAiTab(tabId, { customModel: model || undefined });
+		updateSessionAiTab(activeSessionId(), tabId, (tab) => ({
+			...tab,
+			customModel: model || undefined,
+		}));
 	},
 
 	setTabEffort: (tabId, effort) => {
-		updateAiTab(tabId, { customEffort: effort || undefined });
+		updateSessionAiTab(activeSessionId(), tabId, (tab) => ({
+			...tab,
+			customEffort: effort || undefined,
+		}));
 	},
 
 	setAiTabScrollTop: (tabId, scrollTop) => {
-		updateAiTab(tabId, { scrollTop });
+		updateSessionAiTab(activeSessionId(), tabId, (tab) => ({ ...tab, scrollTop }));
 	},
 
 	setAiTabAtBottom: (tabId, isAtBottom) => {
 		// Only clear unread on the way to the bottom; scrolling away must not
 		// re-mark a tab the user already read.
-		updateAiTab(tabId, isAtBottom ? { isAtBottom, hasUnread: false } : { isAtBottom });
+		updateSessionAiTab(activeSessionId(), tabId, (tab) => ({
+			...tab,
+			...(isAtBottom ? { isAtBottom, hasUnread: false } : { isAtBottom }),
+		}));
 	},
 
 	// Tab reordering
@@ -740,7 +690,7 @@ export const useTabStore = create<TabStore>()((set) => ({
 		if (toIndex < 0 || toIndex >= tabs.length) return;
 		const [moved] = tabs.splice(fromIndex, 1);
 		tabs.splice(toIndex, 0, moved);
-		updateActiveSession({ ...session, aiTabs: tabs });
+		updateSessionWith(activeSessionId(), () => ({ ...session, aiTabs: tabs }));
 	},
 
 	reorderUnifiedTabs: (fromIndex, toIndex) => {
@@ -751,7 +701,7 @@ export const useTabStore = create<TabStore>()((set) => ({
 		if (toIndex < 0 || toIndex >= order.length) return;
 		const [moved] = order.splice(fromIndex, 1);
 		order.splice(toIndex, 0, moved);
-		updateActiveSession({ ...session, unifiedTabOrder: order });
+		updateSessionWith(activeSessionId(), () => ({ ...session, unifiedTabOrder: order }));
 	},
 
 	// Terminal tab CRUD
@@ -760,7 +710,7 @@ export const useTabStore = create<TabStore>()((set) => ({
 		if (!session) return;
 		const tab = createTerminalTabHelper(options?.shell, options?.cwd, options?.name);
 		const updatedSession = addTerminalTabHelper(session, tab);
-		updateActiveSession({ ...updatedSession, inputMode: 'terminal' });
+		updateSessionWith(activeSessionId(), () => ({ ...updatedSession, inputMode: 'terminal' }));
 	},
 
 	closeTerminalTab: (tabId, reason = 'user-action') => {
@@ -785,14 +735,14 @@ export const useTabStore = create<TabStore>()((set) => ({
 		});
 		// Kill the PTY process after confirming the tab will be removed
 		window.maestro.process.kill(getTerminalSessionId(session.id, tabId));
-		updateActiveSession(updatedSession);
+		updateSessionWith(activeSessionId(), () => updatedSession);
 	},
 
 	selectTerminalTab: (tabId) => {
 		const session = getActiveSession();
 		if (!session) return;
 		const updatedSession = selectTerminalTabHelper(session, tabId);
-		updateActiveSession({ ...updatedSession, inputMode: 'terminal' });
+		updateSessionWith(activeSessionId(), () => ({ ...updatedSession, inputMode: 'terminal' }));
 	},
 
 	restartTerminalTab: (tabId) => {
@@ -804,44 +754,46 @@ export const useTabStore = create<TabStore>()((set) => ({
 		// re-create it. On a clean exit the process map entry is already gone, so
 		// this is a no-op (and emits no exit event) in the common case.
 		window.maestro.process.kill(getTerminalSessionId(session.id, tabId));
-		updateActiveSession({ ...updatedSession, inputMode: 'terminal' });
+		updateSessionWith(activeSessionId(), () => ({ ...updatedSession, inputMode: 'terminal' }));
 	},
 
 	renameTerminalTab: (tabId, name) => {
 		const session = getActiveSession();
 		if (!session) return;
 		const updatedSession = renameTerminalTabHelper(session, tabId, name);
-		updateActiveSession(updatedSession);
+		updateSessionWith(activeSessionId(), () => updatedSession);
 	},
 
 	setTerminalTabStartupCommand: (sessionId, tabId, command, cwd) => {
-		useSessionStore.getState().setSessions((prev) =>
-			prev.map((s) => {
-				if (s.id !== sessionId) return s;
-				const updated = setTerminalTabStartupCommandHelper(s, tabId, command, cwd);
-				return updated;
-			})
-		);
+		updateSessionWith(sessionId, (s) => setTerminalTabStartupCommandHelper(s, tabId, command, cwd));
 	},
 
 	// File tab content operations
-	updateFileTabEditContent: (tabId, content) => updateFileTab(tabId, { editContent: content }),
-	updateFileTabScrollPosition: (tabId, scrollTop) => updateFileTab(tabId, { scrollTop }),
-	updateFileTabSearchQuery: (tabId, query) => updateFileTab(tabId, { searchQuery: query }),
+	updateFileTabEditContent: (tabId, content) =>
+		updateSessionFileTab(activeSessionId(), tabId, (tab) => ({ ...tab, editContent: content })),
+	updateFileTabScrollPosition: (tabId, scrollTop) =>
+		updateSessionFileTab(activeSessionId(), tabId, (tab) => ({ ...tab, scrollTop })),
+	updateFileTabSearchQuery: (tabId, query) =>
+		updateSessionFileTab(activeSessionId(), tabId, (tab) => ({ ...tab, searchQuery: query })),
 
 	toggleFileTabEditMode: (tabId) => {
-		const session = getActiveSession();
-		if (!session) return;
-		const tab = session.filePreviewTabs.find((t) => t.id === tabId);
-		if (!tab) return;
-		updateFileTab(tabId, { editMode: !tab.editMode });
+		updateSessionFileTab(activeSessionId(), tabId, (tab) => ({ ...tab, editMode: !tab.editMode }));
 	},
 
-	setFileTabEditMode: (tabId, editMode) => updateFileTab(tabId, { editMode }),
+	setFileTabEditMode: (tabId, editMode) =>
+		updateSessionFileTab(activeSessionId(), tabId, (tab) => ({ ...tab, editMode })),
 
-	setFileTabPreviewTier: (tabId, tier) => updateFileTab(tabId, { previewTierOverride: tier }),
+	setFileTabPreviewTier: (tabId, tier) =>
+		updateSessionFileTab(activeSessionId(), tabId, (tab) => ({
+			...tab,
+			previewTierOverride: tier,
+		})),
 
-	setFileTabHtmlRenderMode: (tabId, value) => updateFileTab(tabId, { htmlRenderMode: value }),
+	setFileTabHtmlRenderMode: (tabId, value) =>
+		updateSessionFileTab(activeSessionId(), tabId, (tab) => ({ ...tab, htmlRenderMode: value })),
 	clearFileTabPendingScrollToLine: (tabId) =>
-		updateFileTab(tabId, { pendingScrollToLine: undefined }),
+		updateSessionFileTab(activeSessionId(), tabId, (tab) => ({
+			...tab,
+			pendingScrollToLine: undefined,
+		})),
 }));

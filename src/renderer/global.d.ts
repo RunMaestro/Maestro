@@ -12,7 +12,6 @@ import type {
 import type { NativeSessionLaunch } from '../main/process-manager/types';
 import type { ProcessSpawnAttempt } from '../main/preload/process/core';
 import type { GrokCommandDiscoveryResult } from '../main/agents/grok-skills';
-import type { GrokSpawnSelectionFingerprint } from '../shared/grokSpawnSelection';
 import type { AgentDiscoveryRequest, AgentDiscoveryResult } from '../shared/types';
 /* eslint-disable @typescript-eslint/no-unused-vars */
 /**
@@ -66,80 +65,7 @@ type LocalFileScanNode = {
 	children?: LocalFileScanNode[];
 };
 
-interface ProcessConfig {
-	/** Native submitted transcript boundary, checked against owner commits by the host. */
-	transcriptBoundaryId?: string;
-	sessionId: string;
-	pianolaDispatchId?: string;
-	pianolaQueueStepId?: string;
-	pianolaQueueItemId?: string;
-	toolType: string;
-	cwd: string;
-	command: string;
-	args: string[];
-	prompt?: string;
-	shell?: string;
-	images?: string[];
-	// Agent-specific spawn options (used to build args via agent config)
-	agentSessionId?: string;
-	/** Ephemeral enqueue configuration check, never a native binding or admission.
-	 *  Omitted for unguarded turns; null means guarded but evidence unavailable.
-	 *  A guarded request must refuse missing/stale evidence before preparation. */
-	expectedGrokSpawnSelection?: GrokSpawnSelectionFingerprint | null;
-	/** One ACP-advertised native Grok command the person picked (the command intent),
-	 *  riding this same request: there is no second queue. It authorizes nothing;
-	 *  `prompt` must be its exact text, the turn must resume its native session on
-	 *  its tab, and the newly admitted process must advertise the same entry before
-	 *  submission. A request carrying it is refused, never run as an ordinary prompt,
-	 *  when any of that cannot hold. Grok only. */
-	grokNativeCommand?: import('../shared/maestro-lib/grok/acp-turn').GrokAcpNativeCommandIntent;
-	readOnlyMode?: boolean;
-	modelId?: string;
-	yoloMode?: boolean;
-	permissionMode?: 'full' | 'standard' | 'readonly';
-	/** Optional provider-native protocol mode for this turn. */
-	harnessControlMode?: import('../shared/maestro-lib/providers/native-control').HarnessControlMode;
-	// Per-session overrides (take precedence over agent-level config)
-	sessionCustomPath?: string;
-	sessionCustomArgs?: string;
-	sessionCustomEnvVars?: Record<string, string>;
-	sessionCustomModel?: string;
-	sessionCustomEffort?: string;
-	sessionCustomContextWindow?: number;
-	// Session's Additional Directories. Providers that support it get native grant
-	// flags (--add-dir); all agents get the {{ADDITIONAL_DIRECTORIES}} prompt block.
-	sessionAdditionalDirectories?: import('../shared/types').AdditionalDirectory[];
-	// Per-session SSH remote config (takes precedence over agent-level SSH config)
-	sessionSshRemoteConfig?: {
-		enabled: boolean;
-		remoteId: string | null;
-		workingDirOverride?: string;
-		syncHistory?: boolean;
-	};
-	// System prompt delivery (separate from user message for token efficiency)
-	appendSystemPrompt?: string; // System prompt to pass via --append-system-prompt or embed in prompt
-	// NOTE: prompt delivery (argv vs stdin) is decided by the main process in
-	// handleProcessSpawn - it depends on the HOST platform and the agent's CLI,
-	// neither of which a renderer (possibly a browser on another OS) can know.
-	/** Who asked for this turn: a human ('user') or Auto Run ('auto'). Stamped into
-	 *  the spawned process env as MAESTRO_QUERY_SOURCE. Cue runs never come through
-	 *  this IPC path - they spawn in the main process and mark themselves 'cue'. */
-	querySource?: 'user' | 'auto';
-	/** The Auto Run this spawn is a task of. Stamped as MAESTRO_CALLER_AUTORUN_ID so a
-	 *  `maestro-cli dispatch` it runs reports its result back to the run. */
-	autoRunId?: string;
-	// Claude token-source selection. Normally resolved server-side from the
-	// persisted session by sessionId, but spawns using a synthetic sessionId
-	// (e.g. background synopsis) forward these inline so the handler can resolve.
-	enableMaestroP?: boolean;
-	maestroPMode?: 'interactive' | 'dynamic';
-	/** Codex transport fallback when the session has not yet flushed to disk. */
-	codexTransport?: import('../shared/codexTransport').CodexTransport;
-	maestroPPath?: string;
-	/** maestro-p idle cap (`--max-wait`) for a TUI turn. Unset keeps maestro-p's
-	 *  300s default; Auto Run raises it to its own inactivity budget. */
-	maestroPMaxWaitSeconds?: number;
-}
+type ProcessConfig = import('../shared/processConfigTypes').IpcProcessConfig;
 
 type AgentConfigOption = import('../shared/types').AgentConfigOption;
 type AgentCapabilities = import('../shared/types').AgentCapabilities;
@@ -173,48 +99,7 @@ interface SessionMessagesResult {
 }
 
 /** Shared return shape for group chat methods (mirrors GroupChat from shared/group-chat-types.ts) */
-type GroupChatData = {
-	id: string;
-	name: string;
-	createdAt: number;
-	updatedAt?: number;
-	moderatorAgentId: string;
-	moderatorSessionId: string;
-	moderatorAgentSessionId?: string;
-	moderatorConfig?: {
-		customPath?: string;
-		customArgs?: string;
-		customEnvVars?: Record<string, string>;
-		customModel?: string;
-		customEffort?: string;
-		sshRemoteConfig?: {
-			enabled: boolean;
-			remoteId: string | null;
-			workingDirOverride?: string;
-		};
-	};
-	participants: Array<{
-		name: string;
-		agentId: string;
-		sessionId: string;
-		agentSessionId?: string;
-		addedAt: number;
-		lastActivity?: number;
-		lastSummary?: string;
-		contextUsage?: number;
-		color?: string;
-		tokenCount?: number;
-		messageCount?: number;
-		processingTimeMs?: number;
-		totalCost?: number;
-		sshRemoteName?: string;
-	}>;
-	logPath: string;
-	imagesDir: string;
-	draftMessage?: string;
-	archived?: boolean;
-	requireIdleParticipants?: boolean;
-};
+type GroupChatData = import('../shared/group-chat-types').GroupChat;
 
 import type {
 	CueGraphSession,
@@ -4070,131 +3955,27 @@ interface MaestroAPI {
 	// Leaderboard API
 	leaderboard: {
 		getInstallationId: () => Promise<string | null>;
-		submit: (data: {
+		submit: (
+			data: import('../shared/ipcContractTypes').LeaderboardSubmitData
+		) => Promise<import('../shared/ipcContractTypes').LeaderboardSubmitResponse>;
+		pollAuthStatus: (
+			clientToken: string
+		) => Promise<import('../shared/ipcContractTypes').AuthStatusResponse>;
+		resendConfirmation: (data: {
 			email: string;
-			displayName: string;
-			githubUsername?: string;
-			twitterHandle?: string;
-			linkedinHandle?: string;
-			discordUsername?: string;
-			blueskyHandle?: string;
-			badgeLevel: number;
-			badgeName: string;
-			// Stats fields are optional for profile-only submissions (multi-device safe)
-			// When omitted, server keeps existing values instead of overwriting
-			cumulativeTimeMs?: number;
-			totalRuns?: number;
-			longestRunMs?: number;
-			longestRunDate?: string;
-			currentRunMs?: number;
-			currentRunKind?: AutoRunKind;
-			theme?: string;
-			clientToken?: string;
-			authToken?: string;
-			// Keyboard mastery data (aligned with RunMaestro.ai server schema)
-			keyboardMasteryLevel?: number;
-			keyboardMasteryTitle?: string;
-			keyboardCoveragePercent?: number;
-			keyboardKeysUnlocked?: number;
-			keyboardTotalKeys?: number;
-			// Delta mode for multi-device aggregation
-			deltaMs?: number;
-			deltaRuns?: number;
-			// Installation tracking for multi-device differentiation
-			installationId?: string; // Unique GUID per Maestro installation (auto-injected by main process)
-			clientTotalTimeMs?: number; // Client's self-proclaimed total time (for discrepancy detection)
-			// What earned this time. Absent means 'auto-run' (older clients predate
-			// this field). Cue submissions are far more frequent, so the server keys
-			// off this to suppress per-submission Discord notifications.
-			source?: 'auto-run' | 'cue';
-		}) => Promise<{
-			success: boolean;
-			message: string;
-			pendingEmailConfirmation?: boolean;
-			error?: string;
-			authTokenRequired?: boolean;
-			requiresConfirmation?: boolean;
-			ranking?: {
-				cumulative: {
-					rank: number;
-					total: number;
-					previousRank: number | null;
-					improved: boolean;
-				};
-				longestRun?: {
-					rank: number;
-					total: number;
-					previousRank: number | null;
-					improved: boolean;
-				};
-			};
-			// Server-side totals for multi-device sync
-			serverTotals?: {
-				cumulativeTimeMs: number;
-				totalRuns: number;
-			};
-		}>;
-		pollAuthStatus: (clientToken: string) => Promise<{
-			status: 'pending' | 'confirmed' | 'expired' | 'error';
-			authToken?: string;
-			email?: string;
-			message?: string;
-			error?: string;
-		}>;
-		resendConfirmation: (data: { email: string; clientToken: string }) => Promise<{
-			success: boolean;
-			message?: string;
-			error?: string;
-		}>;
-		get: (options?: { limit?: number }) => Promise<{
-			success: boolean;
-			entries?: Array<{
-				rank: number;
-				displayName: string;
-				githubUsername?: string;
-				avatarUrl?: string;
-				badgeLevel: number;
-				badgeName: string;
-				cumulativeTimeMs: number;
-				totalRuns: number;
-			}>;
-			error?: string;
-		}>;
-		getLongestRuns: (options?: { limit?: number }) => Promise<{
-			success: boolean;
-			entries?: Array<{
-				rank: number;
-				displayName: string;
-				githubUsername?: string;
-				avatarUrl?: string;
-				longestRunMs: number;
-				runDate: string;
-			}>;
-			error?: string;
-		}>;
+			clientToken: string;
+		}) => Promise<import('../shared/ipcContractTypes').ResendConfirmationResponse>;
+		get: (options?: {
+			limit?: number;
+		}) => Promise<import('../shared/ipcContractTypes').LeaderboardGetResponse>;
+		getLongestRuns: (options?: {
+			limit?: number;
+		}) => Promise<import('../shared/ipcContractTypes').LongestRunsGetResponse>;
 		// Sync stats from server (for new device installations)
-		sync: (data: { email: string; authToken: string }) => Promise<{
-			success: boolean;
-			found: boolean;
-			message?: string;
-			error?: string;
-			errorCode?: 'EMAIL_NOT_CONFIRMED' | 'INVALID_TOKEN' | 'MISSING_FIELDS';
-			data?: {
-				displayName: string;
-				badgeLevel: number;
-				badgeName: string;
-				cumulativeTimeMs: number;
-				totalRuns: number;
-				longestRunMs: number | null;
-				longestRunDate: string | null;
-				keyboardLevel: number | null;
-				coveragePercent: number | null;
-				ranking: {
-					cumulative: { rank: number; total: number };
-					longestRun: { rank: number; total: number } | null;
-				};
-			};
-		}>;
+		sync: (data: {
+			email: string;
+			authToken: string;
+		}) => Promise<import('../shared/ipcContractTypes').LeaderboardSyncResponse>;
 	};
 	speckit: {
 		getMetadata: () => Promise<{
@@ -5037,187 +4818,41 @@ interface MaestroAPI {
 
 	// Side question API (`/btw`: ask about a tab through a throwaway session fork)
 	sideQuestion: {
-		ask: (config: {
-			question: string;
-			ownerAgentId?: string;
-			agentType: string;
-			cwd: string;
-			agentSessionId?: string;
-			sessionSshRemoteConfig?: {
-				enabled: boolean;
-				remoteId: string | null;
-				workingDirOverride?: string;
-			};
-			customPath?: string;
-			customArgs?: string;
-			customEnvVars?: Record<string, string>;
-			customModel?: string;
-			customEffort?: string;
-		}) => Promise<{ success: boolean; answer?: string; error?: string }>;
+		ask: (
+			config: import('../shared/ipcContractTypes').SideQuestionRequest
+		) => Promise<import('../shared/ipcContractTypes').SideQuestionResult>;
 	};
 
 	// Director's Notes API (unified history + synopsis generation)
 	directorNotes: {
-		getUnifiedHistory: (options: {
-			lookbackDays: number;
-			filter?: HistoryEntryType | HistoryEntryType[] | null;
-			limit?: number;
-			offset?: number;
-			graphBucketCount?: number;
-			search?: string;
-		}) => Promise<{
-			entries: Array<{
-				id: string;
-				type: HistoryEntryType;
-				timestamp: number;
-				summary: string;
-				fullResponse?: string;
-				agentSessionId?: string;
-				sessionName?: string;
-				projectPath: string;
-				sessionId?: string;
-				contextUsage?: number;
-				success?: boolean;
-				elapsedTimeMs?: number;
-				validated?: boolean;
-				agentName?: string;
-				sourceSessionId: string;
-				usageStats?: UsageStats;
-			}>;
-			total: number;
-			limit: number;
-			offset: number;
-			hasMore: boolean;
-			stats: {
-				agentCount: number;
-				sessionCount: number;
-				autoCount: number;
-				userCount: number;
-				cueCount: number;
-				agentEntryCount: number;
-				totalCount: number;
-			};
-			graphBuckets?: Array<import('../shared/history').GraphBucket>;
-		}>;
+		getUnifiedHistory: (
+			options: import('../shared/directorNotesTypes').UnifiedHistoryOptions
+		) => Promise<import('../shared/directorNotesTypes').PaginatedUnifiedHistoryResult>;
 		getGraphData: (
 			bucketCount: number,
 			lookbackHours: number | null
-		) => Promise<{
-			buckets: Array<import('../shared/history').GraphBucket>;
-			bucketCount: number;
-			earliestTimestamp: number;
-			latestTimestamp: number;
-			totalCount: number;
-			autoCount: number;
-			userCount: number;
-			cueCount: number;
-			agentCount: number;
-			cached: boolean;
-			stats: {
-				agentCount: number;
-				sessionCount: number;
-				autoCount: number;
-				userCount: number;
-				cueCount: number;
-				agentEntryCount: number;
-				totalCount: number;
-			};
-		}>;
+		) => Promise<import('../shared/directorNotesTypes').UnifiedGraphData>;
 		getOffsetForTimestamp: (
 			timestamp: number,
-			options?: {
-				lookbackDays?: number;
-				filter?: HistoryEntryType | HistoryEntryType[] | null;
-			}
+			options?: import('../shared/directorNotesTypes').OffsetForTimestampOptions
 		) => Promise<number>;
 		/**
 		 * Deterministic Rich Mode stats computed in the main process over
 		 * history entries (never inferred by the AI synopsis).
 		 */
-		getRichOverviewStats: (options: { lookbackDays: number; bucketCount?: number }) => Promise<{
-			totalEntries: number;
-			agentCount: number;
-			sessionCount: number;
-			autoCount: number;
-			userCount: number;
-			cueCount: number;
-			agentEntryCount: number;
-			successCount: number;
-			failureCount: number;
-			successRate: number;
-			totalElapsedMs: number;
-			avgElapsedMs: number;
-			timelineBuckets: Array<{
-				startTime: number;
-				auto: number;
-				user: number;
-				cue: number;
-				agent: number;
-			}>;
-			perAgent: Array<{
-				sessionId: string;
-				agentName: string;
-				entryCount: number;
-				successCount: number;
-				failureCount: number;
-				/**
-				 * True when retention capped this count rather than the lookback
-				 * window, so the real total is larger and unknown. Optional: a
-				 * cached payload predating the field reads as "not truncated".
-				 */
-				truncated?: boolean;
-			}>;
-			lookbackDays: number;
-			generatedAt: number;
-		}>;
-		generateSynopsis: (options: {
-			lookbackDays: number;
-			provider: string;
-			customPath?: string;
-			customArgs?: string;
-			customEnvVars?: Record<string, string>;
-		}) => Promise<{
-			success: boolean;
-			synopsis: string;
-			generatedAt?: number;
-			stats?: {
-				agentCount: number;
-				entryCount: number;
-				durationMs: number;
-			};
-			error?: string;
-			/** Parsed structured narrative, from a clean parse or a salvage. */
-			narrative?: import('../shared/directorNotesNarrative').DirectorNotesNarrative;
-			/** Set when the raw synopsis could not be parsed into a structured narrative. */
-			narrativeError?: string;
-			/** Set when `narrative` was salvaged; explains what had to be recovered. */
-			narrativeRecovery?: string;
-		}>;
+		getRichOverviewStats: (
+			options: import('../shared/directorNotesTypes').RichOverviewStatsOptions
+		) => Promise<import('../shared/directorNotesTypes').RichOverviewStats>;
+		generateSynopsis: (
+			options: import('../shared/directorNotesTypes').SynopsisOptions
+		) => Promise<import('../shared/directorNotesTypes').SynopsisResult>;
 		/** Subscribe to synopsis generation progress updates. Returns cleanup function. */
 		onSynopsisProgress: (
-			callback: (update: { chunkCount: number; bytesReceived: number; elapsedMs: number }) => void
+			callback: (update: import('../shared/directorNotesTypes').SynopsisProgressUpdate) => void
 		) => () => void;
 		/** Subscribe to new history entries as they are added in real-time. Returns cleanup function. */
 		onHistoryEntryAdded: (
-			callback: (
-				entry: {
-					id: string;
-					type: HistoryEntryType;
-					timestamp: number;
-					summary: string;
-					fullResponse?: string;
-					agentSessionId?: string;
-					sessionName?: string;
-					projectPath: string;
-					sessionId?: string;
-					contextUsage?: number;
-					success?: boolean;
-					elapsedTimeMs?: number;
-					validated?: boolean;
-					usageStats?: UsageStats;
-				},
-				sourceSessionId: string
-			) => void
+			callback: (entry: import('../shared/types').HistoryEntry, sourceSessionId: string) => void
 		) => () => void;
 	};
 
@@ -5487,7 +5122,7 @@ interface MaestroAPI {
 	// Coworking API (per-agent MCP installer + terminal registry sync)
 	coworking: {
 		getInstallStatus: () => Promise<
-			Array<{ agentId: string; configPath: string; installed: boolean }>
+			Array<import('../shared/ipcContractTypes').CoworkingInstallStatus>
 		>;
 		install: (agentId: string) => Promise<void>;
 		uninstall: (agentId: string) => Promise<void>;

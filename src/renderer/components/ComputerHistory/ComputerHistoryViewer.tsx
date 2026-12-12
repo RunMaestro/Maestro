@@ -46,6 +46,7 @@ import { getModalActions } from '../../stores/modalStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { generateParticipantColor } from '../../utils/participantColors';
 import { viewportModalSize } from '../../utils/modalSizing';
+import { ipcErrorMessage } from '../../../shared/serializeError';
 import { formatDurationCompact } from '../../../shared/duration';
 import type { ActivitySummary } from '../../../shared/computer-history/reader';
 import type { RecorderState } from '../../../shared/computer-history/status';
@@ -108,10 +109,6 @@ interface EventPage {
 	events: StoredEvent[];
 	/** Older matches may exist before the oldest loaded event. */
 	more: boolean;
-}
-
-function errorText(err: unknown): string {
-	return err instanceof Error ? err.message : String(err);
 }
 
 export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerProps) {
@@ -177,7 +174,7 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 				if (!cancelled) setActivity(next);
 			})
 			.catch((err) => {
-				if (!cancelled) setError(errorText(err));
+				if (!cancelled) setError(ipcErrorMessage(err));
 			});
 		return () => {
 			cancelled = true;
@@ -205,7 +202,7 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 				if (!cancelled) setPage({ events: result.events, more: result.limited });
 			})
 			.catch((err) => {
-				if (!cancelled) setError(errorText(err));
+				if (!cancelled) setError(ipcErrorMessage(err));
 			});
 		return () => {
 			cancelled = true;
@@ -237,7 +234,7 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 				return { events: [...older, ...prev.events], more: result.limited && older.length > 0 };
 			});
 		} catch (err) {
-			notifyToast({ color: 'red', title: 'Computer History', message: errorText(err) });
+			notifyToast({ color: 'red', title: 'Computer History', message: ipcErrorMessage(err) });
 		} finally {
 			setLoadingMore(false);
 		}
@@ -305,7 +302,7 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 			if (status?.state === 'paused') await api.resume();
 			else await api.pause(null);
 		} catch (err) {
-			notifyToast({ color: 'red', title: 'Computer History', message: errorText(err) });
+			notifyToast({ color: 'red', title: 'Computer History', message: ipcErrorMessage(err) });
 		}
 	}, [api, status?.state]);
 

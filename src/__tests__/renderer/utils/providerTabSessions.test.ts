@@ -23,25 +23,14 @@ import {
 import * as providerSwap from '../../../shared/maestro-lib/agents/providerSwap';
 import type { AITab, Session } from '../../../renderer/types';
 import type { ToolType } from '../../../shared/types';
+import { createMockSession } from '../../helpers/mockSession';
+import { createMockAITab } from '../../helpers/mockTab';
 
-function makeTab(overrides: Partial<AITab> = {}): AITab {
-	return {
-		id: 'tab-1',
-		agentSessionId: null,
-		name: null,
-		starred: false,
-		logs: [],
-		inputValue: '',
-		stagedImages: [],
-		createdAt: 0,
-		state: 'idle',
-		...overrides,
-	} as AITab;
-}
+const makeTab = (overrides: Partial<AITab> = {}): AITab =>
+	createMockAITab({ createdAt: 0, ...overrides });
 
-function makeSession(toolType: ToolType, overrides: Partial<Session> = {}): Session {
-	return { id: 'session-1', toolType, ...overrides } as Session;
-}
+const makeSession = (toolType: ToolType, overrides: Partial<Session> = {}): Session =>
+	createMockSession({ toolType, ...overrides });
 
 describe('provider swap re-exports', () => {
 	it('are the library implementation, so renderer turn attribution and runtime parking cannot drift', () => {

@@ -7,6 +7,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain, BrowserWindow } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { rm } from 'fs/promises';
 import {
 	registerGroupChatHandlers,
@@ -31,13 +32,9 @@ import type { GroupChatHistoryEntry } from '../../../../shared/group-chat-types'
 import { MODERATOR_CANNOT_READ_IMAGES_REASON } from '../../../../shared/maestro-lib/groupchat/image-gate';
 
 // Mock electron's ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	BrowserWindow: vi.fn(),
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock group-chat-storage
 vi.mock('../../../../main/group-chat/group-chat-storage', () => ({
@@ -139,7 +136,8 @@ import { runDesktopGroupChatWorkflowAction } from '../../../../main/group-chat/g
 import { broadcastBridgeEvent } from '../../../../main/web-server/handlers/bridgeHandlers';
 
 describe('groupChat IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockMainWindow: BrowserWindow;
 	let mockProcessManager: {
 		spawn: ReturnType<typeof vi.fn>;
@@ -151,12 +149,7 @@ describe('groupChat IPC handlers', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Setup mock main window
 		mockMainWindow = {

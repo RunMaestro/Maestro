@@ -8,15 +8,16 @@
 // action the desktop's mirrored queued cards run (`runPeerAgentAction`).
 
 import { withMaestroClient } from '../services/maestro-client';
-import { exitIfMaestroNotRunning } from '../services/session-command';
+import { emitCodedError, exitIfMaestroNotRunning } from '../services/session-command';
 import { resolveAgentId } from '../services/storage';
+import { errorText } from '../../shared/serializeError';
 import {
 	QUEUE_STEER_ROUND_TRIP_TIMEOUT_MS,
 	type QueueSteerOutcome,
 	type QueueSteerResult,
 } from '../../shared/chatSteering';
 import type { MentionRouting } from '../../shared/crossAgentContext';
-import { ExitCode, exitWith } from '../exit-codes';
+import { ExitCode } from '../exit-codes';
 import {
 	PeerResolveError,
 	hostCallError,
@@ -94,17 +95,24 @@ export interface QueueSendNowOptions {
 	agent?: string;
 }
 
-function emitError(error: string, code: string): void {
-	console.log(JSON.stringify({ success: false, error, code }, null, 2));
-}
-
 /**
  * Map a thrown queue-command error that is NOT an absent app (those exit 3
  * through `exitIfMaestroNotRunning` first) to the verb's generic failure code.
  */
-function mapQueueError(error: unknown): { error: string; code: string } {
-	const msg = error instanceof Error ? error.message : String(error);
-	return { error: `Command failed: ${msg}`, code: 'COMMAND_FAILED' };
+function failQueueError(error: unknown, checkNotRunning = true): never {
+	if (checkNotRunning) exitIfMaestroNotRunning(error, { json: true, indent: 2 });
+	return emitCodedError(`Command failed: ${errorText(error)}`, 'COMMAND_FAILED');
+}
+
+function resolveQueueAgent(agent: string): string | undefined {
+	try {
+		return resolveAgentId(agent);
+	} catch (error) {
+		return emitCodedError(
+			error instanceof Error ? error.message : 'Unknown error',
+			'AGENT_NOT_FOUND'
+		);
+	}
 }
 
 /**
@@ -117,13 +125,8 @@ export async function queueList(options: QueueListOptions): Promise<void> {
 	if (peer) return queueListPeer(peer);
 	let sessionId: string | undefined;
 	if (options.agent) {
-		try {
-			sessionId = resolveAgentId(options.agent);
-		} catch (error) {
-			emitError(error instanceof Error ? error.message : 'Unknown error', 'AGENT_NOT_FOUND');
-			process.exit(1);
-			return;
-		}
+		sessionId = resolveQueueAgent(options.agent);
+		if (!sessionId) return;
 	}
 
 	try {
@@ -134,17 +137,12 @@ export async function queueList(options: QueueListOptions): Promise<void> {
 			)
 		);
 		if (result.success === false) {
-			emitError(result.error ?? 'Failed to list queue', 'LIST_FAILED');
-			process.exit(1);
-			return;
+			return emitCodedError(result.error ?? 'Failed to list queue', 'LIST_FAILED');
 		}
 		const queues = result.queues ?? [];
 		console.log(JSON.stringify({ success: true, queues, totalItems: countItems(queues) }, null, 2));
 	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: true, indent: 2 });
-		const mapped = mapQueueError(error);
-		emitError(mapped.error, mapped.code);
-		process.exit(1);
+		return failQueueError(error);
 	}
 }
 
@@ -160,22 +158,16 @@ function peerQueueTarget(agent: string | undefined): PeerTarget | null {
 }
 
 /** A failed peer call, in the queue verbs' JSON shape, with the `PEER_*` code and its exit code. */
-function failPeer(error: unknown): void {
-	const message = error instanceof Error ? error.message : String(error);
+function failPeer(error: unknown): never {
 	const peerError = error instanceof PeerResolveError ? error : undefined;
-	console.log(
-		JSON.stringify(
-			{
-				success: false,
-				error: message,
-				code: peerError ? peerErrorCode(peerError.code) : 'COMMAND_FAILED',
-				...(peerError ? { peer: peerError.peer } : {}),
-			},
-			null,
-			2
-		)
+	return emitCodedError(
+		errorText(error),
+		peerError ? peerErrorCode(peerError.code) : 'COMMAND_FAILED',
+		{
+			...(peerError ? { extra: { peer: peerError.peer } } : {}),
+			exitCode: peerError?.exitCode ?? ExitCode.GeneralError,
+		}
 	);
-	exitWith(peerError?.exitCode ?? ExitCode.GeneralError);
 }
 
 /** `queue list --agent <peer:agent>`: the host's queue, in the local verb's shape plus `peer`. */
@@ -241,9 +233,7 @@ async function queueActPeer(
 	const fields = report(done.result);
 	if (!fields) {
 		const failure = refused(agentRef);
-		emitError(failure.message, failure.code);
-		process.exit(1);
-		return;
+		return emitCodedError(failure.message, failure.code);
 	}
 	console.log(
 		JSON.stringify(
@@ -261,9 +251,7 @@ async function queueActPeer(
  */
 export async function queueRemove(itemId: string, options: QueueRemoveOptions): Promise<void> {
 	if (!options.agent) {
-		emitError('queue remove requires --agent <id>', 'INVALID_OPTIONS');
-		process.exit(1);
-		return;
+		return emitCodedError('queue remove requires --agent <id>', 'INVALID_OPTIONS');
 	}
 	const peer = peerQueueTarget(options.agent);
 	if (peer) {
@@ -272,14 +260,8 @@ export async function queueRemove(itemId: string, options: QueueRemoveOptions): 
 		);
 	}
 
-	let sessionId: string;
-	try {
-		sessionId = resolveAgentId(options.agent);
-	} catch (error) {
-		emitError(error instanceof Error ? error.message : 'Unknown error', 'AGENT_NOT_FOUND');
-		process.exit(1);
-		return;
-	}
+	const sessionId = resolveQueueAgent(options.agent);
+	if (!sessionId) return;
 
 	try {
 		const result = await withMaestroClient((client) =>
@@ -289,23 +271,19 @@ export async function queueRemove(itemId: string, options: QueueRemoveOptions): 
 			)
 		);
 		if (result.success === false) {
-			emitError(result.error ?? 'Remove failed', 'REMOVE_FAILED');
-			process.exit(1);
-			return;
+			return emitCodedError(result.error ?? 'Remove failed', 'REMOVE_FAILED');
 		}
 		if (!result.removed) {
-			emitError(`No queued item with id ${itemId} for agent ${sessionId}`, 'ITEM_NOT_FOUND');
-			process.exit(1);
-			return;
+			return emitCodedError(
+				`No queued item with id ${itemId} for agent ${sessionId}`,
+				'ITEM_NOT_FOUND'
+			);
 		}
 		console.log(
 			JSON.stringify({ success: true, agentId: sessionId, itemId, removed: true }, null, 2)
 		);
 	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: true, indent: 2 });
-		const mapped = mapQueueError(error);
-		emitError(mapped.error, mapped.code);
-		process.exit(1);
+		return failQueueError(error);
 	}
 }
 
@@ -320,9 +298,7 @@ async function setQueueItemPaused(
 	options: QueuePauseOptions
 ): Promise<void> {
 	if (!options.agent) {
-		emitError(`queue ${verb} requires --agent <id>`, 'INVALID_OPTIONS');
-		process.exit(1);
-		return;
+		return emitCodedError(`queue ${verb} requires --agent <id>`, 'INVALID_OPTIONS');
 	}
 	const peer = peerQueueTarget(options.agent);
 	if (peer) {
@@ -332,14 +308,8 @@ async function setQueueItemPaused(
 		);
 	}
 
-	let sessionId: string;
-	try {
-		sessionId = resolveAgentId(options.agent);
-	} catch (error) {
-		emitError(error instanceof Error ? error.message : 'Unknown error', 'AGENT_NOT_FOUND');
-		process.exit(1);
-		return;
-	}
+	const sessionId = resolveQueueAgent(options.agent);
+	if (!sessionId) return;
 
 	const paused = verb === 'hold';
 	try {
@@ -350,20 +320,17 @@ async function setQueueItemPaused(
 			)
 		);
 		if (result.success === false) {
-			emitError(result.error ?? `Queue ${verb} failed`, 'PAUSE_FAILED');
-			process.exit(1);
-			return;
+			return emitCodedError(result.error ?? `Queue ${verb} failed`, 'PAUSE_FAILED');
 		}
 		if (!result.found) {
-			emitError(`No queued item with id ${itemId} for agent ${sessionId}`, 'ITEM_NOT_FOUND');
-			process.exit(1);
-			return;
+			return emitCodedError(
+				`No queued item with id ${itemId} for agent ${sessionId}`,
+				'ITEM_NOT_FOUND'
+			);
 		}
 		console.log(JSON.stringify({ success: true, agentId: sessionId, itemId, paused }, null, 2));
 	} catch (error) {
-		const mapped = mapQueueError(error);
-		emitError(mapped.error, mapped.code);
-		process.exit(1);
+		return failQueueError(error, false);
 	}
 }
 
@@ -391,9 +358,7 @@ function notMergeableMessage(itemId: string, agent: string): string {
  */
 export async function queueMerge(itemId: string, options: QueueMergeOptions): Promise<void> {
 	if (!options.agent) {
-		emitError('queue merge requires --agent <id>', 'INVALID_OPTIONS');
-		process.exit(1);
-		return;
+		return emitCodedError('queue merge requires --agent <id>', 'INVALID_OPTIONS');
 	}
 	const peer = peerQueueTarget(options.agent);
 	if (peer) {
@@ -412,14 +377,8 @@ export async function queueMerge(itemId: string, options: QueueMergeOptions): Pr
 		);
 	}
 
-	let sessionId: string;
-	try {
-		sessionId = resolveAgentId(options.agent);
-	} catch (error) {
-		emitError(error instanceof Error ? error.message : 'Unknown error', 'AGENT_NOT_FOUND');
-		process.exit(1);
-		return;
-	}
+	const sessionId = resolveQueueAgent(options.agent);
+	if (!sessionId) return;
 
 	try {
 		const result = await withMaestroClient((client) =>
@@ -431,14 +390,10 @@ export async function queueMerge(itemId: string, options: QueueMergeOptions): Pr
 			}>({ type: 'merge_queue_item', sessionId, itemId }, 'merge_queue_item_result')
 		);
 		if (result.success === false) {
-			emitError(result.error ?? 'Queue merge failed', 'MERGE_FAILED');
-			process.exit(1);
-			return;
+			return emitCodedError(result.error ?? 'Queue merge failed', 'MERGE_FAILED');
 		}
 		if (!result.merged) {
-			emitError(notMergeableMessage(itemId, sessionId), 'NOT_MERGEABLE');
-			process.exit(1);
-			return;
+			return emitCodedError(notMergeableMessage(itemId, sessionId), 'NOT_MERGEABLE');
 		}
 		console.log(
 			JSON.stringify(
@@ -448,9 +403,7 @@ export async function queueMerge(itemId: string, options: QueueMergeOptions): Pr
 			)
 		);
 	} catch (error) {
-		const mapped = mapQueueError(error);
-		emitError(mapped.error, mapped.code);
-		process.exit(1);
+		return failQueueError(error, false);
 	}
 }
 
@@ -463,14 +416,10 @@ export async function queueMerge(itemId: string, options: QueueMergeOptions): Pr
  */
 export async function queueEdit(itemId: string, options: QueueEditOptions): Promise<void> {
 	if (!options.agent) {
-		emitError('queue edit requires --agent <id>', 'INVALID_OPTIONS');
-		process.exit(1);
-		return;
+		return emitCodedError('queue edit requires --agent <id>', 'INVALID_OPTIONS');
 	}
 	if (typeof options.text !== 'string' || !options.text.trim()) {
-		emitError('queue edit requires --text <text>', 'INVALID_OPTIONS');
-		process.exit(1);
-		return;
+		return emitCodedError('queue edit requires --text <text>', 'INVALID_OPTIONS');
 	}
 	const turnSettings =
 		options.model !== undefined || options.effort !== undefined
@@ -487,14 +436,8 @@ export async function queueEdit(itemId: string, options: QueueEditOptions): Prom
 		);
 	}
 
-	let sessionId: string;
-	try {
-		sessionId = resolveAgentId(options.agent);
-	} catch (error) {
-		emitError(error instanceof Error ? error.message : 'Unknown error', 'AGENT_NOT_FOUND');
-		process.exit(1);
-		return;
-	}
+	const sessionId = resolveQueueAgent(options.agent);
+	if (!sessionId) return;
 
 	try {
 		const result = await withMaestroClient((client) =>
@@ -504,21 +447,17 @@ export async function queueEdit(itemId: string, options: QueueEditOptions): Prom
 			)
 		);
 		if (result.success === false) {
-			emitError(result.error ?? 'Queue edit failed', 'EDIT_FAILED');
-			process.exit(1);
-			return;
+			return emitCodedError(result.error ?? 'Queue edit failed', 'EDIT_FAILED');
 		}
 		if (!result.found) {
-			emitError(`No queued item with id ${itemId} for agent ${sessionId}`, 'ITEM_NOT_FOUND');
-			process.exit(1);
-			return;
+			return emitCodedError(
+				`No queued item with id ${itemId} for agent ${sessionId}`,
+				'ITEM_NOT_FOUND'
+			);
 		}
 		console.log(JSON.stringify({ success: true, agentId: sessionId, itemId }, null, 2));
 	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: true, indent: 2 });
-		const mapped = mapQueueError(error);
-		emitError(mapped.error, mapped.code);
-		process.exit(1);
+		return failQueueError(error);
 	}
 }
 
@@ -530,15 +469,14 @@ export async function queueEdit(itemId: string, options: QueueEditOptions): Prom
  */
 export async function queueMove(itemId: string, options: QueueMoveOptions): Promise<void> {
 	if (!options.agent) {
-		emitError('queue move requires --agent <id>', 'INVALID_OPTIONS');
-		process.exit(1);
-		return;
+		return emitCodedError('queue move requires --agent <id>', 'INVALID_OPTIONS');
 	}
 	const toIndex = options.to !== undefined && /^\d+$/.test(options.to) ? Number(options.to) : NaN;
 	if (!Number.isInteger(toIndex)) {
-		emitError('queue move requires --to <position> (0 is the first item)', 'INVALID_OPTIONS');
-		process.exit(1);
-		return;
+		return emitCodedError(
+			'queue move requires --to <position> (0 is the first item)',
+			'INVALID_OPTIONS'
+		);
 	}
 	const tabId = options.tab?.trim() || undefined;
 	const peer = peerQueueTarget(options.agent);
@@ -551,14 +489,8 @@ export async function queueMove(itemId: string, options: QueueMoveOptions): Prom
 		);
 	}
 
-	let sessionId: string;
-	try {
-		sessionId = resolveAgentId(options.agent);
-	} catch (error) {
-		emitError(error instanceof Error ? error.message : 'Unknown error', 'AGENT_NOT_FOUND');
-		process.exit(1);
-		return;
-	}
+	const sessionId = resolveQueueAgent(options.agent);
+	if (!sessionId) return;
 
 	try {
 		const result = await withMaestroClient((client) =>
@@ -568,24 +500,17 @@ export async function queueMove(itemId: string, options: QueueMoveOptions): Prom
 			)
 		);
 		if (result.success === false) {
-			emitError(result.error ?? 'Queue move failed', 'MOVE_FAILED');
-			process.exit(1);
-			return;
+			return emitCodedError(result.error ?? 'Queue move failed', 'MOVE_FAILED');
 		}
 		if (!result.moved) {
-			emitError(
+			return emitCodedError(
 				`No queued item with id ${itemId} for agent ${sessionId} can move to position ${toIndex}`,
 				'ITEM_NOT_FOUND'
 			);
-			process.exit(1);
-			return;
 		}
 		console.log(JSON.stringify({ success: true, agentId: sessionId, itemId, toIndex }, null, 2));
 	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: true, indent: 2 });
-		const mapped = mapQueueError(error);
-		emitError(mapped.error, mapped.code);
-		process.exit(1);
+		return failQueueError(error);
 	}
 }
 
@@ -597,9 +522,7 @@ export async function queueMove(itemId: string, options: QueueMoveOptions): Prom
  */
 export async function queueSendNow(itemId: string, options: QueueSendNowOptions): Promise<void> {
 	if (!options.agent) {
-		emitError('queue send-now requires --agent <id>', 'INVALID_OPTIONS');
-		process.exit(1);
-		return;
+		return emitCodedError('queue send-now requires --agent <id>', 'INVALID_OPTIONS');
 	}
 	const peer = peerQueueTarget(options.agent);
 	if (peer) {
@@ -615,14 +538,8 @@ export async function queueSendNow(itemId: string, options: QueueSendNowOptions)
 		);
 	}
 
-	let sessionId: string;
-	try {
-		sessionId = resolveAgentId(options.agent);
-	} catch (error) {
-		emitError(error instanceof Error ? error.message : 'Unknown error', 'AGENT_NOT_FOUND');
-		process.exit(1);
-		return;
-	}
+	const sessionId = resolveQueueAgent(options.agent);
+	if (!sessionId) return;
 
 	try {
 		const result = await withMaestroClient((client) =>
@@ -632,24 +549,17 @@ export async function queueSendNow(itemId: string, options: QueueSendNowOptions)
 			)
 		);
 		if (result.success === false) {
-			emitError(result.error ?? 'Queue send-now failed', 'SEND_FAILED');
-			process.exit(1);
-			return;
+			return emitCodedError(result.error ?? 'Queue send-now failed', 'SEND_FAILED');
 		}
 		if (!result.sent) {
-			emitError(
+			return emitCodedError(
 				`Queued item ${itemId} for agent ${sessionId} did not start: it is gone, its tab is mid-turn, or another tab is busy and Forced Parallel Execution is off`,
 				'NOT_SENT'
 			);
-			process.exit(1);
-			return;
 		}
 		console.log(JSON.stringify({ success: true, agentId: sessionId, itemId }, null, 2));
 	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: true, indent: 2 });
-		const mapped = mapQueueError(error);
-		emitError(mapped.error, mapped.code);
-		process.exit(1);
+		return failQueueError(error);
 	}
 }
 
@@ -722,21 +632,13 @@ async function queueSteerPeer(target: PeerTarget, itemId: string): Promise<void>
  */
 export async function queueSteer(itemId: string, options: QueueSteerOptions): Promise<void> {
 	if (!options.agent) {
-		emitError('queue steer requires --agent <id>', 'INVALID_OPTIONS');
-		process.exit(1);
-		return;
+		return emitCodedError('queue steer requires --agent <id>', 'INVALID_OPTIONS');
 	}
 	const peer = peerQueueTarget(options.agent);
 	if (peer) return queueSteerPeer(peer, itemId);
 
-	let sessionId: string;
-	try {
-		sessionId = resolveAgentId(options.agent);
-	} catch (error) {
-		emitError(error instanceof Error ? error.message : 'Unknown error', 'AGENT_NOT_FOUND');
-		process.exit(1);
-		return;
-	}
+	const sessionId = resolveQueueAgent(options.agent);
+	if (!sessionId) return;
 
 	try {
 		const response = await withMaestroClient((client) =>
@@ -748,14 +650,10 @@ export async function queueSteer(itemId: string, options: QueueSteerOptions): Pr
 		);
 		const result = response.result;
 		if (response.success === false || !result) {
-			emitError(response.error ?? 'Steer failed', 'STEER_FAILED');
-			process.exit(1);
-			return;
+			return emitCodedError(response.error ?? 'Steer failed', 'STEER_FAILED');
 		}
 		reportSteerResult(sessionId, itemId, result);
 	} catch (error) {
-		const mapped = mapQueueError(error);
-		emitError(mapped.error, mapped.code);
-		process.exit(1);
+		return failQueueError(error, false);
 	}
 }

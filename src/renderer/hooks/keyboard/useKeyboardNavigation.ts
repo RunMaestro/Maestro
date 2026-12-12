@@ -15,6 +15,7 @@ import {
 } from '../../services/federationStations';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { isPinnedSectionCollapsed } from '../../utils/pinnedGroup';
+import { isTextInputTarget } from '../../utils/messageScrollNavigation';
 
 // Studio draws starred and bookmark rows in one Pinned group with no collapse,
 // so there they are always on screen and Left / Right have nothing to fold.
@@ -527,12 +528,7 @@ export function useKeyboardNavigation(
 			if (focus !== 'sidebar' || e.defaultPrevented) return false;
 
 			// Skip if event originated from an input element (text areas, inputs)
-			const target = e.target as HTMLElement | null;
-			if (
-				target?.tagName === 'INPUT' ||
-				target?.tagName === 'TEXTAREA' ||
-				target?.isContentEditable
-			) {
+			if (isTextInputTarget(e.target)) {
 				return false;
 			}
 
@@ -780,12 +776,7 @@ export function useKeyboardNavigation(
 				return false;
 
 			// Skip if event originated from an input element (text areas, inputs)
-			const target = e.target as HTMLElement | null;
-			if (
-				target?.tagName === 'INPUT' ||
-				target?.tagName === 'TEXTAREA' ||
-				target?.isContentEditable
-			) {
+			if (isTextInputTarget(e.target)) {
 				return false;
 			}
 

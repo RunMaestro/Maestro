@@ -37,6 +37,7 @@
 import type { ClientError, MaestroClient } from '../client/types';
 import { peerIdFor } from '../client/peer-connection';
 import type { AITabRecord, AgentRecord } from '../store/records';
+import { errorText } from '../../serializeError';
 import type { SshRemoteConfig } from '../../types';
 import { isStationPointer, peerAgentRef, readLiftedTo, type LiftedToPointer } from './lift-pointer';
 import { LiftRunError } from './lift-run';
@@ -660,10 +661,6 @@ export async function runReturnFromHost(
 	} finally {
 		if (!released) await connection.release();
 	}
-}
-
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 /**

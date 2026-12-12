@@ -7,8 +7,8 @@
 
 import * as os from 'os';
 import * as path from 'path';
-import { EventEmitter } from 'events';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { MockChildProcess, makeFakePty } from '../helpers/mockChildProcess';
 
 // Mock node-pty before importing process-manager (native module)
 vi.mock('node-pty', () => ({
@@ -148,7 +148,7 @@ import {
 import type { ManagedProcess, ProcessConfig } from '../../main/process-manager/types';
 import { nextSpawnGeneration } from '../../main/process-manager/generation';
 import { logger } from '../../main/utils/logger';
-import { GrokOutputParser } from '../../main/parsers/grok-output-parser';
+import { GrokOutputParser } from '../../shared/maestro-lib/parsers/grok-output-parser';
 import { StdoutHandler } from '../../main/process-manager/handlers/StdoutHandler';
 import { ExitHandler } from '../../main/process-manager/handlers/ExitHandler';
 import { DataBufferManager } from '../../main/process-manager/handlers/DataBufferManager';
@@ -2006,8 +2006,7 @@ describe('process-manager.ts', () => {
 				// Force the POSIX branch so this signal assertion holds on any host
 				// (Windows correctly uses taskkill, which CI on Unix never exercises).
 				mockIsWindows.mockReturnValue(false);
-				const mockPtyKill = vi.fn();
-				const mockOnExit = vi.fn();
+				const ptyProcess = makeFakePty({ pid: 12345 });
 				const processes = (processManager as any).processes as Map<string, any>;
 				processes.set('pty-session', {
 					sessionId: 'pty-session',
@@ -2016,26 +2015,18 @@ describe('process-manager.ts', () => {
 					pid: 12345,
 					cwd: os.tmpdir(),
 					startTime: Date.now(),
-					ptyProcess: {
-						pid: 12345,
-						kill: mockPtyKill,
-						onExit: mockOnExit,
-						onData: vi.fn(),
-						write: vi.fn(),
-						resize: vi.fn(),
-					},
+					ptyProcess,
 				});
 
 				processManager.kill('pty-session');
 
-				expect(mockPtyKill).toHaveBeenCalledWith('SIGTERM');
+				expect(ptyProcess.kill).toHaveBeenCalledWith('SIGTERM');
 			});
 
 			it('should schedule SIGKILL escalation for PTY processes', () => {
 				mockIsWindows.mockReturnValue(false);
 				vi.useFakeTimers();
-				const mockPtyKill = vi.fn();
-				const mockOnExit = vi.fn();
+				const ptyProcess = makeFakePty({ pid: 12345 });
 				const processes = (processManager as any).processes as Map<string, any>;
 				processes.set('pty-session', {
 					sessionId: 'pty-session',
@@ -2044,28 +2035,21 @@ describe('process-manager.ts', () => {
 					pid: 12345,
 					cwd: os.tmpdir(),
 					startTime: Date.now(),
-					ptyProcess: {
-						pid: 12345,
-						kill: mockPtyKill,
-						onExit: mockOnExit,
-						onData: vi.fn(),
-						write: vi.fn(),
-						resize: vi.fn(),
-					},
+					ptyProcess,
 				});
 
 				processManager.kill('pty-session');
 
 				// First call is SIGTERM
-				expect(mockPtyKill).toHaveBeenCalledTimes(1);
-				expect(mockPtyKill).toHaveBeenCalledWith('SIGTERM');
+				expect(ptyProcess.kill).toHaveBeenCalledTimes(1);
+				expect(ptyProcess.kill).toHaveBeenCalledWith('SIGTERM');
 
 				// Advance past escalation timeout (2000ms)
 				vi.advanceTimersByTime(2100);
 
 				// SIGKILL should have been sent as escalation
-				expect(mockPtyKill).toHaveBeenCalledTimes(2);
-				expect(mockPtyKill).toHaveBeenCalledWith('SIGKILL');
+				expect(ptyProcess.kill).toHaveBeenCalledTimes(2);
+				expect(ptyProcess.kill).toHaveBeenCalledWith('SIGKILL');
 
 				vi.useRealTimers();
 			});
@@ -2073,11 +2057,13 @@ describe('process-manager.ts', () => {
 			it('should cancel SIGKILL escalation if PTY exits on its own', () => {
 				mockIsWindows.mockReturnValue(false);
 				vi.useFakeTimers();
-				const mockPtyKill = vi.fn();
 				let exitCallback: (() => void) | undefined;
-				const mockOnExit = vi.fn((cb: () => void) => {
-					exitCallback = cb;
-					return { dispose: vi.fn() };
+				const ptyProcess = makeFakePty({
+					pid: 12345,
+					onExit: vi.fn((cb: () => void) => {
+						exitCallback = cb;
+						return { dispose: vi.fn() };
+					}),
 				});
 				const processes = (processManager as any).processes as Map<string, any>;
 				processes.set('pty-session', {
@@ -2087,14 +2073,7 @@ describe('process-manager.ts', () => {
 					pid: 12345,
 					cwd: os.tmpdir(),
 					startTime: Date.now(),
-					ptyProcess: {
-						pid: 12345,
-						kill: mockPtyKill,
-						onExit: mockOnExit,
-						onData: vi.fn(),
-						write: vi.fn(),
-						resize: vi.fn(),
-					},
+					ptyProcess,
 				});
 
 				processManager.kill('pty-session');
@@ -2106,8 +2085,8 @@ describe('process-manager.ts', () => {
 				vi.advanceTimersByTime(2100);
 
 				// Only SIGTERM should have been sent (SIGKILL cancelled)
-				expect(mockPtyKill).toHaveBeenCalledTimes(1);
-				expect(mockPtyKill).toHaveBeenCalledWith('SIGTERM');
+				expect(ptyProcess.kill).toHaveBeenCalledTimes(1);
+				expect(ptyProcess.kill).toHaveBeenCalledWith('SIGTERM');
 
 				vi.useRealTimers();
 			});
@@ -2115,16 +2094,7 @@ describe('process-manager.ts', () => {
 
 		describe('interrupt() / kill() on an SSH agent', () => {
 			function registerChild(sessionId: string) {
-				const child = Object.assign(new EventEmitter(), {
-					pid: 4242,
-					killed: false,
-					exitCode: null as number | null,
-					signalCode: null as string | null,
-					kill: vi.fn(function (this: { killed: boolean }) {
-						this.killed = true;
-						return true;
-					}),
-				});
+				const child = new MockChildProcess({ pid: 4242 });
 				const processes = (processManager as any).processes as Map<string, any>;
 				processes.set(sessionId, {
 					sessionId,
@@ -2193,12 +2163,7 @@ describe('process-manager.ts', () => {
 			// A running child, as Node reports one: the stop ladder signals only a
 			// process whose exit state is still null.
 			function runningChild(pid: number) {
-				return Object.assign(new EventEmitter(), {
-					kill: vi.fn(),
-					pid,
-					exitCode: null,
-					signalCode: null,
-				});
+				return new MockChildProcess({ pid });
 			}
 
 			function trackPty(ptyProcess: unknown) {
@@ -2319,18 +2284,7 @@ describe('process-manager.ts', () => {
 			// A running child, as Node reports one. The pid is not a child of this
 			// test process, so the ladder signals it through the handle alone.
 			function trackAgent() {
-				const child = Object.assign(new EventEmitter(), {
-					kill: vi.fn(() => {
-						// Node flips this as soon as a signal is SENT.
-						(child as unknown as { killed: boolean }).killed = true;
-						return true;
-					}),
-					pid: 99999,
-					exitCode: null as number | null,
-					signalCode: null as NodeJS.Signals | null,
-					killed: false,
-					stdin: null,
-				});
+				const child = new MockChildProcess({ pid: 99999, stdin: null });
 				const processes = (processManager as unknown as { processes: Map<string, unknown> })
 					.processes;
 				const managed = {
@@ -2422,14 +2376,7 @@ describe('process-manager.ts', () => {
 		describe('interrupt() on a PTY', () => {
 			it('sends Ctrl+C and never escalates, since a shell outlives it by design', () => {
 				vi.useFakeTimers();
-				const ptyProcess = {
-					pid: 12345,
-					kill: vi.fn(),
-					write: vi.fn(),
-					onExit: vi.fn(),
-					onData: vi.fn(),
-					resize: vi.fn(),
-				};
+				const ptyProcess = makeFakePty({ pid: 12345 });
 				const processes = (processManager as unknown as { processes: Map<string, unknown> })
 					.processes;
 				processes.set('pty-session', {
@@ -2465,8 +2412,7 @@ describe('process-manager.ts', () => {
 			it('should kill existing process before spawning with same sessionId', () => {
 				// Force the POSIX branch so the SIGTERM assertion holds on any host.
 				mockIsWindows.mockReturnValue(false);
-				const mockPtyKill = vi.fn();
-				const mockOnExit = vi.fn();
+				const ptyProcess = makeFakePty({ pid: 11111 });
 				const processes = (processManager as any).processes as Map<string, any>;
 				processes.set('dup-session', {
 					sessionId: 'dup-session',
@@ -2475,14 +2421,7 @@ describe('process-manager.ts', () => {
 					pid: 11111,
 					cwd: os.tmpdir(),
 					startTime: Date.now(),
-					ptyProcess: {
-						pid: 11111,
-						kill: mockPtyKill,
-						onExit: mockOnExit,
-						onData: vi.fn(),
-						write: vi.fn(),
-						resize: vi.fn(),
-					},
+					ptyProcess,
 				});
 
 				try {
@@ -2498,7 +2437,7 @@ describe('process-manager.ts', () => {
 					// spawn may fail due to mock - we only care about the kill call
 				}
 
-				expect(mockPtyKill).toHaveBeenCalledWith('SIGTERM');
+				expect(ptyProcess.kill).toHaveBeenCalledWith('SIGTERM');
 			});
 
 			it('should refuse to replace a live agent process with the same sessionId', () => {
@@ -2673,14 +2612,7 @@ describe('process-manager.ts', () => {
 						pid: 1,
 						cwd: os.tmpdir(),
 						startTime: Date.now(),
-						ptyProcess: {
-							pid: 1,
-							kill: vi.fn(),
-							onExit: vi.fn(),
-							onData: vi.fn(),
-							write: vi.fn(),
-							resize: vi.fn(),
-						},
+						ptyProcess: makeFakePty({ pid: 1 }),
 					});
 				}
 
@@ -2706,14 +2638,7 @@ describe('process-manager.ts', () => {
 					pid: 1,
 					cwd: os.tmpdir(),
 					startTime: Date.now(),
-					ptyProcess: {
-						pid: 1,
-						kill: vi.fn(),
-						onExit: vi.fn(),
-						onData: vi.fn(),
-						write: vi.fn(),
-						resize: vi.fn(),
-					},
+					ptyProcess: makeFakePty({ pid: 1 }),
 				});
 
 				processManager.killAll();
@@ -2730,8 +2655,7 @@ describe('process-manager.ts', () => {
 				// (correct behavior), so the shutdown-SIGKILL branch is only reachable
 				// off-Windows. This mirrors what CI exercises on Unix.
 				mockIsWindows.mockReturnValue(false);
-				const mockPtyKill = vi.fn();
-				const mockOnExit = vi.fn();
+				const ptyProcess = makeFakePty({ pid: 1 });
 
 				const processes = (processManager as any).processes as Map<string, any>;
 				processes.set('shutdown-test', {
@@ -2741,22 +2665,15 @@ describe('process-manager.ts', () => {
 					pid: 1,
 					cwd: os.tmpdir(),
 					startTime: Date.now(),
-					ptyProcess: {
-						pid: 1,
-						kill: mockPtyKill,
-						onExit: mockOnExit,
-						onData: vi.fn(),
-						write: vi.fn(),
-						resize: vi.fn(),
-					},
+					ptyProcess,
 				});
 
 				processManager.killAll({ shutdown: true });
 
 				// SIGKILL only - no SIGTERM, no escalation timer, no onExit listener.
-				expect(mockPtyKill).toHaveBeenCalledTimes(1);
-				expect(mockPtyKill).toHaveBeenCalledWith('SIGKILL');
-				expect(mockOnExit).not.toHaveBeenCalled();
+				expect(ptyProcess.kill).toHaveBeenCalledTimes(1);
+				expect(ptyProcess.kill).toHaveBeenCalledWith('SIGKILL');
+				expect(ptyProcess.onExit).not.toHaveBeenCalled();
 				expect(mockExecFile).not.toHaveBeenCalled();
 				expect(mockExecFileSync).not.toHaveBeenCalled();
 			});

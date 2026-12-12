@@ -70,7 +70,9 @@ import { refreshTabFromExternalSession } from '../../services/ompSessionImporter
 import { getHarnessWorkbenchCapabilities } from '../../../shared/ompWorkbench';
 import {
 	useSessionStore,
-	selectActiveSession,
+	getActiveSession,
+	getSessionById,
+	updateAiTab,
 	updateSessionWith,
 	restorePendingProviderHandoff,
 	takePendingMergedContext,
@@ -459,10 +461,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			// Prefer an explicit pin (replay / recovery) over the live active id so a
 			// deferred setTimeout cannot send into a different agent after a fast switch.
 			const resolvedSessionId =
-				options?.sessionId ||
-				activeSessionId ||
-				selectActiveSession(useSessionStore.getState())?.id ||
-				'';
+				options?.sessionId || activeSessionId || getActiveSession()?.id || '';
 
 			// PERF: When activeSession is omitted, resolve at submit time via
 			// sessionsRef / getState so callers need not pass a React-subscribed
@@ -473,7 +472,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					? activeSessionProp
 					: ((resolvedSessionId
 							? sessionsRef.current.find((s) => s.id === resolvedSessionId)
-							: undefined) ?? selectActiveSession(useSessionStore.getState()));
+							: undefined) ?? getActiveSession());
 
 			if (
 				activeSession?.inputMode === 'ai' &&
@@ -532,24 +531,21 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				tabId: string | undefined,
 				images: readonly string[]
 			) => {
-				updateSessionWith(sessionId, (session) => ({
-					...session,
-					aiTabs: session.aiTabs.map((tab) => {
-						if (tab.id !== tabId) return tab;
-						const clearText = tab.inputValue === inputValueAtSubmit;
-						const staged = tab.stagedImages ?? [];
-						const clearImages =
-							!usingOverrideImages &&
-							staged.length === images.length &&
-							staged.every((image, index) => image === images[index]);
-						if (!clearText && !clearImages) return tab;
-						return {
-							...tab,
-							...(clearText ? { inputValue: '' } : {}),
-							...(clearImages ? { stagedImages: [] } : {}),
-						};
-					}),
-				}));
+				if (!tabId) return;
+				updateAiTab(sessionId, tabId, (tab) => {
+					const clearText = tab.inputValue === inputValueAtSubmit;
+					const staged = tab.stagedImages ?? [];
+					const clearImages =
+						!usingOverrideImages &&
+						staged.length === images.length &&
+						staged.every((image, index) => image === images[index]);
+					if (!clearText && !clearImages) return tab;
+					return {
+						...tab,
+						...(clearText ? { inputValue: '' } : {}),
+						...(clearImages ? { stagedImages: [] } : {}),
+					};
+				});
 			};
 			// Design Mode chips staged on the tab this submit sends from. Like the
 			// staged images, only a composer submit in AI mode takes them, and not
@@ -835,7 +831,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					// The host round trip is a window the user may type the next message in: clear only
 					// what this submit took.
 					clearSentDesignPicks();
-					const selected = selectActiveSession(useSessionStore.getState());
+					const selected = getActiveSession();
 					if (selected?.id === activeSession.id && getActiveTab(selected)?.id === targetTabId) {
 						if (getInputValue() === inputValueAtSubmit) {
 							setInputValue('');
@@ -1201,7 +1197,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			};
 			const canClearComposer = () => {
 				if (!isWebDesktop() || currentMode !== 'ai') return true;
-				const selected = selectActiveSession(useSessionStore.getState());
+				const selected = getActiveSession();
 				return (
 					selected?.id === activeSession.id &&
 					getActiveTab(selected)?.id === targetTabId &&
@@ -1350,9 +1346,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					// whole path exists to prevent.
 					const mentionProbe = await probeForSubmit(mentionSourceTabId);
 					if (!mentionProbe) return;
-					const liveMentionSession =
-						useSessionStore.getState().sessions.find((s) => s.id === activeSession.id) ??
-						activeSession;
+					const liveMentionSession = getSessionById(activeSession.id) ?? activeSession;
 					const connectionHold = liveMentionSession.executionQueue.some(
 						(item) => item.waitingForConnection
 					);
@@ -1511,9 +1505,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				// state the send that resumed first just wrote, and queues behind it.
 				// The store's `set` runs its updater synchronously, so by the time a
 				// later handler reaches this line the earlier one's write is visible.
-				const liveSession =
-					useSessionStore.getState().sessions.find((s) => s.id === activeSession.id) ??
-					activeSession;
+				const liveSession = getSessionById(activeSession.id) ?? activeSession;
 				const liveTab = resolveTargetTab(liveSession) ?? activeTab;
 				const connectionHold = liveSession.executionQueue.some((item) => item.waitingForConnection);
 				const queuedWorkAhead = hasRunnableQueueItem(liveSession.executionQueue);
@@ -2077,7 +2069,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						// always use one consistent provider snapshot (never mixing old and new
 						// toolType if an inline CLI switch raced with Enter).
 						const freshSession =
-							useSessionStore.getState().sessions.find((s) => s.id === resolvedSessionId) ??
+							getSessionById(resolvedSessionId) ??
 							sessionsRef.current.find((s) => s.id === resolvedSessionId);
 						if (!freshSession) throw new Error('Session not found');
 

@@ -31,6 +31,7 @@ import {
 	type PianolaAsk,
 	type PianolaAskSeverity,
 } from '../../shared/pianola/pianola-programs';
+import type { CliJsonOption } from '../types';
 
 const print = (value: unknown, json?: boolean): void => {
 	console.log(
@@ -348,10 +349,9 @@ function roleRemoteMoves(programs: readonly PianolaProgram[]): string[] {
 	return moves;
 }
 
-export async function pianolaProgramApply(options: {
-	file: string;
-	json?: boolean;
-}): Promise<void> {
+export async function pianolaProgramApply(
+	options: CliJsonOption & { file: string }
+): Promise<void> {
 	ensurePianolaEnabled(options.json);
 	let manifest: unknown;
 	try {
@@ -566,11 +566,11 @@ export async function pianolaProgramApply(options: {
 	print(applied, options.json);
 }
 
-export function pianolaProgramList(options: { json?: boolean }): void {
+export function pianolaProgramList(options: CliJsonOption): void {
 	ensurePianolaEnabled(options.json);
 	print(readPianolaPrograms(), options.json);
 }
-export function pianolaProgramShow(id: string, options: { json?: boolean }): void {
+export function pianolaProgramShow(id: string, options: CliJsonOption): void {
 	ensurePianolaEnabled(options.json);
 	const program = readPianolaPrograms().find((p) => p.id === id);
 	if (!program) fail(`Program not found: ${id}`, options.json);
@@ -579,7 +579,7 @@ export function pianolaProgramShow(id: string, options: { json?: boolean }): voi
 export function pianolaProgramStatus(
 	id: string,
 	status: 'active' | 'paused',
-	options: { json?: boolean }
+	options: CliJsonOption
 ): void {
 	ensurePianolaEnabled(options.json);
 	let updated: PianolaProgram | undefined;
@@ -596,7 +596,7 @@ export function pianolaProgramStatus(
 	print(updated, options.json);
 }
 
-export interface EscalateOptions {
+export interface EscalateOptions extends CliJsonOption {
 	title: string;
 	detail: string;
 	program?: string;
@@ -605,7 +605,6 @@ export interface EscalateOptions {
 	severity?: PianolaAskSeverity;
 	requestedAction?: string;
 	distinct?: boolean;
-	json?: boolean;
 }
 export function pianolaEscalate(options: EscalateOptions): void {
 	ensurePianolaEnabled(options.json);
@@ -649,7 +648,7 @@ export function pianolaEscalate(options: EscalateOptions): void {
 }
 export function pianolaResolve(
 	id: string,
-	options: { option: string; note?: string; json?: boolean }
+	options: CliJsonOption & { option: string; note?: string }
 ): void {
 	ensurePianolaEnabled(options.json);
 	if (!options.option?.trim()) fail('Resolution option is required', options.json);
@@ -679,7 +678,7 @@ export function pianolaResolve(
 	}
 	print(updated, options.json);
 }
-export function pianolaDismiss(id: string, options: { json?: boolean }): void {
+export function pianolaDismiss(id: string, options: CliJsonOption): void {
 	ensurePianolaEnabled(options.json);
 	let updated: PianolaAsk | undefined;
 	try {
@@ -715,11 +714,11 @@ function brief() {
 		readPianolaProgramLoopMemo()
 	);
 }
-export function pianolaNeedsMe(options: { json?: boolean }): void {
+export function pianolaNeedsMe(options: CliJsonOption): void {
 	ensurePianolaEnabled(options.json);
 	print(brief().needsMe, options.json);
 }
-export function pianolaBrief(options: { json?: boolean }): void {
+export function pianolaBrief(options: CliJsonOption): void {
 	ensurePianolaEnabled(options.json);
 	print(brief(), options.json);
 }

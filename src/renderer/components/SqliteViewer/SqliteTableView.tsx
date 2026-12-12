@@ -115,7 +115,7 @@ import type {
 import type { Theme } from '../../types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { notifyToast } from '../../stores/notificationStore';
-import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
+import { ipcErrorMessage } from '../../../shared/serializeError';
 import { DataGrid, type DataGridCellPosition } from '../ui/DataGrid';
 import {
 	FilterExpressionBar,
@@ -198,10 +198,6 @@ const FOOTNOTE = (
 );
 
 const BLOB_HINT = 'Double-click the row to save it to a file';
-
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
 
 /** A write's outcome or refusal; `stale` when the row changed since it was read. */
 interface WriteStatus {
@@ -379,7 +375,7 @@ export function SqliteTableView({
 					);
 				}
 			} catch (failure) {
-				if (token === generation.current) setError(errorText(failure));
+				if (token === generation.current) setError(ipcErrorMessage(failure));
 			} finally {
 				if (inFlight.current === token) {
 					inFlight.current = null;
@@ -513,7 +509,7 @@ export function SqliteTableView({
 		setCounting(true);
 		step()
 			.catch((failure: unknown) => {
-				if (!cancelled) setCountError(errorText(failure));
+				if (!cancelled) setCountError(ipcErrorMessage(failure));
 			})
 			.finally(() => {
 				if (!cancelled) setCounting(false);

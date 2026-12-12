@@ -35,6 +35,7 @@ import { readLocalTranscript, readRemoteTranscript } from './transcript-read';
 import { BaseSessionStorage, type SearchableMessage } from './base-session-storage';
 import { MESSAGE_NOT_IN_TRANSCRIPT, type DeleteMessagePairResult } from '../agents/session-storage';
 import { ModelUsageAccumulator } from '../../shared/modelUsage';
+import { extractTextFromContent } from '../../shared/claudeTranscriptMessages';
 import type {
 	AgentSessionInfo,
 	SessionMessagesResult,
@@ -133,25 +134,6 @@ async function readJsonFile<T>(filePath: string): Promise<T | null> {
 		logger.debug(`Failed to read JSON file: ${filePath}`, LOG_CONTEXT, { error });
 		return null;
 	}
-}
-
-/**
- * Extract text content from Factory Droid message content array
- */
-function extractTextFromContent(content: FactoryContentItem[] | string): string {
-	if (typeof content === 'string') {
-		return content;
-	}
-
-	if (Array.isArray(content)) {
-		return content
-			.filter((c) => c.type === 'text' && c.text)
-			.map((c) => c.text || '')
-			.join(' ')
-			.trim();
-	}
-
-	return '';
 }
 
 /**

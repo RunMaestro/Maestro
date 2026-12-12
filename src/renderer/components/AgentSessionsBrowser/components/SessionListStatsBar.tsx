@@ -1,5 +1,6 @@
 import React from 'react';
-import { BarChart3, MessageSquare, Database, DollarSign, Zap, Clock, Loader2 } from 'lucide-react';
+import { BarChart3, MessageSquare, Database, DollarSign, Zap, Clock } from 'lucide-react';
+import { Spinner } from '../../ui/Spinner';
 import type { Theme } from '../../../types';
 import { formatSize, formatTokens, formatTokensCompact } from '../../../utils/formatters';
 import type { AggregateStats } from '../types';
@@ -117,7 +118,7 @@ export const SessionListStatsBar = React.memo(function SessionListStatsBar({
 				</div>
 			)}
 			{!stats.isComplete && (
-				<Loader2 className="w-3 h-3 animate-spin ml-auto" style={{ color: theme.colors.textDim }} />
+				<Spinner size={12} color={theme.colors.textDim} className="ml-auto" decorative />
 			)}
 		</div>
 	);

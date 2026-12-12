@@ -6,16 +6,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { BrowserWindow, WebContents } from 'electron';
 
-// Mock the logger
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		debug: vi.fn(),
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 // Mock the web-desktop bridge. The fan-out is the web/mobile feed's lifeline, so
 // the mock is a spy we assert on (not just a no-op silencer): the "web feed stays
 // unified" cases below verify safeSend always fires it exactly once per push,

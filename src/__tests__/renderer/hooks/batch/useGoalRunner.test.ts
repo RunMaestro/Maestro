@@ -14,6 +14,7 @@ import { useBatchProcessor } from '../../../../renderer/hooks/batch/useBatchProc
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { createMockSession as baseCreateMockSession } from '../../../helpers/mockSession';
+import { createMockGroup as baseCreateMockGroup } from '../../../helpers/mockTab';
 import { GOAL_RUN_HARD_ITERATION_CAP } from '../../../../shared/goalDriven/types';
 import { GOAL_SYNOPSIS_REQUEST_PROMPT } from '../../../../shared/goalDriven/goalHandoff';
 import {
@@ -56,12 +57,8 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 			...overrides,
 		});
 
-	const createMockGroup = (overrides?: Partial<Group>): Group => ({
-		id: 'test-group-id',
-		name: 'Test Group',
-		collapsed: false,
-		...overrides,
-	});
+	const createMockGroup = (overrides?: Partial<Group>): Group =>
+		baseCreateMockGroup({ id: 'test-group-id', ...overrides });
 
 	let mockOnUpdateSession: ReturnType<typeof vi.fn>;
 	let mockOnSpawnAgent: ReturnType<typeof vi.fn>;
@@ -137,37 +134,33 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 			agentSessionId: 'goal-agent-session',
 			response: 'Handoff: data layer migrated; wire up the UI next.',
 		});
-		mockPowerAddReason = vi.fn();
-		mockPowerRemoveReason = vi.fn();
-
-		window.maestro = {
-			...window.maestro,
-			prompts: {
-				...window.maestro.prompts,
-				get: vi.fn().mockResolvedValue({
-					success: true,
-					content:
-						'Goal: {{GOAL}}\nExit: {{GOAL_EXIT_CRITERIA}}\nIteration: {{LOOP_NUMBER}}\n{{PREDECESSOR_HANDOFF}}',
-				}),
-			},
-			web: {
-				...window.maestro.web,
-				broadcastAutoRunState: vi.fn(),
-			},
-			agentSessions: {
-				...window.maestro.agentSessions,
-				registerSessionOrigin: vi.fn().mockResolvedValue(undefined),
-			},
-			power: {
-				addReason: mockPowerAddReason,
-				removeReason: mockPowerRemoveReason,
-				setEnabled: vi.fn(),
-				isEnabled: vi.fn().mockResolvedValue(true),
-				getStatus: vi
-					.fn()
-					.mockResolvedValue({ enabled: true, blocking: false, reasons: [], platform: 'darwin' }),
-			},
-		};
+		mockPowerAddReason = vi.mocked(window.maestro.power.addReason);
+		mockPowerRemoveReason = vi.mocked(window.maestro.power.removeReason);
+		mockPowerAddReason.mockReset();
+		mockPowerRemoveReason.mockReset();
+		vi.mocked(window.maestro.power.setEnabled).mockReset();
+		vi.mocked(window.maestro.power.isEnabled)
+			.mockReset()
+			.mockResolvedValue(true as never);
+		vi.mocked(window.maestro.power.getStatus)
+			.mockReset()
+			.mockResolvedValue({
+				enabled: true,
+				blocking: false,
+				reasons: [],
+				platform: 'darwin',
+			} as never);
+		vi.mocked(window.maestro.prompts.get)
+			.mockReset()
+			.mockResolvedValue({
+				success: true,
+				content:
+					'Goal: {{GOAL}}\nExit: {{GOAL_EXIT_CRITERIA}}\nIteration: {{LOOP_NUMBER}}\n{{PREDECESSOR_HANDOFF}}',
+			} as never);
+		vi.mocked(window.maestro.web.broadcastAutoRunState).mockReset();
+		vi.mocked(window.maestro.agentSessions.registerSessionOrigin)
+			.mockReset()
+			.mockResolvedValue(undefined as never);
 	});
 
 	afterEach(() => {

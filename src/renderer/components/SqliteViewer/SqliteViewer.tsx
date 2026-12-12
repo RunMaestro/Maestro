@@ -122,7 +122,7 @@ import { SQLITE_QUERY_WRITE_UNDO_MESSAGE, sqliteUndoOutcome } from '../../../sha
 import type { Theme } from '../../types';
 import { isTextEntryTarget } from '../../utils/messageScrollNavigation';
 import { usePersistedChoice } from '../../hooks/ui/usePersistedChoice';
-import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
+import { ipcErrorMessage } from '../../../shared/serializeError';
 import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
 import { MiniBadge } from '../ui/MiniBadge';
 import { SegmentedControl } from '../ui/SegmentedControl';
@@ -172,10 +172,6 @@ const VIEWER_MODE_OPTIONS = [
 /** Key for an object's remembered filter text: a trigger may share a table's name. */
 function filterKey(object: Pick<SqliteObjectSummary, 'kind' | 'name'>): string {
 	return `${object.kind}:${object.name}`;
-}
-
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 /** The object selected when a database opens: its first user table, if any. */
@@ -296,7 +292,7 @@ export const SqliteViewer = forwardRef<SqliteViewerHandle, SqliteViewerProps>(fu
 				setSelectedName(defaultSelection(objects.objects));
 			})
 			.catch((error: unknown) => {
-				if (!cancelled) setOpenError(errorText(error));
+				if (!cancelled) setOpenError(ipcErrorMessage(error));
 			});
 
 		return () => {
@@ -509,7 +505,7 @@ export const SqliteViewer = forwardRef<SqliteViewerHandle, SqliteViewerProps>(fu
 			}
 		};
 		measure().catch((error: unknown) => {
-			if (!cancelled) setStatsError(errorText(error));
+			if (!cancelled) setStatsError(ipcErrorMessage(error));
 		});
 
 		return () => {

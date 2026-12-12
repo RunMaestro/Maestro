@@ -14,25 +14,9 @@ vi.mock('../../../../main/plugins/plugin-manager-singleton', () => ({
 	isPluginsFeatureEnabled: () => false,
 }));
 
-import { WebSocket } from 'ws';
 import { WebSocketMessageHandler } from '../../../../main/web-server/handlers/messageHandlers';
 import type { WebClient } from '../../../../main/web-server/handlers/messageHandlers';
-
-function createMockClient(): WebClient {
-	return {
-		// sendBounded only writes to an OPEN socket.
-		socket: { readyState: WebSocket.OPEN, send: vi.fn() } as unknown as WebClient['socket'],
-		id: 'client-1',
-		connectedAt: 0,
-	};
-}
-
-function lastResponse(client: WebClient): Record<string, unknown> {
-	const calls = (client.socket.send as ReturnType<typeof vi.fn>).mock.calls;
-	return JSON.parse(calls[calls.length - 1][0] as string);
-}
-
-const flush = () => new Promise((resolve) => setImmediate(resolve));
+import { createMockClient, lastResponse, flush } from './handlerTestUtils';
 
 describe('diff_review_command handler', () => {
 	let handler: WebSocketMessageHandler;

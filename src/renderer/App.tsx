@@ -186,8 +186,10 @@ import { dispatchShellCommand } from './services/shellCommand';
 import {
 	useSessionStore,
 	selectActiveSession,
+	getActiveSession,
 	updateSessionWith,
 	updateAiTab,
+	updateBrowserTab,
 } from './stores/sessionStore';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import {
@@ -260,6 +262,19 @@ import { usePeerMirrorBridge } from './hooks/federation/usePeerMirrorBridge';
 import { useLiftedAgentSettingsSync } from './hooks/federation/useLiftedAgentSettingsSync';
 import { showComeHomeNotice, useComeHome } from './hooks/federation/useComeHome';
 
+function toBuiltInCommands(
+	prefix: string,
+	commands: ReadonlyArray<{ id: string; command: string; description: string; prompt: string }>
+): CustomAICommand[] {
+	return commands.map((cmd) => ({
+		id: `${prefix}-${cmd.id}`,
+		command: cmd.command,
+		description: cmd.description,
+		prompt: cmd.prompt,
+		isBuiltIn: true,
+	}));
+}
+
 /** Coordinates the desktop workspace, shared listeners, and app-level surfaces. */
 function MaestroConsoleInner() {
 	// --- LAYER STACK (for blocking shortcuts when modals are open) ---
@@ -299,7 +314,6 @@ function MaestroConsoleInner() {
 		aboutModalOpen,
 		setAboutModalOpen,
 		feedbackModalOpen,
-		setFeedbackModalOpen,
 		// Update Check Modal
 		setUpdateCheckModalOpen,
 		// standingOvationData, firstRunCelebrationData - now self-sourced in AppOverlays (Tier 1A)
@@ -313,13 +327,7 @@ function MaestroConsoleInner() {
 		setUsageDashboardOpen,
 		setAgentRunDashboardOpen,
 		// pendingKeyboardMasteryLevel - now self-sourced in AppOverlays (Tier 1A)
-		// Playground Panel - playgroundOpen now self-sourced in AppStandaloneModals
-		setPlaygroundOpen,
-		// Debug Package Modal - debugPackageModalOpen now self-sourced in AppStandaloneModals
-		setDebugPackageModalOpen,
-		// Debug Application Stats Modal - self-sourced in AppStandaloneModals
-		setDebugApplicationStatsOpen,
-		// Windows Warning Modal - windowsWarningModalOpen now self-sourced in AppStandaloneModals
+		// Playground, Debug Package, Debug Application Stats, Windows Warning modals - self-sourced in AppStandaloneModals / AppUtilityModals
 		// Confirmation Modal
 		confirmModalOpen,
 		setConfirmModalOpen,
@@ -331,7 +339,6 @@ function MaestroConsoleInner() {
 		confirmModalDestructive,
 		// Rename Instance Modal
 		renameInstanceModalOpen,
-		setRenameInstanceModalOpen,
 		renameInstanceValue,
 		setRenameInstanceValue,
 		renameInstanceSessionId,
@@ -343,9 +350,7 @@ function MaestroConsoleInner() {
 		setRenameTabInitialName,
 		// Rename Group Modal
 		renameGroupModalOpen,
-		setRenameGroupModalOpen,
 		renameGroupId,
-		setRenameGroupId,
 		renameGroupValue,
 		setRenameGroupValue,
 		renameGroupEmoji,
@@ -542,40 +547,49 @@ function MaestroConsoleInner() {
 
 	// Reset modal-open flags when their Encore Feature toggle is disabled
 	useEffect(() => {
-		if (!encoreFeatures.symphony) setSymphonyModalOpen(false);
-	}, [encoreFeatures.symphony, setSymphonyModalOpen]);
-
-	useEffect(() => {
-		if (!encoreFeatures.usageStats) setUsageDashboardOpen(false);
-	}, [encoreFeatures.usageStats, setUsageDashboardOpen]);
-
-	useEffect(() => {
-		if (!encoreFeatures.maestroCue) {
-			setCueModalOpen(false);
-			closeCueYamlEditor();
+		const modalActions = getModalActions();
+		const gatedClosers: Array<[boolean | undefined, () => void]> = [
+			[encoreFeatures.symphony, () => setSymphonyModalOpen(false)],
+			[encoreFeatures.usageStats, () => setUsageDashboardOpen(false)],
+			[
+				encoreFeatures.maestroCue,
+				() => {
+					setCueModalOpen(false);
+					closeCueYamlEditor();
+				},
+			],
+			[
+				encoreFeatures.pianola,
+				() => {
+					setPianolaModalOpen(false);
+					// The AgentRun Dashboard is Pianola's ledger view: its cancel / retry /
+					// merge actions are refused by main without this flag.
+					setAgentRunDashboardOpen(false);
+				},
+			],
+			[encoreFeatures.directorNotes, () => setDirectorNotesOpen(false)],
+			[encoreFeatures.computerHistory, () => modalActions.setComputerHistoryOpen(false)],
+			[encoreFeatures.concerto, () => modalActions.setConcertoStageOpen(false)],
+		];
+		for (const [enabled, close] of gatedClosers) {
+			if (!enabled) close();
 		}
-	}, [encoreFeatures.maestroCue, setCueModalOpen, closeCueYamlEditor]);
-
-	useEffect(() => {
-		if (!encoreFeatures.pianola) {
-			setPianolaModalOpen(false);
-			// The AgentRun Dashboard is Pianola's ledger view: its cancel / retry /
-			// merge actions are refused by main without this flag.
-			setAgentRunDashboardOpen(false);
-		}
-	}, [encoreFeatures.pianola, setPianolaModalOpen, setAgentRunDashboardOpen]);
-
-	useEffect(() => {
-		if (!encoreFeatures.directorNotes) setDirectorNotesOpen(false);
-	}, [encoreFeatures.directorNotes, setDirectorNotesOpen]);
-
-	useEffect(() => {
-		if (!encoreFeatures.computerHistory) getModalActions().setComputerHistoryOpen(false);
-	}, [encoreFeatures.computerHistory]);
-
-	useEffect(() => {
-		if (!encoreFeatures.concerto) getModalActions().setConcertoStageOpen(false);
-	}, [encoreFeatures.concerto]);
+	}, [
+		encoreFeatures.symphony,
+		encoreFeatures.usageStats,
+		encoreFeatures.maestroCue,
+		encoreFeatures.pianola,
+		encoreFeatures.directorNotes,
+		encoreFeatures.computerHistory,
+		encoreFeatures.concerto,
+		setSymphonyModalOpen,
+		setUsageDashboardOpen,
+		setCueModalOpen,
+		closeCueYamlEditor,
+		setPianolaModalOpen,
+		setAgentRunDashboardOpen,
+		setDirectorNotesOpen,
+	]);
 
 	useEffect(() => {
 		if (!encoreFeatures.ompWorkbench) {
@@ -860,6 +874,10 @@ function MaestroConsoleInner() {
 	// Reactive reads from groupChatStore (granular subscriptions)
 	const groupChats = useGroupChatStore((s) => s.groupChats);
 	const activeGroupChatId = useGroupChatStore((s) => s.activeGroupChatId);
+	const activeGroupChat = useMemo(
+		() => (activeGroupChatId ? groupChats.find((c) => c.id === activeGroupChatId) : undefined),
+		[groupChats, activeGroupChatId]
+	);
 	const groupChatMessages = useGroupChatStore((s) => s.groupChatMessages);
 	const groupChatState = useGroupChatStore((s) => s.groupChatState);
 	const groupChatStagedImages = useGroupChatStore(selectActiveGroupChatStagedImages);
@@ -876,9 +894,7 @@ function MaestroConsoleInner() {
 	// The room's Prompt Composer stages into the SAME image list as the room
 	// composer, so it has to obey the same moderator gate. `canModeratorReadImages`
 	// is the one rule; the state lets a later capability load take effect.
-	const activeGroupChatModeratorAgentId = groupChats.find(
-		(c) => c.id === activeGroupChatId
-	)?.moderatorAgentId;
+	const activeGroupChatModeratorAgentId = activeGroupChat?.moderatorAgentId;
 	const {
 		capabilities: roomModeratorCapabilities,
 		loading: roomModeratorCapabilitiesLoading,
@@ -1028,13 +1044,6 @@ function MaestroConsoleInner() {
 	// update check, leaderboard sync, SpecKit/OpenSpec/BMAD loading, SSH configs, stats DB check,
 	// notification settings sync, playground debug) - provided by useAppInitialization hook
 
-	// Expose debug helpers to window for console access
-	// No dependency array - always keep functions fresh
-	(window as any).__maestroDebug = {
-		openCommandK: () => setQuickActionOpen(true),
-		openWizard: () => openWizardModal(),
-		openSettings: () => setSettingsModalOpen(true),
-	};
 	usePluginCommandBridge();
 
 	// Note: Standing ovation and keyboard mastery startup checks are now in useModalHandlers
@@ -1086,9 +1095,12 @@ function MaestroConsoleInner() {
 	// (`maestro-cli support-package`, Feedback's support package).
 	useEffect(() => installAutoRunSnapshotResponder(), []);
 
-	// Expose notifyToast to window for debugging/testing
+	// Expose debug helpers and toast testers on window for console debugging
 	useEffect(() => {
 		(window as any).__maestroDebug = {
+			openCommandK: () => setQuickActionOpen(true),
+			openWizard: () => openWizardModal(),
+			openSettings: () => setSettingsModalOpen(true),
 			addToast: (
 				type: 'success' | 'info' | 'warning' | 'error',
 				title: string,
@@ -1109,7 +1121,7 @@ function MaestroConsoleInner() {
 		return () => {
 			delete (window as any).__maestroDebug;
 		};
-	}, []);
+	}, [setQuickActionOpen, openWizardModal, setSettingsModalOpen]);
 
 	// Keyboard navigation state
 	// Note: selectedSidebarIndex/setSelectedSidebarIndex are destructured from useUIStore() above
@@ -1242,67 +1254,49 @@ function MaestroConsoleInner() {
 	const { handleOpenTerminalTab, handleSelectTerminalTab, handleCloseTerminalTab } =
 		useTerminalTabHandlers();
 
-	// Opens the rename modal for a terminal tab (1-arg wrapper for useMainPanelProps)
+	// Opens the rename modal for a terminal, browser, or file preview tab.
+	const requestNonAiTabRename = useCallback(
+		(kind: 'terminal' | 'browser' | 'file', tabId: string) => {
+			const session = getActiveSession();
+			if (!session) return;
+			let initialName: string | null = null;
+			if (kind === 'terminal') {
+				const tab = session.terminalTabs?.find((t) => t.id === tabId);
+				if (tab) initialName = tab.name ?? '';
+			} else if (kind === 'browser') {
+				const tab = session.browserTabs?.find((t) => t.id === tabId);
+				if (tab) initialName = tab.customTitle ?? '';
+			} else {
+				const tab = session.filePreviewTabs?.find((t) => t.id === tabId);
+				if (tab) initialName = tab.customName ?? '';
+			}
+			if (initialName === null) return;
+			setRenameTabId(tabId);
+			setRenameTabInitialName(initialName);
+			setRenameTabModalOpen(true);
+		},
+		[setRenameTabId, setRenameTabInitialName, setRenameTabModalOpen]
+	);
+
 	const handleRequestTerminalTabRename = useCallback(
-		(tabId: string) => {
-			const session = selectActiveSession(useSessionStore.getState());
-			if (!session) return;
-			const tab = session.terminalTabs?.find((t) => t.id === tabId);
-			if (!tab) return;
-			setRenameTabId(tabId);
-			setRenameTabInitialName(tab.name ?? '');
-			setRenameTabModalOpen(true);
-		},
-		[setRenameTabId, setRenameTabInitialName, setRenameTabModalOpen]
+		(tabId: string) => requestNonAiTabRename('terminal', tabId),
+		[requestNonAiTabRename]
 	);
-
-	// Opens the rename modal for a browser tab. Pre-fills with any existing
-	// user-assigned name (empty when the tab is still using the page-set title).
 	const handleRequestBrowserTabRename = useCallback(
-		(tabId: string) => {
-			const session = selectActiveSession(useSessionStore.getState());
-			if (!session) return;
-			const tab = session.browserTabs?.find((t) => t.id === tabId);
-			if (!tab) return;
-			setRenameTabId(tabId);
-			setRenameTabInitialName(tab.customTitle ?? '');
-			setRenameTabModalOpen(true);
-		},
-		[setRenameTabId, setRenameTabInitialName, setRenameTabModalOpen]
+		(tabId: string) => requestNonAiTabRename('browser', tabId),
+		[requestNonAiTabRename]
 	);
-
-	// Opens the rename modal for a file preview tab. Pre-fills with any existing
-	// user-assigned name (empty when the tab still shows the filename).
 	const handleRequestFileTabRename = useCallback(
-		(tabId: string) => {
-			const session = selectActiveSession(useSessionStore.getState());
-			if (!session) return;
-			const tab = session.filePreviewTabs?.find((t) => t.id === tabId);
-			if (!tab) return;
-			setRenameTabId(tabId);
-			setRenameTabInitialName(tab.customName ?? '');
-			setRenameTabModalOpen(true);
-		},
-		[setRenameTabId, setRenameTabInitialName, setRenameTabModalOpen]
+		(tabId: string) => requestNonAiTabRename('file', tabId),
+		[requestNonAiTabRename]
 	);
 
 	// Clears a browser tab's user-assigned name, letting the website set the
 	// tab title again on the next navigation/title update.
 	const handleResetBrowserTabName = useCallback((tabId: string) => {
-		const session = selectActiveSession(useSessionStore.getState());
+		const session = getActiveSession();
 		if (!session) return;
-		useSessionStore.getState().setSessions((prev) =>
-			prev.map((s) =>
-				s.id === session.id
-					? {
-							...s,
-							browserTabs: (s.browserTabs || []).map((t) =>
-								t.id === tabId ? { ...t, customTitle: undefined } : t
-							),
-						}
-					: s
-			)
-		);
+		updateBrowserTab(session.id, tabId, (t) => ({ ...t, customTitle: undefined }));
 	}, []);
 
 	// Opens the startup-command modal for a terminal tab. Captures sessionId at
@@ -1660,37 +1654,22 @@ function MaestroConsoleInner() {
 
 	// Fresh store snapshot - chrome equality ignores contextUsage / logs.
 	const computeCanSummarizeActiveTab = () => {
-		const session = selectActiveSession(useSessionStore.getState());
+		const session = getActiveSession();
 		if (!session?.activeTabId) return false;
 		const tab = session.aiTabs.find((t) => t.id === session.activeTabId);
 		return canSummarize(session.contextUsage, tab?.logs);
 	};
 
 	// Combine custom AI commands with bundled methodology commands for input processing.
-	const allCustomCommands = useMemo((): CustomAICommand[] => {
-		const speckitAsCustom: CustomAICommand[] = speckitCommands.map((cmd) => ({
-			id: `speckit-${cmd.id}`,
-			command: cmd.command,
-			description: cmd.description,
-			prompt: cmd.prompt,
-			isBuiltIn: true,
-		}));
-		const openspecAsCustom: CustomAICommand[] = openspecCommands.map((cmd) => ({
-			id: `openspec-${cmd.id}`,
-			command: cmd.command,
-			description: cmd.description,
-			prompt: cmd.prompt,
-			isBuiltIn: true,
-		}));
-		const bmadAsCustom: CustomAICommand[] = bmadCommands.map((cmd) => ({
-			id: `bmad-${cmd.id}`,
-			command: cmd.command,
-			description: cmd.description,
-			prompt: cmd.prompt,
-			isBuiltIn: true,
-		}));
-		return [...customAICommands, ...speckitAsCustom, ...openspecAsCustom, ...bmadAsCustom];
-	}, [customAICommands, speckitCommands, openspecCommands, bmadCommands]);
+	const allCustomCommands = useMemo(
+		(): CustomAICommand[] => [
+			...customAICommands,
+			...toBuiltInCommands('speckit', speckitCommands),
+			...toBuiltInCommands('openspec', openspecCommands),
+			...toBuiltInCommands('bmad', bmadCommands),
+		],
+		[customAICommands, speckitCommands, openspecCommands, bmadCommands]
+	);
 
 	const canAttachImages = useMemo(() => {
 		if (!activeSession || activeSession.inputMode !== 'ai') return false;
@@ -2176,7 +2155,7 @@ function MaestroConsoleInner() {
 	}, [activeSession?.id, activeSession?.activeTabId, activeAiTabAutoSend]);
 
 	// Initialize activity tracker for per-session time tracking
-	useActivityTracker(activeSessionId, setSessions);
+	useActivityTracker(activeSessionId);
 
 	// Multi-window: keep this window's active agent to one it owns, so a restored
 	// window never shows the false "No agents" empty state while it holds agents.
@@ -2432,33 +2411,23 @@ function MaestroConsoleInner() {
 
 			// Clear current agent's unread tabs
 			if (result.clearedCurrent) {
-				setSessions((prev) =>
-					prev.map((s) => {
-						if (s.id !== currentActiveId) return s;
-						return {
-							...s,
-							aiTabs: s.aiTabs.map((t) => (t.hasUnread ? { ...t, hasUnread: false } : t)),
-						};
-					})
-				);
+				updateSessionWith(currentActiveId, (s) => ({
+					...s,
+					aiTabs: s.aiTabs.map((t) => (t.hasUnread ? { ...t, hasUnread: false } : t)),
+				}));
 			}
 
 			if (result.jumped && result.targetSessionId) {
 				setActiveSessionId(result.targetSessionId);
 				const targetTabId = result.targetTabId;
 				if (targetTabId) {
-					setSessions((prev) =>
-						prev.map((s) => {
-							if (s.id !== result.targetSessionId) return s;
-							return { ...s, activeTabId: targetTabId };
-						})
-					);
+					updateSessionWith(result.targetSessionId, (s) => ({ ...s, activeTabId: targetTabId }));
 				}
 			} else {
 				showSuccessFlash('No unread or draft tabs');
 			}
 		},
-		[setSessions, setActiveSessionId, showSuccessFlash, isWizardActiveForTab]
+		[setActiveSessionId, showSuccessFlash, isWizardActiveForTab]
 	);
 
 	const goToNextUnreadTab = useCallback(() => goToUnreadTab('next'), [goToUnreadTab]);
@@ -2599,9 +2568,19 @@ function MaestroConsoleInner() {
 	 * re-sends a failed prompt, so the dispatch cannot drift to another tab
 	 * between here and the spawn.
 	 */
-	useEventListener(CODEX_FOLLOWUP_EVENT, (event) => {
+	const handleTargetedTabAction = (
+		request: CodexFollowupRequest | undefined,
+		options: {
+			draftMode: 'off' | 'shell';
+			movedDetail: string;
+			onSend: (
+				resolution: { sessionId: string; tabId: string; prompt: string },
+				session: Session | undefined
+			) => void;
+		}
+	) => {
 		const session = sessionsRef.current.find((s) => s.id === activeSessionIdRef.current);
-		const resolution = resolveCodexFollowup((event as CustomEvent<CodexFollowupRequest>).detail, {
+		const resolution = resolveCodexFollowup(request, {
 			activeSessionId: session?.id ?? null,
 			activeTabId: session ? (getActiveTab(session)?.id ?? null) : null,
 		});
@@ -2609,45 +2588,49 @@ function MaestroConsoleInner() {
 		if (resolution.action === 'ignore') return;
 
 		if (resolution.action === 'send') {
-			processInputRef.current(resolution.prompt, {
-				sessionId: resolution.sessionId,
-				tabId: resolution.tabId,
-			});
+			options.onSend(resolution, session);
 			return;
 		}
 
 		// `loadAiDraft` writes the text, the command mode and the owning tab in one
-		// go, which is what this has to use: the same string is a message, a shell
-		// command or a request for one depending on the mode, so prefilling the
-		// text alone would drop an agent prompt into a bang composer and Enter
-		// would run it as a shell command.
-		useComposerInputStore.getState().loadAiDraft(resolution.tabId, resolution.prompt, 'off');
+		// go, so prefilling never drops an agent prompt into a bang composer or vice versa.
+		useComposerInputStore
+			.getState()
+			.loadAiDraft(resolution.tabId, resolution.prompt, options.draftMode);
 		inputRef.current?.focus();
 
 		if (resolution.movedAway) {
 			notifyCenterFlash({
 				message: 'Conversation moved',
-				detail: 'The follow-up is in the composer, not sent.',
+				detail: options.movedDetail,
 				color: 'yellow',
 			});
 		}
+	};
+
+	useEventListener(CODEX_FOLLOWUP_EVENT, (event) => {
+		handleTargetedTabAction((event as CustomEvent<CodexFollowupRequest>).detail, {
+			draftMode: 'off',
+			movedDetail: 'The follow-up is in the composer, not sent.',
+			onSend: (resolution) => {
+				processInputRef.current(resolution.prompt, {
+					sessionId: resolution.sessionId,
+					tabId: resolution.tabId,
+				});
+			},
+		});
 	});
 
 	/*
 	 * --- CODE FENCE RUN BUTTONS ---
 	 *
 	 * A shell fence's Run button in an agent's reply. Same targeting rule as the
-	 * follow-up chips above, through the same resolver: the command is
-	 * agent-authored, so it runs only in the conversation it was drawn in, and a
-	 * click that arrives after the user moved away degrades to a command-mode
-	 * prefill in the composer on screen. A run goes through
-	 * `dispatchShellCommand`, the exact path a typed `!command` takes, so it
-	 * lands as the same card and in the same recall history.
+	 * follow-up chips above, through the same resolver: runs via `dispatchShellCommand`,
+	 * or degrades to a command-mode prefill if the user moved away.
 	 */
 	useEventListener(CODE_FENCE_COMMAND_EVENT, (event) => {
 		const request = (event as CustomEvent<CodeFenceCommandRequest>).detail;
-		const session = sessionsRef.current.find((s) => s.id === activeSessionIdRef.current);
-		const resolution = resolveCodexFollowup(
+		handleTargetedTabAction(
 			request && {
 				prompt: request.command,
 				sessionId: request.sessionId,
@@ -2655,29 +2638,19 @@ function MaestroConsoleInner() {
 				mode: request.mode === 'run' ? 'send' : 'prefill',
 			},
 			{
-				activeSessionId: session?.id ?? null,
-				activeTabId: session ? (getActiveTab(session)?.id ?? null) : null,
+				draftMode: 'shell',
+				movedDetail: 'The command is in the composer, not run.',
+				onSend: (resolution, session) => {
+					if (session) {
+						void dispatchShellCommand({
+							session,
+							tabId: resolution.tabId,
+							command: resolution.prompt,
+						});
+					}
+				},
 			}
 		);
-
-		if (resolution.action === 'ignore') return;
-
-		if (resolution.action === 'send' && session) {
-			void dispatchShellCommand({ session, tabId: resolution.tabId, command: resolution.prompt });
-			return;
-		}
-
-		if (resolution.action !== 'prefill') return;
-		useComposerInputStore.getState().loadAiDraft(resolution.tabId, resolution.prompt, 'shell');
-		inputRef.current?.focus();
-
-		if (resolution.movedAway) {
-			notifyCenterFlash({
-				message: 'Conversation moved',
-				detail: 'The command is in the composer, not run.',
-				color: 'yellow',
-			});
-		}
 	});
 
 	// Plugin `sessions.focus` writes main's store,
@@ -3424,14 +3397,12 @@ function MaestroConsoleInner() {
 		projectRootSessionEquality
 	);
 	const participantSessionPaths = useMemo(() => {
-		if (!activeGroupChatId) return new Map<string, string>();
-		const chat = groupChats.find((c) => c.id === activeGroupChatId);
-		if (!chat) return new Map<string, string>();
-		const ids = new Set(chat.participants.map((p) => p.sessionId));
+		if (!activeGroupChat) return new Map<string, string>();
+		const ids = new Set(activeGroupChat.participants.map((p) => p.sessionId));
 		return new Map(
 			sessionsForProjectRoots.filter((s) => ids.has(s.id)).map((s) => [s.id, s.projectRoot])
 		);
-	}, [activeGroupChatId, groupChats, sessionsForProjectRoots]);
+	}, [activeGroupChat, sessionsForProjectRoots]);
 
 	return (
 		<>
@@ -3500,9 +3471,8 @@ function MaestroConsoleInner() {
 				}
 				groupChatView={
 					!logViewerOpen &&
-					activeGroupChatId &&
-					isGroupChatVisibleInWindow(groupChatInitiatorWindowId, currentWindowId) &&
-					groupChats.find((c) => c.id === activeGroupChatId) ? (
+					activeGroupChat &&
+					isGroupChatVisibleInWindow(groupChatInitiatorWindowId, currentWindowId) ? (
 						<Suspense fallback={null}>
 							<div
 								className="flex-1 flex flex-col min-w-0 relative"
@@ -3511,14 +3481,13 @@ function MaestroConsoleInner() {
 								{groupChatDropZone.overlay}
 								<GroupChatPanel
 									theme={theme}
-									groupChat={groupChats.find((c) => c.id === activeGroupChatId)!}
+									groupChat={activeGroupChat}
 									messages={groupChatMessages}
 									state={groupChatState}
 									groups={groups}
 									onStopAll={handleGroupChatStopAll}
 									totalCost={(() => {
-										const chat = groupChats.find((c) => c.id === activeGroupChatId);
-										const participantsCost = (chat?.participants || []).reduce(
+										const participantsCost = (activeGroupChat.participants || []).reduce(
 											(sum, p) => sum + (p.totalCost || 0),
 											0
 										);
@@ -3526,8 +3495,7 @@ function MaestroConsoleInner() {
 										return participantsCost + modCost;
 									})()}
 									costIncomplete={(() => {
-										const chat = groupChats.find((c) => c.id === activeGroupChatId);
-										const participants = chat?.participants || [];
+										const participants = activeGroupChat.participants || [];
 										const anyParticipantMissingCost = participants.some(
 											(p) => p.totalCost === undefined || p.totalCost === null
 										);
@@ -3536,9 +3504,7 @@ function MaestroConsoleInner() {
 										return anyParticipantMissingCost || moderatorMissingCost;
 									})()}
 									onSendMessage={handleSendGroupChatMessage}
-									onRename={() =>
-										activeGroupChatId && handleOpenRenameGroupChatModal(activeGroupChatId)
-									}
+									onRename={() => handleOpenRenameGroupChatModal(activeGroupChat.id)}
 									onShowInfo={() => useModalStore.getState().openModal('groupChatInfo')}
 									rightPanelOpen={rightPanelOpen}
 									onToggleRightPanel={() => setRightPanelOpen(!rightPanelOpen)}
@@ -3555,7 +3521,7 @@ function MaestroConsoleInner() {
 									handleDrop={handleGroupChatDrop}
 									onUploadFiles={handleUploadFiles}
 									onOpenLightbox={handleSetLightboxImage}
-									queueState={activeGroupChatId ? groupChatQueues[activeGroupChatId] : undefined}
+									queueState={groupChatQueues[activeGroupChat.id]}
 									onRemoveQueuedItem={handleRemoveGroupChatQueueItem}
 									onResumeQueue={handleResumeGroupChatQueue}
 									onSteerQueuedItem={handleSteerGroupChatQueueItem}
@@ -3577,10 +3543,8 @@ function MaestroConsoleInner() {
 							</div>
 							<GroupChatRightPanel
 								theme={theme}
-								groupChatId={activeGroupChatId}
-								participants={
-									groupChats.find((c) => c.id === activeGroupChatId)?.participants || []
-								}
+								groupChatId={activeGroupChat.id}
+								participants={activeGroupChat.participants || []}
 								participantStates={participantStates}
 								participantSessionPaths={participantSessionPaths}
 								sessionSshRemoteNames={sessionSshRemoteNames}
@@ -3589,16 +3553,9 @@ function MaestroConsoleInner() {
 								width={rightPanelWidth}
 								setWidthState={setRightPanelWidth}
 								shortcuts={shortcuts}
-								moderatorAgentId={
-									groupChats.find((c) => c.id === activeGroupChatId)?.moderatorAgentId ||
-									'claude-code'
-								}
-								moderatorSessionId={
-									groupChats.find((c) => c.id === activeGroupChatId)?.moderatorSessionId || ''
-								}
-								moderatorAgentSessionId={
-									groupChats.find((c) => c.id === activeGroupChatId)?.moderatorAgentSessionId
-								}
+								moderatorAgentId={activeGroupChat.moderatorAgentId || 'claude-code'}
+								moderatorSessionId={activeGroupChat.moderatorSessionId || ''}
+								moderatorAgentSessionId={activeGroupChat.moderatorAgentSessionId}
 								moderatorState={groupChatState === 'moderator-thinking' ? 'busy' : 'idle'}
 								moderatorUsage={moderatorUsage}
 								activeTab={groupChatRightTab}
@@ -3700,35 +3657,11 @@ function MaestroConsoleInner() {
 						onConfirmAndDeleteWorktreeOnDisk={handleConfirmAndDeleteWorktreeOnDisk}
 						// AppUtilityModals props
 						quickActionInitialMode={quickActionInitialMode}
-						setQuickActionOpen={setQuickActionOpen}
 						setActiveSessionId={setActiveSessionId}
 						addNewSession={addNewSession}
-						setRenameInstanceValue={setRenameInstanceValue}
-						setRenameInstanceModalOpen={setRenameInstanceModalOpen}
-						setRenameGroupId={setRenameGroupId}
-						setRenameGroupValueForQuickActions={setRenameGroupValue}
-						setRenameGroupEmojiForQuickActions={setRenameGroupEmoji}
-						setRenameGroupIconForQuickActions={setRenameGroupIcon}
-						setRenameGroupColorForQuickActions={setRenameGroupColor}
-						setRenameGroupModalOpenForQuickActions={setRenameGroupModalOpen}
-						setCreateGroupModalOpenForQuickActions={setCreateGroupModalOpen}
-						setLeftSidebarOpen={setLeftSidebarOpen}
-						setRightPanelOpen={setRightPanelOpen}
+						setCreateGroupModalOpen={setCreateGroupModalOpen}
 						toggleInputMode={toggleInputMode}
 						deleteSession={deleteSession}
-						setSettingsModalOpen={setSettingsModalOpen}
-						setSettingsTab={setSettingsTab}
-						setShortcutsHelpOpen={setShortcutsHelpOpen}
-						setAboutModalOpen={setAboutModalOpen}
-						setFeedbackModalOpen={setFeedbackModalOpen}
-						setLogViewerOpen={setLogViewerOpen}
-						setProcessMonitorOpen={setProcessMonitorOpen}
-						setUsageDashboardOpen={encoreFeatures.usageStats ? setUsageDashboardOpen : undefined}
-						setAgentRunDashboardOpen={encoreFeatures.pianola ? setAgentRunDashboardOpen : undefined}
-						setActiveRightTab={setActiveRightTab}
-						setAgentSessionsOpen={setAgentSessionsOpen}
-						setMemoryViewerOpen={setMemoryViewerOpen}
-						setActiveAgentSessionId={setActiveAgentSessionId}
 						isAiMode={activeSession?.inputMode === 'ai'}
 						onQuickActionsRenameTab={handleQuickActionsRenameTab}
 						onQuickActionsToggleReadOnlyMode={handleQuickActionsToggleReadOnlyMode}
@@ -3740,18 +3673,13 @@ function MaestroConsoleInner() {
 						onCloseTabsLeft={handleCloseTabsLeft}
 						onCloseTabsRight={handleCloseTabsRight}
 						onCloseTabGroup={handleCloseTabGroup}
-						setPlaygroundOpen={setPlaygroundOpen}
 						onQuickActionsRefreshGitFileState={handleQuickActionsRefreshGitFileState}
 						onQuickActionsDebugReleaseQueuedItem={handleQuickActionsDebugReleaseQueuedItem}
 						markdownEditMode={activeSession?.activeFileTabId ? markdownEditMode : chatRawTextMode}
 						onQuickActionsToggleMarkdownEditMode={handleQuickActionsToggleMarkdownEditMode}
-						setUpdateCheckModalOpenForQuickActions={setUpdateCheckModalOpen}
 						openWizard={openWizardModal}
 						wizardGoToStep={wizardGoToStep}
-						setDebugPackageModalOpen={setDebugPackageModalOpen}
-						setDebugApplicationStatsOpen={setDebugApplicationStatsOpen}
 						startTour={handleQuickActionsStartTour}
-						setFuzzyFileSearchOpen={setFuzzyFileSearchOpen}
 						onEditAgent={handleQuickActionsEditAgent}
 						onNewGroupChat={handleNewGroupChat}
 						onOpenGroupChat={handleOpenGroupChat}
@@ -3830,11 +3758,7 @@ function MaestroConsoleInner() {
 						onClosePromptComposer={handleClosePromptComposer}
 						onPromptComposerSubmit={handlePromptComposerSubmit}
 						onPromptComposerSend={handlePromptComposerSend}
-						promptComposerSessionName={
-							activeGroupChatId
-								? groupChats.find((c) => c.id === activeGroupChatId)?.name
-								: activeSession?.name
-						}
+						promptComposerSessionName={activeGroupChat?.name ?? activeSession?.name}
 						promptComposerStagedImages={
 							activeGroupChatId ? groupChatStagedImages : canAttachImages ? stagedImages : []
 						}

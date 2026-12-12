@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { OmpOutputParser } from '../../../main/parsers/omp-output-parser';
+import { OmpOutputParser } from '../../../shared/maestro-lib/parsers/omp-output-parser';
 import type { ParsedEvent } from '../../../main/parsers/agent-output-parser';
 
 /**

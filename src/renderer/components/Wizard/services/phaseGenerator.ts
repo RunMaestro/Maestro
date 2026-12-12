@@ -8,7 +8,7 @@
 
 import type { ToolType, ProcessConfig } from '../../../types';
 import type { WizardMessage, GeneratedDocument } from '../WizardContext';
-import { GROK_WIZARD_GENERATION_ARGS, readGrokWizardOutput } from '../../../utils/grokWizard';
+import { readGrokWizardOutput } from '../../../utils/grokWizard';
 import {
 	substituteTemplateVariables,
 	type TemplateContext,
@@ -17,26 +17,35 @@ import { createGenericErrorMessage } from './wizardErrorDetection';
 import type { AdditionalDirectory } from '../../../../shared/types';
 import { formatAdditionalDirectoriesForPrompt } from '../../../../shared/additionalDirectories';
 import { resolveWizardReadableDirectories, wizardReadableDirectories } from './wizardPrompts';
+import { PLAYBOOKS_DIR } from '../../../../shared/maestro-paths';
+import { logger } from '../../../utils/logger';
+import {
+	getClaudeTokenSourceFields,
+	type ClaudeTokenSourceFields,
+} from '../../../../shared/claudeTokenMode';
+import { getPrompt, loadPromptIds } from '../../../services/promptCache';
+import {
+	GENERATION_TIMEOUT,
+	sanitizeFilename,
+	countTasks,
+	parseGeneratedDocuments,
+	splitIntoPhases,
+	extractResultFromStreamJson,
+	readDocumentsFromDisk,
+	reconcileGrokDocuments,
+	buildWizardGenerationArgs,
+	createPlaybookDocumentEmitter,
+	type ParsedDocument,
+} from '../../../services/wizardDocumentUtils';
 
-let cachedPhaseGenDocPrompt: string | null = null;
-let phaseGeneratorPromptsLoaded = false;
+export { sanitizeFilename, countTasks, parseGeneratedDocuments, splitIntoPhases };
 
 export async function loadPhaseGeneratorPrompts(force = false): Promise<void> {
-	if (phaseGeneratorPromptsLoaded && !force) return;
-
-	const result = await window.maestro.prompts.get('wizard-document-generation');
-	if (!result.success) {
-		throw new Error(`Failed to load wizard-document-generation prompt: ${result.error}`);
-	}
-	cachedPhaseGenDocPrompt = result.content!;
-	phaseGeneratorPromptsLoaded = true;
+	await loadPromptIds(['wizard-document-generation'], force);
 }
 
 function getWizardDocumentGenerationPrompt(): string {
-	if (!phaseGeneratorPromptsLoaded || cachedPhaseGenDocPrompt === null) {
-		return '';
-	}
-	return cachedPhaseGenDocPrompt;
+	return getPrompt('wizard-document-generation');
 }
 
 /**
@@ -173,56 +182,6 @@ export interface GenerationCallbacks {
 	/** Called when activity occurs (data chunk or file change) - allows external timeout reset */
 	onActivity?: () => void;
 }
-
-/**
- * Parsed document from agent output
- */
-interface ParsedDocument {
-	filename: string;
-	content: string;
-	phase: number;
-}
-
-import { PLAYBOOKS_DIR } from '../../../../shared/maestro-paths';
-import { logger } from '../../../utils/logger';
-import {
-	createPlaybookDocumentEmitter,
-	parseGeneratedDocuments as parseCompleteDocuments,
-} from '../../../services/inlineWizardDocumentGeneration';
-import {
-	getClaudeTokenSourceFields,
-	type ClaudeTokenSourceFields,
-} from '../../../../shared/claudeTokenMode';
-
-/**
- * Sanitize a filename to prevent path traversal attacks.
- * Removes path separators, directory traversal sequences, and other dangerous characters.
- *
- * @param filename - The raw filename from AI-generated output
- * @returns A safe filename with dangerous characters removed
- */
-export function sanitizeFilename(filename: string): string {
-	return (
-		filename
-			// Remove path separators (both Unix and Windows)
-			.replace(/[\/\\]/g, '-')
-			// Remove directory traversal sequences
-			.replace(/\.\./g, '')
-			// Remove null bytes and control characters
-			.replace(/[\x00-\x1f\x7f]/g, '')
-			// Remove leading dots (hidden files / relative paths)
-			.replace(/^\.+/, '')
-			// Remove leading/trailing whitespace
-			.trim() ||
-		// Ensure we have something left, default to 'document' if empty
-		'document'
-	);
-}
-
-/**
- * Generation timeout in milliseconds (20 minutes - large codebases need time for exploration)
- */
-const GENERATION_TIMEOUT = 1200000;
 
 /**
  * Debug log entry for wizard troubleshooting
@@ -422,52 +381,6 @@ export function generateDocumentGenerationPrompt(config: GenerationConfig): stri
 }
 
 /**
- * Parse the agent's output to extract individual documents
- */
-export function parseGeneratedDocuments(output: string): ParsedDocument[] {
-	const documents: ParsedDocument[] = [];
-
-	// Pattern to match document blocks
-	const docPattern =
-		/---BEGIN DOCUMENT---\s*\nFILENAME:\s*(.+?)\s*\nCONTENT:\s*\n([\s\S]*?)(?=---END DOCUMENT---|$)/g;
-
-	let match;
-	while ((match = docPattern.exec(output)) !== null) {
-		const filename = match[1].trim();
-		let content = match[2].trim();
-
-		// Remove any trailing ---END DOCUMENT--- marker from content
-		content = content.replace(/---END DOCUMENT---\s*$/, '').trim();
-
-		// Extract phase number from filename (Phase-01-..., Phase-02-..., etc.)
-		const phaseMatch = filename.match(/Phase-(\d+)/i);
-		const phase = phaseMatch ? parseInt(phaseMatch[1], 10) : 0;
-
-		if (filename && content) {
-			documents.push({
-				filename,
-				content,
-				phase,
-			});
-		}
-	}
-
-	// Sort by phase number
-	documents.sort((a, b) => a.phase - b.phase);
-
-	return documents;
-}
-
-/**
- * Count tasks in a document
- */
-export function countTasks(content: string): number {
-	const taskPattern = /^-\s*\[\s*[xX ]?\s*\]/gm;
-	const matches = content.match(taskPattern);
-	return matches ? matches.length : 0;
-}
-
-/**
  * Validate that generated documents have proper structure
  */
 export function validateDocuments(documents: ParsedDocument[]): {
@@ -509,84 +422,6 @@ export function validateDocuments(documents: ParsedDocument[]): {
 		valid: errors.length === 0,
 		errors,
 	};
-}
-
-/**
- * Intelligent splitting of a single large document into phases
- *
- * If the agent generates one large document instead of multiple phases,
- * this function attempts to split it intelligently.
- */
-export function splitIntoPhases(content: string): ParsedDocument[] {
-	const documents: ParsedDocument[] = [];
-
-	// Try to find phase-like sections within the content
-	const phaseSectionPattern =
-		/(?:^|\n)(#{1,2}\s*Phase\s*\d+[^\n]*)\n([\s\S]*?)(?=\n#{1,2}\s*Phase\s*\d+|$)/gi;
-
-	let match;
-	let phaseNumber = 1;
-
-	while ((match = phaseSectionPattern.exec(content)) !== null) {
-		const header = match[1].trim();
-		const sectionContent = match[2].trim();
-
-		// Create a proper document from this section
-		const fullContent = `${header}\n\n${sectionContent}`;
-
-		// Try to extract a description from the header
-		const descMatch = header.match(/Phase\s*\d+[:\s-]*(.*)/i);
-		const description =
-			descMatch && descMatch[1].trim()
-				? descMatch[1]
-						.trim()
-						.replace(/[^a-zA-Z0-9\s-]/g, '')
-						.trim()
-						.replace(/\s+/g, '-')
-				: 'Tasks';
-
-		documents.push({
-			filename: `Phase-${String(phaseNumber).padStart(2, '0')}-${description}.md`,
-			content: fullContent,
-			phase: phaseNumber,
-		});
-
-		phaseNumber++;
-	}
-
-	// If no phase sections found, treat the whole content as Phase 1
-	if (documents.length === 0 && content.trim()) {
-		documents.push({
-			filename: 'Phase-01-Initial-Setup.md',
-			content: content.trim(),
-			phase: 1,
-		});
-	}
-
-	return documents;
-}
-
-/**
- * Extract the result from Claude's stream-json format
- */
-function extractResultFromStreamJson(output: string): string | null {
-	try {
-		const lines = output.split('\n');
-		for (const line of lines) {
-			if (!line.trim()) continue;
-			try {
-				const msg = JSON.parse(line);
-				if (msg.type === 'result' && msg.result) {
-					return msg.result;
-				}
-			} catch {
-				// Ignore non-JSON lines
-			}
-		}
-	} catch {
-		// Fallback to raw output
-	}
-	return null;
 }
 
 /**
@@ -770,9 +605,7 @@ class PhaseGenerator {
 				rawOutputLength: rawOutput.length,
 				rawOutputPreview: rawOutput.slice(0, 500),
 			});
-			let documents = isGrok
-				? parseCompleteDocuments(rawOutput, true)
-				: parseGeneratedDocuments(rawOutput);
+			let documents = parseGeneratedDocuments(rawOutput, isGrok);
 			let documentsFromDisk = false;
 
 			wizardDebugLogger.log('info', 'Initial document parsing result', {
@@ -814,34 +647,17 @@ class PhaseGenerator {
 				const autoRunPath = config.subfolder
 					? `${config.directoryPath}/${PLAYBOOKS_DIR}/${config.subfolder}`
 					: `${config.directoryPath}/${PLAYBOOKS_DIR}`;
-				const diskDocs = await this.readDocumentsFromDisk(autoRunPath, sshRemoteId, isGrok);
+				const diskDocs = await readDocumentsFromDisk(
+					autoRunPath,
+					sshRemoteId,
+					isGrok,
+					'[PhaseGenerator]'
+				);
 				signal.throwIfAborted();
 				if (isGrok) {
-					if (new Set(documents.map((doc) => doc.filename)).size !== documents.length) {
-						throw new Error('Grok returned duplicate document names.');
-					}
-					const documentsByName = new Map(diskDocs.map((doc) => [doc.filename, doc]));
-					documentsFromDisk = documents.length === 0 && diskDocs.length > 0;
-					for (const doc of documents) {
-						const diskDoc = documentsByName.get(doc.filename);
-						if (diskDoc && diskDoc.content.trim() !== doc.content.trim()) {
-							throw new Error('Grok returned conflicting disk and response documents.');
-						}
-						documentsByName.set(doc.filename, doc);
-					}
-					documents = [...documentsByName.values()].sort((a, b) => a.phase - b.phase);
-					if (!documents.length) throw new Error('Grok did not produce complete task documents.');
-					for (const doc of documents) {
-						if (
-							sanitizeFilename(doc.filename) !== doc.filename ||
-							!doc.filename.endsWith('.md') ||
-							countTasks(doc.content) === 0
-						) {
-							throw new Error(
-								'Grok returned invalid or task-free documents. Please regenerate the plan.'
-							);
-						}
-					}
+					const reconciled = reconcileGrokDocuments(documents, diskDocs);
+					documents = reconciled.documents;
+					documentsFromDisk = reconciled.documentsFromDisk;
 				} else if (diskDocs.length > 0) {
 					logger.info('[PhaseGenerator] Found documents on disk:', undefined, diskDocs.length);
 					wizardDebugLogger.log('info', 'Found documents on disk', {
@@ -1291,19 +1107,7 @@ class PhaseGenerator {
 			// Build args for document generation
 			// The agent can write files ONLY to the Auto Run folder (enforced via prompt)
 			// This allows documents to stream in via file watcher as they're created
-			const argsForSpawn = [...(agent.args || [])];
-			if (config.agentType === 'claude-code') {
-				if (!argsForSpawn.includes('--include-partial-messages')) {
-					argsForSpawn.push('--include-partial-messages');
-				}
-				// Allow Write tool so agent can create files directly in Auto Run folder
-				// The prompt strictly limits writes to the Auto Run folder only
-				if (!argsForSpawn.includes('--allowedTools')) {
-					argsForSpawn.push('--allowedTools', 'Read', 'Glob', 'Grep', 'LS', 'Write');
-				}
-			} else if (isGrok) {
-				argsForSpawn.push(...GROK_WIZARD_GENERATION_ARGS);
-			}
+			const argsForSpawn = buildWizardGenerationArgs(config.agentType, agent.args);
 
 			// Use the agent's resolved path if available, falling back to command name
 			// This is critical for packaged Electron apps where PATH may not include agent locations
@@ -1375,70 +1179,6 @@ class PhaseGenerator {
 					});
 				});
 		});
-	}
-
-	/**
-	 * Read documents from the Auto Run Docs folder on disk
-	 *
-	 * This is a fallback for when the agent writes files directly
-	 * instead of outputting them with markers.
-	 *
-	 * @param autoRunPath - Full path to the Auto Run Docs folder (or subfolder)
-	 * @param sshRemoteId - Optional SSH remote ID for reading from remote sessions
-	 * @returns Array of parsed documents from disk
-	 */
-	private async readDocumentsFromDisk(
-		autoRunPath: string,
-		sshRemoteId?: string,
-		requireComplete = false
-	): Promise<ParsedDocument[]> {
-		const documents: ParsedDocument[] = [];
-
-		try {
-			// List files in the Auto Run folder
-			const listResult = await window.maestro.autorun.listDocs(autoRunPath, sshRemoteId);
-			if (requireComplete && (!listResult.success || !Array.isArray(listResult.files))) {
-				throw new Error('The generated Grok documents could not be listed completely.');
-			}
-			if (!listResult.success || !listResult.files) {
-				return [];
-			}
-
-			// Read each .md file
-			// Note: listDocs returns filenames WITHOUT the .md extension (see main/index.ts autorun:listDocs)
-			// We need to add it back when reading and for the final filename
-			for (const fileBaseName of listResult.files) {
-				const filename = fileBaseName.endsWith('.md') ? fileBaseName : `${fileBaseName}.md`;
-
-				const readResult = await window.maestro.autorun.readDoc(
-					autoRunPath,
-					fileBaseName,
-					sshRemoteId
-				);
-				if (readResult.success && readResult.content) {
-					// Extract phase number from filename
-					const phaseMatch = filename.match(/Phase-(\d+)/i);
-					const phase = phaseMatch ? parseInt(phaseMatch[1], 10) : 0;
-
-					documents.push({
-						filename,
-						content: readResult.content,
-						phase,
-					});
-				} else if (requireComplete) {
-					throw new Error('A generated Grok document could not be read completely.');
-				}
-			}
-
-			// Sort by phase number
-			documents.sort((a, b) => a.phase - b.phase);
-
-			return documents;
-		} catch (error) {
-			if (requireComplete) throw error;
-			logger.error('[PhaseGenerator] Error reading documents from disk:', undefined, error);
-			return [];
-		}
 	}
 
 	/**

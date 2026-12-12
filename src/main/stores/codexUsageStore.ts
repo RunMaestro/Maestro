@@ -11,11 +11,10 @@
 
 import os from 'os';
 import path from 'path';
-import Store from 'electron-store';
 
 import type { CodexCreditBalance } from '../../shared/codexCredits';
 import type { CodexResetCreditCounts } from '../../shared/codexResetCredits';
-import { partitionSnapshotsByAge, SNAPSHOT_RETENTION_MS } from './usageSnapshotRetention';
+import { createUsageSnapshotStore } from './usageSnapshotRetention';
 
 export { SNAPSHOT_RETENTION_MS } from './usageSnapshotRetention';
 
@@ -65,75 +64,30 @@ export interface CodexUsageSnapshot {
 
 export const CODEX_USAGE_SNAPSHOT_TTL_MS = 24 * 60 * 60 * 1000;
 
-interface CodexUsageStoreData {
-	snapshots: Record<string, CodexUsageSnapshot>;
-}
+const usageStore = createUsageSnapshotStore<CodexUsageSnapshot>({
+	storeName: 'codex-usage-snapshots',
+	ttlMs: CODEX_USAGE_SNAPSHOT_TTL_MS,
+	keyOf: (snapshot) => snapshot.codexHomeKey,
+});
 
-const STORE_NAME = 'codex-usage-snapshots';
-const STORE_DEFAULTS: CodexUsageStoreData = { snapshots: {} };
-
-let _store: Store<CodexUsageStoreData> | null = null;
-
-function getStore(): Store<CodexUsageStoreData> {
-	if (_store === null) {
-		_store = new Store<CodexUsageStoreData>({
-			name: STORE_NAME,
-			defaults: STORE_DEFAULTS,
-		});
-	}
-	return _store;
-}
-
-function readPartitioned(now: number) {
-	const store = getStore();
-	const current = store.get('snapshots', {});
-	const partitioned = partitionSnapshotsByAge(
-		current,
-		now,
-		CODEX_USAGE_SNAPSHOT_TTL_MS,
-		SNAPSHOT_RETENTION_MS
-	);
-	if (partitioned.prunedAny) {
-		store.set('snapshots', partitioned.retained);
-	}
-	return partitioned;
-}
-
-export function setCodexUsageSnapshot(snapshot: CodexUsageSnapshot): void {
-	const store = getStore();
-	const { retained } = readPartitioned(Date.now());
-	store.set('snapshots', { ...retained, [snapshot.codexHomeKey]: snapshot });
-}
+export const setCodexUsageSnapshot = (snapshot: CodexUsageSnapshot): void =>
+	usageStore.set(snapshot);
 
 /** Decision-grade map: unexpired snapshots only. */
-export function getAllCodexUsageSnapshots(): Record<string, CodexUsageSnapshot> {
-	return readPartitioned(Date.now()).live;
-}
+export const getAllCodexUsageSnapshots = (): Record<string, CodexUsageSnapshot> =>
+	usageStore.getAll();
 
 /**
  * Display-grade map: everything still within retention, expired included, so a
  * Codex account with no agents on it keeps its dashboard row.
  */
-export function getRetainedCodexUsageSnapshots(): Record<string, CodexUsageSnapshot> {
-	return readPartitioned(Date.now()).retained;
-}
+export const getRetainedCodexUsageSnapshots = (): Record<string, CodexUsageSnapshot> =>
+	usageStore.getRetained();
 
 /** Drop the snapshots stored under `keys` (no-op for keys with no snapshot). */
-export function forgetCodexUsageSnapshots(keys: Iterable<string>): void {
-	const drop = new Set(keys);
-	if (drop.size === 0) return;
-	const { retained } = readPartitioned(Date.now());
-	if (!Object.keys(retained).some((key) => drop.has(key))) return;
-	const next: Record<string, CodexUsageSnapshot> = {};
-	for (const [key, snapshot] of Object.entries(retained)) {
-		if (!drop.has(key)) next[key] = snapshot;
-	}
-	getStore().set('snapshots', next);
-}
+export const forgetCodexUsageSnapshots = (keys: Iterable<string>): void => usageStore.forget(keys);
 
-export function clearCodexUsageSnapshots(): void {
-	getStore().set('snapshots', {});
-}
+export const clearCodexUsageSnapshots = (): void => usageStore.clear();
 
 export function resolveCodexHomeKey(env: NodeJS.ProcessEnv): string {
 	const raw =
@@ -143,6 +97,4 @@ export function resolveCodexHomeKey(env: NodeJS.ProcessEnv): string {
 	return path.resolve(raw);
 }
 
-export function __resetForTests(): void {
-	_store = null;
-}
+export const __resetForTests = (): void => usageStore.__resetForTests();

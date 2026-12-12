@@ -7,28 +7,7 @@ import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { ipcCache } from '../../../renderer/services/ipcWrapper';
 import { WEB_BRIDGE_STATE_EVENT } from '../../../shared/bridgeError';
-import type { Theme } from '../../../renderer/types';
-
-const testTheme: Theme = {
-	id: 'test-theme',
-	name: 'Test Theme',
-	mode: 'dark',
-	colors: {
-		bgMain: '#1e1e1e',
-		bgSidebar: '#252526',
-		bgActivity: '#333333',
-		textMain: '#d4d4d4',
-		textDim: '#808080',
-		accent: '#007acc',
-		accentDim: '#007acc80',
-		accentText: '#ffffff',
-		accentForeground: '#ffffff',
-		border: '#404040',
-		error: '#f14c4c',
-		warning: '#cca700',
-		success: '#89d185',
-	},
-};
+import { mockTheme as testTheme } from '../../helpers/mockTheme';
 
 describe('LazyBoundary + createRetryableLazy recovery', () => {
 	const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);

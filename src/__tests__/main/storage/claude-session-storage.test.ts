@@ -39,16 +39,6 @@ vi.mock('electron-store', () => {
 	};
 });
 
-// Mock logger
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 // Mock fs/promises. Both shapes are needed: the storage imports the default
 // export, while the session-info cache it now lists through uses a namespace
 // import, which only sees the named ones.

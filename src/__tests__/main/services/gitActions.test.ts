@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
@@ -8,10 +8,6 @@ import {
 	getGitReviewDiff,
 	runGitPathAction,
 } from '../../../main/services/gitActions';
-
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
 
 let cwd: string;
 async function git(...args: string[]) {

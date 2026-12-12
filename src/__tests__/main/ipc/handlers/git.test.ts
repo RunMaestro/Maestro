@@ -7,6 +7,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerGitHandlers } from '../../../../main/ipc/handlers/git';
 import * as execFile from '../../../../main/utils/execFile';
 import {
@@ -19,15 +20,9 @@ import path from 'path';
 import type { SshRemoteConfig } from '../../../../shared/types';
 
 // Mock electron's ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	BrowserWindow: {
-		getAllWindows: vi.fn(() => []),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock the execFile module
 vi.mock('../../../../main/utils/execFile', () => ({
@@ -183,7 +178,8 @@ vi.mock('../../../../main/utils/sentry', () => ({
 }));
 
 describe('Git IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	// Worktree watcher events now route through safeSend(getMainWindow); each
 	// test that exercises a watcher assigns its mock window here so the send
 	// path has a live window to target.
@@ -202,11 +198,7 @@ describe('Git IPC handlers', () => {
 		mockBranchSwitchBlocker.mockResolvedValue(null);
 		mockBeginRemoteSync.mockResolvedValue(() => {});
 
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Register handlers with mock settings store
 		registerGitHandlers({

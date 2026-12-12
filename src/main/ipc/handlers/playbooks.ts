@@ -5,16 +5,12 @@ import crypto from 'crypto';
 import { createWriteStream } from 'fs';
 import { readZipArchive } from '../../utils/zip-archive';
 import { logger } from '../../utils/logger';
-import { createIpcHandler, CreateHandlerOptions } from '../../utils/ipcHandler';
+import { createIpcHandler, createHandlerOpts } from '../../utils/ipcHandler';
 
 const LOG_CONTEXT = '[Playbooks]';
 
 // Helper to create handler options with consistent context
-const handlerOpts = (operation: string, logSuccess = true): CreateHandlerOptions => ({
-	context: LOG_CONTEXT,
-	operation,
-	logSuccess,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 /**
  * Dependencies required for playbooks handler registration

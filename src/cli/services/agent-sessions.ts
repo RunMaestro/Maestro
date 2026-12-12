@@ -11,7 +11,7 @@ import {
 	computeClaudeUsageWithSubagents,
 	readClaudeSubagentTranscriptsSync,
 } from '../../shared/claudeSessionUsage';
-import { countClaudeTranscriptMessages } from '../../shared/claudeTranscriptMessages';
+import { scanClaudeTranscriptSummary } from '../../shared/claudeTranscriptMessages';
 
 // ============================================================================
 // Constants (inlined from main/constants.ts to avoid Electron dependencies)
@@ -121,18 +121,6 @@ function getSessionOriginInfo(
 // Session Parsing
 // ============================================================================
 
-function extractTextFromContent(content: unknown): string {
-	if (typeof content === 'string') return content;
-	if (Array.isArray(content)) {
-		return content
-			.filter((part: { type?: string }) => part.type === 'text')
-			.map((part: { type?: string; text?: string }) => part.text || '')
-			.filter((text: string) => text.trim())
-			.join(' ');
-	}
-	return '';
-}
-
 function parseSessionContent(
 	content: string,
 	sessionId: string,
@@ -141,37 +129,16 @@ function parseSessionContent(
 	subagentContents: readonly string[]
 ): AgentSessionInfo | null {
 	try {
-		const lines = content.split('\n').filter((l) => l.trim());
-
-		let firstAssistantMessage = '';
-		let firstUserMessage = '';
-		let timestamp = new Date(stats.mtimeMs).toISOString();
-
-		const messageCount = countClaudeTranscriptMessages(content);
-
-		for (let i = 0; i < Math.min(lines.length, PARSE_LIMITS.FIRST_MESSAGE_SCAN_LINES); i++) {
-			try {
-				const entry = JSON.parse(lines[i]);
-				if (!firstUserMessage && entry.type === 'user' && entry.message?.content) {
-					const textContent = extractTextFromContent(entry.message.content);
-					if (textContent.trim()) {
-						firstUserMessage = textContent;
-						timestamp = entry.timestamp || timestamp;
-					}
-				}
-				if (!firstAssistantMessage && entry.type === 'assistant' && entry.message?.content) {
-					const textContent = extractTextFromContent(entry.message.content);
-					if (textContent.trim()) {
-						firstAssistantMessage = textContent;
-						break;
-					}
-				}
-			} catch {
-				// Skip malformed lines
+		const { firstMessage, timestamp, durationSeconds, messageCount } = scanClaudeTranscriptSummary(
+			content,
+			stats.mtimeMs,
+			{
+				firstMessageScanLines: PARSE_LIMITS.FIRST_MESSAGE_SCAN_LINES,
+				lastTimestampScanLines: PARSE_LIMITS.LAST_TIMESTAMP_SCAN_LINES,
+				previewLength: PARSE_LIMITS.FIRST_MESSAGE_PREVIEW_LENGTH,
+				preferAssistantPreview: true,
 			}
-		}
-
-		const previewMessage = firstAssistantMessage || firstUserMessage;
+		);
 
 		// Per-model token + cost extraction (a session may mix models).
 		const {
@@ -182,34 +149,12 @@ function parseSessionContent(
 			costUsd,
 		} = computeClaudeUsageWithSubagents(content, subagentContents);
 
-		// Extract last timestamp for duration
-		let lastTimestamp = timestamp;
-		for (
-			let i = lines.length - 1;
-			i >= Math.max(0, lines.length - PARSE_LIMITS.LAST_TIMESTAMP_SCAN_LINES);
-			i--
-		) {
-			try {
-				const entry = JSON.parse(lines[i]);
-				if (entry.timestamp) {
-					lastTimestamp = entry.timestamp;
-					break;
-				}
-			} catch {
-				// Skip malformed lines
-			}
-		}
-
-		const startTime = new Date(timestamp).getTime();
-		const endTime = new Date(lastTimestamp).getTime();
-		const durationSeconds = Math.max(0, Math.floor((endTime - startTime) / 1000));
-
 		return {
 			sessionId,
 			projectPath,
 			timestamp,
 			modifiedAt: new Date(stats.mtimeMs).toISOString(),
-			firstMessage: previewMessage.slice(0, PARSE_LIMITS.FIRST_MESSAGE_PREVIEW_LENGTH),
+			firstMessage,
 			messageCount,
 			sizeBytes: stats.size,
 			costUsd,

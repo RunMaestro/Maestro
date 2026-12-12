@@ -12,8 +12,9 @@
  */
 
 import type { ToolType, AgentError, CallUsage } from '../../types';
-import type { AgentOutputParser, ParsedEvent } from './agent-output-parser';
+import type { ParsedEvent } from './agent-output-parser';
 import type { CallTimingSignal } from '../../tokenSpeed';
+import { BaseOutputParser, extractNestedErrorMessage } from './base-output-parser';
 import { aggregateModelUsage, type ModelStats } from './usage-aggregator';
 import {
 	claudeTurnCost,
@@ -23,12 +24,7 @@ import {
 	type ClaudeCostState,
 } from '../../claudeCostTracker';
 import { formatFailureScreen } from '../../failureScreen';
-import {
-	getErrorPatterns,
-	isClaudeLimitNotice,
-	matchErrorPattern,
-	stripJsonEventLines,
-} from './error-patterns';
+import { getErrorPatterns, isClaudeLimitNotice, matchErrorPattern } from './error-patterns';
 
 /**
  * Content block in Claude assistant messages
@@ -234,7 +230,7 @@ function isSubagentMessage(msg: ClaudeRawMessage): boolean {
  *
  * Transforms Claude Code's stream-json format into normalized ParsedEvents.
  */
-export class ClaudeOutputParser implements AgentOutputParser {
+export class ClaudeOutputParser extends BaseOutputParser {
 	readonly agentId: ToolType = 'claude-code';
 
 	/**
@@ -314,33 +310,6 @@ export class ClaudeOutputParser implements AgentOutputParser {
 	 * the same object returns the composed text instead of the bare result.
 	 */
 	private lastComposedResult: { raw: ClaudeRawMessage; text: string | undefined } | null = null;
-
-	/**
-	 * Parse a single JSON line from Claude Code output.
-	 * Delegates to parseJsonObject after JSON.parse.
-	 *
-	 * Claude Code message types:
-	 * - { type: 'system', subtype: 'init', session_id, slash_commands }
-	 * - { type: 'assistant', message: { role, content } }
-	 * - { type: 'result', result: string, session_id, modelUsage, usage, total_cost_usd }
-	 */
-	parseJsonLine(line: string): ParsedEvent | null {
-		if (!line.trim()) {
-			return null;
-		}
-
-		try {
-			return this.parseJsonObject(JSON.parse(line));
-		} catch {
-			// Not valid JSON - return as raw text event
-			// Note: This doesn't set isPartial, so it won't be emitted as thinking content
-			return {
-				type: 'text',
-				text: line,
-				raw: line,
-			};
-		}
-	}
 
 	/**
 	 * Parse a pre-parsed JSON object into a normalized event.
@@ -853,20 +822,6 @@ export class ClaudeOutputParser implements AgentOutputParser {
 	}
 
 	/**
-	 * Check if an event is a final result message
-	 */
-	isResultMessage(event: ParsedEvent): boolean {
-		return event.type === 'result';
-	}
-
-	/**
-	 * Extract session ID from an event
-	 */
-	extractSessionId(event: ParsedEvent): string | null {
-		return event.sessionId || null;
-	}
-
-	/**
 	 * Per-call timing for token speed off the live stream (used when the agent
 	 * runs on an SSH host, whose transcript Maestro cannot read; qwen3-coder
 	 * inherits this). A call starts at session init or at the latest tool result
@@ -901,64 +856,22 @@ export class ClaudeOutputParser implements AgentOutputParser {
 	}
 
 	/**
-	 * Extract usage statistics from an event
+	 * Extract embedded JSON error details from non-JSON stderr lines such as:
+	 * "Error streaming...: 400 {"type":"error","error":{"type":"invalid_request_error","message":"..."}}"
 	 */
-	extractUsage(event: ParsedEvent): ParsedEvent['usage'] | null {
-		return event.usage || null;
-	}
-
-	/**
-	 * Extract slash commands from an event
-	 */
-	extractSlashCommands(event: ParsedEvent): string[] | null {
-		return event.slashCommands || null;
-	}
-
-	/**
-	 * Detect an error from a line of agent output.
-	 * Delegates to detectErrorFromParsed for valid JSON; falls back to
-	 * extractErrorFromMixedLine for non-JSON lines with embedded JSON.
-	 *
-	 * IMPORTANT: Only detect errors from structured JSON error events, not from
-	 * arbitrary text content. Pattern matching on conversational text leads to
-	 * false positives (e.g., AI discussing "timeout" triggers timeout error).
-	 */
-	detectErrorFromLine(line: string): AgentError | null {
-		// Skip empty lines
-		if (!line.trim()) {
+	protected override detectErrorFromNonJsonLine(line: string): AgentError | null {
+		const errorText = this.extractErrorFromMixedLine(line);
+		if (!errorText) {
 			return null;
 		}
 
-		try {
-			const parsed = JSON.parse(line);
-			const error = this.detectErrorFromParsed(parsed);
-			if (error) {
-				// Preserve original line in raw for backwards compatibility
-				error.raw = { ...(error.raw as Record<string, unknown>), errorLine: line };
-			}
-			return error;
-		} catch {
-			// Not pure JSON - try to extract embedded JSON from stderr messages
-			// Example: "Error streaming...: 400 {"type":"error","error":{"type":"invalid_request_error","message":"..."}}"
-			const errorText = this.extractErrorFromMixedLine(line);
-			if (!errorText) {
-				return null;
-			}
-
-			const patterns = getErrorPatterns(this.agentId);
-			const match = matchErrorPattern(patterns, errorText);
-			if (match) {
-				return {
-					type: match.type,
-					message: match.message,
-					recoverable: match.recoverable,
-					agentId: this.agentId,
-					timestamp: Date.now(),
-					raw: { errorLine: line },
-				};
-			}
-			return null;
+		const match = matchErrorPattern(getErrorPatterns(this.agentId), errorText);
+		if (match) {
+			return this.buildAgentError(match.type, match.message, match.recoverable, {
+				raw: { errorLine: line },
+			});
 		}
+		return null;
 	}
 
 	/**
@@ -981,66 +894,35 @@ export class ClaudeOutputParser implements AgentOutputParser {
 			return null;
 		}
 
-		// ── Plan-limit notice ───────────────────────────────────────────────────
-		// Claude Code does NOT report a hit plan limit as an error event. It emits
-		// a SYNTHETIC ASSISTANT MESSAGE whose text is the banner:
-		//
-		//   { type: 'assistant', error: 'rate_limit', isApiErrorMessage: true,
-		//     apiErrorStatus: 429, message: { model: '<synthetic>', content:
-		//       [{ type:'text', text: "You've hit your session limit · resets …" }] },
-		//     quotaLimits: { resetsAt: 1787416800, rateLimitType: 'five_hour', … } }
-		//
-		// Verified against a real captured transcript. Two consequences that cost
-		// us before: it is an `assistant` event (so it rendered as an ordinary
-		// reply and the turn looked successful), and the top-level `error` is the
-		// bare tag `"rate_limit"`, which matched no pattern and classified as
-		// `unknown` - so Agent Resilience never saw a retryable failure.
-		//
-		// The richer top-level fields are only present on some paths (the
-		// transcript carries them; plain `--output-format stream-json` stdout may
-		// forward just `message`), so recognizing the TEXT is what makes this work
-		// everywhere. `quotaLimits` is preserved on `parsedJson` when present so
-		// the retry lands on the exact reset second instead of an hourly poll.
+		// Plan-limit notice: Claude Code reports a hit plan limit as a synthetic
+		// assistant message whose text is the banner (not as an error event).
 		const limitError = this.detectPlanLimitNotice(obj, parsed);
 		if (limitError) return limitError;
 
-		// ── Failed terminal result ──────────────────────────────────────────────
-		// Claude Code ends a failed turn with an ordinary `result` envelope flagged
-		// `is_error: true` and then EXITS 0 (max turns, a budget cap, an API error
-		// it gave up on, an error during execution). Nothing else on the line says
-		// failure: there is no `error` field, and `subtype` can even read
-		// "success". Read as a plain result, the failure text rendered as the
-		// agent's answer and the turn settled as a success, on every surface.
+		// Failed terminal result: Claude Code ends a failed turn with a `result`
+		// envelope flagged `is_error: true` and then exits 0.
 		if (obj.type === 'result' && obj.is_error === true) {
 			const failureText = this.failedResultText(obj);
-			const match = matchErrorPattern(getErrorPatterns(this.agentId), failureText);
 			const transient =
 				typeof obj.error === 'string' && MAESTRO_P_TRANSIENT_FAILURES.has(obj.error.trim());
-			return {
-				type: match?.type ?? (transient ? 'network_error' : 'unknown'),
-				message: match?.message ?? failureText,
-				...lastScreenOf(obj),
-				recoverable: match?.recoverable ?? true,
-				agentId: this.agentId,
-				timestamp: Date.now(),
+			return this.classifyErrorText(failureText, {
+				fallbackType: transient ? 'network_error' : 'unknown',
+				fallbackMessage: failureText,
+				fallbackRecoverable: true,
 				parsedJson: parsed,
-			};
+				...lastScreenOf(obj),
+			});
 		}
 
 		let errorText: string | null = null;
-		let parsedJson: unknown = null;
-
 		if (obj.type === 'error' && obj.message) {
-			parsedJson = parsed;
 			errorText = obj.message as string;
 		} else if (
 			(obj.type === 'turn.failed' || obj.type === 'turn_failed') &&
 			(obj.error as Record<string, unknown>)?.message
 		) {
-			parsedJson = parsed;
 			errorText = (obj.error as Record<string, unknown>).message as string;
 		} else if (obj.error) {
-			parsedJson = parsed;
 			errorText = typeof obj.error === 'string' ? obj.error : JSON.stringify(obj.error);
 		}
 
@@ -1052,14 +934,7 @@ export class ClaudeOutputParser implements AgentOutputParser {
 		// An in-turn API error notice puts only a bare category tag in `error`
 		// (`invalid_request`, `server_error`), and a tag matches no pattern. What
 		// actually failed is the notice's own text, so classify from that when the
-		// tag says nothing. Captured live: a full context window arrived as
-		//
-		//   { type: 'assistant', error: 'invalid_request', is_api_error_message: true,
-		//     message: { model: '<synthetic>', content: [{ type: 'text',
-		//       text: 'Prompt is too long' }] } }
-		//
-		// and surfaced as an `unknown` error reading "invalid_request". The result
-		// that follows does classify, but the held notice is settled first and wins.
+		// tag says nothing.
 		const match =
 			matchErrorPattern(patterns, errorText) ??
 			(this.isProvisionalErrorNotice(parsed)
@@ -1070,30 +945,14 @@ export class ClaudeOutputParser implements AgentOutputParser {
 				: null);
 
 		if (match) {
-			return {
-				type: match.type,
-				message: match.message,
-				recoverable: match.recoverable,
-				agentId: this.agentId,
-				timestamp: Date.now(),
-				parsedJson,
-			};
+			return this.buildAgentError(match.type, match.message, match.recoverable, {
+				parsedJson: parsed,
+			});
 		}
 
 		// Structured error event that didn't match a known pattern -
 		// still report it rather than silently dropping
-		if (parsedJson) {
-			return {
-				type: 'unknown',
-				message: errorText,
-				recoverable: true,
-				agentId: this.agentId,
-				timestamp: Date.now(),
-				parsedJson,
-			};
-		}
-
-		return null;
+		return this.buildAgentError('unknown', errorText, true, { parsedJson: parsed });
 	}
 
 	/**
@@ -1206,23 +1065,12 @@ export class ClaudeOutputParser implements AgentOutputParser {
 		}
 
 		const match = matchErrorPattern(getErrorPatterns(this.agentId), text);
-		return {
-			// `rate_limited` rather than `token_exhaustion`: Maestro's
-			// `token_exhaustion` means the CONTEXT WINDOW is full, which is not
-			// retryable. Plan quota lives under `rate_limited`; the retry strategy is
-			// then chosen from the message text by `classifyRetryableError`.
-			type: match?.type ?? 'rate_limited',
-			// Keep Claude's own wording rather than the generic pattern message: it
-			// names which limit was hit and when it resets, which is both what the
-			// user wants to read and what `tokenExhaustionResetAt` falls back to
-			// parsing when no structured `quotaLimits` came through.
-			message: text.trim(),
-			recoverable: true,
-			agentId: this.agentId,
-			timestamp: Date.now(),
-			// Carries `quotaLimits.resetsAt` through to the retry scheduler.
+		// `rate_limited` rather than `token_exhaustion`: plan quota is retryable.
+		// Keep Claude's own wording rather than the generic pattern message so the
+		// reset time remains visible and parseable; `parsedJson` carries `quotaLimits`.
+		return this.buildAgentError(match?.type ?? 'rate_limited', text.trim(), true, {
 			parsedJson: parsed,
-		};
+		});
 	}
 
 	/**
@@ -1239,16 +1087,8 @@ export class ClaudeOutputParser implements AgentOutputParser {
 
 		try {
 			const jsonPart = line.substring(jsonStart);
-			const parsed = JSON.parse(jsonPart);
-
-			// Handle nested error structure from API: { "type": "error", "error": { "message": "..." } }
-			if (parsed.error?.message) {
-				return parsed.error.message;
-			}
-			// Handle flat error structure: { "type": "error", "message": "..." }
-			if (parsed.message) {
-				return parsed.message;
-			}
+			const parsed = JSON.parse(jsonPart) as Record<string, unknown>;
+			return extractNestedErrorMessage(parsed?.error) ?? extractNestedErrorMessage(parsed?.message);
 		} catch {
 			// JSON parsing failed, ignore
 		}
@@ -1259,8 +1099,11 @@ export class ClaudeOutputParser implements AgentOutputParser {
 	/**
 	 * Detect an error from process exit information
 	 */
-	detectErrorFromExit(exitCode: number, stderr: string, stdout: string): AgentError | null {
-		// Exit code 0 is success
+	override detectErrorFromExit(
+		exitCode: number,
+		stderr: string,
+		stdout: string
+	): AgentError | null {
 		if (exitCode === 0) {
 			return null;
 		}
@@ -1269,57 +1112,14 @@ export class ClaudeOutputParser implements AgentOutputParser {
 		// This handles messages like: "Error streaming...: 400 {"type":"error","error":{"message":"prompt is too long: 206491 tokens > 200000 maximum"}}"
 		const extractedError = this.extractErrorFromMixedLine(stderr);
 		if (extractedError) {
-			const patterns = getErrorPatterns(this.agentId);
-			const match = matchErrorPattern(patterns, extractedError);
+			const match = matchErrorPattern(getErrorPatterns(this.agentId), extractedError);
 			if (match) {
-				return {
-					type: match.type,
-					message: match.message,
-					recoverable: match.recoverable,
-					agentId: this.agentId,
-					timestamp: Date.now(),
-					raw: {
-						exitCode,
-						stderr,
-						stdout,
-					},
-				};
+				return this.buildAgentError(match.type, match.message, match.recoverable, {
+					raw: { exitCode, stderr, stdout },
+				});
 			}
 		}
 
-		// Check stderr and stdout for error patterns (fallback to raw text matching)
-		// JSON event lines were classified as they streamed; see stripJsonEventLines.
-		const combined = `${stderr}\n${stripJsonEventLines(stdout)}`;
-		const patterns = getErrorPatterns(this.agentId);
-		const match = matchErrorPattern(patterns, combined);
-
-		if (match) {
-			return {
-				type: match.type,
-				message: match.message,
-				recoverable: match.recoverable,
-				agentId: this.agentId,
-				timestamp: Date.now(),
-				raw: {
-					exitCode,
-					stderr,
-					stdout,
-				},
-			};
-		}
-
-		// Non-zero exit with no recognized pattern - treat as crash
-		return {
-			type: 'agent_crashed',
-			message: `Agent exited with code ${exitCode}`,
-			recoverable: true,
-			agentId: this.agentId,
-			timestamp: Date.now(),
-			raw: {
-				exitCode,
-				stderr,
-				stdout,
-			},
-		};
+		return super.detectErrorFromExit(exitCode, stderr, stdout);
 	}
 }

@@ -7,17 +7,13 @@
  * report "not steerable" for every turn, with nothing anywhere saying why.
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import { STEERING_SOCKET_ENV_VAR } from '../../../shared/chatSteering';
 import { applyLocalInteractiveSpawnDecision } from '../../../main/ipc/handlers/process/apply-local-interactive-spawn';
 import { steeringSocketPathFor } from '../../../main/process-manager/steering-client';
 import type { ClaudeSpawnContext } from '../../../main/ipc/handlers/process/resolve-claude-spawn-context';
 import type { SpawnProcessConfig } from '../../../main/ipc/handlers/process/spawn-types';
-
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), error: vi.fn(), debug: vi.fn(), info: vi.fn() },
-}));
 
 const PROCESS_KEY = 'agent-abc-ai-tab-1';
 

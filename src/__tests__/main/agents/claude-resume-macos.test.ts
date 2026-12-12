@@ -33,10 +33,6 @@ vi.mock('os', async () => {
 // helper is used here.
 vi.mock('electron-store', () => ({ default: class {} }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
 import * as os from 'os';
 import { resolveConfigDirKey } from '../../../main/stores/claudeUsageStore';
 import {

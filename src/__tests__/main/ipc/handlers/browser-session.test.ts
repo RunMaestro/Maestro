@@ -13,16 +13,12 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ipcMain, session } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerBrowserSessionHandlers } from '../../../../main/ipc/handlers/browser-session';
 
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-	},
-	session: {
-		fromPartition: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 vi.mock('../../../../main/utils/logger', () => ({
 	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -46,8 +42,11 @@ describe('browser-session IPC handlers', () => {
 		clearCache: ReturnType<typeof vi.fn>;
 	};
 
+	const ipc = createIpcMainHarness(ipcMain);
+
 	beforeEach(() => {
 		vi.clearAllMocks();
+		ipc.clear();
 
 		mockTabSession = {
 			clearStorageData: vi.fn(async () => undefined),
@@ -61,13 +60,8 @@ describe('browser-session IPC handlers', () => {
 
 		registerBrowserSessionHandlers();
 
-		const registration = vi
-			.mocked(ipcMain.handle)
-			.mock.calls.find(([channel]) => channel === 'browser:clearSessionData');
-		expect(registration).toBeDefined();
-		// Electron types the registered listener loosely; this suite drives it
-		// with the handler's actual (event, partition) signature.
-		handler = registration?.[1] as unknown as ClearSessionDataHandler;
+		expect(ipc.has('browser:clearSessionData')).toBe(true);
+		handler = ipc.get('browser:clearSessionData') as unknown as ClearSessionDataHandler;
 	});
 
 	it('clears storage data AND cache for a valid persistent browser-tab partition', async () => {

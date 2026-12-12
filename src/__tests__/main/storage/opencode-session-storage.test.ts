@@ -41,10 +41,6 @@ vi.mock('better-sqlite3', async () => {
 	return nodeSqliteBetterSqlite3Mock();
 });
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
 vi.mock('../../../main/utils/sentry', () => ({
 	captureException: vi.fn(),
 	captureMessage: vi.fn(),

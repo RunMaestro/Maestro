@@ -5,9 +5,9 @@
  */
 
 import type { AgentError, ToolType } from '../../types';
-import type { AgentOutputParser, ParsedEvent } from './agent-output-parser';
+import type { ParsedEvent } from './agent-output-parser';
 import type { CallTimingSignal } from '../../tokenSpeed';
-import { getErrorPatterns, matchErrorPattern } from './error-patterns';
+import { BaseOutputParser, extractNestedErrorMessage } from './base-output-parser';
 import { stripAllAnsiCodes } from './terminal-filter';
 
 interface PiUsage {
@@ -15,6 +15,7 @@ interface PiUsage {
 	output?: number;
 	cacheRead?: number;
 	cacheWrite?: number;
+	totalTokens?: number;
 	cost?: number | { total?: number };
 }
 
@@ -25,6 +26,7 @@ interface PiContentBlock {
 }
 
 interface PiMessage {
+	responseId?: string;
 	role?: string;
 	content?: string | PiContentBlock[];
 	usage?: PiUsage;
@@ -32,12 +34,14 @@ interface PiMessage {
 	errorMessage?: string;
 }
 
-interface PiMessageDelta {
+export interface PiMessageDelta {
 	type?: string;
 	delta?: string;
+	content?: string;
+	contentIndex?: number;
 }
 
-interface PiRawEvent {
+export interface PiRawEvent {
 	type?: string;
 	id?: string;
 	sessionId?: string;
@@ -91,24 +95,20 @@ export function piFamilyCallTiming(raw: unknown): CallTimingSignal | null {
 	}
 }
 
-export class PiOutputParser implements AgentOutputParser {
+export class PiOutputParser extends BaseOutputParser {
 	readonly agentId: ToolType = 'pi';
 
-	parseJsonLine(line: string): ParsedEvent | null {
-		if (!line.trim()) {
-			return null;
-		}
+	protected override readonly exitAgentLabel: string = 'Pi';
+	protected override readonly attachErrorLineToRaw = false;
 
-		try {
-			return this.parseJsonObject(JSON.parse(line));
-		} catch {
-			return {
-				type: 'text',
-				text: line,
-				raw: line,
-			};
-		}
-	}
+	/** Whether `agent_end` with no text or no assistant message still emits a `result` event. */
+	protected readonly allowEmptyAgentEndResult: boolean = true;
+
+	/** Whether assistant `message_end` usage includes the resolved `model` identifier. */
+	protected readonly includeUsageModel: boolean = false;
+
+	/** Whether errors on events flagged `willRetry: true` are suppressed as transient retries. */
+	protected readonly respectWillRetryOnErrors: boolean = false;
 
 	parseJsonObject(parsed: unknown): ParsedEvent | null {
 		if (!parsed || typeof parsed !== 'object') {
@@ -119,18 +119,28 @@ export class PiOutputParser implements AgentOutputParser {
 		const sessionId =
 			event.sessionId || event.session_id || (event.type === 'session' ? event.id : undefined);
 
-		if (event.error || event.message?.errorMessage) {
-			return {
-				type: 'error',
-				text: this.extractErrorText(event),
-				sessionId,
-				raw: event,
-			};
+		if (
+			(event.error || event.message?.errorMessage) &&
+			!(this.respectWillRetryOnErrors && event.willRetry)
+		) {
+			const errorText = this.extractErrorText(event);
+			if (!this.shouldIgnoreErrorText(errorText)) {
+				return {
+					type: 'error',
+					text: errorText,
+					sessionId,
+					raw: event,
+				};
+			}
 		}
 
 		switch (event.type) {
 			case 'session':
 				return { type: 'init', sessionId, raw: event };
+
+			case 'message_start':
+				this.onMessageStart();
+				return { type: 'system', sessionId, raw: event };
 
 			case 'message_update': {
 				const update = event.assistantMessageEvent;
@@ -143,25 +153,20 @@ export class PiOutputParser implements AgentOutputParser {
 						raw: event,
 					};
 				}
-				if (update?.type === 'thinking_delta') {
-					return {
-						type: 'text',
-						text: update.delta || '',
-						sessionId,
-						isPartial: true,
-						isReasoning: true,
-						raw: event,
-					};
+				const thinkingEvent = this.parseThinkingUpdate(update, event, sessionId);
+				if (thinkingEvent) {
+					return thinkingEvent;
 				}
 				return { type: 'system', sessionId, raw: event };
 			}
 
 			case 'message_end':
 				if (event.message?.role === 'assistant') {
+					const usageEventId = event.message.responseId || event.id;
 					return {
 						type: 'usage',
 						sessionId,
-						...(event.id ? { usageEventId: event.id } : {}),
+						...(usageEventId ? { usageEventId } : {}),
 						reportedModel: event.message.model,
 						usage: this.extractUsageFromMessage(event.message),
 						raw: event,
@@ -175,9 +180,27 @@ export class PiOutputParser implements AgentOutputParser {
 				}
 				const finalMessage = this.findFinalAssistantMessage(event.messages);
 				if (finalMessage?.errorMessage) {
+					if (this.shouldIgnoreErrorText(finalMessage.errorMessage)) {
+						return { type: 'system', sessionId, raw: event };
+					}
 					return {
 						type: 'error',
 						text: finalMessage.errorMessage,
+						sessionId,
+						raw: event,
+					};
+				}
+				if (!this.allowEmptyAgentEndResult) {
+					if (!finalMessage) {
+						return { type: 'system', sessionId, raw: event };
+					}
+					const resultText = this.extractMessageText(finalMessage);
+					if (!resultText.trim()) {
+						return { type: 'system', sessionId, raw: event };
+					}
+					return {
+						type: 'result',
+						text: resultText,
 						sessionId,
 						raw: event,
 					};
@@ -191,6 +214,7 @@ export class PiOutputParser implements AgentOutputParser {
 			}
 
 			case 'tool_execution_start':
+				this.onToolExecutionStart();
 				return {
 					type: 'tool_use',
 					toolCallId: event.toolCallId,
@@ -205,7 +229,10 @@ export class PiOutputParser implements AgentOutputParser {
 					type: 'tool_use',
 					toolCallId: event.toolCallId,
 					toolName: event.toolName,
-					toolState: { status: 'running', output: event.partialResult },
+					toolState: {
+						status: 'running',
+						output: this.formatToolResultOutput(event.partialResult),
+					},
 					sessionId,
 					raw: event,
 				};
@@ -217,7 +244,7 @@ export class PiOutputParser implements AgentOutputParser {
 					toolName: event.toolName,
 					toolState: {
 						status: event.isError ? 'failed' : 'completed',
-						output: event.result,
+						output: this.formatToolResultOutput(event.result),
 					},
 					sessionId,
 					raw: event,
@@ -228,36 +255,8 @@ export class PiOutputParser implements AgentOutputParser {
 		}
 	}
 
-	isResultMessage(event: ParsedEvent): boolean {
-		return event.type === 'result';
-	}
-
-	extractSessionId(event: ParsedEvent): string | null {
-		return event.sessionId || null;
-	}
-
 	extractCallTiming(raw: unknown): CallTimingSignal | null {
 		return piFamilyCallTiming(raw);
-	}
-
-	extractUsage(event: ParsedEvent): ParsedEvent['usage'] | null {
-		return event.usage || null;
-	}
-
-	extractSlashCommands(event: ParsedEvent): string[] | null {
-		return event.slashCommands || null;
-	}
-
-	detectErrorFromLine(line: string): AgentError | null {
-		if (!line.trim()) {
-			return null;
-		}
-
-		try {
-			return this.detectErrorFromParsed(JSON.parse(line));
-		} catch {
-			return null;
-		}
 	}
 
 	detectErrorFromParsed(parsed: unknown): AgentError | null {
@@ -266,41 +265,71 @@ export class PiOutputParser implements AgentOutputParser {
 		}
 
 		const event = parsed as PiRawEvent;
+		if (this.respectWillRetryOnErrors && event.willRetry) {
+			return null;
+		}
 		const errorText = this.extractErrorText(event);
-		if (!errorText) {
+		if (!errorText || this.shouldIgnoreErrorText(errorText)) {
 			return null;
 		}
 
-		const match = matchErrorPattern(getErrorPatterns(this.agentId), errorText, { minLength: 0 });
-		return {
-			type: match?.type || 'unknown',
-			message: match?.message || errorText,
-			recoverable: match?.recoverable ?? true,
-			agentId: this.agentId,
-			timestamp: Date.now(),
+		return this.classifyErrorText(errorText, {
 			parsedJson: parsed,
-		};
+			matchOptions: { minLength: 0 },
+		});
 	}
 
-	detectErrorFromExit(exitCode: number, stderr: string, stdout: string): AgentError | null {
+	override detectErrorFromExit(
+		exitCode: number,
+		stderr: string,
+		stdout: string
+	): AgentError | null {
 		if (exitCode === 0) {
 			return null;
 		}
 
-		const cleanedOutput = stripAllAnsiCodes(`${stderr}\n${stdout}`).trim();
-		const match = matchErrorPattern(getErrorPatterns(this.agentId), cleanedOutput, {
-			minLength: 0,
-		});
-		return {
-			type: match?.type || 'agent_crashed',
-			message:
-				match?.message ||
-				`Pi exited with code ${exitCode}${cleanedOutput ? `: ${cleanedOutput.split('\n')[0]}` : ''}`,
-			recoverable: match?.recoverable ?? true,
-			agentId: this.agentId,
-			timestamp: Date.now(),
+		const cleanedOutput = this.cleanExitOutput(`${stderr}\n${stdout}`).trim();
+		const fallbackMessage = `${this.exitAgentLabel} exited with code ${exitCode}${cleanedOutput ? `: ${cleanedOutput.split('\n')[0]}` : ''}`;
+		return this.classifyErrorText(cleanedOutput, {
+			fallbackType: 'agent_crashed',
+			fallbackMessage,
 			raw: { exitCode, stderr, stdout },
-		};
+			matchOptions: { minLength: 0 },
+		});
+	}
+
+	protected shouldIgnoreErrorText(_errorText: string): boolean {
+		return false;
+	}
+
+	protected onMessageStart(): void {}
+
+	protected onToolExecutionStart(): void {}
+
+	protected parseThinkingUpdate(
+		update: PiMessageDelta | undefined,
+		event: PiRawEvent,
+		sessionId: string | undefined
+	): ParsedEvent | null {
+		if (update?.type === 'thinking_delta') {
+			return {
+				type: 'text',
+				text: update.delta || '',
+				sessionId,
+				isPartial: true,
+				isReasoning: true,
+				raw: event,
+			};
+		}
+		return null;
+	}
+
+	protected formatToolResultOutput(raw: unknown): unknown {
+		return raw;
+	}
+
+	protected cleanExitOutput(output: string): string {
+		return stripAllAnsiCodes(output);
 	}
 
 	private extractMessageText(message: PiMessage): string {
@@ -339,6 +368,7 @@ export class PiOutputParser implements AgentOutputParser {
 			cacheReadTokens: usage.cacheRead || 0,
 			cacheCreationTokens: usage.cacheWrite || 0,
 			costUsd: typeof usage.cost === 'number' ? usage.cost : usage.cost?.total || 0,
+			...(this.includeUsageModel && message.model ? { model: message.model } : {}),
 		};
 	}
 
@@ -350,17 +380,9 @@ export class PiOutputParser implements AgentOutputParser {
 		if (finalMessage?.errorMessage) {
 			return finalMessage.errorMessage;
 		}
-		if (typeof event.error === 'string') {
-			return event.error;
-		}
-		if (event.error && typeof event.error === 'object') {
-			const error = event.error as Record<string, unknown>;
-			if (typeof error.errorMessage === 'string') {
-				return error.errorMessage;
-			}
-			if (typeof error.message === 'string') {
-				return error.message;
-			}
+		const nestedError = extractNestedErrorMessage(event.error);
+		if (nestedError) {
+			return nestedError;
 		}
 		return event.messageText || '';
 	}

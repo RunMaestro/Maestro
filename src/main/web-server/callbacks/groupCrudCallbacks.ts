@@ -1,168 +1,54 @@
-import { randomUUID } from 'crypto';
-import { ipcMain } from 'electron';
 import type { WebServer } from '../WebServer';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
-import { logger } from '../../utils/logger';
-import { isWebContentsAvailable } from '../../utils/safe-send';
-import { createRemoteRequest } from './remoteRequest';
+import { createRendererBridge } from './remoteRequest';
 import type { GroupAppearance, GroupUpdateRequest } from '../../../shared/groupAppearance';
 
 export function registerGroupCrudCallbacks(
 	server: WebServer,
 	deps: Pick<WebServerFactoryDependencies, 'getMainWindow'>
 ): void {
-	const { getMainWindow } = deps;
-	const remoteRequest = createRemoteRequest(getMainWindow);
+	const bridge = createRendererBridge(deps.getMainWindow);
 
-	// Set up callback for web server to create a group
-	// Uses IPC request-response pattern
 	server.setCreateGroupCallback(
-		async (name: string, emoji?: string, parentGroupId?: string, appearance?: GroupAppearance) => {
-			const mainWindow = getMainWindow();
-			if (!mainWindow) {
-				logger.warn('mainWindow is null for createGroup', 'WebServer');
-				return null;
-			}
-
-			return new Promise((resolve) => {
-				const responseChannel = `remote:createGroup:response:${randomUUID()}`;
-				let resolved = false;
-
-				const handleResponse = (_event: Electron.IpcMainEvent, result: any) => {
-					if (resolved) return;
-					resolved = true;
-					clearTimeout(timeoutId);
-					resolve(result || null);
-				};
-
-				ipcMain.once(responseChannel, handleResponse);
-				if (!isWebContentsAvailable(mainWindow)) {
-					logger.warn('webContents is not available for createGroup', 'WebServer');
-					ipcMain.removeListener(responseChannel, handleResponse);
-					resolve(null);
-					return;
-				}
-				mainWindow.webContents.send(
-					'remote:createGroup',
-					name,
-					emoji,
-					parentGroupId,
-					appearance ?? {},
-					responseChannel
-				);
-
-				const timeoutId = setTimeout(() => {
-					if (resolved) return;
-					resolved = true;
-					ipcMain.removeListener(responseChannel, handleResponse);
-					logger.warn(`createGroup callback timed out`, 'WebServer');
-					resolve(null);
-				}, 5000);
-			});
-		}
+		(name: string, emoji?: string, parentGroupId?: string, appearance?: GroupAppearance) =>
+			bridge.request<{ id: string } | null>('createGroup', 'remote:createGroup', {
+				args: [name, emoji, parentGroupId, appearance ?? {}],
+				fallback: null,
+				parse: (r) => (r || null) as { id: string } | null,
+				timeoutMs: 5000,
+			})
 	);
 
-	// Set up callback for web server to update a group's name, appearance, or
-	// parent. Uses the shared IPC request-response helper; the renderer answers
-	// `false` when the group is gone or the reparent is illegal.
-	server.setUpdateGroupCallback(async (groupId: string, update: GroupUpdateRequest) =>
-		remoteRequest<boolean>('updateGroup', 'updateGroup', false, (mainWindow, responseChannel) =>
-			mainWindow.webContents.send('remote:updateGroup', groupId, update, responseChannel)
-		)
+	// Update a group's name, appearance, or parent; renderer answers `false`
+	// when the group is gone or the reparent is illegal.
+	server.setUpdateGroupCallback((groupId: string, update: GroupUpdateRequest) =>
+		bridge.request<boolean>('updateGroup', 'remote:updateGroup', {
+			args: [groupId, update],
+			fallback: false,
+		})
 	);
 
-	// Set up callback for web server to rename a group
-	// Uses IPC request-response pattern
-	server.setRenameGroupCallback(async (groupId: string, name: string) => {
-		const mainWindow = getMainWindow();
-		if (!mainWindow) {
-			logger.warn('mainWindow is null for renameGroup', 'WebServer');
-			return false;
-		}
+	server.setRenameGroupCallback((groupId: string, name: string) =>
+		bridge.request<boolean>('renameGroup', 'remote:renameGroup', {
+			args: [groupId, name],
+			fallback: false,
+			parse: (r) => (r ?? false) as boolean,
+			timeoutMs: 5000,
+			timeoutLogDetail: `for group ${groupId}`,
+		})
+	);
 
-		return new Promise((resolve) => {
-			const responseChannel = `remote:renameGroup:response:${randomUUID()}`;
-			let resolved = false;
+	server.setDeleteGroupCallback(async (groupId: string) =>
+		bridge.send('deleteGroup', 'remote:deleteGroup', groupId)
+	);
 
-			const handleResponse = (_event: Electron.IpcMainEvent, result: any) => {
-				if (resolved) return;
-				resolved = true;
-				clearTimeout(timeoutId);
-				resolve(result ?? false);
-			};
-
-			ipcMain.once(responseChannel, handleResponse);
-			if (!isWebContentsAvailable(mainWindow)) {
-				logger.warn('webContents is not available for renameGroup', 'WebServer');
-				ipcMain.removeListener(responseChannel, handleResponse);
-				resolve(false);
-				return;
-			}
-			mainWindow.webContents.send('remote:renameGroup', groupId, name, responseChannel);
-
-			const timeoutId = setTimeout(() => {
-				if (resolved) return;
-				resolved = true;
-				ipcMain.removeListener(responseChannel, handleResponse);
-				logger.warn(`renameGroup callback timed out for group ${groupId}`, 'WebServer');
-				resolve(false);
-			}, 5000);
-		});
-	});
-
-	// Set up callback for web server to delete a group
-	// Fire-and-forget pattern
-	server.setDeleteGroupCallback(async (groupId: string) => {
-		const mainWindow = getMainWindow();
-		if (!mainWindow) {
-			logger.warn('mainWindow is null for deleteGroup', 'WebServer');
-			return false;
-		}
-
-		if (!isWebContentsAvailable(mainWindow)) {
-			logger.warn('webContents is not available for deleteGroup', 'WebServer');
-			return false;
-		}
-		mainWindow.webContents.send('remote:deleteGroup', groupId);
-		return true;
-	});
-
-	// Set up callback for web server to move a session to a group
-	// Uses IPC request-response pattern
-	server.setMoveSessionToGroupCallback(async (sessionId: string, groupId: string | null) => {
-		const mainWindow = getMainWindow();
-		if (!mainWindow) {
-			logger.warn('mainWindow is null for moveSessionToGroup', 'WebServer');
-			return false;
-		}
-
-		return new Promise((resolve) => {
-			const responseChannel = `remote:moveSessionToGroup:response:${randomUUID()}`;
-			let resolved = false;
-
-			const handleResponse = (_event: Electron.IpcMainEvent, result: any) => {
-				if (resolved) return;
-				resolved = true;
-				clearTimeout(timeoutId);
-				resolve(result ?? false);
-			};
-
-			ipcMain.once(responseChannel, handleResponse);
-			if (!isWebContentsAvailable(mainWindow)) {
-				logger.warn('webContents is not available for moveSessionToGroup', 'WebServer');
-				ipcMain.removeListener(responseChannel, handleResponse);
-				resolve(false);
-				return;
-			}
-			mainWindow.webContents.send('remote:moveSessionToGroup', sessionId, groupId, responseChannel);
-
-			const timeoutId = setTimeout(() => {
-				if (resolved) return;
-				resolved = true;
-				ipcMain.removeListener(responseChannel, handleResponse);
-				logger.warn(`moveSessionToGroup callback timed out for session ${sessionId}`, 'WebServer');
-				resolve(false);
-			}, 5000);
-		});
-	});
+	server.setMoveSessionToGroupCallback((sessionId: string, groupId: string | null) =>
+		bridge.request<boolean>('moveSessionToGroup', 'remote:moveSessionToGroup', {
+			args: [sessionId, groupId],
+			fallback: false,
+			parse: (r) => (r ?? false) as boolean,
+			timeoutMs: 5000,
+			timeoutLogDetail: `for session ${sessionId}`,
+		})
+	);
 }

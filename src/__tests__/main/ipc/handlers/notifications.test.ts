@@ -12,6 +12,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain, BrowserWindow } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { spawn } from 'child_process';
 
 // Create hoisted mocks for more reliable mocking
@@ -22,12 +23,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 // Mock electron with a proper class for Notification
-vi.mock('electron', () => {
-	// Create a proper class for Notification
+vi.mock('electron', async () => {
+	const { createMockElectron } = await import('../../../helpers/mockElectron');
 	class MockNotification {
-		constructor(_options: { title: string; body: string; silent?: boolean }) {
-			// Store options if needed for assertions
-		}
+		constructor(_options: { title: string; body: string; silent?: boolean }) {}
 		show() {
 			mocks.mockNotificationShow();
 		}
@@ -39,15 +38,7 @@ vi.mock('electron', () => {
 		}
 	}
 
-	return {
-		ipcMain: {
-			handle: vi.fn(),
-		},
-		Notification: MockNotification,
-		BrowserWindow: {
-			getAllWindows: vi.fn().mockReturnValue([]),
-		},
-	};
+	return createMockElectron({ Notification: MockNotification });
 });
 
 // Mock logger
@@ -153,7 +144,8 @@ function makeFakeRegistry(
 }
 
 describe('Notification IPC Handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 
 	const mockGetMainWindow = vi.fn().mockReturnValue(null);
 
@@ -162,17 +154,12 @@ describe('Notification IPC Handlers', () => {
 		vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([]);
 		mockGetMainWindow.mockReturnValue(null);
 		resetNotificationState();
-		handlers = new Map();
+		ipc.clear();
 
 		// Reset mocks
 		mocks.mockNotificationIsSupported.mockReturnValue(true);
 		mocks.mockNotificationShow.mockClear();
 		mocks.mockNotificationOn.mockClear();
-
-		// Capture registered handlers
-		vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: Function) => {
-			handlers.set(channel, handler);
-		});
 
 		registerNotificationsHandlers({ getMainWindow: mockGetMainWindow });
 	});

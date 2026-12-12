@@ -16,7 +16,8 @@ import type { Theme } from '../../types';
 import { WizardMessageBubble, type WizardMessageBubbleMessage } from './WizardMessageBubble';
 import { getNextFillerPhrase } from '../Wizard/services/fillerPhrases';
 import { TypingIndicator } from '../Wizard/shared/TypingIndicator';
-import { formatAgentName, getToolDetail } from '../Wizard/shared/wizardHelpers';
+import { ToolExecutionEntry } from '../Wizard/shared/ToolExecutionEntry';
+import { formatAgentName } from '../Wizard/shared/wizardHelpers';
 
 /**
  * Ready confidence threshold for "Let's Go" button (matches READY_CONFIDENCE_THRESHOLD)
@@ -67,56 +68,6 @@ export interface WizardConversationViewProps {
 		contextImages?: string[],
 		source?: 'staged' | 'history'
 	) => void;
-}
-
-/**
- * ToolExecutionEntry - Individual tool execution item in thinking display
- */
-function ToolExecutionEntry({
-	tool,
-	theme,
-}: {
-	tool: { toolName: string; state?: unknown; timestamp: number };
-	theme: Theme;
-}): JSX.Element {
-	const state = tool.state as { status?: string; input?: unknown } | undefined;
-	const status = state?.status || 'running';
-	const toolDetail = getToolDetail(state?.input);
-
-	return (
-		<div
-			className="flex items-start gap-2 py-1 text-xs font-mono"
-			style={{ color: theme.colors.textDim }}
-		>
-			<span
-				className="px-1.5 py-0.5 rounded text-2xs shrink-0"
-				style={{
-					backgroundColor:
-						status === 'complete' ? `${theme.colors.success}30` : `${theme.colors.accent}30`,
-					color: status === 'complete' ? theme.colors.success : theme.colors.accent,
-				}}
-			>
-				{tool.toolName}
-			</span>
-			{status === 'complete' ? (
-				<span className="shrink-0 pt-0.5" style={{ color: theme.colors.success }}>
-					✓
-				</span>
-			) : (
-				<span className="animate-pulse shrink-0 pt-0.5" style={{ color: theme.colors.warning }}>
-					●
-				</span>
-			)}
-			{toolDetail && (
-				<span
-					className="opacity-70 break-all whitespace-pre-wrap"
-					style={{ color: theme.colors.textMain }}
-				>
-					{toolDetail}
-				</span>
-			)}
-		</div>
-	);
 }
 
 /**

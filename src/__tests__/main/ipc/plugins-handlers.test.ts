@@ -10,6 +10,8 @@ vi.mock('../../../main/plugins/plugin-scan', async () => await import('../../hel
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../helpers/mockElectron';
 import type { AggregatedContributions } from '../../../shared/plugins/contributions';
 import type { PluginRegistry } from '../../../shared/plugins/plugin-registry';
 import type { PluginManager } from '../../../main/plugins/plugin-manager';
@@ -27,13 +29,10 @@ import {
 } from '../../../shared/plugins/first-party';
 import { grantsFromRequests, type PermissionGrant } from '../../../shared/plugins/permissions';
 
-const handlers = new Map<string, (...args: unknown[]) => unknown>();
+vi.mock('electron', async () => (await import('../../helpers/mockElectron')).createMockElectron());
 
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: (channel: string, fn: (...args: unknown[]) => unknown) => handlers.set(channel, fn),
-	},
-}));
+const ipc = createIpcMainHarness(ipcMain);
+const handlers = ipc.handlers;
 
 vi.mock('../../../main/plugins/plugin-store-main', () => ({
 	readGrants: vi.fn(() => []),
@@ -94,8 +93,8 @@ function register(plugins: boolean, sandboxHost?: PluginsHandlerDependencies['sa
 const event = {} as unknown;
 
 beforeEach(() => {
-	handlers.clear();
 	vi.clearAllMocks();
+	ipc.clear();
 });
 
 describe('plugins:update source identity', () => {

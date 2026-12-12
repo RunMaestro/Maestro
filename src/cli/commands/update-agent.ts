@@ -30,8 +30,13 @@ import { formatError, formatSuccess } from '../output/formatter';
 import { toClaudeTokenModeSource, type ClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { AGENT_IDS } from '../../shared/agentIds';
 import { CODEX_TRANSPORTS, isCodexTransport } from '../../shared/codexTransport';
-import { parseCliBool, resolveAgentCwdArg, resolveCliPath } from '../utils/parse';
-import { errorFrameMessage, exitIfMaestroNotRunning } from '../services/session-command';
+import { parseCliBool, parseCliEnvVars, resolveAgentCwdArg, resolveCliPath } from '../utils/parse';
+import {
+	errorFrameMessage,
+	exitIfMaestroNotRunning,
+	failCommand,
+} from '../services/session-command';
+import { errorText } from '../../shared/serializeError';
 import {
 	PeerResolveError,
 	hostCallError,
@@ -88,30 +93,6 @@ interface UpdateAgentOptions {
 	json?: boolean;
 }
 
-function emitError(message: string, options: UpdateAgentOptions): never {
-	if (options.json) {
-		console.log(JSON.stringify({ success: false, error: message }));
-	} else {
-		console.error(formatError(message));
-	}
-	return process.exit(1);
-}
-
-// Parse repeatable `--env KEY=VALUE` flags into a map. The provided set REPLACES
-// the agent's customEnvVars (matching create-agent semantics); use --clear-env to
-// empty it. Throws on a malformed entry.
-function parseEnvVars(entries: string[]): Record<string, string> {
-	const out: Record<string, string> = {};
-	for (const entry of entries) {
-		const eq = entry.indexOf('=');
-		if (eq <= 0) {
-			throw new Error(`Invalid --env "${entry}". Use KEY=VALUE (e.g. FOO=bar).`);
-		}
-		out[entry.slice(0, eq).trim()] = entry.slice(eq + 1);
-	}
-	return out;
-}
-
 // Build the per-session config patch from the editable flags. Only keys the
 // caller touched are included. A `null` value clears the field on the renderer
 // side; for string fields an empty value (e.g. `--nudge ""`) maps to null.
@@ -157,7 +138,7 @@ function buildConfigPatch(options: UpdateAgentOptions): Record<string, unknown> 
 	if (options.clearEnv) {
 		patch.customEnvVars = {};
 	} else if (options.env && options.env.length > 0) {
-		patch.customEnvVars = parseEnvVars(options.env);
+		patch.customEnvVars = parseCliEnvVars(options.env);
 	}
 
 	if (options.contextWindow !== undefined) {
@@ -294,14 +275,17 @@ async function updatePeerAgent(target: PeerTarget, options: UpdateAgentOptions):
 	const ref = `${target.peer}:${target.agent}`;
 	const refused = peerRefusals(options);
 	if (refused.length > 0) {
-		emitError(`Cannot use ${refused.join(', ')} with the peer agent ${ref}.`, options);
+		return failCommand(
+			`Cannot use ${refused.join(', ')} with the peer agent ${ref}.`,
+			options.json
+		);
 	}
 
 	let configPatch: Record<string, unknown> | undefined;
 	try {
 		configPatch = buildConfigPatch(options);
 	} catch (error) {
-		emitError(error instanceof Error ? error.message : String(error), options);
+		return failCommand(errorText(error), options.json);
 	}
 
 	let cwd: string | undefined;
@@ -309,9 +293,9 @@ async function updatePeerAgent(target: PeerTarget, options: UpdateAgentOptions):
 		cwd = options.cwd.trim();
 		// The path is on the host, so nothing on this machine can resolve a relative one or `~`.
 		if (!isAbsolutePath(cwd)) {
-			emitError(
+			return failCommand(
 				`--cwd for the peer agent ${ref} is a directory on the host: pass an absolute path, not "${options.cwd}".`,
-				options
+				options.json
 			);
 		}
 	}
@@ -320,23 +304,23 @@ async function updatePeerAgent(target: PeerTarget, options: UpdateAgentOptions):
 	if (options.provider !== undefined) {
 		const requested = options.provider.trim().toLowerCase();
 		if (!VALID_PROVIDER_TYPES.has(requested))
-			emitError(
+			return failCommand(
 				`Invalid provider "${options.provider}". Must be one of: ${[...VALID_PROVIDER_TYPES].join(', ')}`,
-				options
+				options.json
 			);
 		provider = requested;
 	}
 
 	if (configPatch === undefined && cwd === undefined && provider === undefined) {
-		emitError(
+		return failCommand(
 			'Specify at least one field to update (e.g. --cwd, --nudge, --model, --effort, --token-source, --codex-transport, --bookmark, --provider, --env). Run "maestro-cli update-agent --help" for the full list.',
-			options
+			options.json
 		);
 	}
 	if (provider !== undefined && (configPatch !== undefined || cwd !== undefined)) {
-		emitError(
+		return failCommand(
 			'A provider switch must be a separate operation from settings or directory edits.',
-			options
+			options.json
 		);
 	}
 
@@ -368,7 +352,7 @@ async function updatePeerAgent(target: PeerTarget, options: UpdateAgentOptions):
 			};
 		});
 	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
+		const message = errorText(error);
 		const peerError = error instanceof PeerResolveError ? error : undefined;
 		if (options.json) {
 			console.log(
@@ -461,7 +445,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 	try {
 		configPatch = buildConfigPatch(options);
 	} catch (error) {
-		emitError(error instanceof Error ? error.message : String(error), options);
+		return failCommand(errorText(error), options.json);
 	}
 
 	if (
@@ -472,9 +456,9 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		options.provider === undefined &&
 		options.migration === undefined
 	) {
-		emitError(
+		return failCommand(
 			'Specify at least one field to update (e.g. --group, --cwd, --ssh-remote, --nudge, --model, --token-source, --codex-transport, --bookmark, --provider, --env). Run "maestro-cli update-agent --help" for the full list.',
-			options
+			options.json
 		);
 	}
 
@@ -482,7 +466,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 	try {
 		sessionId = resolveAgentId(agentId);
 	} catch (error) {
-		emitError(error instanceof Error ? error.message : String(error), options);
+		return failCommand(errorText(error), options.json);
 	}
 
 	// Read the resolved agent so provider- and token-source-specific rules can
@@ -498,9 +482,9 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		currentToolType !== undefined &&
 		currentToolType !== 'claude-code'
 	) {
-		emitError(
+		return failCommand(
 			`--token-source only applies to Claude Code agents; "${sessionId}" is a ${currentToolType} agent.`,
-			options
+			options.json
 		);
 	}
 
@@ -510,9 +494,9 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		currentToolType !== undefined &&
 		currentToolType !== 'codex'
 	) {
-		emitError(
+		return failCommand(
 			`--codex-transport only applies to Codex agents; "${sessionId}" is a ${currentToolType} agent.`,
-			options
+			options.json
 		);
 	}
 
@@ -520,9 +504,9 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 	if (options.provider !== undefined) {
 		const requested = options.provider.trim().toLowerCase();
 		if (!VALID_PROVIDER_TYPES.has(requested))
-			emitError(
+			return failCommand(
 				`Invalid provider "${options.provider}". Must be one of: ${[...VALID_PROVIDER_TYPES].join(', ')}`,
-				options
+				options.json
 			);
 		providerType = requested;
 	}
@@ -530,13 +514,13 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		(providerType !== undefined || options.migration !== undefined) &&
 		(configPatch || options.group !== undefined || options.cwd !== undefined || sshFlagsPresent)
 	) {
-		emitError(
+		failCommand(
 			'Provider migration must be a separate operation from settings, directory, group or SSH edits.',
-			options
+			options.json
 		);
 	}
 	if (options.dryRun && providerType === undefined)
-		emitError('--dry-run requires --provider.', options);
+		return failCommand('--dry-run requires --provider.', options.json);
 	// Converting memory and session history is opt-in, as in Edit Agent. Every
 	// translation option only means something for a conversion, so it implies one.
 	const converting =
@@ -551,11 +535,11 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		options.migration &&
 		!['plan', 'apply', 'status', 'recover', 'rollback'].includes(options.migration)
 	)
-		emitError('Invalid migration action.', options);
+		return failCommand('Invalid migration action.', options.json);
 	if (options.migrationPlan !== undefined && !options.migrationPlan.trim())
-		emitError('--migration-plan must be a nonempty reviewed operation ID.', options);
+		return failCommand('--migration-plan must be a nonempty reviewed operation ID.', options.json);
 	if (options.migrationPlan && providerType === undefined && options.migration === undefined)
-		emitError('--migration-plan requires --provider or --migration.', options);
+		return failCommand('--migration-plan requires --provider or --migration.', options.json);
 
 	// Build the SSH patch from the SSH-related flags. Only keys the caller
 	// touched are included so the renderer merges rather than clobbers.
@@ -574,7 +558,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 				try {
 					sshPatch.remoteId = resolveSshRemoteId(raw);
 				} catch (error) {
-					emitError(error instanceof Error ? error.message : String(error), options);
+					return failCommand(errorText(error), options.json);
 				}
 				sshPatch.enabled = true;
 			}
@@ -589,7 +573,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 					'--sync-history-to-remote'
 				);
 			} catch (error) {
-				emitError(error instanceof Error ? error.message : String(error), options);
+				return failCommand(errorText(error), options.json);
 			}
 		}
 	}
@@ -603,7 +587,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 			try {
 				resolvedGroupId = resolveGroupId(raw);
 			} catch (error) {
-				emitError(error instanceof Error ? error.message : String(error), options);
+				return failCommand(errorText(error), options.json);
 			}
 		}
 	}
@@ -780,7 +764,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		});
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: options.json });
-		emitError(error instanceof Error ? error.message : String(error), options);
+		return failCommand(errorText(error), options.json);
 	}
 
 	if (providerType !== undefined || options.migration !== undefined) return;

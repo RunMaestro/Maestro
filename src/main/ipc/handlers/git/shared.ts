@@ -1,5 +1,5 @@
 import type { BrowserWindow } from 'electron';
-import { CreateHandlerOptions } from '../../../utils/ipcHandler';
+import { createHandlerOpts } from '../../../utils/ipcHandler';
 import type { BranchSwitchGuardDeps } from '../../../utils/branch-switch-guard';
 import type { ExecResult } from '../../../utils/execFile';
 import { isGitTimeout } from '../../../utils/remote-git';
@@ -27,11 +27,7 @@ export interface GitHandlerDependencies {
 }
 
 /** Helper to create handler options with Git context */
-export const handlerOpts = (operation: string, logSuccess = false): CreateHandlerOptions => ({
-	context: LOG_CONTEXT,
-	operation,
-	logSuccess,
-});
+export const handlerOpts = createHandlerOpts(LOG_CONTEXT, false);
 
 /**
  * Reply shape for the polled read-only channels (status, numstat, branch).

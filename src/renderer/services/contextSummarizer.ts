@@ -37,25 +37,14 @@ import {
 } from '../utils/contextExtractor';
 import { logger } from '../utils/logger';
 
-let cachedContextSummarizePrompt: string | null = null;
-let contextSummarizerPromptsLoaded = false;
+import { getPrompt, loadPromptIds } from './promptCache';
 
 export async function loadContextSummarizerPrompts(force = false): Promise<void> {
-	if (contextSummarizerPromptsLoaded && !force) return;
-
-	const result = await window.maestro.prompts.get('context-summarize');
-	if (!result.success) {
-		throw new Error(`Failed to load context-summarize prompt: ${result.error}`);
-	}
-	cachedContextSummarizePrompt = result.content!;
-	contextSummarizerPromptsLoaded = true;
+	await loadPromptIds(['context-summarize'], force);
 }
 
 function getContextSummarizePrompt(): string {
-	if (!contextSummarizerPromptsLoaded || cachedContextSummarizePrompt === null) {
-		return '';
-	}
-	return cachedContextSummarizePrompt;
+	return getPrompt('context-summarize');
 }
 
 /**

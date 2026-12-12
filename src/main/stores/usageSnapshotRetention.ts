@@ -16,6 +16,8 @@
  * to watch it for a reset.
  */
 
+import Store from 'electron-store';
+
 /** Snapshots are display-only past their TTL and pruned past this age. */
 export const SNAPSHOT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -65,4 +67,94 @@ export function partitionSnapshotsByAge<T extends AgedSnapshot>(
 	}
 
 	return { live, retained, prunedAny };
+}
+
+export interface UsageSnapshotStoreConfig<T extends { sampledAt: string }> {
+	storeName: string;
+	ttlMs: number;
+	keyOf: (snapshot: T) => string;
+	retentionMs?: number;
+}
+
+export interface UsageSnapshotStore<T extends { sampledAt: string }> {
+	set(snapshot: T): void;
+	get(key: string): T | null;
+	getAll(): Record<string, T>;
+	getRetained(): Record<string, T>;
+	forget(keys: Iterable<string>): void;
+	clear(): void;
+	__resetForTests(): void;
+}
+
+/**
+ * Factory for a lazy-initialized electron-store usage snapshot store following
+ * the shared two-clock (TTL + retention) pruning rule.
+ */
+export function createUsageSnapshotStore<T extends { sampledAt: string }>(
+	config: UsageSnapshotStoreConfig<T>
+): UsageSnapshotStore<T> {
+	const { storeName, ttlMs, keyOf, retentionMs = SNAPSHOT_RETENTION_MS } = config;
+	const defaults: { snapshots: Record<string, T> } = { snapshots: {} };
+
+	let store: Store<{ snapshots: Record<string, T> }> | null = null;
+
+	function getStore(): Store<{ snapshots: Record<string, T> }> {
+		if (store === null) {
+			store = new Store<{ snapshots: Record<string, T> }>({
+				name: storeName,
+				defaults,
+			});
+		}
+		return store;
+	}
+
+	function readPartitioned(now: number): PartitionedSnapshots<T> {
+		const backing = getStore();
+		const current = backing.get('snapshots', {});
+		const partitioned = partitionSnapshotsByAge(current, now, ttlMs, retentionMs);
+		if (partitioned.prunedAny) {
+			backing.set('snapshots', partitioned.retained);
+		}
+		return partitioned;
+	}
+
+	return {
+		set(snapshot: T): void {
+			const backing = getStore();
+			const { retained } = readPartitioned(Date.now());
+			backing.set('snapshots', { ...retained, [keyOf(snapshot)]: snapshot });
+		},
+
+		get(key: string): T | null {
+			return readPartitioned(Date.now()).live[key] ?? null;
+		},
+
+		getAll(): Record<string, T> {
+			return readPartitioned(Date.now()).live;
+		},
+
+		getRetained(): Record<string, T> {
+			return readPartitioned(Date.now()).retained;
+		},
+
+		forget(keys: Iterable<string>): void {
+			const drop = new Set(keys);
+			if (drop.size === 0) return;
+			const { retained } = readPartitioned(Date.now());
+			if (!Object.keys(retained).some((key) => drop.has(key))) return;
+			const next: Record<string, T> = {};
+			for (const [key, snapshot] of Object.entries(retained)) {
+				if (!drop.has(key)) next[key] = snapshot;
+			}
+			getStore().set('snapshots', next);
+		},
+
+		clear(): void {
+			getStore().set('snapshots', {});
+		},
+
+		__resetForTests(): void {
+			store = null;
+		},
+	};
 }

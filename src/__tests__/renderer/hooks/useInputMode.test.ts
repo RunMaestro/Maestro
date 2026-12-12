@@ -28,87 +28,36 @@ import type { UseInputModeDeps } from '../../../renderer/hooks/input/useInputMod
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import type { Session, AITab, FilePreviewTab } from '../../../renderer/types';
+import { createMockSession } from '../../helpers/mockSession';
+import { createMockAITab, createMockFileTab } from '../../helpers/mockTab';
 
 // ============================================================================
 // Helpers
 // ============================================================================
 
-function makeTab(overrides: Partial<AITab> = {}): AITab {
-	return {
-		id: 'tab-1',
-		agentSessionId: null,
-		name: null,
-		starred: false,
-		logs: [],
-		inputValue: '',
-		stagedImages: [],
-		createdAt: Date.now(),
-		state: 'idle',
-		saveToHistory: false,
-		showThinking: false,
-		...overrides,
-	} as AITab;
-}
+const makeTab = (overrides: Partial<AITab> = {}): AITab =>
+	createMockAITab({ saveToHistory: false, showThinking: false, ...overrides });
 
-function makeFilePreviewTab(overrides: Partial<FilePreviewTab> = {}): FilePreviewTab {
-	return {
-		id: 'file-tab-1',
-		path: '/test/file.ts',
-		name: 'file',
-		extension: '.ts',
-		content: 'content',
-		scrollTop: 0,
-		searchQuery: '',
-		editMode: false,
-		editContent: undefined,
-		createdAt: Date.now(),
-		lastModified: Date.now(),
-		...overrides,
-	};
-}
+const makeFilePreviewTab = (overrides: Partial<FilePreviewTab> = {}): FilePreviewTab =>
+	createMockFileTab({ content: 'content', ...overrides });
 
 function makeSession(overrides: Partial<Session> = {}): Session {
 	const tab = makeTab(overrides.aiTabs?.[0] ? overrides.aiTabs[0] : {});
-	return {
+	return createMockSession({
 		id: 'sess-1',
-		name: 'Test Session',
-		toolType: 'claude-code' as any,
-		state: 'idle',
-		cwd: '/test/project',
-		fullPath: '/test/project',
-		projectRoot: '/test/project',
-		isGitRepo: false,
-		aiLogs: [],
-		shellLogs: [],
-		workLog: [],
-		contextUsage: 0,
-		inputMode: 'ai',
 		aiPid: 1234,
-		terminalPid: 0,
 		port: 3001,
-		isLive: false,
-		changedFiles: [],
-		fileTree: [],
-		fileExplorerExpanded: [],
-		fileExplorerScrollPos: 0,
 		fileTreeAutoRefreshInterval: 180,
 		shellCwd: '/test/project',
 		aiCommandHistory: [],
 		shellCommandHistory: [],
-		executionQueue: [],
-		activeTimeMs: 0,
 		aiTabs: [tab],
 		activeTabId: tab.id,
-		closedTabHistory: [],
-		filePreviewTabs: [],
-		activeFileTabId: null,
 		unifiedTabOrder: [{ type: 'ai' as const, id: tab.id }],
-		unifiedClosedTabHistory: [],
 		autoRunFolderPath: '/test/project/.maestro/playbooks',
 		...overrides,
-		// Ensure aiTabs uses proper tab objects
 		...(overrides.aiTabs ? { aiTabs: overrides.aiTabs } : {}),
-	} as Session;
+	});
 }
 
 function makeDeps(overrides: Partial<UseInputModeDeps> = {}): UseInputModeDeps {

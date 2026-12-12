@@ -15,6 +15,8 @@ import * as path from 'path';
 
 import { formatDurationHuman } from '../../shared/duration';
 import { isWindows } from '../../shared/platformDetection';
+import { errorText } from '../../shared/serializeError';
+import { pluralize } from '../../shared/stringUtils';
 import {
 	RUNTIME_LOCK_SPEC,
 	createFileLogger,
@@ -173,10 +175,6 @@ function fail(options: HostCommandOptions, message: string, code = ExitCode.Gene
 	process.exitCode = code;
 }
 
-function plural(count: number, noun: string): string {
-	return `${count} ${noun}${count === 1 ? '' : 's'}`;
-}
-
 /**
  * Say that lingering is off, for a human. `--json` carries it as `linger: false` and `lingerFix`
  * instead (spread `linger ?? {}` into the payload), so a script, or `remote-host status` on the
@@ -307,7 +305,7 @@ async function startDetached(
 				cue = (await deps.requestStatus(paths.userDataDir)).cue;
 				cueLine = describeCueAtStart(cue);
 			} catch (error) {
-				cueLine = `Cue: unknown (the host did not answer a status request: ${error instanceof Error ? error.message : String(error)})`;
+				cueLine = `Cue: unknown (the host did not answer a status request: ${errorText(error)})`;
 			}
 			say(
 				options,
@@ -376,7 +374,7 @@ export function createSignalDrain(
 		const deadline = deps.now() + graceMs;
 		// Its runs count in `work()` below until the drain has let them finish or stopped them.
 		host.cue.drain(graceMs).catch((error: unknown) => {
-			deps.log(`Draining Cue failed: ${error instanceof Error ? error.message : String(error)}`);
+			deps.log(`Draining Cue failed: ${errorText(error)}`);
 		});
 		let current = host.work();
 		if (hostHasWork(current) && graceMs > 0) {
@@ -407,9 +405,7 @@ export function createSignalDrain(
 		}
 		draining = true;
 		drain(signal).catch((error: unknown) => {
-			deps.log(
-				`Waiting for the work in flight failed (${error instanceof Error ? error.message : String(error)}); stopping now.`
-			);
+			deps.log(`Waiting for the work in flight failed (${errorText(error)}); stopping now.`);
 			stopNow();
 		});
 	};
@@ -440,7 +436,7 @@ async function runForeground(
 			log: (line) => console.log(line),
 		});
 	} catch (error) {
-		fail(options, error instanceof Error ? error.message : String(error));
+		fail(options, errorText(error));
 		return;
 	}
 
@@ -494,10 +490,10 @@ function describeCueAtStart(cue: HostCueState): string {
 
 function describeWork(work: HostWork): string {
 	if (!hostHasWork(work)) return 'idle';
-	const parts = [plural(work.turns, 'turn')];
-	if (work.rounds) parts.push(plural(work.rounds, 'group chat round'));
-	if (work.consults) parts.push(plural(work.consults, 'consult'));
-	if (work.cueRuns) parts.push(plural(work.cueRuns, 'Cue run'));
+	const parts = [pluralize(work.turns, 'turn')];
+	if (work.rounds) parts.push(pluralize(work.rounds, 'group chat round'));
+	if (work.consults) parts.push(pluralize(work.consults, 'consult'));
+	if (work.cueRuns) parts.push(pluralize(work.cueRuns, 'Cue run'));
 	for (const run of work.runs) {
 		parts.push(`${run.kind} run on ${run.agentId}${run.paused ? ' (paused)' : ''}`);
 	}
@@ -535,7 +531,7 @@ export async function hostStatus(
 		const holder = lockHolder(userDataDir);
 		const reachable = liveHost(userDataDir, deps);
 		const reason = reachable
-			? `Pid ${reachable.pid} is alive but did not answer: ${error instanceof Error ? error.message : String(error)}`
+			? `Pid ${reachable.pid} is alive but did not answer: ${errorText(error)}`
 			: 'No host is running.';
 		say(
 			options,
@@ -596,10 +592,7 @@ export async function hostEndpoint(
 	try {
 		ownerOnly = discoveryFileIsOwnerOnly(paths.cliServerFile);
 	} catch (error) {
-		fail(
-			options,
-			`Could not read the permissions of ${paths.cliServerFile}: ${error instanceof Error ? error.message : String(error)}`
-		);
+		fail(options, `Could not read the permissions of ${paths.cliServerFile}: ${errorText(error)}`);
 		return;
 	}
 	if (!ownerOnly) {
@@ -666,7 +659,7 @@ export async function hostStop(
 		try {
 			reply = await deps.requestStop(userDataDir, { force: options.force });
 		} catch (error) {
-			fail(options, error instanceof Error ? error.message : String(error));
+			fail(options, errorText(error));
 			return;
 		}
 		if (reply.stopping || waitSeconds === undefined) break;

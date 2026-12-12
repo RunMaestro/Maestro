@@ -13,6 +13,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { createHash } from 'node:crypto';
 import { canonicalJson } from '../../shared/canonicalJson';
+import { errorText } from '../../shared/serializeError';
 import { fileTimestampSlug } from '../../shared/formatters';
 import { captureException } from '../utils/sentry';
 import { resolveUserDataDir } from '../../shared/userDataDir';
@@ -506,10 +507,7 @@ function prepareCueDb(database: Database.Database, dbPath: string): void {
 	try {
 		fs.chmodSync(dbPath, 0o600);
 	} catch (err) {
-		log(
-			'warn',
-			`chmod 0o600 failed on ${dbPath}: ${err instanceof Error ? err.message : String(err)}`
-		);
+		log('warn', `chmod 0o600 failed on ${dbPath}: ${errorText(err)}`);
 	}
 
 	database.pragma('journal_mode = WAL');
@@ -526,10 +524,7 @@ function prepareCueDb(database: Database.Database, dbPath: string): void {
 	} catch (err) {
 		// A repair that cannot run must not take the journal down with it. It
 		// runs on every launch, so the next one tries again.
-		log(
-			'warn',
-			`Output excerpt backfill failed: ${err instanceof Error ? err.message : String(err)}`
-		);
+		log('warn', `Output excerpt backfill failed: ${errorText(err)}`);
 		captureException(err, { operation: 'cue:backfillOutputExcerpts' });
 	}
 	database.prepare(CREATE_CUE_HEARTBEAT_SQL).run();
@@ -708,7 +703,7 @@ export function quarantineCorruptCueDb(dbPathOverride?: string): string | null {
 	try {
 		fs.renameSync(dbPath, quarantinedPath);
 	} catch (err) {
-		log('error', `Could not move corrupt database ${dbPath} aside: ${errorMessage(err)}`);
+		log('error', `Could not move corrupt database ${dbPath} aside: ${errorText(err)}`);
 		return null;
 	}
 
@@ -733,7 +728,7 @@ export function quarantineCorruptCueDb(dbPathOverride?: string): string | null {
 			try {
 				fs.renameSync(quarantinedPath, dbPath);
 			} catch (err) {
-				log('error', `Could not restore ${dbPath}: ${errorMessage(err)}`);
+				log('error', `Could not restore ${dbPath}: ${errorText(err)}`);
 			}
 			return null;
 		}
@@ -744,10 +739,6 @@ export function quarantineCorruptCueDb(dbPathOverride?: string): string | null {
 }
 
 const CUE_DB_SIDECARS = ['-wal', '-shm'] as const;
-
-function errorMessage(err: unknown): string {
-	return err instanceof Error ? err.message : String(err);
-}
 
 /**
  * `cue.corrupt-<stamp>.db`, plus `-2`, `-3`, ... when that name (or one of its
@@ -914,10 +905,6 @@ function walHeaderToRollback(image: Buffer): Buffer {
 		image[19] = 1;
 	}
 	return image;
-}
-
-function errorText(err: unknown): string {
-	return err instanceof Error ? err.message : String(err);
 }
 
 /**
@@ -1306,10 +1293,7 @@ export function safeRecordCueEvent(event: Parameters<typeof recordCueEvent>[0]):
 	try {
 		recordCueEvent(event);
 	} catch (err) {
-		log(
-			'warn',
-			`Failed to record Cue event (id=${event.id}): ${err instanceof Error ? err.message : String(err)}`
-		);
+		log('warn', `Failed to record Cue event (id=${event.id}): ${errorText(err)}`);
 		// Persist warns to Sentry too - DB write failures here are silent at
 		// runtime (callers must remain non-fatal) but accumulate observability
 		// gaps if not surfaced; keep returning without throwing.
@@ -1353,7 +1337,7 @@ export function safeUpdateCueEventStatus(
 	} catch (err) {
 		log(
 			'warn',
-			`Failed to update Cue event status (id=${id}, status=${status}): ${err instanceof Error ? err.message : String(err)}`
+			`Failed to update Cue event status (id=${id}, status=${status}): ${errorText(err)}`
 		);
 		captureException(err, { operation: 'safeUpdateCueEventStatus', id, status });
 	}
@@ -2541,10 +2525,7 @@ export function safePersistQueuedEvent(record: CueQueuedEventRecord): void {
 	try {
 		persistQueuedEvent(record);
 	} catch (err) {
-		log(
-			'warn',
-			`Failed to persist queued event (id=${record.id}): ${err instanceof Error ? err.message : String(err)}`
-		);
+		log('warn', `Failed to persist queued event (id=${record.id}): ${errorText(err)}`);
 		// Strip prompt + payload before reporting - they may carry user content.
 		const sanitized = {
 			id: record.id,
@@ -2651,7 +2632,7 @@ export function safePersistFanInSource(record: CueFanInStateRecord): void {
 	} catch (err) {
 		log(
 			'warn',
-			`Failed to persist fan-in progress (${record.subscriptionName}): ${err instanceof Error ? err.message : String(err)}`
+			`Failed to persist fan-in progress (${record.subscriptionName}): ${errorText(err)}`
 		);
 		// Ids and sizes only: the output may carry user content.
 		captureException(err, {
@@ -2671,10 +2652,7 @@ export function safeRemoveFanInState(ownerSessionId: string, subscriptionName: s
 	try {
 		removeFanInState(ownerSessionId, subscriptionName);
 	} catch (err) {
-		log(
-			'warn',
-			`Failed to remove fan-in progress (${subscriptionName}): ${err instanceof Error ? err.message : String(err)}`
-		);
+		log('warn', `Failed to remove fan-in progress (${subscriptionName}): ${errorText(err)}`);
 		captureException(err, {
 			operation: 'safeRemoveFanInState',
 			ownerSessionId,
@@ -2688,10 +2666,7 @@ export function safeRemoveQueuedEvent(id: string): void {
 	try {
 		removeQueuedEvent(id);
 	} catch (err) {
-		log(
-			'warn',
-			`Failed to remove queued event (id=${id}): ${err instanceof Error ? err.message : String(err)}`
-		);
+		log('warn', `Failed to remove queued event (id=${id}): ${errorText(err)}`);
 		captureException(err, { operation: 'safeRemoveQueuedEvent', id });
 	}
 }
@@ -2718,10 +2693,7 @@ export function insertTelemetryEvent(id: string, eventJson: string): void {
 			`INSERT OR REPLACE INTO cue_telemetry_outbox (id, event_json, created_at) VALUES (?, ?, ?)`
 		).run(id, eventJson, Date.now());
 	} catch (err) {
-		log(
-			'warn',
-			`Failed to insert telemetry event (id=${id}): ${err instanceof Error ? err.message : String(err)}`
-		);
+		log('warn', `Failed to insert telemetry event (id=${id}): ${errorText(err)}`);
 	}
 }
 

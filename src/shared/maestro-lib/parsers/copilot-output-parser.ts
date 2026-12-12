@@ -25,9 +25,9 @@
  */
 
 import type { ToolType, AgentError } from '../../types';
-import type { AgentOutputParser, ParsedEvent } from './agent-output-parser';
+import type { ParsedEvent } from './agent-output-parser';
 import type { CallTimingSignal } from '../../tokenSpeed';
-import { getErrorPatterns, matchErrorPattern, stripJsonEventLines } from './error-patterns';
+import { BaseOutputParser, extractNestedErrorMessage } from './base-output-parser';
 
 interface CopilotToolRequest {
 	toolCallId?: string;
@@ -94,19 +94,6 @@ function extractTextValue(value: unknown): string {
 	return '';
 }
 
-/** Extract a human-readable error message from a string or { message } object. */
-function extractErrorText(value: unknown): string | null {
-	if (!value) return null;
-	if (typeof value === 'string' && value.trim()) return value.trim();
-	if (typeof value === 'object' && value !== null) {
-		const message = (value as { message?: string }).message;
-		if (typeof message === 'string' && message.trim()) {
-			return message.trim();
-		}
-	}
-	return null;
-}
-
 /** Extract tool output text from a Copilot tool execution result. */
 function extractToolOutput(result: CopilotToolExecutionResult | undefined): string {
 	if (!result) return '';
@@ -120,7 +107,7 @@ function extractToolOutput(result: CopilotToolExecutionResult | undefined): stri
  * names across execution_start/complete events, and detects agent errors
  * from structured error events and non-zero exit codes.
  */
-export class CopilotOutputParser implements AgentOutputParser {
+export class CopilotOutputParser extends BaseOutputParser {
 	readonly agentId: ToolType = 'copilot-cli';
 
 	private toolNames = new Map<string, string>();
@@ -128,23 +115,6 @@ export class CopilotOutputParser implements AgentOutputParser {
 	 *  Used to dedupe the `assistant.reasoning` summary against its preceding
 	 *  delta stream. */
 	private turnHadReasoningDeltas = false;
-
-	/** Parse a single JSON line from Copilot's JSONL output stream. */
-	parseJsonLine(line: string): ParsedEvent | null {
-		if (!line.trim()) {
-			return null;
-		}
-
-		try {
-			return this.parseJsonObject(JSON.parse(line));
-		} catch {
-			return {
-				type: 'text',
-				text: line,
-				raw: line,
-			};
-		}
-	}
 
 	/** Parse an already-deserialized JSON object into a normalized ParsedEvent. */
 	parseJsonObject(parsed: unknown): ParsedEvent | null {
@@ -197,7 +167,8 @@ export class CopilotOutputParser implements AgentOutputParser {
 				return {
 					type: 'error',
 					text:
-						extractErrorText(msg.error || msg.data?.error || msg.data?.message) || 'Unknown error',
+						extractNestedErrorMessage(msg.error || msg.data?.error || msg.data?.message)?.trim() ||
+						'Unknown error',
 					raw: msg,
 				};
 			default:
@@ -410,7 +381,7 @@ export class CopilotOutputParser implements AgentOutputParser {
 		const toolName = (callId && this.toolNames.get(callId)) || msg.data?.toolName || undefined;
 		const success = msg.data?.success !== false;
 		const toolOutput = extractToolOutput(msg.data?.result);
-		const errorOutput = extractErrorText(msg.data?.error);
+		const errorOutput = extractNestedErrorMessage(msg.data?.error)?.trim() ?? null;
 
 		if (callId) {
 			this.toolNames.delete(callId);
@@ -473,7 +444,7 @@ export class CopilotOutputParser implements AgentOutputParser {
 	}
 
 	/** Check whether a parsed event represents a completed agent response. */
-	isResultMessage(event: ParsedEvent): boolean {
+	override isResultMessage(event: ParsedEvent): boolean {
 		if (event.type !== 'result') return false;
 
 		// Treat any final_answer event as a result, including empty ones (tool-only responses)
@@ -489,7 +460,7 @@ export class CopilotOutputParser implements AgentOutputParser {
 	}
 
 	/** Extract the Copilot session ID from a parsed event, if present. */
-	extractSessionId(event: ParsedEvent): string | null {
+	override extractSessionId(event: ParsedEvent): string | null {
 		if (event.sessionId) return event.sessionId;
 
 		const raw = event.raw as CopilotRawMessage | undefined;
@@ -516,33 +487,6 @@ export class CopilotOutputParser implements AgentOutputParser {
 		return { kind: 'end', inputTokens: 0, outputTokens };
 	}
 
-	/** Extract usage/token statistics from a parsed event. */
-	extractUsage(event: ParsedEvent): ParsedEvent['usage'] | null {
-		return event.usage || null;
-	}
-
-	/** Extract slash commands from events. Returns null - Copilot slash commands are interactive-only. */
-	extractSlashCommands(_event: ParsedEvent): string[] | null {
-		return null;
-	}
-
-	/** Detect agent errors from a raw JSON line string. */
-	detectErrorFromLine(line: string): AgentError | null {
-		if (!line.trim()) {
-			return null;
-		}
-
-		try {
-			const error = this.detectErrorFromParsed(JSON.parse(line));
-			if (error) {
-				error.raw = { ...(error.raw as Record<string, unknown>), errorLine: line };
-			}
-			return error;
-		} catch {
-			return null;
-		}
-	}
-
 	/** Detect agent errors from an already-parsed JSON object. Skips bare exit codes to allow detectErrorFromExit to classify with full context. */
 	detectErrorFromParsed(parsed: unknown): AgentError | null {
 		if (!parsed || typeof parsed !== 'object') {
@@ -554,7 +498,9 @@ export class CopilotOutputParser implements AgentOutputParser {
 			return null;
 		}
 
-		const errorText = extractErrorText(msg.error) || extractErrorText(msg.data?.error);
+		const errorText =
+			extractNestedErrorMessage(msg.error)?.trim() ||
+			extractNestedErrorMessage(msg.data?.error)?.trim();
 
 		// Do NOT synthesize an error for bare non-zero exit codes.
 		// Returning null here lets detectErrorFromExit() run with full
@@ -563,59 +509,6 @@ export class CopilotOutputParser implements AgentOutputParser {
 			return null;
 		}
 
-		const patterns = getErrorPatterns(this.agentId);
-		const match = matchErrorPattern(patterns, errorText);
-
-		if (match) {
-			return {
-				type: match.type,
-				message: match.message,
-				recoverable: match.recoverable,
-				agentId: this.agentId,
-				timestamp: Date.now(),
-				parsedJson: parsed,
-			};
-		}
-
-		return {
-			type: 'unknown',
-			message: errorText,
-			recoverable: true,
-			agentId: this.agentId,
-			timestamp: Date.now(),
-			parsedJson: parsed,
-		};
-	}
-
-	/** Detect agent errors from process exit code and stderr/stdout content. */
-	detectErrorFromExit(exitCode: number, stderr: string, stdout: string): AgentError | null {
-		if (exitCode === 0) {
-			return null;
-		}
-
-		// JSON event lines were classified as they streamed; see stripJsonEventLines.
-		const combined = `${stderr}\n${stripJsonEventLines(stdout)}`;
-		const patterns = getErrorPatterns(this.agentId);
-		const match = matchErrorPattern(patterns, combined);
-
-		if (match) {
-			return {
-				type: match.type,
-				message: match.message,
-				recoverable: match.recoverable,
-				agentId: this.agentId,
-				timestamp: Date.now(),
-				raw: { exitCode, stderr, stdout },
-			};
-		}
-
-		return {
-			type: 'agent_crashed',
-			message: `Agent exited with code ${exitCode}`,
-			recoverable: true,
-			agentId: this.agentId,
-			timestamp: Date.now(),
-			raw: { exitCode, stderr, stdout },
-		};
+		return this.classifyErrorText(errorText, { parsedJson: parsed });
 	}
 }

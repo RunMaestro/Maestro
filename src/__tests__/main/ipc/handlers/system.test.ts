@@ -15,6 +15,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
 import { ipcMain, dialog, shell, clipboard, nativeImage, BrowserWindow, App } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import Store from 'electron-store';
 import {
 	registerSystemHandlers,
@@ -22,38 +23,9 @@ import {
 } from '../../../../main/ipc/handlers/system';
 
 // Mock electron modules
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		on: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	dialog: {
-		showOpenDialog: vi.fn(),
-		showSaveDialog: vi.fn(),
-	},
-	shell: {
-		openExternal: vi.fn(),
-		openPath: vi.fn(),
-		showItemInFolder: vi.fn(),
-		trashItem: vi.fn(),
-	},
-	BrowserWindow: {
-		getFocusedWindow: vi.fn(),
-	},
-	app: {
-		getVersion: vi.fn(),
-		getPath: vi.fn(),
-	},
-	clipboard: {
-		writeImage: vi.fn(),
-		readImage: vi.fn(),
-	},
-	nativeImage: {
-		createFromDataURL: vi.fn(),
-		createFromBuffer: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock logger
 vi.mock('../../../../main/utils/logger', () => ({
@@ -170,7 +142,8 @@ import * as fsSync from 'fs';
 import { INSTALL_DIR_SYNC_PATH_ERROR } from '../../../../shared/syncPath';
 
 describe('system IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockMainWindow: any;
 	let mockApp: any;
 	let mockSettingsStore: any;
@@ -185,12 +158,7 @@ describe('system IPC handlers', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mockIsLinux.mockReturnValue(false);
-
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Setup mock main window
 		mockMainWindow = {

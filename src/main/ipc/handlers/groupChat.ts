@@ -36,7 +36,11 @@ import {
 } from '../../group-chat/group-chat-storage';
 
 // Group chat history type
-import { mentionMatches, type GroupChatHistoryEntry } from '../../../shared/group-chat-types';
+import {
+	mentionMatches,
+	type GroupChatHistoryEntry,
+	type GroupChatState,
+} from '../../../shared/group-chat-types';
 
 // Group chat log imports
 import { appendToLog, readLog, saveImage, GroupChatMessage } from '../../group-chat/group-chat-log';
@@ -196,9 +200,9 @@ function findParticipantSourceSession(participant: ParticipantRef) {
 }
 
 /**
- * Group chat state type
+ * Group chat state type (canonical definition in shared/group-chat-types.ts)
  */
-export type GroupChatState = 'idle' | 'moderator-thinking' | 'agent-working';
+export type { GroupChatState };
 
 /**
  * Agent error categories that describe the user's account or connection, not

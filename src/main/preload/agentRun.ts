@@ -1,18 +1,9 @@
 import { ipcRenderer } from 'electron';
-import type { AgentRun, AgentRunEvent, AgentRunStatus } from '../../shared/agent-run';
-import type { Campaign, CampaignStatus } from '../../shared/campaign';
+import type { AgentRun, AgentRunEvent } from '../../shared/agent-run';
+import type { Campaign } from '../../shared/campaign';
+import type { AgentRunListOptions, CampaignListOptions } from '../../shared/ipcContractTypes';
 
-export interface AgentRunListOptions {
-	status?: AgentRunStatus;
-	campaign?: string;
-	limit?: number;
-	offset?: number;
-}
-
-export interface CampaignListOptions {
-	status?: CampaignStatus;
-	limit?: number;
-}
+export type { AgentRunListOptions, CampaignListOptions };
 
 export interface AgentRunListResponse {
 	success: boolean;

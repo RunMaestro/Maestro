@@ -41,6 +41,7 @@ import { logger } from '../../utils/logger';
 import { trackShortcutUsage } from '../../utils/shortcutTracking';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { createHistorySearchMatcher, visibleHistoryEntryTypes } from '../../../shared/history';
+import type { UnifiedHistoryEntry } from '../../../shared/directorNotesTypes';
 import type { ResumeSessionOptions } from '../../hooks/agent/useAgentSessionManagement';
 
 /** Page size for progressive loading */
@@ -51,11 +52,6 @@ const SEARCH_DEBOUNCE_MS = 250;
 
 /** Distance from bottom (in px) at which to trigger loading the next page */
 const SCROLL_LOAD_THRESHOLD = 500;
-
-interface UnifiedHistoryEntry extends HistoryEntry {
-	agentName?: string;
-	sourceSessionId?: string;
-}
 
 export interface UnifiedHistoryTabProps {
 	theme: Theme;
@@ -676,7 +672,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 		const openDetailModal = useCallback(
 			(entry: HistoryEntry, index: number) => {
 				setSelectedIndex(index);
-				setDetailModalEntry(entry);
+				setDetailModalEntry(entry as UnifiedHistoryEntry);
 			},
 			[setSelectedIndex]
 		);
@@ -907,7 +903,7 @@ export const UnifiedHistoryTab = forwardRef<TabFocusHandle, UnifiedHistoryTabPro
 						currentIndex={selectedIndex}
 						onNavigate={(entry, index) => {
 							setSelectedIndex(index);
-							setDetailModalEntry(entry);
+							setDetailModalEntry(entry as UnifiedHistoryEntry);
 							virtualizer.scrollToIndex(index, { align: 'center', behavior: 'smooth' });
 						}}
 						fileTree={fileTree}

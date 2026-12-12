@@ -53,9 +53,6 @@ afterAll(async () => {
 	await fs.rm(fixtureRoot, { recursive: true, force: true });
 });
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
 vi.mock('../../../main/utils/sentry', () => ({
 	captureException: vi.fn(),
 	captureMessage: vi.fn(),

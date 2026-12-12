@@ -12,7 +12,7 @@ import fs from 'fs';
 import path from 'path';
 import Store from 'electron-store';
 import { logger } from '../../utils/logger';
-import { createIpcHandler, CreateHandlerOptions } from '../../utils/ipcHandler';
+import { createIpcHandler, createHandlerOpts } from '../../utils/ipcHandler';
 import { createSafeSend } from '../../utils/safe-send';
 import {
 	generateDebugPackage,
@@ -40,11 +40,7 @@ const execFileAsync = promisify(execFile);
 const LOG_CONTEXT = '[DebugPackage]';
 
 // Helper to create handler options with consistent context
-const handlerOpts = (operation: string, logSuccess = true): CreateHandlerOptions => ({
-	context: LOG_CONTEXT,
-	operation,
-	logSuccess,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 /**
  * Dependencies required for debug handler registration

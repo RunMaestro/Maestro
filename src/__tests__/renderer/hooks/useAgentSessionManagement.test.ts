@@ -10,12 +10,6 @@ import { createMockAITab } from '../../helpers/mockTab';
 import { resetStore } from '../../helpers/resetStores';
 import type { NativeSessionBinding } from '../../../shared/maestro-lib/agents/providerSwap';
 
-type MaestroHistoryApi = typeof window.maestro.history;
-
-type MaestroAgentSessionsApi = typeof window.maestro.agentSessions;
-
-type MaestroClaudeApi = typeof window.maestro.claude;
-
 const createMockTab = (overrides: Partial<AITab> = {}): AITab =>
 	createMockAITab({
 		createdAt: 1700000000000,
@@ -44,8 +38,6 @@ function seedActiveSession(session: Session | null) {
 }
 
 describe('useAgentSessionManagement', () => {
-	const originalMaestro = { ...window.maestro };
-
 	const createRightPanelRef = (): RefObject<RightPanelHandle | null> =>
 		({ current: { refreshHistoryPanel: vi.fn() } }) as RefObject<RightPanelHandle | null>;
 
@@ -53,32 +45,15 @@ describe('useAgentSessionManagement', () => {
 		vi.clearAllMocks();
 		resetStore(useSessionStore);
 
-		window.maestro = {
-			...window.maestro,
-			history: {
-				add: vi.fn().mockResolvedValue(true),
-				getAll: vi.fn().mockResolvedValue([]),
-				clear: vi.fn().mockResolvedValue(true),
-				delete: vi.fn().mockResolvedValue(true),
-				update: vi.fn().mockResolvedValue(true),
-				getFilePath: vi.fn().mockResolvedValue(null),
-				listSessions: vi.fn().mockResolvedValue([]),
-				onExternalChange: vi.fn().mockReturnValue(() => {}),
-				reload: vi.fn().mockResolvedValue(true),
-			} satisfies MaestroHistoryApi,
-			agentSessions: {
-				...window.maestro.agentSessions,
-				read: vi.fn().mockResolvedValue({ messages: [], total: 0, hasMore: false }),
-			} satisfies MaestroAgentSessionsApi,
-			claude: {
-				...window.maestro.claude,
-				getSessionOrigins: vi.fn().mockResolvedValue({}),
-			} satisfies MaestroClaudeApi,
-		};
-	});
-
-	afterEach(() => {
-		Object.assign(window.maestro, originalMaestro);
+		vi.mocked(window.maestro.history.add)
+			.mockReset()
+			.mockResolvedValue(true as never);
+		vi.mocked(window.maestro.agentSessions.read)
+			.mockReset()
+			.mockResolvedValue({ messages: [], total: 0, hasMore: false } as never);
+		vi.mocked(window.maestro.claude.getSessionOrigins)
+			.mockReset()
+			.mockResolvedValue({} as never);
 	});
 
 	it('adds history entries using active session metadata', async () => {

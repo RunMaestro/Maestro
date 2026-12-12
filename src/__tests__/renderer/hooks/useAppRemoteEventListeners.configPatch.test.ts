@@ -12,21 +12,18 @@ import { useAppRemoteEventListeners } from '../../../renderer/hooks/remote/useAp
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import type { Session } from '../../../renderer/types';
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
+import { createMockSession } from '../../helpers/mockSession';
 
 const RESPONSE_CHANNEL = 'remote:updateSessionConfig:response:test';
 
-function makeSession(overrides: Partial<Session> = {}): Session {
-	return {
-		id: 'session-1',
+const makeSession = (overrides: Partial<Session> = {}): Session =>
+	createMockSession({
 		name: 'Agent',
-		toolType: 'claude-code',
 		projectRoot: '/project',
 		cwd: '/project',
-		aiTabs: [],
-		activeTabId: null,
+		activeTabId: null as unknown as string,
 		...overrides,
-	} as unknown as Session;
-}
+	});
 
 /** Only the deps this branch actually touches; the rest are inert spies. */
 function makeDeps(session: Session) {

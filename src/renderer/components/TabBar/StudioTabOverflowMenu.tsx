@@ -1,9 +1,6 @@
-import React, { memo, useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { createPortal } from 'react-dom';
+import React, { memo, useCallback, useRef, useState } from 'react';
 import type { Theme } from '../../types';
-import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
-import { useEventListener } from '../../hooks/utils/useEventListener';
-import { useAnchoredMenuPosition } from '../../hooks/ui/useAnchoredMenuPosition';
+import { AnchoredMenuPopover } from '../ui/AnchoredMenuPopover';
 
 /** One tab that does not fit in the strip, named the way its chip names it. */
 export interface StudioTabOverflowItem {
@@ -22,119 +19,6 @@ interface StudioTabOverflowMenuProps {
 }
 
 const MENU_MIN_WIDTH = 200;
-
-interface TabOverflowPopoverProps {
-	theme: Theme;
-	items: StudioTabOverflowItem[];
-	label: string;
-	anchorRef: RefObject<HTMLButtonElement | null>;
-	onClose: () => void;
-	onSelect: (tabId: string) => void;
-}
-
-function TabOverflowPopover({
-	theme,
-	items,
-	label,
-	anchorRef,
-	onClose,
-	onSelect,
-}: TabOverflowPopoverProps) {
-	const menuRef = useRef<HTMLDivElement>(null);
-	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(menuRef, anchorRef, {
-		gap: 4,
-		placement: 'below',
-		align: 'end',
-		contentKey: items.length,
-	});
-
-	useEventListener(
-		'mousedown',
-		(e) => {
-			const target = e.target as Node;
-			if (anchorRef.current?.contains(target)) return;
-			if (menuRef.current?.contains(target)) return;
-			onClose();
-		},
-		{ target: document }
-	);
-
-	// Focus the first tab when the menu opens so the arrow keys work at once.
-	useEffect(() => {
-		const frame = requestAnimationFrame(() => {
-			menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
-		});
-		return () => cancelAnimationFrame(frame);
-	}, []);
-
-	const handleMenuKeyDown = useCallback(
-		(e: React.KeyboardEvent<HTMLDivElement>) => {
-			if (e.key === 'Escape') {
-				e.preventDefault();
-				e.stopPropagation();
-				onClose();
-				anchorRef.current?.focus();
-				return;
-			}
-			if (e.key === 'Tab') {
-				onClose();
-				return;
-			}
-			const rows = Array.from(
-				menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []
-			);
-			if (rows.length === 0) return;
-			const current = rows.indexOf(document.activeElement as HTMLButtonElement);
-			let next = -1;
-			if (e.key === 'ArrowDown') next = current < 0 ? 0 : (current + 1) % rows.length;
-			else if (e.key === 'ArrowUp') next = current <= 0 ? rows.length - 1 : current - 1;
-			else if (e.key === 'Home') next = 0;
-			else if (e.key === 'End') next = rows.length - 1;
-			if (next < 0) return;
-			e.preventDefault();
-			rows[next].focus();
-		},
-		[anchorRef, onClose]
-	);
-
-	return createPortal(
-		<div
-			ref={menuRef}
-			role="menu"
-			aria-label={label}
-			data-studio-tab-overflow-menu
-			className="fixed z-50 rounded-lg overflow-x-hidden overflow-y-auto py-1 outline-none"
-			style={{
-				left,
-				top,
-				maxHeight,
-				opacity: ready ? 1 : 0,
-				...elevatedSurfaceStyle(theme),
-				minWidth: MENU_MIN_WIDTH,
-				maxWidth: 320,
-			}}
-			onKeyDown={handleMenuKeyDown}
-		>
-			{items.map((item) => (
-				<button
-					key={item.id}
-					type="button"
-					role="menuitem"
-					className="flex items-center w-full px-3 py-1.5 text-sm text-left outline-none hover:bg-white/10 focus:bg-white/10 transition-colors"
-					style={{ color: theme.colors.textMain }}
-					title={item.label}
-					onClick={() => {
-						onClose();
-						onSelect(item.id);
-					}}
-				>
-					<span className="truncate">{item.label}</span>
-				</button>
-			))}
-		</div>,
-		document.body
-	);
-}
 
 /**
  * Studio only: the "+N" button beside the new-tab "+" and its menu of the tabs
@@ -181,14 +65,34 @@ export const StudioTabOverflowMenu = memo(function StudioTabOverflowMenu({
 			</div>
 
 			{open && (
-				<TabOverflowPopover
+				<AnchoredMenuPopover
 					theme={theme}
-					items={items}
-					label={label}
 					anchorRef={btnRef}
 					onClose={close}
-					onSelect={onSelect}
-				/>
+					ariaLabel={label}
+					contentKey={items.length}
+					minWidth={MENU_MIN_WIDTH}
+					maxWidth={320}
+					className="overflow-x-hidden"
+					data-studio-tab-overflow-menu
+				>
+					{items.map((item) => (
+						<button
+							key={item.id}
+							type="button"
+							role="menuitem"
+							className="flex items-center w-full px-3 py-1.5 text-sm text-left outline-none hover:bg-white/10 focus:bg-white/10 transition-colors"
+							style={{ color: theme.colors.textMain }}
+							title={item.label}
+							onClick={() => {
+								close();
+								onSelect(item.id);
+							}}
+						>
+							<span className="truncate">{item.label}</span>
+						</button>
+					))}
+				</AnchoredMenuPopover>
 			)}
 		</>
 	);

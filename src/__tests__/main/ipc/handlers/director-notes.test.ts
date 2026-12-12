@@ -10,6 +10,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerDirectorNotesHandlers } from '../../../../main/ipc/handlers/director-notes';
 import {
 	HistoryBucketCache,
@@ -27,18 +28,11 @@ import {
 
 // Mock electron's ipcMain. `app` is needed because the shared-history collector
 // materializes its cross-host corpus into userData for the synopsis agent.
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	app: {
-		getPath: vi.fn(() => '/tmp/maestro-test-userdata'),
-	},
-	BrowserWindow: {
-		getAllWindows: vi.fn(() => []),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		app: { getPath: vi.fn(() => '/tmp/maestro-test-userdata') },
+	})
+);
 
 // Mock the history-manager module
 vi.mock('../../../../main/history-manager', () => ({
@@ -111,7 +105,8 @@ vi.mock('../../../../main/prompt-manager', () => ({
 }));
 
 describe('director-notes IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockHistoryManager: Partial<HistoryManager>;
 	let mockProcessManager: any;
 	let mockAgentDetector: any;
@@ -164,11 +159,7 @@ describe('director-notes IPC handlers', () => {
 			get: vi.fn().mockReturnValue([]),
 		});
 
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Register handlers with mock dependencies
 		registerDirectorNotesHandlers({

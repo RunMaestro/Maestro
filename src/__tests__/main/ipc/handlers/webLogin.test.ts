@@ -9,16 +9,11 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
-const registeredHandlers = new Map<string, (...args: any[]) => any>();
-
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn((channel: string, handler: (...args: any[]) => any) => {
-			registeredHandlers.set(channel, handler);
-		}),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 vi.mock('../../../../main/utils/logger', () => ({
 	logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() },
@@ -47,16 +42,14 @@ const USER = {
 };
 
 /** Invoke a registered channel with the synthetic event ipcMain would pass. */
-function invoke(channel: string, ...args: unknown[]): Promise<any> {
-	const handler = registeredHandlers.get(channel);
-	if (!handler) throw new Error(`channel not registered: ${channel}`);
-	return handler({}, ...args);
-}
+const ipc = createIpcMainHarness(ipcMain);
+const registeredHandlers = ipc.handlers;
+const invoke = (channel: string, ...args: unknown[]): Promise<any> => ipc.invoke(channel, ...args);
 
 describe('web login handlers', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		registeredHandlers.clear();
+		ipc.clear();
 		store.listUsers.mockReturnValue([USER]);
 		store.createUser.mockResolvedValue(USER);
 		store.setPassword.mockResolvedValue(undefined);

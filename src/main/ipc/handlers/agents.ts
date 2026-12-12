@@ -44,18 +44,14 @@ import {
 } from '../../agents/claude-slash-command-probe';
 import { logger } from '../../utils/logger';
 import { getWhichCommand } from '../../../shared/platformDetection';
-import {
-	withIpcErrorLogging,
-	requireDependency,
-	CreateHandlerOptions,
-} from '../../utils/ipcHandler';
+import { withIpcErrorLogging, requireDependency, createHandlerOpts } from '../../utils/ipcHandler';
 import {
 	agentEnvOverRemote,
 	buildSshCommand,
 	execSshCommand,
 	RemoteCommandOptions,
 } from '../../utils/ssh-command-builder';
-import { stripAnsi } from '../../utils/stripAnsi';
+import { stripAnsiCodes as stripAnsi } from '../../../shared/stringUtils';
 import { readDirRemote, readFileRemote } from '../../utils/remote-fs';
 import { createTtlPromiseCache } from '../../utils/ttl-promise-cache';
 import { shellEscapeRemotePath } from '../../utils/shell-escape';
@@ -138,14 +134,8 @@ import { customPathsFromAgentConfigs } from '../../agents/agent-config-lookup';
 const LOG_CONTEXT = '[AgentDetector]';
 const CONFIG_LOG_CONTEXT = '[AgentConfig]';
 
-// Helper to create handler options with consistent context
-const handlerOpts = (
-	operation: string,
-	context = LOG_CONTEXT
-): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context,
-	operation,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
+const configHandlerOpts = createHandlerOpts(CONFIG_LOG_CONTEXT);
 
 /** Canonical key for a configured auth path, or `null` when the value names no path. */
 type AuthPathResolver = (env: NodeJS.ProcessEnv) => string | null;
@@ -1505,7 +1495,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	// Merges stored config with defaults from agent's configOptions
 	ipcMain.handle(
 		'agents:getConfig',
-		withIpcErrorLogging(handlerOpts('getConfig', CONFIG_LOG_CONTEXT), async (agentId: string) => {
+		withIpcErrorLogging(configHandlerOpts('getConfig'), async (agentId: string) => {
 			const allConfigs = agentConfigsStore.get('configs', {});
 			const storedConfig = allConfigs[agentId] || {};
 
@@ -1529,7 +1519,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	ipcMain.handle(
 		'agents:setConfig',
 		withIpcErrorLogging(
-			handlerOpts('setConfig', CONFIG_LOG_CONTEXT),
+			configHandlerOpts('setConfig'),
 			async (agentId: string, config: Record<string, unknown>) => {
 				const allConfigs = agentConfigsStore.get('configs', {});
 				allConfigs[agentId] = config;
@@ -1551,7 +1541,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	ipcMain.handle(
 		'agents:getConfigValue',
 		withIpcErrorLogging(
-			handlerOpts('getConfigValue', CONFIG_LOG_CONTEXT),
+			configHandlerOpts('getConfigValue'),
 			async (agentId: string, key: string) => {
 				const allConfigs = agentConfigsStore.get('configs', {});
 				const agentConfig = allConfigs[agentId] || {};
@@ -1573,7 +1563,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	ipcMain.handle(
 		'agents:setConfigValue',
 		withIpcErrorLogging(
-			handlerOpts('setConfigValue', CONFIG_LOG_CONTEXT),
+			configHandlerOpts('setConfigValue'),
 			async (agentId: string, key: string, value: unknown) => {
 				const allConfigs = agentConfigsStore.get('configs', {});
 				if (!allConfigs[agentId]) {
@@ -1594,7 +1584,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	ipcMain.handle(
 		'agents:setCustomPath',
 		withIpcErrorLogging(
-			handlerOpts('setCustomPath', CONFIG_LOG_CONTEXT),
+			configHandlerOpts('setCustomPath'),
 			async (agentId: string, customPath: string | null) => {
 				const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
 
@@ -1624,19 +1614,16 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	// Get custom path for an agent
 	ipcMain.handle(
 		'agents:getCustomPath',
-		withIpcErrorLogging(
-			handlerOpts('getCustomPath', CONFIG_LOG_CONTEXT),
-			async (agentId: string) => {
-				const allConfigs = agentConfigsStore.get('configs', {});
-				return allConfigs[agentId]?.customPath || null;
-			}
-		)
+		withIpcErrorLogging(configHandlerOpts('getCustomPath'), async (agentId: string) => {
+			const allConfigs = agentConfigsStore.get('configs', {});
+			return allConfigs[agentId]?.customPath || null;
+		})
 	);
 
 	// Get all custom paths for agents
 	ipcMain.handle(
 		'agents:getAllCustomPaths',
-		withIpcErrorLogging(handlerOpts('getAllCustomPaths', CONFIG_LOG_CONTEXT), async () => {
+		withIpcErrorLogging(configHandlerOpts('getAllCustomPaths'), async () => {
 			return customPathsFromAgentConfigs(agentConfigsStore.get('configs', {}));
 		})
 	);
@@ -1645,7 +1632,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	ipcMain.handle(
 		'agents:setCustomArgs',
 		withIpcErrorLogging(
-			handlerOpts('setCustomArgs', CONFIG_LOG_CONTEXT),
+			configHandlerOpts('setCustomArgs'),
 			async (agentId: string, customArgs: string | null) => {
 				const allConfigs = agentConfigsStore.get('configs', {});
 				if (!allConfigs[agentId]) {
@@ -1669,19 +1656,16 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	// Get custom CLI arguments for an agent
 	ipcMain.handle(
 		'agents:getCustomArgs',
-		withIpcErrorLogging(
-			handlerOpts('getCustomArgs', CONFIG_LOG_CONTEXT),
-			async (agentId: string) => {
-				const allConfigs = agentConfigsStore.get('configs', {});
-				return allConfigs[agentId]?.customArgs || null;
-			}
-		)
+		withIpcErrorLogging(configHandlerOpts('getCustomArgs'), async (agentId: string) => {
+			const allConfigs = agentConfigsStore.get('configs', {});
+			return allConfigs[agentId]?.customArgs || null;
+		})
 	);
 
 	// Get all custom CLI arguments for agents
 	ipcMain.handle(
 		'agents:getAllCustomArgs',
-		withIpcErrorLogging(handlerOpts('getAllCustomArgs', CONFIG_LOG_CONTEXT), async () => {
+		withIpcErrorLogging(configHandlerOpts('getAllCustomArgs'), async () => {
 			const allConfigs = agentConfigsStore.get('configs', {});
 			const customArgs: Record<string, string> = {};
 			for (const [agentId, config] of Object.entries(allConfigs)) {
@@ -1697,7 +1681,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	ipcMain.handle(
 		'agents:setCustomEnvVars',
 		withIpcErrorLogging(
-			handlerOpts('setCustomEnvVars', CONFIG_LOG_CONTEXT),
+			configHandlerOpts('setCustomEnvVars'),
 			async (agentId: string, customEnvVars: Record<string, string> | null) => {
 				const allConfigs = agentConfigsStore.get('configs', {});
 				if (!allConfigs[agentId]) {
@@ -1723,19 +1707,16 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	// Get custom environment variables for an agent
 	ipcMain.handle(
 		'agents:getCustomEnvVars',
-		withIpcErrorLogging(
-			handlerOpts('getCustomEnvVars', CONFIG_LOG_CONTEXT),
-			async (agentId: string) => {
-				const allConfigs = agentConfigsStore.get('configs', {});
-				return allConfigs[agentId]?.customEnvVars || null;
-			}
-		)
+		withIpcErrorLogging(configHandlerOpts('getCustomEnvVars'), async (agentId: string) => {
+			const allConfigs = agentConfigsStore.get('configs', {});
+			return allConfigs[agentId]?.customEnvVars || null;
+		})
 	);
 
 	// Get all custom environment variables for agents
 	ipcMain.handle(
 		'agents:getAllCustomEnvVars',
-		withIpcErrorLogging(handlerOpts('getAllCustomEnvVars', CONFIG_LOG_CONTEXT), async () => {
+		withIpcErrorLogging(configHandlerOpts('getAllCustomEnvVars'), async () => {
 			const allConfigs = agentConfigsStore.get('configs', {});
 			const customEnvVars: Record<string, Record<string, string>> = {};
 			for (const [agentId, config] of Object.entries(allConfigs)) {
@@ -1757,40 +1738,37 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	// config directories can trigger provider OAuth flows when sampled.
 	ipcMain.handle(
 		'agents:getKnownAuthDirs',
-		withIpcErrorLogging(
-			handlerOpts('getKnownAuthDirs', CONFIG_LOG_CONTEXT),
-			async (): Promise<KnownAuthDirs> => {
-				const allConfigs = agentConfigsStore.get('configs', {});
-				// Live agents only: a dormant Pianola (flag off) contributes nothing.
-				const sessions = filterLiveAgents(
-					sessionsStore?.get('sessions', []) ?? [],
-					settingsStore?.get('encoreFeatures')
-				);
-				return {
-					claudeConfigDirs: collectKnownAuthPaths(
-						getCustomEnvVars(allConfigs['claude-code']),
-						sessions,
-						'claude-code',
-						'CLAUDE_CONFIG_DIR',
-						resolveConfigDirKey
-					),
-					codexHomes: collectKnownAuthPaths(
-						getCustomEnvVars(allConfigs.codex),
-						sessions,
-						'codex',
-						'CODEX_HOME',
-						resolveCodexHomeKey
-					),
-					grokHomes: collectKnownAuthPaths(
-						getCustomEnvVars(allConfigs.grok),
-						sessions,
-						'grok',
-						'GROK_HOME',
-						resolveGrokHomeKey
-					),
-				};
-			}
-		)
+		withIpcErrorLogging(configHandlerOpts('getKnownAuthDirs'), async (): Promise<KnownAuthDirs> => {
+			const allConfigs = agentConfigsStore.get('configs', {});
+			// Live agents only: a dormant Pianola (flag off) contributes nothing.
+			const sessions = filterLiveAgents(
+				sessionsStore?.get('sessions', []) ?? [],
+				settingsStore?.get('encoreFeatures')
+			);
+			return {
+				claudeConfigDirs: collectKnownAuthPaths(
+					getCustomEnvVars(allConfigs['claude-code']),
+					sessions,
+					'claude-code',
+					'CLAUDE_CONFIG_DIR',
+					resolveConfigDirKey
+				),
+				codexHomes: collectKnownAuthPaths(
+					getCustomEnvVars(allConfigs.codex),
+					sessions,
+					'codex',
+					'CODEX_HOME',
+					resolveCodexHomeKey
+				),
+				grokHomes: collectKnownAuthPaths(
+					getCustomEnvVars(allConfigs.grok),
+					sessions,
+					'grok',
+					'GROK_HOME',
+					resolveGrokHomeKey
+				),
+			};
+		})
 	);
 
 	// Names the user has already set, so the env-var editors can offer them back
@@ -1800,7 +1778,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	ipcMain.handle(
 		'agents:getKnownEnvVarKeys',
 		withIpcErrorLogging(
-			handlerOpts('getKnownEnvVarKeys', CONFIG_LOG_CONTEXT),
+			configHandlerOpts('getKnownEnvVarKeys'),
 			async (): Promise<KnownEnvVarKeys> => {
 				const allConfigs = agentConfigsStore.get('configs', {});
 				// Live agents only: a dormant Pianola (flag off) contributes nothing.

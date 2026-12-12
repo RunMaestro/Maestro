@@ -64,8 +64,6 @@ export const ALLOWLIST: Record<string, string> = {
 		'Confirmation dialog button: Enter confirms kill process',
 	'components/InlineWizard/WizardExitConfirmDialog.tsx':
 		'Confirmation dialog button: Enter confirms wizard exit',
-	'components/Wizard/ExistingAutoRunDocsModal.tsx':
-		'Modal confirmation button: Enter confirms auto run docs choice',
 	'components/Wizard/WizardResumeModal.tsx':
 		'Modal resume button: Enter confirms wizard resume choice',
 	'components/Wizard/screens/PhaseReviewScreen/hooks/usePhaseReviewKeyboard.ts':

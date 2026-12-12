@@ -17,7 +17,6 @@ import {
 	ChevronDown,
 	ChevronRight,
 	FileText,
-	Loader2,
 	Plus,
 	RotateCcw,
 	Trash2,
@@ -31,7 +30,9 @@ import { cueBackupService } from '../../services/cueBackup';
 import { getModalActions } from '../../stores/modalStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { captureException } from '../../utils/sentry';
-import { formatSize } from '../../../shared/formatters';
+import { formatSize, formatTimestamp, getBasename } from '../../../shared/formatters';
+import { GhostIconButton } from '../ui/GhostIconButton';
+import { Spinner } from '../ui/Spinner';
 import { GitDiffViewer } from '../GitDiffViewer';
 import { buildSyntheticGitDiff } from '../../utils/gitDiffParser';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
@@ -44,24 +45,6 @@ interface DiffViewerState {
 	title: string;
 	cwd: string;
 	diffText: string;
-}
-
-function formatTimestamp(iso: string): string {
-	try {
-		const d = new Date(iso);
-		const pad = (n: number) => String(n).padStart(2, '0');
-		return (
-			`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
-			`${pad(d.getHours())}:${pad(d.getMinutes())}`
-		);
-	} catch {
-		return iso;
-	}
-}
-
-function workspaceLabel(cwd: string): string {
-	const parts = cwd.split(/[/\\]/).filter(Boolean);
-	return parts.length > 0 ? parts[parts.length - 1] : cwd;
 }
 
 export function BackupTab({ theme }: BackupTabProps) {
@@ -317,7 +300,7 @@ export function BackupTab({ theme }: BackupTabProps) {
 							color: theme.colors.bgMain,
 						}}
 					>
-						{creating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+						{creating ? <Spinner size={16} decorative /> : <Plus className="w-4 h-4" />}
 						{creating ? 'Creating…' : 'Create Backup'}
 					</button>
 				</div>
@@ -334,7 +317,7 @@ export function BackupTab({ theme }: BackupTabProps) {
 					className="flex items-center justify-center py-12 text-sm"
 					style={{ color: theme.colors.textDim }}
 				>
-					<Loader2 className="w-4 h-4 animate-spin mr-2" />
+					<Spinner size={16} className="mr-2" decorative />
 					Loading backups…
 				</div>
 			) : totalBackups === 0 ? (
@@ -371,18 +354,17 @@ export function BackupTab({ theme }: BackupTabProps) {
 							>
 								{/* Backup row */}
 								<div className="flex items-center gap-3 px-3 py-2.5">
-									<button
+									<GhostIconButton
 										onClick={() => toggleExpanded(backup.filePath)}
-										className="p-1 rounded hover:bg-white/10 transition-colors"
-										aria-label={isExpanded ? 'Collapse' : 'Expand'}
-										style={{ color: theme.colors.textDim }}
+										ariaLabel={isExpanded ? 'Collapse' : 'Expand'}
+										color={theme.colors.textDim}
 									>
 										{isExpanded ? (
 											<ChevronDown className="w-4 h-4" />
 										) : (
 											<ChevronRight className="w-4 h-4" />
 										)}
-									</button>
+									</GhostIconButton>
 									<Archive className="w-4 h-4 shrink-0" style={{ color: theme.colors.accent }} />
 									<div className="flex-1 min-w-0">
 										<div
@@ -395,7 +377,7 @@ export function BackupTab({ theme }: BackupTabProps) {
 											className="text-xs flex items-center gap-3"
 											style={{ color: theme.colors.textDim }}
 										>
-											<span>{formatTimestamp(backup.manifest.createdAt)}</span>
+											<span>{formatTimestamp(backup.manifest.createdAt, 'datetime')}</span>
 											<span>{formatSize(backup.size)}</span>
 											<span>
 												{wsCount} workspace{wsCount === 1 ? '' : 's'}
@@ -469,7 +451,7 @@ export function BackupTab({ theme }: BackupTabProps) {
 																className="text-xs font-semibold"
 																style={{ color: theme.colors.textMain }}
 															>
-																{workspaceLabel(ws.cwd)}
+																{getBasename(ws.cwd)}
 															</span>
 															<span
 																className="text-xs-plus font-mono truncate"

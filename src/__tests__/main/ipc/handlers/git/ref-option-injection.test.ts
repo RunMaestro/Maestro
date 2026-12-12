@@ -22,21 +22,17 @@ import {
 import os from 'os';
 import path from 'path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ipcMain } from 'electron';
 import { registerReadHandlers } from '../../../../../main/ipc/handlers/git/read';
 import { registerBranchHandlers } from '../../../../../main/ipc/handlers/git/branch';
+import { createIpcMainHarness } from '../../../../helpers/mockElectron';
 
-type Handler = (event: unknown, ...args: unknown[]) => Promise<any>;
+vi.mock('electron', async () =>
+	(await import('../../../../helpers/mockElectron')).createMockElectron()
+);
 
-const { handlers } = vi.hoisted(() => ({ handlers: new Map<string, Handler>() }));
-
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: (channel: string, handler: Handler) => {
-			handlers.set(channel, handler);
-		},
-	},
-	BrowserWindow: { getAllWindows: () => [] },
-}));
+const ipc = createIpcMainHarness(ipcMain);
+const handlers = ipc.handlers;
 
 // No SSH remote: every handler runs the local git.
 vi.mock('../../../../../main/stores', () => ({ getSshRemoteById: () => undefined }));

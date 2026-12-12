@@ -15,11 +15,7 @@ import { startReleasedQueueConsult } from '../../pianola/pianola-queue-routing';
 import { ipcMain } from 'electron';
 import * as os from 'os';
 import type Store from 'electron-store';
-import {
-	withIpcErrorLogging,
-	requireDependency,
-	CreateHandlerOptions,
-} from '../../utils/ipcHandler';
+import { withIpcErrorLogging, requireDependency, createHandlerOpts } from '../../utils/ipcHandler';
 import type { ProcessManager } from '../../process-manager';
 import type { AgentDetector } from '../../agents';
 import type { SessionsData, AgentConfigsData, SettingsStoreInterface } from '../../stores/types';
@@ -41,10 +37,7 @@ import {
 
 const LOG_CONTEXT = '[CrossAgent]';
 
-const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context: LOG_CONTEXT,
-	operation,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 export interface CrossAgentHandlerDependencies {
 	getProcessManager: () => ProcessManager | null;
