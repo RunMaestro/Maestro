@@ -21,6 +21,7 @@ import {
 	type AgentTaskStatus,
 } from '../utils/agentTaskList';
 import { AgentTaskItems } from './AgentTaskItems';
+import { isImeComposing } from '../utils/ime';
 import { usePersistedToggle } from '../hooks/ui/usePersistedToggle';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { useSettingsStore } from '../stores/settingsStore';
@@ -411,6 +412,7 @@ export const AgentTaskListBar = React.memo(function AgentTaskListBar({
 								value={newTaskText}
 								onChange={(e) => setNewTaskText(e.target.value)}
 								onKeyDown={(e) => {
+									if (isImeComposing(e)) return;
 									if (e.key === 'Enter') {
 										e.preventDefault();
 										handleAddTask();

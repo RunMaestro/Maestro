@@ -37,8 +37,22 @@ import type { ManagedProcess, UsageStats, AgentError } from '../types';
 import type { DataBufferManager } from './DataBufferManager';
 import type { ParsedEvent } from '../../parsers/agent-output-parser';
 import { parseSteeringResult } from '../../../shared/chatSteering';
-import { ompWorkbenchRuntime } from '../../omp-workbench/OmpWorkbenchRuntime';
-import { warmAcpSessionManager } from '../spawners/WarmAcpSessionManager';
+import type { OmpWorkbenchRuntimeEvent } from '../../../shared/ompWorkbench';
+
+export interface UniversalWorkbenchObserver {
+	isWarmAcpSession: (sessionId: string, tabId?: string) => boolean;
+	emit: (event: OmpWorkbenchRuntimeEvent) => void;
+}
+
+/**
+ * Registered by the Electron main process so `StdoutHandler` remains
+ * Electron-free when imported by Node worker threads (`memory-worker.ts`).
+ */
+let universalWorkbenchObserver: UniversalWorkbenchObserver | null = null;
+
+export function setUniversalWorkbenchObserver(observer: UniversalWorkbenchObserver | null): void {
+	universalWorkbenchObserver = observer;
+}
 
 function observeUniversalWorkbenchTool(
 	managedProcess: ManagedProcess,
@@ -47,10 +61,11 @@ function observeUniversalWorkbenchTool(
 	toolCallId: string | undefined,
 	state: unknown
 ): void {
+	if (!universalWorkbenchObserver) return;
 	const provider = managedProcess.toolType;
 	// Warm RPC (`omp`, `pi`) and warm ACP sessions report richer native events directly.
 	if (provider === 'omp' || provider === 'pi') return;
-	if (warmAcpSessionManager.getLeaseBySessionOrTab(sessionId, managedProcess.tabId)) return;
+	if (universalWorkbenchObserver.isWarmAcpSession(sessionId, managedProcess.tabId)) return;
 	if (!toolCallId || !toolName) return;
 
 	const stateObj = (state && typeof state === 'object' ? state : {}) as Record<string, unknown>;
@@ -93,7 +108,7 @@ function observeUniversalWorkbenchTool(
 			(typeof inputObj?.model === 'string' && inputObj.model) ||
 			(typeof inputObj?.Model === 'string' && inputObj.Model) ||
 			undefined;
-		ompWorkbenchRuntime.emit({
+		universalWorkbenchObserver.emit({
 			sessionId,
 			tabId: managedProcess.tabId,
 			provider,
@@ -133,7 +148,7 @@ function observeUniversalWorkbenchTool(
 			(typeof inputObj?.description === 'string' && inputObj.description) ||
 			command?.split('\n')[0]?.slice(0, 120) ||
 			toolName;
-		ompWorkbenchRuntime.emit({
+		universalWorkbenchObserver.emit({
 			sessionId,
 			tabId: managedProcess.tabId,
 			provider,

@@ -111,18 +111,27 @@ export function projectWebSession(session: StoredSession): StoredSession {
 		createdAt = earliest === Infinity ? Date.now() : earliest;
 	}
 	// Closed-tab stacks belong to each client: a browser keeps its own in memory
-	// and never sees or writes the host's. Cached gitBranches/gitTags can add
-	// 300KB+ to bootstrap across dozens of repos and are fetched on demand.
+	// and never sees or writes the host's. Oversized cached gitBranches/gitTags
+	// lists (>12 entries) can add 300KB+ to bootstrap across dozens of repos, so
+	// strip only large lists while preserving small host git metadata intact.
 	const {
 		closedTabHistory: _closedTabHistory,
 		unifiedClosedTabHistory: _unifiedClosedTabHistory,
-		gitBranches: _gitBranches,
-		gitTags: _gitTags,
-		gitRefsCacheTime: _gitRefsCacheTime,
+		gitBranches,
+		gitTags,
+		gitRefsCacheTime,
 		...withoutClosedTabs
 	} = projected;
+	const keepGitBranches =
+		Array.isArray(gitBranches) && gitBranches.length <= 12 ? gitBranches : undefined;
+	const keepGitTags = Array.isArray(gitTags) && gitTags.length <= 12 ? gitTags : undefined;
+	const keepGitRefsCacheTime =
+		keepGitBranches !== undefined || keepGitTags !== undefined ? gitRefsCacheTime : undefined;
 	return {
 		...withoutClosedTabs,
+		...(keepGitBranches !== undefined ? { gitBranches: keepGitBranches } : {}),
+		...(keepGitTags !== undefined ? { gitTags: keepGitTags } : {}),
+		...(keepGitRefsCacheTime !== undefined ? { gitRefsCacheTime: keepGitRefsCacheTime } : {}),
 		// The browser scans its own tree on activation; a stored one is megabytes
 		// a phone would download, and a write that kept it is not this read's fault.
 		...unloadedFileTreeState(),

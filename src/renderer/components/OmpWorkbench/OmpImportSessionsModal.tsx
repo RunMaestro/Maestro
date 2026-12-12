@@ -23,6 +23,7 @@ import {
 	withBridgeReadRecovery,
 } from '../../../shared/bridgeError';
 import { Modal } from '../ui/Modal';
+import { isImeComposing } from '../../utils/ime';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useSessionStore } from '../../stores/sessionStore';
 import {
@@ -500,6 +501,7 @@ export function OmpImportSessionsModal({ theme, isOpen, onClose }: OmpImportSess
 									onChange={(e) => setCustomHoursInput(e.target.value)}
 									onBlur={commitCustomHours}
 									onKeyDown={(e) => {
+										if (isImeComposing(e)) return;
 										if (e.key === 'Enter') {
 											e.preventDefault();
 											commitCustomHours();
@@ -777,6 +779,7 @@ export function OmpImportSessionsModal({ theme, isOpen, onClose }: OmpImportSess
 									tabIndex={0}
 									onClick={() => (existing ? handleOpenExisting(item) : toggleOne(item))}
 									onKeyDown={(e) => {
+										if (isImeComposing(e)) return;
 										if (e.key === ' ' || e.key === 'Enter') {
 											e.preventDefault();
 											if (existing) handleOpenExisting(item);

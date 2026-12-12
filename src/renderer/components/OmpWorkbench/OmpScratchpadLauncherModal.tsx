@@ -9,6 +9,7 @@ import {
 	withBridgeReadRecovery,
 } from '../../../shared/bridgeError';
 import { Modal } from '../ui/Modal';
+import { isImeComposing } from '../../utils/ime';
 import { createScratchpadThread } from '../../services/ompScratchpad';
 import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { useAgentStore } from '../../stores/agentStore';
@@ -147,6 +148,7 @@ export function OmpScratchpadLauncherModal({
 	};
 
 	const handleKeyDown = (e: React.KeyboardEvent) => {
+		if (isImeComposing(e)) return;
 		if (e.key === 'ArrowDown' && filtered.length > 0) {
 			e.preventDefault();
 			setSelectedIndex((prev) => Math.min(filtered.length - 1, prev + 1));

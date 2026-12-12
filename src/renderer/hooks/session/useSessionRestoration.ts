@@ -1261,7 +1261,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 						// `agentErrorTabId` rides through the spread above (persistence only keeps
 						// it for limit pauses, so it's already undefined for everything else).
 						agentError: isLimitPause ? correctedSession.agentError : undefined,
-						agentErrorPaused: isLimitPause ? true : undefined,
+						agentErrorPaused: isLimitPause ? true : false,
 						closedTabHistory: [],
 						unifiedClosedTabHistory: restoreClosedTabHistory(correctedSession),
 						unifiedTabOrder: repairedUnifiedTabOrder,

@@ -45,6 +45,8 @@ import {
 	readOmpSessionTreeFromJsonl,
 } from '../../omp-workbench/ompConfigReader';
 import { ompRpcSessionManager } from '../../process-manager/spawners/OmpRpcSessionManager';
+import { setLargeTranscriptStreamingPredicate } from '../../storage/omp-session-storage';
+import { setUniversalWorkbenchObserver } from '../../process-manager/handlers/StdoutHandler';
 import {
 	buildAntigravityAcpArgs,
 	warmAcpSessionManager,
@@ -236,6 +238,19 @@ function lookupBranchPr(cwd: string, branch: string): Promise<OmpBranchPrInfo | 
 
 export function registerOmpWorkbenchHandlers(deps: OmpWorkbenchHandlerDependencies): void {
 	const { settingsStore, sessionsStore, getAgentDetector } = deps;
+
+	// Wire Electron-side callbacks into Electron-free worker-shared modules.
+	setLargeTranscriptStreamingPredicate(
+		() =>
+			isEncoreFeatureEnabled(settingsStore, 'ompWorkbench') &&
+			resolveOmpWorkbenchSettings(settingsStore.get(OMP_WORKBENCH_SETTINGS_KEY))
+				.largeTranscriptStreaming
+	);
+	setUniversalWorkbenchObserver({
+		isWarmAcpSession: (sessionId, tabId) =>
+			Boolean(warmAcpSessionManager.getLeaseBySessionOrTab(sessionId, tabId)),
+		emit: (event) => ompWorkbenchRuntime.emit(event),
+	});
 
 	const resolveProviderCommand = async (provider: string): Promise<string | null> => {
 		try {

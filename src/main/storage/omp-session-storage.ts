@@ -47,9 +47,6 @@ import type {
 import type { ToolType, SshRemoteConfig } from '../../shared/types';
 import { isWindows, isMacOS } from '../../shared/platformDetection';
 import { forEachJsonlLine } from '../utils/jsonl-stream';
-import { isInitialized, getStoreInstances } from '../stores/instances';
-import { isEncoreFeatureEnabled } from '../../shared/encoreFeatureDefaults';
-import { OMP_WORKBENCH_SETTINGS_KEY, resolveOmpWorkbenchSettings } from '../../shared/ompWorkbench';
 
 const LOG_CONTEXT = '[OmpSessionStorage]';
 
@@ -64,15 +61,18 @@ interface CachedOmpMetadata {
 	info: AgentSessionInfo | null;
 }
 
+/**
+ * Registered by the Electron main process (never imported statically here so
+ * Node worker threads such as `memory-worker.ts` stay Electron-free).
+ */
+let largeTranscriptStreamingPredicate: (() => boolean) | null = null;
+
+export function setLargeTranscriptStreamingPredicate(predicate: (() => boolean) | null): void {
+	largeTranscriptStreamingPredicate = predicate;
+}
+
 function isLargeTranscriptStreamingEnabled(): boolean {
-	if (typeof isInitialized !== 'function' || !isInitialized()) return false;
-	const { settingsStore } = getStoreInstances();
-	if (!settingsStore) return false;
-	return (
-		isEncoreFeatureEnabled(settingsStore, 'ompWorkbench') &&
-		resolveOmpWorkbenchSettings(settingsStore.get(OMP_WORKBENCH_SETTINGS_KEY))
-			.largeTranscriptStreaming
-	);
+	return largeTranscriptStreamingPredicate ? largeTranscriptStreamingPredicate() : false;
 }
 
 /**

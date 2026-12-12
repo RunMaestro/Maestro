@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
+import { isImeComposing } from '../../utils/ime';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useOmpWorkbenchStore, type ComposerVimModeState } from '../../stores/ompWorkbenchStore';
 
@@ -403,7 +404,7 @@ export function useComposerVimMode({
 
 	return useCallback(
 		(e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-			if (!active || isPopoverOpen || e.ctrlKey || e.metaKey || e.altKey) {
+			if (isImeComposing(e) || !active || isPopoverOpen || e.ctrlKey || e.metaKey || e.altKey) {
 				fallbackOnKeyDown(e);
 				return;
 			}

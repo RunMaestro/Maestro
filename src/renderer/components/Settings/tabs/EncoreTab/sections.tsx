@@ -234,6 +234,7 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 			'encore-omp-workbench-editable-todos',
 			'encore-omp-workbench-delete-guards',
 			'encore-omp-workbench-large-transcripts',
+			'encore-omp-workbench-composer-vim',
 		],
 		OmpWorkbench
 	),
