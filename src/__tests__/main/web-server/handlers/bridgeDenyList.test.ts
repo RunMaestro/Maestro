@@ -31,6 +31,12 @@ describe('remote method inventory', () => {
 		expect(remoteDeniedChannelError('updates:rollback')).toContain('updates:rollback');
 	});
 
+	it('blocks remote settings:set writes to crewSettings so desktop-only path overrides cannot be bypassed', () => {
+		expect(isRemoteSettingWritable('crewSettings')).toBe(false);
+		expect(isRemoteSettingWritable('crewSettingsOverride')).toBe(false);
+		expect(isRemoteSettingWritable('crewSettings.configDirOverride')).toBe(false);
+	});
+
 	describe('Cue policy & SusFactor remote security split (PM-04)', () => {
 		it.each([
 			'cuePolicy:listRules',

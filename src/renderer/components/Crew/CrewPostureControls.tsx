@@ -1,0 +1,499 @@
+/**
+ * CrewPostureControls - Editable Rigor & Autonomy Posture Controls
+ * for Crew HQ Header (`compact`) and Settings -> Plugins -> Maestro Crew (`panel`).
+ *
+ * Reconciled against `expansion-board.md` Post #18 (Floor #6) & `ux-expansion-design.md`:
+ * - Persists workspace/persona overrides strictly in Maestro's `crew-cache.sqlite` v2
+ *   via `window.maestro.crew.setPosture` (never mutates external Crew `ledger.db` or `.crew.json`).
+ * - Requires explicit inline confirmation when escalating Autonomy above `critical-only`
+ *   (`autopilot`) or disabling Rigor (`off`).
+ * - Zero hardcoded hex colors and zero raw HTML injection.
+ */
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Check, ChevronDown, ShieldAlert, SlidersHorizontal } from 'lucide-react';
+import type { Theme } from '../../types';
+import type {
+	CrewPostureAutonomyLevel,
+	CrewPostureConfig,
+	CrewRigorLevel,
+} from '../../../shared/crew/types';
+import type { CrewPostureSetRequest } from '../../../shared/crew/ipc';
+import { useCrewStore } from '../../stores/crewStore';
+import { SegmentedControl } from '../ui/SegmentedControl';
+import { Spinner } from '../ui/Spinner';
+import { getCrewSemanticColor, getCrewSemanticTextColor } from './crewTheme';
+
+export interface CrewPostureControlsProps {
+	theme: Theme;
+	colorBlindMode: boolean;
+	posture: CrewPostureConfig | null;
+	saving?: boolean;
+	error?: string | null;
+	variant: 'compact' | 'panel';
+	personaId?: string;
+	onUpdatePosture: (req: CrewPostureSetRequest) => Promise<CrewPostureConfig | null>;
+	/** Floor #7: lock posture edits while inspecting a read-only hosted peer mirror. */
+	readOnly?: boolean;
+	readOnlyReason?: string;
+}
+
+const AUTONOMY_LABELS: Record<CrewPostureAutonomyLevel, string> = {
+	boardroom: 'Boardroom',
+	strategic: 'Strategic',
+	'critical-only': 'Critical Only',
+	autopilot: 'Autopilot',
+};
+
+const AUTONOMY_DESCRIPTIONS: Record<CrewPostureAutonomyLevel, string> = {
+	boardroom: 'Crew consults you on every major milestone and tradeoff.',
+	strategic: 'Crew pauses on architecture, scope, and security calls.',
+	'critical-only': 'Crew interrupts only for critical security, data-loss, or scope risks.',
+	autopilot: 'Highest agent autonomy: auto-accepts non-critical pushbacks (SafeGate stays locked).',
+};
+
+const RIGOR_OPTIONS: Array<{ value: CrewRigorLevel; label: string }> = [
+	{ value: 'off', label: 'Off' },
+	{ value: 'lite', label: 'Lite' },
+	{ value: 'full', label: 'Full' },
+	{ value: 'paranoid', label: 'Paranoid' },
+];
+
+const AUTONOMY_OPTIONS: Array<{
+	value: CrewPostureAutonomyLevel;
+	label: string;
+	shortLabel: string;
+}> = [
+	{ value: 'boardroom', label: 'Boardroom', shortLabel: 'Board' },
+	{ value: 'strategic', label: 'Strategic', shortLabel: 'Strat' },
+	{ value: 'critical-only', label: 'Critical Only', shortLabel: 'Crit' },
+	{ value: 'autopilot', label: 'Autopilot', shortLabel: 'Auto' },
+];
+
+export function CrewPostureControls({
+	theme,
+	colorBlindMode,
+	posture,
+	saving = false,
+	error = null,
+	variant,
+	personaId,
+	onUpdatePosture,
+	readOnly = false,
+	readOnlyReason,
+}: CrewPostureControlsProps) {
+	const [menuOpen, setMenuOpen] = useState(false);
+	const [pendingAutonomyConfirm, setPendingAutonomyConfirm] = useState<{
+		autonomy: CrewPostureAutonomyLevel;
+		workspaceId: string | undefined;
+	} | null>(null);
+	const [pendingRigorOffConfirm, setPendingRigorOffConfirm] = useState<{
+		workspaceId: string | undefined;
+		personaId: string | undefined;
+	} | null>(null);
+	const [savedFlash, setSavedFlash] = useState(false);
+	const containerRef = useRef<HTMLDivElement | null>(null);
+	const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const storeWorkspaceHash = useCrewStore((s) => s.workspaceHash);
+	const currentTargetWorkspaceId = storeWorkspaceHash ?? posture?.workspaceId;
+	const currentTargetWorkspaceRef = useRef<string | undefined>(currentTargetWorkspaceId);
+	currentTargetWorkspaceRef.current = currentTargetWorkspaceId;
+
+	useEffect(() => {
+		return () => {
+			if (savedTimerRef.current) {
+				clearTimeout(savedTimerRef.current);
+				savedTimerRef.current = null;
+			}
+		};
+	}, []);
+
+	// Close compact editor and discard pending confirmations immediately on read-only transitions.
+	useEffect(() => {
+		if (!readOnly) return;
+		setMenuOpen(false);
+		setPendingAutonomyConfirm(null);
+		setPendingRigorOffConfirm(null);
+	}, [readOnly]);
+
+	// Cancel pending confirmations if the target workspace or persona changes after opening.
+	useEffect(() => {
+		if (pendingAutonomyConfirm && pendingAutonomyConfirm.workspaceId !== currentTargetWorkspaceId) {
+			setPendingAutonomyConfirm(null);
+		}
+		if (
+			pendingRigorOffConfirm &&
+			(pendingRigorOffConfirm.workspaceId !== currentTargetWorkspaceId ||
+				pendingRigorOffConfirm.personaId !== personaId)
+		) {
+			setPendingRigorOffConfirm(null);
+		}
+	}, [currentTargetWorkspaceId, personaId, pendingAutonomyConfirm, pendingRigorOffConfirm]);
+
+	useEffect(() => {
+		if (!menuOpen || variant !== 'compact') return;
+		const onMouseDown = (event: MouseEvent) => {
+			if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+				setMenuOpen(false);
+			}
+		};
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key === 'Escape') {
+				event.stopPropagation();
+				setMenuOpen(false);
+			}
+		};
+		document.addEventListener('mousedown', onMouseDown);
+		document.addEventListener('keydown', onKeyDown, true);
+		return () => {
+			document.removeEventListener('mousedown', onMouseDown);
+			document.removeEventListener('keydown', onKeyDown, true);
+		};
+	}, [menuOpen, variant]);
+
+	const effectiveRigor: CrewRigorLevel = personaId
+		? (posture?.personaRigorOverrides[personaId] ?? posture?.rigor ?? 'full')
+		: (posture?.rigor ?? 'full');
+	const effectiveAutonomy: CrewPostureAutonomyLevel = posture?.autonomy ?? 'critical-only';
+
+	const commitChange = useCallback(
+		async (req: CrewPostureSetRequest) => {
+			if (readOnly) return;
+			const targetWorkspaceId = req.workspaceId ?? currentTargetWorkspaceRef.current;
+			const res = await onUpdatePosture({
+				...req,
+				...(targetWorkspaceId !== undefined ? { workspaceId: targetWorkspaceId } : {}),
+			});
+			if (res && currentTargetWorkspaceRef.current === targetWorkspaceId) {
+				setSavedFlash(true);
+				if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+				savedTimerRef.current = setTimeout(() => {
+					setSavedFlash(false);
+					savedTimerRef.current = null;
+				}, 2000);
+			}
+		},
+		[onUpdatePosture, readOnly]
+	);
+
+	const handleAutonomySelect = useCallback(
+		(next: CrewPostureAutonomyLevel) => {
+			if (readOnly || next === effectiveAutonomy) return;
+			// Escalating agent autonomy above critical-only (`autopilot`) requires inline confirmation
+			if (next === 'autopilot') {
+				setPendingAutonomyConfirm({
+					autonomy: next,
+					workspaceId: currentTargetWorkspaceRef.current,
+				});
+				return;
+			}
+			setPendingAutonomyConfirm(null);
+			void commitChange({ autonomy: next });
+		},
+		[commitChange, effectiveAutonomy, readOnly]
+	);
+
+	const handleRigorSelect = useCallback(
+		(next: CrewRigorLevel) => {
+			if (readOnly || next === effectiveRigor) return;
+			if (next === 'off') {
+				setPendingRigorOffConfirm({
+					workspaceId: currentTargetWorkspaceRef.current,
+					personaId,
+				});
+				return;
+			}
+			setPendingRigorOffConfirm(null);
+			void commitChange({ rigor: next, ...(personaId ? { personaId } : {}) });
+		},
+		[commitChange, effectiveRigor, personaId, readOnly]
+	);
+
+	const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
+	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
+	const successText = getCrewSemanticTextColor('success', theme, colorBlindMode);
+	const errorText = getCrewSemanticTextColor('error', theme, colorBlindMode);
+
+	const confirmationBlocks = (
+		<>
+			{!readOnly && pendingAutonomyConfirm?.autonomy === 'autopilot' && (
+				<div
+					className="rounded border p-2 flex flex-wrap items-center justify-between gap-2 text-2xs"
+					style={{
+						backgroundColor: theme.colors.bgMain,
+						borderColor: warningColor,
+					}}
+					data-testid="crew-posture-autonomy-confirm"
+				>
+					<span
+						className="inline-flex items-center gap-1.5"
+						style={{ color: theme.colors.textMain }}
+					>
+						<ShieldAlert
+							className="w-3.5 h-3.5 shrink-0"
+							style={{ color: warningColor }}
+							aria-hidden="true"
+						/>
+						<span>
+							Escalating autonomy above Critical Only enables Autopilot (auto-accepts non-critical
+							pushbacks; SafeGate hard-blocks stay locked). Confirm?
+						</span>
+					</span>
+					<div className="flex items-center gap-1.5">
+						<button
+							type="button"
+							onClick={() => setPendingAutonomyConfirm(null)}
+							className="px-2 py-0.5 rounded border"
+							style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
+						>
+							Cancel
+						</button>
+						<button
+							type="button"
+							disabled={readOnly}
+							onClick={() => {
+								const target = pendingAutonomyConfirm;
+								setPendingAutonomyConfirm(null);
+								if (!target || target.workspaceId !== currentTargetWorkspaceRef.current) return;
+								void commitChange({
+									autonomy: 'autopilot',
+									confirmedEscalation: true,
+									...(target.workspaceId !== undefined ? { workspaceId: target.workspaceId } : {}),
+								});
+							}}
+							className="px-2 py-0.5 rounded font-medium disabled:opacity-50"
+							style={{ backgroundColor: warningColor, color: theme.colors.bgMain }}
+							data-testid="crew-posture-autonomy-confirm-btn"
+						>
+							Enable Autopilot
+						</button>
+					</div>
+				</div>
+			)}
+
+			{!readOnly && pendingRigorOffConfirm && (
+				<div
+					className="rounded border p-2 flex flex-wrap items-center justify-between gap-2 text-2xs"
+					style={{
+						backgroundColor: theme.colors.bgMain,
+						borderColor: warningColor,
+					}}
+					data-testid="crew-posture-rigor-off-confirm"
+				>
+					<span style={{ color: theme.colors.textMain }}>
+						Setting Rigor to Off skips optional verification checks for this workspace. Confirm?
+					</span>
+					<div className="flex items-center gap-1.5">
+						<button
+							type="button"
+							onClick={() => setPendingRigorOffConfirm(null)}
+							className="px-2 py-0.5 rounded border"
+							style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
+						>
+							Cancel
+						</button>
+						<button
+							type="button"
+							disabled={readOnly}
+							onClick={() => {
+								const target = pendingRigorOffConfirm;
+								setPendingRigorOffConfirm(null);
+								if (
+									!target ||
+									target.workspaceId !== currentTargetWorkspaceRef.current ||
+									target.personaId !== personaId
+								) {
+									return;
+								}
+								void commitChange({
+									rigor: 'off',
+									...(target.personaId ? { personaId: target.personaId } : {}),
+									...(target.workspaceId !== undefined ? { workspaceId: target.workspaceId } : {}),
+								});
+							}}
+							className="px-2 py-0.5 rounded font-medium disabled:opacity-50"
+							style={{ backgroundColor: warningColor, color: theme.colors.bgMain }}
+							data-testid="crew-posture-rigor-off-confirm-btn"
+						>
+							Confirm Off
+						</button>
+					</div>
+				</div>
+			)}
+		</>
+	);
+
+	// Compact header trigger + dropdown for CrewModal header
+	if (variant === 'compact') {
+		return (
+			<div ref={containerRef} className="relative" data-testid="crew-posture-compact">
+				<button
+					type="button"
+					disabled={readOnly}
+					onClick={() => {
+						if (!readOnly) setMenuOpen((prev) => !prev);
+					}}
+					aria-expanded={menuOpen}
+					className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+					style={{
+						backgroundColor: theme.colors.bgActivity,
+						borderColor: menuOpen ? theme.colors.accent : theme.colors.border,
+						color: theme.colors.textMain,
+					}}
+					title={
+						readOnly
+							? (readOnlyReason ?? 'Read-only hosted mirror. Manage posture directly on that host.')
+							: 'Edit workspace Rigor & Autonomy posture overrides'
+					}
+					data-testid="crew-posture-compact-trigger"
+				>
+					<SlidersHorizontal
+						className="w-3 h-3"
+						style={{ color: theme.colors.accent }}
+						aria-hidden="true"
+					/>
+					<span>
+						{AUTONOMY_LABELS[effectiveAutonomy]} · {effectiveRigor}
+					</span>
+					{saving ? (
+						<Spinner size={10} />
+					) : savedFlash ? (
+						<Check className="w-3 h-3" style={{ color: successColor }} aria-hidden="true" />
+					) : (
+						<ChevronDown className="w-3 h-3 opacity-70" aria-hidden="true" />
+					)}
+				</button>
+
+				{menuOpen && !readOnly && (
+					<div
+						className="absolute right-0 top-full mt-1.5 w-[340px] max-w-[90vw] rounded-lg border shadow-xl p-3 space-y-2.5 z-50 text-xs"
+						style={{
+							backgroundColor: theme.colors.bgSidebar,
+							borderColor: theme.colors.border,
+						}}
+						data-testid="crew-posture-compact-popover"
+					>
+						<div className="flex items-center justify-between">
+							<span className="font-semibold" style={{ color: theme.colors.textMain }}>
+								Workspace Posture
+							</span>
+							<span className="text-2xs" style={{ color: theme.colors.textDim }}>
+								Saved in Maestro cache
+							</span>
+						</div>
+
+						<div className="space-y-1">
+							<div className="text-2xs font-medium" style={{ color: theme.colors.textDim }}>
+								Autonomy Bar
+							</div>
+							<SegmentedControl<CrewPostureAutonomyLevel>
+								value={effectiveAutonomy}
+								onChange={handleAutonomySelect}
+								theme={theme}
+								ariaLabel="Crew Autonomy level"
+								testId="crew-posture-autonomy-control"
+								options={AUTONOMY_OPTIONS}
+							/>
+							<div className="text-2xs" style={{ color: theme.colors.textDim }}>
+								{AUTONOMY_DESCRIPTIONS[effectiveAutonomy]}
+							</div>
+						</div>
+
+						<div className="space-y-1">
+							<div className="text-2xs font-medium" style={{ color: theme.colors.textDim }}>
+								Verification Rigor
+							</div>
+							<SegmentedControl<CrewRigorLevel>
+								value={effectiveRigor}
+								onChange={handleRigorSelect}
+								theme={theme}
+								ariaLabel="Crew Rigor level"
+								testId="crew-posture-rigor-control"
+								options={RIGOR_OPTIONS}
+							/>
+						</div>
+
+						{confirmationBlocks}
+
+						{error && (
+							<div className="text-2xs" style={{ color: errorText }}>
+								{error}
+							</div>
+						)}
+					</div>
+				)}
+			</div>
+		);
+	}
+
+	// Full settings card panel for CrewSettingsSection
+	return (
+		<div
+			className="rounded border p-3 space-y-3"
+			style={{
+				backgroundColor: theme.colors.bgActivity,
+				borderColor: theme.colors.border,
+			}}
+			data-testid="crew-posture-panel"
+		>
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<div>
+					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+						Rigor &amp; Autonomy Posture
+					</div>
+					<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
+						Workspace-scoped overrides persisted locally in Maestro&apos;s Crew cache.
+					</div>
+				</div>
+				<div className="flex items-center gap-1.5 text-2xs" style={{ color: theme.colors.textDim }}>
+					{saving && <Spinner size={12} />}
+					{savedFlash && (
+						<span className="inline-flex items-center gap-1" style={{ color: successText }}>
+							<Check className="w-3 h-3" aria-hidden="true" />
+							Saved
+						</span>
+					)}
+				</div>
+			</div>
+
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
+					Autonomy Bar
+				</span>
+				<SegmentedControl<CrewPostureAutonomyLevel>
+					value={effectiveAutonomy}
+					onChange={handleAutonomySelect}
+					theme={theme}
+					ariaLabel="Crew Autonomy level"
+					testId="crew-settings-autonomy-control"
+					options={AUTONOMY_OPTIONS}
+				/>
+			</div>
+			<div className="text-2xs" style={{ color: theme.colors.textDim }}>
+				{AUTONOMY_DESCRIPTIONS[effectiveAutonomy]}
+			</div>
+
+			<div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+				<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
+					Verification Rigor
+				</span>
+				<SegmentedControl<CrewRigorLevel>
+					value={effectiveRigor}
+					onChange={handleRigorSelect}
+					theme={theme}
+					ariaLabel="Crew Rigor level"
+					testId="crew-settings-rigor-control"
+					options={RIGOR_OPTIONS}
+				/>
+			</div>
+
+			{confirmationBlocks}
+
+			{error && (
+				<div className="text-2xs" style={{ color: errorText }}>
+					{error}
+				</div>
+			)}
+		</div>
+	);
+}

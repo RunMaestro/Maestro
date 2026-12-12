@@ -9,6 +9,7 @@ import { useSettingsValues } from '../../../../hooks/settings/useSettings';
 import type { EncoreFeatureFlags } from '../../../../types';
 import type { SettingsSectionDef, SettingsSectionProps } from '../../settingsSections';
 import { CoworkingSetup } from '../../CoworkingSetup';
+import { CrewSettingsSection } from '../../CrewSettingsSection';
 import {
 	ComputerHistorySection,
 	CueSettingsSection,
@@ -171,6 +172,10 @@ function encoreSection(
 	};
 }
 
+function CrewSettings({ theme, isOpen }: SettingsSectionProps) {
+	return <CrewSettingsSection theme={theme} isOpen={isOpen} />;
+}
+
 /**
  * Features absent from this list have no inline config - the detail pane falls
  * back to their own affordance.
@@ -222,6 +227,22 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 		'dataview',
 		['encore-dataview', 'encore-dataview-js', 'encore-dataview-trusted-roots'],
 		Dataview
+	),
+	encoreSection(
+		'crew',
+		[
+			'encore-crew',
+			'encore-crew-setup',
+			'encore-crew-posture',
+			'encore-crew-workspace-scope',
+			'encore-crew-banter-level',
+			'encore-crew-ai-polish',
+			'encore-crew-local-inference',
+			'encore-crew-power-user',
+			'encore-crew-status-bar',
+			'encore-crew-chaos-drill',
+		],
+		CrewSettings
 	),
 	encoreSection(
 		'ompWorkbench',

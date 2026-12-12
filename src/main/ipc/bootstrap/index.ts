@@ -46,6 +46,7 @@ import {
 	registerMaestroRunHandlers,
 	registerHarnessRulesHandlers,
 	registerDataviewHandlers,
+	registerCrewHandlers,
 	registerPromptLinkHandlers,
 	registerLeaderboardHandlers,
 	registerNotificationsHandlers,
@@ -113,6 +114,7 @@ import {
 } from '../../group-chat/group-chat-router';
 import { mapSessionsForMentions } from './session-mention-mapper';
 import { getPeerMirrorService, noteHostedAgentsChanged } from '../../federation';
+import { getCrewService } from '../../crew/crew-service';
 import { withHostedAgentsNote } from './sessions-persisted';
 import { resolveSessionWindow } from './session-window';
 import { filterLiveAgents } from '../../../shared/agentVisibility';
@@ -184,6 +186,14 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Dataview - DQL queries, index status and rebuild, and the `dataview:changed`
 	// push to every window. See src/main/ipc/handlers/dataview.ts.
 	registerDataviewHandlers({ safeSend: deps.safeSend });
+
+	// Maestro Crew - Encore-gated first-party plugin IPC (`crew:*`) and throttled
+	// state/setup progress pushes. See src/main/ipc/handlers/crew.ts.
+	registerCrewHandlers({
+		settingsStore: deps.settingsStore,
+		safeSend: deps.safeSend,
+		getService: getCrewService,
+	});
 
 	// Prompt Links (`maestro://run/<token>`) - desktop-only, the bridge refuses
 	// every `promptLinks:*` channel. See src/main/ipc/handlers/promptLinks.ts.

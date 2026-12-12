@@ -12,6 +12,7 @@ import { useFeedbackDraftStore } from '../../../renderer/stores/feedbackDraftSto
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useThroughputGaugeStore } from '../../../renderer/stores/throughputGaugeStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
+import { useCrewStore } from '../../../renderer/stores/crewStore';
 
 describe('openUiSurface - feedback', () => {
 	beforeEach(() => {
@@ -134,4 +135,41 @@ describe('openUiSurface - discovery', () => {
 			}
 		}
 	);
+});
+
+describe('openUiSurface - crew dossier deep links', () => {
+	const initialEncore = useSettingsStore.getState().encoreFeatures;
+
+	beforeEach(() => {
+		useSettingsStore.setState({ encoreFeatures: { ...initialEncore, crew: true } });
+		useModalStore.getState().closeModal('crewHq');
+		useCrewStore.setState({
+			activeTab: 'stage',
+			selectedPersonaId: null,
+			dossierModalPersonaId: null,
+		});
+	});
+
+	afterEach(() => {
+		useSettingsStore.setState({ encoreFeatures: initialEncore });
+		useModalStore.getState().closeModal('crewHq');
+	});
+
+	it('clears a previously open floating dossier before selecting a new roster persona', () => {
+		useCrewStore.setState({ dossierModalPersonaId: 'alice', selectedPersonaId: 'alice' });
+
+		expect(openUiSurface('crew', undefined, { persona: 'bob' })).toEqual({ ok: true });
+		expect(useCrewStore.getState().activeTab).toBe('roster');
+		expect(useCrewStore.getState().selectedPersonaId).toBe('bob');
+		expect(useCrewStore.getState().dossierModalPersonaId).toBeNull();
+		expect(selectModalOpen('crewHq')(useModalStore.getState())).toBe(true);
+	});
+
+	it('opens the floating dossier over a requested non-roster tab so the persona is visible', () => {
+		expect(openUiSurface('crew', 'stage', { persona: 'rainmaker' })).toEqual({ ok: true });
+		expect(useCrewStore.getState().activeTab).toBe('stage');
+		expect(useCrewStore.getState().selectedPersonaId).toBe('rainmaker');
+		expect(useCrewStore.getState().dossierModalPersonaId).toBe('rainmaker');
+		expect(selectModalOpen('crewHq')(useModalStore.getState())).toBe(true);
+	});
 });

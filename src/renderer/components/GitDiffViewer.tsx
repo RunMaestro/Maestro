@@ -2,10 +2,23 @@ import { useState, useMemo, useEffect, useRef, useCallback, memo } from 'react';
 import type { ReactNode } from 'react';
 import { Diff, Hunk, getChangeKey } from 'react-diff-view';
 import type { EventMap, RenderGutter } from 'react-diff-view';
-import { Plus, Minus, ImageIcon, Columns2, AlignJustify, MessageSquarePlus } from 'lucide-react';
+import {
+	Plus,
+	Minus,
+	ImageIcon,
+	Columns2,
+	AlignJustify,
+	MessageSquarePlus,
+	Compass,
+} from 'lucide-react';
 import type { Theme } from '../types';
+import type { CrewDiffAttributionMap } from '../../shared/crew/types';
+import { normalizeRootRelativePath } from '../../shared/pathContainment';
 import { parseGitDiff, getFileName, getDiffStats } from '../utils/gitDiffParser';
 import { getBasename } from '../../shared/formatters';
+import { useCrewStore } from '../stores/crewStore';
+import { getModalActions } from '../stores/modalStore';
+import { CrewDiffAttributionPill } from './Crew/CrewDiffAttributionPill';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { revealActiveProps, useRevealActiveItem } from '../hooks/ui/useRevealActiveItem';
@@ -47,6 +60,35 @@ import { notifyCenterFlash } from '../stores/centerFlashStore';
 import 'react-diff-view/style/index.css';
 
 export type GitDiffViewType = 'unified' | 'split';
+
+const DIFF_URL_SCHEME_RE =
+	/^(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/|(?:file|javascript|data|vbscript|mailto|about|blob):)/i;
+const DIFF_WINDOWS_DRIVE_RE = /^(?:[A-Za-z]:|\\\\)/;
+
+/**
+ * Pure lexical repo-relative path validator for `GitDiffViewer` (Floor #11).
+ * Rejects empty strings, NUL bytes, URL schemes, absolute POSIX/Windows paths,
+ * and ANY `..` traversal segment before joining against `cwd`.
+ */
+export function validateDiffRelPathLexical(
+	relPath: string
+): { ok: true; relPath: string } | { ok: false; reason: string } {
+	if (typeof relPath !== 'string') return { ok: false, reason: 'invalid_path' };
+	if (relPath.includes('\0')) return { ok: false, reason: 'invalid_path' };
+	const trimmed = relPath.trim();
+	if (!trimmed) return { ok: false, reason: 'invalid_path' };
+	if (DIFF_URL_SCHEME_RE.test(trimmed)) return { ok: false, reason: 'url_scheme' };
+	if (trimmed.startsWith('/') || trimmed.startsWith('\\') || DIFF_WINDOWS_DRIVE_RE.test(trimmed)) {
+		return { ok: false, reason: 'absolute_path' };
+	}
+	const rawSegments = trimmed.split(/[/\\]/);
+	if (rawSegments.some((seg) => seg === '..')) {
+		return { ok: false, reason: 'traversal' };
+	}
+	const normalized = normalizeRootRelativePath(trimmed);
+	if (!normalized) return { ok: false, reason: 'invalid_path' };
+	return { ok: true, relPath: normalized };
+}
 
 const VIEW_TYPE_STORAGE_KEY = 'maestro.gitDiffViewer.viewType';
 
@@ -144,6 +186,12 @@ interface GitDiffViewerProps {
 	 * modal so it captures Escape and focus correctly.
 	 */
 	priority?: number;
+	/** Optional preloaded Crew diff attribution map (used in tests or pre-fetched views). */
+	crewAttributionMap?: CrewDiffAttributionMap | null;
+	/** Optional override callback when jumping from an attribution pill to a persona Dossier. */
+	onOpenCrewDossier?: (personaId: string) => void;
+	/** Optional override callback when jumping from an attribution pill to a FlashMob board post. */
+	onJumpToCrewBoardPost?: (flashmobSlug: string, postNumber: number | null) => void;
 }
 
 /** The comment box currently open, if any. `id` is set when editing a saved comment. */
@@ -178,6 +226,9 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	pinnedSshRemoteId,
 	enableReview = false,
 	onOpenFile,
+	crewAttributionMap: externalAttributionMap,
+	onOpenCrewDossier,
+	onJumpToCrewBoardPost,
 	workingTree = false,
 }: GitDiffViewerProps) {
 	// Name the agent whose repo this is. Subscribe to the name alone, never the
@@ -191,6 +242,14 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	);
 	const dialogRef = useRef<HTMLDivElement>(null);
 	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures?.crew === true);
+	const [crewOverlayEnabled, setCrewOverlayEnabled] = useState(() =>
+		Boolean(externalAttributionMap)
+	);
+	const [fetchedAttributionMap, setFetchedAttributionMap] = useState<CrewDiffAttributionMap | null>(
+		null
+	);
+	const effectiveAttributionMap = externalAttributionMap ?? fetchedAttributionMap;
 	// Studio stacks every changed file in one scrolling column (StudioDiffStack)
 	// instead of one file per tab.
 	const studio = useSettingsStore(selectStudioEnabled);
@@ -786,11 +845,86 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 		editOpenSeq,
 	]);
 
-	// Dismiss the viewer and open the given repo-relative file as a preview tab.
-	const openFileInPreview = (relPath: string) => {
+	// Lazily load Crew per-file attribution ONLY when Encore Crew is on and user opts in.
+	useEffect(() => {
+		if (!crewEnabled || !crewOverlayEnabled || externalAttributionMap) return;
+		const bridge = typeof window !== 'undefined' ? window.maestro?.crew : null;
+		if (!bridge?.getDiffAttribution) return;
+		let cancelled = false;
+		const files = parsedFiles.map((f) => f.newPath).filter(Boolean);
+		void bridge
+			.getDiffAttribution({ cwd, files })
+			.then((map) => {
+				if (!cancelled) setFetchedAttributionMap(map);
+			})
+			.catch(() => {
+				// Fail silently to unattributed (0px CLS)
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [crewEnabled, crewOverlayEnabled, externalAttributionMap, cwd, parsedFiles]);
+
+	const handleOpenCrewDossier = useCallback(
+		(personaId: string) => {
+			if (onOpenCrewDossier) {
+				onOpenCrewDossier(personaId);
+				return;
+			}
+			useCrewStore.getState().setSelectedPersonaId(personaId);
+			useCrewStore.getState().setActiveTab('roster');
+			getModalActions().setCrewHqOpen(true);
+		},
+		[onOpenCrewDossier]
+	);
+
+	const handleJumpToCrewBoardPost = useCallback(
+		(flashmobSlug: string, postNumber: number | null) => {
+			if (onJumpToCrewBoardPost) {
+				onJumpToCrewBoardPost(flashmobSlug, postNumber);
+				return;
+			}
+			useCrewStore.getState().setActiveTab('stage');
+			getModalActions().setCrewHqOpen(true);
+		},
+		[onJumpToCrewBoardPost]
+	);
+
+	// Floor #11: Canonical repo containment validation BEFORE calling `onOpenFile`
+	// (replaces unsafe direct `${cwd}/${relPath}` string interpolation).
+	const openFileInPreview = async (relPath: string) => {
 		if (!onOpenFile) return;
+		const lexical = validateDiffRelPathLexical(relPath);
+		if (!lexical.ok) {
+			notifyCenterFlash({
+				message: `Blocked unsafe file path (${lexical.reason})`,
+				color: 'red',
+			});
+			return;
+		}
+		const cleanCwd = cwd.replace(/[\\/]+$/, '');
+		let safeTarget = `${cleanCwd}/${lexical.relPath}`;
+		const bridge = typeof window !== 'undefined' ? window.maestro?.crew : null;
+		if (crewEnabled && bridge?.validateRepoFilePath) {
+			try {
+				const check = await bridge.validateRepoFilePath({
+					repoRoot: cwd,
+					relPath: lexical.relPath,
+				});
+				if (!check.ok || !check.resolvedPath) {
+					notifyCenterFlash({
+						message: `Blocked file outside repository root (${check.reason ?? 'outside_root'})`,
+						color: 'red',
+					});
+					return;
+				}
+				safeTarget = check.resolvedPath;
+			} catch {
+				// Fall back to already lexically-validated path if Crew IPC is unavailable
+			}
+		}
 		onClose();
-		onOpenFile(`${cwd}/${relPath}`, getBasename(relPath));
+		onOpenFile(safeTarget, getBasename(lexical.relPath));
 	};
 
 	// Register layer on mount
@@ -1074,6 +1208,25 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 						</span>
 					</div>
 					<div className="flex items-center gap-2 shrink-0">
+						{crewEnabled && (
+							<button
+								type="button"
+								onClick={() => setCrewOverlayEnabled((v) => !v)}
+								className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs border transition-colors cursor-pointer"
+								style={{
+									backgroundColor: crewOverlayEnabled
+										? theme.colors.accent
+										: theme.colors.bgActivity,
+									borderColor: crewOverlayEnabled ? theme.colors.accent : theme.colors.border,
+									color: crewOverlayEnabled ? theme.colors.accentForeground : theme.colors.textMain,
+								}}
+								aria-pressed={crewOverlayEnabled}
+								data-testid="git-diff-crew-attribution-toggle"
+							>
+								<Compass className="w-3.5 h-3.5" aria-hidden="true" />
+								<span className="hidden sm:inline">Crew Attribution</span>
+							</button>
+						)}
 						{/* Layout toggle hidden on narrow viewports - unified is the only
 						    practical view at small widths. */}
 						<button
@@ -1227,23 +1380,43 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 							{canReview && <style>{generateDiffReviewStyles(theme)}</style>}
 							{activeFile.parsedDiff.map((file, fileIndex) => (
 								<div key={fileIndex} data-diff-file>
-									{/* File header (click to open the file as a preview tab) */}
-									<GitFilePathHeader
-										theme={theme}
-										className="mb-4"
-										onOpen={
-											onOpenFile && !activeFile.isDeletedFile
-												? () => openFileInPreview(activeFile.newPath)
-												: undefined
-										}
-										title={
-											activeFile.isDeletedFile
-												? undefined
-												: `Open ${activeFile.newPath} in a preview tab`
-										}
+									{/* File header + sibling Crew Attribution pill (no nested buttons, 0px CLS) */}
+									<div
+										className="flex items-center justify-between gap-2 mb-4 rounded"
+										style={{ backgroundColor: theme.colors.bgActivity }}
+										data-testid="git-diff-file-header-bar"
 									>
-										{file.oldPath} → {file.newPath}
-									</GitFilePathHeader>
+										<GitFilePathHeader
+											theme={theme}
+											className="flex-1 min-w-0"
+											onOpen={
+												onOpenFile && !activeFile.isDeletedFile
+													? () => void openFileInPreview(activeFile.newPath)
+													: undefined
+											}
+											title={
+												activeFile.isDeletedFile
+													? undefined
+													: `Open ${activeFile.newPath} in a preview tab`
+											}
+										>
+											{file.oldPath} → {file.newPath}
+										</GitFilePathHeader>
+
+										{crewEnabled && crewOverlayEnabled && (
+											<CrewDiffAttributionPill
+												theme={theme}
+												colorBlindMode={Boolean(colorBlindMode)}
+												attribution={
+													effectiveAttributionMap?.files[activeFile.newPath] ??
+													effectiveAttributionMap?.files[activeFile.newPath.replace(/^\.\//, '')] ??
+													null
+												}
+												onOpenDossier={handleOpenCrewDossier}
+												onJumpToBoardPost={handleJumpToCrewBoardPost}
+											/>
+										)}
+									</div>
 
 									{/* Render each hunk */}
 									<Diff

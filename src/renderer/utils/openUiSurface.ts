@@ -16,6 +16,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { useUIStore } from '../stores/uiStore';
 import { useFeedbackDraftStore } from '../stores/feedbackDraftStore';
 import { useThroughputGaugeStore } from '../stores/throughputGaugeStore';
+import { useCrewStore, type CrewModalTab } from '../stores/crewStore';
 import { useOmpWorkbenchStore } from '../stores/ompWorkbenchStore';
 import { notifyToast, useNotificationStore } from '../stores/notificationStore';
 import { resolveUiSurface, resolveUiSurfaceTab, uiSurfaceRefusal } from '../../shared/uiSurfaces';
@@ -39,7 +40,11 @@ export interface OpenUiSurfaceResult {
  * a setting the user never touched. (`maestro-cli open` gets the same refusal
  * from the main process, which checks before the renderer is asked.)
  */
-export function openUiSurface(surfaceId: string, tabId?: string): OpenUiSurfaceResult {
+export function openUiSurface(
+	surfaceId: string,
+	tabId?: string,
+	options?: { persona?: string }
+): OpenUiSurfaceResult {
 	const surface = resolveUiSurface(surfaceId);
 	if (!surface) return { ok: false, error: `Unknown surface "${surfaceId}"` };
 
@@ -70,6 +75,33 @@ export function openUiSurface(surfaceId: string, tabId?: string): OpenUiSurfaceR
 		case 'settings':
 			actions.openSettings(tab ? (tab.id as SettingsTab) : undefined);
 			return { ok: true };
+		case 'crew': {
+			const crewStore = useCrewStore.getState();
+			const targetTab: CrewModalTab | null = tab
+				? (tab.id as CrewModalTab)
+				: options?.persona
+					? 'roster'
+					: null;
+			if (targetTab) {
+				crewStore.setActiveTab(targetTab);
+			}
+			if (options?.persona) {
+				// Clear any previously open or parked floating dossier first so an older
+				// persona never obscures the newly requested dossier.
+				if (crewStore.dossierModalPersonaId) {
+					crewStore.setDossierModalPersonaId(null);
+				}
+				crewStore.setSelectedPersonaId(options.persona);
+				// When a non-roster tab is explicitly requested alongside a persona
+				// (e.g. `--tab stage --persona rainmaker`), open the floating dossier over
+				// that tab so the requested dossier is immediately visible instead of hidden.
+				if (targetTab && targetTab !== 'roster') {
+					crewStore.setDossierModalPersonaId(options.persona);
+				}
+			}
+			actions.setCrewHqOpen(true);
+			return { ok: true };
+		}
 		case 'cue':
 			if (tab) actions.openCueModalWithTab(tab.id as NonNullable<CueModalData['initialTab']>);
 			else actions.setCueModalOpen(true);

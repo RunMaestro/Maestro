@@ -222,6 +222,23 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Computer History',
 		keys: ['Control', 'Meta', 'h'],
 	},
+	// Ctrl+Cmd+C for Crew HQ (Alt+Meta+C belongs to Concerto). Matched strictly
+	// via isPaneShortcut so plain Cmd+C / Ctrl+C copy is never intercepted.
+	openCrew: {
+		id: 'openCrew',
+		label: 'Crew: Open Crew HQ',
+		keys: ['Control', 'Meta', 'c'],
+	},
+	openCrewDossiers: {
+		id: 'openCrewDossiers',
+		label: 'Crew: Open Team Dossiers',
+		keys: [],
+	},
+	toggleCrewFloating: {
+		id: 'toggleCrewFloating',
+		label: 'Crew: Dock / Float Live Stage',
+		keys: [],
+	},
 	// Opt+Cmd, not a bare Opt: on macOS a plain Opt+letter is a TEXT-ENTRY combo
 	// (Opt+C types "ç", Opt+U starts a dead-key umlaut), so it lands as a
 	// character whenever the composer has focus - which is Maestro's usual state.

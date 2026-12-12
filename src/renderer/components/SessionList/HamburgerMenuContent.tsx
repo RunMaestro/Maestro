@@ -39,6 +39,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { getModalActions, useModalStore } from '../../stores/modalStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
+import { useCrewStore } from '../../stores/crewStore';
 import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { buildMaestroUrl } from '../../utils/buildMaestroUrl';
 import { openUiSurface } from '../../utils/openUiSurface';
@@ -85,6 +86,8 @@ export function HamburgerMenuContent({
 	// rather than disabled. The cookie outlives the feature, so the row also
 	// needs the Encore flag: with Web Login off there is no session to end.
 	const webLoginEnabled = useSettingsStore((s) => s.encoreFeatures.webLogin === true);
+	const crewActiveTaskCount = useCrewStore((s) => s.status?.activeTaskCount ?? 0);
+	const crewEngagedCount = useCrewStore((s) => s.status?.engagedPersonaCount ?? 0);
 	const webLoginUser = isWebDesktop() && webLoginEnabled ? currentWebLoginUser() : null;
 	const {
 		setShortcutsHelpOpen,
@@ -99,6 +102,7 @@ export function HamburgerMenuContent({
 		setPianolaModalOpen,
 		setComputerHistoryOpen,
 		setConcertoStageOpen,
+		setCrewHqOpen,
 		setUpdateCheckModalOpen,
 		setAboutModalOpen,
 		setQuickActionOpen,
@@ -443,6 +447,31 @@ export function HamburgerMenuContent({
 					</div>
 					{shortcuts.toggleConcerto && (
 						<ShortcutHint theme={theme} keys={shortcuts.toggleConcerto?.keys ?? []} />
+					)}
+				</button>
+			)}
+			{encoreFeatures.crew && (
+				<button
+					onClick={() => {
+						setCrewHqOpen(true);
+						setMenuOpen(false);
+					}}
+					data-testid="hamburger-crew-hq"
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<Compass className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Crew HQ
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							{crewActiveTaskCount > 0
+								? `${crewEngagedCount} engaged · ${crewActiveTaskCount} active`
+								: 'Live FlashMob stage, UML & dossiers'}
+						</div>
+					</div>
+					{shortcuts.openCrew && (
+						<ShortcutHint theme={theme} keys={shortcuts.openCrew?.keys ?? []} />
 					)}
 				</button>
 			)}

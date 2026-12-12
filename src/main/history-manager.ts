@@ -548,6 +548,19 @@ export class HistoryManager {
 		return normalizeHistoryEntries(entries.reverse());
 	}
 
+	private entryAddedListeners = new Set<(sessionId: string, entry: HistoryEntry) => void>();
+
+	/**
+	 * Register a read-only observer invoked after a history entry is appended.
+	 * Returns an unsubscribe function so features like Crew detach cleanly when disabled.
+	 */
+	onEntryAdded(listener: (sessionId: string, entry: HistoryEntry) => void): () => void {
+		this.entryAddedListeners.add(listener);
+		return () => {
+			this.entryAddedListeners.delete(listener);
+		};
+	}
+
 	/**
 	 * Add an entry to a session's history
 	 * @param maxEntries - Maximum entries to retain. Omit to use the user's
@@ -587,6 +600,15 @@ export class HistoryManager {
 				// read-modify-write had.
 				await fsp.appendFile(filePath, serializeHistoryEntryLine(record), 'utf-8');
 				logger.debug(`Added history entry for session ${sessionId}`, LOG_CONTEXT);
+				if (this.entryAddedListeners.size > 0) {
+					for (const listener of this.entryAddedListeners) {
+						try {
+							listener(sessionId, record);
+						} catch {
+							// Isolate observer faults so history writes are never disrupted
+						}
+					}
+				}
 			} catch (error) {
 				logger.error(`Failed to write history for session ${sessionId}: ${error}`, LOG_CONTEXT);
 				captureException(error, { operation: 'history:write', sessionId });

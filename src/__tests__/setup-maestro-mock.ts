@@ -347,6 +347,7 @@ export function createMockMaestro() {
 				keybindings: [],
 				uiItems: [],
 				groupings: [],
+				crewPersonaPacks: [],
 				errorsByPlugin: {},
 			}),
 			getGrants: vi.fn().mockResolvedValue({ requested: [], granted: [] }),

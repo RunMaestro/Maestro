@@ -613,7 +613,7 @@ export type OpenDocumentGraphCallback = (params: OpenDocumentGraphParams) => Pro
  * registry). `surface` is a `UiSurface.id`; `tab` is an optional tab id within
  * it, already validated against that surface.
  */
-export type OpenModalParams = { surface: string; tab?: string };
+export type OpenModalParams = { surface: string; tab?: string; persona?: string };
 export type OpenModalCallback = (params: OpenModalParams) => Promise<boolean>;
 /**
  * Callback type for atomically creating a new AI tab and dispatching a prompt into it.

@@ -65,6 +65,8 @@ import { probeSessionAiProcesses } from '../../services/process';
 import { isAgentAlreadyRunningError } from '../../../shared/processErrors';
 import { hasPendingRetry, noteDirectDispatch } from '../../stores/retryStore';
 import { resolveForceParallel, useSettingsStore } from '../../stores/settingsStore';
+import { useCrewStore } from '../../stores/crewStore';
+import { prependCrewDraftPreamble } from '../../components/Crew/CrewSquadDraftPicker';
 import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { refreshTabFromExternalSession } from '../../services/ompSessionImporter';
 import { getHarnessWorkbenchCapabilities } from '../../../shared/ompWorkbench';
@@ -522,6 +524,13 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			// `let` because Design Mode chips add their screenshots below.
 			let effectiveImages = options?.images ?? (isComposerSubmit ? stagedImages : []);
 			const usingOverrideImages = options?.images !== undefined;
+			// Capture the active Crew squad directive at submit time (before any readiness wait
+			// or async queue checks) so switching squads mid-flight only applies to the next send.
+			const capturedCrewDraftPreamble =
+				activeSession?.inputMode === 'ai' &&
+				useSettingsStore.getState().encoreFeatures.crew === true
+					? useCrewStore.getState().activeDraft?.preamble?.trim() || null
+					: null;
 			/**
 			 * Clear, on the tab a submit came from, only the draft fields that are still the ones it
 			 * sent: text typed or images staged since belong to the next message. For a composer that
@@ -778,13 +787,16 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				const hostedTab = activeSession.aiTabs.find((tab) => tab.id === targetTabId);
 				const keepForHost = (message: string) => {
 					if (!hostedTab || options?.hold === true) return false;
-					const item = buildQueuedMessageItem({
-						session: activeSession,
-						tab: hostedTab,
-						text: hostedText,
-						images: hostedImages,
-						planMentions: false,
-					});
+					const item: QueuedItem = {
+						...buildQueuedMessageItem({
+							session: activeSession,
+							tab: hostedTab,
+							text: hostedText,
+							images: hostedImages,
+							planMentions: false,
+						}),
+						...(capturedCrewDraftPreamble ? { agentContext: capturedCrewDraftPreamble } : {}),
+					};
 					return keepTurnForHost(activeSession.id, item, message);
 				};
 				try {
@@ -808,6 +820,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						let unavailable: string | undefined;
 						receipt = await sendHostedTurn(activeSession, targetTabId, hostedText, hostedImages, {
 							held: options?.hold === true,
+							...(capturedCrewDraftPreamble ? { agentContext: capturedCrewDraftPreamble } : {}),
 							// Named from what the user typed, as a local send is (chips only: their blocks).
 							...(composerSendNamesTab(text, customAICommands, activeSession)
 								? { nameFrom: { text: text.trim() ? text : hostedText } }
@@ -1072,6 +1085,9 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							}),
 							querySource,
 							commandDescription: queuedCommand.description,
+							...(matchingCustomCommand && capturedCrewDraftPreamble
+								? { agentContext: capturedCrewDraftPreamble }
+								: {}),
 							...(forceParallel && { forceParallel: true }),
 							...(options?.hold && { paused: true }),
 						};
@@ -1659,6 +1675,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						// Freeze the model/effort now - see the slash-command queue path
 						// above. Queuing is the send; the dispatch happens later.
 						turnSettings: captureQueuedTurnSettings(liveTab, liveSession),
+						...(capturedCrewDraftPreamble ? { agentContext: capturedCrewDraftPreamble } : {}),
 					};
 
 					// Add to queue - will be processed when:
@@ -1976,13 +1993,18 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			}
 
 			// Capture input value and images before clearing (needed for async batch mode spawn)
-			// Append nudge message if present (only for interactive AI messages, not Auto Run)
-			// The nudge is invisible in the UI - only sent to the agent
+			// Seamlessly attach the submit-time Crew Squad Draft directive (invisible in composer & UI bubble)
+			// without stripping user-authored text, and append nudge message if present.
+			const crewDraftPreamble = currentMode === 'ai' ? capturedCrewDraftPreamble : null;
+			const rawInputHadText = effectiveInputValue.trim().length > 0;
+			const promptWithCrew = crewDraftPreamble
+				? prependCrewDraftPreamble(effectiveInputValue, crewDraftPreamble)
+				: effectiveInputValue;
 			const nudgeMessage = activeSession.nudgeMessage;
 			const capturedInputValue =
 				nudgeMessage && currentMode === 'ai'
-					? `${effectiveInputValue}\n\n---\n\n${nudgeMessage}`
-					: effectiveInputValue;
+					? `${promptWithCrew}\n\n---\n\n${nudgeMessage}`
+					: promptWithCrew;
 			const capturedImages = [...effectiveImages];
 
 			// Broadcast user input to web clients so they stay in sync
@@ -2066,6 +2088,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				...(isForceParallel && { forceParallel: true }),
 				...queuedMentionFields(crossAgentMentionPlan),
 				turnSettings: captureQueuedTurnSettings(tab, session),
+				...(crewDraftPreamble ? { agentContext: crewDraftPreamble } : {}),
 			});
 
 			if (isBatchModeAgent) {
@@ -2135,9 +2158,10 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						}
 
 						// If user sends only an image without text, inject the default image-only prompt.
+						// Check emptiness against the raw user input BEFORE Crew context is attached.
 						// Ensure prompts are loaded if an early send beats deferred prompt initialization.
 						const hasImages = capturedImages.length > 0;
-						const hasNoText = !capturedInputValue.trim();
+						const hasNoText = !rawInputHadText;
 						if (hasImages && hasNoText && !DEFAULT_IMAGE_ONLY_PROMPT) {
 							try {
 								await loadInputProcessingPrompts();
@@ -2145,8 +2169,18 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 								// Non-fatal: fall back to current value if prompt bridge is unavailable
 							}
 						}
-						let effectivePrompt =
-							hasImages && hasNoText ? DEFAULT_IMAGE_ONLY_PROMPT : capturedInputValue;
+						let effectivePrompt: string;
+						if (hasImages && hasNoText) {
+							const imagePromptWithCrew = crewDraftPreamble
+								? prependCrewDraftPreamble(DEFAULT_IMAGE_ONLY_PROMPT, crewDraftPreamble)
+								: DEFAULT_IMAGE_ONLY_PROMPT;
+							effectivePrompt =
+								nudgeMessage && currentMode === 'ai'
+									? `${imagePromptWithCrew}\n\n---\n\n${nudgeMessage}`
+									: imagePromptWithCrew;
+						} else {
+							effectivePrompt = capturedInputValue;
+						}
 
 						// Prefix new session message if present (only for the first message in a new session)
 						effectivePrompt = prependNewSessionMessageOnFirstTurn(

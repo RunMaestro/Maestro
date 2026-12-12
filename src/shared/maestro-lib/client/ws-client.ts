@@ -81,6 +81,7 @@ import {
 	type ProjectTokenUsage,
 	type ProjectTokenUsageProject,
 } from '../../projectTokenUsage';
+import { CREW_MIRROR_REQUEST_TYPE, CREW_MIRROR_RESULT_TYPE } from '../../crew/types';
 import {
 	BridgeConnection,
 	CommandTimeoutError,
@@ -646,6 +647,11 @@ class WsMaestroClient implements MaestroClient {
 			projects: readonly ProjectTokenUsageProject[],
 			options?: { timeoutMs?: number }
 		) => this.usageProjectTokens(projects, options),
+	};
+
+	readonly crewMirror = {
+		getSnapshot: (options?: { maxTasks?: number; includeRoster?: boolean; timeoutMs?: number }) =>
+			this.crewMirrorGetSnapshot(options),
 	};
 
 	readonly settings = {
@@ -2556,6 +2562,38 @@ class WsMaestroClient implements MaestroClient {
 			return this.fail('usage.projectTokens', 'failed', 'The host answered no token usage.');
 		}
 		return ok(usage);
+	}
+
+	/** Read-only Federation Crew Mirror snapshot request (Floor #7, <= 256 KB, 5000ms default). */
+	private async crewMirrorGetSnapshot(
+		options: { maxTasks?: number; includeRoster?: boolean; timeoutMs?: number } = {}
+	): Promise<ClientResult<{ supported: boolean; snapshot?: Record<string, unknown> }>> {
+		const sent = await this.send(
+			'crewMirror.getSnapshot',
+			{
+				type: CREW_MIRROR_REQUEST_TYPE,
+				...(options.maxTasks !== undefined ? { maxTasks: options.maxTasks } : {}),
+				...(options.includeRoster !== undefined ? { includeRoster: options.includeRoster } : {}),
+			},
+			CREW_MIRROR_RESULT_TYPE,
+			{ timeoutMs: options.timeoutMs ?? 5000 }
+		);
+		if (!sent.ok) return sent;
+		if (sent.value.supported === false) {
+			return ok({ supported: false });
+		}
+		const checked = this.checkResult('crewMirror.getSnapshot', sent.value);
+		if (!checked.ok) return checked;
+		const snapshot =
+			typeof sent.value.snapshot === 'object' &&
+			sent.value.snapshot !== null &&
+			!Array.isArray(sent.value.snapshot)
+				? (sent.value.snapshot as Record<string, unknown>)
+				: undefined;
+		if (!snapshot) {
+			return this.fail('crewMirror.getSnapshot', 'failed', 'The host answered no Crew snapshot.');
+		}
+		return ok({ supported: true, snapshot });
 	}
 
 	/** The message `maestro-cli queue hold` sends a desktop, which a headless host answers too. */

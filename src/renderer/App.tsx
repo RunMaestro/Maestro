@@ -578,6 +578,10 @@ function MaestroConsoleInner() {
 	}, [encoreFeatures.concerto]);
 
 	useEffect(() => {
+		if (!encoreFeatures.crew) getModalActions().setCrewHqOpen(false);
+	}, [encoreFeatures.crew]);
+
+	useEffect(() => {
 		if (!encoreFeatures.ompWorkbench) {
 			useOmpWorkbenchStore.getState().clearAll();
 			return;

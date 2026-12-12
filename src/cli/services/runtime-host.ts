@@ -11,21 +11,26 @@
 
 import * as crypto from 'crypto';
 import * as os from 'os';
+import * as path from 'path';
 
 import {
 	createMaestroRuntime,
 	createPromptLoaderFor,
 	deleteCliServerInfoFrom,
 	hostHasWork,
+	readStoreDocument,
 	resolveRuntimeTurnOptions,
+	setMaestroLibCrewMirrorProvider,
 	startRuntimeServer,
 	writeCliServerInfoTo,
+	type CrewMirrorProvider,
 	type HostWork,
 	type MaestroPaths,
 	type MaestroRuntime,
 	type RuntimeRefusal,
 	type RuntimeServer,
 } from '../../shared/maestro-lib';
+import { resolveEncoreFeatures } from '../../shared/encoreFeatureDefaults';
 import { PROMPT_IDS } from '../../shared/promptDefinitions';
 import { hostSharedHistoryLabel } from '../../shared/maestro-lib/store/shared-history';
 import { cueEngineLockOwnerToken } from '../../main/cue/cue-engine-lock';
@@ -128,6 +133,118 @@ const defaultDeps: RuntimeHostDeps = {
 };
 
 /**
+ * Floor #7: Lazy, strictly read-only Crew mirror provider for standalone headless `maestro-cli host`
+ * peers. Loads `CrewService` only on the first mirror request while `encoreFeatures.crew` is on,
+ * keeping zero-footprint when Crew is disabled or never requested, and disposes cleanly on stop.
+ */
+function createHeadlessCrewMirror(
+	paths: Pick<MaestroPaths, 'userDataDir' | 'settingsFile'>,
+	runtime: MaestroRuntime,
+	log: (line: string) => void
+): { provider: CrewMirrorProvider; stop: () => void } {
+	let disposed = false;
+	let crewService: import('../../main/crew/crew-service').CrewService | null = null;
+	let latestSettings: Record<string, unknown> = {};
+	let latestWorkspaces: Array<{ workspaceId: string; workspaceRoot: string }> = [];
+	let latestProviders: string[] = [];
+
+	const stopCrewService = (): void => {
+		if (!crewService) return;
+		try {
+			crewService.stopAll();
+		} catch (error) {
+			log(
+				`Stopping headless Crew mirror failed: ${error instanceof Error ? error.message : String(error)}`
+			);
+		} finally {
+			crewService = null;
+		}
+	};
+
+	const provider: CrewMirrorProvider = async (opts) => {
+		if (disposed) {
+			return { supported: false, error: 'Host is stopping.' };
+		}
+
+		const settingsRead = await readStoreDocument<Record<string, unknown>>(paths.settingsFile);
+		if (disposed) {
+			return { supported: false, error: 'Host is stopping.' };
+		}
+		latestSettings = settingsRead.status === 'ok' ? settingsRead.data : {};
+		if (!resolveEncoreFeatures(latestSettings.encoreFeatures).crew) {
+			stopCrewService();
+			return { supported: false, error: 'Crew is disabled on this host.' };
+		}
+
+		const agentsResult = await runtime.agents.list();
+		if (disposed) {
+			return { supported: false, error: 'Host is stopping.' };
+		}
+		const agents = agentsResult.ok ? agentsResult.value : [];
+		const seen = new Set<string>();
+		const nextWorkspaces: Array<{ workspaceId: string; workspaceRoot: string }> = [];
+		const providerSet = new Set<string>();
+		for (const agent of agents) {
+			if (typeof agent.toolType === 'string' && agent.toolType.trim().length > 0) {
+				providerSet.add(agent.toolType.trim());
+			}
+			const sshCfg = agent.sessionSshRemoteConfig as { enabled?: boolean } | undefined;
+			const legacySshCfg = agent.sshRemoteConfig as { enabled?: boolean } | undefined;
+			if (agent.liftedTo || sshCfg?.enabled || legacySshCfg?.enabled) continue;
+			if (typeof agent.id !== 'string' || typeof agent.cwd !== 'string' || !agent.cwd.trim()) {
+				continue;
+			}
+			const resolved = path.resolve(agent.cwd);
+			if (seen.has(resolved)) continue;
+			seen.add(resolved);
+			nextWorkspaces.push({ workspaceId: agent.id, workspaceRoot: resolved });
+		}
+		latestWorkspaces = nextWorkspaces;
+		latestProviders = Array.from(providerSet);
+
+		try {
+			const { CrewService } = await import('../../main/crew/crew-service');
+			if (disposed) {
+				return { supported: false, error: 'Host is stopping.' };
+			}
+			stopCrewService();
+			crewService = new CrewService({
+				settingsStore: {
+					get: (key: string) => latestSettings[key],
+					set: () => {
+						// Strictly read-only mirror provider on headless host.
+					},
+				},
+				cacheDbPath: path.join(paths.userDataDir, 'crew-cache.sqlite'),
+				userDataDir: paths.userDataDir,
+				statsDbPath: path.join(paths.userDataDir, 'stats.db'),
+				getActiveWorkspaces: () => latestWorkspaces,
+				getDetectedProviders: () => latestProviders,
+				watchLedgerWal: false,
+				readOnly: true,
+			});
+			return {
+				supported: true,
+				snapshot: crewService.buildLocalMirrorEgressSnapshot(opts),
+			};
+		} catch (error) {
+			log(`Crew mirror snapshot failed: ${error instanceof Error ? error.message : String(error)}`);
+			return { supported: false, error: 'Crew mirror is unavailable on this host.' };
+		} finally {
+			stopCrewService();
+		}
+	};
+
+	return {
+		provider,
+		stop: () => {
+			disposed = true;
+			stopCrewService();
+		},
+	};
+}
+
+/**
  * Start the host, or throw: `HostStartError` naming why the directory is not ours to serve, or
  * `HostPromptsMissingError` for a bundle that cannot load its prompts.
  */
@@ -155,6 +272,8 @@ export async function startRuntimeHost(
 	if (!started.ok) throw new HostStartError(started.refusal);
 	const { runtime } = started;
 	const tokenUsage = deps.createTokenUsage(runtime, paths.productionDataDir, log);
+	const crewMirror = createHeadlessCrewMirror(paths, runtime, log);
+	setMaestroLibCrewMirrorProvider(crewMirror.provider);
 
 	let cue: HostCue = {
 		state: () => ({ state: 'disabled' }),
@@ -203,6 +322,8 @@ export async function startRuntimeHost(
 				log(`Stopping Cue failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
 			unsubscribeLost();
+			setMaestroLibCrewMirrorProvider(() => ({ supported: false }));
+			crewMirror.stop();
 			await server?.close();
 			// The runtime stops its runs and turns, records how they ended, and releases the lock.
 			await runtime.connection.close();

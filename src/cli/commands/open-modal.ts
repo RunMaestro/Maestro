@@ -26,6 +26,7 @@ import { readEncoreFlags, requireEncore } from '../utils/encore-gate';
 
 interface OpenModalOptions {
 	tab?: string;
+	persona?: string;
 	list?: boolean;
 	json?: boolean;
 }
@@ -132,10 +133,23 @@ export async function openModal(
 		tabId = tab.id;
 	}
 
+	const persona =
+		typeof options.persona === 'string' && options.persona.trim().length > 0
+			? options.persona.trim().toLowerCase()
+			: undefined;
+	if (persona && surface.id !== 'crew') {
+		fail(`--persona is only supported with the "crew" surface.`, options);
+	}
+
 	try {
 		const result = await withMaestroClient(async (client) =>
 			client.sendCommand<{ type: string; success: boolean; error?: string }>(
-				{ type: 'open_modal', surface: surface.id, tab: tabId },
+				{
+					type: 'open_modal',
+					surface: surface.id,
+					tab: tabId,
+					...(persona ? { persona } : {}),
+				},
 				'open_modal_result'
 			)
 		);
@@ -152,6 +166,7 @@ export async function openModal(
 					surface: surface.id,
 					label: surface.label,
 					tab: tabId ?? '',
+					...(persona ? { persona } : {}),
 					shortcut: shortcutFor(surface) ?? '',
 					command_palette: surface.commandPalette ?? '',
 					click: surface.click ?? '',

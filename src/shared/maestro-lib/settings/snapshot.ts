@@ -69,6 +69,7 @@ export const ENCORE_FEATURE_LABELS: Record<EncoreFlag, string> = {
 	throughputGauge: 'Throughput Gauge',
 	dataview: 'Dataview',
 	promptLinks: 'Prompt Links',
+	crew: 'Maestro Crew',
 	recall: 'Recall',
 	studio: 'Studio',
 	ompWorkbench: 'Native Workbench',

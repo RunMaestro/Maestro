@@ -34,6 +34,7 @@ export type UiSurfaceEncoreFlag =
 	| 'quickChat'
 	| 'throughputGauge'
 	| 'promptLinks'
+	| 'crew'
 	| 'recall'
 	| 'ompWorkbench';
 
@@ -100,6 +101,23 @@ export const UI_SURFACES: UiSurface[] = [
 		commandPalette: 'Prompt Links',
 		click: 'Prompt Links in the Left Bar hamburger menu, or Create Prompt Link in an AI tab menu',
 		encore: 'promptLinks',
+	},
+	{
+		id: 'crew',
+		label: 'Crew HQ',
+		aliases: ['crew-hq', 'flashmob', 'dossier', 'roster', 'crew-stage'],
+		modal: 'crewHq',
+		description:
+			'Live Crew FlashMob stage, UML handoff diagrams, audited agent dossiers, and team controls.',
+		tabs: [
+			{ id: 'stage', label: 'Live Stage' },
+			{ id: 'roster', label: 'Team & Dossiers' },
+			{ id: 'watercooler', label: 'Management & Watercooler' },
+		],
+		shortcutId: 'openCrew',
+		commandPalette: 'Crew: Open Crew HQ',
+		click: 'Crew HQ in the Left Bar hamburger menu or Left Bar footer',
+		encore: 'crew',
 	},
 	{
 		id: 'concerto',

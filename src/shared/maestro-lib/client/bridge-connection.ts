@@ -22,10 +22,209 @@ import {
 	type ExplicitHostEndpoint,
 } from './discovery';
 import { CLI_SECRET_HEADER } from '../../webLogin';
+import { CREW_FEDERATION_MAX_FRAME_BYTES, CREW_MIRROR_RESULT_TYPE } from '../../crew/types';
 import { MaestroNotRunningError } from './not-running';
 
 const CONNECT_TIMEOUT_MS = 5000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 10000;
+
+function hexDigitValue(byte: number): number {
+	if (byte >= 0x30 && byte <= 0x39) return byte - 0x30;
+	if (byte >= 0x41 && byte <= 0x46) return byte - 0x41 + 10;
+	if (byte >= 0x61 && byte <= 0x66) return byte - 0x61 + 10;
+	return -1;
+}
+
+function isJsonWhitespace(byte: number): boolean {
+	return byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d;
+}
+
+/**
+ * Streaming, zero-allocation JSON envelope scanner that checks whether a raw
+ * WebSocket payload has a top-level (object brace depth 1, array depth 0)
+ * `"type"` property whose string value equals `target` (e.g. `crew_mirror_result`),
+ * decoding `\uXXXX` escapes in both key and value without allocating the whole
+ * payload or false-matching nested/quoted strings in unrelated replies.
+ */
+function rawWsDataHasTopLevelType(data: WebSocket.RawData, target: string): boolean {
+	const chunks: Uint8Array[] = Buffer.isBuffer(data)
+		? [data]
+		: Array.isArray(data)
+			? data
+			: data instanceof ArrayBuffer
+				? [new Uint8Array(data)]
+				: [Buffer.from(String(data), 'utf8')];
+
+	let startedRoot = false;
+	let objectDepth = 0;
+	let arrayDepth = 0;
+	type TopEnvelopeState = 'expect_key_or_end' | 'expect_colon' | 'expect_value' | 'in_value';
+	const envelope: { topState: TopEnvelopeState } = { topState: 'expect_key_or_end' };
+	let lastKeyWasType = false;
+
+	let inString = false;
+	let stringRole: 'skip' | 'key' | 'type_value' = 'skip';
+	let escaped = false;
+	let unicodeDigitsRemaining = 0;
+	let unicodeCodeUnit = 0;
+	let matchTarget = '';
+	let matchPos = 0;
+	let matchOverflowed = false;
+
+	const feedDecodedChar = (codeUnit: number): void => {
+		if (stringRole === 'skip' || matchOverflowed) return;
+		if (matchPos < matchTarget.length && codeUnit === matchTarget.charCodeAt(matchPos)) {
+			matchPos += 1;
+		} else {
+			matchOverflowed = true;
+		}
+	};
+
+	const finishString = (): boolean => {
+		inString = false;
+		if (stringRole === 'key') {
+			lastKeyWasType = !matchOverflowed && matchPos === matchTarget.length;
+			envelope.topState = 'expect_colon';
+		} else if (stringRole === 'type_value') {
+			if (!matchOverflowed && matchPos === matchTarget.length) {
+				return true;
+			}
+			envelope.topState = 'in_value';
+			lastKeyWasType = false;
+		}
+		stringRole = 'skip';
+		return false;
+	};
+
+	for (const chunk of chunks) {
+		for (let i = 0; i < chunk.byteLength; i++) {
+			const b = chunk[i];
+			if (!inString) {
+				if (isJsonWhitespace(b)) continue;
+				if (!startedRoot) {
+					if (b !== 0x7b) return false; // Root must be a JSON object '{'
+					startedRoot = true;
+					objectDepth = 1;
+					envelope.topState = 'expect_key_or_end';
+					continue;
+				}
+				if (b === 0x22) {
+					// '"'
+					inString = true;
+					escaped = false;
+					unicodeDigitsRemaining = 0;
+					unicodeCodeUnit = 0;
+					if (objectDepth === 1 && arrayDepth === 0 && envelope.topState === 'expect_key_or_end') {
+						stringRole = 'key';
+						matchTarget = 'type';
+						matchPos = 0;
+						matchOverflowed = false;
+					} else if (
+						objectDepth === 1 &&
+						arrayDepth === 0 &&
+						envelope.topState === 'expect_value' &&
+						lastKeyWasType
+					) {
+						stringRole = 'type_value';
+						matchTarget = target;
+						matchPos = 0;
+						matchOverflowed = false;
+					} else {
+						stringRole = 'skip';
+						if (objectDepth === 1 && arrayDepth === 0 && envelope.topState === 'expect_value') {
+							envelope.topState = 'in_value';
+							lastKeyWasType = false;
+						}
+					}
+					continue;
+				}
+				if (b === 0x7b) {
+					// '{'
+					if (objectDepth === 1 && arrayDepth === 0 && envelope.topState === 'expect_value') {
+						envelope.topState = 'in_value';
+						lastKeyWasType = false;
+					}
+					objectDepth += 1;
+					continue;
+				}
+				if (b === 0x7d) {
+					// '}'
+					objectDepth -= 1;
+					if (objectDepth <= 0) return false;
+					continue;
+				}
+				if (b === 0x5b) {
+					// '['
+					if (objectDepth === 1 && arrayDepth === 0 && envelope.topState === 'expect_value') {
+						envelope.topState = 'in_value';
+						lastKeyWasType = false;
+					}
+					arrayDepth += 1;
+					continue;
+				}
+				if (b === 0x5d) {
+					// ']'
+					arrayDepth -= 1;
+					if (arrayDepth < 0) return false;
+					continue;
+				}
+				if (objectDepth === 1 && arrayDepth === 0) {
+					if (b === 0x3a && envelope.topState === 'expect_colon') {
+						// ':'
+						envelope.topState = 'expect_value';
+					} else if (b === 0x2c) {
+						// ','
+						envelope.topState = 'expect_key_or_end';
+						lastKeyWasType = false;
+					} else if (envelope.topState === 'expect_value') {
+						envelope.topState = 'in_value';
+						lastKeyWasType = false;
+					}
+				}
+				continue;
+			}
+
+			if (unicodeDigitsRemaining > 0) {
+				const hex = hexDigitValue(b);
+				if (hex < 0) {
+					unicodeDigitsRemaining = 0;
+					matchOverflowed = true;
+					if (b === 0x22 && finishString()) return true;
+					continue;
+				}
+				unicodeCodeUnit = (unicodeCodeUnit << 4) | hex;
+				unicodeDigitsRemaining -= 1;
+				if (unicodeDigitsRemaining === 0) {
+					feedDecodedChar(unicodeCodeUnit);
+				}
+				continue;
+			}
+			if (escaped) {
+				escaped = false;
+				if (b === 0x75) {
+					// \uXXXX
+					unicodeDigitsRemaining = 4;
+					unicodeCodeUnit = 0;
+				} else if (b === 0x22 || b === 0x5c || b === 0x2f) {
+					feedDecodedChar(b);
+				} else {
+					matchOverflowed = true;
+				}
+				continue;
+			}
+			if (b === 0x5c) {
+				escaped = true;
+				continue;
+			}
+			if (b === 0x22) {
+				if (finishString()) return true;
+				continue;
+			}
+			feedDecodedChar(b);
+		}
+	}
+	return false;
+}
 
 /**
  * Thrown when the running app echoes a command back unhandled - i.e. it does
@@ -362,11 +561,52 @@ export class BridgeConnection {
 		});
 
 		this.ws.on('message', (data) => {
+			// Floor #7 (P0): Reject incoming Crew mirror frames > 256 KB strictly PRE-PARSE
+			// (never letting RuntimeServer's 32 MB ceiling reach JSON.parse for Crew mirrors).
+			const rawByteLength = Buffer.isBuffer(data)
+				? data.byteLength
+				: Array.isArray(data)
+					? data.reduce((sum, chunk) => sum + chunk.byteLength, 0)
+					: data instanceof ArrayBuffer
+						? data.byteLength
+						: Buffer.byteLength(String(data), 'utf8');
+			if (
+				rawByteLength > CREW_FEDERATION_MAX_FRAME_BYTES &&
+				rawWsDataHasTopLevelType(data, CREW_MIRROR_RESULT_TYPE)
+			) {
+				for (const [reqId, pending] of this.pendingRequests) {
+					if (pending.expectedType === CREW_MIRROR_RESULT_TYPE) {
+						clearTimeout(pending.timeout);
+						this.pendingRequests.delete(reqId);
+						pending.reject(
+							new Error(
+								`Crew mirror frame (${rawByteLength} bytes) exceeds ${CREW_FEDERATION_MAX_FRAME_BYTES} byte pre-parse limit`
+							)
+						);
+					}
+				}
+				return;
+			}
+
 			let msg: Record<string, unknown>;
 			try {
 				msg = JSON.parse(data.toString()) as Record<string, unknown>;
 			} catch {
 				// Ignore non-JSON messages
+				return;
+			}
+			if (rawByteLength > CREW_FEDERATION_MAX_FRAME_BYTES && msg.type === CREW_MIRROR_RESULT_TYPE) {
+				for (const [reqId, pending] of this.pendingRequests) {
+					if (pending.expectedType === CREW_MIRROR_RESULT_TYPE) {
+						clearTimeout(pending.timeout);
+						this.pendingRequests.delete(reqId);
+						pending.reject(
+							new Error(
+								`Crew mirror frame (${rawByteLength} bytes) exceeds ${CREW_FEDERATION_MAX_FRAME_BYTES} byte pre-parse limit`
+							)
+						);
+					}
+				}
 				return;
 			}
 			if (!this.resolvePending(msg)) this.options.onFrame?.(msg);

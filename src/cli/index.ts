@@ -217,6 +217,7 @@ import {
 	dataviewIndexStatus,
 	dataviewQuery,
 } from './commands/dataview';
+import { registerCrewCommands } from './commands/crew';
 import {
 	sqliteBlob,
 	sqliteCount,
@@ -1363,6 +1364,7 @@ program
 	.command('open [surface]')
 	.description('Open a Maestro modal or dashboard (use --list to see every surface)')
 	.option('-t, --tab <tab>', 'Deep-link to a tab within the surface')
+	.option('--persona <id>', 'Deep-link to a persona dossier (crew surface only)')
 	.option('--list', 'List every openable surface, its tabs, and its shortcut')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(openModal);
@@ -4849,6 +4851,11 @@ dataviewCmd
 	.description('List the vault roots whose DataviewJS blocks run without asking')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((options) => dataviewTrusted(options));
+
+// Maestro Crew commands - live FlashMob stage, UML diagrams, audited persona
+// dossiers, 5-horizon spotlights, banter, and One-Click Setup. Hidden and
+// refused while `encoreFeatures.crew` is off.
+registerCrewCommands(program, encoreFlags);
 
 // SQLite commands - read a database the way the file preview's SQLite viewer
 // shows it. The app opens the file read-only and answers with the viewer's own

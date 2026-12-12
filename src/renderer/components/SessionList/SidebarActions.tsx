@@ -1,11 +1,15 @@
-import { memo } from 'react';
-import { PanelLeftClose, PanelLeftOpen, Bell, Bot, MessageSquarePlus } from 'lucide-react';
+import { memo, useEffect, useRef } from 'react';
+import { PanelLeftClose, PanelLeftOpen, Bell, Bot, Compass, MessageSquarePlus } from 'lucide-react';
 import type { Theme, Shortcut } from '../../types';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { useFeedbackDraftStore } from '../../stores/feedbackDraftStore';
+import { useSettingsStore } from '../../stores/settingsStore';
+import { getModalActions } from '../../stores/modalStore';
+import { useCrewStore } from '../../stores/crewStore';
 import { useUIStore } from '../../stores/uiStore';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { CornerDot } from '../ui/CornerDot';
+import { CrewWatchdogBadge } from '../Crew/CrewWatchdogBadge';
 
 interface SidebarActionsProps {
 	theme: Theme;
@@ -34,6 +38,36 @@ export const SidebarActions = memo(function SidebarActions({
 }: SidebarActionsProps) {
 	const compact = sidebarWidth < 320;
 	const feedbackMinimized = useFeedbackDraftStore((s) => s.isMinimized);
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
+	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
+	const crewSettingsLoaded = useCrewStore((s) => s.settings !== null);
+	const crewShowFooterChip = useCrewStore((s) => s.settings?.showLiveStatusBarChip ?? true);
+	const crewActiveTaskCount = useCrewStore((s) => s.status?.activeTaskCount ?? 0);
+	const crewHasBlockedTask = useCrewStore((s) =>
+		s.tasks.some((t) => t.status === 'blocked' || t.status === 'failed')
+	);
+	const crewMeterSnapshot = useCrewStore((s) => s.meterSnapshot);
+	const crewStartupBootstrappedRef = useRef(false);
+
+	useEffect(() => {
+		if (!crewEnabled) {
+			crewStartupBootstrappedRef.current = false;
+			return;
+		}
+		if (crewSettingsLoaded || crewStartupBootstrappedRef.current) return;
+		crewStartupBootstrappedRef.current = true;
+		void (async () => {
+			const store = useCrewStore.getState();
+			await store.loadSettings();
+			const latest = useCrewStore.getState();
+			if (latest.settings?.showLiveStatusBarChip === false) return;
+			void latest.loadStatus();
+			void latest.loadMeter();
+		})();
+	}, [crewEnabled, crewSettingsLoaded]);
+	const crewShortcutLabel = shortcuts.openCrew?.keys?.length
+		? ` (${formatShortcutKeys(shortcuts.openCrew.keys)})`
+		: '';
 	const setLeftSidebarOpen = useUIStore((s) => s.setLeftSidebarOpen);
 	const toggleSidebarShortcutLabel = shortcuts.toggleSidebar?.keys?.length
 		? ` (${formatShortcutKeys(shortcuts.toggleSidebar.keys)})`
@@ -111,6 +145,48 @@ export const SidebarActions = memo(function SidebarActions({
 							/>
 						)}
 					</div>
+				</div>
+			)}
+
+			{/* Optional live-dot Crew HQ footer trigger + compact Watchdog pill (Encore: crew) */}
+			{leftSidebarOpen && crewEnabled && crewShowFooterChip && (
+				<div className="flex items-center gap-1 shrink-0">
+					{crewMeterSnapshot && (
+						<CrewWatchdogBadge
+							theme={theme}
+							colorBlindMode={colorBlindMode}
+							meters={crewMeterSnapshot.meters}
+							alerts={crewMeterSnapshot.alerts}
+							compact
+							onInspect={() => {
+								useCrewStore.getState().setActiveTab('stage');
+								getModalActions().setCrewHqOpen(true);
+							}}
+						/>
+					)}
+					<button
+						type="button"
+						onClick={() => getModalActions().setCrewHqOpen(true)}
+						data-testid="sidebar-footer-crew-trigger"
+						className="relative flex items-center justify-center p-2 rounded transition-colors w-8 h-8 shrink-0 hover:bg-white/5"
+						style={{ color: theme.colors.textDim }}
+						title={
+							crewActiveTaskCount > 0
+								? `Crew HQ (${crewActiveTaskCount} active)${crewShortcutLabel}`
+								: `Open Crew HQ${crewShortcutLabel}`
+						}
+						aria-label="Open Crew HQ"
+					>
+						<Compass className="w-4 h-4" />
+						{crewActiveTaskCount > 0 && (
+							<CornerDot
+								color={crewHasBlockedTask ? theme.colors.error : theme.colors.warning}
+								size="md"
+								ringColor={theme.colors.bgSidebar}
+								title={crewHasBlockedTask ? 'Crew task blocked' : 'Crew FlashMob running'}
+							/>
+						)}
+					</button>
 				</div>
 			)}
 

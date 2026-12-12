@@ -1,0 +1,385 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { parseBoardMarkdown } from '../../../main/crew/ingestors/board-parser';
+import {
+	exportCrewGraphToMermaid,
+	exportCrewGraphToSvg,
+	projectCrewTaskGraph,
+} from '../../../main/crew/projection-engine';
+import {
+	MAX_VISIBLE_GRAPH_EDGES,
+	MAX_VISIBLE_GRAPH_NODES,
+	OVERVIEW_CLUSTER_MAX_EDGES,
+	OVERVIEW_CLUSTER_MAX_NODES,
+} from '../../../shared/crew/constants';
+
+const SAMPLE_BOARD = `<!-- crew-board:v1 flashmob=demo-sprint -->
+<!-- post 1 from=coordinator to=all -->
+Roster: @worker-alpha code @worker-beta ux @verifier-sec verify
+<!-- /post -->
+<!-- post 2 from=coordinator to=worker-alpha -->
+You are NeckBeard (code) in flashmob demo-sprint.
+Goal: Implement unifier
+You own: src/main/crew/unifier.ts
+[RAINMAKER-TASK] Deliver deduplicated metrics.
+<!-- /post -->
+<!-- post 3 from=coordinator to=worker-beta -->
+You are Hipster (ux) in flashmob demo-sprint.
+Goal: Design live stage
+You own: src/renderer/components/Crew/Stage.tsx
+[PROPELLERHEAD-SPEC] Pure SVG layout.
+<!-- /post -->
+<!-- post 4 from=coordinator to=verifier-sec -->
+You are EdgeLord (verify) in flashmob demo-sprint.
+Check these workers: worker-alpha, worker-beta
+<!-- /post -->
+<!-- post 5 from=worker-alpha to=all -->
+[NECKBEARD-DONE] Implemented unifier.
+<!-- /post -->
+<!-- post 6 from=verifier-sec to=worker-alpha -->
+[EDGELORD-REPORT] CHANGES REQUESTED: missing intra-Tier-C dedup.
+<!-- /post -->
+<!-- post 7 from=verifier-sec to=worker-alpha -->
+[EDGELORD-REPORT] APPROVED: fixed intra-Tier-C dedup.
+<!-- /post -->
+<!-- post 8 from=verifier-sec to=worker-beta -->
+[HIPSTER-VERIFIED] APPROVED: clean 5-second visual hierarchy.
+<!-- /post -->
+`;
+
+describe('Crew Deterministic Progress & UML Projection Engine', () => {
+	it('projects board.md into deterministic Sequence Steps, Activity DAG, 3-gate pills, and critic-loop bottlenecks', () => {
+		const board = parseBoardMarkdown(SAMPLE_BOARD);
+		const model = projectCrewTaskGraph(
+			{
+				taskId: 'task-demo',
+				workspaceHash: 'ws-demo',
+				workspaceLabel: 'Maestro',
+				board,
+			},
+			{ nowMs: 1_700_000_000_000 }
+		);
+
+		expect(model.boardAuditGates).toEqual({
+			disjointOwnership: 'pass',
+			verified1to4: 'pass',
+			idempotentBoard: 'pass',
+		});
+		expect(model.totalSteps).toBe(8);
+		expect(model.atStep).toBeNull();
+		expect(model.overallProgressPct).toBe(100);
+		expect(model.activePhaseLabel).toBe('Completed');
+
+		// worker-alpha had 2 review rounds (reject + approve -> critic-loop bottleneck)
+		const alpha = model.nodes.find((n) => n.id === 'worker-alpha');
+		expect(alpha).toBeDefined();
+		expect(alpha?.status).toBe('verified');
+		expect(alpha?.reviewRounds).toBe(2);
+
+		// Sequence steps preserve chronological wire tags
+		const wireTags = model.sequenceSteps.map((s) => s.wireTag).filter(Boolean);
+		expect(wireTags).toEqual([
+			'[RAINMAKER-TASK]',
+			'[PROPELLERHEAD-SPEC]',
+			'[NECKBEARD-DONE]',
+			'[EDGELORD-REPORT]',
+			'[EDGELORD-REPORT]',
+			'[HIPSTER-VERIFIED]',
+		]);
+	});
+
+	it('replays historical state deterministically with atStep time-travel scrubbing', () => {
+		const board = parseBoardMarkdown(SAMPLE_BOARD);
+
+		// Step 6: verifier-sec just rejected worker-alpha; worker-beta not verified yet
+		const atStep6 = projectCrewTaskGraph(
+			{ taskId: 'task-demo', board },
+			{ atStep: 6, nowMs: 1_700_000_000_000 }
+		);
+		expect(atStep6.atStep).toBe(6);
+		expect(atStep6.totalSteps).toBe(8);
+		expect(atStep6.sequenceSteps).toHaveLength(6);
+
+		const alphaAt6 = atStep6.nodes.find((n) => n.id === 'worker-alpha');
+		const betaAt6 = atStep6.nodes.find((n) => n.id === 'worker-beta');
+		expect(alphaAt6?.status).toBe('changes_requested');
+		expect(alphaAt6?.reviewRounds).toBe(1);
+		expect(betaAt6?.status).toBe('dispatched');
+		expect(atStep6.overallProgressPct).toBeLessThan(100);
+		expect(atStep6.activePhaseLabel).toBe('Critic Loop Revision');
+
+		// Determinism check: identical call yields identical JSON
+		const atStep6Repeat = projectCrewTaskGraph(
+			{ taskId: 'task-demo', board },
+			{ atStep: 6, nowMs: 1_700_000_000_000 }
+		);
+		expect(atStep6Repeat).toEqual(atStep6);
+	});
+
+	it('enforces 32/64 expanded visible caps and <=9/<=12 overview auto-clustering with overflow clusters', () => {
+		const slices = Array.from({ length: 45 }, (_, i) => ({
+			sliceId: `slice-${String(i + 1).padStart(2, '0')}`,
+			personaId: 'neckbeard',
+			handle: `worker-${String(i + 1).padStart(2, '0')}`,
+			ownedPaths: [`src/mod-${i}.ts`],
+			checkerHandle: i % 4 === 0 ? `verifier-${Math.floor(i / 4) + 1}` : null,
+		}));
+
+		const expanded = projectCrewTaskGraph(
+			{
+				taskId: 'task-large',
+				plan: { slug: 'large', title: 'Large Swarm', wavesCount: 2, slices },
+			},
+			{ overview: false, nowMs: 1_700_000_000_000 }
+		);
+
+		expect(expanded.nodes.length).toBeLessThanOrEqual(MAX_VISIBLE_GRAPH_NODES);
+		expect(expanded.edges.length).toBeLessThanOrEqual(MAX_VISIBLE_GRAPH_EDGES);
+		expect(expanded.truncated.nodesOmitted).toBeGreaterThan(0);
+		expect(expanded.overflowClusters.length).toBeGreaterThan(0);
+		expect(expanded.overflowClusters[0].label).toMatch(/\+\d+ omitted/);
+
+		const overview = projectCrewTaskGraph(
+			{
+				taskId: 'task-large',
+				plan: { slug: 'large', title: 'Large Swarm', wavesCount: 2, slices },
+			},
+			{ overview: true, nowMs: 1_700_000_000_000 }
+		);
+		expect(overview.nodes.length).toBeLessThanOrEqual(OVERVIEW_CLUSTER_MAX_NODES);
+		expect(overview.edges.length).toBeLessThanOrEqual(OVERVIEW_CLUSTER_MAX_EDGES);
+		expect(overview.overflowClusters.length).toBeGreaterThan(0);
+	});
+
+	it('exports XML-safe SVG and text-only Mermaid with DLP scrubbing and --sanitized codenames', () => {
+		const hostileBoard = parseBoardMarkdown(`<!-- crew-board:v1 flashmob=hostile-test -->
+<!-- post 1 from=coordinator to=all -->
+Roster: @worker-xss code
+<!-- /post -->
+<!-- post 2 from=worker-xss to=all -->
+[NECKBEARD-DONE] <svg onload=alert(1)><script>evil()</script> Token ghp_1234567890abcdefghijklmnopqrstuv at /Users/alice/secret/repo
+<!-- /post -->
+`);
+
+		const model = projectCrewTaskGraph(
+			{
+				taskId: 'task-<svg onload=alert(1)>',
+				workspaceHash: 'ws-secret-hash',
+				workspaceLabel: 'SecretRepo',
+				board: hostileBoard,
+			},
+			{ sanitized: true, nowMs: 1_700_000_000_000 }
+		);
+
+		const svgActivity = exportCrewGraphToSvg(model, {
+			view: 'activity',
+			sanitized: true,
+			workspaceHash: 'ws-secret-hash',
+		});
+		const svgSequence = exportCrewGraphToSvg(model, {
+			view: 'sequence',
+			sanitized: true,
+			workspaceHash: 'ws-secret-hash',
+		});
+		const mmdSequence = exportCrewGraphToMermaid(model, {
+			view: 'sequence',
+			sanitized: true,
+			workspaceHash: 'ws-secret-hash',
+		});
+		const mmdActivity = exportCrewGraphToMermaid(model, {
+			view: 'activity',
+			sanitized: true,
+			workspaceHash: 'ws-secret-hash',
+		});
+
+		for (const svg of [svgActivity, svgSequence]) {
+			expect(svg.startsWith('<svg ')).toBe(true);
+			expect(svg).toContain('REDACTION VERIFIED');
+			expect(svg).not.toMatch(/<script\b/i);
+			expect(svg).not.toMatch(/<foreignObject\b/i);
+			expect(svg).not.toMatch(/\bonload\s*=/i);
+			expect(svg).not.toContain('ghp_1234567890');
+			expect(svg).not.toContain('/Users/alice');
+		}
+
+		expect(mmdSequence).toContain('sequenceDiagram');
+		expect(mmdSequence).toContain('REDACTION VERIFIED');
+		expect(mmdSequence).not.toContain('ghp_1234567890');
+		expect(mmdActivity).toContain('flowchart LR');
+		expect(mmdActivity).toContain('REDACTION VERIFIED');
+	});
+
+	it('keeps coordinator out of Revising/reviewRounds when workers report audit FAIL findings to coordinator', () => {
+		const auditBoard = parseBoardMarkdown(`<!-- crew-board:v1 flashmob=public-release-audit -->
+<!-- post 1 from=coordinator to=all -->
+Roster: @code-arch implement @ux-exp experience @reviewer-1 verify @monitor monitor
+<!-- /post -->
+<!-- post 2 from=coordinator to=code-arch -->
+You are NeckBeard (implement) in flashmob public-release-audit.
+You own: src/core.ts
+<!-- /post -->
+<!-- post 3 from=coordinator to=ux-exp -->
+You are Hipster (experience) in flashmob public-release-audit.
+You own: src/ui.ts
+<!-- /post -->
+<!-- post 4 from=coordinator to=reviewer-1 -->
+You are NeckBeard (verify) in flashmob public-release-audit.
+Check these workers: code-arch, ux-exp
+<!-- /post -->
+<!-- post 5 from=code-arch to=coordinator -->
+NeckBeard audit complete. Unit tests run: 61 pass / 0 fail.
+<!-- /post -->
+<!-- post 6 from=ux-exp to=coordinator -->
+Hipster audit complete. Gates: Obvious=FAIL, Polished=WARN.
+<!-- /post -->
+<!-- post 7 from=reviewer-1 to=code-arch -->
+PASS WITH NOTES (round 1/3). Verified 61 pass / 0 fail.
+<!-- /post -->
+<!-- post 8 from=reviewer-1 to=ux-exp -->
+APPROVED / PASS (round 1/3).
+<!-- /post -->
+<!-- post 9 from=monitor to=coordinator -->
+Monitor wave completion check on @coordinator: APPROVED / PASS.
+<!-- /post -->
+`);
+
+		// Mid-wave after worker audit reports containing FAIL findings: coordinator must NOT be changes_requested
+		const midWave = projectCrewTaskGraph(
+			{ taskId: 'ws:public-release-audit', board: auditBoard },
+			{ atStep: 6, nowMs: 1_700_000_000_000 }
+		);
+		const midCoord = midWave.nodes.find((n) => n.id === 'coordinator');
+		expect(midCoord?.status).not.toBe('changes_requested');
+		expect(midCoord?.reviewRounds).toBe(0);
+		expect(midWave.edges.filter((e) => e.kind === 'review_reject')).toHaveLength(0);
+
+		// Completed wave: coordinator is verified with 0 reviewRounds and 100% progress
+		const completed = projectCrewTaskGraph(
+			{ taskId: 'ws:public-release-audit', board: auditBoard },
+			{ nowMs: 1_700_000_000_000 }
+		);
+		const doneCoord = completed.nodes.find((n) => n.id === 'coordinator');
+		expect(doneCoord?.status).toBe('verified');
+		expect(doneCoord?.reviewRounds).toBe(0);
+		expect(completed.overallProgressPct).toBe(100);
+		expect(completed.activePhaseLabel).toBe('Completed');
+	});
+
+	it('enforces 1-based atStep replay (non-empty step 0/1 through N), prevents premature verifier 100%, resolves cipherpunk & DomainCraft IDs, and exports >40 sequence steps cleanly', () => {
+		const board = parseBoardMarkdown(SAMPLE_BOARD);
+
+		// Defensive clamp: atStep 0 and atStep 1 both replay 1 non-empty step (1-based stepIndex 1)
+		const atStep0 = projectCrewTaskGraph(
+			{ taskId: 'task-demo', board },
+			{ atStep: 0, nowMs: 1_700_000_000_000 }
+		);
+		const atStep1 = projectCrewTaskGraph(
+			{ taskId: 'task-demo', board },
+			{ atStep: 1, nowMs: 1_700_000_000_000 }
+		);
+		expect(atStep0.atStep).toBe(1);
+		expect(atStep0.sequenceSteps).toHaveLength(1);
+		expect(atStep0.sequenceSteps[0].stepIndex).toBe(1);
+		expect(atStep1).toEqual(atStep0);
+
+		// At step 7, verifier-sec approved worker-alpha (1 of 2 checked workers), while worker-beta is still dispatched:
+		// verifier-sec MUST NOT hit 100% / verified prematurely!
+		const atStep7 = projectCrewTaskGraph(
+			{ taskId: 'task-demo', board },
+			{ atStep: 7, nowMs: 1_700_000_000_000 }
+		);
+		const verifierAt7 = atStep7.nodes.find((n) => n.id === 'verifier-sec');
+		expect(verifierAt7?.status).toBe('in_review');
+		expect(verifierAt7?.progressPct).toBeLessThan(100);
+
+		// At step 8, verifier-sec approved worker-beta (2 of 2 checked workers) -> now verified at 100%
+		const atStep8 = projectCrewTaskGraph(
+			{ taskId: 'task-demo', board },
+			{ atStep: 8, nowMs: 1_700_000_000_000 }
+		);
+		const verifierAt8 = atStep8.nodes.find((n) => n.id === 'verifier-sec');
+		expect(verifierAt8?.status).toBe('verified');
+		expect(verifierAt8?.progressPct).toBe(100);
+
+		// Dynamic open-string persona resolution: cipherpunk + custom DomainCraft persona + worker-to-verifier handoff
+		const customBoard = parseBoardMarkdown(`<!-- crew-board:v1 flashmob=pqc-upgrade -->
+<!-- post 1 from=coordinator to=all -->
+Roster: @CipherPunk-S1 crypto @bio_ops-s1 genomics @edgelord verify
+<!-- /post -->
+<!-- post 2 from=coordinator to=CipherPunk-S1 -->
+You are CipherPunk (crypto) in flashmob pqc-upgrade.
+Goal: Migrate KEM envelope to ML-KEM-768
+You own: src/crypto/kem.ts
+<!-- /post -->
+<!-- post 3 from=coordinator to=bio_ops-s1 -->
+You are BioOps (genomics) in flashmob pqc-upgrade.
+Goal: Validate FASTA parser
+You own: src/bio/fasta.ts
+<!-- /post -->
+<!-- post 4 from=coordinator to=edgelord -->
+You are EdgeLord (verify) in flashmob pqc-upgrade.
+Check these workers: CipherPunk-S1, bio_ops-s1
+<!-- /post -->
+<!-- post 5 from=CipherPunk-S1 to=edgelord -->
+[CIPHERPUNK-DONE] ML-KEM-768 envelope tests PASS. Ready for review.
+<!-- /post -->
+`);
+		const customModel = projectCrewTaskGraph(
+			{
+				taskId: 'ws:pqc-upgrade',
+				board: customBoard,
+				knownPersonas: [
+					{ id: 'cipherpunk', displayName: 'CipherPunk', handle: 'CipherPunk' },
+					{ id: 'bio_ops', displayName: 'BioOps', handle: 'BioOps' },
+				],
+			},
+			{ nowMs: 1_700_000_000_000 }
+		);
+		const cpNode = customModel.nodes.find((n) => n.id === 'CipherPunk-S1');
+		const bioNode = customModel.nodes.find((n) => n.id === 'bio_ops-s1');
+		const edgeNode = customModel.nodes.find((n) => n.id === 'edgelord');
+		expect(cpNode?.personaId).toBe('cipherpunk');
+		expect(bioNode?.personaId).toBe('bio_ops');
+		// Post 5 is worker -> verifier handoff with "PASS" text: must stay handoff + in_review, NOT verified!
+		const post5Step = customModel.sequenceSteps[customModel.sequenceSteps.length - 1];
+		expect(post5Step.kind).toBe('handoff');
+		expect(cpNode?.status).toBe('in_review');
+		expect(edgeNode?.status).toBe('in_review');
+		expect(edgeNode?.progressPct).toBeLessThan(100);
+
+		// SVG sequence export renders >40 steps (latest window) instead of silently truncating to oldest 40
+		const manyPosts = Array.from({ length: 55 }, (_, i) =>
+			[
+				`<!-- post ${i + 1} from=worker-alpha to=all -->`,
+				`StepMarker-${i + 1} progress update`,
+				'<!-- /post -->',
+			].join('\n')
+		).join('\n');
+		const longBoard = parseBoardMarkdown(
+			`<!-- crew-board:v1 flashmob=long-sprint -->\n${manyPosts}`
+		);
+		const longModel = projectCrewTaskGraph(
+			{ taskId: 'ws:long-sprint', board: longBoard },
+			{ nowMs: 1_700_000_000_000 }
+		);
+		const svgLong = exportCrewGraphToSvg(longModel, { view: 'sequence' });
+		expect(svgLong).toContain('StepMarker-55');
+		expect(svgLong).toContain('StepMarker-1');
+
+		// When sequence steps exceed MAX_SEQUENCE_STEPS (truncated), SVG renders latest window + omission banner
+		const truncatedModel = {
+			...longModel,
+			truncated: { ...longModel.truncated, stepsOmitted: 12 },
+		};
+		const svgTruncated = exportCrewGraphToSvg(truncatedModel, { view: 'sequence' });
+		expect(svgTruncated).toContain('12 earlier omitted');
+		expect(svgTruncated).toContain('StepMarker-55');
+	});
+
+	it('remains 100% Electron-free and dash-clean', () => {
+		const source = readFileSync(resolve('src/main/crew/projection-engine.ts'), 'utf8');
+		expect(source).not.toMatch(/\bfrom\s+['"]electron['"]/);
+		expect(source).not.toMatch(/[\u2013\u2014]/);
+	});
+});

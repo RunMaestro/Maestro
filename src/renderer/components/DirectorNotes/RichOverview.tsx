@@ -12,7 +12,7 @@
  * the tab.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
 	History,
 	Bot,
@@ -41,6 +41,10 @@ import { NarrativeSections } from './NarrativeSections';
 import { richSectionId } from './directorNotesToc';
 import { useNarrativeGroupLookup } from './useNarrativeGroupLookup';
 import { NarrativeParseError } from './NarrativeParseError';
+import { CrewStandupCard } from '../Crew/CrewStandupCard';
+import { useCrewStore } from '../../stores/crewStore';
+import { getModalActions } from '../../stores/modalStore';
+import { useSyncCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
 import {
 	looksLikeStructuredOutput,
 	STRUCTURED_OUTPUT_UNPARSED_MESSAGE,
@@ -98,6 +102,26 @@ export function RichOverview({
 }: RichOverviewProps) {
 	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
 	const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures?.maestroCue === true);
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures?.crew === true);
+	const crewWorkspaceScope = useCrewStore((s) => s.workspaceScope);
+	const crewSanitizedShareMode = useCrewStore((s) => s.sanitizedShareMode);
+	const crewWorkspaceHash = useSyncCrewWorkspaceHash({ enabled: crewEnabled });
+	const handleOpenCrewHq = useCallback((pushbackId?: string) => {
+		const crewState = useCrewStore.getState();
+		crewState.setActiveTab('stage');
+		const targetPushbackId =
+			pushbackId ?? crewState.pushbacks.find((pb) => pb.status === 'open')?.pushbackId ?? null;
+		crewState.setFocusedPushbackId(targetPushbackId);
+		if (targetPushbackId) {
+			const matching = crewState.pushbacks.find((pb) => pb.pushbackId === targetPushbackId);
+			if (matching?.taskId) {
+				crewState.setSelectedTaskId(matching.taskId);
+			}
+		}
+		void crewState.loadPushbacks();
+		getModalActions().setDirectorNotesOpen(false);
+		getModalActions().setCrewHqOpen(true);
+	}, []);
 	const retentionLimit = useSettingsStore((s) => resolveHistoryEntryLimit(s.maxLogBuffer));
 	// Agent -> group mapping for narrative bucketing. Derived from live session
 	// state, never from the model.
@@ -303,6 +327,19 @@ export function RichOverview({
 						</ChartErrorBoundary>
 					</SectionCard>
 				</>
+			)}
+
+			{/* Crew Shift Handoff / Standup SectionCard ($0 deterministic default, Encore-gated) */}
+			{crewEnabled && (
+				<CrewStandupCard
+					theme={theme}
+					lookbackDays={lookbackDays}
+					workspaceScope={crewWorkspaceScope}
+					workspaceHash={crewWorkspaceHash}
+					sanitized={crewSanitizedShareMode}
+					onOpenCrewHq={handleOpenCrewHq}
+					sectionId={richSectionId('Crew Shift Handoff (Standup)')}
+				/>
 			)}
 
 			{/* AI narrative slot. Priority: structured narrative -> overt parse

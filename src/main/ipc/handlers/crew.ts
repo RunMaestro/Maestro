@@ -1,0 +1,510 @@
+/**
+ * Crew IPC Handlers (`crew:*`, Phase 3-A).
+ *
+ * Thin validated pass-throughs to the single Electron-free `CrewService` facade.
+ * Every channel is gated OUTSIDE `withIpcErrorLogging` on `encoreFeatures.crew`,
+ * throwing the exact sentinel `'CrewDisabled'` when disabled so expected off-state
+ * probes are never logged as unexpected IPC failures (matching `plugins:*`).
+ *
+ * Event forwarding:
+ * - `crew:state-changed` (coalesced <= 4 Hz / 250ms, <= 256 KB) via `safeSend`
+ * - `crew:setup-progress` (DLP-scrubbed phased install/update progress) via `safeSend`
+ * - `crew:set-visibility` pauses/resumes live watcher & coalesced broadcasts when parked/blurred.
+ */
+
+import { ipcMain } from 'electron';
+import { withIpcErrorLogging, type CreateHandlerOptions } from '../../utils/ipcHandler';
+import { markDesktopOnlyChannel } from '../desktop-only-channels';
+import type { SafeSendFn } from '../../utils/safe-send';
+import { resolveEncoreFeatures } from '../../../shared/encoreFeatureDefaults';
+import {
+	validateCrewAntigravityMode,
+	validateCrewSetupPreset,
+} from '../../../shared/crew/constants';
+import {
+	CREW_FEDERATION_IPC_CHANNELS,
+	CREW_IPC_CHANNELS,
+	CREW_IPC_EVENTS,
+	type CrewAnalyticsRequest,
+	type CrewBanterHistoryFilter,
+	type CrewBanterRequest,
+	type CrewDiagramExportRequest,
+	type CrewDiffAttributionRequest,
+	type CrewDossierExportRequest,
+	type CrewDossierRequest,
+	type CrewDraftSquadRequest,
+	type CrewExecutiveReviewRequest,
+	type CrewFederationSnapshotRequest,
+	type CrewHighlightsRequest,
+	type CrewLocalInferenceProbeRequest,
+	type CrewMeterRequest,
+	type CrewModelEfficacyRequest,
+	type CrewPersonaPackToggleRequest,
+	type CrewPostureGetRequest,
+	type CrewPostureSetRequest,
+	type CrewPushbackListRequest,
+	type CrewRefreshHighlightRequest,
+	type CrewRosterFilter,
+	type CrewSetVisibilityRequest,
+	type CrewSetVisibilityResult,
+	type CrewSettingsPatch,
+	type CrewSetupUpdateOptions,
+	type CrewStandupDigestRequest,
+	type CrewStatusRequest,
+	type CrewTaskGraphRequest,
+	type CrewTasksFilter,
+	type CrewTrophiesRequest,
+	type CrewValidateRepoFilePathRequest,
+	type CrewWatchdogAckRequest,
+	type CrewYearbookRequest,
+} from '../../../shared/crew/ipc';
+import type {
+	CrewModelProfilePatchRequest,
+	CrewModelProfileResetRequest,
+	CrewPlaybookExportRequest,
+	CrewPushbackResolveRequest,
+	CrewRosterAction,
+	CrewSetupInstallOptions,
+} from '../../../shared/crew/types';
+import { getCrewService, onCrewServiceChanged, type CrewService } from '../../crew/crew-service';
+
+const LOG_CONTEXT = '[Crew]';
+
+const DEFAULT_SETUP_INSTALL_OPTIONS: CrewSetupInstallOptions = {
+	preset: 'all',
+	antigravityMode: 'skills',
+};
+
+const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
+	context: LOG_CONTEXT,
+	operation,
+});
+
+export interface CrewHandlerDependencies {
+	settingsStore: {
+		get: (key: string) => unknown;
+	};
+	safeSend: SafeSendFn;
+	/** Optional service getter override (defaults to process-wide `getCrewService`). */
+	getService?: () => CrewService | null;
+}
+
+/** True only when `encoreFeatures.crew` is explicitly enabled. Read live per call. */
+function isCrewEnabled(settingsStore: { get: (key: string) => unknown }): boolean {
+	return resolveEncoreFeatures(settingsStore.get('encoreFeatures')).crew === true;
+}
+
+let activeRegistrationCleanup: (() => void) | null = null;
+
+/**
+ * Register all Encore-gated `crew:*` IPC handlers and forward throttled state/setup events.
+ * Idempotent on re-register (removes prior handlers & subscriptions cleanly) and resilient to
+ * window reloads or late `CrewService` initialization.
+ * Returns a cleanup function that detaches event subscriptions (used in tests/re-registration).
+ */
+export function registerCrewHandlers(deps: CrewHandlerDependencies): () => void {
+	const { settingsStore, safeSend } = deps;
+	const resolveService = deps.getService ?? getCrewService;
+
+	if (activeRegistrationCleanup) {
+		activeRegistrationCleanup();
+		activeRegistrationCleanup = null;
+	}
+
+	let disposed = false;
+	let attachedService: CrewService | null = null;
+	let currentEventUnsub: (() => void) | null = null;
+	const visibleWindowIds = new Set<number>();
+	const senderDestroyedCleanups = new Map<number, () => void>();
+
+	const ensureEventForwarding = (candidate?: CrewService | null): void => {
+		if (disposed) return;
+		const current = candidate !== undefined ? candidate : resolveService();
+		if (!current) {
+			if (currentEventUnsub) {
+				currentEventUnsub();
+				currentEventUnsub = null;
+				attachedService = null;
+			}
+			return;
+		}
+		if (attachedService === current && currentEventUnsub) {
+			return;
+		}
+		if (currentEventUnsub) {
+			currentEventUnsub();
+			currentEventUnsub = null;
+		}
+		const unsubState = current.onChange((delta) => {
+			if (disposed || !isCrewEnabled(settingsStore)) return;
+			safeSend(CREW_IPC_EVENTS.stateChanged, delta);
+		});
+		const unsubProgress = current.onSetupProgress((event) => {
+			if (disposed || !isCrewEnabled(settingsStore)) return;
+			safeSend(CREW_IPC_EVENTS.setupProgress, event);
+		});
+		attachedService = current;
+		currentEventUnsub = () => {
+			unsubState();
+			unsubProgress();
+		};
+	};
+
+	const requireService = (): CrewService => {
+		const service = resolveService();
+		if (!service) {
+			throw new Error('CrewServiceUnavailable');
+		}
+		ensureEventForwarding(service);
+		return service;
+	};
+
+	const registerGated = <TArgs extends unknown[], TResult>(
+		channel: string,
+		operation: string,
+		handler: (...args: TArgs) => Promise<TResult> | TResult
+	): void => {
+		const wrapped = withIpcErrorLogging(handlerOpts(operation), async (...args: TArgs) =>
+			handler(...args)
+		);
+		if (typeof ipcMain.removeHandler === 'function') {
+			ipcMain.removeHandler(channel);
+		}
+		// Encore gate runs OUTSIDE withIpcErrorLogging so `'CrewDisabled'` is never
+		// logged as an unexpected IPC error.
+		ipcMain.handle(channel, async (event, ...args: unknown[]): Promise<TResult> => {
+			if (!isCrewEnabled(settingsStore)) {
+				throw new Error('CrewDisabled');
+			}
+			return wrapped(event, ...(args as TArgs));
+		});
+	};
+
+	// Core Status, Roster, Dossier & Highlights
+	registerGated(CREW_IPC_CHANNELS.status, 'status', (req?: CrewStatusRequest) =>
+		requireService().getStatus(req ?? {})
+	);
+	registerGated(CREW_IPC_CHANNELS.roster, 'roster', (filter?: CrewRosterFilter) =>
+		requireService().getRoster(filter ?? {})
+	);
+	registerGated(CREW_IPC_CHANNELS.dossier, 'dossier', (req: CrewDossierRequest) =>
+		requireService().getDossier(req)
+	);
+	registerGated(CREW_IPC_CHANNELS.dossierExport, 'dossierExport', (req: CrewDossierExportRequest) =>
+		requireService().exportDossier(req)
+	);
+	registerGated(CREW_IPC_CHANNELS.highlights, 'highlights', (req: CrewHighlightsRequest) =>
+		requireService().getHighlights(req)
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.refreshHighlight,
+		'refreshHighlight',
+		(req: CrewRefreshHighlightRequest) => requireService().refreshHighlight(req)
+	);
+
+	// Live Tasks & Deterministic UML Graphs
+	registerGated(CREW_IPC_CHANNELS.tasks, 'tasks', (filter?: CrewTasksFilter) =>
+		requireService().listTasks(filter ?? {})
+	);
+	registerGated(CREW_IPC_CHANNELS.taskGraph, 'taskGraph', (req: CrewTaskGraphRequest) =>
+		requireService().getTaskGraph(req)
+	);
+	registerGated(CREW_IPC_CHANNELS.diagramExport, 'diagramExport', (req: CrewDiagramExportRequest) =>
+		requireService().exportDiagram(req)
+	);
+
+	// Roster Mutations & Playful Banter (INV-CREW-FUN-01)
+	registerGated(CREW_IPC_CHANNELS.rosterAction, 'rosterAction', (action: CrewRosterAction) =>
+		requireService().applyRosterAction(action)
+	);
+	registerGated(CREW_IPC_CHANNELS.banter, 'banter', (req: CrewBanterRequest) =>
+		requireService().triggerBanter(req)
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.banterHistory,
+		'banterHistory',
+		(filter?: CrewBanterHistoryFilter) => requireService().getBanterHistory(filter ?? {})
+	);
+
+	// Settings, Chaos Drill, Refresh & UI Visibility Pause
+	registerGated(CREW_IPC_CHANNELS.settingsGet, 'settingsGet', () => requireService().getSettings());
+	registerGated(CREW_IPC_CHANNELS.settingsSet, 'settingsSet', (patch: CrewSettingsPatch) =>
+		requireService().updateSettings(patch ?? {})
+	);
+	markDesktopOnlyChannel(CREW_IPC_CHANNELS.probeLocalInference);
+	registerGated(
+		CREW_IPC_CHANNELS.probeLocalInference,
+		'probeLocalInference',
+		(req?: CrewLocalInferenceProbeRequest) => requireService().probeLocalInference(req ?? {})
+	);
+	registerGated(CREW_IPC_CHANNELS.chaosDrill, 'chaosDrill', () => requireService().runChaosDrill());
+	registerGated(CREW_IPC_CHANNELS.refresh, 'refresh', () => requireService().refresh());
+	markDesktopOnlyChannel(CREW_IPC_CHANNELS.setVisibility);
+	{
+		const channel = CREW_IPC_CHANNELS.setVisibility;
+		const wrapped = withIpcErrorLogging(
+			handlerOpts('setVisibility'),
+			async (
+				sender: {
+					id?: number;
+					once?: (event: string, listener: () => void) => void;
+					removeListener?: (event: string, listener: () => void) => void;
+					off?: (event: string, listener: () => void) => void;
+				} | null,
+				req?: CrewSetVisibilityRequest
+			): Promise<CrewSetVisibilityResult> => {
+				const senderId = typeof sender?.id === 'number' ? sender.id : -1;
+				const wantsPaused = Boolean(req?.paused);
+				if (wantsPaused) {
+					visibleWindowIds.delete(senderId);
+					const detach = senderDestroyedCleanups.get(senderId);
+					if (detach) {
+						senderDestroyedCleanups.delete(senderId);
+						detach();
+					}
+				} else {
+					visibleWindowIds.add(senderId);
+					if (
+						sender &&
+						typeof sender.once === 'function' &&
+						!senderDestroyedCleanups.has(senderId)
+					) {
+						const onDestroyed = (): void => {
+							senderDestroyedCleanups.delete(senderId);
+							if (visibleWindowIds.delete(senderId) && !disposed) {
+								const svc = resolveService();
+								if (svc && isCrewEnabled(settingsStore)) {
+									try {
+										svc.setVisibilityPaused(visibleWindowIds.size === 0);
+									} catch {
+										// Best-effort pause re-evaluation on window close
+									}
+								}
+							}
+						};
+						sender.once('destroyed', onDestroyed);
+						senderDestroyedCleanups.set(senderId, () => {
+							if (typeof sender.removeListener === 'function') {
+								sender.removeListener('destroyed', onDestroyed);
+							} else if (typeof sender.off === 'function') {
+								sender.off('destroyed', onDestroyed);
+							}
+						});
+					}
+				}
+				const effectivePaused = visibleWindowIds.size === 0;
+				requireService().setVisibilityPaused(effectivePaused);
+				return { paused: effectivePaused };
+			}
+		);
+		if (typeof ipcMain.removeHandler === 'function') {
+			ipcMain.removeHandler(channel);
+		}
+		ipcMain.handle(channel, async (event, req?: CrewSetVisibilityRequest) => {
+			if (!isCrewEnabled(settingsStore)) {
+				throw new Error('CrewDisabled');
+			}
+			const sender =
+				event && typeof event === 'object' && 'sender' in event
+					? ((event as { sender?: unknown }).sender as {
+							id?: number;
+							once?: (ev: string, listener: () => void) => void;
+							removeListener?: (ev: string, listener: () => void) => void;
+							off?: (ev: string, listener: () => void) => void;
+						} | null)
+					: null;
+			return wrapped(event, sender, req);
+		});
+	}
+
+	// Enablement Readiness & One-Click Crew Setup (Post #19)
+	registerGated(CREW_IPC_CHANNELS.setupStatus, 'setupStatus', () =>
+		requireService().getSetupStatus()
+	);
+	markDesktopOnlyChannel(CREW_IPC_CHANNELS.setupPreview);
+	markDesktopOnlyChannel(CREW_IPC_CHANNELS.setupInstall);
+	markDesktopOnlyChannel(CREW_IPC_CHANNELS.setupUpdate);
+	markDesktopOnlyChannel(CREW_IPC_CHANNELS.setupCancel);
+	registerGated(
+		CREW_IPC_CHANNELS.setupPreview,
+		'setupPreview',
+		(opts?: Partial<CrewSetupInstallOptions>) => {
+			const merged = { ...DEFAULT_SETUP_INSTALL_OPTIONS, ...opts };
+			validateCrewSetupPreset(merged.preset);
+			validateCrewAntigravityMode(merged.antigravityMode);
+			return requireService().previewSetupInstall(merged);
+		}
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.setupInstall,
+		'setupInstall',
+		(opts?: Partial<CrewSetupInstallOptions>) => {
+			const merged = { ...DEFAULT_SETUP_INSTALL_OPTIONS, ...opts };
+			validateCrewSetupPreset(merged.preset);
+			validateCrewAntigravityMode(merged.antigravityMode);
+			return requireService().installCrew(merged);
+		}
+	);
+	registerGated(CREW_IPC_CHANNELS.setupUpdate, 'setupUpdate', (opts?: CrewSetupUpdateOptions) => {
+		if (opts?.antigravityMode !== undefined) {
+			validateCrewAntigravityMode(opts.antigravityMode);
+		}
+		return requireService().updateCrew(opts);
+	});
+	registerGated(CREW_IPC_CHANNELS.setupValidate, 'setupValidate', () =>
+		requireService().validateCrewSetup()
+	);
+	registerGated(CREW_IPC_CHANNELS.setupCancel, 'setupCancel', () =>
+		requireService().cancelSetupInstall()
+	);
+
+	// Phase 6 Operational Control Loop & Watchdog (CP-07-03)
+	registerGated(CREW_IPC_CHANNELS.draftSquad, 'draftSquad', (req?: CrewDraftSquadRequest) =>
+		requireService().draftSquad(req ?? {})
+	);
+	registerGated(CREW_IPC_CHANNELS.pushbackList, 'pushbackList', (req?: CrewPushbackListRequest) =>
+		requireService().listPushbacks(req ?? {})
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.pushbackResolve,
+		'pushbackResolve',
+		(req: CrewPushbackResolveRequest) => requireService().resolvePushback(req, 'human-desktop')
+	);
+	registerGated(CREW_IPC_CHANNELS.postureGet, 'postureGet', (req?: CrewPostureGetRequest) =>
+		requireService().getPosture(req ?? {})
+	);
+	registerGated(CREW_IPC_CHANNELS.postureSet, 'postureSet', (req: CrewPostureSetRequest) =>
+		requireService().setPosture(req ?? {}, 'human-desktop')
+	);
+	registerGated(CREW_IPC_CHANNELS.meterGet, 'meterGet', (req?: CrewMeterRequest) =>
+		requireService().getMeter(req ?? {})
+	);
+	registerGated(CREW_IPC_CHANNELS.watchdogAck, 'watchdogAck', (req: CrewWatchdogAckRequest) =>
+		requireService().acknowledgeWatchdogAlert(req)
+	);
+
+	// Phase 7 Local Analytics, Diff Attribution & Trophy Case (CP-08-03)
+	registerGated(
+		CREW_IPC_CHANNELS.diffAttribution,
+		'diffAttribution',
+		(req?: CrewDiffAttributionRequest) => requireService().getDiffAttribution(req ?? {})
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.validateRepoFilePath,
+		'validateRepoFilePath',
+		(req: CrewValidateRepoFilePathRequest) => requireService().validateRepoFilePath(req)
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.analyticsQuadrant,
+		'analyticsQuadrant',
+		(req?: CrewAnalyticsRequest) => requireService().getEfficiencyQuadrant(req ?? {})
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.analyticsChemistry,
+		'analyticsChemistry',
+		(req?: CrewAnalyticsRequest) => requireService().getChemistryMatrix(req ?? {})
+	);
+	registerGated(CREW_IPC_CHANNELS.trophies, 'trophies', (req: CrewTrophiesRequest) =>
+		requireService().getTrophyCase(req)
+	);
+
+	// Model Efficacy Analytics & Desktop-Only Harness Profile Overrides (CREW-ME-02)
+	registerGated(
+		CREW_IPC_CHANNELS.modelEfficacy,
+		'modelEfficacy',
+		(req?: CrewModelEfficacyRequest) => requireService().getModelEfficacyReport(req ?? {})
+	);
+	markDesktopOnlyChannel(CREW_IPC_CHANNELS.modelProfileUpdate);
+	markDesktopOnlyChannel(CREW_IPC_CHANNELS.modelProfileReset);
+	registerGated(
+		CREW_IPC_CHANNELS.modelProfileUpdate,
+		'modelProfileUpdate',
+		(req: CrewModelProfilePatchRequest) => requireService().updateModelProfile(req)
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.modelProfileReset,
+		'modelProfileReset',
+		(req: CrewModelProfileResetRequest | string) => {
+			if (typeof req === 'string') {
+				return requireService().resetModelProfile(req);
+			}
+			return requireService().resetModelProfile(req ?? { modelKey: '' });
+		}
+	);
+
+	// Phase 8 Workflow Reuse & Sanitized Executive Exports (CP-09-02)
+	registerGated(
+		CREW_IPC_CHANNELS.standupDigest,
+		'standupDigest',
+		(req?: CrewStandupDigestRequest) => requireService().getStandupDigest(req ?? {})
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.exportPlaybook,
+		'exportPlaybook',
+		(req: CrewPlaybookExportRequest) => requireService().exportDagAsPlaybook(req)
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.exportReview,
+		'exportReview',
+		(req?: CrewExecutiveReviewRequest) => requireService().exportExecutiveReview(req ?? {})
+	);
+	registerGated(CREW_IPC_CHANNELS.exportYearbook, 'exportYearbook', (req?: CrewYearbookRequest) =>
+		requireService().exportYearbook(req ?? {})
+	);
+
+	// Phase 9 Tier-0 Community Persona Flavor Packs (CP-10-01)
+	registerGated(CREW_IPC_CHANNELS.packsList, 'packsList', () =>
+		requireService().listPersonaPacks()
+	);
+	registerGated(CREW_IPC_CHANNELS.packOptIn, 'packOptIn', (req: CrewPersonaPackToggleRequest) =>
+		requireService().setPersonaPackOptIn(req, true, 'human-desktop')
+	);
+	registerGated(CREW_IPC_CHANNELS.packOptOut, 'packOptOut', (req: CrewPersonaPackToggleRequest) =>
+		requireService().setPersonaPackOptIn(req, false, 'human-desktop')
+	);
+
+	// Phase 9 Cross-Machine Read-Only Federation Crew Mirror (CP-10-02, Floor #7 P0: desktop-only)
+	markDesktopOnlyChannel(CREW_FEDERATION_IPC_CHANNELS.federationPeers);
+	markDesktopOnlyChannel(CREW_FEDERATION_IPC_CHANNELS.federationSnapshot);
+	registerGated(CREW_FEDERATION_IPC_CHANNELS.federationPeers, 'federationPeers', () =>
+		requireService().listFederationPeers()
+	);
+	registerGated(
+		CREW_FEDERATION_IPC_CHANNELS.federationSnapshot,
+		'federationSnapshot',
+		(req: CrewFederationSnapshotRequest) => requireService().getFederationPeerSnapshot(req)
+	);
+
+	// Forward throttled state deltas and setup progress events to renderer windows,
+	// re-attaching automatically whenever the CrewService singleton is initialized or replaced.
+	ensureEventForwarding();
+	const unsubServiceChanges = onCrewServiceChanged((nextService) => {
+		ensureEventForwarding(deps.getService ? resolveService() : nextService);
+	});
+
+	const cleanup = (): void => {
+		if (disposed) return;
+		disposed = true;
+		unsubServiceChanges();
+		for (const detach of senderDestroyedCleanups.values()) {
+			try {
+				detach();
+			} catch {
+				// Best-effort listener cleanup
+			}
+		}
+		senderDestroyedCleanups.clear();
+		visibleWindowIds.clear();
+		if (currentEventUnsub) {
+			currentEventUnsub();
+			currentEventUnsub = null;
+		}
+		attachedService = null;
+		if (activeRegistrationCleanup === cleanup) {
+			activeRegistrationCleanup = null;
+		}
+	};
+	activeRegistrationCleanup = cleanup;
+
+	return cleanup;
+}

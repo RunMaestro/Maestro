@@ -31,6 +31,7 @@ import { hostCallerRuns } from './agent-run/caller-identity';
 import {
 	app,
 	BrowserWindow,
+	nativeImage,
 	powerMonitor,
 	protocol,
 	safeStorage,
@@ -91,6 +92,15 @@ import {
 import { createComputerHistoryForApp } from './computer-history/bootstrap';
 import { getMaestroRunService } from './maestro-run';
 import { createMaestroRunForApp } from './maestro-run/bootstrap';
+import {
+	createCrewSupervisorHooks,
+	createCrewSynthesizer,
+	DEFAULT_CREW_SETTINGS,
+	getCrewService,
+	initCrewService,
+	type MaestroTapCallbacks,
+} from './crew';
+import { appendNotificationHistoryRecord } from './ipc/handlers/notification-history';
 // Dataview and Federation are lazy-loaded only when needed (both are off by
 // default, avoiding ~200ms of synchronous require() during startup).
 type FederationModule = typeof import('./federation');
@@ -116,6 +126,7 @@ function wireMirrorPushOnce(): void {
 			});
 		} else if (event.type === 'peer.removed') {
 			forgetHostPeer(peerId);
+			getCrewService()?.getFederationMirror().handlePeerRemoved(peerId);
 		}
 	});
 }
@@ -124,6 +135,8 @@ import { execFile } from 'child_process';
 import { PluginManager } from './plugins/plugin-manager';
 import { PluginToolRunProofFiles } from './plugins/plugin-tool-run-proof-file';
 import { getRecord, type PluginRecord } from '../shared/plugins/plugin-registry';
+import { collectContributions } from '../shared/plugins/contributions';
+import { setMaestroLibCrewMirrorProvider } from '../shared/maestro-lib/host';
 import { isValidAgentId } from '../shared/agentIds';
 import { RELAY_PLUGIN_ID } from '../shared/plugins/relay-identity';
 import { resolveTrustedKeys } from '../shared/plugins/publisher-keys';
@@ -137,6 +150,7 @@ import { PluginBackgroundSupervisor } from './plugins/plugin-background-supervis
 import { PluginGroupingRegistry } from './plugins/plugin-grouping-registry';
 import {
 	getActivePluginManager,
+	isPluginsFeatureEnabled,
 	setActivePluginManager,
 	stopActivePluginManager,
 	setHeadlessAgentRunner,
@@ -2065,6 +2079,326 @@ app
 			safeSend,
 		});
 
+		// Maestro Crew (`com.maestro.crew`): single Electron-free service backing IPC,
+		// WS bridge, and first-party supervisor hooks. Does zero work until started via
+		// `encoreLifecycle.startIfEnabled('crew', ...)` or the Extensions toggle.
+		const isRemoteOrSshSession = (rawSessionId: string): boolean => {
+			const proc = processManager?.get(rawSessionId);
+			if (proc && (proc.sshRemoteId || proc.sshRemoteHost || proc.durableSshTurn)) {
+				return true;
+			}
+			const sessions = (sessionsStore.get('sessions', []) ?? []) as Array<{
+				id?: string;
+				liftedTo?: unknown;
+				sessionSshRemoteConfig?: { enabled?: boolean };
+				sshRemoteConfig?: { enabled?: boolean };
+			}>;
+			const baseId = rawSessionId.includes('-ai-') ? rawSessionId.split('-ai-')[0] : rawSessionId;
+			const match = sessions.find((s) => s.id === rawSessionId || s.id === baseId);
+			if (
+				match &&
+				(match.liftedTo || match.sessionSshRemoteConfig?.enabled || match.sshRemoteConfig?.enabled)
+			) {
+				return true;
+			}
+			return false;
+		};
+		const resolveLocalSessionCwd = (sessionId: string): string | null => {
+			if (isRemoteOrSshSession(sessionId)) return null;
+			const proc = processManager?.get(sessionId);
+			if (proc && typeof proc.cwd === 'string' && proc.cwd.length > 0) {
+				return proc.cwd;
+			}
+			const sessions = (sessionsStore.get('sessions', []) ?? []) as Array<{
+				id?: string;
+				cwd?: string;
+				liftedTo?: unknown;
+				sessionSshRemoteConfig?: { enabled?: boolean };
+				sshRemoteConfig?: { enabled?: boolean };
+			}>;
+			const baseId = sessionId.includes('-ai-') ? sessionId.split('-ai-')[0] : sessionId;
+			const match = sessions.find((s) => s.id === sessionId || s.id === baseId);
+			if (
+				!match ||
+				match.liftedTo ||
+				match.sessionSshRemoteConfig?.enabled ||
+				match.sshRemoteConfig?.enabled
+			) {
+				return null;
+			}
+			return typeof match.cwd === 'string' && match.cwd.length > 0 ? match.cwd : null;
+		};
+		const splitProcessSessionId = (
+			rawSessionId: string
+		): { sessionId: string; tabId: string | null } => {
+			if (!rawSessionId.includes('-ai-')) {
+				return { sessionId: rawSessionId, tabId: null };
+			}
+			const idx = rawSessionId.indexOf('-ai-');
+			const baseSessionId = rawSessionId.slice(0, idx);
+			const rest = rawSessionId.slice(idx + 4);
+			const fpIdx = rest.indexOf('-fp-');
+			const tabId = fpIdx >= 0 ? rest.slice(0, fpIdx) : rest;
+			return { sessionId: baseSessionId || rawSessionId, tabId: tabId || null };
+		};
+		const crewTapCallbacks: MaestroTapCallbacks = {
+			subscribeProcessChunk: (listener) => {
+				const pm = processManager;
+				if (!pm) return () => {};
+				const onData = (rawSessionId: string, chunk: unknown) => {
+					if (typeof chunk !== 'string' || chunk.length === 0) return;
+					if (isRemoteOrSshSession(rawSessionId)) return;
+					const parsed = splitProcessSessionId(rawSessionId);
+					listener({
+						sessionId: parsed.sessionId,
+						tabId: parsed.tabId,
+						projectPath: resolveLocalSessionCwd(rawSessionId),
+						chunk,
+						timestampMs: Date.now(),
+					});
+				};
+				pm.on('data', onData);
+				return () => {
+					pm.off('data', onData);
+				};
+			},
+			subscribeToolExecution: (listener) => {
+				const pm = processManager;
+				if (!pm) return () => {};
+				const onTool = (rawSessionId: string, toolEvent: unknown) => {
+					if (!toolEvent || typeof toolEvent !== 'object') return;
+					if (isRemoteOrSshSession(rawSessionId)) return;
+					const ev = toolEvent as { toolName?: unknown; name?: unknown; input?: unknown };
+					const toolName =
+						typeof ev.toolName === 'string'
+							? ev.toolName
+							: typeof ev.name === 'string'
+								? ev.name
+								: '';
+					if (!toolName) return;
+					const inputText =
+						typeof ev.input === 'string'
+							? ev.input
+							: ev.input !== undefined
+								? JSON.stringify(ev.input).slice(0, 1024)
+								: undefined;
+					const parsed = splitProcessSessionId(rawSessionId);
+					listener({
+						sessionId: parsed.sessionId,
+						tabId: parsed.tabId,
+						projectPath: resolveLocalSessionCwd(rawSessionId),
+						toolName,
+						inputText,
+						timestampMs: Date.now(),
+					});
+				};
+				pm.on('tool-execution', onTool);
+				return () => {
+					pm.off('tool-execution', onTool);
+				};
+			},
+			subscribeUsage: (listener) => {
+				const pm = processManager;
+				if (!pm) return () => {};
+				const onUsage = (rawSessionId: string, usage: unknown) => {
+					if (!usage || typeof usage !== 'object') return;
+					if (isRemoteOrSshSession(rawSessionId)) return;
+					const u = usage as Record<string, unknown>;
+					const parsed = splitProcessSessionId(rawSessionId);
+					listener({
+						sessionId: parsed.sessionId,
+						tabId: parsed.tabId,
+						projectPath: resolveLocalSessionCwd(rawSessionId),
+						inputTokens: typeof u.inputTokens === 'number' ? u.inputTokens : null,
+						outputTokens: typeof u.outputTokens === 'number' ? u.outputTokens : null,
+						cacheReadTokens:
+							typeof u.cacheReadInputTokens === 'number'
+								? u.cacheReadInputTokens
+								: typeof u.cacheReadTokens === 'number'
+									? u.cacheReadTokens
+									: null,
+						cacheCreationTokens:
+							typeof u.cacheCreationInputTokens === 'number'
+								? u.cacheCreationInputTokens
+								: typeof u.cacheCreationTokens === 'number'
+									? u.cacheCreationTokens
+									: null,
+						costUsd:
+							typeof u.totalCostUsd === 'number'
+								? u.totalCostUsd
+								: typeof u.costUsd === 'number'
+									? u.costUsd
+									: null,
+						timestampMs: Date.now(),
+					});
+				};
+				pm.on('usage', onUsage);
+				return () => {
+					pm.off('usage', onUsage);
+				};
+			},
+			subscribeHistoryAdded: (listener) =>
+				getHistoryManager().onEntryAdded((sessionId, entry) => {
+					if (isRemoteOrSshSession(sessionId)) return;
+					listener({
+						entryId: entry.id,
+						sessionId,
+						projectPath: entry.projectPath ?? resolveLocalSessionCwd(sessionId),
+						summary: entry.summary,
+						fullResponse: entry.fullResponse,
+						inputTokens: entry.usageStats?.inputTokens ?? null,
+						outputTokens: entry.usageStats?.outputTokens ?? null,
+						cacheReadTokens: entry.usageStats?.cacheReadInputTokens ?? null,
+						cacheCreationTokens: entry.usageStats?.cacheCreationInputTokens ?? null,
+						costUsd: entry.usageStats?.totalCostUsd ?? null,
+						durationMs: entry.elapsedTimeMs,
+						timestampMs: entry.timestamp,
+					});
+				}),
+			subscribeSessionExit: (listener) => {
+				const pm = processManager;
+				if (!pm) return () => {};
+				const onExit = (rawSessionId: string, code: unknown) => {
+					if (isRemoteOrSshSession(rawSessionId)) return;
+					const parsed = splitProcessSessionId(rawSessionId);
+					listener({
+						sessionId: parsed.sessionId,
+						tabId: parsed.tabId,
+						exitCode: typeof code === 'number' ? code : null,
+						timestampMs: Date.now(),
+					});
+				};
+				pm.on('exit', onExit);
+				return () => {
+					pm.off('exit', onExit);
+				};
+			},
+		};
+		const crewAiAdapters = createCrewSynthesizer({
+			getSettings: () => {
+				try {
+					return getCrewService()?.getSettings() ?? DEFAULT_CREW_SETTINGS;
+				} catch {
+					return DEFAULT_CREW_SETTINGS;
+				}
+			},
+			getProcessManager: () => processManager,
+			getAgentDetector: () => agentDetector,
+		});
+		initCrewService({
+			settingsStore: store as unknown as {
+				get: (key: string) => unknown;
+				set: (key: string, value: unknown) => void;
+			},
+			cacheDbPath: path.join(app.getPath('userData'), 'crew-cache.sqlite'),
+			statsDbPath: path.join(app.getPath('userData'), 'stats.db'),
+			encodeRasterArtwork: (buffer, mime) => {
+				try {
+					// Electron nativeImage only decodes PNG/JPEG (returns empty for WebP).
+					// crew-registry-reader already enforces containment, size cap, and RIFF/WEBP magic bytes.
+					if (mime === 'image/webp') {
+						return `data:image/webp;base64,${buffer.toString('base64')}`;
+					}
+					const img = nativeImage.createFromBuffer(buffer);
+					if (img.isEmpty()) return null;
+					const { width, height } = img.getSize();
+					const resized =
+						width > 160 || height > 160
+							? img.resize(
+									width >= height
+										? { width: 160, quality: 'good' }
+										: { height: 160, quality: 'good' }
+								)
+							: img;
+					const dataUrl = resized.toDataURL();
+					return dataUrl.startsWith('data:image/png;base64,') ? dataUrl : null;
+				} catch {
+					return null;
+				}
+			},
+			synthesizer: crewAiAdapters.synthesizer,
+			standupAiPolishDeps: crewAiAdapters.standupAiPolishDeps,
+			getActiveWorkspaces: () => {
+				const sessions = (sessionsStore.get('sessions', []) ?? []) as Array<{
+					id?: string;
+					cwd?: string;
+					liftedTo?: unknown;
+					sessionSshRemoteConfig?: { enabled?: boolean };
+					sshRemoteConfig?: { enabled?: boolean };
+				}>;
+				const seen = new Set<string>();
+				const targets: Array<{ workspaceId: string; workspaceRoot: string }> = [];
+				for (const s of sessions) {
+					if (s.liftedTo) continue;
+					if (s.sessionSshRemoteConfig?.enabled || s.sshRemoteConfig?.enabled) continue;
+					if (typeof s.id !== 'string' || typeof s.cwd !== 'string' || !s.cwd.trim()) continue;
+					const resolved = path.resolve(s.cwd);
+					if (seen.has(resolved)) continue;
+					seen.add(resolved);
+					targets.push({ workspaceId: s.id, workspaceRoot: resolved });
+				}
+				return targets;
+			},
+			getDetectedProviders: () => {
+				const detected = new Set<string>(agentDetector?.getCachedAvailableAgentIds() ?? []);
+				const sessions = (sessionsStore.get('sessions', []) ?? []) as Array<{
+					toolType?: unknown;
+				}>;
+				for (const s of sessions) {
+					if (typeof s.toolType === 'string' && s.toolType.trim().length > 0) {
+						detected.add(s.toolType.trim());
+					}
+				}
+				return Array.from(detected);
+			},
+			tapCallbacks: crewTapCallbacks,
+			pushNotification: appendNotificationHistoryRecord,
+			getRegisteredPersonaPacks: () => {
+				if (!isPluginsFeatureEnabled()) return [];
+				const pm = getActivePluginManager();
+				if (!pm) return [];
+				const sources: Array<{
+					pack: ReturnType<typeof collectContributions>['crewPersonaPacks'][number];
+					pluginName: string;
+					trustStatus: 'trusted' | 'unsigned' | 'untrusted' | 'invalid';
+					pluginEnabled: boolean;
+				}> = [];
+				for (const record of pm.getRegistry().records) {
+					if (record.loadStatus !== 'ok' || !record.manifest) continue;
+					const trustStatus = record.signature?.status ?? 'unsigned';
+					if (trustStatus === 'invalid') continue;
+					const collected = collectContributions(record.manifest);
+					for (const pack of collected.crewPersonaPacks) {
+						sources.push({
+							pack,
+							pluginName: record.manifest.name,
+							trustStatus,
+							pluginEnabled: record.enabled,
+						});
+					}
+				}
+				return sources;
+			},
+			getFederationPeerClients: () =>
+				federationModule?.getPeerMirrorService()?.getConnectedPeerClients() ?? [],
+		});
+
+		// Floor #7: Register read-only CrewMirrorProvider so federated remote peers can fetch
+		// bounded (<= 256 KB), DLP-scrubbed, commercial-only Crew snapshots over SSH-forwarded WS.
+		setMaestroLibCrewMirrorProvider((opts) => {
+			if (!isEncoreFeatureEnabled(store, 'crew')) {
+				return { supported: false, error: 'Crew is disabled on this host.' };
+			}
+			const svc = getCrewService();
+			if (!svc) {
+				return { supported: false, error: 'CrewService is not initialized.' };
+			}
+			return {
+				supported: true,
+				snapshot: svc.buildLocalMirrorEgressSnapshot(opts),
+			};
+		});
+
 		// Plugin manager: discovers installed community plugins, tracks their
 		// enable state, verifies signatures, and (tier 1) runs their sandboxed
 		// code. Self-gates on encoreFeatures.plugins. The permission broker is the
@@ -2302,6 +2636,15 @@ app
 					stopAll: () => hooks?.stopAll(),
 				};
 			})(),
+			// Maestro Crew: supervised workspace/WAL watchers, live Maestro taps,
+			// read-only SQLite handles, and setup install AbortController. On enable,
+			// runs ONLY the read-only readiness probe; disable tears everything down.
+			crew: createCrewSupervisorHooks(() => getCrewService(), {
+				onError: (operation, err) => {
+					void captureException(err, { operation: `crew:${operation}` });
+					logger.error(`Crew supervisor ${operation} failed: ${err}`, 'Crew');
+				},
+			}),
 			// MaestroRun: no long-running service, only the bounded poll that
 			// watches for the Full Disk Access grant. Disable/revoke stops it.
 			maestroRun: {
@@ -4278,6 +4621,7 @@ app
 			const bootEncoreFeatures = store.get('encoreFeatures');
 			encoreLifecycle.startIfEnabled('pianola', bootEncoreFeatures);
 			encoreLifecycle.startIfEnabled('plugins', bootEncoreFeatures);
+			encoreLifecycle.startIfEnabled('crew', bootEncoreFeatures);
 
 			// Start CLI web server + discovery watchdog in the background after the
 			// window has loaded so Fastify/WebServer init is off the critical path.

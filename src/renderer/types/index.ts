@@ -2172,6 +2172,10 @@ export interface EncoreFeatureFlags {
 	// and send a stored prompt. Off by default. Optional so older fixtures and
 	// persisted settings remain valid.
 	promptLinks?: boolean;
+	// Maestro Crew - live FlashMob stage, UML handoff diagrams, audited VV
+	// dossiers, 5-horizon spotlights, and One-Click Crew setup. Off by default.
+	// Optional so older fixtures and persisted settings remain valid.
+	crew?: boolean;
 	// Recall - one search over every agent's conversations (Opt+Cmd+A). Off by
 	// default. Optional so older fixtures and persisted settings remain valid.
 	recall?: boolean;

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useComposerVimMode } from '../../hooks/input/useComposerVimMode';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import {
@@ -43,6 +43,12 @@ import { useInputAreaTextChange } from './hooks/useInputAreaTextChange';
 import { useModelEffortMenus } from './hooks/useModelEffortMenus';
 import { AtMentionPopover } from './overlays/AtMentionPopover';
 import { CommandHistoryPopover } from './overlays/CommandHistoryPopover';
+import { CrewSquadDraftPicker } from '../Crew/CrewSquadDraftPicker';
+import { useCrewStore } from '../../stores/crewStore';
+import {
+	computeCrewWorkspaceHash,
+	getCachedCrewWorkspaceHash,
+} from '../../utils/crewWorkspaceHash';
 import { SlashCommandPopover } from './overlays/SlashCommandPopover';
 import { TabCompletionPopover } from './overlays/TabCompletionPopover';
 import type { InputAreaProps } from './types';
@@ -518,6 +524,109 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 
 	const sendMenu = useAiSendMenu(theme, isTerminalMode, processInput);
 
+	// Keep stable memoized Crew Squad Draft extras so typing in the composer
+	// NEVER triggers ToolbarControls re-renders (preserves InputArea render budget).
+	// The selected squad's directive is attached seamlessly at send time in useInputProcessing.
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
+	const composerWorkspacePath = session.cwd || session.projectRoot || null;
+	const composerWorkspaceScopeKey = `${session.id}::${composerWorkspacePath ?? ''}`;
+	const composerHostWorkspaceHash = useCrewStore((s) => {
+		if (!crewEnabled) return undefined;
+		const matching = s.tasks.find(
+			(task) =>
+				task.maestroSessionId === session.id &&
+				typeof task.workspaceHash === 'string' &&
+				task.workspaceHash.trim().length > 0 &&
+				task.workspaceHash.trim() !== 'unknown-workspace'
+		);
+		return matching?.workspaceHash.trim();
+	});
+	const [composerWorkspaceHash, setComposerWorkspaceHash] = useState<string | null>(
+		() => composerHostWorkspaceHash ?? getCachedCrewWorkspaceHash(composerWorkspacePath) ?? null
+	);
+
+	useEffect(() => {
+		if (!crewEnabled || isTerminalMode) {
+			setComposerWorkspaceHash(null);
+			return;
+		}
+		if (composerHostWorkspaceHash) {
+			setComposerWorkspaceHash(composerHostWorkspaceHash);
+			return;
+		}
+		if (!composerWorkspacePath) {
+			setComposerWorkspaceHash(null);
+			return;
+		}
+		const cached = getCachedCrewWorkspaceHash(composerWorkspacePath);
+		if (cached) {
+			setComposerWorkspaceHash(cached);
+			return;
+		}
+		setComposerWorkspaceHash(null);
+		let cancelled = false;
+		void computeCrewWorkspaceHash(composerWorkspacePath).then((hash) => {
+			if (!cancelled) {
+				setComposerWorkspaceHash(hash ?? null);
+			}
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [crewEnabled, isTerminalMode, composerHostWorkspaceHash, composerWorkspacePath]);
+
+	// Invalidate any stale composer squad draft when the session or workspace changes.
+	const prevComposerScopeRef = useRef<string>(composerWorkspaceScopeKey);
+	useEffect(() => {
+		if (prevComposerScopeRef.current === composerWorkspaceScopeKey) return;
+		prevComposerScopeRef.current = composerWorkspaceScopeKey;
+		if (crewEnabled && useCrewStore.getState().activeDraft) {
+			useCrewStore.getState().clearActiveDraft();
+		}
+	}, [crewEnabled, composerWorkspaceScopeKey]);
+
+	const crewToolbarExtra = useMemo(
+		() =>
+			crewEnabled && !isTerminalMode ? (
+				<CrewSquadDraftPicker
+					theme={theme}
+					surface="toolbar"
+					workspaceHash={composerWorkspaceHash}
+					workspacePath={composerWorkspacePath}
+					workspaceScopeKey={composerWorkspaceScopeKey}
+				/>
+			) : undefined,
+		[
+			crewEnabled,
+			isTerminalMode,
+			theme,
+			composerWorkspaceHash,
+			composerWorkspacePath,
+			composerWorkspaceScopeKey,
+		]
+	);
+
+	const crewSheetExtra = useMemo(
+		() =>
+			crewEnabled && !isTerminalMode ? (
+				<CrewSquadDraftPicker
+					theme={theme}
+					surface="phone-sheet"
+					workspaceHash={composerWorkspaceHash}
+					workspacePath={composerWorkspacePath}
+					workspaceScopeKey={composerWorkspaceScopeKey}
+				/>
+			) : undefined,
+		[
+			crewEnabled,
+			isTerminalMode,
+			theme,
+			composerWorkspaceHash,
+			composerWorkspacePath,
+			composerWorkspaceScopeKey,
+		]
+	);
+
 	// The AI-only toolbar fields. The toolbar is memoized field by field, so this
 	// bag's identity does not matter, only that each field is stable.
 	const toolbarProps: ChatComposerToolbarProps = {
@@ -925,6 +1034,8 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 			shortcuts={shortcuts}
 			showFlashNotification={showFlashNotification}
 			toolbarProps={toolbarProps}
+			toolbarExtras={crewToolbarExtra}
+			sheetExtras={crewSheetExtra}
 			onSend={processInput}
 			columnSendTitle={isTerminalMode ? 'Run command (Enter)' : 'Send message'}
 			sendMenu={sendMenu}

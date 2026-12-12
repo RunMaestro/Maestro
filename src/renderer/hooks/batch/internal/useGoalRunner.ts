@@ -590,11 +590,19 @@ export function useGoalRunner({
 				// agent's New Session Message onto every spawn (matches interactive behavior).
 				// Steering notes and delegated results ride in front, after substitution,
 				// so a `{{...}}` the operator or another agent wrote stays literal.
+				const crewDraftBlock = config.prompt?.trim().startsWith('[CREW-DRAFT ')
+					? config.prompt.trim()
+					: '';
 				const steeringBlock = formatSteeringNotesBlock(steeringNotes, 'goal');
 				const delegationBlock = formatDelegationResultsBlock(delegationResults);
 				const substitutedPrompt = substituteTemplateVariables(goalPromptTemplate, templateContext);
 				const prompt = prependNewSessionMessage(
-					joinAutoRunPromptBlocks([steeringBlock, delegationBlock, substitutedPrompt]),
+					joinAutoRunPromptBlocks([
+						crewDraftBlock,
+						steeringBlock,
+						delegationBlock,
+						substitutedPrompt,
+					]),
 					session.newSessionMessage
 				);
 				if (steeringBlock) {

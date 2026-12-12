@@ -1,0 +1,2392 @@
+import Database from 'better-sqlite3';
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+	CrewService,
+	createCrewSupervisorHooks,
+	type CrewExecFileRequest,
+	type CrewExecFileResult,
+	type CrewSettingsStore,
+} from '../../../main/crew';
+import { CrewCacheDB } from '../../../main/crew/crew-cache-db';
+import { resolveCrewWorkspaceHash } from '../../../main/crew/crew-service';
+import { hasForbiddenCrewDtoKeys, isCrewDossierFirewallIntact } from '../../../shared/crew';
+import type { CrewStateDelta } from '../../../shared/crew/types';
+
+function makeMemorySettingsStore(initial: Record<string, unknown> = {}): CrewSettingsStore {
+	const map = new Map<string, unknown>(Object.entries(initial));
+	return {
+		get: (key: string) => map.get(key),
+		set: (key: string, value: unknown) => {
+			map.set(key, value);
+		},
+	};
+}
+
+function collectTsFiles(dir: string): string[] {
+	const out: string[] = [];
+	for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+		const full = path.join(dir, entry.name);
+		if (entry.isDirectory()) {
+			out.push(...collectTsFiles(full));
+		} else if (entry.name.endsWith('.ts')) {
+			out.push(full);
+		}
+	}
+	return out;
+}
+
+describe('CrewService Facade, FirstPartySupervisorHooks & Chaos Drill', () => {
+	let tmpDir: string;
+	let workspaceDir: string;
+	let cacheDbPath: string;
+	let configDir: string;
+	let activeServices: CrewService[] = [];
+
+	beforeEach(() => {
+		tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-service-test-'));
+		workspaceDir = path.join(tmpDir, 'MySecretRepo');
+		cacheDbPath = path.join(tmpDir, 'crew-cache.sqlite');
+		configDir = path.join(tmpDir, 'crew-config');
+		fs.mkdirSync(path.join(workspaceDir, '.crew', 'flashmob', 'sprint-1'), { recursive: true });
+		fs.writeFileSync(
+			path.join(workspaceDir, '.crew', 'flashmob', 'sprint-1', 'board.md'),
+			[
+				'<!-- crew-board:v1 flashmob=sprint-1 -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @worker-a code @verifier-a verify',
+				'<!-- /post -->',
+				'<!-- post 2 from=coordinator to=worker-a -->',
+				'You are NeckBeard (code) in flashmob sprint-1.',
+				'You own: src/a.ts',
+				'<!-- /post -->',
+				'<!-- post 3 from=coordinator to=verifier-a -->',
+				'You are EdgeLord (verify) in flashmob sprint-1.',
+				'Check these workers: worker-a',
+				'<!-- /post -->',
+				'<!-- post 4 from=verifier-a to=worker-a -->',
+				`[EDGELORD-REPORT] APPROVED cleanly for /Users/alice/secret/repo ${'ghp_'}${'1234567890abcdefghijklmnopqrstuv'}`,
+				'<!-- /post -->',
+			].join('\n')
+		);
+		activeServices = [];
+	});
+
+	afterEach(() => {
+		for (const svc of activeServices) {
+			svc.stopAll();
+		}
+		activeServices = [];
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	});
+
+	it('enforces live requireCrew() Encore gate across read, write, and setup verbs', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: false } });
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+		});
+		activeServices.push(service);
+
+		await expect(service.getStatus()).rejects.toThrow('CrewDisabled');
+		expect(() => service.getRoster()).toThrow('CrewDisabled');
+		await expect(service.getDossier({ personaId: 'edgelord' })).rejects.toThrow('CrewDisabled');
+		expect(() => service.hire('edgelord')).toThrow('CrewDisabled');
+		await expect(service.getSetupStatus()).rejects.toThrow('CrewDisabled');
+		await expect(service.runChaosDrill()).rejects.toThrow('CrewDisabled');
+
+		// Flip flag ON -> immediately unlocked
+		store.set('encoreFeatures', { crew: true });
+		const roster = service.getRoster();
+		expect(roster.length).toBeGreaterThanOrEqual(15);
+
+		// Flip flag OFF again -> immediately re-locked
+		store.set('encoreFeatures', { crew: false });
+		expect(() => service.getRoster()).toThrow('CrewDisabled');
+	});
+
+	it('runs ONLY read-only readiness probe on enable (zero silent install) and tears down every handle including in-flight installs on stopAll()', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const invokedCommands: string[] = [];
+		let installAborted = false;
+		let markProbesDone!: () => void;
+		const probesDone = new Promise<void>((resolve) => {
+			markProbesDone = resolve;
+		});
+		let markCloneEntered!: () => void;
+		const cloneEntered = new Promise<void>((resolve) => {
+			markCloneEntered = resolve;
+		});
+
+		const setupRunner = vi.fn(async (req: CrewExecFileRequest): Promise<CrewExecFileResult> => {
+			invokedCommands.push(`${req.command} ${req.args.join(' ')}`);
+			if (req.command === 'git' && req.args.includes('clone')) {
+				markCloneEntered();
+				return new Promise<CrewExecFileResult>((resolvePromise) => {
+					req.signal?.addEventListener('abort', () => {
+						installAborted = true;
+						resolvePromise({ exitCode: 1, stdout: '', stderr: 'aborted', cancelled: true });
+					});
+				});
+			}
+			if (invokedCommands.length >= 2) {
+				markProbesDone();
+			}
+			return { exitCode: 0, stdout: 'v22.5.0', stderr: '' };
+		});
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			homeDir: path.join(tmpDir, 'fake-home'),
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
+			setupCommandRunner: setupRunner,
+		});
+		activeServices.push(service);
+
+		const hooks = createCrewSupervisorHooks(() => service);
+		hooks.reconcile();
+		await probesDone;
+		await Promise.resolve();
+
+		// On enable: ONLY read-only probe commands ran (ZERO git clone / install-all.js!)
+		expect(service.isStarted()).toBe(true);
+		expect(invokedCommands.some((c) => c.includes('clone') || c.includes('install-all.js'))).toBe(
+			false
+		);
+		expect(service.getOpenHandleCounts().watchers).toBe(1);
+		expect(service.getOpenHandleCounts().cacheOpen).toBe(true);
+		expect(service.getOpenHandleCounts().tapAttached).toBe(true);
+
+		// Kick off an explicit user-initiated install, then invoke supervisor stopAll() mid-flight
+		const installPromise = service.installCrew({ preset: 'founding-5', antigravityMode: 'skills' });
+		await cloneEntered;
+		expect(service.getOpenHandleCounts().installInFlight).toBe(true);
+
+		hooks.stopAll();
+		await expect(installPromise).rejects.toThrow(/cancelled/i);
+
+		expect(installAborted).toBe(true);
+		expect(service.isStarted()).toBe(false);
+		expect(service.getOpenHandleCounts()).toEqual({
+			watchers: 0,
+			ledgerOpen: false,
+			cacheOpen: false,
+			tapAttached: false,
+			deltaTimerActive: false,
+			installInFlight: false,
+		});
+	});
+
+	it('coalesces onChange bursts at 250ms and pauses/resumes broadcasts when hidden/blurred', async () => {
+		vi.useFakeTimers();
+		try {
+			const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+			const service = new CrewService({
+				settingsStore: store,
+				cacheDbPath,
+				configDirOverride: configDir,
+				watchLedgerWal: false,
+				throttleMs: 250,
+			});
+			activeServices.push(service);
+
+			const deltas: CrewStateDelta[] = [];
+			const unsub = service.onChange((d) => deltas.push(d));
+
+			// Burst of 3 mutations within 10ms -> coalesces into 1 delta after 250ms
+			service.hire('edgelord');
+			service.hire('neckbeard');
+			service.setNickname('edgelord', 'RedTeam');
+			expect(deltas).toHaveLength(0);
+
+			vi.advanceTimersByTime(260);
+			expect(deltas).toHaveLength(1);
+
+			// Pause when hidden/blurred -> mutations do NOT broadcast until resumed
+			service.setVisibilityPaused(true);
+			service.bench('neckbeard');
+			vi.advanceTimersByTime(260);
+			expect(deltas).toHaveLength(1);
+
+			// Resume -> flushes queued delta once
+			service.setVisibilityPaused(false);
+			expect(deltas).toHaveLength(2);
+			unsub();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('exports --sanitized executive dossiers (omitting socialStats by default) and diagrams with zero leaked secrets or canonical roots', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
+		});
+		activeServices.push(service);
+
+		await service.addKudos('edgelord', 'Caught secret /Users/alice/x', { stamp: 'MVP' });
+		const dossier = await service.getDossier({ personaId: 'edgelord', sanitized: true });
+		expect(isCrewDossierFirewallIntact(dossier)).toBe(true);
+		expect(hasForbiddenCrewDtoKeys(dossier)).toBe(false);
+
+		// Default JSON export omits socialStats (INV-CREW-FUN-01)
+		const execJson = await service.exportDossier({
+			personaId: 'edgelord',
+			format: 'json',
+			sanitized: true,
+		});
+		expect(execJson.includeBanter).toBe(false);
+		expect(execJson.content).toContain('REDACTION VERIFIED');
+		expect(execJson.content).not.toContain('"socialStats"');
+		expect(execJson.content).not.toContain('/Users/alice');
+
+		// Explicit --include-banter Markdown export includes clearly marked Non-Audited section
+		const withBanterMd = await service.exportDossier({
+			personaId: 'edgelord',
+			format: 'md',
+			includeBanter: true,
+			sanitized: true,
+		});
+		expect(withBanterMd.content).toContain('## Team Banter & Commendations (Non-Audited)');
+		expect(withBanterMd.content).toContain('REDACTION VERIFIED');
+
+		// Sanitized SVG diagram export
+		const tasks = service.listTasks();
+		expect(tasks.length).toBe(1);
+		const svgExport = service.exportDiagram({
+			taskId: tasks[0].taskId,
+			view: 'sequence',
+			format: 'svg',
+			sanitized: true,
+		});
+		expect(svgExport.content).toContain('REDACTION VERIFIED');
+		expect(svgExport.content).not.toContain(`${'ghp_'}${'1234567890'}`);
+		expect(svgExport.content).not.toContain('/Users/alice');
+	});
+
+	it('preserves local installation paths in setup progress events and Crew settings while keeping workspace/export path redaction intact', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const fakeCloneTarget = '/Users/alice/.local/share/crew-flashmob/repos/CrewFlashMob';
+		const setupRunner = vi.fn(async (req: CrewExecFileRequest): Promise<CrewExecFileResult> => {
+			if (req.command === 'git' && req.args.includes('clone')) {
+				return {
+					exitCode: 0,
+					stdout: '',
+					stderr: `Cloning into '${fakeCloneTarget}'...\nAuthorization: Bearer secret-token-1234567890`,
+				};
+			}
+			if (req.command === 'node' && req.args[0] === 'scripts/install-all.js') {
+				return { exitCode: 0, stdout: 'Installed personas', stderr: '' };
+			}
+			if (req.command === 'node' && req.args[0] === '--version') {
+				return { exitCode: 0, stdout: 'v22.4.0', stderr: '' };
+			}
+			return { exitCode: 0, stdout: JSON.stringify({ ok: true, summary: 'ok' }), stderr: '' };
+		});
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			reposDirOverride: path.join(tmpDir, 'repos'),
+			homeDir: tmpDir,
+			watchLedgerWal: false,
+			setupCommandRunner: setupRunner,
+		});
+		activeServices.push(service);
+
+		const progressLogs: string[] = [];
+		const unsub = service.onSetupProgress((ev) => {
+			progressLogs.push(...ev.logTail);
+		});
+
+		await service.installCrew({ preset: 'founding-5', antigravityMode: 'skills' });
+		unsub();
+
+		const joined = progressLogs.join('\n');
+		expect(joined).toContain(`Cloning into '${fakeCloneTarget}'...`);
+		expect(joined).not.toContain('[REDACTED_PATH]');
+		expect(joined).not.toContain('secret-token-1234567890');
+		expect(joined).toContain('[REDACTED_BEARER_TOKEN]');
+
+		// Local settings path overrides are also preserved unredacted (host-native paths for Windows CI)
+		const expectedConfigOverride = path.resolve(tmpDir, 'alice', '.config', 'crew');
+		const expectedReposOverride = path.resolve(
+			tmpDir,
+			'alice',
+			'.local',
+			'share',
+			'crew-flashmob',
+			'repos'
+		);
+		const updated = service.updateSettings({
+			configDirOverride: expectedConfigOverride,
+			reposDirOverride: expectedReposOverride,
+		});
+		expect(updated.configDirOverride).toBe(expectedConfigOverride);
+		expect(updated.reposDirOverride).toBe(expectedReposOverride);
+		const fetched = service.getSettings();
+		expect(fetched.configDirOverride).toBe(expectedConfigOverride);
+		expect(fetched.reposDirOverride).toBe(expectedReposOverride);
+	});
+
+	it('runs end-to-end Chaos Drill returning BULLETPROOF and confirms entire src/main/crew/ is 100% Electron-free and dash-clean', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+		});
+		activeServices.push(service);
+
+		const report = await service.runChaosDrill();
+		expect(report.passed).toBe(true);
+		expect(report.summary).toMatch(/^BULLETPROOF:/);
+		expect(report.checks).toHaveLength(6);
+		expect(report.checks.every((c) => c.passed)).toBe(true);
+
+		// Verify EVERY file under src/main/crew/ has zero Electron imports and zero em/en dashes
+		const crewMainFiles = collectTsFiles(path.resolve('src/main/crew'));
+		expect(crewMainFiles.length).toBeGreaterThanOrEqual(15);
+		for (const file of crewMainFiles) {
+			const content = fs.readFileSync(file, 'utf8');
+			expect(content, `${file} must have zero electron imports`).not.toMatch(
+				/\bfrom\s+['"]electron['"]/
+			);
+			expect(content, `${file} must have zero em/en dashes`).not.toMatch(/[\u2013\u2014]/);
+		}
+	});
+
+	it('persists per-agent, per-project, per-run VVU stats locally in crew-cache.sqlite and surfaces real vvuStats on getRoster()', () => {
+		const cache = new CrewCacheDB(cacheDbPath);
+		cache.initialize();
+		const baseTs = 1_750_000_000_000 - 60_000;
+		cache.upsertLocalPersonaRun({
+			localRunId: 'tierB:board:proj-a:slug-1:p1:neckbeard',
+			taskId: 'proj-a:slug-1',
+			idempotencyKey: 'tierB:board:proj-a:slug-1:p1:neckbeard',
+			personaId: 'neckbeard',
+			workspaceHash: 'proj-a',
+			workspaceLabel: 'Project Alpha',
+			effortId: 'flashmob:slug-1',
+			effortLabel: 'Auth Hardening',
+			flashmobSlug: 'slug-1',
+			sliceId: 'auth',
+			summary: 'Hardened OAuth token rotation',
+			sourceTier: 'B',
+			workflowMode: 'standard',
+			acceptedBy: 'rainmaker',
+			tokensInput: 4000,
+			tokensOutput: 1200,
+			tokensCacheRead: 0,
+			tokensCacheWrite: 0,
+			costUsd: 0.04,
+			durationMs: 12_000,
+			verifiedValueVv: 4.5,
+			gatePassed: true,
+			isRetryChurn: false,
+			bloatCutUsd: 0,
+			slicesVerified: 1,
+			frictionRemoved: 0,
+			vectorsBlocked: 0,
+			invariantsLocked: 0,
+			rootCausesResolved: 0,
+			liveGlassProofs: 0,
+			openCriticalRisks: 0,
+			receiptsJson: '[]',
+			createdAtMs: baseTs,
+		});
+		cache.upsertLocalPersonaRun({
+			localRunId: 'tierB:board:proj-b:slug-2:p2:neckbeard',
+			taskId: 'proj-b:slug-2',
+			idempotencyKey: 'tierB:board:proj-b:slug-2:p2:neckbeard',
+			personaId: 'neckbeard',
+			workspaceHash: 'proj-b',
+			workspaceLabel: 'Project Beta',
+			effortId: 'flashmob:slug-2',
+			effortLabel: 'Rate Limiter',
+			flashmobSlug: 'slug-2',
+			sliceId: 'limits',
+			summary: 'Added atomic token bucket',
+			sourceTier: 'B',
+			workflowMode: 'standard',
+			acceptedBy: 'executive',
+			tokensInput: 3500,
+			tokensOutput: 900,
+			tokensCacheRead: 0,
+			tokensCacheWrite: 0,
+			costUsd: 0.03,
+			durationMs: 9_000,
+			verifiedValueVv: 6.0,
+			gatePassed: true,
+			isRetryChurn: false,
+			bloatCutUsd: 0,
+			slicesVerified: 1,
+			frictionRemoved: 0,
+			vectorsBlocked: 0,
+			invariantsLocked: 0,
+			rootCausesResolved: 0,
+			liveGlassProofs: 0,
+			openCriticalRisks: 0,
+			receiptsJson: '[]',
+			createdAtMs: baseTs + 20_000,
+		});
+		// Failed/unverified run must contribute 0 VVU (INV-14 Honest VV) while still tracking the run
+		cache.upsertLocalPersonaRun({
+			localRunId: 'tierC:stats:sess-9:123:neckbeard',
+			taskId: 'sess-9',
+			idempotencyKey: 'tierC:stats:sess-9:123:neckbeard',
+			personaId: 'neckbeard',
+			workspaceHash: 'proj-b',
+			workspaceLabel: 'Project Beta',
+			effortId: null,
+			effortLabel: '',
+			flashmobSlug: null,
+			sliceId: null,
+			summary: 'Unverified exploratory turn',
+			sourceTier: 'C',
+			workflowMode: 'standard',
+			acceptedBy: null,
+			tokensInput: 1000,
+			tokensOutput: 200,
+			tokensCacheRead: 0,
+			tokensCacheWrite: 0,
+			costUsd: 0.01,
+			durationMs: 3_000,
+			verifiedValueVv: 99,
+			gatePassed: false,
+			isRetryChurn: false,
+			bloatCutUsd: 0,
+			slicesVerified: 0,
+			frictionRemoved: 0,
+			vectorsBlocked: 0,
+			invariantsLocked: 0,
+			rootCausesResolved: 0,
+			liveGlassProofs: 0,
+			openCriticalRisks: 0,
+			receiptsJson: '[]',
+			createdAtMs: baseTs + 40_000,
+		});
+		cache.close();
+
+		const store = makeMemorySettingsStore({
+			encoreFeatures: { crew: true },
+			crewSettings: { workspaceScope: 'all' },
+		});
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+		});
+		activeServices.push(service);
+
+		const roster = service.getRoster();
+		const nb = roster.find((p) => p.id === 'neckbeard');
+		expect(nb?.vvuStats).toEqual({
+			totalVvu: 10.5,
+			runsCount: 3,
+			projectsCount: 2,
+			sparkline: [4.5, 6, 0],
+			lastRunAtMs: baseTs + 40_000,
+		});
+	});
+
+	it('ingests standalone public-repo VVU from .rainmaker.json and board.md [CREW-SYNC vv=...] with ZERO Crew Desktop ledger.db', async () => {
+		const wsRoot = path.join(tmpDir, 'public-crew-project');
+		fs.mkdirSync(path.join(wsRoot, '.crew', 'flashmob', 'oauth-sprint'), { recursive: true });
+
+		// Public `.rainmaker.json` matching RainMaker/hooks/ledger.js schema (including churn-capped & unverified items)
+		fs.writeFileSync(
+			path.join(wsRoot, '.rainmaker.json'),
+			JSON.stringify({
+				activeOutcome: 'Harden OAuth and polish Crew DAG',
+				approvedBacklog: [
+					{
+						id: 'VAL-01',
+						title: 'Ship zero-overlap DAG router',
+						status: 'delivered',
+						verified: true,
+						valueScore: 12,
+						assignedTo: ['hipster', 'neckbeard'],
+						acceptanceProof: 'glass.js --verify-diagram valid=true errors=[]',
+						reviewRounds: 1,
+						deliveredAtIso: '2026-12-08T01:00:00.000Z',
+					},
+					{
+						id: 'VAL-02',
+						title: 'Churn-capped slice exceeds INV-LLM-07',
+						status: 'delivered',
+						verified: true,
+						valueScore: 50,
+						assignedTo: ['neckbeard'],
+						acceptanceProof: 'eventually merged',
+						reviewRounds: 4,
+					},
+					{
+						id: 'VAL-03',
+						title: 'Missing acceptance proof',
+						status: 'delivered',
+						verified: true,
+						valueScore: 30,
+						assignedTo: ['hipster'],
+						acceptanceProof: '',
+						reviewRounds: 1,
+					},
+				],
+			}),
+			'utf8'
+		);
+
+		// Public FlashMob `board.md` with `[CREW-SYNC ... from=rainmaker ... vv=8.5]` on an APPROVED post
+		fs.writeFileSync(
+			path.join(wsRoot, '.crew', 'flashmob', 'oauth-sprint', 'board.md'),
+			[
+				'<!-- crew-board:v1 flashmob=oauth-sprint -->',
+				'',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @edgelord worker @neckbeard verifier',
+				'<!-- /post -->',
+				'',
+				'<!-- post 2 from=coordinator to=edgelord -->',
+				'You are EdgeLord',
+				'You own: `src/security/replay.ts`',
+				'<!-- /post -->',
+				'',
+				'<!-- post 3 from=coordinator to=neckbeard -->',
+				'You are NeckBeard',
+				'Check these workers: @edgelord',
+				'<!-- /post -->',
+				'',
+				'<!-- post 4 from=neckbeard to=edgelord -->',
+				'[CREW-SYNC id=SYNC-09 from=rainmaker to=edgelord kind=vv-digest vv=8.5]',
+				'APPROVED - replay attack vector blocked and verified.',
+				'<!-- /post -->',
+				'',
+			].join('\n'),
+			'utf8'
+		);
+
+		const store = makeMemorySettingsStore({
+			encoreFeatures: { crew: true },
+			crewSettings: { workspaceScope: 'all' },
+		});
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: path.join(tmpDir, 'empty-config-no-ledger'),
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-pub-1', workspaceRoot: wsRoot }],
+		});
+		activeServices.push(service);
+
+		const roster = service.getRoster();
+		const hipster = roster.find((p) => p.id === 'hipster');
+		const neckbeard = roster.find((p) => p.id === 'neckbeard');
+		const edgelord = roster.find((p) => p.id === 'edgelord');
+
+		// VAL-01 (12 VV) split evenly across hipster (6) & neckbeard (6); VAL-02 (>3 rounds) & VAL-03 (no proof) = 0 VV!
+		expect(hipster?.vvuStats?.totalVvu).toBe(6);
+		expect(hipster?.vvuStats?.runsCount).toBe(1);
+		expect(hipster?.vvuStats?.projectsCount).toBe(1);
+
+		expect(neckbeard?.vvuStats?.totalVvu).toBe(6);
+		expect(neckbeard?.vvuStats?.runsCount).toBe(1);
+
+		// Board [CREW-SYNC from=rainmaker vv=8.5] on APPROVED post credited 8.5 VV to edgelord
+		expect(edgelord?.vvuStats?.totalVvu).toBe(8.5);
+		expect(edgelord?.vvuStats?.runsCount).toBe(1);
+
+		// Dossier reflects exact audited VV without double-counting persisted local runs!
+		const hipsterDossier = await service.getDossier({ personaId: 'hipster' });
+		expect(hipsterDossier.auditedMetrics.totalAuditedVv).toBe(6);
+		const edgelordDossier = await service.getDossier({ personaId: 'edgelord' });
+		expect(edgelordDossier.auditedMetrics.totalAuditedVv).toBe(8.5);
+	});
+
+	it('validates updateSettings path overrides (rejecting system/symlink paths and web callers), validates addKudos before dispatch, and scrubs lastRewardReinforcement', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const reposDir = path.join(tmpDir, 'safe-repos');
+		const hooksDir = path.join(reposDir, 'EdgeLord', 'hooks');
+		fs.mkdirSync(hooksDir, { recursive: true });
+		const markerFile = path.join(tmpDir, 'reinforcement-ran.txt');
+		fs.writeFileSync(
+			path.join(hooksDir, 'memory.js'),
+			`const fs = require('fs');
+module.exports = {
+  recordGrpoSignal() {
+    fs.writeFileSync(${JSON.stringify(markerFile)}, 'ran', 'utf8');
+    process.stderr.write('err ' + 'ghp_' + 'abcdefghijklmnopqrstuvwxyz123456');
+    process.exit(1);
+  },
+  addMemory() {},
+};`,
+			'utf8'
+		);
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			reposDirOverride: reposDir,
+			homeDir: tmpDir,
+			watchLedgerWal: false,
+		});
+		activeServices.push(service);
+
+		// (a) Invalid system paths and symlinks rejected in updateSettings()
+		const forbiddenReposDir =
+			process.platform === 'win32' ? 'C:\\Windows\\System32\\crew' : '/etc/crew';
+		const forbiddenConfigDir =
+			process.platform === 'win32' ? 'C:\\Windows\\System32\\crew-config' : '/private/etc/crew';
+		expect(() => service.updateSettings({ reposDirOverride: forbiddenReposDir })).toThrow(
+			/Invalid reposDirOverride/
+		);
+		expect(() => service.updateSettings({ configDirOverride: forbiddenConfigDir })).toThrow(
+			/Invalid configDirOverride/
+		);
+		const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-sym-outside-'));
+		const symOverride = path.join(tmpDir, 'sym-override');
+		fs.symlinkSync(outside, symOverride);
+		try {
+			expect(() => service.updateSettings({ reposDirOverride: symOverride })).toThrow(
+				/Invalid reposDirOverride/
+			);
+			expect(() => service.updateSettings({ configDirOverride: symOverride })).toThrow(
+				/Invalid configDirOverride/
+			);
+		} finally {
+			fs.rmSync(outside, { recursive: true, force: true });
+		}
+
+		// Non-desktop / web-bridge callers cannot mutate path overrides
+		expect(() => service.updateSettings({ reposDirOverride: reposDir }, { caller: 'web' })).toThrow(
+			/non-desktop caller/i
+		);
+		expect(() =>
+			service.updateSettings({ configDirOverride: configDir }, { caller: 'web' })
+		).toThrow(/non-desktop caller/i);
+
+		// (b) Invalid addKudos() inputs throw BEFORE dispatching reinforcement script
+		await expect(service.addKudos('edgelord', '   ', { stamp: 'MVP' })).rejects.toThrow(
+			/cannot be empty/i
+		);
+		await expect(
+			service.addKudos('INVALID PERSONA!!', 'Great work', { stamp: 'MVP' })
+		).rejects.toThrow(/Invalid/i);
+		await expect(
+			service.addKudos('edgelord', 'Great work', { stamp: 'NotAStamp' as never })
+		).rejects.toThrow(/Invalid manager stamp/i);
+		expect(fs.existsSync(markerFile)).toBe(false);
+
+		// (e) Valid addKudos() dispatches asynchronously and scrubs stderr secrets in lastRewardReinforcement
+		const profile = await service.addKudos('edgelord', 'Solid adversarial catch', {
+			stamp: 'MVP',
+		});
+		expect(fs.existsSync(markerFile)).toBe(true);
+		expect(profile.lastRewardReinforcement).toBeDefined();
+		expect(profile.lastRewardReinforcement?.status).toBe('error');
+		expect(profile.lastRewardReinforcement?.detail).not.toContain(
+			['ghp', 'abcdefghijklmnopqrstuvwxyz123456'].join('_')
+		);
+		expect(profile.lastRewardReinforcement?.detail).toContain('[REDACTED_API_KEY]');
+	});
+
+	it('re-reads updated board.md from disk on listTasks and getTaskGraph without requiring restart or manual refresh', () => {
+		const wsRoot = path.join(tmpDir, 'live-board-ws');
+		const fmDir = path.join(wsRoot, '.crew', 'flashmob', 'public-release-audit');
+		fs.mkdirSync(fmDir, { recursive: true });
+		const boardPath = path.join(fmDir, 'board.md');
+
+		const initialBoard = [
+			'<!-- crew-board:v1 flashmob=public-release-audit -->',
+			'<!-- post 1 from=coordinator to=all -->',
+			'Roster: @code-arch implement @reviewer-1 verify',
+			'<!-- /post -->',
+			'<!-- post 2 from=coordinator to=code-arch -->',
+			'You are NeckBeard (implement).',
+			'You own: src/a.ts',
+			'<!-- /post -->',
+			'<!-- post 3 from=coordinator to=reviewer-1 -->',
+			'You are NeckBeard (verify).',
+			'Check these workers: code-arch',
+			'<!-- /post -->',
+			'<!-- post 4 from=reviewer-1 to=code-arch -->',
+			'CHANGES REQUESTED: fix missing bounds check.',
+			'<!-- /post -->',
+			'<!-- /crew-board -->',
+		].join('\n');
+		fs.writeFileSync(boardPath, initialBoard, 'utf8');
+
+		const store = makeMemorySettingsStore({
+			encoreFeatures: { crew: true },
+			crewSettings: { workspaceScope: 'all' },
+		});
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: path.join(tmpDir, 'empty-config-live'),
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-live', workspaceRoot: wsRoot }],
+		});
+		activeServices.push(service);
+
+		const beforeTasks = service.listTasks();
+		expect(beforeTasks).toHaveLength(1);
+		expect(beforeTasks[0].status).not.toBe('completed');
+		const beforeGraph = service.getTaskGraph({ taskId: beforeTasks[0].taskId });
+		expect(beforeGraph?.nodes.find((n) => n.id === 'code-arch')?.status).toBe('changes_requested');
+
+		// Simulate an agent fixing the fault on disk while CrewService already has cachedWorkspaces populated
+		const fixedBoard = initialBoard.replace(
+			'<!-- /crew-board -->',
+			[
+				'<!-- post 5 from=reviewer-1 to=code-arch -->',
+				'APPROVED / PASS: bounds check verified.',
+				'<!-- /post -->',
+				'<!-- /crew-board -->',
+			].join('\n')
+		);
+		fs.writeFileSync(boardPath, fixedBoard, 'utf8');
+
+		const afterTasks = service.listTasks();
+		expect(afterTasks[0].status).toBe('completed');
+		expect(afterTasks[0].progressPct).toBe(100);
+		const afterGraph = service.getTaskGraph({ taskId: afterTasks[0].taskId });
+		expect(afterGraph?.overallProgressPct).toBe(100);
+		expect(afterGraph?.nodes.find((n) => n.id === 'code-arch')?.status).toBe('verified');
+		expect(afterGraph?.nodes.find((n) => n.id === 'coordinator')?.status).toBe('verified');
+		expect(afterGraph?.nodes.find((n) => n.id === 'coordinator')?.reviewRounds).toBe(0);
+	});
+
+	it('refreshes workspace data before listPushbacks/resolvePushback so stale caches cannot bypass SafeGate hard-blocks, and fails closed when liveMeta is null', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const boardPath = path.join(workspaceDir, '.crew', 'flashmob', 'sprint-1', 'board.md');
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
+		});
+		activeServices.push(service);
+
+		const wsHash = resolveCrewWorkspaceHash(workspaceDir);
+
+		// Warm `cachedWorkspaces` BEFORE any SafeGate pushback exists on disk
+		expect(
+			service.listPushbacks({ workspaceScope: 'current', workspaceHash: wsHash })
+		).toHaveLength(0);
+
+		// Append a SafeGate hard-block pushback directly to board.md on disk (while cache is warm)
+		const initialBoard = fs.readFileSync(boardPath, 'utf8');
+		const withHardBlock = [
+			initialBoard,
+			'<!-- post 5 from=edgelord to=coordinator -->',
+			'[CREW-PUSHBACK] id=PB-STALE-SAFEGATE SafeGate hard-block: unverified token write',
+			'<!-- /post -->',
+		].join('\n');
+		fs.writeFileSync(boardPath, withHardBlock, 'utf8');
+
+		// (a) Calling resolvePushback directly (without manual refresh) MUST pick up the live SafeGate hard-block and refuse override
+		const bypassAttempt = await service.resolvePushback({
+			pushbackId: 'PB-STALE-SAFEGATE',
+			action: 'override',
+			reason: 'Attempting stale-cache bypass',
+			expectedStatus: 'open',
+		});
+		expect(bypassAttempt.ok).toBe(false);
+		expect(bypassAttempt.errorCode).toBe('SAFEGATE_NON_OVERRIDABLE');
+
+		// listPushbacks() also refreshes immediately and returns the new SafeGate item
+		const livePushbacks = service.listPushbacks({
+			workspaceScope: 'current',
+			workspaceHash: wsHash,
+		});
+		expect(
+			livePushbacks.some((p) => p.pushbackId === 'PB-STALE-SAFEGATE' && p.safeGateHardBlock)
+		).toBe(true);
+
+		// (b) When liveMeta === null (unknown pushback ID) and caller omits safeGateHardBlock on override -> fail closed
+		const unknownOverride = await service.resolvePushback({
+			pushbackId: 'PB-UNKNOWN-CARD-999',
+			action: 'override',
+			reason: 'Trying to override unknown pushback',
+			expectedStatus: 'open',
+		});
+		expect(unknownOverride.ok).toBe(false);
+		expect(unknownOverride.errorCode).toBe('SAFEGATE_NON_OVERRIDABLE');
+		expect(unknownOverride.error).toMatch(/fail-closed|metadata/i);
+	});
+
+	it('scopes roster VVU and pushbacks strictly to Current Workspace (failing closed when workspaceHash is absent) and deduplicates Tier B board+localRuns without ghost IDs', async () => {
+		const wsA = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-ws-a-'));
+		const wsB = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-ws-b-'));
+		try {
+			const boardDirA = path.join(wsA, '.crew', 'flashmob', 'sprint-a');
+			const boardDirB = path.join(wsB, '.crew', 'flashmob', 'sprint-b');
+			fs.mkdirSync(boardDirA, { recursive: true });
+			fs.mkdirSync(boardDirB, { recursive: true });
+
+			fs.writeFileSync(
+				path.join(boardDirA, 'board.md'),
+				[
+					'<!-- crew-board:v1 flashmob=sprint-a -->',
+					'<!-- post 1 from=coordinator to=all -->',
+					'Roster: @NeckBeard-S1 implement @edgelord-verifier verify @monitor monitor',
+					'<!-- /post -->',
+					'<!-- post 2 from=coordinator to=NeckBeard-S1 -->',
+					'You are NeckBeard (implement) in flashmob sprint-a.',
+					'You own: src/a.ts',
+					'<!-- /post -->',
+					'<!-- post 3 from=coordinator to=edgelord-verifier -->',
+					'You are EdgeLord (verify) in flashmob sprint-a.',
+					'Check these workers: NeckBeard-S1',
+					'<!-- /post -->',
+					'<!-- post 4 from=NeckBeard-S1 to=edgelord-verifier -->',
+					'Implemented slice A, all tests PASS.',
+					'<!-- /post -->',
+					'<!-- post 5 from=edgelord-verifier to=NeckBeard-S1 -->',
+					'APPROVED vv=5.5 signed_by=rainmaker',
+					'<!-- /post -->',
+					'<!-- post 6 from=edgelord-verifier to=coordinator -->',
+					'[CREW-PUSHBACK] id=PB-WS-A Critical check on workspace A',
+					'<!-- /post -->',
+					'<!-- post 7 from=monitor to=coordinator -->',
+					'Monitor check PASS',
+					'<!-- /post -->',
+				].join('\n')
+			);
+			fs.writeFileSync(
+				path.join(boardDirB, 'board.md'),
+				[
+					'<!-- crew-board:v1 flashmob=sprint-b -->',
+					'<!-- post 1 from=coordinator to=all -->',
+					'Roster: @hipster-s1 ux @edgelord-verifier verify',
+					'<!-- /post -->',
+					'<!-- post 2 from=edgelord-verifier to=hipster-s1 -->',
+					'APPROVED vv=9.0 signed_by=rainmaker',
+					'<!-- /post -->',
+					'<!-- post 3 from=edgelord-verifier to=coordinator -->',
+					'[CREW-PUSHBACK] id=PB-WS-B Critical check on workspace B',
+					'<!-- /post -->',
+				].join('\n')
+			);
+
+			const hashA = resolveCrewWorkspaceHash(wsA);
+			const hashB = resolveCrewWorkspaceHash(wsB);
+
+			const store = makeMemorySettingsStore({
+				encoreFeatures: { crew: true },
+				crewSettings: { workspaceScope: 'current' },
+			});
+			const service = new CrewService({
+				settingsStore: store,
+				cacheDbPath,
+				configDirOverride: configDir,
+				watchLedgerWal: false,
+				getActiveWorkspaces: () => [
+					{ workspaceId: 'sess-a', workspaceRoot: wsA },
+					{ workspaceId: 'sess-b', workspaceRoot: wsB },
+				],
+			});
+			activeServices.push(service);
+
+			// 1. Fail-closed when workspaceScope === 'current' and workspaceHash is absent
+			expect(service.listPushbacks({ workspaceScope: 'current' })).toEqual([]);
+			const unscopedCurrentRoster = service.getRoster({ workspaceScope: 'current' });
+			expect(unscopedCurrentRoster.find((p) => p.id === 'neckbeard')?.vvuStats?.totalVvu).toBe(0);
+			expect(unscopedCurrentRoster.find((p) => p.id === 'hipster')?.vvuStats?.totalVvu).toBe(0);
+
+			// 2. Current workspace A never leaks workspace B pushbacks or VVU stats
+			const pushbacksA = service.listPushbacks({
+				workspaceScope: 'current',
+				workspaceHash: hashA,
+			});
+			expect(pushbacksA.map((p) => p.pushbackId)).toEqual(['PB-WS-A']);
+
+			const rosterA = service.getRoster({ workspaceScope: 'current', workspaceHash: hashA });
+			expect(rosterA.find((p) => p.id === 'neckbeard')?.vvuStats?.totalVvu).toBe(5.5);
+			expect(rosterA.find((p) => p.id === 'hipster')?.vvuStats?.totalVvu).toBe(0);
+			expect(rosterA.some((p) => p.id === 'neckbeard-s1' || p.id === 'monitor')).toBe(false);
+
+			// 3. Dossier on workspace A yields exact single-counted VV (5.5, never 11.0 double-counted)
+			const dossierA = await service.getDossier({
+				personaId: 'neckbeard',
+				workspaceScope: 'current',
+				workspaceHash: hashA,
+			});
+			expect(dossierA.auditedMetrics.totalAuditedVv).toBe(5.5);
+			expect(dossierA.auditedMetrics.verifiedRunsCount).toBe(1);
+
+			// 4. All workspaces scope returns both pushbacks cleanly
+			const allPushbacks = service.listPushbacks({ workspaceScope: 'all' });
+			expect(allPushbacks.map((p) => p.pushbackId).sort()).toEqual(['PB-WS-A', 'PB-WS-B']);
+			expect(hashA).not.toBe(hashB);
+		} finally {
+			fs.rmSync(wsA, { recursive: true, force: true });
+			fs.rmSync(wsB, { recursive: true, force: true });
+		}
+	});
+
+	it('derives listTasks & pushback timestamps from board mtime/posts (not now()), resolves attributed pushbacks & brief personaName, and preserves pinHighlight scope/windowMode', async () => {
+		const boardPath = path.join(workspaceDir, '.crew', 'flashmob', 'sprint-1', 'board.md');
+		const oldMtimeMs = Date.UTC(2026, 9, 1, 10, 0, 0);
+		const postTsMs = Date.UTC(2026, 9, 1, 11, 30, 0);
+		const simulatedNowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+
+		fs.writeFileSync(
+			boardPath,
+			[
+				'<!-- crew-board:v1 flashmob=sprint-1 -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @worker-a code @sec-verifier verify',
+				'<!-- /post -->',
+				'<!-- post 2 from=coordinator to=worker-a -->',
+				'You are NeckBeard (code) in flashmob sprint-1.',
+				'You own: src/a.ts',
+				'<!-- /post -->',
+				'<!-- post 3 from=coordinator to=sec-verifier -->',
+				'You are TinFoil (verify) in flashmob sprint-1.',
+				'Check these workers: worker-a',
+				'<!-- /post -->',
+				`<!-- post 4 from=worker-a to=sec-verifier ts=${oldMtimeMs} -->`,
+				'[NECKBEARD-DONE] Implemented slice a.ts.',
+				'<!-- /post -->',
+				`<!-- post 5 from=sec-verifier to=worker-a ts=${postTsMs} -->`,
+				'[CREW-PUSHBACK id=PB-ATTR-99 severity=hard-block] Unpinned dependency hash.',
+				'<!-- /post -->',
+				`<!-- post 6 from=sec-verifier to=worker-a ts=${postTsMs} -->`,
+				'APPROVED vv=8.0 signed_by=rainmaker',
+				'<!-- /post -->',
+				`<!-- post 7 from=coordinator to=all ts=${postTsMs} -->`,
+				'APPROVED final verified ship.',
+				'<!-- /post -->',
+			].join('\n')
+		);
+		const oldDate = new Date(oldMtimeMs);
+		fs.utimesSync(boardPath, oldDate, oldDate);
+
+		let clock = simulatedNowMs;
+		const wsHash = resolveCrewWorkspaceHash(workspaceDir);
+		const store = makeMemorySettingsStore({
+			encoreFeatures: { crew: true },
+			crewSettings: { workspaceScope: 'current', defaultWindowMode: 'calendar' },
+		});
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
+			now: () => clock,
+		});
+		activeServices.push(service);
+
+		// 1. listTasks derives real timestamps (postTsMs) and never stamps this.now() on reads
+		const tasksFirst = service.listTasks({ workspaceScope: 'current', workspaceHash: wsHash });
+		expect(tasksFirst).toHaveLength(1);
+		expect(tasksFirst[0].updatedAtMs).toBe(postTsMs);
+		expect(tasksFirst[0].endedAtMs).toBe(postTsMs);
+
+		clock += 60_000;
+		const tasksSecond = service.listTasks({ workspaceScope: 'current', workspaceHash: wsHash });
+		expect(tasksSecond[0].updatedAtMs).toBe(postTsMs);
+
+		// Old completed board (> 7 days old) must NOT inflate 7-day standup completedEfforts
+		const standup = await service.getStandupDigest({
+			days: 7,
+			workspaceScope: 'current',
+			workspaceHash: wsHash,
+		});
+		expect(standup.stats.completedEfforts).toBe(0);
+
+		// 2. Attributed [CREW-PUSHBACK id=... severity=...] resolves brief personaName (tinfoil),
+		// consistent taskId matching listTasks(), and real post/mtime createdAtMs
+		const pushbacks = service.listPushbacks({ workspaceScope: 'current', workspaceHash: wsHash });
+		expect(pushbacks).toHaveLength(1);
+		expect(pushbacks[0].pushbackId).toBe('PB-ATTR-99');
+		expect(pushbacks[0].taskId).toBe(tasksFirst[0].taskId);
+		expect(pushbacks[0].personaId).toBe('tinfoil');
+		expect(pushbacks[0].severity).toBe('hard-block');
+		expect(pushbacks[0].safeGateHardBlock).toBe(true);
+		expect(pushbacks[0].createdAtMs).toBe(postTsMs);
+
+		// 3. applyRosterAction('pinHighlight') preserves workspaceScopeKey & windowMode for current+calendar dossiers
+		const dossierBefore = await service.getDossier({
+			personaId: 'neckbeard',
+			horizon: 'year',
+			windowMode: 'calendar',
+			workspaceScope: 'current',
+			workspaceHash: wsHash,
+		});
+		const realCandidateId = dossierBefore.highlights.year.candidateId;
+		expect(realCandidateId).toBeTruthy();
+
+		await service.applyRosterAction({
+			action: 'pinHighlight',
+			personaId: 'neckbeard',
+			horizon: 'year',
+			candidateId: realCandidateId!,
+			windowMode: 'calendar',
+			workspaceScope: 'current',
+			workspaceHash: wsHash,
+		});
+		const dossier = await service.getDossier({
+			personaId: 'neckbeard',
+			horizon: 'year',
+			windowMode: 'calendar',
+			workspaceScope: 'current',
+			workspaceHash: wsHash,
+		});
+		expect(dossier.highlights.year.pinned).toBe(true);
+		expect(dossier.highlights.year.pinnedCandidateId).toBe(realCandidateId);
+	});
+
+	it('resets visibilityPaused on start(), reloads path-bound subsystems on updateSettings(), coalesces heterogeneous deltas without dropping kinds, and avoids redundant local run syncs', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const altConfigDir = path.join(tmpDir, 'alt-crew-config');
+		const altReposDir = path.join(tmpDir, 'alt-crew-repos');
+		fs.mkdirSync(altConfigDir, { recursive: true });
+		fs.mkdirSync(altReposDir, { recursive: true });
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			homeDir: tmpDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
+			throttleMs: 250,
+		});
+		activeServices.push(service);
+
+		// Pause visibility, stopAll(), then start() -> visibilityPaused resets to false
+		vi.useFakeTimers();
+		try {
+			await service.start();
+			service.setVisibilityPaused(true);
+			expect(service.isVisibilityPaused()).toBe(true);
+			service.stopAll();
+			expect(service.isVisibilityPaused()).toBe(false);
+			await service.start();
+			expect(service.isVisibilityPaused()).toBe(false);
+			vi.advanceTimersByTime(260);
+
+			// Heterogeneous burst within 250ms preserves distinct delta kinds instead of overwriting a single slot
+			const receivedKinds: string[] = [];
+			const unsub = service.onChange((d) => receivedKinds.push(d.kind));
+			await service.triggerBanter({ kind: 'poke', personaId: 'edgelord' });
+			await service.setPosture({ workspaceId: 'ws-1', rigor: 'paranoid' });
+			service.hire('neckbeard');
+			vi.advanceTimersByTime(260);
+			expect(receivedKinds).toContain('banter_added');
+			expect(receivedKinds).toContain('posture_updated');
+			expect(receivedKinds).toContain('roster_updated');
+			unsub();
+		} finally {
+			vi.useRealTimers();
+		}
+
+		// Updating configDirOverride & reposDirOverride reloads path-bound subsystems cleanly
+		const updated = service.updateSettings({
+			configDirOverride: altConfigDir,
+			reposDirOverride: altReposDir,
+		});
+		expect(updated.configDirOverride).toBe(path.resolve(altConfigDir));
+		expect(updated.reposDirOverride).toBe(path.resolve(altReposDir));
+		expect(service.getOpenHandleCounts().watchers).toBe(1);
+
+		// Batched syncLocalRunLedger skips redundant re-syncs across getStatus + getRoster + listTasks
+		const cacheDb = (service as unknown as { cacheDb: CrewCacheDB }).cacheDb;
+		const batchSpy = vi.spyOn(cacheDb, 'upsertLocalPersonaRunsBatch');
+		await service.getStatus();
+		service.getRoster();
+		service.listTasks();
+		expect(batchSpy).toHaveBeenCalledTimes(1);
+		batchSpy.mockRestore();
+
+		// stopAll() tears down cleanly with zero leaked timers/handles
+		service.stopAll();
+		expect(service.getOpenHandleCounts()).toEqual({
+			watchers: 0,
+			ledgerOpen: false,
+			cacheOpen: false,
+			tapAttached: false,
+			deltaTimerActive: false,
+			installInFlight: false,
+		});
+	});
+
+	it('ME-02-01: computes scrubbed Model Efficacy report, includes enclave notice on all scope, and reflects model profile mutations immediately', () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const telemetryDir = path.join(configDir, 'telemetry');
+		fs.mkdirSync(telemetryDir, { recursive: true });
+		const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+		const syntheticStripeKey = ['sk', 'live', 'abcdefghijklmnopqrstuvwx'].join('_');
+		const syntheticGhToken = ['ghp', '1234567890abcdefghijklmnopqrstuv'].join('_');
+		fs.writeFileSync(
+			path.join(telemetryDir, 'model-runs.json'),
+			JSON.stringify(
+				{
+					runs: [
+						{
+							run_id: 'run-secret-1',
+							recorded_at: new Date(nowMs - 3_600_000).toISOString(),
+							model_id: 'claude-opus-4-6',
+							model_family: 'claude',
+							model_version: '4.6',
+							provider: 'anthropic',
+							tier: 'flagship',
+							harness: 'claude-code',
+							task_type: 'single-slice-bugfix',
+							topology: 'single',
+							prompt_weight: 'lean',
+							slice_count: 1,
+							success: 1,
+							first_pass: 1,
+							score: 96,
+							checks_passed: 10,
+							checks_total: 10,
+							vvu: 8.5,
+							retries: 0,
+							rejections: 0,
+							wall_clock_ms: 48_000,
+							input_tokens: 12_000,
+							output_tokens: 2_000,
+							cached_tokens: 4_000,
+							cost_usd: 0.42,
+							pricing_known: 1,
+							tokens_known: 1,
+							outcome: 'passed',
+							timed_out: 0,
+							work_domain: 'software-dev',
+							notes: `Leaked token ${syntheticGhToken} and key ${syntheticStripeKey}`,
+						},
+					],
+				},
+				null,
+				2
+			)
+		);
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+
+		const reportCurrent = service.getModelEfficacyReport({ workspaceScope: 'current' });
+		expect(reportCurrent.totalRuns).toBe(1);
+		expect(reportCurrent.modelsTracked).toBe(1);
+		expect(reportCurrent.enclaveNotice).toBeNull();
+		const cell = reportCurrent.cells['claude-opus-4-6||software-dev'];
+		expect(cell).toBeDefined();
+		expect(cell.runs).toHaveLength(1);
+		expect(cell.runs[0].notes).not.toContain(syntheticGhToken);
+		expect(cell.runs[0].notes).not.toContain(syntheticStripeKey);
+		expect(hasForbiddenCrewDtoKeys(reportCurrent)).toBe(false);
+
+		const reportAll = service.getModelEfficacyReport({ workspaceScope: 'all' });
+		expect(reportAll.enclaveNotice).toBe(
+			'All Workspaces (commercial compartment only; regulated enclaves excluded)'
+		);
+		expect(reportAll.userProfiles['claude-opus-4-6']).toBeUndefined();
+
+		const updateReceipt = service.updateModelProfile({
+			modelKey: 'claude-opus-4-6',
+			patch: {
+				promptWeight: 'lean',
+				preferSingleBelowSlices: 3,
+				boardCeremony: 'minimal',
+			},
+		});
+		expect(updateReceipt.ok).toBe(true);
+		expect(updateReceipt.action).toBe('update');
+		expect(updateReceipt.profile?.promptWeight).toBe('lean');
+
+		// Cache must invalidate immediately so the very next read reflects the written override
+		const reportAfterUpdate = service.getModelEfficacyReport({ workspaceScope: 'all' });
+		expect(reportAfterUpdate.userProfiles['claude-opus-4-6']?.promptWeight).toBe('lean');
+		expect(reportAfterUpdate.userProfiles['claude-opus-4-6']?.preferSingleBelowSlices).toBe(3);
+
+		const resetReceipt = service.resetModelProfile('claude-opus-4-6');
+		expect(resetReceipt.ok).toBe(true);
+		expect(resetReceipt.action).toBe('reset');
+		expect(resetReceipt.removed).toBe(true);
+
+		const reportAfterReset = service.getModelEfficacyReport({ workspaceScope: 'all' });
+		expect(reportAfterReset.userProfiles['claude-opus-4-6']).toBeUndefined();
+	});
+
+	it('enforces regulated enclave compartment wall on SQLite model_runs across all, current, and explicit enclave scopes', () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const nowMs = Date.parse('2026-12-10T18:00:00.000Z');
+		const telemetryDir = path.join(configDir, 'telemetry');
+		fs.mkdirSync(telemetryDir, { recursive: true });
+
+		const commHash = crypto
+			.createHash('sha256')
+			.update('crew-effort-ws:CommApp')
+			.digest('hex')
+			.slice(0, 16);
+		const cmmcHash = crypto
+			.createHash('sha256')
+			.update('crew-effort-ws:DefenseApp')
+			.digest('hex')
+			.slice(0, 16);
+
+		// Seed ledger.db with one commercial team/effort and one regulated CMMC enclave team/effort
+		const ledgerPath = path.join(configDir, 'ledger.db');
+		const ledgerDb = new Database(ledgerPath);
+		ledgerDb.exec(`
+			CREATE TABLE teams (team_id TEXT PRIMARY KEY, name TEXT, compliance_posture TEXT, enclave_id TEXT);
+			CREATE TABLE efforts (effort_id TEXT PRIMARY KEY, team_id TEXT, title TEXT, domain TEXT, status TEXT, north_star TEXT, workspace_label TEXT, workspace_hash TEXT, budget_cap_usd REAL, spent_usd REAL, tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER, cache_savings_usd REAL, verified_value_vv REAL, active_persona TEXT, updated_at INTEGER);
+		`);
+		ledgerDb
+			.prepare('INSERT INTO teams VALUES (?, ?, ?, ?)')
+			.run('team-comm', 'Commercial', 'commercial', null);
+		ledgerDb
+			.prepare('INSERT INTO teams VALUES (?, ?, ?, ?)')
+			.run('team-cmmc', 'Defense', 'cmmc', 'enclave-cmmc-1');
+		ledgerDb
+			.prepare('INSERT INTO efforts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+			.run(
+				'eff-comm',
+				'team-comm',
+				'Comm Work',
+				'dev',
+				'active',
+				'ship',
+				'CommApp',
+				commHash,
+				null,
+				0,
+				0,
+				0,
+				0,
+				0,
+				0,
+				'neckbeard',
+				nowMs
+			);
+		ledgerDb
+			.prepare('INSERT INTO efforts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+			.run(
+				'eff-cmmc',
+				'team-cmmc',
+				'Regulated Work',
+				'sec',
+				'active',
+				'secure',
+				'DefenseApp',
+				cmmcHash,
+				null,
+				0,
+				0,
+				0,
+				0,
+				0,
+				0,
+				'tinfoil',
+				nowMs
+			);
+		ledgerDb.close();
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+
+		fs.writeFileSync(
+			path.join(telemetryDir, 'model-runs.json'),
+			JSON.stringify(
+				{
+					runs: [
+						{
+							run_id: `live-fm:${commHash}:comm-mob:s1`,
+							recorded_at: new Date(nowMs - 1000).toISOString(),
+							model_id: 'claude-sonnet-4-6',
+							harness: 'claude',
+							outcome: 'passed',
+							success: 1,
+							run_source: 'live_flashmob',
+							workspace_hash: commHash,
+							work_domain: 'software-dev',
+						},
+						{
+							run_id: `live-fm:${cmmcHash}:cmmc-mob:s1`,
+							recorded_at: new Date(nowMs - 1000).toISOString(),
+							model_id: 'claude-opus-4-6',
+							harness: 'claude',
+							outcome: 'passed',
+							success: 1,
+							run_source: 'live_flashmob',
+							workspace_hash: cmmcHash,
+							work_domain: 'security',
+						},
+					],
+				},
+				null,
+				2
+			)
+		);
+
+		// 1. Commercial "all" scope MUST exclude regulated-enclave SQLite runs
+		const commercialAll = service.getModelEfficacyReport({ workspaceScope: 'all' });
+		expect(commercialAll.byModel.map((m) => m.modelId)).toEqual(['claude-sonnet-4-6']);
+
+		// 2. Commercial "current" scope targeting a regulated workspaceHash MUST NOT leak its SQLite runs
+		const commercialCurrentRegulated = service.getModelEfficacyReport({
+			workspaceScope: 'current',
+			workspaceHash: cmmcHash,
+		});
+		expect(commercialCurrentRegulated.byModel.map((m) => m.modelId)).toEqual([]);
+
+		// 3. Explicit regulated enclaveId MUST return ONLY that enclave's SQLite runs
+		const regulatedOnly = service.getModelEfficacyReport({
+			workspaceScope: 'all',
+			enclaveId: 'enclave-cmmc-1',
+		});
+		expect(regulatedOnly.byModel.map((m) => m.modelId)).toEqual(['claude-opus-4-6']);
+	});
+
+	it('Greptile P1 #1: excludes regulated workspaces/boards from listTasks, getTaskGraph, listPushbacks, and Federation mirror egress', () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const nowMs = Date.parse('2026-12-10T18:00:00.000Z');
+		const commWsDir = path.join(tmpDir, 'ws-commercial');
+		const regWsDir = path.join(tmpDir, 'ws-classified-cmmc');
+		fs.mkdirSync(path.join(commWsDir, '.crew', 'flashmob', 'comm-launch'), { recursive: true });
+		fs.mkdirSync(path.join(regWsDir, '.crew', 'flashmob', 'classified-missile'), {
+			recursive: true,
+		});
+
+		fs.writeFileSync(
+			path.join(commWsDir, '.crew', 'flashmob', 'comm-launch', 'board.md'),
+			[
+				'<!-- crew-board:v1 flashmob=comm-launch -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @neckbeard-1 build @edgelord-1 verify',
+				'Public commercial release checklist.',
+				'<!-- /post -->',
+				'<!-- post 2 from=edgelord-1 to=coordinator -->',
+				'[CREW-PUSHBACK] id=PB-COMM-1 Commercial rate-limit review.',
+				'<!-- /post -->',
+				'<!-- /crew-board -->',
+			].join('\n'),
+			'utf8'
+		);
+		fs.writeFileSync(
+			path.join(regWsDir, '.crew', 'flashmob', 'classified-missile', 'board.md'),
+			[
+				'<!-- crew-board:v1 flashmob=classified-missile -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @tinfoil-1 sec @edgelord-1 verify',
+				'TOP SECRET CMMC GUIDANCE PAYLOAD.',
+				'<!-- /post -->',
+				'<!-- post 2 from=tinfoil-1 to=coordinator -->',
+				'[CREW-PUSHBACK] id=PB-REG-99 Classified ITAR export gate.',
+				'<!-- /post -->',
+				'<!-- /crew-board -->',
+			].join('\n'),
+			'utf8'
+		);
+
+		const commHash = resolveCrewWorkspaceHash(commWsDir);
+		const regHash = resolveCrewWorkspaceHash(regWsDir);
+		fs.mkdirSync(configDir, { recursive: true });
+		const ledgerDb = new Database(path.join(configDir, 'ledger.db'));
+		ledgerDb.exec(`
+			CREATE TABLE teams (team_id TEXT PRIMARY KEY, name TEXT, compliance_posture TEXT, enclave_id TEXT);
+			CREATE TABLE efforts (effort_id TEXT PRIMARY KEY, team_id TEXT, title TEXT, domain TEXT, status TEXT, north_star TEXT, workspace_label TEXT, workspace_hash TEXT, updated_at INTEGER);
+		`);
+		ledgerDb
+			.prepare('INSERT INTO teams VALUES (?, ?, ?, ?)')
+			.run('team-comm', 'Commercial', 'commercial', null);
+		ledgerDb
+			.prepare('INSERT INTO teams VALUES (?, ?, ?, ?)')
+			.run('team-cmmc', 'Defense', 'cmmc', 'enclave-cmmc-1');
+		ledgerDb
+			.prepare('INSERT INTO efforts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+			.run(
+				'eff-comm',
+				'team-comm',
+				'Comm Launch',
+				'dev',
+				'active',
+				'ship',
+				'ws-commercial',
+				commHash,
+				nowMs
+			);
+		ledgerDb
+			.prepare('INSERT INTO efforts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+			.run(
+				'eff-reg',
+				'team-cmmc',
+				'Classified Work',
+				'sec',
+				'active',
+				'lock',
+				'ws-classified-cmmc',
+				regHash,
+				nowMs
+			);
+		ledgerDb.close();
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [
+				{ workspaceId: 'ws-reg', workspaceRoot: regWsDir },
+				{ workspaceId: 'ws-comm', workspaceRoot: commWsDir },
+			],
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+
+		const tasksAll = service.listTasks({ workspaceScope: 'all' });
+		expect(tasksAll.map((t) => t.flashmobSlug)).toEqual(['comm-launch']);
+		expect(JSON.stringify(tasksAll)).not.toContain('classified-missile');
+		expect(JSON.stringify(tasksAll)).not.toContain('TOP SECRET');
+
+		// Regulated graph MUST fail closed (null) on commercial path
+		expect(service.getTaskGraph({ taskId: `${regHash}:classified-missile` })).toBeNull();
+		expect(service.getTaskGraph({ taskId: 'classified-missile' })).toBeNull();
+		expect(service.getTaskGraph({ taskId: `${commHash}:comm-launch` })).not.toBeNull();
+
+		// Regulated pushbacks MUST NOT surface in commercial listPushbacks
+		const pushbacks = service.listPushbacks({ workspaceScope: 'all', includeResolved: true });
+		expect(pushbacks.map((p) => p.pushbackId)).toEqual(['PB-COMM-1']);
+
+		// Outgoing Federation mirror egress MUST contain zero regulated tasks/graphs/strings
+		const egress = service.buildLocalMirrorEgressSnapshot({ maxTasks: 16, includeRoster: true });
+		const egressText = JSON.stringify(egress);
+		expect(egressText).toContain('comm-launch');
+		expect(egressText).not.toContain('classified-missile');
+		expect(egressText).not.toContain('TOP SECRET');
+		expect(egressText).not.toContain('PB-REG-99');
+	});
+
+	it('Greptile P1 #2: enclave getEfficiencyQuadrant never pollutes commercial roster or dossier caches (even with legacy rows)', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const nowMs = Date.parse('2026-12-10T18:00:00.000Z');
+		const commHash = resolveCrewWorkspaceHash(workspaceDir);
+		const regHash = crypto
+			.createHash('sha256')
+			.update('regulated-enclave-ws')
+			.digest('hex')
+			.slice(0, 16);
+
+		fs.mkdirSync(configDir, { recursive: true });
+		const ledgerDb = new Database(path.join(configDir, 'ledger.db'));
+		ledgerDb.exec(`
+			CREATE TABLE teams (team_id TEXT PRIMARY KEY, name TEXT, compliance_posture TEXT, enclave_id TEXT);
+			CREATE TABLE efforts (effort_id TEXT PRIMARY KEY, team_id TEXT, title TEXT, domain TEXT, status TEXT, north_star TEXT, workspace_label TEXT, workspace_hash TEXT, updated_at INTEGER);
+			CREATE TABLE runs (run_id TEXT PRIMARY KEY, effort_id TEXT, persona_id TEXT, workflow_mode TEXT, started_at_ms INTEGER, ended_at_ms INTEGER);
+			CREATE TABLE persona_run_stats (stat_id TEXT PRIMARY KEY, run_id TEXT, effort_id TEXT, persona_id TEXT, workflow_mode TEXT, accepted_by TEXT, gate_passed INTEGER, is_retry_churn INTEGER, verified_value_vv REAL, tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER, cost_usd REAL, created_at_ms INTEGER);
+		`);
+		ledgerDb
+			.prepare('INSERT INTO teams VALUES (?, ?, ?, ?)')
+			.run('team-comm', 'Commercial', 'commercial', null);
+		ledgerDb
+			.prepare('INSERT INTO teams VALUES (?, ?, ?, ?)')
+			.run('team-cmmc', 'Defense', 'cmmc', 'enclave-cmmc-1');
+		ledgerDb
+			.prepare('INSERT INTO efforts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+			.run(
+				'eff-comm',
+				'team-comm',
+				'Comm App',
+				'dev',
+				'active',
+				'ship',
+				'CommApp',
+				commHash,
+				nowMs
+			);
+		ledgerDb
+			.prepare('INSERT INTO efforts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+			.run(
+				'eff-reg',
+				'team-cmmc',
+				'Secret Defense',
+				'sec',
+				'active',
+				'lock',
+				'DefenseApp',
+				regHash,
+				nowMs
+			);
+		ledgerDb
+			.prepare('INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?)')
+			.run('run-reg-1', 'eff-reg', 'neckbeard', 'standard', nowMs - 60_000, nowMs - 10_000);
+		ledgerDb
+			.prepare('INSERT INTO persona_run_stats VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+			.run(
+				'stat-reg-1',
+				'run-reg-1',
+				'eff-reg',
+				'neckbeard',
+				'standard',
+				'rainmaker',
+				1,
+				0,
+				99.5,
+				5000,
+				2000,
+				0,
+				0,
+				0.5,
+				nowMs - 5000
+			);
+		ledgerDb.close();
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-comm', workspaceRoot: workspaceDir }],
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+
+		// 1. Open enclave-specific efficiency quadrant report first
+		const enclaveQuadrant = service.getEfficiencyQuadrant({
+			enclaveId: 'enclave-cmmc-1',
+			workspaceScope: 'all',
+		});
+		expect(enclaveQuadrant.scope.enclaveId).toBe('enclave-cmmc-1');
+
+		// 2. Commercial roster & dossier MUST NOT contain regulated run totals (99.5 VV)
+		const commercialRoster = service.getRoster({ workspaceScope: 'all' });
+		const neckbeardProfile = commercialRoster.find((p) => p.id === 'neckbeard');
+		expect(neckbeardProfile?.vvuStats?.totalVvu ?? 0).toBe(0);
+
+		const commercialDossier = await service.getDossier({
+			personaId: 'neckbeard',
+			workspaceScope: 'all',
+		});
+		expect(commercialDossier.auditedMetrics.totalAuditedVv).toBe(0);
+		expect(JSON.stringify(commercialDossier)).not.toContain('Secret Defense');
+
+		// 3. Even a pre-existing legacy row with enclave_id IS NULL for regHash is filtered out
+		const cacheRaw = new Database(cacheDbPath);
+		cacheRaw
+			.prepare(
+				`INSERT INTO crew_persona_runs_local (local_run_id, persona_id, workspace_hash, workspace_label, effort_label, summary, source_tier, workflow_mode, verified_value_vv, gate_passed, is_retry_churn, created_at_ms)
+				 VALUES ('legacy-reg-row', 'neckbeard', ?, 'DefenseApp', 'Secret Legacy', 'Legacy regulated row', 'A', 'standard', 77.0, 1, 0, ?)`
+			)
+			.run(regHash, nowMs - 2000);
+		cacheRaw.close();
+
+		const rosterAfterLegacy = service.getRoster({ workspaceScope: 'all' });
+		const nbAfterLegacy = rosterAfterLegacy.find((p) => p.id === 'neckbeard');
+		expect(nbAfterLegacy?.vvuStats?.totalVvu ?? 0).toBe(0);
+
+		// 4. Regulated kudos are rejected on write AND excluded from commercial dossiers in both scopes
+		await expect(
+			service.addKudos('neckbeard', 'Regulated defense accolade', {
+				stamp: 'MVP',
+				workspaceHash: regHash,
+			})
+		).rejects.toThrow(/regulated enclave/i);
+
+		await service.addKudos('neckbeard', 'Commercial kudos note', {
+			stamp: 'Promoted',
+			workspaceHash: commHash,
+		});
+		const cacheForKudos = new Database(cacheDbPath);
+		cacheForKudos
+			.prepare(
+				`INSERT INTO crew_commendations (commendation_id, persona_id, workspace_hash, task_id, task_title, note, stamp_label, reinforcement_json, non_vv_badge, created_at_ms)
+				 VALUES ('comm-reg-legacy', 'neckbeard', ?, 'task-reg-1', 'Secret Defense Task', 'Secret Defense Kudos', 'MVP', NULL, 1, ?)`
+			)
+			.run(regHash, nowMs + 5000);
+		cacheForKudos.close();
+
+		const dossierAll = await service.getDossier({
+			personaId: 'neckbeard',
+			workspaceScope: 'all',
+		});
+		const dossierCurrent = await service.getDossier({
+			personaId: 'neckbeard',
+			workspaceHash: commHash,
+			workspaceScope: 'current',
+		});
+		for (const dossier of [dossierAll, dossierCurrent]) {
+			expect(dossier.socialStats.kudosCount).toBe(1);
+			expect(dossier.socialStats.commendations.map((c) => c.note)).toEqual([
+				'Commercial kudos note',
+			]);
+			expect(dossier.socialStats.managerStamp?.label).toBe('Promoted');
+			expect(JSON.stringify(dossier.socialStats)).not.toContain('Secret Defense');
+		}
+	});
+
+	it('Greptile P1 #3: MaestroSessionTap usage and [crew-meter] lines feed AnomalyWatchdog live meters and INV-LLM-07 alerts', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const nowMs = Date.parse('2026-12-10T18:00:00.000Z');
+		let emitChunk:
+			| ((ev: {
+					sessionId: string;
+					tabId?: string | null;
+					projectPath?: string | null;
+					chunk: string;
+					timestampMs?: number;
+			  }) => void)
+			| null = null;
+		let emitUsage:
+			| ((ev: {
+					sessionId: string;
+					tabId?: string | null;
+					projectPath?: string | null;
+					inputTokens?: number | null;
+					outputTokens?: number | null;
+					costUsd?: number | null;
+					timestampMs?: number;
+			  }) => void)
+			| null = null;
+		let emitHistory:
+			| ((ev: {
+					sessionId: string;
+					tabId?: string | null;
+					projectPath?: string | null;
+					summary?: string;
+					timestampMs?: number;
+			  }) => void)
+			| null = null;
+		const notifications: Array<{ title: string; message: string }> = [];
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
+			tapCallbacks: {
+				subscribeProcessChunk: (fn) => {
+					emitChunk = fn;
+					return () => {
+						emitChunk = null;
+					};
+				},
+				subscribeUsage: (fn) => {
+					emitUsage = fn;
+					return () => {
+						emitUsage = null;
+					};
+				},
+				subscribeHistoryAdded: (fn) => {
+					emitHistory = fn;
+					return () => {
+						emitHistory = null;
+					};
+				},
+			},
+			pushNotification: (rec) => {
+				notifications.push({ title: rec.title, message: rec.message });
+			},
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+
+		await service.start();
+		expect(emitChunk).not.toBeNull();
+		expect(emitUsage).not.toBeNull();
+		expect(emitHistory).not.toBeNull();
+
+		// 1. Live attribution + live usage event flushed on turn boundary populates getMeter().meters
+		emitChunk!({
+			sessionId: 'sess-wd',
+			tabId: 'tab-1',
+			projectPath: workspaceDir,
+			chunk: '[NECKBEARD-TASK] Refactoring cache layer',
+			timestampMs: nowMs - 120_000,
+		});
+		emitUsage!({
+			sessionId: 'sess-wd',
+			tabId: 'tab-1',
+			projectPath: workspaceDir,
+			inputTokens: 12_000,
+			outputTokens: 3_000,
+			costUsd: 0.18,
+			timestampMs: nowMs - 60_000,
+		});
+		emitHistory!({
+			sessionId: 'sess-wd',
+			tabId: 'tab-1',
+			projectPath: workspaceDir,
+			summary: 'Refactored cache layer',
+			timestampMs: nowMs - 55_000,
+		});
+
+		const meterAfterUsage = service.getMeter({ workspaceScope: 'all' });
+		expect(meterAfterUsage.meters.length).toBeGreaterThanOrEqual(1);
+		const usageMeter = meterAfterUsage.meters.find((m) => m.personaId === 'neckbeard');
+		expect(usageMeter?.observedBillableTokens).toBe(15_000);
+		expect(usageMeter?.pricingStatus).toBe('priced');
+
+		// 2. Live `[crew-meter ... round=4]` triggers INV-LLM-07 retry loop alert & notification
+		emitChunk!({
+			sessionId: 'sess-wd',
+			tabId: 'tab-1',
+			projectPath: workspaceDir,
+			chunk: '\n[crew-meter tokens=9500 cost=0.11 slice=slice-retry round=4]\n',
+			timestampMs: nowMs,
+		});
+
+		const meterAfterAlert = service.getMeter({ workspaceScope: 'all' });
+		expect(
+			meterAfterAlert.alerts.some((a) => a.triggeredRules.includes('inv_llm_07_retry_loop'))
+		).toBe(true);
+		expect(notifications.some((n) => n.title.includes('Crew Watchdog'))).toBe(true);
+	});
+
+	it('readOnly mode (headless runtime-host): builds mirror egress snapshot with boards without creating crew-cache.sqlite', () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const freshCachePath = path.join(tmpDir, 'fresh-host', 'crew-cache.sqlite');
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath: freshCachePath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			readOnly: true,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
+		});
+		activeServices.push(service);
+
+		const snapshot = service.buildLocalMirrorEgressSnapshot({ maxTasks: 8, includeRoster: true });
+		expect(fs.existsSync(freshCachePath)).toBe(false);
+		expect(service.getOpenHandleCounts().cacheOpen).toBe(false);
+		expect(Array.isArray(snapshot.tasks)).toBe(true);
+		expect((snapshot.tasks as unknown[]).length).toBeGreaterThan(0);
+	});
+
+	it('scopes model efficacy sessionFootprint by compartment/workspace and forwards expectedUpdatedAt on resetModelProfile', () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const nowMs = Date.parse('2026-12-10T18:00:00.000Z');
+		const telemetryDir = path.join(configDir, 'telemetry');
+		fs.mkdirSync(telemetryDir, { recursive: true });
+
+		const commHash = crypto
+			.createHash('sha256')
+			.update('crew-effort-ws:CommFootprintApp')
+			.digest('hex')
+			.slice(0, 16);
+		const regHash = crypto
+			.createHash('sha256')
+			.update('crew-effort-ws:DefenseFootprintApp')
+			.digest('hex')
+			.slice(0, 16);
+
+		// Seed ledger.db with commercial and CMMC enclave compartments
+		const ledgerDb = new Database(path.join(configDir, 'ledger.db'));
+		ledgerDb.exec(`
+			CREATE TABLE teams (team_id TEXT PRIMARY KEY, name TEXT, compliance_posture TEXT, enclave_id TEXT);
+			CREATE TABLE efforts (effort_id TEXT PRIMARY KEY, team_id TEXT, title TEXT, domain TEXT, status TEXT, north_star TEXT, workspace_label TEXT, workspace_hash TEXT, budget_cap_usd REAL, spent_usd REAL, tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER, cache_savings_usd REAL, verified_value_vv REAL, active_persona TEXT, updated_at INTEGER);
+		`);
+		ledgerDb
+			.prepare('INSERT INTO teams VALUES (?, ?, ?, ?)')
+			.run('team-comm', 'Commercial', 'commercial', null);
+		ledgerDb
+			.prepare('INSERT INTO teams VALUES (?, ?, ?, ?)')
+			.run('team-cmmc', 'Defense', 'cmmc', 'enclave-cmmc-fp');
+		ledgerDb
+			.prepare('INSERT INTO efforts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+			.run(
+				'eff-comm-fp',
+				'team-comm',
+				'Comm Work',
+				'dev',
+				'active',
+				'ship',
+				'CommFootprintApp',
+				commHash,
+				null,
+				0,
+				0,
+				0,
+				0,
+				0,
+				0,
+				'neckbeard',
+				nowMs
+			);
+		ledgerDb
+			.prepare('INSERT INTO efforts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+			.run(
+				'eff-reg-fp',
+				'team-cmmc',
+				'Regulated Work',
+				'sec',
+				'active',
+				'secure',
+				'DefenseFootprintApp',
+				regHash,
+				null,
+				0,
+				0,
+				0,
+				0,
+				0,
+				0,
+				'tinfoil',
+				nowMs
+			);
+		ledgerDb.close();
+
+		// Seed sessions_cache in crew-hq.sqlite with one commercial session and one regulated enclave session
+		const hqDb = new Database(path.join(telemetryDir, 'crew-hq.sqlite'));
+		hqDb.exec(`
+			CREATE TABLE sessions_cache (
+				session_key TEXT PRIMARY KEY NOT NULL,
+				harness TEXT NOT NULL,
+				mtime_ms INTEGER NOT NULL,
+				file_size INTEGER NOT NULL,
+				payload_json TEXT NOT NULL
+			);
+		`);
+		hqDb.prepare('INSERT INTO sessions_cache VALUES (?, ?, ?, ?, ?)').run(
+			'claude:comm-sess-1',
+			'claude',
+			nowMs - 5_000,
+			512,
+			JSON.stringify({
+				harness: 'claude',
+				project: 'CommFootprintApp',
+				workspaceHash: commHash,
+				model: 'claude-sonnet-4-6',
+				turns: 6,
+				inputTokens: 10_000,
+				outputTokens: 2_000,
+				costUsd: 0.42,
+				endedAtUtc: new Date(nowMs - 5_000).toISOString(),
+			})
+		);
+		hqDb.prepare('INSERT INTO sessions_cache VALUES (?, ?, ?, ?, ?)').run(
+			'claude:reg-sess-1',
+			'claude',
+			nowMs - 4_000,
+			512,
+			JSON.stringify({
+				harness: 'claude',
+				project: 'DefenseFootprintApp',
+				workspaceHash: regHash,
+				model: 'claude-opus-4-6',
+				turns: 14,
+				inputTokens: 50_000,
+				outputTokens: 9_000,
+				costUsd: 3.15,
+				endedAtUtc: new Date(nowMs - 4_000).toISOString(),
+			})
+		);
+		hqDb.close();
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+
+		const commAll = service.getModelEfficacyReport({ workspaceScope: 'all' });
+		expect(commAll.sessionFootprint.map((f) => f.model)).toEqual(['claude-sonnet-4-6']);
+		expect(commAll.sessionFootprint[0].costUsd).toBe(0.42);
+
+		const commCurrentReg = service.getModelEfficacyReport({
+			workspaceScope: 'current',
+			workspaceHash: regHash,
+		});
+		expect(commCurrentReg.sessionFootprint).toEqual([]);
+
+		const enclaveAll = service.getModelEfficacyReport({
+			workspaceScope: 'all',
+			enclaveId: 'enclave-cmmc-fp',
+		});
+		expect(enclaveAll.sessionFootprint.map((f) => f.model)).toEqual(['claude-opus-4-6']);
+		expect(enclaveAll.sessionFootprint[0].costUsd).toBe(3.15);
+
+		// resetModelProfile forwards expectedUpdatedAt and rejects stale resets without deleting newer edits
+		const edit1 = service.updateModelProfile({
+			modelKey: 'claude-opus-4-6',
+			patch: { promptWeight: 'lean' },
+		});
+		const edit2 = service.updateModelProfile({
+			modelKey: 'claude-opus-4-6',
+			patch: { boardCeremony: 'minimal' },
+			expectedUpdatedAt: edit1.updatedAt,
+		});
+		expect(edit2.ok).toBe(true);
+		expect(edit2.updatedAt).not.toBe(edit1.updatedAt);
+
+		const staleReset = service.resetModelProfile({
+			modelKey: 'claude-opus-4-6',
+			expectedUpdatedAt: edit1.updatedAt,
+		});
+		expect(staleReset.ok).toBe(false);
+		expect(staleReset.removed).toBe(false);
+
+		const validReset = service.resetModelProfile({
+			modelKey: 'claude-opus-4-6',
+			expectedUpdatedAt: edit2.updatedAt,
+		});
+		expect(validReset.ok).toBe(true);
+		expect(validReset.removed).toBe(true);
+	});
+
+	it('selects matching board by BOTH workspaceHash and flashmobSlug when exporting a DAG playbook', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const nowMs = Date.parse('2026-12-10T18:00:00.000Z');
+		const wsOtherDir = path.join(tmpDir, 'ws-other-listed-first');
+		const wsTargetDir = path.join(tmpDir, 'ws-target-listed-second');
+		const sharedSlug = 'shared-playbook-slug';
+
+		fs.mkdirSync(path.join(wsOtherDir, '.crew', 'flashmob', sharedSlug), { recursive: true });
+		fs.mkdirSync(path.join(wsTargetDir, '.crew', 'flashmob', sharedSlug), { recursive: true });
+
+		fs.writeFileSync(
+			path.join(wsOtherDir, '.crew', 'flashmob', sharedSlug, 'board.md'),
+			[
+				`<!-- crew-board:v1 flashmob=${sharedSlug} -->`,
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @worker-a code @verifier-a verify',
+				'<!-- /post -->',
+				'<!-- post 2 from=coordinator to=worker-a -->',
+				'You are NeckBeard (code) in flashmob shared-playbook-slug.',
+				'Goal: OTHER_WORKSPACE_SECRET_GOAL_MUST_NOT_LEAK',
+				'You own: src/other.ts',
+				'<!-- /post -->',
+				'<!-- post 3 from=coordinator to=verifier-a -->',
+				'You are EdgeLord (verify) in flashmob shared-playbook-slug.',
+				'Check these workers: worker-a',
+				'<!-- /post -->',
+				'<!-- post 4 from=verifier-a to=worker-a -->',
+				'[EDGELORD-REPORT] APPROVED cleanly.',
+				'<!-- /post -->',
+			].join('\n'),
+			'utf8'
+		);
+		fs.writeFileSync(
+			path.join(wsTargetDir, '.crew', 'flashmob', sharedSlug, 'board.md'),
+			[
+				`<!-- crew-board:v1 flashmob=${sharedSlug} -->`,
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @worker-a code @verifier-a verify',
+				'<!-- /post -->',
+				'<!-- post 2 from=coordinator to=worker-a -->',
+				'You are NeckBeard (code) in flashmob shared-playbook-slug.',
+				'Goal: TARGET_WORKSPACE_EXPECTED_GOAL',
+				'You own: src/target.ts',
+				'<!-- /post -->',
+				'<!-- post 3 from=coordinator to=verifier-a -->',
+				'You are EdgeLord (verify) in flashmob shared-playbook-slug.',
+				'Check these workers: worker-a',
+				'<!-- /post -->',
+				'<!-- post 4 from=verifier-a to=worker-a -->',
+				'[EDGELORD-REPORT] APPROVED cleanly.',
+				'<!-- /post -->',
+			].join('\n'),
+			'utf8'
+		);
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [
+				{ workspaceId: 'ws-other', workspaceRoot: wsOtherDir },
+				{ workspaceId: 'ws-target', workspaceRoot: wsTargetDir },
+			],
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+
+		const targetTasks = service.listTasks({ workspaceScope: 'all', limit: 20 });
+		const targetTask = targetTasks.find(
+			(t) => t.flashmobSlug === sharedSlug && t.workspaceLabel === 'ws-target-listed-second'
+		);
+		expect(targetTask).toBeDefined();
+
+		const exportReceipt = await service.exportDagAsPlaybook({
+			taskId: targetTask!.taskId,
+			dryRun: true,
+		});
+		expect(exportReceipt.ok).toBe(true);
+		const combinedMd = exportReceipt.writtenFiles.map((f) => f.previewMarkdown ?? '').join('\n');
+		expect(combinedMd).toContain('TARGET_WORKSPACE_EXPECTED_GOAL');
+		expect(combinedMd).not.toContain('OTHER_WORKSPACE_SECRET_GOAL_MUST_NOT_LEAK');
+	});
+
+	it('isolates triggerBanter Watercooler conversation history strictly to the requested workspace', async () => {
+		const store = makeMemorySettingsStore({
+			encoreFeatures: { crew: true },
+			crew: { defaultBanterLevel: 'playful', banterMode: 'ai_spiced' },
+		});
+		const wsAlphaDir = path.join(tmpDir, 'ws-banter-alpha');
+		const wsBetaDir = path.join(tmpDir, 'ws-banter-beta');
+		fs.mkdirSync(wsAlphaDir, { recursive: true });
+		fs.mkdirSync(wsBetaDir, { recursive: true });
+
+		const capturedPrompts: string[] = [];
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [
+				{ workspaceId: 'ws-alpha', workspaceRoot: wsAlphaDir },
+				{ workspaceId: 'ws-beta', workspaceRoot: wsBetaDir },
+			],
+			synthesizer: {
+				resolveAgent: () => ({ id: 'local-inference', noToolsArgs: ['--local-zero-tools'] }),
+				groom: async (req) => {
+					capturedPrompts.push(req.prompt);
+					return capturedPrompts.length === 1
+						? 'ALPHA_WORKSPACE_BANTER_REPLY'
+						: 'BETA_WORKSPACE_BANTER_REPLY';
+				},
+			},
+			now: () => Date.parse('2026-12-10T18:00:00.000Z') + capturedPrompts.length * 1000,
+		});
+		activeServices.push(service);
+		await service.refresh();
+
+		const alphaHash = resolveCrewWorkspaceHash(wsAlphaDir);
+		const betaHash = resolveCrewWorkspaceHash(wsBetaDir);
+
+		await service.triggerBanter({
+			kind: 'watercooler',
+			personaId: 'edgelord',
+			workspaceHash: alphaHash,
+			userMessage: 'Alpha secret topic',
+			ai: true,
+		});
+		await service.triggerBanter({
+			kind: 'watercooler',
+			personaId: 'edgelord',
+			workspaceHash: betaHash,
+			userMessage: 'Beta fresh topic',
+			ai: true,
+		});
+
+		expect(capturedPrompts).toHaveLength(2);
+		expect(capturedPrompts[1]).toContain('ws-banter-beta');
+		expect(capturedPrompts[1]).not.toContain('ALPHA_WORKSPACE_BANTER_REPLY');
+		expect(capturedPrompts[1]).not.toContain('Alpha secret topic');
+	});
+
+	it('fails closed for mixed commercial + withheld-regulated workspaces across tasks, graphs, pushbacks, diff attribution, and mirror egress', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const nowMs = Date.parse('2026-12-10T18:00:00.000Z');
+		const mixedWsDir = path.join(tmpDir, 'ws-mixed-commercial-cmmc');
+		const pureCommWsDir = path.join(tmpDir, 'ws-pure-commercial');
+		fs.mkdirSync(path.join(mixedWsDir, '.crew', 'flashmob', 'mixed-secret-fm'), {
+			recursive: true,
+		});
+		fs.mkdirSync(path.join(pureCommWsDir, '.crew', 'flashmob', 'comm-open-fm'), {
+			recursive: true,
+		});
+
+		const mixedBoardMd = [
+			'<!-- crew-board:v1 flashmob=mixed-secret-fm -->',
+			'<!-- post 1 from=coordinator to=all -->',
+			'Roster: @worker-mix code @verifier-mix verify',
+			'<!-- /post -->',
+			'<!-- post 2 from=coordinator to=worker-mix -->',
+			'You are NeckBeard (code) in flashmob mixed-secret-fm.',
+			'Goal: CLASSIFIED_MIXED_WORKSPACE_BOARD_GOAL',
+			'You own: src/classified-module.ts',
+			'<!-- /post -->',
+			'<!-- post 3 from=verifier-mix to=coordinator -->',
+			'[CREW-PUSHBACK id=PB-MIXED-SECRET severity=critical]',
+			'Do not ship classified payload outside enclave.',
+			'<!-- /post -->',
+		].join('\n');
+		fs.writeFileSync(
+			path.join(mixedWsDir, '.crew', 'flashmob', 'mixed-secret-fm', 'board.md'),
+			mixedBoardMd,
+			'utf8'
+		);
+
+		const commBoardMd = [
+			'<!-- crew-board:v1 flashmob=comm-open-fm -->',
+			'<!-- post 1 from=coordinator to=all -->',
+			'Roster: @worker-comm code',
+			'<!-- /post -->',
+			'<!-- post 2 from=coordinator to=worker-comm -->',
+			'You are Hipster (code) in flashmob comm-open-fm.',
+			'Goal: COMMERCIAL_PUBLIC_BOARD_GOAL',
+			'You own: src/public-ui.tsx',
+			'<!-- /post -->',
+			'<!-- post 3 from=worker-comm to=coordinator -->',
+			'[CREW-PUSHBACK id=PB-COMM-OPEN severity=strategic]',
+			'Confirm commercial UI copy.',
+			'<!-- /post -->',
+		].join('\n');
+		fs.writeFileSync(
+			path.join(pureCommWsDir, '.crew', 'flashmob', 'comm-open-fm', 'board.md'),
+			commBoardMd,
+			'utf8'
+		);
+
+		const mixedHash = resolveCrewWorkspaceHash(mixedWsDir);
+		const commHash = resolveCrewWorkspaceHash(pureCommWsDir);
+
+		// Seed ledger.db where mixedWsDir has BOTH a commercial effort AND a regulated CMMC effort.
+		// The withheld regulated effort MUST override the commercial entry fail-closed.
+		fs.mkdirSync(configDir, { recursive: true });
+		const ledgerDb = new Database(path.join(configDir, 'ledger.db'));
+		ledgerDb.exec(`
+			CREATE TABLE teams (team_id TEXT PRIMARY KEY, name TEXT, compliance_posture TEXT, enclave_id TEXT);
+			CREATE TABLE efforts (effort_id TEXT PRIMARY KEY, team_id TEXT, title TEXT, domain TEXT, status TEXT, north_star TEXT, workspace_label TEXT, workspace_hash TEXT, budget_cap_usd REAL, spent_usd REAL, tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER, cache_savings_usd REAL, verified_value_vv REAL, active_persona TEXT, updated_at INTEGER);
+		`);
+		ledgerDb
+			.prepare('INSERT INTO teams VALUES (?, ?, ?, ?)')
+			.run('team-comm', 'Commercial', 'commercial', null);
+		ledgerDb
+			.prepare('INSERT INTO teams VALUES (?, ?, ?, ?)')
+			.run('team-cmmc', 'Defense CMMC', 'cmmc', 'enclave-cmmc-mixed');
+		ledgerDb
+			.prepare('INSERT INTO efforts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+			.run(
+				'eff-mixed-comm',
+				'team-comm',
+				'Commercial Effort In Mixed Workspace',
+				'dev',
+				'active',
+				'ship',
+				'ws-mixed-commercial-cmmc',
+				mixedHash,
+				null,
+				0,
+				0,
+				0,
+				0,
+				0,
+				0,
+				'neckbeard',
+				nowMs
+			);
+		ledgerDb
+			.prepare('INSERT INTO efforts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+			.run(
+				'eff-mixed-reg',
+				'team-cmmc',
+				'Classified Effort In Same Workspace',
+				'sec',
+				'active',
+				'protect',
+				'ws-mixed-commercial-cmmc',
+				mixedHash,
+				null,
+				0,
+				0,
+				0,
+				0,
+				0,
+				0,
+				'edgelord',
+				nowMs
+			);
+		ledgerDb
+			.prepare('INSERT INTO efforts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+			.run(
+				'eff-pure-comm',
+				'team-comm',
+				'Pure Commercial Effort',
+				'dev',
+				'active',
+				'ship',
+				'ws-pure-commercial',
+				commHash,
+				null,
+				0,
+				0,
+				0,
+				0,
+				0,
+				0,
+				'hipster',
+				nowMs
+			);
+		ledgerDb.close();
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [
+				{ workspaceId: 'ws-mixed', workspaceRoot: mixedWsDir },
+				{ workspaceId: 'ws-comm', workspaceRoot: pureCommWsDir },
+			],
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+		await service.refresh();
+
+		const tasks = service.listTasks({ workspaceScope: 'all', limit: 20 });
+		expect(tasks.map((t) => t.flashmobSlug)).toEqual(['comm-open-fm']);
+
+		const mixedGraph = service.getTaskGraph({ taskId: `${mixedHash}:mixed-secret-fm` });
+		expect(mixedGraph).toBeNull();
+		expect(service.getTaskGraph({ taskId: 'mixed-secret-fm' })).toBeNull();
+
+		const pushbacks = service.listPushbacks({ workspaceScope: 'all', includeResolved: true });
+		expect(pushbacks.map((p) => p.pushbackId)).toEqual(['PB-COMM-OPEN']);
+
+		const egress = service.buildLocalMirrorEgressSnapshot({ maxTasks: 16, includeRoster: true });
+		const egressJson = JSON.stringify(egress);
+		expect(egressJson).toContain('comm-open-fm');
+		expect(egressJson).not.toContain('mixed-secret-fm');
+		expect(egressJson).not.toContain('CLASSIFIED_MIXED_WORKSPACE_BOARD_GOAL');
+		expect(egressJson).not.toContain('PB-MIXED-SECRET');
+
+		const diffAttr = await service.getDiffAttribution({
+			cwd: mixedWsDir,
+			files: ['src/classified-module.ts'],
+		});
+		expect(Object.keys(diffAttr.files)).toEqual([]);
+	});
+
+	it('getDiffAttribution scans explicit workspace B instead of falling back to open workspace A', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const nowMs = Date.parse('2026-12-10T18:00:00.000Z');
+		const wsADir = path.join(tmpDir, 'ws-diff-alpha');
+		const wsBDir = path.join(tmpDir, 'ws-diff-beta');
+		fs.mkdirSync(path.join(wsADir, '.crew', 'flashmob', 'fm-alpha'), { recursive: true });
+		fs.mkdirSync(path.join(wsBDir, '.crew', 'flashmob', 'fm-beta'), { recursive: true });
+
+		fs.writeFileSync(
+			path.join(wsADir, '.crew', 'flashmob', 'fm-alpha', 'board.md'),
+			[
+				'<!-- crew-board:v1 flashmob=fm-alpha -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @worker-a code',
+				'<!-- /post -->',
+				'<!-- post 2 from=coordinator to=worker-a -->',
+				'You are NeckBeard (code) in flashmob fm-alpha.',
+				'You own: src/shared.ts',
+				'<!-- /post -->',
+			].join('\n'),
+			'utf8'
+		);
+		fs.writeFileSync(
+			path.join(wsBDir, '.crew', 'flashmob', 'fm-beta', 'board.md'),
+			[
+				'<!-- crew-board:v1 flashmob=fm-beta -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @worker-b design',
+				'<!-- /post -->',
+				'<!-- post 2 from=coordinator to=worker-b -->',
+				'You are Hipster (design) in flashmob fm-beta.',
+				'You own: src/shared.ts',
+				'<!-- /post -->',
+			].join('\n'),
+			'utf8'
+		);
+
+		// Only workspace A is open in active workspaces
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-a', workspaceRoot: wsADir }],
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+		await service.refresh();
+
+		const diffB = await service.getDiffAttribution({
+			cwd: wsBDir,
+			files: ['src/shared.ts'],
+		});
+		expect(diffB.workspaceHash).toBe(resolveCrewWorkspaceHash(wsBDir));
+		expect(diffB.workspaceLabel).toBe('ws-diff-beta');
+		expect(Object.keys(diffB.files)).toEqual(['src/shared.ts']);
+		expect(diffB.files['src/shared.ts']?.authorPersonaId).toBe('hipster');
+		expect(diffB.files['src/shared.ts']?.flashmobSlug).toBe('fm-beta');
+		expect(diffB.files['src/shared.ts']?.authorPersonaId).not.toBe('neckbeard');
+	});
+
+	it('refreshHighlight preserves Sanitized Share Mode codenames and scrubs raw workspace names', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const nowMs = Date.parse('2026-12-10T18:00:00.000Z');
+		const secretWsDir = path.join(tmpDir, 'UltraSecretProjectOrion');
+		fs.mkdirSync(path.join(secretWsDir, '.crew', 'flashmob', 'orion-launch'), {
+			recursive: true,
+		});
+		fs.writeFileSync(
+			path.join(secretWsDir, '.crew', 'flashmob', 'orion-launch', 'board.md'),
+			[
+				'<!-- crew-board:v1 flashmob=orion-launch -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @worker-nb code @verifier-el verify',
+				'<!-- /post -->',
+				'<!-- post 2 from=coordinator to=worker-nb -->',
+				'You are NeckBeard (code) in flashmob orion-launch.',
+				'Goal: Ship UltraSecretProjectOrion core module',
+				'You own: src/core.ts',
+				'<!-- /post -->',
+				'<!-- post 3 from=verifier-el to=worker-nb -->',
+				'[EDGELORD-REPORT] APPROVED vv=14 signed_by=rainmaker for UltraSecretProjectOrion',
+				'<!-- /post -->',
+			].join('\n'),
+			'utf8'
+		);
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-orion', workspaceRoot: secretWsDir }],
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+		await service.refresh();
+
+		const wsHash = resolveCrewWorkspaceHash(secretWsDir);
+		const sanitizedHighlight = await service.refreshHighlight({
+			personaId: 'neckbeard',
+			horizon: 'week',
+			workspaceHash: wsHash,
+			workspaceScope: 'current',
+			sanitized: true,
+		});
+		const serialized = JSON.stringify(sanitizedHighlight);
+		expect(serialized).not.toContain('UltraSecretProjectOrion');
+		expect(serialized).not.toContain(secretWsDir);
+	});
+});

@@ -42,6 +42,8 @@ vi.mock('fs/promises', () => ({
 		writeFile: vi.fn(),
 		mkdir: vi.fn(),
 		unlink: vi.fn(),
+		lstat: vi.fn(),
+		realpath: vi.fn(),
 	},
 }));
 
@@ -117,6 +119,13 @@ describe('playbooks IPC handlers', () => {
 
 		// Default mock for crypto.randomUUID
 		vi.mocked(crypto.randomUUID).mockReturnValue('test-uuid-123');
+
+		// Default fs.lstat / fs.realpath mocks for symlink containment checks
+		const enoentError = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+		vi.mocked(fs.lstat).mockRejectedValue(enoentError);
+		vi.mocked(fs.realpath).mockImplementation(async (targetPath) =>
+			path.resolve(String(targetPath))
+		);
 
 		// Register handlers
 		registerPlaybooksHandlers(mockDeps);
@@ -713,6 +722,8 @@ describe('playbooks IPC handlers', () => {
 				getEntry: () => undefined,
 			});
 
+			const enoentError = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			vi.mocked(fs.realpath).mockRejectedValue(enoentError);
 			vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
 			vi.mocked(fs.mkdir).mockResolvedValue(undefined);
 			vi.mocked(fs.writeFile).mockResolvedValue(undefined);
@@ -720,7 +731,346 @@ describe('playbooks IPC handlers', () => {
 			const handler = handlers.get('playbooks:import');
 			await handler!({} as any, 'session-123', '/autorun/path');
 
-			expect(fs.mkdir).toHaveBeenCalledWith('/autorun/path', { recursive: true });
+			expect(fs.mkdir).toHaveBeenCalledWith(path.normalize('/autorun/path'), { recursive: true });
+		});
+
+		it('should preserve nested relative document paths for Crew Draft playbooks', async () => {
+			vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+				canceled: false,
+				filePaths: ['/import/path/crew-draft.maestro-playbook.zip'],
+			});
+
+			const mockManifest = {
+				name: 'Crew Draft Rollout',
+				documents: [
+					{ filename: 'crew-drafts/auth-rollout/01-architect', order: 0 },
+					{ filename: 'flat-summary', order: 1 },
+				],
+				loopEnabled: false,
+				prompt: 'Execute rollout steps',
+			};
+
+			const mockEntries = [
+				{
+					entryName: 'manifest.json',
+					getData: () => Buffer.from(JSON.stringify(mockManifest)),
+				},
+				{
+					entryName: 'documents/crew-drafts/auth-rollout/01-architect.md',
+					getData: () => Buffer.from('# Architect Step'),
+				},
+				{
+					entryName: 'documents/flat-summary.md',
+					getData: () => Buffer.from('# Flat Summary'),
+				},
+			];
+
+			vi.mocked(readZipArchive).mockReturnValue({
+				getEntries: () => mockEntries,
+				getEntry: () => undefined,
+			});
+
+			vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+			vi.mocked(fs.mkdir).mockResolvedValue(undefined);
+			vi.mocked(fs.writeFile).mockResolvedValue(undefined);
+
+			const handler = handlers.get('playbooks:import');
+			const result = await handler!({} as any, 'session-123', '/autorun/path');
+
+			expect(result.success).toBe(true);
+			expect(result.importedDocs).toEqual([
+				'crew-drafts/auth-rollout/01-architect',
+				'flat-summary',
+			]);
+			expect(fs.mkdir).toHaveBeenCalledWith(
+				path.join('/autorun/path', 'crew-drafts', 'auth-rollout'),
+				{ recursive: true }
+			);
+			expect(fs.writeFile).toHaveBeenCalledWith(
+				path.join('/autorun/path', 'crew-drafts', 'auth-rollout', '01-architect.md'),
+				'# Architect Step',
+				'utf-8'
+			);
+			expect(fs.writeFile).toHaveBeenCalledWith(
+				path.join('/autorun/path', 'flat-summary.md'),
+				'# Flat Summary',
+				'utf-8'
+			);
+		});
+
+		it.each([
+			'documents/../escape.md',
+			'documents/sub/../../escape.md',
+			'documents/sub/../sneaky.md',
+			'documents//etc/passwd.md',
+			'documents/C:/evil.md',
+			'documents/.git/hooks/pre-commit.md',
+			'documents/sub/.GIT/hook.md',
+		])('should reject unsafe document entry %s without writing files', async (unsafeEntryName) => {
+			vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+				canceled: false,
+				filePaths: ['/import/path/malicious.zip'],
+			});
+
+			const mockManifest = {
+				name: 'Malicious Playbook',
+				documents: [{ filename: 'safe', order: 0 }],
+			};
+
+			const mockEntries = [
+				{
+					entryName: 'manifest.json',
+					getData: () => Buffer.from(JSON.stringify(mockManifest)),
+				},
+				{
+					entryName: 'documents/safe.md',
+					getData: () => Buffer.from('# Safe'),
+				},
+				{
+					entryName: unsafeEntryName,
+					getData: () => Buffer.from('# Malicious'),
+				},
+			];
+
+			vi.mocked(readZipArchive).mockReturnValue({
+				getEntries: () => mockEntries,
+				getEntry: () => undefined,
+			});
+
+			const handler = handlers.get('playbooks:import');
+			const result = await handler!({} as any, 'session-123', '/autorun/path');
+
+			expect(result.success).toBe(false);
+			expect(result.error).toMatch(/invalid playbook document path/i);
+			expect(fs.writeFile).not.toHaveBeenCalled();
+		});
+
+		it('should reject import when a subfolder under autorun is a symlink without writing any files', async () => {
+			vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+				canceled: false,
+				filePaths: ['/import/path/symlink-escape.zip'],
+			});
+
+			const mockManifest = {
+				name: 'Symlink Escape Playbook',
+				documents: [
+					{ filename: 'safe', order: 0 },
+					{ filename: 'linked/notes', order: 1 },
+				],
+			};
+
+			const mockEntries = [
+				{
+					entryName: 'manifest.json',
+					getData: () => Buffer.from(JSON.stringify(mockManifest)),
+				},
+				{
+					entryName: 'documents/safe.md',
+					getData: () => Buffer.from('# Safe'),
+				},
+				{
+					entryName: 'documents/linked/notes.md',
+					getData: () => Buffer.from('# Escaped'),
+				},
+			];
+
+			vi.mocked(readZipArchive).mockReturnValue({
+				getEntries: () => mockEntries,
+				getEntry: () => undefined,
+			});
+
+			const linkedDirPath = path.join('/autorun/path', 'linked');
+			const enoentError = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			vi.mocked(fs.lstat).mockImplementation(async (targetPath) => {
+				if (String(targetPath) === linkedDirPath) {
+					return {
+						isSymbolicLink: () => true,
+						isDirectory: () => false,
+					} as Awaited<ReturnType<typeof fs.lstat>>;
+				}
+				throw enoentError;
+			});
+
+			const handler = handlers.get('playbooks:import');
+			const result = await handler!({} as any, 'session-123', '/autorun/path');
+
+			expect(result.success).toBe(false);
+			expect(result.error).toMatch(/symlink/i);
+			expect(fs.mkdir).not.toHaveBeenCalled();
+			expect(fs.writeFile).not.toHaveBeenCalled();
+		});
+
+		it('should reject import when an existing destination file is a symlink without writing any files', async () => {
+			vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+				canceled: false,
+				filePaths: ['/import/path/file-symlink.zip'],
+			});
+
+			const mockManifest = {
+				name: 'File Symlink Playbook',
+				documents: [{ filename: 'notes', order: 0 }],
+			};
+
+			const mockEntries = [
+				{
+					entryName: 'manifest.json',
+					getData: () => Buffer.from(JSON.stringify(mockManifest)),
+				},
+				{
+					entryName: 'documents/notes.md',
+					getData: () => Buffer.from('# Overwrite attempt'),
+				},
+			];
+
+			vi.mocked(readZipArchive).mockReturnValue({
+				getEntries: () => mockEntries,
+				getEntry: () => undefined,
+			});
+
+			const notesPath = path.join('/autorun/path', 'notes.md');
+			const enoentError = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			vi.mocked(fs.lstat).mockImplementation(async (targetPath) => {
+				if (String(targetPath) === notesPath) {
+					return {
+						isSymbolicLink: () => true,
+						isDirectory: () => false,
+					} as Awaited<ReturnType<typeof fs.lstat>>;
+				}
+				throw enoentError;
+			});
+
+			const handler = handlers.get('playbooks:import');
+			const result = await handler!({} as any, 'session-123', '/autorun/path');
+
+			expect(result.success).toBe(false);
+			expect(result.error).toMatch(/symlink/i);
+			expect(fs.mkdir).not.toHaveBeenCalled();
+			expect(fs.writeFile).not.toHaveBeenCalled();
+		});
+
+		it('should reject import when an existing directory resolves outside autorun realpath', async () => {
+			vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+				canceled: false,
+				filePaths: ['/import/path/realpath-escape.zip'],
+			});
+
+			const mockManifest = {
+				name: 'Realpath Escape Playbook',
+				documents: [{ filename: 'junction/notes', order: 0 }],
+			};
+
+			const mockEntries = [
+				{
+					entryName: 'manifest.json',
+					getData: () => Buffer.from(JSON.stringify(mockManifest)),
+				},
+				{
+					entryName: 'documents/junction/notes.md',
+					getData: () => Buffer.from('# Escaped via junction'),
+				},
+			];
+
+			vi.mocked(readZipArchive).mockReturnValue({
+				getEntries: () => mockEntries,
+				getEntry: () => undefined,
+			});
+
+			const junctionDirPath = path.join('/autorun/path', 'junction');
+			const enoentError = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			vi.mocked(fs.lstat).mockImplementation(async (targetPath) => {
+				if (String(targetPath) === junctionDirPath) {
+					return {
+						isSymbolicLink: () => false,
+						isDirectory: () => true,
+					} as Awaited<ReturnType<typeof fs.lstat>>;
+				}
+				throw enoentError;
+			});
+			vi.mocked(fs.realpath).mockImplementation(async (targetPath) => {
+				if (String(targetPath) === junctionDirPath) {
+					return path.resolve('/outside/secret');
+				}
+				return path.resolve(String(targetPath));
+			});
+
+			const handler = handlers.get('playbooks:import');
+			const result = await handler!({} as any, 'session-123', '/autorun/path');
+
+			expect(result.success).toBe(false);
+			expect(result.error).toMatch(/escapes auto run folder/i);
+			expect(fs.mkdir).not.toHaveBeenCalled();
+			expect(fs.writeFile).not.toHaveBeenCalled();
+		});
+
+		it('should reject import with an invalid sessionId before opening dialogs or writing files', async () => {
+			const handler = handlers.get('playbooks:import');
+			const result = await handler!({} as any, '../escape', '/autorun/path');
+
+			expect(result.success).toBe(false);
+			expect(result.error).toMatch(/invalid playbook sessionId/i);
+			expect(dialog.showOpenDialog).not.toHaveBeenCalled();
+			expect(fs.mkdir).not.toHaveBeenCalled();
+			expect(fs.writeFile).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('session metadata lock serialization', () => {
+		it('serializes concurrent playbooks:create operations under a deterministic read barrier so both records survive', async () => {
+			let storedContent = JSON.stringify({ playbooks: [] });
+			let signalFirstRead!: () => void;
+			const firstReadReached = new Promise<void>((resolve) => {
+				signalFirstRead = resolve;
+			});
+			let releaseFirstRead!: () => void;
+			const firstReadBarrier = new Promise<void>((resolve) => {
+				releaseFirstRead = resolve;
+			});
+			let readCount = 0;
+
+			vi.mocked(crypto.randomUUID)
+				.mockReturnValueOnce('pb-desktop-1')
+				.mockReturnValueOnce('pb-desktop-2');
+			vi.mocked(fs.mkdir).mockResolvedValue(undefined);
+			vi.mocked(fs.readFile).mockImplementation(async () => {
+				readCount += 1;
+				if (readCount === 1) {
+					signalFirstRead();
+					await firstReadBarrier;
+				}
+				return storedContent;
+			});
+			vi.mocked(fs.writeFile).mockImplementation(async (_filePath, data) => {
+				storedContent = String(data);
+			});
+
+			const createHandler = handlers.get('playbooks:create')!;
+			const firstCreate = createHandler({} as any, 'session-lock-1', {
+				name: 'First Playbook',
+				documents: [],
+				loopEnabled: false,
+				prompt: 'First prompt',
+			});
+
+			await firstReadReached;
+
+			const secondCreate = createHandler({} as any, 'session-lock-1', {
+				name: 'Second Playbook',
+				documents: [],
+				loopEnabled: false,
+				prompt: 'Second prompt',
+			});
+
+			// Second create must wait for the first lock holder before reading.
+			await new Promise((r) => setTimeout(r, 15));
+			expect(readCount).toBe(1);
+
+			releaseFirstRead();
+			const [firstRes, secondRes] = await Promise.all([firstCreate, secondCreate]);
+
+			expect(firstRes.success).toBe(true);
+			expect(secondRes.success).toBe(true);
+			const persisted = JSON.parse(storedContent) as { playbooks: Array<{ name: string }> };
+			expect(persisted.playbooks.map((p) => p.name)).toEqual(['First Playbook', 'Second Playbook']);
 		});
 	});
 });

@@ -532,7 +532,9 @@ export type ModalId =
 	// Computer History viewer
 	| 'computerHistory'
 	// Concerto (agent-composed views)
-	| 'concertoStage';
+	| 'concertoStage'
+	// Maestro Crew HQ (live stage, dossiers & watercooler)
+	| 'crewHq';
 
 // ============================================================================
 // Destination surfaces (mutually exclusive)
@@ -1351,6 +1353,10 @@ export function getModalActions() {
 		setConcertoStageOpen: (open: boolean) =>
 			open ? openModal('concertoStage') : closeModal('concertoStage'),
 		toggleConcertoStage: () => toggleModal('concertoStage'),
+
+		// Maestro Crew HQ (Encore: crew). Parks when closed so live UML/filter state survives.
+		setCrewHqOpen: (open: boolean) => (open ? openModal('crewHq') : closeModal('crewHq')),
+		toggleCrewHq: () => toggleModal('crewHq'),
 
 		// Lightbox refs replacement - use updateModalData instead
 		setLightboxIsGroupChat: (isGroupChat: boolean) => updateModalData('lightbox', { isGroupChat }),

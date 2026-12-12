@@ -20,6 +20,7 @@ import type { Theme, ThinkingMode, Session, Group } from '../types';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
+import { CrewSquadDraftPicker } from './Crew/CrewSquadDraftPicker';
 import { estimateTokenCount } from '../../shared/formatters';
 import { getReadOnlyModeLabel, getReadOnlyModeTooltip } from '../../shared/agentMetadata';
 import {
@@ -826,6 +827,9 @@ export function PromptComposerModal({
 								{tabShowThinking === 'sticky' && <Pin className="w-2.5 h-2.5" />}
 							</button>
 						)}
+
+						{/* Crew Squad Draft Picker (hidden unless encoreFeatures.crew is enabled; attached seamlessly on send) */}
+						<CrewSquadDraftPicker theme={theme} surface="prompt-modal" />
 
 						{/* Enter to send toggle */}
 						{onToggleEnterToSend && (
