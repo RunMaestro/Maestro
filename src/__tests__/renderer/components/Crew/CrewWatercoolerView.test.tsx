@@ -230,4 +230,40 @@ describe('CrewWatercoolerView', () => {
 		expect(screen.queryByTestId('crew-kudos-saved')).toBeNull();
 		expect(screen.queryByTestId('crew-kudos-error')).toBeNull();
 	});
+
+	it('does not let a pending Kudos result from persona A clear persona B draft or receipt', async () => {
+		let resolveRainmaker: ((value: unknown) => void) | null = null;
+		const onAwardKudos = vi.fn(
+			() =>
+				new Promise((resolve) => {
+					resolveRainmaker = resolve;
+				})
+		);
+
+		render(
+			<CrewWatercoolerView
+				theme={mockTheme}
+				colorBlindMode={false}
+				banterHistoryOverride={[]}
+				onAwardKudos={onAwardKudos}
+			/>
+		);
+
+		const noteInput = screen.getByTestId('crew-kudos-note-input') as HTMLInputElement;
+		fireEvent.change(noteInput, { target: { value: 'Note for RainMaker' } });
+		fireEvent.click(screen.getByTestId('crew-kudos-submit-btn'));
+
+		// Switch to Hipster before RainMaker's request settles and type a new note
+		fireEvent.click(screen.getByTestId('crew-watercooler-persona-pill-hipster'));
+		fireEvent.change(noteInput, { target: { value: 'Fresh Hipster kudos note' } });
+
+		resolveRainmaker?.({ id: 'rainmaker', displayName: 'RainMaker' });
+		await Promise.resolve();
+		await Promise.resolve();
+
+		expect((screen.getByTestId('crew-kudos-note-input') as HTMLInputElement).value).toBe(
+			'Fresh Hipster kudos note'
+		);
+		expect(screen.queryByTestId('crew-kudos-saved')).toBeNull();
+	});
 });

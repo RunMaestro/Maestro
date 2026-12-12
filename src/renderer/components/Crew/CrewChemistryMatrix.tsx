@@ -12,7 +12,7 @@
  *   zero hardcoded hex colors, zero raw HTML injection, zero em/en dashes.
  */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Eye, Flame, Grid3X3, ShieldAlert, Table2, X } from 'lucide-react';
 import type { Theme } from '../../types';
 import type {
@@ -62,7 +62,7 @@ export function CrewChemistryMatrix({
 	onSelectPersona,
 }: CrewChemistryMatrixProps) {
 	const [viewMode, setViewMode] = useState<ChemistryViewMode>('heatmap');
-	const [selectedCell, setSelectedCell] = useState<CrewChemistryPairCell | null>(null);
+	const [selectedPairKey, setSelectedPairKey] = useState<string | null>(null);
 
 	const { sortKey, direction, isDescending, toggleSort } = useTableSort<ChemistrySortKey>(
 		'slices',
@@ -85,6 +85,17 @@ export function CrewChemistryMatrix({
 		}
 		return map;
 	}, [report]);
+
+	const selectedCell = selectedPairKey ? (cellLookup.get(selectedPairKey) ?? null) : null;
+	const setSelectedCell = (cell: CrewChemistryPairCell | null) => {
+		setSelectedPairKey(cell ? `${cell.writerPersonaId}::${cell.verifierPersonaId}` : null);
+	};
+
+	useEffect(() => {
+		if (selectedPairKey && !cellLookup.has(selectedPairKey)) {
+			setSelectedPairKey(null);
+		}
+	}, [selectedPairKey, cellLookup]);
 
 	const sortedCells = useMemo(() => {
 		const list = [...(report?.cells ?? [])];

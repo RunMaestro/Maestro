@@ -788,5 +788,132 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 		expect(jsonSessSnap.source).toBe('json');
 		expect(jsonSessSnap.sessions).toHaveLength(1);
 		expect(jsonSessSnap.sessions[0].project).toBe('Maestro');
+		expect(jsonSessSnap.sessions[0].workspaceHash).toMatch(/^[a-f0-9]{16}$/);
+	});
+
+	it('bounds sessions_cache SQL payload bytes, enforces MAX_MODEL_PROFILES_BYTES on write, and supports replace + expectedUpdatedAt concurrency', () => {
+		// 1. Oversized sessions_cache payload_json (> 65536 chars) is rejected in SQL while normal rows succeed
+		const dbPath = path.join(telemetryDir, 'crew-hq.sqlite');
+		const db = new Database(dbPath);
+		db.exec(EXTENDED_37_COL_DDL);
+		db.prepare('INSERT INTO sessions_cache VALUES (?, ?, ?, ?, ?)').run(
+			'claude:oversized',
+			'claude',
+			Date.parse('2026-12-10T12:00:00.000Z'),
+			200_000,
+			JSON.stringify({
+				harness: 'claude',
+				model: 'claude-oversized',
+				turns: 99,
+				costUsd: 99.0,
+				blob: 'x'.repeat(80_000),
+			})
+		);
+		db.prepare('INSERT INTO sessions_cache VALUES (?, ?, ?, ?, ?)').run(
+			'claude:normal',
+			'claude',
+			Date.parse('2026-12-10T12:01:00.000Z'),
+			512,
+			JSON.stringify({
+				harness: 'claude',
+				project: '/tmp/bounded-workspace',
+				model: 'claude-sonnet-4-6',
+				turns: 5,
+				costUsd: 0.4,
+			})
+		);
+		db.close();
+
+		const boundedFoot = readCrewSessionFootprint(configDir);
+		expect(boundedFoot.status).toBe('ok');
+		expect(boundedFoot.entries).toHaveLength(1);
+		expect(boundedFoot.entries[0].model).toBe('claude-sonnet-4-6');
+
+		const boundedRaw = readCrewRawSessions(configDir);
+		expect(boundedRaw.status).toBe('ok');
+		expect(boundedRaw.sessions).toHaveLength(1);
+		expect(boundedRaw.sessions[0].model).toBe('claude-sonnet-4-6');
+		expect(boundedRaw.sessions[0].workspaceHash).toMatch(/^[a-f0-9]{16}$/);
+
+		// 2. replace: true removes keys omitted from patch, and expectedUpdatedAt rejects stale edits
+		const r1 = writeUserModelProfilePatch(configDir, 'claude-sonnet-4-6', {
+			promptWeight: 'guided',
+		});
+		expect(r1.ok).toBe(true);
+		const r2 = writeUserModelProfilePatch(configDir, 'claude-sonnet-4-6', {
+			boardCeremony: 'minimal',
+		});
+		expect(r2.ok).toBe(true);
+		expect(r2.profile?.promptWeight).toBe('guided');
+		expect(r2.profile?.boardCeremony).toBe('minimal');
+
+		// Stale expectedUpdatedAt (using r1.updatedAt after r2 wrote) MUST be rejected without mutating disk
+		const staleAttempt = writeUserModelProfilePatch(
+			configDir,
+			'claude-sonnet-4-6',
+			{ promptWeight: 'lean' },
+			{ replace: true, expectedUpdatedAt: r1.updatedAt }
+		);
+		expect(staleAttempt.ok).toBe(false);
+		expect(staleAttempt.error).toBe('Profile was modified by another edit');
+		const afterStale = readUserModelProfiles(configDir);
+		expect(afterStale.profiles['claude-sonnet-4-6']?.boardCeremony).toBe('minimal');
+
+		// Matching expectedUpdatedAt + replace: true restores previous partial profile and removes boardCeremony
+		const replaceRes = writeUserModelProfilePatch(
+			configDir,
+			'claude-sonnet-4-6',
+			{ promptWeight: 'guided' },
+			{ replace: true, expectedUpdatedAt: r2.updatedAt }
+		);
+		expect(replaceRes.ok).toBe(true);
+		expect(replaceRes.profile?.promptWeight).toBe('guided');
+		expect(replaceRes.profile?.boardCeremony).toBeUndefined();
+		const afterReplace = readUserModelProfiles(configDir);
+		expect(afterReplace.profiles['claude-sonnet-4-6']?.promptWeight).toBe('guided');
+		expect(afterReplace.profiles['claude-sonnet-4-6']?.boardCeremony).toBeUndefined();
+
+		// 3. Reject profile writes whose serialized JSON exceeds MAX_MODEL_PROFILES_BYTES even compact
+		const hugeProfiles: Record<string, unknown> = {};
+		const guidance230 = 'g'.repeat(230);
+		for (let i = 0; i < 780; i += 1) {
+			hugeProfiles[`model-bulk-${String(i).padStart(4, '0')}`] = {
+				promptWeight: 'lean',
+				customGuidance: guidance230,
+				updatedAt: '2026-12-10T12:00:00.000Z',
+			};
+		}
+		const targetFile = path.join(configDir, 'model-profiles.json');
+		const compactSeed = `${JSON.stringify({ schema: 'crew-flashmob.model-profiles.v1', updatedAt: '2026-12-10T12:00:00.000Z', profiles: hugeProfiles })}\n`;
+		expect(Buffer.byteLength(compactSeed, 'utf8')).toBeLessThanOrEqual(262_144);
+		fs.writeFileSync(targetFile, compactSeed, 'utf8');
+
+		// First write succeeds via compact fallback even though pretty-printed output would exceed 262,144 bytes
+		const compactFallback = writeUserModelProfilePatch(configDir, 'model-bulk-0780', {
+			promptWeight: 'lean',
+			customGuidance: guidance230,
+		});
+		expect(compactFallback.ok).toBe(true);
+		expect(readUserModelProfiles(configDir).status).toBe('ok');
+
+		// Adding profiles until compact size exceeds 262,144 bytes must throw and preserve readable file
+		let rejected = false;
+		for (let i = 781; i < 850; i += 1) {
+			try {
+				writeUserModelProfilePatch(configDir, `model-bulk-${String(i).padStart(4, '0')}`, {
+					promptWeight: 'lean',
+					customGuidance: guidance230,
+				});
+			} catch (err) {
+				if (err instanceof Error && /exceeds maximum allowed size/i.test(err.message)) {
+					rejected = true;
+					break;
+				}
+				throw err;
+			}
+		}
+		expect(rejected).toBe(true);
+		// File on disk must STILL remain readable by readUserModelProfiles!
+		expect(readUserModelProfiles(configDir).status).toBe('ok');
 	});
 });

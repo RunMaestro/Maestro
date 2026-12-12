@@ -2058,6 +2058,10 @@ export interface CrewModelTuningRecommendation {
 export interface CrewModelProfilePatchRequest {
 	modelKey: string;
 	patch: Partial<Omit<CrewModelProfileConfig, 'updatedAt'>>;
+	/** When true, replace the saved profile with `patch` (dropping keys omitted from `patch`). */
+	replace?: boolean;
+	/** Optional optimistic concurrency guard: reject the write if current `updatedAt` differs. */
+	expectedUpdatedAt?: string | null;
 }
 
 export interface CrewModelProfileResetRequest {

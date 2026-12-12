@@ -126,6 +126,7 @@ function wireMirrorPushOnce(): void {
 			});
 		} else if (event.type === 'peer.removed') {
 			forgetHostPeer(peerId);
+			getCrewService()?.getFederationMirror().handlePeerRemoved(peerId);
 		}
 	});
 }
@@ -149,6 +150,7 @@ import { PluginBackgroundSupervisor } from './plugins/plugin-background-supervis
 import { PluginGroupingRegistry } from './plugins/plugin-grouping-registry';
 import {
 	getActivePluginManager,
+	isPluginsFeatureEnabled,
 	setActivePluginManager,
 	stopActivePluginManager,
 	setHeadlessAgentRunner,
@@ -2080,7 +2082,29 @@ app
 		// Maestro Crew (`com.maestro.crew`): single Electron-free service backing IPC,
 		// WS bridge, and first-party supervisor hooks. Does zero work until started via
 		// `encoreLifecycle.startIfEnabled('crew', ...)` or the Extensions toggle.
+		const isRemoteOrSshSession = (rawSessionId: string): boolean => {
+			const proc = processManager?.get(rawSessionId);
+			if (proc && (proc.sshRemoteId || proc.sshRemoteHost || proc.durableSshTurn)) {
+				return true;
+			}
+			const sessions = (sessionsStore.get('sessions', []) ?? []) as Array<{
+				id?: string;
+				liftedTo?: unknown;
+				sessionSshRemoteConfig?: { enabled?: boolean };
+				sshRemoteConfig?: { enabled?: boolean };
+			}>;
+			const baseId = rawSessionId.includes('-ai-') ? rawSessionId.split('-ai-')[0] : rawSessionId;
+			const match = sessions.find((s) => s.id === rawSessionId || s.id === baseId);
+			if (
+				match &&
+				(match.liftedTo || match.sessionSshRemoteConfig?.enabled || match.sshRemoteConfig?.enabled)
+			) {
+				return true;
+			}
+			return false;
+		};
 		const resolveLocalSessionCwd = (sessionId: string): string | null => {
+			if (isRemoteOrSshSession(sessionId)) return null;
 			const proc = processManager?.get(sessionId);
 			if (proc && typeof proc.cwd === 'string' && proc.cwd.length > 0) {
 				return proc.cwd;
@@ -2088,11 +2112,20 @@ app
 			const sessions = (sessionsStore.get('sessions', []) ?? []) as Array<{
 				id?: string;
 				cwd?: string;
+				liftedTo?: unknown;
 				sessionSshRemoteConfig?: { enabled?: boolean };
+				sshRemoteConfig?: { enabled?: boolean };
 			}>;
 			const baseId = sessionId.includes('-ai-') ? sessionId.split('-ai-')[0] : sessionId;
 			const match = sessions.find((s) => s.id === sessionId || s.id === baseId);
-			if (!match || match.sessionSshRemoteConfig?.enabled) return null;
+			if (
+				!match ||
+				match.liftedTo ||
+				match.sessionSshRemoteConfig?.enabled ||
+				match.sshRemoteConfig?.enabled
+			) {
+				return null;
+			}
 			return typeof match.cwd === 'string' && match.cwd.length > 0 ? match.cwd : null;
 		};
 		const splitProcessSessionId = (
@@ -2114,6 +2147,7 @@ app
 				if (!pm) return () => {};
 				const onData = (rawSessionId: string, chunk: unknown) => {
 					if (typeof chunk !== 'string' || chunk.length === 0) return;
+					if (isRemoteOrSshSession(rawSessionId)) return;
 					const parsed = splitProcessSessionId(rawSessionId);
 					listener({
 						sessionId: parsed.sessionId,
@@ -2133,6 +2167,7 @@ app
 				if (!pm) return () => {};
 				const onTool = (rawSessionId: string, toolEvent: unknown) => {
 					if (!toolEvent || typeof toolEvent !== 'object') return;
+					if (isRemoteOrSshSession(rawSessionId)) return;
 					const ev = toolEvent as { toolName?: unknown; name?: unknown; input?: unknown };
 					const toolName =
 						typeof ev.toolName === 'string'
@@ -2167,6 +2202,7 @@ app
 				if (!pm) return () => {};
 				const onUsage = (rawSessionId: string, usage: unknown) => {
 					if (!usage || typeof usage !== 'object') return;
+					if (isRemoteOrSshSession(rawSessionId)) return;
 					const u = usage as Record<string, unknown>;
 					const parsed = splitProcessSessionId(rawSessionId);
 					listener({
@@ -2203,6 +2239,7 @@ app
 			},
 			subscribeHistoryAdded: (listener) =>
 				getHistoryManager().onEntryAdded((sessionId, entry) => {
+					if (isRemoteOrSshSession(sessionId)) return;
 					listener({
 						entryId: entry.id,
 						sessionId,
@@ -2222,6 +2259,7 @@ app
 				const pm = processManager;
 				if (!pm) return () => {};
 				const onExit = (rawSessionId: string, code: unknown) => {
+					if (isRemoteOrSshSession(rawSessionId)) return;
 					const parsed = splitProcessSessionId(rawSessionId);
 					listener({
 						sessionId: parsed.sessionId,
@@ -2316,6 +2354,7 @@ app
 			tapCallbacks: crewTapCallbacks,
 			pushNotification: appendNotificationHistoryRecord,
 			getRegisteredPersonaPacks: () => {
+				if (!isPluginsFeatureEnabled()) return [];
 				const pm = getActivePluginManager();
 				if (!pm) return [];
 				const sources: Array<{

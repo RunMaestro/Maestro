@@ -19,6 +19,7 @@ import type {
 	CrewRigorLevel,
 } from '../../../shared/crew/types';
 import type { CrewPostureSetRequest } from '../../../shared/crew/ipc';
+import { useCrewStore } from '../../stores/crewStore';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { Spinner } from '../ui/Spinner';
 import { getCrewSemanticColor, getCrewSemanticTextColor } from './crewTheme';
@@ -82,12 +83,21 @@ export function CrewPostureControls({
 	readOnlyReason,
 }: CrewPostureControlsProps) {
 	const [menuOpen, setMenuOpen] = useState(false);
-	const [pendingAutonomyConfirm, setPendingAutonomyConfirm] =
-		useState<CrewPostureAutonomyLevel | null>(null);
-	const [pendingRigorOffConfirm, setPendingRigorOffConfirm] = useState(false);
+	const [pendingAutonomyConfirm, setPendingAutonomyConfirm] = useState<{
+		autonomy: CrewPostureAutonomyLevel;
+		workspaceId: string | undefined;
+	} | null>(null);
+	const [pendingRigorOffConfirm, setPendingRigorOffConfirm] = useState<{
+		workspaceId: string | undefined;
+		personaId: string | undefined;
+	} | null>(null);
 	const [savedFlash, setSavedFlash] = useState(false);
 	const containerRef = useRef<HTMLDivElement | null>(null);
 	const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const storeWorkspaceHash = useCrewStore((s) => s.workspaceHash);
+	const currentTargetWorkspaceId = storeWorkspaceHash ?? posture?.workspaceId;
+	const currentTargetWorkspaceRef = useRef<string | undefined>(currentTargetWorkspaceId);
+	currentTargetWorkspaceRef.current = currentTargetWorkspaceId;
 
 	useEffect(() => {
 		return () => {
@@ -97,6 +107,28 @@ export function CrewPostureControls({
 			}
 		};
 	}, []);
+
+	// Close compact editor and discard pending confirmations immediately on read-only transitions.
+	useEffect(() => {
+		if (!readOnly) return;
+		setMenuOpen(false);
+		setPendingAutonomyConfirm(null);
+		setPendingRigorOffConfirm(null);
+	}, [readOnly]);
+
+	// Cancel pending confirmations if the target workspace or persona changes after opening.
+	useEffect(() => {
+		if (pendingAutonomyConfirm && pendingAutonomyConfirm.workspaceId !== currentTargetWorkspaceId) {
+			setPendingAutonomyConfirm(null);
+		}
+		if (
+			pendingRigorOffConfirm &&
+			(pendingRigorOffConfirm.workspaceId !== currentTargetWorkspaceId ||
+				pendingRigorOffConfirm.personaId !== personaId)
+		) {
+			setPendingRigorOffConfirm(null);
+		}
+	}, [currentTargetWorkspaceId, personaId, pendingAutonomyConfirm, pendingRigorOffConfirm]);
 
 	useEffect(() => {
 		if (!menuOpen || variant !== 'compact') return;
@@ -126,8 +158,13 @@ export function CrewPostureControls({
 
 	const commitChange = useCallback(
 		async (req: CrewPostureSetRequest) => {
-			const res = await onUpdatePosture(req);
-			if (res) {
+			if (readOnly) return;
+			const targetWorkspaceId = req.workspaceId ?? currentTargetWorkspaceRef.current;
+			const res = await onUpdatePosture({
+				...req,
+				...(targetWorkspaceId !== undefined ? { workspaceId: targetWorkspaceId } : {}),
+			});
+			if (res && currentTargetWorkspaceRef.current === targetWorkspaceId) {
 				setSavedFlash(true);
 				if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
 				savedTimerRef.current = setTimeout(() => {
@@ -136,34 +173,40 @@ export function CrewPostureControls({
 				}, 2000);
 			}
 		},
-		[onUpdatePosture]
+		[onUpdatePosture, readOnly]
 	);
 
 	const handleAutonomySelect = useCallback(
 		(next: CrewPostureAutonomyLevel) => {
-			if (next === effectiveAutonomy) return;
+			if (readOnly || next === effectiveAutonomy) return;
 			// Escalating agent autonomy above critical-only (`autopilot`) requires inline confirmation
 			if (next === 'autopilot') {
-				setPendingAutonomyConfirm(next);
+				setPendingAutonomyConfirm({
+					autonomy: next,
+					workspaceId: currentTargetWorkspaceRef.current,
+				});
 				return;
 			}
 			setPendingAutonomyConfirm(null);
 			void commitChange({ autonomy: next });
 		},
-		[commitChange, effectiveAutonomy]
+		[commitChange, effectiveAutonomy, readOnly]
 	);
 
 	const handleRigorSelect = useCallback(
 		(next: CrewRigorLevel) => {
-			if (next === effectiveRigor) return;
+			if (readOnly || next === effectiveRigor) return;
 			if (next === 'off') {
-				setPendingRigorOffConfirm(true);
+				setPendingRigorOffConfirm({
+					workspaceId: currentTargetWorkspaceRef.current,
+					personaId,
+				});
 				return;
 			}
-			setPendingRigorOffConfirm(false);
+			setPendingRigorOffConfirm(null);
 			void commitChange({ rigor: next, ...(personaId ? { personaId } : {}) });
 		},
-		[commitChange, effectiveRigor, personaId]
+		[commitChange, effectiveRigor, personaId, readOnly]
 	);
 
 	const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
@@ -173,7 +216,7 @@ export function CrewPostureControls({
 
 	const confirmationBlocks = (
 		<>
-			{pendingAutonomyConfirm === 'autopilot' && (
+			{!readOnly && pendingAutonomyConfirm?.autonomy === 'autopilot' && (
 				<div
 					className="rounded border p-2 flex flex-wrap items-center justify-between gap-2 text-2xs"
 					style={{
@@ -207,11 +250,18 @@ export function CrewPostureControls({
 						</button>
 						<button
 							type="button"
+							disabled={readOnly}
 							onClick={() => {
+								const target = pendingAutonomyConfirm;
 								setPendingAutonomyConfirm(null);
-								void commitChange({ autonomy: 'autopilot', confirmedEscalation: true });
+								if (!target || target.workspaceId !== currentTargetWorkspaceRef.current) return;
+								void commitChange({
+									autonomy: 'autopilot',
+									confirmedEscalation: true,
+									...(target.workspaceId !== undefined ? { workspaceId: target.workspaceId } : {}),
+								});
 							}}
-							className="px-2 py-0.5 rounded font-medium"
+							className="px-2 py-0.5 rounded font-medium disabled:opacity-50"
 							style={{ backgroundColor: warningColor, color: theme.colors.bgMain }}
 							data-testid="crew-posture-autonomy-confirm-btn"
 						>
@@ -221,7 +271,7 @@ export function CrewPostureControls({
 				</div>
 			)}
 
-			{pendingRigorOffConfirm && (
+			{!readOnly && pendingRigorOffConfirm && (
 				<div
 					className="rounded border p-2 flex flex-wrap items-center justify-between gap-2 text-2xs"
 					style={{
@@ -236,7 +286,7 @@ export function CrewPostureControls({
 					<div className="flex items-center gap-1.5">
 						<button
 							type="button"
-							onClick={() => setPendingRigorOffConfirm(false)}
+							onClick={() => setPendingRigorOffConfirm(null)}
 							className="px-2 py-0.5 rounded border"
 							style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
 						>
@@ -244,11 +294,24 @@ export function CrewPostureControls({
 						</button>
 						<button
 							type="button"
+							disabled={readOnly}
 							onClick={() => {
-								setPendingRigorOffConfirm(false);
-								void commitChange({ rigor: 'off', ...(personaId ? { personaId } : {}) });
+								const target = pendingRigorOffConfirm;
+								setPendingRigorOffConfirm(null);
+								if (
+									!target ||
+									target.workspaceId !== currentTargetWorkspaceRef.current ||
+									target.personaId !== personaId
+								) {
+									return;
+								}
+								void commitChange({
+									rigor: 'off',
+									...(target.personaId ? { personaId: target.personaId } : {}),
+									...(target.workspaceId !== undefined ? { workspaceId: target.workspaceId } : {}),
+								});
 							}}
-							className="px-2 py-0.5 rounded font-medium"
+							className="px-2 py-0.5 rounded font-medium disabled:opacity-50"
 							style={{ backgroundColor: warningColor, color: theme.colors.bgMain }}
 							data-testid="crew-posture-rigor-off-confirm-btn"
 						>
@@ -301,7 +364,7 @@ export function CrewPostureControls({
 					)}
 				</button>
 
-				{menuOpen && (
+				{menuOpen && !readOnly && (
 					<div
 						className="absolute right-0 top-full mt-1.5 w-[340px] max-w-[90vw] rounded-lg border shadow-xl p-3 space-y-2.5 z-50 text-xs"
 						style={{

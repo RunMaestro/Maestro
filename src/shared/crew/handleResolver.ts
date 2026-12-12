@@ -300,7 +300,7 @@ export function resolveCrewHandleToPersonaId(
 				})
 			: DEFAULT_RESOLVER_CONTEXT);
 
-	const matchKnown = (raw: string): string | null => {
+	const matchKnown = (raw: string, allowAffixInference: boolean): string | null => {
 		const cleaned = cleanCandidateLabel(raw);
 		if (!cleaned || CREW_SYSTEM_HANDLES.has(cleaned)) return null;
 
@@ -318,26 +318,30 @@ export function resolveCrewHandleToPersonaId(
 			const byHyphen = ctx.aliasToId.get(hyphenated);
 			if (byHyphen) return byHyphen;
 
-			// Strip trailing slice/verifier suffixes (`neckbeard-s1`, `cipherpunk-verifier`)
-			const stripped = hyphenated.replace(TRAILING_ROLE_OR_SLICE_SUFFIX_RE, '');
-			if (stripped && stripped !== hyphenated) {
-				const byStripped = ctx.aliasToId.get(stripped);
-				if (byStripped) return byStripped;
+			if (allowAffixInference) {
+				// Strip trailing slice/verifier suffixes (`neckbeard-s1`, `cipherpunk-verifier`)
+				const stripped = hyphenated.replace(TRAILING_ROLE_OR_SLICE_SUFFIX_RE, '');
+				if (stripped && stripped !== hyphenated) {
+					const byStripped = ctx.aliasToId.get(stripped);
+					if (byStripped) return byStripped;
+				}
 			}
 		}
 
-		// Prefix / suffix token match against dynamically known IDs (sorted longest-first)
-		const slugForAffix = hyphenated || compact;
-		if (slugForAffix) {
-			for (const id of ctx.knownIdsSorted) {
-				if (
-					slugForAffix === id ||
-					slugForAffix.startsWith(`${id}-`) ||
-					slugForAffix.startsWith(`${id}_`) ||
-					slugForAffix.endsWith(`-${id}`) ||
-					slugForAffix.endsWith(`_${id}`)
-				) {
-					return id;
+		if (allowAffixInference) {
+			// Prefix / suffix token match against dynamically known IDs (sorted longest-first)
+			const slugForAffix = hyphenated || compact;
+			if (slugForAffix) {
+				for (const id of ctx.knownIdsSorted) {
+					if (
+						slugForAffix === id ||
+						slugForAffix.startsWith(`${id}-`) ||
+						slugForAffix.startsWith(`${id}_`) ||
+						slugForAffix.endsWith(`-${id}`) ||
+						slugForAffix.endsWith(`_${id}`)
+					) {
+						return id;
+					}
 				}
 			}
 		}
@@ -345,10 +349,11 @@ export function resolveCrewHandleToPersonaId(
 		return null;
 	};
 
-	// 1. Prefer explicit `briefPersonaName` when available
+	// 1. Prefer explicit `briefPersonaName` when available: use exact ID/alias match first,
+	//    then preserve valid custom persona IDs before falling back to affix inference.
 	if (typeof options.briefPersonaName === 'string' && options.briefPersonaName.trim().length > 0) {
-		const knownFromBrief = matchKnown(options.briefPersonaName);
-		if (knownFromBrief) return knownFromBrief;
+		const exactFromBrief = matchKnown(options.briefPersonaName, false);
+		if (exactFromBrief) return exactFromBrief;
 
 		// Open-string DomainCraft / custom persona explicitly named in brief ("You are BioOps (genomics)")
 		const briefCleaned = cleanCandidateLabel(options.briefPersonaName);
@@ -362,11 +367,14 @@ export function resolveCrewHandleToPersonaId(
 				return briefCompact;
 			}
 		}
+
+		const inferredFromBrief = matchKnown(options.briefPersonaName, true);
+		if (inferredFromBrief) return inferredFromBrief;
 	}
 
 	// 2. Match raw handle against known built-in + registry/roster personas
 	if (cleanedHandle) {
-		const knownFromHandle = matchKnown(cleanedHandle);
+		const knownFromHandle = matchKnown(cleanedHandle, true);
 		if (knownFromHandle) return knownFromHandle;
 
 		// 3. Open-string DomainCraft fallback for non-generic direct persona handles
@@ -420,6 +428,7 @@ export function isBoardVerifierHandle(
 	if (kind === 'verifier') return true;
 	const brief = findBoardBriefCaseInsensitive(board.briefs, key);
 	if (brief && (brief.checksWorkers?.length ?? 0) > 0) return true;
+	if (kind === 'worker' || kind === 'monitor') return false;
 	return PURE_REVIEWER_SUFFIX_RE.test(key);
 }
 
@@ -457,6 +466,9 @@ export function classifyBoardPostForTelemetry(
 
 	const kindMap = options.rosterKindByHandle ?? buildBoardRosterKindMap(board);
 	const fromKind = kindMap.get(fromKey);
+	if (fromKind === 'monitor') {
+		return { kind: 'skip' };
+	}
 	const fromIsVerifier = isBoardVerifierHandle(fromKey, board, kindMap);
 	const toIsVerifier = !isCrewSystemHandle(toKey) && isBoardVerifierHandle(toKey, board, kindMap);
 

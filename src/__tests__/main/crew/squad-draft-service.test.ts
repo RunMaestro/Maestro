@@ -168,4 +168,35 @@ describe('CP-07-02: SquadDraftService & Relative Token Weight Estimator', () => 
 		expect(historicalDraft.weightEstimate.waveMultiplier).toBe(1.35);
 		expect(historicalDraft.weightEstimate.historicalCostBandNote).toContain('informational only');
 	});
+
+	it('filters unrelated saved rigor overrides cleanly and enforces identical header limit at create and parse time', () => {
+		// Unrelated valid persona key (rainmaker) in saved workspace overrides must not reject a neckbeard-only draft
+		const draft = service.createDraft({
+			presetId: 'custom',
+			personas: ['neckbeard'],
+			rigorOverrides: { rainmaker: 'paranoid', neckbeard: 'lite' },
+		});
+		expect(draft.personas).toEqual(['neckbeard']);
+		expect(draft.rigorOverrides).toEqual({ neckbeard: 'lite' });
+		expect(draft.preamble).toContain('rigor=neckbeard:lite');
+		expect(draft.preamble).not.toContain('rainmaker');
+
+		// Four 48-char persona slugs + four 48-char alter-ego slugs exceed the 512-char header attribute cap
+		const longPersonas = [
+			`p1-${'a'.repeat(45)}`,
+			`p2-${'b'.repeat(45)}`,
+			`p3-${'c'.repeat(45)}`,
+			`p4-${'d'.repeat(45)}`,
+		];
+		const longAlterEgos = Object.fromEntries(
+			longPersonas.map((p, idx) => [p, `e${idx}-${'z'.repeat(45)}`])
+		);
+		expect(() =>
+			service.createDraft({
+				presetId: 'custom',
+				personas: longPersonas,
+				alterEgoSelections: longAlterEgos,
+			})
+		).toThrow(/header attributes exceed/i);
+	});
 });

@@ -21,7 +21,7 @@
  * - WCAG AA >= 4.5:1 text contrast + distinct provider SVG shapes + border-style confidence grammar.
  */
 
-import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
 	AlertTriangle,
 	Check,
@@ -216,6 +216,7 @@ interface AppliedPatchUndoState {
 	recId: string;
 	modelKey: string;
 	previousProfile: CrewModelProfileConfig | null;
+	appliedUpdatedAt: string;
 }
 
 function stripProfileUpdatedAt(
@@ -250,7 +251,7 @@ export function CrewModelEfficacyView({
 	readOnlyReason: readOnlyReasonProp,
 	renderSubView,
 }: CrewModelEfficacyViewProps) {
-	const report = useCrewStore((s) => s.modelEfficacy);
+	const storeReport = useCrewStore((s) => s.modelEfficacy);
 	const loading = useCrewStore((s) => s.modelEfficacyLoading);
 	const error = useCrewStore((s) => s.modelEfficacyError);
 	const lens = useCrewStore((s) => s.modelEfficacyLens);
@@ -258,9 +259,10 @@ export function CrewModelEfficacyView({
 	const groupVersions = useCrewStore((s) => s.modelEfficacyGroupVersions);
 	const subView = useCrewStore((s) => s.modelEfficacySubView);
 	const selectedBucketId = useCrewStore((s) => s.modelEfficacyBucketFilter);
-	const drawer = useCrewStore((s) => s.modelEfficacyDrawer);
+	const storeDrawer = useCrewStore((s) => s.modelEfficacyDrawer);
 	const modelProfileSaving = useCrewStore((s) => s.modelProfileSaving);
 	const workspaceScope = useCrewStore((s) => s.workspaceScope);
+	const workspaceHash = useCrewStore((s) => s.workspaceHash);
 	const selectedPeerId = useCrewStore((s) => s.selectedPeerId);
 	const federationPeers = useCrewStore((s) => s.federationPeers);
 
@@ -278,6 +280,51 @@ export function CrewModelEfficacyView({
 	const [goal, setGoal] = useState<CrewModelEfficacyGoal>('quality');
 	const [lastApplied, setLastApplied] = useState<AppliedPatchUndoState | null>(null);
 	const [copiedRecId, setCopiedRecId] = useState<string | null>(null);
+
+	// Clear stale report, evidence drawer, and undo state immediately when selected workspace/scope changes
+	const workspaceIdentity = `${selectedPeerId ?? 'local'}::${workspaceScope}::${
+		workspaceScope === 'all' ? '*' : (workspaceHash ?? '')
+	}`;
+	const [scopeTracker, setScopeTracker] = useState<{
+		identity: string;
+		staleReport: CrewModelEfficacyReport | null;
+	}>(() => ({
+		identity: workspaceIdentity,
+		staleReport: null,
+	}));
+	const lastSeenReportRef = useRef<CrewModelEfficacyReport | null>(storeReport);
+
+	const workspaceChanged = scopeTracker.identity !== workspaceIdentity;
+	const activeStaleReport = workspaceChanged ? lastSeenReportRef.current : scopeTracker.staleReport;
+	const report =
+		storeReport && activeStaleReport && storeReport === activeStaleReport ? null : storeReport;
+	const drawer = workspaceChanged ? null : storeDrawer;
+
+	useEffect(() => {
+		if (scopeTracker.identity !== workspaceIdentity) {
+			const previousReport = lastSeenReportRef.current;
+			setScopeTracker({
+				identity: workspaceIdentity,
+				staleReport: previousReport,
+			});
+			setLastApplied(null);
+			setCopiedRecId(null);
+			setDrawer(null);
+			if (previousReport && useCrewStore.getState().modelEfficacy === previousReport) {
+				useCrewStore.setState({ modelEfficacy: null, modelEfficacyDrawer: null });
+			}
+			return;
+		}
+		if (storeReport && storeReport !== scopeTracker.staleReport) {
+			lastSeenReportRef.current = storeReport;
+			if (scopeTracker.staleReport !== null) {
+				setScopeTracker({ identity: workspaceIdentity, staleReport: null });
+			}
+		} else if (!storeReport && scopeTracker.staleReport !== null) {
+			lastSeenReportRef.current = null;
+			setScopeTracker({ identity: workspaceIdentity, staleReport: null });
+		}
+	}, [workspaceIdentity, storeReport, scopeTracker, setDrawer]);
 
 	// Resolve Federation read-only guard from prop or store fallback.
 	const selectedPeer = useMemo(
@@ -432,6 +479,7 @@ export function CrewModelEfficacyView({
 					recId: rec.id,
 					modelKey: rec.modelId,
 					previousProfile: receipt.previousProfile,
+					appliedUpdatedAt: receipt.profile?.updatedAt ?? receipt.updatedAt,
 				});
 				notifyToast({
 					type: 'success',
@@ -451,12 +499,35 @@ export function CrewModelEfficacyView({
 
 	const handleUndoLastPatch = useCallback(async () => {
 		if (!lastApplied || isReadOnly) return;
-		const { modelKey, previousProfile } = lastApplied;
+		const { modelKey, previousProfile, appliedUpdatedAt } = lastApplied;
+
+		// Reject Undo if the currently loaded report reflects a different saved profile revision
+		const currentSavedUpdatedAt = report?.userProfiles?.[modelKey]?.updatedAt;
+		if (
+			currentSavedUpdatedAt &&
+			appliedUpdatedAt &&
+			currentSavedUpdatedAt !== appliedUpdatedAt &&
+			currentSavedUpdatedAt !== (previousProfile?.updatedAt ?? null)
+		) {
+			setLastApplied(null);
+			notifyToast({
+				type: 'error',
+				title: 'Undo Failed',
+				message: `Profile for ${modelKey} was modified by another edit.`,
+			});
+			return;
+		}
+
+		const previousPatch = previousProfile !== null ? stripProfileUpdatedAt(previousProfile) : null;
+		const hasPreviousFields = previousPatch !== null && Object.keys(previousPatch).length > 0;
+
 		const receipt =
-			previousProfile !== null
+			previousProfile !== null && hasPreviousFields
 				? await updateModelProfile({
 						modelKey,
-						patch: stripProfileUpdatedAt(previousProfile),
+						patch: previousPatch,
+						replace: true,
+						expectedUpdatedAt: appliedUpdatedAt,
 					})
 				: await resetModelProfile(modelKey);
 
@@ -468,13 +539,16 @@ export function CrewModelEfficacyView({
 				message: `Restored previous model-profiles.json entry for ${modelKey}.`,
 			});
 		} else {
+			if (receipt.error && /modified by another edit/i.test(receipt.error)) {
+				setLastApplied(null);
+			}
 			notifyToast({
 				type: 'error',
 				title: 'Undo Failed',
 				message: receipt.error ?? `Could not restore previous profile for ${modelKey}.`,
 			});
 		}
-	}, [lastApplied, isReadOnly, updateModelProfile, resetModelProfile]);
+	}, [lastApplied, isReadOnly, report, updateModelProfile, resetModelProfile]);
 
 	const selectedCellCoords =
 		drawer?.kind === 'cell' ? { modelKey: drawer.modelKey, bucketId: drawer.bucketId } : null;

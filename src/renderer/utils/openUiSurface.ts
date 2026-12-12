@@ -77,13 +77,27 @@ export function openUiSurface(
 			return { ok: true };
 		case 'crew': {
 			const crewStore = useCrewStore.getState();
-			if (tab) {
-				crewStore.setActiveTab(tab.id as CrewModalTab);
-			} else if (options?.persona) {
-				crewStore.setActiveTab('roster');
+			const targetTab: CrewModalTab | null = tab
+				? (tab.id as CrewModalTab)
+				: options?.persona
+					? 'roster'
+					: null;
+			if (targetTab) {
+				crewStore.setActiveTab(targetTab);
 			}
 			if (options?.persona) {
+				// Clear any previously open or parked floating dossier first so an older
+				// persona never obscures the newly requested dossier.
+				if (crewStore.dossierModalPersonaId) {
+					crewStore.setDossierModalPersonaId(null);
+				}
 				crewStore.setSelectedPersonaId(options.persona);
+				// When a non-roster tab is explicitly requested alongside a persona
+				// (e.g. `--tab stage --persona rainmaker`), open the floating dossier over
+				// that tab so the requested dossier is immediately visible instead of hidden.
+				if (targetTab && targetTab !== 'roster') {
+					crewStore.setDossierModalPersonaId(options.persona);
+				}
 			}
 			actions.setCrewHqOpen(true);
 			return { ok: true };

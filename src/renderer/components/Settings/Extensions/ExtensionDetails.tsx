@@ -45,6 +45,7 @@ import { CATEGORY_LABELS, extensionBadge, type UnifiedExtension } from './extens
 import { FIRST_PARTY_PLUGINS } from '../../../../shared/plugins/first-party';
 import { pluginSettingsId } from '../../../../shared/plugins/panel-host';
 import { getModalActions, useModalStore } from '../../../stores/modalStore';
+import { useSettingsStore } from '../../../stores/settingsStore';
 import { launchFromSettings } from '../../../utils/launchFromSettings';
 import type { EncoreTileRequest } from '../tabs/EncoreTab/types';
 
@@ -115,7 +116,13 @@ export function ExtensionDetails({
 	const grants = grantsState?.pluginId === ext.id ? grantsState.snapshot : null;
 	const [configureOpen, setConfigureOpen] = useState(false);
 	const [settingValues, setSettingValues] = useState<Record<string, boolean | string | number>>({});
-	const [packOptIns, setPackOptIns] = useState<Record<string, boolean>>({});
+	const encoreCrewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
+	const [packOptInsState, setPackOptInsState] = useState<{
+		pluginId: string;
+		values: Record<string, boolean>;
+	} | null>(null);
+	const packOptInsLoaded = encoreCrewEnabled && packOptInsState?.pluginId === ext.id;
+	const packOptIns = packOptInsLoaded ? packOptInsState.values : null;
 	const [packBusyId, setPackBusyId] = useState<string | null>(null);
 	const [activeSubTab, setActiveSubTab] = useState<ExtensionSubTab>('help');
 	// Read when the user switches extensions, NOT a dependency of that reset:
@@ -182,49 +189,64 @@ export function ExtensionDetails({
 	const declaredCrewPacks = declared?.crewPersonaPacks ?? [];
 
 	// Hydrate persisted per-pack opt-in state from CrewService (Floor #8).
+	// Gated on the live Crew Encore flag and keyed by plugin ID so switches stay
+	// disabled until the current plugin's persisted state resolves.
 	useEffect(() => {
 		let cancelled = false;
-		if (!isPlugin || declaredCrewPacks.length === 0) {
-			setPackOptIns({});
+		setPackOptInsState(null);
+		if (!encoreCrewEnabled || !isPlugin || declaredCrewPacks.length === 0) {
 			return;
 		}
 		const crewApi = window.maestro?.crew;
 		if (!crewApi?.listPersonaPacks) return;
+		const pluginId = ext.id;
 		void crewApi
 			.listPersonaPacks()
 			.then((packs) => {
 				if (cancelled) return;
 				const next: Record<string, boolean> = {};
 				for (const pack of packs) {
-					if (pack.pluginId === ext.id) {
+					if (pack.pluginId === pluginId) {
 						next[pack.packId] = pack.optedIn;
 					}
 				}
-				setPackOptIns(next);
+				setPackOptInsState({ pluginId, values: next });
 			})
 			.catch(() => {
-				// Crew Encore flag may be off; leave opt-ins default (false).
+				// Failed load must not be treated as a saved opt-out; keep state unloaded.
+				if (!cancelled) {
+					setPackOptInsState(null);
+				}
 			});
 		return () => {
 			cancelled = true;
 		};
-	}, [isPlugin, ext.id, declaredCrewPacks.length]);
+	}, [encoreCrewEnabled, isPlugin, ext.id, declaredCrewPacks.length]);
 
-	const handleToggleCrewPackOptIn = useCallback(async (packId: string, nextOptIn: boolean) => {
-		const crewApi = window.maestro?.crew;
-		if (!crewApi) return;
-		setPackBusyId(packId);
-		try {
-			const updated = nextOptIn
-				? await crewApi.optInPersonaPack({ packId })
-				: await crewApi.optOutPersonaPack({ packId });
-			setPackOptIns((prev) => ({ ...prev, [packId]: updated.optedIn }));
-		} catch {
-			// Surface failure silently if Crew flag is off; keep previous state.
-		} finally {
-			setPackBusyId(null);
-		}
-	}, []);
+	const handleToggleCrewPackOptIn = useCallback(
+		async (packId: string, nextOptIn: boolean) => {
+			if (!encoreCrewEnabled || !packOptInsLoaded) return;
+			const crewApi = window.maestro?.crew;
+			if (!crewApi) return;
+			const pluginId = ext.id;
+			setPackBusyId(packId);
+			try {
+				const updated = nextOptIn
+					? await crewApi.optInPersonaPack({ packId })
+					: await crewApi.optOutPersonaPack({ packId });
+				setPackOptInsState((prev) =>
+					prev && prev.pluginId === pluginId
+						? { ...prev, values: { ...prev.values, [packId]: updated.optedIn } }
+						: prev
+				);
+			} catch {
+				// Surface failure silently if Crew flag is off; keep previous state.
+			} finally {
+				setPackBusyId((current) => (current === packId ? null : current));
+			}
+		},
+		[encoreCrewEnabled, ext.id, packOptInsLoaded]
+	);
 
 	const canConfigurePlugin = isPlugin && ext.state === 'enabled' && pluginSettings.length > 0;
 
@@ -524,7 +546,7 @@ export function ExtensionDetails({
 					)}
 
 					{/* Floor #8: Tier-0 Crew Persona Flavor Packs host-owned preview & explicit opt-in */}
-					{isPlugin && declaredCrewPacks.length > 0 && (
+					{encoreCrewEnabled && isPlugin && declaredCrewPacks.length > 0 && (
 						<div
 							data-testid="crew-persona-packs-preview"
 							className="mt-4 rounded-lg border p-3 space-y-3"
@@ -575,8 +597,9 @@ export function ExtensionDetails({
 
 							<div className="space-y-2.5">
 								{declaredCrewPacks.map((pack) => {
-									const isOptedIn = packOptIns[pack.id] === true;
+									const isOptedIn = packOptIns?.[pack.id] === true;
 									const isPackBusy = packBusyId === pack.id;
+									const isSwitchDisabled = isPackBusy || !packOptInsLoaded;
 									return (
 										<div
 											key={pack.id}
@@ -615,7 +638,7 @@ export function ExtensionDetails({
 													}
 													data-testid="crew-pack-opt-in-toggle"
 													data-pack-id={pack.id}
-													disabled={isPackBusy}
+													disabled={isSwitchDisabled}
 													onClick={() => void handleToggleCrewPackOptIn(pack.id, !isOptedIn)}
 													className="flex items-center gap-1.5 px-2 py-1 rounded text-2xs font-semibold transition-colors disabled:opacity-50"
 													style={{

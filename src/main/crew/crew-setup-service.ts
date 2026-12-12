@@ -37,6 +37,7 @@ import {
 } from '../../shared/crew/constants';
 import type { CrewSetupUpdateOptions } from '../../shared/crew/ipc';
 import type {
+	CrewAntigravityMode,
 	CrewChaosDrillReport,
 	CrewHarnessSyncStatus,
 	CrewMissingComponent,
@@ -799,12 +800,12 @@ export class CrewSetupService {
 	}
 
 	private resolveShimPath(
-		env: NodeJS.ProcessEnv
+		env: NodeJS.ProcessEnv,
+		platform: NodeJS.Platform = process.platform
 	): { ok: true; command: string } | { ok: false; reason: string } {
-		const shimNames =
-			process.platform === 'win32'
-				? ['crew-flashmob.cmd', 'crew-flashmob.exe', 'crew-flashmob']
-				: ['crew-flashmob'];
+		// On Windows, `execFile` with `shell: false` cannot launch `.cmd` wrappers or extensionless
+		// POSIX shims directly. Prefer/require launchable native executables (`.exe`) on `win32`.
+		const shimNames = platform === 'win32' ? ['crew-flashmob.exe'] : ['crew-flashmob'];
 		const localBinDir = path.join(this.homeDir, '.local', 'bin');
 
 		for (const name of shimNames) {
@@ -818,7 +819,7 @@ export class CrewSetupService {
 					reason: `Refused unsafe crew-flashmob shim (${containment.reason}): ${containment.detail}`,
 				};
 			}
-			const checked = validateNonSymlinkBinary(localBin);
+			const checked = validateNonSymlinkBinary(localBin, platform);
 			if (checked.ok && checked.resolvedPath) {
 				return { ok: true, command: checked.resolvedPath };
 			}
@@ -838,13 +839,13 @@ export class CrewSetupService {
 
 		// Probe absolute PATH entries for a regular non-symlink executable
 		const rawPath = env.PATH ?? env.Path ?? '';
-		const delimiter = process.platform === 'win32' ? ';' : ':';
+		const delimiter = platform === 'win32' ? ';' : ':';
 		let sawSymlinkOnPath = false;
 		for (const dir of rawPath.split(delimiter)) {
 			if (!dir || !path.isAbsolute(dir)) continue;
 			for (const name of shimNames) {
 				const candidate = path.join(dir, name);
-				const checked = validateNonSymlinkBinary(candidate);
+				const checked = validateNonSymlinkBinary(candidate, platform);
 				if (checked.ok && checked.resolvedPath) {
 					return { ok: true, command: checked.resolvedPath };
 				}
@@ -933,9 +934,18 @@ export class CrewSetupService {
 	 * `$CREW_CONFIG_DIR/registry.json` + installed personas, Maestro-detected harness
 	 * sync coverage, Antigravity `1x` skills-only compliance, and informational `ledger.db`.
 	 */
-	async checkReadiness(detectedMaestroProviders?: readonly string[]): Promise<CrewSetupReadiness> {
+	async checkReadiness(
+		detectedMaestroProviders?: readonly string[],
+		targetOptions?: {
+			reposDir?: string;
+			expectedPersonaIds?: readonly string[];
+			targetHarnesses?: readonly string[];
+			antigravityMode?: CrewAntigravityMode;
+			signal?: AbortSignal;
+		}
+	): Promise<CrewSetupReadiness> {
 		const checkedAtMs = this.now();
-		const env = buildScrubbedChildEnv();
+		const env = buildScrubbedChildEnv(process.env, { CREW_CONFIG_DIR: this.configDir });
 		const missingComponents: CrewMissingComponent[] = [];
 
 		// 1. Check `git` availability
@@ -944,6 +954,7 @@ export class CrewSetupService {
 			args: ['--version'],
 			env,
 			shell: false,
+			signal: targetOptions?.signal,
 			timeoutMs: 5_000,
 		});
 		const hasGit = gitCheck.exitCode === 0;
@@ -963,6 +974,7 @@ export class CrewSetupService {
 			args: ['--version'],
 			env,
 			shell: false,
+			signal: targetOptions?.signal,
 			timeoutMs: 5_000,
 		});
 		const parsedNode =
@@ -982,7 +994,7 @@ export class CrewSetupService {
 
 		// 3. Check `crew-flashmob` CLI shim (validate non-symlink binary first; try `--version`, then `--help`)
 		const shimResolution = this.resolveShimPath(env);
-		const repoDir = this.resolveRepoDir();
+		const repoDir = this.resolveRepoDir(targetOptions?.reposDir);
 		let cliVersion: string | null = null;
 		let cliInstalled = false;
 		if (shimResolution.ok) {
@@ -992,6 +1004,7 @@ export class CrewSetupService {
 				args: ['--version'],
 				env,
 				shell: false,
+				signal: targetOptions?.signal,
 				timeoutMs: 5_000,
 			});
 			cliInstalled = cliCheck.exitCode === 0;
@@ -1007,6 +1020,7 @@ export class CrewSetupService {
 					args: ['--help'],
 					env,
 					shell: false,
+					signal: targetOptions?.signal,
 					timeoutMs: 5_000,
 				});
 				cliInstalled = cliCheck.exitCode === 0;
@@ -1036,8 +1050,7 @@ export class CrewSetupService {
 				id: 'missing-repo',
 				kind: 'repo',
 				label: 'CrewFlashMob Repository',
-				detail:
-					'Local CrewFlashMob checkout not found under ~/.local/share/crew-flashmob/repos/CrewFlashMob.',
+				detail: `Local CrewFlashMob checkout not found under ${repoDir}.`,
 				required: true,
 			});
 		}
@@ -1045,30 +1058,39 @@ export class CrewSetupService {
 		// 5. Check `$CREW_CONFIG_DIR/registry.json` & installed personas
 		const registry = readCrewRegistry({ configDirOverride: this.configDir });
 		const installedSet = new Set(registry.installedPersonaIds);
-		const missingPublicPersonas = CREW_PUBLIC_PERSONA_IDS.filter((id) => !installedSet.has(id));
-		const missingFoundingFive = CREW_FOUNDING_FIVE_IDS.filter((id) => !installedSet.has(id));
+		const expectedPersonaIds =
+			targetOptions?.expectedPersonaIds && targetOptions.expectedPersonaIds.length > 0
+				? targetOptions.expectedPersonaIds
+				: CREW_PUBLIC_PERSONA_IDS;
+		const missingExpectedPersonas = expectedPersonaIds.filter((id) => !installedSet.has(id));
+		const missingFoundingFive = CREW_FOUNDING_FIVE_IDS.filter(
+			(id) => expectedPersonaIds.includes(id) && !installedSet.has(id)
+		);
 
 		if (!registry.registryJsonPresent && registry.installedPersonaIds.length === 0) {
 			missingComponents.push({
 				id: 'missing-personas-all',
 				kind: 'persona',
-				label: `Crew Personas (0/${CREW_PUBLIC_PERSONA_IDS.length} installed)`,
-				detail: `No Crew persona registry found. Missing Founding 5 (${CREW_FOUNDING_FIVE_IDS.join(', ')}) and all ${CREW_PUBLIC_PERSONA_IDS.length} public personas.`,
+				label: `Crew Personas (0/${expectedPersonaIds.length} installed)`,
+				detail: `No Crew persona registry found. Missing ${expectedPersonaIds.length} expected persona(s).`,
 				required: true,
 			});
-		} else if (missingPublicPersonas.length > 0) {
+		} else if (missingExpectedPersonas.length > 0) {
 			missingComponents.push({
 				id: 'missing-personas-partial',
 				kind: 'persona',
-				label: `Missing Personas (${missingPublicPersonas.length}/${CREW_PUBLIC_PERSONA_IDS.length})`,
-				detail: `Missing personas: ${missingPublicPersonas.join(', ')}${missingFoundingFive.length > 0 ? ` (Founding 5 missing: ${missingFoundingFive.join(', ')})` : ''}.`,
+				label: `Missing Personas (${missingExpectedPersonas.length}/${expectedPersonaIds.length})`,
+				detail: `Missing personas: ${missingExpectedPersonas.join(', ')}${missingFoundingFive.length > 0 ? ` (Founding 5 missing: ${missingFoundingFive.join(', ')})` : ''}.`,
 				required: true,
 			});
 		}
 
-		// 6. Check per-harness sync coverage across Maestro-detected providers + Antigravity 1x check
+		// 6. Check per-harness sync coverage across targeted/detected providers + Antigravity 1x check
 		const detectedProviders = detectedMaestroProviders ?? this.getDetectedProviders?.() ?? [];
 		const detectedHarnesses = normalizeDetectedHarnesses(detectedProviders);
+		const requiredHarnesses = targetOptions?.targetHarnesses
+			? new Set(targetOptions.targetHarnesses.map((h) => h.trim().toLowerCase()))
+			: detectedHarnesses;
 		const antigravityDriftDetected = detectAntigravity4xDrift(this.homeDir);
 
 		const harnesses: CrewHarnessSyncStatus[] = [];
@@ -1085,18 +1107,18 @@ export class CrewSetupService {
 			};
 			harnesses.push(status);
 
-			if (detected && !synced) {
+			if (requiredHarnesses.has(harnessId) && !synced) {
 				missingComponents.push({
 					id: `missing-harness-${harnessId}`,
 					kind: 'harness',
 					label: `${harnessId} Harness Skills Sync`,
-					detail: `Detected local harness "${harnessId}" does not have Crew persona skills synced.`,
+					detail: `Target harness "${harnessId}" does not have Crew persona skills synced.`,
 					required: true,
 				});
 			}
 		}
 
-		if (antigravityDriftDetected) {
+		if (antigravityDriftDetected && targetOptions?.antigravityMode !== 'agents') {
 			missingComponents.push({
 				id: 'antigravity-4x-drift',
 				kind: 'antigravity_drift',
@@ -1126,7 +1148,7 @@ export class CrewSetupService {
 			cliVersion,
 			repoInstalled,
 			installedPersonaIds: registry.installedPersonaIds,
-			expectedPersonaCount: CREW_PUBLIC_PERSONA_IDS.length,
+			expectedPersonaCount: expectedPersonaIds.length,
 			harnesses,
 			antigravityDriftDetected,
 			ledgerDbPresent,
@@ -1274,7 +1296,7 @@ export class CrewSetupService {
 		const controller = new AbortController();
 		this.activeAbortController = controller;
 		const logBuffer = new BoundedSetupLogBuffer();
-		const env = buildScrubbedChildEnv();
+		const env = buildScrubbedChildEnv(process.env, { CREW_CONFIG_DIR: this.configDir });
 
 		const emit = (
 			phase: CrewSetupPhase,
@@ -1352,6 +1374,84 @@ export class CrewSetupService {
 				throw new Error(errMsg);
 			}
 
+			// Verify existing checkouts match the fetched allowlisted revision with no local
+			// divergence or working-tree modifications before executing repository installer code.
+			if (repoExists) {
+				const ancestorRes = await this.runCommand({
+					command: 'git',
+					args: [
+						...hardenedGitFlags,
+						'-C',
+						repoDir,
+						'merge-base',
+						'--is-ancestor',
+						'HEAD',
+						'FETCH_HEAD',
+					],
+					env,
+					shell: false,
+					signal: controller.signal,
+					timeoutMs: 30_000,
+				});
+				if (ancestorRes.cancelled || controller.signal.aborted) {
+					emit('cancelled', 25, 'Setup cancelled during revision verification');
+					throw new Error('Crew setup cancelled by user');
+				}
+				if (ancestorRes.exitCode !== 0) {
+					const errMsg =
+						'Refused to run installer from diverged local CrewFlashMob checkout (HEAD is ahead of or diverged from allowlisted FETCH_HEAD).';
+					emit('failed', 25, 'Checkout revision mismatch', errMsg);
+					throw new Error(errMsg);
+				}
+
+				const diffRes = await this.runCommand({
+					command: 'git',
+					args: [...hardenedGitFlags, '-C', repoDir, 'diff', '--quiet', 'FETCH_HEAD', '--'],
+					env,
+					shell: false,
+					signal: controller.signal,
+					timeoutMs: 30_000,
+				});
+				if (diffRes.cancelled || controller.signal.aborted) {
+					emit('cancelled', 25, 'Setup cancelled during working-tree verification');
+					throw new Error('Crew setup cancelled by user');
+				}
+				if (diffRes.exitCode !== 0) {
+					const errMsg =
+						'Refused to run installer from modified CrewFlashMob working tree (local changes detected against fetched revision).';
+					emit('failed', 25, 'Working tree modified', errMsg);
+					throw new Error(errMsg);
+				}
+
+				const statusRes = await this.runCommand({
+					command: 'git',
+					args: [
+						...hardenedGitFlags,
+						'-C',
+						repoDir,
+						'status',
+						'--porcelain',
+						'--untracked-files=normal',
+					],
+					env,
+					shell: false,
+					signal: controller.signal,
+					timeoutMs: 30_000,
+				});
+				if (statusRes.cancelled || controller.signal.aborted) {
+					emit('cancelled', 25, 'Setup cancelled during working-tree verification');
+					throw new Error('Crew setup cancelled by user');
+				}
+				const hasDirtyStatus =
+					statusRes.exitCode !== 0 || /^[ MADRCU?!]{2} /m.test(statusRes.stdout);
+				if (hasDirtyStatus) {
+					const errMsg =
+						'Refused to run installer from unclean CrewFlashMob working tree (local or untracked files detected).';
+					emit('failed', 25, 'Working tree unclean', errMsg);
+					throw new Error(errMsg);
+				}
+			}
+
 			// Re-verify all repository subpaths after git sync before invoking node
 			this.validateRepoSubpaths(dirValidation.resolvedPath, repoDir, {
 				requireInstallScript: this.runCommand === runSafeExecFile,
@@ -1393,9 +1493,21 @@ export class CrewSetupService {
 
 			emit('configuring_harnesses', 75, 'Configured harness skills and verified shims');
 
-			// Step 3: Post-install end-to-end validation
+			// Step 3: Post-install end-to-end validation scoped to the targets the user chose
 			emit('validating', 88, 'Running crew-flashmob doctor, status, plan, and chaos-drill');
-			const receipt = await this.validate({ signal: controller.signal });
+			const expectedPersonaIds = resolvePersonasForPreset(preset, effectiveOpts.personas);
+			const targetHarnesses =
+				effectiveOpts.allHarnesses ||
+				(effectiveOpts.harnesses && effectiveOpts.harnesses.length > 0)
+					? this.resolveTargetHarnesses(effectiveOpts)
+					: undefined;
+			const receipt = await this.validate({
+				signal: controller.signal,
+				reposDir: dirValidation.resolvedPath,
+				expectedPersonaIds,
+				targetHarnesses,
+				antigravityMode,
+			});
 			if (controller.signal.aborted) {
 				emit('cancelled', 88, 'Setup cancelled during validation');
 				throw new Error('Crew setup cancelled by user');
@@ -1437,9 +1549,17 @@ export class CrewSetupService {
 	 * End-to-end validation: runs `crew-flashmob doctor --json`, `crew-flashmob status --json`,
 	 * deterministic `crew-flashmob plan --json` smoke check, and Maestro's `chaos-drill`.
 	 */
-	async validate(options: { signal?: AbortSignal } = {}): Promise<CrewSetupValidationReceipt> {
+	async validate(
+		options: {
+			signal?: AbortSignal;
+			reposDir?: string;
+			expectedPersonaIds?: readonly string[];
+			targetHarnesses?: readonly string[];
+			antigravityMode?: CrewAntigravityMode;
+		} = {}
+	): Promise<CrewSetupValidationReceipt> {
 		const validatedAtMs = this.now();
-		const env = buildScrubbedChildEnv();
+		const env = buildScrubbedChildEnv(process.env, { CREW_CONFIG_DIR: this.configDir });
 		const shimResolution = this.resolveShimPath(env);
 		const checks: CrewSetupValidationCheck[] = [];
 
@@ -1518,7 +1638,13 @@ export class CrewSetupService {
 			});
 		}
 
-		const readiness = await this.checkReadiness();
+		const readiness = await this.checkReadiness(undefined, {
+			reposDir: options.reposDir,
+			expectedPersonaIds: options.expectedPersonaIds,
+			targetHarnesses: options.targetHarnesses,
+			antigravityMode: options.antigravityMode,
+			signal: options.signal,
+		});
 		const allChecksPassed = checks.every((c) => c.passed);
 		const passed = allChecksPassed && readiness.ready;
 		const passedCount = checks.filter((c) => c.passed).length;
@@ -1542,6 +1668,7 @@ function parseValidationJsonCheck(
 	label: string,
 	res: CrewExecFileResult
 ): CrewSetupValidationCheck {
+	const requireStructuredPlan = id === 'plan_smoke';
 	if (res.exitCode !== 0) {
 		const errDetail = redactCrewText((res.stderr || res.stdout || `exit ${res.exitCode}`).trim(), {
 			preserveNewlines: false,
@@ -1549,19 +1676,54 @@ function parseValidationJsonCheck(
 		}).text.slice(0, 200);
 		return { id, label, passed: false, detail: errDetail || `Failed (exit ${res.exitCode})` };
 	}
+	const trimmedStdout = res.stdout.trim();
+	if (requireStructuredPlan && trimmedStdout.length === 0) {
+		return {
+			id,
+			label,
+			passed: false,
+			detail: 'crew-flashmob plan --json exited 0 without producing plan output',
+		};
+	}
 	try {
-		const parsed = JSON.parse(res.stdout) as Record<string, unknown>;
-		const explicitOk = parsed.ok ?? parsed.passed ?? parsed.ready;
+		const parsed = JSON.parse(trimmedStdout) as unknown;
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+			if (requireStructuredPlan) {
+				return {
+					id,
+					label,
+					passed: false,
+					detail: 'crew-flashmob plan --json did not return a JSON object',
+				};
+			}
+			return { id, label, passed: true, detail: 'ok' };
+		}
+		const rec = parsed as Record<string, unknown>;
+		const explicitOk = rec.ok ?? rec.passed ?? rec.ready;
+		const hasPlanShape =
+			Array.isArray(rec.members) ||
+			Array.isArray(rec.waves) ||
+			Array.isArray(rec.slices) ||
+			Array.isArray(rec.personas) ||
+			explicitOk === true;
+		if (requireStructuredPlan && !hasPlanShape) {
+			return {
+				id,
+				label,
+				passed: false,
+				detail: 'crew-flashmob plan --json output missing expected plan fields',
+			};
+		}
 		const passed = explicitOk === undefined ? true : Boolean(explicitOk);
 		const rawSummary =
-			typeof parsed.summary === 'string'
-				? parsed.summary
-				: typeof parsed.status === 'string'
-					? parsed.status
-					: Array.isArray(parsed.personas)
-						? `${parsed.personas.length} persona(s) registered`
-						: Array.isArray(parsed.members)
-							? `${parsed.members.length} member(s) planned`
+			typeof rec.summary === 'string'
+				? rec.summary
+				: typeof rec.status === 'string'
+					? rec.status
+					: Array.isArray(rec.personas)
+						? `${rec.personas.length} persona(s) registered`
+						: Array.isArray(rec.members)
+							? `${rec.members.length} member(s) planned`
 							: passed
 								? 'ok'
 								: 'check reported failure';
@@ -1575,11 +1737,19 @@ function parseValidationJsonCheck(
 			}).text.slice(0, 200),
 		};
 	} catch {
+		if (requireStructuredPlan) {
+			return {
+				id,
+				label,
+				passed: false,
+				detail: 'crew-flashmob plan --json did not return valid JSON plan output',
+			};
+		}
 		return {
 			id,
 			label,
 			passed: true,
-			detail: redactCrewText(res.stdout.trim() || 'ok', {
+			detail: redactCrewText(trimmedStdout || 'ok', {
 				preserveNewlines: false,
 				redactPaths: false,
 			}).text.slice(0, 200),

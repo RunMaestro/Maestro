@@ -758,34 +758,45 @@ export function CrewChoreographyStage({
 	const currentStep = replayBeatIndex ?? totalBeats;
 	const currentBeat = activeModel.activeBeat;
 
-	// Deterministic setTimeout stepping when user explicitly starts Play mode (zero idle rAF)
+	// Keep refs to the latest model beats, delay, and callback so live 1-second clock
+	// updates do not reset the active replay timer deadline mid-beat.
+	const fullModelBeatsRef = useRef(fullModel.beats);
+	fullModelBeatsRef.current = fullModel.beats;
+	const onSelectBeatRef = useRef(onSelectBeat);
+	onSelectBeatRef.current = onSelectBeat;
+	const currentBeatDelayRef = useRef(getPlaybackDelayMs(currentBeat));
+	currentBeatDelayRef.current = getPlaybackDelayMs(currentBeat);
+
+	const hasBeats = totalBeats > 0;
+	const runIdentity = `${fullModel.mode}::${fullModel.missionTitle}::${fullModel.beats[0]?.id ?? ''}`;
+
+	// Deterministic setTimeout stepping when user explicitly starts Play mode (zero idle rAF).
+	// Keyed to run identity and replay step so live clock ticks never restart the beat deadline.
 	useEffect(() => {
-		if (!isPlaying || paused || totalBeats === 0) return;
-		const delay = getPlaybackDelayMs(currentBeat);
+		if (!isPlaying || paused || collapsed || !hasBeats) return;
+		const delay = currentBeatDelayRef.current;
 		const timer = window.setTimeout(() => {
-			const next = (replayBeatIndex ?? 0) + 1;
-			if (next >= totalBeats) {
+			const latestBeats = fullModelBeatsRef.current;
+			const latestTotal = latestBeats.length;
+			if (latestTotal === 0) {
 				setReplayBeatIndex(null);
 				setIsPlaying(false);
-				const lastBeat = fullModel.beats[totalBeats - 1];
-				if (lastBeat) onSelectBeat(lastBeat.id);
+				return;
+			}
+			const next = (replayBeatIndex ?? 0) + 1;
+			if (next >= latestTotal) {
+				setReplayBeatIndex(null);
+				setIsPlaying(false);
+				const lastBeat = latestBeats[latestTotal - 1];
+				if (lastBeat) onSelectBeatRef.current(lastBeat.id);
 			} else {
 				setReplayBeatIndex(next);
-				const nextBeat = fullModel.beats[next - 1];
-				if (nextBeat) onSelectBeat(nextBeat.id);
+				const nextBeat = latestBeats[next - 1];
+				if (nextBeat) onSelectBeatRef.current(nextBeat.id);
 			}
 		}, delay);
 		return () => window.clearTimeout(timer);
-	}, [
-		isPlaying,
-		paused,
-		totalBeats,
-		currentBeat,
-		replayBeatIndex,
-		fullModel.beats,
-		setReplayBeatIndex,
-		onSelectBeat,
-	]);
+	}, [isPlaying, paused, collapsed, hasBeats, runIdentity, replayBeatIndex, setReplayBeatIndex]);
 
 	const handleTogglePlay = useCallback(() => {
 		if (totalBeats === 0) return;

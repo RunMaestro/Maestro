@@ -114,6 +114,8 @@ export function registerCrewHandlers(deps: CrewHandlerDependencies): () => void 
 	let disposed = false;
 	let attachedService: CrewService | null = null;
 	let currentEventUnsub: (() => void) | null = null;
+	const visibleWindowIds = new Set<number>();
+	const senderDestroyedCleanups = new Map<number, () => void>();
 
 	const ensureEventForwarding = (candidate?: CrewService | null): void => {
 		if (disposed) return;
@@ -238,15 +240,82 @@ export function registerCrewHandlers(deps: CrewHandlerDependencies): () => void 
 	registerGated(CREW_IPC_CHANNELS.chaosDrill, 'chaosDrill', () => requireService().runChaosDrill());
 	registerGated(CREW_IPC_CHANNELS.refresh, 'refresh', () => requireService().refresh());
 	markDesktopOnlyChannel(CREW_IPC_CHANNELS.setVisibility);
-	registerGated(
-		CREW_IPC_CHANNELS.setVisibility,
-		'setVisibility',
-		(req?: CrewSetVisibilityRequest): CrewSetVisibilityResult => {
-			const paused = Boolean(req?.paused);
-			requireService().setVisibilityPaused(paused);
-			return { paused };
+	{
+		const channel = CREW_IPC_CHANNELS.setVisibility;
+		const wrapped = withIpcErrorLogging(
+			handlerOpts('setVisibility'),
+			async (
+				sender: {
+					id?: number;
+					once?: (event: string, listener: () => void) => void;
+					removeListener?: (event: string, listener: () => void) => void;
+					off?: (event: string, listener: () => void) => void;
+				} | null,
+				req?: CrewSetVisibilityRequest
+			): Promise<CrewSetVisibilityResult> => {
+				const senderId = typeof sender?.id === 'number' ? sender.id : -1;
+				const wantsPaused = Boolean(req?.paused);
+				if (wantsPaused) {
+					visibleWindowIds.delete(senderId);
+					const detach = senderDestroyedCleanups.get(senderId);
+					if (detach) {
+						senderDestroyedCleanups.delete(senderId);
+						detach();
+					}
+				} else {
+					visibleWindowIds.add(senderId);
+					if (
+						sender &&
+						typeof sender.once === 'function' &&
+						!senderDestroyedCleanups.has(senderId)
+					) {
+						const onDestroyed = (): void => {
+							senderDestroyedCleanups.delete(senderId);
+							if (visibleWindowIds.delete(senderId) && !disposed) {
+								const svc = resolveService();
+								if (svc && isCrewEnabled(settingsStore)) {
+									try {
+										svc.setVisibilityPaused(visibleWindowIds.size === 0);
+									} catch {
+										// Best-effort pause re-evaluation on window close
+									}
+								}
+							}
+						};
+						sender.once('destroyed', onDestroyed);
+						senderDestroyedCleanups.set(senderId, () => {
+							if (typeof sender.removeListener === 'function') {
+								sender.removeListener('destroyed', onDestroyed);
+							} else if (typeof sender.off === 'function') {
+								sender.off('destroyed', onDestroyed);
+							}
+						});
+					}
+				}
+				const effectivePaused = visibleWindowIds.size === 0;
+				requireService().setVisibilityPaused(effectivePaused);
+				return { paused: effectivePaused };
+			}
+		);
+		if (typeof ipcMain.removeHandler === 'function') {
+			ipcMain.removeHandler(channel);
 		}
-	);
+		ipcMain.handle(channel, async (event, req?: CrewSetVisibilityRequest) => {
+			if (!isCrewEnabled(settingsStore)) {
+				throw new Error('CrewDisabled');
+			}
+			const sender =
+				event && typeof event === 'object' && 'sender' in event
+					? ((event as { sender?: unknown }).sender as {
+							id?: number;
+							once?: (ev: string, listener: () => void) => void;
+							removeListener?: (ev: string, listener: () => void) => void;
+							off?: (ev: string, listener: () => void) => void;
+						} | null)
+					: null;
+			return wrapped(event, sender, req);
+		});
+	}
 
 	// Enablement Readiness & One-Click Crew Setup (Post #19)
 	registerGated(CREW_IPC_CHANNELS.setupStatus, 'setupStatus', () =>
@@ -415,6 +484,15 @@ export function registerCrewHandlers(deps: CrewHandlerDependencies): () => void 
 		if (disposed) return;
 		disposed = true;
 		unsubServiceChanges();
+		for (const detach of senderDestroyedCleanups.values()) {
+			try {
+				detach();
+			} catch {
+				// Best-effort listener cleanup
+			}
+		}
+		senderDestroyedCleanups.clear();
+		visibleWindowIds.clear();
 		if (currentEventUnsub) {
 			currentEventUnsub();
 			currentEventUnsub = null;

@@ -914,4 +914,116 @@ describe('CrewDossierView', () => {
 		fireEvent.click(screen.getByTestId('crew-dossier-efforts-show-more'));
 		expect(screen.getByText('Effort #12')).toBeTruthy();
 	});
+
+	it('does not let a pending kudos save from a previous persona overwrite the newly selected persona form', async () => {
+		let resolveHipster: ((value: unknown) => void) | null = null;
+		const onRosterAction = vi.fn(
+			() =>
+				new Promise((resolve) => {
+					resolveHipster = resolve;
+				})
+		);
+		const hipsterDossier = makeDossier({
+			profile: { ...makeDossier().profile, id: 'hipster', displayName: 'Hipster' },
+		});
+		const edgelordDossier = makeDossier({
+			profile: { ...makeDossier().profile, id: 'edgelord', displayName: 'EdgeLord' },
+		});
+
+		const { rerender } = render(
+			<CrewDossierView
+				theme={mockTheme}
+				colorBlindMode={false}
+				dossier={hipsterDossier}
+				horizon="week"
+				onHorizonChange={vi.fn()}
+				windowMode="rolling"
+				onWindowModeChange={vi.fn()}
+				onRosterAction={onRosterAction}
+			/>
+		);
+
+		fireEvent.click(screen.getByTestId('crew-dossier-award-kudos-toggle'));
+		fireEvent.change(screen.getByLabelText('Manager kudos note'), {
+			target: { value: 'Hipster pending note' },
+		});
+		fireEvent.click(screen.getByTestId('crew-dossier-kudos-submit-btn'));
+
+		// Switch to EdgeLord BEFORE Hipster's save resolves, then open EdgeLord's form and type
+		rerender(
+			<CrewDossierView
+				theme={mockTheme}
+				colorBlindMode={false}
+				dossier={edgelordDossier}
+				horizon="week"
+				onHorizonChange={vi.fn()}
+				windowMode="rolling"
+				onWindowModeChange={vi.fn()}
+				onRosterAction={onRosterAction}
+			/>
+		);
+		fireEvent.click(screen.getByTestId('crew-dossier-award-kudos-toggle'));
+		const edgeInput = screen.getByLabelText('Manager kudos note') as HTMLInputElement;
+		fireEvent.change(edgeInput, { target: { value: 'EdgeLord brand new note' } });
+
+		// Resolve Hipster's delayed save: EdgeLord's note and open form must stay intact
+		resolveHipster?.({ id: 'hipster' });
+		await Promise.resolve();
+		await Promise.resolve();
+
+		expect((screen.getByLabelText('Manager kudos note') as HTMLInputElement).value).toBe(
+			'EdgeLord brand new note'
+		);
+		expect(screen.queryByTestId('crew-dossier-kudos-feedback')).toBeNull();
+	});
+
+	it('treats an empty collaborators array as a valid scoped result instead of falling back to other workspace tasks', () => {
+		useCrewStore.setState({
+			workspaceScope: 'current',
+			workspaceHash: 'ws-current',
+			tasks: [
+				{
+					taskId: 'task-other',
+					workspaceHash: 'ws-other',
+					workspaceLabel: 'other-repo',
+					maestroSessionId: null,
+					maestroTabId: null,
+					flashmobSlug: null,
+					effortId: null,
+					provenance: 'live',
+					title: 'Other project work',
+					promptPreview: 'Other project',
+					status: 'completed',
+					progressPct: 100,
+					engagedPersonaIds: ['hipster', 'neckbeard'],
+					hiredPersonaIds: ['hipster', 'neckbeard'],
+					tokensInput: 100,
+					tokensOutput: 50,
+					tokensCacheRead: 0,
+					tokensCacheWrite: 0,
+					costUsd: null,
+					vvProduced: 1,
+					startedAtMs: 1_750_000_000_000,
+					updatedAtMs: 1_750_000_010_000,
+				},
+			],
+		});
+
+		render(
+			<CrewDossierView
+				theme={mockTheme}
+				colorBlindMode={false}
+				dossier={makeDossier({
+					profile: { ...makeDossier().profile, id: 'hipster', displayName: 'Hipster' },
+					collaborators: [],
+				})}
+				horizon="week"
+				onHorizonChange={vi.fn()}
+				windowMode="rolling"
+				onWindowModeChange={vi.fn()}
+			/>
+		);
+
+		expect(screen.queryByText('NeckBeard')).toBeNull();
+	});
 });

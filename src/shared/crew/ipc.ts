@@ -337,16 +337,41 @@ export const CREW_AGENT_BLOCKED_WS_ACTIONS = [
 	'postureSet',
 	'rigorSet',
 	'autonomySet',
+	'watchdogAck',
 	'exportPlaybook',
 	'packOptIn',
 	'packOptOut',
 	'setupInstall',
 	'setupUpdate',
 	'setupPreview',
+	'setupCancel',
 	'settingsSet',
 	'rosterAction',
 	'modelProfileUpdate',
 	'modelProfileReset',
+] as const;
+
+/**
+ * EdgeLord Floor #6 & Floor #9 (P0): Matching IPC bridge channel deny list for agent-spawned
+ * callers (`bridge.invoke`), kept in lockstep with `CREW_AGENT_BLOCKED_WS_ACTIONS`.
+ */
+export const CREW_AGENT_BLOCKED_IPC_CHANNELS = [
+	CREW_CONTROL_IPC_CHANNELS.pushbackResolve,
+	CREW_CONTROL_IPC_CHANNELS.postureSet,
+	'crew:rigor-set',
+	'crew:autonomy-set',
+	CREW_CONTROL_IPC_CHANNELS.watchdogAck,
+	CREW_EXPORT_IPC_CHANNELS.exportPlaybook,
+	CREW_IPC_CHANNELS.packOptIn,
+	CREW_IPC_CHANNELS.packOptOut,
+	CREW_IPC_CHANNELS.setupInstall,
+	CREW_IPC_CHANNELS.setupUpdate,
+	CREW_IPC_CHANNELS.setupPreview,
+	CREW_IPC_CHANNELS.setupCancel,
+	CREW_IPC_CHANNELS.settingsSet,
+	CREW_IPC_CHANNELS.rosterAction,
+	CREW_MODEL_EFFICACY_IPC_CHANNELS.modelProfileUpdate,
+	CREW_MODEL_EFFICACY_IPC_CHANNELS.modelProfileReset,
 ] as const;
 
 export interface CrewDraftSquadRequest {

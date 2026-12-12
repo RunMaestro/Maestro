@@ -99,8 +99,16 @@ export function CrewPushbackStrip({
 		setInlineError(null);
 	}, [currentCard?.pushbackId]);
 
+	// Close any open override confirmation immediately if Crew switches to a read-only hosted mirror.
+	useEffect(() => {
+		if (!readOnly) return;
+		setOverrideOpen(false);
+		setOverrideReason('');
+		setInlineError(null);
+	}, [readOnly]);
+
 	const handleApprove = useCallback(async () => {
-		if (!currentCard) return;
+		if (!currentCard || readOnly) return;
 		setInlineError(null);
 		const receipt = await onResolve({
 			pushbackId: currentCard.pushbackId,
@@ -115,10 +123,10 @@ export function CrewPushbackStrip({
 			setOverrideOpen(false);
 			setOverrideReason('');
 		}
-	}, [currentCard, onResolve]);
+	}, [currentCard, onResolve, readOnly]);
 
 	const handleConfirmOverride = useCallback(async () => {
-		if (!currentCard) return;
+		if (!currentCard || readOnly) return;
 		const trimmed = overrideReason.trim();
 		if (trimmed.length === 0) {
 			setInlineError('A non-empty override rationale is required.');
@@ -143,7 +151,7 @@ export function CrewPushbackStrip({
 			setOverrideOpen(false);
 			setOverrideReason('');
 		}
-	}, [currentCard, onResolve, overrideReason]);
+	}, [currentCard, onResolve, overrideReason, readOnly]);
 
 	// Show local-journal notice right after an offline resolution even if 0 cards remain open
 	const journalReceiptKey = lastReceipt
@@ -377,8 +385,8 @@ export function CrewPushbackStrip({
 				)}
 			</div>
 
-			{/* Inline Override with Reason form (strictly hidden for SafeGate hard-block) */}
-			{!isSafeGate && overrideOpen && (
+			{/* Inline Override with Reason form (strictly hidden for SafeGate hard-block or read-only mirror) */}
+			{!readOnly && !isSafeGate && overrideOpen && (
 				<div
 					className="rounded border p-2.5 space-y-2"
 					style={{
@@ -427,7 +435,7 @@ export function CrewPushbackStrip({
 						</button>
 						<button
 							type="button"
-							disabled={isBusy || overrideReason.trim().length === 0}
+							disabled={readOnly || isBusy || overrideReason.trim().length === 0}
 							onClick={() => void handleConfirmOverride()}
 							className="px-2.5 py-1 rounded text-2xs font-medium disabled:opacity-40"
 							style={{

@@ -23,10 +23,11 @@ export function normalizeWorkspacePathForHash(rawPath: string | null | undefined
 	const trimmed = (rawPath ?? '').trim();
 	if (!trimmed) return '';
 
-	// Windows drive path (e.g. C:\Users\foo or C:/Users/foo)
+	// Windows drive path (e.g. C:\Users\foo or C:/Users/foo).
+	// Fold the drive letter to lowercase to match `hashWorkspacePath()` in `src/main/crew/path-safety.ts`.
 	const winDriveMatch = /^([A-Za-z]:)([\\/].*)?$/.exec(trimmed);
 	if (winDriveMatch) {
-		const drive = winDriveMatch[1];
+		const drive = winDriveMatch[1].toLowerCase();
 		const rest = winDriveMatch[2] ?? '\\';
 		const rawParts = rest.split(/[\\/]+/);
 		const resolvedParts: string[] = [];
@@ -72,13 +73,25 @@ export function getCachedCrewWorkspaceHash(
 	return hashCache.get(normalized);
 }
 
+/** Return a trimmed host-computed workspace hash if valid, otherwise `undefined`. */
+function normalizeHostWorkspaceHash(hash: string | null | undefined): string | undefined {
+	const trimmed = (hash ?? '').trim();
+	if (!trimmed || trimmed === 'unknown-workspace') return undefined;
+	return trimmed;
+}
+
 /**
  * Compute the 16-hex-char SHA-256 workspace hash matching `hashWorkspacePath()`
  * using platform-native WebCrypto (`crypto.subtle`).
+ * Prefers a host-computed `hostWorkspaceHash` when supplied (e.g. for symlinked paths).
  */
 export async function computeCrewWorkspaceHash(
-	projectPath: string | null | undefined
+	projectPath: string | null | undefined,
+	hostWorkspaceHash?: string | null
 ): Promise<string | undefined> {
+	const preferredHostHash = normalizeHostWorkspaceHash(hostWorkspaceHash);
+	if (preferredHostHash) return preferredHostHash;
+
 	const normalized = normalizeWorkspacePathForHash(projectPath);
 	if (!normalized) return undefined;
 
@@ -119,24 +132,48 @@ export function clearCrewWorkspaceHashCache(): void {
 export function useSyncCrewWorkspaceHash(
 	options: {
 		explicitPath?: string | null;
+		hostWorkspaceHash?: string | null;
 		enabled?: boolean;
 	} = {}
 ): string | undefined {
-	const { explicitPath, enabled = true } = options;
+	const { explicitPath, hostWorkspaceHash, enabled = true } = options;
 
+	const activeSessionId = useSessionStore((s) =>
+		explicitPath !== undefined ? null : s.activeSessionId
+	);
 	const activeSessionPath = useSessionStore((s) => {
 		if (explicitPath !== undefined) return null;
 		const active = s.sessions.find((sess) => sess.id === s.activeSessionId);
 		return active?.cwd || active?.projectRoot || null;
+	});
+	const hostTaskWorkspaceHash = useCrewStore((s) => {
+		if (!activeSessionId) return undefined;
+		const matchingTask = s.tasks.find(
+			(task) =>
+				task.maestroSessionId === activeSessionId &&
+				normalizeHostWorkspaceHash(task.workspaceHash) !== undefined
+		);
+		return matchingTask ? normalizeHostWorkspaceHash(matchingTask.workspaceHash) : undefined;
 	});
 	const hasAnySession = useSessionStore((s) => s.sessions.length > 0);
 	const storeWorkspaceHash = useCrewStore((s) => s.workspaceHash);
 	const hadSyncedPathRef = useRef(false);
 
 	const targetPath = explicitPath !== undefined ? explicitPath : activeSessionPath;
+	const preferredHostHash =
+		normalizeHostWorkspaceHash(hostWorkspaceHash) ??
+		(explicitPath === undefined ? hostTaskWorkspaceHash : undefined);
 
 	useEffect(() => {
 		if (!enabled) return;
+
+		if (preferredHostHash) {
+			hadSyncedPathRef.current = true;
+			if (useCrewStore.getState().workspaceHash !== preferredHostHash) {
+				useCrewStore.getState().setWorkspaceHash(preferredHostHash);
+			}
+			return;
+		}
 
 		const normalized = normalizeWorkspacePathForHash(targetPath);
 		if (!normalized) {
@@ -171,7 +208,7 @@ export function useSyncCrewWorkspaceHash(
 		return () => {
 			cancelled = true;
 		};
-	}, [enabled, targetPath, hasAnySession]);
+	}, [enabled, preferredHostHash, targetPath, hasAnySession]);
 
 	return storeWorkspaceHash;
 }

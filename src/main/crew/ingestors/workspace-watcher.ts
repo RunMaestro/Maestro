@@ -69,6 +69,7 @@ interface WorkspaceWatchSlot {
 	workspaceId: string;
 	workspaceRoot: string;
 	workspaceHash: string;
+	watchPathsKey: string;
 	watcher: chokidar.FSWatcher;
 	pendingPaths: Set<string>;
 	debounceTimer: ReturnType<typeof setTimeout> | null;
@@ -102,7 +103,10 @@ export class CrewWorkspaceWatcher {
 			options.ledgerDebounceMs ?? LEDGER_WAL_DEBOUNCE_MS
 		);
 		this.watchLedgerWal = options.watchLedgerWal ?? true;
-		this.configDir = this.watchLedgerWal ? resolveCrewConfigDir(options.configDirOverride) : null;
+		this.configDir =
+			this.watchLedgerWal && options.configDirOverride !== null
+				? resolveCrewConfigDir(options.configDirOverride)
+				: null;
 		this.onChange = options.onChange;
 	}
 
@@ -153,10 +157,18 @@ export class CrewWorkspaceWatcher {
 		this.omittedWorkspaceCount = Math.max(0, eligible.length - capped.length);
 		const nextIds = new Set(capped.map((t) => t.workspaceId));
 
-		// Close any removed or root-changed slots
+		// Close any removed, root-changed, or sidecar-path-changed slots
 		for (const [id, slot] of Array.from(this.slots.entries())) {
 			const nextTarget = capped.find((t) => t.workspaceId === id);
-			if (!nextIds.has(id) || (nextTarget && nextTarget.workspaceRoot !== slot.workspaceRoot)) {
+			const nextWatchPathsKey = nextTarget
+				? this.buildTargetedWatchPaths(nextTarget).join('\0')
+				: '';
+			if (
+				!nextIds.has(id) ||
+				(nextTarget &&
+					(nextTarget.workspaceRoot !== slot.workspaceRoot ||
+						nextWatchPathsKey !== slot.watchPathsKey))
+			) {
 				this.closeSlot(id);
 			}
 		}
@@ -252,11 +264,15 @@ export class CrewWorkspaceWatcher {
 
 	private attachWorkspaceSlot(target: WatchedWorkspaceTarget): void {
 		const watchPaths = this.buildTargetedWatchPaths(target);
+		const watchPathsKey = watchPaths.join('\0');
+		// Use the Node fs.watch backend (`useFsEvents: false`) so non-persistent watches remain
+		// live on macOS (Chokidar's FSEvents handler skips live subscriptions when persistent=false).
 		const watcher = chokidar.watch(watchPaths, {
 			ignoreInitial: true,
 			depth: WATCHER_MAX_DEPTH,
 			followSymlinks: false,
 			persistent: false,
+			useFsEvents: false,
 			awaitWriteFinish: false,
 			ignorePermissionErrors: true,
 		});
@@ -265,6 +281,7 @@ export class CrewWorkspaceWatcher {
 			workspaceId: target.workspaceId,
 			workspaceRoot: target.workspaceRoot,
 			workspaceHash: hashWorkspacePath(target.workspaceRoot),
+			watchPathsKey,
 			watcher,
 			pendingPaths: new Set(),
 			debounceTimer: null,
@@ -314,11 +331,14 @@ export class CrewWorkspaceWatcher {
 		}
 
 		const targets = [path.join(configDir, 'ledger.db'), path.join(configDir, 'ledger.db-wal')];
+		// Use the Node fs.watch backend (`useFsEvents: false`) so non-persistent ledger watches
+		// stay live on macOS and survive atomic replace/unlink+recreate cycles.
 		const watcher = chokidar.watch(targets, {
 			ignoreInitial: true,
 			depth: 0,
 			followSymlinks: false,
 			persistent: false,
+			useFsEvents: false,
 			ignorePermissionErrors: true,
 		});
 
@@ -347,6 +367,7 @@ export class CrewWorkspaceWatcher {
 
 		watcher.on('add', onLedgerEvent);
 		watcher.on('change', onLedgerEvent);
+		watcher.on('unlink', onLedgerEvent);
 		watcher.on('error', () => {
 			// Swallow transient errors cleanly
 		});
@@ -377,6 +398,7 @@ export class CrewWorkspaceWatcher {
 		const slot = this.slots.get(workspaceId);
 		if (!slot) return;
 		this.slots.delete(workspaceId);
+		this.queuedWhilePaused.delete(`ws:${workspaceId}`);
 		if (slot.debounceTimer !== null) {
 			clearTimeout(slot.debounceTimer);
 			slot.debounceTimer = null;

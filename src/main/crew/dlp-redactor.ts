@@ -105,9 +105,7 @@ const WINDOWS_HOME_PATH_RE =
 	/\b[A-Za-z]:(?:\\Users\\|\/Users\/)[^\s"'`<>|)\]},;:/\\]{1,128}(?:[\\/][^\s"'`<>|)\]},;:]*)?/gi;
 
 /** Floor #12 regulated enclave markings (`CUI//...`, `PHI:...`, `ITAR...`) - redact entire line. */
-const REGULATED_CUI_RE = /\bCUI\/\/[^\n\r]*/gi;
-const REGULATED_PHI_RE = /\bPHI:[^\n\r]*/gi;
-const REGULATED_ITAR_RE = /\bITAR\b[^\n\r]*/gi;
+const REGULATED_LINE_RE = /(?:\bCUI\/\/|\bPHI:|\bITAR\b)/i;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -232,12 +230,27 @@ export function redactCrewText(input: string, options: CrewDlpTextOptions = {}):
 
 	let redactionCount = 0;
 
-	// 1. Strip bidi overrides and unsafe control characters first so hidden chars cannot split tokens.
+	// 1. Strip bidi overrides and unsafe control characters first while keeping line boundaries
+	//    intact so regulated-line redaction and multiline PEM blocks operate on real lines.
 	let out = sanitizeUntrustedText(input, {
-		preserveNewlines: options.preserveNewlines ?? true,
+		preserveNewlines: true,
 	});
 
-	// 2. Delegate core cloud keys, GitHub/Anthropic/OpenAI keys, Bearer tokens, PEM blocks, JWTs,
+	// 2. Regulated enclave markings (CUI//, PHI:, ITAR - EdgeLord Floor #12): redact the complete
+	//    marked line BEFORE flattening line breaks so prefixes on the marked line do not survive
+	//    and adjacent unmarked lines are preserved.
+	if (REGULATED_LINE_RE.test(out)) {
+		const lines = out.split('\n');
+		for (let i = 0; i < lines.length; i += 1) {
+			if (REGULATED_LINE_RE.test(lines[i])) {
+				lines[i] = CREW_DLP_PLACEHOLDERS.regulated;
+				redactionCount += 1;
+			}
+		}
+		out = lines.join('\n');
+	}
+
+	// 3. Delegate core cloud keys, GitHub/Anthropic/OpenAI keys, Bearer tokens, PEM blocks, JWTs,
 	//    key=value secrets, and Luhn-valid credit-card PANs to Maestro's canonical `redactSecrets()`.
 	const coreResult = redactSecrets(out);
 	if (coreResult.redacted) {
@@ -245,19 +258,19 @@ export function redactCrewText(input: string, options: CrewDlpTextOptions = {}):
 		redactionCount += 1;
 	}
 
-	// 3. Stripe/webhook underscore-prefixed keys (`sk_live_...`, `whsec_...`).
+	// 4. Stripe/webhook underscore-prefixed keys (`sk_live_...`, `whsec_...`).
 	out = out.replace(UNDERSCORE_API_KEY_RE, () => {
 		redactionCount += 1;
 		return CREW_DLP_PLACEHOLDERS.apiKey;
 	});
 
-	// 4. US Social Security Numbers.
+	// 5. US Social Security Numbers.
 	out = out.replace(US_SSN_RE, () => {
 		redactionCount += 1;
 		return CREW_DLP_PLACEHOLDERS.ssn;
 	});
 
-	// 5. Email addresses (preserved in local desktop UI views when `redactEmails: false`).
+	// 6. Email addresses (preserved in local desktop UI views when `redactEmails: false`).
 	if (options.redactEmails !== false) {
 		out = out.replace(EMAIL_RE, () => {
 			redactionCount += 1;
@@ -265,7 +278,7 @@ export function redactCrewText(input: string, options: CrewDlpTextOptions = {}):
 		});
 	}
 
-	// 6. Raw host home/user paths (active HOME first so spaces in home paths are redacted whole,
+	// 7. Raw host home/user paths (active HOME first so spaces in home paths are redacted whole,
 	//    followed by generic POSIX + Windows patterns), unless preserved for local host-only surfaces.
 	if (options.redactPaths !== false) {
 		const activeHomeRe = buildActiveHomeDirPattern(options.homeDir);
@@ -285,19 +298,10 @@ export function redactCrewText(input: string, options: CrewDlpTextOptions = {}):
 		});
 	}
 
-	// 7. Regulated enclave markings (CUI//, PHI:, ITAR - EdgeLord Floor #12).
-	out = out.replace(REGULATED_CUI_RE, () => {
-		redactionCount += 1;
-		return CREW_DLP_PLACEHOLDERS.regulated;
-	});
-	out = out.replace(REGULATED_PHI_RE, () => {
-		redactionCount += 1;
-		return CREW_DLP_PLACEHOLDERS.regulated;
-	});
-	out = out.replace(REGULATED_ITAR_RE, () => {
-		redactionCount += 1;
-		return CREW_DLP_PLACEHOLDERS.regulated;
-	});
+	// 8. Apply newline flattening policy after line-scoped redactions have completed.
+	if (options.preserveNewlines === false) {
+		out = sanitizeUntrustedText(out, { preserveNewlines: false });
+	}
 
 	return {
 		text: out,

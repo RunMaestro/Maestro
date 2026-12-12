@@ -21,6 +21,10 @@
 
 import * as path from 'path';
 import { PLAYBOOK_UNTRUSTED_HEADER } from '../../shared/crew/constants';
+import {
+	stripHtmlTagsLinear,
+	stripMarkdownImagesAndDangerousLinksLinear,
+} from '../../shared/crew/textSanitize';
 import type {
 	CrewGraphModel,
 	CrewGraphNode,
@@ -37,6 +41,7 @@ import {
 	slugifyPlaybookSegment,
 	writePlaybookFileAtomicNoFollow,
 } from '../playbooks/playbook-store';
+import { readSessionsStoreFile } from '../stores/sessions-store-file';
 import { getSanitizedProjectCodename, redactCrewText } from './dlp-redactor';
 import type { ParsedFlashMobBoard } from './ingestors/board-parser';
 import { sanitizeUntrustedText } from './path-safety';
@@ -50,6 +55,8 @@ export interface ExportCrewDagPlaybookInput extends CrewPlaybookExportRequest {
 	graph: CrewGraphModel | null;
 	/** Optional parsed FlashMob board for richer slice goals & briefs. */
 	board?: ParsedFlashMobBoard | null;
+	/** Optional workspace hash that owns `board` so cross-workspace board context is rejected. */
+	boardWorkspaceHash?: string | null;
 	/** Optional Maestro `userData` directory for registering the Draft Playbook record. */
 	userDataDir?: string;
 	/** Optional explicit platform override for deterministic cross-OS containment tests. */
@@ -73,11 +80,58 @@ const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
 const STRAY_HTML_COMMENT_MARKER_RE = /<!--|-->/g;
 /** Matches any Maestro directive/sentinel token anywhere in untrusted text. */
 const MAESTRO_MARKER_RE = /\bmaestro:[a-z0-9_.-]+(?:[^\n]*)?/gi;
-const MARKDOWN_IMAGE_RE = /!\[[^\]]*\]\([^)]*\)/g;
-const MARKDOWN_REF_IMAGE_RE = /!\[[^\]]*\]\[[^\]]*\]/g;
-const HTML_IMG_RE = /<img\b[^>]*>/gi;
 /** Matches Markdown task-list checkbox lines (`- [ ]`, `* [x]`, `+ [X]`, indented or not). */
 const EMBEDDED_CHECKBOX_LINE_RE = /^(\s*)[-*+]\s+\[[ xX]\](\s*)/;
+
+/**
+ * Strictly O(N) scanner for reference-style Markdown images (`![alt][ref]`) so
+ * repeated malformed `![` runs cannot trigger quadratic regex backtracking.
+ */
+function stripMarkdownRefImagesLinear(input: string): { text: string; strippedCount: number } {
+	if (!input || input.indexOf('![') === -1 || input.indexOf('][') === -1) {
+		return { text: input, strippedCount: 0 };
+	}
+	const len = input.length;
+	const out: string[] = [];
+	let i = 0;
+	let strippedCount = 0;
+	let nextCloseAlt = -1;
+	let noMoreCloseAlt = false;
+	let nextCloseRef = -1;
+	let noMoreCloseRef = false;
+
+	while (i < len) {
+		if (
+			input.charCodeAt(i) === 33 /* ! */ &&
+			i + 1 < len &&
+			input.charCodeAt(i + 1) === 91 /* [ */
+		) {
+			if (!noMoreCloseAlt && nextCloseAlt <= i + 1) {
+				nextCloseAlt = input.indexOf(']', i + 2);
+				if (nextCloseAlt === -1) noMoreCloseAlt = true;
+			}
+			if (
+				!noMoreCloseAlt &&
+				nextCloseAlt + 1 < len &&
+				input.charCodeAt(nextCloseAlt + 1) === 91 /* [ */
+			) {
+				if (!noMoreCloseRef && nextCloseRef <= nextCloseAlt + 1) {
+					nextCloseRef = input.indexOf(']', nextCloseAlt + 2);
+					if (nextCloseRef === -1) noMoreCloseRef = true;
+				}
+				if (!noMoreCloseRef) {
+					out.push('[image removed]');
+					strippedCount += 1;
+					i = nextCloseRef + 1;
+					continue;
+				}
+			}
+		}
+		out.push(input[i]);
+		i += 1;
+	}
+	return { text: out.join(''), strippedCount };
+}
 
 /**
  * Strip HTML comments (iteratively to defeat nested `<!<!---->-- ... -->`),
@@ -132,19 +186,18 @@ export function sanitizePlaybookUntrustedText(
 		return '[directive removed]';
 	});
 
-	// Strip raw Markdown image URLs, reference images, and HTML <img> tags.
-	text = text.replace(MARKDOWN_IMAGE_RE, () => {
-		strippedMarkersCount += 1;
-		return '[image removed]';
-	});
-	text = text.replace(MARKDOWN_REF_IMAGE_RE, () => {
-		strippedMarkersCount += 1;
-		return '[image removed]';
-	});
-	text = text.replace(HTML_IMG_RE, () => {
-		strippedMarkersCount += 1;
-		return '[image removed]';
-	});
+	// Strip raw Markdown image URLs, reference images, dangerous links, and HTML tags in O(N).
+	const mdImagePass = stripMarkdownImagesAndDangerousLinksLinear(text, { mode: 'display' });
+	text = mdImagePass.text;
+	strippedMarkersCount += mdImagePass.blockedCount;
+
+	const refImagePass = stripMarkdownRefImagesLinear(text);
+	text = refImagePass.text;
+	strippedMarkersCount += refImagePass.strippedCount;
+
+	const htmlPass = stripHtmlTagsLinear(text);
+	text = htmlPass.text;
+	strippedMarkersCount += htmlPass.strippedCount;
 
 	if (options.singleLine) {
 		// Flatten to single line and strip leading checkbox/heading markers.
@@ -506,6 +559,18 @@ export function exportCrewDagAsPlaybook(
 		return makeFailure('TASK_NOT_PASSING', eligibility.reason ?? 'Crew task has not passed.');
 	}
 
+	// Enforce strict workspace & slug scoping on optional board context so cross-workspace
+	// boards sharing a slug cannot leak goals or context notes into this export.
+	const boardWsHash =
+		input.boardWorkspaceHash ??
+		(input.board as { workspaceHash?: string } | null | undefined)?.workspaceHash ??
+		null;
+	const boardMatchesTask =
+		Boolean(input.board) &&
+		(!input.task.flashmobSlug || input.board!.slug === input.task.flashmobSlug) &&
+		(!boardWsHash || !input.task.workspaceHash || boardWsHash === input.task.workspaceHash);
+	const scopedBoard = boardMatchesTask ? input.board : null;
+
 	// 3. Build deterministic wave files and validate every filename strictly.
 	const folderSlug = slugifyPlaybookSegment(safeDisplayName, 'crew-playbook', 48);
 	const wavePlans = buildWaveExportPlans(input.graph);
@@ -528,7 +593,7 @@ export function exportCrewDagAsPlaybook(
 			task: input.task,
 			graph: input.graph,
 			wave,
-			board: input.board,
+			board: scopedBoard,
 			sanitized,
 		});
 		totalTasks += rendered.taskCount;
@@ -546,8 +611,24 @@ export function exportCrewDagAsPlaybook(
 	}
 
 	// 4. Validate target containment (even in dryRun when targetFolder/outputPath is provided).
-	const targetFolder = input.targetFolder?.trim() || null;
+	let targetFolder = input.targetFolder?.trim() || null;
 	const outputPath = input.outputPath?.trim() || null;
+
+	// When performing a real save for a Maestro session without an explicit targetFolder/outputPath,
+	// resolve the session's configured Auto Run document folder from maestro-sessions.json before
+	// writing so Draft registration never points at files that were never written to disk.
+	if (!dryRun && !outputPath && !targetFolder && input.sessionId && input.userDataDir) {
+		try {
+			const store = readSessionsStoreFile(input.userDataDir);
+			const matchedSession = store.sessions.find((s) => s.id === input.sessionId);
+			const resolvedFolder = matchedSession?.autoRunFolderPath?.trim() || null;
+			if (resolvedFolder) {
+				targetFolder = resolvedFolder;
+			}
+		} catch {
+			// Fall through to explicit missing-destination failure below.
+		}
+	}
 
 	if (outputPath) {
 		const resolvedOut = path.resolve(outputPath);
@@ -605,7 +686,15 @@ export function exportCrewDagAsPlaybook(
 		};
 	}
 
+	if (!dryRun && !targetFolder) {
+		return makeFailure(
+			'IO_ERROR',
+			'Cannot save Draft Playbook without a destination folder or session Auto Run document root.'
+		);
+	}
+
 	if (targetFolder) {
+		// Preflight every destination path before writing the first file.
 		for (const file of renderedFiles) {
 			const segments = [folderSlug, file.filename];
 			const check = resolveSafePlaybookPath(targetFolder, segments, {
@@ -615,7 +704,10 @@ export function exportCrewDagAsPlaybook(
 			if (!check.ok) {
 				return makeFailure(check.errorCode, check.error);
 			}
-			if (!dryRun) {
+		}
+		if (!dryRun) {
+			for (const file of renderedFiles) {
+				const segments = [folderSlug, file.filename];
 				const writeRes = writePlaybookFileAtomicNoFollow(
 					targetFolder,
 					segments,
@@ -632,7 +724,8 @@ export function exportCrewDagAsPlaybook(
 		}
 	}
 
-	// 5. Register Draft Playbook entry in `<userDataDir>/playbooks/<sessionId>.json` when applicable.
+	// 5. Register Draft Playbook entry in `<userDataDir>/playbooks/<sessionId>.json` ONLY after
+	//    the documents have been written to disk.
 	let playbookId: string | null = null;
 	if (!dryRun && input.sessionId && input.userDataDir) {
 		try {

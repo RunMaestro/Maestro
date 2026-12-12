@@ -192,9 +192,31 @@ function buildStage2PolishPrompt(stage1SummaryJson: string): string {
 	].join('\n');
 }
 
+function hasExactIntegerToken(text: string, value: number): boolean {
+	const escaped = String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	return new RegExp(`(?<![\\d.])${escaped}(?![\\d.])`).test(text);
+}
+
+function checkClaimedKpiMatches(
+	text: string,
+	patterns: readonly RegExp[],
+	expected: number,
+	tolerance = 0
+): boolean {
+	for (const re of patterns) {
+		for (const match of text.matchAll(re)) {
+			const parsed = Number(match[1]);
+			if (!Number.isFinite(parsed) || Math.abs(parsed - expected) > tolerance) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
 /**
- * Verify that an AI-polished narrative did not drop or fabricate key KPI integers
- * from the Stage 1 deterministic digest.
+ * Verify that an AI-polished narrative did not drop, alter, or fabricate key KPI numbers
+ * from the Stage 1 deterministic digest (including zero values, without substring false positives).
  */
 function verifyStandupNumericFidelity(
 	stage1Stats: CrewStandupDigest['stats'],
@@ -208,17 +230,77 @@ function verifyStandupNumericFidelity(
 	const totalItems = polished.sections.reduce((acc, s) => acc + s.items.length, 0);
 	if (totalItems === 0) return false;
 
-	// If Stage 1 has non-zero audited VV, open pushbacks, or active anomalies, those exact
-	// numbers must still be reflected truthfully (never silently erased to 0).
-	if (stage1Stats.openPushbacks > 0 && !combinedText.includes(String(stage1Stats.openPushbacks))) {
+	// If Stage 1 has non-zero open pushbacks or active anomalies, those exact whole-number tokens
+	// must still be reflected truthfully (never matched as a substring of e.g. "10" for 1).
+	if (
+		stage1Stats.openPushbacks > 0 &&
+		!hasExactIntegerToken(combinedText, stage1Stats.openPushbacks)
+	) {
 		return false;
 	}
 	if (
 		stage1Stats.activeAnomalies > 0 &&
-		!combinedText.includes(String(stage1Stats.activeAnomalies))
+		!hasExactIntegerToken(combinedText, stage1Stats.activeAnomalies)
 	) {
 		return false;
 	}
+
+	// Validate every explicit KPI claim (including zero values!) so e.g. "10 open pushbacks"
+	// or "99 watchdog flags" when actual is 1 / 0 is strictly rejected.
+	const kpiChecks: Array<{ patterns: RegExp[]; expected: number; tolerance?: number }> = [
+		{
+			patterns: [
+				/(?<![\d.])(\d+)\s+(?:open\s+)?pushbacks?\b/gi,
+				/\bopen\s+pushbacks?\s*[:=-]\s*(\d+)(?![\d.])/gi,
+			],
+			expected: stage1Stats.openPushbacks,
+		},
+		{
+			patterns: [
+				/(?<![\d.])(\d+)\s+(?:active\s+)?(?:watchdog\s+)?(?:flags?|anomal(?:y|ies)|alerts?)\b/gi,
+				/\b(?:watchdog\s+flags?|active\s+anomalies)\s*[:=-]\s*(\d+)(?![\d.])/gi,
+			],
+			expected: stage1Stats.activeAnomalies,
+		},
+		{
+			patterns: [
+				/(?<![\d.])(\d+)\s+verified\s+slices?\b/gi,
+				/\bverified\s+slices?\s*[:=-]\s*(\d+)(?![\d.])/gi,
+			],
+			expected: stage1Stats.verifiedSlices,
+		},
+		{
+			patterns: [
+				/(?<![\d.])(\d+(?:\.\d+)?)\s*(?:audited\s+)?VV\b/gi,
+				/\baudited\s+VV\s*[:=-]\s*(\d+(?:\.\d+)?)(?![\d.])/gi,
+			],
+			expected: stage1Stats.auditedVvDelta,
+			tolerance: 0.05,
+		},
+		{
+			patterns: [
+				/(?<![\d.])(\d+)\s+(?:open\s+)?critical\s+risks?\b/gi,
+				/\bopen\s+critical\s+risks?\s*[:=-]\s*(\d+)(?![\d.])/gi,
+			],
+			expected: stage1Stats.openCriticalRisks,
+		},
+		{
+			patterns: [
+				/(?<![\d.])(\d+)\s+completed\s+efforts?\b/gi,
+				/\bcompleted\s+efforts?\s*[:=-]\s*(\d+)(?![\d.])/gi,
+			],
+			expected: stage1Stats.completedEfforts,
+		},
+	];
+
+	for (const check of kpiChecks) {
+		if (
+			!checkClaimedKpiMatches(combinedText, check.patterns, check.expected, check.tolerance ?? 0)
+		) {
+			return false;
+		}
+	}
+
 	return true;
 }
 
@@ -324,7 +406,9 @@ export async function generateStandupDigest(
 			if (candidate.timestampMs < windowStartMs || candidate.timestampMs > windowEndMs) {
 				continue;
 			}
-			const key = candidate.effortId ?? `${candidate.workspaceHash}:${candidate.effortTitle}`;
+			const key = candidate.effortId
+				? `${candidate.workspaceHash}:${candidate.effortId}`
+				: `${candidate.workspaceHash}:${candidate.effortTitle}`;
 			const existing = effortMap.get(key) ?? {
 				effortId: candidate.effortId ?? key,
 				title: candidate.effortTitle,
@@ -346,6 +430,12 @@ export async function generateStandupDigest(
 	// Filter ledger efforts for enclave safety and completed count in window.
 	let regulatedWithheldCount = unified.reconciliation.regulatedEffortsWithheldCount;
 	let completedEfforts = 0;
+	const withheldWorkspaceHashes = new Set<string>();
+	for (const h of input.ledger?.withheldRegulatedWorkspaceHashes ?? []) {
+		if (typeof h === 'string' && h.trim().length > 0) {
+			withheldWorkspaceHashes.add(h.trim());
+		}
+	}
 	const effortCompartmentById = new Map<
 		string,
 		{ enclaveId: string | null; compliancePosture: string | null }
@@ -362,12 +452,17 @@ export async function generateStandupDigest(
 			const effectivePosture = team?.compliancePosture ?? null;
 			const compartment = { enclaveId: effectiveEnclave, compliancePosture: effectivePosture };
 			effortCompartmentById.set(effort.effortId, compartment);
-			const existingCompartments = workspaceCompartments.get(effort.workspaceHash) ?? [];
-			existingCompartments.push(compartment);
-			workspaceCompartments.set(effort.workspaceHash, existingCompartments);
+			if (effort.workspaceHash) {
+				const existingCompartments = workspaceCompartments.get(effort.workspaceHash) ?? [];
+				existingCompartments.push(compartment);
+				workspaceCompartments.set(effort.workspaceHash, existingCompartments);
+			}
 
 			if (!isCompartmentAllowed(compartment, enclaveId)) {
 				regulatedWithheldCount += 1;
+				if (effort.workspaceHash) {
+					withheldWorkspaceHashes.add(effort.workspaceHash);
+				}
 				continue;
 			}
 			if (workspaceScope === 'current') {
@@ -406,6 +501,9 @@ export async function generateStandupDigest(
 			const wsComps = workspaceCompartments.get(record.workspaceHash);
 			if (wsComps && wsComps.length > 0) {
 				return wsComps.some((c) => isCompartmentAllowed(c, enclaveId));
+			}
+			if (withheldWorkspaceHashes.has(record.workspaceHash)) {
+				return false;
 			}
 		}
 		// Fail closed when an enclave compartment is active: commercial / untagged items
@@ -511,8 +609,24 @@ export async function generateStandupDigest(
 		}
 		return true;
 	});
+	const taskById = new Map((input.tasks ?? []).map((t) => [t.taskId, t]));
 	const scopedTaskIds = new Set(scopedTasks.map((t) => t.taskId));
 	const hasExplicitTasksList = input.tasks !== undefined;
+	const matchesGraphWorkspacePrefix = (taskId: string, wsHash: string): boolean =>
+		taskId.startsWith(`${wsHash}:`) ||
+		taskId.startsWith(`flashmob:${wsHash}:`) ||
+		taskId.startsWith(`board:${wsHash}:`);
+	const extractGraphWorkspaceHash = (taskId: string): string | null => {
+		const task = taskById.get(taskId);
+		if (task?.workspaceHash) return task.workspaceHash;
+		for (const ws of withheldWorkspaceHashes) {
+			if (matchesGraphWorkspacePrefix(taskId, ws)) return ws;
+		}
+		for (const ws of workspaceCompartments.keys()) {
+			if (matchesGraphWorkspacePrefix(taskId, ws)) return ws;
+		}
+		return null;
+	};
 	const nextUpSlices: CrewStandupNextSlice[] = [];
 	const seenSliceKeys = new Set<string>();
 	const pendingNodeStatuses = new Set([
@@ -524,6 +638,21 @@ export async function generateStandupDigest(
 		'blocked',
 	]);
 	for (const graph of input.graphs ?? []) {
+		// Enforce regulated compartment wall on graphs in EVERY scope (including commercial all-workspaces).
+		const graphTask = taskById.get(graph.taskId);
+		const graphWsHash = extractGraphWorkspaceHash(graph.taskId);
+		if (
+			!isRecordAllowedByEnclave({
+				effortId: graphTask?.effortId ?? null,
+				workspaceHash: graphWsHash,
+			})
+		) {
+			continue;
+		}
+		if (hasExplicitTasksList && graphTask && !scopedTaskIds.has(graph.taskId)) {
+			continue;
+		}
+
 		if (workspaceScope === 'current') {
 			if (!workspaceHash) continue;
 			if (hasExplicitTasksList) {
@@ -531,10 +660,7 @@ export async function generateStandupDigest(
 				if (!scopedTaskIds.has(graph.taskId)) {
 					continue;
 				}
-			} else if (
-				!graph.taskId.startsWith(`${workspaceHash}:`) &&
-				!graph.taskId.startsWith(`flashmob:${workspaceHash}:`)
-			) {
+			} else if (!matchesGraphWorkspacePrefix(graph.taskId, workspaceHash)) {
 				continue;
 			}
 		} else if (enclaveId !== null) {
@@ -542,10 +668,7 @@ export async function generateStandupDigest(
 				continue;
 			}
 			if (!hasExplicitTasksList) {
-				const matchedWs = Array.from(workspaceCompartments.keys()).find(
-					(ws) => graph.taskId.startsWith(`${ws}:`) || graph.taskId.startsWith(`flashmob:${ws}:`)
-				);
-				if (!matchedWs || !isRecordAllowedByEnclave({ workspaceHash: matchedWs })) {
+				if (!graphWsHash || !isRecordAllowedByEnclave({ workspaceHash: graphWsHash })) {
 					continue;
 				}
 			}
@@ -711,40 +834,41 @@ export async function generateStandupDigest(
 			aiFallbackReason =
 				'AI polish unavailable in this runtime; returned $0 deterministic standup.';
 		} else {
-			let resolvedProvider = deps.provider && deps.provider !== 'auto' ? deps.provider : null;
-			if (!resolvedProvider && deps.resolveProvider) {
-				const dynamicPick = await deps.resolveProvider();
-				if (
-					typeof dynamicPick === 'string' &&
-					dynamicPick.trim().length > 0 &&
-					dynamicPick.trim() !== 'auto'
-				) {
-					resolvedProvider = dynamicPick.trim();
+			let emptyIsolatedTmpDir: string | null = null;
+			try {
+				let resolvedProvider = deps.provider && deps.provider !== 'auto' ? deps.provider : null;
+				if (!resolvedProvider && deps.resolveProvider) {
+					const dynamicPick = await deps.resolveProvider();
+					if (
+						typeof dynamicPick === 'string' &&
+						dynamicPick.trim().length > 0 &&
+						dynamicPick.trim() !== 'auto'
+					) {
+						resolvedProvider = dynamicPick.trim();
+					}
 				}
-			}
-			if (!resolvedProvider && deps.agentDetector) {
-				const resolved = await resolveSynopsisProvider('auto', deps.agentDetector);
-				if ('error' in resolved) {
-					aiFallbackReason = resolved.error;
-				} else {
-					resolvedProvider = resolved.provider;
+				if (!resolvedProvider && deps.agentDetector) {
+					const resolved = await resolveSynopsisProvider('auto', deps.agentDetector);
+					if ('error' in resolved) {
+						aiFallbackReason = resolved.error;
+					} else {
+						resolvedProvider = resolved.provider;
+					}
 				}
-			}
-			if (!resolvedProvider && deps.preferredProviders && deps.preferredProviders.length > 0) {
-				const cleaned = deps.preferredProviders
-					.map((p) => (typeof p === 'string' ? p.trim() : ''))
-					.filter((p) => p.length > 0 && p !== 'auto');
-				resolvedProvider = pickFirstAvailableProvider(cleaned) ?? cleaned[0] ?? null;
-			}
-			if (!resolvedProvider && deps.groomContextFn && !aiFallbackReason) {
-				// Pass `'auto'` instead of hardcoding `'claude-code'` so user/session
-				// provider adapters (Codex, Gemini, Grok, OpenCode, Local) resolve dynamically.
-				resolvedProvider = 'auto';
-			}
+				if (!resolvedProvider && deps.preferredProviders && deps.preferredProviders.length > 0) {
+					const cleaned = deps.preferredProviders
+						.map((p) => (typeof p === 'string' ? p.trim() : ''))
+						.filter((p) => p.length > 0 && p !== 'auto');
+					resolvedProvider = pickFirstAvailableProvider(cleaned) ?? cleaned[0] ?? null;
+				}
+				if (!resolvedProvider && deps.groomContextFn && !aiFallbackReason) {
+					// Pass `'auto'` instead of hardcoding `'claude-code'` so user/session
+					// provider adapters (Codex, Gemini, Grok, OpenCode, Local) resolve dynamically.
+					resolvedProvider = 'auto';
+				}
 
-			if (resolvedProvider && !aiFallbackReason) {
-				const emptyIsolatedTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-crew-standup-'));
-				try {
+				if (resolvedProvider && !aiFallbackReason) {
+					emptyIsolatedTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-crew-standup-'));
 					const stage1DataForPrompt = JSON.stringify({
 						sinceWindow,
 						stats,
@@ -798,12 +922,14 @@ export async function generateStandupDigest(
 							}
 						}
 					}
-				} catch (err) {
-					aiFallbackReason =
-						err instanceof Error
-							? err.message
-							: 'Zero-tool AI polish threw an error; fell back to $0 deterministic standup.';
-				} finally {
+				}
+			} catch (err) {
+				aiFallbackReason =
+					err instanceof Error
+						? err.message
+						: 'Zero-tool AI polish threw an error; fell back to $0 deterministic standup.';
+			} finally {
+				if (emptyIsolatedTmpDir !== null) {
 					try {
 						fs.rmSync(emptyIsolatedTmpDir, { recursive: true, force: true });
 					} catch {

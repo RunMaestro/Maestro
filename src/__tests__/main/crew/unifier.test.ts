@@ -1187,6 +1187,309 @@ describe('Crew Telemetry Unifier (3-tier + intra-Tier-C dedup & INV-14)', () => 
 		expect(Object.keys(emptyScoped.byPersona)).toHaveLength(0);
 	});
 
+	it('gates watched regulated workspaces, requires session ID for Tier C2 dedup, keeps uncounted fast_runs budgets, scopes Tier A/B slice dedup by workspace, excludes retried board slices from VV, and counts wave retry+reject waste once', () => {
+		const fixedNowMs = 1_710_000_000_000;
+		const ledger = makeEmptyLedger({
+			withheldRegulatedWorkspaceHashes: ['ws-reg'],
+			efforts: [
+				{
+					effortId: 'eff-a',
+					title: 'Workspace A Effort',
+					domain: 'core',
+					status: 'active',
+					northStar: 'Ship A',
+					workspaceLabel: 'repo-a',
+					workspaceHash: 'ws-a',
+					budgetCapUsd: 20,
+					spentUsd: 2,
+					tokensInput: 0,
+					tokensOutput: 0,
+					tokensCacheRead: 0,
+					cacheSavingsUsd: null,
+					verifiedValueVv: 10,
+					activePersona: 'neckbeard',
+					activeHarness: 'claude',
+					latestReleaseVersion: null,
+					latestReleaseVerdict: null,
+					teamId: null,
+					enclaveId: null,
+					createdAtMs: fixedNowMs - 10_000,
+					updatedAtMs: fixedNowMs - 1_000,
+				},
+			],
+			runs: [
+				{
+					runId: 'run-fast-uncounted',
+					effortId: 'eff-a',
+					personaId: 'neckbeard',
+					harnessType: 'claude',
+					harnessSessionRef: null,
+					sliceId: 's-fast',
+					status: 'completed',
+					startedAtMs: fixedNowMs - 9_000,
+					endedAtMs: fixedNowMs - 8_000,
+					exitCode: 0,
+					workflowMode: 'fast',
+				},
+			],
+			personaRunStats: [
+				{
+					statId: 1,
+					idempotencyKey: 'k-a-p2a',
+					effortId: 'eff-a',
+					runId: null,
+					personaId: 'neckbeard',
+					harnessType: 'claude',
+					milestoneId: null,
+					currentFocus: 'P2-A in ws-a',
+					sliceId: 'P2-A',
+					workflowMode: 'standard',
+					tokensInput: 1_000,
+					tokensOutput: 500,
+					tokensCacheRead: 0,
+					tokensCacheWrite: 0,
+					costUsd: 0.5,
+					cacheSavingsUsd: null,
+					durationMs: 2_000,
+					latencyP95Ms: null,
+					rawVerifiedValueVv: 6,
+					effectiveVerifiedValueVv: 6,
+					acceptedBy: 'rainmaker',
+					gatePassed: true,
+					isRetryChurn: false,
+					bloatCutUsd: 0,
+					slicesVerified: 0,
+					frictionRemoved: 0,
+					vectorsBlocked: 0,
+					openCriticalRisks: 0,
+					createdAtMs: fixedNowMs - 5_000,
+				},
+			],
+			// fast_runs linked to run-fast-uncounted (which has NO counted personaRunStats cost!) -> MUST count $3.00
+			fastRuns: [
+				{
+					fastRunId: 'fr-uncounted',
+					effortId: 'eff-a',
+					runId: 'run-fast-uncounted',
+					personaId: 'neckbeard',
+					route: 'go_fast',
+					adoptionState: null,
+					budgetSpentUsd: 3.0,
+					createdAtMs: fixedNowMs - 8_000,
+				},
+			],
+			// Tier C2 session B shares harness/workspace/persona with Maestro session A, but has a DIFFERENT sessionKey -> MUST NOT drop!
+			harnessSessionsCache: [
+				{
+					sessionKey: 'sess-B',
+					harnessType: 'claude',
+					workspaceLabel: 'repo-a',
+					workspaceHash: 'ws-a',
+					effortId: null,
+					attributedPersonas: ['hipster'],
+					tokensInput: 2_000,
+					tokensOutput: 500,
+					tokensCacheRead: 0,
+					tokensCacheWrite: 0,
+					costUsd: 0.25,
+					updatedAtMs: fixedNowMs - 4_000,
+				},
+			],
+		});
+
+		const maestroStats = makeEmptyMaestroStats({
+			attributedTurns: [
+				{
+					maestroTurnKey: 'm-sess-A',
+					queryEventId: 'q-A',
+					sessionId: 'sess-A',
+					tabId: 'tab-1',
+					workspaceHash: 'ws-a',
+					workspaceLabel: 'repo-a',
+					agentType: 'claude',
+					source: 'user',
+					personaId: 'hipster',
+					attributionId: 'attr-A',
+					attributionSource: 'slash_command',
+					sourceTier: 'C',
+					vvLabel: 'Unverified / Pending Gate',
+					verifiedValueVv: 0,
+					gatePassed: false,
+					acceptedBy: null,
+					startTimeMs: fixedNowMs - 6_000,
+					durationMs: 1_000,
+					tokensInput: 1_000,
+					tokensOutput: 200,
+					tokensCacheRead: 0,
+					tokensCacheWrite: 0,
+					costUsd: 0.1,
+					isPriced: true,
+				},
+			],
+		});
+
+		const result = unifyCrewTelemetry({
+			ledger,
+			maestroStats,
+			workspaces: [
+				// Regulated workspace withheld by ledger -> MUST be excluded from commercial all-workspaces report!
+				{
+					workspaceHash: 'ws-reg',
+					workspaceLabel: 'classified-repo',
+					waveTelemetry: [
+						{
+							recordedAtMs: fixedNowMs - 3_000,
+							flashmobSlug: 'secret-mob',
+							waveNumber: 1,
+							sliceId: 'S-SEC',
+							personaId: 'cipherpunk',
+							lane: 'build',
+							checkerHandle: 'edgelord',
+							workerModelFamily: 'claude',
+							checkerModelFamily: 'openai',
+							latencyMs: 1_000,
+							retryCount: 0,
+							checkerVerdict: 'pass',
+							tokensInput: 9_000,
+							tokensOutput: 1_000,
+							tokensCacheRead: 0,
+							estimatedCostUsd: 4.0,
+							filesOwnedCount: 1,
+						},
+					],
+				},
+				// Workspace B has its own P2-A wave (must NOT be suppressed by ws-a's P2-A or enrich ws-a's candidate)
+				// AND a retry+reject wave event (billable tokens counted ONCE as waste, not 200%)
+				// AND a retried standalone board slice with signed VV tag (must yield 0.0 VV!)
+				{
+					workspaceHash: 'ws-b',
+					workspaceLabel: 'repo-b',
+					boards: [
+						{
+							slug: 'retried-board',
+							boardPath: 'board.md',
+							planPath: null,
+							plan: {
+								slug: 'retried-board',
+								title: 'Retried Feature',
+								goal: 'Test',
+								waves: 1,
+							},
+							roster: [
+								{ handle: 'edgelord-w', role: 'worker', kind: 'worker' },
+								{ handle: 'propellerhead-v', role: 'verifier', kind: 'verifier' },
+							],
+							briefs: {
+								'edgelord-w': {
+									handle: 'edgelord-w',
+									personaName: 'edgelord',
+									goal: 'Fix bug',
+									ownedPaths: ['src/a.ts'],
+									checkedPaths: [],
+									mustNotTouchPaths: [],
+									checksWorkers: [],
+								},
+							},
+							posts: [
+								{
+									postNumber: 2,
+									from: 'propellerhead-v',
+									to: 'edgelord-w',
+									body: 'REJECTED: missing edge case',
+									wireTags: [],
+									verdict: 'reject',
+									explicitVvAward: null,
+									rawHtmlStrippedCount: 0,
+									externalImagesBlockedCount: 0,
+								},
+								{
+									postNumber: 3,
+									from: 'propellerhead-v',
+									to: 'edgelord-w',
+									body: 'PASS vv=7.5 signed_by=rainmaker',
+									wireTags: [],
+									verdict: 'pass',
+									explicitVvAward: { vv: 7.5, acceptedBy: 'rainmaker' },
+									rawHtmlStrippedCount: 0,
+									externalImagesBlockedCount: 0,
+								},
+							],
+							reviewRoundsByWorker: { 'edgelord-w': 2 },
+							pushbacks: [],
+							auditGates: {
+								disjointOwnership: 'pass',
+								verified1to4: 'pass',
+								idempotentBoard: 'pass',
+							},
+							updatedAtMs: fixedNowMs - 2_000,
+							truncatedToLiveTail: false,
+							warnings: [],
+						},
+					],
+					waveTelemetry: [
+						{
+							recordedAtMs: fixedNowMs - 3_000,
+							flashmobSlug: 'mob-b',
+							waveNumber: 1,
+							sliceId: 'P2-A',
+							personaId: 'neckbeard',
+							lane: 'build',
+							checkerHandle: 'hipster',
+							workerModelFamily: 'claude',
+							checkerModelFamily: 'openai',
+							latencyMs: 1_000,
+							retryCount: 0,
+							checkerVerdict: 'pass',
+							tokensInput: 800,
+							tokensOutput: 200,
+							tokensCacheRead: 0,
+							estimatedCostUsd: 0.4,
+							filesOwnedCount: 1,
+						},
+						{
+							recordedAtMs: fixedNowMs - 2_000,
+							flashmobSlug: 'mob-b',
+							waveNumber: 2,
+							sliceId: 'RETRY-REJECT',
+							personaId: 'storyteller',
+							lane: 'build',
+							checkerHandle: 'edgelord',
+							workerModelFamily: 'claude',
+							checkerModelFamily: 'openai',
+							latencyMs: 1_000,
+							retryCount: 1,
+							checkerVerdict: 'reject',
+							tokensInput: 70,
+							tokensOutput: 30,
+							tokensCacheRead: 0,
+							estimatedCostUsd: 0.05,
+							filesOwnedCount: 1,
+						},
+					],
+				},
+			],
+			allWorkspaces: true,
+			nowMs: fixedNowMs,
+		});
+
+		// 1. Regulated watched workspace excluded
+		expect(result.byPersona.cipherpunk).toBeUndefined();
+		// 2. Session B NOT dropped by Session A
+		expect(result.byPersona.hipster.auditedMetrics.grossTokens).toBe(3_700);
+		expect(result.byPersona.hipster.auditedMetrics.totalCostUsd).toBe(0.35);
+		expect(result.reconciliation.intraTierCDedupedSessions).toBe(0);
+		// 3. Uncounted fast_runs budget ($3.00) counted, NOT suppressed; ws-b P2-A ($0.40) also preserved (NOT suppressed by ws-a)
+		expect(result.reconciliation.fastRunBudgetSpentUsd).toBe(3.0);
+		expect(result.byPersona.neckbeard.auditedMetrics.totalCostUsd).toBe(3.9);
+		const wsACand = result.byPersona.neckbeard.candidates.find((c) => c.workspaceHash === 'ws-a');
+		expect(wsACand?.checkerHandle).toBeNull();
+		// 4. Retried standalone board slice keeps verification/retry history but yields 0.0 audited VV
+		expect(result.byPersona.edgelord.auditedMetrics.verifiedRunsCount).toBe(1);
+		expect(result.byPersona.edgelord.auditedMetrics.totalAuditedVv).toBe(0);
+		// 5. Wave retry+reject counts 100 billable tokens ONCE as retry waste (100%, never 200%)
+		expect(result.byPersona.storyteller.auditedMetrics.retryTokenWastePct).toBe(100);
+	});
+
 	it('remains 100% Electron-free and dash-clean', () => {
 		const source = readFileSync(resolve('src/main/crew/unifier.ts'), 'utf8');
 		expect(source).not.toMatch(/\bfrom\s+['"]electron['"]/);

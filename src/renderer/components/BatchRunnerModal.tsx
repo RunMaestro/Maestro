@@ -49,7 +49,7 @@ import { GoalConfigPanel } from './GoalConfigPanel';
 import { ToggleButtonGroup } from './ToggleButtonGroup';
 import { WorktreeRunSection } from './WorktreeRunSection';
 import { applyCrewDraftPreamble, CrewSquadDraftPicker } from './Crew/CrewSquadDraftPicker';
-import { useCrewStore } from '../stores/crewStore';
+import type { CrewSquadDraft } from '../../shared/crew/types';
 import {
 	ScheduleRunSection,
 	fromDateTimeLocalValue,
@@ -305,6 +305,9 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 	// circular call-order problem. See useTaskSelectionRecommendation.ts.
 	const [taskSelectionMode, setTaskSelectionMode] = useState<TaskSelectionMode>('task');
 	const initialTaskSelectionModeRef = useRef<TaskSelectionMode>('task');
+	// Crew squad draft scoped strictly to this Batch Runner modal (never reads or mutates
+	// the interactive composer's shared `crewStore.activeDraft`).
+	const [batchCrewDraft, setBatchCrewDraft] = useState<CrewSquadDraft | null>(null);
 
 	// Goal-Driven Auto Run: tab, goal, exit criteria, max iterations, and
 	// debounced persistence back onto the session.
@@ -596,6 +599,14 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 
 		onSave(prompt);
 
+		const crewDraftPreamble =
+			useSettingsStore.getState().encoreFeatures.crew === true
+				? batchCrewDraft?.preamble?.trim() || null
+				: null;
+		const effectiveScheduledPrompt = crewDraftPreamble
+			? applyCrewDraftPreamble(prompt, crewDraftPreamble)
+			: prompt;
+
 		const validDocuments = documents.filter((doc) => !doc.isMissing);
 		if (validDocuments.length === 0) return;
 
@@ -609,7 +620,7 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 				autoRun: {
 					documents: validDocuments.map((doc) => joinPath(folderPath, `${doc.filename}.md`)),
 					reset_on_completion: validDocuments.map((doc) => doc.resetOnCompletion),
-					prompt,
+					prompt: effectiveScheduledPrompt,
 					loop_enabled: loopEnabled,
 					...(loopEnabled && maxLoops ? { max_loops: maxLoops } : {}),
 					...(runModel && { model: runModel }),
@@ -676,7 +687,7 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 
 		const crewDraftPreamble =
 			useSettingsStore.getState().encoreFeatures.crew === true
-				? useCrewStore.getState().activeDraft?.preamble?.trim() || null
+				? batchCrewDraft?.preamble?.trim() || null
 				: null;
 		const effectiveBatchPrompt = crewDraftPreamble
 			? applyCrewDraftPreamble(prompt, crewDraftPreamble)
@@ -685,11 +696,13 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 		// Build config (worktree configuration is now managed separately via WorktreeConfigModal).
 		// The presence of `goalConfig` is the discriminator the engine uses to route to the
 		// goal runner; in goal mode there are no documents and no loop/task-selection semantics.
+		// Carry any local Crew draft preamble on `config.prompt` so useGoalRunner prepends it
+		// cleanly ahead of the goal template without mutating the goal text itself.
 		const config: BatchRunConfig =
 			autoRunMode === 'goal'
 				? {
 						documents: [],
-						prompt: effectiveBatchPrompt,
+						prompt: crewDraftPreamble ?? '',
 						loopEnabled: false,
 						maxLoops: null,
 						goalConfig: { goal: goal.trim(), exitCriteria: exitCriteria.trim(), maxIterations },
@@ -1112,8 +1125,14 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 						/>
 					)}
 
-					{/* Crew Squad Draft Picker (Encore-gated on crew; attached seamlessly when Auto Run starts) */}
-					<CrewSquadDraftPicker theme={theme} surface="batch-section" />
+					{/* Crew Squad Draft Picker (Encore-gated on crew; scoped locally to this Auto Run) */}
+					<CrewSquadDraftPicker
+						theme={theme}
+						surface="batch-section"
+						isolated
+						draft={batchCrewDraft}
+						onDraftChange={setBatchCrewDraft}
+					/>
 
 					{/* Spec-Driven config: Fresh-context selector + Agent Prompt. Hidden in
 					    goal mode, where the agent prompt is built internally by the goal

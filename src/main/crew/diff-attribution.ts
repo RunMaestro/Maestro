@@ -729,23 +729,28 @@ function buildBoardOwnershipClaims(
 ): BoardOwnershipClaim[] {
 	const claims: BoardOwnershipClaim[] = [];
 
-	// Index wave telemetry verifier verdicts by (slug, sliceId, personaId)
+	// Index wave telemetry verifier verdicts by (slug, sliceId, personaId), keeping the newest event.
 	const waveVerifierMap = new Map<
 		string,
-		{ verifierPersonaId: string; verdict: CrewDiffVerifierVerdict }
+		{ verifierPersonaId: string; verdict: CrewDiffVerifierVerdict; recordedAtMs: number }
 	>();
 	for (const ev of waveTelemetry) {
 		const writer = normalizePersonaToken(ev.personaId);
 		const checker = normalizePersonaToken(ev.checkerHandle);
 		if (!writer || !checker || writer === checker) continue;
 		const key = `${ev.flashmobSlug}::${ev.sliceId}::${writer}`;
+		const recordedAtMs = Number.isFinite(ev.recordedAtMs) ? ev.recordedAtMs : 0;
+		const existing = waveVerifierMap.get(key);
+		if (existing && recordedAtMs <= existing.recordedAtMs) {
+			continue;
+		}
 		const verdict: CrewDiffVerifierVerdict =
 			ev.checkerVerdict === 'pass'
 				? 'pass'
 				: ev.checkerVerdict === 'reject' || ev.checkerVerdict === 'error'
 					? 'reject'
 					: 'pending';
-		waveVerifierMap.set(key, { verifierPersonaId: checker, verdict });
+		waveVerifierMap.set(key, { verifierPersonaId: checker, verdict, recordedAtMs });
 	}
 
 	for (const board of boards) {
@@ -1012,12 +1017,12 @@ function buildVerifiedLedgerIndex(
 
 		const focusPaths = extractCanonicalPathsFromFocus(stat.currentFocus);
 		const sliceId = stat.sliceId ?? linkedRun?.sliceId ?? null;
-		if (sliceId || focusPaths.length > 0) {
+		if (focusPaths.length > 0) {
 			const psList = pathAndSliceMatchesByPersona.get(personaId) ?? [];
 			psList.push({ sliceId, focusPaths, receiptRef });
 			pathAndSliceMatchesByPersona.set(personaId, psList);
 		} else if (shaCandidates.size === 0 && stat.createdAtMs > 0) {
-			// Record exists with timestamp only (no commitSha, no canonical path/slice).
+			// Record exists with no commitSha and no canonical file path evidence.
 			hasTimestampOnlyRecords = true;
 		}
 	}
@@ -1158,7 +1163,11 @@ export async function resolveDiffAttribution(
 				verifierVerdict: null,
 				receiptRef: null,
 				commitSha: gitHit?.commit.commitSha ?? null,
-				commitSubject: gitHit ? sanitizeTrailerText(gitHit.commit.subject, 200) : null,
+				commitSubject: gitHit
+					? sanitized
+						? '[REDACTED_SUBJECT]'
+						: sanitizeTrailerText(gitHit.commit.subject, 200)
+					: null,
 				unattributedReason: 'ambiguous_multi_owner',
 			};
 			continue;
@@ -1187,13 +1196,12 @@ export async function resolveDiffAttribution(
 				}
 			}
 
-			// Check 1B: Canonical repo-relative path or sliceId match in Tier A ledger
+			// Check 1B: Canonical repo-relative path match in Tier A ledger (requires file or
+			// commitSha evidence; bare sliceId equality alone is insufficient across efforts).
 			if (!matchedLedgerReceipt) {
 				const psEntries = ledgerIndex.pathAndSliceMatchesByPersona.get(author) ?? [];
-				const hit = psEntries.find(
-					(entry) =>
-						(soleBoardClaim.sliceId !== null && entry.sliceId === soleBoardClaim.sliceId) ||
-						entry.focusPaths.some((fp) => fp === relPath || matchesOwnershipPath(relPath, fp))
+				const hit = psEntries.find((entry) =>
+					entry.focusPaths.some((fp) => fp === relPath || matchesOwnershipPath(relPath, fp))
 				);
 				if (hit) {
 					matchedLedgerReceipt = hit.receiptRef;

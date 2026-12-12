@@ -37,6 +37,7 @@ import {
 	sanitizeRemoteResult,
 } from './bridgeDenyList';
 import { withHostAgentEnv } from './remoteSpawnEnv';
+import { CREW_AGENT_BLOCKED_IPC_CHANNELS } from '../../../shared/crew/ipc';
 
 const LOG_CONTEXT = 'WebServer:Bridge';
 
@@ -247,25 +248,11 @@ export async function handleBridgeInvoke<
 	}
 
 	// EdgeLord Floor #6 & Floor #9 (P0): Agent-spawned CLI clients (`hostCallerRuns.isRunClient(client)`)
-	// MUST NEVER self-approve Crew pushbacks, mutate rigor/autonomy posture, or export playbooks.
+	// MUST NEVER self-approve Crew pushbacks, mutate rigor/autonomy posture, acknowledge watchdog alerts,
+	// cancel user Crew setup, or export playbooks.
 	if (
 		hostCallerRuns.isRunClient(client) &&
-		[
-			'crew:pushback-resolve',
-			'crew:posture-set',
-			'crew:rigor-set',
-			'crew:autonomy-set',
-			'crew:export-playbook',
-			'crew:pack-opt-in',
-			'crew:pack-opt-out',
-			'crew:setup-install',
-			'crew:setup-update',
-			'crew:setup-preview',
-			'crew:settings-set',
-			'crew:roster-action',
-			'crew:model-profile-update',
-			'crew:model-profile-reset',
-		].includes(channel)
+		(CREW_AGENT_BLOCKED_IPC_CHANNELS as readonly string[]).includes(channel)
 	) {
 		logger.warn(
 			`Refused agent-caller Crew mutation "${channel}" from ${client.id} (POLICY_DENIED)`,

@@ -104,8 +104,29 @@ export function CrewYearbookModal({
 	const [sanitized, setSanitized] = useState<boolean>(true);
 	const [includeBlooper, setIncludeBlooper] = useState<boolean>(banterEnabled);
 
-	const [review, setReview] = useState<CrewExecutiveReview | null>(initialReview);
-	const [yearbook, setYearbook] = useState<CrewYearbookCard | null>(initialYearbook);
+	const waitingForCurrentWorkspace = scope === 'current' && !workspaceHash;
+	const reportRequestKey = `${mode}::${horizon}::${scope}::${scope === 'all' ? 'all' : (workspaceHash ?? '')}::${sanitized ? '1' : '0'}::${mode === 'yearbook' ? (banterEnabled && includeBlooper ? '1' : '0') : '0'}`;
+
+	const [reviewState, setReviewState] = useState<{
+		key: string;
+		data: CrewExecutiveReview;
+	} | null>(() => (initialReview ? { key: reportRequestKey, data: initialReview } : null));
+	const [yearbookState, setYearbookState] = useState<{
+		key: string;
+		data: CrewYearbookCard;
+	} | null>(() => (initialYearbook ? { key: reportRequestKey, data: initialYearbook } : null));
+	const review = initialReview
+		? initialReview
+		: reviewState?.key === reportRequestKey
+			? reviewState.data
+			: null;
+	const yearbook = initialYearbook
+		? initialYearbook
+		: yearbookState?.key === reportRequestKey
+			? yearbookState.data
+			: null;
+	const activeReport = mode === 'review' ? review : yearbook;
+	const isRedactionVerified = Boolean(sanitized && activeReport && activeReport.sanitized === true);
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const reqIdRef = useRef(0);
@@ -113,7 +134,14 @@ export function CrewYearbookModal({
 	const loadData = useCallback(async () => {
 		const bridge = window.maestro?.crew;
 		if (!bridge) return;
+		if (waitingForCurrentWorkspace) {
+			reqIdRef.current += 1;
+			setLoading(false);
+			setError(null);
+			return;
+		}
 		const reqId = ++reqIdRef.current;
+		const reqKey = reportRequestKey;
 		setLoading(true);
 		setError(null);
 		try {
@@ -126,7 +154,7 @@ export function CrewYearbookModal({
 					allWorkspaces: scope === 'all',
 					...(scope === 'current' && workspaceHash ? { workspaceHash } : {}),
 				});
-				if (reqId === reqIdRef.current) setReview(res);
+				if (reqId === reqIdRef.current) setReviewState({ key: reqKey, data: res });
 			} else if (mode === 'yearbook' && bridge.exportYearbook) {
 				const res = await bridge.exportYearbook({
 					horizon,
@@ -137,7 +165,7 @@ export function CrewYearbookModal({
 					allWorkspaces: scope === 'all',
 					...(scope === 'current' && workspaceHash ? { workspaceHash } : {}),
 				});
-				if (reqId === reqIdRef.current) setYearbook(res);
+				if (reqId === reqIdRef.current) setYearbookState({ key: reqKey, data: res });
 			}
 		} catch (err) {
 			if (reqId === reqIdRef.current) {
@@ -146,23 +174,42 @@ export function CrewYearbookModal({
 		} finally {
 			if (reqId === reqIdRef.current) setLoading(false);
 		}
-	}, [banterEnabled, horizon, includeBlooper, mode, sanitized, scope, workspaceHash]);
+	}, [
+		banterEnabled,
+		horizon,
+		includeBlooper,
+		mode,
+		reportRequestKey,
+		sanitized,
+		scope,
+		waitingForCurrentWorkspace,
+		workspaceHash,
+	]);
 
 	useEffect(() => {
 		if (!isOpen) return;
 		if (mode === 'review' && initialReview) {
-			setReview(initialReview);
+			setReviewState({ key: reportRequestKey, data: initialReview });
 			return;
 		}
 		if (mode === 'yearbook' && initialYearbook) {
-			setYearbook(initialYearbook);
+			setYearbookState({ key: reportRequestKey, data: initialYearbook });
 			return;
 		}
 		void loadData();
-	}, [initialReview, initialYearbook, isOpen, loadData, mode]);
+	}, [initialReview, initialYearbook, isOpen, loadData, mode, reportRequestKey]);
 
 	const handleExport = useCallback(
 		async (format: 'md' | 'svg' | 'json') => {
+			if (waitingForCurrentWorkspace && !initialReview && !initialYearbook) {
+				notifyToast({
+					type: 'warning',
+					title: 'Workspace Resolving',
+					message:
+						'Waiting for Current Workspace to resolve. Switch to All Workspaces to export across projects.',
+				});
+				return;
+			}
 			const bridge = window.maestro?.crew;
 			try {
 				if (mode === 'review') {
@@ -195,7 +242,9 @@ export function CrewYearbookModal({
 								allWorkspaces: scope === 'all',
 								...(scope === 'current' && workspaceHash ? { workspaceHash } : {}),
 							})
-						: yearbook;
+						: yearbook && (format === 'json' || yearbook.format === format)
+							? yearbook
+							: null;
 					if (!data) return;
 					const content = format === 'json' ? JSON.stringify(data, null, 2) : data.renderedContent;
 					const mime =
@@ -223,27 +272,36 @@ export function CrewYearbookModal({
 			banterEnabled,
 			horizon,
 			includeBlooper,
+			initialReview,
+			initialYearbook,
 			mode,
 			review,
 			sanitized,
 			scope,
+			waitingForCurrentWorkspace,
 			workspaceHash,
 			yearbook,
 		]
 	);
 
 	const handleCopyMarkdown = useCallback(async () => {
-		const md = mode === 'review' ? review?.renderedContent : yearbook?.renderedContent;
-		if (!md) return;
-		const ok = await safeClipboardWrite(md);
+		if (!activeReport?.renderedContent) return;
+		if (sanitized && !activeReport.sanitized) return;
+		const ok = await safeClipboardWrite(activeReport.renderedContent);
 		if (ok) {
 			notifyToast({
 				type: 'info',
 				title: 'Copied Markdown',
 				message: `Copied ${mode === 'review' ? 'Executive Review' : 'Crew Yearbook'} Markdown.`,
 			});
+		} else {
+			notifyToast({
+				type: 'error',
+				title: 'Clipboard Unavailable',
+				message: 'Could not copy Markdown to clipboard. Try Export .md instead.',
+			});
 		}
-	}, [mode, review, yearbook]);
+	}, [activeReport, mode, sanitized]);
 
 	const successColor = colorBlindMode ? COLORBLIND_STATUS_COLORS.success : theme.colors.success;
 	const warningColor = colorBlindMode ? COLORBLIND_STATUS_COLORS.warning : theme.colors.warning;
@@ -298,7 +356,7 @@ export function CrewYearbookModal({
 				caption: `${Math.round(review.headline.totalBillableTokens / 1000)}k billable tok`,
 			},
 		];
-	}, [review, theme.colors.accent]);
+	}, [review, accentText]);
 
 	if (!isOpen) return null;
 
@@ -353,7 +411,7 @@ export function CrewYearbookModal({
 						onChange={setMode}
 						ariaLabel="Report mode"
 					/>
-					{sanitized && (
+					{isRedactionVerified && (
 						<span
 							className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-2xs font-semibold border"
 							style={{
@@ -371,6 +429,16 @@ export function CrewYearbookModal({
 
 				{/* Scrollable Body */}
 				<div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
+					{waitingForCurrentWorkspace && !activeReport && (
+						<div
+							className="text-xs py-6 text-center"
+							style={{ color: theme.colors.textDim }}
+							data-testid="crew-yearbook-waiting-workspace"
+						>
+							Resolving current workspace... Switch to All Workspaces to view cross-project impact.
+						</div>
+					)}
+
 					{loading && (
 						<div className="text-xs py-6 text-center" style={{ color: theme.colors.textDim }}>
 							Computing audited Crew {mode === 'review' ? 'Executive Review' : 'Yearbook'}...
@@ -740,8 +808,14 @@ export function CrewYearbookModal({
 					<div className="flex items-center gap-2 flex-wrap">
 						<button
 							type="button"
+							disabled={
+								loading ||
+								!activeReport?.renderedContent ||
+								(sanitized && !activeReport.sanitized) ||
+								(waitingForCurrentWorkspace && !initialReview && !initialYearbook)
+							}
 							onClick={() => void handleCopyMarkdown()}
-							className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium"
+							className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium disabled:opacity-45 disabled:cursor-not-allowed"
 							style={{
 								backgroundColor: theme.colors.bgActivity,
 								borderColor: theme.colors.border,
@@ -754,8 +828,9 @@ export function CrewYearbookModal({
 						</button>
 						<button
 							type="button"
+							disabled={waitingForCurrentWorkspace && !initialReview && !initialYearbook}
 							onClick={() => void handleExport('md')}
-							className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium"
+							className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium disabled:opacity-45 disabled:cursor-not-allowed"
 							style={{
 								backgroundColor: theme.colors.bgActivity,
 								borderColor: theme.colors.border,
@@ -769,8 +844,9 @@ export function CrewYearbookModal({
 						{mode === 'yearbook' && (
 							<button
 								type="button"
+								disabled={waitingForCurrentWorkspace && !initialReview && !initialYearbook}
 								onClick={() => void handleExport('svg')}
-								className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium"
+								className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium disabled:opacity-45 disabled:cursor-not-allowed"
 								style={{
 									backgroundColor: theme.colors.accentDim,
 									borderColor: theme.colors.accent,
@@ -784,8 +860,9 @@ export function CrewYearbookModal({
 						)}
 						<button
 							type="button"
+							disabled={waitingForCurrentWorkspace && !initialReview && !initialYearbook}
 							onClick={() => void handleExport('json')}
-							className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium"
+							className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium disabled:opacity-45 disabled:cursor-not-allowed"
 							style={{
 								backgroundColor: theme.colors.bgActivity,
 								borderColor: theme.colors.border,

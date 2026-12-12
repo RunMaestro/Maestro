@@ -981,6 +981,7 @@ export function buildLocalCrewMirrorEgressPayload(
 
 export class FederationCrewMirror {
 	private readonly getPeerClients: () => readonly FederationPeerClientSource[];
+	private readonly hasPeerClientProvider: boolean;
 	private readonly pollIntervalMs: number;
 	private readonly now: () => number;
 	private readonly onChange?: (peerId: string) => void;
@@ -988,6 +989,8 @@ export class FederationCrewMirror {
 	/** Strictly memory-only store: NEVER persisted to `crew-cache.sqlite`. */
 	private readonly snapshots = new Map<string, CrewFederationPeerSnapshot>();
 	private readonly lastReceivedByPeer = new Map<string, number>();
+	/** Per-peer monotonic epoch incremented on removal so in-flight polls cannot repopulate removed peers. */
+	private readonly peerGenerations = new Map<string, number>();
 	private lastAggregateReceivedMs = 0;
 
 	private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -997,6 +1000,7 @@ export class FederationCrewMirror {
 	private generation = 0;
 
 	constructor(options: FederationCrewMirrorOptions = {}) {
+		this.hasPeerClientProvider = typeof options.getPeerClients === 'function';
 		this.getPeerClients = options.getPeerClients ?? (() => []);
 		this.pollIntervalMs = Math.max(
 			CREW_FEDERATION_MIN_PEER_INTERVAL_MS,
@@ -1036,7 +1040,14 @@ export class FederationCrewMirror {
 		this.clearPollTimer();
 		this.snapshots.clear();
 		this.lastReceivedByPeer.clear();
+		this.peerGenerations.clear();
 		this.lastAggregateReceivedMs = 0;
+	}
+
+	private isPeerCurrentlyEnrolled(peerId: string): boolean {
+		if (!this.hasPeerClientProvider) return true;
+		const sources = this.getPeerClients().slice(0, CREW_FEDERATION_MAX_PEERS);
+		return sources.some((s) => sanitizeLabel(s.peerId, '', 64) === peerId);
 	}
 
 	private ensurePollTimer(): void {
@@ -1137,7 +1148,7 @@ export class FederationCrewMirror {
 
 	private async pollPeerInternal(
 		source: FederationPeerClientSource,
-		options: { skipAggregateThrottle: boolean }
+		options: { skipAggregateThrottle: boolean; checkEnrollment?: boolean }
 	): Promise<CrewFederationPeerSnapshot | null> {
 		const pollGen = this.generation;
 		const wasRunning = this.running;
@@ -1145,6 +1156,23 @@ export class FederationCrewMirror {
 		const peerId = sanitizeLabel(source.peerId, '', 64);
 		const hostLabel = sanitizeLabel(source.hostLabel, peerId, 64);
 		if (!peerId) return null;
+
+		const peerGen = this.peerGenerations.get(peerId) ?? 0;
+		const checkMembership = options.checkEnrollment === true || this.hasPeerClientProvider;
+		const canCommit = (): boolean => {
+			if (this.generation !== pollGen || (wasRunning && !this.running)) {
+				return false;
+			}
+			if ((this.peerGenerations.get(peerId) ?? 0) !== peerGen) {
+				return false;
+			}
+			if (checkMembership && !this.isPeerCurrentlyEnrolled(peerId)) {
+				return false;
+			}
+			return true;
+		};
+
+		if (!canCommit()) return null;
 
 		if (!this.snapshots.has(peerId) && this.snapshots.size >= CREW_FEDERATION_MAX_PEERS) {
 			return null;
@@ -1154,6 +1182,7 @@ export class FederationCrewMirror {
 
 		// Handle disconnected / offline / reconnecting states cleanly
 		if (!source.client || source.connection !== 'connected') {
+			if (!canCommit()) return null;
 			const isReconnecting =
 				source.connection === 'connecting' || source.connection === 'reconnecting';
 			const state: CrewFederationPeerConnectionState = isReconnecting ? 'stale' : 'offline';
@@ -1189,6 +1218,7 @@ export class FederationCrewMirror {
 		}
 
 		if (!source.client.crewMirror) {
+			if (!canCommit()) return null;
 			const unsupported: CrewFederationPeerSnapshot = {
 				peerId,
 				hostLabel,
@@ -1224,14 +1254,16 @@ export class FederationCrewMirror {
 			includeRoster: true,
 			timeoutMs: 5000,
 		});
-		// Guard against `stop()` firing while this RPC was in flight so wiped memory is never repopulated.
-		if (this.generation !== pollGen || (wasRunning && !this.running)) {
+		// Guard against `stop()` or peer removal while this RPC was in flight so wiped/removed peers
+		// are never repopulated with stale or offline placeholder snapshots.
+		if (!canCommit()) {
 			return null;
 		}
 		const finishedAt = this.now();
 		const latencyMs = Math.max(0, finishedAt - startedAt);
 
 		if (!result.ok) {
+			if (!canCommit()) return null;
 			const isUnsupported = result.error.code === 'unsupported';
 			const next: CrewFederationPeerSnapshot = {
 				...(existing ?? {
@@ -1256,6 +1288,7 @@ export class FederationCrewMirror {
 		}
 
 		if (!result.value.supported || !result.value.snapshot) {
+			if (!canCommit()) return null;
 			const next: CrewFederationPeerSnapshot = {
 				peerId,
 				hostLabel,
@@ -1287,6 +1320,7 @@ export class FederationCrewMirror {
 			nowMs: finishedAt,
 		});
 		if (!sanitized) return this.decorateFreshness(existing);
+		if (!canCommit()) return null;
 
 		this.snapshots.set(peerId, sanitized);
 		this.lastReceivedByPeer.set(peerId, finishedAt);
@@ -1306,6 +1340,7 @@ export class FederationCrewMirror {
 		// Remove snapshots for peers no longer configured (including when all peers are removed).
 		for (const knownPeerId of [...this.snapshots.keys()]) {
 			if (!activeIds.has(knownPeerId)) {
+				this.peerGenerations.set(knownPeerId, (this.peerGenerations.get(knownPeerId) ?? 0) + 1);
 				this.snapshots.delete(knownPeerId);
 				this.lastReceivedByPeer.delete(knownPeerId);
 				this.onChange?.(knownPeerId);
@@ -1326,12 +1361,29 @@ export class FederationCrewMirror {
 		}
 		for (const source of sources) {
 			if (this.generation !== sweepGen || (wasRunning && !this.running)) break;
-			await this.pollPeerInternal(source, { skipAggregateThrottle: true });
+			const sourcePeerId = sanitizeLabel(source.peerId, '', 64);
+			if (!sourcePeerId || !this.isPeerCurrentlyEnrolled(sourcePeerId)) continue;
+			await this.pollPeerInternal(source, { skipAggregateThrottle: true, checkEnrollment: true });
 		}
 		if (this.generation !== sweepGen || (wasRunning && !this.running)) {
 			return [];
 		}
 		return this.listPeers();
+	}
+
+	/**
+	 * Immediately invalidate cached and pending snapshots for a removed peer so in-flight polls
+	 * cannot repopulate it with stale or offline placeholder data.
+	 */
+	handlePeerRemoved(peerId: string): void {
+		const cleanPeerId = sanitizeLabel(peerId, '', 64);
+		if (!cleanPeerId) return;
+		this.peerGenerations.set(cleanPeerId, (this.peerGenerations.get(cleanPeerId) ?? 0) + 1);
+		const removed = this.snapshots.delete(cleanPeerId);
+		this.lastReceivedByPeer.delete(cleanPeerId);
+		if (removed) {
+			this.onChange?.(cleanPeerId);
+		}
 	}
 
 	/** Handle clean disconnect of a single peer without leaking stale active state. */

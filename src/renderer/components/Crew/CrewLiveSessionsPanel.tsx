@@ -58,6 +58,10 @@ import { useTabStore } from '../../stores/tabStore';
 import { useBatchStore } from '../../stores/batchStore';
 import { useThoughtStreamStore, type ThoughtBuffer } from '../../stores/thoughtStreamStore';
 import { useCrewStore } from '../../stores/crewStore';
+import {
+	computeCrewWorkspaceHash,
+	getCachedCrewWorkspaceHash,
+} from '../../utils/crewWorkspaceHash';
 import { FilterInput } from '../ui/FilterInput';
 import {
 	CrewAvatar,
@@ -368,18 +372,63 @@ export function CrewLiveSessionsPanel({
 		});
 	}, []);
 
+	const [sessionWorkspaceHashes, setSessionWorkspaceHashes] = useState<Record<string, string>>({});
+
+	useEffect(() => {
+		let cancelled = false;
+		const unresolved: Array<{ id: string; path: string }> = [];
+		const immediate: Record<string, string> = {};
+		for (const session of sessions) {
+			const wsPath = session.cwd || session.projectRoot;
+			if (!wsPath) continue;
+			const cached = getCachedCrewWorkspaceHash(wsPath);
+			if (cached) {
+				immediate[session.id] = cached;
+			} else {
+				unresolved.push({ id: session.id, path: wsPath });
+			}
+		}
+		if (Object.keys(immediate).length > 0) {
+			setSessionWorkspaceHashes((prev) => ({ ...prev, ...immediate }));
+		}
+		if (unresolved.length === 0) return;
+		void Promise.all(
+			unresolved.map(async (entry) => ({
+				id: entry.id,
+				hash: await computeCrewWorkspaceHash(entry.path),
+			}))
+		).then((results) => {
+			if (cancelled) return;
+			const resolvedMap: Record<string, string> = {};
+			for (const r of results) {
+				if (r.hash) resolvedMap[r.id] = r.hash;
+			}
+			if (Object.keys(resolvedMap).length > 0) {
+				setSessionWorkspaceHashes((prev) => ({ ...prev, ...resolvedMap }));
+			}
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [sessions]);
+
 	const summarizedSessions = useMemo(() => {
 		return sessions
 			.map((session) => {
 				const batch = batchRunStates[session.id];
 				const buffer = thoughtBuffers[session.id];
 				const summary = summarizeLiveSession(session, batch, buffer, roster);
-				const matchingCrewTasks = linkedTasks.filter(
-					(t) =>
-						t.maestroSessionId === session.id ||
-						(session.cwd &&
-							t.workspaceLabel.toLowerCase() === getBasename(session.cwd).toLowerCase())
-				);
+				const sessionWsHash =
+					sessionWorkspaceHashes[session.id] ??
+					getCachedCrewWorkspaceHash(session.cwd || session.projectRoot);
+				// Match explicit maestroSessionId first; never claim a board bound to another session
+				// or link boards by workspace basename alone. Unbound boards match canonical workspaceHash.
+				const matchingCrewTasks = linkedTasks.filter((t) => {
+					if (t.maestroSessionId) {
+						return t.maestroSessionId === session.id;
+					}
+					return Boolean(sessionWsHash && t.workspaceHash === sessionWsHash);
+				});
 				return {
 					session,
 					batch,
@@ -395,7 +444,7 @@ export function CrewLiveSessionsPanel({
 				}
 				return a.session.name.localeCompare(b.session.name);
 			});
-	}, [sessions, batchRunStates, thoughtBuffers, roster, linkedTasks]);
+	}, [sessions, batchRunStates, thoughtBuffers, roster, linkedTasks, sessionWorkspaceHashes]);
 
 	const activeSessionCount = useMemo(
 		() => summarizedSessions.filter((item) => item.summary.isActive).length,
@@ -700,19 +749,26 @@ export function CrewLiveSessionsPanel({
 									: String(sortedTabs.length),
 						},
 					];
+					const hasMatchingBoard = matchingCrewTasks.length > 0;
 					if (workflowTabSlot !== undefined) {
 						sessionTabs.push({
 							id: 'workflow',
 							label: 'Workflow & Gates',
 							icon: GitBranch,
-							badge:
-								faultCount > 0
+							badge: hasMatchingBoard
+								? faultCount > 0
 									? `${faultCount} fault${faultCount === 1 ? '' : 's'}`
 									: openPushbackCount > 0
 										? `${openPushbackCount} open`
-										: undefined,
-							badgeColor:
-								faultCount > 0 ? errorColor : openPushbackCount > 0 ? warningColor : undefined,
+										: undefined
+								: undefined,
+							badgeColor: hasMatchingBoard
+								? faultCount > 0
+									? errorColor
+									: openPushbackCount > 0
+										? warningColor
+										: undefined
+								: undefined,
 						});
 					}
 					if (boardStreamTabSlot !== undefined) {
@@ -720,7 +776,7 @@ export function CrewLiveSessionsPanel({
 							id: 'board',
 							label: 'Board Stream',
 							icon: FileText,
-							badge: boardStepCount > 0 ? String(boardStepCount) : undefined,
+							badge: hasMatchingBoard && boardStepCount > 0 ? String(boardStepCount) : undefined,
 						});
 					}
 					return (
@@ -770,27 +826,40 @@ export function CrewLiveSessionsPanel({
 				})()}
 
 				{/* Tab 1 (Default): Team Roster + Member Transactions & Metadata Inspector below */}
-				{currentSessionTab === 'roster' && (
-					<div role="tabpanel" aria-label="Team Roster">
-						<CrewSessionRosterTab
-							theme={theme}
-							colorBlindMode={colorBlindMode}
-							paused={paused}
-							nowMs={nowMs}
-							session={session}
-							thoughtBuffers={thoughtBuffers}
-							roster={roster}
-							activeTask={activeTask}
-							graph={activeGraph}
-							banterEnabled={banterEnabled}
-							activePokeBubble={activePokeBubble}
-							onDismissPokeBubble={onDismissPokeBubble}
-							onDeskPoke={onDeskPoke}
-							onOpenDossier={onOpenDossier}
-							onJumpToTab={handleJumpToSession}
-						/>
-					</div>
-				)}
+				{currentSessionTab === 'roster' &&
+					(() => {
+						const scopedActiveTask =
+							matchingCrewTasks.length > 0
+								? (matchingCrewTasks.find((t) => t.taskId === activeTask?.taskId) ??
+									matchingCrewTasks[0] ??
+									null)
+								: null;
+						const scopedActiveGraph =
+							scopedActiveTask && activeGraph?.taskId === scopedActiveTask.taskId
+								? activeGraph
+								: null;
+						return (
+							<div role="tabpanel" aria-label="Team Roster">
+								<CrewSessionRosterTab
+									theme={theme}
+									colorBlindMode={colorBlindMode}
+									paused={paused}
+									nowMs={nowMs}
+									session={session}
+									thoughtBuffers={thoughtBuffers}
+									roster={roster}
+									activeTask={scopedActiveTask}
+									graph={scopedActiveGraph}
+									banterEnabled={banterEnabled}
+									activePokeBubble={activePokeBubble}
+									onDismissPokeBubble={onDismissPokeBubble}
+									onDeskPoke={onDeskPoke}
+									onOpenDossier={onOpenDossier}
+									onJumpToTab={handleJumpToSession}
+								/>
+							</div>
+						);
+					})()}
 
 				{/* Tab 2: Agents & Tabs inside this Session */}
 				{currentSessionTab === 'agents' && (
@@ -1313,14 +1382,43 @@ export function CrewLiveSessionsPanel({
 				{/* Tab 3: Workflow, Faults & UML Gates */}
 				{currentSessionTab === 'workflow' && workflowTabSlot !== undefined && (
 					<div role="tabpanel" aria-label="Workflow and Gates" className="space-y-3">
-						{workflowTabSlot}
+						{matchingCrewTasks.length > 0 ? (
+							workflowTabSlot
+						) : (
+							<div
+								className="rounded-lg border p-4 text-xs"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: theme.colors.border,
+									color: theme.colors.textDim,
+								}}
+								data-testid="crew-live-session-unlinked-workflow"
+							>
+								No linked Crew workflow board for this session yet. Start a Crew FlashMob in this
+								session to inspect its gates and UML diagram here.
+							</div>
+						)}
 					</div>
 				)}
 
 				{/* Tab 4: Board & Handoff Stream */}
 				{currentSessionTab === 'board' && boardStreamTabSlot !== undefined && (
 					<div role="tabpanel" aria-label="Board Stream" className="space-y-3">
-						{boardStreamTabSlot}
+						{matchingCrewTasks.length > 0 ? (
+							boardStreamTabSlot
+						) : (
+							<div
+								className="rounded-lg border p-4 text-xs"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: theme.colors.border,
+									color: theme.colors.textDim,
+								}}
+								data-testid="crew-live-session-unlinked-board"
+							>
+								No linked Crew board stream for this session yet.
+							</div>
+						)}
 					</div>
 				)}
 			</section>

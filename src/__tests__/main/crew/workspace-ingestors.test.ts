@@ -232,4 +232,136 @@ describe('Source B workspace ingestors (wave-telemetry, sidecar-reader, workspac
 		expect(watcher.getActiveHandleCount()).toBe(0);
 		expect(watcher.getWatchedWorkspaceIds()).toHaveLength(0);
 	});
+
+	it('bounds wave-telemetry SQL text columns, rejects oversized identifiers, and guards sidecar coercion + MeasureUp overflow', () => {
+		// 1. Wave telemetry: reject oversized core identifiers in SQL rather than merging truncated keys
+		const dbPath = path.join(tempRoot, '.local', 'wave-telemetry.sqlite');
+		createWaveTelemetryFixture(dbPath, 'WAL');
+		const db = new Database(dbPath);
+		db.prepare(
+			`INSERT INTO wave_events VALUES (
+				'2026-12-07T03:05:00.000Z', ?, 1, 'slice-oversized', 'neckbeard', 'build',
+				'edgelord-verifier', 'claude-sonnet', 'claude-opus', 2500, 0, 'pass',
+				1000, 500, 0, 0.1, 1
+			)`
+		).run('s'.repeat(500));
+		db.prepare(
+			`INSERT INTO wave_events VALUES (
+				'2026-12-07T03:06:00.000Z', 'maestro-crew-plugin', 1, 'slice-neg-cost', 'neckbeard', 'build',
+				'edgelord-verifier', ?, 'claude-opus', 2500, 0, 'pass',
+				1000, 500, 0, -1.5, 1
+			)`
+		).run('m'.repeat(300));
+		db.close();
+
+		const waveSnap = readWorkspaceWaveTelemetry(tempRoot);
+		expect(waveSnap.status).toBe('ok');
+		// Oversized flashmob_slug row is rejected; valid rows remain with oversized optional family nulled & negative cost nulled
+		expect(waveSnap.events.some((e) => e.sliceId === 'slice-oversized')).toBe(false);
+		const negRow = waveSnap.events.find((e) => e.sliceId === 'slice-neg-cost');
+		expect(negRow).toBeDefined();
+		expect(negRow?.workerModelFamily).toBeNull();
+		expect(negRow?.estimatedCostUsd).toBeNull();
+
+		// 2. Sidecar reader: hostile objects like {"toString": null} never throw, and 1e307 MeasureUp values never overflow to Infinity
+		const sidecarDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-sidecar-adv-'));
+		try {
+			fs.writeFileSync(
+				path.join(sidecarDir, '.rainmaker.json'),
+				JSON.stringify({
+					deliveredCount: { toString: null },
+					cutCount: { valueOf: null },
+					approvedBacklog: [
+						{
+							id: 'VAL-1',
+							status: { toString: null },
+							acceptanceProof: 'ok',
+							valueScore: { toString: null },
+							assignedTo: [{ toString: null }],
+						},
+						{
+							id: 'VAL-2',
+							status: 'delivered',
+							acceptanceProof: 'unit tests pass',
+							valueScore: 4.5,
+							assignedTo: ['neckbeard'],
+						},
+					],
+				}),
+				'utf8'
+			);
+			fs.writeFileSync(
+				path.join(sidecarDir, '.measureup.json'),
+				JSON.stringify({
+					verifiedValueTotal: 1e307,
+					vvPerDollar: 1e306,
+					vvPerMillionTokens: { toString: null },
+					grossMarginPct: 1e307,
+				}),
+				'utf8'
+			);
+
+			const sidecarSnap = readWorkspaceSidecars(sidecarDir);
+			expect(sidecarSnap.rainmaker?.deliveredCount).toBe(1);
+			expect(sidecarSnap.rainmaker?.verifiedItems).toHaveLength(1);
+			expect(sidecarSnap.rainmaker?.verifiedItems?.[0].id).toBe('VAL-2');
+			expect(Number.isFinite(sidecarSnap.measureup?.verifiedValueTotal ?? 0)).toBe(true);
+			expect(sidecarSnap.measureup?.verifiedValueTotal).toBe(0);
+			expect(sidecarSnap.measureup?.vvPerDollar).toBeNull();
+			expect(sidecarSnap.measureup?.vvPerMillionTokens).toBeNull();
+			expect(sidecarSnap.measureup?.grossMarginPct).toBeNull();
+		} finally {
+			fs.rmSync(sidecarDir, { recursive: true, force: true });
+		}
+	});
+
+	it('emits ledger invalidation on ledger.db unlink, keeps live watches active on macOS, and honors configDirOverride: null', async () => {
+		const configDir = path.join(tempRoot, 'crew-config');
+		fs.mkdirSync(configDir, { recursive: true });
+		const ledgerFile = path.join(configDir, 'ledger.db');
+		fs.writeFileSync(ledgerFile, 'initial-ledger-placeholder', 'utf8');
+
+		const wsDir = path.join(tempRoot, 'live-ws');
+		fs.mkdirSync(path.join(wsDir, '.crew', 'flashmob'), { recursive: true });
+
+		const ledgerEvents: Array<{ kind: string; changedPaths: string[] }> = [];
+		const watcher = new CrewWorkspaceWatcher({
+			debounceMs: 250,
+			ledgerDebounceMs: 500,
+			configDirOverride: configDir,
+			watchLedgerWal: true,
+			onChange: (ev) => {
+				if (ev.kind === 'ledger') {
+					ledgerEvents.push(ev);
+				}
+			},
+		});
+
+		try {
+			watcher.setWorkspaces([{ workspaceId: 'live-ws', workspaceRoot: wsDir }]);
+			// Wait for chokidar fs.watch subscription to settle
+			await new Promise((r) => setTimeout(r, 200));
+
+			// Unlink ledger.db -> watcher MUST emit a ledger invalidation event
+			fs.unlinkSync(ledgerFile);
+			await new Promise((r) => setTimeout(r, 750));
+
+			expect(ledgerEvents.length).toBeGreaterThanOrEqual(1);
+			expect(ledgerEvents.some((e) => e.changedPaths.includes('ledger.db'))).toBe(true);
+		} finally {
+			watcher.stopAll();
+		}
+
+		// Explicit configDirOverride: null disables the ledger watcher even when watchLedgerWal defaults to true
+		const disabledLedgerWatcher = new CrewWorkspaceWatcher({
+			configDirOverride: null,
+			onChange: () => {},
+		});
+		try {
+			disabledLedgerWatcher.setWorkspaces([{ workspaceId: 'live-ws', workspaceRoot: wsDir }]);
+			expect(disabledLedgerWatcher.getActiveHandleCount()).toBe(1);
+		} finally {
+			disabledLedgerWatcher.stopAll();
+		}
+	});
 });

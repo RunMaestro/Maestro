@@ -205,11 +205,17 @@ export function CrewWatercoolerView({
 
 	// Reset kudos form inputs, confirmation/error receipt, and default task when switching personas.
 	const prevActivePersonaIdRef = useRef<string | undefined>(activePersona?.id);
+	const activePersonaIdRef = useRef<string | undefined>(activePersona?.id);
+	activePersonaIdRef.current = activePersona?.id;
+	const kudosFormOwnerRef = useRef(0);
+	const kudosSubmitReqIdRef = useRef(0);
+
 	useEffect(() => {
 		const nextPersonaId = activePersona?.id;
 		const personaChanged = prevActivePersonaIdRef.current !== nextPersonaId;
 		if (personaChanged) {
 			prevActivePersonaIdRef.current = nextPersonaId;
+			kudosFormOwnerRef.current += 1;
 			setKudosNote('');
 			setKudosStamp('MVP');
 			setKudosSavedMessage(null);
@@ -324,11 +330,20 @@ export function CrewWatercoolerView({
 		const trimmed = kudosNote.trim().slice(0, MAX_COMMENDATION_CHARS);
 		if (!trimmed || !activePersona || kudosSubmitting) return;
 		const selectedTask = awardTaskOptions.find((t) => t.taskId === kudosTaskId) ?? null;
+		const ownerToken = kudosFormOwnerRef.current;
+		const reqId = ++kudosSubmitReqIdRef.current;
+		const submitPersonaId = activePersona.id;
+		const submitPersonaName = activePersona.displayName;
+		const submitStamp = kudosStamp;
+		const ownsCurrentForm = () =>
+			kudosFormOwnerRef.current === ownerToken &&
+			kudosSubmitReqIdRef.current === reqId &&
+			activePersonaIdRef.current === submitPersonaId;
 		const action: CrewRosterAction = {
 			action: 'kudos',
-			personaId: activePersona.id,
+			personaId: submitPersonaId,
 			note: trimmed,
-			stamp: kudosStamp,
+			stamp: submitStamp,
 			...(selectedTask
 				? {
 						taskId: selectedTask.taskId,
@@ -344,6 +359,7 @@ export function CrewWatercoolerView({
 			let updatedProfile: CrewPersonaProfile | null | void = undefined;
 			if (onAwardKudos) {
 				const callbackRes = await onAwardKudos(action);
+				if (!ownsCurrentForm()) return;
 				if (callbackRes === null || callbackRes === false) {
 					setKudosErrorMessage('Could not save award. Please try again.');
 					return;
@@ -353,6 +369,7 @@ export function CrewWatercoolerView({
 				}
 			} else {
 				updatedProfile = await storeApplyRosterAction(action);
+				if (!ownsCurrentForm()) return;
 				if (!updatedProfile) {
 					const errMsg = useCrewStore.getState().error ?? 'Could not save award. Please try again.';
 					setKudosErrorMessage(`Award not saved: ${sanitizeBoardDisplayText(errMsg)}`);
@@ -366,13 +383,16 @@ export function CrewWatercoolerView({
 				: '';
 			const learnSuffix = receipt ? ` - ${receipt.detail}` : '';
 			setKudosSavedMessage(
-				`Awarded "${kudosStamp}" kudos (Non-VV) to ${activePersona.displayName}${taskSuffix}${learnSuffix}.`
+				`Awarded "${submitStamp}" kudos (Non-VV) to ${submitPersonaName}${taskSuffix}${learnSuffix}.`
 			);
 		} catch (err) {
+			if (!ownsCurrentForm()) return;
 			const errMsg = err instanceof Error ? err.message : 'Could not save award. Please try again.';
 			setKudosErrorMessage(`Award not saved: ${sanitizeBoardDisplayText(errMsg)}`);
 		} finally {
-			setKudosSubmitting(false);
+			if (ownsCurrentForm()) {
+				setKudosSubmitting(false);
+			}
 		}
 	};
 

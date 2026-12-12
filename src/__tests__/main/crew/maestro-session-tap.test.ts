@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CrewSessionAttributionRow } from '../../../main/crew/crew-cache-db';
 import {
 	detectCrewSignals,
+	hashWorkspacePath,
 	MaestroSessionTap,
 	TIER_C_UNVERIFIED_LABEL,
 	UNATTRIBUTED_DIRECT_HARNESS_BUCKET,
@@ -297,7 +298,7 @@ describe('MaestroSessionTap (Source C Ingestor)', () => {
 				attributionId: 'attr-crew-1',
 				sessionId: 'sess-crew',
 				tabId: 'tab-1',
-				workspaceHash: 'ws-ignored-here',
+				workspaceHash: hashWorkspacePath('/Users/alice/dev/secret-project'),
 				personaId: 'edgelord',
 				source: 'wire_envelope',
 				effectiveFromMs: 1700000000000,
@@ -373,5 +374,195 @@ describe('MaestroSessionTap (Source C Ingestor)', () => {
 		expect(performance.now() - t1).toBeLessThan(100);
 		expect(obs.some((o) => o.personaId === 'rainmaker')).toBe(true);
 		expect(obs.some((o) => o.personaId === 'edgelord')).toBe(true);
+	});
+
+	it('does not re-emit signals wholly inside the chunk overlap while preserving split-tag detection', () => {
+		const onAttribution = vi.fn();
+		const tap = new MaestroSessionTap({ onAttribution });
+
+		const first = tap.handleProcessChunk({
+			sessionId: 'sess-ov',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			chunk: 'Status: [NECKBEARD-DONE]',
+			timestampMs: 1700000100000,
+		});
+		expect(first).toHaveLength(1);
+		expect(onAttribution).toHaveBeenCalledTimes(1);
+
+		// Subsequent ordinary chunks MUST NOT re-emit the completed tag from the overlap window
+		const second = tap.handleProcessChunk({
+			sessionId: 'sess-ov',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			chunk: ' all checks green.',
+			timestampMs: 1700000101000,
+		});
+		expect(second).toHaveLength(0);
+		expect(onAttribution).toHaveBeenCalledTimes(1);
+
+		// A new tag split across chunk 3 and chunk 4 emits exactly once when it finishes in chunk 4
+		const third = tap.handleProcessChunk({
+			sessionId: 'sess-ov',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			chunk: ' Next: [EDGELORD-',
+			timestampMs: 1700000102000,
+		});
+		expect(third).toHaveLength(0);
+
+		const fourth = tap.handleProcessChunk({
+			sessionId: 'sess-ov',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			chunk: 'VERIFIED] done.',
+			timestampMs: 1700000103000,
+		});
+		expect(fourth).toHaveLength(1);
+		expect(fourth[0].personaId).toBe('edgelord');
+		expect(onAttribution).toHaveBeenCalledTimes(2);
+	});
+
+	it('closes attributions on exit via onAttributionEnded, opens a new interval on later turns, and rejects workspace mismatches', () => {
+		const endedAttributions: CrewSessionAttributionRow[] = [];
+		const tap = new MaestroSessionTap({
+			statsDbPath,
+			onAttributionEnded: (attr) => endedAttributions.push({ ...attr }),
+		});
+
+		// Turn 1 opens interval 1 on secret-project
+		tap.handleProcessChunk({
+			sessionId: 'sess-crew',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/secret-project',
+			chunk: '[NECKBEARD-TASK] initial pass',
+			timestampMs: 1700000000000,
+		});
+		const openBeforeExit = tap.getLiveAttributions();
+		expect(openBeforeExit).toHaveLength(1);
+		const firstId = openBeforeExit[0].attributionId;
+		const stalePersistedOpenCopy: CrewSessionAttributionRow = {
+			...openBeforeExit[0],
+			effectiveToMs: null,
+		};
+
+		// Process exits at 1700000008000 -> closes interval 1 and invokes onAttributionEnded
+		tap.handleSessionExit({
+			sessionId: 'sess-crew',
+			tabId: 'tab-1',
+			exitCode: 0,
+			timestampMs: 1700000008000,
+		});
+		expect(endedAttributions).toHaveLength(1);
+		expect(endedAttributions[0].attributionId).toBe(firstId);
+		expect(endedAttributions[0].effectiveToMs).toBe(1700000008000);
+
+		// Even if stalePersistedOpenCopy still has effectiveToMs: null, the closed live row supersedes it
+		// so only turns <= 1700000008000 match (qe-1 at 5000, excluding qe-2 at 10000 and qe-4)
+		const snapAfterExit = tap.readStatsTelemetrySnapshot({
+			explicitAttributions: [stalePersistedOpenCopy],
+		});
+		expect(snapAfterExit.attributedTurns.map((t) => t.queryEventId)).toEqual(['qe-1']);
+
+		// Later turn on same session+tab opens a NEW attribution interval without overwriting interval 1
+		tap.handleProcessChunk({
+			sessionId: 'sess-crew',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/secret-project',
+			chunk: '[NECKBEARD-TASK] second turn',
+			timestampMs: 1700000024000,
+		});
+		const allIntervals = tap.getLiveAttributions();
+		expect(allIntervals).toHaveLength(2);
+		expect(allIntervals[0].effectiveToMs).toBe(1700000008000);
+		expect(allIntervals[1].attributionId).not.toBe(firstId);
+		expect(allIntervals[1].effectiveToMs).toBeNull();
+
+		// Workspace mismatch MUST be rejected when both attribution and event have known workspaces
+		const mismatchTap = new MaestroSessionTap({ statsDbPath });
+		const mismatchSnap = mismatchTap.readStatsTelemetrySnapshot({
+			explicitAttributions: [
+				{
+					attributionId: 'attr-wrong-ws',
+					sessionId: 'sess-crew',
+					tabId: 'tab-1',
+					workspaceHash: hashWorkspacePath('/Users/alice/dev/other-project'),
+					personaId: 'rainmaker',
+					source: 'wire_envelope',
+					effectiveFromMs: 1700000000000,
+					effectiveToMs: null,
+					createdAtMs: 1700000000000,
+				},
+			],
+		});
+		expect(mismatchSnap.attributedTurns).toHaveLength(0);
+	});
+
+	it('attaches subscribeUsage, emits onTurnTelemetry for usage and [crew-meter] lines, and cleans up on stopAll()', () => {
+		const unsubUsage = vi.fn();
+		let usageListener:
+			| ((ev: {
+					sessionId: string;
+					tabId?: string | null;
+					projectPath?: string | null;
+					inputTokens?: number | null;
+					outputTokens?: number | null;
+					costUsd?: number | null;
+					timestampMs?: number;
+			  }) => void)
+			| null = null;
+		const turnEvents: Array<{
+			personaId: string;
+			observedTurnBillable: number;
+			attemptCount?: number;
+		}> = [];
+
+		const tap = new MaestroSessionTap({
+			onTurnTelemetry: (ev) => {
+				turnEvents.push({
+					personaId: ev.personaId,
+					observedTurnBillable: ev.observedTurnBillable,
+					attemptCount: ev.attemptCount,
+				});
+			},
+			callbacks: {
+				subscribeUsage: (fn) => {
+					usageListener = fn;
+					return unsubUsage;
+				},
+			},
+		});
+
+		tap.attach();
+		expect(usageListener).not.toBeNull();
+
+		tap.handleProcessChunk({
+			sessionId: 'sess-u',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			chunk:
+				'[EDGELORD-TASK] Security audit\n[crew-meter tokens=4200 cost=0.05 slice=sec-1 round=2]',
+			timestampMs: 1700000200000,
+		});
+		usageListener!({
+			sessionId: 'sess-u',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			inputTokens: 6000,
+			outputTokens: 1500,
+			costUsd: 0.09,
+			timestampMs: 1700000210000,
+		});
+
+		expect(turnEvents).toHaveLength(2);
+		expect(turnEvents[0]).toMatchObject({
+			personaId: 'edgelord',
+			observedTurnBillable: 4200,
+			attemptCount: 2,
+		});
+		expect(turnEvents[1]).toMatchObject({ personaId: 'edgelord', observedTurnBillable: 7500 });
+
+		tap.stopAll();
+		expect(unsubUsage).toHaveBeenCalledTimes(1);
 	});
 });

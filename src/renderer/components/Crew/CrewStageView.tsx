@@ -17,7 +17,7 @@
  * - Zero em/en dashes (ASCII `-` only).
  */
 
-import { useCallback, useEffect, useMemo, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
 	Activity,
 	AlertTriangle,
@@ -156,8 +156,14 @@ export function CrewStageView({
 	const [nowMs, setNowMs] = useState(() => Date.now());
 	const [expandedStepIndices, setExpandedStepIndices] = useState<Set<number>>(() => new Set());
 	const [playbookNameModalOpen, setPlaybookNameModalOpen] = useState(false);
-	const [draftPlaybookPreview, setDraftPlaybookPreview] =
-		useState<CrewPlaybookExportReceipt | null>(null);
+	const [draftPlaybookPreviewState, setDraftPlaybookPreviewState] = useState<{
+		receipt: CrewPlaybookExportReceipt;
+		taskId: string;
+		sessionId: string | undefined;
+		sanitized: boolean;
+		playbookName: string;
+	} | null>(null);
+	const playbookPreviewReqSeqRef = useRef(0);
 	const [showAllTasks, setShowAllTasks] = useState(false);
 	const accentText = getCrewSemanticTextColor('accent', theme, colorBlindMode, [
 		theme.colors.bgMain,
@@ -166,7 +172,6 @@ export function CrewStageView({
 		transparentize(theme.colors.accent, theme.colors.bgMain, 0.18),
 	]);
 	const warningText = getCrewSemanticTextColor('warning', theme, colorBlindMode);
-	const [pendingPlaybookName, setPendingPlaybookName] = useState<string>('');
 	const [exportingPlaybook, setExportingPlaybook] = useState(false);
 
 	// Keep top-level default tab valid when live sessions appear/disappear or Sample Run toggles
@@ -210,6 +215,30 @@ export function CrewStageView({
 		}
 		return effectiveTasks[0] ?? null;
 	}, [sampleTask, selectedTaskId, effectiveTasks]);
+
+	const activeTaskId = activeTask?.taskId ?? null;
+	const activeTaskSessionId = activeTask?.maestroSessionId ?? undefined;
+
+	// Invalidate any playbook preview or in-flight preview request whenever the selected
+	// task or its review inputs change so confirmation can never save an unreviewed task.
+	useEffect(() => {
+		playbookPreviewReqSeqRef.current += 1;
+		setDraftPlaybookPreviewState(null);
+		setPlaybookNameModalOpen(false);
+		setExportingPlaybook(false);
+	}, [activeTaskId, activeTaskSessionId, sanitizedShareMode, isViewingHostedPeer, sampleRunActive]);
+
+	const matchingDraftPreview =
+		draftPlaybookPreviewState &&
+		activeTask &&
+		!isViewingHostedPeer &&
+		!sampleRunActive &&
+		draftPlaybookPreviewState.taskId === activeTask.taskId &&
+		draftPlaybookPreviewState.sessionId === (activeTask.maestroSessionId ?? undefined) &&
+		draftPlaybookPreviewState.sanitized === sanitizedShareMode
+			? draftPlaybookPreviewState
+			: null;
+	const draftPlaybookPreview = matchingDraftPreview?.receipt ?? null;
 
 	const effectiveGraph: CrewGraphModel | null =
 		isViewingHostedPeer && activeTask
@@ -666,7 +695,7 @@ export function CrewStageView({
 								</div>
 								<button
 									type="button"
-									onClick={() => setDraftPlaybookPreview(null)}
+									onClick={() => setDraftPlaybookPreviewState(null)}
 									aria-label="Close draft playbook preview"
 									className="p-1 rounded"
 									style={{ color: theme.colors.textDim }}
@@ -705,7 +734,7 @@ export function CrewStageView({
 							<div className="flex items-center justify-end gap-2">
 								<button
 									type="button"
-									onClick={() => setDraftPlaybookPreview(null)}
+									onClick={() => setDraftPlaybookPreviewState(null)}
 									className="px-2.5 py-1 rounded border text-xs"
 									style={{
 										backgroundColor: theme.colors.bgActivity,
@@ -717,26 +746,28 @@ export function CrewStageView({
 								</button>
 								<button
 									type="button"
-									disabled={exportingPlaybook}
+									disabled={exportingPlaybook || !matchingDraftPreview}
 									onClick={async () => {
 										const bridge = window.maestro?.crew;
-										if (!bridge?.exportDagAsPlaybook || !activeTask) return;
+										if (!bridge?.exportDagAsPlaybook || !matchingDraftPreview) return;
+										const saveSeq = ++playbookPreviewReqSeqRef.current;
 										setExportingPlaybook(true);
 										try {
 											const saved = await bridge.exportDagAsPlaybook({
-												taskId: activeTask.taskId,
-												playbookName: pendingPlaybookName || draftPlaybookPreview.playbookName,
-												sessionId: activeTask.maestroSessionId ?? undefined,
+												taskId: matchingDraftPreview.taskId,
+												playbookName: matchingDraftPreview.playbookName,
+												sessionId: matchingDraftPreview.sessionId,
 												dryRun: false,
-												sanitized: sanitizedShareMode,
+												sanitized: matchingDraftPreview.sanitized,
 											});
+											if (playbookPreviewReqSeqRef.current !== saveSeq) return;
 											if (saved.ok) {
 												notifyToast({
 													type: 'info',
 													title: 'Saved Draft Playbook',
 													message: `Saved Draft playbook "${saved.playbookName}" (${saved.totalTasks} tasks). Review before running.`,
 												});
-												setDraftPlaybookPreview(null);
+												setDraftPlaybookPreviewState(null);
 											} else {
 												notifyToast({
 													type: 'error',
@@ -745,7 +776,9 @@ export function CrewStageView({
 												});
 											}
 										} finally {
-											setExportingPlaybook(false);
+											if (playbookPreviewReqSeqRef.current === saveSeq) {
+												setExportingPlaybook(false);
+											}
 										}
 									}}
 									className="px-2.5 py-1 rounded border text-xs font-medium"
@@ -771,20 +804,31 @@ export function CrewStageView({
 							onCancel={() => setPlaybookNameModalOpen(false)}
 							onSave={async (chosenName) => {
 								setPlaybookNameModalOpen(false);
-								setPendingPlaybookName(chosenName);
 								const bridge = window.maestro?.crew;
-								if (!bridge?.exportDagAsPlaybook) return;
+								if (!bridge?.exportDagAsPlaybook || !activeTask) return;
+								const reqSeq = ++playbookPreviewReqSeqRef.current;
+								const targetTaskId = activeTask.taskId;
+								const targetSessionId = activeTask.maestroSessionId ?? undefined;
+								const targetSanitized = sanitizedShareMode;
+								setDraftPlaybookPreviewState(null);
 								setExportingPlaybook(true);
 								try {
 									const preview = await bridge.exportDagAsPlaybook({
-										taskId: activeTask.taskId,
+										taskId: targetTaskId,
 										playbookName: chosenName,
-										sessionId: activeTask.maestroSessionId ?? undefined,
+										sessionId: targetSessionId,
 										dryRun: true,
-										sanitized: sanitizedShareMode,
+										sanitized: targetSanitized,
 									});
+									if (playbookPreviewReqSeqRef.current !== reqSeq) return;
 									if (preview.ok) {
-										setDraftPlaybookPreview(preview);
+										setDraftPlaybookPreviewState({
+											receipt: preview,
+											taskId: targetTaskId,
+											sessionId: targetSessionId,
+											sanitized: targetSanitized,
+											playbookName: chosenName || preview.playbookName,
+										});
 									} else {
 										notifyToast({
 											type: 'error',
@@ -793,7 +837,9 @@ export function CrewStageView({
 										});
 									}
 								} finally {
-									setExportingPlaybook(false);
+									if (playbookPreviewReqSeqRef.current === reqSeq) {
+										setExportingPlaybook(false);
+									}
 								}
 							}}
 						/>

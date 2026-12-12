@@ -266,6 +266,8 @@ interface ScopedLedgerContext {
 	regulatedWithheldCount: number;
 	poisonedRejectedCount: number;
 	enclavePostureLabel: string | null;
+	withheldWorkspaceHashes: Set<string>;
+	enclavePermittedWorkspaceHashes: Set<string>;
 }
 
 function filterLedgerForScope(
@@ -281,9 +283,17 @@ function filterLedgerForScope(
 	const runsById = new Map<string, CrewLedgerRunRow>();
 	const statsInWindow: CrewLedgerPersonaStatRow[] = [];
 	const allAllowedStats: CrewLedgerPersonaStatRow[] = [];
+	const withheldWorkspaceHashes = new Set<string>();
+	const enclavePermittedWorkspaceHashes = new Set<string>();
 	let regulatedWithheldCount = input.ledger?.regulatedEffortsWithheldCount ?? 0;
 	let poisonedRejectedCount = 0;
 	let enclavePostureLabel: string | null = null;
+
+	for (const h of input.ledger?.withheldRegulatedWorkspaceHashes ?? []) {
+		if (typeof h === 'string' && h.trim().length > 0) {
+			withheldWorkspaceHashes.add(h.trim());
+		}
+	}
 
 	if (!input.ledger || input.ledger.ledgerStatus !== 'connected') {
 		return {
@@ -294,6 +304,8 @@ function filterLedgerForScope(
 			regulatedWithheldCount,
 			poisonedRejectedCount,
 			enclavePostureLabel,
+			withheldWorkspaceHashes,
+			enclavePermittedWorkspaceHashes,
 		};
 	}
 
@@ -306,6 +318,7 @@ function filterLedgerForScope(
 		const team = effort.teamId ? teamsById.get(effort.teamId) : undefined;
 		const effectiveEnclave = effort.enclaveId ?? team?.enclaveId ?? null;
 		const effectivePosture = team?.compliancePosture ?? null;
+		const effortWsHash = effort.workspaceHash?.trim() ?? '';
 		if (
 			!isCompartmentAllowed(
 				{ enclaveId: effectiveEnclave, compliancePosture: effectivePosture },
@@ -313,10 +326,19 @@ function filterLedgerForScope(
 			)
 		) {
 			regulatedWithheldCount += 1;
+			if (effortWsHash) {
+				withheldWorkspaceHashes.add(effortWsHash);
+			}
 			continue;
 		}
-		if (workspaceScope === 'current' && workspaceHash && effort.workspaceHash !== workspaceHash) {
-			continue;
+		if (enclaveId !== null && effortWsHash) {
+			enclavePermittedWorkspaceHashes.add(effortWsHash);
+		}
+		// Fail closed when Current Workspace scope has no workspaceHash.
+		if (workspaceScope === 'current') {
+			if (!workspaceHash || effortWsHash !== workspaceHash) {
+				continue;
+			}
 		}
 		if (enclaveId && effectivePosture && !enclavePostureLabel) {
 			enclavePostureLabel = effectivePosture;
@@ -373,7 +395,43 @@ function filterLedgerForScope(
 		regulatedWithheldCount,
 		poisonedRejectedCount,
 		enclavePostureLabel,
+		withheldWorkspaceHashes,
+		enclavePermittedWorkspaceHashes,
 	};
+}
+
+function filterWorkspacesForScope(
+	workspaces: readonly AnalyticsWorkspaceInput[] | undefined,
+	workspaceScope: CrewWorkspaceScope,
+	workspaceHash: string | null,
+	enclaveId: string | null,
+	scopedLedger: ScopedLedgerContext
+): AnalyticsWorkspaceInput[] {
+	if (!workspaces || workspaces.length === 0) return [];
+	if (workspaceScope === 'current' && !workspaceHash) {
+		return [];
+	}
+	return workspaces.filter((ws) => {
+		if (workspaceScope === 'current' && ws.workspaceHash !== workspaceHash) {
+			return false;
+		}
+		if (scopedLedger.withheldWorkspaceHashes.has(ws.workspaceHash)) {
+			return false;
+		}
+		const wsEnclave = ws.enclaveId?.trim() || null;
+		if (enclaveId === null) {
+			return isCompartmentAllowed(
+				{ enclaveId: wsEnclave, compliancePosture: ws.compliancePosture ?? null },
+				null
+			);
+		}
+		if (wsEnclave !== null && wsEnclave !== enclaveId) {
+			return false;
+		}
+		return (
+			wsEnclave === enclaveId || scopedLedger.enclavePermittedWorkspaceHashes.has(ws.workspaceHash)
+		);
+	});
 }
 
 interface PeriodAggregateMetrics {
@@ -504,6 +562,9 @@ function aggregatePeriod(
 	let verifiedSlicesFromUnifier = 0;
 	let openCriticalRisks = 0;
 	let unifierBillableTokens = 0;
+	// Decide whether to fall back to reconciled per-persona costs BEFORE iterating so every
+	// qualifying persona's cost is summed rather than stopping after the first persona.
+	const useReconciledCostFallback = !hasAnyPrice;
 
 	for (const persona of Object.values(unified.byPersona)) {
 		totalAuditedVv += persona.auditedMetrics.totalAuditedVv;
@@ -513,7 +574,7 @@ function aggregatePeriod(
 			persona.auditedMetrics.tokensInput +
 			persona.auditedMetrics.tokensOutput +
 			persona.auditedMetrics.tokensCacheWrite;
-		if (persona.auditedMetrics.totalCostUsd !== null && !hasAnyPrice) {
+		if (useReconciledCostFallback && persona.auditedMetrics.totalCostUsd !== null) {
 			totalCostUsdSum += persona.auditedMetrics.totalCostUsd;
 			hasAnyPrice = true;
 		}
@@ -1147,17 +1208,21 @@ function evaluateHallOfFame(options: {
 			}
 		}
 
-		const eventsBySlice = new Map<
+		const eventsByBoardSlice = new Map<
 			string,
-			Array<{
-				eventId: string;
-				writer: string;
-				checker: string | null;
-				verdict: string | null;
-				writerFamily: string | null;
-				checkerFamily: string | null;
-				ts: number;
-			}>
+			{
+				flashmobSlug: string;
+				sliceId: string;
+				events: Array<{
+					eventId: string;
+					writer: string;
+					checker: string | null;
+					verdict: string | null;
+					writerFamily: string | null;
+					checkerFamily: string | null;
+					ts: number;
+				}>;
+			}
 		>();
 		for (const ev of ws.waveTelemetry ?? []) {
 			if (!ev.sliceId) continue;
@@ -1169,8 +1234,17 @@ function evaluateHallOfFame(options: {
 				? (handleMap.get(`${ev.flashmobSlug}::${ev.checkerHandle}`) ??
 					normalizePersonaToken(ev.checkerHandle))
 				: null;
-			const list = eventsBySlice.get(ev.sliceId) ?? [];
-			list.push({
+			const groupKey = `${ev.flashmobSlug}::${ev.sliceId}`;
+			let grp = eventsByBoardSlice.get(groupKey);
+			if (!grp) {
+				grp = {
+					flashmobSlug: ev.flashmobSlug,
+					sliceId: ev.sliceId,
+					events: [],
+				};
+				eventsByBoardSlice.set(groupKey, grp);
+			}
+			grp.events.push({
 				eventId: `${ev.flashmobSlug}:${ev.waveNumber}:${ev.sliceId}:${ev.recordedAtMs}`,
 				writer,
 				checker,
@@ -1179,10 +1253,9 @@ function evaluateHallOfFame(options: {
 				checkerFamily: normalizeModelFamily(ev.checkerModelFamily),
 				ts: ev.recordedAtMs,
 			});
-			eventsBySlice.set(ev.sliceId, list);
 		}
 
-		for (const [sliceId, evs] of eventsBySlice.entries()) {
+		for (const { sliceId, events: evs } of eventsByBoardSlice.values()) {
 			evs.sort((a, b) => a.ts - b.ts);
 			const passEv = [...evs].reverse().find((e) => e.verdict === 'pass');
 			if (!passEv) continue;
@@ -1277,12 +1350,24 @@ function evaluateBlooperAward(options: {
 	scopedLedger: ScopedLedgerContext;
 	workspaces: readonly AnalyticsWorkspaceInput[];
 	banterHistory: readonly CrewBanterHistoryRow[];
+	workspaceScope: CrewWorkspaceScope;
+	workspaceHash: string | null;
+	enclaveId: string | null;
 	windowStartMs: number;
 	windowEndMs: number;
 	sanitized: boolean;
 }): CrewYearbookBlooperAward {
-	const { scopedLedger, workspaces, banterHistory, windowStartMs, windowEndMs, sanitized } =
-		options;
+	const {
+		scopedLedger,
+		workspaces,
+		banterHistory,
+		workspaceScope,
+		workspaceHash,
+		enclaveId,
+		windowStartMs,
+		windowEndMs,
+		sanitized,
+	} = options;
 
 	// Build per-persona billable-token baseline p50 from all allowed historical stats.
 	const baselineByPersona = new Map<string, number[]>();
@@ -1437,13 +1522,89 @@ function evaluateBlooperAward(options: {
 	}
 
 	// Secondary factual grounding: bounded DLP-scrubbed `crew_banter_history` in horizon.
+	// Exclude unscoped global banter from scoped exports (current workspace, regulated enclave,
+	// or commercial exports with withheld regulated enclaves) unless the banter row has trusted
+	// provenance linking it to an allowed scoped workspace or effort.
+	const isScopedExport =
+		workspaceScope === 'current' ||
+		enclaveId !== null ||
+		scopedLedger.regulatedWithheldCount > 0 ||
+		scopedLedger.withheldWorkspaceHashes.size > 0;
+	const allowedWorkspaceHashes = new Set<string>(workspaces.map((ws) => ws.workspaceHash));
+	if (workspaceScope === 'current' && workspaceHash) {
+		allowedWorkspaceHashes.add(workspaceHash);
+	}
+	for (const eff of scopedLedger.effortsById.values()) {
+		if (eff.workspaceHash) allowedWorkspaceHashes.add(eff.workspaceHash);
+	}
+	const isBanterRowAllowedForScope = (b: CrewBanterHistoryRow): boolean => {
+		if (!isScopedExport) return true;
+		const rowWithMeta = b as CrewBanterHistoryRow & {
+			workspaceHash?: string | null;
+			enclaveId?: string | null;
+		};
+		const rowEnclave =
+			typeof rowWithMeta.enclaveId === 'string' ? rowWithMeta.enclaveId.trim() || null : null;
+		const rowWsHash =
+			typeof rowWithMeta.workspaceHash === 'string'
+				? rowWithMeta.workspaceHash.trim() || null
+				: null;
+		if (enclaveId !== null) {
+			if (rowEnclave !== null) {
+				if (rowEnclave !== enclaveId) return false;
+				return workspaceScope !== 'current' || (rowWsHash !== null && rowWsHash === workspaceHash);
+			}
+		} else if (rowEnclave !== null) {
+			return false;
+		}
+		if (rowWsHash !== null) {
+			if (scopedLedger.withheldWorkspaceHashes.has(rowWsHash)) return false;
+			if (workspaceScope === 'current') {
+				return workspaceHash !== null && rowWsHash === workspaceHash;
+			}
+			return enclaveId === null
+				? true
+				: scopedLedger.enclavePermittedWorkspaceHashes.has(rowWsHash);
+		}
+		// Check receiptRefsJson for explicit scoped receipt provenance (e.g. `wave:<wsHash>:...` or `ledger:effort:<effortId>`)
+		if (b.receiptRefsJson && b.receiptRefsJson !== '[]') {
+			try {
+				const refs: unknown = JSON.parse(b.receiptRefsJson);
+				if (Array.isArray(refs) && refs.length > 0) {
+					return refs.some((ref) => {
+						if (typeof ref !== 'string') return false;
+						for (const effId of scopedLedger.effortsById.keys()) {
+							if (ref === effId || ref.includes(`:${effId}:`) || ref.endsWith(`:${effId}`)) {
+								return true;
+							}
+						}
+						for (const wsH of allowedWorkspaceHashes) {
+							if (
+								wsH &&
+								!scopedLedger.withheldWorkspaceHashes.has(wsH) &&
+								(ref.startsWith(`wave:${wsH}:`) || ref.startsWith(`flashmob:${wsH}:`))
+							) {
+								return true;
+							}
+						}
+						return false;
+					});
+				}
+			} catch {
+				return false;
+			}
+		}
+		return false;
+	};
+
 	const banterInWindow = banterHistory
 		.filter(
 			(b) =>
 				b.createdAtMs >= windowStartMs &&
 				b.createdAtMs <= windowEndMs &&
 				(b.kind === 'roast' || b.kind === 'watercooler' || b.kind === 'pip') &&
-				b.reply.trim().length > 0
+				b.reply.trim().length > 0 &&
+				isBanterRowAllowedForScope(b)
 		)
 		.sort((a, b) => b.createdAtMs - a.createdAtMs || a.banterId.localeCompare(b.banterId));
 
@@ -1769,11 +1930,18 @@ export function generateExecutiveReview(input: GenerateExecutiveReviewInput): Cr
 
 	const scorecard = buildPersonaScorecard(currRes.aggregate, currRes.scopedLedger);
 	const periodDeltas = computeAllPeriodDeltas(currRes.aggregate, prevRes.aggregate);
+	const scopedWorkspaces = filterWorkspacesForScope(
+		input.workspaces,
+		workspaceScope,
+		workspaceHash,
+		enclaveId,
+		currRes.scopedLedger
+	);
 	const { topContributions } = evaluateHallOfFame({
 		scorecard,
 		curr: currRes.aggregate,
 		scopedLedger: currRes.scopedLedger,
-		workspaces: input.workspaces ?? [],
+		workspaces: scopedWorkspaces,
 		windowStartMs: currStartMs,
 		windowEndMs: currEndMs,
 		sanitized,
@@ -1977,11 +2145,18 @@ export function generateYearbookCard(input: GenerateYearbookCardInput): CrewYear
 
 	const scorecard = buildPersonaScorecard(currRes.aggregate, currRes.scopedLedger);
 	const periodDeltas = computeAllPeriodDeltas(currRes.aggregate, prevRes.aggregate);
+	const scopedWorkspaces = filterWorkspacesForScope(
+		input.workspaces,
+		workspaceScope,
+		workspaceHash,
+		enclaveId,
+		currRes.scopedLedger
+	);
 	const { hallOfFame } = evaluateHallOfFame({
 		scorecard,
 		curr: currRes.aggregate,
 		scopedLedger: currRes.scopedLedger,
-		workspaces: input.workspaces ?? [],
+		workspaces: scopedWorkspaces,
 		windowStartMs: currStartMs,
 		windowEndMs: currEndMs,
 		sanitized,
@@ -1991,8 +2166,11 @@ export function generateYearbookCard(input: GenerateYearbookCardInput): CrewYear
 	const blooperAward = includeBlooper
 		? evaluateBlooperAward({
 				scopedLedger: currRes.scopedLedger,
-				workspaces: input.workspaces ?? [],
+				workspaces: scopedWorkspaces,
 				banterHistory: input.banterHistory ?? [],
+				workspaceScope,
+				workspaceHash,
+				enclaveId,
 				windowStartMs: currStartMs,
 				windowEndMs: currEndMs,
 				sanitized,

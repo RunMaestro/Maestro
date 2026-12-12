@@ -47,6 +47,7 @@ export const DEFAULT_CREW_LOCAL_INFERENCE_CONFIG: CrewLocalInferenceConfig = {
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const PROBE_TIMEOUT_MS = 4_000;
 const MAX_LOCAL_RESPONSE_CHARS = 32_768;
+const MAX_LOCAL_RESPONSE_BYTES = MAX_LOCAL_RESPONSE_CHARS * 4;
 
 // ---------------------------------------------------------------------------
 // Endpoint Validation & Normalization
@@ -127,20 +128,27 @@ export function normalizeCrewLocalInferenceConfig(
  */
 export function stripThinkingBlocks(raw: string): string {
 	if (!raw) return '';
-	// Bounded character scan to stay strictly O(N) without regex backtracking.
-	let out = raw;
-	for (let guard = 0; guard < 16; guard += 1) {
-		const lower = out.toLowerCase();
-		const openIdx = lower.indexOf('<think>');
-		if (openIdx === -1) break;
-		const closeIdx = lower.indexOf('</think>', openIdx + 7);
-		if (closeIdx === -1) {
-			out = out.slice(0, openIdx);
+	// Single-pass forward scan strips all closed `<think>...</think>` blocks and any
+	// unclosed trailing `<think>...` block in strictly O(N) without regex backtracking.
+	const lower = raw.toLowerCase();
+	const parts: string[] = [];
+	let cursor = 0;
+	while (cursor < raw.length) {
+		const openIdx = lower.indexOf('<think>', cursor);
+		if (openIdx === -1) {
+			parts.push(raw.slice(cursor));
 			break;
 		}
-		out = `${out.slice(0, openIdx)}${out.slice(closeIdx + 8)}`;
+		if (openIdx > cursor) {
+			parts.push(raw.slice(cursor, openIdx));
+		}
+		const closeIdx = lower.indexOf('</think>', openIdx + 7);
+		if (closeIdx === -1) {
+			break;
+		}
+		cursor = closeIdx + 8;
 	}
-	return out.trim();
+	return parts.join('').trim();
 }
 
 // ---------------------------------------------------------------------------
@@ -148,6 +156,50 @@ export function stripThinkingBlocks(raw: string): string {
 // ---------------------------------------------------------------------------
 
 export type LocalInferenceFetch = typeof fetch;
+
+async function readBoundedResponseText(response: Response, maxBytes: number): Promise<string> {
+	if (response.body && typeof response.body.getReader === 'function') {
+		const reader = response.body.getReader();
+		const chunks: Uint8Array[] = [];
+		let totalBytes = 0;
+		try {
+			while (true) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				if (!value || value.byteLength === 0) continue;
+				totalBytes += value.byteLength;
+				if (totalBytes > maxBytes) {
+					try {
+						await reader.cancel();
+					} catch {
+						// Best-effort cancel
+					}
+					throw new Error(`Local inference response exceeded maximum size (${maxBytes} bytes).`);
+				}
+				chunks.push(value);
+			}
+		} finally {
+			try {
+				reader.releaseLock();
+			} catch {
+				// Already released
+			}
+		}
+		const merged = new Uint8Array(totalBytes);
+		let offset = 0;
+		for (const chunk of chunks) {
+			merged.set(chunk, offset);
+			offset += chunk.byteLength;
+		}
+		return new TextDecoder('utf-8').decode(merged);
+	}
+
+	const text = await response.text();
+	if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+		throw new Error(`Local inference response exceeded maximum size (${maxBytes} bytes).`);
+	}
+	return text;
+}
 
 async function fetchJsonWithTimeout(
 	url: string,
@@ -158,8 +210,12 @@ async function fetchJsonWithTimeout(
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), timeoutMs);
 	try {
-		const response = await fetchImpl(url, { ...init, signal: controller.signal });
-		const text = (await response.text()).slice(0, MAX_LOCAL_RESPONSE_CHARS * 4);
+		const response = await fetchImpl(url, {
+			...init,
+			redirect: 'error',
+			signal: controller.signal,
+		});
+		const text = await readBoundedResponseText(response, MAX_LOCAL_RESPONSE_BYTES);
 		let data: unknown = null;
 		try {
 			data = text ? JSON.parse(text) : null;

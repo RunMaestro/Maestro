@@ -149,6 +149,7 @@ export function CrewSetupCard({
 	);
 	const [selectedHarnesses, setSelectedHarnesses] = useState<string[] | null>(null);
 	const [antigravityMode, setAntigravityMode] = useState<CrewAntigravityMode>('skills');
+	const [antigravityModeTouched, setAntigravityModeTouched] = useState(false);
 
 	// Auto-probe read-only readiness on mount (never silently installs).
 	useEffect(() => {
@@ -167,6 +168,54 @@ export function CrewSetupCard({
 		return detected.length > 0 ? detected : ['claude', 'codex', 'antigravity'];
 	}, [selectedHarnesses, readiness]);
 
+	// Preserve installed harness and Antigravity mode configuration when running Update Crew
+	// from the ready receipt (unless the user explicitly edited those options).
+	const updateHarnesses = useMemo(() => {
+		if (selectedHarnesses !== null) return selectedHarnesses;
+		const synced =
+			readiness?.harnesses.filter((h) => h.detected && h.synced).map((h) => h.harnessId) ?? [];
+		return synced.length > 0 ? synced : effectiveHarnesses;
+	}, [selectedHarnesses, readiness, effectiveHarnesses]);
+
+	const updateAntigravityMode: CrewAntigravityMode = useMemo(() => {
+		if (antigravityModeTouched) return antigravityMode;
+		const installedMode = readiness?.harnesses.find(
+			(h) => h.harnessId === 'antigravity' && h.detected
+		)?.mode;
+		return installedMode ?? antigravityMode;
+	}, [antigravityModeTouched, antigravityMode, readiness]);
+
+	const hasSelectedHarnesses = effectiveHarnesses.length > 0;
+	const hasValidCustomPersonas = preset !== 'custom' || customPersonas.length > 0;
+	const canSubmitInstall = hasSelectedHarnesses && hasValidCustomPersonas;
+
+	const matchingPlan = useMemo(() => {
+		if (!plan) return null;
+		const opts = plan.options;
+		if (!opts) return null;
+		if (opts.preset !== preset) return null;
+		if ((opts.antigravityMode ?? 'skills') !== antigravityMode) return null;
+		const planHarnesses = [...(opts.harnesses ?? [])].sort();
+		const currentHarnesses = [...effectiveHarnesses].sort();
+		if (
+			planHarnesses.length !== currentHarnesses.length ||
+			planHarnesses.some((h, idx) => h !== currentHarnesses[idx])
+		) {
+			return null;
+		}
+		if (preset === 'custom') {
+			const planPersonas = [...(opts.personas ?? [])].sort();
+			const currentPersonas = [...customPersonas].sort();
+			if (
+				planPersonas.length !== currentPersonas.length ||
+				planPersonas.some((p, idx) => p !== currentPersonas[idx])
+			) {
+				return null;
+			}
+		}
+		return plan;
+	}, [plan, preset, antigravityMode, effectiveHarnesses, customPersonas]);
+
 	const buildInstallOptions = useCallback(
 		(dryRun = false): CrewSetupInstallOptions => ({
 			preset,
@@ -179,25 +228,28 @@ export function CrewSetupCard({
 	);
 
 	const handlePreview = useCallback(() => {
+		if (!canSubmitInstall) return;
 		const opts = buildInstallOptions(true);
 		if (onPreview) void onPreview(opts);
 		else void storePreview(opts);
-	}, [buildInstallOptions, onPreview, storePreview]);
+	}, [buildInstallOptions, canSubmitInstall, onPreview, storePreview]);
 
 	const handleInstall = useCallback(() => {
+		if (!canSubmitInstall) return;
 		const opts = buildInstallOptions(false);
 		if (onInstall) void onInstall(opts);
 		else void storeInstall(opts);
-	}, [buildInstallOptions, onInstall, storeInstall]);
+	}, [buildInstallOptions, canSubmitInstall, onInstall, storeInstall]);
 
 	const handleUpdate = useCallback(() => {
+		if (updateHarnesses.length === 0) return;
 		const opts: CrewSetupUpdateOptions = {
-			harnesses: effectiveHarnesses,
-			antigravityMode,
+			harnesses: updateHarnesses,
+			antigravityMode: updateAntigravityMode,
 		};
 		if (onUpdate) void onUpdate(opts);
 		else void storeUpdate(opts);
-	}, [effectiveHarnesses, antigravityMode, onUpdate, storeUpdate]);
+	}, [updateHarnesses, updateAntigravityMode, onUpdate, storeUpdate]);
 
 	const handleValidate = useCallback(() => {
 		if (onValidate) void onValidate();
@@ -311,7 +363,8 @@ export function CrewSetupCard({
 						<button
 							type="button"
 							onClick={handleUpdate}
-							disabled={loading}
+							disabled={loading || updateHarnesses.length === 0}
+							title={`Update Crew (preset: all, targets: ${updateHarnesses.join(', ') || 'none'}, antigravity: ${updateAntigravityMode})`}
 							className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-2xs font-medium disabled:opacity-50"
 							style={{
 								backgroundColor: theme.colors.bgActivity,
@@ -491,7 +544,8 @@ export function CrewSetupCard({
 						<button
 							type="button"
 							onClick={handleInstall}
-							className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-2xs font-medium"
+							disabled={loading || !canSubmitInstall}
+							className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-2xs font-medium disabled:opacity-50 disabled:cursor-not-allowed"
 							style={{
 								backgroundColor: theme.colors.accent,
 								color: theme.colors.accentForeground,
@@ -691,8 +745,8 @@ export function CrewSetupCard({
 						<button
 							type="button"
 							onClick={handleInstall}
-							disabled={loading}
-							className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold disabled:opacity-50"
+							disabled={loading || !canSubmitInstall}
+							className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
 							style={{
 								backgroundColor: theme.colors.accent,
 								color: theme.colors.accentForeground,
@@ -830,7 +884,10 @@ export function CrewSetupCard({
 							<input
 								type="checkbox"
 								checked={antigravityMode === 'skills'}
-								onChange={(e) => setAntigravityMode(e.target.checked ? 'skills' : 'agents')}
+								onChange={(e) => {
+									setAntigravityModeTouched(true);
+									setAntigravityMode(e.target.checked ? 'skills' : 'agents');
+								}}
 								data-testid="crew-setup-antigravity-1x-toggle"
 							/>
 							<span>Antigravity 1x skills-only mode (prevents 4x context drift)</span>
@@ -839,8 +896,8 @@ export function CrewSetupCard({
 						<button
 							type="button"
 							onClick={handlePreview}
-							disabled={loading}
-							className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-medium disabled:opacity-50"
+							disabled={loading || !canSubmitInstall}
+							className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-medium disabled:opacity-50 disabled:cursor-not-allowed"
 							style={{
 								backgroundColor: theme.colors.bgActivity,
 								borderColor: theme.colors.border,
@@ -853,7 +910,19 @@ export function CrewSetupCard({
 						</button>
 					</div>
 
-					{plan && (
+					{!canSubmitInstall && (
+						<div
+							className="text-2xs"
+							style={{ color: warningText }}
+							data-testid="crew-setup-selection-warning"
+						>
+							{!hasSelectedHarnesses
+								? 'Select at least one harness to preview or install.'
+								: 'Select at least one persona for the Custom preset.'}
+						</div>
+					)}
+
+					{matchingPlan && (
 						<div
 							className="rounded border p-2.5 space-y-1.5 text-2xs"
 							style={{
@@ -863,19 +932,20 @@ export function CrewSetupCard({
 							data-testid="crew-setup-plan-preview"
 						>
 							<div className="font-semibold" style={{ color: theme.colors.textMain }}>
-								Dry-Run Plan ({plan.repoTargetLabel})
+								Dry-Run Plan ({matchingPlan.repoTargetLabel})
 							</div>
 							<div style={{ color: theme.colors.textDim }}>
-								Personas ({plan.personasToInstall.length}): {plan.personasToInstall.join(', ')}
+								Personas ({matchingPlan.personasToInstall.length}):{' '}
+								{matchingPlan.personasToInstall.join(', ')}
 							</div>
 							<div style={{ color: theme.colors.textDim }}>
-								Harnesses: {plan.harnessesToConfigure.join(', ') || 'none selected'}
+								Harnesses: {matchingPlan.harnessesToConfigure.join(', ') || 'none selected'}
 							</div>
 							<ol
 								className="list-decimal list-inside space-y-0.5 font-mono"
 								style={{ color: theme.colors.textMain }}
 							>
-								{plan.steps.map((step, idx) => (
+								{matchingPlan.steps.map((step, idx) => (
 									<li key={idx}>{sanitizeBoardDisplayText(step)}</li>
 								))}
 							</ol>

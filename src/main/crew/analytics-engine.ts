@@ -265,6 +265,8 @@ export interface DownstreamDefectReceiptInput {
 	detectedAtMs: number;
 	detectedByPersonaId?: string | null;
 	effortId?: string | null;
+	workspaceHash?: string | null;
+	flashmobSlug?: string | null;
 }
 
 export interface ComputeAnalyticsBaseInput {
@@ -305,6 +307,8 @@ interface FilteredLedgerData {
 	stats: CrewLedgerPersonaStatRow[];
 	regulatedWithheldCount: number;
 	poisonedRejectedCount: number;
+	withheldWorkspaceHashes: Set<string>;
+	enclavePermittedWorkspaceHashes: Set<string>;
 }
 
 function buildTeamMap(teams: readonly CrewLedgerTeamRow[]): Map<string, CrewLedgerTeamRow> {
@@ -358,8 +362,18 @@ function filterLedgerForScope(
 	const runsById = new Map<string, CrewLedgerRunRow>();
 	const releasesByEffort = new Map<string, CrewLedgerReleaseRow[]>();
 	const stats: CrewLedgerPersonaStatRow[] = [];
+	const withheldWorkspaceHashes = new Set<string>();
+	const enclavePermittedWorkspaceHashes = new Set<string>();
 	let regulatedWithheldCount = ledger?.regulatedEffortsWithheldCount ?? 0;
 	let poisonedRejectedCount = 0;
+
+	if (ledger) {
+		for (const h of ledger.withheldRegulatedWorkspaceHashes ?? []) {
+			if (typeof h === 'string' && h.trim().length > 0) {
+				withheldWorkspaceHashes.add(h.trim());
+			}
+		}
+	}
 
 	if (!ledger || ledger.ledgerStatus !== 'connected') {
 		return {
@@ -370,6 +384,8 @@ function filterLedgerForScope(
 			stats,
 			regulatedWithheldCount,
 			poisonedRejectedCount,
+			withheldWorkspaceHashes,
+			enclavePermittedWorkspaceHashes,
 		};
 	}
 
@@ -379,6 +395,7 @@ function filterLedgerForScope(
 		const team = effort.teamId ? teamsById.get(effort.teamId) : undefined;
 		const effectiveEnclave = effort.enclaveId ?? team?.enclaveId ?? null;
 		const effectivePosture = team?.compliancePosture ?? null;
+		const effortWsHash = effort.workspaceHash?.trim() ?? '';
 
 		if (
 			!isCompartmentAllowed(
@@ -387,15 +404,21 @@ function filterLedgerForScope(
 			)
 		) {
 			regulatedWithheldCount += 1;
+			if (effortWsHash) {
+				withheldWorkspaceHashes.add(effortWsHash);
+			}
 			continue;
 		}
 
-		if (
-			options.workspaceScope === 'current' &&
-			options.workspaceHash &&
-			effort.workspaceHash !== options.workspaceHash
-		) {
-			continue;
+		if (options.enclaveId !== null && effortWsHash) {
+			enclavePermittedWorkspaceHashes.add(effortWsHash);
+		}
+
+		// Fail closed when Current Workspace scope has no workspaceHash.
+		if (options.workspaceScope === 'current') {
+			if (!options.workspaceHash || effortWsHash !== options.workspaceHash) {
+				continue;
+			}
 		}
 
 		allowedEffortIds.add(effort.effortId);
@@ -445,7 +468,35 @@ function filterLedgerForScope(
 		stats,
 		regulatedWithheldCount,
 		poisonedRejectedCount,
+		withheldWorkspaceHashes,
+		enclavePermittedWorkspaceHashes,
 	};
+}
+
+function isWorkspaceCompartmentAllowed(
+	ws: AnalyticsWorkspaceInput,
+	requestedEnclaveId: string | null,
+	filteredLedger: FilteredLedgerData
+): boolean {
+	const wsEnclave = ws.enclaveId?.trim() || null;
+	if (filteredLedger.withheldWorkspaceHashes.has(ws.workspaceHash)) {
+		return false;
+	}
+	if (requestedEnclaveId === null) {
+		return isCompartmentAllowed(
+			{ enclaveId: wsEnclave, compliancePosture: ws.compliancePosture ?? null },
+			null
+		);
+	}
+	// Specific enclave requested: reject any explicit mismatch, allow explicit match OR
+	// ledger-verified enclave workspace association when caller omitted workspace classification.
+	if (wsEnclave !== null && wsEnclave !== requestedEnclaveId) {
+		return false;
+	}
+	if (wsEnclave === requestedEnclaveId) {
+		return true;
+	}
+	return filteredLedger.enclavePermittedWorkspaceHashes.has(ws.workspaceHash);
 }
 
 // ---------------------------------------------------------------------------
@@ -534,8 +585,10 @@ export function computeEfficiencyQuadrant(input: ComputeQuadrantInput): CrewQuad
 		return acc;
 	};
 
-	// Track Tier A slice keys so Tier B wave events for the same slice don't double-count.
-	const tierASliceKeySet = new Set<string>();
+	// Track Tier A slice keys by full effort identity AND per-workspace uniqueness so unrelated
+	// efforts/boards reusing a sliceId never collapse or wrongly suppress each other.
+	const tierAEffortSliceKeySet = new Set<string>();
+	const tierAEffortsByWsSlicePersona = new Map<string, Set<string>>();
 
 	// 1. Ingest Tier A persona_run_stats (excluding Go Fast runs under INV-14).
 	for (const stat of filteredLedger.stats) {
@@ -550,8 +603,14 @@ export function computeEfficiencyQuadrant(input: ComputeQuadrantInput): CrewQuad
 		const effort = filteredLedger.effortsById.get(stat.effortId);
 		const wsHash = effort?.workspaceHash ?? 'unknown-ws';
 		const logicalSliceId = stat.sliceId ?? linkedRun?.sliceId ?? `stat:${stat.statId}`;
-		const sliceKey = `slice::${wsHash}::${logicalSliceId}::${personaId}`;
-		tierASliceKeySet.add(sliceKey);
+		const sliceKey = `tierA::${wsHash}::${stat.effortId}::${logicalSliceId}::${personaId}`;
+		tierAEffortSliceKeySet.add(`${wsHash}::${stat.effortId}::${logicalSliceId}::${personaId}`);
+		if (stat.sliceId || linkedRun?.sliceId) {
+			const wsSlicePersonaKey = `${wsHash}::${logicalSliceId}::${personaId}`;
+			const effortSet = tierAEffortsByWsSlicePersona.get(wsSlicePersonaKey) ?? new Set<string>();
+			effortSet.add(stat.effortId);
+			tierAEffortsByWsSlicePersona.set(wsSlicePersonaKey, effortSet);
+		}
 
 		const pAcc = getOrCreatePersona(personaId);
 		let sAcc = pAcc.slices.get(sliceKey);
@@ -602,21 +661,20 @@ export function computeEfficiencyQuadrant(input: ComputeQuadrantInput): CrewQuad
 
 	// 2. Ingest unmatched Tier B wave_events + signed board VV tags.
 	for (const ws of input.workspaces ?? []) {
-		if (
-			!isCompartmentAllowed(
-				{ enclaveId: ws.enclaveId ?? null, compliancePosture: ws.compliancePosture ?? null },
-				enclaveId
-			)
-		) {
+		if (!isWorkspaceCompartmentAllowed(ws, enclaveId, filteredLedger)) {
 			regulatedRowsWithheldCount += (ws.waveTelemetry?.length ?? 0) + (ws.boards?.length ?? 0);
 			continue;
 		}
-		if (workspaceScope === 'current' && workspaceHash && ws.workspaceHash !== workspaceHash) {
-			continue;
+		if (workspaceScope === 'current') {
+			if (!workspaceHash || ws.workspaceHash !== workspaceHash) {
+				continue;
+			}
 		}
 
-		// Map explicit signed Tier B VV awards by (flashmobSlug, personaId) from board.md
-		const signedBoardVv = new Map<string, number>();
+		// Map explicit signed Tier B VV awards strictly to the verified slice they cite
+		// (or unambiguously to a single clean passing slice on that board for that persona).
+		const signedBoardVvBySlice = new Map<string, number>();
+		const signedBoardVvUnlinked = new Map<string, number>();
 		const boardHandleToPersona = new Map<string, string>();
 		for (const board of ws.boards ?? []) {
 			for (const [handle, brief] of Object.entries(board.briefs)) {
@@ -624,17 +682,44 @@ export function computeEfficiencyQuadrant(input: ComputeQuadrantInput): CrewQuad
 				if (p) boardHandleToPersona.set(`${board.slug}::${handle}`, p);
 			}
 			for (const post of board.posts) {
+				if (post.verdict === 'reject' || post.verdict === 'blocked') continue;
 				if (post.explicitVvAward && post.explicitVvAward.vv > 0) {
 					const targetPersona =
 						boardHandleToPersona.get(`${board.slug}::${post.to}`) ?? normalizePersonaToken(post.to);
-					if (targetPersona) {
-						const k = `${board.slug}::${targetPersona}`;
-						signedBoardVv.set(k, (signedBoardVv.get(k) ?? 0) + post.explicitVvAward.vv);
+					if (!targetPersona) continue;
+					const explicitSliceMatch = post.body.match(
+						/\bslice(?:_id)?\s*[:=]\s*([A-Za-z0-9._:-]+)/i
+					);
+					const citedSliceId = explicitSliceMatch?.[1] ?? null;
+					if (citedSliceId) {
+						const sliceAwardKey = `${board.slug}::${citedSliceId}::${targetPersona}`;
+						signedBoardVvBySlice.set(
+							sliceAwardKey,
+							(signedBoardVvBySlice.get(sliceAwardKey) ?? 0) + post.explicitVvAward.vv
+						);
+					} else if (post.to && normalizePersonaToken(post.to) !== post.to.trim().toLowerCase()) {
+						// Targeted handle differs from bare persona (e.g. slice handle such as neckbeard-s1)
+						const handleAwardKey = `${board.slug}::${post.to.trim()}::${targetPersona}`;
+						signedBoardVvBySlice.set(
+							handleAwardKey,
+							(signedBoardVvBySlice.get(handleAwardKey) ?? 0) + post.explicitVvAward.vv
+						);
+					} else {
+						const unlinkedKey = `${board.slug}::${targetPersona}`;
+						signedBoardVvUnlinked.set(
+							unlinkedKey,
+							(signedBoardVvUnlinked.get(unlinkedKey) ?? 0) + post.explicitVvAward.vv
+						);
 					}
 				}
 			}
 		}
 
+		// Pre-scan valid wave events in this workspace to detect multi-board slice collisions
+		// and count distinct slices per (board, persona) so unlinked board VV awards are never broadcast.
+		const validWsEvents: CrewWaveTelemetryEvent[] = [];
+		const boardsPerSlicePersona = new Map<string, Set<string>>();
+		const slicesPerBoardPersona = new Map<string, Set<string>>();
 		for (const ev of ws.waveTelemetry ?? []) {
 			if (isWaveEventPoisoned(ev, nowMs)) {
 				poisonedRowsRejectedCount += 1;
@@ -649,13 +734,43 @@ export function computeEfficiencyQuadrant(input: ComputeQuadrantInput): CrewQuad
 			) {
 				continue;
 			}
+			const personaId = normalizePersonaToken(ev.personaId);
+			if (!personaId) continue;
+			validWsEvents.push(ev);
 
+			const spKey = `${ev.sliceId}::${personaId}`;
+			const bSet = boardsPerSlicePersona.get(spKey) ?? new Set<string>();
+			bSet.add(ev.flashmobSlug);
+			boardsPerSlicePersona.set(spKey, bSet);
+
+			const bpKey = `${ev.flashmobSlug}::${personaId}`;
+			const sSet = slicesPerBoardPersona.get(bpKey) ?? new Set<string>();
+			sSet.add(ev.sliceId);
+			slicesPerBoardPersona.set(bpKey, sSet);
+		}
+
+		const tierBSlicesCreated = new Map<
+			string,
+			{ acc: QuadrantSliceAccumulator; linkedSignedVv: number }
+		>();
+
+		for (const ev of validWsEvents) {
 			const personaId = normalizePersonaToken(ev.personaId);
 			if (!personaId) continue;
 
-			const sliceKey = `slice::${ws.workspaceHash}::${ev.sliceId}::${personaId}`;
-			// Tier A takes precedence over Tier B for the same sliceKey.
-			if (tierASliceKeySet.has(sliceKey)) continue;
+			// Suppress Tier B ONLY when Tier A unambiguously owns this exact board/effort slice.
+			const directEffortMatch = tierAEffortSliceKeySet.has(
+				`${ws.workspaceHash}::flashmob:${ev.flashmobSlug}::${ev.sliceId}::${personaId}`
+			);
+			const wsEffortSet = tierAEffortsByWsSlicePersona.get(
+				`${ws.workspaceHash}::${ev.sliceId}::${personaId}`
+			);
+			const boardsForSlice = boardsPerSlicePersona.get(`${ev.sliceId}::${personaId}`)?.size ?? 0;
+			const uniqueWorkspaceSliceMatch =
+				wsEffortSet !== undefined && wsEffortSet.size === 1 && boardsForSlice === 1;
+			if (directEffortMatch || uniqueWorkspaceSliceMatch) continue;
+
+			const sliceKey = `tierB::${ws.workspaceHash}::${ev.flashmobSlug}::${ev.sliceId}::${personaId}`;
 
 			const checkerPersona = ev.checkerHandle
 				? (boardHandleToPersona.get(`${ev.flashmobSlug}::${ev.checkerHandle}`) ??
@@ -663,9 +778,15 @@ export function computeEfficiencyQuadrant(input: ComputeQuadrantInput): CrewQuad
 				: null;
 			const isSelfCheck = checkerPersona !== null && checkerPersona === personaId;
 
-			const signedKey = `${ev.flashmobSlug}::${personaId}`;
-			const signedVv = signedBoardVv.get(signedKey) ?? 0;
-			const isScoredVvEligible = signedVv > 0;
+			const directSignedVv =
+				signedBoardVvBySlice.get(`${ev.flashmobSlug}::${ev.sliceId}::${personaId}`) ?? 0;
+			const distinctSlicesForBoardPersona =
+				slicesPerBoardPersona.get(`${ev.flashmobSlug}::${personaId}`)?.size ?? 0;
+			const fallbackUnlinkedVv =
+				directSignedVv === 0 && distinctSlicesForBoardPersona === 1
+					? (signedBoardVvUnlinked.get(`${ev.flashmobSlug}::${personaId}`) ?? 0)
+					: 0;
+			const linkedSignedVv = directSignedVv > 0 ? directSignedVv : fallbackUnlinkedVv;
 
 			const pAcc = getOrCreatePersona(personaId);
 			let sAcc = pAcc.slices.get(sliceKey);
@@ -673,11 +794,11 @@ export function computeEfficiencyQuadrant(input: ComputeQuadrantInput): CrewQuad
 				sAcc = {
 					sliceKey,
 					tier: 'B',
-					isScoredVvEligible,
+					isScoredVvEligible: false,
 					isFirstPassClean: false,
 					hadFailureOrRetry: false,
 					hadCleanPass: false,
-					effectiveVv: isScoredVvEligible ? signedVv : 0,
+					effectiveVv: 0,
 					costUsd: 0,
 					hasAllPricedTurns: true,
 					pricedTurns: 0,
@@ -685,6 +806,7 @@ export function computeEfficiencyQuadrant(input: ComputeQuadrantInput): CrewQuad
 					billableTokens: 0,
 				};
 				pAcc.slices.set(sliceKey, sAcc);
+				tierBSlicesCreated.set(sliceKey, { acc: sAcc, linkedSignedVv });
 			}
 
 			if (ev.checkerVerdict === 'pass' && ev.retryCount === 0 && !isSelfCheck) {
@@ -705,6 +827,17 @@ export function computeEfficiencyQuadrant(input: ComputeQuadrantInput): CrewQuad
 				sAcc.hasAllPricedTurns = false;
 			}
 		}
+
+		// Finalize Tier B slice VV strictly for clean first-pass verified slices with unambiguous linked awards.
+		for (const { acc: sAcc, linkedSignedVv } of tierBSlicesCreated.values()) {
+			if (linkedSignedVv > 0 && sAcc.isFirstPassClean) {
+				sAcc.isScoredVvEligible = true;
+				sAcc.effectiveVv = linkedSignedVv;
+			} else {
+				sAcc.isScoredVvEligible = false;
+				sAcc.effectiveVv = 0;
+			}
+		}
 	}
 
 	// 3. Count Tier C unverified turns ONLY for `lowSampleBench` reason classification (NEVER VV or X denominator).
@@ -716,13 +849,14 @@ export function computeEfficiencyQuadrant(input: ComputeQuadrantInput): CrewQuad
 			}
 			if (windowStartMs !== null && turn.startTimeMs < windowStartMs) continue;
 			if (turn.startTimeMs > windowEndMs) continue;
-			if (
-				workspaceScope === 'current' &&
-				workspaceHash &&
-				turn.workspaceHash &&
-				turn.workspaceHash !== workspaceHash
-			) {
+			if (turn.workspaceHash && filteredLedger.withheldWorkspaceHashes.has(turn.workspaceHash)) {
+				regulatedRowsWithheldCount += 1;
 				continue;
+			}
+			if (workspaceScope === 'current') {
+				if (!workspaceHash || !turn.workspaceHash || turn.workspaceHash !== workspaceHash) {
+					continue;
+				}
 			}
 			const personaId = normalizePersonaToken(turn.personaId);
 			if (!personaId) continue;
@@ -1042,6 +1176,8 @@ export function computeEfficiencyQuadrant(input: ComputeQuadrantInput): CrewQuad
 interface ResolvedPairSlice {
 	pairSliceKey: string;
 	sliceId: string;
+	workspaceHash: string | null;
+	flashmobSlug: string | null;
 	effortId: string | null;
 	writerPersonaId: string;
 	verifierPersonaId: string;
@@ -1123,11 +1259,13 @@ export function computeChemistryMatrix(input: ComputeChemistryInput): CrewChemis
 	let selfChecksExcludedCount = 0;
 	let unmatchedMultiVerifierMilestones = 0;
 
-	// Pre-aggregate Tier A non-fast writer stats per unique `(workspaceHash, sliceId, writerPersonaId)`
-	// ONCE before applying Tier A overrides to Tier B wave slices (eliminates retry/Cartesian double-count!).
-	const tierAWriterSliceAgg = new Map<
+	// Pre-aggregate Tier A non-fast writer stats per unique `(workspaceHash, effortId, sliceId, writerPersonaId)`
+	// ONCE before applying Tier A overrides to Tier B wave slices (eliminates retry/Cartesian double-count
+	// and never reuses ledger cost across unrelated efforts or boards).
+	const tierAWriterEffortSliceAgg = new Map<
 		string,
 		{
+			effortId: string;
 			costUsd: number;
 			hasAllPriced: boolean;
 			hasAnyPriced: boolean;
@@ -1135,6 +1273,7 @@ export function computeChemistryMatrix(input: ComputeChemistryInput): CrewChemis
 			statIds: number[];
 		}
 	>();
+	const tierAEffortsByWsSliceWriter = new Map<string, Set<string>>();
 	const nonFastStats: CrewLedgerPersonaStatRow[] = [];
 
 	for (const stat of filteredLedger.stats) {
@@ -1144,22 +1283,26 @@ export function computeChemistryMatrix(input: ComputeChemistryInput): CrewChemis
 		if (effectiveMode === 'fast') continue;
 		nonFastStats.push(stat);
 
+		// Verifier-only rows must not populate writer cost overrides.
+		if (stat.slicesVerified > 0) continue;
+
 		const writer = normalizePersonaToken(stat.personaId);
 		const sliceId = stat.sliceId ?? linkedRun?.sliceId ?? null;
 		const effort = filteredLedger.effortsById.get(stat.effortId);
 		if (!writer || !sliceId || !effort) continue;
 
-		const key = `${effort.workspaceHash}::${sliceId}::${writer}`;
-		let agg = tierAWriterSliceAgg.get(key);
+		const effortKey = `${effort.workspaceHash}::${stat.effortId}::${sliceId}::${writer}`;
+		let agg = tierAWriterEffortSliceAgg.get(effortKey);
 		if (!agg) {
 			agg = {
+				effortId: stat.effortId,
 				costUsd: 0,
 				hasAllPriced: true,
 				hasAnyPriced: false,
 				billableTokens: 0,
 				statIds: [],
 			};
-			tierAWriterSliceAgg.set(key, agg);
+			tierAWriterEffortSliceAgg.set(effortKey, agg);
 		}
 		agg.billableTokens += stat.tokensInput + stat.tokensOutput + stat.tokensCacheWrite;
 		agg.statIds.push(stat.statId);
@@ -1169,26 +1312,48 @@ export function computeChemistryMatrix(input: ComputeChemistryInput): CrewChemis
 		} else {
 			agg.hasAllPriced = false;
 		}
+
+		const wsSliceKey = `${effort.workspaceHash}::${sliceId}::${writer}`;
+		const effSet = tierAEffortsByWsSliceWriter.get(wsSliceKey) ?? new Set<string>();
+		effSet.add(stat.effortId);
+		tierAEffortsByWsSliceWriter.set(wsSliceKey, effSet);
 	}
 
 	const resolvedSlices: ResolvedPairSlice[] = [];
-	const tierBCoveredSliceWriterKeys = new Set<string>();
+	const tierBCoveredEffortSliceWriterKeys = new Set<string>();
 
-	// Track downstream defects indexed by `sliceId` (matching Post #17 Fix #2)
-	const downstreamDefectsBySlice = new Map<
-		string,
-		Array<{ canonicalId: string; detectedAtMs: number; verifierPersonaId: string | null }>
-	>();
+	// Track downstream defects carrying full slice identity (workspaceHash, flashmobSlug, effortId, sliceId)
+	interface IndexedDownstreamDefect {
+		canonicalId: string;
+		detectedAtMs: number;
+		verifierPersonaId: string | null;
+		workspaceHash: string | null;
+		flashmobSlug: string | null;
+		effortId: string | null;
+	}
+	const downstreamDefectsBySlice = new Map<string, IndexedDownstreamDefect[]>();
 	const addDownstreamDefect = (
 		sliceId: string,
 		canonicalId: string,
 		detectedAtMs: number,
-		verifierPersonaId: string | null = null
+		verifierPersonaId: string | null = null,
+		identity: {
+			workspaceHash?: string | null;
+			flashmobSlug?: string | null;
+			effortId?: string | null;
+		} = {}
 	) => {
 		if (!sliceId) return;
 		const list = downstreamDefectsBySlice.get(sliceId) ?? [];
 		if (!list.some((d) => d.canonicalId === canonicalId)) {
-			list.push({ canonicalId, detectedAtMs, verifierPersonaId });
+			list.push({
+				canonicalId,
+				detectedAtMs,
+				verifierPersonaId,
+				workspaceHash: identity.workspaceHash?.trim() || null,
+				flashmobSlug: identity.flashmobSlug?.trim() || null,
+				effortId: identity.effortId?.trim() || null,
+			});
 		}
 		downstreamDefectsBySlice.set(sliceId, list);
 	};
@@ -1202,23 +1367,25 @@ export function computeChemistryMatrix(input: ComputeChemistryInput): CrewChemis
 			d.sliceId,
 			d.canonicalId,
 			d.detectedAtMs,
-			d.detectedByPersonaId ? normalizePersonaToken(d.detectedByPersonaId) : null
+			d.detectedByPersonaId ? normalizePersonaToken(d.detectedByPersonaId) : null,
+			{
+				workspaceHash: d.workspaceHash ?? null,
+				flashmobSlug: d.flashmobSlug ?? null,
+				effortId: d.effortId ?? null,
+			}
 		);
 	}
 
 	// 1. Primary Link: Tier B `wave_events` + `board.md` (pre-aggregated per unique slice!).
 	for (const ws of input.workspaces ?? []) {
-		if (
-			!isCompartmentAllowed(
-				{ enclaveId: ws.enclaveId ?? null, compliancePosture: ws.compliancePosture ?? null },
-				enclaveId
-			)
-		) {
+		if (!isWorkspaceCompartmentAllowed(ws, enclaveId, filteredLedger)) {
 			regulatedRowsWithheldCount += (ws.waveTelemetry?.length ?? 0) + (ws.boards?.length ?? 0);
 			continue;
 		}
-		if (workspaceScope === 'current' && workspaceHash && ws.workspaceHash !== workspaceHash) {
-			continue;
+		if (workspaceScope === 'current') {
+			if (!workspaceHash || ws.workspaceHash !== workspaceHash) {
+				continue;
+			}
 		}
 
 		// Map board handle -> canonical personaId and detect post-approval hard-block pushbacks citing slice_id
@@ -1233,12 +1400,25 @@ export function computeChemistryMatrix(input: ComputeChemistryInput): CrewChemis
 					post.wireTags.includes('[CREW-PUSHBACK]') && /\bhard-block\b/i.test(post.body);
 				if (isHardBlock) {
 					const sliceMatch = post.body.match(/\bslice(?:_id)?\s*[:=]\s*([A-Za-z0-9._:-]+)/i);
-					if (sliceMatch) {
+					// Require usable pushback event timestamp; never fabricate nowMs for undated posts.
+					const pushbackTs =
+						typeof post.timestampMs === 'number' &&
+						Number.isFinite(post.timestampMs) &&
+						post.timestampMs > 0 &&
+						!isPoisonedTimestamp(post.timestampMs, nowMs)
+							? post.timestampMs
+							: null;
+					if (sliceMatch && pushbackTs !== null) {
 						addDownstreamDefect(
 							sliceMatch[1],
 							`flashmob:${board.slug}#post-${post.postNumber}`,
-							nowMs,
-							handleToPersona.get(`${board.slug}::${post.from}`) ?? normalizePersonaToken(post.from)
+							pushbackTs,
+							handleToPersona.get(`${board.slug}::${post.from}`) ??
+								normalizePersonaToken(post.from),
+							{
+								workspaceHash: ws.workspaceHash,
+								flashmobSlug: board.slug,
+							}
 						);
 					}
 				}
@@ -1326,13 +1506,17 @@ export function computeChemistryMatrix(input: ComputeChemistryInput): CrewChemis
 				continue;
 			}
 
-			// If this verifier rejected the slice, record potential downstream defect for any other verifier who earlier passed the same sliceId.
+			// If this verifier rejected the slice, record potential downstream defect with full slice identity.
 			if (ev.checkerVerdict === 'reject' && ev.sliceId) {
 				addDownstreamDefect(
 					ev.sliceId,
-					`wave:${ev.flashmobSlug}:${ev.sliceId}:reject:${verifier}`,
+					`wave:${ws.workspaceHash}:${ev.flashmobSlug}:${ev.sliceId}:reject:${verifier}`,
 					ev.recordedAtMs,
-					verifier
+					verifier,
+					{
+						workspaceHash: ws.workspaceHash,
+						flashmobSlug: ev.flashmobSlug,
+					}
 				);
 			}
 
@@ -1392,16 +1576,46 @@ export function computeChemistryMatrix(input: ComputeChemistryInput): CrewChemis
 			if (cf) grp.checkerModelFamily = cf;
 		}
 
-		// 1c. Finalize each unique wave group, applying Tier A writer override ONCE per slice
+		// Count distinct boards per (sliceId, writerPersonaId) so we NEVER reuse one ledger effort's
+		// cost across two unrelated boards that happen to share a slice ID.
+		const boardsPerSliceWriter = new Map<string, Set<string>>();
+		for (const grp of waveGroups.values()) {
+			const swKey = `${grp.sliceId}::${grp.writerPersonaId}`;
+			const bSet = boardsPerSliceWriter.get(swKey) ?? new Set<string>();
+			bSet.add(grp.flashmobSlug);
+			boardsPerSliceWriter.set(swKey, bSet);
+		}
+
+		// 1c. Finalize each unique wave group, applying Tier A writer override ONLY on unique identity match
 		// and joining pre-aggregated verifier cost ONCE per slice.
 		for (const grp of waveGroups.values()) {
-			tierBCoveredSliceWriterKeys.add(
-				`${ws.workspaceHash}::${grp.sliceId}::${grp.writerPersonaId}`
+			const directEffortId = `flashmob:${grp.flashmobSlug}`;
+			let tierAOverride = tierAWriterEffortSliceAgg.get(
+				`${ws.workspaceHash}::${directEffortId}::${grp.sliceId}::${grp.writerPersonaId}`
 			);
+			let matchedEffortId: string | null = tierAOverride ? directEffortId : null;
 
-			const tierAOverride = tierAWriterSliceAgg.get(
-				`${ws.workspaceHash}::${grp.sliceId}::${grp.writerPersonaId}`
-			);
+			if (!tierAOverride) {
+				const candidateEfforts = tierAEffortsByWsSliceWriter.get(
+					`${ws.workspaceHash}::${grp.sliceId}::${grp.writerPersonaId}`
+				);
+				const boardCount =
+					boardsPerSliceWriter.get(`${grp.sliceId}::${grp.writerPersonaId}`)?.size ?? 0;
+				if (candidateEfforts && candidateEfforts.size === 1 && boardCount === 1) {
+					const soleEffortId = Array.from(candidateEfforts)[0];
+					tierAOverride = tierAWriterEffortSliceAgg.get(
+						`${ws.workspaceHash}::${soleEffortId}::${grp.sliceId}::${grp.writerPersonaId}`
+					);
+					matchedEffortId = tierAOverride ? soleEffortId : null;
+				}
+			}
+
+			if (matchedEffortId) {
+				tierBCoveredEffortSliceWriterKeys.add(
+					`${ws.workspaceHash}::${matchedEffortId}::${grp.sliceId}::${grp.writerPersonaId}`
+				);
+			}
+
 			const writerCostUsd = tierAOverride?.hasAnyPriced
 				? tierAOverride.costUsd
 				: grp.tierBWriterCostUsd;
@@ -1423,7 +1637,9 @@ export function computeChemistryMatrix(input: ComputeChemistryInput): CrewChemis
 			resolvedSlices.push({
 				pairSliceKey: grp.pairSliceKey,
 				sliceId: grp.sliceId,
-				effortId: null,
+				workspaceHash: ws.workspaceHash,
+				flashmobSlug: grp.flashmobSlug,
+				effortId: matchedEffortId,
 				writerPersonaId: grp.writerPersonaId,
 				verifierPersonaId: grp.verifierPersonaId,
 				provenance: 'tier_b_explicit',
@@ -1469,20 +1685,23 @@ export function computeChemistryMatrix(input: ComputeChemistryInput): CrewChemis
 
 	// Also index downstream failed effort releases matching `slice_id` in notes (Post #17 Fix #2)
 	for (const [effortId, releases] of filteredLedger.releasesByEffort.entries()) {
+		const releaseEffort = filteredLedger.effortsById.get(effortId);
 		for (const rel of releases) {
 			if (VERIFIED_RELEASE_VERDICTS.has(rel.verdict.trim().toLowerCase())) continue;
 			const sliceMatches = rel.notes.matchAll(/\bslice(?:_id)?\s*[:=]\s*([A-Za-z0-9._:-]+)/gi);
 			for (const m of sliceMatches) {
-				addDownstreamDefect(m[1], `ledger:release:${rel.releaseId}`, rel.createdAtMs, null);
+				addDownstreamDefect(m[1], `ledger:release:${rel.releaseId}`, rel.createdAtMs, null, {
+					workspaceHash: releaseEffort?.workspaceHash ?? null,
+					effortId,
+				});
 			}
-			// If release cites an effort-wide defect with no explicit slice_id, attach only if slice_id matches
-			void effortId;
 		}
 	}
 
 	interface TierAPairGroup {
 		pairSliceKey: string;
 		sliceId: string;
+		workspaceHash: string;
 		effortId: string;
 		writerPersonaId: string;
 		verifierPersonaId: string;
@@ -1508,6 +1727,16 @@ export function computeChemistryMatrix(input: ComputeChemistryInput): CrewChemis
 	const countedAmbiguousMilestones = new Set<string>();
 
 	for (const wStat of nonFastStats) {
+		// Require writer evidence: verifier-only rows (slicesVerified > 0) MUST NOT be inferred as writers.
+		if (wStat.slicesVerified > 0) continue;
+		const hasWriterEvidence =
+			!wStat.gatePassed ||
+			wStat.isRetryChurn ||
+			wStat.acceptedBy !== null ||
+			wStat.rawVerifiedValueVv > 0 ||
+			wStat.effectiveVerifiedValueVv > 0;
+		if (!hasWriterEvidence) continue;
+
 		const writer = normalizePersonaToken(wStat.personaId);
 		if (!writer) continue;
 		const effort = filteredLedger.effortsById.get(wStat.effortId);
@@ -1518,7 +1747,9 @@ export function computeChemistryMatrix(input: ComputeChemistryInput): CrewChemis
 
 		if (
 			sliceId &&
-			tierBCoveredSliceWriterKeys.has(`${effort.workspaceHash}::${sliceId}::${writer}`)
+			tierBCoveredEffortSliceWriterKeys.has(
+				`${effort.workspaceHash}::${wStat.effortId}::${sliceId}::${writer}`
+			)
 		) {
 			continue;
 		}
@@ -1584,6 +1815,7 @@ export function computeChemistryMatrix(input: ComputeChemistryInput): CrewChemis
 				grp = {
 					pairSliceKey,
 					sliceId: sliceId ?? matchKeySuffix,
+					workspaceHash: effort.workspaceHash,
 					effortId: wStat.effortId,
 					writerPersonaId: writer,
 					verifierPersonaId: verifier,
@@ -1652,6 +1884,8 @@ export function computeChemistryMatrix(input: ComputeChemistryInput): CrewChemis
 		resolvedSlices.push({
 			pairSliceKey: grp.pairSliceKey,
 			sliceId: grp.sliceId,
+			workspaceHash: grp.workspaceHash,
+			flashmobSlug: null,
 			effortId: grp.effortId,
 			writerPersonaId: grp.writerPersonaId,
 			verifierPersonaId: grp.verifierPersonaId,
@@ -1730,6 +1964,20 @@ export function computeChemistryMatrix(input: ComputeChemistryInput): CrewChemis
 			if (!slice.eventuallyAccepted || !slice.sliceId) continue;
 			const defects = downstreamDefectsBySlice.get(slice.sliceId) ?? [];
 			for (const def of defects) {
+				// Match full slice identity before applying the downstream time window.
+				if (
+					def.workspaceHash !== null &&
+					slice.workspaceHash !== null &&
+					def.workspaceHash !== slice.workspaceHash
+				) {
+					continue;
+				}
+				if (def.flashmobSlug !== null && slice.flashmobSlug !== def.flashmobSlug) {
+					continue;
+				}
+				if (def.effortId !== null && slice.effortId !== null && def.effortId !== slice.effortId) {
+					continue;
+				}
 				// Must not be the same verifier's own pre-approval rejection
 				if (def.verifierPersonaId !== null && def.verifierPersonaId === verifierPersonaId) {
 					continue;

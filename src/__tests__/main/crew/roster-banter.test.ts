@@ -443,4 +443,114 @@ describe('CrewRosterService & Playful Banter Engine (INV-CREW-FUN-01)', () => {
 			expect(offlineChat.event.reply).toContain(edgelord.gates[0]);
 		}
 	});
+
+	it('requires explicit AI opt-in for interactive Watercooler chat and reserves AI quota before async synthesis', async () => {
+		let releaseFirst!: (value: string) => void;
+		let groomCalls = 0;
+		const engine = new CrewBanterEngine({
+			cacheDb,
+			aiPersonaCooldownMs: 60_000,
+			aiDailyCap: 10,
+			synthesizer: {
+				resolveAgent: () => ({ id: 'claude-code', noToolsArgs: ['--tools', ''] }),
+				groom: async () => {
+					groomCalls += 1;
+					if (groomCalls === 1) {
+						return new Promise<string>((resolve) => {
+							releaseFirst = resolve;
+						});
+					}
+					return 'Second reply should not run';
+				},
+			},
+		});
+
+		// Interactive Watercooler chat WITHOUT requestAi: true must stay deterministic even if allowAiBanter is true
+		const noOptIn = await engine.generate({
+			kind: 'watercooler',
+			persona: edgelord,
+			globalBanterLevel: 'playful',
+			allowAiBanter: true,
+			userMessage: 'Hey EdgeLord, what are you working on?',
+			nowMs: 1_760_000_000_000,
+		});
+		expect(noOptIn.ok).toBe(true);
+		if (noOptIn.ok) expect(noOptIn.event.mode).toBe('deterministic');
+		expect(groomCalls).toBe(0);
+
+		// Two overlapping non-interactive AI roast requests: only the first reserves the quota slot
+		const p1 = engine.generate({
+			kind: 'roast',
+			persona: edgelord,
+			globalBanterLevel: 'playful',
+			allowAiBanter: true,
+			requestAi: true,
+			nowMs: 1_760_000_010_000,
+		});
+		const p2 = engine.generate({
+			kind: 'roast',
+			persona: edgelord,
+			globalBanterLevel: 'playful',
+			allowAiBanter: true,
+			requestAi: true,
+			nowMs: 1_760_000_010_500,
+		});
+
+		const r2 = await p2;
+		expect(r2.ok).toBe(true);
+		if (r2.ok) expect(r2.event.mode).toBe('deterministic');
+		expect(groomCalls).toBe(1);
+
+		releaseFirst('First AI roast landed.');
+		const r1 = await p1;
+		expect(r1.ok).toBe(true);
+		if (r1.ok) expect(r1.event.mode).toBe('ai_spiced');
+	});
+
+	it('does not overwrite hire or banter defaults when only editing a persona nickname', () => {
+		const roster = new CrewRosterService(cacheDb);
+		// Workspace activeSquad includes only neckbeard, excluding edgelord
+		const sidecars = {
+			crewConfig: {
+				autonomyLevel: 'strategic' as const,
+				rigorLevel: 'full' as const,
+				activeSquad: ['neckbeard'],
+			},
+			rainmaker: null,
+			propellerhead: null,
+			neckbeard: null,
+			hipster: null,
+			edgelord: null,
+			rainmakerInbox: [],
+			warnings: [],
+		};
+
+		// Set only a nickname for edgelord in ws-squad
+		roster.setNickname('edgelord', 'RedTeam', 'ws-squad', 2000);
+
+		const merged = roster.mergeRosterProfiles(personas, {
+			scopeKey: 'ws-squad',
+			defaultBanterLevel: 'off',
+			sidecars,
+		});
+
+		const mergedEl = merged.find((p) => p.id === 'edgelord')!;
+		expect(mergedEl.nickname).toBe('RedTeam');
+		// Must STILL be benched (excluded by activeSquad) and inherit defaultBanterLevel ('off')
+		expect(mergedEl.hired).toBe(false);
+		expect(mergedEl.banterLevel).toBe('off');
+
+		// Explicit hire & banter still override defaults
+		roster.hire('edgelord', 'ws-squad', 2001);
+		roster.setBanterLevel('edgelord', 'unhinged-lite', 'ws-squad', 2002);
+		const afterExplicit = roster.mergeRosterProfiles(personas, {
+			scopeKey: 'ws-squad',
+			defaultBanterLevel: 'off',
+			sidecars,
+		});
+		const mergedEl2 = afterExplicit.find((p) => p.id === 'edgelord')!;
+		expect(mergedEl2.hired).toBe(true);
+		expect(mergedEl2.banterLevel).toBe('unhinged-lite');
+		expect(mergedEl2.nickname).toBe('RedTeam');
+	});
 });

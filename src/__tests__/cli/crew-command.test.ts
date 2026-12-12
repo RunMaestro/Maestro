@@ -143,6 +143,11 @@ describe('CP-04-03: maestro-cli crew command tree & Encore hiding', () => {
 			CALLER_AUTORUN_ID_ENV_VAR,
 			CALLER_RUN_PROOF_FILE_ENV_VAR,
 			'MAESTRO_RUN_ID',
+			'CREW_CONFIG_DIR',
+			'HOME',
+			'USERPROFILE',
+			'XDG_CONFIG_HOME',
+			'PATH',
 		];
 		savedCallerEnv = {};
 		for (const key of callerEnvKeys) {
@@ -150,9 +155,22 @@ describe('CP-04-03: maestro-cli crew command tree & Encore hiding', () => {
 			delete process.env[key];
 		}
 
+		// Isolate offline tests from any developer Crew install or `crew` binary on PATH.
+		const isolatedHomeDir = path.join(tmpDir, 'home');
+		const isolatedCrewConfigDir = path.join(tmpDir, 'crew-config');
+		const emptyBinDir = path.join(tmpDir, 'empty-bin');
+		fs.mkdirSync(isolatedHomeDir, { recursive: true });
+		fs.mkdirSync(isolatedCrewConfigDir, { recursive: true });
+		fs.mkdirSync(emptyBinDir, { recursive: true });
+		process.env.HOME = isolatedHomeDir;
+		process.env.USERPROFILE = isolatedHomeDir;
+		process.env.XDG_CONFIG_HOME = path.join(isolatedHomeDir, '.config');
+		process.env.CREW_CONFIG_DIR = isolatedCrewConfigDir;
+		process.env.PATH = emptyBinDir;
+
 		setCrewCliOfflineOverridesForTests({
 			setupCommandRunner: makeStubRunner(),
-			homeDir: path.join(tmpDir, 'home'),
+			homeDir: isolatedHomeDir,
 		});
 
 		// Default to offline fallback unless a test configures live WS client

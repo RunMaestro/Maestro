@@ -29,16 +29,111 @@ const CONNECT_TIMEOUT_MS = 5000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 10000;
 const CREW_MIRROR_RESULT_NEEDLE = Buffer.from(CREW_MIRROR_RESULT_TYPE, 'utf8');
 
+function hexDigitValue(byte: number): number {
+	if (byte >= 0x30 && byte <= 0x39) return byte - 0x30;
+	if (byte >= 0x41 && byte <= 0x46) return byte - 0x41 + 10;
+	if (byte >= 0x61 && byte <= 0x66) return byte - 0x61 + 10;
+	return -1;
+}
+
 /**
- * Full-buffer raw byte scan for `CREW_MIRROR_RESULT_TYPE` that never allocates a 32 MiB
- * string or concatenated buffer and catches matches even past 512 bytes of leading padding
- * or split across `Buffer[]` chunk boundaries.
+ * Streaming, zero-allocation JSON string scanner that detects `target` (an ASCII
+ * identifier like `crew_mirror_result`) even when encoded with `\uXXXX` JSON escapes
+ * (e.g. `"crew_\u006dirror_result"`) or split across `Buffer[]` chunk boundaries.
+ */
+function rawWsDataContainsJsonString(data: WebSocket.RawData, target: string): boolean {
+	const chunks: Uint8Array[] = Buffer.isBuffer(data)
+		? [data]
+		: Array.isArray(data)
+			? data
+			: data instanceof ArrayBuffer
+				? [new Uint8Array(data)]
+				: [Buffer.from(String(data), 'utf8')];
+
+	let inString = false;
+	let escaped = false;
+	let unicodeDigitsRemaining = 0;
+	let unicodeCodeUnit = 0;
+	let matchPos = 0;
+	let stringOverflowed = false;
+
+	const feedDecodedChar = (codeUnit: number): void => {
+		if (stringOverflowed) return;
+		if (matchPos < target.length && codeUnit === target.charCodeAt(matchPos)) {
+			matchPos += 1;
+		} else {
+			stringOverflowed = true;
+		}
+	};
+
+	for (const chunk of chunks) {
+		for (let i = 0; i < chunk.byteLength; i++) {
+			const b = chunk[i];
+			if (!inString) {
+				if (b === 0x22) {
+					inString = true;
+					escaped = false;
+					unicodeDigitsRemaining = 0;
+					unicodeCodeUnit = 0;
+					matchPos = 0;
+					stringOverflowed = false;
+				}
+				continue;
+			}
+			if (unicodeDigitsRemaining > 0) {
+				const hex = hexDigitValue(b);
+				if (hex < 0) {
+					unicodeDigitsRemaining = 0;
+					stringOverflowed = true;
+					if (b === 0x22) inString = false;
+					continue;
+				}
+				unicodeCodeUnit = (unicodeCodeUnit << 4) | hex;
+				unicodeDigitsRemaining -= 1;
+				if (unicodeDigitsRemaining === 0) {
+					feedDecodedChar(unicodeCodeUnit);
+				}
+				continue;
+			}
+			if (escaped) {
+				escaped = false;
+				if (b === 0x75) {
+					// \uXXXX
+					unicodeDigitsRemaining = 4;
+					unicodeCodeUnit = 0;
+				} else if (b === 0x22 || b === 0x5c || b === 0x2f) {
+					feedDecodedChar(b);
+				} else {
+					stringOverflowed = true;
+				}
+				continue;
+			}
+			if (b === 0x5c) {
+				escaped = true;
+				continue;
+			}
+			if (b === 0x22) {
+				inString = false;
+				if (!stringOverflowed && matchPos === target.length) {
+					return true;
+				}
+				continue;
+			}
+			feedDecodedChar(b);
+		}
+	}
+	return false;
+}
+
+/**
+ * Full-buffer raw byte scan for `CREW_MIRROR_RESULT_TYPE` (literal or `\uXXXX`-escaped)
+ * that never allocates a 32 MiB string or concatenated buffer and catches matches even
+ * past 512 bytes of leading padding or split across `Buffer[]` chunk boundaries.
  */
 function rawWsDataContainsNeedle(data: WebSocket.RawData, needle: Buffer): boolean {
 	if (Buffer.isBuffer(data)) {
-		return data.indexOf(needle) !== -1;
-	}
-	if (Array.isArray(data)) {
+		if (data.indexOf(needle) !== -1) return true;
+	} else if (Array.isArray(data)) {
 		const overlapLen = Math.max(0, needle.byteLength - 1);
 		let prevTail: Buffer | null = null;
 		for (const chunk of data) {
@@ -55,12 +150,12 @@ function rawWsDataContainsNeedle(data: WebSocket.RawData, needle: Buffer): boole
 				prevTail = chunk.subarray(tailStart);
 			}
 		}
-		return false;
+	} else if (data instanceof ArrayBuffer) {
+		if (Buffer.from(data).indexOf(needle) !== -1) return true;
+	} else if (String(data).includes(CREW_MIRROR_RESULT_TYPE)) {
+		return true;
 	}
-	if (data instanceof ArrayBuffer) {
-		return Buffer.from(data).indexOf(needle) !== -1;
-	}
-	return String(data).includes(CREW_MIRROR_RESULT_TYPE);
+	return rawWsDataContainsJsonString(data, CREW_MIRROR_RESULT_TYPE);
 }
 
 /**
@@ -440,6 +535,20 @@ export class BridgeConnection {
 				msg = JSON.parse(data.toString()) as Record<string, unknown>;
 			} catch {
 				// Ignore non-JSON messages
+				return;
+			}
+			if (rawByteLength > CREW_FEDERATION_MAX_FRAME_BYTES && msg.type === CREW_MIRROR_RESULT_TYPE) {
+				for (const [reqId, pending] of this.pendingRequests) {
+					if (pending.expectedType === CREW_MIRROR_RESULT_TYPE) {
+						clearTimeout(pending.timeout);
+						this.pendingRequests.delete(reqId);
+						pending.reject(
+							new Error(
+								`Crew mirror frame (${rawByteLength} bytes) exceeds ${CREW_FEDERATION_MAX_FRAME_BYTES} byte pre-parse limit`
+							)
+						);
+					}
+				}
 				return;
 			}
 			if (!this.resolvePending(msg)) this.options.onFrame?.(msg);

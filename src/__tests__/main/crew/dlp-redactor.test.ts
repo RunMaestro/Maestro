@@ -117,13 +117,17 @@ describe('Crew DLP redactor', () => {
 
 	it('preserves local paths when redactPaths is false while still scrubbing secrets, PII, regulated markings, and sanitized exports', () => {
 		const fakeStripeKey = ['sk', 'live', '1234567890abcdefghijklmnop'].join('_');
+		const fakeGhTok = ['ghp', 'abcdefghijklmnopqrstuvwxyz123456'].join('_');
 		const line = [
-			"Cloning into '/Users/alice/.local/share/crew-flashmob/repos/CrewFlashMob'...",
-			'Linux /home/bob/.local/bin/crew-flashmob',
-			'Win C:\\Users\\charlie\\.local\\bin\\crew-flashmob',
-			`token ghp_abcdefghijklmnopqrstuvwxyz123456 ${fakeStripeKey}`,
-			'SSN 123-45-6789 alice@example.com CUI//SP-EXPT',
-		].join(' | ');
+			[
+				"Cloning into '/Users/alice/.local/share/crew-flashmob/repos/CrewFlashMob'...",
+				'Linux /home/bob/.local/bin/crew-flashmob',
+				'Win C:\\Users\\charlie\\.local\\bin\\crew-flashmob',
+				`token ${fakeGhTok} ${fakeStripeKey}`,
+				'SSN 123-45-6789 alice@example.com',
+			].join(' | '),
+			'CUI//SP-EXPT restricted line',
+		].join('\n');
 
 		const preserved = redactCrewText(line, { redactPaths: false });
 		expect(preserved.text).toContain(
@@ -233,18 +237,27 @@ describe('Crew DLP redactor', () => {
 			'data:image/webp;base64,UklGRhIAAABXRUJQ'
 		);
 
-		// Regulated CUI//, PHI:, and ITAR markers redact the ENTIRE line past commas, quotes, and >128 chars
+		// Regulated CUI//, PHI:, and ITAR markers redact the ENTIRE line (including prefix) before flattening
 		const longTail = 'x'.repeat(200) + ', "secret-after-comma-and-quote"';
 		const regulatedLines = [
-			`Header CUI//SP-PRVCY ${longTail}`,
+			`Project Atlas - CUI//SP-PRVCY ${longTail}`,
 			`Record PHI: patient, "Jane Doe" ${longTail}`,
 			`Export ITAR ${longTail}`,
 			'Clean second line stays visible',
 		].join('\n');
 		const regRes = redactCrewText(regulatedLines);
+		expect(regRes.text).not.toContain('Project Atlas');
 		expect(regRes.text).not.toContain('secret-after-comma-and-quote');
 		expect(regRes.text).not.toContain('Jane Doe');
 		expect(regRes.text).toContain('Clean second line stays visible');
+
+		// With preserveNewlines: false, regulated line is redacted whole BEFORE flattening so adjacent lines survive
+		const flatReg = redactCrewText('Project Atlas - CUI// restricted note\nPublic next line', {
+			preserveNewlines: false,
+		});
+		expect(flatReg.text).toBe('[REDACTED_REGULATED] Public next line');
+		expect(flatReg.text).not.toContain('Project Atlas');
+		expect(flatReg.text).not.toContain('restricted note');
 
 		// Lowercase /users/... and active homeDir with spaces redact completely up to terminators
 		const pathLine =

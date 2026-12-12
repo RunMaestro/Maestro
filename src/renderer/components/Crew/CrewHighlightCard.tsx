@@ -83,7 +83,13 @@ export function CrewHighlightCard({
 	const [runnersUpOpen, setRunnersUpOpen] = useState(false);
 	const [refreshingMode, setRefreshingMode] = useState<'deterministic' | 'ai' | null>(null);
 
-	const activeHighlight = highlights[horizon] ?? null;
+	const rawHighlight = highlights[horizon] ?? null;
+	// Reject spotlight results belonging to a different window mode (e.g. a Rolling
+	// result while Calendar is selected) so stale data and pin actions are hidden.
+	const activeHighlight =
+		rawHighlight && (!rawHighlight.windowMode || rawHighlight.windowMode === windowMode)
+			? rawHighlight
+			: null;
 
 	const handleRefresh = async (ai: boolean) => {
 		if (!onRefreshHighlight || refreshingMode) return;

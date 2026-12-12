@@ -8,7 +8,7 @@
  * readiness status and One-Click Install without silently mutating the user's machine.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
 	CheckCircle2,
 	Compass,
@@ -189,6 +189,26 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 		model: '',
 	};
 
+	const normalizeEndpointForCompare = (value: string): string => value.trim().replace(/\/+$/, '');
+	const effectiveEndpoint = endpointDraft.trim() || localInference.endpoint;
+	const probeGenerationRef = useRef(0);
+	const currentServerConfigRef = useRef({
+		protocol: localInference.protocol,
+		endpoint: effectiveEndpoint,
+	});
+	currentServerConfigRef.current = {
+		protocol: localInference.protocol,
+		endpoint: effectiveEndpoint,
+	};
+
+	const matchingProbe =
+		localInferenceProbe &&
+		localInferenceProbe.protocol === localInference.protocol &&
+		normalizeEndpointForCompare(localInferenceProbe.endpoint) ===
+			normalizeEndpointForCompare(effectiveEndpoint)
+			? localInferenceProbe
+			: null;
+
 	const handleLocalInferencePatch = useCallback(
 		async (
 			patch: Partial<{
@@ -215,12 +235,27 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 
 	const handleProbeLocalInference = useCallback(async () => {
 		setLocalSaveError(null);
+		const targetProtocol = localInference.protocol;
+		const targetEndpoint = endpointDraft.trim() || localInference.endpoint;
+		const targetEndpointNorm = normalizeEndpointForCompare(targetEndpoint);
+		const gen = ++probeGenerationRef.current;
 		const res = await probeLocalInference({
-			endpoint: endpointDraft.trim() || localInference.endpoint,
-			protocol: localInference.protocol,
+			endpoint: targetEndpoint,
+			protocol: targetProtocol,
 			model: modelDraft.trim(),
 		});
-		if (res?.reachable) {
+		if (probeGenerationRef.current !== gen) return;
+		if (
+			currentServerConfigRef.current.protocol !== targetProtocol ||
+			normalizeEndpointForCompare(currentServerConfigRef.current.endpoint) !== targetEndpointNorm
+		) {
+			return;
+		}
+		if (
+			res?.reachable &&
+			res.protocol === targetProtocol &&
+			normalizeEndpointForCompare(res.endpoint) === targetEndpointNorm
+		) {
 			const nextModel = modelDraft.trim() || res.models[0] || '';
 			if (nextModel && nextModel !== modelDraft) {
 				setModelDraft(nextModel);
@@ -503,6 +538,8 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 											: protocol === 'ollama' && endpointDraft.trim() === 'http://127.0.0.1:1234'
 												? 'http://127.0.0.1:11434'
 												: endpointDraft.trim() || localInference.endpoint;
+									probeGenerationRef.current += 1;
+									currentServerConfigRef.current = { protocol, endpoint: nextEndpoint };
 									setEndpointDraft(nextEndpoint);
 									void handleLocalInferencePatch({ protocol, endpoint: nextEndpoint });
 								}}
@@ -528,7 +565,15 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 								<input
 									type="text"
 									value={endpointDraft}
-									onChange={(e) => setEndpointDraft(e.target.value)}
+									onChange={(e) => {
+										const nextVal = e.target.value;
+										probeGenerationRef.current += 1;
+										currentServerConfigRef.current = {
+											protocol: localInference.protocol,
+											endpoint: nextVal.trim() || localInference.endpoint,
+										};
+										setEndpointDraft(nextVal);
+									}}
 									onBlur={() => {
 										const trimmed = endpointDraft.trim();
 										if (trimmed && trimmed !== localInference.endpoint) {
@@ -555,7 +600,7 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 								<span className="font-medium" style={{ color: theme.colors.textMain }}>
 									Local Model
 								</span>
-								{localInferenceProbe?.reachable && localInferenceProbe.models.length > 0 ? (
+								{matchingProbe?.reachable && matchingProbe.models.length > 0 ? (
 									<select
 										value={modelDraft}
 										onChange={(e) => {
@@ -573,7 +618,7 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 										data-testid="crew-settings-local-model-select"
 									>
 										<option value="">Auto (first available model)</option>
-										{localInferenceProbe.models.map((m) => (
+										{matchingProbe.models.map((m) => (
 											<option key={m} value={m}>
 												{m}
 											</option>
@@ -629,21 +674,21 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 							</span>
 						</div>
 
-						{localInferenceProbe && (
+						{matchingProbe && (
 							<div
 								className="rounded border px-2.5 py-1.5 text-2xs flex flex-wrap items-center justify-between gap-2"
 								style={{
 									backgroundColor: theme.colors.bgMain,
-									borderColor: localInferenceProbe.reachable ? successColor : errorColor,
-									color: localInferenceProbe.reachable ? successText : errorText,
+									borderColor: matchingProbe.reachable ? successColor : errorColor,
+									color: matchingProbe.reachable ? successText : errorText,
 								}}
 								data-testid="crew-settings-local-probe-status"
 							>
 								<span>
-									{localInferenceProbe.reachable
-										? `Connected (${localInferenceProbe.protocol}) · ${localInferenceProbe.models.length} local model(s) · ${localInferenceProbe.latencyMs}ms`
+									{matchingProbe.reachable
+										? `Connected (${matchingProbe.protocol}) · ${matchingProbe.models.length} local model(s) · ${matchingProbe.latencyMs}ms`
 										: sanitizeBoardDisplayText(
-												localInferenceProbe.error ?? 'Local inference server unreachable'
+												matchingProbe.error ?? 'Local inference server unreachable'
 											)}
 								</span>
 							</div>

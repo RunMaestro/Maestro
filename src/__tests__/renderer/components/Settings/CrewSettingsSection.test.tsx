@@ -131,15 +131,29 @@ describe('CrewSettingsSection', () => {
 	});
 
 	it('switches local inference backend, probes loopback models, and displays status', async () => {
-		const probeResult: CrewLocalInferenceProbeResult = {
-			reachable: true,
-			protocol: 'ollama',
-			endpoint: 'http://127.0.0.1:11434',
-			models: ['qwen3:latest', 'llama3:8b'],
-			latencyMs: 12,
-			error: null,
-		};
-		probeLocalInference.mockImplementation(async () => {
+		updateSettings.mockImplementation(async (patch) => {
+			useCrewStore.setState((prev) => ({
+				settings: prev.settings
+					? {
+							...prev.settings,
+							...patch,
+							localInference: patch?.localInference
+								? { ...prev.settings.localInference, ...patch.localInference }
+								: prev.settings.localInference,
+						}
+					: prev.settings,
+			}));
+			return useCrewStore.getState().settings;
+		});
+		probeLocalInference.mockImplementation(async (req) => {
+			const probeResult: CrewLocalInferenceProbeResult = {
+				reachable: true,
+				protocol: req?.protocol ?? 'ollama',
+				endpoint: req?.endpoint ?? 'http://127.0.0.1:11434',
+				models: ['qwen3:latest', 'llama3:8b'],
+				latencyMs: 12,
+				error: null,
+			};
 			useCrewStore.setState({ localInferenceProbe: probeResult });
 			return probeResult;
 		});
@@ -165,12 +179,89 @@ describe('CrewSettingsSection', () => {
 		);
 
 		fireEvent.click(screen.getByTestId('crew-settings-local-probe-btn'));
+		expect(probeLocalInference).toHaveBeenCalledWith(
+			expect.objectContaining({
+				protocol: 'openai_compatible',
+				endpoint: 'http://127.0.0.1:1234',
+			})
+		);
 		await waitFor(() => {
 			expect(screen.getByTestId('crew-settings-local-probe-status').textContent).toContain(
-				'Connected (ollama)'
+				'Connected (openai_compatible)'
 			);
 		});
 		expect(screen.getByTestId('crew-settings-local-model-select')).toBeTruthy();
+	});
+
+	it('discards delayed Ollama probe after switching protocol and hides mismatched probe status', async () => {
+		let resolveOllamaProbe: ((res: CrewLocalInferenceProbeResult) => void) | null = null;
+		updateSettings.mockImplementation(async (patch) => {
+			useCrewStore.setState((prev) => ({
+				settings: prev.settings
+					? {
+							...prev.settings,
+							...patch,
+							localInference: patch?.localInference
+								? { ...prev.settings.localInference, ...patch.localInference }
+								: prev.settings.localInference,
+						}
+					: prev.settings,
+			}));
+			return useCrewStore.getState().settings;
+		});
+		probeLocalInference.mockImplementationOnce(
+			() =>
+				new Promise<CrewLocalInferenceProbeResult>((resolve) => {
+					resolveOllamaProbe = resolve;
+				})
+		);
+
+		useCrewStore.setState({
+			settings: makeSettings({
+				localInference: {
+					enabled: true,
+					protocol: 'ollama',
+					endpoint: 'http://127.0.0.1:11434',
+					model: '',
+				},
+			}),
+			localInferenceProbe: {
+				reachable: true,
+				protocol: 'ollama',
+				endpoint: 'http://127.0.0.1:11434',
+				models: ['llama3:8b'],
+				latencyMs: 8,
+				error: null,
+			},
+		});
+
+		render(<CrewSettingsSection theme={mockTheme} isOpen />);
+		expect(screen.getByTestId('crew-settings-local-probe-status')).toBeTruthy();
+
+		// Start Ollama probe, then immediately switch to OpenAI-compatible before probe returns
+		fireEvent.click(screen.getByTestId('crew-settings-local-probe-btn'));
+		updateSettings.mockClear();
+		fireEvent.click(screen.getByTestId('crew-settings-local-protocol-openai_compatible'));
+
+		// Old Ollama status and dropdown must immediately disappear for OpenAI-compatible
+		expect(screen.queryByTestId('crew-settings-local-probe-status')).toBeNull();
+		expect(screen.queryByTestId('crew-settings-local-model-select')).toBeNull();
+
+		// Resolve delayed Ollama probe -> must NOT overwrite OpenAI-compatible settings
+		updateSettings.mockClear();
+		resolveOllamaProbe?.({
+			reachable: true,
+			protocol: 'ollama',
+			endpoint: 'http://127.0.0.1:11434',
+			models: ['qwen3:latest'],
+			latencyMs: 11,
+			error: null,
+		});
+		await Promise.resolve();
+		await Promise.resolve();
+
+		expect(updateSettings).not.toHaveBeenCalled();
+		expect(screen.queryByTestId('crew-settings-local-probe-status')).toBeNull();
 	});
 
 	it('validates, saves, and resets guarded Power User Mode directive templates', async () => {

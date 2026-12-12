@@ -60,7 +60,16 @@ export function CrewStandupCard({
 	onOpenCrewHq,
 }: CrewStandupCardProps) {
 	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
-	const [digest, setDigest] = useState<CrewStandupDigest | null>(initialDigest);
+	const digestRequestKey = `${lookbackDays}::${workspaceScope ?? ''}::${workspaceHash ?? ''}::${sanitized ? '1' : '0'}`;
+	const [digestState, setDigestState] = useState<{
+		key: string;
+		digest: CrewStandupDigest;
+	} | null>(() => (initialDigest ? { key: digestRequestKey, digest: initialDigest } : null));
+	const digest = initialDigest
+		? initialDigest
+		: digestState?.key === digestRequestKey
+			? digestState.digest
+			: null;
 	const [loading, setLoading] = useState(!initialDigest);
 	const [polishing, setPolishing] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -75,6 +84,7 @@ export function CrewStandupCard({
 				return;
 			}
 			const reqId = ++reqIdRef.current;
+			const reqKey = digestRequestKey;
 			if (aiPolish) {
 				setPolishing(true);
 			} else {
@@ -90,7 +100,7 @@ export function CrewStandupCard({
 					...(workspaceHash ? { workspaceHash } : {}),
 				});
 				if (reqId === reqIdRef.current) {
-					setDigest(res);
+					setDigestState({ key: reqKey, digest: res });
 				}
 			} catch (err) {
 				if (reqId === reqIdRef.current) {
@@ -104,17 +114,17 @@ export function CrewStandupCard({
 				}
 			}
 		},
-		[lookbackDays, sanitized, workspaceHash, workspaceScope]
+		[digestRequestKey, lookbackDays, sanitized, workspaceHash, workspaceScope]
 	);
 
 	useEffect(() => {
 		if (initialDigest) {
-			setDigest(initialDigest);
+			setDigestState({ key: digestRequestKey, digest: initialDigest });
 			setLoading(false);
 			return;
 		}
 		void fetchDigest(false);
-	}, [fetchDigest, initialDigest]);
+	}, [digestRequestKey, fetchDigest, initialDigest]);
 
 	const handleCopyMarkdown = useCallback(async () => {
 		if (!digest?.markdown) return;

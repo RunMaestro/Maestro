@@ -334,6 +334,132 @@ describe('5-Horizon Monotonic CIS Contribution Spotlight Engine', () => {
 		expect(validSpy).toHaveBeenCalledTimes(1);
 		expect(second.narrativeSource).toBe('ai_cached');
 		expect(second.title).toBe(first.title);
+
+		// Title-only correction invalidates cached polish (causes a cache miss!)
+		const renamedData: UnifiedPersonaResult = {
+			...personaData,
+			candidates: [
+				{
+					...personaData.candidates[0],
+					effortTitle: 'Maestro Crew Plugin Security Hardening',
+				},
+			],
+		};
+		const third = await validEngine.computeHighlight(renamedData, {
+			personaId: 'edgelord',
+			horizon: 'day',
+			allowAiPolish: true,
+			nowMs,
+		});
+		expect(validSpy).toHaveBeenCalledTimes(2);
+		expect(third.fingerprintHash).not.toBe(first.fingerprintHash);
+		expect(third.narrativeSource).toBe('ai_cached');
+	});
+
+	it('keeps CIS strictly nondecreasing when VV rises from 0 to a small positive value with a delivery baseline', () => {
+		const baselines = {
+			deliverySampleCount: 10,
+			deliveryYieldMedian: 50,
+			leverageSampleCount: 0,
+			leverageYieldMedian: 0,
+		};
+		const baseCand = makeCandidate({
+			candidateId: 'mono-zero-to-small',
+			effectiveVv: 0,
+			billableTokens: 1_000_000,
+			retryCount: 0,
+			domainSignals: { bloatCutUsd: 100 },
+		});
+		const zeroScored = scoreContributionCandidate(baseCand, 20, baselines);
+		const tinyVvScored = scoreContributionCandidate(
+			{ ...baseCand, effectiveVv: 0.1 },
+			20,
+			baselines
+		);
+		expect(tinyVvScored.cisStandard).toBeGreaterThanOrEqual(zeroScored.cisStandard);
+		expect(tinyVvScored.cisRaw).toBeGreaterThanOrEqual(zeroScored.cisRaw);
+	});
+
+	it('does not overwrite a concurrent user pin when an older pending Stage 2 AI polish completes', async () => {
+		const nowMs = 1_710_000_000_000;
+		const winnerCand = makeCandidate({
+			candidateId: 'cand-winner',
+			statId: 101,
+			effortTitle: 'Primary Winner Effort',
+			effectiveVv: 20,
+			billableTokens: 10_000,
+			costUsd: 0.5,
+			timestampMs: nowMs - 10_000,
+		});
+		const runnerUpCand = makeCandidate({
+			candidateId: 'cand-runner-up',
+			statId: 102,
+			effortTitle: 'Runner-Up Effort',
+			effectiveVv: 8,
+			billableTokens: 10_000,
+			costUsd: 0.5,
+			timestampMs: nowMs - 20_000,
+		});
+		const personaData: UnifiedPersonaResult = {
+			...makePersonaResult([winnerCand, runnerUpCand]),
+			personaId: 'neckbeard',
+		};
+
+		let releasePolish!: () => void;
+		const polishGate = new Promise<void>((resolve) => {
+			releasePolish = resolve;
+		});
+		let groomStarted!: () => void;
+		const startedPromise = new Promise<void>((resolve) => {
+			groomStarted = resolve;
+		});
+
+		const engine = new CrewSpotlightEngine({
+			cacheDb,
+			synthesizer: {
+				resolveAgent: () => ({ id: 'claude-code', noToolsArgs: ['--tools', ''] }),
+				groom: async () => {
+					groomStarted();
+					await polishGate;
+					return JSON.stringify({
+						title: 'Polished Winner 20.0 VV',
+						summary: 'Delivered 20.0 VV for $0.50 on Primary Winner Effort.',
+						whyItMattered: 'High impact delivery with 0 retries.',
+						citedReceiptIds: ['cand-winner'],
+					});
+				},
+			},
+		});
+
+		// Start Stage 2 AI polish (captures pinned=false, winner=cand-winner)
+		const pendingHighlight = engine.computeHighlight(personaData, {
+			personaId: 'neckbeard',
+			horizon: 'day',
+			allowAiPolish: true,
+			nowMs,
+		});
+		await startedPromise;
+
+		// While polish is pending, user pins the runner-up!
+		engine.pinHighlight('neckbeard', 'day', 'cand-runner-up', { nowMs });
+
+		// Release the older polish request
+		releasePolish();
+		const settled = await pendingHighlight;
+		expect(settled.pinned).toBe(true);
+		expect(settled.pinnedCandidateId).toBe('cand-runner-up');
+		expect(settled.candidateId).toBe('cand-runner-up');
+
+		// Subsequent highlight computation MUST still honor the user pin
+		const next = await engine.computeHighlight(personaData, {
+			personaId: 'neckbeard',
+			horizon: 'day',
+			allowAiPolish: false,
+			nowMs,
+		});
+		expect(next.pinned).toBe(true);
+		expect(next.pinnedCandidateId).toBe('cand-runner-up');
+		expect(next.candidateId).toBe('cand-runner-up');
 	});
 
 	it('remains 100% Electron-free and dash-clean', () => {

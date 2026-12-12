@@ -6150,4 +6150,76 @@ describe('useMainKeyboardHandler - didYouKnow', () => {
 			expect(useSettingsStore.getState().didYouKnowSeenTipIds).toEqual(seenIds);
 		}
 	);
+
+	it('honors single-modifier rebound openCrew while keeping dual-modifier Crew bindings strict', () => {
+		const prevShortcuts = useSettingsStore.getState().shortcuts;
+		try {
+			// Rebind openCrew to single-modifier Cmd+Shift+Y, and openCrewDossiers to dual Ctrl+Cmd+D
+			useSettingsStore.setState({
+				shortcuts: {
+					...prevShortcuts,
+					openCrew: { id: 'openCrew', label: 'Open Crew HQ', keys: ['Meta', 'Shift', 'y'] },
+					openCrewDossiers: {
+						id: 'openCrewDossiers',
+						label: 'Open Team Dossiers',
+						keys: ['Control', 'Meta', 'd'],
+					},
+				},
+			});
+
+			useModalStore.getState().closeModal('crewHq');
+			const { result } = renderHook(() => useMainKeyboardHandler());
+			result.current.keyboardHandlerRef.current = createMockContext({
+				encoreFeatures: { crew: true },
+				isShortcut: (e: KeyboardEvent, id: string) =>
+					(id === 'openCrew' && e.metaKey && e.shiftKey && e.key.toLowerCase() === 'y') ||
+					(id === 'openCrewDossiers' && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd'),
+				isPaneShortcut: (e: KeyboardEvent, id: string) =>
+					id === 'openCrewDossiers' && e.ctrlKey && e.metaKey && e.key.toLowerCase() === 'd',
+			});
+
+			// Rebound single-modifier openCrew works
+			act(() => {
+				window.dispatchEvent(
+					new KeyboardEvent('keydown', {
+						key: 'y',
+						metaKey: true,
+						shiftKey: true,
+						cancelable: true,
+					})
+				);
+			});
+			expect(useModalStore.getState().isOpen('crewHq')).toBe(true);
+
+			// Single-modifier Cmd+D must NOT trigger dual-modifier openCrewDossiers
+			useModalStore.getState().closeModal('crewHq');
+			act(() => {
+				window.dispatchEvent(
+					new KeyboardEvent('keydown', {
+						key: 'd',
+						metaKey: true,
+						ctrlKey: false,
+						cancelable: true,
+					})
+				);
+			});
+			expect(useModalStore.getState().isOpen('crewHq')).toBe(false);
+
+			// Dual-modifier Ctrl+Cmd+D DOES trigger openCrewDossiers
+			act(() => {
+				window.dispatchEvent(
+					new KeyboardEvent('keydown', {
+						key: 'd',
+						metaKey: true,
+						ctrlKey: true,
+						cancelable: true,
+					})
+				);
+			});
+			expect(useModalStore.getState().isOpen('crewHq')).toBe(true);
+		} finally {
+			useSettingsStore.setState({ shortcuts: prevShortcuts });
+			useModalStore.getState().closeModal('crewHq');
+		}
+	});
 });

@@ -43,6 +43,45 @@ import { isWebDesktop } from '../../utils/runtimeContext';
 import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability';
 import { noteDesktopAiTabSelection } from '../../utils/desktopTabSelectionSync';
 import { toggleChatRawTextMode } from '../../services/chatRawTextMode';
+import { eventMatchesShortcutKeys } from '../../utils/shortcutMatch';
+
+type CrewShortcutActionId = 'openCrew' | 'openCrewDossiers' | 'toggleCrewFloating';
+
+function isDualCtrlMetaBinding(keys: readonly string[] | undefined): boolean {
+	if (!keys?.length) return false;
+	const lower = keys.map((k) => k.toLowerCase());
+	const hasCtrl = lower.includes('control') || lower.includes('ctrl');
+	const hasMeta = lower.includes('meta') || lower.includes('command');
+	return hasCtrl && hasMeta;
+}
+
+/**
+ * Match a Crew shortcut action while respecting the modifiers actually saved on that binding:
+ * - Dual-modifier Ctrl+Cmd bindings (such as the default `Ctrl+Cmd+C` for `openCrew`, or a
+ *   user-recorded `Ctrl+Cmd+...` chord for `openCrewDossiers`/`toggleCrewFloating`) require
+ *   BOTH physical Control and Meta keys so plain Cmd+C / Ctrl+C copy is never intercepted.
+ * - Single-modifier bindings (such as a user-rebound `Cmd+Shift+Y` for `openCrew`) match
+ *   through the normal single-modifier matcher (`ctx.isShortcut`).
+ */
+function matchesCrewShortcut(
+	e: KeyboardEvent,
+	ctx: KeyboardHandlerContext,
+	actionId: CrewShortcutActionId
+): boolean {
+	const savedKeys: string[] | undefined = (ctx.shortcuts ??
+		useSettingsStore.getState().shortcuts)?.[actionId]?.keys;
+	if (isDualCtrlMetaBinding(savedKeys)) {
+		const lower = savedKeys!.map((k) => k.toLowerCase());
+		if (lower.includes('alt')) {
+			return e.ctrlKey && e.metaKey && eventMatchesShortcutKeys(e, savedKeys);
+		}
+		return ctx.isPaneShortcut(e, actionId);
+	}
+	if (savedKeys !== undefined) {
+		return ctx.isShortcut(e, actionId);
+	}
+	return actionId === 'openCrew' ? ctx.isPaneShortcut(e, actionId) : ctx.isShortcut(e, actionId);
+}
 
 /**
  * Open the floating media player on whatever it should be showing.
@@ -337,9 +376,11 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				let isDestinationSurfaceShortcut = false;
 				for (const id of DESTINATION_SHORTCUT_IDS) {
 					const matched =
-						id === 'computerHistory' || id === 'openCrew'
-							? ctx.isPaneShortcut(e, id)
-							: ctx.isShortcut(e, id);
+						id === 'openCrew'
+							? matchesCrewShortcut(e, ctx, 'openCrew')
+							: id === 'computerHistory'
+								? ctx.isPaneShortcut(e, id)
+								: ctx.isShortcut(e, id);
 					if (matched) {
 						isDestinationSurfaceShortcut = true;
 						break;
@@ -415,10 +456,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				const isConcertoToggleShortcut =
 					(ctx.isShortcut(e, 'toggleConcerto') || ctx.isShortcut(e, 'toggleCadenzas')) &&
 					ctx.encoreFeatures?.concerto === true;
-				// Crew HQ uses Ctrl+Cmd+C, matched strictly via isPaneShortcut so plain
-				// Cmd+C / Ctrl+C copy is never intercepted.
+				// Crew HQ defaults to Ctrl+Cmd+C (strict dual-modifier so plain Cmd+C / Ctrl+C
+				// copy is never intercepted) while honoring user-rebound single-modifier chords.
 				const isCrewToggleShortcut =
-					ctx.isPaneShortcut(e, 'openCrew') && ctx.encoreFeatures?.crew === true;
+					matchesCrewShortcut(e, ctx, 'openCrew') && ctx.encoreFeatures?.crew === true;
 				// Allow the zoom shortcuts (Cmd+=/+, Cmd+-, Cmd+Shift+0) even when
 				// modals/overlays are open. `=`/`-` take no Shift (matching the
 				// in/out handler below); `+` is included regardless of Shift because
@@ -1151,18 +1192,18 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				toggleAllCadenzas();
 				trackShortcut('toggleCadenzas');
-			} else if (ctx.isPaneShortcut(e, 'openCrew') && ctx.encoreFeatures?.crew) {
-				// Ctrl+Cmd+C: matched strictly via isPaneShortcut (NEVER isShortcut) so
-				// plain Cmd+C / Ctrl+C copy is never intercepted.
+			} else if (matchesCrewShortcut(e, ctx, 'openCrew') && ctx.encoreFeatures?.crew) {
+				// Default Ctrl+Cmd+C requires both physical modifiers; user-rebound single-modifier
+				// bindings match via isShortcut.
 				e.preventDefault();
 				getModalActions().toggleCrewHq();
 				trackShortcut('openCrew');
-			} else if (ctx.isShortcut(e, 'openCrewDossiers') && ctx.encoreFeatures?.crew) {
+			} else if (matchesCrewShortcut(e, ctx, 'openCrewDossiers') && ctx.encoreFeatures?.crew) {
 				e.preventDefault();
 				useCrewStore.getState().setActiveTab('roster');
 				getModalActions().setCrewHqOpen(true);
 				trackShortcut('openCrewDossiers');
-			} else if (ctx.isShortcut(e, 'toggleCrewFloating') && ctx.encoreFeatures?.crew) {
+			} else if (matchesCrewShortcut(e, ctx, 'toggleCrewFloating') && ctx.encoreFeatures?.crew) {
 				e.preventDefault();
 				const crewState = useCrewStore.getState();
 				crewState.setFloating(!crewState.floating);

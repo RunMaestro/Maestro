@@ -307,4 +307,168 @@ describe('CrewCacheDB', () => {
 		expect(cache.incrementWatchdogCooldownTurns('neckbeard', 'ws-1')).toBe(2);
 		expect(cache.getWatchdogCooldown('neckbeard', 'ws-1')?.turnsSinceAlert).toBe(2);
 	});
+
+	it('isolates enclave runs in crew_persona_runs_local, excludes legacy regulated workspace hashes, scopes pushback decisions by workspace, and guards conditional spotlight polish updates', () => {
+		const dbPath = path.join(tempDir, 'crew-cache.sqlite');
+		cache = new CrewCacheDB(dbPath);
+		cache.initialize();
+
+		const baseRun = {
+			taskId: null,
+			idempotencyKey: null,
+			personaId: 'edgelord',
+			workspaceLabel: 'Repo',
+			effortId: 'eff-1',
+			effortLabel: 'Effort',
+			flashmobSlug: null,
+			sliceId: 's-1',
+			summary: 'Audit',
+			sourceTier: 'A' as const,
+			workflowMode: 'standard' as const,
+			acceptedBy: 'executive' as const,
+			tokensInput: 500,
+			tokensOutput: 200,
+			tokensCacheRead: 0,
+			tokensCacheWrite: 0,
+			costUsd: 0.2,
+			durationMs: 1000,
+			verifiedValueVv: 10,
+			gatePassed: true,
+			isRetryChurn: false,
+			bloatCutUsd: 0,
+			slicesVerified: 1,
+			frictionRemoved: 0,
+			vectorsBlocked: 2,
+			invariantsLocked: 0,
+			rootCausesResolved: 0,
+			liveGlassProofs: 0,
+			openCriticalRisks: 0,
+			receiptsJson: '[]',
+			createdAtMs: 1_700_000_010_000,
+		};
+
+		// 1. Commercial run, enclave run, and legacy regulated run (enclaveId = null on regulated ws-reg-legacy)
+		cache.upsertLocalPersonaRunsBatch([
+			{
+				...baseRun,
+				localRunId: 'run-comm-1',
+				workspaceHash: 'ws-comm',
+				enclaveId: null,
+				verifiedValueVv: 10,
+			},
+			{
+				...baseRun,
+				localRunId: 'run-enc-1',
+				workspaceHash: 'ws-cmmc',
+				enclaveId: 'enclave-cmmc',
+				verifiedValueVv: 99,
+				createdAtMs: 1_700_000_020_000,
+			},
+			{
+				...baseRun,
+				localRunId: 'run-legacy-reg',
+				workspaceHash: 'ws-reg-legacy',
+				enclaveId: null,
+				verifiedValueVv: 50,
+				createdAtMs: 1_700_000_030_000,
+			},
+		]);
+
+		// Default commercial reads MUST filter enclave_id IS NULL (never leak enclave-cmmc!)
+		const commRuns = cache.listLocalPersonaRuns({ personaId: 'edgelord' });
+		expect(commRuns.map((r) => r.localRunId)).toEqual(['run-legacy-reg', 'run-comm-1']);
+		expect(cache.getPersonaVvuSummaryMap({}).edgelord.totalVvu).toBe(60);
+
+		// Passing excludeWorkspaceHashes also blocks already-saved legacy regulated rows!
+		const commFiltered = cache.listLocalPersonaRuns({
+			personaId: 'edgelord',
+			excludeWorkspaceHashes: new Set(['ws-reg-legacy']),
+		});
+		expect(commFiltered.map((r) => r.localRunId)).toEqual(['run-comm-1']);
+		const vvuFiltered = cache.getPersonaVvuSummaryMap({
+			excludeWorkspaceHashes: ['ws-reg-legacy'],
+		});
+		expect(vvuFiltered.edgelord.totalVvu).toBe(10);
+
+		// Enclave query sees ONLY enclave-cmmc rows
+		const encRuns = cache.listLocalPersonaRuns({ enclaveId: 'enclave-cmmc' });
+		expect(encRuns.map((r) => r.localRunId)).toEqual(['run-enc-1']);
+		expect(encRuns[0].enclaveId).toBe('enclave-cmmc');
+		expect(cache.getPersonaVvuSummaryMap({ enclaveId: 'enclave-cmmc' }).edgelord.totalVvu).toBe(99);
+
+		// 2. Workspace-scoped pushback decision lookups do not collide across workspaces
+		cache.appendDecisionJournal({
+			id: 'dec-ws-a',
+			pushbackId: 'board-1:post-4',
+			workspaceId: 'ws-a',
+			actor: 'user',
+			action: 'approve',
+			reasonRedacted: 'Approved in A',
+			cliExitCode: 0,
+			persistedTo: 'maestro_local_journal',
+			createdAtMs: 1_700_000_040_000,
+		});
+		expect(cache.getLatestDecisionForPushback('board-1:post-4', 'ws-a')?.id).toBe('dec-ws-a');
+		expect(cache.getLatestDecisionForPushback('board-1:post-4', 'ws-b')).toBeNull();
+		// Backward compatibility when workspaceId is omitted
+		expect(cache.getLatestDecisionForPushback('board-1:post-4')?.id).toBe('dec-ws-a');
+
+		// 3. Conditional spotlight polish update refuses to overwrite a concurrent user pin
+		cache.upsertHighlightCache({
+			personaId: 'edgelord',
+			horizon: 'day',
+			windowMode: 'rolling',
+			workspaceScope: 'all',
+			windowKey: '2026-12-12',
+			fingerprintHash: 'fp-a',
+			rubricVersion: 1,
+			deterministicPayloadJson: '{"title":"A"}',
+			aiNarrativeJson: null,
+			aiModelUsed: null,
+			pinned: false,
+			pinnedCandidateId: null,
+			computedAtMs: 1_700_000_050_000,
+		});
+		// User pins candidate B while polish for fp-a (unpinned) is in flight
+		cache.upsertHighlightCache({
+			personaId: 'edgelord',
+			horizon: 'day',
+			windowMode: 'rolling',
+			workspaceScope: 'all',
+			windowKey: '2026-12-12',
+			fingerprintHash: 'fp-a',
+			rubricVersion: 1,
+			deterministicPayloadJson: '{"title":"A"}',
+			aiNarrativeJson: null,
+			aiModelUsed: null,
+			pinned: true,
+			pinnedCandidateId: 'cand-B',
+			computedAtMs: 1_700_000_051_000,
+		});
+		const staleUpdated = cache.updateSpotlightPolishIfMatching({
+			personaId: 'edgelord',
+			horizon: 'day',
+			windowMode: 'rolling',
+			workspaceScope: 'all',
+			windowKey: '2026-12-12',
+			expectedFingerprintHash: 'fp-a',
+			expectedRubricVersion: 1,
+			expectedPinned: false,
+			expectedPinnedCandidateId: null,
+			aiNarrativeJson: '{"title":"Stale A"}',
+			aiModelUsed: 'claude',
+			computedAtMs: 1_700_000_052_000,
+		});
+		expect(staleUpdated).toBe(false);
+		const afterRow = cache.getHighlightCache({
+			personaId: 'edgelord',
+			horizon: 'day',
+			windowMode: 'rolling',
+			workspaceScope: 'all',
+			windowKey: '2026-12-12',
+		});
+		expect(afterRow?.pinned).toBe(true);
+		expect(afterRow?.pinnedCandidateId).toBe('cand-B');
+		expect(afterRow?.aiNarrativeJson).toBeNull();
+	});
 });

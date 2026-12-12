@@ -78,6 +78,7 @@ You own: cloud
 		sessionKey: 'claude:772fbe181cabb2d126c5',
 		harness: 'claude',
 		project: 'GattDamn',
+		workspaceHash: wsHash.slice(0, 16),
 		model: 'claude-fable-5-2',
 		turns: 117,
 		inputTokens: 400_000,
@@ -223,7 +224,37 @@ You own: cloud
 			nowMs,
 		});
 
-		expect(synthesized).toHaveLength(0);
+		// Yield ONLY the slice that already has an authoritative SQLite row; keep the other 3 active slices synthesized
+		expect(synthesized).toHaveLength(3);
+		expect(synthesized.some((r) => r.runId.endsWith(':cloud-appsec'))).toBe(false);
+		expect(synthesized.map((r) => r.taskLabel).sort()).toEqual([
+			'gattdamn-full-audit-2:arch-quality',
+			'gattdamn-full-audit-2:ble-engine-review',
+			'gattdamn-full-audit-2:ux-audit',
+		]);
+
+		// Board-level authoritative row (`live-fm:<wsHash16>:<slug>`) yields the full board
+		const existingBoardLevel = normalizeModelRunRow(
+			{
+				run_id: `live-fm:${wsHash.slice(0, 16)}:gattdamn-full-audit-2`,
+				recorded_at: '2026-12-10T19:20:00.000Z',
+				model_id: 'claude-fable-5-2',
+				harness: 'claude',
+				outcome: 'passed',
+				success: 1,
+				run_source: 'live_flashmob',
+				workspace_hash: wsHash.slice(0, 16),
+				notes: `source=live_flashmob flashmob=gattdamn-full-audit-2 workspace=${wsHash.slice(0, 16)}`,
+			},
+			true
+		)!;
+		const fullBoardYielded = synthesizeLiveModelRuns({
+			existingRuns: [existingBoardLevel],
+			workspaces: [{ workspaceHash: wsHash, workspaceLabel: 'GattDamn', boards: [board] }],
+			sessions: [gattDamnSession],
+			nowMs,
+		});
+		expect(fullBoardYielded).toHaveLength(0);
 	});
 
 	it('marks a board with passing landing gates and explicit approval as settled passed', () => {
@@ -243,7 +274,7 @@ Check these workers: @worker-1
 Implemented feature cleanly.
 <!-- /post -->
 <!-- post 5 from=verifier-1 to=worker-1 -->
-APPROVED — all checks pass.
+APPROVED - all checks pass.
 <!-- /post -->
 `;
 		const board = parseBoardMarkdown(passedBoardMd, {
@@ -280,7 +311,7 @@ Implemented auth middleware; all tests pass and verified locally, ready for revi
 Implemented billing endpoint.
 <!-- /post -->
 <!-- post 4 from=verifier-1 to=all -->
-REJECTED @slice-b — missing idempotency check.
+REJECTED @slice-b - missing idempotency check.
 <!-- /post -->
 `;
 		const board = parseBoardMarkdown(selfPassAndRejectBoardMd, {
@@ -328,7 +359,7 @@ REJECTED @slice-b — missing idempotency check.
 
 		const existingWsA = normalizeModelRunRow(
 			{
-				run_id: `live-fm:${wsHash.slice(0, 16)}:shared-audit:cloud-appsec`,
+				run_id: `live-fm:${wsHash.slice(0, 16)}:shared-audit`,
 				recorded_at: '2026-12-10T19:20:00.000Z',
 				model_id: 'claude-fable-5-2',
 				harness: 'claude',
@@ -351,7 +382,7 @@ REJECTED @slice-b — missing idempotency check.
 			nowMs,
 		});
 
-		// Workspace A yields to authoritative SQLite row; Workspace B's same-slug board is still synthesized
+		// Workspace A yields to board-level authoritative SQLite row; Workspace B's same-slug board is still synthesized
 		expect(synthesized).toHaveLength(4);
 		expect(synthesized.every((r) => r.workspaceHash === wsHashB.slice(0, 16))).toBe(true);
 
@@ -418,5 +449,216 @@ REJECTED @slice-b — missing idempotency check.
 		const deg = report.sliceDegradation.find((d) => d.modelId === 'claude-fable-5-2');
 		expect(deg?.bucket1to2?.n).toBe(1);
 		expect(deg?.bucket3to4).toBeNull();
+	});
+
+	it('requires workspaceHash identity for session attribution, never lets monitors pass slices, and keeps reworked rejections in_progress', () => {
+		const wsHashOther = '11223344556677889900aabbccddeeff';
+		// 1. Two repos sharing basename "app" must NOT cross-attribute session telemetry
+		const appSessionOtherWs: CrewRawSessionRecord = {
+			...gattDamnSession,
+			sessionKey: 'claude:other-app-session',
+			project: 'app',
+			workspaceHash: wsHashOther.slice(0, 16),
+		};
+		const untaggedAppSession: CrewRawSessionRecord = {
+			...gattDamnSession,
+			sessionKey: 'claude:untagged-app-session',
+			project: 'app',
+			workspaceHash: '',
+		};
+		const appBoard = parseBoardMarkdown(activeBoardMd, {
+			fallbackSlug: 'app-audit',
+			plan: { ...gattDamnPlan, slug: 'app-audit' },
+			createdAtMs: Date.parse('2026-12-10T19:00:00.000Z'),
+			updatedAtMs: Date.parse('2026-12-10T19:18:00.000Z'),
+		});
+		const crossWsRuns = synthesizeLiveModelRuns({
+			existingRuns: [],
+			workspaces: [{ workspaceHash: wsHash, workspaceLabel: 'app', boards: [appBoard] }],
+			sessions: [appSessionOtherWs, untaggedAppSession],
+			nowMs,
+		});
+		// Falls back to plan.host (`claude-default`) with zero cost/tokens instead of attributing other workspace's session
+		expect(crossWsRuns).toHaveLength(4);
+		for (const r of crossWsRuns) {
+			expect(r.modelId).toBe('claude-default');
+			expect(r.costUsd).toBe(0);
+			expect(r.pricingKnown).toBe(false);
+		}
+
+		// 2. Monitor posts must NEVER act as fallback verifiers
+		const monitorOnlyBoardMd = `<!-- crew-board:v1 flashmob=monitor-only -->
+<!-- post 1 from=coordinator to=all -->
+Roster: @worker-1 implement @monitor monitor
+<!-- /post -->
+<!-- post 2 from=worker-1 to=coordinator -->
+Finished slice.
+<!-- /post -->
+<!-- post 3 from=monitor to=worker-1 -->
+APPROVED and PASS.
+<!-- /post -->
+`;
+		const monitorBoard = parseBoardMarkdown(monitorOnlyBoardMd, {
+			fallbackSlug: 'monitor-only',
+			createdAtMs: Date.parse('2026-12-10T19:00:00.000Z'),
+			updatedAtMs: Date.parse('2026-12-10T19:15:00.000Z'),
+		});
+		const monitorRuns = synthesizeLiveModelRuns({
+			existingRuns: [],
+			workspaces: [{ workspaceHash: wsHash, workspaceLabel: 'GattDamn', boards: [monitorBoard] }],
+			sessions: [gattDamnSession],
+			nowMs,
+		});
+		expect(monitorRuns).toHaveLength(1);
+		expect(monitorRuns[0].outcome).toBe('in_progress');
+		expect(monitorRuns[0].success).toBe(false);
+
+		// 3. Rejected slice with subsequent worker rework post stays in_progress (and later approval settles passed with firstPass=false)
+		const reworkOpenMd = `<!-- crew-board:v1 flashmob=rework-open -->
+<!-- post 1 from=coordinator to=all -->
+Roster: @worker-1 implement @verifier-1 verify
+<!-- /post -->
+<!-- post 2 from=coordinator to=worker-1 -->
+You own: src/a.ts
+<!-- /post -->
+<!-- post 3 from=coordinator to=verifier-1 -->
+Check these workers: worker-1
+<!-- /post -->
+<!-- post 4 from=worker-1 to=verifier-1 -->
+Initial PR ready.
+<!-- /post -->
+<!-- post 5 from=verifier-1 to=worker-1 -->
+CHANGES REQUESTED: handle null edge case.
+<!-- /post -->
+<!-- post 6 from=worker-1 to=verifier-1 -->
+Addressed null edge case and updated tests, ready for re-review.
+<!-- /post -->
+`;
+		const reworkOpenBoard = parseBoardMarkdown(reworkOpenMd, {
+			fallbackSlug: 'rework-open',
+			createdAtMs: Date.parse('2026-12-10T19:00:00.000Z'),
+			updatedAtMs: Date.parse('2026-12-10T19:20:00.000Z'),
+		});
+		const reworkRuns = synthesizeLiveModelRuns({
+			existingRuns: [],
+			workspaces: [
+				{ workspaceHash: wsHash, workspaceLabel: 'GattDamn', boards: [reworkOpenBoard] },
+			],
+			sessions: [gattDamnSession],
+			nowMs,
+		});
+		expect(reworkRuns).toHaveLength(1);
+		expect(reworkRuns[0].outcome).toBe('in_progress');
+		expect(reworkRuns[0].rejections).toBe(1);
+
+		// Subsequent verifier approval settles it as passed with firstPass=false
+		const reworkApprovedMd = `${reworkOpenMd}<!-- post 7 from=verifier-1 to=worker-1 -->
+APPROVED after rework.
+<!-- /post -->
+`;
+		const reworkApprovedBoard = parseBoardMarkdown(reworkApprovedMd, {
+			fallbackSlug: 'rework-open',
+			createdAtMs: Date.parse('2026-12-10T19:00:00.000Z'),
+			updatedAtMs: Date.parse('2026-12-10T19:25:00.000Z'),
+		});
+		const approvedRuns = synthesizeLiveModelRuns({
+			existingRuns: [],
+			workspaces: [
+				{ workspaceHash: wsHash, workspaceLabel: 'GattDamn', boards: [reworkApprovedBoard] },
+			],
+			sessions: [gattDamnSession],
+			nowMs,
+		});
+		expect(approvedRuns).toHaveLength(1);
+		expect(approvedRuns[0].outcome).toBe('passed');
+		expect(approvedRuns[0].success).toBe(true);
+		expect(approvedRuns[0].firstPass).toBe(false);
+		expect(approvedRuns[0].rejections).toBe(1);
+	});
+
+	it('allocates session tokens/cost once across boards, survives out-of-range timestamps, and preserves distinct long runIds', () => {
+		// 1. Two boards overlapping one $1.00 / 1000-token session must NOT double-count cost/tokens
+		const singleSession: CrewRawSessionRecord = {
+			...gattDamnSession,
+			sessionKey: 'claude:once-only-session',
+			costUsd: 1.0,
+			inputTokens: 1000,
+			outputTokens: 200,
+			cacheReadTokens: 500,
+		};
+		const board1 = parseBoardMarkdown(
+			`<!-- crew-board:v1 flashmob=wave-one -->
+<!-- post 1 from=coordinator to=all -->
+Roster: @w1 implement
+<!-- /post -->`,
+			{
+				fallbackSlug: 'wave-one',
+				createdAtMs: Date.parse('2026-12-10T19:00:00.000Z'),
+				updatedAtMs: Date.parse('2026-12-10T19:10:00.000Z'),
+			}
+		);
+		const board2 = parseBoardMarkdown(
+			`<!-- crew-board:v1 flashmob=wave-two -->
+<!-- post 1 from=coordinator to=all -->
+Roster: @w2 implement
+<!-- /post -->`,
+			{
+				fallbackSlug: 'wave-two',
+				createdAtMs: Date.parse('2026-12-10T19:05:00.000Z'),
+				updatedAtMs: Date.parse('2026-12-10T19:15:00.000Z'),
+			}
+		);
+		const multiBoardRuns = synthesizeLiveModelRuns({
+			existingRuns: [],
+			workspaces: [{ workspaceHash: wsHash, workspaceLabel: 'GattDamn', boards: [board1, board2] }],
+			sessions: [singleSession],
+			nowMs,
+		});
+		expect(multiBoardRuns).toHaveLength(2);
+		const totalCost = multiBoardRuns.reduce((sum, r) => sum + r.costUsd, 0);
+		const totalIn = multiBoardRuns.reduce((sum, r) => sum + r.inputTokens, 0);
+		expect(totalCost).toBeCloseTo(1.0, 4);
+		expect(totalIn).toBe(1000);
+
+		// 2. Corrupt out-of-range session mtimeMs (8640000000000001) falls back to valid board timestamp instead of throwing RangeError
+		const corruptTsSession: CrewRawSessionRecord = {
+			...gattDamnSession,
+			sessionKey: 'claude:corrupt-ts',
+			mtimeMs: 8_640_000_000_000_001,
+		};
+		const safeTsRuns = synthesizeLiveModelRuns({
+			existingRuns: [],
+			workspaces: [{ workspaceHash: wsHash, workspaceLabel: 'GattDamn', boards: [board1] }],
+			sessions: [corruptTsSession],
+			nowMs,
+		});
+		expect(safeTsRuns).toHaveLength(1);
+		expect(safeTsRuns[0].recordedAt).toBe('2026-12-10T19:10:00.000Z');
+
+		// 3. Long 42-char slug with two distinct workers must preserve distinct runIds through normalization
+		const longSlug = 'very-long-flashmob-slug-for-collision-test';
+		const longBoard = parseBoardMarkdown(
+			`<!-- crew-board:v1 flashmob=${longSlug} -->
+<!-- post 1 from=coordinator to=all -->
+Roster: @worker-alpha implement @worker-beta implement
+<!-- /post -->`,
+			{
+				fallbackSlug: longSlug,
+				createdAtMs: Date.parse('2026-12-10T19:00:00.000Z'),
+				updatedAtMs: Date.parse('2026-12-10T19:10:00.000Z'),
+			}
+		);
+		const longRuns = synthesizeLiveModelRuns({
+			existingRuns: [],
+			workspaces: [{ workspaceHash: wsHash, workspaceLabel: 'GattDamn', boards: [longBoard] }],
+			sessions: [gattDamnSession],
+			nowMs,
+		});
+		expect(longRuns).toHaveLength(2);
+		expect(new Set(longRuns.map((r) => r.runId)).size).toBe(2);
+		expect(longRuns.map((r) => r.runId).sort()).toEqual([
+			`live-fm:${wsHash.slice(0, 16)}:${longSlug}:worker-alpha`,
+			`live-fm:${wsHash.slice(0, 16)}:${longSlug}:worker-beta`,
+		]);
 	});
 });

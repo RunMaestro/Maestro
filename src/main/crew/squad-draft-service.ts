@@ -121,7 +121,11 @@ const PERSONA_DEFAULT_ROLES: Readonly<Record<string, CrewSquadDraftPersonaRole>>
 	tinfoil: 'auditor',
 };
 
-const CREW_DRAFT_HEADER_RE = /^\[CREW-DRAFT\s+([^\]]{1,512})\]/;
+export const MAX_CREW_DRAFT_HEADER_ATTR_CHARS = 512;
+
+const CREW_DRAFT_HEADER_RE = new RegExp(
+	`^\\[CREW-DRAFT\\s+([^\\]]{1,${MAX_CREW_DRAFT_HEADER_ATTR_CHARS}})\\]`
+);
 
 const DEFAULT_WEIGHT_DISCLAIMER =
 	'Estimated Relative Weight compares expected billable token load against a 1.0x solo unverified turn. Actual token usage and cost depend on prompt size, context cache hits, and model pricing.';
@@ -246,11 +250,16 @@ function validateRigorOverrides(
 	const allowed = new Set(selectedPersonas);
 	const out: Record<string, CrewRigorLevel> = {};
 	for (const [personaId, rigor] of Object.entries(raw)) {
-		if (!isValidCrewPersonaId(personaId) || !allowed.has(personaId)) {
+		if (!isValidCrewPersonaId(personaId)) {
 			throw new Error(`Invalid persona key in rigorOverrides: ${personaId}`);
 		}
 		if (!isCrewRigorLevel(rigor)) {
 			throw new Error(`Invalid rigor level for ${personaId}: ${String(rigor)}`);
+		}
+		// Saved workspace posture maps may include rigor overrides for personas not selected
+		// in this draft; filter them cleanly instead of rejecting the draft.
+		if (!allowed.has(personaId)) {
+			continue;
 		}
 		out[personaId] = rigor;
 	}
@@ -493,7 +502,14 @@ export function buildCrewDraftPreamble(params: {
 		headerTokens.push(`alter_egos=${egoCsv}`);
 	}
 
-	const headerLine = `[CREW-DRAFT ${headerTokens.join(' ')}]`;
+	const headerAttrs = headerTokens.join(' ');
+	if (headerAttrs.length > MAX_CREW_DRAFT_HEADER_ATTR_CHARS) {
+		throw new Error(
+			`Generated [CREW-DRAFT] header attributes exceed ${MAX_CREW_DRAFT_HEADER_ATTR_CHARS} characters.`
+		);
+	}
+
+	const headerLine = `[CREW-DRAFT ${headerAttrs}]`;
 	const directiveLine = renderCrewDirectiveLine(params.customDirectiveTemplate, {
 		personas: params.personas,
 		autonomy: params.autonomy,

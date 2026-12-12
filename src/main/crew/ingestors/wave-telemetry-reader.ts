@@ -61,15 +61,44 @@ export interface ReadWaveTelemetryOptions {
 // Helpers
 // ---------------------------------------------------------------------------
 
+const MAX_WAVE_SLUG_CHARS = 128;
+const MAX_WAVE_ID_CHARS = 64;
+const MAX_WAVE_VERDICT_CHARS = 32;
+const MAX_WAVE_TELEMETRY_TOTAL_BYTES = 512 * 1024;
+
 function toFiniteNumber(value: unknown, fallback = 0): number {
-	const n = typeof value === 'number' ? value : Number(value);
-	return Number.isFinite(n) ? n : fallback;
+	if (typeof value === 'number') return Number.isFinite(value) ? value : fallback;
+	if (typeof value === 'string' && value.trim().length > 0) {
+		const n = Number(value);
+		return Number.isFinite(n) ? n : fallback;
+	}
+	return fallback;
 }
 
-function toNullableNumber(value: unknown): number | null {
+function toNullableNonNegNumber(value: unknown): number | null {
 	if (value === null || value === undefined) return null;
-	const n = typeof value === 'number' ? value : Number(value);
-	return Number.isFinite(n) ? n : null;
+	if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : null;
+	if (typeof value === 'string' && value.trim().length > 0) {
+		const n = Number(value);
+		return Number.isFinite(n) && n >= 0 ? n : null;
+	}
+	return null;
+}
+
+function sqlBoundedText(col: string, maxChars: number, fallbackSql: string): string {
+	return `CASE WHEN typeof(${col}) = 'text' AND length(${col}) <= ${maxChars} THEN SUBSTR(${col}, 1, ${maxChars}) ELSE ${fallbackSql} END AS ${col}`;
+}
+
+function sqlOversizedFlag(col: string, maxChars: number, alias: string): string {
+	return `CASE WHEN ${col} IS NOT NULL AND ((typeof(${col}) = 'text' AND length(${col}) > ${maxChars}) OR typeof(${col}) = 'blob') THEN 1 ELSE 0 END AS ${alias}`;
+}
+
+function sqlBoundedNumber(col: string, fallbackSql: string): string {
+	return `CASE WHEN typeof(${col}) IN ('integer', 'real') THEN ${col} WHEN typeof(${col}) = 'text' AND length(${col}) <= 32 THEN SUBSTR(${col}, 1, 32) ELSE ${fallbackSql} END AS ${col}`;
+}
+
+function sqlBoundedTimestamp(col: string): string {
+	return `CASE WHEN typeof(${col}) IN ('integer', 'real') THEN ${col} WHEN typeof(${col}) = 'text' AND length(${col}) <= 64 THEN SUBSTR(${col}, 1, 64) ELSE 0 END AS ${col}`;
 }
 
 function parseRecordedAtMs(value: unknown): number {
@@ -146,7 +175,10 @@ export function readWorkspaceWaveTelemetry(
 
 		const whereParts: string[] = [];
 		const params: unknown[] = [];
-		if (options.flashmobSlug && cols.has('flashmob_slug')) {
+		if (options.flashmobSlug) {
+			if (!cols.has('flashmob_slug')) {
+				return { status: 'ok', events: [] };
+			}
 			whereParts.push('flashmob_slug = ?');
 			params.push(options.flashmobSlug);
 		}
@@ -158,79 +190,118 @@ export function readWorkspaceWaveTelemetry(
 		params.push(limit);
 
 		const sql = `SELECT
-			${cols.has('recorded_at') ? 'recorded_at' : '0 AS recorded_at'},
-			${cols.has('flashmob_slug') ? 'flashmob_slug' : "'' AS flashmob_slug"},
-			${cols.has('wave_number') ? 'wave_number' : '1 AS wave_number'},
-			${cols.has('slice_id') ? 'slice_id' : "'' AS slice_id"},
-			${cols.has('persona_id') ? 'persona_id' : "'' AS persona_id"},
-			${cols.has('lane') ? 'lane' : "'' AS lane"},
-			${cols.has('checker_handle') ? 'checker_handle' : 'NULL AS checker_handle'},
-			${cols.has('worker_model_family') ? 'worker_model_family' : 'NULL AS worker_model_family'},
-			${cols.has('checker_model_family') ? 'checker_model_family' : 'NULL AS checker_model_family'},
-			${cols.has('latency_ms') ? 'latency_ms' : '0 AS latency_ms'},
-			${cols.has('retry_count') ? 'retry_count' : '0 AS retry_count'},
-			${cols.has('checker_verdict') ? 'checker_verdict' : "'unknown' AS checker_verdict"},
-			${cols.has('input_tokens') ? 'input_tokens' : '0 AS input_tokens'},
-			${cols.has('output_tokens') ? 'output_tokens' : '0 AS output_tokens'},
-			${cols.has('cached_tokens') ? 'cached_tokens' : '0 AS cached_tokens'},
-			${cols.has('estimated_cost_usd') ? 'estimated_cost_usd' : 'NULL AS estimated_cost_usd'},
-			${cols.has('files_owned_count') ? 'files_owned_count' : '0 AS files_owned_count'}
+			${cols.has('recorded_at') ? sqlBoundedTimestamp('recorded_at') : '0 AS recorded_at'},
+			${cols.has('flashmob_slug') ? sqlBoundedText('flashmob_slug', MAX_WAVE_SLUG_CHARS, "''") : "'' AS flashmob_slug"},
+			${cols.has('flashmob_slug') ? sqlOversizedFlag('flashmob_slug', MAX_WAVE_SLUG_CHARS, 'oversized_slug') : '0 AS oversized_slug'},
+			${cols.has('wave_number') ? sqlBoundedNumber('wave_number', '1') : '1 AS wave_number'},
+			${cols.has('slice_id') ? sqlBoundedText('slice_id', MAX_WAVE_SLUG_CHARS, "''") : "'' AS slice_id"},
+			${cols.has('slice_id') ? sqlOversizedFlag('slice_id', MAX_WAVE_SLUG_CHARS, 'oversized_slice') : '0 AS oversized_slice'},
+			${cols.has('persona_id') ? sqlBoundedText('persona_id', MAX_WAVE_ID_CHARS, "''") : "'' AS persona_id"},
+			${cols.has('persona_id') ? sqlOversizedFlag('persona_id', MAX_WAVE_ID_CHARS, 'oversized_persona') : '0 AS oversized_persona'},
+			${cols.has('lane') ? sqlBoundedText('lane', MAX_WAVE_ID_CHARS, "''") : "'' AS lane"},
+			${cols.has('lane') ? sqlOversizedFlag('lane', MAX_WAVE_ID_CHARS, 'oversized_lane') : '0 AS oversized_lane'},
+			${cols.has('checker_handle') ? sqlBoundedText('checker_handle', MAX_WAVE_ID_CHARS, 'NULL') : 'NULL AS checker_handle'},
+			${cols.has('worker_model_family') ? sqlBoundedText('worker_model_family', MAX_WAVE_ID_CHARS, 'NULL') : 'NULL AS worker_model_family'},
+			${cols.has('checker_model_family') ? sqlBoundedText('checker_model_family', MAX_WAVE_ID_CHARS, 'NULL') : 'NULL AS checker_model_family'},
+			${cols.has('latency_ms') ? sqlBoundedNumber('latency_ms', '0') : '0 AS latency_ms'},
+			${cols.has('retry_count') ? sqlBoundedNumber('retry_count', '0') : '0 AS retry_count'},
+			${cols.has('checker_verdict') ? sqlBoundedText('checker_verdict', MAX_WAVE_VERDICT_CHARS, "'unknown'") : "'unknown' AS checker_verdict"},
+			${cols.has('input_tokens') ? sqlBoundedNumber('input_tokens', '0') : '0 AS input_tokens'},
+			${cols.has('output_tokens') ? sqlBoundedNumber('output_tokens', '0') : '0 AS output_tokens'},
+			${cols.has('cached_tokens') ? sqlBoundedNumber('cached_tokens', '0') : '0 AS cached_tokens'},
+			${cols.has('estimated_cost_usd') ? sqlBoundedNumber('estimated_cost_usd', 'NULL') : 'NULL AS estimated_cost_usd'},
+			${cols.has('files_owned_count') ? sqlBoundedNumber('files_owned_count', '0') : '0 AS files_owned_count'}
 		FROM wave_events
 		${whereSql}
 		ORDER BY ${cols.has('recorded_at') ? 'recorded_at DESC' : 'rowid DESC'}
 		LIMIT ?`;
 
-		const rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+		const stmt = db.prepare(sql);
 		const events: CrewWaveTelemetryEvent[] = [];
+		let cumulativeBytes = 0;
 
-		for (const r of rows) {
-			const recordedAtMs = parseRecordedAtMs(r.recorded_at);
+		for (const rawRow of stmt.iterate(...params)) {
+			const r = rawRow as Record<string, unknown>;
+			// Reject rows whose core identifiers exceed max length rather than merging truncated keys
 			if (
-				typeof options.sinceMs === 'number' &&
-				recordedAtMs > 0 &&
-				recordedAtMs < options.sinceMs
+				r.oversized_slug === 1 ||
+				r.oversized_slice === 1 ||
+				r.oversized_persona === 1 ||
+				r.oversized_lane === 1
 			) {
 				continue;
 			}
+			const recordedAtMs = parseRecordedAtMs(r.recorded_at);
+			if (
+				typeof options.sinceMs === 'number' &&
+				options.sinceMs > 0 &&
+				(recordedAtMs <= 0 || recordedAtMs < options.sinceMs)
+			) {
+				continue;
+			}
+			const rowBytes =
+				(typeof r.flashmob_slug === 'string' ? Buffer.byteLength(r.flashmob_slug, 'utf8') : 0) +
+				(typeof r.slice_id === 'string' ? Buffer.byteLength(r.slice_id, 'utf8') : 0) +
+				(typeof r.persona_id === 'string' ? Buffer.byteLength(r.persona_id, 'utf8') : 0) +
+				(typeof r.lane === 'string' ? Buffer.byteLength(r.lane, 'utf8') : 0) +
+				(typeof r.checker_handle === 'string' ? Buffer.byteLength(r.checker_handle, 'utf8') : 0) +
+				(typeof r.worker_model_family === 'string'
+					? Buffer.byteLength(r.worker_model_family, 'utf8')
+					: 0) +
+				(typeof r.checker_model_family === 'string'
+					? Buffer.byteLength(r.checker_model_family, 'utf8')
+					: 0) +
+				128;
+			if (cumulativeBytes + rowBytes > MAX_WAVE_TELEMETRY_TOTAL_BYTES) {
+				break;
+			}
+			cumulativeBytes += rowBytes;
+
 			events.push({
 				recordedAtMs,
-				flashmobSlug: sanitizeUntrustedText(String(r.flashmob_slug ?? ''), {
-					preserveNewlines: false,
-					maxChars: 128,
-				}),
+				flashmobSlug: sanitizeUntrustedText(
+					typeof r.flashmob_slug === 'string' ? r.flashmob_slug : '',
+					{
+						preserveNewlines: false,
+						maxChars: MAX_WAVE_SLUG_CHARS,
+					}
+				),
 				waveNumber: Math.max(0, Math.floor(toFiniteNumber(r.wave_number, 1))),
-				sliceId: sanitizeUntrustedText(String(r.slice_id ?? ''), {
+				sliceId: sanitizeUntrustedText(typeof r.slice_id === 'string' ? r.slice_id : '', {
 					preserveNewlines: false,
-					maxChars: 128,
+					maxChars: MAX_WAVE_SLUG_CHARS,
 				}),
-				personaId: sanitizeUntrustedText(String(r.persona_id ?? '').toLowerCase(), {
+				personaId: sanitizeUntrustedText(
+					typeof r.persona_id === 'string' ? r.persona_id.toLowerCase() : '',
+					{
+						preserveNewlines: false,
+						maxChars: MAX_WAVE_ID_CHARS,
+					}
+				),
+				lane: sanitizeUntrustedText(typeof r.lane === 'string' ? r.lane : '', {
 					preserveNewlines: false,
-					maxChars: 64,
-				}),
-				lane: sanitizeUntrustedText(String(r.lane ?? ''), {
-					preserveNewlines: false,
-					maxChars: 64,
+					maxChars: MAX_WAVE_ID_CHARS,
 				}),
 				checkerHandle:
-					r.checker_handle === null
+					typeof r.checker_handle !== 'string'
 						? null
-						: sanitizeUntrustedText(String(r.checker_handle), {
+						: sanitizeUntrustedText(r.checker_handle, {
 								preserveNewlines: false,
-								maxChars: 64,
+								maxChars: MAX_WAVE_ID_CHARS,
 							}) || null,
 				workerModelFamily:
-					r.worker_model_family === null
+					typeof r.worker_model_family !== 'string'
 						? null
-						: sanitizeUntrustedText(String(r.worker_model_family), {
+						: sanitizeUntrustedText(r.worker_model_family, {
 								preserveNewlines: false,
-								maxChars: 64,
+								maxChars: MAX_WAVE_ID_CHARS,
 							}) || null,
 				checkerModelFamily:
-					r.checker_model_family === null
+					typeof r.checker_model_family !== 'string'
 						? null
-						: sanitizeUntrustedText(String(r.checker_model_family), {
+						: sanitizeUntrustedText(r.checker_model_family, {
 								preserveNewlines: false,
-								maxChars: 64,
+								maxChars: MAX_WAVE_ID_CHARS,
 							}) || null,
 				latencyMs: Math.max(0, toFiniteNumber(r.latency_ms)),
 				retryCount: Math.max(0, Math.floor(toFiniteNumber(r.retry_count))),
@@ -238,7 +309,7 @@ export function readWorkspaceWaveTelemetry(
 				tokensInput: Math.max(0, Math.floor(toFiniteNumber(r.input_tokens))),
 				tokensOutput: Math.max(0, Math.floor(toFiniteNumber(r.output_tokens))),
 				tokensCacheRead: Math.max(0, Math.floor(toFiniteNumber(r.cached_tokens))),
-				estimatedCostUsd: toNullableNumber(r.estimated_cost_usd),
+				estimatedCostUsd: toNullableNonNegNumber(r.estimated_cost_usd),
 				filesOwnedCount: Math.max(0, Math.floor(toFiniteNumber(r.files_owned_count))),
 			});
 		}

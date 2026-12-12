@@ -31,6 +31,7 @@ import type {
 	CrewGateAuditState,
 } from '../../../shared/crew/types';
 import { redactCrewText } from '../dlp-redactor';
+import { matchesOwnershipPath } from '../diff-attribution';
 import {
 	assertPathContainedInRoot,
 	readBoundedFileSync,
@@ -43,6 +44,8 @@ import {
 // ---------------------------------------------------------------------------
 
 export const MAX_BOARD_POSTS = 200;
+const MAX_OWNERSHIP_AUDIT_CLAIMS = 200_000;
+const MAX_OWNERSHIP_WILDCARD_CHECKS = 4096;
 
 const BOARD_HEADER_RE = /<!--\s*crew-board:v1\s+flashmob=([A-Za-z0-9._-]+)\s*-->/;
 const POST_OPEN_RE =
@@ -202,10 +205,227 @@ function splitPathList(rawLine: string): string[] {
 		.filter((s) => s.length > 0 && s.toLowerCase() !== 'none');
 }
 
-function pathsOverlap(a: string, b: string): boolean {
-	if (a === b) return true;
-	if (a.startsWith(`${b}/`) || b.startsWith(`${a}/`)) return true;
-	return false;
+function normalizeOwnershipPattern(raw: string): string {
+	return raw
+		.trim()
+		.replace(/^`|`$/g, '')
+		.replace(/\\/g, '/')
+		.replace(/^\.\//, '')
+		.replace(/\/+$/, '');
+}
+
+function isValidOwnershipPattern(normalized: string): boolean {
+	if (!normalized || normalized.startsWith('/')) return false;
+	const segs = normalized.split('/');
+	if (segs.length > 64) return false;
+	return !segs.some((s) => s === '..');
+}
+
+function hasWildcardChars(pattern: string): boolean {
+	return pattern.includes('*') || pattern.includes('?');
+}
+
+function literalPrefixSegments(pattern: string): string[] {
+	const segs = pattern.split('/').filter((s) => s.length > 0);
+	const out: string[] = [];
+	for (const seg of segs) {
+		if (hasWildcardChars(seg)) break;
+		out.push(seg);
+	}
+	return out;
+}
+
+function compareOwnershipPatterns(a: string, b: string): 'overlap' | 'disjoint' | 'unknown' {
+	if (a === b) return 'overlap';
+	const aWild = hasWildcardChars(a);
+	const bWild = hasWildcardChars(b);
+
+	if (!aWild && !bWild) {
+		return a.startsWith(`${b}/`) || b.startsWith(`${a}/`) ? 'overlap' : 'disjoint';
+	}
+
+	if (aWild !== bWild) {
+		const glob = aWild ? a : b;
+		const lit = aWild ? b : a;
+		if (matchesOwnershipPath(lit, glob)) return 'overlap';
+
+		const gPref = literalPrefixSegments(glob);
+		const lSegs = lit.split('/').filter((s) => s.length > 0);
+		const minLen = Math.min(gPref.length, lSegs.length);
+		for (let i = 0; i < minLen; i++) {
+			if (gPref[i] !== lSegs[i]) return 'disjoint';
+		}
+
+		// Every path matched by `glob` lives beneath `lit/`
+		if (gPref.length >= lSegs.length) {
+			return 'overlap';
+		}
+
+		// Check if any descendant of `lit` can match `glob`
+		const gSegs = glob.split('/').filter((s) => s.length > 0);
+		const hasGlobstar = gSegs.includes('**');
+		if (!hasGlobstar && gSegs.length <= lSegs.length) {
+			// `lit` itself did not match `glob`, and descendants have strictly more segments than `glob`
+			return 'disjoint';
+		}
+
+		if (
+			matchesOwnershipPath(`${lit}/__probe__`, glob) ||
+			matchesOwnershipPath(`${lit}/__probe__/file.ts`, glob)
+		) {
+			return 'overlap';
+		}
+		return 'unknown';
+	}
+
+	// Both patterns contain wildcards
+	const aPref = literalPrefixSegments(a);
+	const bPref = literalPrefixSegments(b);
+	const minLen = Math.min(aPref.length, bPref.length);
+	for (let i = 0; i < minLen; i++) {
+		if (aPref[i] !== bPref[i]) return 'disjoint';
+	}
+	if (a === '**' || b === '**') return 'overlap';
+	if (a.endsWith('/**') && b.startsWith(a.slice(0, -2))) return 'overlap';
+	if (b.endsWith('/**') && a.startsWith(b.slice(0, -2))) return 'overlap';
+	return 'unknown';
+}
+
+interface OwnershipTrieNode {
+	owner: string | null;
+	subtreeOwner: string | '__MULTI__' | null;
+	children: Map<string, OwnershipTrieNode>;
+}
+
+function evaluateDisjointOwnership(
+	ownershipEntries: ReadonlyArray<ParsedBoardBrief>
+): CrewGateAuditState {
+	if (ownershipEntries.length === 0) return 'unknown';
+
+	const root: OwnershipTrieNode = { owner: null, subtreeOwner: null, children: new Map() };
+	const wildcardClaims: Array<{ owner: string; pattern: string; prefix: string[] }> = [];
+	let totalClaims = 0;
+	let hasUnknown = false;
+
+	for (const brief of ownershipEntries) {
+		const owner = brief.handle.toLowerCase();
+		const seenForOwner = new Set<string>();
+		for (const rawPath of brief.ownedPaths) {
+			const norm = normalizeOwnershipPattern(rawPath);
+			if (!norm) continue;
+			if (!isValidOwnershipPattern(norm)) {
+				hasUnknown = true;
+				continue;
+			}
+			if (seenForOwner.has(norm)) continue;
+			seenForOwner.add(norm);
+
+			totalClaims += 1;
+			if (totalClaims > MAX_OWNERSHIP_AUDIT_CLAIMS) {
+				hasUnknown = true;
+				break;
+			}
+
+			if (hasWildcardChars(norm)) {
+				wildcardClaims.push({ owner, pattern: norm, prefix: literalPrefixSegments(norm) });
+				continue;
+			}
+
+			const segs = norm.split('/').filter((s) => s.length > 0);
+			if (segs.length === 0) continue;
+
+			let node = root;
+			for (let i = 0; i < segs.length; i++) {
+				if (node.owner !== null && node.owner !== owner) {
+					return 'fail';
+				}
+				const seg = segs[i];
+				let child = node.children.get(seg);
+				if (!child) {
+					child = { owner: null, subtreeOwner: owner, children: new Map() };
+					node.children.set(seg, child);
+				} else if (child.subtreeOwner !== owner) {
+					child.subtreeOwner = '__MULTI__';
+				}
+				node = child;
+			}
+
+			if (node.owner !== null && node.owner !== owner) {
+				return 'fail';
+			}
+			if (node.subtreeOwner !== null && node.subtreeOwner !== owner) {
+				return 'fail';
+			}
+			node.owner = owner;
+		}
+		if (totalClaims > MAX_OWNERSHIP_AUDIT_CLAIMS) break;
+	}
+
+	// Check wildcard claims against literal trie entries and other owners' wildcard claims (bounded)
+	let wildcardChecks = 0;
+	for (let i = 0; i < wildcardClaims.length; i++) {
+		const wc = wildcardClaims[i];
+
+		// 1. Descend trie along wildcard's literal prefix; any ancestor owned by another owner overlaps
+		let node: OwnershipTrieNode | undefined = root;
+		for (const seg of wc.prefix) {
+			if (!node) break;
+			if (node.owner !== null && node.owner !== wc.owner) {
+				return 'fail';
+			}
+			node = node.children.get(seg);
+		}
+		if (node) {
+			if (node.owner !== null && node.owner !== wc.owner) {
+				return 'fail';
+			}
+			// Walk candidate literals under this prefix subtree
+			const stack: Array<{ cur: OwnershipTrieNode; pathSegs: string[] }> = [
+				{ cur: node, pathSegs: [...wc.prefix] },
+			];
+			while (stack.length > 0) {
+				const frame = stack.pop()!;
+				if (frame.cur.owner !== null && frame.cur.owner !== wc.owner) {
+					wildcardChecks += 1;
+					if (wildcardChecks > MAX_OWNERSHIP_WILDCARD_CHECKS) {
+						hasUnknown = true;
+						break;
+					}
+					const litPath = frame.pathSegs.join('/');
+					const cmp = compareOwnershipPatterns(wc.pattern, litPath);
+					if (cmp === 'overlap') return 'fail';
+					if (cmp === 'unknown') hasUnknown = true;
+				}
+				if (frame.cur.subtreeOwner === wc.owner) continue;
+				for (const [seg, child] of frame.cur.children.entries()) {
+					wildcardChecks += 1;
+					if (wildcardChecks > MAX_OWNERSHIP_WILDCARD_CHECKS) {
+						hasUnknown = true;
+						break;
+					}
+					stack.push({ cur: child, pathSegs: [...frame.pathSegs, seg] });
+				}
+				if (wildcardChecks > MAX_OWNERSHIP_WILDCARD_CHECKS) break;
+			}
+		}
+
+		// 2. Compare against other owners' wildcard claims
+		for (let j = i + 1; j < wildcardClaims.length; j++) {
+			const other = wildcardClaims[j];
+			if (other.owner === wc.owner) continue;
+			wildcardChecks += 1;
+			if (wildcardChecks > MAX_OWNERSHIP_WILDCARD_CHECKS) {
+				hasUnknown = true;
+				break;
+			}
+			const cmp = compareOwnershipPatterns(wc.pattern, other.pattern);
+			if (cmp === 'overlap') return 'fail';
+			if (cmp === 'unknown') hasUnknown = true;
+		}
+		if (wildcardChecks > MAX_OWNERSHIP_WILDCARD_CHECKS) break;
+	}
+
+	return hasUnknown ? 'unknown' : 'pass';
 }
 
 function classifyRosterKind(handle: string, role: string): 'worker' | 'verifier' | 'monitor' {
@@ -255,11 +475,45 @@ export function parseBoardMarkdown(
 
 	const seenPostNumbers = new Set<number>();
 	let lastPostNumber = 0;
+	let auditedClosedPostsCount = 0;
 
 	const openMatches = Array.from(cleaned.matchAll(POST_OPEN_RE));
-	for (let i = 0; i < openMatches.length && posts.length < MAX_BOARD_POSTS; i++) {
+	// Single-pass close-marker cursor (strict O(N), never rescans past next opening marker)
+	let cachedCloseIdx = cleaned.indexOf(POST_CLOSE_MARKER, 0);
+
+	for (let i = 0; i < openMatches.length; i++) {
 		const m = openMatches[i];
 		const postNumber = Number(m[1]);
+		const bodyStart = (m.index ?? 0) + m[0].length;
+		const nextOpenStart =
+			i + 1 < openMatches.length ? (openMatches[i + 1].index ?? cleaned.length) : cleaned.length;
+
+		if (cachedCloseIdx !== -1 && cachedCloseIdx < bodyStart) {
+			cachedCloseIdx = cleaned.indexOf(POST_CLOSE_MARKER, bodyStart);
+		}
+		if (
+			cachedCloseIdx === -1 ||
+			cachedCloseIdx >= nextOpenStart ||
+			cachedCloseIdx + POST_CLOSE_MARKER.length > nextOpenStart
+		) {
+			hasUnclosedPost = true;
+			boardParseWarning = 'partial_write_pending';
+			continue;
+		}
+		const closeIdx = cachedCloseIdx;
+
+		if (seenPostNumbers.has(postNumber) || postNumber <= lastPostNumber) {
+			hasDuplicateOrOutOfOrderPost = true;
+		}
+		seenPostNumbers.add(postNumber);
+		lastPostNumber = Math.max(lastPostNumber, postNumber);
+		auditedClosedPostsCount += 1;
+
+		// Keep DTO bounded to MAX_BOARD_POSTS while auditing marker order/closure across the full board
+		if (posts.length >= MAX_BOARD_POSTS) {
+			continue;
+		}
+
 		const from = sanitizeUntrustedText(m[2], { preserveNewlines: false, maxChars: 64 });
 		const to = sanitizeUntrustedText(m[3], { preserveNewlines: false, maxChars: 64 });
 		let postTimestampMs: number | undefined;
@@ -278,22 +532,6 @@ export function parseBoardMarkdown(
 				}
 			}
 		}
-		const bodyStart = (m.index ?? 0) + m[0].length;
-		const nextOpenStart =
-			i + 1 < openMatches.length ? (openMatches[i + 1].index ?? cleaned.length) : cleaned.length;
-
-		const closeIdx = cleaned.indexOf(POST_CLOSE_MARKER, bodyStart);
-		if (closeIdx === -1 || closeIdx > nextOpenStart) {
-			hasUnclosedPost = true;
-			boardParseWarning = 'partial_write_pending';
-			continue;
-		}
-
-		if (seenPostNumbers.has(postNumber) || postNumber <= lastPostNumber) {
-			hasDuplicateOrOutOfOrderPost = true;
-		}
-		seenPostNumbers.add(postNumber);
-		lastPostNumber = Math.max(lastPostNumber, postNumber);
 
 		const rawBody = cleaned.slice(bodyStart, closeIdx);
 		const sanitized = sanitizeBoardText(rawBody);
@@ -388,16 +626,6 @@ export function parseBoardMarkdown(
 			};
 		}
 
-		// Track review rounds from verifier/auditor posts targeting a worker slice (never coordinator status reports)
-		if (
-			from !== 'coordinator' &&
-			to !== 'all' &&
-			to !== 'coordinator' &&
-			(verdict === 'pass' || verdict === 'reject')
-		) {
-			reviewRoundsByWorker[to] = (reviewRoundsByWorker[to] ?? 0) + 1;
-		}
-
 		posts.push({
 			postNumber,
 			from,
@@ -412,14 +640,38 @@ export function parseBoardMarkdown(
 		});
 	}
 
+	// Build resolved role sets (roster + plan + briefs) so only verifier posts count as review rounds
+	const roleSets = resolveBoardRoleSets(roster, briefs, options.plan ?? null);
+	for (const post of posts) {
+		const fromLower = post.from.toLowerCase();
+		const toLower = post.to.toLowerCase();
+		if (
+			fromLower !== 'coordinator' &&
+			fromLower !== 'director' &&
+			toLower !== 'all' &&
+			toLower !== 'coordinator' &&
+			toLower !== fromLower &&
+			(post.verdict === 'pass' || post.verdict === 'reject') &&
+			roleSets.verifierHandles.has(fromLower) &&
+			(roleSets.workerHandles.size === 0
+				? !roleSets.verifierHandles.has(toLower) && !roleSets.monitorHandles.has(toLower)
+				: roleSets.workerHandles.has(toLower))
+		) {
+			reviewRoundsByWorker[post.to] = (reviewRoundsByWorker[post.to] ?? 0) + 1;
+		}
+	}
+
 	// Evaluate the 3 deterministic CrewFlashMob landing gates
 	const auditGates = evaluateBoardAuditGates({
 		hasValidHeader,
 		hasDuplicateOrOutOfOrderPost,
 		hasUnclosedPost,
-		postsCount: posts.length,
+		auditedPostsCount: auditedClosedPostsCount,
+		truncated: options.truncated ?? false,
+		liveTailOnly: options.liveTailOnly ?? false,
 		roster,
 		briefs,
+		roleSets,
 	});
 
 	if (!boardParseWarning && options.truncated) {
@@ -449,77 +701,124 @@ export function parseBoardMarkdown(
 	};
 }
 
+interface BoardRoleSets {
+	rosterKindByHandle: Map<string, 'worker' | 'verifier' | 'monitor'>;
+	verifierHandles: Set<string>;
+	workerHandles: Set<string>;
+	monitorHandles: Set<string>;
+}
+
+function resolveBoardRoleSets(
+	roster: readonly ParsedBoardRosterEntry[],
+	briefs: Readonly<Record<string, ParsedBoardBrief>>,
+	plan: ParsedFlashMobPlan | null
+): BoardRoleSets {
+	const rosterKindByHandle = new Map<string, 'worker' | 'verifier' | 'monitor'>();
+	for (const r of roster) {
+		rosterKindByHandle.set(r.handle.toLowerCase(), r.kind);
+	}
+	if (plan) {
+		for (const s of plan.slices) {
+			const h = (s.handle ?? s.sliceId ?? '').trim().toLowerCase();
+			if (!h || rosterKindByHandle.has(h)) continue;
+			if (s.kind === 'worker' || s.kind === 'verifier' || s.kind === 'monitor') {
+				rosterKindByHandle.set(h, s.kind);
+			} else if (s.role) {
+				rosterKindByHandle.set(h, classifyRosterKind(h, s.role));
+			}
+		}
+	}
+
+	const verifierHandles = new Set<string>();
+	const workerHandles = new Set<string>();
+	const monitorHandles = new Set<string>();
+	monitorHandles.add('monitor');
+
+	for (const [h, kind] of rosterKindByHandle.entries()) {
+		if (kind === 'verifier') verifierHandles.add(h);
+		else if (kind === 'monitor') monitorHandles.add(h);
+		else workerHandles.add(h);
+	}
+
+	for (const b of Object.values(briefs)) {
+		const h = b.handle.toLowerCase();
+		const knownKind = rosterKindByHandle.get(h);
+		if (knownKind) continue;
+		if (b.ownedPaths.length > 0 && b.checksWorkers.length === 0) {
+			workerHandles.add(h);
+		} else if (
+			b.checksWorkers.length > 0 &&
+			b.ownedPaths.length === 0 &&
+			classifyRosterKind(b.handle, '') === 'verifier'
+		) {
+			verifierHandles.add(h);
+		}
+	}
+
+	return { rosterKindByHandle, verifierHandles, workerHandles, monitorHandles };
+}
+
 function evaluateBoardAuditGates(input: {
 	hasValidHeader: boolean;
 	hasDuplicateOrOutOfOrderPost: boolean;
 	hasUnclosedPost: boolean;
-	postsCount: number;
+	auditedPostsCount: number;
+	truncated: boolean;
+	liveTailOnly: boolean;
 	roster: readonly ParsedBoardRosterEntry[];
 	briefs: Readonly<Record<string, ParsedBoardBrief>>;
+	roleSets: BoardRoleSets;
 }): CrewBoardAuditGates {
-	// Gate 1: disjointOwnership
-	let disjointOwnership: CrewGateAuditState = 'unknown';
+	// Gate 1: disjointOwnership (shared attribution semantics + O(N) segment trie + bounded glob audit)
 	const ownershipEntries = Object.values(input.briefs).filter((b) => b.ownedPaths.length > 0);
-	if (ownershipEntries.length > 0) {
-		let hasOverlap = false;
-		for (let i = 0; i < ownershipEntries.length && !hasOverlap; i++) {
-			for (let j = i + 1; j < ownershipEntries.length && !hasOverlap; j++) {
-				for (const pathA of ownershipEntries[i].ownedPaths) {
-					for (const pathB of ownershipEntries[j].ownedPaths) {
-						if (pathsOverlap(pathA, pathB)) {
-							hasOverlap = true;
-							break;
-						}
-					}
-					if (hasOverlap) break;
-				}
-			}
-		}
-		disjointOwnership = hasOverlap ? 'fail' : 'pass';
-	}
+	const disjointOwnership = evaluateDisjointOwnership(ownershipEntries);
 
-	// Gate 2: verified1to4 (every worker covered by a distinct verifier, each verifier checks 1..4 workers)
+	// Gate 2: verified1to4 (every worker covered by a distinct verifier-role member checking 1..4 workers)
 	let verified1to4: CrewGateAuditState = 'unknown';
-	const verifierBriefs = Object.values(input.briefs).filter((b) => b.checksWorkers.length > 0);
-	const workerHandles = new Set<string>();
-	for (const r of input.roster) {
-		if (r.kind === 'worker') workerHandles.add(r.handle);
-	}
-	for (const b of Object.values(input.briefs)) {
-		if (b.ownedPaths.length > 0 && b.checksWorkers.length === 0) {
-			workerHandles.add(b.handle);
-		}
-	}
+	const { verifierHandles, workerHandles } = input.roleSets;
+	const allCheckerBriefs = Object.values(input.briefs).filter((b) => b.checksWorkers.length > 0);
+	const verifierBriefs = allCheckerBriefs.filter((b) =>
+		verifierHandles.has(b.handle.toLowerCase())
+	);
 
-	if (workerHandles.size > 0 || verifierBriefs.length > 0) {
+	if (workerHandles.size > 0 || allCheckerBriefs.length > 0) {
 		const coveredWorkers = new Set<string>();
 		let verifierRuleViolated = false;
 
 		for (const vb of verifierBriefs) {
-			const uniqueTargets = new Set(vb.checksWorkers);
-			if (uniqueTargets.size < 1 || uniqueTargets.size > 4) {
-				verifierRuleViolated = true;
-			}
-			if (uniqueTargets.has(vb.handle)) {
+			const vbHandleLower = vb.handle.toLowerCase();
+			const uniqueAllTargets = new Set(vb.checksWorkers.map((t) => t.toLowerCase()));
+			if (uniqueAllTargets.has(vbHandleLower)) {
 				verifierRuleViolated = true; // Self-verification forbidden
 			}
-			for (const target of uniqueTargets) {
+			const uniqueWorkerTargets = new Set(
+				Array.from(uniqueAllTargets).filter((t) => workerHandles.has(t))
+			);
+			if (uniqueWorkerTargets.size < 1 || uniqueWorkerTargets.size > 4) {
+				verifierRuleViolated = true;
+			}
+			for (const target of uniqueWorkerTargets) {
 				coveredWorkers.add(target);
 			}
 		}
 
 		const allWorkersCovered =
-			workerHandles.size > 0 && Array.from(workerHandles).every((w) => coveredWorkers.has(w));
+			workerHandles.size > 0 &&
+			verifierBriefs.length > 0 &&
+			Array.from(workerHandles).every((w) => coveredWorkers.has(w));
 		verified1to4 = !verifierRuleViolated && allWorkersCovered ? 'pass' : 'fail';
 	}
 
-	// Gate 3: idempotentBoard
+	// Gate 3: idempotentBoard (never pass on incomplete/truncated boards or unchecked suffixes)
 	let idempotentBoard: CrewGateAuditState = 'unknown';
-	if (input.postsCount > 0 || input.hasUnclosedPost || input.hasDuplicateOrOutOfOrderPost) {
-		idempotentBoard =
-			input.hasValidHeader && !input.hasDuplicateOrOutOfOrderPost && !input.hasUnclosedPost
-				? 'pass'
-				: 'fail';
+	if (input.hasDuplicateOrOutOfOrderPost || input.hasUnclosedPost) {
+		idempotentBoard = 'fail';
+	} else if (input.auditedPostsCount > 0 && !input.hasValidHeader) {
+		idempotentBoard = 'fail';
+	} else if (input.truncated || input.liveTailOnly) {
+		idempotentBoard = 'unknown';
+	} else if (input.auditedPostsCount > 0) {
+		idempotentBoard = 'pass';
 	}
 
 	return {

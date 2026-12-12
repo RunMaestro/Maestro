@@ -316,6 +316,13 @@ describe('crewTheme deterministic per-persona color & glyph tokens', () => {
 		sanitizeBoardDisplayText(repeatedTag);
 		expect(performance.now() - t1).toBeLessThan(50);
 
+		// Repeated Markdown openers sharing an unterminated destination with long whitespace
+		const unterminatedDest = `${'['.repeat(10_000)}](${' '.repeat(10_000)}end`;
+		const t2 = performance.now();
+		const unterminatedOut = sanitizeBoardDisplayText(unterminatedDest);
+		expect(performance.now() - t2).toBeLessThan(50);
+		expect(unterminatedOut.length).toBe(unterminatedDest.length);
+
 		const longImgTag = `<img src="x" data-pad="${'z'.repeat(650)}" onerror="alert(1)">`;
 		const nested = '<scr<script>ipt>hi</scr</script>ipt>';
 		const md =

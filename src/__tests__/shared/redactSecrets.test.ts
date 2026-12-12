@@ -178,6 +178,13 @@ describe('redactSecrets - options', () => {
 		expect(redactSecrets(`db ${uri} ok`).text).toBe(
 			'db postgres://[REDACTED_SECRET]@db.internal:5432/prod ok'
 		);
+		// Empty-username URI credentials (`scheme://:password@host`)
+		expect(redactSecrets('cache redis://:hunter2@localhost:6379/0 ok').text).toBe(
+			'cache redis://[REDACTED_SECRET]@localhost:6379/0 ok'
+		);
+		// GCP API key ending with a trailing hyphen
+		const gcpTrailingHyphen = `${['AIza', 'A'.repeat(34)].join('')}-`;
+		expect(redactSecrets(`key ${gcpTrailingHyphen}`).text).toBe('key [REDACTED_API_KEY]');
 		// Ordinary HTTPS URL with port (no @ credentials) must remain untouched
 		expect(redactSecrets('visit https://example.com:8443/docs').redacted).toBe(false);
 	});

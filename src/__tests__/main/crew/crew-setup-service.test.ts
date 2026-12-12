@@ -15,6 +15,8 @@ import {
 import { CREW_PUBLIC_PERSONA_IDS } from '../../../shared/crew/constants';
 import type { CrewSetupProgressEvent } from '../../../shared/crew/types';
 
+const PLATFORM_SHIM_NAME = process.platform === 'win32' ? 'crew-flashmob.exe' : 'crew-flashmob';
+
 function populateReadyEnvironment(homeDir: string, configDir: string, reposDir: string): void {
 	// 1. CrewFlashMob repo checkout with scripts/install-all.js
 	const repoDir = path.join(reposDir, 'CrewFlashMob');
@@ -22,10 +24,10 @@ function populateReadyEnvironment(homeDir: string, configDir: string, reposDir: 
 	fs.mkdirSync(path.join(repoDir, '.git'), { recursive: true });
 	fs.writeFileSync(path.join(repoDir, 'scripts', 'install-all.js'), '// stub\n');
 
-	// 2. ~/.local/bin/crew-flashmob shim
+	// 2. ~/.local/bin/crew-flashmob shim (platform-launchable)
 	const binDir = path.join(homeDir, '.local', 'bin');
 	fs.mkdirSync(binDir, { recursive: true });
-	fs.writeFileSync(path.join(binDir, 'crew-flashmob'), '#!/bin/sh\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(binDir, PLATFORM_SHIM_NAME), '#!/bin/sh\n', { mode: 0o755 });
 
 	// 3. $CREW_CONFIG_DIR/registry.json with all 15 public personas
 	fs.mkdirSync(configDir, { recursive: true });
@@ -407,7 +409,7 @@ describe('CrewSetupService (Enablement Readiness & Host-Owned One-Click Installe
 		fs.writeFileSync(path.join(repoDir, 'scripts', 'install-all.js'), '// stub\n');
 		fs.writeFileSync(path.join(repoDir, 'package.json'), JSON.stringify({ version: '0.2.2' }));
 		fs.mkdirSync(path.join(homeDir, '.local', 'bin'), { recursive: true });
-		fs.writeFileSync(path.join(homeDir, '.local', 'bin', 'crew-flashmob'), '#!/bin/sh\n', {
+		fs.writeFileSync(path.join(homeDir, '.local', 'bin', PLATFORM_SHIM_NAME), '#!/bin/sh\n', {
 			mode: 0o755,
 		});
 		fs.mkdirSync(configDir, { recursive: true });
@@ -561,7 +563,7 @@ describe('CrewSetupService (Enablement Readiness & Host-Owned One-Click Installe
 		fs.writeFileSync(evilShim, '#!/bin/sh\n', { mode: 0o755 });
 
 		// Symlinked shim rejected during passive checkReadiness() (never executed)
-		const localShim = path.join(homeDir, '.local', 'bin', 'crew-flashmob');
+		const localShim = path.join(homeDir, '.local', 'bin', PLATFORM_SHIM_NAME);
 		fs.unlinkSync(localShim);
 		fs.symlinkSync(evilShim, localShim);
 		const readinessWithSymShim = await service.checkReadiness([]);
@@ -727,6 +729,159 @@ describe('CrewSetupService (Enablement Readiness & Host-Owned One-Click Installe
 		expect(validateSafeReposDir('C:\\WINDOWS\\Temp\\crew', { homeDir, platform: 'win32' }).ok).toBe(
 			false
 		);
+	});
+
+	it('propagates CREW_CONFIG_DIR, verifies clean fetched revision, validates chosen install targets, requires structured plan output, and skips unlaunchable Windows shims', async () => {
+		// 1. Windows shim resolution prefers .exe and skips .cmd / extensionless POSIX shims
+		const winBinDir = path.join(homeDir, '.local', 'bin');
+		fs.mkdirSync(winBinDir, { recursive: true });
+		fs.writeFileSync(path.join(winBinDir, 'crew-flashmob'), '#!/bin/sh\n', { mode: 0o755 });
+		fs.writeFileSync(path.join(winBinDir, 'crew-flashmob.cmd'), '@echo off\r\n');
+		const winSvc = new CrewSetupService({ homeDir, configDirOverride: configDir });
+		const resolveShim = (
+			winSvc as unknown as {
+				resolveShimPath: (
+					env: NodeJS.ProcessEnv,
+					platform?: NodeJS.Platform
+				) => { ok: true; command: string } | { ok: false; reason: string };
+			}
+		).resolveShimPath.bind(winSvc);
+		expect(resolveShim({ PATH: '' }, 'win32').ok).toBe(false);
+		fs.writeFileSync(path.join(winBinDir, 'crew-flashmob.exe'), 'MZstub');
+		const winResolved = resolveShim({ PATH: '' }, 'win32');
+		expect(winResolved.ok).toBe(true);
+		if (winResolved.ok) {
+			expect(winResolved.command.endsWith('crew-flashmob.exe')).toBe(true);
+		}
+		fs.rmSync(winBinDir, { recursive: true, force: true });
+
+		// 2. Founding 5 install into custom reposDir with explicit harness + antigravityMode: 'agents'
+		const customRepos = path.join(homeDir, 'custom-crew-repos');
+		const customRepoCheckout = path.join(customRepos, 'CrewFlashMob');
+		fs.mkdirSync(path.join(customRepoCheckout, 'scripts'), { recursive: true });
+		fs.mkdirSync(path.join(customRepoCheckout, '.git'), { recursive: true });
+		fs.writeFileSync(path.join(customRepoCheckout, 'scripts', 'install-all.js'), '// stub\n');
+		fs.mkdirSync(path.join(homeDir, '.local', 'bin'), { recursive: true });
+		fs.writeFileSync(path.join(homeDir, '.local', 'bin', PLATFORM_SHIM_NAME), '#!/bin/sh\n', {
+			mode: 0o755,
+		});
+		fs.mkdirSync(configDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(configDir, 'registry.json'),
+			JSON.stringify({
+				personas: ['rainmaker', 'propellerhead', 'neckbeard', 'hipster', 'edgelord'].map((id) => ({
+					id,
+					version: '1.0.0',
+				})),
+			})
+		);
+		// Only claude skills synced; antigravity has agents dir (explicitly chosen agents mode)
+		fs.mkdirSync(path.join(homeDir, '.claude', 'skills'), { recursive: true });
+		fs.writeFileSync(path.join(homeDir, '.claude', 'skills', 'rainmaker.md'), '# rainmaker');
+		fs.mkdirSync(path.join(homeDir, '.gemini', 'antigravity', 'agents'), { recursive: true });
+		fs.writeFileSync(
+			path.join(homeDir, '.gemini', 'antigravity', 'agents', 'edgelord.md'),
+			'# agent'
+		);
+
+		const seenEnvs: Array<string | undefined> = [];
+		const okRunner = vi.fn(async (req: CrewExecFileRequest): Promise<CrewExecFileResult> => {
+			seenEnvs.push(req.env?.CREW_CONFIG_DIR);
+			if (req.command === 'git') {
+				if (req.args.includes('status')) return { exitCode: 0, stdout: '', stderr: '' };
+				return { exitCode: 0, stdout: '', stderr: '' };
+			}
+			if (req.command === 'node' && req.args[0] === '--version') {
+				return { exitCode: 0, stdout: 'v22.5.0', stderr: '' };
+			}
+			if (req.command === 'node' && req.args[0] === 'scripts/install-all.js') {
+				return { exitCode: 0, stdout: JSON.stringify({ ok: true }), stderr: '' };
+			}
+			if (req.args[0] === 'doctor' || req.args[0] === 'status') {
+				return { exitCode: 0, stdout: JSON.stringify({ ok: true }), stderr: '' };
+			}
+			if (req.args[0] === 'plan') {
+				return {
+					exitCode: 0,
+					stdout: JSON.stringify({ name: 'smoke', members: [{ handle: 'w1' }] }),
+					stderr: '',
+				};
+			}
+			return { exitCode: 0, stdout: '1.0.0', stderr: '' };
+		});
+
+		const targetedSvc = new CrewSetupService({
+			homeDir,
+			configDirOverride: configDir,
+			reposDirOverride: reposDir,
+			commandRunner: okRunner,
+			getDetectedProviders: () => ['claude-code', 'codex', 'antigravity'],
+		});
+
+		const targetedReceipt = await targetedSvc.install({
+			preset: 'founding-5',
+			reposDir: customRepos,
+			harnesses: ['claude'],
+			antigravityMode: 'agents',
+		});
+		expect(targetedReceipt.passed).toBe(true);
+		expect(targetedReceipt.readiness.ready).toBe(true);
+		expect(seenEnvs.length).toBeGreaterThan(0);
+		expect(seenEnvs.every((v) => v === configDir)).toBe(true);
+
+		// Standalone readiness still flags missing personas, default repo, codex harness, and 4x drift
+		const standalone = await targetedSvc.checkReadiness();
+		expect(standalone.ready).toBe(false);
+		expect(standalone.missingComponents.some((m) => m.id === 'antigravity-4x-drift')).toBe(true);
+
+		// 3. Modified working tree / diverged checkout rejected BEFORE node scripts/install-all.js runs
+		let nodeInvokedOnDirty = false;
+		const dirtyRunner = vi.fn(async (req: CrewExecFileRequest): Promise<CrewExecFileResult> => {
+			if (req.command === 'git' && req.args.includes('diff')) {
+				return { exitCode: 1, stdout: '', stderr: '' };
+			}
+			if (req.command === 'node' && req.args[0] === 'scripts/install-all.js') {
+				nodeInvokedOnDirty = true;
+			}
+			return { exitCode: 0, stdout: '', stderr: '' };
+		});
+		const dirtySvc = new CrewSetupService({
+			homeDir,
+			configDirOverride: configDir,
+			reposDirOverride: customRepos,
+			commandRunner: dirtyRunner,
+		});
+		await expect(
+			dirtySvc.install({ preset: 'founding-5', reposDir: customRepos, antigravityMode: 'skills' })
+		).rejects.toThrow(/modified CrewFlashMob working tree/i);
+		expect(nodeInvokedOnDirty).toBe(false);
+
+		// 4. plan --json exiting 0 with empty stdout or empty object MUST fail plan_smoke
+		const emptyPlanRunner = vi.fn(async (req: CrewExecFileRequest): Promise<CrewExecFileResult> => {
+			if (req.command === 'git') return { exitCode: 0, stdout: 'git version 2.45.0', stderr: '' };
+			if (req.command === 'node') return { exitCode: 0, stdout: 'v22.5.0', stderr: '' };
+			if (req.args[0] === 'doctor' || req.args[0] === 'status') {
+				return { exitCode: 0, stdout: JSON.stringify({ ok: true }), stderr: '' };
+			}
+			if (req.args[0] === 'plan') {
+				return { exitCode: 0, stdout: '', stderr: '' };
+			}
+			return { exitCode: 0, stdout: '1.0.0', stderr: '' };
+		});
+		const emptyPlanSvc = new CrewSetupService({
+			homeDir,
+			configDirOverride: configDir,
+			reposDirOverride: customRepos,
+			commandRunner: emptyPlanRunner,
+		});
+		const emptyPlanReceipt = await emptyPlanSvc.validate({
+			reposDir: customRepos,
+			expectedPersonaIds: ['rainmaker', 'propellerhead', 'neckbeard', 'hipster', 'edgelord'],
+			targetHarnesses: ['claude'],
+			antigravityMode: 'agents',
+		});
+		expect(emptyPlanReceipt.passed).toBe(false);
+		expect(emptyPlanReceipt.checks.find((c) => c.id === 'plan_smoke')?.passed).toBe(false);
 	});
 
 	it('remains 100% Electron-free and dash-clean', () => {

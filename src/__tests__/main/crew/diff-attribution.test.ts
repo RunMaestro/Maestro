@@ -469,6 +469,155 @@ describe('diff-attribution.ts (CP-08-01)', () => {
 				trailerPersonas: ['neckbeard', 'hipster'],
 			});
 		});
+
+		it('keeps the newest telemetry verdict, redacts ambiguous-owner commit subjects in sanitized mode, and requires file or commit evidence for ledger_verified', async () => {
+			const wsHash = 'ws-regressions';
+			const board = makeBoard({
+				posts: [],
+				plan: {
+					slug: 'demo-flashmob',
+					title: 'Demo',
+					wavesCount: 1,
+					slices: [
+						{
+							sliceId: 'slice-shared-id',
+							personaId: 'neckbeard',
+							handle: 'build-worker',
+							ownedPaths: ['src/core/only-slice-match.ts'],
+							checkerHandle: 'sec-verifier',
+						},
+					],
+				},
+			});
+
+			// Ledger has same sliceId from an unrelated effort with NO matching file path or commitSha
+			const ledger = makeLedger(wsHash, {
+				runs: [
+					{
+						runId: 'run-other-effort',
+						effortId: 'eff-1',
+						personaId: 'neckbeard',
+						harnessType: 'claude',
+						harnessSessionRef: null,
+						sliceId: 'slice-shared-id',
+						status: 'completed',
+						startedAtMs: 1_700_000_000_000,
+						endedAtMs: 1_700_000_050_000,
+						exitCode: 0,
+						workflowMode: 'standard',
+					},
+				],
+				personaRunStats: [
+					{
+						...makeLedger(wsHash).personaRunStats[0],
+						statId: 77,
+						runId: 'run-other-effort',
+						currentFocus: 'Worked on src/other/unrelated.ts',
+						sliceId: 'slice-shared-id',
+					},
+				],
+			});
+
+			// Wave telemetry returned newest-first: newer reject (t=2000) before older pass (t=1000)
+			const waveTelemetry = [
+				{
+					recordedAtMs: 2000,
+					flashmobSlug: 'demo-flashmob',
+					waveNumber: 1,
+					sliceId: 'slice-shared-id',
+					personaId: 'neckbeard',
+					lane: 'build',
+					checkerHandle: 'edgelord',
+					workerModelFamily: null,
+					checkerModelFamily: null,
+					latencyMs: 100,
+					retryCount: 0,
+					checkerVerdict: 'reject' as const,
+					tokensInput: 100,
+					tokensOutput: 50,
+					tokensCacheRead: 0,
+					estimatedCostUsd: null,
+					filesOwnedCount: 1,
+				},
+				{
+					recordedAtMs: 1000,
+					flashmobSlug: 'demo-flashmob',
+					waveNumber: 1,
+					sliceId: 'slice-shared-id',
+					personaId: 'neckbeard',
+					lane: 'build',
+					checkerHandle: 'edgelord',
+					workerModelFamily: null,
+					checkerModelFamily: null,
+					latencyMs: 100,
+					retryCount: 0,
+					checkerVerdict: 'pass' as const,
+					tokensInput: 100,
+					tokensOutput: 50,
+					tokensCacheRead: 0,
+					estimatedCostUsd: null,
+					filesOwnedCount: 1,
+				},
+			];
+
+			const res = await resolveDiffAttribution({
+				workspaceHash: wsHash,
+				files: ['src/core/only-slice-match.ts'],
+				boards: [board],
+				waveTelemetry,
+				ledger,
+				gitLogEntries: [],
+			});
+
+			// Bare sliceId without file path or commitSha MUST NOT promote to ledger_verified
+			expect(res.files['src/core/only-slice-match.ts'].provenance).toBe('board_slice');
+			// Must keep the newer 'reject' verdict instead of overwriting with older 'pass'
+			expect(res.files['src/core/only-slice-match.ts'].verifierVerdict).toBe('reject');
+
+			// Ambiguous multi-owner path with sanitized: true MUST redact commitSubject
+			const overlappingBoard = makeBoard({
+				plan: {
+					slug: 'overlap-san',
+					title: 'Overlap',
+					wavesCount: 1,
+					slices: [
+						{
+							sliceId: 's1',
+							personaId: 'neckbeard',
+							handle: 'w1',
+							ownedPaths: ['src/shared/'],
+							checkerHandle: 'edgelord',
+						},
+						{
+							sliceId: 's2',
+							personaId: 'hipster',
+							handle: 'w2',
+							ownedPaths: ['src/shared/secret.ts'],
+							checkerHandle: 'edgelord',
+						},
+					],
+				},
+			});
+			const sanitizedRes = await resolveDiffAttribution({
+				workspaceHash: wsHash,
+				sanitized: true,
+				files: ['src/shared/secret.ts'],
+				boards: [overlappingBoard],
+				gitLogEntries: [
+					{
+						commitSha: '1234567890abcdef1234567890abcdef12345678',
+						timestampMs: 1_700_000_000_000,
+						subject: 'Internal codename Project-Omega migration',
+						rawCrewTrailers: [],
+						files: ['src/shared/secret.ts'],
+					},
+				],
+			});
+			expect(sanitizedRes.files['src/shared/secret.ts'].unattributedReason).toBe(
+				'ambiguous_multi_owner'
+			);
+			expect(sanitizedRes.files['src/shared/secret.ts'].commitSubject).toBe('[REDACTED_SUBJECT]');
+		});
 	});
 
 	describe('Caps, XSS/50KB trailer hardening & option injection safety', () => {

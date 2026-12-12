@@ -313,10 +313,9 @@ export function scoreContributionCandidate(
 		const billableM = Math.max(c.billableTokens, 1_000) / 1_000_000;
 		if (
 			baselines.deliverySampleCount >= MIN_TRAILING_MEDIAN_SAMPLES &&
-			baselines.deliveryYieldMedian > 0 &&
-			c.effectiveVv > 0
+			baselines.deliveryYieldMedian > 0
 		) {
-			const candDeliveryYield = c.effectiveVv / billableM;
+			const candDeliveryYield = Math.max(0, c.effectiveVv) / billableM;
 			baseEffDelivery = Math.max(
 				0,
 				Math.min(1, candDeliveryYield / baselines.deliveryYieldMedian / 2.0)
@@ -593,7 +592,10 @@ export function verifyStage2NumericFidelity(
 export class CrewSpotlightEngine {
 	private readonly cacheDb: CrewCacheDB;
 	private readonly synthesizer: ZeroToolSynthesizer | null;
-	private readonly inflightAi = new Map<string, Promise<CrewContributionHighlight>>();
+	private readonly inflightAi = new Map<
+		string,
+		Promise<{ highlight: CrewContributionHighlight; stale: boolean }>
+	>();
 
 	constructor(options: SpotlightEngineOptions) {
 		this.cacheDb = options.cacheDb;
@@ -801,11 +803,18 @@ export class CrewSpotlightEngine {
 				canonicalJson({
 					rubricVersion: SPOTLIGHT_RUBRIC_VERSION,
 					winnerId: winner.candidate.candidateId,
+					receiptId: winningReceipt.receiptId,
+					title: deterministicCopy.title,
+					effortTitle: winningReceipt.effortTitle,
+					projectName: winningReceipt.projectName,
 					cis: winner.cisRounded,
 					vv: winningReceipt.vvAwarded,
 					billable: winningReceipt.tokensUsed.billable,
 					cost: winningReceipt.costUsd,
+					retryCount: winningReceipt.retryCount,
+					releaseVersion: winningReceipt.releaseVersion,
 					signals: winningReceipt.domainSignals,
+					evidenceSnippet: winningReceipt.evidenceSnippet,
 					pinnedCandidateId,
 				})
 			)
@@ -910,7 +919,15 @@ export class CrewSpotlightEngine {
 		const existingFlight = this.inflightAi.get(flightKey);
 		if (existingFlight) {
 			const shared = await existingFlight;
-			return this.finalizeHighlight(shared, sanitized, winner.candidate.workspaceHash, nowMs);
+			if (shared.stale) {
+				return this.computeHighlight(personaData, { ...options, allowAiPolish: false });
+			}
+			return this.finalizeHighlight(
+				shared.highlight,
+				sanitized,
+				winner.candidate.workspaceHash,
+				nowMs
+			);
 		}
 
 		const promise = this.runStage2AiPolish(
@@ -925,8 +942,16 @@ export class CrewSpotlightEngine {
 		);
 		this.inflightAi.set(flightKey, promise);
 		try {
-			const polished = await promise;
-			return this.finalizeHighlight(polished, sanitized, winner.candidate.workspaceHash, nowMs);
+			const result = await promise;
+			if (result.stale) {
+				return this.computeHighlight(personaData, { ...options, allowAiPolish: false });
+			}
+			return this.finalizeHighlight(
+				result.highlight,
+				sanitized,
+				winner.candidate.workspaceHash,
+				nowMs
+			);
 		} finally {
 			this.inflightAi.delete(flightKey);
 		}
@@ -941,7 +966,7 @@ export class CrewSpotlightEngine {
 		pinned: boolean,
 		pinnedCandidateId: string | null,
 		nowMs: number
-	): Promise<CrewContributionHighlight> {
+	): Promise<{ highlight: CrewContributionHighlight; stale: boolean }> {
 		const receiptPayload = JSON.stringify({
 			receiptId: receipt.receiptId,
 			effortTitle: receipt.effortTitle,
@@ -962,9 +987,26 @@ export class CrewSpotlightEngine {
 			fenceUntrustedEventData(receiptPayload),
 		].join('\n\n');
 
+		const isSelectionStale = (): boolean => {
+			const current = this.cacheDb.getHighlightCache({
+				personaId: base.personaId,
+				horizon: base.horizon,
+				windowMode: base.windowMode,
+				workspaceScope,
+				windowKey,
+			});
+			if (!current) return false;
+			return (
+				current.fingerprintHash !== fingerprintHash ||
+				current.rubricVersion !== SPOTLIGHT_RUBRIC_VERSION ||
+				current.pinned !== pinned ||
+				current.pinnedCandidateId !== pinnedCandidateId
+			);
+		};
+
 		const aiOut = await invokeFailClosedZeroToolSynthesis(this.synthesizer, prompt, 30_000);
 		if (!aiOut) {
-			return base;
+			return { highlight: base, stale: isSelectionStale() };
 		}
 
 		let parsed: Record<string, unknown>;
@@ -972,7 +1014,7 @@ export class CrewSpotlightEngine {
 			const jsonMatch = aiOut.text.match(/\{[\s\S]*\}/);
 			parsed = JSON.parse(jsonMatch ? jsonMatch[0] : aiOut.text) as Record<string, unknown>;
 		} catch {
-			return base;
+			return { highlight: base, stale: isSelectionStale() };
 		}
 
 		const citedIds = Array.isArray(parsed.citedReceiptIds)
@@ -980,7 +1022,7 @@ export class CrewSpotlightEngine {
 			: [];
 		// Strict receipt-ID allowlist check
 		if (citedIds.length === 0 || citedIds.some((id) => id !== receipt.receiptId)) {
-			return base;
+			return { highlight: base, stale: isSelectionStale() };
 		}
 
 		const rawTitle = typeof parsed.title === 'string' ? sanitizeBanterReply(parsed.title, 120) : '';
@@ -992,42 +1034,44 @@ export class CrewSpotlightEngine {
 				: '';
 
 		if (!rawTitle || !rawSummary || !rawWhy) {
-			return base;
+			return { highlight: base, stale: isSelectionStale() };
 		}
 
 		// Strict numeric fidelity verification against Stage 1 receipt numbers
 		if (!verifyStage2NumericFidelity([rawTitle, rawSummary, rawWhy], receipt, base.cisScore ?? 0)) {
-			return base;
+			return { highlight: base, stale: isSelectionStale() };
 		}
 
 		const narrativePayload = { title: rawTitle, summary: rawSummary, whyItMattered: rawWhy };
-		this.cacheDb.upsertHighlightCache({
+		const applied = this.cacheDb.updateSpotlightPolishIfMatching({
 			personaId: base.personaId,
 			horizon: base.horizon,
 			windowMode: base.windowMode,
 			workspaceScope,
 			windowKey,
-			fingerprintHash,
-			rubricVersion: SPOTLIGHT_RUBRIC_VERSION,
-			deterministicPayloadJson: JSON.stringify({
-				title: base.title,
-				summary: base.summary,
-				whyItMattered: base.whyItMattered,
-			}),
+			expectedFingerprintHash: fingerprintHash,
+			expectedRubricVersion: SPOTLIGHT_RUBRIC_VERSION,
+			expectedPinned: pinned,
+			expectedPinnedCandidateId: pinnedCandidateId,
 			aiNarrativeJson: JSON.stringify(narrativePayload),
 			aiModelUsed: aiOut.modelId,
-			pinned,
-			pinnedCandidateId,
 			computedAtMs: nowMs,
 		});
 
+		if (!applied) {
+			return { highlight: base, stale: true };
+		}
+
 		return {
-			...base,
-			title: rawTitle,
-			summary: rawSummary,
-			whyItMattered: rawWhy,
-			narrativeSource: 'ai_cached',
-			aiModelUsed: aiOut.modelId,
+			highlight: {
+				...base,
+				title: rawTitle,
+				summary: rawSummary,
+				whyItMattered: rawWhy,
+				narrativeSource: 'ai_cached',
+				aiModelUsed: aiOut.modelId,
+			},
+			stale: false,
 		};
 	}
 

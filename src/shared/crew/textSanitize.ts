@@ -195,6 +195,9 @@ export function stripMarkdownImagesAndDangerousLinksLinear(
 	let nextCloseAngle = -1;
 	let noMoreCloseAngle = false;
 	let lastSafeParenForBracket = -1;
+	let cachedDestBracket = -1;
+	let cachedCloseParen = -1;
+	let cachedPrefixLower = '';
 
 	while (i < len) {
 		const ch = src.charCodeAt(i);
@@ -242,41 +245,53 @@ export function stripMarkdownImagesAndDangerousLinksLinear(
 			continue;
 		}
 
-		// Locate closing `)` (handling optional angle-bracketed destination `<url>`).
-		let destStart = skipWhitespace(src, openParen + 1, len);
-		let parenSearchStart = openParen + 1;
-		let isAngleWrapped = false;
-		if (destStart < len && src.charCodeAt(destStart) === 60 /* < */) {
-			isAngleWrapped = true;
-			destStart = skipWhitespace(src, destStart + 1, len);
-			if (!noMoreCloseAngle) {
-				if (nextCloseAngle < destStart) {
-					nextCloseAngle = src.indexOf('>', destStart);
-					if (nextCloseAngle === -1) noMoreCloseAngle = true;
-				}
-				if (!noMoreCloseAngle && nextCloseAngle >= destStart) {
-					parenSearchStart = nextCloseAngle + 1;
-				}
-			}
-		}
-
+		// Check exhaustion BEFORE scanning whitespace so repeated openers sharing an
+		// unterminated destination never rescan whitespace in O(N^2).
 		if (noMoreCloseParen) {
 			out.push(src[i]);
 			i += 1;
 			continue;
 		}
-		if (nextCloseParen < parenSearchStart) {
-			nextCloseParen = src.indexOf(')', parenSearchStart);
-			if (nextCloseParen === -1) {
-				noMoreCloseParen = true;
-				out.push(src[i]);
-				i += 1;
-				continue;
-			}
-		}
 
-		const destLimit = isAngleWrapped && !noMoreCloseAngle ? nextCloseAngle : nextCloseParen;
-		const prefixLower = src.slice(destStart, Math.min(destLimit, destStart + 32)).toLowerCase();
+		// Reuse destination parsing for candidates sharing the same closing bracket.
+		let closeParen = cachedCloseParen;
+		let prefixLower = cachedPrefixLower;
+		if (cachedDestBracket !== nextCloseBracket) {
+			// Locate closing `)` (handling optional angle-bracketed destination `<url>`).
+			let destStart = skipWhitespace(src, openParen + 1, len);
+			let parenSearchStart = openParen + 1;
+			let isAngleWrapped = false;
+			if (destStart < len && src.charCodeAt(destStart) === 60 /* < */) {
+				isAngleWrapped = true;
+				destStart = skipWhitespace(src, destStart + 1, len);
+				if (!noMoreCloseAngle) {
+					if (nextCloseAngle < destStart) {
+						nextCloseAngle = src.indexOf('>', destStart);
+						if (nextCloseAngle === -1) noMoreCloseAngle = true;
+					}
+					if (!noMoreCloseAngle && nextCloseAngle >= destStart) {
+						parenSearchStart = nextCloseAngle + 1;
+					}
+				}
+			}
+
+			if (nextCloseParen < parenSearchStart) {
+				nextCloseParen = src.indexOf(')', parenSearchStart);
+				if (nextCloseParen === -1) {
+					noMoreCloseParen = true;
+					out.push(src[i]);
+					i += 1;
+					continue;
+				}
+			}
+
+			const destLimit = isAngleWrapped && !noMoreCloseAngle ? nextCloseAngle : nextCloseParen;
+			closeParen = nextCloseParen;
+			prefixLower = src.slice(destStart, Math.min(destLimit, destStart + 32)).toLowerCase();
+			cachedDestBracket = nextCloseBracket;
+			cachedCloseParen = closeParen;
+			cachedPrefixLower = prefixLower;
+		}
 
 		if (isImage) {
 			const shouldBlock = options.mode === 'display' || isExternalOrDangerousImageUrl(prefixLower);
@@ -288,7 +303,7 @@ export function stripMarkdownImagesAndDangerousLinksLinear(
 					const alt = src.slice(bracketStart + 1, nextCloseBracket).trim();
 					out.push(alt ? `[image omitted: ${alt}]` : '[image omitted]');
 				}
-				i = nextCloseParen + 1;
+				i = closeParen + 1;
 				continue;
 			}
 			lastSafeParenForBracket = nextCloseBracket;
@@ -301,7 +316,7 @@ export function stripMarkdownImagesAndDangerousLinksLinear(
 		if (isDangerousLinkScheme(prefixLower)) {
 			blockedCount += 1;
 			out.push('[blocked link]');
-			i = nextCloseParen + 1;
+			i = closeParen + 1;
 			continue;
 		}
 

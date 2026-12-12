@@ -372,4 +372,117 @@ describe('CrewFlashMob board-parser (Source B1)', () => {
 			kind: 'verifier',
 		});
 	});
+
+	it('enforces glob ownership semantics, bounded O(N) ownership audit, O(N) unclosed-post scan, full-board idempotency, and verifier-role gating', () => {
+		// 1. Glob ownership overlap (`src/**` vs `src/core.ts` -> fail; `src/a` vs `src/ab` -> pass; `src/a/**` vs `src/b/**` -> pass)
+		const globOverlapBoard = [
+			'<!-- crew-board:v1 flashmob=glob-overlap -->',
+			'<!-- post 1 from=coordinator to=all -->',
+			'Roster: @w1 build @w2 build @v1 verify',
+			'<!-- /post -->',
+			'<!-- post 2 from=coordinator to=w1 -->',
+			'You own: src/**',
+			'<!-- /post -->',
+			'<!-- post 3 from=coordinator to=w2 -->',
+			'You own: src/core.ts',
+			'<!-- /post -->',
+			'<!-- post 4 from=coordinator to=v1 -->',
+			'Check these workers: w1, w2',
+			'<!-- /post -->',
+		].join('\n');
+		expect(parseBoardMarkdown(globOverlapBoard).auditGates.disjointOwnership).toBe('fail');
+
+		const siblingPrefixBoard = [
+			'<!-- crew-board:v1 flashmob=sibling-prefix -->',
+			'<!-- post 1 from=coordinator to=all -->',
+			'Roster: @w1 build @w2 build @v1 verify',
+			'<!-- /post -->',
+			'<!-- post 2 from=coordinator to=w1 -->',
+			'You own: src/a, src/a/**',
+			'<!-- /post -->',
+			'<!-- post 3 from=coordinator to=w2 -->',
+			'You own: src/ab, src/b/**',
+			'<!-- /post -->',
+		].join('\n');
+		expect(parseBoardMarkdown(siblingPrefixBoard).auditGates.disjointOwnership).toBe('pass');
+
+		// 2. Ambiguous wildcard patterns that cannot be proven disjoint return unknown (never false pass)
+		const ambiguousGlobBoard = [
+			'<!-- crew-board:v1 flashmob=ambig-glob -->',
+			'<!-- post 1 from=coordinator to=all -->',
+			'Roster: @w1 build @w2 build',
+			'<!-- /post -->',
+			'<!-- post 2 from=coordinator to=w1 -->',
+			'You own: src/*.ts',
+			'<!-- /post -->',
+			'<!-- post 3 from=coordinator to=w2 -->',
+			'You own: src/core.*',
+			'<!-- /post -->',
+		].join('\n');
+		expect(parseBoardMarkdown(ambiguousGlobBoard).auditGates.disjointOwnership).toBe('unknown');
+
+		// 3. Large disjoint literal ownership lists stay fast (O(N) trie, not O(N^2))
+		const manyA = Array.from({ length: 15_000 }, (_, i) => `a/f${i}`).join(', ');
+		const manyB = Array.from({ length: 15_000 }, (_, i) => `b/f${i}`).join(', ');
+		const bigOwnBoard = [
+			'<!-- crew-board:v1 flashmob=big-own -->',
+			'<!-- post 1 from=coordinator to=w1 -->',
+			`You own: ${manyA}`,
+			'<!-- /post -->',
+			'<!-- post 2 from=coordinator to=w2 -->',
+			`You own: ${manyB}`,
+			'<!-- /post -->',
+		].join('\n');
+		const tOwn = performance.now();
+		expect(parseBoardMarkdown(bigOwnBoard).auditGates.disjointOwnership).toBe('pass');
+		expect(performance.now() - tOwn).toBeLessThan(500);
+
+		// 4. Duplicate post after post 200 fails idempotency, and truncated board returns unknown (never pass)
+		const postLines = ['<!-- crew-board:v1 flashmob=over-200 -->'];
+		for (let i = 1; i <= 200; i += 1) {
+			postLines.push(`<!-- post ${i} from=w1 to=all -->\nok ${i}\n<!-- /post -->`);
+		}
+		postLines.push('<!-- post 200 from=w1 to=all -->\nduplicate 200\n<!-- /post -->');
+		const over200Parsed = parseBoardMarkdown(postLines.join('\n'));
+		expect(over200Parsed.posts).toHaveLength(200);
+		expect(over200Parsed.auditGates.idempotentBoard).toBe('fail');
+
+		const cleanTruncated = parseBoardMarkdown(
+			'<!-- crew-board:v1 flashmob=trunc -->\n<!-- post 1 from=coordinator to=all -->\nRoster: @w1 build\n<!-- /post -->\n',
+			{ truncated: true }
+		);
+		expect(cleanTruncated.auditGates.idempotentBoard).toBe('unknown');
+
+		// 5. Many unclosed posts scan strictly linearly (no O(N^2) rescanning)
+		const unclosedParts = ['<!-- crew-board:v1 flashmob=unclosed-flood -->'];
+		for (let i = 1; i <= 3000; i += 1) {
+			unclosedParts.push(`<!-- post ${i} from=w1 to=all -->\nbody ${i}`);
+		}
+		const tScan = performance.now();
+		const unclosedRes = parseBoardMarkdown(unclosedParts.join('\n'));
+		expect(performance.now() - tScan).toBeLessThan(250);
+		expect(unclosedRes.auditGates.idempotentBoard).toBe('fail');
+
+		// 6. Workers checking each other MUST fail verified1to4, and worker-to-worker PASS must NOT count as review round
+		const mutualWorkerBoard = [
+			'<!-- crew-board:v1 flashmob=mutual-workers -->',
+			'<!-- post 1 from=coordinator to=all -->',
+			'Roster: @w1 build @w2 build',
+			'<!-- /post -->',
+			'<!-- post 2 from=coordinator to=w1 -->',
+			'You own: src/a.ts',
+			'Check these workers: w2',
+			'<!-- /post -->',
+			'<!-- post 3 from=coordinator to=w2 -->',
+			'You own: src/b.ts',
+			'Check these workers: w1',
+			'<!-- /post -->',
+			'<!-- post 4 from=w2 to=w1 -->',
+			'PASS looks good to me',
+			'<!-- /post -->',
+		].join('\n');
+		const mutualParsed = parseBoardMarkdown(mutualWorkerBoard);
+		expect(mutualParsed.auditGates.verified1to4).toBe('fail');
+		expect(mutualParsed.reviewRoundsByWorker['w1']).toBeUndefined();
+	});
 });

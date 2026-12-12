@@ -253,8 +253,9 @@ export function CrewModal({
 		void loadPushbacks();
 		void loadPosture();
 		void loadMeter();
-		if (dossierModalPersonaId) {
-			void loadDossier(dossierModalPersonaId);
+		const activeDossierId = dossierModalPersonaId ?? useCrewStore.getState().selectedPersonaId;
+		if (activeDossierId) {
+			void loadDossier(activeDossierId);
 		}
 	}, [
 		workspaceHash,
@@ -618,7 +619,18 @@ export function CrewModal({
 						/>
 					)}
 					{activeTab === 'roster' &&
-						(rosterTabSlot ?? <CrewRosterView theme={theme} colorBlindMode={colorBlindMode} />)}
+						(rosterTabSlot ?? (
+							<CrewRosterView
+								theme={theme}
+								colorBlindMode={colorBlindMode}
+								readOnly={Boolean(selectedPeerId)}
+								readOnlyReason={
+									selectedHostedPeer
+										? `Hosted on ${selectedHostedPeer.hostLabel} (read-only mirror). Manage roster directly on that host.`
+										: undefined
+								}
+							/>
+						))}
 					{activeTab === 'models' &&
 						(modelsTabSlot ?? (
 							<CrewModelEfficacyView

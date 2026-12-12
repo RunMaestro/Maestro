@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { mockTheme } from '../../../helpers/mockTheme';
 import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
 import { MODAL_PRIORITIES } from '../../../../renderer/constants/modalPriorities';
@@ -709,5 +709,52 @@ describe('CP-09-03 (P8-C): Crew Phase 8 UI (Standup, Draft Playbook Review, Year
 
 		cmds.find((c) => c.label === 'Crew: Executive Review & Yearbook')?.action();
 		expect(openCrewYearbook).toHaveBeenCalledTimes(1);
+	});
+
+	it('invalidates Draft Playbook preview when selected task switches so confirmation cannot save an unreviewed task', async () => {
+		const taskA = makePassingTask();
+		const taskB = {
+			...makePassingTask(),
+			taskId: 'task-pass-b',
+			title: 'Second Completed Task B',
+		};
+		useCrewStore.setState({
+			tasks: [taskA, taskB],
+			selectedTaskId: taskA.taskId,
+			graph: makePassingGraph(),
+			sampleRunActive: false,
+			roster: [],
+			pushbacks: [],
+			meterSnapshot: null,
+			loading: false,
+			graphLoading: false,
+			error: null,
+			graphError: null,
+		});
+
+		render(
+			<LayerStackProvider>
+				<CrewStageView
+					theme={mockTheme}
+					colorBlindMode={false}
+					paused={false}
+					onOpenDossier={vi.fn()}
+				/>
+			</LayerStackProvider>
+		);
+
+		fireEvent.click(screen.getByTestId('crew-save-dag-playbook-btn'));
+		fireEvent.click(await screen.findByRole('button', { name: 'Preview Draft' }));
+		await waitFor(() => {
+			expect(screen.getByTestId('crew-draft-playbook-review')).toBeTruthy();
+		});
+
+		// Switching to task B immediately clears task A's preview so it cannot be saved for B
+		act(() => {
+			useCrewStore.setState({ selectedTaskId: taskB.taskId });
+		});
+		await waitFor(() => {
+			expect(screen.queryByTestId('crew-draft-playbook-review')).toBeNull();
+		});
 	});
 });

@@ -730,5 +730,285 @@ describe('analytics-engine.ts (CP-08-02)', () => {
 			expect(scrubbed.text).not.toContain('PHI:');
 			expect(scrubbed.text).not.toContain('ITAR');
 		});
+
+		it('fails closed on current workspace without workspaceHash, blocks withheld regulated workspaces across Quadrant/Chemistry/Tier C bench, scopes signed VV per slice, isolates multi-board costs & defects, and never infers writers from verifier-only rows', () => {
+			// 1. Current workspace scope without workspaceHash fails closed
+			const stats = Array.from({ length: 5 }, (_, i) =>
+				makeStat({
+					statId: i + 1,
+					personaId: 'neckbeard',
+					sliceId: `s-${i}`,
+					effectiveVerifiedValueVv: 10,
+					costUsd: 1.0,
+				})
+			);
+			const emptyCurrentQuad = computeEfficiencyQuadrant({
+				ledger: makeLedger(stats),
+				workspaces: [
+					{
+						workspaceHash: 'ws-1',
+						workspaceLabel: 'repo',
+						waveTelemetry: [makeWaveEvent({ sliceId: 'w-1' })],
+					},
+				],
+				workspaceScope: 'current',
+				workspaceHash: null,
+				nowMs: NOW_MS,
+			});
+			expect(emptyCurrentQuad.points).toHaveLength(0);
+			expect(emptyCurrentQuad.lowSampleBench).toHaveLength(0);
+
+			const emptyCurrentChem = computeChemistryMatrix({
+				ledger: makeLedger(stats),
+				workspaces: [
+					{
+						workspaceHash: 'ws-1',
+						workspaceLabel: 'repo',
+						waveTelemetry: [makeWaveEvent({ sliceId: 'w-1' })],
+					},
+				],
+				workspaceScope: 'current',
+				workspaceHash: null,
+				nowMs: NOW_MS,
+			});
+			expect(emptyCurrentChem.cells).toHaveLength(0);
+
+			// 2. Known withheld regulated workspace is excluded from commercial Quadrant, Chemistry, and Tier C bench
+			//    even when workspace DTO omits enclaveId/compliancePosture!
+			const ledgerWithWithheld: CrewLedgerSnapshot = {
+				...makeLedger([], []),
+				withheldRegulatedWorkspaceHashes: ['ws-reg-hidden'],
+			};
+			const regFilteredQuad = computeEfficiencyQuadrant({
+				ledger: ledgerWithWithheld,
+				workspaces: [
+					{
+						workspaceHash: 'ws-reg-hidden',
+						workspaceLabel: 'hidden-repo',
+						waveTelemetry: Array.from({ length: 5 }, (_, i) =>
+							makeWaveEvent({ sliceId: `reg-${i}`, personaId: 'edgelord' })
+						),
+					},
+				],
+				maestroStats: {
+					status: 'ok',
+					attributedTurns: [
+						{
+							maestroTurnKey: 't-reg',
+							queryEventId: 'q-reg',
+							sessionId: 's-reg',
+							tabId: 'tab-1',
+							workspaceHash: 'ws-reg-hidden',
+							workspaceLabel: 'hidden-repo',
+							agentType: 'claude',
+							source: 'user',
+							personaId: 'cipherpunk',
+							attributionId: 'a-reg',
+							attributionSource: 'slash_command',
+							sourceTier: 'C',
+							vvLabel: 'Unverified / Pending Gate',
+							verifiedValueVv: 0,
+							gatePassed: false,
+							acceptedBy: null,
+							startTimeMs: NOW_MS - 1_000,
+							durationMs: 500,
+							tokensInput: 1_000,
+							tokensOutput: 200,
+							tokensCacheRead: 0,
+							tokensCacheWrite: 0,
+							costUsd: 0.1,
+							isPriced: true,
+						},
+					],
+					unattributed: {
+						bucket: 'unattributed_direct_harness',
+						turnsCount: 0,
+						pricedTurnsCount: 0,
+						tokensInput: 0,
+						tokensOutput: 0,
+						tokensCacheRead: 0,
+						tokensCacheWrite: 0,
+						totalTokens: 0,
+						totalCostUsd: 0,
+					},
+					excludedAutoRunTasksCount: 0,
+					uncoveredAutoRunTasksCount: 0,
+					conservation: {
+						totalQueryEventsRead: 1,
+						attributedTurnsCount: 1,
+						unattributedTurnsCount: 0,
+						totalTokens: 1_200,
+						attributedTokens: 1_200,
+						unattributedTokens: 0,
+						totalCostUsd: 0.1,
+						attributedCostUsd: 0.1,
+						unattributedCostUsd: 0,
+					},
+				},
+				allWorkspaces: true,
+				nowMs: NOW_MS,
+			});
+			expect(regFilteredQuad.points).toHaveLength(0);
+			expect(regFilteredQuad.lowSampleBench).toHaveLength(0);
+
+			// 3. Signed board VV award applies ONLY to the verified slice, never copied to a failed slice on same board
+			const boardVvQuad = computeEfficiencyQuadrant({
+				workspaces: [
+					{
+						workspaceHash: 'ws-1',
+						workspaceLabel: 'repo',
+						boards: [
+							{
+								slug: 'board-vv',
+								boardPath: 'board.md',
+								planPath: null,
+								plan: null,
+								roster: [],
+								briefs: {},
+								posts: [
+									{
+										postNumber: 2,
+										from: 'rainmaker',
+										to: 'neckbeard',
+										body: 'PASS slice=slice-pass vv=5 signed_by=rainmaker',
+										wireTags: [],
+										verdict: 'pass',
+										explicitVvAward: { vv: 5, acceptedBy: 'rainmaker' },
+										rawHtmlStrippedCount: 0,
+										externalImagesBlockedCount: 0,
+									},
+								],
+								reviewRoundsByWorker: {},
+								pushbacks: [],
+								auditGates: {
+									disjointOwnership: 'pass',
+									verified1to4: 'pass',
+									idempotentBoard: 'pass',
+								},
+								updatedAtMs: NOW_MS - 1_000,
+								truncatedToLiveTail: false,
+								warnings: [],
+							},
+						],
+						waveTelemetry: [
+							makeWaveEvent({
+								flashmobSlug: 'board-vv',
+								sliceId: 'slice-pass',
+								personaId: 'neckbeard',
+								checkerVerdict: 'pass',
+								estimatedCostUsd: 1.0,
+							}),
+							makeWaveEvent({
+								flashmobSlug: 'board-vv',
+								sliceId: 'slice-fail',
+								personaId: 'neckbeard',
+								checkerVerdict: 'reject',
+								estimatedCostUsd: 2.0,
+							}),
+						],
+					},
+				],
+				workspaceHash: 'ws-1',
+				nowMs: NOW_MS,
+			});
+			const nbBench = boardVvQuad.lowSampleBench.find((b) => b.personaId === 'neckbeard');
+			expect(nbBench).toBeDefined();
+			expect(nbBench?.nEvaluated).toBe(2);
+			expect(nbBench?.scoredVvEligibleSlices).toBe(1);
+			expect(nbBench?.totalAuditedVv).toBe(5);
+
+			// 4. Two boards reusing `s1` do NOT share one ledger cost override; verifier-only rows never become writers;
+			//    board-b reject on `s1` does NOT trigger Rubber-Stamp Alert on board-a!
+			const verifierOnlyStats = Array.from({ length: 5 }, (_, i) => [
+				makeStat({
+					statId: 900 + i * 2,
+					effortId: 'eff-verify-only',
+					personaId: 'edgelord',
+					sliceId: `vo-${i}`,
+					slicesVerified: 1,
+					effectiveVerifiedValueVv: 0,
+					rawVerifiedValueVv: 0,
+					acceptedBy: null,
+				}),
+				makeStat({
+					statId: 901 + i * 2,
+					effortId: 'eff-verify-only',
+					personaId: 'propellerhead',
+					sliceId: `vo-${i}`,
+					slicesVerified: 1,
+					effectiveVerifiedValueVv: 0,
+					rawVerifiedValueVv: 0,
+					acceptedBy: null,
+				}),
+			]).flat();
+
+			const multiBoardWaves: CrewWaveTelemetryEvent[] = [
+				...Array.from({ length: 15 }, (_, i) =>
+					makeWaveEvent({
+						flashmobSlug: 'board-a',
+						sliceId: i === 0 ? 's1' : `a-${i}`,
+						personaId: 'neckbeard',
+						checkerHandle: 'hipster',
+						checkerVerdict: 'pass',
+						estimatedCostUsd: 1.0,
+						recordedAtMs: NOW_MS - 20_000,
+					})
+				),
+				// Unrelated board-b rejects its own `s1` later -> MUST NOT taint board-a's Rubber-Stamp status!
+				makeWaveEvent({
+					flashmobSlug: 'board-b',
+					sliceId: 's1',
+					personaId: 'neckbeard',
+					checkerHandle: 'edgelord',
+					checkerVerdict: 'reject',
+					estimatedCostUsd: 3.0,
+					recordedAtMs: NOW_MS - 5_000,
+				}),
+			];
+
+			const chem = computeChemistryMatrix({
+				ledger: makeLedger(
+					[
+						...verifierOnlyStats,
+						makeStat({
+							statId: 999,
+							effortId: 'eff-1',
+							personaId: 'neckbeard',
+							sliceId: 's1',
+							costUsd: 9.0,
+						}),
+					],
+					[makeEffort({ effortId: 'eff-1' }), makeEffort({ effortId: 'eff-verify-only' })]
+				),
+				workspaces: [
+					{
+						workspaceHash: 'ws-1',
+						workspaceLabel: 'repo',
+						waveTelemetry: multiBoardWaves,
+					},
+				],
+				workspaceHash: 'ws-1',
+				nowMs: NOW_MS,
+			});
+
+			// Verifier-only rows produced ZERO directed pairs between edgelord and propellerhead
+			expect(
+				chem.cells.find(
+					(c) =>
+						(c.writerPersonaId === 'edgelord' && c.verifierPersonaId === 'propellerhead') ||
+						(c.writerPersonaId === 'propellerhead' && c.verifierPersonaId === 'edgelord')
+				)
+			).toBeUndefined();
+
+			// board-a (neckbeard -> hipster) keeps its own Tier B cost ($1.00/slice, NOT $9.00 override from unrelated eff-1)
+			// and is NOT falsely flagged as confirmed_rubber_stamp by board-b's reject on `s1`!
+			const boardACell = chem.cells.find(
+				(c) => c.writerPersonaId === 'neckbeard' && c.verifierPersonaId === 'hipster'
+			);
+			expect(boardACell).toBeDefined();
+			expect(boardACell?.combinedCostPerAcceptedSliceUsd).toBe(1.0);
+			expect(boardACell?.rubberStampStatus).toBe('low_friction_check_rigor');
+			expect(boardACell?.downstreamDefectCanonicalIds).toEqual([]);
+		});
 	});
 });

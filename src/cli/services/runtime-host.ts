@@ -203,26 +203,26 @@ function createHeadlessCrewMirror(
 		latestProviders = Array.from(providerSet);
 
 		try {
-			if (!crewService) {
-				const { CrewService } = await import('../../main/crew/crew-service');
-				if (disposed) {
-					return { supported: false, error: 'Host is stopping.' };
-				}
-				crewService = new CrewService({
-					settingsStore: {
-						get: (key: string) => latestSettings[key],
-						set: () => {
-							// Strictly read-only mirror provider on headless host.
-						},
-					},
-					cacheDbPath: path.join(paths.userDataDir, 'crew-cache.sqlite'),
-					userDataDir: paths.userDataDir,
-					statsDbPath: path.join(paths.userDataDir, 'stats.db'),
-					getActiveWorkspaces: () => latestWorkspaces,
-					getDetectedProviders: () => latestProviders,
-					watchLedgerWal: false,
-				});
+			const { CrewService } = await import('../../main/crew/crew-service');
+			if (disposed) {
+				return { supported: false, error: 'Host is stopping.' };
 			}
+			stopCrewService();
+			crewService = new CrewService({
+				settingsStore: {
+					get: (key: string) => latestSettings[key],
+					set: () => {
+						// Strictly read-only mirror provider on headless host.
+					},
+				},
+				cacheDbPath: path.join(paths.userDataDir, 'crew-cache.sqlite'),
+				userDataDir: paths.userDataDir,
+				statsDbPath: path.join(paths.userDataDir, 'stats.db'),
+				getActiveWorkspaces: () => latestWorkspaces,
+				getDetectedProviders: () => latestProviders,
+				watchLedgerWal: false,
+				readOnly: true,
+			});
 			return {
 				supported: true,
 				snapshot: crewService.buildLocalMirrorEgressSnapshot(opts),
@@ -230,6 +230,8 @@ function createHeadlessCrewMirror(
 		} catch (error) {
 			log(`Crew mirror snapshot failed: ${error instanceof Error ? error.message : String(error)}`);
 			return { supported: false, error: 'Crew mirror is unavailable on this host.' };
+		} finally {
+			stopCrewService();
 		}
 	};
 

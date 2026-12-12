@@ -629,7 +629,7 @@ describe('CrewModelEfficacyView', () => {
 		});
 		expect(screen.getByTestId('crew-models-undo-banner')).toBeTruthy();
 
-		// Undo restores previousProfile
+		// Undo restores previousProfile using true replacement + optimistic concurrency guard
 		fireEvent.click(screen.getByTestId('crew-models-undo-patch-btn'));
 		await waitFor(() => {
 			expect(updateModelProfileMock).toHaveBeenCalledTimes(2);
@@ -641,6 +641,8 @@ describe('CrewModelEfficacyView', () => {
 				preferSingleBelowSlices: 3,
 				boardCeremony: 'full',
 			},
+			replace: true,
+			expectedUpdatedAt: '2026-12-10T12:05:00.000Z',
 		});
 
 		// Federation read-only mirror disables Apply Patch with clear reason
@@ -1647,5 +1649,157 @@ describe('CrewModelEfficacyView', () => {
 		expect(engineSliceRow.textContent).not.toContain('0%');
 		expect(engineSliceRow.textContent).not.toContain('n=0');
 		opsEngine.unmount();
+	});
+
+	it('clears stale report, evidence drawer, and undo state when selected workspace changes', async () => {
+		const reportA = buildPopulatedReport({ workspaceScope: 'current' });
+		const rec = reportA.recommendations[0];
+		updateModelProfileMock.mockResolvedValueOnce({
+			ok: true,
+			action: 'update',
+			modelKey: rec.modelId,
+			profile: { ...rec.patch, updatedAt: '2026-12-10T12:05:00.000Z' },
+			previousProfile: { promptWeight: 'guided', updatedAt: '2026-12-10T12:00:00.000Z' },
+			updatedAt: '2026-12-10T12:05:00.000Z',
+		});
+
+		useCrewStore.setState({
+			workspaceScope: 'current',
+			workspaceHash: 'ws-alpha-11111111',
+			modelEfficacy: reportA,
+			modelEfficacyLoading: false,
+			modelEfficacyDrawer: { kind: 'tuning' },
+		});
+		render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+
+		// Apply patch so Undo banner is visible
+		fireEvent.click(screen.getByTestId(`crew-models-apply-patch-${rec.id}`));
+		await waitFor(() => {
+			expect(screen.getByTestId('crew-models-undo-banner')).toBeTruthy();
+		});
+		expect(screen.getByTestId('crew-models-tuning-drawer')).toBeTruthy();
+
+		// Switch workspace while loading (old reportA still in store initially) -> must clear stale report, drawer, and undo state
+		act(() => {
+			useCrewStore.setState({
+				workspaceHash: 'ws-beta-22222222',
+				modelEfficacyLoading: true,
+			});
+		});
+
+		await waitFor(() => {
+			expect(screen.getByTestId('crew-models-state-loading')).toBeTruthy();
+		});
+		expect(screen.queryByTestId('crew-models-tuning-drawer')).toBeNull();
+		expect(screen.queryByTestId('crew-models-undo-banner')).toBeNull();
+		expect(useCrewStore.getState().modelEfficacy).toBeNull();
+		expect(useCrewStore.getState().modelEfficacyDrawer).toBeNull();
+	});
+
+	it('sends replace: true on Undo for partial previousProfile and rejects stale Undo when another edit modified the saved profile', async () => {
+		const report = buildPopulatedReport({
+			userProfiles: {
+				'claude-sonnet-4-6': {
+					promptWeight: 'guided',
+					updatedAt: '2026-12-10T12:00:00.000Z',
+				},
+			},
+		});
+		const rec = report.recommendations[0];
+		expect(rec).toBeDefined();
+
+		const applyReceipt: CrewModelProfileMutationReceipt = {
+			ok: true,
+			action: 'update',
+			modelKey: rec.modelId,
+			profile: {
+				promptWeight: 'lean',
+				boardCeremony: 'minimal',
+				updatedAt: '2026-12-10T12:05:00.000Z',
+			},
+			previousProfile: {
+				promptWeight: 'guided',
+				updatedAt: '2026-12-10T12:00:00.000Z',
+			},
+			updatedAt: '2026-12-10T12:05:00.000Z',
+		};
+		const undoOkReceipt: CrewModelProfileMutationReceipt = {
+			ok: true,
+			action: 'update',
+			modelKey: rec.modelId,
+			profile: { promptWeight: 'guided', updatedAt: '2026-12-10T12:06:00.000Z' },
+			previousProfile: applyReceipt.profile,
+			updatedAt: '2026-12-10T12:06:00.000Z',
+		};
+
+		updateModelProfileMock.mockResolvedValueOnce(applyReceipt).mockResolvedValueOnce(undoOkReceipt);
+
+		useCrewStore.setState({
+			modelEfficacy: report,
+			modelEfficacyDrawer: { kind: 'tuning' },
+		});
+		render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+
+		// 1. Apply adds boardCeremony; Undo sends replace: true with ONLY previousProfile's promptWeight + expectedUpdatedAt
+		fireEvent.click(screen.getByTestId(`crew-models-apply-patch-${rec.id}`));
+		await waitFor(() => {
+			expect(screen.getByTestId('crew-models-undo-banner')).toBeTruthy();
+		});
+
+		fireEvent.click(screen.getByTestId('crew-models-undo-patch-btn'));
+		await waitFor(() => {
+			expect(updateModelProfileMock).toHaveBeenCalledTimes(2);
+		});
+		expect(updateModelProfileMock.mock.calls[1][0]).toEqual({
+			modelKey: rec.modelId,
+			patch: { promptWeight: 'guided' },
+			replace: true,
+			expectedUpdatedAt: '2026-12-10T12:05:00.000Z',
+		});
+
+		// 2. Stale Undo rejection when another edit (e.g. CLI) changed userProfiles[modelKey].updatedAt after Apply
+		const applyReceipt2: CrewModelProfileMutationReceipt = {
+			ok: true,
+			action: 'update',
+			modelKey: rec.modelId,
+			profile: {
+				promptWeight: 'lean',
+				updatedAt: '2026-12-10T12:10:00.000Z',
+			},
+			previousProfile: null,
+			updatedAt: '2026-12-10T12:10:00.000Z',
+		};
+		updateModelProfileMock.mockResolvedValueOnce(applyReceipt2);
+
+		fireEvent.click(screen.getByTestId(`crew-models-apply-patch-${rec.id}`));
+		await waitFor(() => {
+			expect(screen.getByTestId('crew-models-undo-banner')).toBeTruthy();
+		});
+
+		// Simulate external CLI edit updating the report's saved profile revision
+		const modifiedReport = buildPopulatedReport({
+			userProfiles: {
+				[rec.modelId]: {
+					promptWeight: 'lean',
+					effort: 'high',
+					updatedAt: '2026-12-10T12:15:00.000Z',
+				},
+			},
+		});
+		act(() => {
+			useCrewStore.setState({ modelEfficacy: modifiedReport });
+		});
+
+		fireEvent.click(screen.getByTestId('crew-models-undo-patch-btn'));
+		await waitFor(() => {
+			expect(
+				useNotificationStore
+					.getState()
+					.toasts.some((t) => t.type === 'error' && t.title === 'Undo Failed')
+			).toBe(true);
+		});
+		// resetModelProfile MUST NOT be called when external edit modified the saved profile
+		expect(resetModelProfileMock).not.toHaveBeenCalled();
+		expect(screen.queryByTestId('crew-models-undo-banner')).toBeNull();
 	});
 });

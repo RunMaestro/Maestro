@@ -524,9 +524,97 @@ export function readPlaybooksForSession(userDataDir: string, sessionId: string):
 	}
 }
 
+const sessionWriteQueues = new Map<string, Promise<void>>();
+
+function sessionQueueKey(userDataDir: string, sessionId: string): string {
+	return `${path.resolve(userDataDir)}::${sessionId}`;
+}
+
+/**
+ * Serialize read-modify-write playbook mutations for the same `(userDataDir, sessionId)`
+ * using a per-session async mutex/queue so concurrent Crew and desktop saves cannot
+ * clobber each other's writes.
+ */
+export async function withPlaybookSessionLock<T>(
+	userDataDir: string,
+	sessionId: string,
+	operation: () => Promise<T> | T
+): Promise<T> {
+	if (!isValidPlaybookSessionId(sessionId)) {
+		throw new Error(`Invalid playbook sessionId: "${String(sessionId).slice(0, 64)}"`);
+	}
+	const key = sessionQueueKey(userDataDir, sessionId);
+	const previous = sessionWriteQueues.get(key) ?? Promise.resolve();
+	let release!: () => void;
+	const current = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const tail = previous.then(() => current);
+	sessionWriteQueues.set(key, tail);
+
+	await previous;
+	try {
+		return await operation();
+	} finally {
+		release();
+		if (sessionWriteQueues.get(key) === tail) {
+			sessionWriteQueues.delete(key);
+		}
+	}
+}
+
+/**
+ * Atomically read, transform, and rewrite a session's playbook list under the per-session lock.
+ */
+export async function mutatePlaybooksForSession<T>(
+	userDataDir: string,
+	sessionId: string,
+	mutator: (
+		existing: Playbook[]
+	) => Promise<{ next: Playbook[]; result: T }> | { next: Playbook[]; result: T }
+): Promise<T> {
+	return withPlaybookSessionLock(userDataDir, sessionId, async () => {
+		const playbooksDir = path.join(userDataDir, 'playbooks');
+		const existing = readPlaybooksForSession(userDataDir, sessionId);
+		const { next, result } = await mutator([...existing]);
+		const writeResult = writePlaybookFileAtomicNoFollow(
+			playbooksDir,
+			[`${sessionId}.json`],
+			JSON.stringify({ playbooks: next }, null, 2),
+			{ validateLeafFilename: false }
+		);
+		if (!writeResult.ok) {
+			throw new Error(writeResult.error);
+		}
+		return result;
+	});
+}
+
+function appendPlaybookRecordSync(userDataDir: string, sessionId: string, record: Playbook): void {
+	const playbooksDir = path.join(userDataDir, 'playbooks');
+	const existing = readPlaybooksForSession(userDataDir, sessionId);
+	if (existing.some((p) => p.id === record.id)) {
+		return;
+	}
+	const next = [...existing, record];
+	const writeResult = writePlaybookFileAtomicNoFollow(
+		playbooksDir,
+		[`${sessionId}.json`],
+		JSON.stringify({ playbooks: next }, null, 2),
+		{ validateLeafFilename: false }
+	);
+	if (!writeResult.ok) {
+		throw new Error(writeResult.error);
+	}
+}
+
 /**
  * Create and persist a Draft `Playbook` record in `<userDataDir>/playbooks/<sessionId>.json`
  * using strict `sessionId` validation and `O_NOFOLLOW` atomic writes.
+ *
+ * When a concurrent async lock holder (`withPlaybookSessionLock`) is mid-flight for the
+ * same session, a reconciliation append is also queued behind that lock so an older
+ * desktop snapshot cannot overwrite the newly persisted Crew record.
  */
 export function createPlaybookRecord(
 	userDataDir: string,
@@ -537,8 +625,6 @@ export function createPlaybookRecord(
 	if (!isValidPlaybookSessionId(sessionId)) {
 		throw new Error(`Invalid playbook sessionId: "${String(sessionId).slice(0, 64)}"`);
 	}
-	const playbooksDir = path.join(userDataDir, 'playbooks');
-	const existing = readPlaybooksForSession(userDataDir, sessionId);
 	const record: Playbook = {
 		id: crypto.randomUUID(),
 		name: input.name,
@@ -550,15 +636,42 @@ export function createPlaybookRecord(
 		prompt: input.prompt,
 		taskSelectionMode: input.taskSelectionMode ?? 'task',
 	};
-	const next = [...existing, record];
-	const writeResult = writePlaybookFileAtomicNoFollow(
-		playbooksDir,
-		[`${sessionId}.json`],
-		JSON.stringify({ playbooks: next }, null, 2),
-		{ validateLeafFilename: false }
-	);
-	if (!writeResult.ok) {
-		throw new Error(writeResult.error);
+	appendPlaybookRecordSync(userDataDir, sessionId, record);
+
+	const key = sessionQueueKey(userDataDir, sessionId);
+	if (sessionWriteQueues.has(key)) {
+		void withPlaybookSessionLock(userDataDir, sessionId, () => {
+			appendPlaybookRecordSync(userDataDir, sessionId, record);
+		}).catch(() => {
+			// Best-effort post-lock reconciliation; primary atomic write already succeeded.
+		});
 	}
 	return record;
+}
+
+/**
+ * Async serialized variant of `createPlaybookRecord` that acquires the per-session lock
+ * across the entire read-modify-write cycle.
+ */
+export async function createPlaybookRecordAsync(
+	userDataDir: string,
+	sessionId: string,
+	input: CreatePlaybookRecordInput,
+	nowMs: number = Date.now()
+): Promise<Playbook> {
+	return withPlaybookSessionLock(userDataDir, sessionId, () => {
+		const record: Playbook = {
+			id: crypto.randomUUID(),
+			name: input.name,
+			createdAt: nowMs,
+			updatedAt: nowMs,
+			documents: input.documents,
+			loopEnabled: input.loopEnabled ?? false,
+			maxLoops: input.maxLoops ?? null,
+			prompt: input.prompt,
+			taskSelectionMode: input.taskSelectionMode ?? 'task',
+		};
+		appendPlaybookRecordSync(userDataDir, sessionId, record);
+		return record;
+	});
 }

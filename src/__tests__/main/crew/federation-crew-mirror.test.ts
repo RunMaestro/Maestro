@@ -947,6 +947,8 @@ describe('FederationCrewMirror (Floor #7 P0)', () => {
 				expect(snap?.readOnly).toBe(true);
 				expect(snap?.tasks.some((t) => t.flashmobSlug === 'headless-demo')).toBe(true);
 				expect(snap?.tasks.some((t) => t.flashmobSlug === 'lifted-demo')).toBe(false);
+				// Headless read-only mirror provider MUST NOT create crew-cache.sqlite on disk
+				expect(fs.existsSync(path.join(tmpDir, 'crew-cache.sqlite'))).toBe(false);
 			} finally {
 				await client.connection.close();
 			}
@@ -964,5 +966,78 @@ describe('FederationCrewMirror (Floor #7 P0)', () => {
 		});
 		expect(replyAfterStop?.type).toBe(CREW_MIRROR_RESULT_TYPE);
 		expect(replyAfterStop?.supported).toBe(false);
+	});
+
+	it('does not re-add a removed peer as an offline placeholder when removed during an in-flight sweep', async () => {
+		let nowMs = 1_710_000_000_000;
+		let rejectPeer2!: (value: { ok: false; error: { code: string; message: string } }) => void;
+		const peer2Rpc = new Promise<{ ok: false; error: { code: string; message: string } }>(
+			(resolve) => {
+				rejectPeer2 = resolve;
+			}
+		);
+		let resolvePeer1!: (value: {
+			ok: true;
+			value: { supported: boolean; snapshot: Record<string, unknown> };
+		}) => void;
+		const peer1Rpc = new Promise<{
+			ok: true;
+			value: { supported: boolean; snapshot: Record<string, unknown> };
+		}>((resolve) => {
+			resolvePeer1 = resolve;
+		});
+
+		const peer1Source: FederationPeerClientSource = {
+			peerId: 'peer-keep',
+			hostLabel: 'keep-host',
+			connection: 'connected',
+			client: {
+				crewMirror: {
+					getSnapshot: vi.fn(() => peer1Rpc),
+				},
+			} as unknown as MaestroClient,
+		};
+		const peer2Source: FederationPeerClientSource = {
+			peerId: 'peer-remove',
+			hostLabel: 'remove-host',
+			connection: 'connected',
+			client: {
+				crewMirror: {
+					getSnapshot: vi.fn(() => peer2Rpc),
+				},
+			} as unknown as MaestroClient,
+		};
+
+		let enrolled: FederationPeerClientSource[] = [peer1Source, peer2Source];
+		const mirror = new FederationCrewMirror({
+			getPeerClients: () => enrolled,
+			now: () => nowMs,
+		});
+
+		// Seed peer-remove so we verify immediate removal invalidation as well
+		mirror.ingestRawFrame('peer-remove', 'remove-host', JSON.stringify(makeValidPayload()));
+		expect(mirror.getPeerSnapshot('peer-remove')).not.toBeNull();
+
+		nowMs += 2_000;
+		const sweepPromise = mirror.pollAllPeers();
+
+		// Remove peer-remove mid-sweep while peer-keep is still in flight
+		enrolled = [peer1Source];
+		mirror.handlePeerRemoved('peer-remove');
+		expect(mirror.getPeerSnapshot('peer-remove')).toBeNull();
+
+		resolvePeer1({
+			ok: true,
+			value: { supported: true, snapshot: makeValidPayload() },
+		});
+		rejectPeer2({
+			ok: false,
+			error: { code: 'host-unavailable', message: 'client closed' },
+		});
+
+		const peers = await sweepPromise;
+		expect(peers.map((p) => p.peerId)).toEqual(['peer-keep']);
+		expect(mirror.getPeerSnapshot('peer-remove')).toBeNull();
+		expect(mirror.getPeerSnapshot('peer-keep')?.connectionState).toBe('connected');
 	});
 });

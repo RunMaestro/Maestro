@@ -52,6 +52,7 @@ import type {
 	CrewWorkspaceScope,
 } from '../../shared/crew/types';
 import { percentileOfSorted } from '../../shared/percentiles';
+import type { CrewRawSessionRecord } from './ingestors/model-efficacy-reader';
 import type { CrewWaveTelemetryEvent } from './ingestors/wave-telemetry-reader';
 import { wilson95Ci } from './unifier';
 
@@ -102,6 +103,14 @@ export interface ComputeModelEfficacyInput {
 	runs: readonly CrewModelRunRecord[];
 	waveTelemetry?: readonly CrewWaveTelemetryEvent[];
 	sessionFootprint?: readonly CrewModelSessionFootprint[];
+	/** Optional raw per-session telemetry scoped by workspace/horizon/enclave BEFORE aggregation. */
+	rawSessions?: readonly CrewRawSessionRecord[];
+	/** Optional active workspace hash when `workspaceScope === 'current'` or explicitly scoped. */
+	workspaceHash?: string | null;
+	/** Optional allowlist of compartment-authorized 16-char workspace hashes for session footprint scoping. */
+	allowedWorkspaceHashes?: ReadonlySet<string> | readonly string[];
+	/** Optional enclave compartment ID; when set, omits sessions lacking trusted compartment assignment. */
+	enclaveId?: string | null;
 	userProfiles?: Readonly<Record<string, CrewModelProfileConfig>>;
 	horizon?: CrewAnalyticsHorizon;
 	lens?: CrewModelEfficacyLens;
@@ -126,7 +135,7 @@ function round4(n: number): number {
 function medianOf(values: readonly number[]): number {
 	if (values.length === 0) return 0;
 	const sorted = [...values].sort((a, b) => a - b);
-	return percentileOfSorted(sorted, 0.5) ?? 0;
+	return percentileOfSorted(sorted, 50) ?? 0;
 }
 
 function formatDurationShort(ms: number): string {
@@ -335,6 +344,7 @@ export function summarizeModelWorkCell(
 	let errors = 0;
 	let totalScore = 0;
 	let totalVvu = 0;
+	let pricedVvu = 0;
 	let totalRetries = 0;
 	let totalRejections = 0;
 	let pricedCount = 0;
@@ -394,6 +404,7 @@ export function summarizeModelWorkCell(
 			totalCostUsd += r.costUsd;
 			if (passed) {
 				passPricedCount += 1;
+				pricedVvu += safeVvu;
 			}
 		}
 	}
@@ -414,7 +425,7 @@ export function summarizeModelWorkCell(
 	const roundedCost = round4(totalCostUsd);
 	const avgCostPriced = pricedCount > 0 ? round4(totalCostUsd / pricedCount) : null;
 	const costPerPass = passPricedCount > 0 ? round4(totalCostUsd / passPricedCount) : null;
-	const vvuPerDollar = totalCostUsd > 0 && totalVvu > 0 ? round2(totalVvu / totalCostUsd) : null;
+	const vvuPerDollar = totalCostUsd > 0 && pricedVvu > 0 ? round2(pricedVvu / totalCostUsd) : null;
 	const vvuPerMtok =
 		totalTokens > 0 && totalVvu > 0 ? round2(totalVvu / (totalTokens / 1_000_000)) : null;
 
@@ -640,6 +651,13 @@ function computeVerifierPairings(waveTelemetry: readonly CrewWaveTelemetryEvent[
 			pairMap.set(key, bucket);
 		}
 
+		if (
+			ev.checkerVerdict !== 'pass' &&
+			ev.checkerVerdict !== 'reject' &&
+			ev.checkerVerdict !== 'error'
+		) {
+			continue;
+		}
 		bucket.slices += 1;
 		if (ev.checkerVerdict === 'pass') bucket.approvedSlices += 1;
 		else if (ev.checkerVerdict === 'reject') bucket.rejectedSlices += 1;
@@ -1172,6 +1190,117 @@ function buildActiveBuckets(
 	return [...primary, ...customExtras, CREW_UNCLASSIFIED_WORK_DOMAIN];
 }
 
+function aggregateScopedSessionFootprint(input: {
+	rawSessions?: readonly CrewRawSessionRecord[];
+	sessionFootprint?: readonly CrewModelSessionFootprint[];
+	workspaceScope: CrewWorkspaceScope;
+	workspaceHash?: string | null;
+	allowedWorkspaceHashes?: ReadonlySet<string> | readonly string[];
+	enclaveId?: string | null;
+	cutoffMs: number | null;
+	nowMs: number;
+}): CrewModelSessionFootprint[] {
+	const activeWs16 = (input.workspaceHash ?? '').trim().toLowerCase().slice(0, 16);
+	const hasExplicitAllowlist = input.allowedWorkspaceHashes !== undefined;
+	const allowedSet = new Set<string>();
+	if (input.allowedWorkspaceHashes) {
+		for (const h of input.allowedWorkspaceHashes) {
+			const norm = h.trim().toLowerCase().slice(0, 16);
+			if (norm) allowedSet.add(norm);
+		}
+	}
+	const isCompartmentOrWorkspaceScoped =
+		Boolean(input.enclaveId) || Boolean(activeWs16) || hasExplicitAllowlist;
+
+	if (input.rawSessions) {
+		const acc = new Map<string, CrewModelSessionFootprint>();
+		for (const s of input.rawSessions) {
+			const sessionTs = Math.max(
+				Number.isFinite(s.endedAtMs) ? s.endedAtMs : 0,
+				Number.isFinite(s.mtimeMs) ? s.mtimeMs : 0,
+				Number.isFinite(s.startedAtMs) ? s.startedAtMs : 0
+			);
+			if (sessionTs > input.nowMs + ANALYTICS_FUTURE_CLOCK_SKEW_MS) continue;
+			if (input.cutoffMs !== null && (sessionTs <= 0 || sessionTs < input.cutoffMs)) continue;
+
+			const sessionWs16 = (s.workspaceHash ?? '').trim().toLowerCase().slice(0, 16);
+			if (hasExplicitAllowlist) {
+				if (!sessionWs16 || !allowedSet.has(sessionWs16)) continue;
+			}
+			if (input.workspaceScope === 'current' && activeWs16) {
+				if (!sessionWs16 || sessionWs16 !== activeWs16) continue;
+			} else if (activeWs16 && !hasExplicitAllowlist) {
+				if (!sessionWs16 || sessionWs16 !== activeWs16) continue;
+			}
+			if (input.enclaveId && !hasExplicitAllowlist && !activeWs16) {
+				// Enclave-scoped query with no authorized workspace hashes: omit untrusted sessions
+				continue;
+			}
+
+			const harness = (s.harness || 'unknown').trim().toLowerCase() || 'unknown';
+			const model = (s.model || `${harness}-default`).trim().toLowerCase() || `${harness}-default`;
+			const key = `${harness}||${model}`;
+			let entry = acc.get(key);
+			if (!entry) {
+				entry = {
+					harness,
+					model,
+					sessions: 0,
+					turns: 0,
+					inputTokens: 0,
+					outputTokens: 0,
+					cacheReadTokens: 0,
+					costUsd: 0,
+					cacheSavingsUsd: 0,
+					agentComputeMs: 0,
+				};
+				acc.set(key, entry);
+			}
+			entry.sessions += 1;
+			entry.turns += Number.isFinite(s.turns) && s.turns > 0 ? Math.floor(s.turns) : 0;
+			entry.inputTokens +=
+				Number.isFinite(s.inputTokens) && s.inputTokens > 0 ? Math.floor(s.inputTokens) : 0;
+			entry.outputTokens +=
+				Number.isFinite(s.outputTokens) && s.outputTokens > 0 ? Math.floor(s.outputTokens) : 0;
+			entry.cacheReadTokens +=
+				Number.isFinite(s.cacheReadTokens) && s.cacheReadTokens > 0
+					? Math.floor(s.cacheReadTokens)
+					: 0;
+			entry.costUsd = round4(
+				entry.costUsd + (Number.isFinite(s.costUsd) && s.costUsd > 0 ? s.costUsd : 0)
+			);
+			entry.cacheSavingsUsd = round4(
+				entry.cacheSavingsUsd +
+					(typeof s.cacheSavingsUsd === 'number' &&
+					Number.isFinite(s.cacheSavingsUsd) &&
+					s.cacheSavingsUsd > 0
+						? s.cacheSavingsUsd
+						: 0)
+			);
+			entry.agentComputeMs +=
+				Number.isFinite(s.agentComputeMs) && s.agentComputeMs > 0
+					? Math.floor(s.agentComputeMs)
+					: 0;
+		}
+		return Array.from(acc.values()).sort(
+			(a, b) =>
+				b.costUsd - a.costUsd ||
+				b.turns - a.turns ||
+				b.sessions - a.sessions ||
+				a.harness.localeCompare(b.harness) ||
+				a.model.localeCompare(b.model)
+		);
+	}
+
+	// Pre-aggregated sessionFootprint carries no per-session workspace/horizon provenance:
+	// omit it when compartment/workspace/horizon scoping is explicitly requested.
+	if (isCompartmentOrWorkspaceScoped || input.cutoffMs !== null) {
+		return [];
+	}
+
+	return input.sessionFootprint ? [...input.sessionFootprint] : [];
+}
+
 /**
  * Pure `$0` aggregator producing the complete `CrewModelEfficacyReport` consumed by
  * `CrewModelEfficacyView`, `CrewService`, and `maestro-cli crew models`.
@@ -1186,13 +1315,23 @@ export function computeModelEfficacyReport(
 	const groupVersions = input.groupVersions ?? true;
 	const workspaceScope: CrewWorkspaceScope = input.workspaceScope ?? 'all';
 	const userProfiles = input.userProfiles ?? {};
-	const sessionFootprint = input.sessionFootprint ? [...input.sessionFootprint] : [];
 	const waveTelemetry = input.waveTelemetry ?? [];
 	const warnings: string[] = [];
 
 	// Horizon & future clock-skew poison filtering
 	const horizonDays = HORIZON_DAYS[horizon];
 	const cutoffMs = horizonDays !== null ? nowMs - horizonDays * DAY_MS : null;
+
+	const sessionFootprint = aggregateScopedSessionFootprint({
+		rawSessions: input.rawSessions,
+		sessionFootprint: input.sessionFootprint,
+		workspaceScope,
+		workspaceHash: input.workspaceHash,
+		allowedWorkspaceHashes: input.allowedWorkspaceHashes,
+		enclaveId: input.enclaveId,
+		cutoffMs,
+		nowMs,
+	});
 
 	const filteredRuns: CrewModelRunRecord[] = [];
 	for (const r of input.runs) {
@@ -1207,7 +1346,7 @@ export function computeModelEfficacyReport(
 
 	const filteredWaveTelemetry = waveTelemetry.filter((ev) => {
 		if (ev.recordedAtMs > nowMs + ANALYTICS_FUTURE_CLOCK_SKEW_MS) return false;
-		if (cutoffMs !== null && ev.recordedAtMs > 0 && ev.recordedAtMs < cutoffMs) return false;
+		if (cutoffMs !== null && (ev.recordedAtMs <= 0 || ev.recordedAtMs < cutoffMs)) return false;
 		return true;
 	});
 

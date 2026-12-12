@@ -33,6 +33,7 @@ import {
 import type { EncoreFeatureFlags, Theme } from '../../../../../renderer/types';
 import type { PluginRecord } from '../../../../../shared/plugins/plugin-registry';
 import { useModalStore } from '../../../../../renderer/stores/modalStore';
+import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
 import type {
 	AggregatedContributions,
 	PanelContribution,
@@ -749,35 +750,148 @@ describe('ExtensionDetails - Tier-0 crewPersonaPacks preview & opt-in (Floor #8)
 				record,
 			} as UnifiedExtension;
 
-			renderDetails({ ext });
+			const prevEncore = useSettingsStore.getState().encoreFeatures;
+			useSettingsStore.setState({
+				encoreFeatures: { ...prevEncore, crew: true },
+			});
+			try {
+				renderDetails({ ext });
 
-			expect(screen.getByTestId('crew-persona-packs-preview')).toBeInTheDocument();
-			expect(screen.getByTestId('crew-pack-builtin-lock-badge')).toHaveTextContent(
-				'Built-In Precedence Locked'
-			);
-			expect(screen.getByTestId('crew-pack-provenance-badge')).toHaveTextContent(
-				'Community / Unverified'
-			);
+				expect(screen.getByTestId('crew-persona-packs-preview')).toBeInTheDocument();
+				expect(screen.getByTestId('crew-pack-builtin-lock-badge')).toHaveTextContent(
+					'Built-In Precedence Locked'
+				);
+				expect(screen.getByTestId('crew-pack-provenance-badge')).toHaveTextContent(
+					'Community / Unverified'
+				);
 
-			const row = screen.getByTestId('crew-pack-persona-row');
-			const svgPath = row.querySelector('svg path');
-			expect(svgPath?.getAttribute('d')).toBe('M12 2L15 9L22 12L15 15L12 22Z');
+				const row = screen.getByTestId('crew-pack-persona-row');
+				const svgPath = row.querySelector('svg path');
+				expect(svgPath?.getAttribute('d')).toBe('M12 2L15 9L22 12L15 15L12 22Z');
 
-			const toggle = screen.getByTestId('crew-pack-opt-in-toggle');
-			expect(toggle).toHaveAttribute('aria-checked', 'false');
+				const toggle = screen.getByTestId('crew-pack-opt-in-toggle');
+				await waitFor(() => {
+					expect(toggle).not.toBeDisabled();
+				});
+				expect(toggle).toHaveAttribute('aria-checked', 'false');
+
+				await act(async () => {
+					fireEvent.click(toggle);
+				});
+
+				await waitFor(() => {
+					expect(optInPersonaPack).toHaveBeenCalledWith({ packId });
+					expect(screen.getByTestId('crew-pack-opt-in-toggle')).toHaveAttribute(
+						'aria-checked',
+						'true'
+					);
+				});
+			} finally {
+				useSettingsStore.setState({ encoreFeatures: prevEncore });
+			}
+		} finally {
+			(window.maestro as unknown as Record<string, unknown>).crew = prevCrew;
+		}
+	});
+
+	it('hides Crew pack controls when Crew Encore flag is off and keeps toggle disabled while listPersonaPacks is pending or fails', async () => {
+		const pluginId = 'community.arcade-pack-gated';
+		const packId = `${pluginId}/retro`;
+		let resolvePacks:
+			| ((packs: Array<{ pluginId: string; packId: string; optedIn: boolean }>) => void)
+			| null = null;
+		const listPersonaPacks = vi.fn(
+			() =>
+				new Promise<Array<{ pluginId: string; packId: string; optedIn: boolean }>>((resolve) => {
+					resolvePacks = resolve;
+				})
+		);
+		const optInPersonaPack = vi.fn();
+		const prevCrew = (window.maestro as unknown as { crew?: unknown }).crew;
+		const prevEncore = useSettingsStore.getState().encoreFeatures;
+		(window.maestro as unknown as { crew: unknown }).crew = {
+			listPersonaPacks,
+			optInPersonaPack,
+			optOutPersonaPack: vi.fn(),
+		};
+
+		const ext = {
+			key: `plugin:${pluginId}`,
+			kind: 'plugin',
+			id: pluginId,
+			name: 'Arcade Pack',
+			description: 'Community flavor pack.',
+			category: 'ui',
+			state: 'disabled',
+			tier: 0,
+			trust: 'unsigned',
+			version: '1.0.0',
+			loadStatus: 'ok',
+			record: {
+				id: pluginId,
+				loadStatus: 'ok',
+				enabled: false,
+				manifest: {
+					id: pluginId,
+					name: 'Arcade Pack',
+					version: '1.0.0',
+					contributes: {
+						crewPersonaPacks: [
+							{
+								id: 'retro',
+								label: 'Retro Arcade Crew',
+								personas: [
+									{
+										id: 'pixel_ranger',
+										displayName: 'Pixel Ranger',
+										accentColor: '#3B82F6',
+										badgeIcon: { path: 'M12 2L15 9L22 12L15 15L12 22Z', viewBox: '0 0 24 24' },
+										banter: { poke: ['{persona} spotted {count} pixels.'] },
+									},
+								],
+							},
+						],
+					},
+				},
+			} as unknown as PluginRecord,
+		} as UnifiedExtension;
+
+		try {
+			// When Crew is disabled, controls are completely hidden and listPersonaPacks is never called
+			useSettingsStore.setState({ encoreFeatures: { ...prevEncore, crew: false } });
+			const disabledRender = renderDetails({ ext });
+			expect(screen.queryByTestId('crew-persona-packs-preview')).toBeNull();
+			expect(listPersonaPacks).not.toHaveBeenCalled();
+			disabledRender.unmount();
+
+			// When Crew is enabled, switch stays disabled until listPersonaPacks resolves
+			useSettingsStore.setState({ encoreFeatures: { ...prevEncore, crew: true } });
+			const enabledRender = renderDetails({ ext });
+			const pendingToggle = screen.getByTestId('crew-pack-opt-in-toggle');
+			expect(pendingToggle).toBeDisabled();
+			fireEvent.click(pendingToggle);
+			expect(optInPersonaPack).not.toHaveBeenCalled();
 
 			await act(async () => {
-				fireEvent.click(toggle);
+				resolvePacks?.([{ pluginId, packId, optedIn: true }]);
 			});
-
 			await waitFor(() => {
-				expect(optInPersonaPack).toHaveBeenCalledWith({ packId });
+				expect(screen.getByTestId('crew-pack-opt-in-toggle')).not.toBeDisabled();
 				expect(screen.getByTestId('crew-pack-opt-in-toggle')).toHaveAttribute(
 					'aria-checked',
 					'true'
 				);
 			});
+			enabledRender.unmount();
+
+			// Failed listPersonaPacks must keep toggle disabled (never misreport saved opt-out)
+			listPersonaPacks.mockRejectedValueOnce(new Error('IPC unavailable'));
+			renderDetails({ ext });
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(screen.getByTestId('crew-pack-opt-in-toggle')).toBeDisabled();
 		} finally {
+			useSettingsStore.setState({ encoreFeatures: prevEncore });
 			(window.maestro as unknown as Record<string, unknown>).crew = prevCrew;
 		}
 	});

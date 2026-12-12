@@ -109,19 +109,31 @@ export function sanitizeBanterReply(raw: string, maxChars = MAX_BANTER_CHARS): s
  * - `agent.noToolsArgs?.length` is absent or `0` (FAIL-CLOSED!),
  * - The synthesis call throws or returns empty text.
  */
-export async function invokeFailClosedZeroToolSynthesis(
+export interface ZeroToolSynthesisOutcome {
+	status: 'ok' | 'setup_failed' | 'error' | 'empty';
+	text?: string;
+	modelId?: string;
+}
+
+async function runFailClosedZeroToolSynthesis(
 	synthesizer: ZeroToolSynthesizer | null | undefined,
 	prompt: string,
 	timeoutMs = 15_000
-): Promise<{ text: string; modelId: string } | null> {
-	if (!synthesizer) return null;
+): Promise<ZeroToolSynthesisOutcome> {
+	if (!synthesizer) return { status: 'setup_failed' };
 	const agent = synthesizer.resolveAgent();
 	// EdgeLord Floor #3 / PropellerHead P0: strictly refuse spawn unless agent defines noToolsArgs
 	if (!agent || !Array.isArray(agent.noToolsArgs) || agent.noToolsArgs.length === 0) {
-		return null;
+		return { status: 'setup_failed' };
 	}
 
-	const isolatedTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-crew-notools-'));
+	let isolatedTmpDir: string | null = null;
+	try {
+		isolatedTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-crew-notools-'));
+	} catch {
+		return { status: 'setup_failed' };
+	}
+
 	try {
 		const raw = await synthesizer.groom({
 			projectRoot: isolatedTmpDir,
@@ -132,17 +144,31 @@ export async function invokeFailClosedZeroToolSynthesis(
 			timeoutMs,
 		});
 		const trimmed = typeof raw === 'string' ? raw.trim() : '';
-		if (!trimmed) return null;
-		return { text: trimmed, modelId: agent.id };
+		if (!trimmed) return { status: 'empty', modelId: agent.id };
+		return { status: 'ok', text: trimmed, modelId: agent.id };
 	} catch {
-		return null;
+		return { status: 'error', modelId: agent.id };
 	} finally {
-		try {
-			fs.rmSync(isolatedTmpDir, { recursive: true, force: true });
-		} catch {
-			// Best-effort cleanup of empty temp dir
+		if (isolatedTmpDir) {
+			try {
+				fs.rmSync(isolatedTmpDir, { recursive: true, force: true });
+			} catch {
+				// Best-effort cleanup of empty temp dir
+			}
 		}
 	}
+}
+
+export async function invokeFailClosedZeroToolSynthesis(
+	synthesizer: ZeroToolSynthesizer | null | undefined,
+	prompt: string,
+	timeoutMs = 15_000
+): Promise<{ text: string; modelId: string } | null> {
+	const outcome = await runFailClosedZeroToolSynthesis(synthesizer, prompt, timeoutMs);
+	if (outcome.status === 'ok' && outcome.text && outcome.modelId) {
+		return { text: outcome.text, modelId: outcome.modelId };
+	}
+	return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -283,10 +309,15 @@ export class CrewBanterEngine {
 		let reply = sanitizeBanterReply(deterministic.reply, replyMaxChars);
 		let mode: 'deterministic' | 'ai_spiced' = 'deterministic';
 
-		// 5. Optional Tier 2 AI synthesis (fail-closed zero-tool, local inference or zero-tool CLI)
-		if (input.allowAiBanter && (input.requestAi === true || isInteractiveChat)) {
-			const canUseAi = isInteractiveChat || this.canRunTier2Ai(input.persona.id, nowMs);
-			if (canUseAi) {
+		// 5. Optional Tier 2 AI synthesis (fail-closed zero-tool, local inference or zero-tool CLI).
+		//    Require explicit AI opt-in (`allowAiBanter && requestAi === true`) for ALL banter
+		//    including interactive Watercooler messages, and reserve the non-interactive quota
+		//    synchronously BEFORE starting async synthesis so overlapping requests cannot overshoot.
+		if (input.allowAiBanter && input.requestAi === true) {
+			const releaseQuota = isInteractiveChat
+				? () => {}
+				: this.reserveTier2AiQuota(input.persona.id, nowMs);
+			if (releaseQuota) {
 				const activeEgo =
 					input.persona.alterEgos.find((e) => e.id === input.persona.activeAlterEgoId)?.name ??
 					input.persona.alterEgos[0]?.name ??
@@ -328,19 +359,18 @@ export class CrewBanterEngine {
 
 				const prompt = [instruction, fenceUntrustedEventData(contextPayload)].join('\n\n');
 
-				const aiResult = await invokeFailClosedZeroToolSynthesis(
+				const aiOutcome = await runFailClosedZeroToolSynthesis(
 					this.synthesizer,
 					prompt,
 					isInteractiveChat ? 25_000 : 15_000
 				);
-				if (aiResult) {
-					const cleaned = sanitizeBanterReply(aiResult.text, replyMaxChars);
+				if (aiOutcome.status === 'setup_failed' || aiOutcome.status === 'error') {
+					releaseQuota();
+				} else if (aiOutcome.status === 'ok' && aiOutcome.text) {
+					const cleaned = sanitizeBanterReply(aiOutcome.text, replyMaxChars);
 					if (cleaned.length > 0) {
 						reply = cleaned;
 						mode = 'ai_spiced';
-						if (!isInteractiveChat) {
-							this.recordTier2AiUsage(input.persona.id, nowMs);
-						}
 					}
 				}
 			}
@@ -384,25 +414,37 @@ export class CrewBanterEngine {
 		).padStart(2, '0')}`;
 	}
 
-	private canRunTier2Ai(personaId: string, nowMs: number): boolean {
-		const lastAt = this.lastAiAtByPersona.get(personaId) ?? 0;
-		if (lastAt > 0 && nowMs - lastAt < this.aiPersonaCooldownMs) {
-			return false;
+	private reserveTier2AiQuota(personaId: string, nowMs: number): (() => void) | null {
+		const lastAt = this.lastAiAtByPersona.get(personaId);
+		if (lastAt !== undefined && lastAt > 0 && nowMs - lastAt < this.aiPersonaCooldownMs) {
+			return null;
 		}
 		const today = this.dayKeyFor(nowMs);
 		if (this.aiDailyUsage.dayKey === today && this.aiDailyUsage.count >= this.aiDailyCap) {
-			return false;
+			return null;
 		}
-		return true;
-	}
 
-	private recordTier2AiUsage(personaId: string, nowMs: number): void {
-		this.lastAiAtByPersona.set(personaId, nowMs);
-		const today = this.dayKeyFor(nowMs);
 		if (this.aiDailyUsage.dayKey !== today) {
 			this.aiDailyUsage = { dayKey: today, count: 1 };
 		} else {
 			this.aiDailyUsage.count += 1;
 		}
+		this.lastAiAtByPersona.set(personaId, nowMs);
+
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			if (this.lastAiAtByPersona.get(personaId) === nowMs) {
+				if (lastAt === undefined) {
+					this.lastAiAtByPersona.delete(personaId);
+				} else {
+					this.lastAiAtByPersona.set(personaId, lastAt);
+				}
+			}
+			if (this.aiDailyUsage.dayKey === today && this.aiDailyUsage.count > 0) {
+				this.aiDailyUsage.count -= 1;
+			}
+		};
 	}
 }

@@ -143,10 +143,10 @@ const RULES: readonly Rule[] = [
 		pattern:
 			/-----BEGIN PGP PRIVATE KEY BLOCK-----[\s\S]*?(?:-----END PGP PRIVATE KEY BLOCK-----|$)/g,
 	},
-	// URI embedded credentials (`scheme://user:pass@host`). Bounded classes keep this linear.
+	// URI embedded credentials (`scheme://user:pass@host` or `scheme://:pass@host`). Bounded classes keep this linear.
 	{
 		kind: 'secret',
-		pattern: /(:\/\/)[^:@/\s"'<>]{1,128}:[^@/\s"'<>]{1,256}(?=@)/g,
+		pattern: /(:\/\/)[^:@/\s"'<>]{0,128}:[^@/\s"'<>]{1,256}(?=@)/g,
 		keepGroup: 1,
 	},
 	// JSON Web Tokens: three base64url segments, the first a JSON header.
@@ -188,8 +188,8 @@ const RULES: readonly Rule[] = [
 	{ kind: 'api_key', pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g },
 	// AWS access key ids (long-term AKIA, temporary ASIA).
 	{ kind: 'aws_access_key', pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
-	// Google Cloud / Firebase API keys (`AIza` + 35 base64url chars).
-	{ kind: 'api_key', pattern: /\bAIza[0-9A-Za-z_-]{35}\b/g },
+	// Google Cloud / Firebase API keys (`AIza` + 35 base64url chars, including trailing hyphen).
+	{ kind: 'api_key', pattern: /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g },
 	// npm access tokens (`npm_...`).
 	{ kind: 'api_key', pattern: /\bnpm_[A-Za-z0-9]{20,}\b/g },
 	// Hugging Face access tokens (`hf_...`).

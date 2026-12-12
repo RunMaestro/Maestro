@@ -192,8 +192,9 @@ function fnv1a32(input: string): number {
 export function resolvePersonaColorSlot(personaId: string | null): number {
 	const key = (personaId ?? '').trim().toLowerCase();
 	if (!key) return 0;
-	const builtin = BUILTIN_PERSONA_SLOTS[key];
-	if (builtin !== undefined) return builtin;
+	if (Object.prototype.hasOwnProperty.call(BUILTIN_PERSONA_SLOTS, key)) {
+		return BUILTIN_PERSONA_SLOTS[key];
+	}
 	// Modulo 120 (LCM of 8 colorblind colors, 10 glyphs, and 12 theme slots) keeps uniform distribution.
 	return fnv1a32(key) % 120;
 }

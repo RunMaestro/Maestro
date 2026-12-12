@@ -123,4 +123,46 @@ describe('BridgeConnection Crew mirror pre-parse 256 KB ceiling (SEC-05)', () =>
 			await otherPending;
 		}
 	});
+
+	it('rejects >256 KB frames pre-parse when crew_mirror_result uses JSON \\uXXXX escapes during mixed requests', async () => {
+		const server = await startRawWsServer((sendRaw, rawMsg) => {
+			const req = JSON.parse(rawMsg) as { type: string; requestId?: string };
+			if (req.type === CREW_MIRROR_REQUEST_TYPE) {
+				const filler = 'z'.repeat(CREW_FEDERATION_MAX_FRAME_BYTES + 2048);
+				const escapedType = 'crew_\\u006dirror_result';
+				const frame = `{"type":"${escapedType}","requestId":"${req.requestId}","data":"${filler}"}`;
+				sendRaw(Buffer.from(frame, 'utf8'));
+			}
+		});
+		cleanups.push(server.close);
+
+		const conn = new BridgeConnection({
+			endpoint: { port: server.port, token: 'tok', cliSecret: 'sec' },
+			timeoutMs: 2000,
+		});
+		await conn.connect();
+		cleanups.push(async () => conn.disconnect());
+
+		const otherPending = conn.sendCommand({ type: 'ping' }, 'pong', 2000).catch(() => null);
+
+		const parseSpy = vi.spyOn(JSON, 'parse');
+		try {
+			await expect(
+				conn.sendCommand(
+					{ type: CREW_MIRROR_REQUEST_TYPE, maxTasks: 4, includeRoster: false },
+					CREW_MIRROR_RESULT_TYPE,
+					2000
+				)
+			).rejects.toThrow(/pre-parse limit/i);
+
+			for (const call of parseSpy.mock.calls) {
+				const arg = String(call[0] ?? '');
+				expect(arg.length).toBeLessThanOrEqual(CREW_FEDERATION_MAX_FRAME_BYTES);
+			}
+		} finally {
+			parseSpy.mockRestore();
+			conn.disconnect();
+			await otherPending;
+		}
+	});
 });

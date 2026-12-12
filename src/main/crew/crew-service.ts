@@ -129,6 +129,7 @@ import {
 	type CrewYearbookCard,
 } from '../../shared/crew/types';
 import {
+	isEncoreFeatureEnabled,
 	requireEncoreFeature,
 	type EncoreSettingsReader,
 } from '../../shared/encoreFeatureDefaults';
@@ -303,6 +304,12 @@ export interface CrewServiceOptions {
 	pushNotification?: (record: NotificationHistoryRecord) => void;
 	/** Optional flag to skip watching `$CREW_CONFIG_DIR/ledger.db-wal` in tests. */
 	watchLedgerWal?: boolean;
+	/**
+	 * Strictly read-only mirror mode (used by headless `maestro-cli host` mirror provider).
+	 * Never opens or creates `crew-cache.sqlite` for writes while still discovering live
+	 * workspace boards and enforcing the commercial enclave compartment wall.
+	 */
+	readOnly?: boolean;
 	/** Coalescing throttle interval in ms (clamped >= IPC_THROTTLE_MS = 250ms). */
 	throttleMs?: number;
 	/** Optional clock override. */
@@ -420,6 +427,7 @@ export class CrewService {
 	private readonly homeDir: string;
 	private readonly standupAiPolishDeps?: StandupAiPolishDeps;
 	private readonly watchLedgerWal: boolean;
+	private readonly readOnly: boolean;
 	private readonly setupCommandRunner?: CrewCommandRunner;
 	private readonly cliBridgeExecRunner?: CrewCliExecRunner;
 	private readonly crewBinaryPath?: string | null;
@@ -463,6 +471,7 @@ export class CrewService {
 		this.homeDir = options.homeDir ?? os.homedir();
 		this.standupAiPolishDeps = options.standupAiPolishDeps;
 		this.watchLedgerWal = options.watchLedgerWal ?? true;
+		this.readOnly = options.readOnly === true;
 		this.setupCommandRunner = options.setupCommandRunner;
 		this.cliBridgeExecRunner = options.cliBridgeExecRunner;
 		this.crewBinaryPath = options.crewBinaryPath;
@@ -484,53 +493,100 @@ export class CrewService {
 			callbacks: options.tapCallbacks,
 			onAttribution: (attr) => {
 				if (this.disposed) return;
-				if (this.cacheDb.isOpen()) {
+				this.cachedMaestroStats = null;
+				if (!this.readOnly && this.cacheDb.isOpen()) {
 					try {
 						this.cacheDb.upsertSessionAttribution(attr);
-						const matchedWs = this.cachedWorkspaces.find(
-							(w) => w.workspaceHash === attr.workspaceHash
-						);
-						this.cacheDb.upsertLocalPersonaRun({
-							localRunId: `tierC:live:${attr.sessionId}:${attr.personaId.toLowerCase()}`,
-							taskId: attr.sessionId,
-							idempotencyKey: `tierC:live:${attr.sessionId}:${attr.personaId.toLowerCase()}`,
-							personaId: attr.personaId.toLowerCase(),
-							workspaceHash: attr.workspaceHash,
-							workspaceLabel: matchedWs?.workspaceLabel ?? '',
-							effortId: null,
-							effortLabel: '',
-							flashmobSlug: null,
-							sliceId: null,
-							summary: `Live Maestro session attribution (${attr.source})`,
-							sourceTier: 'C',
-							workflowMode: 'standard',
-							acceptedBy: null,
-							tokensInput: 0,
-							tokensOutput: 0,
-							tokensCacheRead: 0,
-							tokensCacheWrite: 0,
-							costUsd: null,
-							durationMs: 0,
-							verifiedValueVv: 0,
-							gatePassed: false,
-							isRetryChurn: false,
-							bloatCutUsd: 0,
-							slicesVerified: 0,
-							frictionRemoved: 0,
-							vectorsBlocked: 0,
-							invariantsLocked: 0,
-							rootCausesResolved: 0,
-							liveGlassProofs: 0,
-							openCriticalRisks: 0,
-							receiptsJson: '[]',
-							createdAtMs: attr.createdAtMs,
-						});
-						this.lastLocalRunSyncFingerprint = null;
+						const ledger = this.getLedgerForCompartment(null);
+						const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap(ledger);
+						if (this.isWorkspaceAllowedForCompartment(attr.workspaceHash, null, wsEnclaveMeta)) {
+							const matchedWs = this.cachedWorkspaces.find(
+								(w) => w.workspaceHash === attr.workspaceHash
+							);
+							this.cacheDb.upsertLocalPersonaRun({
+								localRunId: `tierC:live:${attr.sessionId}:${attr.personaId.toLowerCase()}`,
+								taskId: attr.sessionId,
+								idempotencyKey: `tierC:live:${attr.sessionId}:${attr.personaId.toLowerCase()}`,
+								personaId: attr.personaId.toLowerCase(),
+								enclaveId: null,
+								workspaceHash: attr.workspaceHash,
+								workspaceLabel: matchedWs?.workspaceLabel ?? '',
+								effortId: null,
+								effortLabel: '',
+								flashmobSlug: null,
+								sliceId: null,
+								summary: `Live Maestro session attribution (${attr.source})`,
+								sourceTier: 'C',
+								workflowMode: 'standard',
+								acceptedBy: null,
+								tokensInput: 0,
+								tokensOutput: 0,
+								tokensCacheRead: 0,
+								tokensCacheWrite: 0,
+								costUsd: null,
+								durationMs: 0,
+								verifiedValueVv: 0,
+								gatePassed: false,
+								isRetryChurn: false,
+								bloatCutUsd: 0,
+								slicesVerified: 0,
+								frictionRemoved: 0,
+								vectorsBlocked: 0,
+								invariantsLocked: 0,
+								rootCausesResolved: 0,
+								liveGlassProofs: 0,
+								openCriticalRisks: 0,
+								receiptsJson: '[]',
+								createdAtMs: attr.createdAtMs,
+							});
+							this.lastLocalRunSyncFingerprint = null;
+						}
 					} catch {
 						// Best-effort attribution & local run persistence
 					}
 				}
 				this.scheduleDelta({ kind: 'task_updated', personaId: attr.personaId });
+			},
+			onAttributionEnded: (attr) => {
+				if (this.disposed) return;
+				this.cachedMaestroStats = null;
+				if (!this.readOnly && this.cacheDb.isOpen()) {
+					try {
+						this.cacheDb.upsertSessionAttribution(attr);
+					} catch {
+						// Best-effort closed attribution persistence
+					}
+				}
+			},
+			onTurnTelemetry: (turn) => {
+				if (this.disposed) return;
+				if (!isEncoreFeatureEnabled(this.settingsStore, 'crew')) return;
+				try {
+					const ledger = this.getLedgerForCompartment(null);
+					const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap(ledger);
+					const cleanHash = turn.workspaceHash.trim();
+					const meta = wsEnclaveMeta.get(cleanHash) ??
+						wsEnclaveMeta.get(cleanHash.toLowerCase().slice(0, 16)) ?? {
+							enclaveId: null,
+							compliancePosture: null,
+						};
+					this.evaluateWatchdogTurn({
+						runOrSliceKey: turn.runOrSliceKey,
+						personaId: turn.personaId,
+						workspaceId: turn.workspaceHash,
+						enclaveId: meta.enclaveId,
+						compliancePosture: meta.compliancePosture,
+						turnIndexInRun: turn.turnIndexInRun,
+						observedTurnBillable: turn.observedTurnBillable,
+						attemptCount: turn.attemptCount,
+						retryCount: turn.retryCount,
+						verifiedValueVv: turn.verifiedValueVv ?? 0,
+						runTurns: turn.runTurns,
+						nowMs: turn.timestampMs,
+					});
+				} catch {
+					// Best-effort non-blocking watchdog evaluation
+				}
 			},
 		});
 
@@ -660,9 +716,76 @@ export class CrewService {
 	}
 
 	private ensureCacheOpen(): void {
+		if (this.readOnly) return;
 		if (!this.cacheDb.isOpen()) {
 			this.cacheDb.initialize();
 		}
+	}
+
+	/**
+	 * Load the ledger snapshot for a specific compartment without letting an enclave-scoped read
+	 * overwrite the shared commercial `this.cachedLedger` snapshot.
+	 */
+	private getLedgerForCompartment(requestedEnclaveId: string | null = null): CrewLedgerSnapshot {
+		const normalized = requestedEnclaveId?.trim() || null;
+		if (normalized === null) {
+			if (!this.cachedLedger || this.cachedLedger.activeEnclaveId !== null) {
+				this.cachedLedger = this.ledgerReader.readSnapshot({ enclaveId: null });
+			}
+			return this.cachedLedger;
+		}
+		return this.ledgerReader.readSnapshot({ enclaveId: normalized });
+	}
+
+	private collectWithheldRegulatedWorkspaceHashes(
+		ledger: CrewLedgerSnapshot | null = this.cachedLedger
+	): Set<string> {
+		const withheld = new Set<string>();
+		const addHash = (raw: string | null | undefined): void => {
+			if (!raw) return;
+			const trimmed = raw.trim();
+			if (!trimmed) return;
+			withheld.add(trimmed);
+			const lower = trimmed.toLowerCase();
+			withheld.add(lower);
+			withheld.add(lower.slice(0, 16));
+		};
+		for (const h of ledger?.withheldRegulatedWorkspaceHashes ?? []) {
+			addHash(h);
+		}
+		const metaMap = this.buildWorkspaceEnclaveMetaMap(ledger);
+		for (const [key, meta] of metaMap.entries()) {
+			if (!isCompartmentAllowed(meta, null)) {
+				addHash(key);
+			}
+		}
+		return withheld;
+	}
+
+	private isWorkspaceAllowedForCompartment(
+		workspaceHash: string,
+		requestedEnclaveId: string | null,
+		wsEnclaveMeta: Map<string, { enclaveId: string | null; compliancePosture: string | null }>
+	): boolean {
+		const clean = workspaceHash.trim();
+		const shortKey = clean.toLowerCase().slice(0, 16);
+		const meta = wsEnclaveMeta.get(clean) ??
+			wsEnclaveMeta.get(shortKey) ?? {
+				enclaveId: null,
+				compliancePosture: null,
+			};
+		return isCompartmentAllowed(meta, requestedEnclaveId);
+	}
+
+	private filterWorkspacesForCompartment(
+		workspaces: readonly WorkspaceRuntimeData[],
+		requestedEnclaveId: string | null,
+		ledger: CrewLedgerSnapshot | null
+	): WorkspaceRuntimeData[] {
+		const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap(ledger);
+		return workspaces.filter((ws) =>
+			this.isWorkspaceAllowedForCompartment(ws.workspaceHash, requestedEnclaveId, wsEnclaveMeta)
+		);
 	}
 
 	isStarted(): boolean {
@@ -1069,24 +1192,34 @@ export class CrewService {
 	 * & `board.md`), and Tier C (Maestro `stats.db` attributed turns) into local `crew_persona_runs_local`
 	 * in a single batched SQLite transaction, skipping redundant re-syncs when inputs are unchanged.
 	 */
-	private syncLocalRunLedger(force = false): void {
-		if (!this.cacheDb.isOpen()) return;
+	private syncLocalRunLedger(force = false, requestedEnclaveId: string | null = null): void {
+		if (this.readOnly || !this.cacheDb.isOpen()) return;
+		// Never write enclave-scoped runs into the shared commercial local run cache.
+		if (requestedEnclaveId !== null) return;
+		const commercialLedger = this.getLedgerForCompartment(null);
 		const fingerprint = this.computeLocalRunSyncFingerprint();
 		if (!force && this.lastLocalRunSyncFingerprint === fingerprint) {
 			return;
 		}
 		const nowMs = this.now();
+		const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap(commercialLedger);
+		const isCommercialWorkspace = (wsHash: string): boolean =>
+			this.isWorkspaceAllowedForCompartment(wsHash, null, wsEnclaveMeta);
 		const batch: CrewLocalPersonaRunRow[] = [];
 
-		// 1. Tier A (`ledger.db` persona_run_stats)
-		if (this.cachedLedger && this.cachedLedger.ledgerStatus === 'connected') {
-			const effortsById = new Map(this.cachedLedger.efforts.map((e) => [e.effortId, e]));
-			const runsById = new Map(this.cachedLedger.runs.map((r) => [r.runId, r]));
+		// 1. Tier A (`ledger.db` persona_run_stats, commercial compartment only)
+		if (
+			commercialLedger.ledgerStatus === 'connected' &&
+			commercialLedger.activeEnclaveId === null
+		) {
+			const effortsById = new Map(commercialLedger.efforts.map((e) => [e.effortId, e]));
+			const runsById = new Map(commercialLedger.runs.map((r) => [r.runId, r]));
 
-			for (const stat of this.cachedLedger.personaRunStats) {
+			for (const stat of commercialLedger.personaRunStats) {
 				const personaId = stat.personaId.trim().toLowerCase();
 				if (!personaId) continue;
 				const effort = stat.effortId ? effortsById.get(stat.effortId) : undefined;
+				if (effort?.enclaveId) continue;
 				const linkedRun = stat.runId ? runsById.get(stat.runId) : undefined;
 				const workflowMode: 'standard' | 'fast' =
 					stat.workflowMode === 'fast' || linkedRun?.workflowMode === 'fast' ? 'fast' : 'standard';
@@ -1098,6 +1231,7 @@ export class CrewService {
 					workflowMode,
 				});
 				const wsHash = effort?.workspaceHash ?? 'ledger-workspace';
+				if (!isCommercialWorkspace(wsHash)) continue;
 				const wsLabel = effort?.workspaceLabel ?? 'Workspace';
 				const localRunId = `tierA:${stat.statId}`;
 				batch.push({
@@ -1105,6 +1239,7 @@ export class CrewService {
 					taskId: stat.runId ?? stat.effortId,
 					idempotencyKey: stat.idempotencyKey ?? localRunId,
 					personaId,
+					enclaveId: null,
 					workspaceHash: wsHash,
 					workspaceLabel: wsLabel,
 					effortId: stat.effortId,
@@ -1142,13 +1277,16 @@ export class CrewService {
 		}
 
 		// 2. Tier B (FlashMob workspaces: wave-telemetry.sqlite + verified board.md posts)
-		const handleResolverCtx = this.cachedWorkspaces.some((ws) => ws.boards.length > 0)
+		const commercialWorkspaces = this.cachedWorkspaces.filter((ws) =>
+			isCommercialWorkspace(ws.workspaceHash)
+		);
+		const handleResolverCtx = commercialWorkspaces.some((ws) => ws.boards.length > 0)
 			? buildCrewHandleResolverContext({
 					knownPersonas: this.loadKnownPersonaDescriptors(),
 				})
 			: null;
 
-		for (const ws of this.cachedWorkspaces) {
+		for (const ws of commercialWorkspaces) {
 			const boardBySlug = new Map(ws.boards.map((b) => [b.slug, b]));
 			const coveredBoardSlugs = new Set<string>();
 
@@ -1372,12 +1510,14 @@ export class CrewService {
 			for (const turn of this.cachedMaestroStats.attributedTurns) {
 				const personaId = turn.personaId.trim().toLowerCase();
 				if (!personaId) continue;
+				if (!isCommercialWorkspace(turn.workspaceHash)) continue;
 				const localRunId = `tierC:stats:${turn.sessionId}:${turn.startTimeMs}:${personaId}`;
 				batch.push({
 					localRunId,
 					taskId: turn.sessionId,
 					idempotencyKey: localRunId,
 					personaId,
+					enclaveId: null,
 					workspaceHash: turn.workspaceHash,
 					workspaceLabel: turn.workspaceLabel,
 					effortId: null,
@@ -1423,25 +1563,33 @@ export class CrewService {
 		filter: { workspaceHash?: string; workspaceScope?: 'current' | 'all' } = {}
 	): UnifyCrewTelemetryOutput {
 		this.ensureCacheOpen();
-		if (!this.cachedLedger) {
-			this.cachedLedger = this.ledgerReader.readSnapshot();
-		}
+		const ledger = this.getLedgerForCompartment(null);
 		this.ensureFreshWorkspaceData();
+		const allowedWorkspaces = this.filterWorkspacesForCompartment(
+			this.cachedWorkspaces,
+			null,
+			ledger
+		);
+		const withheldHashes = this.collectWithheldRegulatedWorkspaceHashes(ledger);
+		const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap(ledger);
+
 		if (!this.cachedMaestroStats) {
-			const persistedAttributions = this.cacheDb.listSessionAttributions({ limit: 500 });
+			const persistedAttributions = this.cacheDb.isOpen()
+				? this.cacheDb.listSessionAttributions({ limit: 500 })
+				: [];
 			this.cachedMaestroStats = this.sessionTap.readStatsTelemetrySnapshot({
 				explicitAttributions: persistedAttributions,
 			});
 		}
-		this.syncLocalRunLedger();
+		this.syncLocalRunLedger(false, null);
 
 		const settings = this.readSettingsInternal();
 		const effectiveScope = filter.workspaceScope ?? settings.workspaceScope;
 		const defaultWsHash =
 			filter.workspaceHash ??
-			(effectiveScope === 'current' ? this.cachedWorkspaces[0]?.workspaceHash : undefined);
+			(effectiveScope === 'current' ? allowedWorkspaces[0]?.workspaceHash : undefined);
 
-		const wsInputs: UnifierWorkspaceInput[] = this.cachedWorkspaces.map((w) => ({
+		const wsInputs: UnifierWorkspaceInput[] = allowedWorkspaces.map((w) => ({
 			workspaceHash: w.workspaceHash,
 			workspaceLabel: w.workspaceLabel,
 			boards: w.boards,
@@ -1449,11 +1597,28 @@ export class CrewService {
 			sidecars: w.sidecars,
 		}));
 
+		const commercialMaestroStats = this.cachedMaestroStats
+			? {
+					...this.cachedMaestroStats,
+					attributedTurns: this.cachedMaestroStats.attributedTurns.filter((t) =>
+						this.isWorkspaceAllowedForCompartment(t.workspaceHash, null, wsEnclaveMeta)
+					),
+				}
+			: null;
+
+		const localRuns = this.cacheDb.isOpen()
+			? this.cacheDb.listLocalPersonaRuns({
+					limit: 500,
+					enclaveId: null,
+					excludeWorkspaceHashes: withheldHashes,
+				})
+			: [];
+
 		return unifyCrewTelemetry({
-			ledger: this.cachedLedger,
+			ledger,
 			workspaces: wsInputs,
-			maestroStats: this.cachedMaestroStats,
-			localRuns: this.cacheDb.listLocalPersonaRuns({ limit: 500 }),
+			maestroStats: commercialMaestroStats,
+			localRuns,
 			workspaceHash: defaultWsHash,
 			workspaceScope: effectiveScope,
 			allWorkspaces: effectiveScope === 'all',
@@ -1479,7 +1644,12 @@ export class CrewService {
 
 	private collectOptedInPluginPersonaEntries(): CrewPluginPersonaPackEntry[] {
 		const entries: CrewPluginPersonaPackEntry[] = [...this.getPluginPersonaPacks()];
-		const optInMap = new Map(this.cacheDb.listPersonaPackOptIns().map((row) => [row.packId, row]));
+		const optInMap = new Map(
+			(this.cacheDb.isOpen() ? this.cacheDb.listPersonaPackOptIns() : []).map((row) => [
+				row.packId,
+				row,
+			])
+		);
 		for (const source of this.getRegisteredPersonaPacks()) {
 			if (source.trustStatus === 'invalid') continue;
 			const optRow = optInMap.get(source.pack.id);
@@ -1511,7 +1681,10 @@ export class CrewService {
 		return entries;
 	}
 
-	private buildMergedRoster(filter: CrewRosterFilter = {}): CrewPersonaProfile[] {
+	private buildMergedRoster(
+		filter: CrewRosterFilter = {},
+		options: { skipSync?: boolean } = {}
+	): CrewPersonaProfile[] {
 		this.ensureCacheOpen();
 		const settings = this.readSettingsInternal();
 		const effectiveReposDir =
@@ -1526,33 +1699,65 @@ export class CrewService {
 		const effectiveScope = filter.workspaceScope ?? settings.workspaceScope;
 		const targetWorkspaceHash = (filter.workspaceHash ?? '').trim();
 
+		// Sync and attach real locally persisted VVU stats per agent (commercial compartment only)
+		const ledger = this.getLedgerForCompartment(null);
+		this.ensureFreshWorkspaceData();
+		const allowedWorkspaces = this.filterWorkspacesForCompartment(
+			this.cachedWorkspaces,
+			null,
+			ledger
+		);
+		const withheldHashes = this.collectWithheldRegulatedWorkspaceHashes(ledger);
+		const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap(ledger);
+
 		const engagedMap: Record<string, CrewEngagementStatus> = {};
 		for (const obs of this.sessionTap.getRecentObservations(50)) {
+			if (!this.isWorkspaceAllowedForCompartment(obs.workspaceHash, null, wsEnclaveMeta)) continue;
 			if (effectiveScope === 'current') {
 				if (!targetWorkspaceHash || obs.workspaceHash !== targetWorkspaceHash) continue;
 			}
 			engagedMap[obs.personaId] = 'engaged';
 		}
 
-		// Sync and attach real locally persisted VVU stats per agent (across runs & projects)
-		if (!this.cachedLedger) {
-			this.cachedLedger = this.ledgerReader.readSnapshot();
-		}
-		this.ensureFreshWorkspaceData();
-
 		const activeSidecars =
 			effectiveScope === 'current'
 				? targetWorkspaceHash
-					? (this.cachedWorkspaces.find((w) => w.workspaceHash === targetWorkspaceHash)?.sidecars ??
+					? (allowedWorkspaces.find((w) => w.workspaceHash === targetWorkspaceHash)?.sidecars ??
 						null)
 					: null
-				: (this.cachedWorkspaces[0]?.sidecars ?? null);
-		let profiles = this.rosterService.mergeRosterProfiles(registry.personas, {
-			scopeKey: targetWorkspaceHash || undefined,
-			defaultBanterLevel: settings.defaultBanterLevel,
-			engagedStatusByPersona: engagedMap,
-			sidecars: activeSidecars,
-		});
+				: (allowedWorkspaces[0]?.sidecars ?? null);
+
+		let profiles: CrewPersonaProfile[];
+		if (this.cacheDb.isOpen()) {
+			profiles = this.rosterService.mergeRosterProfiles(registry.personas, {
+				scopeKey: targetWorkspaceHash || undefined,
+				defaultBanterLevel: settings.defaultBanterLevel,
+				engagedStatusByPersona: engagedMap,
+				sidecars: activeSidecars,
+			});
+		} else {
+			const posture = extractReadOnlyPostureBadges(activeSidecars);
+			const activeSquadSet = new Set(
+				(activeSidecars?.crewConfig?.activeSquad ?? []).map((s) => s.trim().toLowerCase())
+			);
+			profiles = registry.personas.map((profile) => {
+				const hired =
+					activeSquadSet.size > 0
+						? activeSquadSet.has(profile.id)
+						: profile.hired || profile.installed;
+				const liveStatus = engagedMap[profile.id];
+				const engagementStatus: CrewEngagementStatus = !hired
+					? 'benched'
+					: (liveStatus ?? (hired ? 'hired' : 'idle'));
+				return {
+					...profile,
+					hired,
+					engagementStatus,
+					banterLevel: settings.defaultBanterLevel ?? profile.banterLevel,
+					rigorLevel: posture.rigorLevel,
+				};
+			});
+		}
 
 		// Resolve alter-ego-specific portraits AFTER merging persisted roster preferences so
 		// switching any persona between male/female alter-egos immediately updates avatarDataUrl
@@ -1564,18 +1769,30 @@ export class CrewService {
 		});
 
 		if (!this.cachedMaestroStats) {
-			const persistedAttributions = this.cacheDb.listSessionAttributions({ limit: 500 });
+			const persistedAttributions = this.cacheDb.isOpen()
+				? this.cacheDb.listSessionAttributions({ limit: 500 })
+				: [];
 			this.cachedMaestroStats = this.sessionTap.readStatsTelemetrySnapshot({
 				explicitAttributions: persistedAttributions,
 			});
 		}
-		this.syncLocalRunLedger();
-		const vvuByPersona =
-			effectiveScope === 'current'
+		if (!options.skipSync) {
+			this.syncLocalRunLedger(false, null);
+		}
+		const vvuByPersona = this.cacheDb.isOpen()
+			? effectiveScope === 'current'
 				? targetWorkspaceHash
-					? this.cacheDb.getPersonaVvuSummaryMap({ workspaceHash: targetWorkspaceHash })
+					? this.cacheDb.getPersonaVvuSummaryMap({
+							workspaceHash: targetWorkspaceHash,
+							enclaveId: null,
+							excludeWorkspaceHashes: withheldHashes,
+						})
 					: {}
-				: this.cacheDb.getPersonaVvuSummaryMap({});
+				: this.cacheDb.getPersonaVvuSummaryMap({
+						enclaveId: null,
+						excludeWorkspaceHashes: withheldHashes,
+					})
+			: {};
 		profiles = profiles.map((p) => ({
 			...p,
 			vvuStats: vvuByPersona[p.id.toLowerCase()] ?? {
@@ -1710,10 +1927,16 @@ export class CrewService {
 		roster: readonly CrewPersonaProfile[],
 		scope: { workspaceHash?: string; workspaceScope?: 'current' | 'all' }
 	): CrewDossierCollaborator[] {
+		const ledger = this.getLedgerForCompartment(null);
+		const allowedWorkspaces = this.filterWorkspacesForCompartment(
+			this.cachedWorkspaces,
+			null,
+			ledger
+		);
 		const targetWsHash =
 			scope.workspaceScope === 'all'
 				? null
-				: (scope.workspaceHash ?? this.cachedWorkspaces[0]?.workspaceHash ?? null);
+				: (scope.workspaceHash ?? allowedWorkspaces[0]?.workspaceHash ?? null);
 		const rosterById = new Map(roster.map((p) => [p.id.toLowerCase(), p]));
 		const stats = new Map<
 			string,
@@ -1752,7 +1975,7 @@ export class CrewService {
 			return null;
 		};
 
-		for (const ws of this.cachedWorkspaces) {
+		for (const ws of allowedWorkspaces) {
 			if (targetWsHash !== null && ws.workspaceHash !== targetWsHash) continue;
 			for (const board of ws.boards) {
 				const participantsOnBoard = new Set<string>();
@@ -1964,20 +2187,35 @@ export class CrewService {
 		this.requireCrew();
 		this.ensureCacheOpen();
 		this.ensureFreshWorkspaceData();
+		const ledger = this.getLedgerForCompartment(null);
+		return this.listTasksForCompartment(filter, null, ledger);
+	}
 
+	private listTasksForCompartment(
+		filter: CrewTasksFilter,
+		requestedEnclaveId: string | null,
+		ledger: CrewLedgerSnapshot | null
+	): CrewTaskSession[] {
+		const allowedWorkspaces = this.filterWorkspacesForCompartment(
+			this.cachedWorkspaces,
+			requestedEnclaveId,
+			ledger
+		);
 		const tasks: CrewTaskSession[] = [];
 		const settings = this.readSettingsInternal();
 		const scope = filter.workspaceScope ?? settings.workspaceScope;
 		const targetHash =
 			scope === 'all'
 				? null
-				: (filter.workspaceHash ?? this.cachedWorkspaces[0]?.workspaceHash ?? null);
+				: (filter.workspaceHash ?? allowedWorkspaces[0]?.workspaceHash ?? null);
 
 		const existingTasksById = new Map(
-			this.cacheDb.listTaskSessions({ limit: 500 }).map((row) => [row.taskId, row])
+			this.cacheDb.isOpen()
+				? this.cacheDb.listTaskSessions({ limit: 500 }).map((row) => [row.taskId, row])
+				: []
 		);
 		const knownPersonas = this.loadKnownPersonaDescriptors();
-		for (const ws of this.cachedWorkspaces) {
+		for (const ws of allowedWorkspaces) {
 			if (targetHash !== null && ws.workspaceHash !== targetHash) continue;
 			for (const board of ws.boards) {
 				const boardWave = ws.waveTelemetry.filter((e) => e.flashmobSlug === board.slug);
@@ -2090,34 +2328,36 @@ export class CrewService {
 							: 'UNVERIFIED',
 				};
 				tasks.push(taskObj);
-				try {
-					this.cacheDb.upsertTaskSession({
-						taskId: taskObj.taskId,
-						workspaceHash: taskObj.workspaceHash,
-						workspaceLabel: taskObj.workspaceLabel,
-						maestroSessionId: taskObj.maestroSessionId,
-						maestroTabId: taskObj.maestroTabId,
-						flashmobSlug: taskObj.flashmobSlug,
-						effortId: taskObj.effortId,
-						sourceKind: 'flashmob_telemetry',
-						title: taskObj.title,
-						promptPreview: taskObj.promptPreview,
-						status: taskObj.status,
-						progressPct: taskObj.progressPct,
-						engagedPersonasJson: JSON.stringify(taskObj.engagedPersonaIds),
-						graphSnapshotJson: '{}',
-						tokensInput: taskObj.tokensInput,
-						tokensOutput: taskObj.tokensOutput,
-						tokensCacheRead: taskObj.tokensCacheRead,
-						tokensCacheWrite: taskObj.tokensCacheWrite,
-						costUsd: taskObj.costUsd,
-						vvProduced: taskObj.vvProduced,
-						startedAtMs: taskObj.startedAtMs,
-						updatedAtMs: taskObj.updatedAtMs,
-						endedAtMs: taskObj.endedAtMs,
-					});
-				} catch {
-					// Best-effort local task session persistence
+				if (!this.readOnly && requestedEnclaveId === null && this.cacheDb.isOpen()) {
+					try {
+						this.cacheDb.upsertTaskSession({
+							taskId: taskObj.taskId,
+							workspaceHash: taskObj.workspaceHash,
+							workspaceLabel: taskObj.workspaceLabel,
+							maestroSessionId: taskObj.maestroSessionId,
+							maestroTabId: taskObj.maestroTabId,
+							flashmobSlug: taskObj.flashmobSlug,
+							effortId: taskObj.effortId,
+							sourceKind: 'flashmob_telemetry',
+							title: taskObj.title,
+							promptPreview: taskObj.promptPreview,
+							status: taskObj.status,
+							progressPct: taskObj.progressPct,
+							engagedPersonasJson: JSON.stringify(taskObj.engagedPersonaIds),
+							graphSnapshotJson: '{}',
+							tokensInput: taskObj.tokensInput,
+							tokensOutput: taskObj.tokensOutput,
+							tokensCacheRead: taskObj.tokensCacheRead,
+							tokensCacheWrite: taskObj.tokensCacheWrite,
+							costUsd: taskObj.costUsd,
+							vvProduced: taskObj.vvProduced,
+							startedAtMs: taskObj.startedAtMs,
+							updatedAtMs: taskObj.updatedAtMs,
+							endedAtMs: taskObj.endedAtMs,
+						});
+					} catch {
+						// Best-effort local task session persistence
+					}
 				}
 			}
 		}
@@ -2133,7 +2373,21 @@ export class CrewService {
 		this.requireCrew();
 		this.ensureCacheOpen();
 		this.ensureFreshWorkspaceData();
-		for (const ws of this.cachedWorkspaces) {
+		const ledger = this.getLedgerForCompartment(null);
+		return this.getTaskGraphForCompartment(req, null, ledger);
+	}
+
+	private getTaskGraphForCompartment(
+		req: CrewTaskGraphRequest,
+		requestedEnclaveId: string | null,
+		ledger: CrewLedgerSnapshot | null
+	): CrewGraphModel | null {
+		const allowedWorkspaces = this.filterWorkspacesForCompartment(
+			this.cachedWorkspaces,
+			requestedEnclaveId,
+			ledger
+		);
+		for (const ws of allowedWorkspaces) {
 			for (const board of ws.boards) {
 				const candidateTaskId = `${ws.workspaceHash}:${board.slug}`;
 				if (
@@ -2278,8 +2532,15 @@ export class CrewService {
 				resolvedFlashmobSlug = matchedTask.flashmobSlug ?? null;
 				if (!resolvedWorkspaceHash) resolvedWorkspaceHash = matchedTask.workspaceHash;
 			}
+			const commercialLedger = this.getLedgerForCompartment(null);
+			const withheldHashes = this.collectWithheldRegulatedWorkspaceHashes(commercialLedger);
 			const matchingRuns = this.cacheDb
-				.listLocalPersonaRuns({ personaId: personaId.trim().toLowerCase(), limit: 50 })
+				.listLocalPersonaRuns({
+					personaId: personaId.trim().toLowerCase(),
+					enclaveId: null,
+					excludeWorkspaceHashes: withheldHashes,
+					limit: 50,
+				})
 				.filter((r) => r.taskId === trimmedTaskId || r.effortId === trimmedTaskId);
 			if (matchingRuns.length > 0) {
 				if (!resolvedTaskTitle && matchingRuns[0].effortLabel) {
@@ -2886,16 +3147,25 @@ export class CrewService {
 	getMeter(req: CrewMeterRequest = {}): CrewMeterSnapshot {
 		this.requireCrew();
 		this.ensureCacheOpen();
+		const ledger = this.getLedgerForCompartment(null);
+		const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap(ledger);
 		const filterWorkspace = req.workspaceScope === 'all' ? undefined : req.workspaceId;
-		const meters = this.anomalyWatchdog.getMeters({
-			workspaceId: filterWorkspace,
-			personaId: req.personaId,
-		});
-		const alerts = this.anomalyWatchdog.getAlerts({
-			workspaceId: filterWorkspace,
-			personaId: req.personaId,
-			includeAcknowledged: req.includeAcknowledged === true,
-		});
+		const meters = this.anomalyWatchdog
+			.getMeters({
+				workspaceId: filterWorkspace,
+				personaId: req.personaId,
+			})
+			.filter((m) => this.isWorkspaceAllowedForCompartment(m.workspaceId, null, wsEnclaveMeta));
+		const alerts = this.anomalyWatchdog
+			.getAlerts({
+				workspaceId: filterWorkspace,
+				personaId: req.personaId,
+				includeAcknowledged: req.includeAcknowledged === true,
+			})
+			.filter(
+				(a) =>
+					!a.enclaveId && this.isWorkspaceAllowedForCompartment(a.workspaceId, null, wsEnclaveMeta)
+			);
 		return this.scrub(
 			{
 				meters,
@@ -2974,7 +3244,11 @@ export class CrewService {
 		return samples;
 	}
 
-	private collectPushbackItems(req: CrewPushbackListRequest = {}): CrewPushbackItem[] {
+	private collectPushbackItems(
+		req: CrewPushbackListRequest = {},
+		requestedEnclaveId: string | null = null,
+		ledgerOverride?: CrewLedgerSnapshot | null
+	): CrewPushbackItem[] {
 		const settings = this.readSettingsInternal();
 		const effectiveScope = req.workspaceScope ?? settings.workspaceScope;
 		const targetWs = (req.workspaceHash ?? '').trim();
@@ -2983,12 +3257,18 @@ export class CrewService {
 		if (effectiveScope === 'current' && !targetWs) {
 			return [];
 		}
+		const ledger = ledgerOverride ?? this.getLedgerForCompartment(requestedEnclaveId);
+		const allowedWorkspaces = this.filterWorkspacesForCompartment(
+			this.cachedWorkspaces,
+			requestedEnclaveId,
+			ledger
+		);
 		const items: CrewPushbackItem[] = [];
 		const handleResolverCtx = buildCrewHandleResolverContext({
 			knownPersonas: this.loadKnownPersonaDescriptors(),
 		});
 
-		for (const ws of this.cachedWorkspaces) {
+		for (const ws of allowedWorkspaces) {
 			if (effectiveScope === 'current' && ws.workspaceHash !== targetWs) continue;
 			for (const board of ws.boards) {
 				const taskId = `${ws.workspaceHash}:${board.slug}`;
@@ -3029,7 +3309,7 @@ export class CrewService {
 						resolvedPersona ?? (isValidCrewPersonaId(rawFrom) ? rawFrom : 'edgelord');
 
 					const journal = this.cacheDb.isOpen()
-						? this.cacheDb.getLatestDecisionForPushback(pushbackId)
+						? this.cacheDb.getLatestDecisionForPushback(pushbackId, ws.workspaceHash)
 						: null;
 					const status: CrewPushbackStatus = journal
 						? journal.action === 'approve'
@@ -3134,21 +3414,19 @@ export class CrewService {
 	// Phase 7 Local Analytics, Diff Attribution & Trophy Case (CP-08-03)
 	// -----------------------------------------------------------------------
 
-	private ensureAnalyticsInputsLoaded(enclaveId?: string | null): void {
+	private ensureAnalyticsInputsLoaded(enclaveId?: string | null): CrewLedgerSnapshot {
 		this.ensureCacheOpen();
-		if (
-			!this.cachedLedger ||
-			(enclaveId !== undefined && this.cachedLedger.activeEnclaveId !== (enclaveId ?? null))
-		) {
-			this.cachedLedger = this.ledgerReader.readSnapshot({ enclaveId: enclaveId ?? null });
-		}
+		const ledger = this.getLedgerForCompartment(enclaveId ?? null);
 		this.ensureFreshWorkspaceData();
 		if (!this.cachedMaestroStats) {
-			const persistedAttributions = this.cacheDb.listSessionAttributions({ limit: 500 });
+			const persistedAttributions = this.cacheDb.isOpen()
+				? this.cacheDb.listSessionAttributions({ limit: 500 })
+				: [];
 			this.cachedMaestroStats = this.sessionTap.readStatsTelemetrySnapshot({
 				explicitAttributions: persistedAttributions,
 			});
 		}
+		return ledger;
 	}
 
 	/**
@@ -3221,35 +3499,55 @@ export class CrewService {
 	 */
 	getEfficiencyQuadrant(req: CrewAnalyticsRequest = {}): CrewQuadrantReport {
 		this.requireCrew();
-		this.ensureAnalyticsInputsLoaded(req.enclaveId ?? null);
+		const requestedEnclaveId = req.enclaveId?.trim() || null;
+		const ledger = this.ensureAnalyticsInputsLoaded(requestedEnclaveId);
+		const allowedWorkspaces = this.filterWorkspacesForCompartment(
+			this.cachedWorkspaces,
+			requestedEnclaveId,
+			ledger
+		);
 
 		const settings = this.readSettingsInternal();
 		const workspaceScope =
 			req.allWorkspaces === true
 				? 'all'
 				: (req.workspaceScope ?? settings.workspaceScope ?? 'current');
-		const defaultWsHash = this.cachedWorkspaces[0]?.workspaceHash ?? null;
+		const defaultWsHash = allowedWorkspaces[0]?.workspaceHash ?? null;
 		const workspaceHash = workspaceScope === 'all' ? null : (req.workspaceHash ?? defaultWsHash);
 
 		const catalog = new Map<string, { displayName: string; squad: string }>();
-		for (const p of this.buildMergedRoster({})) {
+		for (const p of this.buildMergedRoster({}, { skipSync: true })) {
 			catalog.set(p.id, { displayName: p.displayName, squad: p.squad });
 		}
 
+		const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap(ledger);
+		const scopedMaestroStats = this.cachedMaestroStats
+			? {
+					...this.cachedMaestroStats,
+					attributedTurns: this.cachedMaestroStats.attributedTurns.filter((t) =>
+						this.isWorkspaceAllowedForCompartment(
+							t.workspaceHash,
+							requestedEnclaveId,
+							wsEnclaveMeta
+						)
+					),
+				}
+			: null;
+
 		return computeEfficiencyQuadrant({
-			ledger: this.cachedLedger,
-			workspaces: this.cachedWorkspaces.map((w) => ({
+			ledger,
+			workspaces: allowedWorkspaces.map((w) => ({
 				workspaceHash: w.workspaceHash,
 				workspaceLabel: w.workspaceLabel,
 				boards: w.boards,
 				waveTelemetry: w.waveTelemetry,
 			})),
-			maestroStats: this.cachedMaestroStats,
+			maestroStats: scopedMaestroStats,
 			personaCatalog: catalog,
 			workspaceHash,
 			workspaceScope,
 			allWorkspaces: req.allWorkspaces === true,
-			enclaveId: req.enclaveId ?? null,
+			enclaveId: requestedEnclaveId,
 			horizon: req.horizon ?? '1m',
 			windowMode: req.windowMode ?? settings.defaultWindowMode ?? 'rolling',
 			sanitized: req.sanitized === true,
@@ -3262,19 +3560,25 @@ export class CrewService {
 	 */
 	getChemistryMatrix(req: CrewAnalyticsRequest = {}): CrewChemistryReport {
 		this.requireCrew();
-		this.ensureAnalyticsInputsLoaded(req.enclaveId ?? null);
+		const requestedEnclaveId = req.enclaveId?.trim() || null;
+		const ledger = this.ensureAnalyticsInputsLoaded(requestedEnclaveId);
+		const allowedWorkspaces = this.filterWorkspacesForCompartment(
+			this.cachedWorkspaces,
+			requestedEnclaveId,
+			ledger
+		);
 
 		const settings = this.readSettingsInternal();
 		const workspaceScope =
 			req.allWorkspaces === true
 				? 'all'
 				: (req.workspaceScope ?? settings.workspaceScope ?? 'current');
-		const defaultWsHash = this.cachedWorkspaces[0]?.workspaceHash ?? null;
+		const defaultWsHash = allowedWorkspaces[0]?.workspaceHash ?? null;
 		const workspaceHash = workspaceScope === 'all' ? null : (req.workspaceHash ?? defaultWsHash);
 
 		return computeChemistryMatrix({
-			ledger: this.cachedLedger,
-			workspaces: this.cachedWorkspaces.map((w) => ({
+			ledger,
+			workspaces: allowedWorkspaces.map((w) => ({
 				workspaceHash: w.workspaceHash,
 				workspaceLabel: w.workspaceLabel,
 				boards: w.boards,
@@ -3283,7 +3587,7 @@ export class CrewService {
 			workspaceHash,
 			workspaceScope,
 			allWorkspaces: req.allWorkspaces === true,
-			enclaveId: req.enclaveId ?? null,
+			enclaveId: requestedEnclaveId,
 			horizon: req.horizon ?? '1m',
 			windowMode: req.windowMode ?? settings.defaultWindowMode ?? 'rolling',
 			sanitized: req.sanitized === true,
@@ -3296,20 +3600,26 @@ export class CrewService {
 	 */
 	getTrophyCase(req: CrewTrophiesRequest): CrewTrophyCase {
 		this.requireCrew();
-		this.ensureAnalyticsInputsLoaded(req.enclaveId ?? null);
+		const requestedEnclaveId = req.enclaveId?.trim() || null;
+		const ledger = this.ensureAnalyticsInputsLoaded(requestedEnclaveId);
+		const allowedWorkspaces = this.filterWorkspacesForCompartment(
+			this.cachedWorkspaces,
+			requestedEnclaveId,
+			ledger
+		);
 
 		const settings = this.readSettingsInternal();
 		const workspaceScope =
 			req.allWorkspaces === true
 				? 'all'
 				: (req.workspaceScope ?? settings.workspaceScope ?? 'current');
-		const defaultWsHash = this.cachedWorkspaces[0]?.workspaceHash ?? null;
+		const defaultWsHash = allowedWorkspaces[0]?.workspaceHash ?? null;
 		const workspaceHash = workspaceScope === 'all' ? null : (req.workspaceHash ?? defaultWsHash);
 
 		return evaluatePersonaTrophyCase({
 			personaId: req.personaId,
-			ledger: this.cachedLedger,
-			workspaces: this.cachedWorkspaces.map((w) => ({
+			ledger,
+			workspaces: allowedWorkspaces.map((w) => ({
 				workspaceHash: w.workspaceHash,
 				workspaceLabel: w.workspaceLabel,
 				boards: w.boards,
@@ -3318,7 +3628,7 @@ export class CrewService {
 			workspaceHash,
 			workspaceScope,
 			allWorkspaces: req.allWorkspaces === true,
-			enclaveId: req.enclaveId ?? null,
+			enclaveId: requestedEnclaveId,
 			sanitized: req.sanitized === true,
 			nowMs: this.now(),
 		});
@@ -3352,16 +3662,15 @@ export class CrewService {
 		return parts.join('|');
 	}
 
-	private buildWorkspaceEnclaveMetaMap(): Map<
-		string,
-		{ enclaveId: string | null; compliancePosture: string | null }
-	> {
-		const teamById = new Map((this.cachedLedger?.teams ?? []).map((t) => [t.teamId, t]));
+	private buildWorkspaceEnclaveMetaMap(
+		ledger: CrewLedgerSnapshot | null = this.cachedLedger
+	): Map<string, { enclaveId: string | null; compliancePosture: string | null }> {
+		const teamById = new Map((ledger?.teams ?? []).map((t) => [t.teamId, t]));
 		const wsEnclaveMeta = new Map<
 			string,
 			{ enclaveId: string | null; compliancePosture: string | null }
 		>();
-		for (const effort of this.cachedLedger?.efforts ?? []) {
+		for (const effort of ledger?.efforts ?? []) {
 			const team = effort.teamId ? teamById.get(effort.teamId) : undefined;
 			const effEnclave = effort.enclaveId ?? team?.enclaveId ?? null;
 			const effPosture = team?.compliancePosture ?? null;
@@ -3377,7 +3686,7 @@ export class CrewService {
 				}
 			}
 		}
-		for (const withheldHash of this.cachedLedger?.withheldRegulatedWorkspaceHashes ?? []) {
+		for (const withheldHash of ledger?.withheldRegulatedWorkspaceHashes ?? []) {
 			const clean = withheldHash.trim().toLowerCase().slice(0, 16);
 			if (!clean || wsEnclaveMeta.has(clean)) continue;
 			wsEnclaveMeta.set(clean, {
@@ -3399,12 +3708,9 @@ export class CrewService {
 			if (workspaceScope === 'current' && workspaceHash && ws.workspaceHash !== workspaceHash) {
 				continue;
 			}
-			const meta = wsEnclaveMeta.get(ws.workspaceHash) ??
-				wsEnclaveMeta.get(ws.workspaceHash.trim().toLowerCase().slice(0, 16)) ?? {
-					enclaveId: null,
-					compliancePosture: null,
-				};
-			if (!isCompartmentAllowed(meta, requestedEnclaveId)) {
+			if (
+				!this.isWorkspaceAllowedForCompartment(ws.workspaceHash, requestedEnclaveId, wsEnclaveMeta)
+			) {
 				continue;
 			}
 			scopedWorkspaces.push(ws);
@@ -3421,14 +3727,20 @@ export class CrewService {
 	getModelEfficacyReport(options: CrewModelEfficacyRequest = {}): CrewModelEfficacyReport {
 		this.requireCrew();
 		const requestedEnclaveId = options.enclaveId?.trim() || null;
-		this.ensureAnalyticsInputsLoaded(requestedEnclaveId);
+		const ledger = this.ensureAnalyticsInputsLoaded(requestedEnclaveId);
 
 		const settings = this.readSettingsInternal();
 		const workspaceScope =
 			options.allWorkspaces === true
 				? 'all'
 				: (options.workspaceScope ?? settings.workspaceScope ?? 'current');
-		const defaultWsHash = this.cachedWorkspaces[0]?.workspaceHash ?? null;
+		const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap(ledger);
+		const compartmentWorkspaces = this.filterWorkspacesForCompartment(
+			this.cachedWorkspaces,
+			requestedEnclaveId,
+			ledger
+		);
+		const defaultWsHash = compartmentWorkspaces[0]?.workspaceHash ?? null;
 		const workspaceHash =
 			workspaceScope === 'all' ? null : (options.workspaceHash ?? defaultWsHash);
 		const horizon = options.horizon ?? 'all';
@@ -3436,7 +3748,6 @@ export class CrewService {
 		const groupVersions = options.groupVersions ?? true;
 		const configDir = this.resolveEffectiveConfigDir();
 
-		const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap();
 		const scopedWorkspaces = this.collectScopedWorkspacesForModelEfficacy(
 			workspaceScope,
 			workspaceHash,
@@ -3583,7 +3894,19 @@ export class CrewService {
 	updateModelProfile(req: CrewModelProfilePatchRequest): CrewModelProfileMutationReceipt {
 		this.requireCrew();
 		const configDir = this.resolveEffectiveConfigDir();
-		const receipt = writeUserModelProfilePatch(configDir, req.modelKey, req.patch);
+		const hasOptions = req.replace !== undefined || req.expectedUpdatedAt !== undefined;
+		const writeFn = writeUserModelProfilePatch as (
+			dir: string,
+			key: string,
+			patch: CrewModelProfilePatchRequest['patch'],
+			options?: { replace?: boolean; expectedUpdatedAt?: string | null }
+		) => CrewModelProfileMutationReceipt;
+		const receipt = hasOptions
+			? writeFn(configDir, req.modelKey, req.patch, {
+					replace: req.replace,
+					expectedUpdatedAt: req.expectedUpdatedAt,
+				})
+			: writeUserModelProfilePatch(configDir, req.modelKey, req.patch);
 		this.cachedModelEfficacy = null;
 		this.scheduleDelta({ kind: 'snapshot' });
 		return this.scrub(receipt, false);
@@ -3612,37 +3935,99 @@ export class CrewService {
 	 */
 	async getStandupDigest(req: CrewStandupDigestRequest = {}): Promise<CrewStandupDigest> {
 		this.requireCrew();
-		this.ensureAnalyticsInputsLoaded(req.enclaveId ?? null);
+		const requestedEnclaveId = req.enclaveId?.trim() || null;
+		const ledger = this.ensureAnalyticsInputsLoaded(requestedEnclaveId);
+		const allowedWorkspaces = this.filterWorkspacesForCompartment(
+			this.cachedWorkspaces,
+			requestedEnclaveId,
+			ledger
+		);
+		const withheldHashes =
+			requestedEnclaveId === null
+				? this.collectWithheldRegulatedWorkspaceHashes(ledger)
+				: undefined;
+		const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap(ledger);
 
 		const settings = this.readSettingsInternal();
 		const workspaceScope =
 			req.allWorkspaces === true
 				? 'all'
 				: (req.workspaceScope ?? settings.workspaceScope ?? 'current');
-		const defaultWsHash = this.cachedWorkspaces[0]?.workspaceHash ?? null;
+		const defaultWsHash = allowedWorkspaces[0]?.workspaceHash ?? null;
 		const workspaceHash = workspaceScope === 'all' ? null : (req.workspaceHash ?? defaultWsHash);
 
-		const tasks = this.listTasks({
-			workspaceHash: workspaceHash ?? undefined,
-			workspaceScope,
-			limit: 50,
-		});
-		const pushbacks = this.listPushbacks({
-			workspaceHash: workspaceHash ?? undefined,
-			workspaceScope,
-			includeResolved: true,
-		});
-		const meterSnapshot = this.getMeter({
-			workspaceId: workspaceHash ?? undefined,
-			workspaceScope,
+		const tasks = this.listTasksForCompartment(
+			{
+				workspaceHash: workspaceHash ?? undefined,
+				workspaceScope,
+				limit: 50,
+			},
+			requestedEnclaveId,
+			ledger
+		);
+		const pushbacks = this.scrub(
+			this.collectPushbackItems(
+				{
+					workspaceHash: workspaceHash ?? undefined,
+					workspaceScope,
+					includeResolved: true,
+				},
+				requestedEnclaveId,
+				ledger
+			),
+			false
+		);
+		const rawAlerts = this.anomalyWatchdog.getAlerts({
+			workspaceId: workspaceScope === 'all' ? undefined : (workspaceHash ?? undefined),
 			includeAcknowledged: false,
 		});
+		const scopedAlerts = this.scrub(
+			rawAlerts.filter((alert) => {
+				if (requestedEnclaveId === null) {
+					return (
+						!alert.enclaveId &&
+						this.isWorkspaceAllowedForCompartment(alert.workspaceId, null, wsEnclaveMeta)
+					);
+				}
+				return (
+					alert.enclaveId === requestedEnclaveId ||
+					this.isWorkspaceAllowedForCompartment(
+						alert.workspaceId,
+						requestedEnclaveId,
+						wsEnclaveMeta
+					)
+				);
+			}),
+			false
+		);
 		const graphs: CrewGraphModel[] = [];
 		for (const t of tasks.slice(0, 12)) {
-			const g = this.getTaskGraph({ taskId: t.taskId, sanitized: req.sanitized === true });
+			const g = this.getTaskGraphForCompartment(
+				{ taskId: t.taskId, sanitized: req.sanitized === true },
+				requestedEnclaveId,
+				ledger
+			);
 			if (g) graphs.push(g);
 		}
-		const localRuns = this.cacheDb.listLocalPersonaRuns({ limit: 500 });
+		const localRuns = this.cacheDb.isOpen()
+			? this.cacheDb.listLocalPersonaRuns({
+					limit: 500,
+					enclaveId: requestedEnclaveId,
+					excludeWorkspaceHashes: withheldHashes,
+				})
+			: [];
+		const scopedMaestroStats = this.cachedMaestroStats
+			? {
+					...this.cachedMaestroStats,
+					attributedTurns: this.cachedMaestroStats.attributedTurns.filter((t) =>
+						this.isWorkspaceAllowedForCompartment(
+							t.workspaceHash,
+							requestedEnclaveId,
+							wsEnclaveMeta
+						)
+					),
+				}
+			: null;
 
 		return generateStandupDigest({
 			days: req.days,
@@ -3651,21 +4036,21 @@ export class CrewService {
 			workspaceHash,
 			workspaceScope,
 			allWorkspaces: req.allWorkspaces === true,
-			enclaveId: req.enclaveId ?? null,
+			enclaveId: requestedEnclaveId,
 			nowMs: this.now(),
-			ledger: this.cachedLedger,
-			workspaces: this.cachedWorkspaces.map((w) => ({
+			ledger,
+			workspaces: allowedWorkspaces.map((w) => ({
 				workspaceHash: w.workspaceHash,
 				workspaceLabel: w.workspaceLabel,
 				boards: w.boards,
 				waveTelemetry: w.waveTelemetry,
 				sidecars: w.sidecars,
 			})),
-			maestroStats: this.cachedMaestroStats,
+			maestroStats: scopedMaestroStats,
 			localRuns,
 			tasks,
 			pushbacks,
-			watchdogAlerts: meterSnapshot.alerts,
+			watchdogAlerts: scopedAlerts,
 			graphs,
 			aiPolishDeps: this.standupAiPolishDeps,
 		});
@@ -3677,7 +4062,12 @@ export class CrewService {
 	 */
 	exportDagAsPlaybook(req: CrewPlaybookExportRequest): CrewPlaybookExportReceipt {
 		this.requireCrew();
-		this.ensureAnalyticsInputsLoaded();
+		const ledger = this.ensureAnalyticsInputsLoaded(null);
+		const allowedWorkspaces = this.filterWorkspacesForCompartment(
+			this.cachedWorkspaces,
+			null,
+			ledger
+		);
 
 		const tasks = this.listTasks({ workspaceScope: 'all', limit: 200 });
 		const task = tasks.find((t) => t.taskId === req.taskId) ?? null;
@@ -3687,7 +4077,7 @@ export class CrewService {
 
 		let matchingBoard: ParsedFlashMobBoard | null = null;
 		if (task?.flashmobSlug) {
-			for (const ws of this.cachedWorkspaces) {
+			for (const ws of allowedWorkspaces) {
 				const found = ws.boards.find((b) => b.slug === task.flashmobSlug);
 				if (found) {
 					matchingBoard = found;
@@ -3713,16 +4103,45 @@ export class CrewService {
 	 */
 	exportExecutiveReview(req: CrewExecutiveReviewRequest = {}): CrewExecutiveReview {
 		this.requireCrew();
-		this.ensureAnalyticsInputsLoaded(req.enclaveId ?? null);
+		const requestedEnclaveId = req.enclaveId?.trim() || null;
+		const ledger = this.ensureAnalyticsInputsLoaded(requestedEnclaveId);
+		const allowedWorkspaces = this.filterWorkspacesForCompartment(
+			this.cachedWorkspaces,
+			requestedEnclaveId,
+			ledger
+		);
+		const withheldHashes =
+			requestedEnclaveId === null
+				? this.collectWithheldRegulatedWorkspaceHashes(ledger)
+				: undefined;
+		const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap(ledger);
 
 		const settings = this.readSettingsInternal();
 		const workspaceScope =
 			req.allWorkspaces === true
 				? 'all'
 				: (req.workspaceScope ?? settings.workspaceScope ?? 'current');
-		const defaultWsHash = this.cachedWorkspaces[0]?.workspaceHash ?? null;
+		const defaultWsHash = allowedWorkspaces[0]?.workspaceHash ?? null;
 		const workspaceHash = workspaceScope === 'all' ? null : (req.workspaceHash ?? defaultWsHash);
-		const localRuns = this.cacheDb.listLocalPersonaRuns({ limit: 500 });
+		const localRuns = this.cacheDb.isOpen()
+			? this.cacheDb.listLocalPersonaRuns({
+					limit: 500,
+					enclaveId: requestedEnclaveId,
+					excludeWorkspaceHashes: withheldHashes,
+				})
+			: [];
+		const scopedMaestroStats = this.cachedMaestroStats
+			? {
+					...this.cachedMaestroStats,
+					attributedTurns: this.cachedMaestroStats.attributedTurns.filter((t) =>
+						this.isWorkspaceAllowedForCompartment(
+							t.workspaceHash,
+							requestedEnclaveId,
+							wsEnclaveMeta
+						)
+					),
+				}
+			: null;
 
 		return generateExecutiveReview({
 			horizon: req.horizon ?? '1q',
@@ -3732,17 +4151,17 @@ export class CrewService {
 			workspaceHash,
 			workspaceScope,
 			allWorkspaces: req.allWorkspaces === true,
-			enclaveId: req.enclaveId ?? null,
+			enclaveId: requestedEnclaveId,
 			allowEnclaveSanitized: req.allowEnclaveSanitized === true,
 			nowMs: this.now(),
-			ledger: this.cachedLedger,
-			workspaces: this.cachedWorkspaces.map((w) => ({
+			ledger,
+			workspaces: allowedWorkspaces.map((w) => ({
 				workspaceHash: w.workspaceHash,
 				workspaceLabel: w.workspaceLabel,
 				boards: w.boards,
 				waveTelemetry: w.waveTelemetry,
 			})),
-			maestroStats: this.cachedMaestroStats,
+			maestroStats: scopedMaestroStats,
 			localRuns,
 		});
 	}
@@ -3754,19 +4173,50 @@ export class CrewService {
 	 */
 	exportYearbook(req: CrewYearbookRequest = {}): CrewYearbookCard {
 		this.requireCrew();
-		this.ensureAnalyticsInputsLoaded(req.enclaveId ?? null);
+		const requestedEnclaveId = req.enclaveId?.trim() || null;
+		const ledger = this.ensureAnalyticsInputsLoaded(requestedEnclaveId);
+		const allowedWorkspaces = this.filterWorkspacesForCompartment(
+			this.cachedWorkspaces,
+			requestedEnclaveId,
+			ledger
+		);
+		const withheldHashes =
+			requestedEnclaveId === null
+				? this.collectWithheldRegulatedWorkspaceHashes(ledger)
+				: undefined;
+		const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap(ledger);
 
 		const settings = this.readSettingsInternal();
 		const workspaceScope =
 			req.allWorkspaces === true
 				? 'all'
 				: (req.workspaceScope ?? settings.workspaceScope ?? 'current');
-		const defaultWsHash = this.cachedWorkspaces[0]?.workspaceHash ?? null;
+		const defaultWsHash = allowedWorkspaces[0]?.workspaceHash ?? null;
 		const workspaceHash = workspaceScope === 'all' ? null : (req.workspaceHash ?? defaultWsHash);
-		const localRuns = this.cacheDb.listLocalPersonaRuns({ limit: 500 });
-		const banterHistory = this.cacheDb.listBanterHistory(undefined, 100);
+		const localRuns = this.cacheDb.isOpen()
+			? this.cacheDb.listLocalPersonaRuns({
+					limit: 500,
+					enclaveId: requestedEnclaveId,
+					excludeWorkspaceHashes: withheldHashes,
+				})
+			: [];
+		const banterHistory = this.cacheDb.isOpen()
+			? this.cacheDb.listBanterHistory(undefined, 100)
+			: [];
 		const includeBlooper =
 			req.includeBlooper !== undefined ? req.includeBlooper : settings.defaultBanterLevel !== 'off';
+		const scopedMaestroStats = this.cachedMaestroStats
+			? {
+					...this.cachedMaestroStats,
+					attributedTurns: this.cachedMaestroStats.attributedTurns.filter((t) =>
+						this.isWorkspaceAllowedForCompartment(
+							t.workspaceHash,
+							requestedEnclaveId,
+							wsEnclaveMeta
+						)
+					),
+				}
+			: null;
 
 		return generateYearbookCard({
 			horizon: req.horizon ?? '1q',
@@ -3778,17 +4228,17 @@ export class CrewService {
 			workspaceHash,
 			workspaceScope,
 			allWorkspaces: req.allWorkspaces === true,
-			enclaveId: req.enclaveId ?? null,
+			enclaveId: requestedEnclaveId,
 			allowEnclaveSanitized: req.allowEnclaveSanitized === true,
 			nowMs: this.now(),
-			ledger: this.cachedLedger,
-			workspaces: this.cachedWorkspaces.map((w) => ({
+			ledger,
+			workspaces: allowedWorkspaces.map((w) => ({
 				workspaceHash: w.workspaceHash,
 				workspaceLabel: w.workspaceLabel,
 				boards: w.boards,
 				waveTelemetry: w.waveTelemetry,
 			})),
-			maestroStats: this.cachedMaestroStats,
+			maestroStats: scopedMaestroStats,
 			localRuns,
 			banterHistory,
 		});
@@ -3936,9 +4386,19 @@ export class CrewService {
 		} = {}
 	): Record<string, unknown> {
 		this.requireCrew();
-		const tasks = this.listTasks({ limit: options.maxTasks ?? 16 });
-		const roster = options.includeRoster === false ? [] : this.buildMergedRoster();
-		const meter = this.getMeter({ includeAcknowledged: false });
+		const ledger = this.getLedgerForCompartment(null);
+		const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap(ledger);
+		const tasks = this.listTasks({ limit: options.maxTasks ?? 16, workspaceScope: 'all' });
+		const roster =
+			options.includeRoster === false
+				? []
+				: this.buildMergedRoster({ workspaceScope: 'all' }, { skipSync: this.readOnly });
+		const meter = this.getMeter({ includeAcknowledged: false, workspaceScope: 'all' });
+		const commercialAlerts = meter.alerts.filter(
+			(alert) =>
+				!alert.enclaveId &&
+				this.isWorkspaceAllowedForCompartment(alert.workspaceId, null, wsEnclaveMeta)
+		);
 		const graphsByTaskId: Record<string, CrewGraphModel> = {};
 		for (const task of tasks.slice(0, 8)) {
 			const graph = this.getTaskGraph({ taskId: task.taskId, sanitized: true });
@@ -3949,7 +4409,7 @@ export class CrewService {
 		return buildLocalCrewMirrorEgressPayload({
 			tasks,
 			roster,
-			alerts: meter.alerts,
+			alerts: commercialAlerts,
 			graphsByTaskId,
 			maxTasks: options.maxTasks,
 			includeRoster: options.includeRoster,

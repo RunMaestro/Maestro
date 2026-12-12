@@ -336,4 +336,32 @@ describe('CrewRegistryReader (Source A2 Ingestor)', () => {
 		const packPersona = snap.personas.find((p) => p.id === 'oversized_pack_persona');
 		expect(packPersona?.avatarDataUrl).toMatch(/^data:image\/svg\+xml;base64,/);
 	});
+
+	it('reads only own keys from portrait and alias lookup tables (never throws on constructor/toString persona IDs)', () => {
+		const reposDir = path.join(tempDir, 'repos');
+		const ctorAssets = path.join(reposDir, 'constructor', 'assets');
+		fs.mkdirSync(ctorAssets, { recursive: true });
+		fs.writeFileSync(path.join(ctorAssets, 'logo.png'), TINY_PNG_BYTES);
+
+		const personasDir = path.join(tempDir, 'registry', 'personas');
+		fs.mkdirSync(personasDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(personasDir, 'constructor.json'),
+			JSON.stringify({
+				id: 'constructor',
+				handle: 'constructor',
+				displayName: 'Constructor Persona',
+				alterEgos: [{ id: 'toString', name: 'toString' }],
+			}),
+			'utf8'
+		);
+
+		const snap = readCrewRegistry({
+			configDirOverride: tempDir,
+			reposDir,
+		});
+		const ctorPersona = snap.personas.find((p) => p.id === 'constructor');
+		expect(ctorPersona).toBeDefined();
+		expect(ctorPersona?.avatarDataUrl).toMatch(/^data:image\/png;base64,/);
+	});
 });

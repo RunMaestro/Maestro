@@ -703,4 +703,128 @@ describe('ME-01-03: Pure $0 Model Efficacy Analytics Engine', () => {
 			}
 		}
 	});
+
+	it('computes true 50th-percentile median latency, calculates vvuPerDollar strictly from priced runs, and scopes sessionFootprint before aggregation', () => {
+		// 1. Median of [1000, 2000, 9000] MUST be 2000 (50th percentile), NOT 1000
+		const medCell = summarizeModelWorkCell('claude-sonnet-4-6', 'software-dev', [
+			makeRun({ runId: 'm1', wallClockMs: 9000 }),
+			makeRun({ runId: 'm2', wallClockMs: 1000 }),
+			makeRun({ runId: 'm3', wallClockMs: 2000 }),
+		])!;
+		expect(medCell.medianMs).toBe(2000);
+
+		// 2. vvuPerDollar MUST exclude unpriced runs' VVU from numerator while keeping totalVvu for display
+		const vvuCell = summarizeModelWorkCell('claude-sonnet-4-6', 'software-dev', [
+			makeRun({ runId: 'v1', costUsd: 1.0, pricingKnown: true, vvu: 5.0, success: true }),
+			makeRun({ runId: 'v2', costUsd: 0, pricingKnown: false, vvu: 10.0, success: true }),
+		])!;
+		expect(vvuCell.totalVvu).toBe(15);
+		expect(vvuCell.vvuPerDollar).toBe(5);
+
+		// 3. sessionFootprint scoped by workspace, enclave, and horizon BEFORE aggregation
+		const wsA = 'aaaa111122223333';
+		const wsB = 'bbbb444455556666';
+		const rawSessions = [
+			{
+				sessionKey: 'claude:wsA-recent',
+				harness: 'claude',
+				project: 'repo-a',
+				workspaceHash: wsA,
+				model: 'claude-sonnet-4-6',
+				turns: 10,
+				inputTokens: 10_000,
+				outputTokens: 2_000,
+				cacheReadTokens: 5_000,
+				costUsd: 1.5,
+				cacheSavingsUsd: 0.4,
+				agentComputeMs: 30_000,
+				wallClockMs: 40_000,
+				startedAtMs: NOW_MS - 3_600_000,
+				endedAtMs: NOW_MS - 1_800_000,
+				mtimeMs: NOW_MS - 1_800_000,
+				personas: ['neckbeard'],
+			},
+			{
+				sessionKey: 'claude:wsA-old',
+				harness: 'claude',
+				project: 'repo-a',
+				workspaceHash: wsA,
+				model: 'claude-sonnet-4-6',
+				turns: 50,
+				inputTokens: 50_000,
+				outputTokens: 10_000,
+				cacheReadTokens: 20_000,
+				costUsd: 8.0,
+				cacheSavingsUsd: 2.0,
+				agentComputeMs: 90_000,
+				wallClockMs: 120_000,
+				startedAtMs: NOW_MS - 40 * 86_400_000,
+				endedAtMs: NOW_MS - 40 * 86_400_000,
+				mtimeMs: NOW_MS - 40 * 86_400_000,
+				personas: ['neckbeard'],
+			},
+			{
+				sessionKey: 'claude:wsB-recent',
+				harness: 'claude',
+				project: 'repo-b',
+				workspaceHash: wsB,
+				model: 'claude-sonnet-4-6',
+				turns: 25,
+				inputTokens: 30_000,
+				outputTokens: 5_000,
+				cacheReadTokens: 10_000,
+				costUsd: 4.5,
+				cacheSavingsUsd: 1.0,
+				agentComputeMs: 60_000,
+				wallClockMs: 70_000,
+				startedAtMs: NOW_MS - 3_600_000,
+				endedAtMs: NOW_MS - 1_800_000,
+				mtimeMs: NOW_MS - 1_800_000,
+				personas: ['edgelord'],
+			},
+			{
+				sessionKey: 'claude:untagged',
+				harness: 'claude',
+				project: 'unknown',
+				workspaceHash: '',
+				model: 'claude-sonnet-4-6',
+				turns: 99,
+				inputTokens: 99_000,
+				outputTokens: 9_000,
+				cacheReadTokens: 0,
+				costUsd: 9.9,
+				cacheSavingsUsd: 0,
+				agentComputeMs: 99_000,
+				wallClockMs: 99_000,
+				startedAtMs: NOW_MS - 3_600_000,
+				endedAtMs: NOW_MS - 1_800_000,
+				mtimeMs: NOW_MS - 1_800_000,
+				personas: [],
+			},
+		];
+
+		const scopedReport = computeModelEfficacyReport({
+			runs: [makeRun({ workspaceHash: wsA })],
+			rawSessions,
+			workspaceScope: 'current',
+			workspaceHash: wsA,
+			horizon: '1w',
+			nowMs: NOW_MS,
+		});
+		expect(scopedReport.sessionFootprint).toHaveLength(1);
+		expect(scopedReport.sessionFootprint[0].sessions).toBe(1);
+		expect(scopedReport.sessionFootprint[0].turns).toBe(10);
+		expect(scopedReport.sessionFootprint[0].costUsd).toBe(1.5);
+
+		// Enclave-scoped query with pre-aggregated global footprint omits global totals rather than leaking them
+		const enclaveNoRaw = computeModelEfficacyReport({
+			runs: [makeRun({ workspaceHash: wsA })],
+			sessionFootprint: scopedReport.sessionFootprint,
+			workspaceScope: 'current',
+			workspaceHash: wsA,
+			enclaveId: 'itar-enclave',
+			nowMs: NOW_MS,
+		});
+		expect(enclaveNoRaw.sessionFootprint).toEqual([]);
+	});
 });

@@ -16,7 +16,7 @@
  * - Strictly isolated `Manager Kudos & Watercooler Stats (Non-VV)` rail (`INV-CREW-FUN-01`).
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
 	AlertTriangle,
 	ArrowLeft,
@@ -211,13 +211,20 @@ export function CrewDossierView({
 	const workspaceHash = useSyncCrewWorkspaceHash();
 	const workspaceScope = useCrewStore((s) => s.workspaceScope);
 	const setWorkspaceScope = useCrewStore((s) => s.setWorkspaceScope);
-	const [fetchedTrophyCase, setFetchedTrophyCase] = useState<CrewTrophyCaseData | null>(null);
+	const [fetchedTrophyState, setFetchedTrophyState] = useState<{
+		key: string;
+		data: CrewTrophyCaseData | null;
+	} | null>(null);
 	const [trophyLoading, setTrophyLoading] = useState(false);
 
 	const personaIdForTrophies = dossier?.profile.id ?? null;
+	const kudosFormInstanceRef = useRef(0);
+	const activeKudosPersonaRef = useRef<string | null>(personaIdForTrophies);
+	activeKudosPersonaRef.current = personaIdForTrophies;
 
 	// Reset persona-scoped kudos and nickname editor state whenever the active persona changes.
 	useEffect(() => {
+		kudosFormInstanceRef.current += 1;
 		setEditingNickname(false);
 		setNicknameDraft('');
 		setKudosOpen(false);
@@ -232,11 +239,22 @@ export function CrewDossierView({
 		setShowAllCommendations(false);
 	}, [personaIdForTrophies]);
 
+	const trophyRequestKey = personaIdForTrophies
+		? `${personaIdForTrophies}::${workspaceScope}::${workspaceScope === 'all' ? 'all' : (workspaceHash ?? '')}::${sanitizedShareMode ? '1' : '0'}`
+		: null;
+
 	useEffect(() => {
-		if (externalTrophyCase !== undefined || !personaIdForTrophies) return;
+		if (externalTrophyCase !== undefined || !personaIdForTrophies || !trophyRequestKey) {
+			setTrophyLoading(false);
+			return;
+		}
 		const bridge = typeof window !== 'undefined' ? window.maestro?.crew : null;
-		if (!bridge?.getTrophyCase) return;
+		if (!bridge?.getTrophyCase) {
+			setTrophyLoading(false);
+			return;
+		}
 		let cancelled = false;
+		const requestKey = trophyRequestKey;
 		setTrophyLoading(true);
 		void bridge
 			.getTrophyCase({
@@ -247,10 +265,10 @@ export function CrewDossierView({
 				sanitized: sanitizedShareMode,
 			})
 			.then((res) => {
-				if (!cancelled) setFetchedTrophyCase(res);
+				if (!cancelled) setFetchedTrophyState({ key: requestKey, data: res });
 			})
 			.catch(() => {
-				if (!cancelled) setFetchedTrophyCase(null);
+				if (!cancelled) setFetchedTrophyState({ key: requestKey, data: null });
 			})
 			.finally(() => {
 				if (!cancelled) setTrophyLoading(false);
@@ -258,10 +276,21 @@ export function CrewDossierView({
 		return () => {
 			cancelled = true;
 		};
-	}, [externalTrophyCase, personaIdForTrophies, workspaceHash, workspaceScope, sanitizedShareMode]);
+	}, [
+		externalTrophyCase,
+		personaIdForTrophies,
+		trophyRequestKey,
+		workspaceHash,
+		workspaceScope,
+		sanitizedShareMode,
+	]);
 
 	const resolvedTrophyCase =
-		externalTrophyCase !== undefined ? externalTrophyCase : fetchedTrophyCase;
+		externalTrophyCase !== undefined
+			? externalTrophyCase
+			: fetchedTrophyState && fetchedTrophyState.key === trophyRequestKey
+				? fetchedTrophyState.data
+				: null;
 
 	const { sortKey, direction, isDescending, toggleSort } = useTableSort<TeammateSortKey>(
 		'handoffs',
@@ -286,7 +315,9 @@ export function CrewDossierView({
 			agreement: number | null;
 		}> = [];
 
-		if (dossier.collaborators && dossier.collaborators.length > 0) {
+		if (Array.isArray(dossier.collaborators)) {
+			// Treat even an empty collaborator array as an authoritative scoped result so
+			// Current Project dossiers never fall back to tasks from All Projects.
 			for (const col of dossier.collaborators) {
 				const prof = rosterById.get(col.personaId.toLowerCase());
 				rows.push({
@@ -300,9 +331,12 @@ export function CrewDossierView({
 				});
 			}
 		} else {
-			// Fallback strictly to real shared FlashMob tasks when collaborators array is absent
+			// Fallback strictly to scope-matching shared FlashMob tasks when collaborators array is absent
 			const sharedCounts = new Map<string, number>();
 			for (const task of storeTasks) {
+				if (workspaceScope !== 'all' && workspaceHash && task.workspaceHash !== workspaceHash) {
+					continue;
+				}
 				const engaged = task.engagedPersonaIds.map((id) => id.toLowerCase());
 				if (!engaged.includes(pid)) continue;
 				for (const other of engaged) {
@@ -336,7 +370,7 @@ export function CrewDossierView({
 			}
 			return isDescending ? -diff : diff;
 		});
-	}, [dossier, roster, storeTasks, sortKey, isDescending]);
+	}, [dossier, roster, storeTasks, workspaceScope, workspaceHash, sortKey, isDescending]);
 
 	// Loading state (zero CLS skeleton)
 	if (loading && !dossier) {
@@ -617,13 +651,18 @@ export function CrewDossierView({
 		const trimmed = kudosNote.trim();
 		if (!trimmed || kudosSubmitting || !onRosterAction) return;
 		const picked = dossierTaskOptions.find((o) => o.taskId === kudosTaskId) ?? null;
+		const submitInstance = kudosFormInstanceRef.current;
+		const submitPersonaId = profile.id;
+		const isCurrentForm = () =>
+			kudosFormInstanceRef.current === submitInstance &&
+			activeKudosPersonaRef.current === submitPersonaId;
 		setKudosSubmitting(true);
 		setKudosFeedback(null);
 		setKudosFeedbackIsError(false);
 		try {
 			const res = await onRosterAction({
 				action: 'kudos',
-				personaId: profile.id,
+				personaId: submitPersonaId,
 				note: trimmed,
 				stamp: kudosStamp,
 				...(picked
@@ -634,6 +673,7 @@ export function CrewDossierView({
 						}
 					: {}),
 			});
+			if (!isCurrentForm()) return;
 			const isExplicitFailure =
 				res === null ||
 				res === false ||
@@ -664,11 +704,14 @@ export function CrewDossierView({
 			setKudosNote('');
 			setKudosOpen(false);
 		} catch (err) {
+			if (!isCurrentForm()) return;
 			const errMsg = err instanceof Error ? err.message : 'Could not save award. Please try again.';
 			setKudosFeedbackIsError(true);
 			setKudosFeedback(`Award not saved: ${sanitizeBoardDisplayText(errMsg)}`);
 		} finally {
-			setKudosSubmitting(false);
+			if (isCurrentForm()) {
+				setKudosSubmitting(false);
+			}
 		}
 	};
 

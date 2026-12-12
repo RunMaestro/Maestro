@@ -617,4 +617,67 @@ describe('CP-04-01: Crew IPC Handlers, Preload & Encore Lifecycle', () => {
 			vi.useRealTimers();
 		}
 	});
+
+	it('Greptile P1 #4: ref-counts crew:set-visibility per window sender and pauses only when zero windows remain visible', async () => {
+		const store = makeSettingsStore(true);
+		const safeSend = vi.fn();
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath: path.join(tmpDir, 'crew-cache-vis.sqlite'),
+			homeDir: path.join(tmpDir, 'home'),
+			configDirOverride: path.join(tmpDir, 'crew-config'),
+			watchLedgerWal: false,
+		});
+		setCrewService(service);
+		cleanupHandlers = registerCrewHandlers({ settingsStore: store, safeSend });
+
+		const handler = ipcHandlers.get(CREW_IPC_CHANNELS.setVisibility);
+		expect(handler).toBeDefined();
+
+		const makeSender = (id: number) => {
+			const listeners = new Map<string, Set<() => void>>();
+			return {
+				id,
+				once(event: string, fn: () => void) {
+					const set = listeners.get(event) ?? new Set();
+					set.add(fn);
+					listeners.set(event, set);
+				},
+				removeListener(event: string, fn: () => void) {
+					listeners.get(event)?.delete(fn);
+				},
+				emit(event: string) {
+					const fns = Array.from(listeners.get(event) ?? []);
+					listeners.delete(event);
+					for (const fn of fns) fn();
+				},
+			};
+		};
+
+		const win1 = makeSender(101);
+		const win2 = makeSender(202);
+
+		// Window 1 opens Crew HQ -> active
+		const r1 = await handler!({ sender: win1 }, { paused: false });
+		expect(r1).toEqual({ paused: false });
+		expect(service.isVisibilityPaused()).toBe(false);
+
+		// Window 2 opens with CrewModal closed -> sends paused: true, MUST NOT freeze Window 1
+		const r2 = await handler!({ sender: win2 }, { paused: true });
+		expect(r2).toEqual({ paused: false });
+		expect(service.isVisibilityPaused()).toBe(false);
+
+		// Window 1 closes (emits destroyed) -> zero visible windows remain -> pauses shared service
+		win1.emit('destroyed');
+		expect(service.isVisibilityPaused()).toBe(true);
+
+		// Window 2 shows Crew HQ -> resumes, then hides -> pauses
+		const r3 = await handler!({ sender: win2 }, { paused: false });
+		expect(r3).toEqual({ paused: false });
+		expect(service.isVisibilityPaused()).toBe(false);
+
+		const r4 = await handler!({ sender: win2 }, { paused: true });
+		expect(r4).toEqual({ paused: true });
+		expect(service.isVisibilityPaused()).toBe(true);
+	});
 });

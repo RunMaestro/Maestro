@@ -355,6 +355,7 @@ function createMockCrewBridge() {
 		listPushbacks: vi.fn().mockResolvedValue([
 			{
 				pushbackId: 'pb-1',
+				taskId: 'task-1',
 				personaId: 'neckbeard',
 				displayName: 'NeckBeard',
 				domain: 'engineering_correctness',
@@ -1437,5 +1438,240 @@ describe('crewStore', () => {
 			expect.objectContaining({ personaId: 'neckbeard', windowMode: 'calendar' })
 		);
 		expect(bridge.getStatus).not.toHaveBeenCalled();
+	});
+
+	it('discards late requestDraftSquad replies after clearActiveDraft (Greptile P2 #5)', async () => {
+		const { bridge } = createMockCrewBridge();
+		let resolveDraft: ((value: CrewSquadDraft) => void) | null = null;
+		bridge.draftSquad.mockImplementationOnce(
+			() =>
+				new Promise<CrewSquadDraft>((resolve) => {
+					resolveDraft = resolve;
+				})
+		);
+		(window as unknown as { maestro: { crew: typeof bridge } }).maestro = { crew: bridge };
+
+		const pending = useCrewStore.getState().requestDraftSquad({
+			presetId: 'founding-5',
+			targetMode: 'composer',
+		});
+		expect(useCrewStore.getState().draftLoading).toBe(true);
+
+		// User clicks Off before the draft request resolves
+		useCrewStore.getState().clearActiveDraft();
+		expect(useCrewStore.getState().activeDraft).toBeNull();
+		expect(useCrewStore.getState().draftLoading).toBe(false);
+
+		resolveDraft?.({
+			presetId: 'founding-5',
+			personas: ['neckbeard', 'edgelord'],
+			preamble: '[CREW-DRAFT preset=founding-5]',
+			autonomy: 'critical-only',
+			verificationMode: 'full_3_gate_flashmob',
+			expectedWaves: 1,
+			targetMode: 'composer',
+			generatedAtMs: Date.now(),
+			weightEstimate: {
+				label: 'Estimated Relative Weight',
+				relativeWeight: 2.1,
+				weightTier: 'moderate',
+				confidence: 'heuristic_prior',
+				verificationMode: 'full_3_gate_flashmob',
+				verificationMultiplier: 1.35,
+				expectedWaves: 1,
+				waveMultiplier: 1,
+				historicalMedianTokensPerSlice: null,
+				personas: [],
+				historicalCostBandNote: null,
+				disclaimer: 'Estimated prior',
+			},
+		});
+
+		const returned = await pending;
+		expect(returned).toBeNull();
+		expect(useCrewStore.getState().activeDraft).toBeNull();
+		expect(useCrewStore.getState().draftLoading).toBe(false);
+	});
+
+	it('clears previous peer snapshot on peer switch and refreshes selected peer snapshot on task_updated delta', async () => {
+		const { bridge } = createMockCrewBridge();
+		const snapA = {
+			peerId: 'peer-a',
+			hostLabel: 'Host A',
+			fetchedAtMs: 1000,
+			stale: false,
+			offline: false,
+			tasks: [],
+			roster: [],
+			graphsByTaskId: {},
+		};
+		const snapB = {
+			peerId: 'peer-b',
+			hostLabel: 'Host B',
+			fetchedAtMs: 2000,
+			stale: false,
+			offline: false,
+			tasks: [],
+			roster: [],
+			graphsByTaskId: {},
+		};
+		let resolvePeerB: ((val: typeof snapB) => void) | null = null;
+		bridge.getFederationSnapshot.mockImplementation(async ({ peerId }: { peerId: string }) => {
+			if (peerId === 'peer-a') return snapA;
+			return new Promise((resolve) => {
+				resolvePeerB = resolve;
+			});
+		});
+		(window as unknown as { maestro: { crew: typeof bridge } }).maestro = { crew: bridge };
+
+		await useCrewStore.getState().selectFederationPeer('peer-a');
+		expect(useCrewStore.getState().federationSnapshot?.peerId).toBe('peer-a');
+
+		// Switching to peer-b clears peer-a snapshot immediately before peer-b resolves
+		const switchPromise = useCrewStore.getState().selectFederationPeer('peer-b');
+		expect(useCrewStore.getState().selectedPeerId).toBe('peer-b');
+		expect(useCrewStore.getState().federationSnapshot).toBeNull();
+		resolvePeerB?.(snapB);
+		await switchPromise;
+		expect(useCrewStore.getState().federationSnapshot?.peerId).toBe('peer-b');
+
+		// Incoming task_updated mirror delta refreshes federation peers and selected snapshot
+		bridge.listFederationPeers.mockClear();
+		bridge.getFederationSnapshot.mockClear();
+		bridge.getFederationSnapshot.mockResolvedValueOnce({ ...snapB, fetchedAtMs: 3000 });
+		useCrewStore.getState().handleStateDelta({ kind: 'task_updated', taskId: 'task-1' });
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(bridge.listFederationPeers).toHaveBeenCalledTimes(1);
+		expect(bridge.getFederationSnapshot).toHaveBeenCalledWith({ peerId: 'peer-b' });
+	});
+
+	it('binds posture save completion to the initiating workspace without cancelling a newer workspace read', async () => {
+		const { bridge } = createMockCrewBridge();
+		let resolveSaveA: ((val: CrewPostureConfig) => void) | null = null;
+		let resolveReadB: ((val: CrewPostureConfig) => void) | null = null;
+		bridge.setPosture.mockImplementationOnce(
+			() =>
+				new Promise<CrewPostureConfig>((resolve) => {
+					resolveSaveA = resolve;
+				})
+		);
+		bridge.getPosture.mockImplementationOnce(
+			() =>
+				new Promise<CrewPostureConfig>((resolve) => {
+					resolveReadB = resolve;
+				})
+		);
+		(window as unknown as { maestro: { crew: typeof bridge } }).maestro = { crew: bridge };
+
+		useCrewStore.setState({ workspaceHash: 'hash-a', posture: null });
+		const saveA = useCrewStore.getState().setPosture({ rigor: 'paranoid' });
+
+		// User switches to workspace B and starts B's read before A's save resolves
+		useCrewStore.setState({ workspaceHash: 'hash-b' });
+		const readB = useCrewStore.getState().loadPosture('hash-b');
+
+		resolveSaveA?.({
+			workspaceId: 'hash-a',
+			autonomy: 'critical-only',
+			rigor: 'paranoid',
+			personaRigorOverrides: {},
+			updatedAtMs: 1000,
+		});
+		await saveA;
+		// A's stale posture must not replace workspace B's display
+		expect(useCrewStore.getState().posture).toBeNull();
+
+		resolveReadB?.({
+			workspaceId: 'hash-b',
+			autonomy: 'boardroom',
+			rigor: 'lite',
+			personaRigorOverrides: {},
+			updatedAtMs: 2000,
+		});
+		await readB;
+		expect(useCrewStore.getState().posture?.workspaceId).toBe('hash-b');
+		expect(useCrewStore.getState().posture?.rigor).toBe('lite');
+	});
+
+	it('limits optimistic pushback graph updates to the resolved pushback live task and reloads roster dossier on workspaceHash change', async () => {
+		const { bridge } = createMockCrewBridge();
+		(window as unknown as { maestro: { crew: typeof bridge } }).maestro = { crew: bridge };
+
+		await useCrewStore.getState().loadSnapshot();
+		await useCrewStore.getState().loadPushbacks();
+
+		// Switch selected graph to a different task with the same blocked persona
+		useCrewStore.setState((prev) => ({
+			selectedTaskId: 'task-other',
+			graph: prev.graph ? { ...prev.graph, taskId: 'task-other' } : null,
+		}));
+		await useCrewStore.getState().resolvePushback({
+			pushbackId: 'pb-1',
+			action: 'approve',
+			expectedStatus: 'open',
+			personaId: 'neckbeard',
+		});
+		// Must NOT patch task-other's blocked node
+		expect(
+			useCrewStore.getState().graph?.nodes.find((n) => n.personaId === 'neckbeard')?.status
+		).toBe('blocked');
+
+		// Changing workspaceHash under current scope clears stale dossier and reloads selectedPersonaId
+		useCrewStore.setState({
+			workspaceScope: 'current',
+			workspaceHash: 'hash-1',
+			selectedPersonaId: 'neckbeard',
+			dossierModalPersonaId: null,
+			dossier: makeDossier('neckbeard'),
+		});
+		bridge.getDossier.mockClear();
+		useCrewStore.getState().setWorkspaceHash('hash-2');
+		expect(useCrewStore.getState().dossier).toBeNull();
+		expect(bridge.getDossier).toHaveBeenCalledWith(
+			expect.objectContaining({ personaId: 'neckbeard', workspaceHash: 'hash-2' })
+		);
+	});
+
+	it('discards refreshHighlight results when windowMode or workspaceScope changes mid-flight and folds Windows drive letters in workspace hash', async () => {
+		const { bridge } = createMockCrewBridge();
+		let resolveHighlight: ((val: unknown) => void) | null = null;
+		bridge.refreshHighlight.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveHighlight = resolve;
+				})
+		);
+		(window as unknown as { maestro: { crew: typeof bridge } }).maestro = { crew: bridge };
+
+		const baseDossier = makeDossier('neckbeard');
+		useCrewStore.setState({
+			workspaceScope: 'all',
+			dossierWindowMode: 'rolling',
+			dossier: baseDossier,
+		});
+
+		const pending = useCrewStore.getState().refreshHighlight('neckbeard', 'week', true);
+		useCrewStore.setState({ dossierWindowMode: 'calendar' });
+
+		resolveHighlight?.({
+			horizon: 'week',
+			windowMode: 'rolling',
+			headline: 'Stale rolling headline',
+			summary: 'Should be ignored',
+		});
+		await pending;
+		expect(useCrewStore.getState().dossier?.highlights.week?.headline).not.toBe(
+			'Stale rolling headline'
+		);
+
+		// Windows drive-letter folding matches Node host hashWorkspacePath and prefers explicit host hash
+		expect(normalizeWorkspacePathForHash('C:\\Users\\Demo\\repo\\')).toBe('c:\\Users\\Demo\\repo');
+		const upperHash = await computeCrewWorkspaceHash('C:\\Users\\Demo\\repo');
+		const lowerHash = await computeCrewWorkspaceHash('c:\\Users\\Demo\\repo');
+		expect(upperHash).toBe(lowerHash);
+		expect(await computeCrewWorkspaceHash('/symlink/path', 'deadbeef12345678')).toBe(
+			'deadbeef12345678'
+		);
 	});
 });

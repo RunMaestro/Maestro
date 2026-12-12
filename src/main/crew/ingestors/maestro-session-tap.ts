@@ -26,6 +26,7 @@ import {
 	SQLITE_MAX_QUERY_ROWS,
 } from '../../../shared/crew/constants';
 import { isSqliteBusyError } from '../../../shared/sqliteErrors';
+import { parseCrewMeterLine, type WatchdogLiveTurnSample } from '../anomaly-watchdog';
 import type { CrewSessionAttributionRow } from '../crew-cache-db';
 import {
 	hashWorkspacePath,
@@ -210,6 +211,24 @@ export interface TierCStatsSnapshot {
 	};
 }
 
+export interface MaestroWatchdogTurnEvent {
+	runOrSliceKey: string;
+	personaId: string;
+	workspaceHash: string;
+	workspaceLabel: string;
+	sessionId: string;
+	tabId: string | null;
+	turnIndexInRun: number;
+	observedTurnBillable: number;
+	costUsd: number | null;
+	modelUnpriced?: boolean;
+	attemptCount?: number;
+	retryCount?: number;
+	verifiedValueVv?: number;
+	runTurns: WatchdogLiveTurnSample[];
+	timestampMs: number;
+}
+
 export interface MaestroSessionTapOptions {
 	/** Optional path to Maestro's `stats.db` (opened strictly read-only when queried). */
 	statsDbPath?: string;
@@ -219,6 +238,10 @@ export interface MaestroSessionTapOptions {
 	personas?: readonly CrewTapPersonaDescriptor[];
 	/** Optional callback invoked whenever a new live persona attribution is observed. */
 	onAttribution?: (attribution: CrewSessionAttributionRow, signal: LiveCrewObservation) => void;
+	/** Optional callback invoked whenever an active attribution interval ends (e.g. on process exit). */
+	onAttributionEnded?: (attribution: CrewSessionAttributionRow) => void;
+	/** Optional callback invoked whenever live usage or `[crew-meter ...]` telemetry arrives for an attributed run. */
+	onTurnTelemetry?: (event: MaestroWatchdogTurnEvent) => void;
 	/** Optional injectable live callbacks from ProcessManager / HistoryManager. */
 	callbacks?: MaestroTapCallbacks;
 }
@@ -318,19 +341,35 @@ const CREW_SKILL_PATH_RE =
 const SUBAGENT_ROLE_RE =
 	/\b(?:You are|Read the|Act as|Persona:)\s+([A-Za-z][A-Za-z0-9_-]{1,47})(?:\s+(?:skill|\())?/gi;
 
+/** Global `[crew-meter ...]` scanner for chunk overlap extraction. */
+const CREW_METER_TAG_GLOBAL_RE = /\[crew-meter\s+[^\]]{1,240}\]/gi;
+
 /**
  * Extract deterministic Crew signals (slash commands, wire envelopes, git `Crew:`
  * trailers, and subagent role hints) from untrusted text.
  */
 export function detectCrewSignals(
 	rawText: string,
-	extraPersonas: readonly CrewTapPersonaDescriptor[] = []
+	extraPersonas: readonly CrewTapPersonaDescriptor[] = [],
+	options: { minMatchEndIndex?: number; alreadySanitized?: boolean } = {}
 ): DetectedCrewSignal[] {
 	if (!rawText) return [];
-	const text = sanitizeUntrustedText(rawText, { preserveNewlines: true });
+	const text = options.alreadySanitized
+		? rawText
+		: sanitizeUntrustedText(rawText, { preserveNewlines: true });
+	const minEnd =
+		typeof options.minMatchEndIndex === 'number' && options.minMatchEndIndex > 0
+			? options.minMatchEndIndex
+			: 0;
 	const index = buildPersonaMatcherIndex(extraPersonas);
 	const signals: DetectedCrewSignal[] = [];
 	const dedupe = new Set<string>();
+
+	const isWithinConsumedPrefix = (match: RegExpMatchArray, explicitEnd?: number): boolean => {
+		if (minEnd <= 0) return false;
+		const end = explicitEnd ?? (match.index ?? 0) + match[0].length;
+		return end <= minEnd;
+	};
 
 	const pushSignal = (signal: DetectedCrewSignal): void => {
 		const key = `${signal.kind}:${signal.personaId ?? 'none'}:${signal.rawTag}`;
@@ -341,6 +380,7 @@ export function detectCrewSignals(
 
 	// 1. Slash / skill invocations
 	for (const match of text.matchAll(SLASH_INVOCATION_RE)) {
+		if (isWithinConsumedPrefix(match)) continue;
 		const token = match[1].toLowerCase();
 		if (token === 'crew-flashmob' || token === 'crew') {
 			pushSignal({
@@ -366,6 +406,7 @@ export function detectCrewSignals(
 
 	// 2. Crew wire envelopes (`[RAINMAKER-TASK]`, `[NECKBEARD-DONE]`, `[CREW-PUSHBACK]`, etc.)
 	for (const match of text.matchAll(WIRE_ENVELOPE_RE)) {
+		if (isWithinConsumedPrefix(match)) continue;
 		const fullTag = match[1].toUpperCase();
 		const stem = fullTag.split('-')[0];
 		if (stem === 'CREW') {
@@ -393,6 +434,7 @@ export function detectCrewSignals(
 
 	// 3. `Crew:` git commit trailers
 	for (const match of text.matchAll(GIT_CREW_TRAILER_RE)) {
+		if (isWithinConsumedPrefix(match)) continue;
 		const handleToken = match[1].toLowerCase();
 		const skillToken = (match[2] ?? '').toLowerCase();
 		const skillBase = skillToken.replace(/-redteam$|-verify$|-postmortem$/, '');
@@ -413,6 +455,7 @@ export function detectCrewSignals(
 
 	// 4. Host-templated `[CREW-DRAFT preset=... personas=...]` preambles
 	for (const match of text.matchAll(CREW_DRAFT_PREAMBLE_RE)) {
+		if (isWithinConsumedPrefix(match)) continue;
 		const attrs = match[1];
 		const personasMatch = /\bpersonas=([a-z0-9_,-]+)/i.exec(attrs);
 		if (!personasMatch) continue;
@@ -441,6 +484,7 @@ export function detectCrewSignals(
 
 	// 5. Crew skill / persona file path reads (`plugins/rainmaker/skills/rainmaker/SKILL.md`, etc.)
 	for (const match of text.matchAll(CREW_SKILL_PATH_RE)) {
+		if (isWithinConsumedPrefix(match)) continue;
 		const candidate = match[1].toLowerCase().replace(/-redteam$|-verify$|-postmortem$/, '');
 		const mapped = index.aliasToId.get(candidate);
 		if (mapped) {
@@ -455,6 +499,10 @@ export function detectCrewSignals(
 
 	// 6. Subagent / skill prompt markers (`You are NeckBeard`, `Read the edgelord skill`)
 	for (const match of text.matchAll(SUBAGENT_ROLE_RE)) {
+		const tokenOffset = match[0].indexOf(match[1]);
+		const tokenEnd =
+			(match.index ?? 0) + (tokenOffset >= 0 ? tokenOffset + match[1].length : match[0].length);
+		if (isWithinConsumedPrefix(match, tokenEnd)) continue;
 		const candidate = match[1].toLowerCase().replace(/-redteam$|-verify$|-postmortem$/, '');
 		const mapped = index.aliasToId.get(candidate);
 		if (mapped) {
@@ -490,6 +538,18 @@ interface StatsQueryEventRow {
 	cost_usd: number | null;
 }
 
+interface TabStreamState {
+	windowText: string;
+	totalLength: number;
+	consumedOffset: number;
+}
+
+interface ActiveRunTelemetryState {
+	sessionId: string;
+	tabId: string | null;
+	turns: WatchdogLiveTurnSample[];
+}
+
 export class MaestroSessionTap {
 	private readonly statsDbPath?: string;
 	private readonly statsDbAllowedRoot?: string;
@@ -498,15 +558,24 @@ export class MaestroSessionTap {
 		attribution: CrewSessionAttributionRow,
 		signal: LiveCrewObservation
 	) => void;
+	private readonly onAttributionEnded?: (attribution: CrewSessionAttributionRow) => void;
+	private readonly onTurnTelemetry?: (event: MaestroWatchdogTurnEvent) => void;
 	private readonly callbacks?: MaestroTapCallbacks;
 
 	private unsubscribers: Array<() => void> = [];
 	private attached = false;
+	private attributionSeq = 0;
 
-	/** Bounded rolling text window per `sessionId:tabId` (never persisted to disk). */
-	private readonly tabChunkWindows = new Map<string, string>();
-	/** Live explicit attributions observed during this tap's lifetime. */
+	/** Bounded rolling text window + consumed stream offset per `sessionId:tabId` (never persisted to disk). */
+	private readonly tabStreamStates = new Map<string, TabStreamState>();
+	/** All explicit attributions observed during this tap's lifetime (keyed by unique `attributionId`, preserving closed intervals). */
 	private readonly liveAttributions = new Map<string, CrewSessionAttributionRow>();
+	/** Currently open attributions keyed by `sessionId:tabId:personaId` (cleared on exit so later turns open new intervals). */
+	private readonly activeAttributions = new Map<string, CrewSessionAttributionRow>();
+	/** In-memory bounded live turn samples per active run/slice for Watchdog metering. */
+	private readonly activeRunTelemetry = new Map<string, ActiveRunTelemetryState>();
+	/** Tracks tabs that already emitted live usage telemetry in the current turn so history hooks don't double-count. */
+	private readonly tabHadLiveUsage = new Set<string>();
 	/** Recent live observations (bounded to 500 entries). */
 	private readonly observations: LiveCrewObservation[] = [];
 
@@ -515,6 +584,8 @@ export class MaestroSessionTap {
 		this.statsDbAllowedRoot = options.statsDbAllowedRoot;
 		this.extraPersonas = options.personas ?? [];
 		this.onAttribution = options.onAttribution;
+		this.onAttributionEnded = options.onAttributionEnded;
+		this.onTurnTelemetry = options.onTurnTelemetry;
 		this.callbacks = options.callbacks;
 	}
 
@@ -535,6 +606,9 @@ export class MaestroSessionTap {
 		if (cb.subscribeToolExecution) {
 			this.unsubscribers.push(cb.subscribeToolExecution((ev) => this.handleToolExecution(ev)));
 		}
+		if (cb.subscribeUsage) {
+			this.unsubscribers.push(cb.subscribeUsage((ev) => this.handleUsageEvent(ev)));
+		}
 		if (cb.subscribeHistoryAdded) {
 			this.unsubscribers.push(cb.subscribeHistoryAdded((ev) => this.handleHistoryEntry(ev)));
 		}
@@ -553,7 +627,9 @@ export class MaestroSessionTap {
 			}
 		}
 		this.unsubscribers = [];
-		this.tabChunkWindows.clear();
+		this.tabStreamStates.clear();
+		this.activeRunTelemetry.clear();
+		this.tabHadLiveUsage.clear();
 		this.attached = false;
 	}
 
@@ -568,23 +644,54 @@ export class MaestroSessionTap {
 
 	/** Process a streaming chunk from a Maestro tab using a bounded 64 KiB rolling window. */
 	handleProcessChunk(event: MaestroProcessChunkEvent): LiveCrewObservation[] {
+		const sanitizedChunk = sanitizeUntrustedText(event.chunk, { preserveNewlines: true });
+		if (!sanitizedChunk) return [];
+
 		const key = `${event.sessionId}:${event.tabId ?? 'default'}`;
-		const prev = this.tabChunkWindows.get(key) ?? '';
-		const combined = prev + event.chunk;
+		const prevState = this.tabStreamStates.get(key) ?? {
+			windowText: '',
+			totalLength: 0,
+			consumedOffset: 0,
+		};
+		const prevWindow = prevState.windowText;
+		const overlap = prevWindow.slice(-256);
+		const scanText = overlap + sanitizedChunk;
+		const scanStartOffset = prevState.totalLength - overlap.length;
+		const minMatchEndIndex = Math.max(0, prevState.consumedOffset - scanStartOffset);
+
+		const combined = prevWindow + sanitizedChunk;
 		const bounded =
 			Buffer.byteLength(combined, 'utf8') > MAX_TAP_CHUNK_WINDOW_BYTES
 				? combined.slice(-MAX_TAP_CHUNK_WINDOW_BYTES)
 				: combined;
-		this.tabChunkWindows.set(key, bounded);
+		const nextTotalLength = prevState.totalLength + sanitizedChunk.length;
+		this.tabStreamStates.set(key, {
+			windowText: bounded,
+			totalLength: nextTotalLength,
+			consumedOffset: nextTotalLength,
+		});
 
-		// Scan only the newly arrived chunk plus a short 256-char overlap for split tags
-		const overlap = prev.slice(-256);
-		return this.recordSignalsFromText(overlap + event.chunk, {
+		const timestampMs = event.timestampMs ?? Date.now();
+		const observations = this.recordSignalsFromText(
+			scanText,
+			{
+				sessionId: event.sessionId,
+				tabId: event.tabId ?? null,
+				projectPath: event.projectPath ?? null,
+				timestampMs,
+			},
+			{ minMatchEndIndex, alreadySanitized: true }
+		);
+
+		this.extractAndEmitCrewMeterLines(scanText, {
 			sessionId: event.sessionId,
 			tabId: event.tabId ?? null,
 			projectPath: event.projectPath ?? null,
-			timestampMs: event.timestampMs ?? Date.now(),
+			timestampMs,
+			minMatchEndIndex,
 		});
+
+		return observations;
 	}
 
 	handleToolExecution(event: MaestroToolExecutionEvent): LiveCrewObservation[] {
@@ -597,37 +704,272 @@ export class MaestroSessionTap {
 		});
 	}
 
+	/** Handle live token/cost usage updates from ProcessManager and feed Watchdog telemetry. */
+	handleUsageEvent(event: MaestroUsageEvent): void {
+		const timestampMs = event.timestampMs ?? Date.now();
+		const tabId = event.tabId ?? null;
+		const workspaceHash = hashWorkspacePath(event.projectPath);
+		const activeAttr = this.findActiveAttribution(event.sessionId, tabId, workspaceHash);
+		if (!activeAttr) return;
+
+		const billableTokens = this.computeBillableTokens(
+			event.inputTokens,
+			event.outputTokens,
+			event.cacheCreationTokens
+		);
+		const costUsd =
+			typeof event.costUsd === 'number' && Number.isFinite(event.costUsd) && event.costUsd > 0
+				? event.costUsd
+				: null;
+		if (billableTokens <= 0 && costUsd === null) return;
+
+		const tabKey = `${event.sessionId}:${tabId ?? 'default'}`;
+		this.tabHadLiveUsage.add(tabKey);
+
+		const resolvedWorkspaceHash =
+			workspaceHash !== 'unknown-workspace' ? workspaceHash : activeAttr.workspaceHash;
+		const runOrSliceKey = `${event.sessionId}:${tabId ?? 'default'}:${activeAttr.personaId}`;
+		this.emitWatchdogTurn({
+			runOrSliceKey,
+			personaId: activeAttr.personaId,
+			workspaceHash: resolvedWorkspaceHash,
+			workspaceLabel: safeWorkspaceLabel(event.projectPath),
+			sessionId: event.sessionId,
+			tabId,
+			observedTurnBillable: billableTokens,
+			costUsd,
+			modelUnpriced: costUsd === null,
+			timestampMs,
+		});
+	}
+
 	handleHistoryEntry(event: MaestroHistoryEntryEvent): LiveCrewObservation[] {
 		const parts = [event.summary ?? '', event.fullResponse ?? '', event.commitMessage ?? ''].filter(
 			Boolean
 		);
-		if (parts.length === 0) return [];
-		const bounded = boundHistoryScanText(parts.join('\n'));
-		return this.recordSignalsFromText(bounded, {
-			sessionId: event.sessionId,
-			tabId: event.tabId ?? null,
-			projectPath: event.projectPath ?? null,
-			timestampMs: event.timestampMs ?? Date.now(),
-		});
+		const timestampMs = event.timestampMs ?? Date.now();
+		const tabId = event.tabId ?? null;
+		const emitted =
+			parts.length > 0
+				? this.recordSignalsFromText(boundHistoryScanText(parts.join('\n')), {
+						sessionId: event.sessionId,
+						tabId,
+						projectPath: event.projectPath ?? null,
+						timestampMs,
+					})
+				: [];
+
+		const tabKey = `${event.sessionId}:${tabId ?? 'default'}`;
+		const alreadyRecordedLive = this.tabHadLiveUsage.delete(tabKey);
+		if (!alreadyRecordedLive) {
+			const workspaceHash = hashWorkspacePath(event.projectPath);
+			const activeAttr = this.findActiveAttribution(event.sessionId, tabId, workspaceHash);
+			if (activeAttr) {
+				const billableTokens = this.computeBillableTokens(
+					event.inputTokens,
+					event.outputTokens,
+					event.cacheCreationTokens
+				);
+				const costUsd =
+					typeof event.costUsd === 'number' && Number.isFinite(event.costUsd) && event.costUsd > 0
+						? event.costUsd
+						: null;
+				if (billableTokens > 0 || costUsd !== null) {
+					const resolvedWorkspaceHash =
+						workspaceHash !== 'unknown-workspace' ? workspaceHash : activeAttr.workspaceHash;
+					const runOrSliceKey = `${event.sessionId}:${tabId ?? 'default'}:${activeAttr.personaId}`;
+					this.emitWatchdogTurn({
+						runOrSliceKey,
+						personaId: activeAttr.personaId,
+						workspaceHash: resolvedWorkspaceHash,
+						workspaceLabel: safeWorkspaceLabel(event.projectPath),
+						sessionId: event.sessionId,
+						tabId,
+						observedTurnBillable: billableTokens,
+						costUsd,
+						modelUnpriced: costUsd === null,
+						timestampMs,
+					});
+				}
+			}
+		}
+
+		return emitted;
 	}
 
 	handleSessionExit(event: MaestroSessionExitEvent): void {
 		const keyPrefix = `${event.sessionId}:${event.tabId ?? ''}`;
-		for (const key of Array.from(this.tabChunkWindows.keys())) {
-			if (event.tabId ? key === `${event.sessionId}:${event.tabId}` : key.startsWith(keyPrefix)) {
-				this.tabChunkWindows.delete(key);
+		const exactTabKey = event.tabId ? `${event.sessionId}:${event.tabId}` : null;
+		for (const key of Array.from(this.tabStreamStates.keys())) {
+			if (exactTabKey ? key === exactTabKey : key.startsWith(keyPrefix)) {
+				this.tabStreamStates.delete(key);
+			}
+		}
+		for (const key of Array.from(this.tabHadLiveUsage.values())) {
+			if (exactTabKey ? key === exactTabKey : key.startsWith(keyPrefix)) {
+				this.tabHadLiveUsage.delete(key);
+			}
+		}
+		for (const [runKey, runState] of Array.from(this.activeRunTelemetry.entries())) {
+			if (
+				runState.sessionId === event.sessionId &&
+				(event.tabId === undefined || event.tabId === null || runState.tabId === event.tabId)
+			) {
+				this.activeRunTelemetry.delete(runKey);
 			}
 		}
 		const endedAt = event.timestampMs ?? Date.now();
-		for (const attr of this.liveAttributions.values()) {
+		for (const [attrKey, attr] of Array.from(this.activeAttributions.entries())) {
 			if (
 				attr.sessionId === event.sessionId &&
 				(event.tabId === undefined || event.tabId === null || attr.tabId === event.tabId) &&
 				attr.effectiveToMs === null
 			) {
 				attr.effectiveToMs = endedAt;
+				this.activeAttributions.delete(attrKey);
+				this.onAttributionEnded?.(attr);
 			}
 		}
+	}
+
+	private computeBillableTokens(
+		inputTokens?: number | null,
+		outputTokens?: number | null,
+		cacheCreationTokens?: number | null
+	): number {
+		const inp =
+			typeof inputTokens === 'number' && Number.isFinite(inputTokens) && inputTokens > 0
+				? inputTokens
+				: 0;
+		const out =
+			typeof outputTokens === 'number' && Number.isFinite(outputTokens) && outputTokens > 0
+				? outputTokens
+				: 0;
+		const cw =
+			typeof cacheCreationTokens === 'number' &&
+			Number.isFinite(cacheCreationTokens) &&
+			cacheCreationTokens > 0
+				? cacheCreationTokens
+				: 0;
+		return inp + out + cw;
+	}
+
+	private findActiveAttribution(
+		sessionId: string,
+		tabId: string | null,
+		workspaceHash: string
+	): CrewSessionAttributionRow | null {
+		const hasKnownWs = workspaceHash !== 'unknown-workspace';
+		const candidates: CrewSessionAttributionRow[] = [];
+		for (const attr of this.activeAttributions.values()) {
+			if (attr.sessionId !== sessionId || attr.effectiveToMs !== null) continue;
+			if (attr.tabId !== null && tabId !== null && attr.tabId !== tabId) continue;
+			if (attr.tabId !== null && tabId === null) continue;
+			const attrHasKnownWs = attr.workspaceHash !== 'unknown-workspace';
+			if (hasKnownWs && attrHasKnownWs && attr.workspaceHash !== workspaceHash) continue;
+			candidates.push(attr);
+		}
+		if (candidates.length === 0) return null;
+		candidates.sort((a, b) => {
+			const aTabExact = a.tabId !== null && a.tabId === tabId ? 1 : 0;
+			const bTabExact = b.tabId !== null && b.tabId === tabId ? 1 : 0;
+			if (bTabExact !== aTabExact) return bTabExact - aTabExact;
+			return b.effectiveFromMs - a.effectiveFromMs;
+		});
+		return candidates[0];
+	}
+
+	private extractAndEmitCrewMeterLines(
+		scanText: string,
+		meta: {
+			sessionId: string;
+			tabId: string | null;
+			projectPath: string | null;
+			timestampMs: number;
+			minMatchEndIndex: number;
+		}
+	): void {
+		const workspaceHash = hashWorkspacePath(meta.projectPath);
+		const workspaceLabel = safeWorkspaceLabel(meta.projectPath);
+		for (const match of scanText.matchAll(CREW_METER_TAG_GLOBAL_RE)) {
+			const matchEnd = (match.index ?? 0) + match[0].length;
+			if (meta.minMatchEndIndex > 0 && matchEnd <= meta.minMatchEndIndex) continue;
+			const parsed = parseCrewMeterLine(match[0]);
+			if (!parsed) continue;
+			const activeAttr = this.findActiveAttribution(meta.sessionId, meta.tabId, workspaceHash);
+			if (!activeAttr) continue;
+			const tabKey = `${meta.sessionId}:${meta.tabId ?? 'default'}`;
+			this.tabHadLiveUsage.add(tabKey);
+			const resolvedWorkspaceHash =
+				workspaceHash !== 'unknown-workspace' ? workspaceHash : activeAttr.workspaceHash;
+			const runOrSliceKey = parsed.sliceId
+				? `${meta.sessionId}:${meta.tabId ?? 'default'}:${parsed.sliceId}`
+				: `${meta.sessionId}:${meta.tabId ?? 'default'}:${activeAttr.personaId}`;
+			this.emitWatchdogTurn({
+				runOrSliceKey,
+				personaId: activeAttr.personaId,
+				workspaceHash: resolvedWorkspaceHash,
+				workspaceLabel,
+				sessionId: meta.sessionId,
+				tabId: meta.tabId,
+				observedTurnBillable: parsed.tokens,
+				costUsd: parsed.costUsd,
+				modelUnpriced: parsed.costUsd === null,
+				attemptCount: parsed.round !== null ? parsed.round : undefined,
+				verifiedValueVv: 0,
+				timestampMs: meta.timestampMs,
+			});
+		}
+	}
+
+	private emitWatchdogTurn(input: {
+		runOrSliceKey: string;
+		personaId: string;
+		workspaceHash: string;
+		workspaceLabel: string;
+		sessionId: string;
+		tabId: string | null;
+		observedTurnBillable: number;
+		costUsd: number | null;
+		modelUnpriced?: boolean;
+		attemptCount?: number;
+		retryCount?: number;
+		verifiedValueVv?: number;
+		timestampMs: number;
+	}): void {
+		const state = this.activeRunTelemetry.get(input.runOrSliceKey) ?? {
+			sessionId: input.sessionId,
+			tabId: input.tabId,
+			turns: [],
+		};
+		state.turns.push({
+			billableTokens: input.observedTurnBillable,
+			costUsd: input.costUsd,
+			timestampMs: input.timestampMs,
+			modelUnpriced: input.modelUnpriced,
+		});
+		if (state.turns.length > 200) {
+			state.turns.splice(0, state.turns.length - 200);
+		}
+		this.activeRunTelemetry.set(input.runOrSliceKey, state);
+
+		this.onTurnTelemetry?.({
+			runOrSliceKey: input.runOrSliceKey,
+			personaId: input.personaId,
+			workspaceHash: input.workspaceHash,
+			workspaceLabel: input.workspaceLabel,
+			sessionId: input.sessionId,
+			tabId: input.tabId,
+			turnIndexInRun: state.turns.length,
+			observedTurnBillable: input.observedTurnBillable,
+			costUsd: input.costUsd,
+			modelUnpriced: input.modelUnpriced,
+			attemptCount: input.attemptCount,
+			retryCount: input.retryCount,
+			verifiedValueVv: input.verifiedValueVv,
+			runTurns: [...state.turns],
+			timestampMs: input.timestampMs,
+		});
 	}
 
 	private recordSignalsFromText(
@@ -637,9 +979,10 @@ export class MaestroSessionTap {
 			tabId: string | null;
 			projectPath: string | null;
 			timestampMs: number;
-		}
+		},
+		scanOptions: { minMatchEndIndex?: number; alreadySanitized?: boolean } = {}
 	): LiveCrewObservation[] {
-		const signals = detectCrewSignals(text, this.extraPersonas);
+		const signals = detectCrewSignals(text, this.extraPersonas, scanOptions);
 		if (signals.length === 0) return [];
 
 		const workspaceHash = hashWorkspacePath(meta.projectPath);
@@ -657,21 +1000,46 @@ export class MaestroSessionTap {
 			};
 			const attrSource = sourceMap[signal.kind];
 			const attrKey = `${meta.sessionId}:${meta.tabId ?? 'default'}:${signal.personaId}`;
-			const existing = this.liveAttributions.get(attrKey);
+			const existing = this.activeAttributions.get(attrKey);
+			const canReuseExisting =
+				existing !== undefined &&
+				existing.effectiveToMs === null &&
+				(existing.workspaceHash === workspaceHash ||
+					existing.workspaceHash === 'unknown-workspace' ||
+					workspaceHash === 'unknown-workspace');
 
-			const attribution: CrewSessionAttributionRow = existing ?? {
-				attributionId: `tap:${attrKey}:${meta.timestampMs}`,
-				sessionId: meta.sessionId,
-				tabId: meta.tabId,
-				workspaceHash,
-				personaId: signal.personaId,
-				source: attrSource,
-				effectiveFromMs: meta.timestampMs,
-				effectiveToMs: null,
-				createdAtMs: meta.timestampMs,
-			};
-			if (!existing) {
-				this.liveAttributions.set(attrKey, attribution);
+			let attribution: CrewSessionAttributionRow;
+			if (canReuseExisting && existing) {
+				if (
+					existing.workspaceHash === 'unknown-workspace' &&
+					workspaceHash !== 'unknown-workspace'
+				) {
+					existing.workspaceHash = workspaceHash;
+				}
+				attribution = existing;
+			} else {
+				if (existing && existing.effectiveToMs === null) {
+					existing.effectiveToMs = meta.timestampMs;
+					this.activeAttributions.delete(attrKey);
+					this.onAttributionEnded?.(existing);
+				}
+				const baseAttrId = `tap:${attrKey}:${meta.timestampMs}`;
+				const attributionId = this.liveAttributions.has(baseAttrId)
+					? `${baseAttrId}:${++this.attributionSeq}`
+					: baseAttrId;
+				attribution = {
+					attributionId,
+					sessionId: meta.sessionId,
+					tabId: meta.tabId,
+					workspaceHash,
+					personaId: signal.personaId,
+					source: attrSource,
+					effectiveFromMs: meta.timestampMs,
+					effectiveToMs: null,
+					createdAtMs: meta.timestampMs,
+				};
+				this.activeAttributions.set(attrKey, attribution);
+				this.liveAttributions.set(attribution.attributionId, attribution);
 			}
 
 			const observation: LiveCrewObservation = {
@@ -828,13 +1196,21 @@ export class MaestroSessionTap {
 				)
 				.all(...params) as StatsQueryEventRow[];
 
-			// Combine persisted explicit attributions + live-observed attributions
-			const allAttributions: CrewSessionAttributionRow[] = [
-				...(options.explicitAttributions ?? []),
-				...this.liveAttributions.values(),
-			];
+			// Combine persisted explicit attributions + live-observed attributions, deduplicating
+			// by `attributionId` so closed intervals (`effectiveToMs !== null`) always supersede
+			// stale open rows from prior reads.
+			const attrById = new Map<string, CrewSessionAttributionRow>();
+			for (const attr of options.explicitAttributions ?? []) {
+				attrById.set(attr.attributionId, attr);
+			}
+			for (const attr of this.liveAttributions.values()) {
+				const prev = attrById.get(attr.attributionId);
+				if (!prev || attr.effectiveToMs !== null || prev.effectiveToMs === null) {
+					attrById.set(attr.attributionId, attr);
+				}
+			}
 			const attrBySession = new Map<string, CrewSessionAttributionRow[]>();
-			for (const attr of allAttributions) {
+			for (const attr of attrById.values()) {
 				const list = attrBySession.get(attr.sessionId) ?? [];
 				list.push(attr);
 				attrBySession.set(attr.sessionId, list);
@@ -1005,12 +1381,26 @@ function matchExplicitAttribution(
 ): CrewSessionAttributionRow | null {
 	if (!candidates || candidates.length === 0) return null;
 
-	// Prefer exact tabId match first, then session-wide attribution, matching active time window
+	const eventWorkspaceHash = event.project_path ? hashWorkspacePath(event.project_path) : null;
+	const hasKnownEventWorkspace =
+		eventWorkspaceHash !== null && eventWorkspaceHash !== 'unknown-workspace';
+
+	// Prefer exact workspace + tabId match first, then session-wide attribution, matching active time window
 	const matching = candidates.filter((attr) => {
 		if (attr.tabId !== null && event.tab_id !== null && attr.tabId !== event.tab_id) {
 			return false;
 		}
 		if (attr.tabId !== null && event.tab_id === null) {
+			return false;
+		}
+		const attrWorkspaceHash = attr.workspaceHash?.trim() || null;
+		const hasKnownAttrWorkspace =
+			attrWorkspaceHash !== null && attrWorkspaceHash !== 'unknown-workspace';
+		if (
+			hasKnownEventWorkspace &&
+			hasKnownAttrWorkspace &&
+			attrWorkspaceHash !== eventWorkspaceHash
+		) {
 			return false;
 		}
 		if (event.start_time < attr.effectiveFromMs) {
@@ -1025,6 +1415,9 @@ function matchExplicitAttribution(
 	if (matching.length === 0) return null;
 
 	matching.sort((a, b) => {
+		const aWsExact = hasKnownEventWorkspace && a.workspaceHash === eventWorkspaceHash ? 1 : 0;
+		const bWsExact = hasKnownEventWorkspace && b.workspaceHash === eventWorkspaceHash ? 1 : 0;
+		if (bWsExact !== aWsExact) return bWsExact - aWsExact;
 		const aTabExact = a.tabId !== null && a.tabId === event.tab_id ? 1 : 0;
 		const bTabExact = b.tabId !== null && b.tabId === event.tab_id ? 1 : 0;
 		if (bTabExact !== aTabExact) return bTabExact - aTabExact;

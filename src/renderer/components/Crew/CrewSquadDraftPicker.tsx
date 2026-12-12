@@ -59,6 +59,16 @@ export function applyCrewDraftPreamble(currentText: string, preamble: string): s
 	return cleaned.length > 0 ? `${trimmedPreamble}\n\n${cleaned}` : `${trimmedPreamble}\n`;
 }
 
+/**
+ * Prepend a host-generated `[CREW-DRAFT]` directive for hidden attachment without stripping
+ * user-authored text that happens to mention `[CREW-DRAFT ...]`.
+ */
+export function prependCrewDraftPreamble(currentText: string, preamble: string): string {
+	const trimmedPreamble = preamble.trim();
+	if (!trimmedPreamble) return currentText;
+	return currentText.length > 0 ? `${trimmedPreamble}\n\n${currentText}` : `${trimmedPreamble}\n`;
+}
+
 export interface CrewSquadDraftPickerProps {
 	theme: Theme;
 	surface: CrewSquadDraftSurface;
@@ -66,6 +76,15 @@ export interface CrewSquadDraftPickerProps {
 	onApplyPreamble?: (preamble: string, draft: CrewSquadDraft) => void;
 	/** Optional callback invoked when the user clears the active draft preamble. */
 	onClearPreamble?: () => void;
+	/**
+	 * When true, keep the selected draft local to this picker instead of reading or mutating
+	 * the shared interactive composer `activeDraft` in `useCrewStore`.
+	 */
+	isolated?: boolean;
+	/** Optional controlled draft when `isolated` is true. */
+	draft?: CrewSquadDraft | null;
+	/** Optional callback invoked whenever the selected draft changes or is cleared (`null`). */
+	onDraftChange?: (draft: CrewSquadDraft | null) => void;
 	/** Optional override for test environments. */
 	forceEnabled?: boolean;
 }
@@ -176,6 +195,9 @@ export function CrewSquadDraftPicker({
 	surface,
 	onApplyPreamble,
 	onClearPreamble,
+	isolated = false,
+	draft: controlledDraft,
+	onDraftChange,
 	forceEnabled,
 }: CrewSquadDraftPickerProps) {
 	const encoreCrewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
@@ -185,12 +207,25 @@ export function CrewSquadDraftPicker({
 	const roster = useCrewStore((s) => s.roster);
 	const loadSnapshot = useCrewStore((s) => s.loadSnapshot);
 	const crewSettings = useCrewStore((s) => s.settings);
-	const activeDraft = useCrewStore((s) => s.activeDraft);
-	const draftLoading = useCrewStore((s) => s.draftLoading);
-	const draftError = useCrewStore((s) => s.draftError);
+	const workspaceHash = useCrewStore((s) => s.workspaceHash);
+	const storeActiveDraft = useCrewStore((s) => s.activeDraft);
+	const storeDraftLoading = useCrewStore((s) => s.draftLoading);
+	const storeDraftError = useCrewStore((s) => s.draftError);
 	const requestDraftSquad = useCrewStore((s) => s.requestDraftSquad);
-	const setActiveDraft = useCrewStore((s) => s.setActiveDraft);
-	const clearActiveDraft = useCrewStore((s) => s.clearActiveDraft);
+	const setStoreActiveDraft = useCrewStore((s) => s.setActiveDraft);
+	const clearStoreActiveDraft = useCrewStore((s) => s.clearActiveDraft);
+
+	const [localDraft, setLocalDraft] = useState<CrewSquadDraft | null>(controlledDraft ?? null);
+	const [localDraftLoading, setLocalDraftLoading] = useState(false);
+	const [localDraftError, setLocalDraftError] = useState<string | null>(null);
+
+	const activeDraft = isolated
+		? controlledDraft !== undefined
+			? controlledDraft
+			: localDraft
+		: storeActiveDraft;
+	const draftLoading = isolated ? localDraftLoading : storeDraftLoading;
+	const draftError = isolated ? localDraftError : storeDraftError;
 
 	const powerUserMode = crewSettings?.powerUserMode === true;
 	const customDirectiveTemplate = powerUserMode
@@ -200,6 +235,7 @@ export function CrewSquadDraftPicker({
 	const [open, setOpen] = useState(false);
 	const [customizeOpen, setCustomizeOpen] = useState(false);
 	const containerRef = useRef<HTMLDivElement | null>(null);
+	const pickerIntentRef = useRef(0);
 
 	useEffect(() => {
 		if (!enabled || roster.length > 0) return;
@@ -248,30 +284,124 @@ export function CrewSquadDraftPicker({
 		[catalogEntries]
 	);
 
+	const requestIsolatedDraft = useCallback(
+		async (
+			req: {
+				presetId: CrewSquadDraftPreset;
+				personas?: string[];
+				targetMode: 'composer' | 'autorun';
+			},
+			fallbackPersonas: string[]
+		) => {
+			const token = ++pickerIntentRef.current;
+			const bridge =
+				typeof window !== 'undefined'
+					? (
+							window as unknown as {
+								maestro?: {
+									crew?: {
+										draftSquad?: (payload: {
+											workspaceHash?: string;
+											presetId: CrewSquadDraftPreset;
+											personas?: string[];
+											targetMode: 'composer' | 'autorun';
+										}) => Promise<CrewSquadDraft>;
+									};
+								};
+							}
+						).maestro?.crew
+					: undefined;
+			let remote: CrewSquadDraft | null = null;
+			if (bridge?.draftSquad) {
+				setLocalDraftLoading(true);
+				setLocalDraftError(null);
+				try {
+					remote = await bridge.draftSquad({
+						workspaceHash,
+						...req,
+					});
+				} catch (err) {
+					if (pickerIntentRef.current !== token) return;
+					setLocalDraftError(err instanceof Error ? err.message : String(err));
+				} finally {
+					if (pickerIntentRef.current === token) {
+						setLocalDraftLoading(false);
+					}
+				}
+			}
+			if (pickerIntentRef.current !== token) return;
+			const resolved =
+				remote ??
+				buildLocalFallbackDraft(
+					req.presetId,
+					fallbackPersonas,
+					req.targetMode,
+					customDirectiveTemplate
+				);
+			setLocalDraft(resolved);
+			onDraftChange?.(resolved);
+			if (surface === 'batch-section' || surface === 'phone-sheet') {
+				onApplyPreamble?.(resolved.preamble, resolved);
+			}
+		},
+		[customDirectiveTemplate, onApplyPreamble, onDraftChange, surface, workspaceHash]
+	);
+
 	const selectPreset = useCallback(
 		async (presetId: Exclude<CrewSquadDraftPreset, 'custom'>) => {
 			const fallbackPersonas =
 				presetId === 'auto' ? [] : [...CREW_SQUAD_DRAFT_PRESET_MEMBERS[presetId]];
-			const remote = await requestDraftSquad({ presetId, targetMode });
+			if (isolated) {
+				await requestIsolatedDraft({ presetId, targetMode }, fallbackPersonas);
+				return;
+			}
+			const localToken = ++pickerIntentRef.current;
+			const reqPromise = requestDraftSquad({ presetId, targetMode });
+			const expectedStoreSeq = useCrewStore.getState().draftIntentSeq;
+			const remote = await reqPromise;
+			if (
+				pickerIntentRef.current !== localToken ||
+				useCrewStore.getState().draftIntentSeq !== expectedStoreSeq
+			) {
+				return;
+			}
 			const resolved =
 				remote ??
 				buildLocalFallbackDraft(presetId, fallbackPersonas, targetMode, customDirectiveTemplate);
 			if (!remote) {
-				setActiveDraft(resolved);
+				setStoreActiveDraft(resolved);
 			}
+			onDraftChange?.(resolved);
 			if (surface === 'batch-section' || surface === 'phone-sheet') {
 				onApplyPreamble?.(resolved.preamble, resolved);
 			}
 		},
 		[
 			customDirectiveTemplate,
+			isolated,
 			onApplyPreamble,
+			onDraftChange,
 			requestDraftSquad,
-			setActiveDraft,
+			requestIsolatedDraft,
+			setStoreActiveDraft,
 			surface,
 			targetMode,
 		]
 	);
+
+	const handleClear = useCallback(() => {
+		pickerIntentRef.current += 1;
+		if (isolated) {
+			setLocalDraft(null);
+			setLocalDraftLoading(false);
+			setLocalDraftError(null);
+			onDraftChange?.(null);
+		} else {
+			clearStoreActiveDraft();
+			onDraftChange?.(null);
+		}
+		onClearPreamble?.();
+	}, [clearStoreActiveDraft, isolated, onClearPreamble, onDraftChange]);
 
 	const togglePersona = useCallback(
 		async (personaId: string) => {
@@ -281,8 +411,7 @@ export function CrewSquadDraftPicker({
 			if (exists) {
 				next = current.filter((id) => id !== personaId);
 				if (next.length === 0) {
-					clearActiveDraft();
-					onClearPreamble?.();
+					handleClear();
 					return;
 				}
 			} else {
@@ -291,37 +420,48 @@ export function CrewSquadDraftPicker({
 				}
 				next = [...current, personaId];
 			}
-			const remote = await requestDraftSquad({
+			if (isolated) {
+				await requestIsolatedDraft({ presetId: 'custom', personas: next, targetMode }, next);
+				return;
+			}
+			const localToken = ++pickerIntentRef.current;
+			const reqPromise = requestDraftSquad({
 				presetId: 'custom',
 				personas: next,
 				targetMode,
 			});
+			const expectedStoreSeq = useCrewStore.getState().draftIntentSeq;
+			const remote = await reqPromise;
+			if (
+				pickerIntentRef.current !== localToken ||
+				useCrewStore.getState().draftIntentSeq !== expectedStoreSeq
+			) {
+				return;
+			}
 			const resolved =
 				remote ?? buildLocalFallbackDraft('custom', next, targetMode, customDirectiveTemplate);
 			if (!remote) {
-				setActiveDraft(resolved);
+				setStoreActiveDraft(resolved);
 			}
+			onDraftChange?.(resolved);
 			if (surface === 'batch-section' || surface === 'phone-sheet') {
 				onApplyPreamble?.(resolved.preamble, resolved);
 			}
 		},
 		[
 			activeDraft?.personas,
-			clearActiveDraft,
 			customDirectiveTemplate,
+			handleClear,
+			isolated,
 			onApplyPreamble,
-			onClearPreamble,
+			onDraftChange,
 			requestDraftSquad,
-			setActiveDraft,
+			requestIsolatedDraft,
+			setStoreActiveDraft,
 			surface,
 			targetMode,
 		]
 	);
-
-	const handleClear = useCallback(() => {
-		clearActiveDraft();
-		onClearPreamble?.();
-	}, [clearActiveDraft, onClearPreamble]);
 
 	const handleApply = useCallback(() => {
 		if (!activeDraft) return;

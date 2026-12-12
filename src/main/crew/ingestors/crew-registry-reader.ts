@@ -602,7 +602,9 @@ function resolveLocalRepoHeroArtwork(
 		: 0;
 
 	// 1. Active alter-ego explicit curated mapping (verified across all 16 public Crew repos)
-	const curated = PERSONA_ALTER_EGO_PORTRAITS[personaKey];
+	const curated = Object.prototype.hasOwnProperty.call(PERSONA_ALTER_EGO_PORTRAITS, personaKey)
+		? PERSONA_ALTER_EGO_PORTRAITS[personaKey]
+		: undefined;
 	if (curated) {
 		const lookupTokens: string[] = [];
 		if (activeEgoId) {
@@ -613,7 +615,9 @@ function resolveLocalRepoHeroArtwork(
 		}
 		let matchedSlot: 'primary' | 'companion' | null = null;
 		for (const tok of lookupTokens) {
-			const slot = curated.byAlias[tok];
+			const slot = Object.prototype.hasOwnProperty.call(curated.byAlias, tok)
+				? curated.byAlias[tok]
+				: undefined;
 			if (slot) {
 				matchedSlot = slot;
 				break;

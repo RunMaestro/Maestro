@@ -19,7 +19,7 @@
  *   table inside `crew-cache.sqlite` v2.
  */
 
-import { execFile } from 'child_process';
+import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -199,7 +199,7 @@ export function validateNonSymlinkBinary(
 	if (!lstat.isFile()) {
 		return { ok: false, resolvedPath: null, reason: 'not_executable' };
 	}
-	if (platform !== 'win32' && (lstat.mode & 0o111) === 0) {
+	if (process.platform !== 'win32' && platform !== 'win32' && (lstat.mode & 0o111) === 0) {
 		return { ok: false, resolvedPath: null, reason: 'not_executable' };
 	}
 
@@ -279,7 +279,11 @@ export function buildPushbackResolveArgv(params: {
 	return argv;
 }
 
-/** Default `execFile` runner enforcing `shell: false` and strict timeout/buffer caps. */
+/**
+ * Default child-process runner enforcing `shell: false`, strict buffer caps, and bounded
+ * termination (`SIGTERM` -> grace -> `SIGKILL`) so a stalled child process on POSIX cannot
+ * ignore `SIGTERM` and hang the serialized write queue indefinitely.
+ */
 export const defaultCrewCliExecRunner: CrewCliExecRunner = (binaryPath, argv, options) => {
 	return new Promise<CrewCliExecResult>((resolve) => {
 		const clampedTimeout = Math.max(1, Math.min(options.timeoutMs, CREW_CLI_BRIDGE_TIMEOUT_MS));
@@ -287,54 +291,158 @@ export const defaultCrewCliExecRunner: CrewCliExecRunner = (binaryPath, argv, op
 			1024,
 			Math.min(options.maxBuffer, CREW_CLI_BRIDGE_MAX_STDOUT_BYTES)
 		);
+		const killGraceMs = Math.min(1_000, Math.max(150, Math.floor(clampedTimeout / 4)));
 
-		execFile(
-			binaryPath,
-			argv,
-			{
+		let settled = false;
+		let timedOut = false;
+		let stdoutBytes = 0;
+		let stderrBytes = 0;
+		let overflowed = false;
+		const stdoutChunks: Buffer[] = [];
+		const stderrChunks: Buffer[] = [];
+		let deadlineTimer: NodeJS.Timeout | null = null;
+		let killTimer: NodeJS.Timeout | null = null;
+		let forceSettleTimer: NodeJS.Timeout | null = null;
+
+		const clearTimers = (): void => {
+			if (deadlineTimer) clearTimeout(deadlineTimer);
+			if (killTimer) clearTimeout(killTimer);
+			if (forceSettleTimer) clearTimeout(forceSettleTimer);
+			deadlineTimer = null;
+			killTimer = null;
+			forceSettleTimer = null;
+		};
+
+		const finish = (result: CrewCliExecResult): void => {
+			if (settled) return;
+			settled = true;
+			clearTimers();
+			resolve(result);
+		};
+
+		let child: ReturnType<typeof spawn>;
+		try {
+			child = spawn(binaryPath, argv, {
 				cwd: options.cwd,
 				env: options.env,
-				timeout: clampedTimeout,
-				maxBuffer: clampedMaxBuffer,
 				shell: false,
 				windowsHide: true,
-			},
-			(error, stdout, stderr) => {
-				const outText = typeof stdout === 'string' ? stdout : String(stdout ?? '');
-				const errText = typeof stderr === 'string' ? stderr : String(stderr ?? '');
+				stdio: ['ignore', 'pipe', 'pipe'],
+			});
+		} catch (err) {
+			const e = err as NodeJS.ErrnoException;
+			finish({
+				exitCode: null,
+				stdout: '',
+				stderr: '',
+				timedOut: false,
+				notFound: e?.code === 'ENOENT',
+				errorMessage: e?.message ?? String(err),
+			});
+			return;
+		}
 
-				if (!error) {
-					resolve({
-						exitCode: 0,
-						stdout: outText,
-						stderr: errText,
-						timedOut: false,
-						notFound: false,
-					});
-					return;
+		const appendChunk = (
+			chunk: Buffer | string,
+			target: Buffer[],
+			currentBytes: number
+		): number => {
+			const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+			if (currentBytes + buf.byteLength > clampedMaxBuffer) {
+				const remaining = Math.max(0, clampedMaxBuffer - currentBytes);
+				if (remaining > 0) target.push(buf.subarray(0, remaining));
+				overflowed = true;
+				try {
+					child.kill('SIGTERM');
+				} catch {
+					// Ignore already exited
 				}
+				return clampedMaxBuffer;
+			}
+			target.push(buf);
+			return currentBytes + buf.byteLength;
+		};
 
-				const errObj = error as NodeJS.ErrnoException & {
-					killed?: boolean;
-					signal?: string | null;
-					code?: string | number;
-				};
-				const notFound = errObj.code === 'ENOENT';
-				const timedOut =
-					errObj.code === 'ETIMEDOUT' ||
-					(Boolean(errObj.killed) && (errObj.signal === 'SIGTERM' || errObj.signal === 'SIGKILL'));
-				const numericExit = typeof errObj.code === 'number' ? errObj.code : null;
+		child.stdout?.on('data', (chunk: Buffer | string) => {
+			stdoutBytes = appendChunk(chunk, stdoutChunks, stdoutBytes);
+		});
+		child.stderr?.on('data', (chunk: Buffer | string) => {
+			stderrBytes = appendChunk(chunk, stderrChunks, stderrBytes);
+		});
 
-				resolve({
-					exitCode: numericExit,
+		deadlineTimer = setTimeout(() => {
+			timedOut = true;
+			try {
+				child.kill('SIGTERM');
+			} catch {
+				// Best-effort graceful stop
+			}
+			killTimer = setTimeout(() => {
+				if (settled) return;
+				try {
+					child.kill('SIGKILL');
+				} catch {
+					// Best-effort hard kill
+				}
+				// Final bounded fallback if OS does not deliver close promptly after SIGKILL
+				forceSettleTimer = setTimeout(() => {
+					finish({
+						exitCode: null,
+						stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+						stderr: Buffer.concat(stderrChunks).toString('utf8'),
+						timedOut: true,
+						notFound: false,
+						errorMessage: `crew CLI did not exit within bounded termination deadline (${clampedTimeout}ms).`,
+					});
+				}, 500);
+			}, killGraceMs);
+		}, clampedTimeout);
+
+		child.on('error', (err: NodeJS.ErrnoException) => {
+			finish({
+				exitCode: null,
+				stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+				stderr: Buffer.concat(stderrChunks).toString('utf8'),
+				timedOut,
+				notFound: err.code === 'ENOENT',
+				errorMessage: err.message,
+			});
+		});
+
+		child.on('close', (code, signal) => {
+			const outText = Buffer.concat(stdoutChunks).toString('utf8');
+			const errText = Buffer.concat(stderrChunks).toString('utf8');
+			if (timedOut) {
+				finish({
+					exitCode: null,
 					stdout: outText,
 					stderr: errText,
-					timedOut,
-					notFound,
-					errorMessage: errObj.message,
+					timedOut: true,
+					notFound: false,
+					errorMessage: `crew CLI timed out after ${clampedTimeout}ms.`,
 				});
+				return;
 			}
-		);
+			if (overflowed) {
+				finish({
+					exitCode: code,
+					stdout: outText,
+					stderr: errText,
+					timedOut: false,
+					notFound: false,
+					errorMessage: `crew CLI output exceeded maxBuffer (${clampedMaxBuffer} bytes).`,
+				});
+				return;
+			}
+			finish({
+				exitCode: code,
+				stdout: outText,
+				stderr: errText,
+				timedOut: false,
+				notFound: false,
+				errorMessage: code === 0 ? undefined : signal ? `Terminated by ${signal}` : undefined,
+			});
+		});
 	});
 };
 
@@ -367,6 +475,13 @@ export class CrewCliBridge {
 	private readonly writeQueue: KeyedWriteQueue;
 	private readonly platform: NodeJS.Platform;
 	private readonly baseEnv: NodeJS.ProcessEnv;
+	/**
+	 * Tracks external `crew` CLI resolutions whose local audit journal write failed, so retries
+	 * reconcile the audit row instead of dispatching a duplicate external mutation.
+	 */
+	private readonly pendingAuditByPushback = new Map<string, CrewDecisionJournalRow>();
+	/** Tracks timed-out external dispatches whose final state requires reconciliation before retry. */
+	private readonly unresolvedTimeoutsByPushback = new Map<string, number>();
 
 	constructor(options: CrewCliBridgeOptions) {
 		this.cacheDb = options.cacheDb;
@@ -387,6 +502,25 @@ export class CrewCliBridge {
 	/** Canonical lock key for `createKeyedWriteQueue`. */
 	getLockKey(): string {
 		return canonicalizeConfigDirKey(this.configDir);
+	}
+
+	/**
+	 * Attempt to flush any pending local audit journal rows recorded after external CLI success.
+	 */
+	reconcilePendingAuditJournal(): { reconciled: number; remaining: number } {
+		let reconciled = 0;
+		for (const [pushbackId, row] of Array.from(this.pendingAuditByPushback.entries())) {
+			try {
+				if (!this.cacheDb.getLatestDecisionForPushback(pushbackId, row.workspaceId)) {
+					this.cacheDb.appendDecisionJournal(row);
+				}
+				this.pendingAuditByPushback.delete(pushbackId);
+				reconciled += 1;
+			} catch {
+				// Leave pending for next reconciliation attempt
+			}
+		}
+		return { reconciled, remaining: this.pendingAuditByPushback.size };
 	}
 
 	/**
@@ -446,13 +580,9 @@ export class CrewCliBridge {
 
 		const liveMeta = this.resolvePushbackMeta?.(request.pushbackId) ?? null;
 		const hasMetaResolver = typeof this.resolvePushbackMeta === 'function';
-		// Fail closed on override when live pushback metadata cannot be verified and the caller omitted safeGateHardBlock.
-		if (
-			request.action === 'override' &&
-			liveMeta === null &&
-			request.safeGateHardBlock === undefined &&
-			hasMetaResolver
-		) {
+		// Fail closed on override when live pushback metadata cannot be verified.
+		// A caller-supplied `safeGateHardBlock: false` must never substitute for verified policy.
+		if (request.action === 'override' && liveMeta === null && hasMetaResolver) {
 			return this.errorReceipt(
 				request.pushbackId,
 				request.action,
@@ -545,10 +675,44 @@ export class CrewCliBridge {
 		return this.writeQueue.enqueue(this.getLockKey(), async () => {
 			const resolvedAtMs = this.now();
 
-			// Optimistic concurrency check inside the serialized critical section
-			const existingJournal = this.cacheDb.getLatestDecisionForPushback(request.pushbackId);
-			const refreshedMeta = this.resolvePushbackMeta?.(request.pushbackId) ?? liveMeta;
+			// First reconcile any previously succeeded external mutation whose local audit write failed.
+			const pendingAudit = this.pendingAuditByPushback.get(request.pushbackId);
+			if (pendingAudit) {
+				let flushedNow = false;
+				try {
+					if (
+						!this.cacheDb.getLatestDecisionForPushback(request.pushbackId, pendingAudit.workspaceId)
+					) {
+						this.cacheDb.appendDecisionJournal(pendingAudit);
+					}
+					this.pendingAuditByPushback.delete(request.pushbackId);
+					flushedNow = true;
+				} catch {
+					flushedNow = false;
+				}
+				return this.errorReceipt(
+					request.pushbackId,
+					request.action,
+					safeActor,
+					resolvedAtMs,
+					'CONFLICT',
+					flushedNow
+						? `Pushback "${request.pushbackId}" was already resolved via crew CLI and has been reconciled to the local audit journal.`
+						: `Pushback "${request.pushbackId}" already succeeded in crew CLI; local audit journal reconciliation is still pending.`
+				);
+			}
+
+			// Optimistic concurrency check & authoritative SafeGate policy recheck INSIDE the write queue.
+			const existingJournal = this.cacheDb.getLatestDecisionForPushback(
+				request.pushbackId,
+				workspaceId
+			);
+			const refreshedMeta = hasMetaResolver
+				? this.resolvePushbackMeta!(request.pushbackId)
+				: liveMeta;
+
 			if (existingJournal || (refreshedMeta && refreshedMeta.status !== 'open')) {
+				this.unresolvedTimeoutsByPushback.delete(request.pushbackId);
 				return this.errorReceipt(
 					request.pushbackId,
 					request.action,
@@ -556,6 +720,35 @@ export class CrewCliBridge {
 					resolvedAtMs,
 					'CONFLICT',
 					`Pushback "${request.pushbackId}" has already been resolved.`
+				);
+			}
+
+			// Recheck SafeGate policy against fresh authoritative metadata right before mutation.
+			if (request.action === 'override' && hasMetaResolver && refreshedMeta === null) {
+				return this.errorReceipt(
+					request.pushbackId,
+					request.action,
+					safeActor,
+					resolvedAtMs,
+					'SAFEGATE_NON_OVERRIDABLE',
+					`Cannot override pushback "${request.pushbackId}" because authoritative SafeGate metadata is missing inside the write queue (fail-closed).`
+				);
+			}
+			const effectiveSeverity: CrewPushbackSeverity = refreshedMeta?.severity ?? severity;
+			const effectiveSafeGateHardBlock = Boolean(
+				request.safeGateHardBlock ||
+				refreshedMeta?.safeGateHardBlock ||
+				severity === 'hard-block' ||
+				effectiveSeverity === 'hard-block'
+			);
+			if (effectiveSafeGateHardBlock && request.action === 'override') {
+				return this.errorReceipt(
+					request.pushbackId,
+					request.action,
+					safeActor,
+					resolvedAtMs,
+					'SAFEGATE_NON_OVERRIDABLE',
+					'SafeGate hard-block pushbacks cannot be overridden.'
 				);
 			}
 
@@ -594,10 +787,10 @@ export class CrewCliBridge {
 					pushbackId: request.pushbackId,
 					action: request.action,
 					personaId,
-					severity,
+					severity: effectiveSeverity,
 					effortId,
 					reasonRedacted,
-					safeGateHardBlock,
+					safeGateHardBlock: effectiveSafeGateHardBlock,
 				});
 				const scrubbedEnv = buildScrubbedCrewCliEnv(this.configDir, this.baseEnv, this.platform);
 
@@ -609,13 +802,14 @@ export class CrewCliBridge {
 				});
 
 				if (execResult.timedOut) {
+					this.unresolvedTimeoutsByPushback.set(request.pushbackId, resolvedAtMs);
 					return this.errorReceipt(
 						request.pushbackId,
 						request.action,
 						safeActor,
 						resolvedAtMs,
 						'TIMEOUT',
-						`crew CLI timed out after ${this.timeoutMs}ms.`
+						`crew CLI timed out after ${this.timeoutMs}ms; mutation state is unresolved until reconciled.`
 					);
 				}
 
@@ -651,13 +845,17 @@ export class CrewCliBridge {
 						error: errDetail,
 					};
 				} else {
+					this.unresolvedTimeoutsByPushback.delete(request.pushbackId);
 					persistedTo = 'crew_cli';
 					crewCliSynced = true;
 					cliExitCode = 0;
 				}
 			}
 
-			// Append immutable audit receipt into Maestro's crew_decision_journal
+			// Append immutable audit receipt into Maestro's crew_decision_journal.
+			// If external CLI mutation already succeeded and local audit append fails, keep the
+			// external success recoverable (do not falsely claim CLI failure or allow duplicate
+			// re-dispatch on retry).
 			const journalRow: CrewDecisionJournalRow = {
 				id: `dec_${generateUUID()}`,
 				pushbackId: request.pushbackId,
@@ -669,7 +867,33 @@ export class CrewCliBridge {
 				persistedTo,
 				createdAtMs: resolvedAtMs,
 			};
-			this.cacheDb.appendDecisionJournal(journalRow);
+
+			let journalId: string | null = journalRow.id;
+			let auditWarning: string | undefined;
+			try {
+				this.cacheDb.appendDecisionJournal(journalRow);
+			} catch (err) {
+				const errMsg = redactCrewText(
+					sanitizeUntrustedText(err instanceof Error ? err.message : String(err), {
+						preserveNewlines: false,
+						maxChars: 200,
+					})
+				).text;
+				if (crewCliSynced) {
+					this.pendingAuditByPushback.set(request.pushbackId, journalRow);
+					journalId = null;
+					auditWarning = `External crew CLI succeeded, but local audit journal append failed (${errMsg}). Pending audit reconciliation recorded.`;
+				} else {
+					return this.errorReceipt(
+						request.pushbackId,
+						request.action,
+						safeActor,
+						resolvedAtMs,
+						'CLI_ERROR',
+						`Failed to persist local decision journal: ${errMsg}`
+					);
+				}
+			}
 
 			const updatedItem: CrewPushbackItem | null = refreshedMeta
 				? {
@@ -683,7 +907,7 @@ export class CrewCliBridge {
 
 			return {
 				ok: true,
-				journalId: journalRow.id,
+				journalId,
 				pushbackId: request.pushbackId,
 				action: request.action,
 				status: nextStatus,
@@ -694,6 +918,7 @@ export class CrewCliBridge {
 				actor: safeActor,
 				resolvedAtMs,
 				item: updatedItem,
+				...(auditWarning ? { error: auditWarning } : {}),
 			};
 		});
 	}

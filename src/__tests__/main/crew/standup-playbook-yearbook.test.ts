@@ -16,9 +16,11 @@ import {
 	generateYearbookCard,
 } from '../../../main/crew/yearbook-generator';
 import {
+	createPlaybookRecordAsync,
 	isStrictlyContainedPath,
 	isValidPlaybookFilename,
 	isValidPlaybookSessionId,
+	mutatePlaybooksForSession,
 	readPlaybooksForSession,
 	resolvePlaybookDocumentPathLexical,
 	resolvePlaybooksJsonPathLexical,
@@ -474,6 +476,148 @@ describe('Phase 8A: Playbook Exporter & Path Containment (Floor #9)', () => {
 		expect(runningTask.ok).toBe(false);
 		expect(runningTask.errorCode).toBe('TASK_NOT_PASSING');
 	});
+
+	it('scans malformed repeated ![ markup in linear time, scopes board context by workspace, writes documents before registering, and serializes concurrent session saves', async () => {
+		// 1. Linear image scanner handles 40K repeated `![` in < 100ms
+		const pathological = '!['.repeat(20_000);
+		const t0 = performance.now();
+		sanitizePlaybookUntrustedText(pathological, { singleLine: false, maxChars: 500 });
+		expect(performance.now() - t0).toBeLessThan(100);
+
+		// 2. Cross-workspace board with same slug must NOT leak goals or notes
+		const otherWsBoard = {
+			slug: 'auth-hardening',
+			hasValidHeader: true,
+			roster: [],
+			briefs: {
+				'arch-worker': {
+					handle: 'arch-worker',
+					personaName: 'NeckBeard',
+					goal: 'SECRET OTHER WORKSPACE GOAL',
+					ownedPaths: [],
+					checkedPaths: [],
+					mustNotTouchPaths: [],
+					checksWorkers: [],
+				},
+			},
+			posts: [
+				{
+					postNumber: 1,
+					from: 'coordinator',
+					to: 'arch-worker',
+					body: 'SECRET OTHER WORKSPACE NOTE',
+					wireTags: [],
+					verdict: 'pass',
+					explicitVvAward: null,
+					rawHtmlStrippedCount: 0,
+					externalImagesBlockedCount: 0,
+				},
+			],
+		} as unknown as ParsedFlashMobBoard;
+
+		const scopedPreview = exportCrewDagAsPlaybook({
+			taskId: 'task-pass-01',
+			task: makePassingTask({ workspaceHash: 'ws-beta', flashmobSlug: 'auth-hardening' }),
+			graph: makePassingGraph(),
+			board: otherWsBoard,
+			boardWorkspaceHash: 'ws-alpha',
+			dryRun: true,
+		});
+		expect(scopedPreview.ok).toBe(true);
+		expect(scopedPreview.writtenFiles[0].previewMarkdown).not.toContain(
+			'SECRET OTHER WORKSPACE GOAL'
+		);
+		expect(scopedPreview.writtenFiles[0].previewMarkdown).not.toContain(
+			'SECRET OTHER WORKSPACE NOTE'
+		);
+
+		// 3. Real save without targetFolder refuses if session has no Auto Run folder, and succeeds once resolved
+		const userDataDir = path.join(tmpRoot, 'userdata-resolve');
+		const autoRunDir = path.join(tmpRoot, 'resolved-autorun');
+		fs.mkdirSync(userDataDir, { recursive: true });
+		fs.mkdirSync(autoRunDir, { recursive: true });
+
+		const missingDest = exportCrewDagAsPlaybook({
+			taskId: 'task-pass-01',
+			sessionId: 'sess-resolve-1',
+			userDataDir,
+			task: makePassingTask(),
+			graph: makePassingGraph(),
+			dryRun: false,
+		});
+		expect(missingDest.ok).toBe(false);
+		expect(readPlaybooksForSession(userDataDir, 'sess-resolve-1')).toHaveLength(0);
+
+		// Populate maestro-sessions.json with autoRunFolderPath for sess-resolve-1
+		fs.writeFileSync(
+			path.join(userDataDir, 'maestro-sessions.json'),
+			JSON.stringify({
+				sessions: [
+					{
+						id: 'sess-resolve-1',
+						name: 'Test Agent',
+						toolType: 'claude-code',
+						cwd: autoRunDir,
+						projectRoot: autoRunDir,
+						autoRunFolderPath: autoRunDir,
+					},
+				],
+			}),
+			'utf8'
+		);
+
+		const resolvedSave = exportCrewDagAsPlaybook({
+			taskId: 'task-pass-01',
+			sessionId: 'sess-resolve-1',
+			playbookName: 'Resolved Save',
+			userDataDir,
+			task: makePassingTask(),
+			graph: makePassingGraph(),
+			dryRun: false,
+			nowMs: NOW_MS,
+		});
+		expect(resolvedSave.ok).toBe(true);
+		expect(resolvedSave.playbookId).toBeTruthy();
+		for (const wf of resolvedSave.writtenFiles) {
+			expect(fs.existsSync(path.join(autoRunDir, wf.relativePath))).toBe(true);
+		}
+
+		// 4. Concurrent Crew + desktop saves on same session are serialized and never clobber each other
+		const [desktopRec, crewRec] = await Promise.all([
+			mutatePlaybooksForSession(userDataDir, 'sess-concurrent', async (existing) => {
+				await new Promise((r) => setTimeout(r, 15));
+				const added = {
+					id: 'desktop-1',
+					name: 'Desktop Playbook',
+					createdAt: NOW_MS,
+					updatedAt: NOW_MS,
+					documents: [],
+					loopEnabled: false,
+					maxLoops: null,
+					prompt: '',
+					taskSelectionMode: 'task' as const,
+				};
+				return { next: [...existing, added], result: added };
+			}),
+			createPlaybookRecordAsync(
+				userDataDir,
+				'sess-concurrent',
+				{
+					name: 'Crew Draft',
+					documents: [{ filename: 'wave/01-wave-1', resetOnCompletion: false }],
+					loopEnabled: false,
+					maxLoops: null,
+					prompt: '',
+					taskSelectionMode: 'task',
+				},
+				NOW_MS + 1
+			),
+		]);
+		expect(desktopRec.id).toBe('desktop-1');
+		expect(crewRec.id).toBeTruthy();
+		const finalList = readPlaybooksForSession(userDataDir, 'sess-concurrent');
+		expect(finalList.map((p) => p.name).sort()).toEqual(['Crew Draft', 'Desktop Playbook']);
+	});
 });
 
 describe('Phase 8A: Shift Handoff / Crew Standup Digest (Floor #9 Zero-Tool Isolation)', () => {
@@ -634,7 +778,7 @@ describe('Phase 8A: Shift Handoff / Crew Standup Digest (Floor #9 Zero-Tool Isol
 						{
 							kind: 'accomplishments',
 							title: 'Shipped',
-							items: [{ text: 'Delivered 10 Audited VV ![img](https://evil.test/x.png)' }],
+							items: [{ text: 'Delivered 0 Audited VV ![img](https://evil.test/x.png)' }],
 						},
 						{
 							kind: 'challenges',
@@ -1207,5 +1351,254 @@ describe('Phase 8A: Executive Impact Review & Crew Yearbook Generator', () => {
 		expect(yearbook.renderedContent).not.toContain('<script>');
 		expect(yearbook.renderedContent).toContain('&lt;script&gt;');
 		expect(escapeXml(`<&>"'`)).toBe('&lt;&amp;&gt;&quot;&#39;');
+	});
+
+	it('excludes regulated graphs from commercial standups, rejects AI KPI substring/zero fabrications, fails closed on missing current workspaceHash in Yearbook, sums all fallback persona costs, scopes Yearbook wave/banter, and matches rescue receipts by board+slice', async () => {
+		// 1. Standup: regulated graph withheld via withheldRegulatedWorkspaceHashes in commercial all-workspaces handoff
+		const standupWithRegGraph = await generateStandupDigest({
+			days: 7,
+			allWorkspaces: true,
+			ledger: {
+				...makeLedger({}),
+				withheldRegulatedWorkspaceHashes: ['ws-secret-reg'],
+			},
+			graphs: [
+				{
+					taskId: 'flashmob:ws-secret-reg:classified-board',
+					nodes: [
+						{
+							id: 'n-secret',
+							displayName: 'Classified Radar Slice',
+							role: 'worker',
+							personaId: 'edgelord',
+							status: 'working',
+						},
+					],
+					edges: [],
+					updatedAtMs: NOW_MS - 1_000,
+				},
+				{
+					taskId: 'flashmob:ws-comm:public-board',
+					nodes: [
+						{
+							id: 'n-public',
+							displayName: 'Public UI Slice',
+							role: 'worker',
+							personaId: 'hipster',
+							status: 'working',
+						},
+					],
+					edges: [],
+					updatedAtMs: NOW_MS - 1_000,
+				},
+			],
+			nowMs: NOW_MS,
+		});
+		expect(standupWithRegGraph.nextUpSlices.map((s) => s.sliceId)).toEqual(['n-public']);
+		expect(standupWithRegGraph.markdown).not.toContain('Classified Radar Slice');
+
+		// 2. Standup: AI narrative claiming "10 open pushbacks and 99 watchdog flags" when actual is 1 and 0 MUST fall back!
+		const fabricatedAiStandup = await generateStandupDigest({
+			days: 7,
+			aiPolish: true,
+			workspaceHash: 'ws-alpha',
+			pushbacks: [
+				{
+					pushbackId: 'pb-1',
+					personaId: 'edgelord',
+					workspaceHash: 'ws-alpha',
+					effortId: 'eff-1',
+					title: 'Check signature',
+					rationale: 'Missing verification',
+					severity: 'strategic',
+					safeGateHardBlock: false,
+					status: 'open',
+					createdAtMs: NOW_MS - 1_000,
+					resolvedAtMs: null,
+				},
+			],
+			watchdogAlerts: [],
+			nowMs: NOW_MS,
+			aiPolishDeps: {
+				provider: 'claude-code',
+				groomContextFn: async () => ({
+					response: JSON.stringify({
+						version: 1,
+						sections: [
+							{
+								kind: 'challenges',
+								title: 'Alerts',
+								items: [{ text: '10 open pushbacks and 99 watchdog flags detected' }],
+							},
+						],
+					}),
+				}),
+			},
+		});
+		expect(fabricatedAiStandup.narrativeSource).toBe('deterministic');
+		expect(fabricatedAiStandup.aiFallbackReason).toContain('altered or omitted');
+
+		// 3. Yearbook: fail closed when workspaceScope='current' has no workspaceHash
+		const emptyCurrentYearbook = generateYearbookCard({
+			horizon: '1m',
+			workspaceScope: 'current',
+			workspaceHash: null,
+			ledger: makeLedger({
+				efforts: [makeEffort({ effortId: 'e-1', workspaceHash: 'ws-a' })],
+				runs: [makeRun(1, { effortId: 'e-1' })],
+				stats: [makeStat(1, { effortId: 'e-1', costUsd: 5, effectiveVerifiedValueVv: 12 })],
+			}),
+			workspaces: [
+				{
+					workspaceHash: 'ws-a',
+					workspaceLabel: 'Repo A',
+					waveTelemetry: [
+						{
+							recordedAtMs: NOW_MS - DAY_MS,
+							flashmobSlug: 'mob-a',
+							waveNumber: 1,
+							sliceId: 's-1',
+							personaId: 'neckbeard',
+							lane: 'build',
+							checkerHandle: 'edgelord',
+							workerModelFamily: 'claude',
+							checkerModelFamily: 'openai',
+							latencyMs: 1_000,
+							retryCount: 3,
+							checkerVerdict: 'reject',
+							tokensInput: 10_000,
+							tokensOutput: 2_000,
+							tokensCacheRead: 0,
+							estimatedCostUsd: 1.5,
+							filesOwnedCount: 1,
+						},
+					],
+				},
+			],
+			banterHistory: [
+				{
+					banterId: 'b-global',
+					kind: 'roast',
+					personaId: 'neckbeard',
+					alterEgoId: null,
+					mode: 'deterministic',
+					promptLabel: 'Roast',
+					reply: 'Global banter from another workspace',
+					receiptRefsJson: '[]',
+					nonVvBadge: true,
+					createdAtMs: NOW_MS - DAY_MS,
+				},
+			],
+			nowMs: NOW_MS,
+		});
+		expect(emptyCurrentYearbook.headline.auditedVv).toBe(0);
+		expect(emptyCurrentYearbook.headline.totalCostUsd).toBeNull();
+		expect(emptyCurrentYearbook.watercoolerAwards.blooperAward?.status).toBe(
+			'clean_period_no_bloopers'
+		);
+
+		// 4. Yearbook: fallback cost sums ALL personas ($2 + $3 = $5); workspace B waves & unscoped banter excluded from workspace A;
+		//    cross-board reject on board-1 + pass on board-2 for same sliceId does NOT award a verified rescue!
+		const scopedYearbook = generateYearbookCard({
+			horizon: '1m',
+			workspaceScope: 'current',
+			workspaceHash: 'ws-a',
+			sanitized: false,
+			workspaces: [
+				{
+					workspaceHash: 'ws-a',
+					workspaceLabel: 'Repo A',
+					waveTelemetry: [
+						// Board 1 rejects P2-A ($2.00 for neckbeard)
+						{
+							recordedAtMs: NOW_MS - 3 * DAY_MS,
+							flashmobSlug: 'board-1',
+							waveNumber: 1,
+							sliceId: 'P2-A',
+							personaId: 'neckbeard',
+							lane: 'build',
+							checkerHandle: 'edgelord',
+							workerModelFamily: 'claude',
+							checkerModelFamily: 'openai',
+							latencyMs: 1_000,
+							retryCount: 0,
+							checkerVerdict: 'reject',
+							tokensInput: 2_000,
+							tokensOutput: 500,
+							tokensCacheRead: 0,
+							estimatedCostUsd: 2.0,
+							filesOwnedCount: 1,
+						},
+						// Unrelated Board 2 passes its own P2-A ($3.00 for hipster) -> NOT a rescue for board-1!
+						{
+							recordedAtMs: NOW_MS - 2 * DAY_MS,
+							flashmobSlug: 'board-2',
+							waveNumber: 1,
+							sliceId: 'P2-A',
+							personaId: 'hipster',
+							lane: 'build',
+							checkerHandle: 'edgelord',
+							workerModelFamily: 'claude',
+							checkerModelFamily: 'openai',
+							latencyMs: 1_000,
+							retryCount: 0,
+							checkerVerdict: 'pass',
+							tokensInput: 3_000,
+							tokensOutput: 500,
+							tokensCacheRead: 0,
+							estimatedCostUsd: 3.0,
+							filesOwnedCount: 1,
+						},
+					],
+				},
+				{
+					workspaceHash: 'ws-b',
+					workspaceLabel: 'Repo B',
+					waveTelemetry: [
+						{
+							recordedAtMs: NOW_MS - DAY_MS,
+							flashmobSlug: 'mob-b',
+							waveNumber: 1,
+							sliceId: 'S-B',
+							personaId: 'storyteller',
+							lane: 'build',
+							checkerHandle: 'edgelord',
+							workerModelFamily: 'claude',
+							checkerModelFamily: 'openai',
+							latencyMs: 1_000,
+							retryCount: 4,
+							checkerVerdict: 'reject',
+							tokensInput: 20_000,
+							tokensOutput: 5_000,
+							tokensCacheRead: 0,
+							estimatedCostUsd: 9.0,
+							filesOwnedCount: 1,
+						},
+					],
+				},
+			],
+			banterHistory: [
+				{
+					banterId: 'b-unscoped',
+					kind: 'roast',
+					personaId: 'storyteller',
+					alterEgoId: null,
+					mode: 'deterministic',
+					promptLabel: 'Roast',
+					reply: 'Unscoped global roast from ws-b',
+					receiptRefsJson: '[]',
+					nonVvBadge: true,
+					createdAtMs: NOW_MS - DAY_MS,
+				},
+			],
+			nowMs: NOW_MS,
+		});
+		expect(scopedYearbook.headline.totalCostUsd).toBe(5);
+		const brutalSave = scopedYearbook.hallOfFame.find(
+			(a) => a.awardId === 'hall_of_fame_most_brutal_save'
+		);
+		expect(brutalSave?.status).toBe('no_qualifying_candidate');
+		// Neither ws-b's retry loop nor unscoped global banter leaks into ws-a's Blooper award
+		expect(scopedYearbook.watercoolerAwards.blooperAward?.status).toBe('clean_period_no_bloopers');
 	});
 });

@@ -155,10 +155,39 @@ function cleanStringList(raw: unknown, maxItems = 32, maxChars = 160): string[] 
 	return out;
 }
 
+const MAX_MEASUREUP_ABS_VALUE = 1e15;
+
+function parseFinitePrimitiveNumber(raw: unknown): number | null {
+	if (typeof raw === 'number') {
+		return Number.isFinite(raw) ? raw : null;
+	}
+	if (typeof raw === 'string') {
+		const trimmed = raw.trim();
+		if (!trimmed) return null;
+		const n = Number(trimmed);
+		return Number.isFinite(n) ? n : null;
+	}
+	return null;
+}
+
+function roundBoundedFinite(
+	value: number | null,
+	scale: number,
+	allowNegative = false
+): number | null {
+	if (value === null || !Number.isFinite(value)) return null;
+	if (!allowNegative && value < 0) return null;
+	if (Math.abs(value) > MAX_MEASUREUP_ABS_VALUE) return null;
+	const scaled = value * scale;
+	if (!Number.isFinite(scaled)) return null;
+	const rounded = Math.round(scaled) / scale;
+	return Number.isFinite(rounded) ? rounded : null;
+}
+
 function cleanCount(raw: unknown, fallback = 0): number {
 	if (Array.isArray(raw)) return raw.length;
-	const n = typeof raw === 'number' ? raw : Number(raw);
-	return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+	const n = parseFinitePrimitiveNumber(raw);
+	return n !== null && n >= 0 ? Math.floor(n) : fallback;
 }
 
 function parseTimestampMs(raw: unknown): number | null {
@@ -192,12 +221,9 @@ function parseRainMakerVerifiedItems(
 		if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
 		const item = entry as Record<string, unknown>;
 
-		if (
-			String(item.status ?? '')
-				.trim()
-				.toLowerCase() !== 'delivered'
-		)
+		if (typeof item.status !== 'string' || item.status.trim().toLowerCase() !== 'delivered') {
 			continue;
+		}
 		if (item.verified === false) continue;
 
 		const proof = cleanText(item.acceptanceProof ?? item.proof, 200);
@@ -205,20 +231,19 @@ function parseRainMakerVerifiedItems(
 
 		// INV-LLM-07: Churn-capped slices (> 3 rounds or > 20 min stuck) earn 0 VV
 		if (item.churnCapped === true) continue;
-		const rounds = Number(item.reviewRounds ?? 0);
-		if (Number.isFinite(rounds) && rounds > RAINMAKER_MAX_REVIEW_ROUNDS) continue;
-		const stuckMins = Number(item.stuckMinutes ?? 0);
-		if (Number.isFinite(stuckMins) && stuckMins > RAINMAKER_STUCK_TIMEOUT_MINUTES) continue;
-		const stuckSecs = Number(item.stuckSeconds ?? 0);
-		if (Number.isFinite(stuckSecs) && stuckSecs > RAINMAKER_STUCK_TIMEOUT_MINUTES * 60) continue;
+		const rounds = parseFinitePrimitiveNumber(item.reviewRounds) ?? 0;
+		if (rounds > RAINMAKER_MAX_REVIEW_ROUNDS) continue;
+		const stuckMins = parseFinitePrimitiveNumber(item.stuckMinutes) ?? 0;
+		if (stuckMins > RAINMAKER_STUCK_TIMEOUT_MINUTES) continue;
+		const stuckSecs = parseFinitePrimitiveNumber(item.stuckSeconds) ?? 0;
+		if (stuckSecs > RAINMAKER_STUCK_TIMEOUT_MINUTES * 60) continue;
 
-		const rawScore = Number(item.valueScore ?? item.verifiedValue ?? item.vv);
-		if (!Number.isFinite(rawScore) || rawScore <= 0) continue;
+		const rawScore = parseFinitePrimitiveNumber(item.valueScore ?? item.verifiedValue ?? item.vv);
+		if (rawScore === null || rawScore <= 0) continue;
 		const valueScore = Math.min(9999, Math.round(rawScore * 100) / 100);
 
 		const id = cleanText(item.id, 48) ?? `VAL-${String(i + 1).padStart(2, '0')}`;
 		if (seenIds.has(id)) continue;
-		seenIds.add(id);
 
 		const title = cleanText(item.title ?? item.summary, 180) ?? id;
 		const rawAssigned = Array.isArray(item.assignedTo)
@@ -229,8 +254,9 @@ function parseRainMakerVerifiedItems(
 		const assignedTo = Array.from(
 			new Set(
 				rawAssigned
+					.filter((a): a is string => typeof a === 'string')
 					.map((a) =>
-						String(a ?? '')
+						a
 							.trim()
 							.toLowerCase()
 							.replace(/[^a-z0-9_-]/g, '')
@@ -239,6 +265,7 @@ function parseRainMakerVerifiedItems(
 			)
 		);
 		if (assignedTo.length === 0) continue;
+		seenIds.add(id);
 
 		out.push({
 			id,
@@ -246,7 +273,7 @@ function parseRainMakerVerifiedItems(
 			valueScore,
 			assignedTo,
 			acceptanceProof: proof,
-			reviewRounds: Number.isFinite(rounds) && rounds >= 0 ? Math.floor(rounds) : 0,
+			reviewRounds: rounds >= 0 ? Math.floor(rounds) : 0,
 			deliveredAtMs: parseTimestampMs(item.deliveredAtIso ?? item.deliveredAtMs ?? item.updatedAt),
 		});
 	}
@@ -328,30 +355,17 @@ export function readWorkspaceSidecars(workspaceRoot: string): WorkspaceSidecarsS
 			!Array.isArray(rawMu.unitEconomics)
 				? (rawMu.unitEconomics as Record<string, unknown>)
 				: rawMu;
-		const vvTotalRaw = Number(ue.verifiedValueTotal ?? rawMu.verifiedValueTotal ?? 0);
-		const vvPerDollarRaw =
-			ue.vvPerDollar !== undefined && ue.vvPerDollar !== null ? Number(ue.vvPerDollar) : null;
-		const vvPerMillionRaw =
-			ue.vvPerMillionTokens !== undefined && ue.vvPerMillionTokens !== null
-				? Number(ue.vvPerMillionTokens)
-				: null;
-		const marginRaw =
-			ue.grossMarginPct !== undefined && ue.grossMarginPct !== null
-				? Number(ue.grossMarginPct)
-				: null;
+		const vvTotalRaw = parseFinitePrimitiveNumber(
+			ue.verifiedValueTotal ?? rawMu.verifiedValueTotal
+		);
+		const vvPerDollarRaw = parseFinitePrimitiveNumber(ue.vvPerDollar);
+		const vvPerMillionRaw = parseFinitePrimitiveNumber(ue.vvPerMillionTokens);
+		const marginRaw = parseFinitePrimitiveNumber(ue.grossMarginPct);
 		measureup = {
-			verifiedValueTotal:
-				Number.isFinite(vvTotalRaw) && vvTotalRaw >= 0 ? Math.round(vvTotalRaw * 100) / 100 : 0,
-			vvPerDollar:
-				vvPerDollarRaw !== null && Number.isFinite(vvPerDollarRaw) && vvPerDollarRaw >= 0
-					? Math.round(vvPerDollarRaw * 10000) / 10000
-					: null,
-			vvPerMillionTokens:
-				vvPerMillionRaw !== null && Number.isFinite(vvPerMillionRaw) && vvPerMillionRaw >= 0
-					? Math.round(vvPerMillionRaw * 10000) / 10000
-					: null,
-			grossMarginPct:
-				marginRaw !== null && Number.isFinite(marginRaw) ? Math.round(marginRaw * 100) / 100 : null,
+			verifiedValueTotal: roundBoundedFinite(vvTotalRaw, 100, false) ?? 0,
+			vvPerDollar: roundBoundedFinite(vvPerDollarRaw, 10000, false),
+			vvPerMillionTokens: roundBoundedFinite(vvPerMillionRaw, 10000, false),
+			grossMarginPct: roundBoundedFinite(marginRaw, 100, true),
 			marginPositive: typeof ue.marginPositive === 'boolean' ? ue.marginPositive : null,
 			updatedAtMs: parseTimestampMs(rawMu.updatedAt ?? rawMu.updatedAtIso ?? ue.updatedAt),
 		};

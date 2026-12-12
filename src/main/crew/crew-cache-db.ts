@@ -35,7 +35,7 @@ import { resolveUserDataDir } from '../../shared/userDataDir';
 // ---------------------------------------------------------------------------
 
 export const CREW_CACHE_DB_FILENAME = 'crew-cache.sqlite';
-export const CREW_CACHE_SCHEMA_VERSION = 4;
+export const CREW_CACHE_SCHEMA_VERSION = 5;
 const CREW_CACHE_BUSY_TIMEOUT_MS = 3000;
 
 // ---------------------------------------------------------------------------
@@ -88,6 +88,7 @@ export interface CrewLocalPersonaRunRow {
 	taskId: string | null;
 	idempotencyKey: string | null;
 	personaId: string;
+	enclaveId?: string | null;
 	workspaceHash: string;
 	workspaceLabel: string;
 	effortId: string | null;
@@ -472,6 +473,27 @@ CREATE INDEX IF NOT EXISTS idx_crew_persona_pack_opt_ins_plugin ON crew_persona_
 			}
 		},
 	},
+	{
+		version: 5,
+		description:
+			'Enclave isolation column/index on crew_persona_runs_local and workspace-scoped pushback index on crew_decision_journal',
+		apply: (db: Database.Database) => {
+			const existingCols = new Set(
+				(
+					db.prepare('PRAGMA table_info(crew_persona_runs_local)').all() as Array<{ name: string }>
+				).map((col) => col.name)
+			);
+			if (!existingCols.has('enclave_id')) {
+				db.exec('ALTER TABLE crew_persona_runs_local ADD COLUMN enclave_id TEXT DEFAULT NULL;');
+			}
+			db.exec(
+				'CREATE INDEX IF NOT EXISTS idx_crew_local_runs_enclave_workspace ON crew_persona_runs_local(enclave_id, workspace_hash, created_at_ms DESC);'
+			);
+			db.exec(
+				'CREATE INDEX IF NOT EXISTS idx_crew_decision_journal_workspace_pushback ON crew_decision_journal(workspace_id, pushback_id, created_at_ms DESC);'
+			);
+		},
+	},
 ];
 
 // ---------------------------------------------------------------------------
@@ -770,7 +792,7 @@ export class CrewCacheDB {
 	// -----------------------------------------------------------------------
 
 	private static readonly UPSERT_LOCAL_PERSONA_RUN_SQL = `INSERT INTO crew_persona_runs_local (
-					local_run_id, task_id, idempotency_key, persona_id, workspace_hash, workspace_label,
+					local_run_id, task_id, idempotency_key, persona_id, enclave_id, workspace_hash, workspace_label,
 					effort_id, effort_label, flashmob_slug, slice_id, summary, source_tier, workflow_mode,
 					accepted_by, tokens_input, tokens_output, tokens_cache_read, tokens_cache_write,
 					cost_usd, duration_ms, verified_value_vv, gate_passed, is_retry_churn,
@@ -778,7 +800,7 @@ export class CrewCacheDB {
 					invariants_locked, root_causes_resolved, live_glass_proofs, open_critical_risks,
 					receipts_json, created_at_ms
 				) VALUES (
-					@localRunId, @taskId, @idempotencyKey, @personaId, @workspaceHash, @workspaceLabel,
+					@localRunId, @taskId, @idempotencyKey, @personaId, @enclaveId, @workspaceHash, @workspaceLabel,
 					@effortId, @effortLabel, @flashmobSlug, @sliceId, @summary, @sourceTier, @workflowMode,
 					@acceptedBy, @tokensInput, @tokensOutput, @tokensCacheRead, @tokensCacheWrite,
 					@costUsd, @durationMs, @verifiedValueVv, @gatePassed, @isRetryChurn,
@@ -789,6 +811,7 @@ export class CrewCacheDB {
 				ON CONFLICT(local_run_id) DO UPDATE SET
 					task_id = excluded.task_id,
 					idempotency_key = excluded.idempotency_key,
+					enclave_id = excluded.enclave_id,
 					workspace_label = excluded.workspace_label,
 					effort_id = excluded.effort_id,
 					effort_label = excluded.effort_label,
@@ -817,9 +840,31 @@ export class CrewCacheDB {
 					open_critical_risks = excluded.open_critical_risks,
 					receipts_json = excluded.receipts_json`;
 
+	private static normalizeEnclaveId(enclaveId: string | null | undefined): string | null {
+		if (typeof enclaveId !== 'string') return null;
+		const trimmed = enclaveId.trim();
+		return trimmed.length > 0 ? trimmed : null;
+	}
+
+	private static normalizeExcludedWorkspaceHashes(
+		hashes: ReadonlyArray<string> | ReadonlySet<string> | undefined
+	): string[] {
+		if (!hashes) return [];
+		const out = new Set<string>();
+		for (const raw of hashes) {
+			if (typeof raw !== 'string') continue;
+			const trimmed = raw.trim();
+			if (trimmed.length > 0) {
+				out.add(trimmed);
+			}
+		}
+		return Array.from(out);
+	}
+
 	upsertLocalPersonaRun(row: CrewLocalPersonaRunRow): void {
 		this.database.prepare(CrewCacheDB.UPSERT_LOCAL_PERSONA_RUN_SQL).run({
 			...row,
+			enclaveId: CrewCacheDB.normalizeEnclaveId(row.enclaveId),
 			gatePassed: row.gatePassed ? 1 : 0,
 			isRetryChurn: row.isRetryChurn ? 1 : 0,
 		});
@@ -834,6 +879,7 @@ export class CrewCacheDB {
 			for (const row of batch) {
 				stmt.run({
 					...row,
+					enclaveId: CrewCacheDB.normalizeEnclaveId(row.enclaveId),
 					gatePassed: row.gatePassed ? 1 : 0,
 					isRetryChurn: row.isRetryChurn ? 1 : 0,
 				});
@@ -845,10 +891,33 @@ export class CrewCacheDB {
 	}
 
 	listLocalPersonaRuns(
-		filter: { personaId?: string; workspaceHash?: string; sinceMs?: number; limit?: number } = {}
+		filter: {
+			personaId?: string;
+			workspaceHash?: string;
+			enclaveId?: string | null;
+			excludeWorkspaceHashes?: ReadonlyArray<string> | ReadonlySet<string>;
+			sinceMs?: number;
+			limit?: number;
+		} = {}
 	): CrewLocalPersonaRunRow[] {
 		const conditions: string[] = [];
 		const params: unknown[] = [];
+
+		const normalizedEnclave = CrewCacheDB.normalizeEnclaveId(filter.enclaveId);
+		if (normalizedEnclave !== null) {
+			conditions.push('enclave_id = ?');
+			params.push(normalizedEnclave);
+		} else {
+			conditions.push('enclave_id IS NULL');
+		}
+
+		const excludedWorkspaces = CrewCacheDB.normalizeExcludedWorkspaceHashes(
+			filter.excludeWorkspaceHashes
+		);
+		if (excludedWorkspaces.length > 0) {
+			conditions.push(`workspace_hash NOT IN (${excludedWorkspaces.map(() => '?').join(', ')})`);
+			params.push(...excludedWorkspaces);
+		}
 
 		if (filter.personaId) {
 			conditions.push('persona_id = ?');
@@ -876,6 +945,7 @@ export class CrewCacheDB {
 			taskId: r.task_id === null ? null : String(r.task_id),
 			idempotencyKey: r.idempotency_key === null ? null : String(r.idempotency_key),
 			personaId: String(r.persona_id),
+			enclaveId: r.enclave_id === null || r.enclave_id === undefined ? null : String(r.enclave_id),
 			workspaceHash: String(r.workspace_hash),
 			workspaceLabel: String(r.workspace_label),
 			effortId: r.effort_id === null ? null : String(r.effort_id),
@@ -914,10 +984,29 @@ export class CrewCacheDB {
 	 * directly in SQL (`GROUP BY` + bounded per-persona window for sparkline points).
 	 */
 	getPersonaVvuSummaryMap(
-		filter: { workspaceHash?: string; maxSparklinePoints?: number } = {}
+		filter: {
+			workspaceHash?: string;
+			enclaveId?: string | null;
+			excludeWorkspaceHashes?: ReadonlyArray<string> | ReadonlySet<string>;
+			maxSparklinePoints?: number;
+		} = {}
 	): Record<string, CrewPersonaVvuStats> {
 		const conditions: string[] = ["TRIM(persona_id) <> ''"];
 		const params: unknown[] = [];
+		const normalizedEnclave = CrewCacheDB.normalizeEnclaveId(filter.enclaveId);
+		if (normalizedEnclave !== null) {
+			conditions.push('enclave_id = ?');
+			params.push(normalizedEnclave);
+		} else {
+			conditions.push('enclave_id IS NULL');
+		}
+		const excludedWorkspaces = CrewCacheDB.normalizeExcludedWorkspaceHashes(
+			filter.excludeWorkspaceHashes
+		);
+		if (excludedWorkspaces.length > 0) {
+			conditions.push(`workspace_hash NOT IN (${excludedWorkspaces.map(() => '?').join(', ')})`);
+			params.push(...excludedWorkspaces);
+		}
 		if (filter.workspaceHash) {
 			conditions.push('workspace_hash = ?');
 			params.push(filter.workspaceHash);
@@ -1087,6 +1176,51 @@ export class CrewCacheDB {
 				...row,
 				pinned: row.pinned ? 1 : 0,
 			});
+	}
+
+	/**
+	 * Conditionally update ONLY the Stage 2 AI polish columns on `crew_highlight_cache`
+	 * when the persisted row still matches the expected fingerprint, rubric version, and pin state.
+	 * Returns `true` when the row was updated and `false` if a concurrent pin or recompute changed it.
+	 */
+	updateSpotlightPolishIfMatching(params: {
+		personaId: string;
+		horizon: CrewContributionHorizon;
+		windowMode: CrewWindowMode;
+		workspaceScope: string;
+		windowKey: string;
+		expectedFingerprintHash: string;
+		expectedRubricVersion: number;
+		expectedPinned: boolean;
+		expectedPinnedCandidateId: string | null;
+		aiNarrativeJson: string;
+		aiModelUsed: string | null;
+		computedAtMs: number;
+	}): boolean {
+		const res = this.database
+			.prepare(
+				`UPDATE crew_highlight_cache
+				 SET ai_narrative_json = @aiNarrativeJson,
+				     ai_model_used = @aiModelUsed,
+				     computed_at_ms = @computedAtMs
+				 WHERE persona_id = @personaId
+				   AND horizon = @horizon
+				   AND window_mode = @windowMode
+				   AND workspace_scope = @workspaceScope
+				   AND window_key = @windowKey
+				   AND fingerprint_hash = @expectedFingerprintHash
+				   AND rubric_version = @expectedRubricVersion
+				   AND pinned = @expectedPinned
+				   AND (
+				     (pinned_candidate_id IS NULL AND @expectedPinnedCandidateId IS NULL)
+				     OR pinned_candidate_id = @expectedPinnedCandidateId
+				   )`
+			)
+			.run({
+				...params,
+				expectedPinned: params.expectedPinned ? 1 : 0,
+			});
+		return res.changes > 0;
 	}
 
 	getHighlightCache(key: {
@@ -1302,15 +1436,28 @@ export class CrewCacheDB {
 		return row;
 	}
 
-	getLatestDecisionForPushback(pushbackId: string): CrewDecisionJournalRow | null {
-		const r = this.database
-			.prepare(
-				`SELECT * FROM crew_decision_journal
-				 WHERE pushback_id = ?
-				 ORDER BY created_at_ms DESC, rowid DESC
-				 LIMIT 1`
-			)
-			.get(pushbackId) as Record<string, unknown> | undefined;
+	getLatestDecisionForPushback(
+		pushbackId: string,
+		workspaceId?: string
+	): CrewDecisionJournalRow | null {
+		const normalizedWorkspaceId = workspaceId?.trim();
+		const r = normalizedWorkspaceId
+			? (this.database
+					.prepare(
+						`SELECT * FROM crew_decision_journal
+						 WHERE pushback_id = ? AND workspace_id = ?
+						 ORDER BY created_at_ms DESC, rowid DESC
+						 LIMIT 1`
+					)
+					.get(pushbackId, normalizedWorkspaceId) as Record<string, unknown> | undefined)
+			: (this.database
+					.prepare(
+						`SELECT * FROM crew_decision_journal
+						 WHERE pushback_id = ?
+						 ORDER BY created_at_ms DESC, rowid DESC
+						 LIMIT 1`
+					)
+					.get(pushbackId) as Record<string, unknown> | undefined);
 		return r ? this.mapDecisionJournalRow(r) : null;
 	}
 

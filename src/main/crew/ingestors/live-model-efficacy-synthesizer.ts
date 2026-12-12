@@ -37,6 +37,32 @@ export interface SynthesizeLiveModelRunsInput {
 
 const SESSION_MATCH_WINDOW_MS = 6 * 60 * 60 * 1000; // 6 hours
 const MAX_SYNTHESIZED_SLICES_PER_BOARD = 24;
+const MAX_VALID_EPOCH_MS = 8_640_000_000_000_000;
+
+function validEpochMs(ts: number | undefined | null): number {
+	return typeof ts === 'number' && Number.isFinite(ts) && ts > 0 && ts <= MAX_VALID_EPOCH_MS
+		? ts
+		: 0;
+}
+
+function distributeInteger(total: number, parts: number, index: number): number {
+	if (parts <= 0 || total <= 0) return 0;
+	const safeTotal = Math.floor(total);
+	const base = Math.floor(safeTotal / parts);
+	const rem = safeTotal - base * parts;
+	return base + (index < rem ? 1 : 0);
+}
+
+function distributeCost4(totalUsd: number, parts: number, index: number): number {
+	if (parts <= 0 || !Number.isFinite(totalUsd) || totalUsd <= 0) return 0;
+	const units = Math.round(totalUsd * 10_000);
+	return round4(distributeInteger(units, parts, index) / 10_000);
+}
+
+function extractFlashmobSliceFromNotes(notes: string): string {
+	const match = /\bslice=([a-z0-9._-]{1,64})\b/i.exec(notes);
+	return match ? normalizeSlugToken(match[1]) : '';
+}
 
 function normalizeSlugToken(raw: string): string {
 	return raw
@@ -56,36 +82,60 @@ function extractFlashmobSlugFromNotes(notes: string): string {
 	return match ? match[1].toLowerCase() : '';
 }
 
-function extractBoardIdFromRunId(runId: string): { wsHash16: string; slug: string } | null {
+function extractBoardIdFromRunId(
+	runId: string
+): { wsHash16: string; slug: string; sliceHandle: string | null } | null {
 	if (!runId.startsWith('live-fm:')) return null;
 	const parts = runId.split(':');
 	if (parts.length < 3) return null;
 	const wsHash16 = parts[1].trim().toLowerCase().slice(0, 16);
 	const slug = parts[2].trim().toLowerCase();
 	if (!slug) return null;
-	return { wsHash16, slug };
+	const rawSlice = parts.length >= 4 ? parts.slice(3).join(':').trim().toLowerCase() : '';
+	return { wsHash16, slug, sliceHandle: rawSlice || null };
 }
 
-function matchSessionForBoard(
-	workspaceLabel: string,
+interface SessionMatchCandidate {
+	session: CrewRawSessionRecord;
+	sessionId: string;
+	score: number;
+}
+
+function getSessionClaimId(session: CrewRawSessionRecord, index: number): string {
+	const key = session.sessionKey.trim();
+	return key || `idx:${index}:${session.harness}:${session.model}:${session.mtimeMs}`;
+}
+
+function findBestSessionForBoard(
+	wsHash16: string,
 	board: ParsedFlashMobBoard,
 	sessions: readonly CrewRawSessionRecord[],
-	nowMs: number
-): CrewRawSessionRecord | null {
-	const targetProj = workspaceLabel.trim().toLowerCase();
-	if (!targetProj || sessions.length === 0) return null;
+	claimedSessionIds: ReadonlySet<string>,
+	nowMs: number,
+	allowClaimed: boolean
+): SessionMatchCandidate | null {
+	if (!wsHash16 || sessions.length === 0) return null;
 
-	const boardStart = board.createdAtMs ?? board.updatedAtMs ?? nowMs;
-	const boardEnd = board.updatedAtMs ?? board.createdAtMs ?? nowMs;
+	const boardStart = validEpochMs(board.createdAtMs) || validEpochMs(board.updatedAtMs) || nowMs;
+	const boardEnd = validEpochMs(board.updatedAtMs) || validEpochMs(board.createdAtMs) || nowMs;
 	const boardHost = (board.plan?.host ?? '').trim().toLowerCase();
 
-	let best: CrewRawSessionRecord | null = null;
-	let bestScore = Number.POSITIVE_INFINITY;
+	let best: SessionMatchCandidate | null = null;
 
-	for (const s of sessions) {
-		if (!s.project || s.project.trim().toLowerCase() !== targetProj) continue;
-		const sStart = s.startedAtMs > 0 ? s.startedAtMs : s.mtimeMs;
-		const sEnd = Math.max(s.endedAtMs, s.mtimeMs, sStart);
+	for (let idx = 0; idx < sessions.length; idx++) {
+		const s = sessions[idx];
+		// Require verified workspace identity (workspaceHash) before attributing session telemetry
+		const sessionWs16 = (s.workspaceHash ?? '').trim().toLowerCase().slice(0, 16);
+		if (!sessionWs16 || sessionWs16 !== wsHash16) continue;
+
+		const sessionId = getSessionClaimId(s, idx);
+		if (!allowClaimed && claimedSessionIds.has(sessionId)) continue;
+
+		const safeStart = validEpochMs(s.startedAtMs);
+		const safeEnd = validEpochMs(s.endedAtMs);
+		const safeMtime = validEpochMs(s.mtimeMs);
+		const sStart = safeStart > 0 ? safeStart : safeMtime;
+		const sEnd = Math.max(safeEnd, safeMtime, sStart);
 		if (sEnd <= 0) continue;
 
 		// Distance = 0 if intervals overlap, else gap between nearest endpoints
@@ -102,9 +152,8 @@ function matchSessionForBoard(
 		const fallbackPenalty = s.model.endsWith('-default') ? 15 * 60 * 1000 : 0;
 		const score = gapMs + harnessPenalty + fallbackPenalty;
 
-		if (score < bestScore) {
-			bestScore = score;
-			best = s;
+		if (!best || score < best.score) {
+			best = { session: s, sessionId, score };
 		}
 	}
 
@@ -142,11 +191,13 @@ function evaluateBoardOutcome(
 	board: ParsedFlashMobBoard,
 	sliceHandle: string | null,
 	verifierHandles: ReadonlySet<string>,
-	workerHandles: ReadonlySet<string>
+	workerHandles: ReadonlySet<string>,
+	monitorHandles: ReadonlySet<string>
 ): BoardOutcomeSummary {
 	let approvals = 0;
 	let rejections = 0;
 	let lastVerdict: 'pass' | 'reject' | null = null;
+	let reworkOpenAfterLastReject = false;
 	let verifierVerdictPosts = 0;
 	let explicitVvu = 0;
 
@@ -159,6 +210,7 @@ function evaluateBoardOutcome(
 		const isCoordinator = fromLower === 'coordinator' || fromLower === 'director';
 		const isKnownVerifier = verifierHandles.has(fromLower);
 		const isKnownWorker = workerHandles.has(fromLower);
+		const isKnownMonitor = monitorHandles.has(fromLower) || fromLower === 'monitor';
 
 		if (post.explicitVvAward && post.explicitVvAward.vv > 0) {
 			if (
@@ -170,10 +222,22 @@ function evaluateBoardOutcome(
 			}
 		}
 
-		// Never allow coordinator posts or worker self-posts to approve/reject a slice
-		if (isCoordinator) continue;
-		if (targetHandle && fromLower === targetHandle) continue;
-		const isEligibleVerifier = verifierHandles.size > 0 ? isKnownVerifier : !isKnownWorker;
+		// Track worker rework submitted after a verifier rejection so active rework stays in_progress
+		const isTargetWorkerPost =
+			targetHandle !== null
+				? fromLower === targetHandle
+				: isKnownWorker && !isKnownVerifier && !isKnownMonitor && !isCoordinator;
+		if (isTargetWorkerPost) {
+			if (lastVerdict === 'reject') {
+				reworkOpenAfterLastReject = true;
+			}
+			continue;
+		}
+
+		// Never allow coordinator, monitor, or worker posts to approve/reject a slice;
+		// require an explicitly declared verifier role or verified checker assignment.
+		if (isCoordinator || isKnownMonitor) continue;
+		const isEligibleVerifier = isKnownVerifier && !isKnownWorker && !isKnownMonitor;
 		if (!isEligibleVerifier) continue;
 
 		// Match verifier verdicts strictly targeting this slice (avoid to=all cross-slice contamination)
@@ -193,10 +257,12 @@ function evaluateBoardOutcome(
 			verifierVerdictPosts += 1;
 			approvals += 1;
 			lastVerdict = 'pass';
+			reworkOpenAfterLastReject = false;
 		} else if (post.verdict === 'reject' || post.verdict === 'blocked') {
 			verifierVerdictPosts += 1;
 			rejections += 1;
 			lastVerdict = 'reject';
+			reworkOpenAfterLastReject = false;
 		}
 	}
 
@@ -233,9 +299,13 @@ function evaluateBoardOutcome(
 		};
 	}
 
-	// Settled failure: explicit verifier rejection, failed gate on a verified slice, or structural board gate failure
+	// Settled failure: explicit verifier rejection with no subsequent worker rework,
+	// failed gate on a verified slice, or structural board gate failure.
 	const structuralGateFail = gates.disjointOwnership === 'fail' || gates.idempotentBoard === 'fail';
-	if (verifierVerdictPosts > 0 && (lastVerdict === 'reject' || anyGateFail)) {
+	if (
+		verifierVerdictPosts > 0 &&
+		((lastVerdict === 'reject' && !reworkOpenAfterLastReject) || anyGateFail)
+	) {
 		return {
 			outcome: 'failed',
 			success: false,
@@ -260,7 +330,7 @@ function evaluateBoardOutcome(
 		};
 	}
 
-	// Still active / awaiting worker posts or verifier closeout
+	// Still active / awaiting worker rework or verifier closeout
 	return {
 		outcome: 'in_progress',
 		success: false,
@@ -303,32 +373,36 @@ export function synthesizeLiveModelRuns(input: SynthesizeLiveModelRunsInput): Cr
 		typeof input.nowMs === 'number' && Number.isFinite(input.nowMs) ? input.nowMs : Date.now();
 
 	const existingRunIds = new Set<string>();
-	const existingBoardKeys = new Set<string>();
-	const existingLiveSlugs = new Set<string>();
+	const existingFullBoardKeys = new Set<string>();
+	const existingSliceKeys = new Set<string>();
 
 	for (const r of input.existingRuns) {
 		existingRunIds.add(r.runId);
 		const fromId = extractBoardIdFromRunId(r.runId);
-		if (fromId) {
-			if (fromId.wsHash16) {
-				existingBoardKeys.add(`${fromId.wsHash16}||${fromId.slug}`);
+		if (fromId && fromId.wsHash16) {
+			if (fromId.sliceHandle) {
+				existingSliceKeys.add(`${fromId.wsHash16}||${fromId.slug}||${fromId.sliceHandle}`);
 			} else {
-				existingLiveSlugs.add(fromId.slug);
+				// Board-level authoritative row (`live-fm:<wsHash16>:<slug>`) covers the entire board
+				existingFullBoardKeys.add(`${fromId.wsHash16}||${fromId.slug}`);
 			}
-		}
-		if (r.runSource === 'live_flashmob') {
+		} else if (r.runSource === 'live_flashmob') {
+			// Require a verified workspaceHash before deduplicating legacy rows
+			const ws16 = (r.workspaceHash ?? '').trim().toLowerCase().slice(0, 16);
 			const noteSlug = extractFlashmobSlugFromNotes(r.notes);
-			if (noteSlug) {
-				if (r.workspaceHash) {
-					existingBoardKeys.add(`${r.workspaceHash.toLowerCase().slice(0, 16)}||${noteSlug}`);
+			if (ws16 && noteSlug) {
+				const noteSlice = extractFlashmobSliceFromNotes(r.notes);
+				if (noteSlice) {
+					existingSliceKeys.add(`${ws16}||${noteSlug}||${noteSlice}`);
 				} else {
-					existingLiveSlugs.add(noteSlug);
+					existingFullBoardKeys.add(`${ws16}||${noteSlug}`);
 				}
 			}
 		}
 	}
 
 	const synthesized: CrewModelRunRecord[] = [];
+	const claimedSessionIds = new Set<string>();
 
 	for (const ws of input.workspaces) {
 		const wsHash16 = ws.workspaceHash.trim().toLowerCase().slice(0, 16);
@@ -338,23 +412,18 @@ export function synthesizeLiveModelRuns(input: SynthesizeLiveModelRunsInput): Cr
 			const slug = normalizeSlugToken(board.slug);
 			if (!slug) continue;
 
-			// Yield to authoritative CrewFlashMob SQLite records for this board
-			if (existingBoardKeys.has(`${wsHash16}||${slug}`) || existingLiveSlugs.has(slug)) {
+			// Yield entire board ONLY when a board-level authoritative row exists
+			if (existingFullBoardKeys.has(`${wsHash16}||${slug}`)) {
 				continue;
 			}
 
-			const matchedSession = matchSessionForBoard(ws.workspaceLabel, board, input.sessions, nowMs);
-			const planHost = board.plan?.host ? board.plan.host.trim().toLowerCase() : '';
-			// Do not fabricate an `unknown-default` model when neither sessions_cache nor plan.json identifies a harness/model
-			if (!matchedSession && !planHost) {
-				continue;
-			}
-			const harness = matchedSession?.harness || planHost || 'unknown';
-			const modelId = matchedSession?.model || `${harness}-default`;
-
-			// Collect worker slices (excluding monitors and verifiers) and track verifier handles separately
+			// Collect worker slices (excluding monitors and verifiers) and keep discovering
+			// all roles even after reaching MAX_SYNTHESIZED_SLICES_PER_BOARD.
 			const verifierHandles = new Set<string>();
 			const workerHandles = new Set<string>();
+			const monitorHandles = new Set<string>();
+			monitorHandles.add('monitor');
+			const candidateCheckers = new Set<string>();
 			const rawSlices: Array<{
 				handle: string;
 				personaId: string;
@@ -364,19 +433,27 @@ export function synthesizeLiveModelRuns(input: SynthesizeLiveModelRunsInput): Cr
 			if (board.plan && board.plan.slices.length > 0) {
 				for (const s of board.plan.slices) {
 					const handle = normalizeSlugToken(s.handle || s.sliceId);
+					if (s.checkerHandle) {
+						const ch = normalizeSlugToken(s.checkerHandle);
+						if (ch) candidateCheckers.add(ch);
+					}
 					if (!handle) continue;
 					if (s.kind === 'verifier') {
 						verifierHandles.add(handle);
 						continue;
 					}
-					if (s.kind === 'monitor') continue;
+					if (s.kind === 'monitor') {
+						monitorHandles.add(handle);
+						continue;
+					}
 					workerHandles.add(handle);
-					rawSlices.push({
-						handle,
-						personaId: (s.personaId ?? '').trim().toLowerCase(),
-						role: (s.role ?? '').trim().toLowerCase(),
-					});
-					if (rawSlices.length >= MAX_SYNTHESIZED_SLICES_PER_BOARD) break;
+					if (rawSlices.length < MAX_SYNTHESIZED_SLICES_PER_BOARD) {
+						rawSlices.push({
+							handle,
+							personaId: (s.personaId ?? '').trim().toLowerCase(),
+							role: (s.role ?? '').trim().toLowerCase(),
+						});
+					}
 				}
 			}
 
@@ -388,27 +465,81 @@ export function synthesizeLiveModelRuns(input: SynthesizeLiveModelRunsInput): Cr
 						verifierHandles.add(handle);
 						continue;
 					}
-					if (entry.kind === 'monitor') continue;
+					if (entry.kind === 'monitor') {
+						monitorHandles.add(handle);
+						continue;
+					}
 					workerHandles.add(handle);
-					const brief = board.briefs[entry.handle];
-					rawSlices.push({
-						handle,
-						personaId: (brief?.personaName ?? '').trim().toLowerCase(),
-						role: entry.role.trim().toLowerCase(),
-					});
-					if (rawSlices.length >= MAX_SYNTHESIZED_SLICES_PER_BOARD) break;
+					if (rawSlices.length < MAX_SYNTHESIZED_SLICES_PER_BOARD) {
+						const brief = board.briefs[entry.handle];
+						rawSlices.push({
+							handle,
+							personaId: (brief?.personaName ?? '').trim().toLowerCase(),
+							role: entry.role.trim().toLowerCase(),
+						});
+					}
 				}
 			}
-			// Always index verifier handles from board.roster even when plan.json lacked them
+			// Always index verifier & monitor handles from board.roster even when plan.json was present
 			for (const entry of board.roster) {
 				const handle = normalizeSlugToken(entry.handle);
-				if (handle && entry.kind === 'verifier') {
+				if (!handle) continue;
+				if (entry.kind === 'verifier') {
 					verifierHandles.add(handle);
+				} else if (entry.kind === 'monitor') {
+					monitorHandles.add(handle);
+				}
+			}
+			// Add plan-declared checkerHandle assignments only if not workers or monitors
+			for (const ch of candidateCheckers) {
+				if (!workerHandles.has(ch) && !monitorHandles.has(ch)) {
+					verifierHandles.add(ch);
 				}
 			}
 
 			// Fallback: single board-level record if plan/roster has no slices
 			const slices = rawSlices.length > 0 ? rawSlices : [{ handle: '', personaId: '', role: '' }];
+
+			// Check which slices still need synthesis (yield only slices already present in SQLite)
+			const pendingSliceIndices: number[] = [];
+			for (let idx = 0; idx < slices.length; idx++) {
+				const slice = slices[idx];
+				const runId = slice.handle
+					? `live-fm:${wsHash16}:${slug}:${slice.handle}`
+					: `live-fm:${wsHash16}:${slug}`;
+				const sliceKey = slice.handle ? `${wsHash16}||${slug}||${slice.handle}` : '';
+				if (existingRunIds.has(runId) || (sliceKey && existingSliceKeys.has(sliceKey))) {
+					continue;
+				}
+				pendingSliceIndices.push(idx);
+			}
+			if (pendingSliceIndices.length === 0) {
+				continue;
+			}
+
+			// Prefer an unclaimed matching session so tokens/cost are allocated AT MOST ONCE across boards
+			const unclaimedMatch = findBestSessionForBoard(
+				wsHash16,
+				board,
+				input.sessions,
+				claimedSessionIds,
+				nowMs,
+				false
+			);
+			const fallbackClaimedMatch = unclaimedMatch
+				? null
+				: findBestSessionForBoard(wsHash16, board, input.sessions, claimedSessionIds, nowMs, true);
+			const matchedCandidate = unclaimedMatch ?? fallbackClaimedMatch;
+			const matchedSession = matchedCandidate?.session ?? null;
+			const ownsSessionTelemetry = unclaimedMatch !== null;
+
+			const planHost = board.plan?.host ? board.plan.host.trim().toLowerCase() : '';
+			// Do not fabricate an `unknown-default` model when neither sessions_cache nor plan.json identifies a harness/model
+			if (!matchedSession && !planHost) {
+				continue;
+			}
+			const harness = matchedSession?.harness || planHost || 'unknown';
+			const modelId = matchedSession?.model || `${harness}-default`;
 
 			const sliceCount = Math.max(1, slices.length);
 			const isAudit =
@@ -421,50 +552,62 @@ export function synthesizeLiveModelRuns(input: SynthesizeLiveModelRunsInput): Cr
 			const taskType = inferBoardTaskType(board, sliceCount, isAudit);
 
 			const recordedAtMs = Math.max(
-				board.updatedAtMs ?? 0,
-				matchedSession?.mtimeMs ?? 0,
-				board.createdAtMs ?? 0
+				validEpochMs(board.updatedAtMs),
+				validEpochMs(matchedSession?.mtimeMs),
+				validEpochMs(board.createdAtMs)
 			);
 			if (recordedAtMs <= 0) continue;
 			const recordedAt = new Date(recordedAtMs).toISOString();
 
-			// Proportional session attribution across slices (zero fabricated pricing)
-			const sessionHasCost = Boolean(matchedSession && matchedSession.costUsd > 0);
-			const sessionHasTokens = Boolean(
-				matchedSession && matchedSession.inputTokens + matchedSession.outputTokens > 0
+			// Proportional session attribution across slices (zero fabricated pricing, zero cross-board double-counting)
+			const sessionHasCost = Boolean(
+				ownsSessionTelemetry && matchedSession && matchedSession.costUsd > 0
 			);
-			const perSliceCost = sessionHasCost ? round4(matchedSession!.costUsd / sliceCount) : 0;
-			const perSliceInTokens = sessionHasTokens
-				? Math.round(matchedSession!.inputTokens / sliceCount)
-				: 0;
-			const perSliceOutTokens = sessionHasTokens
-				? Math.round(matchedSession!.outputTokens / sliceCount)
-				: 0;
-			const perSliceCachedTokens = sessionHasTokens
-				? Math.round(matchedSession!.cacheReadTokens / sliceCount)
-				: 0;
+			const sessionHasTokens = Boolean(
+				ownsSessionTelemetry &&
+				matchedSession &&
+				matchedSession.inputTokens + matchedSession.outputTokens > 0
+			);
+			const validBoardCreated = validEpochMs(board.createdAtMs);
+			const validBoardUpdated = validEpochMs(board.updatedAtMs);
 			const totalWallMs =
-				matchedSession && matchedSession.wallClockMs > 0
+				ownsSessionTelemetry && matchedSession && matchedSession.wallClockMs > 0
 					? matchedSession.wallClockMs
-					: matchedSession && matchedSession.agentComputeMs > 0
+					: ownsSessionTelemetry && matchedSession && matchedSession.agentComputeMs > 0
 						? matchedSession.agentComputeMs
-						: board.createdAtMs && board.updatedAtMs && board.updatedAtMs > board.createdAtMs
-							? board.updatedAtMs - board.createdAtMs
+						: validBoardCreated > 0 && validBoardUpdated > validBoardCreated
+							? validBoardUpdated - validBoardCreated
 							: 0;
 			const perSliceWallMs = totalWallMs > 0 ? Math.round(totalWallMs / sliceCount) : 0;
 
-			for (const slice of slices) {
+			let emittedForBoard = 0;
+
+			for (const sliceIdx of pendingSliceIndices) {
+				const slice = slices[sliceIdx];
 				const runId = slice.handle
 					? `live-fm:${wsHash16}:${slug}:${slice.handle}`
 					: `live-fm:${wsHash16}:${slug}`;
 				if (existingRunIds.has(runId)) continue;
-				existingRunIds.add(runId);
+
+				const perSliceCost = sessionHasCost
+					? distributeCost4(matchedSession!.costUsd, sliceCount, sliceIdx)
+					: 0;
+				const perSliceInTokens = sessionHasTokens
+					? distributeInteger(matchedSession!.inputTokens, sliceCount, sliceIdx)
+					: 0;
+				const perSliceOutTokens = sessionHasTokens
+					? distributeInteger(matchedSession!.outputTokens, sliceCount, sliceIdx)
+					: 0;
+				const perSliceCachedTokens = sessionHasTokens
+					? distributeInteger(matchedSession!.cacheReadTokens, sliceCount, sliceIdx)
+					: 0;
 
 				const evalRes = evaluateBoardOutcome(
 					board,
 					slice.handle || null,
 					verifierHandles,
-					workerHandles
+					workerHandles,
+					monitorHandles
 				);
 				const notesParts = ['source=live_flashmob', `flashmob=${slug}`, `workspace=${wsHash16}`];
 				if (slice.handle) notesParts.push(`slice=${slice.handle}`);
@@ -518,9 +661,16 @@ export function synthesizeLiveModelRuns(input: SynthesizeLiveModelRunsInput): Cr
 					true
 				);
 
-				if (normalized) {
+				if (normalized && !existingRunIds.has(normalized.runId)) {
+					existingRunIds.add(runId);
+					existingRunIds.add(normalized.runId);
 					synthesized.push(normalized);
+					emittedForBoard += 1;
 				}
+			}
+
+			if (emittedForBoard > 0 && unclaimedMatch) {
+				claimedSessionIds.add(unclaimedMatch.sessionId);
 			}
 		}
 	}

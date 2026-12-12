@@ -25,6 +25,7 @@
 
 import {
 	classifyCrewSampleTier,
+	isRegulatedEnclaveValues,
 	MAX_ACTIVE_TURN_GAP_MS,
 	MAX_EVIDENCE_SNIPPET_CHARS,
 	MIN_SAMPLE_SIZE_ESTABLISHED,
@@ -84,6 +85,10 @@ const WILSON_Z_95 = 1.959963984540054;
 export interface UnifierWorkspaceInput {
 	workspaceHash: string;
 	workspaceLabel: string;
+	/** Optional enclave compartment ID when this workspace is regulated. */
+	enclaveId?: string | null;
+	/** Optional compliance posture (`'commercial'`, `'cmmc'`, `'hipaa'`, etc.). */
+	compliancePosture?: string | null;
 	boards?: readonly ParsedFlashMobBoard[];
 	waveTelemetry?: readonly CrewWaveTelemetryEvent[];
 	sidecars?: WorkspaceSidecarsSnapshot | null;
@@ -629,9 +634,9 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 
 	// Dedup indexes populated by higher tiers
 	const tierAIdempotencyKeys = new Set<string>();
-	const tierASliceKeys = new Set<string>(); // `${effortOrWs}::${sliceId}::${personaId}` and `slice::${sliceId}::${personaId}`
+	const tierASliceKeys = new Set<string>(); // `${workspaceHash}::${sliceId}::${personaId}` and `${effortId}::${sliceId}::${personaId}`
 	const tierAHarnessSessionRefs = new Set<string>(); // `${sessionRef}` and `${harnessType}::${sessionRef}::${personaId}`
-	const tierAFastRunIds = new Set<string>();
+	const tierACountedFastRunIds = new Set<string>();
 	const tierBWaveWindows: Array<{
 		workspaceHash: string;
 		personaId: string;
@@ -651,12 +656,88 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 	>();
 
 	// -----------------------------------------------------------------------
+	// Compartment Gate: classify watched workspaces before indexing/aggregating
+	// -----------------------------------------------------------------------
+	const ledger = input.ledger;
+	const withheldWorkspaceHashes = new Set<string>();
+	const enclavePermittedWorkspaceHashes = new Set<string>();
+	const teamsByIdPre = new Map<string, CrewLedgerTeamRow>();
+	if (ledger && ledger.ledgerStatus === 'connected') {
+		for (const h of ledger.withheldRegulatedWorkspaceHashes ?? []) {
+			if (typeof h === 'string' && h.trim().length > 0) {
+				withheldWorkspaceHashes.add(h.trim());
+			}
+		}
+		for (const team of ledger.teams) {
+			teamsByIdPre.set(team.teamId, team);
+		}
+		for (const effort of ledger.efforts) {
+			const team = effort.teamId ? teamsByIdPre.get(effort.teamId) : undefined;
+			const isRegulated = team?.isRegulated === true || effort.enclaveId !== null;
+			const wsHash = effort.workspaceHash?.trim() ?? '';
+			if (!wsHash) continue;
+			if (targetEnclaveId === null) {
+				if (isRegulated) {
+					withheldWorkspaceHashes.add(wsHash);
+				}
+			} else if (effort.enclaveId === targetEnclaveId) {
+				enclavePermittedWorkspaceHashes.add(wsHash);
+			} else if (isRegulated) {
+				withheldWorkspaceHashes.add(wsHash);
+			}
+		}
+	}
+
+	const isWorkspacePermittedByCompartment = (ws: UnifierWorkspaceInput): boolean => {
+		const wsEnclave = typeof ws.enclaveId === 'string' ? ws.enclaveId.trim() || null : null;
+		const posturePresent = ws.compliancePosture !== undefined && ws.compliancePosture !== null;
+		const wsExplicitlyRegulated = isRegulatedEnclaveValues(ws.compliancePosture, wsEnclave, {
+			posturePresent,
+		});
+		if (targetEnclaveId === null) {
+			if (wsExplicitlyRegulated) return false;
+			if (withheldWorkspaceHashes.has(ws.workspaceHash)) return false;
+			return true;
+		}
+		// Specific enclave requested: require positive compartment match and reject conflicts
+		if (wsEnclave !== null && wsEnclave !== targetEnclaveId) return false;
+		if (withheldWorkspaceHashes.has(ws.workspaceHash)) return false;
+		return wsEnclave === targetEnclaveId || enclavePermittedWorkspaceHashes.has(ws.workspaceHash);
+	};
+
+	const compartmentPermittedWorkspaces = (input.workspaces ?? []).filter(
+		isWorkspacePermittedByCompartment
+	);
+	const permittedWorkspaceHashSet = new Set(
+		compartmentPermittedWorkspaces.map((ws) => ws.workspaceHash)
+	);
+
+	// -----------------------------------------------------------------------
 	// Pre-index Tier B board metadata so Tier A can enrich receipts with
 	// flashmobSlug / postNumber / checkerHandle without double-counting tokens
 	// -----------------------------------------------------------------------
-	const filteredWorkspaces = (input.workspaces ?? []).filter(
+	const filteredWorkspaces = compartmentPermittedWorkspaces.filter(
 		(ws) => targetWorkspaceHash === null || ws.workspaceHash === targetWorkspaceHash
 	);
+
+	// Unique label lookup for resolving legacy v6 ledger efforts that lack workspace_hash
+	const labelCounts = new Map<string, number>();
+	for (const ws of compartmentPermittedWorkspaces) {
+		const lbl = normalizeId(ws.workspaceLabel);
+		if (lbl && lbl !== 'workspace') {
+			labelCounts.set(lbl, (labelCounts.get(lbl) ?? 0) + 1);
+		}
+	}
+	const uniqueActiveWorkspaceLabel = (() => {
+		if (targetWorkspaceHash === null || targetWorkspaceHash === '__missing_workspace_hash__') {
+			return null;
+		}
+		const activeWs = filteredWorkspaces.find((ws) => ws.workspaceHash === targetWorkspaceHash);
+		if (!activeWs) return null;
+		const lbl = normalizeId(activeWs.workspaceLabel);
+		if (!lbl || lbl === 'workspace') return null;
+		return (labelCounts.get(lbl) ?? 0) === 1 ? lbl : null;
+	})();
 
 	for (const ws of filteredWorkspaces) {
 		for (const board of ws.boards ?? []) {
@@ -702,9 +783,9 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 	// -----------------------------------------------------------------------
 	// TIER A: Authoritative Crew Ledger (`ledger.db`)
 	// -----------------------------------------------------------------------
-	const ledger = input.ledger;
 	const teamsById = new Map<string, CrewLedgerTeamRow>();
 	const permittedEffortsById = new Map<string, CrewLedgerEffortRow>();
+	const resolvedEffortWorkspaceHashById = new Map<string, string>();
 	const distinctPersonasPerEffort = new Map<string, Set<string>>();
 	const verifiedReleaseByEffort = new Map<
 		string,
@@ -731,10 +812,32 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 				continue;
 			}
 
-			if (targetWorkspaceHash !== null && effort.workspaceHash !== targetWorkspaceHash) {
-				continue;
+			const hasExplicitWsHash =
+				effort.workspaceHashResolved !== false && effort.workspaceHash.trim().length > 0;
+			let effectiveWsHash = hasExplicitWsHash ? effort.workspaceHash.trim() : '';
+
+			if (targetWorkspaceHash !== null) {
+				if (hasExplicitWsHash) {
+					if (effectiveWsHash !== targetWorkspaceHash) {
+						continue;
+					}
+				} else {
+					// Legacy v6 ledger without workspace_hash column: allow unambiguous active-workspace label match.
+					const effortLabelNorm = normalizeId(effort.workspaceLabel);
+					if (
+						uniqueActiveWorkspaceLabel !== null &&
+						effortLabelNorm === uniqueActiveWorkspaceLabel
+					) {
+						effectiveWsHash = targetWorkspaceHash;
+					} else {
+						continue;
+					}
+				}
 			}
 			permittedEffortsById.set(effort.effortId, effort);
+			if (effectiveWsHash) {
+				resolvedEffortWorkspaceHashById.set(effort.effortId, effectiveWsHash);
+			}
 		}
 
 		// Index verified releases, active canon decisions, and multi-persona efforts
@@ -768,16 +871,15 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 			}
 		}
 
-		// Index Tier A runs (for harness_session_ref dedup, fast run dedup, and active intervals)
+		// Index Tier A runs (for harness_session_ref dedup and active intervals).
+		// Do NOT mark runs(workflow_mode='fast') as cost-covered here because CrewLedgerReader
+		// excludes fast persona_run_stats; only suppress fast_runs when cost was actually counted.
 		const runsById = new Map<string, (typeof ledger.runs)[number]>();
 		for (const run of ledger.runs) {
 			if (ledger.efforts.length > 0 && run.effortId && !permittedEffortsById.has(run.effortId)) {
 				continue;
 			}
 			runsById.set(run.runId, run);
-			if (run.workflowMode === 'fast') {
-				tierAFastRunIds.add(run.runId);
-			}
 			if (run.harnessSessionRef) {
 				tierAHarnessSessionRefs.add(run.harnessSessionRef);
 				tierAHarnessSessionRefs.add(
@@ -837,15 +939,21 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 				workflowMode,
 			});
 
-			const wsHash = effort?.workspaceHash ?? 'ledger-workspace';
+			const resolvedWsHash =
+				(stat.effortId ? resolvedEffortWorkspaceHashById.get(stat.effortId) : undefined) ??
+				(effort?.workspaceHash?.trim() || '');
+			const wsHash = resolvedWsHash || 'ledger-workspace';
 			const wsLabel = effort?.workspaceLabel ?? 'Workspace';
 			const effortTitle = effort?.title || stat.currentFocus || 'Crew Effort';
 			const sliceId = stat.sliceId ?? linkedRun?.sliceId ?? null;
 
 			if (sliceId) {
-				tierASliceKeys.add(`${wsHash}::${sliceId}::${acc.personaId}`);
-				tierASliceKeys.add(`${stat.effortId}::${sliceId}::${acc.personaId}`);
-				tierASliceKeys.add(`slice::${sliceId}::${acc.personaId}`);
+				if (resolvedWsHash) {
+					tierASliceKeys.add(`${resolvedWsHash}::${sliceId}::${acc.personaId}`);
+				}
+				if (stat.effortId) {
+					tierASliceKeys.add(`${stat.effortId}::${sliceId}::${acc.personaId}`);
+				}
 			}
 
 			acc.provenance.add('crew_ledger');
@@ -938,13 +1046,15 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 				if (stat.costUsd !== null) {
 					acc.unverifiedCostUsd += stat.costUsd;
 					acc.hasUnverifiedCost = true;
+					if (stat.runId) {
+						tierACountedFastRunIds.add(stat.runId);
+					}
 				}
 				acc.unverifiedEvents.push({
 					timestampMs: stat.createdAtMs,
 					tokensTotal: grossTok,
 					costUsd: stat.costUsd,
 				});
-				if (stat.runId) tierAFastRunIds.add(stat.runId);
 			} else {
 				const uniqueSliceKey = sliceId ? `a:${stat.effortId}:${sliceId}` : `a:stat:${stat.statId}`;
 				const cleanFirstPass = stat.gatePassed && !stat.isRetryChurn;
@@ -1063,7 +1173,7 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 				continue;
 			}
 			const isCoveredByFastRunsTable =
-				(fastRun.runId !== null && tierAFastRunIds.has(fastRun.runId)) ||
+				(fastRun.runId !== null && tierACountedFastRunIds.has(fastRun.runId)) ||
 				seenFastRunKeys.has(fastRun.runId ?? fastRun.fastRunId);
 
 			if (isCoveredByFastRunsTable) {
@@ -1356,10 +1466,10 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 				const acc = getPersona(slice.personaId);
 				if (!acc) continue;
 
-				// Check if Tier A already owns this slice
+				// Check if Tier A already owns this slice in the SAME workspace / effort
 				const matchedInTierA =
 					tierASliceKeys.has(`${ws.workspaceHash}::${slice.handle}::${acc.personaId}`) ||
-					tierASliceKeys.has(`slice::${slice.handle}::${acc.personaId}`);
+					tierASliceKeys.has(`${effortId}::${slice.handle}::${acc.personaId}`);
 				if (matchedInTierA) continue;
 
 				const sliceKey = `b:${ws.workspaceHash}:${board.slug}:${slice.handle}`;
@@ -1396,8 +1506,8 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 					lastReview?.verdict !== 'reject' &&
 					lastReview?.verdict !== 'blocked';
 
+				const cleanFirstPass = slicePassed && rounds <= 1 && !hasRejectReview;
 				if (slice.reviewPosts.length > 0) {
-					const cleanFirstPass = slicePassed && rounds <= 1 && !hasRejectReview;
 					recordSliceGateOutcome(acc, sliceKey, cleanFirstPass);
 					acc.evaluatedGateRunsCount += 1;
 					if (rounds > 1 || hasRejectReview) {
@@ -1412,8 +1522,10 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 					slice.reviewPosts.find((p) => p.verdict === 'pass' && p.explicitVvAward) ??
 					slice.workPosts.find((p) => p.explicitVvAward) ??
 					null;
+				// INV-14: retried standalone board slices keep eventual verification & retry history,
+				// but strictly yield 0.0 audited VV unless clean first-pass.
 				const explicitVv =
-					slicePassed && explicitVvPost?.explicitVvAward ? explicitVvPost.explicitVvAward : null;
+					cleanFirstPass && explicitVvPost?.explicitVvAward ? explicitVvPost.explicitVvAward : null;
 				const vv = explicitVv ? explicitVv.vv : 0;
 				const effectiveTs = boardTs > 0 ? boardTs : nowMs;
 				if (boardTs > 0) recordTimestamp(acc, boardTs);
@@ -1520,10 +1632,11 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 				});
 			}
 
-			// Check if Tier A already owns this slice's tokens/cost/VV
+			// Check if Tier A already owns this slice's tokens/cost/VV in the SAME workspace / effort
+			const waveEffortId = `flashmob:${ev.flashmobSlug}`;
 			const matchedInTierA =
 				tierASliceKeys.has(`${ws.workspaceHash}::${ev.sliceId}::${acc.personaId}`) ||
-				tierASliceKeys.has(`slice::${ev.sliceId}::${acc.personaId}`);
+				tierASliceKeys.has(`${waveEffortId}::${ev.sliceId}::${acc.personaId}`);
 
 			const grossTok = ev.tokensInput + ev.tokensOutput + ev.tokensCacheRead;
 			const billableTok = ev.tokensInput + ev.tokensOutput;
@@ -1557,9 +1670,13 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 				if (ev.estimatedCostUsd !== null) {
 					suppressedDuplicateCostUsd += ev.estimatedCostUsd;
 				}
-				// Enrich matching Tier A candidate with flashmobSlug / checkerHandle / retryCount
+				// Enrich matching Tier A candidate ONLY when workspace & slice identity match
 				for (const cand of acc.candidates) {
-					if (cand.sliceId === ev.sliceId && cand.flashmobSlug === null) {
+					if (
+						cand.workspaceHash === ws.workspaceHash &&
+						cand.sliceId === ev.sliceId &&
+						cand.flashmobSlug === null
+					) {
 						cand.flashmobSlug = ev.flashmobSlug || null;
 						cand.checkerHandle = ev.checkerHandle;
 						cand.retryCount = Math.max(cand.retryCount, ev.retryCount);
@@ -1626,14 +1743,17 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 				const cleanFirstPass = slicePassed && ev.retryCount === 0;
 				recordSliceGateOutcome(acc, sliceKey, cleanFirstPass);
 				acc.evaluatedGateRunsCount += 1;
-				if (ev.retryCount > 0) {
+				const isRetryEvent = ev.retryCount > 0;
+				const isFailedVerdict = ev.checkerVerdict === 'reject' || ev.checkerVerdict === 'error';
+				if (isRetryEvent) {
 					acc.retryChurnRunsCount += 1;
-					acc.retryBillableTokens += billableTok;
 				}
-				if (ev.checkerVerdict === 'reject' || ev.checkerVerdict === 'error') {
+				if (isFailedVerdict) {
 					acc.failedGateRunsCount += 1;
-					acc.retryBillableTokens += billableTok;
 					effortFaults.add(`flashmob:${ev.flashmobSlug}`);
+				}
+				if (isRetryEvent || isFailedVerdict) {
+					acc.retryBillableTokens += billableTok;
 				}
 			}
 
@@ -1713,7 +1833,6 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 	// TIER C1: Maestro `stats.db` Attributed Turns (strictly 0.0 VV, INV-14)
 	// -----------------------------------------------------------------------
 	const maestroCoveredSessionKeys = new Set<string>();
-	const maestroCoveredCompositeKeys = new Set<string>();
 	const seenTierCLocalRunIds = new Set<string>();
 	const maestroStats = input.maestroStats;
 
@@ -1721,6 +1840,15 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 		for (const turn of maestroStats.attributedTurns) {
 			if (!inTimeRange(turn.startTimeMs, input.sinceMs, input.untilMs)) continue;
 			if (targetWorkspaceHash !== null && turn.workspaceHash !== targetWorkspaceHash) continue;
+			if (targetEnclaveId === null) {
+				if (turn.workspaceHash && withheldWorkspaceHashes.has(turn.workspaceHash)) continue;
+			} else if (
+				!turn.workspaceHash ||
+				(!enclavePermittedWorkspaceHashes.has(turn.workspaceHash) &&
+					!permittedWorkspaceHashSet.has(turn.workspaceHash))
+			) {
+				continue;
+			}
 
 			const acc = getPersona(turn.personaId);
 			if (!acc) continue;
@@ -1731,11 +1859,10 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 			const grossTok =
 				turn.tokensInput + turn.tokensOutput + turn.tokensCacheRead + turn.tokensCacheWrite;
 
-			// Track session coverage for intra-Tier-C dedup against `harness_sessions_cache`
-			maestroCoveredSessionKeys.add(turn.sessionId);
-			maestroCoveredCompositeKeys.add(
-				`${normalizeId(turn.agentType)}::${normalizeId(turn.workspaceLabel)}::${acc.personaId}`
-			);
+			// Track stable session identity for intra-Tier-C dedup against `harness_sessions_cache`
+			if (turn.sessionId && turn.sessionId.trim().length > 0) {
+				maestroCoveredSessionKeys.add(turn.sessionId.trim());
+			}
 
 			// Priority 4a: Reconcile against Tier A `runs.harness_session_ref`
 			const matchedTierA =
@@ -1857,14 +1984,12 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 				continue;
 			}
 
-			// 2. INTRA-TIER-C DEDUP: suppress if Maestro `stats.db` `query_events` already covers this session
-			const matchedBySessionKey = maestroCoveredSessionKeys.has(cachedSession.sessionKey);
-			const matchedByComposite = cachedSession.attributedPersonas.some((pid) =>
-				maestroCoveredCompositeKeys.has(
-					`${normalizeId(cachedSession.harnessType)}::${normalizeId(cachedSession.workspaceLabel)}::${normalizeId(pid)}`
-				)
-			);
-			if (matchedBySessionKey || matchedByComposite) {
+			// 2. INTRA-TIER-C DEDUP: require a matching stable session ID (never suppress distinct
+			//    sessions solely because they share harness, workspace label, and persona).
+			const normalizedSessionKey = cachedSession.sessionKey.trim();
+			const matchedBySessionKey =
+				normalizedSessionKey.length > 0 && maestroCoveredSessionKeys.has(normalizedSessionKey);
+			if (matchedBySessionKey) {
 				intraTierCDedupedSessions += 1;
 				suppressedDuplicateTokens += grossTok;
 				if (cachedSession.costUsd !== null) suppressedDuplicateCostUsd += cachedSession.costUsd;
@@ -1922,6 +2047,12 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 	for (const run of input.localRuns ?? []) {
 		if (!inTimeRange(run.createdAtMs, input.sinceMs, input.untilMs)) continue;
 		if (targetWorkspaceHash !== null && run.workspaceHash !== targetWorkspaceHash) continue;
+		const runEnclaveId = typeof run.enclaveId === 'string' ? run.enclaveId.trim() || null : null;
+		if (targetEnclaveId === null) {
+			if (runEnclaveId !== null || withheldWorkspaceHashes.has(run.workspaceHash)) continue;
+		} else if (runEnclaveId !== targetEnclaveId) {
+			continue;
+		}
 		const isDupTierA =
 			tierAIdempotencyKeys.has(run.localRunId) ||
 			(run.idempotencyKey !== null && tierAIdempotencyKeys.has(run.idempotencyKey));

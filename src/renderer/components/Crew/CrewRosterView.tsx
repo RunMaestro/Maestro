@@ -63,6 +63,9 @@ export interface CrewRosterViewProps {
 	initialQuadrantReport?: CrewQuadrantReport | null;
 	/** Optional preloaded Chemistry report (useful for tests/SSR). */
 	initialChemistryReport?: CrewChemistryReport | null;
+	/** Floor #7: block local roster mutations while inspecting a read-only hosted peer mirror. */
+	readOnly?: boolean;
+	readOnlyReason?: string;
 }
 
 type RosterSubTab = 'roster' | 'quadrant' | 'chemistry';
@@ -111,9 +114,15 @@ export function CrewRosterView({
 	initialSubTab = 'roster',
 	initialQuadrantReport = null,
 	initialChemistryReport = null,
+	readOnly = false,
+	readOnlyReason,
 }: CrewRosterViewProps) {
 	const roster = useCrewStore((s) => s.roster);
 	const loading = useCrewStore((s) => s.loading);
+	const selectedPeerId = useCrewStore((s) => s.selectedPeerId);
+	const effectiveReadOnly = readOnly || Boolean(selectedPeerId);
+	const effectiveReadOnlyReason =
+		readOnlyReason ?? 'Hosted read-only mirror. Manage roster directly on that host.';
 	const selectedPersonaId = useCrewStore((s) => s.selectedPersonaId);
 	const setSelectedPersonaId = useCrewStore((s) => s.setSelectedPersonaId);
 	const setActiveTab = useCrewStore((s) => s.setActiveTab);
@@ -142,14 +151,36 @@ export function CrewRosterView({
 	const [viewMode, setViewMode] = useState<RosterViewMode>('cards');
 	const [analyticsHorizon, setAnalyticsHorizon] = useState<CrewAnalyticsHorizon>('1m');
 	const [analyticsScope, setAnalyticsScope] = useState<CrewWorkspaceScope>(storeWorkspaceScope);
-	const [quadrantReport, setQuadrantReport] = useState<CrewQuadrantReport | null>(
-		initialQuadrantReport
-	);
+	const analyticsRequestKey = `${analyticsScope}::${analyticsScope === 'all' ? 'all' : (storeWorkspaceHash ?? '')}::${analyticsHorizon}::${sanitizedShareMode ? '1' : '0'}`;
+	const [quadrantReportState, setQuadrantReportState] = useState<{
+		key: string;
+		report: CrewQuadrantReport;
+	} | null>(null);
+	const [quadrantErrorState, setQuadrantErrorState] = useState<{
+		key: string;
+		message: string;
+	} | null>(null);
 	const [quadrantLoading, setQuadrantLoading] = useState(false);
-	const [chemistryReport, setChemistryReport] = useState<CrewChemistryReport | null>(
-		initialChemistryReport
-	);
+	const [chemistryReportState, setChemistryReportState] = useState<{
+		key: string;
+		report: CrewChemistryReport;
+	} | null>(null);
+	const [chemistryErrorState, setChemistryErrorState] = useState<{
+		key: string;
+		message: string;
+	} | null>(null);
 	const [chemistryLoading, setChemistryLoading] = useState(false);
+
+	const quadrantReport =
+		initialQuadrantReport ??
+		(quadrantReportState?.key === analyticsRequestKey ? quadrantReportState.report : null);
+	const quadrantError =
+		quadrantErrorState?.key === analyticsRequestKey ? quadrantErrorState.message : null;
+	const chemistryReport =
+		initialChemistryReport ??
+		(chemistryReportState?.key === analyticsRequestKey ? chemistryReportState.report : null);
+	const chemistryError =
+		chemistryErrorState?.key === analyticsRequestKey ? chemistryErrorState.message : null;
 
 	const mountedRef = useRef(true);
 	const quadrantReqSeqRef = useRef(0);
@@ -172,7 +203,9 @@ export function CrewRosterView({
 		const bridge = typeof window !== 'undefined' ? window.maestro?.crew : null;
 		if (!bridge?.getEfficiencyQuadrant) return;
 		const reqSeq = ++quadrantReqSeqRef.current;
+		const reqKey = analyticsRequestKey;
 		setQuadrantLoading(true);
+		setQuadrantErrorState(null);
 		try {
 			const res = await bridge.getEfficiencyQuadrant({
 				workspaceHash: analyticsScope === 'all' ? undefined : storeWorkspaceHash,
@@ -182,21 +215,33 @@ export function CrewRosterView({
 				sanitized: sanitizedShareMode,
 			});
 			if (!mountedRef.current || reqSeq !== quadrantReqSeqRef.current) return;
-			setQuadrantReport(res);
-		} catch {
-			// Keep prior report cleanly on error
+			setQuadrantReportState({ key: reqKey, report: res });
+		} catch (err) {
+			if (!mountedRef.current || reqSeq !== quadrantReqSeqRef.current) return;
+			setQuadrantErrorState({
+				key: reqKey,
+				message: err instanceof Error ? err.message : 'Could not load Quadrant analytics.',
+			});
 		} finally {
 			if (mountedRef.current && reqSeq === quadrantReqSeqRef.current) {
 				setQuadrantLoading(false);
 			}
 		}
-	}, [analyticsHorizon, analyticsScope, sanitizedShareMode, storeWorkspaceHash]);
+	}, [
+		analyticsHorizon,
+		analyticsRequestKey,
+		analyticsScope,
+		sanitizedShareMode,
+		storeWorkspaceHash,
+	]);
 
 	const fetchChemistry = useCallback(async () => {
 		const bridge = typeof window !== 'undefined' ? window.maestro?.crew : null;
 		if (!bridge?.getChemistryMatrix) return;
 		const reqSeq = ++chemistryReqSeqRef.current;
+		const reqKey = analyticsRequestKey;
 		setChemistryLoading(true);
+		setChemistryErrorState(null);
 		try {
 			const res = await bridge.getChemistryMatrix({
 				workspaceHash: analyticsScope === 'all' ? undefined : storeWorkspaceHash,
@@ -206,15 +251,25 @@ export function CrewRosterView({
 				sanitized: sanitizedShareMode,
 			});
 			if (!mountedRef.current || reqSeq !== chemistryReqSeqRef.current) return;
-			setChemistryReport(res);
-		} catch {
-			// Keep prior report cleanly on error
+			setChemistryReportState({ key: reqKey, report: res });
+		} catch (err) {
+			if (!mountedRef.current || reqSeq !== chemistryReqSeqRef.current) return;
+			setChemistryErrorState({
+				key: reqKey,
+				message: err instanceof Error ? err.message : 'Could not load Chemistry analytics.',
+			});
 		} finally {
 			if (mountedRef.current && reqSeq === chemistryReqSeqRef.current) {
 				setChemistryLoading(false);
 			}
 		}
-	}, [analyticsHorizon, analyticsScope, sanitizedShareMode, storeWorkspaceHash]);
+	}, [
+		analyticsHorizon,
+		analyticsRequestKey,
+		analyticsScope,
+		sanitizedShareMode,
+		storeWorkspaceHash,
+	]);
 
 	useEffect(() => {
 		if (subTab === 'quadrant' && !initialQuadrantReport) {
@@ -362,7 +417,7 @@ export function CrewRosterView({
 				error={dossierError}
 				onRetry={() => void loadDossier(selectedPersonaId)}
 				onBack={() => setSelectedPersonaId(null)}
-				onRosterAction={applyRosterAction}
+				onRosterAction={effectiveReadOnly ? undefined : applyRosterAction}
 				onTriggerBanter={(kind, pid) => triggerBanter(kind, pid)}
 				onRefreshHighlight={(pid, h, ai) => refreshHighlight(pid, h, ai)}
 				onExportDossier={handleExportDossier}
@@ -405,32 +460,88 @@ export function CrewRosterView({
 			</div>
 
 			{subTab === 'quadrant' ? (
-				<CrewEfficiencyQuadrant
-					theme={theme}
-					colorBlindMode={colorBlindMode}
-					report={quadrantReport}
-					loading={quadrantLoading}
-					horizon={analyticsHorizon}
-					onHorizonChange={setAnalyticsHorizon}
-					workspaceScope={analyticsScope}
-					onWorkspaceScopeChange={setAnalyticsScope}
-					onSelectPersona={(pid) => setSelectedPersonaId(pid)}
-					onRetry={() => void fetchQuadrant()}
-				/>
+				<div className="space-y-2">
+					{quadrantError && !quadrantLoading && (
+						<div
+							role="alert"
+							data-testid="crew-quadrant-error"
+							className="flex items-center justify-between gap-2 px-3 py-2 rounded border text-xs"
+							style={{
+								backgroundColor: theme.colors.bgSidebar,
+								borderColor: theme.colors.error,
+								color: getCrewSemanticTextColor('error', theme, colorBlindMode),
+							}}
+						>
+							<span>{quadrantError}</span>
+							<button
+								type="button"
+								onClick={() => void fetchQuadrant()}
+								className="px-2 py-0.5 rounded border text-2xs font-medium"
+								style={{
+									borderColor: theme.colors.border,
+									color: theme.colors.textMain,
+								}}
+								data-testid="crew-quadrant-retry-btn"
+							>
+								Retry
+							</button>
+						</div>
+					)}
+					<CrewEfficiencyQuadrant
+						theme={theme}
+						colorBlindMode={colorBlindMode}
+						report={quadrantReport}
+						loading={quadrantLoading}
+						horizon={analyticsHorizon}
+						onHorizonChange={setAnalyticsHorizon}
+						workspaceScope={analyticsScope}
+						onWorkspaceScopeChange={setAnalyticsScope}
+						onSelectPersona={(pid) => setSelectedPersonaId(pid)}
+						onRetry={() => void fetchQuadrant()}
+					/>
+				</div>
 			) : subTab === 'chemistry' ? (
-				<CrewChemistryMatrix
-					theme={theme}
-					colorBlindMode={colorBlindMode}
-					report={chemistryReport}
-					loading={chemistryLoading}
-					horizon={analyticsHorizon}
-					onHorizonChange={setAnalyticsHorizon}
-					workspaceScope={analyticsScope}
-					onWorkspaceScopeChange={setAnalyticsScope}
-					banterEnabled={(settings?.defaultBanterLevel ?? 'playful') !== 'off'}
-					onSendToWatercooler={handleSendPairToWatercooler}
-					onSelectPersona={(pid) => setSelectedPersonaId(pid)}
-				/>
+				<div className="space-y-2">
+					{chemistryError && !chemistryLoading && (
+						<div
+							role="alert"
+							data-testid="crew-chemistry-error"
+							className="flex items-center justify-between gap-2 px-3 py-2 rounded border text-xs"
+							style={{
+								backgroundColor: theme.colors.bgSidebar,
+								borderColor: theme.colors.error,
+								color: getCrewSemanticTextColor('error', theme, colorBlindMode),
+							}}
+						>
+							<span>{chemistryError}</span>
+							<button
+								type="button"
+								onClick={() => void fetchChemistry()}
+								className="px-2 py-0.5 rounded border text-2xs font-medium"
+								style={{
+									borderColor: theme.colors.border,
+									color: theme.colors.textMain,
+								}}
+								data-testid="crew-chemistry-retry-btn"
+							>
+								Retry
+							</button>
+						</div>
+					)}
+					<CrewChemistryMatrix
+						theme={theme}
+						colorBlindMode={colorBlindMode}
+						report={chemistryReport}
+						loading={chemistryLoading}
+						horizon={analyticsHorizon}
+						onHorizonChange={setAnalyticsHorizon}
+						workspaceScope={analyticsScope}
+						onWorkspaceScopeChange={setAnalyticsScope}
+						banterEnabled={(settings?.defaultBanterLevel ?? 'playful') !== 'off'}
+						onSendToWatercooler={handleSendPairToWatercooler}
+						onSelectPersona={(pid) => setSelectedPersonaId(pid)}
+					/>
+				</div>
 			) : (
 				<>
 					{/* Unified Single-Row Toolbar */}
@@ -683,13 +794,16 @@ export function CrewRosterView({
 
 											<button
 												type="button"
-												onClick={() =>
+												disabled={effectiveReadOnly}
+												title={effectiveReadOnly ? effectiveReadOnlyReason : undefined}
+												onClick={() => {
+													if (effectiveReadOnly) return;
 													void applyRosterAction({
 														action: profile.hired ? 'bench' : 'hire',
 														personaId: profile.id,
-													})
-												}
-												className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium"
+													});
+												}}
+												className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium disabled:opacity-45 disabled:cursor-not-allowed"
 												style={{
 													backgroundColor: profile.hired
 														? theme.colors.bgActivity
@@ -886,13 +1000,16 @@ export function CrewRosterView({
 														</button>
 														<button
 															type="button"
-															onClick={() =>
+															disabled={effectiveReadOnly}
+															title={effectiveReadOnly ? effectiveReadOnlyReason : undefined}
+															onClick={() => {
+																if (effectiveReadOnly) return;
 																void applyRosterAction({
 																	action: profile.hired ? 'bench' : 'hire',
 																	personaId: profile.id,
-																})
-															}
-															className="px-2 py-0.5 rounded border text-2xs"
+																});
+															}}
+															className="px-2 py-0.5 rounded border text-2xs disabled:opacity-45 disabled:cursor-not-allowed"
 															style={{
 																backgroundColor: theme.colors.bgActivity,
 																borderColor: theme.colors.border,

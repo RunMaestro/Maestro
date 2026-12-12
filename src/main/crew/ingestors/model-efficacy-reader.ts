@@ -55,6 +55,7 @@ import type {
 import {
 	PROTO_POLLUTION_KEYS,
 	assertPathContainedInRoot,
+	hashWorkspacePath,
 	isSqliteLockedOrBusy,
 	parseSafeJson,
 	readBoundedFileSync,
@@ -92,12 +93,15 @@ export interface CrewRawSessionRecord {
 	sessionKey: string;
 	harness: string;
 	project: string;
+	/** Non-reversible 16-char workspace hash derived from explicit hash or absolute project path. */
+	workspaceHash?: string;
 	model: string;
 	turns: number;
 	inputTokens: number;
 	outputTokens: number;
 	cacheReadTokens: number;
 	costUsd: number;
+	cacheSavingsUsd?: number;
 	agentComputeMs: number;
 	wallClockMs: number;
 	startedAtMs: number;
@@ -131,6 +135,9 @@ const FALLBACK_MODEL_RE = /^[a-z0-9._-]{1,32}-default$/;
 const PURE_VERSION_RE = /^\d{1,2}(?:\.\d{1,2}){0,2}(?:-[a-z0-9]{1,12})?$/;
 const MAX_SESSIONS_CACHE_ROWS = 5000;
 const MAX_SESSIONS_CACHE_JSON_BYTES = 16 * 1024 * 1024;
+const MAX_SESSION_PAYLOAD_CHARS = 65_536;
+const MAX_SESSION_PAYLOAD_BYTES = 256 * 1024;
+const MAX_VALID_EPOCH_MS = 8_640_000_000_000_000;
 
 const ALLOWED_PATCH_KEYS: ReadonlySet<string> = new Set([
 	'promptWeight',
@@ -150,7 +157,7 @@ interface ParsedNotesMeta {
 }
 
 function cleanSingleLine(raw: unknown, maxChars: number): string {
-	if (raw === null || raw === undefined) return '';
+	if (typeof raw !== 'string' && typeof raw !== 'number' && typeof raw !== 'boolean') return '';
 	return sanitizeUntrustedText(String(raw), {
 		preserveNewlines: false,
 		maxChars,
@@ -158,13 +165,15 @@ function cleanSingleLine(raw: unknown, maxChars: number): string {
 }
 
 function toNonNegInt(value: unknown, fallback = 0): number {
-	if (value === null || value === undefined || value === '') return fallback;
+	if (typeof value !== 'number' && typeof value !== 'string') return fallback;
+	if (value === '') return fallback;
 	const n = Math.floor(Number(value));
 	return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
 function toNonNegFloat(value: unknown, fallback = 0): number {
-	if (value === null || value === undefined || value === '') return fallback;
+	if (typeof value !== 'number' && typeof value !== 'string') return fallback;
+	if (value === '') return fallback;
 	const n = Number(value);
 	return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
@@ -178,14 +187,34 @@ function round2(value: number): number {
 }
 
 function parseTimestampMs(raw: unknown): number {
-	if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw;
+	if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0 && raw <= MAX_VALID_EPOCH_MS) {
+		return raw;
+	}
 	if (typeof raw === 'string' && raw.trim().length > 0) {
 		const num = Number(raw);
-		if (Number.isFinite(num) && num > 0) return num;
+		if (Number.isFinite(num) && num > 0 && num <= MAX_VALID_EPOCH_MS) return num;
 		const parsed = Date.parse(raw);
-		if (Number.isFinite(parsed) && parsed > 0) return parsed;
+		if (Number.isFinite(parsed) && parsed > 0 && parsed <= MAX_VALID_EPOCH_MS) return parsed;
 	}
 	return 0;
+}
+
+function deriveSessionWorkspaceHash(rawHash: unknown, rawProjectPath: string): string {
+	const explicit = cleanSingleLine(rawHash, 64).toLowerCase();
+	if (explicit && WORKSPACE_HASH_HEX_RE.test(explicit)) {
+		return explicit.slice(0, 16);
+	}
+	if (!rawProjectPath) return '';
+	if (path.isAbsolute(rawProjectPath)) {
+		const hashed = hashWorkspacePath(rawProjectPath);
+		return WORKSPACE_HASH_HEX_RE.test(hashed) ? hashed.slice(0, 16) : '';
+	}
+	// Handle Windows absolute paths (e.g. C:\Users\...) when running on POSIX
+	if (/^[A-Za-z]:[\\/]/.test(rawProjectPath)) {
+		const folded = `${rawProjectPath[0].toLowerCase()}${rawProjectPath.slice(1).replace(/\\+$/, '').replace(/\/+$/, '')}`;
+		return crypto.createHash('sha256').update(folded, 'utf8').digest('hex').slice(0, 16);
+	}
+	return '';
 }
 
 function splitTokensLower(raw: string): string[] {
@@ -592,7 +621,7 @@ function inferModelFamily(rawFamily: unknown, modelId: string, provider: string)
 
 function toBooleanFlag(value: unknown): boolean {
 	if (typeof value === 'boolean') return value;
-	if (typeof value === 'number') return value !== 0;
+	if (typeof value === 'number') return value === 1;
 	if (typeof value === 'string') {
 		const norm = value.trim().toLowerCase();
 		return norm === '1' || norm === 'true' || norm === 'yes';
@@ -659,7 +688,7 @@ export function normalizeModelRunRow(
 	const recordedAt = cleanSingleLine(raw.recorded_at ?? raw.recordedAt, 64);
 	const recordedAtMs = parseTimestampMs(raw.recorded_at ?? raw.recordedAt);
 	const runId =
-		cleanSingleLine(raw.run_id ?? raw.runId, 64) || `mr-${recordedAtMs}-${modelId.slice(0, 16)}`;
+		cleanSingleLine(raw.run_id ?? raw.runId, 160) || `mr-${recordedAtMs}-${modelId.slice(0, 16)}`;
 
 	const taskType =
 		cleanSingleLine(raw.task_type ?? raw.taskType ?? 'custom', 48).toLowerCase() || 'custom';
@@ -1029,7 +1058,7 @@ export function readCrewModelRuns(
 			${selectExpr('prompt_weight', "'lean'")},
 			${selectExpr('slice_count', '1')},
 			${selectExpr('success', '0')},
-			${selectExpr('first_pass', '0')},
+			${selectExpr('first_pass', 'NULL')},
 			${selectExpr('score', '0')},
 			${selectExpr('checks_passed', '0')},
 			${selectExpr('checks_total', '0')},
@@ -1282,19 +1311,27 @@ export function readCrewSessionFootprint(configDir: string): CrewSessionFootprin
 			return readSessionFootprintFromJsonFallback(configDir);
 		}
 
-		const rows = db
-			.prepare('SELECT harness, payload_json FROM sessions_cache ORDER BY mtime_ms DESC LIMIT ?')
-			.all(MAX_SESSIONS_CACHE_ROWS) as Array<{
-			harness?: unknown;
-			payload_json?: unknown;
-		}>;
+		const stmt = db.prepare(
+			`SELECT
+				CASE WHEN typeof(harness) = 'text' AND length(harness) <= 64 THEN SUBSTR(harness, 1, 64) ELSE '' END AS harness,
+				CASE WHEN typeof(payload_json) = 'text' AND length(payload_json) <= ${MAX_SESSION_PAYLOAD_CHARS} THEN SUBSTR(payload_json, 1, ${MAX_SESSION_PAYLOAD_CHARS}) ELSE NULL END AS payload_json
+			FROM sessions_cache
+			ORDER BY mtime_ms DESC
+			LIMIT ?`
+		);
 
 		const acc = new Map<string, CrewModelSessionFootprint>();
-		for (const row of rows) {
+		let cumulativeBytes = 0;
+		for (const rawRow of stmt.iterate(MAX_SESSIONS_CACHE_ROWS)) {
+			const row = rawRow as { harness?: unknown; payload_json?: unknown };
 			if (typeof row.payload_json !== 'string' || !row.payload_json.trim()) continue;
+			const rowBytes = Buffer.byteLength(row.payload_json, 'utf8');
+			if (rowBytes > MAX_SESSION_PAYLOAD_BYTES) continue;
+			if (cumulativeBytes + rowBytes > MAX_SESSIONS_CACHE_JSON_BYTES) break;
+			cumulativeBytes += rowBytes;
 			try {
 				const parsed = parseSafeJson<unknown>(row.payload_json);
-				accumulateSessionPayload(acc, parsed, String(row.harness ?? ''));
+				accumulateSessionPayload(acc, parsed, typeof row.harness === 'string' ? row.harness : '');
 			} catch {
 				// Skip corrupt JSON payload row safely
 			}
@@ -1344,15 +1381,19 @@ function parseRawSessionPayload(
 		cleanSingleLine(rec.harness ?? fallbackHarness ?? 'unknown', 32).toLowerCase() || 'unknown';
 	const model =
 		cleanSingleLine(rec.model ?? `${harness}-default`, 64).toLowerCase() || `${harness}-default`;
-	const rawProjectStr =
-		rec.project === null || rec.project === undefined ? '' : String(rec.project).trim();
+	const rawProjectStr = typeof rec.project === 'string' ? rec.project.trim() : '';
 	const normalizedProjectPath = rawProjectStr.replace(/\\/g, '/').replace(/\/+$/, '');
 	const project = normalizedProjectPath
 		? cleanSingleLine(path.posix.basename(normalizedProjectPath), 96)
 		: '';
+	const workspaceHash = deriveSessionWorkspaceHash(
+		rec.workspaceHash ?? rec.workspace_hash,
+		rawProjectStr
+	);
 	const startedAtMs = parseTimestampMs(rec.startedAtUtc ?? rec.started_at_utc);
 	const endedAtMs = parseTimestampMs(rec.endedAtUtc ?? rec.ended_at_utc);
-	const mtimeMs = Math.max(toNonNegInt(fallbackMtimeMs, 0), endedAtMs, startedAtMs);
+	const safeFallbackMtime = parseTimestampMs(fallbackMtimeMs);
+	const mtimeMs = Math.max(safeFallbackMtime, endedAtMs, startedAtMs);
 	const personas = Array.isArray(rec.personas)
 		? rec.personas
 				.map((p) => cleanSingleLine(p, 32).toLowerCase())
@@ -1363,12 +1404,14 @@ function parseRawSessionPayload(
 		sessionKey: cleanSingleLine(sessionKey, 64),
 		harness,
 		project,
+		workspaceHash,
 		model,
 		turns: toNonNegInt(rec.turns, 0),
 		inputTokens: toNonNegInt(rec.inputTokens ?? rec.input_tokens, 0),
 		outputTokens: toNonNegInt(rec.outputTokens ?? rec.output_tokens, 0),
 		cacheReadTokens: toNonNegInt(rec.cacheReadTokens ?? rec.cache_read_tokens, 0),
 		costUsd: round4(toNonNegFloat(rec.costUsd ?? rec.cost_usd, 0)),
+		cacheSavingsUsd: round4(toNonNegFloat(rec.cacheSavingsUsd ?? rec.cache_savings_usd, 0)),
 		agentComputeMs: toNonNegInt(rec.agentComputeMs ?? rec.agent_compute_ms, 0),
 		wallClockMs: toNonNegInt(rec.wallClockMs ?? rec.wall_clock_ms, 0),
 		startedAtMs,
@@ -1497,27 +1540,38 @@ export function readCrewRawSessions(configDir: string): CrewRawSessionsSnapshot 
 			return readRawSessionsFromJsonFallback(configDir);
 		}
 
-		const rows = db
-			.prepare(
-				'SELECT session_key, harness, mtime_ms, payload_json FROM sessions_cache ORDER BY mtime_ms DESC LIMIT ?'
-			)
-			.all(MAX_SESSIONS_CACHE_ROWS) as Array<{
-			session_key?: unknown;
-			harness?: unknown;
-			mtime_ms?: unknown;
-			payload_json?: unknown;
-		}>;
+		const stmt = db.prepare(
+			`SELECT
+				CASE WHEN typeof(session_key) = 'text' AND length(session_key) <= 256 THEN SUBSTR(session_key, 1, 256) ELSE '' END AS session_key,
+				CASE WHEN typeof(harness) = 'text' AND length(harness) <= 64 THEN SUBSTR(harness, 1, 64) ELSE '' END AS harness,
+				CASE WHEN typeof(mtime_ms) IN ('integer', 'real') THEN mtime_ms ELSE 0 END AS mtime_ms,
+				CASE WHEN typeof(payload_json) = 'text' AND length(payload_json) <= ${MAX_SESSION_PAYLOAD_CHARS} THEN SUBSTR(payload_json, 1, ${MAX_SESSION_PAYLOAD_CHARS}) ELSE NULL END AS payload_json
+			FROM sessions_cache
+			ORDER BY mtime_ms DESC
+			LIMIT ?`
+		);
 
 		const sessions: CrewRawSessionRecord[] = [];
-		for (const row of rows) {
+		let cumulativeBytes = 0;
+		for (const rawRow of stmt.iterate(MAX_SESSIONS_CACHE_ROWS)) {
+			const row = rawRow as {
+				session_key?: unknown;
+				harness?: unknown;
+				mtime_ms?: unknown;
+				payload_json?: unknown;
+			};
 			if (typeof row.payload_json !== 'string' || !row.payload_json.trim()) continue;
+			const rowBytes = Buffer.byteLength(row.payload_json, 'utf8');
+			if (rowBytes > MAX_SESSION_PAYLOAD_BYTES) continue;
+			if (cumulativeBytes + rowBytes > MAX_SESSIONS_CACHE_JSON_BYTES) break;
+			cumulativeBytes += rowBytes;
 			try {
 				const parsed = parseSafeJson<unknown>(row.payload_json);
 				const entry = parseRawSessionPayload(
-					String(row.session_key ?? ''),
+					typeof row.session_key === 'string' ? row.session_key : '',
 					parsed,
-					String(row.harness ?? ''),
-					toNonNegInt(row.mtime_ms, 0)
+					typeof row.harness === 'string' ? row.harness : '',
+					parseTimestampMs(row.mtime_ms)
 				);
 				if (entry) sessions.push(entry);
 			} catch {
@@ -1952,7 +2006,28 @@ function assertSafeConfigDirForWrite(configDir: string): {
 	};
 }
 
+function serializeModelProfilesStore(store: unknown): string {
+	const pretty = `${JSON.stringify(store, null, 2)}\n`;
+	if (Buffer.byteLength(pretty, 'utf8') <= MAX_MODEL_PROFILES_BYTES) {
+		return pretty;
+	}
+	const compact = `${JSON.stringify(store)}\n`;
+	if (Buffer.byteLength(compact, 'utf8') <= MAX_MODEL_PROFILES_BYTES) {
+		return compact;
+	}
+	throw new Error(
+		`Serialized model-profiles.json exceeds maximum allowed size (${MAX_MODEL_PROFILES_BYTES} bytes)`
+	);
+}
+
 function writeJsonAtomicNoFollow(realDir: string, targetPath: string, payload: string): void {
+	const buf = Buffer.from(payload, 'utf8');
+	if (buf.length > MAX_MODEL_PROFILES_BYTES) {
+		throw new Error(
+			`Serialized model-profiles.json exceeds maximum allowed size (${MAX_MODEL_PROFILES_BYTES} bytes)`
+		);
+	}
+
 	const tmpName = `model-profiles.json.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
 	const tmpPath = path.join(realDir, tmpName);
 	const tmpContained = assertPathContainedInRoot(tmpPath, realDir, { allowMissing: true });
@@ -1972,7 +2047,6 @@ function writeJsonAtomicNoFollow(realDir: string, targetPath: string, payload: s
 		if (!fstat.isFile()) {
 			throw new Error('Temp file descriptor is not a regular file');
 		}
-		const buf = Buffer.from(payload, 'utf8');
 		let written = 0;
 		while (written < buf.length) {
 			const n = fs.writeSync(fd, buf, written, buf.length - written);
@@ -2019,13 +2093,21 @@ function writeJsonAtomicNoFollow(realDir: string, targetPath: string, payload: s
 	}
 }
 
+export interface WriteUserModelProfilePatchOptions {
+	/** When true, build the saved profile strictly from `patch` (dropping keys omitted from `patch`). */
+	replace?: boolean;
+	/** Optional optimistic concurrency guard: reject write if current `updatedAt` differs. */
+	expectedUpdatedAt?: string | null;
+}
+
 /**
- * Validate and atomically merge a harness profile patch into `<configDir>/model-profiles.json`.
+ * Validate and atomically merge (or replace) a harness profile patch into `<configDir>/model-profiles.json`.
  */
 export function writeUserModelProfilePatch(
 	configDir: string,
 	modelKey: string,
-	patch: Partial<Omit<CrewModelProfileConfig, 'updatedAt'>>
+	patch: Partial<Omit<CrewModelProfileConfig, 'updatedAt'>>,
+	options?: WriteUserModelProfilePatchOptions
 ): CrewModelProfileMutationReceipt {
 	const cleanKey = normalizeModelKey(modelKey);
 	const validatedPatch = validateModelProfilePatch(patch);
@@ -2040,12 +2122,32 @@ export function writeUserModelProfilePatch(
 	}
 
 	const previousProfile = existing.profiles[cleanKey] ? { ...existing.profiles[cleanKey] } : null;
+	if (
+		options?.expectedUpdatedAt !== undefined &&
+		(previousProfile?.updatedAt ?? null) !== options.expectedUpdatedAt
+	) {
+		return {
+			ok: false,
+			action: 'update',
+			modelKey: cleanKey,
+			profile: previousProfile,
+			previousProfile,
+			updatedAt: previousProfile?.updatedAt ?? new Date().toISOString(),
+			error: 'Profile was modified by another edit',
+		};
+	}
+
 	const nowIso = new Date().toISOString();
-	const nextProfile: CrewModelProfileConfig = {
-		...(previousProfile ?? {}),
-		...validatedPatch,
-		updatedAt: nowIso,
-	};
+	const nextProfile: CrewModelProfileConfig = options?.replace
+		? {
+				...validatedPatch,
+				updatedAt: nowIso,
+			}
+		: {
+				...(previousProfile ?? {}),
+				...validatedPatch,
+				updatedAt: nowIso,
+			};
 
 	const nextStore = {
 		schema: CREW_MODEL_PROFILES_SCHEMA,
@@ -2056,7 +2158,7 @@ export function writeUserModelProfilePatch(
 		},
 	};
 
-	writeJsonAtomicNoFollow(realConfigDir, targetPath, `${JSON.stringify(nextStore, null, 2)}\n`);
+	writeJsonAtomicNoFollow(realConfigDir, targetPath, serializeModelProfilesStore(nextStore));
 
 	return {
 		ok: true,
@@ -2073,7 +2175,8 @@ export function writeUserModelProfilePatch(
  */
 export function resetUserModelProfile(
 	configDir: string,
-	modelKey: string
+	modelKey: string,
+	options?: { expectedUpdatedAt?: string | null }
 ): CrewModelProfileMutationReceipt {
 	const cleanKey = normalizeModelKey(modelKey);
 	const { realConfigDir, targetPath } = assertSafeConfigDirForWrite(configDir);
@@ -2087,6 +2190,22 @@ export function resetUserModelProfile(
 	}
 
 	const previousProfile = existing.profiles[cleanKey] ? { ...existing.profiles[cleanKey] } : null;
+	if (
+		options?.expectedUpdatedAt !== undefined &&
+		(previousProfile?.updatedAt ?? null) !== options.expectedUpdatedAt
+	) {
+		return {
+			ok: false,
+			action: 'reset',
+			modelKey: cleanKey,
+			profile: previousProfile,
+			previousProfile,
+			removed: false,
+			updatedAt: previousProfile?.updatedAt ?? new Date().toISOString(),
+			error: 'Profile was modified by another edit',
+		};
+	}
+
 	const existed = previousProfile !== null;
 	const nextProfiles = { ...existing.profiles };
 	delete nextProfiles[cleanKey];
@@ -2098,7 +2217,7 @@ export function resetUserModelProfile(
 		profiles: nextProfiles,
 	};
 
-	writeJsonAtomicNoFollow(realConfigDir, targetPath, `${JSON.stringify(nextStore, null, 2)}\n`);
+	writeJsonAtomicNoFollow(realConfigDir, targetPath, serializeModelProfilesStore(nextStore));
 
 	return {
 		ok: true,

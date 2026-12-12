@@ -124,27 +124,63 @@ export function extractReadOnlyPostureBadges(
 // CrewRosterService
 // ---------------------------------------------------------------------------
 
+const FIELD_SCOPE_HIRED = '::field:hired';
+const FIELD_SCOPE_BANTER = '::field:banter';
+const FIELD_SCOPE_NICKNAME = '::field:nickname';
+const FIELD_SCOPE_ALTER_EGO = '::field:alter_ego';
+
+function fieldScopeKey(scopeKey: string, suffix: string): string {
+	return `${scopeKey}${suffix}`;
+}
+
 export class CrewRosterService {
 	constructor(private readonly cacheDb: CrewCacheDB) {}
 
 	private getOrInitPref(personaId: string, scopeKey: string, nowMs: number): CrewRosterPrefRow {
-		const existing =
+		const hiredRow =
+			this.cacheDb.getRosterPref(fieldScopeKey(scopeKey, FIELD_SCOPE_HIRED), personaId) ??
 			this.cacheDb.getRosterPref(scopeKey, personaId) ??
 			(scopeKey !== GLOBAL_ROSTER_SCOPE
-				? this.cacheDb.getRosterPref(GLOBAL_ROSTER_SCOPE, personaId)
+				? (this.cacheDb.getRosterPref(
+						fieldScopeKey(GLOBAL_ROSTER_SCOPE, FIELD_SCOPE_HIRED),
+						personaId
+					) ?? this.cacheDb.getRosterPref(GLOBAL_ROSTER_SCOPE, personaId))
 				: null);
-
-		if (existing) {
-			return { ...existing, scopeKey, updatedAtMs: nowMs };
-		}
+		const banterRow =
+			this.cacheDb.getRosterPref(fieldScopeKey(scopeKey, FIELD_SCOPE_BANTER), personaId) ??
+			this.cacheDb.getRosterPref(scopeKey, personaId) ??
+			(scopeKey !== GLOBAL_ROSTER_SCOPE
+				? (this.cacheDb.getRosterPref(
+						fieldScopeKey(GLOBAL_ROSTER_SCOPE, FIELD_SCOPE_BANTER),
+						personaId
+					) ?? this.cacheDb.getRosterPref(GLOBAL_ROSTER_SCOPE, personaId))
+				: null);
+		const nicknameRow =
+			this.cacheDb.getRosterPref(fieldScopeKey(scopeKey, FIELD_SCOPE_NICKNAME), personaId) ??
+			this.cacheDb.getRosterPref(scopeKey, personaId) ??
+			(scopeKey !== GLOBAL_ROSTER_SCOPE
+				? (this.cacheDb.getRosterPref(
+						fieldScopeKey(GLOBAL_ROSTER_SCOPE, FIELD_SCOPE_NICKNAME),
+						personaId
+					) ?? this.cacheDb.getRosterPref(GLOBAL_ROSTER_SCOPE, personaId))
+				: null);
+		const alterEgoRow =
+			this.cacheDb.getRosterPref(fieldScopeKey(scopeKey, FIELD_SCOPE_ALTER_EGO), personaId) ??
+			this.cacheDb.getRosterPref(scopeKey, personaId) ??
+			(scopeKey !== GLOBAL_ROSTER_SCOPE
+				? (this.cacheDb.getRosterPref(
+						fieldScopeKey(GLOBAL_ROSTER_SCOPE, FIELD_SCOPE_ALTER_EGO),
+						personaId
+					) ?? this.cacheDb.getRosterPref(GLOBAL_ROSTER_SCOPE, personaId))
+				: null);
 
 		return {
 			scopeKey,
 			personaId,
-			hired: true,
-			alterEgoId: null,
-			nickname: null,
-			banterLevel: 'playful',
+			hired: hiredRow ? hiredRow.hired : true,
+			alterEgoId: alterEgoRow?.alterEgoId ?? null,
+			nickname: nicknameRow?.nickname ?? null,
+			banterLevel: banterRow?.banterLevel ?? 'playful',
 			updatedAtMs: nowMs,
 		};
 	}
@@ -153,26 +189,32 @@ export class CrewRosterService {
 	hire(personaId: string, workspaceId?: string | null, nowMs = Date.now()): CrewRosterPrefRow {
 		const id = assertValidPersonaId(personaId);
 		const scopeKey = normalizeScopeKey(workspaceId);
-		const next: CrewRosterPrefRow = {
+		const snapshot: CrewRosterPrefRow = {
 			...this.getOrInitPref(id, scopeKey, nowMs),
 			hired: true,
 			updatedAtMs: nowMs,
 		};
-		this.cacheDb.upsertRosterPref(next);
-		return next;
+		this.cacheDb.upsertRosterPref({
+			...snapshot,
+			scopeKey: fieldScopeKey(scopeKey, FIELD_SCOPE_HIRED),
+		});
+		return snapshot;
 	}
 
 	/** Explicit set verb: bench a persona in the target workspace/scope (never uninstalls skills). */
 	bench(personaId: string, workspaceId?: string | null, nowMs = Date.now()): CrewRosterPrefRow {
 		const id = assertValidPersonaId(personaId);
 		const scopeKey = normalizeScopeKey(workspaceId);
-		const next: CrewRosterPrefRow = {
+		const snapshot: CrewRosterPrefRow = {
 			...this.getOrInitPref(id, scopeKey, nowMs),
 			hired: false,
 			updatedAtMs: nowMs,
 		};
-		this.cacheDb.upsertRosterPref(next);
-		return next;
+		this.cacheDb.upsertRosterPref({
+			...snapshot,
+			scopeKey: fieldScopeKey(scopeKey, FIELD_SCOPE_HIRED),
+		});
+		return snapshot;
 	}
 
 	/**
@@ -198,17 +240,21 @@ export class CrewRosterService {
 			);
 		}
 		const scopeKey = normalizeScopeKey(workspaceId);
-		const next: CrewRosterPrefRow = {
+		const snapshot: CrewRosterPrefRow = {
 			...this.getOrInitPref(id, scopeKey, nowMs),
 			alterEgoId: match.id,
 			updatedAtMs: nowMs,
 		};
-		this.cacheDb.upsertRosterPref(next);
-		return next;
+		this.cacheDb.upsertRosterPref({
+			...snapshot,
+			scopeKey: fieldScopeKey(scopeKey, FIELD_SCOPE_ALTER_EGO),
+		});
+		return snapshot;
 	}
 
 	/**
 	 * Explicit set verb: assign or clear a DLP-scrubbed nickname (`<= 40` chars).
+	 * Stored independently so editing a nickname never sets hire or banter overrides.
 	 */
 	setNickname(
 		personaId: string,
@@ -232,13 +278,16 @@ export class CrewRosterService {
 				scrubbed.length > 0 ? scrubbed.slice(0, MAX_NICKNAME_CHARS).trim() || null : null;
 		}
 
-		const next: CrewRosterPrefRow = {
+		const snapshot: CrewRosterPrefRow = {
 			...this.getOrInitPref(id, scopeKey, nowMs),
 			nickname: cleanedNickname,
 			updatedAtMs: nowMs,
 		};
-		this.cacheDb.upsertRosterPref(next);
-		return next;
+		this.cacheDb.upsertRosterPref({
+			...snapshot,
+			scopeKey: fieldScopeKey(scopeKey, FIELD_SCOPE_NICKNAME),
+		});
+		return snapshot;
 	}
 
 	/**
@@ -257,13 +306,16 @@ export class CrewRosterService {
 			);
 		}
 		const scopeKey = normalizeScopeKey(workspaceId);
-		const next: CrewRosterPrefRow = {
+		const snapshot: CrewRosterPrefRow = {
 			...this.getOrInitPref(id, scopeKey, nowMs),
 			banterLevel: level,
 			updatedAtMs: nowMs,
 		};
-		this.cacheDb.upsertRosterPref(next);
-		return next;
+		this.cacheDb.upsertRosterPref({
+			...snapshot,
+			scopeKey: fieldScopeKey(scopeKey, FIELD_SCOPE_BANTER),
+		});
+		return snapshot;
 	}
 
 	/**
@@ -451,17 +503,34 @@ export class CrewRosterService {
 		options: MergeRosterOptions = {}
 	): CrewPersonaProfile[] {
 		const scopeKey = normalizeScopeKey(options.scopeKey);
-		const globalPrefs = new Map<string, CrewRosterPrefRow>();
-		const workspacePrefs = new Map<string, CrewRosterPrefRow>();
-
-		for (const pref of this.cacheDb.listRosterPrefs(GLOBAL_ROSTER_SCOPE)) {
-			globalPrefs.set(pref.personaId, pref);
-		}
-		if (scopeKey !== GLOBAL_ROSTER_SCOPE) {
-			for (const pref of this.cacheDb.listRosterPrefs(scopeKey)) {
-				workspacePrefs.set(pref.personaId, pref);
+		const loadScopeMap = (key: string): Map<string, CrewRosterPrefRow> => {
+			const map = new Map<string, CrewRosterPrefRow>();
+			for (const pref of this.cacheDb.listRosterPrefs(key)) {
+				map.set(pref.personaId, pref);
 			}
-		}
+			return map;
+		};
+
+		const globalLegacy = loadScopeMap(GLOBAL_ROSTER_SCOPE);
+		const globalHired = loadScopeMap(fieldScopeKey(GLOBAL_ROSTER_SCOPE, FIELD_SCOPE_HIRED));
+		const globalBanter = loadScopeMap(fieldScopeKey(GLOBAL_ROSTER_SCOPE, FIELD_SCOPE_BANTER));
+		const globalNickname = loadScopeMap(fieldScopeKey(GLOBAL_ROSTER_SCOPE, FIELD_SCOPE_NICKNAME));
+		const globalAlterEgo = loadScopeMap(fieldScopeKey(GLOBAL_ROSTER_SCOPE, FIELD_SCOPE_ALTER_EGO));
+
+		const isWsScope = scopeKey !== GLOBAL_ROSTER_SCOPE;
+		const wsLegacy = isWsScope ? loadScopeMap(scopeKey) : new Map<string, CrewRosterPrefRow>();
+		const wsHired = isWsScope
+			? loadScopeMap(fieldScopeKey(scopeKey, FIELD_SCOPE_HIRED))
+			: new Map<string, CrewRosterPrefRow>();
+		const wsBanter = isWsScope
+			? loadScopeMap(fieldScopeKey(scopeKey, FIELD_SCOPE_BANTER))
+			: new Map<string, CrewRosterPrefRow>();
+		const wsNickname = isWsScope
+			? loadScopeMap(fieldScopeKey(scopeKey, FIELD_SCOPE_NICKNAME))
+			: new Map<string, CrewRosterPrefRow>();
+		const wsAlterEgo = isWsScope
+			? loadScopeMap(fieldScopeKey(scopeKey, FIELD_SCOPE_ALTER_EGO))
+			: new Map<string, CrewRosterPrefRow>();
 
 		const posture = extractReadOnlyPostureBadges(options.sidecars);
 		const activeSquadSet = new Set(
@@ -469,11 +538,14 @@ export class CrewRosterService {
 		);
 
 		return registryPersonas.map((profile) => {
-			const wsPref = workspacePrefs.get(profile.id) ?? null;
-			const glPref = globalPrefs.get(profile.id) ?? null;
-			const pref = wsPref ?? glPref;
-			const hired = pref
-				? pref.hired
+			const hiredRow =
+				wsHired.get(profile.id) ??
+				wsLegacy.get(profile.id) ??
+				globalHired.get(profile.id) ??
+				globalLegacy.get(profile.id) ??
+				null;
+			const hired = hiredRow
+				? hiredRow.hired
 				: activeSquadSet.size > 0
 					? activeSquadSet.has(profile.id)
 					: profile.hired || profile.installed;
@@ -482,19 +554,43 @@ export class CrewRosterService {
 				? 'benched'
 				: (liveStatus ?? (hired ? 'hired' : 'idle'));
 
-			const persistedAlterEgoId = wsPref?.alterEgoId ?? glPref?.alterEgoId ?? null;
+			const persistedAlterEgoId =
+				wsAlterEgo.get(profile.id)?.alterEgoId ??
+				wsLegacy.get(profile.id)?.alterEgoId ??
+				globalAlterEgo.get(profile.id)?.alterEgoId ??
+				globalLegacy.get(profile.id)?.alterEgoId ??
+				null;
 			const activeAlterEgoId =
 				persistedAlterEgoId && profile.alterEgos.some((a) => a.id === persistedAlterEgoId)
 					? persistedAlterEgoId
 					: profile.activeAlterEgoId;
+
+			let nickname = profile.nickname;
+			if (wsNickname.has(profile.id)) {
+				nickname = wsNickname.get(profile.id)!.nickname;
+			} else if (wsLegacy.get(profile.id)?.nickname != null) {
+				nickname = wsLegacy.get(profile.id)!.nickname;
+			} else if (globalNickname.has(profile.id)) {
+				nickname = globalNickname.get(profile.id)!.nickname;
+			} else if (globalLegacy.get(profile.id)?.nickname != null) {
+				nickname = globalLegacy.get(profile.id)!.nickname;
+			}
+
+			const banterLevel =
+				wsBanter.get(profile.id)?.banterLevel ??
+				wsLegacy.get(profile.id)?.banterLevel ??
+				globalBanter.get(profile.id)?.banterLevel ??
+				globalLegacy.get(profile.id)?.banterLevel ??
+				options.defaultBanterLevel ??
+				profile.banterLevel;
 
 			return {
 				...profile,
 				hired,
 				engagementStatus,
 				activeAlterEgoId,
-				nickname: wsPref?.nickname ?? glPref?.nickname ?? profile.nickname,
-				banterLevel: pref?.banterLevel ?? options.defaultBanterLevel ?? profile.banterLevel,
+				nickname,
+				banterLevel,
 				rigorLevel: posture.rigorLevel,
 			};
 		});

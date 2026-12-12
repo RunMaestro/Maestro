@@ -151,6 +151,8 @@ describe('Crew Expansion Adversarial Security Suite (EdgeLord Floors #6-#12)', (
 			for (const channel of [
 				'crew:pushback-resolve',
 				'crew:posture-set',
+				'crew:watchdog-ack',
+				'crew:setup-cancel',
 				'crew:export-playbook',
 				'crew:pack-opt-in',
 			]) {

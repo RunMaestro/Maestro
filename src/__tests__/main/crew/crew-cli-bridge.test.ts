@@ -7,6 +7,7 @@ import {
 	buildPushbackResolveArgv,
 	buildScrubbedCrewCliEnv,
 	CrewCliBridge,
+	defaultCrewCliExecRunner,
 	type CrewCliExecOptions,
 	type CrewCliExecResult,
 	type CrewCliExecRunner,
@@ -20,8 +21,10 @@ import type { CrewPushbackItem } from '../../../shared/crew/types';
 import { CREW_FIRST_PARTY_PLUGIN } from '../../../shared/plugins/first-party';
 
 function makeExecutableFile(filePath: string): void {
-	fs.writeFileSync(filePath, '#!/bin/sh\necho "{}"\n', { mode: 0o755 });
-	if (process.platform !== 'win32') {
+	if (process.platform === 'win32') {
+		fs.writeFileSync(filePath, '@echo off\r\necho {}\r\n', 'utf8');
+	} else {
+		fs.writeFileSync(filePath, '#!/bin/sh\necho "{}"\n', { mode: 0o755 });
 		fs.chmodSync(filePath, 0o755);
 	}
 }
@@ -36,7 +39,7 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 		tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-cli-bridge-'));
 		configDir = path.join(tmpDir, 'crew-config');
 		fs.mkdirSync(configDir, { recursive: true });
-		fakeCrewBin = path.join(tmpDir, process.platform === 'win32' ? 'crew.exe' : 'crew');
+		fakeCrewBin = path.join(tmpDir, process.platform === 'win32' ? 'crew.cmd' : 'crew');
 		makeExecutableFile(fakeCrewBin);
 
 		cacheDb = new CrewCacheDB(path.join(tmpDir, 'crew-cache.sqlite'));
@@ -111,8 +114,8 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 		const dirtyEnv: NodeJS.ProcessEnv = {
 			PATH: '/usr/bin:/bin',
 			HOME: '/Users/tester',
-			ANTHROPIC_API_KEY: 'sk-ant-api03-supersecret12345678901234567890',
-			OPENAI_API_KEY: 'sk-proj-secret12345678901234567890',
+			ANTHROPIC_API_KEY: ['sk', 'ant', 'api03', 'supersecret12345678901234567890'].join('-'),
+			OPENAI_API_KEY: ['sk', 'proj', 'secret12345678901234567890'].join('-'),
 			LD_PRELOAD: '/tmp/evil.so',
 			DYLD_INSERT_LIBRARIES: '/tmp/evil.dylib',
 			NODE_OPTIONS: '--require=/tmp/hook.js',
@@ -124,7 +127,7 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 			crewBinaryPath: fakeCrewBin,
 			execRunner,
 			baseEnv: dirtyEnv,
-			platform: 'darwin',
+			platform: process.platform,
 			now: () => 1_700_000_100_000,
 		});
 
@@ -159,8 +162,12 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 		expect(call.argv).not.toContain('--force');
 		expect(call.argv).toContain('--note=--force');
 
-		// Scrubbed env: ONLY PATH, HOME, CREW_CONFIG_DIR
-		expect(Object.keys(call.options.env).sort()).toEqual(['CREW_CONFIG_DIR', 'HOME', 'PATH']);
+		// Scrubbed env: ONLY allowed keys (PATH, HOME, CREW_CONFIG_DIR, plus USERPROFILE on win32)
+		const expectedEnvKeys =
+			process.platform === 'win32'
+				? ['CREW_CONFIG_DIR', 'HOME', 'PATH', 'USERPROFILE']
+				: ['CREW_CONFIG_DIR', 'HOME', 'PATH'];
+		expect(Object.keys(call.options.env).sort()).toEqual(expectedEnvKeys);
 		expect(call.options.env.ANTHROPIC_API_KEY).toBeUndefined();
 		expect(call.options.env.LD_PRELOAD).toBeUndefined();
 		expect(call.options.env.DYLD_INSERT_LIBRARIES).toBeUndefined();
@@ -536,5 +543,181 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 			'--note=--check-twice',
 			'--',
 		]);
+	});
+
+	it('rechecks authoritative SafeGate policy inside the serialized write queue before mutating', async () => {
+		let markFirstEntered!: () => void;
+		const firstEntered = new Promise<void>((resolve) => {
+			markFirstEntered = resolve;
+		});
+		let releaseFirst!: () => void;
+		const firstGate = new Promise<void>((resolve) => {
+			releaseFirst = resolve;
+		});
+
+		const cards = new Map<string, CrewPushbackItem>([
+			[
+				'PB-QUEUE-1',
+				{
+					pushbackId: 'PB-QUEUE-1',
+					taskId: 't1',
+					effortId: 'EFF-1',
+					workspaceHash: 'ws-alpha',
+					workspaceLabel: 'maestro',
+					personaId: 'edgelord',
+					severity: 'strategic',
+					safeGateHardBlock: false,
+					title: 'First card',
+					askSummary: 'Check',
+					recommendedCall: 'Approve',
+					status: 'open',
+					resolutionReason: null,
+					resolutionSource: null,
+					createdAtMs: 1_700_000_000_000,
+					resolvedAtMs: null,
+				},
+			],
+			[
+				'PB-ESCALATE-2',
+				{
+					pushbackId: 'PB-ESCALATE-2',
+					taskId: 't2',
+					effortId: 'EFF-1',
+					workspaceHash: 'ws-alpha',
+					workspaceLabel: 'maestro',
+					personaId: 'edgelord',
+					severity: 'strategic',
+					safeGateHardBlock: false,
+					title: 'Second card escalated while queued',
+					askSummary: 'Check',
+					recommendedCall: 'Approve',
+					status: 'open',
+					resolutionReason: null,
+					resolutionSource: null,
+					createdAtMs: 1_700_000_000_000,
+					resolvedAtMs: null,
+				},
+			],
+		]);
+
+		const dispatchedIds: string[] = [];
+		const execRunner: CrewCliExecRunner = async (_bin, argv) => {
+			const cardArg = argv.find((a) => a.startsWith('--card=')) ?? '';
+			dispatchedIds.push(cardArg);
+			if (cardArg === '--card=PB-QUEUE-1') {
+				markFirstEntered();
+				await firstGate;
+			}
+			return { exitCode: 0, stdout: '{}', stderr: '', timedOut: false, notFound: false };
+		};
+
+		const bridge = new CrewCliBridge({
+			cacheDb,
+			configDir,
+			crewBinaryPath: fakeCrewBin,
+			execRunner,
+			resolvePushbackMeta: (id) => cards.get(id) ?? null,
+		});
+
+		const firstPromise = bridge.resolvePushback({
+			pushbackId: 'PB-QUEUE-1',
+			action: 'approve',
+			expectedStatus: 'open',
+		});
+		await firstEntered;
+
+		// Queue override while PB-ESCALATE-2 is still ordinary strategic (even with caller safeGateHardBlock: false)
+		const secondPromise = bridge.resolvePushback({
+			pushbackId: 'PB-ESCALATE-2',
+			action: 'override',
+			reason: 'Try to override before escalation',
+			expectedStatus: 'open',
+			safeGateHardBlock: false,
+		});
+
+		// Escalate PB-ESCALATE-2 to SafeGate hard-block while secondPromise is waiting in queue
+		cards.set('PB-ESCALATE-2', {
+			...cards.get('PB-ESCALATE-2')!,
+			severity: 'hard-block',
+			safeGateHardBlock: true,
+		});
+
+		releaseFirst();
+		const [first, second] = await Promise.all([firstPromise, secondPromise]);
+
+		expect(first.ok).toBe(true);
+		expect(second.ok).toBe(false);
+		expect(second.errorCode).toBe('SAFEGATE_NON_OVERRIDABLE');
+		expect(dispatchedIds).toEqual(['--card=PB-QUEUE-1']);
+		expect(cacheDb.listDecisionJournal({ pushbackId: 'PB-ESCALATE-2' })).toHaveLength(0);
+	});
+
+	it('preserves external CLI success and blocks duplicate retries if local audit journal append fails', async () => {
+		let execCalls = 0;
+		const execRunner: CrewCliExecRunner = async () => {
+			execCalls += 1;
+			return { exitCode: 0, stdout: '{"ok":true}', stderr: '', timedOut: false, notFound: false };
+		};
+
+		const appendSpy = vi.spyOn(cacheDb, 'appendDecisionJournal');
+		appendSpy.mockImplementationOnce(() => {
+			throw new Error('SQLITE_BUSY: database is locked');
+		});
+
+		const bridge = new CrewCliBridge({
+			cacheDb,
+			configDir,
+			crewBinaryPath: fakeCrewBin,
+			execRunner,
+		});
+
+		const first = await bridge.resolvePushback({
+			pushbackId: 'PB-AUDIT-FAIL',
+			action: 'approve',
+			expectedStatus: 'open',
+			personaId: 'edgelord',
+		});
+
+		// External CLI mutated state: must report ok: true + crewCliSynced: true with degraded audit notice
+		expect(first.ok).toBe(true);
+		expect(first.crewCliSynced).toBe(true);
+		expect(first.persistedTo).toBe('crew_cli');
+		expect(first.journalId).toBeNull();
+		expect(first.error).toMatch(/local audit journal append failed/i);
+		expect(execCalls).toBe(1);
+
+		// Retry must NOT re-dispatch external CLI; it reconciles the pending audit row and returns CONFLICT
+		const retry = await bridge.resolvePushback({
+			pushbackId: 'PB-AUDIT-FAIL',
+			action: 'approve',
+			expectedStatus: 'open',
+			personaId: 'edgelord',
+		});
+		expect(retry.ok).toBe(false);
+		expect(retry.errorCode).toBe('CONFLICT');
+		expect(execCalls).toBe(1);
+		expect(cacheDb.getLatestDecisionForPushback('PB-AUDIT-FAIL')).not.toBeNull();
+		appendSpy.mockRestore();
+	});
+
+	it('terminates a child that ignores SIGTERM within a bounded deadline (POSIX)', async () => {
+		if (process.platform === 'win32') return;
+		const stubbornBin = path.join(tmpDir, 'stubborn-crew');
+		fs.writeFileSync(stubbornBin, '#!/bin/sh\ntrap "" TERM\nwhile true; do sleep 1; done\n', {
+			mode: 0o755,
+		});
+		fs.chmodSync(stubbornBin, 0o755);
+
+		const t0 = Date.now();
+		const res = await defaultCrewCliExecRunner(stubbornBin, [], {
+			env: buildScrubbedCrewCliEnv(configDir),
+			timeoutMs: 250,
+			maxBuffer: 16 * 1024,
+			shell: false,
+		});
+		const elapsed = Date.now() - t0;
+
+		expect(res.timedOut).toBe(true);
+		expect(elapsed).toBeLessThan(3_000);
 	});
 });

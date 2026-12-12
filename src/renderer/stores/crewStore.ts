@@ -96,7 +96,9 @@ let federationPeerReqSeq = 0;
 let modelEfficacySeq = 0;
 let pushbacksReqSeq = 0;
 let postureReqSeq = 0;
+let postureSaveReqSeq = 0;
 let meterReqSeq = 0;
+let draftReqSeq = 0;
 
 function isCrewChoreographyLayout(value: unknown): value is CrewChoreographyLayout {
 	return (
@@ -919,6 +921,7 @@ export interface CrewStoreState {
 	activeDraft: CrewSquadDraft | null;
 	draftLoading: boolean;
 	draftError: string | null;
+	draftIntentSeq: number;
 	pushbacks: CrewPushbackItem[];
 	pushbacksLoading: boolean;
 	resolvingPushbackId: string | null;
@@ -1045,6 +1048,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	activeDraft: null,
 	draftLoading: false,
 	draftError: null,
+	draftIntentSeq: 0,
 	pushbacks: [],
 	pushbacksLoading: false,
 	resolvingPushbackId: null,
@@ -1163,14 +1167,32 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 
 	setWorkspaceHash: (hash) => {
 		if (get().workspaceHash === hash) return;
-		const activeTab = get().activeTab;
+		const prevState = get();
+		const activeTab = prevState.activeTab;
+		const isCurrentScope = prevState.workspaceScope === 'current';
 		modelEfficacySeq += 1;
+		if (isCurrentScope) {
+			dossierReqSeq += 1;
+		}
 		set((prev) => ({
 			workspaceHash: hash,
+			...(isCurrentScope
+				? {
+						dossier: null,
+						dossierLoading: false,
+						dossierError: null,
+					}
+				: {}),
 			modelEfficacy: activeTab === 'models' ? prev.modelEfficacy : null,
 			modelEfficacyLoading: false,
 			modelEfficacyError: null,
 		}));
+		if (isCurrentScope) {
+			const dossierId = get().dossierModalPersonaId ?? get().selectedPersonaId;
+			if (dossierId) {
+				void get().loadDossier(dossierId);
+			}
+		}
 		if (activeTab === 'models') {
 			void get().loadModelEfficacy();
 		}
@@ -1451,17 +1473,31 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		const bridge = getCrewBridge();
 		if (!bridge) return;
 		const state = get();
+		const reqWindowMode = state.dossierWindowMode;
+		const reqWorkspaceScope = state.workspaceScope;
+		const reqWorkspaceHash = state.workspaceHash;
+		const reqSanitized = state.sanitizedShareMode;
 		try {
 			const updated = await bridge.refreshHighlight({
 				personaId,
 				horizon,
-				windowMode: state.dossierWindowMode,
+				windowMode: reqWindowMode,
 				ai,
-				workspaceScope: state.workspaceScope,
-				workspaceHash: state.workspaceHash,
+				workspaceScope: reqWorkspaceScope,
+				workspaceHash: reqWorkspaceHash,
 			});
 			set((prev) => {
-				if (!prev.dossier || prev.dossier.profile.id !== personaId) return prev;
+				if (
+					!prev.dossier ||
+					prev.dossier.profile.id !== personaId ||
+					prev.dossierWindowMode !== reqWindowMode ||
+					prev.workspaceScope !== reqWorkspaceScope ||
+					prev.workspaceHash !== reqWorkspaceHash ||
+					prev.sanitizedShareMode !== reqSanitized ||
+					(updated.windowMode && updated.windowMode !== prev.dossierWindowMode)
+				) {
+					return prev;
+				}
 				return {
 					dossier: {
 						...prev.dossier,
@@ -1473,7 +1509,16 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 				};
 			});
 		} catch (err) {
-			set({ dossierError: err instanceof Error ? err.message : String(err) });
+			const curr = get();
+			if (
+				curr.dossier?.profile.id === personaId &&
+				curr.dossierWindowMode === reqWindowMode &&
+				curr.workspaceScope === reqWorkspaceScope &&
+				curr.workspaceHash === reqWorkspaceHash &&
+				curr.sanitizedShareMode === reqSanitized
+			) {
+				set({ dossierError: err instanceof Error ? err.message : String(err) });
+			}
 		}
 	},
 
@@ -1879,17 +1924,23 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 
 	// Phase 6 Control Loop & Watchdog actions
 	requestDraftSquad: async (req) => {
+		const reqSeq = ++draftReqSeq;
 		const bridge = getCrewBridge();
-		if (!bridge?.draftSquad) return null;
-		set({ draftLoading: true, draftError: null });
+		if (!bridge?.draftSquad) {
+			set({ draftLoading: false, draftError: null, draftIntentSeq: reqSeq });
+			return null;
+		}
+		set({ draftLoading: true, draftError: null, draftIntentSeq: reqSeq });
 		try {
 			const draft = await bridge.draftSquad({
 				workspaceHash: get().workspaceHash,
 				...req,
 			});
+			if (reqSeq !== draftReqSeq) return null;
 			set({ activeDraft: draft, draftLoading: false, draftError: null });
 			return draft;
 		} catch (err) {
+			if (reqSeq !== draftReqSeq) return null;
 			set({
 				draftLoading: false,
 				draftError: err instanceof Error ? err.message : String(err),
@@ -1898,12 +1949,18 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		}
 	},
 
-	setActiveDraft: (draft) => set({ activeDraft: draft, draftError: null }),
+	setActiveDraft: (draft) => {
+		const nextSeq = ++draftReqSeq;
+		set({ activeDraft: draft, draftLoading: false, draftError: null, draftIntentSeq: nextSeq });
+	},
 
 	setDraftPreamble: (preamble) =>
 		set((state) => (state.activeDraft ? { activeDraft: { ...state.activeDraft, preamble } } : {})),
 
-	clearActiveDraft: () => set({ activeDraft: null, draftError: null }),
+	clearActiveDraft: () => {
+		const nextSeq = ++draftReqSeq;
+		set({ activeDraft: null, draftLoading: false, draftError: null, draftIntentSeq: nextSeq });
+	},
 
 	loadPushbacks: async (includeResolved = false) => {
 		const bridge = getCrewBridge();
@@ -1948,12 +2005,20 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 						: pb
 				);
 				// Optimistic live UML node flip from blocked -> verified (approve) or working (override)
+				// Strictly limited to the resolved pushback's live task graph (never replay or another task).
 				let nextGraph = state.graph;
-				if (state.graph) {
+				const matchedPushback = state.pushbacks.find((pb) => pb.pushbackId === req.pushbackId);
+				const targetTaskId = receipt.item?.taskId ?? matchedPushback?.taskId ?? null;
+				const isLiveMatchingGraph =
+					Boolean(state.graph) &&
+					!state.sampleRunActive &&
+					state.atStep === null &&
+					targetTaskId !== null &&
+					state.graph!.taskId === targetTaskId &&
+					(state.selectedTaskId === null || state.selectedTaskId === targetTaskId);
+				if (isLiveMatchingGraph && state.graph) {
 					const targetPersona =
-						receipt.item?.personaId ??
-						state.pushbacks.find((pb) => pb.pushbackId === req.pushbackId)?.personaId ??
-						req.personaId;
+						receipt.item?.personaId ?? matchedPushback?.personaId ?? req.personaId;
 					if (targetPersona) {
 						nextGraph = {
 							...state.graph,
@@ -2000,15 +2065,22 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		const bridge = getCrewBridge();
 		if (!bridge?.getPosture) return null;
 		const reqSeq = ++postureReqSeq;
+		const targetWorkspaceId = workspaceId ?? get().workspaceHash;
 		try {
 			const posture = await bridge.getPosture({
-				workspaceId: workspaceId ?? get().workspaceHash,
+				workspaceId: targetWorkspaceId,
 			});
 			if (reqSeq !== postureReqSeq) return get().posture;
+			if (workspaceId === undefined && targetWorkspaceId !== get().workspaceHash) {
+				return get().posture;
+			}
 			set({ posture, postureError: null });
 			return posture;
 		} catch (err) {
 			if (reqSeq !== postureReqSeq) return get().posture;
+			if (workspaceId === undefined && targetWorkspaceId !== get().workspaceHash) {
+				return null;
+			}
 			set({ postureError: err instanceof Error ? err.message : String(err) });
 			return null;
 		}
@@ -2017,21 +2089,38 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	setPosture: async (req) => {
 		const bridge = getCrewBridge();
 		if (!bridge?.setPosture) return null;
-		postureReqSeq += 1;
+		const targetWorkspaceId = req.workspaceId ?? get().workspaceHash;
+		const saveSeq = ++postureSaveReqSeq;
+		const startReadSeq = postureReqSeq;
 		set({ postureSaving: true, postureError: null });
 		try {
 			const updated = await bridge.setPosture({
-				workspaceId: req.workspaceId ?? get().workspaceHash,
 				...req,
+				workspaceId: targetWorkspaceId,
 			});
-			postureReqSeq += 1;
-			set({ posture: updated, postureSaving: false, postureError: null });
+			const isSameWorkspace = get().workspaceHash === targetWorkspaceId;
+			if (isSameWorkspace) {
+				// Only invalidate older reads for the same workspace; never cancel a newer read.
+				if (postureReqSeq === startReadSeq) {
+					postureReqSeq += 1;
+				}
+				if (saveSeq === postureSaveReqSeq) {
+					set({ posture: updated, postureSaving: false, postureError: null });
+				}
+			} else if (saveSeq === postureSaveReqSeq) {
+				set({ postureSaving: false });
+			}
 			return updated;
 		} catch (err) {
-			set({
-				postureSaving: false,
-				postureError: err instanceof Error ? err.message : String(err),
-			});
+			const isSameWorkspace = get().workspaceHash === targetWorkspaceId;
+			if (saveSeq === postureSaveReqSeq) {
+				set({
+					postureSaving: false,
+					...(isSameWorkspace
+						? { postureError: err instanceof Error ? err.message : String(err) }
+						: {}),
+				});
+			}
 			return null;
 		}
 	},
@@ -2094,7 +2183,12 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 			set({ selectedPeerId: null, federationSnapshot: null, federationLoading: false });
 			return null;
 		}
-		set({ selectedPeerId: peerId, federationLoading: true });
+		const peerChanged = get().selectedPeerId !== peerId;
+		set((prev) => ({
+			selectedPeerId: peerId,
+			federationSnapshot: peerChanged ? null : prev.federationSnapshot,
+			federationLoading: true,
+		}));
 		const bridge = getCrewBridge();
 		if (!bridge?.getFederationSnapshot) {
 			if (reqSeq === federationPeerReqSeq) {
@@ -2321,6 +2415,10 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 			return;
 		}
 		void state.loadSnapshot();
+		void state.loadFederationPeers();
+		if (state.selectedPeerId) {
+			void state.selectFederationPeer(state.selectedPeerId);
+		}
 		if (state.activeTab === 'models') {
 			void state.loadModelEfficacy();
 		}

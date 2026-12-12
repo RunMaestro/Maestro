@@ -520,7 +520,9 @@ describe('CP-07-04: Phase 6 Control Loop & Watchdog UI', () => {
 		);
 		useCrewStore.setState({
 			graph,
-			pushbacks: [makePushback({ pushbackId: 'PB-301', personaId: 'edgelord' })],
+			pushbacks: [
+				makePushback({ pushbackId: 'PB-301', personaId: 'edgelord', taskId: graph.taskId }),
+			],
 		});
 
 		const origWindowMaestro = (window as unknown as { maestro?: unknown }).maestro;
@@ -606,5 +608,90 @@ describe('CP-07-04: Phase 6 Control Loop & Watchdog UI', () => {
 		openNotificationLink({ ...record, actionUrl: 'maestro://crew/stage?pushback=PB-405' });
 		expect(useCrewStore.getState().activeTab).toBe('stage');
 		expect(useCrewStore.getState().focusedPushbackId).toBe('PB-405');
+	});
+
+	it('prevents cleared or superseded draftSquad replies from restoring activeDraft and isolates batch drafts', async () => {
+		act(() => {
+			useSettingsStore.setState((state) => ({
+				encoreFeatures: { ...state.encoreFeatures, crew: true },
+			}));
+		});
+
+		let resolveDraft: ((value: unknown) => void) | null = null;
+		const origWindowMaestro = (window as unknown as { maestro?: unknown }).maestro;
+		(window as unknown as { maestro: unknown }).maestro = {
+			...(typeof origWindowMaestro === 'object' && origWindowMaestro ? origWindowMaestro : {}),
+			crew: {
+				draftSquad: vi.fn(
+					() =>
+						new Promise((resolve) => {
+							resolveDraft = resolve;
+						})
+				),
+			},
+		};
+
+		try {
+			const onApply = vi.fn();
+			const toolbar = render(
+				<LayerStackProvider>
+					<CrewSquadDraftPicker theme={mockTheme} surface="toolbar" onApplyPreamble={onApply} />
+				</LayerStackProvider>
+			);
+			fireEvent.click(screen.getByTestId('crew-draft-pill-toolbar'));
+			fireEvent.click(screen.getByTestId('crew-draft-preset-founding-5'));
+			// Click Off while draftSquad is still in flight
+			fireEvent.click(screen.getByTestId('crew-draft-preset-off'));
+
+			resolveDraft?.({
+				presetId: 'founding-5',
+				personas: ['rainmaker', 'edgelord'],
+				preamble: '[CREW-DRAFT preset=founding-5]',
+				autonomy: 'critical-only',
+				verificationMode: 'full_3_gate_flashmob',
+				expectedWaves: 1,
+				targetMode: 'composer',
+				generatedAtMs: Date.now(),
+				weightEstimate: {
+					label: 'Estimated Relative Weight',
+					relativeWeight: 2.0,
+					weightTier: 'moderate',
+					confidence: 'heuristic_prior',
+					verificationMode: 'full_3_gate_flashmob',
+					verificationMultiplier: 1.35,
+					expectedWaves: 1,
+					waveMultiplier: 1,
+					historicalMedianTokensPerSlice: null,
+					personas: [],
+					historicalCostBandNote: null,
+					disclaimer: 'Prior',
+				},
+			});
+			await Promise.resolve();
+			await Promise.resolve();
+
+			expect(useCrewStore.getState().activeDraft).toBeNull();
+			expect(onApply).not.toHaveBeenCalled();
+			toolbar.unmount();
+
+			// Isolated batch picker never mutates shared composer activeDraft
+			(window as unknown as { maestro: unknown }).maestro = origWindowMaestro;
+			const onDraftChange = vi.fn();
+			const isolatedBatch = render(
+				<CrewSquadDraftPicker
+					theme={mockTheme}
+					surface="batch-section"
+					isolated
+					onDraftChange={onDraftChange}
+				/>
+			);
+			fireEvent.click(screen.getByTestId('crew-batch-squad-toggle'));
+			fireEvent.click(screen.getByTestId('crew-draft-preset-fast-spike'));
+			await waitFor(() => expect(onDraftChange).toHaveBeenCalled());
+			expect(useCrewStore.getState().activeDraft).toBeNull();
+			isolatedBatch.unmount();
+		} finally {
+			(window as unknown as { maestro?: unknown }).maestro = origWindowMaestro;
+		}
 	});
 });

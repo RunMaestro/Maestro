@@ -50,11 +50,58 @@ describe('Crew loopback local inference & zero-tool synthesizer', () => {
 		);
 	});
 
-	it('strips <think>...</think> blocks cleanly in linear time', () => {
+	it('strips <think>...</think> blocks cleanly in linear time (including 17+ blocks)', () => {
 		expect(stripThinkingBlocks('<think>internal chain of thought</think>\nConcise summary.')).toBe(
 			'Concise summary.'
 		);
 		expect(stripThinkingBlocks('Summary before <think>unclosed reasoning')).toBe('Summary before');
+		expect(stripThinkingBlocks(`${'<think>x</think>'.repeat(17)}Answer`)).toBe('Answer');
+		expect(stripThinkingBlocks(`${'<think>x</think>'.repeat(25)}Keep<think>dangling`)).toBe('Keep');
+	});
+
+	it('passes redirect: error and enforces streaming byte cap before buffering oversized responses', async () => {
+		let capturedRedirect: RequestRedirect | undefined;
+		let cancelled = false;
+		let chunksEmitted = 0;
+
+		const streamingFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+			capturedRedirect = init?.redirect;
+			const stream = new ReadableStream<Uint8Array>({
+				pull(controller) {
+					chunksEmitted += 1;
+					controller.enqueue(new Uint8Array(64 * 1024).fill(65));
+				},
+				cancel() {
+					cancelled = true;
+				},
+			});
+			return {
+				ok: true,
+				status: 200,
+				body: stream,
+				text: async () => {
+					throw new Error('response.text() must not be called when response.body is available');
+				},
+			} as unknown as Response;
+		}) as unknown as LocalInferenceFetch;
+
+		await expect(
+			invokeLoopbackLocalInference(
+				{
+					enabled: true,
+					protocol: 'ollama',
+					endpoint: 'http://127.0.0.1:11434',
+					model: 'qwen3.8:latest',
+				},
+				'hello',
+				5_000,
+				streamingFetch
+			)
+		).rejects.toThrow(/exceeded maximum size/i);
+
+		expect(capturedRedirect).toBe('error');
+		expect(cancelled).toBe(true);
+		expect(chunksEmitted).toBeLessThanOrEqual(4);
 	});
 
 	it('probes Ollama and OpenAI-compatible loopback servers and detects models', async () => {

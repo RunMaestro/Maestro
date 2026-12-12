@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CrewLedgerReader } from '../../../main/crew/ingestors/crew-ledger-reader';
+import { unifyCrewTelemetry } from '../../../main/crew/unifier';
 import { hasForbiddenCrewDtoKeys } from '../../../shared/crew/types';
 
 function createFixtureLedgerDb(dbPath: string, journalMode: 'WAL' | 'DELETE' = 'WAL'): void {
@@ -443,5 +444,160 @@ describe('CrewLedgerReader (Source A1 Ingestor)', () => {
 		} finally {
 			fs.rmSync(pureDir, { recursive: true, force: true });
 		}
+	});
+
+	it('classifies efforts & regulated existence independently of team rowLimit, fails closed on unresolvable teams, gates fast_runs/team_contributions/contradictory tags, bounds oversized text, and reopens replaced ledger.db', () => {
+		createFixtureLedgerDb(ledgerPath, 'WAL');
+		const db = new Database(ledgerPath);
+		try {
+			// Add 3 extra commercial teams BEFORE a regulated team so regulated team falls outside limit=2
+			db.prepare(
+				`INSERT INTO teams VALUES ('team-comm-2', 'Comm 2', 'commercial', '["neckbeard"]', NULL)`
+			).run();
+			db.prepare(
+				`INSERT INTO teams VALUES ('team-comm-3', 'Comm 3', 'commercial', '["hipster"]', NULL)`
+			).run();
+			db.prepare(
+				`INSERT INTO teams VALUES ('team-late-reg', 'Late Regulated', 'cmmc', '["edgelord"]', 'enclave-late')`
+			).run();
+			// Move regulated effort to the most recent timestamp so it is INSIDE limit=2 while its team is OUTSIDE limit=2
+			db.prepare(
+				`INSERT INTO efforts VALUES (
+					'eff-late-reg', 'SECRET-LATE-REG-TITLE', 'defense', 'on_track', 'SECRET-NORTH-STAR',
+					'/tmp/late', 'LateRepo', 100, 10, 100, 100, 0, 0, 10, 'edgelord', 'claude',
+					'v1', 'verified', 'team-late-reg', 1700000900000, 1700000999000
+				)`
+			).run();
+			// Effort tagged with a non-existent team_id MUST fail closed (withheld)
+			db.prepare(
+				`INSERT INTO efforts VALUES (
+					'eff-orphan-team', 'SECRET-ORPHAN-TEAM', 'defense', 'on_track', 'Orphan',
+					'/tmp/orphan', 'OrphanRepo', 100, 10, 100, 100, 0, 0, 5, 'edgelord', 'claude',
+					'v1', 'verified', 'team-does-not-exist', 1700000800000, 1700000998000
+				)`
+			).run();
+			// fast_runs row with NULL effort_id MUST NOT enter enclave snapshot
+			db.exec(`
+				CREATE TABLE fast_runs (
+					fast_run_id TEXT PRIMARY KEY,
+					effort_id TEXT,
+					run_id TEXT,
+					persona_id TEXT,
+					route TEXT,
+					adoption_state TEXT,
+					budget_spent_usd REAL,
+					created_at_ms INTEGER
+				);
+			`);
+			db.prepare(
+				`INSERT INTO fast_runs VALUES ('fr-unlinked', NULL, NULL, 'neckbeard', 'go_fast', NULL, 2.5, 1700000090000)`
+			).run();
+			db.prepare(
+				`INSERT INTO fast_runs VALUES ('fr-enclave', 'eff-cmmc', 'run-cmmc', 'edgelord', 'go_fast', NULL, 4.0, 1700000091000)`
+			).run();
+			// team_contributions: regulated source -> commercial effort MUST be withheld from commercial view,
+			// and unlinked to_effort_id=NULL MUST be withheld from enclave view
+			db.prepare(
+				`INSERT INTO team_contributions VALUES ('tc-reg-src', 'team-cmmc', 'Maestro', 'eff-comm', 'CLASSIFIED-DELIVERABLE', 'lib', 5.0, 1, 10, 100, 'verified', 1700000051000)`
+			).run();
+			db.prepare(
+				`INSERT INTO team_contributions VALUES ('tc-unlinked', 'team-comm', 'Unknown', NULL, 'UNLINKED-DELIVERABLE', 'rfc', 2.0, 1, 10, 100, 'verified', 1700000052000)`
+			).run();
+			// Contradictory shared row: commercial effort_id + explicit regulated enclave_id -> MUST be rejected in ALL views
+			db.exec(`ALTER TABLE canon_decisions ADD COLUMN effort_id TEXT`);
+			db.exec(`ALTER TABLE canon_decisions ADD COLUMN enclave_id TEXT`);
+			db.prepare(
+				`INSERT INTO canon_decisions VALUES ('canon-conflict', 'Conflicting Canon', 'edgelord', 'Contradictory tags', 'active', 1700000060000, 'eff-comm', 'enclave-cmmc-01')`
+			).run();
+			// Oversized prose + oversized identity row
+			db.prepare(
+				`INSERT INTO efforts VALUES (
+					'eff-huge-prose', ?, 'platform', 'on_track', ?,
+					'/tmp/comm', 'Maestro', 50, 5, 100, 100, 0, 0, 1, 'neckbeard', 'claude',
+					'v1', 'verified', 'team-comm', 1700000000000, 1700000500000
+				)`
+			).run('A'.repeat(20_000), 'B'.repeat(20_000));
+			db.prepare(
+				`INSERT INTO efforts VALUES (
+					?, 'Oversized ID Effort', 'platform', 'on_track', 'Test',
+					'/tmp/comm', 'Maestro', 50, 5, 100, 100, 0, 0, 1, 'neckbeard', 'claude',
+					'v1', 'verified', 'team-comm', 1700000000000, 1700000600000
+				)`
+			).run('id-'.repeat(200));
+		} finally {
+			db.close();
+		}
+
+		reader = new CrewLedgerReader({ configDirOverride: tempDir, idleCloseMs: 60_000 });
+
+		// With limit=2, team-late-reg is outside the display team list, yet eff-late-reg & eff-orphan-team MUST be withheld!
+		const cappedCommercial = reader.readSnapshot({ limit: 2 });
+		expect(cappedCommercial.efforts.map((e) => e.effortId)).not.toContain('eff-late-reg');
+		expect(cappedCommercial.efforts.map((e) => e.effortId)).not.toContain('eff-orphan-team');
+		expect(JSON.stringify(cappedCommercial)).not.toContain('SECRET-LATE-REG-TITLE');
+		expect(JSON.stringify(cappedCommercial)).not.toContain('SECRET-ORPHAN-TEAM');
+		expect(cappedCommercial.canonDecisions).toHaveLength(0);
+		expect(cappedCommercial.harnessSessionsCache).toHaveLength(0);
+
+		// Full commercial check: regulated source contribution withheld, contradictory canon rejected, oversized ID rejected, prose bounded
+		const fullCommercial = reader.readSnapshot({ limit: 100 });
+		expect(fullCommercial.teamContributions.map((c) => c.contribId)).not.toContain('tc-reg-src');
+		expect(JSON.stringify(fullCommercial)).not.toContain('CLASSIFIED-DELIVERABLE');
+		expect(fullCommercial.canonDecisions.map((c) => c.canonId)).not.toContain('canon-conflict');
+		const hugeProseEffort = fullCommercial.efforts.find((e) => e.effortId === 'eff-huge-prose');
+		expect(hugeProseEffort).toBeDefined();
+		expect(hugeProseEffort!.title.length).toBeLessThanOrEqual(240);
+		expect(fullCommercial.efforts.some((e) => e.title === 'Oversized ID Effort')).toBe(false);
+
+		// Enclave snapshot check: unlinked fast_run and unlinked team_contribution excluded; linked enclave fast_run allowed
+		const encSnap = reader.readSnapshot({ enclaveId: 'enclave-cmmc-01', limit: 100 });
+		expect(encSnap.fastRuns.map((f) => f.fastRunId)).toEqual(['fr-enclave']);
+		expect(encSnap.teamContributions.map((c) => c.contribId)).not.toContain('tc-unlinked');
+		expect(encSnap.canonDecisions.map((c) => c.canonId)).not.toContain('canon-conflict');
+
+		// Replaced ledger.db while reader handle is still open -> reader detects inode change and reopens cleanly
+		expect(reader.isOpen()).toBe(true);
+		const replacementPath = path.join(tempDir, 'ledger-replacement.db');
+		const repDb = new Database(replacementPath);
+		repDb.pragma('user_version = 6');
+		repDb.exec(`
+			CREATE TABLE teams (team_id TEXT PRIMARY KEY, display_name TEXT, compliance_posture TEXT, member_persona_ids_json TEXT, enclave_id TEXT);
+			CREATE TABLE efforts (effort_id TEXT PRIMARY KEY, title TEXT, domain TEXT, status TEXT, north_star TEXT, workspace_label TEXT, team_id TEXT, created_at_ms INTEGER, updated_at_ms INTEGER);
+		`);
+		repDb
+			.prepare(`INSERT INTO teams VALUES ('team-new', 'New Team', 'commercial', '[]', NULL)`)
+			.run();
+		repDb
+			.prepare(
+				`INSERT INTO efforts VALUES ('eff-replaced', 'Replaced Ledger Effort', 'core', 'active', 'Fresh', 'Maestro', 'team-new', 1700001000000, 1700001000000)`
+			)
+			.run();
+		repDb.close();
+		fs.renameSync(replacementPath, ledgerPath);
+
+		const afterReplace = reader.readSnapshot();
+		expect(afterReplace.ledgerStatus).toBe('connected');
+		expect(afterReplace.efforts.map((e) => e.effortId)).toEqual(['eff-replaced']);
+	});
+
+	it('marks legacy v6 efforts without workspace_hash as unresolved (no basename hash) and matches them in current-workspace unifier output via active workspace label', () => {
+		createFixtureLedgerDb(ledgerPath, 'WAL');
+		reader = new CrewLedgerReader({ configDirOverride: tempDir });
+		const snap = reader.readSnapshot();
+		const commEffort = snap.efforts.find((e) => e.effortId === 'eff-comm');
+		expect(commEffort).toBeDefined();
+		expect(commEffort?.workspaceHash).toBe('');
+		expect(commEffort?.workspaceHashResolved).toBe(false);
+
+		// Unify for current workspace 'real-sha256-hash' whose label is 'Maestro'
+		const unified = unifyCrewTelemetry({
+			ledger: snap,
+			workspaces: [{ workspaceHash: 'real-sha256-hash', workspaceLabel: 'Maestro' }],
+			workspaceScope: 'current',
+			workspaceHash: 'real-sha256-hash',
+			nowMs: 1_700_000_200_000,
+		});
+		expect(unified.byPersona.neckbeard?.auditedMetrics.totalAuditedVv).toBe(12);
+		expect(unified.byPersona.edgelord?.auditedMetrics.totalAuditedVv).toBe(8);
 	});
 });
