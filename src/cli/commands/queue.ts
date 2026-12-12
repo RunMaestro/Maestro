@@ -116,6 +116,92 @@ function resolveQueueAgent(agent: string): string | undefined {
 }
 
 /**
+ * Resolve a local agent and send one desktop queue WS command, handling
+ * transport errors and `success === false` uniformly.
+ */
+async function runLocalQueueCommand<T extends { success?: boolean; error?: string }>(
+	agent: string,
+	buildCommand: (sessionId: string) => {
+		message: Record<string, unknown>;
+		replyType: string;
+		timeoutMs?: number;
+	},
+	options: {
+		failCode: string;
+		failDefault: string;
+		checkNotRunning?: boolean;
+	}
+): Promise<{ sessionId: string; result: T } | undefined> {
+	const sessionId = resolveQueueAgent(agent);
+	if (!sessionId) return undefined;
+	const { message, replyType, timeoutMs } = buildCommand(sessionId);
+	let result: T;
+	try {
+		result = await withMaestroClient((client) =>
+			timeoutMs !== undefined
+				? client.sendCommand<T>(message, replyType, timeoutMs)
+				: client.sendCommand<T>(message, replyType)
+		);
+	} catch (error) {
+		return failQueueError(error, options.checkNotRunning);
+	}
+	if (result.success === false) {
+		return emitCodedError(result.error ?? options.failDefault, options.failCode);
+	}
+	return { sessionId, result };
+}
+
+/** Shared item-level queue mutation routing between peer agents and local desktop WS. */
+async function runQueueItemCommand<T extends { success?: boolean; error?: string }>(spec: {
+	verb: string;
+	agent: string | undefined;
+	itemId: string;
+	peerAction: PeerAgentAction;
+	peerReport: (result: PeerAgentActionResult) => Record<string, unknown> | null;
+	peerRefused?: (agentRef: string) => { message: string; code: string };
+	localMessage: (sessionId: string) => Record<string, unknown>;
+	replyType: string;
+	failCode: string;
+	failDefault: string;
+	checkNotRunning?: boolean;
+	localReport: (result: T) => Record<string, unknown> | null;
+	localRefused?: (sessionId: string) => { message: string; code: string };
+}): Promise<void> {
+	if (!spec.agent) {
+		return emitCodedError(`queue ${spec.verb} requires --agent <id>`, 'INVALID_OPTIONS');
+	}
+	const peer = peerQueueTarget(spec.agent);
+	if (peer) {
+		return queueActPeer(peer, spec.itemId, spec.peerAction, spec.peerReport, spec.peerRefused);
+	}
+	const ran = await runLocalQueueCommand<T>(
+		spec.agent,
+		(sessionId) => ({ message: spec.localMessage(sessionId), replyType: spec.replyType }),
+		{
+			failCode: spec.failCode,
+			failDefault: spec.failDefault,
+			checkNotRunning: spec.checkNotRunning,
+		}
+	);
+	if (!ran) return;
+	const fields = spec.localReport(ran.result);
+	if (!fields) {
+		const refused = spec.localRefused?.(ran.sessionId) ?? {
+			message: `No queued item with id ${spec.itemId} for agent ${ran.sessionId}`,
+			code: 'ITEM_NOT_FOUND',
+		};
+		return emitCodedError(refused.message, refused.code);
+	}
+	console.log(
+		JSON.stringify(
+			{ success: true, agentId: ran.sessionId, itemId: spec.itemId, ...fields },
+			null,
+			2
+		)
+	);
+}
+
+/**
  * `maestro-cli queue list [--agent <id>]` - print the desktop execution queue
  * as JSON. With --agent, only that agent's queue is returned (even when empty);
  * without it, every agent that currently has queued items.
@@ -250,41 +336,19 @@ async function queueActPeer(
  * that id exists for the agent.
  */
 export async function queueRemove(itemId: string, options: QueueRemoveOptions): Promise<void> {
-	if (!options.agent) {
-		return emitCodedError('queue remove requires --agent <id>', 'INVALID_OPTIONS');
-	}
-	const peer = peerQueueTarget(options.agent);
-	if (peer) {
-		return queueActPeer(peer, itemId, { kind: 'remove-queued', itemId }, (result) =>
-			result.kind === 'remove-queued' && result.removed ? { removed: true } : null
-		);
-	}
-
-	const sessionId = resolveQueueAgent(options.agent);
-	if (!sessionId) return;
-
-	try {
-		const result = await withMaestroClient((client) =>
-			client.sendCommand<{ success?: boolean; removed?: boolean; error?: string }>(
-				{ type: 'remove_queue_item', sessionId, itemId },
-				'remove_queue_item_result'
-			)
-		);
-		if (result.success === false) {
-			return emitCodedError(result.error ?? 'Remove failed', 'REMOVE_FAILED');
-		}
-		if (!result.removed) {
-			return emitCodedError(
-				`No queued item with id ${itemId} for agent ${sessionId}`,
-				'ITEM_NOT_FOUND'
-			);
-		}
-		console.log(
-			JSON.stringify({ success: true, agentId: sessionId, itemId, removed: true }, null, 2)
-		);
-	} catch (error) {
-		return failQueueError(error);
-	}
+	return runQueueItemCommand<{ success?: boolean; removed?: boolean; error?: string }>({
+		verb: 'remove',
+		agent: options.agent,
+		itemId,
+		peerAction: { kind: 'remove-queued', itemId },
+		peerReport: (result) =>
+			result.kind === 'remove-queued' && result.removed ? { removed: true } : null,
+		localMessage: (sessionId) => ({ type: 'remove_queue_item', sessionId, itemId }),
+		replyType: 'remove_queue_item_result',
+		failCode: 'REMOVE_FAILED',
+		failDefault: 'Remove failed',
+		localReport: (result) => (result.removed ? { removed: true } : null),
+	});
 }
 
 /**
@@ -297,41 +361,25 @@ async function setQueueItemPaused(
 	itemId: string,
 	options: QueuePauseOptions
 ): Promise<void> {
-	if (!options.agent) {
-		return emitCodedError(`queue ${verb} requires --agent <id>`, 'INVALID_OPTIONS');
-	}
-	const peer = peerQueueTarget(options.agent);
-	if (peer) {
-		const held = verb === 'hold';
-		return queueActPeer(peer, itemId, { kind: 'pause-queued', itemId, paused: held }, (result) =>
-			result.kind === 'pause-queued' && result.found ? { paused: held } : null
-		);
-	}
-
-	const sessionId = resolveQueueAgent(options.agent);
-	if (!sessionId) return;
-
 	const paused = verb === 'hold';
-	try {
-		const result = await withMaestroClient((client) =>
-			client.sendCommand<{ success?: boolean; found?: boolean; paused?: boolean; error?: string }>(
-				{ type: 'set_queue_item_paused', sessionId, itemId, paused },
-				'set_queue_item_paused_result'
-			)
-		);
-		if (result.success === false) {
-			return emitCodedError(result.error ?? `Queue ${verb} failed`, 'PAUSE_FAILED');
-		}
-		if (!result.found) {
-			return emitCodedError(
-				`No queued item with id ${itemId} for agent ${sessionId}`,
-				'ITEM_NOT_FOUND'
-			);
-		}
-		console.log(JSON.stringify({ success: true, agentId: sessionId, itemId, paused }, null, 2));
-	} catch (error) {
-		return failQueueError(error, false);
-	}
+	return runQueueItemCommand<{
+		success?: boolean;
+		found?: boolean;
+		paused?: boolean;
+		error?: string;
+	}>({
+		verb,
+		agent: options.agent,
+		itemId,
+		peerAction: { kind: 'pause-queued', itemId, paused },
+		peerReport: (result) => (result.kind === 'pause-queued' && result.found ? { paused } : null),
+		localMessage: (sessionId) => ({ type: 'set_queue_item_paused', sessionId, itemId, paused }),
+		replyType: 'set_queue_item_paused_result',
+		failCode: 'PAUSE_FAILED',
+		failDefault: `Queue ${verb} failed`,
+		checkNotRunning: false,
+		localReport: (result) => (result.found ? { paused } : null),
+	});
 }
 
 /** `maestro-cli queue hold <item-id> --agent <id>` - park a queued item. */
@@ -357,54 +405,33 @@ function notMergeableMessage(itemId: string, agent: string): string {
  * or a turn waiting on a consult).
  */
 export async function queueMerge(itemId: string, options: QueueMergeOptions): Promise<void> {
-	if (!options.agent) {
-		return emitCodedError('queue merge requires --agent <id>', 'INVALID_OPTIONS');
-	}
-	const peer = peerQueueTarget(options.agent);
-	if (peer) {
-		return queueActPeer(
-			peer,
-			itemId,
-			{ kind: 'merge-queued', itemId },
-			(result) =>
-				result.kind === 'merge-queued' && result.merged
-					? { mergedIntoId: result.mergedIntoId }
-					: null,
-			(agentRef) => ({
-				message: notMergeableMessage(itemId, agentRef),
-				code: 'NOT_MERGEABLE',
-			})
-		);
-	}
-
-	const sessionId = resolveQueueAgent(options.agent);
-	if (!sessionId) return;
-
-	try {
-		const result = await withMaestroClient((client) =>
-			client.sendCommand<{
-				success?: boolean;
-				merged?: boolean;
-				mergedIntoId?: string;
-				error?: string;
-			}>({ type: 'merge_queue_item', sessionId, itemId }, 'merge_queue_item_result')
-		);
-		if (result.success === false) {
-			return emitCodedError(result.error ?? 'Queue merge failed', 'MERGE_FAILED');
-		}
-		if (!result.merged) {
-			return emitCodedError(notMergeableMessage(itemId, sessionId), 'NOT_MERGEABLE');
-		}
-		console.log(
-			JSON.stringify(
-				{ success: true, agentId: sessionId, itemId, mergedIntoId: result.mergedIntoId },
-				null,
-				2
-			)
-		);
-	} catch (error) {
-		return failQueueError(error, false);
-	}
+	const refused = (agentRef: string) => ({
+		message: notMergeableMessage(itemId, agentRef),
+		code: 'NOT_MERGEABLE',
+	});
+	return runQueueItemCommand<{
+		success?: boolean;
+		merged?: boolean;
+		mergedIntoId?: string;
+		error?: string;
+	}>({
+		verb: 'merge',
+		agent: options.agent,
+		itemId,
+		peerAction: { kind: 'merge-queued', itemId },
+		peerReport: (result) =>
+			result.kind === 'merge-queued' && result.merged
+				? { mergedIntoId: result.mergedIntoId }
+				: null,
+		peerRefused: refused,
+		localMessage: (sessionId) => ({ type: 'merge_queue_item', sessionId, itemId }),
+		replyType: 'merge_queue_item_result',
+		failCode: 'MERGE_FAILED',
+		failDefault: 'Queue merge failed',
+		checkNotRunning: false,
+		localReport: (result) => (result.merged ? { mergedIntoId: result.mergedIntoId } : null),
+		localRefused: refused,
+	});
 }
 
 /**
@@ -429,36 +456,18 @@ export async function queueEdit(itemId: string, options: QueueEditOptions): Prom
 				}
 			: undefined;
 	const edit: QueuedTurnEdit = { text: options.text, ...(turnSettings ? { turnSettings } : {}) };
-	const peer = peerQueueTarget(options.agent);
-	if (peer) {
-		return queueActPeer(peer, itemId, { kind: 'edit-queued', itemId, edit }, (result) =>
-			result.kind === 'edit-queued' && result.found ? {} : null
-		);
-	}
-
-	const sessionId = resolveQueueAgent(options.agent);
-	if (!sessionId) return;
-
-	try {
-		const result = await withMaestroClient((client) =>
-			client.sendCommand<{ success?: boolean; found?: boolean; error?: string }>(
-				{ type: 'edit_queue_item', sessionId, itemId, ...edit },
-				'edit_queue_item_result'
-			)
-		);
-		if (result.success === false) {
-			return emitCodedError(result.error ?? 'Queue edit failed', 'EDIT_FAILED');
-		}
-		if (!result.found) {
-			return emitCodedError(
-				`No queued item with id ${itemId} for agent ${sessionId}`,
-				'ITEM_NOT_FOUND'
-			);
-		}
-		console.log(JSON.stringify({ success: true, agentId: sessionId, itemId }, null, 2));
-	} catch (error) {
-		return failQueueError(error);
-	}
+	return runQueueItemCommand<{ success?: boolean; found?: boolean; error?: string }>({
+		verb: 'edit',
+		agent: options.agent,
+		itemId,
+		peerAction: { kind: 'edit-queued', itemId, edit },
+		peerReport: (result) => (result.kind === 'edit-queued' && result.found ? {} : null),
+		localMessage: (sessionId) => ({ type: 'edit_queue_item', sessionId, itemId, ...edit }),
+		replyType: 'edit_queue_item_result',
+		failCode: 'EDIT_FAILED',
+		failDefault: 'Queue edit failed',
+		localReport: (result) => (result.found ? {} : null),
+	});
 }
 
 /**
@@ -479,39 +488,28 @@ export async function queueMove(itemId: string, options: QueueMoveOptions): Prom
 		);
 	}
 	const tabId = options.tab?.trim() || undefined;
-	const peer = peerQueueTarget(options.agent);
-	if (peer) {
-		return queueActPeer(
-			peer,
+	return runQueueItemCommand<{ success?: boolean; moved?: boolean; error?: string }>({
+		verb: 'move',
+		agent: options.agent,
+		itemId,
+		peerAction: { kind: 'move-queued', itemId, toIndex, ...(tabId ? { tabId } : {}) },
+		peerReport: (result) => (result.kind === 'move-queued' && result.moved ? { toIndex } : null),
+		localMessage: (sessionId) => ({
+			type: 'move_queue_item',
+			sessionId,
 			itemId,
-			{ kind: 'move-queued', itemId, toIndex, ...(tabId ? { tabId } : {}) },
-			(result) => (result.kind === 'move-queued' && result.moved ? { toIndex } : null)
-		);
-	}
-
-	const sessionId = resolveQueueAgent(options.agent);
-	if (!sessionId) return;
-
-	try {
-		const result = await withMaestroClient((client) =>
-			client.sendCommand<{ success?: boolean; moved?: boolean; error?: string }>(
-				{ type: 'move_queue_item', sessionId, itemId, toIndex, ...(tabId ? { tabId } : {}) },
-				'move_queue_item_result'
-			)
-		);
-		if (result.success === false) {
-			return emitCodedError(result.error ?? 'Queue move failed', 'MOVE_FAILED');
-		}
-		if (!result.moved) {
-			return emitCodedError(
-				`No queued item with id ${itemId} for agent ${sessionId} can move to position ${toIndex}`,
-				'ITEM_NOT_FOUND'
-			);
-		}
-		console.log(JSON.stringify({ success: true, agentId: sessionId, itemId, toIndex }, null, 2));
-	} catch (error) {
-		return failQueueError(error);
-	}
+			toIndex,
+			...(tabId ? { tabId } : {}),
+		}),
+		replyType: 'move_queue_item_result',
+		failCode: 'MOVE_FAILED',
+		failDefault: 'Queue move failed',
+		localReport: (result) => (result.moved ? { toIndex } : null),
+		localRefused: (sessionId) => ({
+			message: `No queued item with id ${itemId} for agent ${sessionId} can move to position ${toIndex}`,
+			code: 'ITEM_NOT_FOUND',
+		}),
+	});
 }
 
 /**
@@ -521,46 +519,24 @@ export async function queueMove(itemId: string, options: QueueMoveOptions): Prom
  * does. A hosted agent's item runs on its host.
  */
 export async function queueSendNow(itemId: string, options: QueueSendNowOptions): Promise<void> {
-	if (!options.agent) {
-		return emitCodedError('queue send-now requires --agent <id>', 'INVALID_OPTIONS');
-	}
-	const peer = peerQueueTarget(options.agent);
-	if (peer) {
-		return queueActPeer(
-			peer,
-			itemId,
-			{ kind: 'send-now-queued', itemId },
-			(result) => (result.kind === 'send-now-queued' && result.sent ? {} : null),
-			(agentRef) => ({
-				message: `Queued item ${itemId} for agent ${agentRef} did not start: it is gone, its tab is mid-turn, or another tab is busy and Forced Parallel Execution is off`,
-				code: 'NOT_SENT',
-			})
-		);
-	}
-
-	const sessionId = resolveQueueAgent(options.agent);
-	if (!sessionId) return;
-
-	try {
-		const result = await withMaestroClient((client) =>
-			client.sendCommand<{ success?: boolean; sent?: boolean; error?: string }>(
-				{ type: 'send_queue_item_now', sessionId, itemId },
-				'send_queue_item_now_result'
-			)
-		);
-		if (result.success === false) {
-			return emitCodedError(result.error ?? 'Queue send-now failed', 'SEND_FAILED');
-		}
-		if (!result.sent) {
-			return emitCodedError(
-				`Queued item ${itemId} for agent ${sessionId} did not start: it is gone, its tab is mid-turn, or another tab is busy and Forced Parallel Execution is off`,
-				'NOT_SENT'
-			);
-		}
-		console.log(JSON.stringify({ success: true, agentId: sessionId, itemId }, null, 2));
-	} catch (error) {
-		return failQueueError(error);
-	}
+	const refused = (agentRef: string) => ({
+		message: `Queued item ${itemId} for agent ${agentRef} did not start: it is gone, its tab is mid-turn, or another tab is busy and Forced Parallel Execution is off`,
+		code: 'NOT_SENT',
+	});
+	return runQueueItemCommand<{ success?: boolean; sent?: boolean; error?: string }>({
+		verb: 'send-now',
+		agent: options.agent,
+		itemId,
+		peerAction: { kind: 'send-now-queued', itemId },
+		peerReport: (result) => (result.kind === 'send-now-queued' && result.sent ? {} : null),
+		peerRefused: refused,
+		localMessage: (sessionId) => ({ type: 'send_queue_item_now', sessionId, itemId }),
+		replyType: 'send_queue_item_now_result',
+		failCode: 'SEND_FAILED',
+		failDefault: 'Queue send-now failed',
+		localReport: (result) => (result.sent ? {} : null),
+		localRefused: refused,
+	});
 }
 
 /**
@@ -637,23 +613,22 @@ export async function queueSteer(itemId: string, options: QueueSteerOptions): Pr
 	const peer = peerQueueTarget(options.agent);
 	if (peer) return queueSteerPeer(peer, itemId);
 
-	const sessionId = resolveQueueAgent(options.agent);
-	if (!sessionId) return;
-
-	try {
-		const response = await withMaestroClient((client) =>
-			client.sendCommand<{ success?: boolean; result?: QueueSteerResult; error?: string }>(
-				{ type: 'steer_queue_item', sessionId, itemId },
-				'steer_queue_item_result',
-				QUEUE_STEER_ROUND_TRIP_TIMEOUT_MS
-			)
-		);
-		const result = response.result;
-		if (response.success === false || !result) {
-			return emitCodedError(response.error ?? 'Steer failed', 'STEER_FAILED');
-		}
-		reportSteerResult(sessionId, itemId, result);
-	} catch (error) {
-		return failQueueError(error, false);
+	const ran = await runLocalQueueCommand<{
+		success?: boolean;
+		result?: QueueSteerResult;
+		error?: string;
+	}>(
+		options.agent,
+		(sessionId) => ({
+			message: { type: 'steer_queue_item', sessionId, itemId },
+			replyType: 'steer_queue_item_result',
+			timeoutMs: QUEUE_STEER_ROUND_TRIP_TIMEOUT_MS,
+		}),
+		{ failCode: 'STEER_FAILED', failDefault: 'Steer failed', checkNotRunning: false }
+	);
+	if (!ran) return;
+	if (!ran.result.result) {
+		return emitCodedError(ran.result.error ?? 'Steer failed', 'STEER_FAILED');
 	}
+	reportSteerResult(ran.sessionId, itemId, ran.result.result);
 }

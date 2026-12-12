@@ -174,14 +174,12 @@ describe('host-private question observation authority', () => {
 				}
 				let census!: () => DesktopSessionsSnapshot;
 				registerSessionCallbacks(
-					new Proxy(
-						{},
-						{
-							get: (_t, key) => (callback: unknown) => {
-								if (key === 'setListDesktopSessionsCallback') census = callback as typeof census;
-							},
-						}
-					) as never,
+					{
+						registerCallbacks: (partial: Record<string, unknown>) => {
+							if (partial.listDesktopSessions)
+								census = partial.listDesktopSessions as typeof census;
+						},
+					} as never,
 					{
 						sessionsStore: { get: host.readSessions },
 						groupsStore: { get: () => [] },

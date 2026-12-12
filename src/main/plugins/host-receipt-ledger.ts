@@ -1,10 +1,11 @@
 /** Indexed host-private receipts shared by Cue and Relay. Responses expire; execution fences do not. */
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { canonicalJson } from '../../shared/canonicalJson';
 import type { AnchorStore } from '../utils/keyring-anchor';
+import { MerkleCheckpointLedger } from '../utils/merkle-checkpoint-ledger';
 
 export interface HostReceiptLedgerLimits {
 	messages: number;
@@ -24,254 +25,76 @@ export const HOST_RECEIPT_LEDGER_LIMITS: Readonly<HostReceiptLedgerLimits> = Obj
 	valueBytes: 256 * 1024,
 	pages: 65536,
 });
-interface Row {
-	key: string;
-	kind: string;
-	value: string;
-	proof: string;
-	agent_id: string | null;
-	provider_id: string | null;
-}
-interface Checkpoint {
-	key: string;
-	root: string;
-	pending?: { root: string; epoch: number };
-}
+
+const HOST_SCHEMA_SQL = `
+	CREATE TABLE IF NOT EXISTS entries (key TEXT PRIMARY KEY,kind TEXT NOT NULL,value TEXT NOT NULL,proof TEXT NOT NULL,agent_id TEXT,provider_id TEXT,bucket INTEGER NOT NULL);
+	CREATE INDEX IF NOT EXISTS relay_bucket ON entries(bucket);
+	CREATE INDEX IF NOT EXISTS relay_kind ON entries(kind);
+	CREATE INDEX IF NOT EXISTS relay_provider ON entries(agent_id,provider_id) WHERE kind='mapping';
+	CREATE TABLE IF NOT EXISTS responses (key TEXT PRIMARY KEY,body TEXT NOT NULL,bytes INTEGER NOT NULL,seq INTEGER NOT NULL);
+	CREATE INDEX IF NOT EXISTS relay_response_order ON responses(seq);
+`;
 
 /** Owns one connection per synchronous operation: no open handle survives app shutdown.
  * An independent credential-store checkpoint detects file rollback/deletion. It never
  * reads or changes plugin grants, their epoch, or provider authorization.
  */
 export class HostReceiptLedger {
-	private readonly file: string;
-	private readonly lockFile: string;
 	private readonly limits: HostReceiptLedgerLimits;
-	private failed = false;
-	private readonly empty: string[] = [];
+	private readonly core: MerkleCheckpointLedger<undefined>;
 	private readonly turnReserveBytes = 2 * 1024 * 1024;
-	constructor(
-		private readonly baseDir: string,
-		private readonly anchor: AnchorStore,
-		limits: Partial<HostReceiptLedgerLimits> = {}
-	) {
-		this.empty[16] = createHash('sha256').update('relay-empty-leaf-v1').digest('hex');
-		for (let depth = 15; depth >= 0; depth--)
-			this.empty[depth] = this.node(this.empty[depth + 1], this.empty[depth + 1]);
-		this.file = path.join(baseDir, 'receipts.sqlite');
-		this.lockFile = path.join(baseDir, 'receipt-checkpoint-lock.sqlite');
+	constructor(baseDir: string, anchor: AnchorStore, limits: Partial<HostReceiptLedgerLimits> = {}) {
 		this.limits = { ...HOST_RECEIPT_LEDGER_LIMITS, ...limits };
 		for (const value of Object.values(this.limits))
 			if (!Number.isSafeInteger(value) || value < 1) throw Error('Invalid Relay ledger limit');
-	}
-	private digest(checkpoint: Checkpoint, key: string, kind: string, value: string): string {
-		return createHmac('sha256', checkpoint.key)
-			.update(canonicalJson(['relay-ledger-v1', key, kind, value]))
-			.digest('hex');
-	}
-	private node(left: string, right: string): string {
-		return createHash('sha256')
-			.update('relay-node-v1:' + left + right)
-			.digest('hex');
-	}
-	private route(key: string): string {
-		return [...createHash('sha256').update(key).digest().subarray(0, 2)]
-			.map((n) => n.toString(2).padStart(8, '0'))
-			.join('');
-	}
-	private bucket(db: Database.Database, checkpoint: Checkpoint, bucket: number): string {
-		const rows = db
-			.prepare('SELECT key,kind,value,proof FROM entries WHERE bucket=? ORDER BY key LIMIT 257')
-			.all(bucket) as Row[];
-		if (rows.length > 256) throw Error('Relay receipt index bucket capacity reached');
-		if (!rows.length) return this.empty[16];
-		for (const row of rows) {
-			if (
-				parseInt(this.route(row.key), 2) !== bucket ||
-				this.digest(checkpoint, row.key, row.kind, row.value) !== row.proof
-			)
-				throw Error('Relay receipt integrity failure');
-		}
-		return createHash('sha256')
-			.update(canonicalJson(['relay-bucket-v1', rows.map((row) => [row.key, row.proof])]))
-			.digest('hex');
-	}
-	private verify(db: Database.Database, checkpoint: Checkpoint, key: string): Row | undefined {
-		const row = db.prepare('SELECT * FROM entries WHERE key=?').get(key) as Row | undefined;
-		if (row && this.digest(checkpoint, row.key, row.kind, row.value) !== row.proof)
-			throw Error('Relay receipt integrity failure');
-		const route = this.route(key);
-		let root = this.bucket(db, checkpoint, parseInt(route, 2));
-		for (let depth = 15; depth >= 0; depth--) {
-			const bit = route[depth],
-				sibling = route.slice(0, depth) + (bit === '0' ? '1' : '0');
-			const other = db.prepare('SELECT hash FROM tree WHERE prefix=?').get(sibling) as
-				| { hash: string }
-				| undefined;
-			const hash = other?.hash ?? this.empty[depth + 1];
-			root = bit === '0' ? this.node(root, hash) : this.node(hash, root);
-		}
-		if (root !== checkpoint.root) {
-			this.failed = true;
-			throw Error('Relay receipt rollback or deletion detected');
-		}
-		return row;
-	}
-	private updateTree(db: Database.Database, key: string): string {
-		const route = this.route(key);
-		const anchor = this.anchor.read();
-		if (!anchor) throw Error('Relay receipt checkpoint unavailable');
-		const checkpoint = JSON.parse(anchor.installSecret) as Checkpoint;
-		const rootBucket = this.bucket(db, checkpoint, parseInt(route, 2));
-		let root = rootBucket;
-		const write = (prefix: string, hash: string, depth: number) => {
-			if (hash === this.empty[depth]) db.prepare('DELETE FROM tree WHERE prefix=?').run(prefix);
-			else
-				db.prepare(
-					'INSERT INTO tree VALUES (?,?) ON CONFLICT(prefix) DO UPDATE SET hash=excluded.hash'
-				).run(prefix, hash);
-		};
-		write(route, root, 16);
-		for (let depth = 15; depth >= 0; depth--) {
-			const bit = route[depth],
-				sibling = route.slice(0, depth) + (bit === '0' ? '1' : '0');
-			const other = db.prepare('SELECT hash FROM tree WHERE prefix=?').get(sibling) as
-				| { hash: string }
-				| undefined;
-			const hash = other?.hash ?? this.empty[depth + 1];
-			root = bit === '0' ? this.node(root, hash) : this.node(hash, root);
-			write(route.slice(0, depth), root, depth);
-		}
-		return root;
-	}
-	private use<T>(action: (db: Database.Database, checkpoint: Checkpoint, epoch: number) => T): T {
-		if (this.failed || !this.anchor.available())
-			throw Error('Relay receipt checkpoint unavailable');
-		let db: Database.Database | undefined;
-		let lock: Database.Database | undefined;
-		try {
-			for (const candidate of [
-				this.baseDir,
-				this.file,
-				this.file + '-wal',
-				this.file + '-shm',
-				this.file + '-journal',
-				this.lockFile,
-				this.lockFile + '-journal',
-				this.lockFile + '-wal',
-				this.lockFile + '-shm',
-			]) {
-				try {
-					const stat = fs.lstatSync(candidate);
+		this.core = new MerkleCheckpointLedger<undefined>({
+			baseDir,
+			dbFilename: 'receipts.sqlite',
+			lockFilename: 'receipt-checkpoint-lock.sqlite',
+			pages: this.limits.pages,
+			bucketEntries: 256,
+			label: 'Relay receipt',
+			tags: {
+				emptyLeaf: 'relay-empty-leaf-v1',
+				nodePrefix: 'relay-node-v1:',
+				entry: 'relay-ledger-v1',
+				bucket: 'relay-bucket-v1',
+			},
+			schemaSql: HOST_SCHEMA_SQL,
+			resolveAnchor: ({ baseDir: resolvedBase, dbFile, emptyRoot, createInitialAnchor }) => {
+				if (!anchor.available()) throw Error('Relay receipt checkpoint unavailable');
+				const existing = anchor.read();
+				if (!existing) {
+					// Never bless an existing unauthenticated database or legacy JSON as empty.
 					if (
-						stat.isSymbolicLink() ||
-						(candidate === this.baseDir ? !stat.isDirectory() : !stat.isFile())
+						fs.existsSync(dbFile) ||
+						fs.existsSync(path.join(resolvedBase, 'sh.maestro.relay', 'store.json'))
 					)
-						throw Error('Relay receipt path must be a private directory or regular file');
-				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+						throw Error('Relay receipts require authenticated migration before admission');
+					anchor.write(createInitialAnchor().anchor);
+				} else if (
+					!fs.existsSync(dbFile) &&
+					!(existing.epoch === 0 && JSON.parse(existing.installSecret).root === emptyRoot)
+				) {
+					throw Error('Relay receipt database was removed');
 				}
-			}
-			// Hold a separate SQLite write lock across receipt commit AND native checkpoint
-			// finalization/recovery. Another worker must never stabilize an obsolete base.
-			// SQLite releases this kernel lock when a worker dies; it carries no authority.
-			fs.mkdirSync(this.baseDir, { recursive: true, mode: 0o700 });
-			lock = new Database(this.lockFile, { timeout: 5000 });
-			lock.exec('BEGIN EXCLUSIVE');
-			const anchor = this.anchor.read();
-			if (!anchor) {
-				// Never bless an existing unauthenticated database or legacy JSON as empty.
-				if (
-					fs.existsSync(this.file) ||
-					fs.existsSync(path.join(this.baseDir, 'sh.maestro.relay', 'store.json'))
-				)
-					throw Error('Relay receipts require authenticated migration before admission');
-				fs.mkdirSync(this.baseDir, { recursive: true, mode: 0o700 });
-				this.anchor.write({
-					installSecret: JSON.stringify({
-						key: randomBytes(32).toString('hex'),
-						root: this.empty[0],
-					}),
-					epoch: 0,
-				});
-			} else if (
-				!fs.existsSync(this.file) &&
-				!(anchor.epoch === 0 && JSON.parse(anchor.installSecret).root === this.empty[0])
-			)
-				throw Error('Relay receipt database was removed');
-			const current = this.anchor.read();
-			if (!current) throw Error('Relay receipt checkpoint unavailable');
-			const checkpoint = JSON.parse(current.installSecret) as Checkpoint;
-			if (
-				!/^[0-9a-f]{64}$/.test(checkpoint.key) ||
-				!/^[0-9a-f]{64}$/.test(checkpoint.root) ||
-				!Number.isSafeInteger(current.epoch) ||
-				current.epoch < 0 ||
-				(checkpoint.pending !== undefined &&
-					(!/^[0-9a-f]{64}$/.test(checkpoint.pending.root) ||
-						checkpoint.pending.epoch !== current.epoch + 1))
-			)
-				throw Error('Relay receipt checkpoint invalid');
-			db = new Database(this.file);
-			if (db.pragma('page_size', { simple: true }) !== 4096)
-				throw Error('Relay receipt database page size unsupported');
-			db.pragma('journal_mode = WAL');
-			db.pragma('synchronous = FULL');
-			db.pragma(`max_page_count = ${this.limits.pages}`);
-			db.exec(`CREATE TABLE IF NOT EXISTS meta (id INTEGER PRIMARY KEY CHECK(id=1),epoch INTEGER NOT NULL,root TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS entries (key TEXT PRIMARY KEY,kind TEXT NOT NULL,value TEXT NOT NULL,proof TEXT NOT NULL,agent_id TEXT,provider_id TEXT,bucket INTEGER NOT NULL);
-    CREATE INDEX IF NOT EXISTS relay_bucket ON entries(bucket);
-    CREATE INDEX IF NOT EXISTS relay_kind ON entries(kind);
-    CREATE INDEX IF NOT EXISTS relay_provider ON entries(agent_id,provider_id) WHERE kind='mapping';
-    CREATE TABLE IF NOT EXISTS tree(prefix TEXT PRIMARY KEY,hash TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS responses (key TEXT PRIMARY KEY,body TEXT NOT NULL,bytes INTEGER NOT NULL,seq INTEGER NOT NULL);
-    CREATE INDEX IF NOT EXISTS relay_response_order ON responses(seq);`);
-			const meta = db.prepare('SELECT epoch,root FROM meta WHERE id=1').get() as
-				| { epoch: number; root: string }
-				| undefined;
-			if (!meta && current.epoch === 0 && checkpoint.root === this.empty[0])
-				db.prepare('INSERT INTO meta VALUES (1,0,?)').run(checkpoint.root);
-			else if (
-				!meta ||
-				!(
-					(meta.epoch === current.epoch && meta.root === checkpoint.root) ||
-					(checkpoint.pending &&
-						meta.epoch === checkpoint.pending.epoch &&
-						meta.root === checkpoint.pending.root)
-				)
-			)
-				throw Error('Relay receipt rollback detected');
-			if (checkpoint.pending) {
-				// A prepared transition was never acknowledged. Recover exactly its base or target;
-				// stable checkpoints never accept their predecessor. No provider can start before ACK.
-				const recovered = meta ?? { epoch: current.epoch, root: checkpoint.root };
-				const stable = {
-					installSecret: JSON.stringify({ key: checkpoint.key, root: recovered.root }),
-					epoch: recovered.epoch,
-				};
-				this.anchor.write(stable);
-				if (canonicalJson(this.anchor.read()) !== canonicalJson(stable))
-					throw Error('Relay receipt checkpoint recovery failed');
-				return action(db, { key: checkpoint.key, root: recovered.root }, recovered.epoch);
-			}
-			return action(db, checkpoint, current.epoch);
-		} finally {
-			try {
-				db?.close();
-			} finally {
-				lock?.close();
-			}
-		}
+				return { anchor, context: undefined };
+			},
+		});
 	}
 	get(key: string): string | null {
-		return this.use((db, checkpoint) => {
-			const row = this.verify(db, checkpoint, key);
+		return this.core.use(({ db, checkpoint }) => {
+			const row = this.core.verifyKey(db, checkpoint, key);
 			if (!row) return null;
 			const value = JSON.parse(row.value);
 			if (row.kind === 'receipt' && value.result) {
 				const body = db.prepare('SELECT body FROM responses WHERE key=?').get(key) as
 					| { body: string }
 					| undefined;
-				if (body && this.digest(checkpoint, key, 'response', body.body) === value.responseProof)
+				if (
+					body &&
+					this.core.digest(checkpoint, key, 'response', body.body) === value.responseProof
+				)
 					value.result.response = body.body;
 				else value.result.response = null;
 			}
@@ -279,8 +102,8 @@ export class HostReceiptLedger {
 		});
 	}
 	mappingKeys(): string[] {
-		return this.use((db, checkpoint) => {
-			const state = this.verify(db, checkpoint, 'system:counts');
+		return this.core.use(({ db, checkpoint }) => {
+			const state = this.core.verifyKey(db, checkpoint, 'system:counts');
 			const counts = state ? JSON.parse(state.value) : {};
 			const rows = db
 				.prepare("SELECT key FROM entries WHERE kind='mapping' LIMIT ?")
@@ -288,7 +111,7 @@ export class HostReceiptLedger {
 			if (rows.length !== (counts.mapping ?? 0))
 				throw Error('Relay mapping index integrity failure');
 			return rows.map((row) => {
-				const item = this.verify(db, checkpoint, row.key);
+				const item = this.core.verifyKey(db, checkpoint, row.key);
 				if (!item || item.kind !== 'mapping') throw Error('Relay mapping integrity failure');
 				return row.key;
 			});
@@ -342,20 +165,20 @@ export class HostReceiptLedger {
 		expected?: { key: string; value: string | null }
 	): void {
 		const bodies: { key: string; body: string }[] = [];
-		this.use((db, checkpoint, epoch) => {
-			if (epoch >= Number.MAX_SAFE_INTEGER) throw Error('Relay receipt checkpoint exhausted');
+		this.core.use((session) => {
+			const { db, checkpoint } = session;
 			if (expected) {
-				const actual = this.verify(db, checkpoint, expected.key)?.value ?? null;
+				const actual = this.core.verifyKey(db, checkpoint, expected.key)?.value ?? null;
 				if (
 					canonicalJson(actual === null ? null : JSON.parse(actual)) !==
 					canonicalJson(expected.value === null ? null : JSON.parse(expected.value))
 				)
 					throw Error('Receipt compare-and-set conflict');
 			}
-			const countsRow = this.verify(db, checkpoint, 'system:counts');
+			const countsRow = this.core.verifyKey(db, checkpoint, 'system:counts');
 			const counts: Record<string, number> = countsRow ? JSON.parse(countsRow.value) : {};
 			const rows = changes.map(({ key, value }) => {
-				const old = this.verify(db, checkpoint, key);
+				const old = this.core.verifyKey(db, checkpoint, key);
 				if (key === admissionKey && old) throw Error('Relay admission already exists');
 				const prior = old ? JSON.parse(old.value) : {};
 				const parsed = value === null ? {} : JSON.parse(value);
@@ -435,7 +258,7 @@ export class HostReceiptLedger {
 							: {}),
 					};
 					if (body !== undefined && Buffer.byteLength(body) <= this.limits.valueBytes) {
-						parsed.responseProof = this.digest(checkpoint, key, 'response', body);
+						parsed.responseProof = this.core.digest(checkpoint, key, 'response', body);
 						bodies.push({ key, body });
 					}
 				}
@@ -463,33 +286,20 @@ export class HostReceiptLedger {
 				(counts.binding ?? 0) + (counts.reservations ?? 0) > this.limits.mappings
 			)
 				throw Error('Relay receipt capacity reached; new admission refused');
-			let root = checkpoint.root;
-			db.transaction(() => {
-				const current = this.anchor.read();
-				const meta = db.prepare('SELECT epoch,root FROM meta WHERE id=1').get() as {
-					epoch: number;
-					root: string;
-				};
-				if (
-					!current ||
-					current.epoch !== epoch ||
-					canonicalJson(JSON.parse(current.installSecret)) !== canonicalJson(checkpoint) ||
-					meta.epoch !== epoch ||
-					meta.root !== checkpoint.root
-				)
-					throw Error('Relay receipt writer changed before commit; admission refused');
+			this.core.commitTransaction(session, () => {
+				let root = checkpoint.root;
 				this.ensureCapacity(db, counts.inflight ?? 0);
 				for (const { key, kind, stored, agentId, providerId } of rows) {
 					if (stored === null) {
 						db.prepare('DELETE FROM entries WHERE key=?').run(key);
 						db.prepare('DELETE FROM responses WHERE key=?').run(key);
 					} else {
-						const proof = this.digest(checkpoint, key, kind, stored);
+						const proof = this.core.digest(checkpoint, key, kind, stored);
 						db.prepare(
 							'INSERT INTO entries VALUES (?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET kind=excluded.kind,value=excluded.value,proof=excluded.proof,agent_id=excluded.agent_id,provider_id=excluded.provider_id,bucket=excluded.bucket'
-						).run(key, kind, stored, proof, agentId, providerId, parseInt(this.route(key), 2));
+						).run(key, kind, stored, proof, agentId, providerId, this.core.bucketOf(key));
 					}
-					root = this.updateTree(db, key);
+					root = this.core.updateTree(db, checkpoint, key);
 				}
 				const countValue = JSON.stringify(counts),
 					countKey = 'system:counts';
@@ -499,38 +309,20 @@ export class HostReceiptLedger {
 					countKey,
 					'system',
 					countValue,
-					this.digest(checkpoint, countKey, 'system', countValue),
-					parseInt(this.route(countKey), 2)
+					this.core.digest(checkpoint, countKey, 'system', countValue),
+					this.core.bucketOf(countKey)
 				);
-				root = this.updateTree(db, countKey);
+				root = this.core.updateTree(db, checkpoint, countKey);
 				this.ensureCapacity(db, counts.inflight ?? 0);
-				db.prepare('UPDATE meta SET epoch=?,root=? WHERE id=1').run(epoch + 1, root);
-				const prepared = {
-					installSecret: JSON.stringify({
-						key: checkpoint.key,
-						root: checkpoint.root,
-						pending: { root, epoch: epoch + 1 },
-					}),
-					epoch,
-				};
-				this.anchor.write(prepared);
-				if (canonicalJson(this.anchor.read()) !== canonicalJson(prepared))
-					throw Error('Relay receipt checkpoint write failed');
-			})();
-			const next = {
-				installSecret: JSON.stringify({ key: checkpoint.key, root }),
-				epoch: epoch + 1,
-			};
-			this.anchor.write(next);
-			if (canonicalJson(this.anchor.read()) !== canonicalJson(next))
-				throw Error('Relay receipt checkpoint finalize failed');
+				return root;
+			});
 		});
 		// The response cache is not authority. It cannot prevent essential outcome ACK.
 		for (const { key, body } of bodies) {
 			try {
-				this.use((db, checkpoint, epoch) =>
+				this.core.use(({ db, checkpoint, epoch }) =>
 					db.transaction(() => {
-						const countsRow = this.verify(db, checkpoint, 'system:counts');
+						const countsRow = this.core.verifyKey(db, checkpoint, 'system:counts');
 						const counts = countsRow ? JSON.parse(countsRow.value) : {};
 						db.prepare('DELETE FROM responses WHERE key=?').run(key);
 						let total = db
@@ -693,7 +485,7 @@ export class HostReceiptLedger {
 	/** Uninstall removes mappings and payloads, preserving permanent execution tombstones. */
 	purgeMappings(): void {
 		for (const key of this.mappingKeys()) this.mutate([{ key, value: null }]);
-		this.use((db) => {
+		this.core.use(({ db }) => {
 			db.prepare('DELETE FROM responses').run();
 		});
 	}

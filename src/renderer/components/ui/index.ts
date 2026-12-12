@@ -109,3 +109,10 @@ export type { StartTruncatedTextProps } from './StartTruncatedText';
 
 export { ShortcutHint, shortcutSuffix } from './ShortcutHint';
 export type { ShortcutHintProps } from './ShortcutHint';
+
+export { CelebrationOverlay, CELEBRATION_CONFETTI_COLORS } from './CelebrationOverlay';
+export type {
+	CelebrationOverlayProps,
+	CelebrationOverlayRenderProps,
+	ConfettiLauncher,
+} from './CelebrationOverlay';

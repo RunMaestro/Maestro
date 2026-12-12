@@ -42,22 +42,15 @@ function renderer(ownsRun: boolean) {
 function setup(resolveOwner = true) {
 	let start!: StartAutoRunCallback;
 	let control!: ControlAutoRunCallback;
-	const server = new Proxy(
-		{},
-		{
-			get: (_target, name) => {
-				if (name === 'setStartAutoRunCallback')
-					return (callback: StartAutoRunCallback) => {
-						start = callback;
-					};
-				if (name === 'setControlAutoRunCallback')
-					return (callback: ControlAutoRunCallback) => {
-						control = callback;
-					};
-				return () => {};
-			},
-		}
-	);
+	const server = {
+		registerCallbacks: (partial: {
+			startAutoRun?: StartAutoRunCallback;
+			controlAutoRun?: ControlAutoRunCallback;
+		}) => {
+			if (partial.startAutoRun) start = partial.startAutoRun;
+			if (partial.controlAutoRun) control = partial.controlAutoRun;
+		},
+	};
 	const primary = renderer(!resolveOwner);
 	const owner = renderer(true);
 	const getWindowForSession = vi.fn(() => owner);

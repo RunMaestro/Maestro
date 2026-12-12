@@ -24,6 +24,7 @@ import type {
 	ConcertoDesignerActionResult,
 	MovementDesignerInspection,
 } from '../../../../shared/concerto-html';
+import type { MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 /**
@@ -344,3 +345,10 @@ export function handleInteractMovementDesigner(
 			})
 		);
 }
+
+export const MOVEMENT_HANDLERS: Record<string, MessageHandlerFn> = {
+	movement: handleMovement,
+	get_movement_state: handleGetMovementState,
+	get_movement_designer_inspection: handleGetMovementDesignerInspection,
+	interact_movement_designer: handleInteractMovementDesigner,
+};

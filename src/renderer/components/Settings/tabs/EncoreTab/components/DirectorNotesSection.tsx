@@ -1,27 +1,23 @@
 import { Check, ChevronDown, Settings } from 'lucide-react';
 import { getAgentDisplayName, isBetaAgent } from '../../../../../../shared/agentMetadata';
-import type { DirectorNotesSettings, Theme, ToolType } from '../../../../../types';
+import type { AgentConfig, ToolType } from '../../../../../types';
 import { IDEAL_END_STATE_MAX_LENGTH } from '../../../../../../shared/directorNotesEndState';
+import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
 import { useResizableTextarea } from '../../../../../hooks/ui/useResizableTextarea';
 import { AgentConfigPanel } from '../../../../shared/AgentConfigPanel';
 import { ToggleSwitchTrack } from '../../../../ui/ToggleSwitch';
 import { pickFirstAvailableProvider } from '../../../../../../shared/directorNotesProvider';
-import type { AgentConfig } from '../../../../../types';
-import type { DirectorNotesAgentState } from '../types';
+import type { SettingsSectionProps } from '../../../settingsSections';
+import { useDirectorNotesAgentState } from '../hooks';
 
-interface DirectorNotesSectionProps {
-	theme: Theme;
-	directorNotesSettings: DirectorNotesSettings;
-	setDirectorNotesSettings: (settings: DirectorNotesSettings) => void;
-	directorNotesAgentState: DirectorNotesAgentState;
-}
-
-export function DirectorNotesSection({
-	theme,
-	directorNotesSettings,
-	setDirectorNotesSettings,
-	directorNotesAgentState,
-}: DirectorNotesSectionProps) {
+export function DirectorNotesSection({ theme, isOpen }: SettingsSectionProps) {
+	const { encoreFeatures, directorNotesSettings, setDirectorNotesSettings } = useSettingsValues();
+	const directorNotesAgentState = useDirectorNotesAgentState({
+		isOpen,
+		directorNotesEnabled: encoreFeatures.directorNotes,
+		directorNotesSettings,
+		setDirectorNotesSettings,
+	});
 	const ac = directorNotesAgentState.agentConfiguration;
 
 	// Default ON: an install that has never touched this setting should get the

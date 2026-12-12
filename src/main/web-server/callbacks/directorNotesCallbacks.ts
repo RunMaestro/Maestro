@@ -10,8 +10,8 @@ export function registerDirectorNotesCallbacks(
 ): void {
 	const { getProcessManager, sessionsStore, settingsStore } = deps;
 
-	server.setGenerateDirectorNotesSynopsisCallback(
-		async (lookbackDays: number, provider: string) => {
+	server.registerCallbacks({
+		generateDirectorNotesSynopsis: async (lookbackDays: number, provider: string) => {
 			// Same refusal the desktop IPC handler makes: a switched-off feature
 			// spawns no synopsis agent, whoever asks.
 			if (!isEncoreFeatureEnabled(settingsStore, 'directorNotes')) {
@@ -67,6 +67,6 @@ export function registerDirectorNotesCallbacks(
 				emptyResponseError: 'Agent returned an empty response.',
 				log: false,
 			});
-		}
-	);
+		},
+	});
 }

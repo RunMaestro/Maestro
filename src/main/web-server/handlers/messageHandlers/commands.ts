@@ -14,7 +14,7 @@ import {
 	wantsDispatchCallback,
 } from './dispatchCallbacks';
 import { noteDispatchDelegation } from './agentDelegation';
-import { LOG_CONTEXT } from './shared';
+import { LOG_CONTEXT, type MessageHandlerFn } from './shared';
 import { interruptTurnFailure } from '../../../../shared/turnInterrupt';
 import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
 import {
@@ -819,3 +819,14 @@ export async function handleCrossAgentCancel(
 		);
 	}
 }
+
+export const COMMANDS_HANDLERS: Record<string, MessageHandlerFn> = {
+	pianola_decision_resolve: handlePianolaDecisionResolve,
+	pianola_scope_reply: handlePianolaScopeReply,
+	send_command: handleSendCommand,
+	cross_agent_ask: handleCrossAgentAsk,
+	cross_agent_cancel: handleCrossAgentCancel,
+	switch_mode: handleSwitchMode,
+	interrupt_turn: handleInterruptTurn,
+	select_session: handleSelectSession,
+};

@@ -41,6 +41,7 @@ import {
 	parsePolicyScope,
 	parsePolicyTtlMs,
 	reportPolicyErrorAndExit,
+	runCueAction,
 } from '../services/cue-policy-cli';
 import { errorText } from '../../shared/serializeError';
 import { isRecord } from '../../shared/typeGuards';
@@ -167,35 +168,33 @@ function readProjectSubscription(
 /** `maestro-cli cue policy list [--tier 0|1|2|3] [--json]` */
 export async function cuePolicyList(options: CuePolicyListOptions): Promise<void> {
 	const tier = parseTierOption(options.tier, options);
-	try {
-		const { data: rules, via } = await callCuePolicyBackend<ComposedCuePolicyRule[]>(
-			'cue_policy_list',
-			tier !== undefined ? { tier } : {},
-			async ({ service }) => service.listRules(tier),
-			{ dataDir: options.dataDir, json: options.json }
-		);
-
-		if (options.json) {
-			console.log(JSON.stringify({ ok: true, via, count: rules.length, rules }, null, 2));
-			return;
+	await runCueAction(
+		options,
+		() =>
+			callCuePolicyBackend<ComposedCuePolicyRule[]>(
+				'cue_policy_list',
+				tier !== undefined ? { tier } : {},
+				async ({ service }) => service.listRules(tier),
+				{ dataDir: options.dataDir, json: options.json }
+			),
+		{
+			json: (rules, via) => ({ ok: true, via, count: rules.length, rules }),
+			text: (rules) => {
+				if (rules.length === 0) {
+					console.log('No Cue policy rules matched.');
+					return;
+				}
+				const rows = rules.map((r) => [
+					r.policyId,
+					`Tier ${r.tier}`,
+					r.overridable && !r.enterpriseLocked ? 'yes' : 'no',
+					r.allowedScopes.length > 0 ? r.allowedScopes.join(',') : '-',
+					r.title,
+				]);
+				console.log(formatTextTable(['POLICY ID', 'TIER', 'OVERRIDABLE', 'SCOPES', 'TITLE'], rows));
+			},
 		}
-
-		if (rules.length === 0) {
-			console.log('No Cue policy rules matched.');
-			return;
-		}
-
-		const rows = rules.map((r) => [
-			r.policyId,
-			`Tier ${r.tier}`,
-			r.overridable && !r.enterpriseLocked ? 'yes' : 'no',
-			r.allowedScopes.length > 0 ? r.allowedScopes.join(',') : '-',
-			r.title,
-		]);
-		console.log(formatTextTable(['POLICY ID', 'TIER', 'OVERRIDABLE', 'SCOPES', 'TITLE'], rows));
-	} catch (error) {
-		reportPolicyErrorAndExit(error, options);
-	}
+	);
 }
 
 /** `maestro-cli cue policy preset [get|set <strict|balanced|power-user|custom>] [--json]` */
@@ -216,33 +215,34 @@ export async function cuePolicyPreset(
 		if (value !== undefined) {
 			failUsage(`Unexpected argument "${value}" for "cue policy preset get"`, options);
 		}
-		try {
-			const { data: state, via } = await callCuePolicyBackend<CuePresetState>(
-				'cue_policy_preset_get',
-				{},
-				async ({ service }) => service.getPreset(),
-				{ dataDir: options.dataDir, json: options.json }
-			);
-			if (options.json) {
-				console.log(JSON.stringify({ ok: true, via, ...state }, null, 2));
-				return;
+		await runCueAction(
+			options,
+			() =>
+				callCuePolicyBackend<CuePresetState>(
+					'cue_policy_preset_get',
+					{},
+					async ({ service }) => service.getPreset(),
+					{ dataDir: options.dataDir, json: options.json }
+				),
+			{
+				json: (state, via) => ({ ok: true, via, ...state }),
+				text: (state) => {
+					console.log(
+						`Active preset: ${state.preset}${state.clamped ? ` (clamped from ${state.requestedPreset} by enterprise max ${state.enterpriseMaxPreset})` : ''}`
+					);
+					console.log(`  max_concurrent:        ${state.config.max_concurrent}`);
+					console.log(`  max_global_concurrent: ${state.config.max_global_concurrent}`);
+					console.log(`  max_chain_depth:       ${state.config.max_chain_depth}`);
+					console.log(`  max_chain_runs:        ${state.config.max_chain_runs}`);
+					console.log(`  max_runs_per_hour:     ${state.config.max_runs_per_hour}`);
+					console.log(`  max_cost_usd_per_day:  $${state.config.max_cost_usd_per_day}`);
+					console.log(`  max_tokens_per_day:    ${state.config.max_tokens_per_day}`);
+					console.log(
+						`  susfactor_fail_mode:   desktop=${state.config.susfactor_fail_mode_desktop}, headless=${state.config.susfactor_fail_mode_headless}`
+					);
+				},
 			}
-			console.log(
-				`Active preset: ${state.preset}${state.clamped ? ` (clamped from ${state.requestedPreset} by enterprise max ${state.enterpriseMaxPreset})` : ''}`
-			);
-			console.log(`  max_concurrent:        ${state.config.max_concurrent}`);
-			console.log(`  max_global_concurrent: ${state.config.max_global_concurrent}`);
-			console.log(`  max_chain_depth:       ${state.config.max_chain_depth}`);
-			console.log(`  max_chain_runs:        ${state.config.max_chain_runs}`);
-			console.log(`  max_runs_per_hour:     ${state.config.max_runs_per_hour}`);
-			console.log(`  max_cost_usd_per_day:  $${state.config.max_cost_usd_per_day}`);
-			console.log(`  max_tokens_per_day:    ${state.config.max_tokens_per_day}`);
-			console.log(
-				`  susfactor_fail_mode:   desktop=${state.config.susfactor_fail_mode_desktop}, headless=${state.config.susfactor_fail_mode_headless}`
-			);
-		} catch (error) {
-			reportPolicyErrorAndExit(error, options);
-		}
+		);
 		return;
 	}
 
@@ -260,22 +260,21 @@ export async function cuePolicyPreset(
 		);
 	}
 
-	try {
-		const { data: state, via } = await callCuePolicyBackend<CuePresetState>(
-			'cue_policy_preset_set',
-			{ preset: targetPreset },
-			async ({ service }) =>
-				service.setPreset(targetPreset as CueBoundaryPreset, { actorSurface: 'cli-offline' }),
-			{ dataDir: options.dataDir, json: options.json }
-		);
-		if (options.json) {
-			console.log(JSON.stringify({ ok: true, via, ...state }, null, 2));
-			return;
+	await runCueAction(
+		options,
+		() =>
+			callCuePolicyBackend<CuePresetState>(
+				'cue_policy_preset_set',
+				{ preset: targetPreset },
+				async ({ service }) =>
+					service.setPreset(targetPreset as CueBoundaryPreset, { actorSurface: 'cli-offline' }),
+				{ dataDir: options.dataDir, json: options.json }
+			),
+		{
+			json: (state, via) => ({ ok: true, via, ...state }),
+			text: (state) => console.log(`Cue boundary preset set to "${state.preset}".`),
 		}
-		console.log(`Cue boundary preset set to "${state.preset}".`);
-	} catch (error) {
-		reportPolicyErrorAndExit(error, options);
-	}
+	);
 }
 
 /** `maestro-cli cue policy waivers [--active|--all] [--policy <id>] [--project <path>] [--json]` */
@@ -286,55 +285,53 @@ export async function cuePolicyWaivers(options: CuePolicyWaiversOptions): Promis
 		...(options.policy ? { policyId: options.policy } : {}),
 		...(options.project ? { projectRoot: resolveCliPath(options.project) } : {}),
 	};
-	try {
-		const { data: waivers, via } = await callCuePolicyBackend<CueWaiverRecord[]>(
-			'cue_policy_waivers_list',
-			{ filter },
-			async ({ service }) => service.listWaivers(filter),
-			{ dataDir: options.dataDir, json: options.json }
-		);
-
-		if (options.json) {
-			console.log(JSON.stringify({ ok: true, via, count: waivers.length, waivers }, null, 2));
-			return;
+	await runCueAction(
+		options,
+		() =>
+			callCuePolicyBackend<CueWaiverRecord[]>(
+				'cue_policy_waivers_list',
+				{ filter },
+				async ({ service }) => service.listWaivers(filter),
+				{ dataDir: options.dataDir, json: options.json }
+			),
+		{
+			json: (waivers, via) => ({ ok: true, via, count: waivers.length, waivers }),
+			text: (waivers) => {
+				if (waivers.length === 0) {
+					console.log(
+						includeInactive ? 'No Cue policy waivers recorded.' : 'No active Cue policy waivers.'
+					);
+					return;
+				}
+				const now = Date.now();
+				const rows = waivers.map((w) => {
+					const status = w.revokedAt
+						? 'revoked'
+						: w.expiresAt !== null && w.expiresAt <= now
+							? 'expired'
+							: w.remainingUses !== null && w.remainingUses <= 0
+								? 'consumed'
+								: 'active';
+					const target = w.subscriptionName ?? w.pipelineName ?? w.projectRoot ?? 'global';
+					return [
+						w.waiverId,
+						w.policyId,
+						`T${w.tier}`,
+						w.scope,
+						target,
+						status,
+						formatTimestamp(w.expiresAt),
+					];
+				});
+				console.log(
+					formatTextTable(
+						['WAIVER ID', 'POLICY ID', 'TIER', 'SCOPE', 'TARGET', 'STATUS', 'EXPIRES'],
+						rows
+					)
+				);
+			},
 		}
-
-		if (waivers.length === 0) {
-			console.log(
-				includeInactive ? 'No Cue policy waivers recorded.' : 'No active Cue policy waivers.'
-			);
-			return;
-		}
-
-		const now = Date.now();
-		const rows = waivers.map((w) => {
-			const status = w.revokedAt
-				? 'revoked'
-				: w.expiresAt !== null && w.expiresAt <= now
-					? 'expired'
-					: w.remainingUses !== null && w.remainingUses <= 0
-						? 'consumed'
-						: 'active';
-			const target = w.subscriptionName ?? w.pipelineName ?? w.projectRoot ?? 'global';
-			return [
-				w.waiverId,
-				w.policyId,
-				`T${w.tier}`,
-				w.scope,
-				target,
-				status,
-				formatTimestamp(w.expiresAt),
-			];
-		});
-		console.log(
-			formatTextTable(
-				['WAIVER ID', 'POLICY ID', 'TIER', 'SCOPE', 'TARGET', 'STATUS', 'EXPIRES'],
-				rows
-			)
-		);
-	} catch (error) {
-		reportPolicyErrorAndExit(error, options);
-	}
+	);
 }
 
 /**
@@ -486,104 +483,91 @@ export async function cuePolicyRevoke(
 			tier = parsed as 1 | 2 | 3;
 		}
 		const projectRoot = options.project ? resolveCliPath(options.project) : undefined;
-		try {
-			const { data: revoked, via } = await callCuePolicyBackend<CueWaiverRecord[]>(
-				'cue_policy_revoke_all',
-				{ projectRoot, tier, reason: options.reason },
-				async ({ service }) =>
-					service.revokeAllWaivers({
-						actorSurface: 'cli-offline',
-						projectRoot,
-						tier,
-						reason: options.reason,
-					}),
-				{ dataDir: options.dataDir, json: options.json }
-			);
-			if (options.json) {
-				console.log(JSON.stringify({ ok: true, via, count: revoked.length, revoked }, null, 2));
-				return;
+		await runCueAction(
+			options,
+			() =>
+				callCuePolicyBackend<CueWaiverRecord[]>(
+					'cue_policy_revoke_all',
+					{ projectRoot, tier, reason: options.reason },
+					async ({ service }) =>
+						service.revokeAllWaivers({
+							actorSurface: 'cli-offline',
+							projectRoot,
+							tier,
+							reason: options.reason,
+						}),
+					{ dataDir: options.dataDir, json: options.json }
+				),
+			{
+				json: (revoked, via) => ({ ok: true, via, count: revoked.length, revoked }),
+				text: (revoked) => console.log(`Revoked ${revoked.length} Cue policy waiver(s).`),
 			}
-			console.log(`Revoked ${revoked.length} Cue policy waiver(s).`);
-		} catch (error) {
-			reportPolicyErrorAndExit(error, options);
-		}
+		);
 		return;
 	}
 
-	try {
-		const { data: revoked, via } = await callCuePolicyBackend<CueWaiverRecord | null>(
-			'cue_policy_revoke',
-			{ waiverId, reason: options.reason },
-			async ({ service }) =>
-				service.revokeWaiver(waiverId!, {
-					actorSurface: 'cli-offline',
-					reason: options.reason,
-				}),
-			{ dataDir: options.dataDir, json: options.json }
-		);
-		if (!revoked) {
-			if (options.json) {
-				console.log(
-					JSON.stringify(
-						{ ok: false, code: 'WAIVER_NOT_FOUND', error: `Waiver "${waiverId}" was not found` },
-						null,
-						2
-					)
-				);
-			} else {
-				console.error(`Error: Waiver "${waiverId}" was not found.`);
-			}
-			process.exit(ExitCode.GeneralError);
+	await runCueAction(
+		options,
+		() =>
+			callCuePolicyBackend<CueWaiverRecord | null>(
+				'cue_policy_revoke',
+				{ waiverId, reason: options.reason },
+				async ({ service }) =>
+					service.revokeWaiver(waiverId!, {
+						actorSurface: 'cli-offline',
+						reason: options.reason,
+					}),
+				{ dataDir: options.dataDir, json: options.json }
+			),
+		{
+			json: (revoked, via) =>
+				revoked
+					? { ok: true, via, waiver: revoked }
+					: { ok: false, code: 'WAIVER_NOT_FOUND', error: `Waiver "${waiverId}" was not found` },
+			text: (revoked) => {
+				if (!revoked) console.error(`Error: Waiver "${waiverId}" was not found.`);
+				else console.log(`Revoked waiver ${revoked.waiverId} (${revoked.policyId}).`);
+			},
+			exitCode: (revoked) => (revoked ? undefined : ExitCode.GeneralError),
 		}
-		if (options.json) {
-			console.log(JSON.stringify({ ok: true, via, waiver: revoked }, null, 2));
-			return;
-		}
-		console.log(`Revoked waiver ${revoked.waiverId} (${revoked.policyId}).`);
-	} catch (error) {
-		reportPolicyErrorAndExit(error, options);
-	}
+	);
 }
 
 /** `maestro-cli cue policy escalations [--json]` */
 export async function cuePolicyEscalations(options: CuePolicyEscalationsOptions): Promise<void> {
-	try {
-		const { data: escalations, via } = await callCuePolicyBackend<CuePendingEscalationSummary[]>(
-			'cue_policy_escalations_list',
-			{},
-			async ({ escalations: gate }) => gate.listPending(),
-			{ dataDir: options.dataDir, json: options.json }
-		);
-
-		if (options.json) {
-			console.log(
-				JSON.stringify({ ok: true, via, count: escalations.length, escalations }, null, 2)
-			);
-			return;
+	await runCueAction(
+		options,
+		() =>
+			callCuePolicyBackend<CuePendingEscalationSummary[]>(
+				'cue_policy_escalations_list',
+				{},
+				async ({ escalations: gate }) => gate.listPending(),
+				{ dataDir: options.dataDir, json: options.json }
+			),
+		{
+			json: (escalations, via) => ({ ok: true, via, count: escalations.length, escalations }),
+			text: (escalations) => {
+				if (escalations.length === 0) {
+					console.log('No pending Cue policy escalations.');
+					return;
+				}
+				const rows = escalations.map((e) => [
+					e.escalationId,
+					e.policyId,
+					`T${e.tier}`,
+					e.subscriptionName,
+					e.correlationToken,
+					formatTimestamp(e.expiresAt),
+				]);
+				console.log(
+					formatTextTable(
+						['ESCALATION ID', 'POLICY ID', 'TIER', 'SUBSCRIPTION', 'TOKEN', 'EXPIRES'],
+						rows
+					)
+				);
+			},
 		}
-
-		if (escalations.length === 0) {
-			console.log('No pending Cue policy escalations.');
-			return;
-		}
-
-		const rows = escalations.map((e) => [
-			e.escalationId,
-			e.policyId,
-			`T${e.tier}`,
-			e.subscriptionName,
-			e.correlationToken,
-			formatTimestamp(e.expiresAt),
-		]);
-		console.log(
-			formatTextTable(
-				['ESCALATION ID', 'POLICY ID', 'TIER', 'SUBSCRIPTION', 'TOKEN', 'EXPIRES'],
-				rows
-			)
-		);
-	} catch (error) {
-		reportPolicyErrorAndExit(error, options);
-	}
+	);
 }
 
 /**
@@ -602,28 +586,32 @@ export async function cuePolicyResolve(
 		failUsage('--token <correlation-token> is required', options);
 	}
 
+	const transport = {
+		dataDir: options.dataDir,
+		policyKeyFile: options.policyKeyFile,
+		json: options.json,
+	};
 	if (options.abort) {
 		const input = {
 			escalationId,
 			correlationToken: options.token.trim(),
 			...(options.reason !== undefined ? { reason: options.reason } : {}),
 		};
-		try {
-			const { data: result, via } = await callCuePolicyBackend<CueEscalationResolveResult>(
-				'cue_policy_escalation_abort',
-				{ input },
-				async ({ escalations }) =>
-					escalations.abortEscalation({ ...input, actorSurface: 'cli-offline' }),
-				{ dataDir: options.dataDir, policyKeyFile: options.policyKeyFile, json: options.json }
-			);
-			if (options.json) {
-				console.log(JSON.stringify({ ...result, via }, null, 2));
-				return;
+		await runCueAction(
+			options,
+			() =>
+				callCuePolicyBackend<CueEscalationResolveResult>(
+					'cue_policy_escalation_abort',
+					{ input },
+					async ({ escalations }) =>
+						escalations.abortEscalation({ ...input, actorSurface: 'cli-offline' }),
+					transport
+				),
+			{
+				json: (result, via) => ({ ...result, via }),
+				text: (result) => console.log(`Aborted escalation ${result.escalationId}.`),
 			}
-			console.log(`Aborted escalation ${result.escalationId}.`);
-		} catch (error) {
-			reportPolicyErrorAndExit(error, options);
-		}
+		);
 		return;
 	}
 
@@ -637,7 +625,6 @@ export async function cuePolicyResolve(
 	}
 	const overrideValue =
 		options.overrideValue !== undefined ? parseCliJsonOrScalar(options.overrideValue) : undefined;
-
 	const input = {
 		escalationId,
 		correlationToken: options.token.trim(),
@@ -648,24 +635,24 @@ export async function cuePolicyResolve(
 		...(options.confirmPhrase !== undefined ? { confirmPhrase: options.confirmPhrase } : {}),
 	};
 
-	try {
-		const { data: result, via } = await callCuePolicyBackend<CueEscalationResolveResult>(
-			'cue_policy_escalation_approve',
-			{ input },
-			async ({ escalations }) =>
-				escalations.approveEscalation({ ...input, actorSurface: 'cli-offline' }),
-			{ dataDir: options.dataDir, policyKeyFile: options.policyKeyFile, json: options.json }
-		);
-		if (options.json) {
-			console.log(JSON.stringify({ ...result, via }, null, 2));
-			return;
+	await runCueAction(
+		options,
+		() =>
+			callCuePolicyBackend<CueEscalationResolveResult>(
+				'cue_policy_escalation_approve',
+				{ input },
+				async ({ escalations }) =>
+					escalations.approveEscalation({ ...input, actorSurface: 'cli-offline' }),
+				transport
+			),
+		{
+			json: (result, via) => ({ ...result, via }),
+			text: (result) =>
+				console.log(
+					`Approved escalation ${result.escalationId}${result.policyReceiptId ? ` (receipt: ${result.policyReceiptId})` : ''}.`
+				),
 		}
-		console.log(
-			`Approved escalation ${result.escalationId}${result.policyReceiptId ? ` (receipt: ${result.policyReceiptId})` : ''}.`
-		);
-	} catch (error) {
-		reportPolicyErrorAndExit(error, options);
-	}
+	);
 }
 
 /** `maestro-cli cue policy audit [--limit N] [--policy <id>] [--kind <kind>] [--since <iso>] [--json]` */
@@ -692,49 +679,44 @@ export async function cuePolicyAudit(options: CuePolicyAuditOptions): Promise<vo
 		query.since = parsedMs;
 	}
 
-	try {
-		const { data: result, via } = await callCuePolicyBackend<CueAuditQueryResult>(
-			'cue_policy_audit',
-			{ options: query },
-			async ({ service }) => service.listAudit(query),
-			{ dataDir: options.dataDir, json: options.json }
-		);
-
-		if (options.json) {
-			console.log(
-				JSON.stringify(
-					{
-						ok: true,
-						via,
-						count: result.events.length,
-						events: result.events,
-						nextCursor: result.nextCursor,
-					},
-					null,
-					2
-				)
-			);
-			return;
+	await runCueAction(
+		options,
+		() =>
+			callCuePolicyBackend<CueAuditQueryResult>(
+				'cue_policy_audit',
+				{ options: query },
+				async ({ service }) => service.listAudit(query),
+				{ dataDir: options.dataDir, json: options.json }
+			),
+		{
+			json: (result, via) => ({
+				ok: true,
+				via,
+				count: result.events.length,
+				events: result.events,
+				nextCursor: result.nextCursor,
+			}),
+			text: (result) => {
+				if (result.events.length === 0) {
+					console.log('No Cue policy audit events found.');
+					return;
+				}
+				const rows = result.events.map((e) => [
+					String(e.seq),
+					formatTimestamp(e.timestamp),
+					e.kind,
+					e.policyId,
+					`T${e.tier}`,
+					e.actorSurface,
+					e.receiptId,
+				]);
+				console.log(
+					formatTextTable(
+						['SEQ', 'TIMESTAMP', 'KIND', 'POLICY ID', 'TIER', 'SURFACE', 'RECEIPT'],
+						rows
+					)
+				);
+			},
 		}
-
-		if (result.events.length === 0) {
-			console.log('No Cue policy audit events found.');
-			return;
-		}
-
-		const rows = result.events.map((e) => [
-			String(e.seq),
-			formatTimestamp(e.timestamp),
-			e.kind,
-			e.policyId,
-			`T${e.tier}`,
-			e.actorSurface,
-			e.receiptId,
-		]);
-		console.log(
-			formatTextTable(['SEQ', 'TIMESTAMP', 'KIND', 'POLICY ID', 'TIER', 'SURFACE', 'RECEIPT'], rows)
-		);
-	} catch (error) {
-		reportPolicyErrorAndExit(error, options);
-	}
+	);
 }

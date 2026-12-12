@@ -18,6 +18,7 @@ import { useExtensions } from './useExtensions';
 import { ExtensionsGrid, ACTIVE_EXTENSION_TILE_SELECTOR } from './ExtensionsGrid';
 import { ExtensionDetails } from './ExtensionDetails';
 import { SegmentedControl } from '../../ui/SegmentedControl';
+import { ToggleSwitchTrack } from '../../ui/ToggleSwitch';
 import { FirstPartyEnableModal } from './FirstPartyEnableModal';
 import type { EncoreTileRequest } from '../tabs/EncoreTab/types';
 import {
@@ -325,17 +326,12 @@ export function ExtensionsView({ theme, settingsBodies, tileRequest }: Extension
 								backgroundColor: onlyInstalled ? `${theme.colors.accent}10` : 'transparent',
 							}}
 						>
-							<span
-								className="relative w-8 h-4 rounded-full transition-colors flex-shrink-0"
-								style={{
-									backgroundColor: onlyInstalled ? theme.colors.accent : theme.colors.border,
-								}}
-							>
-								<span
-									className="absolute left-0 top-0.5 w-3 h-3 rounded-full bg-white transition-transform"
-									style={{ transform: onlyInstalled ? 'translateX(18px)' : 'translateX(2px)' }}
-								/>
-							</span>
+							<ToggleSwitchTrack
+								checked={onlyInstalled}
+								theme={theme}
+								size="sm"
+								inactiveColor={theme.colors.border}
+							/>
 							Only installed
 						</button>
 					</div>

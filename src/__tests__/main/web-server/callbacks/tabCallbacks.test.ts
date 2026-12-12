@@ -36,25 +36,17 @@ function setup() {
 		once: vi.fn(),
 		removeListener: vi.fn(),
 	};
-	const server = new Proxy(
-		{},
-		{
-			get: (_target, prop: string) =>
-				prop === 'setRenameTabCallback'
-					? (callback: RenameCallback) => {
-							renameCallback = callback;
-						}
-					: prop === 'setCloseTabCallback'
-						? (callback: typeof closeCallback) => {
-								closeCallback = callback;
-							}
-						: prop === 'setReopenTabCallback'
-							? (callback: typeof reopenCallback) => {
-									reopenCallback = callback;
-								}
-							: () => {},
-		}
-	);
+	const server = {
+		registerCallbacks: (partial: {
+			renameTab?: RenameCallback;
+			closeTab?: typeof closeCallback;
+			reopenTab?: typeof reopenCallback;
+		}) => {
+			if (partial.renameTab) renameCallback = partial.renameTab;
+			if (partial.closeTab) closeCallback = partial.closeTab;
+			if (partial.reopenTab) reopenCallback = partial.reopenTab;
+		},
+	};
 
 	registerTabCallbacks(
 		server as never,

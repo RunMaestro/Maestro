@@ -12,33 +12,24 @@ import { shortcutKeysEqual, findReservedShortcutCombo } from '../../shared/short
 import type { Shortcut } from '../types';
 import { DEFAULT_SHORTCUTS, TAB_SHORTCUTS } from '../constants/shortcuts';
 import type { SettingsStore } from './settingsStore';
+import {
+	createPersistedSettings,
+	persistedSetting,
+	type PersistedActions,
+	type PersistedState,
+} from './persistedSettings';
 
-export interface ShortcutsState {
-	shortcuts: Record<string, Shortcut>;
-	tabShortcuts: Record<string, Shortcut>;
-}
+const shortcutsSettings = createPersistedSettings({
+	shortcuts: persistedSetting<Record<string, Shortcut>>(DEFAULT_SHORTCUTS),
+	tabShortcuts: persistedSetting<Record<string, Shortcut>>(TAB_SHORTCUTS),
+});
 
-export interface ShortcutsActions {
-	setShortcuts: (value: Record<string, Shortcut>) => void;
-	setTabShortcuts: (value: Record<string, Shortcut>) => void;
-}
-
+export type ShortcutsState = PersistedState<typeof shortcutsSettings.specs>;
+export type ShortcutsActions = PersistedActions<typeof shortcutsSettings.specs>;
 export type ShortcutsSlice = ShortcutsState & ShortcutsActions;
 
-export const createShortcutsSlice: StateCreator<SettingsStore, [], [], ShortcutsSlice> = (set) => ({
-	shortcuts: DEFAULT_SHORTCUTS,
-	tabShortcuts: TAB_SHORTCUTS,
-
-	setShortcuts: (value) => {
-		set({ shortcuts: value });
-		window.maestro.settings.set('shortcuts', value);
-	},
-
-	setTabShortcuts: (value) => {
-		set({ tabShortcuts: value });
-		window.maestro.settings.set('tabShortcuts', value);
-	},
-});
+export const createShortcutsSlice: StateCreator<SettingsStore, [], [], ShortcutsSlice> = (set) =>
+	shortcutsSettings.buildSlice(set);
 
 /** macOS Alt+key special character to normal key mapping for shortcut migration */
 const MAC_ALT_CHAR_MAP: Record<string, string> = {

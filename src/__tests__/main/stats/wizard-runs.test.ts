@@ -10,11 +10,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type Database from 'better-sqlite3';
 import type { WizardRun } from '../../../shared/stats-types';
-import {
-	recordWizardRun,
-	getWizardRuns,
-	clearWizardRunsCache,
-} from '../../../main/stats/wizard-runs';
+import { recordWizardRun, getWizardRuns } from '../../../main/stats/wizard-runs';
+import { clearDatabaseStatements } from '../../../main/stats/utils';
 
 vi.mock('../../../main/utils/logger', () => ({
 	logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -49,7 +46,7 @@ const baseRun: WizardRun = {
 describe('wizard-runs', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		clearWizardRunsCache();
+		clearDatabaseStatements(mockDb);
 		mockStatement.all.mockReturnValue([]);
 	});
 

@@ -17,17 +17,11 @@ afterEach(() => {
 });
 function fixture() {
 	let callback!: NewAITabWithPromptCallback;
-	const server = new Proxy(
-		{},
-		{
-			get: (_target, key) =>
-				key === 'setNewAITabWithPromptCallback'
-					? (cb: NewAITabWithPromptCallback) => {
-							callback = cb;
-						}
-					: () => {},
-		}
-	);
+	const server = {
+		registerCallbacks: (partial: { newAITabWithPrompt?: NewAITabWithPromptCallback }) => {
+			if (partial.newAITabWithPrompt) callback = partial.newAITabWithPrompt;
+		},
+	};
 	const window = { webContents: { send: vi.fn() } };
 	registerBrowserTabCallbacks(server as never, { getMainWindow: () => window as never });
 	const control = { phase: 'prepare' as const, dispatchId: 'dispatch-1', tabId: 'tab-1' };

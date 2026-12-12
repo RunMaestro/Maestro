@@ -63,75 +63,72 @@ export function registerMarketplaceCallbacks(
 		return found;
 	};
 
-	server.setGetMarketplaceManifestCallback(async (options) => {
-		if (options?.refresh) {
-			return refreshMarketplaceManifest(electronApp);
-		}
-		return getMarketplaceManifest(electronApp);
-	});
+	server.registerCallbacks({
+		getMarketplaceManifest: async (options) =>
+			options?.refresh
+				? refreshMarketplaceManifest(electronApp)
+				: getMarketplaceManifest(electronApp),
 
-	server.setGetMarketplaceDocumentCallback(async (playbookPath, filename) => {
-		return getMarketplaceDocument(playbookPath, filename);
-	});
+		getMarketplaceDocument: async (playbookPath, filename) =>
+			getMarketplaceDocument(playbookPath, filename),
 
-	server.setGetMarketplaceReadmeCallback(async (playbookPath) => {
-		return getMarketplaceReadme(playbookPath);
-	});
+		getMarketplaceReadme: async (playbookPath) => getMarketplaceReadme(playbookPath),
 
-	server.setImportMarketplacePlaybookCallback(async (sessionId, playbookId, targetFolderName) => {
-		const sessions = sessionsStore.get<StoredSession[]>('sessions', []);
-		const session = sessions.find((s) => s.id === sessionId);
-		if (!session) {
-			return { success: false, error: `Session not found: ${sessionId}` };
-		}
-		const autoRunFolderPath: string | undefined = session.autoRunFolderPath;
-		if (!autoRunFolderPath) {
-			return {
-				success: false,
-				error: 'Session has no Auto Run folder configured',
-			};
-		}
-		// Resolve SSH up front so an unresolvable remote on an SSH-enabled
-		// session returns a typed failure instead of silently importing
-		// locally. Errors here aren't exceptional bugs - they're user
-		// misconfiguration - so we don't route them through the
-		// captureException catch below.
-		let sshConfig: SshRemoteConfig | undefined;
-		try {
-			sshConfig = resolveSessionSshConfig(session);
-		} catch (err) {
-			return {
-				success: false,
-				error: err instanceof Error ? err.message : 'SSH remote not found or disabled',
-			};
-		}
-		try {
-			const result = await importMarketplacePlaybook({
-				app: electronApp,
-				playbookId,
-				targetFolderName,
-				autoRunFolderPath,
-				sessionId,
-				sshConfig,
-			});
-			return {
-				success: true,
-				playbook: result.playbook,
-				importedDocs: result.importedDocs,
-				importedAssets: result.importedAssets,
-			};
-		} catch (err) {
-			const errorMsg = err instanceof Error ? err.message : String(err);
-			captureException(err instanceof Error ? err : new Error(errorMsg), {
-				extra: {
-					operation: 'webServerFactory:importMarketplacePlaybook',
-					sessionId,
+		importMarketplacePlaybook: async (sessionId, playbookId, targetFolderName) => {
+			const sessions = sessionsStore.get<StoredSession[]>('sessions', []);
+			const session = sessions.find((s) => s.id === sessionId);
+			if (!session) {
+				return { success: false, error: `Session not found: ${sessionId}` };
+			}
+			const autoRunFolderPath: string | undefined = session.autoRunFolderPath;
+			if (!autoRunFolderPath) {
+				return {
+					success: false,
+					error: 'Session has no Auto Run folder configured',
+				};
+			}
+			// Resolve SSH up front so an unresolvable remote on an SSH-enabled
+			// session returns a typed failure instead of silently importing
+			// locally. Errors here aren't exceptional bugs - they're user
+			// misconfiguration - so we don't route them through the
+			// captureException catch below.
+			let sshConfig: SshRemoteConfig | undefined;
+			try {
+				sshConfig = resolveSessionSshConfig(session);
+			} catch (err) {
+				return {
+					success: false,
+					error: err instanceof Error ? err.message : 'SSH remote not found or disabled',
+				};
+			}
+			try {
+				const result = await importMarketplacePlaybook({
+					app: electronApp,
 					playbookId,
 					targetFolderName,
-				},
-			});
-			logger.error(`Marketplace import failed for ${playbookId}: ${errorMsg}`, 'WebServer');
-			return { success: false, error: errorMsg };
-		}
+					autoRunFolderPath,
+					sessionId,
+					sshConfig,
+				});
+				return {
+					success: true,
+					playbook: result.playbook,
+					importedDocs: result.importedDocs,
+					importedAssets: result.importedAssets,
+				};
+			} catch (err) {
+				const errorMsg = err instanceof Error ? err.message : String(err);
+				captureException(err instanceof Error ? err : new Error(errorMsg), {
+					extra: {
+						operation: 'webServerFactory:importMarketplacePlaybook',
+						sessionId,
+						playbookId,
+						targetFolderName,
+					},
+				});
+				logger.error(`Marketplace import failed for ${playbookId}: ${errorMsg}`, 'WebServer');
+				return { success: false, error: errorMsg };
+			}
+		},
 	});
 }

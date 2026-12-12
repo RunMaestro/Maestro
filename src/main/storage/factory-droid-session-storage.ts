@@ -1,28 +1,9 @@
 /**
  * Factory Droid Session Storage Implementation
  *
- * This module implements the AgentSessionStorage interface for Factory Droid.
- * Factory Droid stores sessions as JSONL files in ~/.factory/sessions/
- *
- * Directory structure:
+ * Factory Droid stores sessions as JSONL files in ~/.factory/sessions/:
  * - ~/.factory/sessions/<encoded-project-path>/<uuid>.jsonl - Message history
  * - ~/.factory/sessions/<encoded-project-path>/<uuid>.settings.json - Session metadata
- *
- * Path encoding: Project paths have `/` replaced with `-`
- * Example: /Users/octavia/myproject -> -Users-octavia-myproject
- *
- * JSONL format:
- * - {"type":"message","id":"...","timestamp":"...","message":{"role":"user"|"assistant","content":[...]}}
- *
- * Settings.json contains:
- * - assistantActiveTimeMs: Session duration
- * - model: Model ID used
- * - reasoningEffort: Reasoning level
- * - autonomyMode: Autonomy mode
- * - tokenUsage: { inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens, thinkingTokens }
- *
- * Verified against Factory Droid session files (2026-01-16)
- * @see https://docs.factory.ai/cli
  */
 
 import path from 'path';
@@ -30,9 +11,9 @@ import os from 'os';
 import fs from 'fs/promises';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
-import { readDirRemote, readFileRemote, statRemote } from '../utils/remote-fs';
 import { readLocalTranscript, readRemoteTranscript } from './transcript-read';
-import { BaseSessionStorage, type SearchableMessage } from './base-session-storage';
+import { BaseSessionStorage } from './base-session-storage';
+import { createStorageFs, type StorageStat } from './storage-fs';
 import { MESSAGE_NOT_IN_TRANSCRIPT, type DeleteMessagePairResult } from '../agents/session-storage';
 import { ModelUsageAccumulator } from '../../shared/modelUsage';
 import { extractTextFromContent } from '../../shared/claudeTranscriptMessages';
@@ -46,17 +27,10 @@ import type { ToolType, SshRemoteConfig } from '../../shared/types';
 
 const LOG_CONTEXT = '[FactoryDroidSessionStorage]';
 
-/**
- * Get Factory Droid storage base directory
- * - All platforms: ~/.factory/sessions
- */
 function getFactorySessionsDir(): string {
 	return path.join(os.homedir(), '.factory', 'sessions');
 }
 
-/**
- * Content item types in Factory Droid messages
- */
 interface FactoryContentItem {
 	type: 'text' | 'thinking' | 'tool_use' | 'tool_result';
 	text?: string;
@@ -69,9 +43,6 @@ interface FactoryContentItem {
 	content?: string;
 }
 
-/**
- * Factory Droid message structure from JSONL
- */
 interface FactoryMessage {
 	type: 'message';
 	id: string;
@@ -83,9 +54,6 @@ interface FactoryMessage {
 	parentId?: string;
 }
 
-/**
- * Factory Droid settings.json structure
- */
 interface FactorySettings {
 	assistantActiveTimeMs?: number;
 	model?: string;
@@ -102,65 +70,95 @@ interface FactorySettings {
 	providerLockTimestamp?: string;
 }
 
-/**
- * Encode a project path for Factory Droid's directory structure
- * Factory replaces / with - in the path
- */
-function encodeProjectPath(projectPath: string): string {
-	// Normalize and encode: /Users/octavia/proj -> -Users-octavia-proj
-	// Handle both forward slashes (Unix) and backslashes (Windows)
-	const normalized = path.resolve(projectPath);
-	return normalized.replace(/[\\/]/g, '-');
-}
-
-/**
- * Encode a project path for remote Factory Droid storage
- * Uses the original path without Windows resolution
- */
-function encodeProjectPathForRemote(projectPath: string): string {
-	// For remote paths, don't resolve - use the path as-is but normalize slashes
-	const normalized = projectPath.replace(/\\/g, '/');
-	return normalized.replace(/\//g, '-');
-}
-
-/**
- * Read a JSON file safely
- */
-async function readJsonFile<T>(filePath: string): Promise<T | null> {
-	try {
-		const content = await fs.readFile(filePath, 'utf-8');
-		return JSON.parse(content) as T;
-	} catch (error) {
-		logger.debug(`Failed to read JSON file: ${filePath}`, LOG_CONTEXT, { error });
-		return null;
+function encodeProjectPath(projectPath: string, isRemote = false): string {
+	if (isRemote) {
+		return projectPath.replace(/\\/g, '/').replace(/\//g, '-');
 	}
+	return path.resolve(projectPath).replace(/[\\/]/g, '-');
+}
+
+function buildFactorySessionInfo(
+	sessionId: string,
+	projectPath: string,
+	messages: FactoryMessage[],
+	settings: FactorySettings | null,
+	stat: StorageStat
+): AgentSessionInfo {
+	let firstMessage = '';
+	for (const msg of messages) {
+		if (msg.message.role === 'user') {
+			const textContent = extractTextFromContent(msg.message.content);
+			if (textContent.trim()) {
+				firstMessage = textContent.slice(0, 200);
+				break;
+			}
+		}
+	}
+
+	const messageCount = messages.filter(
+		(m) => m.message.role === 'user' || m.message.role === 'assistant'
+	).length;
+
+	let durationSeconds = 0;
+	if (settings?.assistantActiveTimeMs) {
+		durationSeconds = Math.round(settings.assistantActiveTimeMs / 1000);
+	} else if (messages.length >= 2) {
+		const firstTime = new Date(messages[0].timestamp).getTime();
+		const lastTime = new Date(messages[messages.length - 1].timestamp).getTime();
+		durationSeconds = Math.max(0, Math.floor((lastTime - firstTime) / 1000));
+	}
+
+	const fallbackCreated = new Date(stat.birthtimeMs ?? stat.mtimeMs).toISOString();
+	const fallbackModified = new Date(stat.mtimeMs).toISOString();
+	const createdAt = messages[0]?.timestamp || fallbackCreated;
+	const modifiedAt = messages[messages.length - 1]?.timestamp || fallbackModified;
+
+	// Factory Droid is single-model per session with pre-aggregated tokenUsage;
+	// attribute the whole bucket to settings.model (for both local and remote).
+	const modelAcc = new ModelUsageAccumulator();
+	const usage = settings?.tokenUsage;
+	if (
+		usage?.inputTokens ||
+		usage?.outputTokens ||
+		usage?.cacheReadTokens ||
+		usage?.cacheCreationTokens
+	) {
+		modelAcc.add(settings?.model, {
+			inputTokens: usage.inputTokens || 0,
+			outputTokens: usage.outputTokens || 0,
+			cacheReadTokens: usage.cacheReadTokens || 0,
+			cacheCreationTokens: usage.cacheCreationTokens || 0,
+		});
+	}
+
+	return {
+		sessionId,
+		projectPath,
+		timestamp: createdAt,
+		modifiedAt,
+		firstMessage: firstMessage || 'Factory Droid session',
+		messageCount,
+		sizeBytes: stat.size,
+		inputTokens: usage?.inputTokens || 0,
+		outputTokens: usage?.outputTokens || 0,
+		cacheReadTokens: usage?.cacheReadTokens || 0,
+		cacheCreationTokens: usage?.cacheCreationTokens || 0,
+		durationSeconds,
+		byModel: modelAcc.isEmpty ? undefined : modelAcc.finalize(),
+	};
 }
 
 /**
  * Factory Droid Session Storage Implementation
- *
- * Provides access to Factory Droid's local session storage at ~/.factory/sessions/
  */
 export class FactoryDroidSessionStorage extends BaseSessionStorage {
 	readonly agentId: ToolType = 'factory-droid';
 
-	/**
-	 * Get the session directory for a project
-	 */
-	private getProjectSessionDir(projectPath: string): string {
-		return path.join(getFactorySessionsDir(), encodeProjectPath(projectPath));
-	}
-
-	/**
-	 * Get the remote session directory for a project (SSH)
-	 * Uses POSIX-style paths with ~ expansion for remote Linux hosts
-	 */
-	private getRemoteProjectSessionDir(projectPath: string): string {
-		// For remote paths, use the original path without Windows resolution
-		// Normalize to forward slashes for POSIX compatibility
-		const normalizedPath = projectPath.replace(/\\/g, '/');
-		const encodedPath = encodeProjectPathForRemote(normalizedPath);
-		return `~/.factory/sessions/${encodedPath}`;
+	private getProjectSessionDir(projectPath: string, isRemote = false): string {
+		const encoded = encodeProjectPath(projectPath, isRemote);
+		return isRemote
+			? `~/.factory/sessions/${encoded}`
+			: path.join(getFactorySessionsDir(), encoded);
 	}
 
 	/** The `message` records of a session JSONL text, skipping lines that do not parse. */
@@ -180,285 +178,54 @@ export class FactoryDroidSessionStorage extends BaseSessionStorage {
 		return messages;
 	}
 
-	/**
-	 * Load and parse messages from a session JSONL file. Lenient: a session list or a search reads
-	 * many files and skips the ones it cannot read. A conversation read uses `readLocalTranscript`.
-	 */
-	private async loadSessionMessages(
-		sessionPath: string,
-		suppliedContent?: string
-	): Promise<FactoryMessage[]> {
-		try {
-			return this.parseSessionMessages(
-				suppliedContent ?? (await fs.readFile(sessionPath, 'utf-8'))
-			);
-		} catch (error) {
-			logger.debug(`Failed to load session messages: ${sessionPath}`, LOG_CONTEXT, { error });
-			return [];
-		}
-	}
-
-	/**
-	 * Load and parse messages from a remote session JSONL file via SSH. Lenient, like
-	 * `loadSessionMessages`. A conversation read uses `readRemoteTranscript`.
-	 */
-	private async loadSessionMessagesRemote(
-		sessionPath: string,
-		sshConfig: SshRemoteConfig
-	): Promise<FactoryMessage[]> {
-		const result = await readFileRemote(sessionPath, sshConfig);
-		if (!result.success || !result.data) {
-			logger.debug(
-				`Failed to load remote session messages: ${sessionPath} - ${result.error}`,
-				LOG_CONTEXT
-			);
-			return [];
-		}
-		return this.parseSessionMessages(result.data);
-	}
-
-	/**
-	 * Read JSON file from remote host via SSH
-	 */
-	private async readJsonFileRemote<T>(
-		filePath: string,
-		sshConfig: SshRemoteConfig
-	): Promise<T | null> {
-		try {
-			const result = await readFileRemote(filePath, sshConfig);
-			if (!result.success || !result.data) {
-				logger.debug(`Failed to read remote JSON file: ${filePath}`, LOG_CONTEXT);
-				return null;
-			}
-			return JSON.parse(result.data) as T;
-		} catch (error) {
-			logger.debug(`Failed to parse remote JSON file: ${filePath}`, LOG_CONTEXT, { error });
-			return null;
-		}
-	}
-
-	/**
-	 * List sessions from remote host via SSH
-	 */
-	private async listSessionsRemote(
-		projectPath: string,
-		sshConfig: SshRemoteConfig
-	): Promise<AgentSessionInfo[]> {
-		const projectDir = this.getRemoteProjectSessionDir(projectPath);
-
-		// List directory via SSH
-		const dirResult = await readDirRemote(projectDir, sshConfig);
-		if (!dirResult.success || !dirResult.data) {
-			logger.info(
-				`No Factory Droid sessions directory found on remote for project: ${projectPath}`,
-				LOG_CONTEXT
-			);
-			return [];
-		}
-
-		// Filter for .jsonl files
-		const sessionFiles = dirResult.data.filter(
-			(entry) => !entry.isDirectory && entry.name.endsWith('.jsonl')
-		);
-
-		const sessions: AgentSessionInfo[] = [];
-
-		for (const entry of sessionFiles) {
-			const sessionId = entry.name.replace('.jsonl', '');
-			const jsonlPath = `${projectDir}/${entry.name}`;
-			const settingsPath = `${projectDir}/${sessionId}.settings.json`;
-
-			try {
-				// Get file stats via SSH
-				const statResult = await statRemote(jsonlPath, sshConfig);
-				if (!statResult.success || !statResult.data) {
-					logger.error(`Failed to stat remote file: ${jsonlPath}`, LOG_CONTEXT);
-					continue;
-				}
-
-				// Load settings via SSH
-				const settings = await this.readJsonFileRemote<FactorySettings>(settingsPath, sshConfig);
-
-				// Load messages to get first message and count
-				const messages = await this.loadSessionMessagesRemote(jsonlPath, sshConfig);
-
-				// Get first user message for preview
-				let firstMessage = '';
-				for (const msg of messages) {
-					if (msg.message.role === 'user') {
-						const textContent = extractTextFromContent(msg.message.content);
-						if (textContent.trim()) {
-							firstMessage = textContent.slice(0, 200);
-							break;
-						}
-					}
-				}
-
-				// Count user and assistant messages
-				const messageCount = messages.filter(
-					(m) => m.message.role === 'user' || m.message.role === 'assistant'
-				).length;
-
-				// Calculate duration from settings or timestamps
-				let durationSeconds = 0;
-				if (settings?.assistantActiveTimeMs) {
-					durationSeconds = Math.round(settings.assistantActiveTimeMs / 1000);
-				} else if (messages.length >= 2) {
-					const firstTime = new Date(messages[0].timestamp).getTime();
-					const lastTime = new Date(messages[messages.length - 1].timestamp).getTime();
-					durationSeconds = Math.max(0, Math.floor((lastTime - firstTime) / 1000));
-				}
-
-				// Get timestamps from messages or file stat
-				const createdAt = messages[0]?.timestamp || new Date(statResult.data.mtime).toISOString();
-				const modifiedAt =
-					messages[messages.length - 1]?.timestamp || new Date(statResult.data.mtime).toISOString();
-
-				sessions.push({
-					sessionId,
-					projectPath,
-					timestamp: createdAt,
-					modifiedAt,
-					firstMessage: firstMessage || 'Factory Droid session',
-					messageCount,
-					sizeBytes: statResult.data.size,
-					inputTokens: settings?.tokenUsage?.inputTokens || 0,
-					outputTokens: settings?.tokenUsage?.outputTokens || 0,
-					cacheReadTokens: settings?.tokenUsage?.cacheReadTokens || 0,
-					cacheCreationTokens: settings?.tokenUsage?.cacheCreationTokens || 0,
-					durationSeconds,
-				});
-			} catch (e) {
-				void captureException(e);
-				logger.warn(`Error reading remote Factory Droid session ${sessionId}`, LOG_CONTEXT, {
-					error: e,
-				});
-			}
-		}
-
-		// Sort by modified date (newest first)
-		sessions.sort((a, b) => new Date(b.modifiedAt).getTime() - new Date(a.modifiedAt).getTime());
-
-		logger.info(
-			`Found ${sessions.length} Factory Droid sessions for project: ${projectPath} (remote via SSH)`,
-			LOG_CONTEXT
-		);
-		return sessions;
-	}
-
 	async listSessions(
 		projectPath: string,
 		sshConfig?: SshRemoteConfig
 	): Promise<AgentSessionInfo[]> {
-		// Use SSH remote access if config provided
-		if (sshConfig) {
-			return this.listSessionsRemote(projectPath, sshConfig);
-		}
-
-		const projectDir = this.getProjectSessionDir(projectPath);
-
-		try {
-			await fs.access(projectDir);
-		} catch {
-			logger.info(`No Factory Droid sessions directory for project: ${projectPath}`, LOG_CONTEXT);
+		const storageFs = createStorageFs(sshConfig);
+		const projectDir = this.getProjectSessionDir(projectPath, storageFs.isRemote);
+		const entries = await storageFs.listDir(projectDir);
+		if (!entries) {
+			logger.info(
+				`No Factory Droid sessions directory found${storageFs.isRemote ? ' on remote' : ''} for project: ${projectPath}`,
+				LOG_CONTEXT
+			);
 			return [];
 		}
 
-		const files = await fs.readdir(projectDir);
+		const sessionFiles = entries.filter(
+			(entry) => !entry.isDirectory && entry.name.endsWith('.jsonl')
+		);
 		const sessions: AgentSessionInfo[] = [];
 
-		for (const file of files) {
-			if (!file.endsWith('.jsonl')) continue;
-
-			const sessionId = path.basename(file, '.jsonl');
-			const jsonlPath = path.join(projectDir, file);
-			const settingsPath = path.join(projectDir, `${sessionId}.settings.json`);
+		for (const entry of sessionFiles) {
+			const sessionId = entry.name.slice(0, -'.jsonl'.length);
+			const jsonlPath = storageFs.pathJoin(projectDir, entry.name);
+			const settingsPath = storageFs.pathJoin(projectDir, `${sessionId}.settings.json`);
 
 			try {
-				const [jsonlStat, settings] = await Promise.all([
-					fs.stat(jsonlPath),
-					readJsonFile<FactorySettings>(settingsPath),
+				const [jsonlStat, settings, rawContent] = await Promise.all([
+					storageFs.stat(jsonlPath),
+					storageFs.readJson<FactorySettings>(settingsPath),
+					storageFs.readFile(jsonlPath),
 				]);
-
-				// Load messages to get first message and count
-				const messages = await this.loadSessionMessages(jsonlPath);
-
-				// Get first user message for preview
-				let firstMessage = '';
-				for (const msg of messages) {
-					if (msg.message.role === 'user') {
-						const textContent = extractTextFromContent(msg.message.content);
-						if (textContent.trim()) {
-							firstMessage = textContent.slice(0, 200);
-							break;
-						}
-					}
+				if (!jsonlStat) {
+					logger.error(`Failed to stat Factory Droid session file: ${jsonlPath}`, LOG_CONTEXT);
+					continue;
 				}
-
-				// Count user and assistant messages
-				const messageCount = messages.filter(
-					(m) => m.message.role === 'user' || m.message.role === 'assistant'
-				).length;
-
-				// Calculate duration from settings or timestamps
-				let durationSeconds = 0;
-				if (settings?.assistantActiveTimeMs) {
-					durationSeconds = Math.round(settings.assistantActiveTimeMs / 1000);
-				} else if (messages.length >= 2) {
-					const firstTime = new Date(messages[0].timestamp).getTime();
-					const lastTime = new Date(messages[messages.length - 1].timestamp).getTime();
-					durationSeconds = Math.max(0, Math.floor((lastTime - firstTime) / 1000));
-				}
-
-				// Get timestamps
-				const createdAt = messages[0]?.timestamp || jsonlStat.birthtime.toISOString();
-				const modifiedAt =
-					messages[messages.length - 1]?.timestamp || jsonlStat.mtime.toISOString();
-
-				// Factory Droid is single-model per session with a flat, pre-aggregated
-				// tokenUsage; attribute the whole bucket to settings.model.
-				const modelAcc = new ModelUsageAccumulator();
-				if (
-					settings?.tokenUsage?.inputTokens ||
-					settings?.tokenUsage?.outputTokens ||
-					settings?.tokenUsage?.cacheReadTokens ||
-					settings?.tokenUsage?.cacheCreationTokens
-				) {
-					modelAcc.add(settings.model, {
-						inputTokens: settings.tokenUsage?.inputTokens || 0,
-						outputTokens: settings.tokenUsage?.outputTokens || 0,
-						cacheReadTokens: settings.tokenUsage?.cacheReadTokens || 0,
-						cacheCreationTokens: settings.tokenUsage?.cacheCreationTokens || 0,
-					});
-				}
-
-				sessions.push({
-					sessionId,
-					projectPath,
-					timestamp: createdAt,
-					modifiedAt,
-					firstMessage: firstMessage || 'Factory Droid session',
-					messageCount,
-					sizeBytes: jsonlStat.size,
-					inputTokens: settings?.tokenUsage?.inputTokens || 0,
-					outputTokens: settings?.tokenUsage?.outputTokens || 0,
-					cacheReadTokens: settings?.tokenUsage?.cacheReadTokens || 0,
-					cacheCreationTokens: settings?.tokenUsage?.cacheCreationTokens || 0,
-					durationSeconds,
-					byModel: modelAcc.isEmpty ? undefined : modelAcc.finalize(),
-					// Factory Droid doesn't provide cost in settings.json
-				});
+				const messages = rawContent ? this.parseSessionMessages(rawContent) : [];
+				sessions.push(
+					buildFactorySessionInfo(sessionId, projectPath, messages, settings, jsonlStat)
+				);
 			} catch (e) {
 				void captureException(e);
 				logger.warn(`Error reading Factory Droid session ${sessionId}`, LOG_CONTEXT, { error: e });
 			}
 		}
 
-		// Sort by modified date (newest first)
-		sessions.sort((a, b) => new Date(b.modifiedAt).getTime() - new Date(a.modifiedAt).getTime());
-
+		BaseSessionStorage.sortSessionsByModifiedDesc(sessions);
 		logger.info(
-			`Found ${sessions.length} Factory Droid sessions for project: ${projectPath}`,
+			`Found ${sessions.length} Factory Droid sessions for project: ${projectPath}${storageFs.isRemote ? ' (remote via SSH)' : ''}`,
 			LOG_CONTEXT
 		);
 		return sessions;
@@ -470,14 +237,10 @@ export class FactoryDroidSessionStorage extends BaseSessionStorage {
 		options?: SessionReadOptions,
 		sshConfig?: SshRemoteConfig
 	): Promise<SessionMessagesResult> {
-		// Load messages either locally or via SSH. A transcript that does not exist is an empty
-		// conversation; one that exists and cannot be read rejects, in every mode (transcript-read.ts).
 		let content: string | null;
-
 		if (sshConfig) {
-			const projectDir = this.getRemoteProjectSessionDir(projectPath);
-			const sessionPath = `${projectDir}/${sessionId}.jsonl`;
-			content = await readRemoteTranscript(sessionPath, sshConfig);
+			const projectDir = this.getProjectSessionDir(projectPath, true);
+			content = await readRemoteTranscript(`${projectDir}/${sessionId}.jsonl`, sshConfig);
 		} else {
 			const sessionPath =
 				options?.filePath ??
@@ -485,7 +248,6 @@ export class FactoryDroidSessionStorage extends BaseSessionStorage {
 			content = options?.content ?? (await readLocalTranscript(sessionPath));
 		}
 		const factoryMessages = this.parseSessionMessages(content ?? '');
-
 		const sessionMessages: SessionMessage[] = [];
 
 		for (const msg of factoryMessages) {
@@ -493,8 +255,6 @@ export class FactoryDroidSessionStorage extends BaseSessionStorage {
 			if (role !== 'user' && role !== 'assistant') continue;
 
 			const textContent = extractTextFromContent(msg.message.content);
-
-			// Extract tool use if present
 			let toolUse: unknown = undefined;
 			if (Array.isArray(msg.message.content)) {
 				const toolItems = msg.message.content.filter(
@@ -520,40 +280,16 @@ export class FactoryDroidSessionStorage extends BaseSessionStorage {
 		return BaseSessionStorage.applyMessagePagination(sessionMessages, options);
 	}
 
-	protected async getSearchableMessages(
-		sessionId: string,
-		projectPath: string,
-		sshConfig?: SshRemoteConfig
-	): Promise<SearchableMessage[]> {
-		let factoryMessages: FactoryMessage[];
-		if (sshConfig) {
-			const projectDir = this.getRemoteProjectSessionDir(projectPath);
-			const sessionPath = `${projectDir}/${sessionId}.jsonl`;
-			factoryMessages = await this.loadSessionMessagesRemote(sessionPath, sshConfig);
-		} else {
-			const sessionPath = path.join(this.getProjectSessionDir(projectPath), `${sessionId}.jsonl`);
-			factoryMessages = await this.loadSessionMessages(sessionPath);
-		}
-
-		return factoryMessages
-			.filter((msg) => msg.message.role === 'user' || msg.message.role === 'assistant')
-			.map((msg) => ({
-				role: msg.message.role as 'user' | 'assistant',
-				textContent: extractTextFromContent(msg.message.content),
-			}))
-			.filter((msg) => msg.textContent.length > 0);
-	}
-
 	getSessionPath(
 		projectPath: string,
 		sessionId: string,
 		sshConfig?: SshRemoteConfig
 	): string | null {
-		if (sshConfig) {
-			const projectDir = this.getRemoteProjectSessionDir(projectPath);
-			return `${projectDir}/${sessionId}.jsonl`;
-		}
-		return path.join(this.getProjectSessionDir(projectPath), `${sessionId}.jsonl`);
+		const isRemote = Boolean(sshConfig);
+		const projectDir = this.getProjectSessionDir(projectPath, isRemote);
+		return isRemote
+			? `${projectDir}/${sessionId}.jsonl`
+			: path.join(projectDir, `${sessionId}.jsonl`);
 	}
 
 	async deleteMessagePair(
@@ -563,8 +299,6 @@ export class FactoryDroidSessionStorage extends BaseSessionStorage {
 		fallbackContent?: string,
 		sshConfig?: SshRemoteConfig
 	): Promise<DeleteMessagePairResult> {
-		// Note: Delete operations on remote sessions are not supported yet
-		// This would require implementing writeFileRemote
 		if (sshConfig) {
 			logger.warn('Delete message pair not supported for SSH remote sessions', LOG_CONTEXT);
 			return { success: false, error: 'Delete not supported for remote sessions' };
@@ -572,7 +306,6 @@ export class FactoryDroidSessionStorage extends BaseSessionStorage {
 
 		try {
 			const sessionPath = path.join(this.getProjectSessionDir(projectPath), `${sessionId}.jsonl`);
-
 			const content = await fs.readFile(sessionPath, 'utf-8');
 			const lines = content.trim().split('\n');
 			const newLines: string[] = [];
@@ -589,7 +322,6 @@ export class FactoryDroidSessionStorage extends BaseSessionStorage {
 				try {
 					const parsed = JSON.parse(line);
 
-					// Check if this is the target user message
 					if (!foundUserMessage && parsed.type === 'message') {
 						const isTargetByUuid = parsed.id === userMessageUuid;
 						const isTargetByContent =
@@ -606,7 +338,6 @@ export class FactoryDroidSessionStorage extends BaseSessionStorage {
 						}
 					}
 
-					// Skip assistant messages after the target user message
 					if (skipUntilNextUser) {
 						if (parsed.type === 'message' && parsed.message?.role === 'user') {
 							skipUntilNextUser = false;
@@ -628,9 +359,7 @@ export class FactoryDroidSessionStorage extends BaseSessionStorage {
 				return MESSAGE_NOT_IN_TRANSCRIPT;
 			}
 
-			// Write the modified content back
 			await fs.writeFile(sessionPath, newLines.join('\n') + '\n', 'utf-8');
-
 			logger.info('Deleted message pair from Factory Droid session', LOG_CONTEXT, {
 				sessionId,
 				userMessageUuid,

@@ -23,7 +23,7 @@ import {
 	getClaudeTokenSourceFields,
 	type ClaudeTokenSourceFields,
 } from '../../../../shared/claudeTokenMode';
-import { getPrompt, loadPromptIds } from '../../../services/promptCache';
+import { getPrompt } from '../../../services/promptCache';
 import {
 	GENERATION_TIMEOUT,
 	sanitizeFilename,
@@ -39,10 +39,6 @@ import {
 } from '../../../services/wizardDocumentUtils';
 
 export { sanitizeFilename, countTasks, parseGeneratedDocuments, splitIntoPhases };
-
-export async function loadPhaseGeneratorPrompts(force = false): Promise<void> {
-	await loadPromptIds(['wizard-document-generation'], force);
-}
 
 function getWizardDocumentGenerationPrompt(): string {
 	return getPrompt('wizard-document-generation');
@@ -1316,12 +1312,3 @@ class PhaseGenerator {
 
 // Export singleton instance
 export const phaseGenerator = new PhaseGenerator();
-
-// Export utility functions for use elsewhere
-export const phaseGeneratorUtils = {
-	generateDocumentGenerationPrompt,
-	parseGeneratedDocuments,
-	countTasks,
-	validateDocuments,
-	splitIntoPhases,
-};

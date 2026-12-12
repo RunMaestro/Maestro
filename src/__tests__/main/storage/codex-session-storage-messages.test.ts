@@ -25,15 +25,20 @@ vi.mock('../../../main/utils/remote-fs', () => ({
 	statRemote: vi.fn(),
 }));
 
-// Mock fs
-vi.mock('fs/promises', () => ({
-	default: {
+// Mock fs (both default and named exports so SessionInfoCache & atomicWriteFile share the same mocks)
+vi.mock('fs/promises', () => {
+	const mocked = {
 		readFile: vi.fn(),
 		readdir: vi.fn(),
 		stat: vi.fn(),
 		access: vi.fn(),
-	},
-}));
+		writeFile: vi.fn(),
+		mkdir: vi.fn(),
+		rename: vi.fn(),
+		unlink: vi.fn(),
+	};
+	return { ...mocked, default: mocked };
+});
 
 // Transcript reads stream; feed them from the readFile stub above.
 vi.mock('../../../main/utils/jsonl-stream', async () =>
@@ -51,6 +56,11 @@ import fs from 'fs/promises';
 import { runTranscriptParse } from '../../../main/transcript-parse/transcript-parse-pool';
 import { captureException } from '../../../main/utils/sentry';
 import { CodexSessionStorage } from '../../../main/storage/codex-session-storage';
+import {
+	SESSION_INFO_CACHE_VERSION,
+	fileFingerprint,
+	setSessionInfoCacheForTest,
+} from '../../../main/storage/session-info-cache';
 import { readDirRemote, readFileRemote, statRemote } from '../../../main/utils/remote-fs';
 import { readFirstJsonlLine } from '../../../main/utils/jsonl-stream';
 import type { SshRemoteConfig } from '../../../shared/types';
@@ -159,6 +169,7 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 	let storage: CodexSessionStorage;
 
 	beforeEach(() => {
+		setSessionInfoCacheForTest('codex', null);
 		storage = new CodexSessionStorage();
 		vi.clearAllMocks();
 	});
@@ -221,7 +232,8 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 			]);
 			vi.mocked(fs.stat).mockResolvedValue({ size: 200, mtimeMs: Date.now() } as any);
 			vi.mocked(fs.readFile).mockImplementation(async (file) => {
-				if (String(file).includes('codex-sessions-cache')) throw new Error('no cache');
+				if (String(file).includes('stats-cache'))
+					throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
 				return createSessionContent();
 			});
 			const [listed] = await storage.listSessions(project);
@@ -244,7 +256,8 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 		]);
 		vi.mocked(fs.stat).mockResolvedValue({ size: 200, mtimeMs: 1_000 } as any);
 		vi.mocked(fs.readFile).mockImplementation(async (file) => {
-			if (String(file).includes('codex-sessions-cache')) throw new Error('no cache');
+			if (String(file).includes('stats-cache'))
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
 			return createSessionContent();
 		});
 		const byProject = await storage.listSessionsForProjects([project, '/elsewhere']);
@@ -324,28 +337,43 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 			cacheCreationTokens: 0,
 			durationSeconds: 0,
 		});
-		/** Serve `entries` as the session cache, and nothing else through readFile. */
-		function serveCache(entries: Record<string, unknown>) {
+		/** Serve `entries` as the SessionInfoCache scope file, and nothing else through readFile. */
+		function serveCache(
+			entries: Record<
+				string,
+				{ session: ReturnType<typeof cachedSession>; size?: number; mtimeMs: number }
+			>
+		) {
+			const cacheEntries = Object.fromEntries(
+				Object.entries(entries).map(([key, entry]) => [
+					key,
+					{
+						fingerprint: fileFingerprint(entry.size ?? 10, entry.mtimeMs),
+						info: entry.session,
+					},
+				])
+			);
 			vi.mocked(fs.readFile).mockImplementation((async (file: string) => {
 				if (String(file).includes('stats-cache')) {
-					return JSON.stringify({ version: 6, lastProcessedAt: 1, sessions: entries });
+					return JSON.stringify({
+						version: SESSION_INFO_CACHE_VERSION,
+						agentId: 'codex',
+						scopeKey: 'test',
+						savedAt: 1,
+						entries: cacheEntries,
+					});
 				}
 				throw new Error('no transcript');
 			}) as never);
 		}
-		const writeFile = vi.fn();
-		beforeEach(() => {
-			Object.assign(fs, { writeFile, mkdir: vi.fn() });
-			writeFile.mockReset();
-		});
 
 		it('keeps the rollouts of a readable month when another cannot be listed, and the cache of the one it missed', async () => {
 			const sessionsDir: string = (storage as any).getSessionsDir();
 			const january = path.join(sessionsDir, '2026', '01', '20', 'rollout-jan.jsonl');
 			const february = path.join(sessionsDir, '2026', '02', '03', 'rollout-feb.jsonl');
 			serveCache({
-				[january]: { session: cachedSession('/work/a'), fileMtimeMs: 5 },
-				[february]: { session: cachedSession('/work/a'), fileMtimeMs: 5 },
+				[january]: { session: cachedSession('/work/a'), size: 10, mtimeMs: 1 },
+				[february]: { session: cachedSession('/work/a'), size: 10, mtimeMs: 1 },
 			});
 			vi.mocked(fs.access).mockResolvedValue(undefined);
 			vi.mocked(fs.readdir).mockImplementation((async (dir: string) => {
@@ -356,11 +384,11 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 				if (dir === path.join(sessionsDir, '2026', '01', '20')) return ['rollout-jan.jsonl'];
 				return [];
 			}) as never);
-			vi.mocked(fs.stat).mockResolvedValue({
-				isDirectory: () => true,
+			vi.mocked(fs.stat).mockImplementation((async (target: string) => ({
+				isDirectory: () => !String(target).endsWith('.jsonl'),
 				size: 10,
 				mtimeMs: 1,
-			} as any);
+			})) as never);
 			const skipped: string[] = [];
 			const byProject = await storage.listSessionsForProjects(['/work/a', '/work/b'], undefined, {
 				onSkippedFile: (projectPath) => skipped.push(projectPath),
@@ -368,7 +396,7 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 			expect(byProject.get('/work/a')?.map((s) => s.sessionId)).toEqual(['cached']);
 			expect(skipped).toEqual(['/work/a', '/work/b']);
 			// February's entry is not pruned on a walk that could not see it.
-			expect(writeFile).not.toHaveBeenCalled();
+			expect(fs.writeFile).not.toHaveBeenCalled();
 		});
 
 		it('says a sessions folder that is there but cannot be opened misses every project', async () => {
@@ -389,7 +417,9 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 			vi.spyOn(storage as any, 'findAllSessionFiles').mockResolvedValue([
 				{ filePath: '/fake/grown.jsonl', filename: 'rollout-grown.jsonl' },
 			]);
-			serveCache({ '/fake/grown.jsonl': { session: cachedSession('/work/a'), fileMtimeMs: 9 } });
+			serveCache({
+				'/fake/grown.jsonl': { session: cachedSession('/work/a'), size: 10, mtimeMs: 1 },
+			});
 			vi.mocked(fs.stat).mockResolvedValue({ size: big, mtimeMs: 1 } as any);
 			vi.mocked(readFirstJsonlLine).mockResolvedValue(
 				JSON.stringify({ type: 'session_meta', payload: { cwd: '/work/a' } })

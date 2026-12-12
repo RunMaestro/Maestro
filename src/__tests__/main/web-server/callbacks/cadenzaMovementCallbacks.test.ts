@@ -30,19 +30,11 @@ type MovementCallback = (params: MovementPayload) => Promise<boolean>;
 function setup(options: { concerto?: boolean; mainWindow?: unknown } = {}) {
 	const { concerto = true, mainWindow = { webContents: { send: vi.fn() } } } = options;
 	let movementCallback: MovementCallback | undefined;
-	// Auto-stub every setter the registrar reaches for, so adding an unrelated
-	// Concerto callback upstream doesn't fail this suite.
-	const server = new Proxy(
-		{},
-		{
-			get: (_target, prop: string) =>
-				prop === 'setMovementViewCallback'
-					? (cb: MovementCallback) => {
-							movementCallback = cb;
-						}
-					: () => {},
-		}
-	);
+	const server = {
+		registerCallbacks: (partial: { movementView?: MovementCallback }) => {
+			if (partial.movementView) movementCallback = partial.movementView;
+		},
+	};
 	registerCadenzaMovementCallbacks(
 		server as never,
 		{
