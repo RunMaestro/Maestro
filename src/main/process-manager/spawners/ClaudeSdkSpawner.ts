@@ -21,6 +21,10 @@ import type { SteeringResultFrame } from '../../../shared/chatSteering';
 import { parseQuestionRequest } from '../../permission-relay/question-request';
 import { encodeQuestionAnswer } from '../../../shared/questionAnswer';
 import { isClaudeReadOnlyTool } from '../../../shared/maestro-lib/providers/claude-permissions';
+import {
+	clearDenialErrorFlag,
+	isAnswerFlaggedForDenial,
+} from '../../../shared/maestro-lib/providers/claude-sdk-result';
 import { parseBase64DataUrl } from '../../../shared/dataUrl';
 
 const LOG_CONTEXT = 'ClaudeSdk';
@@ -87,6 +91,8 @@ class ClaudeTurn {
 	private followUpInFlight = false;
 	private lastResult?: SDKResultMessage;
 	private readonly completedResults: SDKResultMessage[] = [];
+	/** The last result left no turn running or queued behind it. */
+	private settledByResult = false;
 	private readonly capabilities: HarnessControlCapabilities = {
 		protocol: 'claude-sdk',
 		protocolVersion: 'streaming-input',
@@ -246,19 +252,24 @@ class ClaudeTurn {
 				this.lastResult = message;
 				this.followUpInFlight = false;
 				if (message.subtype !== 'success') this.resultCode = 1;
-				if (
+				this.settledByResult =
 					this.messageQueue.length === 0 &&
 					!this.followUpInFlight &&
-					(message.queued_turn_count ?? 0) === 0
-				) {
+					(message.queued_turn_count ?? 0) === 0;
+				if (this.settledByResult) {
 					this.queueClosed = true;
 					this.queueWaiter?.();
 					this.queueWaiter = undefined;
 				}
 				continue;
 			}
+			if (message.type === 'assistant' || message.type === 'user') this.settledByResult = false;
 			this.forwardLine(JSON.stringify(message));
 		}
+		this.completeTurn();
+	}
+
+	private completeTurn(): void {
 		if (this.lastResult) {
 			const text = this.completedResults
 				.map((result) => ('result' in result ? result.result : result.errors.join('\n')))
@@ -267,7 +278,7 @@ class ClaudeTurn {
 			this.forwardLine(
 				JSON.stringify(
 					this.lastResult.subtype === 'success'
-						? { ...this.lastResult, result: text }
+						? { ...clearDenialErrorFlag(this.lastResult), result: text }
 						: this.lastResult
 				)
 			);
@@ -371,6 +382,14 @@ class ClaudeTurn {
 				this.ctx.processes.delete(this.config.sessionId);
 				this.ctx.fallbackToCli(this.config);
 			}
+			return;
+		}
+		if (this.settledByResult && this.lastResult && isAnswerFlaggedForDenial(this.lastResult)) {
+			logger.info('[ClaudeTurn] Turn answered after a denied tool call', LOG_CONTEXT, {
+				sessionId: this.config.sessionId,
+				deniedTools: this.lastResult.permission_denials.map((denial) => denial.tool_name),
+			});
+			this.completeTurn();
 			return;
 		}
 		void captureException(error);

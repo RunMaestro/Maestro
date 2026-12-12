@@ -536,4 +536,36 @@ describe('CLI native SDK ownership', () => {
 		expect(result.agentSessionId).toBe('session-cancelled');
 		expect(result.usageStats).toBeDefined();
 	});
+
+	it.each([
+		['succeeds when the model answered after a denied tool call', 'end_turn', undefined, true],
+		['fails when the flagged result is an API failure', 'stop_sequence', 404, false],
+	])('%s', async (_name, stop_reason, api_error_status, success) => {
+		queryMock.mockImplementation(
+			() =>
+				({
+					close: vi.fn(),
+					async *[Symbol.asyncIterator]() {
+						yield {
+							type: 'result',
+							subtype: 'success',
+							is_error: true,
+							result: 'ANSWER',
+							stop_reason,
+							api_error_status,
+							permission_denials: [{ tool_name: 'Bash', tool_use_id: 'tool-1', tool_input: {} }],
+							session_id: 'claude-session',
+						};
+						throw new Error('Claude Code returned an error result: ANSWER');
+					},
+				}) as never
+		);
+
+		const result = await spawnNativeSdkAgent('claude-code', process.cwd(), 'test', undefined, {
+			harnessControlMode: 'native',
+		});
+
+		expect(result.success).toBe(success);
+		if (success) expect(result.response).toBe('ANSWER');
+	});
 });

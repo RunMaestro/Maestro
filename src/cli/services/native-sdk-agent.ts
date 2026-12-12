@@ -53,6 +53,10 @@ import {
 	INTERACTIVE_STOP_GRACE_MS,
 } from '../../shared/maestro-lib/control/termination';
 import { isClaudeReadOnlyTool } from '../../shared/maestro-lib/providers/claude-permissions';
+import {
+	clearDenialErrorFlag,
+	isAnswerFlaggedForDenial,
+} from '../../shared/maestro-lib/providers/claude-sdk-result';
 import { ANTIGRAVITY_SDK_SIDECAR } from '../../main/process-manager/spawners/antigravitySdkSidecar';
 import { resolveHermesGatewayLaunch } from '../../shared/maestro-lib/providers/hermes-launch';
 import type { AgentConfig } from '../../main/agents';
@@ -471,14 +475,24 @@ async function spawnClaudeNative(
 				: undefined,
 		},
 	});
+	let answeredPastDenial = false;
 	try {
 		for await (const message of nativeQuery) {
+			if (message.type === 'result') {
+				answeredPastDenial = isAnswerFlaggedForDenial(message);
+				captureEvent(capture, parser, clearDenialErrorFlag(message));
+				if (message.subtype !== 'success') exitCode = 1;
+				continue;
+			}
+			if (message.type === 'assistant' || message.type === 'user') answeredPastDenial = false;
 			captureEvent(capture, parser, message);
-			if (message.type === 'result' && message.subtype !== 'success') exitCode = 1;
 		}
 	} catch (error) {
-		exitCode = 1;
-		failure = error;
+		// Claude Code exits 1 after an answer it flagged for a denied tool call.
+		if (!answeredPastDenial) {
+			exitCode = 1;
+			failure = error;
+		}
 	} finally {
 		options.signal?.removeEventListener('abort', abort);
 		nativeQuery.close();
