@@ -2092,9 +2092,21 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 		} else if (runEnclaveId !== targetEnclaveId) {
 			continue;
 		}
+		const normalizedTierALocalRunId = run.localRunId.replace(
+			/^tierA:[0-9a-f]{16}:(.+)$/i,
+			'tierA:$1'
+		);
+		const normalizedTierAIdempotencyKey =
+			run.idempotencyKey !== null
+				? run.idempotencyKey.replace(/^tierA:[0-9a-f]{16}:(.+)$/i, 'tierA:$1')
+				: null;
 		const isDupTierA =
 			tierAIdempotencyKeys.has(run.localRunId) ||
-			(run.idempotencyKey !== null && tierAIdempotencyKeys.has(run.idempotencyKey));
+			tierAIdempotencyKeys.has(normalizedTierALocalRunId) ||
+			(run.idempotencyKey !== null &&
+				(tierAIdempotencyKeys.has(run.idempotencyKey) ||
+					(normalizedTierAIdempotencyKey !== null &&
+						tierAIdempotencyKeys.has(normalizedTierAIdempotencyKey))));
 		const isDupTierB = seenTierBLocalRunIds.has(run.localRunId);
 		const isDupTierC =
 			seenTierCLocalRunIds.has(run.localRunId) ||
@@ -2408,6 +2420,7 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 		} else if (acc.verifiedRunsCount > 0) {
 			gateLedgerBadge = 'BULLETPROOF';
 		}
+		auditedMetrics.gateLedgerBadge = gateLedgerBadge;
 
 		const recentEfforts: CrewDossierEffortSummary[] = Array.from(acc.efforts.values())
 			.sort((a, b) => b.lastActiveAtMs - a.lastActiveAtMs)

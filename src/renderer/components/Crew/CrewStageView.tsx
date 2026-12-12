@@ -98,6 +98,7 @@ export function CrewStageView({
 	const setSelectedTaskId = useCrewStore((s) => s.setSelectedTaskId);
 	const selectedLiveSessionId = useCrewStore((s) => s.selectedLiveSessionId);
 	const graph = useCrewStore((s) => s.graph);
+	const graphSanitized = useCrewStore((s) => s.graphSanitized);
 	const diagramView = useCrewStore((s) => s.diagramView);
 	const setDiagramView = useCrewStore((s) => s.setDiagramView);
 	const selectedNodeId = useCrewStore((s) => s.selectedNodeId);
@@ -165,6 +166,8 @@ export function CrewStageView({
 	const [nowMs, setNowMs] = useState(() => Date.now());
 	const [expandedStepIndices, setExpandedStepIndices] = useState<Set<number>>(() => new Set());
 	const [playbookNameModalOpen, setPlaybookNameModalOpen] = useState(false);
+	const [hostedSelectedTaskId, setHostedSelectedTaskId] = useState<string | null>(null);
+	const [hostedSelectedNodeId, setHostedSelectedNodeId] = useState<string | null>(null);
 	const [draftPlaybookPreviewState, setDraftPlaybookPreviewState] = useState<{
 		receipt: CrewPlaybookExportReceipt;
 		taskId: string;
@@ -225,13 +228,49 @@ export function CrewStageView({
 		});
 	}, [drilledSession, drilledSessionWsHash, allEffectiveTasks]);
 
+	// Reset peer-local selection whenever switching federation peers or returning to Local.
+	useEffect(() => {
+		setHostedSelectedTaskId(null);
+		setHostedSelectedNodeId(null);
+	}, [selectedPeerId]);
+
 	const activeTask: CrewTaskSession | null = useMemo(() => {
 		if (sampleTask) return sampleTask;
-		if (selectedTaskId) {
-			return effectiveTasks.find((t) => t.taskId === selectedTaskId) ?? effectiveTasks[0] ?? null;
+		const preferredTaskId = isViewingHostedPeer ? hostedSelectedTaskId : selectedTaskId;
+		if (preferredTaskId) {
+			return effectiveTasks.find((t) => t.taskId === preferredTaskId) ?? effectiveTasks[0] ?? null;
 		}
 		return effectiveTasks[0] ?? null;
-	}, [sampleTask, selectedTaskId, effectiveTasks]);
+	}, [sampleTask, isViewingHostedPeer, hostedSelectedTaskId, selectedTaskId, effectiveTasks]);
+
+	const effectiveSelectedNodeId = isViewingHostedPeer ? hostedSelectedNodeId : selectedNodeId;
+
+	const handleSelectTask = useCallback(
+		(taskId: string | null) => {
+			if (isViewingHostedPeer) {
+				setHostedSelectedTaskId(taskId);
+				setHostedSelectedNodeId(null);
+				return;
+			}
+			setSelectedTaskId(taskId);
+		},
+		[isViewingHostedPeer, setSelectedTaskId]
+	);
+
+	const handleSelectNode = useCallback(
+		(nodeId: string | null) => {
+			if (isViewingHostedPeer) {
+				setHostedSelectedNodeId(nodeId);
+				return;
+			}
+			setSelectedNodeId(nodeId);
+		},
+		[isViewingHostedPeer, setSelectedNodeId]
+	);
+
+	const handleHostedAtStepNoop = useCallback((_step: number | null) => {
+		// Hosted peer snapshots are live-head mirrors without local time-travel projection.
+	}, []);
 
 	const activeTaskId = activeTask?.taskId ?? null;
 	const activeTaskSessionId = activeTask?.maestroSessionId ?? undefined;
@@ -281,18 +320,33 @@ export function CrewStageView({
 	const draftPlaybookPreview = matchingDraftPreview?.receipt ?? null;
 
 	// Hosted peer views NEVER fall back to the local graph; drilled sessions never render another
-	// task's stale graph while a newly matched task graph is loading.
+	// task's stale graph while a newly matched task graph is loading; and non-sanitized graphs
+	// never render while Sanitized Share Mode is active (or vice versa).
+	const graphMatchesSanitizedMode = sampleRunActive
+		? true
+		: sanitizedShareMode
+			? graphSanitized === true
+			: graphSanitized !== true;
+	const modeSafeGraph = graph && graphMatchesSanitizedMode ? graph : null;
 	const effectiveGraph: CrewGraphModel | null = isViewingHostedPeer
 		? activeTask && federationSnapshot?.peerId === selectedPeerId
 			? (federationSnapshot.graphsByTaskId?.[activeTask.taskId] ?? null)
 			: null
 		: isDrilledIntoSession
-			? activeTask && graph?.taskId === activeTask.taskId
-				? graph
+			? activeTask && modeSafeGraph?.taskId === activeTask.taskId
+				? modeSafeGraph
 				: null
-			: activeTask && graph && graph.taskId !== activeTask.taskId
+			: activeTask && modeSafeGraph && modeSafeGraph.taskId !== activeTask.taskId
 				? null
-				: graph;
+				: modeSafeGraph;
+
+	const diagramGraph: CrewGraphModel | null = useMemo(() => {
+		if (!effectiveGraph) return null;
+		if (!isViewingHostedPeer) return effectiveGraph;
+		// Hosted peer snapshots are live-head mirrors; disable replay scrubbing so interacting
+		// with a peer view never mutates local graph or replay state.
+		return { ...effectiveGraph, totalSteps: 0, atStep: null };
+	}, [effectiveGraph, isViewingHostedPeer]);
 
 	const activeFaultCount = useMemo(
 		() => (activeTask ? diagnoseTaskFaults(activeTask, effectiveGraph).length : 0),
@@ -372,9 +426,9 @@ export function CrewStageView({
 	}, [liveOperatingByPersona, effectiveRoster]);
 
 	const selectedNode: CrewGraphNode | null = useMemo(() => {
-		if (!effectiveGraph || !selectedNodeId) return null;
-		return effectiveGraph.nodes.find((n) => n.id === selectedNodeId) ?? null;
-	}, [effectiveGraph, selectedNodeId]);
+		if (!effectiveGraph || !effectiveSelectedNodeId) return null;
+		return effectiveGraph.nodes.find((n) => n.id === effectiveSelectedNodeId) ?? null;
+	}, [effectiveGraph, effectiveSelectedNodeId]);
 
 	const targetFixSession = useMemo(() => {
 		if (liveSessions.length === 0) return null;
@@ -401,8 +455,21 @@ export function CrewStageView({
 		activeTask?.workspaceLabel,
 	]);
 
+	const targetFixTabId = useMemo(() => {
+		if (!targetFixSession || isViewingHostedPeer || sampleRunActive) return null;
+		const tabs = targetFixSession.aiTabs ?? [];
+		if (activeTask?.maestroTabId) {
+			return tabs.some((t) => t.id === activeTask.maestroTabId) ? activeTask.maestroTabId : null;
+		}
+		if (targetFixSession.activeTabId && tabs.some((t) => t.id === targetFixSession.activeTabId)) {
+			return targetFixSession.activeTabId;
+		}
+		return tabs[0]?.id ?? null;
+	}, [targetFixSession, isViewingHostedPeer, sampleRunActive, activeTask?.maestroTabId]);
+
 	const handleStageFixPrompt = useCallback(
 		(prompt: string) => {
+			if (isViewingHostedPeer || sampleRunActive) return;
 			if (!targetFixSession) {
 				notifyToast({
 					color: 'orange',
@@ -411,36 +478,76 @@ export function CrewStageView({
 				});
 				return;
 			}
-			const targetTabId =
-				activeTask?.maestroTabId ??
-				targetFixSession.activeTabId ??
-				targetFixSession.aiTabs[0]?.id ??
-				null;
-			useSessionStore.getState().setActiveSessionId(targetFixSession.id);
-			if (targetTabId) {
-				useTabStore.getState().selectTab(targetTabId);
-				useSessionStore.getState().setSessions((prev) =>
-					prev.map((s) =>
-						s.id !== targetFixSession.id
-							? s
-							: {
-									...s,
-									aiTabs: s.aiTabs.map((t) =>
-										t.id === targetTabId ? { ...t, inputValue: prompt } : t
-									),
-								}
-					)
-				);
+			const sessionStore = useSessionStore.getState();
+			const liveSession = sessionStore.sessions.find((s) => s.id === targetFixSession.id);
+			if (!liveSession) {
+				notifyToast({
+					color: 'orange',
+					title: 'Crew Fault Fix',
+					message: 'Target Maestro agent session is no longer open. Use Copy Fix Prompt instead.',
+				});
+				return;
 			}
-			useComposerInputStore.getState().loadAiDraft(targetTabId, prompt, 'off');
+			const liveTabs = liveSession.aiTabs ?? [];
+			const candidateTabId = activeTask?.maestroTabId
+				? liveTabs.some((t) => t.id === activeTask.maestroTabId)
+					? activeTask.maestroTabId
+					: null
+				: liveSession.activeTabId && liveTabs.some((t) => t.id === liveSession.activeTabId)
+					? liveSession.activeTabId
+					: (liveTabs[0]?.id ?? null);
+			if (!candidateTabId) {
+				notifyToast({
+					color: 'orange',
+					title: 'Crew Fault Fix',
+					message: `Target AI tab is no longer open in ${liveSession.name}. Use Copy Fix Prompt instead.`,
+				});
+				return;
+			}
+			const previousActiveSessionId = sessionStore.activeSessionId;
+			sessionStore.setActiveSessionId(liveSession.id);
+			const selectedTab = useTabStore.getState().selectTab(candidateTabId);
+			if (!selectedTab) {
+				if (
+					previousActiveSessionId &&
+					useSessionStore.getState().sessions.some((s) => s.id === previousActiveSessionId)
+				) {
+					useSessionStore.getState().setActiveSessionId(previousActiveSessionId);
+				}
+				notifyToast({
+					color: 'orange',
+					title: 'Crew Fault Fix',
+					message: `Could not activate target AI tab in ${liveSession.name}. Use Copy Fix Prompt instead.`,
+				});
+				return;
+			}
+			useSessionStore.getState().setSessions((prev) =>
+				prev.map((s) =>
+					s.id !== liveSession.id
+						? s
+						: {
+								...s,
+								aiTabs: s.aiTabs.map((t) =>
+									t.id === candidateTabId ? { ...t, inputValue: prompt } : t
+								),
+							}
+				)
+			);
+			useComposerInputStore.getState().loadAiDraft(candidateTabId, prompt, 'off');
 			notifyToast({
 				color: 'green',
 				title: 'Fix Prompt Staged',
-				message: `Loaded fault fix prompt into ${targetFixSession.name} - press Enter to send.`,
+				message: `Loaded fault fix prompt into ${liveSession.name} - press Enter to send.`,
 			});
 			onParkForTabJump?.();
 		},
-		[targetFixSession, activeTask?.maestroTabId, onParkForTabJump]
+		[
+			isViewingHostedPeer,
+			sampleRunActive,
+			targetFixSession,
+			activeTask?.maestroTabId,
+			onParkForTabJump,
+		]
 	);
 
 	const handleCopyFixPrompt = useCallback(async (prompt: string) => {
@@ -479,17 +586,52 @@ export function CrewStageView({
 
 	const handleJumpToSessionTab = useCallback(
 		(sessionId: string, tabId?: string) => {
-			useSessionStore.getState().setActiveSessionId(sessionId);
+			if (isViewingHostedPeer) return;
+			const sessionStore = useSessionStore.getState();
+			const targetSession = sessionStore.sessions.find((s) => s.id === sessionId);
+			if (!targetSession) {
+				notifyToast({
+					color: 'orange',
+					title: 'Crew Stage',
+					message: 'That Maestro session is no longer open.',
+				});
+				return;
+			}
+			if (tabId && !(targetSession.aiTabs ?? []).some((t) => t.id === tabId)) {
+				notifyToast({
+					color: 'orange',
+					title: 'Crew Stage',
+					message: `Target AI tab is no longer open in ${targetSession.name}.`,
+				});
+				return;
+			}
+			const previousActiveSessionId = sessionStore.activeSessionId;
+			sessionStore.setActiveSessionId(targetSession.id);
 			if (tabId) {
-				useTabStore.getState().selectTab(tabId);
+				const selectedTab = useTabStore.getState().selectTab(tabId);
+				if (!selectedTab) {
+					if (
+						previousActiveSessionId &&
+						useSessionStore.getState().sessions.some((s) => s.id === previousActiveSessionId)
+					) {
+						useSessionStore.getState().setActiveSessionId(previousActiveSessionId);
+					}
+					notifyToast({
+						color: 'orange',
+						title: 'Crew Stage',
+						message: `Could not activate target AI tab in ${targetSession.name}.`,
+					});
+					return;
+				}
 			}
 			onParkForTabJump?.();
 		},
-		[onParkForTabJump]
+		[isViewingHostedPeer, onParkForTabJump]
 	);
 
 	const handleJumpToTab = useCallback(
 		(node?: CrewGraphNode) => {
+			if (isViewingHostedPeer) return;
 			if (!activeTask?.maestroSessionId) {
 				notifyToast({
 					color: 'theme',
@@ -500,13 +642,9 @@ export function CrewStageView({
 				});
 				return;
 			}
-			useSessionStore.getState().setActiveSessionId(activeTask.maestroSessionId);
-			if (activeTask.maestroTabId) {
-				useTabStore.getState().selectTab(activeTask.maestroTabId);
-			}
-			onParkForTabJump?.();
+			handleJumpToSessionTab(activeTask.maestroSessionId, activeTask.maestroTabId ?? undefined);
 		},
-		[activeTask, onParkForTabJump]
+		[isViewingHostedPeer, activeTask, handleJumpToSessionTab]
 	);
 
 	const handleExport = useCallback(
@@ -586,12 +724,25 @@ export function CrewStageView({
 	}, [effectiveGraph?.sequenceSteps, boardFilterQuery, boardPersonaFilter]);
 
 	const handleRetry = useCallback(() => {
+		if (isViewingHostedPeer && selectedPeerId) {
+			void selectFederationPeer(selectedPeerId);
+			return;
+		}
 		if (activeTask && !sampleRunActive) {
 			void loadTaskGraph(activeTask.taskId, atStep);
 		} else {
 			void loadSnapshot();
 		}
-	}, [activeTask, sampleRunActive, loadTaskGraph, atStep, loadSnapshot]);
+	}, [
+		isViewingHostedPeer,
+		selectedPeerId,
+		selectFederationPeer,
+		activeTask,
+		sampleRunActive,
+		loadTaskGraph,
+		atStep,
+		loadSnapshot,
+	]);
 
 	const banterEnabled =
 		!isViewingHostedPeer && (settings?.defaultBanterLevel ?? 'playful') !== 'off';
@@ -626,7 +777,7 @@ export function CrewStageView({
 										<button
 											key={t.taskId}
 											type="button"
-											onClick={() => setSelectedTaskId(t.taskId)}
+											onClick={() => handleSelectTask(t.taskId)}
 											className="px-2.5 py-1 rounded border text-xs truncate max-w-[260px]"
 											style={{
 												backgroundColor: isActive ? theme.colors.accentDim : theme.colors.bgSidebar,
@@ -683,11 +834,15 @@ export function CrewStageView({
 								colorBlindMode={colorBlindMode}
 								task={activeTask}
 								graph={effectiveGraph}
-								onSelectNode={setSelectedNodeId}
-								onStageFixPrompt={!isViewingHostedPeer ? handleStageFixPrompt : undefined}
+								onSelectNode={handleSelectNode}
+								onStageFixPrompt={
+									!isViewingHostedPeer && !sampleRunActive ? handleStageFixPrompt : undefined
+								}
 								onCopyFixPrompt={handleCopyFixPrompt}
 								onInspectBoardStream={handleInspectBoardStream}
-								canStageFixInAgent={Boolean(targetFixSession) && !isViewingHostedPeer}
+								canStageFixInAgent={
+									Boolean(targetFixTabId) && !isViewingHostedPeer && !sampleRunActive
+								}
 							/>
 						</div>
 						{!sampleRunActive &&
@@ -967,15 +1122,15 @@ export function CrewStageView({
 					<CrewUmlDiagram
 						theme={theme}
 						colorBlindMode={colorBlindMode}
-						graph={effectiveGraph}
+						graph={diagramGraph}
 						view={diagramView}
 						onViewChange={setDiagramView}
-						selectedNodeId={selectedNodeId}
-						onSelectNode={setSelectedNodeId}
-						atStep={atStep}
-						onAtStepChange={setAtStep}
-						onExport={handleExport}
-						onJumpToTab={handleJumpToTab}
+						selectedNodeId={effectiveSelectedNodeId}
+						onSelectNode={handleSelectNode}
+						atStep={isViewingHostedPeer ? null : atStep}
+						onAtStepChange={isViewingHostedPeer ? handleHostedAtStepNoop : setAtStep}
+						onExport={isViewingHostedPeer ? undefined : handleExport}
+						onJumpToTab={isViewingHostedPeer ? undefined : handleJumpToTab}
 						onOpenDossier={isViewingHostedPeer ? undefined : onOpenDossier}
 						onStartSampleRun={isViewingHostedPeer ? undefined : handleStartSampleRun}
 						onRetry={handleRetry}
@@ -1018,7 +1173,7 @@ export function CrewStageView({
 							</div>
 							<button
 								type="button"
-								onClick={() => setSelectedNodeId(null)}
+								onClick={() => handleSelectNode(null)}
 								aria-label="Close slice detail drawer"
 								className="p-1 rounded"
 								style={{ color: theme.colors.textDim }}
@@ -1112,33 +1267,35 @@ export function CrewStageView({
 							)}
 						</div>
 
-						<div className="flex flex-wrap gap-2 pt-1">
-							<button
-								type="button"
-								onClick={() => handleJumpToTab(selectedNode)}
-								className="flex-1 px-2.5 py-1.5 rounded border text-xs font-medium"
-								style={{
-									backgroundColor: theme.colors.bgActivity,
-									borderColor: theme.colors.border,
-									color: theme.colors.textMain,
-								}}
-							>
-								Jump to Tab
-							</button>
-							{selectedNode.personaId && onOpenDossier && !isViewingHostedPeer && (
+						{!isViewingHostedPeer && (
+							<div className="flex flex-wrap gap-2 pt-1">
 								<button
 									type="button"
-									onClick={() => onOpenDossier(selectedNode.personaId!)}
-									className="flex-1 px-2.5 py-1.5 rounded text-xs font-medium"
+									onClick={() => handleJumpToTab(selectedNode)}
+									className="flex-1 px-2.5 py-1.5 rounded border text-xs font-medium"
 									style={{
-										backgroundColor: theme.colors.accent,
-										color: theme.colors.accentForeground,
+										backgroundColor: theme.colors.bgActivity,
+										borderColor: theme.colors.border,
+										color: theme.colors.textMain,
 									}}
 								>
-									Open Dossier
+									Jump to Tab
 								</button>
-							)}
-						</div>
+								{selectedNode.personaId && onOpenDossier && (
+									<button
+										type="button"
+										onClick={() => onOpenDossier(selectedNode.personaId!)}
+										className="flex-1 px-2.5 py-1.5 rounded text-xs font-medium"
+										style={{
+											backgroundColor: theme.colors.accent,
+											color: theme.colors.accentForeground,
+										}}
+									>
+										Open Dossier
+									</button>
+								)}
+							</div>
+						)}
 					</aside>
 				)}
 			</div>
@@ -1639,7 +1796,7 @@ export function CrewStageView({
 								onDismissPokeBubble={() => setActivePokeBubble(null)}
 								onDeskPoke={(profile) => void handleDeskPoke(profile)}
 								onOpenDossier={isViewingHostedPeer ? undefined : onOpenDossier}
-								onJumpToTab={handleJumpToSessionTab}
+								onJumpToTab={isViewingHostedPeer ? undefined : handleJumpToSessionTab}
 							/>
 						</div>
 					)}

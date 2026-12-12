@@ -28,8 +28,12 @@ import {
 import type { CrewAcceptanceAuthority } from '../../../shared/crew/types';
 import { redactCrewText } from '../dlp-redactor';
 import {
+	createSafeSqliteReadSnapshot,
 	isSqliteLockedOrBusy,
 	sanitizeUntrustedText,
+	sqliteSourceIdentityEquals,
+	statSqliteSourceIdentity,
+	type SqliteSourceFileIdentity,
 	validateSqliteDatabasePath,
 } from '../path-safety';
 
@@ -50,6 +54,12 @@ const MAX_IDENTITY_CHARS = 256;
 const MAX_AUTH_IDENTITY_CHARS = 128;
 /** Sentinel returned by SQL CASE when an identity column exceeds MAX_IDENTITY_CHARS. */
 const OVERSIZED_ID_SENTINEL = '__CREW_OVERSIZED_ID__';
+/** Internal sentinel for present-but-invalid enclave IDs (contains NUL so it can never match a caller enclave). */
+const INVALID_ENCLAVE_SENTINEL = '\u0000__invalid_enclave__\u0000';
+/** Control and bidi/zero-width characters that must never pass raw authorization checks. */
+const CONTROL_OR_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/;
+/** Bounded scan cap when streaming ordered rows to satisfy `rowLimit` after compartment filtering. */
+const MAX_COMPARTMENT_SCAN_ROWS = Math.max(SQLITE_MAX_QUERY_ROWS * 10, 10_000);
 /** Aggregate character budget for materialized display text per ledger snapshot (4 MiB). */
 const MAX_SNAPSHOT_TEXT_BUDGET_CHARS = 4 * 1024 * 1024;
 
@@ -289,7 +299,19 @@ export function resolveCrewConfigDir(configDirOverride?: string | null): string 
 }
 
 function isTeamRegulated(compliancePosture: unknown, enclaveId: unknown): boolean {
+	if (typeof compliancePosture === 'string' && CONTROL_OR_BIDI_RE.test(compliancePosture)) {
+		return true;
+	}
+	if (typeof enclaveId === 'string' && enclaveId.length > 0 && CONTROL_OR_BIDI_RE.test(enclaveId)) {
+		return true;
+	}
 	return isRegulatedEnclaveValues(compliancePosture, enclaveId, { posturePresent: true });
+}
+
+function isRawPostureRegulated(rawPosture: unknown): boolean {
+	if (typeof rawPosture !== 'string') return true;
+	if (CONTROL_OR_BIDI_RE.test(rawPosture)) return true;
+	return isRegulatedEnclaveValues(rawPosture, null, { posturePresent: true });
 }
 
 function safeCleanString(value: unknown, maxChars = 400): string {
@@ -365,6 +387,27 @@ function extractExactLedgerId(
 	return raw;
 }
 
+/**
+ * Extract an exact, unmodified enclave ID for compartment authorization.
+ * Returns `null` only for NULL/undefined or empty/ASCII-whitespace-only strings.
+ * Returns `INVALID_ENCLAVE_SENTINEL` for non-string, control/bidi-containing, or oversized values
+ * so callers fail closed without relying on display sanitization.
+ */
+function extractExactEnclaveId(value: unknown): string | null {
+	if (value === null || value === undefined) return null;
+	if (isOversizedId(value) || typeof value !== 'string') return INVALID_ENCLAVE_SENTINEL;
+	if (value.length === 0) return null;
+	if (CONTROL_OR_BIDI_RE.test(value)) return INVALID_ENCLAVE_SENTINEL;
+	if (value.trim().length === 0) return null;
+	const exact = extractExactLedgerId(value, MAX_AUTH_IDENTITY_CHARS);
+	return exact ?? INVALID_ENCLAVE_SENTINEL;
+}
+
+function formatDisplayEnclaveId(exactEnclaveId: string | null): string | null {
+	if (!exactEnclaveId || exactEnclaveId === INVALID_ENCLAVE_SENTINEL) return null;
+	return safeCleanString(exactEnclaveId, 128) || null;
+}
+
 function normalizeAcceptance(value: unknown): CrewAcceptanceAuthority | null {
 	if (typeof value !== 'string') return null;
 	const lowered = value.trim().toLowerCase();
@@ -385,7 +428,8 @@ export class CrewLedgerReader {
 	private readonly defaultMaxRows: number;
 
 	private db: Database.Database | null = null;
-	private openedFileIdentity: { path: string; dev: number; ino: number } | null = null;
+	private snapshotCleanup: (() => void) | null = null;
+	private openedFileIdentity: SqliteSourceFileIdentity | null = null;
 	private idleTimer: ReturnType<typeof setTimeout> | null = null;
 
 	constructor(options: CrewLedgerReaderOptions = {}) {
@@ -432,6 +476,14 @@ export class CrewLedgerReader {
 			}
 		} else {
 			this.openedFileIdentity = null;
+		}
+		if (this.snapshotCleanup) {
+			try {
+				this.snapshotCleanup();
+			} catch {
+				// Best-effort cleanup
+			}
+			this.snapshotCleanup = null;
 		}
 	}
 
@@ -519,34 +571,57 @@ export class CrewLedgerReader {
 
 		let db: Database.Database;
 		try {
-			const stat = fs.statSync(validation.resolvedPath);
-			const currentIdentity = {
-				path: validation.resolvedPath,
-				dev: stat.dev,
-				ino: stat.ino,
-			};
+			const currentIdentity = statSqliteSourceIdentity(validation.resolvedPath);
 			if (
 				this.db &&
 				this.db.open &&
-				(!this.openedFileIdentity ||
-					this.openedFileIdentity.path !== currentIdentity.path ||
-					this.openedFileIdentity.dev !== currentIdentity.dev ||
-					this.openedFileIdentity.ino !== currentIdentity.ino)
+				(!currentIdentity || !sqliteSourceIdentityEquals(this.openedFileIdentity, currentIdentity))
 			) {
-				// Underlying ledger.db was replaced or rotated; reopen cleanly so we never serve stale pages.
+				// Underlying ledger.db or its -wal sidecar changed/rotated; reopen cleanly from a fresh snapshot.
 				this.close();
 			}
 
 			if (!this.db || !this.db.open) {
-				db = new Database(validation.resolvedPath, {
-					readonly: true,
-					fileMustExist: true,
-					timeout: SQLITE_BUSY_TIMEOUT_MS,
+				const snap = createSafeSqliteReadSnapshot(this.ledgerPath, {
+					allowedRoot: this.allowedRoot,
+					probeExclusiveLock: (targetPath) => {
+						const probe = new Database(targetPath, {
+							readonly: true,
+							fileMustExist: true,
+							timeout: SQLITE_BUSY_TIMEOUT_MS,
+						});
+						try {
+							probe.pragma('user_version', { simple: true });
+						} finally {
+							probe.close();
+						}
+					},
 				});
-				db.pragma('query_only = ON');
-				db.pragma('temp_store = MEMORY');
+				if (!snap.ok) {
+					this.close();
+					if (snap.reason === 'missing') {
+						return makeEmpty('not-installed', null, snap.detail);
+					}
+					if (snap.reason === 'busy') {
+						return makeEmpty('busy', null, 'Crew ledger.db is busy or locked');
+					}
+					return makeEmpty('unsafe-path', null, snap.detail);
+				}
+				try {
+					db = new Database(snap.snapshotDbPath, {
+						readonly: true,
+						fileMustExist: true,
+						timeout: SQLITE_BUSY_TIMEOUT_MS,
+					});
+					db.pragma('query_only = ON');
+					db.pragma('temp_store = MEMORY');
+				} catch (openErr) {
+					snap.cleanup();
+					throw openErr;
+				}
 				this.db = db;
-				this.openedFileIdentity = currentIdentity;
+				this.snapshotCleanup = snap.cleanup;
+				this.openedFileIdentity = snap.sourceIdentity;
 			} else {
 				db = this.db;
 			}
@@ -633,15 +708,17 @@ export class CrewLedgerReader {
 				}
 
 				const sql = `SELECT
-					${tCols.has('team_id') ? boundedIdExpr('team_id', 'team_id') : "'' AS team_id"},
+					${tCols.has('team_id') ? boundedIdExpr('team_id', 'team_id', MAX_AUTH_IDENTITY_CHARS) : "'' AS team_id"},
 					${tCols.has('display_name') ? boundedTextExpr('display_name', 'display_name', 320) : "'' AS display_name"},
 					${tCols.has('compliance_posture') ? boundedTextExpr('compliance_posture', 'compliance_posture', 128) : "'commercial' AS compliance_posture"},
 					${tCols.has('member_persona_ids_json') ? boundedTextExpr('member_persona_ids_json', 'member_persona_ids_json', 16384) : "'[]' AS member_persona_ids_json"},
-					${tCols.has('enclave_id') ? boundedIdExpr('enclave_id', 'enclave_id') : 'NULL AS enclave_id'},
-					${tCols.has('workspace_hash') ? boundedIdExpr('workspace_hash', 'workspace_hash', 128) : 'NULL AS workspace_hash'}
+					${tCols.has('enclave_id') ? boundedIdExpr('enclave_id', 'enclave_id', MAX_AUTH_IDENTITY_CHARS) : 'NULL AS enclave_id'},
+					${tCols.has('workspace_hash') ? boundedIdExpr('workspace_hash', 'workspace_hash', MAX_AUTH_IDENTITY_CHARS) : 'NULL AS workspace_hash'}
 				FROM teams LIMIT ?`;
-				const rows = db.prepare(sql).all(rowLimit) as Array<Record<string, unknown>>;
-				for (const r of rows) {
+				const teamRows = db.prepare(sql).iterate(MAX_COMPARTMENT_SCAN_ROWS) as IterableIterator<
+					Record<string, unknown>
+				>;
+				for (const r of teamRows) {
 					if (
 						isOversizedId(r.team_id) ||
 						isOversizedId(r.enclave_id) ||
@@ -649,39 +726,48 @@ export class CrewLedgerReader {
 					) {
 						continue;
 					}
+					const rawTeamId = extractExactLedgerId(r.team_id, MAX_AUTH_IDENTITY_CHARS);
+					if (!rawTeamId) continue;
 					const rawPosture = tCols.has('compliance_posture') ? r.compliance_posture : 'commercial';
-					const posture = typeof rawPosture === 'string' ? safeCleanString(rawPosture, 64) : '';
 					const rawEnclaveId = tCols.has('enclave_id') ? r.enclave_id : null;
-					const enclaveId =
-						rawEnclaveId === null || rawEnclaveId === undefined
-							? null
-							: safeCleanString(rawEnclaveId, 128) || null;
+					const exactEnclaveId = tCols.has('enclave_id')
+						? extractExactEnclaveId(rawEnclaveId)
+						: null;
 					const teamWsHash =
 						typeof r.workspace_hash === 'string' && r.workspace_hash.trim()
 							? safeCleanString(r.workspace_hash, 64).toLowerCase().slice(0, 16)
 							: '';
+					const regulated = isTeamRegulated(rawPosture, rawEnclaveId) || exactEnclaveId !== null;
+					const policy = {
+						isRegulated: regulated,
+						enclaveId: exactEnclaveId,
+						workspaceHash: teamWsHash,
+					};
+					// Key policy caches strictly on exact raw ledger IDs (never display-normalized strings).
+					teamPolicyCache.set(rawTeamId, policy);
+					teamPolicyBySlugCache.set(rawTeamId.toLowerCase(), policy);
+
+					// Compartment authorization using exact raw enclave ID before display formatting
+					const permitted =
+						activeEnclaveId === null
+							? !regulated
+							: exactEnclaveId !== INVALID_ENCLAVE_SENTINEL && exactEnclaveId === activeEnclaveId;
+					const displayTeamId = safeCleanString(rawTeamId, 128);
+					const displayName = safeCleanString(r.display_name, 160);
+					const posture = typeof rawPosture === 'string' ? safeCleanString(rawPosture, 64) : '';
 					const team: CrewLedgerTeamRow = {
-						teamId: safeCleanString(r.team_id, 128),
-						displayName: safeCleanString(r.display_name, 160),
+						teamId: displayTeamId,
+						displayName,
 						compliancePosture: posture,
-						enclaveId,
-						isRegulated: isTeamRegulated(rawPosture, rawEnclaveId),
+						enclaveId: formatDisplayEnclaveId(exactEnclaveId),
+						isRegulated: regulated,
 						memberPersonaIds: parseJsonStringArray(r.member_persona_ids_json),
 					};
 					if (!consumeTextBudget(team.teamId.length + team.displayName.length)) break;
-					teamsById.set(team.teamId, team);
-					const policy = {
-						isRegulated: team.isRegulated,
-						enclaveId: team.enclaveId,
-						workspaceHash: teamWsHash,
-					};
-					teamPolicyCache.set(team.teamId, policy);
-					teamPolicyBySlugCache.set(team.teamId.toLowerCase(), policy);
-					// Compartment filter for teams list as well
-					if (activeEnclaveId === null) {
-						if (!team.isRegulated) teams.push(team);
-					} else if (team.enclaveId === activeEnclaveId) {
+					teamsById.set(rawTeamId, team);
+					if (permitted) {
 						teams.push(team);
+						if (teams.length >= rowLimit) break;
 					}
 				}
 			}
@@ -692,8 +778,8 @@ export class CrewLedgerReader {
 					? db.prepare(
 							`SELECT
 								${tCols.has('compliance_posture') ? boundedTextExpr('compliance_posture', 'compliance_posture', 128) : "'commercial' AS compliance_posture"},
-								${tCols.has('enclave_id') ? boundedIdExpr('enclave_id', 'enclave_id') : 'NULL AS enclave_id'},
-								${tCols.has('workspace_hash') ? boundedIdExpr('workspace_hash', 'workspace_hash', 128) : 'NULL AS workspace_hash'}
+								${tCols.has('enclave_id') ? boundedIdExpr('enclave_id', 'enclave_id', MAX_AUTH_IDENTITY_CHARS) : 'NULL AS enclave_id'},
+								${tCols.has('workspace_hash') ? boundedIdExpr('workspace_hash', 'workspace_hash', MAX_AUTH_IDENTITY_CHARS) : 'NULL AS workspace_hash'}
 							FROM teams WHERE team_id = ? LIMIT 1`
 						)
 					: null;
@@ -715,17 +801,14 @@ export class CrewLedgerReader {
 				}
 				const rawPosture = tCols.has('compliance_posture') ? r.compliance_posture : 'commercial';
 				const rawEnclaveId = tCols.has('enclave_id') ? r.enclave_id : null;
-				const enclaveId =
-					rawEnclaveId === null || rawEnclaveId === undefined
-						? null
-						: safeCleanString(rawEnclaveId, 128) || null;
+				const exactEnclaveId = tCols.has('enclave_id') ? extractExactEnclaveId(rawEnclaveId) : null;
 				const teamWsHash =
 					typeof r.workspace_hash === 'string' && r.workspace_hash.trim()
 						? safeCleanString(r.workspace_hash, 64).toLowerCase().slice(0, 16)
 						: '';
 				const policy = {
-					isRegulated: isTeamRegulated(rawPosture, rawEnclaveId),
-					enclaveId,
+					isRegulated: isTeamRegulated(rawPosture, rawEnclaveId) || exactEnclaveId !== null,
+					enclaveId: exactEnclaveId,
 					workspaceHash: teamWsHash,
 				};
 				teamPolicyCache.set(teamId, policy);
@@ -742,8 +825,8 @@ export class CrewLedgerReader {
 					? db.prepare(
 							`SELECT
 								${tCols.has('compliance_posture') ? boundedTextExpr('compliance_posture', 'compliance_posture', 128) : "'commercial' AS compliance_posture"},
-								${tCols.has('enclave_id') ? boundedIdExpr('enclave_id', 'enclave_id') : 'NULL AS enclave_id'},
-								${tCols.has('workspace_hash') ? boundedIdExpr('workspace_hash', 'workspace_hash', 128) : 'NULL AS workspace_hash'}
+								${tCols.has('enclave_id') ? boundedIdExpr('enclave_id', 'enclave_id', MAX_AUTH_IDENTITY_CHARS) : 'NULL AS enclave_id'},
+								${tCols.has('workspace_hash') ? boundedIdExpr('workspace_hash', 'workspace_hash', MAX_AUTH_IDENTITY_CHARS) : 'NULL AS workspace_hash'}
 							FROM teams WHERE ${slugMatchClauses.join(' OR ')} LIMIT 1`
 						)
 					: null;
@@ -770,17 +853,14 @@ export class CrewLedgerReader {
 				}
 				const rawPosture = tCols.has('compliance_posture') ? r.compliance_posture : 'commercial';
 				const rawEnclaveId = tCols.has('enclave_id') ? r.enclave_id : null;
-				const enclaveId =
-					rawEnclaveId === null || rawEnclaveId === undefined
-						? null
-						: safeCleanString(rawEnclaveId, 128) || null;
+				const exactEnclaveId = tCols.has('enclave_id') ? extractExactEnclaveId(rawEnclaveId) : null;
 				const teamWsHash =
 					typeof r.workspace_hash === 'string' && r.workspace_hash.trim()
 						? safeCleanString(r.workspace_hash, 64).toLowerCase().slice(0, 16)
 						: '';
 				const policy = {
-					isRegulated: isTeamRegulated(rawPosture, rawEnclaveId),
-					enclaveId,
+					isRegulated: isTeamRegulated(rawPosture, rawEnclaveId) || exactEnclaveId !== null,
+					enclaveId: exactEnclaveId,
 					workspaceHash: teamWsHash,
 				};
 				teamPolicyBySlugCache.set(lowered, policy);
@@ -802,7 +882,9 @@ export class CrewLedgerReader {
 					${tCols.has('enclave_id') ? boundedIdExpr('enclave_id', 'enclave_id', MAX_AUTH_IDENTITY_CHARS) : 'NULL AS enclave_id'}
 				FROM teams
 				WHERE workspace_hash IS NOT NULL AND TRIM(CAST(workspace_hash AS TEXT)) <> ''`;
-				const teamWsRows = db.prepare(teamWsSql).all() as Array<Record<string, unknown>>;
+				const teamWsRows = db.prepare(teamWsSql).iterate() as IterableIterator<
+					Record<string, unknown>
+				>;
 				for (const tr of teamWsRows) {
 					if (isOversizedId(tr.workspace_hash)) continue;
 					const teamWsHash =
@@ -816,14 +898,16 @@ export class CrewLedgerReader {
 					}
 					const rawPosture = tCols.has('compliance_posture') ? tr.compliance_posture : 'commercial';
 					const rawEnclaveId = tCols.has('enclave_id') ? tr.enclave_id : null;
-					const teamEnclaveId =
-						rawEnclaveId === null || rawEnclaveId === undefined
-							? null
-							: typeof rawEnclaveId === 'string'
-								? extractExactLedgerId(rawEnclaveId, MAX_AUTH_IDENTITY_CHARS)
-								: '__invalid_enclave__';
+					const teamEnclaveId = tCols.has('enclave_id')
+						? extractExactEnclaveId(rawEnclaveId)
+						: null;
 					const regulated = isTeamRegulated(rawPosture, rawEnclaveId) || teamEnclaveId !== null;
-					if (regulated && (activeEnclaveId === null || teamEnclaveId !== activeEnclaveId)) {
+					if (
+						regulated &&
+						(activeEnclaveId === null ||
+							teamEnclaveId === INVALID_ENCLAVE_SENTINEL ||
+							teamEnclaveId !== activeEnclaveId)
+					) {
 						withheldRegulatedWorkspaceHashSet.add(teamWsHash);
 					}
 				}
@@ -857,7 +941,9 @@ export class CrewLedgerReader {
 						${eCols.has('compliance_regime') ? boundedTextExpr('compliance_regime', 'compliance_regime', 128) : 'NULL AS compliance_regime'}
 					FROM efforts
 					WHERE ${effortCompartmentWhere.join(' OR ')}`;
-					const wsRows = db.prepare(uncappedWsSql).all() as Array<Record<string, unknown>>;
+					const wsRows = db.prepare(uncappedWsSql).iterate() as IterableIterator<
+						Record<string, unknown>
+					>;
 					for (const wr of wsRows) {
 						if (isOversizedId(wr.workspace_hash)) continue;
 						const explicitWsHash =
@@ -884,21 +970,18 @@ export class CrewLedgerReader {
 							continue;
 						}
 
-						const rowEnclaveId =
-							eCols.has('enclave_id') && wr.enclave_id !== null && wr.enclave_id !== undefined
-								? typeof wr.enclave_id === 'string'
-									? safeCleanString(wr.enclave_id, 128) || null
-									: '__invalid_enclave__'
-								: null;
+						const rowEnclaveId = eCols.has('enclave_id')
+							? extractExactEnclaveId(wr.enclave_id)
+							: null;
 						const rowPostureRegulated =
 							(eCols.has('compliance_posture') &&
 								wr.compliance_posture !== null &&
 								wr.compliance_posture !== undefined &&
-								isRegulatedEnclaveValues(wr.compliance_posture, null, { posturePresent: true })) ||
+								isRawPostureRegulated(wr.compliance_posture)) ||
 							(eCols.has('compliance_regime') &&
 								wr.compliance_regime !== null &&
 								wr.compliance_regime !== undefined &&
-								isRegulatedEnclaveValues(wr.compliance_regime, null, { posturePresent: true }));
+								isRawPostureRegulated(wr.compliance_regime));
 
 						if (teamPolicy?.enclaveId && rowEnclaveId && teamPolicy.enclaveId !== rowEnclaveId) {
 							withheldRegulatedWorkspaceHashSet.add(resolvedWsHash);
@@ -907,7 +990,12 @@ export class CrewLedgerReader {
 						const effortEnclaveId = rowEnclaveId ?? teamPolicy?.enclaveId ?? null;
 						const regulated =
 							Boolean(teamPolicy?.isRegulated) || rowPostureRegulated || effortEnclaveId !== null;
-						if (regulated && (activeEnclaveId === null || effortEnclaveId !== activeEnclaveId)) {
+						if (
+							regulated &&
+							(activeEnclaveId === null ||
+								effortEnclaveId === INVALID_ENCLAVE_SENTINEL ||
+								effortEnclaveId !== activeEnclaveId)
+						) {
 							withheldRegulatedWorkspaceHashSet.add(resolvedWsHash);
 						}
 					}
@@ -939,8 +1027,10 @@ export class CrewLedgerReader {
 					${eCols.has('created_at_ms') ? 'created_at_ms' : '0 AS created_at_ms'},
 					${eCols.has('updated_at_ms') ? 'updated_at_ms' : '0 AS updated_at_ms'}
 				FROM efforts ORDER BY updated_at_ms DESC LIMIT ?`;
-				const rows = db.prepare(sql).all(rowLimit) as Array<Record<string, unknown>>;
-				for (const r of rows) {
+				const effortRows = db.prepare(sql).iterate(MAX_COMPARTMENT_SCAN_ROWS) as IterableIterator<
+					Record<string, unknown>
+				>;
+				for (const r of effortRows) {
 					if (
 						isOversizedId(r.effort_id) ||
 						isOversizedId(r.team_id) ||
@@ -983,21 +1073,16 @@ export class CrewLedgerReader {
 						continue;
 					}
 
-					const rowEnclaveId =
-						eCols.has('enclave_id') && r.enclave_id !== null && r.enclave_id !== undefined
-							? typeof r.enclave_id === 'string'
-								? safeCleanString(r.enclave_id, 128) || null
-								: '__invalid_enclave__'
-							: null;
+					const rowEnclaveId = eCols.has('enclave_id') ? extractExactEnclaveId(r.enclave_id) : null;
 					const rowPostureRegulated =
 						(eCols.has('compliance_posture') &&
 							r.compliance_posture !== null &&
 							r.compliance_posture !== undefined &&
-							isRegulatedEnclaveValues(r.compliance_posture, null, { posturePresent: true })) ||
+							isRawPostureRegulated(r.compliance_posture)) ||
 						(eCols.has('compliance_regime') &&
 							r.compliance_regime !== null &&
 							r.compliance_regime !== undefined &&
-							isRegulatedEnclaveValues(r.compliance_regime, null, { posturePresent: true }));
+							isRawPostureRegulated(r.compliance_regime));
 
 					// Reject contradictory team vs row enclave tags fail-closed
 					if (teamPolicy?.enclaveId && rowEnclaveId && teamPolicy.enclaveId !== rowEnclaveId) {
@@ -1021,7 +1106,10 @@ export class CrewLedgerReader {
 							}
 							continue;
 						}
-					} else if (effortEnclaveId !== activeEnclaveId) {
+					} else if (
+						effortEnclaveId === INVALID_ENCLAVE_SENTINEL ||
+						effortEnclaveId !== activeEnclaveId
+					) {
 						if (regulated) {
 							regulatedEffortsWithheldCount += 1;
 							if (workspaceHashResolved) {
@@ -1073,10 +1161,11 @@ export class CrewLedgerReader {
 								? null
 								: safeCleanString(r.latest_release_verdict, 64) || null,
 						teamId,
-						enclaveId: effortEnclaveId,
+						enclaveId: formatDisplayEnclaveId(effortEnclaveId),
 						createdAtMs: parseTimestampMs(r.created_at_ms),
 						updatedAtMs: parseTimestampMs(r.updated_at_ms),
 					});
+					if (efforts.length >= rowLimit) break;
 				}
 			}
 
@@ -1122,9 +1211,9 @@ export class CrewLedgerReader {
 				}
 
 				if (cols.has('enclave_id') && row.enclave_id !== null && row.enclave_id !== undefined) {
-					if (isOversizedId(row.enclave_id) || typeof row.enclave_id !== 'string') return false;
-					const rowEnc = safeCleanString(row.enclave_id, 128);
-					if (rowEnc.length > 0) {
+					const rowEnc = extractExactEnclaveId(row.enclave_id);
+					if (rowEnc === INVALID_ENCLAVE_SENTINEL) return false;
+					if (rowEnc !== null) {
 						hasExplicitTag = true;
 						if (activeEnclaveId === null || rowEnc !== activeEnclaveId) return false;
 						hasPositiveEnclaveMatch = true;
@@ -1134,12 +1223,11 @@ export class CrewLedgerReader {
 				for (const postureCol of ['compliance_posture', 'compliance_regime'] as const) {
 					if (cols.has(postureCol) && row[postureCol] !== null && row[postureCol] !== undefined) {
 						if (typeof row[postureCol] !== 'string') return false;
-						const postureVal = safeCleanString(row[postureCol], 64);
-						if (postureVal.length > 0) {
+						const rawPosture = row[postureCol];
+						if (rawPosture.length > 0) {
 							hasExplicitTag = true;
-							const rowRegulated = isRegulatedEnclaveValues(postureVal, null, {
-								posturePresent: true,
-							});
+							if (CONTROL_OR_BIDI_RE.test(rawPosture)) return false;
+							const rowRegulated = isRawPostureRegulated(rawPosture);
 							if (activeEnclaveId === null && rowRegulated) return false;
 						}
 					}
@@ -1171,8 +1259,10 @@ export class CrewLedgerReader {
 					${rCols.has('exit_code') ? 'exit_code' : 'NULL AS exit_code'},
 					${rCols.has('workflow_mode') ? "COALESCE(SUBSTR(CAST(workflow_mode AS TEXT), 1, 32), 'standard') AS workflow_mode" : "'standard' AS workflow_mode"}
 				FROM runs ORDER BY started_at_ms DESC LIMIT ?`;
-				const rows = db.prepare(sql).all(rowLimit) as Array<Record<string, unknown>>;
-				for (const r of rows) {
+				const runRows = db.prepare(sql).iterate(MAX_COMPARTMENT_SCAN_ROWS) as IterableIterator<
+					Record<string, unknown>
+				>;
+				for (const r of runRows) {
 					if (
 						isOversizedId(r.run_id) ||
 						isOversizedId(r.effort_id) ||
@@ -1200,6 +1290,7 @@ export class CrewLedgerReader {
 						exitCode: toNullableFiniteNumber(r.exit_code),
 						workflowMode: String(r.workflow_mode).toLowerCase() === 'fast' ? 'fast' : 'standard',
 					});
+					if (runs.length >= rowLimit) break;
 				}
 			}
 
@@ -1215,12 +1306,15 @@ export class CrewLedgerReader {
 					canJoinRuns && rCols.has('workflow_mode')
 						? "COALESCE(SUBSTR(CAST(r.workflow_mode AS TEXT), 1, 32), 'standard')"
 						: "'standard'";
-				const sliceExpr =
-					canJoinRuns && rCols.has('slice_id')
-						? boundedIdExpr('r.slice_id', 'slice_id')
+				const rawSliceSql =
+					canJoinRuns && rCols.has('slice_id') && sCols.has('slice_id')
+						? "CASE WHEN s.slice_id IS NOT NULL AND TRIM(CAST(s.slice_id AS TEXT)) <> '' THEN s.slice_id ELSE r.slice_id END"
 						: sCols.has('slice_id')
-							? boundedIdExpr('s.slice_id', 'slice_id')
-							: 'NULL AS slice_id';
+							? 's.slice_id'
+							: canJoinRuns && rCols.has('slice_id')
+								? 'r.slice_id'
+								: null;
+				const sliceExpr = rawSliceSql ? boundedIdExpr(rawSliceSql, 'slice_id') : 'NULL AS slice_id';
 
 				const whereConditions = [`${workflowExpr} != 'fast'`];
 				const statParams: unknown[] = [];
@@ -1228,7 +1322,7 @@ export class CrewLedgerReader {
 					whereConditions.push('s.created_at_ms >= ?');
 					statParams.push(options.sinceMs);
 				}
-				statParams.push(rowLimit);
+				statParams.push(MAX_COMPARTMENT_SCAN_ROWS);
 
 				const sql = `SELECT
 					${sCols.has('stat_id') ? 's.stat_id' : '0 AS stat_id'},
@@ -1265,8 +1359,10 @@ export class CrewLedgerReader {
 				ORDER BY ${sCols.has('created_at_ms') ? 's.created_at_ms DESC' : 's.stat_id DESC'}
 				LIMIT ?`;
 
-				const rows = db.prepare(sql).all(...statParams) as Array<Record<string, unknown>>;
-				for (const r of rows) {
+				const statRows = db.prepare(sql).iterate(...statParams) as IterableIterator<
+					Record<string, unknown>
+				>;
+				for (const r of statRows) {
 					if (
 						isOversizedId(r.effort_id) ||
 						isOversizedId(r.run_id) ||
@@ -1332,6 +1428,7 @@ export class CrewLedgerReader {
 						openCriticalRisks: toFiniteNumber(r.open_critical_risks),
 						createdAtMs: parseTimestampMs(r.created_at_ms),
 					});
+					if (personaRunStats.length >= rowLimit) break;
 				}
 			}
 
@@ -1353,8 +1450,10 @@ export class CrewLedgerReader {
 					${fCols.has('compliance_regime') ? boundedTextExpr('compliance_regime', 'compliance_regime', 128) : 'NULL AS compliance_regime'},
 					${fCols.has('created_at_ms') ? 'created_at_ms' : '0 AS created_at_ms'}
 				FROM fast_runs ORDER BY created_at_ms DESC LIMIT ?`;
-				const rows = db.prepare(sql).all(rowLimit) as Array<Record<string, unknown>>;
-				for (const r of rows) {
+				const fastRunRows = db.prepare(sql).iterate(MAX_COMPARTMENT_SCAN_ROWS) as IterableIterator<
+					Record<string, unknown>
+				>;
+				for (const r of fastRunRows) {
 					if (
 						isOversizedId(r.fast_run_id) ||
 						isOversizedId(r.effort_id) ||
@@ -1375,6 +1474,7 @@ export class CrewLedgerReader {
 						budgetSpentUsd: toNullableFiniteNumber(r.budget_spent_usd),
 						createdAtMs: parseTimestampMs(r.created_at_ms),
 					});
+					if (fastRuns.length >= rowLimit) break;
 				}
 			}
 
@@ -1394,14 +1494,16 @@ export class CrewLedgerReader {
 					${cCols.has('est_budget_saved_usd') ? 'est_budget_saved_usd' : '0.0 AS est_budget_saved_usd'},
 					${cCols.has('tokens_used') ? 'tokens_used' : '0 AS tokens_used'},
 					${cCols.has('status') ? boundedTextExpr('status', 'status', 64) : "'pending' AS status"},
-					${cCols.has('team_id') ? boundedIdExpr('team_id', 'team_id') : 'NULL AS team_id'},
-					${cCols.has('enclave_id') ? boundedIdExpr('enclave_id', 'enclave_id') : 'NULL AS enclave_id'},
+					${cCols.has('team_id') ? boundedIdExpr('team_id', 'team_id', MAX_AUTH_IDENTITY_CHARS) : 'NULL AS team_id'},
+					${cCols.has('enclave_id') ? boundedIdExpr('enclave_id', 'enclave_id', MAX_AUTH_IDENTITY_CHARS) : 'NULL AS enclave_id'},
 					${cCols.has('compliance_posture') ? boundedTextExpr('compliance_posture', 'compliance_posture', 128) : 'NULL AS compliance_posture'},
 					${cCols.has('compliance_regime') ? boundedTextExpr('compliance_regime', 'compliance_regime', 128) : 'NULL AS compliance_regime'},
 					${cCols.has('created_at') ? 'created_at' : cCols.has('created_at_ms') ? 'created_at_ms AS created_at' : '0 AS created_at'}
 				FROM team_contributions LIMIT ?`;
-				const rows = db.prepare(sql).all(rowLimit) as Array<Record<string, unknown>>;
-				for (const r of rows) {
+				const contribRows = db.prepare(sql).iterate(MAX_COMPARTMENT_SCAN_ROWS) as IterableIterator<
+					Record<string, unknown>
+				>;
+				for (const r of contribRows) {
 					if (
 						isOversizedId(r.contrib_id) ||
 						isOversizedId(r.from_team_slug) ||
@@ -1409,12 +1511,23 @@ export class CrewLedgerReader {
 					) {
 						continue;
 					}
+					const rawToEffortId =
+						r.to_effort_id === null || r.to_effort_id === undefined
+							? null
+							: extractExactLedgerId(r.to_effort_id, MAX_AUTH_IDENTITY_CHARS);
+					if (r.to_effort_id !== null && r.to_effort_id !== undefined && !rawToEffortId) {
+						continue;
+					}
+					const rawFromTeamSlug =
+						r.from_team_slug === null || r.from_team_slug === undefined
+							? ''
+							: (extractExactLedgerId(r.from_team_slug, MAX_AUTH_IDENTITY_CHARS) ?? '');
 					const toEffortId =
-						r.to_effort_id === null ? null : safeCleanString(r.to_effort_id, 128) || null;
-					const fromTeamSlug = safeCleanString(r.from_team_slug, 128);
+						rawToEffortId === null ? null : safeCleanString(rawToEffortId, 128) || null;
+					const fromTeamSlug = safeCleanString(rawFromTeamSlug, 128);
 
 					// Check destination effort & any explicit compartment columns on the contribution row
-					if (toEffortId !== null) {
+					if (rawToEffortId !== null) {
 						if (!isCompartmentRowPermitted(r, cCols, 'to_effort_id')) continue;
 					} else {
 						// Unlinked contribution (to_effort_id IS NULL):
@@ -1422,9 +1535,7 @@ export class CrewLedgerReader {
 						// AND the source team also belongs to activeEnclaveId.
 						if (activeEnclaveId !== null) {
 							const hasExplicitMatchingEnclave =
-								cCols.has('enclave_id') &&
-								typeof r.enclave_id === 'string' &&
-								safeCleanString(r.enclave_id, 128) === activeEnclaveId;
+								cCols.has('enclave_id') && extractExactEnclaveId(r.enclave_id) === activeEnclaveId;
 							if (!hasExplicitMatchingEnclave) continue;
 							if (!isCompartmentRowPermitted(r, cCols, 'to_effort_id')) continue;
 						} else if (!isCompartmentRowPermitted(r, cCols, 'to_effort_id')) {
@@ -1432,9 +1543,11 @@ export class CrewLedgerReader {
 						}
 					}
 
-					// Check source team compartment (uncapped lookup, fail closed on regulated/unknown source)
+					// Check source team compartment (uncapped lookup using exact raw team slug/ID, fail closed)
 					if (hasTeamsTable) {
-						const sourceTeam = fromTeamSlug ? resolveTeamPolicyBySlugOrId(fromTeamSlug) : null;
+						const sourceTeam = rawFromTeamSlug
+							? resolveTeamPolicyBySlugOrId(rawFromTeamSlug)
+							: null;
 						if (sourceTeam !== null) {
 							if (activeEnclaveId === null) {
 								if (sourceTeam.isRegulated) continue;
@@ -1473,6 +1586,7 @@ export class CrewLedgerReader {
 						status,
 						createdAtMs: parseTimestampMs(r.created_at),
 					});
+					if (teamContributions.length >= rowLimit) break;
 				}
 			}
 
@@ -1493,8 +1607,10 @@ export class CrewLedgerReader {
 					${dCols.has('compliance_regime') ? boundedTextExpr('compliance_regime', 'compliance_regime', 128) : 'NULL AS compliance_regime'},
 					${dCols.has('updated_at') ? 'updated_at' : dCols.has('updated_at_ms') ? 'updated_at_ms AS updated_at' : '0 AS updated_at'}
 				FROM canon_decisions LIMIT ?`;
-				const rows = db.prepare(sql).all(rowLimit) as Array<Record<string, unknown>>;
-				for (const r of rows) {
+				const canonRows = db.prepare(sql).iterate(MAX_COMPARTMENT_SCAN_ROWS) as IterableIterator<
+					Record<string, unknown>
+				>;
+				for (const r of canonRows) {
 					if (isOversizedId(r.canon_id)) continue;
 					if (!isCompartmentRowPermitted(r, dCols)) continue;
 					const title = safeCleanString(r.title, 200);
@@ -1508,6 +1624,7 @@ export class CrewLedgerReader {
 						status: safeCleanString(r.status, 64),
 						updatedAtMs: parseTimestampMs(r.updated_at),
 					});
+					if (canonDecisions.length >= rowLimit) break;
 				}
 			}
 
@@ -1526,8 +1643,10 @@ export class CrewLedgerReader {
 					${relCols.has('notes') ? boundedTextExpr('notes', 'notes', 640) : "'' AS notes"},
 					${relCols.has('created_at_ms') ? 'created_at_ms' : '0 AS created_at_ms'}
 				FROM effort_releases ORDER BY created_at_ms DESC LIMIT ?`;
-				const rows = db.prepare(sql).all(rowLimit) as Array<Record<string, unknown>>;
-				for (const r of rows) {
+				const releaseRows = db.prepare(sql).iterate(MAX_COMPARTMENT_SCAN_ROWS) as IterableIterator<
+					Record<string, unknown>
+				>;
+				for (const r of releaseRows) {
 					if (isOversizedId(r.release_id) || isOversizedId(r.effort_id)) continue;
 					const rawEffortId = extractExactLedgerId(r.effort_id, MAX_AUTH_IDENTITY_CHARS);
 					if (!isEffortPermitted(rawEffortId)) continue;
@@ -1545,6 +1664,7 @@ export class CrewLedgerReader {
 						notes,
 						createdAtMs: parseTimestampMs(r.created_at_ms),
 					});
+					if (effortReleases.length >= rowLimit) break;
 				}
 			}
 
@@ -1576,8 +1696,10 @@ export class CrewLedgerReader {
 					${hCols.has('compliance_regime') ? boundedTextExpr('compliance_regime', 'compliance_regime', 128) : 'NULL AS compliance_regime'},
 					${hCols.has('updated_at_ms') ? 'updated_at_ms' : '0 AS updated_at_ms'}
 				FROM harness_sessions_cache ORDER BY updated_at_ms DESC LIMIT ?`;
-				const rows = db.prepare(sql).all(rowLimit) as Array<Record<string, unknown>>;
-				for (const r of rows) {
+				const sessionRows = db.prepare(sql).iterate(MAX_COMPARTMENT_SCAN_ROWS) as IterableIterator<
+					Record<string, unknown>
+				>;
+				for (const r of sessionRows) {
 					if (isOversizedId(r.session_key) || isOversizedId(r.workspace_hash)) continue;
 					if (!isCompartmentRowPermitted(r, hCols)) continue;
 					const rawLabel = safeCleanString(r.workspace_label, 120);
@@ -1588,13 +1710,27 @@ export class CrewLedgerReader {
 					const displayEffortId = exactEffortId
 						? safeCleanString(exactEffortId, 128) || null
 						: null;
+					const hasRawWsHash =
+						r.workspace_hash !== null &&
+						r.workspace_hash !== undefined &&
+						(typeof r.workspace_hash !== 'string' || r.workspace_hash.trim().length > 0);
 					const rawWsHash =
 						r.workspace_hash === null || r.workspace_hash === undefined
 							? null
 							: safeCleanString(r.workspace_hash, 64) || null;
+					if (hasRawWsHash && !rawWsHash) continue;
 					const resolvedWsHash =
 						rawWsHash ??
 						(exactEffortId ? (rawEffortWorkspaceHashById.get(exactEffortId) ?? null) : null);
+					const normalizedResolvedWsHash = resolvedWsHash
+						? resolvedWsHash.toLowerCase().slice(0, 16)
+						: null;
+					if (
+						normalizedResolvedWsHash &&
+						withheldRegulatedWorkspaceHashSet.has(normalizedResolvedWsHash)
+					) {
+						continue;
+					}
 					if (!consumeTextBudget(rawLabel.length + 128)) break;
 					harnessSessionsCache.push({
 						sessionKey: safeCleanString(r.session_key, 160),
@@ -1610,6 +1746,7 @@ export class CrewLedgerReader {
 						costUsd: toNullableFiniteNumber(r.cost_usd),
 						updatedAtMs: parseTimestampMs(r.updated_at_ms),
 					});
+					if (harnessSessionsCache.length >= rowLimit) break;
 				}
 			}
 

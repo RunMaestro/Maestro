@@ -54,7 +54,7 @@ describe('live-model-efficacy-synthesizer & in_progress contract', () => {
 				handle: 'arch-quality',
 				role: 'decompose',
 				kind: 'worker',
-				ownedPaths: ['shared'],
+				ownedPaths: ['shared/architecture'],
 				checkerHandle: null,
 			},
 		],
@@ -754,5 +754,162 @@ Roster: @worker-alpha implement @worker-beta implement
 		expect(over200Runs).toHaveLength(1);
 		expect(over200Runs[0].outcome).toBe('failed');
 		expect(over200Runs[0].success).toBe(false);
+	});
+
+	it('assigns session telemetry by best temporal match quality across candidate boards rather than directory-name order', () => {
+		const sessionStart = Date.parse('2026-12-10T18:00:00.000Z');
+		const sessionEnd = Date.parse('2026-12-10T18:30:00.000Z');
+		const sharedSession: CrewRawSessionRecord = {
+			sessionKey: 'claude:overlap-owner-check',
+			harness: 'claude',
+			project: 'GattDamn',
+			workspaceHash: wsHash.slice(0, 16),
+			model: 'claude-sonnet-4-6',
+			turns: 12,
+			inputTokens: 100_000,
+			outputTokens: 20_000,
+			cacheReadTokens: 50_000,
+			costUsd: 2.5,
+			agentComputeMs: 120_000,
+			wallClockMs: 180_000,
+			startedAtMs: sessionStart,
+			endedAtMs: sessionEnd,
+			mtimeMs: sessionEnd,
+			personas: ['neckbeard'],
+		};
+
+		// Board `a-distant` comes first alphabetically but is 4 hours away from the session
+		const boardA = parseBoardMarkdown(
+			[
+				'<!-- crew-board:v1 flashmob=a-distant -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @worker-a implement @verifier-1 verify',
+				'<!-- /post -->',
+				'<!-- post 2 from=coordinator to=worker-a -->',
+				'You own: src/a.ts',
+				'<!-- /post -->',
+				'<!-- post 3 from=coordinator to=verifier-1 -->',
+				'Check these workers: worker-a',
+				'<!-- /post -->',
+				'<!-- post 4 from=verifier-1 to=worker-a -->',
+				'APPROVED',
+				'<!-- /post -->',
+			].join('\n'),
+			{
+				fallbackSlug: 'a-distant',
+				createdAtMs: sessionEnd + 4 * 60 * 60 * 1000,
+				updatedAtMs: sessionEnd + 4 * 60 * 60 * 1000 + 10 * 60 * 1000,
+			}
+		);
+
+		// Board `b-overlapping` comes second alphabetically but directly overlaps the session
+		const boardB = parseBoardMarkdown(
+			[
+				'<!-- crew-board:v1 flashmob=b-overlapping -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @worker-b implement @verifier-1 verify',
+				'<!-- /post -->',
+				'<!-- post 2 from=coordinator to=worker-b -->',
+				'You own: src/b.ts',
+				'<!-- /post -->',
+				'<!-- post 3 from=coordinator to=verifier-1 -->',
+				'Check these workers: worker-b',
+				'<!-- /post -->',
+				'<!-- post 4 from=verifier-1 to=worker-b -->',
+				'APPROVED',
+				'<!-- /post -->',
+			].join('\n'),
+			{
+				fallbackSlug: 'b-overlapping',
+				createdAtMs: sessionStart + 5 * 60 * 1000,
+				updatedAtMs: sessionEnd - 5 * 60 * 1000,
+			}
+		);
+
+		const runs = synthesizeLiveModelRuns({
+			existingRuns: [],
+			workspaces: [{ workspaceHash: wsHash, workspaceLabel: 'GattDamn', boards: [boardA, boardB] }],
+			sessions: [sharedSession],
+			nowMs: sessionEnd + 5 * 60 * 60 * 1000,
+		});
+		expect(runs).toHaveLength(2);
+		const runA = runs.find((r) => r.runId.includes(':a-distant:'));
+		const runB = runs.find((r) => r.runId.includes(':b-overlapping:'));
+		expect(runA).toBeDefined();
+		expect(runB).toBeDefined();
+		// b-overlapping owns the session's cost & tokens; a-distant gets only the model label
+		expect(runB?.pricingKnown).toBe(true);
+		expect(runB?.tokensKnown).toBe(true);
+		expect(runB?.costUsd).toBe(2.5);
+		expect(runB?.inputTokens).toBe(100_000);
+		expect(runA?.modelId).toBe('claude-sonnet-4-6');
+		expect(runA?.pricingKnown).toBe(false);
+		expect(runA?.tokensKnown).toBe(false);
+		expect(runA?.costUsd).toBe(0);
+	});
+
+	it('recognizes brief-discovered verifiers consistently on both sides of the 200-post cap', () => {
+		const planOnlyWorker: ParsedFlashMobPlan = {
+			slug: 'brief-verifier-parity',
+			title: 'Brief Verifier Parity',
+			host: 'claude',
+			wavesCount: 1,
+			slices: [
+				{
+					sliceId: 'worker-a',
+					personaId: 'neckbeard',
+					handle: 'worker-a',
+					role: 'implement',
+					ownedPaths: ['src/a.ts'],
+					checkerHandle: null,
+				},
+			],
+		};
+
+		const buildBoard = (extraNotes: number) => {
+			const lines = [
+				'<!-- crew-board:v1 flashmob=brief-verifier-parity -->',
+				'<!-- post 1 from=coordinator to=worker-a -->',
+				'You own: src/a.ts',
+				'<!-- /post -->',
+				'<!-- post 2 from=coordinator to=audit-verifier -->',
+				'Check these workers: worker-a',
+				'<!-- /post -->',
+				'<!-- post 3 from=audit-verifier to=worker-a -->',
+				'APPROVED',
+				'<!-- /post -->',
+			];
+			for (let i = 0; i < extraNotes; i += 1) {
+				lines.push(`<!-- post ${i + 4} from=coordinator to=all -->\nNote ${i}\n<!-- /post -->`);
+			}
+			return parseBoardMarkdown(lines.join('\n'), {
+				fallbackSlug: 'brief-verifier-parity',
+				plan: planOnlyWorker,
+				createdAtMs: Date.parse('2026-12-10T19:00:00.000Z'),
+				updatedAtMs: Date.parse('2026-12-10T19:10:00.000Z'),
+			});
+		};
+
+		const underCapRuns = synthesizeLiveModelRuns({
+			existingRuns: [],
+			workspaces: [{ workspaceHash: wsHash, workspaceLabel: 'GattDamn', boards: [buildBoard(0)] }],
+			sessions: [gattDamnSession],
+			nowMs,
+		});
+		const overCapRuns = synthesizeLiveModelRuns({
+			existingRuns: [],
+			workspaces: [
+				{ workspaceHash: wsHash, workspaceLabel: 'GattDamn', boards: [buildBoard(205)] },
+			],
+			sessions: [gattDamnSession],
+			nowMs,
+		});
+
+		expect(underCapRuns).toHaveLength(1);
+		expect(overCapRuns).toHaveLength(1);
+		expect(underCapRuns[0].outcome).toBe('passed');
+		expect(overCapRuns[0].outcome).toBe('passed');
+		expect(underCapRuns[0].success).toBe(true);
+		expect(overCapRuns[0].success).toBe(true);
 	});
 });

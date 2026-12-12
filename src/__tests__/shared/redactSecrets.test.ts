@@ -224,6 +224,20 @@ describe('redactSecrets - options', () => {
 		expect(redactSecrets("url='https://demo:secretPass@example.invalid/docs'").text).toBe(
 			"url='https://[REDACTED_SECRET]@example.invalid/docs'"
 		);
+		// Single-quoted URL with apostrophe(s) inside userinfo/password redacts full password without eating past closing quote
+		expect(redactSecrets("connect 'https://demo:pa'ss@example.invalid/docs' done").text).toBe(
+			"connect 'https://[REDACTED_SECRET]@example.invalid/docs' done"
+		);
+		expect(redactSecrets("connect 'https://demo:pa'ss'word@example.invalid/docs' done").text).toBe(
+			"connect 'https://[REDACTED_SECRET]@example.invalid/docs' done"
+		);
+		expect(redactSecrets("connect 'https://demo:pa'@example.invalid/docs' done").text).toBe(
+			"connect 'https://[REDACTED_SECRET]@example.invalid/docs' done"
+		);
+		expect(
+			redactSecrets("connect 'https://demo:pa'ss@host.invalid:8443',email='dev@example.com'").text
+		).toBe("connect 'https://[REDACTED_SECRET]@host.invalid:8443',email='dev@example.com'");
+		expect(redactSecrets("{'https://example.com:8443':'dev@example.com'}").redacted).toBe(false);
 	});
 });
 

@@ -605,4 +605,50 @@ describe('CrewUmlDiagram', () => {
 		expect(container.querySelector('[data-testid="crew-uml-node-all"]')).not.toBeNull();
 		expect(container.querySelectorAll('g[data-layer="arrows"] > g')).toHaveLength(2);
 	});
+
+	it('windows long sequences (>64 handoffs) to retain the most recent 64 drawable steps so advancing from step 64 to 65 updates the diagram', () => {
+		const baseGraph = buildLargeGraph(2, 1);
+		const makeSteps = (count: number) =>
+			Array.from({ length: count }, (_, idx) => ({
+				stepIndex: idx + 1,
+				postNumber: idx + 1,
+				fromNodeId: idx % 2 === 0 ? 'node-0' : 'node-1',
+				toNodeId: idx % 2 === 0 ? 'node-1' : 'node-0',
+				kind: 'handoff' as const,
+				wireTag: `[STEP-${idx + 1}]`,
+				summary: `Handoff #${idx + 1}`,
+				verdict: 'info' as const,
+				timestampMs: 1_750_000_000_000 + idx * 1000,
+				latencyMs: 50,
+			}));
+
+		const all65 = makeSteps(65);
+
+		const layoutAt64 = computeCrewDiagramLayout({
+			view: 'sequence',
+			graph: { ...baseGraph, atStep: 64, totalSteps: 65, sequenceSteps: all65.slice(0, 64) },
+			visibleNodes: baseGraph.nodes,
+			visibleEdges: baseGraph.edges,
+			focalNodeIds: new Set(['node-0']),
+			theme: mockTheme,
+			colorBlindMode: false,
+		});
+		expect(layoutAt64.positionedEdges).toHaveLength(64);
+		expect(layoutAt64.positionedEdges[0].id).toBe('seq-1');
+		expect(layoutAt64.positionedEdges[63].id).toBe('seq-64');
+
+		const layoutAt65 = computeCrewDiagramLayout({
+			view: 'sequence',
+			graph: { ...baseGraph, atStep: 65, totalSteps: 65, sequenceSteps: all65 },
+			visibleNodes: baseGraph.nodes,
+			visibleEdges: baseGraph.edges,
+			focalNodeIds: new Set(['node-0']),
+			theme: mockTheme,
+			colorBlindMode: false,
+		});
+		expect(layoutAt65.positionedEdges).toHaveLength(64);
+		expect(layoutAt65.positionedEdges[0].id).toBe('seq-2');
+		expect(layoutAt65.positionedEdges[63].id).toBe('seq-65');
+		expect(layoutAt65.positionedEdges[63].label).toContain('[STEP-65]');
+	});
 });

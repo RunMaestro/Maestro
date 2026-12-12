@@ -20,6 +20,7 @@
  *   installs, and cache handles (`0` leaked handles).
  */
 
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -459,6 +460,7 @@ export class CrewService {
 	private started = false;
 	private disposed = false;
 	private lifecycleEpoch = 0;
+	private stoppingPromise: Promise<void> | null = null;
 	private visibilityPaused = false;
 	private revision = 0;
 	private lastReadiness: CrewSetupReadiness | null = null;
@@ -753,16 +755,21 @@ export class CrewService {
 			// Continue to authoritative CLI probe if local refresh fails
 		}
 
-		const matchingCards = this.collectPushbackItems({
+		const allMatchingIdCards = this.collectPushbackItems({
 			includeResolved: true,
 			workspaceScope: 'all',
-		}).filter(
-			(item) =>
-				item.pushbackId === pushbackId && (!workspaceId || item.workspaceHash === workspaceId)
+		}).filter((item) => item.pushbackId === pushbackId);
+		const matchingCards = allMatchingIdCards.filter(
+			(item) => !workspaceId || item.workspaceHash === workspaceId
 		);
 		if (matchingCards.some((item) => item.status !== 'open')) {
 			return 'committed';
 		}
+
+		const distinctWorkspacesForId = new Set(
+			allMatchingIdCards.map((item) => item.workspaceHash).filter(Boolean)
+		);
+		const isMultiWorkspaceCardId = distinctWorkspacesForId.size > 1;
 
 		const binaryCheck = resolveCrewBinary(this.crewBinaryPath);
 		if (!binaryCheck.ok || !binaryCheck.resolvedPath) {
@@ -771,12 +778,16 @@ export class CrewService {
 
 		const effectiveConfigDir = resolveCrewConfigDir(configDir);
 		const runner = this.cliBridgeExecRunner ?? defaultCrewCliExecRunner;
-		const res = await runner(binaryCheck.resolvedPath, buildPushbackStatusArgv(pushbackId), {
-			env: buildScrubbedCrewCliEnv(effectiveConfigDir),
-			timeoutMs: 5_000,
-			maxBuffer: 64 * 1024,
-			shell: false,
-		});
+		const res = await runner(
+			binaryCheck.resolvedPath,
+			buildPushbackStatusArgv(pushbackId, workspaceId),
+			{
+				env: buildScrubbedCrewCliEnv(effectiveConfigDir),
+				timeoutMs: 5_000,
+				maxBuffer: 64 * 1024,
+				shell: false,
+			}
+		);
 		if (res.timedOut || res.notFound || res.exitCode !== 0) {
 			return 'unknown';
 		}
@@ -791,18 +802,43 @@ export class CrewService {
 			return 'unknown';
 		}
 		const rec = parsed as Record<string, unknown>;
-		if (rec.committed === true) {
-			return 'committed';
-		}
-		if (rec.committed === false) {
-			return 'not_committed';
-		}
 		const cardObj =
 			rec.card && typeof rec.card === 'object' && !Array.isArray(rec.card)
 				? (rec.card as Record<string, unknown>)
 				: rec.pushback && typeof rec.pushback === 'object' && !Array.isArray(rec.pushback)
 					? (rec.pushback as Record<string, unknown>)
 					: rec;
+
+		const rawRespWorkspace =
+			typeof cardObj.workspaceHash === 'string'
+				? cardObj.workspaceHash
+				: typeof cardObj.workspaceId === 'string'
+					? cardObj.workspaceId
+					: typeof cardObj.workspace === 'string'
+						? cardObj.workspace
+						: typeof rec.workspaceHash === 'string'
+							? rec.workspaceHash
+							: typeof rec.workspaceId === 'string'
+								? rec.workspaceId
+								: typeof rec.workspace === 'string'
+									? rec.workspace
+									: '';
+		const respWorkspace = rawRespWorkspace.trim();
+		if (workspaceId && respWorkspace && respWorkspace !== workspaceId) {
+			return 'unknown';
+		}
+		if (isMultiWorkspaceCardId && (!workspaceId || respWorkspace !== workspaceId)) {
+			// Multiple workspaces share this card ID; do not treat an unscoped CLI status
+			// response as authoritative for releasing or confirming this workspace's timeout.
+			return 'unknown';
+		}
+
+		if (rec.committed === true) {
+			return 'committed';
+		}
+		if (rec.committed === false) {
+			return 'not_committed';
+		}
 		const statusVal = typeof cardObj.status === 'string' ? cardObj.status.trim().toLowerCase() : '';
 		if (statusVal === 'open' || statusVal === 'pending') {
 			return 'not_committed';
@@ -999,6 +1035,31 @@ export class CrewService {
 		return this.started;
 	}
 
+	/**
+	 * Current service lifecycle state:
+	 * - `'running'`: active observer started
+	 * - `'stopping'`: teardown requested while an active setup child is still cleaning up
+	 * - `'stopped'`: fully torn down with zero active handles or setup child processes
+	 */
+	getLifecycleState(): 'stopped' | 'running' | 'stopping' {
+		if (this.started) return 'running';
+		if (this.stoppingPromise !== null || this.setupService.isInstallInFlight()) {
+			return 'stopping';
+		}
+		return 'stopped';
+	}
+
+	isStopping(): boolean {
+		return this.getLifecycleState() === 'stopping';
+	}
+
+	/**
+	 * Resolves immediately when idle/stopped, or once any in-flight setup child cleanup finishes.
+	 */
+	waitForStop(): Promise<void> {
+		return this.stoppingPromise ?? this.setupService.waitForInstallCleanup();
+	}
+
 	isVisibilityPaused(): boolean {
 		return this.visibilityPaused;
 	}
@@ -1029,9 +1090,16 @@ export class CrewService {
 	 */
 	async start(): Promise<CrewSetupReadiness | null> {
 		this.requireCrew();
+		const startEpoch = ++this.lifecycleEpoch;
+		if (this.stoppingPromise !== null || this.setupService.isInstallInFlight()) {
+			await this.waitForStop();
+			if (this.lifecycleEpoch !== startEpoch) {
+				return null;
+			}
+			this.requireCrew();
+		}
 		this.ensureCacheOpen();
 		this.reconcilePendingAuditBestEffort();
-		const startEpoch = ++this.lifecycleEpoch;
 		this.disposed = false;
 		this.visibilityPaused = false;
 		this.watcher.resume();
@@ -1052,8 +1120,10 @@ export class CrewService {
 	}
 
 	/**
-	 * Synchronously tear down EVERY watcher, timer, read-only SQLite handle, live tap,
-	 * active setup install (`AbortController`), and local cache handle (`0` leaked handles).
+	 * Tear down EVERY watcher, timer, read-only SQLite handle, live tap, and local cache handle.
+	 * When idle, transitions immediately to `'stopped'` (`0` leaked handles). When an active setup
+	 * install child is in flight, aborts it and remains `'stopping'` until child cleanup completes
+	 * (`waitForStop()`).
 	 */
 	stopAll(): void {
 		this.started = false;
@@ -1070,7 +1140,15 @@ export class CrewService {
 		this.watcher.stopAll();
 		this.sessionTap.stopAll();
 		this.ledgerReader.close();
-		this.setupService.cancelInstall();
+		const cancelRes = this.setupService.cancelInstall();
+		if (cancelRes.cancelled || this.setupService.isInstallInFlight()) {
+			const cleanupPromise = this.setupService.waitForInstallCleanup().finally(() => {
+				if (this.stoppingPromise === cleanupPromise) {
+					this.stoppingPromise = null;
+				}
+			});
+			this.stoppingPromise = cleanupPromise;
+		}
 		this.anomalyWatchdog.clearRuntimeState();
 		this.federationMirror.stop();
 		this.notifiedEntities.clear();
@@ -1386,14 +1464,35 @@ export class CrewService {
 		return this.cachedWorkspaces;
 	}
 
+	/**
+	 * Stable 16-hex identifier derived from the canonical active `ledger.db` path so switching
+	 * `configDirOverride` namespaces Tier A cache rows cleanly without cross-ledger ID collisions.
+	 */
+	private getActiveLedgerSourceKey(): string {
+		const resolvedConfigDir = resolveCrewConfigDir(this.effectiveConfigDirOverride ?? undefined);
+		let canonicalDir = path.resolve(resolvedConfigDir);
+		try {
+			canonicalDir = fs.realpathSync(canonicalDir);
+		} catch {
+			// Directory may not exist yet
+		}
+		const canonicalLedgerPath = path.join(canonicalDir, 'ledger.db');
+		const normalizedPath =
+			process.platform === 'win32' || process.platform === 'darwin'
+				? canonicalLedgerPath.toLowerCase()
+				: canonicalLedgerPath;
+		return crypto.createHash('sha256').update(normalizedPath).digest('hex').slice(0, 16);
+	}
+
 	private computeLocalRunSyncFingerprint(): string {
+		const ledgerSourceKey = this.getActiveLedgerSourceKey();
 		const ledgerKey = this.cachedLedger
 			? `${this.cachedLedger.ledgerStatus}:${this.cachedLedger.queriedAtMs}:${this.cachedLedger.personaRunStats.length}`
 			: 'none';
 		const statsKey = this.cachedMaestroStats
 			? `${this.cachedMaestroStats.status}:${this.cachedMaestroStats.conservation.totalQueryEventsRead}:${this.cachedMaestroStats.attributedTurns.length}:${this.cachedMaestroStats.conservation.attributedTokens}`
 			: 'none';
-		return `${this.cacheDb.path}|${ledgerKey}|${this.lastWorkspaceTargetsKey}|${this.lastWorkspaceFsStamp}|${statsKey}`;
+		return `${this.cacheDb.path}|${ledgerSourceKey}|${ledgerKey}|${this.lastWorkspaceTargetsKey}|${this.lastWorkspaceFsStamp}|${statsKey}`;
 	}
 
 	/**
@@ -1417,6 +1516,7 @@ export class CrewService {
 		const batch: CrewLocalPersonaRunRow[] = [];
 
 		// 1. Tier A (`ledger.db` persona_run_stats, commercial compartment only)
+		const ledgerSourceKey = this.getActiveLedgerSourceKey();
 		if (
 			commercialLedger.ledgerStatus === 'connected' &&
 			commercialLedger.activeEnclaveId === null
@@ -1442,7 +1542,7 @@ export class CrewService {
 				const wsHash = effort?.workspaceHash ?? 'ledger-workspace';
 				if (!isCommercialWorkspace(wsHash)) continue;
 				const wsLabel = effort?.workspaceLabel ?? 'Workspace';
-				const localRunId = `tierA:${stat.statId}`;
+				const localRunId = `tierA:${ledgerSourceKey}:${stat.statId}`;
 				batch.push({
 					localRunId,
 					taskId: stat.runId ?? stat.effortId,
@@ -1761,6 +1861,7 @@ export class CrewService {
 		}
 
 		try {
+			this.cacheDb.purgeLegacyUnscopedTierARuns();
 			this.cacheDb.upsertLocalPersonaRunsBatch(batch);
 			this.lastLocalRunSyncFingerprint = fingerprint;
 		} catch {
@@ -1815,11 +1916,13 @@ export class CrewService {
 				}
 			: null;
 
+		const activeLedgerSourceKey = this.getActiveLedgerSourceKey();
 		const localRuns = this.cacheDb.isOpen()
 			? this.cacheDb.listLocalPersonaRuns({
 					limit: 500,
 					enclaveId: null,
 					excludeWorkspaceHashes: withheldHashes,
+					activeLedgerSourceKey,
 				})
 			: [];
 
@@ -1991,6 +2094,7 @@ export class CrewService {
 		if (!options.skipSync) {
 			this.syncLocalRunLedger(false, null);
 		}
+		const activeLedgerSourceKey = this.getActiveLedgerSourceKey();
 		const vvuByPersona = this.cacheDb.isOpen()
 			? effectiveScope === 'current'
 				? targetWorkspaceHash
@@ -1998,11 +2102,13 @@ export class CrewService {
 							workspaceHash: targetWorkspaceHash,
 							enclaveId: null,
 							excludeWorkspaceHashes: withheldHashes,
+							activeLedgerSourceKey,
 						})
 					: {}
 				: this.cacheDb.getPersonaVvuSummaryMap({
 						enclaveId: null,
 						excludeWorkspaceHashes: withheldHashes,
+						activeLedgerSourceKey,
 					})
 			: {};
 		profiles = profiles.map((p) => ({
@@ -2123,6 +2229,7 @@ export class CrewService {
 		const dossier: CrewDossier = {
 			profile,
 			provenanceSources: personaData?.provenanceSources ?? [],
+			gateLedgerBadge: personaData?.gateLedgerBadge ?? 'UNVERIFIED',
 			auditedMetrics: personaData?.auditedMetrics ?? buildEmptyAuditedMetrics(),
 			socialStats,
 			highlights,
@@ -2764,6 +2871,7 @@ export class CrewService {
 					personaId: personaId.trim().toLowerCase(),
 					enclaveId: null,
 					excludeWorkspaceHashes: withheldHashes,
+					activeLedgerSourceKey: this.getActiveLedgerSourceKey(),
 					limit: 50,
 				})
 				.filter((r) => r.taskId === trimmedTaskId || r.effortId === trimmedTaskId);
@@ -2984,8 +3092,9 @@ export class CrewService {
 					.slice(0, 4)
 					.reverse()
 			: undefined;
-		const skillVoiceExcerpt =
-			isInteractiveChat || req.ai === true ? this.readPersonaSkillVoiceExcerpt(persona.id) : null;
+		const aiBanterOptedIn = settings.banterMode === 'ai_spiced' || settings.localInference.enabled;
+		const requestAi = aiBanterOptedIn && (req.ai === true || settings.localInference.enabled);
+		const skillVoiceExcerpt = requestAi ? this.readPersonaSkillVoiceExcerpt(persona.id) : null;
 
 		const result = await this.banterEngine.generate({
 			kind: req.kind,
@@ -2993,9 +3102,8 @@ export class CrewService {
 			targetPersona,
 			metrics,
 			globalBanterLevel: settings.defaultBanterLevel,
-			allowAiBanter:
-				isInteractiveChat || settings.banterMode === 'ai_spiced' || settings.localInference.enabled,
-			requestAi: req.ai === true || isInteractiveChat || settings.localInference.enabled,
+			allowAiBanter: aiBanterOptedIn,
+			requestAi,
 			userMessage: userMessage || null,
 			skillVoiceExcerpt,
 			recentTurns,
@@ -3291,6 +3399,11 @@ export class CrewService {
 
 	async installCrew(opts: CrewSetupInstallOptions): Promise<CrewSetupValidationReceipt> {
 		this.requireCrew();
+		if (this.isStopping()) {
+			throw new Error(
+				'Previous Crew setup operation is still stopping; wait for cleanup to complete'
+			);
+		}
 		const receipt = await this.setupService.install(opts, (ev) => this.emitSetupProgress(ev));
 		this.lastReadiness = receipt.readiness;
 		this.scheduleDelta({ kind: 'setup_updated' });
@@ -3299,6 +3412,11 @@ export class CrewService {
 
 	async updateCrew(opts?: CrewSetupUpdateOptions): Promise<CrewSetupValidationReceipt> {
 		this.requireCrew();
+		if (this.isStopping()) {
+			throw new Error(
+				'Previous Crew setup operation is still stopping; wait for cleanup to complete'
+			);
+		}
 		const receipt = await this.setupService.update(opts, (ev) => this.emitSetupProgress(ev));
 		this.lastReadiness = receipt.readiness;
 		this.scheduleDelta({ kind: 'setup_updated' });
@@ -4456,6 +4574,7 @@ export class CrewService {
 					limit: 500,
 					enclaveId: requestedEnclaveId,
 					excludeWorkspaceHashes: withheldHashes,
+					activeLedgerSourceKey: this.getActiveLedgerSourceKey(),
 				})
 			: [];
 		const scopedMaestroStats = this.cachedMaestroStats
@@ -4573,6 +4692,7 @@ export class CrewService {
 					limit: 500,
 					enclaveId: requestedEnclaveId,
 					excludeWorkspaceHashes: withheldHashes,
+					activeLedgerSourceKey: this.getActiveLedgerSourceKey(),
 				})
 			: [];
 		const scopedMaestroStats = this.cachedMaestroStats
@@ -4643,6 +4763,7 @@ export class CrewService {
 					limit: 500,
 					enclaveId: requestedEnclaveId,
 					excludeWorkspaceHashes: withheldHashes,
+					activeLedgerSourceKey: this.getActiveLedgerSourceKey(),
 				})
 			: [];
 		const banterHistory = this.cacheDb.isOpen()

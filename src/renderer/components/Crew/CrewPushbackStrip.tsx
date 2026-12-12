@@ -57,6 +57,10 @@ export interface CrewPushbackStripProps {
 	readOnlyReason?: string;
 }
 
+function getPushbackCardKey(card: Pick<CrewPushbackItem, 'pushbackId' | 'workspaceHash'>): string {
+	return `${card.workspaceHash ?? ''}:${card.pushbackId}`;
+}
+
 export function CrewPushbackStrip({
 	theme,
 	colorBlindMode,
@@ -87,7 +91,11 @@ export function CrewPushbackStrip({
 
 	useEffect(() => {
 		if (!focusedPushbackId) return;
-		const idx = openPushbacks.findIndex((pb) => pb.pushbackId === focusedPushbackId);
+		const exactIdx = openPushbacks.findIndex((pb) => getPushbackCardKey(pb) === focusedPushbackId);
+		const idx =
+			exactIdx >= 0
+				? exactIdx
+				: openPushbacks.findIndex((pb) => pb.pushbackId === focusedPushbackId);
 		if (idx >= 0) {
 			setActiveIndex(idx);
 		}
@@ -100,14 +108,15 @@ export function CrewPushbackStrip({
 	}, [activeIndex, openPushbacks.length]);
 
 	const currentCard = openPushbacks[activeIndex] ?? null;
-	activeCardIdRef.current = currentCard?.pushbackId ?? null;
+	const currentCardKey = currentCard ? getPushbackCardKey(currentCard) : null;
+	activeCardIdRef.current = currentCardKey;
 
 	useEffect(() => {
 		formInstanceRef.current += 1;
 		setOverrideOpen(false);
 		setOverrideReason('');
 		setInlineError(null);
-	}, [currentCard?.pushbackId]);
+	}, [currentCardKey]);
 
 	// Close any open override confirmation immediately if Crew switches to a read-only hosted mirror.
 	useEffect(() => {
@@ -121,6 +130,7 @@ export function CrewPushbackStrip({
 	const handleApprove = useCallback(async () => {
 		if (!currentCard || readOnly) return;
 		const targetId = currentCard.pushbackId;
+		const targetCardKey = getPushbackCardKey(currentCard);
 		const instanceId = formInstanceRef.current;
 		setInlineError(null);
 		const receipt = await onResolve({
@@ -131,7 +141,7 @@ export function CrewPushbackStrip({
 			safeGateHardBlock: currentCard.safeGateHardBlock,
 			workspaceHash: currentCard.workspaceHash ?? undefined,
 		});
-		if (activeCardIdRef.current !== targetId || formInstanceRef.current !== instanceId) {
+		if (activeCardIdRef.current !== targetCardKey || formInstanceRef.current !== instanceId) {
 			return;
 		}
 		if (receipt && !receipt.ok) {
@@ -154,6 +164,7 @@ export function CrewPushbackStrip({
 			return;
 		}
 		const targetId = currentCard.pushbackId;
+		const targetCardKey = getPushbackCardKey(currentCard);
 		const instanceId = formInstanceRef.current;
 		setInlineError(null);
 		const receipt = await onResolve({
@@ -165,7 +176,7 @@ export function CrewPushbackStrip({
 			safeGateHardBlock: currentCard.safeGateHardBlock,
 			workspaceHash: currentCard.workspaceHash ?? undefined,
 		});
-		if (activeCardIdRef.current !== targetId || formInstanceRef.current !== instanceId) {
+		if (activeCardIdRef.current !== targetCardKey || formInstanceRef.current !== instanceId) {
 			return;
 		}
 		if (receipt && !receipt.ok) {
@@ -178,7 +189,7 @@ export function CrewPushbackStrip({
 
 	// Show local-journal notice right after an offline resolution even if 0 cards remain open
 	const journalReceiptKey = lastReceipt
-		? `${lastReceipt.pushbackId}:${lastReceipt.resolvedAtMs}`
+		? `${lastReceipt.item?.workspaceHash ?? ''}:${lastReceipt.pushbackId}:${lastReceipt.resolvedAtMs}`
 		: null;
 	const showLocalJournalNotice =
 		!readOnly &&
@@ -250,7 +261,13 @@ export function CrewPushbackStrip({
 	if (!currentCard) return null;
 
 	const isSafeGate = currentCard.safeGateHardBlock || currentCard.severity === 'hard-block';
-	const isBusy = resolvingPushbackId === currentCard.pushbackId;
+	const resolvingMatchesAnyComposite =
+		resolvingPushbackId !== null &&
+		openPushbacks.some((pb) => getPushbackCardKey(pb) === resolvingPushbackId);
+	const isBusy =
+		resolvingPushbackId !== null &&
+		(resolvingPushbackId === currentCardKey ||
+			(!resolvingMatchesAnyComposite && resolvingPushbackId === currentCard.pushbackId));
 	const accentTone = isSafeGate ? errorColor : warningColor;
 	const accentToneText = isSafeGate ? errorText : warningText;
 

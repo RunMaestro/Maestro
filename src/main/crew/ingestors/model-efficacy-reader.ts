@@ -2094,6 +2094,7 @@ function writeJsonAtomicNoFollow(realDir: string, targetPath: string, payload: s
 }
 
 const MODEL_PROFILES_LOCK_FILENAME = '.model-profiles.json.lock';
+const MODEL_PROFILES_RECLAIM_LOCK_FILENAME = '.model-profiles.json.lock.reclaim';
 const MODEL_PROFILES_LOCK_TIMEOUT_MS = 5_000;
 const MODEL_PROFILES_STALE_LOCK_MS = 15_000;
 const MODEL_PROFILES_DEAD_PID_MIN_AGE_MS = 250;
@@ -2137,9 +2138,149 @@ function readLockTokenSafe(lockPath: string): { pid?: number; token?: string } |
 	}
 }
 
+function isModelProfilesLockMetadataStale(
+	meta: { pid?: number; token?: string } | null,
+	ageMs: number,
+	staleLockMs: number
+): boolean {
+	if (meta !== null && typeof meta.pid === 'number' && Number.isInteger(meta.pid) && meta.pid > 0) {
+		// Never reclaim a lock solely due to age while its recorded owner PID is still alive.
+		return isDefinitelyDeadPid(meta.pid);
+	}
+	// Corrupt or unparseable lock metadata is only eligible for reclamation after stale grace.
+	return ageMs >= staleLockMs;
+}
+
+function tryReclaimStaleLock(params: {
+	lockPath: string;
+	reclaimLockPath: string;
+	flags: number;
+	observedIno: number;
+	observedMtimeMs: number;
+	observedToken: string | undefined;
+	staleLockMs: number;
+	deadPidMinAgeMs: number;
+	label: string;
+}): boolean {
+	const reclaimToken = crypto.randomBytes(12).toString('hex');
+	let reclaimFd: number | null = null;
+	try {
+		reclaimFd = fs.openSync(params.reclaimLockPath, params.flags, 0o600);
+		const fstat = fs.fstatSync(reclaimFd);
+		if (!fstat.isFile()) {
+			throw new Error(`Unsafe non-regular ${params.label} reclaim lock descriptor`);
+		}
+		const payload = JSON.stringify({
+			pid: process.pid,
+			token: reclaimToken,
+			acquiredAtMs: Date.now(),
+		});
+		fs.writeSync(reclaimFd, payload, 0, 'utf8');
+		fs.closeSync(reclaimFd);
+		reclaimFd = null;
+	} catch (err) {
+		if (reclaimFd !== null) {
+			try {
+				fs.closeSync(reclaimFd);
+			} catch {
+				// Ignore close error
+			}
+			try {
+				fs.unlinkSync(params.reclaimLockPath);
+			} catch {
+				// Best-effort cleanup of lock created by this attempt
+			}
+		}
+		const code = (err as NodeJS.ErrnoException | null)?.code;
+		if (code !== 'EEXIST') {
+			throw err;
+		}
+		// Another process is actively reclaiming, or crashed holding the reclaim lock.
+		try {
+			const reclaimStat = fs.lstatSync(params.reclaimLockPath);
+			if (reclaimStat.isSymbolicLink() || !reclaimStat.isFile()) {
+				throw new Error(`Unsafe non-regular ${params.label} reclaim lock file`);
+			}
+			const reclaimAgeMs = Date.now() - reclaimStat.mtimeMs;
+			const reclaimMeta =
+				reclaimAgeMs >= params.deadPidMinAgeMs ? readLockTokenSafe(params.reclaimLockPath) : null;
+			const reclaimIsStale =
+				reclaimAgeMs >= params.deadPidMinAgeMs &&
+				isModelProfilesLockMetadataStale(reclaimMeta, reclaimAgeMs, params.staleLockMs);
+			if (reclaimIsStale) {
+				try {
+					fs.unlinkSync(params.reclaimLockPath);
+				} catch (unlinkErr) {
+					const unlinkCode = (unlinkErr as NodeJS.ErrnoException | null)?.code;
+					if (unlinkCode !== 'ENOENT') {
+						throw unlinkErr;
+					}
+				}
+			}
+		} catch (statErr) {
+			const statCode = (statErr as NodeJS.ErrnoException | null)?.code;
+			if (statCode !== 'ENOENT') {
+				throw statErr;
+			}
+		}
+		return false;
+	}
+
+	try {
+		let currentStat: fs.Stats;
+		try {
+			currentStat = fs.lstatSync(params.lockPath);
+		} catch (statErr) {
+			const statCode = (statErr as NodeJS.ErrnoException | null)?.code;
+			if (statCode === 'ENOENT') {
+				return false;
+			}
+			throw statErr;
+		}
+		if (currentStat.isSymbolicLink() || !currentStat.isFile()) {
+			throw new Error(`Unsafe non-regular ${params.label} lock file`);
+		}
+		const currentMeta = readLockTokenSafe(params.lockPath);
+		const currentAgeMs = Date.now() - currentStat.mtimeMs;
+		const stillStale = isModelProfilesLockMetadataStale(
+			currentMeta,
+			currentAgeMs,
+			params.staleLockMs
+		);
+		const sameIno =
+			params.observedIno !== 0 && currentStat.ino !== 0
+				? currentStat.ino === params.observedIno
+				: true;
+		const sameMtime = currentStat.mtimeMs === params.observedMtimeMs;
+		const sameToken = currentMeta?.token === params.observedToken;
+		if (!stillStale || !sameIno || !sameMtime || !sameToken) {
+			return false;
+		}
+		try {
+			fs.unlinkSync(params.lockPath);
+			return true;
+		} catch (unlinkErr) {
+			const unlinkCode = (unlinkErr as NodeJS.ErrnoException | null)?.code;
+			if (unlinkCode === 'ENOENT') {
+				return false;
+			}
+			throw unlinkErr;
+		}
+	} finally {
+		try {
+			const meta = readLockTokenSafe(params.reclaimLockPath);
+			if (meta && meta.token === reclaimToken) {
+				fs.unlinkSync(params.reclaimLockPath);
+			}
+		} catch {
+			// Best-effort reclaim lock cleanup
+		}
+	}
+}
+
 /**
  * Cross-process file lock protecting read + revision check + atomic replace of `model-profiles.json`.
- * Uses atomic `O_CREAT | O_EXCL` lockfile creation with bounded non-spinning retry and stale-lock recovery.
+ * Uses atomic `O_CREAT | O_EXCL` lockfile creation with bounded non-spinning retry and serialized stale-lock recovery.
  */
 function withModelProfilesFileLock<T>(realDir: string, fn: () => T): T {
 	const lockCandidate = path.join(realDir, MODEL_PROFILES_LOCK_FILENAME);
@@ -2147,7 +2288,15 @@ function withModelProfilesFileLock<T>(realDir: string, fn: () => T): T {
 	if (!lockContained.ok) {
 		throw new Error(`Unsafe model-profiles lock path: ${lockContained.detail}`);
 	}
+	const reclaimCandidate = path.join(realDir, MODEL_PROFILES_RECLAIM_LOCK_FILENAME);
+	const reclaimContained = assertPathContainedInRoot(reclaimCandidate, realDir, {
+		allowMissing: true,
+	});
+	if (!reclaimContained.ok) {
+		throw new Error(`Unsafe model-profiles reclaim lock path: ${reclaimContained.detail}`);
+	}
 	const lockPath = lockContained.realPath;
+	const reclaimLockPath = reclaimContained.realPath;
 	const token = crypto.randomBytes(12).toString('hex');
 
 	let flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
@@ -2157,6 +2306,7 @@ function withModelProfilesFileLock<T>(realDir: string, fn: () => T): T {
 
 	const deadline = Date.now() + MODEL_PROFILES_LOCK_TIMEOUT_MS;
 	let backoffMs = 5;
+	let reclaimAttempts = 0;
 	let acquired = false;
 
 	while (!acquired) {
@@ -2183,13 +2333,19 @@ function withModelProfilesFileLock<T>(realDir: string, fn: () => T): T {
 				} catch {
 					// Ignore close error
 				}
+				try {
+					fs.unlinkSync(lockPath);
+				} catch {
+					// Best-effort cleanup of lock created by this attempt
+				}
 			}
 			const code = (err as NodeJS.ErrnoException | null)?.code;
 			if (code !== 'EEXIST') {
 				throw err;
 			}
 
-			// Inspect existing lock for symlink safety or stale-lock recovery
+			// Inspect existing lock for symlink safety or serialized stale-lock recovery
+			let reclaimedStale = false;
 			try {
 				const existingStat = fs.lstatSync(lockPath);
 				if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
@@ -2199,32 +2355,39 @@ function withModelProfilesFileLock<T>(realDir: string, fn: () => T): T {
 				const meta =
 					ageMs >= MODEL_PROFILES_DEAD_PID_MIN_AGE_MS ? readLockTokenSafe(lockPath) : null;
 				const isStale =
-					ageMs >= MODEL_PROFILES_STALE_LOCK_MS || (meta !== null && isDefinitelyDeadPid(meta.pid));
+					ageMs >= MODEL_PROFILES_DEAD_PID_MIN_AGE_MS &&
+					isModelProfilesLockMetadataStale(meta, ageMs, MODEL_PROFILES_STALE_LOCK_MS);
 				if (isStale) {
-					try {
-						fs.unlinkSync(lockPath);
-					} catch (unlinkErr) {
-						const unlinkCode = (unlinkErr as NodeJS.ErrnoException | null)?.code;
-						if (unlinkCode !== 'ENOENT') {
-							// Retry on next backoff cycle
-						}
+					reclaimedStale = tryReclaimStaleLock({
+						lockPath,
+						reclaimLockPath,
+						flags,
+						observedIno: existingStat.ino,
+						observedMtimeMs: existingStat.mtimeMs,
+						observedToken: meta?.token,
+						staleLockMs: MODEL_PROFILES_STALE_LOCK_MS,
+						deadPidMinAgeMs: MODEL_PROFILES_DEAD_PID_MIN_AGE_MS,
+						label: 'model-profiles.json',
+					});
+					if (reclaimedStale) {
+						reclaimAttempts += 1;
 					}
-					continue;
 				}
 			} catch (statErr) {
 				const statCode = (statErr as NodeJS.ErrnoException | null)?.code;
-				if (statCode === 'ENOENT') {
-					continue;
+				if (statCode !== 'ENOENT') {
+					throw statErr;
 				}
-				throw statErr;
 			}
 
 			const remainingMs = deadline - Date.now();
 			if (remainingMs <= 0) {
 				throw new Error('Timed out acquiring model-profiles.json lock');
 			}
-			sleepSyncBounded(Math.min(backoffMs, remainingMs));
-			backoffMs = Math.min(40, backoffMs * 2);
+			if (!reclaimedStale || reclaimAttempts > 1) {
+				sleepSyncBounded(Math.min(backoffMs, remainingMs));
+				backoffMs = Math.min(40, backoffMs * 2);
+			}
 		}
 	}
 
@@ -2240,6 +2403,22 @@ function withModelProfilesFileLock<T>(realDir: string, fn: () => T): T {
 			// Best-effort lock cleanup
 		}
 	}
+}
+
+function computeMonotonicProfileUpdatedAtIso(
+	...priorTimestamps: Array<string | null | undefined>
+): string {
+	let nowMs = Date.now();
+	for (const prevUpdatedAt of priorTimestamps) {
+		if (!prevUpdatedAt) continue;
+		const prevMs = Date.parse(prevUpdatedAt);
+		if (Number.isFinite(prevMs) && nowMs <= prevMs) {
+			nowMs = prevMs + 1;
+		} else if (!Number.isFinite(prevMs) && new Date(nowMs).toISOString() === prevUpdatedAt) {
+			nowMs += 1;
+		}
+	}
+	return new Date(nowMs).toISOString();
 }
 
 export interface WriteUserModelProfilePatchOptions {
@@ -2287,17 +2466,10 @@ export function writeUserModelProfilePatch(
 			};
 		}
 
-		let nowMs = Date.now();
-		const prevUpdatedAt = previousProfile?.updatedAt;
-		if (prevUpdatedAt) {
-			const prevMs = Date.parse(prevUpdatedAt);
-			if (Number.isFinite(prevMs) && nowMs <= prevMs) {
-				nowMs = prevMs + 1;
-			} else if (!Number.isFinite(prevMs) && new Date(nowMs).toISOString() === prevUpdatedAt) {
-				nowMs += 1;
-			}
-		}
-		const nowIso = new Date(nowMs).toISOString();
+		const nowIso = computeMonotonicProfileUpdatedAtIso(
+			previousProfile?.updatedAt,
+			existing.updatedAt
+		);
 		const nextProfile: CrewModelProfileConfig = options?.replace
 			? {
 					...validatedPatch,
@@ -2372,17 +2544,10 @@ export function resetUserModelProfile(
 		const nextProfiles = { ...existing.profiles };
 		delete nextProfiles[cleanKey];
 
-		let nowMs = Date.now();
-		const prevUpdatedAt = previousProfile?.updatedAt;
-		if (prevUpdatedAt) {
-			const prevMs = Date.parse(prevUpdatedAt);
-			if (Number.isFinite(prevMs) && nowMs <= prevMs) {
-				nowMs = prevMs + 1;
-			} else if (!Number.isFinite(prevMs) && new Date(nowMs).toISOString() === prevUpdatedAt) {
-				nowMs += 1;
-			}
-		}
-		const nowIso = new Date(nowMs).toISOString();
+		const nowIso = computeMonotonicProfileUpdatedAtIso(
+			previousProfile?.updatedAt,
+			existing.updatedAt
+		);
 		const nextStore = {
 			schema: CREW_MODEL_PROFILES_SCHEMA,
 			updatedAt: nowIso,

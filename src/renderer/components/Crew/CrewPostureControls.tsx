@@ -20,6 +20,7 @@ import type {
 } from '../../../shared/crew/types';
 import type { CrewPostureSetRequest } from '../../../shared/crew/ipc';
 import { useCrewStore } from '../../stores/crewStore';
+import { useResolvedCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { Spinner } from '../ui/Spinner';
 import { getCrewSemanticColor, getCrewSemanticTextColor } from './crewTheme';
@@ -90,9 +91,11 @@ export function CrewPostureControls({
 	const [pendingAutonomyConfirm, setPendingAutonomyConfirm] = useState<{
 		autonomy: CrewPostureAutonomyLevel;
 		workspaceId: string | undefined;
+		workspacePath: string;
 	} | null>(null);
 	const [pendingRigorOffConfirm, setPendingRigorOffConfirm] = useState<{
 		workspaceId: string | undefined;
+		workspacePath: string;
 		personaId: string | undefined;
 	} | null>(null);
 	const [savedFlash, setSavedFlash] = useState(false);
@@ -101,22 +104,39 @@ export function CrewPostureControls({
 	const storeWorkspaceHash = useCrewStore((s) => s.workspaceHash);
 	const storePostureLoading = useCrewStore((s) => s.postureLoading);
 	const storeLoadPosture = useCrewStore((s) => s.loadPosture);
+	const {
+		hash: resolvedWorkspaceHash,
+		pending: workspaceHashPending,
+		normalizedPath: activeWorkspacePath,
+	} = useResolvedCrewWorkspaceHash({ enabled: !readOnly });
 	const loading = loadingProp ?? storePostureLoading;
-	// Only display and permit edits when the loaded posture belongs to the active target workspace.
+	const expectedWorkspaceHash = activeWorkspacePath ? resolvedWorkspaceHash : storeWorkspaceHash;
+	const storeSyncedWithResolved =
+		!activeWorkspacePath ||
+		!storeWorkspaceHash ||
+		(Boolean(resolvedWorkspaceHash) && storeWorkspaceHash === resolvedWorkspaceHash);
+	// Only display and permit edits when the active workspace hash is resolved and the loaded posture agrees.
 	const postureMatchesTarget =
-		posture !== null && (!storeWorkspaceHash || posture.workspaceId === storeWorkspaceHash);
-	const currentTargetWorkspaceId = storeWorkspaceHash ?? posture?.workspaceId;
+		!workspaceHashPending &&
+		posture !== null &&
+		storeSyncedWithResolved &&
+		(!expectedWorkspaceHash || posture.workspaceId === expectedWorkspaceHash);
+	const currentTargetWorkspaceId = expectedWorkspaceHash ?? posture?.workspaceId;
 	const currentTargetWorkspaceRef = useRef<string | undefined>(currentTargetWorkspaceId);
 	currentTargetWorkspaceRef.current = currentTargetWorkspaceId;
-	const postureReadyForTarget = postureMatchesTarget && !loading;
+	const activeWorkspacePathRef = useRef<string>(activeWorkspacePath);
+	activeWorkspacePathRef.current = activeWorkspacePath;
+	const postureReadyForTarget = !workspaceHashPending && postureMatchesTarget && !loading;
+	const postureReadyRef = useRef<boolean>(postureReadyForTarget);
+	postureReadyRef.current = postureReadyForTarget;
 
 	const handleRetry = useCallback(() => {
 		if (onRetry) {
 			void onRetry();
 		} else {
-			void storeLoadPosture(storeWorkspaceHash);
+			void storeLoadPosture(expectedWorkspaceHash ?? storeWorkspaceHash);
 		}
-	}, [onRetry, storeLoadPosture, storeWorkspaceHash]);
+	}, [onRetry, storeLoadPosture, expectedWorkspaceHash, storeWorkspaceHash]);
 
 	useEffect(() => {
 		return () => {
@@ -135,11 +155,13 @@ export function CrewPostureControls({
 		setPendingRigorOffConfirm(null);
 	}, [readOnly]);
 
-	// Cancel pending confirmations if the target workspace or persona changes or posture is no longer ready.
+	// Cancel pending confirmations if the target workspace path/hash or persona changes or posture is no longer ready.
 	useEffect(() => {
 		if (
 			pendingAutonomyConfirm &&
-			(!postureReadyForTarget || pendingAutonomyConfirm.workspaceId !== currentTargetWorkspaceId)
+			(!postureReadyForTarget ||
+				pendingAutonomyConfirm.workspaceId !== currentTargetWorkspaceId ||
+				pendingAutonomyConfirm.workspacePath !== activeWorkspacePath)
 		) {
 			setPendingAutonomyConfirm(null);
 		}
@@ -147,11 +169,13 @@ export function CrewPostureControls({
 			pendingRigorOffConfirm &&
 			(!postureReadyForTarget ||
 				pendingRigorOffConfirm.workspaceId !== currentTargetWorkspaceId ||
+				pendingRigorOffConfirm.workspacePath !== activeWorkspacePath ||
 				pendingRigorOffConfirm.personaId !== personaId)
 		) {
 			setPendingRigorOffConfirm(null);
 		}
 	}, [
+		activeWorkspacePath,
 		currentTargetWorkspaceId,
 		personaId,
 		postureReadyForTarget,
@@ -191,13 +215,18 @@ export function CrewPostureControls({
 
 	const commitChange = useCallback(
 		async (req: CrewPostureSetRequest) => {
-			if (readOnly || saving || !postureReadyForTarget) return;
+			if (readOnly || saving || !postureReadyRef.current) return;
 			const targetWorkspaceId = req.workspaceId ?? currentTargetWorkspaceRef.current;
+			const targetWorkspacePath = activeWorkspacePathRef.current;
 			const res = await onUpdatePosture({
 				...req,
 				...(targetWorkspaceId !== undefined ? { workspaceId: targetWorkspaceId } : {}),
 			});
-			if (res && currentTargetWorkspaceRef.current === targetWorkspaceId) {
+			if (
+				res &&
+				currentTargetWorkspaceRef.current === targetWorkspaceId &&
+				activeWorkspacePathRef.current === targetWorkspacePath
+			) {
 				setSavedFlash(true);
 				if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
 				savedTimerRef.current = setTimeout(() => {
@@ -206,7 +235,7 @@ export function CrewPostureControls({
 				}, 2000);
 			}
 		},
-		[onUpdatePosture, postureReadyForTarget, readOnly, saving]
+		[onUpdatePosture, readOnly, saving]
 	);
 
 	const handleAutonomySelect = useCallback(
@@ -217,6 +246,7 @@ export function CrewPostureControls({
 				setPendingAutonomyConfirm({
 					autonomy: next,
 					workspaceId: currentTargetWorkspaceRef.current,
+					workspacePath: activeWorkspacePathRef.current,
 				});
 				return;
 			}
@@ -232,6 +262,7 @@ export function CrewPostureControls({
 			if (next === 'off') {
 				setPendingRigorOffConfirm({
 					workspaceId: currentTargetWorkspaceRef.current,
+					workspacePath: activeWorkspacePathRef.current,
 					personaId,
 				});
 				return;
@@ -283,11 +314,18 @@ export function CrewPostureControls({
 						</button>
 						<button
 							type="button"
-							disabled={readOnly}
+							disabled={readOnly || saving || !postureReadyForTarget}
 							onClick={() => {
 								const target = pendingAutonomyConfirm;
 								setPendingAutonomyConfirm(null);
-								if (!target || target.workspaceId !== currentTargetWorkspaceRef.current) return;
+								if (
+									!target ||
+									!postureReadyRef.current ||
+									target.workspaceId !== currentTargetWorkspaceRef.current ||
+									target.workspacePath !== activeWorkspacePathRef.current
+								) {
+									return;
+								}
 								void commitChange({
 									autonomy: 'autopilot',
 									confirmedEscalation: true,
@@ -327,13 +365,15 @@ export function CrewPostureControls({
 						</button>
 						<button
 							type="button"
-							disabled={readOnly}
+							disabled={readOnly || saving || !postureReadyForTarget}
 							onClick={() => {
 								const target = pendingRigorOffConfirm;
 								setPendingRigorOffConfirm(null);
 								if (
 									!target ||
+									!postureReadyRef.current ||
 									target.workspaceId !== currentTargetWorkspaceRef.current ||
+									target.workspacePath !== activeWorkspacePathRef.current ||
 									target.personaId !== personaId
 								) {
 									return;

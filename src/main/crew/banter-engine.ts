@@ -19,6 +19,10 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { MAX_BANTER_CHARS, MAX_WATERCOOLER_CHAT_CHARS } from '../../shared/crew/constants';
+import {
+	stripHtmlTagsLinear,
+	stripMarkdownImagesAndDangerousLinksLinear,
+} from '../../shared/crew/textSanitize';
 import type {
 	CrewBanterEvent,
 	CrewBanterKind,
@@ -41,8 +45,7 @@ export const DEFAULT_AI_PERSONA_COOLDOWN_MS = 60_000;
 export const DEFAULT_AI_DAILY_CAP = 20;
 export const DEFAULT_PASSIVE_WATERCOOLER_COOLDOWN_MS = 10 * 60_000;
 
-const MD_IMAGE_RE = /!\[[^\]]*\]\([^)]*\)/g;
-const RAW_HTML_TAG_RE = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[^<>]{0,512})?\/?>/g;
+const MAX_BANTER_INPUT_CHARS = 65_536;
 
 // ---------------------------------------------------------------------------
 // Fail-Closed Zero-Tool Synthesis Seam (Shared with Spotlight Engine)
@@ -87,14 +90,16 @@ export function fenceUntrustedEventData(raw: string): string {
  * preserving local paths/emails in desktop UI replies and clamping to `maxChars`.
  */
 export function sanitizeBanterReply(raw: string, maxChars = MAX_BANTER_CHARS): string {
-	let text = sanitizeUntrustedText(raw, { preserveNewlines: false });
-	text = text.replace(MD_IMAGE_RE, '');
-	text = text.replace(RAW_HTML_TAG_RE, '');
+	const bounded = raw.length > MAX_BANTER_INPUT_CHARS ? raw.slice(0, MAX_BANTER_INPUT_CHARS) : raw;
+	let text = sanitizeUntrustedText(bounded, { preserveNewlines: true });
 	text = redactCrewText(text, {
-		preserveNewlines: false,
+		preserveNewlines: true,
 		redactPaths: false,
 		redactEmails: false,
 	}).text;
+	text = stripMarkdownImagesAndDangerousLinksLinear(text, { mode: 'display' }).text;
+	text = stripHtmlTagsLinear(text).text;
+	text = sanitizeUntrustedText(text, { preserveNewlines: false });
 	text = text.replace(/\s+/g, ' ').trim();
 	if (text.length > maxChars) {
 		text = `${text.slice(0, Math.max(0, maxChars - 3)).trimEnd()}...`;
@@ -121,7 +126,12 @@ async function runFailClosedZeroToolSynthesis(
 	timeoutMs = 15_000
 ): Promise<ZeroToolSynthesisOutcome> {
 	if (!synthesizer) return { status: 'setup_failed' };
-	const agent = synthesizer.resolveAgent();
+	let agent: ReturnType<ZeroToolSynthesizer['resolveAgent']>;
+	try {
+		agent = synthesizer.resolveAgent();
+	} catch {
+		return { status: 'setup_failed' };
+	}
 	// EdgeLord Floor #3 / PropellerHead P0: strictly refuse spawn unless agent defines noToolsArgs
 	if (!agent || !Array.isArray(agent.noToolsArgs) || agent.noToolsArgs.length === 0) {
 		return { status: 'setup_failed' };

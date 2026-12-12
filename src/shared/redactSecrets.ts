@@ -135,14 +135,13 @@ function isUriSchemeChar(code: number): boolean {
 	);
 }
 
-function isUriAuthorityTerminator(code: number, stopAtSingleQuote: boolean): boolean {
+function isUriAuthorityTerminator(code: number): boolean {
 	return (
 		code <= 0x20 ||
 		code === 0x2f || // /
 		code === 0x3f || // ?
 		code === 0x23 || // #
 		code === 0x22 || // "
-		(stopAtSingleQuote && code === 0x27) || // ' (RFC 3986 allows ' in userinfo; only terminate when closing a single-quoted URI)
 		code === 0x3c || // <
 		code === 0x3e || // >
 		code === 0x00a0 ||
@@ -151,6 +150,43 @@ function isUriAuthorityTerminator(code: number, stopAtSingleQuote: boolean): boo
 		code === 0x2028 ||
 		code === 0x2029
 	);
+}
+
+/**
+ * Determine whether a single quote at `quoteIndex` closes a single-quoted URI
+ * rather than appearing as an RFC 3986 apostrophe inside URI userinfo
+ * (e.g., `'https://demo:pa'ss@example.invalid/docs'`).
+ * Runs in O(1) so URI scanning stays strictly linear.
+ */
+function isClosingSingleQuote(text: string, quoteIndex: number): boolean {
+	const nextIdx = quoteIndex + 1;
+	if (nextIdx >= text.length) return true;
+	const next = text.charCodeAt(nextIdx);
+	if (
+		isUriAuthorityTerminator(next) ||
+		next === 0x2c || // ,
+		next === 0x3b || // ;
+		next === 0x29 || // )
+		next === 0x5d || // ]
+		next === 0x7d || // }
+		next === 0x7c || // |
+		next === 0x26 // &
+	) {
+		return true;
+	}
+	// Key-value delimiter such as {'https://example.com:8443':'dev@example.com'}
+	if (next === 0x3a) {
+		const afterColonIdx = nextIdx + 1;
+		if (afterColonIdx >= text.length) return true;
+		const afterColon = text.charCodeAt(afterColonIdx);
+		return (
+			isUriAuthorityTerminator(afterColon) ||
+			afterColon === 0x27 || // '
+			afterColon === 0x7b || // {
+			afterColon === 0x5b // [
+		);
+	}
+	return false;
 }
 
 /**
@@ -187,7 +223,8 @@ function redactUriCredentials(
 
 		while (j < text.length) {
 			const code = text.charCodeAt(j);
-			if (isUriAuthorityTerminator(code, singleQuoted)) break;
+			if (isUriAuthorityTerminator(code)) break;
+			if (singleQuoted && code === 0x27 && isClosingSingleQuote(text, j)) break;
 			if (code === 0x40) {
 				// Track the final '@' in the authority so passwords containing '@' are redacted completely.
 				atPos = j;

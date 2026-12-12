@@ -688,6 +688,15 @@ export function computeEfficiencyQuadrant(input: ComputeQuadrantInput): CrewQuad
 				const p = normalizePersonaToken(brief.personaName) ?? normalizePersonaToken(handle);
 				if (p) boardHandleToPersona.set(`${board.slug}::${handle}`, p);
 			}
+			const gates = board.auditGates;
+			if (
+				gates &&
+				(gates.disjointOwnership === 'fail' ||
+					gates.verified1to4 === 'fail' ||
+					gates.idempotentBoard === 'fail')
+			) {
+				continue;
+			}
 			for (const post of board.posts) {
 				if (post.verdict === 'reject' || post.verdict === 'blocked') continue;
 				if (post.explicitVvAward && post.explicitVvAward.vv > 0) {
@@ -1361,7 +1370,7 @@ export function computeChemistryMatrix(input: ComputeChemistryInput): CrewChemis
 			effortId?: string | null;
 		} = {}
 	) => {
-		if (!sliceId) return;
+		if (!sliceId || !Number.isFinite(detectedAtMs) || detectedAtMs <= 0) return;
 		const list = downstreamDefectsBySlice.get(sliceId) ?? [];
 		const normWsHash = identity.workspaceHash?.trim() || null;
 		const normSlug = identity.flashmobSlug?.trim() || null;
@@ -2013,11 +2022,15 @@ export function computeChemistryMatrix(input: ComputeChemistryInput): CrewChemis
 				if (def.verifierPersonaId !== null && def.verifierPersonaId === verifierPersonaId) {
 					continue;
 				}
+				// Require a usable detection timestamp strictly after approval and within the downstream window.
 				if (
-					slice.approvedAtMs !== null &&
-					def.detectedAtMs > 0 &&
-					(def.detectedAtMs < slice.approvedAtMs ||
-						def.detectedAtMs > slice.approvedAtMs + DOWNSTREAM_DEFECT_WINDOW_MS)
+					!Number.isFinite(def.detectedAtMs) ||
+					def.detectedAtMs <= 0 ||
+					slice.approvedAtMs === null ||
+					!Number.isFinite(slice.approvedAtMs) ||
+					slice.approvedAtMs <= 0 ||
+					def.detectedAtMs <= slice.approvedAtMs ||
+					def.detectedAtMs > slice.approvedAtMs + DOWNSTREAM_DEFECT_WINDOW_MS
 				) {
 					continue;
 				}

@@ -14,9 +14,9 @@ import Database from 'better-sqlite3';
 import * as path from 'path';
 import { SQLITE_BUSY_TIMEOUT_MS, SQLITE_MAX_QUERY_ROWS } from '../../../shared/crew/constants';
 import {
+	createSafeSqliteReadSnapshot,
 	isSqliteLockedOrBusy,
 	sanitizeUntrustedText,
-	validateSqliteDatabasePath,
 } from '../path-safety';
 
 // ---------------------------------------------------------------------------
@@ -183,21 +183,37 @@ export function readWorkspaceWaveTelemetry(
 	options: ReadWaveTelemetryOptions = {}
 ): WaveTelemetrySnapshot {
 	const dbPath = path.join(workspaceRoot, '.local', 'wave-telemetry.sqlite');
-	const validation = validateSqliteDatabasePath(dbPath, {
+	const snapshot = createSafeSqliteReadSnapshot(dbPath, {
 		allowedRoot: workspaceRoot,
-		mustExist: true,
+		probeExclusiveLock: (targetPath) => {
+			const probe = new Database(targetPath, {
+				readonly: true,
+				fileMustExist: true,
+				timeout: SQLITE_BUSY_TIMEOUT_MS,
+			});
+			try {
+				probe.pragma('user_version', { simple: true });
+			} finally {
+				probe.close();
+			}
+		},
 	});
-	if (!validation.ok) {
+	if (!snapshot.ok) {
 		return {
-			status: validation.reason === 'missing' ? 'missing' : 'unsafe_path',
-			errorDetail: validation.detail,
+			status:
+				snapshot.reason === 'missing'
+					? 'missing'
+					: snapshot.reason === 'busy'
+						? 'busy'
+						: 'unsafe_path',
+			errorDetail: snapshot.detail,
 			events: [],
 		};
 	}
 
 	let db: Database.Database | null = null;
 	try {
-		db = new Database(validation.resolvedPath, {
+		db = new Database(snapshot.snapshotDbPath, {
 			readonly: true,
 			fileMustExist: true,
 			timeout: SQLITE_BUSY_TIMEOUT_MS,
@@ -394,5 +410,6 @@ export function readWorkspaceWaveTelemetry(
 				// Best-effort immediate close
 			}
 		}
+		snapshot.cleanup();
 	}
 }

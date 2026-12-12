@@ -1026,4 +1026,88 @@ describe('CrewDossierView', () => {
 
 		expect(screen.queryByText('NeckBeard')).toBeNull();
 	});
+
+	it('uses the audited ledger badge from the producer and never degrades open critical risks or failed gates to UNVERIFIED/BULLETPROOF', () => {
+		const failedZeroVerified = makeDossier({
+			auditedMetrics: {
+				...makeDossier().auditedMetrics,
+				verifiedRunsCount: 0,
+				openCriticalRisks: 1,
+				firstPassGateRatePct: 0,
+				firstPassGatePassedCount: 0,
+				firstPassGateEvaluatedCount: 1,
+				retryChurnRunsCount: 0,
+			},
+		});
+
+		const { rerender } = render(
+			<CrewDossierView
+				theme={mockTheme}
+				colorBlindMode={false}
+				dossier={failedZeroVerified}
+				horizon="week"
+				onHorizonChange={vi.fn()}
+				windowMode="rolling"
+				onWindowModeChange={vi.fn()}
+			/>
+		);
+
+		const faultBtn = screen.getByTestId('crew-dossier-ledger-badge');
+		expect(faultBtn.tagName).toBe('BUTTON');
+		expect(faultBtn.textContent).toContain('FAULT');
+
+		// Explicit producer badge takes precedence over metric heuristics even when many other runs passed
+		const producerFaultDossier = {
+			...makeDossier({
+				auditedMetrics: {
+					...makeDossier().auditedMetrics,
+					verifiedRunsCount: 9,
+					openCriticalRisks: 0,
+					firstPassGateRatePct: 90,
+					firstPassGatePassedCount: 9,
+					firstPassGateEvaluatedCount: 10,
+					retryChurnRunsCount: 1,
+				},
+			}),
+			gateLedgerBadge: 'FAULT' as const,
+		};
+
+		rerender(
+			<CrewDossierView
+				theme={mockTheme}
+				colorBlindMode={false}
+				dossier={producerFaultDossier}
+				horizon="week"
+				onHorizonChange={vi.fn()}
+				windowMode="rolling"
+				onWindowModeChange={vi.fn()}
+			/>
+		);
+		expect(screen.getByTestId('crew-dossier-ledger-badge').textContent).toContain('FAULT');
+
+		// Fallback also flags FAULT when an unexcused gate failure occurred alongside passed runs
+		const unexcusedFailureFallback = makeDossier({
+			auditedMetrics: {
+				...makeDossier().auditedMetrics,
+				verifiedRunsCount: 9,
+				openCriticalRisks: 0,
+				firstPassGateRatePct: 90,
+				firstPassGatePassedCount: 9,
+				firstPassGateEvaluatedCount: 10,
+				retryChurnRunsCount: 0,
+			},
+		});
+		rerender(
+			<CrewDossierView
+				theme={mockTheme}
+				colorBlindMode={false}
+				dossier={unexcusedFailureFallback}
+				horizon="week"
+				onHorizonChange={vi.fn()}
+				windowMode="rolling"
+				onWindowModeChange={vi.fn()}
+			/>
+		);
+		expect(screen.getByTestId('crew-dossier-ledger-badge').textContent).toContain('FAULT');
+	});
 });

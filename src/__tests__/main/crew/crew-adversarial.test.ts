@@ -80,6 +80,19 @@ function sha256File(filePath: string): string {
 	return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
 }
 
+function tryCreateSymlink(target: string, linkPath: string, type?: fs.symlink.Type): boolean {
+	try {
+		fs.symlinkSync(target, linkPath, type);
+		return true;
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException)?.code;
+		if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES')) {
+			return false;
+		}
+		throw err;
+	}
+}
+
 function makeSettingsStore(crewEnabled = true) {
 	const store = new Map<string, unknown>([['encoreFeatures', { crew: crewEnabled }]]);
 	return {
@@ -522,7 +535,7 @@ describe('CP-06-01 (P5-A): Crew Adversarial Security, WAL Concurrency & Electron
 			// Replace -wal with hostile symlink if present, or create one
 			const walPath = `${ledgerPath}-wal`;
 			if (fs.existsSync(walPath)) fs.unlinkSync(walPath);
-			fs.symlinkSync(secretTarget, walPath);
+			if (!tryCreateSymlink(secretTarget, walPath)) return;
 
 			const reader = new CrewLedgerReader({ configDirOverride: configDir });
 			try {
@@ -550,8 +563,15 @@ describe('CP-06-01 (P5-A): Crew Adversarial Security, WAL Concurrency & Electron
 			);
 
 			// Hostile symlink as root sidecar and as board.md
-			fs.symlinkSync(secretFile, path.join(workspace, '.edgelord.json'));
-			fs.symlinkSync(secretFile, path.join(workspace, '.crew', 'flashmob', 'evil-mob', 'board.md'));
+			if (
+				!tryCreateSymlink(secretFile, path.join(workspace, '.edgelord.json')) ||
+				!tryCreateSymlink(
+					secretFile,
+					path.join(workspace, '.crew', 'flashmob', 'evil-mob', 'board.md')
+				)
+			) {
+				return;
+			}
 
 			const sidecars = readWorkspaceSidecars(workspace);
 			expect(sidecars.edgelord).toBeNull();
@@ -1314,12 +1334,12 @@ describe('CP-06-01 (P5-A): Crew Adversarial Security, WAL Concurrency & Electron
 			const outsideTarget = path.join(tmpDir, 'outside-repos-target');
 			fs.mkdirSync(outsideTarget, { recursive: true });
 			const symlinkReposDir = path.join(fakeHome, 'symlink-repos');
-			fs.symlinkSync(outsideTarget, symlinkReposDir);
-
-			const symlinkCheck = validateSafeReposDir(symlinkReposDir, { homeDir: fakeHome });
-			expect(symlinkCheck.ok).toBe(false);
-			if (!symlinkCheck.ok) {
-				expect(symlinkCheck.reason).toContain('symlink');
+			if (tryCreateSymlink(outsideTarget, symlinkReposDir, 'dir')) {
+				const symlinkCheck = validateSafeReposDir(symlinkReposDir, { homeDir: fakeHome });
+				expect(symlinkCheck.ok).toBe(false);
+				if (!symlinkCheck.ok) {
+					expect(symlinkCheck.reason).toContain('symlink');
+				}
 			}
 
 			const sysPosixCheck = validateSafeReposDir('/etc/crew-repos', { platform: 'darwin' });

@@ -355,12 +355,20 @@ describe('CrewLedgerReader (Source A1 Ingestor)', () => {
 		}
 	});
 
-	it('refuses symlinked ledger.db and symlinked -wal sidecars (unsafe-path)', () => {
+	it('refuses symlinked ledger.db (unsafe-path)', () => {
 		const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-outside-ledger-'));
 		try {
 			const realDb = path.join(outside, 'real.db');
 			createFixtureLedgerDb(realDb, 'WAL');
-			fs.symlinkSync(realDb, ledgerPath);
+			try {
+				fs.symlinkSync(realDb, ledgerPath);
+			} catch (err) {
+				const code = (err as NodeJS.ErrnoException)?.code;
+				if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES')) {
+					return;
+				}
+				throw err;
+			}
 
 			reader = new CrewLedgerReader({ configDirOverride: tempDir });
 			const snap = reader.readSnapshot();
@@ -437,10 +445,13 @@ describe('CrewLedgerReader (Source A1 Ingestor)', () => {
 			pdb.exec(`DELETE FROM efforts WHERE effort_id = 'eff-cmmc'`);
 			pdb.close();
 			const pureReader = new CrewLedgerReader({ configDirOverride: pureDir });
-			const pureSnap = pureReader.readSnapshot();
-			expect(pureSnap.canonDecisions).toHaveLength(1);
-			expect(pureSnap.harnessSessionsCache).toHaveLength(1);
-			pureReader.close();
+			try {
+				const pureSnap = pureReader.readSnapshot();
+				expect(pureSnap.canonDecisions).toHaveLength(1);
+				expect(pureSnap.harnessSessionsCache).toHaveLength(1);
+			} finally {
+				pureReader.close();
+			}
 		} finally {
 			fs.rmSync(pureDir, { recursive: true, force: true });
 		}
@@ -698,5 +709,209 @@ describe('CrewLedgerReader (Source A1 Ingestor)', () => {
 		expect(full.personaRunStats).toHaveLength(0);
 		expect(JSON.stringify(full)).not.toContain('CLASSIFIED-PREFIX-COLLISION-FOCUS');
 		expect(reader.isOpen()).toBe(true);
+	});
+
+	it('preserves stat slice_id when run_id is null, keys team/enclave authorization on exact raw IDs, and leaves zero WAL/SHM sidecars on closed WAL reads', () => {
+		// 1. Closed WAL DB read MUST create zero -wal or -shm files in the source directory (open or after close)
+		const db = new Database(ledgerPath);
+		try {
+			db.pragma('journal_mode = WAL');
+			db.pragma('user_version = 12');
+			db.exec(`
+				CREATE TABLE teams (
+					team_id TEXT PRIMARY KEY,
+					display_name TEXT,
+					compliance_posture TEXT,
+					member_persona_ids_json TEXT,
+					enclave_id TEXT,
+					workspace_hash TEXT
+				);
+				CREATE TABLE efforts (
+					effort_id TEXT PRIMARY KEY,
+					title TEXT,
+					domain TEXT,
+					status TEXT,
+					north_star TEXT,
+					workspace_label TEXT,
+					workspace_hash TEXT,
+					team_id TEXT,
+					enclave_id TEXT,
+					compliance_posture TEXT,
+					created_at_ms INTEGER,
+					updated_at_ms INTEGER
+				);
+				CREATE TABLE runs (
+					run_id TEXT PRIMARY KEY,
+					effort_id TEXT,
+					persona_id TEXT,
+					harness_type TEXT,
+					slice_id TEXT,
+					status TEXT,
+					started_at_ms INTEGER,
+					workflow_mode TEXT
+				);
+				CREATE TABLE persona_run_stats (
+					stat_id INTEGER PRIMARY KEY,
+					effort_id TEXT,
+					run_id TEXT,
+					persona_id TEXT,
+					harness_type TEXT,
+					slice_id TEXT,
+					current_focus TEXT,
+					tokens_input INTEGER,
+					tokens_output INTEGER,
+					verified_value_vv REAL,
+					accepted_by TEXT,
+					gate_passed INTEGER,
+					created_at_ms INTEGER
+				);
+			`);
+
+			// Two distinct team IDs that normalize to the exact same safeCleanString ('team-alpha'):
+			// commercial 'team-alpha' vs regulated 'team-alpha\u0007' (contains C0 control char stripped by safeCleanString)
+			const regTeamId = 'team-alpha\u0007';
+			db.prepare(
+				`INSERT INTO teams VALUES (?, 'Commercial Alpha', 'commercial', '[]', NULL, 'ws-comm-01')`
+			).run('team-alpha');
+			db.prepare(
+				`INSERT INTO teams VALUES (?, 'Secret Alpha', 'cmmc', '[]', 'enc-alpha\u0007', 'ws-sec-01')`
+			).run(regTeamId);
+			db.prepare(
+				`INSERT INTO efforts VALUES ('eff-comm', 'Open Effort', 'core', 'active', 'Ship', 'Repo', 'ws-comm-01', 'team-alpha', NULL, 'commercial', 1700000001000, 1700000001000)`
+			).run();
+			db.prepare(
+				`INSERT INTO efforts VALUES ('eff-reg', 'Classified Effort', 'defense', 'active', 'Secret', 'SecRepo', 'ws-sec-01', ?, 'enc-alpha\u0007', 'cmmc', 1700000002000, 1700000002000)`
+			).run(regTeamId);
+			// Stat with run_id = NULL and explicit s.slice_id = 'slice-direct-1' (when runs also has slice_id column)
+			db.prepare(
+				`INSERT INTO persona_run_stats VALUES (10, 'eff-comm', NULL, 'neckbeard', 'claude', 'slice-direct-1', 'Direct stat', 1000, 200, 4.5, 'rainmaker', 1, 1700000003000)`
+			).run();
+		} finally {
+			db.close();
+		}
+
+		// Confirm closed WAL DB starts with only ledger.db
+		expect(fs.readdirSync(tempDir).sort()).toEqual(['ledger.db']);
+
+		reader = new CrewLedgerReader({ configDirOverride: tempDir, idleCloseMs: 60_000 });
+		const commercial = reader.readSnapshot();
+		expect(commercial.ledgerStatus).toBe('connected');
+		// Commercial view sees ONLY eff-comm, never eff-reg (distinct raw team IDs did not collide!)
+		expect(commercial.efforts.map((e) => e.effortId)).toEqual(['eff-comm']);
+		expect(commercial.regulatedEffortsWithheldCount).toBe(1);
+		// Stat with run_id = NULL preserved its explicit slice_id
+		expect(commercial.personaRunStats).toHaveLength(1);
+		expect(commercial.personaRunStats[0].sliceId).toBe('slice-direct-1');
+
+		// Enclave query for display-normalized 'enc-alpha' MUST NOT match raw 'enc-alpha\u0007'
+		const wrongEnclave = reader.readSnapshot({ enclaveId: 'enc-alpha' });
+		expect(wrongEnclave.efforts).toHaveLength(0);
+
+		// Zero sidecars created in source directory while open AND after close
+		expect(fs.readdirSync(tempDir).sort()).toEqual(['ledger.db']);
+		reader.close();
+		expect(fs.readdirSync(tempDir).sort()).toEqual(['ledger.db']);
+	});
+
+	it('enforces raw enclave authorization, filters withheld workspaces from harness_sessions_cache without regulated teams, and applies effort limit after compartment filtering', () => {
+		const db = new Database(ledgerPath);
+		try {
+			db.pragma('user_version = 5');
+			db.exec(`
+				CREATE TABLE teams (
+					team_id TEXT PRIMARY KEY,
+					display_name TEXT,
+					compliance_posture TEXT,
+					member_persona_ids_json TEXT,
+					enclave_id TEXT,
+					workspace_hash TEXT
+				);
+				CREATE TABLE efforts (
+					effort_id TEXT PRIMARY KEY,
+					title TEXT,
+					domain TEXT,
+					status TEXT,
+					north_star TEXT,
+					workspace_label TEXT,
+					workspace_hash TEXT,
+					team_id TEXT,
+					enclave_id TEXT,
+					compliance_posture TEXT,
+					created_at_ms INTEGER,
+					updated_at_ms INTEGER
+				);
+				CREATE TABLE persona_run_stats (
+					stat_id INTEGER PRIMARY KEY,
+					effort_id TEXT,
+					run_id TEXT,
+					persona_id TEXT,
+					harness_type TEXT,
+					current_focus TEXT,
+					tokens_input INTEGER,
+					tokens_output INTEGER,
+					verified_value_vv REAL,
+					accepted_by TEXT,
+					gate_passed INTEGER,
+					created_at_ms INTEGER
+				);
+				CREATE TABLE harness_sessions_cache (
+					session_key TEXT PRIMARY KEY,
+					harness_type TEXT,
+					workspace_label TEXT,
+					workspace_hash TEXT,
+					attributed_personas_json TEXT,
+					tokens_input INTEGER,
+					tokens_output INTEGER,
+					cost_usd REAL,
+					effort_id TEXT,
+					updated_at_ms INTEGER
+				);
+			`);
+
+			// Only a commercial team exists (no regulated teams in teams table)
+			db.prepare(
+				`INSERT INTO teams VALUES ('team-comm', 'Commercial', 'commercial', '["neckbeard"]', NULL, 'ws-comm-00000001')`
+			).run();
+
+			// Newer regulated unteamed effort whose enclave_id is control-character-only ('\u0007') with commercial posture
+			db.prepare(
+				`INSERT INTO efforts VALUES ('eff-ctrl-enc', 'Hidden Ctrl Enclave', 'sec', 'active', 'Classified', 'SecretWs', 'ws-reg-000000002', NULL, ?, 'commercial', 1700000020000, 1700000020000)`
+			).run('\u0007');
+
+			// Older commercial effort (must still be returned when limit: 1!)
+			db.prepare(
+				`INSERT INTO efforts VALUES ('eff-comm-old', 'Older Commercial Effort', 'core', 'active', 'Ship', 'OpenWs', 'ws-comm-00000001', 'team-comm', NULL, 'commercial', 1700000010000, 1700000010000)`
+			).run();
+
+			db.prepare(
+				`INSERT INTO persona_run_stats VALUES (1, 'eff-ctrl-enc', NULL, 'edgelord', 'claude', 'Secret stat', 5000, 500, 9.0, 'rainmaker', 1, 1700000021000)`
+			).run();
+			db.prepare(
+				`INSERT INTO persona_run_stats VALUES (2, 'eff-comm-old', NULL, 'neckbeard', 'claude', 'Commercial stat', 1000, 200, 4.0, 'rainmaker', 1, 1700000011000)`
+			).run();
+
+			// Untagged cached session tied ONLY by workspace_hash to the regulated effort's workspace
+			db.prepare(
+				`INSERT INTO harness_sessions_cache VALUES ('sess-reg-ws', 'claude', 'SecretWs', 'ws-reg-000000002', '["edgelord"]', 9999, 1111, 1.5, NULL, 1700000022000)`
+			).run();
+			// Commercial cached session on commercial workspace
+			db.prepare(
+				`INSERT INTO harness_sessions_cache VALUES ('sess-comm-ws', 'claude', 'OpenWs', 'ws-comm-00000001', '["neckbeard"]', 1200, 300, 0.2, NULL, 1700000012000)`
+			).run();
+		} finally {
+			db.close();
+		}
+
+		reader = new CrewLedgerReader({ configDirOverride: tempDir });
+		const snap = reader.readSnapshot({ limit: 1 });
+		expect(snap.ledgerStatus).toBe('connected');
+		// Control-char enclave_id effort is withheld, and limit: 1 returns the older commercial effort
+		expect(snap.efforts.map((e) => e.effortId)).toEqual(['eff-comm-old']);
+		expect(snap.regulatedEffortsWithheldCount).toBe(1);
+		expect(snap.withheldRegulatedWorkspaceHashes).toContain('ws-reg-000000002');
+		// Linked commercial stat passes allowedEffortIds and is not starved by the newer regulated stat
+		expect(snap.personaRunStats.map((s) => s.statId)).toEqual([2]);
+		// Cached session on regulated workspace is excluded even with zero regulated teams
+		expect(snap.harnessSessionsCache.map((s) => s.sessionKey)).toEqual(['sess-comm-ws']);
 	});
 });

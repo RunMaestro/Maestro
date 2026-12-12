@@ -67,6 +67,11 @@ import { hasPendingRetry, noteDirectDispatch } from '../../stores/retryStore';
 import { resolveForceParallel, useSettingsStore } from '../../stores/settingsStore';
 import { useCrewStore } from '../../stores/crewStore';
 import { prependCrewDraftPreamble } from '../../components/Crew/CrewSquadDraftPicker';
+import {
+	computeCrewWorkspaceHashSync,
+	getCachedCrewWorkspaceHash,
+} from '../../utils/crewWorkspaceHash';
+import { isSessionRemote } from '../../utils/sessionHelpers';
 import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { refreshTabFromExternalSession } from '../../services/ompSessionImporter';
 import { getHarnessWorkbenchCapabilities } from '../../../shared/ompWorkbench';
@@ -387,6 +392,8 @@ export type ProcessInputOptions = {
 	sessionId?: string;
 	/** Prefer this AI tab over the session's current activeTabId. */
 	tabId?: string;
+	/** Explicit Crew directive supplied by non-composer callers (e.g. recovery or replay). */
+	crewContext?: string | null;
 };
 
 export interface UseInputProcessingReturn {
@@ -523,13 +530,52 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			// `let` because Design Mode chips add their screenshots below.
 			let effectiveImages = options?.images ?? (isComposerSubmit ? stagedImages : []);
 			const usingOverrideImages = options?.images !== undefined;
-			// Capture the active Crew squad directive at submit time (before any readiness wait
-			// or async queue checks) so switching squads mid-flight only applies to the next send.
-			const capturedCrewDraftPreamble =
+			// Capture the Crew squad directive at submit time (before any readiness wait or
+			// async queue checks) ONLY when this submit comes from the active composer AND the
+			// active draft belongs to the target workspace. Non-composer callers (recovery,
+			// replay, macros, auto-sends) never consume the live composer draft; they may pass
+			// explicit `options.crewContext`.
+			const crewFeatureEnabled =
 				activeSession?.inputMode === 'ai' &&
-				useSettingsStore.getState().encoreFeatures.crew === true
-					? useCrewStore.getState().activeDraft?.preamble?.trim() || null
-					: null;
+				useSettingsStore.getState().encoreFeatures.crew === true;
+			const liveActiveSessionId = activeSessionId || getActiveSession()?.id || '';
+			const targetsActiveComposerSession =
+				!options?.sessionId || options.sessionId === liveActiveSessionId;
+			const liveActiveTabId = activeSession ? getActiveTab(activeSession)?.id : undefined;
+			const targetsActiveComposerTab = !options?.tabId || options.tabId === liveActiveTabId;
+			const ownsComposerCrewDraft =
+				isComposerSubmit &&
+				querySource === 'user' &&
+				targetsActiveComposerSession &&
+				targetsActiveComposerTab;
+
+			let capturedCrewDraftPreamble: string | null = null;
+			if (crewFeatureEnabled && activeSession) {
+				if (options?.crewContext !== undefined) {
+					capturedCrewDraftPreamble = options.crewContext?.trim() || null;
+				} else if (ownsComposerCrewDraft) {
+					const liveDraft = useCrewStore.getState().activeDraft;
+					const draftPreamble = liveDraft?.preamble?.trim() || null;
+					if (draftPreamble) {
+						const draftHash = liveDraft?.workspaceHash?.trim() || '';
+						if (!draftHash) {
+							capturedCrewDraftPreamble = draftPreamble;
+						} else {
+							const targetWorkspacePath = activeSession.cwd || activeSession.projectRoot || null;
+							if (targetWorkspacePath) {
+								const targetIsRemote = isSessionRemote(activeSession);
+								const resolvedTargetHash =
+									getCachedCrewWorkspaceHash(targetWorkspacePath, {
+										resolveOnHost: !targetIsRemote,
+									}) ?? computeCrewWorkspaceHashSync(targetWorkspacePath);
+								if (resolvedTargetHash && resolvedTargetHash === draftHash) {
+									capturedCrewDraftPreamble = draftPreamble;
+								}
+							}
+						}
+					}
+				}
+			}
 			/**
 			 * Clear, on the tab a submit came from, only the draft fields that are still the ones it
 			 * sent: text typed or images staged since belong to the next message. For a composer that

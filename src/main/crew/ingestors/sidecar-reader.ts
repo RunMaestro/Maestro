@@ -134,8 +134,14 @@ function cleanText(raw: unknown, maxChars = 240): string | null {
 	if (typeof raw !== 'string') return null;
 	const trimmed = raw.trim();
 	if (!trimmed) return null;
-	const sanitized = sanitizeUntrustedText(trimmed, { preserveNewlines: false, maxChars });
-	return redactCrewText(sanitized, { preserveNewlines: false }).text;
+	// Run DLP on complete lines before flattening or truncating so markings past
+	// `maxChars` (for example a trailing `CUI//` token) still redact the full line.
+	const redacted = redactCrewText(trimmed, { preserveNewlines: true }).text;
+	const flattened = sanitizeUntrustedText(redacted, {
+		preserveNewlines: false,
+		maxChars,
+	}).trim();
+	return flattened || null;
 }
 
 function cleanStringList(raw: unknown, maxItems = 32, maxChars = 160): string[] {

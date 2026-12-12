@@ -232,6 +232,7 @@ describe('CrewService Facade, FirstPartySupervisorHooks & Chaos Drill', () => {
 			settingsStore: store,
 			cacheDbPath,
 			configDirOverride: configDir,
+			homeDir: path.join(tmpDir, 'fake-home'),
 			watchLedgerWal: false,
 			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
 		});
@@ -780,6 +781,7 @@ module.exports = {
 			settingsStore: store,
 			cacheDbPath,
 			configDirOverride: configDir,
+			homeDir: path.join(tmpDir, 'fake-home'),
 			watchLedgerWal: false,
 			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
 		});
@@ -991,6 +993,7 @@ module.exports = {
 			settingsStore: store,
 			cacheDbPath,
 			configDirOverride: configDir,
+			homeDir: path.join(tmpDir, 'fake-home'),
 			watchLedgerWal: false,
 			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
 			now: () => clock,
@@ -1188,6 +1191,7 @@ module.exports = {
 			settingsStore: store,
 			cacheDbPath,
 			configDirOverride: configDir,
+			homeDir: path.join(tmpDir, 'fake-home'),
 			watchLedgerWal: false,
 			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
 			now: () => nowMs,
@@ -1315,6 +1319,7 @@ module.exports = {
 			settingsStore: store,
 			cacheDbPath,
 			configDirOverride: configDir,
+			homeDir: path.join(tmpDir, 'fake-home'),
 			watchLedgerWal: false,
 			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
 			now: () => nowMs,
@@ -1688,6 +1693,7 @@ module.exports = {
 			settingsStore: store,
 			cacheDbPath,
 			configDirOverride: configDir,
+			homeDir: path.join(tmpDir, 'fake-home'),
 			watchLedgerWal: false,
 			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
 			tapCallbacks: {
@@ -1913,6 +1919,7 @@ module.exports = {
 			settingsStore: store,
 			cacheDbPath,
 			configDirOverride: configDir,
+			homeDir: path.join(tmpDir, 'fake-home'),
 			watchLedgerWal: false,
 			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
 			now: () => nowMs,
@@ -2051,7 +2058,7 @@ module.exports = {
 	it('isolates triggerBanter Watercooler conversation history strictly to the requested workspace', async () => {
 		const store = makeMemorySettingsStore({
 			encoreFeatures: { crew: true },
-			crew: { defaultBanterLevel: 'playful', banterMode: 'ai_spiced' },
+			crewSettings: { defaultBanterLevel: 'playful', banterMode: 'ai_spiced' },
 		});
 		const wsAlphaDir = path.join(tmpDir, 'ws-banter-alpha');
 		const wsBetaDir = path.join(tmpDir, 'ws-banter-beta');
@@ -2683,8 +2690,39 @@ module.exports = {
 		expect(stillBlocked.errorCode).toBe('CONFLICT');
 		expect(resolveCalls).toBe(1);
 
-		// Once crew CLI status probe confirms card is still open (uncommitted), retry recovers cleanly
+		// An unscoped `{ status: 'open' }` response MUST NOT authorize retry when two workspaces share the card ID
+		const wsTwoHash = resolveCrewWorkspaceHash(wsTwoDir);
 		statusProbeResponse = { exitCode: 0, stdout: JSON.stringify({ status: 'open' }) };
+		const stillBlockedUnscoped = await service.resolvePushback({
+			pushbackId: sharedId!,
+			workspaceHash: wsOneHash,
+			action: 'approve',
+			expectedStatus: 'open',
+		});
+		expect(stillBlockedUnscoped.ok).toBe(false);
+		expect(stillBlockedUnscoped.errorCode).toBe('CONFLICT');
+		expect(resolveCalls).toBe(1);
+
+		// A response bound to the OTHER workspace MUST ALSO stay blocked
+		statusProbeResponse = {
+			exitCode: 0,
+			stdout: JSON.stringify({ status: 'open', workspaceHash: wsTwoHash }),
+		};
+		const stillBlockedWrongWs = await service.resolvePushback({
+			pushbackId: sharedId!,
+			workspaceHash: wsOneHash,
+			action: 'approve',
+			expectedStatus: 'open',
+		});
+		expect(stillBlockedWrongWs.ok).toBe(false);
+		expect(stillBlockedWrongWs.errorCode).toBe('CONFLICT');
+		expect(resolveCalls).toBe(1);
+
+		// Once crew CLI status probe confirms wsOne's card is still open with workspace identity, retry recovers cleanly
+		statusProbeResponse = {
+			exitCode: 0,
+			stdout: JSON.stringify({ status: 'open', workspaceHash: wsOneHash }),
+		};
 		const recovered = await service.resolvePushback({
 			pushbackId: sharedId!,
 			workspaceHash: wsOneHash,
@@ -2693,6 +2731,74 @@ module.exports = {
 		});
 		expect(recovered.ok).toBe(true);
 		expect(resolveCalls).toBe(2);
+
+		// Positive control: an unambiguous single-workspace card ID recovers cleanly with `{ status: 'open' }`
+		const wsUniqueDir = path.join(tmpDir, 'ws-pb-unique');
+		fs.mkdirSync(path.join(wsUniqueDir, '.crew', 'flashmob', 'unique-slug'), { recursive: true });
+		fs.writeFileSync(
+			path.join(wsUniqueDir, '.crew', 'flashmob', 'unique-slug', 'board.md'),
+			[
+				'<!-- crew-board:v1 flashmob=unique-slug -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @worker-el code',
+				'<!-- /post -->',
+				'<!-- post 2 from=worker-el to=coordinator -->',
+				'[CREW-PUSHBACK severity=critical] Unique workspace card',
+				'<!-- /post -->',
+			].join('\n'),
+			'utf8'
+		);
+		let uniqueResolveCalls = 0;
+		const uniqueService = new CrewService({
+			settingsStore: store,
+			cacheDbPath: path.join(tmpDir, 'unique-reconcile-cache.sqlite'),
+			configDirOverride: configDir,
+			crewBinaryPath: fakeCrewBin,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-unique', workspaceRoot: wsUniqueDir }],
+			cliBridgeExecRunner: async (_bin, argv) => {
+				if (argv.includes('status')) {
+					return {
+						exitCode: 0,
+						stdout: JSON.stringify({ status: 'open' }),
+						stderr: '',
+						timedOut: false,
+						notFound: false,
+					};
+				}
+				uniqueResolveCalls += 1;
+				if (uniqueResolveCalls === 1) {
+					return {
+						exitCode: null,
+						stdout: '',
+						stderr: '',
+						timedOut: true,
+						notFound: false,
+						errorMessage: 'Timed out',
+					};
+				}
+				return { exitCode: 0, stdout: '{}', stderr: '', timedOut: false, notFound: false };
+			},
+			now: () => nowMs,
+		});
+		activeServices.push(uniqueService);
+		await uniqueService.refresh();
+		const uniqueCard = uniqueService.listPushbacks({ workspaceScope: 'all' })[0]!;
+		const uniqueTimedOut = await uniqueService.resolvePushback({
+			pushbackId: uniqueCard.pushbackId,
+			workspaceHash: uniqueCard.workspaceHash,
+			action: 'approve',
+			expectedStatus: 'open',
+		});
+		expect(uniqueTimedOut.errorCode).toBe('TIMEOUT');
+		const uniqueRecovered = await uniqueService.resolvePushback({
+			pushbackId: uniqueCard.pushbackId,
+			workspaceHash: uniqueCard.workspaceHash,
+			action: 'approve',
+			expectedStatus: 'open',
+		});
+		expect(uniqueRecovered.ok).toBe(true);
+		expect(uniqueResolveCalls).toBe(2);
 	});
 
 	it('reads and atomically updates CrewFlashMob runtime config files and blocks agent callers', () => {
@@ -2734,5 +2840,334 @@ module.exports = {
 		expect(() =>
 			service.updateFlashMobConfig({ turnCap: { default_quit: true } }, 'agent-cli')
 		).toThrow(/POLICY_DENIED/);
+	});
+
+	it('namespaces cached Tier A ledger runs by source path across configDirOverride switches and reconciles legacy tierA keys without double counting', async () => {
+		const nowMs = Date.parse('2026-12-10T18:00:00.000Z');
+		const cfgA = path.join(tmpDir, 'ledger-cfg-a');
+		const cfgB = path.join(tmpDir, 'ledger-cfg-b');
+		fs.mkdirSync(cfgA, { recursive: true });
+		fs.mkdirSync(cfgB, { recursive: true });
+
+		const seedLedger = (dir: string, personaId: string, wsHash: string, vv: number) => {
+			const db = new Database(path.join(dir, 'ledger.db'));
+			db.exec(`
+				CREATE TABLE teams (team_id TEXT PRIMARY KEY, name TEXT, compliance_posture TEXT, enclave_id TEXT);
+				CREATE TABLE efforts (effort_id TEXT PRIMARY KEY, team_id TEXT, title TEXT, domain TEXT, status TEXT, north_star TEXT, workspace_label TEXT, workspace_hash TEXT, updated_at INTEGER);
+				CREATE TABLE runs (run_id TEXT PRIMARY KEY, effort_id TEXT, persona_id TEXT, workflow_mode TEXT, started_at_ms INTEGER, ended_at_ms INTEGER);
+				CREATE TABLE persona_run_stats (stat_id TEXT PRIMARY KEY, run_id TEXT, effort_id TEXT, persona_id TEXT, workflow_mode TEXT, accepted_by TEXT, gate_passed INTEGER, is_retry_churn INTEGER, verified_value_vv REAL, tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER, cost_usd REAL, created_at_ms INTEGER);
+			`);
+			db.prepare('INSERT INTO teams VALUES (?, ?, ?, ?)').run(
+				'team-comm',
+				'Commercial',
+				'commercial',
+				null
+			);
+			db.prepare('INSERT INTO efforts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+				'eff-1',
+				'team-comm',
+				`Effort for ${personaId}`,
+				'dev',
+				'active',
+				'ship',
+				`Repo-${personaId}`,
+				wsHash,
+				nowMs
+			);
+			db.prepare('INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?)').run(
+				'run-1',
+				'eff-1',
+				personaId,
+				'standard',
+				nowMs - 60_000,
+				nowMs - 10_000
+			);
+			db.prepare(
+				'INSERT INTO persona_run_stats VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+			).run(
+				'1',
+				'run-1',
+				'eff-1',
+				personaId,
+				'standard',
+				'rainmaker',
+				1,
+				0,
+				vv,
+				1000,
+				500,
+				0,
+				0,
+				0.25,
+				nowMs - 10_000
+			);
+			db.close();
+		};
+
+		seedLedger(cfgA, 'neckbeard', 'ws-ledger-a', 10);
+		seedLedger(cfgB, 'edgelord', 'ws-ledger-b', 25);
+
+		// Pre-seed a legacy unscoped `tierA:1` row to verify upgrade reconciliation avoids double-counting
+		const preCache = new CrewCacheDB(cacheDbPath);
+		preCache.initialize();
+		preCache.upsertLocalPersonaRun({
+			localRunId: 'tierA:1',
+			taskId: 'run-1',
+			idempotencyKey: 'tierA:1',
+			personaId: 'neckbeard',
+			enclaveId: null,
+			workspaceHash: 'ws-ledger-a',
+			workspaceLabel: 'Repo-neckbeard',
+			effortId: 'eff-1',
+			effortLabel: 'Legacy Effort',
+			flashmobSlug: null,
+			sliceId: null,
+			summary: 'Legacy row',
+			sourceTier: 'A',
+			workflowMode: 'standard',
+			acceptedBy: 'rainmaker',
+			tokensInput: 1000,
+			tokensOutput: 500,
+			tokensCacheRead: 0,
+			tokensCacheWrite: 0,
+			costUsd: 0.25,
+			durationMs: 50_000,
+			verifiedValueVv: 10,
+			gatePassed: true,
+			isRetryChurn: false,
+			bloatCutUsd: 0,
+			slicesVerified: 1,
+			frictionRemoved: 0,
+			vectorsBlocked: 0,
+			invariantsLocked: 0,
+			rootCausesResolved: 0,
+			liveGlassProofs: 0,
+			openCriticalRisks: 0,
+			receiptsJson: '[]',
+			createdAtMs: nowMs - 10_000,
+		});
+		preCache.close();
+
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: cfgA,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [],
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+		service.updateSettings({ workspaceScope: 'all' });
+
+		// 1. Config A: neckbeard has 10 VV (legacy tierA:1 reconciled, NOT 20!), edgelord has 0
+		const rosterA = service.getRoster({ workspaceScope: 'all' });
+		expect(rosterA.find((p) => p.id === 'neckbeard')?.vvuStats.totalVvu).toBe(10);
+		expect(rosterA.find((p) => p.id === 'neckbeard')?.vvuStats.runsCount).toBe(1);
+		expect(rosterA.find((p) => p.id === 'edgelord')?.vvuStats.totalVvu).toBe(0);
+
+		// Replaying stat 1 from Config A updates the same single row
+		await service.refresh();
+		const rosterAReplay = service.getRoster({ workspaceScope: 'all' });
+		expect(rosterAReplay.find((p) => p.id === 'neckbeard')?.vvuStats.totalVvu).toBe(10);
+		expect(rosterAReplay.find((p) => p.id === 'neckbeard')?.vvuStats.runsCount).toBe(1);
+
+		// 2. Switch configDirOverride to Config B (also has stat_id = '1', but for edgelord = 25 VV)
+		service.updateSettings({ configDirOverride: cfgB });
+		const rosterB = service.getRoster({ workspaceScope: 'all' });
+		expect(rosterB.find((p) => p.id === 'edgelord')?.vvuStats.totalVvu).toBe(25);
+		expect(rosterB.find((p) => p.id === 'edgelord')?.vvuStats.runsCount).toBe(1);
+		expect(rosterB.find((p) => p.id === 'neckbeard')?.vvuStats.totalVvu).toBe(0);
+
+		// 3. Switch back to Config A: neckbeard's 10 VV is preserved intact, edgelord is 0
+		service.updateSettings({ configDirOverride: cfgA });
+		const rosterABack = service.getRoster({ workspaceScope: 'all' });
+		expect(rosterABack.find((p) => p.id === 'neckbeard')?.vvuStats.totalVvu).toBe(10);
+		expect(rosterABack.find((p) => p.id === 'neckbeard')?.vvuStats.runsCount).toBe(1);
+		expect(rosterABack.find((p) => p.id === 'edgelord')?.vvuStats.totalVvu).toBe(0);
+	});
+
+	it('keeps Watercooler chat deterministic under default banterMode even when a zero-tool CLI is detected and userMessage/ai flags are passed', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const groomSpy = vi.fn(async () => 'AI reply that must not run under deterministic default');
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			homeDir: path.join(tmpDir, 'fake-home'),
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
+			synthesizer: {
+				resolveAgent: () => ({ id: 'claude-code', noToolsArgs: ['--tools', ''] }),
+				groom: groomSpy,
+			},
+			now: () => Date.parse('2026-12-10T18:00:00.000Z'),
+		});
+		activeServices.push(service);
+		await service.refresh();
+
+		// Default banterMode is 'deterministic'
+		expect(service.getSettings().banterMode).toBe('deterministic');
+		const detEvent = await service.triggerBanter({
+			kind: 'watercooler',
+			personaId: 'edgelord',
+			userMessage: 'Hey EdgeLord, how do you review PRs?',
+			ai: true,
+		});
+		expect(detEvent.mode).toBe('deterministic');
+		expect(groomSpy).not.toHaveBeenCalled();
+
+		// Explicitly opting into 'ai_spiced' unlocks zero-tool AI synthesis when requested
+		service.updateSettings({ banterMode: 'ai_spiced' });
+		const aiEvent = await service.triggerBanter({
+			kind: 'watercooler',
+			personaId: 'edgelord',
+			userMessage: 'Now give me your AI-spiced take!',
+			ai: true,
+		});
+		expect(aiEvent.mode).toBe('ai_spiced');
+		expect(groomSpy).toHaveBeenCalledTimes(1);
+	});
+
+	it('distinguishes stopping from stopped during active setup child grace period and blocks concurrent re-install until cleanup completes', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		let markCloneEntered!: () => void;
+		const cloneEntered = new Promise<void>((r) => {
+			markCloneEntered = r;
+		});
+		let finishChildGrace!: () => void;
+		const childGrace = new Promise<void>((r) => {
+			finishChildGrace = r;
+		});
+		let abortedSignalSeen = false;
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			homeDir: path.join(tmpDir, 'fake-home'),
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
+			setupCommandRunner: async (req) => {
+				if (req.command === 'git' && req.args.includes('clone')) {
+					markCloneEntered();
+					await new Promise<void>((resolveAbort) => {
+						if (req.signal?.aborted) {
+							abortedSignalSeen = true;
+							resolveAbort();
+							return;
+						}
+						req.signal?.addEventListener('abort', () => {
+							abortedSignalSeen = true;
+							resolveAbort();
+						});
+					});
+					// Simulate child process termination grace period AFTER abort signal fires
+					await childGrace;
+					return { exitCode: 1, stdout: '', stderr: 'terminated', cancelled: true };
+				}
+				return { exitCode: 0, stdout: 'v22.5.0', stderr: '' };
+			},
+		});
+		activeServices.push(service);
+		const hooks = createCrewSupervisorHooks(() => service);
+
+		// Idle stopAll completes immediately in 'stopped' state
+		expect(service.getLifecycleState()).toBe('stopped');
+		hooks.stopAll();
+		expect(service.getLifecycleState()).toBe('stopped');
+		expect(service.isStopping()).toBe(false);
+
+		// Start service and launch an active setup install
+		await service.start();
+		expect(service.getLifecycleState()).toBe('running');
+		const installPromise = service.installCrew({ preset: 'founding-5', antigravityMode: 'skills' });
+		await cloneEntered;
+		expect(service.getOpenHandleCounts().installInFlight).toBe(true);
+
+		// Trigger teardown while child is still in its termination grace period
+		hooks.stopAll();
+		expect(abortedSignalSeen).toBe(true);
+		expect(service.isStarted()).toBe(false);
+		expect(service.getLifecycleState()).toBe('stopping');
+		expect(service.isStopping()).toBe(true);
+		expect(service.getOpenHandleCounts().installInFlight).toBe(true);
+
+		// Starting another install while cleanup is still running MUST fail closed
+		await expect(
+			service.installCrew({ preset: 'founding-5', antigravityMode: 'skills' })
+		).rejects.toThrow(/still stopping|already in progress/i);
+
+		// Finish child grace period -> transitions cleanly from 'stopping' to 'stopped'
+		finishChildGrace();
+		await expect(installPromise).rejects.toThrow(/cancelled/i);
+		await service.waitForStop();
+		expect(service.getLifecycleState()).toBe('stopped');
+		expect(service.isStopping()).toBe(false);
+		expect(service.getOpenHandleCounts().installInFlight).toBe(false);
+	});
+
+	it('populates gateLedgerBadge on CrewDossier from audited persona telemetry', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			homeDir: path.join(tmpDir, 'fake-home'),
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
+			now: () => Date.parse('2026-12-10T18:00:00.000Z'),
+		});
+		activeServices.push(service);
+		await service.refresh();
+
+		// Persona with no audited runs reports UNVERIFIED on CrewDossier
+		const unverifiedDossier = await service.getDossier({
+			personaId: 'hipster',
+			workspaceScope: 'all',
+		});
+		expect(unverifiedDossier.gateLedgerBadge).toBe('UNVERIFIED');
+
+		// Seed an audited verified run in ledger.db -> BULLETPROOF badge propagates to CrewDossier
+		fs.mkdirSync(configDir, { recursive: true });
+		const ledgerDb = new Database(path.join(configDir, 'ledger.db'));
+		ledgerDb.exec(`
+			CREATE TABLE persona_stats (
+				stat_id TEXT PRIMARY KEY,
+				persona_id TEXT,
+				effort_id TEXT,
+				task_id TEXT,
+				slice_id TEXT,
+				summary TEXT,
+				accepted_by TEXT,
+				tokens_input INTEGER,
+				tokens_output INTEGER,
+				tokens_cache_read INTEGER,
+				tokens_cache_write INTEGER,
+				cost_usd REAL,
+				duration_ms INTEGER,
+				verified_value_vv REAL,
+				gate_passed INTEGER,
+				is_retry_churn INTEGER,
+				open_critical_risks INTEGER,
+				created_at INTEGER
+			);
+		`);
+		ledgerDb
+			.prepare(
+				`INSERT INTO persona_stats VALUES (
+					'stat-badge-1', 'neckbeard', 'eff-1', 'task-1', 'slice-1', 'Verified patch',
+					'edgelord', 1000, 500, 0, 0, 0.05, 5000, 12, 1, 0, 0, ?
+				)`
+			)
+			.run(Date.parse('2026-12-10T17:59:00.000Z'));
+		ledgerDb.close();
+
+		await service.refresh();
+		const verifiedDossier = await service.getDossier({
+			personaId: 'neckbeard',
+			workspaceScope: 'all',
+		});
+		expect(verifiedDossier.gateLedgerBadge).toBe('BULLETPROOF');
 	});
 });

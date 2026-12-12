@@ -256,6 +256,11 @@ export function CrewSquadDraftPicker({
 	const [localDraft, setLocalDraft] = useState<CrewSquadDraft | null>(controlledDraft ?? null);
 	const [localDraftLoading, setLocalDraftLoading] = useState(false);
 	const [localDraftError, setLocalDraftError] = useState<string | null>(null);
+	const [lastFailedDraftReq, setLastFailedDraftReq] = useState<
+		| { kind: 'preset'; presetId: Exclude<CrewSquadDraftPreset, 'custom'> }
+		| { kind: 'custom'; personas: string[] }
+		| null
+	>(null);
 
 	const activeDraft = isolated
 		? controlledDraft !== undefined
@@ -306,6 +311,7 @@ export function CrewSquadDraftPicker({
 		if (previous === null) return;
 
 		pickerIntentRef.current += 1;
+		setLastFailedDraftReq(null);
 		if (isolated) {
 			setLocalDraft(null);
 			setLocalDraftLoading(false);
@@ -327,6 +333,7 @@ export function CrewSquadDraftPicker({
 			return;
 		}
 		pickerIntentRef.current += 1;
+		setLastFailedDraftReq(null);
 		if (isolated) {
 			setLocalDraft(null);
 			setLocalDraftLoading(false);
@@ -441,6 +448,7 @@ export function CrewSquadDraftPicker({
 			if (bridge?.draftSquad) {
 				setLocalDraftLoading(true);
 				setLocalDraftError(null);
+				setLastFailedDraftReq(null);
 				onPendingChangeRef.current?.(true);
 				try {
 					targetWorkspaceHash = await resolveTargetWorkspaceHash();
@@ -451,28 +459,55 @@ export function CrewSquadDraftPicker({
 					});
 				} catch (err) {
 					if (pickerIntentRef.current !== token) return;
+					setLocalDraft(null);
 					setLocalDraftError(err instanceof Error ? err.message : String(err));
+					setLastFailedDraftReq(
+						req.presetId === 'custom'
+							? { kind: 'custom', personas: [...(req.personas ?? fallbackPersonas)] }
+							: { kind: 'preset', presetId: req.presetId }
+					);
+					onDraftChange?.(null);
+					onClearPreamble?.();
+					return;
 				} finally {
 					if (pickerIntentRef.current === token) {
 						setLocalDraftLoading(false);
 						onPendingChangeRef.current?.(false);
 					}
 				}
-			} else {
-				targetWorkspaceHash = await resolveTargetWorkspaceHash();
 				if (pickerIntentRef.current !== token) return;
-				onPendingChangeRef.current?.(false);
+				if (!remote) {
+					setLocalDraft(null);
+					setLocalDraftError('Host draft request did not return a squad draft.');
+					setLastFailedDraftReq(
+						req.presetId === 'custom'
+							? { kind: 'custom', personas: [...(req.personas ?? fallbackPersonas)] }
+							: { kind: 'preset', presetId: req.presetId }
+					);
+					onDraftChange?.(null);
+					onClearPreamble?.();
+					return;
+				}
+				setLocalDraft(remote);
+				onDraftChange?.(remote);
+				if (surface === 'batch-section' || surface === 'phone-sheet') {
+					onApplyPreamble?.(remote.preamble, remote);
+				}
+				return;
 			}
+			// Offline / bridge-unavailable preview fallback only.
+			setLocalDraftError(null);
+			setLastFailedDraftReq(null);
+			targetWorkspaceHash = await resolveTargetWorkspaceHash();
 			if (pickerIntentRef.current !== token) return;
-			const resolved =
-				remote ??
-				buildLocalFallbackDraft(
-					req.presetId,
-					fallbackPersonas,
-					req.targetMode,
-					customDirectiveTemplate,
-					targetWorkspaceHash
-				);
+			onPendingChangeRef.current?.(false);
+			const resolved = buildLocalFallbackDraft(
+				req.presetId,
+				fallbackPersonas,
+				req.targetMode,
+				customDirectiveTemplate,
+				targetWorkspaceHash
+			);
 			setLocalDraft(resolved);
 			onDraftChange?.(resolved);
 			if (surface === 'batch-section' || surface === 'phone-sheet') {
@@ -483,6 +518,7 @@ export function CrewSquadDraftPicker({
 			customDirectiveTemplate,
 			effectiveWorkspaceHash,
 			onApplyPreamble,
+			onClearPreamble,
 			onDraftChange,
 			resolveTargetWorkspaceHash,
 			surface,
@@ -497,11 +533,15 @@ export function CrewSquadDraftPicker({
 				await requestIsolatedDraft({ presetId, targetMode }, fallbackPersonas);
 				return;
 			}
+			setLastFailedDraftReq(null);
 			const localToken = ++pickerIntentRef.current;
 			const targetWorkspaceHash = await resolveTargetWorkspaceHash();
 			if (pickerIntentRef.current !== localToken) {
 				return;
 			}
+			const hasHostBridge = Boolean(
+				typeof window !== 'undefined' && window.maestro?.crew?.draftSquad
+			);
 			const reqPromise = requestDraftSquad({
 				presetId,
 				targetMode,
@@ -515,21 +555,30 @@ export function CrewSquadDraftPicker({
 			) {
 				return;
 			}
-			const resolved =
-				remote ??
-				buildLocalFallbackDraft(
+			if (!remote) {
+				if (hasHostBridge || useCrewStore.getState().draftError) {
+					setLastFailedDraftReq({ kind: 'preset', presetId });
+					onDraftChange?.(null);
+					onClearPreamble?.();
+					return;
+				}
+				const resolved = buildLocalFallbackDraft(
 					presetId,
 					fallbackPersonas,
 					targetMode,
 					customDirectiveTemplate,
 					targetWorkspaceHash
 				);
-			if (!remote) {
 				setStoreActiveDraft(resolved);
+				onDraftChange?.(resolved);
+				if (surface === 'batch-section' || surface === 'phone-sheet') {
+					onApplyPreamble?.(resolved.preamble, resolved);
+				}
+				return;
 			}
-			onDraftChange?.(resolved);
+			onDraftChange?.(remote);
 			if (surface === 'batch-section' || surface === 'phone-sheet') {
-				onApplyPreamble?.(resolved.preamble, resolved);
+				onApplyPreamble?.(remote.preamble, remote);
 			}
 		},
 		[
@@ -537,6 +586,7 @@ export function CrewSquadDraftPicker({
 			hasExplicitWorkspaceScope,
 			isolated,
 			onApplyPreamble,
+			onClearPreamble,
 			onDraftChange,
 			requestDraftSquad,
 			requestIsolatedDraft,
@@ -549,6 +599,7 @@ export function CrewSquadDraftPicker({
 
 	const handleClear = useCallback(() => {
 		pickerIntentRef.current += 1;
+		setLastFailedDraftReq(null);
 		if (isolated) {
 			setLocalDraft(null);
 			setLocalDraftLoading(false);
@@ -562,6 +613,77 @@ export function CrewSquadDraftPicker({
 		}
 		onClearPreamble?.();
 	}, [clearStoreActiveDraft, isolated, onClearPreamble, onDraftChange]);
+
+	const requestCustomDraft = useCallback(
+		async (next: string[]) => {
+			if (isolated) {
+				await requestIsolatedDraft({ presetId: 'custom', personas: next, targetMode }, next);
+				return;
+			}
+			setLastFailedDraftReq(null);
+			const localToken = ++pickerIntentRef.current;
+			const targetWorkspaceHash = await resolveTargetWorkspaceHash();
+			if (pickerIntentRef.current !== localToken) {
+				return;
+			}
+			const hasHostBridge = Boolean(
+				typeof window !== 'undefined' && window.maestro?.crew?.draftSquad
+			);
+			const reqPromise = requestDraftSquad({
+				presetId: 'custom',
+				personas: next,
+				targetMode,
+				...(hasExplicitWorkspaceScope ? { workspaceHash: targetWorkspaceHash } : {}),
+			});
+			const expectedStoreSeq = useCrewStore.getState().draftIntentSeq;
+			const remote = await reqPromise;
+			if (
+				pickerIntentRef.current !== localToken ||
+				useCrewStore.getState().draftIntentSeq !== expectedStoreSeq
+			) {
+				return;
+			}
+			if (!remote) {
+				if (hasHostBridge || useCrewStore.getState().draftError) {
+					setLastFailedDraftReq({ kind: 'custom', personas: [...next] });
+					onDraftChange?.(null);
+					onClearPreamble?.();
+					return;
+				}
+				const resolved = buildLocalFallbackDraft(
+					'custom',
+					next,
+					targetMode,
+					customDirectiveTemplate,
+					targetWorkspaceHash
+				);
+				setStoreActiveDraft(resolved);
+				onDraftChange?.(resolved);
+				if (surface === 'batch-section' || surface === 'phone-sheet') {
+					onApplyPreamble?.(resolved.preamble, resolved);
+				}
+				return;
+			}
+			onDraftChange?.(remote);
+			if (surface === 'batch-section' || surface === 'phone-sheet') {
+				onApplyPreamble?.(remote.preamble, remote);
+			}
+		},
+		[
+			customDirectiveTemplate,
+			hasExplicitWorkspaceScope,
+			isolated,
+			onApplyPreamble,
+			onClearPreamble,
+			onDraftChange,
+			requestDraftSquad,
+			requestIsolatedDraft,
+			resolveTargetWorkspaceHash,
+			setStoreActiveDraft,
+			surface,
+			targetMode,
+		]
+	);
 
 	const togglePersona = useCallback(
 		async (personaId: string) => {
@@ -580,62 +702,19 @@ export function CrewSquadDraftPicker({
 				}
 				next = [...current, personaId];
 			}
-			if (isolated) {
-				await requestIsolatedDraft({ presetId: 'custom', personas: next, targetMode }, next);
-				return;
-			}
-			const localToken = ++pickerIntentRef.current;
-			const targetWorkspaceHash = await resolveTargetWorkspaceHash();
-			if (pickerIntentRef.current !== localToken) {
-				return;
-			}
-			const reqPromise = requestDraftSquad({
-				presetId: 'custom',
-				personas: next,
-				targetMode,
-				...(hasExplicitWorkspaceScope ? { workspaceHash: targetWorkspaceHash } : {}),
-			});
-			const expectedStoreSeq = useCrewStore.getState().draftIntentSeq;
-			const remote = await reqPromise;
-			if (
-				pickerIntentRef.current !== localToken ||
-				useCrewStore.getState().draftIntentSeq !== expectedStoreSeq
-			) {
-				return;
-			}
-			const resolved =
-				remote ??
-				buildLocalFallbackDraft(
-					'custom',
-					next,
-					targetMode,
-					customDirectiveTemplate,
-					targetWorkspaceHash
-				);
-			if (!remote) {
-				setStoreActiveDraft(resolved);
-			}
-			onDraftChange?.(resolved);
-			if (surface === 'batch-section' || surface === 'phone-sheet') {
-				onApplyPreamble?.(resolved.preamble, resolved);
-			}
+			await requestCustomDraft(next);
 		},
-		[
-			activeDraft?.personas,
-			customDirectiveTemplate,
-			handleClear,
-			hasExplicitWorkspaceScope,
-			isolated,
-			onApplyPreamble,
-			onDraftChange,
-			requestDraftSquad,
-			requestIsolatedDraft,
-			resolveTargetWorkspaceHash,
-			setStoreActiveDraft,
-			surface,
-			targetMode,
-		]
+		[activeDraft?.personas, handleClear, requestCustomDraft]
 	);
+
+	const handleRetryFailedDraft = useCallback(() => {
+		if (!lastFailedDraftReq || draftLoading) return;
+		if (lastFailedDraftReq.kind === 'preset') {
+			void selectPreset(lastFailedDraftReq.presetId);
+		} else {
+			void requestCustomDraft(lastFailedDraftReq.personas);
+		}
+	}, [draftLoading, lastFailedDraftReq, requestCustomDraft, selectPreset]);
 
 	const handleApply = useCallback(() => {
 		if (!activeDraft) return;
@@ -713,6 +792,51 @@ export function CrewSquadDraftPicker({
 						theme={theme}
 					/>
 				))}
+				{draftError && (
+					<div
+						role="alert"
+						className="mt-1.5 rounded border p-2 space-y-1.5 text-2xs"
+						style={{
+							backgroundColor: theme.colors.bgMain,
+							borderColor: getCrewSemanticColor('error', theme, colorBlindMode),
+						}}
+						data-testid="crew-draft-error"
+					>
+						<div style={{ color: getCrewSemanticTextColor('error', theme, colorBlindMode) }}>
+							{draftError}
+						</div>
+						<div className="flex flex-wrap items-center gap-1.5">
+							{lastFailedDraftReq && (
+								<button
+									type="button"
+									disabled={draftLoading}
+									onClick={handleRetryFailedDraft}
+									className="px-2 py-0.5 rounded border font-medium disabled:opacity-50"
+									style={{
+										borderColor: theme.colors.border,
+										backgroundColor: theme.colors.bgActivity,
+										color: theme.colors.textMain,
+									}}
+									data-testid="crew-draft-retry-btn"
+								>
+									Retry
+								</button>
+							)}
+							<button
+								type="button"
+								onClick={handleClear}
+								className="px-2 py-0.5 rounded border"
+								style={{
+									borderColor: theme.colors.border,
+									color: theme.colors.textDim,
+								}}
+								data-testid="crew-draft-dismiss-error-btn"
+							>
+								Continue without draft
+							</button>
+						</div>
+					</div>
+				)}
 			</PhoneSheetSection>
 		);
 	}
@@ -998,10 +1122,47 @@ export function CrewSquadDraftPicker({
 
 			{draftError && (
 				<div
-					className="text-2xs"
-					style={{ color: getCrewSemanticTextColor('error', theme, colorBlindMode) }}
+					role="alert"
+					className="rounded border p-2 space-y-1.5 text-2xs"
+					style={{
+						backgroundColor: theme.colors.bgMain,
+						borderColor: getCrewSemanticColor('error', theme, colorBlindMode),
+					}}
+					data-testid="crew-draft-error"
 				>
-					{draftError}
+					<div style={{ color: getCrewSemanticTextColor('error', theme, colorBlindMode) }}>
+						{draftError}
+					</div>
+					<div className="flex flex-wrap items-center gap-1.5">
+						{lastFailedDraftReq && (
+							<button
+								type="button"
+								disabled={draftLoading}
+								onClick={handleRetryFailedDraft}
+								className="px-2 py-0.5 rounded border font-medium disabled:opacity-50"
+								style={{
+									borderColor: theme.colors.border,
+									backgroundColor: theme.colors.bgActivity,
+									color: theme.colors.textMain,
+								}}
+								data-testid="crew-draft-retry-btn"
+							>
+								Retry
+							</button>
+						)}
+						<button
+							type="button"
+							onClick={handleClear}
+							className="px-2 py-0.5 rounded border"
+							style={{
+								borderColor: theme.colors.border,
+								color: theme.colors.textDim,
+							}}
+							data-testid="crew-draft-dismiss-error-btn"
+						>
+							Continue without draft
+						</button>
+					</div>
 				</div>
 			)}
 

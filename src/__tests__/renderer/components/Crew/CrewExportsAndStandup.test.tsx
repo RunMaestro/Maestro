@@ -12,6 +12,9 @@ import { MODAL_PRIORITIES } from '../../../../renderer/constants/modalPriorities
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { useCrewStore } from '../../../../renderer/stores/crewStore';
 import { useModalStore } from '../../../../renderer/stores/modalStore';
+import { useSessionStore } from '../../../../renderer/stores/sessionStore';
+import { useComposerInputStore } from '../../../../renderer/stores/composerInputStore';
+import { clearCrewWorkspaceHashCache } from '../../../../renderer/utils/crewWorkspaceHash';
 import {
 	CrewStandupCard,
 	CrewStandupModal,
@@ -924,5 +927,467 @@ describe('CP-09-03 (P8-C): Crew Phase 8 UI (Standup, Draft Playbook Review, Year
 				})
 			);
 		});
+	});
+
+	it('uses canonical host-resolved workspace identity in RichOverview Standup for symlinked checkouts instead of symlink lexical hash or stale session tasks', async () => {
+		const origEncore = useSettingsStore.getState().encoreFeatures;
+		const origMaestro = (window as unknown as { maestro?: unknown }).maestro;
+		const origSessions = useSessionStore.getState().sessions;
+		const origActiveSessionId = useSessionStore.getState().activeSessionId;
+
+		const getStandupDigestMock = vi.fn(async () => makeStandupDigest());
+		const getDiffAttributionMock = vi.fn(async () => ({
+			workspaceHash: 'deadbeefcafebabe',
+			workspaceLabel: 'real-checkout',
+			ref: null,
+			headSha: null,
+			files: {},
+			totalFilesInspected: 0,
+			truncatedCount: 0,
+			generatedAtMs: Date.now(),
+		}));
+		const getRichOverviewStatsMock = vi.fn(async () => ({
+			totalEntries: 1,
+			agentCount: 1,
+			autoCount: 0,
+			userCount: 1,
+			cueCount: 0,
+			agentEntryCount: 0,
+			successCount: 1,
+			failureCount: 0,
+			successRate: 1,
+			totalElapsedMs: 1000,
+			timelineBuckets: [],
+			perAgent: [],
+		}));
+
+		try {
+			clearCrewWorkspaceHashCache();
+			useSettingsStore.setState({
+				encoreFeatures: { ...origEncore, crew: true },
+			});
+			useSessionStore.setState({
+				sessions: [
+					{
+						id: 'sess-symlink-1',
+						name: 'Symlink Agent',
+						cwd: '/tmp/symlink-checkout',
+						projectRoot: '/tmp/symlink-checkout',
+					} as never,
+				],
+				activeSessionId: 'sess-symlink-1',
+			});
+			useCrewStore.setState({
+				workspaceScope: 'current',
+				workspaceHash: 'stale00000000000',
+				tasks: [
+					{
+						taskId: 'old-task',
+						workspaceHash: 'stale00000000000',
+						workspaceLabel: 'old-dir',
+						maestroSessionId: 'sess-symlink-1',
+					} as never,
+				],
+			});
+			(window as unknown as { maestro: unknown }).maestro = {
+				crew: {
+					getStandupDigest: getStandupDigestMock,
+					getDiffAttribution: getDiffAttributionMock,
+				},
+				directorNotes: {
+					getRichOverviewStats: getRichOverviewStatsMock,
+				},
+			};
+
+			render(<RichOverview theme={mockTheme} stats={null} synopsis="" lookbackDays={7} />);
+
+			await waitFor(() => {
+				expect(getDiffAttributionMock).toHaveBeenCalledWith({
+					cwd: '/tmp/symlink-checkout',
+					files: [],
+				});
+				expect(getStandupDigestMock).toHaveBeenCalledWith(
+					expect.objectContaining({
+						workspaceScope: 'current',
+						workspaceHash: 'deadbeefcafebabe',
+					})
+				);
+			});
+
+			// Must never send the stale task hash matched only by sessionId
+			for (const call of getStandupDigestMock.mock.calls) {
+				expect(call[0]?.workspaceHash).not.toBe('stale00000000000');
+			}
+		} finally {
+			useSettingsStore.setState({ encoreFeatures: origEncore });
+			useSessionStore.setState({
+				sessions: origSessions,
+				activeSessionId: origActiveSessionId,
+			});
+			(window as unknown as { maestro?: unknown }).maestro = origMaestro;
+			clearCrewWorkspaceHashCache();
+		}
+	});
+
+	it('isolates hosted peer task selection/replay from local crewStore and omits local tab jumps in hosted mode', () => {
+		const peerTask1: CrewTaskSession = {
+			taskId: 'peer-task-1',
+			workspaceHash: 'peer-ws',
+			workspaceLabel: 'peer-repo',
+			maestroSessionId: 'remote-sess-999',
+			maestroTabId: 'remote-tab-999',
+			flashmobSlug: 'peer-mob-1',
+			effortId: null,
+			provenance: 'live',
+			title: 'Peer Task One',
+			promptPreview: 'Peer work 1',
+			status: 'running',
+			progressPct: 50,
+			engagedPersonaIds: ['neckbeard'],
+			hiredPersonaIds: ['neckbeard'],
+			tokensInput: 100,
+			tokensOutput: 50,
+			tokensCacheRead: 0,
+			tokensCacheWrite: 0,
+			costUsd: null,
+			vvProduced: 1,
+			startedAtMs: 1_750_000_000_000,
+			updatedAtMs: 1_750_000_010_000,
+			endedAtMs: null,
+			boardAuditGates: {
+				disjointOwnership: 'pass',
+				verified1to4: 'pass',
+				idempotentBoard: 'pass',
+			},
+			gateLedgerBadge: 'BULLETPROOF',
+		};
+		const peerTask2: CrewTaskSession = {
+			...peerTask1,
+			taskId: 'peer-task-2',
+			title: 'Peer Task Two',
+		};
+		const peerGraph1: CrewGraphModel = {
+			taskId: 'peer-task-1',
+			revision: 1,
+			generatedAtMs: 1_750_000_010_000,
+			overallProgressPct: 50,
+			activePhaseLabel: 'Peer Phase 1',
+			atStep: null,
+			totalSteps: 3,
+			boardAuditGates: {
+				disjointOwnership: 'pass',
+				verified1to4: 'pass',
+				idempotentBoard: 'pass',
+			},
+			segments: [],
+			nodes: [
+				{
+					id: 'peer-node-1',
+					personaId: 'neckbeard',
+					displayName: 'NeckBeard Peer',
+					role: 'Engineer',
+					kind: 'worker',
+					status: 'working',
+					progressPct: 50,
+					ownedPaths: ['src/peer.ts'],
+					checksHandles: [],
+					waveNumber: 1,
+					layer: 1,
+					laneIndex: 0,
+					tokensTotal: 150,
+					costUsd: null,
+					vvProduced: 1,
+					reviewRounds: 0,
+					maxReviewRounds: 3,
+					lastActivityAtMs: 1_750_000_010_000,
+					clusterId: null,
+				},
+			],
+			edges: [],
+			sequenceSteps: [
+				{
+					stepIndex: 1,
+					postNumber: 1,
+					fromNodeId: 'peer-node-1',
+					toNodeId: 'peer-node-1',
+					kind: 'handoff',
+					wireTag: '[PEER-1]',
+					summary: 'Peer step 1',
+					verdict: 'info',
+					timestampMs: 1_750_000_005_000,
+					latencyMs: 50,
+				},
+			],
+			overflowClusters: [],
+			truncated: { nodesOmitted: 0, edgesOmitted: 0 },
+		};
+		const peerGraph2: CrewGraphModel = {
+			...peerGraph1,
+			taskId: 'peer-task-2',
+			activePhaseLabel: 'Peer Phase 2',
+		};
+
+		const origMaestro = (window as unknown as { maestro?: unknown }).maestro;
+		const getTaskGraphSpy = vi.fn(async () => peerGraph2);
+		(window as unknown as { maestro?: unknown }).maestro = {
+			crew: { getTaskGraph: getTaskGraphSpy },
+		};
+		const onParkForTabJump = vi.fn();
+
+		try {
+			act(() => {
+				useSessionStore.setState({
+					activeSessionId: 'local-sess-1',
+					sessions: [
+						{ id: 'local-sess-1', name: 'Local Session', cwd: '/local', aiTabs: [] } as never,
+					],
+				});
+				useCrewStore.setState({
+					selectedTaskId: 'local-task-keep',
+					selectedNodeId: 'local-node-keep',
+					atStep: null,
+					sampleRunActive: false,
+					selectedPeerId: 'peer-1',
+					federationPeers: [
+						{
+							peerId: 'peer-1',
+							hostLabel: 'Mac Studio',
+							connected: true,
+							stale: false,
+							lastSeenAtMs: 1_750_000_010_000,
+							activeTaskCount: 2,
+							openPushbackCount: 0,
+						},
+					],
+					federationSnapshot: {
+						peerId: 'peer-1',
+						hostLabel: 'Mac Studio',
+						fetchedAtMs: 1_750_000_010_000,
+						stale: false,
+						offline: false,
+						tasks: [peerTask1, peerTask2],
+						roster: [],
+						graphsByTaskId: {
+							'peer-task-1': peerGraph1,
+							'peer-task-2': peerGraph2,
+						},
+					},
+					federationLoading: false,
+				});
+			});
+
+			const view = render(
+				<LayerStackProvider>
+					<CrewStageView
+						theme={mockTheme}
+						colorBlindMode={false}
+						paused={false}
+						onOpenDossier={vi.fn()}
+						onParkForTabJump={onParkForTabJump}
+					/>
+				</LayerStackProvider>
+			);
+
+			// Hosted replay scrubber is disabled so it cannot mutate local atStep/graph
+			expect(screen.queryByTestId('crew-uml-replay-scrubber')).toBeNull();
+
+			// Clicking Peer Task Two updates hosted view without mutating local crewStore.selectedTaskId or firing local getTaskGraph
+			fireEvent.click(screen.getByRole('button', { name: 'Peer Task Two' }));
+			expect(useCrewStore.getState().selectedTaskId).toBe('local-task-keep');
+			expect(getTaskGraphSpy).not.toHaveBeenCalled();
+
+			// Clicking a peer node opens detail drawer using hosted selection and omits Jump to Tab
+			fireEvent.click(screen.getByTestId('crew-uml-node-peer-node-1'));
+			expect(useCrewStore.getState().selectedNodeId).toBe('local-node-keep');
+			expect(screen.getByTestId('crew-node-detail-drawer')).toBeTruthy();
+			expect(screen.queryByRole('button', { name: 'Jump to Tab' })).toBeNull();
+			expect(useSessionStore.getState().activeSessionId).toBe('local-sess-1');
+			expect(onParkForTabJump).not.toHaveBeenCalled();
+
+			view.unmount();
+		} finally {
+			(window as unknown as { maestro?: unknown }).maestro = origMaestro;
+			act(() => {
+				useCrewStore.setState({ selectedPeerId: null, federationSnapshot: null });
+				useSessionStore.setState({ activeSessionId: '', sessions: [] });
+			});
+		}
+	});
+
+	it('does not offer or claim staged fix prompt when the owning task tab was closed, keeping Copy Fix Prompt available', () => {
+		const faultTask: CrewTaskSession = {
+			taskId: 'task-fault-closed-tab',
+			workspaceHash: 'ws-local',
+			workspaceLabel: 'local-repo',
+			maestroSessionId: 'local-sess-open',
+			maestroTabId: 'tab-closed-99',
+			flashmobSlug: 'fault-mob',
+			effortId: null,
+			provenance: 'live',
+			title: 'Fault Task With Closed Tab',
+			promptPreview: 'Fix something',
+			status: 'failed',
+			progressPct: 30,
+			engagedPersonaIds: ['neckbeard'],
+			hiredPersonaIds: ['neckbeard'],
+			tokensInput: 100,
+			tokensOutput: 50,
+			tokensCacheRead: 0,
+			tokensCacheWrite: 0,
+			costUsd: null,
+			vvProduced: 0,
+			startedAtMs: 1_750_000_000_000,
+			updatedAtMs: 1_750_000_010_000,
+			endedAtMs: null,
+			boardAuditGates: {
+				disjointOwnership: 'fail',
+				verified1to4: 'pass',
+				idempotentBoard: 'pass',
+			},
+			gateLedgerBadge: 'FAULT',
+		};
+
+		const onParkForTabJump = vi.fn();
+		const loadAiDraftSpy = vi.spyOn(useComposerInputStore.getState(), 'loadAiDraft');
+
+		try {
+			act(() => {
+				useSessionStore.setState({
+					activeSessionId: 'local-sess-open',
+					sessions: [
+						{
+							id: 'local-sess-open',
+							name: 'Open Session',
+							cwd: '/local-repo',
+							activeTabId: 'tab-other-1',
+							aiTabs: [{ id: 'tab-other-1', name: 'Other Tab', inputValue: '', logs: [] }],
+						} as never,
+					],
+				});
+				useCrewStore.setState({
+					selectedPeerId: null,
+					sampleRunActive: false,
+					selectedLiveSessionId: null,
+					tasks: [faultTask],
+					selectedTaskId: faultTask.taskId,
+					graph: null,
+					pushbacks: [],
+					meterSnapshot: null,
+					loading: false,
+					graphLoading: false,
+					error: null,
+					graphError: null,
+				});
+			});
+
+			const view = render(
+				<LayerStackProvider>
+					<CrewStageView
+						theme={mockTheme}
+						colorBlindMode={false}
+						paused={false}
+						onOpenDossier={vi.fn()}
+						onParkForTabJump={onParkForTabJump}
+					/>
+				</LayerStackProvider>
+			);
+
+			fireEvent.click(screen.getByRole('tab', { name: /workflow/i }));
+			fireEvent.click(screen.getByTestId('crew-gate-ledger-badge'));
+
+			// Closed task tab must NOT offer Ask Agent to Fix, while Copy Fix Prompt remains available
+			expect(screen.queryByTestId('crew-fault-stage-fix-btn')).toBeNull();
+			expect(screen.getByTestId('crew-fault-copy-fix-btn')).toBeTruthy();
+			expect(loadAiDraftSpy).not.toHaveBeenCalled();
+			expect(onParkForTabJump).not.toHaveBeenCalled();
+
+			view.unmount();
+		} finally {
+			loadAiDraftSpy.mockRestore();
+			act(() => {
+				useSessionStore.setState({ activeSessionId: '', sessions: [] });
+			});
+		}
+	});
+
+	it('resets CrewYearbookModal Sanitized Export back to true whenever the mounted modal reopens', async () => {
+		const originalMaestro = (window as unknown as { maestro?: unknown }).maestro;
+		const exportYearbook = vi.fn(async (req: { sanitized: boolean }) =>
+			makeYearbookCard({
+				sanitized: req.sanitized,
+				renderedContent: req.sanitized ? '# Sanitized Yearbook' : '# Internal Yearbook',
+			})
+		);
+		(window as unknown as { maestro: unknown }).maestro = {
+			...(typeof originalMaestro === 'object' && originalMaestro ? originalMaestro : {}),
+			crew: {
+				exportYearbook,
+				exportExecutiveReview: vi.fn(),
+			},
+		};
+
+		try {
+			const { rerender } = render(
+				<LayerStackProvider>
+					<CrewYearbookModal
+						theme={mockTheme}
+						isOpen={true}
+						onClose={vi.fn()}
+						workspaceScope="all"
+					/>
+				</LayerStackProvider>
+			);
+
+			const toggle = screen.getByTestId('crew-yearbook-sanitized-checkbox') as HTMLInputElement;
+			expect(toggle.checked).toBe(true);
+			await waitFor(() => {
+				expect(exportYearbook).toHaveBeenCalledWith(expect.objectContaining({ sanitized: true }));
+			});
+
+			// User opts out for an internal report
+			fireEvent.click(toggle);
+			expect(toggle.checked).toBe(false);
+			await waitFor(() => {
+				expect(exportYearbook).toHaveBeenCalledWith(expect.objectContaining({ sanitized: false }));
+			});
+
+			exportYearbook.mockClear();
+
+			// Close and reopen the same mounted modal instance
+			rerender(
+				<LayerStackProvider>
+					<CrewYearbookModal
+						theme={mockTheme}
+						isOpen={false}
+						onClose={vi.fn()}
+						workspaceScope="all"
+					/>
+				</LayerStackProvider>
+			);
+			rerender(
+				<LayerStackProvider>
+					<CrewYearbookModal
+						theme={mockTheme}
+						isOpen={true}
+						onClose={vi.fn()}
+						workspaceScope="all"
+					/>
+				</LayerStackProvider>
+			);
+
+			const reopenedToggle = screen.getByTestId(
+				'crew-yearbook-sanitized-checkbox'
+			) as HTMLInputElement;
+			expect(reopenedToggle.checked).toBe(true);
+			await waitFor(() => {
+				expect(exportYearbook).toHaveBeenCalledWith(expect.objectContaining({ sanitized: true }));
+			});
+			// Never fires an unsanitized fetch on reopen
+			for (const call of exportYearbook.mock.calls) {
+				expect(call[0]?.sanitized).toBe(true);
+			}
+		} finally {
+			(window as unknown as { maestro?: unknown }).maestro = originalMaestro;
+		}
 	});
 });

@@ -457,4 +457,43 @@ describe('Source B workspace ingestors (wave-telemetry, sidecar-reader, workspac
 			'slice-subsec-iso',
 		]);
 	});
+
+	it('redacts complete sidecar lines containing CUI// past char 240 before truncating and leaves zero WAL sidecars on wave telemetry reads', () => {
+		const longSensitivePrefix = `SensitiveMissionPayload-${'X'.repeat(260)}`;
+		fs.writeFileSync(
+			path.join(tempRoot, '.rainmaker.json'),
+			JSON.stringify({
+				activeOutcome: `${longSensitivePrefix} CUI//SP-EXPT`,
+			}),
+			'utf8'
+		);
+		fs.writeFileSync(
+			path.join(tempRoot, '.rainmaker-inbox.jsonl'),
+			`${JSON.stringify({ id: 'in-cui', from: 'rainmaker', summary: `${longSensitivePrefix} CUI//NOFORN`, timestampMs: 1_750_000_000_000 })}\n`,
+			'utf8'
+		);
+
+		const snap = readWorkspaceSidecars(tempRoot);
+		expect(snap.rainmaker?.activeOutcome).not.toContain('SensitiveMissionPayload');
+		expect(snap.rainmaker?.activeOutcome).toContain('[REDACTED_REGULATED]');
+		expect(snap.rainmakerInbox).toHaveLength(1);
+		expect(snap.rainmakerInbox[0].summary).not.toContain('SensitiveMissionPayload');
+		expect(snap.rainmakerInbox[0].summary).toContain('[REDACTED_REGULATED]');
+
+		// Closed WAL wave-telemetry DB read creates zero -wal/-shm sidecars in .local/
+		const walWs = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-wave-closed-wal-'));
+		try {
+			const localDir = path.join(walWs, '.local');
+			const waveDbPath = path.join(localDir, 'wave-telemetry.sqlite');
+			createWaveTelemetryFixture(waveDbPath, 'WAL');
+			expect(fs.readdirSync(localDir).sort()).toEqual(['wave-telemetry.sqlite']);
+
+			const waveSnap = readWorkspaceWaveTelemetry(walWs);
+			expect(waveSnap.status).toBe('ok');
+			expect(waveSnap.events).toHaveLength(1);
+			expect(fs.readdirSync(localDir).sort()).toEqual(['wave-telemetry.sqlite']);
+		} finally {
+			fs.rmSync(walWs, { recursive: true, force: true });
+		}
+	});
 });

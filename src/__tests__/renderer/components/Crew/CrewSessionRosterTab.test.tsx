@@ -984,4 +984,154 @@ describe('CrewSessionRosterTab, CrewWorkDistributionBar & CrewTransactionsFeed (
 		// Crew HQ global workspaceHash MUST stay on session A
 		expect(useCrewStore.getState().workspaceHash).toBe('hq-active-session-a-hash');
 	});
+
+	it('does not attach session A taskGraph metadata to session B roster card when both share a persona', async () => {
+		const { buildSessionRosterMembers } =
+			await import('../../../../renderer/components/Crew/CrewSessionRosterTab');
+		const roster = buildSampleCrewRoster();
+		const taskForSessionA = {
+			...buildSampleCrewTask(),
+			taskId: 'task-sess-a',
+			maestroSessionId: 'sess-a',
+			maestroTabId: 'tab-a',
+		};
+		const graphForSessionA = {
+			...buildSampleCrewGraph(null),
+			taskId: 'task-sess-a',
+			nodes: [
+				{
+					...buildSampleCrewGraph(null).nodes[0],
+					id: 'node-nb-a',
+					personaId: 'neckbeard',
+					displayName: 'NeckBeard',
+					costUsd: 9.99,
+					ownedPaths: ['src/session-a-only.ts'],
+				},
+			],
+		};
+		const sessionB = makeSession({
+			id: 'sess-b',
+			name: 'Session B',
+			aiTabs: [
+				makeTab({
+					id: 'tab-b',
+					name: 'Tab B',
+					state: 'busy',
+					logs: [
+						{
+							id: 'tool-skill-b',
+							timestamp: 1_750_000_001_000,
+							source: 'tool',
+							text: 'read_file',
+							metadata: {
+								toolState: {
+									status: 'completed',
+									input: {
+										Path: '/Users/dev/.gemini/config/plugins/neckbeard/skills/neckbeard/SKILL.md',
+									},
+									output: 'ok',
+								},
+							},
+						},
+					],
+				}),
+			],
+			activeTabId: 'tab-b',
+		});
+
+		const members = buildSessionRosterMembers({
+			session: null,
+			allSessions: [sessionB],
+			thoughtBuffers: {},
+			roster,
+			activeTask: taskForSessionA,
+			graph: graphForSessionA,
+		});
+
+		const sessionBMember = members.find(
+			(m) => m.sessionId === 'sess-b' && m.personaId === 'neckbeard'
+		);
+		expect(sessionBMember).toBeDefined();
+		expect(sessionBMember?.costUsd).toBeNull();
+		expect(sessionBMember?.ownedPaths).toEqual([]);
+
+		// Graph contribution for Session A remains separate with its own session link
+		const graphMember = members.find((m) => m.id === 'node:node-nb-a');
+		expect(graphMember).toBeDefined();
+		expect(graphMember?.sessionId).toBe('sess-a');
+		expect(graphMember?.costUsd).toBe(9.99);
+		expect(graphMember?.ownedPaths).toEqual(['src/session-a-only.ts']);
+	});
+
+	it('hides unsanitized graph in CrewStageView when sanitizedShareMode is enabled and blocks Ask Agent to Fix in sample mode', () => {
+		const roster = buildSampleCrewRoster();
+		const task = buildSampleCrewTask();
+		const ordinaryGraph = buildSampleCrewGraph(null);
+
+		// 1. Unsanitized graph must stay hidden under Sanitized Share Mode
+		useCrewStore.setState({
+			roster,
+			tasks: [task],
+			selectedTaskId: task.taskId,
+			graph: ordinaryGraph,
+			graphSanitized: false,
+			sanitizedShareMode: true,
+			sampleRunActive: false,
+		});
+
+		const { rerender } = render(
+			<LayerStackProvider>
+				<CrewStageView
+					theme={mockTheme}
+					colorBlindMode={false}
+					paused={false}
+					onOpenDossier={vi.fn()}
+				/>
+			</LayerStackProvider>
+		);
+
+		fireEvent.click(screen.getByTestId('crew-stage-tab-board'));
+		expect(screen.queryByTestId('crew-board-stream-row-11')).toBeNull();
+
+		// Once a verified sanitized graph commits, Board Stream displays it
+		act(() => {
+			useCrewStore.setState({ graphSanitized: true });
+		});
+		expect(screen.getByTestId('crew-board-stream-row-11')).toBeTruthy();
+
+		// 2. Sample Run fault inspector must NEVER offer Ask Agent to Fix (Copy remains available)
+		const liveSession = makeSession({
+			id: 'sess-real',
+			name: 'Real Agent',
+			aiTabs: [makeTab({ id: 'tab-real', name: 'Main Tab', state: 'idle' })],
+			activeTabId: 'tab-real',
+		});
+		act(() => {
+			useSessionStore.setState({ sessions: [liveSession], activeSessionId: 'sess-real' });
+			useCrewStore.setState({
+				sanitizedShareMode: false,
+				sampleRunActive: true,
+				selectedTaskId: 'sample-flashmob-preview',
+				atStep: 11,
+				graph: buildSampleCrewGraph(11),
+				graphSanitized: null,
+			});
+		});
+
+		rerender(
+			<LayerStackProvider>
+				<CrewStageView
+					theme={mockTheme}
+					colorBlindMode={false}
+					paused={false}
+					onOpenDossier={vi.fn()}
+				/>
+			</LayerStackProvider>
+		);
+
+		fireEvent.click(screen.getByTestId('crew-stage-tab-workflow'));
+		fireEvent.click(screen.getByTestId('crew-gate-ledger-badge'));
+		expect(screen.queryByTestId('crew-fault-stage-fix-btn')).toBeNull();
+		expect(screen.getByTestId('crew-fault-copy-fix-btn')).toBeTruthy();
+	});
 });

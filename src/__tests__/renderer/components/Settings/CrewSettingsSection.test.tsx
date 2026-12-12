@@ -658,4 +658,74 @@ describe('CrewSettingsSection', () => {
 			expect(screen.getByTestId('crew-fm-runtime-status').textContent).toContain('Disk read-only');
 		});
 	});
+
+	it('does not resurrect a composer draft cleared while a custom directive save is in flight', async () => {
+		let resolveSave: ((val: CrewSettings | null) => void) | null = null;
+		updateSettings.mockImplementation(
+			() =>
+				new Promise<CrewSettings | null>((resolve) => {
+					resolveSave = resolve;
+				})
+		);
+
+		const initialDraft = {
+			presetId: 'core-build' as const,
+			personas: ['propellerhead', 'neckbeard'],
+			autonomy: 'critical-only' as const,
+			verificationMode: 'full_3_gate_flashmob' as const,
+			expectedWaves: 1,
+			targetMode: 'composer' as const,
+			weightEstimate: {
+				label: 'Estimated Relative Weight',
+				relativeWeight: 2.0,
+				weightTier: 'moderate' as const,
+				confidence: 'heuristic_prior' as const,
+				verificationMode: 'full_3_gate_flashmob' as const,
+				verificationMultiplier: 1.35,
+				expectedWaves: 1,
+				waveMultiplier: 1.0,
+				historicalMedianTokensPerSlice: null,
+				personas: [],
+				historicalCostBandNote: null,
+				disclaimer: 'Prior estimate.',
+			},
+			preamble: '[CREW-DRAFT preset=core-build personas=propellerhead,neckbeard]',
+			workspaceHash: 'ws-settings-save-1',
+			generatedAtMs: Date.now(),
+		};
+
+		useCrewStore.setState({
+			settings: makeSettings({ powerUserMode: true }),
+			activeDraft: initialDraft,
+			draftIntentSeq: 7,
+		});
+
+		render(<CrewSettingsSection theme={mockTheme} isOpen />);
+
+		const input = screen.getByTestId('crew-power-user-prompt-input') as HTMLTextAreaElement;
+		fireEvent.change(input, {
+			target: { value: 'Use Crew skills {{personas}} with autonomy {{autonomy}}.' },
+		});
+
+		fireEvent.click(screen.getByTestId('crew-power-user-save-btn'));
+		expect(updateSettings).toHaveBeenCalledTimes(1);
+
+		// User clears the composer draft while the settings save is still pending
+		useCrewStore.getState().clearActiveDraft();
+		expect(useCrewStore.getState().activeDraft).toBeNull();
+
+		// Persistence completes -> must NOT call requestDraftSquad or resurrect the cleared draft
+		resolveSave?.(
+			makeSettings({
+				powerUserMode: true,
+				customDraftDirectiveTemplate: 'Use Crew skills {{personas}} with autonomy {{autonomy}}.',
+			})
+		);
+
+		await waitFor(() => {
+			expect(screen.getByText(/Custom Crew directive saved/i)).toBeTruthy();
+		});
+		expect(requestDraftSquad).not.toHaveBeenCalled();
+		expect(useCrewStore.getState().activeDraft).toBeNull();
+	});
 });

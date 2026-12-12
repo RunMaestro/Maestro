@@ -95,6 +95,12 @@ export interface MaestroUsageEvent {
 	cacheReadTokens?: number | null;
 	cacheCreationTokens?: number | null;
 	costUsd?: number | null;
+	/**
+	 * Whether `costUsd` is a running cumulative total across events in the current process
+	 * (e.g. Claude `totalCostUsd`) rather than a per-event increment. When `true`, the tap
+	 * converts monotonic cumulative values into non-negative deltas per tab.
+	 */
+	costIsCumulative?: boolean;
 	durationMs?: number;
 	timestampMs?: number;
 }
@@ -582,14 +588,18 @@ export class MaestroSessionTap {
 	private readonly tabStreamStates = new Map<string, TabStreamState>();
 	/** All explicit attributions observed during this tap's lifetime (keyed by unique `attributionId`, preserving closed intervals). */
 	private readonly liveAttributions = new Map<string, CrewSessionAttributionRow>();
+	/** Monotonic creation sequence per `attributionId` for deterministic tie-breaking on equal timestamps. */
+	private readonly attributionOrder = new Map<string, number>();
 	/** Currently open attributions keyed by `sessionId:tabId:personaId` (cleared on exit so later turns open new intervals). */
 	private readonly activeAttributions = new Map<string, CrewSessionAttributionRow>();
 	/** In-memory bounded live turn samples per active run/slice for Watchdog metering. */
 	private readonly activeRunTelemetry = new Map<string, ActiveRunTelemetryState>();
 	/** Accumulated streaming usage deltas for the currently active turn, keyed by `sessionId:tabId`. */
 	private readonly pendingTurnUsage = new Map<string, PendingTurnUsageState>();
-	/** Tracks tabs that already emitted an explicit `[crew-meter ...]` line in the current turn so history hooks do not double-count. */
-	private readonly tabHadExplicitCrewMeter = new Set<string>();
+	/** Last observed cumulative cost total per `sessionId:tabId` for converting running totals (e.g. Claude) to per-event deltas. */
+	private readonly lastCumulativeCostByTab = new Map<string, number>();
+	/** Tracks tabs (`sessionId:tabId` -> `personaId`) that already emitted an explicit `[crew-meter ...]` line in the current turn so trailing usage/history/exit hooks do not double-count. */
+	private readonly tabHadExplicitCrewMeter = new Map<string, string>();
 	/** Recent live observations (bounded to 500 entries). */
 	private readonly observations: LiveCrewObservation[] = [];
 
@@ -652,6 +662,7 @@ export class MaestroSessionTap {
 		this.tabStreamStates.clear();
 		this.activeRunTelemetry.clear();
 		this.pendingTurnUsage.clear();
+		this.lastCumulativeCostByTab.clear();
 		this.tabHadExplicitCrewMeter.clear();
 		this.attached = false;
 	}
@@ -731,6 +742,37 @@ export class MaestroSessionTap {
 	handleUsageEvent(event: MaestroUsageEvent): void {
 		const timestampMs = event.timestampMs ?? Date.now();
 		const tabId = event.tabId ?? null;
+		const tabKey = `${event.sessionId}:${tabId ?? 'default'}`;
+
+		// Convert cumulative cost reports (e.g. Claude's running `totalCostUsd`) to per-event deltas
+		// BEFORE attribution/meter early returns so later turns in the same process never carry
+		// prior-turn cumulative totals forward.
+		const rawCostUsd =
+			typeof event.costUsd === 'number' && Number.isFinite(event.costUsd) && event.costUsd > 0
+				? event.costUsd
+				: null;
+		let costUsd: number | null = null;
+		if (rawCostUsd !== null) {
+			if (event.costIsCumulative === true) {
+				const prevCumulative = this.lastCumulativeCostByTab.get(tabKey);
+				const delta =
+					prevCumulative !== undefined && rawCostUsd >= prevCumulative
+						? rawCostUsd - prevCumulative
+						: rawCostUsd;
+				this.lastCumulativeCostByTab.set(tabKey, rawCostUsd);
+				costUsd = delta > 0 ? delta : null;
+			} else if (event.costIsCumulative === false) {
+				this.lastCumulativeCostByTab.delete(tabKey);
+				costUsd = rawCostUsd;
+			} else {
+				// First event before ProcessManager establishes cumulative vs delta mode: record as
+				// baseline in case the next event arrives with `costIsCumulative: true`, while
+				// preserving direct delta behavior when callers omit `costIsCumulative`.
+				this.lastCumulativeCostByTab.set(tabKey, rawCostUsd);
+				costUsd = rawCostUsd;
+			}
+		}
+
 		const workspaceHash = hashWorkspacePath(event.projectPath);
 		const activeAttr = this.findActiveAttribution(event.sessionId, tabId, workspaceHash);
 		if (!activeAttr) return;
@@ -740,14 +782,19 @@ export class MaestroSessionTap {
 			event.outputTokens,
 			event.cacheCreationTokens
 		);
-		const costUsd =
-			typeof event.costUsd === 'number' && Number.isFinite(event.costUsd) && event.costUsd > 0
-				? event.costUsd
-				: null;
 		if (billableTokens <= 0 && costUsd === null) return;
 
-		const tabKey = `${event.sessionId}:${tabId ?? 'default'}`;
-		this.tabHadExplicitCrewMeter.delete(tabKey);
+		const meteredPersonaId = this.tabHadExplicitCrewMeter.get(tabKey);
+		if (meteredPersonaId !== undefined) {
+			if (meteredPersonaId === activeAttr.personaId) {
+				// Final usage for a turn that already emitted an explicit `[crew-meter ...]` line
+				// settles against that metered turn without queuing a duplicate fallback sample.
+				return;
+			}
+			// Attribution switched to a different persona on the same tab without an intervening
+			// turn-boundary hook: allow the new persona's usage to accumulate cleanly.
+			this.tabHadExplicitCrewMeter.delete(tabKey);
+		}
 
 		const resolvedWorkspaceHash =
 			workspaceHash !== 'unknown-workspace' ? workspaceHash : activeAttr.workspaceHash;
@@ -886,7 +933,7 @@ export class MaestroSessionTap {
 			hadExplicitCrewMeter = this.tabHadExplicitCrewMeter.delete(singleKey);
 		} else {
 			const prefix = `${event.sessionId}:`;
-			const matchingMeterKeys = Array.from(this.tabHadExplicitCrewMeter.values()).filter((key) =>
+			const matchingMeterKeys = Array.from(this.tabHadExplicitCrewMeter.keys()).filter((key) =>
 				key.startsWith(prefix)
 			);
 			if (matchingMeterKeys.length === 1) {
@@ -949,9 +996,14 @@ export class MaestroSessionTap {
 				this.tabStreamStates.delete(key);
 			}
 		}
-		for (const key of Array.from(this.tabHadExplicitCrewMeter.values())) {
+		for (const key of Array.from(this.tabHadExplicitCrewMeter.keys())) {
 			if (exactTabKey ? key === exactTabKey : key.startsWith(keyPrefix)) {
 				this.tabHadExplicitCrewMeter.delete(key);
+			}
+		}
+		for (const key of Array.from(this.lastCumulativeCostByTab.keys())) {
+			if (exactTabKey ? key === exactTabKey : key.startsWith(keyPrefix)) {
+				this.lastCumulativeCostByTab.delete(key);
 			}
 		}
 		for (const [runKey, runState] of Array.from(this.activeRunTelemetry.entries())) {
@@ -1017,7 +1069,13 @@ export class MaestroSessionTap {
 			const aTabExact = a.tabId !== null && a.tabId === tabId ? 1 : 0;
 			const bTabExact = b.tabId !== null && b.tabId === tabId ? 1 : 0;
 			if (bTabExact !== aTabExact) return bTabExact - aTabExact;
-			return b.effectiveFromMs - a.effectiveFromMs;
+			if (b.effectiveFromMs !== a.effectiveFromMs) {
+				return b.effectiveFromMs - a.effectiveFromMs;
+			}
+			return (
+				(this.attributionOrder.get(b.attributionId) ?? 0) -
+				(this.attributionOrder.get(a.attributionId) ?? 0)
+			);
 		});
 		return candidates[0];
 	}
@@ -1043,7 +1101,7 @@ export class MaestroSessionTap {
 			if (!activeAttr) continue;
 			const tabKey = `${meta.sessionId}:${meta.tabId ?? 'default'}`;
 			this.pendingTurnUsage.delete(tabKey);
-			this.tabHadExplicitCrewMeter.add(tabKey);
+			this.tabHadExplicitCrewMeter.set(tabKey, activeAttr.personaId);
 			const resolvedWorkspaceHash =
 				workspaceHash !== 'unknown-workspace' ? workspaceHash : activeAttr.workspaceHash;
 			const runOrSliceKey = parsed.sliceId
@@ -1132,6 +1190,10 @@ export class MaestroSessionTap {
 		const workspaceHash = hashWorkspacePath(meta.projectPath);
 		const workspaceLabel = safeWorkspaceLabel(meta.projectPath);
 		const emitted: LiveCrewObservation[] = [];
+		const batchPersonaIds = new Set<string>();
+		for (const sig of signals) {
+			if (sig.personaId) batchPersonaIds.add(sig.personaId);
+		}
 
 		for (const signal of signals) {
 			if (!signal.personaId) continue;
@@ -1145,9 +1207,41 @@ export class MaestroSessionTap {
 			const attrSource = sourceMap[signal.kind];
 			const attrKey = `${meta.sessionId}:${meta.tabId ?? 'default'}:${signal.personaId}`;
 			const existing = this.activeAttributions.get(attrKey);
+			// Distinguish an explicit switch back to a previously used persona (e.g. /rainmaker ->
+			// /neckbeard -> /rainmaker) from concurrent personas inside the same multi-persona draft.
+			const supersededByOtherPersonaOnTab =
+				existing !== undefined &&
+				Array.from(this.activeAttributions.values()).some((other) => {
+					if (
+						other === existing ||
+						other.effectiveToMs !== null ||
+						other.sessionId !== meta.sessionId ||
+						other.tabId !== meta.tabId ||
+						other.personaId === signal.personaId
+					) {
+						return false;
+					}
+					if (batchPersonaIds.has(other.personaId)) {
+						return false;
+					}
+					if (other.effectiveFromMs > existing.effectiveFromMs) {
+						return true;
+					}
+					if (other.effectiveFromMs === existing.effectiveFromMs) {
+						if (meta.timestampMs > existing.effectiveFromMs) {
+							return true;
+						}
+						return (
+							(this.attributionOrder.get(other.attributionId) ?? 0) >
+							(this.attributionOrder.get(existing.attributionId) ?? 0)
+						);
+					}
+					return false;
+				});
 			const canReuseExisting =
 				existing !== undefined &&
 				existing.effectiveToMs === null &&
+				!supersededByOtherPersonaOnTab &&
 				(existing.workspaceHash === workspaceHash ||
 					existing.workspaceHash === 'unknown-workspace' ||
 					workspaceHash === 'unknown-workspace');
@@ -1163,13 +1257,14 @@ export class MaestroSessionTap {
 				attribution = existing;
 			} else {
 				if (existing && existing.effectiveToMs === null) {
-					existing.effectiveToMs = meta.timestampMs;
+					existing.effectiveToMs = Math.max(meta.timestampMs, existing.effectiveFromMs);
 					this.activeAttributions.delete(attrKey);
 					this.onAttributionEnded?.(existing);
 				}
+				const orderSeq = ++this.attributionSeq;
 				const baseAttrId = `tap:${attrKey}:${meta.timestampMs}`;
 				const attributionId = this.liveAttributions.has(baseAttrId)
-					? `${baseAttrId}:${++this.attributionSeq}`
+					? `${baseAttrId}:${orderSeq}`
 					: baseAttrId;
 				attribution = {
 					attributionId,
@@ -1182,6 +1277,7 @@ export class MaestroSessionTap {
 					effectiveToMs: null,
 					createdAtMs: meta.timestampMs,
 				};
+				this.attributionOrder.set(attribution.attributionId, orderSeq);
 				this.activeAttributions.set(attrKey, attribution);
 				this.liveAttributions.set(attribution.attributionId, attribution);
 			}

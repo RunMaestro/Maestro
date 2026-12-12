@@ -376,4 +376,161 @@ describe('CrewFlashMob v0.8.4-v0.8.11 Runtime Config Store', () => {
 			/symlink/i
 		);
 	});
+
+	it('recovers stale locks safely under concurrent writers and fails cleanly on non-removable stale locks', async () => {
+		const { spawn } = await import('child_process');
+		const esbuild = await import('esbuild');
+		const lockPath = path.join(configDir, '.flashmob-config.lock');
+		const reclaimLockPath = path.join(configDir, '.flashmob-config.lock.reclaim');
+		const past = new Date(Date.now() - 30_000);
+
+		fs.writeFileSync(
+			lockPath,
+			JSON.stringify({ pid: 999999996, token: 'stale-fm-lock', acquiredAtMs: Date.now() - 60_000 }),
+			'utf8'
+		);
+		fs.utimesSync(lockPath, past, past);
+
+		const storeAbsPath = path.resolve(
+			__dirname,
+			'../../../main/crew/ingestors/flashmob-config-store.ts'
+		);
+		const bundledStorePath = path.join(tmpDir, 'flashmob-config-store.bundle.cjs');
+		esbuild.buildSync({
+			entryPoints: [storeAbsPath],
+			bundle: true,
+			platform: 'node',
+			format: 'cjs',
+			outfile: bundledStorePath,
+		});
+
+		const runPatchChild = (patchObj: Record<string, unknown>) =>
+			new Promise<{ code: number; stderr: string }>((resolveResult, reject) => {
+				const script = `
+					const { writeFlashMobRuntimeConfig } = require(${JSON.stringify(bundledStorePath)});
+					writeFlashMobRuntimeConfig(${JSON.stringify(configDir)}, ${JSON.stringify(patchObj)});
+				`;
+				const child = spawn(process.execPath, ['-e', script], {
+					stdio: ['ignore', 'pipe', 'pipe'],
+				});
+				let stderr = '';
+				child.stderr?.on('data', (chunk: Buffer) => {
+					stderr += chunk.toString('utf8');
+				});
+				child.on('error', reject);
+				child.on('exit', (code) => resolveResult({ code: code ?? 1, stderr }));
+			});
+
+		const results = await Promise.all([
+			runPatchChild({ turnCap: { maxCapTurns: 140 } }),
+			runPatchChild({ autoUpdate: { intervalHours: 12 } }),
+		]);
+		for (const res of results) {
+			expect(res.code, `child failed: ${res.stderr}`).toBe(0);
+		}
+		const after = readFlashMobRuntimeConfig(configDir, { env: {} });
+		expect(after.turnCap.maxCapTurns).toBe(140);
+		expect(after.autoUpdate.intervalHours).toBe(12);
+		expect(fs.existsSync(lockPath)).toBe(false);
+		expect(fs.existsSync(reclaimLockPath)).toBe(false);
+
+		// Non-removable stale lock (read-only directory on non-root POSIX) fails cleanly without spinning
+		if (
+			process.platform !== 'win32' &&
+			typeof process.getuid === 'function' &&
+			process.getuid() !== 0
+		) {
+			const roDir = path.join(tmpDir, 'ro-fm-dir');
+			fs.mkdirSync(roDir, { recursive: true });
+			const roLock = path.join(roDir, '.flashmob-config.lock');
+			fs.writeFileSync(
+				roLock,
+				JSON.stringify({ pid: 999999995, token: 'ro-fm-stale', acquiredAtMs: Date.now() - 60_000 }),
+				'utf8'
+			);
+			fs.utimesSync(roLock, past, past);
+			fs.chmodSync(roDir, 0o555);
+			const startMs = Date.now();
+			try {
+				expect(() => writeFlashMobRuntimeConfig(roDir, { turnCap: { maxCapTurns: 100 } })).toThrow(
+					/EACCES|EPERM|permission|Timed out/i
+				);
+				expect(Date.now() - startMs).toBeLessThan(2_000);
+			} finally {
+				fs.chmodSync(roDir, 0o755);
+			}
+		}
+	});
+
+	it('never reclaims an aged lock owned by a live PID, while reclaiming corrupt stale locks', () => {
+		const lockPath = path.join(configDir, '.flashmob-config.lock');
+		const liveToken = 'live-writer-token-123';
+		const past = new Date(Date.now() - 60_000);
+		fs.writeFileSync(
+			lockPath,
+			JSON.stringify({ pid: process.pid, token: liveToken, acquiredAtMs: Date.now() - 60_000 }),
+			'utf8'
+		);
+		fs.utimesSync(lockPath, past, past);
+
+		// Fast-forward lock deadline via Date.now spy without stalling the suite for 5s
+		const realNow = Date.now();
+		let nowCalls = 0;
+		const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => {
+			nowCalls += 1;
+			return nowCalls <= 2 ? realNow : realNow + 10_000;
+		});
+		try {
+			expect(() =>
+				writeFlashMobRuntimeConfig(configDir, { turnCap: { maxCapTurns: 110 } })
+			).toThrow(/Timed out acquiring FlashMob config lock/i);
+		} finally {
+			nowSpy.mockRestore();
+		}
+		// Live owner's lock file MUST remain untouched
+		expect(fs.existsSync(lockPath)).toBe(true);
+		expect(JSON.parse(fs.readFileSync(lockPath, 'utf8')).token).toBe(liveToken);
+
+		// Replace with corrupt/unparseable metadata aged past stale grace -> reclaimed cleanly
+		fs.writeFileSync(lockPath, '{not-valid-json', 'utf8');
+		fs.utimesSync(lockPath, past, past);
+		const updated = writeFlashMobRuntimeConfig(configDir, { turnCap: { maxCapTurns: 110 } });
+		expect(updated.turnCap.maxCapTurns).toBe(110);
+		expect(fs.existsSync(lockPath)).toBe(false);
+	});
+
+	it('performs all-or-nothing multi-section saves without mutating earlier files when a later section is malformed or a directory', () => {
+		writeFlashMobRuntimeConfig(configDir, {
+			turnCap: { maxCapTurns: 90 },
+			userStyle: { enabled: true },
+		});
+		const turnCapPath = path.join(configDir, 'turn-cap.json');
+		const autoUpdatePath = path.join(configDir, 'auto-update.json');
+		const beforeTurnCapRaw = fs.readFileSync(turnCapPath, 'utf8');
+
+		// Case 1: Malformed JSON in auto-update.json must prevent turn-cap.json from being mutated
+		fs.writeFileSync(autoUpdatePath, '{malformed json', 'utf8');
+		expect(() =>
+			writeFlashMobRuntimeConfig(configDir, {
+				turnCap: { maxCapTurns: 150 },
+				autoUpdate: { enabled: true, intervalHours: 12 },
+				userStyle: { enabled: false },
+			})
+		).toThrow();
+		expect(fs.readFileSync(turnCapPath, 'utf8')).toBe(beforeTurnCapRaw);
+		// No leftover staged temp files
+		expect(fs.readdirSync(configDir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+
+		// Case 2: Later target is a directory -> earlier turn-cap.json stays untouched
+		fs.unlinkSync(autoUpdatePath);
+		fs.mkdirSync(autoUpdatePath);
+		expect(() =>
+			writeFlashMobRuntimeConfig(configDir, {
+				turnCap: { maxCapTurns: 160 },
+				autoUpdate: { enabled: true },
+			})
+		).toThrow();
+		expect(fs.readFileSync(turnCapPath, 'utf8')).toBe(beforeTurnCapRaw);
+		expect(fs.readdirSync(configDir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+	});
 });

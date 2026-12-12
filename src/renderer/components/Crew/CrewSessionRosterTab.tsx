@@ -322,8 +322,15 @@ export function buildSessionRosterMembers(args: {
 	const { session, allSessions, thoughtBuffers, roster, activeTask, graph } = args;
 	const targetSessions: readonly Session[] = session ? [session] : (allSessions ?? []);
 	const rosterById = new Map(roster.map((p) => [p.id.toLowerCase(), p]));
+	const graphMatchesTask = Boolean(graph && (!activeTask || graph.taskId === activeTask.taskId));
+	const effectiveGraph = graphMatchesTask ? graph : null;
+	const graphOwnerSessionId =
+		effectiveGraph && activeTask?.maestroSessionId ? activeTask.maestroSessionId : null;
+	const linkedGraphSession = graphOwnerSessionId
+		? (targetSessions.find((s) => s.id === graphOwnerSessionId) ?? null)
+		: null;
 	const graphNodesByPersona = new Map<string, CrewGraphNode>();
-	for (const node of graph?.nodes ?? []) {
+	for (const node of effectiveGraph?.nodes ?? []) {
 		if (node.personaId) {
 			graphNodesByPersona.set(node.personaId.toLowerCase(), node);
 		}
@@ -334,6 +341,10 @@ export function buildSessionRosterMembers(args: {
 
 	// 1. Live operating Crew personas detected across target session(s)
 	for (const s of targetSessions) {
+		const sessionOwnsGraph = Boolean(
+			effectiveGraph && graphOwnerSessionId !== null && s.id === graphOwnerSessionId
+		);
+		const sessionGraph = sessionOwnsGraph ? effectiveGraph : null;
 		const buffer = thoughtBuffers[s.id];
 		const tabs = getInspectableTabsForRoster(s);
 		const tabById = new Map(tabs.map((t) => [t.id, t]));
@@ -356,7 +367,7 @@ export function buildSessionRosterMembers(args: {
 			if (cached) return cached;
 			const computed = extractTabToolInvocations(targetTab, buffer, tabs.length, 60, {
 				roster,
-				graph,
+				graph: sessionGraph,
 			});
 			tabToolsCache.set(targetTab.id, computed);
 			return computed;
@@ -368,7 +379,7 @@ export function buildSessionRosterMembers(args: {
 			if (tab) coveredTabIds.add(`${s.id}:${tab.id}`);
 
 			const profile = rosterById.get(key) ?? null;
-			const node = graphNodesByPersona.get(key) ?? null;
+			const node = sessionOwnsGraph ? (graphNodesByPersona.get(key) ?? null) : null;
 			const isSoloOnTab = tab ? (personasPerTab.get(tab.id)?.size ?? 0) <= 1 : false;
 			const toolInvocations = tab
 				? getAttributedTabTools(tab)
@@ -436,7 +447,9 @@ export function buildSessionRosterMembers(args: {
 			}
 
 			const crewBadge = tab ? extractTabCrewBadge(tab) : null;
-			const boardSteps = collectBoardStepsForPersona(graph, op.personaId, node?.id ?? null);
+			const boardSteps = sessionGraph
+				? collectBoardStepsForPersona(sessionGraph, op.personaId, node?.id ?? null)
+				: [];
 
 			members.set(key, {
 				id: key,
@@ -488,11 +501,11 @@ export function buildSessionRosterMembers(args: {
 
 	// 2. FlashMob Graph Nodes (adds any worker/verifier/coordinator slices not yet mapped;
 	// folds unbound `monitor` watchdog role onto a real team persona instead of a fake "MO" card)
-	const monitorOwnerPersonaId = resolveMonitorRoleOwnerPersonaId(graph, rosterById);
-	const hasFlashMobTeam = Boolean(graph && graph.nodes.length > 0);
+	const monitorOwnerPersonaId = resolveMonitorRoleOwnerPersonaId(effectiveGraph, rosterById);
+	const hasFlashMobTeam = Boolean(effectiveGraph && effectiveGraph.nodes.length > 0);
 	let coordinatorMemberKey: string | null = null;
 
-	for (const node of graph?.nodes ?? []) {
+	for (const node of effectiveGraph?.nodes ?? []) {
 		const rawPersonaKey = node.personaId?.toLowerCase() ?? null;
 		const isUnboundMonitor = node.kind === 'monitor' && !rawPersonaKey;
 		const personaKey =
@@ -505,27 +518,38 @@ export function buildSessionRosterMembers(args: {
 		if (node.kind === 'coordinator' && personaKey) {
 			coordinatorMemberKey = personaKey;
 		}
-		if (personaKey && members.has(personaKey)) {
+		const existingMember = personaKey ? members.get(personaKey) : undefined;
+		const existingOwnsGraph = Boolean(
+			existingMember &&
+			((graphOwnerSessionId !== null && existingMember.sessionId === graphOwnerSessionId) ||
+				existingMember.sessionId === null)
+		);
+		if (personaKey && existingMember && existingOwnsGraph) {
 			if (isUnboundMonitor) {
-				const existing = members.get(personaKey)!;
-				if (!existing.subtitle.toLowerCase().includes('monitor')) {
-					existing.subtitle = `${existing.subtitle} · Monitor`;
+				if (!existingMember.subtitle.toLowerCase().includes('monitor')) {
+					existingMember.subtitle = `${existingMember.subtitle} · Monitor`;
 				}
-				const extraSteps = collectBoardStepsForPersona(graph, node.personaId, node.id);
+				const extraSteps = collectBoardStepsForPersona(effectiveGraph, node.personaId, node.id);
 				for (const st of extraSteps) {
-					if (!existing.boardSteps.some((b) => b.stepIndex === st.stepIndex)) {
-						existing.boardSteps.push(st);
+					if (!existingMember.boardSteps.some((b) => b.stepIndex === st.stepIndex)) {
+						existingMember.boardSteps.push(st);
 					}
 				}
 			}
 			continue;
 		}
-		const id = personaKey ?? `node:${node.id}`;
+		// Keep graph contribution separate when a live session member exists for a different session
+		// or when the graph has no matching session link.
+		const id = personaKey && !existingMember ? personaKey : `node:${node.id}`;
 		if (members.has(id)) continue;
 
 		const profile = personaKey ? (rosterById.get(personaKey) ?? null) : null;
 		const visual = mapNodeStatus(node);
-		const boardSteps = collectBoardStepsForPersona(graph, personaKey ?? node.personaId, node.id);
+		const boardSteps = collectBoardStepsForPersona(
+			effectiveGraph,
+			personaKey ?? node.personaId,
+			node.id
+		);
 		const baseSubtitle = profile ? getPersonaSubtitle(profile) : node.role;
 
 		members.set(id, {
@@ -546,13 +570,13 @@ export function buildSessionRosterMembers(args: {
 			thinkingStartTime: null,
 			detectionSource: null,
 			rigorLevel: profile?.rigorLevel ?? null,
-			sessionId: activeTask?.maestroSessionId ?? session?.id ?? null,
-			sessionName: session
-				? sanitizeBoardDisplayText(session.name)
+			sessionId: graphOwnerSessionId,
+			sessionName: linkedGraphSession
+				? sanitizeBoardDisplayText(linkedGraphSession.name)
 				: (activeTask?.workspaceLabel ?? null),
-			tabId: activeTask?.maestroTabId ?? null,
+			tabId: graphOwnerSessionId ? (activeTask?.maestroTabId ?? null) : null,
 			tabName: null,
-			providerLabel: session ? getAgentDisplayName(session.toolType) : null,
+			providerLabel: linkedGraphSession ? getAgentDisplayName(linkedGraphSession.toolType) : null,
 			modelLabel: null,
 			crewBadgeLabel: null,
 			tokensTotal: node.tokensTotal,

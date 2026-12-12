@@ -243,10 +243,12 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	const [crewOverlayEnabled, setCrewOverlayEnabled] = useState(() =>
 		Boolean(externalAttributionMap)
 	);
-	const [fetchedAttributionMap, setFetchedAttributionMap] = useState<CrewDiffAttributionMap | null>(
-		null
-	);
-	const effectiveAttributionMap = externalAttributionMap ?? fetchedAttributionMap;
+	const [fetchedAttributionState, setFetchedAttributionState] = useState<{
+		key: string;
+		map: CrewDiffAttributionMap;
+	} | null>(null);
+	const attributionReqSeqRef = useRef(0);
+	const openFileReqSeqRef = useRef(0);
 	// Studio stacks every changed file in one scrolling column (StudioDiffStack)
 	// instead of one file per tab.
 	const studio = useSettingsStore(selectStudioEnabled);
@@ -296,6 +298,41 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	});
 	const sshRemoteId =
 		pinnedSshRemoteId !== undefined ? (pinnedSshRemoteId ?? undefined) : sessionSshRemoteId;
+	const isSshDiff = Boolean(sshRemoteId);
+	const showCrewAttribution = crewEnabled && !isSshDiff;
+	const attributionFiles = useMemo(
+		() => parsedFiles.map((f) => f.newPath).filter(Boolean),
+		[parsedFiles]
+	);
+	const attributionRequestKey = useMemo(
+		() => `${cwd}\0${sshRemoteId ?? ''}\0${liveDiffText}\0${attributionFiles.join('\0')}`,
+		[cwd, sshRemoteId, liveDiffText, attributionFiles]
+	);
+	const effectiveAttributionMap = isSshDiff
+		? null
+		: (externalAttributionMap ??
+			(fetchedAttributionState?.key === attributionRequestKey
+				? fetchedAttributionState.map
+				: null));
+	const viewerContextRef = useRef({
+		mounted: true,
+		cwd,
+		sshRemoteId,
+		sessionId,
+	});
+	viewerContextRef.current.cwd = cwd;
+	viewerContextRef.current.sshRemoteId = sshRemoteId;
+	viewerContextRef.current.sessionId = sessionId;
+	useEffect(() => {
+		viewerContextRef.current.mounted = true;
+		return () => {
+			viewerContextRef.current.mounted = false;
+			openFileReqSeqRef.current += 1;
+		};
+	}, []);
+	useEffect(() => {
+		openFileReqSeqRef.current += 1;
+	}, [cwd, sshRemoteId, sessionId]);
 	const reviewKey = diffReviewKey(cwd, sshRemoteId);
 	const comments = useDiffReviewStore(selectReviewComments(reviewKey));
 	// Comments whose lines changed since they were written: kept in the tray,
@@ -842,25 +879,46 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 		editOpenSeq,
 	]);
 
-	// Lazily load Crew per-file attribution ONLY when Encore Crew is on and user opts in.
+	// Lazily load Crew per-file attribution ONLY when Encore Crew is on, diff is local (not SSH),
+	// and user opts in. Never request local ledger attribution for SSH diffs even if cwd matches.
+	// Clear prior attribution immediately on input change and guard with a monotonic sequence ref
+	// so failed or stale attribution fetches never leave old provenance visible on a new diff.
 	useEffect(() => {
-		if (!crewEnabled || !crewOverlayEnabled || externalAttributionMap) return;
+		const reqSeq = ++attributionReqSeqRef.current;
+		setFetchedAttributionState(null);
+		if (isSshDiff || !crewEnabled || !crewOverlayEnabled || externalAttributionMap) {
+			return;
+		}
 		const bridge = typeof window !== 'undefined' ? window.maestro?.crew : null;
 		if (!bridge?.getDiffAttribution) return;
 		let cancelled = false;
-		const files = parsedFiles.map((f) => f.newPath).filter(Boolean);
+		const reqKey = attributionRequestKey;
+		const files = attributionFiles;
 		void bridge
 			.getDiffAttribution({ cwd, files })
 			.then((map) => {
-				if (!cancelled) setFetchedAttributionMap(map);
+				if (!cancelled && attributionReqSeqRef.current === reqSeq) {
+					setFetchedAttributionState({ key: reqKey, map });
+				}
 			})
 			.catch(() => {
-				// Fail silently to unattributed (0px CLS)
+				if (!cancelled && attributionReqSeqRef.current === reqSeq) {
+					setFetchedAttributionState(null);
+				}
 			});
 		return () => {
 			cancelled = true;
+			attributionReqSeqRef.current += 1;
 		};
-	}, [crewEnabled, crewOverlayEnabled, externalAttributionMap, cwd, parsedFiles]);
+	}, [
+		crewEnabled,
+		crewOverlayEnabled,
+		externalAttributionMap,
+		isSshDiff,
+		cwd,
+		attributionFiles,
+		attributionRequestKey,
+	]);
 
 	const handleOpenCrewDossier = useCallback(
 		(personaId: string) => {
@@ -899,16 +957,37 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 			});
 			return;
 		}
-		const cleanCwd = cwd.replace(/[\\/]+$/, '');
+		const reqSeq = ++openFileReqSeqRef.current;
+		const capturedCwd = cwd;
+		const capturedSshRemoteId = sshRemoteId;
+		const capturedSessionId = sessionId;
+		const capturedActiveSessionId = useSessionStore.getState().activeSessionId;
+		const isViewerContextCurrent = (): boolean => {
+			const ctx = viewerContextRef.current;
+			if (!ctx.mounted || openFileReqSeqRef.current !== reqSeq) return false;
+			if (
+				ctx.cwd !== capturedCwd ||
+				ctx.sshRemoteId !== capturedSshRemoteId ||
+				ctx.sessionId !== capturedSessionId
+			) {
+				return false;
+			}
+			if (useSessionStore.getState().activeSessionId !== capturedActiveSessionId) {
+				return false;
+			}
+			return true;
+		};
+		const cleanCwd = capturedCwd.replace(/[\\/]+$/, '');
 		let safeTarget = `${cleanCwd}/${lexical.relPath}`;
 		const bridge = typeof window !== 'undefined' ? window.maestro?.crew : null;
 		if (crewEnabled && bridge?.validateRepoFilePath) {
 			try {
 				const check = await bridge.validateRepoFilePath({
-					repoRoot: cwd,
+					repoRoot: capturedCwd,
 					relPath: lexical.relPath,
-					sshRemoteId: sshRemoteId ?? undefined,
+					sshRemoteId: capturedSshRemoteId ?? undefined,
 				});
+				if (!isViewerContextCurrent()) return;
 				if (!check.ok || !check.resolvedPath) {
 					notifyCenterFlash({
 						message: `Blocked file outside repository root (${check.reason ?? 'outside_root'})`,
@@ -918,9 +997,11 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 				}
 				safeTarget = check.resolvedPath;
 			} catch {
+				if (!isViewerContextCurrent()) return;
 				// Fall back to already lexically-validated path if Crew IPC is unavailable
 			}
 		}
+		if (!isViewerContextCurrent()) return;
 		onClose();
 		onOpenFile(safeTarget, getBasename(lexical.relPath));
 	};
@@ -1083,7 +1164,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 			headerActions={
 				hasFiles ? (
 					<>
-						{crewEnabled && (
+						{showCrewAttribution && (
 							<button
 								type="button"
 								onClick={() => setCrewOverlayEnabled((v) => !v)}
@@ -1341,7 +1422,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 												{file.oldPath} → {file.newPath}
 											</GitFilePathHeader>
 
-											{crewEnabled && crewOverlayEnabled && (
+											{showCrewAttribution && crewOverlayEnabled && (
 												<CrewDiffAttributionPill
 													theme={theme}
 													colorBlindMode={Boolean(colorBlindMode)}

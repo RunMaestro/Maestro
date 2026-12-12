@@ -191,6 +191,7 @@ describe('ME-01-03: Pure $0 Model Efficacy Analytics Engine', () => {
 			runs,
 			lens: 'taskShape',
 			workspaceScope: 'current',
+			workspaceHash: 'ws-current-00001',
 			nowMs: NOW_MS,
 		});
 		expect(taskReport.enclaveNotice).toBeNull();
@@ -905,5 +906,126 @@ describe('ME-01-03: Pure $0 Model Efficacy Analytics Engine', () => {
 		expect(recLayered.currentProfile?.promptWeight).toBe('strict');
 		expect(recLayered.currentProfile?.preferSingleBelowSlices).toBe(1);
 		expect(recLayered.hasDiff).toBe(true);
+	});
+
+	it('keeps active (in_progress) usage in cell totals when settled runs are present while keeping efficacy metrics settled-only', () => {
+		const activeRun = makeRun({
+			runId: 'active-1',
+			outcome: 'in_progress',
+			success: false,
+			firstPass: false,
+			vvu: 0,
+			costUsd: 1.5,
+			pricingKnown: true,
+			inputTokens: 8_000,
+			outputTokens: 2_000,
+			tokensKnown: true,
+			wallClockMs: 25_000,
+		});
+		const settledPass = makeRun({
+			runId: 'settled-1',
+			outcome: 'passed',
+			success: true,
+			firstPass: true,
+			vvu: 6.0,
+			costUsd: 0.5,
+			pricingKnown: true,
+			inputTokens: 3_000,
+			outputTokens: 1_000,
+			tokensKnown: true,
+			wallClockMs: 40_000,
+		});
+		const activeUnpriced = makeRun({
+			runId: 'active-unpriced',
+			outcome: 'in_progress',
+			success: false,
+			firstPass: false,
+			vvu: 0,
+			costUsd: 0,
+			pricingKnown: false,
+			inputTokens: 500,
+			outputTokens: 500,
+			tokensKnown: true,
+			wallClockMs: 10_000,
+		});
+
+		const activeOnly = summarizeModelWorkCell('claude-sonnet-4-6', 'software-dev', [activeRun])!;
+		expect(activeOnly.n).toBe(0);
+		expect(activeOnly.inProgressCount).toBe(1);
+		expect(activeOnly.totalCostUsd).toBe(1.5);
+		expect(activeOnly.totalTokens).toBe(10_000);
+		expect(activeOnly.pricedCount).toBe(1);
+		expect(activeOnly.unpricedCount).toBe(0);
+
+		const mixed = summarizeModelWorkCell('claude-sonnet-4-6', 'software-dev', [
+			activeRun,
+			settledPass,
+			activeUnpriced,
+		])!;
+		expect(mixed.n).toBe(1);
+		expect(mixed.inProgressCount).toBe(2);
+		// Observed usage includes active + settled runs consistently
+		expect(mixed.totalCostUsd).toBe(2.0);
+		expect(mixed.totalTokens).toBe(15_000);
+		expect(mixed.pricedCount).toBe(2);
+		expect(mixed.unpricedCount).toBe(1);
+		expect(mixed.avgCostPriced).toBe(1.0);
+		expect(mixed.runs).toHaveLength(3);
+		// Settled-only efficacy metrics remain unaffected by in_progress runs
+		expect(mixed.passRate).toBe(100);
+		expect(mixed.firstPassRate).toBe(100);
+		expect(mixed.costPerPass).toBe(0.5);
+		expect(mixed.vvuPerDollar).toBe(12);
+		expect(mixed.vvuPerMtok).toBe(1500);
+	});
+
+	it('returns an empty scoped report with warning instead of multi-workspace stats when workspaceScope is current and workspaceHash is unresolved', () => {
+		const runs = [
+			makeRun({ runId: 'ws-a-1', workspaceHash: 'aaaa1111bbbb2222', vvu: 8, costUsd: 0.4 }),
+			makeRun({ runId: 'ws-b-1', workspaceHash: 'cccc3333dddd4444', vvu: 6, costUsd: 0.3 }),
+		];
+		const unresolved = computeModelEfficacyReport({
+			runs,
+			rawSessions: [
+				{
+					sessionKey: 'claude:ws-a',
+					harness: 'claude',
+					project: 'RepoA',
+					workspaceHash: 'aaaa1111bbbb2222',
+					model: 'claude-sonnet-4-6',
+					turns: 8,
+					inputTokens: 40_000,
+					outputTokens: 8_000,
+					cacheReadTokens: 10_000,
+					costUsd: 1.2,
+					cacheSavingsUsd: 0.1,
+					agentComputeMs: 50_000,
+					wallClockMs: 60_000,
+					startedAtMs: NOW_MS - 3_600_000,
+					endedAtMs: NOW_MS - 1_800_000,
+					mtimeMs: NOW_MS - 1_800_000,
+					personas: ['neckbeard'],
+				},
+			],
+			workspaceScope: 'current',
+			workspaceHash: null,
+			dataSource: 'sqlite',
+			nowMs: NOW_MS,
+		});
+
+		expect(unresolved.workspaceScope).toBe('current');
+		expect(unresolved.totalRuns).toBe(0);
+		expect(unresolved.byModel).toEqual([]);
+		expect(unresolved.sessionFootprint).toEqual([]);
+		expect(unresolved.dataSource).toBe('empty');
+		expect(unresolved.warnings.some((w) => w.toLowerCase().includes('workspace'))).toBe(true);
+
+		// Explicit All Workspaces path remains unaffected
+		const allWs = computeModelEfficacyReport({
+			runs,
+			workspaceScope: 'all',
+			nowMs: NOW_MS,
+		});
+		expect(allWs.totalRuns).toBe(2);
 	});
 });

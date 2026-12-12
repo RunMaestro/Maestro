@@ -50,6 +50,7 @@ import type {
 	CrewFlashMobRuntimeConfig,
 	CrewFlashMobRuntimeConfigPatch,
 	CrewLocalInferenceProtocol,
+	CrewSquadDraft,
 	CrewWorkspaceScope,
 } from '../../../shared/crew/types';
 import { SegmentedControl } from '../ui/SegmentedControl';
@@ -229,7 +230,6 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 	const localInferenceProbing = useCrewStore((s) => s.localInferenceProbing);
 	const localInferenceError = useCrewStore((s) => s.localInferenceError);
 	const probeLocalInference = useCrewStore((s) => s.probeLocalInference);
-	const activeDraft = useCrewStore((s) => s.activeDraft);
 	const requestDraftSquad = useCrewStore((s) => s.requestDraftSquad);
 	const setupBannerDismissed = useCrewStore((s) => s.setupBannerDismissed);
 	const setSetupBannerDismissed = useCrewStore((s) => s.setSetupBannerDismissed);
@@ -332,23 +332,48 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 		[promptValidation.ok, promptValidation.normalized, posture?.autonomy]
 	);
 
-	const refreshActiveDraftIfSelected = useCallback(async () => {
-		if (!activeDraft) return;
-		await requestDraftSquad({
-			presetId: activeDraft.presetId,
-			personas: activeDraft.personas,
-			targetMode: activeDraft.targetMode,
-		});
-	}, [activeDraft, requestDraftSquad]);
+	const captureCurrentDraftIntent = useCallback((): {
+		draftIntentSeq: number;
+		activeDraft: CrewSquadDraft;
+	} | null => {
+		const state = useCrewStore.getState();
+		if (!state.activeDraft) return null;
+		return {
+			draftIntentSeq: state.draftIntentSeq,
+			activeDraft: state.activeDraft,
+		};
+	}, []);
+
+	const refreshActiveDraftIfIntentCurrent = useCallback(
+		async (captured: { draftIntentSeq: number; activeDraft: CrewSquadDraft } | null) => {
+			if (!captured) return;
+			const live = useCrewStore.getState();
+			// Never resurrect or overwrite a draft that the user cleared or changed while
+			// settings persistence was in flight.
+			if (!live.activeDraft) return;
+			if (live.draftIntentSeq !== captured.draftIntentSeq) return;
+			if (live.activeDraft !== captured.activeDraft) return;
+			await requestDraftSquad({
+				presetId: live.activeDraft.presetId,
+				personas: live.activeDraft.personas,
+				targetMode: live.activeDraft.targetMode,
+				...(live.activeDraft.workspaceHash
+					? { workspaceHash: live.activeDraft.workspaceHash }
+					: {}),
+			});
+		},
+		[requestDraftSquad]
+	);
 
 	const handleTogglePowerUserMode = useCallback(
 		async (powerUserMode: boolean) => {
 			setPromptSaveNotice(null);
 			setPromptSaveError(null);
+			const capturedDraftIntent = captureCurrentDraftIntent();
 			await updateSettings({ powerUserMode });
-			await refreshActiveDraftIfSelected();
+			await refreshActiveDraftIfIntentCurrent(capturedDraftIntent);
 		},
-		[updateSettings, refreshActiveDraftIfSelected]
+		[updateSettings, captureCurrentDraftIntent, refreshActiveDraftIfIntentCurrent]
 	);
 
 	const handleSaveCustomDirective = useCallback(async () => {
@@ -361,29 +386,37 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 		const trimmed = promptDraft.trim();
 		const toPersist =
 			trimmed === DEFAULT_CREW_DIRECTIVE_TEMPLATE ? null : promptValidation.normalized;
+		const capturedDraftIntent = captureCurrentDraftIntent();
 		const updated = await updateSettings({ customDraftDirectiveTemplate: toPersist });
 		if (!updated) {
 			setPromptSaveError('Could not save Crew prompt template.');
 			return;
 		}
-		await refreshActiveDraftIfSelected();
+		await refreshActiveDraftIfIntentCurrent(capturedDraftIntent);
 		setPromptSaveNotice(
 			toPersist ? 'Custom Crew directive saved.' : 'Using lean default directive.'
 		);
-	}, [promptDraft, promptValidation, updateSettings, refreshActiveDraftIfSelected]);
+	}, [
+		promptDraft,
+		promptValidation,
+		updateSettings,
+		captureCurrentDraftIntent,
+		refreshActiveDraftIfIntentCurrent,
+	]);
 
 	const handleResetCustomDirective = useCallback(async () => {
 		setPromptSaveNotice(null);
 		setPromptSaveError(null);
+		const capturedDraftIntent = captureCurrentDraftIntent();
 		const updated = await updateSettings({ customDraftDirectiveTemplate: null });
 		if (!updated) {
 			setPromptSaveError('Could not reset Crew prompt template.');
 			return;
 		}
 		setPromptDraft(DEFAULT_CREW_DIRECTIVE_TEMPLATE);
-		await refreshActiveDraftIfSelected();
+		await refreshActiveDraftIfIntentCurrent(capturedDraftIntent);
 		setPromptSaveNotice('Reset to lean lazy-loading default.');
-	}, [updateSettings, refreshActiveDraftIfSelected]);
+	}, [updateSettings, captureCurrentDraftIntent, refreshActiveDraftIfIntentCurrent]);
 
 	const handleRunChaosDrill = useCallback(async () => {
 		if (runningDrill) return;

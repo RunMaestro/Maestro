@@ -145,6 +145,8 @@ function classifyEdgeKindFromPost(
 	roles?: {
 		fromIsVerifier?: boolean;
 		toIsVerifier?: boolean;
+		fromChecksTo?: boolean;
+		toChecksFrom?: boolean;
 		fromKind?: CrewGraphNode['kind'];
 		toKind?: CrewGraphNode['kind'];
 	}
@@ -161,8 +163,21 @@ function classifyEdgeKindFromPost(
 	if (roles?.fromKind === 'worker' && (roles.toKind === 'verifier' || roles.toIsVerifier)) {
 		return 'handoff';
 	}
-	if (post.verdict === 'pass') return 'review_pass';
-	if (post.verdict === 'reject' || post.verdict === 'blocked') return 'review_reject';
+	// Require positive distinct reviewer/verifier evidence before applying a board verdict
+	// so worker-to-worker test reports stay handoffs instead of verifying both workers.
+	const isDistinctReviewer =
+		fromKey !== toKey &&
+		toKey !== 'all' &&
+		!roles?.toChecksFrom &&
+		(Boolean(roles?.fromChecksTo) ||
+			(roles?.fromKind !== 'worker' &&
+				roles?.fromKind !== 'monitor' &&
+				Boolean(roles?.fromIsVerifier || roles?.fromKind === 'verifier') &&
+				!(roles?.toKind === 'verifier' || roles?.toIsVerifier)));
+	if (isDistinctReviewer) {
+		if (post.verdict === 'pass') return 'review_pass';
+		if (post.verdict === 'reject' || post.verdict === 'blocked') return 'review_reject';
+	}
 	if (toKey === 'all') return 'sync';
 	return 'handoff';
 }
@@ -273,6 +288,7 @@ export function projectCrewTaskGraph(
 	};
 
 	const nodeMap = new Map<string, CrewGraphNode>();
+	const observedWaveNodeIds = new Set<string>();
 	const ensureNode = (spec: {
 		id: string;
 		personaId?: string | null;
@@ -281,15 +297,38 @@ export function projectCrewTaskGraph(
 		kind: CrewGraphNode['kind'];
 		layer: number;
 		waveNumber?: number;
+		observedWave?: boolean;
 	}): CrewGraphNode => {
 		const existing = nodeMap.get(spec.id);
 		if (existing) {
 			if (!existing.personaId && spec.personaId) existing.personaId = spec.personaId;
+			if (
+				spec.observedWave &&
+				existing.kind !== 'coordinator' &&
+				typeof spec.waveNumber === 'number' &&
+				Number.isFinite(spec.waveNumber) &&
+				spec.waveNumber >= 1
+			) {
+				const normalizedWave = Math.floor(spec.waveNumber);
+				if (!observedWaveNodeIds.has(existing.id)) {
+					existing.waveNumber = normalizedWave;
+					observedWaveNodeIds.add(existing.id);
+				} else {
+					existing.waveNumber = Math.max(existing.waveNumber, normalizedWave);
+				}
+			}
 			return existing;
 		}
 		const personaId = spec.personaId ?? resolvePersonaId(spec.id, null, handleResolverCtx);
 		const builtin = personaId ? CREW_BUILTIN_PERSONA_MAP[personaId] : undefined;
 		const dynamicDisplay = personaId ? knownPersonaDisplayById.get(personaId) : undefined;
+		const initialWave =
+			typeof spec.waveNumber === 'number' && Number.isFinite(spec.waveNumber)
+				? Math.floor(spec.waveNumber)
+				: 1;
+		if (spec.observedWave && spec.kind !== 'coordinator' && initialWave >= 1) {
+			observedWaveNodeIds.add(spec.id);
+		}
 		const node: CrewGraphNode = {
 			id: spec.id,
 			personaId,
@@ -303,7 +342,7 @@ export function projectCrewTaskGraph(
 			progressPct: spec.kind === 'coordinator' ? 50 : 0,
 			ownedPaths: [],
 			checksHandles: [],
-			waveNumber: spec.waveNumber ?? 1,
+			waveNumber: initialWave,
 			layer: spec.layer,
 			laneIndex: nodeMap.size,
 			tokensTotal: 0,
@@ -445,6 +484,7 @@ export function projectCrewTaskGraph(
 			kind: 'worker',
 			layer: 1,
 			waveNumber: ev.waveNumber,
+			observedWave: true,
 		});
 		node.tokensTotal += ev.tokensInput + ev.tokensOutput + ev.tokensCacheRead;
 		if (ev.estimatedCostUsd !== null) {
@@ -462,6 +502,7 @@ export function projectCrewTaskGraph(
 				kind: 'verifier',
 				layer: 2,
 				waveNumber: ev.waveNumber,
+				observedWave: true,
 			});
 			if (!verifier.checksHandles.includes(node.id)) {
 				verifier.checksHandles.push(node.id);
@@ -578,6 +619,14 @@ export function projectCrewTaskGraph(
 			const toNodeRef = toId !== 'all' ? nodeMap.get(toId) : undefined;
 			const fromIsVerifier = isBoardVerifierHandle(fromId, board, rosterKindMap);
 			const toIsVerifier = toId !== 'all' && isBoardVerifierHandle(toId, board, rosterKindMap);
+			const fromNorm = normalizeCrewHandle(fromId);
+			const toNorm = normalizeCrewHandle(toId);
+			const fromChecksTo =
+				toId !== 'all' &&
+				Boolean(fromNodeRef?.checksHandles.some((h) => normalizeCrewHandle(h) === toNorm));
+			const toChecksFrom =
+				toId !== 'all' &&
+				Boolean(toNodeRef?.checksHandles.some((h) => normalizeCrewHandle(h) === fromNorm));
 
 			const bodyLines = post.body
 				.split('\n')
@@ -586,6 +635,12 @@ export function projectCrewTaskGraph(
 			const firstLine = bodyLines[0] ?? '';
 			const goalLine = bodyLines.find((l) => /^Goal:\s*/i.test(l))?.replace(/^Goal:\s*/i, '');
 			const summarySource = /^You are\b/i.test(firstLine) && goalLine ? goalLine : firstLine;
+			const postTimestampMs =
+				typeof post.timestampMs === 'number' &&
+				Number.isFinite(post.timestampMs) &&
+				post.timestampMs > 0
+					? post.timestampMs
+					: null;
 			fullSteps.push({
 				stepIndex: fullSteps.length + 1,
 				postNumber: post.postNumber,
@@ -594,13 +649,15 @@ export function projectCrewTaskGraph(
 				kind: classifyEdgeKindFromPost(post, {
 					fromIsVerifier,
 					toIsVerifier,
+					fromChecksTo,
+					toChecksFrom,
 					fromKind: fromNodeRef?.kind,
 					toKind: toNodeRef?.kind,
 				}),
 				wireTag: post.wireTags[0] ?? null,
 				summary: cleanLabel(summarySource, 140),
 				verdict: post.verdict,
-				timestampMs: null,
+				timestampMs: postTimestampMs,
 				latencyMs: null,
 			});
 		}
@@ -669,6 +726,11 @@ export function projectCrewTaskGraph(
 		node.reviewRounds = 0;
 	}
 
+	const latestBoardVerdictByNode = new Map<
+		string,
+		{ status: CrewNodeStatus; timestampMs: number | null }
+	>();
+
 	for (const step of replayedSteps) {
 		const fromNode = nodeMap.get(step.fromNodeId);
 		const toNode = step.toNodeId !== 'all' ? nodeMap.get(step.toNodeId) : undefined;
@@ -683,6 +745,12 @@ export function projectCrewTaskGraph(
 				toNode.reviewRounds += 1;
 				toNode.status = step.verdict === 'blocked' ? 'blocked' : 'changes_requested';
 				toNode.progressPct = STATUS_PROGRESS_PCT[toNode.status];
+				if (step.postNumber !== null) {
+					latestBoardVerdictByNode.set(toNode.id, {
+						status: toNode.status,
+						timestampMs: step.timestampMs,
+					});
+				}
 			}
 			if (fromNode && fromNode.kind !== 'coordinator') {
 				fromNode.status = 'in_review';
@@ -694,6 +762,12 @@ export function projectCrewTaskGraph(
 			}
 			toNode.status = 'verified';
 			toNode.progressPct = 100;
+			if (step.postNumber !== null && toNode.kind !== 'coordinator') {
+				latestBoardVerdictByNode.set(toNode.id, {
+					status: 'verified',
+					timestampMs: step.timestampMs,
+				});
+			}
 			if (fromNode) {
 				if (fromNode.kind === 'verifier') {
 					// Prevent verifier nodes from hitting premature 100% completion until
@@ -802,6 +876,34 @@ export function projectCrewTaskGraph(
 			const node = nodeMap.get(resolvedId) ?? nodeMap.get(ev.sliceId) ?? nodeMap.get(ev.personaId);
 			if (!node) continue;
 			node.reviewRounds = Math.max(node.reviewRounds, 1 + ev.retryCount);
+
+			const waveTs =
+				Number.isFinite(ev.recordedAtMs) && ev.recordedAtMs > 0 ? ev.recordedAtMs : null;
+			const boardDecision = latestBoardVerdictByNode.get(node.id);
+			if (boardDecision) {
+				// Cross-source precedence:
+				// 1. Both timestamped: newer timestamp wins; equal-timestamp ties keep board reject/block over pass.
+				// 2. Board timestamped, wave untimestamped: board wins.
+				// 3. Board untimestamped, wave timestamped: timestamped wave telemetry wins.
+				// 4. Both untimestamped: preserve board verdict.
+				const boardIsRejectOrBlock =
+					boardDecision.status === 'changes_requested' || boardDecision.status === 'blocked';
+				if (boardDecision.timestampMs !== null) {
+					if (waveTs === null || waveTs < boardDecision.timestampMs) {
+						continue;
+					}
+					if (
+						waveTs === boardDecision.timestampMs &&
+						boardIsRejectOrBlock &&
+						ev.checkerVerdict === 'pass'
+					) {
+						continue;
+					}
+				} else if (waveTs === null) {
+					continue;
+				}
+			}
+
 			if (ev.checkerVerdict === 'pass') {
 				node.status = 'verified';
 				node.progressPct = 100;

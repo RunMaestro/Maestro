@@ -2205,6 +2205,13 @@ app
 					if (isRemoteOrSshSession(rawSessionId)) return;
 					const u = usage as Record<string, unknown>;
 					const parsed = splitProcessSessionId(rawSessionId);
+					const proc = pm.get(rawSessionId);
+					const costIsCumulative =
+						proc?.usageIsCumulative === true
+							? true
+							: proc?.usageIsCumulative === false
+								? false
+								: undefined;
 					listener({
 						sessionId: parsed.sessionId,
 						tabId: parsed.tabId,
@@ -2229,6 +2236,7 @@ app
 								: typeof u.costUsd === 'number'
 									? u.costUsd
 									: null,
+						costIsCumulative,
 						timestampMs: Date.now(),
 					});
 				};
@@ -2243,6 +2251,7 @@ app
 					listener({
 						entryId: entry.id,
 						sessionId,
+						tabId: entry.tabId ?? null,
 						projectPath: entry.projectPath ?? resolveLocalSessionCwd(sessionId),
 						summary: entry.summary,
 						fullResponse: entry.fullResponse,

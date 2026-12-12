@@ -542,13 +542,7 @@ export function classifyBoardPostForTelemetry(
 		!isCrewSystemHandle(toKey) &&
 		toKey !== fromKey &&
 		!toChecksFrom &&
-		(fromChecksTo ||
-			(!toIsVerifier &&
-				(fromIsVerifier ||
-					(fromKind !== 'worker' &&
-						(post.verdict === 'pass' ||
-							post.verdict === 'reject' ||
-							post.verdict === 'blocked')))));
+		(fromChecksTo || (!toIsVerifier && fromIsVerifier));
 
 	if (isVerifierReviewPost) {
 		return {

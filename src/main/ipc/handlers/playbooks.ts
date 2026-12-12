@@ -590,6 +590,7 @@ export function registerPlaybooksHandlers(deps: PlaybooksHandlerDependencies): v
 
 				// Validate and stage asset files before creating any directories or writing files
 				const assetsToWrite: Array<{
+					entryName: string;
 					filename: string;
 					assetsDir: string;
 					destPath: string;
@@ -610,12 +611,37 @@ export function registerPlaybooksHandlers(deps: PlaybooksHandlerDependencies): v
 						const assetsDir = path.join(autoRunFolderPath, 'assets');
 						const destPath = path.join(assetsDir, filename);
 						assetsToWrite.push({
+							entryName: entry.entryName,
 							filename,
 							assetsDir,
 							destPath,
 							data: entry.getData(),
 						});
 					}
+				}
+
+				// Reject any destination collision across documents and assets before creating directories
+				// or writing any files (e.g. `documents/assets/intro.md` vs `assets/intro.md`).
+				const stagedDestinations = new Map<string, string>();
+				for (const doc of documentsToWrite) {
+					const destKey = foldPathCase(path.resolve(doc.destPath));
+					const prior = stagedDestinations.get(destKey);
+					if (prior) {
+						throw new Error(
+							`Playbook archive destination collision between "${prior}" and "documents/${doc.relativeDocPath}"`
+						);
+					}
+					stagedDestinations.set(destKey, `documents/${doc.relativeDocPath}`);
+				}
+				for (const asset of assetsToWrite) {
+					const destKey = foldPathCase(path.resolve(asset.destPath));
+					const prior = stagedDestinations.get(destKey);
+					if (prior) {
+						throw new Error(
+							`Playbook archive destination collision between "${prior}" and "${asset.entryName}"`
+						);
+					}
+					stagedDestinations.set(destKey, asset.entryName);
 				}
 
 				const importedDocs: string[] = [];

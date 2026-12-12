@@ -710,4 +710,64 @@ describe('CrewRosterService & Playful Banter Engine (INV-CREW-FUN-01)', () => {
 		expect(social.roastsSurvivedCount).toBe(1);
 		expect(social.recentBanter.map((b) => b.banterId)).toEqual(['banter-comm-1']);
 	});
+
+	it('sanitizes 32,000-char pathological unmatched markdown image openers in linear time', () => {
+		const evil = `${'![a'.repeat(10_700)} safe ending`;
+		const t0 = performance.now();
+		const cleaned = sanitizeBanterReply(evil, MAX_BANTER_CHARS);
+		const elapsedMs = performance.now() - t0;
+		expect(cleaned.length).toBeLessThanOrEqual(MAX_BANTER_CHARS);
+		expect(elapsedMs).toBeLessThan(250);
+	});
+
+	it('falls back cleanly to deterministic banter and releases quota when synthesizer.resolveAgent throws', async () => {
+		let shouldThrow = true;
+		let groomCalls = 0;
+		const engine = new CrewBanterEngine({
+			cacheDb,
+			synthesizer: {
+				resolveAgent: () => {
+					if (shouldThrow) {
+						throw new Error('provider registry unavailable');
+					}
+					return { id: 'local-inference', noToolsArgs: ['--local-zero-tools'] };
+				},
+				groom: async () => {
+					groomCalls += 1;
+					return 'Recovered AI banter reply after provider came back.';
+				},
+			},
+		});
+
+		const first = await engine.generate({
+			kind: 'roast',
+			persona: edgelord,
+			globalBanterLevel: 'playful',
+			allowAiBanter: true,
+			requestAi: true,
+			nowMs: 1_760_000_000_000,
+		});
+		expect(first.ok).toBe(true);
+		if (first.ok) {
+			expect(first.event.mode).toBe('deterministic');
+		}
+		expect(groomCalls).toBe(0);
+
+		// Quota MUST have been released so an immediately following call can still synthesize
+		shouldThrow = false;
+		const second = await engine.generate({
+			kind: 'roast',
+			persona: edgelord,
+			globalBanterLevel: 'playful',
+			allowAiBanter: true,
+			requestAi: true,
+			nowMs: 1_760_000_000_500,
+		});
+		expect(second.ok).toBe(true);
+		if (second.ok) {
+			expect(second.event.mode).toBe('ai_spiced');
+			expect(second.event.reply).toContain('Recovered AI banter reply');
+		}
+		expect(groomCalls).toBe(1);
+	});
 });

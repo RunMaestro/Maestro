@@ -206,7 +206,11 @@ function getTabStreamEvents(
 	if (!buffer || buffer.entries.length === 0) return [];
 	const direct = buffer.entries.filter((e) => e.tabId === tabId);
 	if (direct.length > 0) return direct;
-	if (totalTabsInSession <= 1) return buffer.entries;
+	// Legacy fallback applies strictly to untagged events lacking a tabId; tagged events
+	// belonging to another (e.g. hidden or closed) tab must never leak into this tab.
+	if (totalTabsInSession <= 1) {
+		return buffer.entries.filter((e) => !e.tabId || e.tabId.trim() === '');
+	}
 	return [];
 }
 
@@ -895,10 +899,19 @@ export function extractSessionUnifiedToolInvocations(args: {
 			}
 		}
 
+		const allSessionTabIds = new Set<string>();
+		for (const t of s.aiTabs ?? []) {
+			allSessionTabIds.add(t.id);
+		}
+		for (const orphan of s.orphanedThinkingTabs ?? []) {
+			allSessionTabIds.add(orphan.id);
+		}
+		const totalSessionTabs = Math.max(inspectableTabs.length, allSessionTabIds.size);
+
 		const sessionName = sanitizeBoardDisplayText(s.name);
 		for (const tab of inspectableTabs) {
 			const tabName = sanitizeBoardDisplayText(tab.name || 'Main Agent');
-			const invocations = extractTabToolInvocations(tab, buffer, inspectableTabs.length, maxItems, {
+			const invocations = extractTabToolInvocations(tab, buffer, totalSessionTabs, maxItems, {
 				roster,
 				graph,
 			});

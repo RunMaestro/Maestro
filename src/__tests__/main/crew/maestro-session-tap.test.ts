@@ -555,7 +555,29 @@ describe('MaestroSessionTap (Source C Ingestor)', () => {
 			attemptCount: 2,
 		});
 
-		// Three streaming usage updates inside one turn MUST NOT emit 3 turn samples mid-turn
+		// Trailing usage + turn closeout for the SAME metered turn MUST NOT reopen or double-count it
+		usageListener!({
+			sessionId: 'sess-u',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			inputTokens: 3200,
+			outputTokens: 1000,
+			costUsd: 0.05,
+			timestampMs: 1700000201000,
+		});
+		tap.handleHistoryEntry({
+			sessionId: 'sess-u',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			summary: 'Completed metered turn',
+			inputTokens: 3200,
+			outputTokens: 1000,
+			costUsd: 0.05,
+			timestampMs: 1700000202000,
+		});
+		expect(turnEvents).toHaveLength(1);
+
+		// Next turn (no explicit meter): three streaming usage updates inside one turn MUST NOT emit mid-turn
 		usageListener!({
 			sessionId: 'sess-u',
 			tabId: 'tab-1',
@@ -863,5 +885,215 @@ describe('MaestroSessionTap (Source C Ingestor)', () => {
 		});
 		expect(midTurnSnap.attributedTurns.map((t) => t.queryEventId)).toEqual(['qe-2']);
 		expect(midTurnSnap.attributedTurns[0].personaId).toBe('cipherpunk');
+	});
+
+	it('does not reopen or double-emit a metered turn when final usage arrives after result text before exit', () => {
+		const emittedTurns: Array<{ personaId: string; billable: number; costUsd: number | null }> = [];
+		const tap = new MaestroSessionTap({
+			onTurnTelemetry: (ev) => {
+				emittedTurns.push({
+					personaId: ev.personaId,
+					billable: ev.observedTurnBillable,
+					costUsd: ev.costUsd,
+				});
+			},
+		});
+
+		// Batch-mode ExitHandler order: result chunk containing explicit [crew-meter] arrives BEFORE final usage and exit
+		tap.handleProcessChunk({
+			sessionId: 'sess-batch-meter',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			chunk: '[NECKBEARD-DONE] Shipped fix\n[crew-meter tokens=3500 cost=0.04 slice=fix-1 round=1]',
+			timestampMs: 1_700_000_900_000,
+		});
+		expect(emittedTurns).toHaveLength(1);
+
+		tap.handleUsageEvent({
+			sessionId: 'sess-batch-meter',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			inputTokens: 2500,
+			outputTokens: 1000,
+			costUsd: 0.04,
+			timestampMs: 1_700_000_900_050,
+		});
+		tap.handleSessionExit({
+			sessionId: 'sess-batch-meter',
+			tabId: 'tab-1',
+			exitCode: 0,
+			timestampMs: 1_700_000_900_100,
+		});
+
+		// Exactly ONE watchdog sample emitted for the metered turn
+		expect(emittedTurns).toHaveLength(1);
+		expect(emittedTurns[0]).toEqual({ personaId: 'neckbeard', billable: 3500, costUsd: 0.04 });
+	});
+
+	it('converts Claude cumulative costUsd totals to per-turn deltas without over-counting or carrying prior turns forward', () => {
+		const turnEvents: Array<{
+			personaId: string;
+			observedTurnBillable: number;
+			costUsd: number | null;
+			turnIndexInRun: number;
+		}> = [];
+		const tap = new MaestroSessionTap({
+			onTurnTelemetry: (ev) => {
+				turnEvents.push({
+					personaId: ev.personaId,
+					observedTurnBillable: ev.observedTurnBillable,
+					costUsd: ev.costUsd,
+					turnIndexInRun: ev.turnIndexInRun,
+				});
+			},
+		});
+
+		tap.handleProcessChunk({
+			sessionId: 'sess-claude-cum',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			chunk: '/rainmaker Scope the rollout',
+			timestampMs: 1_700_001_000_000,
+		});
+
+		// Turn 1: event 1 (mode not yet known) reports $0.02; event 2 reports cumulative $0.05;
+		// event 3 repeats cumulative $0.05. Total Turn 1 cost MUST be $0.05 (NOT $0.12!).
+		tap.handleUsageEvent({
+			sessionId: 'sess-claude-cum',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			inputTokens: 1000,
+			outputTokens: 200,
+			costUsd: 0.02,
+			timestampMs: 1_700_001_001_000,
+		});
+		tap.handleUsageEvent({
+			sessionId: 'sess-claude-cum',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			inputTokens: 1500,
+			outputTokens: 300,
+			costUsd: 0.05,
+			costIsCumulative: true,
+			timestampMs: 1_700_001_002_000,
+		});
+		tap.handleUsageEvent({
+			sessionId: 'sess-claude-cum',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			inputTokens: 0,
+			outputTokens: 0,
+			costUsd: 0.05,
+			costIsCumulative: true,
+			timestampMs: 1_700_001_003_000,
+		});
+		tap.handleHistoryEntry({
+			sessionId: 'sess-claude-cum',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			summary: 'Turn 1 complete',
+			timestampMs: 1_700_001_004_000,
+		});
+		expect(turnEvents).toHaveLength(1);
+		expect(turnEvents[0].observedTurnBillable).toBe(3000);
+		expect(turnEvents[0].costUsd).toBeCloseTo(0.05, 6);
+
+		// Turn 2 in same process: cumulative total rises from $0.05 to $0.09 -> Turn 2 cost MUST be $0.04!
+		tap.handleUsageEvent({
+			sessionId: 'sess-claude-cum',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			inputTokens: 800,
+			outputTokens: 200,
+			costUsd: 0.09,
+			costIsCumulative: true,
+			timestampMs: 1_700_001_010_000,
+		});
+		tap.handleSessionExit({
+			sessionId: 'sess-claude-cum',
+			tabId: 'tab-1',
+			exitCode: 0,
+			timestampMs: 1_700_001_011_000,
+		});
+		expect(turnEvents).toHaveLength(2);
+		expect(turnEvents[1].observedTurnBillable).toBe(1000);
+		expect(turnEvents[1].costUsd).toBeCloseTo(0.04, 6);
+	});
+
+	it('creates a new active attribution interval when switching /rainmaker -> /neckbeard -> /rainmaker while keeping multi-persona drafts concurrent', () => {
+		const emittedTurns: Array<{ personaId: string; billable: number }> = [];
+		const tap = new MaestroSessionTap({
+			onTurnTelemetry: (ev) => {
+				emittedTurns.push({ personaId: ev.personaId, billable: ev.observedTurnBillable });
+			},
+		});
+
+		const projectPath = '/Users/alice/dev/app';
+		tap.handleProcessChunk({
+			sessionId: 'sess-switch',
+			tabId: 'tab-1',
+			projectPath,
+			chunk: '/rainmaker Initial plan\n',
+			timestampMs: 1000,
+		});
+		tap.handleProcessChunk({
+			sessionId: 'sess-switch',
+			tabId: 'tab-1',
+			projectPath,
+			chunk: '/neckbeard Implement feature\n',
+			timestampMs: 2000,
+		});
+		tap.handleProcessChunk({
+			sessionId: 'sess-switch',
+			tabId: 'tab-1',
+			projectPath,
+			chunk: '/rainmaker Final review\n',
+			timestampMs: 3000,
+		});
+
+		// Live usage after switching back to /rainmaker MUST attribute to rainmaker, not neckbeard
+		tap.handleUsageEvent({
+			sessionId: 'sess-switch',
+			tabId: 'tab-1',
+			projectPath,
+			inputTokens: 1000,
+			outputTokens: 500,
+			costUsd: 0.03,
+			timestampMs: 3500,
+		});
+		tap.handleHistoryEntry({
+			sessionId: 'sess-switch',
+			tabId: 'tab-1',
+			projectPath,
+			summary: 'Final review complete',
+			timestampMs: 3600,
+		});
+		expect(emittedTurns).toEqual([{ personaId: 'rainmaker', billable: 1500 }]);
+
+		// Earlier RainMaker interval preserves its original effectiveFromMs=1000 while the new interval starts at 3000
+		const rainmakerAttrs = tap
+			.getLiveAttributions()
+			.filter((a) => a.sessionId === 'sess-switch' && a.personaId === 'rainmaker')
+			.sort((a, b) => a.effectiveFromMs - b.effectiveFromMs);
+		expect(rainmakerAttrs).toHaveLength(2);
+		expect(rainmakerAttrs[0].effectiveFromMs).toBe(1000);
+		expect(rainmakerAttrs[0].effectiveToMs).toBe(3000);
+		expect(rainmakerAttrs[1].effectiveFromMs).toBe(3000);
+		expect(rainmakerAttrs[1].effectiveToMs).toBeNull();
+
+		// Multi-persona draft preamble keeps both personas concurrently open without closing either
+		tap.handleProcessChunk({
+			sessionId: 'sess-multi',
+			tabId: 'tab-2',
+			projectPath,
+			chunk: '[CREW-DRAFT personas=rainmaker,neckbeard rigor=standard]\n',
+			timestampMs: 4000,
+		});
+		const multiOpen = tap
+			.getLiveAttributions()
+			.filter((a) => a.sessionId === 'sess-multi' && a.effectiveToMs === null)
+			.map((a) => a.personaId)
+			.sort();
+		expect(multiOpen).toEqual(['neckbeard', 'rainmaker']);
 	});
 });

@@ -110,7 +110,7 @@ export function RichOverview({
 		hash: activeSessionWorkspaceHash,
 		pending: activeSessionWorkspaceHashPending,
 		normalizedPath: activeSessionWorkspacePath,
-	} = useResolvedCrewWorkspaceHash({ enabled: crewEnabled });
+	} = useResolvedCrewWorkspaceHash({ enabled: crewEnabled, resolveOnHost: true });
 	const crewWorkspaceHash = activeSessionWorkspacePath
 		? activeSessionWorkspaceHash
 		: crewStoreWorkspaceHash;

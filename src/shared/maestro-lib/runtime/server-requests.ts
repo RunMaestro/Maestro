@@ -31,7 +31,7 @@ import {
 	CREW_MIRROR_REQUEST_TYPE,
 	CREW_MIRROR_RESULT_TYPE,
 } from '../../crew/types';
-import { getCrewMirrorSnapshot } from '../host';
+import { getCrewMirrorSnapshot, type CrewMirrorProvider } from '../host';
 import type { ThinkingMode, UsageStats } from '../../types';
 import type {
 	AgentCreateInput,
@@ -559,6 +559,8 @@ export type RequestHandler = (message: Request) => Promise<Frame | undefined>;
 export interface RequestHandlerOptions {
 	/** The runtime's live tab state, laid over every agent record a reply carries. */
 	liveTabs?: LiveTabsLookup;
+	/** Optional per-server Crew mirror provider (falls back to host-level provider when omitted). */
+	crewMirrorProvider?: CrewMirrorProvider;
 }
 
 /** Answer the desktop bridge's typed messages with `client`. */
@@ -567,7 +569,7 @@ export function createRequestHandler(
 	options: RequestHandlerOptions = {}
 ): RequestHandler {
 	const sessionId = (message: Request): string => str(message.sessionId) ?? '';
-	const { liveTabs } = options;
+	const { liveTabs, crewMirrorProvider } = options;
 	const live: LiveAgent = liveTabs
 		? (agent) => withLiveTabState(agent, liveTabs(agent.id))
 		: (agent) => agent;
@@ -1204,7 +1206,9 @@ export function createRequestHandler(
 						? Math.max(1, Math.min(32, Math.floor(maxTasksRaw)))
 						: undefined;
 				const includeRoster = bool(message.includeRoster);
-				const res = await getCrewMirrorSnapshot({ maxTasks, includeRoster });
+				const res = crewMirrorProvider
+					? await crewMirrorProvider({ maxTasks, includeRoster })
+					: await getCrewMirrorSnapshot({ maxTasks, includeRoster });
 				if (!res.supported || !res.snapshot) {
 					return refusal(
 						CREW_MIRROR_RESULT_TYPE,

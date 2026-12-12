@@ -841,9 +841,13 @@ export interface CrewStoreState {
 	roster: CrewPersonaProfile[];
 	tasks: CrewTaskSession[];
 	graph: CrewGraphModel | null;
+	/** Sanitization mode that produced `graph` (`null` for synthetic sample or unloaded). */
+	graphSanitized: boolean | null;
 	dossier: CrewDossier | null;
 	dossierHorizon: CrewContributionHorizon;
 	dossierWindowMode: CrewWindowMode;
+	userModifiedWorkspaceScope: boolean;
+	userModifiedDossierWindowMode: boolean;
 	banterHistory: CrewBanterEvent[];
 	settings: CrewSettings | null;
 	setupReadiness: CrewSetupReadiness | null;
@@ -864,6 +868,8 @@ export interface CrewStoreState {
 	graphError: string | null;
 	dossierError: string | null;
 	setupError: string | null;
+	setupLastOperation: 'install' | 'update' | null;
+	setupLastUpdateOpts: CrewSetupUpdateOptions | null;
 	setupBannerDismissed: boolean;
 	localInferenceError: string | null;
 
@@ -1056,9 +1062,12 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	roster: [],
 	tasks: [],
 	graph: null,
+	graphSanitized: null,
 	dossier: null,
 	dossierHorizon: 'week',
 	dossierWindowMode: 'rolling',
+	userModifiedWorkspaceScope: false,
+	userModifiedDossierWindowMode: false,
 	banterHistory: [],
 	settings: null,
 	setupReadiness: null,
@@ -1078,6 +1087,8 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	graphError: null,
 	dossierError: null,
 	setupError: null,
+	setupLastOperation: null,
+	setupLastUpdateOpts: null,
 	setupBannerDismissed: false,
 	localInferenceError: null,
 
@@ -1124,7 +1135,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 			void get().loadTaskGraph(taskId, null);
 		} else {
 			taskGraphReqSeq += 1;
-			set({ graph: null, graphLoading: false, graphError: null });
+			set({ graph: null, graphSanitized: null, graphLoading: false, graphError: null });
 		}
 	},
 
@@ -1168,6 +1179,8 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 
 	setWorkspaceScope: (scope) => {
 		const prev = get();
+		snapshotReqSeq += 1;
+		statusReqSeq += 1;
 		taskGraphReqSeq += 1;
 		dossierReqSeq += 1;
 		modelEfficacySeq += 1;
@@ -1175,9 +1188,11 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		meterReqSeq += 1;
 		set({
 			workspaceScope: scope,
+			userModifiedWorkspaceScope: true,
 			selectedNodeId: null,
 			atStep: null,
 			graph: prev.sampleRunActive ? prev.graph : null,
+			graphSanitized: prev.sampleRunActive ? prev.graphSanitized : null,
 			graphLoading: false,
 			graphError: null,
 			dossier: null,
@@ -1212,7 +1227,12 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		modelEfficacySeq += 1;
 		postureReqSeq += 1;
 		if (isCurrentScope) {
+			snapshotReqSeq += 1;
+			statusReqSeq += 1;
+			taskGraphReqSeq += 1;
 			dossierReqSeq += 1;
+			pushbacksReqSeq += 1;
+			meterReqSeq += 1;
 		}
 		set((prev) => ({
 			workspaceHash: hash,
@@ -1221,9 +1241,21 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 			postureError: null,
 			...(isCurrentScope
 				? {
+						status: null,
+						tasks: [],
+						selectedTaskId: prev.sampleRunActive ? prev.selectedTaskId : null,
+						selectedNodeId: prev.sampleRunActive ? prev.selectedNodeId : null,
+						atStep: prev.sampleRunActive ? prev.atStep : null,
+						graph: prev.sampleRunActive ? prev.graph : null,
+						graphSanitized: prev.sampleRunActive ? prev.graphSanitized : null,
+						graphLoading: false,
+						graphError: null,
 						dossier: null,
 						dossierLoading: false,
 						dossierError: null,
+						pushbacks: [],
+						pushbacksLoading: false,
+						meterSnapshot: null,
 					}
 				: {}),
 			modelEfficacy: activeTab === 'models' ? prev.modelEfficacy : null,
@@ -1243,7 +1275,35 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	},
 
 	setSanitizedShareMode: (enabled) => {
-		set({ sanitizedShareMode: enabled });
+		const prev = get();
+		const modeChanged = prev.sanitizedShareMode !== enabled;
+		const incompatibleDossier = prev.dossier !== null && prev.dossier.sanitized !== enabled;
+		const incompatibleGraph =
+			!prev.sampleRunActive &&
+			prev.graph !== null &&
+			(enabled ? prev.graphSanitized !== true : prev.graphSanitized === true);
+		if (modeChanged || incompatibleDossier || incompatibleGraph) {
+			taskGraphReqSeq += 1;
+			dossierReqSeq += 1;
+		}
+		set({
+			sanitizedShareMode: enabled,
+			...(modeChanged || incompatibleGraph
+				? {
+						graph: prev.sampleRunActive ? prev.graph : null,
+						graphSanitized: prev.sampleRunActive ? prev.graphSanitized : null,
+						graphLoading: false,
+						graphError: null,
+					}
+				: {}),
+			...(modeChanged || incompatibleDossier
+				? {
+						dossier: null,
+						dossierLoading: false,
+						dossierError: null,
+					}
+				: {}),
+		});
 		const state = get();
 		if (!state.sampleRunActive && state.selectedTaskId) {
 			void get().loadTaskGraph(state.selectedTaskId, state.atStep);
@@ -1287,6 +1347,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 				atStep: null,
 				selectedNodeId: null,
 				graph: buildSampleCrewGraph(null),
+				graphSanitized: null,
 				graphLoading: false,
 				graphError: null,
 			});
@@ -1299,6 +1360,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 				atStep: null,
 				selectedNodeId: null,
 				graph: null,
+				graphSanitized: null,
 			});
 			if (firstRealId) {
 				void get().loadTaskGraph(firstRealId, null);
@@ -1322,7 +1384,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	},
 
 	setDossierWindowMode: (mode) => {
-		set({ dossierWindowMode: mode });
+		set({ dossierWindowMode: mode, userModifiedDossierWindowMode: true });
 		const state = get();
 		const target = state.dossierModalPersonaId ?? state.selectedPersonaId;
 		if (target) {
@@ -1364,12 +1426,21 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 			let tasks = initialTasks;
 
 			let effectiveScope = initialScope;
+			let hydratedScope = false;
 			let hydratedWindowMode: CrewWindowMode | undefined;
 			if (shouldHydrateSettings && settings) {
-				if (settings.workspaceScope === 'all' || settings.workspaceScope === 'current') {
+				const liveBeforeHydrate = get();
+				if (
+					!liveBeforeHydrate.userModifiedWorkspaceScope &&
+					(settings.workspaceScope === 'all' || settings.workspaceScope === 'current')
+				) {
 					effectiveScope = settings.workspaceScope;
+					hydratedScope = true;
 				}
-				if (settings.defaultWindowMode === 'calendar' || settings.defaultWindowMode === 'rolling') {
+				if (
+					!liveBeforeHydrate.userModifiedDossierWindowMode &&
+					(settings.defaultWindowMode === 'calendar' || settings.defaultWindowMode === 'rolling')
+				) {
 					hydratedWindowMode = settings.defaultWindowMode;
 				}
 				if (effectiveScope !== initialScope) {
@@ -1396,22 +1467,27 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 					: (tasks[0]?.taskId ?? null);
 
 			set((prev) => {
-				const syncedDossier = prev.dossier
-					? (() => {
-							const refreshed = roster.find(
-								(p) => p.id.toLowerCase() === prev.dossier!.profile.id.toLowerCase()
-							);
-							return refreshed ? { ...prev.dossier, profile: refreshed } : prev.dossier;
-						})()
-					: prev.dossier;
+				const syncedDossier =
+					prev.dossier && !prev.dossier.sanitized && !prev.sanitizedShareMode
+						? (() => {
+								const refreshed = roster.find(
+									(p) => p.id.toLowerCase() === prev.dossier!.profile.id.toLowerCase()
+								);
+								return refreshed ? { ...prev.dossier, profile: refreshed } : prev.dossier;
+							})()
+						: prev.dossier;
 				return {
 					status,
 					roster,
 					dossier: syncedDossier,
 					tasks,
 					settings,
-					...(shouldHydrateSettings ? { workspaceScope: effectiveScope } : {}),
-					...(hydratedWindowMode ? { dossierWindowMode: hydratedWindowMode } : {}),
+					...(hydratedScope && !prev.userModifiedWorkspaceScope
+						? { workspaceScope: effectiveScope }
+						: {}),
+					...(hydratedWindowMode && !prev.userModifiedDossierWindowMode
+						? { dossierWindowMode: hydratedWindowMode }
+						: {}),
 					banterHistory,
 					selectedTaskId: effectiveSelectedTaskId,
 					loading: false,
@@ -1423,7 +1499,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 				await get().loadTaskGraph(effectiveSelectedTaskId, get().atStep);
 			} else if (!sampleRunActive && !get().sampleRunActive) {
 				taskGraphReqSeq += 1;
-				set({ graph: null, graphLoading: false, graphError: null });
+				set({ graph: null, graphSanitized: null, graphLoading: false, graphError: null });
 			}
 		} catch (err) {
 			if (reqSeq !== snapshotReqSeq) return;
@@ -1454,22 +1530,37 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	loadTaskGraph: async (taskId, atStep) => {
 		if (get().sampleRunActive && taskId === 'sample-flashmob-preview') {
 			taskGraphReqSeq += 1;
-			set({ graph: buildSampleCrewGraph(atStep ?? null), graphLoading: false, graphError: null });
+			set({
+				graph: buildSampleCrewGraph(atStep ?? null),
+				graphSanitized: null,
+				graphLoading: false,
+				graphError: null,
+			});
 			return;
 		}
 		const bridge = getCrewBridge();
 		if (!bridge) return;
 		const reqSeq = ++taskGraphReqSeq;
+		const reqSanitized = get().sanitizedShareMode;
 		const effectiveStep = atStep === undefined ? get().atStep : atStep;
-		set({ graphLoading: true, graphError: null });
+		const prev = get();
+		const clearIncompatibleGraph =
+			!prev.sampleRunActive &&
+			prev.graph !== null &&
+			(reqSanitized ? prev.graphSanitized !== true : prev.graphSanitized === true);
+		set({
+			graphLoading: true,
+			graphError: null,
+			...(clearIncompatibleGraph ? { graph: null, graphSanitized: null } : {}),
+		});
 		try {
 			const graph = await bridge.getTaskGraph({
 				taskId,
 				atStep: effectiveStep ?? undefined,
-				sanitized: get().sanitizedShareMode,
+				sanitized: reqSanitized,
 			});
-			if (reqSeq !== taskGraphReqSeq) return;
-			set({ graph, graphLoading: false, graphError: null });
+			if (reqSeq !== taskGraphReqSeq || get().sanitizedShareMode !== reqSanitized) return;
+			set({ graph, graphSanitized: reqSanitized, graphLoading: false, graphError: null });
 		} catch (err) {
 			if (reqSeq !== taskGraphReqSeq) return;
 			set({
@@ -1486,7 +1577,15 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		const state = get();
 		const nextHorizon = horizon ?? state.dossierHorizon;
 		const nextMode = windowMode ?? state.dossierWindowMode;
-		set({ dossierLoading: true, dossierError: null });
+		const clearIncompatibleDossier =
+			state.dossier !== null &&
+			(state.dossier.profile.id !== personaId ||
+				state.dossier.sanitized !== state.sanitizedShareMode);
+		set({
+			dossierLoading: true,
+			dossierError: null,
+			...(clearIncompatibleDossier ? { dossier: null } : {}),
+		});
 		try {
 			const dossier = await bridge.getDossier({
 				personaId,
@@ -1585,16 +1684,29 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 						}
 					: action;
 			const updatedProfile = await bridge.applyRosterAction(enrichedAction);
-			set((prev) => ({
-				roster: prev.roster.some((p) => p.id === updatedProfile.id)
-					? prev.roster.map((p) => (p.id === updatedProfile.id ? updatedProfile : p))
-					: [...prev.roster, updatedProfile],
-				dossier:
-					prev.dossier && prev.dossier.profile.id === updatedProfile.id
-						? { ...prev.dossier, profile: updatedProfile }
-						: prev.dossier,
-			}));
-			if (action.action === 'kudos' || action.action === 'pinHighlight') {
+			let shouldReloadSanitizedDossier = false;
+			set((prev) => {
+				const matchesOpenDossier =
+					prev.dossier !== null && prev.dossier.profile.id === updatedProfile.id;
+				const isSanitizedDossier = Boolean(prev.dossier?.sanitized || prev.sanitizedShareMode);
+				if (matchesOpenDossier && isSanitizedDossier) {
+					shouldReloadSanitizedDossier = true;
+				}
+				return {
+					roster: prev.roster.some((p) => p.id === updatedProfile.id)
+						? prev.roster.map((p) => (p.id === updatedProfile.id ? updatedProfile : p))
+						: [...prev.roster, updatedProfile],
+					dossier:
+						matchesOpenDossier && !isSanitizedDossier
+							? { ...prev.dossier!, profile: updatedProfile }
+							: prev.dossier,
+				};
+			});
+			if (
+				action.action === 'kudos' ||
+				action.action === 'pinHighlight' ||
+				shouldReloadSanitizedDossier
+			) {
 				const targetId = get().dossierModalPersonaId ?? get().selectedPersonaId;
 				if (targetId === action.personaId) {
 					void get().loadDossier(targetId);
@@ -1656,11 +1768,86 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		if (!bridge) return;
 		try {
 			const settings = await bridge.getSettings();
-			set({
+			const prev = get();
+			const isInitialHydration = prev.settings === null;
+			const shouldHydrateScope =
+				isInitialHydration &&
+				!prev.userModifiedWorkspaceScope &&
+				(settings.workspaceScope === 'all' || settings.workspaceScope === 'current');
+			const shouldHydrateWindowMode =
+				isInitialHydration &&
+				!prev.userModifiedDossierWindowMode &&
+				(settings.defaultWindowMode === 'calendar' || settings.defaultWindowMode === 'rolling');
+			const nextScope = shouldHydrateScope ? settings.workspaceScope : prev.workspaceScope;
+			const nextWindowMode = shouldHydrateWindowMode
+				? settings.defaultWindowMode
+				: prev.dossierWindowMode;
+			const scopeChanged = nextScope !== prev.workspaceScope;
+			const windowModeChanged = nextWindowMode !== prev.dossierWindowMode;
+
+			if (scopeChanged) {
+				snapshotReqSeq += 1;
+				statusReqSeq += 1;
+				taskGraphReqSeq += 1;
+				dossierReqSeq += 1;
+				modelEfficacySeq += 1;
+				pushbacksReqSeq += 1;
+				meterReqSeq += 1;
+			} else if (windowModeChanged) {
+				dossierReqSeq += 1;
+			}
+
+			set((current) => ({
 				settings,
-				workspaceScope: settings.workspaceScope,
-				dossierWindowMode: settings.defaultWindowMode,
-			});
+				...(shouldHydrateScope ? { workspaceScope: nextScope } : {}),
+				...(shouldHydrateWindowMode ? { dossierWindowMode: nextWindowMode } : {}),
+				...(scopeChanged
+					? {
+							status: null,
+							tasks: [],
+							selectedTaskId: current.sampleRunActive ? current.selectedTaskId : null,
+							selectedNodeId: current.sampleRunActive ? current.selectedNodeId : null,
+							atStep: current.sampleRunActive ? current.atStep : null,
+							graph: current.sampleRunActive ? current.graph : null,
+							graphSanitized: current.sampleRunActive ? current.graphSanitized : null,
+							graphLoading: false,
+							graphError: null,
+							dossier: null,
+							dossierLoading: false,
+							dossierError: null,
+							pushbacks: [],
+							pushbacksLoading: false,
+							meterSnapshot: null,
+							modelEfficacy: current.activeTab === 'models' ? current.modelEfficacy : null,
+							modelEfficacyFilterKey:
+								current.activeTab === 'models' ? current.modelEfficacyFilterKey : null,
+							modelEfficacyLoading: false,
+							modelEfficacyError: null,
+						}
+					: windowModeChanged
+						? {
+								dossier: null,
+								dossierLoading: false,
+								dossierError: null,
+							}
+						: {}),
+			}));
+
+			const next = get();
+			const dossierId = next.dossierModalPersonaId ?? next.selectedPersonaId;
+			if (scopeChanged) {
+				void next.loadSnapshot({ preserveScope: true });
+				if (dossierId) {
+					void next.loadDossier(dossierId);
+				}
+				if (next.activeTab === 'models') {
+					void next.loadModelEfficacy();
+				}
+				void next.loadPushbacks();
+				void next.loadMeter();
+			} else if (windowModeChanged && dossierId) {
+				void next.loadDossier(dossierId, next.dossierHorizon, nextWindowMode);
+			}
 		} catch {
 			// Keep existing settings if IPC is unavailable.
 		}
@@ -1692,6 +1879,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 							selectedNodeId: null,
 							atStep: null,
 							graph: current.sampleRunActive ? current.graph : null,
+							graphSanitized: current.sampleRunActive ? current.graphSanitized : null,
 							graphLoading: false,
 							graphError: null,
 							dossier: null,
@@ -1890,7 +2078,13 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	installCrew: async (opts) => {
 		const bridge = getCrewBridge();
 		if (!bridge?.installCrew) return null;
-		set({ setupInstalling: true, setupError: null, setupBannerDismissed: false });
+		set({
+			setupInstalling: true,
+			setupError: null,
+			setupLastOperation: 'install',
+			setupLastUpdateOpts: null,
+			setupBannerDismissed: false,
+		});
 		try {
 			const receipt = await bridge.installCrew(opts);
 			set({
@@ -1898,6 +2092,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 				setupReadiness: receipt.readiness,
 				setupInstalling: false,
 				setupError: receipt.passed ? null : receipt.summary,
+				...(receipt.passed ? { setupLastOperation: null } : {}),
 			});
 			void get().loadSnapshot();
 			return receipt;
@@ -1913,7 +2108,13 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	updateCrew: async (opts) => {
 		const bridge = getCrewBridge();
 		if (!bridge?.updateCrew) return null;
-		set({ setupInstalling: true, setupError: null, setupBannerDismissed: false });
+		set({
+			setupInstalling: true,
+			setupError: null,
+			setupLastOperation: 'update',
+			setupLastUpdateOpts: opts ? { ...opts } : null,
+			setupBannerDismissed: false,
+		});
 		try {
 			const receipt = await bridge.updateCrew(opts);
 			set({
@@ -1921,6 +2122,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 				setupReadiness: receipt.readiness,
 				setupInstalling: false,
 				setupError: receipt.passed ? null : receipt.summary,
+				...(receipt.passed ? { setupLastOperation: null, setupLastUpdateOpts: null } : {}),
 			});
 			void get().loadSnapshot();
 			return receipt;
@@ -1989,6 +2191,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		} catch (err) {
 			if (reqSeq !== draftReqSeq) return null;
 			set({
+				activeDraft: null,
 				draftLoading: false,
 				draftError: err instanceof Error ? err.message : String(err),
 			});
@@ -2033,15 +2236,19 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	resolvePushback: async (req) => {
 		const bridge = getCrewBridge();
 		if (!bridge?.resolvePushback) return null;
-		set({ resolvingPushbackId: req.pushbackId });
+		const resolvingKey = `${req.workspaceHash ?? ''}:${req.pushbackId}`;
+		set({ resolvingPushbackId: resolvingKey });
 		try {
 			const receipt = await bridge.resolvePushback(req);
 			set((state) => {
 				if (!receipt.ok) {
 					return { resolvingPushbackId: null, lastPushbackReceipt: receipt };
 				}
+				const matchesTarget = (pb: CrewPushbackItem): boolean =>
+					pb.pushbackId === req.pushbackId &&
+					(!req.workspaceHash || !pb.workspaceHash || pb.workspaceHash === req.workspaceHash);
 				const nextPushbacks = state.pushbacks.map((pb) =>
-					pb.pushbackId === req.pushbackId
+					matchesTarget(pb)
 						? {
 								...pb,
 								status: receipt.status,
@@ -2054,7 +2261,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 				// Optimistic live UML node flip from blocked -> verified (approve) or working (override)
 				// Strictly limited to the resolved pushback's live task graph (never replay or another task).
 				let nextGraph = state.graph;
-				const matchedPushback = state.pushbacks.find((pb) => pb.pushbackId === req.pushbackId);
+				const matchedPushback = state.pushbacks.find(matchesTarget);
 				const targetTaskId = receipt.item?.taskId ?? matchedPushback?.taskId ?? null;
 				const isLiveMatchingGraph =
 					Boolean(state.graph) &&

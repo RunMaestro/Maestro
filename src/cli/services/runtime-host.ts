@@ -95,6 +95,12 @@ export interface RuntimeHostDeps {
 	): HostTokenUsageAnswer;
 	/** Can the runtime load its bundled prompts, looked for the way it looks for them? */
 	promptsLoad(moduleDirectory: string, userDataDir: string): boolean;
+	/** Lazily create the read-only Crew mirror provider bound to this host instance. */
+	createCrewMirror(
+		paths: RuntimeHostOptions['paths'],
+		runtime: MaestroRuntime,
+		log: (line: string) => void
+	): { provider: CrewMirrorProvider; stop(): void };
 	randomToken(): string;
 	now(): number;
 	pid: number;
@@ -127,10 +133,41 @@ const defaultDeps: RuntimeHostDeps = {
 		createPromptLoaderFor({ userDataDir, moduleDirectory })?.get(
 			PROMPT_IDS.MAESTRO_SYSTEM_PROMPT
 		) !== undefined,
+	createCrewMirror: createHeadlessCrewMirror,
 	randomToken: () => crypto.randomBytes(24).toString('hex'),
 	now: () => Date.now(),
 	pid: process.pid,
 };
+
+const UNSUPPORTED_CREW_MIRROR_PROVIDER: CrewMirrorProvider = () => ({ supported: false });
+
+/**
+ * Per-host Crew mirror provider registry so multiple `startRuntimeHost` instances using
+ * different data directories in the same process never clobber each other's provider on
+ * startup failure or shutdown, and cleanly restore the remaining active host on `stop()`.
+ */
+const activeCrewMirrorHosts: Array<{ id: symbol; provider: CrewMirrorProvider }> = [];
+
+function syncActiveCrewMirrorProvider(): void {
+	const current = activeCrewMirrorHosts[activeCrewMirrorHosts.length - 1];
+	setMaestroLibCrewMirrorProvider(current ? current.provider : UNSUPPORTED_CREW_MIRROR_PROVIDER);
+}
+
+function registerRuntimeHostCrewMirror(id: symbol, provider: CrewMirrorProvider): void {
+	const idx = activeCrewMirrorHosts.findIndex((entry) => entry.id === id);
+	if (idx !== -1) {
+		activeCrewMirrorHosts.splice(idx, 1);
+	}
+	activeCrewMirrorHosts.push({ id, provider });
+	syncActiveCrewMirrorProvider();
+}
+
+function unregisterRuntimeHostCrewMirror(id: symbol): void {
+	const idx = activeCrewMirrorHosts.findIndex((entry) => entry.id === id);
+	if (idx === -1) return;
+	activeCrewMirrorHosts.splice(idx, 1);
+	syncActiveCrewMirrorProvider();
+}
 
 /**
  * Floor #7: Lazy, strictly read-only Crew mirror provider for standalone headless `maestro-cli host`
@@ -272,8 +309,9 @@ export async function startRuntimeHost(
 	if (!started.ok) throw new HostStartError(started.refusal);
 	const { runtime } = started;
 	const tokenUsage = deps.createTokenUsage(runtime, paths.productionDataDir, log);
-	const crewMirror = createHeadlessCrewMirror(paths, runtime, log);
-	setMaestroLibCrewMirrorProvider(crewMirror.provider);
+	const crewMirrorHostId = Symbol(`crew-mirror-host:${paths.userDataDir}`);
+	const crewMirror = deps.createCrewMirror(paths, runtime, log);
+	let crewMirrorRegistered = false;
 
 	let cue: HostCue = {
 		state: () => ({ state: 'disabled' }),
@@ -322,7 +360,10 @@ export async function startRuntimeHost(
 				log(`Stopping Cue failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
 			unsubscribeLost();
-			setMaestroLibCrewMirrorProvider(() => ({ supported: false }));
+			if (crewMirrorRegistered) {
+				crewMirrorRegistered = false;
+				unregisterRuntimeHostCrewMirror(crewMirrorHostId);
+			}
 			crewMirror.stop();
 			await server?.close();
 			// The runtime stops its runs and turns, records how they ended, and releases the lock.
@@ -361,6 +402,7 @@ export async function startRuntimeHost(
 			cliSecret,
 			port: options.port,
 			onStopRequested: () => void stop(),
+			crewMirrorProvider: crewMirror.provider,
 			// `cue list`, `cue activity`, `cue enable|disable`: the host runs the engine they ask about.
 			// A peer's dashboard asks for the token usage of its agents' conversations kept here.
 			answer: async (message) => (await tokenUsage(message)) ?? cue.answer(message),
@@ -371,6 +413,8 @@ export async function startRuntimeHost(
 				...(options.version ? { version: options.version } : {}),
 			}),
 		});
+		registerRuntimeHostCrewMirror(crewMirrorHostId, crewMirror.provider);
+		crewMirrorRegistered = true;
 		writeCliServerInfoTo(paths.userDataDir, {
 			port: server.port,
 			token,

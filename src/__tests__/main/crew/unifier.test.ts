@@ -1691,6 +1691,112 @@ describe('Crew Telemetry Unifier (3-tier + intra-Tier-C dedup & INV-14)', () => 
 		expect(result.reconciliation.totalReconciledTokens).toBe(3200);
 	});
 
+	it('deduplicates namespaced Tier A localRunIds (tierA:<16-hex>:<statId>) and attaches gateLedgerBadge on auditedMetrics', () => {
+		const fixedNowMs = Date.UTC(2026, 11, 12, 12, 0, 0);
+		const ledger = makeEmptyLedger({
+			efforts: [
+				{
+					effortId: 'eff-1',
+					title: 'Effort 1',
+					domain: 'core',
+					status: 'active',
+					northStar: 'Ship',
+					workspaceLabel: 'RepoA',
+					workspaceHash: 'ws-a',
+					workspaceHashResolved: true,
+					budgetCapUsd: null,
+					spentUsd: null,
+					tokensInput: 1000,
+					tokensOutput: 500,
+					tokensCacheRead: 0,
+					cacheSavingsUsd: 0,
+					verifiedValueVv: 18,
+					activePersona: 'neckbeard',
+					activeHarness: 'claude',
+					latestReleaseVersion: null,
+					latestReleaseVerdict: null,
+					teamId: null,
+					enclaveId: null,
+					createdAtMs: fixedNowMs - 20_000,
+					updatedAtMs: fixedNowMs - 10_000,
+				},
+			],
+			personaRunStats: [
+				{
+					statId: 42,
+					idempotencyKey: null,
+					effortId: 'eff-1',
+					runId: 'run-1',
+					personaId: 'neckbeard',
+					harnessType: 'claude',
+					milestoneId: null,
+					currentFocus: 'Core fix',
+					sliceId: 'slice-1',
+					workflowMode: 'standard',
+					tokensInput: 1000,
+					tokensOutput: 500,
+					tokensCacheRead: 0,
+					tokensCacheWrite: 0,
+					costUsd: 0.25,
+					cacheSavingsUsd: 0,
+					durationMs: 2000,
+					latencyP95Ms: null,
+					rawVerifiedValueVv: 18,
+					effectiveVerifiedValueVv: 18,
+					acceptedBy: 'rainmaker',
+					gatePassed: true,
+					isRetryChurn: false,
+					bloatCutUsd: 0,
+					slicesVerified: 1,
+					frictionRemoved: 0,
+					vectorsBlocked: 0,
+					openCriticalRisks: 0,
+					createdAtMs: fixedNowMs - 10_000,
+				},
+			],
+		});
+
+		const result = unifyCrewTelemetry({
+			ledger,
+			localRuns: [
+				{
+					localRunId: 'tierA:0123456789abcdef:42',
+					taskId: 'run-1',
+					idempotencyKey: 'tierA:0123456789abcdef:42',
+					personaId: 'neckbeard',
+					enclaveId: null,
+					workspaceHash: 'ws-a',
+					workspaceLabel: 'RepoA',
+					effortId: 'eff-1',
+					effortLabel: 'Effort 1',
+					flashmobSlug: null,
+					sliceId: 'slice-1',
+					summary: 'Core fix',
+					sourceTier: 'A',
+					harnessType: 'claude',
+					tokensInput: 1000,
+					tokensOutput: 500,
+					tokensCacheRead: 0,
+					tokensCacheWrite: 0,
+					costUsd: 0.25,
+					verifiedValueVv: 18,
+					gatePassed: true,
+					isRetryChurn: false,
+					durationMs: 2000,
+					createdAtMs: fixedNowMs - 10_000,
+					updatedAtMs: fixedNowMs - 9_000,
+				},
+			],
+			nowMs: fixedNowMs,
+		});
+
+		expect(result.byPersona.neckbeard?.auditedMetrics.totalAuditedVv).toBe(18);
+		expect(result.byPersona.neckbeard?.auditedMetrics.runsCount).toBe(1);
+		expect(result.byPersona.neckbeard?.gateLedgerBadge).toBe('BULLETPROOF');
+		expect(result.byPersona.neckbeard?.auditedMetrics.gateLedgerBadge).toBe('BULLETPROOF');
+		expect(result.reconciliation.suppressedDuplicateTokens).toBe(1500);
+	});
+
 	it('remains 100% Electron-free and dash-clean', () => {
 		const source = readFileSync(resolve('src/main/crew/unifier.ts'), 'utf8');
 		expect(source).not.toMatch(/\bfrom\s+['"]electron['"]/);

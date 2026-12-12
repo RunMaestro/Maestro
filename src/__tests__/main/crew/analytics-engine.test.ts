@@ -1293,6 +1293,106 @@ describe('analytics-engine.ts (CP-08-02)', () => {
 			);
 			expect(nbUnidentified?.nEvaluated).toBe(5);
 			expect(nbUnidentified?.benchReason).toBe('unscored_vv_only');
+
+			// 5. Board with disjointOwnership === 'fail' MUST NOT earn audited VV even with clean distinct checker
+			const failedGateBoard = {
+				slug: 'failed-gate-board',
+				hasValidHeader: true,
+				roster: [],
+				briefs: {},
+				posts: Array.from({ length: 5 }, (_, i) => ({
+					postNumber: i + 2,
+					from: 'edgelord-verifier',
+					to: 'neckbeard',
+					body: `APPROVED slice=fg-${i} vv=6.0 accepted_by=rainmaker`,
+					wireTags: [],
+					verdict: 'pass' as const,
+					explicitVvAward: { vv: 6.0, acceptedBy: 'rainmaker' as const },
+					rawHtmlStrippedCount: 0,
+					externalImagesBlockedCount: 0,
+				})),
+				reviewRoundsByWorker: {},
+				sliceVerdicts: {},
+				postsOmittedCount: 0,
+				auditGates: {
+					disjointOwnership: 'fail' as const,
+					verified1to4: 'pass' as const,
+					idempotentBoard: 'pass' as const,
+				},
+				truncated: false,
+				liveTailOnly: false,
+				boardParseWarning: null,
+				rawHtmlStrippedCount: 0,
+				externalImagesBlockedCount: 0,
+				plan: null,
+			};
+			const failedGateQuad = computeEfficiencyQuadrant({
+				workspaces: [
+					{
+						workspaceHash: 'ws-1',
+						workspaceLabel: 'Repo',
+						boards: [failedGateBoard],
+						waveTelemetry: Array.from({ length: 5 }, (_, i) =>
+							makeWaveEvent({
+								flashmobSlug: 'failed-gate-board',
+								sliceId: `fg-${i}`,
+								personaId: 'neckbeard',
+								checkerHandle: 'edgelord',
+								checkerVerdict: 'pass',
+								retryCount: 0,
+								estimatedCostUsd: 1.0,
+							})
+						),
+					},
+				],
+				workspaceHash: 'ws-1',
+				nowMs: NOW_MS,
+			});
+			expect(failedGateQuad.points).toHaveLength(0);
+			const nbFailedGate = failedGateQuad.lowSampleBench.find((b) => b.personaId === 'neckbeard');
+			expect(nbFailedGate?.nEvaluated).toBe(5);
+			expect(nbFailedGate?.benchReason).toBe('unscored_vv_only');
+
+			// 6. Undated failed legacy release (createdAtMs === 0) MUST NOT trigger confirmed_rubber_stamp
+			const undatedReleaseLedger: CrewLedgerSnapshot = {
+				...makeLedger([], [makeEffort({ effortId: 'eff-legacy', workspaceHash: 'ws-1' })], []),
+				effortReleases: [
+					{
+						releaseId: 'rel-undated-0',
+						effortId: 'eff-legacy',
+						version: 'v0.1.0',
+						verdict: 'failed',
+						notes: 'Post-ship bug on slice=clean15-3',
+						createdAtMs: 0,
+					},
+				],
+			};
+			const undatedChem = computeChemistryMatrix({
+				ledger: undatedReleaseLedger,
+				workspaces: [
+					{
+						workspaceHash: 'ws-1',
+						workspaceLabel: 'Repo',
+						waveTelemetry: Array.from({ length: 15 }, (_, i) =>
+							makeWaveEvent({
+								flashmobSlug: 'clean-board',
+								sliceId: `clean15-${i}`,
+								personaId: 'neckbeard',
+								checkerHandle: 'edgelord',
+								checkerVerdict: 'pass',
+								recordedAtMs: NOW_MS - 10_000,
+							})
+						),
+					},
+				],
+				workspaceHash: 'ws-1',
+				nowMs: NOW_MS,
+			});
+			const cleanCell = undatedChem.cells.find(
+				(c) => c.writerPersonaId === 'neckbeard' && c.verifierPersonaId === 'edgelord'
+			);
+			expect(cleanCell?.rubberStampStatus).toBe('low_friction_check_rigor');
+			expect(cleanCell?.downstreamDefectCanonicalIds).toEqual([]);
 		});
 	});
 });

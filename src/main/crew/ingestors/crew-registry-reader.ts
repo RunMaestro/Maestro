@@ -533,10 +533,18 @@ function collectEgoTokens(raw: string): string[] {
 	return tokens;
 }
 
-function pushUniqueCandidates(dest: string[], items: readonly string[]): void {
+const MAX_ALTER_EGOS_PER_PERSONA = 16;
+const MAX_ARTWORK_CANDIDATES = 128;
+
+function pushUniqueCandidates(
+	dest: Set<string>,
+	items: readonly string[],
+	maxCandidates = MAX_ARTWORK_CANDIDATES
+): void {
 	for (const item of items) {
-		if (item && !dest.includes(item)) {
-			dest.push(item);
+		if (dest.size >= maxCandidates) break;
+		if (item) {
+			dest.add(item);
 		}
 	}
 }
@@ -592,7 +600,7 @@ function resolveLocalRepoHeroArtwork(
 	}
 	if (!repoFolder) return null;
 
-	const candidates: string[] = [];
+	const candidates = new Set<string>();
 	const activeEgoId = profile.activeAlterEgoId?.trim().toLowerCase() || null;
 	const activeEgo = activeEgoId
 		? (profile.alterEgos.find((e) => e.id.toLowerCase() === activeEgoId) ?? null)
@@ -658,10 +666,19 @@ function resolveLocalRepoHeroArtwork(
 			: ['logo.png', 'hero-character.png', 'logo-dark.png']
 	);
 
-	// 4. Other alter-egos as last-resort named portrait fallback
+	// 4. Other alter-egos as last-resort named portrait fallback (bounded)
+	let otherEgosChecked = 0;
 	for (const ego of profile.alterEgos) {
+		if (
+			otherEgosChecked >= MAX_ALTER_EGOS_PER_PERSONA ||
+			candidates.size >= MAX_ARTWORK_CANDIDATES
+		) {
+			break;
+		}
+		otherEgosChecked += 1;
 		for (const tok of collectEgoTokens(ego.id)) {
 			pushUniqueCandidates(candidates, buildAlterEgoTokenFilenames(tok, polarity));
+			if (candidates.size >= MAX_ARTWORK_CANDIDATES) break;
 		}
 	}
 
@@ -775,16 +792,23 @@ function normalizeStringArray(raw: unknown, maxItems = 32, maxLen = 80): string[
 function normalizeAlterEgos(raw: unknown): CrewAlterEgo[] {
 	if (!Array.isArray(raw)) return [];
 	const out: CrewAlterEgo[] = [];
+	const seenIds = new Set<string>();
 	for (const entry of raw) {
+		if (out.length >= MAX_ALTER_EGOS_PER_PERSONA) break;
 		if (!entry || typeof entry !== 'object') continue;
 		const rec = entry as Record<string, unknown>;
 		const id = typeof rec.id === 'string' ? rec.id.trim().toLowerCase() : '';
 		const name = typeof rec.name === 'string' ? rec.name.trim() : '';
 		if (id && name) {
-			out.push({
-				id: sanitizeUntrustedText(id, { preserveNewlines: false, maxChars: 64 }),
-				name: sanitizeUntrustedText(name, { preserveNewlines: false, maxChars: 64 }),
-			});
+			const cleanId = sanitizeUntrustedText(id, { preserveNewlines: false, maxChars: 64 });
+			const cleanName = sanitizeUntrustedText(name, { preserveNewlines: false, maxChars: 64 });
+			if (cleanId && cleanName && !seenIds.has(cleanId)) {
+				seenIds.add(cleanId);
+				out.push({
+					id: cleanId,
+					name: cleanName,
+				});
+			}
 		}
 	}
 	return out;

@@ -251,6 +251,15 @@ export function useGoalRunner({
 				return;
 			}
 
+			// Normalize and validate the optional Crew draft prompt BEFORE claiming/publishing
+			// run state or requesting the power hold. Malformed persisted configs (e.g. non-string
+			// `prompt`) are treated as absent so the loop never throws after claiming resources.
+			const rawConfigPrompt: unknown = config.prompt;
+			const trimmedConfigPrompt = typeof rawConfigPrompt === 'string' ? rawConfigPrompt.trim() : '';
+			const crewDraftBlock = trimmedConfigPrompt.startsWith('[CREW-DRAFT ')
+				? trimmedConfigPrompt
+				: '';
+
 			// Prefer getSessions(), then the store for just-created sessions.
 			const session =
 				getSessions().find((s) => s.id === sessionId) ||
@@ -590,9 +599,6 @@ export function useGoalRunner({
 				// agent's New Session Message onto every spawn (matches interactive behavior).
 				// Steering notes and delegated results ride in front, after substitution,
 				// so a `{{...}}` the operator or another agent wrote stays literal.
-				const crewDraftBlock = config.prompt?.trim().startsWith('[CREW-DRAFT ')
-					? config.prompt.trim()
-					: '';
 				const steeringBlock = formatSteeringNotesBlock(steeringNotes, 'goal');
 				const delegationBlock = formatDelegationResultsBlock(delegationResults);
 				const substitutedPrompt = substituteTemplateVariables(goalPromptTemplate, templateContext);

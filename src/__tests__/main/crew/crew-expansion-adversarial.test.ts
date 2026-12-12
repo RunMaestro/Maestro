@@ -58,6 +58,19 @@ import {
 	collectContributions,
 	CREW_RESERVED_BUILTIN_PERSONA_SLUGS,
 } from '../../../shared/plugins/contributions';
+
+function tryCreateSymlink(target: string, linkPath: string, type?: fs.symlink.Type): boolean {
+	try {
+		fs.symlinkSync(target, linkPath, type);
+		return true;
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException)?.code;
+		if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES')) {
+			return false;
+		}
+		throw err;
+	}
+}
 import { PluginManager } from '../../../main/plugins/plugin-manager';
 import { CrewCacheDB } from '../../../main/crew/crew-cache-db';
 import { buildPushbackResolveArgv, CrewCliBridge } from '../../../main/crew/crew-cli-bridge';
@@ -467,7 +480,7 @@ describe('Crew Expansion Adversarial Security Suite (EdgeLord Floors #6-#12)', (
 		fs.mkdirSync(autoRunRoot, { recursive: true });
 		fs.mkdirSync(siblingDir, { recursive: true });
 		const symlinkEscape = path.join(autoRunRoot, 'escape-link');
-		fs.symlinkSync(siblingDir, symlinkEscape);
+		const symlinkCreated = tryCreateSymlink(siblingDir, symlinkEscape, 'dir');
 
 		const passingTask = {
 			taskId: 'task-pass-1',
@@ -547,21 +560,25 @@ describe('Crew Expansion Adversarial Security Suite (EdgeLord Floors #6-#12)', (
 		expect(traversal.ok).toBe(false);
 		expect(traversal.errorCode).toBe('INVALID_SESSION_ID');
 
-		const symlinkRes = exportCrewDagAsPlaybook({
-			taskId: 'task-pass-1',
-			sessionId: 'sess-1',
-			playbookName: 'escape-link',
-			targetFolder: autoRunRoot,
-			userDataDir: tempDir,
-			task: passingTask,
-			graph: passingGraph,
-		});
-		expect(symlinkRes.ok).toBe(false);
-		expect(['SYMLINK_REJECTED', 'PATH_TRAVERSAL']).toContain(symlinkRes.errorCode);
+		if (symlinkCreated) {
+			const symlinkRes = exportCrewDagAsPlaybook({
+				taskId: 'task-pass-1',
+				sessionId: 'sess-1',
+				playbookName: 'escape-link',
+				targetFolder: autoRunRoot,
+				userDataDir: tempDir,
+				task: passingTask,
+				graph: passingGraph,
+			});
+			expect(symlinkRes.ok).toBe(false);
+			expect(['SYMLINK_REJECTED', 'PATH_TRAVERSAL']).toContain(symlinkRes.errorCode);
+		}
 
 		// Also verify sibling-prefix & parent traversal directly on shared playbook-store containment
 		expect(resolveSafePlaybookPath(autoRunRoot, ['../autorun-root-evil/pwn.md']).ok).toBe(false);
-		expect(resolveSafePlaybookPath(autoRunRoot, ['escape-link', 'pwn.md']).ok).toBe(false);
+		if (symlinkCreated) {
+			expect(resolveSafePlaybookPath(autoRunRoot, ['escape-link', 'pwn.md']).ok).toBe(false);
+		}
 
 		// Standup AI polish MUST pass requireDisabledTools: true and an isolated empty temp dir
 		let capturedGroomOpts: Record<string, unknown> | null = null;
@@ -686,10 +703,12 @@ describe('Crew Expansion Adversarial Security Suite (EdgeLord Floors #6-#12)', (
 		const secretFile = path.join(outside, 'creds.txt');
 		fs.writeFileSync(secretFile, 'top-secret', 'utf8');
 		const evilLink = path.join(repoRoot, 'link.txt');
-		fs.symlinkSync(secretFile, evilLink);
+		const symlinkCreated = tryCreateSymlink(secretFile, evilLink);
 
 		expect(resolveSafeRepoFilePath(repoRoot, '../repo-secret/creds.txt').ok).toBe(false);
-		expect(resolveSafeRepoFilePath(repoRoot, 'link.txt').ok).toBe(false);
+		if (symlinkCreated) {
+			expect(resolveSafeRepoFilePath(repoRoot, 'link.txt').ok).toBe(false);
+		}
 
 		const trailers = parseCrewGitTrailers([
 			...Array.from({ length: 24 }, (_, i) => `Crew: neckbeard <script>alert(${i})</script>`),

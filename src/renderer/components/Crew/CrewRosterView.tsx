@@ -41,6 +41,7 @@ import { usePagination } from '../../hooks/ui/usePagination';
 import { useCrewStore } from '../../stores/crewStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { safeClipboardWrite } from '../../utils/clipboard';
+import { useResolvedCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
 import { CrewDossierView } from './CrewDossierView';
 import { CrewEfficiencyQuadrant } from './CrewEfficiencyQuadrant';
 import { CrewChemistryMatrix } from './CrewChemistryMatrix';
@@ -164,7 +165,22 @@ export function CrewRosterView({
 	const [viewMode, setViewMode] = useState<RosterViewMode>('cards');
 	const [analyticsHorizon, setAnalyticsHorizon] = useState<CrewAnalyticsHorizon>('1m');
 	const [analyticsScope, setAnalyticsScope] = useState<CrewWorkspaceScope>(storeWorkspaceScope);
-	const analyticsRequestKey = `${analyticsScope}::${analyticsScope === 'all' ? 'all' : (storeWorkspaceHash ?? '')}::${analyticsHorizon}::${sanitizedShareMode ? '1' : '0'}`;
+	const {
+		hash: resolvedWorkspaceHash,
+		pending: workspaceHashPending,
+		normalizedPath: activeWorkspacePath,
+	} = useResolvedCrewWorkspaceHash({ enabled: !isViewingHostedPeer });
+	const effectiveCurrentWorkspaceHash = activeWorkspacePath
+		? resolvedWorkspaceHash
+		: storeWorkspaceHash;
+	const waitingForCurrentWorkspaceHash =
+		analyticsScope === 'current' &&
+		Boolean(activeWorkspacePath) &&
+		(workspaceHashPending || !resolvedWorkspaceHash);
+	const analyticsRequestKey =
+		analyticsScope === 'all'
+			? `all::all::${analyticsHorizon}::${sanitizedShareMode ? '1' : '0'}`
+			: `current::${activeWorkspacePath}::${effectiveCurrentWorkspaceHash ?? ''}::${analyticsHorizon}::${sanitizedShareMode ? '1' : '0'}`;
 	const [quadrantReportState, setQuadrantReportState] = useState<{
 		key: string;
 		report: CrewQuadrantReport;
@@ -214,6 +230,7 @@ export function CrewRosterView({
 
 	const fetchQuadrant = useCallback(async () => {
 		if (isViewingHostedPeer) return;
+		if (waitingForCurrentWorkspaceHash) return;
 		const bridge = typeof window !== 'undefined' ? window.maestro?.crew : null;
 		if (!bridge?.getEfficiencyQuadrant) return;
 		const reqSeq = ++quadrantReqSeqRef.current;
@@ -222,7 +239,7 @@ export function CrewRosterView({
 		setQuadrantErrorState(null);
 		try {
 			const res = await bridge.getEfficiencyQuadrant({
-				workspaceHash: analyticsScope === 'all' ? undefined : storeWorkspaceHash,
+				workspaceHash: analyticsScope === 'all' ? undefined : effectiveCurrentWorkspaceHash,
 				workspaceScope: analyticsScope,
 				allWorkspaces: analyticsScope === 'all',
 				horizon: analyticsHorizon,
@@ -243,15 +260,17 @@ export function CrewRosterView({
 		}
 	}, [
 		isViewingHostedPeer,
+		waitingForCurrentWorkspaceHash,
 		analyticsHorizon,
 		analyticsRequestKey,
 		analyticsScope,
 		sanitizedShareMode,
-		storeWorkspaceHash,
+		effectiveCurrentWorkspaceHash,
 	]);
 
 	const fetchChemistry = useCallback(async () => {
 		if (isViewingHostedPeer) return;
+		if (waitingForCurrentWorkspaceHash) return;
 		const bridge = typeof window !== 'undefined' ? window.maestro?.crew : null;
 		if (!bridge?.getChemistryMatrix) return;
 		const reqSeq = ++chemistryReqSeqRef.current;
@@ -260,7 +279,7 @@ export function CrewRosterView({
 		setChemistryErrorState(null);
 		try {
 			const res = await bridge.getChemistryMatrix({
-				workspaceHash: analyticsScope === 'all' ? undefined : storeWorkspaceHash,
+				workspaceHash: analyticsScope === 'all' ? undefined : effectiveCurrentWorkspaceHash,
 				workspaceScope: analyticsScope,
 				allWorkspaces: analyticsScope === 'all',
 				horizon: analyticsHorizon,
@@ -281,11 +300,12 @@ export function CrewRosterView({
 		}
 	}, [
 		isViewingHostedPeer,
+		waitingForCurrentWorkspaceHash,
 		analyticsHorizon,
 		analyticsRequestKey,
 		analyticsScope,
 		sanitizedShareMode,
-		storeWorkspaceHash,
+		effectiveCurrentWorkspaceHash,
 	]);
 
 	useEffect(() => {
@@ -295,6 +315,13 @@ export function CrewRosterView({
 			return undefined;
 		}
 		if (subTab === 'quadrant' && !initialQuadrantReport) {
+			if (waitingForCurrentWorkspaceHash) {
+				quadrantReqSeqRef.current += 1;
+				setQuadrantLoading(true);
+				return () => {
+					quadrantReqSeqRef.current += 1;
+				};
+			}
 			void fetchQuadrant();
 			return () => {
 				quadrantReqSeqRef.current += 1;
@@ -302,7 +329,13 @@ export function CrewRosterView({
 			};
 		}
 		return undefined;
-	}, [isViewingHostedPeer, subTab, fetchQuadrant, initialQuadrantReport]);
+	}, [
+		isViewingHostedPeer,
+		subTab,
+		fetchQuadrant,
+		initialQuadrantReport,
+		waitingForCurrentWorkspaceHash,
+	]);
 
 	useEffect(() => {
 		if (isViewingHostedPeer) {
@@ -311,6 +344,13 @@ export function CrewRosterView({
 			return undefined;
 		}
 		if (subTab === 'chemistry' && !initialChemistryReport) {
+			if (waitingForCurrentWorkspaceHash) {
+				chemistryReqSeqRef.current += 1;
+				setChemistryLoading(true);
+				return () => {
+					chemistryReqSeqRef.current += 1;
+				};
+			}
 			void fetchChemistry();
 			return () => {
 				chemistryReqSeqRef.current += 1;
@@ -318,7 +358,13 @@ export function CrewRosterView({
 			};
 		}
 		return undefined;
-	}, [isViewingHostedPeer, subTab, fetchChemistry, initialChemistryReport]);
+	}, [
+		isViewingHostedPeer,
+		subTab,
+		fetchChemistry,
+		initialChemistryReport,
+		waitingForCurrentWorkspaceHash,
+	]);
 
 	const handleSendPairToWatercooler = useCallback(
 		(writerId: string, verifierId: string) => {
@@ -400,9 +446,49 @@ export function CrewRosterView({
 		`${rosterFilterQuery}:${rosterSquadFilter}:${sortKey}:${direction}`
 	);
 
+	const exportSeqRef = useRef(0);
+
+	useEffect(() => {
+		exportSeqRef.current += 1;
+	}, [
+		selectedPersonaId,
+		isViewingHostedPeer,
+		storeWorkspaceScope,
+		storeWorkspaceHash,
+		sanitizedShareMode,
+		dossierHorizon,
+		dossierWindowMode,
+	]);
+
 	const handleExportDossier = useCallback(
 		async (personaId: string, format: 'md' | 'json') => {
+			const reqSeq = ++exportSeqRef.current;
+			const startState = useCrewStore.getState();
+			const reqScope = startState.workspaceScope;
+			const reqHash = startState.workspaceHash;
+			const reqSanitized = startState.sanitizedShareMode;
+			const reqHorizon = startState.dossierHorizon;
+			const reqWindowMode = startState.dossierWindowMode;
+			const isExportStillCurrent = (): boolean => {
+				if (!mountedRef.current || exportSeqRef.current !== reqSeq) return false;
+				const curr = useCrewStore.getState();
+				if (curr.selectedPeerId !== null) return false;
+				if (curr.selectedPersonaId !== personaId) return false;
+				if (
+					curr.workspaceScope !== reqScope ||
+					curr.workspaceHash !== reqHash ||
+					curr.sanitizedShareMode !== reqSanitized ||
+					curr.dossierHorizon !== reqHorizon ||
+					curr.dossierWindowMode !== reqWindowMode
+				) {
+					return false;
+				}
+				return true;
+			};
+			if (!isExportStillCurrent()) return null;
+
 			const res = await exportDossier(personaId, format, false);
+			if (!isExportStillCurrent()) return null;
 			if (!res) {
 				notifyToast({
 					type: 'error',
@@ -414,6 +500,7 @@ export function CrewRosterView({
 				return null;
 			}
 			const copied = await safeClipboardWrite(res.content);
+			if (!isExportStillCurrent()) return res;
 			if (copied) {
 				notifyToast({
 					type: 'success',
@@ -438,7 +525,11 @@ export function CrewRosterView({
 			<CrewDossierView
 				theme={theme}
 				colorBlindMode={colorBlindMode}
-				dossier={dossier?.profile.id === selectedPersonaId ? dossier : null}
+				dossier={
+					dossier?.profile.id === selectedPersonaId && dossier.sanitized === sanitizedShareMode
+						? dossier
+						: null
+				}
 				roster={effectiveRoster}
 				autonomyLevel={settings?.autonomyLevel ?? 'critical_only'}
 				banterEnabled={

@@ -53,6 +53,7 @@ const AUTO_UPDATE_FILENAME = 'auto-update.json';
 const USER_STYLE_FILENAME = 'user-style.json';
 
 const CONFIG_LOCK_FILENAME = '.flashmob-config.lock';
+const CONFIG_RECLAIM_LOCK_FILENAME = '.flashmob-config.lock.reclaim';
 const CONFIG_LOCK_TIMEOUT_MS = 5_000;
 const CONFIG_STALE_LOCK_MS = 15_000;
 const CONFIG_DEAD_PID_MIN_AGE_MS = 250;
@@ -1030,13 +1031,7 @@ function serializeBoundedConfigJson(value: unknown, filename: string): string {
 	);
 }
 
-function writeJsonAtomicNoFollow(
-	realDir: string,
-	targetPath: string,
-	filename: string,
-	payload: string
-): void {
-	const buf = Buffer.from(payload, 'utf8');
+function stageJsonTempNoFollow(realDir: string, filename: string, buf: Buffer): string {
 	if (buf.length > CREW_FLASHMOB_CONFIG_MAX_BYTES) {
 		throw new Error(
 			`Serialized ${filename} exceeds maximum allowed size (${CREW_FLASHMOB_CONFIG_MAX_BYTES} bytes)`
@@ -1071,26 +1066,7 @@ function writeJsonAtomicNoFollow(
 		fs.fsyncSync(fd);
 		fs.closeSync(fd);
 		fd = null;
-
-		// Re-check target immediately prior to atomic rename
-		try {
-			const targetStat = fs.lstatSync(targetPath);
-			if (targetStat.isSymbolicLink() || !targetStat.isFile()) {
-				throw new Error(`Target ${filename} became unsafe prior to rename`);
-			}
-		} catch (err) {
-			const code = (err as NodeJS.ErrnoException | null)?.code;
-			if (code !== 'ENOENT') throw err;
-		}
-
-		fs.renameSync(tmpContained.realPath, targetPath);
-		if (process.platform !== 'win32') {
-			try {
-				fs.chmodSync(targetPath, 0o600);
-			} catch {
-				// Best-effort permission hardening
-			}
-		}
+		return tmpContained.realPath;
 	} catch (err) {
 		if (fd !== null) {
 			try {
@@ -1103,6 +1079,66 @@ function writeJsonAtomicNoFollow(
 			fs.unlinkSync(tmpContained.realPath);
 		} catch {
 			// Best-effort cleanup
+		}
+		throw err;
+	}
+}
+
+function assertTargetStillSafePriorToRename(targetPath: string, filename: string): void {
+	try {
+		const targetStat = fs.lstatSync(targetPath);
+		if (targetStat.isSymbolicLink() || !targetStat.isFile()) {
+			throw new Error(`Target ${filename} became unsafe prior to rename`);
+		}
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException | null)?.code;
+		if (code !== 'ENOENT') throw err;
+	}
+}
+
+function writeBufferAtomicNoFollow(
+	realDir: string,
+	targetPath: string,
+	filename: string,
+	buf: Buffer
+): void {
+	const tmpPath = stageJsonTempNoFollow(realDir, filename, buf);
+	try {
+		assertTargetStillSafePriorToRename(targetPath, filename);
+		fs.renameSync(tmpPath, targetPath);
+		if (process.platform !== 'win32') {
+			try {
+				fs.chmodSync(targetPath, 0o600);
+			} catch {
+				// Best-effort permission hardening
+			}
+		}
+	} catch (err) {
+		try {
+			fs.unlinkSync(tmpPath);
+		} catch {
+			// Best-effort cleanup
+		}
+		throw err;
+	}
+}
+
+function readExistingBytesForRollback(targetPath: string, filename: string): Buffer | null {
+	try {
+		const stat = fs.lstatSync(targetPath);
+		if (stat.isSymbolicLink() || !stat.isFile()) {
+			throw new Error(`Refused non-regular file for ${filename}`);
+		}
+		if (stat.size > CREW_FLASHMOB_CONFIG_MAX_BYTES) {
+			throw new Error(
+				`${filename} exceeds maximum allowed size (${CREW_FLASHMOB_CONFIG_MAX_BYTES} bytes)`
+			);
+		}
+		return fs.readFileSync(targetPath);
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException | null)?.code;
+		if (code === 'ENOENT') {
+			return null;
 		}
 		throw err;
 	}
@@ -1146,13 +1182,154 @@ function readLockTokenSafe(lockPath: string): { pid?: number; token?: string } |
 	}
 }
 
+function isConfigLockMetadataStale(
+	meta: { pid?: number; token?: string } | null,
+	ageMs: number
+): boolean {
+	if (meta !== null && typeof meta.pid === 'number' && Number.isInteger(meta.pid) && meta.pid > 0) {
+		// Never reclaim a lock solely due to age while its recorded owner PID is still alive.
+		return isDefinitelyDeadPid(meta.pid);
+	}
+	// Corrupt or unparseable lock metadata is only eligible for reclamation after stale grace.
+	return ageMs >= CONFIG_STALE_LOCK_MS;
+}
+
+function tryReclaimStaleConfigLock(params: {
+	lockPath: string;
+	reclaimLockPath: string;
+	flags: number;
+	observedIno: number;
+	observedMtimeMs: number;
+	observedToken: string | undefined;
+}): boolean {
+	const reclaimToken = crypto.randomBytes(12).toString('hex');
+	let reclaimFd: number | null = null;
+	try {
+		reclaimFd = fs.openSync(params.reclaimLockPath, params.flags, 0o600);
+		const fstat = fs.fstatSync(reclaimFd);
+		if (!fstat.isFile()) {
+			throw new Error('Unsafe non-regular FlashMob config reclaim lock descriptor');
+		}
+		const payload = JSON.stringify({
+			pid: process.pid,
+			token: reclaimToken,
+			acquiredAtMs: Date.now(),
+		});
+		fs.writeSync(reclaimFd, payload, 0, 'utf8');
+		fs.closeSync(reclaimFd);
+		reclaimFd = null;
+	} catch (err) {
+		if (reclaimFd !== null) {
+			try {
+				fs.closeSync(reclaimFd);
+			} catch {
+				// Ignore close error
+			}
+			try {
+				fs.unlinkSync(params.reclaimLockPath);
+			} catch {
+				// Best-effort cleanup of lock created by this attempt
+			}
+		}
+		const code = (err as NodeJS.ErrnoException | null)?.code;
+		if (code !== 'EEXIST') {
+			throw err;
+		}
+		try {
+			const reclaimStat = fs.lstatSync(params.reclaimLockPath);
+			if (reclaimStat.isSymbolicLink() || !reclaimStat.isFile()) {
+				throw new Error('Unsafe non-regular FlashMob config reclaim lock file');
+			}
+			const reclaimAgeMs = Date.now() - reclaimStat.mtimeMs;
+			const reclaimMeta =
+				reclaimAgeMs >= CONFIG_DEAD_PID_MIN_AGE_MS
+					? readLockTokenSafe(params.reclaimLockPath)
+					: null;
+			const reclaimIsStale =
+				reclaimAgeMs >= CONFIG_DEAD_PID_MIN_AGE_MS &&
+				isConfigLockMetadataStale(reclaimMeta, reclaimAgeMs);
+			if (reclaimIsStale) {
+				try {
+					fs.unlinkSync(params.reclaimLockPath);
+				} catch (unlinkErr) {
+					const unlinkCode = (unlinkErr as NodeJS.ErrnoException | null)?.code;
+					if (unlinkCode !== 'ENOENT') {
+						throw unlinkErr;
+					}
+				}
+			}
+		} catch (statErr) {
+			const statCode = (statErr as NodeJS.ErrnoException | null)?.code;
+			if (statCode !== 'ENOENT') {
+				throw statErr;
+			}
+		}
+		return false;
+	}
+
+	try {
+		let currentStat: fs.Stats;
+		try {
+			currentStat = fs.lstatSync(params.lockPath);
+		} catch (statErr) {
+			const statCode = (statErr as NodeJS.ErrnoException | null)?.code;
+			if (statCode === 'ENOENT') {
+				return false;
+			}
+			throw statErr;
+		}
+		if (currentStat.isSymbolicLink() || !currentStat.isFile()) {
+			throw new Error('Unsafe non-regular FlashMob config lock file');
+		}
+		const currentMeta = readLockTokenSafe(params.lockPath);
+		const currentAgeMs = Date.now() - currentStat.mtimeMs;
+		const stillStale = isConfigLockMetadataStale(currentMeta, currentAgeMs);
+		const sameIno =
+			params.observedIno !== 0 && currentStat.ino !== 0
+				? currentStat.ino === params.observedIno
+				: true;
+		const sameMtime = currentStat.mtimeMs === params.observedMtimeMs;
+		const sameToken = currentMeta?.token === params.observedToken;
+		if (!stillStale || !sameIno || !sameMtime || !sameToken) {
+			return false;
+		}
+		try {
+			fs.unlinkSync(params.lockPath);
+			return true;
+		} catch (unlinkErr) {
+			const unlinkCode = (unlinkErr as NodeJS.ErrnoException | null)?.code;
+			if (unlinkCode === 'ENOENT') {
+				return false;
+			}
+			throw unlinkErr;
+		}
+	} finally {
+		try {
+			const meta = readLockTokenSafe(params.reclaimLockPath);
+			if (meta && meta.token === reclaimToken) {
+				fs.unlinkSync(params.reclaimLockPath);
+			}
+		} catch {
+			// Best-effort reclaim lock cleanup
+		}
+	}
+}
+
 function withFlashMobConfigLock<T>(realDir: string, fn: () => T): T {
 	const lockCandidate = path.join(realDir, CONFIG_LOCK_FILENAME);
 	const lockContained = assertPathContainedInRoot(lockCandidate, realDir, { allowMissing: true });
 	if (!lockContained.ok) {
 		throw new Error(`Unsafe FlashMob config lock path: ${lockContained.detail}`);
 	}
+	const reclaimCandidate = path.join(realDir, CONFIG_RECLAIM_LOCK_FILENAME);
+	const reclaimContained = assertPathContainedInRoot(reclaimCandidate, realDir, {
+		allowMissing: true,
+	});
+	if (!reclaimContained.ok) {
+		throw new Error(`Unsafe FlashMob config reclaim lock path: ${reclaimContained.detail}`);
+	}
 	const lockPath = lockContained.realPath;
+	const reclaimLockPath = reclaimContained.realPath;
 	const token = crypto.randomBytes(12).toString('hex');
 
 	let flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
@@ -1162,6 +1339,7 @@ function withFlashMobConfigLock<T>(realDir: string, fn: () => T): T {
 
 	const deadline = Date.now() + CONFIG_LOCK_TIMEOUT_MS;
 	let backoffMs = 5;
+	let reclaimAttempts = 0;
 	let acquired = false;
 
 	while (!acquired) {
@@ -1188,10 +1366,16 @@ function withFlashMobConfigLock<T>(realDir: string, fn: () => T): T {
 				} catch {
 					// Ignore close error
 				}
+				try {
+					fs.unlinkSync(lockPath);
+				} catch {
+					// Best-effort cleanup of lock created by this attempt
+				}
 			}
 			const code = (err as NodeJS.ErrnoException | null)?.code;
 			if (code !== 'EEXIST') throw err;
 
+			let reclaimedStale = false;
 			try {
 				const existingStat = fs.lstatSync(lockPath);
 				if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
@@ -1200,27 +1384,35 @@ function withFlashMobConfigLock<T>(realDir: string, fn: () => T): T {
 				const ageMs = Date.now() - existingStat.mtimeMs;
 				const meta = ageMs >= CONFIG_DEAD_PID_MIN_AGE_MS ? readLockTokenSafe(lockPath) : null;
 				const isStale =
-					ageMs >= CONFIG_STALE_LOCK_MS || (meta !== null && isDefinitelyDeadPid(meta.pid));
+					ageMs >= CONFIG_DEAD_PID_MIN_AGE_MS && isConfigLockMetadataStale(meta, ageMs);
 				if (isStale) {
-					try {
-						fs.unlinkSync(lockPath);
-					} catch {
-						// Retry on next backoff cycle
+					reclaimedStale = tryReclaimStaleConfigLock({
+						lockPath,
+						reclaimLockPath,
+						flags,
+						observedIno: existingStat.ino,
+						observedMtimeMs: existingStat.mtimeMs,
+						observedToken: meta?.token,
+					});
+					if (reclaimedStale) {
+						reclaimAttempts += 1;
 					}
-					continue;
 				}
 			} catch (statErr) {
 				const statCode = (statErr as NodeJS.ErrnoException | null)?.code;
-				if (statCode === 'ENOENT') continue;
-				throw statErr;
+				if (statCode !== 'ENOENT') {
+					throw statErr;
+				}
 			}
 
 			const remainingMs = deadline - Date.now();
 			if (remainingMs <= 0) {
 				throw new Error('Timed out acquiring FlashMob config lock');
 			}
-			sleepSyncBounded(Math.min(backoffMs, remainingMs));
-			backoffMs = Math.min(40, backoffMs * 2);
+			if (!reclaimedStale || reclaimAttempts > 1) {
+				sleepSyncBounded(Math.min(backoffMs, remainingMs));
+				backoffMs = Math.min(40, backoffMs * 2);
+			}
 		}
 	}
 
@@ -1324,111 +1516,221 @@ export function writeFlashMobRuntimeConfig(
 	const realDir = assertSafeConfigDirForWrite(configDir);
 
 	return withFlashMobConfigLock(realDir, () => {
-		if (validated.turnCap !== undefined) {
-			const targetPath = assertSafeTargetFile(realDir, TURN_CAP_FILENAME);
-			const existing = readBoundedConfigJson(realDir, TURN_CAP_FILENAME);
-			if (existing.status === 'unsafe_path' || existing.status === 'error') {
-				throw new Error(existing.errorDetail ?? `Failed to read existing ${TURN_CAP_FILENAME}`);
+		interface StagedConfigSection {
+			filename: string;
+			targetPath: string;
+			tmpPath: string;
+			priorBytes: Buffer | null;
+		}
+		const staged: StagedConfigSection[] = [];
+		const cleanupStagedTemps = (entries: readonly StagedConfigSection[]): void => {
+			for (const entry of entries) {
+				try {
+					fs.unlinkSync(entry.tmpPath);
+				} catch {
+					// Best-effort temp cleanup
+				}
 			}
-			const base = normalizeTurnCapStored(existing.data);
-			const nextTurnCap: CrewFlashMobTurnCapConfig = {
-				schemaVersion: 1,
-				default_quit: validated.turnCap.default_quit ?? base.default_quit,
-				promptTimeoutSeconds: validated.turnCap.promptTimeoutSeconds ?? base.promptTimeoutSeconds,
-				raiseStepTurns: validated.turnCap.raiseStepTurns ?? base.raiseStepTurns,
-				maxCapTurns: validated.turnCap.maxCapTurns ?? base.maxCapTurns,
-			};
-			writeJsonAtomicNoFollow(
-				realDir,
-				targetPath,
-				TURN_CAP_FILENAME,
-				serializeBoundedConfigJson(nextTurnCap, TURN_CAP_FILENAME)
-			);
+		};
+
+		try {
+			// Phase 1: Validate, read, merge, and stage ALL requested sections before mutating any target.
+			if (validated.turnCap !== undefined) {
+				const targetPath = assertSafeTargetFile(realDir, TURN_CAP_FILENAME);
+				const existing = readBoundedConfigJson(realDir, TURN_CAP_FILENAME);
+				if (existing.status === 'unsafe_path' || existing.status === 'error') {
+					throw new Error(existing.errorDetail ?? `Failed to read existing ${TURN_CAP_FILENAME}`);
+				}
+				const priorBytes =
+					existing.status === 'ok'
+						? readExistingBytesForRollback(targetPath, TURN_CAP_FILENAME)
+						: null;
+				const base = normalizeTurnCapStored(existing.data);
+				const nextTurnCap: CrewFlashMobTurnCapConfig = {
+					schemaVersion: 1,
+					default_quit: validated.turnCap.default_quit ?? base.default_quit,
+					promptTimeoutSeconds: validated.turnCap.promptTimeoutSeconds ?? base.promptTimeoutSeconds,
+					raiseStepTurns: validated.turnCap.raiseStepTurns ?? base.raiseStepTurns,
+					maxCapTurns: validated.turnCap.maxCapTurns ?? base.maxCapTurns,
+				};
+				const serialized = serializeBoundedConfigJson(nextTurnCap, TURN_CAP_FILENAME);
+				const tmpPath = stageJsonTempNoFollow(
+					realDir,
+					TURN_CAP_FILENAME,
+					Buffer.from(serialized, 'utf8')
+				);
+				staged.push({
+					filename: TURN_CAP_FILENAME,
+					targetPath,
+					tmpPath,
+					priorBytes,
+				});
+			}
+
+			if (validated.autoUpdate !== undefined) {
+				const targetPath = assertSafeTargetFile(realDir, AUTO_UPDATE_FILENAME);
+				const existing = readBoundedConfigJson(realDir, AUTO_UPDATE_FILENAME);
+				if (existing.status === 'unsafe_path' || existing.status === 'error') {
+					throw new Error(
+						existing.errorDetail ?? `Failed to read existing ${AUTO_UPDATE_FILENAME}`
+					);
+				}
+				const priorBytes =
+					existing.status === 'ok'
+						? readExistingBytesForRollback(targetPath, AUTO_UPDATE_FILENAME)
+						: null;
+				const existingRaw = existing.data ?? {};
+				const base = normalizeAutoUpdateStored(existingRaw);
+				const nextDoc: Record<string, unknown> = {
+					schemaVersion: 1,
+					enabled: validated.autoUpdate.enabled ?? base.enabled,
+					updatePersonas: validated.autoUpdate.updatePersonas ?? base.updatePersonas,
+					intervalHours: validated.autoUpdate.intervalHours ?? base.intervalHours,
+				};
+				for (const statusKey of AUTO_UPDATE_PRESERVED_STATUS_KEYS) {
+					if (Object.prototype.hasOwnProperty.call(existingRaw, statusKey)) {
+						nextDoc[statusKey] = existingRaw[statusKey];
+					}
+				}
+				const serialized = serializeBoundedConfigJson(nextDoc, AUTO_UPDATE_FILENAME);
+				const tmpPath = stageJsonTempNoFollow(
+					realDir,
+					AUTO_UPDATE_FILENAME,
+					Buffer.from(serialized, 'utf8')
+				);
+				staged.push({
+					filename: AUTO_UPDATE_FILENAME,
+					targetPath,
+					tmpPath,
+					priorBytes,
+				});
+			}
+
+			if (validated.userStyle !== undefined) {
+				const targetPath = assertSafeTargetFile(realDir, USER_STYLE_FILENAME);
+				const existing = readBoundedConfigJson(realDir, USER_STYLE_FILENAME);
+				if (existing.status === 'unsafe_path' || existing.status === 'error') {
+					throw new Error(existing.errorDetail ?? `Failed to read existing ${USER_STYLE_FILENAME}`);
+				}
+				const priorBytes =
+					existing.status === 'ok'
+						? readExistingBytesForRollback(targetPath, USER_STYLE_FILENAME)
+						: null;
+				const existingRaw = existing.data ?? {};
+				const existingVoiceRaw = isPlainObject(existingRaw.writingVoice)
+					? existingRaw.writingVoice
+					: {};
+				const base = normalizeUserStyleStored(existingRaw, existing.status === 'ok');
+
+				const nextVoice: Record<string, unknown> = {
+					tone: validated.userStyle.writingVoice?.tone ?? base.writingVoice.tone,
+					useContractions:
+						validated.userStyle.writingVoice?.useContractions ?? base.writingVoice.useContractions,
+					useBullets: validated.userStyle.writingVoice?.useBullets ?? base.writingVoice.useBullets,
+					useEmoji: validated.userStyle.writingVoice?.useEmoji ?? base.writingVoice.useEmoji,
+					useExclamation:
+						validated.userStyle.writingVoice?.useExclamation ?? base.writingVoice.useExclamation,
+					avoid: validated.userStyle.writingVoice?.avoid ?? base.writingVoice.avoid,
+				};
+				for (const voiceKey of USER_STYLE_PRESERVED_VOICE_KEYS) {
+					if (Object.prototype.hasOwnProperty.call(existingVoiceRaw, voiceKey)) {
+						nextVoice[voiceKey] = existingVoiceRaw[voiceKey];
+					}
+				}
+
+				const nextDoc: Record<string, unknown> = {
+					schemaVersion: 1,
+					enabled: validated.userStyle.enabled ?? base.enabled,
+					scope: {
+						thinking: validated.userStyle.scope?.thinking ?? base.scope.thinking,
+						voice: validated.userStyle.scope?.voice ?? base.scope.voice,
+					},
+					maxDirectiveBytes: validated.userStyle.maxDirectiveBytes ?? base.maxDirectiveBytes,
+					thinkingStyle: {
+						depth: validated.userStyle.thinkingStyle?.depth ?? base.thinkingStyle.depth,
+						skepticism:
+							validated.userStyle.thinkingStyle?.skepticism ?? base.thinkingStyle.skepticism,
+						heuristics:
+							validated.userStyle.thinkingStyle?.heuristics ?? base.thinkingStyle.heuristics,
+					},
+					writingVoice: nextVoice,
+				};
+				for (const topKey of USER_STYLE_PRESERVED_TOP_KEYS) {
+					if (Object.prototype.hasOwnProperty.call(existingRaw, topKey)) {
+						nextDoc[topKey] = existingRaw[topKey];
+					}
+				}
+				const serialized = serializeBoundedConfigJson(nextDoc, USER_STYLE_FILENAME);
+				const tmpPath = stageJsonTempNoFollow(
+					realDir,
+					USER_STYLE_FILENAME,
+					Buffer.from(serialized, 'utf8')
+				);
+				staged.push({
+					filename: USER_STYLE_FILENAME,
+					targetPath,
+					tmpPath,
+					priorBytes,
+				});
+			}
+
+			// Phase 2: Re-verify every target path before renaming any file, then commit all or roll back.
+			for (const entry of staged) {
+				assertTargetStillSafePriorToRename(entry.targetPath, entry.filename);
+			}
+		} catch (err) {
+			cleanupStagedTemps(staged);
+			throw err;
 		}
 
-		if (validated.autoUpdate !== undefined) {
-			const targetPath = assertSafeTargetFile(realDir, AUTO_UPDATE_FILENAME);
-			const existing = readBoundedConfigJson(realDir, AUTO_UPDATE_FILENAME);
-			if (existing.status === 'unsafe_path' || existing.status === 'error') {
-				throw new Error(existing.errorDetail ?? `Failed to read existing ${AUTO_UPDATE_FILENAME}`);
+		const committed: StagedConfigSection[] = [];
+		try {
+			for (let i = 0; i < staged.length; i += 1) {
+				const entry = staged[i];
+				try {
+					assertTargetStillSafePriorToRename(entry.targetPath, entry.filename);
+					fs.renameSync(entry.tmpPath, entry.targetPath);
+				} catch (renameErr) {
+					cleanupStagedTemps(staged.slice(i));
+					throw renameErr;
+				}
+				if (process.platform !== 'win32') {
+					try {
+						fs.chmodSync(entry.targetPath, 0o600);
+					} catch {
+						// Best-effort permission hardening
+					}
+				}
+				committed.push(entry);
 			}
-			const existingRaw = existing.data ?? {};
-			const base = normalizeAutoUpdateStored(existingRaw);
-			const nextDoc: Record<string, unknown> = {
-				schemaVersion: 1,
-				enabled: validated.autoUpdate.enabled ?? base.enabled,
-				updatePersonas: validated.autoUpdate.updatePersonas ?? base.updatePersonas,
-				intervalHours: validated.autoUpdate.intervalHours ?? base.intervalHours,
-			};
-			for (const statusKey of AUTO_UPDATE_PRESERVED_STATUS_KEYS) {
-				if (Object.prototype.hasOwnProperty.call(existingRaw, statusKey)) {
-					nextDoc[statusKey] = existingRaw[statusKey];
+		} catch (commitErr) {
+			const rollbackFailures: string[] = [];
+			for (let i = committed.length - 1; i >= 0; i -= 1) {
+				const prev = committed[i];
+				try {
+					if (prev.priorBytes !== null) {
+						writeBufferAtomicNoFollow(realDir, prev.targetPath, prev.filename, prev.priorBytes);
+					} else {
+						try {
+							fs.unlinkSync(prev.targetPath);
+						} catch (unlinkErr) {
+							const code = (unlinkErr as NodeJS.ErrnoException | null)?.code;
+							if (code !== 'ENOENT') throw unlinkErr;
+						}
+					}
+				} catch (rbErr) {
+					rollbackFailures.push(
+						`${prev.filename}: ${rbErr instanceof Error ? rbErr.message : String(rbErr)}`
+					);
 				}
 			}
-			writeJsonAtomicNoFollow(
-				realDir,
-				targetPath,
-				AUTO_UPDATE_FILENAME,
-				serializeBoundedConfigJson(nextDoc, AUTO_UPDATE_FILENAME)
-			);
-		}
-
-		if (validated.userStyle !== undefined) {
-			const targetPath = assertSafeTargetFile(realDir, USER_STYLE_FILENAME);
-			const existing = readBoundedConfigJson(realDir, USER_STYLE_FILENAME);
-			if (existing.status === 'unsafe_path' || existing.status === 'error') {
-				throw new Error(existing.errorDetail ?? `Failed to read existing ${USER_STYLE_FILENAME}`);
+			if (rollbackFailures.length > 0) {
+				const baseMsg = commitErr instanceof Error ? commitErr.message : String(commitErr);
+				throw new Error(
+					`Failed to commit FlashMob runtime config (${baseMsg}); rollback failed for ${rollbackFailures.join('; ')}`
+				);
 			}
-			const existingRaw = existing.data ?? {};
-			const existingVoiceRaw = isPlainObject(existingRaw.writingVoice)
-				? existingRaw.writingVoice
-				: {};
-			const base = normalizeUserStyleStored(existingRaw, existing.status === 'ok');
-
-			const nextVoice: Record<string, unknown> = {
-				tone: validated.userStyle.writingVoice?.tone ?? base.writingVoice.tone,
-				useContractions:
-					validated.userStyle.writingVoice?.useContractions ?? base.writingVoice.useContractions,
-				useBullets: validated.userStyle.writingVoice?.useBullets ?? base.writingVoice.useBullets,
-				useEmoji: validated.userStyle.writingVoice?.useEmoji ?? base.writingVoice.useEmoji,
-				useExclamation:
-					validated.userStyle.writingVoice?.useExclamation ?? base.writingVoice.useExclamation,
-				avoid: validated.userStyle.writingVoice?.avoid ?? base.writingVoice.avoid,
-			};
-			for (const voiceKey of USER_STYLE_PRESERVED_VOICE_KEYS) {
-				if (Object.prototype.hasOwnProperty.call(existingVoiceRaw, voiceKey)) {
-					nextVoice[voiceKey] = existingVoiceRaw[voiceKey];
-				}
-			}
-
-			const nextDoc: Record<string, unknown> = {
-				schemaVersion: 1,
-				enabled: validated.userStyle.enabled ?? base.enabled,
-				scope: {
-					thinking: validated.userStyle.scope?.thinking ?? base.scope.thinking,
-					voice: validated.userStyle.scope?.voice ?? base.scope.voice,
-				},
-				maxDirectiveBytes: validated.userStyle.maxDirectiveBytes ?? base.maxDirectiveBytes,
-				thinkingStyle: {
-					depth: validated.userStyle.thinkingStyle?.depth ?? base.thinkingStyle.depth,
-					skepticism:
-						validated.userStyle.thinkingStyle?.skepticism ?? base.thinkingStyle.skepticism,
-					heuristics:
-						validated.userStyle.thinkingStyle?.heuristics ?? base.thinkingStyle.heuristics,
-				},
-				writingVoice: nextVoice,
-			};
-			for (const topKey of USER_STYLE_PRESERVED_TOP_KEYS) {
-				if (Object.prototype.hasOwnProperty.call(existingRaw, topKey)) {
-					nextDoc[topKey] = existingRaw[topKey];
-				}
-			}
-			writeJsonAtomicNoFollow(
-				realDir,
-				targetPath,
-				USER_STYLE_FILENAME,
-				serializeBoundedConfigJson(nextDoc, USER_STYLE_FILENAME)
-			);
+			throw commitErr;
 		}
 
 		return readFlashMobRuntimeConfig(realDir, { env });

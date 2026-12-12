@@ -630,14 +630,11 @@ function appendPlaybookRecordSync(userDataDir: string, sessionId: string, record
 }
 
 /**
- * Create and persist a Draft `Playbook` record in `<userDataDir>/playbooks/<sessionId>.json`
- * using strict `sessionId` validation and `O_NOFOLLOW` atomic writes.
- *
- * When a concurrent async lock holder (`withPlaybookSessionLock`) is mid-flight for the
- * same session, a reconciliation append is also queued behind that lock so an older
- * desktop snapshot cannot overwrite the newly persisted Crew record.
+ * Single-append variant of `createPlaybookRecord` for callers that ALREADY hold
+ * `withPlaybookSessionLock(userDataDir, sessionId, ...)`.
+ * Does NOT acquire or re-queue onto `sessionWriteQueues`.
  */
-export function createPlaybookRecord(
+export function createPlaybookRecordWhileLocked(
 	userDataDir: string,
 	sessionId: string,
 	input: CreatePlaybookRecordInput,
@@ -658,6 +655,26 @@ export function createPlaybookRecord(
 		taskSelectionMode: input.taskSelectionMode ?? 'task',
 	};
 	appendPlaybookRecordSync(userDataDir, sessionId, record);
+	return record;
+}
+
+/**
+ * Create and persist a Draft `Playbook` record in `<userDataDir>/playbooks/<sessionId>.json`
+ * using strict `sessionId` validation and `O_NOFOLLOW` atomic writes.
+ *
+ * When a concurrent async lock holder (`withPlaybookSessionLock`) is mid-flight for the
+ * same session, a reconciliation append is also queued behind that lock so an older
+ * desktop snapshot cannot overwrite the newly persisted Crew record.
+ * Callers that already hold `withPlaybookSessionLock` MUST call `createPlaybookRecordWhileLocked`
+ * so they do not queue a duplicate post-lock append.
+ */
+export function createPlaybookRecord(
+	userDataDir: string,
+	sessionId: string,
+	input: CreatePlaybookRecordInput,
+	nowMs: number = Date.now()
+): Playbook {
+	const record = createPlaybookRecordWhileLocked(userDataDir, sessionId, input, nowMs);
 
 	const key = sessionQueueKey(userDataDir, sessionId);
 	if (sessionWriteQueues.has(key)) {
@@ -680,19 +697,7 @@ export async function createPlaybookRecordAsync(
 	input: CreatePlaybookRecordInput,
 	nowMs: number = Date.now()
 ): Promise<Playbook> {
-	return withPlaybookSessionLock(userDataDir, sessionId, () => {
-		const record: Playbook = {
-			id: crypto.randomUUID(),
-			name: input.name,
-			createdAt: nowMs,
-			updatedAt: nowMs,
-			documents: input.documents,
-			loopEnabled: input.loopEnabled ?? false,
-			maxLoops: input.maxLoops ?? null,
-			prompt: input.prompt,
-			taskSelectionMode: input.taskSelectionMode ?? 'task',
-		};
-		appendPlaybookRecordSync(userDataDir, sessionId, record);
-		return record;
-	});
+	return withPlaybookSessionLock(userDataDir, sessionId, () =>
+		createPlaybookRecordWhileLocked(userDataDir, sessionId, input, nowMs)
+	);
 }

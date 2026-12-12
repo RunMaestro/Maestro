@@ -13,6 +13,7 @@ import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { buildSampleCrewGraph, useCrewStore } from '../../../../renderer/stores/crewStore';
 import { useModalStore } from '../../../../renderer/stores/modalStore';
 import { useNotificationStore } from '../../../../renderer/stores/notificationStore';
+import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import {
 	activateNotification,
 	openNotificationLink,
@@ -22,7 +23,10 @@ import {
 	CrewSquadDraftPicker,
 	stripCrewDraftPreamble,
 } from '../../../../renderer/components/Crew/CrewSquadDraftPicker';
-import { computeCrewWorkspaceHash } from '../../../../renderer/utils/crewWorkspaceHash';
+import {
+	clearCrewWorkspaceHashCache,
+	computeCrewWorkspaceHash,
+} from '../../../../renderer/utils/crewWorkspaceHash';
 import { CrewPushbackStrip } from '../../../../renderer/components/Crew/CrewPushbackStrip';
 import { CrewPostureControls } from '../../../../renderer/components/Crew/CrewPostureControls';
 import { CrewWatchdogBadge } from '../../../../renderer/components/Crew/CrewWatchdogBadge';
@@ -1095,5 +1099,280 @@ describe('CP-07-04: Phase 6 Control Loop & Watchdog UI', () => {
 		);
 		expect(batchSource).toContain("worktreeTarget.mode === 'create-new'");
 		expect(batchSource).not.toContain('batchTargetHostHash');
+	});
+
+	it('invalidates open Autopilot confirmation and blocks editing in CrewPostureControls while switching to an uncached workspace B', async () => {
+		clearCrewWorkspaceHashCache();
+		const hashA = await computeCrewWorkspaceHash('/repo/workspace-a');
+		expect(hashA).toBeTruthy();
+
+		const origDigest = globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle);
+		let releaseHashB: (() => void) | null = null;
+		const digestSpy = vi
+			.spyOn(globalThis.crypto.subtle, 'digest')
+			.mockImplementation(async (alg, data) => {
+				const decoded = new TextDecoder().decode(data as BufferSource);
+				if (decoded.includes('workspace-b-uncached')) {
+					await new Promise<void>((resolve) => {
+						releaseHashB = resolve;
+					});
+				}
+				return origDigest(alg, data);
+			});
+
+		try {
+			act(() => {
+				useSessionStore.setState({
+					activeSessionId: 'sess-a',
+					sessions: [
+						{ id: 'sess-a', name: 'Workspace A', cwd: '/repo/workspace-a', aiTabs: [] } as never,
+						{
+							id: 'sess-b',
+							name: 'Workspace B',
+							cwd: '/repo/workspace-b-uncached',
+							aiTabs: [],
+						} as never,
+					],
+				});
+				useCrewStore.setState({ workspaceHash: hashA, postureLoading: false });
+			});
+
+			const postureA: CrewPostureConfig = {
+				workspaceId: hashA!,
+				rigor: 'full',
+				autonomy: 'critical-only',
+				personaRigorOverrides: {},
+				persistenceTarget: 'maestro-cache',
+				source: 'override',
+				updatedAtMs: 1_750_000_000_000,
+				updatedBy: 'human',
+			};
+			const onUpdatePosture = vi.fn(async () => postureA);
+
+			const view = render(
+				<CrewPostureControls
+					theme={mockTheme}
+					colorBlindMode={false}
+					posture={postureA}
+					variant="panel"
+					onUpdatePosture={onUpdatePosture}
+				/>
+			);
+
+			// Open Enable Autopilot confirmation while workspace A is active and resolved
+			fireEvent.click(screen.getByTestId('crew-settings-autonomy-control-autopilot'));
+			expect(screen.getByTestId('crew-posture-autonomy-confirm')).toBeTruthy();
+
+			// Switch active session to uncached workspace B while storeWorkspaceHash still holds A
+			act(() => {
+				useSessionStore.setState({ activeSessionId: 'sess-b' });
+			});
+
+			// Confirmation dialog must close immediately and editing must be blocked while B hashes
+			await waitFor(() => {
+				expect(screen.queryByTestId('crew-posture-autonomy-confirm')).toBeNull();
+				expect(screen.getByTestId('crew-posture-loading-state')).toBeTruthy();
+			});
+			expect(onUpdatePosture).not.toHaveBeenCalled();
+
+			releaseHashB?.();
+			await Promise.resolve();
+			view.unmount();
+		} finally {
+			digestSpy.mockRestore();
+			act(() => {
+				useSessionStore.setState({ activeSessionId: '', sessions: [] });
+			});
+		}
+	});
+
+	it('preserves error without installing a heuristic fallback when host draftSquad rejects in isolated and shared pickers', async () => {
+		const originalMaestro = (window as unknown as { maestro?: unknown }).maestro;
+		const draftSquadMock = vi
+			.fn()
+			.mockRejectedValueOnce(new Error('Host draft RPC failed (isolated)'))
+			.mockResolvedValueOnce({
+				presetId: 'founding-5',
+				personas: ['neckbeard', 'edgelord'],
+				preamble: '[HOST-DRAFT-RETRY-OK]',
+				autonomy: 'critical-only',
+				verificationMode: 'full_3_gate_flashmob',
+				expectedWaves: 1,
+				targetMode: 'autorun',
+				generatedAtMs: 1_750_000_000_000,
+				weightEstimate: {
+					label: 'Estimated Relative Weight',
+					relativeWeight: 2.1,
+					weightTier: 'moderate',
+					confidence: 'historical',
+					verificationMode: 'full_3_gate_flashmob',
+					verificationMultiplier: 1.35,
+					expectedWaves: 1,
+					waveMultiplier: 1,
+					historicalMedianTokensPerSlice: null,
+					personas: [],
+					historicalCostBandNote: null,
+					disclaimer: 'Estimated',
+				},
+			})
+			.mockRejectedValueOnce(new Error('Host draft RPC failed (shared)'));
+
+		(window as unknown as { maestro?: unknown }).maestro = {
+			crew: { draftSquad: draftSquadMock },
+		};
+
+		try {
+			act(() => {
+				useSettingsStore.setState((state) => ({
+					encoreFeatures: { ...state.encoreFeatures, crew: true },
+				}));
+				useCrewStore.setState({ activeDraft: null, draftError: null, draftLoading: false });
+			});
+
+			// 1. Isolated batch-section path: rejection must show error, NOT apply Auto Run preamble, and allow Retry
+			const onApplyBatch = vi.fn();
+			const onClearBatch = vi.fn();
+			const onDraftBatch = vi.fn();
+			const batchView = render(
+				<CrewSquadDraftPicker
+					theme={mockTheme}
+					surface="batch-section"
+					isolated
+					onApplyPreamble={onApplyBatch}
+					onClearPreamble={onClearBatch}
+					onDraftChange={onDraftBatch}
+				/>
+			);
+
+			fireEvent.click(screen.getByTestId('crew-batch-squad-toggle'));
+			fireEvent.click(screen.getByTestId('crew-draft-preset-founding-5'));
+
+			await waitFor(() => {
+				expect(screen.getByTestId('crew-draft-error').textContent).toContain(
+					'Host draft RPC failed (isolated)'
+				);
+			});
+			expect(onApplyBatch).not.toHaveBeenCalled();
+			expect(onClearBatch).toHaveBeenCalled();
+			expect(onDraftBatch).toHaveBeenLastCalledWith(null);
+			expect(screen.queryByTestId('crew-draft-lineup-chips')).toBeNull();
+
+			// Clicking Retry re-submits the failed preset and applies the host response
+			fireEvent.click(screen.getByTestId('crew-draft-retry-btn'));
+			await waitFor(() => {
+				expect(onApplyBatch).toHaveBeenCalledWith(
+					'[HOST-DRAFT-RETRY-OK]',
+					expect.objectContaining({ presetId: 'founding-5' })
+				);
+			});
+			expect(screen.queryByTestId('crew-draft-error')).toBeNull();
+			batchView.unmount();
+
+			// 2. Shared toolbar path: rejection must keep draftError in crewStore and NOT install a heuristic draft
+			const onApplyShared = vi.fn();
+			const sharedView = render(
+				<LayerStackProvider>
+					<CrewSquadDraftPicker
+						theme={mockTheme}
+						surface="toolbar"
+						onApplyPreamble={onApplyShared}
+					/>
+				</LayerStackProvider>
+			);
+
+			fireEvent.click(screen.getByTestId('crew-draft-pill-toolbar'));
+			fireEvent.click(screen.getByTestId('crew-draft-preset-founding-5'));
+
+			await waitFor(() => {
+				expect(screen.getByTestId('crew-draft-error').textContent).toContain(
+					'Host draft RPC failed (shared)'
+				);
+			});
+			expect(useCrewStore.getState().activeDraft).toBeNull();
+			expect(useCrewStore.getState().draftError).toContain('Host draft RPC failed (shared)');
+			expect(onApplyShared).not.toHaveBeenCalled();
+
+			// Continue without draft explicitly clears the error state
+			fireEvent.click(screen.getByTestId('crew-draft-dismiss-error-btn'));
+			expect(useCrewStore.getState().draftError).toBeNull();
+			expect(useCrewStore.getState().activeDraft).toBeNull();
+			sharedView.unmount();
+		} finally {
+			(window as unknown as { maestro?: unknown }).maestro = originalMaestro;
+		}
+	});
+
+	it('isolates CrewPushbackStrip override drafts and busy state by composite workspaceHash:pushbackId when two workspaces share a pushbackId', () => {
+		const pbWsA = makePushback({
+			pushbackId: 'PB-DUP-1',
+			workspaceHash: 'ws-alpha',
+			title: 'Alpha workspace decision',
+			safeGateHardBlock: false,
+		});
+		const pbWsB = makePushback({
+			pushbackId: 'PB-DUP-1',
+			workspaceHash: 'ws-beta',
+			title: 'Beta workspace decision',
+			safeGateHardBlock: false,
+		});
+		const onResolve = vi.fn(async () => null);
+
+		const { rerender } = render(
+			<CrewPushbackStrip
+				theme={mockTheme}
+				colorBlindMode={false}
+				pushbacks={[pbWsA, pbWsB]}
+				resolvingPushbackId={'ws-alpha:PB-DUP-1'}
+				onResolve={onResolve}
+			/>
+		);
+
+		// Alpha card is busy; paging to Beta card must not inherit Alpha's busy state
+		expect(screen.getByTestId('crew-pushback-strip').textContent).toContain(
+			'Alpha workspace decision'
+		);
+		expect((screen.getByTestId('crew-pushback-approve-btn') as HTMLButtonElement).disabled).toBe(
+			true
+		);
+
+		// Clear busy so we can open override form on Alpha and enter rationale
+		rerender(
+			<CrewPushbackStrip
+				theme={mockTheme}
+				colorBlindMode={false}
+				pushbacks={[pbWsA, pbWsB]}
+				resolvingPushbackId={null}
+				onResolve={onResolve}
+			/>
+		);
+
+		fireEvent.click(screen.getByTestId('crew-pushback-override-toggle'));
+		fireEvent.change(screen.getByTestId('crew-pushback-override-input'), {
+			target: { value: 'Alpha-only rationale' },
+		});
+		expect((screen.getByTestId('crew-pushback-override-input') as HTMLInputElement).value).toBe(
+			'Alpha-only rationale'
+		);
+
+		// Page to Beta card sharing the same pushbackId -> override form must reset closed
+		fireEvent.click(screen.getByLabelText('Next pushback'));
+		expect(screen.getByTestId('crew-pushback-strip').textContent).toContain(
+			'Beta workspace decision'
+		);
+		expect(screen.queryByTestId('crew-pushback-override-form')).toBeNull();
+
+		// While Alpha is resolving, Beta card stays interactive (not falsely busy)
+		rerender(
+			<CrewPushbackStrip
+				theme={mockTheme}
+				colorBlindMode={false}
+				pushbacks={[pbWsA, pbWsB]}
+				resolvingPushbackId={'ws-alpha:PB-DUP-1'}
+				onResolve={onResolve}
+			/>
+		);
+		expect((screen.getByTestId('crew-pushback-approve-btn') as HTMLButtonElement).disabled).toBe(
+			false
+		);
 	});
 });

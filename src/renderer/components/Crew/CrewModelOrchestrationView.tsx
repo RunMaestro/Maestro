@@ -89,6 +89,41 @@ const DUMBBELL_ROW_H = 54;
 const DUMBBELL_PLOT_W = DUMBBELL_W - DUMBBELL_PAD_L - DUMBBELL_PAD_R;
 const DUMBBELL_TICKS: readonly number[] = [0, 25, 50, 75, 100];
 
+const TOPOLOGY_COHORT_LABELS: Readonly<Record<string, string>> = {
+	'single-freehand': 'Single',
+	'flashmob-lean': 'FlashMob-Lean',
+	'flashmob-guided': 'FlashMob-Guided',
+	'prompt-lean': 'Lean Prompt',
+	'prompt-guided': 'Guided Prompt',
+};
+
+/**
+ * Resolve a topology or prompt-weight shootout cohort bucketId against `report.topologyComparisons`
+ * so the Evidence Drawer can display cohort-scoped receipts instead of falling back to `ALL`.
+ */
+export function resolveTopologyCohortCell(
+	report: CrewModelEfficacyReport | null | undefined,
+	modelKey: string,
+	bucketId: string
+): { cell: CrewModelWorkCell; label: string } | null {
+	if (!report) return null;
+	const row = report.topologyComparisons.find((r) => r.modelKey === modelKey);
+	if (!row) return null;
+	const candidates: ReadonlyArray<CrewModelWorkCell | null> = [
+		row.singleFreehand,
+		row.flashmobLean,
+		row.flashmobGuided,
+		row.promptLean,
+		row.promptGuided,
+	];
+	const match = candidates.find((c) => c !== null && c.bucketId === bucketId) ?? null;
+	if (!match) return null;
+	return {
+		cell: match,
+		label: TOPOLOGY_COHORT_LABELS[bucketId] ?? bucketId,
+	};
+}
+
 function scalePctX(pct: number): number {
 	const clamped = Math.max(0, Math.min(100, pct));
 	return DUMBBELL_PAD_L + (clamped / 100) * DUMBBELL_PLOT_W;
@@ -145,10 +180,10 @@ export function CrewModelOrchestrationView({
 	const accentTint = transparentize(accentColor, theme.colors.bgMain, 0.15);
 
 	const handleSvgPointKeyDown = useCallback(
-		(event: KeyboardEvent<SVGGElement>, modelKey: string) => {
+		(event: KeyboardEvent<SVGGElement>, modelKey: string, bucketId = 'ALL') => {
 			if (event.key === 'Enter' || event.key === ' ') {
 				event.preventDefault();
-				onSelectCell(modelKey, 'ALL');
+				onSelectCell(modelKey, bucketId);
 			}
 		},
 		[onSelectCell]
@@ -689,13 +724,16 @@ export function CrewModelOrchestrationView({
 												{pts.map((pt, pi) => {
 													const px = scalePctX(pt.cell.passRate);
 													const labelOffset = pi % 2 === 0 ? -10 : 18;
+													const cohortBucketId = pt.cell.bucketId || pt.id;
 													return (
 														<g
 															key={pt.id}
 															role="button"
 															tabIndex={0}
-															onClick={() => onSelectCell(row.modelKey, 'ALL')}
-															onKeyDown={(ev) => handleSvgPointKeyDown(ev, row.modelKey)}
+															onClick={() => onSelectCell(row.modelKey, cohortBucketId)}
+															onKeyDown={(ev) =>
+																handleSvgPointKeyDown(ev, row.modelKey, cohortBucketId)
+															}
 															className="cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2"
 															aria-label={`${row.modelKey} under ${pt.label}: ${Math.round(pt.cell.passRate)}% verified pass across ${pt.cell.n} runs`}
 															data-testid={`crew-models-dumbbell-pt-${row.modelKey}-${pt.id}`}

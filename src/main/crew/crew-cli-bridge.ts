@@ -76,6 +76,7 @@ export interface CrewCliExecResult {
 	stdout: string;
 	stderr: string;
 	timedOut: boolean;
+	overflowed?: boolean;
 	notFound: boolean;
 	errorMessage?: string;
 }
@@ -340,8 +341,20 @@ export function buildPushbackResolveArgv(params: {
 /**
  * Build fixed read-only argv for querying authoritative pushback status during timeout reconciliation.
  */
-export function buildPushbackStatusArgv(pushbackId: string): string[] {
-	return ['--json', 'mission', 'status', `--card=${pushbackId}`, '--'];
+export function buildPushbackStatusArgv(pushbackId: string, workspaceId?: string): string[] {
+	const argv = ['--json', 'mission', 'status', `--card=${pushbackId}`];
+	const trimmedWs = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+	if (
+		trimmedWs.length > 0 &&
+		trimmedWs !== 'default' &&
+		trimmedWs.length <= MAX_WORKSPACE_ID_CHARS &&
+		/^[A-Za-z0-9._-]+$/.test(trimmedWs) &&
+		!trimmedWs.startsWith('-')
+	) {
+		argv.push(`--workspace=${trimmedWs}`);
+	}
+	argv.push('--');
+	return argv;
 }
 
 /**
@@ -494,6 +507,7 @@ export const defaultCrewCliExecRunner: CrewCliExecRunner = (binaryPath, argv, op
 					stdout: outText,
 					stderr: errText,
 					timedOut: false,
+					overflowed: true,
 					notFound: false,
 					errorMessage: `crew CLI output exceeded maxBuffer (${clampedMaxBuffer} bytes).`,
 				});
@@ -529,6 +543,299 @@ export const CREW_PENDING_AUDIT_FILENAME = 'crew-pending-audit.json';
 export const CREW_UNRESOLVED_TIMEOUTS_FILENAME = 'crew-unresolved-timeouts.json';
 const MAX_PENDING_AUDIT_FILE_BYTES = 256 * 1024;
 const MAX_WORKSPACE_ID_CHARS = 128;
+const TIMEOUT_RECOVERY_LOCK_TIMEOUT_MS = 5_000;
+const TIMEOUT_RECOVERY_STALE_LOCK_MS = 15_000;
+const TIMEOUT_RECOVERY_DEAD_PID_MIN_AGE_MS = 250;
+const timeoutLockSleepBuffer = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepTimeoutLockSyncBounded(ms: number): void {
+	const clamped = Math.max(1, Math.min(200, Math.floor(ms)));
+	try {
+		Atomics.wait(timeoutLockSleepBuffer, 0, 0, clamped);
+	} catch {
+		const deadline = Date.now() + clamped;
+		while (Date.now() < deadline) {
+			// Fallback spin only if Atomics.wait is unavailable
+		}
+	}
+}
+
+function isDefinitelyDeadTimeoutLockPid(pid: unknown): boolean {
+	if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0 || pid === process.pid) {
+		return false;
+	}
+	try {
+		process.kill(pid, 0);
+		return false;
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException | null)?.code;
+		return code === 'ESRCH';
+	}
+}
+
+function readTimeoutLockTokenSafe(lockPath: string): { pid?: number; token?: string } | null {
+	try {
+		const stat = fs.lstatSync(lockPath);
+		if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 4096) return null;
+		const raw = fs.readFileSync(lockPath, 'utf8');
+		const parsed = JSON.parse(raw) as unknown;
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+		return parsed as { pid?: number; token?: string };
+	} catch {
+		return null;
+	}
+}
+
+function isTimeoutLockMetadataStale(
+	meta: { pid?: number; token?: string } | null,
+	ageMs: number
+): boolean {
+	if (meta !== null && typeof meta.pid === 'number' && Number.isInteger(meta.pid) && meta.pid > 0) {
+		// Never reclaim a lock solely due to age while its recorded owner PID is still alive.
+		return isDefinitelyDeadTimeoutLockPid(meta.pid);
+	}
+	return ageMs >= TIMEOUT_RECOVERY_STALE_LOCK_MS;
+}
+
+function tryReclaimStaleTimeoutLock(params: {
+	lockPath: string;
+	reclaimLockPath: string;
+	flags: number;
+	observedIno: number;
+	observedMtimeMs: number;
+	observedToken: string | undefined;
+}): boolean {
+	const reclaimToken = crypto.randomBytes(12).toString('hex');
+	let reclaimFd: number | null = null;
+	try {
+		reclaimFd = fs.openSync(params.reclaimLockPath, params.flags, 0o600);
+		const fstat = fs.fstatSync(reclaimFd);
+		if (!fstat.isFile()) {
+			throw new Error('Unsafe non-regular timeout recovery reclaim lock descriptor');
+		}
+		fs.writeSync(
+			reclaimFd,
+			JSON.stringify({ pid: process.pid, token: reclaimToken, acquiredAtMs: Date.now() }),
+			0,
+			'utf8'
+		);
+		fs.closeSync(reclaimFd);
+		reclaimFd = null;
+	} catch (err) {
+		if (reclaimFd !== null) {
+			try {
+				fs.closeSync(reclaimFd);
+			} catch {
+				// Ignore close error
+			}
+			try {
+				fs.unlinkSync(params.reclaimLockPath);
+			} catch {
+				// Best-effort cleanup of lock created by this attempt
+			}
+		}
+		const code = (err as NodeJS.ErrnoException | null)?.code;
+		if (code !== 'EEXIST') throw err;
+		try {
+			const reclaimStat = fs.lstatSync(params.reclaimLockPath);
+			if (reclaimStat.isSymbolicLink() || !reclaimStat.isFile()) {
+				throw new Error('Unsafe non-regular timeout recovery reclaim lock file');
+			}
+			const reclaimAgeMs = Date.now() - reclaimStat.mtimeMs;
+			const reclaimMeta =
+				reclaimAgeMs >= TIMEOUT_RECOVERY_DEAD_PID_MIN_AGE_MS
+					? readTimeoutLockTokenSafe(params.reclaimLockPath)
+					: null;
+			const reclaimIsStale =
+				reclaimAgeMs >= TIMEOUT_RECOVERY_DEAD_PID_MIN_AGE_MS &&
+				isTimeoutLockMetadataStale(reclaimMeta, reclaimAgeMs);
+			if (reclaimIsStale) {
+				try {
+					fs.unlinkSync(params.reclaimLockPath);
+				} catch (unlinkErr) {
+					const unlinkCode = (unlinkErr as NodeJS.ErrnoException | null)?.code;
+					if (unlinkCode !== 'ENOENT') throw unlinkErr;
+				}
+			}
+		} catch (statErr) {
+			const statCode = (statErr as NodeJS.ErrnoException | null)?.code;
+			if (statCode !== 'ENOENT') throw statErr;
+		}
+		return false;
+	}
+
+	try {
+		let currentStat: fs.Stats;
+		try {
+			currentStat = fs.lstatSync(params.lockPath);
+		} catch (statErr) {
+			const statCode = (statErr as NodeJS.ErrnoException | null)?.code;
+			if (statCode === 'ENOENT') return false;
+			throw statErr;
+		}
+		if (currentStat.isSymbolicLink() || !currentStat.isFile()) {
+			throw new Error('Unsafe non-regular timeout recovery lock file');
+		}
+		const currentMeta = readTimeoutLockTokenSafe(params.lockPath);
+		const currentAgeMs = Date.now() - currentStat.mtimeMs;
+		const stillStale = isTimeoutLockMetadataStale(currentMeta, currentAgeMs);
+		const sameIno =
+			params.observedIno !== 0 && currentStat.ino !== 0
+				? currentStat.ino === params.observedIno
+				: true;
+		const sameMtime = currentStat.mtimeMs === params.observedMtimeMs;
+		const sameToken = currentMeta?.token === params.observedToken;
+		if (!stillStale || !sameIno || !sameMtime || !sameToken) {
+			return false;
+		}
+		try {
+			fs.unlinkSync(params.lockPath);
+			return true;
+		} catch (unlinkErr) {
+			const unlinkCode = (unlinkErr as NodeJS.ErrnoException | null)?.code;
+			if (unlinkCode === 'ENOENT') return false;
+			throw unlinkErr;
+		}
+	} finally {
+		try {
+			const meta = readTimeoutLockTokenSafe(params.reclaimLockPath);
+			if (meta && meta.token === reclaimToken) {
+				fs.unlinkSync(params.reclaimLockPath);
+			}
+		} catch {
+			// Best-effort reclaim lock cleanup
+		}
+	}
+}
+
+function withTimeoutRecoveryFileLock<T>(
+	targetPath: string,
+	platform: NodeJS.Platform,
+	fn: () => T
+): T {
+	const dir = path.dirname(targetPath);
+	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const realDir = fs.realpathSync(dir);
+	const baseName = path.basename(targetPath);
+	const lockContained = assertPathContainedInRoot(
+		path.join(realDir, `.${baseName}.lock`),
+		realDir,
+		{
+			allowMissing: true,
+			platform,
+		}
+	);
+	if (!lockContained.ok) {
+		throw new Error(`Unsafe timeout recovery lock path: ${lockContained.detail}`);
+	}
+	const reclaimContained = assertPathContainedInRoot(
+		path.join(realDir, `.${baseName}.lock.reclaim`),
+		realDir,
+		{ allowMissing: true, platform }
+	);
+	if (!reclaimContained.ok) {
+		throw new Error(`Unsafe timeout recovery reclaim lock path: ${reclaimContained.detail}`);
+	}
+	const lockPath = lockContained.realPath;
+	const reclaimLockPath = reclaimContained.realPath;
+	const token = crypto.randomBytes(12).toString('hex');
+
+	let flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
+	if (typeof fs.constants.O_NOFOLLOW === 'number') {
+		flags |= fs.constants.O_NOFOLLOW;
+	}
+
+	const deadline = Date.now() + TIMEOUT_RECOVERY_LOCK_TIMEOUT_MS;
+	let backoffMs = 5;
+	let reclaimAttempts = 0;
+	let acquired = false;
+
+	while (!acquired) {
+		let fd: number | null = null;
+		try {
+			fd = fs.openSync(lockPath, flags, 0o600);
+			const fstat = fs.fstatSync(fd);
+			if (!fstat.isFile()) {
+				throw new Error('Timeout recovery lock descriptor is not a regular file');
+			}
+			fs.writeSync(
+				fd,
+				JSON.stringify({ pid: process.pid, token, acquiredAtMs: Date.now() }),
+				0,
+				'utf8'
+			);
+			fs.closeSync(fd);
+			fd = null;
+			acquired = true;
+		} catch (err) {
+			if (fd !== null) {
+				try {
+					fs.closeSync(fd);
+				} catch {
+					// Ignore close error
+				}
+				try {
+					fs.unlinkSync(lockPath);
+				} catch {
+					// Best-effort cleanup of lock created by this attempt
+				}
+			}
+			const code = (err as NodeJS.ErrnoException | null)?.code;
+			if (code !== 'EEXIST') throw err;
+
+			let reclaimedStale = false;
+			try {
+				const existingStat = fs.lstatSync(lockPath);
+				if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
+					throw new Error('Unsafe non-regular timeout recovery lock file');
+				}
+				const ageMs = Date.now() - existingStat.mtimeMs;
+				const meta =
+					ageMs >= TIMEOUT_RECOVERY_DEAD_PID_MIN_AGE_MS ? readTimeoutLockTokenSafe(lockPath) : null;
+				const isStale =
+					ageMs >= TIMEOUT_RECOVERY_DEAD_PID_MIN_AGE_MS && isTimeoutLockMetadataStale(meta, ageMs);
+				if (isStale) {
+					reclaimedStale = tryReclaimStaleTimeoutLock({
+						lockPath,
+						reclaimLockPath,
+						flags,
+						observedIno: existingStat.ino,
+						observedMtimeMs: existingStat.mtimeMs,
+						observedToken: meta?.token,
+					});
+					if (reclaimedStale) {
+						reclaimAttempts += 1;
+					}
+				}
+			} catch (statErr) {
+				const statCode = (statErr as NodeJS.ErrnoException | null)?.code;
+				if (statCode !== 'ENOENT') throw statErr;
+			}
+
+			const remainingMs = deadline - Date.now();
+			if (remainingMs <= 0) {
+				throw new Error('Timed out acquiring timeout recovery lock');
+			}
+			if (!reclaimedStale || reclaimAttempts > 1) {
+				sleepTimeoutLockSyncBounded(Math.min(backoffMs, remainingMs));
+				backoffMs = Math.min(40, backoffMs * 2);
+			}
+		}
+	}
+
+	try {
+		return fn();
+	} finally {
+		try {
+			const meta = readTimeoutLockTokenSafe(lockPath);
+			if (meta && meta.token === token) {
+				fs.unlinkSync(lockPath);
+			}
+		} catch {
+			// Best-effort lock cleanup
+		}
+	}
+}
 
 function pushbackStateKey(workspaceId: string, pushbackId: string): string {
 	return `${workspaceId}\0${pushbackId}`;
@@ -857,8 +1164,8 @@ export class CrewCliBridge {
 	 * durably mirrored to `crew-unresolved-timeouts.json` so restarts cannot bypass reconciliation.
 	 */
 	private readonly unresolvedTimeoutsByPushback = new Map<string, number>();
-	/** Preserves durable unresolved-timeout entries belonging to other config dirs in the same file. */
-	private otherConfigUnresolvedTimeouts: PersistedUnresolvedTimeoutEntry[] = [];
+	/** Keys whose timeout marker could only be stored in memory (e.g., persistence failed after dispatch). */
+	private readonly inMemoryOnlyTimeoutKeys = new Set<string>();
 
 	constructor(options: CrewCliBridgeOptions) {
 		this.cacheDb = options.cacheDb;
@@ -1023,6 +1330,13 @@ export class CrewCliBridge {
 			platform: this.platform,
 		});
 		if (!result.ok) {
+			if (result.reason === 'missing') {
+				for (const key of Array.from(this.unresolvedTimeoutsByPushback.keys())) {
+					if (!this.inMemoryOnlyTimeoutKeys.has(key)) {
+						this.unresolvedTimeoutsByPushback.delete(key);
+					}
+				}
+			}
 			return;
 		}
 		const rawEntries = Array.isArray(result.value)
@@ -1033,79 +1347,169 @@ export class CrewCliBridge {
 				? (result.value as { entries: unknown[] }).entries
 				: [];
 		const currentConfigKey = this.getLockKey();
-		const otherEntries: PersistedUnresolvedTimeoutEntry[] = [];
+		const diskCurrent = new Map<string, number>();
 		for (const raw of rawEntries) {
 			const parsed = parsePersistedUnresolvedTimeoutEntry(raw);
 			if (!parsed) continue;
 			if (parsed.configKey === currentConfigKey) {
 				const key = pushbackStateKey(parsed.workspaceId, parsed.pushbackId);
-				if (!this.unresolvedTimeoutsByPushback.has(key)) {
-					this.unresolvedTimeoutsByPushback.set(key, parsed.timedOutAtMs);
-				}
-			} else {
-				otherEntries.push(parsed);
+				diskCurrent.set(key, parsed.timedOutAtMs);
 			}
 		}
-		this.otherConfigUnresolvedTimeouts = otherEntries;
+		for (const key of Array.from(this.unresolvedTimeoutsByPushback.keys())) {
+			if (!diskCurrent.has(key) && !this.inMemoryOnlyTimeoutKeys.has(key)) {
+				this.unresolvedTimeoutsByPushback.delete(key);
+			}
+		}
+		for (const [key, timedOutAtMs] of diskCurrent.entries()) {
+			this.unresolvedTimeoutsByPushback.set(key, timedOutAtMs);
+			this.inMemoryOnlyTimeoutKeys.delete(key);
+		}
 	}
 
 	/**
-	 * Atomically persist (or remove when empty) unresolved timeout markers scoped to config dir
-	 * and `(workspaceId, pushbackId)`.
+	 * Coordinate read-merge-write of `crew-unresolved-timeouts.json` under a cross-process
+	 * file lock so concurrent bridges sharing a config directory never drop each other's markers.
 	 */
-	private persistUnresolvedTimeouts(): void {
+	private mutatePersistedUnresolvedTimeout(
+		op:
+			| { type: 'set'; workspaceId: string; pushbackId: string; timedOutAtMs: number }
+			| { type: 'clear'; workspaceId: string; pushbackId: string }
+	): void {
 		if (!this.unresolvedTimeoutsPath) {
 			return;
 		}
+		const targetPath = this.unresolvedTimeoutsPath;
 		const currentConfigKey = this.getLockKey();
-		const entries: PersistedUnresolvedTimeoutEntry[] = [...this.otherConfigUnresolvedTimeouts];
-		for (const [stateKey, timedOutAtMs] of this.unresolvedTimeoutsByPushback.entries()) {
-			const sep = stateKey.indexOf('\0');
-			if (sep <= 0) continue;
-			const workspaceId = stateKey.slice(0, sep);
-			const pushbackId = stateKey.slice(sep + 1);
-			entries.push({
-				configKey: currentConfigKey,
-				workspaceId,
-				pushbackId,
-				timedOutAtMs,
+
+		withTimeoutRecoveryFileLock(targetPath, this.platform, () => {
+			const existingRes = readBoundedJsonSync<unknown>(targetPath, {
+				allowedRoot: path.dirname(targetPath),
+				maxBytes: MAX_PENDING_AUDIT_FILE_BYTES,
+				platform: this.platform,
 			});
-		}
-		if (entries.length === 0) {
-			removePendingAuditFileNoFollow(this.unresolvedTimeoutsPath, this.platform);
-			return;
-		}
-		const doc: PersistedUnresolvedTimeoutsFile = {
-			version: 1,
-			entries,
-		};
-		writePendingAuditAtomicNoFollow(
-			this.unresolvedTimeoutsPath,
-			JSON.stringify(doc, null, 2),
-			this.platform
-		);
+			if (!existingRes.ok && existingRes.reason !== 'missing') {
+				throw new Error(
+					`Failed to read existing unresolved timeouts recovery file (${existingRes.reason}): ${existingRes.detail}`
+				);
+			}
+			const rawEntries =
+				existingRes.ok && Array.isArray(existingRes.value)
+					? existingRes.value
+					: existingRes.ok &&
+						  existingRes.value &&
+						  typeof existingRes.value === 'object' &&
+						  Array.isArray((existingRes.value as { entries?: unknown }).entries)
+						? (existingRes.value as { entries: unknown[] }).entries
+						: [];
+
+			const mergedMap = new Map<string, PersistedUnresolvedTimeoutEntry>();
+			for (const raw of rawEntries) {
+				const parsed = parsePersistedUnresolvedTimeoutEntry(raw);
+				if (!parsed) continue;
+				const fullKey = `${parsed.configKey}\0${parsed.workspaceId}\0${parsed.pushbackId}`;
+				mergedMap.set(fullKey, parsed);
+			}
+
+			const opFullKey = `${currentConfigKey}\0${op.workspaceId}\0${op.pushbackId}`;
+			if (op.type === 'set') {
+				mergedMap.set(opFullKey, {
+					configKey: currentConfigKey,
+					workspaceId: op.workspaceId,
+					pushbackId: op.pushbackId,
+					timedOutAtMs: op.timedOutAtMs,
+				});
+			} else {
+				mergedMap.delete(opFullKey);
+			}
+
+			const entries = Array.from(mergedMap.values());
+			if (entries.length === 0) {
+				removePendingAuditFileNoFollow(targetPath, this.platform);
+			} else {
+				const doc: PersistedUnresolvedTimeoutsFile = {
+					version: 1,
+					entries,
+				};
+				writePendingAuditAtomicNoFollow(targetPath, JSON.stringify(doc, null, 2), this.platform);
+			}
+
+			// Refresh in-memory snapshot from the newly written state (preserving any in-memory-only keys)
+			const nextCurrent = new Map<string, number>();
+			const nextOther: PersistedUnresolvedTimeoutEntry[] = [];
+			for (const entry of entries) {
+				if (entry.configKey === currentConfigKey) {
+					nextCurrent.set(
+						pushbackStateKey(entry.workspaceId, entry.pushbackId),
+						entry.timedOutAtMs
+					);
+				} else {
+					nextOther.push(entry);
+				}
+			}
+			for (const key of Array.from(this.unresolvedTimeoutsByPushback.keys())) {
+				if (!nextCurrent.has(key) && !this.inMemoryOnlyTimeoutKeys.has(key)) {
+					this.unresolvedTimeoutsByPushback.delete(key);
+				}
+			}
+			for (const [key, timedOutAtMs] of nextCurrent.entries()) {
+				this.unresolvedTimeoutsByPushback.set(key, timedOutAtMs);
+				this.inMemoryOnlyTimeoutKeys.delete(key);
+			}
+		});
 	}
 
 	private setUnresolvedTimeout(
 		workspaceId: string,
 		pushbackId: string,
 		timedOutAtMs: number
-	): void {
-		this.unresolvedTimeoutsByPushback.set(pushbackStateKey(workspaceId, pushbackId), timedOutAtMs);
+	): { ok: true; persisted: boolean } | { ok: false; error: string } {
+		const key = pushbackStateKey(workspaceId, pushbackId);
+		this.unresolvedTimeoutsByPushback.set(key, timedOutAtMs);
+		if (!this.unresolvedTimeoutsPath) {
+			return { ok: true, persisted: false };
+		}
 		try {
-			this.persistUnresolvedTimeouts();
-		} catch {
-			// Best-effort durable persistence; in-memory guard remains active
+			this.mutatePersistedUnresolvedTimeout({
+				type: 'set',
+				workspaceId,
+				pushbackId,
+				timedOutAtMs,
+			});
+			this.inMemoryOnlyTimeoutKeys.delete(key);
+			return { ok: true, persisted: true };
+		} catch (err) {
+			this.inMemoryOnlyTimeoutKeys.add(key);
+			const errMsg = redactCrewText(
+				sanitizeUntrustedText(err instanceof Error ? err.message : String(err), {
+					preserveNewlines: false,
+					maxChars: 180,
+				})
+			).text;
+			return { ok: false, error: errMsg || 'Failed to persist timeout recovery marker' };
 		}
 	}
 
 	private clearUnresolvedTimeout(workspaceId: string, pushbackId: string): void {
 		const key = pushbackStateKey(workspaceId, pushbackId);
-		if (!this.unresolvedTimeoutsByPushback.delete(key)) {
+		const hadLocal = this.unresolvedTimeoutsByPushback.delete(key);
+		this.inMemoryOnlyTimeoutKeys.delete(key);
+		if (!this.unresolvedTimeoutsPath) {
 			return;
 		}
+		if (!hadLocal) {
+			// Still check if disk has it before skipping
+			this.loadUnresolvedTimeouts();
+			if (!this.unresolvedTimeoutsByPushback.delete(key)) {
+				return;
+			}
+		}
 		try {
-			this.persistUnresolvedTimeouts();
+			this.mutatePersistedUnresolvedTimeout({
+				type: 'clear',
+				workspaceId,
+				pushbackId,
+			});
 		} catch {
 			// Best-effort durable cleanup
 		}
@@ -1158,6 +1562,54 @@ export class CrewCliBridge {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * Persist a durable local non-retryable journal record when timeout reconciliation
+	 * confirms that the prior timed-out CLI command committed externally.
+	 * Returns `true` only once a durable local record exists (in `cacheDb` or the durable
+	 * pending-audit recovery file) so callers never clear a timeout marker without a
+	 * restart-safe retry guard in place.
+	 */
+	private recordCommittedTimeoutReconciliation(
+		workspaceId: string,
+		pushbackId: string,
+		action: CrewPushbackAction = 'approve'
+	): boolean {
+		const stateKey = pushbackStateKey(workspaceId, pushbackId);
+		if (
+			this.pendingAuditByPushback.has(stateKey) ||
+			this.cacheDb.getLatestDecisionForPushback(pushbackId, workspaceId)
+		) {
+			return true;
+		}
+		const journalRow: CrewDecisionJournalRow = {
+			id: `dec_${generateUUID()}`,
+			pushbackId,
+			workspaceId,
+			actor: 'timeout-reconciler',
+			action,
+			reasonRedacted: 'Confirmed committed externally during timeout reconciliation.',
+			cliExitCode: null,
+			persistedTo: 'crew_cli',
+			createdAtMs: this.now(),
+		};
+		try {
+			this.cacheDb.appendDecisionJournal(journalRow);
+			return true;
+		} catch {
+			if (!this.pendingAuditRecoveryPath) {
+				return false;
+			}
+			this.pendingAuditByPushback.set(stateKey, journalRow);
+			try {
+				this.persistPendingAuditJournal();
+				return true;
+			} catch {
+				this.pendingAuditByPushback.delete(stateKey);
+				return false;
+			}
+		}
 	}
 
 	/**
@@ -1252,6 +1704,10 @@ export class CrewCliBridge {
 				return { pushbackId, status: 'released_uncommitted' };
 			}
 			if (verdict === 'committed') {
+				const recorded = this.recordCommittedTimeoutReconciliation(targetWorkspaceId, pushbackId);
+				if (!recorded) {
+					return { pushbackId, status: 'still_unresolved' };
+				}
 				this.clearUnresolvedTimeout(targetWorkspaceId, pushbackId);
 				return { pushbackId, status: 'confirmed_committed' };
 			}
@@ -1567,9 +2023,11 @@ export class CrewCliBridge {
 				);
 			}
 
+			let activeMeta: CrewPushbackItem | null = refreshedMeta;
 			const pendingTimeoutAtMs = this.unresolvedTimeoutsByPushback.get(stateKey);
 			if (pendingTimeoutAtMs !== undefined) {
 				let releasedUncommitted = false;
+				let confirmedCommitted = false;
 				if (this.reconcileTimeoutStatus) {
 					try {
 						const verdict = await this.reconcileTimeoutStatus(
@@ -1581,7 +2039,15 @@ export class CrewCliBridge {
 							this.clearUnresolvedTimeout(effectiveWorkspaceId, request.pushbackId);
 							releasedUncommitted = true;
 						} else if (verdict === 'committed') {
-							this.clearUnresolvedTimeout(effectiveWorkspaceId, request.pushbackId);
+							confirmedCommitted = true;
+							const recorded = this.recordCommittedTimeoutReconciliation(
+								effectiveWorkspaceId,
+								request.pushbackId,
+								request.action
+							);
+							if (recorded) {
+								this.clearUnresolvedTimeout(effectiveWorkspaceId, request.pushbackId);
+							}
 						}
 					} catch {
 						releasedUncommitted = false;
@@ -1594,13 +2060,58 @@ export class CrewCliBridge {
 						safeActor,
 						resolvedAtMs,
 						'CONFLICT',
-						`Previous resolution attempt for pushback "${request.pushbackId}" timed out and its external state is unresolved. Reconcile or verify authoritative pushback state before retrying.`
+						confirmedCommitted
+							? `Pushback "${request.pushbackId}" was confirmed committed externally during timeout reconciliation and cannot be re-dispatched.`
+							: `Previous resolution attempt for pushback "${request.pushbackId}" timed out and its external state is unresolved. Reconcile or verify authoritative pushback state before retrying.`
 					);
+				}
+
+				// Re-check pending audit, local decision journal, and live card metadata AFTER the
+				// async reconciliation wait so state/policy changes during the wait are never bypassed.
+				this.loadPendingAuditJournal();
+				if (
+					this.pendingAuditByPushback.has(stateKey) ||
+					this.cacheDb.getLatestDecisionForPushback(request.pushbackId, effectiveWorkspaceId)
+				) {
+					return this.errorReceipt(
+						request.pushbackId,
+						request.action,
+						safeActor,
+						resolvedAtMs,
+						'CONFLICT',
+						`Pushback "${request.pushbackId}" has already been resolved.`
+					);
+				}
+				if (hasMetaResolver) {
+					const lookupWs =
+						normalizedRequestWs ?? (refreshedMeta?.workspaceHash ? effectiveWorkspaceId : null);
+					const postWaitLookup = this.lookupPushbackMeta(request.pushbackId, lookupWs);
+					if (postWaitLookup.status === 'ambiguous') {
+						return this.errorReceipt(
+							request.pushbackId,
+							request.action,
+							safeActor,
+							resolvedAtMs,
+							'CONFLICT',
+							`Pushback "${request.pushbackId}" is ambiguous across multiple workspaces (${postWaitLookup.workspaces.join(', ')}). Specify workspaceHash to resolve the intended card.`
+						);
+					}
+					activeMeta = postWaitLookup.status === 'found' ? postWaitLookup.item : null;
+					if (activeMeta && activeMeta.status !== 'open') {
+						return this.errorReceipt(
+							request.pushbackId,
+							request.action,
+							safeActor,
+							resolvedAtMs,
+							'CONFLICT',
+							`Pushback "${request.pushbackId}" has already been resolved.`
+						);
+					}
 				}
 			}
 
 			// Recheck SafeGate policy against fresh authoritative metadata right before mutation.
-			if (request.action === 'override' && hasMetaResolver && refreshedMeta === null) {
+			if (request.action === 'override' && hasMetaResolver && activeMeta === null) {
 				return this.errorReceipt(
 					request.pushbackId,
 					request.action,
@@ -1610,10 +2121,10 @@ export class CrewCliBridge {
 					`Cannot override pushback "${request.pushbackId}" because authoritative SafeGate metadata is missing inside the write queue (fail-closed).`
 				);
 			}
-			const effectiveSeverity: CrewPushbackSeverity = refreshedMeta?.severity ?? severity;
+			const effectiveSeverity: CrewPushbackSeverity = activeMeta?.severity ?? severity;
 			const effectiveSafeGateHardBlock = Boolean(
 				request.safeGateHardBlock ||
-				refreshedMeta?.safeGateHardBlock ||
+				activeMeta?.safeGateHardBlock ||
 				severity === 'hard-block' ||
 				effectiveSeverity === 'hard-block'
 			);
@@ -1659,6 +2170,27 @@ export class CrewCliBridge {
 			let cliExitCode: number | null = null;
 
 			if (binaryCheck.resolvedPath) {
+				// Record durable in-flight guard BEFORE dispatching the external CLI mutation so
+				// restarts or failed post-timeout writes cannot lose the retry block (fail-closed).
+				const preGuard = this.setUnresolvedTimeout(
+					effectiveWorkspaceId,
+					request.pushbackId,
+					resolvedAtMs
+				);
+				if (!preGuard.ok) {
+					// No CLI mutation was dispatched; release temporary in-memory guard and fail closed.
+					this.unresolvedTimeoutsByPushback.delete(stateKey);
+					this.inMemoryOnlyTimeoutKeys.delete(stateKey);
+					return this.errorReceipt(
+						request.pushbackId,
+						request.action,
+						safeActor,
+						resolvedAtMs,
+						'CLI_ERROR',
+						`Failed to persist durable pre-dispatch timeout guard (${preGuard.error}); refusing to dispatch crew CLI (fail-closed).`
+					);
+				}
+
 				const argv = buildPushbackResolveArgv({
 					pushbackId: request.pushbackId,
 					action: request.action,
@@ -1677,24 +2209,38 @@ export class CrewCliBridge {
 					shell: false,
 				});
 
-				if (execResult.timedOut) {
-					this.setUnresolvedTimeout(effectiveWorkspaceId, request.pushbackId, resolvedAtMs);
+				const outputCapUncertain =
+					execResult.overflowed === true && execResult.exitCode !== 0 && !execResult.notFound;
+				if (execResult.timedOut || outputCapUncertain) {
+					const persistCheck = this.setUnresolvedTimeout(
+						effectiveWorkspaceId,
+						request.pushbackId,
+						resolvedAtMs
+					);
+					const baseMsg = execResult.timedOut
+						? `crew CLI timed out after ${this.timeoutMs}ms; mutation state is unresolved until reconciled.`
+						: `crew CLI output exceeded maxBuffer (${CREW_CLI_BRIDGE_MAX_STDOUT_BYTES} bytes) and terminated with exit code ${String(execResult.exitCode)}; mutation state is unresolved until reconciled.`;
+					const fullMsg = persistCheck.ok
+						? baseMsg
+						: `${baseMsg} Durable timeout recovery persistence failed (${persistCheck.error}); in-memory retry block remains active.`;
 					return this.errorReceipt(
 						request.pushbackId,
 						request.action,
 						safeActor,
 						resolvedAtMs,
-						'TIMEOUT',
-						`crew CLI timed out after ${this.timeoutMs}ms; mutation state is unresolved until reconciled.`
+						execResult.timedOut ? 'TIMEOUT' : 'CLI_ERROR',
+						fullMsg
 					);
 				}
 
 				if (execResult.notFound) {
-					// Binary vanished between probe and exec: degrade cleanly to local journal
+					// Binary vanished before spawning: no mutation started, clear in-flight guard and degrade cleanly
+					this.clearUnresolvedTimeout(effectiveWorkspaceId, request.pushbackId);
 					persistedTo = 'maestro_local_journal';
 					crewCliSynced = false;
 					cliExitCode = null;
 				} else if (execResult.exitCode !== 0) {
+					this.clearUnresolvedTimeout(effectiveWorkspaceId, request.pushbackId);
 					const errDetail = redactCrewText(
 						sanitizeUntrustedText(
 							execResult.stderr || execResult.errorMessage || 'crew CLI error',
@@ -1716,7 +2262,7 @@ export class CrewCliBridge {
 						reasonRedacted,
 						actor: safeActor,
 						resolvedAtMs,
-						item: refreshedMeta,
+						item: activeMeta,
 						errorCode: 'CLI_ERROR',
 						error: errDetail,
 					};
@@ -1789,9 +2335,9 @@ export class CrewCliBridge {
 				}
 			}
 
-			const updatedItem: CrewPushbackItem | null = refreshedMeta
+			const updatedItem: CrewPushbackItem | null = activeMeta
 				? {
-						...refreshedMeta,
+						...activeMeta,
 						status: nextStatus,
 						resolutionReason: reasonRedacted,
 						resolutionSource: persistedTo,

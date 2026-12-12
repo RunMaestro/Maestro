@@ -830,10 +830,20 @@ describe('CrewSetupService (Enablement Readiness & Host-Owned One-Click Installe
 		expect(seenEnvs.length).toBeGreaterThan(0);
 		expect(seenEnvs.every((v) => v === configDir)).toBe(true);
 
-		// Standalone readiness still flags missing personas, default repo, codex harness, and 4x drift
+		// Default readiness probe uses saved install targets and remains ready
 		const standalone = await targetedSvc.checkReadiness();
-		expect(standalone.ready).toBe(false);
-		expect(standalone.missingComponents.some((m) => m.id === 'antigravity-4x-drift')).toBe(true);
+		expect(standalone.ready).toBe(true);
+
+		// Explicit overrides still flag missing default repo, codex harness, and 4x drift
+		const explicitStrict = await targetedSvc.checkReadiness(undefined, {
+			reposDir,
+			targetHarnesses: ['claude', 'codex', 'antigravity'],
+			antigravityMode: 'skills',
+		});
+		expect(explicitStrict.ready).toBe(false);
+		expect(explicitStrict.missingComponents.some((m) => m.id === 'antigravity-4x-drift')).toBe(
+			true
+		);
 
 		// 3. Modified working tree / diverged checkout rejected BEFORE node scripts/install-all.js runs
 		let nodeInvokedOnDirty = false;
@@ -1087,5 +1097,246 @@ describe('CrewSetupService (Enablement Readiness & Host-Owned One-Click Installe
 		const afterRestart = await svc2.checkReadiness();
 		expect(afterRestart.ready).toBe(true);
 		expect(afterRestart.expectedPersonaCount).toBe(5);
+	});
+
+	it('passes --no-pull to install-all.js, honors all saved targets on default readiness probes, reports state-save failures retryably, and validates Windows crew-flashmob.cmd shims with shell:false', async () => {
+		const customReposDir = path.join(homeDir, 'custom-crew-repos');
+		const repoDir = path.join(customReposDir, 'CrewFlashMob');
+		fs.mkdirSync(path.join(repoDir, 'scripts'), { recursive: true });
+		fs.mkdirSync(path.join(repoDir, 'bin'), { recursive: true });
+		fs.mkdirSync(path.join(repoDir, '.git'), { recursive: true });
+		fs.writeFileSync(path.join(repoDir, 'scripts', 'install-all.js'), '// stub\n');
+		fs.writeFileSync(path.join(repoDir, 'package.json'), JSON.stringify({ version: '2.0.0' }));
+		const jsEntry = path.join(repoDir, 'bin', 'crew-flashmob.js');
+		fs.writeFileSync(
+			jsEntry,
+			`#!/usr/bin/env node
+const arg = process.argv[2] || '';
+if (arg === '--version') { console.log('2.0.0'); process.exit(0); }
+if (arg === 'plan') { console.log(JSON.stringify({ ok: true, members: [{ handle: 'w1' }] })); process.exit(0); }
+console.log(JSON.stringify({ ok: true }));
+`,
+			'utf8'
+		);
+
+		// Plant Windows .cmd shim exactly as install-all.js creates it, plus POSIX shim for standard checks
+		const shimDir = path.join(homeDir, '.local', 'bin');
+		fs.mkdirSync(shimDir, { recursive: true });
+		const cmdShimPath = path.join(shimDir, 'crew-flashmob.cmd');
+		fs.writeFileSync(
+			cmdShimPath,
+			`@echo off\r\nsetlocal DisableDelayedExpansion\r\nnode "${jsEntry}" %*\r\n`,
+			'utf8'
+		);
+		const posixShimPath = path.join(shimDir, 'crew-flashmob');
+		fs.writeFileSync(posixShimPath, '#!/bin/sh\necho 2.0.0\n');
+		if (process.platform !== 'win32') fs.chmodSync(posixShimPath, 0o755);
+
+		// Sync ONLY claude harness (codex is detected but intentionally not selected), plus legacy
+		// antigravity custom-agent file to test saved antigravityMode: 'agents'
+		fs.mkdirSync(path.join(homeDir, '.claude', 'skills', 'neckbeard'), { recursive: true });
+		fs.mkdirSync(path.join(homeDir, '.gemini', 'antigravity', 'agents'), { recursive: true });
+		fs.writeFileSync(
+			path.join(homeDir, '.gemini', 'antigravity', 'agents', 'neckbeard.md'),
+			'# agent\n'
+		);
+		fs.mkdirSync(configDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(configDir, 'registry.json'),
+			JSON.stringify({
+				personas: [
+					{ id: 'rainmaker' },
+					{ id: 'propellerhead' },
+					{ id: 'neckbeard' },
+					{ id: 'hipster' },
+					{ id: 'edgelord' },
+				],
+			})
+		);
+
+		const runner = vi.fn(async (req: CrewExecFileRequest): Promise<CrewExecFileResult> => {
+			expect(req.shell).toBe(false);
+			if (req.command === 'git') return { exitCode: 0, stdout: '', stderr: '' };
+			if (req.command === 'node' && req.args[0] === '--version') {
+				return { exitCode: 0, stdout: 'v22.5.0', stderr: '' };
+			}
+			if (req.command === 'node' && req.args[0] === 'scripts/install-all.js') {
+				return { exitCode: 0, stdout: JSON.stringify({ ok: true }), stderr: '' };
+			}
+			if (req.args.includes('plan')) {
+				return {
+					exitCode: 0,
+					stdout: JSON.stringify({ ok: true, members: [{ handle: 'w1' }] }),
+					stderr: '',
+				};
+			}
+			return { exitCode: 0, stdout: JSON.stringify({ ok: true }), stderr: '' };
+		});
+
+		const svc = new CrewSetupService({
+			homeDir,
+			configDirOverride: configDir,
+			reposDirOverride: reposDir,
+			commandRunner: runner,
+			getDetectedProviders: () => ['claude-code', 'codex'],
+		});
+
+		// 1. --no-pull is passed to install-all.js
+		const argv = svc.buildInstallScriptArgs(
+			{ preset: 'founding-5', harnesses: ['claude'], antigravityMode: 'agents' },
+			customReposDir,
+			false
+		);
+		expect(argv).toContain('--no-pull');
+
+		// 2. Install with custom reposDir, subset harness ['claude'], and antigravityMode: 'agents'
+		const receipt = await svc.install({
+			preset: 'founding-5',
+			reposDir: customReposDir,
+			harnesses: ['claude'],
+			antigravityMode: 'agents',
+		});
+		expect(receipt.passed).toBe(true);
+		expect(receipt.readiness.ready).toBe(true);
+
+		// 3. Default checkReadiness() with NO targetOptions uses ALL saved targets (customReposDir,
+		//    ['claude'], 'agents', 5 personas) and stays ready despite undetected/unsynced codex and agents mode!
+		const probe = await svc.checkReadiness();
+		expect(probe.ready).toBe(true);
+		expect(probe.repoInstalled).toBe(true);
+		expect(probe.expectedPersonaCount).toBe(5);
+		expect(probe.missingComponents).toEqual([]);
+
+		// Explicit override still takes precedence over saved values
+		const strictSkillsProbe = await svc.checkReadiness(undefined, { antigravityMode: 'skills' });
+		expect(strictSkillsProbe.ready).toBe(false);
+		expect(strictSkillsProbe.missingComponents.some((m) => m.id === 'antigravity-4x-drift')).toBe(
+			true
+		);
+
+		// 4. Windows .cmd shim resolution & validation with shell:false invokes `node <realTarget>`
+		const winRunner = vi.fn(async (req: CrewExecFileRequest): Promise<CrewExecFileResult> => {
+			expect(req.shell).toBe(false);
+			if (req.command === 'git') return { exitCode: 0, stdout: '', stderr: '' };
+			if (req.command === 'node' && req.args[0] === '--version') {
+				return { exitCode: 0, stdout: 'v22.5.0', stderr: '' };
+			}
+			if (req.command === 'node' && req.args[0] === fs.realpathSync(jsEntry)) {
+				if (req.args[1] === '--version') return { exitCode: 0, stdout: '2.0.0', stderr: '' };
+				if (req.args[1] === 'plan') {
+					return {
+						exitCode: 0,
+						stdout: JSON.stringify({ ok: true, members: [{ handle: 'w1' }] }),
+						stderr: '',
+					};
+				}
+				return { exitCode: 0, stdout: JSON.stringify({ ok: true }), stderr: '' };
+			}
+			return {
+				exitCode: 1,
+				stdout: '',
+				stderr: `unexpected command: ${req.command} ${req.args.join(' ')}`,
+			};
+		});
+		const winSvc = new CrewSetupService({
+			homeDir,
+			configDirOverride: configDir,
+			reposDirOverride: reposDir,
+			commandRunner: winRunner,
+			getDetectedProviders: () => ['claude-code'],
+			platform: 'win32',
+		});
+		const winValidation = await winSvc.validate();
+		expect(winValidation.passed).toBe(true);
+		expect(winValidation.readiness.cliInstalled).toBe(true);
+		expect(
+			winRunner.mock.calls.some(
+				([req]) =>
+					req.command === 'node' &&
+					req.args[0] === fs.realpathSync(jsEntry) &&
+					req.args[1] === 'doctor'
+			)
+		).toBe(true);
+
+		// 5. State-save failure reports distinct failure (not ready) and can be retried without reinstalling
+		const blockedStatePath = path.join(configDir, 'blocked-setup-state.json');
+		// Make target path a directory so persistSetupState fails cleanly without harming prior state
+		fs.mkdirSync(blockedStatePath, { recursive: true });
+		const failStateSvc = new CrewSetupService({
+			homeDir,
+			configDirOverride: configDir,
+			reposDirOverride: reposDir,
+			stateFilePath: blockedStatePath,
+			commandRunner: runner,
+			getDetectedProviders: () => ['claude-code'],
+		});
+		const events: CrewSetupProgressEvent[] = [];
+		const failedSaveReceipt = await failStateSvc.install(
+			{
+				preset: 'founding-5',
+				reposDir: customReposDir,
+				harnesses: ['claude'],
+				antigravityMode: 'agents',
+			},
+			(ev) => events.push(ev)
+		);
+		expect(failedSaveReceipt.passed).toBe(false);
+		expect(failedSaveReceipt.readiness.ready).toBe(false);
+		expect(failedSaveReceipt.checks.some((c) => c.id === 'setup_state_persist' && !c.passed)).toBe(
+			true
+		);
+		expect(events[events.length - 1]?.phase).toBe('failed');
+
+		// Remove the directory obstacle and retry via validate() without reinstalling
+		fs.rmdirSync(blockedStatePath);
+		const retryValidation = await failStateSvc.validate();
+		expect(retryValidation.passed).toBe(true);
+		expect(retryValidation.readiness.ready).toBe(true);
+		expect(failStateSvc.readPersistedSetupState()?.reposDir).toBe(customReposDir);
+
+		// Intentionally disabled persistence (stateFilePath: null) still reports ready
+		const disabledPersistSvc = new CrewSetupService({
+			homeDir,
+			configDirOverride: configDir,
+			reposDirOverride: reposDir,
+			stateFilePath: null,
+			commandRunner: runner,
+			getDetectedProviders: () => ['claude-code'],
+		});
+		const disabledReceipt = await disabledPersistSvc.install({
+			preset: 'founding-5',
+			reposDir: customReposDir,
+			harnesses: ['claude'],
+			antigravityMode: 'agents',
+		});
+		expect(disabledReceipt.passed).toBe(true);
+		expect(disabledReceipt.readiness.ready).toBe(true);
+	});
+
+	it('requires standalone node --version to succeed for readiness without falling back to embedded process.versions.node', async () => {
+		populateReadyEnvironment(homeDir, configDir, reposDir);
+		const missingNodeRunner = vi.fn(
+			async (req: CrewExecFileRequest): Promise<CrewExecFileResult> => {
+				if (req.command === 'git') {
+					return { exitCode: 0, stdout: 'git version 2.45.0', stderr: '' };
+				}
+				if (req.command === 'node' && req.args[0] === '--version') {
+					return { exitCode: 1, stdout: '', stderr: 'spawn node ENOENT' };
+				}
+				return { exitCode: 0, stdout: '1.2.0', stderr: '' };
+			}
+		);
+
+		const svc = new CrewSetupService({
+			homeDir,
+			configDirOverride: configDir,
+			reposDirOverride: reposDir,
+			commandRunner: missingNodeRunner,
+		});
+		const readiness = await svc.checkReadiness(['claude-code']);
+		expect(readiness.ready).toBe(false);
+		expect(readiness.hasNode18Plus).toBe(false);
+		expect(readiness.nodeVersion).toBeNull();
+		expect(readiness.missingComponents.some((c) => c.id === 'prereq-node')).toBe(true);
 	});
 });

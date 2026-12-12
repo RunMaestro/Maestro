@@ -43,6 +43,8 @@ import type {
 import type { CrewSetupUpdateOptions } from '../../../shared/crew/ipc';
 import {
 	CREW_BUILTIN_PERSONA_CATALOG,
+	CREW_FOUNDING_FIVE_IDS,
+	CREW_PUBLIC_PERSONA_IDS,
 	CREW_SETUP_PRESETS,
 	CREW_SUPPORTED_HARNESSES,
 } from '../../../shared/crew/constants';
@@ -73,6 +75,87 @@ const PHASE_STEPS: ReadonlyArray<{ phase: CrewSetupPhase; label: string }> = [
 	{ phase: 'configuring_harnesses', label: 'Configuring Harnesses' },
 	{ phase: 'validating', label: 'Validating' },
 ];
+
+const NAMED_PRESET_PERSONAS: ReadonlyArray<{
+	preset: Exclude<CrewSetupPreset, 'all' | 'custom'>;
+	ids: readonly string[];
+}> = [
+	{ preset: 'founding-5', ids: CREW_FOUNDING_FIVE_IDS },
+	{
+		preset: 'executive',
+		ids: CREW_BUILTIN_PERSONA_CATALOG.filter((p) => p.squad === 'governance').map((p) => p.id),
+	},
+	{
+		preset: 'build',
+		ids: CREW_BUILTIN_PERSONA_CATALOG.filter((p) => p.squad === 'build').map((p) => p.id),
+	},
+	{
+		preset: 'ops',
+		ids: CREW_BUILTIN_PERSONA_CATALOG.filter((p) => p.squad === 'ops').map((p) => p.id),
+	},
+	{
+		preset: 'growth',
+		ids: CREW_BUILTIN_PERSONA_CATALOG.filter((p) => p.squad === 'growth').map((p) => p.id),
+	},
+];
+
+const DEFAULT_CUSTOM_PERSONAS: readonly string[] = CREW_BUILTIN_PERSONA_CATALOG.slice(0, 5).map(
+	(p) => p.id
+);
+
+function inferInstalledPresetTarget(readiness: CrewSetupReadiness | null | undefined): {
+	preset: CrewSetupPreset;
+	personas: string[];
+} {
+	if (!readiness) {
+		return { preset: 'all', personas: [...DEFAULT_CUSTOM_PERSONAS] };
+	}
+	const installed = Array.from(
+		new Set(readiness.installedPersonaIds.map((id) => id.trim().toLowerCase()).filter(Boolean))
+	);
+	const expectedCount = readiness.expectedPersonaCount;
+
+	if (installed.length === 0) {
+		if (
+			(readiness.repoInstalled || readiness.cliInstalled) &&
+			expectedCount === CREW_FOUNDING_FIVE_IDS.length
+		) {
+			return { preset: 'founding-5', personas: [...CREW_FOUNDING_FIVE_IDS] };
+		}
+		return { preset: 'all', personas: [...DEFAULT_CUSTOM_PERSONAS] };
+	}
+
+	if (expectedCount >= CREW_PUBLIC_PERSONA_IDS.length) {
+		return { preset: 'all', personas: [...DEFAULT_CUSTOM_PERSONAS] };
+	}
+
+	// Exact match against named presets first, then subset match with matching expected count.
+	for (const candidate of NAMED_PRESET_PERSONAS) {
+		if (expectedCount !== candidate.ids.length) continue;
+		const candidateSet = new Set(candidate.ids);
+		if (
+			installed.length === candidate.ids.length &&
+			installed.every((id) => candidateSet.has(id))
+		) {
+			return { preset: candidate.preset, personas: [...candidate.ids] };
+		}
+	}
+	for (const candidate of NAMED_PRESET_PERSONAS) {
+		if (expectedCount !== candidate.ids.length) continue;
+		const candidateSet = new Set(candidate.ids);
+		if (installed.every((id) => candidateSet.has(id))) {
+			return { preset: candidate.preset, personas: [...candidate.ids] };
+		}
+	}
+
+	if (expectedCount > 0 && expectedCount < CREW_PUBLIC_PERSONA_IDS.length) {
+		if (installed.length === expectedCount) {
+			return { preset: 'custom', personas: installed };
+		}
+	}
+
+	return { preset: 'all', personas: [...DEFAULT_CUSTOM_PERSONAS] };
+}
 
 export interface CrewSetupCardProps {
 	theme: Theme;
@@ -124,6 +207,8 @@ export function CrewSetupCard({
 	const storeInstalling = useCrewStore((s) => s.setupInstalling);
 	const storeLoading = useCrewStore((s) => s.setupLoading);
 	const storeError = useCrewStore((s) => s.setupError);
+	const storeLastOperation = useCrewStore((s) => s.setupLastOperation);
+	const storeLastUpdateOpts = useCrewStore((s) => s.setupLastUpdateOpts);
 	const storeBannerDismissed = useCrewStore((s) => s.setupBannerDismissed);
 	const setStoreBannerDismissed = useCrewStore((s) => s.setSetupBannerDismissed);
 	const storeLoadStatus = useCrewStore((s) => s.loadSetupStatus);
@@ -144,12 +229,20 @@ export function CrewSetupCard({
 	const [customizeOpen, setCustomizeOpen] = useState(false);
 	const [logOpen, setLogOpen] = useState(false);
 	const [preset, setPreset] = useState<CrewSetupPreset>('all');
-	const [customPersonas, setCustomPersonas] = useState<string[]>(() =>
-		CREW_BUILTIN_PERSONA_CATALOG.slice(0, 5).map((p) => p.id)
-	);
+	const [presetTouched, setPresetTouched] = useState(false);
+	const [customPersonas, setCustomPersonas] = useState<string[]>(() => [
+		...DEFAULT_CUSTOM_PERSONAS,
+	]);
+	const [customPersonasTouched, setCustomPersonasTouched] = useState(false);
 	const [selectedHarnesses, setSelectedHarnesses] = useState<string[] | null>(null);
 	const [antigravityMode, setAntigravityMode] = useState<CrewAntigravityMode>('skills');
 	const [antigravityModeTouched, setAntigravityModeTouched] = useState(false);
+	const [lastAttemptedAction, setLastAttemptedAction] = useState<'install' | 'update' | null>(null);
+	const [lastUpdateOpts, setLastUpdateOpts] = useState<CrewSetupUpdateOptions | null>(null);
+
+	const inferredTarget = useMemo(() => inferInstalledPresetTarget(readiness), [readiness]);
+	const effectivePreset = presetTouched ? preset : inferredTarget.preset;
+	const effectiveCustomPersonas = customPersonasTouched ? customPersonas : inferredTarget.personas;
 
 	// Auto-probe read-only readiness on mount (never silently installs).
 	useEffect(() => {
@@ -186,14 +279,14 @@ export function CrewSetupCard({
 	}, [antigravityModeTouched, antigravityMode, readiness]);
 
 	const hasSelectedHarnesses = effectiveHarnesses.length > 0;
-	const hasValidCustomPersonas = preset !== 'custom' || customPersonas.length > 0;
+	const hasValidCustomPersonas = effectivePreset !== 'custom' || effectiveCustomPersonas.length > 0;
 	const canSubmitInstall = hasSelectedHarnesses && hasValidCustomPersonas;
 
 	const matchingPlan = useMemo(() => {
 		if (!plan) return null;
 		const opts = plan.options;
 		if (!opts) return null;
-		if (opts.preset !== preset) return null;
+		if (opts.preset !== effectivePreset) return null;
 		if ((opts.antigravityMode ?? 'skills') !== antigravityMode) return null;
 		const planHarnesses = [...(opts.harnesses ?? [])].sort();
 		const currentHarnesses = [...effectiveHarnesses].sort();
@@ -203,9 +296,9 @@ export function CrewSetupCard({
 		) {
 			return null;
 		}
-		if (preset === 'custom') {
+		if (effectivePreset === 'custom') {
 			const planPersonas = [...(opts.personas ?? [])].sort();
-			const currentPersonas = [...customPersonas].sort();
+			const currentPersonas = [...effectiveCustomPersonas].sort();
 			if (
 				planPersonas.length !== currentPersonas.length ||
 				planPersonas.some((p, idx) => p !== currentPersonas[idx])
@@ -214,17 +307,17 @@ export function CrewSetupCard({
 			}
 		}
 		return plan;
-	}, [plan, preset, antigravityMode, effectiveHarnesses, customPersonas]);
+	}, [plan, effectivePreset, antigravityMode, effectiveHarnesses, effectiveCustomPersonas]);
 
 	const buildInstallOptions = useCallback(
 		(dryRun = false): CrewSetupInstallOptions => ({
-			preset,
-			personas: preset === 'custom' ? customPersonas : undefined,
+			preset: effectivePreset,
+			personas: effectivePreset === 'custom' ? effectiveCustomPersonas : undefined,
 			harnesses: effectiveHarnesses,
 			antigravityMode,
 			dryRun,
 		}),
-		[preset, customPersonas, effectiveHarnesses, antigravityMode]
+		[effectivePreset, effectiveCustomPersonas, effectiveHarnesses, antigravityMode]
 	);
 
 	const handlePreview = useCallback(() => {
@@ -237,6 +330,8 @@ export function CrewSetupCard({
 	const handleInstall = useCallback(() => {
 		if (!canSubmitInstall) return;
 		const opts = buildInstallOptions(false);
+		setLastAttemptedAction('install');
+		setLastUpdateOpts(null);
 		if (onInstall) void onInstall(opts);
 		else void storeInstall(opts);
 	}, [buildInstallOptions, canSubmitInstall, onInstall, storeInstall]);
@@ -247,9 +342,43 @@ export function CrewSetupCard({
 			harnesses: updateHarnesses,
 			antigravityMode: updateAntigravityMode,
 		};
+		setLastAttemptedAction('update');
+		setLastUpdateOpts(opts);
 		if (onUpdate) void onUpdate(opts);
 		else void storeUpdate(opts);
 	}, [updateHarnesses, updateAntigravityMode, onUpdate, storeUpdate]);
+
+	const effectiveLastAction =
+		lastAttemptedAction ?? (readinessOverride === undefined ? storeLastOperation : null);
+	const shouldRetryUpdate = effectiveLastAction === 'update';
+	const retryUpdateOpts: CrewSetupUpdateOptions = useMemo(() => {
+		const saved = lastUpdateOpts ?? (readinessOverride === undefined ? storeLastUpdateOpts : null);
+		if (saved) return saved;
+		return {
+			harnesses: updateHarnesses,
+			antigravityMode: updateAntigravityMode,
+		};
+	}, [
+		lastUpdateOpts,
+		readinessOverride,
+		storeLastUpdateOpts,
+		updateHarnesses,
+		updateAntigravityMode,
+	]);
+	const canRetryUpdate =
+		retryUpdateOpts.harnesses === undefined || retryUpdateOpts.harnesses.length > 0;
+
+	const handleRetryFailedSetup = useCallback(() => {
+		if (shouldRetryUpdate) {
+			if (!canRetryUpdate) return;
+			setLastAttemptedAction('update');
+			setLastUpdateOpts(retryUpdateOpts);
+			if (onUpdate) void onUpdate(retryUpdateOpts);
+			else void storeUpdate(retryUpdateOpts);
+			return;
+		}
+		handleInstall();
+	}, [shouldRetryUpdate, canRetryUpdate, retryUpdateOpts, onUpdate, storeUpdate, handleInstall]);
 
 	const handleValidate = useCallback(() => {
 		if (onValidate) void onValidate();
@@ -278,9 +407,13 @@ export function CrewSetupCard({
 	};
 
 	const toggleCustomPersona = (personaId: string) => {
-		setCustomPersonas((prev) =>
-			prev.includes(personaId) ? prev.filter((id) => id !== personaId) : [...prev, personaId]
-		);
+		setCustomPersonasTouched(true);
+		setCustomPersonas((prev) => {
+			const base = customPersonasTouched ? prev : effectiveCustomPersonas;
+			return base.includes(personaId)
+				? base.filter((id) => id !== personaId)
+				: [...base, personaId];
+		});
 	};
 
 	// When mounted as a compact top banner in CrewModal, hide when ready (with no error) or dismissed.
@@ -545,8 +678,8 @@ export function CrewSetupCard({
 					<div className="flex flex-wrap items-center gap-2 pt-0.5">
 						<button
 							type="button"
-							onClick={handleInstall}
-							disabled={loading || !canSubmitInstall}
+							onClick={handleRetryFailedSetup}
+							disabled={loading || (shouldRetryUpdate ? !canRetryUpdate : !canSubmitInstall)}
 							className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-2xs font-medium disabled:opacity-50 disabled:cursor-not-allowed"
 							style={{
 								backgroundColor: theme.colors.accent,
@@ -555,7 +688,7 @@ export function CrewSetupCard({
 							data-testid="crew-setup-retry-btn"
 						>
 							<RefreshCw className="w-3 h-3" aria-hidden="true" />
-							Retry Install
+							{shouldRetryUpdate ? 'Retry Update' : 'Retry Install'}
 						</button>
 						{(progress?.logTail.length ?? 0) > 0 && (
 							<button
@@ -805,8 +938,11 @@ export function CrewSetupCard({
 							Persona Preset
 						</div>
 						<SegmentedControl<CrewSetupPreset>
-							value={preset}
-							onChange={(next) => setPreset(next)}
+							value={effectivePreset}
+							onChange={(next) => {
+								setPresetTouched(true);
+								setPreset(next);
+							}}
 							theme={theme}
 							ariaLabel="Crew persona preset"
 							testId="crew-setup-preset"
@@ -818,10 +954,10 @@ export function CrewSetupCard({
 						/>
 					</div>
 
-					{preset === 'custom' && (
+					{effectivePreset === 'custom' && (
 						<div className="flex flex-wrap gap-1.5">
 							{CREW_BUILTIN_PERSONA_CATALOG.map((persona) => {
-								const checked = customPersonas.includes(persona.id);
+								const checked = effectiveCustomPersonas.includes(persona.id);
 								return (
 									<label
 										key={persona.id}

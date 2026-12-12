@@ -281,25 +281,29 @@ export function summarizeModelWorkCell(
 		.sort((a, b) => b.recordedAtMs - a.recordedAtMs || a.runId.localeCompare(b.runId))
 		.slice(0, MAX_RECEIPTS_PER_CELL);
 
+	// Accumulate observed usage across active (`in_progress`) runs once so both active-only and
+	// mixed (settled + active) cells report consistent totalCostUsd, totalTokens, and priced counts
+	// while keeping efficacy metrics (passRate, costPerPass, vvuPerDollar, vvuPerMtok) settled-only.
+	let activePricedCount = 0;
+	let activeCostUsd = 0;
+	let activeTokens = 0;
+	const activeLatencies: number[] = [];
+	for (const r of inProgressRuns) {
+		if (Number.isFinite(r.wallClockMs) && r.wallClockMs > 0) {
+			activeLatencies.push(r.wallClockMs);
+		}
+		const ioTokens =
+			(Number.isFinite(r.inputTokens) && r.inputTokens > 0 ? r.inputTokens : 0) +
+			(Number.isFinite(r.outputTokens) && r.outputTokens > 0 ? r.outputTokens : 0);
+		if (ioTokens > 0) activeTokens += ioTokens;
+		if (isPricedRun(r)) {
+			activePricedCount += 1;
+			activeCostUsd += r.costUsd;
+		}
+	}
+
 	// In-progress-only cell: surface active telemetry honestly without fabricating 0% failures
 	if (n === 0) {
-		let pricedCount = 0;
-		let totalCostUsd = 0;
-		let totalTokens = 0;
-		const activeLatencies: number[] = [];
-		for (const r of inProgressRuns) {
-			if (Number.isFinite(r.wallClockMs) && r.wallClockMs > 0) {
-				activeLatencies.push(r.wallClockMs);
-			}
-			const ioTokens =
-				(Number.isFinite(r.inputTokens) && r.inputTokens > 0 ? r.inputTokens : 0) +
-				(Number.isFinite(r.outputTokens) && r.outputTokens > 0 ? r.outputTokens : 0);
-			if (ioTokens > 0) totalTokens += ioTokens;
-			if (isPricedRun(r)) {
-				pricedCount += 1;
-				totalCostUsd += r.costUsd;
-			}
-		}
 		return {
 			modelKey,
 			bucketId,
@@ -321,13 +325,13 @@ export function summarizeModelWorkCell(
 			avgRejections: 0,
 			medianMs: Math.round(medianOf(activeLatencies)),
 			retryTaxMs: null,
-			pricedCount,
-			unpricedCount: inProgressCount - pricedCount,
-			totalCostUsd: round4(totalCostUsd),
-			avgCostPriced: pricedCount > 0 ? round4(totalCostUsd / pricedCount) : null,
+			pricedCount: activePricedCount,
+			unpricedCount: inProgressCount - activePricedCount,
+			totalCostUsd: round4(activeCostUsd),
+			avgCostPriced: activePricedCount > 0 ? round4(activeCostUsd / activePricedCount) : null,
 			costPerPass: null,
 			vvuPerDollar: null,
-			totalTokens,
+			totalTokens: activeTokens,
 			vvuPerMtok: null,
 			wilson95Ci: [0, 0],
 			confidenceTier: 'none',
@@ -347,10 +351,10 @@ export function summarizeModelWorkCell(
 	let pricedVvu = 0;
 	let totalRetries = 0;
 	let totalRejections = 0;
-	let pricedCount = 0;
+	let settledPricedCount = 0;
 	let passPricedCount = 0;
-	let totalCostUsd = 0;
-	let totalTokens = 0;
+	let settledCostUsd = 0;
+	let settledTokens = 0;
 
 	const allLatencies: number[] = [];
 	const cleanFirstPassLatencies: number[] = [];
@@ -396,12 +400,12 @@ export function summarizeModelWorkCell(
 			(Number.isFinite(r.inputTokens) && r.inputTokens > 0 ? r.inputTokens : 0) +
 			(Number.isFinite(r.outputTokens) && r.outputTokens > 0 ? r.outputTokens : 0);
 		if (ioTokens > 0) {
-			totalTokens += ioTokens;
+			settledTokens += ioTokens;
 		}
 
 		if (isPricedRun(r)) {
-			pricedCount += 1;
-			totalCostUsd += r.costUsd;
+			settledPricedCount += 1;
+			settledCostUsd += r.costUsd;
 			if (passed) {
 				passPricedCount += 1;
 				pricedVvu += safeVvu;
@@ -422,12 +426,19 @@ export function summarizeModelWorkCell(
 		);
 	}
 
+	const pricedCount = settledPricedCount + activePricedCount;
+	const unpricedCount = n + inProgressCount - pricedCount;
+	const totalCostUsd = settledCostUsd + activeCostUsd;
+	const totalTokens = settledTokens + activeTokens;
+
 	const roundedCost = round4(totalCostUsd);
 	const avgCostPriced = pricedCount > 0 ? round4(totalCostUsd / pricedCount) : null;
-	const costPerPass = passPricedCount > 0 ? round4(totalCostUsd / passPricedCount) : null;
-	const vvuPerDollar = totalCostUsd > 0 && pricedVvu > 0 ? round2(pricedVvu / totalCostUsd) : null;
+	// Keep efficacy ratios strictly on settled runs so in-progress runs never distort pass/cost efficacy.
+	const costPerPass = passPricedCount > 0 ? round4(settledCostUsd / passPricedCount) : null;
+	const vvuPerDollar =
+		settledCostUsd > 0 && pricedVvu > 0 ? round2(pricedVvu / settledCostUsd) : null;
 	const vvuPerMtok =
-		totalTokens > 0 && totalVvu > 0 ? round2(totalVvu / (totalTokens / 1_000_000)) : null;
+		settledTokens > 0 && totalVvu > 0 ? round2(totalVvu / (settledTokens / 1_000_000)) : null;
 
 	// Composite Efficacy Index (`model-efficacy-contract.md` Section 3.4)
 	const rawSpeed =
@@ -468,7 +479,7 @@ export function summarizeModelWorkCell(
 		medianMs,
 		retryTaxMs,
 		pricedCount,
-		unpricedCount: n - pricedCount,
+		unpricedCount,
 		totalCostUsd: roundedCost,
 		avgCostPriced,
 		costPerPass,
@@ -1225,6 +1236,10 @@ function aggregateScopedSessionFootprint(input: {
 	nowMs: number;
 }): CrewModelSessionFootprint[] {
 	const activeWs16 = (input.workspaceHash ?? '').trim().toLowerCase().slice(0, 16);
+	// Fail closed: never leak multi-workspace session totals under Current Workspace when unresolved.
+	if (input.workspaceScope === 'current' && !activeWs16) {
+		return [];
+	}
 	const hasExplicitAllowlist = input.allowedWorkspaceHashes !== undefined;
 	const allowedSet = new Set<string>();
 	if (input.allowedWorkspaceHashes) {
@@ -1346,6 +1361,9 @@ export function computeModelEfficacyReport(
 	const horizonDays = HORIZON_DAYS[horizon];
 	const cutoffMs = horizonDays !== null ? nowMs - horizonDays * DAY_MS : null;
 
+	const activeWs16 = (input.workspaceHash ?? '').trim().toLowerCase().slice(0, 16);
+	const unresolvedCurrentWorkspace = workspaceScope === 'current' && !activeWs16;
+
 	const sessionFootprint = aggregateScopedSessionFootprint({
 		rawSessions: input.rawSessions,
 		sessionFootprint: input.sessionFootprint,
@@ -1358,21 +1376,35 @@ export function computeModelEfficacyReport(
 	});
 
 	const filteredRuns: CrewModelRunRecord[] = [];
-	for (const r of input.runs) {
-		if (r.recordedAtMs > nowMs + ANALYTICS_FUTURE_CLOCK_SKEW_MS) {
-			continue;
+	if (unresolvedCurrentWorkspace) {
+		warnings.push(
+			'No active workspace resolved for Current Workspace scope; returning an empty scoped report instead of multi-workspace statistics.'
+		);
+	} else {
+		for (const r of input.runs) {
+			if (r.recordedAtMs > nowMs + ANALYTICS_FUTURE_CLOCK_SKEW_MS) {
+				continue;
+			}
+			if (cutoffMs !== null && (r.recordedAtMs <= 0 || r.recordedAtMs < cutoffMs)) {
+				continue;
+			}
+			if (workspaceScope === 'current' && activeWs16) {
+				const runWs16 = (r.workspaceHash ?? '').trim().toLowerCase().slice(0, 16);
+				if (runWs16 && runWs16 !== activeWs16) {
+					continue;
+				}
+			}
+			filteredRuns.push(r);
 		}
-		if (cutoffMs !== null && (r.recordedAtMs <= 0 || r.recordedAtMs < cutoffMs)) {
-			continue;
-		}
-		filteredRuns.push(r);
 	}
 
-	const filteredWaveTelemetry = waveTelemetry.filter((ev) => {
-		if (ev.recordedAtMs > nowMs + ANALYTICS_FUTURE_CLOCK_SKEW_MS) return false;
-		if (cutoffMs !== null && (ev.recordedAtMs <= 0 || ev.recordedAtMs < cutoffMs)) return false;
-		return true;
-	});
+	const filteredWaveTelemetry = unresolvedCurrentWorkspace
+		? []
+		: waveTelemetry.filter((ev) => {
+				if (ev.recordedAtMs > nowMs + ANALYTICS_FUTURE_CLOCK_SKEW_MS) return false;
+				if (cutoffMs !== null && (ev.recordedAtMs <= 0 || ev.recordedAtMs < cutoffMs)) return false;
+				return true;
+			});
 
 	const buckets = buildActiveBuckets(filteredRuns, lens);
 	const bucketMetaMap = new Map<string, CrewWorkDomainMeta>(buckets.map((b) => [b.id, b]));
@@ -1752,7 +1784,9 @@ export function computeModelEfficacyReport(
 		groupVersions,
 		workspaceScope,
 		enclaveNotice: workspaceScope === 'all' ? VERBATIM_ALL_WORKSPACES_ENCLAVE_NOTICE : null,
-		dataSource: input.dataSource ?? (totalRuns > 0 ? 'sqlite' : 'empty'),
+		dataSource: unresolvedCurrentWorkspace
+			? 'empty'
+			: (input.dataSource ?? (totalRuns > 0 ? 'sqlite' : 'empty')),
 		totalRuns,
 		liveRunCount,
 		benchmarkRunCount,

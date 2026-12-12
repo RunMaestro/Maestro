@@ -1800,4 +1800,240 @@ describe('crewStore', () => {
 		useCrewStore.getState().setWorkspaceHash('ws-b');
 		expect(useCrewStore.getState().posture).toBeNull();
 	});
+
+	it('retires unsanitized dossier and task graph immediately when enabling Share Mode and never restores them on fetch failure', async () => {
+		const { bridge } = createMockCrewBridge();
+		let rejectDossier: ((err: Error) => void) | null = null;
+		let rejectGraph: ((err: Error) => void) | null = null;
+		bridge.getDossier.mockImplementationOnce(
+			() =>
+				new Promise((_, reject) => {
+					rejectDossier = reject;
+				})
+		);
+		bridge.getTaskGraph.mockImplementationOnce(
+			() =>
+				new Promise((_, reject) => {
+					rejectGraph = reject;
+				})
+		);
+		(window as unknown as { maestro: { crew: typeof bridge } }).maestro = { crew: bridge };
+
+		const unsanitizedDossier = makeDossier({ sanitized: false });
+		const unsanitizedGraph = makeGraph({ taskId: 'task-share-1' });
+		useCrewStore.setState({
+			sanitizedShareMode: false,
+			sampleRunActive: false,
+			selectedTaskId: 'task-share-1',
+			selectedPersonaId: 'neckbeard',
+			dossierModalPersonaId: null,
+			dossier: unsanitizedDossier,
+			graph: unsanitizedGraph,
+			dossierError: null,
+			graphError: null,
+		});
+
+		useCrewStore.getState().setSanitizedShareMode(true);
+
+		// Immediately retired while sanitized fetches are still pending
+		expect(useCrewStore.getState().sanitizedShareMode).toBe(true);
+		expect(useCrewStore.getState().dossier).toBeNull();
+		expect(useCrewStore.getState().graph).toBeNull();
+		expect(useCrewStore.getState().dossierLoading).toBe(true);
+		expect(useCrewStore.getState().graphLoading).toBe(true);
+		expect(bridge.getDossier).toHaveBeenCalledWith(
+			expect.objectContaining({ personaId: 'neckbeard', sanitized: true })
+		);
+		expect(bridge.getTaskGraph).toHaveBeenCalledWith(
+			expect.objectContaining({ taskId: 'task-share-1', sanitized: true })
+		);
+
+		rejectDossier?.(new Error('Sanitized dossier IPC failed'));
+		rejectGraph?.(new Error('Sanitized graph IPC failed'));
+		await Promise.resolve();
+		await Promise.resolve();
+
+		// Errors are preserved and unsanitized data is never restored
+		expect(useCrewStore.getState().dossier).toBeNull();
+		expect(useCrewStore.getState().graph).toBeNull();
+		expect(useCrewStore.getState().dossierError).toContain('Sanitized dossier IPC failed');
+		expect(useCrewStore.getState().graphError).toContain('Sanitized graph IPC failed');
+	});
+
+	it('invalidates current-workspace tasks, pushbacks, meter, and graph when workspaceHash changes while preserving All Workspaces data', async () => {
+		const { bridge } = createMockCrewBridge();
+		let resolveLatePushbacks: ((items: CrewPushbackItem[]) => void) | null = null;
+		let resolveLateMeter: ((snap: CrewMeterSnapshot) => void) | null = null;
+		bridge.listPushbacks.mockImplementationOnce(
+			() =>
+				new Promise<CrewPushbackItem[]>((resolve) => {
+					resolveLatePushbacks = resolve;
+				})
+		);
+		bridge.getMeter.mockImplementationOnce(
+			() =>
+				new Promise<CrewMeterSnapshot>((resolve) => {
+					resolveLateMeter = resolve;
+				})
+		);
+		(window as unknown as { maestro: { crew: typeof bridge } }).maestro = { crew: bridge };
+
+		const wsATask = makeTask({ taskId: 'task-ws-a', workspaceHash: 'ws-a' });
+		const wsAGraph = makeGraph({ taskId: 'task-ws-a' });
+		const wsAPushback: CrewPushbackItem = {
+			pushbackId: 'PB-A',
+			taskId: 'task-ws-a',
+			personaId: 'edgelord',
+			workspaceHash: 'ws-a',
+			title: 'Workspace A Pushback',
+			askSummary: 'Review WS-A',
+			recommendedCall: 'Approve',
+			severity: 'warn',
+			safeGateHardBlock: false,
+			status: 'open',
+			createdAtMs: 1_750_000_000_000,
+			resolvedAtMs: null,
+			resolutionReason: null,
+			resolutionSource: null,
+		};
+		const wsAMeter: CrewMeterSnapshot = {
+			generatedAtMs: 1_750_000_000_000,
+			meters: [],
+			alerts: [],
+		};
+
+		useCrewStore.setState({
+			workspaceScope: 'current',
+			workspaceHash: 'ws-a',
+			sampleRunActive: false,
+			tasks: [wsATask],
+			selectedTaskId: 'task-ws-a',
+			graph: wsAGraph,
+			graphSanitized: false,
+			pushbacks: [wsAPushback],
+			meterSnapshot: wsAMeter,
+		});
+
+		// Start slow WS-A requests, then switch to WS-B before they resolve
+		const latePushbackPromise = useCrewStore.getState().loadPushbacks();
+		const lateMeterPromise = useCrewStore.getState().loadMeter();
+
+		useCrewStore.getState().setWorkspaceHash('ws-b');
+
+		// Workspace A data must be cleared immediately in Current Workspace scope
+		expect(useCrewStore.getState().workspaceHash).toBe('ws-b');
+		expect(useCrewStore.getState().tasks).toEqual([]);
+		expect(useCrewStore.getState().pushbacks).toEqual([]);
+		expect(useCrewStore.getState().meterSnapshot).toBeNull();
+		expect(useCrewStore.getState().graph).toBeNull();
+		expect(useCrewStore.getState().selectedTaskId).toBeNull();
+
+		// Late WS-A responses must NOT overwrite WS-B state
+		resolveLatePushbacks?.([wsAPushback]);
+		resolveLateMeter?.(wsAMeter);
+		await latePushbackPromise;
+		await lateMeterPromise;
+		expect(useCrewStore.getState().pushbacks).toEqual([]);
+		expect(useCrewStore.getState().meterSnapshot).toBeNull();
+
+		// In All Workspaces scope, switching workspaceHash must preserve valid All Workspaces data
+		useCrewStore.setState({
+			workspaceScope: 'all',
+			workspaceHash: 'ws-b',
+			tasks: [wsATask],
+			selectedTaskId: 'task-ws-a',
+			graph: wsAGraph,
+			pushbacks: [wsAPushback],
+			meterSnapshot: wsAMeter,
+		});
+		useCrewStore.getState().setWorkspaceHash('ws-c');
+		expect(useCrewStore.getState().tasks).toHaveLength(1);
+		expect(useCrewStore.getState().pushbacks).toHaveLength(1);
+		expect(useCrewStore.getState().meterSnapshot).toEqual(wsAMeter);
+		expect(useCrewStore.getState().graph).toEqual(wsAGraph);
+	});
+
+	it('never overwrites a sanitized dossier profile with ordinary roster profiles on snapshot or roster mutation', async () => {
+		const { bridge } = createMockCrewBridge();
+		const ordinaryProfile: CrewPersonaProfile = {
+			...makeProfile('neckbeard'),
+			roleSummary: 'SECRET_INTERNAL_ROLE_DETAIL',
+			nickname: 'InternalNick',
+		};
+		const sanitizedDossier: CrewDossier = {
+			...makeDossier('neckbeard'),
+			sanitized: true,
+			profile: {
+				...makeProfile('neckbeard'),
+				roleSummary: '[REDACTED_ROLE]',
+				nickname: null,
+			},
+		};
+		bridge.getRoster.mockResolvedValue([ordinaryProfile]);
+		bridge.applyRosterAction.mockResolvedValue(ordinaryProfile);
+		bridge.getDossier.mockResolvedValue(sanitizedDossier);
+		(window as unknown as { maestro: { crew: typeof bridge } }).maestro = { crew: bridge };
+
+		useCrewStore.setState({
+			sanitizedShareMode: true,
+			selectedPersonaId: 'neckbeard',
+			dossier: sanitizedDossier,
+			roster: [ordinaryProfile],
+		});
+
+		await useCrewStore.getState().loadSnapshot({ preserveScope: true });
+		expect(useCrewStore.getState().dossier?.sanitized).toBe(true);
+		expect(useCrewStore.getState().dossier?.profile.roleSummary).toBe('[REDACTED_ROLE]');
+
+		await useCrewStore.getState().applyRosterAction({
+			action: 'hire',
+			personaId: 'neckbeard',
+		});
+		expect(useCrewStore.getState().dossier?.sanitized).toBe(true);
+		expect(useCrewStore.getState().dossier?.profile.roleSummary).toBe('[REDACTED_ROLE]');
+		expect(bridge.getDossier).toHaveBeenCalledWith(
+			expect.objectContaining({ personaId: 'neckbeard', sanitized: true })
+		);
+	});
+
+	it('does not let loadSettings silently overwrite live user-changed workspaceScope or dossierWindowMode', async () => {
+		const { bridge } = createMockCrewBridge();
+		bridge.getSettings.mockResolvedValue({
+			enabled: true,
+			autonomyLevel: 'critical_only',
+			defaultBanterLevel: 'playful',
+			banterMode: 'deterministic',
+			workspaceScope: 'current',
+			defaultWindowMode: 'rolling',
+			spotlightAiPolishEnabled: false,
+			spotlightProvider: 'auto',
+			localInference: {
+				enabled: false,
+				protocol: 'ollama',
+				endpoint: 'http://127.0.0.1:11434',
+				model: '',
+				timeoutMs: 8000,
+			},
+			enclaveMode: false,
+		});
+		(window as unknown as { maestro: { crew: typeof bridge } }).maestro = { crew: bridge };
+
+		useCrewStore.setState({
+			settings: null,
+			workspaceScope: 'current',
+			dossierWindowMode: 'rolling',
+			userModifiedWorkspaceScope: false,
+			userModifiedDossierWindowMode: false,
+		});
+
+		// User explicitly switches live filters before opening Settings
+		useCrewStore.getState().setWorkspaceScope('all');
+		useCrewStore.getState().setDossierWindowMode('calendar');
+
+		await useCrewStore.getState().loadSettings();
+
+		expect(useCrewStore.getState().workspaceScope).toBe('all');
+		expect(useCrewStore.getState().dossierWindowMode).toBe('calendar');
+		expect(useCrewStore.getState().settings?.workspaceScope).toBe('current');
+	});
 });

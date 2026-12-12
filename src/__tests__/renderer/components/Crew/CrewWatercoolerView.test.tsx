@@ -379,4 +379,46 @@ describe('CrewWatercoolerView', () => {
 			useCrewStore.setState({ selectedPeerId: null, federationPeers: [] });
 		});
 	});
+
+	it('preserves the chat draft and shows a retryable error when triggerBanter returns null, clearing only on success', async () => {
+		const onTriggerBanter = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({
+			id: 'banter-retry-1',
+			kind: 'watercooler',
+			personaId: 'neckbeard',
+			targetPersonaId: null,
+			promptLabel: 'Watercooler chat',
+			reply: 'Now we are talking.',
+			userMessage: 'Retryable watercooler message',
+			aiSynthesized: false,
+			createdAtMs: 1_750_000_000_000,
+		});
+
+		render(
+			<CrewWatercoolerView
+				theme={mockTheme}
+				colorBlindMode={false}
+				banterLevelOverride="playful"
+				banterHistoryOverride={[]}
+				onTriggerBanter={onTriggerBanter}
+			/>
+		);
+
+		const input = screen.getByTestId('crew-watercooler-chat-input') as HTMLInputElement;
+		fireEvent.change(input, { target: { value: 'Retryable watercooler message' } });
+		fireEvent.click(screen.getByTestId('crew-watercooler-chat-send'));
+
+		await waitFor(() => {
+			expect(screen.getByTestId('crew-watercooler-chat-error')).toBeTruthy();
+		});
+		// Draft MUST stay intact after failure
+		expect(input.value).toBe('Retryable watercooler message');
+
+		// Retry succeeds -> clears draft and removes error
+		fireEvent.click(screen.getByTestId('crew-watercooler-chat-retry'));
+		await waitFor(() => {
+			expect(input.value).toBe('');
+		});
+		expect(screen.queryByTestId('crew-watercooler-chat-error')).toBeNull();
+		expect(onTriggerBanter).toHaveBeenCalledTimes(2);
+	});
 });

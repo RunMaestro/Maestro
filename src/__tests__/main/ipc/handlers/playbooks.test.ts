@@ -988,6 +988,46 @@ describe('playbooks IPC handlers', () => {
 			expect(fs.writeFile).not.toHaveBeenCalled();
 		});
 
+		it('should reject import when a document destination collides with an asset destination before writing any files', async () => {
+			vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+				canceled: false,
+				filePaths: ['/import/path/collision.zip'],
+			});
+
+			const mockManifest = {
+				name: 'Collision Playbook',
+				documents: [{ filename: 'assets/intro', order: 0 }],
+			};
+
+			const mockEntries = [
+				{
+					entryName: 'manifest.json',
+					getData: () => Buffer.from(JSON.stringify(mockManifest)),
+				},
+				{
+					entryName: 'documents/assets/intro.md',
+					getData: () => Buffer.from('# Intro Doc'),
+				},
+				{
+					entryName: 'assets/intro.md',
+					getData: () => Buffer.from('not-a-doc'),
+				},
+			];
+
+			vi.mocked(readZipArchive).mockReturnValue({
+				getEntries: () => mockEntries,
+				getEntry: () => undefined,
+			});
+
+			const handler = handlers.get('playbooks:import');
+			const result = await handler!({} as any, 'session-123', '/autorun/path');
+
+			expect(result.success).toBe(false);
+			expect(result.error).toMatch(/collision/i);
+			expect(fs.mkdir).not.toHaveBeenCalled();
+			expect(fs.writeFile).not.toHaveBeenCalled();
+		});
+
 		it('should reject import with an invalid sessionId before opening dialogs or writing files', async () => {
 			const handler = handlers.get('playbooks:import');
 			const result = await handler!({} as any, '../escape', '/autorun/path');

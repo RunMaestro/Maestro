@@ -10,7 +10,12 @@ import { mockTheme } from '../../../helpers/mockTheme';
 import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
 import { MODAL_PRIORITIES } from '../../../../renderer/constants/modalPriorities';
 import { useCrewStore } from '../../../../renderer/stores/crewStore';
+import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import {
+	clearCrewWorkspaceHashCache,
+	computeCrewWorkspaceHash,
+} from '../../../../renderer/utils/crewWorkspaceHash';
 import {
 	GitDiffViewer,
 	validateDiffRelPathLexical,
@@ -932,6 +937,527 @@ describe('Phase 7 UI: GitDiffViewer Attribution, Quadrant, Chemistry & Trophy Ca
 			});
 			expect(onOpenFile).toHaveBeenCalledWith('/remote/repo/src/app.ts', 'app.ts');
 		} finally {
+			(window as unknown as { maestro?: unknown }).maestro = originalMaestro;
+		}
+	});
+
+	it('hides Crew diff attribution and never calls local getDiffAttribution for SSH diffs even when cwd matches a local path', async () => {
+		const originalMaestro = (window as unknown as { maestro?: unknown }).maestro;
+		const localAttrMap: CrewDiffAttributionMap = {
+			workspaceHash: 'ws-local-1',
+			workspaceLabel: 'shared',
+			ref: null,
+			headSha: 'abc1234',
+			generatedAtMs: 1_750_000_000_000,
+			sanitized: false,
+			fileCap: 200,
+			totalFilesInspected: 1,
+			truncatedCount: 0,
+			files: {
+				'src/auth/token.ts': {
+					relPath: 'src/auth/token.ts',
+					provenance: 'ledger_verified',
+					authorPersonaId: 'neckbeard',
+					verifierPersonaId: 'edgelord',
+					verifierVerdict: 'pass',
+					receiptRef: 'ledger:stat:42',
+				},
+			},
+		};
+		const getDiffAttribution = vi.fn(async () => localAttrMap);
+		const onClose = vi.fn();
+
+		(window as unknown as { maestro?: unknown }).maestro = {
+			...(typeof originalMaestro === 'object' && originalMaestro ? originalMaestro : {}),
+			crew: {
+				getDiffAttribution,
+			},
+		};
+
+		try {
+			useSettingsStore.setState({
+				encoreFeatures: {
+					...useSettingsStore.getState().encoreFeatures,
+					crew: true,
+				},
+			});
+
+			const sampleDiff = [
+				'diff --git a/src/auth/token.ts b/src/auth/token.ts',
+				'index 1111111..2222222 100644',
+				'--- a/src/auth/token.ts',
+				'+++ b/src/auth/token.ts',
+				'@@ -1,1 +1,2 @@',
+				' const a = 1;',
+				'+const b = 2;',
+			].join('\n');
+
+			const sshView = render(
+				<LayerStackProvider>
+					<GitDiffViewer
+						diffText={sampleDiff}
+						cwd="/shared/repo/path"
+						pinnedSshRemoteId="ssh-prod-1"
+						crewAttributionMap={localAttrMap}
+						theme={mockTheme}
+						onClose={onClose}
+					/>
+				</LayerStackProvider>
+			);
+
+			expect(screen.queryByTestId('git-diff-crew-attribution-toggle')).toBeNull();
+			expect(screen.queryByTestId('crew-diff-attribution-pill')).toBeNull();
+			expect(getDiffAttribution).not.toHaveBeenCalled();
+			sshView.unmount();
+
+			// Explicitly local diff keeps the toggle and calls getDiffAttribution when enabled
+			render(
+				<LayerStackProvider>
+					<GitDiffViewer
+						diffText={sampleDiff}
+						cwd="/shared/repo/path"
+						theme={mockTheme}
+						onClose={onClose}
+					/>
+				</LayerStackProvider>
+			);
+
+			const toggle = screen.getByTestId('git-diff-crew-attribution-toggle');
+			fireEvent.click(toggle);
+			await waitFor(() => {
+				expect(getDiffAttribution).toHaveBeenCalledWith({
+					cwd: '/shared/repo/path',
+					files: ['src/auth/token.ts'],
+				});
+			});
+		} finally {
+			(window as unknown as { maestro?: unknown }).maestro = originalMaestro;
+		}
+	});
+
+	it('waits for current workspace hash resolution before requesting Quadrant or Chemistry analytics while keeping All Workspaces available', async () => {
+		clearCrewWorkspaceHashCache();
+		const originalMaestro = (window as unknown as { maestro?: unknown }).maestro;
+		const getEfficiencyQuadrant = vi.fn(async () => makeQuadrantReport());
+		const getChemistryMatrix = vi.fn(async () => makeChemistryReport());
+
+		const origDigest = globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle);
+		let holdHash = true;
+		let releaseHash: (() => void) | null = null;
+		const digestSpy = vi
+			.spyOn(globalThis.crypto.subtle, 'digest')
+			.mockImplementation(async (alg, data) => {
+				const decoded = new TextDecoder().decode(data as BufferSource);
+				if (holdHash && decoded.includes('analytics-pending-ws')) {
+					await new Promise<void>((resolve) => {
+						releaseHash = resolve;
+					});
+				}
+				return origDigest(alg, data);
+			});
+
+		(window as unknown as { maestro?: unknown }).maestro = {
+			crew: {
+				getEfficiencyQuadrant,
+				getChemistryMatrix,
+			},
+		};
+
+		try {
+			act(() => {
+				useSessionStore.setState({
+					activeSessionId: 'sess-analytics',
+					sessions: [
+						{
+							id: 'sess-analytics',
+							name: 'Pending Workspace',
+							cwd: '/repo/analytics-pending-ws',
+							aiTabs: [],
+						} as never,
+					],
+				});
+				useCrewStore.setState({
+					selectedPeerId: null,
+					workspaceScope: 'current',
+					workspaceHash: 'stale-prev-hash',
+				});
+			});
+
+			const view = render(
+				<CrewRosterView theme={mockTheme} colorBlindMode={false} initialSubTab="quadrant" />
+			);
+
+			await Promise.resolve();
+			await Promise.resolve();
+			// Must NOT fire with stale-prev-hash or undefined while active workspace hash is pending
+			expect(getEfficiencyQuadrant).not.toHaveBeenCalled();
+
+			// Switching to Chemistry while still pending also waits
+			fireEvent.click(screen.getByTestId('crew-roster-subtab-chemistry'));
+			await Promise.resolve();
+			expect(getChemistryMatrix).not.toHaveBeenCalled();
+
+			// All Workspaces stays immediately available while hashing
+			fireEvent.click(screen.getByTestId('crew-chemistry-scope-all'));
+			await waitFor(() => {
+				expect(getChemistryMatrix).toHaveBeenCalledWith(
+					expect.objectContaining({
+						workspaceScope: 'all',
+						allWorkspaces: true,
+						workspaceHash: undefined,
+					})
+				);
+			});
+
+			// Switch back to Current Workspace and release hash resolution
+			getChemistryMatrix.mockClear();
+			fireEvent.click(screen.getByTestId('crew-chemistry-scope-current'));
+			await Promise.resolve();
+			expect(getChemistryMatrix).not.toHaveBeenCalled();
+
+			holdHash = false;
+			releaseHash?.();
+			const expectedHash = await computeCrewWorkspaceHash('/repo/analytics-pending-ws');
+			await waitFor(() => {
+				expect(getChemistryMatrix).toHaveBeenCalledWith(
+					expect.objectContaining({
+						workspaceScope: 'current',
+						allWorkspaces: false,
+						workspaceHash: expectedHash,
+					})
+				);
+			});
+
+			view.unmount();
+		} finally {
+			digestSpy.mockRestore();
+			(window as unknown as { maestro?: unknown }).maestro = originalMaestro;
+			act(() => {
+				useSessionStore.setState({ activeSessionId: '', sessions: [] });
+			});
+		}
+	});
+
+	it('prevents an older slower CrewRosterView dossier export from overwriting a newer persona clipboard result', async () => {
+		const writeText = vi.fn(async () => undefined);
+		const origClipboard = navigator.clipboard;
+		Object.defineProperty(navigator, 'clipboard', {
+			value: { writeText },
+			configurable: true,
+		});
+
+		let resolveExportA:
+			| ((res: { content: string; format: 'md'; sanitized: boolean }) => void)
+			| null = null;
+		let resolveExportB:
+			| ((res: { content: string; format: 'md'; sanitized: boolean }) => void)
+			| null = null;
+		const exportDossierMock = vi.fn((personaId: string) => {
+			if (personaId === 'neckbeard') {
+				return new Promise((resolve) => {
+					resolveExportA = resolve;
+				});
+			}
+			return new Promise((resolve) => {
+				resolveExportB = resolve;
+			});
+		});
+
+		const baseProfile = {
+			id: 'neckbeard',
+			handle: 'neckbeard',
+			displayName: 'NeckBeard',
+			version: '1.0.0',
+			kind: 'core' as const,
+			squad: 'build' as const,
+			roleSummary: 'Engineering',
+			wireEnvelope: '[NECKBEARD]',
+			storeFile: 'nb.json',
+			skills: ['neckbeard'],
+			gates: ['Done'],
+			pushbackDomain: 'build',
+			alterEgos: [{ id: 'ashy', name: 'Ashy Larry' }],
+			activeAlterEgoId: 'ashy',
+			avatarDataUrl: null,
+			accentColor: '0',
+			installed: true,
+			hired: true,
+			engagementStatus: 'engaged' as const,
+			rigorLevel: 'full' as const,
+			banterLevel: 'playful' as const,
+			nickname: null,
+			source: 'registry' as const,
+		};
+		const profileB = {
+			...baseProfile,
+			id: 'edgelord',
+			handle: 'edgelord',
+			displayName: 'EdgeLord',
+		};
+		const makeDossierFor = (profile: typeof baseProfile) => ({
+			profile,
+			provenanceSources: ['crew_ledger'],
+			auditedMetrics: {
+				runsCount: 5,
+				verifiedRunsCount: 5,
+				runsByTier: { tierA: 5, tierB: 0, tierC: 0 },
+				slicesOwned: 5,
+				verificationsPerformed: 4,
+				distinctEfforts: 2,
+				milestonesTouched: 2,
+				activeHours: 2.5,
+				tokensInput: 300_000,
+				tokensOutput: 200_000,
+				tokensCacheRead: 50_000,
+				tokensCacheWrite: 10_000,
+				grossTokens: 560_000,
+				billableTokens: 500_000,
+				cacheHitPct: 10,
+				cacheSavingsUsd: 0.05,
+				totalCostUsd: 2,
+				totalAuditedVv: 10,
+				vvPerUsd: 5,
+				vvPerMillionBillableTokens: 20,
+				vvPerMillionGrossTokens: 17.8,
+				deliveryPaceVvPerHr: 4,
+				firstPassGateRatePct: 90,
+				firstPassGatePassedCount: 4,
+				firstPassGateEvaluatedCount: 5,
+				wilson95Ci: [50, 99],
+				sampleTier: 'developing',
+				pricedTurnCoveragePct: 100,
+				pricedTurnsCount: 10,
+				totalTurnsCount: 10,
+				retryChurnRunsCount: 1,
+				retryChurnRatePct: 20,
+				retryTokenWastePct: 5,
+				avgReviewRounds: 1.2,
+				maxReviewRounds: 2,
+				openCriticalRisks: 0,
+				latencyDistribution: {
+					sampleCount: 5,
+					p50Ms: 1000,
+					p25Ms: 800,
+					p75Ms: 1200,
+					iqrMs: 400,
+					p95Ms: null,
+					minMs: 700,
+					maxMs: 1500,
+					source: 'raw_turns',
+				},
+				unverifiedRunsCount: 0,
+				unverifiedCostUsd: 0,
+				specialtyCounters: {
+					bloatCutUsd: 0,
+					slicesVerified: 5,
+					frictionRemoved: 0,
+					vectorsBlocked: 0,
+					invariantsLocked: 1,
+					rootCausesResolved: 2,
+					liveGlassProofs: 0,
+				},
+				firstSeenAtMs: 1_749_000_000_000,
+				lastActiveAtMs: 1_750_000_000_000,
+			},
+			socialStats: {
+				kudosCount: 0,
+				roastsSurvivedCount: 0,
+				banterCount: 0,
+				managerStamp: null,
+				commendations: [],
+				recentBanter: [],
+			},
+			highlights: {},
+			recentEfforts: [],
+			topTeammates: [],
+			windowMode: 'rolling',
+			horizon: 'week',
+			workspaceScope: 'all',
+			sanitized: false,
+			computedAtMs: 1_750_000_000_000,
+		});
+
+		try {
+			useCrewStore.setState({
+				roster: [baseProfile, profileB],
+				selectedPeerId: null,
+				selectedPersonaId: 'neckbeard',
+				sanitizedShareMode: false,
+				workspaceScope: 'all',
+				dossier: makeDossierFor(baseProfile) as never,
+				exportDossier: exportDossierMock as never,
+			});
+
+			render(<CrewRosterView theme={mockTheme} colorBlindMode={false} />);
+
+			// Start export for persona A (NeckBeard)
+			fireEvent.click(screen.getByTestId('crew-dossier-export-btn'));
+			expect(exportDossierMock).toHaveBeenCalledWith('neckbeard', 'md', false);
+
+			// Switch to persona B (EdgeLord) and start export B
+			act(() => {
+				useCrewStore.setState({
+					selectedPersonaId: 'edgelord',
+					dossier: makeDossierFor(profileB) as never,
+				});
+			});
+			fireEvent.click(screen.getByTestId('crew-dossier-export-btn'));
+			expect(exportDossierMock).toHaveBeenCalledWith('edgelord', 'md', false);
+
+			// Export B finishes first
+			await act(async () => {
+				resolveExportB?.({ content: '# EdgeLord Dossier', format: 'md', sanitized: false });
+				await Promise.resolve();
+			});
+			expect(writeText).toHaveBeenCalledTimes(1);
+			expect(writeText).toHaveBeenLastCalledWith('# EdgeLord Dossier');
+
+			// Older export A finishes late -> must NOT overwrite clipboard
+			await act(async () => {
+				resolveExportA?.({ content: '# NeckBeard Stale Dossier', format: 'md', sanitized: false });
+				await Promise.resolve();
+			});
+			expect(writeText).toHaveBeenCalledTimes(1);
+			expect(writeText).toHaveBeenLastCalledWith('# EdgeLord Dossier');
+		} finally {
+			Object.defineProperty(navigator, 'clipboard', {
+				value: origClipboard,
+				configurable: true,
+			});
+		}
+	});
+
+	it('GitDiffViewer clears stale attribution immediately on diff change/failure and aborts onOpenFile when viewer context changes during validation', async () => {
+		const originalMaestro = (window as unknown as { maestro?: unknown }).maestro;
+		const origEncore = useSettingsStore.getState().encoreFeatures;
+		let resolveValidate: ((res: { ok: boolean; resolvedPath: string }) => void) | null = null;
+		const validateRepoFilePath = vi.fn(
+			() =>
+				new Promise<{ ok: boolean; resolvedPath: string }>((resolve) => {
+					resolveValidate = resolve;
+				})
+		);
+		const getDiffAttribution = vi
+			.fn()
+			.mockResolvedValueOnce({
+				workspaceHash: 'ws-a',
+				workspaceLabel: 'repo-a',
+				ref: null,
+				headSha: 'abc1234',
+				generatedAtMs: 1_750_000_000_000,
+				sanitized: false,
+				fileCap: 200,
+				totalFilesInspected: 1,
+				truncatedCount: 0,
+				files: {
+					'src/shared.ts': {
+						relPath: 'src/shared.ts',
+						provenance: 'ledger_verified',
+						authorPersonaId: 'neckbeard',
+						verifierPersonaId: 'edgelord',
+						verifierVerdict: 'pass',
+						receiptRef: 'ledger:stat:1',
+						flashmobSlug: 'mob-a',
+						boardPostNumber: 1,
+					},
+				},
+			})
+			.mockRejectedValueOnce(new Error('Attribution IPC failed'));
+		const onOpenFile = vi.fn();
+		const onClose = vi.fn();
+
+		(window as unknown as { maestro: unknown }).maestro = {
+			...(typeof originalMaestro === 'object' && originalMaestro ? originalMaestro : {}),
+			crew: {
+				validateRepoFilePath,
+				getDiffAttribution,
+			},
+		};
+
+		const diffText = [
+			'diff --git a/src/shared.ts b/src/shared.ts',
+			'index 1111111..2222222 100644',
+			'--- a/src/shared.ts',
+			'+++ b/src/shared.ts',
+			'@@ -1 +1 @@',
+			'-const a = 1;',
+			'+const a = 2;',
+		].join('\n');
+
+		try {
+			useSettingsStore.setState({
+				encoreFeatures: { ...origEncore, crew: true },
+			});
+			useSessionStore.setState({ activeSessionId: 'sess-a', sessions: [] });
+
+			const { rerender } = render(
+				<LayerStackProvider>
+					<GitDiffViewer
+						diffText={diffText}
+						cwd="/repo/a"
+						theme={mockTheme}
+						onClose={onClose}
+						onOpenFile={onOpenFile}
+						sessionId="sess-a"
+					/>
+				</LayerStackProvider>
+			);
+
+			// Enable Crew attribution overlay -> fetches repo A provenance
+			fireEvent.click(screen.getByTestId('git-diff-crew-attribution-toggle'));
+			await waitFor(() => {
+				expect(screen.getByTestId('crew-diff-provenance-badge').textContent).toBe(
+					'Ledger Verified'
+				);
+			});
+
+			// Switch diff to repo B where attribution fetch fails -> old repo A provenance must NOT linger
+			rerender(
+				<LayerStackProvider>
+					<GitDiffViewer
+						diffText={diffText}
+						cwd="/repo/b"
+						theme={mockTheme}
+						onClose={onClose}
+						onOpenFile={onOpenFile}
+						sessionId="sess-b"
+					/>
+				</LayerStackProvider>
+			);
+
+			await waitFor(() => {
+				expect(getDiffAttribution).toHaveBeenCalledTimes(2);
+			});
+			expect(screen.queryByTestId('crew-diff-provenance-badge')).toBeNull();
+
+			// Click open file in preview on repo B, then switch cwd/remote before validation resolves
+			const openBtn = screen.getByTitle('Open src/shared.ts in a preview tab');
+			fireEvent.click(openBtn);
+			expect(validateRepoFilePath).toHaveBeenCalledTimes(1);
+
+			rerender(
+				<LayerStackProvider>
+					<GitDiffViewer
+						diffText={diffText}
+						cwd="/repo/c"
+						pinnedSshRemoteId="remote-c"
+						theme={mockTheme}
+						onClose={onClose}
+						onOpenFile={onOpenFile}
+						sessionId="sess-c"
+					/>
+				</LayerStackProvider>
+			);
+
+			await act(async () => {
+				resolveValidate?.({ ok: true, resolvedPath: '/repo/b/src/shared.ts' });
+				await Promise.resolve();
+			});
+
+			expect(onOpenFile).not.toHaveBeenCalled();
+			expect(onClose).not.toHaveBeenCalled();
+		} finally {
+			useSettingsStore.setState({ encoreFeatures: origEncore });
 			(window as unknown as { maestro?: unknown }).maestro = originalMaestro;
 		}
 	});

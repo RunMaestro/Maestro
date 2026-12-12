@@ -939,6 +939,57 @@ function extractCanonicalPathsFromFocus(focus: string): string[] {
 	return results;
 }
 
+function textContainsToken(haystack: string, token: string): boolean {
+	const needle = token.trim().toLowerCase();
+	if (!haystack || needle.length < 2) return false;
+	const hay = haystack.toLowerCase();
+	const isTokenChar = (c: string): boolean =>
+		(c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c === '-' || c === '_' || c === '.';
+	let pos = hay.indexOf(needle);
+	while (pos !== -1) {
+		const before = pos === 0 ? ' ' : hay[pos - 1];
+		const after = pos + needle.length >= hay.length ? ' ' : hay[pos + needle.length];
+		if (!isTokenChar(before) && !isTokenChar(after)) return true;
+		pos = hay.indexOf(needle, pos + needle.length);
+	}
+	return false;
+}
+
+function isReleaseLinkedToStat(
+	rel: CrewLedgerReleaseRow,
+	stat: CrewLedgerPersonaStatRow,
+	linkedRun: CrewLedgerRunRow | undefined,
+	sliceId: string | null,
+	focusPaths: string[]
+): boolean {
+	if (stat.runId && textContainsToken(rel.notes, stat.runId)) return true;
+	if (sliceId && textContainsToken(rel.notes, sliceId)) return true;
+	if (linkedRun?.harnessSessionRef && textContainsToken(rel.notes, linkedRun.harnessSessionRef)) {
+		return true;
+	}
+	if (stat.milestoneId) {
+		const ms = stat.milestoneId.trim().toLowerCase();
+		if (
+			ms &&
+			(ms === rel.releaseId.trim().toLowerCase() ||
+				ms === rel.versionLabel.trim().toLowerCase() ||
+				textContainsToken(rel.notes, stat.milestoneId))
+		) {
+			return true;
+		}
+	}
+	if (rel.releaseId && textContainsToken(stat.currentFocus, rel.releaseId)) return true;
+	if (rel.versionLabel && textContainsToken(stat.currentFocus, rel.versionLabel)) return true;
+	if (stat.statId > 0 && textContainsToken(rel.notes, `stat:${stat.statId}`)) return true;
+	if (focusPaths.length > 0) {
+		const relPaths = extractCanonicalPathsFromFocus(rel.notes);
+		if (relPaths.some((rp) => focusPaths.some((fp) => fp === rp || matchesOwnershipPath(rp, fp)))) {
+			return true;
+		}
+	}
+	return false;
+}
+
 function buildVerifiedLedgerIndex(
 	ledger: CrewLedgerSnapshot | null | undefined,
 	workspaceHash: string
@@ -997,13 +1048,17 @@ function buildVerifiedLedgerIndex(
 		const receiptRef = `ledger:stat:${stat.statId}`;
 		const linkedRun = stat.runId ? runsById.get(stat.runId) : undefined;
 		const effortReleases = releasesByEffort.get(stat.effortId) ?? [];
+		const focusPaths = extractCanonicalPathsFromFocus(stat.currentFocus);
+		const sliceId = stat.sliceId ?? linkedRun?.sliceId ?? null;
 
 		const shaCandidates = new Set<string>();
 		for (const sha of extractShasFromText(stat.currentFocus)) shaCandidates.add(sha);
 		if (linkedRun?.harnessSessionRef) {
 			for (const sha of extractShasFromText(linkedRun.harnessSessionRef)) shaCandidates.add(sha);
 		}
+		// Only attach release-note SHAs when the release is explicitly linked to this stat or its run.
 		for (const rel of effortReleases) {
+			if (!isReleaseLinkedToStat(rel, stat, linkedRun, sliceId, focusPaths)) continue;
 			for (const sha of extractShasFromText(rel.notes)) shaCandidates.add(sha);
 		}
 
@@ -1015,8 +1070,6 @@ function buildVerifiedLedgerIndex(
 			commitShaMatchesByPersona.set(personaId, shaList);
 		}
 
-		const focusPaths = extractCanonicalPathsFromFocus(stat.currentFocus);
-		const sliceId = stat.sliceId ?? linkedRun?.sliceId ?? null;
 		if (focusPaths.length > 0) {
 			const psList = pathAndSliceMatchesByPersona.get(personaId) ?? [];
 			psList.push({ sliceId, focusPaths, receiptRef });

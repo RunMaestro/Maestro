@@ -385,6 +385,8 @@ export interface CrewDossierAuditedMetrics {
 	specialtyCounters: CrewSpecialtyCounters;
 	firstSeenAtMs: number | null;
 	lastActiveAtMs: number | null;
+	/** Authoritative audited gate ledger badge computed by the unifier. */
+	gateLedgerBadge?: CrewGateLedgerBadge;
 }
 
 export interface CrewManagerStamp {
@@ -584,6 +586,8 @@ export interface CrewDossier {
 	recentEfforts: CrewDossierEffortSummary[];
 	/** Real observed collaborations from FlashMob board handoffs, verifications, and shared runs. */
 	collaborators?: CrewDossierCollaborator[];
+	/** Authoritative audited gate ledger badge computed by the unifier. */
+	gateLedgerBadge?: CrewGateLedgerBadge;
 	sanitized: boolean;
 }
 

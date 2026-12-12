@@ -450,6 +450,197 @@ Check these workers: CipherPunk-S1, bio_ops-s1
 		expect(workerNodes[0].tokensTotal).toBe(2100);
 	});
 
+	it('requires a distinct verifier for worker verdicts and prevents older wave passes from overwriting newer board rejections', () => {
+		// 1. Worker-to-worker post with "tests PASS" MUST stay handoff (neither worker becomes verified)
+		const peerBoard = parseBoardMarkdown(`<!-- crew-board:v1 flashmob=peer-pass -->
+<!-- post 1 from=coordinator to=all -->
+Roster: @worker-a build @worker-b build @verifier-1 verify
+<!-- /post -->
+<!-- post 2 from=coordinator to=worker-a -->
+You own: src/a.ts
+<!-- /post -->
+<!-- post 3 from=coordinator to=worker-b -->
+You own: src/b.ts
+<!-- /post -->
+<!-- post 4 from=coordinator to=verifier-1 -->
+Check these workers: worker-a, worker-b
+<!-- /post -->
+<!-- post 5 from=worker-a to=worker-b -->
+Implemented helper, tests PASS.
+<!-- /post -->
+`);
+		const peerModel = projectCrewTaskGraph(
+			{ taskId: 'ws:peer-pass', board: peerBoard },
+			{ nowMs: 1_700_000_000_000 }
+		);
+		const step5 = peerModel.sequenceSteps[peerModel.sequenceSteps.length - 1];
+		expect(step5.kind).toBe('handoff');
+		expect(peerModel.nodes.find((n) => n.id === 'worker-a')?.status).not.toBe('verified');
+		expect(peerModel.nodes.find((n) => n.id === 'worker-b')?.status).not.toBe('verified');
+
+		// 2. Newer timestamped board rejection MUST NOT be overwritten by an older wave telemetry pass
+		const boardWithNewerReject = parseBoardMarkdown(`<!-- crew-board:v1 flashmob=cross-source -->
+<!-- post 1 from=coordinator to=all ts=1700000001000 -->
+Roster: @neckbeard-1 build @edgelord-v verify
+<!-- /post -->
+<!-- post 2 from=coordinator to=neckbeard-1 ts=1700000001500 -->
+You own: src/core.ts
+<!-- /post -->
+<!-- post 3 from=coordinator to=edgelord-v ts=1700000001600 -->
+Check these workers: neckbeard-1
+<!-- /post -->
+<!-- post 4 from=edgelord-v to=neckbeard-1 ts=1700000005000 -->
+CHANGES REQUESTED: regression detected after wave 1.
+<!-- /post -->
+`);
+		const crossModel = projectCrewTaskGraph(
+			{
+				taskId: 'ws:cross-source',
+				board: boardWithNewerReject,
+				plan: {
+					slug: 'cross-source',
+					title: 'Cross Source',
+					wavesCount: 1,
+					slices: [
+						{
+							sliceId: 'S1',
+							personaId: 'neckbeard',
+							handle: 'neckbeard-1',
+							ownedPaths: ['src/core.ts'],
+							checkerHandle: 'edgelord-v',
+						},
+					],
+				},
+				waveTelemetry: [
+					{
+						recordedAtMs: 1_700_000_002_000, // older than post 4 rejection at 1_700_000_005_000
+						flashmobSlug: 'cross-source',
+						waveNumber: 1,
+						sliceId: 'S1',
+						personaId: 'neckbeard',
+						lane: 'build',
+						checkerHandle: 'edgelord-v',
+						workerModelFamily: 'claude',
+						checkerModelFamily: 'openai',
+						latencyMs: 400,
+						retryCount: 1,
+						checkerVerdict: 'pass',
+						tokensInput: 800,
+						tokensOutput: 100,
+						tokensCacheRead: 0,
+						estimatedCostUsd: 0.01,
+						filesOwnedCount: 1,
+					},
+				],
+			},
+			{ nowMs: 1_700_000_010_000 }
+		);
+		const worker = crossModel.nodes.find((n) => n.id === 'neckbeard-1');
+		expect(worker?.status).toBe('changes_requested');
+		expect(worker?.reviewRounds).toBe(2);
+
+		// 3. A newer wave telemetry pass (timestamp > board rejection) still updates status to verified
+		const newerWaveModel = projectCrewTaskGraph(
+			{
+				taskId: 'ws:cross-source-newer',
+				board: boardWithNewerReject,
+				plan: {
+					slug: 'cross-source',
+					title: 'Cross Source',
+					wavesCount: 1,
+					slices: [
+						{
+							sliceId: 'S1',
+							personaId: 'neckbeard',
+							handle: 'neckbeard-1',
+							ownedPaths: ['src/core.ts'],
+							checkerHandle: 'edgelord-v',
+						},
+					],
+				},
+				waveTelemetry: [
+					{
+						recordedAtMs: 1_700_000_008_000, // newer than post 4 rejection at 1_700_000_005_000
+						flashmobSlug: 'cross-source',
+						waveNumber: 2,
+						sliceId: 'S1',
+						personaId: 'neckbeard',
+						lane: 'build',
+						checkerHandle: 'edgelord-v',
+						workerModelFamily: 'claude',
+						checkerModelFamily: 'openai',
+						latencyMs: 350,
+						retryCount: 1,
+						checkerVerdict: 'pass',
+						tokensInput: 500,
+						tokensOutput: 80,
+						tokensCacheRead: 0,
+						estimatedCostUsd: 0.01,
+						filesOwnedCount: 1,
+					},
+				],
+			},
+			{ nowMs: 1_700_000_010_000 }
+		);
+		expect(newerWaveModel.nodes.find((n) => n.id === 'neckbeard-1')?.status).toBe('verified');
+		expect(newerWaveModel.nodes.find((n) => n.id === 'neckbeard-1')?.waveNumber).toBe(2);
+	});
+
+	it('merges observed telemetry wave number onto matching planned slices while keeping wave 1 fallback for unobserved slices', () => {
+		const model = projectCrewTaskGraph(
+			{
+				taskId: 'ws:wave-merge',
+				plan: {
+					slug: 'wave-merge',
+					title: 'Wave Merge',
+					wavesCount: 2,
+					slices: [
+						{
+							sliceId: 'S1',
+							personaId: 'neckbeard',
+							handle: 'worker-w1',
+							ownedPaths: ['src/w1.ts'],
+							checkerHandle: 'verifier-1',
+						},
+						{
+							sliceId: 'S2',
+							personaId: 'hipster',
+							handle: 'worker-w2',
+							ownedPaths: ['src/w2.ts'],
+							checkerHandle: 'verifier-1',
+						},
+					],
+				},
+				waveTelemetry: [
+					{
+						recordedAtMs: 1_700_000_009_000,
+						flashmobSlug: 'wave-merge',
+						waveNumber: 2,
+						sliceId: 'S2',
+						personaId: 'hipster',
+						lane: 'ux',
+						checkerHandle: 'verifier-1',
+						workerModelFamily: 'claude',
+						checkerModelFamily: 'openai',
+						latencyMs: 400,
+						retryCount: 0,
+						checkerVerdict: 'pass',
+						tokensInput: 600,
+						tokensOutput: 120,
+						tokensCacheRead: 0,
+						estimatedCostUsd: 0.02,
+						filesOwnedCount: 1,
+					},
+				],
+			},
+			{ nowMs: 1_700_000_010_000 }
+		);
+
+		expect(model.nodes.find((n) => n.id === 'worker-w1')?.waveNumber).toBe(1);
+		expect(model.nodes.find((n) => n.id === 'worker-w2')?.waveNumber).toBe(2);
+		expect(model.nodes.find((n) => n.id === 'coordinator')?.waveNumber).toBe(0);
+	});
+
 	it('remains 100% Electron-free and dash-clean', () => {
 		const source = readFileSync(resolve('src/main/crew/projection-engine.ts'), 'utf8');
 		expect(source).not.toMatch(/\bfrom\s+['"]electron['"]/);

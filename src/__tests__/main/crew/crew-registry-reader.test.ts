@@ -364,4 +364,40 @@ describe('CrewRegistryReader (Source A2 Ingestor)', () => {
 		expect(ctorPersona).toBeDefined();
 		expect(ctorPersona?.avatarDataUrl).toMatch(/^data:image\/png;base64,/);
 	});
+
+	it('bounds alter-ego count and artwork candidate generation linearly on adversarial descriptors', () => {
+		const reposDir = path.join(tempDir, 'repos-bounded');
+		const assetsDir = path.join(reposDir, 'mass_ego', 'assets');
+		fs.mkdirSync(assetsDir, { recursive: true });
+		fs.writeFileSync(path.join(assetsDir, 'logo.png'), TINY_PNG_BYTES);
+
+		const personasDir = path.join(tempDir, 'registry', 'personas');
+		fs.mkdirSync(personasDir, { recursive: true });
+		const manyAlterEgos = Array.from({ length: 10_000 }, (_, i) => ({
+			id: `e${i}`,
+			name: `Ego ${i}`,
+		}));
+		fs.writeFileSync(
+			path.join(personasDir, 'mass_ego.json'),
+			JSON.stringify({
+				id: 'mass_ego',
+				handle: 'mass_ego',
+				displayName: 'Mass Ego',
+				alterEgos: manyAlterEgos,
+			}),
+			'utf8'
+		);
+
+		const t0 = performance.now();
+		const snap = readCrewRegistry({
+			configDirOverride: tempDir,
+			reposDir,
+		});
+		const elapsedMs = performance.now() - t0;
+		const persona = snap.personas.find((p) => p.id === 'mass_ego');
+		expect(persona).toBeDefined();
+		expect(persona!.alterEgos.length).toBeLessThanOrEqual(16);
+		expect(persona?.avatarDataUrl).toMatch(/^data:image\/png;base64,/);
+		expect(elapsedMs).toBeLessThan(250);
+	});
 });

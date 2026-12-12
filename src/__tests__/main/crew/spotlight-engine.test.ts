@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ZeroToolGroomRequest } from '../../../main/crew/banter-engine';
 import { CrewCacheDB } from '../../../main/crew/crew-cache-db';
 import {
+	computeTrailing90dYieldBaselines,
 	CrewSpotlightEngine,
 	resolveHorizonWindow,
 	scoreContributionCandidate,
@@ -460,6 +461,146 @@ describe('5-Horizon Monotonic CIS Contribution Spotlight Engine', () => {
 		expect(next.pinned).toBe(true);
 		expect(next.pinnedCandidateId).toBe('cand-runner-up');
 		expect(next.candidateId).toBe('cand-runner-up');
+	});
+
+	it('preserves CIS monotonicity across the complete baseline-and-score path when a candidate becomes the 5th paid delivery sample', () => {
+		const peers = Array.from({ length: 4 }, (_, i) =>
+			makeCandidate({
+				candidateId: `peer-${i + 1}`,
+				effectiveVv: 10,
+				billableTokens: 100_000,
+				hasVerifiedRelease: false,
+				hasCanonOrTeamLink: false,
+				isMultiPersonaEffort: false,
+				milestoneId: null,
+				isActiveOnTrackOrApproved: false,
+				domainSignals: { bloatCutUsd: 10 },
+				timestampMs: nowMs - (i + 1) * 10_000,
+			})
+		);
+		const targetBefore = makeCandidate({
+			candidateId: 'target-leverage',
+			effectiveVv: 0,
+			billableTokens: 100_000,
+			hasVerifiedRelease: false,
+			hasCanonOrTeamLink: false,
+			isMultiPersonaEffort: false,
+			milestoneId: null,
+			isActiveOnTrackOrApproved: false,
+			domainSignals: { bloatCutUsd: 1 },
+			timestampMs: nowMs - 50_000,
+		});
+		const targetAfter = { ...targetBefore, effectiveVv: 0.1 };
+
+		const baselinesBefore = computeTrailing90dYieldBaselines([...peers, targetBefore], nowMs);
+		const baselinesAfter = computeTrailing90dYieldBaselines([...peers, targetAfter], nowMs);
+		expect(baselinesBefore.deliverySampleCount).toBe(4);
+		expect(baselinesAfter.deliverySampleCount).toBe(5);
+
+		const scoredBefore = scoreContributionCandidate(targetBefore, 10, baselinesBefore);
+		const scoredAfter = scoreContributionCandidate(targetAfter, 10, baselinesAfter);
+		expect(scoredAfter.cisRaw).toBeGreaterThanOrEqual(scoredBefore.cisRaw);
+	});
+
+	it('does not clear a newer pinned candidate absent from an older polish snapshot, and handles JSON null AI responses without throwing', async () => {
+		const candA = makeCandidate({
+			candidateId: 'cand-a-older',
+			effectiveVv: 15,
+			costUsd: 0.4,
+			effortTitle: 'Older Effort A',
+			timestampMs: nowMs - 10_000,
+		});
+		const candB = makeCandidate({
+			candidateId: 'cand-b-newer-pin',
+			effectiveVv: 12,
+			costUsd: 0.3,
+			effortTitle: 'Newer Pinned Effort B',
+			timestampMs: nowMs - 5_000,
+		});
+		const olderSnapshot: UnifiedPersonaResult = {
+			personaId: 'neckbeard',
+			provenanceSources: ['crew_ledger'],
+			auditedMetrics: {} as UnifiedPersonaResult['auditedMetrics'],
+			gateLedgerBadge: 'BULLETPROOF',
+			candidates: [candA],
+			recentEfforts: [],
+			unverifiedEvents: [],
+		};
+		const fresherSnapshot: UnifiedPersonaResult = {
+			...olderSnapshot,
+			candidates: [candA, candB],
+		};
+
+		let releasePolish!: () => void;
+		let markStarted!: () => void;
+		const startedPromise = new Promise<void>((resolve) => {
+			markStarted = resolve;
+		});
+		const gatePromise = new Promise<void>((resolve) => {
+			releasePolish = resolve;
+		});
+
+		const engine = new CrewSpotlightEngine({
+			cacheDb,
+			synthesizer: {
+				resolveAgent: () => ({ id: 'claude-code', noToolsArgs: ['--tools', ''] }),
+				groom: async () => {
+					markStarted();
+					await gatePromise;
+					return JSON.stringify({
+						title: 'Polished Older A 15.0 VV',
+						summary: 'Delivered 15.0 VV for $0.40 on Older Effort A.',
+						whyItMattered: 'Solid work with 0 retries.',
+						citedReceiptIds: ['cand-a-older'],
+					});
+				},
+			},
+		});
+
+		// Call A starts with older snapshot containing only [candA]
+		const pendingA = engine.computeHighlight(olderSnapshot, {
+			personaId: 'neckbeard',
+			horizon: 'day',
+			allowAiPolish: true,
+			nowMs,
+		});
+		await startedPromise;
+
+		// User pins newer candidate B (which is NOT present in olderSnapshot!)
+		engine.pinHighlight('neckbeard', 'day', 'cand-b-newer-pin', { nowMs });
+
+		// Release obsolete polish A; retry MUST NOT overwrite pinned=false onto the cache row
+		releasePolish();
+		await pendingA;
+
+		// Next fresh dossier with fresherSnapshot MUST still see candB pinned!
+		const fresh = await engine.computeHighlight(fresherSnapshot, {
+			personaId: 'neckbeard',
+			horizon: 'day',
+			allowAiPolish: false,
+			nowMs,
+		});
+		expect(fresh.pinned).toBe(true);
+		expect(fresh.pinnedCandidateId).toBe('cand-b-newer-pin');
+		expect(fresh.candidateId).toBe('cand-b-newer-pin');
+
+		// Provider returning JSON literal "null" falls back cleanly to deterministic highlight without throwing
+		const nullEngine = new CrewSpotlightEngine({
+			cacheDb,
+			synthesizer: {
+				resolveAgent: () => ({ id: 'claude-code', noToolsArgs: ['--tools', ''] }),
+				groom: async () => 'null',
+			},
+		});
+		const nullFallback = await nullEngine.computeHighlight(fresherSnapshot, {
+			personaId: 'neckbeard',
+			horizon: 'week',
+			allowAiPolish: true,
+			nowMs,
+		});
+		expect(nullFallback.status).toBe('verified_highlight');
+		expect(nullFallback.narrativeSource).toBe('deterministic');
+		expect(nullFallback.candidateId).toBe('cand-a-older');
 	});
 
 	it('remains 100% Electron-free and dash-clean', () => {

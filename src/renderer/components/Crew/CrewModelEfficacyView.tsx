@@ -86,7 +86,10 @@ import { CrewModelCapabilityRadar } from './CrewModelCapabilityRadar';
 import { CrewModelWorkTypeTracks } from './CrewModelWorkTypeTracks';
 import { CrewModelEfficacyMatrix } from './CrewModelEfficacyMatrix';
 import { CrewModelParetoScatter } from './CrewModelParetoScatter';
-import { CrewModelOrchestrationView } from './CrewModelOrchestrationView';
+import {
+	CrewModelOrchestrationView,
+	resolveTopologyCohortCell,
+} from './CrewModelOrchestrationView';
 
 export {
 	CrewModelProviderGlyph,
@@ -1791,12 +1794,17 @@ function CellEvidenceDrawer({
 	const effectiveSingleLimit =
 		resolvedProfile.effectiveProfile.preferSingleBelowSlices ??
 		(effectivePromptWeight === 'strict' ? 1 : undefined);
+	const cohortFallback =
+		bucketId !== 'ALL' ? resolveTopologyCohortCell(report, modelKey, bucketId) : null;
 	const cell: CrewModelWorkCell | null =
 		bucketId === 'ALL'
 			? (modelSummary?.overall ?? null)
-			: (report?.cells[`${modelKey}||${bucketId}`] ?? null);
+			: (report?.cells[`${modelKey}||${bucketId}`] ?? cohortFallback?.cell ?? null);
 	const bucketMeta = report?.buckets.find((b) => b.id === bucketId) ?? null;
-	const bucketLabel = bucketId === 'ALL' ? 'All Work Types' : (bucketMeta?.label ?? bucketId);
+	const bucketLabel =
+		bucketId === 'ALL'
+			? 'All Work Types'
+			: (bucketMeta?.label ?? cohortFallback?.label ?? bucketId);
 
 	const activeCount = cell?.inProgressCount ?? 0;
 	const isInProgressOnly = cell !== null && cell.n === 0 && activeCount > 0;

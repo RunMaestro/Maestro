@@ -1025,6 +1025,70 @@ describe('Phase 8A: Playbook Exporter & Path Containment (Floor #9)', () => {
 			'Crew Barrier Draft',
 			'Desktop Barrier Playbook',
 		]);
+
+		// 7. Reject incomplete/truncated DAG projections (nonzero nodesOmitted or edgesOmitted)
+		const truncatedNodesExport = exportCrewDagAsPlaybook({
+			taskId: 'task-pass-01',
+			dryRun: true,
+			task: makePassingTask(),
+			graph: makePassingGraph({
+				truncated: { nodesOmitted: 1, edgesOmitted: 0, stepsOmitted: 0 },
+			}),
+		});
+		expect(truncatedNodesExport.ok).toBe(false);
+		expect(truncatedNodesExport.errorCode).toBe('TASK_NOT_PASSING');
+		expect(truncatedNodesExport.error).toMatch(/incomplete|omitted/i);
+
+		const truncatedEdgesExport = exportCrewDagAsPlaybook({
+			taskId: 'task-pass-01',
+			dryRun: true,
+			task: makePassingTask(),
+			graph: makePassingGraph({
+				truncated: { nodesOmitted: 0, edgesOmitted: 2, stepsOmitted: 0 },
+			}),
+		});
+		expect(truncatedEdgesExport.ok).toBe(false);
+		expect(truncatedEdgesExport.errorCode).toBe('TASK_NOT_PASSING');
+		expect(truncatedEdgesExport.error).toMatch(/incomplete|omitted/i);
+
+		// 8. Export queued behind a lock holder and followed by deleteAll MUST NOT resurrect the record
+		let signalHold!: () => void;
+		const holdEntered = new Promise<void>((resolve) => {
+			signalHold = resolve;
+		});
+		let releaseHold!: () => void;
+		const holdBarrier = new Promise<void>((resolve) => {
+			releaseHold = resolve;
+		});
+		const holder = mutatePlaybooksForSession(userDataDir, 'sess-delete-race', async (existing) => {
+			signalHold();
+			await holdBarrier;
+			return { next: existing, result: true };
+		});
+		await holdEntered;
+
+		const queuedExport = exportCrewDagAsPlaybookAsync({
+			taskId: 'task-pass-01',
+			sessionId: 'sess-delete-race',
+			playbookName: 'Should Stay Deleted',
+			targetFolder: sessionRootA,
+			userDataDir,
+			task: makePassingTask(),
+			graph: makePassingGraph(),
+			nowMs: NOW_MS + 3,
+		});
+		const queuedDeleteAll = mutatePlaybooksForSession(
+			userDataDir,
+			'sess-delete-race',
+			async () => ({ next: [], result: true })
+		);
+
+		releaseHold();
+		const [, expRes] = await Promise.all([holder, queuedExport, queuedDeleteAll]);
+		expect(expRes.ok).toBe(true);
+		// Flush microtasks/timers to verify no duplicate post-lock append runs after deleteAll
+		await new Promise((r) => setTimeout(r, 20));
+		expect(readPlaybooksForSession(userDataDir, 'sess-delete-race')).toEqual([]);
 	});
 });
 

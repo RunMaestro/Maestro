@@ -39,6 +39,7 @@ import type {
 import {
 	createPlaybookRecord,
 	createPlaybookRecordAsync,
+	createPlaybookRecordWhileLocked,
 	isStrictlyContainedPath,
 	isValidPlaybookFilename,
 	isValidPlaybookSessionId,
@@ -286,6 +287,15 @@ export function isCrewTaskEligibleForPlaybookExport(
 		return {
 			eligible: false,
 			reason: `DAG node "${badNode.displayName}" ended with status "${badNode.status}". Only passing Crew DAGs can be exported.`,
+		};
+	}
+
+	const nodesOmitted = graph.truncated?.nodesOmitted ?? 0;
+	const edgesOmitted = graph.truncated?.edgesOmitted ?? 0;
+	if (nodesOmitted > 0 || edgesOmitted > 0) {
+		return {
+			eligible: false,
+			reason: `Crew DAG projection is incomplete (${nodesOmitted} node(s) and ${edgesOmitted} edge(s) omitted). Complete, untruncated Crew DAGs are required before saving as a reusable Playbook.`,
 		};
 	}
 
@@ -1114,7 +1124,7 @@ export async function exportCrewDagAsPlaybookAsync(
 				return prepared.receipt;
 			}
 			try {
-				const record = createPlaybookRecord(
+				const record = createPlaybookRecordWhileLocked(
 					prepared.pendingRegistration.userDataDir,
 					prepared.pendingRegistration.sessionId,
 					{

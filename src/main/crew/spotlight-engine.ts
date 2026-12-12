@@ -311,20 +311,26 @@ export function scoreContributionCandidate(
 
 	if (c.billableTokens > 0) {
 		const billableM = Math.max(c.billableTokens, 1_000) / 1_000_000;
-		if (
+		if (c.effectiveVv <= 0) {
+			// Paid zero-VV contributions have zero delivery efficiency regardless of sample count,
+			// preserving strict monotonicity when a candidate transitions from 0 VV to >0 VV and
+			// activates the 5-sample delivery baseline (leverage work is scored by CIS_gate).
+			baseEffDelivery = 0;
+		} else if (
 			baselines.deliverySampleCount >= MIN_TRAILING_MEDIAN_SAMPLES &&
 			baselines.deliveryYieldMedian > 0
 		) {
-			const candDeliveryYield = Math.max(0, c.effectiveVv) / billableM;
+			const candDeliveryYield = c.effectiveVv / billableM;
 			baseEffDelivery = Math.max(
 				0,
 				Math.min(1, candDeliveryYield / baselines.deliveryYieldMedian / 2.0)
 			);
 		}
-		if (
+		if (sLeverage <= 0) {
+			baseEffLeverage = 0;
+		} else if (
 			baselines.leverageSampleCount >= MIN_TRAILING_MEDIAN_SAMPLES &&
-			baselines.leverageYieldMedian > 0 &&
-			sLeverage > 0
+			baselines.leverageYieldMedian > 0
 		) {
 			const candLeverageYield = (sLeverage * 10.0) / billableM;
 			baseEffLeverage = Math.max(
@@ -667,6 +673,14 @@ export class CrewSpotlightEngine {
 		personaData: UnifiedPersonaResult | null | undefined,
 		options: ComputeSpotlightOptions
 	): Promise<CrewContributionHighlight> {
+		return this.computeHighlightInternal(personaData, options, false);
+	}
+
+	private async computeHighlightInternal(
+		personaData: UnifiedPersonaResult | null | undefined,
+		options: ComputeSpotlightOptions,
+		skipCacheWrite: boolean
+	): Promise<CrewContributionHighlight> {
 		const nowMs = options.nowMs ?? Date.now();
 		const windowMode = options.windowMode ?? 'rolling';
 		const workspaceScope = options.workspaceScopeKey?.trim() || 'all';
@@ -756,6 +770,7 @@ export class CrewSpotlightEngine {
 
 		let pinned = false;
 		let pinnedCandidateId: string | null = null;
+		let hasUnresolvedPersistedPin = false;
 		let winner = scoredList[0];
 		let remainder = scoredList.slice(1);
 
@@ -768,6 +783,9 @@ export class CrewSpotlightEngine {
 				pinnedCandidateId = cachedRow.pinnedCandidateId;
 				winner = scoredList[pinnedIdx];
 				remainder = scoredList.filter((_, idx) => idx !== pinnedIdx);
+			} else {
+				// Preserve persisted pin state when the caller's candidate snapshot does not contain the newer pin.
+				hasUnresolvedPersistedPin = true;
 			}
 		}
 
@@ -862,50 +880,63 @@ export class CrewSpotlightEngine {
 
 		if (canUseCachedAi && cachedRow.aiNarrativeJson) {
 			try {
-				const parsed = JSON.parse(cachedRow.aiNarrativeJson) as {
-					title?: string;
-					summary?: string;
-					whyItMattered?: string;
-				};
-				if (parsed.title && parsed.summary && parsed.whyItMattered) {
-					return this.finalizeHighlight(
-						{
-							...baseHighlight,
-							title: parsed.title,
-							summary: parsed.summary,
-							whyItMattered: parsed.whyItMattered,
-							narrativeSource: 'ai_cached',
-							aiModelUsed: cachedRow.aiModelUsed,
-						},
-						sanitized,
-						winner.candidate.workspaceHash,
-						nowMs
-					);
+				const rawParsed: unknown = JSON.parse(cachedRow.aiNarrativeJson);
+				if (rawParsed && typeof rawParsed === 'object' && !Array.isArray(rawParsed)) {
+					const parsed = rawParsed as {
+						title?: unknown;
+						summary?: unknown;
+						whyItMattered?: unknown;
+					};
+					if (
+						typeof parsed.title === 'string' &&
+						parsed.title &&
+						typeof parsed.summary === 'string' &&
+						parsed.summary &&
+						typeof parsed.whyItMattered === 'string' &&
+						parsed.whyItMattered
+					) {
+						return this.finalizeHighlight(
+							{
+								...baseHighlight,
+								title: parsed.title,
+								summary: parsed.summary,
+								whyItMattered: parsed.whyItMattered,
+								narrativeSource: 'ai_cached',
+								aiModelUsed: cachedRow.aiModelUsed,
+							},
+							sanitized,
+							winner.candidate.workspaceHash,
+							nowMs
+						);
+					}
 				}
 			} catch {
 				// Fall through to Stage 1 / fresh Stage 2
 			}
 		}
 
-		// Persist Stage 1 deterministic snapshot
-		this.cacheDb.upsertHighlightCache({
-			personaId: options.personaId,
-			horizon: options.horizon,
-			windowMode,
-			workspaceScope,
-			windowKey: bounds.windowKey,
-			fingerprintHash,
-			rubricVersion: SPOTLIGHT_RUBRIC_VERSION,
-			deterministicPayloadJson: JSON.stringify(deterministicCopy),
-			aiNarrativeJson:
-				cachedRow?.fingerprintHash === fingerprintHash ? cachedRow.aiNarrativeJson : null,
-			aiModelUsed: cachedRow?.fingerprintHash === fingerprintHash ? cachedRow.aiModelUsed : null,
-			pinned,
-			pinnedCandidateId,
-			computedAtMs: nowMs,
-		});
+		// Persist Stage 1 deterministic snapshot unless this is a non-writing stale fallback
+		// or a newer persisted pin is absent from this request's candidate snapshot.
+		if (!skipCacheWrite && !hasUnresolvedPersistedPin) {
+			this.cacheDb.upsertHighlightCache({
+				personaId: options.personaId,
+				horizon: options.horizon,
+				windowMode,
+				workspaceScope,
+				windowKey: bounds.windowKey,
+				fingerprintHash,
+				rubricVersion: SPOTLIGHT_RUBRIC_VERSION,
+				deterministicPayloadJson: JSON.stringify(deterministicCopy),
+				aiNarrativeJson:
+					cachedRow?.fingerprintHash === fingerprintHash ? cachedRow.aiNarrativeJson : null,
+				aiModelUsed: cachedRow?.fingerprintHash === fingerprintHash ? cachedRow.aiModelUsed : null,
+				pinned,
+				pinnedCandidateId,
+				computedAtMs: nowMs,
+			});
+		}
 
-		if (options.allowAiPolish !== true) {
+		if (options.allowAiPolish !== true || skipCacheWrite || hasUnresolvedPersistedPin) {
 			return this.finalizeHighlight(
 				baseHighlight,
 				sanitized,
@@ -920,14 +951,25 @@ export class CrewSpotlightEngine {
 		if (existingFlight) {
 			const shared = await existingFlight;
 			if (shared.stale) {
-				return this.computeHighlight(personaData, { ...options, allowAiPolish: false });
+				// Non-writing fallback so a stale candidate snapshot never overwrites a newer pin in cacheDb.
+				return this.computeHighlightInternal(
+					personaData,
+					{ ...options, allowAiPolish: false },
+					true
+				);
 			}
-			return this.finalizeHighlight(
-				shared.highlight,
-				sanitized,
-				winner.candidate.workspaceHash,
-				nowMs
-			);
+			const mergedShared: CrewContributionHighlight =
+				shared.highlight.narrativeSource === 'ai_cached'
+					? {
+							...baseHighlight,
+							title: shared.highlight.title,
+							summary: shared.highlight.summary,
+							whyItMattered: shared.highlight.whyItMattered,
+							narrativeSource: shared.highlight.narrativeSource,
+							aiModelUsed: shared.highlight.aiModelUsed,
+						}
+					: baseHighlight;
+			return this.finalizeHighlight(mergedShared, sanitized, winner.candidate.workspaceHash, nowMs);
 		}
 
 		const promise = this.runStage2AiPolish(
@@ -944,7 +986,12 @@ export class CrewSpotlightEngine {
 		try {
 			const result = await promise;
 			if (result.stale) {
-				return this.computeHighlight(personaData, { ...options, allowAiPolish: false });
+				// Non-writing fallback so a stale candidate snapshot never overwrites a newer pin in cacheDb.
+				return this.computeHighlightInternal(
+					personaData,
+					{ ...options, allowAiPolish: false },
+					true
+				);
 			}
 			return this.finalizeHighlight(
 				result.highlight,
@@ -1012,7 +1059,11 @@ export class CrewSpotlightEngine {
 		let parsed: Record<string, unknown>;
 		try {
 			const jsonMatch = aiOut.text.match(/\{[\s\S]*\}/);
-			parsed = JSON.parse(jsonMatch ? jsonMatch[0] : aiOut.text) as Record<string, unknown>;
+			const rawParsed: unknown = JSON.parse(jsonMatch ? jsonMatch[0] : aiOut.text);
+			if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
+				return { highlight: base, stale: isSelectionStale() };
+			}
+			parsed = rawParsed as Record<string, unknown>;
 		} catch {
 			return { highlight: base, stale: isSelectionStale() };
 		}

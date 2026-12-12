@@ -111,4 +111,42 @@ describe('Crew handleResolver', () => {
 			})
 		).toBe('neckbeard');
 	});
+
+	it('requires positive verifier evidence before reversing post direction to verifier_review', () => {
+		const unrosteredBoard = {
+			slug: 'no-roster',
+			roster: [],
+			briefs: {},
+		};
+		const classified = classifyBoardPostForTelemetry(unrosteredBoard, {
+			postNumber: 1,
+			from: 'neckbeard',
+			to: 'hipster',
+			verdict: 'pass',
+		});
+		expect(classified.kind).toBe('worker_post');
+		if (classified.kind === 'worker_post') {
+			expect(classified.workerHandle).toBe('neckbeard');
+		}
+
+		// Explicit checksWorkers relationship still classifies as verifier_review
+		const explicitCheckBoard = {
+			slug: 'explicit-check',
+			roster: [],
+			briefs: {
+				neckbeard: { checksWorkers: ['hipster'] },
+			},
+		};
+		const checked = classifyBoardPostForTelemetry(explicitCheckBoard, {
+			postNumber: 2,
+			from: 'neckbeard',
+			to: 'hipster',
+			verdict: 'pass',
+		});
+		expect(checked.kind).toBe('verifier_review');
+		if (checked.kind === 'verifier_review') {
+			expect(checked.reviewerHandle).toBe('neckbeard');
+			expect(checked.workerHandle).toBe('hipster');
+		}
+	});
 });

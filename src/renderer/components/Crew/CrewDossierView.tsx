@@ -151,12 +151,35 @@ function formatLatencyMs(ms: number | null): string {
 	return formatDurationDecimal(Math.round(ms));
 }
 
+type DossierWithAuditedBadge = CrewDossier & {
+	gateLedgerBadge?: CrewGateLedgerBadge;
+	audit?: { badge?: CrewGateLedgerBadge };
+};
+
+function isValidLedgerBadge(badge: unknown): badge is CrewGateLedgerBadge {
+	return badge === 'BULLETPROOF' || badge === 'FAULT' || badge === 'UNVERIFIED';
+}
+
 function deriveLedgerBadge(dossier: CrewDossier): CrewGateLedgerBadge {
+	const audited = dossier as DossierWithAuditedBadge;
+	if (isValidLedgerBadge(audited.gateLedgerBadge)) {
+		return audited.gateLedgerBadge;
+	}
+	if (isValidLedgerBadge(audited.audit?.badge)) {
+		return audited.audit.badge;
+	}
 	const m = dossier.auditedMetrics;
-	if (m.verifiedRunsCount === 0) return 'UNVERIFIED';
-	if (m.openCriticalRisks > 0 || (m.firstPassGateRatePct !== null && m.firstPassGateRatePct < 50)) {
+	const unexcusedGateFailures =
+		m.firstPassGateEvaluatedCount > 0 &&
+		m.firstPassGateEvaluatedCount - m.firstPassGatePassedCount > m.retryChurnRunsCount;
+	if (
+		m.openCriticalRisks > 0 ||
+		unexcusedGateFailures ||
+		(m.firstPassGateRatePct !== null && m.firstPassGateRatePct < 50)
+	) {
 		return 'FAULT';
 	}
+	if (m.verifiedRunsCount === 0) return 'UNVERIFIED';
 	return 'BULLETPROOF';
 }
 

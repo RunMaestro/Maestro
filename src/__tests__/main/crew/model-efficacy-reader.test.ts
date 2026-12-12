@@ -967,14 +967,30 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 			expect(validReset.ok).toBe(true);
 			expect(validReset.removed).toBe(true);
 			expect(readUserModelProfiles(configDir).profiles['claude-opus-4-6']).toBeUndefined();
+
+			// Recreating the same key under the exact same frozen clock MUST advance updatedAt past reset
+			const recreated = writeUserModelProfilePatch(configDir, 'claude-opus-4-6', {
+				promptWeight: 'guided',
+			});
+			expect(recreated.ok).toBe(true);
+			expect(recreated.updatedAt).not.toBe(edit1.updatedAt);
+			expect(recreated.updatedAt).not.toBe(edit2.updatedAt);
+			expect(recreated.updatedAt > validReset.updatedAt).toBe(true);
+			// A stale reset referencing the pre-reset edit1 revision MUST be rejected
+			const staleUndoAfterRecreate = resetUserModelProfile(configDir, 'claude-opus-4-6', {
+				expectedUpdatedAt: edit1.updatedAt,
+			});
+			expect(staleUndoAfterRecreate.ok).toBe(false);
 		} finally {
 			vi.useRealTimers();
 		}
 	});
 
-	it('serializes cross-process profile writes via file lock, recovers stale locks, and rejects symlink locks', async () => {
+	it('serializes cross-process profile writes via file lock, recovers stale locks safely under contention, honors EACCES/deadline, and rejects symlink locks', async () => {
 		const { spawn } = await import('child_process');
+		const esbuild = await import('esbuild');
 		const lockPath = path.join(configDir, '.model-profiles.json.lock');
+		const reclaimLockPath = path.join(configDir, '.model-profiles.json.lock.reclaim');
 
 		// 1. Stale lock (old mtime + dead pid) is recovered automatically
 		fs.writeFileSync(
@@ -990,42 +1006,112 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 		});
 		expect(afterStale.ok).toBe(true);
 		expect(fs.existsSync(lockPath)).toBe(false);
+		expect(fs.existsSync(reclaimLockPath)).toBe(false);
 
-		// 2. Concurrent child processes writing distinct model keys MUST preserve all keys
-		//    (simulated via concurrent node children importing tsx/node or executing the lock protocol)
+		// Bundle model-efficacy-reader once via esbuild so multi-process child tests run
+		// deterministically without relying on an external tsx loader.
 		const readerAbsPath = path.resolve(
 			__dirname,
 			'../../../main/crew/ingestors/model-efficacy-reader.ts'
 		);
-		const modelKeys = ['claude-opus-4-6', 'gpt-5-4', 'gemini-3-1-pro', 'claude-sonnet-4-6'];
-		const runChild = (key: string) =>
-			new Promise<number>((resolveCode, reject) => {
+		const bundledReaderPath = path.join(tempRoot, 'model-efficacy-reader.bundle.cjs');
+		esbuild.buildSync({
+			entryPoints: [readerAbsPath],
+			bundle: true,
+			platform: 'node',
+			format: 'cjs',
+			outfile: bundledReaderPath,
+			external: ['better-sqlite3'],
+		});
+
+		const runChild = (key: string, weight: 'lean' | 'guided') =>
+			new Promise<{ code: number; stderr: string }>((resolveResult, reject) => {
 				const script = `
-					const { writeUserModelProfilePatch } = require(${JSON.stringify(readerAbsPath)});
-					const res = writeUserModelProfilePatch(${JSON.stringify(configDir)}, ${JSON.stringify(key)}, { promptWeight: 'guided' });
-					if (!res.ok) process.exit(2);
+					const { writeUserModelProfilePatch } = require(${JSON.stringify(bundledReaderPath)});
+					const res = writeUserModelProfilePatch(${JSON.stringify(configDir)}, ${JSON.stringify(key)}, { promptWeight: ${JSON.stringify(weight)} });
+					if (!res.ok) {
+						console.error('writeUserModelProfilePatch returned ok:false:', JSON.stringify(res));
+						process.exit(2);
+					}
 				`;
-				const child = spawn(process.execPath, ['--import', 'tsx', '-e', script], { stdio: 'pipe' });
+				const child = spawn(process.execPath, ['-e', script], {
+					stdio: ['ignore', 'pipe', 'pipe'],
+					env: {
+						...process.env,
+						NODE_PATH: path.resolve('node_modules'),
+					},
+				});
+				let stderr = '';
+				child.stderr?.on('data', (chunk: Buffer) => {
+					stderr += chunk.toString('utf8');
+				});
 				child.on('error', reject);
-				child.on('exit', (code) => resolveCode(code ?? 1));
+				child.on('exit', (code) => resolveResult({ code: code ?? 1, stderr }));
 			});
 
-		// Verify whether tsx is available; if available, run true multi-process concurrency test
-		const codes = await Promise.all(modelKeys.map((k) => runChild(k)));
-		if (codes.every((c) => c === 0)) {
-			const merged = readUserModelProfiles(configDir);
-			for (const k of modelKeys) {
-				expect(merged.profiles[k]?.promptWeight).toBe('guided');
+		// 2. Concurrent child processes writing distinct model keys MUST all succeed and preserve every key
+		const modelKeys = ['claude-opus-4-6', 'gpt-5-4', 'gemini-3-1-pro', 'claude-sonnet-4-6'];
+		const results = await Promise.all(modelKeys.map((k) => runChild(k, 'guided')));
+		for (const [idx, res] of results.entries()) {
+			expect(res.code, `child ${modelKeys[idx]} failed: ${res.stderr}`).toBe(0);
+		}
+		const merged = readUserModelProfiles(configDir);
+		for (const k of modelKeys) {
+			expect(merged.profiles[k]?.promptWeight).toBe('guided');
+		}
+		expect(fs.existsSync(lockPath)).toBe(false);
+		expect(fs.existsSync(reclaimLockPath)).toBe(false);
+
+		// 3. Two writers competing simultaneously to recover the SAME stale lock MUST NOT drop either edit
+		fs.writeFileSync(
+			lockPath,
+			JSON.stringify({
+				pid: 999999998,
+				token: 'contended-stale',
+				acquiredAtMs: Date.now() - 60_000,
+			}),
+			'utf8'
+		);
+		fs.utimesSync(lockPath, past, past);
+		const staleRaceKeys = ['openai-o3', 'deepseek-r1'];
+		const staleRaceResults = await Promise.all(staleRaceKeys.map((k) => runChild(k, 'lean')));
+		for (const [idx, res] of staleRaceResults.entries()) {
+			expect(res.code, `stale-race child ${staleRaceKeys[idx]} failed: ${res.stderr}`).toBe(0);
+		}
+		const afterRace = readUserModelProfiles(configDir);
+		expect(afterRace.profiles['openai-o3']?.promptWeight).toBe('lean');
+		expect(afterRace.profiles['deepseek-r1']?.promptWeight).toBe('lean');
+		expect(fs.existsSync(lockPath)).toBe(false);
+		expect(fs.existsSync(reclaimLockPath)).toBe(false);
+
+		// 4. Non-removable stale lock (read-only directory on non-root POSIX) fails cleanly without spinning
+		if (
+			process.platform !== 'win32' &&
+			typeof process.getuid === 'function' &&
+			process.getuid() !== 0
+		) {
+			const roConfigDir = path.join(tempRoot, 'ro-config-dir');
+			fs.mkdirSync(roConfigDir, { recursive: true });
+			const roLockPath = path.join(roConfigDir, '.model-profiles.json.lock');
+			fs.writeFileSync(
+				roLockPath,
+				JSON.stringify({ pid: 999999997, token: 'ro-stale', acquiredAtMs: Date.now() - 60_000 }),
+				'utf8'
+			);
+			fs.utimesSync(roLockPath, past, past);
+			fs.chmodSync(roConfigDir, 0o555);
+			const startMs = Date.now();
+			try {
+				expect(() =>
+					writeUserModelProfilePatch(roConfigDir, 'claude-opus-4-6', { promptWeight: 'lean' })
+				).toThrow(/EACCES|EPERM|permission|Timed out/i);
+				expect(Date.now() - startMs).toBeLessThan(2_000);
+			} finally {
+				fs.chmodSync(roConfigDir, 0o755);
 			}
-			expect(fs.existsSync(lockPath)).toBe(false);
-		} else {
-			// Fallback: verify lock cleanup on reset + symlink lock rejection
-			const resetRes = resetUserModelProfile(configDir, 'claude-opus-4-6');
-			expect(resetRes.ok).toBe(true);
-			expect(fs.existsSync(lockPath)).toBe(false);
 		}
 
-		// 3. Symlinked lock file fails closed without following the link
+		// 5. Symlinked lock file fails closed without following the link
 		const outsideTarget = path.join(tempRoot, 'outside-lock-target');
 		fs.writeFileSync(outsideTarget, 'do-not-touch', 'utf8');
 		fs.symlinkSync(outsideTarget, lockPath);
@@ -1057,5 +1143,41 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 		expect(snap.status).toBe('ok');
 		expect(snap.profiles.default?.promptWeight).toBe('strict');
 		expect(snap.profiles.default?.preferSingleBelowSlices).toBe(4);
+	});
+
+	it('never reclaims an aged model-profiles lock owned by a live PID, while reclaiming corrupt stale locks', () => {
+		const lockPath = path.join(configDir, '.model-profiles.json.lock');
+		const liveToken = 'live-profile-lock-token';
+		const past = new Date(Date.now() - 60_000);
+		fs.writeFileSync(
+			lockPath,
+			JSON.stringify({ pid: process.pid, token: liveToken, acquiredAtMs: Date.now() - 60_000 }),
+			'utf8'
+		);
+		fs.utimesSync(lockPath, past, past);
+
+		const realNow = Date.now();
+		let nowCalls = 0;
+		const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => {
+			nowCalls += 1;
+			return nowCalls <= 2 ? realNow : realNow + 10_000;
+		});
+		try {
+			expect(() =>
+				writeUserModelProfilePatch(configDir, 'claude-opus-4-6', { promptWeight: 'lean' })
+			).toThrow(/Timed out acquiring model-profiles\.json lock/i);
+		} finally {
+			nowSpy.mockRestore();
+		}
+		// Live owner's lock file MUST remain intact
+		expect(fs.existsSync(lockPath)).toBe(true);
+		expect(JSON.parse(fs.readFileSync(lockPath, 'utf8')).token).toBe(liveToken);
+
+		// Corrupt metadata past stale grace is reclaimed cleanly
+		fs.writeFileSync(lockPath, 'corrupt-lock-bytes', 'utf8');
+		fs.utimesSync(lockPath, past, past);
+		const res = writeUserModelProfilePatch(configDir, 'claude-opus-4-6', { promptWeight: 'lean' });
+		expect(res.ok).toBe(true);
+		expect(fs.existsSync(lockPath)).toBe(false);
 	});
 });

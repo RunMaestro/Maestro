@@ -350,4 +350,95 @@ describe('CrewSetupCard', () => {
 			expect(screen.getByTestId(`crew-setup-preset-${presetId}`)).toBeTruthy();
 		}
 	});
+
+	it('routes Retry after a failed Update through the Update path so persisted preset and targets are preserved', () => {
+		const onInstall = vi.fn();
+		const onUpdate = vi.fn();
+		const ready = makeReadyReadiness();
+
+		const { rerender } = render(
+			<CrewSetupCard
+				theme={mockTheme}
+				readinessOverride={ready}
+				installingOverride={false}
+				errorOverride={null}
+				onInstall={onInstall}
+				onUpdate={onUpdate}
+			/>
+		);
+
+		// User triggers Update Crew from Ready receipt
+		fireEvent.click(screen.getByTestId('crew-setup-update-btn'));
+		expect(onUpdate).toHaveBeenCalledTimes(1);
+		const initialUpdateOpts = onUpdate.mock.calls[0][0];
+
+		// Update fails validation and transitions card to error branch with ready === false
+		rerender(
+			<CrewSetupCard
+				theme={mockTheme}
+				readinessOverride={makeMissingReadiness()}
+				installingOverride={false}
+				errorOverride="Post-update validation failed"
+				onInstall={onInstall}
+				onUpdate={onUpdate}
+			/>
+		);
+
+		const retryBtn = screen.getByTestId('crew-setup-retry-btn');
+		expect(retryBtn.textContent).toContain('Retry Update');
+		fireEvent.click(retryBtn);
+
+		// Retry must invoke onUpdate with the same update options, never onInstall with preset 'all'
+		expect(onUpdate).toHaveBeenCalledTimes(2);
+		expect(onUpdate).toHaveBeenLastCalledWith(initialUpdateOpts);
+		expect(onInstall).not.toHaveBeenCalled();
+	});
+
+	it('hydrates Founding 5 preset from installed readiness on repair while keeping fresh installs on all', () => {
+		const onInstall = vi.fn();
+		const founding5RepairReadiness: CrewSetupReadiness = {
+			ready: false,
+			checkedAtMs: 1_750_000_000_000,
+			hasGit: true,
+			hasNode18Plus: true,
+			nodeVersion: 'v22.10.0',
+			cliInstalled: true,
+			cliVersion: '1.2.0',
+			repoInstalled: true,
+			installedPersonaIds: ['rainmaker', 'propellerhead', 'neckbeard', 'hipster', 'edgelord'],
+			expectedPersonaCount: 5,
+			harnesses: [
+				{ harnessId: 'claude', detected: true, synced: true },
+				{ harnessId: 'codex', detected: true, synced: false },
+			],
+			antigravityDriftDetected: false,
+			ledgerDbPresent: true,
+			missingComponents: [
+				{
+					id: 'missing-harness-codex',
+					kind: 'harness',
+					label: 'codex Harness Skills Sync',
+					detail: 'Target harness codex does not have Crew persona skills synced.',
+					required: true,
+				},
+			],
+		};
+
+		render(
+			<CrewSetupCard
+				theme={mockTheme}
+				readinessOverride={founding5RepairReadiness}
+				installingOverride={false}
+				onInstall={onInstall}
+			/>
+		);
+
+		fireEvent.click(screen.getByTestId('crew-setup-install-btn'));
+		expect(onInstall).toHaveBeenCalledWith(
+			expect.objectContaining({
+				preset: 'founding-5',
+				dryRun: false,
+			})
+		);
+	});
 });

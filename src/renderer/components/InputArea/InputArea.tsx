@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useComposerVimMode } from '../../hooks/input/useComposerVimMode';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import {
@@ -47,10 +47,8 @@ import { AtMentionPopover } from './overlays/AtMentionPopover';
 import { CommandHistoryPopover } from './overlays/CommandHistoryPopover';
 import { CrewSquadDraftPicker } from '../Crew/CrewSquadDraftPicker';
 import { useCrewStore } from '../../stores/crewStore';
-import {
-	computeCrewWorkspaceHash,
-	getCachedCrewWorkspaceHash,
-} from '../../utils/crewWorkspaceHash';
+import { useResolvedCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
+import { isSessionRemote } from '../../utils/sessionHelpers';
 import { SlashCommandPopover } from './overlays/SlashCommandPopover';
 import { TabCompletionPopover } from './overlays/TabCompletionPopover';
 import type { InputAreaProps } from './types';
@@ -552,53 +550,18 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	// Keep stable memoized Crew Squad Draft extras so typing in the composer
 	// NEVER triggers ToolbarControls re-renders (preserves InputArea render budget).
 	// The selected squad's directive is attached seamlessly at send time in useInputProcessing.
+	// Key workspace resolution strictly to the session's current directory path so changing
+	// working directory never reuses a cached Crew task's workspace hash from an old checkout.
 	const crewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
 	const composerWorkspacePath = session.cwd || session.projectRoot || null;
 	const composerWorkspaceScopeKey = `${session.id}::${composerWorkspacePath ?? ''}`;
-	const composerHostWorkspaceHash = useCrewStore((s) => {
-		if (!crewEnabled) return undefined;
-		const matching = s.tasks.find(
-			(task) =>
-				task.maestroSessionId === session.id &&
-				typeof task.workspaceHash === 'string' &&
-				task.workspaceHash.trim().length > 0 &&
-				task.workspaceHash.trim() !== 'unknown-workspace'
-		);
-		return matching?.workspaceHash.trim();
+	const composerSessionIsRemote = isSessionRemote(session);
+	const { hash: resolvedComposerWorkspaceHash } = useResolvedCrewWorkspaceHash({
+		path: composerWorkspacePath,
+		isRemote: composerSessionIsRemote,
+		enabled: crewEnabled && !isTerminalMode,
 	});
-	const [composerWorkspaceHash, setComposerWorkspaceHash] = useState<string | null>(
-		() => composerHostWorkspaceHash ?? getCachedCrewWorkspaceHash(composerWorkspacePath) ?? null
-	);
-
-	useEffect(() => {
-		if (!crewEnabled || isTerminalMode) {
-			setComposerWorkspaceHash(null);
-			return;
-		}
-		if (composerHostWorkspaceHash) {
-			setComposerWorkspaceHash(composerHostWorkspaceHash);
-			return;
-		}
-		if (!composerWorkspacePath) {
-			setComposerWorkspaceHash(null);
-			return;
-		}
-		const cached = getCachedCrewWorkspaceHash(composerWorkspacePath);
-		if (cached) {
-			setComposerWorkspaceHash(cached);
-			return;
-		}
-		setComposerWorkspaceHash(null);
-		let cancelled = false;
-		void computeCrewWorkspaceHash(composerWorkspacePath).then((hash) => {
-			if (!cancelled) {
-				setComposerWorkspaceHash(hash ?? null);
-			}
-		});
-		return () => {
-			cancelled = true;
-		};
-	}, [crewEnabled, isTerminalMode, composerHostWorkspaceHash, composerWorkspacePath]);
+	const composerWorkspaceHash = resolvedComposerWorkspaceHash ?? null;
 
 	// Invalidate any stale or in-flight composer squad draft when the session or workspace changes.
 	const prevComposerScopeRef = useRef<string>(composerWorkspaceScopeKey);

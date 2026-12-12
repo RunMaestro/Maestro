@@ -618,6 +618,136 @@ describe('diff-attribution.ts (CP-08-01)', () => {
 			);
 			expect(sanitizedRes.files['src/shared/secret.ts'].commitSubject).toBe('[REDACTED_SUBJECT]');
 		});
+
+		it('does not attach unlinked effort-wide release SHAs to unrelated accepted stats while preserving linked release matches', async () => {
+			const wsHash = 'ws-release-scope';
+			const commitSha = 'aabbccdd11223344556677889900aabbccdd1122';
+			const board = makeBoard({
+				plan: {
+					slug: 'rel-scope-mob',
+					title: 'Release Scope Mob',
+					wavesCount: 1,
+					slices: [
+						{
+							sliceId: 'slice-auth',
+							personaId: 'neckbeard',
+							handle: 'nb-auth',
+							ownedPaths: ['src/auth/login.ts'],
+							checkerHandle: 'edgelord',
+						},
+					],
+				},
+			});
+
+			// Unlinked Release B mentions commitSha, while stat 77 is for an unrelated run/slice with no path or SHA
+			const unlinkedLedger = makeLedger(wsHash, {
+				runs: [
+					{
+						runId: 'run-unrelated-99',
+						effortId: 'eff-1',
+						personaId: 'neckbeard',
+						harnessType: 'claude',
+						harnessSessionRef: null,
+						sliceId: 'slice-other',
+						status: 'completed',
+						startedAtMs: 1_700_000_010_000,
+						endedAtMs: 1_700_000_020_000,
+						exitCode: 0,
+						workflowMode: 'standard',
+					},
+				],
+				personaRunStats: [
+					{
+						statId: 77,
+						idempotencyKey: 'stat-77',
+						effortId: 'eff-1',
+						runId: 'run-unrelated-99',
+						personaId: 'neckbeard',
+						harnessType: 'claude',
+						milestoneId: 'v0.9.0',
+						currentFocus: 'Unrelated billing cleanup',
+						sliceId: 'slice-other',
+						workflowMode: 'standard',
+						tokensInput: 1000,
+						tokensOutput: 200,
+						tokensCacheRead: 0,
+						tokensCacheWrite: 0,
+						costUsd: 0.05,
+						cacheSavingsUsd: 0,
+						durationMs: 1000,
+						latencyP95Ms: null,
+						rawVerifiedValueVv: 3,
+						effectiveVerifiedValueVv: 3,
+						acceptedBy: 'rainmaker',
+						gatePassed: true,
+						isRetryChurn: false,
+						bloatCutUsd: 0,
+						slicesVerified: 1,
+						frictionRemoved: 0,
+						vectorsBlocked: 0,
+						openCriticalRisks: 0,
+						createdAtMs: 1_700_000_030_000,
+					},
+				],
+				effortReleases: [
+					{
+						releaseId: 'rel-b',
+						effortId: 'eff-1',
+						versionLabel: 'v2.0.0',
+						targetSurface: 'prod',
+						verdict: 'verified',
+						vibesSealVerified: true,
+						vvShipped: 10,
+						notes: `Shipped commit ${commitSha} for auth rework`,
+						createdAtMs: 1_700_000_050_000,
+					},
+				],
+			});
+
+			const unlinkedRes = await resolveDiffAttribution({
+				workspaceHash: wsHash,
+				files: ['src/auth/login.ts'],
+				boards: [board],
+				ledger: unlinkedLedger,
+				gitLogEntries: [
+					{
+						commitSha,
+						timestampMs: 1_700_000_045_000,
+						subject: 'Auth rework',
+						rawCrewTrailers: [],
+						files: ['src/auth/login.ts'],
+					},
+				],
+			});
+			expect(unlinkedRes.files['src/auth/login.ts'].provenance).toBe('board_slice');
+
+			// When the release explicitly links to the stat's runId/sliceId, it DOES qualify for ledger_verified
+			const linkedLedger = makeLedger(wsHash, {
+				...unlinkedLedger,
+				effortReleases: [
+					{
+						...unlinkedLedger.effortReleases[0],
+						notes: `Shipped commit ${commitSha} from run-unrelated-99`,
+					},
+				],
+			});
+			const linkedRes = await resolveDiffAttribution({
+				workspaceHash: wsHash,
+				files: ['src/auth/login.ts'],
+				boards: [board],
+				ledger: linkedLedger,
+				gitLogEntries: [
+					{
+						commitSha,
+						timestampMs: 1_700_000_045_000,
+						subject: 'Auth rework',
+						rawCrewTrailers: [],
+						files: ['src/auth/login.ts'],
+					},
+				],
+			});
+			expect(linkedRes.files['src/auth/login.ts'].provenance).toBe('ledger_verified');
+		});
 	});
 
 	describe('Caps, XSS/50KB trailer hardening & option injection safety', () => {
@@ -734,15 +864,27 @@ describe('diff-attribution.ts (CP-08-01)', () => {
 		});
 
 		it('rejects leaf and intermediate symlink escapes outside repoRoot', () => {
+			const tryLink = (target: string, linkPath: string, type?: fs.symlink.Type): boolean => {
+				try {
+					fs.symlinkSync(target, linkPath, type);
+					return true;
+				} catch (err) {
+					const code = (err as NodeJS.ErrnoException)?.code;
+					if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES')) {
+						return false;
+					}
+					throw err;
+				}
+			};
 			const leafLink = path.join(tempRoot, 'src', 'core', 'escape-link.ts');
-			fs.symlinkSync(path.join(outsideRoot, 'secret.txt'), leafLink);
+			if (!tryLink(path.join(outsideRoot, 'secret.txt'), leafLink)) return;
 
 			const leafRes = resolveSafeRepoFilePath(tempRoot, 'src/core/escape-link.ts');
 			expect(leafRes.ok).toBe(false);
 			expect(leafRes.reason).toBe('symlink');
 
 			const dirLink = path.join(tempRoot, 'src', 'linked-dir');
-			fs.symlinkSync(outsideRoot, dirLink);
+			if (!tryLink(outsideRoot, dirLink, 'dir')) return;
 
 			const dirRes = resolveSafeRepoFilePath(tempRoot, 'src/linked-dir/secret.txt');
 			expect(dirRes.ok).toBe(false);

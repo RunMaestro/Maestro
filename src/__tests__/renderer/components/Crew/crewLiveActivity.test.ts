@@ -1055,4 +1055,74 @@ describe('extractSessionPromptRuns edge cases (AUDIT-04-01)', () => {
 			}
 		}
 	});
+
+	it('never leaks another hidden idle tab tagged stream events into a tab with zero stream entries while keeping legacy untagged fallback', () => {
+		const t0 = 1_750_000_000_000;
+		const visibleTabA = makeTab({
+			id: 'tab-a',
+			name: 'Tab A',
+			state: 'idle',
+			hidden: false,
+			logs: [],
+		});
+		const hiddenIdleTabB = makeTab({
+			id: 'tab-b',
+			name: 'Tab B',
+			state: 'idle',
+			hidden: true,
+			logs: [],
+		});
+		const session = makeSession([visibleTabA, hiddenIdleTabB], {
+			state: 'idle',
+			activeTabId: 'tab-a',
+		});
+
+		const taggedBuffer: ThoughtBuffer = {
+			entries: [
+				{
+					id: 'evt-b-1',
+					timestamp: t0 + 1000,
+					tabId: 'tab-b',
+					tool: {
+						name: 'Read',
+						toolCallId: 'call_b_1',
+						status: 'completed',
+						label: { verb: 'Reading', target: 'secret-from-b.ts', targetIsCode: true },
+					},
+				},
+			],
+			trimmed: false,
+		};
+
+		// Even when hiddenIdleTabB is skipped by inspectableTabs, tab-b tagged events must not appear under tab-a
+		const unified = extractSessionUnifiedToolInvocations({
+			session,
+			thoughtBuffers: { [session.id]: taggedBuffer },
+		});
+		expect(unified).toEqual([]);
+
+		// Even direct single-tab extraction must reject entries tagged for a different tabId
+		const directSingle = extractTabToolInvocations(visibleTabA, taggedBuffer, 1, 20);
+		expect(directSingle).toEqual([]);
+
+		// Legacy untagged entries (no tabId) remain supported in true single-tab sessions
+		const untaggedBuffer: ThoughtBuffer = {
+			entries: [
+				{
+					id: 'evt-legacy-1',
+					timestamp: t0 + 2000,
+					tool: {
+						name: 'Read',
+						toolCallId: 'call_legacy_1',
+						status: 'completed',
+						label: { verb: 'Reading', target: 'legacy-single-tab.ts', targetIsCode: true },
+					},
+				},
+			],
+			trimmed: false,
+		};
+		const legacySingle = extractTabToolInvocations(visibleTabA, untaggedBuffer, 1, 20);
+		expect(legacySingle).toHaveLength(1);
+		expect(legacySingle[0].target).toContain('legacy-single-tab.ts');
+	});
 });

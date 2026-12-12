@@ -5,6 +5,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
 	assertPathContainedInRoot,
+	createSafeSqliteReadSnapshot,
 	parseSafeJson,
 	readBoundedFileSync,
 	readBoundedJsonSync,
@@ -241,6 +242,34 @@ describe('Crew path-safety', () => {
 		expect(rootRes.ok).toBe(false);
 		if (!rootRes.ok) {
 			expect(rootRes.reason).toBe('symlink');
+		}
+	});
+
+	it('creates FD-pinned read snapshots without creating source sidecars and rejects symlinked sidecars at open time', () => {
+		const dbDir = path.join(tempRoot, 'snap-dir');
+		fs.mkdirSync(dbDir, { recursive: true });
+		const dbFile = path.join(dbDir, 'data.sqlite');
+		fs.writeFileSync(dbFile, 'SQLite format 3\0test-payload', 'utf8');
+
+		const snap = createSafeSqliteReadSnapshot(dbFile, { allowedRoot: tempRoot });
+		expect(snap.ok).toBe(true);
+		if (snap.ok) {
+			expect(fs.existsSync(snap.snapshotDbPath)).toBe(true);
+			expect(fs.readFileSync(snap.snapshotDbPath, 'utf8')).toBe('SQLite format 3\0test-payload');
+			expect(fs.readdirSync(dbDir).sort()).toEqual(['data.sqlite']);
+			const snapDir = path.dirname(snap.snapshotDbPath);
+			snap.cleanup();
+			expect(fs.existsSync(snapDir)).toBe(false);
+		}
+
+		// Symlinked -wal sidecar pointing outside root MUST fail closed at snapshot open time
+		const outsideFile = path.join(outsideRoot, 'outside-wal');
+		fs.writeFileSync(outsideFile, 'evil', 'utf8');
+		fs.symlinkSync(outsideFile, `${dbFile}-wal`);
+		const unsafeSnap = createSafeSqliteReadSnapshot(dbFile, { allowedRoot: tempRoot });
+		expect(unsafeSnap.ok).toBe(false);
+		if (!unsafeSnap.ok) {
+			expect(unsafeSnap.reason).toBe('sidecar_unsafe');
 		}
 	});
 });

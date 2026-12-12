@@ -71,6 +71,7 @@ function makeRun(overrides: Partial<CrewModelRunRecord> = {}): CrewModelRunRecor
 		lane: 'implement',
 		modelFallback: false,
 		workDomain: 'software-dev',
+		workspaceHash: 'ws-alpha-11111111',
 		...overrides,
 	};
 }
@@ -345,6 +346,7 @@ function buildSparseReport(): CrewModelEfficacyReport {
 		lens: 'domain',
 		groupVersions: true,
 		workspaceScope: 'current',
+		workspaceHash: 'ws-alpha-11111111',
 		dataSource: 'sqlite',
 		nowMs: Date.parse('2026-12-10T12:00:00.000Z'),
 	});
@@ -923,6 +925,7 @@ describe('CrewModelEfficacyView', () => {
 			lens: 'domain',
 			groupVersions: true,
 			workspaceScope: 'current',
+			workspaceHash: 'ws-alpha-11111111',
 			dataSource: 'sqlite',
 			nowMs: Date.parse('2026-12-10T12:00:00.000Z'),
 		});
@@ -1656,7 +1659,10 @@ describe('CrewModelEfficacyView', () => {
 	});
 
 	it('clears stale report, evidence drawer, and undo state when selected workspace changes', async () => {
-		const reportA = buildPopulatedReport({ workspaceScope: 'current' });
+		const reportA = buildPopulatedReport({
+			workspaceScope: 'current',
+			workspaceHash: 'ws-alpha-11111111',
+		});
 		const rec = reportA.recommendations[0];
 		updateModelProfileMock.mockResolvedValueOnce({
 			ok: true,
@@ -1996,6 +2002,7 @@ describe('CrewModelEfficacyView', () => {
 		const allReport = buildPopulatedReport({
 			horizon: 'all',
 			workspaceScope: 'current',
+			workspaceHash: 'ws-alpha-11111111',
 			userProfiles: {
 				'claude-sonnet-4-6': {
 					promptWeight: 'guided',
@@ -2013,12 +2020,12 @@ describe('CrewModelEfficacyView', () => {
 		// Same-filter refresh keeps report visible while loading
 		useCrewStore.setState({
 			modelEfficacy: allReport,
-			modelEfficacyFilterKey: 'all::domain::grouped::current::',
+			modelEfficacyFilterKey: 'all::domain::grouped::current::ws-alpha-11111111',
 			modelEfficacyHorizon: 'all',
 			modelEfficacyLens: 'domain',
 			modelEfficacyGroupVersions: true,
 			workspaceScope: 'current',
-			workspaceHash: undefined,
+			workspaceHash: 'ws-alpha-11111111',
 			modelEfficacyLoading: true,
 		});
 		const { rerender } = render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
@@ -2201,5 +2208,43 @@ describe('CrewModelEfficacyView', () => {
 				expectedUpdatedAt: '2026-12-12T10:00:00.000Z',
 			});
 		});
+	});
+
+	it('CrewModelOrchestrationView passes cohort bucketId on shootout marker click and keyboard activation and resolves cohort cells', async () => {
+		const { CrewModelOrchestrationView, resolveTopologyCohortCell } =
+			await import('../../../../renderer/components/Crew/CrewModelOrchestrationView');
+		const report = buildPopulatedReport();
+		const onSelectCell = vi.fn();
+
+		render(
+			<CrewModelOrchestrationView
+				report={report}
+				theme={mockTheme}
+				colorBlindMode={false}
+				onSelectCell={onSelectCell}
+				onOpenTuning={vi.fn()}
+			/>
+		);
+
+		const singlePt = screen.getByTestId('crew-models-dumbbell-pt-claude-sonnet-4-6-single');
+		const fmLeanPt = screen.getByTestId('crew-models-dumbbell-pt-claude-sonnet-4-6-fm-lean');
+
+		fireEvent.click(singlePt);
+		expect(onSelectCell).toHaveBeenLastCalledWith('claude-sonnet-4-6', 'single-freehand');
+
+		fireEvent.keyDown(fmLeanPt, { key: 'Enter' });
+		expect(onSelectCell).toHaveBeenLastCalledWith('claude-sonnet-4-6', 'flashmob-lean');
+
+		const resolvedSingle = resolveTopologyCohortCell(
+			report,
+			'claude-sonnet-4-6',
+			'single-freehand'
+		);
+		expect(resolvedSingle?.label).toBe('Single');
+		expect(resolvedSingle?.cell.bucketId).toBe('single-freehand');
+
+		const resolvedFmLean = resolveTopologyCohortCell(report, 'claude-sonnet-4-6', 'flashmob-lean');
+		expect(resolvedFmLean?.label).toBe('FlashMob-Lean');
+		expect(resolvedFmLean?.cell.bucketId).toBe('flashmob-lean');
 	});
 });

@@ -1280,4 +1280,282 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 			fileCacheDb.close();
 		}
 	});
+
+	it('fails closed when pre-dispatch timeout guard cannot be persisted, preserves output-cap overflow as unresolved, refreshes metadata after not_committed reconciliation, and coordinates concurrent bridges without dropping markers', async () => {
+		const dbFile = path.join(tmpDir, 'hardened-bridge-cache.sqlite');
+		const fileCacheDb = new CrewCacheDB(dbFile);
+		fileCacheDb.initialize();
+
+		try {
+			// 1. Pre-dispatch durable guard failure (e.g. target recovery path is a directory) fails closed WITHOUT invoking CLI
+			const blockedTimeoutPath = path.join(tmpDir, 'blocked-timeouts-dir');
+			fs.mkdirSync(blockedTimeoutPath, { recursive: true });
+			let blockedExecCalls = 0;
+			const blockedBridge = new CrewCliBridge({
+				cacheDb: fileCacheDb,
+				configDir,
+				crewBinaryPath: fakeCrewBin,
+				unresolvedTimeoutsPath: blockedTimeoutPath,
+				execRunner: async () => {
+					blockedExecCalls += 1;
+					return { exitCode: 0, stdout: '{}', stderr: '', timedOut: false, notFound: false };
+				},
+			});
+			const blockedRes = await blockedBridge.resolvePushback({
+				pushbackId: 'PB-PREGUARD-FAIL',
+				workspaceHash: 'ws-guard',
+				action: 'approve',
+				expectedStatus: 'open',
+			});
+			expect(blockedRes.ok).toBe(false);
+			expect(blockedRes.errorCode).toBe('CLI_ERROR');
+			expect(blockedRes.error).toMatch(/pre-dispatch|fail-closed/i);
+			expect(blockedExecCalls).toBe(0);
+
+			// 2. Output-cap overflow with non-zero/null exit code keeps mutation unresolved and blocks retry
+			const overflowTimeoutPath = path.join(tmpDir, 'overflow-timeouts.json');
+			let overflowCalls = 0;
+			const overflowBridge = new CrewCliBridge({
+				cacheDb: fileCacheDb,
+				configDir,
+				crewBinaryPath: fakeCrewBin,
+				unresolvedTimeoutsPath: overflowTimeoutPath,
+				execRunner: async () => {
+					overflowCalls += 1;
+					return {
+						exitCode: null,
+						stdout: 'x'.repeat(1024),
+						stderr: '',
+						timedOut: false,
+						overflowed: true,
+						notFound: false,
+						errorMessage: 'crew CLI output exceeded maxBuffer.',
+					};
+				},
+			});
+			const overflowRes = await overflowBridge.resolvePushback({
+				pushbackId: 'PB-OVERFLOW-1',
+				workspaceHash: 'ws-ovf',
+				action: 'approve',
+				expectedStatus: 'open',
+			});
+			expect(overflowRes.ok).toBe(false);
+			expect(overflowRes.error).toMatch(/unresolved/i);
+			expect(overflowBridge.hasUnresolvedTimeout('PB-OVERFLOW-1', 'ws-ovf')).toBe(true);
+			expect(fs.existsSync(overflowTimeoutPath)).toBe(true);
+
+			const retryOverflow = await overflowBridge.resolvePushback({
+				pushbackId: 'PB-OVERFLOW-1',
+				workspaceHash: 'ws-ovf',
+				action: 'approve',
+				expectedStatus: 'open',
+			});
+			expect(retryOverflow.ok).toBe(false);
+			expect(retryOverflow.errorCode).toBe('CONFLICT');
+			expect(overflowCalls).toBe(1);
+
+			// 3. Re-fetch card metadata & SafeGate policy AFTER not_committed reconciliation wait
+			const recPath = path.join(tmpDir, 'reconcile-refresh-timeouts.json');
+			let liveMeta: CrewPushbackItem = {
+				pushbackId: 'PB-RECONCILE-SHIFT',
+				personaId: 'edgelord',
+				workspaceHash: 'ws-shift',
+				effortId: 'eff-shift',
+				title: 'Initial soft warning',
+				rationale: 'Soft warning',
+				severity: 'warning',
+				safeGateHardBlock: false,
+				status: 'open',
+				createdAtMs: 1_700_000_000_000,
+				resolvedAtMs: null,
+			};
+			let shiftExecCalls = 0;
+			const shiftBridge = new CrewCliBridge({
+				cacheDb: fileCacheDb,
+				configDir,
+				crewBinaryPath: fakeCrewBin,
+				unresolvedTimeoutsPath: recPath,
+				resolvePushbackMatches: (id, ws) =>
+					id === liveMeta.pushbackId && (!ws || ws === liveMeta.workspaceHash) ? [liveMeta] : [],
+				reconcileTimeoutStatus: async () => {
+					// Simulate card being escalated to SafeGate hard-block during async reconciliation wait
+					liveMeta = { ...liveMeta, severity: 'hard-block', safeGateHardBlock: true };
+					return 'not_committed';
+				},
+				execRunner: async () => {
+					shiftExecCalls += 1;
+					if (shiftExecCalls === 1) {
+						return { exitCode: null, stdout: '', stderr: '', timedOut: true, notFound: false };
+					}
+					return { exitCode: 0, stdout: '{}', stderr: '', timedOut: false, notFound: false };
+				},
+			});
+			const firstTimeout = await shiftBridge.resolvePushback({
+				pushbackId: 'PB-RECONCILE-SHIFT',
+				workspaceHash: 'ws-shift',
+				action: 'override',
+				reason: 'Justification for warning override',
+				expectedStatus: 'open',
+			});
+			expect(firstTimeout.ok).toBe(false);
+			expect(firstTimeout.errorCode).toBe('TIMEOUT');
+			expect(shiftExecCalls).toBe(1);
+
+			// Retry reconciles as not_committed, refreshes liveMeta (now hard-block!), and MUST block override without dispatching CLI
+			const afterShift = await shiftBridge.resolvePushback({
+				pushbackId: 'PB-RECONCILE-SHIFT',
+				workspaceHash: 'ws-shift',
+				action: 'override',
+				reason: 'Justification for warning override',
+				expectedStatus: 'open',
+			});
+			expect(afterShift.ok).toBe(false);
+			expect(afterShift.errorCode).toBe('SAFEGATE_NON_OVERRIDABLE');
+			expect(shiftExecCalls).toBe(1);
+
+			// 4. Two concurrent bridges with SEPARATE write queues sharing the same configDir/timeouts file
+			//    must preserve BOTH timeout markers when each times out on a different card.
+			const sharedTimeoutsPath = path.join(tmpDir, 'concurrent-bridges-timeouts.json');
+			const timeoutExec: CrewCliExecRunner = async () => ({
+				exitCode: null,
+				stdout: '',
+				stderr: '',
+				timedOut: true,
+				notFound: false,
+				errorMessage: 'Timed out',
+			});
+			const bridgeA = new CrewCliBridge({
+				cacheDb: fileCacheDb,
+				configDir,
+				crewBinaryPath: fakeCrewBin,
+				unresolvedTimeoutsPath: sharedTimeoutsPath,
+				execRunner: timeoutExec,
+			});
+			const bridgeB = new CrewCliBridge({
+				cacheDb: fileCacheDb,
+				configDir,
+				crewBinaryPath: fakeCrewBin,
+				unresolvedTimeoutsPath: sharedTimeoutsPath,
+				execRunner: timeoutExec,
+			});
+			const [resA, resB] = await Promise.all([
+				bridgeA.resolvePushback({
+					pushbackId: 'PB-CONC-1',
+					workspaceHash: 'ws-shared',
+					action: 'approve',
+					expectedStatus: 'open',
+				}),
+				bridgeB.resolvePushback({
+					pushbackId: 'PB-CONC-2',
+					workspaceHash: 'ws-shared',
+					action: 'approve',
+					expectedStatus: 'open',
+				}),
+			]);
+			expect(resA.errorCode).toBe('TIMEOUT');
+			expect(resB.errorCode).toBe('TIMEOUT');
+
+			const bridgeC = new CrewCliBridge({
+				cacheDb: fileCacheDb,
+				configDir,
+				crewBinaryPath: fakeCrewBin,
+				unresolvedTimeoutsPath: sharedTimeoutsPath,
+				execRunner: timeoutExec,
+			});
+			expect(bridgeC.hasUnresolvedTimeout('PB-CONC-1', 'ws-shared')).toBe(true);
+			expect(bridgeC.hasUnresolvedTimeout('PB-CONC-2', 'ws-shared')).toBe(true);
+		} finally {
+			fileCacheDb.close();
+		}
+	});
+
+	it('persists a durable local non-retryable journal record before clearing the timeout marker when reconciliation returns committed', async () => {
+		const dbFile = path.join(tmpDir, 'commit-reconcile-cache.sqlite');
+		const timeoutsPath = path.join(tmpDir, 'commit-reconcile-timeouts.json');
+		const fileCacheDb = new CrewCacheDB(dbFile);
+		fileCacheDb.initialize();
+		try {
+			let execCalls = 0;
+			let reconcileCalls = 0;
+			// Local card remains 'open' (simulating external board lag after CLI commit)
+			const staleOpenCard: CrewPushbackItem = {
+				pushbackId: 'PB-COMMIT-LAG',
+				personaId: 'edgelord',
+				workspaceHash: 'ws-lag',
+				effortId: 'eff-lag',
+				title: 'Delayed board refresh',
+				rationale: 'Wait for sync',
+				severity: 'warning',
+				safeGateHardBlock: false,
+				status: 'open',
+				createdAtMs: 1_700_000_000_000,
+				resolvedAtMs: null,
+			};
+
+			const bridge1 = new CrewCliBridge({
+				cacheDb: fileCacheDb,
+				configDir,
+				crewBinaryPath: fakeCrewBin,
+				unresolvedTimeoutsPath: timeoutsPath,
+				resolvePushbackMatches: (id, ws) =>
+					id === staleOpenCard.pushbackId && (!ws || ws === staleOpenCard.workspaceHash)
+						? [staleOpenCard]
+						: [],
+				reconcileTimeoutStatus: async () => {
+					reconcileCalls += 1;
+					return 'committed';
+				},
+				execRunner: async () => {
+					execCalls += 1;
+					return { exitCode: null, stdout: '', stderr: '', timedOut: true, notFound: false };
+				},
+			});
+
+			// 1. First attempt times out -> marker persisted
+			const firstRes = await bridge1.resolvePushback({
+				pushbackId: 'PB-COMMIT-LAG',
+				workspaceHash: 'ws-lag',
+				action: 'approve',
+				expectedStatus: 'open',
+			});
+			expect(firstRes.errorCode).toBe('TIMEOUT');
+			expect(execCalls).toBe(1);
+			expect(bridge1.hasUnresolvedTimeout('PB-COMMIT-LAG', 'ws-lag')).toBe(true);
+
+			// 2. Reconciliation confirms 'committed' while local card is still open:
+			//    MUST write durable local journal record BEFORE clearing timeout marker
+			const recRes = await bridge1.reconcileUnresolvedTimeout('PB-COMMIT-LAG', undefined, 'ws-lag');
+			expect(recRes.status).toBe('confirmed_committed');
+			expect(reconcileCalls).toBe(1);
+			expect(bridge1.hasUnresolvedTimeout('PB-COMMIT-LAG', 'ws-lag')).toBe(false);
+			expect(fileCacheDb.getLatestDecisionForPushback('PB-COMMIT-LAG', 'ws-lag')).not.toBeNull();
+
+			// 3. Subsequent retry from a fresh bridge (before external board refreshes) MUST return CONFLICT without re-dispatching
+			const bridge2 = new CrewCliBridge({
+				cacheDb: fileCacheDb,
+				configDir,
+				crewBinaryPath: fakeCrewBin,
+				unresolvedTimeoutsPath: timeoutsPath,
+				resolvePushbackMatches: (id, ws) =>
+					id === staleOpenCard.pushbackId && (!ws || ws === staleOpenCard.workspaceHash)
+						? [staleOpenCard]
+						: [],
+				execRunner: async () => {
+					execCalls += 1;
+					return { exitCode: 0, stdout: '{}', stderr: '', timedOut: false, notFound: false };
+				},
+			});
+			const retryRes = await bridge2.resolvePushback({
+				pushbackId: 'PB-COMMIT-LAG',
+				workspaceHash: 'ws-lag',
+				action: 'approve',
+				expectedStatus: 'open',
+			});
+			expect(retryRes.ok).toBe(false);
+			expect(retryRes.errorCode).toBe('CONFLICT');
+			expect(execCalls).toBe(1);
+		} finally {
+			fileCacheDb.close();
+		}
+	});
 });

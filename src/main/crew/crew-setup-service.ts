@@ -201,6 +201,89 @@ export interface CrewSetupServiceOptions {
 	runChaosDrill?: () => Promise<CrewChaosDrillReport> | CrewChaosDrillReport;
 	/** Optional timestamp provider for deterministic tests. */
 	now?: () => number;
+	/** Optional platform override for deterministic cross-platform tests. */
+	platform?: NodeJS.Platform;
+}
+
+type PersistSetupStateResult =
+	| { status: 'disabled' }
+	| { status: 'saved' }
+	| { status: 'failed'; reason: string };
+
+const WINDOWS_CMD_SHIM_MAX_BYTES = 4096;
+
+function resolveWindowsCmdShimTarget(
+	cmdPath: string
+):
+	| { ok: true; command: string; prefixArgs: string[] }
+	| { ok: false; reason: 'missing' | 'symlink' | 'invalid_shim' } {
+	let st: fs.Stats;
+	try {
+		st = fs.lstatSync(cmdPath);
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException | null)?.code;
+		return { ok: false, reason: code === 'ENOENT' ? 'missing' : 'invalid_shim' };
+	}
+	if (st.isSymbolicLink()) {
+		return { ok: false, reason: 'symlink' };
+	}
+	if (!st.isFile() || st.size <= 0 || st.size > WINDOWS_CMD_SHIM_MAX_BYTES) {
+		return { ok: false, reason: 'invalid_shim' };
+	}
+	let raw: string;
+	try {
+		raw = fs.readFileSync(cmdPath, 'utf8');
+	} catch {
+		return { ok: false, reason: 'invalid_shim' };
+	}
+	const lines = raw
+		.split(/\r?\n/)
+		.map((l) => l.trim())
+		.filter((l) => l.length > 0);
+	let nodeTargetLine: string | null = null;
+	for (const line of lines) {
+		const lower = line.toLowerCase();
+		if (lower === '@echo off' || lower === 'setlocal' || lower.startsWith('setlocal ')) {
+			continue;
+		}
+		if (nodeTargetLine !== null) {
+			return { ok: false, reason: 'invalid_shim' };
+		}
+		nodeTargetLine = line;
+	}
+	if (!nodeTargetLine) {
+		return { ok: false, reason: 'invalid_shim' };
+	}
+	const match = /^(?:node(?:\.exe)?)\s+"([^"\r\n\0]+)"\s+%\*$/i.exec(nodeTargetLine);
+	if (!match) {
+		return { ok: false, reason: 'invalid_shim' };
+	}
+	const rawEscaped = match[1];
+	if (/(?<!%)%(?!%)/.test(rawEscaped)) {
+		return { ok: false, reason: 'invalid_shim' };
+	}
+	const targetScript = rawEscaped.replace(/%%/g, '%');
+	if (
+		!targetScript ||
+		/[\x00-\x1f\x7f]/.test(targetScript) ||
+		(!path.isAbsolute(targetScript) && !path.win32.isAbsolute(targetScript)) ||
+		!/\.(?:js|mjs|cjs)$/i.test(targetScript)
+	) {
+		return { ok: false, reason: 'invalid_shim' };
+	}
+	try {
+		const targetStat = fs.lstatSync(targetScript);
+		if (targetStat.isSymbolicLink()) {
+			return { ok: false, reason: 'symlink' };
+		}
+		if (!targetStat.isFile()) {
+			return { ok: false, reason: 'invalid_shim' };
+		}
+		const realTarget = fs.realpathSync(targetScript);
+		return { ok: true, command: 'node', prefixArgs: [realTarget] };
+	} catch {
+		return { ok: false, reason: 'invalid_shim' };
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -967,9 +1050,16 @@ export class CrewSetupService {
 	private readonly getDetectedProviders?: () => readonly string[];
 	private readonly runChaosDrill?: () => Promise<CrewChaosDrillReport> | CrewChaosDrillReport;
 	private readonly now: () => number;
+	private readonly platform: NodeJS.Platform;
 
 	/** Single-flight mutex + AbortController for active install/update. */
 	private activeAbortController: AbortController | null = null;
+	/** Settlement promise for the active install/update, kept alive until child cleanup completes. */
+	private activeInstallPromise: Promise<void> | null = null;
+	/** True once `cancelInstall()` has been requested and the active child is winding down. */
+	private installCancelling = false;
+	/** In-memory pending targets when `persistSetupState` fails, enabling retry without reinstalling. */
+	private pendingUnsavedSetupState: PersistedCrewSetupState | null = null;
 
 	constructor(options: CrewSetupServiceOptions = {}) {
 		this.homeDir = path.resolve(options.homeDir ?? os.homedir());
@@ -989,6 +1079,7 @@ export class CrewSetupService {
 		this.getDetectedProviders = options.getDetectedProviders;
 		this.runChaosDrill = options.runChaosDrill;
 		this.now = options.now ?? (() => Date.now());
+		this.platform = options.platform ?? process.platform;
 	}
 
 	/** Path of the persisted setup target state file (or null when disabled). */
@@ -1085,31 +1176,72 @@ export class CrewSetupService {
 		};
 	}
 
-	private persistSetupState(state: PersistedCrewSetupState): void {
+	/**
+	 * Retry persisting selected setup targets from a prior install whose state-file write failed,
+	 * without re-running the installer.
+	 */
+	retryPersistSetupState(): { ok: boolean; saved: boolean; reason?: string } {
+		if (!this.pendingUnsavedSetupState) {
+			return { ok: true, saved: false };
+		}
+		const res = this.persistSetupState({
+			...this.pendingUnsavedSetupState,
+			updatedAtMs: this.now(),
+		});
+		if (res.status === 'failed') {
+			return { ok: false, saved: false, reason: res.reason };
+		}
+		this.pendingUnsavedSetupState = null;
+		return { ok: true, saved: res.status === 'saved' };
+	}
+
+	private persistSetupState(state: PersistedCrewSetupState): PersistSetupStateResult {
 		if (this.readOnly || !this.stateFilePath) {
-			return;
+			return { status: 'disabled' };
 		}
 		const targetPath = this.stateFilePath;
 		const dir = path.dirname(targetPath);
-		fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-		const realDir = fs.realpathSync(dir);
+		let realDir: string;
+		try {
+			fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+			realDir = fs.realpathSync(dir);
+		} catch (err) {
+			return {
+				status: 'failed',
+				reason: `Failed to prepare setup state directory: ${err instanceof Error ? err.message : String(err)}`,
+			};
+		}
 		const targetContained = assertPathContainedInRoot(targetPath, dir, { allowMissing: true });
 		if (!targetContained.ok) {
-			return;
+			return {
+				status: 'failed',
+				reason: `Refused unsafe setup state path (${targetContained.reason}): ${targetContained.detail}`,
+			};
 		}
 		try {
 			const st = fs.lstatSync(targetContained.realPath);
 			if (st.isSymbolicLink() || !st.isFile()) {
-				return;
+				return {
+					status: 'failed',
+					reason: 'Refused to overwrite symlinked or non-regular setup state file',
+				};
 			}
 		} catch (err) {
 			const code = (err as NodeJS.ErrnoException | null)?.code;
-			if (code !== 'ENOENT') return;
+			if (code !== 'ENOENT') {
+				return {
+					status: 'failed',
+					reason: `Unable to inspect existing setup state file: ${err instanceof Error ? err.message : String(err)}`,
+				};
+			}
 		}
 
 		const payload = Buffer.from(JSON.stringify(state, null, 2), 'utf8');
 		if (payload.length > MAX_SETUP_STATE_FILE_BYTES) {
-			return;
+			return {
+				status: 'failed',
+				reason: `Serialized setup state exceeds ${MAX_SETUP_STATE_FILE_BYTES} byte limit`,
+			};
 		}
 		const tmpPath = path.join(
 			realDir,
@@ -1143,7 +1275,8 @@ export class CrewSetupService {
 					// Best-effort permission hardening
 				}
 			}
-		} catch {
+			return { status: 'saved' };
+		} catch (err) {
 			if (fd !== null) {
 				try {
 					fs.closeSync(fd);
@@ -1156,29 +1289,46 @@ export class CrewSetupService {
 			} catch {
 				// Best-effort temp cleanup
 			}
+			return {
+				status: 'failed',
+				reason: `Failed to persist setup state file: ${err instanceof Error ? err.message : String(err)}`,
+			};
 		}
 	}
 
 	isInstallInFlight(): boolean {
-		return this.activeAbortController !== null;
+		return this.activeAbortController !== null || this.activeInstallPromise !== null;
+	}
+
+	/** True when cancellation was requested and the active setup child is still cleaning up. */
+	isInstallStopping(): boolean {
+		return this.installCancelling && this.isInstallInFlight();
+	}
+
+	/** Resolves immediately when idle, or once the in-flight setup operation and child cleanup settle. */
+	waitForInstallCleanup(): Promise<void> {
+		return this.activeInstallPromise ?? Promise.resolve();
 	}
 
 	/** Cancel any active install/update cleanly via `AbortController` (`stopAll()` safe). */
 	cancelInstall(): { cancelled: boolean } {
-		if (!this.activeAbortController) {
+		if (!this.isInstallInFlight()) {
 			return { cancelled: false };
 		}
-		this.activeAbortController.abort();
+		this.installCancelling = true;
+		this.activeAbortController?.abort();
 		return { cancelled: true };
 	}
 
 	private resolveShimPath(
 		env: NodeJS.ProcessEnv,
-		platform: NodeJS.Platform = process.platform
-	): { ok: true; command: string } | { ok: false; reason: string } {
-		// On Windows, `execFile` with `shell: false` cannot launch `.cmd` wrappers or extensionless
-		// POSIX shims directly. Prefer/require launchable native executables (`.exe`) on `win32`.
-		const shimNames = platform === 'win32' ? ['crew-flashmob.exe'] : ['crew-flashmob'];
+		platform: NodeJS.Platform = this.platform
+	): { ok: true; command: string; prefixArgs: string[] } | { ok: false; reason: string } {
+		// On Windows, `install-all.js` writes `crew-flashmob.cmd` (wrapping `node "<script>" %*`).
+		// Keep `shell: false`: support native `.exe` executables directly, and for `.cmd` shims
+		// validate the wrapper + non-symlink `.js` target and invoke via `node <target>`.
+		const shimNames =
+			platform === 'win32' ? ['crew-flashmob.exe', 'crew-flashmob.cmd'] : ['crew-flashmob'];
 		const localBinDir = path.join(this.homeDir, '.local', 'bin');
 
 		for (const name of shimNames) {
@@ -1192,9 +1342,28 @@ export class CrewSetupService {
 					reason: `Refused unsafe crew-flashmob shim (${containment.reason}): ${containment.detail}`,
 				};
 			}
+			if (platform === 'win32' && name.endsWith('.cmd')) {
+				const cmdRes = resolveWindowsCmdShimTarget(localBin);
+				if (cmdRes.ok) {
+					return cmdRes;
+				}
+				if (cmdRes.reason === 'symlink') {
+					return {
+						ok: false,
+						reason: 'Refused symlinked crew-flashmob.cmd shim or target in ~/.local/bin',
+					};
+				}
+				if (cmdRes.reason === 'invalid_shim') {
+					return {
+						ok: false,
+						reason: 'Refused invalid crew-flashmob.cmd shim in ~/.local/bin',
+					};
+				}
+				continue;
+			}
 			const checked = validateNonSymlinkBinary(localBin, platform);
 			if (checked.ok && checked.resolvedPath) {
-				return { ok: true, command: checked.resolvedPath };
+				return { ok: true, command: checked.resolvedPath, prefixArgs: [] };
 			}
 			if (checked.reason === 'symlink') {
 				return {
@@ -1210,17 +1379,32 @@ export class CrewSetupService {
 			}
 		}
 
-		// Probe absolute PATH entries for a regular non-symlink executable
+		// Probe absolute PATH entries for a regular non-symlink executable (or validated `.cmd` on win32)
 		const rawPath = env.PATH ?? env.Path ?? '';
 		const delimiter = platform === 'win32' ? ';' : ':';
 		let sawSymlinkOnPath = false;
 		for (const dir of rawPath.split(delimiter)) {
-			if (!dir || !path.isAbsolute(dir)) continue;
+			if (
+				!dir ||
+				(!path.isAbsolute(dir) && !(platform === 'win32' && path.win32.isAbsolute(dir)))
+			) {
+				continue;
+			}
 			for (const name of shimNames) {
 				const candidate = path.join(dir, name);
+				if (platform === 'win32' && name.endsWith('.cmd')) {
+					const cmdRes = resolveWindowsCmdShimTarget(candidate);
+					if (cmdRes.ok) {
+						return cmdRes;
+					}
+					if (cmdRes.reason === 'symlink') {
+						sawSymlinkOnPath = true;
+					}
+					continue;
+				}
 				const checked = validateNonSymlinkBinary(candidate, platform);
 				if (checked.ok && checked.resolvedPath) {
-					return { ok: true, command: checked.resolvedPath };
+					return { ok: true, command: checked.resolvedPath, prefixArgs: [] };
 				}
 				if (checked.reason === 'symlink') {
 					sawSymlinkOnPath = true;
@@ -1231,7 +1415,7 @@ export class CrewSetupService {
 		// Allow mocked test commandRunners to exercise readiness/validate without planting a real binary,
 		// unless an explicit symlink was encountered.
 		if (this.runCommand !== runSafeExecFile && !sawSymlinkOnPath) {
-			return { ok: true, command: 'crew-flashmob' };
+			return { ok: true, command: 'crew-flashmob', prefixArgs: [] };
 		}
 
 		return {
@@ -1341,7 +1525,7 @@ export class CrewSetupService {
 			});
 		}
 
-		// 2. Check `node >= 18` availability
+		// 2. Check standalone `node >= 18` availability (never fall back to embedded Electron Node)
 		const nodeCheck = await this.runCommand({
 			command: 'node',
 			args: ['--version'],
@@ -1351,10 +1535,8 @@ export class CrewSetupService {
 			timeoutMs: 5_000,
 		});
 		const parsedNode =
-			nodeCheck.exitCode === 0
-				? parseNodeMajor(nodeCheck.stdout)
-				: parseNodeMajor(process.versions.node ?? '');
-		const hasNode18Plus = parsedNode.major >= 18;
+			nodeCheck.exitCode === 0 ? parseNodeMajor(nodeCheck.stdout) : { major: 0, version: null };
+		const hasNode18Plus = nodeCheck.exitCode === 0 && parsedNode.major >= 18;
 		if (!hasNode18Plus) {
 			missingComponents.push({
 				id: 'prereq-node',
@@ -1365,17 +1547,18 @@ export class CrewSetupService {
 			});
 		}
 
-		// 3. Check `crew-flashmob` CLI shim (validate non-symlink binary first; try `--version`, then `--help`)
+		// 3. Check `crew-flashmob` CLI shim (validate non-symlink binary or Windows .cmd target first)
 		const persistedState = this.readPersistedSetupState();
-		const shimResolution = this.resolveShimPath(env);
-		const repoDir = this.resolveRepoDir(targetOptions?.reposDir);
+		const shimResolution = this.resolveShimPath(env, this.platform);
+		const repoDir = this.resolveRepoDir(targetOptions?.reposDir ?? persistedState?.reposDir);
 		let cliVersion: string | null = null;
 		let cliInstalled = false;
 		if (shimResolution.ok) {
 			const shimCmd = shimResolution.command;
+			const shimPrefixArgs = shimResolution.prefixArgs;
 			let cliCheck = await this.runCommand({
 				command: shimCmd,
-				args: ['--version'],
+				args: [...shimPrefixArgs, '--version'],
 				env,
 				shell: false,
 				signal: targetOptions?.signal,
@@ -1391,7 +1574,7 @@ export class CrewSetupService {
 			} else {
 				cliCheck = await this.runCommand({
 					command: shimCmd,
-					args: ['--help'],
+					args: [...shimPrefixArgs, '--help'],
 					env,
 					shell: false,
 					signal: targetOptions?.signal,
@@ -1461,12 +1644,17 @@ export class CrewSetupService {
 			});
 		}
 
-		// 6. Check per-harness sync coverage across targeted/detected providers + Antigravity 1x check
+		// 6. Check per-harness sync coverage across targeted/saved/detected providers + Antigravity 1x check
 		const detectedProviders = detectedMaestroProviders ?? this.getDetectedProviders?.() ?? [];
 		const detectedHarnesses = normalizeDetectedHarnesses(detectedProviders);
-		const requiredHarnesses = targetOptions?.targetHarnesses
-			? new Set(targetOptions.targetHarnesses.map((h) => h.trim().toLowerCase()))
-			: detectedHarnesses;
+		const requiredHarnesses =
+			targetOptions?.targetHarnesses && targetOptions.targetHarnesses.length > 0
+				? new Set(targetOptions.targetHarnesses.map((h) => h.trim().toLowerCase()))
+				: persistedState?.targetHarnesses && persistedState.targetHarnesses.length > 0
+					? new Set(persistedState.targetHarnesses.map((h) => h.trim().toLowerCase()))
+					: detectedHarnesses;
+		const effectiveAntigravityMode =
+			targetOptions?.antigravityMode ?? persistedState?.antigravityMode ?? 'skills';
 		const antigravityDriftDetected = detectAntigravity4xDrift(this.homeDir);
 
 		const harnesses: CrewHarnessSyncStatus[] = [];
@@ -1494,7 +1682,7 @@ export class CrewSetupService {
 			}
 		}
 
-		if (antigravityDriftDetected && targetOptions?.antigravityMode !== 'agents') {
+		if (antigravityDriftDetected && effectiveAntigravityMode !== 'agents') {
 			missingComponents.push({
 				id: 'antigravity-4x-drift',
 				kind: 'antigravity_drift',
@@ -1567,6 +1755,7 @@ export class CrewSetupService {
 
 		args.push(`--antigravity-mode=${antigravityMode}`);
 		args.push('--repos-dir', validatedReposDir);
+		args.push('--no-pull');
 		if (dryRun) {
 			args.push('--dry-run');
 		}
@@ -1663,8 +1852,12 @@ export class CrewSetupService {
 		opts: CrewSetupInstallOptions,
 		onProgress?: (event: CrewSetupProgressEvent) => void
 	): Promise<CrewSetupValidationReceipt> {
-		if (this.activeAbortController) {
-			throw new Error('A Crew setup operation is already in progress');
+		if (this.activeAbortController || this.activeInstallPromise) {
+			throw new Error(
+				this.installCancelling
+					? 'Previous Crew setup operation is still stopping; wait for cleanup to complete'
+					: 'A Crew setup operation is already in progress'
+			);
 		}
 
 		assertAllowedCrewOriginUrl(this.originUrl);
@@ -1697,7 +1890,13 @@ export class CrewSetupService {
 		}
 
 		const controller = new AbortController();
+		let settleActiveInstall!: () => void;
+		const activeInstallPromise = new Promise<void>((resolvePromise) => {
+			settleActiveInstall = resolvePromise;
+		});
 		this.activeAbortController = controller;
+		this.activeInstallPromise = activeInstallPromise;
+		this.installCancelling = false;
 		const logBuffer = new BoundedSetupLogBuffer();
 		const env = buildScrubbedChildEnv(process.env, { CREW_CONFIG_DIR: this.configDir });
 
@@ -1915,7 +2114,7 @@ export class CrewSetupService {
 			// Persist installed setup targets so subsequent mount probes, Re-check, and restarts
 			// validate against the exact preset/personas the user installed (e.g. Founding 5).
 			if (receipt.passed || receipt.readiness.ready) {
-				this.persistSetupState({
+				const pendingState: PersistedCrewSetupState = {
 					version: 1,
 					preset,
 					expectedPersonaIds: [...expectedPersonaIds],
@@ -1923,7 +2122,45 @@ export class CrewSetupService {
 					antigravityMode,
 					reposDir: dirValidation.resolvedPath,
 					updatedAtMs: this.now(),
-				});
+				};
+				const persistRes = this.persistSetupState(pendingState);
+				if (persistRes.status === 'failed') {
+					this.pendingUnsavedSetupState = pendingState;
+					const persistCheck: CrewSetupValidationCheck = {
+						id: 'setup_state_persist',
+						label: 'Persist Crew setup targets',
+						passed: false,
+						detail: persistRes.reason,
+					};
+					const failedReceipt: CrewSetupValidationReceipt = {
+						...receipt,
+						passed: false,
+						checks: [...receipt.checks, persistCheck],
+						readiness: {
+							...receipt.readiness,
+							ready: false,
+							missingComponents: [
+								...receipt.readiness.missingComponents,
+								{
+									id: 'setup-state-persist-failed',
+									kind: 'prereq',
+									label: 'Save Selected Setup Targets',
+									detail: persistRes.reason,
+									required: true,
+								},
+							],
+						},
+						summary: `Crew installed, but saving selected setup targets failed: ${persistRes.reason}`,
+					};
+					emit(
+						'failed',
+						100,
+						'Crew installed, but saving selected setup targets failed',
+						failedReceipt.summary
+					);
+					return failedReceipt;
+				}
+				this.pendingUnsavedSetupState = null;
 			}
 
 			emit(
@@ -1935,6 +2172,9 @@ export class CrewSetupService {
 			return receipt;
 		} finally {
 			this.activeAbortController = null;
+			this.installCancelling = false;
+			this.activeInstallPromise = null;
+			settleActiveInstall();
 		}
 	}
 
@@ -1978,8 +2218,30 @@ export class CrewSetupService {
 	): Promise<CrewSetupValidationReceipt> {
 		const validatedAtMs = this.now();
 		const env = buildScrubbedChildEnv(process.env, { CREW_CONFIG_DIR: this.configDir });
-		const shimResolution = this.resolveShimPath(env);
+		const shimResolution = this.resolveShimPath(env, this.platform);
 		const checks: CrewSetupValidationCheck[] = [];
+
+		// If a prior install failed to save selected targets, retry saving them without reinstalling.
+		let pendingPersistFailure: string | null = null;
+		if (this.pendingUnsavedSetupState) {
+			const retryRes = this.retryPersistSetupState();
+			if (!retryRes.ok) {
+				pendingPersistFailure = retryRes.reason ?? 'Failed to persist setup state file';
+				checks.push({
+					id: 'setup_state_persist',
+					label: 'Persist Crew setup targets',
+					passed: false,
+					detail: pendingPersistFailure,
+				});
+			} else if (retryRes.saved) {
+				checks.push({
+					id: 'setup_state_persist',
+					label: 'Persist Crew setup targets',
+					passed: true,
+					detail: 'Saved selected setup targets on retry',
+				});
+			}
+		}
 
 		if (!shimResolution.ok) {
 			checks.push(
@@ -2004,10 +2266,11 @@ export class CrewSetupService {
 			);
 		} else {
 			const shimCmd = shimResolution.command;
+			const shimPrefixArgs = shimResolution.prefixArgs;
 			// 1. `crew-flashmob doctor --json`
 			const doctorRes = await this.runCommand({
 				command: shimCmd,
-				args: ['doctor', '--json'],
+				args: [...shimPrefixArgs, 'doctor', '--json'],
 				env,
 				shell: false,
 				signal: options.signal,
@@ -2018,7 +2281,7 @@ export class CrewSetupService {
 			// 2. `crew-flashmob status --json`
 			const statusRes = await this.runCommand({
 				command: shimCmd,
-				args: ['status', '--json'],
+				args: [...shimPrefixArgs, 'status', '--json'],
 				env,
 				shell: false,
 				signal: options.signal,
@@ -2029,7 +2292,7 @@ export class CrewSetupService {
 			// 3. Deterministic `crew-flashmob plan --json` smoke check via valid stdin FlashmobRequest
 			const planRes = await this.runCommand({
 				command: shimCmd,
-				args: ['plan', '--json'],
+				args: [...shimPrefixArgs, 'plan', '--json'],
 				stdin: PLAN_SMOKE_REQUEST_JSON,
 				env,
 				shell: false,
@@ -2063,6 +2326,16 @@ export class CrewSetupService {
 			antigravityMode: options.antigravityMode,
 			signal: options.signal,
 		});
+		if (pendingPersistFailure) {
+			readiness.ready = false;
+			readiness.missingComponents.push({
+				id: 'setup-state-persist-failed',
+				kind: 'prereq',
+				label: 'Save Selected Setup Targets',
+				detail: pendingPersistFailure,
+				required: true,
+			});
+		}
 		const allChecksPassed = checks.every((c) => c.passed);
 		const passed = allChecksPassed && readiness.ready;
 		const passedCount = checks.filter((c) => c.passed).length;

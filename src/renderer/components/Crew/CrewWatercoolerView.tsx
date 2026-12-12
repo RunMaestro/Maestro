@@ -178,6 +178,11 @@ export function CrewWatercoolerView({
 	const [coHostId, setCoHostId] = useState<string>('none');
 	const [roastTargetId, setRoastTargetId] = useState<string>('diff');
 	const [chatDraft, setChatDraft] = useState('');
+	const [chatError, setChatError] = useState<string | null>(null);
+	const [failedChatRetry, setFailedChatRetry] = useState<{
+		overrideMessage?: string;
+		speakerOverrideId?: string;
+	} | null>(null);
 	const [kudosStamp, setKudosStamp] = useState<ManagerStampChoice>('MVP');
 	const [kudosNote, setKudosNote] = useState('');
 	const [kudosTaskId, setKudosTaskId] = useState<string>('');
@@ -236,6 +241,8 @@ export function CrewWatercoolerView({
 			setKudosSavedMessage(null);
 			setKudosErrorMessage(null);
 			setKudosSubmitting(false);
+			setChatError(null);
+			setFailedChatRetry(null);
 			const pid = nextPersonaId?.toLowerCase() ?? '';
 			const firstOwned = awardTaskOptions.find((t) =>
 				t.engagedPersonaIds.some((id) => id.toLowerCase() === pid)
@@ -324,20 +331,33 @@ export function CrewWatercoolerView({
 			speakerOverrideId && speakerOverrideId !== activePersona.id
 				? activePersona.id
 				: coHostPersona?.id;
-		if (!overrideMessage) {
-			setChatDraft('');
-		}
+		setChatError(null);
+		setFailedChatRetry(null);
 		setBusyKind('watercooler');
 		try {
 			const result = onTriggerBanter
 				? await onTriggerBanter('watercooler', speakerId, peerTargetId, message)
 				: await storeTriggerBanter('watercooler', speakerId, peerTargetId, true, message);
 			if (result) {
+				if (!overrideMessage) {
+					setChatDraft('');
+				}
 				setLatestCard(result);
 				if (onTriggerBanter) {
 					setLocalThreadExtras((prev) => [result, ...prev]);
 				}
+			} else {
+				const errMsg = onTriggerBanter
+					? 'Could not send message. Please try again.'
+					: (useCrewStore.getState().error ?? 'Could not send message. Please try again.');
+				setChatError(sanitizeBoardDisplayText(errMsg));
+				setFailedChatRetry({ overrideMessage, speakerOverrideId });
 			}
+		} catch (err) {
+			const errMsg =
+				err instanceof Error ? err.message : 'Could not send message. Please try again.';
+			setChatError(sanitizeBoardDisplayText(errMsg));
+			setFailedChatRetry({ overrideMessage, speakerOverrideId });
 		} finally {
 			setBusyKind(null);
 		}
@@ -952,7 +972,13 @@ export function CrewWatercoolerView({
 								<input
 									type="text"
 									value={chatDraft}
-									onChange={(e) => setChatDraft(e.target.value)}
+									onChange={(e) => {
+										setChatDraft(e.target.value);
+										if (chatError) {
+											setChatError(null);
+											setFailedChatRetry(null);
+										}
+									}}
 									disabled={busyKind !== null}
 									placeholder={
 										activePersona
@@ -1009,6 +1035,40 @@ export function CrewWatercoolerView({
 									</button>
 								)}
 							</form>
+
+							{chatError && (
+								<div
+									role="alert"
+									className="flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-2xs"
+									style={{
+										backgroundColor: theme.colors.bgMain,
+										borderColor: errorText,
+										color: errorText,
+									}}
+									data-testid="crew-watercooler-chat-error"
+								>
+									<span>{chatError}</span>
+									<button
+										type="button"
+										disabled={busyKind !== null}
+										onClick={() =>
+											void handleSendChat(
+												failedChatRetry?.overrideMessage,
+												failedChatRetry?.speakerOverrideId
+											)
+										}
+										className="px-2 py-0.5 rounded border text-2xs font-medium disabled:opacity-40 shrink-0"
+										style={{
+											backgroundColor: theme.colors.bgActivity,
+											borderColor: errorText,
+											color: errorText,
+										}}
+										data-testid="crew-watercooler-chat-retry"
+									>
+										Retry
+									</button>
+								</div>
+							)}
 
 							{/* Compact Quick Studio Actions Row */}
 							<div

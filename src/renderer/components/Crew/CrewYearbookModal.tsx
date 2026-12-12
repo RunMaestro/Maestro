@@ -103,6 +103,7 @@ export function CrewYearbookModal({
 	// Privacy default: `--sanitized` starts ON by default for Yearbook!
 	const [sanitized, setSanitized] = useState<boolean>(true);
 	const [includeBlooper, setIncludeBlooper] = useState<boolean>(banterEnabled);
+	const [prevIsOpen, setPrevIsOpen] = useState<boolean>(isOpen);
 
 	const waitingForCurrentWorkspace = scope === 'current' && !workspaceHash;
 	const reportRequestKey = `${mode}::${horizon}::${scope}::${scope === 'all' ? 'all' : (workspaceHash ?? '')}::${sanitized ? '1' : '0'}::${mode === 'yearbook' ? (banterEnabled && includeBlooper ? '1' : '0') : '0'}`;
@@ -130,6 +131,30 @@ export function CrewYearbookModal({
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const reqIdRef = useRef(0);
+
+	// Reset Sanitized Export back to true and clear stale output/errors on every new open session
+	// before render effects or export actions run (parent keeps CrewYearbookModal mounted).
+	if (isOpen !== prevIsOpen) {
+		setPrevIsOpen(isOpen);
+		if (isOpen) {
+			setSanitized(true);
+			setError(null);
+			setLoading(false);
+			if (!initialReview) setReviewState(null);
+			if (!initialYearbook) setYearbookState(null);
+		}
+	}
+
+	useEffect(() => {
+		if (!isOpen) {
+			reqIdRef.current += 1;
+			setSanitized(true);
+			setError(null);
+			setLoading(false);
+			if (!initialReview) setReviewState(null);
+			if (!initialYearbook) setYearbookState(null);
+		}
+	}, [isOpen, initialReview, initialYearbook]);
 
 	const loadData = useCallback(async () => {
 		const bridge = window.maestro?.crew;

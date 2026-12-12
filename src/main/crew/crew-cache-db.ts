@@ -811,7 +811,9 @@ export class CrewCacheDB {
 				ON CONFLICT(local_run_id) DO UPDATE SET
 					task_id = excluded.task_id,
 					idempotency_key = excluded.idempotency_key,
+					persona_id = excluded.persona_id,
 					enclave_id = excluded.enclave_id,
+					workspace_hash = excluded.workspace_hash,
 					workspace_label = excluded.workspace_label,
 					effort_id = excluded.effort_id,
 					effort_label = excluded.effort_label,
@@ -838,7 +840,14 @@ export class CrewCacheDB {
 					root_causes_resolved = excluded.root_causes_resolved,
 					live_glass_proofs = excluded.live_glass_proofs,
 					open_critical_risks = excluded.open_critical_risks,
-					receipts_json = excluded.receipts_json`;
+					receipts_json = excluded.receipts_json,
+					created_at_ms = excluded.created_at_ms`;
+
+	private static normalizeLedgerSourceKey(sourceKey: string | null | undefined): string | null {
+		if (typeof sourceKey !== 'string') return null;
+		const trimmed = sourceKey.trim().toLowerCase();
+		return /^[a-z0-9_-]{4,64}$/.test(trimmed) ? trimmed : null;
+	}
 
 	private static normalizeEnclaveId(enclaveId: string | null | undefined): string | null {
 		if (typeof enclaveId !== 'string') return null;
@@ -890,12 +899,27 @@ export class CrewCacheDB {
 		return runBatch(rows);
 	}
 
+	/**
+	 * Remove legacy un-namespaced Tier A rows (`tierA:<statId>` without a ledger source hash)
+	 * so upgrading to source-namespaced keys (`tierA:<sourceKey>:<statId>`) never counts prior
+	 * ledger rows twice.
+	 */
+	purgeLegacyUnscopedTierARuns(): number {
+		const res = this.database
+			.prepare(
+				"DELETE FROM crew_persona_runs_local WHERE source_tier = 'A' AND local_run_id LIKE 'tierA:%' AND local_run_id NOT LIKE 'tierA:%:%'"
+			)
+			.run();
+		return res.changes;
+	}
+
 	listLocalPersonaRuns(
 		filter: {
 			personaId?: string;
 			workspaceHash?: string;
 			enclaveId?: string | null;
 			excludeWorkspaceHashes?: ReadonlyArray<string> | ReadonlySet<string>;
+			activeLedgerSourceKey?: string | null;
 			sinceMs?: number;
 			limit?: number;
 		} = {}
@@ -909,6 +933,14 @@ export class CrewCacheDB {
 			params.push(normalizedEnclave);
 		} else {
 			conditions.push('enclave_id IS NULL');
+		}
+
+		const normalizedLedgerSource = CrewCacheDB.normalizeLedgerSourceKey(
+			filter.activeLedgerSourceKey
+		);
+		if (normalizedLedgerSource !== null) {
+			conditions.push("(source_tier <> 'A' OR local_run_id LIKE ?)");
+			params.push(`tierA:${normalizedLedgerSource}:%`);
 		}
 
 		const excludedWorkspaces = CrewCacheDB.normalizeExcludedWorkspaceHashes(
@@ -988,6 +1020,7 @@ export class CrewCacheDB {
 			workspaceHash?: string;
 			enclaveId?: string | null;
 			excludeWorkspaceHashes?: ReadonlyArray<string> | ReadonlySet<string>;
+			activeLedgerSourceKey?: string | null;
 			maxSparklinePoints?: number;
 		} = {}
 	): Record<string, CrewPersonaVvuStats> {
@@ -999,6 +1032,13 @@ export class CrewCacheDB {
 			params.push(normalizedEnclave);
 		} else {
 			conditions.push('enclave_id IS NULL');
+		}
+		const normalizedLedgerSource = CrewCacheDB.normalizeLedgerSourceKey(
+			filter.activeLedgerSourceKey
+		);
+		if (normalizedLedgerSource !== null) {
+			conditions.push("(source_tier <> 'A' OR local_run_id LIKE ?)");
+			params.push(`tierA:${normalizedLedgerSource}:%`);
 		}
 		const excludedWorkspaces = CrewCacheDB.normalizeExcludedWorkspaceHashes(
 			filter.excludeWorkspaceHashes

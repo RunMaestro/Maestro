@@ -99,6 +99,10 @@ import {
 } from '../../../renderer/utils/executionQueue';
 import { useAutoRunSteeringStore } from '../../../renderer/stores/autoRunSteeringStore';
 import { useCrewStore } from '../../../renderer/stores/crewStore';
+import {
+	clearCrewWorkspaceHashCache,
+	computeCrewWorkspaceHashSync,
+} from '../../../renderer/utils/crewWorkspaceHash';
 import type {
 	Session,
 	AITab,
@@ -6078,6 +6082,113 @@ describe('useInputProcessing', () => {
 			const queuedItem = mockProcessQueuedItemRef.current.mock.calls[0][1] as QueuedItem;
 			expect(queuedItem.command).toBe('/review');
 			expect(queuedItem.agentContext).toBeUndefined();
+		});
+
+		it('does not leak workspace A active Crew draft into a background recovery turn for workspace B', async () => {
+			clearCrewWorkspaceHashCache();
+			const tabA = createMockTab({ id: 'tab-a', state: 'idle' });
+			const tabB = createMockTab({ id: 'tab-b', state: 'busy' });
+			const sessionA = createMockSession({
+				id: 'session-ws-a',
+				cwd: '/tmp/workspace-a',
+				projectRoot: '/tmp/workspace-a',
+				state: 'idle',
+				aiTabs: [tabA],
+				activeTabId: tabA.id,
+			});
+			const sessionB = createMockSession({
+				id: 'session-ws-b',
+				cwd: '/tmp/workspace-b',
+				projectRoot: '/tmp/workspace-b',
+				state: 'busy',
+				aiTabs: [tabB],
+				activeTabId: tabB.id,
+			});
+
+			const hashA = computeCrewWorkspaceHashSync('/tmp/workspace-a')!;
+			useCrewStore.setState({
+				activeDraft: {
+					preamble: '[CREW-DRAFT preset=core-build personas=neckbeard]\nWorkspace A squad.',
+					workspaceHash: hashA,
+				} as never,
+			});
+
+			const deps = createDeps({
+				activeSession: undefined,
+				activeSessionId: sessionA.id,
+				sessionsRef: { current: [sessionA, sessionB] },
+				inputValue: 'Draft in workspace A',
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			// Background recovery sends override text pinned to workspace B
+			await act(async () => {
+				await result.current.processInput('Recover workspace B turn', {
+					sessionId: sessionB.id,
+					tabId: tabB.id,
+				});
+			});
+
+			expect(mockSetSessions).toHaveBeenCalled();
+			const updater = mockSetSessions.mock.calls[0][0];
+			const updatedSessions = updater([sessionA, sessionB]);
+			const updatedB = updatedSessions.find((s: Session) => s.id === sessionB.id);
+			expect(updatedB?.executionQueue).toHaveLength(1);
+			expect(updatedB?.executionQueue[0].agentContext).toBeUndefined();
+		});
+
+		it('uses explicit options.crewContext for non-composer sends without reading activeDraft and rejects mismatched workspace drafts on composer submits', async () => {
+			clearCrewWorkspaceHashCache();
+			const tabB = createMockTab({ id: 'tab-b-explicit', state: 'busy' });
+			const sessionB = createMockSession({
+				id: 'session-ws-b-explicit',
+				cwd: '/tmp/workspace-b-explicit',
+				projectRoot: '/tmp/workspace-b-explicit',
+				state: 'busy',
+				aiTabs: [tabB],
+				activeTabId: tabB.id,
+			});
+
+			const hashA = computeCrewWorkspaceHashSync('/tmp/workspace-a-other')!;
+			useCrewStore.setState({
+				activeDraft: {
+					preamble: '[CREW-DRAFT preset=core-build personas=neckbeard]\nWrong workspace draft.',
+					workspaceHash: hashA,
+				} as never,
+			});
+
+			const deps = createDeps({
+				activeSession: sessionB,
+				activeSessionId: sessionB.id,
+				sessionsRef: { current: [sessionB] },
+				inputValue: 'Composer send in workspace B',
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			// Composer submit in workspace B must reject activeDraft belonging to workspace A
+			await act(async () => {
+				await result.current.processInput();
+			});
+
+			expect(mockSetSessions).toHaveBeenCalled();
+			const composerUpdater = mockSetSessions.mock.calls[0][0];
+			const afterComposer = composerUpdater([sessionB]);
+			expect(afterComposer[0].executionQueue[0].agentContext).toBeUndefined();
+
+			// Explicit options.crewContext is honored for recovery/replay
+			mockSetSessions.mockClear();
+			await act(async () => {
+				await result.current.processInput('Replay prompt', {
+					sessionId: sessionB.id,
+					tabId: tabB.id,
+					crewContext: '[CREW-DRAFT explicit=true]\nExplicit context.',
+				});
+			});
+			const explicitUpdater = mockSetSessions.mock.calls[0][0];
+			const afterExplicit = explicitUpdater([sessionB]);
+			expect(afterExplicit[0].executionQueue[0].agentContext).toBe(
+				'[CREW-DRAFT explicit=true]\nExplicit context.'
+			);
 		});
 	});
 });

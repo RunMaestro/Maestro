@@ -260,7 +260,6 @@ export function computeCrewDiagramLayout(args: {
 		const padX = DAG_CANVAS_PAD_X;
 		const padY = DAG_CANVAS_PAD_Y;
 		const headerY = padY + 26;
-		const steps = graph.sequenceSteps.slice(0, MAX_VISIBLE_GRAPH_EDGES);
 		const rowGap = 58;
 
 		const visibleNodeIds = new Set(visibleNodes.map((n) => n.id));
@@ -269,15 +268,23 @@ export function computeCrewDiagramLayout(args: {
 			const lowered = nodeId.trim().toLowerCase();
 			return lowered === 'all' || lowered === 'board';
 		};
+		const isDrawableEndpoint = (nodeId: string): boolean =>
+			visibleNodeIds.has(nodeId) || isBoardEndpoint(nodeId);
 
-		const needsBoardLifeline = steps.some((step) => {
-			const fromIsBoard = isBoardEndpoint(step.fromNodeId);
-			const toIsBoard = isBoardEndpoint(step.toNodeId);
-			if (!fromIsBoard && !toIsBoard) return false;
-			const fromOk = fromIsBoard || visibleNodeIds.has(step.fromNodeId);
-			const toOk = toIsBoard || visibleNodeIds.has(step.toNodeId);
-			return fromOk && toOk;
-		});
+		// Filter to steps up to the active replay cursor (when set) with drawable endpoints,
+		// then retain the most recent MAX_VISIBLE_GRAPH_EDGES in chronological order so advancing
+		// past step 64 always keeps the selected replay step visible.
+		const eligibleSteps =
+			graph.atStep !== null
+				? graph.sequenceSteps.filter((step) => step.stepIndex <= graph.atStep!)
+				: graph.sequenceSteps;
+		const steps = eligibleSteps
+			.filter((step) => isDrawableEndpoint(step.fromNodeId) && isDrawableEndpoint(step.toNodeId))
+			.slice(-MAX_VISIBLE_GRAPH_EDGES);
+
+		const needsBoardLifeline = steps.some(
+			(step) => isBoardEndpoint(step.fromNodeId) || isBoardEndpoint(step.toNodeId)
+		);
 
 		const sequenceNodes: CrewGraphNode[] = needsBoardLifeline
 			? [
