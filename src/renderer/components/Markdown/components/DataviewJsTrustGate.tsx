@@ -114,6 +114,7 @@ function DataviewJsTrustPrompt({
 		});
 
 	const vault = root ?? 'this vault';
+	const inNote = doc.filePath !== null;
 	const problem = error ?? rootError;
 	const buttonStyle = {
 		border: `1px solid ${theme.colors.border}`,
@@ -127,6 +128,7 @@ function DataviewJsTrustPrompt({
 				<div style={{ fontSize: '0.9em' }}>
 					This DataviewJS script would read your vault ({vault}) when it runs. It runs in an
 					isolated sandbox with no access to Maestro or to files outside the vault.
+					{!inNote && ' It is in a message, not in a note you trust, so Maestro asks each time.'}
 				</div>
 				{problem && (
 					<div
@@ -146,16 +148,18 @@ function DataviewJsTrustPrompt({
 					>
 						Run once
 					</button>
-					<button
-						type="button"
-						onClick={alwaysTrust}
-						disabled={busy || root === null}
-						title={root === null ? undefined : `Run every DataviewJS block in ${root}`}
-						className="px-2 py-0.5 rounded text-xs disabled:opacity-50"
-						style={buttonStyle}
-					>
-						Always trust this vault
-					</button>
+					{inNote && (
+						<button
+							type="button"
+							onClick={alwaysTrust}
+							disabled={busy || root === null}
+							title={root === null ? undefined : `Run every DataviewJS block in ${root}`}
+							className="px-2 py-0.5 rounded text-xs disabled:opacity-50"
+							style={buttonStyle}
+						>
+							Always trust this vault
+						</button>
+					)}
 				</div>
 			</AlertCallout>
 		</div>

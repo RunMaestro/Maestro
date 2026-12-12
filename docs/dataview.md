@@ -49,7 +49,7 @@ Dataview renders wherever Maestro shows markdown that belongs to an agent:
 - **Notes:** File Preview (both the rich and the fast renderer), the Auto Run document preview, and the Document Graph preview. `this` is the note.
 - **Messages:** agent chat, queued messages, History details, Recall, Group Chat replies, the Thought Stream, Quick Chat, the memory viewer, and cadenzas. A query runs in the vault of that agent's working directory. A message is not a note, so `this` is empty there and `dv.current()` is `undefined`. The result sits in a frame with **Result** and **Source** buttons, so the query an agent shows you is one click away. A fence that is still streaming in stays code until it closes, and an inline `` `= ...` `` with no answer stays code.
 
-DataviewJS follows the same trust rules in both. In a trusted vault a script in a message runs without asking; anywhere else it shows the trust prompt first. Quick Chat and the floating cadenza window cannot run scripts and show them as code.
+A message can quote text from anywhere, so it gets less trust than your notes. A DataviewJS script in a message always waits for **Run once**, even in a trusted vault. An image from the web in the result of a message's query shows as a link, so a query cannot send vault text out in an image address. Quick Chat and the floating cadenza window cannot run scripts and show them as code.
 
 Markdown with no agent behind it stays code: release notes, Marketplace and Symphony pages, Director's Notes, and Maestro Prompts.
 

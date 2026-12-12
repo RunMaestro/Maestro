@@ -57,6 +57,7 @@ export function useDataviewJsRunPolicy(note: {
 			trustedRoots,
 			root,
 			isWebDesktop: webDesktop,
+			inNote: filePath !== null,
 		}),
 		root,
 		resolving: needsRoot && resource.loading,

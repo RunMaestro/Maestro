@@ -140,7 +140,11 @@ function RunPrompt({
 				type="button"
 				onClick={runOnce}
 				disabled={busy}
-				title="This inline DataviewJS query would read your vault when it runs, in an isolated sandbox. Run it this once, or trust the vault from a dataviewjs block or Settings."
+				title={`This inline DataviewJS query would read your vault when it runs, in an isolated sandbox. ${
+					doc.filePath === null
+						? 'It is in a message, not in a note you trust, so Maestro asks each time.'
+						: 'Run it this once, or trust the vault from a dataviewjs block or Settings.'
+				}`}
 				className="px-1 rounded disabled:opacity-50"
 				style={{
 					border: `1px solid ${theme.colors.border}`,

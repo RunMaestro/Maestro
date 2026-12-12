@@ -125,9 +125,23 @@ export function DataviewValueProvider({
 	return <DataviewValueContext.Provider value={scope}>{children}</DataviewValueContext.Provider>;
 }
 
+/**
+ * An image in a result of a query that sits in no note. Such a query can come from text an agent quoted, and it can
+ * build an image URL out of what it read from the vault: loading that image would send it out with no click. Only
+ * image data already in hand is drawn; anything else is a link, as in the DataviewJS guest (`markdownDom.ts`).
+ */
+function UnloadedImage({ src = '', alt }: { src?: string; alt?: string }) {
+	const scope = useContext(DataviewValueContext);
+	if (/^data:image\//i.test(src)) return <img src={src} alt={alt} />;
+	if (!scope) return <>{alt || src}</>;
+	const { LinkComponent } = scope;
+	return <LinkComponent href={src}>{alt || src}</LinkComponent>;
+}
+
 /** A markdown string rendered compact (inline when it is one paragraph), as Dataview does. */
 export const DataviewMarkdown = memo(function DataviewMarkdown({ text }: { text: string }) {
 	const scope = useContext(DataviewValueContext);
+	const inNote = useDataviewDocument()?.filePath !== null;
 	if (!scope || !mayContainMarkdown(text)) return <>{text}</>;
 	return (
 		<Markdown
@@ -138,6 +152,7 @@ export const DataviewMarkdown = memo(function DataviewMarkdown({ text }: { text:
 			onFileClick={scope.openReference}
 			onExternalLinkClick={openExternal}
 			extraRemarkPlugins={DATAVIEW_CELL_REMARK_PLUGINS}
+			imageRenderer={inNote ? undefined : UnloadedImage}
 		/>
 	);
 });

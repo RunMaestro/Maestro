@@ -297,6 +297,33 @@ describe('dataviewSurface', () => {
 			expect(window.maestro.dataview.query).not.toHaveBeenCalled();
 		});
 
+		it('asks before a script in a message runs, even in a trusted vault, and offers no standing trust', async () => {
+			trustEverything();
+			const { container, findByText, queryByText } = renderMessage(JS_FENCE);
+			await findByText('Run once');
+			expect(queryByText('Always trust this vault')).toBeNull();
+			expect(container.querySelector('webview')).toBeNull();
+			expect(window.maestro.dataview.jsSnapshot).not.toHaveBeenCalled();
+		});
+
+		it('never loads a remote image a query in a message built, and still does for a note', async () => {
+			const remote = 'https://example.com/x.png?leak=vault';
+			vi.mocked(window.maestro.dataview.query).mockResolvedValue({
+				...people,
+				result: { ...people.result, items: [toWireValue(`![pixel](${remote})`)] },
+			});
+			const message = renderMessage(FENCE);
+			const link = await message.findByText('pixel');
+			expect(link.closest('a')).not.toBeNull();
+			expect(message.container.querySelector('img')).toBeNull();
+
+			const inNote = renderMessage(FENCE, { filePath: '/vault/Images.md' });
+			await vi.waitFor(
+				() => expect(inNote.container.querySelector('img')?.getAttribute('src')).toBe(remote),
+				{ interval: 5 }
+			);
+		});
+
 		it('keeps scripts as code in a window that cannot host the guest', async () => {
 			trustEverything();
 			const { container } = renderMessage(JS_FENCE, { scripts: false });
