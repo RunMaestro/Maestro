@@ -28,6 +28,8 @@ import {
 	isFirstPartyPluginAvailableOn,
 	type FirstPartyEncoreFlag,
 } from '../../../shared/plugins/first-party';
+import { ompRpcSessionManager } from '../../process-manager/spawners/OmpRpcSessionManager';
+import { warmAcpSessionManager } from '../../process-manager/spawners/WarmAcpSessionManager';
 
 const LOG_CONTEXT = '[Plugins]';
 
@@ -331,7 +333,11 @@ export function registerPluginsHandlers(deps: PluginsHandlerDependencies): void 
 
 	ipcMain.handle(
 		'plugins:first-party-set-enabled',
-		async (event, flag: unknown, enabled: unknown): Promise<FirstPartyBridgeState> =>
-			wrappedFirstPartySetEnabled(event, flag, enabled)
+		async (event, flag: unknown, enabled: unknown): Promise<FirstPartyBridgeState> => {
+			if (flag === 'ompWorkbench' && enabled === false) {
+				await Promise.all([ompRpcSessionManager.closeAll(), warmAcpSessionManager.closeAll()]);
+			}
+			return wrappedFirstPartySetEnabled(event, flag, enabled);
+		}
 	);
 }

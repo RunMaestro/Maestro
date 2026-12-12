@@ -887,9 +887,9 @@ describe('turn records', () => {
 
 		it.each([
 			['sticky', ['user', 'thinking', 'tool', 'stdout']],
-			['on', ['user', 'stdout']],
-			['off', ['user', 'stdout']],
-			[undefined, ['user', 'stdout']],
+			['on', ['user', 'tool', 'stdout']],
+			['off', ['user', 'tool', 'stdout']],
+			[undefined, ['user', 'tool', 'stdout']],
 		])(
 			'writes what a %s tab keeps of the streamed thinking and tool cards (P7)',
 			(mode, sources) => {

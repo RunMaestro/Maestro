@@ -55,6 +55,11 @@ import {
 	type ThroughputGaugeSettings,
 } from '../../shared/throughputGauge';
 import {
+	OMP_WORKBENCH_SETTINGS_KEY,
+	resolveOmpWorkbenchSettings,
+	type OmpWorkbenchSettings,
+} from '../../shared/ompWorkbench';
+import {
 	DEFAULT_CUE_HISTORY_RETENTION_DAYS,
 	resolveCueHistoryRetentionDays,
 } from '../../shared/cue/retention';
@@ -516,6 +521,7 @@ export interface SettingsStoreState
 	directorNotesSettings: DirectorNotesSettings;
 	quickChatSettings: QuickChatSettings;
 	throughputGaugeSettings: ThroughputGaugeSettings;
+	ompWorkbenchSettings: OmpWorkbenchSettings;
 	cueHistoryRetentionDays: number;
 	groupCueEntries: boolean;
 	useNativeTitleBar: boolean;
@@ -656,6 +662,7 @@ export interface SettingsStoreActions
 	setQuickChatSettings: (value: QuickChatSettings) => void;
 	/** Resolves once the write lands on disk (`false` when it failed), for `maestro-cli throughput-gauge set`. */
 	setThroughputGaugeSettings: (value: ThroughputGaugeSettings) => Promise<boolean>;
+	setOmpWorkbenchSettings: (value: OmpWorkbenchSettings) => Promise<boolean>;
 	setCueHistoryRetentionDays: (value: number) => void;
 	setGroupCueEntries: (value: boolean) => void;
 	setUseNativeTitleBar: (value: boolean) => void;
@@ -755,6 +762,14 @@ export type SettingsStore = SettingsStoreState & SettingsStoreActions;
 /** Shared renderer selector for every Groups+ surface. */
 export const selectGroupsPlusEnabled = (state: SettingsStore) =>
 	state.encoreFeatures.groupsPlus === true;
+
+/**
+ * The one gate for every Studio surface that CSS alone cannot express (the
+ * empty-session greeting, pill labels, the narrow-window panel rule). The
+ * stylesheet keys off `<html data-studio>`, which `useThemeStyles` derives
+ * from this same flag.
+ */
+export const selectStudioEnabled = (state: SettingsStore) => state.encoreFeatures.studio === true;
 
 // ============================================================================
 // Auto Run watchdog helpers
@@ -933,6 +948,7 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		directorNotesSettings: DEFAULT_DIRECTOR_NOTES_SETTINGS,
 		quickChatSettings: resolveQuickChatSettings(undefined),
 		throughputGaugeSettings: resolveThroughputGaugeSettings(undefined),
+		ompWorkbenchSettings: resolveOmpWorkbenchSettings(undefined),
 		cueHistoryRetentionDays: DEFAULT_CUE_HISTORY_RETENTION_DAYS,
 		groupCueEntries: true,
 		useNativeTitleBar: isWindowsPlatform(),
@@ -1594,6 +1610,11 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		setThroughputGaugeSettings: (value) => {
 			set({ throughputGaugeSettings: value });
 			return window.maestro.settings.set(THROUGHPUT_GAUGE_SETTINGS_KEY, value);
+		},
+
+		setOmpWorkbenchSettings: (value) => {
+			set({ ompWorkbenchSettings: value });
+			return window.maestro.settings.set(OMP_WORKBENCH_SETTINGS_KEY, value);
 		},
 
 		setCueHistoryRetentionDays: (value) => {
@@ -2910,6 +2931,13 @@ export async function loadAllSettings(): Promise<void> {
 			);
 		}
 
+		// OMP Workbench settings
+		if (allSettings[OMP_WORKBENCH_SETTINGS_KEY] !== undefined) {
+			patch.ompWorkbenchSettings = resolveOmpWorkbenchSettings(
+				allSettings[OMP_WORKBENCH_SETTINGS_KEY]
+			);
+		}
+
 		hydrateWakatimeSettings(allSettings, patch);
 		// Cue history retention. A stored value that isn't a usable day count
 		// falls back to the default rather than being shown as-is: the number in
@@ -3271,6 +3299,7 @@ export function getSettingsActions() {
 		setDirectorNotesSettings: state.setDirectorNotesSettings,
 		setQuickChatSettings: state.setQuickChatSettings,
 		setThroughputGaugeSettings: state.setThroughputGaugeSettings,
+		setOmpWorkbenchSettings: state.setOmpWorkbenchSettings,
 		setWakatimeApiKey: state.setWakatimeApiKey,
 		setWakatimeEnabled: state.setWakatimeEnabled,
 		setWakatimeDetailedTracking: state.setWakatimeDetailedTracking,

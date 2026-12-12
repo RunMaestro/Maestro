@@ -1,7 +1,13 @@
 import React, { Component, ReactNode } from 'react';
 import { AlertTriangle, RefreshCw, Home } from 'lucide-react';
-import * as Sentry from '@sentry/electron/renderer';
+import { captureException } from '../utils/sentry';
 import { logger } from '../utils/logger';
+import {
+	formatUserFacingBridgeError,
+	isBridgeRecoverableReadError,
+	isBridgeTransportReady,
+	WEB_BRIDGE_STATE_EVENT,
+} from '../../shared/bridgeError';
 
 interface Props {
 	children: ReactNode;
@@ -45,6 +51,54 @@ export class ErrorBoundary extends Component<Props, State> {
 		};
 	}
 
+	private listeningForBridgeRecovery = false;
+
+	private isAutoRecoverableError(error: Error | null): boolean {
+		if (!error) return false;
+		if (isBridgeRecoverableReadError(error)) return true;
+		return /failed to fetch dynamically imported module|error loading dynamically imported module|importing a module script failed|unable to preload css/i.test(
+			error.message || ''
+		);
+	}
+
+	private handleBridgeRecovery = () => {
+		if (
+			this.state.hasError &&
+			this.isAutoRecoverableError(this.state.error) &&
+			(typeof navigator === 'undefined' || navigator.onLine !== false) &&
+			isBridgeTransportReady()
+		) {
+			this.handleReset();
+		}
+	};
+
+	componentDidUpdate(_prevProps: Props, prevState: State) {
+		const needsRecoveryListener =
+			this.state.hasError && this.isAutoRecoverableError(this.state.error);
+		if (needsRecoveryListener && !this.listeningForBridgeRecovery) {
+			this.listeningForBridgeRecovery = true;
+			window.addEventListener(WEB_BRIDGE_STATE_EVENT, this.handleBridgeRecovery);
+			window.addEventListener('online', this.handleBridgeRecovery);
+		} else if (!needsRecoveryListener && this.listeningForBridgeRecovery) {
+			this.listeningForBridgeRecovery = false;
+			window.removeEventListener(WEB_BRIDGE_STATE_EVENT, this.handleBridgeRecovery);
+			window.removeEventListener('online', this.handleBridgeRecovery);
+		}
+		if (prevState.hasError && !this.state.hasError && this.listeningForBridgeRecovery) {
+			this.listeningForBridgeRecovery = false;
+			window.removeEventListener(WEB_BRIDGE_STATE_EVENT, this.handleBridgeRecovery);
+			window.removeEventListener('online', this.handleBridgeRecovery);
+		}
+	}
+
+	componentWillUnmount() {
+		if (this.listeningForBridgeRecovery) {
+			this.listeningForBridgeRecovery = false;
+			window.removeEventListener(WEB_BRIDGE_STATE_EVENT, this.handleBridgeRecovery);
+			window.removeEventListener('online', this.handleBridgeRecovery);
+		}
+	}
+
 	componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
 		// Log error details to structured logger
 		logger.error(`React Error Boundary: ${error.message}`, 'ErrorBoundary', {
@@ -53,8 +107,8 @@ export class ErrorBoundary extends Component<Props, State> {
 			componentStack: errorInfo.componentStack,
 		});
 
-		// Report to Sentry with component stack context
-		Sentry.captureException(error, {
+		// Report to Sentry via the central wrapper so expected bridge drops are filtered.
+		captureException(error, {
 			extra: {
 				componentStack: errorInfo.componentStack,
 			},
@@ -118,7 +172,9 @@ export class ErrorBoundary extends Component<Props, State> {
 								<h2 className="text-sm font-semibold text-gray-400 mb-2">Error Details:</h2>
 								<div className="bg-gray-900 rounded p-4 overflow-auto max-h-40">
 									<pre className="text-xs text-red-300 font-mono whitespace-pre-wrap">
-										{this.state.error.toString()}
+										{isBridgeRecoverableReadError(this.state.error)
+											? formatUserFacingBridgeError(this.state.error, 'Connection interrupted.')
+											: this.state.error.toString()}
 									</pre>
 								</div>
 							</div>

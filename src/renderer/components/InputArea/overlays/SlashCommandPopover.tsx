@@ -36,11 +36,11 @@ export const SlashCommandPopover = memo(function SlashCommandPopover({
 
 	return (
 		<div
-			className="absolute bottom-full left-0 right-0 mb-2 rounded-lg overflow-hidden"
+			className="absolute bottom-full left-3 right-3 sm:left-4 sm:right-4 mb-1.5 rounded-lg overflow-hidden z-50 select-none"
 			style={elevatedSurfaceStyle(theme)}
 		>
 			<div
-				className="overflow-y-auto max-h-96 scrollbar-thin"
+				className="overflow-y-auto max-h-[max(96px,min(18rem,calc(var(--maestro-viewport-height,100dvh)-var(--maestro-top-inset,0px)-230px)))] sm:max-h-96 scrollbar-thin"
 				style={{ overscrollBehavior: 'contain' }}
 			>
 				{commands.map((cmd, idx) => (
@@ -48,7 +48,7 @@ export const SlashCommandPopover = memo(function SlashCommandPopover({
 						type="button"
 						key={cmd.command}
 						ref={(el) => (itemRefs.current[idx] = el)}
-						className={`w-full px-3 py-1 text-left transition-colors ${
+						className={`w-full px-3 min-h-[44px] sm:min-h-0 py-2 sm:py-1.5 text-left transition-colors ${
 							idx === selectedIndex ? 'font-semibold' : ''
 						}`}
 						style={{

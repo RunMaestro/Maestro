@@ -993,9 +993,10 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 			useSettingsStore.getState();
 
 		// Determine base path: use configured path or default to parent directory
+		// (handles both POSIX '/' and Windows '\' separators cleanly).
 		const basePath =
 			createWtSession.worktreeConfig?.basePath ||
-			createWtSession.cwd.replace(/\/[^/]+$/, '') + '/worktrees';
+			createWtSession.cwd.replace(/[\\/][^\\/]+$/, '') + '/worktrees';
 
 		const worktreePath = `${basePath}/${branchName}`;
 
@@ -1125,6 +1126,17 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 	const handleConfirmAndDeleteWorktreeOnDisk = useCallback(async () => {
 		const deleteWtSession = useModalStore.getState().getData('deleteWorktree')?.session ?? null;
 		if (!deleteWtSession) return;
+		// Stop running AI/terminal processes before deleting on disk (prevents Windows EBUSY locks).
+		try {
+			await window.maestro.process.kill(`${deleteWtSession.id}-ai`);
+		} catch {
+			// Best-effort process cleanup
+		}
+		try {
+			await window.maestro.process.kill(`${deleteWtSession.id}-terminal`);
+		} catch {
+			// Best-effort process cleanup
+		}
 		// Remove the session AND delete the worktree from disk
 		const result = await window.maestro.git.removeWorktree(deleteWtSession.cwd, true);
 		if (!result.success) {

@@ -211,6 +211,37 @@ export function createGitApi() {
 			error?: string;
 		}> => ipcRenderer.invoke('git:commitAll', cwd, message, sshRemoteId, remoteCwd),
 
+		stage: (
+			cwd: string,
+			paths: string[],
+			sshRemoteId?: string,
+			remoteCwd?: string
+		): Promise<{ success: boolean; error?: string }> =>
+			ipcRenderer.invoke('git:stage', cwd, paths, sshRemoteId, remoteCwd),
+
+		unstage: (
+			cwd: string,
+			paths: string[],
+			sshRemoteId?: string,
+			remoteCwd?: string
+		): Promise<{ success: boolean; error?: string }> =>
+			ipcRenderer.invoke('git:unstage', cwd, paths, sshRemoteId, remoteCwd),
+
+		revert: (
+			cwd: string,
+			paths: string[],
+			sshRemoteId?: string,
+			remoteCwd?: string
+		): Promise<{ success: boolean; error?: string }> =>
+			ipcRenderer.invoke('git:revert', cwd, paths, sshRemoteId, remoteCwd),
+
+		reviewDiff: (
+			cwd: string,
+			sshRemoteId?: string,
+			remoteCwd?: string
+		): Promise<{ stdout: string; error?: string }> =>
+			ipcRenderer.invoke('git:reviewDiff', cwd, sshRemoteId, remoteCwd),
+
 		/**
 		 * Get git diff numstat
 		 */

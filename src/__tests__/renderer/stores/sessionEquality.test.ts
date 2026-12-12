@@ -244,4 +244,32 @@ describe('mode pill fields', () => {
 			false
 		);
 	});
+
+	it('sidebar and header re-render when sessionKind, cwd, projectRoot, or pendingProviderHandoff change', () => {
+		const base = createMockSession({
+			id: 't1',
+			sessionKind: 'conversation',
+			cwd: '/repo-a',
+			projectRoot: '/repo-a',
+		});
+		expect(sidebarSessionEquality([base], [{ ...base, sessionKind: undefined }])).toBe(false);
+		expect(
+			sidebarSessionEquality([base], [{ ...base, cwd: '/repo-b', projectRoot: '/repo-b' }])
+		).toBe(false);
+		expect(activeSessionChromeEquality(base, { ...base, sessionKind: undefined })).toBe(false);
+		const withHandoff: Session = {
+			...base,
+			aiTabs: [
+				{
+					...base.aiTabs[0],
+					pendingProviderHandoff: {
+						fromProvider: 'claude-code',
+						toProvider: 'codex',
+						context: 'handoff',
+					},
+				},
+			],
+		};
+		expect(activeSessionChromeEquality(base, withHandoff)).toBe(false);
+	});
 });

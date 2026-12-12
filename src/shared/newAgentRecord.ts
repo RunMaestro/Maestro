@@ -35,6 +35,8 @@ export interface NewAgentRecordInput {
 	/** Defaults to `<cwd>/.maestro/playbooks`, the desktop's default Auto Run folder. */
 	autoRunFolderPath?: string;
 	groupId?: string;
+	/** `'conversation'` for a lightweight single-thread conversation; omitted for a long-lasting agent. */
+	sessionKind?: 'agent' | 'conversation';
 	/** Per-tab defaults from the user's settings (`defaultSaveToHistory`, `defaultShowThinking`). */
 	saveToHistory?: boolean;
 	showThinking?: ThinkingMode;
@@ -116,6 +118,7 @@ export function buildNewAgentRecord(input: NewAgentRecordInput, deps: NewAgentRe
 		tabGroups: [] as never[],
 		activeGroupId: null,
 		groupId: input.groupId,
+		...(input.sessionKind ? { sessionKind: input.sessionKind } : {}),
 		autoRunFolderPath: input.autoRunFolderPath ?? `${input.cwd}/${PLAYBOOKS_DIR}`,
 	};
 }

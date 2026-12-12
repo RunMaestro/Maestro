@@ -247,7 +247,7 @@ export function SettingsSearchInput({
 				/>
 				{!isActive && (
 					<span
-						className="pointer-events-none absolute inset-y-0 left-0 flex items-center gap-2 text-sm"
+						className="pointer-events-none absolute inset-y-0 left-0 hidden md:flex items-center gap-2 text-sm"
 						aria-hidden="true"
 					>
 						{/* Phantom placeholder text positions the kbd hint right after where the real placeholder ends. */}

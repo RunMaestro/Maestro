@@ -369,7 +369,7 @@ function ProgramCard({
 	const { loop } = program;
 	return (
 		<div
-			className="rounded px-3 py-2 flex flex-col gap-1 min-w-[12rem] flex-1"
+			className="rounded px-3 py-2.5 flex flex-col gap-1 min-w-0"
 			style={{ backgroundColor: theme.colors.bgSidebar }}
 			data-testid={`pianola-program-${program.id}`}
 		>
@@ -1159,7 +1159,8 @@ export function PianolaDashboard({
 
 	return (
 		<div
-			className="flex-1 min-h-0 overflow-y-auto scrollbar-thin px-5 py-5"
+			data-pianola-dashboard
+			className="flex-1 min-h-0 overflow-y-auto scrollbar-thin px-4 sm:px-5 py-4 sm:py-5"
 			style={{ backgroundColor: theme.colors.bgMain }}
 		>
 			<div className="max-w-[1600px] mx-auto">
@@ -1197,53 +1198,63 @@ export function PianolaDashboard({
 					/>
 				</div>
 
-				<Section
-					theme={theme}
-					icon={<ShieldQuestion className="w-3.5 h-3.5" />}
-					title="Pianola decisions"
-					count={lifecycleDecisions.length}
-					emptyLabel="No scope decisions recorded yet."
-				>
-					{lifecycleDecisions.map((record) => {
-						const life = record.lifecycle!;
-						return (
-							<div
-								key={record.id}
-								className="rounded px-3 py-2"
-								style={{ backgroundColor: theme.colors.bgSidebar }}
-							>
-								<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-									{DECISION_STATUS[life.status]} · {record.classification.topic}
-								</div>
-								<div className="text-xs" style={{ color: theme.colors.textDim }}>
-									{DECISION_ACTOR[life.nextActor]}: {life.nextAction}
-								</div>
-								{life.status === 'waiting_human' && (
-									<div className="text-sm select-text">
-										{record.classification.questionText ?? record.classification.topic} ·{' '}
-										{record.decision.reason}
+				{lifecycleDecisions.length > 0 ? (
+					<Section
+						theme={theme}
+						icon={<ShieldQuestion className="w-3.5 h-3.5" />}
+						title="Pianola decisions"
+						count={lifecycleDecisions.length}
+						emptyLabel="No scope decisions recorded yet."
+					>
+						{lifecycleDecisions.map((record) => {
+							const life = record.lifecycle!;
+							return (
+								<div
+									key={record.id}
+									className="rounded px-3 py-2"
+									style={{ backgroundColor: theme.colors.bgSidebar }}
+								>
+									<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+										{DECISION_STATUS[life.status]} · {record.classification.topic}
 									</div>
-								)}
-								{life.status === 'waiting_human' &&
-									life.nextActor === 'human' &&
-									!record.dryRun &&
-									!life.acknowledgedAt &&
-									!(
-										life.phase === 'answer' &&
-										record.deliveryStatus === 'admitted' &&
-										life.delivery !== 'rejected'
-									) &&
-									!(
-										life.phase === 'answer' &&
-										life.delivery !== 'not_sent' &&
-										life.delivery !== 'rejected'
-									) && <HumanDecision record={record} refresh={refresh} />}
-							</div>
-						);
-					})}
-				</Section>
+									<div className="text-xs" style={{ color: theme.colors.textDim }}>
+										{DECISION_ACTOR[life.nextActor]}: {life.nextAction}
+									</div>
+									{life.status === 'waiting_human' && (
+										<div className="text-sm select-text">
+											{record.classification.questionText ?? record.classification.topic} ·{' '}
+											{record.decision.reason}
+										</div>
+									)}
+									{life.status === 'waiting_human' &&
+										life.nextActor === 'human' &&
+										!record.dryRun &&
+										!life.acknowledgedAt &&
+										!(
+											life.phase === 'answer' &&
+											record.deliveryStatus === 'admitted' &&
+											life.delivery !== 'rejected'
+										) &&
+										!(
+											life.phase === 'answer' &&
+											life.delivery !== 'not_sent' &&
+											life.delivery !== 'rejected'
+										) && <HumanDecision record={record} refresh={refresh} />}
+								</div>
+							);
+						})}
+					</Section>
+				) : (
+					<div
+						className="flex items-center gap-2 text-xs mb-3 px-1"
+						style={{ color: theme.colors.textDim }}
+					>
+						<ShieldQuestion className="w-3.5 h-3.5 shrink-0 opacity-70" />
+						<span>Pianola decisions: 0</span>
+					</div>
+				)}
 
-				<div className="grid grid-cols-2 xl:grid-cols-4 gap-3 mb-4">
+				<div data-pianola-kpis className="grid grid-cols-2 gap-3 mb-4">
 					<StatCard
 						theme={theme}
 						icon={AlertCircle}
@@ -1274,7 +1285,7 @@ export function PianolaDashboard({
 					/>
 				</div>
 
-				<div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1.6fr)_minmax(300px,1fr)] gap-4 items-start">
+				<div data-pianola-main-grid className="grid grid-cols-1 gap-4 items-start">
 					<DashboardPanel
 						theme={theme}
 						accent={needsCount > 0 ? theme.colors.warning : theme.colors.success}
@@ -1291,7 +1302,10 @@ export function PianolaDashboard({
 							count={needsCount}
 							emptyLabel="You're clear. No decisions or failures need attention."
 						>
-							<div className="max-h-[62vh] overflow-y-auto pr-1 flex flex-col gap-2">
+							<div
+								data-pianola-needs-scroll
+								className="max-h-[62vh] overflow-y-auto pr-1 flex flex-col gap-2"
+							>
 								{portfolio.asks.map((ask) => (
 									<AskRow key={ask.id} theme={theme} ask={ask} onSettled={refresh} />
 								))}
@@ -1317,7 +1331,7 @@ export function PianolaDashboard({
 							count={workingCount}
 							emptyLabel="No agents are working right now."
 						>
-							<div className="max-h-[62vh] overflow-y-auto pr-1">
+							<div data-pianola-working-scroll className="max-h-[62vh] overflow-y-auto pr-1">
 								<ProgramGroups
 									theme={theme}
 									groups={portfolio.working}

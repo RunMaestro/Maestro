@@ -86,6 +86,7 @@ import { createQuickChatApi } from './quickChat';
 import { createFloatingWidgetsApi } from './floatingWidgets';
 import { createTerminalScrollbackApi } from './terminalScrollback';
 import { createCodexVisualizationApi } from './codexVisualization';
+import { createOmpWorkbenchApi } from './ompWorkbench';
 import { MAESTRO_CLI_PATH_ARG_PREFIX } from '../../shared/maestro-cli';
 
 /**
@@ -336,6 +337,8 @@ contextBridge.exposeInMainWorld('maestro', {
 	codexVisualization: createCodexVisualizationApi(),
 	// Terminal scrollback persistence (restored on app restart)
 	terminalScrollback: createTerminalScrollbackApi(),
+	// OMP Workbench (first-party experimental Encore plugin)
+	ompWorkbench: createOmpWorkbenchApi(),
 });
 
 // Re-export factory functions for external consumers (e.g., tests)
@@ -790,3 +793,7 @@ export type {
 	// From terminalScrollback
 	TerminalScrollbackApi,
 } from './terminalScrollback';
+export type {
+	// From ompWorkbench
+	OmpWorkbenchApi,
+} from './ompWorkbench';

@@ -11,6 +11,12 @@ import {
 	type HostFolderRequest,
 } from '../../web-desktop/remote-file-dialog';
 import { joinPath } from '../../shared/formatters';
+import {
+	formatUserFacingBridgeError,
+	isBridgeRecoverableReadError,
+	isBridgeTransportReady,
+	WEB_BRIDGE_STATE_EVENT,
+} from '../../shared/bridgeError';
 
 export function HostFolderPicker({ theme }: { theme: Theme }) {
 	const pending = useSyncExternalStore(subscribeHostFolderRequest, getHostFolderRequest);
@@ -21,23 +27,43 @@ function Picker({ theme, pending }: { theme: Theme; pending: HostFolderRequest }
 	const [listing, setListing] = useState<HostFolderListing | null>(null);
 	const [path, setPath] = useState('');
 	const [error, setError] = useState<string | null>(null);
+	const [waitingForReconnect, setWaitingForReconnect] = useState(false);
+	const [reconnecting, setReconnecting] = useState(false);
 	const [loading, setLoading] = useState(true);
 	const [filename, setFilename] = useState(pending.saveName ?? '');
 	const generation = useRef(0);
+	const navAbortRef = useRef<AbortController | null>(null);
+	const lastTargetRef = useRef<string | undefined>(undefined);
 	const navigate = useCallback(
 		async (target?: string) => {
+			navAbortRef.current?.abort();
+			const controller = new AbortController();
+			navAbortRef.current = controller;
+			lastTargetRef.current = target;
 			const current = ++generation.current;
 			setLoading(true);
+			setReconnecting(false);
+			setWaitingForReconnect(false);
 			setError(null);
 			try {
-				const next = await readHostFolder(pending, target);
+				const next = await readHostFolder(pending, target, {
+					signal: controller.signal,
+					onReconnecting: () => {
+						if (generation.current === current) setReconnecting(true);
+					},
+				});
 				if (generation.current !== current) return;
 				setListing(next);
 				setPath(next.path);
+				setReconnecting(false);
+				setWaitingForReconnect(false);
 			} catch (cause) {
 				if (generation.current === current) {
 					setListing(null);
-					setError(cause instanceof Error ? cause.message : String(cause));
+					setReconnecting(false);
+					const recoverable = isBridgeRecoverableReadError(cause);
+					setWaitingForReconnect(recoverable);
+					setError(formatUserFacingBridgeError(cause, 'Failed to read host directory.'));
 				}
 			} finally {
 				if (generation.current === current) setLoading(false);
@@ -49,11 +75,36 @@ function Picker({ theme, pending }: { theme: Theme; pending: HostFolderRequest }
 		void navigate();
 		return () => {
 			generation.current++;
+			navAbortRef.current?.abort();
 		};
 	}, [navigate]);
-	const close = useCallback(() => finishHostFolderSelection(null), []);
+	// If a prolonged outage outlasted the inline recovery wait, automatically
+	// retry the directory listing the instant the bridge reports connected again.
+	useEffect(() => {
+		if (!waitingForReconnect) return;
+		if (isBridgeTransportReady()) {
+			void navigate(lastTargetRef.current);
+			return;
+		}
+		const onBridgeState = () => {
+			if (isBridgeTransportReady()) {
+				void navigate(lastTargetRef.current);
+			}
+		};
+		window.addEventListener(WEB_BRIDGE_STATE_EVENT, onBridgeState);
+		return () => window.removeEventListener(WEB_BRIDGE_STATE_EVENT, onBridgeState);
+	}, [waitingForReconnect, navigate]);
+	const close = useCallback(() => {
+		navAbortRef.current?.abort();
+		finishHostFolderSelection(null);
+	}, []);
 	const choose = async () => {
 		if (!listing || loading || error) return;
+		navAbortRef.current?.abort();
+		const controller = new AbortController();
+		navAbortRef.current = controller;
+		setLoading(true);
+		setReconnecting(false);
 		try {
 			if (
 				pending.saveName !== undefined &&
@@ -62,12 +113,24 @@ function Picker({ theme, pending }: { theme: Theme; pending: HostFolderRequest }
 				throw new Error('Enter a file name, not a path');
 			}
 			// Recheck existence at acceptance; the host may have moved the directory.
-			const selected = await readHostFolder(pending, listing.path);
+			const selected = await readHostFolder(pending, listing.path, {
+				signal: controller.signal,
+				onReconnecting: () => setReconnecting(true),
+			});
+			if (controller.signal.aborted) return;
 			finishHostFolderSelection(
 				pending.saveName === undefined ? selected.path : joinPath(selected.path, filename)
 			);
 		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : String(cause));
+			if (controller.signal.aborted) return;
+			const recoverable = isBridgeRecoverableReadError(cause);
+			setWaitingForReconnect(recoverable);
+			setError(formatUserFacingBridgeError(cause, 'Failed to verify host directory.'));
+		} finally {
+			if (!controller.signal.aborted) {
+				setReconnecting(false);
+				setLoading(false);
+			}
 		}
 	};
 	return (
@@ -83,7 +146,7 @@ function Picker({ theme, pending }: { theme: Theme; pending: HostFolderRequest }
 					<button onClick={close}>Cancel</button>
 					<button
 						onClick={() => void choose()}
-						disabled={!listing || loading}
+						disabled={!listing || loading || Boolean(error)}
 						style={{ color: theme.colors.accent }}
 					>
 						{pending.saveName === undefined ? 'Select this host directory' : 'Save on host'}
@@ -157,13 +220,28 @@ function Picker({ theme, pending }: { theme: Theme; pending: HostFolderRequest }
 				))}
 			</div>
 			{error && (
-				<p role="alert" className="px-3 pb-2" style={{ color: theme.colors.error }}>
-					{error}
-				</p>
+				<div className="flex items-center justify-between gap-2 px-3 pb-2">
+					<p role="alert" className="min-w-0" style={{ color: theme.colors.error }}>
+						{error}
+					</p>
+					{waitingForReconnect && (
+						<button
+							type="button"
+							onClick={() => void navigate(lastTargetRef.current)}
+							className="shrink-0 rounded border px-2 py-1 text-xs"
+							style={{
+								color: theme.colors.accent,
+								borderColor: theme.colors.border,
+							}}
+						>
+							Retry
+						</button>
+					)}
+				</div>
 			)}
 			{loading ? (
 				<p role="status" className="p-3">
-					Reading host directory…
+					{reconnecting ? 'Reconnecting to host...' : 'Reading host directory...'}
 				</p>
 			) : (
 				<div className="overflow-auto max-h-80 p-3" aria-label="Host directories">

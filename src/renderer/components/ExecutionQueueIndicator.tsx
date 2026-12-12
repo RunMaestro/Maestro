@@ -141,6 +141,8 @@ export function ExecutionQueueIndicator({
 		<div
 			ref={containerRef}
 			className="w-full mb-2 px-3 py-2 rounded-lg border flex items-center gap-2 text-sm"
+			// Styling hook only (studio.css).
+			data-composer-strip
 			style={{
 				backgroundColor: theme.colors.bgActivity,
 				borderColor: theme.colors.border,
@@ -154,7 +156,11 @@ export function ExecutionQueueIndicator({
 				className="flex items-center gap-2 transition-all hover:opacity-90"
 				title={openQueueTitle}
 			>
-				<ListOrdered className="w-4 h-4 flex-shrink-0" style={{ color: theme.colors.warning }} />
+				<ListOrdered
+					className="w-4 h-4 flex-shrink-0"
+					data-queue-icon
+					style={{ color: theme.colors.warning }}
+				/>
 
 				<span className="text-left whitespace-nowrap">
 					<span className="font-semibold">{queue.length}</span>{' '}
@@ -162,7 +168,10 @@ export function ExecutionQueueIndicator({
 				</span>
 
 				{/* Item type breakdown */}
-				<div className="flex items-center gap-2 text-xs opacity-70 flex-shrink-0">
+				<div
+					className="flex items-center gap-2 text-xs opacity-70 flex-shrink-0"
+					data-queue-breakdown
+				>
 					{messageCount > 0 && (
 						<span className="flex items-center gap-1">
 							<MessageSquare className="w-3 h-3" />
@@ -179,11 +188,11 @@ export function ExecutionQueueIndicator({
 			</button>
 
 			{/* Spacer to push pills to the right */}
-			<div className="flex-1" />
+			<div className="flex-1" data-queue-pills />
 
 			{/* Tab pills - dynamically show as many as fit, then +N more.
 			    Each pill jumps to its tab. */}
-			<div className="flex items-center gap-1 flex-shrink-0">
+			<div className="flex items-center gap-1 flex-shrink-0" data-queue-pills>
 				{tabs.slice(0, maxVisiblePills).map((tab) => {
 					const countSuffix = tab.count > 1 ? ` (${tab.count})` : '';
 					const fullText = tab.tabName + countSuffix;
@@ -199,6 +208,7 @@ export function ExecutionQueueIndicator({
 							// font. `font-mono` now resolves to the CODE face, which put
 							// these labels in a different font from every other label
 							// around them once the interface went proportional.
+							data-queue-pill
 							className={`px-1.5 py-0.5 rounded text-xs overflow-hidden text-ellipsis transition-all ${
 								canJump ? 'hover:opacity-80 cursor-pointer' : 'cursor-default'
 							}`}
@@ -231,6 +241,7 @@ export function ExecutionQueueIndicator({
 			<button
 				type="button"
 				onClick={onClick}
+				data-queue-view
 				className="text-xs opacity-50 flex-shrink-0 whitespace-nowrap transition-all hover:opacity-80"
 				title={openQueueTitle}
 			>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { isCoarsePointer } from '../../utils/touch';
 
 export type Breakpoint = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
 
@@ -11,6 +12,33 @@ function classify(width: number): Breakpoint {
 	if (width >= BREAKPOINTS.md) return 'md';
 	if (width >= BREAKPOINTS.sm) return 'sm';
 	return 'xs';
+}
+
+function computeIsPhone(width: number, height: number): boolean {
+	if (!isWebDesktop()) return false;
+	if (classify(width) === 'xs') return true;
+	// Touch phone held in landscape (e.g. 844x390): short viewport height <= 500px
+	// on a coarse-pointer device stays in phone layout instead of desktop chrome.
+	return height <= 500 && isCoarsePointer();
+}
+
+function computeIsRightDrawer(width: number, phone: boolean): boolean {
+	return phone || width < 1200;
+}
+
+function syncDocumentViewportAttrs(bp: Breakpoint, phone: boolean, rightDrawer: boolean): void {
+	if (typeof document === 'undefined') return;
+	document.documentElement.setAttribute('data-bp', bp);
+	if (phone) {
+		document.documentElement.setAttribute('data-phone', 'true');
+	} else {
+		document.documentElement.removeAttribute('data-phone');
+	}
+	if (rightDrawer) {
+		document.documentElement.setAttribute('data-right-drawer', 'true');
+	} else {
+		document.documentElement.removeAttribute('data-right-drawer');
+	}
 }
 
 function isNarrowBreakpoint(bp: Breakpoint): boolean {
@@ -26,7 +54,21 @@ function isNarrowBreakpoint(bp: Breakpoint): boolean {
  */
 export function isNarrowViewportNow(): boolean {
 	if (typeof window === 'undefined') return false;
-	return isNarrowBreakpoint(classify(window.innerWidth));
+	return (
+		isNarrowBreakpoint(classify(window.innerWidth)) ||
+		computeIsPhone(window.innerWidth, window.innerHeight)
+	);
+}
+
+/**
+ * Non-hook form of `isRightDrawer` for floating right-panel drawers (< 1200px or phone landscape).
+ */
+export function isMdDownViewportNow(): boolean {
+	if (typeof window === 'undefined') return false;
+	return computeIsRightDrawer(
+		window.innerWidth,
+		computeIsPhone(window.innerWidth, window.innerHeight)
+	);
 }
 
 /**
@@ -38,21 +80,27 @@ export function isNarrowViewportNow(): boolean {
  * react without props-drilling.
  */
 export function useViewportBreakpoint() {
-	const initial = typeof window === 'undefined' ? 'lg' : classify(window.innerWidth);
-	// Publish the breakpoint synchronously during render so CSS rules that
-	// branch on `:root[data-bp='xs']` apply before the first paint. Without
-	// this, narrow viewports flash the desktop layout for one frame before
-	// the useEffect below runs.
-	if (typeof document !== 'undefined') {
-		document.documentElement.setAttribute('data-bp', initial);
-	}
-	const [bp, setBp] = useState<Breakpoint>(initial);
+	const initialBp = typeof window === 'undefined' ? 'lg' : classify(window.innerWidth);
+	const initialPhone =
+		typeof window === 'undefined' ? false : computeIsPhone(window.innerWidth, window.innerHeight);
+	const initialRightDrawer =
+		typeof window === 'undefined' ? false : computeIsRightDrawer(window.innerWidth, initialPhone);
+	// Publish breakpoint + phone attributes synchronously during render so CSS rules
+	// apply before first paint without flashing desktop chrome on narrow/phone viewports.
+	syncDocumentViewportAttrs(initialBp, initialPhone, initialRightDrawer);
+	const [bp, setBp] = useState<Breakpoint>(initialBp);
+	const [isPhone, setIsPhone] = useState<boolean>(initialPhone);
+	const [isRightDrawer, setIsRightDrawer] = useState<boolean>(initialRightDrawer);
 
 	useEffect(() => {
 		const update = () => {
-			const next = classify(window.innerWidth);
-			setBp((prev) => (prev === next ? prev : next));
-			document.documentElement.setAttribute('data-bp', next);
+			const nextBp = classify(window.innerWidth);
+			const nextPhone = computeIsPhone(window.innerWidth, window.innerHeight);
+			const nextRightDrawer = computeIsRightDrawer(window.innerWidth, nextPhone);
+			setBp((prev) => (prev === nextBp ? prev : nextBp));
+			setIsPhone((prev) => (prev === nextPhone ? prev : nextPhone));
+			setIsRightDrawer((prev) => (prev === nextRightDrawer ? prev : nextRightDrawer));
+			syncDocumentViewportAttrs(nextBp, nextPhone, nextRightDrawer);
 		};
 		update();
 		window.addEventListener('resize', update);
@@ -67,6 +115,8 @@ export function useViewportBreakpoint() {
 		bp,
 		isXs: bp === 'xs',
 		isSm: bp === 'sm',
+		isPhone,
+		isRightDrawer,
 		isMdDown: bp === 'xs' || bp === 'sm' || bp === 'md',
 		isMdUp: bp === 'md' || bp === 'lg' || bp === 'xl',
 		isLgUp: bp === 'lg' || bp === 'xl',
@@ -92,8 +142,8 @@ export function useViewportBreakpoint() {
  * width.
  */
 export function usePhoneLayout(): boolean {
-	const { isXs } = useViewportBreakpoint();
-	return isXs && isWebDesktop();
+	const { isPhone } = useViewportBreakpoint();
+	return isPhone;
 }
 
 /**
@@ -103,5 +153,5 @@ export function usePhoneLayout(): boolean {
  */
 export function isPhoneLayout(): boolean {
 	if (typeof window === 'undefined') return false;
-	return isWebDesktop() && classify(window.innerWidth) === 'xs';
+	return computeIsPhone(window.innerWidth, window.innerHeight);
 }

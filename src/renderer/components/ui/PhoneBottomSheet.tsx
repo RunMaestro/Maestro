@@ -7,22 +7,13 @@
  * it. The sheet is full width, capped at a share of the viewport, scrolls
  * inside, carries its own close button, and goes away on a swipe down from its
  * grip or a tap on the scrim.
- *
- * Three callers today - the tab chip action menu (`TabOverlayPortal`), the
- * composer options sheet (`ComposerOptionsSheet`), and the file preview's
- * actions sheet (`FilePreviewActionsSheet`) - and the shell was written once for
- * the first before the others needed the same thing. What differs between them
- * is CONTENT and the body's styling hook, never the chrome, so everything about
- * how the sheet behaves lives here: the scrim arm delay, the grip-only swipe,
- * the safe-area padding, the animations. The rows that go INSIDE it are the
- * shared vocabulary in `PhoneSheetRows.tsx`.
  */
 
 import React, { useCallback, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { X } from 'lucide-react';
 import type { Theme } from '../../types';
 import { useSwipeGestures } from '../../hooks/utils/useSwipeGestures';
-import { EscCloseButton } from './EscCloseButton';
 
 /**
  * How long after the sheet opens a tap on its scrim is ignored. A sheet opened
@@ -42,6 +33,10 @@ export interface PhoneBottomSheetProps {
 	theme: Theme;
 	/** Accessible name for the dialog. */
 	ariaLabel: string;
+	/** Optional unified sheet title rendered beside the 44px bare close button. */
+	title?: string;
+	/** Optional secondary line under the unified sheet title. */
+	subtitle?: string;
 	/**
 	 * How tall the panel may grow, as a CSS length. `80dvh` for a menu that
 	 * should stay out of the way, `50dvh` for a panel the user works inside.
@@ -63,7 +58,7 @@ export interface PhoneBottomSheetProps {
 	 * where no synthesized click trails the gesture.
 	 */
 	scrimArmMs?: number;
-	/** Optional row rendered between the grip and the scrolling body. */
+	/** Optional custom header rendered below the grip when `title` is not used. */
 	header?: React.ReactNode;
 	testId?: string;
 	children: React.ReactNode;
@@ -74,6 +69,8 @@ export function PhoneBottomSheet({
 	onClose,
 	theme,
 	ariaLabel,
+	title,
+	subtitle,
 	maxHeight = '80dvh',
 	scrimRef,
 	scrimClassName = '',
@@ -83,14 +80,27 @@ export function PhoneBottomSheet({
 	testId,
 	children,
 }: PhoneBottomSheetProps) {
-	// Swipe-down lives on the grip row only. The body scrolls, and a swipe that
-	// starts inside a scrolled list must scroll it, not dismiss the sheet.
+	// Swipe-down lives on the grip/header row only. The body scrolls, and a swipe
+	// that starts inside a scrolled list must scroll it, not dismiss the sheet.
 	const gripSwipe = useSwipeGestures({ onSwipeDown: onClose, enabled: open });
 
 	const openedAtRef = useRef(0);
 	useEffect(() => {
 		if (open) openedAtRef.current = Date.now();
 	}, [open]);
+
+	useEffect(() => {
+		if (!open) return;
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === 'Escape') {
+				e.preventDefault();
+				onClose();
+			}
+		};
+		window.addEventListener('keydown', onKeyDown);
+		return () => window.removeEventListener('keydown', onKeyDown);
+	}, [open, onClose]);
+
 	const closeFromScrim = useCallback(() => {
 		if (Date.now() - openedAtRef.current < scrimArmMs) return;
 		onClose();
@@ -101,7 +111,12 @@ export function PhoneBottomSheet({
 	return createPortal(
 		<div
 			ref={scrimRef}
-			className={`maestro-phone-sheet fixed inset-0 z-[100] flex flex-col justify-end ${scrimClassName}`}
+			className={`maestro-phone-sheet fixed inset-x-0 top-0 z-[150] flex flex-col justify-end ${scrimClassName}`}
+			style={{
+				height: 'var(--maestro-viewport-height, 100dvh)',
+				paddingTop: 'var(--maestro-top-inset, 0px)',
+				backgroundColor: theme.mode === 'light' ? 'rgba(15, 23, 42, 0.32)' : 'rgba(0, 0, 0, 0.58)',
+			}}
 			onClick={closeFromScrim}
 			data-testid={testId}
 		>
@@ -113,28 +128,71 @@ export function PhoneBottomSheet({
 				style={{
 					backgroundColor: theme.colors.bgSidebar,
 					borderColor: theme.colors.border,
-					maxHeight,
+					maxHeight: `min(${maxHeight}, calc(var(--maestro-viewport-height, 100dvh) - var(--maestro-top-inset, 0px) - 12px))`,
 				}}
 				onClick={(e) => e.stopPropagation()}
 			>
 				<div
-					className="maestro-phone-sheet__grip flex items-center justify-between px-3 pt-2 pb-1 shrink-0"
+					className="maestro-phone-sheet__grip shrink-0 select-none"
 					data-testid={testId ? `${testId}-grip` : undefined}
 					{...gripSwipe.handlers}
 				>
-					{/* Spacer balances the close button so the grip pill is centered. */}
-					<span className="w-8 shrink-0" aria-hidden="true" />
-					<span
-						className="h-1 w-10 rounded-full"
-						style={{ backgroundColor: theme.colors.border }}
-						aria-hidden="true"
-					/>
-					<EscCloseButton theme={theme} onClose={onClose} label="Close" />
+					<div className="flex justify-center pt-2.5 pb-1">
+						<span
+							className="h-1 w-9 rounded-full opacity-60"
+							style={{ backgroundColor: theme.colors.border }}
+							aria-hidden="true"
+						/>
+					</div>
+					{title ? (
+						<div
+							className="flex items-center justify-between gap-2 pl-4 pr-1.5 pb-2.5 border-b"
+							style={{ borderColor: theme.colors.border }}
+						>
+							<div className="min-w-0">
+								<div
+									className="text-sm font-semibold truncate"
+									style={{ color: theme.colors.textMain }}
+								>
+									{title}
+								</div>
+								{subtitle && (
+									<div className="text-xs truncate mt-0.5" style={{ color: theme.colors.textDim }}>
+										{subtitle}
+									</div>
+								)}
+							</div>
+							<button
+								type="button"
+								onClick={onClose}
+								aria-label="Close"
+								title="Close"
+								className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors active:bg-[var(--studio-active,var(--bg-hover-wash))] outline-none"
+								style={{ color: theme.colors.textDim }}
+							>
+								<X className="w-4 h-4" />
+							</button>
+						</div>
+					) : (
+						<div className="flex items-center justify-end px-2 pb-1">
+							<button
+								type="button"
+								onClick={onClose}
+								aria-label="Close"
+								title="Close"
+								className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors active:bg-[var(--studio-active,var(--bg-hover-wash))] outline-none"
+								style={{ color: theme.colors.textDim }}
+							>
+								<X className="w-4 h-4" />
+							</button>
+						</div>
+					)}
 				</div>
-				{header}
+				{!title && header}
 				<div
+					data-phone-sheet-body
 					className={`overflow-y-auto scrollbar-thin min-h-0 ${bodyClassName}`}
-					style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+					style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
 				>
 					{children}
 				</div>

@@ -1,5 +1,6 @@
 import type { DirectoryEntry } from '../shared/types';
 import { getBasename } from '../shared/formatters';
+import { withBridgeReadRecovery, type BridgeReadRecoveryOptions } from '../shared/bridgeError';
 
 export interface HostFolderRequest {
 	invoke: (channel: string, ...args: unknown[]) => Promise<unknown>;
@@ -59,17 +60,20 @@ export function finishHostFolderSelection(path: string | null): void {
 
 export async function readHostFolder(
 	pending: HostFolderRequest,
-	path?: string
+	path?: string,
+	recoveryOptions?: BridgeReadRecoveryOptions
 ): Promise<HostFolderListing> {
-	const info = (await pending.invoke('fs:directoryInfo', path)) as Omit<
-		HostFolderListing,
-		'entries'
-	>;
-	const entries = (await pending.invoke('fs:readDir', info.path)) as DirectoryEntry[];
-	return {
-		...info,
-		entries: entries
-			.filter((entry) => entry.isDirectory)
-			.sort((a, b) => a.name.localeCompare(b.name)),
-	};
+	return withBridgeReadRecovery(async () => {
+		const info = (await pending.invoke('fs:directoryInfo', path)) as Omit<
+			HostFolderListing,
+			'entries'
+		>;
+		const entries = (await pending.invoke('fs:readDir', info.path)) as DirectoryEntry[];
+		return {
+			...info,
+			entries: entries
+				.filter((entry) => entry.isDirectory)
+				.sort((a, b) => a.name.localeCompare(b.name)),
+		};
+	}, recoveryOptions);
 }

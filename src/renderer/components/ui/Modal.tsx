@@ -394,7 +394,32 @@ export function Modal({
 			data-floating={isFloating || undefined}
 			tabIndex={-1}
 			onClick={isFloating ? undefined : handleBackdropClick}
-			onKeyDown={(e) => e.stopPropagation()}
+			onKeyDown={(e) => {
+				e.stopPropagation();
+				if (e.key === 'Tab' && !isFloating && !hidden && containerRef.current) {
+					const focusables = Array.from(
+						containerRef.current.querySelectorAll<HTMLElement>(
+							'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+						)
+					).filter((el) => el.offsetParent !== null);
+					if (focusables.length === 0) {
+						e.preventDefault();
+						return;
+					}
+					const first = focusables[0];
+					const last = focusables[focusables.length - 1];
+					const active = document.activeElement;
+					if (e.shiftKey) {
+						if (active === first || !containerRef.current.contains(active)) {
+							e.preventDefault();
+							last.focus();
+						}
+					} else if (active === last || !containerRef.current.contains(active)) {
+						e.preventDefault();
+						first.focus();
+					}
+				}
+			}}
 			data-testid={testId}
 		>
 			<div
@@ -444,15 +469,35 @@ export function Modal({
 							onPointerDown={floating?.onMovePointerDown}
 							data-testid={isFloating ? 'modal-float-handle' : undefined}
 						>
-							<div className="flex items-center gap-2 min-w-0">
-								{headerIcon}
-								<h2
-									className={`${isSurfaceHeader ? 'text-base' : 'text-sm'} font-bold shrink-0`}
-									style={{ color: theme.colors.textMain }}
-								>
-									{title}
-								</h2>
-								<ModalSubtitle theme={theme} subtitle={subtitle} />
+							<div className="flex items-start gap-2 min-w-0 flex-1 pr-2">
+								{headerIcon && <span className="mt-0.5 shrink-0">{headerIcon}</span>}
+								{typeof subtitle === 'string' && subtitle.length > 32 ? (
+									<div className="flex flex-col min-w-0">
+										<h2
+											className={`${isSurfaceHeader ? 'text-base' : 'text-sm'} font-bold leading-snug`}
+											style={{ color: theme.colors.textMain }}
+										>
+											{title}
+										</h2>
+										<span
+											className="text-xs leading-snug mt-0.5"
+											style={{ color: theme.colors.textDim }}
+											data-testid="modal-subtitle"
+										>
+											{subtitle}
+										</span>
+									</div>
+								) : (
+									<div className="flex items-center gap-2 min-w-0">
+										<h2
+											className={`${isSurfaceHeader ? 'text-base' : 'text-sm'} font-bold shrink-0`}
+											style={{ color: theme.colors.textMain }}
+										>
+											{title}
+										</h2>
+										<ModalSubtitle theme={theme} subtitle={subtitle} />
+									</div>
+								)}
 							</div>
 							<div className="flex items-center gap-2">
 								{headerActions}

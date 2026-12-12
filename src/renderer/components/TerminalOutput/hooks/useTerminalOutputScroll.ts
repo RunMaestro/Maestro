@@ -114,6 +114,7 @@ interface UseTerminalOutputScrollOptions {
 	sessionId: string;
 	activeTabId: string | undefined;
 	filteredLogsLength: number;
+	lastLogId?: string;
 	onScrollPositionChange?: (scrollTop: number) => void;
 	onAtBottomChange?: (isAtBottom: boolean) => void;
 	/**
@@ -134,6 +135,7 @@ export function useTerminalOutputScroll({
 	sessionId,
 	activeTabId,
 	filteredLogsLength,
+	lastLogId,
 	onScrollPositionChange,
 	onAtBottomChange,
 	onNearTop,
@@ -142,6 +144,7 @@ export function useTerminalOutputScroll({
 	const [hasNewMessages, setHasNewMessages] = useState(false);
 	const [newMessageCount, setNewMessageCount] = useState(0);
 	const lastLogCountRef = useRef(0);
+	const lastTailLogIdRef = useRef<string | undefined>(undefined);
 	const prevIsAtBottomRef = useRef(true);
 	const isAtBottomRef = useRef(true);
 	// Records the user's intent separately from React state. The public scroll
@@ -372,11 +375,17 @@ export function useTerminalOutputScroll({
 		}
 
 		lastLogCountRef.current = currentCount;
+		lastTailLogIdRef.current = lastLogId;
 	}, [activeTabId]);
 
 	useEffect(() => {
 		const currentCount = filteredLogsLength;
-		if (currentCount > lastLogCountRef.current) {
+		const tailChangedOnCappedBuffer =
+			Boolean(lastLogId) &&
+			Boolean(lastTailLogIdRef.current) &&
+			lastLogId !== lastTailLogIdRef.current &&
+			currentCount >= lastLogCountRef.current;
+		if (currentCount > lastLogCountRef.current || tailChangedOnCappedBuffer) {
 			// A newly-appended entry (e.g. a tall tool badge) must not pause a user
 			// who is already following the bottom. Re-measuring the container here
 			// would read the PRE-scroll position - the MutationObserver's rAF jump
@@ -388,14 +397,15 @@ export function useTerminalOutputScroll({
 			if (isAtBottomRef.current && !userScrolledAwayRef.current) {
 				if (activeTabId) tabReadStateRef.current.set(activeTabId, currentCount);
 			} else {
-				const newCount = currentCount - lastLogCountRef.current;
+				const newCount = Math.max(1, currentCount - lastLogCountRef.current);
 				setHasNewMessages(true);
 				setNewMessageCount((prev) => prev + newCount);
 				setIsAtBottom(false);
 			}
 		}
 		lastLogCountRef.current = currentCount;
-	}, [filteredLogsLength, activeTabId]);
+		lastTailLogIdRef.current = lastLogId;
+	}, [filteredLogsLength, lastLogId, activeTabId]);
 
 	useEffect(() => {
 		const container = scrollContainerRef.current;
@@ -448,13 +458,19 @@ export function useTerminalOutputScroll({
 		// jumpToBottom choke point, so the #1140 guard bookkeeping stays in one place.
 		const content = contentRef?.current;
 		let resizeObserver: ResizeObserver | undefined;
-		if (content && typeof ResizeObserver !== 'undefined') {
+		if (typeof ResizeObserver !== 'undefined') {
 			resizeObserver = new ResizeObserver(() => {
-				if (isAtBottomRef.current) {
+				if (isAtBottomRef.current && !userScrolledAwayRef.current) {
 					scrollToBottom();
 				}
 			});
-			resizeObserver.observe(content);
+			if (content) {
+				resizeObserver.observe(content);
+			}
+			// Also observe the scroll container itself so shrinking the viewport
+			// (e.g., expanding the mobile composer or Auto Run bar) re-pins the
+			// transcript tail when the user was already following the bottom.
+			resizeObserver.observe(container);
 		}
 
 		return () => {

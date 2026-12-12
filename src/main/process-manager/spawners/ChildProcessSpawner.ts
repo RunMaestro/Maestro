@@ -247,23 +247,23 @@ export class ChildProcessSpawner {
 
 		const deliverPromptFile = promptFileArgs ?? getAgentDefinition(toolType)?.promptFileArgs;
 		const appendPromptArgs = (text: string): void => {
-			// File-backed delivery avoids Windows' argv limit, including image turns.
-			const promptFilePath =
-				isWindows() && deliverPromptFile && text.length > PROMPT_FILE_THRESHOLD_CHARS
-					? savePromptToTempFile(text)
-					: null;
+			// File-backed delivery avoids both Windows' argv length limit AND shell
+			// argument word-splitting (e.g. PowerShell 5.1 stripping double quotes when
+			// invoking native .exe binaries like `omp.exe`, which otherwise splits one
+			// quoted/multiline prompt or synopsis into 4-18 separate positional turns).
+			const needsFileOnWindows =
+				isWindows() &&
+				!!deliverPromptFile &&
+				(text.length > PROMPT_FILE_THRESHOLD_CHARS || /["\r\n&|<>^%!]/.test(text));
+			const promptFilePath = needsFileOnWindows ? savePromptToTempFile(text) : null;
 			if (promptFilePath && deliverPromptFile) {
 				tempFiles.push(promptFilePath);
 				finalArgs = [...finalArgs, ...deliverPromptFile(promptFilePath)];
-				logger.info(
-					'[ProcessManager] Delivering long prompt through a temp file',
-					'ProcessManager',
-					{
-						sessionId,
-						toolType,
-						promptLength: text.length,
-					}
-				);
+				logger.info('[ProcessManager] Delivering prompt through a temp file', 'ProcessManager', {
+					sessionId,
+					toolType,
+					promptLength: text.length,
+				});
 			} else {
 				finalArgs = [...finalArgs, ...buildPromptArgv({ promptArgs, noPromptSeparator }, text)];
 			}

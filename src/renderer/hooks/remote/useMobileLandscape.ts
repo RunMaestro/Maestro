@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 
 /**
  * Detects if the device is a mobile phone (not tablet/iPad) in landscape orientation.
@@ -28,9 +29,16 @@ function isDeviceLandscape(): boolean {
 }
 
 export function useMobileLandscape(): boolean {
+	const studio = useSettingsStore(selectStudioEnabled);
 	const [isMobileLandscape, setIsMobileLandscape] = useState(false);
 
 	useEffect(() => {
+		if (studio) {
+			// Studio keeps a compact collapsible composer pill and overlay drawers,
+			// so hiding all chrome in phone landscape would strand users in a dead end.
+			setIsMobileLandscape(false);
+			return;
+		}
 		const checkMobileLandscape = () => {
 			const height = window.innerHeight;
 
@@ -60,7 +68,7 @@ export function useMobileLandscape(): boolean {
 			window.removeEventListener('orientationchange', checkMobileLandscape);
 			screenOrientation?.removeEventListener?.('change', checkMobileLandscape);
 		};
-	}, []);
+	}, [studio]);
 
-	return isMobileLandscape;
+	return studio ? false : isMobileLandscape;
 }

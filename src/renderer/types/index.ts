@@ -1028,12 +1028,22 @@ export interface AITab {
 	enterToSend?: boolean; // Per-tab send-key override; undefined inherits `enterToSendAI` setting. Toggling the chip or palette action stores an override here so new tabs continue using the global default.
 	customModel?: string; // Per-tab model override; falls back to session.customModel, then agent default
 	customEffort?: string; // Per-tab effort/reasoning override; falls back to session.customEffort, then agent default
+	lastReportedModel?: string; // Provider-reported model for this tab's latest turn, not a spawn override
 	awaitingSessionId?: boolean; // True when this tab sent a message and is awaiting its session ID
 	thinkingStartTime?: number; // Timestamp when tab started thinking (for elapsed time display)
 	scrollTop?: number; // Saved scroll position for this tab's output view
 	hasUnread?: boolean; // True when tab has new messages user hasn't seen
 	isAtBottom?: boolean; // True when user is scrolled to bottom of output
 	pendingMergedContext?: string; // Context from merge that needs to be sent with next message
+	/** Destination-bound context queued by an inline mid-thread CLI switch (separate from merge context). */
+	pendingProviderHandoff?: {
+		fromProvider: ToolType;
+		toProvider: ToolType;
+		context: string;
+		/** Carried across an empty visit (switch back then away without sending) so the parked boundary never advances falsely. */
+		previousParkedAtLogId?: string;
+		previousParkedAtTimestamp?: number;
+	};
 	autoSendOnActivate?: boolean; // When true, automatically send inputValue when tab becomes active
 	wizardState?: SessionWizardState; // Per-tab inline wizard state for /wizard command
 	isGeneratingName?: boolean; // True while automatic tab naming is in progress
@@ -1544,6 +1554,15 @@ export interface Session {
 		Pick<AITab, 'id' | 'agentSessionId' | 'nativeSessionBinding' | 'providerSessions'>
 	>;
 	id: string;
+	/**
+	 * Lightweight single-thread conversation (`'conversation'`) vs long-lasting configured
+	 * agent (`'agent'` or omitted). Single conversations group by project folder in Studio,
+	 * hide multi-tab chrome when only one tab is open, auto-title from the first message,
+	 * and can be promoted to a long-lasting agent at any time.
+	 */
+	sessionKind?: 'agent' | 'conversation';
+	/** Timestamp (ms) when a lightweight thread was archived (hidden from active lists, reversible). */
+	archivedAt?: number;
 	/** Browser-only marker. Main restores omitted content on every partial save. */
 	deferredContent?: import('../../shared/deferredSessionContent').DeferredSessionContent;
 	groupId?: string;
@@ -2156,6 +2175,14 @@ export interface EncoreFeatureFlags {
 	// Recall - one search over every agent's conversations (Opt+Cmd+A). Off by
 	// default. Optional so older fixtures and persisted settings remain valid.
 	recall?: boolean;
+	// Studio - a calmer, conversation-first presentation of the main window:
+	// quiet Left Bar, centered transcript, floating composer. Presentation only.
+	// Off by default. Optional so older fixtures and persisted settings remain valid.
+	studio?: boolean;
+	// OMP Workbench - experimental power-user harness integration (persistent warm OMP RPC,
+	// non-destructive abort, live jobs drawer, editable todos, lean wrapper, delete safety,
+	// scratchpad threads, and >100 MB transcript streaming). Off by default.
+	ompWorkbench?: boolean;
 }
 
 // Director's Notes settings for synopsis generation

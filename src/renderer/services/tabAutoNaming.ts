@@ -16,10 +16,21 @@
  */
 
 import { getClaudeTokenSourceFields } from '../../shared/claudeTokenMode';
-import { useSessionStore, selectSessionById, updateAiTab } from '../stores/sessionStore';
+import {
+	useSessionStore,
+	selectSessionById,
+	updateAiTab,
+	updateSessionWith,
+} from '../stores/sessionStore';
 import { renameHostedTab } from './hostedTurns';
 import { useSettingsStore } from '../stores/settingsStore';
 import { extractQuickTabName } from '../utils/tabHelpers';
+import {
+	deriveConversationTitle,
+	isConversationSession,
+	isDefaultConversationName,
+	makeUniqueConversationName,
+} from '../utils/studioThreads';
 import { captureException } from '../utils/sentry';
 import type { AITab, QueuedItem, Session } from '../types';
 
@@ -164,6 +175,22 @@ export function requestTabAutoName(options: RequestTabAutoNameOptions): void {
 		}
 		const name = `${prefix}${generatedName}`;
 		updateAiTab(sessionId, tabId, (t) => ({ ...t, name, isGeneratingName: false }));
+		// For Studio single-conversation threads (which hide the tab bar and show
+		// `session.name` in the header & sidebar), upgrade `session.name` when it
+		// still carries the default placeholder or auto-derived prompt prefix.
+		const liveSession = selectSessionById(sessionId)(useSessionStore.getState());
+		if (liveSession && isConversationSession(liveSession)) {
+			const allSessions = useSessionStore.getState().sessions;
+			const firstUserText = liveTab.logs.find((l) => l.source === 'user')?.text ?? prompt;
+			const autoDerived = deriveConversationTitle(firstUserText, allSessions, sessionId);
+			if (
+				isDefaultConversationName(liveSession.name) ||
+				(autoDerived && liveSession.name === autoDerived)
+			) {
+				const uniqueName = makeUniqueConversationName(allSessions, name, sessionId);
+				updateSessionWith(sessionId, (s) => ({ ...s, name: uniqueName }));
+			}
+		}
 		// A hosted tab's name lives on its host (a wizard that runs here names it here).
 		renameHostedTab(selectSessionById(sessionId)(useSessionStore.getState()), tabId, name);
 		window.maestro.logger.log('info', `Tab named (${how}): "${name}"`, 'TabNaming', {

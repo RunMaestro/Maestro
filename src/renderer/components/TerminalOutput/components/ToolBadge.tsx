@@ -1,94 +1,279 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
+import type Convert from 'ansi-to-html';
+import {
+	AlertCircle,
+	ChevronRight,
+	FileCode2,
+	FileDiff,
+	FilePlus2,
+	ListChecks,
+	Search,
+	Terminal,
+	Wrench,
+} from 'lucide-react';
 import type { LogEntry, Theme } from '../../../types';
 import { summarizeToolInput, summarizeToolOutput } from '../utils/toolSummaries';
+import { describeToolRow, type ToolArchetype } from '../utils/toolPresentation';
+import { ToolDetailSurface } from './ToolDetailViews';
 import { AgentTaskListCard } from '../../AgentTaskListCard';
 import { extractAgentTaskList } from '../../../utils/agentTaskList';
+import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
+
+function ToolArchetypeIcon({
+	archetype,
+	isFailed,
+	theme,
+}: {
+	archetype: ToolArchetype;
+	isFailed: boolean;
+	theme: Theme;
+}) {
+	if (isFailed) {
+		return <AlertCircle className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.error }} />;
+	}
+	const style = { color: theme.colors.textDim };
+	switch (archetype) {
+		case 'read':
+			return <FileCode2 className="w-3.5 h-3.5 shrink-0" style={style} />;
+		case 'edit':
+			return <FileDiff className="w-3.5 h-3.5 shrink-0" style={style} />;
+		case 'write':
+			return <FilePlus2 className="w-3.5 h-3.5 shrink-0" style={style} />;
+		case 'bash':
+		case 'eval':
+			return <Terminal className="w-3.5 h-3.5 shrink-0" style={style} />;
+		case 'search':
+			return <Search className="w-3.5 h-3.5 shrink-0" style={style} />;
+		case 'todo':
+			return <ListChecks className="w-3.5 h-3.5 shrink-0" style={style} />;
+		default:
+			return <Wrench className="w-3.5 h-3.5 shrink-0" style={style} />;
+	}
+}
 
 /**
- * The compact tool-execution badge: name pill, status glyph, input summary and
- * (once finished) an output preview.
+ * The compact tool-execution badge:
  *
- * Extracted from LogItem so the same markup renders a top-level tool entry AND
- * the subagent tool entries nested under a Task badge - there is exactly one
- * tool renderer.
+ * In Studio mode, renders a human-readable work row ("Read package.json  L1-12",
+ * "Edited calc.js  +4 -0", "Ran git status -sb") with hover-revealed chevron,
+ * quiet tool icon, and purpose-built detail views (terminal, syntax-highlighted
+ * file reader, unified diff, grouped search, result-first eval).
+ *
+ * In Classic mode, preserves the original inline badge layout.
  */
-export const ToolBadge = React.memo(({ log, theme }: { log: LogEntry; theme: Theme }) => {
-	// Extract tool input details for display
-	const toolInput = log.metadata?.toolState?.input;
-	// Checklist-shaped payloads (Claude Code/OpenCode TodoWrite, Codex update_plan)
-	// get the richer inline card instead of the generic key/value summary.
-	const taskList = extractAgentTaskList(toolInput);
-	const toolSummary =
-		!taskList && toolInput !== undefined && toolInput !== null
-			? summarizeToolInput(toolInput)
-			: null;
-	// Show the tool result once it has finished. Without this the
-	// compact tool log drops the output entirely (e.g. MCP calls
-	// like squash_repos that take no args render as a bare name).
-	const toolStatus = log.metadata?.toolState?.status;
-	const outputSummary =
-		toolStatus === 'completed' || toolStatus === 'failed' || toolStatus === 'error'
-			? summarizeToolOutput(log.metadata?.toolState?.output)
-			: null;
+export const ToolBadge = React.memo(
+	({
+		log,
+		theme,
+		ansiConverter,
+		onFileClick,
+	}: {
+		log: LogEntry;
+		theme: Theme;
+		ansiConverter?: Convert;
+		onFileClick?: (path: string) => void;
+	}) => {
+		const studio = useSettingsStore(selectStudioEnabled);
+		const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
 
-	return (
-		<>
-			<div className="flex items-start gap-2">
-				<span
-					className="px-1.5 py-0.5 rounded shrink-0"
-					style={{
-						backgroundColor: `${theme.colors.accent}30`,
-						color: theme.colors.accent,
-					}}
-				>
-					{log.text}
-				</span>
-				{toolStatus === 'running' && (
-					<span className="animate-pulse shrink-0 pt-0.5" style={{ color: theme.colors.warning }}>
-						●
-					</span>
-				)}
-				{toolStatus === 'completed' && (
-					<span className="shrink-0 pt-0.5" style={{ color: theme.colors.success }}>
-						✓
-					</span>
-				)}
-				{(toolStatus === 'failed' || toolStatus === 'error') && (
-					<span className="shrink-0 pt-0.5" style={{ color: theme.colors.error }}>
-						!
-					</span>
-				)}
-				{toolSummary?.description && (
-					<span className="opacity-50 break-words" style={{ color: theme.colors.textMain }}>
-						{toolSummary.description}
-					</span>
-				)}
-			</div>
-			{taskList && <AgentTaskListCard theme={theme} taskList={taskList} />}
-			{toolSummary?.detail && (
+		const toolInput = log.metadata?.toolState?.input;
+		const toolOutput = log.metadata?.toolState?.output;
+		const taskList = extractAgentTaskList(toolInput);
+		const toolStatus = log.metadata?.toolState?.status;
+		const isFailed = toolStatus === 'failed' || toolStatus === 'error';
+		const isRunning = toolStatus === 'running';
+		const isFinished = toolStatus === 'completed' || isFailed;
+
+		const row = useMemo(
+			() =>
+				studio && !taskList ? describeToolRow(log.text, toolInput, toolOutput, toolStatus) : null,
+			[studio, taskList, log.text, toolInput, toolOutput, toolStatus]
+		);
+
+		if (studio) {
+			const expanded = manualExpanded !== null ? manualExpanded : false;
+			const hasDetails =
+				!taskList && (toolInput !== undefined || toolOutput !== undefined || isRunning);
+
+			if (taskList) {
+				return (
+					<div className="w-full min-w-0" data-studio-tool-call data-tool-status={toolStatus}>
+						<AgentTaskListCard theme={theme} taskList={taskList} />
+					</div>
+				);
+			}
+
+			const desc = row!;
+			return (
 				<div
-					className="mt-1 ml-1 pl-2 opacity-70 break-words whitespace-pre-wrap border-l"
-					style={{
-						color: theme.colors.textMain,
-						borderColor: `${theme.colors.accent}40`,
-					}}
+					className="w-full min-w-0"
+					data-studio-tool-call
+					data-tool-archetype={desc.archetype}
+					data-expanded={expanded || undefined}
+					data-tool-status={toolStatus}
 				>
-					{toolSummary.detail}
+					{hasDetails ? (
+						<button
+							type="button"
+							onClick={() => setManualExpanded(!expanded)}
+							aria-expanded={expanded}
+							data-studio-tool-toggle
+							className="group/row flex items-center gap-2 w-full min-w-0 py-1 px-1.5 -mx-1.5 rounded-md text-left transition-colors cursor-pointer"
+						>
+							<ToolArchetypeIcon archetype={desc.archetype} isFailed={isFailed} theme={theme} />
+							<span
+								className={`shrink-0 text-xs-plus font-medium ${isRunning ? 'studio-shimmer' : ''}`}
+								data-studio-tool-verb
+								style={isFailed ? { color: theme.colors.error } : undefined}
+							>
+								{desc.verb}
+							</span>
+							{desc.target && (
+								<span
+									className="flex-1 min-w-0 truncate text-xs font-mono"
+									data-studio-tool-preview
+									title={desc.target}
+								>
+									{desc.target}
+								</span>
+							)}
+							{!desc.target && <span className="flex-1" />}
+							{desc.diffCounts && (
+								<span className="flex items-center gap-1 text-2xs font-mono tabular-nums shrink-0">
+									{desc.diffCounts.added > 0 && (
+										<span style={{ color: theme.colors.success }}>+{desc.diffCounts.added}</span>
+									)}
+									{desc.diffCounts.removed > 0 && (
+										<span style={{ color: theme.colors.error }}>-{desc.diffCounts.removed}</span>
+									)}
+								</span>
+							)}
+							{desc.facts.length > 0 && (
+								<span
+									className="text-2xs tabular-nums shrink-0"
+									data-studio-tool-facts
+									style={isFailed ? { color: theme.colors.error } : undefined}
+								>
+									{desc.facts.join(' · ')}
+								</span>
+							)}
+							<ChevronRight
+								className="w-3.5 h-3.5 shrink-0 transition-all"
+								data-studio-row-chevron
+								style={{
+									color: theme.colors.textDim,
+									transform: expanded ? 'rotate(90deg)' : undefined,
+								}}
+							/>
+						</button>
+					) : (
+						<div className="flex items-center gap-2 w-full min-w-0 py-1">
+							<ToolArchetypeIcon archetype={desc.archetype} isFailed={isFailed} theme={theme} />
+							<span
+								className={`shrink-0 text-xs-plus font-medium ${isRunning ? 'studio-shimmer' : ''}`}
+								data-studio-tool-verb
+								style={isFailed ? { color: theme.colors.error } : undefined}
+							>
+								{desc.verb}
+							</span>
+							{desc.target && (
+								<span
+									className="flex-1 min-w-0 truncate text-xs font-mono"
+									data-studio-tool-preview
+								>
+									{desc.target}
+								</span>
+							)}
+						</div>
+					)}
+
+					{expanded && hasDetails && (
+						<div className="mt-1 mb-2 pl-5" data-studio-tool-drawer>
+							<ToolDetailSurface
+								archetype={desc.archetype}
+								toolName={log.text}
+								input={toolInput}
+								output={toolOutput}
+								status={toolStatus}
+								theme={theme}
+								ansiConverter={ansiConverter}
+								onFileClick={onFileClick}
+							/>
+						</div>
+					)}
 				</div>
-			)}
-			{outputSummary && (
-				<div
-					className="mt-1 ml-1 pl-2 opacity-60 break-words whitespace-pre-wrap border-l"
-					style={{
-						color: theme.colors.textMain,
-						borderColor: `${theme.colors.success}40`,
-					}}
-				>
-					{outputSummary}
+			);
+		}
+
+		// Classic mode: preserve original inline badge layout
+		const toolSummary =
+			!taskList && toolInput !== undefined && toolInput !== null
+				? summarizeToolInput(toolInput)
+				: null;
+		const outputSummary = isFinished ? summarizeToolOutput(toolOutput) : null;
+
+		return (
+			<>
+				<div className="flex items-start gap-2">
+					<span
+						className="px-1.5 py-0.5 rounded shrink-0"
+						data-log-tag
+						style={{
+							backgroundColor: `${theme.colors.accent}30`,
+							color: theme.colors.accent,
+						}}
+					>
+						{log.text}
+					</span>
+					{isRunning && (
+						<span className="animate-pulse shrink-0 pt-0.5" style={{ color: theme.colors.warning }}>
+							●
+						</span>
+					)}
+					{toolStatus === 'completed' && (
+						<span className="shrink-0 pt-0.5" style={{ color: theme.colors.success }}>
+							✓
+						</span>
+					)}
+					{isFailed && (
+						<span className="shrink-0 pt-0.5" style={{ color: theme.colors.error }}>
+							!
+						</span>
+					)}
+					{toolSummary?.description && (
+						<span className="opacity-50 break-words" style={{ color: theme.colors.textMain }}>
+							{toolSummary.description}
+						</span>
+					)}
 				</div>
-			)}
-		</>
-	);
-});
+				{taskList && <AgentTaskListCard theme={theme} taskList={taskList} />}
+				{toolSummary?.detail && (
+					<div
+						className="mt-1 ml-1 pl-2 opacity-70 break-words whitespace-pre-wrap border-l"
+						data-tool-detail="input"
+						style={{
+							color: theme.colors.textMain,
+							borderColor: `${theme.colors.accent}40`,
+						}}
+					>
+						{toolSummary.detail}
+					</div>
+				)}
+				{outputSummary && (
+					<div
+						className="mt-1 ml-1 pl-2 opacity-60 break-words whitespace-pre-wrap border-l"
+						data-tool-detail="output"
+						style={{
+							color: theme.colors.textMain,
+							borderColor: `${theme.colors.success}40`,
+						}}
+					>
+						{outputSummary}
+					</div>
+				)}
+			</>
+		);
+	}
+);
 
 ToolBadge.displayName = 'ToolBadge';

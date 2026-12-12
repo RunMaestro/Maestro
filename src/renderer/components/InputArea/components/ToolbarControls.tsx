@@ -2,6 +2,7 @@ import React, { memo, useCallback, useRef, useState, type ReactNode } from 'reac
 import {
 	ArrowUp,
 	Brain,
+	ChevronDown,
 	Eye,
 	History,
 	ImageIcon,
@@ -10,21 +11,38 @@ import {
 	MoreHorizontal,
 	PenLine,
 	Pin,
+	SlidersHorizontal,
+	Terminal,
 	Upload,
 	X,
 } from 'lucide-react';
-import type { Shortcut, Theme, ThinkingMode } from '../../../types';
+import type { Session, Shortcut, Theme, ThinkingMode } from '../../../types';
 import { formatEnterToSend, formatEnterToSendTooltip } from '../../../utils/shortcutFormatter';
-import { getPermissionModeLabel, getPermissionModeTooltip } from '../../../../shared/agentMetadata';
-import { useSettingsStore } from '../../../stores/settingsStore';
+import { formatModelDisplayName } from '../../../utils/modelFamily';
+import { useOmpWorkbenchStore } from '../../../stores/ompWorkbenchStore';
+import {
+	getAgentDisplayName,
+	getPermissionModeLabel,
+	getPermissionModeTooltip,
+} from '../../../../shared/agentMetadata';
+import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { shortcutSuffix } from '../../ui/ShortcutHint';
 import { isCoarsePointer } from '../../../utils/touch';
 import { useViewportBreakpoint } from '../../../hooks/ui';
 import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
 import { nextPermissionMode } from '../../../utils/tabHelpers';
 import { ImageAttachInput, type ComposerCapabilities } from '../../ChatComposer';
-import { ComposerOptionsSheet, type PermissionMode } from './ComposerOptionsSheet';
+import {
+	ComposerOptionsSheet,
+	type ComposerOptionsSectionKey,
+	type PermissionMode,
+} from './ComposerOptionsSheet';
 import { ModelEffortPills } from './ModelEffortPills';
+import { ProviderPickerPill } from './ProviderPickerPill';
+import { useSessionProviderOptions } from './useSessionProviderOptions';
+import { StudioComposerMenu } from './StudioComposerMenu';
+import { StudioWorkspaceChips } from './StudioWorkspaceChips';
+import { OmpStudioComposerChips } from '../../OmpWorkbench/OmpStudioComposerChips';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 
 /**
@@ -42,6 +60,8 @@ export interface ToolbarControlsProps {
 	terminalCwd?: string;
 	/** Provider id, so the permission pill reads as the agent's own word for it. */
 	agentId?: string;
+	/** The active AI session, for Studio's workspace chip. Group chat omits it. */
+	session?: Session;
 	onUploadFiles?: (files: File[]) => void;
 	/**
 	 * Surface-specific controls, drawn in the toggle group just before the
@@ -96,6 +116,7 @@ export interface ToolbarControlsProps {
 	onToggleTabShowThinking?: () => void;
 	currentModel?: string;
 	currentEffort?: string;
+	lastReportedModel?: string;
 	availableModels?: string[];
 	availableEfforts?: string[];
 	onModelChange?: (model: string) => void;
@@ -127,6 +148,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 	isTerminalMode,
 	terminalCwd,
 	agentId,
+	session,
 	onUploadFiles,
 	hasStandardCapability = false,
 	permissionMode: rawPermissionMode = 'full',
@@ -155,6 +177,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 	onToggleTabShowThinking,
 	currentModel,
 	currentEffort,
+	lastReportedModel,
 	availableModels = NO_OPTIONS,
 	availableEfforts = NO_OPTIONS,
 	onModelChange,
@@ -173,9 +196,19 @@ export const ToolbarControls = memo(function ToolbarControls({
 	const phone = usePhoneLayout();
 	const [toolbarExpanded, setToolbarExpanded] = useState(false);
 	const [optionsSheetOpen, setOptionsSheetOpen] = useState(false);
+	const [optionsSheetSection, setOptionsSheetSection] = useState<ComposerOptionsSectionKey | null>(
+		null
+	);
+	const openOptionsSheet = useCallback((section: ComposerOptionsSectionKey | null = null) => {
+		setOptionsSheetSection(section);
+		setOptionsSheetOpen(true);
+	}, []);
 	// On a phone every toggle moves into the options sheet, so the inline group
-	// never renders there however the "..." was last left.
-	const showToggleGroup = !phone && (!isNarrowViewport || toolbarExpanded);
+	// never renders there however the "..." was last left. In Studio on `sm`
+	// (640-767px), secondary toggles already live in StudioComposerMenu ("+"), so
+	// keep the permission mode pill visible without an orphan "..." toggle.
+	const studio = useSettingsStore(selectStudioEnabled);
+	const showToggleGroup = !phone && (studio || !isNarrowViewport || toolbarExpanded);
 	const fileUploadControl =
 		capabilities.upload && isWebDesktop() && onUploadFiles ? (
 			<label
@@ -231,6 +264,9 @@ export const ToolbarControls = memo(function ToolbarControls({
 	// from the tab shortcut map rather than spelling the default combo into the
 	// tooltip: a user who rebinds one should see their own chord, not ours.
 	const tabShortcuts = useSettingsStore((s) => s.tabShortcuts);
+	const showProviderPicker =
+		studio && !isTerminalMode && !!session && session.toolType !== 'terminal';
+	const phoneProviderOptions = useSessionProviderOptions(session, phone && showProviderPicker);
 
 	// One hidden file input, rendered by whichever row (phone or desktop) is on
 	// screen. The attach buttons reach it through this ref rather than an element
@@ -251,6 +287,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 	// The phone sheet mounts only when it has something to show: a section, judged
 	// by the same flags its sections read, or the surface's own rows.
 	const sheetHasContent =
+		showProviderPicker ||
 		capabilities.saveToHistory ||
 		capabilities.permission ||
 		capabilities.thinking ||
@@ -268,9 +305,122 @@ export const ToolbarControls = memo(function ToolbarControls({
 	// here from the column beside the composer so the three controls sit on one
 	// reachable line.
 	if (phone) {
+		const activeToolType = session?.toolType ?? agentId;
+		const providerLabel = activeToolType ? getAgentDisplayName(activeToolType) : null;
+		const canPickModel = capabilities.modelEffort && !!onModelChange && availableModels.length > 0;
+		const explicitModelRaw = currentModel || lastReportedModel || null;
+		const explicitModelLabel = explicitModelRaw ? formatModelDisplayName(explicitModelRaw) : null;
+		const modelLabel = showProviderPicker
+			? canPickModel && explicitModelLabel && explicitModelLabel !== providerLabel
+				? explicitModelLabel
+				: null
+			: explicitModelLabel || providerLabel;
+		const permissionLabel = capabilities.permission
+			? getPermissionModeLabel(currentPermissionMode, agentId)
+			: null;
+		const thinkingActive = capabilities.thinking && tabShowThinking && tabShowThinking !== 'off';
+		const showStudioStatusRow =
+			studio &&
+			!isTerminalMode &&
+			(showProviderPicker || Boolean(modelLabel) || Boolean(permissionLabel) || thinkingActive);
+
 		return (
 			<>
+				{showStudioStatusRow && (
+					<div
+						data-studio-mobile-status-row
+						className="flex items-center gap-1.5 px-3 pt-0.5 pb-1 overflow-x-auto scrollbar-none"
+					>
+						{showProviderPicker && providerLabel && (
+							<button
+								type="button"
+								onClick={() => openOptionsSheet('cli')}
+								data-testid="studio-mobile-provider-pill"
+								className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-medium shrink-0 max-w-[160px] truncate transition-colors active:bg-white/10"
+								style={{
+									backgroundColor: `${theme.colors.accent}18`,
+									color: theme.colors.textMain,
+								}}
+								title={phoneProviderOptions.switchBlocker ?? `CLI: ${providerLabel}`}
+							>
+								<Terminal
+									className="w-3 h-3 shrink-0"
+									style={{ color: theme.colors.accent }}
+									aria-hidden="true"
+								/>
+								<span className="truncate">{providerLabel}</span>
+								<ChevronDown className="w-3 h-3 opacity-65 shrink-0" aria-hidden="true" />
+							</button>
+						)}
+						{modelLabel && (
+							<button
+								type="button"
+								onClick={() => showOptionsButton && openOptionsSheet('model')}
+								className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-medium shrink-0 max-w-[140px] truncate transition-colors active:bg-white/10"
+								style={{
+									backgroundColor: `${theme.colors.textMain}0A`,
+									color: theme.colors.textDim,
+								}}
+								title={modelLabel}
+							>
+								<span className="truncate">{modelLabel}</span>
+								<ChevronDown className="w-3 h-3 opacity-65 shrink-0" aria-hidden="true" />
+							</button>
+						)}
+						{permissionLabel && (
+							<button
+								type="button"
+								onClick={() => showOptionsButton && openOptionsSheet('access')}
+								className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-medium shrink-0 transition-colors active:opacity-80"
+								style={{
+									backgroundColor:
+										currentPermissionMode === 'readonly'
+											? `${theme.colors.accent}1A`
+											: currentPermissionMode === 'full'
+												? `${theme.colors.warning}1A`
+												: `${theme.colors.textMain}0A`,
+									color:
+										currentPermissionMode === 'readonly'
+											? theme.colors.accent
+											: currentPermissionMode === 'full'
+												? theme.colors.warning
+												: theme.colors.textDim,
+								}}
+								title={getPermissionModeTooltip(currentPermissionMode, agentId)}
+							>
+								<span>{permissionLabel}</span>
+							</button>
+						)}
+						{thinkingActive && (
+							<button
+								type="button"
+								onClick={() => showOptionsButton && openOptionsSheet('thinking')}
+								className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-medium shrink-0 transition-colors active:opacity-80"
+								style={{
+									backgroundColor: `${theme.colors.accent}16`,
+									color: theme.colors.accent,
+								}}
+								title="Thinking enabled"
+							>
+								<Brain className="w-3 h-3 shrink-0" />
+								<span>Thinking</span>
+							</button>
+						)}
+					</div>
+				)}
 				<div className="flex min-w-0 items-center gap-1 px-2 pb-2 pt-1">
+					{studio && !isTerminalMode && (
+						<button
+							type="button"
+							onClick={() => useOmpWorkbenchStore.getState().setMobileToolsSheetOpen(true)}
+							className="flex h-9 w-9 items-center justify-center rounded opacity-70 active:bg-white/10"
+							title="Studio tools"
+							aria-label="Studio tools"
+							data-testid="studio-mobile-tools-expanded-trigger"
+						>
+							<SlidersHorizontal className="w-4 h-4" />
+						</button>
+					)}
 					{isTerminalMode && (
 						<div
 							className="text-xs font-mono opacity-60 px-2 truncate min-w-0 flex-1"
@@ -310,42 +460,88 @@ export const ToolbarControls = memo(function ToolbarControls({
 						</button>
 					)}
 					{imageFileInput}
-					{/* Send sits in the MIDDLE, between the left actions and the "...", so
-					    it is the one control at the centre of the thumb's arc. */}
-					{processInput && (
-						<button
-							type="button"
-							onClick={() => processInput()}
-							disabled={sendDisabled}
-							className="mx-auto flex h-9 w-14 items-center justify-center rounded-lg shadow-sm transition-all"
-							style={{
-								backgroundColor: sendDisabled
-									? theme.colors.border
-									: sendTone === 'warning'
-										? theme.colors.warning
-										: theme.colors.accent,
-								color: sendDisabled ? theme.colors.textDim : theme.colors.accentForeground,
-							}}
-							title={phoneSendTitle}
-							aria-label={phoneSendTitle}
-						>
-							<ArrowUp className="w-5 h-5" />
-						</button>
-					)}
-					{showOptionsButton && (
-						<button
-							type="button"
-							onClick={() => setOptionsSheetOpen(true)}
-							className="flex h-9 w-9 items-center justify-center rounded-full transition-all opacity-70"
-							style={{ color: theme.colors.textDim, border: `1px solid ${theme.colors.border}` }}
-							title="More options"
-							aria-label="More options"
-							aria-haspopup="dialog"
-							aria-expanded={optionsSheetOpen}
-							data-testid="composer-options-button"
-						>
-							<MoreHorizontal className="w-5 h-5" />
-						</button>
+					{studio ? (
+						<div className="ml-auto flex items-center gap-1.5">
+							{showOptionsButton && (
+								<button
+									type="button"
+									onClick={() => openOptionsSheet(null)}
+									className="flex h-9 w-9 items-center justify-center rounded-full transition-colors active:bg-white/10 opacity-75"
+									style={{ color: theme.colors.textDim }}
+									title="More options"
+									aria-label="More options"
+									aria-haspopup="dialog"
+									aria-expanded={optionsSheetOpen}
+									data-testid="composer-options-button"
+								>
+									<MoreHorizontal className="w-5 h-5" />
+								</button>
+							)}
+							{processInput && (
+								<button
+									type="button"
+									onClick={() => processInput()}
+									disabled={sendDisabled}
+									data-studio-mobile-send
+									className="flex h-9 w-9 items-center justify-center rounded-full transition-all"
+									style={{
+										backgroundColor: sendDisabled
+											? `${theme.colors.textMain}14`
+											: sendTone === 'warning'
+												? theme.colors.warning
+												: theme.colors.accent,
+										color: sendDisabled ? theme.colors.textDim : theme.colors.accentForeground,
+									}}
+									title={phoneSendTitle}
+									aria-label={phoneSendTitle}
+								>
+									<ArrowUp className="w-4 h-4" />
+								</button>
+							)}
+						</div>
+					) : (
+						<>
+							{/* Send sits in the MIDDLE, between the left actions and the "...", so
+							    it is the one control at the centre of the thumb's arc. */}
+							{processInput && (
+								<button
+									type="button"
+									onClick={() => processInput()}
+									disabled={sendDisabled}
+									className="mx-auto flex h-9 w-14 items-center justify-center rounded-lg shadow-sm transition-all"
+									style={{
+										backgroundColor: sendDisabled
+											? theme.colors.border
+											: sendTone === 'warning'
+												? theme.colors.warning
+												: theme.colors.accent,
+										color: sendDisabled ? theme.colors.textDim : theme.colors.accentForeground,
+									}}
+									title={phoneSendTitle}
+									aria-label={phoneSendTitle}
+								>
+									<ArrowUp className="w-5 h-5" />
+								</button>
+							)}
+							{showOptionsButton && (
+								<button
+									type="button"
+									onClick={() => openOptionsSheet(null)}
+									className="flex h-9 w-9 items-center justify-center rounded-full transition-all opacity-70"
+									style={{
+										color: theme.colors.textDim,
+										border: `1px solid ${theme.colors.border}`,
+									}}
+									title="More options"
+									aria-label="More options"
+									aria-haspopup="dialog"
+									aria-expanded={optionsSheetOpen}
+									data-testid="composer-options-button"
+								>
+									<MoreHorizontal className="w-5 h-5" />
+								</button>
+							)}
+						</>
 					)}
 				</div>
 				{sheetHasContent && (
@@ -353,6 +549,19 @@ export const ToolbarControls = memo(function ToolbarControls({
 						open={optionsSheetOpen}
 						onClose={() => setOptionsSheetOpen(false)}
 						theme={theme}
+						initialSection={optionsSheetSection}
+						provider={
+							showProviderPicker && session
+								? {
+										current: session.toolType,
+										choices: phoneProviderOptions.providerChoices,
+										parkedIds: phoneProviderOptions.parkedProviderIds,
+										blocker: phoneProviderOptions.switchBlocker,
+										hasPriorTurns: phoneProviderOptions.hasPriorTurns,
+										onSelect: phoneProviderOptions.selectProvider,
+									}
+								: undefined
+						}
 						agentId={agentId}
 						tabSaveToHistory={tabSaveToHistory}
 						onToggleTabSaveToHistory={
@@ -380,7 +589,11 @@ export const ToolbarControls = memo(function ToolbarControls({
 
 	return (
 		<div className="flex min-w-0 flex-wrap items-center gap-1 px-2 pb-2 pt-1">
-			<div className="flex min-w-0 flex-1 gap-1 items-center">
+			{/* The pills must not shrink below their labels: with `min-w-0` here they
+			    overflowed under the toggle group instead of letting the row wrap,
+			    which painted "default" through "History" on a narrow main panel.
+			    Terminal mode keeps `min-w-0` so a long cwd truncates. */}
+			<div className={`flex flex-1 gap-1 items-center ${isTerminalMode ? 'min-w-0' : 'shrink-0'}`}>
 				{isTerminalMode && (
 					<div
 						className="text-xs font-mono opacity-60 px-2 truncate"
@@ -389,9 +602,30 @@ export const ToolbarControls = memo(function ToolbarControls({
 						{terminalCwd}
 					</div>
 				)}
+				{/* Studio gathers the secondary actions into one "+" menu and hides the
+				    individual buttons below (studio.css keys off data-composer-tool and
+				    data-composer-toggle); classic shows them inline. */}
+				{studio && !isTerminalMode && (
+					<StudioComposerMenu
+						theme={theme}
+						onAttachImage={capabilities.imageAttach ? openImagePicker : undefined}
+						onOpenPromptComposer={onOpenPromptComposer}
+						saveToHistory={tabSaveToHistory}
+						onToggleSaveToHistory={onToggleTabSaveToHistory}
+						showThinking={tabShowThinking}
+						onToggleShowThinking={capabilities.thinking ? onToggleTabShowThinking : undefined}
+						enterToSend={enterToSend}
+						onToggleEnterToSend={() => setEnterToSend(!enterToSend)}
+						shortcuts={{ ...shortcuts, ...tabShortcuts }}
+					/>
+				)}
+				{studio && !isTerminalMode && session && (
+					<StudioWorkspaceChips theme={theme} session={session} />
+				)}
 				{onOpenPromptComposer && (
 					<button
 						onClick={onOpenPromptComposer}
+						data-composer-tool="prompt-composer"
 						className="p-1 hover:bg-white/10 rounded opacity-50 hover:opacity-100"
 						title={`Open Prompt Composer${shortcutSuffix(shortcuts?.openPromptComposer?.keys)}`}
 					>
@@ -401,6 +635,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 				{capabilities.imageAttach && (
 					<button
 						onClick={openImagePicker}
+						data-composer-tool="attach-image"
 						className="p-1 hover:bg-white/10 rounded opacity-50 hover:opacity-100"
 						title={isWebDesktop() ? 'Upload Image to Host' : 'Attach Image'}
 					>
@@ -428,12 +663,26 @@ export const ToolbarControls = memo(function ToolbarControls({
 					</button>
 				)}
 				{imageFileInput}
+				{showProviderPicker && (
+					<ProviderPickerPill
+						theme={theme}
+						session={session}
+						isTerminalMode={isTerminalMode}
+						onMenuOpen={() => {
+							setModelMenuOpen(false);
+							setEffortMenuOpen(false);
+						}}
+					/>
+				)}
 				<ModelEffortPills
 					isVisible={capabilities.modelEffort}
 					theme={theme}
 					shortcutKeys={modelEffortKeys}
 					currentModel={currentModel}
 					currentEffort={currentEffort}
+					provider={session?.toolType ?? agentId}
+					providerShownBeside={showProviderPicker}
+					lastReportedModel={lastReportedModel}
 					availableModels={availableModels}
 					availableEfforts={availableEfforts}
 					onModelChange={onModelChange}
@@ -447,9 +696,12 @@ export const ToolbarControls = memo(function ToolbarControls({
 					setEffortMenuOpen={setEffortMenuOpen}
 					effortMenuRef={effortMenuRef}
 				/>
+				{studio && !isTerminalMode && session && (
+					<OmpStudioComposerChips theme={theme} session={session} />
+				)}
 			</div>
 
-			{isNarrowViewport && (
+			{isNarrowViewport && !studio && (
 				<button
 					type="button"
 					onClick={() => setToolbarExpanded((v) => !v)}
@@ -476,6 +728,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 				{capabilities.saveToHistory && onToggleTabSaveToHistory && (
 					<button
 						onClick={onToggleTabSaveToHistory}
+						data-composer-toggle="history"
+						aria-pressed={tabSaveToHistory}
 						className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all whitespace-nowrap ${
 							tabSaveToHistory ? '' : 'opacity-40 hover:opacity-70'
 						}`}
@@ -499,6 +753,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 								nextPermissionMode(currentPermissionMode, hasStandardCapability)
 							)
 						}
+						data-permission-mode={currentPermissionMode}
 						className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all whitespace-nowrap ${
 							currentPermissionMode === 'standard' ? 'opacity-40 hover:opacity-70' : ''
 						}`}
@@ -534,6 +789,10 @@ export const ToolbarControls = memo(function ToolbarControls({
 				{capabilities.thinking && onToggleTabShowThinking && (
 					<button
 						onClick={onToggleTabShowThinking}
+						data-composer-toggle="thinking"
+						data-thinking-active={tabShowThinking !== 'off' ? 'true' : undefined}
+						data-thinking-mode={tabShowThinking}
+						aria-pressed={tabShowThinking !== 'off'}
 						className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all whitespace-nowrap ${
 							tabShowThinking !== 'off' ? '' : 'opacity-40 hover:opacity-70'
 						}`}
@@ -573,6 +832,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 				{toolbarExtras}
 				<button
 					onClick={() => setEnterToSend(!enterToSend)}
+					data-composer-toggle="enter"
 					className="flex items-center gap-1 text-2xs opacity-50 hover:opacity-100 px-2 py-1 rounded hover:bg-white/5"
 					title={formatEnterToSendTooltip(enterToSend)}
 				>

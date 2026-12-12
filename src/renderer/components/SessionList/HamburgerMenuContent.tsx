@@ -29,6 +29,9 @@ import {
 	Network,
 	ScanSearch,
 	MonitorSmartphone,
+	Sparkles,
+	Terminal,
+	Layers,
 } from 'lucide-react';
 import type { Theme } from '../../types';
 import { ShortcutHint } from '../ui/ShortcutHint';
@@ -36,6 +39,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { getModalActions, useModalStore } from '../../stores/modalStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
+import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { buildMaestroUrl } from '../../utils/buildMaestroUrl';
 import { openUiSurface } from '../../utils/openUiSurface';
 import { openUrl } from '../../utils/openUrl';
@@ -125,7 +129,7 @@ export function HamburgerMenuContent({
 	}, [encoreFeatures.maestroCue]);
 
 	return (
-		<div className="p-1">
+		<div className="p-1 max-h-[calc(100vh-72px)] overflow-y-auto scrollbar-thin">
 			{onNewAgentSession && (
 				<button
 					onClick={() => {
@@ -615,6 +619,90 @@ export function HamburgerMenuContent({
 					</div>
 					{shortcuts.recall && <ShortcutHint theme={theme} keys={shortcuts.recall.keys} />}
 				</button>
+			)}
+			{encoreFeatures.ompWorkbench && (
+				<>
+					<button
+						onClick={() => {
+							useOmpWorkbenchStore.getState().setBgJobsOpen(true);
+							setMenuOpen(false);
+						}}
+						className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+					>
+						<Terminal className="w-5 h-5" style={{ color: theme.colors.accent }} />
+						<div className="flex-1">
+							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+								Background Jobs &amp; Workers
+							</div>
+							<div className="text-xs" style={{ color: theme.colors.textDim }}>
+								Inspect running jobs and delegated subagents
+							</div>
+						</div>
+						{shortcuts.ompBackgroundJobs && (
+							<ShortcutHint theme={theme} keys={shortcuts.ompBackgroundJobs.keys} />
+						)}
+					</button>
+					<button
+						onClick={() => {
+							useOmpWorkbenchStore.getState().setStackPopoverOpen(true);
+							setMenuOpen(false);
+						}}
+						className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+					>
+						<Layers className="w-5 h-5" style={{ color: theme.colors.accent }} />
+						<div className="flex-1">
+							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+								Roles, Modes &amp; Agents
+							</div>
+							<div className="text-xs" style={{ color: theme.colors.textDim }}>
+								Switch roles, effort, or launch custom specialist agents
+							</div>
+						</div>
+						{shortcuts.ompStackSwitcher && (
+							<ShortcutHint theme={theme} keys={shortcuts.ompStackSwitcher.keys} />
+						)}
+					</button>
+					<button
+						onClick={() => {
+							useOmpWorkbenchStore.getState().setTreeModalOpen(true);
+							setMenuOpen(false);
+						}}
+						className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+					>
+						<Network className="w-5 h-5" style={{ color: theme.colors.accent }} />
+						<div className="flex-1">
+							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+								Session Tree
+							</div>
+							<div className="text-xs" style={{ color: theme.colors.textDim }}>
+								Navigate branches or fork a warm session
+							</div>
+						</div>
+						{shortcuts.ompSessionTree && (
+							<ShortcutHint theme={theme} keys={shortcuts.ompSessionTree.keys} />
+						)}
+					</button>
+					<button
+						onClick={() => {
+							useOmpWorkbenchStore.getState().setScratchpadLauncherOpen(true);
+							setMenuOpen(false);
+						}}
+						className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+					>
+						<Sparkles className="w-5 h-5" style={{ color: theme.colors.accent }} />
+						<div className="flex-1">
+							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+								New Scratchpad Thread
+							</div>
+							<div className="text-xs" style={{ color: theme.colors.textDim }}>
+								Fuzzy folder picker for an ad-hoc thread
+							</div>
+						</div>
+						{shortcuts.newScratchpadThread && (
+							<ShortcutHint theme={theme} keys={shortcuts.newScratchpadThread.keys} />
+						)}
+					</button>
+				</>
 			)}
 			{encoreFeatures.throughputGauge && (
 				<button

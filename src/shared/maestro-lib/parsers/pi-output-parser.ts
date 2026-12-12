@@ -28,6 +28,7 @@ interface PiMessage {
 	role?: string;
 	content?: string | PiContentBlock[];
 	usage?: PiUsage;
+	model?: string;
 	errorMessage?: string;
 }
 
@@ -161,6 +162,7 @@ export class PiOutputParser implements AgentOutputParser {
 						type: 'usage',
 						sessionId,
 						...(event.id ? { usageEventId: event.id } : {}),
+						reportedModel: event.message.model,
 						usage: this.extractUsageFromMessage(event.message),
 						raw: event,
 					};

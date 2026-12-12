@@ -6,8 +6,11 @@
  * stay in App.tsx and are passed in as slots.
  */
 
-import React, { lazy, useEffect, type ComponentProps, type ReactNode } from 'react';
+import React, { lazy, useEffect, useState, type ComponentProps, type ReactNode } from 'react';
+import { WifiOff, RefreshCw } from 'lucide-react';
 import { LazyBoundary } from './LazyBoundary';
+import { isWebDesktop } from '../utils/runtimeContext';
+import { WEB_BRIDGE_STATE_EVENT } from '../../shared/bridgeError';
 import { shouldShowAppTitleStrip } from '../utils/appTitleStrip';
 import { SessionList } from './SessionList';
 import { RightPanel, type RightPanelHandle } from './RightPanel';
@@ -16,6 +19,7 @@ import { FederationSettingsConflictsModal } from './HostedAgentSettings';
 import { EmptyStateView } from './EmptyStateView';
 import { AgentsLoadingView } from './AgentsLoadingView';
 import { ErrorBoundary } from './ErrorBoundary';
+import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { PluginPanelSlot } from './plugins/PluginPanelSlot';
 import { ToastContainer } from './Toast';
 import { CenterFlash } from './CenterFlash';
@@ -143,6 +147,48 @@ export function AppShell({
 		useMovementStore.getState().clearItems();
 	}, [concertoEnabled]);
 
+	const isPhone = usePhoneLayout();
+	const [bridgeState, setBridgeState] = useState<string>(() =>
+		isWebDesktop()
+			? ((window as unknown as { __MAESTRO_BRIDGE_STATE__?: string }).__MAESTRO_BRIDGE_STATE__ ??
+				'connected')
+			: 'connected'
+	);
+
+	// Publish virtual keyboard state onto <html> so portaled modals, bottom sheets,
+	// and fixed mobile drawers drop bottom safe-area insets and clamp to visual viewport.
+	useEffect(() => {
+		const root = document.documentElement;
+		root.style.setProperty('--keyboard-offset', `${keyboardShellOffset}px`);
+		if (keyboardShellOffset > 0) {
+			root.setAttribute('data-keyboard-open', 'true');
+		} else {
+			root.removeAttribute('data-keyboard-open');
+		}
+		return () => {
+			root.removeAttribute('data-keyboard-open');
+			root.style.removeProperty('--keyboard-offset');
+		};
+	}, [keyboardShellOffset]);
+
+	// Surface visible connection status banner on web-desktop whenever offline/reconnecting.
+	useEffect(() => {
+		if (!isWebDesktop()) return;
+		const syncCurrentState = () => {
+			const current = (window as unknown as { __MAESTRO_BRIDGE_STATE__?: string })
+				.__MAESTRO_BRIDGE_STATE__;
+			if (typeof current === 'string') setBridgeState(current);
+		};
+		const onState = (e: Event) => {
+			const detail = (e as CustomEvent<string | { state?: string }>).detail;
+			const next = typeof detail === 'string' ? detail : detail?.state;
+			if (typeof next === 'string') setBridgeState(next);
+			else syncCurrentState();
+		};
+		syncCurrentState();
+		window.addEventListener(WEB_BRIDGE_STATE_EVENT, onState);
+		return () => window.removeEventListener(WEB_BRIDGE_STATE_EVENT, onState);
+	}, []);
 	const showTitleBar = shouldShowAppTitleStrip({
 		isMobileLandscape,
 		useNativeTitleBar,
@@ -157,6 +203,7 @@ export function AppShell({
 			className={`flex maestro-app-shell w-full overflow-hidden transition-colors duration-300 ${
 				showTitleBar ? 'pt-10' : 'pt-0'
 			}`}
+			data-keyboard-open={keyboardShellOffset > 0 ? 'true' : undefined}
 			style={
 				{
 					backgroundColor: theme.colors.bgMain,
@@ -172,6 +219,45 @@ export function AppShell({
 			// Drawer-opening edge swipes (phones). Empty unless a drawer may open.
 			{...edgeSwipeHandlers}
 		>
+			{isWebDesktop() && (bridgeState === 'reconnecting' || bridgeState === 'disconnected') && (
+				<div
+					role="status"
+					aria-live="polite"
+					data-testid="web-bridge-connection-banner"
+					className="fixed left-1/2 -translate-x-1/2 z-[180] flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium shadow-lg border"
+					style={{
+						top: 'calc(var(--maestro-top-inset, 0px) + 8px)',
+						backgroundColor: theme.colors.bgSidebar,
+						borderColor: bridgeState === 'disconnected' ? theme.colors.error : theme.colors.warning,
+						color: bridgeState === 'disconnected' ? theme.colors.error : theme.colors.warning,
+					}}
+				>
+					{bridgeState === 'reconnecting' ? (
+						<RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+					) : (
+						<WifiOff className="w-3.5 h-3.5 shrink-0" />
+					)}
+					<span className="whitespace-nowrap">
+						{bridgeState === 'reconnecting'
+							? 'Reconnecting to Maestro host...'
+							: 'Disconnected from host'}
+					</span>
+					{bridgeState === 'disconnected' && (
+						<button
+							type="button"
+							onClick={() => window.location.reload()}
+							className="ml-1 px-2 py-0.5 rounded text-2xs font-semibold border"
+							style={{
+								borderColor: theme.colors.error,
+								color: theme.colors.error,
+							}}
+						>
+							Retry
+						</button>
+					)}
+				</div>
+			)}
+
 			{showTitleBar && (
 				<div
 					className="chrome-sheen fixed top-0 left-0 right-0 h-10 flex items-center justify-center"
@@ -260,9 +346,9 @@ export function AppShell({
 			  made the tabs unswitchable. The left sidebar is still a genuine
 			  drawer in a group chat, so opening THAT still earns a backdrop.
 			*/}
-			{isNarrowViewport &&
-				hasSessions &&
-				(leftSidebarOpen || (rightPanelOpen && !activeGroupChatId)) && (
+			{hasSessions &&
+				(((isNarrowViewport || isPhone) && leftSidebarOpen) ||
+					(isMdDownViewport && rightPanelOpen && !activeGroupChatId)) && (
 					<div
 						className="maestro-mobile-backdrop"
 						onClick={onCloseDrawers}
@@ -293,7 +379,7 @@ export function AppShell({
 					<div
 						className="contents"
 						data-testid="right-drawer-swipe-host"
-						{...(isNarrowViewport ? drawerCloseSwipeHandlers : {})}
+						{...(isMdDownViewport ? drawerCloseSwipeHandlers : {})}
 					>
 						<RightPanel ref={rightPanelRef} {...rightPanelProps} />
 					</div>

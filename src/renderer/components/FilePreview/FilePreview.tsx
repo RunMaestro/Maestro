@@ -58,6 +58,11 @@ import { REMARK_GFM_PLUGINS, createMarkdownComponents } from '../../utils/markdo
 import { remarkMaestroMarkers } from '../Markdown/remarkMaestroMarkers';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useSurfaceTypography } from '../../hooks/ui/useSurfaceTypography';
+import {
+	isBridgeTransportError,
+	isBridgeTransportReady,
+	isExpectedBridgeError,
+} from '../../../shared/bridgeError';
 import { useSessionStore } from '../../stores/sessionStore';
 import { buildFileDeepLink } from '../../../shared/deep-link-urls';
 import { useUIStore } from '../../stores/uiStore';
@@ -109,6 +114,7 @@ import { findActiveHeadingSlug, scrollToHeadingSlug } from './shared/headings';
 import { FLOATING_CONTROLS_CLEARANCE_PX } from './shared/floatingControls';
 import { FontScaleControl } from '../ui/FontScaleControl';
 import { useFontScale } from '../../hooks/ui/useFontScale';
+import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { isTextInputTarget } from '../../utils/messageScrollNavigation';
 import { MarkdownEditor } from './markdownEditor';
 import type { MarkdownEditorHandle } from './markdownEditor';
@@ -230,6 +236,7 @@ export const FilePreview = React.memo(
 		},
 		ref
 	) {
+		const isPhone = usePhoneLayout();
 		const [showTocOverlay, setShowTocOverlay] = useState(false);
 		// A tiled pane that loses focus hides its floating controls. Close an open
 		// ToC with them, so it does not pop back open when the pane is refocused.
@@ -387,6 +394,7 @@ export const FilePreview = React.memo(
 			if (!file?.path || !lastModified || fileChangedOnDisk || fileMissingOnDisk) return;
 
 			const interval = setInterval(async () => {
+				if (!isBridgeTransportReady()) return;
 				try {
 					const stat = await window.maestro?.fs?.stat(file.path, sshRemoteId);
 					if (!stat?.modifiedAt) return;
@@ -394,7 +402,10 @@ export const FilePreview = React.memo(
 					if (currentMtime > (lastModifiedRef.current ?? 0)) {
 						setFileChangedOnDisk(true);
 					}
-				} catch {
+				} catch (err) {
+					// Transient mobile/web WebSocket disconnects must never falsely mark
+					// an open file as deleted on disk.
+					if (isExpectedBridgeError(err) || isBridgeTransportError(err)) return;
 					// stat threw: the file no longer exists at this path. It was deleted
 					// or moved/renamed out from under the open tab. Surface it so the user
 					// knows their edits would no longer save in place.
@@ -2278,6 +2289,7 @@ export const FilePreview = React.memo(
 					toolbarVisibility={filePreviewToolbarVisibility}
 					onDelete={handleDeleteFile}
 					onRevealDetails={handleRevealDetails}
+					onClose={onClose}
 				/>
 
 				{/* File changed on disk banner */}
@@ -2400,7 +2412,7 @@ export const FilePreview = React.memo(
 					    Sticky (not absolute) so it stays put while the pane scrolls
 					    without depending on a positioned ancestor. Drops below the
 					    find bar when that is open so the two never overlap. */}
-					{canScaleFont && showFloatingControls && (
+					{!isPhone && canScaleFont && showFloatingControls && (
 						<div
 							className={`sticky z-20 h-0 flex items-start justify-end pointer-events-none ${
 								searchOpen ? 'top-14' : 'top-0'

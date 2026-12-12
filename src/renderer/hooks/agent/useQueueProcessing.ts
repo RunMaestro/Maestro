@@ -49,6 +49,7 @@ import { queueItemHeld, type QueueHoldContext } from '../../utils/queueHolds';
 import { logger } from '../../utils/logger';
 import { onHostedTabLineChanged } from '../../utils/hostedTabLine';
 import { useOwnedSideEffectGate } from './internal/useOwnedSessionGate';
+import { isArchivedConversation } from '../../utils/studioThreads';
 
 // ============================================================================
 // Dependencies interface
@@ -110,6 +111,7 @@ export function selectIdleQueuedSignature(state: { sessions: Session[] }): strin
 			(sess) =>
 				sess.state === 'idle' &&
 				!isQueueHeldByHosting(sess) &&
+				!isArchivedConversation(sess) &&
 				nextQueueDrainItem(sess.executionQueue ?? [])
 		)
 		.map((sess) => {
@@ -206,6 +208,7 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 	// back. `drainIdleQueues` does exactly that.
 	const dispatchQueuedItem = useCallback(
 		(session: Session): boolean => {
+			if (isArchivedConversation(session)) return false;
 			if (!sideEffectGate.current?.(session.id)) return false;
 			const { setSessions } = useSessionStore.getState();
 

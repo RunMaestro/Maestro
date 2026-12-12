@@ -23,6 +23,9 @@ import { RpcServerSpawner } from './spawners/RpcServerSpawner';
 import { HermesApiSpawner } from './spawners/HermesApiSpawner';
 import { ClaudeSdkSpawner } from './spawners/ClaudeSdkSpawner';
 import { CopilotSdkSpawner } from './spawners/CopilotSdkSpawner';
+import { ompRpcSessionManager } from './spawners/OmpRpcSessionManager';
+import { warmAcpSessionManager } from './spawners/WarmAcpSessionManager';
+import { ompWorkbenchRuntime } from '../omp-workbench/OmpWorkbenchRuntime';
 import { AntigravitySdkSpawner } from './spawners/AntigravitySdkSpawner';
 import {
 	GrokAcpSpawner,
@@ -481,10 +484,10 @@ export class ProcessManager extends EventEmitter {
 				result = this.claudeSdkSpawner.spawn(configWithCoworkingSession);
 			} else if (configWithCoworkingSession.toolType === 'copilot-cli') {
 				result = this.copilotSdkSpawner.spawn(configWithCoworkingSession);
-			} else if (configWithCoworkingSession.toolType === 'antigravity') {
-				result = this.antigravitySdkSpawner.spawn(configWithCoworkingSession);
 			} else if (configWithCoworkingSession.nativeAcpArgs) {
 				result = this.acpServerSpawner.spawn(configWithCoworkingSession);
+			} else if (configWithCoworkingSession.toolType === 'antigravity') {
+				result = this.antigravitySdkSpawner.spawn(configWithCoworkingSession);
 			} else if (configWithCoworkingSession.nativeRpcProtocol) {
 				result = this.rpcServerSpawner.spawn(configWithCoworkingSession);
 			} else {
@@ -1086,6 +1089,16 @@ export class ProcessManager extends EventEmitter {
 				context: 'Copilot native connection shutdown',
 			});
 		});
+		void ompRpcSessionManager.closeAll({ sync: true, shutdown }).catch((error) => {
+			captureException(error instanceof Error ? error : new Error(String(error)), {
+				context: 'OMP warm RPC shutdown',
+			});
+		});
+		void warmAcpSessionManager.closeAll({ sync: true, shutdown }).catch((error) => {
+			captureException(error instanceof Error ? error : new Error(String(error)), {
+				context: 'Warm ACP shutdown',
+			});
+		});
 	}
 	/**
 	 * Register the durable SSH turns the last run of the app left running at
@@ -1107,6 +1120,9 @@ export class ProcessManager extends EventEmitter {
 			if (proc.sessionId.replace(/-ai(?:-.+)?$/, '') === agentId) this.kill(proc.sessionId);
 		}
 		this.copilotSdkSpawner.closeAgent(agentId);
+		void ompRpcSessionManager.closeAgent(agentId).catch(() => undefined);
+		void warmAcpSessionManager.closeAgent(agentId).catch(() => undefined);
+		ompWorkbenchRuntime.clearAgent(agentId);
 	}
 
 	/**

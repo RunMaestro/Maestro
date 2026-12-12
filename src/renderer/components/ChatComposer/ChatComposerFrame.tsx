@@ -25,6 +25,7 @@
 
 import React from 'react';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
 import { useToastAvoidZone } from '../../hooks/ui/useToastAvoidZone';
 import { useStableCallback } from '../../hooks/utils/useStableCallback';
@@ -171,6 +172,12 @@ export interface ChatComposerFrameProps {
 	sendMenu?: ComposerSendMenu;
 	sendDisabled?: boolean;
 	sendTone?: 'accent' | 'warning';
+	/** Studio: draw Stop in the composer corner while the active tab works. */
+	sendStop?: boolean;
+	/** Whether Send draws beside Stop (or alone). Defaults to true. */
+	sendVisible?: boolean;
+	/** Stops the active tab's turn; forwarded to the send column. */
+	onInterrupt?: () => void;
 	sendColumnClassName?: string;
 
 	className?: string;
@@ -219,11 +226,15 @@ export const ChatComposerFrame = React.memo(function ChatComposerFrame({
 	sendMenu,
 	sendDisabled,
 	sendTone,
+	sendStop,
+	sendVisible,
+	onInterrupt,
 	sendColumnClassName,
 	className,
 	style,
 }: ChatComposerFrameProps): JSX.Element {
 	const toastAvoidRef = useToastAvoidZone();
+	const studio = useSettingsStore(selectStudioEnabled);
 	const zoneRef = avoidToasts ? toastAvoidRef : undefined;
 	const phone = usePhoneLayout();
 	const resolvedSetStagedImages = setStagedImages ?? NOOP_SET_STAGED_IMAGES;
@@ -252,6 +263,9 @@ export const ChatComposerFrame = React.memo(function ChatComposerFrame({
 					? 'chrome-raised relative flex min-w-0 flex-1 flex-col rounded-lg border bg-opacity-50'
 					: 'flex-1 relative border rounded-lg bg-opacity-50 flex flex-col'
 			}
+			// Styling hooks only (studio.css): the raised card, and its queueing border.
+			data-composer-card
+			data-queueing={warningBorder || undefined}
 			style={{
 				borderColor: warningBorder ? theme.colors.warning : theme.colors.border,
 				backgroundColor: warningBorder ? `${theme.colors.warning}15` : theme.colors.bgMain,
@@ -283,22 +297,39 @@ export const ChatComposerFrame = React.memo(function ChatComposerFrame({
 				sheetExtras={sheetExtras}
 				processInput={onSend}
 				sendTitle={sendTitle}
-				sendDisabled={sendDisabled}
+				sendDisabled={
+					sendDisabled ||
+					(phone &&
+						(!draftValue || draftValue.trim().length === 0) &&
+						(!stagedImages || stagedImages.length === 0))
+				}
 				sendTone={sendTone}
 			/>
 		</div>
 	);
 
-	// Folded: nothing but the handle.
+	// Folded: keep live above-composer status (such as Auto Run progress) visible
+	// above the Studio mobile dock so running status never vanishes when reading.
 	if (fold.isFolded) {
 		const handle = (
-			<PhoneComposerHandle
-				theme={theme}
-				collapsed
-				onToggle={fold.toggle}
-				busy={isBusy}
-				hasDraft={hasDraft}
-			/>
+			<>
+				{studio && aboveComposer && (
+					<div
+						className="px-3 pt-1 shrink-0"
+						data-studio-folded-status
+						style={{ backgroundColor: theme.colors.bgMain }}
+					>
+						{aboveComposer}
+					</div>
+				)}
+				<PhoneComposerHandle
+					theme={theme}
+					collapsed
+					onToggle={fold.toggle}
+					busy={isBusy}
+					hasDraft={hasDraft}
+				/>
+			</>
 		);
 		return avoidToasts ? <div ref={zoneRef}>{handle}</div> : handle;
 	}
@@ -306,20 +337,26 @@ export const ChatComposerFrame = React.memo(function ChatComposerFrame({
 	return (
 		<div
 			ref={zoneRef}
-			className={`relative border-t ${phone ? 'px-3 pb-3 pt-0' : 'p-4'} ${className ?? ''}`}
+			className={`relative z-30 border-t ${phone ? 'px-3 pb-3 pt-0' : 'p-4'} ${className ?? ''}`}
+			// Styling hooks only (studio.css), like the card inside.
+			data-composer
 			style={{
 				borderColor: theme.colors.border,
 				backgroundColor: theme.colors.bgSidebar,
 				...style,
 			}}
 		>
-			{phone && (
+			{phone && !studio && (
 				<PhoneComposerHandle theme={theme} collapsed={false} onToggle={fold.toggle} busy={isBusy} />
 			)}
 
 			<QuitWhenIdleIndicator theme={theme} />
 
 			{aboveComposer}
+
+			{phone && studio && (
+				<PhoneComposerHandle theme={theme} collapsed={false} onToggle={fold.toggle} busy={isBusy} />
+			)}
 
 			{overlays}
 
@@ -339,32 +376,52 @@ export const ChatComposerFrame = React.memo(function ChatComposerFrame({
 
 			{belowStagedImages}
 
-			<div className={raised ? 'flex min-w-0 gap-3' : 'flex gap-3'}>
-				{raised ? (
-					<div className="flex min-w-0 flex-1 flex-col">
+			{raised ? (
+				<div className="flex min-w-0 flex-col">
+					<div className="flex min-w-0 gap-3" data-composer-row>
 						{box}
-						{belowInput}
-					</div>
-				) : (
-					box
-				)}
 
-				{/* Phone: this column is gone. The notification bell opens a settings
-				    popover that has no business on a 390px composer, and Send lives in the
-				    toolbar row (ToolbarControls' phone branch), so the composer gets the
-				    full width it needs to show what is being typed. */}
-				{!phone && (
-					<ComposerSendColumn
-						theme={theme}
-						className={sendColumnClassName}
-						onSend={onSend}
-						sendTitle={columnSendTitle ?? sendTitle ?? 'Send message'}
-						sendDisabled={sendDisabled}
-						sendTone={sendTone}
-						sendMenu={sendMenu}
-					/>
-				)}
-			</div>
+						{/* Phone: this column is gone. The notification bell opens a settings
+						    popover that has no business on a 390px composer, and Send lives in the
+						    toolbar row (ToolbarControls' phone branch), so the composer gets the
+						    full width it needs to show what is being typed. */}
+						{!phone && (
+							<ComposerSendColumn
+								theme={theme}
+								className={sendColumnClassName}
+								onSend={onSend}
+								sendTitle={columnSendTitle ?? sendTitle ?? 'Send message'}
+								sendDisabled={sendDisabled}
+								sendTone={sendTone}
+								sendMenu={sendMenu}
+								sendStop={sendStop}
+								sendVisible={sendVisible}
+								onInterrupt={onInterrupt}
+							/>
+						)}
+					</div>
+					{belowInput}
+				</div>
+			) : (
+				<div className="flex gap-3" data-composer-row>
+					{box}
+
+					{!phone && (
+						<ComposerSendColumn
+							theme={theme}
+							className={sendColumnClassName}
+							onSend={onSend}
+							sendTitle={columnSendTitle ?? sendTitle ?? 'Send message'}
+							sendDisabled={sendDisabled}
+							sendTone={sendTone}
+							sendMenu={sendMenu}
+							sendStop={sendStop}
+							sendVisible={sendVisible}
+							onInterrupt={onInterrupt}
+						/>
+					)}
+				</div>
+			)}
 		</div>
 	);
 });

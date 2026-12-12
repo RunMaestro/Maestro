@@ -22,6 +22,12 @@ import { generateId, getInputBroadcastOriginId } from '../../utils/ids';
 import { captureQueuedTurnSettings, codifyTurnSettings } from '../../utils/providerTabSessions';
 import { buildQueuedMessageItem } from '../../services/queuedPrompt';
 import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
+import {
+	deriveConversationTitle,
+	isArchivedConversation,
+	isConversationSession,
+	isDefaultConversationName,
+} from '../../utils/studioThreads';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { isExpectedBridgeError } from '../../../shared/bridgeError';
 import { captureException } from '../../utils/sentry';
@@ -58,12 +64,17 @@ import {
 import { probeSessionAiProcesses } from '../../services/process';
 import { isAgentAlreadyRunningError } from '../../../shared/processErrors';
 import { hasPendingRetry, noteDirectDispatch } from '../../stores/retryStore';
-import { resolveForceParallel } from '../../stores/settingsStore';
+import { resolveForceParallel, useSettingsStore } from '../../stores/settingsStore';
+import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
+import { refreshTabFromExternalSession } from '../../services/ompSessionImporter';
+import { getHarnessWorkbenchCapabilities } from '../../../shared/ompWorkbench';
 import {
 	useSessionStore,
 	selectActiveSession,
 	updateSessionWith,
+	restorePendingProviderHandoff,
 	takePendingMergedContext,
+	takePendingProviderHandoff,
 } from '../../stores/sessionStore';
 import { logger } from '../../utils/logger';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
@@ -907,6 +918,59 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						logger.error('[processInput] /skills command failed:', undefined, error);
 					});
 					return;
+				}
+
+				// Workbench interactive slash commands across all harnesses (gated on encoreFeatures.ompWorkbench)
+				if (!isTerminalMode && useSettingsStore.getState().encoreFeatures.ompWorkbench === true) {
+					const lowerCmd = commandText.toLowerCase();
+					const caps = getHarnessWorkbenchCapabilities(activeSession.toolType);
+					if (lowerCmd === '/bgjobs' || lowerCmd === '/jobs') {
+						clearComposerText();
+						useOmpWorkbenchStore.getState().setBgJobsOpen(true, 'jobs');
+						return;
+					}
+					if (lowerCmd === '/import-sessions' || lowerCmd === '/import') {
+						clearComposerText();
+						useOmpWorkbenchStore.getState().setImportSessionsOpen(true);
+						return;
+					}
+					if (lowerCmd === '/sync' || lowerCmd === '/refresh-session') {
+						clearComposerText();
+						const currentTab = getActiveTab(activeSession);
+						if (currentTab?.id) {
+							void refreshTabFromExternalSession(activeSession.id, currentTab.id);
+						}
+						return;
+					}
+					if (lowerCmd === '/tree' && caps.sessionTree) {
+						clearComposerText();
+						useOmpWorkbenchStore.getState().setTreeModalOpen(true);
+						return;
+					}
+					if (
+						(lowerCmd === '/stack' || lowerCmd === '/roles') &&
+						(caps.stackConfig || caps.liveModes || caps.liveConfigOptions)
+					) {
+						clearComposerText();
+						useOmpWorkbenchStore.getState().setStackPopoverOpen(true);
+						return;
+					}
+					if (
+						lowerCmd === '/compact' &&
+						(activeSession.toolType === 'omp' || activeSession.toolType === 'pi')
+					) {
+						const activeTab = resolveTargetTab(activeSession);
+						const runtime = selectOmpRuntimeForTab(
+							useOmpWorkbenchStore.getState().sessions,
+							activeSession.id,
+							activeTab?.id
+						);
+						if (runtime?.warm) {
+							clearComposerText();
+							void useOmpWorkbenchStore.getState().compactSession(runtime.sessionId, activeTab?.id);
+							return;
+						}
+					}
 				}
 
 				// Check for custom AI commands (only in AI mode)
@@ -1865,8 +1929,19 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						: tab
 				);
 
+				const autoConversationTitle =
+					currentMode === 'ai' && isConversationSession(s) && isDefaultConversationName(s.name)
+						? deriveConversationTitle(
+								effectiveInputValue,
+								useSessionStore.getState().sessions,
+								s.id
+							)
+						: null;
+
 				return {
 					...s,
+					...(autoConversationTitle ? { name: autoConversationTitle } : {}),
+					...(isArchivedConversation(s) ? { archivedAt: undefined } : {}),
 					state: 'busy',
 					busySource: currentMode,
 					thinkingStartTime: Date.now(),
@@ -1996,14 +2071,18 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			if (isBatchModeAgent) {
 				// Batch mode: Spawn new agent process with prompt
 				(async () => {
+					let claimedProviderHandoff: NonNullable<AITab['pendingProviderHandoff']> | undefined;
 					try {
-						// Get agent configuration
-						const agent = await window.maestro.agents.get(activeSession.toolType);
-						if (!agent) throw new Error(`${activeSession.toolType} agent not found`);
-
-						// Read mutable session fields from the ref, but keep the submitted tab pinned.
-						const freshSession = sessionsRef.current.find((s) => s.id === resolvedSessionId);
+						// Read mutable session fields FIRST so agent config lookup and spawn
+						// always use one consistent provider snapshot (never mixing old and new
+						// toolType if an inline CLI switch raced with Enter).
+						const freshSession =
+							useSessionStore.getState().sessions.find((s) => s.id === resolvedSessionId) ??
+							sessionsRef.current.find((s) => s.id === resolvedSessionId);
 						if (!freshSession) throw new Error('Session not found');
+
+						const agent = await window.maestro.agents.get(freshSession.toolType);
+						if (!agent) throw new Error(`${freshSession.toolType} agent not found`);
 
 						const freshActiveTab = resolveTargetTab(freshSession);
 						if (!freshActiveTab) throw new Error('Target tab not found');
@@ -2011,7 +2090,12 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						// Use the target tab's agentSessionId (not the deprecated session-level one)
 						const tabAgentSessionId = freshActiveTab?.agentSessionId;
 
-						if (!tabAgentSessionId && freshActiveTab?.logs && freshActiveTab.logs.length > 0) {
+						if (
+							!tabAgentSessionId &&
+							freshActiveTab?.logs &&
+							(freshActiveTab.logs.length > 1 ||
+								freshActiveTab.logs.some((l) => l.source !== 'user'))
+						) {
 							console.warn(
 								'[InputProcessing] Spawning batch agent without agentSessionId for tab with existing logs',
 								{
@@ -2047,7 +2131,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						// Use agent.path (full path) if available, otherwise fall back to agent.command
 						const commandToUse = agent.path || agent.command;
 						if (!commandToUse) {
-							throw new Error(`${activeSession.toolType} agent has no command configured`);
+							throw new Error(`${freshSession.toolType} agent has no command configured`);
 						}
 
 						// If user sends only an image without text, inject the default image-only prompt.
@@ -2077,14 +2161,22 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 								'\n\n---\n\nIMPORTANT: You are in read-only/plan mode. Do NOT write a plan file. Instead, return your plan directly to the user in beautiful markdown formatting.';
 						}
 
-						// Check for pending merged context that needs to be injected
-						// (merge, Send to Agent, session-not-found recovery)
+						// Check for pending merged context (merge, Send to Agent, recovery)
+						// and destination-bound inline CLI handoff context.
 						if (freshActiveTab) {
 							effectivePrompt = takePendingMergedContext(
 								resolvedSessionId,
 								freshActiveTab.id,
 								effectivePrompt
 							);
+							const handoffResult = takePendingProviderHandoff(
+								resolvedSessionId,
+								freshActiveTab.id,
+								freshSession.toolType,
+								effectivePrompt
+							);
+							effectivePrompt = handoffResult.prompt;
+							claimedProviderHandoff = handoffResult.claimed;
 						}
 
 						// A mid-message @mention is being answered by the consulted agent
@@ -2152,6 +2244,9 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							throw new Error(spawnResult.error ?? 'Agent spawn was refused');
 						}
 					} catch (error) {
+						if (targetTabId) {
+							restorePendingProviderHandoff(resolvedSessionId, targetTabId, claimedProviderHandoff);
+						}
 						// The bridge refused the send locally while it reconnects: the host
 						// never received it, so it is held, not failed. It goes back on the
 						// queue in the "waiting for connection" state the probe-failure path

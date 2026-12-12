@@ -1117,4 +1117,47 @@ describe('web-desktop electron-shim bridge heartbeat', () => {
 		await vi.advanceTimersByTimeAsync(0);
 		expect((window as any).__MAESTRO_BRIDGE_STATE__).toBe('connected');
 	});
+
+	it('strips trailing undefined args and marks interior undefined indices in bridge.invoke', () => {
+		const socket = InertWebSocket.instances.at(-1)!;
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		socket.emit('message', {
+			data: JSON.stringify({ type: 'connected', bridgeEpoch: 'run-undef' }),
+		});
+
+		const before = socket.sent.length;
+		const req1 = ipcRenderer.invoke(
+			'agentSessions:read',
+			'antigravity',
+			'C:/repo',
+			'session-1',
+			{ limit: 20 },
+			undefined
+		);
+		const req2 = ipcRenderer.invoke(
+			'agentSessions:read',
+			'antigravity',
+			undefined,
+			'session-2',
+			undefined
+		);
+		req1.catch(() => {});
+		req2.catch(() => {});
+
+		const frames = socket.sent.slice(before).map((raw) => JSON.parse(raw));
+		expect(frames[0]).toMatchObject({
+			type: 'bridge.invoke',
+			channel: 'agentSessions:read',
+			args: ['antigravity', 'C:/repo', 'session-1', { limit: 20 }],
+		});
+		expect(frames[0].undefinedArgIndices).toBeUndefined();
+
+		expect(frames[1]).toMatchObject({
+			type: 'bridge.invoke',
+			channel: 'agentSessions:read',
+			args: ['antigravity', null, 'session-2'],
+			undefinedArgIndices: [1],
+		});
+	});
 });

@@ -4,6 +4,7 @@ import type { AITab, LogEntry, Session } from '../../types';
 import { updateSessionWith, useSessionStore } from '../../stores/sessionStore';
 import { useOwnedSideEffectGate } from '../agent/internal/useOwnedSessionGate';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { writeCachedTabTail } from '../../services/webTranscriptCache';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 import { isExpectedBridgeError } from '../../../shared/bridgeError';
@@ -140,6 +141,9 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 									tab.isAtBottom === false;
 								const hasUnread =
 									newOutput && (!unread || !isAiTabHidden(tab)) ? unread : tab.hasUnread;
+								if (isWebDesktop() && logs !== tab.logs && logs.length > 0) {
+									writeCachedTabTail(patch.sessionId, tab.id, logs);
+								}
 								return { ...applyRuntime(tab, patch), logs, hasUnread };
 							}),
 						};
