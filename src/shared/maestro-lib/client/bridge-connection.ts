@@ -570,33 +570,22 @@ export class BridgeConnection {
 					: data instanceof ArrayBuffer
 						? data.byteLength
 						: Buffer.byteLength(String(data), 'utf8');
-			if (rawByteLength > CREW_FEDERATION_MAX_FRAME_BYTES) {
-				let hasPendingCrewMirror = false;
-				let onlyPendingCrewMirror = this.pendingRequests.size > 0;
-				for (const [, pending] of this.pendingRequests) {
+			if (
+				rawByteLength > CREW_FEDERATION_MAX_FRAME_BYTES &&
+				rawWsDataHasTopLevelType(data, CREW_MIRROR_RESULT_TYPE)
+			) {
+				for (const [reqId, pending] of this.pendingRequests) {
 					if (pending.expectedType === CREW_MIRROR_RESULT_TYPE) {
-						hasPendingCrewMirror = true;
-					} else {
-						onlyPendingCrewMirror = false;
+						clearTimeout(pending.timeout);
+						this.pendingRequests.delete(reqId);
+						pending.reject(
+							new Error(
+								`Crew mirror frame (${rawByteLength} bytes) exceeds ${CREW_FEDERATION_MAX_FRAME_BYTES} byte pre-parse limit`
+							)
+						);
 					}
 				}
-				if (
-					hasPendingCrewMirror &&
-					(onlyPendingCrewMirror || rawWsDataHasTopLevelType(data, CREW_MIRROR_RESULT_TYPE))
-				) {
-					for (const [reqId, pending] of this.pendingRequests) {
-						if (pending.expectedType === CREW_MIRROR_RESULT_TYPE) {
-							clearTimeout(pending.timeout);
-							this.pendingRequests.delete(reqId);
-							pending.reject(
-								new Error(
-									`Crew mirror frame (${rawByteLength} bytes) exceeds ${CREW_FEDERATION_MAX_FRAME_BYTES} byte pre-parse limit`
-								)
-							);
-						}
-					}
-					return;
-				}
+				return;
 			}
 
 			let msg: Record<string, unknown>;

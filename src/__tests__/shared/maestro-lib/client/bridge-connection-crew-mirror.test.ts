@@ -267,4 +267,55 @@ describe('BridgeConnection Crew mirror pre-parse 256 KB ceiling (SEC-05)', () =>
 		expect(mixedReply.type).toBe('transcript_result');
 		expect(mixedReply.body.endsWith('END')).toBe(true);
 	});
+
+	it('passes >256 KB queue_changed broadcast frames cleanly when crew_mirror_request is the ONLY pending request', async () => {
+		const imageBlob = 'A'.repeat(CREW_FEDERATION_MAX_FRAME_BYTES + 16_384);
+		expect(Buffer.byteLength(imageBlob, 'utf8')).toBeGreaterThan(CREW_FEDERATION_MAX_FRAME_BYTES);
+
+		const server = await startRawWsServer((sendRaw, rawMsg) => {
+			const req = JSON.parse(rawMsg) as { type: string; requestId?: string };
+			if (req.type === CREW_MIRROR_REQUEST_TYPE) {
+				// Push an unsolicited >256 KB broadcast event while crew_mirror_request is the ONLY pending request
+				sendRaw(
+					JSON.stringify({
+						type: 'queue_changed',
+						sessionId: 'sess-1',
+						items: [{ id: 'q-1', imageBase64: imageBlob }],
+					})
+				);
+				// Follow with the valid bounded crew_mirror_result reply
+				sendRaw(
+					JSON.stringify({
+						type: CREW_MIRROR_RESULT_TYPE,
+						requestId: req.requestId,
+						success: true,
+						supported: true,
+						snapshot: { tasks: [] },
+					})
+				);
+			}
+		});
+		cleanups.push(server.close);
+
+		const receivedFrames: Array<Record<string, unknown>> = [];
+		const conn = new BridgeConnection({
+			endpoint: { port: server.port, token: 'tok', cliSecret: 'sec' },
+			timeoutMs: 2000,
+			onFrame: (frame) => {
+				receivedFrames.push(frame);
+			},
+		});
+		await conn.connect();
+		cleanups.push(async () => conn.disconnect());
+
+		const crewReply = await conn.sendCommand<{ type: string; success: boolean }>(
+			{ type: CREW_MIRROR_REQUEST_TYPE, maxTasks: 4, includeRoster: false },
+			CREW_MIRROR_RESULT_TYPE,
+			2000
+		);
+		expect(crewReply.type).toBe(CREW_MIRROR_RESULT_TYPE);
+		expect(crewReply.success).toBe(true);
+		expect(receivedFrames).toHaveLength(1);
+		expect(receivedFrames[0].type).toBe('queue_changed');
+	});
 });

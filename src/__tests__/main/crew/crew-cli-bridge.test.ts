@@ -22,7 +22,7 @@ import { CREW_FIRST_PARTY_PLUGIN } from '../../../shared/plugins/first-party';
 
 function makeExecutableFile(filePath: string): void {
 	if (process.platform === 'win32') {
-		fs.writeFileSync(filePath, '@echo off\r\necho {}\r\n', 'utf8');
+		fs.writeFileSync(filePath, 'MZ', 'utf8');
 	} else {
 		fs.writeFileSync(filePath, '#!/bin/sh\necho "{}"\n', { mode: 0o755 });
 		fs.chmodSync(filePath, 0o755);
@@ -39,7 +39,7 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 		tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-cli-bridge-'));
 		configDir = path.join(tmpDir, 'crew-config');
 		fs.mkdirSync(configDir, { recursive: true });
-		fakeCrewBin = path.join(tmpDir, process.platform === 'win32' ? 'crew.cmd' : 'crew');
+		fakeCrewBin = path.join(tmpDir, process.platform === 'win32' ? 'crew.exe' : 'crew');
 		makeExecutableFile(fakeCrewBin);
 
 		cacheDb = new CrewCacheDB(path.join(tmpDir, 'crew-cache.sqlite'));
@@ -396,6 +396,109 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 		expect(receipt.ok).toBe(false);
 		expect(receipt.errorCode).toBe('TIMEOUT');
 		expect(cacheDb.listDecisionJournal({ pushbackId: 'PB-SLOW-1' })).toHaveLength(0);
+	});
+
+	it('blocks duplicate retries after TIMEOUT with CONFLICT until authoritative state is reconciled', async () => {
+		let execCalls = 0;
+		let cardStatus: CrewPushbackItem['status'] = 'open';
+		const card: CrewPushbackItem = {
+			pushbackId: 'PB-TIMEOUT-RECONCILE',
+			taskId: 'task-tr',
+			effortId: 'EFF-1',
+			workspaceHash: 'ws-alpha',
+			workspaceLabel: 'maestro',
+			personaId: 'edgelord',
+			severity: 'critical',
+			safeGateHardBlock: false,
+			title: 'Timeout reconciliation card',
+			askSummary: 'Check timeout safety',
+			recommendedCall: 'Approve',
+			status: 'open',
+			resolutionReason: null,
+			resolutionSource: null,
+			createdAtMs: 1_700_000_000_000,
+			resolvedAtMs: null,
+		};
+
+		const execRunner: CrewCliExecRunner = async (): Promise<CrewCliExecResult> => {
+			execCalls += 1;
+			return {
+				exitCode: null,
+				stdout: '',
+				stderr: '',
+				timedOut: true,
+				notFound: false,
+				errorMessage: 'Command timed out',
+			};
+		};
+
+		const bridge = new CrewCliBridge({
+			cacheDb,
+			configDir,
+			crewBinaryPath: fakeCrewBin,
+			execRunner,
+			resolvePushbackMeta: (id) =>
+				id === card.pushbackId ? { ...card, status: cardStatus } : null,
+		});
+
+		const first = await bridge.resolvePushback({
+			pushbackId: 'PB-TIMEOUT-RECONCILE',
+			action: 'approve',
+			expectedStatus: 'open',
+		});
+		expect(first.ok).toBe(false);
+		expect(first.errorCode).toBe('TIMEOUT');
+		expect(execCalls).toBe(1);
+
+		// Retrying while board still shows open and journal is empty MUST NOT re-dispatch CLI
+		const retry = await bridge.resolvePushback({
+			pushbackId: 'PB-TIMEOUT-RECONCILE',
+			action: 'approve',
+			expectedStatus: 'open',
+		});
+		expect(retry.ok).toBe(false);
+		expect(retry.errorCode).toBe('CONFLICT');
+		expect(retry.error).toMatch(/timed out.*unresolved/i);
+		expect(execCalls).toBe(1);
+
+		// Once authoritative metadata confirms the pushback is no longer open, timeout state reconciles
+		cardStatus = 'approved';
+		const afterReconcile = await bridge.resolvePushback({
+			pushbackId: 'PB-TIMEOUT-RECONCILE',
+			action: 'approve',
+			expectedStatus: 'open',
+		});
+		expect(afterReconcile.ok).toBe(false);
+		expect(afterReconcile.errorCode).toBe('CONFLICT');
+		expect(afterReconcile.error).toMatch(/already been resolved/i);
+		expect(execCalls).toBe(1);
+	});
+
+	it('skips non-.exe Windows shims (crew.cmd/crew.bat/crew) in PATH in favor of a later crew.exe or local journal fallback', () => {
+		const shimDir = path.join(tmpDir, 'win-shims');
+		const exeDir = path.join(tmpDir, 'win-exe');
+		fs.mkdirSync(shimDir, { recursive: true });
+		fs.mkdirSync(exeDir, { recursive: true });
+
+		fs.writeFileSync(path.join(shimDir, 'crew.cmd'), '@echo off\r\n', 'utf8');
+		fs.writeFileSync(path.join(shimDir, 'crew.bat'), '@echo off\r\n', 'utf8');
+		fs.writeFileSync(path.join(shimDir, 'crew'), '#!/bin/sh\n', 'utf8');
+		const exePath = path.join(exeDir, 'crew.exe');
+		fs.writeFileSync(exePath, 'MZ', 'utf8');
+
+		// When both shimDir (first) and exeDir (second) are in PATH on win32, crew.cmd is skipped for crew.exe
+		const resolved = resolveCrewBinary(null, { PATH: `${shimDir};${exeDir}` }, 'win32');
+		expect(resolved.ok).toBe(true);
+		expect(resolved.resolvedPath).toBe(path.resolve(exePath));
+
+		// When only crew.cmd exists on win32 PATH, resolveCrewBinary returns missing so local journal fallback activates
+		const onlyShim = resolveCrewBinary(null, { PATH: shimDir }, 'win32');
+		expect(onlyShim).toEqual({ ok: true, resolvedPath: null, reason: 'missing' });
+
+		// Explicit crew.cmd override on win32 fails closed as not_executable under shell: false
+		const explicitCmd = resolveCrewBinary(path.join(shimDir, 'crew.cmd'), {}, 'win32');
+		expect(explicitCmd.ok).toBe(false);
+		expect(explicitCmd.reason).toBe('not_executable');
 	});
 
 	it('degrades cleanly to local crew_decision_journal when crew CLI binary is absent', async () => {

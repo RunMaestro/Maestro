@@ -15,6 +15,7 @@ import {
 	isPathInsideRoot,
 	normalizeRootRelativePath,
 } from '../../../shared/pathContainment';
+import { foldPathCase, isPathWithin } from '../../utils/real-path-containment';
 
 const LOG_CONTEXT = '[Playbooks]';
 
@@ -32,6 +33,123 @@ export interface PlaybooksHandlerDependencies {
 	mainWindow: BrowserWindow | null;
 	getMainWindow: () => BrowserWindow | null;
 	app: App;
+}
+
+function isEnoentError(error: unknown): boolean {
+	return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
+}
+
+/**
+ * Resolve the canonical real path of the Auto Run folder if it exists.
+ * Returns null when the folder does not exist yet (ENOENT) or when fs.realpath
+ * is unavailable in a mocked environment. Rejects dangling symlinks and unexpected
+ * filesystem errors by failing closed.
+ */
+async function resolveRealAutoRunRoot(autoRunFolderPath: string): Promise<string | null> {
+	if (typeof fs.realpath !== 'function') {
+		return null;
+	}
+	try {
+		const resolved = await fs.realpath(autoRunFolderPath);
+		return typeof resolved === 'string' && resolved.length > 0 ? resolved : null;
+	} catch (error) {
+		if (!isEnoentError(error)) {
+			throw new Error(
+				`Failed to resolve Auto Run folder real path: ${error instanceof Error ? error.message : String(error)}`
+			);
+		}
+		// Confirm autoRunFolderPath is genuinely absent rather than a dangling symlink
+		if (typeof fs.lstat === 'function') {
+			try {
+				const stat = await fs.lstat(autoRunFolderPath);
+				if (stat && typeof stat.isSymbolicLink === 'function' && stat.isSymbolicLink()) {
+					throw new Error(
+						`Invalid Auto Run folder: symlink target does not exist (${autoRunFolderPath})`
+					);
+				}
+			} catch (lstatError) {
+				if (!isEnoentError(lstatError)) {
+					throw lstatError;
+				}
+			}
+		}
+		return null;
+	}
+}
+
+/**
+ * Verify that no existing intermediate directory segment or target file under
+ * `autoRunFolderPath` is a symlink, and that every existing segment resolves
+ * strictly inside `realAutoRunRoot`. Runs before any directory creation or file
+ * writes so malicious archives fail closed without touching disk.
+ */
+async function assertNoSymlinkEscapeUnderRoot(
+	autoRunFolderPath: string,
+	relativeSegments: readonly string[],
+	realAutoRunRoot: string | null,
+	entryName: string
+): Promise<void> {
+	if (typeof fs.lstat !== 'function') {
+		return;
+	}
+
+	let curPath = autoRunFolderPath;
+	let effectiveRealRoot = realAutoRunRoot;
+
+	for (let i = 0; i < relativeSegments.length; i++) {
+		curPath = path.join(curPath, relativeSegments[i]);
+		let stat: Awaited<ReturnType<typeof fs.lstat>>;
+		try {
+			stat = await fs.lstat(curPath);
+		} catch (error) {
+			if (isEnoentError(error)) {
+				// Remaining segments do not exist yet and will be created under validated parent
+				return;
+			}
+			throw new Error(
+				`Invalid playbook document path in archive (failed to inspect ${entryName}): ${error instanceof Error ? error.message : String(error)}`
+			);
+		}
+
+		if (!stat) {
+			return;
+		}
+
+		if (typeof stat.isSymbolicLink === 'function' && stat.isSymbolicLink()) {
+			throw new Error(`Invalid playbook document path in archive (symlink rejected): ${entryName}`);
+		}
+
+		const isIntermediateSegment = i < relativeSegments.length - 1;
+		if (isIntermediateSegment && typeof stat.isDirectory === 'function' && !stat.isDirectory()) {
+			throw new Error(
+				`Invalid playbook document path in archive (non-directory segment): ${entryName}`
+			);
+		}
+
+		if (typeof fs.realpath === 'function') {
+			if (!effectiveRealRoot) {
+				effectiveRealRoot = await resolveRealAutoRunRoot(autoRunFolderPath);
+				if (!effectiveRealRoot) {
+					throw new Error(
+						`Invalid playbook document path in archive (cannot verify real path containment): ${entryName}`
+					);
+				}
+			}
+
+			const realCurPath = await fs.realpath(curPath);
+			if (typeof realCurPath === 'string' && realCurPath.length > 0) {
+				const contained = isPathWithin(
+					foldPathCase(path.resolve(realCurPath)),
+					foldPathCase(path.resolve(effectiveRealRoot))
+				);
+				if (!contained) {
+					throw new Error(
+						`Invalid playbook document path in archive (escapes Auto Run folder): ${entryName}`
+					);
+				}
+			}
+		}
+	}
 }
 
 /**
@@ -415,7 +533,10 @@ export function registerPlaybooksHandlers(deps: PlaybooksHandlerDependencies): v
 					throw new Error('Invalid playbook manifest');
 				}
 
-				// Validate and extract document files to autorun folder, preserving safe relative subfolders
+				// Resolve canonical Auto Run root once for symlink and real-path containment checks
+				const realAutoRunRoot = await resolveRealAutoRunRoot(autoRunFolderPath);
+
+				// Validate and stage all document files before creating any directories or writing files
 				const documentsToWrite: Array<{
 					relativeDocPath: string;
 					destPath: string;
@@ -445,11 +566,48 @@ export function registerPlaybooksHandlers(deps: PlaybooksHandlerDependencies): v
 						autoRunFolderPath,
 						normalizedRelativePath
 					);
+					const relativeSegments = normalizedRelativePath.split('/').filter(Boolean);
+					await assertNoSymlinkEscapeUnderRoot(
+						autoRunFolderPath,
+						relativeSegments,
+						realAutoRunRoot,
+						entry.entryName
+					);
 					documentsToWrite.push({
 						relativeDocPath: normalizedRelativePath,
 						destPath,
 						content: entry.getData().toString('utf-8'),
 					});
+				}
+
+				// Validate and stage asset files before creating any directories or writing files
+				const assetsToWrite: Array<{
+					filename: string;
+					assetsDir: string;
+					destPath: string;
+					data: Buffer;
+				}> = [];
+				for (const entry of zipEntries) {
+					if (entry.entryName.startsWith('assets/') && !entry.isDirectory) {
+						const filename = path.basename(entry.entryName);
+						if (!filename || filename === '.' || filename === '..') {
+							throw new Error(`Invalid playbook asset path in archive: ${entry.entryName}`);
+						}
+						await assertNoSymlinkEscapeUnderRoot(
+							autoRunFolderPath,
+							['assets', filename],
+							realAutoRunRoot,
+							entry.entryName
+						);
+						const assetsDir = path.join(autoRunFolderPath, 'assets');
+						const destPath = path.join(assetsDir, filename);
+						assetsToWrite.push({
+							filename,
+							assetsDir,
+							destPath,
+							data: entry.getData(),
+						});
+					}
 				}
 
 				const importedDocs: string[] = [];
@@ -464,20 +622,14 @@ export function registerPlaybooksHandlers(deps: PlaybooksHandlerDependencies): v
 
 				// Extract asset files to assets/ subfolder
 				const importedAssets: string[] = [];
-				for (const entry of zipEntries) {
-					if (entry.entryName.startsWith('assets/') && !entry.isDirectory) {
-						const filename = path.basename(entry.entryName);
-						const assetsDir = path.join(autoRunFolderPath, 'assets');
-						const destPath = path.join(assetsDir, filename);
+				for (const asset of assetsToWrite) {
+					// Ensure assets folder exists
+					await fs.mkdir(asset.assetsDir, { recursive: true });
 
-						// Ensure assets folder exists
-						await fs.mkdir(assetsDir, { recursive: true });
-
-						// Write asset file (binary-safe)
-						await fs.writeFile(destPath, entry.getData());
-						importedAssets.push(filename);
-						logger.debug(`Imported asset: ${filename}`, LOG_CONTEXT);
-					}
+					// Write asset file (binary-safe)
+					await fs.writeFile(asset.destPath, asset.data);
+					importedAssets.push(asset.filename);
+					logger.debug(`Imported asset: ${asset.filename}`, LOG_CONTEXT);
 				}
 
 				// Create new playbook entry

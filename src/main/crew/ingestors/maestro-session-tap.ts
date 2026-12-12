@@ -550,6 +550,18 @@ interface ActiveRunTelemetryState {
 	turns: WatchdogLiveTurnSample[];
 }
 
+interface PendingTurnUsageState {
+	tabKey: string;
+	sessionId: string;
+	tabId: string | null;
+	personaId: string;
+	workspaceHash: string;
+	workspaceLabel: string;
+	billableTokens: number;
+	costUsd: number | null;
+	timestampMs: number;
+}
+
 export class MaestroSessionTap {
 	private readonly statsDbPath?: string;
 	private readonly statsDbAllowedRoot?: string;
@@ -574,8 +586,10 @@ export class MaestroSessionTap {
 	private readonly activeAttributions = new Map<string, CrewSessionAttributionRow>();
 	/** In-memory bounded live turn samples per active run/slice for Watchdog metering. */
 	private readonly activeRunTelemetry = new Map<string, ActiveRunTelemetryState>();
-	/** Tracks tabs that already emitted live usage telemetry in the current turn so history hooks don't double-count. */
-	private readonly tabHadLiveUsage = new Set<string>();
+	/** Accumulated streaming usage deltas for the currently active turn, keyed by `sessionId:tabId`. */
+	private readonly pendingTurnUsage = new Map<string, PendingTurnUsageState>();
+	/** Tracks tabs that already emitted an explicit `[crew-meter ...]` line in the current turn so history hooks do not double-count. */
+	private readonly tabHadExplicitCrewMeter = new Set<string>();
 	/** Recent live observations (bounded to 500 entries). */
 	private readonly observations: LiveCrewObservation[] = [];
 
@@ -629,7 +643,8 @@ export class MaestroSessionTap {
 		this.unsubscribers = [];
 		this.tabStreamStates.clear();
 		this.activeRunTelemetry.clear();
-		this.tabHadLiveUsage.clear();
+		this.pendingTurnUsage.clear();
+		this.tabHadExplicitCrewMeter.clear();
 		this.attached = false;
 	}
 
@@ -704,7 +719,7 @@ export class MaestroSessionTap {
 		});
 	}
 
-	/** Handle live token/cost usage updates from ProcessManager and feed Watchdog telemetry. */
+	/** Accumulate streaming token/cost usage deltas for the active turn; flush on turn boundary. */
 	handleUsageEvent(event: MaestroUsageEvent): void {
 		const timestampMs = event.timestampMs ?? Date.now();
 		const tabId = event.tabId ?? null;
@@ -724,18 +739,80 @@ export class MaestroSessionTap {
 		if (billableTokens <= 0 && costUsd === null) return;
 
 		const tabKey = `${event.sessionId}:${tabId ?? 'default'}`;
-		this.tabHadLiveUsage.add(tabKey);
+		this.tabHadExplicitCrewMeter.delete(tabKey);
 
 		const resolvedWorkspaceHash =
 			workspaceHash !== 'unknown-workspace' ? workspaceHash : activeAttr.workspaceHash;
-		const runOrSliceKey = `${event.sessionId}:${tabId ?? 'default'}:${activeAttr.personaId}`;
+		const resolvedWorkspaceLabel = event.projectPath
+			? safeWorkspaceLabel(event.projectPath)
+			: 'Unknown Workspace';
+
+		const existing = this.pendingTurnUsage.get(tabKey);
+		if (existing && existing.personaId !== activeAttr.personaId) {
+			this.flushPendingTurnUsage(existing);
+		}
+
+		const current = this.pendingTurnUsage.get(tabKey);
+		if (current) {
+			current.billableTokens += billableTokens;
+			if (costUsd !== null) {
+				current.costUsd = (current.costUsd ?? 0) + costUsd;
+			}
+			current.timestampMs = Math.max(current.timestampMs, timestampMs);
+			if (resolvedWorkspaceHash !== 'unknown-workspace') {
+				current.workspaceHash = resolvedWorkspaceHash;
+			}
+			if (event.projectPath) {
+				current.workspaceLabel = resolvedWorkspaceLabel;
+			}
+		} else {
+			this.pendingTurnUsage.set(tabKey, {
+				tabKey,
+				sessionId: event.sessionId,
+				tabId,
+				personaId: activeAttr.personaId,
+				workspaceHash: resolvedWorkspaceHash,
+				workspaceLabel: resolvedWorkspaceLabel,
+				billableTokens,
+				costUsd,
+				timestampMs,
+			});
+		}
+	}
+
+	private flushPendingTurnUsage(
+		pending: PendingTurnUsageState,
+		overrides?: {
+			billableTokens?: number;
+			costUsd?: number | null;
+			timestampMs?: number;
+			workspaceLabel?: string;
+		}
+	): void {
+		this.pendingTurnUsage.delete(pending.tabKey);
+		const billableTokens = Math.max(pending.billableTokens, overrides?.billableTokens ?? 0);
+		const costUsd =
+			pending.costUsd !== null && overrides?.costUsd !== null && overrides?.costUsd !== undefined
+				? Math.max(pending.costUsd, overrides.costUsd)
+				: (pending.costUsd ?? overrides?.costUsd ?? null);
+		const timestampMs =
+			overrides?.timestampMs !== undefined
+				? Math.max(pending.timestampMs, overrides.timestampMs)
+				: pending.timestampMs;
+		const workspaceLabel =
+			overrides?.workspaceLabel && overrides.workspaceLabel !== 'Unknown Workspace'
+				? overrides.workspaceLabel
+				: pending.workspaceLabel;
+		if (billableTokens <= 0 && costUsd === null) return;
+
+		const runOrSliceKey = `${pending.sessionId}:${pending.tabId ?? 'default'}:${pending.personaId}`;
 		this.emitWatchdogTurn({
 			runOrSliceKey,
-			personaId: activeAttr.personaId,
-			workspaceHash: resolvedWorkspaceHash,
-			workspaceLabel: safeWorkspaceLabel(event.projectPath),
-			sessionId: event.sessionId,
-			tabId,
+			personaId: pending.personaId,
+			workspaceHash: pending.workspaceHash,
+			workspaceLabel,
+			sessionId: pending.sessionId,
+			tabId: pending.tabId,
 			observedTurnBillable: billableTokens,
 			costUsd,
 			modelUnpriced: costUsd === null,
@@ -759,38 +836,74 @@ export class MaestroSessionTap {
 					})
 				: [];
 
+		const workspaceHash = hashWorkspacePath(event.projectPath);
+		const workspaceLabel = safeWorkspaceLabel(event.projectPath);
+		const historyBillableTokens = this.computeBillableTokens(
+			event.inputTokens,
+			event.outputTokens,
+			event.cacheCreationTokens
+		);
+		const historyCostUsd =
+			typeof event.costUsd === 'number' && Number.isFinite(event.costUsd) && event.costUsd > 0
+				? event.costUsd
+				: null;
+
 		const tabKey = `${event.sessionId}:${tabId ?? 'default'}`;
-		const alreadyRecordedLive = this.tabHadLiveUsage.delete(tabKey);
-		if (!alreadyRecordedLive) {
-			const workspaceHash = hashWorkspacePath(event.projectPath);
-			const activeAttr = this.findActiveAttribution(event.sessionId, tabId, workspaceHash);
-			if (activeAttr) {
-				const billableTokens = this.computeBillableTokens(
-					event.inputTokens,
-					event.outputTokens,
-					event.cacheCreationTokens
-				);
-				const costUsd =
-					typeof event.costUsd === 'number' && Number.isFinite(event.costUsd) && event.costUsd > 0
-						? event.costUsd
-						: null;
-				if (billableTokens > 0 || costUsd !== null) {
-					const resolvedWorkspaceHash =
-						workspaceHash !== 'unknown-workspace' ? workspaceHash : activeAttr.workspaceHash;
-					const runOrSliceKey = `${event.sessionId}:${tabId ?? 'default'}:${activeAttr.personaId}`;
-					this.emitWatchdogTurn({
-						runOrSliceKey,
-						personaId: activeAttr.personaId,
-						workspaceHash: resolvedWorkspaceHash,
-						workspaceLabel: safeWorkspaceLabel(event.projectPath),
-						sessionId: event.sessionId,
-						tabId,
-						observedTurnBillable: billableTokens,
-						costUsd,
-						modelUnpriced: costUsd === null,
-						timestampMs,
-					});
+		const matchedPending: PendingTurnUsageState[] = [];
+		if (tabId !== null) {
+			const exact = this.pendingTurnUsage.get(tabKey);
+			if (exact) matchedPending.push(exact);
+		} else {
+			const hasKnownWs = workspaceHash !== 'unknown-workspace';
+			for (const pending of this.pendingTurnUsage.values()) {
+				if (pending.sessionId !== event.sessionId) continue;
+				const pendingHasKnownWs = pending.workspaceHash !== 'unknown-workspace';
+				if (hasKnownWs && pendingHasKnownWs && pending.workspaceHash !== workspaceHash) continue;
+				matchedPending.push(pending);
+			}
+		}
+
+		let hadExplicitCrewMeter = false;
+		if (tabId !== null) {
+			hadExplicitCrewMeter = this.tabHadExplicitCrewMeter.delete(tabKey);
+		} else {
+			const prefix = `${event.sessionId}:`;
+			for (const key of Array.from(this.tabHadExplicitCrewMeter.values())) {
+				if (key.startsWith(prefix)) {
+					this.tabHadExplicitCrewMeter.delete(key);
+					hadExplicitCrewMeter = true;
 				}
+			}
+		}
+
+		if (matchedPending.length > 0) {
+			const single = matchedPending.length === 1;
+			for (const pending of matchedPending) {
+				this.flushPendingTurnUsage(pending, {
+					billableTokens: single ? historyBillableTokens : undefined,
+					costUsd: single ? historyCostUsd : undefined,
+					timestampMs,
+					workspaceLabel,
+				});
+			}
+		} else if (!hadExplicitCrewMeter) {
+			const activeAttr = this.findActiveAttribution(event.sessionId, tabId, workspaceHash);
+			if (activeAttr && (historyBillableTokens > 0 || historyCostUsd !== null)) {
+				const resolvedWorkspaceHash =
+					workspaceHash !== 'unknown-workspace' ? workspaceHash : activeAttr.workspaceHash;
+				const runOrSliceKey = `${event.sessionId}:${tabId ?? 'default'}:${activeAttr.personaId}`;
+				this.emitWatchdogTurn({
+					runOrSliceKey,
+					personaId: activeAttr.personaId,
+					workspaceHash: resolvedWorkspaceHash,
+					workspaceLabel,
+					sessionId: event.sessionId,
+					tabId,
+					observedTurnBillable: historyBillableTokens,
+					costUsd: historyCostUsd,
+					modelUnpriced: historyCostUsd === null,
+					timestampMs,
+				});
 			}
 		}
 
@@ -798,6 +911,17 @@ export class MaestroSessionTap {
 	}
 
 	handleSessionExit(event: MaestroSessionExitEvent): void {
+		const endedAt = event.timestampMs ?? Date.now();
+		// Flush any buffered streaming usage for the exiting session/tab as one turn before cleanup.
+		for (const pending of Array.from(this.pendingTurnUsage.values())) {
+			if (
+				pending.sessionId === event.sessionId &&
+				(event.tabId === undefined || event.tabId === null || pending.tabId === event.tabId)
+			) {
+				this.flushPendingTurnUsage(pending, { timestampMs: endedAt });
+			}
+		}
+
 		const keyPrefix = `${event.sessionId}:${event.tabId ?? ''}`;
 		const exactTabKey = event.tabId ? `${event.sessionId}:${event.tabId}` : null;
 		for (const key of Array.from(this.tabStreamStates.keys())) {
@@ -805,9 +929,9 @@ export class MaestroSessionTap {
 				this.tabStreamStates.delete(key);
 			}
 		}
-		for (const key of Array.from(this.tabHadLiveUsage.values())) {
+		for (const key of Array.from(this.tabHadExplicitCrewMeter.values())) {
 			if (exactTabKey ? key === exactTabKey : key.startsWith(keyPrefix)) {
-				this.tabHadLiveUsage.delete(key);
+				this.tabHadExplicitCrewMeter.delete(key);
 			}
 		}
 		for (const [runKey, runState] of Array.from(this.activeRunTelemetry.entries())) {
@@ -818,7 +942,6 @@ export class MaestroSessionTap {
 				this.activeRunTelemetry.delete(runKey);
 			}
 		}
-		const endedAt = event.timestampMs ?? Date.now();
 		for (const [attrKey, attr] of Array.from(this.activeAttributions.entries())) {
 			if (
 				attr.sessionId === event.sessionId &&
@@ -899,7 +1022,8 @@ export class MaestroSessionTap {
 			const activeAttr = this.findActiveAttribution(meta.sessionId, meta.tabId, workspaceHash);
 			if (!activeAttr) continue;
 			const tabKey = `${meta.sessionId}:${meta.tabId ?? 'default'}`;
-			this.tabHadLiveUsage.add(tabKey);
+			this.pendingTurnUsage.delete(tabKey);
+			this.tabHadExplicitCrewMeter.add(tabKey);
 			const resolvedWorkspaceHash =
 				workspaceHash !== 'unknown-workspace' ? workspaceHash : activeAttr.workspaceHash;
 			const runOrSliceKey = parsed.sliceId

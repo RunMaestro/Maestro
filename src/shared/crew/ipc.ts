@@ -233,6 +233,7 @@ export interface CrewRefreshHighlightRequest {
 	ai?: boolean;
 	workspaceHash?: string;
 	workspaceScope?: CrewWorkspaceScope;
+	sanitized?: boolean;
 }
 
 export interface CrewTasksFilter {

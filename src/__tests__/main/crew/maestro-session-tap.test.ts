@@ -498,7 +498,7 @@ describe('MaestroSessionTap (Source C Ingestor)', () => {
 		expect(mismatchSnap.attributedTurns).toHaveLength(0);
 	});
 
-	it('attaches subscribeUsage, emits onTurnTelemetry for usage and [crew-meter] lines, and cleans up on stopAll()', () => {
+	it('attaches subscribeUsage, aggregates streaming usage per turn until turn boundary, emits [crew-meter] lines, and cleans up on stopAll()', () => {
 		const unsubUsage = vi.fn();
 		let usageListener:
 			| ((ev: {
@@ -514,6 +514,8 @@ describe('MaestroSessionTap (Source C Ingestor)', () => {
 		const turnEvents: Array<{
 			personaId: string;
 			observedTurnBillable: number;
+			costUsd: number | null;
+			turnIndexInRun: number;
 			attemptCount?: number;
 		}> = [];
 
@@ -522,6 +524,8 @@ describe('MaestroSessionTap (Source C Ingestor)', () => {
 				turnEvents.push({
 					personaId: ev.personaId,
 					observedTurnBillable: ev.observedTurnBillable,
+					costUsd: ev.costUsd,
+					turnIndexInRun: ev.turnIndexInRun,
 					attemptCount: ev.attemptCount,
 				});
 			},
@@ -544,25 +548,180 @@ describe('MaestroSessionTap (Source C Ingestor)', () => {
 				'[EDGELORD-TASK] Security audit\n[crew-meter tokens=4200 cost=0.05 slice=sec-1 round=2]',
 			timestampMs: 1700000200000,
 		});
-		usageListener!({
-			sessionId: 'sess-u',
-			tabId: 'tab-1',
-			projectPath: '/Users/alice/dev/app',
-			inputTokens: 6000,
-			outputTokens: 1500,
-			costUsd: 0.09,
-			timestampMs: 1700000210000,
-		});
-
-		expect(turnEvents).toHaveLength(2);
+		expect(turnEvents).toHaveLength(1);
 		expect(turnEvents[0]).toMatchObject({
 			personaId: 'edgelord',
 			observedTurnBillable: 4200,
 			attemptCount: 2,
 		});
-		expect(turnEvents[1]).toMatchObject({ personaId: 'edgelord', observedTurnBillable: 7500 });
+
+		// Three streaming usage updates inside one turn MUST NOT emit 3 turn samples mid-turn
+		usageListener!({
+			sessionId: 'sess-u',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			inputTokens: 1000,
+			outputTokens: 200,
+			costUsd: 0.01,
+			timestampMs: 1700000210000,
+		});
+		usageListener!({
+			sessionId: 'sess-u',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			inputTokens: 2000,
+			outputTokens: 300,
+			costUsd: 0.02,
+			timestampMs: 1700000211000,
+		});
+		usageListener!({
+			sessionId: 'sess-u',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			inputTokens: 3000,
+			outputTokens: 1000,
+			costUsd: 0.06,
+			timestampMs: 1700000212000,
+		});
+		expect(turnEvents).toHaveLength(1);
+
+		// Finishing the turn via history flushes ONE aggregated sample (7500 tokens, $0.09)
+		tap.handleHistoryEntry({
+			sessionId: 'sess-u',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			summary: 'Completed security audit',
+			timestampMs: 1700000215000,
+		});
+		expect(turnEvents).toHaveLength(2);
+		expect(turnEvents[1]).toMatchObject({
+			personaId: 'edgelord',
+			observedTurnBillable: 7500,
+			turnIndexInRun: 1,
+		});
+		expect(turnEvents[1].costUsd).toBeCloseTo(0.09, 6);
+
+		// Subsequent exit after history flush must NOT double-count the already flushed turn
+		tap.handleSessionExit({
+			sessionId: 'sess-u',
+			tabId: 'tab-1',
+			exitCode: 0,
+			timestampMs: 1700000220000,
+		});
+		expect(turnEvents).toHaveLength(2);
 
 		tap.stopAll();
 		expect(unsubUsage).toHaveBeenCalledTimes(1);
+	});
+
+	it('flushes accumulated streaming usage once on handleSessionExit when no history entry fires and avoids double-counting with [crew-meter]', () => {
+		const turnEvents: Array<{
+			personaId: string;
+			observedTurnBillable: number;
+			costUsd: number | null;
+			turnIndexInRun: number;
+		}> = [];
+		const tap = new MaestroSessionTap({
+			onTurnTelemetry: (ev) => {
+				turnEvents.push({
+					personaId: ev.personaId,
+					observedTurnBillable: ev.observedTurnBillable,
+					costUsd: ev.costUsd,
+					turnIndexInRun: ev.turnIndexInRun,
+				});
+			},
+		});
+
+		tap.handleProcessChunk({
+			sessionId: 'sess-exit-flush',
+			tabId: 'tab-a',
+			projectPath: '/Users/alice/dev/app',
+			chunk: '[NECKBEARD-TASK] Build parser',
+			timestampMs: 1700000300000,
+		});
+
+		// 3 streaming usage deltas within a single turn -> still 0 emitted before turn boundary
+		tap.handleUsageEvent({
+			sessionId: 'sess-exit-flush',
+			tabId: 'tab-a',
+			projectPath: '/Users/alice/dev/app',
+			inputTokens: 1500,
+			outputTokens: 500,
+			costUsd: 0.02,
+			timestampMs: 1700000301000,
+		});
+		tap.handleUsageEvent({
+			sessionId: 'sess-exit-flush',
+			tabId: 'tab-a',
+			projectPath: '/Users/alice/dev/app',
+			inputTokens: 2000,
+			outputTokens: 400,
+			costUsd: 0.03,
+			timestampMs: 1700000302000,
+		});
+		tap.handleUsageEvent({
+			sessionId: 'sess-exit-flush',
+			tabId: 'tab-a',
+			projectPath: '/Users/alice/dev/app',
+			inputTokens: 600,
+			outputTokens: 100,
+			costUsd: 0.01,
+			timestampMs: 1700000303000,
+		});
+		expect(turnEvents).toHaveLength(0);
+
+		// Process exit flushes the 3 deltas as 1 aggregated turn sample (5100 tokens, $0.06)
+		tap.handleSessionExit({
+			sessionId: 'sess-exit-flush',
+			tabId: 'tab-a',
+			exitCode: 0,
+			timestampMs: 1700000305000,
+		});
+		expect(turnEvents).toHaveLength(1);
+		expect(turnEvents[0]).toMatchObject({
+			personaId: 'neckbeard',
+			observedTurnBillable: 5100,
+			turnIndexInRun: 1,
+		});
+		expect(turnEvents[0].costUsd).toBeCloseTo(0.06, 6);
+
+		// When streaming usage precedes an explicit [crew-meter ...] line, history must not double-count
+		tap.handleProcessChunk({
+			sessionId: 'sess-meter-dedupe',
+			tabId: 'tab-b',
+			projectPath: '/Users/alice/dev/app',
+			chunk: '[HIPSTER-TASK] Polish layout',
+			timestampMs: 1700000400000,
+		});
+		tap.handleUsageEvent({
+			sessionId: 'sess-meter-dedupe',
+			tabId: 'tab-b',
+			projectPath: '/Users/alice/dev/app',
+			inputTokens: 2000,
+			outputTokens: 500,
+			costUsd: 0.02,
+			timestampMs: 1700000401000,
+		});
+		tap.handleProcessChunk({
+			sessionId: 'sess-meter-dedupe',
+			tabId: 'tab-b',
+			projectPath: '/Users/alice/dev/app',
+			chunk: '[crew-meter tokens=2500 cost=0.02 slice=ui-1 round=1]',
+			timestampMs: 1700000402000,
+		});
+		tap.handleHistoryEntry({
+			sessionId: 'sess-meter-dedupe',
+			tabId: 'tab-b',
+			projectPath: '/Users/alice/dev/app',
+			inputTokens: 2000,
+			outputTokens: 500,
+			costUsd: 0.02,
+			timestampMs: 1700000403000,
+		});
+		expect(turnEvents).toHaveLength(2);
+		expect(turnEvents[1]).toMatchObject({
+			personaId: 'hipster',
+			observedTurnBillable: 2500,
+		});
 	});
 });

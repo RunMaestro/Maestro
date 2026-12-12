@@ -1674,4 +1674,38 @@ describe('crewStore', () => {
 			'deadbeef12345678'
 		);
 	});
+
+	it('forwards sanitizedShareMode to bridge.refreshHighlight during Re-evaluate', async () => {
+		const { bridge } = createMockCrewBridge();
+		(window as unknown as { maestro: { crew: typeof bridge } }).maestro = { crew: bridge };
+
+		useCrewStore.setState({
+			workspaceScope: 'current',
+			workspaceHash: 'hash-sanitized',
+			dossierWindowMode: 'rolling',
+			sanitizedShareMode: true,
+			dossier: makeDossier('neckbeard'),
+		});
+
+		await useCrewStore.getState().refreshHighlight('neckbeard', 'week', false);
+		expect(bridge.refreshHighlight).toHaveBeenCalledWith(
+			expect.objectContaining({
+				personaId: 'neckbeard',
+				horizon: 'week',
+				workspaceHash: 'hash-sanitized',
+				sanitized: true,
+			})
+		);
+
+		bridge.refreshHighlight.mockClear();
+		useCrewStore.setState({ sanitizedShareMode: false });
+		await useCrewStore.getState().refreshHighlight('neckbeard', 'week', false);
+		expect(bridge.refreshHighlight).toHaveBeenCalledWith(
+			expect.objectContaining({
+				personaId: 'neckbeard',
+				horizon: 'week',
+				sanitized: false,
+			})
+		);
+	});
 });

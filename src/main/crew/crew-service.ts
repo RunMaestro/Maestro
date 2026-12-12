@@ -141,6 +141,7 @@ import {
 	computeChemistryMatrix,
 	computeEfficiencyQuadrant,
 	isCompartmentAllowed,
+	isRegulatedCompliancePosture,
 } from './analytics-engine';
 import {
 	CrewAnomalyWatchdog,
@@ -568,12 +569,7 @@ export class CrewService {
 				try {
 					const ledger = this.getLedgerForCompartment(null);
 					const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap(ledger);
-					const cleanHash = turn.workspaceHash.trim();
-					const meta = wsEnclaveMeta.get(cleanHash) ??
-						wsEnclaveMeta.get(cleanHash.toLowerCase().slice(0, 16)) ?? {
-							enclaveId: null,
-							compliancePosture: null,
-						};
+					const meta = this.resolveWorkspaceEnclaveMeta(turn.workspaceHash, wsEnclaveMeta);
 					this.evaluateWatchdogTurn({
 						runOrSliceKey: turn.runOrSliceKey,
 						personaId: turn.personaId,
@@ -766,19 +762,51 @@ export class CrewService {
 		return withheld;
 	}
 
+	private resolveWorkspaceEnclaveMeta(
+		workspaceHash: string,
+		wsEnclaveMeta: Map<string, { enclaveId: string | null; compliancePosture: string | null }>
+	): { enclaveId: string | null; compliancePosture: string | null } {
+		const clean = workspaceHash.trim();
+		const lower = clean.toLowerCase();
+		const shortKey = lower.slice(0, 16);
+		let commercialFallback: { enclaveId: string | null; compliancePosture: string | null } | null =
+			null;
+		for (const key of new Set([clean, lower, shortKey])) {
+			if (!key) continue;
+			const meta = wsEnclaveMeta.get(key);
+			if (!meta) continue;
+			if (!isCompartmentAllowed(meta, null)) {
+				return meta;
+			}
+			if (!commercialFallback) {
+				commercialFallback = meta;
+			}
+		}
+		return commercialFallback ?? { enclaveId: null, compliancePosture: null };
+	}
+
 	private isWorkspaceAllowedForCompartment(
 		workspaceHash: string,
 		requestedEnclaveId: string | null,
 		wsEnclaveMeta: Map<string, { enclaveId: string | null; compliancePosture: string | null }>
 	): boolean {
 		const clean = workspaceHash.trim();
-		const shortKey = clean.toLowerCase().slice(0, 16);
-		const meta = wsEnclaveMeta.get(clean) ??
-			wsEnclaveMeta.get(shortKey) ?? {
-				enclaveId: null,
-				compliancePosture: null,
-			};
-		return isCompartmentAllowed(meta, requestedEnclaveId);
+		const lower = clean.toLowerCase();
+		const shortKey = lower.slice(0, 16);
+		let matchedAny = false;
+		for (const key of new Set([clean, lower, shortKey])) {
+			if (!key) continue;
+			const meta = wsEnclaveMeta.get(key);
+			if (!meta) continue;
+			matchedAny = true;
+			if (!isCompartmentAllowed(meta, requestedEnclaveId)) {
+				return false;
+			}
+		}
+		if (!matchedAny) {
+			return isCompartmentAllowed({ enclaveId: null, compliancePosture: null }, requestedEnclaveId);
+		}
+		return true;
 	}
 
 	private filterWorkspacesForCompartment(
@@ -2154,6 +2182,7 @@ export class CrewService {
 		this.requireCrew();
 		this.ensureCacheOpen();
 		const personaId = req.personaId.trim().toLowerCase();
+		const sanitized = req.sanitized === true;
 		const unified = this.getUnifiedTelemetry({
 			workspaceHash: req.workspaceHash,
 			workspaceScope: req.workspaceScope,
@@ -2164,12 +2193,13 @@ export class CrewService {
 			horizon: req.horizon,
 			windowMode: req.windowMode ?? settings.defaultWindowMode,
 			workspaceScopeKey: req.workspaceScope === 'all' ? 'all' : (req.workspaceHash ?? 'current'),
+			sanitized,
 			allowAiPolish: req.ai ?? settings.spotlightAiPolishEnabled,
 			forceRefreshAi: req.ai === true,
 			nowMs: this.now(),
 		});
 		this.scheduleDelta({ kind: 'dossier_invalidated', personaId });
-		return this.scrub(hl, false, req.workspaceHash);
+		return this.scrub(hl, sanitized, req.workspaceHash);
 	}
 
 	pinHighlight(
@@ -3467,18 +3497,29 @@ export class CrewService {
 	 */
 	async getDiffAttribution(req: CrewDiffAttributionRequest = {}): Promise<CrewDiffAttributionMap> {
 		this.requireCrew();
-		this.ensureAnalyticsInputsLoaded();
+		const ledger = this.ensureAnalyticsInputsLoaded();
+		const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap(ledger);
+		const allowedWorkspaces = this.filterWorkspacesForCompartment(
+			this.cachedWorkspaces,
+			null,
+			ledger
+		);
 
 		const explicitCwd =
 			typeof req.cwd === 'string' && req.cwd.trim() ? path.resolve(req.cwd) : null;
-		const explicitHash = explicitCwd ? hashWorkspacePath(explicitCwd) : (req.workspaceHash ?? null);
+		const explicitHashParam =
+			typeof req.workspaceHash === 'string' && req.workspaceHash.trim()
+				? req.workspaceHash.trim()
+				: null;
+		const explicitHash = explicitCwd ? hashWorkspacePath(explicitCwd) : explicitHashParam;
+		const hasExplicitTarget = explicitCwd !== null || explicitHash !== null;
 
 		const matchedWorkspace =
 			this.cachedWorkspaces.find(
 				(w) =>
 					(explicitCwd && path.resolve(w.workspaceRoot) === explicitCwd) ||
 					(explicitHash && w.workspaceHash === explicitHash)
-			) ?? this.cachedWorkspaces[0];
+			) ?? (hasExplicitTarget ? undefined : allowedWorkspaces[0]);
 
 		const workspaceRoot = explicitCwd ?? matchedWorkspace?.workspaceRoot;
 		const workspaceHash =
@@ -3489,9 +3530,15 @@ export class CrewService {
 			matchedWorkspace?.workspaceLabel ??
 			(workspaceRoot ? safeWorkspaceLabel(workspaceRoot) : 'workspace');
 
-		let boards = matchedWorkspace?.boards ?? [];
-		let waveTelemetry = matchedWorkspace?.waveTelemetry ?? [];
-		if (!matchedWorkspace && workspaceRoot) {
+		const workspaceAllowed = this.isWorkspaceAllowedForCompartment(
+			workspaceHash,
+			null,
+			wsEnclaveMeta
+		);
+
+		let boards = workspaceAllowed ? (matchedWorkspace?.boards ?? []) : [];
+		let waveTelemetry = workspaceAllowed ? (matchedWorkspace?.waveTelemetry ?? []) : [];
+		if (workspaceAllowed && !matchedWorkspace && workspaceRoot) {
 			try {
 				boards = scanWorkspaceFlashMobs(workspaceRoot).boards;
 			} catch {
@@ -3505,13 +3552,13 @@ export class CrewService {
 		}
 
 		return resolveDiffAttribution({
-			workspaceRoot,
+			workspaceRoot: workspaceAllowed ? workspaceRoot : undefined,
 			workspaceHash,
-			workspaceLabel,
+			workspaceLabel: workspaceAllowed ? workspaceLabel : 'workspace',
 			ref: req.ref ?? null,
-			files: req.files,
+			files: workspaceAllowed ? req.files : [],
 			boards,
-			ledger: this.cachedLedger,
+			ledger: workspaceAllowed ? ledger : null,
 			waveTelemetry,
 			sanitized: req.sanitized === true,
 			nowMs: this.now(),
@@ -3706,25 +3753,50 @@ export class CrewService {
 			const team = effort.teamId ? teamById.get(effort.teamId) : undefined;
 			const effEnclave = effort.enclaveId ?? team?.enclaveId ?? null;
 			const effPosture = team?.compliancePosture ?? null;
-			const keys = [effort.workspaceHash, effort.workspaceHash.trim().toLowerCase().slice(0, 16)];
+			const trimmedHash = effort.workspaceHash.trim();
+			const lowerHash = trimmedHash.toLowerCase();
+			const keys = Array.from(
+				new Set([trimmedHash, lowerHash, lowerHash.slice(0, 16)].filter(Boolean))
+			);
 			for (const key of keys) {
-				if (!key) continue;
 				const existing = wsEnclaveMeta.get(key);
-				if (!existing || effEnclave !== null || effPosture !== null) {
+				const existingRegulated =
+					existing !== undefined &&
+					(existing.enclaveId !== null || isRegulatedCompliancePosture(existing.compliancePosture));
+				const nextRegulated = effEnclave !== null || isRegulatedCompliancePosture(effPosture);
+				if (!existing) {
 					wsEnclaveMeta.set(key, {
-						enclaveId: effEnclave ?? existing?.enclaveId ?? null,
-						compliancePosture: effPosture ?? existing?.compliancePosture ?? null,
+						enclaveId: effEnclave,
+						compliancePosture: effPosture,
+					});
+				} else if (nextRegulated) {
+					wsEnclaveMeta.set(key, {
+						enclaveId: effEnclave ?? existing.enclaveId ?? null,
+						compliancePosture: isRegulatedCompliancePosture(effPosture)
+							? effPosture
+							: (existing.compliancePosture ?? effPosture ?? null),
+					});
+				} else if (!existingRegulated && effPosture !== null) {
+					wsEnclaveMeta.set(key, {
+						enclaveId: existing.enclaveId,
+						compliancePosture: effPosture,
 					});
 				}
 			}
 		}
 		for (const withheldHash of ledger?.withheldRegulatedWorkspaceHashes ?? []) {
-			const clean = withheldHash.trim().toLowerCase().slice(0, 16);
-			if (!clean || wsEnclaveMeta.has(clean)) continue;
-			wsEnclaveMeta.set(clean, {
+			const trimmed = withheldHash.trim();
+			if (!trimmed) continue;
+			const lower = trimmed.toLowerCase();
+			const shortKey = lower.slice(0, 16);
+			const withheldMeta = {
 				enclaveId: '__withheld_regulated__',
 				compliancePosture: 'regulated_custom',
-			});
+			};
+			for (const key of new Set([trimmed, lower, shortKey])) {
+				if (!key) continue;
+				wsEnclaveMeta.set(key, withheldMeta);
+			}
 		}
 		return wsEnclaveMeta;
 	}
@@ -4474,7 +4546,9 @@ export class CrewService {
 		this.requireCrew();
 		const ledger = this.getLedgerForCompartment(null);
 		const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap(ledger);
-		const tasks = this.listTasks({ limit: options.maxTasks ?? 16, workspaceScope: 'all' });
+		const tasks = this.listTasks({ limit: options.maxTasks ?? 16, workspaceScope: 'all' }).filter(
+			(task) => this.isWorkspaceAllowedForCompartment(task.workspaceHash, null, wsEnclaveMeta)
+		);
 		const roster =
 			options.includeRoster === false
 				? []

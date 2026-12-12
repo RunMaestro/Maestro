@@ -42,6 +42,8 @@ vi.mock('fs/promises', () => ({
 		writeFile: vi.fn(),
 		mkdir: vi.fn(),
 		unlink: vi.fn(),
+		lstat: vi.fn(),
+		realpath: vi.fn(),
 	},
 }));
 
@@ -117,6 +119,13 @@ describe('playbooks IPC handlers', () => {
 
 		// Default mock for crypto.randomUUID
 		vi.mocked(crypto.randomUUID).mockReturnValue('test-uuid-123');
+
+		// Default fs.lstat / fs.realpath mocks for symlink containment checks
+		const enoentError = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+		vi.mocked(fs.lstat).mockRejectedValue(enoentError);
+		vi.mocked(fs.realpath).mockImplementation(async (targetPath) =>
+			path.resolve(String(targetPath))
+		);
 
 		// Register handlers
 		registerPlaybooksHandlers(mockDeps);
@@ -713,6 +722,8 @@ describe('playbooks IPC handlers', () => {
 				getEntry: () => undefined,
 			});
 
+			const enoentError = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			vi.mocked(fs.realpath).mockRejectedValue(enoentError);
 			vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
 			vi.mocked(fs.mkdir).mockResolvedValue(undefined);
 			vi.mocked(fs.writeFile).mockResolvedValue(undefined);
@@ -720,7 +731,7 @@ describe('playbooks IPC handlers', () => {
 			const handler = handlers.get('playbooks:import');
 			await handler!({} as any, 'session-123', '/autorun/path');
 
-			expect(fs.mkdir).toHaveBeenCalledWith('/autorun/path', { recursive: true });
+			expect(fs.mkdir).toHaveBeenCalledWith(path.normalize('/autorun/path'), { recursive: true });
 		});
 
 		it('should preserve nested relative document paths for Crew Draft playbooks', async () => {
@@ -831,6 +842,163 @@ describe('playbooks IPC handlers', () => {
 
 			expect(result.success).toBe(false);
 			expect(result.error).toMatch(/invalid playbook document path/i);
+			expect(fs.writeFile).not.toHaveBeenCalled();
+		});
+
+		it('should reject import when a subfolder under autorun is a symlink without writing any files', async () => {
+			vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+				canceled: false,
+				filePaths: ['/import/path/symlink-escape.zip'],
+			});
+
+			const mockManifest = {
+				name: 'Symlink Escape Playbook',
+				documents: [
+					{ filename: 'safe', order: 0 },
+					{ filename: 'linked/notes', order: 1 },
+				],
+			};
+
+			const mockEntries = [
+				{
+					entryName: 'manifest.json',
+					getData: () => Buffer.from(JSON.stringify(mockManifest)),
+				},
+				{
+					entryName: 'documents/safe.md',
+					getData: () => Buffer.from('# Safe'),
+				},
+				{
+					entryName: 'documents/linked/notes.md',
+					getData: () => Buffer.from('# Escaped'),
+				},
+			];
+
+			vi.mocked(readZipArchive).mockReturnValue({
+				getEntries: () => mockEntries,
+				getEntry: () => undefined,
+			});
+
+			const linkedDirPath = path.join('/autorun/path', 'linked');
+			const enoentError = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			vi.mocked(fs.lstat).mockImplementation(async (targetPath) => {
+				if (String(targetPath) === linkedDirPath) {
+					return {
+						isSymbolicLink: () => true,
+						isDirectory: () => false,
+					} as Awaited<ReturnType<typeof fs.lstat>>;
+				}
+				throw enoentError;
+			});
+
+			const handler = handlers.get('playbooks:import');
+			const result = await handler!({} as any, 'session-123', '/autorun/path');
+
+			expect(result.success).toBe(false);
+			expect(result.error).toMatch(/symlink/i);
+			expect(fs.mkdir).not.toHaveBeenCalled();
+			expect(fs.writeFile).not.toHaveBeenCalled();
+		});
+
+		it('should reject import when an existing destination file is a symlink without writing any files', async () => {
+			vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+				canceled: false,
+				filePaths: ['/import/path/file-symlink.zip'],
+			});
+
+			const mockManifest = {
+				name: 'File Symlink Playbook',
+				documents: [{ filename: 'notes', order: 0 }],
+			};
+
+			const mockEntries = [
+				{
+					entryName: 'manifest.json',
+					getData: () => Buffer.from(JSON.stringify(mockManifest)),
+				},
+				{
+					entryName: 'documents/notes.md',
+					getData: () => Buffer.from('# Overwrite attempt'),
+				},
+			];
+
+			vi.mocked(readZipArchive).mockReturnValue({
+				getEntries: () => mockEntries,
+				getEntry: () => undefined,
+			});
+
+			const notesPath = path.join('/autorun/path', 'notes.md');
+			const enoentError = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			vi.mocked(fs.lstat).mockImplementation(async (targetPath) => {
+				if (String(targetPath) === notesPath) {
+					return {
+						isSymbolicLink: () => true,
+						isDirectory: () => false,
+					} as Awaited<ReturnType<typeof fs.lstat>>;
+				}
+				throw enoentError;
+			});
+
+			const handler = handlers.get('playbooks:import');
+			const result = await handler!({} as any, 'session-123', '/autorun/path');
+
+			expect(result.success).toBe(false);
+			expect(result.error).toMatch(/symlink/i);
+			expect(fs.mkdir).not.toHaveBeenCalled();
+			expect(fs.writeFile).not.toHaveBeenCalled();
+		});
+
+		it('should reject import when an existing directory resolves outside autorun realpath', async () => {
+			vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+				canceled: false,
+				filePaths: ['/import/path/realpath-escape.zip'],
+			});
+
+			const mockManifest = {
+				name: 'Realpath Escape Playbook',
+				documents: [{ filename: 'junction/notes', order: 0 }],
+			};
+
+			const mockEntries = [
+				{
+					entryName: 'manifest.json',
+					getData: () => Buffer.from(JSON.stringify(mockManifest)),
+				},
+				{
+					entryName: 'documents/junction/notes.md',
+					getData: () => Buffer.from('# Escaped via junction'),
+				},
+			];
+
+			vi.mocked(readZipArchive).mockReturnValue({
+				getEntries: () => mockEntries,
+				getEntry: () => undefined,
+			});
+
+			const junctionDirPath = path.join('/autorun/path', 'junction');
+			const enoentError = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			vi.mocked(fs.lstat).mockImplementation(async (targetPath) => {
+				if (String(targetPath) === junctionDirPath) {
+					return {
+						isSymbolicLink: () => false,
+						isDirectory: () => true,
+					} as Awaited<ReturnType<typeof fs.lstat>>;
+				}
+				throw enoentError;
+			});
+			vi.mocked(fs.realpath).mockImplementation(async (targetPath) => {
+				if (String(targetPath) === junctionDirPath) {
+					return path.resolve('/outside/secret');
+				}
+				return path.resolve(String(targetPath));
+			});
+
+			const handler = handlers.get('playbooks:import');
+			const result = await handler!({} as any, 'session-123', '/autorun/path');
+
+			expect(result.success).toBe(false);
+			expect(result.error).toMatch(/escapes auto run folder/i);
+			expect(fs.mkdir).not.toHaveBeenCalled();
 			expect(fs.writeFile).not.toHaveBeenCalled();
 		});
 	});

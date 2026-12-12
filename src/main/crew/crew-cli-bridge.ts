@@ -199,7 +199,11 @@ export function validateNonSymlinkBinary(
 	if (!lstat.isFile()) {
 		return { ok: false, resolvedPath: null, reason: 'not_executable' };
 	}
-	if (process.platform !== 'win32' && platform !== 'win32' && (lstat.mode & 0o111) === 0) {
+	if (platform === 'win32') {
+		if (!normalized.toLowerCase().endsWith('.exe')) {
+			return { ok: false, resolvedPath: null, reason: 'not_executable' };
+		}
+	} else if (process.platform !== 'win32' && (lstat.mode & 0o111) === 0) {
 		return { ok: false, resolvedPath: null, reason: 'not_executable' };
 	}
 
@@ -223,7 +227,9 @@ export function resolveCrewBinary(
 
 	const rawPath = baseEnv.PATH ?? baseEnv.Path ?? '';
 	const delimiter = platform === 'win32' ? ';' : ':';
-	const candidates = platform === 'win32' ? ['crew.exe', 'crew.cmd', 'crew'] : ['crew'];
+	// On win32 with shell: false, only .exe binaries are directly launchable on Node 22.4+
+	// (skipping .cmd/.bat/extensionless POSIX shims preserves clean fallback to local journal).
+	const candidates = platform === 'win32' ? ['crew.exe'] : ['crew'];
 
 	for (const dir of rawPath.split(delimiter)) {
 		const trimmed = dir.trim();
@@ -720,6 +726,17 @@ export class CrewCliBridge {
 					resolvedAtMs,
 					'CONFLICT',
 					`Pushback "${request.pushbackId}" has already been resolved.`
+				);
+			}
+
+			if (this.unresolvedTimeoutsByPushback.has(request.pushbackId)) {
+				return this.errorReceipt(
+					request.pushbackId,
+					request.action,
+					safeActor,
+					resolvedAtMs,
+					'CONFLICT',
+					`Previous resolution attempt for pushback "${request.pushbackId}" timed out and its external state is unresolved. Reconcile or verify authoritative pushback state before retrying.`
 				);
 			}
 

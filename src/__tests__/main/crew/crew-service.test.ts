@@ -1633,6 +1633,15 @@ module.exports = {
 					timestampMs?: number;
 			  }) => void)
 			| null = null;
+		let emitHistory:
+			| ((ev: {
+					sessionId: string;
+					tabId?: string | null;
+					projectPath?: string | null;
+					summary?: string;
+					timestampMs?: number;
+			  }) => void)
+			| null = null;
 		const notifications: Array<{ title: string; message: string }> = [];
 
 		const service = new CrewService({
@@ -1654,6 +1663,12 @@ module.exports = {
 						emitUsage = null;
 					};
 				},
+				subscribeHistoryAdded: (fn) => {
+					emitHistory = fn;
+					return () => {
+						emitHistory = null;
+					};
+				},
 			},
 			pushNotification: (rec) => {
 				notifications.push({ title: rec.title, message: rec.message });
@@ -1665,8 +1680,9 @@ module.exports = {
 		await service.start();
 		expect(emitChunk).not.toBeNull();
 		expect(emitUsage).not.toBeNull();
+		expect(emitHistory).not.toBeNull();
 
-		// 1. Live attribution + live usage event populates getMeter().meters
+		// 1. Live attribution + live usage event flushed on turn boundary populates getMeter().meters
 		emitChunk!({
 			sessionId: 'sess-wd',
 			tabId: 'tab-1',
@@ -1682,6 +1698,13 @@ module.exports = {
 			outputTokens: 3_000,
 			costUsd: 0.18,
 			timestampMs: nowMs - 60_000,
+		});
+		emitHistory!({
+			sessionId: 'sess-wd',
+			tabId: 'tab-1',
+			projectPath: workspaceDir,
+			summary: 'Refactored cache layer',
+			timestampMs: nowMs - 55_000,
 		});
 
 		const meterAfterUsage = service.getMeter({ workspaceScope: 'all' });
@@ -2041,5 +2064,290 @@ module.exports = {
 		expect(capturedPrompts[1]).toContain('ws-banter-beta');
 		expect(capturedPrompts[1]).not.toContain('ALPHA_WORKSPACE_BANTER_REPLY');
 		expect(capturedPrompts[1]).not.toContain('Alpha secret topic');
+	});
+
+	it('fails closed for mixed commercial + withheld-regulated workspaces across tasks, graphs, pushbacks, diff attribution, and mirror egress', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const nowMs = Date.parse('2026-12-10T18:00:00.000Z');
+		const mixedWsDir = path.join(tmpDir, 'ws-mixed-commercial-cmmc');
+		const pureCommWsDir = path.join(tmpDir, 'ws-pure-commercial');
+		fs.mkdirSync(path.join(mixedWsDir, '.crew', 'flashmob', 'mixed-secret-fm'), {
+			recursive: true,
+		});
+		fs.mkdirSync(path.join(pureCommWsDir, '.crew', 'flashmob', 'comm-open-fm'), {
+			recursive: true,
+		});
+
+		const mixedBoardMd = [
+			'<!-- crew-board:v1 flashmob=mixed-secret-fm -->',
+			'<!-- post 1 from=coordinator to=all -->',
+			'Roster: @worker-mix code @verifier-mix verify',
+			'<!-- /post -->',
+			'<!-- post 2 from=coordinator to=worker-mix -->',
+			'You are NeckBeard (code) in flashmob mixed-secret-fm.',
+			'Goal: CLASSIFIED_MIXED_WORKSPACE_BOARD_GOAL',
+			'You own: src/classified-module.ts',
+			'<!-- /post -->',
+			'<!-- post 3 from=verifier-mix to=coordinator -->',
+			'[CREW-PUSHBACK id=PB-MIXED-SECRET severity=critical]',
+			'Do not ship classified payload outside enclave.',
+			'<!-- /post -->',
+		].join('\n');
+		fs.writeFileSync(
+			path.join(mixedWsDir, '.crew', 'flashmob', 'mixed-secret-fm', 'board.md'),
+			mixedBoardMd,
+			'utf8'
+		);
+
+		const commBoardMd = [
+			'<!-- crew-board:v1 flashmob=comm-open-fm -->',
+			'<!-- post 1 from=coordinator to=all -->',
+			'Roster: @worker-comm code',
+			'<!-- /post -->',
+			'<!-- post 2 from=coordinator to=worker-comm -->',
+			'You are Hipster (code) in flashmob comm-open-fm.',
+			'Goal: COMMERCIAL_PUBLIC_BOARD_GOAL',
+			'You own: src/public-ui.tsx',
+			'<!-- /post -->',
+			'<!-- post 3 from=worker-comm to=coordinator -->',
+			'[CREW-PUSHBACK id=PB-COMM-OPEN severity=strategic]',
+			'Confirm commercial UI copy.',
+			'<!-- /post -->',
+		].join('\n');
+		fs.writeFileSync(
+			path.join(pureCommWsDir, '.crew', 'flashmob', 'comm-open-fm', 'board.md'),
+			commBoardMd,
+			'utf8'
+		);
+
+		const mixedHash = resolveCrewWorkspaceHash(mixedWsDir);
+		const commHash = resolveCrewWorkspaceHash(pureCommWsDir);
+
+		// Seed ledger.db where mixedWsDir has BOTH a commercial effort AND a regulated CMMC effort.
+		// The withheld regulated effort MUST override the commercial entry fail-closed.
+		fs.mkdirSync(configDir, { recursive: true });
+		const ledgerDb = new Database(path.join(configDir, 'ledger.db'));
+		ledgerDb.exec(`
+			CREATE TABLE teams (team_id TEXT PRIMARY KEY, name TEXT, compliance_posture TEXT, enclave_id TEXT);
+			CREATE TABLE efforts (effort_id TEXT PRIMARY KEY, team_id TEXT, title TEXT, domain TEXT, status TEXT, north_star TEXT, workspace_label TEXT, workspace_hash TEXT, budget_cap_usd REAL, spent_usd REAL, tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER, cache_savings_usd REAL, verified_value_vv REAL, active_persona TEXT, updated_at INTEGER);
+		`);
+		ledgerDb
+			.prepare('INSERT INTO teams VALUES (?, ?, ?, ?)')
+			.run('team-comm', 'Commercial', 'commercial', null);
+		ledgerDb
+			.prepare('INSERT INTO teams VALUES (?, ?, ?, ?)')
+			.run('team-cmmc', 'Defense CMMC', 'cmmc', 'enclave-cmmc-mixed');
+		ledgerDb
+			.prepare('INSERT INTO efforts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+			.run(
+				'eff-mixed-comm',
+				'team-comm',
+				'Commercial Effort In Mixed Workspace',
+				'dev',
+				'active',
+				'ship',
+				'ws-mixed-commercial-cmmc',
+				mixedHash,
+				null,
+				0,
+				0,
+				0,
+				0,
+				0,
+				0,
+				'neckbeard',
+				nowMs
+			);
+		ledgerDb
+			.prepare('INSERT INTO efforts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+			.run(
+				'eff-mixed-reg',
+				'team-cmmc',
+				'Classified Effort In Same Workspace',
+				'sec',
+				'active',
+				'protect',
+				'ws-mixed-commercial-cmmc',
+				mixedHash,
+				null,
+				0,
+				0,
+				0,
+				0,
+				0,
+				0,
+				'edgelord',
+				nowMs
+			);
+		ledgerDb
+			.prepare('INSERT INTO efforts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+			.run(
+				'eff-pure-comm',
+				'team-comm',
+				'Pure Commercial Effort',
+				'dev',
+				'active',
+				'ship',
+				'ws-pure-commercial',
+				commHash,
+				null,
+				0,
+				0,
+				0,
+				0,
+				0,
+				0,
+				'hipster',
+				nowMs
+			);
+		ledgerDb.close();
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [
+				{ workspaceId: 'ws-mixed', workspaceRoot: mixedWsDir },
+				{ workspaceId: 'ws-comm', workspaceRoot: pureCommWsDir },
+			],
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+		await service.refresh();
+
+		const tasks = service.listTasks({ workspaceScope: 'all', limit: 20 });
+		expect(tasks.map((t) => t.flashmobSlug)).toEqual(['comm-open-fm']);
+
+		const mixedGraph = service.getTaskGraph({ taskId: `${mixedHash}:mixed-secret-fm` });
+		expect(mixedGraph).toBeNull();
+		expect(service.getTaskGraph({ taskId: 'mixed-secret-fm' })).toBeNull();
+
+		const pushbacks = service.listPushbacks({ workspaceScope: 'all', includeResolved: true });
+		expect(pushbacks.map((p) => p.pushbackId)).toEqual(['PB-COMM-OPEN']);
+
+		const egress = service.buildLocalMirrorEgressSnapshot({ maxTasks: 16, includeRoster: true });
+		const egressJson = JSON.stringify(egress);
+		expect(egressJson).toContain('comm-open-fm');
+		expect(egressJson).not.toContain('mixed-secret-fm');
+		expect(egressJson).not.toContain('CLASSIFIED_MIXED_WORKSPACE_BOARD_GOAL');
+		expect(egressJson).not.toContain('PB-MIXED-SECRET');
+
+		const diffAttr = await service.getDiffAttribution({
+			cwd: mixedWsDir,
+			files: ['src/classified-module.ts'],
+		});
+		expect(Object.keys(diffAttr.files)).toEqual([]);
+	});
+
+	it('getDiffAttribution scans explicit workspace B instead of falling back to open workspace A', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const nowMs = Date.parse('2026-12-10T18:00:00.000Z');
+		const wsADir = path.join(tmpDir, 'ws-diff-alpha');
+		const wsBDir = path.join(tmpDir, 'ws-diff-beta');
+		fs.mkdirSync(path.join(wsADir, '.crew', 'flashmob', 'fm-alpha'), { recursive: true });
+		fs.mkdirSync(path.join(wsBDir, '.crew', 'flashmob', 'fm-beta'), { recursive: true });
+
+		fs.writeFileSync(
+			path.join(wsADir, '.crew', 'flashmob', 'fm-alpha', 'board.md'),
+			[
+				'<!-- crew-board:v1 flashmob=fm-alpha -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @worker-a code',
+				'<!-- /post -->',
+				'<!-- post 2 from=coordinator to=worker-a -->',
+				'You are NeckBeard (code) in flashmob fm-alpha.',
+				'You own: src/shared.ts',
+				'<!-- /post -->',
+			].join('\n'),
+			'utf8'
+		);
+		fs.writeFileSync(
+			path.join(wsBDir, '.crew', 'flashmob', 'fm-beta', 'board.md'),
+			[
+				'<!-- crew-board:v1 flashmob=fm-beta -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @worker-b design',
+				'<!-- /post -->',
+				'<!-- post 2 from=coordinator to=worker-b -->',
+				'You are Hipster (design) in flashmob fm-beta.',
+				'You own: src/shared.ts',
+				'<!-- /post -->',
+			].join('\n'),
+			'utf8'
+		);
+
+		// Only workspace A is open in active workspaces
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-a', workspaceRoot: wsADir }],
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+		await service.refresh();
+
+		const diffB = await service.getDiffAttribution({
+			cwd: wsBDir,
+			files: ['src/shared.ts'],
+		});
+		expect(diffB.workspaceHash).toBe(resolveCrewWorkspaceHash(wsBDir));
+		expect(diffB.workspaceLabel).toBe('ws-diff-beta');
+		expect(Object.keys(diffB.files)).toEqual(['src/shared.ts']);
+		expect(diffB.files['src/shared.ts']?.authorPersonaId).toBe('hipster');
+		expect(diffB.files['src/shared.ts']?.flashmobSlug).toBe('fm-beta');
+		expect(diffB.files['src/shared.ts']?.authorPersonaId).not.toBe('neckbeard');
+	});
+
+	it('refreshHighlight preserves Sanitized Share Mode codenames and scrubs raw workspace names', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const nowMs = Date.parse('2026-12-10T18:00:00.000Z');
+		const secretWsDir = path.join(tmpDir, 'UltraSecretProjectOrion');
+		fs.mkdirSync(path.join(secretWsDir, '.crew', 'flashmob', 'orion-launch'), {
+			recursive: true,
+		});
+		fs.writeFileSync(
+			path.join(secretWsDir, '.crew', 'flashmob', 'orion-launch', 'board.md'),
+			[
+				'<!-- crew-board:v1 flashmob=orion-launch -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @worker-nb code @verifier-el verify',
+				'<!-- /post -->',
+				'<!-- post 2 from=coordinator to=worker-nb -->',
+				'You are NeckBeard (code) in flashmob orion-launch.',
+				'Goal: Ship UltraSecretProjectOrion core module',
+				'You own: src/core.ts',
+				'<!-- /post -->',
+				'<!-- post 3 from=verifier-el to=worker-nb -->',
+				'[EDGELORD-REPORT] APPROVED vv=14 signed_by=rainmaker for UltraSecretProjectOrion',
+				'<!-- /post -->',
+			].join('\n'),
+			'utf8'
+		);
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-orion', workspaceRoot: secretWsDir }],
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+		await service.refresh();
+
+		const wsHash = resolveCrewWorkspaceHash(secretWsDir);
+		const sanitizedHighlight = await service.refreshHighlight({
+			personaId: 'neckbeard',
+			horizon: 'week',
+			workspaceHash: wsHash,
+			workspaceScope: 'current',
+			sanitized: true,
+		});
+		const serialized = JSON.stringify(sanitizedHighlight);
+		expect(serialized).not.toContain('UltraSecretProjectOrion');
+		expect(serialized).not.toContain(secretWsDir);
 	});
 });

@@ -8084,6 +8084,7 @@ describe('persistence IPC handlers', () => {
 		it('omits log-only updated sessions and baselines from bridge payload even when another session is added', async () => {
 			const existing = {
 				...baseSession,
+				createdAt: 1,
 				id: 'existing-agent',
 				aiTabs: [{ id: 't1', logs: [{ id: 'l1', text: 'before' }] }],
 			};

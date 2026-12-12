@@ -1488,6 +1488,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 				ai,
 				workspaceScope: reqWorkspaceScope,
 				workspaceHash: reqWorkspaceHash,
+				sanitized: reqSanitized,
 			});
 			set((prev) => {
 				if (
