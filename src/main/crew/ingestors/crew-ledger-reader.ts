@@ -1499,6 +1499,11 @@ export class CrewLedgerReader {
 					// Best-effort rollback on read error
 				}
 			}
+			if (process.platform === 'win32') {
+				// Release the read-only handle immediately on Windows so external writers
+				// can atomically replace/rotate ledger.db without EPERM file-lock errors.
+				this.close();
+			}
 		}
 	}
 }

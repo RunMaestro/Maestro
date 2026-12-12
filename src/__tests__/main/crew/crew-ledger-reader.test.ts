@@ -323,8 +323,12 @@ describe('CrewLedgerReader (Source A1 Ingestor)', () => {
 		expect(enclaveSnap.personaRunStats.map((s) => s.statId)).toEqual([5]);
 		expect(hasForbiddenCrewDtoKeys(enclaveSnap)).toBe(false);
 
-		// Synchronous close releases handle cleanly
-		expect(reader.isOpen()).toBe(true);
+		// Synchronous close releases handle cleanly (Windows releases immediately after readSnapshot)
+		if (process.platform === 'win32') {
+			expect(reader.isOpen()).toBe(false);
+		} else {
+			expect(reader.isOpen()).toBe(true);
+		}
 		reader.close();
 		expect(reader.isOpen()).toBe(false);
 	});
@@ -555,8 +559,12 @@ describe('CrewLedgerReader (Source A1 Ingestor)', () => {
 		expect(encSnap.teamContributions.map((c) => c.contribId)).not.toContain('tc-unlinked');
 		expect(encSnap.canonDecisions.map((c) => c.canonId)).not.toContain('canon-conflict');
 
-		// Replaced ledger.db while reader handle is still open -> reader detects inode change and reopens cleanly
-		expect(reader.isOpen()).toBe(true);
+		// Replaced ledger.db -> POSIX detects inode change while open; Windows closes between snapshots so rename succeeds without EPERM
+		if (process.platform === 'win32') {
+			expect(reader.isOpen()).toBe(false);
+		} else {
+			expect(reader.isOpen()).toBe(true);
+		}
 		const replacementPath = path.join(tempDir, 'ledger-replacement.db');
 		const repDb = new Database(replacementPath);
 		repDb.pragma('user_version = 6');
