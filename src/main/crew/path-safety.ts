@@ -1163,15 +1163,14 @@ export function createSafeSqliteReadSnapshot(
 			}
 
 			// Probe exclusive lock status without creating source-directory sidecars:
-			// - On POSIX, `/dev/fd/<mainFd>` or `/proc/self/fd/<mainFd>` uses the already-pinned FD
-			//   (zero TOCTOU, zero sidecar creation) and surfaces `SQLITE_BUSY` for both DELETE-mode
-			//   `BEGIN EXCLUSIVE` and WAL-mode `locking_mode = EXCLUSIVE` writers.
-			// - On Windows, probe only when DELETE mode or when both `-wal` and `-shm` already exist
-			//   so closed WAL databases never receive new sidecar files.
+			// - On macOS, `/dev/fd/<mainFd>` uses a devfs descriptor path that never creates sidecars
+			//   in the source directory and surfaces `SQLITE_BUSY` for both DELETE and WAL writers.
+			// - On Linux (`/proc/self/fd/<mainFd>` symlinks back to the source path, which SQLite
+			//   resolves via `readlink`) and Windows, probe only when DELETE mode or when both `-wal`
+			//   and `-shm` already exist so cleanly closed WAL databases never get new sidecar files.
 			const canProbeLock =
 				options.probeExclusiveLock !== undefined &&
-				(platform === 'linux' ||
-					platform === 'darwin' ||
+				(platform === 'darwin' ||
 					(!isWalMode && walFd === null) ||
 					(walFd !== null && shmCheck.stat !== null));
 			if (canProbeLock && options.probeExclusiveLock) {
