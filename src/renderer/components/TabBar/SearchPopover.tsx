@@ -1,6 +1,6 @@
 import { useState, useRef, useCallback, useLayoutEffect, memo } from 'react';
 import { createPortal } from 'react-dom';
-import { Search, Clock, Layers } from 'lucide-react';
+import { Search, Clock, Layers, ScanSearch } from 'lucide-react';
 import { ShortcutHint } from '../ui/ShortcutHint';
 import type { Theme } from '../../types';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -20,6 +20,10 @@ interface SearchPopoverProps {
 	searchOutputKeys: string[];
 	/** Shortcut keys for cross-tab message search (Opt+Cmd+F) */
 	searchAllTabsKeys?: string[];
+	/** Open Recall, the search across every agent. Omitted while Recall is off. */
+	onSearchAllAgents?: () => void;
+	/** Shortcut keys for Recall (Opt+Cmd+A) */
+	searchAllAgentsKeys?: string[];
 	/** Number of open tabs in the current session, shown as a pill next to "Search Tabs" */
 	openTabCount?: number;
 	/** Open the snoozed tabs list */
@@ -72,6 +76,8 @@ export const SearchPopover = memo(function SearchPopover({
 	tabSwitcherKeys,
 	searchOutputKeys,
 	searchAllTabsKeys,
+	onSearchAllAgents,
+	searchAllAgentsKeys,
 	openTabCount,
 	onShowSnoozedTabs,
 	snoozedTabCount,
@@ -220,6 +226,17 @@ export const SearchPopover = memo(function SearchPopover({
 								<Layers className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
 								Search Messages (this agent's tabs)
 								{searchAllTabsKeys && <ShortcutHint theme={theme} keys={searchAllTabsKeys} />}
+							</button>
+						)}
+						{onSearchAllAgents && (
+							<button
+								className="flex items-center gap-2 w-full px-3 py-2 text-sm text-left hover:bg-white/10 transition-colors"
+								style={{ color: theme.colors.textMain }}
+								onClick={() => closeAndDo(onSearchAllAgents)}
+							>
+								<ScanSearch className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
+								Search Messages (all agents)
+								{searchAllAgentsKeys && <ShortcutHint theme={theme} keys={searchAllAgentsKeys} />}
 							</button>
 						)}
 

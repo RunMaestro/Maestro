@@ -326,10 +326,14 @@ export function agentFederationStatus(
 ): AgentFederationStatus {
 	const pointer = readLiftedTo(agent.liftedTo);
 	if (pointer) {
-		const peer = peers.find((candidate) => candidate.peerId === pointer.peer);
+		const peer = peers.find((candidate) =>
+			pointer.stationRemoteId
+				? candidate.remoteId === pointer.stationRemoteId
+				: candidate.peerId === pointer.peer
+		);
 		return {
 			kind: 'moved',
-			peerId: pointer.peer,
+			peerId: peer?.peerId ?? pointer.peer,
 			agentId: pointer.agentId,
 			...(peer ? { peer: statusPeer(peer) } : {}),
 		};

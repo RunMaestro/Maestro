@@ -118,6 +118,34 @@ describe('findProtectedPathArg', () => {
 			findProtectedPathArg('fs:readFile', [path.join(userData, 'computer-history-old', 'x')], ctx)
 		).toBeNull();
 	});
+
+	it('skips non-path prose/UUIDs on non-fs channels while still catching protected paths and symlinks', () => {
+		const link = path.join(userData, 'alias-link');
+		fs.symlinkSync(store(), link, process.platform === 'win32' ? 'junction' : 'dir');
+		expect(
+			findProtectedPathArg(
+				'sessions:setMany',
+				[
+					{
+						id: '550e8400-e29b-41d4-a716-446655440000',
+						name: 'Just a regular chat title without path separators',
+						status: 'idle',
+					},
+				],
+				ctx
+			)
+		).toBeNull();
+		expect(
+			findProtectedPathArg('sessions:setMany', [{ cwd: path.join(link, 'index.jsonl') }], ctx)
+		).not.toBeNull();
+		expect(
+			findProtectedPathArg(
+				'sessions:setMany',
+				[{ cwd: path.join(userData, 'cli-server.json') }],
+				ctx
+			)
+		).not.toBeNull();
+	});
 });
 
 describe('Computer History flag writes', () => {

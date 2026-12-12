@@ -131,8 +131,52 @@ function linuxPackageType(): string {
 	}
 }
 
-// Lazy-loaded autoUpdater instance
+// Lazy-loaded autoUpdater instance and persisted prerelease preference.
+// Keeping `desiredAllowPrerelease` in memory lets the renderer sync the setting
+// at boot without pulling in `electron-updater` / `semver` / `builder-util-runtime`
+// (~89 modules) until an actual update check, download, or install needs it.
 let _autoUpdater: AppUpdater | null = null;
+let desiredAllowPrerelease = false;
+let listenersAttachedTo: AppUpdater | null = null;
+
+function attachUpdaterListeners(autoUpdater: AppUpdater): void {
+	if (listenersAttachedTo === autoUpdater) return;
+	listenersAttachedTo = autoUpdater;
+
+	autoUpdater.on('update-available', (info: UpdateInfo) => {
+		logger.info(`Update available: ${info.version}`, 'AutoUpdater');
+		currentStatus = { status: 'available', info };
+		sendStatusToRenderer();
+	});
+
+	autoUpdater.on('update-not-available', (info: UpdateInfo) => {
+		logger.info(
+			`No update available via electron-updater (current: ${info.version})`,
+			'AutoUpdater'
+		);
+		currentStatus = { status: 'not-available', info };
+		sendStatusToRenderer();
+	});
+
+	autoUpdater.on('download-progress', (progress: ProgressInfo) => {
+		currentStatus = { ...currentStatus, status: 'downloading', progress };
+		sendStatusToRenderer();
+	});
+
+	autoUpdater.on('update-downloaded', (info: UpdateInfo) => {
+		logger.info(`Update downloaded: ${info.version}`, 'AutoUpdater');
+		currentStatus = { status: 'downloaded', info };
+		sendStatusToRenderer();
+	});
+
+	autoUpdater.on('error', (err: Error) => {
+		logger.error(`Auto-update error: ${err.message}`, 'AutoUpdater', {
+			stack: err.stack,
+		});
+		currentStatus = { status: 'error', error: describeUpdateError(err) };
+		sendStatusToRenderer();
+	});
+}
 
 /**
  * Get the autoUpdater instance, initializing it lazily
@@ -146,7 +190,7 @@ function getAutoUpdater(): AppUpdater {
 		// Configure defaults
 		_autoUpdater!.autoDownload = false;
 		_autoUpdater!.autoInstallOnAppQuit = true;
-		_autoUpdater!.allowPrerelease = false;
+		_autoUpdater!.allowPrerelease = desiredAllowPrerelease;
 		// electron-updater logs to the console by default, which a packaged build
 		// never keeps. Route it to Maestro's log so an install that goes wrong
 		// (which package manager ran, what it printed) shows up in a debug package.
@@ -159,9 +203,10 @@ function getAutoUpdater(): AppUpdater {
 		logger.info('electron-updater initialized', 'AutoUpdater', {
 			autoDownload: false,
 			autoInstallOnAppQuit: true,
-			allowPrerelease: false,
+			allowPrerelease: desiredAllowPrerelease,
 		});
 	}
+	attachUpdaterListeners(_autoUpdater!);
 	return _autoUpdater!;
 }
 
@@ -177,6 +222,10 @@ function getAutoUpdater(): AppUpdater {
 export function __setAutoUpdaterForTesting(updater: AppUpdater | null): void {
 	if (process.env.NODE_ENV === 'production') return;
 	_autoUpdater = updater;
+	listenersAttachedTo = null;
+	if (!updater) {
+		desiredAllowPrerelease = false;
+	}
 }
 
 /**
@@ -199,48 +248,14 @@ export function initAutoUpdater(window: BrowserWindow, options?: InitAutoUpdater
 	mainWindow = window;
 	onBeforeQuitAndInstall = options?.onBeforeQuitAndInstall ?? null;
 
-	const autoUpdater = getAutoUpdater();
+	// If a test injected a mock updater before initAutoUpdater(), attach listeners
+	// immediately so existing test harnesses can emit updater events directly.
+	if (_autoUpdater) {
+		attachUpdaterListeners(_autoUpdater);
+	}
 
-	// Update available
-	autoUpdater.on('update-available', (info: UpdateInfo) => {
-		logger.info(`Update available: ${info.version}`, 'AutoUpdater');
-		currentStatus = { status: 'available', info };
-		sendStatusToRenderer();
-	});
-
-	// No update available
-	autoUpdater.on('update-not-available', (info: UpdateInfo) => {
-		logger.info(
-			`No update available via electron-updater (current: ${info.version})`,
-			'AutoUpdater'
-		);
-		currentStatus = { status: 'not-available', info };
-		sendStatusToRenderer();
-	});
-
-	// Download progress
-	autoUpdater.on('download-progress', (progress: ProgressInfo) => {
-		currentStatus = { ...currentStatus, status: 'downloading', progress };
-		sendStatusToRenderer();
-	});
-
-	// Update downloaded
-	autoUpdater.on('update-downloaded', (info: UpdateInfo) => {
-		logger.info(`Update downloaded: ${info.version}`, 'AutoUpdater');
-		currentStatus = { status: 'downloaded', info };
-		sendStatusToRenderer();
-	});
-
-	// Error
-	autoUpdater.on('error', (err: Error) => {
-		logger.error(`Auto-update error: ${err.message}`, 'AutoUpdater', {
-			stack: err.stack,
-		});
-		currentStatus = { status: 'error', error: describeUpdateError(err) };
-		sendStatusToRenderer();
-	});
-
-	// Set up IPC handlers
+	// Set up IPC handlers immediately without loading electron-updater eagerly;
+	// electron-updater is loaded on demand inside getAutoUpdater() on first use.
 	setupIpcHandlers();
 }
 
@@ -262,11 +277,10 @@ function setupIpcHandlers(): void {
 	}
 	ipcHandlersRegistered = true;
 
-	const autoUpdater = getAutoUpdater();
-
 	// Check for updates using electron-updater (different from manual GitHub API check)
 	ipcMain.handle('updates:checkAutoUpdater', async () => {
 		try {
+			const autoUpdater = getAutoUpdater();
 			logger.info(
 				`Checking for updates via electron-updater (allowPrerelease: ${autoUpdater.allowPrerelease})`,
 				'AutoUpdater'
@@ -308,6 +322,7 @@ function setupIpcHandlers(): void {
 
 	// Install update (quit and install)
 	ipcMain.handle('updates:install', () => {
+		const autoUpdater = getAutoUpdater();
 		const appImage = isLinux() && Boolean(process.env.APPIMAGE);
 		// The fields go in the message, not the data argument: the debug package's
 		// log sanitizer drops `data`, and a support trace is often the only place
@@ -518,8 +533,10 @@ export async function checkForUpdatesManual(): Promise<UpdateInfo | null> {
  * This should be called when the user setting changes
  */
 export function setAllowPrerelease(allow: boolean): void {
-	const autoUpdater = getAutoUpdater();
-	autoUpdater.allowPrerelease = allow;
+	desiredAllowPrerelease = allow;
+	if (_autoUpdater) {
+		_autoUpdater.allowPrerelease = allow;
+	}
 	logger.info(`Auto-updater prerelease mode: ${allow ? 'enabled' : 'disabled'}`, 'AutoUpdater');
 }
 /** User-driven connection repair, shared by full host and the isolated Lite picker.

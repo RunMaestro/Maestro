@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
 	Bell,
 	Lightbulb,
@@ -18,16 +19,22 @@ import {
 	Music,
 	Command,
 	Zap,
+	Shield,
+	UserRoundCog,
 	Music2,
 	LogOut,
 	MessageCircle,
 	Gauge,
 	Link2,
+	Network,
+	ScanSearch,
+	MonitorSmartphone,
 } from 'lucide-react';
 import type { Theme } from '../../types';
 import { ShortcutHint } from '../ui/ShortcutHint';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { getModalActions } from '../../stores/modalStore';
+import { notifyToast } from '../../stores/notificationStore';
+import { getModalActions, useModalStore } from '../../stores/modalStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
 import { useCrewStore } from '../../stores/crewStore';
 import { buildMaestroUrl } from '../../utils/buildMaestroUrl';
@@ -38,6 +45,7 @@ import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability'
 import { currentWebLoginUser, signOutWebLogin } from '../../services/webLoginSession';
 import { openPromptLinks, promptLinksAvailable } from '../../services/promptLinks';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
+import { useAddableHostedAgentCount } from '../../hooks/federation/useAgentLift';
 
 /** Stable fallback so the selector never hands React a fresh array. */
 const NO_QUICK_CHAT_HOTKEY: string[] = [];
@@ -67,6 +75,8 @@ export function HamburgerMenuContent({
 	// (The chord badges beside every other row are hidden by CSS via
 	// data-shortcut-hint.)
 	const phone = usePhoneLayout();
+	const hostedAgentsOn = useSettingsStore((s) => s.federationHostedAgents === true);
+	const addableHostedAgentCount = useAddableHostedAgentCount();
 	// Only a browser that actually signed in has somewhere to sign out to. On
 	// the desktop there is no session and no login page, so the row is absent
 	// rather than disabled. The cookie outlives the feature, so the row also
@@ -84,6 +94,7 @@ export function HamburgerMenuContent({
 		setSymphonyModalOpen,
 		setDirectorNotesOpen,
 		setCueModalOpen,
+		openCueModalWithTab,
 		setPianolaModalOpen,
 		setComputerHistoryOpen,
 		setConcertoStageOpen,
@@ -92,6 +103,30 @@ export function HamburgerMenuContent({
 		setAboutModalOpen,
 		setQuickActionOpen,
 	} = getModalActions();
+
+	const [pendingCueEscalations, setPendingCueEscalations] = useState(0);
+	useEffect(() => {
+		if (!encoreFeatures.maestroCue) {
+			setPendingCueEscalations(0);
+			return;
+		}
+		const cuePolicyApi = typeof window !== 'undefined' ? window.maestro?.cuePolicy : undefined;
+		if (!cuePolicyApi?.listEscalations) return;
+		let cancelled = false;
+		void cuePolicyApi
+			.listEscalations()
+			.then((items) => {
+				if (!cancelled && Array.isArray(items)) {
+					setPendingCueEscalations(items.filter((e) => e.status === 'pending').length);
+				}
+			})
+			.catch(() => {
+				// Best-effort badge only; HamburgerMenu never blocks on policy fetch.
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [encoreFeatures.maestroCue]);
 
 	return (
 		<div className="p-1">
@@ -133,6 +168,41 @@ export function HamburgerMenuContent({
 						</div>
 					</div>
 					<ShortcutHint theme={theme} keys={shortcuts.openWizard?.keys ?? []} />
+				</button>
+			)}
+			{hostedAgentsOn && !isWebDesktop() && (
+				<button
+					type="button"
+					onClick={() => {
+						useModalStore.getState().openModal('linkStation');
+						setMenuOpen(false);
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<Network className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Link Station...
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							Show a host’s agents in your Left Bar
+						</div>
+					</div>
+				</button>
+			)}
+			{addableHostedAgentCount > 0 && (
+				<button
+					type="button"
+					onClick={() => {
+						useModalStore.getState().openModal('addHostedAgent');
+						setMenuOpen(false);
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<Plus className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+						Add Hosted Agent...
+					</div>
 				</button>
 			)}
 			<button
@@ -230,6 +300,34 @@ export function HamburgerMenuContent({
 					<ShortcutHint theme={theme} keys={shortcuts.help?.keys ?? []} />
 				</button>
 			)}
+			{!isWebDesktop() && (
+				<button
+					onClick={() => {
+						setMenuOpen(false);
+						void window.maestro.webserver.openLitePairing().catch((err: unknown) => {
+							notifyToast({
+								color: 'red',
+								title: 'Device Pairing Unavailable',
+								message:
+									err instanceof Error
+										? err.message
+										: 'Could not open Maestro Lite device pairing.',
+							});
+						});
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<MonitorSmartphone className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Connect Another Device
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							Pair Maestro Lite over Tailscale or LAN
+						</div>
+					</div>
+				</button>
+			)}
 			<button
 				onClick={() => {
 					setSettingsModalOpen(true);
@@ -283,6 +381,24 @@ export function HamburgerMenuContent({
 					</div>
 				</div>
 				<ShortcutHint theme={theme} keys={shortcuts.processMonitor?.keys ?? []} />
+			</button>
+			<button
+				onClick={() => {
+					useModalStore.getState().openModal('accountSwitcher');
+					setMenuOpen(false);
+				}}
+				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+			>
+				<UserRoundCog className="w-5 h-5" style={{ color: theme.colors.accent }} />
+				<div className="flex-1">
+					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+						Switch Account
+					</div>
+					<div className="text-xs" style={{ color: theme.colors.textDim }}>
+						Run this agent on another provider login
+					</div>
+				</div>
+				<ShortcutHint theme={theme} keys={shortcuts.switchAccount?.keys ?? []} />
 			</button>
 			<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
 			{/* Features, in alphabetical order. Keep new entries sorted by label. */}
@@ -387,14 +503,46 @@ export function HamburgerMenuContent({
 				>
 					<Zap className="w-5 h-5" style={{ color: theme.colors.accent }} />
 					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Maestro Cue
+						<div className="flex items-center gap-1.5">
+							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+								Maestro Cue
+							</div>
+							{pendingCueEscalations > 0 && (
+								<span
+									className="w-2 h-2 rounded-full shrink-0"
+									style={{ backgroundColor: theme.colors.warning }}
+									aria-label={`${pendingCueEscalations} pending Cue escalations`}
+									data-testid="hamburger-cue-escalation-dot"
+								/>
+							)}
 						</div>
 						<div className="text-xs" style={{ color: theme.colors.textDim }}>
 							Event-driven automation
 						</div>
 					</div>
 					{shortcuts.openCue && <ShortcutHint theme={theme} keys={shortcuts.openCue?.keys ?? []} />}
+				</button>
+			)}
+			{encoreFeatures.maestroCue && (
+				<button
+					onClick={() => {
+						openCueModalWithTab('safety');
+						setMenuOpen(false);
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<Shield className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Maestro Cue Safety
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							Boundary presets, waivers &amp; escalations
+						</div>
+					</div>
+					{shortcuts.openCueSafety && (
+						<ShortcutHint theme={theme} keys={shortcuts.openCueSafety?.keys ?? []} />
+					)}
 				</button>
 			)}
 			{encoreFeatures.symphony && (
@@ -475,6 +623,26 @@ export function HamburgerMenuContent({
 						</div>
 					</div>
 					{quickChatHotkey.length > 0 && <ShortcutHint theme={theme} keys={quickChatHotkey} />}
+				</button>
+			)}
+			{encoreFeatures.recall && (
+				<button
+					onClick={() => {
+						useModalStore.getState().openModal('recall');
+						setMenuOpen(false);
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<ScanSearch className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Recall
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							Search every agent's conversations
+						</div>
+					</div>
+					{shortcuts.recall && <ShortcutHint theme={theme} keys={shortcuts.recall.keys} />}
 				</button>
 			)}
 			{encoreFeatures.throughputGauge && (

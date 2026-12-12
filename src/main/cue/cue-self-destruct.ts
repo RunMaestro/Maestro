@@ -19,14 +19,37 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
 import { resolveCueConfigPath } from './cue-yaml-loader';
-import { extractLeadingCommentBlock } from './cue-yaml-write';
+import {
+	CueYamlConflictError,
+	extractLeadingCommentBlock,
+	guardedCueYamlWriteSync,
+	updateCueYaml,
+	writeCueYamlAtomicSync,
+} from './cue-yaml-write';
 
 export interface SelfDestructResult {
 	removed: boolean;
 	reason?: string;
 }
 
+/**
+ * Remove the subscription named `subscriptionName`. Runs through
+ * {@link updateCueYaml}, so a write another writer lands between this read and
+ * this write is kept rather than overwritten.
+ */
 export async function removeSubscriptionFromYaml(
+	projectRoot: string,
+	subscriptionName: string
+): Promise<SelfDestructResult> {
+	try {
+		return await updateCueYaml(projectRoot, () => removeOnce(projectRoot, subscriptionName));
+	} catch (err) {
+		if (err instanceof CueYamlConflictError) return { removed: false, reason: err.message };
+		throw err;
+	}
+}
+
+async function removeOnce(
 	projectRoot: string,
 	subscriptionName: string
 ): Promise<SelfDestructResult> {
@@ -87,18 +110,13 @@ export async function removeSubscriptionFromYaml(
 	const header = extractLeadingCommentBlock(raw);
 	const output = header + dumped;
 
-	const tmpPath = configPath + '.tmp';
+	// The check and the rename run under the cross-process cue.yaml lock.
+	// `writeCueYamlAtomicSync` cleans up its temp file.
 	try {
-		await fs.promises.writeFile(tmpPath, output, 'utf-8');
-		await fs.promises.rename(tmpPath, configPath);
+		guardedCueYamlWriteSync(projectRoot, raw, () => writeCueYamlAtomicSync(configPath, output));
 	} catch (err) {
+		if (err instanceof CueYamlConflictError) throw err; // updateCueYaml re-runs us
 		const message = err instanceof Error ? err.message : String(err);
-		// Best-effort cleanup of a half-written temp file.
-		try {
-			await fs.promises.unlink(tmpPath);
-		} catch {
-			// ignore - original file is still intact
-		}
 		return { removed: false, reason: `write failed: ${message}` };
 	}
 

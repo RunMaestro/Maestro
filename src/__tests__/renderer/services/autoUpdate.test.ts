@@ -1,0 +1,217 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import type { BatchRunConfig, BatchRunState } from '../../../renderer/types';
+import { DEFAULT_BATCH_STATE } from '../../../renderer/hooks/batch/batchReducer';
+import { useBatchStore } from '../../../renderer/stores/batchStore';
+import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import {
+	resetAutoRunRestartTrackingForTests,
+	trackAutoRunLaunch,
+} from '../../../renderer/services/autoRunRestartResume';
+import {
+	buildAutoUpdateRestartInput,
+	downloadUpdateForAutoInstall,
+	evaluateAutoUpdateRestart,
+	isForwardUpdate,
+	performAutoUpdateRestart,
+} from '../../../renderer/services/autoUpdate';
+import { createMockSession } from '../../helpers/mockSession';
+
+const HOUR = 60 * 60 * 1000;
+const NOW = 1_000_000_000;
+
+const docConfig: BatchRunConfig = {
+	documents: [{ id: 'd1', filename: 'tasks', resetOnCompletion: false, isDuplicate: false }],
+	prompt: 'Do the next task',
+	loopEnabled: false,
+};
+
+/** A running task run with `done` tasks finished at one hour each, `total` in all. */
+function taskRun(
+	done: number,
+	total: number,
+	overrides: Partial<BatchRunState> = {}
+): BatchRunState {
+	return {
+		...DEFAULT_BATCH_STATE,
+		isRunning: true,
+		totalTasksAcrossAllDocs: total,
+		completedTasksAcrossAllDocs: done,
+		initialCompletedTasks: 0,
+		accumulatedElapsedMs: done * HOUR,
+		lastActiveTimestamp: NOW,
+		...overrides,
+	};
+}
+
+const updates = {
+	install: vi.fn(),
+	getStatus: vi.fn(),
+	download: vi.fn(),
+};
+
+beforeEach(() => {
+	resetAutoRunRestartTrackingForTests();
+	useBatchStore.setState({ batchRunStates: {} });
+	useSessionStore.setState({
+		sessions: [
+			createMockSession({ id: 'agent-a', name: 'Alpha' }),
+			createMockSession({ id: 'agent-b', name: 'Beta' }),
+		],
+	});
+	useSettingsStore.setState({
+		autoInstallUpdatesMaxWaitHours: 6,
+		encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, maestroCue: false },
+	});
+	updates.install.mockReset().mockResolvedValue(undefined);
+	updates.getStatus.mockReset().mockResolvedValue({ status: 'idle' });
+	updates.download.mockReset().mockResolvedValue({ success: true });
+	Object.assign(window.maestro, { updates });
+	vi.mocked(window.maestro.autorun.saveRestartResume).mockReset().mockResolvedValue(1);
+	vi.mocked(window.maestro.cue.getActiveRuns).mockReset().mockResolvedValue([]);
+});
+
+describe('isForwardUpdate', () => {
+	it('is true only for a newer version', () => {
+		expect(isForwardUpdate('1.2.0', '1.1.0')).toBe(true);
+		expect(isForwardUpdate('1.0.0', '1.1.0')).toBe(false);
+		expect(isForwardUpdate('1.1.0', '1.1.0')).toBe(false);
+		expect(isForwardUpdate(undefined, '1.1.0')).toBe(false);
+	});
+});
+
+describe('buildAutoUpdateRestartInput', () => {
+	it('projects each running Auto Run and marks the ones this client can resume', () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({
+			batchRunStates: {
+				'agent-a': taskRun(4, 10),
+				mirror: taskRun(4, 104, { mirrored: true }),
+			},
+		});
+		const input = buildAutoUpdateRestartInput(NOW);
+		expect(input.maxWaitHours).toBe(6);
+		expect(input.interactiveWork).toBe(false);
+		expect(input.runs).toEqual([
+			{ sessionId: 'agent-a', resumable: true, projection: { kind: 'eta', remainingMs: 6 * HOUR } },
+			{
+				sessionId: 'mirror',
+				resumable: false,
+				projection: { kind: 'eta', remainingMs: 100 * HOUR },
+			},
+		]);
+	});
+
+	it('does not count an Auto Run agent as an interactive turn', () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 10) } });
+		useSessionStore.setState({
+			sessions: [createMockSession({ id: 'agent-a', state: 'busy' })],
+		});
+		expect(buildAutoUpdateRestartInput(NOW).interactiveWork).toBe(false);
+
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({ id: 'agent-a', state: 'busy' }),
+				createMockSession({ id: 'agent-b', state: 'busy' }),
+			],
+		});
+		expect(buildAutoUpdateRestartInput(NOW).interactiveWork).toBe(true);
+	});
+
+	it('reads a stopping run as finishing now', () => {
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(1, 50, { isStopping: true }) } });
+		expect(buildAutoUpdateRestartInput(NOW).runs[0].projection).toEqual({
+			kind: 'eta',
+			remainingMs: 0,
+		});
+	});
+});
+
+describe('evaluateAutoUpdateRestart', () => {
+	it('restarts and resumes a resumable run that outlasts the window', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		expect(await evaluateAutoUpdateRestart(NOW)).toEqual({
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+	});
+
+	it('waits for a Cue run in flight when Cue is on', async () => {
+		useSettingsStore.setState({
+			encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, maestroCue: true },
+		});
+		vi.mocked(window.maestro.cue.getActiveRuns).mockResolvedValue([{} as never]);
+		expect(await evaluateAutoUpdateRestart(NOW)).toEqual({
+			action: 'wait',
+			reason: 'interactive-work',
+			sessionIds: [],
+		});
+	});
+
+	it('waits when the Cue read fails rather than guess nothing runs', async () => {
+		useSettingsStore.setState({
+			encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, maestroCue: true },
+		});
+		vi.mocked(window.maestro.cue.getActiveRuns).mockRejectedValue(new Error('down'));
+		expect((await evaluateAutoUpdateRestart(NOW)).action).toBe('wait');
+	});
+
+	it('never asks Cue when the feature is off', async () => {
+		expect(await evaluateAutoUpdateRestart(NOW)).toEqual({
+			action: 'restart',
+			resumeSessionIds: [],
+		});
+		expect(window.maestro.cue.getActiveRuns).not.toHaveBeenCalled();
+	});
+});
+
+describe('performAutoUpdateRestart', () => {
+	it('saves the Auto Runs, then installs', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		await expect(
+			performAutoUpdateRestart({ action: 'restart', resumeSessionIds: ['agent-a'] })
+		).resolves.toBe(true);
+		expect(window.maestro.autorun.saveRestartResume).toHaveBeenCalledTimes(1);
+		expect(updates.install).toHaveBeenCalledTimes(1);
+	});
+
+	it('keeps the app running when the save fails', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockRejectedValue(new Error('disk full'));
+		await expect(
+			performAutoUpdateRestart({ action: 'restart', resumeSessionIds: ['agent-a'] })
+		).resolves.toBe(false);
+		expect(updates.install).not.toHaveBeenCalled();
+	});
+
+	it('installs without a save when no run needs one', async () => {
+		await performAutoUpdateRestart({ action: 'restart', resumeSessionIds: [] });
+		expect(window.maestro.autorun.saveRestartResume).not.toHaveBeenCalled();
+		expect(updates.install).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe('downloadUpdateForAutoInstall', () => {
+	it('downloads the offered release', async () => {
+		await downloadUpdateForAutoInstall('v99.0.0');
+		expect(updates.download).toHaveBeenCalledWith('v99.0.0');
+	});
+
+	it('does not start a second download', async () => {
+		updates.getStatus.mockResolvedValue({ status: 'downloading' });
+		await downloadUpdateForAutoInstall('v99.0.0');
+		updates.getStatus.mockResolvedValue({ status: 'downloaded', info: { version: '99.0.0' } });
+		await downloadUpdateForAutoInstall('v99.0.0');
+		expect(updates.download).not.toHaveBeenCalled();
+	});
+
+	it('never replaces a rollback the user downloaded', async () => {
+		updates.getStatus.mockResolvedValue({ status: 'downloaded', info: { version: '0.0.1' } });
+		await downloadUpdateForAutoInstall('v99.0.0');
+		expect(updates.download).not.toHaveBeenCalled();
+	});
+});

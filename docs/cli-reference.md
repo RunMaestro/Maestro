@@ -901,6 +901,18 @@ Open a file as a preview tab in the Maestro desktop app (audio and video play in
 | `--queue`          | Audio/video only: add to the media player queue and show the player without starting playback             | -       |
 | `--json`           | Output as JSON (for scripting)                                                                            | -       |
 
+## `maestro-cli open-visualization <path>`
+
+Open a Codex visualize fragment in the system browser as a standalone page (Codex's own shell around the sandboxed frame), as the inline frame's Open in browser button does
+
+| Option                | Description                                                                                                                                 | Default |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>`    | Agent whose CODEX_HOME supplies the visualize plugin (defaults to the agent owning this shell, else the path's owning agent, else ~/.codex) | -       |
+| `--title <title>`     | Page title (default: from the file name, as render.py titles it)                                                                            | -       |
+| `-o, --output <file>` | Write the page here instead of the default temp file (~ expanded)                                                                           | -       |
+| `--no-open`           | Only write the page; do not open a browser                                                                                                  | -       |
+| `--json`              | Output as JSON (for scripting)                                                                                                              | -       |
+
 ## `maestro-cli open-graph [paths...]`
 
 Open the Document Graph over specific markdown files or a directory
@@ -1394,6 +1406,34 @@ Revoke a prompt link so it never runs again (accepts a unique id prefix)
 | `--background` | Accepted and ignored: revoking changes nothing on screen | -       |
 | `--focus`      | Accepted and ignored: revoking changes nothing on screen | -       |
 | `--json`       | Output the revoked link as JSON                          | -       |
+
+## `maestro-cli recall`
+
+Recall: search every agent's messages and jump to one (the modal: `open recall`)
+
+## `maestro-cli recall search <query...>`
+
+Search every agent's messages, newest first; each hit ends with the ids `recall open` takes
+
+| Option                        | Description                                                                                                                                                                         | Default |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `--regex`                     | Treat the query as a regular expression                                                                                                                                             | -       |
+| `--case-sensitive`            | Match case exactly                                                                                                                                                                  | -       |
+| `--agent <id>`                | Only this agent (id, name, or unique prefix; comma list or repeat)                                                                                                                  | `[]`    |
+| `--filter <dimension=value>`  | Only hits with this facet, as the rail sets it: group, provider, host, speaker (you, agent, thinking, tool, error, other) or when (today, week, month, older); comma list or repeat | `[]`    |
+| `--exclude <dimension=value>` | Drop hits with this facet (same dimensions as --filter); comma list or repeat                                                                                                       | `[]`    |
+| `--limit <n>`                 | Most hits to return (default 50, at most 500)                                                                                                                                       | -       |
+| `--json`                      | Output as JSON (for scripting)                                                                                                                                                      | -       |
+
+## `maestro-cli recall open <agentId> <tabId> <logId>`
+
+Jump the desktop to one message, reopening its tab first when it was closed
+
+| Option           | Description                                              | Default |
+| ---------------- | -------------------------------------------------------- | ------- |
+| `--query <text>` | Seed the tab's Find bar so every match stays highlighted | -       |
+| `--regex`        | The --query is a regular expression                      | -       |
+| `--json`         | Output as JSON (for scripting)                           | -       |
 
 ## `maestro-cli marketplace`
 
@@ -1907,6 +1947,50 @@ List the peers the desktop mirrors, with connection state and agent count
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
+## `maestro-cli federation station`
+
+Manage the desktop's linked station groups
+
+## `maestro-cli federation station list`
+
+List linked stations with their SSH remote IDs and connection and collapse state
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli federation station link <remote-id>`
+
+Show a reachable host's agents in a station group
+
+| Option   | Description                                    | Default |
+| -------- | ---------------------------------------------- | ------- |
+| `--json` | Output linked stations as JSON (for scripting) | -       |
+
+## `maestro-cli federation station unlink <remote-id>`
+
+Remove a station group and its automatically added rows from this desktop
+
+| Option   | Description                                    | Default |
+| -------- | ---------------------------------------------- | ------- |
+| `--json` | Output linked stations as JSON (for scripting) | -       |
+
+## `maestro-cli federation station collapse <remote-id>`
+
+Collapse a station's group in the Left Bar
+
+| Option   | Description                                    | Default |
+| -------- | ---------------------------------------------- | ------- |
+| `--json` | Output linked stations as JSON (for scripting) | -       |
+
+## `maestro-cli federation station expand <remote-id>`
+
+Expand a station's group in the Left Bar
+
+| Option   | Description                                    | Default |
+| -------- | ---------------------------------------------- | ------- |
+| `--json` | Output linked stations as JSON (for scripting) | -       |
+
 ## `maestro-cli federation auto`
 
 Show what automatic Federation did, waits on, or needs from you, per SSH remote and SSH agent (exit 1 when something needs you)
@@ -1925,7 +2009,7 @@ Run an automatic Federation pass now: start stopped hosts, install where SSH age
 
 ## `maestro-cli federation agents`
 
-List every agent the mirrored hosts run, and which ones the Left Bar shows (a host agent shows only once added)
+List every agent the mirrored hosts run, and which ones the Left Bar shows
 
 | Option          | Description                                    | Default |
 | --------------- | ---------------------------------------------- | ------- |
@@ -2599,6 +2683,14 @@ Show whether the installed Claude Code passed the TUI canary (one real maestro-p
 | `--run`  | Run the canary now; exits 2 if Claude Code fails it | -       |
 | `--json` | Output as JSON (for scripting)                      | -       |
 
+## `maestro-cli harness-rules [action]`
+
+Signed Claude TUI dialog fixes downloaded from runmaestro.ai: status (setting, whether updates run and why, pack serial, rules applied for the installed Claude Code, last check), check (fetch now), enable, disable
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
 `test-ssh-remote` uses the same connection options as agent spawning and prints the remote hostname, so tunnel and `ProxyCommand` errors can be caught during setup. It also works while the desktop is closed.
 
 ## `maestro-cli display`
@@ -2870,11 +2962,12 @@ Search recorded events (text, selections, snapshots, app and window changes)
 
 Apps used in a time range, by foreground time and event count
 
-| Option           | Description                    | Default |
-| ---------------- | ------------------------------ | ------- |
-| `--since <time>` | Start (default 1d)             | -       |
-| `--until <time>` | End (default now)              | -       |
-| `--json`         | Output as JSON (for scripting) | -       |
+| Option           | Description                                                 | Default |
+| ---------------- | ----------------------------------------------------------- | ------- |
+| `--since <time>` | Start (default 1d)                                          | -       |
+| `--until <time>` | End (default now)                                           | -       |
+| `--by-window`    | One entry per 15-minute window, newest first, with its apps | -       |
+| `--json`         | Output as JSON (for scripting)                              | -       |
 
 ## `maestro-cli computer-history digests`
 
@@ -4532,7 +4625,7 @@ Float the window above other windows ("off" lets it fall behind them)
 
 ## `maestro-cli quick-chat tab [target]`
 
-Where the next message goes: a tab id (from status), new, or auto; the chat stays there (no target prints it)
+Where the next message goes: a tab id (from status), new, auto, or daily (today's Quick Chat YYYY-MM-DD tab); the chat stays there (no target prints it)
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |

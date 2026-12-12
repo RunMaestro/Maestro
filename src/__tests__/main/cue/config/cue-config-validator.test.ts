@@ -585,9 +585,51 @@ describe('validateSubscription - GitHub triggers with a webhook', () => {
 		const found = errs({ ...base, event: 'github.label', webhook: 'yes' });
 		expect(found.some((e) => /"webhook" must be an object for github.label/.test(e))).toBe(true);
 	});
+
+	it('rejects inline webhook.secret shorter than 16 characters and accepts >= 16', () => {
+		const shortErrs = errs({ ...base, webhook: { secret: '123456789012345' } });
+		expect(shortErrs.some((e) => /at least 16 characters/.test(e))).toBe(true);
+
+		const okErrs = errs({ ...base, webhook: { secret: '1234567890123456' } });
+		expect(okErrs).toEqual([]);
+	});
 });
 
 // ────────────────────────────────────────────────────────────────────────────
+// presence.* event validation
+// ────────────────────────────────────────────────────────────────────────────
+
+describe('validateSubscription - presence.return / presence.leave', () => {
+	const base = { name: 'welcome-back', event: 'presence.return', prompt: 'Catch me up' };
+
+	it('accepts a bare presence subscription (default away time)', () => {
+		expect(errs(base)).toEqual([]);
+		expect(errs({ ...base, event: 'presence.leave' })).toEqual([]);
+	});
+
+	it('accepts away_minutes and settle_minutes on a return', () => {
+		expect(errs({ ...base, away_minutes: 30, settle_minutes: 5 })).toEqual([]);
+		expect(errs({ ...base, settle_minutes: 0 })).toEqual([]);
+	});
+
+	it('rejects an away_minutes below one minute', () => {
+		const found = errs({ ...base, away_minutes: 0.5 });
+		expect(found.some((e) => /"away_minutes" must be a number >= 1/.test(e))).toBe(true);
+	});
+
+	it('rejects a negative settle_minutes', () => {
+		const found = errs({ ...base, settle_minutes: -1 });
+		expect(found.some((e) => /"settle_minutes" must be a number >= 0/.test(e))).toBe(true);
+	});
+
+	it('rejects settle_minutes on a leave', () => {
+		const found = errs({ ...base, event: 'presence.leave', settle_minutes: 5 });
+		expect(found.some((e) => /"settle_minutes" only applies to presence.return/.test(e))).toBe(
+			true
+		);
+	});
+});
+
 // tier / model / effort
 // ────────────────────────────────────────────────────────────────────────────
 

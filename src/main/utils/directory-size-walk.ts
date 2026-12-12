@@ -21,12 +21,6 @@ export interface DirectorySizeResult {
 	totalSize: number;
 	fileCount: number;
 	folderCount: number;
-	/**
-	 * The walk stopped counting files at a cap: the count and size are at least
-	 * these. Only the SSH branch caps. A local walk counts every file, so it is
-	 * always false here.
-	 */
-	fileCountCapped: boolean;
 }
 
 /** How far one walk goes. `fs:directorySize` passes the Files panel's rule. */
@@ -74,7 +68,6 @@ export function walkDirectorySize(
 		totalSize: 0,
 		fileCount: 0,
 		folderCount: 0,
-		fileCountCapped: false,
 	};
 	const rootDevice = statOrNull(root)?.dev;
 	if (rootDevice === undefined) return totals;

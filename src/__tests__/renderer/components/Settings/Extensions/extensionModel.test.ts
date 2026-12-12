@@ -115,6 +115,7 @@ describe('extensionModel first-party projection (all Encore features)', () => {
 			'dataview',
 			'promptLinks',
 			'crew',
+			'recall',
 		]);
 
 		for (const def of BUILTIN_FEATURES) {

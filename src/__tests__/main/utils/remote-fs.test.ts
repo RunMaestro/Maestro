@@ -26,6 +26,8 @@ import {
 	listDirWithStatsRemote,
 	bulkStatFileInSubdirsRemote,
 	listTreeRemote,
+	treeTotalsRemote,
+	caseFoldedFindGlob,
 	strictListingFailure,
 	deleteManyRemote,
 	__resetHostLimitersForTest,
@@ -36,6 +38,7 @@ import { describeSshUnreachable, isSshConnectionFailure } from '../../../shared/
 import type { ExecResult } from '../../../main/utils/execFile';
 import { execFileNoThrow } from '../../../main/utils/execFile';
 import { resolveSshPath } from '../../../main/utils/cliDetection';
+import { walkDirectorySize } from '../../../main/utils/directory-size-walk';
 
 // All transports are injected; even SSH discovery must stay off the real host.
 vi.mock('../../../main/utils/cliDetection', () => ({
@@ -509,6 +512,151 @@ describe('remote-fs', () => {
 			// Path-bearing patterns are dropped - they cannot work with -name.
 			expect(remoteCommand).not.toContain('dist/cache');
 			expect(remoteCommand).not.toContain('build/**');
+		});
+	});
+
+	// The Files panel footer's remote totals: counted and summed on the remote, so a
+	// tree of any size answers with two lines and no path crosses the wire.
+	describe('treeTotalsRemote', () => {
+		const DIRS = '__MAESTRO_TREE_DIRS__';
+		const FILES = '__MAESTRO_TREE_FILES__';
+
+		it('reads the folder count, file count, and byte total the remote prints', async () => {
+			const deps = createMockDeps({
+				stdout: `${DIRS} 1234\n${FILES} 222345 7000000000123\n`,
+				stderr: '',
+				exitCode: 0,
+			});
+
+			const result = await treeTotalsRemote('/project', { maxDepth: 10 }, baseConfig, deps);
+
+			expect(result).toEqual({
+				success: true,
+				data: { folderCount: 1234, fileCount: 222345, totalSize: 7000000000123 },
+			});
+		});
+
+		it('builds ONE ssh command that prunes case-insensitively and sends no paths', async () => {
+			const deps = createMockDeps({
+				stdout: `${DIRS} 0\n${FILES} 0 0\n`,
+				stderr: '',
+				exitCode: 0,
+			});
+
+			await treeTotalsRemote(
+				'/srv/my project',
+				{ maxDepth: 4, ignorePatterns: ['node_modules', '*.log', 'dist/cache'] },
+				baseConfig,
+				deps
+			);
+
+			expect(deps.execSsh).toHaveBeenCalledTimes(1);
+			const remoteCommand = (deps.execSsh as ReturnType<typeof vi.fn>).mock.calls[0][1].at(-1);
+			expect(remoteCommand).toContain(`cd '/srv/my project'`);
+			expect(remoteCommand).toMatch(/-maxdepth 4/);
+			expect(remoteCommand).toContain(
+				`\\( -name '[nN][oO][dD][eE]_[mM][oO][dD][uU][lL][eE][sS]' -o -name '*.[lL][oO][gG]' \\) -prune -o`
+			);
+			// A path-bearing pattern cannot work with -name.
+			expect(remoteCommand).not.toContain('dist/cache');
+			// One stat line per entry, GNU first then BSD, summed by awk: never a path.
+			expect(remoteCommand).toContain('-type d -exec stat -L "$__o" "$__f" {} +');
+			expect(remoteCommand).toContain('-type f -exec stat -L "$__o" "$__f" {} +');
+			expect(remoteCommand).toContain('__o=-c; __f=%s');
+			expect(remoteCommand).toContain('__o=-f; __f=%z');
+			expect(remoteCommand).not.toContain('-print');
+			expect(remoteCommand).toContain('%.0f');
+		});
+
+		it('reports a root that cannot be entered', async () => {
+			const deps = createMockDeps({ stdout: '__CD_ERROR__\n', stderr: '', exitCode: 0 });
+
+			const result = await treeTotalsRemote('/missing', {}, baseConfig, deps);
+
+			expect(result).toEqual({
+				success: false,
+				error: 'Directory not found or not accessible: /missing',
+			});
+		});
+
+		it('fails, never answering zero, when the totals are missing', async () => {
+			const deps = createMockDeps({ stdout: `${DIRS} 3\n`, stderr: '', exitCode: 0 });
+
+			const result = await treeTotalsRemote('/project', {}, baseConfig, deps);
+
+			expect(result.success).toBe(false);
+			expect(result.error).toContain('Could not read the totals of /project');
+		});
+
+		it('fails with the remote error when the command fails', async () => {
+			const deps = createMockDeps({ stdout: '', stderr: 'ssh: timed out', exitCode: 1 });
+
+			const result = await treeTotalsRemote('/project', {}, baseConfig, deps);
+
+			expect(result).toEqual({ success: false, error: 'ssh: timed out' });
+		});
+
+		it.skipIf(process.platform === 'win32')(
+			'under a real shell: gives the same totals as the local walk for the same tree and patterns',
+			async () => {
+				const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'remote-totals-')));
+				try {
+					const write = (relative: string, bytes: number) => {
+						fs.mkdirSync(path.dirname(path.join(root, relative)), { recursive: true });
+						fs.writeFileSync(path.join(root, relative), 'x'.repeat(bytes));
+					};
+					write('src/index.ts', 10);
+					write('src/deep/notes.md', 7);
+					// Pruned, whatever the case: the local walk matches case-insensitively.
+					write('Node_Modules/pkg/index.js', 100);
+					write('node_modules/other/index.js', 100);
+					write('DEBUG.LOG', 50);
+					// A newline in a name still counts once.
+					write('keep/two\nlines.txt', 1);
+					write('a[1].txt', 3);
+					// Past the depth limit: its folders count, the file four levels down does not.
+					write('l1/l2/l3/too-deep.txt', 9);
+					const patterns = ['node_modules', '*.log', 'a[1].txt', 'dist/cache'];
+
+					const deps: RemoteFsDeps = {
+						execSsh: vi.fn(async (_command: string, args: string[]) => {
+							const out = spawnSync('sh', ['-c', args.at(-1)!], { encoding: 'utf8' });
+							return { stdout: out.stdout, stderr: out.stderr, exitCode: out.status ?? 1 };
+						}),
+						buildSshArgs: vi.fn().mockReturnValue(['testuser@dev.example.com']),
+					};
+					const remote = await treeTotalsRemote(
+						root,
+						{ maxDepth: 3, ignorePatterns: patterns },
+						baseConfig,
+						deps
+					);
+
+					expect(remote).toEqual({
+						success: true,
+						data: { folderCount: 6, fileCount: 3, totalSize: 18 },
+					});
+					expect(remote.data).toEqual(walkDirectorySize(root, patterns, { maxDepth: 3 }));
+				} finally {
+					fs.rmSync(root, { recursive: true, force: true });
+				}
+			}
+		);
+	});
+
+	describe('caseFoldedFindGlob', () => {
+		it.each([
+			['node_modules', '[nN][oO][dD][eE]_[mM][oO][dD][uU][lL][eE][sS]'],
+			['*.log', '*.[lL][oO][gG]'],
+			['?x', '?[xX]'],
+			['.venv-2', '.[vV][eE][nN][vV]-2'],
+			// `shouldIgnore()` reads these literally, so `find` must too.
+			['a[1]', '[aA]\\[1\\]'],
+			['back\\slash', '[bB][aA][cC][kK]\\\\[sS][lL][aA][sS][hH]'],
+			// A non-ASCII letter keeps its case.
+			['café', '[cC][aA][fF]é'],
+		])('%s -> %s', (pattern, glob) => {
+			expect(caseFoldedFindGlob(pattern)).toBe(glob);
 		});
 	});
 

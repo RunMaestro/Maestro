@@ -12,6 +12,7 @@
 import {
 	parseMarkdownLinks,
 	extractDomain,
+	resolveWikiLinkTarget,
 	type ParsedMarkdownLinks,
 	type ParseMarkdownLinksOptions,
 } from '../../../renderer/utils/markdownLinkParser';
@@ -1054,5 +1055,50 @@ See [First](https://en.wikipedia.org/wiki/A_(letter)) and
 			expect(result.internalLinks).toHaveLength(1);
 			expect(result.internalLinks).toContain('standalone.md');
 		});
+	});
+});
+
+// ---------------------------------------------------------------------------
+// resolveWikiLinkTarget
+// ---------------------------------------------------------------------------
+
+describe('resolveWikiLinkTarget', () => {
+	const allFiles = [
+		'People/Groups/OpenAI.md',
+		'People/Greg Brockman.md',
+		'Archive/Greg Brockman.md',
+		'People/Clint Gibler.md',
+	];
+
+	it('resolves a bare note name by filename, closest to the linking file', () => {
+		expect(resolveWikiLinkTarget('Greg Brockman', 'People/Groups/OpenAI.md', allFiles)).toBe(
+			'People/Greg Brockman.md'
+		);
+	});
+
+	it('resolves a path relative to the linking file', () => {
+		expect(resolveWikiLinkTarget('../Clint Gibler', 'People/Groups/OpenAI.md', allFiles)).toBe(
+			'People/Clint Gibler.md'
+		);
+	});
+
+	it('accepts the [[target|alias]] form', () => {
+		expect(
+			resolveWikiLinkTarget('[[Clint Gibler|Clint]]', 'People/Groups/OpenAI.md', allFiles)
+		).toBe('People/Clint Gibler.md');
+	});
+
+	it('returns null when nothing in the tree matches', () => {
+		expect(resolveWikiLinkTarget('Nobody', 'People/Groups/OpenAI.md', allFiles)).toBeNull();
+		expect(resolveWikiLinkTarget('  ', 'People/Groups/OpenAI.md', allFiles)).toBeNull();
+	});
+
+	it('resolves the same target parseMarkdownLinks does for the same link', () => {
+		const fromBody = parseMarkdownLinks('[[Greg Brockman]]', 'People/Groups/OpenAI.md', {
+			allFiles,
+		}).internalLinks[0];
+		expect(resolveWikiLinkTarget('Greg Brockman', 'People/Groups/OpenAI.md', allFiles)).toBe(
+			fromBody
+		);
 	});
 });

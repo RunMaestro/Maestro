@@ -345,11 +345,11 @@ describe('useFileTreeManagement', () => {
 		}
 	);
 
-	it('keeps the size walk saying it stopped at its cap, for the footer\'s "N+"', async () => {
+	it("hands the footer the size walk's totals for a huge tree as they are", async () => {
 		const tree: FileNode[] = [{ name: 'loaded.txt', type: 'file' }];
 		const state = createSessionsState([createMockSession()]);
 		vi.mocked(loadFileTree).mockResolvedValue(asResult(tree));
-		const stats = { fileCount: 50_000, folderCount: 3, totalSize: 9, fileCountCapped: true };
+		const stats = { fileCount: 222_345, folderCount: 3, totalSize: 9 };
 		vi.mocked(window.maestro.fs.directorySize).mockResolvedValueOnce(stats);
 		const { unmount } = renderHook(() => useFileTreeManagement(createDeps(state)));
 		try {

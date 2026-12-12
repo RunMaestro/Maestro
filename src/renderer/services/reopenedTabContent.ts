@@ -27,7 +27,11 @@ import { readFilePreviewContent } from '../hooks/tabs/internal/filePreviewTabHel
 import { collectLeafTabRefs, resolveActiveTabRef } from '../utils/panelLayout';
 import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
-import { loadResumableSession } from './resumableSession';
+import {
+	loadResumableSession,
+	matchesNativeSessionBinding,
+	resumeSelectionKey,
+} from './resumableSession';
 
 export type ReopenedTabContentResult = 'loaded' | 'skipped' | 'unavailable' | 'failed';
 
@@ -71,7 +75,10 @@ async function loadAiTranscript(
 	const { projectPathForSessions, sshRemoteId } = resolveSessionProjectPath(session);
 	if (!projectPathForSessions) return 'skipped';
 
+	const binding = tab.nativeSessionBinding;
+	const selectionKey = binding === undefined ? undefined : resumeSelectionKey(session);
 	const resumable = await loadResumableSession({
+		...(binding !== undefined ? { ownerAgentId: sessionId, nativeSessionBinding: binding } : {}),
 		toolType: tab.turnProvider ?? session.toolType,
 		projectRoot: projectPathForSessions,
 		sshRemoteId,
@@ -79,6 +86,17 @@ async function loadAiTranscript(
 		starred: tab.starred,
 		usageStats: tab.usageStats,
 	});
+	const current = findSession(sessionId);
+	if (
+		selectionKey !== undefined &&
+		(!current ||
+			resumeSelectionKey(current) !== selectionKey ||
+			!matchesNativeSessionBinding(
+				current.aiTabs.find((item) => item.id === tabId)?.nativeSessionBinding,
+				binding
+			))
+	)
+		return 'skipped';
 	const messages: LogEntry[] = resumable
 		? resumable.messages
 		: [

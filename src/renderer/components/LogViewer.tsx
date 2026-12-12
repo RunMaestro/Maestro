@@ -15,7 +15,7 @@ import {
 import type { Theme } from '../types';
 import { blendColors, readableTextOn, transparentize } from '../../shared/colorContrast';
 import { formatShortcutKeys } from '../utils/shortcutFormatter';
-import { useThrottledCallback } from '../hooks';
+import { useThrottledCallback } from '../hooks/utils/useThrottle';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
@@ -115,11 +115,11 @@ export function LogViewer({
 	const phone = usePhoneLayout();
 	const [searchQuery, setSearchQuery] = useState('');
 
-	// Resolve agent name to session ID for navigation from autorun/cue pills
-	const sessions = useSessionStore((s) => s.sessions);
+	// Resolve agent name to session ID on demand without subscribing LogViewer to every session update
 	const resolveSessionByName = useCallback(
-		(name: string): string | undefined => sessions.find((s) => s.name === name)?.id,
-		[sessions]
+		(name: string): string | undefined =>
+			useSessionStore.getState().sessions.find((s) => s.name === name)?.id,
+		[]
 	);
 
 	// Determine which log levels are enabled based on current log level setting

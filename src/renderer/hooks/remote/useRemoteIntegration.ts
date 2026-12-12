@@ -13,6 +13,7 @@ import type { MentionRouting } from '../../../shared/crossAgentContext';
 import { planCrossAgentMentions } from '../../services/crossAgentMentions';
 import { cueService } from '../../services/cue';
 import { captureException } from '../../utils/sentry';
+import { isExpectedBridgeError } from '../../../shared/bridgeError';
 import {
 	addAiTabToUnifiedHistory,
 	aiTabFocusFields,
@@ -64,6 +65,7 @@ import {
 	reopenHostedClosedEntry,
 	runRemoteClosedTabCommand,
 } from '../../services/closedTabCommands';
+import { runRemoteRecallCommand } from '../../services/recall';
 import { runRemoteMessagePinCommand } from '../../services/messagePins';
 import { runRemoteThroughputGaugeCommand } from '../../services/throughputGaugeCommands';
 import { answerSteeringCommand } from '../../services/autoRunSteering';
@@ -73,10 +75,13 @@ import { runRemoteDesignPickCommand } from '../../services/designModePick';
 import type { DiffReviewCommandResult } from '../../../shared/diffReviewCommands';
 import type { SnoozeCommandResult } from '../../../shared/snoozeCommands';
 import type { ClosedTabCommandResult } from '../../../shared/closedTabCommands';
+import type { RecallCommandResult } from '../../../shared/recallCommands';
 import type { MessagePinCommandResult } from '../../../shared/messagePinCommands';
 import type { TabContextOpRequest, TabContextOpResult } from '../../../shared/tabContextOps';
 import { TAB_CONTEXT_OP_EVENT, type TabContextOpEventDetail } from '../../services/tabContextOps';
 import type { ThroughputGaugeCommandResult } from '../../../shared/throughputGaugeCommands';
+import type { AccountCommandResult } from '../../../shared/agentAccountCommands';
+import { runRemoteAccountCommand } from '../../services/agentAccountCommands';
 import type { SteeringCommandResult } from '../../../shared/autoRunSteeringCommands';
 import { recordAgentDelegation } from '../../services/agentDelegation';
 import { requestFileTreeRefresh } from '../../utils/fileTreeRefresh';
@@ -369,12 +374,20 @@ function broadcastTabInventory(session: Session, activeTabChanged = false): void
 		thinkingStartTime: tab.thinkingStartTime,
 		hasUnread: tab.hasUnread,
 	}));
-	window.maestro.web.broadcastTabsChange(
-		session.id,
-		tabsForBroadcast,
-		session.activeTabId || session.aiTabs[0]?.id || '',
-		activeTabChanged
-	);
+	void Promise.resolve(
+		window.maestro.web.broadcastTabsChange(
+			session.id,
+			tabsForBroadcast,
+			session.activeTabId || session.aiTabs[0]?.id || '',
+			activeTabChanged
+		)
+	).catch((error) => {
+		if (!isExpectedBridgeError(error)) {
+			captureException(error, {
+				extra: { operation: 'web:broadcastTabsChange', sessionId: session.id },
+			});
+		}
+	});
 }
 
 /**
@@ -408,7 +421,15 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 	// Broadcast active session change to web clients
 	useEffect(() => {
 		if (activeSessionId && isLiveMode) {
-			window.maestro.live.broadcastActiveSession(activeSessionId);
+			void Promise.resolve(window.maestro.live.broadcastActiveSession(activeSessionId)).catch(
+				(error) => {
+					if (!isExpectedBridgeError(error)) {
+						captureException(error, {
+							extra: { operation: 'live:broadcastActiveSession', sessionId: activeSessionId },
+						});
+					}
+				}
+			);
 		}
 	}, [activeSessionId, isLiveMode]);
 
@@ -1453,6 +1474,25 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			}
 		);
 
+		// `maestro-cli recall search` / `recall open`. The corpus is this
+		// renderer's, so the CLI runs the same service the Recall modal uses (it
+		// refuses on its own while the Encore flag is off).
+		const unsubscribeRecallCommand = window.maestro.process.onRemoteRecallCommand(
+			(request, responseChannel) => {
+				const reply = (result: RecallCommandResult) =>
+					window.maestro.process.sendRemoteRecallCommandResponse(responseChannel, result);
+				runRemoteRecallCommand(request)
+					.then(reply)
+					.catch((error) => {
+						logger.error('[useRemoteIntegration] Recall command failed', undefined, error);
+						reply({
+							success: false,
+							error: error instanceof Error ? error.message : String(error),
+						});
+					});
+			}
+		);
+
 		// `maestro-cli tab pins ...`. Pins live on this window's tab, so they are
 		// read and changed through the same functions the pin button and panel use.
 		const unsubscribeMessagePinCommand = window.maestro.process.onRemoteMessagePinCommand(
@@ -1495,6 +1535,18 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 		);
 		const unsubscribeTransferContext = window.maestro.process.onRemoteTransferContext(
 			forwardTabContextOp(window.maestro.process.sendRemoteTransferContextResponse)
+		);
+
+		// `maestro-cli account` - list provider accounts, or switch the agent to one.
+		// The service decides; this only relays the answer back to the waiting caller.
+		const unsubscribeAccountCommand = window.maestro.process.onRemoteAccountCommand(
+			(request, responseChannel) => {
+				const reply = (result: AccountCommandResult) =>
+					window.maestro.process.sendRemoteAccountCommandResponse(responseChannel, result);
+				runRemoteAccountCommand(request).then(reply, (error: unknown) =>
+					reply({ success: false, error: error instanceof Error ? error.message : String(error) })
+				);
+			}
 		);
 
 		// Handle remote reorder tab from web interface
@@ -2081,10 +2133,12 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			unsubscribeStarTab();
 			unsubscribeSnoozeCommand();
 			unsubscribeClosedTabCommand();
+			unsubscribeRecallCommand();
 			unsubscribeMessagePinCommand();
 			unsubscribeSummarizeContext();
 			unsubscribeMergeContext();
 			unsubscribeTransferContext();
+			unsubscribeAccountCommand();
 			unsubscribeReorderTab();
 			unsubscribeToggleBookmark();
 			unsubscribeEnqueueCommand();
@@ -3216,13 +3270,25 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				// This bypasses the debounced persistence which resets state to 'idle' before saving
 				const prevState = prevSessionStatesRef.current.get(session.id);
 				if (prevState !== session.state) {
-					window.maestro.web.broadcastSessionState(session.id, session.state, {
-						name: session.name,
-						toolType: session.toolType,
-						inputMode: session.inputMode,
-						cwd: session.cwd,
+					const sentState = session.state;
+					prevSessionStatesRef.current.set(session.id, sentState);
+					void Promise.resolve(
+						window.maestro.web.broadcastSessionState(session.id, sentState, {
+							name: session.name,
+							toolType: session.toolType,
+							inputMode: session.inputMode,
+							cwd: session.cwd,
+						})
+					).catch((error) => {
+						if (prevSessionStatesRef.current.get(session.id) === sentState) {
+							prevSessionStatesRef.current.delete(session.id);
+						}
+						if (!isExpectedBridgeError(error)) {
+							captureException(error, {
+								extra: { operation: 'web:broadcastSessionState', sessionId: session.id },
+							});
+						}
 					});
-					prevSessionStatesRef.current.set(session.id, session.state);
 				}
 
 				const activeTabChanged = consumeDesktopAiTabSelection(

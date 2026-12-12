@@ -49,8 +49,8 @@ vi.mock('../../../shared/platformDetection', () => ({
 }));
 
 // Mock uuid to return predictable values
-vi.mock('uuid', () => ({
-	v4: vi.fn(() => 'test-uuid'),
+vi.mock('../../../shared/uuid', () => ({
+	generateUUID: vi.fn(() => 'test-uuid'),
 }));
 
 // Keep the real SSH wrapping logic, but pin the resolved ssh binary so the

@@ -6,6 +6,7 @@ import { DigestScheduler } from '../../../main/computer-history/digests';
 import { defaultComputerHistoryConfig } from '../../../shared/computer-history/config';
 import {
 	DIGEST_ACCURACY_RULES,
+	MIN_EVENTS_FOR_PREVIOUS_DIGEST,
 	PREVIOUS_DIGEST_RULE,
 	digestFormatInstructions,
 } from '../../../shared/computer-history/digestFormat';
@@ -116,6 +117,68 @@ describe('DigestScheduler', () => {
 		await vi.waitFor(() => expect(consult).toHaveBeenCalledTimes(1));
 		const { question } = (consult.mock.calls[0] as unknown[])[0] as { question: string };
 		expect(question).not.toContain('The previous digest is at:');
+	});
+
+	it('gives a quiet window no previous digest, so the writer cannot restate it', async () => {
+		config.digests = { enabled: true, agentId: 'agent-1' };
+		const earlier = path.join(dir, 'digests', '2026-10-03', '1400Z.md');
+		fs.mkdirSync(path.dirname(earlier), { recursive: true });
+		fs.writeFileSync(earlier, '- earlier work');
+		const consult = vi.fn(async () => ({ success: true, answer: '- x' }));
+		const s = scheduler(consult);
+		s.onSegmentClosed({ ...entry, events: MIN_EVENTS_FOR_PREVIOUS_DIGEST - 1 }, T0);
+		await vi.waitFor(() => expect(consult).toHaveBeenCalledTimes(1));
+		const { question } = (consult.mock.calls[0] as unknown[])[0] as { question: string };
+		expect(question).not.toContain('The previous digest is at:');
+	});
+
+	it('asks again without the previous digest when the answer restates it', async () => {
+		config.digests = { enabled: true, agentId: 'agent-1' };
+		const previousSummary = [
+			'**Bounty Review**',
+			'',
+			'The person reviewed scanner status and replied in Slack.',
+			'',
+			'### Threads',
+			'- **Scanner:** reviewed scan status.',
+		].join('\n');
+		const earlier = path.join(dir, 'digests', '2026-10-03', '1400Z.md');
+		fs.mkdirSync(path.dirname(earlier), { recursive: true });
+		fs.writeFileSync(
+			earlier,
+			`# 15-minute digest x - y\n\nSegment: \`s\` (40 events). Written by agent \`a\`.\n\n${previousSummary}\n`
+		);
+		const fresh = '**Calendar Check**\n\nThe person opened the calendar.';
+		const consult = vi
+			.fn()
+			.mockResolvedValueOnce({ success: true, answer: previousSummary })
+			.mockResolvedValueOnce({ success: true, answer: fresh });
+		const s = scheduler(consult);
+		s.onSegmentClosed(entry, T0);
+		const out = path.join(dir, 'digests', '2026-10-03', '1415Z.md');
+		await vi.waitFor(() => expect(fs.existsSync(out)).toBe(true));
+		expect(consult).toHaveBeenCalledTimes(2);
+		const questions = consult.mock.calls.map((c) => (c[0] as { question: string }).question);
+		expect(questions[0]).toContain(`The previous digest is at: ${earlier}`);
+		expect(questions[1]).not.toContain('The previous digest is at:');
+		const written = fs.readFileSync(out, 'utf-8');
+		expect(written).toContain('Calendar Check');
+		expect(written).not.toContain('Bounty Review');
+	});
+
+	it('scrubs a password the writer quoted in prose', async () => {
+		config.digests = { enabled: true, agentId: 'agent-1' };
+		const consult = vi.fn(async () => ({
+			success: true,
+			answer: '- Sent the files; the password for all three is: juniper-meadow-amber59',
+		}));
+		const s = scheduler(consult);
+		s.onSegmentClosed(entry, T0);
+		const out = path.join(dir, 'digests', '2026-10-03', '1415Z.md');
+		await vi.waitFor(() => expect(fs.existsSync(out)).toBe(true));
+		const written = fs.readFileSync(out, 'utf-8');
+		expect(written).not.toContain('juniper-meadow-amber59');
+		expect(written).toContain('[REDACTED_SECRET]');
 	});
 
 	it('records a failed consult without writing a file', async () => {

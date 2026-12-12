@@ -8,6 +8,12 @@ import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
 import { normalizeRenameTabResult, type OpenFileTabOptions, type RenameTabResult } from '../types';
 import { requestFromRenderer } from './remoteRequest';
 import {
+	ACCOUNT_COMMAND_TIMEOUT_MS,
+	normalizeAccountCommandResult,
+	type AccountCommandRequest,
+	type AccountCommandResult,
+} from '../../../shared/agentAccountCommands';
+import {
 	normalizeSnoozeCommandResult,
 	type SnoozeCommandRequest,
 	type SnoozeCommandResult,
@@ -17,6 +23,11 @@ import {
 	type ClosedTabCommandRequest,
 	type ClosedTabCommandResult,
 } from '../../../shared/closedTabCommands';
+import {
+	normalizeRecallCommandResult,
+	type RecallCommandRequest,
+	type RecallCommandResult,
+} from '../../../shared/recallCommands';
 import {
 	normalizeMessagePinCommandResult,
 	type MessagePinCommandRequest,
@@ -28,6 +39,15 @@ import {
  * renderer's own content budget plus a flush, inside the CLI's 10 s deadline.
  */
 const CLOSED_TAB_REOPEN_REPLY_MS = 9_000;
+
+/**
+ * How long main waits for the renderer to answer a `recall search` or `recall
+ * open`. A search reads every agent's messages, and an open may reopen a closed
+ * tab first, so both get longer than a plain read. The CLI waits past this
+ * (`RECALL_CLI_REPLY_MS` in `src/cli/commands/recall.ts`) so this fallback is
+ * what it reports.
+ */
+const RECALL_REPLY_MS = 15_000;
 
 /**
  * How long a single remote rename may hold its per-tab queue slot without the
@@ -276,6 +296,28 @@ export function registerTabCallbacks(
 		return true;
 	});
 
+	server.setAccountCommandCallback(async (request: AccountCommandRequest) => {
+		const targetWindow = resolveSessionWindow(request.sessionId);
+		if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
+			logger.warn('No window is available for accountCommand', 'WebServer');
+			return { success: false, error: 'Maestro window is not available' };
+		}
+		// A switch copies every open conversation's transcript before it commits, so
+		// the renderer can take well past the default reply window. A reply that
+		// arrives after the window closes would report failure for a switch that
+		// still completes, so the window covers the copies.
+		return requestFromRenderer<AccountCommandResult>(targetWindow, 'remote:accountCommand', {
+			fallback: {
+				success: false,
+				error:
+					'Maestro did not answer the account request in time. The switch may still finish; check `account list`.',
+			},
+			parse: normalizeAccountCommandResult,
+			timeoutMs: ACCOUNT_COMMAND_TIMEOUT_MS,
+			args: [request],
+		});
+	});
+
 	// Snooze verbs are a ROUND TRIP, not a fire-and-forget send: the CLI's caller
 	// is waiting to be told what was parked, what came back, or what is on the
 	// list. The window is resolved from the request's own agent so a snooze
@@ -314,6 +356,24 @@ export function registerTabCallbacks(
 			fallback: { success: false, error: 'Maestro did not answer the closed-tab request' },
 			parse: normalizeClosedTabCommandResult,
 			timeoutMs: request.action === 'reopen' ? CLOSED_TAB_REOPEN_REPLY_MS : undefined,
+			args: [request],
+		});
+	});
+
+	// `maestro-cli recall`. The corpus is the renderer's. A search spans every
+	// agent and names none, so the main window answers it; an open is answered
+	// by the window that owns the agent, which is the one that can show it.
+	server.setRecallCommandCallback(async (request: RecallCommandRequest) => {
+		const targetWindow =
+			request.action === 'open' ? resolveSessionWindow(request.agentId) : getMainWindow();
+		if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
+			logger.warn('No window is available for recallCommand', 'WebServer');
+			return { success: false, error: 'Maestro window is not available' };
+		}
+		return requestFromRenderer<RecallCommandResult>(targetWindow, 'remote:recallCommand', {
+			fallback: { success: false, error: 'Maestro did not answer the Recall request' },
+			parse: normalizeRecallCommandResult,
+			timeoutMs: RECALL_REPLY_MS,
 			args: [request],
 		});
 	});

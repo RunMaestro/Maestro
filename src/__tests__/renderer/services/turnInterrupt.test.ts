@@ -44,7 +44,9 @@ import {
 	keepTurnsCutByQuit,
 	registerTurnInterruptDeps,
 	resetTurnsCutByQuitForTests,
+	STOP_NOT_SENT_NOTE,
 } from '../../../renderer/services/turnInterrupt';
+import { BridgeTransportError } from '../../../shared/bridgeError';
 import {
 	registerBatchedOutputFlush,
 	registerSessionPersistenceFlush,
@@ -59,6 +61,8 @@ import {
 	settleStoppedHostStartMentions,
 } from '../../../renderer/services/hostedQueuedTurn';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
+import { createMirroredPeer } from '../../../shared/maestro-lib/client/peer-mirror';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
 import { useCrossAgentInFlightStore } from '../../../renderer/stores/crossAgentInFlightStore';
 
@@ -116,11 +120,14 @@ beforeEach(() => {
 		crossAgent: { ...originalMaestro.crossAgent, ...crossAgentApi },
 	} as typeof window.maestro;
 	registerTurnInterruptDeps(null);
+	const peer = createMirroredPeer({ peerId: 'box', remoteId: 'r1', name: 'Box' });
+	usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
 });
 
 afterEach(() => {
 	window.maestro = originalMaestro;
 	registerTurnInterruptDeps(null);
+	usePeerMirrorStore.getState().reset();
 });
 
 describe('interruptTurn: lookup failures', () => {
@@ -517,6 +524,42 @@ describe('interruptTurn: a signal that fails', () => {
 	});
 });
 
+describe('interruptTurn: Stop while the web bridge reconnects (#2306)', () => {
+	const notSent = () =>
+		new BridgeTransportError(
+			'Not submitted: reconnecting to the host. Your current work is retained.',
+			'BRIDGE_RECONNECTING',
+			'not-sent',
+			'process:interrupt'
+		);
+
+	it('fails once with a retryable note, never force-kills, and settles nothing', async () => {
+		seedAgent();
+		processApi.interrupt.mockRejectedValue(notSent());
+		const confirmForceKill = vi.fn(() => true);
+
+		const result = await interruptTurn('agent-1', { confirmForceKill });
+
+		expect(result).toMatchObject({
+			success: false,
+			code: 'SIGNAL_FAILED',
+			error: STOP_NOT_SENT_NOTE,
+			wasBusy: true,
+		});
+		// The kill would be refused the same way: the user is not asked about it.
+		expect(confirmForceKill).not.toHaveBeenCalled();
+		expect(processApi.kill).not.toHaveBeenCalled();
+		// The turn may still run on the host, so the tab stays as it was.
+		expect(tab('tab-a').state).toBe('busy');
+		expect(tab('tab-a').logs.at(-1)).toMatchObject({ source: 'system', text: STOP_NOT_SENT_NOTE });
+		expect(tab('tab-a').logs.some((log) => log.text?.includes('Failed to terminate'))).toBe(false);
+
+		// Pressing Stop again during the same outage adds nothing.
+		await interruptTurn('agent-1', { confirmForceKill });
+		expect(tab('tab-a').logs.filter((log) => log.text === STOP_NOT_SENT_NOTE)).toHaveLength(1);
+	});
+});
+
 describe('interruptTurn: an Auto Run task turn, which runs on no tab', () => {
 	afterEach(() => {
 		useSettingsStore.setState({ federationHostedAgents: false });
@@ -551,7 +594,7 @@ describe('interruptTurn: an Auto Run task turn, which runs on no tab', () => {
 
 			if (mode === 'hosted') {
 				// The host runs the Auto Run: the stop goes there.
-				expect(interruptMirroredAgent).toHaveBeenCalledWith('box', 'h1', undefined);
+				expect(interruptMirroredAgent).toHaveBeenCalledWith({ remoteId: 'r1' }, 'h1', undefined);
 			} else {
 				expect(processApi.interrupt.mock.calls.map(([id]) => id)).toContain('agent-1-batch-1700');
 			}
@@ -589,6 +632,20 @@ describe('interruptTurn: mode parity (local, SSH, hosted)', () => {
 		useSettingsStore.setState({ federationHostedAgents: false });
 	});
 
+	it('stops the ordinary SSH turn when hosting is off after the fallback was changed', async () => {
+		useSettingsStore.setState({ federationHostedAgents: false });
+		const { liftedTo } = createModeSession('hosted');
+		seedAgent({
+			liftedTo: { ...liftedTo!, hostRemoteId: 'r1' },
+			sshRemoteId: 'r2',
+			sessionSshRemoteConfig: { enabled: true, remoteId: 'r2' },
+		});
+		const result = await interruptTurn('agent-1', { tabId: 'tab-a' });
+		expect(result).toMatchObject({ success: true, interrupted: true, stoppedTabIds: ['tab-a'] });
+		expect(processApi.interrupt).toHaveBeenCalledWith('agent-1-ai-tab-a');
+		expect(interruptMirroredAgent).not.toHaveBeenCalled();
+	});
+
 	it('answers the same Stop in every mode; only the transport differs', async () => {
 		useSettingsStore.setState({ federationHostedAgents: true });
 		const results = [];
@@ -605,7 +662,7 @@ describe('interruptTurn: mode parity (local, SSH, hosted)', () => {
 			if (mode === 'hosted') {
 				// The host runs the turn: Stop goes there, and its transcript ends on the same
 				// note (`buildTurnTranscript`, record-turn.test.ts).
-				expect(interruptMirroredAgent).toHaveBeenCalledWith('box', 'h1', undefined);
+				expect(interruptMirroredAgent).toHaveBeenCalledWith({ remoteId: 'r1' }, 'h1', undefined);
 				expect(processApi.interrupt).not.toHaveBeenCalled();
 			} else {
 				expect(processApi.interrupt.mock.calls.map(([id]) => id)).toEqual([

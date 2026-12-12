@@ -5,12 +5,35 @@
 // grid, which only this process ever has.
 
 import { readAddDirDialog } from './add-dir-prompt';
+import { readAccountSwitchDialog } from './account-switch-prompt';
+import { readWorkspaceTrustDialog } from './workspace-trust-prompt';
 
 // The input editor renders as a full-width rule, a line opening with the prompt
 // glyph, and another full-width rule. Claude uses `❯` and has used `>`; both are
 // accepted so a glyph change does not silently disable steering.
 const EDITOR_PROMPT_RE = /^[›❯>]/;
 const RULE_RE = /^[─-]{40,}$/;
+// The box's TOP border can carry one label: claude writes the conversation
+// title, and on a resumed fork "(Branch N)", into it (2.1.341, observed on a
+// session carried to another account). Still an allowlist: a run of `─`, one
+// label, and a closing run of `─`, nothing else. The label holds no `─`, no box
+// side and no prompt or selector glyph, and the `─` outnumber its characters,
+// so a dialog row or a transcript line never reads as a border.
+const LABELED_RULE_RE = /^(─{4,}) +([^─│›❯>\s](?:[^─│›❯>]*[^─│›❯>\s])?) +(─+)$/u;
+const RULE_MIN_WIDTH = 40;
+
+function isPlainRule(line: string): boolean {
+	return RULE_RE.test(line);
+}
+
+/** A plain rule, or the top border with claude's one embedded label. */
+function isTopBorder(line: string): boolean {
+	if (isPlainRule(line)) return true;
+	const match = LABELED_RULE_RE.exec(line);
+	if (!match || [...line].length < RULE_MIN_WIDTH) return false;
+	const dashes = match[1].length + match[3].length;
+	return dashes > [...match[2]].length;
+}
 
 /**
  * Most rows the editor box is allowed to span between its two rules. A typed
@@ -24,7 +47,7 @@ export const MAX_EDITOR_ROWS = 64;
  * The rows INSIDE the input editor box, prompt row first, or null when no box is
  * drawn. The box is a full-width rule, a row opening with the prompt glyph, any
  * number of continuation rows (a multi-line or soft-wrapped draft), and another
- * full-width rule. Only the LOWEST rule-delimited region is considered: claude
+ * full-width rule. The top rule may carry one label (see LABELED_RULE_RE). Only the LOWEST rule-delimited region is considered: claude
  * draws the live editor at the bottom, and anything above it is scrollback. If
  * that region is not the editor (a dialog framed below stale editor rows), the
  * answer is null rather than a search upward, which would find the stale box
@@ -33,10 +56,10 @@ export const MAX_EDITOR_ROWS = 64;
 export function findEditorRegion(screen: string): string[] | null {
 	const lines = screen.split('\n').map((l) => l.trim());
 	let bottom = lines.length - 1;
-	while (bottom >= 0 && !RULE_RE.test(lines[bottom])) bottom -= 1;
+	while (bottom >= 0 && !isPlainRule(lines[bottom])) bottom -= 1;
 	if (bottom < 2) return null;
 	let top = bottom - 1;
-	while (top >= 0 && bottom - top - 1 <= MAX_EDITOR_ROWS && !RULE_RE.test(lines[top])) {
+	while (top >= 0 && bottom - top - 1 <= MAX_EDITOR_ROWS && !isTopBorder(lines[top])) {
 		top -= 1;
 	}
 	if (top < 0 || bottom - top - 1 > MAX_EDITOR_ROWS) return null;
@@ -72,12 +95,14 @@ export function editorIsAcceptingInput(screen: string): boolean {
 // made. Never to decide one: if this list is the gate, a dialog missing from it
 // gets an Enter.
 //
-// The add-dir dialog is read structurally (readAddDirDialog), not by its
-// wording: the conversation on screen can quote that wording, and a regex would
-// then name the wrong dialog in front of a real one further down the list.
+// The workspace-trust, add-dir and account-switch dialogs are read structurally
+// (see dialog-shape.ts), not by their wording: the conversation on screen can
+// quote that wording, and a regex would then name the wrong dialog in front of a
+// real one further down the list.
 const DIALOG_PATTERNS: ReadonlyArray<readonly [(screen: string) => boolean, string]> = [
-	[matches(/trust\s*this\s*folder|Yes,?\s*I\s*trust/i), 'a workspace-trust prompt'],
+	[(screen) => readWorkspaceTrustDialog(screen) === 'shown', 'a workspace-trust prompt'],
 	[(screen) => readAddDirDialog(screen).kind === 'shown', 'an add-directory prompt'],
+	[(screen) => readAccountSwitchDialog(screen) === 'shown', 'an account-switch prompt'],
 	[matches(/Bypass\s*Permissions\s*mode/i), 'the bypass-permissions gate'],
 	[matches(/Do you want to/i), 'a permission prompt'],
 	[matches(/Would you like to proceed|Ready to code\?/i), 'a plan-approval prompt'],

@@ -36,9 +36,9 @@ vi.mock('../../../../main/plugins/plugin-media-tools', () => ({
 vi.mock('../../../../main/utils/logger', () => ({
 	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
-vi.mock('../../../../main/web-server/handlers/bridgeHandlers', () => ({
+vi.mock('../../../../main/web-server/handlers/bridgeHandlers', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../main/web-server/handlers/bridgeHandlers')>()),
 	broadcastBridgeEvent: vi.fn(),
-	isBridgeInvokeEvent: (event: { type?: unknown } | null | undefined) => event?.type === 'bridge',
 }));
 const runtime = vi.hoisted(() => ({ web: true }));
 vi.mock('../../../../renderer/utils/runtimeContext', () => ({

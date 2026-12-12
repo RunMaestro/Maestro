@@ -7,7 +7,9 @@ import React from 'react';
 import { Zap, Bot, Save, RotateCcw, Check, AlertTriangle, X, ChevronLeft } from 'lucide-react';
 import type { Theme } from '../../types';
 import type { CuePipeline } from '../../../shared/cue-pipeline-types';
+import type { CuePolicyViolation } from '../../../shared/cue/policy-contracts';
 import { PipelineSelector } from './PipelineSelector';
+import { PolicyDiagnosticBar } from './PolicyDiagnosticBar';
 import type { PipelineAgentScope } from './utils/pipelineMembership';
 
 export interface PipelineToolbarProps {
@@ -41,6 +43,15 @@ export interface PipelineToolbarProps {
 	parentScope?: PipelineAgentScope | null;
 	/** Back to `parentScope`'s narrowed All Pipelines view. */
 	onReturnToScope?: () => void;
+	/** Policy diagnostics from `cuePolicy:evaluateConfig`. */
+	policyViolations?: CuePolicyViolation[];
+	policyChecking?: boolean;
+	policyError?: string | null;
+	onRetryPolicyCheck?: () => void;
+	onSelectPolicyNode?: (violation: CuePolicyViolation) => void;
+	onApplyPolicySafeFix?: (violation: CuePolicyViolation) => void;
+	canApplyPolicySafeFix?: (violation: CuePolicyViolation) => boolean;
+	onReviewPolicyElevated?: () => void;
 }
 
 export const PipelineToolbar = React.memo(function PipelineToolbar({
@@ -68,7 +79,16 @@ export const PipelineToolbar = React.memo(function PipelineToolbar({
 	onClearScope,
 	parentScope = null,
 	onReturnToScope,
+	policyViolations = [],
+	policyChecking = false,
+	policyError = null,
+	onRetryPolicyCheck,
+	onSelectPolicyNode,
+	onApplyPolicySafeFix,
+	canApplyPolicySafeFix,
+	onReviewPolicyElevated,
 }: PipelineToolbarProps) {
+	const hasFloorBlock = policyViolations.some((v) => v.tier === 0) || Boolean(policyError);
 	return (
 		<>
 			{/* Toolbar */}
@@ -188,8 +208,8 @@ export const PipelineToolbar = React.memo(function PipelineToolbar({
 					{/* Save */}
 					<button
 						onClick={handleSave}
-						disabled={saveStatus === 'saving'}
-						className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium"
+						disabled={saveStatus === 'saving' || hasFloorBlock}
+						className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium disabled:opacity-50"
 						style={{
 							backgroundColor:
 								saveStatus === 'success'
@@ -253,6 +273,19 @@ export const PipelineToolbar = React.memo(function PipelineToolbar({
 					</button>
 				</div>
 			</div>
+
+			{/* Policy diagnostics bar */}
+			<PolicyDiagnosticBar
+				theme={theme}
+				violations={policyViolations}
+				checking={policyChecking}
+				error={policyError}
+				onRetry={onRetryPolicyCheck}
+				onSelectNode={onSelectPolicyNode}
+				onApplySafeFix={onApplyPolicySafeFix}
+				canApplySafeFix={canApplyPolicySafeFix}
+				onReviewElevated={onReviewPolicyElevated}
+			/>
 
 			{/* Validation errors */}
 			{validationErrors.length > 0 && (

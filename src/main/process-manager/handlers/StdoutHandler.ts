@@ -7,6 +7,11 @@ import { appendToBuffer } from '../utils/bufferUtils';
 import { settleProvisionalAgentError } from '../utils/provisionalAgentError';
 import { emitAgentErrorAfterOutput } from '../utils/agentErrorEmit';
 import { emitParsedEvent } from '../utils/parsedEvent';
+import {
+	emitToolResultBlocks,
+	getEmittedToolCallIds,
+	getToolStatus,
+} from '../utils/toolResultBlocks';
 import { aggregateModelUsage, type ModelStats } from '../../parsers/usage-aggregator';
 import { matchSshErrorPattern } from '../../parsers/error-patterns';
 import { FALLBACK_CONTEXT_WINDOW, COMBINED_CONTEXT_AGENTS } from '../../../shared/agentConstants';
@@ -272,24 +277,6 @@ function extractCopilotSessionId(parsed: unknown): string | null {
 	}
 
 	return null;
-}
-
-/** Extract the status string from a tool execution state object. */
-export function getToolStatus(toolState: unknown): string | null {
-	if (!toolState || typeof toolState !== 'object') {
-		return null;
-	}
-
-	const status = (toolState as { status?: unknown }).status;
-	return typeof status === 'string' ? status : null;
-}
-
-/** Get or lazily initialize the per-process set of emitted tool call IDs for deduplication. */
-function getEmittedToolCallIds(managedProcess: ManagedProcess): Set<string> {
-	if (!managedProcess.emittedToolCallIds) {
-		managedProcess.emittedToolCallIds = new Set<string>();
-	}
-	return managedProcess.emittedToolCallIds;
 }
 
 /** Drop the Copilot JSON remainder buffer if it exceeds the safety limit. Sets the corrupted flag and clears stale tool state. */
@@ -582,6 +569,9 @@ export class StdoutHandler {
 							managedProcess,
 							outputParser.extractSessionId(errorLineEvent)
 						);
+						// A failed result can also settle the tools the turn left running
+						// (Antigravity's do); ahead of the error, which ends the turn.
+						emitToolResultBlocks(this.emitter, sessionId, managedProcess, errorLineEvent);
 					}
 				}
 				agentError.sessionId = sessionId;
@@ -912,6 +902,10 @@ export class StdoutHandler {
 		outputParser: NonNullable<ManagedProcess['outputParser']>
 	): void {
 		this.recordCallTiming(sessionId, managedProcess, parsed, outputParser);
+		// maestro-p's extension, read before the session id is announced (init carries both).
+		const copiedFrom = (parsed as { copied_from_session_id?: unknown } | null)
+			?.copied_from_session_id;
+		if (typeof copiedFrom === 'string' && copiedFrom) managedProcess.sessionCopiedFrom = copiedFrom;
 
 		const event = outputParser.parseJsonObject(parsed);
 
@@ -1047,24 +1041,12 @@ export class StdoutHandler {
 		// event (Claude Code bundles parallel tool_result blocks into one message).
 		// The primary result is emitted by the tool_use path above; these are the
 		// rest, each finalizing its own call so no parallel badge stays 'running'.
-		if (event.toolResultBlocks?.length) {
-			for (const result of event.toolResultBlocks) {
-				const status = getToolStatus(result.toolState);
-				if (
-					result.toolCallId &&
-					(status === 'completed' || status === 'failed' || status === 'error')
-				) {
-					getEmittedToolCallIds(managedProcess).delete(result.toolCallId);
-				}
-				this.emitter.emit('tool-execution', sessionId, {
-					toolName: result.toolName,
-					state: result.toolState,
-					timestamp: Date.now(),
-					toolCallId: result.toolCallId,
-					parentToolUseId: result.parentToolUseId,
-				});
-			}
-		}
+		// Not for a failed result: a failing turn's settles go out with its error
+		// (the parser-error branch). One that gets here belongs to a turn the user
+		// stopped, whose tool rows the Stop already removed; settling them would
+		// draw them again under "Canceled by user".
+		if (event.type !== 'error')
+			emitToolResultBlocks(this.emitter, sessionId, managedProcess, event);
 
 		// Handle tool_use blocks embedded in text events (Claude Code mixed content)
 		if (event.toolUseBlocks?.length) {

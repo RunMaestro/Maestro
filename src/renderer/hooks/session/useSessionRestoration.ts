@@ -22,6 +22,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { Session, SessionState, ToolType, LogEntry } from '../../types';
 import { isLimitError } from '../../../shared/types';
 import { updateSessionWith, useSessionStore } from '../../stores/sessionStore';
+import { useModalStore } from '../../stores/modalStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
 import { loadAllSettings, useSettingsStore } from '../../stores/settingsStore';
 import { isAgentDormant } from '../../../shared/agentVisibility';
@@ -43,6 +44,7 @@ import {
 } from '../../utils/panelLayout';
 import { migrateLegacySnoozedTabs } from '../../utils/snoozeHelpers';
 import { unloadedFileTreeState } from '../../utils/fileExplorer';
+import { collectTerminalScrollbackKeys } from '../../utils/terminalTabHelpers';
 import { isMediaStreamUrl } from '../../../shared/mediaTypes';
 import { PLAYBOOKS_DIR } from '../../../shared/maestro-paths';
 import { logger } from '../../utils/logger';
@@ -57,14 +59,19 @@ import type { SessionRuntimeSnapshot } from '../../../shared/sessionTranscript';
 import { useEventListener } from '../utils/useEventListener';
 import {
 	SESSION_PERSISTENCE_BASELINE_EVENT,
+	SESSION_PERSISTENCE_DEHYDRATE_EVENT,
+	SESSION_PERSISTENCE_BASELINE_SWAP_EVENT,
 	rebasePendingSessionChanges,
 	type SessionPersistenceBaseline,
+	type SessionPersistenceDehydrateDetail,
+	type SessionPersistenceBaselineSwapDetail,
 } from '../utils/useDebouncedPersistence';
 import {
 	WEB_BRIDGE_RECONCILE_EVENT,
 	type WebBridgeReconcileDetail,
 } from '../../../shared/webClientConfig';
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
+import { useIsLifecycleOwner } from '../../contexts/WindowContext';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
 import { releaseConnectionHeldQueueItems } from '../../utils/executionQueue';
 import { isWebDesktop } from '../../utils/runtimeContext';
@@ -134,35 +141,6 @@ function withArrayTabCollections(session: Session): Session {
 	return repaired ?? session;
 }
 
-/** Ids of the terminal tabs that are tiled into one of the session's tab groups. */
-function collectGroupedTerminalIds(session: { tabGroups?: Session['tabGroups'] }): Set<string> {
-	const ids = new Set<string>();
-	for (const g of session.tabGroups ?? []) {
-		for (const ref of collectLeafTabRefs(g.layout)) {
-			if (ref.type === 'terminal') ids.add(ref.id);
-		}
-	}
-	return ids;
-}
-
-/**
- * Whether a persisted terminal tab is still there after a restart.
- *
- * Tabs carrying a startup command are durable - the command re-runs on relaunch,
- * which is the point of them. Group-tiled terminals are durable too: the tile is
- * part of a layout the user deliberately built, so it comes back with a fresh
- * shell rather than letting normalizeTabGroups prune the dangling leaf and
- * dissolve the group. Restoration and the zero-tab corruption check both go
- * through this so they cannot disagree about how many tabs an agent is about to
- * have.
- */
-function terminalTabSurvivesRestart(
-	tab: { id: string; startupCommand?: string },
-	groupedTerminalIds: Set<string>
-): boolean {
-	return (tab.startupCommand ?? '').trim() !== '' || groupedTerminalIds.has(tab.id);
-}
-
 // ============================================================================
 // Return type
 // ============================================================================
@@ -229,6 +207,10 @@ export function useSessionRestoration(): SessionRestorationReturn {
 	// answers that (web-desktop's is a permit-all, which is what makes the
 	// reconcile work there at all).
 	const ownedGate = useOwnedSessionGate();
+	// Scrollback pruning deletes files on disk, so only the primary desktop window
+	// runs it: a secondary window or browser client reading a stale sessions file
+	// would delete a tab's snapshot the primary just created.
+	const isLifecycleOwner = useIsLifecycleOwner();
 	const reconcileRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const runtimeReconciliation = useRef<{
 		controller: AbortController;
@@ -497,6 +479,21 @@ export function useSessionRestoration(): SessionRestorationReturn {
 							updated.unifiedTabOrder = getRepairedUnifiedTabOrder(updated);
 						}
 					}
+					if (updated !== current) {
+						window.dispatchEvent(
+							new CustomEvent<SessionPersistenceBaselineSwapDetail>(
+								SESSION_PERSISTENCE_BASELINE_SWAP_EVENT,
+								{
+									detail: {
+										mode: 'hydrate',
+										candidates: new Map([[current, updated]]),
+										hydratedTabId: tabId,
+										hydratedCommands: Boolean(commandsLoaded),
+									},
+								}
+							)
+						);
+					}
 					return updated;
 				});
 				return true;
@@ -527,12 +524,99 @@ export function useSessionRestoration(): SessionRestorationReturn {
 		void refreshGroupChats();
 	});
 
+	const recentWebSessionIds = useRef<string[]>([]);
+	const dehydrateInactiveWebSessions = useCallback(() => {
+		if (!isWebDesktop()) return;
+		// Keep visited sessions intact in memory while the Recall search modal is open.
+		if (useModalStore.getState().modals.get('recall')?.open) return;
+		const { sessions, activeSessionId, sessionsReadOk } = useSessionStore.getState();
+		if (!sessionsReadOk || !activeSessionId) return;
+		const recent = recentWebSessionIds.current.filter((id) => id !== activeSessionId);
+		recent.unshift(activeSessionId);
+		const MAX_HYDRATED_WEB_SESSIONS = 4;
+		recentWebSessionIds.current = recent.slice(0, MAX_HYDRATED_WEB_SESSIONS);
+		const hotIds = new Set(recentWebSessionIds.current);
+		const candidates = new Map<Session, Session>();
+		for (const session of sessions) {
+			if (hotIds.has(session.id)) continue;
+			if (session.state !== 'idle' || session.aiTabs.some((tab) => tab.state !== 'idle')) continue;
+			if (
+				session.terminalDraftInput ||
+				(session.executionQueue?.length ?? 0) > 0 ||
+				session.deferredContent?.ownerUnavailable
+			) {
+				continue;
+			}
+			if (
+				session.aiTabs.some(
+					(tab) =>
+						!!tab.inputValue ||
+						(tab.stagedImages?.length ?? 0) > 0 ||
+						tab.logs.some((log) => !!log.shellCommand)
+				)
+			) {
+				continue;
+			}
+			const hasHydratedLogs =
+				session.aiTabs.some((tab) => tab.logs.length > 0) ||
+				(session.aiLogs?.length ?? 0) > 0 ||
+				(session.shellLogs?.length ?? 0) > 0;
+			const hasLoadedFileTree = (session.fileTree?.length ?? 0) > 0;
+			if (!hasHydratedLogs && !hasLoadedFileTree) continue;
+			const hasInFlightLoad = Array.from(deferredLoadsInFlight.current.keys()).some((key) =>
+				key.startsWith(`${session.id}:`)
+			);
+			if (hasInFlightLoad) continue;
+			const clearedTabIds = session.aiTabs
+				.filter((tab) => tab.logs.length > 0)
+				.map((tab) => tab.id);
+			const tabIds = [...new Set([...(session.deferredContent?.tabIds ?? []), ...clearedTabIds])];
+			const dehydrated: Session = {
+				...session,
+				...(hasLoadedFileTree ? unloadedFileTreeState() : {}),
+				aiTabs: session.aiTabs.map((tab) => (tab.logs.length > 0 ? { ...tab, logs: [] } : tab)),
+				aiLogs: [],
+				shellLogs: [],
+				agentCommands: undefined,
+				aiCommandHistory: undefined,
+				deferredContent: {
+					...session.deferredContent,
+					tabIds,
+					commands: true,
+				},
+			};
+			candidates.set(session, dehydrated);
+		}
+		if (candidates.size === 0) return;
+		const accepted = new Map<Session, Session>();
+		window.dispatchEvent(
+			new CustomEvent<SessionPersistenceDehydrateDetail>(SESSION_PERSISTENCE_DEHYDRATE_EVENT, {
+				detail: { candidates, accepted },
+			})
+		);
+		if (accepted.size === 0) return;
+		for (const dehydrated of accepted.values()) {
+			for (const key of deferredLoadsFailed.current) {
+				if (key.startsWith(`${dehydrated.id}:`)) deferredLoadsFailed.current.delete(key);
+			}
+		}
+		useSessionStore
+			.getState()
+			.setSessions((prev) => prev.map((session) => accepted.get(session) ?? session));
+	}, []);
+
 	useEffect(() => {
 		if (!isWebDesktop()) return;
-		const unsubscribe = useSessionStore.subscribe(() => void loadActiveDeferredContent());
+		const unsubscribe = useSessionStore.subscribe((state, prevState) => {
+			if (state.activeSessionId !== prevState.activeSessionId) {
+				dehydrateInactiveWebSessions();
+			}
+			void loadActiveDeferredContent();
+		});
+		dehydrateInactiveWebSessions();
 		loadActiveDeferredContent();
 		return unsubscribe;
-	}, [loadActiveDeferredContent]);
+	}, [loadActiveDeferredContent, dehydrateInactiveWebSessions]);
 
 	// A closed tab restored from a stored entry comes back without its transcript
 	// or file content (the entry is a pointer); read it back once it is visible.
@@ -542,8 +626,36 @@ export function useSessionRestoration(): SessionRestorationReturn {
 		return startReopenedTabContentLoader();
 	}, []);
 	// --- fetchGitInfoInBackground ---
+	const resolveSessionSshRemoteId = (s: Session): string | undefined =>
+		s.sshRemoteId ||
+		(s.sessionSshRemoteConfig?.enabled ? s.sessionSshRemoteConfig.remoteId : undefined) ||
+		undefined;
+
+	const matchesGitTarget = (
+		s: Session,
+		targetCwd: string,
+		targetSshRemoteId: string | undefined
+	): boolean => s.cwd === targetCwd && resolveSessionSshRemoteId(s) === targetSshRemoteId;
+
 	const fetchGitInfoInBackground = useCallback(
-		async (sessionId: string, cwd: string, sshRemoteId: string | undefined) => {
+		async (
+			sessionId: string,
+			cwd: string,
+			sshRemoteId: string | undefined,
+			requireExactTarget = false
+		) => {
+			// When invoked from startup restoration (`requireExactTarget`), require the
+			// session to still match the exact queried `(cwd, sshRemoteId)` even if it
+			// changed while waiting in the worker queue. For direct callers/tests, snapshot
+			// the session's current target before the read so in-flight changes are rejected.
+			const initialSession = requireExactTarget
+				? undefined
+				: useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+			const expectedCwd = initialSession ? initialSession.cwd : cwd;
+			const expectedSshRemoteId = initialSession
+				? resolveSessionSshRemoteId(initialSession)
+				: sshRemoteId;
+
 			try {
 				const isGitRepo = await gitService.isRepo(cwd, sshRemoteId);
 
@@ -560,14 +672,14 @@ export function useSessionRestoration(): SessionRestorationReturn {
 
 				setSessions((prev) =>
 					prev.map((s) =>
-						s.id === sessionId
+						s.id === sessionId && matchesGitTarget(s, expectedCwd, expectedSshRemoteId)
 							? {
 									...s,
 									isGitRepo,
 									gitBranches,
 									gitTags,
 									gitRefsCacheTime,
-									sshConnectionFailed: false,
+									...(sshRemoteId ? { sshConnectionFailed: false } : {}),
 								}
 							: s
 					)
@@ -579,9 +691,15 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					undefined,
 					error
 				);
-				setSessions((prev) =>
-					prev.map((s) => (s.id === sessionId ? { ...s, sshConnectionFailed: true } : s))
-				);
+				if (sshRemoteId) {
+					setSessions((prev) =>
+						prev.map((s) =>
+							s.id === sessionId && matchesGitTarget(s, expectedCwd, expectedSshRemoteId)
+								? { ...s, sshConnectionFailed: true }
+								: s
+						)
+					);
+				}
 			}
 		},
 		[]
@@ -650,19 +768,10 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			// is still open (the user closed the last chat but kept a terminal around).
 			// Only a session with no tabs whatsoever is treated as data corruption -
 			// recovering the zero-AI-tab case would wipe the tabs the user still has.
-			//
-			// Terminal tabs are counted through `terminalTabSurvivesRestart` because
-			// restoration below drops the ones that are neither startup-command tabs
-			// nor group-tiled. Counting the raw array would let an agent whose sole
-			// tab is a plain terminal skip recovery here and then lose that terminal,
-			// landing on zero tabs.
-			const survivingTerminalIds = collectGroupedTerminalIds(session);
 			const restoredTabCount =
 				(session.aiTabs?.length ?? 0) +
 				(session.filePreviewTabs?.length ?? 0) +
-				(session.terminalTabs ?? []).filter((tab) =>
-					terminalTabSurvivesRestart(tab, survivingTerminalIds)
-				).length +
+				(session.terminalTabs?.length ?? 0) +
 				(session.browserTabs?.length ?? 0);
 			if (restoredTabCount === 0) {
 				logger.error(
@@ -782,51 +891,16 @@ export function useSessionRestoration(): SessionRestorationReturn {
 				useSettingsStore.getState().encoreFeatures
 			);
 
-			// For local sessions, fetch git info with a timeout to prevent
-			// slow/unreachable filesystems from blocking the splash screen.
-			// For remote sessions, use persisted values and update in background.
-			let isGitRepo = correctedSession.isGitRepo ?? false;
-			let gitBranches = correctedSession.gitBranches;
-			let gitTags = correctedSession.gitTags;
-			let gitRefsCacheTime = correctedSession.gitRefsCacheTime;
-
-			// Browser bootstrap carries the host's cached git metadata. Reusing it
-			// avoids a scan per agent and excess bridge traffic that can delay
-			// WebSocket heartbeats during startup.
-			if (!isWebDesktop() && !isRemoteSession && !isDormant) {
-				const GIT_TIMEOUT_MS = 5000;
-				// NOTE: On timeout, the inner git operations continue running in the
-				// background until the OS/filesystem eventually resolves/rejects them.
-				// This is a known trade-off of Promise.race - Promises are not cancellable.
-				try {
-					const gitResult = await Promise.race([
-						(async () => {
-							const repoCheck = await gitService.isRepo(correctedSession.cwd, undefined);
-							if (!repoCheck) return { isGitRepo: false } as const;
-							const [branches, tags] = await Promise.all([
-								gitService.getBranches(correctedSession.cwd, undefined),
-								gitService.getTags(correctedSession.cwd, undefined),
-							]);
-							return { isGitRepo: true, branches, tags } as const;
-						})(),
-						new Promise<null>((resolve) => setTimeout(() => resolve(null), GIT_TIMEOUT_MS)),
-					]);
-					if (gitResult) {
-						isGitRepo = gitResult.isGitRepo;
-						if (gitResult.isGitRepo) {
-							gitBranches = gitResult.branches;
-							gitTags = gitResult.tags;
-							gitRefsCacheTime = Date.now();
-						}
-					} else {
-						logger.warn(
-							`[restoreSession] Git info timed out after ${GIT_TIMEOUT_MS}ms for ${correctedSession.cwd}, using persisted values`
-						);
-					}
-				} catch (err) {
-					logger.warn('[restoreSession] Git info failed, using persisted values:', undefined, err);
-				}
-			}
+			// Trust persisted git metadata during startup so restoring N local agents
+			// never blocks the splash screen behind 3*N git subprocess spawns.
+			// Fresh git metadata is refreshed asynchronously in the background with
+			// deduplication by cwd and bounded concurrency.
+			const isGitRepo = correctedSession.isGitRepo ?? false;
+			const gitBranches = correctedSession.gitBranches;
+			const gitTags = correctedSession.gitTags;
+			const gitRefsCacheTime = correctedSession.gitRefsCacheTime;
+			void isRemoteSession;
+			void isDormant;
 
 			// Migration: ensure terminalTabs exists (may be empty - terminals are created on demand)
 			if (!correctedSession.terminalTabs) {
@@ -876,25 +950,20 @@ export function useSessionRestoration(): SessionRestorationReturn {
 				isGeneratingName: false,
 			}));
 
-			// Terminal tabs don't persist across app restart UNLESS they either carry a
-			// startup command (intentionally durable so their command re-runs on relaunch)
-			// OR are tiled into a group. A grouped terminal is part of a layout the user
-			// deliberately built, so we honor that arrangement across restarts - the tile
-			// comes back with a fresh shell (scrollback isn't persisted). Keeping the tab
-			// also stops normalizeTabGroups from pruning its now-dangling leaf and
-			// dissolving the group. Collect the group-tiled terminal ids first.
-			const groupedTerminalIds = collectGroupedTerminalIds(correctedSession);
+			// Every terminal tab survives a restart: the shell is respawned fresh at
+			// its cwd (re-running any startup command), and XTerminal writes the
+			// saved scrollback back in above it. Only the PTY runtime state resets.
+			// A remote reload (web-desktop) is not a host restart: its terminals keep
+			// their live state.
 			const resetTerminalTabs = isWebDesktop()
 				? correctedSession.terminalTabs || []
-				: (correctedSession.terminalTabs || [])
-						.filter((tab) => terminalTabSurvivesRestart(tab, groupedTerminalIds))
-						.map((tab) => ({
-							...tab,
-							pid: 0,
-							ptyInitialized: false,
-							state: 'idle' as const,
-							exitCode: undefined,
-						}));
+				: (correctedSession.terminalTabs || []).map((tab) => ({
+						...tab,
+						pid: 0,
+						ptyInitialized: false,
+						state: 'idle' as const,
+						exitCode: undefined,
+					}));
 			// A remote reload is not a host restart: preserve its live partitions.
 			// Native restart still discards ephemeral partitions and rehydrates durable tabs.
 			const resetBrowserTabs = isWebDesktop()
@@ -1194,6 +1263,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					await reattachLiveAiTurns(signal, true);
 					await refreshWebRuntime(signal);
 					signal.throwIfAborted();
+					dehydrateInactiveWebSessions();
 				} finally {
 					signal.removeEventListener('abort', invalidateDeferredReads);
 					if (authoritativeRecoverySignal.current === signal)
@@ -1221,17 +1291,36 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			try {
 				window.__updateSplash?.(50, 'Seating the musicians...');
 				const runtimeSnapshots = new Map<string, SessionRuntimeSnapshot>();
-				const savedSessions = isWebDesktop()
-					? (await window.maestro.sessions.getBootstrap()).map(
-							({ transcriptSnapshots, ...session }) => {
+				// Fire independent boot reads in parallel (each isolated so a groups or
+				// groupChat read failure never discards loaded sessions).
+				const sessionsPromise = isWebDesktop()
+					? window.maestro.sessions.getBootstrap().then((rows) =>
+							rows.map(({ transcriptSnapshots, ...session }) => {
 								for (const snapshot of transcriptSnapshots ?? []) {
 									if (snapshot.sessionId === session.id && !snapshot.tabId)
 										runtimeSnapshots.set(session.id, snapshot);
 								}
 								return session;
-							}
+							})
 						)
-					: await window.maestro.sessions.getAll();
+					: window.maestro.sessions.getAll();
+				const activeSessionIdPromise = readPersistedActiveSessionId().catch(() => '');
+				const groupsPromise = window.maestro.groups
+					.getAll()
+					.then((groups) => ({ ok: true as const, groups }))
+					.catch((error) => ({ ok: false as const, error }));
+				const groupChatsPromise = window.maestro.groupChat
+					.list()
+					.then((groupChats) => ({ ok: true as const, groupChats }))
+					.catch((error) => ({ ok: false as const, error }));
+
+				const [savedSessions, savedActiveSessionId, groupsResult, groupChatsResult] =
+					await Promise.all([
+						sessionsPromise,
+						activeSessionIdPromise,
+						groupsPromise,
+						groupChatsPromise,
+					]);
 				if (generation !== deferredLoadGeneration.current) return;
 
 				window.dispatchEvent(
@@ -1253,12 +1342,16 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					if (generation !== deferredLoadGeneration.current) return;
 					setSessions(restoredSessions);
 
-					// Restore persisted active session ID, falling back to first session.
-					// Read through the helper: a web-desktop client remembers its OWN
-					// focused agent, so a browser refresh returns to what the user was
-					// working in rather than to whatever the desktop has focused.
-					const savedActiveSessionId = await readPersistedActiveSessionId().catch(() => '');
-					if (generation !== deferredLoadGeneration.current) return;
+					// Drop saved scrollback for terminals that no longer exist (closed
+					// tabs, deleted agents). Only after a successful load - pruning
+					// against an empty list would wipe every snapshot.
+					if (isLifecycleOwner) {
+						window.maestro.terminalScrollback
+							.prune(collectTerminalScrollbackKeys(restoredSessions))
+							.catch((err) => {
+								logger.warn('[Restore] Failed to prune terminal scrollback:', undefined, err);
+							});
+					}
 					if (savedActiveSessionId && restoredSessions.find((s) => s.id === savedActiveSessionId)) {
 						// Saved ID is valid - hydrate locally without writing back to disk
 						hydrateActiveSessionId(savedActiveSessionId);
@@ -1272,16 +1365,21 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					setSessionsReadOk(true);
 
 					// Put back the busy indicators for agents main is still running.
-					// Deliberately not awaited: it must not hold the splash, and a page
-					// that paints an agent idle for one frame before correcting itself is
-					// far better than one that waits on an IPC round trip to paint at all.
 					void reattachLiveAiTurns();
 
-					// Background tasks: agent validation + SSH git info.
-					// These run after splash hides so they never block startup.
+					// Background tasks: deduplicated agent validation + bounded/deduplicated
+					// git metadata refresh. Runs after splash hides so startup stays instant.
 					const { encoreFeatures } = useSettingsStore.getState();
+					const sessionsByAgentKey = new Map<
+						string,
+						{ toolType: string; sshRemoteId: string | undefined; sessionIds: string[] }
+					>();
+					const gitTargetsByKey = new Map<
+						string,
+						{ cwd: string; sshRemoteId: string | undefined; sessionIds: string[] }
+					>();
+
 					for (const session of restoredSessions) {
-						// A dormant Pianola (flag off) is neither validated nor polled.
 						if (isAgentDormant(session, encoreFeatures)) continue;
 						const sshRemoteId =
 							session.sshRemoteId ||
@@ -1290,13 +1388,147 @@ export function useSessionRestoration(): SessionRestorationReturn {
 								: undefined) ||
 							undefined;
 
-						// Validate agent availability in background (SSH-aware)
-						validateAgentInBackground(session.id, session.toolType, sshRemoteId);
-
-						// For remote sessions, also fetch git info in background
-						if (sshRemoteId) {
-							fetchGitInfoInBackground(session.id, session.cwd, sshRemoteId);
+						const agentKey = `${session.toolType}::${sshRemoteId ?? ''}`;
+						const existingAgent = sessionsByAgentKey.get(agentKey);
+						if (existingAgent) {
+							existingAgent.sessionIds.push(session.id);
+						} else {
+							sessionsByAgentKey.set(agentKey, {
+								toolType: session.toolType,
+								sshRemoteId,
+								sessionIds: [session.id],
+							});
 						}
+
+						if (!isWebDesktop() || sshRemoteId) {
+							const gitKey = `${sshRemoteId ?? 'local'}::${session.cwd}`;
+							const existingGit = gitTargetsByKey.get(gitKey);
+							if (existingGit) {
+								existingGit.sessionIds.push(session.id);
+							} else {
+								gitTargetsByKey.set(gitKey, {
+									cwd: session.cwd,
+									sshRemoteId,
+									sessionIds: [session.id],
+								});
+							}
+						}
+					}
+
+					// Validate each unique (toolType, sshRemoteId) ONCE and fan out to all matching sessions.
+					for (const { toolType, sshRemoteId, sessionIds } of sessionsByAgentKey.values()) {
+						if (sessionIds.length === 1) {
+							void validateAgentInBackground(sessionIds[0], toolType, sshRemoteId);
+						} else {
+							void window.maestro.agents
+								.get(toolType, sshRemoteId)
+								.then((agent) => {
+									if (generation !== deferredLoadGeneration.current) return;
+									if (!agent) {
+										logger.error(
+											`[validateAgentInBackground] Agent not found for toolType: ${toolType}`
+										);
+										const idSet = new Set(sessionIds);
+										setSessions((prev) =>
+											prev.map((s) =>
+												idSet.has(s.id) &&
+												s.toolType === toolType &&
+												resolveSessionSshRemoteId(s) === sshRemoteId
+													? { ...s, aiPid: -1, state: 'error' as SessionState }
+													: s
+											)
+										);
+									}
+								})
+								.catch((err) => {
+									if (isExpectedBridgeError(err)) return;
+									logger.warn(
+										`[validateAgentInBackground] Agent validation failed for ${toolType}:`,
+										undefined,
+										err
+									);
+								});
+						}
+					}
+
+					// Refresh git info for unique (sshRemoteId, cwd) targets with bounded concurrency (4)
+					// so dozens of local agents do not spawn 100+ git processes at once on Windows.
+					const gitTargets = [...gitTargetsByKey.values()];
+					if (gitTargets.length > 0) {
+						void (async () => {
+							const CONCURRENCY = 4;
+							let cursor = 0;
+							const runWorker = async () => {
+								while (cursor < gitTargets.length) {
+									if (generation !== deferredLoadGeneration.current) return;
+									const target = gitTargets[cursor++];
+									const idSet = new Set(target.sessionIds);
+									const stillRelevant = useSessionStore
+										.getState()
+										.sessions.some(
+											(s) => idSet.has(s.id) && matchesGitTarget(s, target.cwd, target.sshRemoteId)
+										);
+									if (!stillRelevant) continue;
+									if (target.sessionIds.length === 1 && target.sshRemoteId) {
+										await fetchGitInfoInBackground(
+											target.sessionIds[0],
+											target.cwd,
+											target.sshRemoteId,
+											true
+										);
+										continue;
+									}
+									try {
+										const isGitRepo = await gitService.isRepo(target.cwd, target.sshRemoteId);
+										let gitBranches: string[] | undefined;
+										let gitTags: string[] | undefined;
+										let gitRefsCacheTime: number | undefined;
+										if (isGitRepo) {
+											[gitBranches, gitTags] = await Promise.all([
+												gitService.getBranches(target.cwd, target.sshRemoteId),
+												gitService.getTags(target.cwd, target.sshRemoteId),
+											]);
+											gitRefsCacheTime = Date.now();
+										}
+										if (generation !== deferredLoadGeneration.current) return;
+										setSessions((prev) =>
+											prev.map((s) =>
+												idSet.has(s.id) && matchesGitTarget(s, target.cwd, target.sshRemoteId)
+													? {
+															...s,
+															isGitRepo,
+															gitBranches,
+															gitTags,
+															gitRefsCacheTime,
+															...(target.sshRemoteId ? { sshConnectionFailed: false } : {}),
+														}
+													: s
+											)
+										);
+									} catch (error) {
+										if (isExpectedBridgeError(error)) continue;
+										if (generation !== deferredLoadGeneration.current) return;
+										logger.warn(
+											`[fetchGitInfoInBackground] Failed to fetch git info for ${target.cwd}:`,
+											undefined,
+											error
+										);
+										if (target.sshRemoteId) {
+											setSessions((prev) =>
+												prev.map((s) =>
+													idSet.has(s.id) && matchesGitTarget(s, target.cwd, target.sshRemoteId)
+														? { ...s, sshConnectionFailed: true }
+														: s
+												)
+											);
+										}
+									}
+								}
+							};
+							await Promise.all(
+								Array.from({ length: Math.min(CONCURRENCY, gitTargets.length) }, () => runWorker())
+							);
+						})();
 					}
 				} else {
 					setSessions([]);
@@ -1305,51 +1537,23 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					useSessionStore.getState().setInitialFileTreeReady(true);
 				}
 
-				// Handle groups.
-				//
-				// Read in its OWN try/catch, and mark the registry loaded only when
-				// the read actually came back. Three things depend on that
-				// distinction, and getting it wrong is how a user loses every group
-				// they have:
-				//
-				//   1. An empty result is ambiguous. `groups:getAll` answers `[]`
-				//      both for a user who has no groups and for a groups file that
-				//      could not be read - and the store lives under the configurable
-				//      sync path, so a cloud folder that has not finished mounting at
-				//      launch produces exactly that, with no exception anywhere.
-				//   2. The persistence effect in `useSessionLifecycle` writes the
-				//      in-memory registry straight back to disk, so an unverified
-				//      empty read becomes the new truth and every later launch
-				//      rewrites it. There is no backup and no undo.
-				//   3. A groups failure must not cost the user their AGENTS. Sharing
-				//      one try with the session read meant a rejected `groups:getAll`
-				//      landed in the outer catch and zeroed `setSessions` too.
-				//
-				// So: never persist a registry we never successfully read.
-				try {
-					const savedGroups = await window.maestro.groups.getAll();
-					if (generation !== deferredLoadGeneration.current) return;
+				if (groupsResult.ok) {
+					const savedGroups = groupsResult.groups;
 					setGroups(savedGroups && savedGroups.length > 0 ? savedGroups : []);
 					useSessionStore.setState({ groupPersistenceBaseline: savedGroups || [] });
 					setGroupsLoaded(true);
-				} catch (groupsError) {
-					// Leave the in-memory registry alone and leave `groupsLoaded`
-					// false, which keeps group persistence switched off for this run.
-					// The groups on disk are untouched and come back on next launch.
+				} else {
 					logger.error(
 						'Failed to load groups - group saving disabled for this session:',
 						undefined,
-						groupsError
+						groupsResult.error
 					);
 				}
 
-				// Load group chats
-				try {
-					const savedGroupChats = await window.maestro.groupChat.list();
-					if (generation !== deferredLoadGeneration.current) return;
-					setGroupChats(savedGroupChats || []);
-				} catch (gcError) {
-					logger.error('Failed to load group chats:', undefined, gcError);
+				if (groupChatsResult.ok) {
+					setGroupChats(groupChatsResult.groupChats || []);
+				} else {
+					logger.error('Failed to load group chats:', undefined, groupChatsResult.error);
 					setGroupChats([]);
 				}
 			} catch (e) {

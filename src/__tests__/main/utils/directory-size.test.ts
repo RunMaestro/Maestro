@@ -13,15 +13,24 @@ import path from 'path';
 
 vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
-// The real writer, with a gate a test can hold one write behind.
-const writeGate = vi.hoisted(() => ({ holds: [] as Promise<void>[] }));
+// The real writer, with a gate a test can hold one write behind and tracking so
+// afterEach can drain background saves before removing `tmp`.
+const writeGate = vi.hoisted(() => ({
+	holds: [] as Promise<void>[],
+	inFlight: new Set<Promise<unknown>>(),
+}));
 vi.mock('../../../main/utils/atomic-json-store', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('../../../main/utils/atomic-json-store')>();
 	return {
 		...actual,
-		atomicWriteJson: vi.fn(async (file: string, data: unknown) => {
-			await writeGate.holds.shift();
-			return actual.atomicWriteJson(file, data);
+		atomicWriteJson: vi.fn((file: string, data: unknown) => {
+			const pending = (async () => {
+				await writeGate.holds.shift();
+				return actual.atomicWriteJson(file, data);
+			})();
+			writeGate.inFlight.add(pending);
+			void pending.finally(() => writeGate.inFlight.delete(pending)).catch(() => {});
+			return pending;
 		}),
 	};
 });
@@ -59,7 +68,6 @@ const totals = (fileCount: number): DirectorySizeResult => ({
 	totalSize: fileCount * 10,
 	fileCount,
 	folderCount: 1,
-	fileCountCapped: false,
 });
 
 let tmp: string;
@@ -106,7 +114,15 @@ beforeEach(() => {
 	vi.spyOn(Date, 'now').mockImplementation(() => now);
 });
 
-afterEach(() => {
+afterEach(async () => {
+	// Drain queued fire-and-forget cache saves before deleting `tmp`, otherwise an
+	// in-flight rename from one test can fail with ENOENT during the next test and
+	// trigger unexpected `captureException` calls.
+	await new Promise((resolve) => setImmediate(resolve));
+	while (writeGate.inFlight.size > 0) {
+		await Promise.allSettled([...writeGate.inFlight]);
+		await new Promise((resolve) => setImmediate(resolve));
+	}
 	vi.restoreAllMocks();
 	fs.rmSync(tmp, { recursive: true, force: true });
 });
@@ -260,16 +276,19 @@ describe('createDirectorySizeReader', () => {
 	it('keeps both directories in the cache file when the first of two saves lands last', async () => {
 		let releaseFirstWrite!: () => void;
 		writeGate.holds.push(new Promise<void>((resolve) => (releaseFirstWrite = resolve)));
-		const { read, walks, started } = readerWithControlledWalks();
+		try {
+			const { read, walks, started } = readerWithControlledWalks();
 
-		const first = read('/volume-a', []);
-		const second = read('/volume-b', []);
-		await started(2);
-		walks.find((w) => w.dirPath === '/volume-a')!.finish(totals(1), 4_000);
-		await first;
-		walks.find((w) => w.dirPath === '/volume-b')!.finish(totals(2), 4_000);
-		await second;
-		releaseFirstWrite();
+			const first = read('/volume-a', []);
+			const second = read('/volume-b', []);
+			await started(2);
+			walks.find((w) => w.dirPath === '/volume-a')!.finish(totals(1), 4_000);
+			await first;
+			walks.find((w) => w.dirPath === '/volume-b')!.finish(totals(2), 4_000);
+			await second;
+		} finally {
+			releaseFirstWrite();
+		}
 
 		await vi.waitFor(() => {
 			const saved = JSON.parse(fs.readFileSync(cacheFile, 'utf-8'));
@@ -337,7 +356,7 @@ describe('createDirectorySizeReader', () => {
 		expect(walk).toHaveBeenCalledWith('/repo', ['node_modules'], LIMITS);
 	});
 
-	// Totals an earlier build saved without `fileCountCapped` are not an answer.
+	// Saved totals missing a count are not an answer.
 	it('ignores saved totals that lack a field', async () => {
 		fs.writeFileSync(
 			cacheFile,
@@ -345,7 +364,7 @@ describe('createDirectorySizeReader', () => {
 				version: 1,
 				entries: {
 					'/volume\u0000': {
-						result: { totalSize: 1, fileCount: 1, folderCount: 1 },
+						result: { totalSize: 1, fileCount: 1 },
 						settledAt: now,
 						walkMs: 4_000,
 					},

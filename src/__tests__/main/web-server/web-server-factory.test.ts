@@ -58,7 +58,9 @@ vi.mock('../../../main/web-server/WebServer', () => {
 			setStarTabCallback = vi.fn();
 			setSnoozeCommandCallback = vi.fn();
 			setClosedTabCommandCallback = vi.fn();
+			setRecallCommandCallback = vi.fn();
 			setMessagePinCommandCallback = vi.fn();
+			setAccountCommandCallback = vi.fn();
 			setAutoRunSteeringCommandCallback = vi.fn();
 			setDiffReviewCommandCallback = vi.fn();
 			setWindowCommandCallback = vi.fn();
@@ -149,10 +151,12 @@ vi.mock('../../../main/web-server/WebServer', () => {
 			setGroupChatWorkflowCallback = vi.fn();
 			setTabContextOpCallback = vi.fn();
 			setCreateGistCallback = vi.fn();
+			setGetCueStatusCallback = vi.fn();
 			setGetCueSubscriptionsCallback = vi.fn();
 			setToggleCueSubscriptionCallback = vi.fn();
 			setGetCueActivityCallback = vi.fn();
 			setTriggerCueSubscriptionCallback = vi.fn();
+			setCueParityActionCallback = vi.fn();
 			setGetUsageDashboardCallback = vi.fn();
 			setGetAchievementsCallback = vi.fn();
 			setGenerateDirectorNotesSynopsisCallback = vi.fn();
@@ -440,6 +444,62 @@ describe('web-server/web-server-factory', () => {
 
 			// Check that the server was created with custom port
 			expect((server as any).port).toBe(9999);
+		});
+
+		describe('persistent web link port', () => {
+			function settings(values: Record<string, unknown>) {
+				vi.mocked(mockSettingsStore.get).mockImplementation((key: string, defaultValue?: any) =>
+					key in values ? values[key] : defaultValue
+				);
+			}
+
+			it('binds the Live Mode port it held last time, so the URL survives a restart', () => {
+				settings({ persistentWebLink: true, webInterfaceLastPort: 51234 });
+
+				const server = createWebServerFactory(deps)({ lanAccess: true });
+
+				expect((server as any).port).toBe(51234);
+			});
+
+			it('keeps the loopback CLI server on a random port', () => {
+				settings({ persistentWebLink: true, webInterfaceLastPort: 51234 });
+
+				const server = createWebServerFactory(deps)();
+
+				expect((server as any).port).toBe(0);
+			});
+
+			it('uses a random port when the link is not persistent', () => {
+				settings({ persistentWebLink: false, webInterfaceLastPort: 51234 });
+
+				const server = createWebServerFactory(deps)({ lanAccess: true });
+
+				expect((server as any).port).toBe(0);
+			});
+
+			it('lets a custom port win over the remembered one', () => {
+				settings({
+					persistentWebLink: true,
+					webInterfaceLastPort: 51234,
+					webInterfaceUseCustomPort: true,
+					webInterfaceCustomPort: 9999,
+				});
+
+				const server = createWebServerFactory(deps)({ lanAccess: true });
+
+				expect((server as any).port).toBe(9999);
+			});
+
+			it.each([null, 0, -1, 70000, 1.5, '51234'])(
+				'ignores a remembered port that cannot be bound (%s)',
+				(lastPort) => {
+					settings({ persistentWebLink: true, webInterfaceLastPort: lastPort });
+
+					const server = createWebServerFactory(deps)({ lanAccess: true });
+
+					expect((server as any).port).toBe(0);
+				}
+			);
 		});
 
 		it('should not pass security token when persistentWebLink is false', () => {
@@ -1846,6 +1906,35 @@ describe('web-server/web-server-factory', () => {
 	describe('Cue subscription callbacks', () => {
 		// Regression: previously this callback forwarded the request to the
 		// renderer via `remote:getCueSubscriptions` and waited 30 s for a
+		it('registers getCueStatus callback returning engine status and leaseBlockedReason', async () => {
+			const getCueStatus = vi.fn().mockReturnValue({
+				enabled: false,
+				leaseBlockedReason: 'Cue engine lease is held by another Maestro process (pid 42)',
+			});
+
+			const createWebServer = createWebServerFactory({ ...deps, getCueStatus });
+			const server = createWebServer() as any;
+
+			expect(server.setGetCueStatusCallback).toHaveBeenCalledTimes(1);
+			const callback = server.setGetCueStatusCallback.mock.calls[0][0];
+			await expect(callback()).resolves.toEqual({
+				enabled: false,
+				leaseBlockedReason: 'Cue engine lease is held by another Maestro process (pid 42)',
+			});
+			expect(getCueStatus).toHaveBeenCalledTimes(1);
+		});
+
+		it('falls back to { enabled: false, leaseBlockedReason: null } when getCueStatus is absent', async () => {
+			const createWebServer = createWebServerFactory({ ...deps });
+			const server = createWebServer() as any;
+
+			const callback = server.setGetCueStatusCallback.mock.calls[0][0];
+			await expect(callback()).resolves.toEqual({
+				enabled: false,
+				leaseBlockedReason: null,
+			});
+		});
+
 		// response, but no renderer handler existed. Every `maestro-cli cue
 		// list` call timed out. Now it must call the injected graph-data
 		// dependency directly and flatten the result.

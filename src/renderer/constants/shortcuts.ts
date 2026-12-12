@@ -98,6 +98,16 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Toggle Edit/Preview',
 		keys: ['Meta', 'e'],
 	},
+	// Ships unbound. It used to ride Cmd+E (toggleMarkdownMode), which was too
+	// easy to hit by accident in the chat and not obvious to undo. The eye /
+	// page button on every message still toggles it; bind a chord in
+	// Settings -> Shortcuts to get a key back. toggleMarkdownMode keeps Cmd+E
+	// for File Preview, Auto Run, and the other edit/preview surfaces.
+	toggleChatRawText: {
+		id: 'toggleChatRawText',
+		label: 'Toggle Chat Plain Text / Formatted',
+		keys: [],
+	},
 	toggleAutoRunExpanded: {
 		id: 'toggleAutoRunExpanded',
 		label: 'Auto Run Expanded Preview',
@@ -139,6 +149,10 @@ export const DEFAULT_SHORTCUTS = {
 		keys: ['Alt', 'Meta', 'p'],
 	},
 	usageDashboard: { id: 'usageDashboard', label: 'Usage Dashboard', keys: ['Alt', 'Meta', 'u'] },
+	// Unbound by default: every free Alt+Meta / Meta+Shift letter near it is a
+	// chord someone already uses. Listing it here is what puts it in Settings ->
+	// Shortcuts, the help sheet, and Cmd+K, so it can be bound.
+	switchAccount: { id: 'switchAccount', label: 'Switch Provider Account', keys: [] },
 	executionQueue: {
 		id: 'executionQueue',
 		label: 'View Execution Queue',
@@ -194,6 +208,13 @@ export const DEFAULT_SHORTCUTS = {
 		id: 'openCue',
 		label: 'Maestro Cue',
 		keys: ['Alt', 'q'],
+	},
+	// S for Safety. Opt+Cmd+Shift+S avoids bare Opt+letter text entry on macOS
+	// and avoids Cmd+Shift+S (Toggle Tab Star) and Opt+Cmd+S (Snooze Tab).
+	openCueSafety: {
+		id: 'openCueSafety',
+		label: 'Maestro Cue Safety & Overrides',
+		keys: ['Alt', 'Meta', 'Shift', 's'],
 	},
 	// Ctrl+Cmd, not Opt+Cmd: Opt+Cmd+H is the macOS "Hide Others" chord.
 	computerHistory: {
@@ -320,6 +341,18 @@ export const DEFAULT_SHORTCUTS = {
 		id: 'searchAllTabs',
 		label: "Search Messages (This Agent's Tabs)",
 		keys: ['Alt', 'Meta', 'f'],
+	},
+	// Recall (Encore). Opt+Cmd+A, "A" for all agents: it sits in the same
+	// modifier pair as Opt+Cmd+F, which searches this agent's tabs.
+	//
+	// NOT Cmd+Shift+/. macOS binds that chord to "Show Help menu" (symbolic hotkey
+	// 98, on by default), and Chromium never hands a system-reserved hotkey to the
+	// web contents: the keydown reaches neither `before-input-event` nor the
+	// renderer, so the binding was dead on every Mac that kept the default.
+	recall: {
+		id: 'recall',
+		label: 'Recall: Search All Agents',
+		keys: ['Alt', 'Meta', 'a'],
 	},
 	editClipboardImage: {
 		id: 'editClipboardImage',
@@ -474,6 +507,7 @@ export const DEFAULT_SHORTCUTS = {
 		keys: [],
 	},
 	didYouKnow: { id: 'didYouKnow', label: 'Did You Know?', keys: [] },
+	linkFederationStation: { id: 'linkFederationStation', label: 'Link Station', keys: [] },
 	clearAllNotifications: {
 		id: 'clearAllNotifications',
 		label: 'Clear All Notifications',

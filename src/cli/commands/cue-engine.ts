@@ -16,6 +16,8 @@
  * `status` reports that port from the lock file.
  */
 
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import {
 	describeCueEngineLockHolder,
 	isCueEngineLockInForeignPidNamespace,
@@ -58,8 +60,14 @@ import {
 } from '../../shared/cue/readiness';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { humanizeDuration } from '../../shared/duration';
+import {
+	enforceConfigPolicyWithInlineFlags,
+	type InlineCuePolicyOptions,
+} from '../services/cue-policy-cli';
+import { withMaestroClient } from '../services/maestro-client';
+import { exitIfMaestroNotRunning, failCommand } from '../services/session-command';
 
-export interface CueEngineStartOptions {
+export interface CueEngineStartOptions extends InlineCuePolicyOptions {
 	json?: boolean;
 	/**
 	 * Refuse to start, before the lock or any trigger is armed, when the
@@ -233,11 +241,41 @@ export async function cueEngineStart(options: CueEngineStartOptions = {}): Promi
 	// handed, so refuse a missing one first.
 	requireDataDirOrExit({ json: options.json, log });
 	// Fail fast on a bad --notify-webhook, with our own message: commander's
-	// would quote the raw value, credentials and all.
+	// would quote the raw value, credentials and all. Derive the outbound
+	// webhook target waiver once so both URL parsing and pinned delivery honor
+	// an active `cue.risk.outbound-webhook-target` waiver (and stay blocked without one).
 	let webhookTarget: ReturnType<typeof parseNotifyWebhookUrl> | undefined;
+	let allowPrivateNotifyWebhookTargets = false;
 	if (options.notifyWebhook !== undefined) {
 		try {
-			webhookTarget = parseNotifyWebhookUrl(options.notifyWebhook);
+			let parsedOrigin: string | undefined;
+			try {
+				parsedOrigin = new URL(options.notifyWebhook).origin;
+			} catch {
+				parsedOrigin = undefined;
+			}
+			const { createCuePolicyServiceForDataDir } =
+				await import('../../main/cue/policy/cue-policy-runtime');
+			const handle = await createCuePolicyServiceForDataDir({ dataDir: dataDir.dir });
+			try {
+				const decision = await handle.service.evaluateAction({
+					policyId: 'cue.risk.outbound-webhook-target',
+					actorSurface: 'standalone-engine',
+					chokePoint: 'config-load',
+					...(parsedOrigin ? { targetOrigin: parsedOrigin } : {}),
+				});
+				allowPrivateNotifyWebhookTargets = decision.allowed;
+			} finally {
+				await handle.dispose();
+			}
+		} catch {
+			allowPrivateNotifyWebhookTargets = false;
+		}
+		try {
+			webhookTarget = parseNotifyWebhookUrl(options.notifyWebhook, {
+				allowPrivateTargets: allowPrivateNotifyWebhookTargets,
+				allowInsecureBasicAuth: allowPrivateNotifyWebhookTargets,
+			});
 		} catch (err) {
 			const message = (err as Error).message;
 			if (options.json) {
@@ -252,6 +290,40 @@ export async function cueEngineStart(options: CueEngineStartOptions = {}): Promi
 	}
 	log('info', `Data directory: ${dataDir.dir} (from ${describeDataDirSource(dataDir.source)})`);
 	await requireSqliteOrExit(options, log);
+
+	// Policy pre-flight across every live session's cue.yaml before arming any
+	// trigger or acquiring the lock (fails closed with ExitCode.PolicyBlocked = 6
+	// unless waived or satisfied by explicit inline --override / --acknowledge-risk).
+	const seenProjectRoots = new Set<string>();
+	for (const session of readLiveSessions()) {
+		if (!session.projectRoot || seenProjectRoots.has(session.projectRoot)) continue;
+		seenProjectRoots.add(session.projectRoot);
+		const candidates = [
+			path.join(session.projectRoot, '.maestro', 'cue.yaml'),
+			path.join(session.projectRoot, 'maestro-cue.yaml'),
+		];
+		const configPath = candidates.find((p) => fs.existsSync(p));
+		if (!configPath) continue;
+		let yamlText: string;
+		try {
+			yamlText = fs.readFileSync(configPath, 'utf8');
+		} catch {
+			continue;
+		}
+		await enforceConfigPolicyWithInlineFlags(
+			{
+				yamlText,
+				projectRoot: session.projectRoot,
+				chokePoint: 'config-load',
+			},
+			{
+				...options,
+				dataDir: dataDir.dir,
+				actorSurface: 'standalone-engine',
+				forceOffline: true,
+			}
+		);
+	}
 
 	// Readiness, before the lock, the trigger inbox or any trigger is armed.
 	// Always computed (a server's status endpoint reports it); only
@@ -300,7 +372,11 @@ export async function cueEngineStart(options: CueEngineStartOptions = {}): Promi
 	}
 
 	const webhook = webhookTarget
-		? createCueNotifyWebhook({ target: webhookTarget, onLog: log })
+		? createCueNotifyWebhook({
+				target: webhookTarget,
+				onLog: log,
+				allowPrivateTargets: allowPrivateNotifyWebhookTargets,
+			})
 		: null;
 	if (webhook) log('info', `Notify webhook: ${webhook.display}`);
 
@@ -732,4 +808,57 @@ export async function cueEngineInspect(options: CueEngineInspectOptions = {}): P
 			console.log(`      ! ${warning}`);
 		}
 	}
+}
+
+export interface CueEngineToggleOptions {
+	dataDir?: string;
+	json?: boolean;
+}
+
+async function toggleDesktopCueEngine(
+	enable: boolean,
+	options: CueEngineToggleOptions
+): Promise<void> {
+	if (options.dataDir !== undefined) {
+		applyDataDirOption(options.dataDir);
+		requireDataDirOrExit({ json: options.json });
+	}
+	const action = enable ? 'cue_engine_enable' : 'cue_engine_disable';
+	let data: { enabled: boolean };
+	try {
+		const response = await withMaestroClient((client) =>
+			client.sendCommand<{
+				type: string;
+				ok: boolean;
+				data?: { enabled: boolean };
+				error?: string;
+			}>({ type: action }, `${action}_result`, 15_000)
+		);
+		if (!response.ok) {
+			failCommand(
+				response.error || `Failed to ${enable ? 'enable' : 'disable'} the Cue engine`,
+				options.json
+			);
+		}
+		data = response.data ?? { enabled: enable };
+	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json });
+		failCommand(error instanceof Error ? error.message : String(error), options.json);
+	}
+
+	if (options.json) {
+		console.log(JSON.stringify({ ok: true, enabled: data.enabled }, null, 2));
+		return;
+	}
+	console.log(`Cue engine ${data.enabled ? 'enabled' : 'disabled'}.`);
+}
+
+/** `maestro-cli cue engine enable [--json]` - desktop-connected Cue engine start toggle. */
+export async function cueEngineEnable(options: CueEngineToggleOptions): Promise<void> {
+	return toggleDesktopCueEngine(true, options);
+}
+
+/** `maestro-cli cue engine disable [--json]` - desktop-connected Cue engine stop toggle. */
+export async function cueEngineDisable(options: CueEngineToggleOptions): Promise<void> {
+	return toggleDesktopCueEngine(false, options);
 }

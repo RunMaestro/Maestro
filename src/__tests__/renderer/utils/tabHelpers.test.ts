@@ -7542,6 +7542,17 @@ describe('isAwaitingComeHome (a moved agent on its way home)', () => {
 		expect(isQueuedItemTargetBusy(session, { tabId: session.activeTabId })).toBe(false);
 	});
 
+	it('holds a station queue while hosting is off without treating the station as coming home', () => {
+		const session = createMockSession({ liftedTo: { ...liftedTo, stationRemoteId: 'r1' } });
+		const target = { tabId: session.activeTabId };
+		useSettingsStore.setState({ federationHostedAgents: false });
+		expect(isAwaitingComeHome(session)).toBe(false);
+		expect(isQueuedItemTargetBusy(session, target)).toBe(true);
+
+		useSettingsStore.setState({ federationHostedAgents: true });
+		expect(isQueuedItemTargetBusy(session, target)).toBe(false);
+	});
+
 	it('holds nothing for an agent that is home', () => {
 		expect(isAwaitingComeHome(createMockSession())).toBe(false);
 	});

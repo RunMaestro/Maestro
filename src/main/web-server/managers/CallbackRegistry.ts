@@ -43,7 +43,9 @@ import type {
 	StarTabCallback,
 	SnoozeCommandCallback,
 	ClosedTabCommandCallback,
+	RecallCommandCallback,
 	MessagePinCommandCallback,
+	AccountCommandCallback,
 	AutoRunSteeringCommandCallback,
 	DiffReviewCommandCallback,
 	WindowCommandCallback,
@@ -136,6 +138,7 @@ import type {
 	CreateWorktreeSessionCallback,
 	CreateSessionConfig,
 	DeleteSessionCallback,
+	DeleteSessionResult,
 	RenameSessionCallback,
 	UpdateSessionCwdCallback,
 	UpdateSessionSshCallback,
@@ -169,10 +172,13 @@ import type {
 	GroupChatState,
 	TabContextOpCallback,
 	CreateGistCallback,
+	CueEngineStatusInfo,
+	GetCueStatusCallback,
 	GetCueSubscriptionsCallback,
 	ToggleCueSubscriptionCallback,
 	GetCueActivityCallback,
 	TriggerCueSubscriptionCallback,
+	CueParityActionCallback,
 	CueSubscriptionInfo,
 	CueActivityEntry,
 	GetAchievementsCallback,
@@ -205,11 +211,16 @@ import type {
 	ClosedTabCommandRequest,
 	ClosedTabCommandResult,
 } from '../../../shared/closedTabCommands';
+import type { RecallCommandRequest, RecallCommandResult } from '../../../shared/recallCommands';
 import type {
 	MessagePinCommandRequest,
 	MessagePinCommandResult,
 } from '../../../shared/messagePinCommands';
 import type { TabContextOpRequest, TabContextOpResult } from '../../../shared/tabContextOps';
+import type {
+	AccountCommandRequest,
+	AccountCommandResult,
+} from '../../../shared/agentAccountCommands';
 import type {
 	SteeringCommandRequest,
 	SteeringCommandResult,
@@ -262,7 +273,9 @@ export interface WebServerCallbacks {
 	starTab: StarTabCallback | null;
 	snoozeCommand: SnoozeCommandCallback | null;
 	closedTabCommand: ClosedTabCommandCallback | null;
+	recallCommand: RecallCommandCallback | null;
 	messagePinCommand: MessagePinCommandCallback | null;
+	accountCommand: AccountCommandCallback | null;
 	autoRunSteeringCommand: AutoRunSteeringCommandCallback | null;
 	diffReviewCommand: DiffReviewCommandCallback | null;
 	windowCommand: WindowCommandCallback | null;
@@ -348,10 +361,12 @@ export interface WebServerCallbacks {
 	groupChatWorkflow: GroupChatWorkflowCallback | null;
 	tabContextOp: TabContextOpCallback | null;
 	createGist: CreateGistCallback | null;
+	getCueStatus: GetCueStatusCallback | null;
 	getCueSubscriptions: GetCueSubscriptionsCallback | null;
 	toggleCueSubscription: ToggleCueSubscriptionCallback | null;
 	getCueActivity: GetCueActivityCallback | null;
 	triggerCueSubscription: TriggerCueSubscriptionCallback | null;
+	cueParityAction: CueParityActionCallback | null;
 	getAchievements: GetAchievementsCallback | null;
 	generateDirectorNotesSynopsis: GenerateDirectorNotesSynopsisCallback | null;
 	notifyToast: NotifyToastCallback | null;
@@ -390,7 +405,9 @@ export class CallbackRegistry {
 		starTab: null,
 		snoozeCommand: null,
 		closedTabCommand: null,
+		recallCommand: null,
 		messagePinCommand: null,
+		accountCommand: null,
 		autoRunSteeringCommand: null,
 		diffReviewCommand: null,
 		windowCommand: null,
@@ -474,10 +491,12 @@ export class CallbackRegistry {
 		groupChatWorkflow: null,
 		tabContextOp: null,
 		createGist: null,
+		getCueStatus: null,
 		getCueSubscriptions: null,
 		toggleCueSubscription: null,
 		getCueActivity: null,
 		triggerCueSubscription: null,
+		cueParityAction: null,
 		getAchievements: null,
 		generateDirectorNotesSynopsis: null,
 		notifyToast: null,
@@ -498,8 +517,8 @@ export class CallbackRegistry {
 
 	// ============ Getter Methods ============
 
-	getSessions(): ReturnType<GetSessionsCallback> | [] {
-		return this.callbacks.getSessions?.() ?? [];
+	getSessions(hostRoster?: boolean): ReturnType<GetSessionsCallback> | [] {
+		return this.callbacks.getSessions?.(hostRoster) ?? [];
 	}
 
 	getSessionDetail(sessionId: string, tabId?: string): ReturnType<GetSessionDetailCallback> | null {
@@ -618,6 +637,13 @@ export class CallbackRegistry {
 		return this.callbacks.starTab(sessionId, tabId, starred);
 	}
 
+	async accountCommand(request: AccountCommandRequest): Promise<AccountCommandResult> {
+		if (!this.callbacks.accountCommand) {
+			return { success: false, error: 'Account switching is not configured' };
+		}
+		return this.callbacks.accountCommand(request);
+	}
+
 	async snoozeCommand(request: SnoozeCommandRequest): Promise<SnoozeCommandResult> {
 		if (!this.callbacks.snoozeCommand) {
 			return { success: false, error: 'Snooze is not configured' };
@@ -630,6 +656,13 @@ export class CallbackRegistry {
 			return { success: false, error: 'Reopening closed tabs is not configured' };
 		}
 		return this.callbacks.closedTabCommand(request);
+	}
+
+	async recallCommand(request: RecallCommandRequest): Promise<RecallCommandResult> {
+		if (!this.callbacks.recallCommand) {
+			return { success: false, error: 'Recall is not configured' };
+		}
+		return this.callbacks.recallCommand(request);
 	}
 
 	async messagePinCommand(request: MessagePinCommandRequest): Promise<MessagePinCommandResult> {
@@ -1147,8 +1180,9 @@ export class CallbackRegistry {
 		return this.callbacks.createWorktreeSession(parentSessionId, config, background);
 	}
 
-	async deleteSession(sessionId: string): Promise<boolean> {
-		if (!this.callbacks.deleteSession) return false;
+	async deleteSession(sessionId: string): Promise<DeleteSessionResult> {
+		if (!this.callbacks.deleteSession)
+			return { success: false, error: 'Session deletion not configured' };
 		return this.callbacks.deleteSession(sessionId);
 	}
 
@@ -1306,6 +1340,13 @@ export class CallbackRegistry {
 		return this.callbacks.createGist(sessionId, description, isPublic, agentSessionId);
 	}
 
+	async getCueStatus(): Promise<CueEngineStatusInfo> {
+		if (!this.callbacks.getCueStatus) {
+			return { enabled: false, leaseBlockedReason: null };
+		}
+		return this.callbacks.getCueStatus();
+	}
+
 	async getCueSubscriptions(sessionId?: string): Promise<CueSubscriptionInfo[]> {
 		if (!this.callbacks.getCueSubscriptions) return [];
 		return this.callbacks.getCueSubscriptions(sessionId);
@@ -1328,6 +1369,17 @@ export class CallbackRegistry {
 	): Promise<boolean> {
 		if (!this.callbacks.triggerCueSubscription) return false;
 		return this.callbacks.triggerCueSubscription(subscriptionName, prompt, sourceAgentId);
+	}
+
+	async cueParityAction(
+		action: string,
+		payload: Record<string, unknown>,
+		actor: { cli: boolean; clientId?: string }
+	): Promise<unknown> {
+		if (!this.callbacks.cueParityAction) {
+			throw new Error('Cue parity actions are not available');
+		}
+		return this.callbacks.cueParityAction(action, payload, actor);
 	}
 
 	async getAchievements(): Promise<AchievementData[]> {
@@ -1509,12 +1561,20 @@ export class CallbackRegistry {
 		this.callbacks.starTab = callback;
 	}
 
+	setAccountCommandCallback(callback: AccountCommandCallback): void {
+		this.callbacks.accountCommand = callback;
+	}
+
 	setSnoozeCommandCallback(callback: SnoozeCommandCallback): void {
 		this.callbacks.snoozeCommand = callback;
 	}
 
 	setClosedTabCommandCallback(callback: ClosedTabCommandCallback): void {
 		this.callbacks.closedTabCommand = callback;
+	}
+
+	setRecallCommandCallback(callback: RecallCommandCallback): void {
+		this.callbacks.recallCommand = callback;
 	}
 
 	setMessagePinCommandCallback(callback: MessagePinCommandCallback): void {
@@ -1849,6 +1909,10 @@ export class CallbackRegistry {
 		this.callbacks.createGist = callback;
 	}
 
+	setGetCueStatusCallback(callback: GetCueStatusCallback): void {
+		this.callbacks.getCueStatus = callback;
+	}
+
 	setGetCueSubscriptionsCallback(callback: GetCueSubscriptionsCallback): void {
 		this.callbacks.getCueSubscriptions = callback;
 	}
@@ -1863,6 +1927,10 @@ export class CallbackRegistry {
 
 	setTriggerCueSubscriptionCallback(callback: TriggerCueSubscriptionCallback): void {
 		this.callbacks.triggerCueSubscription = callback;
+	}
+
+	setCueParityActionCallback(callback: CueParityActionCallback): void {
+		this.callbacks.cueParityAction = callback;
 	}
 
 	setGetAchievementsCallback(callback: GetAchievementsCallback): void {

@@ -23,6 +23,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { isRateLimitErrorRow, terminalApiErrorTag } from './api-error-row';
+import { withEnvApiKeyHelper } from './api-key-helper';
 import { parseArgs, type ParsedArgs } from './args';
 import { diagnoseApiUsageBilling } from './billing-mode';
 import { buildChildEnv } from './child-env';
@@ -40,7 +41,9 @@ import { isRowFromBeforeRun, provesTurnStarted, rowTimestampMs } from './turn-st
 import { collectAssistantText, ReplyText } from './reply-text';
 import {
 	discoverSessionId,
+	findForkedSession,
 	findLatestSessionId,
+	isForkedFromRow,
 	noConversationFoundMessage,
 	sessionTranscriptPath,
 } from './session-watcher';
@@ -85,6 +88,7 @@ import { hasBlockOfType, SubagentStream, SubagentWatcher } from './subagent-watc
 import { initModelFromEntry, lastModelAttachment, resolveInitModel } from './init-model';
 import { parseUsage } from './usage-parser';
 import { VERSION } from './package-info';
+import { loadDialogRules } from './harness-rules';
 
 // Watchdog tick. Cheap; the real budget lives in args.maxWaitSeconds.
 const WATCHDOG_INTERVAL_MS = 1000;
@@ -360,6 +364,9 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		passThroughArgs.push('--session-id', freshSessionId);
 	}
 
+	// The dialogs this run answers: built-ins plus a handed-over pack (harness-rules.ts).
+	const dialogRules = loadDialogRules(binPath);
+	emitter.setHarnessRulesSerial(dialogRules.serial);
 	const childEnv = buildChildEnv();
 	// Steering has to READ the screen before it types (see TuiDriver.inject), and
 	// the check needs a replayed grid, which only the raw stream can produce - the
@@ -369,11 +376,12 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	const steeringEnabled = !!process.env[STEERING_SOCKET_ENV_VAR]?.trim();
 	const driver = new TuiDriver({
 		binPath,
-		args: passThroughArgs,
+		args: withEnvApiKeyHelper(passThroughArgs, childEnv),
 		cwd,
 		env: childEnv,
 		captureScreen: steeringEnabled,
 		readyTimeoutMs: args.readyTimeoutSeconds * 1000,
+		dialogRules: dialogRules.rules,
 	});
 
 	// A turn on API Usage Billing still completes, so nothing downstream would
@@ -385,6 +393,13 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		process.stderr.write(
 			`maestro-p: warning: ${diagnosis.reason} This turn is billed as per-token API credit, not plan quota.\n`
 		);
+	});
+
+	// When the driver carried a resumed conversation to the signed-in account (see
+	// findForkedSession), claude runs the turn in a copy, not the resumed transcript.
+	let accountSwitchAnsweredAt: number | null = null;
+	driver.on('account-switch-accepted', () => {
+		accountSwitchAnsweredAt ??= Date.now();
 	});
 
 	if (args.streamThinking) {
@@ -1314,18 +1329,52 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		// Resume path: the JSONL already exists from the prior turn(s); tail
 		// from EOF so we don't replay history to stdout. The wait-for-ready
 		// step ensures the TUI is accepting input before we send our reply.
-		const jsonlPath = sessionTranscriptPath(configDir, cwd, resumeSessionId);
+		let sessionId = resumeSessionId;
+		let jsonlPath = sessionTranscriptPath(configDir, cwd, resumeSessionId);
 		tailer = new JsonlTailer({ path: jsonlPath, skipExisting: true });
 		tailer.on('entry', handleEntry);
 		tailer.on('parse-error', handleParseError);
 		await tailer.start();
 		await waitForEvent(driver, 'ready');
 		if (finalized) return settled();
+		if (accountSwitchAnsweredAt !== null) {
+			// The copy is on disk by the time the editor shows ("Copied to ..."
+			// paints first), so this finds it at once; the timeout covers a slow disk.
+			const fork = await findForkedSession({
+				configDir,
+				cwd,
+				fromSessionId: resumeSessionId,
+				since: accountSwitchAnsweredAt,
+			});
+			if (finalized) return settled();
+			if (fork) {
+				const resumedId = resumeSessionId;
+				tailer.stop();
+				sessionId = fork.sessionId;
+				jsonlPath = fork.jsonlPath;
+				resolvedSessionId = fork.sessionId;
+				emitter.setCopiedFromSessionId(resumedId);
+				tailer = new JsonlTailer({ path: jsonlPath, skipExisting: true });
+				// A copied row still landing is history, not this turn's output.
+				tailer.on('entry', (entry: unknown) => {
+					if (!isForkedFromRow(entry, resumedId)) handleEntry(entry);
+				});
+				tailer.on('parse-error', handleParseError);
+				await tailer.start();
+				process.stderr.write(
+					`maestro-p: claude copied session ${resumedId} to ${fork.sessionId} for the signed-in account; following the copy.\n`
+				);
+			} else {
+				process.stderr.write(
+					`maestro-p: the account-switch dialog was answered but no copy of session ${resumeSessionId} appeared; still tailing it.\n`
+				);
+			}
+		}
 		resumedModel = lastModelAttachment(jsonlPath);
 		costBaseline = readLastClaudeCostState(jsonlPath) ?? null;
 		watchSubagents(jsonlPath);
-		armInit(resumeSessionId);
-		watchRotatedSession(resumeSessionId, Date.now());
+		armInit(sessionId);
+		watchRotatedSession(sessionId, Date.now());
 		// Await the whole paced prompt before the resubmit loop can press Enter.
 		await driver.send(prompt);
 		if (finalized) return settled();
@@ -1452,12 +1501,14 @@ async function statusMode(args: ParsedArgs): Promise<never> {
 	const configDir = resolveConfigDir();
 	const binPath = resolveBinPath();
 
+	const dialogRules = loadDialogRules(binPath);
 	const childEnv = buildChildEnv();
 	const driver = new TuiDriver({
 		binPath,
 		args: args.passThroughArgs,
 		cwd,
 		env: childEnv,
+		dialogRules: dialogRules.rules,
 		// Parse the /usage panel from the full raw screen, not the `\n`-delimited
 		// 'line' events: heavier panels paint via cursor-addressing with no line
 		// feeds, so the 'line' stream is empty and the content would be lost.

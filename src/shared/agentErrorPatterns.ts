@@ -515,6 +515,21 @@ const CODEX_ERROR_PATTERNS: AgentErrorPatterns = {
 			recoverable: true,
 		},
 		{
+			// ChatGPT sign-in whose refresh token died. Codex says "log out and sign
+			// in again"; an API key has nothing to do with it.
+			pattern: /refresh token (?:has )?expired|could not be refreshed/i,
+			message: 'Codex sign-in expired. Run `codex login` again on the machine this agent runs on.',
+			recoverable: true,
+		},
+		{
+			// The request went out with no credentials at all: Codex is signed out
+			// (or the sign-in was cleared) on the machine that ran the turn. These
+			// precede the bare /unauthorized/ so the message names the real fix.
+			pattern: /missing bearer or basic authentication|workspace routing discovery unauthorized/i,
+			message: 'Codex is not signed in on the machine this agent runs on. Run `codex login` there.',
+			recoverable: true,
+		},
+		{
 			pattern: /unauthorized/i,
 			message: 'Unauthorized access. Please check your API key.',
 			recoverable: true,
@@ -1688,6 +1703,15 @@ const ANTIGRAVITY_ERROR_PATTERNS: AgentErrorPatterns = {
 		{
 			pattern: /panic:|unexpected error/i,
 			message: 'The Antigravity CLI crashed unexpectedly.',
+			recoverable: true,
+		},
+		{
+			// agy's whole answer to SIGINT or SIGTERM (verified 1.5.25): a result with
+			// `error: "interrupted"` and `error: interrupted` on stderr. A Stop the user
+			// pressed is never reported, so this is a kill from outside Maestro's Stop.
+			// Anchored to the whole line so prose that mentions an interruption is not it.
+			pattern: /^\s*(?:error:\s*)?interrupted\s*$/im,
+			message: 'Antigravity was interrupted before it finished. Please send your message again.',
 			recoverable: true,
 		},
 	],

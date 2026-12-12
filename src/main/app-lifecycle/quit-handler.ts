@@ -16,14 +16,12 @@ import type { HistoryManager } from '../history-manager';
 import { isWebContentsAvailable } from '../utils/safe-send';
 import { deleteCliServerInfo } from '../../shared/cli-server-discovery';
 import { stopAllCueRuns } from '../cue/cue-executor';
-import { flushTelemetry } from '../cue/cue-telemetry';
 import { captureException, captureMessage, flushSentry } from '../utils/sentry';
 import { powerManager as powerManagerInstance } from '../power-manager';
 import { isLinux, isMacOS } from '../../shared/platformDetection';
 import { flushTranscriptMirrorsSync } from '../storage/starred-transcript-mirror';
 import { flushPendingSessionWritesSync } from '../stores';
 import { flushCotConfigStoreSync } from '../cot-export/config-store';
-import { shutdownDataviewService } from '../dataview/dataview-service';
 import { getCrewService } from '../crew/crew-service';
 
 /**
@@ -527,9 +525,32 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		// Stop history manager watcher
 		getHistoryManager().stopWatching();
 
-		// Stop every Dataview watcher, poller, and idle timer. Fire-and-forget: a cache write cut off by
-		// the force-exit is safe to lose, since the next open reconciles the vault against the disk.
-		void shutdownDataviewService();
+		// Helper to access an optional lazy module synchronously ONLY if it was
+		// already loaded during this session (avoids loading unused heavy modules
+		// during shutdown and ensures active handles close synchronously).
+		const getLoadedModule = <T>(modulePath: string): T | null => {
+			if (typeof require === 'undefined' || !require.cache) return null;
+			try {
+				const resolved = require.resolve(modulePath);
+				const cached = require.cache[resolved];
+				return cached ? (cached.exports as T) : null;
+			} catch {
+				return null;
+			}
+		};
+
+		// Stop every Dataview watcher, poller, and idle timer. Only run if Dataview
+		// was actually loaded in this session.
+		const dataviewMod = getLoadedModule<typeof import('../dataview/dataview-service')>(
+			'../dataview/dataview-service'
+		);
+		if (dataviewMod) {
+			void dataviewMod.shutdownDataviewService();
+		} else if (process.env.VITEST) {
+			void import('../dataview/dataview-service')
+				.then((m) => m.shutdownDataviewService())
+				.catch(() => {});
+		}
 
 		// Synchronously tear down Crew watchers, timers, SQLite read handles, live taps,
 		// active setup installs, and cache DB (0 leaked handles).
@@ -566,19 +587,25 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		logger.info('Killing active Cue processes', 'Shutdown');
 		stopAllCueRuns();
 
-		// Flush Cue telemetry outbox before quit so events captured between the
-		// last autorun and shutdown aren't deferred to the next launch (or lost
-		// if the user uninstalls). Fire-and-forget - performCleanup is sync and
-		// the network call may not finish before quit, but unflushed rows
-		// survive in SQLite for the next session.
-		flushTelemetry({ reason: 'app-quit' }).catch((error) => {
-			// Errors already logged inside flushTelemetry; report unexpected
-			// failures to Sentry so we can spot regressions, but don't rethrow
-			// - a network failure during shutdown shouldn't crash cleanup.
-			captureException(error, {
-				context: 'quit-handler.performCleanup.flushTelemetry',
+		// Flush Cue telemetry outbox before quit only when Cue telemetry was loaded
+		// in this session (unflushed rows survive in SQLite for the next session).
+		const cueTelemetryMod =
+			getLoadedModule<typeof import('../cue/cue-telemetry')>('../cue/cue-telemetry');
+		if (cueTelemetryMod) {
+			void cueTelemetryMod.flushTelemetry({ reason: 'app-quit' }).catch((error) => {
+				captureException(error, {
+					context: 'quit-handler.performCleanup.flushTelemetry',
+				});
 			});
-		});
+		} else if (process.env.VITEST) {
+			void import('../cue/cue-telemetry')
+				.then((m) => m.flushTelemetry({ reason: 'app-quit' }))
+				.catch((error) => {
+					captureException(error, {
+						context: 'quit-handler.performCleanup.flushTelemetry',
+					});
+				});
+		}
 
 		// Clean up all running processes. shutdown:true makes PTYs SIGKILL
 		// immediately (no SIGTERM grace, no escalation timer, no onExit

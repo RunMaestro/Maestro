@@ -125,6 +125,11 @@ export interface RenameTabModalData {
 	initialName: string;
 }
 
+/** Switch Account modal data - which agent to switch. Defaults to the active agent. */
+export interface AccountSwitcherModalData {
+	sessionId?: string;
+}
+
 /**
  * Snooze tab modal data - what is being snoozed, how to label it, and what the
  * dialog may offer for it. Openers build this with `resolveSnoozeTarget()`
@@ -288,7 +293,14 @@ export interface CueModalData {
 	/** Tab the modal opens on. Values match `CueModalTab` in
 	 *  `components/CueModal/CueModalHeader.tsx` and the `cue` entry in
 	 *  `shared/uiSurfaces.ts`. */
-	initialTab?: 'dashboard' | 'scheduled' | 'pipeline' | 'pipeline-list' | 'activity' | 'backup';
+	initialTab?:
+		| 'dashboard'
+		| 'scheduled'
+		| 'pipeline'
+		| 'pipeline-list'
+		| 'activity'
+		| 'backup'
+		| 'safety';
 	/**
 	 * Agent to highlight and scroll to in the dashboard's session table.
 	 *
@@ -306,6 +318,8 @@ export interface CueModalData {
 	 * disambiguate.
 	 */
 	focusSessionId?: string;
+	/** Optional runtime escalation ID to focus in CueEscalationDrawer when deep-linking. */
+	escalationId?: string;
 }
 
 /** Cue YAML editor data */
@@ -423,14 +437,18 @@ export type ModalId =
 	| 'agentImport'
 	| 'moveToHost'
 	| 'addHostedAgent'
+	| 'linkStation'
 	| 'renameInstance'
 	| 'agentError'
 	| 'reauth'
+	| 'accountSwitcher'
 	| 'providerInstall'
 	// Quick Actions
 	| 'quickAction'
 	| 'tabSwitcher'
 	| 'crossTabSearch'
+	// Recall (Encore: recall) - message search across every agent
+	| 'recall'
 	| 'fuzzyFileSearch'
 	| 'promptComposer'
 	// Tab Management
@@ -639,6 +657,7 @@ export interface ModalDataMap {
 	wizardResume: WizardResumeModalData;
 	agentError: AgentErrorModalData;
 	reauth: ReauthModalData;
+	accountSwitcher: AccountSwitcherModalData;
 	providerInstall: ProviderInstallModalData;
 	deleteAgent: DeleteAgentModalData;
 	agentExport: AgentExportModalData;
@@ -1304,8 +1323,11 @@ export function getModalActions() {
 
 		// Maestro Cue Modal
 		setCueModalOpen: (open: boolean) => (open ? openModal('cueModal') : closeModal('cueModal')),
-		openCueModalWithTab: (tab: NonNullable<CueModalData['initialTab']>, focusSessionId?: string) =>
-			openModal('cueModal', { initialTab: tab, focusSessionId }),
+		openCueModalWithTab: (
+			tab: NonNullable<CueModalData['initialTab']>,
+			focusSessionId?: string,
+			escalationId?: string
+		) => openModal('cueModal', { initialTab: tab, focusSessionId, escalationId }),
 
 		// Maestro Cue YAML Editor (standalone, bypasses CueModal dashboard)
 		openCueYamlEditor: (sessionId: string, projectRoot: string) =>

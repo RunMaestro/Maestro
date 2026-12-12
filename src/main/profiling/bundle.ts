@@ -6,7 +6,7 @@
  */
 
 import fs from 'fs';
-import archiver from 'archiver';
+import type ArchiverModule from 'archiver';
 import { logger } from '../utils/logger';
 import type { ProfileMetadata } from './types';
 
@@ -85,6 +85,10 @@ export function writeProfileBundle(
 ): Promise<{ path: string; sizeBytes: number }> {
 	return new Promise((resolve, reject) => {
 		const output = fs.createWriteStream(outputPath);
+		const archiverMod = require('archiver') as typeof ArchiverModule & {
+			default?: typeof ArchiverModule;
+		};
+		const archiver = archiverMod.default ?? archiverMod;
 		const archive = archiver('zip', { zlib: { level: 9 } });
 
 		output.on('close', () => {

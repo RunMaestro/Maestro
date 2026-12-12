@@ -53,6 +53,7 @@ import { app, type BrowserWindow } from 'electron';
 import { tunnelManager } from '../tunnel-manager';
 import { HostPairingWindow } from '../lite/pairing/host-window';
 import { listenLan, listenTailnet } from '../lite/tailnet-listener';
+import { TAILNET_DEV_PORT, TAILNET_PORT } from '../lite/tailnet-origin';
 import { registerPairingRoutes } from '../lite/pairing/routes';
 
 import { registerLiteConnectionRoutes } from './routes/liteConnectionRoutes';
@@ -83,6 +84,7 @@ import {
 	isContentHashedAsset,
 	mayCacheAssetResponse,
 } from './asset-cache-policy';
+import { registerAssetCompression } from './asset-compression';
 import { webLoginPreHandler } from './auth/web-login-hook';
 import { registerLiteRoutes, type RemoteHostStatus } from './routes/liteRoutes';
 import { FileRoutes } from './routes/fileRoutes';
@@ -130,7 +132,9 @@ import type {
 	StarTabCallback,
 	SnoozeCommandCallback,
 	ClosedTabCommandCallback,
+	RecallCommandCallback,
 	MessagePinCommandCallback,
+	AccountCommandCallback,
 	AutoRunSteeringCommandCallback,
 	DiffReviewCommandCallback,
 	WindowCommandCallback,
@@ -225,10 +229,12 @@ import type {
 	GroupChatState,
 	TabContextOpCallback,
 	CreateGistCallback,
+	GetCueStatusCallback,
 	GetCueSubscriptionsCallback,
 	ToggleCueSubscriptionCallback,
 	TriggerCueSubscriptionCallback,
 	GetCueActivityCallback,
+	CueParityActionCallback,
 	CueActivityEntry,
 	CueSubscriptionInfo,
 	GetAchievementsCallback,
@@ -250,8 +256,10 @@ import type {
 } from './types';
 import type { SnoozeCommandRequest } from '../../shared/snoozeCommands';
 import type { ClosedTabCommandRequest } from '../../shared/closedTabCommands';
+import type { RecallCommandRequest } from '../../shared/recallCommands';
 import type { MessagePinCommandRequest } from '../../shared/messagePinCommands';
 import type { TabContextOpRequest } from '../../shared/tabContextOps';
+import type { AccountCommandRequest } from '../../shared/agentAccountCommands';
 import type { SteeringCommandRequest } from '../../shared/autoRunSteeringCommands';
 import type { DiffReviewCommandRequest } from '../../shared/diffReviewCommands';
 import type { WindowCommandRequest } from '../../shared/windowCommands';
@@ -287,23 +295,28 @@ export class WebServer {
 	private port: number;
 	private litePairing = new HostPairingWindow();
 	private getPairingParent: () => BrowserWindow | null = () => null;
+	private buildLitePairingOptions(status: { hostName: string; appVersion: string }) {
+		const isDev = !app.isPackaged;
+		return {
+			name: isDev ? `${status.hostName} (Dev)` : status.hostName,
+			appVersion: status.appVersion,
+			parent: this.getPairingParent,
+			backendPort: () => (this.lanAccess ? this.port : undefined),
+			listenTailnet: (address: string, port?: number) => listenTailnet(this.server, address, port),
+			listenLan: (address: string, port?: number) => listenLan(this.server, address, port),
+			preferredDirectPort: isDev ? TAILNET_DEV_PORT : TAILNET_PORT,
+			endpoints: () => {
+				const tunnel = tunnelManager.getStatus();
+				return tunnel.isRunning && tunnel.url ? [tunnel.url] : [];
+			},
+		};
+	}
 	/** Open the host owner's pairing controls using the running server's identity and scoped private listeners. */
 	async openLitePairing(parent: BrowserWindow): Promise<void> {
 		if (!this.isRunning || !this.getRemoteHostStatus)
 			throw new Error('Existing Maestro server must be running');
 		const status = await this.getRemoteHostStatus();
-		await this.litePairing.open(parent, status.instanceId, {
-			name: status.hostName,
-			appVersion: status.appVersion,
-			parent: this.getPairingParent,
-			backendPort: () => this.port,
-			listenTailnet: (address) => listenTailnet(this.server, address),
-			listenLan: (address) => listenLan(this.server, address),
-			endpoints: () => {
-				const tunnel = tunnelManager.getStatus();
-				return tunnel.isRunning && tunnel.url ? [tunnel.url] : [];
-			},
-		});
+		await this.litePairing.open(parent, status.instanceId, this.buildLitePairingOptions(status));
 	}
 	private isRunning: boolean = false;
 	private webClients: Map<string, WebClient> = new Map();
@@ -657,12 +670,20 @@ export class WebServer {
 		this.callbackRegistry.setStarTabCallback(callback);
 	}
 
+	setAccountCommandCallback(callback: AccountCommandCallback): void {
+		this.callbackRegistry.setAccountCommandCallback(callback);
+	}
+
 	setSnoozeCommandCallback(callback: SnoozeCommandCallback): void {
 		this.callbackRegistry.setSnoozeCommandCallback(callback);
 	}
 
 	setClosedTabCommandCallback(callback: ClosedTabCommandCallback): void {
 		this.callbackRegistry.setClosedTabCommandCallback(callback);
+	}
+
+	setRecallCommandCallback(callback: RecallCommandCallback): void {
+		this.callbackRegistry.setRecallCommandCallback(callback);
 	}
 
 	setMessagePinCommandCallback(callback: MessagePinCommandCallback): void {
@@ -1117,6 +1138,10 @@ export class WebServer {
 		this.callbackRegistry.setCreateGistCallback(callback);
 	}
 
+	setGetCueStatusCallback(callback: GetCueStatusCallback): void {
+		this.callbackRegistry.setGetCueStatusCallback(callback);
+	}
+
 	setGetCueSubscriptionsCallback(callback: GetCueSubscriptionsCallback): void {
 		this.callbackRegistry.setGetCueSubscriptionsCallback(callback);
 	}
@@ -1127,6 +1152,10 @@ export class WebServer {
 
 	setTriggerCueSubscriptionCallback(callback: TriggerCueSubscriptionCallback): void {
 		this.callbackRegistry.setTriggerCueSubscriptionCallback(callback);
+	}
+
+	setCueParityActionCallback(callback: CueParityActionCallback): void {
+		this.callbackRegistry.setCueParityActionCallback(callback);
 	}
 
 	setGetCueActivityCallback(callback: GetCueActivityCallback): void {
@@ -1248,8 +1277,17 @@ export class WebServer {
 		// (which closes with its own code). See auth/web-login-hook.ts.
 		this.server.addHook('preHandler', webLoginPreHandler(this.securityToken));
 
-		// Enable WebSocket support
-		await this.server.register(websocket);
+		// Enable WebSocket support with per-message deflate for large bridge JSON payloads.
+		// Disable context takeover to prevent cross-message context leakage and bound per-socket zlib memory.
+		await this.server.register(websocket, {
+			options: {
+				perMessageDeflate: {
+					threshold: 1024,
+					serverNoContextTakeover: true,
+					clientNoContextTakeover: true,
+				},
+			},
+		});
 
 		// Enable rate limiting for web interface endpoints to prevent abuse
 		await this.server.register(rateLimit, {
@@ -1305,8 +1343,9 @@ export class WebServer {
 			const wdAssets = path.join(this.webDesktopPath, 'assets');
 			if (existsSync(wdAssets)) {
 				const prefix = `/${this.securityToken}/desktop/assets/`;
-				// Encapsulated so the onSend hook below sees only this mount.
+				// Encapsulated so the onSend hooks below see only this mount.
 				await this.server.register(async (scope) => {
+					registerAssetCompression(scope);
 					// setHeaders runs before the file opens, so a failed open still
 					// carries the immutable header into its error response (#2158).
 					scope.addHook('onSend', async (_request, reply, payload) => {
@@ -1413,7 +1452,7 @@ export class WebServer {
 		// Setup WebSocket route callbacks and register route
 		this.wsRoute.setCallbacks({
 			isOriginAllowed: (origin, host) => this.isRequestOriginAllowed(origin, host),
-			getSessions: () => this.callbackRegistry.getSessions(),
+			getSessions: (hostRoster) => this.callbackRegistry.getSessions(hostRoster),
 			getTheme: () => this.callbackRegistry.getTheme(),
 			getBionifyReadingMode: () => this.callbackRegistry.getBionifyReadingMode(),
 			getCustomCommands: () => this.callbackRegistry.getCustomCommands(),
@@ -1441,18 +1480,29 @@ export class WebServer {
 			},
 			getBridgeEpoch: () => this.broadcastService.bridgeEpoch,
 			getBridgeSeq: () => this.broadcastService.getBridgeSeq(),
-			resumeBridgeClient: (epoch, lastSeq, subscribedSessionId, cli, queueChanges) =>
+			resumeBridgeClient: (
+				epoch,
+				lastSeq,
+				subscribedSessionId,
+				cli,
+				queueChanges,
+				bridgeClient,
+				sparseLifecycle
+			) =>
 				this.broadcastService.resumeBridgeClient(
 					epoch,
 					lastSeq,
 					subscribedSessionId,
 					cli,
-					queueChanges
+					queueChanges,
+					bridgeClient,
+					sparseLifecycle
 				),
 		});
 		this.wsRoute.registerRoute(this.server);
 		registerLiteConnectionRoutes(this.server, {
 			getHost: () => this.litePairing.host,
+			isHostTemporarilyUnavailable: () => this.litePairing.isTemporarilyUnavailable(),
 			webDesktopPath: this.webDesktopPath,
 			webAssetsPath: this.webAssetsPath,
 			apiRoutes: this.apiRoutes,
@@ -1547,8 +1597,12 @@ export class WebServer {
 				this.callbackRegistry.snoozeCommand(request),
 			closedTabCommand: async (request: ClosedTabCommandRequest) =>
 				this.callbackRegistry.closedTabCommand(request),
+			recallCommand: async (request: RecallCommandRequest) =>
+				this.callbackRegistry.recallCommand(request),
 			messagePinCommand: async (request: MessagePinCommandRequest) =>
 				this.callbackRegistry.messagePinCommand(request),
+			accountCommand: async (request: AccountCommandRequest) =>
+				this.callbackRegistry.accountCommand(request),
 			autoRunSteeringCommand: async (request: SteeringCommandRequest) =>
 				this.callbackRegistry.autoRunSteeringCommand(request),
 			diffReviewCommand: async (request: DiffReviewCommandRequest) =>
@@ -1665,7 +1719,7 @@ export class WebServer {
 			) => this.callbackRegistry.launchGoalRun(sessionId, config),
 			setSessionAutoRunFolder: async (sessionId: string, folderPath: string) =>
 				this.callbackRegistry.setSessionAutoRunFolder(sessionId, folderPath),
-			getSessions: () => this.callbackRegistry.getSessions(),
+			getSessions: (hostRoster) => this.callbackRegistry.getSessions(hostRoster),
 			getLiveSessionInfo: (sessionId: string) =>
 				this.liveSessionManager.getLiveSessionInfo(sessionId),
 			isSessionLive: (sessionId: string) => this.liveSessionManager.isSessionLive(sessionId),
@@ -1770,6 +1824,7 @@ export class WebServer {
 				isPublic: boolean,
 				agentSessionId?: string
 			) => this.callbackRegistry.createGist(sessionId, description, isPublic, agentSessionId),
+			getCueStatus: async () => this.callbackRegistry.getCueStatus(),
 			getCueSubscriptions: async (sessionId?: string) =>
 				this.callbackRegistry.getCueSubscriptions(sessionId),
 			toggleCueSubscription: async (subscriptionId: string, enabled: boolean) =>
@@ -1781,6 +1836,8 @@ export class WebServer {
 				prompt?: string,
 				sourceAgentId?: string
 			) => this.callbackRegistry.triggerCueSubscription(subscriptionName, prompt, sourceAgentId),
+			cueParityAction: async (action, payload, actor) =>
+				this.callbackRegistry.cueParityAction(action, payload, actor),
 			// Cue pipeline-layout mutations operate directly on the
 			// main-process layout file via the mutation primitives - no
 			// renderer round-trip needed. The Pipeline Graph (when open)
@@ -1819,6 +1876,132 @@ export class WebServer {
 				const ctx = getCueBundleAppContext();
 				if (!ctx) throw new Error('Cue bundles are not ready yet');
 				return importBundleIntoApp(ctx, request);
+			},
+			cuePolicyAction: async (action, payload, actor) => {
+				const {
+					createSettingsStorePresetAdapter,
+					ensureDesktopCuePolicyService,
+					getCueEscalationGateAdapter,
+					getCueSusFactorAdapter,
+				} = await import('../cue/policy/cue-policy-runtime');
+				const { getSettingsStore } = await import('../stores');
+				const resolveService = () =>
+					ensureDesktopCuePolicyService({
+						useWorker: true,
+						presetStore: createSettingsStorePresetAdapter(getSettingsStore()),
+					});
+				const actorSurface = actor.cli ? ('cli-ws' as const) : ('web-desktop' as const);
+				const actorId = actor.clientId;
+				const service = await resolveService();
+				switch (action) {
+					case 'cue_policy_list':
+						return service.listRules(
+							typeof payload.tier === 'number' ? (payload.tier as 0 | 1 | 2 | 3) : undefined
+						);
+					case 'cue_policy_preset_get':
+						return service.getPreset();
+					case 'cue_policy_preset_set':
+						return service.setPreset(
+							payload.preset as import('../../shared/cue/policy-contracts').CueBoundaryPreset,
+							{ actorSurface, actorId }
+						);
+					case 'cue_policy_evaluate_config':
+						return service.evaluateConfig({
+							...(payload.input as import('../cue/policy/cue-policy-service').CueEvaluateConfigInput),
+							actorSurface,
+						});
+					case 'cue_policy_waivers_list':
+						return service.listWaivers(
+							(payload.filter as import('../cue/policy/cue-waiver-store').CueWaiverListFilter) ?? {}
+						);
+					case 'cue_policy_waive':
+						return service.grantWaiver({
+							...(payload.request as Omit<
+								import('../cue/policy/cue-policy-service').CueGrantWaiverRequest,
+								'actorSurface'
+							>),
+							actorSurface,
+							actorId,
+						});
+					case 'cue_policy_batch_waive': {
+						const requests = Array.isArray(payload.requests)
+							? (payload.requests as Array<
+									Omit<
+										import('../cue/policy/cue-policy-service').CueGrantWaiverRequest,
+										'actorSurface'
+									>
+								>)
+							: [];
+						return service.batchGrantWaivers(
+							requests.map((req) => ({ ...req, actorSurface, actorId }))
+						);
+					}
+					case 'cue_policy_revoke':
+						return service.revokeWaiver(String(payload.waiverId ?? ''), {
+							actorSurface,
+							actorId,
+							reason: typeof payload.reason === 'string' ? payload.reason : undefined,
+						});
+					case 'cue_policy_revoke_all':
+						return service.revokeAllWaivers({
+							actorSurface,
+							actorId,
+							projectRoot:
+								typeof payload.projectRoot === 'string' ? payload.projectRoot : undefined,
+							tier: typeof payload.tier === 'number' ? (payload.tier as 1 | 2 | 3) : undefined,
+							reason: typeof payload.reason === 'string' ? payload.reason : undefined,
+						});
+					case 'cue_policy_audit':
+						return service.listAudit(
+							(payload.options as import('../cue/policy/cue-policy-service').CueAuditQueryOptions) ??
+								{}
+						);
+					case 'cue_policy_escalations_list':
+						return getCueEscalationGateAdapter().listPending();
+					case 'cue_policy_escalation_approve':
+						return getCueEscalationGateAdapter().approveEscalation({
+							...(payload.input as Omit<
+								import('../cue/policy/cue-policy-runtime').CueEscalationApproveInput,
+								'actorSurface'
+							>),
+							actorSurface,
+							actorId,
+						});
+					case 'cue_policy_escalation_abort':
+						return getCueEscalationGateAdapter().abortEscalation({
+							...(payload.input as Omit<
+								import('../cue/policy/cue-policy-runtime').CueEscalationAbortInput,
+								'actorSurface'
+							>),
+							actorSurface,
+							actorId,
+						});
+					case 'cue_susfactor_list':
+						return getCueSusFactorAdapter(resolveService).listBlocks(
+							(payload.filter as import('../cue/policy/cue-policy-runtime').CueSusFactorListFilter) ??
+								{}
+						);
+					case 'cue_susfactor_allow':
+						return getCueSusFactorAdapter(resolveService).allowBlock({
+							...(payload.input as Omit<
+								import('../cue/policy/cue-policy-runtime').CueSusFactorAllowInput,
+								'actorSurface'
+							>),
+							actorSurface,
+							actorId,
+						});
+					case 'cue_susfactor_dismiss':
+						return getCueSusFactorAdapter(resolveService).dismissBlock({
+							...(payload.input as Omit<
+								import('../cue/policy/cue-policy-runtime').CueSusFactorDismissInput,
+								'actorSurface'
+							>),
+							actorSurface,
+							actorId,
+						});
+					default:
+						throw new Error(`Unsupported Cue policy action: ${action}`);
+				}
 			},
 			getAchievements: async () => this.callbackRegistry.getAchievements(),
 			generateDirectorNotesSynopsis: async (lookbackDays: number, provider: string) =>
@@ -2146,18 +2329,10 @@ export class WebServer {
 			if (this.getRemoteHostStatus) {
 				try {
 					const status = await this.getRemoteHostStatus();
-					await this.litePairing.initialize(status.instanceId, {
-						name: status.hostName,
-						appVersion: status.appVersion,
-						parent: this.getPairingParent,
-						backendPort: () => (this.lanAccess ? this.port : undefined),
-						listenTailnet: (address) => listenTailnet(this.server, address),
-						listenLan: (address) => listenLan(this.server, address),
-						endpoints: () => {
-							const tunnel = tunnelManager.getStatus();
-							return tunnel.isRunning && tunnel.url ? [tunnel.url] : [];
-						},
-					});
+					await this.litePairing.initialize(
+						status.instanceId,
+						this.buildLitePairingOptions(status)
+					);
 				} catch (error) {
 					logger.error(
 						'Device pairing is unavailable; the core web server remains running',
@@ -2197,6 +2372,17 @@ export class WebServer {
 		await this.addressWatcher?.check();
 	}
 
+	/** Record direct transport snapshot freshness before system sleep. */
+	onSystemSuspend(): void {
+		this.litePairing.onSystemSuspend();
+	}
+
+	/** Refresh LAN address and direct Tailscale/LAN Lite transports immediately after system wake. */
+	async onSystemResume(): Promise<void> {
+		this.litePairing.onSystemResume();
+		await this.recheckLocalAddress();
+	}
+
 	private startAddressWatcher(): void {
 		if (this.addressWatcher) return;
 
@@ -2217,15 +2403,13 @@ export class WebServer {
 
 	async stop(): Promise<void> {
 		await this.litePairing.close();
+		this.addressWatcher?.stop();
+		this.addressWatcher = null;
+		this.unsubscribeWebUsers?.();
+		this.unsubscribeWebUsers = null;
 		if (!this.isRunning) {
 			return;
 		}
-
-		this.addressWatcher?.stop();
-		this.addressWatcher = null;
-
-		this.unsubscribeWebUsers?.();
-		this.unsubscribeWebUsers = null;
 
 		// Clear all session state (handles live sessions and autorun states)
 		this.liveSessionManager.clearAll();

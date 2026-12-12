@@ -109,6 +109,20 @@ function stalledAtPercent(series: number[]): number {
 export const GOAL_STALL_FLAT_LIMIT = STALL_THRESHOLD - 1;
 
 /**
+ * The 1-based loop a running goal run is on. `goalIteration` on the batch state
+ * counts FINISHED loops (the runner sets it after each one), so the loop in
+ * flight is one past it, capped at a finite limit because the last loop's count
+ * lands just before the run exits.
+ */
+export function goalLoopInFlight(
+	finishedLoops: number | undefined,
+	maxIterations: number | null | undefined
+): number {
+	const next = (finishedLoops ?? 0) + 1;
+	return maxIterations == null ? next : Math.min(next, maxIterations);
+}
+
+/**
  * Summarize the finished loops for the Auto Run card: the last loop's raw gain
  * and how many trailing loops were flat. Reads the same normalized series as
  * `detectStall`, so `flatStreak` reaching `flatLimit` is exactly when the

@@ -101,6 +101,9 @@ export interface MaestroSettings {
 	webAuthToken: string | null;
 	// Persistent web link (reuse token across restarts)
 	persistentWebLink: boolean;
+	// Persistent web link restart memory: Live Mode was on, and the port it held
+	webInterfaceWasLive: boolean;
+	webInterfaceLastPort: number | null;
 	// Turn on the full web interface automatically when Maestro starts
 	webInterfaceAutoStart: boolean;
 	// Web interface custom port
@@ -176,6 +179,8 @@ export interface MaestroSettings {
 	// Collapse repeated Cue runs in the History panel into one row per trigger.
 	// Declared explicitly for the same reason as the retention days above.
 	groupCueEntries: boolean;
+	// Active host-level Cue boundary preset ('strict' | 'balanced' | 'power-user' | 'custom').
+	cueBoundaryPreset?: import('../../shared/cue/policy-contracts').CueBoundaryPreset;
 	// Allow dynamic settings keys (electron-store is a key-value store
 	// with many settings not explicitly declared above)
 	[key: string]: any;

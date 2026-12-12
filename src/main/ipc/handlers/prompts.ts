@@ -8,6 +8,7 @@
 import { app, ipcMain } from 'electron';
 import {
 	getPrompt,
+	isPromptModified,
 	getAllPrompts,
 	getAllPromptIds,
 	savePrompt,
@@ -30,7 +31,7 @@ export function registerPromptsHandlers(): void {
 				return { success: false, error: 'Prompts not yet initialized' };
 			}
 			const content = getPrompt(id);
-			return { success: true, content };
+			return { success: true, content, isModified: isPromptModified(id) };
 		} catch (error) {
 			logger.error(`Failed to get prompt ${id}: ${error}`, LOG_CONTEXT);
 			return { success: false, error: String(error) };

@@ -128,6 +128,30 @@ export function setMaestroLibCrewMirrorProvider(next: CrewMirrorProvider): void 
 }
 
 /**
+ * Rewrites a LOCAL OpenCode launch environment so the user's own deny rules
+ * stay in force over Maestro's auto-approve (#2265). The headless host
+ * registers `withOpenCodeUserDenyRules()`; unregistered, the planned
+ * environment is used as is.
+ */
+export type OpenCodeEnvAdjuster = (
+	env: NodeJS.ProcessEnv,
+	cwd: string
+) => Promise<NodeJS.ProcessEnv>;
+
+let hostOpenCodeEnvAdjuster: OpenCodeEnvAdjuster = async (env) => env;
+
+export function setMaestroLibOpenCodeEnvAdjuster(next: OpenCodeEnvAdjuster): void {
+	hostOpenCodeEnvAdjuster = next;
+}
+
+export function adjustOpenCodeLocalEnv(
+	env: NodeJS.ProcessEnv,
+	cwd: string
+): Promise<NodeJS.ProcessEnv> {
+	return hostOpenCodeEnvAdjuster(env, cwd);
+}
+
+/**
  * The library's logger. Every call is forwarded, with exactly the arguments
  * given, to whatever is registered at CALL time, so a module that captured
  * `logger` at import still reaches a logger registered later.

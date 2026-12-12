@@ -111,21 +111,31 @@ const READ_PROBES: Partial<
 };
 
 const probesInFlight = new Map<string, Promise<boolean>>();
+const QUALIFICATION_CACHE_TTL_MS = 60_000;
+const qualificationCache = new Map<
+	string,
+	{
+		expiresAt: number;
+		result: { capabilities: Capabilities; failures: string[]; temporarilyUnavailable: boolean };
+	}
+>();
+
 function probeRead(
 	client: Pick<WebClient, 'id' | 'user' | 'cli'>,
 	channel: string,
 	accepts: (value: unknown) => boolean
 ): Promise<boolean> {
-	const existing = probesInFlight.get(channel);
+	const key = `${client.user?.id ?? 'anon'}|${client.cli ? 'cli' : 'web'}|${channel}`;
+	const existing = probesInFlight.get(key);
 	if (existing) return existing;
 	const { promise, resolve } = Promise.withResolvers<boolean>();
-	probesInFlight.set(channel, promise);
+	probesInFlight.set(key, promise);
 	let settled = false;
 	const finish = (result: boolean) => {
 		if (settled) return;
 		settled = true;
 		clearTimeout(timer);
-		if (probesInFlight.get(channel) === promise) probesInFlight.delete(channel);
+		if (probesInFlight.get(key) === promise) probesInFlight.delete(key);
 		resolve(result);
 	};
 	const timer = setTimeout(() => finish(false), 3000);
@@ -141,14 +151,26 @@ function probeRead(
 
 export async function qualifyRemoteWorkflows(
 	available: Capabilities,
-	client: Pick<WebClient, 'id' | 'user' | 'cli'>
+	client: Pick<WebClient, 'id' | 'user' | 'cli'>,
+	options?: { allowCached?: boolean }
 ): Promise<{ capabilities: Capabilities; failures: string[]; temporarilyUnavailable: boolean }> {
+	const rawHandlers = Reflect.get(ipcMain, '_invokeHandlers');
+	const handlers = rawHandlers instanceof Map ? rawHandlers : undefined;
+	const cacheKey = `${client.user?.id ?? 'anon'}|${client.cli ? 'cli' : 'web'}|${available.sessions ? 1 : 0}${available.terminal ? 1 : 0}${available.files ? 1 : 0}${available.browserRelay ? 1 : 0}|${handlers?.size ?? 0}`;
+	if (options?.allowCached) {
+		const cached = qualificationCache.get(cacheKey);
+		if (cached && Date.now() < cached.expiresAt) {
+			return {
+				capabilities: { ...cached.result.capabilities },
+				failures: [...cached.result.failures],
+				temporarilyUnavailable: cached.result.temporarilyUnavailable,
+			};
+		}
+	}
 	const capabilities = { sessions: false, terminal: false, files: false, browserRelay: false };
 	const failures: string[] = [];
 	let temporarilyUnavailable = false;
 	let incompatible = !available.sessions || !available.terminal || !available.files;
-	const rawHandlers = Reflect.get(ipcMain, '_invokeHandlers');
-	const handlers = rawHandlers instanceof Map ? rawHandlers : undefined;
 	await Promise.all(
 		(Object.keys(REMOTE_WORKFLOWS) as Workflow[]).map(async (workflow) => {
 			if (!available[workflow]) return;
@@ -180,9 +202,23 @@ export async function qualifyRemoteWorkflows(
 			} else capabilities[workflow] = true;
 		})
 	);
-	return {
+	const result = {
 		capabilities,
 		failures: failures.sort(),
 		temporarilyUnavailable: temporarilyUnavailable && !incompatible,
 	};
+	if (!result.temporarilyUnavailable && result.failures.length === 0) {
+		if (qualificationCache.size >= 32) qualificationCache.clear();
+		qualificationCache.set(cacheKey, {
+			expiresAt: Date.now() + QUALIFICATION_CACHE_TTL_MS,
+			result: {
+				capabilities: { ...result.capabilities },
+				failures: [...result.failures],
+				temporarilyUnavailable: result.temporarilyUnavailable,
+			},
+		});
+	} else {
+		qualificationCache.delete(cacheKey);
+	}
+	return result;
 }

@@ -77,7 +77,7 @@ Hosting is opt-in. Both **Run hosted agents on their host** and **Move SSH agent
 
 When it cannot do a step on its own, it tells you what to do. See [When Maestro needs you](#when-maestro-needs-you).
 
-To do the same steps by hand (or with automatic moves off), right-click the agent in the Left Bar and choose **Move to Host**. When the remote runs no host yet, the window first offers **Set Up Host**, which installs and starts it. Once the host answers, the same window shows the plan: what moves and which env vars stay. Confirm to move the agent. From the CLI:
+To do the same steps by hand (or with automatic moves off), right-click the agent in the Left Bar and choose **Move to Host**. When the remote runs no host yet, the window first offers **Set Up Host**, which installs and starts it. If hosting is off, Set Up Host also turns on **Run hosted agents on their host** and the remote's **Hosted agents** switch (enabling the remote if it was disabled), since asking for a host is the opt-in. Once the host answers, the same window shows the plan: what moves and which env vars stay. Confirm to move the agent. From the CLI:
 
 ```bash
 maestro-cli remote-host install build-box --start
@@ -178,16 +178,37 @@ maestro-cli remote-host uninstall build-box
 
 ### See the host's agents
 
-The Left Bar shows only the hosted agents you keep there: the ones you moved from this machine, and the ones you added. A host's other agents belong to whoever runs that host, so they stay out of your Left Bar, the Thinking pill, and the command palette until you add them.
+The Left Bar shows the agents you moved to a host, added individually, or included by linking a station.
 
 To add one, open **Add Hosted Agent** from the command palette or the Left Bar hamburger menu. It lists every agent your hosts run that your Left Bar does not show yet, per host. Pick a group and click **Add**. The new row opens the agent on its host. **Remove Agent** on that row later removes only your row; the host keeps its agent.
 
-Right-click a hosted row to copy its `peer:agent` target or to reconnect its host, and to start the host while it is down. When the connection drops, the rows stay where they are with their last known state, and Maestro reconnects on its own. After the laptop wakes, it reconnects every peer and reloads its agents.
+### Link a station
 
-From the CLI:
+Turn on **Run hosted agents on their host** in **Settings > SSH Hosts** and make sure the remote has a reachable Maestro host. Open **Link Station** from the Left Bar hamburger menu or command palette and select that host. The Left Bar adds a collapsible group with the station's connection status, even when its roster is empty. The link and collapse state are saved on this desktop. A station shows its own agents and can have its own links to other stations.
+
+Select an agent in the group to use the usual chat, tabs, streaming output, and Stop control. The host owns the turns and queue. During a disconnect, the group keeps its last known rows, and work already on the host can continue there. When the connection returns, Maestro refreshes the roster and open conversation from the host. For rows added by a station, the host also owns any retry of work it already accepted. Those rows can run AI turns only on their station.
+
+Use **Unlink Station** on the group header or in the palette to remove the link from this desktop. Rows the station added are removed locally. Agents you added individually or moved to that host return to their previous placement with their existing tabs. The host keeps its agents and continues running its work.
+
+With the Left Bar focused, use Up and Down to reach the station header and **Unlink Station**, including on an empty station. Press Enter or Space to activate the focused button. Tab moves between panels. To link from the keyboard, open Quick Actions with Cmd+K or Ctrl+K and run **Link Station**.
+
+Right-click a hosted row to copy its current `peer:agent` target, reconnect its host, or start a stopped host. Maestro reconnects peers automatically after the laptop wakes.
+
+For station commands, use the SSH configuration ID shown as `remoteId` in `federation peers --json`. Use `federation station list --json` to find a linked station's ID even while Federation is off.
 
 ```bash
-maestro-cli federation agents                 # every agent your hosts run, and which ones you added
+maestro-cli federation peers --json
+maestro-cli federation station link <remote-id>
+maestro-cli federation station list
+maestro-cli federation station collapse <remote-id>
+maestro-cli federation station expand <remote-id>
+maestro-cli federation station unlink <remote-id>
+```
+
+Individual agent and peer commands are still available.
+
+```bash
+maestro-cli federation agents                 # every agent your hosts run, and which ones the Left Bar shows
 maestro-cli federation agents --not-added     # only the ones your Left Bar does not show
 maestro-cli federation add build-box:docs --group Research   # add one (agent id, id prefix, or name)
 maestro-cli list agents --peer build-box      # the agents on one peer
@@ -250,7 +271,7 @@ Change the shared settings with the agent's own **Edit Agent**, as for any agent
 - **Yours only:** a tab's model, effort, read-only, and save to History, set with the chips in the hosted agent's composer. They go with each message you send from that tab and are never saved on the host, so another conductor on the same tab keeps theirs. `maestro-cli send <peer:agent>` takes the same choices with `--model`, `--effort`, `--read-only`, and `--no-history`. Thinking display, Enter to send, and a tab's star also stay with you.
 - **Never sent:** the Left Bar group, the SSH settings, and the maestro-p binary path. A secret env var syncs only when the host already holds it (you sent it with `--with-env`). A host env var you never set on this agent is never changed or copied back.
 - **When the peer is down:** your change waits, marked pending, and goes out when the peer reconnects.
-- **When the host changed the same setting since:** nothing moves until you choose. A toast names the settings; click it, or open **Federation Settings Conflicts** from the command palette or the hamburger menu. For each setting, take the host's value, keep yours, or, for the nudge message, new session message, and custom arguments, ask the agent to **Merge** the two. A merge is a proposal you can edit, and it is used only when you click **Use this**. From the CLI: `maestro-cli federation conflicts`, then `maestro-cli federation resolve <peer:agent> <field> --take host|local` or `--value <merged text>`.
+- **When the host changed the same setting since:** nothing moves until you choose. A toast names the settings; click it, or open **Federation Settings Conflicts** from the command palette or the hamburger menu. For each setting, take the host's value, keep yours, or, for the nudge message, new session message, and custom arguments, ask the agent to **Merge** the two. A merge is a proposal you can edit, and it is used only when you click **Use this**. From the CLI: `maestro-cli federation conflicts`, then `maestro-cli federation resolve <agent> <field> --take host|local` or `--value <merged text>`.
 - **The first sync of an agent:** any setting that differs between this machine and the host shows as a conflict, with the host's value as the suggested choice. A lift sends every setting, so a newly moved agent starts with none.
 - **When the host refuses a change:** for example, a new working directory while a turn runs. A toast says why, and the host's value stays.
 
@@ -288,16 +309,18 @@ A lift refuses, and moves nothing, while a tab is running a turn, when no host r
 
 ## Switch hosting off
 
-Hosting is off by default. If you turned it on and want to go back to plain SSH agents without changing anything, turn off **Run hosted agents on their host** in Settings > SSH Hosts, or run **Turn Hosted Agents Off** from the command palette. Every hosted agent then works as the SSH agent it was, from this machine: its turns run over SSH, nothing is sent to its host, and nothing moves onto a host automatically. Nothing on the host or in the agent changes, so turning the switch back on restores hosting. From the CLI:
+Hosting is off by default. Turn off **Run hosted agents on their host** in **Settings > SSH Hosts**, or run **Turn Hosted Agents Off** from the command palette. Agents you moved to a host can resume plain SSH execution. Rows added by a station stay visible with **Federation off** on the group and require hosting to be turned back on before they can run. From the CLI:
 
 ```bash
 maestro-cli settings set federationHostedAgents false   # hosting off (the default)
 maestro-cli settings set federationHostedAgents true    # hosting on
 ```
 
-While hosting is off, do not drive the same agent from its host too: both would continue the same provider conversation.
+While hosting is off, drive a moved agent from one machine at a time. Both machines can resume the same provider conversation.
 
 ## Move a hosted agent back
+
+**Move Back from Host** is for agents you moved to a host. To remove rows added by a linked station, use **Unlink Station**.
 
 Right-click a hosted agent and choose **Move Back from Host**, or run it from the command palette. The agent becomes an SSH agent again, with everything an SSH agent has (terminal mode, browser tabs, the full Main Window):
 

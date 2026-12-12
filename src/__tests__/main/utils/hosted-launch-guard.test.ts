@@ -93,6 +93,24 @@ describe('checkHostedAgentLaunch', () => {
 		expect(captureMessage).not.toHaveBeenCalled();
 	});
 
+	it.each([true, false])(
+		'blocks the auxiliary provider launch for a station row with hosting=%s',
+		(enabled) => {
+			installHostedLaunchGuard({
+				sessions: () => [
+					{
+						id: 'agent-1',
+						liftedTo: { peer: 'box', agentId: 'host-1', at: 1, stationRemoteId: 'r1' },
+					},
+				],
+				hostedEnabled: () => enabled,
+			});
+			expect(() => checkHostedAgentLaunch('agent-1', 'managed-consult')).toThrow(
+				'linked Federation station'
+			);
+		}
+	);
+
 	it('never blocks a launch: a store that cannot be read is not hosted, and is not reported', () => {
 		installHostedLaunchGuard({
 			sessions: () => {

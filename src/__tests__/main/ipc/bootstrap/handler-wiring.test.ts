@@ -38,6 +38,16 @@ const REPO_ROOT = path.resolve(SRC, '../../..');
  * wiring drops is a feature quietly turned off in a shipped build.
  */
 const INTENTIONALLY_OMITTED: Record<string, string> = {
+	'registerCueBackupHandlers.backupsDir':
+		'test seam; absent, the handler defaults to <userData>/cue-backups',
+	'registerCuePolicyHandlers.dataDir':
+		'test seam; absent, the handler resolves Electron userData via ensureDesktopCuePolicyService()',
+	'registerCuePolicyHandlers.getEscalationGate':
+		'test seam; absent, the handler uses the live getCueEscalationGateAdapter()',
+	'registerCuePolicyHandlers.getPolicyService':
+		'test seam; absent, the handler initializes the live desktop CuePolicyService via ensureDesktopCuePolicyService()',
+	'registerCuePolicyHandlers.getSusFactorAdapter':
+		'test seam; absent, the handler uses the live getCueSusFactorAdapter()',
 	'registerPersistenceHandlers.cancelQueueItem':
 		'test seam; absent, the handler cancels through cancelPianolaQueueItem() on the live store',
 	'registerPianolaHandlers.confirmScopeConfiguration':

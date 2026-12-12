@@ -18,7 +18,11 @@ import { AppModals } from './components/AppModals';
 import { AppStandaloneModals } from './components/AppStandaloneModals';
 import { AppShell } from './components/AppShell';
 import { initializeRendererPrompts } from './services/promptInit';
-import { useWizard, type SerializableWizardState, type WizardStep } from './components/Wizard';
+import {
+	useWizard,
+	type SerializableWizardState,
+	type WizardStep,
+} from './components/Wizard/WizardContext';
 import type { MainPanelHandle } from './components/MainPanel';
 import type { RightPanelHandle } from './components/RightPanel';
 
@@ -31,115 +35,84 @@ import { captureException } from './utils/sentry';
 
 // SymphonyContributionData type moved to useSymphonyContribution hook
 
-// Group Chat Components
-import { GroupChatPanel } from './components/GroupChatPanel';
+// Group Chat Components (lazy-loaded: only needed when a group chat is active)
+const GroupChatPanel = lazy(() =>
+	import('./components/GroupChatPanel').then((m) => ({ default: m.GroupChatPanel }))
+);
 import {
 	canModeratorReadImages,
 	flashModeratorCannotReadImages,
 } from './components/ChatComposer/capabilities';
-import { GroupChatRightPanel } from './components/GroupChatRightPanel';
+const GroupChatRightPanel = lazy(() =>
+	import('./components/GroupChatRightPanel').then((m) => ({ default: m.GroupChatRightPanel }))
+);
 
 // Import custom hooks
-import {
-	// Batch processing
-	useBatchHandlers,
-	useBatchedSessionUpdates,
-	// Settings
-	useSettings,
-	useDebouncedPersistence,
-	// Session management
-	useActivityTracker,
-	useWindowScopedActiveSession,
-	useWindowState,
-	useHandsOnTimeTracker,
-	useNavigationHistory,
-	useSessionNavigation,
-	useGroupManagement,
-	// Input processing
-	useInputHandlers,
-	// Keyboard handling
-	useKeyboardShortcutHelpers,
-	useKeyboardNavigation,
-	useMainKeyboardHandler,
-	useTilingShortcuts,
-	useTextEditorUndo,
-	useAppMenuBridge,
-	// Agent
-	useAgentSessionManagement,
-	useAgentExecution,
-	useAgentCapabilities,
-	useMergeTransferHandlers,
-	useForkConversation,
-	useSummarizeAndContinue,
-	// Git
-	useFileTreeManagement,
-	useFileExplorerEffects,
-	// Remote
-	useRemoteIntegration,
-	useRemoteHandlers,
-	useWebBroadcasting,
-	useCliActivityMonitoring,
-	useMobileLandscape,
-	useAppRemoteEventListeners,
-	useViewportBreakpoint,
-	useKeyboardVisibility,
-	useSwipeGestures,
-	// UI
-	useThemeStyles,
-	useAppHandlers,
-	// Auto Run
-	useAutoRunHandlers,
-	// Tab handlers
-	useTabHandlers,
-	useTerminalTabHandlers,
-	useSnoozeScheduler,
-	// Group chat handlers
-	useGroupChatHandlers,
-	// Modal handlers
-	useModalHandlers,
-	// Worktree handlers
-	useWorktreeHandlers,
-	// Session restoration
-	useSessionRestoration,
-	// Input keyboard handling
-	// App initialization effects
-	useAppInitialization,
-	// Session lifecycle operations
-	useSessionLifecycle,
-	useSessionCrud,
-	// Wizard handlers
-	useWizardHandlers,
-	// Interrupt handler
-	useInterruptHandler,
-	// Tour actions (right panel control from tour overlay)
-	useTourActions,
-	// Idle notification (fires command when all agents/batches finish)
-	useIdleNotification,
-	// Deferred update-restart (installs downloaded update on idle transition)
-	useRestartWhenIdle,
-	// Queue handlers (queue browser UI operations)
-	useQueueHandlers,
-	// Queue processing (execution queue processing + startup recovery)
-	useQueueProcessing,
-	// Tab export handlers (copy context, export HTML, publish gist)
-	useTabExportHandlers,
-	// Auto Run achievements (progress tracking, peak stats)
-	useAutoRunAchievements,
-	// Auto Run document loader (list, tree, task counts, file watching)
-	useAutoRunDocumentLoader,
-	// Prompt Composer modal handlers
-	usePromptComposerHandlers,
-	// Quick Actions modal handlers (Cmd+K)
-	useQuickActionsHandlers,
-	// Session cycling (Cmd+Shift+[/])
-	useCycleSession,
-	// Input mode toggle (Tier 3A)
-	useInputMode,
-	// Live mode management (Tier 3B)
-	useLiveMode,
-	// Session switching callbacks (navigate to session/tab from various UI surfaces)
-	useSessionSwitchCallbacks,
-} from './hooks';
+import { useBatchHandlers } from './hooks/batch/useBatchHandlers';
+import { useBatchedSessionUpdates } from './hooks/session/useBatchedSessionUpdates';
+import { useSettings } from './hooks/settings/useSettings';
+import { useDebouncedPersistence } from './hooks/utils/useDebouncedPersistence';
+import { useActivityTracker } from './hooks/session/useActivityTracker';
+import { useWindowScopedActiveSession } from './hooks/session/useWindowScopedActiveSession';
+import { useWindowState } from './hooks/ui/useWindowState';
+import { useHandsOnTimeTracker } from './hooks/session/useHandsOnTimeTracker';
+import { useNavigationHistory } from './hooks/session/useNavigationHistory';
+import { useSessionNavigation } from './hooks/session/useSessionNavigation';
+import { useGroupManagement } from './hooks/session/useGroupManagement';
+import { useInputHandlers } from './hooks/input/useInputHandlers';
+import { useKeyboardShortcutHelpers } from './hooks/keyboard/useKeyboardShortcutHelpers';
+import { useKeyboardNavigation } from './hooks/keyboard/useKeyboardNavigation';
+import { useMainKeyboardHandler } from './hooks/keyboard/useMainKeyboardHandler';
+import { useTilingShortcuts } from './hooks/keyboard/useTilingShortcuts';
+import { useTextEditorUndo } from './hooks/keyboard/useTextEditorUndo';
+import { useAppMenuBridge } from './hooks/keyboard/useAppMenuBridge';
+import { useAgentSessionManagement } from './hooks/agent/useAgentSessionManagement';
+import { useAgentExecution } from './hooks/agent/useAgentExecution';
+import { useAgentCapabilities } from './hooks/agent/useAgentCapabilities';
+import { useMergeTransferHandlers } from './hooks/agent/useMergeTransferHandlers';
+import { useForkConversation } from './hooks/agent/useForkConversation';
+import { useSummarizeAndContinue } from './hooks/agent/useSummarizeAndContinue';
+import { useFileTreeManagement } from './hooks/git/useFileTreeManagement';
+import { useFileExplorerEffects } from './hooks/git/useFileExplorerEffects';
+import { useRemoteIntegration } from './hooks/remote/useRemoteIntegration';
+import { useRemoteHandlers } from './hooks/remote/useRemoteHandlers';
+import { useWebBroadcasting } from './hooks/remote/useWebBroadcasting';
+import { useCliActivityMonitoring } from './hooks/remote/useCliActivityMonitoring';
+import { useMobileLandscape } from './hooks/remote/useMobileLandscape';
+import { useAppRemoteEventListeners } from './hooks/remote/useAppRemoteEventListeners';
+import { useViewportBreakpoint } from './hooks/ui/useViewportBreakpoint';
+import { useKeyboardVisibility } from './hooks/utils/useKeyboardVisibility';
+import { useSwipeGestures } from './hooks/utils/useSwipeGestures';
+import { useThemeStyles } from './hooks/ui/useThemeStyles';
+import { useAppHandlers } from './hooks/ui/useAppHandlers';
+import { useAutoRunHandlers } from './hooks/batch/useAutoRunHandlers';
+import { useTabHandlers } from './hooks/tabs/useTabHandlers';
+import { useTerminalTabHandlers } from './hooks/tabs/internal/useTerminalTabHandlers';
+import { useSnoozeScheduler } from './hooks/tabs/useSnoozeScheduler';
+import { useGroupChatHandlers } from './hooks/groupChat/useGroupChatHandlers';
+import { useModalHandlers } from './hooks/modal/useModalHandlers';
+import { useWorktreeHandlers } from './hooks/worktree/useWorktreeHandlers';
+import { useSessionRestoration } from './hooks/session/useSessionRestoration';
+import { useAppInitialization } from './hooks/ui/useAppInitialization';
+import { useSessionLifecycle } from './hooks/session/useSessionLifecycle';
+import { useSessionCrud } from './hooks/session/useSessionCrud';
+import { useWizardHandlers } from './hooks/wizard/useWizardHandlers';
+import { useInterruptHandler } from './hooks/agent/useInterruptHandler';
+import { useTourActions } from './hooks/ui/useTourActions';
+import { useIdleNotification } from './hooks/ui/useIdleNotification';
+import { useRestartWhenIdle } from './hooks/ui/useRestartWhenIdle';
+import { useAutoInstallUpdates } from './hooks/ui/useAutoInstallUpdates';
+import { useQueueHandlers } from './hooks/agent/useQueueHandlers';
+import { useQueueProcessing } from './hooks/agent/useQueueProcessing';
+import { useTabExportHandlers } from './hooks/tabs/useTabExportHandlers';
+import { useAutoRunAchievements } from './hooks/batch/useAutoRunAchievements';
+import { useAutoRunDocumentLoader } from './hooks/batch/useAutoRunDocumentLoader';
+import { usePromptComposerHandlers } from './hooks/modal/usePromptComposerHandlers';
+import { useQuickActionsHandlers } from './hooks/modal/useQuickActionsHandlers';
+import { useCycleSession } from './hooks/session/useCycleSession';
+import { useInputMode } from './hooks/input/useInputMode';
+import { useLiveMode } from './hooks/remote/useLiveMode';
+import { useSessionSwitchCallbacks } from './hooks/session/useSessionSwitchCallbacks';
 import { SidebarNavSync } from './hooks/session/SidebarNavSync';
 import { usePluginFocusRequestListener } from './hooks/session/usePluginFocusRequestListener';
 import { useSidebarNavStore } from './stores/sidebarNavStore';
@@ -159,11 +132,13 @@ import { useCueAutoDiscovery } from './hooks/useCueAutoDiscovery';
 import { usePromptLinksRendererReady } from './hooks/session/usePromptLinksRendererReady';
 import { useCueVisibilityWiring } from './hooks/cue/useCueVisibilityWiring';
 import { useCueBundleAgentSync } from './hooks/cue/useCueBundleAgentSync';
+import { useCuePolicyNotifications } from './hooks/cue/useCuePolicyNotifications';
 
 // Import contexts
 import { useLayerStack } from './contexts/LayerStackContext';
 import { notifyToast } from './stores/notificationStore';
 import { notifyCenterFlash } from './stores/centerFlashStore';
+import { toggleChatRawTextMode } from './services/chatRawTextMode';
 import { useComposerInputStore } from './stores/composerInputStore';
 import { getModalActions, useModalActions, useModalStore } from './stores/modalStore';
 import { GitStatusProvider } from './contexts/GitStatusContext';
@@ -1146,6 +1121,8 @@ function MaestroConsoleInner() {
 	useCueVisibilityWiring(encoreFeatures.maestroCue);
 	// Adds the agents a bundle import brings (Import Agent modal or `maestro-cli bundle import`).
 	useCueBundleAgentSync();
+	// Surfaces non-intrusive toasts/Notification Center alerts for Cue policy hits when CueModal is closed.
+	useCuePolicyNotifications();
 
 	// --- TAB HANDLERS (extracted hook) ---
 	// PERF: Paint/derived tab state lives in MainPanel via getTabDerivedState.
@@ -1361,9 +1338,7 @@ function MaestroConsoleInner() {
 	} = useGroupChatHandlers();
 
 	const handleToggleGroupChatMarkdownMode = useCallback(() => {
-		const { chatRawTextMode: currentMode, setChatRawTextMode: setCurrentMode } =
-			useSettingsStore.getState();
-		setCurrentMode(!currentMode);
+		toggleChatRawTextMode();
 	}, []);
 
 	const handleGroupChatFlashNotification = useCallback((message: string) => {
@@ -2273,7 +2248,7 @@ function MaestroConsoleInner() {
 	// replays menu clicks as keystrokes through the handler above.
 	useAppMenuBridge();
 
-	// Federation: follow the main-process peer mirror (memory only; nothing while the feature is off).
+	// Federation: follow the peer mirror and reconcile the membership of linked stations.
 	usePeerMirrorBridge();
 	// Federation: a lifted agent's settings changed here reach its host, and the host's come back.
 	useLiftedAgentSettingsSync(isLifecycleOwner);
@@ -2482,6 +2457,8 @@ function MaestroConsoleInner() {
 
 	// Restart-when-idle - installs a downloaded update once the app is idle
 	useRestartWhenIdle();
+	// Automatic updates (opt-in) - restarts into a downloaded update once no work would be lost
+	useAutoInstallUpdates();
 
 	// Queue processing - narrow idle-queue signature (not full sessions) so
 	// streaming updates do not re-render MaestroConsoleInner
@@ -3475,7 +3452,7 @@ function MaestroConsoleInner() {
 					activeGroupChatId &&
 					isGroupChatVisibleInWindow(groupChatInitiatorWindowId, currentWindowId) &&
 					groupChats.find((c) => c.id === activeGroupChatId) ? (
-						<>
+						<Suspense fallback={null}>
 							<div
 								className="flex-1 flex flex-col min-w-0 relative"
 								{...groupChatDropZone.dragHandlers}
@@ -3579,7 +3556,7 @@ function MaestroConsoleInner() {
 								onColorsComputed={setGroupChatParticipantColors}
 								moderatorOnly={groupChatModeratorOnly}
 							/>
-						</>
+						</Suspense>
 					) : null
 				}
 				modals={
@@ -4015,22 +3992,18 @@ function GitStatusProviderFromStore({ children }: { children: ReactNode }) {
  * InlineWizardProvider - inline /wizard command state management
  */
 export default function MaestroConsole() {
-	const [promptsReady, setPromptsReady] = useState(false);
-
 	useEffect(() => {
-		initializeRendererPrompts()
-			.then(() => setPromptsReady(true))
-			.catch((err) => {
+		// Load prompts shortly after first paint so the 19 prompt IPC round-trips
+		// never contend with settings:getAll / sessions:getAll during splash boot.
+		const timer = setTimeout(() => {
+			void initializeRendererPrompts().catch((err) => {
 				captureException(err instanceof Error ? err : new Error(String(err)), {
 					extra: { context: 'MaestroConsole.initializeRendererPrompts' },
 				});
-				setPromptsReady(true); // Allow app to render; features degrade gracefully
 			});
+		}, 150);
+		return () => clearTimeout(timer);
 	}, []);
-
-	if (!promptsReady) {
-		return null;
-	}
 
 	return (
 		<WindowProvider>

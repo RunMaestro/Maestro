@@ -62,6 +62,25 @@ describe('DeleteAgentConfirmModal', () => {
 	});
 
 	describe('rendering', () => {
+		it('offers only agent deletion when directory erasure is unavailable', () => {
+			const onConfirm = vi.fn();
+			renderWithLayerStack(
+				<DeleteAgentConfirmModal
+					theme={testTheme}
+					agentName="StationAgent"
+					workingDirectory="/host/project"
+					onConfirm={onConfirm}
+					onClose={vi.fn()}
+				/>
+			);
+
+			expect(screen.queryByRole('button', { name: 'Agent + Working Directory' })).toBeNull();
+			expect(screen.queryByRole('textbox', { name: 'Confirm agent name' })).toBeNull();
+			expect(screen.queryByText('/host/project')).toBeNull();
+			fireEvent.click(screen.getByRole('button', { name: 'Agent Only' }));
+			expect(onConfirm).toHaveBeenCalledOnce();
+		});
+
 		// Reachable by right-clicking any Left Bar row, so the agent being deleted
 		// is often not the highlighted one.
 		it('names the targeted agent in the header', () => {

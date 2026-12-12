@@ -1,6 +1,8 @@
 import {
 	memo,
 	forwardRef,
+	lazy,
+	Suspense,
 	useImperativeHandle,
 	useRef,
 	useEffect,
@@ -8,7 +10,8 @@ import {
 	useState,
 	useMemo,
 } from 'react';
-import { XTerminal, XTerminalHandle } from './XTerminal';
+import type { XTerminalHandle } from './XTerminal';
+const XTerminal = lazy(() => import('./XTerminal').then((m) => ({ default: m.XTerminal })));
 import { TerminalSearchBar } from './TerminalSearchBar';
 import { TerminalTouchBar } from './TerminalTouchBar';
 import {
@@ -23,6 +26,7 @@ import { useTabStore } from '../stores/tabStore';
 import { spawnPtyForTab as spawnPty } from '../services/terminalSpawn';
 import { notifyToast } from '../stores/notificationStore';
 import { isCoarsePointer } from '../utils/touch';
+import { isWebDesktop } from '../utils/runtimeContext';
 import type { PaneRect, Session, TerminalTab } from '../types';
 import type { Theme } from '../../shared/theme-types';
 import { logger } from '../utils/logger';
@@ -107,8 +111,34 @@ export const TerminalView = memo(
 		},
 		ref
 	) {
-		// Map of tabId → XTerminalHandle ref for each tab instance
+		// Map of tabId -> XTerminalHandle ref for each tab instance
 		const terminalRefs = useRef<Map<string, XTerminalHandle>>(new Map());
+		// Tab ID awaiting focus once its lazy-loaded XTerminal finishes mounting.
+		// Cleared when focus succeeds or when the active tab / visibility changes.
+		const pendingFocusTabIdRef = useRef<string | null>(null);
+		// Terminal session IDs whose lazy XTerminal chunk has mounted and attached
+		// its `process:data` listener. PTY spawn waits for this so early prompt/output
+		// bytes are never emitted before XTerminal is listening.
+		const readyTerminalSessionIdsRef = useRef<Set<string>>(new Set());
+		const [readyTerminalCount, setReadyTerminalCount] = useState(0);
+		const handleTerminalReady = useCallback((terminalSessionId: string) => {
+			if (!readyTerminalSessionIdsRef.current.has(terminalSessionId)) {
+				readyTerminalSessionIdsRef.current.add(terminalSessionId);
+				setReadyTerminalCount((c) => c + 1);
+			}
+		}, []);
+		// Prune closed terminal tab IDs so readyTerminalSessionIdsRef does not grow
+		// unbounded across long sessions with many opened/closed terminal tabs.
+		useEffect(() => {
+			const liveIds = new Set(
+				(session.terminalTabs ?? []).map((tab) => getTerminalSessionId(session.id, tab.id))
+			);
+			for (const id of readyTerminalSessionIdsRef.current) {
+				if (!liveIds.has(id)) {
+					readyTerminalSessionIdsRef.current.delete(id);
+				}
+			}
+		}, [session.id, session.terminalTabs]);
 		// Track previous tab states to detect transitions (for exit message)
 		const prevTabStatesRef = useRef<Map<string, TerminalTab['state']>>(new Map());
 		// tabId → the signal that killed the PTY, captured off the exit event. Held in a
@@ -313,12 +343,21 @@ export const TerminalView = memo(
 			const terminalTabs = session.terminalTabs || [];
 			for (const tab of terminalTabs) {
 				if (tab.ptyInitialized || tab.pid !== 0 || tab.state === 'exited') continue;
+				const terminalSessionId = getTerminalSessionId(session.id, tab.id);
+				if (!readyTerminalSessionIdsRef.current.has(terminalSessionId)) continue;
 				const onScreen = tab.id === activeTab?.id || paneRects?.has(tab.id) === true;
 				if (onScreen || tab.startupCommand) {
 					spawnPtyForTab(tab);
 				}
 			}
-		}, [session.terminalTabs, activeTab?.id, paneRects, spawnPtyForTab]);
+		}, [
+			session.id,
+			session.terminalTabs,
+			activeTab?.id,
+			paneRects,
+			spawnPtyForTab,
+			readyTerminalCount,
+		]);
 
 		// Focus and repaint the active terminal when the active tab changes.
 		// The refresh() call is necessary because switching tabs uses CSS visibility: hidden
@@ -326,28 +365,52 @@ export const TerminalView = memo(
 		// renderer won't repaint unless explicitly told to after the element becomes visible.
 		useEffect(() => {
 			if (activeTab) {
+				const targetTabId = activeTab.id;
+				pendingFocusTabIdRef.current = targetTabId;
 				// Short delay so the DOM visibility change applies before fitting/repainting
 				const timer = setTimeout(() => {
-					const handle = terminalRefs.current.get(activeTab.id);
-					handle?.refresh();
-					handle?.focus();
+					const handle = terminalRefs.current.get(targetTabId);
+					if (handle) {
+						pendingFocusTabIdRef.current = null;
+						handle.refresh();
+						handle.focus();
+					}
 				}, 50);
-				return () => clearTimeout(timer);
+				return () => {
+					clearTimeout(timer);
+					if (pendingFocusTabIdRef.current === targetTabId) {
+						pendingFocusTabIdRef.current = null;
+					}
+				};
 			}
+			pendingFocusTabIdRef.current = null;
 		}, [activeTab?.id]);
 
 		// Repaint + focus when the terminal panel becomes visible again (e.g. returning from AI mode).
 		// activeTab?.id doesn't change in this case, so the effect above won't fire - we need an
-		// explicit refresh here. The display:none → display:flex transition can wipe the WebGL/canvas
+		// explicit refresh here. The display:none -> display:flex transition can wipe the WebGL/canvas
 		// framebuffer, so we must tell xterm.js to redraw from its internal buffer.
 		useEffect(() => {
 			if (isVisible && activeTab) {
+				const targetTabId = activeTab.id;
+				pendingFocusTabIdRef.current = targetTabId;
 				const timer = setTimeout(() => {
-					const handle = terminalRefs.current.get(activeTab.id);
-					handle?.refresh();
-					handle?.focus();
+					const handle = terminalRefs.current.get(targetTabId);
+					if (handle) {
+						pendingFocusTabIdRef.current = null;
+						handle.refresh();
+						handle.focus();
+					}
 				}, 50);
-				return () => clearTimeout(timer);
+				return () => {
+					clearTimeout(timer);
+					if (pendingFocusTabIdRef.current === targetTabId) {
+						pendingFocusTabIdRef.current = null;
+					}
+				};
+			}
+			if (isVisible === false) {
+				pendingFocusTabIdRef.current = null;
 			}
 		}, [isVisible]);
 
@@ -545,45 +608,67 @@ export const TerminalView = memo(
 										: { pointerEvents: isActive ? 'auto' : 'none' }
 								}
 							>
-								<XTerminal
-									onCopySelection={onCopySelection}
-									onSendSelectionToAgent={
-										onSendSelectionToAgent
-											? (text: string) => onSendSelectionToAgent(tab.id, text)
-											: undefined
-									}
-									stickyCtrl={coarsePointer && isActive ? stickyCtrl : undefined}
-									ref={(handle) => {
-										if (handle) {
-											terminalRefs.current.set(tab.id, handle);
-											// Write loading indicator once per idle cycle - guard prevents duplicate writes on re-renders
-											if (
-												tab.pid === 0 &&
-												!tab.ptyInitialized &&
-												tab.state === 'idle' &&
-												!loadingWrittenRef.current.has(tab.id)
-											) {
-												loadingWrittenRef.current.add(tab.id);
-												setTimeout(() => {
-													handle.write('\x1b[2mStarting terminal...\x1b[0m');
-												}, 0);
-											}
-										} else {
-											terminalRefs.current.delete(tab.id);
-											// Do NOT clear loadingWrittenRef here - React calls inline ref callbacks with
-											// null then the new handle on re-renders; clearing it would cause repeated writes.
+								<Suspense fallback={null}>
+									<XTerminal
+										onReady={handleTerminalReady}
+										onCopySelection={onCopySelection}
+										onSendSelectionToAgent={
+											onSendSelectionToAgent
+												? (text: string) => onSendSelectionToAgent(tab.id, text)
+												: undefined
 										}
-									}}
-									sessionId={terminalSessionId}
-									theme={theme}
-									fontFamily={fontFamily}
-									fontSize={fontSize}
-									// Treat the tab as inactive when the whole TerminalView is hidden
-									// (a different session is active) so XTerminal disposes its WebGL
-									// renderer and frees the GPU context. Re-init happens automatically
-									// when isVisible flips back to true.
-									isActive={isActive && isVisible !== false}
-								/>
+										stickyCtrl={coarsePointer && isActive ? stickyCtrl : undefined}
+										ref={(handle) => {
+											if (handle) {
+												terminalRefs.current.set(tab.id, handle);
+												if (!readyTerminalSessionIdsRef.current.has(terminalSessionId)) {
+													queueMicrotask(() => handleTerminalReady(terminalSessionId));
+												}
+												if (
+													pendingFocusTabIdRef.current === tab.id &&
+													isVisible !== false &&
+													activeTab?.id === tab.id
+												) {
+													pendingFocusTabIdRef.current = null;
+													requestAnimationFrame(() => {
+														if (terminalRefs.current.get(tab.id) === handle) {
+															handle.refresh();
+															handle.focus();
+														}
+													});
+												}
+												// Write loading indicator once per idle cycle - guard prevents duplicate writes on re-renders
+												if (
+													tab.pid === 0 &&
+													!tab.ptyInitialized &&
+													tab.state === 'idle' &&
+													!loadingWrittenRef.current.has(tab.id)
+												) {
+													loadingWrittenRef.current.add(tab.id);
+													setTimeout(() => {
+														handle.write('\x1b[2mStarting terminal...\x1b[0m');
+													}, 0);
+												}
+											} else {
+												terminalRefs.current.delete(tab.id);
+												// Do NOT clear loadingWrittenRef here - React calls inline ref callbacks with
+												// null then the new handle on re-renders; clearing it would cause repeated writes.
+											}
+										}}
+										sessionId={terminalSessionId}
+										// Only the desktop window persists: a browser copy of the same
+										// session would save its own buffer over the desktop's snapshot.
+										persistScrollback={!isWebDesktop()}
+										theme={theme}
+										fontFamily={fontFamily}
+										fontSize={fontSize}
+										// Treat the tab as inactive when the whole TerminalView is hidden
+										// (a different session is active) so XTerminal disposes its WebGL
+										// renderer and frees the GPU context. Re-init happens automatically
+										// when isVisible flips back to true.
+										isActive={isActive && isVisible !== false}
+									/>
+								</Suspense>
 							</div>
 						);
 					})}

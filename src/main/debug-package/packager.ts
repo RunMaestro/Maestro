@@ -4,7 +4,7 @@
  * Creates a zip file containing all debug package contents.
  */
 
-import archiver from 'archiver';
+import type ArchiverModule from 'archiver';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -113,6 +113,10 @@ export async function createZipPackage(
 
 	return new Promise((resolve, reject) => {
 		const output = fs.createWriteStream(outputPath);
+		const archiverMod = require('archiver') as typeof ArchiverModule & {
+			default?: typeof ArchiverModule;
+		};
+		const archiver = archiverMod.default ?? archiverMod;
 		const archive = archiver('zip', {
 			zlib: { level: 9 }, // Maximum compression
 		});

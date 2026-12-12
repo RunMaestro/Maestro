@@ -30,12 +30,9 @@ import type { IDisposable, IPty } from 'node-pty';
 import { stripAnsiCodes } from '../shared/stringUtils';
 import { killPty } from '../shared/ptyKill';
 import { showsApiUsageBilling } from './billing-mode';
-import {
-	ADD_DIR_PROMPT_REGEX,
-	ADD_DIR_SELECTOR_NO_REGEX,
-	ADD_DIR_SELECTOR_YES_REGEX,
-	readAddDirDialog,
-} from './add-dir-prompt';
+import { BUILT_IN_HARNESS_RULES } from '../shared/harness-rules/builtInRules';
+import { looseHeadingRegex, type HarnessDialogRule } from '../shared/harness-rules/rules';
+import { readDialogSelection, readDialogShape } from './dialog-shape';
 import { replayTerminalScreen } from './screen-replay';
 import {
 	describeBlockingDialog,
@@ -63,6 +60,10 @@ export interface TuiDriverOptions {
 	// READY_TIMEOUT_MS. Run mode raises it (`--ready-timeout`) because a loaded
 	// host can take well past 8s to boot claude with its MCP servers and plugins.
 	readyTimeoutMs?: number;
+	// The startup dialogs the driver answers (see src/shared/harness-rules/):
+	// the built-ins, merged with a downloaded pack's rules. Defaults to the
+	// built-ins alone.
+	dialogRules?: readonly HarnessDialogRule[];
 }
 
 export const DEFAULT_COLS = 200;
@@ -306,71 +307,85 @@ const READY_REGEX = /[›❯]\s/;
 const LIMIT_REGEX =
 	/\b(?:5-hour|weekly)\s+limit\s+(?:reached|exceeded)\b|\bClaude(?:\s+AI)?\s+usage\s+limit\s+reached\b|^[^\w]*you\s*(?:'|’)?\s*ve\s+hit\s+your\s+(?:session|weekly|5[\s-]?hour|opus|usage)\s+limit\b/i;
 
-// Claude TUI v2.1.143+ shows a "Quick safety check: Is this a project you
-// created or one you trust?" prompt on first launch in any folder, with
-// `❯ 1. Yes, I trust this folder` as the highlighted default. The trust
-// prompt is NOT bypassed by `--dangerously-skip-permissions` (that flag
-// only governs tool-permission prompts later). The text regex below is a
-// best-effort fast-path that catches the current wording; the blind-tap
-// fallback (see READY_TAP_INTERVAL_MS) is what actually keeps us robust
-// to text changes - Anthropic can reword the prompt or add another gate
-// (terms-of-service, model picker, …) and the tap loop still unsticks us.
-//
-// `\s*` between words tolerates both raw output ("trust this folder")
-// and ANSI-stripped output ("trustthisfolder") where cursor-positioning
-// escapes have been removed without padding.
-const TRUST_PROMPT_REGEX = /trust\s*this\s*folder|Yes,?\s*I\s*trust/i;
-
-// Where the trust prompt's selector sits. Maestro always answers a
-// directory-trust question "Yes", so the driver steers the selector to
-// "Yes, I trust this folder" wherever it starts. claude 2.1.26x defaults to
-// "No, exit" in risky locations (the home dir, the system temp dir) AND re-renders the dialog ~150ms after first painting it, which
-// snaps a Down already sent back onto "No". A fixed Down-then-Enter either
-// lands its Enter in that re-render (swallowed) or on "No" (claude quits), so
-// the driver reads the selector off every repaint instead: Down while it shows
-// "No", and Enter only once "Yes" has held for TRUST_CONFIRM_QUIET_MS.
-const TRUST_SELECTOR_NO_REGEX = /❯\s*(?:\d+\.\s*)?No,?\s*exit/gi;
-const TRUST_SELECTOR_YES_REGEX = /❯\s*(?:\d+\.\s*)?Yes,?\s*I\s*trust/gi;
+// Where a startup dialog's selector sits (the workspace-trust prompt, see
+// workspace-trust-prompt.ts, and the held dialogs below). Maestro always
+// answers a directory-trust question "Yes", so the driver steers the selector
+// to "Yes" wherever it starts. claude 2.1.26x defaults the trust prompt to
+// "No, exit" in risky locations (the home dir, the system temp dir) AND
+// re-renders the dialog ~150ms after first painting it, which snaps a Down
+// already sent back onto "No". A fixed Down-then-Enter either lands its Enter
+// in that re-render (swallowed) or on "No" (claude quits), so the driver reads
+// the selector off every repaint instead: Down while it shows "No", and Enter
+// only once "Yes" has held for TRUST_CONFIRM_QUIET_MS. The blind-tap fallback
+// (see READY_TAP_INTERVAL_MS) still unsticks a gate whose wording the driver
+// does not know and whose default moves claude forward.
 export const TRUST_CONFIRM_QUIET_MS = 250;
 // A Down that draws no repaint within this window is assumed lost and retried.
 export const TRUST_REPAINT_WAIT_MS = 400;
-// An add-dir dialog is answered only once the screen has held still this long.
+// A startup dialog is answered only once the screen has held still this long.
 // `--resume` repaints the conversation in chunks before the input editor, and
 // one that quotes the dialog shows the editor below the quote only in a later
-// chunk.
+// chunk. A selection whose dialog is gone from a screen held still this long is
+// dropped (see recheckTrustSelection).
 export const ADD_DIR_SETTLE_MS = 250;
 // Past this many Downs the driver stops and never confirms: a dialog it cannot
 // read fails the run through 'ready-timeout' instead of guessing at Enter.
 export const TRUST_MAX_DOWNS = 4;
 
-function lastMatchIndex(re: RegExp, text: string): number {
-	re.lastIndex = 0;
-	let at = -1;
-	let match: RegExpExecArray | null;
-	while ((match = re.exec(text)) !== null) at = match.index;
-	return at;
+// A resumed run (`--resume`, `--continue`) paints the conversation before
+// anything else, and every past user message draws as `❯ <text>`, which
+// READY_REGEX matches long before claude reaches its input editor or paints a
+// startup dialog below the conversation (2026-12-10: `ready` fired on an old
+// message, the runner typed the prompt, and its Enter confirmed the
+// account-switch dialog's "Exit Claude Code"). So on a resumed run `ready`
+// needs the input editor box on the replayed startup grid. A replay of the full
+// capture costs ~9 ms, so it runs once output has paused this long, and at
+// least this often (RESUME_READY_MAX_WAIT_MS) under output that never pauses.
+export const RESUME_READY_QUIET_MS = 50;
+export const RESUME_READY_MAX_WAIT_MS = 250;
+
+/** Whether claude's args resume a conversation, which it repaints on the startup screen. */
+export function resumesConversation(args: readonly string[]): boolean {
+	return args.some(
+		(arg) =>
+			arg === '--resume' ||
+			arg.startsWith('--resume=') ||
+			arg === '-r' ||
+			arg === '--continue' ||
+			arg === '-c'
+	);
 }
 
 /**
- * The startup dialogs answered by moving the selector off "No, exit": the
- * folder-trust prompt and the add-dir prompt (see add-dir-prompt.ts). Both are
- * directory-trust questions, which Maestro always answers "Yes". Both default
- * to a refusing "No"; the wording of each option differs per dialog.
+ * A startup dialog the driver answers, one per harness rule in force (see
+ * src/shared/harness-rules/): the built-in workspace-trust and add-dir prompts
+ * (directory-trust questions Maestro always answers "Yes"), the built-in
+ * account-switch prompt (answered by carrying the conversation to the account
+ * Maestro switched to), and any rule a downloaded pack adds or replaces them
+ * with. A `select-dialog` rule moves the selector to its target and confirms;
+ * a `dismiss-dialog` rule presses Esc. Every rule goes through the one held
+ * dialog path below.
  */
-type TrustDialog = 'workspace' | 'add-dir';
+interface HeldDialogRule {
+	rule: HarnessDialogRule;
+	/**
+	 * The cheap wording check on the ANSI-stripped rolling buffer that decides
+	 * whether to replay the screen and read the rule's shape at all.
+	 */
+	prompt: RegExp;
+}
 
-const TRUST_DIALOG_YES_REGEX: Record<TrustDialog, RegExp> = {
-	workspace: TRUST_SELECTOR_YES_REGEX,
-	'add-dir': ADD_DIR_SELECTOR_YES_REGEX,
+/** A rule's id: what `heldDialog` and a selection name. */
+type HeldDialog = string;
+
+/** The events the built-in rules have always emitted when answered, kept for their listeners. */
+const BUILT_IN_ANSWER_EVENTS: Readonly<Record<string, TuiDriverEvent>> = {
+	'workspace-trust': 'trust-accepted',
+	'add-dir': 'add-dir-accepted',
+	'account-switch': 'account-switch-accepted',
 };
 
-// The refusing default each dialog highlights. A wording the driver does not
-// know reads as no selection at all, so it never moves off it and the run
-// fails as ready_timeout (claude 2.1.336 renamed the add-dir one).
-const TRUST_DIALOG_NO_REGEX: Record<TrustDialog, RegExp> = {
-	workspace: TRUST_SELECTOR_NO_REGEX,
-	'add-dir': ADD_DIR_SELECTOR_NO_REGEX,
-};
+const ESCAPE = '\x1b';
 
 // Raw startup output kept for replaying the add-dir dialog's path. A real
 // startup paints a few KB; past this the tail is kept, and a dialog whose path
@@ -407,21 +422,8 @@ const DIALOG_FOOTER_REGEX = /Enter\s*to\s*confirm|Esc\s*to\s*(?:cancel|exit)/i;
 // a whole transcript does not belong in an error message.
 const FAILURE_SCREEN_MAX_ROWS = 24;
 
-/** Which option the most recent paint of `dialog` in `text` left the selector on. */
-function latestTrustSelection(
-	text: string,
-	dialog: TrustDialog = 'workspace'
-): 'yes' | 'no' | null {
-	const no = lastMatchIndex(TRUST_DIALOG_NO_REGEX[dialog], text);
-	const yes = lastMatchIndex(TRUST_DIALOG_YES_REGEX[dialog], text);
-	if (yes > no) return 'yes';
-	return no >= 0 ? 'no' : null;
-}
-
 interface TrustSelection {
-	dialog: TrustDialog;
-	/** Stripped output since the trust prompt appeared. */
-	text: string;
+	dialog: HeldDialog;
 	downs: number;
 	/** A Down went out and its repaint has not arrived yet. */
 	awaitingRepaint: boolean;
@@ -439,7 +441,7 @@ interface TrustSelection {
 // exit" and claude quits, surfacing as `tui_exited` on the very first turn for
 // any remote/config that hasn't already accepted bypass mode. So this gate
 // needs the opposite of a blind Enter: move the selection DOWN to "Yes, I
-// accept" first, THEN confirm. The `\s*` tolerance mirrors TRUST_PROMPT_REGEX
+// accept" first, THEN confirm. The `\s*` tolerance mirrors WORKSPACE_TRUST_PROMPT_REGEX
 // (raw vs ANSI-stripped-without-padding output).
 const BYPASS_PROMPT_REGEX = /Bypass\s*Permissions\s*mode|Yes,?\s*I\s*accept/i;
 
@@ -458,6 +460,14 @@ const ARROW_DOWN = '\x1b[B';
 // ceiling; callers pass `readyTimeoutMs` to raise it.
 export const READY_TAP_INTERVAL_MS = 1500;
 export const READY_MAX_TAPS = 3;
+// How long after the driver answers a held dialog the blind tap stays silent.
+// Answering one dialog can reveal the next (claude 2.1.341 follows the
+// account-switch dialog with a copy confirmation whose selector starts on
+// "Go Back"), and a tap that lands in that window confirms the new dialog's
+// default before its rule has read it. One full tap interval means the tick
+// right after an answer never taps; the next one may, if ready still has not
+// fired. Fresh runs only: resumed runs never tap at all (see tryUnblockTap).
+export const DIALOG_ANSWER_TAP_QUIET_MS = READY_TAP_INTERVAL_MS;
 export const READY_TIMEOUT_MS = 8000;
 
 export type TuiDriverEvent =
@@ -469,6 +479,8 @@ export type TuiDriverEvent =
 	| 'exit'
 	| 'trust-accepted'
 	| 'add-dir-accepted'
+	| 'account-switch-accepted'
+	| 'dialog-answered'
 	| 'startup-dialog-blocked'
 	| 'bypass-accepted';
 
@@ -491,7 +503,6 @@ export class TuiDriver extends EventEmitter {
 	private apiBillingEmitted = false;
 	/** Set once send() starts typing; the billing check reads the screen only before that. */
 	private inputTyped = false;
-	private trustHandled = false;
 	/**
 	 * An unknown startup dialog is parked on a refusing option (see
 	 * blockRefusingDialog). Terminal: no Enter is ever written after this, since
@@ -499,16 +510,18 @@ export class TuiDriver extends EventEmitter {
 	 * say why.
 	 */
 	private trustRefused = false;
-	/** Raw output until `ready`, replayed to read an add-dir dialog's path. */
+	/** Raw output until `ready`, replayed to read a held dialog's shape. */
 	private startupCapture = '';
 	/**
-	 * An add-dir dialog is on screen and not answered yet. Its `❯` is not the
-	 * input prompt, and a blind Enter would confirm its "No, exit" default.
+	 * A held dialog (workspace trust, add-dir, account-switch) is on screen and
+	 * not answered yet.
+	 * Its `❯` is not the input prompt, and a blind Enter would confirm its
+	 * refusing or quitting default.
 	 */
-	private addDirPromptOpen = false;
-	private addDirSettleTimer: ReturnType<typeof setTimeout> | null = null;
+	private heldDialog: HeldDialog | null = null;
+	private heldDialogSettleTimer: ReturnType<typeof setTimeout> | null = null;
 	private bypassHandled = false;
-	/** Trust-prompt or add-dir selection in progress. */
+	/** Workspace-trust, add-dir, or account-switch selection in progress. */
 	private trustSelection: TrustSelection | null = null;
 	private exited = false;
 	/** Tail of the inject() chain; see inject(). */
@@ -531,12 +544,37 @@ export class TuiDriver extends EventEmitter {
 	/** send()'s pending submit taps; see cancelSubmitRetries(). */
 	private submitTapTimers: Array<ReturnType<typeof setTimeout>> = [];
 	private tapsSent = 0;
+	/** Date.now() when confirmHeldDialog last answered a dialog; see DIALOG_ANSWER_TAP_QUIET_MS. */
+	private lastDialogAnswerAt: number | null = null;
 	private tapTimer: ReturnType<typeof setInterval> | null = null;
 	private readyTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+	/** See RESUME_READY_QUIET_MS. */
+	private readonly resumed: boolean;
+	private resumeReadyTimer: ReturnType<typeof setTimeout> | null = null;
+	/** Date.now() past which a pending resume ready check is no longer pushed back. */
+	private resumeReadyDeadline = 0;
+
+	/** The dialogs this run answers, in rule order. See HeldDialogRule. */
+	private readonly heldDialogRules: HeldDialogRule[];
 
 	constructor(options: TuiDriverOptions) {
 		super();
 		this.options = options;
+		this.resumed = resumesConversation(options.args);
+		this.heldDialogRules = (options.dialogRules ?? BUILT_IN_HARNESS_RULES).map((rule) => ({
+			rule,
+			prompt: looseHeadingRegex(rule.shape.heading),
+		}));
+	}
+
+	private heldDialogRule(id: HeldDialog): HeldDialogRule | undefined {
+		return this.heldDialogRules.find((held) => held.rule.id === id);
+	}
+
+	/** What the replayed `screen` shows of the dialog a rule answers. */
+	private readHeldDialog(id: HeldDialog, screen: string): 'none' | 'painting' | 'shown' {
+		const held = this.heldDialogRule(id);
+		return held ? readDialogShape(screen, held.rule.shape).kind : 'none';
 	}
 
 	async start(): Promise<void> {
@@ -584,8 +622,8 @@ export class TuiDriver extends EventEmitter {
 		}, this.options.readyTimeoutMs ?? READY_TIMEOUT_MS);
 	}
 
-	// Shared budget for both the trust-regex fast-path and the periodic
-	// tap loop. Returns true when a tap was actually written. Any path
+	// Shared budget for every blind Enter the periodic tap loop writes.
+	// Returns true when a tap was actually written. Any path
 	// that dispatches Enter as part of ready unblocking goes through here
 	// so READY_MAX_TAPS is a single global cap, not per-source.
 	private tryUnblockTap(): boolean {
@@ -595,9 +633,8 @@ export class TuiDriver extends EventEmitter {
 		if (this.isSelectingTrust()) return false;
 		// An unknown dialog is parked on a refusing option (blockRefusingDialog).
 		if (this.trustRefused) return false;
-		// An add-dir dialog whose path has not finished painting: its default is
-		// "No, exit" too.
-		if (this.addDirPromptOpen) return false;
+		// A held dialog not answered yet: its default refuses or quits too.
+		if (this.heldDialog) return false;
 		// The bypass-permissions gate defaults to "No, exit", so a bare Enter here
 		// would quit claude. Handle it with Down+Enter first; if it fired this
 		// tick, that IS the unblock action - don't also send a plain Enter (which
@@ -609,6 +646,21 @@ export class TuiDriver extends EventEmitter {
 		// not know, and an Enter would end the run with nothing to say why (claude
 		// 2.1.326's add-dir prompt did exactly that). Stop and name it instead.
 		if (this.blockRefusingDialog(false)) return false;
+		// A resumed run never taps blind. Every dialog claude shows on a resume
+		// (workspace trust, add-dir, account switch and its copy confirmation) is
+		// answered by a rule, so an unexplained hold is a dialog no rule knows: it
+		// must stay on screen and end the run as ready-timeout, which is what makes
+		// the harness rules pack get re-checked, rather than have its default
+		// confirmed by a guess.
+		if (this.resumed) return false;
+		// A fresh run keeps the fallback, but not right after a dialog answer: the
+		// screen may already show the next dialog, which its rule has not read yet.
+		if (
+			this.lastDialogAnswerAt !== null &&
+			Date.now() - this.lastDialogAnswerAt < DIALOG_ANSWER_TAP_QUIET_MS
+		) {
+			return false;
+		}
 		try {
 			this.ptyProcess?.write('\r');
 		} catch {
@@ -668,8 +720,7 @@ export class TuiDriver extends EventEmitter {
 	// selectedRefusalOption). `requireFooter` is for the READY check, where the
 	// `❯` could also be the input prompt or an old conversation line. Returns
 	// whether the run was stopped.
-	private blockRefusingDialog(requireFooter: boolean): boolean {
-		const screen = this.startupScreen();
+	private blockRefusingDialog(requireFooter: boolean, screen = this.startupScreen()): boolean {
 		const refusal = selectedRefusalOption(screen);
 		if (refusal === null) return false;
 		if (requireFooter && !DIALOG_FOOTER_REGEX.test(screen)) return false;
@@ -683,75 +734,108 @@ export class TuiDriver extends EventEmitter {
 		return this.trustSelection !== null && !this.trustSelection.confirmed;
 	}
 
-	private beginTrustSelection(dialog: TrustDialog): void {
+	private beginTrustSelection(dialog: HeldDialog): void {
 		this.trustSelection = {
 			dialog,
-			text: '',
 			downs: 0,
 			awaitingRepaint: false,
 			repaintTimer: null,
 			confirmTimer: null,
 			confirmed: false,
 		};
-		this.observeTrustSelection(this.rollingBuffer);
+		this.advanceTrustSelection();
 	}
 
-	// An add-dir dialog (see add-dir-prompt.ts) is on screen. Answer "Yes, add
-	// it" for whatever directory it names: Maestro always answers a
-	// directory-trust question "Yes". Until the replayed screen shows the whole
-	// dialog, wait: addDirPromptOpen holds off the blind
-	// taps and `ready` meanwhile. One dialog per directory, so this runs again
-	// for each: confirming clears the rolling buffer, and the next dialog paints
-	// its heading afresh.
+	// A held dialog may be on screen: the workspace-trust or add-dir dialog
+	// (answered "Yes" for whatever directory it names, since Maestro always
+	// answers a directory-trust question "Yes") or the account-switch dialog
+	// (answered "Copy to <email> and continue"). Until the replayed screen shows the whole
+	// dialog, wait: heldDialog holds off the blind taps and `ready` meanwhile.
+	// The add-dir dialog comes once per directory, so this runs again for each:
+	// confirming clears the rolling buffer, and the next dialog paints its
+	// heading afresh.
 	//
 	// Only a dialog that is the last thing on a screen held still for
-	// ADD_DIR_SETTLE_MS is answered (see readAddDirDialog). Its wording elsewhere,
-	// such as a resumed conversation about this dialog, releases the hold.
-	private answerAddDirPrompt(): void {
-		const read = readAddDirDialog(replayTerminalScreen(this.startupCapture));
-		if (read.kind === 'none') {
-			this.releaseAddDirHold();
+	// ADD_DIR_SETTLE_MS is answered (see dialog-shape.ts). Its wording elsewhere,
+	// such as a resumed conversation about the dialog, releases the hold.
+	private answerHeldDialogs(): void {
+		const candidates = this.heldDialogRules
+			.filter((held) => held.rule.id === this.heldDialog || held.prompt.test(this.rollingBuffer))
+			.map((held) => held.rule.id);
+		if (candidates.length === 0) return;
+		const screen = replayTerminalScreen(this.startupCapture);
+		const found = candidates
+			.map((kind) => ({ kind, read: this.readHeldDialog(kind, screen) }))
+			.find(({ read }) => read !== 'none');
+		if (!found) {
+			this.releaseHeldDialog();
 			return;
 		}
-		this.addDirPromptOpen = true;
-		this.clearAddDirSettleTimer();
-		if (read.kind === 'painting') return;
-		this.addDirSettleTimer = setTimeout(() => {
-			this.addDirSettleTimer = null;
+		const { kind, read } = found;
+		this.heldDialog = kind;
+		this.clearHeldDialogSettleTimer();
+		if (read === 'painting') return;
+		this.heldDialogSettleTimer = setTimeout(() => {
+			this.heldDialogSettleTimer = null;
 			if (this.exited || this.readyEmitted || this.trustRefused || this.isSelectingTrust()) return;
-			const settled = readAddDirDialog(replayTerminalScreen(this.startupCapture));
-			if (settled.kind === 'none') {
-				this.releaseAddDirHold();
+			const settled = this.readHeldDialog(kind, replayTerminalScreen(this.startupCapture));
+			if (settled === 'none') {
+				this.releaseHeldDialog();
 				return;
 			}
-			if (settled.kind === 'painting') return;
-			this.beginTrustSelection('add-dir');
+			if (settled === 'painting') return;
+			this.beginTrustSelection(kind);
 		}, ADD_DIR_SETTLE_MS);
 	}
 
-	// The add-dir wording on screen is not a dialog after all. The hold may have
-	// kept back a `ready` whose prompt is already drawn, and no further output
+	// The held dialog's wording on screen is not a dialog after all. The hold may
+	// have kept back a `ready` whose prompt is already drawn, and no further output
 	// may come to re-check it.
-	private releaseAddDirHold(): void {
-		this.clearAddDirSettleTimer();
-		if (!this.addDirPromptOpen) return;
-		this.addDirPromptOpen = false;
+	private releaseHeldDialog(): void {
+		this.clearHeldDialogSettleTimer();
+		if (!this.heldDialog) return;
+		this.heldDialog = null;
 		this.maybeEmitReady();
 	}
 
-	private clearAddDirSettleTimer(): void {
-		if (this.addDirSettleTimer) {
-			clearTimeout(this.addDirSettleTimer);
-			this.addDirSettleTimer = null;
+	// A selection is begun only on a settled dialog, but the screen can still
+	// prove it wrong afterward: a resumed conversation whose later chunks draw the
+	// input editor under the quote. Each chunk re-arms one check on the settled
+	// screen, and a selection is dropped only on positive proof: the dialog is
+	// gone AND the input editor is drawn. Then it never holds `ready` for the rest
+	// of the run. A repaint the replay cannot read is not proof, since dropping a
+	// real dialog's selection would let `ready` type the prompt into it; that
+	// dialog keeps its selection and fails through 'ready-timeout' instead.
+	private recheckTrustSelection(): void {
+		const selection = this.trustSelection;
+		if (!selection || selection.confirmed || this.readyEmitted) return;
+		this.clearHeldDialogSettleTimer();
+		this.heldDialogSettleTimer = setTimeout(() => {
+			this.heldDialogSettleTimer = null;
+			if (this.exited || this.readyEmitted || this.trustSelection !== selection) return;
+			if (selection.confirmed) return;
+			const screen = replayTerminalScreen(this.startupCapture);
+			if (this.readHeldDialog(selection.dialog, screen) !== 'none') return;
+			if (!editorIsAcceptingInput(screen)) return;
+			this.clearTrustSelectionTimers();
+			this.trustSelection = null;
+			this.heldDialog = null;
+			this.maybeEmitReady();
+		}, ADD_DIR_SETTLE_MS);
+	}
+
+	private clearHeldDialogSettleTimer(): void {
+		if (this.heldDialogSettleTimer) {
+			clearTimeout(this.heldDialogSettleTimer);
+			this.heldDialogSettleTimer = null;
 		}
 	}
 
-	// Feed trust-dialog output to the selection. A
-	// chunk carrying the `❯` selector is the repaint a pending Down waited for.
+	// Feed dialog output to the selection. A chunk carrying the `❯` selector is
+	// the repaint a pending Down waited for.
 	private observeTrustSelection(text: string): void {
 		const selection = this.trustSelection;
 		if (!selection || selection.confirmed) return;
-		selection.text = (selection.text + text).slice(-ROLLING_BUFFER_CAP);
 		if (selection.awaitingRepaint && text.includes('❯')) {
 			selection.awaitingRepaint = false;
 			if (selection.repaintTimer) clearTimeout(selection.repaintTimer);
@@ -760,13 +844,26 @@ export class TuiDriver extends EventEmitter {
 		this.advanceTrustSelection();
 	}
 
-	// Move the selector toward "Yes, I trust this folder" and confirm it once it
-	// has held. Never writes Enter while the latest paint shows "No, exit".
+	// Where the selector of the dialog being answered sits, read off the replayed
+	// screen: claude repaints its options in place, so the grid is the truth.
+	private currentSelection(selection: TrustSelection): 'target' | 'other' | null {
+		const held = this.heldDialogRule(selection.dialog);
+		if (!held) return null;
+		return readDialogSelection(replayTerminalScreen(this.startupCapture), held.rule.shape);
+	}
+
+	// Answer the dialog by its rule. `select-dialog`: move the selector to the
+	// target and confirm it once it has held; never write Enter while the latest
+	// paint shows another option. `dismiss-dialog`: press Esc.
 	private advanceTrustSelection(): void {
 		const selection = this.trustSelection;
 		if (!selection || selection.confirmed || selection.awaitingRepaint || this.exited) return;
-		const selected = latestTrustSelection(selection.text, selection.dialog);
-		if (selected === 'no') {
+		if (this.heldDialogRule(selection.dialog)?.rule.kind === 'dismiss-dialog') {
+			this.confirmHeldDialog(selection, ESCAPE);
+			return;
+		}
+		const selected = this.currentSelection(selection);
+		if (selected === 'other') {
 			if (selection.confirmTimer) clearTimeout(selection.confirmTimer);
 			selection.confirmTimer = null;
 			if (selection.downs >= TRUST_MAX_DOWNS) return;
@@ -782,31 +879,36 @@ export class TuiDriver extends EventEmitter {
 				selection.awaitingRepaint = false;
 				this.advanceTrustSelection();
 			}, TRUST_REPAINT_WAIT_MS);
-		} else if (selected === 'yes') {
+		} else if (selected === 'target') {
 			// Re-armed on every chunk, so the Enter waits out a quiet window and a
-			// re-render that snaps back to "No" cancels it above.
+			// re-render that snaps back to another option cancels it above.
 			if (selection.confirmTimer) clearTimeout(selection.confirmTimer);
 			selection.confirmTimer = setTimeout(() => {
 				selection.confirmTimer = null;
 				if (this.exited || selection.confirmed) return;
-				if (latestTrustSelection(selection.text, selection.dialog) !== 'yes') return;
-				try {
-					this.ptyProcess?.write('\r');
-				} catch {
-					return;
-				}
-				selection.confirmed = true;
-				// The dialog's own `❯` must not satisfy READY_REGEX afterward, and its
-				// heading must not read as the next add-dir dialog.
-				this.rollingBuffer = '';
-				if (selection.dialog === 'add-dir') {
-					this.addDirPromptOpen = false;
-					this.emit('add-dir-accepted');
-				} else {
-					this.emit('trust-accepted');
-				}
+				if (this.currentSelection(selection) !== 'target') return;
+				this.confirmHeldDialog(selection, '\r');
 			}, TRUST_CONFIRM_QUIET_MS);
 		}
+	}
+
+	// Write the answering key and mark the dialog answered.
+	private confirmHeldDialog(selection: TrustSelection, key: string): void {
+		try {
+			this.ptyProcess?.write(key);
+		} catch {
+			return;
+		}
+		selection.confirmed = true;
+		this.lastDialogAnswerAt = Date.now();
+		// The dialog's own `❯` must not satisfy READY_REGEX afterward, and its
+		// heading must not read as the next held dialog.
+		this.rollingBuffer = '';
+		this.heldDialog = null;
+		const rule = this.heldDialogRule(selection.dialog)?.rule;
+		const legacy = rule ? BUILT_IN_ANSWER_EVENTS[rule.replaces ?? rule.id] : undefined;
+		if (legacy) this.emit(legacy);
+		this.emit('dialog-answered', selection.dialog);
 	}
 
 	private clearTrustSelectionTimers(): void {
@@ -827,7 +929,15 @@ export class TuiDriver extends EventEmitter {
 			clearTimeout(this.readyTimeoutTimer);
 			this.readyTimeoutTimer = null;
 		}
-		this.clearAddDirSettleTimer();
+		this.clearHeldDialogSettleTimer();
+		this.clearResumeReadyTimer();
+	}
+
+	private clearResumeReadyTimer(): void {
+		if (this.resumeReadyTimer) {
+			clearTimeout(this.resumeReadyTimer);
+			this.resumeReadyTimer = null;
+		}
 	}
 
 	// Wake everything waiting on evidence that claude read what we typed.
@@ -1457,30 +1567,20 @@ export class TuiDriver extends EventEmitter {
 			this.apiBillingEmitted = true;
 			this.emit('api-billing');
 		}
-		// Trust-prompt auto-accept is a fast-path optimization: when the
-		// current wording matches, we steer the selector to "Yes" and confirm
-		// rather than waiting up to READY_TAP_INTERVAL_MS for the periodic tap. The
-		// blind-tap loop in start() is the actual contract - this regex
-		// can go stale the moment Anthropic rewords the prompt.
 		// Bypass-permissions gate first: it needs Down+Enter, not the blind Enter
-		// the trust/ready paths use. Run it on the painting chunk so we select
+		// the ready path uses. Run it on the painting chunk so we select
 		// "Yes, I accept" before the periodic blind-tap can hit the "No, exit"
 		// default (which would quit claude -> tui_exited).
 		this.handleBypassPrompt();
 		if (this.isSelectingTrust()) {
 			this.observeTrustSelection(stripped);
-		} else if (!this.trustHandled && TRUST_PROMPT_REGEX.test(this.rollingBuffer)) {
-			this.trustHandled = true;
-			this.beginTrustSelection('workspace');
-		} else if (
-			!this.readyEmitted &&
-			!this.trustRefused &&
-			(this.addDirPromptOpen || ADD_DIR_PROMPT_REGEX.test(this.rollingBuffer))
-		) {
+			this.recheckTrustSelection();
+		} else if (!this.readyEmitted && !this.trustRefused) {
 			// Startup only: after `ready` the screen carries the conversation, which
-			// can quote the dialog's wording. A resumed conversation is on the startup
-			// screen too, which answerAddDirPrompt tells apart from the dialog.
-			this.answerAddDirPrompt();
+			// can quote a dialog's wording. A resumed conversation is on the startup
+			// screen too, which answerHeldDialogs tells apart from the dialog. The
+			// blind-tap loop in start() still covers a gate whose wording changed.
+			this.answerHeldDialogs();
 		}
 		this.maybeEmitReady();
 
@@ -1504,13 +1604,50 @@ export class TuiDriver extends EventEmitter {
 		if (
 			this.readyEmitted ||
 			this.trustRefused ||
-			this.addDirPromptOpen ||
+			this.heldDialog !== null ||
 			this.isSelectingTrust() ||
-			!READY_REGEX.test(this.rollingBuffer) ||
-			this.blockRefusingDialog(true)
+			!READY_REGEX.test(this.rollingBuffer)
 		) {
 			return;
 		}
+		if (this.resumed) {
+			this.scheduleResumeReadyCheck();
+			return;
+		}
+		if (this.blockRefusingDialog(true)) return;
+		this.emitReady();
+	}
+
+	// A resumed run's `❯ ` may be an old message (see RESUME_READY_QUIET_MS), so
+	// `ready` waits for the input editor box on the replayed startup grid. The
+	// box is an allowlist: every startup dialog replaces it, so a dialog painted
+	// under the conversation (account-switch, add-dir, workspace trust, or one
+	// this driver does not know) holds `ready` by construction. Each chunk pushes
+	// the check back to a pause in output, never past RESUME_READY_MAX_WAIT_MS.
+	private scheduleResumeReadyCheck(): void {
+		const now = Date.now();
+		if (!this.resumeReadyTimer) this.resumeReadyDeadline = now + RESUME_READY_MAX_WAIT_MS;
+		this.clearResumeReadyTimer();
+		const delay = Math.max(0, Math.min(RESUME_READY_QUIET_MS, this.resumeReadyDeadline - now));
+		this.resumeReadyTimer = setTimeout(() => {
+			this.resumeReadyTimer = null;
+			if (
+				this.exited ||
+				this.readyEmitted ||
+				this.trustRefused ||
+				this.heldDialog !== null ||
+				this.isSelectingTrust()
+			) {
+				return;
+			}
+			const screen = replayTerminalScreen(this.startupCapture);
+			if (this.blockRefusingDialog(true, screen)) return;
+			if (!editorIsAcceptingInput(screen)) return;
+			this.emitReady();
+		}, delay);
+	}
+
+	private emitReady(): void {
 		this.readyEmitted = true;
 		this.startupCapture = '';
 		this.clearReadyTimers();

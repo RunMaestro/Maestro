@@ -31,8 +31,9 @@ one shown.
   and keep browsing tips. **Back to tips** restores the normal card view.
 - **Show me**, when available, spotlights the real control in the interface so
   you can see where to find it.
-- Drag the card's edges or corners to resize it. Its size is remembered when
-  you return from reading or reopen it; double-click a resize handle to reset it.
+- Each tip is a painting in a gilded frame, sized to fit your window. Every tip
+  ends with something you can say to your agent instead, such as "Snooze this
+  tab until Monday morning": your agent can do it for you.
 - **Don't show this again** closes the card and turns off tips on launch.
 
 Manage tips in **Settings → General → Discovery**. Turn launch tips back on
@@ -800,6 +801,14 @@ The command interpreter can be focused for a clean, terminal-only experience whe
 ## Command Terminal
 
 Each agent has a Command Terminal alongside its AI Terminal - a real PTY shell scoped to the agent's working directory. Open a new terminal tab with `Cmd+J` / `Ctrl+J` (or `Ctrl+Shift+` + `` ` ``); close, rename, and reorder it just like an AI tab. Jump to the nearest terminal tab with `Opt+Cmd+J` / `Alt+Ctrl+J`. To switch the current tab between AI and shell in place, run **Switch AI/Shell Mode** from Quick Actions (`Cmd+K` / `Ctrl+K`). It has no key of its own. Right-click (or hover) a terminal tab to open its action menu.
+
+### Scrollback Across Restarts
+
+Terminal tabs survive quitting and reopening Maestro, history included. Each tab's scrollback (colors intact) is saved to disk a few seconds after output settles, and when Maestro relaunches it is written back into the tab above a dim `--- restored from previous session ---` line, with a fresh shell starting underneath at the same working directory. The shell process itself does not survive a quit, so anything that was running needs to be started again (or configured as a startup command, below).
+
+- Up to the most recent 5,000 rows are kept per tab; a very colorful buffer keeps fewer to stay under a 1 MB cap.
+- Full-screen programs (`vim`, `less`, `htop`) are not captured - only the normal scrollback is.
+- Saved history for closed tabs and removed agents is cleaned up on the next launch.
 
 ### Startup Command
 

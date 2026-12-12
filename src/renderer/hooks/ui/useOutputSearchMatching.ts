@@ -3,9 +3,39 @@
  * Shared by AI TerminalOutput and group chat so count/nav/highlight stay in sync.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+	clearNamedHighlight,
+	collectTextMatchRanges,
+	setNamedHighlight,
+	supportsNamedHighlights,
+} from '../../utils/textHighlight';
 
 const HIGHLIGHT_ALL = 'terminal-search-all';
 const HIGHLIGHT_CURRENT = 'terminal-search-current';
+
+/**
+ * Open every closed `<details>` that hides the range, the way the browser's
+ * own find does. The text walker counts text in a collapsed body, but that
+ * text is not painted: it gets no highlight and measures 0 px, so the scroll
+ * skips it and the find bar reports a match the user cannot see. Called for
+ * every hit when the scan runs, and again for the current hit on navigation.
+ * A match in a `<summary>` is visible already, so its `<details>` stays closed.
+ */
+export function revealCollapsedAncestors(range: Range): void {
+	let child: Node | null = range.startContainer;
+	let node: Node | null = child.parentNode;
+	while (node) {
+		if (
+			node instanceof HTMLDetailsElement &&
+			!node.open &&
+			!(child instanceof HTMLElement && child.tagName === 'SUMMARY')
+		) {
+			node.open = true;
+		}
+		child = node;
+		node = node.parentNode;
+	}
+}
 
 export interface UseOutputSearchMatchingOptions {
 	containerRef: React.RefObject<HTMLElement | null>;
@@ -43,12 +73,8 @@ export function useOutputSearchMatching({
 	useEffect(() => {
 		const query = debouncedSearchQuery.trim();
 		const clearHighlights = () => {
-			if ('highlights' in CSS) {
-				(CSS as unknown as { highlights: Map<string, unknown> }).highlights.delete(HIGHLIGHT_ALL);
-				(CSS as unknown as { highlights: Map<string, unknown> }).highlights.delete(
-					HIGHLIGHT_CURRENT
-				);
-			}
+			clearNamedHighlight(HIGHLIGHT_ALL);
+			clearNamedHighlight(HIGHLIGHT_CURRENT);
 		};
 		if (!outputSearchOpen || !query) {
 			clearHighlights();
@@ -80,28 +106,12 @@ export function useOutputSearchMatching({
 			return;
 		}
 
-		const ranges: Range[] = [];
-		const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
-		let textNode: Node | null = walker.nextNode();
-		while (textNode !== null) {
-			const text = textNode.textContent || '';
-			if (text) {
-				regex.lastIndex = 0;
-				let m: RegExpExecArray | null = regex.exec(text);
-				while (m !== null) {
-					if (m[0].length === 0) {
-						regex.lastIndex++;
-					} else {
-						const range = document.createRange();
-						range.setStart(textNode, m.index);
-						range.setEnd(textNode, m.index + m[0].length);
-						ranges.push(range);
-					}
-					m = regex.exec(text);
-				}
-			}
-			textNode = walker.nextNode();
-		}
+		const ranges = collectTextMatchRanges(container, regex);
+
+		// Expand every collapsed section that holds a hit, so all of them paint
+		// and highlight at once. Opening a <details> leaves its text nodes in
+		// place, so the ranges above stay valid.
+		for (const range of ranges) revealCollapsedAncestors(range);
 
 		matchRangesRef.current = ranges;
 		setTotalMatches(ranges.length);
@@ -123,14 +133,11 @@ export function useOutputSearchMatching({
 			}
 		}
 
-		if (!('highlights' in CSS) || ranges.length === 0) {
+		if (!supportsNamedHighlights() || ranges.length === 0) {
 			clearHighlights();
 			return;
 		}
-		const Highlight = (window as unknown as { Highlight: new (...r: Range[]) => unknown })
-			.Highlight;
-		const highlights = (CSS as unknown as { highlights: Map<string, unknown> }).highlights;
-		highlights.set(HIGHLIGHT_ALL, new Highlight(...ranges));
+		setNamedHighlight(HIGHLIGHT_ALL, ranges);
 
 		return clearHighlights;
 	}, [
@@ -144,17 +151,20 @@ export function useOutputSearchMatching({
 	]);
 
 	useEffect(() => {
-		if (!('highlights' in CSS)) return;
-		const highlights = (CSS as unknown as { highlights: Map<string, unknown> }).highlights;
 		const ranges = matchRangesRef.current;
+		// The scan already expanded every hit, but the user may have collapsed a
+		// section since; reopen it so stepping to the match shows it. Runs before
+		// the highlight check: an unpainted match is invisible either way.
+		if (currentMatchIndex >= 0 && currentMatchIndex < ranges.length) {
+			revealCollapsedAncestors(ranges[currentMatchIndex]);
+		}
+		if (!supportsNamedHighlights()) return;
 		if (ranges.length === 0 || currentMatchIndex < 0 || currentMatchIndex >= ranges.length) {
-			highlights.delete(HIGHLIGHT_CURRENT);
+			clearNamedHighlight(HIGHLIGHT_CURRENT);
 			return;
 		}
 		const current = ranges[currentMatchIndex];
-		const Highlight = (window as unknown as { Highlight: new (...r: Range[]) => unknown })
-			.Highlight;
-		highlights.set(HIGHLIGHT_CURRENT, new Highlight(current));
+		setNamedHighlight(HIGHLIGHT_CURRENT, [current]);
 
 		const scrollParent = containerRef.current;
 		const rect = current.getBoundingClientRect();

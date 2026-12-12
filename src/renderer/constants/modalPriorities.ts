@@ -60,6 +60,12 @@ export const MODAL_PRIORITIES = {
 	/** Claude Code standard-mode permission prompt - blocks until the user decides */
 	PERMISSION_PROMPT: 1008,
 
+	/** Maestro Cue Tier 3 critical typed-confirmation modal (above Tier 2 review, below PERMISSION_PROMPT) */
+	CUE_POLICY_CRITICAL_CONFIRM: 1007,
+
+	/** Maestro Cue Tier 2 high-risk policy consent modal (above AGENT_IMPORT 829 & CONFIRM 1000) */
+	CUE_POLICY_RISK_REVIEW: 1006,
+
 	/** Forced parallel execution warning - one-time acknowledgment */
 	FORCED_PARALLEL_WARNING: 1005,
 
@@ -136,6 +142,9 @@ export const MODAL_PRIORITIES = {
 	/** Add Hosted Agent: show an agent a Federation host runs in the Left Bar */
 	ADD_HOSTED_AGENT: 826,
 
+	/** Link a Federation host as a station in the Left Bar. */
+	LINK_STATION: 825,
+
 	/** Create new group modal */
 	CREATE_GROUP: 800,
 
@@ -202,6 +211,12 @@ export const MODAL_PRIORITIES = {
 	/** Cross-tab message search modal (Opt+Cmd+F) */
 	CROSS_TAB_SEARCH: 709,
 
+	/** Recall, message search across every agent (Opt+Cmd+A) */
+	RECALL: 714,
+
+	/** Recall's actions menu (Cmd+Enter or right-click on a result) */
+	RECALL_ACTIONS: 716,
+
 	/** Tab context menu (right-click on tab) */
 	TAB_CONTEXT_MENU: 708,
 
@@ -217,6 +232,9 @@ export const MODAL_PRIORITIES = {
 
 	/** Prompt Links window (Opt+Cmd+Shift+L): create, copy, and revoke maestro://run links */
 	PROMPT_LINKS: 713,
+
+	/** Switch Account (pick the provider account an agent runs as) */
+	ACCOUNT_SWITCHER: 702,
 
 	/** Prompt composer modal for long prompts */
 	PROMPT_COMPOSER: 725,
@@ -368,6 +386,9 @@ export const MODAL_PRIORITIES = {
 
 	/** System log viewer overlay */
 	LOG_VIEWER: 500,
+
+	/** Maestro Cue runtime escalation slide-over drawer (above all Cue tabs & sub-modals) */
+	CUE_ESCALATION_DRAWER: 471,
 
 	/** Maestro Cue backup diff viewer (above Cue modal + help) */
 	CUE_BACKUP_DIFF: 470,

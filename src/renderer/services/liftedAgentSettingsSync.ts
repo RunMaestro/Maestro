@@ -37,8 +37,13 @@ import {
 	type LiftSyncPlan,
 	type LiftSyncPush,
 } from '../../shared/maestro-lib/agents/lift-settings-sync';
-import { readLiftedTo, type LiftedToPointer } from '../../shared/maestro-lib/agents/lift-pointer';
-import { mirrorKey, type MirroredPeer } from '../../shared/maestro-lib/client/peer-mirror';
+import { peerOfHostedPointer, readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import {
+	hostReportIsCurrent,
+	mirrorKey,
+	type MirroredPeer,
+	type MirroredPeerAddress,
+} from '../../shared/maestro-lib/client/peer-mirror';
 import type { ClientErrorCode } from '../../shared/maestro-lib/client/types';
 import type {
 	FederationWindowReply,
@@ -56,6 +61,7 @@ import {
 import { notifyToast } from '../stores/notificationStore';
 import { safeStorageGet, safeStorageSet } from '../utils/safeLocalStorage';
 import { callMirroredAgentAction, type MirroredActionAnswer } from './peerMirror';
+import { linkedStationRemoteId, useFederationStationStore } from './federationStations';
 
 const STORAGE_KEY = 'maestro:federation:lifted-settings-baseline:v1';
 /** Coalesces a burst of store changes (a modal saving many fields) into one pass. */
@@ -112,14 +118,42 @@ function pulledIds(plan: LiftSyncPlan): string[] {
 	];
 }
 
-/** The mirrored agent and its peer a `mirrorKey()` names, while the peer is connected. */
+/** Keep linked settings keys disjoint from legacy peer:agent keys, even for arbitrary labels. */
+function settingsTargetKey(peerId: string, agentId: string, remoteId?: string): string {
+	return remoteId
+		? `station/${encodeURIComponent(remoteId)}/${encodeURIComponent(agentId)}`
+		: mirrorKey(peerId, agentId);
+}
+
+interface ConnectedSettingsTarget {
+	peer: MirroredPeer;
+	host: AgentRecord;
+	remoteId?: string;
+}
+
+/** Match a queued edit to an authoritative report for its exact station. */
 function connectedHostAgent(
 	peers: Readonly<Record<string, MirroredPeer>>,
 	key: string
-): { peer: MirroredPeer; host: AgentRecord } | undefined {
+): ConnectedSettingsTarget | undefined {
+	const links = useFederationStationStore.getState().links;
 	for (const peer of Object.values(peers)) {
 		if (peer.connection !== 'connected') continue;
-		const host = peer.agents.find((agent) => mirrorKey(peer.peerId, agent.id) === key);
+		const exact = peer.agents.find(
+			(agent) => settingsTargetKey(peer.peerId, agent.id, peer.remoteId) === key
+		);
+		if (exact) {
+			return hostReportIsCurrent(peer) ? { peer, host: exact, remoteId: peer.remoteId } : undefined;
+		}
+		// Old label-keyed edits carry no proof of ownership when a station claims that label.
+		if (
+			links.some(
+				(link) => link.linked && (link.remoteId === peer.remoteId || link.peerId === peer.peerId)
+			)
+		) {
+			continue;
+		}
+		const host = peer.agents.find((agent) => settingsTargetKey(peer.peerId, agent.id) === key);
 		if (host) return { peer, host };
 	}
 	return undefined;
@@ -186,6 +220,7 @@ export function startLiftedAgentSettingsSync(): () => void {
 	const baselines = loadBaselines();
 	const awaiting = new Map<string, Record<string, LiftSyncEcho>>();
 	const inFlight = new Set<string>();
+	const pointersInFlight = new Set<string>();
 	/** Conflict ids already announced per target, so a toast is raised once per new conflict. */
 	const announced = new Map<string, Set<string>>();
 	let rerun = false;
@@ -209,6 +244,8 @@ export function startLiftedAgentSettingsSync(): () => void {
 		// Hosted agents switched off: each works as its SSH agent, so nothing is sent to a host.
 		if (useSettingsStore.getState().federationHostedAgents !== true) return;
 		const peers = usePeerMirrorStore.getState().peers;
+		const reports = Object.values(peers);
+		const links = useFederationStationStore.getState().links;
 		const hosted = useHostedAgentSettingsStore.getState();
 		const targets = new Set<string>();
 		const lifted = new Set<string>();
@@ -216,16 +253,19 @@ export function startLiftedAgentSettingsSync(): () => void {
 			const pointer = readLiftedTo(session.liftedTo);
 			if (!pointer) continue;
 			lifted.add(session.id);
-			const key = mirrorKey(pointer.peer, pointer.agentId);
+			const remoteId = linkedStationRemoteId(pointer, links, reports);
+			if (remoteId === null) continue;
+			const peer = peerOfHostedPointer(pointer, peers, remoteId);
+			const key = settingsTargetKey(peer?.peerId ?? pointer.peer, pointer.agentId, remoteId);
 			targets.add(key);
-			if (inFlight.has(key)) {
+			if (inFlight.has(key) || pointersInFlight.has(session.id)) {
 				rerun = true;
 				continue;
 			}
-			const peer = peers[pointer.peer];
 			if (peer?.connection !== 'connected') continue;
+			if (remoteId && !hostReportIsCurrent(peer)) continue;
 			const host = peer.agents.find((agent) => agent.id === pointer.agentId);
-			if (host) void syncPointer(session, pointer, host);
+			if (host) void syncPointer(key, session, peer.peerId, host, remoteId);
 		}
 		for (const [key, edit] of Object.entries(hosted.pending)) {
 			if (targets.has(key)) continue;
@@ -235,11 +275,16 @@ export function startLiftedAgentSettingsSync(): () => void {
 				continue;
 			}
 			const found = connectedHostAgent(peers, key);
-			if (found) void syncPending(key, found.peer, found.host, edit);
+			if (found) void syncPending(key, found, edit);
 		}
 		// Conflicts of an agent nothing here edits any more have nothing left to settle.
 		for (const key of Object.keys(hosted.conflicts)) {
 			if (!targets.has(key)) hosted.setConflicts(key, null);
+		}
+		for (const [key, resolutions] of Object.entries(hosted.resolutions)) {
+			if (!targets.has(key) && !inFlight.has(key)) {
+				hosted.clearResolutions(key, Object.keys(resolutions));
+			}
 		}
 		let pruned = false;
 		for (const agentId of [...baselines.keys()]) {
@@ -250,12 +295,18 @@ export function startLiftedAgentSettingsSync(): () => void {
 		if (pruned) saveBaselines(baselines);
 	};
 
-	const reportConflicts = (key: string, peerId: string, host: AgentRecord, plan: LiftSyncPlan) => {
+	const reportConflicts = (
+		key: string,
+		peerId: string,
+		host: AgentRecord,
+		plan: LiftSyncPlan,
+		remoteId?: string
+	) => {
 		const store = useHostedAgentSettingsStore.getState();
 		store.setConflicts(
 			key,
 			plan.conflicts.length > 0
-				? { peerId, agentId: host.id, agentName: host.name, conflicts: plan.conflicts }
+				? { peerId, remoteId, agentId: host.id, agentName: host.name, conflicts: plan.conflicts }
 				: null
 		);
 		const seen = announced.get(key) ?? new Set<string>();
@@ -274,12 +325,14 @@ export function startLiftedAgentSettingsSync(): () => void {
 	};
 
 	const syncPointer = async (
+		key: string,
 		session: Session,
-		pointer: LiftedToPointer,
-		host: AgentRecord
+		peerId: string,
+		host: AgentRecord,
+		remoteId?: string
 	): Promise<void> => {
-		const key = mirrorKey(pointer.peer, pointer.agentId);
 		inFlight.add(key);
+		pointersInFlight.add(session.id);
 		let again = false;
 		try {
 			const now = Date.now();
@@ -293,7 +346,7 @@ export function startLiftedAgentSettingsSync(): () => void {
 				resolutions,
 				now,
 			});
-			reportConflicts(key, pointer.peer, host, plan);
+			reportConflicts(key, peerId, host, plan, remoteId);
 			if (plan.pulls) {
 				updateSessionWith(
 					session.id,
@@ -301,7 +354,14 @@ export function startLiftedAgentSettingsSync(): () => void {
 						applyLiftSyncPull(current as unknown as AgentRecord, plan.pull) as unknown as Session
 				);
 			}
-			const outcome = await sendPushes(session.name, pointer.peer, pointer.agentId, plan, echoes);
+			const outcome = await sendPushes(
+				session.name,
+				peerId,
+				host.id,
+				plan,
+				echoes,
+				remoteId ? { remoteId } : peerId
+			);
 			again = outcome.refused;
 			// A merged value is pulled AND pushed: its pick stays until the host has taken it.
 			const settled = [
@@ -314,6 +374,7 @@ export function startLiftedAgentSettingsSync(): () => void {
 			saveBaselines(baselines);
 		} finally {
 			inFlight.delete(key);
+			pointersInFlight.delete(session.id);
 			if (again || rerun) {
 				rerun = false;
 				schedule();
@@ -323,8 +384,7 @@ export function startLiftedAgentSettingsSync(): () => void {
 
 	const syncPending = async (
 		key: string,
-		peer: MirroredPeer,
-		host: AgentRecord,
+		{ peer, host, remoteId }: ConnectedSettingsTarget,
 		edit: PendingHostedEdit
 	): Promise<void> => {
 		inFlight.add(key);
@@ -338,8 +398,15 @@ export function startLiftedAgentSettingsSync(): () => void {
 				resolutions,
 				now: Date.now(),
 			});
-			reportConflicts(key, peer.peerId, host, plan);
-			const outcome = await sendPushes(host.name, peer.peerId, host.id, plan, {});
+			reportConflicts(key, peer.peerId, host, plan, remoteId);
+			const outcome = await sendPushes(
+				host.name,
+				peer.peerId,
+				host.id,
+				plan,
+				{},
+				remoteId ? { remoteId } : peer.peerId
+			);
 			again = outcome.refused;
 			// What the host took, refused, or already holds is no pending edit any more.
 			const done = new Set([
@@ -384,7 +451,8 @@ export function startLiftedAgentSettingsSync(): () => void {
 		peerId: string,
 		hostAgentId: string,
 		plan: LiftSyncPlan,
-		echoes: Record<string, LiftSyncEcho>
+		echoes: Record<string, LiftSyncEcho>,
+		address: MirroredPeerAddress = peerId
 	): Promise<{ baseline: LiftSyncBaseline; refused: boolean; settledIds: string[] }> => {
 		let baseline = plan.baseline;
 		let refused = false;
@@ -405,7 +473,18 @@ export function startLiftedAgentSettingsSync(): () => void {
 			}
 		};
 		for (const push of plan.pushes) {
-			const answer = await callMirroredAgentAction(peerId, hostAgentId, push.action);
+			if (typeof address !== 'string') {
+				const peer = Object.values(usePeerMirrorStore.getState().peers).find(
+					(candidate) => candidate.remoteId === address.remoteId
+				);
+				if (
+					!peer ||
+					!hostReportIsCurrent(peer) ||
+					!peer.agents.some((agent) => agent.id === hostAgentId)
+				)
+					break;
+			}
+			const answer = await callMirroredAgentAction(address, hostAgentId, push.action);
 			if (!answer) break;
 			if (answer.ok) {
 				baseline = settleLiftSyncBaseline(plan, baseline, push.ids);
@@ -444,6 +523,10 @@ export function startLiftedAgentSettingsSync(): () => void {
 	const offPeers = usePeerMirrorStore.subscribe((state, previous) => {
 		if (state.peers !== previous.peers) schedule();
 	});
+	const offLinks = useFederationStationStore.subscribe(schedule);
+	const offSettings = useSettingsStore.subscribe((state, previous) => {
+		if (state.federationHostedAgents !== previous.federationHostedAgents) schedule();
+	});
 	const offHosted = useHostedAgentSettingsStore.subscribe((state, previous) => {
 		if (state.pending !== previous.pending || state.resolutions !== previous.resolutions) {
 			schedule();
@@ -456,6 +539,8 @@ export function startLiftedAgentSettingsSync(): () => void {
 		if (scheduleSync === schedule) scheduleSync = undefined;
 		offSessions();
 		offPeers();
+		offLinks();
+		offSettings();
 		offHosted();
 		if (timer) clearTimeout(timer);
 		for (const echoTimer of echoTimers) clearTimeout(echoTimer);

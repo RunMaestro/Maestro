@@ -34,7 +34,8 @@ export type UiSurfaceEncoreFlag =
 	| 'quickChat'
 	| 'throughputGauge'
 	| 'promptLinks'
-	| 'crew';
+	| 'crew'
+	| 'recall';
 
 export interface UiSurface {
 	/** CLI name (kebab-case), and the wire value on the `open_modal` message. */
@@ -66,7 +67,17 @@ export const CUE_MODAL_TABS: UiSurfaceTab[] = [
 	{ id: 'pipeline-list', label: 'Pipeline List' },
 	{ id: 'activity', label: 'Activity Log' },
 	{ id: 'backup', label: 'Backup' },
+	{ id: 'safety', label: 'Safety' },
 ];
+
+export type CueSurfaceTabId =
+	| 'dashboard'
+	| 'scheduled'
+	| 'pipeline'
+	| 'pipeline-list'
+	| 'activity'
+	| 'backup'
+	| 'safety';
 
 export const UI_SURFACES: UiSurface[] = [
 	{
@@ -195,6 +206,19 @@ export const UI_SURFACES: UiSurface[] = [
 		encore: 'computerHistory',
 	},
 	{
+		id: 'recall',
+		label: 'Recall',
+		aliases: ['search-all', 'global-search'],
+		modal: 'recall',
+		description:
+			'Search the conversations of every agent at once, filter by group, agent, provider, host, speaker and date, and jump to a message.',
+		shortcutId: 'recall',
+		commandPalette: 'Recall: Search All Agents',
+		click:
+			'the hamburger menu > Recall, or Search Messages (all agents) in the tab bar search menu',
+		encore: 'recall',
+	},
+	{
 		id: 'symphony',
 		label: 'Maestro Symphony',
 		modal: 'symphony',
@@ -260,7 +284,7 @@ export const UI_SURFACES: UiSurface[] = [
 	},
 	{
 		id: 'marketplace',
-		label: 'Playbook Marketplace',
+		label: 'Playbook Exchange',
 		aliases: ['playbooks'],
 		modal: 'marketplace',
 		description: 'Browse and import Auto Run playbooks from GitHub.',
@@ -275,6 +299,17 @@ export const UI_SURFACES: UiSurface[] = [
 		description: 'Live view of every process Maestro has spawned.',
 		shortcutId: 'processMonitor',
 		commandPalette: 'Process Monitor',
+	},
+	{
+		id: 'switch-account',
+		label: 'Switch Account',
+		aliases: ['account-switcher', 'accounts'],
+		modal: 'accountSwitcher',
+		description:
+			'Move the active agent onto another signed-in provider account, with live quota per account.',
+		shortcutId: 'switchAccount',
+		commandPalette: 'Switch Provider Account',
+		click: 'the hamburger menu -> Switch Account, or "Switch account" on a quota outage card',
 	},
 	{
 		id: 'logs',
@@ -383,6 +418,15 @@ export const UI_SURFACES: UiSurface[] = [
 			'Show an agent a Federation host runs in your Left Bar. A host agent stays out of the Left Bar until you add it.',
 		commandPalette: 'Add Hosted Agent...',
 		click: 'Add Hosted Agent in the Left Bar hamburger menu',
+	},
+	{
+		id: 'link-station',
+		label: 'Link Station',
+		modal: 'linkStation',
+		description: "Show a reachable Federation host's agents together in the Left Bar.",
+		shortcutId: 'linkFederationStation',
+		commandPalette: 'Link Station...',
+		click: 'Link Station in the Left Bar hamburger menu',
 	},
 ];
 

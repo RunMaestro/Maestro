@@ -157,10 +157,20 @@ const cache = createTtlPromiseCache<string[] | null>(CACHE_TTL_MS, (found) => fo
 export function probeClaudeSlashCommandsCached(
 	commandPath: string,
 	cwd: string,
-	env: NodeJS.ProcessEnv
+	env?: NodeJS.ProcessEnv
 ): Promise<string[] | null> {
-	const key = [commandPath, cwd, env.CLAUDE_CONFIG_DIR ?? ''].join('\0');
-	return cache.get(key, () => probeClaudeSlashCommands(commandPath, cwd, env));
+	// Resolve the effective CLAUDE_CONFIG_DIR seen by the child process: when `env`
+	// is omitted the child inherits process.env; when `env` is provided (already
+	// built by buildChildProcessEnv), an omitted/empty CLAUDE_CONFIG_DIR explicitly
+	// overrides any inherited value and must not collide with the inherited cache entry.
+	const effectiveConfigDir =
+		(env !== undefined ? env.CLAUDE_CONFIG_DIR : process.env.CLAUDE_CONFIG_DIR) ?? '';
+	const key = [commandPath, cwd, effectiveConfigDir].join('\0');
+	return cache.get(key, () =>
+		env
+			? probeClaudeSlashCommands(commandPath, cwd, env)
+			: probeClaudeSlashCommands(commandPath, cwd)
+	);
 }
 
 /**

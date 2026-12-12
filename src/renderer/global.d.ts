@@ -216,7 +216,13 @@ type GroupChatData = {
 	requireIdleParticipants?: boolean;
 };
 
-import type { CueGraphSession, CueRunResult, CueSessionStatus, CueSettings } from '../shared/cue';
+import type {
+	CueGraphSession,
+	CueRunResult,
+	CueSaveSettingsResult,
+	CueSessionStatus,
+	CueSettings,
+} from '../shared/cue';
 import type { CueLogPayload } from '../shared/cue-log-types';
 import type {
 	CueStatsAggregation,
@@ -309,8 +315,14 @@ import type { FloatingWidgetsApi } from '../main/preload/floatingWidgets';
 import type { MemoryApi } from '../main/preload/memory';
 import type { BrowserOp } from '../shared/coworkingBrowser';
 import type { HistoryEntry } from '../shared/types';
+import type {
+	CarryProviderSessionRequest,
+	CarryProviderSessionResult,
+	ProviderAccountIdentity,
+} from '../shared/providerAccountSwitch';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../shared/snoozeCommands';
 import type { ClosedTabCommandRequest, ClosedTabCommandResult } from '../shared/closedTabCommands';
+import type { RecallCommandRequest, RecallCommandResult } from '../shared/recallCommands';
 import type {
 	MessagePinCommandRequest,
 	MessagePinCommandResult,
@@ -320,6 +332,7 @@ import type {
 	ThroughputGaugeCommandRequest,
 	ThroughputGaugeCommandResult,
 } from '../shared/throughputGaugeCommands';
+import type { AccountCommandRequest, AccountCommandResult } from '../shared/agentAccountCommands';
 import type {
 	SteeringCommandRequest,
 	SteeringCommandResult,
@@ -329,6 +342,7 @@ import type { WebUserPublic } from '../shared/webLogin';
 import type { ComputerHistoryApi } from '../main/preload/computerHistory';
 import type { FederationApi } from '../main/preload/federation';
 import type { MaestroRunApi } from '../main/preload/maestroRun';
+import type { HarnessRulesApi } from '../main/preload/harnessRules';
 import type { JourneyApi } from '../main/preload/journey';
 import type { DataviewApi } from '../main/preload/dataview';
 import type { CrewApi } from '../main/preload/crew';
@@ -649,7 +663,9 @@ interface MaestroAPI {
 			callback: (
 				sessionId: string,
 				agentSessionId: string,
-				nativeSessionLaunch?: NativeSessionLaunch
+				nativeSessionLaunch?: NativeSessionLaunch,
+				/** The tab's resumed claude session, when `agentSessionId` is a copy of it. */
+				copiedFromSessionId?: string
 			) => void
 		) => () => void;
 		onSlashCommands: (callback: (sessionId: string, slashCommands: string[]) => void) => () => void;
@@ -755,6 +771,13 @@ interface MaestroAPI {
 		onRemoteStarTab: (
 			callback: (sessionId: string, tabId: string, starred: boolean) => void
 		) => () => void;
+		onRemoteAccountCommand: (
+			callback: (request: AccountCommandRequest, responseChannel: string) => void
+		) => () => void;
+		sendRemoteAccountCommandResponse: (
+			responseChannel: string,
+			result: AccountCommandResult
+		) => void;
 		onRemoteSnoozeCommand: (
 			callback: (request: SnoozeCommandRequest, responseChannel: string) => void
 		) => () => void;
@@ -767,6 +790,11 @@ interface MaestroAPI {
 			responseChannel: string,
 			result: ClosedTabCommandResult
 		) => void;
+		// `maestro-cli recall search` / `recall open` requests; returns unsubscribe.
+		onRemoteRecallCommand: (
+			callback: (request: RecallCommandRequest, responseChannel: string) => void
+		) => () => void;
+		sendRemoteRecallCommandResponse: (responseChannel: string, result: RecallCommandResult) => void;
 		// `maestro-cli tab pins ...` requests; returns unsubscribe.
 		onRemoteMessagePinCommand: (
 			callback: (request: MessagePinCommandRequest, responseChannel: string) => void
@@ -1486,6 +1514,8 @@ interface MaestroAPI {
 					failureScreen?: string;
 					/** Set when the failing process ran over SSH. */
 					sshRemoteId?: string;
+					/** Set when machine sleep cut the turn off (see AgentError.interruption). */
+					interruption?: 'system-sleep';
 				}
 			) => void
 		) => () => void;
@@ -2202,7 +2232,6 @@ interface MaestroAPI {
 			totalSize: number;
 			fileCount: number;
 			folderCount: number;
-			fileCountCapped?: boolean;
 		}>;
 		fetchImageAsBase64: (url: string) => Promise<string | null>;
 		rename: (
@@ -2303,6 +2332,11 @@ interface MaestroAPI {
 	 * the readiness that gates its system-prompt section).
 	 */
 	maestroRun: MaestroRunApi;
+	/**
+	 * Harness rules: signed Claude TUI dialog fixes downloaded from runmaestro.ai
+	 * (status, a forced check, and the check a failed TUI turn asks for).
+	 */
+	harnessRules: HarnessRulesApi;
 	/**
 	 * Dataview (DQL queries against the main-process vault index, index status and
 	 * rebuild, and the `dataview:changed` push). The web-desktop bridge forwards it.
@@ -2478,6 +2512,14 @@ interface MaestroAPI {
 		) => Promise<import('../shared/claudeResetGrants').ClaudeResetGrantConsumeResult>;
 		refreshClaudeUsageSnapshots: () => Promise<{ refreshed: number }>;
 		refreshCodexUsageSnapshots: () => Promise<{ refreshed: number }>;
+		getProviderAccounts: (toolType: string) => Promise<ProviderAccountIdentity[]>;
+		/** The account dir an agent's spawn runs under, including inherited env. Null when none resolves. */
+		resolveAccountDir: (input: {
+			toolType: string;
+			customEnvVars?: Record<string, string>;
+			sshRemote?: boolean;
+		}) => Promise<string | null>;
+		carryProviderSession: (req: CarryProviderSessionRequest) => Promise<CarryProviderSessionResult>;
 	};
 	// Agent Sessions API - all methods accept optional sshRemoteId for SSH remote session storage access
 	agentSessions: {
@@ -2736,42 +2778,15 @@ interface MaestroAPI {
 		getStatus: () => Promise<{ isRunning: boolean; url: string | null; error: string | null }>;
 	};
 	sshRemote: {
-		saveConfig: (config: {
-			id?: string;
-			name?: string;
-			host?: string;
-			port?: number;
-			username?: string;
-			privateKeyPath?: string;
-			remoteEnv?: Record<string, string>;
-			enabled?: boolean;
-		}) => Promise<{
+		saveConfig: (config: Partial<import('../shared/types').SshRemoteConfig>) => Promise<{
 			success: boolean;
-			config?: {
-				id: string;
-				name: string;
-				host: string;
-				port: number;
-				username: string;
-				privateKeyPath: string;
-				remoteEnv?: Record<string, string>;
-				enabled: boolean;
-			};
+			config?: import('../shared/types').SshRemoteConfig;
 			error?: string;
 		}>;
 		deleteConfig: (id: string) => Promise<{ success: boolean; error?: string }>;
 		getConfigs: () => Promise<{
 			success: boolean;
-			configs?: Array<{
-				id: string;
-				name: string;
-				host: string;
-				port: number;
-				username: string;
-				privateKeyPath: string;
-				remoteEnv?: Record<string, string>;
-				enabled: boolean;
-			}>;
+			configs?: import('../shared/types').SshRemoteConfig[];
 			error?: string;
 		}>;
 		getDefaultId: () => Promise<{ success: boolean; id?: string | null; error?: string }>;
@@ -5210,8 +5225,9 @@ interface MaestroAPI {
 	// Cue API (event-driven automation)
 	cue: {
 		getSettings: () => Promise<CueSettings>;
-		saveSettings: (settings: CueSettings) => Promise<{ writtenRoots: string[] }>;
+		saveSettings: (settings: CueSettings) => Promise<CueSaveSettingsResult>;
 		getStatus: () => Promise<CueSessionStatus[]>;
+		getLeaseBlockedReason: () => Promise<string | null>;
 		getGraphData: () => Promise<CueGraphSession[]>;
 		getActiveRuns: () => Promise<CueRunResult[]>;
 		getRunLiveOutput: (runId: string) => Promise<{ stdout: string; stderr: string } | null>;
@@ -5260,8 +5276,8 @@ interface MaestroAPI {
 			content: string,
 			promptFiles?: Record<string, string>,
 			sessionId?: string,
-			options?: { preserveForeign?: boolean }
-		) => Promise<{ changed: boolean; content: string }>;
+			options?: { preserveForeign?: boolean; baseContent?: string | null }
+		) => Promise<{ changed: boolean; content: string; conflict?: boolean }>;
 		deleteYaml: (
 			projectRoot: string,
 			sessionId?: string
@@ -5305,6 +5321,10 @@ interface MaestroAPI {
 
 	// Cue Bundle API (export / import a pipeline or an agent as a portable zip)
 	cueBundle: import('../main/preload/cueBundle').CueBundleApi;
+
+	// Cue Policy & SusFactor quarantine APIs
+	cuePolicy: import('../main/preload/cuePolicy').CuePolicyApi;
+	cueSusFactor: import('../main/preload/cuePolicy').CueSusFactorApi;
 
 	// Pianola API (autonomous manager: rules + decision log)
 	// All channels reject with 'PianolaDisabled' when the Encore flag is off.
@@ -5411,7 +5431,9 @@ interface MaestroAPI {
 	};
 
 	prompts: {
-		get: (id: string) => Promise<{ success: boolean; content?: string; error?: string }>;
+		get: (
+			id: string
+		) => Promise<{ success: boolean; content?: string; isModified?: boolean; error?: string }>;
 		getAll: () => Promise<{
 			success: boolean;
 			prompts?: Array<{
@@ -5649,12 +5671,21 @@ interface MaestroAPI {
 	floatingWidgets: FloatingWidgetsApi;
 	/**
 	 * Codex `visualize` content references. `load` builds the isolated document
-	 * for one fragment and returns the id/revision to frame it by.
+	 * for one fragment and returns the id/revision to frame it by;
+	 * `openInBrowser` writes it as a standalone page and opens the system browser.
 	 */
 	codexVisualization: {
 		load: (
 			request: import('../shared/codexVisualization').CodexVisualizationLoadRequest
 		) => Promise<import('../shared/codexVisualization').CodexVisualizationLoadResult>;
+		openInBrowser: (
+			request: import('../shared/codexVisualization').CodexVisualizationLoadRequest
+		) => Promise<import('../shared/codexVisualization').CodexVisualizationExportResult>;
+	};
+	terminalScrollback: {
+		save: (key: string, data: string) => Promise<boolean>;
+		load: (key: string) => Promise<string | null>;
+		prune: (keepKeys: string[]) => Promise<number>;
 	};
 }
 

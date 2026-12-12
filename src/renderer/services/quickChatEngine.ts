@@ -33,6 +33,7 @@ import {
 	logsToQuickChatMessages,
 	type QuickChatCommand,
 	type QuickChatCommandResult,
+	type QuickChatDailyRollover,
 	type QuickChatMessage,
 	type QuickChatRoute,
 	type QuickChatNextTarget,
@@ -86,6 +87,14 @@ import { collectNamingPrompt, requestTabAutoName } from './tabAutoNaming';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { isAgentDormant } from '../../shared/agentVisibility';
 import { steerRefusalSentence } from '../../shared/chatSteering';
+import {
+	decideDailyRollover,
+	parseQuickChatDailyTabDay,
+	quickChatDailyTabName,
+	quickChatDay,
+	type DailyRolloverDecision,
+} from '../../shared/quickChatDaily';
+import { runRemoteClosedTabCommand } from './closedTabCommands';
 
 /**
  * The name a tab Quick Chat creates carries when automatic tab naming is off.
@@ -207,6 +216,12 @@ interface Chat {
 	choice: QuickChatTabChoice | null;
 	/** The last record written to the recent chats list, so an unchanged chat is not written again. */
 	savedRecent: string;
+	/**
+	 * Daily tab mode: the local day on which the user settled where this chat
+	 * goes (kept going in an older day's tab, chose a tab, or recalled the chat).
+	 * The chat does not ask about the new day again that day.
+	 */
+	answeredDay: string | null;
 }
 
 function newChat(): Chat {
@@ -222,6 +237,7 @@ function newChat(): Chat {
 		resumeRefusal: null,
 		choice: null,
 		savedRecent: '',
+		answeredDay: null,
 	};
 }
 
@@ -286,6 +302,54 @@ function resolveAgent(): Session | null {
 		sessions.find(canChat) ??
 		null
 	);
+}
+
+/** Whether the Default Tab setting is Daily tab. */
+function isDailyMode(): boolean {
+	return quickChatSettings().defaultTab === 'daily';
+}
+
+/** When a tab last had anything in its log; null for an empty tab. */
+function lastActivityAt(tab: AITab): number | null {
+	const last = tab.logs[tab.logs.length - 1];
+	return last ? last.timestamp : null;
+}
+
+/**
+ * Daily tab mode: what the next message with no choice does about the day. Null
+ * when the rule does not apply (another mode, a choice made, no open home tab).
+ * The day is only read here, when a message is sent or the window is drawn,
+ * never on a timer.
+ */
+function dailyDecision(
+	c: Chat,
+	session: Session | null,
+	now: number = Date.now()
+): { decision: DailyRolloverDecision; tab: AITab } | null {
+	if (!isDailyMode() || c.choice || !session || session.id !== c.sessionId) return null;
+	const tab = c.homeTabId ? session.aiTabs.find((t) => t.id === c.homeTabId) : undefined;
+	if (!tab) return null;
+	const decision = decideDailyRollover({
+		tabName: tab.name,
+		lastActivityAt: lastActivityAt(tab),
+		busy: tab.state === 'busy',
+		answeredDay: c.answeredDay,
+		now,
+	});
+	return { decision, tab };
+}
+
+/** The new-day banner the window shows, when the chat's tab is an older day's and still active. */
+function dailyRollover(session: Session | null): QuickChatDailyRollover | null {
+	const now = Date.now();
+	const found = dailyDecision(chat, session, now);
+	if (found?.decision !== 'ask') return null;
+	return {
+		fromTabId: found.tab.id,
+		fromDay: parseQuickChatDailyTabDay(found.tab.name) ?? '',
+		toDay: quickChatDay(now),
+		toName: quickChatDailyTabName(now),
+	};
 }
 
 function isPersistent(c: Chat = chat): boolean {
@@ -404,9 +468,15 @@ function choosableTabs(session: Session | null): AITab[] {
 function nextTarget(session: Session | null): QuickChatNextTarget {
 	const choice = chat.choice;
 	if (choice?.kind === 'new' || choice?.kind === 'auto') return { kind: choice.kind };
+	const today = { kind: 'daily', name: quickChatDailyTabName(Date.now()) } as const;
+	if (choice?.kind === 'daily' || dailyDecision(chat, session)?.decision === 'roll') return today;
 	const tabId = choice?.kind === 'tab' ? choice.tabId : chat.homeTabId;
 	const tab = tabId ? session?.aiTabs.find((t) => t.id === tabId) : undefined;
-	if (!tab) return { kind: choice ? 'auto' : quickChatSettings().defaultTab };
+	if (!tab) {
+		if (choice) return { kind: 'auto' };
+		const { defaultTab } = quickChatSettings();
+		return defaultTab === 'daily' ? today : { kind: defaultTab };
+	}
 	return { kind: 'tab', tabId: tab.id, name: tabLabel(tab), chosen: choice !== null };
 }
 
@@ -417,16 +487,13 @@ function nextTarget(session: Session | null): QuickChatNextTarget {
 function setTab(choice: QuickChatTabChoice): string | null {
 	const session = resolveAgent();
 	if (!session) return 'No agent to chat with. Create an agent first.';
-	if (choice.kind === 'tab') {
-		if (!choosableTabs(session).some((t) => t.id === choice.tabId)) {
-			return `No open tab ${choice.tabId} on ${session.name}`;
-		}
-		if (choice.tabId === chat.homeTabId && !chat.resumeRefusal) {
-			chat.choice = null;
-			return null;
-		}
+	if (choice.kind === 'tab' && !choosableTabs(session).some((t) => t.id === choice.tabId)) {
+		return `No open tab ${choice.tabId} on ${session.name}`;
 	}
-	chat.choice = choice;
+	// Any choice settles the new-day question: the user said where the chat goes.
+	if (isDailyMode()) chat.answeredDay = quickChatDay(Date.now());
+	const stays = choice.kind === 'tab' && choice.tabId === chat.homeTabId && !chat.resumeRefusal;
+	chat.choice = stays ? null : choice;
 	return null;
 }
 
@@ -605,6 +672,7 @@ export function buildQuickChatSnapshot(error: string | null = null): QuickChatSn
 		),
 		persistent: isPersistent(),
 		thinking: thinkingMode(),
+		dailyRollover: dailyRollover(chatSession),
 		busy,
 		busySince,
 		messages:
@@ -626,10 +694,16 @@ export function buildQuickChatSnapshot(error: string | null = null): QuickChatSn
  * chat is kept. A hosted agent's tabs are its host's: the tab opens there, and
  * only this record hides it, so the host runs every turn the chat sends to it.
  */
-async function createChatTab(c: Chat, session: Session, message: string): Promise<string | null> {
-	const persistent = isPersistent(c);
+async function createChatTab(
+	c: Chat,
+	session: Session,
+	message: string,
+	dailyName: string | null = null
+): Promise<string | null> {
+	// A day's tab is always kept, and its name is the day: never ephemeral, never auto-named.
+	const persistent = dailyName !== null || isPersistent(c);
 	const autoName = useSettingsStore.getState().automaticTabNamingEnabled;
-	const name = autoName ? null : QUICK_CHAT_TAB_NAME;
+	const name = dailyName ?? (autoName ? null : QUICK_CHAT_TAB_NAME);
 	const saveToHistory = saveToHistoryFor(persistent);
 	let tabId: string | null = null;
 	if (hostedTargetOf(session)) {
@@ -652,6 +726,9 @@ async function createChatTab(c: Chat, session: Session, message: string): Promis
 		});
 	}
 	if (!tabId) return null;
+	// A day's tab is the user's, like any tab they keep: the chat does not own
+	// it, so ending the chat or un-keeping it never hides or deletes it.
+	if (dailyName !== null) return tabId;
 	c.ownedTabIds.add(tabId);
 	// This tab's name is how the chat's next message finds it and what its pill
 	// reads, so it is named here, at creation, rather than waiting for the send.
@@ -983,21 +1060,36 @@ async function routeAndDeliver(
 		let tabId: string | null = null;
 		let origin: QuickChatRouteOrigin = 'open';
 		// With no choice and no tab to follow, the Default Tab setting decides
-		// whether Maestro looks for a tab or starts a new one.
+		// whether Maestro looks for a tab, starts a new one, or uses the day's tab.
 		// Images alone name no subject to find a tab by, so they start a new one.
+		const daily = choice ? choice.kind === 'daily' : isDailyMode();
 		const fresh =
 			(choice ? choice.kind === 'new' : quickChatSettings().defaultTab === 'new') ||
 			!turn.text.trim();
+		// Daily mode: the chat's tab may be an older day's. The day is read now,
+		// at send, and an active conversation keeps going (the banner's default).
+		const now = Date.now();
+		const day = !choice ? dailyDecision(c, findSession(sessionId), now) : null;
+		if (day?.decision === 'ask') c.answeredDay = quickChatDay(now);
+		const rollsOver = day?.decision === 'roll';
 		if (choice?.kind === 'tab') {
 			if (!isOpen(choice.tabId)) {
 				fail(turn, 'The tab you chose for this message is no longer open');
 				return homeTabId;
 			}
 			tabId = choice.tabId;
-		} else if (!choice && homeTabId && isOpen(homeTabId)) {
+		} else if (!choice && homeTabId && isOpen(homeTabId) && !rollsOver) {
 			tabId = homeTabId;
 			turn.nativeSessionBinding = previous?.nativeSessionBinding;
 			turn.agentSessionId = previous?.agentSessionId ?? null;
+		} else if (daily) {
+			const resolved = await resolveDailyTab(c, sessionId, turn, now);
+			if (!stillWanted()) return homeTabId;
+			if (!resolved) {
+				fail(turn, `Could not open ${quickChatDailyTabName(now)} on this agent`);
+				return homeTabId;
+			}
+			({ tabId, origin } = resolved);
 		} else if (!fresh) {
 			const routed = await routeToTab(c, sessionId, turn);
 			if (!stillWanted()) return homeTabId;
@@ -1037,6 +1129,53 @@ async function routeAndDeliver(
 		notifyChanged();
 		scheduleEndedChatsCheck();
 	}
+}
+
+/**
+ * The day's tab, `Quick Chat <local YYYY-MM-DD>`: the open one, else the newest
+ * closed one reopened, else a new one. Never a second tab for the same day while
+ * one can be reached.
+ */
+async function resolveDailyTab(
+	c: Chat,
+	sessionId: string,
+	turn: Turn,
+	now: number
+): Promise<{ tabId: string; origin: QuickChatRouteOrigin } | null> {
+	const name = quickChatDailyTabName(now);
+	const session = findSession(sessionId);
+	if (!session) return null;
+	const open = visibleAiTabs(session.aiTabs).find((t) => t.name === name);
+	if (open) {
+		turn.agentSessionId = open.agentSessionId ?? null;
+		turn.nativeSessionBinding =
+			open.nativeSessionBinding && structuredClone(open.nativeSessionBinding);
+		return { tabId: open.id, origin: 'open' };
+	}
+	const closed = (session.unifiedClosedTabHistory ?? []).find(
+		(entry) => entry.type === 'ai' && entry.tab.name === name
+	);
+	if (closed) {
+		const result = await runRemoteClosedTabCommand({
+			action: 'reopen',
+			sessionId,
+			tabId: closed.tab.id,
+			background: true,
+		});
+		if (result.success && result.tabId && result.tabType === 'ai') {
+			const tab = findTab(findSession(sessionId), result.tabId);
+			turn.agentSessionId = tab?.agentSessionId ?? null;
+			turn.nativeSessionBinding =
+				tab?.nativeSessionBinding && structuredClone(tab.nativeSessionBinding);
+			return { tabId: result.tabId, origin: 'reopened' };
+		}
+		// A tab that cannot come back is no reason to drop the message: start the day's tab fresh.
+	}
+	if (turn.phase !== 'searching') return null;
+	const live = findSession(sessionId);
+	if (!live) return null;
+	const tabId = await createChatTab(c, live, turn.text, name);
+	return tabId ? { tabId, origin: 'new' } : null;
 }
 
 /**
@@ -1601,6 +1740,8 @@ async function recall(chatId: string): Promise<string | null> {
 		)
 	);
 	chat.turns = recent.turns.map(restoreTurn);
+	// Recalling a chat is choosing it: an older day's chat keeps going where it was.
+	if (isDailyMode()) chat.answeredDay = quickChatDay(Date.now());
 	// A message sent while the tab is being reopened waits for it, like any home.
 	const recalled = chat;
 	const home = restoreHome(session.id, recent).catch((error: unknown) => {
@@ -1715,6 +1856,7 @@ function snapshotKey(snapshot: QuickChatSnapshot): string {
 		snapshot.tabs.map((t) => `${t.id}:${t.name}:${t.busy}:${t.inChat}`).join(','),
 		snapshot.persistent,
 		snapshot.thinking,
+		JSON.stringify(snapshot.dailyRollover),
 		snapshot.busy,
 		snapshot.busySince,
 		snapshot.messages

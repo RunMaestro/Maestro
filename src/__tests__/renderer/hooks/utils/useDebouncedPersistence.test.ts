@@ -4,6 +4,8 @@ import {
 	useDebouncedPersistence,
 	DEFAULT_DEBOUNCE_DELAY,
 	SESSION_PERSISTENCE_BASELINE_EVENT,
+	SESSION_PERSISTENCE_DEHYDRATE_EVENT,
+	type SessionPersistenceDehydrateDetail,
 	rebasePendingSessionChanges,
 } from '../../../../renderer/hooks/utils/useDebouncedPersistence';
 import { MAX_CLOSED_TAB_HISTORY } from '../../../../shared/closedTabHistory';
@@ -929,6 +931,30 @@ describe('useDebouncedPersistence', () => {
 				expect(persisted[0].aiTabs[0].logs[99].id).toBe('log-149');
 				// The first entry should be log-50 (150 - 100 = 50)
 				expect(persisted[0].aiTabs[0].logs[0].id).toBe('log-50');
+			});
+
+			it('should drop tool and thinking rows before prompts and replies (#2266)', () => {
+				const prompt: LogEntry = { ...makeLog('prompt'), source: 'user' };
+				const reply: LogEntry = { ...makeLog('reply'), source: 'stdout' };
+				const activity = Array.from(
+					{ length: 120 },
+					(_, i): LogEntry => ({ ...makeLog(`act-${i}`), source: i % 2 ? 'tool' : 'thinking' })
+				);
+				const tab = makeTab({ id: 't', logs: [prompt, reply, ...activity] });
+				seedSessions([makeSession({ aiTabs: [tab], activeTabId: 't' })]);
+				const { result } = renderPersistence(makeInitialLoadRef(true));
+
+				act(() => {
+					result.current.flushNow(useSessionStore.getState().sessions);
+				});
+
+				const persisted = vi.mocked(window.maestro.sessions.setAll).mock.calls[0][0] as Session[];
+				const stored = persisted[0].aiTabs[0].logs;
+				expect(stored).toHaveLength(100);
+				expect(stored[0].id).toBe('prompt');
+				expect(stored[1].id).toBe('reply');
+				expect(stored[2].id).toBe('act-22');
+				expect(stored[99].id).toBe('act-119');
 			});
 
 			it('should not truncate logs with 100 or fewer entries', () => {
@@ -3872,5 +3898,88 @@ describe('bridge persistence recovery', () => {
 			await saving;
 		});
 		expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+	});
+
+	it('accepts clean LRU dehydration without scheduling a persistence flush and rejects dirty sessions', async () => {
+		const clean = makeSession({
+			id: 'clean-inactive',
+			name: 'Clean Inactive',
+			aiTabs: [makeTab({ id: 'tab-clean', logs: [makeLog('log-1')] })],
+		});
+		const dirty = makeSession({
+			id: 'dirty-inactive',
+			name: 'Dirty Inactive',
+			aiTabs: [makeTab({ id: 'tab-dirty', logs: [makeLog('log-2')] })],
+		});
+		seedSessions([clean, dirty]);
+		const view = renderPersistence(makeInitialLoadRef(true));
+		try {
+			await act(async () => view.result.current.flushNow([clean, dirty]));
+			vi.mocked(window.maestro.sessions.setMany).mockClear();
+
+			const dirtyModified = { ...dirty, name: 'Unsaved local edit' };
+			await act(async () => {
+				seedSessions([clean, dirtyModified]);
+			});
+			// Clear the timer scheduled by dirtyModified so we can observe only dehydration behavior
+			const cleanDehydrated: Session = {
+				...clean,
+				aiTabs: [{ ...clean.aiTabs[0], logs: [] }],
+				deferredContent: { tabIds: ['tab-clean'], commands: true },
+			};
+			const dirtyDehydrated: Session = {
+				...dirtyModified,
+				aiTabs: [{ ...dirtyModified.aiTabs[0], logs: [] }],
+				deferredContent: { tabIds: ['tab-dirty'], commands: true },
+			};
+			const detail: SessionPersistenceDehydrateDetail = {
+				candidates: new Map([
+					[clean, cleanDehydrated],
+					[dirtyModified, dirtyDehydrated],
+				]),
+				accepted: new Map(),
+			};
+			act(() => {
+				window.dispatchEvent(
+					new CustomEvent<SessionPersistenceDehydrateDetail>(SESSION_PERSISTENCE_DEHYDRATE_EVENT, {
+						detail,
+					})
+				);
+			});
+
+			expect(detail.accepted.get(clean)).toBe(cleanDehydrated);
+			expect(detail.accepted.has(dirtyModified)).toBe(false);
+
+			// Now flush dirtyModified, then dehydrate clean2 and confirm zero setMany calls
+			await act(async () => {
+				await view.result.current.flushNow([cleanDehydrated, dirtyModified]);
+			});
+			vi.mocked(window.maestro.sessions.setMany).mockClear();
+
+			const secondDehydrated: Session = {
+				...dirtyModified,
+				aiTabs: [{ ...dirtyModified.aiTabs[0], logs: [] }],
+				deferredContent: { tabIds: ['tab-dirty'], commands: true },
+			};
+			const detail2: SessionPersistenceDehydrateDetail = {
+				candidates: new Map([[dirtyModified, secondDehydrated]]),
+				accepted: new Map(),
+			};
+			act(() => {
+				window.dispatchEvent(
+					new CustomEvent<SessionPersistenceDehydrateDetail>(SESSION_PERSISTENCE_DEHYDRATE_EVENT, {
+						detail: detail2,
+					})
+				);
+				seedSessions([cleanDehydrated, secondDehydrated]);
+			});
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(DEFAULT_DEBOUNCE_DELAY * 2);
+			});
+			expect(detail2.accepted.get(dirtyModified)).toBe(secondDehydrated);
+			expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+		} finally {
+			view.unmount();
+		}
 	});
 });

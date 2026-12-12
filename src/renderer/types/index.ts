@@ -1226,7 +1226,8 @@ export interface FilePreviewTab {
 /**
  * Terminal Tab - represents a PTY shell session with full terminal emulation via xterm.js.
  * Unlike AITab (which stores logs), TerminalTab relies on xterm.js to manage its own scrollback
- * buffer. The PTY process is identified by pid (0 = not yet spawned / lazy init).
+ * buffer; XTerminal snapshots it to disk outside the sessions JSON (terminalScrollback IPC) so
+ * it survives a restart. The PTY process is identified by pid (0 = not yet spawned / lazy init).
  */
 export interface TerminalTab {
 	id: string; // Unique tab ID (UUID)
@@ -1608,8 +1609,6 @@ export interface Session {
 		fileCount: number;
 		folderCount: number;
 		totalSize: number;
-		/** The size walk stopped counting files at its cap: the footer shows "N+". */
-		fileCountCapped?: boolean;
 	};
 	/** True when the last file tree load hit the entry cap and stopped early. */
 	fileTreeTruncated?: boolean;
@@ -1664,6 +1663,8 @@ export interface Session {
 	activeTimeMs: number;
 	// Agent slash commands available for this session (fetched per session based on cwd)
 	agentCommands?: { command: string; description: string; prompt?: string }[];
+	/** Whether the full agent CLI slash-command probe has completed for this session. */
+	agentCommandsProbed?: boolean;
 	// Bookmark flag - bookmarked sessions appear in a dedicated section at the top
 	bookmarked?: boolean;
 	// Pianola flag - the single pinned autonomous-manager agent. Rendered at the
@@ -1792,8 +1793,7 @@ export interface Session {
 	// SSH Remote context (session-wide, for all operations - file explorer, git, auto run, etc.)
 	sshRemoteId?: string; // ID of SSH remote config being used (flattened from sshRemote.id)
 	remoteCwd?: string; // Current working directory on remote host
-	// Federation: set once this SSH agent was lifted onto its remote's host. Every tab and
-	// transcript stays; sends are refused with a pointer at `peer:agentId` (liftedSendRefusal()).
+	// Federation: local pointer to an agent on a host. Station rows include the stable SSH remote ID.
 	liftedTo?: LiftedToPointer;
 	// Federation: moved back from its host by the person (Move Back from Host, `maestro-cli
 	// unlift`). Automatic Federation leaves it an SSH agent; Move to Host clears it.
@@ -2157,6 +2157,9 @@ export interface EncoreFeatureFlags {
 	// dossiers, 5-horizon spotlights, and One-Click Crew setup. Off by default.
 	// Optional so older fixtures and persisted settings remain valid.
 	crew?: boolean;
+	// Recall - one search over every agent's conversations (Opt+Cmd+A). Off by
+	// default. Optional so older fixtures and persisted settings remain valid.
+	recall?: boolean;
 }
 
 // Director's Notes settings for synopsis generation

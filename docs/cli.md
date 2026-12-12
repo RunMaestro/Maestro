@@ -1083,7 +1083,7 @@ maestro-cli live tunnel on
 maestro-cli live tunnel off
 ```
 
-`live on` and `live off` run the same main-process switch as the pill, so every open window's pill follows. They are explicit set verbs, safe to re-run: when Live is already in the requested state nothing restarts, the access token stays the same, and the command prints `Live mode was already on` (`changed: false` in JSON). `live off` also stops Remote Control (the tunnel), as the pill does; `live on` starts it only with `--tunnel`.
+`live on` and `live off` run the same main-process switch as the pill, so every open window's pill follows. They are explicit set verbs, safe to re-run: when Live is already in the requested state nothing restarts, the access token stays the same, and the command prints `Live mode was already on` (`changed: false` in JSON). `live off` also stops Remote Control (the tunnel), as the pill does; `live on` starts it only with `--tunnel`. A `live on` that does start the server gives the web interface a new URL token unless Persistent Web Link is on in the LIVE panel, which also keeps the port and brings Live back on after a restart.
 
 Remote Control needs `cloudflared` on your PATH (macOS: `brew install cloudflared`), and refuses while Live is off, because the only server running then is the local one `maestro-cli` itself talks to. It does not restart the server, so `live tunnel on` simply waits for the tunnel (up to 45 seconds) and prints its public URL. The LIVE panel's Remote Control row follows whatever the CLI does.
 
@@ -2361,6 +2361,19 @@ maestro-cli claude-canary --json
 ```
 
 The canary runs only on an account that already has an authenticated usage snapshot, and needs the desktop app.
+
+### Claude Dialog Fixes (`harness-rules`)
+
+Claude Code sometimes adds or rewords a startup dialog, and a TUI-mode Claude agent then stalls on it. Maestro downloads signed dialog rules from runmaestro.ai to answer new dialogs without an app update (Settings, General, Updates, "Claude dialog fixes"). Checks run only while some Claude Code agent can run in TUI mode.
+
+```bash
+maestro-cli harness-rules            # setting, whether checks run and why, pack serial and expiry, rules in force, last check
+maestro-cli harness-rules check      # fetch now; exits 2 if the check fails or the pack is rejected
+maestro-cli harness-rules disable    # stop checking and delete the downloaded pack (enable turns it back on)
+maestro-cli harness-rules --json
+```
+
+Needs the desktop app.
 
 ### Shell Completions
 

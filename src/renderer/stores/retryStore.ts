@@ -73,6 +73,7 @@ import type { AgentError, LogEntry, QueuedItem } from '../types';
 import { runningTurnMessageIndex, userTurnSpan } from '../../shared/maestro-lib/agents/rules';
 import { registerBatchResumer, getBatchResumer } from '../services/batchResumer';
 import { isSshTransportError } from './sshOutageStore';
+import { ACCOUNT_SWITCH_HOLD_MS, isAccountSwitchInFlight } from './accountSwitchInFlight';
 
 // ============================================================================
 // Types
@@ -139,7 +140,29 @@ export interface RetryEntry {
 	heldItemId?: string;
 	/** Present on a `context-compaction` entry. */
 	compaction?: ContextCompactionRecovery;
+	/**
+	 * The turn was cut off by machine sleep (`AgentError.interruption`), so the
+	 * provider session already holds part of its work. Every resend of this
+	 * outage carries {@link SLEEP_CONTINUATION_NOTE} so the agent picks up where
+	 * it stopped instead of redoing it.
+	 */
+	continueAfterSleep?: boolean;
 }
+
+/**
+ * A turn the wake-stall guard ended has already waited out its grace period,
+ * and the network is back by then, so the first resend goes almost at once
+ * rather than after the availability strategy's 30s opening delay. A resend
+ * that fails again falls back to the normal backoff.
+ */
+const SLEEP_INTERRUPTION_RETRY_DELAY_MS = 2 * 1000;
+
+/**
+ * Agent-only text sent ahead of a resent turn that machine sleep cut off. The
+ * transcript never shows it (it rides `QueuedItem.agentContext`).
+ */
+export const SLEEP_CONTINUATION_NOTE =
+	'[Maestro] Your previous attempt at this request was cut off when the computer went to sleep and the connection to the model dropped. Any work it already did (tool calls, file edits) still stands. Check where it stopped and continue from there; do not start over or repeat completed steps. The original request follows.';
 
 /**
  * Lifecycle of an outage as shown on its transcript status card.
@@ -872,7 +895,22 @@ export function scheduleRetryForError(
 
 	const strategy = resolveStrategy(sessionId, error);
 	if (!strategy) return false;
+	return armRetry(sessionId, tabId, error, strategy, opts);
+}
 
+/**
+ * Hold the failed turn and arm its retry under `strategy`: the shared body of
+ * `scheduleRetryForError()` and `scheduleHarnessRulesRetry()`. `delayMs`
+ * overrides the strategy's backoff (0 fires at once). Returns false when there
+ * is nothing to resend (no prompt snapshot, no batch resumer).
+ */
+function armRetry(
+	sessionId: string,
+	tabId: string,
+	error: AgentError,
+	strategy: RetryStrategy,
+	opts?: { batch?: boolean; freshOutage?: Partial<OutageRecord>; delayMs?: number }
+): boolean {
 	const mode: RetryMode = opts?.batch ? 'batch-resume' : 'resend';
 	const key = keyFor(sessionId, tabId);
 
@@ -910,10 +948,16 @@ export function scheduleRetryForError(
 	// message named the wrong window). The parsed time still matters - it is what
 	// keeps us from arriving a poll interval late - it just is not the only
 	// moment we look. See tokenExhaustionDelayMs.
+	const interruptedBySleep = error.interruption === 'system-sleep';
+	const continueAfterSleep = existing?.continueAfterSleep || interruptedBySleep;
 	const nextRetryAt =
-		strategy === 'availability'
-			? now + availabilityDelayMs(attempt)
-			: now + tokenExhaustionDelayMs(attempt, tokenExhaustionResetAt(error, now), now);
+		opts?.delayMs !== undefined
+			? now + opts.delayMs
+			: interruptedBySleep
+				? now + SLEEP_INTERRUPTION_RETRY_DELAY_MS
+				: strategy === 'availability'
+					? now + availabilityDelayMs(attempt)
+					: now + tokenExhaustionDelayMs(attempt, tokenExhaustionResetAt(error, now), now);
 
 	clearTimer(key);
 	const heldSnapshot = mode === 'resend' ? snapshots.get(key) : undefined;
@@ -930,6 +974,7 @@ export function scheduleRetryForError(
 		nextRetryAt,
 		lastMessage: error.message,
 		heldItemId: heldSnapshot?.item.id,
+		...(continueAfterSleep && { continueAfterSleep: true }),
 	};
 	useRetryStore.getState().setEntry(key, entry);
 
@@ -981,6 +1026,30 @@ export function scheduleRetryForError(
 }
 
 /**
+ * A Claude TUI turn failed on a startup dialog and a newer harness rules pack
+ * (src/shared/harness-rules/) has landed since it ran: retry it once, now,
+ * through the same arming path as any Agent Resilience retry. A retry already
+ * counting down (a `ready_timeout` on the availability backoff) fires early
+ * instead; one already on the wire is left alone. The caller
+ * (`services/harnessRulesRecovery.ts`) allows this once per pack serial per
+ * tab, so a pack that does not fix the failure cannot loop.
+ */
+export function scheduleHarnessRulesRetry(
+	sessionId: string,
+	tabId: string,
+	error: AgentError,
+	opts?: { batch?: boolean }
+): boolean {
+	const existing = useRetryStore.getState().retries[keyFor(sessionId, tabId)];
+	if (existing) {
+		if (existing.status !== 'scheduled') return false;
+		retryNow(sessionId, tabId);
+		return true;
+	}
+	return armRetry(sessionId, tabId, error, 'availability', { batch: opts?.batch, delayMs: 0 });
+}
+
+/**
  * The snapshotted item to resend, re-codified against the agent's CURRENT
  * model and effort.
  *
@@ -998,12 +1067,33 @@ export function scheduleRetryForError(
  * countdown runs are re-read. The provider was always taken live (see
  * `codifyQueuedTurnSettings`), so model and effort are all that needed
  * unfreezing.
+ *
+ * A turn machine sleep cut off also gets {@link SLEEP_CONTINUATION_NOTE} as
+ * agent-only context (see `withSleepContinuation`).
  */
 function replayItem(entry: RetryEntry, item: QueuedItem): QueuedItem {
+	const resumed = entry.continueAfterSleep ? withSleepContinuation(item) : item;
 	const session = selectSessionById(entry.sessionId)(useSessionStore.getState());
-	if (!session) return item;
+	if (!session) return resumed;
 	const tab = session.aiTabs?.find((t) => t.id === entry.tabId);
-	return { ...item, turnSettings: captureQueuedTurnSettings(tab, session) };
+	return { ...resumed, turnSettings: captureQueuedTurnSettings(tab, session) };
+}
+
+/**
+ * Prefix a resent message with the continuation note, ahead of any agent-only
+ * context it already carries. Only messages: `agentContext` is read by the
+ * message branch of `processQueuedItem`, and a slash command re-expands its own
+ * prompt on resend.
+ */
+export function withSleepContinuation(item: QueuedItem): QueuedItem {
+	if (item.type !== 'message') return item;
+	if (item.agentContext?.startsWith(SLEEP_CONTINUATION_NOTE)) return item;
+	return {
+		...item,
+		agentContext: item.agentContext
+			? `${SLEEP_CONTINUATION_NOTE}\n\n${item.agentContext}`
+			: SLEEP_CONTINUATION_NOTE,
+	};
 }
 
 /**
@@ -1174,6 +1264,19 @@ async function fireRetry(key: string): Promise<void> {
 	const entry = useRetryStore.getState().retries[key];
 	if (!entry) {
 		removeEntry(key);
+		return;
+	}
+
+	// A provider account switch is copying this agent's transcripts. A resend
+	// started now would write to the account being left, so wait for it to settle.
+	if (isAccountSwitchInFlight(entry.sessionId)) {
+		timers.set(
+			key,
+			setTimeout(() => {
+				timers.delete(key);
+				void fireRetry(key);
+			}, ACCOUNT_SWITCH_HOLD_MS)
+		);
 		return;
 	}
 

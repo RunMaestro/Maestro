@@ -24,6 +24,8 @@ export interface ComputeSortedSessionsInput {
 	/** The Left Bar's "Show Hidden" toggle. Hidden groups are not on screen, so
 	 *  their agents are not jump targets either. */
 	showHiddenGroups?: boolean;
+	/** Stations already show their members in one section, including bookmarked agents. */
+	stationGroups?: ReadonlyMap<string, unknown>;
 }
 
 /**
@@ -55,6 +57,7 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 		activeBatchSessionIds,
 		stuckOutageSessionIds,
 		showHiddenGroups,
+		stationGroups,
 	} = input;
 	const attentionCtx: AttentionContext = {
 		headlessCounts: input.headlessCounts,
@@ -126,7 +129,7 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 		if (session.parentSessionId) return;
 		navSessions.push(session);
 		navIndexMap.set(`${keyPrefix}:${session.id}`, idx++);
-		if (session.worktreesExpanded !== false) {
+		if (showUnreadAgentsOnly || session.worktreesExpanded !== false) {
 			const children = worktreeChildrenByParent.get(session.id);
 			if (children) {
 				for (const child of children) {
@@ -142,7 +145,13 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 	// list, so one that stayed here would hold a jump slot and be an arrow-key
 	// target with no row on screen.
 	const bookmarkedParents = sessions
-		.filter((s) => s.bookmarked && !s.parentSessionId && passesHiddenGroupFilter(s, hiddenGroupIds))
+		.filter(
+			(s) =>
+				s.bookmarked &&
+				!(s.groupId && stationGroups?.has(s.groupId)) &&
+				!s.parentSessionId &&
+				passesHiddenGroupFilter(s, hiddenGroupIds)
+		)
 		.sort((a, b) => compareNamesIgnoringEmojis(a.name, b.name));
 	for (const session of bookmarkedParents) {
 		addWithWorktrees(session, 'bookmark');
@@ -186,6 +195,7 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 			.filter(
 				(s) =>
 					s.bookmarked &&
+					!(s.groupId && stationGroups?.has(s.groupId)) &&
 					!s.parentSessionId &&
 					passesUnreadFilter(s) &&
 					passesHiddenGroupFilter(s, hiddenGroupIds)

@@ -62,6 +62,7 @@ import {
 	useSshOutageStore,
 } from '../../../stores/sshOutageStore';
 import { maybeAutoResetCodexUsage } from '../../../services/codexAutoReset';
+import { recoverFromHarnessRulesFailure } from '../../../services/harnessRulesRecovery';
 import { isEffortFallbackArmed, observeEffortRejection } from '../../../services/effortRejection';
 import type { AgentError, GroupChatMessage, LogEntry, SessionState } from '../../../types';
 import type { UseAgentListenersDeps, ToolProgressState } from './types';
@@ -108,6 +109,8 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 				failureScreen: error.failureScreen,
 				// Lets an ssh failure defer to the one outage dialog for its remote.
 				sshRemoteId: error.sshRemoteId,
+				// A turn machine sleep cut off resends as a continuation.
+				interruption: error.interruption,
 			};
 
 			// A provider refusing the effort level a turn asked for. Noted (and
@@ -294,6 +297,14 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 				batchOwnsError &&
 				scheduleRetryForError(actualSessionId, tabIdFromSession!, agentError, { batch: true });
 			const willAutoRetry = willAutoRetryInteractive || willAutoRetryBatch;
+			// Harness rules: a Claude TUI turn that died on a startup dialog forces
+			// a rules pack check; a newer pack retries the turn once (on top of, or
+			// instead of, the retry above). See services/harnessRulesRecovery.ts.
+			if (canAutoRetry) {
+				recoverFromHarnessRulesFailure(actualSessionId, tabIdFromSession!, agentError, {
+					batch: batchOwnsError,
+				});
+			}
 
 			// A resend that comes back with an error auto-retry did not take over
 			// (session not found, auth, ...) ended the outage badly. Say so now;

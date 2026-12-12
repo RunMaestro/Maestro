@@ -23,6 +23,8 @@ import { captureQueuedTurnSettings, codifyTurnSettings } from '../../utils/provi
 import { buildQueuedMessageItem } from '../../services/queuedPrompt';
 import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
+import { isExpectedBridgeError } from '../../../shared/bridgeError';
+import { captureException } from '../../utils/sentry';
 import { filterYoloArgs } from '../../utils/agentArgs';
 import { hasCapabilityCached } from '../agent/useAgentCapabilities';
 import { isLimitPausedSession } from '../agent/useAutoResumeCoordinator';
@@ -67,11 +69,13 @@ import {
 } from '../../stores/sessionStore';
 import { logger } from '../../utils/logger';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
+import { isBridgeNotSentError } from '../../../shared/bridgeError';
 import { steerHostedSentMessage, steerQueuedItemOrExplain } from '../../services/chatSteering';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { notifyToast } from '../../stores/notificationStore';
 import { admitGrokNativeCommand } from '../../slashCommands';
-import { hostedTargetOf, sendHostedTurn } from '../../services/hostedTurns';
+import { hostedTargetOf, hostingEnabled, sendHostedTurn } from '../../services/hostedTurns';
+import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { inHostTabOrder, keepTurnForHost } from '../../services/hostedQueuedTurn';
 import { hostedTabHoldsLine } from '../../utils/hostedTabLine';
 
@@ -461,6 +465,20 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					: ((resolvedSessionId
 							? sessionsRef.current.find((s) => s.id === resolvedSessionId)
 							: undefined) ?? selectActiveSession(useSessionStore.getState()));
+
+			if (
+				activeSession?.inputMode === 'ai' &&
+				isStationPointer(activeSession.liftedTo) &&
+				!hostingEnabled()
+			) {
+				notifyToast({
+					flashWhenToastsOff: true,
+					color: 'red',
+					title: 'Message not sent',
+					message: 'Enable hosted agents to send to this linked Federation station.',
+				});
+				return;
+			}
 
 			// Pin the target tab before any async work. The user can switch tabs while
 			// process reconciliation or agent configuration is in flight, but this send
@@ -1906,7 +1924,19 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			window.maestro.process.broadcastUserInput(userInputBroadcast).catch((error) => {
 				logger.error('[processInput] Failed to broadcast user input:', undefined, error);
 			});
-			window.maestro.web.broadcastUserInput(activeSession.id, effectiveInputValue, currentMode);
+			void Promise.resolve(
+				window.maestro.web.broadcastUserInput(activeSession.id, effectiveInputValue, currentMode)
+			).catch((error) => {
+				if (!isExpectedBridgeError(error)) {
+					captureException(error, {
+						extra: {
+							operation: 'web:broadcastUserInput',
+							sessionId: activeSession.id,
+							mode: currentMode,
+						},
+					});
+				}
+			});
 
 			// Desktop already took an AI draft; remote clients clear only the
 			// submitted draft, not input typed or selected while readiness was pending.
@@ -2029,9 +2059,17 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							throw new Error(`${activeSession.toolType} agent has no command configured`);
 						}
 
-						// If user sends only an image without text, inject the default image-only prompt
+						// If user sends only an image without text, inject the default image-only prompt.
+						// Ensure prompts are loaded if an early send beats deferred prompt initialization.
 						const hasImages = capturedImages.length > 0;
 						const hasNoText = !capturedInputValue.trim();
+						if (hasImages && hasNoText && !DEFAULT_IMAGE_ONLY_PROMPT) {
+							try {
+								await loadInputProcessingPrompts();
+							} catch {
+								// Non-fatal: fall back to current value if prompt bridge is unavailable
+							}
+						}
 						let effectivePrompt =
 							hasImages && hasNoText ? DEFAULT_IMAGE_ONLY_PROMPT : capturedInputValue;
 
@@ -2123,6 +2161,42 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							throw new Error(spawnResult.error ?? 'Agent spawn was refused');
 						}
 					} catch (error) {
+						// The bridge refused the send locally while it reconnects: the host
+						// never received it, so it is held, not failed. It goes back on the
+						// queue in the "waiting for connection" state the probe-failure path
+						// already uses, and the reconnect reconcile releases it to drain.
+						// No red entry, and the tab settles: nothing spawned, so nothing is
+						// Thinking. An `unknown` submission (sent, no answer) is never
+						// replayed: it falls through to the error below.
+						if (isBridgeNotSentError(error)) {
+							logger.info(
+								'[processInput] Send not submitted while the bridge reconnects; queued until reconnected'
+							);
+							updateSessionWith(resolvedSessionId, (s) => {
+								const heldTabId = targetTabId ?? s.activeTabId;
+								const heldTab = s.aiTabs?.find((tab) => tab.id === heldTabId);
+								const held: QueuedItem = {
+									...buildComposerQueuedItem(heldTabId, heldTab, s),
+									waitingForConnection: true,
+								};
+								return settleTabThinkingState(
+									{
+										...s,
+										// The queued item draws its own card when it runs; keeping
+										// this one would show the message twice.
+										aiTabs: s.aiTabs.map((tab) =>
+											tab.id === heldTabId
+												? { ...tab, logs: tab.logs.filter((log) => log.id !== newEntry.id) }
+												: tab
+										),
+										executionQueue: [...dropConsultHold(s.executionQueue, heldTabId), held],
+									},
+									heldTabId
+								);
+							});
+							requestWebBridgeReconcile();
+							return;
+						}
 						logger.error('Failed to spawn agent batch process:', undefined, error);
 						// "Agent process already running" is a COLLISION, not an outcome:
 						// this dispatch arrived while the tab was already mid-turn. The

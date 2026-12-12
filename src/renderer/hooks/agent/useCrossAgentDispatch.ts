@@ -720,11 +720,11 @@ function sendHostedConsult(
 		// as stopped, as main records a local target's.
 		stop: () => {
 			finish({ canceled: true });
-			void cancelMirrorConsult(host.peerId, host.agentId, asker);
+			void cancelMirrorConsult(host.address ?? host.peerId, host.agentId, asker);
 		},
 	});
 
-	return askMirrorConsult(host.peerId, host.agentId, {
+	return askMirrorConsult(host.address ?? host.peerId, host.agentId, {
 		question: opts.userPrompt,
 		...(transcript.length > 0 ? { transcript } : {}),
 		fromAgentName: opts.sourceAgentName,

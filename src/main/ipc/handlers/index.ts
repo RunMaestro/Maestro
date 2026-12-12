@@ -68,6 +68,7 @@ import { registerWebLoginHandlers } from './webLogin';
 import { registerComputerHistoryHandlers } from './computerHistory';
 import { registerFederationHandlers } from './federation';
 import { registerMaestroRunHandlers } from './maestroRun';
+import { registerHarnessRulesHandlers } from './harnessRules';
 import { registerDataviewHandlers, DataviewHandlerDependencies } from './dataview';
 import { registerCrewHandlers, CrewHandlerDependencies } from './crew';
 import { registerPromptLinkHandlers } from './promptLinks';
@@ -82,6 +83,7 @@ import { registerSideQuestionHandlers } from './sideQuestion';
 import { registerDirectorNotesHandlers, DirectorNotesHandlerDependencies } from './director-notes';
 import { registerCrossAgentHandlers } from './cross-agent';
 import { registerCueHandlers, CueHandlerDependencies } from './cue';
+import { registerCuePolicyHandlers, CuePolicyHandlerDependencies } from './cue-policy';
 import { registerCueBackupHandlers } from './cue-backup';
 import { registerCueBundleHandlers } from './cue-bundle';
 import { registerPianolaHandlers, PianolaHandlerDependencies } from './pianola';
@@ -104,6 +106,7 @@ import {
 	wireEmptySecondaryWindowAutoClose,
 	WindowsHandlerDependencies,
 } from './windows';
+import { registerTerminalScrollbackHandlers } from './terminalScrollback';
 import { AgentDetector } from '../../agents';
 import { ProcessManager } from '../../process-manager';
 import { WebServer } from '../../web-server';
@@ -160,6 +163,7 @@ export { registerWebLoginHandlers };
 export { registerComputerHistoryHandlers };
 export { registerFederationHandlers };
 export { registerMaestroRunHandlers };
+export { registerHarnessRulesHandlers };
 export { registerDataviewHandlers };
 export type { DataviewHandlerDependencies };
 export { registerCrewHandlers };
@@ -178,6 +182,8 @@ export { registerDirectorNotesHandlers };
 export type { DirectorNotesHandlerDependencies };
 export { registerCueHandlers };
 export type { CueHandlerDependencies };
+export { registerCuePolicyHandlers };
+export type { CuePolicyHandlerDependencies };
 export { registerCueBackupHandlers };
 export { registerCueBundleHandlers };
 export { registerPianolaHandlers };
@@ -201,6 +207,7 @@ export { registerWindowsHandlers };
 export { wireWindowRegistryBroadcast };
 export { wireEmptySecondaryWindowAutoClose };
 export type { WindowsHandlerDependencies };
+export { registerTerminalScrollbackHandlers };
 export type { AgentsHandlerDependencies };
 export type { ProcessHandlerDependencies };
 export type { PersistenceHandlerDependencies };
@@ -420,6 +427,9 @@ export function registerAllHandlers(deps: HandlerDependencies): void {
 		getProcessManager: deps.getProcessManager,
 	});
 	// Register Cue Backup handlers (Cue modal Backup tab)
+	registerCuePolicyHandlers({
+		settingsStore: deps.settingsStore,
+	});
 	registerCueBackupHandlers({
 		sessionsStore: deps.sessionsStore,
 	});

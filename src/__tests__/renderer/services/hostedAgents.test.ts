@@ -9,6 +9,7 @@ import {
 	addHostedAgent,
 	answerFederationWindowRequest,
 	buildHostedAgentListings,
+	buildHostedAgentSession,
 	listHostedAgents,
 	resolveHostAgentRef,
 } from '../../../renderer/services/hostedAgents';
@@ -82,6 +83,31 @@ describe('hostedAgents', () => {
 		it('skips a remote probed without a host', () => {
 			const probed = { ...createMirroredPeer({ peerId: 'bare', remoteId: 'r', name: 'bare' }) };
 			expect(buildHostedAgentListings({ bare: probed }, ['bare'], [])).toEqual([]);
+		});
+
+		it('reuses station and individually added rows by remote ID after a rename', () => {
+			const agent = hostAgent('k1', 'Kensho', { customModel: 'opus' });
+			const original = peer('tome', [agent]);
+			const station = buildHostedAgentSession(original, agent, { station: true });
+			const individual = buildHostedAgentSession(original, agent, { groupId: 'original-group' });
+			const renamed = { ...original, peerId: 'renamed', name: 'Renamed' };
+			const peers = { tome: peer('tome', [agent], 'Replacement'), renamed };
+			expect(station).toMatchObject({
+				customModel: 'opus',
+				liftedTo: { peer: 'tome', agentId: 'k1', stationRemoteId: original.remoteId },
+			});
+			expect(individual.liftedTo?.stationRemoteId).toBeUndefined();
+			expect(individual.groupId).toBe('original-group');
+			// A replacement can report the same host agent ID and name.
+			peers.tome.remoteId = 'replacement';
+			for (const record of [station, individual]) {
+				const restored = JSON.parse(JSON.stringify(record)) as Session;
+				expect(
+					buildHostedAgentListings(peers, ['tome', 'renamed'], [restored]).map(
+						(listing) => listing.addedAs
+					)
+				).toEqual([undefined, record.id]);
+			}
 		});
 	});
 

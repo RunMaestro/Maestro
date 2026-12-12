@@ -62,7 +62,7 @@ import { parseWireAskerKey } from '../../crossAgentTypes';
 import { parseWireClosedTabs } from '../../closedTabHistory';
 import { INTERRUPT_TURN_REPLY_TIMEOUT_MS, parseStoppedItemIds } from '../../turnInterrupt';
 import { QUEUE_CHANGES_QUERY_PARAM } from '../../queueSnapshot';
-import type { ClosedTabSummary } from '../../closedTabCommands';
+import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands';
 import type { AgentError, HistoryEntry, SshRemoteConfig } from '../../types';
 import {
 	parseQueueSteerResult,
@@ -204,6 +204,18 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 function asString(value: unknown): string | undefined {
 	return typeof value === 'string' ? value : undefined;
+}
+
+/** The History entries in a host's reply, dropping any that lack an id, time, or type. */
+function historyEntriesFrom(raw: unknown): HistoryEntry[] {
+	const entries = Array.isArray(raw) ? raw : [];
+	return entries.filter(
+		(entry): entry is HistoryEntry =>
+			isObject(entry) &&
+			typeof entry.id === 'string' &&
+			typeof entry.timestamp === 'number' &&
+			typeof entry.type === 'string'
+	);
 }
 
 /** A `queue_changed` frame's `exit`, or undefined when it is not one this client can read. */
@@ -534,8 +546,7 @@ class WsMaestroClient implements MaestroClient {
 		rename: (agentId: string, tabId: string, name: string) => this.tabsRename(agentId, tabId, name),
 		close: (agentId: string, tabId: string) => this.tabsClose(agentId, tabId),
 		closed: (agentId: string) => this.tabsClosed(agentId),
-		reopen: (agentId: string, target: { index?: number; tabId?: string }) =>
-			this.tabsReopen(agentId, target),
+		reopen: (agentId: string, target: ClosedTabTarget) => this.tabsReopen(agentId, target),
 		star: (agentId: string, tabId: string, starred: boolean) =>
 			this.tabsStar(agentId, tabId, starred),
 		update: (agentId: string, tabId: string, patch: TabPatch) =>
@@ -2434,11 +2445,26 @@ class WsMaestroClient implements MaestroClient {
 		return ok({ removed: sent.value.removed === true });
 	}
 
-	/** A headless host's own request: a desktop's bridge does not serve it (`unsupported`). */
+	/**
+	 * A desktop host answers History through its own IPC handlers (`history:*`, on the bridge's
+	 * remote inventory since 1.1.1-RC); `get_history` and its edits are a headless host's messages
+	 * only. The handlers take the agent id last, so they touch that agent's History alone.
+	 */
+	private desktopHost(): boolean {
+		return this.hostInfo?.kind === 'desktop';
+	}
+
 	private async historyRemove(
 		agentId: string,
 		entryId: string
 	): Promise<ClientResult<{ removed: boolean }>> {
+		if (this.desktopHost()) {
+			const removed = await this.invoke<unknown>('history.remove', 'history:delete', [
+				entryId,
+				agentId,
+			]);
+			return removed.ok ? ok({ removed: removed.value === true }) : removed;
+		}
 		const sent = await this.send(
 			'history.remove',
 			{ type: 'delete_history_entry', sessionId: agentId, entryId },
@@ -2450,12 +2476,20 @@ class WsMaestroClient implements MaestroClient {
 		return ok({ removed: sent.value.removed === true });
 	}
 
-	/** A headless host's own request: a desktop's bridge does not serve it (`unsupported`). */
 	private async historyUpdate(
 		agentId: string,
 		entryId: string,
 		updates: HistoryEntryUpdates
 	): Promise<ClientResult<{ updated: boolean }>> {
+		if (this.desktopHost()) {
+			const fields = updates.validated !== undefined ? { validated: updates.validated } : {};
+			const updated = await this.invoke<unknown>('history.update', 'history:update', [
+				entryId,
+				fields,
+				agentId,
+			]);
+			return updated.ok ? ok({ updated: updated.value === true }) : updated;
+		}
 		const sent = await this.send(
 			'history.update',
 			{
@@ -2472,11 +2506,23 @@ class WsMaestroClient implements MaestroClient {
 		return ok({ updated: sent.value.updated === true });
 	}
 
-	/** A headless host's own request: a desktop's bridge does not serve it (`unsupported`). */
 	private async historyList(
 		agentId: string,
 		options: HistoryListOptions = {}
 	): Promise<ClientResult<HistoryEntry[]>> {
+		if (this.desktopHost()) {
+			// The project folder lets the host merge the shared History other Maestros wrote there,
+			// as the desktop's own History panel does for a local agent.
+			const agent = this.mirror.getAgent(agentId);
+			const projectPath = agent?.projectRoot || agent?.cwd || undefined;
+			const read = await this.invoke<unknown>('history.list', 'history:getAll', [
+				projectPath,
+				agentId,
+			]);
+			if (!read.ok) return read;
+			const entries = historyEntriesFrom(read.value);
+			return ok(options.limit !== undefined ? entries.slice(0, options.limit) : entries);
+		}
 		const sent = await this.send(
 			'history.list',
 			{
@@ -2489,16 +2535,7 @@ class WsMaestroClient implements MaestroClient {
 		if (!sent.ok) return sent;
 		const checked = this.checkResult('history.list', sent.value);
 		if (!checked.ok) return checked;
-		const entries = Array.isArray(sent.value.entries) ? sent.value.entries : [];
-		return ok(
-			entries.filter(
-				(entry): entry is HistoryEntry =>
-					isObject(entry) &&
-					typeof entry.id === 'string' &&
-					typeof entry.timestamp === 'number' &&
-					typeof entry.type === 'string'
-			)
-		);
+		return ok(historyEntriesFrom(sent.value.entries));
 	}
 
 	/**
@@ -3045,9 +3082,24 @@ class WsMaestroClient implements MaestroClient {
 	/** Reopen a closed AI tab on the host in the background (`closed_tab_command` reopen). */
 	private async tabsReopen(
 		agentId: string,
-		target: { index?: number; tabId?: string }
+		target: ClosedTabTarget
 	): Promise<ClientResult<{ tabId: string; wasDuplicate?: boolean }>> {
 		const method: ClientMethod = 'tabs.reopen';
+		if (target.expectedNativeSessionBinding !== undefined) {
+			const pending = this.hostCapabilities(method);
+			const capabilities = await pending;
+			if (
+				!capabilities.ok ||
+				pending !== this.capabilitySupport ||
+				!capabilities.value.includes('scoped-tab-reopen')
+			) {
+				return this.fail(
+					method,
+					'unsupported',
+					'This host has not confirmed support for scoped History reopen.'
+				);
+			}
+		}
 		const sent = await this.send(
 			method,
 			{
@@ -3055,6 +3107,9 @@ class WsMaestroClient implements MaestroClient {
 				action: 'reopen',
 				sessionId: agentId,
 				...(target.tabId ? { tabId: target.tabId } : { index: target.index ?? 0 }),
+				...(target.expectedNativeSessionBinding !== undefined
+					? { expectedNativeSessionBinding: target.expectedNativeSessionBinding }
+					: {}),
 				background: true,
 			},
 			'closed_tab_command_result'

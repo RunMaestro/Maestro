@@ -4,7 +4,7 @@ import { renderHook, act, waitFor } from '@testing-library/react';
 // Pull in Window.maestro. Test files sit outside tsconfig.json include, so the
 // IDE infers a bare DOM Window unless this module's global augmentation loads.
 import type {} from '../../../renderer/global';
-import { useRemoteIntegration } from '../../../renderer/hooks';
+import { useRemoteIntegration } from '../../../renderer/hooks/remote/useRemoteIntegration';
 import type { Session, AITab } from '../../../renderer/types';
 import { createMockAITab, createMockDesignPick } from '../../helpers/mockTab';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
@@ -162,6 +162,9 @@ describe('useRemoteIntegration', () => {
 	let onRemoteClosedTabCommandHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
+	let onRemoteRecallCommandHandler:
+		| ((request: Record<string, unknown>, responseChannel: string) => void)
+		| undefined;
 	let onRemoteMessagePinCommandHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
@@ -310,6 +313,11 @@ describe('useRemoteIntegration', () => {
 			return () => {};
 		}),
 		sendRemoteClosedTabCommandResponse: vi.fn(),
+		onRemoteRecallCommand: vi.fn().mockImplementation((handler) => {
+			onRemoteRecallCommandHandler = handler;
+			return () => {};
+		}),
+		sendRemoteRecallCommandResponse: vi.fn(),
 		onRemoteMessagePinCommand: vi.fn().mockImplementation((handler) => {
 			onRemoteMessagePinCommandHandler = handler;
 			return () => {};
@@ -335,6 +343,8 @@ describe('useRemoteIntegration', () => {
 			return () => {};
 		}),
 		sendRemoteThroughputGaugeCommandResponse: vi.fn(),
+		onRemoteAccountCommand: vi.fn().mockImplementation(() => () => {}),
+		sendRemoteAccountCommandResponse: vi.fn(),
 		onRemoteAutoRunSteeringCommand: vi.fn().mockImplementation((handler) => {
 			onRemoteAutoRunSteeringCommandHandler = handler;
 			return () => {};
@@ -4033,6 +4043,31 @@ describe('useRemoteIntegration', () => {
 		});
 	});
 
+	describe('remote Recall command', () => {
+		// `maestro-cli recall search` / `recall open` block on this reply. The
+		// service is covered with the Recall service tests; this pins the wiring.
+		it('answers on its response channel (the service refuses while the flag is off)', async () => {
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [createMockSession()] })));
+
+			act(() => {
+				onRemoteRecallCommandHandler?.({ action: 'search', query: 'deploy' }, 'recall-response');
+			});
+
+			const send = window.maestro.process.sendRemoteRecallCommandResponse as ReturnType<
+				typeof vi.fn
+			>;
+			await waitFor(() =>
+				expect(send).toHaveBeenCalledWith(
+					'recall-response',
+					expect.objectContaining({
+						success: false,
+						error: expect.stringContaining('Recall is off'),
+					})
+				)
+			);
+		});
+	});
+
 	describe('remote message-pin command', () => {
 		// `maestro-cli tab pins` blocks on this reply. The service is covered in
 		// messagePins.test.ts; this pins the wiring.
@@ -6364,7 +6399,9 @@ describe('useRemoteIntegration', () => {
 				]);
 				const hostCloses = act$.mock.calls.filter(([, , action]) => action?.kind === 'close-tab');
 				expect(hostCloses).toEqual(
-					mode === 'hosted' ? [['box', 'h1', { kind: 'close-tab', tabId: 'tab-2' }]] : []
+					mode === 'hosted'
+						? [[{ remoteId: 'r1' }, 'h1', { kind: 'close-tab', tabId: 'tab-2' }]]
+						: []
 				);
 			}
 		);
@@ -6421,7 +6458,9 @@ describe('useRemoteIntegration', () => {
 				if (mode === 'hosted') expect(answered.tabId).toBe('tab-2');
 				const hostReopens = act$.mock.calls.filter(([, , action]) => action?.kind === 'reopen-tab');
 				expect(hostReopens).toEqual(
-					mode === 'hosted' ? [['box', 'h1', { kind: 'reopen-tab', tabId: 'tab-2' }]] : []
+					mode === 'hosted'
+						? [[{ remoteId: 'r1' }, 'h1', { kind: 'reopen-tab', tabId: 'tab-2' }]]
+						: []
 				);
 				act$.mockReset();
 			}

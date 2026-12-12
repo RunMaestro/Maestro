@@ -1467,6 +1467,47 @@ describe('StdoutHandler', () => {
 		});
 	});
 
+	describe('a resumed session claude copied to another account (maestro-p stdout)', () => {
+		it('records copied_from_session_id before announcing the copy id', () => {
+			const { handler, sessionId, emitter, proc } = createTestContext({
+				isStreamJsonMode: true,
+				toolType: 'claude-code',
+				outputParser: new ClaudeOutputParser(),
+			});
+			const seen: Array<{ id: string; copiedFrom: string | undefined }> = [];
+			emitter.on('session-id', (_sid: string, id: string) => {
+				seen.push({ id, copiedFrom: proc.sessionCopiedFrom });
+			});
+
+			sendJsonLine(handler, sessionId, {
+				type: 'system',
+				subtype: 'init',
+				session_id: 'copy-id',
+				model: null,
+				cwd: '/work',
+				copied_from_session_id: 'resumed-id',
+			});
+
+			expect(seen).toEqual([{ id: 'copy-id', copiedFrom: 'resumed-id' }]);
+		});
+
+		it('leaves it unset for an ordinary init', () => {
+			const { handler, sessionId, proc } = createTestContext({
+				isStreamJsonMode: true,
+				toolType: 'claude-code',
+				outputParser: new ClaudeOutputParser(),
+			});
+			sendJsonLine(handler, sessionId, {
+				type: 'system',
+				subtype: 'init',
+				session_id: 'same-id',
+				model: null,
+				cwd: '/work',
+			});
+			expect(proc.sessionCopiedFrom).toBeUndefined();
+		});
+	});
+
 	describe('in-turn API error notices (Claude Code)', () => {
 		// Captured live: Claude Code emitted this mid-turn, retried the call itself,
 		// and kept working. Raising it at once put the tab into the blocking error

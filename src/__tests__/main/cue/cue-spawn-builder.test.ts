@@ -1868,4 +1868,31 @@ describe('cue-spawn-builder', () => {
 			expect(result.spec.promptArtifact).toBeUndefined();
 		});
 	});
+
+	describe('PR-0A inherited loader env sanitization (F-11, PM-07)', () => {
+		it('strips inherited loader vars while preserving PATH and HOME', async () => {
+			vi.stubEnv('LD_PRELOAD', '/tmp/evil.so');
+			vi.stubEnv('DYLD_INSERT_LIBRARIES', '/tmp/evil.dylib');
+			vi.stubEnv('BASH_ENV', '/tmp/evil.sh');
+			vi.stubEnv('NODE_OPTIONS', '--require /tmp/evil.js');
+			vi.stubEnv('NODE_TLS_REJECT_UNAUTHORIZED', '0');
+			vi.stubEnv('ELECTRON_RUN_AS_NODE', '1');
+			vi.stubEnv('HOME', '/Users/tester');
+			try {
+				const result = await buildSpawnSpec(createConfig({ enableMaestroP: false }), 'hello');
+				expect(result.ok).toBe(true);
+				if (!result.ok) return;
+				expect(result.spec.env.PATH).toBeTruthy();
+				expect(result.spec.env.HOME).toBe('/Users/tester');
+				expect(result.spec.env.LD_PRELOAD).toBeUndefined();
+				expect(result.spec.env.DYLD_INSERT_LIBRARIES).toBeUndefined();
+				expect(result.spec.env.BASH_ENV).toBeUndefined();
+				expect(result.spec.env.NODE_OPTIONS).toBeUndefined();
+				expect(result.spec.env.NODE_TLS_REJECT_UNAUTHORIZED).toBeUndefined();
+				expect(result.spec.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+			} finally {
+				vi.unstubAllEnvs();
+			}
+		});
+	});
 });

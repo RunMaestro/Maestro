@@ -4,7 +4,7 @@
  * settingsSections.ts).
  */
 
-import { useSettingsValues } from '../../../../hooks';
+import { useSettingsValues } from '../../../../hooks/settings/useSettings';
 import { isWebDesktop } from '../../../../utils/runtimeContext';
 import type { SettingsSectionDef, SettingsSectionProps } from '../../settingsSections';
 import {
@@ -319,8 +319,14 @@ function Updates({ theme }: SettingsSectionProps) {
 			theme={theme}
 			checkForUpdatesOnStartup={settings.checkForUpdatesOnStartup}
 			setCheckForUpdatesOnStartup={settings.setCheckForUpdatesOnStartup}
+			autoInstallUpdates={settings.autoInstallUpdates}
+			setAutoInstallUpdates={settings.setAutoInstallUpdates}
+			autoInstallUpdatesMaxWaitHours={settings.autoInstallUpdatesMaxWaitHours}
+			setAutoInstallUpdatesMaxWaitHours={settings.setAutoInstallUpdatesMaxWaitHours}
 			enableBetaUpdates={settings.enableBetaUpdates}
 			setEnableBetaUpdates={settings.setEnableBetaUpdates}
+			harnessRuleUpdates={settings.harnessRuleUpdates}
+			setHarnessRuleUpdates={settings.setHarnessRuleUpdates}
 		/>
 	);
 }
@@ -432,7 +438,16 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 		settingIds: ['general-did-you-know', 'general-did-you-know-reset'],
 		Component: Discovery,
 	},
-	{ key: 'updates', settingIds: ['general-updates', 'general-beta-updates'], Component: Updates },
+	{
+		key: 'updates',
+		settingIds: [
+			'general-updates',
+			'general-auto-install-updates',
+			'general-beta-updates',
+			'general-harness-rule-updates',
+		],
+		Component: Updates,
+	},
 	{
 		key: 'privacy',
 		settingIds: ['general-crash-reporting', 'general-user-journey'],

@@ -13,11 +13,13 @@ import {
 	parseOpenCodeConfig,
 	getOpenCodeConfigPaths,
 	getOpenCodeCommandDirs,
+	withOpenCodeJsoncVariants,
 	getCodexSkillDirs,
 	getCodexPromptDirs,
 	parseCodexMarkdownDoc,
 } from '../../agents';
 import { capabilitySnapshots } from '../../agents/capability-snapshot';
+import { resolveLiveAgentAccountDir } from '../../agents/provider-account-dirs';
 import type { AgentCapabilitiesSnapshotMap } from '../../../shared/agentCapabilities';
 import { probeRemoteMaestroP, ensureRemoteMaestroPProbed } from '../../agents/probeRemoteMaestroP';
 import { probeRemoteGrokContextWindows } from '../../agents/probeRemoteGrokContextWindows';
@@ -37,7 +39,7 @@ import {
 	resolveAgentAccountKey,
 } from '../../../shared/providerProfiles';
 import {
-	probeClaudeSlashCommands,
+	probeClaudeSlashCommandsCached,
 	probeClaudeSlashCommandsRemoteCached,
 } from '../../agents/claude-slash-command-probe';
 import { logger } from '../../utils/logger';
@@ -56,6 +58,7 @@ import {
 import { stripAnsi } from '../../utils/stripAnsi';
 import { readDirRemote, readFileRemote } from '../../utils/remote-fs';
 import { createTtlPromiseCache } from '../../utils/ttl-promise-cache';
+import { shellEscapeRemotePath } from '../../utils/shell-escape';
 import {
 	discoverAgentModels,
 	discoverModelsRemote,
@@ -74,6 +77,7 @@ import {
 	resolveSshLaunchTarget,
 } from '../../../shared/maestro-lib/launch/ssh-remote-resolver';
 import { MaestroSettings } from './persistence';
+import { getSshRemoteById as getSshRemoteByIdFromStore } from '../../stores';
 import { captureException } from '../../utils/sentry';
 import { canonicalJson } from '../../../shared/canonicalJson';
 import {
@@ -90,6 +94,17 @@ import {
 	getRetainedCodexUsageSnapshots,
 	resolveCodexHomeKey,
 } from '../../stores/codexUsageStore';
+import {
+	carryProviderSession,
+	hasDefaultClaudeLogin,
+	readProviderAccountIdentities,
+} from '../../agents/provider-account-switch';
+import { getAccountKeyHelpers } from '../../../shared/providerProfiles';
+import type {
+	CarryProviderSessionRequest,
+	CarryProviderSessionResult,
+	ProviderAccountIdentity,
+} from '../../../shared/providerAccountSwitch';
 import {
 	dropSnapshotsForMissingAccounts,
 	pruneMissingQuotaAccounts,
@@ -200,6 +215,42 @@ function collectKnownAuthPaths(
 
 	return Array.from(pathsByKey.values()).sort((a, b) => a.localeCompare(b));
 }
+
+/**
+ * Every Claude account this machine has: the `~/.claude-*` dirs on disk plus
+ * the ones Maestro has actually sampled (`quotaAccountsStore`). The second
+ * source is what keeps an account the discovery sweep cannot see - symlinked,
+ * outside $HOME, or named like a backup - listed once its agents move away.
+ * Remembered accounts whose dir is gone are forgotten here.
+ */
+async function listClaudeAccountKeys(): Promise<string[]> {
+	const configDirs = await discoverClaudeConfigDirs();
+	const keys = new Set(
+		configDirs.map((configDir) => resolveConfigDirKey({ CLAUDE_CONFIG_DIR: configDir }))
+	);
+	// The implicit default account needs no usage sample before it can be switched
+	// to, so it is listed as soon as its login file exists.
+	if (await hasDefaultClaudeLogin(os.homedir())) {
+		keys.add(resolveConfigDirKey({ CLAUDE_CONFIG_DIR: path.join(os.homedir(), '.claude') }));
+	}
+	for (const key of await pruneMissingQuotaAccounts('claude-code')) {
+		keys.add(key);
+	}
+	return Array.from(keys);
+}
+
+/** Discovered `~/.codex-*` homes plus the ones Maestro has sampled before. */
+async function listCodexAccountKeys(): Promise<string[]> {
+	const codexHomes = await discoverCodexHomes();
+	const keys = new Set(
+		codexHomes.map((codexHome) => resolveCodexHomeKey({ CODEX_HOME: codexHome }))
+	);
+	for (const key of await pruneMissingQuotaAccounts('codex')) {
+		keys.add(key);
+	}
+	return Array.from(keys);
+}
+
 /** One env-var record off a config or session, active or parked. */
 function envVarRecord(value: unknown, field: string): Record<string, unknown> {
 	if (!value || typeof value !== 'object' || !(field in value)) return {};
@@ -243,8 +294,9 @@ function discoverCopilotSlashCommands(): { name: string; description: string }[]
  * 1. Project-local custom commands: .opencode/commands/*.md
  * 2. User-global custom commands: ~/.opencode/commands/*.md
  * 3. XDG custom commands: $XDG_CONFIG_HOME/opencode/commands/*.md
- * 4. Config-based commands from opencode.json "command" property, resolved
- *    platform-aware: OPENCODE_CONFIG env var (if set), then project-local,
+ * 4. Config-based commands from the opencode.json / opencode.jsonc "command"
+ *    property, resolved platform-aware: OPENCODE_CONFIG env var (if set), then
+ *    project-local (<cwd>/.opencode/, then <cwd>/),
  *    then platform-specific locations (POSIX: ~/.opencode/, ~/.config/opencode/;
  *    Windows: %LOCALAPPDATA%/opencode/)
  *
@@ -372,7 +424,7 @@ async function discoverOpenCodeSlashCommands(cwd: string): Promise<DiscoveredCom
 		}
 	};
 
-	// Helper: read command definitions from an opencode.json config file
+	// Helper: read command definitions from an opencode.json(c) config file
 	const addCommandsFromConfig = async (configPath: string) => {
 		let content: string;
 		try {
@@ -386,7 +438,10 @@ async function discoverOpenCodeSlashCommands(cwd: string): Promise<DiscoveredCom
 		}
 		const config = parseOpenCodeConfig(content);
 		if (!config) {
-			logger.warn(`OpenCode config has invalid JSON, skipping: ${configPath}`, LOG_CONTEXT);
+			logger.warn(
+				`OpenCode config is not valid JSON or JSONC, skipping: ${configPath}`,
+				LOG_CONTEXT
+			);
 			return;
 		}
 		if (config.command && typeof config.command === 'object' && !Array.isArray(config.command)) {
@@ -651,20 +706,11 @@ export type ProcessManagerForAgents = ProcessLivenessProbe & {
 
 /**
  * Get SSH remote configuration by ID from the settings store.
- * Returns undefined if not found or store not provided.
+ * Returns undefined if not found.
  * Note: Does not check the 'enabled' flag - if user explicitly selects a remote, we should try to use it.
  */
-function getSshRemoteById(
-	store: Store<MaestroSettings> | undefined,
-	sshRemoteId: string
-): SshRemoteConfig | undefined {
-	if (!store) {
-		logger.warn(`${LOG_CONTEXT} Settings store not available for SSH remote lookup`, LOG_CONTEXT);
-		return undefined;
-	}
-
-	const sshRemotes = store.get('sshRemotes', []) as SshRemoteConfig[];
-	const config = sshRemotes.find((r) => r.id === sshRemoteId);
+function getSshRemoteById(sshRemoteId: string): SshRemoteConfig | undefined {
+	const config = getSshRemoteByIdFromStore(sshRemoteId);
 
 	if (!config) {
 		logger.warn(`${LOG_CONTEXT} SSH remote not found: ${sshRemoteId}`, LOG_CONTEXT);
@@ -896,7 +942,7 @@ async function detectAgentsRemote(sshRemote: SshRemoteConfig): Promise<any[]> {
 /**
  * Discover OpenCode slash commands from a remote SSH host.
  *
- * Reads .opencode/commands/*.md files and opencode.json command definitions
+ * Reads .opencode/commands/*.md files and opencode.json(c) command definitions
  * from the remote host using a single SSH invocation with execFileNoThrow.
  */
 async function discoverOpenCodeSlashCommandsRemote(
@@ -904,18 +950,25 @@ async function discoverOpenCodeSlashCommandsRemote(
 	cwd: string
 ): Promise<DiscoveredCommand[]> {
 	// Shell script probes command directories and config files on the remote host.
-	// All paths are static (no user-controlled interpolation).
+	// The project paths embed the user's cwd, so every path becomes one quoted
+	// shell token: shellEscapeRemotePath() keeps a `~/` cwd expanding on the
+	// remote and makes spaces or shell syntax in it literal. The XDG location is
+	// double-quoted so its parameter expansion still runs.
+	const xdgConfig = '${XDG_CONFIG_HOME:-$HOME/.config}/opencode';
+	const toShellToken = (p: string) =>
+		p.startsWith(xdgConfig) ? `"${p}"` : shellEscapeRemotePath(p);
 	const commandDirs = [
 		`${cwd}/.opencode/commands`,
 		'~/.opencode/commands',
-		'${XDG_CONFIG_HOME:-$HOME/.config}/opencode/commands',
-	];
-	const configPaths = [
+		`${xdgConfig}/commands`,
+	].map(toShellToken);
+	const configPaths = withOpenCodeJsoncVariants([
+		`${cwd}/.opencode/opencode.json`,
 		`${cwd}/opencode.json`,
 		'~/.opencode/opencode.json',
 		'~/.opencode.json',
-		'${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json',
-	];
+		`${xdgConfig}/opencode.json`,
+	]).map(toShellToken);
 
 	const dirScript = commandDirs
 		.map(
@@ -1098,7 +1151,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	// returns every agent as unavailable with the reason, never this machine's agents: the
 	// caller asked about the remote, and this machine's answer would be the wrong one.
 	const detectAgentsOnRemote = async (sshRemoteId: string) => {
-		const sshConfig = getSshRemoteById(settingsStore, sshRemoteId);
+		const sshConfig = getSshRemoteById(sshRemoteId);
 		if (!sshConfig) {
 			// Return all agents as unavailable with error info instead of throwing
 			logger.warn(
@@ -1248,7 +1301,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 
 			// If SSH remote ID provided, detect agent on remote host
 			if (sshRemoteId) {
-				const sshConfig = getSshRemoteById(settingsStore, sshRemoteId);
+				const sshConfig = getSshRemoteById(sshRemoteId);
 				if (!sshConfig) {
 					logger.warn(`SSH remote not found or disabled: ${sshRemoteId}`, LOG_CONTEXT);
 					// Return the agent definition with unavailable status
@@ -2019,7 +2072,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 				return discoverAgentModels(
 					{
 						getAgentDetector: () => requireDependency(getAgentDetector, 'Agent detector'),
-						getSshRemote: (id) => getSshRemoteById(settingsStore, id),
+						getSshRemote: (id) => getSshRemoteById(id),
 					},
 					{ agentId, forceRefresh: forceRefresh ?? false, sshRemoteId }
 				);
@@ -2164,7 +2217,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 
 				// SSH remote: discover OpenCode commands from remote host
 				if (agentId === 'opencode' && sshRemoteId) {
-					const sshRemote = getSshRemoteById(settingsStore, sshRemoteId);
+					const sshRemote = getSshRemoteById(sshRemoteId);
 					if (!sshRemote) {
 						logger.warn(
 							`SSH remote ${sshRemoteId} not found for slash command discovery`,
@@ -2180,7 +2233,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 				// discovery runs there, over SSH. It never falls back to this
 				// machine: a command the remote has never heard of is worse than none.
 				if (sshRemoteId && (agentId === 'claude-code' || agentId === 'codex')) {
-					const sshRemote = getSshRemoteById(settingsStore, sshRemoteId);
+					const sshRemote = getSshRemoteById(sshRemoteId);
 					// A remote the user switched off is not asked: no SSH connection starts.
 					if (sshRemote?.enabled === false) {
 						logger.info(
@@ -2291,12 +2344,12 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 						agentConfigsStore.get('configs', {})['claude-code']?.customEnvVars
 					);
 					const names = Object.keys(agentEnv).length
-						? await probeClaudeSlashCommands(
+						? await probeClaudeSlashCommandsCached(
 								commandPath,
 								cwd,
 								buildChildProcessEnv(agentEnv, false, settingsStore?.get('shellEnvVars', {}))
 							)
-						: await probeClaudeSlashCommands(commandPath, cwd);
+						: await probeClaudeSlashCommandsCached(commandPath, cwd);
 					if (!names) return null;
 					logger.info(`Discovered ${names.length} slash commands for ${agentId}`, LOG_CONTEXT);
 					// Description enrichment is best-effort: a permission/IO
@@ -2376,7 +2429,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 				if (!sshRemoteId) {
 					return null;
 				}
-				const sshConfig = getSshRemoteById(settingsStore, sshRemoteId);
+				const sshConfig = getSshRemoteById(sshRemoteId);
 				if (!sshConfig) {
 					return null;
 				}
@@ -2413,7 +2466,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 			capabilitySnapshots.clear(agentId, sshRemoteId);
 
 			if (sshRemoteId) {
-				const sshConfig = getSshRemoteById(settingsStore, sshRemoteId);
+				const sshConfig = getSshRemoteById(sshRemoteId);
 				if (!sshConfig) {
 					capabilitySnapshots.markFailed(
 						agentId,
@@ -2464,23 +2517,10 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 		)
 	);
 
-	// Every Claude account this machine has: the `~/.claude-*` dirs on disk plus
-	// the ones Maestro has actually sampled (`quotaAccountsStore`). The second
-	// source is what keeps an account the discovery sweep cannot see - symlinked,
-	// outside $HOME, or named like a backup - on the dashboard once its agents
-	// move away. Remembered accounts whose dir is gone are forgotten here.
+	// Every Claude account this machine has (see listClaudeAccountKeys).
 	ipcMain.handle(
 		'agents:getClaudeUsageAccountKeys',
-		withIpcErrorLogging(handlerOpts('getClaudeUsageAccountKeys'), async (): Promise<string[]> => {
-			const configDirs = await discoverClaudeConfigDirs();
-			const keys = new Set(
-				configDirs.map((configDir) => resolveConfigDirKey({ CLAUDE_CONFIG_DIR: configDir }))
-			);
-			for (const key of await pruneMissingQuotaAccounts('claude-code')) {
-				keys.add(key);
-			}
-			return Array.from(keys);
-		})
+		withIpcErrorLogging(handlerOpts('getClaudeUsageAccountKeys'), listClaudeAccountKeys)
 	);
 
 	// Best-effort estimate of when a paused agent's provider limit window reopens,
@@ -2663,16 +2703,62 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	// an account keeps its dashboard row after its last agent moves off it.
 	ipcMain.handle(
 		'agents:getCodexUsageAccountKeys',
-		withIpcErrorLogging(handlerOpts('getCodexUsageAccountKeys'), async (): Promise<string[]> => {
-			const codexHomes = await discoverCodexHomes();
-			const keys = new Set(
-				codexHomes.map((codexHome) => resolveCodexHomeKey({ CODEX_HOME: codexHome }))
-			);
-			for (const key of await pruneMissingQuotaAccounts('codex')) {
-				keys.add(key);
+		withIpcErrorLogging(handlerOpts('getCodexUsageAccountKeys'), listCodexAccountKeys)
+	);
+
+	// Account switcher: every account dir for a provider (the same list the Usage
+	// Dashboard samples), with who is signed into each one. Identity is read
+	// here rather than taken from the usage snapshots, because a dir that has
+	// never been sampled still has to show an email, not just its name.
+	ipcMain.handle(
+		'agents:getProviderAccounts',
+		withIpcErrorLogging(
+			handlerOpts('getProviderAccounts'),
+			async (toolType: string): Promise<ProviderAccountIdentity[]> => {
+				const keys =
+					toolType === 'claude-code'
+						? await listClaudeAccountKeys()
+						: toolType === 'codex'
+							? await listCodexAccountKeys()
+							: [];
+				return readProviderAccountIdentities(toolType, keys, os.homedir());
 			}
-			return Array.from(keys);
-		})
+		)
+	);
+
+	// The account a live agent's spawn runs under. Read here, not in the renderer:
+	// an inherited CLAUDE_CONFIG_DIR / CODEX_HOME lives in Maestro's process env,
+	// which only this side can see.
+	ipcMain.handle(
+		'agents:resolveAccountDir',
+		withIpcErrorLogging(
+			handlerOpts('resolveAccountDir'),
+			async (input: {
+				toolType: string;
+				customEnvVars?: Record<string, string>;
+				sshRemote?: boolean;
+			}): Promise<string | null> => resolveLiveAgentAccountDir(input) ?? null
+		)
+	);
+
+	// Make a tab's provider session resumable from the account it is switching to.
+	ipcMain.handle(
+		'agents:carryProviderSession',
+		withIpcErrorLogging(
+			handlerOpts('carryProviderSession'),
+			async (req: CarryProviderSessionRequest): Promise<CarryProviderSessionResult> => {
+				// Copies are only ever written into an account Maestro lists, so the
+				// renderer cannot aim a copy at an arbitrary directory.
+				const known = new Set(
+					req.toolType === 'codex' ? await listCodexAccountKeys() : await listClaudeAccountKeys()
+				);
+				const target = getAccountKeyHelpers(req.toolType)?.normalizeKey(req.toAccountKey);
+				if (!target || !known.has(target)) {
+					throw new Error(`${req.toAccountKey} is not a known account`);
+				}
+				return carryProviderSession(req);
+			}
+		)
 	);
 
 	ipcMain.handle(

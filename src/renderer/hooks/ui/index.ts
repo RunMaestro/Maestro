@@ -173,6 +173,7 @@ export { useIdleNotification } from './useIdleNotification';
 
 // Deferred update-restart (installs downloaded update on idle transition)
 export { useRestartWhenIdle } from './useRestartWhenIdle';
+export { useAutoInstallUpdates } from './useAutoInstallUpdates';
 
 // Responsive viewport breakpoint (drives drawer-mode sidebars on narrow widths)
 export { useViewportBreakpoint } from './useViewportBreakpoint';

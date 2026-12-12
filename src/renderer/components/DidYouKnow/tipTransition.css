@@ -64,79 +64,15 @@
 	}
 }
 
-/* Reserve action slots even for tips without docs or a primary action. Otherwise
-   footer wrapping moves the centered shell, despite the stable placard height. */
-.dyk-dialog {
-	container-type: inline-size;
-	container-name: dyk-card;
+/* The reading card's footer is a grid; the framed gallery's is a flex row. */
+.dyk-overlay[data-reading='false'] .dyk-dismiss {
+	order: -1;
+	margin-right: auto;
+	color: var(--dyk-ink-dim);
 }
 
-.dyk-footer {
-	grid-template-columns: minmax(0, 1fr) 6rem 2.25rem 2.25rem 14.375rem;
-	grid-template-rows: minmax(2.5rem, auto);
-}
-
-.dyk-docs {
-	grid-column: 2;
-	grid-row: 1;
-}
-
-.dyk-back {
-	grid-column: 3;
-	grid-row: 1;
-}
-
-.dyk-next {
-	grid-column: 4;
-	grid-row: 1;
-}
-
-.dyk-action {
-	grid-column: 5;
-	grid-row: 1;
-	justify-self: end;
-}
-
-@container dyk-card (max-width: 38.75rem) {
-	.dyk-footer {
-		grid-template-columns: minmax(0, 1fr) 6rem 2.25rem 2.25rem;
-		grid-template-rows: repeat(2, minmax(2.5rem, auto));
-	}
-	.dyk-action {
-		grid-column: 1 / -1;
-		grid-row: 2;
-	}
-}
-
-/* Large type on a narrow card needs its own rows, not overlapping controls. */
-@container dyk-card (max-width: 24rem) {
-	.dyk-overlay[data-reading='false'] .dyk-footer {
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-		grid-template-rows: repeat(4, minmax(2.5rem, auto));
-	}
-	.dyk-overlay[data-reading='false'] .dyk-footer > button:first-child:not(.dyk-show-me) {
-		grid-column: 1 / -1;
-		grid-row: 1;
-	}
-	.dyk-overlay[data-reading='false'] .dyk-docs {
-		grid-column: 1 / -1;
-		grid-row: 2;
-	}
-	.dyk-overlay[data-reading='false'] .dyk-back {
-		grid-column: 1;
-		grid-row: 3;
-	}
-	.dyk-overlay[data-reading='false'] .dyk-next {
-		grid-column: 2;
-		grid-row: 3;
-	}
-	.dyk-overlay[data-reading='false'] .dyk-action {
-		grid-column: 1 / -1;
-		grid-row: 4;
-	}
-	.dyk-overlay[data-reading='false'] .dyk-show-me {
-		grid-row: 5;
-	}
+.dyk-overlay[data-reading='false'] .dyk-action {
+	margin-left: 0.25rem;
 }
 
 /* One positioned shell interpolates between the gallery and its reading controller. */
@@ -150,10 +86,12 @@
 	right: 50%;
 	bottom: 50%;
 	transform: translate(50%, 50%);
-	width: min(760px, 90vw);
-	max-width: 90vw;
-	max-height: 90vh;
-	overflow: hidden;
+	/* The gallery is the frame itself: as large as the window allows, never
+	   larger than the frame art, and always in the frame's proportions. */
+	width: min(1280px, 94vw, calc(92vh * 1280 / 750));
+	max-width: 94vw;
+	max-height: 92vh;
+	overflow: visible;
 	pointer-events: auto;
 	transition:
 		right 220ms ease,
@@ -172,6 +110,7 @@
 	bottom: 16px;
 	transform: translate(0, 0);
 	width: min(380px, 90vw);
+	overflow: hidden;
 }
 
 .dyk-overlay[data-reading='true'] .dyk-footer {
@@ -235,7 +174,7 @@
 	}
 }
 
-.dyk-show-me {
+.dyk-overlay[data-reading='true'] .dyk-show-me {
 	grid-column: 1 / -1;
 	grid-row: 3;
 	justify-self: end;
@@ -250,10 +189,174 @@
 	}
 }
 
-.dyk-dialog[data-resizing='true'] {
-	transition: none;
-}
-
 .dyk-dialog-content {
 	max-height: inherit;
+}
+
+/* ---- The framed gallery ----
+   Everything inside the aperture is sized in container units of the pane, so the
+   placard scales with the frame and never reflows against the fixed proportions. */
+.dyk-frame {
+	--dyk-ink: #f6f1ff;
+	--dyk-ink-dim: rgb(236 228 250 / 78%);
+	--dyk-gold: #f0cf7a;
+	/* The color the scrim and the control chips are made of, as RGB channels. */
+	--dyk-veil: 10 6 20;
+}
+
+/* A light theme gets the ivory gallery: dark ink and a deeper gold on parchment. */
+.dyk-dialog[data-tone='light'] .dyk-frame {
+	--dyk-ink: #2b1b3f;
+	--dyk-ink-dim: rgb(43 27 63 / 80%);
+	--dyk-gold: #8a5d12;
+	--dyk-veil: 250 245 235;
+}
+
+/* The painting's quiet left side, veiled further so text reads on any image. */
+.dyk-scrim {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	background:
+		/* Bands under the header and the controls, which run the full width. */
+		linear-gradient(180deg, rgb(var(--dyk-veil) / 60%) 0%, rgb(var(--dyk-veil) / 0%) 18%),
+		linear-gradient(0deg, rgb(var(--dyk-veil) / 85%) 0%, rgb(var(--dyk-veil) / 0%) 24%),
+		linear-gradient(
+			90deg,
+			rgb(var(--dyk-veil) / 92%) 0%,
+			rgb(var(--dyk-veil) / 82%) 46%,
+			rgb(var(--dyk-veil) / 25%) 62%,
+			rgb(var(--dyk-veil) / 0%) 76%
+		);
+}
+
+/* The counter and the controls can land on the bright side of a painting, so each
+   sits on its own frosted chip of the veil. */
+.dyk-pane .dyk-count,
+.dyk-pane .dyk-show-me,
+.dyk-pane .dyk-docs,
+.dyk-pane .dyk-back,
+.dyk-pane .dyk-next {
+	background-color: rgb(var(--dyk-veil) / 68%);
+	backdrop-filter: blur(6px);
+}
+
+.dyk-pane .dyk-show-me:hover,
+.dyk-pane .dyk-docs:hover,
+.dyk-pane .dyk-back:hover:not(:disabled),
+.dyk-pane .dyk-next:hover {
+	background-color: rgb(var(--dyk-veil) / 90%);
+}
+
+.dyk-pane {
+	container-type: inline-size;
+	container-name: dyk-pane;
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	gap: clamp(0.35rem, 1.4cqw, 0.9rem);
+	padding: clamp(0.6rem, 3cqw, 1.75rem) clamp(0.75rem, 3.6cqw, 2.25rem);
+	overflow: hidden;
+	color: var(--dyk-ink);
+}
+
+.dyk-pane .dyk-header {
+	font-size: clamp(0.8rem, 1.45cqw, 0.875rem);
+	letter-spacing: 0.04em;
+}
+
+.dyk-pane .dyk-count {
+	border-radius: 0.25rem;
+	padding: 0.125rem 0.5rem;
+	font-size: inherit;
+	color: var(--dyk-ink);
+}
+
+/* Only the copy scrolls when a small window squeezes the frame: the header and the
+   controls stay put. */
+.dyk-pane .dyk-copy-stack {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	align-content: center;
+	max-width: 52%;
+}
+
+.dyk-pane .dyk-footer,
+.dyk-pane .dyk-dismiss {
+	font-size: clamp(0.8rem, 1.4cqw, 0.875rem);
+}
+
+.dyk-placard {
+	display: flex;
+	flex-direction: column;
+	gap: clamp(0.25rem, 0.9cqw, 0.6rem);
+}
+
+.dyk-title {
+	font-size: clamp(1.15rem, 3.1cqw, 1.75rem);
+	font-weight: 600;
+	line-height: 1.15;
+	color: var(--dyk-gold);
+}
+
+.dyk-encore {
+	border: 1px solid var(--dyk-gold);
+	border-radius: 9999px;
+	padding: 0.05rem 0.5rem;
+	font-size: 0.7rem;
+	font-weight: 500;
+	color: var(--dyk-gold);
+}
+
+.dyk-headline {
+	font-size: clamp(0.95rem, 2.1cqw, 1.2rem);
+	line-height: 1.35;
+}
+
+.dyk-summary {
+	font-size: clamp(0.85rem, 1.65cqw, 1rem);
+	line-height: 1.5;
+	color: var(--dyk-ink-dim);
+}
+
+.dyk-ask {
+	margin: 0;
+	padding-left: 0.75rem;
+	border-left: 2px solid var(--dyk-gold);
+}
+
+.dyk-ask figcaption {
+	font-size: clamp(0.7rem, 1.15cqw, 0.75rem);
+	font-weight: 600;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--dyk-gold);
+}
+
+.dyk-ask blockquote {
+	margin: 0.15rem 0 0;
+	font-size: clamp(0.85rem, 1.6cqw, 0.95rem);
+	font-style: italic;
+	line-height: 1.4;
+}
+
+/* A small frame keeps the title, headline and ask line, the things worth reading,
+   and leaves the summary and the keys to Read more and the shortcut list. */
+@container dyk-pane (max-width: 40rem) {
+	.dyk-pane .dyk-summary,
+	.dyk-pane .dyk-placard [data-shortcut-keys] {
+		display: none;
+	}
+	.dyk-pane .dyk-copy-stack {
+		max-width: 58%;
+	}
+}
+
+/* A narrow frame (spotlight strip, small window) gives the placard the full width. */
+@container dyk-pane (max-width: 34rem) {
+	.dyk-pane .dyk-copy-stack {
+		max-width: 100%;
+	}
 }

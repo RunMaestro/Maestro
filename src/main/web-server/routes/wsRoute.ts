@@ -51,6 +51,13 @@ const BACKGROUND_GIT_CHANNELS = new Set(['git:status', 'git:branch', 'git:numsta
 
 /** RFC 6455 close code for a connection refused on policy grounds. */
 const WS_CLOSE_POLICY_VIOLATION = 1008;
+/** RFC 6455 close code for a transient host/transport refresh (client retries automatically). */
+const WS_CLOSE_SERVICE_RESTART = 1012;
+/** Host-side WebSocket ping interval to prune zombie half-open sockets. */
+const WS_SERVER_PING_INTERVAL_MS = 30_000;
+const WS_SERVER_MAX_MISSED_PONGS = 2;
+
+export type WsAdmissionResult = boolean | 'admitted' | 'unavailable' | 'revoked';
 
 /**
  * Session data for WebSocket initial sync.
@@ -69,7 +76,7 @@ export interface WsRouteCallbacks {
 	 * URL from driving the server. Missing callback = refuse.
 	 */
 	isOriginAllowed: (origin: string | string[] | undefined, host: string | undefined) => boolean;
-	getSessions: () => SessionData[];
+	getSessions: (hostRoster?: boolean) => SessionData[];
 	getTheme: () => Theme | null;
 	getBionifyReadingMode: () => boolean;
 	getCustomCommands: () => CustomAICommand[];
@@ -99,7 +106,11 @@ export interface WsRouteCallbacks {
 		/** Admitted by the CLI secret: its replay includes the frames only such clients get. */
 		cli?: boolean,
 		/** It reads queue changes (M28): its replay holds that audience's frames, not the whole ones. */
-		queueChanges?: boolean
+		queueChanges?: boolean,
+		/** Bridge-mode web-desktop/Lite client: replay only bridge-consumed frames. */
+		bridgeClient?: boolean,
+		/** Bridge client opted into sparse `sessions:lifecycleSync` delta pairs. */
+		sparseLifecycle?: boolean
 	) => string[] | null;
 }
 
@@ -132,8 +143,19 @@ export class WsRoute {
 	registerRoute(
 		server: FastifyInstance,
 		token = this.securityToken,
-		admission?: (request: FastifyRequest) => boolean
+		admission?: (request: FastifyRequest) => WsAdmissionResult
 	): void {
+		const checkAdmission = (request: FastifyRequest, socket: WebSocket): boolean => {
+			if (!admission) return true;
+			const result = admission(request);
+			if (result === true || result === 'admitted') return true;
+			if (result === 'unavailable') {
+				socket.close(WS_CLOSE_SERVICE_RESTART, 'Host transport temporarily refreshing');
+				return false;
+			}
+			socket.close(4403, 'Host admission expired or revoked');
+			return false;
+		};
 		server.get(`/${token}/ws`, { websocket: true }, (socket, request) => {
 			// Origin first, before Web Login: a refused page must not even learn
 			// whether a login is required.
@@ -142,8 +164,7 @@ export class WsRoute {
 				socket.close(WS_CLOSE_POLICY_VIOLATION, 'Origin not allowed');
 				return;
 			}
-			if (admission && !admission(request)) {
-				socket.close(4403, 'Host admission expired or revoked');
+			if (!checkAdmission(request, socket)) {
 				return;
 			}
 
@@ -168,7 +189,10 @@ export class WsRoute {
 
 			// Extract sessionId from query string if provided (for session-specific subscriptions)
 			const url = new URL(request.url || '', `http://${request.headers.host || 'localhost'}`);
-			if (url.searchParams.get('bridgeChunks') === '1') enableWebSocketChunks(socket);
+			const isBridgeClient = url.searchParams.get('bridgeChunks') === '1';
+			const sparseLifecycle =
+				isBridgeClient && !auth.cli && url.searchParams.get('sparseLifecycle') === '1';
+			if (isBridgeClient) enableWebSocketChunks(socket);
 			const sessionId = url.searchParams.get('sessionId') || undefined;
 
 			// A web-desktop client reconnecting after a dropped socket says where it
@@ -187,13 +211,23 @@ export class WsRoute {
 			const epochParam = url.searchParams.get('epoch');
 			const replay =
 				sinceParam !== null && epochParam !== null
-					? (this.callbacks.resumeBridgeClient?.(
-							epochParam,
-							Number(sinceParam),
-							sessionId,
-							auth.cli === true,
-							readsQueueChanges
-						) ?? null)
+					? ((isBridgeClient
+							? this.callbacks.resumeBridgeClient?.(
+									epochParam,
+									Number(sinceParam),
+									sessionId,
+									auth.cli === true,
+									readsQueueChanges,
+									true,
+									sparseLifecycle
+								)
+							: this.callbacks.resumeBridgeClient?.(
+									epochParam,
+									Number(sinceParam),
+									sessionId,
+									auth.cli === true,
+									readsQueueChanges
+								)) ?? null)
 					: null;
 
 			const client: WebClient = {
@@ -201,6 +235,8 @@ export class WsRoute {
 				id: clientId,
 				connectedAt: Date.now(),
 				cliAuthenticated: auth.cli,
+				...(isBridgeClient ? { bridgeClient: true } : {}),
+				...(sparseLifecycle ? { sparseLifecycle: true } : {}),
 				...(readsQueueChanges ? { readsQueueChanges: true } : {}),
 				subscribedSessionId: sessionId,
 				// Resolved once, here: the cookie is only on the upgrade request, so
@@ -209,8 +245,7 @@ export class WsRoute {
 				// Same moment, same reason: only the upgrade carries the CLI secret.
 				...(auth.cli ? { cli: true } : {}),
 				isAuthorized: (context) => {
-					if (admission && !admission(request)) {
-						socket.close(4403, 'Host admission expired or revoked');
+					if (!checkAdmission(request, socket)) {
 						return false;
 					}
 					const currentAuth = resolveWebRequestAuth(request, context);
@@ -236,6 +271,34 @@ export class WsRoute {
 			const admissionCheck = admission
 				? setInterval(() => client.isAuthorized?.(), 1000)
 				: undefined;
+			admissionCheck?.unref?.();
+
+			// Host-side WebSocket ping/pong watchdog to prune half-open zombie clients.
+			let missedPongs = 0;
+			let pingTimer: NodeJS.Timeout | undefined;
+			if (typeof socket.ping === 'function') {
+				socket.on('pong', () => {
+					missedPongs = 0;
+				});
+				pingTimer = setInterval(() => {
+					if (socket.readyState !== WebSocket.OPEN) return;
+					if (missedPongs >= WS_SERVER_MAX_MISSED_PONGS) {
+						logger.warn(
+							`Terminating unresponsive WebSocket client ${clientId} after ${missedPongs} missed pongs`,
+							LOG_CONTEXT
+						);
+						socket.terminate();
+						return;
+					}
+					missedPongs += 1;
+					try {
+						socket.ping();
+					} catch {
+						socket.terminate();
+					}
+				}, WS_SERVER_PING_INTERVAL_MS);
+				pingTimer.unref?.();
+			}
 
 			// Notify parent about connection
 			this.callbacks.onClientConnect?.(client);
@@ -264,66 +327,71 @@ export class WsRoute {
 				for (const frame of replay) sendBounded(socket, frame);
 			}
 
-			// Send initial sessions list (all sessions, not just "live" ones)
-			if (this.callbacks.getSessions) {
-				const allSessions = this.callbacks.getSessions();
-				const sessionsWithLiveInfo = allSessions.map((s) => {
-					const liveInfo = this.callbacks.getLiveSessionInfo?.(s.id);
-					return {
-						...s,
-						agentSessionId: liveInfo?.agentSessionId || s.agentSessionId,
-						liveEnabledAt: liveInfo?.enabledAt,
-						isLive: this.callbacks.isSessionLive?.(s.id) || false,
-					};
-				});
-				sendBounded(
-					socket,
-					JSON.stringify({
-						type: 'sessions_list',
-						sessions: sessionsWithLiveInfo,
-						timestamp: Date.now(),
-					})
-				);
-			}
-
-			// Send current theme
-			if (this.callbacks.getTheme) {
-				const theme = this.callbacks.getTheme();
-				if (theme) {
+			// Legacy pre-bridge clients rely on initial sessions_list/theme/bionify/custom_commands
+			// pushes. Bridge clients (`?bridgeChunks=1`) hydrate through `bridge.invoke` and drop
+			// these frames on arrival, so skip serializing and shipping them on every connect/resume.
+			if (!isBridgeClient) {
+				// Send initial sessions list (all sessions, not just "live" ones)
+				if (this.callbacks.getSessions) {
+					const allSessions = this.callbacks.getSessions(auth.cli === true);
+					const sessionsWithLiveInfo = allSessions.map((s) => {
+						const liveInfo = this.callbacks.getLiveSessionInfo?.(s.id);
+						return {
+							...s,
+							agentSessionId: liveInfo?.agentSessionId || s.agentSessionId,
+							liveEnabledAt: liveInfo?.enabledAt,
+							isLive: this.callbacks.isSessionLive?.(s.id) || false,
+						};
+					});
 					sendBounded(
 						socket,
 						JSON.stringify({
-							type: 'theme',
-							theme,
+							type: 'sessions_list',
+							sessions: sessionsWithLiveInfo,
 							timestamp: Date.now(),
 						})
 					);
 				}
-			}
 
-			// Send current global Bionify reading-mode setting
-			if (this.callbacks.getBionifyReadingMode) {
-				sendBounded(
-					socket,
-					JSON.stringify({
-						type: 'bionify_reading_mode',
-						enabled: this.callbacks.getBionifyReadingMode(),
-						timestamp: Date.now(),
-					})
-				);
-			}
+				// Send current theme
+				if (this.callbacks.getTheme) {
+					const theme = this.callbacks.getTheme();
+					if (theme) {
+						sendBounded(
+							socket,
+							JSON.stringify({
+								type: 'theme',
+								theme,
+								timestamp: Date.now(),
+							})
+						);
+					}
+				}
 
-			// Send custom AI commands
-			if (this.callbacks.getCustomCommands) {
-				const customCommands = this.callbacks.getCustomCommands();
-				sendBounded(
-					socket,
-					JSON.stringify({
-						type: 'custom_commands',
-						commands: customCommands,
-						timestamp: Date.now(),
-					})
-				);
+				// Send current global Bionify reading-mode setting
+				if (this.callbacks.getBionifyReadingMode) {
+					sendBounded(
+						socket,
+						JSON.stringify({
+							type: 'bionify_reading_mode',
+							enabled: this.callbacks.getBionifyReadingMode(),
+							timestamp: Date.now(),
+						})
+					);
+				}
+
+				// Send custom AI commands
+				if (this.callbacks.getCustomCommands) {
+					const customCommands = this.callbacks.getCustomCommands();
+					sendBounded(
+						socket,
+						JSON.stringify({
+							type: 'custom_commands',
+							commands: customCommands,
+							timestamp: Date.now(),
+						})
+					);
+				}
 			}
 
 			// Send current AutoRun states for all sessions
@@ -370,8 +438,7 @@ export class WsRoute {
 				if (socket.readyState !== WebSocket.OPEN || !client.isAuthorized?.()) return;
 				try {
 					if ((data as { type: string }).type === 'bridge.chunkAck') {
-						if (client.isAuthorized?.() !== false)
-							acknowledgeWebSocketChunk(socket, (data as unknown as { offset: unknown }).offset);
+						acknowledgeWebSocketChunk(socket, (data as unknown as { offset: unknown }).offset);
 						return;
 					}
 					this.callbacks.handleMessage?.(clientId, data);
@@ -380,6 +447,8 @@ export class WsRoute {
 				}
 			};
 			socket.on('message', (message) => {
+				// Any incoming message proves the socket is alive.
+				missedPongs = 0;
 				try {
 					const data = JSON.parse(message.toString()) as WebClientMessage;
 					const invoke = data as { type?: string; channel?: string };
@@ -407,6 +476,7 @@ export class WsRoute {
 			// Handle disconnection
 			socket.on('close', (code) => {
 				clearInterval(admissionCheck);
+				clearInterval(pingTimer);
 				this.callbacks.onClientDisconnect?.(clientId);
 				logger.info(`Client disconnected: ${clientId} (code: ${code})`, LOG_CONTEXT);
 			});

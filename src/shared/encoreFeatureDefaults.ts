@@ -35,6 +35,8 @@ export const ENCORE_FEATURE_DEFAULTS = {
 	promptLinks: false,
 	// Off by default: Maestro Crew stays zero-footprint until enabled in Settings > Plugins.
 	crew: false,
+	// Recall reads every agent's conversations at once, so it stays off until asked for.
+	recall: false,
 } as const satisfies Readonly<Record<string, boolean>>;
 
 /** The flag shape these defaults describe, derived so the two cannot drift. */

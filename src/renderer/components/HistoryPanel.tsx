@@ -1,6 +1,7 @@
 import React, {
 	useState,
 	useEffect,
+	useLayoutEffect,
 	useRef,
 	useCallback,
 	useImperativeHandle,
@@ -17,7 +18,8 @@ import type {
 } from '../hooks/agent/useAgentSessionManagement';
 import { HistoryDetailModal } from './HistoryDetailModal';
 import { HistoryHelpModal } from './HistoryHelpModal';
-import { useThrottledCallback, useListNavigation } from '../hooks';
+import { useThrottledCallback } from '../hooks/utils/useThrottle';
+import { useListNavigation } from '../hooks/keyboard/useListNavigation';
 import { useHistoryPagination } from '../hooks/history/useHistoryPagination';
 import type { PaginatedPage } from '../hooks/history/useHistoryPagination';
 import { useExpandedCueGroups } from '../hooks/history/useExpandedCueGroups';
@@ -41,13 +43,15 @@ import { isImeComposing } from '../utils/ime';
 import type { PrecomputedGraphBucket } from './History/ActivityGraph';
 import { useUIStore } from '../stores/uiStore';
 import { useSettingsStore } from '../stores/settingsStore';
+import { usePeerMirrorStore } from '../stores/peerMirrorStore';
 import { formatShortcutKeys } from '../utils/shortcutFormatter';
 import {
 	localHistorySource,
 	mirrorHistorySource,
 	type HistorySource,
 } from './History/historySource';
-import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import { hostedPointer, peerOfHostedPointer } from '../../shared/maestro-lib/agents/lift-pointer';
+import { linkedStationRemoteId, useFederationStationStore } from '../services/federationStations';
 import { trackShortcutUsage } from '../utils/shortcutTracking';
 import { notifyCenterFlash } from '../stores/centerFlashStore';
 import { useSessionStore } from '../stores/sessionStore';
@@ -214,10 +218,27 @@ export const HistoryPanel = React.memo(
 		// keeps its identity across unrelated session field updates.
 		// With hosted agents switched off, a hosted agent reads its own History, as an SSH agent.
 		const hostingOn = useSettingsStore((s) => s.federationHostedAgents === true);
+		const pointer = hostedPointer(session, hostingOn);
+		const links = useFederationStationStore((state) => state.links);
+		const stationRemoteId = usePeerMirrorStore(({ peers }) =>
+			pointer ? linkedStationRemoteId(pointer, links, Object.values(peers)) : undefined
+		);
+		const stationPeerId = usePeerMirrorStore((state) =>
+			pointer && stationRemoteId
+				? peerOfHostedPointer(pointer, state.peers, stationRemoteId)?.peerId
+				: undefined
+		);
 		const historySource = useMemo(() => {
 			if (source) return source;
-			const hosted = hostingOn ? readLiftedTo(session.liftedTo) : undefined;
-			if (hosted) return mirrorHistorySource(hosted.peer, hosted.agentId);
+			const hosted = hostedPointer(session, hostingOn);
+			if (hosted) {
+				const peerId = stationRemoteId === null ? '' : (stationPeerId ?? hosted.peer);
+				return mirrorHistorySource(
+					peerId,
+					hosted.agentId,
+					stationRemoteId ? { remoteId: stationRemoteId } : peerId
+				);
+			}
 			return localHistorySource({
 				id: session.id,
 				cwd: session.cwd,
@@ -227,6 +248,8 @@ export const HistoryPanel = React.memo(
 		}, [
 			source,
 			hostingOn,
+			stationPeerId,
+			stationRemoteId,
 			session.liftedTo,
 			session.id,
 			session.cwd,
@@ -617,8 +640,15 @@ export const HistoryPanel = React.memo(
 
 		// Capture the selected record itself. A native ID can occur in several
 		// accounts or hosts, and shared History can belong to another agent.
+		const historySelectionGeneration = useRef(0);
+		useLayoutEffect(() => {
+			return () => {
+				historySelectionGeneration.current++;
+			};
+		}, []);
 		const handleOpenHistoryEntry = useCallback(
 			async (entry: HistoryEntry): Promise<boolean> => {
+				const generation = ++historySelectionGeneration.current;
 				if (!entry.agentSessionId) {
 					notifyCenterFlash({ message: 'No session recorded for this entry', color: 'yellow' });
 					return false;
@@ -630,21 +660,45 @@ export const HistoryPanel = React.memo(
 					});
 					return false;
 				}
-				const targetSessionId = entry.sessionId;
 				const activeSessionId = useSessionStore.getState().activeSessionId;
+				const isCurrent = () =>
+					historySelectionGeneration.current === generation &&
+					useSessionStore.getState().activeSessionId === activeSessionId;
+				const hostedReopen = await historySource.reopenHostedEntry?.(
+					{
+						id: entry.id,
+						sessionId: entry.sessionId,
+						agentSessionId: entry.agentSessionId,
+						nativeSessionBinding: entry.nativeSessionBinding,
+					},
+					isCurrent
+				);
+				if (!isCurrent()) return false;
+				if (hostedReopen === false || typeof hostedReopen === 'object') {
+					notifyCenterFlash({
+						message:
+							hostedReopen === false
+								? 'Cannot reopen this conversation on its Federation host'
+								: hostedReopen.error,
+						color: 'yellow',
+					});
+					return false;
+				}
+				const targetSessionId = hostedReopen ?? entry.sessionId;
 				const opts: ResumeSessionOptions = {
 					targetSessionId,
 					nativeSessionBinding: entry.nativeSessionBinding,
+					canResume: isCurrent,
 				};
-				let resumed = false;
-				if (onOpenSessionAsTab) {
+				let resumed = hostedReopen !== undefined;
+				if (hostedReopen === undefined && onOpenSessionAsTab) {
 					resumed = await onOpenSessionAsTab(
 						entry.agentSessionId,
 						entry.projectPath,
 						entry.sessionName,
 						opts
 					);
-				} else if (onResumeSession) {
+				} else if (hostedReopen === undefined && onResumeSession) {
 					// The full callback puts path/scope after display metadata.
 					resumed = await onResumeSession(
 						entry.agentSessionId,
@@ -661,6 +715,7 @@ export const HistoryPanel = React.memo(
 				const state = useSessionStore.getState();
 				if (
 					resumed &&
+					isCurrent() &&
 					targetSessionId !== activeSessionId &&
 					state.activeSessionId === activeSessionId &&
 					state.sessions.some((owner) => owner.id === targetSessionId)
@@ -669,7 +724,7 @@ export const HistoryPanel = React.memo(
 				}
 				return resumed;
 			},
-			[onOpenSessionAsTab, onResumeSession]
+			[historySource, onOpenSessionAsTab, onResumeSession]
 		);
 
 		// Cmd/Ctrl+Enter jumps to the agent session the entry came from and

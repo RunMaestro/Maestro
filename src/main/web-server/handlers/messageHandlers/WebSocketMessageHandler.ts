@@ -40,6 +40,7 @@ import { HOST_CAPABILITIES } from '../../../../shared/maestro-lib/client/types';
 import { app } from 'electron';
 import { newTabAdmission } from './tabs';
 import { logger } from '../../../utils/logger';
+import { handleBridgeInvoke as dispatchBridgeInvoke } from '../bridgeHandlers';
 import { captureException } from '../../../utils/sentry';
 import { getCommitHash } from '../../../utils/build-info';
 import { LOG_CONTEXT } from './shared';
@@ -93,6 +94,11 @@ import { handleSshReachabilityCheck, handleSshReachabilityStatus } from './sshRe
 import { handleSystemLogsClear, handleSystemLogsRead } from './systemLogs';
 import { handleClaudeCanaryRun, handleClaudeCanaryStatus } from './claudeCanary';
 import {
+	handleHarnessRulesCheck,
+	handleHarnessRulesSetEnabled,
+	handleHarnessRulesStatus,
+} from './harnessRules';
+import {
 	handleSupportPackageCreate,
 	handleFeedbackCheckAuth,
 	handleFeedbackGhLoginCommand,
@@ -102,6 +108,7 @@ import {
 	handleFeedbackSubmit,
 	handleFeedbackSubscribe,
 } from './feedback';
+import { handleCodexVisualizationOpen } from './codexVisualization';
 import {
 	handleMarketplaceGetManifest,
 	handleMarketplaceGetDocument,
@@ -128,6 +135,7 @@ import {
 } from './autoRun';
 import { handleSnoozeCommand } from './snooze';
 import { handleClosedTabCommand } from './closedTabs';
+import { handleRecallCommand } from './recall';
 import { handleMessagePinCommand } from './messagePins';
 import { handleComputerHistoryCommand } from './computerHistory';
 import { handleLiveCommand } from './live';
@@ -152,6 +160,7 @@ import {
 	handleSqliteUndoEdit,
 	handleSqliteUpdateCell,
 } from './sqlite';
+import { handleAccountCommand } from './accountCommand';
 import { handleAutoRunSteeringCommand } from './autoRunSteering';
 import { handleDiffReviewCommand } from './diffReview';
 import { handlePromptLinkCommand } from './promptLinks';
@@ -215,6 +224,7 @@ import {
 	handleCreateGist,
 } from './contextOps';
 import {
+	handleGetCueStatus,
 	handleGetCueSubscriptions,
 	handleToggleCueSubscription,
 	handleGetCueActivity,
@@ -225,6 +235,8 @@ import {
 	handleCuePipelineRemove,
 	handleCueBundleExport,
 	handleCueBundleImport,
+	handleCuePolicyMessage,
+	handleCueParityMessage,
 } from './cue';
 import {
 	handleEnqueueCommand,
@@ -369,8 +381,8 @@ export class WebSocketMessageHandler {
 	 * @param message - The parsed message from the client
 	 */
 	handleMessage(client: WebClient, message: WebClientMessage): void {
-		// Log all incoming messages for debugging
-		logger.info(
+		// Keep per-frame WebSocket traffic at debug level to avoid saturating the log buffer/disk.
+		logger.debug(
 			`[Web] handleWebClientMessage: type=${message.type}, clientId=${client.id}`,
 			LOG_CONTEXT
 		);
@@ -461,6 +473,9 @@ export class WebSocketMessageHandler {
 			case 'closed_tab_command':
 				handleClosedTabCommand(this.ctx, client, message);
 				break;
+			case 'recall_command':
+				handleRecallCommand(this.ctx, client, message);
+				break;
 
 			case 'message_pin_command':
 				handleMessagePinCommand(this.ctx, client, message);
@@ -547,6 +562,10 @@ export class WebSocketMessageHandler {
 
 			case 'sqlite_run_transaction':
 				void handleSqliteRunTransaction(this.ctx, client, message);
+				break;
+
+			case 'account_command':
+				handleAccountCommand(this.ctx, client, message);
 				break;
 
 			case 'auto_run_steering_command':
@@ -885,6 +904,10 @@ export class WebSocketMessageHandler {
 				handleCreateGist(this.ctx, client, message);
 				break;
 
+			case 'get_cue_status':
+				handleGetCueStatus(this.ctx, client, message);
+				break;
+
 			case 'get_cue_subscriptions':
 				handleGetCueSubscriptions(this.ctx, client, message);
 				break;
@@ -923,6 +946,44 @@ export class WebSocketMessageHandler {
 
 			case 'cue_bundle_import':
 				handleCueBundleImport(this.ctx, client, message);
+				break;
+
+			case 'cue_policy_list':
+			case 'cue_policy_preset_get':
+			case 'cue_policy_preset_set':
+			case 'cue_policy_evaluate_config':
+			case 'cue_policy_waivers_list':
+			case 'cue_policy_waive':
+			case 'cue_policy_batch_waive':
+			case 'cue_policy_revoke':
+			case 'cue_policy_revoke_all':
+			case 'cue_policy_audit':
+			case 'cue_policy_escalations_list':
+			case 'cue_policy_escalation_approve':
+			case 'cue_policy_escalation_abort':
+			case 'cue_susfactor_list':
+			case 'cue_susfactor_allow':
+			case 'cue_susfactor_dismiss':
+				handleCuePolicyMessage(this.ctx, client, message);
+				break;
+
+			case 'cue_settings_get':
+			case 'cue_settings_set':
+			case 'cue_engine_enable':
+			case 'cue_engine_disable':
+			case 'cue_run_list':
+			case 'cue_run_stop':
+			case 'cue_run_stop_all':
+			case 'cue_backup_create':
+			case 'cue_backup_list':
+			case 'cue_backup_inspect':
+			case 'cue_backup_diff':
+			case 'cue_backup_restore':
+			case 'cue_backup_delete':
+			case 'cue_pipeline_rename':
+			case 'cue_config_validate':
+			case 'cue_config_show':
+				handleCueParityMessage(this.ctx, client, message);
 				break;
 
 			case 'get_achievements':
@@ -1053,8 +1114,24 @@ export class WebSocketMessageHandler {
 				void handleClaudeCanaryRun(this.ctx, client, message);
 				break;
 
+			case 'harness_rules_status':
+				void handleHarnessRulesStatus(this.ctx, client, message);
+				break;
+
+			case 'harness_rules_check':
+				void handleHarnessRulesCheck(this.ctx, client, message);
+				break;
+
+			case 'harness_rules_set_enabled':
+				void handleHarnessRulesSetEnabled(this.ctx, client, message);
+				break;
+
 			case 'support_package_create':
 				void handleSupportPackageCreate(this.ctx, client, message);
+				break;
+
+			case 'codex_visualization_open':
+				void handleCodexVisualizationOpen(this.ctx, client, message);
 				break;
 
 			case 'feedback_check_auth':
@@ -1148,10 +1225,9 @@ export class WebSocketMessageHandler {
 	 * backs the web-desktop bundle, the default browser interface.
 	 */
 	private async handleBridgeInvoke(client: WebClient, message: WebClientMessage): Promise<void> {
-		const { handleBridgeInvoke } = await import('../bridgeHandlers');
-		await handleBridgeInvoke(
+		await dispatchBridgeInvoke(
 			client,
-			message as unknown as Parameters<typeof handleBridgeInvoke>[1],
+			message as unknown as Parameters<typeof dispatchBridgeInvoke>[1],
 			(c, payload) => {
 				sendBounded(c.socket, JSON.stringify(payload), undefined, true);
 			}

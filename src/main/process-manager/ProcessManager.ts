@@ -59,6 +59,7 @@ import {
 	INTERACTIVE_STOP_GRACE_MS,
 } from '../../shared/maestro-lib/control/termination';
 import { cleanupTempFiles } from './utils/imageUtils';
+import { emitAgentErrorAfterOutput } from './utils/agentErrorEmit';
 import { signalRemoteAgent, type RemoteSignalMode } from '../utils/ssh-remote-signal';
 import { HarnessControlRegistry } from '../harness-control/HarnessControlRegistry';
 import type { HarnessControlCapabilities } from '../../shared/harness-control/types';
@@ -117,14 +118,18 @@ export class ProcessManager extends EventEmitter {
 		options: ProcessManagerOptions = {}
 	) {
 		super();
-		this.on('exit', (sessionId: string) => this.harnessControls.forget(sessionId));
+		// ProcessManager has ~9 legitimate permanent subsystems listening on `exit`
+		// plus transient per-operation listeners (consults, tab naming, spawns).
+		// Raise the ceiling above Node's default 10 while still warning on real leaks.
+		this.setMaxListeners(32);
 		this.on('exit', (sessionId: string) => {
-			if (!this.processes.has(sessionId)) this.steeringUnavailable.delete(sessionId);
-		});
-		// A launch receipt leaves with its process. A newer process already holding
-		// the session id keeps its own receipt.
-		this.on('exit', (sessionId: string) => {
-			if (!this.processes.has(sessionId)) this.nativeSessionLaunches.delete(sessionId);
+			this.harnessControls.forget(sessionId);
+			// A launch receipt and steering-unavailable note leave with their process.
+			// A newer process already holding the session id keeps its own records.
+			if (!this.processes.has(sessionId)) {
+				this.steeringUnavailable.delete(sessionId);
+				this.nativeSessionLaunches.delete(sessionId);
+			}
 		});
 		this.isCoworkingEnabled = options.isCoworkingEnabled ?? (() => true);
 		this.bufferManager = new DataBufferManager(this.processes, this);
@@ -969,6 +974,30 @@ export class ProcessManager extends EventEmitter {
 			});
 			return false;
 		}
+	}
+
+	/**
+	 * End a turn that will never finish on its own (its connection died while the
+	 * machine slept), reporting it through the normal `agent-error` path so the
+	 * renderer recovers it like any other failed turn.
+	 *
+	 * Order matters, and it is the same order a real failure has: any partial
+	 * answer, then the error, then the exit. The partial answer is flushed here
+	 * (and the result marked emitted) because otherwise the exit-time flush would
+	 * send it AFTER the error, which the renderer reads as the agent recovering.
+	 * `interrupted` is set because the stop is ours: the exit must not be read as
+	 * a crash, and an SSH client killed here says nothing about its remote.
+	 *
+	 * Returns false when the process is gone or its turn already ended.
+	 */
+	failStalledTurn(sessionId: string, agentError: AgentError): boolean {
+		const proc = this.processes.get(sessionId);
+		if (!proc || proc.resultEmitted || proc.errorEmitted) return false;
+		emitAgentErrorAfterOutput(this, this.bufferManager, sessionId, proc, agentError, {
+			flushStreamedText: true,
+		});
+		proc.interrupted = true;
+		return this.kill(sessionId);
 	}
 
 	/**

@@ -793,6 +793,45 @@ describe('process IPC handlers', () => {
 			}
 		);
 
+		it.each([true, false])(
+			'blocks provider spawns for a station row with hosting=%s',
+			async (enabled) => {
+				mockSessionsStore.get.mockImplementation((key, fallback) =>
+					key === 'sessions'
+						? [
+								{
+									id: 'station-row',
+									liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1, stationRemoteId: 'r1' },
+								},
+							]
+						: fallback
+				);
+				mockSettingsStore.get.mockImplementation((key, fallback) =>
+					key === 'migration_federationHostingDefaultOffV1'
+						? true
+						: key === 'federationHostedAgents'
+							? enabled
+							: fallback
+				);
+				for (const sessionId of ['station-row-ai-tab', cueAssistProcessId('station-row', 1)]) {
+					await expect(
+						handlers.get('process:spawn')!(
+							{},
+							{
+								sessionId,
+								toolType: 'claude-code',
+								cwd: '/project',
+								command: 'claude',
+								args: [],
+								sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+							}
+						)
+					).rejects.toThrow('can only run on its linked Federation station');
+				}
+				expect(mockProcessManager.spawn).not.toHaveBeenCalled();
+			}
+		);
+
 		it('with hosting off, refuses a lifted agent turn until it is home, but not a shell', async () => {
 			const lifted = {
 				id: 'lifted-agent',

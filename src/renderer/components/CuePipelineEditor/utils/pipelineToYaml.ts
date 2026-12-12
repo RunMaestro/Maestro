@@ -227,6 +227,24 @@ function applyTriggerEventConfig(sub: CueSubscription, triggerData: TriggerNodeD
 		case 'task.pending':
 			sub.watch = triggerData.config.watch ?? '**/*.md';
 			break;
+		case 'presence.return':
+		case 'presence.leave':
+			if (typeof triggerData.config.away_minutes === 'number') {
+				sub.away_minutes = triggerData.config.away_minutes;
+			}
+			// 0 is the runtime default (fire immediately), so only a real
+			// settle window reaches YAML - and never on a leave, which rejects it.
+			if (
+				triggerData.eventType === 'presence.return' &&
+				typeof triggerData.config.settle_minutes === 'number' &&
+				triggerData.config.settle_minutes > 0
+			) {
+				sub.settle_minutes = triggerData.config.settle_minutes;
+			}
+			if (triggerData.config.filter) {
+				sub.filter = triggerData.config.filter;
+			}
+			break;
 		case 'webhook.received': {
 			sub.webhook = webhookFromTriggerConfig(triggerData.config);
 			if (triggerData.config.filter) {
@@ -284,6 +302,7 @@ function populateTargetWork(
 		const agentData = target.data as AgentNodeData;
 		sub.prompt = edge?.prompt ?? agentData.inputPrompt ?? '';
 		if (agentData.outputPrompt) sub.output_prompt = agentData.outputPrompt;
+		if (agentData.permissionMode) sub.permission_mode = agentData.permissionMode;
 		Object.assign(sub, cueTurnSettingsOf(agentData));
 	}
 	const targetKey = getNodeKey(target);
@@ -417,11 +436,15 @@ export function pipelineToYamlSubscriptions(
 		//     read back as the user having dragged one agent in twice.
 		const hasNotifyBranch = branches.some((b) => !!b.edge.notify);
 		const hasDuplicateTarget = new Set(workTargets.map((n) => n.id)).size < workTargets.length;
-		// One `fan_out` sub carries ONE tier / model / effort for every target.
-		// Agents that disagree fall through to per-branch emission, one sub
-		// each, so no node's model choice is overwritten by a sibling's.
-		const sharesTurnSettings = workTargets.every((n) =>
-			sameCueTurnSettings(n.data as AgentNodeData, workTargets[0].data as AgentNodeData)
+		// One `fan_out` sub carries ONE tier / model / effort / permission_mode for
+		// every target. Agents that disagree fall through to per-branch emission,
+		// one sub each, so no node's model or permission mode is overwritten by a
+		// sibling's.
+		const sharesTurnSettings = workTargets.every(
+			(n) =>
+				sameCueTurnSettings(n.data as AgentNodeData, workTargets[0].data as AgentNodeData) &&
+				(n.data as AgentNodeData).permissionMode ===
+					(workTargets[0].data as AgentNodeData).permissionMode
 		);
 
 		if (branches.length === 1) {
@@ -479,7 +502,9 @@ export function pipelineToYamlSubscriptions(
 
 			const fanOutAgents = workTargets;
 			sub.fan_out = fanOutAgents.map((a) => (a.data as AgentNodeData).sessionName);
-			Object.assign(sub, cueTurnSettingsOf(fanOutAgents[0].data as AgentNodeData));
+			const fanOutFirstData = fanOutAgents[0].data as AgentNodeData;
+			if (fanOutFirstData.permissionMode) sub.permission_mode = fanOutFirstData.permissionMode;
+			Object.assign(sub, cueTurnSettingsOf(fanOutFirstData));
 			// Stable-id mirror so the dispatcher can resolve a target after
 			// it's been renamed. The dispatcher prefers `fan_out_ids[i]` over
 			// `fan_out[i]`; without this, a rename silently drops the target.
@@ -777,6 +802,7 @@ function buildChain(
 					? ensureSourceOutputVariable(targetData.inputPrompt ?? '')
 					: (targetData.inputPrompt ?? ''),
 				output_prompt: targetData.outputPrompt || undefined,
+				...(targetData.permissionMode ? { permission_mode: targetData.permissionMode } : {}),
 				...cueTurnSettingsOf(targetData),
 			};
 
@@ -977,6 +1003,8 @@ export function pipelinesToSubscriptionRecords(
 			if (sub.webhook != null) record.webhook = sub.webhook;
 			if (sub.gh_label_target != null) record.gh_label_target = sub.gh_label_target;
 			if (sub.gh_labels != null) record.gh_labels = sub.gh_labels;
+			if (sub.away_minutes != null) record.away_minutes = sub.away_minutes;
+			if (sub.settle_minutes != null) record.settle_minutes = sub.settle_minutes;
 			if (sub.source_session != null) record.source_session = sub.source_session;
 			if (sub.source_session_ids != null) record.source_session_ids = sub.source_session_ids;
 			if (sub.source_sub != null) record.source_sub = sub.source_sub;
@@ -1001,6 +1029,7 @@ export function pipelinesToSubscriptionRecords(
 			if (sub.forward_output_from != null) record.forward_output_from = sub.forward_output_from;
 			if (sub.target_node_key != null) record.target_node_key = sub.target_node_key;
 			if (sub.fan_out_node_keys != null) record.fan_out_node_keys = sub.fan_out_node_keys;
+			if (sub.permission_mode != null) record.permission_mode = sub.permission_mode;
 			Object.assign(record, cueTurnSettingsOf(sub));
 
 			// Command action: emit `action: command` + the structured `command`

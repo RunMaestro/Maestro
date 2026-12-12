@@ -13,7 +13,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import archiver from 'archiver';
+import type ArchiverModule from 'archiver';
 import type Database from 'better-sqlite3';
 import type { StatsDB } from './stats-db';
 import { getStatsDB } from './singleton';
@@ -800,6 +800,10 @@ export function usageExportToCsvFiles(bundle: UsageExportBundle): UsageExportFil
 function writeZip(filePath: string, files: UsageExportFile[]): Promise<void> {
 	return new Promise((resolve, reject) => {
 		const output = fs.createWriteStream(filePath);
+		const archiverMod = require('archiver') as typeof ArchiverModule & {
+			default?: typeof ArchiverModule;
+		};
+		const archiver = archiverMod.default ?? archiverMod;
 		const archive = archiver('zip', { zlib: { level: 9 } });
 		output.on('close', () => resolve());
 		output.on('error', reject);

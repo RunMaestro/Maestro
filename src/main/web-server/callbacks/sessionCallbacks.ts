@@ -12,6 +12,7 @@ import { isAiTabRetryPending } from '../../utils/ai-tab-retry-state';
 import { isImageRef, resolveToDataUrlSync } from '../../storage/session-image-store';
 import { findStoredAiTab } from '../../stores/deferred-session-content';
 import { filterLiveAgents } from '../../../shared/agentVisibility';
+import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { getAutoRunStateTracker } from '../../autorun/autorun-state-tracker';
 import type {
 	DesktopTabEntry,
@@ -36,8 +37,9 @@ export function registerSessionCallbacks(
 		);
 
 	// Set up callback for web server to fetch sessions list
-	server.setGetSessionsCallback(() => {
-		const sessions = readLiveSessions();
+	server.setGetSessionsCallback((hostRoster) => {
+		const live = readLiveSessions();
+		const sessions = hostRoster ? live.filter((s) => !isStationPointer(s.liftedTo)) : live;
 		const groups = groupsStore.get<Group[]>('groups', []);
 		const cliBusySessionIds = getSessionIdsBusyWithCli();
 		const processManager = getProcessManager();

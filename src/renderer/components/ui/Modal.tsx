@@ -38,8 +38,9 @@ import React, { useRef, useEffect, useLayoutEffect, ReactNode, useCallback } fro
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { GhostIconButton } from './GhostIconButton';
+import { EscCloseButton } from './EscCloseButton';
 import type { Theme } from '../../types';
-import { useModalLayer, type UseModalLayerOptions } from '../../hooks';
+import { useModalLayer, type UseModalLayerOptions } from '../../hooks/ui/useModalLayer';
 import { useResizableModal, type ModalResizeDirection } from '../../hooks/ui/useResizableModal';
 import type { ModalResizeKey, ModalSize } from '../../utils/modalSizing';
 import { ResizeHandles } from './ResizeHandles';
@@ -105,6 +106,12 @@ export interface ModalProps {
 	priority: number;
 	/** Callback when modal should close (via X button, Escape, or backdrop click) */
 	onClose: () => void;
+	/**
+	 * Escape handler when Escape should do something short of closing first
+	 * (clear a search box, then close on the next press). Defaults to `onClose`;
+	 * the X button and a backdrop click still call `onClose`.
+	 */
+	onEscape?: () => void;
 	/** Modal content */
 	children: ReactNode;
 	/** Optional footer content (typically action buttons) */
@@ -113,6 +120,19 @@ export interface ModalProps {
 	customHeader?: ReactNode;
 	/** Optional icon to display before the title */
 	headerIcon?: ReactNode;
+	/**
+	 * How the standard header is drawn.
+	 *
+	 * - `dialog` (default): the compact header of a dialog that asks or confirms
+	 *   something. Small bold title, X to close.
+	 * - `surface`: the header of a surface the user works in (a search, a
+	 *   dashboard), matching Maestro Cue and Pianola: larger bold title, roomier
+	 *   padding, and the ESC pill as the close control. Pass a `w-5 h-5`
+	 *   `headerIcon` with it.
+	 *
+	 * Use this instead of a `customHeader` copy of those classes.
+	 */
+	headerVariant?: 'dialog' | 'surface';
 	/**
 	 * Optional content rendered in the header, just before the close button.
 	 * For secondary affordances that belong to the modal as a whole (a "View
@@ -196,8 +216,11 @@ export interface ModalProps {
 	minSize?: Partial<ModalSize>;
 	/** Maximum resizable frame size in pixels before viewport clamping. */
 	maxSize?: Partial<ModalSize>;
-	/**
-	 * Render as a floating, non-blocking window instead of a centered dialog.
+	/** Dialog ARIA role. Defaults to 'dialog'. Use 'alertdialog' for security/critical consent modals. */
+	role?: 'dialog' | 'alertdialog';
+	/** Optional element ID describing the modal body (wired to aria-describedby). */
+	ariaDescribedBy?: string;
+	/** Render as a floating, non-blocking window instead of a centered dialog.
 	 * See ModalFloatingConfig. Pass `null`/omit for the normal docked dialog.
 	 */
 	floating?: ModalFloatingConfig | null;
@@ -239,10 +262,12 @@ export function Modal({
 	subtitle,
 	priority,
 	onClose,
+	onEscape,
 	children,
 	footer,
 	customHeader,
 	headerIcon,
+	headerVariant = 'dialog',
 	headerActions,
 	width = 400,
 	scaleWidthWithFont = true,
@@ -265,9 +290,12 @@ export function Modal({
 	defaultSize,
 	minSize,
 	maxSize,
+	role = 'dialog',
+	ariaDescribedBy,
 	floating = null,
 }: ModalProps) {
 	const isFloating = floating !== null;
+	const isSurfaceHeader = headerVariant === 'surface';
 	const containerRef = useRef<HTMLDivElement>(null);
 	const cardElementRef = useRef<HTMLDivElement | null>(null);
 	// Resizing requires a caller-supplied resizeKey. A title-derived fallback key
@@ -295,7 +323,7 @@ export function Modal({
 	// passively: it sits BESIDE the app rather than over it, so blocking the
 	// app's shortcuts or trapping focus would make the rest of Maestro go dead
 	// while the window is merely open.
-	useModalLayer(priority, title, onClose, {
+	useModalLayer(priority, title, onEscape ?? onClose, {
 		...layerOptions,
 		enabled: (layerOptions?.enabled ?? true) && !hidden,
 		...(isFloating
@@ -358,9 +386,10 @@ export function Modal({
 					: 'fixed inset-0 modal-overlay flex items-center justify-center animate-in fade-in duration-200 outline-none'
 			}
 			style={{ zIndex, ...(hidden ? { display: 'none' } : null) }}
-			role="dialog"
+			role={role}
 			aria-modal={isFloating ? undefined : 'true'}
 			aria-label={title}
+			aria-describedby={ariaDescribedBy}
 			aria-hidden={hidden || undefined}
 			data-floating={isFloating || undefined}
 			tabIndex={-1}
@@ -406,7 +435,9 @@ export function Modal({
 				{showHeader &&
 					(customHeader || (
 						<div
-							className={`p-4 border-b flex items-center justify-between shrink-0 ${
+							className={`${
+								isSurfaceHeader ? 'px-5 py-4' : 'p-4'
+							} border-b flex items-center justify-between shrink-0 ${
 								isFloating ? 'cursor-grab active:cursor-grabbing select-none' : ''
 							}`}
 							style={{ borderColor: theme.colors.border }}
@@ -415,22 +446,28 @@ export function Modal({
 						>
 							<div className="flex items-center gap-2 min-w-0">
 								{headerIcon}
-								<h2 className="text-sm font-bold shrink-0" style={{ color: theme.colors.textMain }}>
+								<h2
+									className={`${isSurfaceHeader ? 'text-base' : 'text-sm'} font-bold shrink-0`}
+									style={{ color: theme.colors.textMain }}
+								>
 									{title}
 								</h2>
 								<ModalSubtitle theme={theme} subtitle={subtitle} />
 							</div>
 							<div className="flex items-center gap-2">
 								{headerActions}
-								{showCloseButton && (
-									<GhostIconButton
-										onClick={onClose}
-										ariaLabel="Close modal"
-										color={theme.colors.textDim}
-									>
-										<X className="w-4 h-4" />
-									</GhostIconButton>
-								)}
+								{showCloseButton &&
+									(isSurfaceHeader ? (
+										<EscCloseButton theme={theme} onClose={onClose} label="Close (Esc)" />
+									) : (
+										<GhostIconButton
+											onClick={onClose}
+											ariaLabel="Close modal"
+											color={theme.colors.textDim}
+										>
+											<X className="w-4 h-4" />
+										</GhostIconButton>
+									))}
 							</div>
 						</div>
 					))}

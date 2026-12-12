@@ -50,6 +50,7 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach, afterAll } 
 import { WebSocket } from 'ws';
 import { ipcMain } from 'electron';
 import { registerCommandCallbacks } from '../../../../main/web-server/callbacks/commandCallbacks';
+import { registerSessionCrudCallbacks } from '../../../../main/web-server/callbacks/sessionCrudCallbacks';
 import type { WebServer } from '../../../../main/web-server/WebServer';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -106,6 +107,17 @@ import {
 	subscribeFeedbackIssue,
 } from '../../../../main/feedback';
 import { generateDebugPackage } from '../../../../main/debug-package';
+
+// The export reads a Codex install and writes a file; only the request that
+// reaches it and the reply matter here.
+vi.mock('../../../../main/codex-visualization', () => ({
+	exportCodexVisualization: vi.fn().mockResolvedValue({
+		ok: true,
+		path: '/tmp/page.html',
+		opened: true,
+	}),
+}));
+import { exportCodexVisualization } from '../../../../main/codex-visualization';
 
 // Mock the logger
 vi.mock('../../../../main/utils/logger', () => ({
@@ -289,7 +301,7 @@ function createMockCallbacks(): MessageHandlerCallbacks {
 		createWorktreeSession: vi
 			.fn()
 			.mockResolvedValue({ success: true, sessionId: 'new-worktree-1' }),
-		deleteSession: vi.fn().mockResolvedValue(true),
+		deleteSession: vi.fn().mockResolvedValue({ success: true }),
 		renameSession: vi.fn().mockResolvedValue(true),
 		updateSessionCwd: vi.fn().mockResolvedValue({ success: true }),
 		updateSessionConfig: vi.fn().mockResolvedValue({ success: true }),
@@ -406,6 +418,62 @@ describe('WebSocketMessageHandler', () => {
 		callbacks = createMockCallbacks();
 		handler.setCallbacks(callbacks);
 	});
+
+	it.each(['station', 'hosted', 'local'] as const)(
+		'answers the bridge removal request for a %s row',
+		async (kind) => {
+			const send = vi.fn();
+			const webContents = { send, isDestroyed: () => false };
+			const session = {
+				id: 'row-1',
+				...(kind === 'local'
+					? {}
+					: {
+							liftedTo: {
+								peer: 'host',
+								agentId: 'host-row',
+								at: 1,
+								...(kind === 'station' ? { stationRemoteId: 'ssh-1' } : {}),
+							},
+						}),
+			};
+			const server = new Proxy(
+				{},
+				{
+					get: (_target, property) =>
+						property === 'setDeleteSessionCallback'
+							? (callback: MessageHandlerCallbacks['deleteSession']) => {
+									callbacks.deleteSession = callback;
+								}
+							: vi.fn(),
+				}
+			) as WebServer;
+			registerSessionCrudCallbacks(server, {
+				getMainWindow: () => ({ webContents, isDestroyed: () => false }) as never,
+				sessionsStore: { get: () => [session] } as never,
+			});
+			handler.setCallbacks(callbacks);
+			handler.handleMessage(client, {
+				type: 'delete_session',
+				sessionId: session.id,
+				requestId: 'remove-row',
+			});
+			await vi.waitFor(() => expect(client.socket.send).toHaveBeenCalled(), { interval: 5 });
+			const reply = JSON.parse(vi.mocked(client.socket.send).mock.lastCall![0] as string);
+			expect(reply).toMatchObject({
+				type: 'delete_session_result',
+				success: kind !== 'station',
+				sessionId: session.id,
+				requestId: 'remove-row',
+			});
+			if (kind === 'station') {
+				expect(reply.error).toContain('Unlink Station');
+				expect(send).not.toHaveBeenCalled();
+			} else {
+				expect(send).toHaveBeenCalledExactlyOnceWith('remote:deleteSession', session.id);
+			}
+		}
+	);
 
 	describe('agent dispatch without native admission', () => {
 		afterEach(() => vi.restoreAllMocks());
@@ -4581,7 +4649,7 @@ describe('WebSocketMessageHandler', () => {
 					type: 'host_capabilities_result',
 					requestId: 'r1',
 					success: true,
-					capabilities: ['turn-agent-text', 'import-held'],
+					capabilities: ['turn-agent-text', 'import-held', 'scoped-tab-reopen'],
 				})
 			);
 		});
@@ -8090,6 +8158,47 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 			});
 			await vi.waitFor(() => expect(lastResponse().type).toBe('support_package_create_result'));
 			expect(lastResponse().success).toBe(false);
+		});
+
+		it('codex_visualization_open passes only the known fields and opens by default', async () => {
+			handler.handleMessage(client, {
+				type: 'codex_visualization_open',
+				requestId: 'cv-1',
+				path: '/abs/chart.html',
+				sessionId: 'agent-1',
+				outputPath: '/tmp/out.html',
+				evil: 'x',
+			});
+			await vi.waitFor(() => expect(lastResponse().type).toBe('codex_visualization_open_result'));
+			expect(vi.mocked(exportCodexVisualization).mock.lastCall?.[0]).toEqual({
+				sessionId: 'agent-1',
+				path: '/abs/chart.html',
+				title: undefined,
+				outputPath: '/tmp/out.html',
+				open: true,
+			});
+			expect(lastResponse()).toMatchObject({
+				ok: true,
+				path: '/tmp/page.html',
+				opened: true,
+				requestId: 'cv-1',
+			});
+		});
+
+		it('codex_visualization_open honors open: false and reports a thrown write', async () => {
+			vi.mocked(exportCodexVisualization).mockRejectedValueOnce(new Error('EACCES'));
+			handler.handleMessage(client, {
+				type: 'codex_visualization_open',
+				requestId: 'cv-2',
+				path: '/abs/chart.html',
+				open: false,
+			});
+			await vi.waitFor(() =>
+				expect(lastResponse()).toMatchObject({ requestId: 'cv-2', ok: false, message: 'EACCES' })
+			);
+			expect(vi.mocked(exportCodexVisualization).mock.lastCall?.[0]).toMatchObject({
+				open: false,
+			});
 		});
 
 		it('feedback_search passes the query through', async () => {

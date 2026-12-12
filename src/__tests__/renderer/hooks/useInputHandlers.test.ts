@@ -1132,7 +1132,7 @@ describe('useInputHandlers', () => {
 					items: { length: 0, [Symbol.iterator]: function* () {} },
 					getData: vi.fn().mockReturnValue('dictated text '),
 				},
-				target: { selectionStart: 0, selectionEnd: 0, value: '' },
+				target: document.createElement('textarea'),
 			} as unknown as React.ClipboardEvent;
 
 			act(() => {
@@ -1141,6 +1141,35 @@ describe('useInputHandlers', () => {
 
 			// Native paste runs untouched, so the trailing space survives
 			expect(mockPreventDefault).not.toHaveBeenCalled();
+		});
+
+		it('drops the trailing blank lines a copied chat message carries', () => {
+			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
+
+			const textarea = document.createElement('textarea');
+			textarea.value = 'see: ';
+			textarea.selectionStart = textarea.selectionEnd = textarea.value.length;
+			const onInput = vi.fn();
+			textarea.addEventListener('input', onInput);
+
+			const mockPreventDefault = vi.fn();
+			const pasteEvent = {
+				preventDefault: mockPreventDefault,
+				clipboardData: {
+					items: { length: 0, [Symbol.iterator]: function* () {} },
+					getData: vi.fn().mockReturnValue('copied message\n\n\n\n'),
+				},
+				target: textarea,
+			} as unknown as React.ClipboardEvent;
+
+			act(() => {
+				result.current.handlePaste(pasteEvent);
+			});
+
+			expect(mockPreventDefault).toHaveBeenCalled();
+			expect(textarea.value).toBe('see: copied message');
+			expect(textarea.selectionStart).toBe('see: copied message'.length);
+			expect(onInput).toHaveBeenCalled();
 		});
 
 		it('does not intercept a plain text paste', () => {

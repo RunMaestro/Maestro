@@ -47,7 +47,8 @@ export type FirstPartyEncoreFlag =
 	| 'throughputGauge'
 	| 'dataview'
 	| 'promptLinks'
-	| 'crew';
+	| 'crew'
+	| 'recall';
 
 /** A supervised background service a first-party plugin runs. */
 export interface FirstPartyBackgroundService {
@@ -1741,6 +1742,78 @@ export const CREW_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 };
 
 /**
+ * Recall searches the conversations of every agent at once. Phase 1 scans what
+ * the renderer already holds (open tabs and closed tabs that kept their
+ * messages), so there is no index, no worker and no background service: the
+ * modal is the whole feature, and turning it off removes every way in.
+ * Design record: docs/recall-spec.md.
+ */
+export const RECALL_FIRST_PARTY_PLUGIN_ID = 'com.maestro.recall';
+
+export const RECALL_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
+	id: RECALL_FIRST_PARTY_PLUGIN_ID,
+	name: 'Recall',
+	description:
+		'One search over every conversation of every agent, with filters for group, agent, provider, host, speaker and date.',
+	firstParty: true,
+	category: 'data',
+	permissions: [
+		{
+			capability: 'settings:read',
+			reason: 'Re-read the Recall Encore flag.',
+		},
+		{
+			capability: 'agents:read',
+			reason: 'List every agent, its group, provider and host for the filter rail.',
+		},
+		{
+			capability: 'transcripts:read',
+			reason:
+				'Search the messages of open tabs and of closed tabs that kept them. Nothing is copied, indexed or stored.',
+		},
+	],
+	settingsNamespace: 'recall',
+	encoreFlag: 'recall',
+	releaseDate: '2026-12-07',
+	backgroundServices: [],
+	usage: {
+		overview: [
+			'Recall is one search box over every conversation of every agent. Type a word or a regular expression and the matches from all agents show up newest first, with a preview of the message on the right.',
+			'The rail on the left narrows the results by group, agent, provider, host (Local, an SSH remote or a Federation host), who said it, and when. Click a row once to include it, again to exclude it, and a third time to clear it. Each row shows how many matches it would leave.',
+			'Enter takes you to the exact message: Recall switches agent and tab (reopening a closed tab first), scrolls to the message and opens the Find bar on your query.',
+		],
+		access: [
+			{
+				label: 'Open Recall',
+				shortcutId: 'recall',
+				commandPalette: 'Recall: Search All Agents',
+				menu: 'Recall in the Left Bar hamburger menu, or Search Messages (all agents) in the tab bar search menu',
+			},
+			{
+				label: 'Copy a message, its session ID or a deep link',
+				menu: 'Cmd+Enter or right-click on a result',
+			},
+		],
+		agentCommands: [
+			{
+				label: 'Search every agent',
+				command: 'maestro-cli recall search "<text>" --json',
+			},
+			{
+				label: 'Jump to a result',
+				command: 'maestro-cli recall open <agentId> <tabId> <messageId>',
+			},
+		],
+		notes: [
+			'Recall searches what Maestro holds in memory: every open tab, and closed tabs that kept their messages. After a restart each tab keeps its newest 100 messages.',
+			'Hidden consult tabs, switched-off agents and Cue runs are not searched.',
+			'Nothing is indexed or stored, and nothing runs in the background. Turning Recall off removes every way in.',
+		],
+		docsSlug: 'recall',
+	},
+};
+
+/**
  * Every first-party plugin definition, in marketplace display order (matches
  * the pre-lift BUILTIN_FEATURES tile order).
  */
@@ -1762,6 +1835,7 @@ export const FIRST_PARTY_PLUGIN_DEFINITIONS: readonly FirstPartyPluginDefinition
 	DATAVIEW_FIRST_PARTY_PLUGIN,
 	PROMPT_LINKS_FIRST_PARTY_PLUGIN,
 	CREW_FIRST_PARTY_PLUGIN,
+	RECALL_FIRST_PARTY_PLUGIN,
 ];
 
 /**
@@ -1790,4 +1864,5 @@ export const FIRST_PARTY_PLUGINS: Readonly<
 	dataview: DATAVIEW_FIRST_PARTY_PLUGIN,
 	promptLinks: PROMPT_LINKS_FIRST_PARTY_PLUGIN,
 	crew: CREW_FIRST_PARTY_PLUGIN,
+	recall: RECALL_FIRST_PARTY_PLUGIN,
 };

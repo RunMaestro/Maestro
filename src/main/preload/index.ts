@@ -22,6 +22,7 @@ import { createWebLoginApi } from './webLogin';
 import { createComputerHistoryApi } from './computerHistory';
 import { createFederationApi } from './federation';
 import { createMaestroRunApi } from './maestroRun';
+import { createHarnessRulesApi } from './harnessRules';
 import { createDataviewApi } from './dataview';
 import { createCrewApi } from './crew';
 import { createPromptLinksApi } from './promptLinks';
@@ -66,6 +67,7 @@ import { createAiCommandApi } from './aiCommand';
 import { createSideQuestionApi } from './sideQuestion';
 import { createDirectorNotesApi } from './directorNotes';
 import { createCueApi } from './cue';
+import { createCuePolicyApi, createCueSusFactorApi } from './cuePolicy';
 import { createCueBackupApi } from './cueBackup';
 import { createCueBundleApi } from './cueBundle';
 import { createPianolaApi } from './pianola';
@@ -83,6 +85,7 @@ import { createImagesApi } from './images';
 import { createCotExportApi } from './cotExport';
 import { createQuickChatApi } from './quickChat';
 import { createFloatingWidgetsApi } from './floatingWidgets';
+import { createTerminalScrollbackApi } from './terminalScrollback';
 import { createCodexVisualizationApi } from './codexVisualization';
 import { MAESTRO_CLI_PATH_ARG_PREFIX } from '../../shared/maestro-cli';
 
@@ -148,6 +151,8 @@ contextBridge.exposeInMainWorld('maestro', {
 
 	// MaestroRun API (macOS launcher install + Full Disk Access walkthrough)
 	maestroRun: createMaestroRunApi(),
+	// Harness rules (signed Claude TUI dialog fixes from runmaestro.ai)
+	harnessRules: createHarnessRulesApi(),
 
 	// Dataview API (DQL queries, index status and rebuild, change push)
 	dataview: createDataviewApi(),
@@ -285,6 +290,10 @@ contextBridge.exposeInMainWorld('maestro', {
 	// Cue API (event-driven automation)
 	cue: createCueApi(),
 
+	// Cue Policy & SusFactor quarantine APIs
+	cuePolicy: createCuePolicyApi(),
+	cueSusFactor: createCueSusFactorApi(),
+
 	// Cue Backup API (Cue modal Backup tab - snapshot/restore cue.yaml + prompts)
 	cueBackup: createCueBackupApi(),
 
@@ -329,6 +338,8 @@ contextBridge.exposeInMainWorld('maestro', {
 	floatingWidgets: createFloatingWidgetsApi(),
 	// Codex `visualize` content references rendered inline
 	codexVisualization: createCodexVisualizationApi(),
+	// Terminal scrollback persistence (restored on app restart)
+	terminalScrollback: createTerminalScrollbackApi(),
 });
 
 // Re-export factory functions for external consumers (e.g., tests)
@@ -351,6 +362,7 @@ export {
 	// Federation peer mirror
 	createFederationApi,
 	createMaestroRunApi,
+	createHarnessRulesApi,
 	// Dataview
 	createDataviewApi,
 	// Maestro Crew
@@ -424,6 +436,8 @@ export {
 	createDirectorNotesApi,
 	// Cue
 	createCueApi,
+	createCuePolicyApi,
+	createCueSusFactorApi,
 	// Cue Backup
 	createCueBackupApi,
 	// Cue Bundles
@@ -708,6 +722,17 @@ export type {
 	CueRunStatus,
 } from './cue';
 export type {
+	// From cuePolicy
+	CuePolicyApi,
+	CueSusFactorApi,
+	CuePolicyGrantRequest,
+	CuePolicyApproveEscalationInput,
+	CuePolicyAbortEscalationInput,
+	CueSusFactorAllowRequest,
+	CueSusFactorDismissRequest,
+	CueEscalationResolvedEvent,
+} from './cuePolicy';
+export type {
 	// From pianola
 	PianolaApi,
 } from './pianola';
@@ -771,3 +796,7 @@ export type {
 	// From crew
 	CrewApi,
 } from './crew';
+export type {
+	// From terminalScrollback
+	TerminalScrollbackApi,
+} from './terminalScrollback';

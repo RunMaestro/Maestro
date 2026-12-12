@@ -5,6 +5,7 @@ import {
 	CUE_GITHUB_LABEL_TARGETS,
 	CUE_GITHUB_STATES,
 	CUE_SCHEDULE_DAYS,
+	CUE_SHELL_ARG_MODES,
 	MAX_CUE_CONCURRENT_COMMANDS,
 	MAX_CUE_FAILURE_ALERT_THRESHOLD,
 	type CueGitHubLabelTarget,
@@ -69,6 +70,15 @@ function validateCommandField(value: unknown, prefix: string, errors: string[]):
 		if (typeof cmd.shell !== 'string' || cmd.shell.trim().length === 0) {
 			errors.push(
 				`${prefix}: "command.shell" is required and must be a non-empty string when command.mode is "shell"`
+			);
+		}
+		if (
+			cmd.shell_arg_mode !== undefined &&
+			(typeof cmd.shell_arg_mode !== 'string' ||
+				!(CUE_SHELL_ARG_MODES as readonly string[]).includes(cmd.shell_arg_mode))
+		) {
+			errors.push(
+				`${prefix}: "command.shell_arg_mode" must be one of: ${CUE_SHELL_ARG_MODES.join(', ')}`
 			);
 		}
 	} else if (mode === 'cli') {
@@ -200,7 +210,21 @@ function validateAutoRunField(value: unknown, prefix: string, errors: string[]):
  *
  * Note: name-uniqueness is a cross-subscription concern and lives in the caller.
  */
-export function validateSubscription(sub: unknown, prefix: string): string[] {
+export const MAX_FAN_OUT_BREADTH = 25;
+export const SOFT_WARN_FAN_OUT_BREADTH = 5;
+export const SUB_NAME_FORBIDDEN_REGEX = /[:\r\n\u0000-\u001f\u007f]/;
+export const MAX_SUB_NAME_LENGTH = 128;
+
+export interface ValidateCueConfigOptions {
+	/** Explicit Tier 1 flex opt-in permitting sub-minute `interval_minutes` down to 0.25 (15s). */
+	allowSubMinuteHeartbeat?: boolean;
+}
+
+export function validateSubscription(
+	sub: unknown,
+	prefix: string,
+	options: ValidateCueConfigOptions = {}
+): string[] {
 	const errors: string[] = [];
 
 	if (!sub || typeof sub !== 'object') {
@@ -214,6 +238,12 @@ export function validateSubscription(sub: unknown, prefix: string): string[] {
 		subRecord.name && typeof subRecord.name === 'string' ? String(subRecord.name).trim() : '';
 	if (!normalized) {
 		errors.push(`${prefix}: "name" is required and must be a non-empty string`);
+	} else if (SUB_NAME_FORBIDDEN_REGEX.test(normalized)) {
+		errors.push(
+			`${prefix}: "name" must not contain ":" or control characters (cue.floor.sub-name-identity)`
+		);
+	} else if (normalized.length > MAX_SUB_NAME_LENGTH) {
+		errors.push(`${prefix}: "name" must be at most ${MAX_SUB_NAME_LENGTH} characters`);
 	}
 
 	if (!subRecord.event || typeof subRecord.event !== 'string') {
@@ -238,6 +268,14 @@ export function validateSubscription(sub: unknown, prefix: string): string[] {
 		errors.push(
 			`${prefix}: "action" must be "prompt", "command", "notify", or "autorun" when provided`
 		);
+	}
+
+	if (
+		subRecord.shell_arg_mode !== undefined &&
+		(typeof subRecord.shell_arg_mode !== 'string' ||
+			!(CUE_SHELL_ARG_MODES as readonly string[]).includes(subRecord.shell_arg_mode))
+	) {
+		errors.push(`${prefix}: "shell_arg_mode" must be one of: ${CUE_SHELL_ARG_MODES.join(', ')}`);
 	}
 
 	const isCommand = action === 'command';
@@ -361,7 +399,62 @@ export function validateSubscription(sub: unknown, prefix: string): string[] {
 		}
 	}
 
-	validateEventSpecificFields(subRecord, prefix, errors);
+	if (Array.isArray(subRecord.fan_out) && subRecord.fan_out.length > MAX_FAN_OUT_BREADTH) {
+		errors.push(
+			`${prefix}: "fan_out" breadth (${subRecord.fan_out.length}) exceeds maximum allowed (${MAX_FAN_OUT_BREADTH})`
+		);
+	}
+
+	for (const key of ['max_output_chars', 'source_output_max_chars'] as const) {
+		const raw = subRecord[key];
+		if (raw !== undefined) {
+			if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 100_000) {
+				errors.push(`${prefix}: "${key}" must be an integer between 1 and 100000`);
+			}
+		}
+	}
+	if (subRecord.webhook_body_max_chars !== undefined) {
+		const raw = subRecord.webhook_body_max_chars;
+		if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 100_000) {
+			errors.push(`${prefix}: "webhook_body_max_chars" must be an integer between 1 and 100000`);
+		}
+	}
+	if (subRecord.cli_send_timeout_ms !== undefined) {
+		const raw = subRecord.cli_send_timeout_ms;
+		if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 5_000 || raw > 120_000) {
+			errors.push(`${prefix}: "cli_send_timeout_ms" must be an integer between 5000 and 120000`);
+		}
+	}
+	for (const key of ['debounce_ms', 'file_debounce_ms'] as const) {
+		const raw = subRecord[key];
+		if (raw !== undefined) {
+			if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 250 || raw > 60_000) {
+				errors.push(`${prefix}: "${key}" must be an integer between 250 and 60000`);
+			}
+		}
+	}
+	if (subRecord.watch_ignore !== undefined) {
+		if (
+			!Array.isArray(subRecord.watch_ignore) ||
+			!subRecord.watch_ignore.every((v: unknown) => typeof v === 'string' && v.trim().length > 0)
+		) {
+			errors.push(`${prefix}: "watch_ignore" must be an array of non-empty strings when provided`);
+		}
+	}
+	if (
+		subRecord.allow_self_retrigger !== undefined &&
+		typeof subRecord.allow_self_retrigger !== 'boolean'
+	) {
+		errors.push(`${prefix}: "allow_self_retrigger" must be a boolean when provided`);
+	}
+	if (subRecord.max_runs_per_hour !== undefined) {
+		const raw = subRecord.max_runs_per_hour;
+		if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 10_000) {
+			errors.push(`${prefix}: "max_runs_per_hour" must be an integer between 1 and 10000`);
+		}
+	}
+
+	validateEventSpecificFields(subRecord, prefix, errors, options);
 	validateTurnSettings(subRecord, prefix, errors);
 
 	if (subRecord.fan_in_timeout_minutes !== undefined) {
@@ -446,7 +539,8 @@ function validateTurnSettings(
 function validateEventSpecificFields(
 	sub: Record<string, unknown>,
 	prefix: string,
-	errors: string[]
+	errors: string[],
+	options: ValidateCueConfigOptions = {}
 ): void {
 	const event = sub.event as string;
 	if (event === 'plugin.event') {
@@ -458,14 +552,19 @@ function validateEventSpecificFields(
 		if (Array.isArray(sub.fan_out) && sub.fan_out.length > 0)
 			errors.push(`${prefix}: "fan_out" is not supported for plugin.event subscriptions`);
 	} else if (event === 'time.heartbeat') {
-		if (
-			typeof sub.interval_minutes !== 'number' ||
-			!Number.isFinite(sub.interval_minutes) ||
-			sub.interval_minutes <= 0 ||
-			sub.interval_minutes > 10080
-		) {
+		const minInterval = options.allowSubMinuteHeartbeat ? 0.25 : 1;
+		const validNumber =
+			typeof sub.interval_minutes === 'number' &&
+			Number.isFinite(sub.interval_minutes) &&
+			sub.interval_minutes >= minInterval &&
+			sub.interval_minutes <= 10080;
+		const validGranularity =
+			options.allowSubMinuteHeartbeat || Number.isInteger(sub.interval_minutes);
+		if (!validNumber || !validGranularity) {
 			errors.push(
-				`${prefix}: "interval_minutes" is required and must be a positive number no greater than 10080 (7 days) for time.heartbeat events`
+				options.allowSubMinuteHeartbeat
+					? `${prefix}: "interval_minutes" must be a finite number between 0.25 and 10080 for time.heartbeat events`
+					: `${prefix}: "interval_minutes" is required and must be an integer between 1 and 10080 (7 days) for time.heartbeat events`
 			);
 		}
 	} else if (event === 'time.scheduled') {
@@ -723,6 +822,29 @@ function validateEventSpecificFields(
 				event
 			);
 		}
+	} else if (event === 'presence.return' || event === 'presence.leave') {
+		if (sub.away_minutes !== undefined) {
+			if (
+				typeof sub.away_minutes !== 'number' ||
+				!Number.isFinite(sub.away_minutes) ||
+				sub.away_minutes < 1
+			) {
+				errors.push(`${prefix}: "away_minutes" must be a number >= 1 for ${event} events`);
+			}
+		}
+		if (sub.settle_minutes !== undefined) {
+			if (event === 'presence.leave') {
+				errors.push(
+					`${prefix}: "settle_minutes" only applies to presence.return events (a leave already waits "away_minutes")`
+				);
+			} else if (
+				typeof sub.settle_minutes !== 'number' ||
+				!Number.isFinite(sub.settle_minutes) ||
+				sub.settle_minutes < 0
+			) {
+				errors.push(`${prefix}: "settle_minutes" must be a number >= 0 for presence.return events`);
+			}
+		}
 	} else if (event === 'github.pull_request' || event === 'github.issue') {
 		if (sub.repo !== undefined && typeof sub.repo !== 'string') {
 			errors.push(`${prefix}: "repo" must be a string (e.g., "owner/repo") for ${event} events`);
@@ -808,6 +930,9 @@ function validateEventSpecificFields(
  * quietly start listening. `secret` and `secret_env` are mutually exclusive so
  * there is never ambiguity about which value is live.
  */
+/** Minimum length for inline `webhook.secret` values (Tier 0 secret floor). */
+export const MIN_WEBHOOK_SECRET_LENGTH = 16;
+
 function validateWebhookConfig(
 	rawWebhook: unknown,
 	subName: string,
@@ -841,6 +966,10 @@ function validateWebhookConfig(
 	} else if (hasSecret && hasSecretEnv) {
 		errors.push(
 			`${prefix}: "webhook.secret" and "webhook.secret_env" are mutually exclusive - keep the value out of cue.yaml and use "webhook.secret_env"`
+		);
+	} else if (hasSecret && (webhook.secret as string).trim().length < MIN_WEBHOOK_SECRET_LENGTH) {
+		errors.push(
+			`${prefix}: "webhook.secret" must be at least ${MIN_WEBHOOK_SECRET_LENGTH} characters`
 		);
 	}
 
@@ -888,9 +1017,83 @@ export function validateSettings(rawSettings: unknown): string[] {
 			typeof settings.max_concurrent !== 'number' ||
 			!Number.isInteger(settings.max_concurrent) ||
 			settings.max_concurrent < 1 ||
-			settings.max_concurrent > 10
+			settings.max_concurrent > 16
 		) {
-			errors.push('"settings.max_concurrent" must be a positive integer between 1 and 10');
+			errors.push('"settings.max_concurrent" must be a positive integer between 1 and 16');
+		}
+	}
+	if (settings.max_global_concurrent !== undefined) {
+		if (
+			typeof settings.max_global_concurrent !== 'number' ||
+			!Number.isInteger(settings.max_global_concurrent) ||
+			settings.max_global_concurrent < 1 ||
+			settings.max_global_concurrent > 32
+		) {
+			errors.push('"settings.max_global_concurrent" must be a positive integer between 1 and 32');
+		}
+	}
+	if (settings.max_chain_depth !== undefined) {
+		if (
+			typeof settings.max_chain_depth !== 'number' ||
+			!Number.isInteger(settings.max_chain_depth) ||
+			settings.max_chain_depth < 1 ||
+			settings.max_chain_depth > 15
+		) {
+			errors.push('"settings.max_chain_depth" must be a positive integer between 1 and 15');
+		} else if (settings.max_chain_depth > 10 && settings.max_chain_runs === undefined) {
+			errors.push(
+				'"settings.max_chain_runs" is required when "settings.max_chain_depth" exceeds 10'
+			);
+		}
+	}
+	if (settings.max_chain_runs !== undefined) {
+		if (
+			typeof settings.max_chain_runs !== 'number' ||
+			!Number.isInteger(settings.max_chain_runs) ||
+			settings.max_chain_runs < 1 ||
+			settings.max_chain_runs > 250
+		) {
+			errors.push('"settings.max_chain_runs" must be a positive integer between 1 and 250');
+		}
+	}
+	if (settings.max_runs_per_hour !== undefined) {
+		if (
+			typeof settings.max_runs_per_hour !== 'number' ||
+			!Number.isInteger(settings.max_runs_per_hour) ||
+			settings.max_runs_per_hour < 1 ||
+			settings.max_runs_per_hour > 10_000
+		) {
+			errors.push('"settings.max_runs_per_hour" must be a positive integer between 1 and 10000');
+		}
+	}
+	if (settings.circuit_breaker_failures !== undefined) {
+		if (
+			typeof settings.circuit_breaker_failures !== 'number' ||
+			!Number.isInteger(settings.circuit_breaker_failures) ||
+			settings.circuit_breaker_failures < 1 ||
+			settings.circuit_breaker_failures > 100
+		) {
+			errors.push(
+				'"settings.circuit_breaker_failures" must be a positive integer between 1 and 100'
+			);
+		}
+	}
+	if (settings.max_cost_usd_per_day !== undefined) {
+		if (
+			typeof settings.max_cost_usd_per_day !== 'number' ||
+			!Number.isFinite(settings.max_cost_usd_per_day) ||
+			settings.max_cost_usd_per_day <= 0
+		) {
+			errors.push('"settings.max_cost_usd_per_day" must be a positive finite number');
+		}
+	}
+	if (settings.max_tokens_per_day !== undefined) {
+		if (
+			typeof settings.max_tokens_per_day !== 'number' ||
+			!Number.isInteger(settings.max_tokens_per_day) ||
+			settings.max_tokens_per_day < 1_000
+		) {
+			errors.push('"settings.max_tokens_per_day" must be an integer >= 1000');
 		}
 	}
 	if (settings.max_concurrent_commands !== undefined) {
@@ -953,8 +1156,111 @@ export function validateSettings(rawSettings: unknown): string[] {
 	return errors;
 }
 
-export function validateCueConfigDocument(config: unknown): { valid: boolean; errors: string[] } {
+/**
+ * Static DFS cycle detection over `agent.completed` subscription chains
+ * (`source_sub` and `source_session`/`fan_out` edges) (`F-05`).
+ *
+ * Returns human-readable cycle descriptions (empty array when acyclic).
+ */
+export function detectCueSubscriptionCycles(subscriptions: unknown[]): string[] {
+	const subs = subscriptions.filter(
+		(s): s is Record<string, unknown> => Boolean(s) && typeof s === 'object'
+	);
+
+	// 1. Direct subscription-name graph via `source_sub`.
+	const subEdges = new Map<string, Set<string>>();
+	for (const sub of subs) {
+		const name = typeof sub.name === 'string' ? sub.name.trim() : '';
+		if (!name || sub.event !== 'agent.completed') continue;
+		const sources = Array.isArray(sub.source_sub)
+			? sub.source_sub.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+			: typeof sub.source_sub === 'string' && sub.source_sub.trim().length > 0
+				? [sub.source_sub.trim()]
+				: [];
+		for (const upstream of sources) {
+			let targets = subEdges.get(upstream);
+			if (!targets) {
+				targets = new Set();
+				subEdges.set(upstream, targets);
+			}
+			targets.add(name);
+		}
+	}
+
+	// 2. Agent-level completion graph (`source_session` -> `agent_id` / `fan_out`).
+	const agentEdges = new Map<string, Set<string>>();
+	for (const sub of subs) {
+		if (sub.event !== 'agent.completed') continue;
+		// When `source_sub` narrows the edge, subscription-level cycle detection above is exact.
+		if (sub.source_sub !== undefined) continue;
+		const sources = Array.isArray(sub.source_session)
+			? sub.source_session.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+			: typeof sub.source_session === 'string' && sub.source_session.trim().length > 0
+				? [sub.source_session.trim()]
+				: [];
+		const targets: string[] = [];
+		if (Array.isArray(sub.fan_out) && sub.fan_out.length > 0) {
+			for (const t of sub.fan_out) {
+				if (typeof t === 'string' && t.trim().length > 0) targets.push(t.trim());
+			}
+		} else if (typeof sub.agent_id === 'string' && sub.agent_id.trim().length > 0) {
+			targets.push(sub.agent_id.trim());
+		}
+		for (const src of sources) {
+			for (const dst of targets) {
+				let set = agentEdges.get(src);
+				if (!set) {
+					set = new Set();
+					agentEdges.set(src, set);
+				}
+				set.add(dst);
+			}
+		}
+	}
+
+	const cycles: string[] = [];
+	const findCycles = (graph: Map<string, Set<string>>, label: string) => {
+		const state = new Map<string, 0 | 1 | 2>();
+		const stack: string[] = [];
+		const seenCycleKeys = new Set<string>();
+
+		const dfs = (node: string) => {
+			state.set(node, 1);
+			stack.push(node);
+			for (const next of graph.get(node) ?? []) {
+				const st = state.get(next) ?? 0;
+				if (st === 1) {
+					const idx = stack.indexOf(next);
+					const cyclePath = [...stack.slice(idx), next];
+					const key = `${label}:${cyclePath.join(' -> ')}`;
+					if (!seenCycleKeys.has(key)) {
+						seenCycleKeys.add(key);
+						cycles.push(`Cycle detected in ${label}: ${cyclePath.join(' -> ')}`);
+					}
+				} else if (st === 0) {
+					dfs(next);
+				}
+			}
+			stack.pop();
+			state.set(node, 2);
+		};
+
+		for (const node of graph.keys()) {
+			if ((state.get(node) ?? 0) === 0) dfs(node);
+		}
+	};
+
+	findCycles(subEdges, 'agent.completed source_sub chain');
+	findCycles(agentEdges, 'agent.completed session chain');
+	return cycles;
+}
+
+export function validateCueConfigDocument(
+	config: unknown,
+	options: ValidateCueConfigOptions = {}
+): { valid: boolean; errors: string[]; warnings?: string[] } {
 	const errors: string[] = [];
+	const warnings: string[] = [];
 
 	// null/undefined = comments-only or empty file → treat as valid empty config
 	if (config === null || config === undefined) {
@@ -974,10 +1280,11 @@ export function validateCueConfigDocument(config: unknown): { valid: boolean; er
 		for (let i = 0; i < cfg.subscriptions.length; i++) {
 			const sub = cfg.subscriptions[i];
 			const prefix = `subscriptions[${i}]`;
-			errors.push(...validateSubscription(sub, prefix));
+			errors.push(...validateSubscription(sub, prefix, options));
 
 			if (sub && typeof sub === 'object') {
-				const name = (sub as Record<string, unknown>).name;
+				const subRec = sub as Record<string, unknown>;
+				const name = subRec.name;
 				if (typeof name === 'string') {
 					const normalized = name.trim();
 					if (normalized) {
@@ -987,13 +1294,27 @@ export function validateCueConfigDocument(config: unknown): { valid: boolean; er
 						seenNames.add(normalized);
 					}
 				}
+				if (
+					Array.isArray(subRec.fan_out) &&
+					subRec.fan_out.length > SOFT_WARN_FAN_OUT_BREADTH &&
+					subRec.fan_out.length <= MAX_FAN_OUT_BREADTH
+				) {
+					warnings.push(
+						`${prefix}: "fan_out" targets ${subRec.fan_out.length} agents (recommended <= ${SOFT_WARN_FAN_OUT_BREADTH})`
+					);
+				}
 			}
 		}
+		warnings.push(...detectCueSubscriptionCycles(cfg.subscriptions));
 	}
 
 	errors.push(...validateSettings(cfg.settings));
 
-	return { valid: errors.length === 0, errors };
+	return {
+		valid: errors.length === 0,
+		errors,
+		...(warnings.length > 0 ? { warnings } : {}),
+	};
 }
 
 /**

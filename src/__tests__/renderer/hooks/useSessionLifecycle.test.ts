@@ -126,7 +126,7 @@ beforeEach(() => {
 			kill: vi.fn().mockResolvedValue(undefined),
 		},
 		stats: {
-			recordSessionClosed: vi.fn(),
+			recordSessionClosed: vi.fn().mockResolvedValue(true),
 		},
 		playbooks: {
 			deleteAll: vi.fn().mockResolvedValue(undefined),
@@ -404,6 +404,34 @@ describe('useSessionLifecycle', () => {
 			expect(updated.shellCwd).toBe('/projects/moved');
 			expect(updated.projectRoot).toBe('/projects/moved');
 			expect(updated.autoRunFolderPath).toBe('/projects/moved/.maestro/playbooks');
+		});
+
+		it('keeps the working directory and SSH configuration of a station-owned agent', async () => {
+			const session = createMockSession({
+				id: 'session-1',
+				liftedTo: { peer: 'station', agentId: 'host-agent', at: 1, stationRemoteId: 'remote-1' },
+				sessionSshRemoteConfig: {
+					enabled: true,
+					remoteId: 'remote-1',
+					workingDirOverride: '/projects/myapp',
+				},
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+
+			await act(async () => {
+				await saveWithWorkingDirectory(result.current.handleSaveEditAgent, '/projects/moved');
+			});
+
+			expect(useSessionStore.getState().sessions[0]).toMatchObject({
+				name: 'Agent',
+				cwd: session.cwd,
+				projectRoot: session.projectRoot,
+				sessionSshRemoteConfig: session.sessionSshRemoteConfig,
+			});
+			expect(notifyToast).toHaveBeenCalledWith(
+				expect.objectContaining({ message: expect.stringContaining('Federation station') })
+			);
 		});
 
 		it('does not refuse a busy agent when the directory differs only by a trailing slash', () => {
@@ -832,6 +860,7 @@ describe('useSessionLifecycle', () => {
 						groups: { getAll: vi.fn().mockResolvedValue([]), setAll: vi.fn() },
 						groupChat: { list: vi.fn().mockResolvedValue([]) },
 						agents: { get: vi.fn().mockResolvedValue({ id: toolType }) },
+						terminalScrollback: { prune: vi.fn().mockResolvedValue(0) },
 						git: { isRepo: vi.fn().mockResolvedValue(false) },
 						process: {
 							...window.maestro.process,
@@ -1412,6 +1441,50 @@ describe('useSessionLifecycle', () => {
 			});
 
 			expect(window.maestro.shell.trashItem).toHaveBeenCalledWith('/projects/myapp');
+		});
+
+		it.each([true, false])(
+			'keeps station rows and their resources when individual removal requests erase=%s',
+			async (erase) => {
+				const session = createMockSession({
+					id: 'station-row',
+					cwd: '/projects/myapp',
+					liftedTo: { peer: 'station', agentId: 'host-agent', at: 1, stationRemoteId: 'remote-1' },
+				});
+				const local = createMockSession({ id: 'local-row', cwd: session.cwd });
+				useSessionStore.setState({ sessions: [session, local], activeSessionId: session.id });
+
+				const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+				await act(async () => {
+					await result.current.performDeleteSession(session, erase);
+				});
+
+				expect(window.maestro.shell.trashItem).not.toHaveBeenCalled();
+				expect(window.maestro.playbooks.deleteAll).not.toHaveBeenCalled();
+				expect(useSessionStore.getState().sessions).toEqual([session, local]);
+				expect(useSessionStore.getState().activeSessionId).toBe(session.id);
+				expect(notifyToast).toHaveBeenCalledWith(
+					expect.objectContaining({ message: expect.stringContaining('Unlink Station') })
+				);
+			}
+		);
+
+		it('removes an independently managed hosted row without trashing its checkout', async () => {
+			const session = createMockSession({
+				id: 'hosted-row',
+				cwd: '/projects/myapp',
+				liftedTo: { peer: 'station', agentId: 'host-agent', at: 1 },
+			});
+			const local = createMockSession({ id: 'local-row', cwd: session.cwd });
+			useSessionStore.setState({ sessions: [session, local], activeSessionId: session.id });
+
+			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+			await act(async () => {
+				await result.current.performDeleteSession(session, true);
+			});
+
+			expect(window.maestro.shell.trashItem).not.toHaveBeenCalled();
+			expect(useSessionStore.getState().sessions).toEqual([local]);
 		});
 
 		it('does not trash working directory when eraseWorkingDirectory is false', async () => {

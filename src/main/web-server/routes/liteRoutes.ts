@@ -24,11 +24,16 @@ export function registerLiteRoutes(
 			return reply.code(401).send({ error: 'Unauthorized', message: 'Login required' });
 		}
 		const status = await getHostStatus();
-		const qualification = await qualifyRemoteWorkflows(status.capabilities, {
-			id: request.id,
-			user: auth.user,
-			cli: false,
-		});
+		const healthOnly = (request.query as { mode?: string } | undefined)?.mode === 'health';
+		const qualification = await qualifyRemoteWorkflows(
+			status.capabilities,
+			{
+				id: request.id,
+				user: auth.user,
+				cli: false,
+			},
+			{ allowCached: healthOnly }
+		);
 		const currentAuth = resolveWebRequestAuth(request);
 		if (
 			!isWebRequestAuthorized(currentAuth) ||

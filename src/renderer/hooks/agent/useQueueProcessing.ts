@@ -27,9 +27,10 @@ import type {
 	Session,
 } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from '../../stores/agentStore';
 import {
-	isAwaitingComeHome,
+	isQueueHeldByHosting,
 	isQueuedItemTargetBusy,
 	markTabRunningQueuedItem,
 	resolveQueuedItemTarget,
@@ -108,7 +109,7 @@ export function selectIdleQueuedSignature(state: { sessions: Session[] }): strin
 		.filter(
 			(sess) =>
 				sess.state === 'idle' &&
-				!isAwaitingComeHome(sess) &&
+				!isQueueHeldByHosting(sess) &&
 				nextQueueDrainItem(sess.executionQueue ?? [])
 		)
 		.map((sess) => {
@@ -155,6 +156,7 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 	// --- Narrow reactive subscriptions (not the full sessions array) ---
 	const sessionsLoaded = useSessionStore((s) => s.sessionsLoaded);
 	const idleQueuedSignature = useSessionStore(selectIdleQueuedSignature);
+	const hostingOn = useSettingsStore((s) => s.federationHostedAgents === true);
 	// Runtime recovery holds the queue while a retry counts down (see
 	// dispatchQueuedItem). Subscribing to the retry entries re-runs that effect
 	// the moment one clears - cancelled, recovered, or superseded - so a held
@@ -351,9 +353,8 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 
 		for (const session of useSessionStore.getState().sessions) {
 			if (session.state !== 'idle' || !nextQueueDrainItem(session.executionQueue ?? [])) continue;
-			// Still moved onto a host: held, not stuck. The restore that brings it home changes
-			// `idleQueuedSignature`, which drains it then, so no poll is kept alive for it.
-			if (isAwaitingComeHome(session)) continue;
+			// The come-home restore or enabling hosting wakes the drain without a poll.
+			if (isQueueHeldByHosting(session)) continue;
 			const head = nextQueueDrainItem(session.executionQueue);
 			if (loggedStuckHeadRef.current.get(session.id) !== head?.id) {
 				loggedStuckHeadRef.current.set(session.id, head?.id ?? '');
@@ -451,7 +452,7 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 		// runnable item, and `retries` fires when a queue held by
 		// `dispatchQueuedItem`'s resilience check gets a fresh look because the
 		// retry that held it went away - cancelled, recovered, or superseded.
-	}, [sessionsLoaded, idleQueuedSignature, retries, drainIdleQueues]);
+	}, [sessionsLoaded, idleQueuedSignature, retries, hostingOn, drainIdleQueues]);
 
 	return {
 		processQueuedItem,

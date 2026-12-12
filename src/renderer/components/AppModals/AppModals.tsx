@@ -481,18 +481,41 @@ export interface AppModalsProps {
  * - AppGroupChatModals: Group Chat modals
  * - AppAgentModals: Agent error and transfer modals
  */
+const EMPTY_MODAL_SESSIONS: Session[] = [];
+
 export const AppModals = memo(function AppModals(props: AppModalsProps) {
+	// Gate reactive `sessions` subscription so AppModals does not re-render its entire
+	// modal tree on every streaming chunk or lifecycle sync while all modals are closed.
+	const anyModalOpen =
+		useModalStore((s) => {
+			for (const modal of s.modals.values()) {
+				if (modal.open) return true;
+			}
+			return false;
+		}) ||
+		Boolean(
+			props.errorSession ||
+			(props.transferState && props.transferState !== 'idle') ||
+			props.duplicatingSessionId ||
+			props.editAgentSession ||
+			props.feedbackModalOpen ||
+			props.groupChatError ||
+			props.showDeleteGroupChatModal ||
+			props.showRenameGroupChatModal ||
+			props.showEditGroupChatModal
+		);
+
 	// Self-source data from stores (Tier 1B)
 	const { sessions, activeSessionId, groups, setSessions, setGroups } = useSessionStore(
 		useShallow((s) => ({
-			sessions: s.sessions,
-			activeSessionId: s.activeSessionId,
-			groups: s.groups,
+			sessions: anyModalOpen ? s.sessions : EMPTY_MODAL_SESSIONS,
+			activeSessionId: anyModalOpen ? s.activeSessionId : '',
+			groups: anyModalOpen ? s.groups : s.groups,
 			setSessions: s.setSessions,
 			setGroups: s.setGroups,
 		}))
 	);
-	const activeSession = useSessionStore(selectActiveSession);
+	const activeSession = useSessionStore((s) => (anyModalOpen ? selectActiveSession(s) : null));
 	const { groupChats, activeGroupChatId } = useGroupChatStore(
 		useShallow((s) => ({
 			groupChats: s.groupChats,

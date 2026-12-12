@@ -19,6 +19,7 @@ export const SHORTCUT_ENCORE_FLAGS: Readonly<Record<string, keyof EncoreFeatureF
 	directorNotes: 'directorNotes',
 	searchDirectorNotes: 'directorNotes',
 	openCue: 'maestroCue',
+	openCueSafety: 'maestroCue',
 	computerHistory: 'computerHistory',
 	toggleConcerto: 'concerto',
 	toggleCadenzas: 'concerto',
@@ -27,6 +28,7 @@ export const SHORTCUT_ENCORE_FLAGS: Readonly<Record<string, keyof EncoreFeatureF
 	openCrew: 'crew',
 	openCrewDossiers: 'crew',
 	toggleCrewFloating: 'crew',
+	recall: 'recall',
 };
 
 type EncoreFlagsInput = Partial<EncoreFeatureFlags> | null | undefined;

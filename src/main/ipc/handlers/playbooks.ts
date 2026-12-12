@@ -3,7 +3,6 @@ import fs from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
 import { createWriteStream } from 'fs';
-import archiver from 'archiver';
 import { readZipArchive } from '../../utils/zip-archive';
 import { logger } from '../../utils/logger';
 import { createIpcHandler, CreateHandlerOptions } from '../../utils/ipcHandler';
@@ -285,6 +284,7 @@ export function registerPlaybooksHandlers(deps: PlaybooksHandlerDependencies): v
 				const zipPath = result.filePath;
 
 				// Create ZIP archive
+				const { default: archiver } = await import('archiver');
 				const output = createWriteStream(zipPath);
 				const archive = archiver('zip', { zlib: { level: 9 } });
 

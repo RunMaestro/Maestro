@@ -1,5 +1,5 @@
 import { processCarriageReturns, stripAnsiCodes } from './stringUtils';
-import { MAX_PERSISTED_SESSION_LOGS } from './deferredSessionContent';
+import { trimPersistedLogs } from './deferredSessionContent';
 
 /** Maximum tool result kept in Maestro's session cache. */
 export const MAX_PERSISTED_TOOL_OUTPUT_CHARS = 4000;
@@ -168,7 +168,7 @@ function discardStaleTurnActivity(logs: unknown[], showThinking: unknown): unkno
 
 /**
  * Normalize one AI tab before saving the merged transcript or loading it
- * back. Remove stale activity before applying the tail cap so it cannot evict
+ * back. Remove stale activity before applying the cap so it cannot evict
  * the prompt or reply.
  */
 function compactTab(value: unknown): CompactedValue<unknown> {
@@ -177,8 +177,8 @@ function compactTab(value: unknown): CompactedValue<unknown> {
 	const logs = Array.isArray(tab.logs)
 		? discardStaleTurnActivity(tab.logs, tab.showThinking)
 		: tab.logs;
-	const overCap = Array.isArray(logs) && logs.length > MAX_PERSISTED_SESSION_LOGS;
-	const tail = overCap ? logs.slice(-MAX_PERSISTED_SESSION_LOGS) : logs;
+	// Over the cap, tool and thinking rows go first (#2266).
+	const tail = Array.isArray(logs) ? trimPersistedLogs(logs as { source?: string }[]) : logs;
 	const compacted = compactLogs(tail);
 	const count = compacted.count + (tail !== tab.logs ? 1 : 0);
 	return count > 0 ? { value: { ...tab, logs: compacted.value }, count } : { value, count: 0 };

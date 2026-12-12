@@ -35,6 +35,7 @@ import {
 	PackageX,
 } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
+import { HoverTooltip } from '../ui/HoverTooltip';
 import { FilterInput } from '../ui/FilterInput';
 import { Spinner } from '../ui/Spinner';
 import type { Theme } from '../../types';
@@ -43,7 +44,7 @@ import type { SshRemoteRemediation } from '../../../shared/sshRemoteShell';
 import { formatSshTarget } from '../../../shared/formatters';
 import { federationFieldFor, isFederationRemote } from '../../../shared/federationRemote';
 import { compareNamesIgnoringEmojis } from '../../../shared/emojiUtils';
-import { useSshRemotes } from '../../hooks';
+import { useSshRemotes } from '../../hooks/remote/useSshRemotes';
 import { SshRemoteModal } from './SshRemoteModal';
 import { SshRemediationNotice } from './SshRemediationNotice';
 import { ConfirmModal } from '../ConfirmModal';
@@ -84,6 +85,55 @@ function forceConfirmMessage(message: string, action: HostAction, unknownHost: b
 }
 
 type HostAction = 'stop' | 'remove';
+
+/** Tooltip copy for each row action, so every icon says what it does on hover. */
+const SSH_REMOTE_ACTION_LABELS = {
+	test: 'Test connection',
+	testDisabled: 'Test connection (enable this remote first)',
+	setDefault: 'Set as default remote',
+	unsetDefault: 'Default remote (click to unset)',
+	stopHost: 'Stop Host: stop the Maestro host on this remote and disable its boot service',
+	removeHost: 'Remove Host: stop the Maestro host and remove what Maestro installed on this remote',
+	edit: 'Edit remote',
+	delete: 'Delete remote',
+} as const;
+
+interface RemoteRowActionProps {
+	theme: Theme;
+	/** Tooltip text; also the button's accessible name. */
+	label: string;
+	onClick: () => void;
+	disabled?: boolean;
+	color: string;
+	pressed?: boolean;
+	children: React.ReactNode;
+}
+
+/** One icon action on a remote row: a ghost icon button with an instant hover tooltip. */
+function RemoteRowAction({
+	theme,
+	label,
+	onClick,
+	disabled,
+	color,
+	pressed,
+	children,
+}: RemoteRowActionProps) {
+	return (
+		<HoverTooltip theme={theme} label={label} maxWidth={280}>
+			<GhostIconButton
+				onClick={onClick}
+				disabled={disabled}
+				padding="p-1.5"
+				color={color}
+				ariaLabel={label}
+				pressed={pressed}
+			>
+				{children}
+			</GhostIconButton>
+		</HoverTooltip>
+	);
+}
 
 interface HostConfirm {
 	config: SshRemoteConfig;
@@ -476,13 +526,16 @@ export function SshRemotesSection({ theme }: SshRemotesSectionProps) {
 											{/* Actions */}
 											<div className="flex items-center gap-1">
 												{/* Test Connection */}
-												<button
-													type="button"
+												<RemoteRowAction
+													theme={theme}
+													label={
+														config.enabled
+															? SSH_REMOTE_ACTION_LABELS.test
+															: SSH_REMOTE_ACTION_LABELS.testDisabled
+													}
 													onClick={() => handleTestFromList(config)}
 													disabled={isTesting || !config.enabled}
-													className="p-1.5 rounded hover:bg-white/10 transition-colors disabled:opacity-50"
-													style={{ color: theme.colors.textDim }}
-													title="Test connection"
+													color={theme.colors.textDim}
 												>
 													{isTesting ? (
 														<Spinner size={16} />
@@ -491,79 +544,74 @@ export function SshRemotesSection({ theme }: SshRemotesSectionProps) {
 													) : (
 														<WifiOff className="w-4 h-4" />
 													)}
-												</button>
+												</RemoteRowAction>
 
 												{/* Set as Default */}
-												<button
-													type="button"
+												<RemoteRowAction
+													theme={theme}
+													label={
+														isDefault
+															? SSH_REMOTE_ACTION_LABELS.unsetDefault
+															: SSH_REMOTE_ACTION_LABELS.setDefault
+													}
 													onClick={() => handleSetDefault(config.id)}
 													disabled={!config.enabled}
-													className={`p-1.5 rounded transition-colors disabled:opacity-50 ${
-														isDefault ? '' : 'hover:bg-white/10'
-													}`}
-													style={{
-														color: isDefault ? theme.colors.accent : theme.colors.textDim,
-													}}
-													title={isDefault ? 'Remove as default' : 'Set as default'}
+													color={isDefault ? theme.colors.accent : theme.colors.textDim}
+													pressed={isDefault}
 												>
 													<Check className="w-4 h-4" />
-												</button>
+												</RemoteRowAction>
 
 												{/* Stop Host */}
-												<button
-													type="button"
+												<RemoteRowAction
+													theme={theme}
+													label={SSH_REMOTE_ACTION_LABELS.stopHost}
 													onClick={() => askHostAction(config, 'stop')}
 													disabled={!config.enabled || hostBusy[config.id] !== undefined}
-													className="p-1.5 rounded hover:bg-white/10 transition-colors disabled:opacity-50"
-													style={{ color: theme.colors.textDim }}
-													title="Stop Host: stop the Maestro host on this remote and disable its boot service"
-													aria-label="Stop Host"
+													color={theme.colors.textDim}
 												>
 													{hostBusy[config.id] === 'stop' ? (
 														<Spinner size={16} />
 													) : (
 														<PowerOff className="w-4 h-4" />
 													)}
-												</button>
+												</RemoteRowAction>
 
 												{/* Remove Host */}
-												<button
-													type="button"
+												<RemoteRowAction
+													theme={theme}
+													label={SSH_REMOTE_ACTION_LABELS.removeHost}
 													onClick={() => askHostAction(config, 'remove')}
 													disabled={!config.enabled || hostBusy[config.id] !== undefined}
-													className="p-1.5 rounded hover:bg-white/10 transition-colors disabled:opacity-50"
-													style={{ color: theme.colors.textDim }}
-													title="Remove Host: stop the Maestro host and remove what Maestro installed on this remote"
-													aria-label="Remove Host"
+													color={theme.colors.textDim}
 												>
 													{hostBusy[config.id] === 'remove' ? (
 														<Spinner size={16} />
 													) : (
 														<PackageX className="w-4 h-4" />
 													)}
-												</button>
+												</RemoteRowAction>
 
 												{/* Edit */}
-												<GhostIconButton
+												<RemoteRowAction
+													theme={theme}
+													label={SSH_REMOTE_ACTION_LABELS.edit}
 													onClick={() => handleEdit(config)}
-													padding="p-1.5"
-													title="Edit"
 													color={theme.colors.textDim}
 												>
 													<Edit2 className="w-4 h-4" />
-												</GhostIconButton>
+												</RemoteRowAction>
 
 												{/* Delete */}
-												<button
-													type="button"
+												<RemoteRowAction
+													theme={theme}
+													label={SSH_REMOTE_ACTION_LABELS.delete}
 													onClick={() => handleDelete(config.id)}
 													disabled={isDeleting}
-													className="p-1.5 rounded hover:bg-white/10 transition-colors disabled:opacity-50"
-													style={{ color: theme.colors.error }}
-													title="Delete"
+													color={theme.colors.error}
 												>
 													{isDeleting ? <Spinner size={16} /> : <Trash2 className="w-4 h-4" />}
-												</button>
+												</RemoteRowAction>
 											</div>
 										</div>
 									</div>

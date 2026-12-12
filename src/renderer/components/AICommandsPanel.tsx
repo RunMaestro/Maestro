@@ -14,7 +14,8 @@ import {
 import type { Theme, CustomAICommand } from '../types';
 import { TEMPLATE_VARIABLES_GENERAL } from '../utils/templateVariables';
 import { useAvailableTemplateVariables } from '../hooks/input/useAvailableTemplateVariables';
-import { useSaveShortcut, useTemplateAutocomplete } from '../hooks';
+import { useSaveShortcut } from '../hooks/keyboard/useSaveShortcut';
+import { useTemplateAutocomplete } from '../hooks/input/useTemplateAutocomplete';
 import { TemplateAutocompleteDropdown } from './TemplateAutocompleteDropdown';
 import { useResizableTextarea } from '../hooks/ui/useResizableTextarea';
 import { FilterInput } from './ui/FilterInput';
@@ -233,17 +234,19 @@ export function AICommandsPanel({
 		setIsCreating(false);
 	};
 
+	const panelRef = useRef<HTMLDivElement>(null);
 	const isCreateValid = Boolean(newCommand.command && newCommand.description && newCommand.prompt);
 	useSaveShortcut(
 		() => {
 			if (editingCommand) handleSaveEdit();
 			else if (isCreating && isCreateValid) handleCreate();
 		},
-		Boolean(editingCommand) || (isCreating && isCreateValid)
+		Boolean(editingCommand) || (isCreating && isCreateValid),
+		{ scopeRef: panelRef }
 	);
 
 	return (
-		<div className="space-y-4">
+		<div ref={panelRef} className="space-y-4">
 			<div>
 				<label className="block text-xs font-bold opacity-70 uppercase mb-1 flex items-center gap-2">
 					<Terminal className="w-3 h-3" />

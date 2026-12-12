@@ -10,7 +10,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import type { AgentError, Session, Group, BatchRunConfig } from '../../../../renderer/types';
-import { useBatchProcessor } from '../../../../renderer/hooks';
+import { useBatchProcessor } from '../../../../renderer/hooks/batch/useBatchProcessor';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { createMockSession as baseCreateMockSession } from '../../../helpers/mockSession';
@@ -289,6 +289,38 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 
 		// COMPLETE_BATCH reset the state.
 		expect(result.current.getBatchState(SESSION_ID).isRunning).toBe(false);
+	});
+
+	it('reports the time a resumed run carried across a quit, so the leaderboard skips it', async () => {
+		const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+
+		await act(async () => {
+			await result.current.startBatchRun(
+				SESSION_ID,
+				{ ...goalConfig('Ship it', 'Done', 5), carryOver: { elapsedMs: 3_600_000 } },
+				'/test/folder'
+			);
+		});
+
+		// The clock continues from the carried time (one continuous run), and the
+		// completion names how much of it came from before the quit.
+		const info = mockOnComplete.mock.calls[0][0];
+		expect(info.carriedElapsedMs).toBe(3_600_000);
+		expect(info.elapsedTimeMs).toBeGreaterThanOrEqual(3_600_000);
+	});
+
+	it('reports no carried time for a run that never crossed a quit', async () => {
+		const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+
+		await act(async () => {
+			await result.current.startBatchRun(
+				SESSION_ID,
+				goalConfig('Ship it', 'Done', 5),
+				'/test/folder'
+			);
+		});
+
+		expect(mockOnComplete.mock.calls[0][0].carriedElapsedMs).toBe(0);
 	});
 
 	it('captures a predecessor handoff and threads it into the next iteration prompt', async () => {

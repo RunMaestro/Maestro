@@ -32,12 +32,13 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
-import archiver from 'archiver';
+import type ArchiverModule from 'archiver';
 import * as yaml from 'js-yaml';
 import type { Playbook, SessionInfo } from '../../../shared/types';
 import type { CuePipeline, PipelineLayoutState } from '../../../shared/cue-pipeline-types';
 import { CUE_CONFIG_PATH } from '../../../shared/maestro-paths';
 import { hasGitMetadataSegment } from '../../../shared/pathContainment';
+import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
 import {
 	effectiveAgentCustomEnvVars,
 	resolveAgentAccountKey,
@@ -55,6 +56,7 @@ import {
 	CUE_BUNDLE_GROK_RESOURCES_FORMAT,
 	CUE_BUNDLE_GROK_RESOURCES_VERSION,
 	CUE_BUNDLE_GROK_SCHEMA_SOURCE,
+	classifyForbiddenBundleEntry,
 	type CueBundleAgent,
 	type CueBundleAgentSettings,
 	type CueBundleClaudeAssetSelection,
@@ -461,6 +463,12 @@ class BundleBuilder {
 	readonly executables = new Set<string>();
 
 	add(archivePath: string, content: Buffer | string): void {
+		const forbidden = classifyForbiddenBundleEntry(archivePath);
+		if (forbidden) {
+			throw new Error(
+				`Refusing to pack forbidden bundle path "${archivePath}": ${forbidden.reason}`
+			);
+		}
 		const buf = typeof content === 'string' ? Buffer.from(content, 'utf-8') : content;
 		const existing = this.files.get(archivePath);
 		if (existing && !existing.equals(buf)) {
@@ -1113,6 +1121,10 @@ async function writeZip(
 	try {
 		await new Promise<void>((resolve, reject) => {
 			const output = fs.createWriteStream(tmpPath);
+			const archiverMod = require('archiver') as typeof ArchiverModule & {
+				default?: typeof ArchiverModule;
+			};
+			const archiver = archiverMod.default ?? archiverMod;
 			const archive = archiver('zip', { zlib: { level: 9 } });
 			output.on('close', () => resolve());
 			output.on('error', reject);
@@ -1203,6 +1215,9 @@ export async function exportCueBundle(
 		kind = 'maestro-agent';
 		const agent = sessionById.get(options.agentId!);
 		if (!agent) throw new Error(`Agent not found: ${options.agentId}`);
+		if (isStationPointer(agent.liftedTo)) {
+			throw new Error(`"${agent.name}" belongs to a linked station. Export it from its host.`);
+		}
 		bundleName = agent.name;
 		agentIds.add(agent.id);
 		const root = agentRoot(agent);
@@ -1251,6 +1266,9 @@ export async function exportCueBundle(
 	const includedAgents: SessionInfo[] = [];
 	for (const id of [...agentIds].sort()) {
 		const session = sessionById.get(id);
+		if (session && isStationPointer(session.liftedTo)) {
+			throw new Error(`"${session.name}" belongs to a linked station. Export it from its host.`);
+		}
 		if (session) includedAgents.push(session);
 		else builder.warnings.add(`Subscriptions reference an agent that no longer exists: ${id}.`);
 	}

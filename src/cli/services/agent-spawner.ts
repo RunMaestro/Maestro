@@ -39,6 +39,7 @@ import {
 } from '../../shared/maestro-lib/launch/prompt-delivery';
 import { buildChildProcessEnv } from '../../shared/maestro-lib/launch/env';
 import { checkBinaryExists, checkCustomPath } from '../../shared/maestro-lib/launch/path-prober';
+import { withOpenCodeUserDenyRules } from '../../main/agents/opencode-config';
 import { BACKGROUND_STOP_GRACE_MS } from '../../shared/maestro-lib/control/termination';
 import {
 	startTurn,
@@ -1564,6 +1565,12 @@ async function spawnJsonLineAgent(
 		let spawnCwd = plan.cwd;
 		let spawnEnv: NodeJS.ProcessEnv = plan.env ?? { ...process.env };
 		let sshStdinScript: string | undefined;
+		// Keep the user's own OpenCode deny rules in force (#2265): Maestro's blanket
+		// auto-approve would otherwise override every deny in their opencode.json.
+		// Local only: an SSH spawn's OpenCode reads the remote host's config.
+		if (toolType === 'opencode' && plan.target.kind !== 'remote') {
+			spawnEnv = await withOpenCodeUserDenyRules(spawnEnv, spawnCwd);
+		}
 
 		let remote: import('../../shared/maestro-lib/control/turn-guard').RemoteAgentTarget | undefined;
 		let remoteControl: typeof import('../../shared/maestro-lib/control/turn-guard') | undefined;

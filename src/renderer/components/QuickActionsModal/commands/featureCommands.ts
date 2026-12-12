@@ -4,6 +4,10 @@ import { editClipboardImage } from '../../ImageAnnotator/editClipboardImage';
 import { requestEditLastQueuedMessage } from '../../../services/editQueuedMessage';
 import { requestSteerSend } from '../../../services/chatSteering';
 import { useGroupChatStore } from '../../../stores/groupChatStore';
+import { getModalActions, useModalStore } from '../../../stores/modalStore';
+import { notifyToast } from '../../../stores/notificationStore';
+import { isWebDesktop } from '../../../utils/runtimeContext';
+import { getProviderProfileConfig } from '../../../../shared/providerProfiles';
 
 interface BuildFeatureCommandsArgs {
 	activeSession: Session | undefined;
@@ -59,12 +63,14 @@ interface BuildFeatureCommandsArgs {
 		usageDashboard?: QuickAction['shortcut'];
 		agentSessions?: QuickAction['shortcut'];
 		openMemoryViewer?: QuickAction['shortcut'];
+		switchAccount?: QuickAction['shortcut'];
 		executionQueue?: QuickAction['shortcut'];
 		editLastQueuedMessage?: QuickAction['shortcut'];
 		steerSend?: QuickAction['shortcut'];
 		openSymphony?: QuickAction['shortcut'];
 		directorNotes?: QuickAction['shortcut'];
 		openCue?: QuickAction['shortcut'];
+		openCueSafety?: QuickAction['shortcut'];
 		computerHistory?: QuickAction['shortcut'];
 		fuzzyFileSearch?: QuickAction['shortcut'];
 		editClipboardImage?: QuickAction['shortcut'];
@@ -317,6 +323,19 @@ export function buildFeatureCommands({
 		});
 	}
 
+	if (activeSession && getProviderProfileConfig(activeSession.toolType)) {
+		commands.push({
+			id: 'switchAccount',
+			label: 'Switch Provider Account',
+			subtext: `Move ${activeSession.name} onto another signed-in account`,
+			shortcut: shortcuts.switchAccount,
+			action: () => {
+				setQuickActionOpen(false);
+				useModalStore.getState().openModal('accountSwitcher', { sessionId: activeSession.id });
+			},
+		});
+	}
+
 	if (activeTabType === 'ai' && canSummarizeActiveTab && onSummarizeAndContinue) {
 		commands.push({
 			id: 'summarizeAndContinue',
@@ -412,6 +431,50 @@ export function buildFeatureCommands({
 				setQuickActionOpen(false);
 			},
 		});
+		commands.push({
+			id: 'maestro-cue-safety',
+			label: 'Maestro Cue: Safety & Active Overrides',
+			shortcut: shortcuts.openCueSafety,
+			subtext: 'Inspect boundary presets, active waivers, and pending escalations',
+			action: () => {
+				getModalActions().openCueModalWithTab('safety');
+				setQuickActionOpen(false);
+			},
+		});
+		if (!isWebDesktop()) {
+			commands.push({
+				id: 'maestro-cue-revert-overrides',
+				label: 'Maestro Cue: Revert All Safety Overrides',
+				subtext: 'Revoke all active policy waivers and return Cue to safe defaults',
+				action: () => {
+					setQuickActionOpen(false);
+					getModalActions().showConfirmation(
+						'Revoke all active Maestro Cue policy waivers and revert to safe defaults?',
+						async () => {
+							try {
+								const revoked = await window.maestro.cuePolicy.revokeAllWaivers({
+									reason: 'Reverted all overrides from command palette',
+								});
+								notifyToast({
+									color: 'green',
+									title: 'Cue safety overrides reverted',
+									message:
+										revoked.length > 0
+											? `Revoked ${revoked.length} active ${revoked.length === 1 ? 'waiver' : 'waivers'}.`
+											: 'No active waivers to revoke.',
+								});
+							} catch (err) {
+								notifyToast({
+									color: 'red',
+									title: 'Failed to revert Cue overrides',
+									message: err instanceof Error ? err.message : 'Could not revoke waivers.',
+								});
+							}
+						}
+					);
+				},
+			});
+		}
 	}
 
 	if (setAgentRunDashboardOpen) {

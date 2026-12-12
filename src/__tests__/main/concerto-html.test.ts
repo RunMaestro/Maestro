@@ -3,8 +3,10 @@ import {
 	applyCadenzaHtmlPayload,
 	applyMovementHtmlPayload,
 	attachConcertoHtmlNavigationGuard,
+	buildCodexVisualizationCsp,
 	clearConcertoHtmlDocumentsForTests,
 	CODEX_VISUALIZATION_CSP,
+	concertoHtmlResponseHeaders,
 	CONCERTO_HTML_CSP,
 	createConcertoHtmlResponse,
 	getConcertoHtmlDocumentRevision,
@@ -209,9 +211,50 @@ describe('Concerto HTML document protocol', () => {
 		const csp = response.headers.get('content-security-policy');
 		expect(csp).toBe(CODEX_VISUALIZATION_CSP);
 		expect(csp).toContain('https://unpkg.com');
+		// The skill's chart engine (`mountChart`) loads from its component host;
+		// without it every chart fragment's module script fails to import.
+		const directive = (name: string) =>
+			csp
+				?.split('; ')
+				.find((d) => d.startsWith(`${name} `))
+				?.split(' ') ?? [];
+		expect(directive('script-src')).toContain(
+			'https://persistent.oaistatic.com/plugins/visualize/'
+		);
+		expect(directive('style-src')).toContain(
+			'https://persistent.oaistatic.com/plugins/visualize/charts/'
+		);
+		expect(directive('img-src')).not.toContain(
+			'https://persistent.oaistatic.com/plugins/visualize/'
+		);
 		expect(csp).toContain('connect-src blob: data:');
 		expect(csp).toContain("webrtc 'block'");
 		expect(csp).toContain('sandbox allow-scripts');
+	});
+
+	it('serves a visualization under the policy it was registered with', async () => {
+		const csp = buildCodexVisualizationCsp({
+			resources: ['blob:', 'https://cdn.example.org'],
+			component: 'https://persistent.oaistatic.com/plugins/visualize/',
+		});
+		const revision = registerCodexVisualizationDocument('viz', '<p>x</p>', csp);
+		const response = createConcertoHtmlResponse(
+			buildConcertoHtmlUrl('visualization', 'viz', revision)
+		);
+		expect(response.headers.get('content-security-policy')).toBe(csp);
+		expect(csp).toContain(
+			"script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: https://cdn.example.org https://persistent.oaistatic.com/plugins/visualize/"
+		);
+		// The same HTML under a new policy is a new revision, so the frame reloads.
+		expect(registerCodexVisualizationDocument('viz', '<p>x</p>', csp)).toBe(revision);
+		expect(registerCodexVisualizationDocument('viz', '<p>x</p>')).toBeGreaterThan(revision);
+		expect(concertoHtmlResponseHeaders('visualization', 'viz')['content-security-policy']).toBe(
+			CODEX_VISUALIZATION_CSP
+		);
+		// An unknown id falls back to the built-in policy rather than to none.
+		expect(concertoHtmlResponseHeaders('visualization', 'nope')['content-security-policy']).toBe(
+			CODEX_VISUALIZATION_CSP
+		);
 	});
 
 	it('keeps a visualization revision while its HTML is unchanged', () => {

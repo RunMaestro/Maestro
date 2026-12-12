@@ -159,6 +159,23 @@ describe('reads (from disk)', () => {
 		]);
 	});
 
+	it('apps --by-window lists each window with its apps, the read the Timeline draws', async () => {
+		await computerHistoryApps({ since: '1h', byWindow: true, json: true });
+		const windows = lastJson().windows as Array<{
+			start: string;
+			end: string;
+			events: number;
+			apps: Array<{ id: string; events: number }>;
+		}>;
+		expect(windows).toHaveLength(1);
+		expect(Date.parse(windows[0].end) - Date.parse(windows[0].start)).toBe(15 * 60_000);
+		expect(windows[0].apps.map((a) => a.id).sort()).toEqual([
+			'com.google.chrome',
+			'com.tinyspeck.slackmacgap',
+		]);
+		expect(windows[0].events).toBe(windows[0].apps.reduce((sum, a) => sum + a.events, 0));
+	});
+
 	it('status works with the app closed', async () => {
 		await computerHistoryStatus({ json: true });
 		const json = lastJson();

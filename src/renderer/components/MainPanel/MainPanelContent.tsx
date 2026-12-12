@@ -11,7 +11,10 @@ import {
 import { InputArea } from '../InputArea';
 import type { FilePreviewHandle } from '../FilePreview';
 import { WizardConversationView, DocumentGenerationView } from '../InlineWizard';
-import { BrowserTabView, type BrowserTabViewHandle } from './BrowserTabView';
+import type { BrowserTabViewHandle } from './BrowserTabView';
+const BrowserTabView = React.lazy(() =>
+	import('./BrowserTabView').then((m) => ({ default: m.BrowserTabView }))
+);
 import {
 	TiledLayout,
 	type PaneChatActions,
@@ -33,6 +36,7 @@ import { updateSessionWith } from '../../stores/sessionStore';
 import { useBrowserTabMounting } from '../../hooks/browser/useBrowserTabMounting';
 import { useUIStore } from '../../stores/uiStore';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { setChatRawTextModeFromUser } from '../../services/chatRawTextMode';
 import { useSurfaceTypography } from '../../hooks/ui/useSurfaceTypography';
 import { useToastAvoidZone } from '../../hooks/ui/useToastAvoidZone';
 import { useTabStore } from '../../stores/tabStore';
@@ -57,7 +61,10 @@ import type {
 	QueuedItemEditPatch,
 } from '../../types';
 import type { SlashCommand } from './types';
-import type { TabCompletionSuggestion, TabCompletionFilter } from '../../hooks';
+import type {
+	TabCompletionSuggestion,
+	TabCompletionFilter,
+} from '../../hooks/input/useTabCompletion';
 import type { FileNode } from '../../types/fileTree';
 import { quoteIntoAgentComposer } from '../../services/quoteIntoComposer';
 import type {
@@ -772,7 +779,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 			onSteerQueuedItem,
 			onInterrupt: handleInterrupt,
 			setLightboxImage,
-			setMarkdownEditMode: useSettingsStore.getState().setChatRawTextMode,
+			setMarkdownEditMode: setChatRawTextModeFromUser,
 			onReplayMessage,
 			onForkConversation,
 			onSessionRecover,
@@ -1057,7 +1064,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 								initialScrollTop={activeTab?.scrollTop}
 								initialIsAtBottom={activeTab?.isAtBottom}
 								markdownEditMode={chatRawTextMode}
-								setMarkdownEditMode={useSettingsStore.getState().setChatRawTextMode}
+								setMarkdownEditMode={setChatRawTextModeFromUser}
 								onReplayMessage={onReplayMessage}
 								onForkConversation={onForkConversation}
 								onSessionRecover={onSessionRecover}
@@ -1338,34 +1345,43 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 									}
 						}
 					>
-						<BrowserTabView
-							ref={(handle) => {
-								if (handle) browserViewRefs.current.set(tabId, handle);
-								else browserViewRefs.current.delete(tabId);
-							}}
-							tab={browserTab}
-							theme={theme}
-							isActive={isBrowserFocusActive}
-							isCurrent={isBrowserCurrent}
-							onUpdateTab={(tid, updates) =>
-								handleBrowserTabUpdate?.(activeSession.id, tid, updates)
-							}
-							onDesignPick={async (capture) =>
-								!!(await deliverDesignPick({
-									...capture,
-									sessionId: activeSession.id,
-									browserTabId: tabId,
-								}))
-							}
-							onDesignQueue={(capture) =>
-								queueDesignPick({
-									...capture,
-									sessionId: activeSession.id,
-									browserTabId: tabId,
-								})
-							}
-							designTargets={browserDesignTargets}
-						/>
+						<React.Suspense fallback={null}>
+							<BrowserTabView
+								ref={(handle) => {
+									if (handle) browserViewRefs.current.set(tabId, handle);
+									else browserViewRefs.current.delete(tabId);
+									if (
+										browserViewRef &&
+										activeSession.inputMode === 'ai' &&
+										activeSession.activeBrowserTabId === tabId
+									) {
+										browserViewRef.current = handle;
+									}
+								}}
+								tab={browserTab}
+								theme={theme}
+								isActive={isBrowserFocusActive}
+								isCurrent={isBrowserCurrent}
+								onUpdateTab={(tid, updates) =>
+									handleBrowserTabUpdate?.(activeSession.id, tid, updates)
+								}
+								onDesignPick={async (capture) =>
+									!!(await deliverDesignPick({
+										...capture,
+										sessionId: activeSession.id,
+										browserTabId: tabId,
+									}))
+								}
+								onDesignQueue={(capture) =>
+									queueDesignPick({
+										...capture,
+										sessionId: activeSession.id,
+										browserTabId: tabId,
+									})
+								}
+								designTargets={browserDesignTargets}
+							/>
+						</React.Suspense>
 					</div>
 				);
 			})}

@@ -17,6 +17,7 @@ import {
 } from '../../../shared/autorunProgress';
 import type { AutoRunEta } from '../../../shared/autorunProgress';
 import type { GoalLoopStats } from '../../../shared/goalDriven/types';
+import { goalLoopInFlight } from '../../../shared/goalDriven/goalExitEvaluator';
 import {
 	DURATION_MS,
 	formatDurationCompact,
@@ -70,7 +71,7 @@ function goalColumns(
 	const loops: GoalLoopStats | undefined = batchState.goalLoops;
 	const finished = batchState.goalIteration ?? 0;
 	const max = loops?.maxIterations ?? null;
-	const inFlight = max === null ? finished + 1 : Math.min(finished + 1, max);
+	const inFlight = goalLoopInFlight(finished, max);
 	const avgLoopMs = loops && finished > 0 ? loops.completedActiveMs / finished : 0;
 	const delta = loops?.lastDelta ?? null;
 	const nearStall = loops !== undefined && loops.flatStreak > 0;

@@ -27,11 +27,16 @@ import type {
 	ClosedTabCommandRequest,
 	ClosedTabCommandResult,
 } from '../../shared/closedTabCommands';
+import type { RecallCommandRequest, RecallCommandResult } from '../../shared/recallCommands';
 import type {
 	MessagePinCommandRequest,
 	MessagePinCommandResult,
 } from '../../shared/messagePinCommands';
 import type { TabContextOpRequest, TabContextOpResult } from '../../shared/tabContextOps';
+import type {
+	AccountCommandRequest,
+	AccountCommandResult,
+} from '../../shared/agentAccountCommands';
 import type {
 	SteeringCommandRequest,
 	SteeringCommandResult,
@@ -275,6 +280,18 @@ export interface WebClient {
 	/** Set only from the verified per-boot CLI secret on WebSocket upgrade. */
 	cliAuthenticated?: boolean;
 	/**
+	 * True when the client negotiated the web-desktop/Lite bridge protocol (`?bridgeChunks=1`).
+	 * Bridge clients consume `bridge.event`, `tabs_changed`, and `autorun_state` frames; legacy
+	 * pre-bridge broadcast types are skipped so they neither burn bandwidth nor evict bridge replay.
+	 */
+	bridgeClient?: boolean;
+	/**
+	 * True when a bridge client explicitly opted into sparse `sessions:lifecycleSync` delta pairs
+	 * (`?sparseLifecycle=1`). Federation peers, CLI clients, and older Lite/web-desktop clients
+	 * omit this flag and continue receiving full projected session records.
+	 */
+	sparseLifecycle?: boolean;
+	/**
 	 * The upgrade said this client reads queue changes (`QUEUE_CHANGES_QUERY_PARAM`, M28): its
 	 * `queue_changed` frames carry the change only. Read only for a client the CLI secret admitted.
 	 */
@@ -351,7 +368,7 @@ export interface WebClientMessage {
 /**
  * Callback type for fetching sessions data.
  */
-export type GetSessionsCallback = () => SessionData[];
+export type GetSessionsCallback = (hostRoster?: boolean) => SessionData[];
 
 /**
  * Callback type for fetching single session details.
@@ -490,6 +507,10 @@ export type StarTabCallback = (
  * thrown error there reads as a broken command instead of "no such snooze".
  */
 export type SnoozeCommandCallback = (request: SnoozeCommandRequest) => Promise<SnoozeCommandResult>;
+/** `maestro-cli account` - list an agent's provider accounts, or switch it to one. Resolves on a miss. */
+export type AccountCommandCallback = (
+	request: AccountCommandRequest
+) => Promise<AccountCommandResult>;
 /**
  * One closed-tab verb (`maestro-cli tab closed` / `tab reopen`), forwarded to
  * the renderer that owns the agent - it holds the live closed-tab stack - and
@@ -499,6 +520,13 @@ export type SnoozeCommandCallback = (request: SnoozeCommandRequest) => Promise<S
 export type ClosedTabCommandCallback = (
 	request: ClosedTabCommandRequest
 ) => Promise<ClosedTabCommandResult>;
+/**
+ * One Recall verb (`maestro-cli recall search` / `recall open`), forwarded to
+ * the renderer, which holds the corpus: the main window for a search, the
+ * owning window for an open. Resolves rather than rejects on a miss, for the
+ * same reason `SnoozeCommandCallback` does.
+ */
+export type RecallCommandCallback = (request: RecallCommandRequest) => Promise<RecallCommandResult>;
 /**
  * One message-pin verb (`maestro-cli tab pins ...`), forwarded to the renderer
  * that owns the agent - pins live on its tab - and answered with the tab's
@@ -1512,7 +1540,12 @@ export type CreateWorktreeSessionCallback = (
 	},
 	background?: boolean
 ) => Promise<{ success: boolean; sessionId?: string; error?: string }>;
-export type DeleteSessionCallback = (sessionId: string) => Promise<boolean>;
+export interface DeleteSessionResult {
+	success: boolean;
+	error?: string;
+}
+
+export type DeleteSessionCallback = (sessionId: string) => Promise<DeleteSessionResult>;
 export type RenameSessionCallback = (sessionId: string, newName: string) => Promise<boolean>;
 export type UpdateSessionCwdCallback = (
 	sessionId: string,
@@ -1777,6 +1810,12 @@ export interface CueActivityEntry {
 // Cue Automation Callback Types
 // =============================================================================
 
+export interface CueEngineStatusInfo {
+	enabled: boolean;
+	leaseBlockedReason: string | null;
+}
+
+export type GetCueStatusCallback = () => Promise<CueEngineStatusInfo>;
 export type GetCueSubscriptionsCallback = (sessionId?: string) => Promise<CueSubscriptionInfo[]>;
 export type ToggleCueSubscriptionCallback = (
 	subscriptionId: string,
@@ -1791,6 +1830,11 @@ export type TriggerCueSubscriptionCallback = (
 	prompt?: string,
 	sourceAgentId?: string
 ) => Promise<boolean>;
+export type CueParityActionCallback = (
+	action: string,
+	payload: Record<string, unknown>,
+	actor: { cli: boolean; clientId?: string }
+) => Promise<unknown>;
 
 // =============================================================================
 // Usage Dashboard Types

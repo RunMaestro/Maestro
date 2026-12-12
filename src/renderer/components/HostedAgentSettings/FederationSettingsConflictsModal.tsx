@@ -24,6 +24,7 @@ import {
 } from '../../stores/hostedAgentSettingsStore';
 import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
 import { proposeSettingsMerge } from '../../services/hostedSettingsMerge';
+import { hostReportIsCurrent } from '../../../shared/maestro-lib/client/peer-mirror';
 import type {
 	LiftSyncConflict,
 	SyncValue,
@@ -65,7 +66,7 @@ function ConflictRow({
 	conflict,
 }: {
 	theme: Theme;
-	/** The conflict set's key in the store (`mirrorKey()` of the host agent). */
+	/** The conflict set's key in the store. */
 	targetKey: string;
 	set: HostedConflictSet;
 	conflict: LiftSyncConflict;
@@ -76,9 +77,12 @@ function ConflictRow({
 	const resolve = useHostedAgentSettingsStore((s) => s.resolve);
 
 	const merge = useCallback(async () => {
-		const peer = usePeerMirrorStore.getState().peers[set.peerId];
+		const { peers } = usePeerMirrorStore.getState();
+		const peer = set.remoteId
+			? Object.values(peers).find((candidate) => candidate.remoteId === set.remoteId)
+			: peers[set.peerId];
 		const host = peer?.agents.find((agent) => agent.id === set.agentId);
-		if (!peer || !host) {
+		if (!peer || !host || (set.remoteId && !hostReportIsCurrent(peer))) {
 			setError('The agent is not on its host right now.');
 			return;
 		}
@@ -91,7 +95,7 @@ function ConflictRow({
 		} finally {
 			setMerging(false);
 		}
-	}, [conflict, set.peerId, set.agentId]);
+	}, [conflict, set.peerId, set.remoteId, set.agentId]);
 
 	const button = (label: string, onClick: () => void, primary = false, disabled = false) => (
 		<button

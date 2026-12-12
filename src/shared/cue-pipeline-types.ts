@@ -11,6 +11,7 @@ import type {
 	CueCommandMode,
 	CueEventType,
 	CueNotifyConfig,
+	CuePermissionMode,
 	CueGraphSession as SharedCueGraphSession,
 } from './cue';
 export type { CueCommand, CueCommandMode, CueEventType, CueNotifyConfig } from './cue';
@@ -103,6 +104,12 @@ export interface TriggerNodeData {
 		 *  `CueSubscription.self_destruct_on_failure`. Round-tripped, not
 		 *  editable. */
 		self_destruct_on_failure?: boolean;
+		/** `presence.*` only: minimum absence in minutes. See
+		 *  `CueSubscription.away_minutes`. */
+		away_minutes?: number;
+		/** `presence.return` only: minutes the user must stay back before it
+		 *  fires (0 = immediately). See `CueSubscription.settle_minutes`. */
+		settle_minutes?: number;
 	};
 	/** Name of the underlying Cue subscription this trigger represents on disk.
 	 *  Populated on load by `yamlToPipeline`. Every trigger node in a multi-
@@ -134,6 +141,8 @@ export interface AgentNodeData {
 	model?: string;
 	/** Effort level this node runs at. Serialized as `effort`. */
 	effort?: EffortLevel;
+	/** Execution permission level (`readonly | standard | full`). Serialized as `permission_mode`. */
+	permissionMode?: CuePermissionMode;
 	/** Stable per-instance identifier (UUID), generated when the node is
 	 *  created in the editor. Persisted in YAML via `target_node_key` /
 	 *  `fan_out_node_keys` on the owning subscription so two visual nodes

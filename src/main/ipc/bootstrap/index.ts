@@ -44,6 +44,7 @@ import {
 	registerComputerHistoryHandlers,
 	registerFederationHandlers,
 	registerMaestroRunHandlers,
+	registerHarnessRulesHandlers,
 	registerDataviewHandlers,
 	registerCrewHandlers,
 	registerPromptLinkHandlers,
@@ -58,6 +59,7 @@ import {
 	registerDirectorNotesHandlers,
 	registerCrossAgentHandlers,
 	registerCueHandlers,
+	registerCuePolicyHandlers,
 	registerCueBackupHandlers,
 	registerCueBundleHandlers,
 	registerWakatimeHandlers,
@@ -65,6 +67,7 @@ import {
 	registerMaestroCliHandlers,
 	registerPromptsHandlers,
 	registerMemoryHandlers,
+	registerTerminalScrollbackHandlers,
 	registerTabsHandlers,
 	registerJourneyHandlers,
 	registerContextTimelineHandlers,
@@ -175,6 +178,9 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// MaestroRun - install, grant walkthrough, and the readiness that gates its
 	// system-prompt section. See src/main/ipc/handlers/maestroRun.ts.
 	registerMaestroRunHandlers();
+	// Harness rules - signed Claude TUI dialog fixes from runmaestro.ai. See
+	// src/main/harness-rules/harness-rules-service.ts.
+	registerHarnessRulesHandlers();
 
 	// Dataview - DQL queries, index status and rebuild, and the `dataview:changed`
 	// push to every window. See src/main/ipc/handlers/dataview.ts.
@@ -205,7 +211,6 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		mainWindow: deps.getMainWindow(),
 		getMainWindow: deps.getMainWindow,
 		app: deps.app,
-		settingsStore: deps.settingsStore,
 	});
 
 	// Auto Runs saved across an update restart - src/main/autorun-restart-resume.ts
@@ -272,6 +277,11 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Cue - event-driven automation engine
 	registerCueHandlers({
 		getCueEngine: deps.getCueEngine,
+		settingsStore: deps.settingsStore,
+	});
+
+	// Cue Policy & SusFactor quarantine - split remote-safe vs Desktop/CLI-only channels
+	registerCuePolicyHandlers({
 		settingsStore: deps.settingsStore,
 	});
 
@@ -411,6 +421,9 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Register agent Memory handlers (Claude Code per project, Codex per account)
 	registerMemoryHandlers();
 
+	// Register terminal scrollback persistence (survives app restart)
+	registerTerminalScrollbackHandlers();
+
 	// Register tab lifecycle handlers (renderer -> main tab-close notification)
 	registerTabsHandlers();
 
@@ -529,7 +542,6 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Register Marketplace handlers for fetching and importing playbooks
 	registerMarketplaceHandlers({
 		app: deps.app,
-		settingsStore: deps.settingsStore,
 		getMainWindow: deps.getMainWindow,
 	});
 

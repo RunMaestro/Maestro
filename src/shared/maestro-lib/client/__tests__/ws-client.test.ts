@@ -14,6 +14,15 @@ import { CLI_SECRET, FakeBridge, TOKEN, agentRecord, tabProcessId, type Frame } 
 const A1 = 'a1';
 const A1_TAB = 'a1-t1';
 const PID = tabProcessId(A1, A1_TAB);
+const reopenBinding = {
+	version: 1,
+	state: 'bound',
+	provider: 'grok',
+	nativeSessionId: 'native',
+	accountRef: 'account-a',
+	host: { kind: 'local', identity: 'test-host' },
+	cwd: '/host/work',
+} as const;
 
 /** Message types that would move the desktop's view (CO-4) or narrow the client's stream. */
 const NEVER_SENT = [
@@ -84,6 +93,72 @@ describe('createWsMaestroClient', () => {
 	});
 
 	// -----------------------------------------------------------------------
+
+	describe('scoped tab reopen', () => {
+		it.each([
+			{ capabilities: undefined },
+			{ capabilities: ['turn-agent-text'] },
+			{ capabilities: 'malformed' },
+		])(
+			'never dispatches scoped reopen on an unproven host (%j) and keeps legacy reopen',
+			async ({ capabilities }) => {
+				if (capabilities !== undefined)
+					bridge.typed.set(
+						'host_capabilities',
+						reply('host_capabilities_result', { capabilities })
+					);
+				bridge.typed.set(
+					'closed_tab_command',
+					reply('closed_tab_command_result', { tabId: 'old', tabType: 'ai' })
+				);
+				await connect();
+				expect(await client.tabs.reopen?.(A1, { tabId: 'old' })).toMatchObject({ ok: true });
+				expect(bridge.sent('host_capabilities')).toHaveLength(0);
+				bridge.clearReceived();
+				expect(
+					await client.tabs.reopen?.(A1, {
+						tabId: 'old',
+						expectedNativeSessionBinding: reopenBinding,
+					})
+				).toMatchObject({ ok: false, error: { code: 'unsupported', method: 'tabs.reopen' } });
+				expect(bridge.sent('closed_tab_command')).toHaveLength(0);
+			}
+		);
+
+		it('sends an exact retained tab ID with the binding and preserves a host refusal', async () => {
+			bridge.typed.set(
+				'host_capabilities',
+				reply('host_capabilities_result', { capabilities: ['scoped-tab-reopen'] })
+			);
+			bridge.typed.set('closed_tab_command', (request) =>
+				request.tabId === 'evicted'
+					? {
+							type: 'closed_tab_command_result',
+							success: false,
+							error: 'No closed tab with id evicted',
+						}
+					: { type: 'closed_tab_command_result', success: true, tabId: 'old', tabType: 'ai' }
+			);
+			await connect();
+			const target = { expectedNativeSessionBinding: reopenBinding };
+			expect(await client.tabs.reopen?.(A1, { ...target, tabId: 'old' })).toMatchObject({
+				ok: true,
+			});
+			expect(await client.tabs.reopen?.(A1, { ...target, tabId: 'evicted' })).toMatchObject({
+				ok: false,
+				error: { message: 'No closed tab with id evicted' },
+			});
+			expect(bridge.sent('host_capabilities')).toHaveLength(1);
+			expect(bridge.sent('closed_tab_command')).toEqual(
+				['old', 'evicted'].map((tabId) =>
+					expect.objectContaining({ tabId, ...target, background: true })
+				)
+			);
+			for (const request of bridge.sent('closed_tab_command')) {
+				expect(request).not.toHaveProperty('index');
+			}
+		});
+	});
 
 	describe('connection', () => {
 		it('discovers a live host without opening a socket', async () => {
@@ -1342,54 +1417,107 @@ describe('createWsMaestroClient', () => {
 			expect(bridge.sent('remove_queue_item')[0]).toMatchObject({ sessionId: A1, itemId: 'q1' });
 		});
 
+		/** Reconnect as a headless host: only it serves `get_history` and its edits. */
+		async function reconnectHeadless(): Promise<void> {
+			await client.connection.close();
+			bridge.writeDiscovery({ hostKind: 'headless' });
+			client = makeClient();
+			await connect();
+		}
+
 		describe('history.list', () => {
 			const good = { id: 'h1', type: 'USER', timestamp: 5, summary: 's', projectPath: '/p' };
 
-			it('reads get_history, with the limit when given, and keeps only well-formed entries', async () => {
-				bridge.typed.set(
-					'get_history',
-					reply('get_history_result', {
-						entries: [
-							good,
-							'not an entry',
-							null,
-							{ ...good, id: 7 },
-							{ ...good, id: 'h2', timestamp: '5' },
-							{ id: 'h3', timestamp: 6 },
-							{ ...good, id: 'h4', hostname: 'laptop' },
-						],
-					})
-				);
-				expect(await client.history.list(A1, { limit: 10 })).toEqual({
-					ok: true,
-					value: [good, { ...good, id: 'h4', hostname: 'laptop' }],
+			describe('on a desktop host', () => {
+				it("reads the host's own history:getAll for the agent and its project, never get_history", async () => {
+					bridge.invokes.set('history:getAll', () => [good, { id: 'h3', timestamp: 6 }, good]);
+					expect(await client.history.list(A1, { limit: 1 })).toEqual({
+						ok: true,
+						value: [good],
+					});
+					expect(bridge.invoked('history:getAll').map((m) => m.args)).toEqual([
+						[`/work/${A1}`, A1],
+					]);
+					expect(bridge.sent('get_history')).toEqual([]);
 				});
-				await client.history.list(A1);
-				expect(bridge.sent('get_history')).toEqual([
-					expect.objectContaining({ type: 'get_history', sessionId: A1, limit: 10 }),
-					expect.not.objectContaining({ limit: expect.anything() }),
-				]);
+
+				it('reports a refused read as a failure of history.list', async () => {
+					bridge.invokes.set('history:getAll', () => {
+						throw new Error('disk gone');
+					});
+					const result = await client.history.list(A1);
+					expect(result).toMatchObject({ ok: false, error: { method: 'history.list' } });
+				});
+
+				it('deletes and validates through history:delete and history:update, agent id last', async () => {
+					bridge.invokes.set('history:delete', () => true);
+					bridge.invokes.set('history:update', () => false);
+					expect(await client.history.remove(A1, 'h1')).toEqual({
+						ok: true,
+						value: { removed: true },
+					});
+					expect(await client.history.update(A1, 'h1', { validated: true })).toEqual({
+						ok: true,
+						value: { updated: false },
+					});
+					expect(bridge.invoked('history:delete').map((m) => m.args)).toEqual([['h1', A1]]);
+					expect(bridge.invoked('history:update').map((m) => m.args)).toEqual([
+						['h1', { validated: true }, A1],
+					]);
+					expect(bridge.sent('delete_history_entry')).toEqual([]);
+					expect(bridge.sent('update_history_entry')).toEqual([]);
+				});
 			});
 
-			it('answers an empty list for a reply with no entries array', async () => {
-				bridge.typed.set('get_history', reply('get_history_result', { entries: 'nope' }));
-				expect(await client.history.list(A1)).toEqual({ ok: true, value: [] });
-			});
+			describe('on a headless host', () => {
+				beforeEach(reconnectHeadless);
 
-			it('reports a refused read as a failure', async () => {
-				bridge.typed.set('get_history', () => ({
-					type: 'get_history_result',
-					success: false,
-					error: 'No agent a1.',
-				}));
-				const result = await client.history.list(A1);
-				expect(result.ok).toBe(false);
-				expect(!result.ok && result.error.method).toBe('history.list');
-			});
+				it('reads get_history, with the limit when given, and keeps only well-formed entries', async () => {
+					bridge.typed.set(
+						'get_history',
+						reply('get_history_result', {
+							entries: [
+								good,
+								'not an entry',
+								null,
+								{ ...good, id: 7 },
+								{ ...good, id: 'h2', timestamp: '5' },
+								{ id: 'h3', timestamp: 6 },
+								{ ...good, id: 'h4', hostname: 'laptop' },
+							],
+						})
+					);
+					expect(await client.history.list(A1, { limit: 10 })).toEqual({
+						ok: true,
+						value: [good, { ...good, id: 'h4', hostname: 'laptop' }],
+					});
+					await client.history.list(A1);
+					expect(bridge.sent('get_history')).toEqual([
+						expect.objectContaining({ type: 'get_history', sessionId: A1, limit: 10 }),
+						expect.not.objectContaining({ limit: expect.anything() }),
+					]);
+				});
 
-			it('answers unsupported from a desktop bridge that does not know get_history', async () => {
-				const result = await client.history.list(A1);
-				expect(result).toMatchObject({ ok: false, error: { code: 'unsupported' } });
+				it('answers an empty list for a reply with no entries array', async () => {
+					bridge.typed.set('get_history', reply('get_history_result', { entries: 'nope' }));
+					expect(await client.history.list(A1)).toEqual({ ok: true, value: [] });
+				});
+
+				it('reports a refused read as a failure', async () => {
+					bridge.typed.set('get_history', () => ({
+						type: 'get_history_result',
+						success: false,
+						error: 'No agent a1.',
+					}));
+					const result = await client.history.list(A1);
+					expect(result.ok).toBe(false);
+					expect(!result.ok && result.error.method).toBe('history.list');
+				});
+
+				it('answers unsupported from a host that does not know get_history', async () => {
+					const result = await client.history.list(A1);
+					expect(result).toMatchObject({ ok: false, error: { code: 'unsupported' } });
+				});
 			});
 		});
 
@@ -1439,7 +1567,9 @@ describe('createWsMaestroClient', () => {
 			});
 		});
 
-		describe('history.remove and history.update', () => {
+		describe('history.remove and history.update on a headless host', () => {
+			beforeEach(reconnectHeadless);
+
 			it('deletes with delete_history_entry and reads back whether one was removed', async () => {
 				bridge.typed.set(
 					'delete_history_entry',
