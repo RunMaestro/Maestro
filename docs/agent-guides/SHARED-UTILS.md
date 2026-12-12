@@ -287,12 +287,6 @@ because that cost is paid on the main thread on every store write (~40ms on the
 | `highlightMatches(text, query, accentColor)` | `(string, string, string) => ReactNode` | Wrap every case-insensitive occurrence of `query` in an accent-colored `<mark>`. Used by the CSV table and its row detail modal.                                                               |
 | `searchMatchRanges(text, query)`             | `(string, string) => { from, to }[]`    | The same hits as byte ranges, for `MarkdownEditorHandle.setSearchMatches`. Use it rather than re-deriving offsets, or a pane's rendered half and its source half disagree about what is a hit. |
 
-### Main Process (`src/main/utils/stripAnsi.ts`)
-
-| Function         | Signature            | Purpose                                                                            |
-| ---------------- | -------------------- | ---------------------------------------------------------------------------------- |
-| `stripAnsi(str)` | `(string) => string` | Similar ANSI stripping with regex constants. Used for SSH command output cleaning. |
-
 ---
 
 ## Formatting (`src/shared/formatters.ts` - Both)
@@ -887,10 +881,9 @@ Renderer performance integration in `src/renderer/utils/logger.ts`:
 
 ### Shell Detection (`src/main/utils/shellDetector.ts`)
 
-| Function                   | Signature                    | Purpose                                                                                          |
-| -------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------ |
-| `detectShells()`           | `() => Promise<ShellInfo[]>` | Detect available shells. Platform-aware (PowerShell/cmd/bash on Windows; zsh/bash/fish on Unix). |
-| `getShellCommand(shellId)` | `(string) => string`         | Map shell ID to executable name.                                                                 |
+| Function         | Signature                    | Purpose                                                                                          |
+| ---------------- | ---------------------------- | ------------------------------------------------------------------------------------------------ |
+| `detectShells()` | `() => Promise<ShellInfo[]>` | Detect available shells. Platform-aware (PowerShell/cmd/bash on Windows; zsh/bash/fish on Unix). |
 
 ### SSH Spawn Wrapper (`src/main/utils/ssh-spawn-wrapper.ts`)
 

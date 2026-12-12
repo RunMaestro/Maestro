@@ -184,8 +184,6 @@ export function HistoryDetailModal({
 		}
 	});
 
-	const formatTime = (timestamp: number) => formatTimestamp(timestamp, 'datetime');
-
 	// Pill color + icon come from the shared History helpers so this modal can
 	// never drift from the list rows behind it (it used to re-declare both,
 	// hardcoding CUE's hex, which is how AGENT would have been missed here).
@@ -511,7 +509,7 @@ export function HistoryDetailModal({
 
 							{/* Timestamp - right-justified (last element pushes to the right edge) */}
 							<span className="text-xs ml-auto" style={{ color: theme.colors.textDim }}>
-								{formatTime(entry.timestamp)}
+								{formatTimestamp(entry.timestamp, 'datetime')}
 							</span>
 						</div>
 					</div>

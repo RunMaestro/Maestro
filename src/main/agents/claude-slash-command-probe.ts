@@ -22,7 +22,7 @@
 import type { SshRemoteConfig } from '../../shared/types';
 import { execFileNoThrow, type ExecResult } from '../utils/execFile';
 import { agentEnvOverRemote, buildSshCommand, execSshCommand } from '../utils/ssh-command-builder';
-import { stripAnsi } from '../utils/stripAnsi';
+import { stripAnsiCodes } from '../../shared/stringUtils';
 import { logger } from '../utils/logger';
 import { createTtlPromiseCache } from '../utils/ttl-promise-cache';
 import { canonicalJson } from '../../shared/canonicalJson';
@@ -109,7 +109,7 @@ export async function probeClaudeSlashCommandsRemote(
 			timeout: REMOTE_PROBE_TIMEOUT_MS,
 		});
 		// A forced TTY (`--print` over SSH) can paint escape sequences around the JSON.
-		return { ...result, stdout: stripAnsi(result.stdout ?? '') };
+		return { ...result, stdout: stripAnsiCodes(result.stdout ?? '') };
 	});
 }
 

@@ -55,7 +55,7 @@ import {
 	execSshCommand,
 	RemoteCommandOptions,
 } from '../../utils/ssh-command-builder';
-import { stripAnsi } from '../../utils/stripAnsi';
+import { stripAnsiCodes } from '../../../shared/stringUtils';
 import { readDirRemote, readFileRemote } from '../../utils/remote-fs';
 import { createTtlPromiseCache } from '../../utils/ttl-promise-cache';
 import { shellEscapeRemotePath } from '../../utils/shell-escape';
@@ -778,7 +778,7 @@ async function detectAllBinaryPathsRemote(
 			timeout,
 		]).finally(() => clearTimeout(timer));
 		if (result.exitCode !== 0) return undefined;
-		const found = stripAnsi(result.stdout)
+		const found = stripAnsiCodes(result.stdout)
 			.split('\n')
 			.map((line) => line.trim())
 			.filter((line) => line.startsWith('/'));
@@ -846,7 +846,7 @@ async function detectAgentsRemote(sshRemote: SshRemoteConfig): Promise<any[]> {
 			}
 
 			// Strip ANSI/OSC escape sequences from output (shell integration sequences from interactive shells)
-			const cleanedOutput = stripAnsi(result.stdout);
+			const cleanedOutput = stripAnsiCodes(result.stdout);
 			const available = result.exitCode === 0 && cleanedOutput.trim().length > 0;
 			const path = available ? cleanedOutput.trim().split('\n')[0] : undefined;
 
@@ -1112,7 +1112,7 @@ export async function readRemoteDebugFacts(sshRemote: SshRemoteConfig): Promise<
 			}),
 		]);
 		if (result.exitCode !== 0) return REMOTE_FACTS_UNKNOWN;
-		const [platform = '', homeDir = '', envPath = ''] = stripAnsi(result.stdout)
+		const [platform = '', homeDir = '', envPath = ''] = stripAnsiCodes(result.stdout)
 			.split('\n')
 			.map((line) => line.trim());
 		return { platform: platform.toLowerCase() || 'unknown', homeDir, envPath };
@@ -1392,7 +1392,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 					}
 
 					// Strip ANSI/OSC escape sequences from output
-					const cleanedOutput = stripAnsi(result.stdout);
+					const cleanedOutput = stripAnsiCodes(result.stdout);
 					const available = result.exitCode === 0 && cleanedOutput.trim().length > 0;
 					const path = available ? cleanedOutput.trim().split('\n')[0] : undefined;
 

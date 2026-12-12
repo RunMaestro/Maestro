@@ -141,11 +141,6 @@ vi.mock('../../../../main/utils/ssh-command-builder', async (importOriginal) => 
 	buildSshCommandWithStdin: vi.fn(),
 }));
 
-// Mock stripAnsi (pass through by default)
-vi.mock('../../../../main/utils/stripAnsi', () => ({
-	stripAnsi: vi.fn((str: string) => str),
-}));
-
 import { execFileNoThrow } from '../../../../main/utils/execFile';
 import { buildSshCommand } from '../../../../main/utils/ssh-command-builder';
 import { setModelsRefreshedBroadcaster } from '../../../../main/agents/model-discovery';

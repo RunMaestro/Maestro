@@ -708,8 +708,6 @@ export function GroupChatHistoryPanel({
 		[searchFilterOpen, setSearchFilterOpen, listNavKeyDown]
 	);
 
-	const formatTime = (timestamp: number) => formatTimestamp(timestamp, 'smart');
-
 	return (
 		<div
 			ref={panelRef}
@@ -887,7 +885,7 @@ export function GroupChatHistoryPanel({
 										className="justify-self-end text-2xs whitespace-nowrap"
 										style={{ color: theme.colors.textDim }}
 									>
-										{formatTime(entry.timestamp)}
+										{formatTimestamp(entry.timestamp, 'smart')}
 									</span>
 								</div>
 
