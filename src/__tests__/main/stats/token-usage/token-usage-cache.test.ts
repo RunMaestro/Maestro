@@ -138,6 +138,21 @@ describe('TokenUsageCache', () => {
 		expect(cache.get('k', 'fp')).toBeUndefined();
 	});
 
+	it('discards entries persisted at the previous version even when the fingerprint matches', async () => {
+		const file = path.join(tmpDir, 'c.json');
+		fs.writeFileSync(
+			file,
+			JSON.stringify({
+				version: TOKEN_USAGE_CACHE_VERSION - 1,
+				savedAt: Date.now(),
+				sessions: { k: { fingerprint: 'fp', breakdown: makeBreakdown({ costUsd: 3.75 }) } },
+			})
+		);
+		const cache = new TokenUsageCache(file);
+		await cache.load();
+		expect(cache.get('k', 'fp')).toBeUndefined();
+	});
+
 	it('tolerates a missing cache file on first run', async () => {
 		const cache = new TokenUsageCache(path.join(tmpDir, 'does-not-exist.json'));
 		await expect(cache.load()).resolves.toBeUndefined();

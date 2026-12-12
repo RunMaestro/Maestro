@@ -132,6 +132,44 @@ describe('SessionInfoCache', () => {
 		expect(parse).toHaveBeenCalledTimes(1);
 	});
 
+	it('re-derives v5 entries with ephemeral_1h_input_tokens at 2x input when mtime is unchanged', async () => {
+		const { parseClaudeSessionInfo } =
+			await import('../../../main/transcript-parse/transcript-parse-tasks');
+		const transcript = `${JSON.stringify({
+			type: 'assistant',
+			requestId: 'req_1h',
+			message: {
+				id: 'msg_1h',
+				model: 'claude-sonnet-4-6',
+				usage: {
+					input_tokens: 0,
+					output_tokens: 0,
+					cache_creation_input_tokens: 1_000_000,
+					cache_creation: { ephemeral_1h_input_tokens: 1_000_000 },
+				},
+			},
+		})}\n`;
+		const refs = [{ key: '/sess-1h.jsonl', fingerprint: fileFingerprint(100, 1000) }];
+		await cache.resolve(SCOPE, refs, async () => ({
+			...info('sess-1h'),
+			costUsd: 3.75,
+		}));
+
+		const dir = path.join(baseDir, 'session-info', 'claude-code');
+		const [file] = await fsp.readdir(dir);
+		const stored = JSON.parse(await fsp.readFile(path.join(dir, file), 'utf-8'));
+		stored.version = SESSION_INFO_CACHE_VERSION - 1;
+		await fsp.writeFile(path.join(dir, file), JSON.stringify(stored), 'utf-8');
+
+		const restarted = new SessionInfoCache('claude-code', baseDir);
+		const resolved = await restarted.resolve(SCOPE, refs, async () =>
+			parseClaudeSessionInfo(transcript, 'sess-1h', SCOPE, { size: 100, mtimeMs: 1000 })
+		);
+		expect(resolved).toHaveLength(1);
+		expect(resolved[0].costUsd).toBeCloseTo(6, 10);
+		expect(resolved[0].byModel?.[0].costUsd).toBeCloseTo(6, 10);
+	});
+
 	it('reports its misses as indexing progress, and ends the job when done', async () => {
 		resetStatsIndexingForTest();
 		const refs = [

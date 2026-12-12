@@ -123,8 +123,10 @@ export interface SessionStatsCache {
  * - v6: `tokens` counts cache reads and writes too (it was input + output only,
  *       about 1% of what a session is billed for), and `tokenSplit` is stored.
  *       Upgraded in place; archived sessions keep a rescaled total, no split.
+ * - v7: Claude 1-hour cache writes (`cache_creation.ephemeral_1h_input_tokens`)
+ *       billed at 2x input and model pricing updated. Upgraded in place.
  */
-export const STATS_CACHE_VERSION = 6;
+export const STATS_CACHE_VERSION = 7;
 
 /**
  * Oldest per-project cache version with the CURRENT shape. Anything from here up
@@ -274,8 +276,9 @@ export interface GlobalStatsCache {
  * v5: Claude usage counted once per API response instead of once per JSONL line.
  * v6: Claude subagent transcripts priced into their parent session.
  * v7: Claude messages counted as prompts and responses, not transcript lines.
+ * v8: Claude 1-hour cache writes billed at 2x input and model pricing updated.
  */
-export const GLOBAL_STATS_CACHE_VERSION = 7;
+export const GLOBAL_STATS_CACHE_VERSION = 8;
 
 /**
  * Oldest global cache version with the current shape whose CLAUDE entries can be
@@ -376,19 +379,156 @@ export function rescaleArchivedEntries<T extends { archived?: boolean }>(
 /** Per field: the old-derivation and new-derivation sums over re-parsed live sessions. */
 export type DerivationUpgradeBaseline = Record<string, { oldSum: number; newSum: number }>;
 
+/** Frozen partial sums from an interrupted earlier upgrade (`fromVersion -> toVersion`). */
+export interface CarriedUpgradeStage {
+	fromVersion: number;
+	toVersion: number;
+	baseline: DerivationUpgradeBaseline;
+}
+
+/** Legacy checkpoint shape written by earlier releases before per-version baselines. */
+export interface LegacyDerivationUpgrade {
+	toVersion: number;
+	baseline: DerivationUpgradeBaseline;
+}
+
 /**
  * A derivation upgrade that has not finished yet, saved inside the cache file.
  *
  * `rescaleArchivedEntries` needs the before/after of every re-parsed live
  * session, and an upgrade of gigabytes of history can be killed long before it
  * ends (that is exactly what a user does with an app that looks frozen). So the
- * sums ride along in the checkpoint, each live entry is stamped with the version
- * it was derived under, and the next run re-parses only what is still stale.
- * The archived sessions are rescaled once, when nothing live is stale.
+ * sums ride along in the checkpoint, keyed by each re-parsed entry's starting
+ * version (`baselines[startVersion]`), each live entry is stamped with the
+ * version it was derived under, and the next run re-parses only what is still
+ * stale. If the app is updated again before an upgrade finishes, the partial
+ * sums are frozen in `carried` (`fromVersion -> toVersion`) so archived entries
+ * whose starting version has no direct live baseline can compose `from -> to`
+ * with `baselines[to]`. Archived sessions are rescaled once, when nothing live
+ * is stale (or once `MAX_DEFERRED_UPGRADE_SCANS` scans have waited on a live
+ * entry that keeps failing to parse).
  */
 export interface DerivationUpgrade {
 	toVersion: number;
-	baseline: DerivationUpgradeBaseline;
+	baselines: Record<number, DerivationUpgradeBaseline>;
+	carried?: CarriedUpgradeStage[];
+	/**
+	 * Number of scans of this upgrade that deferred finalization because at least
+	 * one discovered live entry failed to parse and stayed stale. Capped at
+	 * `MAX_DEFERRED_UPGRADE_SCANS` so a permanently unreadable file cannot block
+	 * archived rescaling forever.
+	 */
+	deferredScans?: number;
+}
+
+/**
+ * Maximum number of scans an upgrade waits for failing live entries before
+ * finalizing anyway. Transient errors (active writes, killed scans) clear in
+ * 1-2 scans; a permanently unreadable file (EACCES, oversized RangeError)
+ * would otherwise block archived rescaling forever.
+ */
+export const MAX_DEFERRED_UPGRADE_SCANS = 3;
+
+function copyBaseline(baseline: DerivationUpgradeBaseline): DerivationUpgradeBaseline {
+	const copy: DerivationUpgradeBaseline = {};
+	for (const [field, sums] of Object.entries(baseline)) {
+		copy[field] = { oldSum: sums.oldSum, newSum: sums.newSum };
+	}
+	return copy;
+}
+
+function hasAnySums(baseline: DerivationUpgradeBaseline): boolean {
+	return Object.values(baseline).some((s) => s.oldSum > 0 || s.newSum > 0);
+}
+
+function isCurrentUpgradeShape(
+	u: DerivationUpgrade | LegacyDerivationUpgrade
+): u is DerivationUpgrade {
+	return 'baselines' in u && u.baselines !== undefined;
+}
+
+/**
+ * Initialize or resume a derivation upgrade for a loaded cache.
+ *
+ * Accepts both the current `baselines`/`carried` checkpoint shape and the
+ * legacy `{ toVersion, baseline }` shape written by earlier releases.
+ * When `toVersion === currentVersion`, resumes the in-progress upgrade (loading
+ * a legacy `baseline` into `baselines[cache.version]`). When `toVersion` is an
+ * intermediate version (`cache.version < toVersion < currentVersion`), freezes
+ * its partial sums into `carried` stages and starts fresh `baselines` for
+ * `currentVersion`.
+ */
+export function beginDerivationUpgrade(
+	cache:
+		| { version: number; upgrade?: DerivationUpgrade | LegacyDerivationUpgrade }
+		| null
+		| undefined,
+	currentVersion: number
+): DerivationUpgrade | undefined {
+	if (!cache || cache.version >= currentVersion) return undefined;
+	const existing = cache.upgrade;
+	if (!existing) return { toVersion: currentVersion, baselines: {} };
+
+	if (existing.toVersion === currentVersion) {
+		if (isCurrentUpgradeShape(existing)) {
+			const baselines: Record<number, DerivationUpgradeBaseline> = {};
+			for (const [ver, b] of Object.entries(existing.baselines)) {
+				baselines[Number(ver)] = copyBaseline(b);
+			}
+			const carried = existing.carried?.map((s) => ({
+				fromVersion: s.fromVersion,
+				toVersion: s.toVersion,
+				baseline: copyBaseline(s.baseline),
+			}));
+			return {
+				toVersion: currentVersion,
+				baselines,
+				...(carried && carried.length > 0 ? { carried } : {}),
+				...(existing.deferredScans ? { deferredScans: existing.deferredScans } : {}),
+			};
+		}
+		return {
+			toVersion: currentVersion,
+			baselines: { [cache.version]: copyBaseline(existing.baseline) },
+		};
+	}
+
+	if (existing.toVersion > cache.version && existing.toVersion < currentVersion) {
+		const carried: CarriedUpgradeStage[] = [];
+		if (isCurrentUpgradeShape(existing)) {
+			if (existing.carried) {
+				for (const s of existing.carried) {
+					carried.push({
+						fromVersion: s.fromVersion,
+						toVersion: s.toVersion,
+						baseline: copyBaseline(s.baseline),
+					});
+				}
+			}
+			for (const [ver, b] of Object.entries(existing.baselines)) {
+				if (hasAnySums(b)) {
+					carried.push({
+						fromVersion: Number(ver),
+						toVersion: existing.toVersion,
+						baseline: copyBaseline(b),
+					});
+				}
+			}
+		} else if (hasAnySums(existing.baseline)) {
+			carried.push({
+				fromVersion: cache.version,
+				toVersion: existing.toVersion,
+				baseline: copyBaseline(existing.baseline),
+			});
+		}
+		return {
+			toVersion: currentVersion,
+			baselines: {},
+			...(carried.length > 0 ? { carried } : {}),
+		};
+	}
+
+	return { toVersion: currentVersion, baselines: {} };
 }
 
 /**
@@ -418,22 +558,157 @@ export function accumulateUpgradeBaseline<T>(
 }
 
 /**
+ * Whether a re-parsed transcript stayed unchanged from the cached entry through
+ * the end of the parse, making its old -> new delta safe to use as a pricing
+ * sample for archived sessions.
+ */
+export async function isUnchangedPricingSample({
+	filePath,
+	cachedMtimeMs,
+	mtimeMs,
+	sizeBytes,
+}: {
+	filePath: string;
+	cachedMtimeMs: number;
+	mtimeMs: number;
+	sizeBytes: number;
+}): Promise<boolean> {
+	if (cachedMtimeMs !== mtimeMs) return false;
+	try {
+		const postParseStat = await fs.stat(filePath);
+		return postParseStat.mtimeMs === mtimeMs && postParseStat.size === sizeBytes;
+	} catch {
+		// The parse result is already valid and kept; a failed stat only drops this entry as a pricing sample.
+		return false;
+	}
+}
+
+/**
+ * Record one re-parsed live session's `previous -> next` sums into the baseline
+ * for its own starting version (`previous.derivedVersion ?? cacheVersion`).
+ */
+export function recordUpgradeBaseline<T extends { derivedVersion?: number }>(
+	upgrade: DerivationUpgrade,
+	previous: T,
+	next: T,
+	cacheVersion: number,
+	fields: readonly NumericKeys<T>[]
+): void {
+	const startVersion = previous.derivedVersion ?? cacheVersion;
+	const baseline = (upgrade.baselines[startVersion] ??= {});
+	accumulateUpgradeBaseline(baseline, previous, next, fields);
+}
+
+/**
+ * Decide whether an in-progress derivation upgrade is ready to finalize after
+ * the scan's live-parse pass.
+ *
+ * Returns `true` when no non-archived entry is still stale, or once
+ * `MAX_DEFERRED_UPGRADE_SCANS` has been reached so a permanently unreadable
+ * file cannot block archived rescaling forever. When returning `false`,
+ * increments `upgrade.deferredScans` so the caller keeps `upgrade` and the
+ * loaded cache `version` for the next scan.
+ */
+export function shouldFinalizeDerivationUpgrade<
+	T extends { archived?: boolean; derivedVersion?: number },
+>(
+	entries: Record<string, T>,
+	cacheVersion: number,
+	currentVersion: number,
+	upgrade: DerivationUpgrade
+): boolean {
+	const hasStaleLive = Object.values(entries).some(
+		(entry) => !entry.archived && isDerivationStale(entry, cacheVersion, currentVersion)
+	);
+	if (!hasStaleLive) return true;
+	const deferred = (upgrade.deferredScans ?? 0) + 1;
+	upgrade.deferredScans = deferred;
+	return deferred >= MAX_DEFERRED_UPGRADE_SCANS;
+}
+
+/**
+ * Resolve the scaling ratio for `field` from `startVersion` to current.
+ * Prefers the direct `baselines[startVersion]` sums; if absent, follows the
+ * carried stages from `startVersion`. A path measured all the way to current
+ * wins over one that stops short; only when none does is the first partial path
+ * used, its unmeasured rest left unscaled.
+ */
+function resolveUpgradeRatio(
+	startVersion: number,
+	field: string,
+	baselines: Record<number, DerivationUpgradeBaseline>,
+	carried: readonly CarriedUpgradeStage[],
+	path: ReadonlySet<number> = new Set()
+): { ratio: number; complete: boolean } | undefined {
+	if (path.has(startVersion)) return undefined;
+
+	const direct = baselines[startVersion]?.[field];
+	if (direct && direct.oldSum > 0) {
+		return { ratio: direct.newSum / direct.oldSum, complete: true };
+	}
+
+	const next = new Set(path).add(startVersion);
+	let partial: { ratio: number; complete: boolean } | undefined;
+	for (const stage of carried) {
+		if (stage.fromVersion !== startVersion) continue;
+		const sums = stage.baseline[field];
+		if (!sums || sums.oldSum <= 0) continue;
+		const stageRatio = sums.newSum / sums.oldSum;
+		const rest = resolveUpgradeRatio(stage.toVersion, field, baselines, carried, next);
+		if (rest?.complete) return { ratio: stageRatio * rest.ratio, complete: true };
+		// No later sample: the upgrade only finishes once every live entry has been
+		// re-parsed (or the deferral cap is hit), so none can arrive afterwards.
+		// Keep the measured part and leave the rest unscaled, the same "no
+		// baseline, no guess" rule as a field with no sums at all.
+		partial ??= { ratio: stageRatio * (rest?.ratio ?? 1), complete: false };
+	}
+
+	return partial;
+}
+
+/**
  * Scale every archived entry still derived before `currentVersion` by the
- * baseline's ratios, then stamp it so it is never scaled twice.
+ * baseline for its own starting version (composing carried stages when needed),
+ * then stamp it so it is never scaled twice.
+ *
+ * A live entry still stale here failed to parse. It keeps the version it was
+ * really derived at, and one with no stamp gets `cacheVersion`, since without
+ * one it would read as current once the file's version moves and never be
+ * retried.
  */
 export function finishDerivationUpgrade<T extends { archived?: boolean; derivedVersion?: number }>(
 	entries: Record<string, T>,
 	cacheVersion: number,
 	currentVersion: number,
-	baseline: DerivationUpgradeBaseline,
+	upgrade: DerivationUpgrade,
 	fields: readonly NumericKeys<T>[],
 	fractional: readonly NumericKeys<T>[] = []
 ): void {
+	for (const entry of Object.values(entries)) {
+		if (!entry.archived && isDerivationStale(entry, cacheVersion, currentVersion)) {
+			entry.derivedVersion ??= cacheVersion;
+		}
+	}
 	const stale = Object.values(entries).filter(
 		(entry) => entry.archived && isDerivationStale(entry, cacheVersion, currentVersion)
 	);
-	scaleArchivedByBaseline(stale, baseline, fields, fractional);
-	for (const entry of stale) entry.derivedVersion = currentVersion;
+	const { baselines } = upgrade;
+	const carried: readonly CarriedUpgradeStage[] = upgrade.carried ?? [];
+
+	for (const entry of stale) {
+		const startVersion = entry.derivedVersion ?? cacheVersion;
+		for (const field of fields) {
+			const value = entry[field] as number | undefined;
+			if (typeof value !== 'number') continue;
+			const resolved = resolveUpgradeRatio(startVersion, field as string, baselines, carried);
+			if (resolved === undefined) continue;
+			const scaled = value * resolved.ratio;
+			entry[field] = (
+				fractional.includes(field) ? scaled : Math.round(scaled)
+			) as T[NumericKeys<T>];
+		}
+		entry.derivedVersion = currentVersion;
+	}
 }
 
 function scaleArchivedByBaseline<T extends { archived?: boolean }>(
