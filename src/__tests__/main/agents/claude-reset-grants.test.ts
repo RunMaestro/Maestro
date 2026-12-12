@@ -20,9 +20,6 @@ vi.mock('../../../main/agents/claude-oauth-usage', () => ({
 	fetchClaudeOAuthUsage: fetchUsageMock,
 }));
 vi.mock('../../../main/utils/sentry', () => ({ captureMessage: captureMessageMock }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
 
 import {
 	consumeClaudeResetGrant,

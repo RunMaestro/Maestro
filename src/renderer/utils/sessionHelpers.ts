@@ -445,6 +445,7 @@ export function recordAgentCreated(
 	},
 	opts?: RecordAgentCreatedOptions
 ): void {
+	if (typeof window === 'undefined') return;
 	void window.maestro?.stats?.recordSessionCreated?.({
 		sessionId: session.id,
 		agentType: session.toolType,

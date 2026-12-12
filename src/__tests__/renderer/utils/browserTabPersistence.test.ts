@@ -16,6 +16,7 @@ import {
 	toWebviewSrc,
 } from '../../../renderer/utils/browserTabPersistence';
 import type { BrowserTab } from '../../../shared/browserPage';
+import { createMockBrowserTab } from '../../helpers/mockTab';
 
 describe('browserTabPersistence', () => {
 	describe('resolveBrowserTabNavigationTarget', () => {
@@ -131,18 +132,14 @@ describe('browserTabPersistence', () => {
 		});
 
 		describe('getBrowserTabLabel', () => {
-			// Build a BrowserTab with sensible defaults so each case only sets the
-			// fields under test (customTitle / title / url).
-			const makeTab = (overrides: Partial<BrowserTab>): BrowserTab => ({
-				id: 'browser-1',
-				url: 'https://example.com/docs',
-				title: '',
-				createdAt: 1,
-				canGoBack: false,
-				canGoForward: false,
-				isLoading: false,
-				...overrides,
-			});
+			const makeTab = (overrides: Partial<BrowserTab>): BrowserTab =>
+				createMockBrowserTab({
+					id: 'browser-1',
+					url: 'https://example.com/docs',
+					title: '',
+					createdAt: 1,
+					...overrides,
+				});
 
 			it('prefers a user-assigned customTitle over the page title and URL', () => {
 				expect(getBrowserTabLabel(makeTab({ customTitle: 'My Tab', title: 'Page Title' }))).toBe(

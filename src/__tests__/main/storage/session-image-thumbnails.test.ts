@@ -25,10 +25,6 @@ vi.mock('electron', () => ({
 	},
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() },
-}));
-
 const { getOrCreateThumbnail, __resetThumbnailStateForTests } =
 	await import('../../../main/storage/session-image-thumbnails');
 

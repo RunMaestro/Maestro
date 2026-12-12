@@ -14,43 +14,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { DeleteAgentConfirmModal } from '../../../renderer/components/DeleteAgentConfirmModal';
 import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
-import type { Theme } from '../../../renderer/types';
-
-// Mock lucide-react
-vi.mock('lucide-react', () => ({
-	X: () => <svg data-testid="x-icon" />,
-	AlertTriangle: () => <svg data-testid="alert-triangle-icon" />,
-	Trash2: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
-		<svg data-testid="trash2-icon" className={className} style={style} />
-	),
-}));
-
-// Create a test theme
-const testTheme: Theme = {
-	id: 'test-theme',
-	name: 'Test Theme',
-	mode: 'dark',
-	colors: {
-		bgMain: '#1e1e1e',
-		bgSidebar: '#252526',
-		bgActivity: '#333333',
-		textMain: '#d4d4d4',
-		textDim: '#808080',
-		accent: '#007acc',
-		accentDim: '#007acc80',
-		accentText: '#ffffff',
-		accentForeground: '#ffffff',
-		border: '#404040',
-		error: '#f14c4c',
-		warning: '#cca700',
-		success: '#89d185',
-	},
-};
-
-// Helper to render with LayerStackProvider
-const renderWithLayerStack = (ui: React.ReactElement) => {
-	return render(<LayerStackProvider>{ui}</LayerStackProvider>);
-};
+import { mockTheme as testTheme } from '../../helpers/mockTheme';
+import { renderWithLayerStack } from '../../helpers/renderWithLayerStack';
 
 describe('DeleteAgentConfirmModal', () => {
 	beforeEach(() => {

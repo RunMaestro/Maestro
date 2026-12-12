@@ -6,19 +6,15 @@
 
 import { ipcMain, type BrowserWindow } from 'electron';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
 const h = vi.hoisted(() => ({
-	handlers: new Map<string, (...args: unknown[]) => unknown>(),
 	encoreFeatures: undefined as Record<string, boolean> | undefined,
 }));
 
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: (channel: string, fn: (...args: unknown[]) => unknown) => h.handlers.set(channel, fn),
-		on: vi.fn(),
-		removeListener: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 vi.mock('../../../../main/utils/logger', () => ({
 	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
@@ -47,9 +43,11 @@ import {
 	uninstallFor,
 } from '../../../../main/coworking/coworking-installer';
 
+const ipc = createIpcMainHarness(ipcMain);
+
 beforeEach(() => {
 	vi.clearAllMocks();
-	h.handlers.clear();
+	ipc.clear();
 	coworkingRegistry.reset();
 	h.encoreFeatures = { coworking: true };
 	registerCoworkingHandlers({
@@ -62,22 +60,24 @@ beforeEach(() => {
 
 describe('coworking IPC install gate', () => {
 	it('installs while the feature is on', async () => {
-		await h.handlers.get('coworking:install')!({}, 'claude-code');
+		await ipc.handlers.get('coworking:install')!({}, 'claude-code');
 		expect(installFor).toHaveBeenCalledWith('claude-code');
-		await h.handlers.get('coworking:installAll')!({});
+		await ipc.handlers.get('coworking:installAll')!({});
 		expect(installForAll).toHaveBeenCalledOnce();
 	});
 
 	it('refuses installs while the feature is off, but still lets an agent be uninstalled', async () => {
 		h.encoreFeatures = { coworking: false };
-		await expect(h.handlers.get('coworking:install')!({}, 'claude-code')).rejects.toThrow(
+		await expect(ipc.handlers.get('coworking:install')!({}, 'claude-code')).rejects.toThrow(
 			'CoworkingDisabled'
 		);
-		await expect(h.handlers.get('coworking:installAll')!({})).rejects.toThrow('CoworkingDisabled');
+		await expect(ipc.handlers.get('coworking:installAll')!({})).rejects.toThrow(
+			'CoworkingDisabled'
+		);
 		expect(installFor).not.toHaveBeenCalled();
 		expect(installForAll).not.toHaveBeenCalled();
 
-		await h.handlers.get('coworking:uninstall')!({}, 'claude-code');
+		await ipc.handlers.get('coworking:uninstall')!({}, 'claude-code');
 		expect(uninstallFor).toHaveBeenCalledWith('claude-code');
 	});
 });

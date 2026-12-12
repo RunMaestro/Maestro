@@ -26,6 +26,7 @@ import { useBatchStore } from '../../../renderer/stores/batchStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { createMockGroup as baseCreateMockGroup } from '../../helpers/mockTab';
 
 // Mock notifyToast so we can verify toast notifications
 const { mockNotifyToast } = vi.hoisted(() => ({
@@ -591,12 +592,8 @@ describe('useBatchProcessor hook', () => {
 			...overrides,
 		});
 
-	const createMockGroup = (overrides?: Partial<Group>): Group => ({
-		id: 'test-group-id',
-		name: 'Test Group',
-		collapsed: false,
-		...overrides,
-	});
+	const createMockGroup = (overrides?: Partial<Group>): Group =>
+		baseCreateMockGroup({ id: 'test-group-id', ...overrides });
 
 	// Mock callbacks
 	let mockOnUpdateSession: ReturnType<typeof vi.fn>;
@@ -639,61 +636,51 @@ describe('useBatchProcessor hook', () => {
 		mockOnComplete = vi.fn();
 		mockOnPRResult = vi.fn();
 
-		// Set up window.maestro mocks
-		mockReadDoc = vi
-			.fn()
-			.mockResolvedValue({ success: true, content: '# Tasks\n- [ ] Task 1\n- [ ] Task 2' });
-		mockWriteDoc = vi.fn().mockResolvedValue({ success: true });
-		mockCreateWorkingCopy = vi.fn().mockResolvedValue({ workingCopyPath: 'runs/tasks-run-1.md' });
-		mockStatus = vi.fn().mockResolvedValue({ stdout: '' });
-		mockBranch = vi.fn().mockResolvedValue({ stdout: 'main' });
-		mockBroadcastAutoRunState = vi.fn();
-		mockRegisterSessionOrigin = vi.fn().mockResolvedValue(undefined);
-		mockWorktreeSetup = vi.fn().mockResolvedValue({ success: true });
-		mockWorktreeCheckout = vi.fn().mockResolvedValue({ success: true });
-		mockGetDefaultBranch = vi.fn().mockResolvedValue({ success: true, branch: 'main' });
-		mockCreatePR = vi
-			.fn()
-			.mockResolvedValue({ success: true, prUrl: 'https://github.com/test/test/pull/1' });
+		// Configure targeted mocks on global window.maestro
+		mockReadDoc = vi.mocked(window.maestro.autorun.readDoc);
+		mockWriteDoc = vi.mocked(window.maestro.autorun.writeDoc);
+		mockCreateWorkingCopy = vi.mocked(window.maestro.autorun.createWorkingCopy);
+		mockStatus = vi.mocked(window.maestro.git.status);
+		mockBranch = vi.mocked(window.maestro.git.branch);
+		mockBroadcastAutoRunState = vi.mocked(window.maestro.web.broadcastAutoRunState);
+		mockRegisterSessionOrigin = vi.mocked(window.maestro.agentSessions.registerSessionOrigin);
+		mockWorktreeSetup = vi.mocked(window.maestro.git.worktreeSetup);
+		mockWorktreeCheckout = vi.mocked(window.maestro.git.worktreeCheckout);
+		mockGetDefaultBranch = vi.mocked(window.maestro.git.getDefaultBranch);
+		mockCreatePR = vi.mocked(window.maestro.git.createPR);
 
-		// Configure window.maestro
-		window.maestro = {
-			...window.maestro,
-			autorun: {
-				readDoc: mockReadDoc,
-				writeDoc: mockWriteDoc,
-				createWorkingCopy: mockCreateWorkingCopy,
-				watchFolder: vi.fn(),
-				unwatchFolder: vi.fn(),
-				readFolder: vi.fn(),
-			},
-			git: {
-				...window.maestro.git,
-				status: mockStatus,
-				branch: mockBranch,
-				worktreeSetup: mockWorktreeSetup,
-				worktreeCheckout: mockWorktreeCheckout,
-				getDefaultBranch: mockGetDefaultBranch,
-				createPR: mockCreatePR,
-			},
-			web: {
-				...window.maestro.web,
-				broadcastAutoRunState: mockBroadcastAutoRunState,
-			},
-			agentSessions: {
-				...window.maestro.agentSessions,
-				registerSessionOrigin: mockRegisterSessionOrigin,
-			},
-			power: {
-				addReason: vi.fn(),
-				removeReason: vi.fn(),
-				setEnabled: vi.fn(),
-				isEnabled: vi.fn().mockResolvedValue(true),
-				getStatus: vi
-					.fn()
-					.mockResolvedValue({ enabled: true, blocking: false, reasons: [], platform: 'darwin' }),
-			},
-		};
+		mockReadDoc
+			.mockReset()
+			.mockResolvedValue({ success: true, content: '# Tasks\n- [ ] Task 1\n- [ ] Task 2' });
+		mockWriteDoc.mockReset().mockResolvedValue({ success: true });
+		mockCreateWorkingCopy.mockReset().mockResolvedValue({ workingCopyPath: 'runs/tasks-run-1.md' });
+		mockStatus.mockReset().mockResolvedValue({ stdout: '' });
+		mockBranch.mockReset().mockResolvedValue({ stdout: 'main' });
+		mockBroadcastAutoRunState.mockReset();
+		mockRegisterSessionOrigin.mockReset().mockResolvedValue(undefined);
+		mockWorktreeSetup.mockReset().mockResolvedValue({ success: true });
+		mockWorktreeCheckout.mockReset().mockResolvedValue({ success: true });
+		mockGetDefaultBranch.mockReset().mockResolvedValue({ success: true, branch: 'main' });
+		mockCreatePR
+			.mockReset()
+			.mockResolvedValue({ success: true, prUrl: 'https://github.com/test/test/pull/1' });
+		vi.mocked(window.maestro.autorun.watchFolder).mockReset();
+		vi.mocked(window.maestro.autorun.unwatchFolder).mockReset();
+		vi.mocked(window.maestro.autorun.readFolder).mockReset();
+		vi.mocked(window.maestro.power.addReason).mockReset();
+		vi.mocked(window.maestro.power.removeReason).mockReset();
+		vi.mocked(window.maestro.power.setEnabled).mockReset();
+		vi.mocked(window.maestro.power.isEnabled)
+			.mockReset()
+			.mockResolvedValue(true as never);
+		vi.mocked(window.maestro.power.getStatus)
+			.mockReset()
+			.mockResolvedValue({
+				enabled: true,
+				blocking: false,
+				reasons: [],
+				platform: 'darwin',
+			} as never);
 	});
 
 	afterEach(() => {

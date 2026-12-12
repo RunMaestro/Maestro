@@ -77,6 +77,7 @@ import type { QueuedItem } from '../../../../renderer/types';
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { ipcMain, app, BrowserWindow } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
@@ -102,22 +103,11 @@ import type { QueueItemReceiptRequest } from '../../../../main/stores/queue-item
 import { broadcastBridgeEvent } from '../../../../main/web-server/handlers/bridgeHandlers';
 
 // Mock electron's ipcMain and app
-vi.mock('electron', () => ({
-	ipcMain: {
-		on: vi.fn(),
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	app: {
-		getPath: vi.fn().mockReturnValue('/mock/user/data'),
-		on: vi.fn(),
-	},
-	// settings:set notifies peer windows so a renderer never gets its own write
-	// echoed back as an external change (see notifyPeerWindows).
-	BrowserWindow: {
-		getAllWindows: vi.fn(() => []),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		app: { getPath: vi.fn().mockReturnValue('/mock/user/data') },
+	})
+);
 
 // Mock fs/promises; stub fsyncSync on both fs specifiers to avoid 559 tests × NTFS FlushFileBuffers stalls
 vi.mock('node:fs', async (importOriginal) => ({
@@ -197,7 +187,8 @@ import {
 } from '../../../../main/plugins/plugin-media-tools';
 
 describe('persistence IPC handlers', () => {
-	let handlers: Map<string, (...args: any[]) => any>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let persistence: PersistenceHandlers;
 	let mockSettingsStore: {
 		get: ReturnType<typeof vi.fn>;
@@ -264,11 +255,7 @@ describe('persistence IPC handlers', () => {
 		getWebServerFn = () => mockWebServer as unknown as WebServer;
 		mockFlushSessionWrites = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
 
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Register handlers
 		deps = {

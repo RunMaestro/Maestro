@@ -52,24 +52,13 @@ import type { AgentConfig, QueuedItem, Session } from '../../../renderer/types';
 // Harness
 // ============================================================================
 
-const mockSpawn = vi.fn().mockResolvedValue({ pid: 1, success: true });
-const mockGetAgent = vi.fn();
+const mockSpawn = vi.mocked(window.maestro.process.spawn);
+const mockGetAgent = vi.mocked(window.maestro.agents.get);
 /** What the main process reports as running. Empty unless a test says otherwise. */
-const mockGetActiveProcesses = vi.fn().mockResolvedValue([]);
+const mockGetActiveProcesses = vi.mocked(window.maestro.process.getActiveProcesses);
 
-(window as any).maestro = {
-	process: {
-		spawn: mockSpawn,
-		kill: vi.fn(),
-		interrupt: vi.fn(),
-		getActiveProcesses: mockGetActiveProcesses,
-	},
-	agents: { detect: vi.fn().mockResolvedValue([]), get: mockGetAgent },
-	agentError: { clearError: vi.fn() },
-	prompts: {
-		get: vi.fn().mockResolvedValue({ success: true, content: '' }),
-	},
-};
+mockSpawn.mockResolvedValue({ pid: 1, success: true } as never);
+mockGetActiveProcesses.mockResolvedValue([] as never);
 
 vi.mock('../../../renderer/services/git', () => ({
 	gitService: { getStatus: vi.fn().mockResolvedValue({ branch: 'main', files: [] }) },

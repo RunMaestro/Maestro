@@ -9,26 +9,17 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, act } from '@testing-library/react';
+import { screen, fireEvent, cleanup, act, renderHook } from '@testing-library/react';
 import React from 'react';
-import { renderHook } from '@testing-library/react';
 import { AutoRun } from '../../renderer/components/AutoRun';
-import { LayerStackProvider } from '../../renderer/contexts/LayerStackContext';
 import { imageCache, useAutoRunImageHandling } from '../../renderer/hooks/useAutoRunImageHandling';
 import { useAutoRunUndo } from '../../renderer/hooks/useAutoRunUndo';
 import type { BatchRunState, SessionState } from '../../renderer/types';
-
-import { createMockTheme } from '../helpers/mockTheme';
-
-// Helper to render with LayerStackProvider (required by AutoRunSearchBar)
-const renderWithProvider = (ui: React.ReactElement) => {
-	const result = render(<LayerStackProvider>{ui}</LayerStackProvider>);
-	return {
-		...result,
-		rerender: (newUi: React.ReactElement) =>
-			result.rerender(<LayerStackProvider>{newUi}</LayerStackProvider>),
-	};
-};
+import { renderWithLayerStack } from '../helpers/renderWithLayerStack';
+import {
+	configureAutoRunMaestroMock,
+	createAutoRunDefaultProps,
+} from '../helpers/autoRunTestHarness';
 
 // Mock dependencies
 // CodeMirror cannot lay itself out in jsdom, so the Auto Run source editor is
@@ -38,145 +29,35 @@ vi.mock('../../renderer/components/FilePreview/markdownEditor', async () => {
 	return markdownEditorModuleMock();
 });
 
-vi.mock('react-markdown', () => ({
-	default: ({ children }: { children: string }) => (
-		<div data-testid="react-markdown">{children}</div>
-	),
-}));
+vi.mock('react-markdown', async () =>
+	(await import('../helpers/autoRunTestHarness')).reactMarkdownModuleMock()
+);
+vi.mock('remark-gfm', () => ({ default: {} }));
+vi.mock('react-syntax-highlighter', async () =>
+	(await import('../helpers/autoRunTestHarness')).reactSyntaxHighlighterModuleMock()
+);
+vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({ vscDarkPlus: {}, vs: {} }));
+vi.mock('../../renderer/components/AutoRunnerHelpModal', async () =>
+	(await import('../helpers/autoRunTestHarness')).autoRunnerHelpModalModuleMock()
+);
+vi.mock('../../renderer/components/MermaidRenderer', async () =>
+	(await import('../helpers/autoRunTestHarness')).mermaidRendererModuleMock()
+);
+vi.mock('../../renderer/components/AutoRunDocumentSelector', async () =>
+	(await import('../helpers/autoRunTestHarness')).autoRunDocumentSelectorModuleMock()
+);
+vi.mock('../../renderer/hooks/useTemplateAutocomplete', async () =>
+	(await import('../helpers/autoRunTestHarness')).useTemplateAutocompleteModuleMock()
+);
+vi.mock('../../renderer/components/TemplateAutocompleteDropdown', async () =>
+	(await import('../helpers/autoRunTestHarness')).templateAutocompleteDropdownModuleMock()
+);
 
-vi.mock('remark-gfm', () => ({
-	default: {},
-}));
-
-vi.mock('react-syntax-highlighter', () => ({
-	Prism: ({ children }: { children: string }) => (
-		<code data-testid="syntax-highlighter">{children}</code>
-	),
-}));
-
-vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({
-	vscDarkPlus: {},
-	vs: {},
-}));
-
-vi.mock('../../renderer/components/AutoRunnerHelpModal', () => ({
-	AutoRunnerHelpModal: ({ onClose }: { onClose: () => void }) => (
-		<div data-testid="help-modal">
-			<button onClick={onClose}>Close</button>
-		</div>
-	),
-}));
-
-vi.mock('../../renderer/components/MermaidRenderer', () => ({
-	MermaidRenderer: ({ chart }: { chart: string }) => (
-		<div data-testid="mermaid-renderer">{chart}</div>
-	),
-}));
-
-vi.mock('../../renderer/components/AutoRunDocumentSelector', () => ({
-	AutoRunDocumentSelector: ({
-		theme,
-		documents,
-		selectedDocument,
-		onSelectDocument,
-		onRefresh,
-		onChangeFolder,
-		onCreateDocument,
-		isLoading,
-	}: any) => (
-		<div data-testid="document-selector">
-			<select
-				data-testid="doc-select"
-				value={selectedDocument || ''}
-				onChange={(e) => onSelectDocument(e.target.value)}
-			>
-				{documents.map((doc: string) => (
-					<option key={doc} value={doc}>
-						{doc}
-					</option>
-				))}
-			</select>
-			<button data-testid="refresh-btn" onClick={onRefresh}>
-				Refresh
-			</button>
-			<button data-testid="change-folder-btn" onClick={onChangeFolder}>
-				Change
-			</button>
-			{isLoading && <span data-testid="loading-indicator">Loading...</span>}
-		</div>
-	),
-}));
-
-vi.mock('../../renderer/hooks/useTemplateAutocomplete', () => ({
-	useTemplateAutocomplete: ({
-		value,
-		onChange,
-	}: {
-		value: string;
-		onChange: (value: string) => void;
-	}) => ({
-		autocompleteState: {
-			isOpen: false,
-			suggestions: [],
-			selectedIndex: 0,
-			position: { top: 0, left: 0 },
-		},
-		handleKeyDown: () => false,
-		handleChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-			onChange(e.target.value);
-		},
-		selectVariable: () => {},
-		closeAutocomplete: () => {},
-		autocompleteRef: { current: null },
-	}),
-}));
-
-vi.mock('../../renderer/components/TemplateAutocompleteDropdown', () => ({
-	TemplateAutocompleteDropdown: React.forwardRef(() => null),
-}));
-
-// Helper to create mock theme
-
-// Setup window.maestro mock
-const setupMaestroMock = () => {
-	const mockMaestro = {
-		fs: {
-			readFile: vi.fn().mockResolvedValue('data:image/png;base64,abc123'),
-			readDir: vi.fn().mockResolvedValue([]),
-		},
-		autorun: {
-			listImages: vi.fn().mockResolvedValue({ success: true, images: [] }),
-			saveImage: vi.fn().mockResolvedValue({ success: true, relativePath: 'images/test-123.png' }),
-			deleteImage: vi.fn().mockResolvedValue({ success: true }),
-			writeDoc: vi.fn().mockResolvedValue(undefined),
-		},
-		settings: {
-			get: vi.fn().mockResolvedValue(null),
-			set: vi.fn().mockResolvedValue(undefined),
-		},
-	};
-
-	(window as any).maestro = mockMaestro;
-	return mockMaestro;
-};
-
-// Default props factory
-const createDefaultProps = (overrides: Partial<React.ComponentProps<typeof AutoRun>> = {}) => ({
-	theme: createMockTheme(),
-	sessionId: 'test-session-1',
-	folderPath: '/test/folder',
-	selectedFile: 'test-doc',
-	documentList: ['test-doc'],
-	content: '# Test Content\n\nSome markdown content.',
-	onContentChange: vi.fn(),
-	mode: 'edit' as const,
-	onModeChange: vi.fn(),
-	onOpenSetup: vi.fn(),
-	onRefresh: vi.fn(),
-	onSelectDocument: vi.fn(),
-	onCreateDocument: vi.fn().mockResolvedValue(true),
-	...overrides,
-});
+const createDefaultProps = (overrides: Partial<React.ComponentProps<typeof AutoRun>> = {}) =>
+	createAutoRunDefaultProps({
+		documentList: ['test-doc'],
+		...overrides,
+	});
 
 /**
  * Generate a large content string for memory testing
@@ -192,10 +73,10 @@ function generateLargeContent(sizeInKB: number): string {
 }
 
 describe('AutoRun Memory Leak Detection', () => {
-	let mockMaestro: ReturnType<typeof setupMaestroMock>;
+	let mockMaestro: ReturnType<typeof configureAutoRunMaestroMock>;
 
 	beforeEach(() => {
-		mockMaestro = setupMaestroMock();
+		mockMaestro = configureAutoRunMaestroMock();
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 	});
 
@@ -212,13 +93,13 @@ describe('AutoRun Memory Leak Detection', () => {
 			const props = createDefaultProps();
 
 			for (let i = 0; i < 50; i++) {
-				const { unmount } = renderWithProvider(<AutoRun {...props} />);
+				const { unmount } = renderWithLayerStack(<AutoRun {...props} />);
 				expect(screen.getByRole('textbox')).toBeInTheDocument();
 				unmount();
 			}
 
 			// Final mount should work correctly
-			const { unmount } = renderWithProvider(<AutoRun {...props} />);
+			const { unmount } = renderWithLayerStack(<AutoRun {...props} />);
 			expect(screen.getByRole('textbox')).toBeInTheDocument();
 			unmount();
 		});
@@ -227,12 +108,12 @@ describe('AutoRun Memory Leak Detection', () => {
 			const props = createDefaultProps();
 
 			for (let i = 0; i < 100; i++) {
-				const { unmount } = renderWithProvider(<AutoRun {...props} />);
+				const { unmount } = renderWithLayerStack(<AutoRun {...props} />);
 				unmount();
 			}
 
 			// Final mount works
-			const { unmount } = renderWithProvider(<AutoRun {...props} />);
+			const { unmount } = renderWithLayerStack(<AutoRun {...props} />);
 			expect(screen.getByRole('textbox')).toBeInTheDocument();
 			unmount();
 		});
@@ -240,7 +121,7 @@ describe('AutoRun Memory Leak Detection', () => {
 		it('cleans up event listeners on unmount', () => {
 			const props = createDefaultProps();
 
-			const { unmount } = renderWithProvider(<AutoRun {...props} />);
+			const { unmount } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
 
@@ -268,7 +149,7 @@ describe('AutoRun Memory Leak Detection', () => {
 		it('cleans up timers on unmount', async () => {
 			const props = createDefaultProps();
 
-			const { unmount } = renderWithProvider(<AutoRun {...props} />);
+			const { unmount } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Trigger timer-based operations (undo snapshot scheduling)
 			const textarea = screen.getByRole('textbox');
@@ -290,7 +171,7 @@ describe('AutoRun Memory Leak Detection', () => {
 
 			// Rapid mount/unmount with async operations
 			for (let i = 0; i < 20; i++) {
-				const { unmount } = renderWithProvider(<AutoRun {...props} sessionId={`session-${i}`} />);
+				const { unmount } = renderWithLayerStack(<AutoRun {...props} sessionId={`session-${i}`} />);
 
 				// Trigger some async operations
 				const textarea = screen.getByRole('textbox');
@@ -310,7 +191,7 @@ describe('AutoRun Memory Leak Detection', () => {
 
 			for (let i = 0; i < 30; i++) {
 				const mode = i % 2 === 0 ? 'edit' : 'preview';
-				const { unmount } = renderWithProvider(
+				const { unmount } = renderWithLayerStack(
 					<AutoRun {...props} mode={mode as 'edit' | 'preview'} />
 				);
 
@@ -331,7 +212,7 @@ describe('AutoRun Memory Leak Detection', () => {
 				const content = generateLargeContent(size);
 				const props = createDefaultProps({ content });
 
-				const { unmount } = renderWithProvider(<AutoRun {...props} />);
+				const { unmount } = renderWithLayerStack(<AutoRun {...props} />);
 				expect(screen.getByRole('textbox')).toBeInTheDocument();
 				unmount();
 			}
@@ -349,7 +230,7 @@ describe('AutoRun Memory Leak Detection', () => {
 			const props = createDefaultProps();
 
 			for (let i = 0; i < 10; i++) {
-				const { unmount } = renderWithProvider(<AutoRun {...props} />);
+				const { unmount } = renderWithLayerStack(<AutoRun {...props} />);
 
 				// Wait for async image loading
 				await act(async () => {
@@ -373,7 +254,7 @@ describe('AutoRun Memory Leak Detection', () => {
 			const props = createDefaultProps({ batchRunState, mode: 'preview' });
 
 			for (let i = 0; i < 20; i++) {
-				const { unmount } = renderWithProvider(<AutoRun {...props} />);
+				const { unmount } = renderWithLayerStack(<AutoRun {...props} />);
 				unmount();
 			}
 		});
@@ -382,7 +263,7 @@ describe('AutoRun Memory Leak Detection', () => {
 			const props = createDefaultProps();
 
 			for (let i = 0; i < 10; i++) {
-				const { unmount } = renderWithProvider(<AutoRun {...props} />);
+				const { unmount } = renderWithLayerStack(<AutoRun {...props} />);
 
 				// Open search
 				const textarea = screen.getByRole('textbox');
@@ -856,7 +737,7 @@ describe('AutoRun Memory Leak Detection', () => {
 			const props = createDefaultProps({ content: largeContent });
 
 			for (let i = 0; i < 10; i++) {
-				const { unmount } = renderWithProvider(<AutoRun {...props} />);
+				const { unmount } = renderWithLayerStack(<AutoRun {...props} />);
 				expect(screen.getByRole('textbox')).toBeInTheDocument();
 				unmount();
 			}
@@ -873,7 +754,7 @@ describe('AutoRun Memory Leak Detection', () => {
 						content: `# ${sessionId} Content cycle ${cycle}`,
 					});
 
-					const { unmount } = renderWithProvider(<AutoRun {...props} />);
+					const { unmount } = renderWithLayerStack(<AutoRun {...props} />);
 
 					// Make some edits to build undo history
 					const textarea = screen.getByRole('textbox');
@@ -891,7 +772,7 @@ describe('AutoRun Memory Leak Detection', () => {
 
 			// Verify component still works after all cycles
 			const props = createDefaultProps();
-			const { unmount } = renderWithProvider(<AutoRun {...props} />);
+			const { unmount } = renderWithLayerStack(<AutoRun {...props} />);
 			expect(screen.getByRole('textbox')).toBeInTheDocument();
 			unmount();
 
@@ -901,7 +782,7 @@ describe('AutoRun Memory Leak Detection', () => {
 
 		it('handles rapid content changes with undo stack', async () => {
 			const props = createDefaultProps();
-			const { rerender } = renderWithProvider(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Simulate rapid content changes
 			for (let i = 0; i < 100; i++) {
@@ -927,7 +808,7 @@ describe('AutoRun Memory Leak Detection', () => {
 					content: `# Session ${session} Content`,
 				});
 
-				const { unmount } = renderWithProvider(<AutoRun {...props} />);
+				const { unmount } = renderWithLayerStack(<AutoRun {...props} />);
 
 				// Build up state
 				const textarea = screen.getByRole('textbox');
@@ -941,7 +822,7 @@ describe('AutoRun Memory Leak Detection', () => {
 
 			// After many sessions, everything should still work
 			const finalProps = createDefaultProps();
-			const { unmount } = renderWithProvider(<AutoRun {...finalProps} />);
+			const { unmount } = renderWithLayerStack(<AutoRun {...finalProps} />);
 			expect(screen.getByRole('textbox')).toBeInTheDocument();
 			unmount();
 		});
@@ -952,7 +833,7 @@ describe('AutoRun Memory Leak Detection', () => {
 			const props = createDefaultProps();
 			const ref = React.createRef<any>();
 
-			const { unmount } = renderWithProvider(<AutoRun {...props} ref={ref} />);
+			const { unmount } = renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 			expect(ref.current).not.toBeNull();
 
@@ -974,7 +855,7 @@ describe('AutoRun Memory Leak Detection', () => {
 			);
 
 			const props = createDefaultProps();
-			const { unmount } = renderWithProvider(<AutoRun {...props} />);
+			const { unmount } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Unmount before async operation completes
 			unmount();
@@ -1003,7 +884,7 @@ describe('AutoRun Memory Leak Detection', () => {
 			);
 
 			const props = createDefaultProps();
-			const { unmount } = renderWithProvider(<AutoRun {...props} />);
+			const { unmount } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Unmount immediately
 			unmount();
@@ -1027,7 +908,7 @@ describe('AutoRun Memory Leak Detection', () => {
 
 		it('interval timers (if any) are cleaned up', async () => {
 			const props = createDefaultProps();
-			const { unmount } = renderWithProvider(<AutoRun {...props} />);
+			const { unmount } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Unmount
 			unmount();
@@ -1046,7 +927,7 @@ describe('AutoRun Memory Leak Detection', () => {
 			const props = createDefaultProps({ folderPath: null });
 
 			for (let i = 0; i < 20; i++) {
-				const { unmount } = renderWithProvider(<AutoRun {...props} />);
+				const { unmount } = renderWithLayerStack(<AutoRun {...props} />);
 				unmount();
 			}
 		});
@@ -1055,7 +936,7 @@ describe('AutoRun Memory Leak Detection', () => {
 			const props = createDefaultProps({ selectedFile: null });
 
 			for (let i = 0; i < 20; i++) {
-				const { unmount } = renderWithProvider(<AutoRun {...props} />);
+				const { unmount } = renderWithLayerStack(<AutoRun {...props} />);
 				unmount();
 			}
 		});
@@ -1064,7 +945,7 @@ describe('AutoRun Memory Leak Detection', () => {
 			const props = createDefaultProps({ content: '' });
 
 			for (let i = 0; i < 20; i++) {
-				const { unmount } = renderWithProvider(<AutoRun {...props} />);
+				const { unmount } = renderWithLayerStack(<AutoRun {...props} />);
 				expect(screen.getByRole('textbox')).toHaveValue('');
 				unmount();
 			}
@@ -1075,14 +956,14 @@ describe('AutoRun Memory Leak Detection', () => {
 			const veryLongContent = generateLargeContent(200); // 200KB
 			const props = createDefaultProps({ content: veryLongContent });
 
-			const { unmount } = renderWithProvider(<AutoRun {...props} />);
+			const { unmount } = renderWithLayerStack(<AutoRun {...props} />);
 			expect(screen.getByRole('textbox')).toBeInTheDocument();
 			unmount();
 		});
 
 		it('handles rapid prop changes without memory accumulation', () => {
 			const props = createDefaultProps();
-			const { rerender } = renderWithProvider(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Rapidly change multiple props
 			for (let i = 0; i < 100; i++) {

@@ -9,26 +9,19 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { screen, fireEvent, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import {
 	AutoRunDocumentSelector,
 	DocTreeNode,
 } from '../../renderer/components/AutoRunDocumentSelector';
 import { AutoRun, AutoRunHandle } from '../../renderer/components/AutoRun';
-import { LayerStackProvider } from '../../renderer/contexts/LayerStackContext';
-
 import { createMockTheme } from '../helpers/mockTheme';
-
-// Helper to wrap component in LayerStackProvider with custom rerender
-const renderWithProviders = (ui: React.ReactElement) => {
-	const result = render(<LayerStackProvider>{ui}</LayerStackProvider>);
-	return {
-		...result,
-		rerender: (newUi: React.ReactElement) =>
-			result.rerender(<LayerStackProvider>{newUi}</LayerStackProvider>),
-	};
-};
+import { renderWithLayerStack } from '../helpers/renderWithLayerStack';
+import {
+	configureAutoRunMaestroMock,
+	createAutoRunDefaultProps as baseCreateAutoRunDefaultProps,
+} from '../helpers/autoRunTestHarness';
 
 // Mock dependencies for AutoRun component
 // CodeMirror cannot lay itself out in jsdom, so the Auto Run source editor is
@@ -38,191 +31,26 @@ vi.mock('../../renderer/components/FilePreview/markdownEditor', async () => {
 	return markdownEditorModuleMock();
 });
 
-vi.mock('react-markdown', () => ({
-	default: ({ children }: { children: string }) => (
-		<div data-testid="react-markdown">{children}</div>
-	),
-}));
-
-vi.mock('remark-gfm', () => ({
-	default: {},
-}));
-
-vi.mock('react-syntax-highlighter', () => ({
-	Prism: ({ children }: { children: string }) => (
-		<code data-testid="syntax-highlighter">{children}</code>
-	),
-}));
-
-vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({
-	vscDarkPlus: {},
-	vs: {},
-}));
-
-vi.mock('../../renderer/components/AutoRunnerHelpModal', () => ({
-	AutoRunnerHelpModal: ({ onClose }: { onClose: () => void }) => (
-		<div data-testid="help-modal">
-			<button onClick={onClose}>Close</button>
-		</div>
-	),
-}));
-
-vi.mock('../../renderer/components/MermaidRenderer', () => ({
-	MermaidRenderer: ({ chart }: { chart: string }) => (
-		<div data-testid="mermaid-renderer">{chart}</div>
-	),
-}));
-
-vi.mock('../../renderer/hooks/useTemplateAutocomplete', () => ({
-	useTemplateAutocomplete: ({
-		value,
-		onChange,
-	}: {
-		value: string;
-		onChange: (value: string) => void;
-	}) => ({
-		autocompleteState: {
-			isOpen: false,
-			suggestions: [],
-			selectedIndex: 0,
-			position: { top: 0, left: 0 },
-		},
-		handleKeyDown: () => false,
-		handleChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-			onChange(e.target.value);
-		},
-		selectVariable: () => {},
-		closeAutocomplete: () => {},
-		autocompleteRef: { current: null },
-	}),
-}));
-
-vi.mock('../../renderer/components/TemplateAutocompleteDropdown', () => ({
-	TemplateAutocompleteDropdown: React.forwardRef(() => null),
-}));
-
-// Mock lucide-react icons for AutoRunDocumentSelector and AutoRun
-vi.mock('lucide-react', () => ({
-	ChevronDown: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
-		<span data-testid="chevron-down" className={className} style={style}>
-			▼
-		</span>
-	),
-	ChevronRight: ({ className }: { className?: string }) => (
-		<span data-testid="chevron-right" className={className}>
-			▶
-		</span>
-	),
-	RefreshCw: ({ className }: { className?: string }) => (
-		<span data-testid="refresh-icon" className={className}>
-			↻
-		</span>
-	),
-	FolderOpen: ({ className }: { className?: string }) => (
-		<span data-testid="folder-open" className={className}>
-			📂
-		</span>
-	),
-	Plus: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
-		<span data-testid="plus-icon" className={className} style={style}>
-			+
-		</span>
-	),
-	Folder: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
-		<span data-testid="folder-icon" className={className} style={style}>
-			📁
-		</span>
-	),
-	Search: ({ className }: { className?: string }) => (
-		<span data-testid="search-icon" className={className}>
-			🔍
-		</span>
-	),
-	X: ({ className }: { className?: string }) => (
-		<span data-testid="x-icon" className={className}>
-			×
-		</span>
-	),
-	ArrowUp: () => <span data-testid="arrow-up">↑</span>,
-	ArrowDown: () => <span data-testid="arrow-down">↓</span>,
-	Save: () => <span data-testid="save-icon">💾</span>,
-	RotateCcw: () => <span data-testid="rotate-icon">↺</span>,
-	Maximize2: ({ className }: { className?: string }) => (
-		<span data-testid="maximize-icon" className={className}>
-			⛶
-		</span>
-	),
-	Image: ({ className }: { className?: string }) => (
-		<span data-testid="image-icon" className={className}>
-			🖼
-		</span>
-	),
-	HelpCircle: ({ className }: { className?: string }) => (
-		<span data-testid="help-icon" className={className}>
-			?
-		</span>
-	),
-	Play: ({ className }: { className?: string }) => (
-		<span data-testid="play-icon" className={className}>
-			▶
-		</span>
-	),
-	Square: ({ className }: { className?: string }) => (
-		<span data-testid="square-icon" className={className}>
-			■
-		</span>
-	),
-	Eye: ({ className }: { className?: string }) => (
-		<span data-testid="eye-icon" className={className}>
-			👁
-		</span>
-	),
-	Edit: ({ className }: { className?: string }) => (
-		<span data-testid="edit-icon" className={className}>
-			✎
-		</span>
-	),
-	Edit3: ({ className }: { className?: string }) => (
-		<span data-testid="edit3-icon" className={className}>
-			✎
-		</span>
-	),
-	Loader2: ({ className }: { className?: string }) => (
-		<span data-testid="loader-icon" className={className}>
-			⟳
-		</span>
-	),
-	FileText: ({ className }: { className?: string }) => (
-		<span data-testid="filetext-icon" className={className}>
-			📄
-		</span>
-	),
-}));
-
-// Helper to create mock theme
-
-// Setup window.maestro mock
-const setupMaestroMock = () => {
-	const mockMaestro = {
-		fs: {
-			readFile: vi.fn().mockResolvedValue('data:image/png;base64,abc123'),
-			readDir: vi.fn().mockResolvedValue([]),
-		},
-		autorun: {
-			listImages: vi.fn().mockResolvedValue({ success: true, images: [] }),
-			saveImage: vi.fn().mockResolvedValue({ success: true, relativePath: 'images/test-123.png' }),
-			deleteImage: vi.fn().mockResolvedValue({ success: true }),
-			writeDoc: vi.fn().mockResolvedValue(undefined),
-		},
-		settings: {
-			get: vi.fn().mockResolvedValue(null),
-			set: vi.fn().mockResolvedValue(undefined),
-		},
-	};
-
-	(window as any).maestro = mockMaestro;
-	return mockMaestro;
-};
+vi.mock('react-markdown', async () =>
+	(await import('../helpers/autoRunTestHarness')).reactMarkdownModuleMock()
+);
+vi.mock('remark-gfm', () => ({ default: {} }));
+vi.mock('react-syntax-highlighter', async () =>
+	(await import('../helpers/autoRunTestHarness')).reactSyntaxHighlighterModuleMock()
+);
+vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({ vscDarkPlus: {}, vs: {} }));
+vi.mock('../../renderer/components/AutoRunnerHelpModal', async () =>
+	(await import('../helpers/autoRunTestHarness')).autoRunnerHelpModalModuleMock()
+);
+vi.mock('../../renderer/components/MermaidRenderer', async () =>
+	(await import('../helpers/autoRunTestHarness')).mermaidRendererModuleMock()
+);
+vi.mock('../../renderer/hooks/useTemplateAutocomplete', async () =>
+	(await import('../helpers/autoRunTestHarness')).useTemplateAutocompleteModuleMock()
+);
+vi.mock('../../renderer/components/TemplateAutocompleteDropdown', async () =>
+	(await import('../helpers/autoRunTestHarness')).templateAutocompleteDropdownModuleMock()
+);
 
 /**
  * Generate a list of many document names
@@ -330,31 +158,17 @@ const createSelectorDefaultProps = (
 	...overrides,
 });
 
-// Default props for AutoRun component
-const createAutoRunDefaultProps = (
-	overrides: Partial<React.ComponentProps<typeof AutoRun>> = {}
-) => ({
-	theme: createMockTheme(),
-	sessionId: 'test-session-1',
-	folderPath: '/test/folder',
-	selectedFile: 'test-doc',
-	documentList: ['test-doc'],
-	content: '# Test Content\n\nSome markdown content.',
-	onContentChange: vi.fn(),
-	mode: 'edit' as const,
-	onModeChange: vi.fn(),
-	onOpenSetup: vi.fn(),
-	onRefresh: vi.fn(),
-	onSelectDocument: vi.fn(),
-	onCreateDocument: vi.fn().mockResolvedValue(true),
-	...overrides,
-});
+const createAutoRunDefaultProps = (overrides: Partial<React.ComponentProps<typeof AutoRun>> = {}) =>
+	baseCreateAutoRunDefaultProps({
+		documentList: ['test-doc'],
+		...overrides,
+	});
 
 describe('AutoRun Many Documents Performance', () => {
-	let mockMaestro: ReturnType<typeof setupMaestroMock>;
+	let mockMaestro: ReturnType<typeof configureAutoRunMaestroMock>;
 
 	beforeEach(() => {
-		mockMaestro = setupMaestroMock();
+		mockMaestro = configureAutoRunMaestroMock();
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 	});
 
@@ -368,7 +182,7 @@ describe('AutoRun Many Documents Performance', () => {
 			const documents = generateManyDocuments(500);
 			const props = createSelectorDefaultProps({ documents, selectedDocument: documents[0] });
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Dropdown button should render with selected document
 			const button = screen.getByRole('button', { name: new RegExp(documents[0], 'i') });
@@ -379,7 +193,7 @@ describe('AutoRun Many Documents Performance', () => {
 			const documents = generateManyDocuments(500);
 			const props = createSelectorDefaultProps({ documents, selectedDocument: documents[0] });
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Open dropdown
 			const button = screen.getByRole('button', { name: new RegExp(documents[0], 'i') });
@@ -396,7 +210,7 @@ describe('AutoRun Many Documents Performance', () => {
 			const documents = generateManyDocuments(1000);
 			const props = createSelectorDefaultProps({ documents, selectedDocument: documents[0] });
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Open dropdown
 			const button = screen.getByRole('button', { name: new RegExp(documents[0], 'i') });
@@ -416,7 +230,7 @@ describe('AutoRun Many Documents Performance', () => {
 				onSelectDocument,
 			});
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Open dropdown
 			fireEvent.click(screen.getByRole('button', { name: new RegExp(documents[0], 'i') }));
@@ -432,7 +246,7 @@ describe('AutoRun Many Documents Performance', () => {
 			const documents = generateManyDocuments(500);
 			const props = createSelectorDefaultProps({ documents, selectedDocument: documents[0] });
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Open dropdown
 			fireEvent.click(screen.getByRole('button', { name: new RegExp(documents[0], 'i') }));
@@ -453,7 +267,7 @@ describe('AutoRun Many Documents Performance', () => {
 				documentTaskCounts,
 			});
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Open dropdown
 			fireEvent.click(screen.getByRole('button', { name: new RegExp(documents[0], 'i') }));
@@ -472,7 +286,7 @@ describe('AutoRun Many Documents Performance', () => {
 				onSelectDocument,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Simulate rapid selection changes
 			for (let i = 0; i < 20; i++) {
@@ -504,7 +318,7 @@ describe('AutoRun Many Documents Performance', () => {
 				selectedDocument: files[0],
 			});
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Open dropdown
 			const button = screen.getByRole('button', {
@@ -524,7 +338,7 @@ describe('AutoRun Many Documents Performance', () => {
 				selectedDocument: files[0],
 			});
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Open dropdown
 			fireEvent.click(
@@ -549,7 +363,7 @@ describe('AutoRun Many Documents Performance', () => {
 				selectedDocument: files[0],
 			});
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Open dropdown - should not crash or freeze
 			fireEvent.click(
@@ -570,7 +384,7 @@ describe('AutoRun Many Documents Performance', () => {
 				onSelectDocument,
 			});
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Open dropdown
 			fireEvent.click(
@@ -596,7 +410,7 @@ describe('AutoRun Many Documents Performance', () => {
 			const documents = generateManyDocuments(500);
 			const props = createSelectorDefaultProps({ documents, selectedDocument: documents[0] });
 
-			const { container } = renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			const { container } = renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Open dropdown
 			fireEvent.click(screen.getByRole('button', { name: new RegExp(documents[0], 'i') }));
@@ -610,7 +424,7 @@ describe('AutoRun Many Documents Performance', () => {
 			const documents = generateManyDocuments(500);
 			const props = createSelectorDefaultProps({ documents, selectedDocument: documents[0] });
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Open dropdown
 			fireEvent.click(screen.getByRole('button', { name: new RegExp(documents[0], 'i') }));
@@ -626,7 +440,7 @@ describe('AutoRun Many Documents Performance', () => {
 			const documents = generateManyDocuments(500);
 			const props = createSelectorDefaultProps({ documents, selectedDocument: documents[0] });
 
-			const { container } = renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			const { container } = renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Open dropdown
 			fireEvent.click(screen.getByRole('button', { name: new RegExp(documents[0], 'i') }));
@@ -644,7 +458,7 @@ describe('AutoRun Many Documents Performance', () => {
 			const documents = generateManyDocuments(500);
 			const props = createSelectorDefaultProps({ documents, selectedDocument: documents[0] });
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Click create button
 			fireEvent.click(screen.getByTitle('Create new document'));
@@ -658,7 +472,7 @@ describe('AutoRun Many Documents Performance', () => {
 			const documents = generateManyDocuments(500);
 			const props = createSelectorDefaultProps({ documents, selectedDocument: documents[0] });
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Open create modal
 			fireEvent.click(screen.getByTitle('Create new document'));
@@ -682,7 +496,7 @@ describe('AutoRun Many Documents Performance', () => {
 				onCreateDocument,
 			});
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Open create modal
 			fireEvent.click(screen.getByTitle('Create new document'));
@@ -800,7 +614,7 @@ describe('AutoRun Many Documents Performance', () => {
 				selectedFile: documents[0],
 			});
 
-			renderWithProviders(<AutoRun {...props} />);
+			renderWithLayerStack(<AutoRun {...props} />);
 
 			// Component should render
 			expect(screen.getByRole('textbox')).toBeInTheDocument();
@@ -815,7 +629,7 @@ describe('AutoRun Many Documents Performance', () => {
 				onSelectDocument,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Simulate switching to different document
 			rerender(<AutoRun {...props} selectedFile={documents[250]} />);
@@ -832,7 +646,7 @@ describe('AutoRun Many Documents Performance', () => {
 				content: '# Original Content',
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Make an edit
 			const textarea = screen.getByRole('textbox');
@@ -854,7 +668,7 @@ describe('AutoRun Many Documents Performance', () => {
 				content: '# Document 1 Content',
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Switch document with new content
 			rerender(
@@ -872,7 +686,7 @@ describe('AutoRun Many Documents Performance', () => {
 			const props = createSelectorDefaultProps({ documents, selectedDocument: documents[0] });
 
 			// Should render without crashing
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			expect(
 				screen.getByRole('button', { name: new RegExp(documents[0], 'i') })
@@ -883,7 +697,7 @@ describe('AutoRun Many Documents Performance', () => {
 			const documents = generateManyDocuments(2000);
 			const props = createSelectorDefaultProps({ documents, selectedDocument: documents[0] });
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Open dropdown - should not freeze
 			fireEvent.click(screen.getByRole('button', { name: new RegExp(documents[0], 'i') }));
@@ -903,7 +717,7 @@ describe('AutoRun Many Documents Performance', () => {
 				documentTaskCounts,
 			});
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Should render without issues
 			expect(
@@ -915,7 +729,7 @@ describe('AutoRun Many Documents Performance', () => {
 			const documents = generateManyDocuments(1000);
 			const props = createSelectorDefaultProps({ documents, selectedDocument: documents[0] });
 
-			const { rerender } = renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Multiple re-renders with same list
 			for (let i = 0; i < 10; i++) {
@@ -931,7 +745,7 @@ describe('AutoRun Many Documents Performance', () => {
 		it('handles empty document list', () => {
 			const props = createSelectorDefaultProps({ documents: [], selectedDocument: null });
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Open dropdown
 			fireEvent.click(screen.getByRole('button', { name: /select a document/i }));
@@ -951,7 +765,7 @@ describe('AutoRun Many Documents Performance', () => {
 			];
 			const props = createSelectorDefaultProps({ documents, selectedDocument: documents[0] });
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Open dropdown
 			fireEvent.click(screen.getByRole('button', { name: /doc-with-special-chars/i }));
@@ -972,7 +786,7 @@ describe('AutoRun Many Documents Performance', () => {
 			const documents = [longName, 'short-doc', 'another-long-document-name-for-testing-purposes'];
 			const props = createSelectorDefaultProps({ documents, selectedDocument: documents[0] });
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Open dropdown - use the button that has the document name (partial match)
 			fireEvent.click(screen.getByRole('button', { name: /this-is-a-very-long-document-name/i }));
@@ -988,7 +802,7 @@ describe('AutoRun Many Documents Performance', () => {
 			const documents = ['文档-1', 'документ-2', 'ドキュメント-3', 'مستند-4', 'emoji-doc-😀'];
 			const props = createSelectorDefaultProps({ documents, selectedDocument: documents[0] });
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Open dropdown - use the button that has the first document name
 			fireEvent.click(screen.getByRole('button', { name: new RegExp(documents[0], 'i') }));
@@ -1006,7 +820,7 @@ describe('AutoRun Many Documents Performance', () => {
 			const documents = generateManyDocuments(500);
 			const props = createSelectorDefaultProps({ documents, selectedDocument: documents[0] });
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Rapid open/close
 			const button = screen.getByRole('button', { name: new RegExp(documents[0], 'i') });
@@ -1031,7 +845,7 @@ describe('AutoRun Many Documents Performance', () => {
 				selectedDocument: 'root-doc-1',
 			});
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Open dropdown - use the button that shows the selected document
 			fireEvent.click(screen.getByRole('button', { name: /root-doc-1/i }));
@@ -1050,7 +864,7 @@ describe('AutoRun Many Documents Performance', () => {
 				isLoading: true,
 			});
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Refresh button should show loading state
 			const refreshButton = screen.getByTitle('Refresh document list');
@@ -1067,7 +881,7 @@ describe('AutoRun Many Documents Performance', () => {
 				onRefresh,
 			});
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Click refresh
 			fireEvent.click(screen.getByTitle('Refresh document list'));
@@ -1085,7 +899,7 @@ describe('AutoRun Many Documents Performance', () => {
 				isLoading: true,
 			});
 
-			renderWithProviders(<AutoRunDocumentSelector {...props} />);
+			renderWithLayerStack(<AutoRunDocumentSelector {...props} />);
 
 			// Click refresh (should be disabled)
 			fireEvent.click(screen.getByTitle('Refresh document list'));

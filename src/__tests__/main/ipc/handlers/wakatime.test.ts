@@ -1,13 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
 // Mock electron
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock execFileNoThrow
 const mockExecFileNoThrow = vi.fn();
@@ -43,15 +41,12 @@ function createMockWakaTimeManager(
 }
 
 describe('WakaTime IPC Handlers', () => {
-	const handlers: Map<string, Function> = new Map();
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		handlers.clear();
-
-		vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: Function) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 	});
 
 	describe('wakatime:checkCli', () => {

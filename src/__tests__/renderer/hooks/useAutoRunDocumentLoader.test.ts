@@ -58,11 +58,11 @@ function createMockSession(overrides: Partial<Session> = {}): Session {
 // Mock autorun IPC
 // ============================================================================
 
-const mockListDocs = vi.fn();
-const mockReadDoc = vi.fn();
-const mockWatchFolder = vi.fn();
-const mockOnFileChanged = vi.fn();
-const mockUnwatchFolder = vi.fn();
+const mockListDocs = vi.mocked(window.maestro.autorun.listDocs);
+const mockReadDoc = vi.mocked(window.maestro.autorun.readDoc);
+const mockWatchFolder = vi.mocked(window.maestro.autorun.watchFolder);
+const mockOnFileChanged = vi.mocked(window.maestro.autorun.onFileChanged);
+const mockUnwatchFolder = vi.mocked(window.maestro.autorun.unwatchFolder);
 
 // ============================================================================
 // Setup / Teardown
@@ -90,22 +90,11 @@ beforeEach(() => {
 	});
 
 	// Default mock implementations
-	mockListDocs.mockResolvedValue({ success: true, files: [], tree: [] });
-	mockReadDoc.mockResolvedValue({ success: true, content: '' });
-	mockWatchFolder.mockResolvedValue(undefined);
-	mockOnFileChanged.mockReturnValue(vi.fn()); // returns unsubscribe fn
-	mockUnwatchFolder.mockResolvedValue(undefined);
-
-	// Setup window.maestro
-	(window as any).maestro = {
-		autorun: {
-			listDocs: mockListDocs,
-			readDoc: mockReadDoc,
-			watchFolder: mockWatchFolder,
-			onFileChanged: mockOnFileChanged,
-			unwatchFolder: mockUnwatchFolder,
-		},
-	};
+	mockListDocs.mockReset().mockResolvedValue({ success: true, files: [], tree: [] } as never);
+	mockReadDoc.mockReset().mockResolvedValue({ success: true, content: '' } as never);
+	mockWatchFolder.mockReset().mockResolvedValue(undefined as never);
+	mockOnFileChanged.mockReset().mockReturnValue(vi.fn()); // returns unsubscribe fn
+	mockUnwatchFolder.mockReset().mockResolvedValue(undefined as never);
 });
 
 afterEach(() => {

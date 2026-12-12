@@ -237,9 +237,6 @@ vi.mock('../../../main/sqlite/sqlite-statement-log', async (importOriginal) => (
 		statementLog.records.push({ path, record });
 	},
 }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() },
-}));
 vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import { promises as fs } from 'fs';

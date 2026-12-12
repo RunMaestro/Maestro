@@ -60,9 +60,6 @@ vi.mock('electron', () => ({
 	shell: { openExternal: vi.fn() },
 	clipboard: { writeText: vi.fn() },
 }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
 vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 vi.mock('../../../main/stores/getters', () => ({
 	getSshRemoteById: vi.fn(() => undefined),

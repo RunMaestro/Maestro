@@ -19,9 +19,6 @@ const socketPath =
 		: path.join(os.tmpdir(), `${SOCKET_ID}.sock`);
 
 vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir() } }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
 // Read lazily (when the bridge starts), after the module-level path exists.
 vi.mock('../../../main/coworking/coworking-socket-path', () => ({
 	getBridgeSocketPath: () => socketPath,

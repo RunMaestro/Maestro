@@ -4,49 +4,11 @@ import {
 	MERMAID_RENDERED_ATTR,
 } from '../../../../../renderer/components/FilePreview/markdownFast/mermaidRenderer';
 import { mockTheme } from '../../../../helpers/mockTheme';
+import {
+	FakeIntersectionObserver,
+	installFakeIntersectionObserver,
+} from '../../../../helpers/mockIntersectionObserver';
 import { AA_CONTRAST, contrastRatio, cssColorToHex } from '../../../../../shared/colorContrast';
-
-class FakeIntersectionObserver implements IntersectionObserver {
-	static instances: FakeIntersectionObserver[] = [];
-	callback: IntersectionObserverCallback;
-	observed: Element[] = [];
-	disconnected = false;
-	root = null;
-	rootMargin = '';
-	thresholds = [];
-
-	constructor(cb: IntersectionObserverCallback) {
-		this.callback = cb;
-		FakeIntersectionObserver.instances.push(this);
-	}
-	observe(el: Element) {
-		this.observed.push(el);
-	}
-	unobserve(el: Element) {
-		this.observed = this.observed.filter((o) => o !== el);
-	}
-	disconnect() {
-		this.disconnected = true;
-	}
-	takeRecords() {
-		return [];
-	}
-	trigger(targets: Element[]) {
-		const entries = targets.map(
-			(target) =>
-				({
-					target,
-					isIntersecting: true,
-					intersectionRatio: 1,
-					boundingClientRect: target.getBoundingClientRect(),
-					intersectionRect: target.getBoundingClientRect(),
-					rootBounds: null,
-					time: 0,
-				}) as IntersectionObserverEntry
-		);
-		this.callback(entries, this);
-	}
-}
 
 vi.mock('mermaid', () => ({
 	default: {
@@ -59,10 +21,7 @@ vi.mock('mermaid', () => ({
 }));
 
 beforeEach(() => {
-	(
-		globalThis as typeof globalThis & { IntersectionObserver: typeof IntersectionObserver }
-	).IntersectionObserver = FakeIntersectionObserver as unknown as typeof IntersectionObserver;
-	FakeIntersectionObserver.instances.length = 0;
+	installFakeIntersectionObserver();
 });
 
 function makeRoot(html: string): HTMLDivElement {

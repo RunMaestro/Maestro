@@ -20,9 +20,6 @@ vi.mock('electron', () => ({
 	app: { getPath: () => path.resolve('/fixture/private-data') },
 	utilityProcess: { fork },
 }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
 vi.mock('../../../main/plugins/plugin-manager-singleton', () => ({
 	getActivePluginManager: () => active.manager,
 	isPluginsFeatureEnabled: () => true,

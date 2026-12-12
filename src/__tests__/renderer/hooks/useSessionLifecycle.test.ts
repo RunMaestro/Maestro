@@ -120,38 +120,35 @@ beforeEach(() => {
 
 	useGroupChatStore.setState({ activeGroupChatId: null });
 
-	// Mock window.maestro APIs
-	(window as any).maestro = {
-		process: {
-			kill: vi.fn().mockResolvedValue(undefined),
-		},
-		stats: {
-			recordSessionClosed: vi.fn().mockResolvedValue(true),
-		},
-		playbooks: {
-			deleteAll: vi.fn().mockResolvedValue(undefined),
-		},
-		shell: {
-			trashItem: vi.fn().mockResolvedValue(undefined),
-		},
-		logger: {
-			log: vi.fn(),
-		},
-		claude: {
-			updateSessionName: vi.fn().mockResolvedValue(undefined),
-			updateSessionStarred: vi.fn().mockResolvedValue(undefined),
-		},
-		agentSessions: {
-			setSessionName: vi.fn().mockResolvedValue(undefined),
-			setSessionStarred: vi.fn().mockResolvedValue(undefined),
-		},
-		history: {
-			updateSessionName: vi.fn().mockResolvedValue(undefined),
-		},
-		groups: {
-			setAll: vi.fn(),
-		},
-	};
+	vi.mocked(window.maestro.process.kill)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.stats.recordSessionClosed)
+		.mockReset()
+		.mockResolvedValue(true as never);
+	vi.mocked(window.maestro.playbooks.deleteAll)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.shell.trashItem)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.logger.log).mockReset();
+	vi.mocked(window.maestro.claude.updateSessionName)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.claude.updateSessionStarred)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.agentSessions.setSessionName)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.agentSessions.setSessionStarred)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.history.updateSessionName)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.groups.setAll).mockReset();
 });
 
 afterEach(() => {
@@ -852,21 +849,16 @@ describe('useSessionLifecycle', () => {
 					// Exercise the production serializer and startup restoration, with IPC in memory.
 					const saved = JSON.parse(JSON.stringify(prepareSessionForPersistence(updated)));
 					view.unmount();
-					Object.assign(window.maestro, {
-						sessions: {
-							getAll: vi.fn().mockResolvedValue([saved]),
-							getActiveSessionId: vi.fn().mockResolvedValue(session.id),
-						},
-						groups: { getAll: vi.fn().mockResolvedValue([]), setAll: vi.fn() },
-						groupChat: { list: vi.fn().mockResolvedValue([]) },
-						agents: { get: vi.fn().mockResolvedValue({ id: toolType }) },
-						terminalScrollback: { prune: vi.fn().mockResolvedValue(0) },
-						git: { isRepo: vi.fn().mockResolvedValue(false) },
-						process: {
-							...window.maestro.process,
-							getActiveProcesses: vi.fn().mockResolvedValue([]),
-						},
-					});
+					vi.mocked(window.maestro.sessions.getAll).mockResolvedValueOnce([saved] as never);
+					vi.mocked(window.maestro.sessions.getActiveSessionId).mockResolvedValueOnce(
+						session.id as never
+					);
+					vi.mocked(window.maestro.groups.getAll).mockResolvedValueOnce([] as never);
+					vi.mocked(window.maestro.groupChat.list).mockResolvedValueOnce([] as never);
+					vi.mocked(window.maestro.agents.get).mockResolvedValue({ id: toolType } as never);
+					vi.mocked(window.maestro.terminalScrollback.prune).mockResolvedValueOnce(0 as never);
+					vi.mocked(window.maestro.git.isRepo).mockResolvedValue(false as never);
+					vi.mocked(window.maestro.process.getActiveProcesses).mockResolvedValueOnce([] as never);
 					act(() => useSessionStore.setState({ sessions: [], sessionsLoaded: false }));
 					const restoration = renderHook(() => useSessionRestoration());
 					await act(async () => {});

@@ -14,6 +14,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerTabsHandlers } from '../../../../main/ipc/handlers/tabs';
 import { getDispatchCallbackRegistry } from '../../../../main/dispatch-callbacks';
 import {
@@ -21,11 +22,9 @@ import {
 	resetAiTabRetryStateForTests,
 } from '../../../../main/utils/ai-tab-retry-state';
 
-vi.mock('electron', () => ({
-	ipcMain: {
-		on: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 vi.mock('../../../../main/utils/logger', () => ({
 	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -37,12 +36,15 @@ vi.mock('../../../../main/dispatch-callbacks', () => ({
 
 type TabClosedListener = (event: unknown, agentId: unknown, tabId: unknown) => void;
 
+const ipc = createIpcMainHarness(ipcMain);
+
 describe('tabs IPC handlers', () => {
 	let listener: TabClosedListener;
 	let cancelForTab: ReturnType<typeof vi.fn>;
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		ipc.clear();
 
 		cancelForTab = vi.fn(() => 1);
 		vi.mocked(getDispatchCallbackRegistry).mockReturnValue({
@@ -52,11 +54,8 @@ describe('tabs IPC handlers', () => {
 
 		registerTabsHandlers();
 
-		const registration = vi
-			.mocked(ipcMain.on)
-			.mock.calls.find(([channel]) => channel === 'tabs:aiTabClosed');
-		expect(registration).toBeDefined();
-		listener = registration?.[1] as unknown as TabClosedListener;
+		expect(ipc.has('tabs:aiTabClosed')).toBe(true);
+		listener = ipc.get('tabs:aiTabClosed') as unknown as TabClosedListener;
 	});
 
 	it('cancels armed dispatch callbacks for the closed tab', () => {
@@ -100,16 +99,14 @@ describe('tabs:aiTabRetryState', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		ipc.clear();
 		noteRetryState = vi.fn();
 		vi.mocked(getDispatchCallbackRegistry).mockReturnValue({
 			noteRetryState,
 		} as unknown as ReturnType<typeof getDispatchCallbackRegistry>);
 		registerTabsHandlers();
-		const registration = vi
-			.mocked(ipcMain.on)
-			.mock.calls.find(([channel]) => channel === 'tabs:aiTabRetryState');
-		expect(registration).toBeDefined();
-		listener = registration?.[1] as unknown as RetryStateListener;
+		expect(ipc.has('tabs:aiTabRetryState')).toBe(true);
+		listener = ipc.get('tabs:aiTabRetryState') as unknown as RetryStateListener;
 	});
 
 	it('passes the retry state for that exact agent and tab to the registry', () => {
@@ -131,9 +128,7 @@ describe('tabs:aiTabRetryState', () => {
 		listener({}, 'agent-1', 'tab-7', false);
 		expect(isAiTabRetryPending('agent-1', 'tab-7')).toBe(false);
 		listener({}, 'agent-1', 'tab-7', true);
-		const closed = vi
-			.mocked(ipcMain.on)
-			.mock.calls.find(([channel]) => channel === 'tabs:aiTabClosed')?.[1] as unknown as (
+		const closed = ipc.get('tabs:aiTabClosed') as unknown as (
 			event: unknown,
 			agentId: unknown,
 			tabId: unknown

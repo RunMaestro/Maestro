@@ -7,6 +7,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain, BrowserWindow, App } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import fs from 'fs/promises';
 import {
 	registerSymphonyHandlers,
@@ -15,16 +16,9 @@ import {
 import type { ActiveContribution } from '../../../../shared/symphony-types';
 
 // Mock electron
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	app: {
-		getPath: vi.fn(),
-	},
-	BrowserWindow: vi.fn(),
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock fs/promises
 vi.mock('fs/promises', () => ({
@@ -71,7 +65,8 @@ import { execFileNoThrow } from '../../../../main/utils/execFile';
 import { ensureForkSetup } from '../../../../main/utils/symphony-fork';
 
 describe('Symphony IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockApp: App;
 	let mockMainWindow: BrowserWindow;
 	let mockDeps: SymphonyHandlerDependencies;
@@ -79,12 +74,7 @@ describe('Symphony IPC handlers', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Setup mock app
 		mockApp = {

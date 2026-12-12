@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startMainRuntimeDiagnostics } from '../../../main/utils/main-runtime-diagnostics';
 import { logger } from '../../../main/utils/logger';
 
-vi.mock('../../../main/utils/logger', () => ({ logger: { warn: vi.fn() } }));
 vi.mock('../../../main/utils/heap-guard', () => ({
 	sampleHeap: () => ({ heapUsedMB: 128, heapLimitMB: 4096, rssMB: 256, fraction: 0.03125 }),
 }));

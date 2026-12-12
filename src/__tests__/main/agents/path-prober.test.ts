@@ -14,15 +14,6 @@ vi.mock('../../../shared/maestro-lib/launch/exec-file', () => ({
 	execFileNoThrow: vi.fn(),
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 vi.mock('../../../shared/pathUtils', () => ({
 	expandTilde: vi.fn((p: string) => p.replace(/^~/, '/Users/testuser')),
 	detectNodeVersionManagerBinPaths: vi.fn(() => []),

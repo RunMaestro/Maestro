@@ -12,16 +12,14 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerOpenSpecHandlers } from '../../../../main/ipc/handlers/openspec';
 import * as openspecManager from '../../../../main/openspec-manager';
 
 // Mock electron's ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock the openspec-manager module
 vi.mock('../../../../main/openspec-manager', () => ({
@@ -44,23 +42,19 @@ vi.mock('../../../../main/utils/logger', () => ({
 }));
 
 describe('openspec IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Register handlers
 		registerOpenSpecHandlers();
 	});
 
 	afterEach(() => {
-		handlers.clear();
+		ipc.clear();
 	});
 
 	describe('registration', () => {

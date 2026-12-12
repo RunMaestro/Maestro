@@ -9,6 +9,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerHistoryHandlers } from '../../../../main/ipc/handlers/history';
 import {
 	HistoryBucketCache,
@@ -26,15 +27,11 @@ import { noteTurnActor, resetTurnActors } from '../../../../main/web-server/auth
 
 // Mock electron's ipcMain. `app.getPath` is here for the activity-graph
 // bucket cache, which resolves its directory in the constructor.
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	app: {
-		getPath: vi.fn(() => GRAPH_CACHE_DIR),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		app: { getPath: vi.fn(() => GRAPH_CACHE_DIR) },
+	})
+);
 
 // Mock the history-manager module
 vi.mock('../../../../main/history-manager', () => ({
@@ -60,7 +57,8 @@ vi.mock('../../../../main/utils/logger', () => ({
 }));
 
 describe('history IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockHistoryManager: Partial<HistoryManager>;
 	let mockSafeSend: ReturnType<typeof vi.fn>;
 
@@ -122,11 +120,7 @@ describe('history IPC handlers', () => {
 			mockHistoryManager as unknown as HistoryManager
 		);
 
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Register handlers with mock safeSend
 		registerHistoryHandlers({ safeSend: mockSafeSend });

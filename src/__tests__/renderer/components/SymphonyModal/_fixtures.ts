@@ -1,7 +1,7 @@
 /**
  * Shared fixtures for SymphonyModal/components tests.
  */
-import type { Theme } from '../../../../renderer/types';
+import { mockTheme } from '../../../helpers/mockTheme';
 import type {
 	RegisteredRepository,
 	SymphonyIssue,
@@ -10,26 +10,7 @@ import type {
 } from '../../../../shared/symphony-types';
 import type { Achievement } from '../../../../renderer/hooks/symphony/useContributorStats';
 
-export const mockTheme: Theme = {
-	id: 'dracula',
-	name: 'Test',
-	mode: 'dark',
-	colors: {
-		bgMain: '#111',
-		bgSidebar: '#222',
-		bgActivity: '#333',
-		border: '#444',
-		textMain: '#fff',
-		textDim: '#aaa',
-		accent: '#5af',
-		accentDim: '#5af80',
-		accentText: '#5af',
-		accentForeground: '#000',
-		success: '#0f0',
-		warning: '#ff0',
-		error: '#f00',
-	},
-};
+export { mockTheme };
 
 export function makeRepo(overrides: Partial<RegisteredRepository> = {}): RegisteredRepository {
 	return {

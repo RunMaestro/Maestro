@@ -13,6 +13,7 @@ import { renderHook, act, waitFor } from '@testing-library/react';
 import { useTranscriptBackfill } from '../../../../renderer/hooks/agent/useTranscriptBackfill';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { createMockSession } from '../../../helpers/mockSession';
+import { createMockAITab } from '../../../helpers/mockTab';
 import type { AITab, Session } from '../../../../renderer/types';
 
 const read = vi.fn();
@@ -37,20 +38,12 @@ function page(total: number, count: number) {
 	};
 }
 
-function makeTab(overrides: Partial<AITab> = {}): AITab {
-	return {
-		id: 'tab-1',
+const makeTab = (overrides: Partial<AITab> = {}): AITab =>
+	createMockAITab({
 		agentSessionId: 'agent-session-1',
-		name: null,
-		starred: false,
-		logs: [],
-		inputValue: '',
-		stagedImages: [],
 		createdAt: 0,
-		state: 'idle',
 		...overrides,
-	} as AITab;
-}
+	});
 
 function seedStore(tab: AITab): Session {
 	const session = createMockSession({

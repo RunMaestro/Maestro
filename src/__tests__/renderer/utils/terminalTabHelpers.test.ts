@@ -37,6 +37,7 @@ import {
 } from '../../../renderer/utils/terminalTabHelpers';
 import type { Session, TerminalTab } from '../../../renderer/types';
 import { createMockSession } from '../../helpers/mockSession';
+import { createMockTerminalTab as baseCreateMockTerminalTab } from '../../helpers/mockTab';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 
 // Mock generateId for predictable test IDs
@@ -47,16 +48,12 @@ vi.mock('../../../renderer/utils/ids', () => ({
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 function createMockTerminalTab(overrides: Partial<TerminalTab> = {}): TerminalTab {
-	return {
+	return baseCreateMockTerminalTab({
 		id: 'tab-1',
-		name: null,
-		shellType: 'zsh',
-		pid: 0,
 		cwd: '/test',
 		createdAt: 1000,
-		state: 'idle',
 		...overrides,
-	};
+	});
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────

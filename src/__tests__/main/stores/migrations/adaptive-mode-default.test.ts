@@ -4,9 +4,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('../../../../main/stores/getters', () => ({
 	getSessionsStore: vi.fn(),
 }));
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
 
 import {
 	migrateAdaptiveModeDefault,

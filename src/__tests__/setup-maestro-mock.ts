@@ -15,11 +15,18 @@ export function createMockMaestro() {
 		},
 		sessions: {
 			get: vi.fn().mockResolvedValue([]),
+			getAll: vi.fn().mockResolvedValue([]),
+			getBootstrap: vi.fn().mockResolvedValue([]),
+			getDeferredContent: vi.fn().mockResolvedValue(null),
 			save: vi.fn().mockResolvedValue(undefined),
 			setAll: vi.fn().mockResolvedValue(undefined),
 			setMany: vi.fn().mockResolvedValue(undefined),
 			getActiveSessionId: vi.fn().mockResolvedValue(''),
 			setActiveSessionId: vi.fn().mockResolvedValue(undefined),
+		},
+		groupChat: {
+			list: vi.fn().mockResolvedValue([]),
+			reportAutoRunComplete: vi.fn().mockResolvedValue(undefined),
 		},
 		groups: {
 			get: vi.fn().mockResolvedValue([]),
@@ -33,12 +40,18 @@ export function createMockMaestro() {
 			restoreConcertoHtmlDocument: vi.fn().mockResolvedValue(1),
 			write: vi.fn().mockResolvedValue(undefined),
 			kill: vi.fn().mockResolvedValue(undefined),
+			closeAgent: vi.fn().mockResolvedValue(undefined),
+			interrupt: vi.fn().mockResolvedValue(undefined),
 			resize: vi.fn().mockResolvedValue(undefined),
+			runCommand: vi.fn().mockResolvedValue(undefined),
+			cancelCommand: vi.fn().mockResolvedValue(false),
 			getActiveProcesses: vi.fn().mockResolvedValue([]),
 			isTerminalBusy: vi.fn().mockResolvedValue(false),
 			broadcastUserInput: vi.fn().mockResolvedValue(undefined),
+			onData: vi.fn().mockReturnValue(() => {}),
 			onOutput: vi.fn().mockReturnValue(() => {}),
 			onExit: vi.fn().mockReturnValue(() => {}),
+			onSessionId: vi.fn().mockReturnValue(() => {}),
 			onUserInput: vi.fn().mockReturnValue(() => {}),
 			sendRemoteCommandReceipt: vi.fn(),
 		},
@@ -153,6 +166,7 @@ export function createMockMaestro() {
 				.fn()
 				.mockResolvedValue({ tree: [], truncated: false, filesFound: 0, directoriesScanned: 0 }),
 			readFile: vi.fn().mockResolvedValue(''),
+			cancelReadFile: vi.fn().mockResolvedValue(undefined),
 			// Mirrors the preload webUtils bridge: returns the dropped file's absolute
 			// path. Test fixtures set `.path` on their fake File objects.
 			getPathForFile: vi.fn((file?: { path?: string }) => file?.path ?? ''),
@@ -163,6 +177,15 @@ export function createMockMaestro() {
 			),
 			writeImageFile: vi.fn().mockResolvedValue({ success: true }),
 			mkdir: vi.fn().mockResolvedValue({ success: true }),
+			rename: vi.fn().mockResolvedValue({ success: true }),
+			delete: vi.fn().mockResolvedValue({ success: true }),
+			deleteMany: vi.fn().mockResolvedValue({ success: true }),
+			copyPath: vi.fn().mockResolvedValue({ success: true }),
+			countItems: vi.fn().mockResolvedValue({ fileCount: 0, folderCount: 0 }),
+			fetchImageAsBase64: vi.fn().mockResolvedValue(null),
+			startDragOut: vi.fn(),
+			downloadRemoteFile: vi.fn().mockResolvedValue({ success: true }),
+			downloadRemoteFolder: vi.fn().mockResolvedValue({ success: true }),
 			stat: vi.fn().mockResolvedValue({
 				size: 1024,
 				createdAt: '2024-01-01T00:00:00.000Z',
@@ -174,6 +197,9 @@ export function createMockMaestro() {
 				folderCount: 10,
 			}),
 			homeDir: vi.fn().mockResolvedValue('/home/testuser'),
+		},
+		agentError: {
+			clearError: vi.fn().mockResolvedValue(undefined),
 		},
 		// Tab lifecycle notifications (renderer -> main); fire-and-forget
 		tabs: {
@@ -267,6 +293,7 @@ export function createMockMaestro() {
 			updateSessionName: vi.fn().mockResolvedValue(undefined),
 			updateSessionStarred: vi.fn().mockResolvedValue(undefined),
 			registerSessionOrigin: vi.fn().mockResolvedValue(undefined),
+			deleteMessagePair: vi.fn().mockResolvedValue({ success: true }),
 		},
 		// Generic agent sessions API (preferred over claude.*)
 		agentSessions: {
@@ -298,6 +325,7 @@ export function createMockMaestro() {
 			getSessionOrigins: vi.fn().mockResolvedValue({}),
 			getOrigins: vi.fn().mockResolvedValue({}),
 			setSessionName: vi.fn().mockResolvedValue(undefined),
+			setSessionStarred: vi.fn().mockResolvedValue(undefined),
 			updateSessionName: vi.fn().mockResolvedValue(undefined),
 			updateSessionStarred: vi.fn().mockResolvedValue(undefined),
 			registerSessionOrigin: vi.fn().mockResolvedValue(undefined),
@@ -310,20 +338,44 @@ export function createMockMaestro() {
 		autorun: {
 			readDoc: vi.fn().mockResolvedValue({ success: true, content: '' }),
 			writeDoc: vi.fn().mockResolvedValue({ success: true }),
+			listImages: vi.fn().mockResolvedValue({ success: true, images: [] }),
 			saveImage: vi.fn().mockResolvedValue({ success: true, path: 'images/test.png' }),
 			deleteImage: vi.fn().mockResolvedValue({ success: true }),
 			watchFolder: vi.fn().mockReturnValue(() => {}),
 			unwatchFolder: vi.fn(),
+			onFileChanged: vi.fn().mockReturnValue(() => {}),
 			readFolder: vi.fn().mockResolvedValue({ success: true, files: [] }),
 			listDocs: vi.fn().mockResolvedValue({ success: true, files: [] }),
+			hasDocuments: vi.fn().mockResolvedValue(false),
+			createBackup: vi.fn().mockResolvedValue({ success: true }),
+			createWorkingCopy: vi.fn().mockResolvedValue({ success: true }),
+			restoreBackup: vi.fn().mockResolvedValue({ success: true }),
+			deleteBackups: vi.fn().mockResolvedValue({ success: true }),
 			saveRestartResume: vi.fn().mockResolvedValue(0),
 			takeRestartResume: vi.fn().mockResolvedValue([]),
+		},
+		history: {
+			add: vi.fn().mockResolvedValue(true),
+			getAll: vi.fn().mockResolvedValue([]),
+			getAllPaginated: vi.fn().mockResolvedValue({ entries: [], hasMore: false, total: 0 }),
+			getCueGroupRuns: vi.fn().mockResolvedValue([]),
+			clear: vi.fn().mockResolvedValue(true),
+			delete: vi.fn().mockResolvedValue(true),
+			update: vi.fn().mockResolvedValue(true),
+			updateSessionName: vi.fn().mockResolvedValue(true),
+			getFilePath: vi.fn().mockResolvedValue(null),
+			listSessions: vi.fn().mockResolvedValue([]),
+			getGraphData: vi.fn().mockResolvedValue({ buckets: [] }),
+			getOffsetForTimestamp: vi.fn().mockResolvedValue(0),
+			onExternalChange: vi.fn().mockReturnValue(() => {}),
+			reload: vi.fn().mockResolvedValue(true),
 		},
 		playbooks: {
 			list: vi.fn().mockResolvedValue({ success: true, playbooks: [] }),
 			create: vi.fn().mockResolvedValue({ success: true, playbook: {} }),
 			update: vi.fn().mockResolvedValue({ success: true, playbook: {} }),
 			delete: vi.fn().mockResolvedValue({ success: true }),
+			deleteAll: vi.fn().mockResolvedValue({ success: true }),
 			export: vi.fn().mockResolvedValue({ success: true }),
 			import: vi.fn().mockResolvedValue({ success: true, playbook: {} }),
 		},
@@ -410,6 +462,7 @@ export function createMockMaestro() {
 				status: { live: false, url: null, remoteControl: false, revision: 0 },
 			}),
 			onStateChanged: vi.fn(() => () => {}),
+			onUrlChanged: vi.fn(() => () => {}),
 		},
 		browserSession: {
 			onRelayRequest: vi.fn(() => () => {}),
@@ -427,6 +480,8 @@ export function createMockMaestro() {
 			abandonAutoRunReclaim: vi.fn().mockResolvedValue(true),
 			broadcastAutoRunState: vi.fn(),
 			broadcastSessionState: vi.fn(),
+			broadcastUserInput: vi.fn().mockResolvedValue(undefined),
+			getAutoRunStates: vi.fn().mockResolvedValue({}),
 			start: vi.fn().mockResolvedValue(undefined),
 			stop: vi.fn().mockResolvedValue(undefined),
 			getStatus: vi.fn().mockResolvedValue({ running: false }),
@@ -666,6 +721,7 @@ export function createMockMaestro() {
 			getStatus: vi.fn().mockResolvedValue([]),
 			getActiveRuns: vi.fn().mockResolvedValue([]),
 			getActivityLog: vi.fn().mockResolvedValue([]),
+			getQueueStatus: vi.fn().mockResolvedValue({}),
 			getEventCount: vi.fn().mockResolvedValue(0),
 			getLeaseBlockedReason: vi.fn().mockResolvedValue(null),
 			enable: vi.fn().mockResolvedValue(undefined),
@@ -798,6 +854,25 @@ export function createMockMaestro() {
 		// override this with their own resolved value.
 		tabNaming: {
 			generateTabName: vi.fn().mockResolvedValue(null),
+		},
+		power: {
+			addReason: vi.fn(),
+			removeReason: vi.fn(),
+			setEnabled: vi.fn(),
+			isEnabled: vi.fn().mockResolvedValue(true),
+			getStatus: vi
+				.fn()
+				.mockResolvedValue({ enabled: true, blocking: false, reasons: [], platform: 'darwin' }),
+		},
+		bmad: {
+			getPrompts: vi.fn().mockResolvedValue({ success: true, commands: [] }),
+			getMetadata: vi.fn().mockResolvedValue({ success: true, metadata: null }),
+			getCommand: vi.fn().mockResolvedValue({ success: true, command: null }),
+		},
+		openspec: {
+			getPrompts: vi.fn().mockResolvedValue({ success: true, commands: [] }),
+			getMetadata: vi.fn().mockResolvedValue({ success: true, metadata: null }),
+			getCommand: vi.fn().mockResolvedValue({ success: true, command: null }),
 		},
 		// Terminal scrollback persistence. No saved snapshot by default.
 		terminalScrollback: {

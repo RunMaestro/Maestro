@@ -83,6 +83,7 @@ import * as path from 'path';
 import { resolveSshPath } from '../../../../main/utils/cliDetection';
 import { describe, it, expect, assert, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import {
 	registerProcessHandlers,
 	ProcessHandlerDependencies,
@@ -105,15 +106,11 @@ import {
 } from '../../../../main/web-server/auth/turn-attribution';
 
 // Mock electron's ipcMain
-vi.mock('electron', () => ({
-	app: { getPath: vi.fn(() => '/test-data') },
-	BrowserWindow: { getAllWindows: vi.fn(() => []) },
-	ipcMain: {
-		handle: vi.fn(),
-		on: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		app: { getPath: vi.fn(() => '/test-data') },
+	})
+);
 
 // Mock the logger
 const mockNoteSshExit = vi.fn();
@@ -388,7 +385,8 @@ vi.mock('../../../../main/prompt-manager', () => ({
 }));
 
 describe('process IPC handlers', () => {
-	let handlers: Map<string, (...args: any[]) => any>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockProcessManager: {
 		spawn: ReturnType<typeof vi.fn<(config: ProcessConfig) => SpawnResult>>;
 		write: ReturnType<typeof vi.fn>;
@@ -503,18 +501,14 @@ describe('process IPC handlers', () => {
 			getMainWindow: () => mockMainWindow as any,
 		};
 
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Register handlers
 		registerProcessHandlers(deps);
 	});
 
 	afterEach(() => {
-		handlers.clear();
+		ipc.clear();
 	});
 
 	describe('registration', () => {
@@ -554,10 +548,7 @@ describe('process IPC handlers', () => {
 		it("tells this host's Federation clients to read the tab again, and ignores malformed ids", async () => {
 			const safeSendSpy = vi.fn();
 			deps = { ...deps, safeSend: safeSendSpy };
-			handlers.clear();
-			vi.mocked(ipcMain.handle).mockImplementation((channel, h) => {
-				handlers.set(channel, h);
-			});
+			ipc.clear();
 			registerProcessHandlers(deps);
 			const handler = handlers.get('process:broadcast-transcript-changed')!;
 
@@ -2648,10 +2639,7 @@ describe('process IPC handlers', () => {
 				vi.mocked(probeClaudeSlashCommandsCached).mockResolvedValueOnce(['/help', '/compact']);
 				const safeSendSpy = vi.fn();
 				deps = { ...deps, safeSend: safeSendSpy };
-				handlers.clear();
-				vi.mocked(ipcMain.handle).mockImplementation((channel, h) => {
-					handlers.set(channel, h);
-				});
+				ipc.clear();
 				registerProcessHandlers(deps);
 
 				await handlers.get('process:spawn')!({} as any, {
@@ -2759,10 +2747,7 @@ describe('process IPC handlers', () => {
 							},
 						}) as any,
 				};
-				handlers.clear();
-				vi.mocked(ipcMain.handle).mockImplementation((channel, h) => {
-					handlers.set(channel, h);
-				});
+				ipc.clear();
 				registerProcessHandlers(deps);
 
 				const handler = handlers.get('process:spawn');
@@ -2819,10 +2804,7 @@ describe('process IPC handlers', () => {
 							},
 						}) as any,
 				};
-				handlers.clear();
-				vi.mocked(ipcMain.handle).mockImplementation((channel, h) => {
-					handlers.set(channel, h);
-				});
+				ipc.clear();
 				registerProcessHandlers(deps);
 
 				const handler = handlers.get('process:spawn');
@@ -2885,10 +2867,7 @@ describe('process IPC handlers', () => {
 							},
 						}) as any,
 				};
-				handlers.clear();
-				vi.mocked(ipcMain.handle).mockImplementation((channel, h) => {
-					handlers.set(channel, h);
-				});
+				ipc.clear();
 				registerProcessHandlers(deps);
 
 				const handler = handlers.get('process:spawn');
@@ -5295,10 +5274,7 @@ describe('process IPC handlers', () => {
 						},
 					}) as any,
 			};
-			handlers.clear();
-			vi.mocked(ipcMain.handle).mockImplementation((channel, h) => {
-				handlers.set(channel, h);
-			});
+			ipc.clear();
 			registerProcessHandlers(deps);
 
 			const handler = handlers.get('process:spawn');

@@ -219,33 +219,32 @@ beforeEach(() => {
 		setSuccessFlashNotification: vi.fn(),
 	} as any);
 
-	// Mock window.maestro APIs
-	(window as any).maestro = {
-		process: {
-			spawn: vi.fn().mockResolvedValue(undefined),
-			runCommand: vi.fn().mockResolvedValue(undefined),
-			sendRemoteCommandReceipt: vi.fn(),
-		},
-		agents: {
-			get: vi.fn().mockResolvedValue({
-				command: 'claude',
-				path: '/usr/local/bin/claude',
-				args: [],
-			}),
-			// On-demand capability resolution for the cache-miss path. Tests that
-			// care override this per case; by default the cache is pre-seeded so
-			// this is never reached.
-			getCapabilities: vi
-				.fn()
-				.mockResolvedValue({ ...DEFAULT_CAPABILITIES, supportsBatchMode: true }),
-		},
-		prompts: {
-			get: vi.fn().mockResolvedValue({
-				success: true,
-				content: 'Maestro System Context: {{AGENT_NAME}}',
-			}),
-		},
-	};
+	vi.mocked(window.maestro.process.spawn)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.process.runCommand)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.process.sendRemoteCommandReceipt).mockReset();
+	vi.mocked(window.maestro.agents.get)
+		.mockReset()
+		.mockResolvedValue({
+			command: 'claude',
+			path: '/usr/local/bin/claude',
+			args: [],
+		} as never);
+	// On-demand capability resolution for the cache-miss path. Tests that
+	// care override this per case; by default the cache is pre-seeded so
+	// this is never reached.
+	vi.mocked(window.maestro.agents.getCapabilities)
+		.mockReset()
+		.mockResolvedValue({ ...DEFAULT_CAPABILITIES, supportsBatchMode: true } as never);
+	vi.mocked(window.maestro.prompts.get)
+		.mockReset()
+		.mockResolvedValue({
+			success: true,
+			content: 'Maestro System Context: {{AGENT_NAME}}',
+		} as never);
 
 	// Spy on addEventListener/removeEventListener for event listener tests
 	vi.spyOn(window, 'addEventListener');

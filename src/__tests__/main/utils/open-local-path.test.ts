@@ -21,10 +21,6 @@ vi.mock('electron', () => ({
 	},
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 // shell.openPath never settles on Linux (MAESTRO-QH). Default to "not Linux" so
 // every CI leg awaits it; the Linux case flips it.
 const { mockIsLinux } = vi.hoisted(() => ({ mockIsLinux: vi.fn(() => false) }));

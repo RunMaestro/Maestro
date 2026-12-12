@@ -8,11 +8,11 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { EventEmitter } from 'events';
 import type { ChildProcess } from 'child_process';
 import type { CueEvent, CueSubscription } from '../../../main/cue/cue-types';
 import type { SessionInfo } from '../../../shared/types';
 import type { TemplateContext } from '../../../shared/templateVariables';
+import { MockChildProcess } from '../../helpers/mockChildProcess';
 
 const mockCaptureException = vi.fn();
 const mockCaptureMessage = vi.fn();
@@ -57,26 +57,6 @@ vi.mock('../../../shared/platformDetection', async (importOriginal) => {
 		isWindows: () => mockIsWindows(),
 	};
 });
-
-class MockChildProcess extends EventEmitter {
-	pid = 54321;
-	exitCode: number | null = null;
-	signalCode: string | null = null;
-	stdout = new EventEmitter();
-	stderr = new EventEmitter();
-	killed = false;
-
-	kill(_signal?: string) {
-		this.killed = true;
-		return true;
-	}
-
-	constructor() {
-		super();
-		(this.stdout as any).setEncoding = vi.fn();
-		(this.stderr as any).setEncoding = vi.fn();
-	}
-}
 
 let mockChild: MockChildProcess;
 const mockSpawn = vi.fn((..._args: unknown[]) => {

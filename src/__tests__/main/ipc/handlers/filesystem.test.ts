@@ -1,27 +1,16 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import {
 	isParquetPreviewMarker,
 	parseParquetPreviewMarker,
 } from '../../../../shared/parquet/preview';
 import { isSqlitePreviewMarker, parseSqlitePreviewMarker } from '../../../../shared/sqlite/preview';
 
-// Track registered handlers
-const registeredHandlers = new Map<string, Function>();
-// Track fire-and-forget `ipcMain.on` listeners (e.g. fs:startDragOut)
-const registeredListeners = new Map<string, Function>();
-
-// Mock ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn((channel: string, handler: Function) => {
-			registeredHandlers.set(channel, handler);
-		}),
-		on: vi.fn((channel: string, handler: Function) => {
-			registeredListeners.set(channel, handler);
-		}),
-	},
-}));
+// Mock electron
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // The write-back watcher of a remote copy: each test fires its events by hand.
 const chokidarWatchers: Array<{ path: string; handlers: Map<string, Function>; close: Function }> =
@@ -220,10 +209,13 @@ function expectTempDownloadPath(actual: string, name: string): void {
 }
 
 describe('filesystem handlers', () => {
+	const ipc = createIpcMainHarness(ipcMain);
+	const registeredHandlers = ipc.handlers;
+	const registeredListeners = ipc.listeners;
+
 	beforeEach(() => {
 		vi.clearAllMocks();
-		registeredHandlers.clear();
-		registeredListeners.clear();
+		ipc.clear();
 		registerFilesystemHandlers();
 	});
 

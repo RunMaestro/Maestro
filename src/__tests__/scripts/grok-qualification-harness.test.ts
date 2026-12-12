@@ -210,33 +210,53 @@ import { buildAgentEnvironment } from '../../../src/shared/maestro-lib/launch/en
 import { grokInstaller } from '../../../src/main/coworking/installers/grok';
 import { GrokSessionStorage } from '../../../src/main/storage/grok-session-storage';
 import { GrokAcpSession } from '../../../src/shared/maestro-lib/grok/acp-session';
+import {
+	ACP_STDIN_LOOP_LINES,
+	QUAL_NOW as NOW,
+	QUAL_PEER_MODEL as PEER_MODEL,
+	QUAL_PRICED_MODEL as MODEL,
+	QUAL_WORKSPACE as WORKSPACE,
+	assertDirEmptyOrAbsent,
+	assertNoSpawns,
+	buildAccountingStandInScript,
+	buildCrossProviderStandInScripts,
+	buildPolicyStandInScript,
+	buildStandInGrokScript,
+	buildUtilityStandInScript,
+	buildWorkflowStandInScript,
+	cleanupStandInWorkspace,
+	createCrossProviderConfig,
+	createHarnessCapabilities,
+	createQualificationConfig,
+	createRunScopedConfig,
+	createStandInPaths,
+	createSyntheticIsolation,
+	createTestLedger,
+	failedAssertionIds,
+	isPidAlive as alive,
+	qualClock as clock,
+	readJsonLines,
+	readPidJsonLogs,
+	reasonIds as ids,
+	resetDirs,
+	runPaidCaseForTest,
+	setupStandInWorkspace,
+	syntheticSecret as SECRET,
+	withEnvVars,
+	writeExecutableStandIn,
+	assertionById as assertionOf,
+} from './grok-qualification-test-helpers';
 
 /** Pass-through spies on every child_process entry point (vitest folds both specifiers into one module), so a test can prove none ran. */
-const childProcess = vi.hoisted(() => {
-	const spies: Array<ReturnType<typeof vi.fn>> = [];
-	const factory = async (importOriginal: () => Promise<typeof import('node:child_process')>) => {
-		const actual = await importOriginal();
-		const wrapped: Record<string, unknown> = { ...actual };
-		for (const name of [
-			'spawn',
-			'spawnSync',
-			'exec',
-			'execSync',
-			'execFile',
-			'execFileSync',
-			'fork',
-		]) {
-			const spy = vi.fn((actual as unknown as Record<string, (...a: unknown[]) => unknown>)[name]);
-			spies.push(spy);
-			wrapped[name] = spy;
-		}
-		return { ...wrapped, default: wrapped };
-	};
-	return { spies, factory };
+const spawnSpies = vi.hoisted(() => [] as Array<ReturnType<typeof vi.fn>>);
+vi.mock('node:child_process', async (importOriginal) => {
+	const { createChildProcessSpyFactory } = await import('./grok-qualification-test-helpers');
+	return createChildProcessSpyFactory(spawnSpies, vi.fn)(importOriginal as never);
 });
-vi.mock('node:child_process', (importOriginal) => childProcess.factory(importOriginal as never));
-vi.mock('child_process', (importOriginal) => childProcess.factory(importOriginal as never));
-const spawnSpies = childProcess.spies;
+vi.mock('child_process', async (importOriginal) => {
+	const { createChildProcessSpyFactory } = await import('./grok-qualification-test-helpers');
+	return createChildProcessSpyFactory(spawnSpies, vi.fn)(importOriginal as never);
+});
 const fetchSpy = vi.spyOn(globalThis, 'fetch');
 /** The ssh client the production SSH builder resolves; a test points it at a local stand-in. */
 const sshPath = vi.hoisted(() => ({ current: null as string | null }));
@@ -309,17 +329,8 @@ const sessionTamper = vi.hoisted(() => ({
 }));
 vi.mock('../../../src/shared/contextCompaction', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('../../../src/shared/contextCompaction')>();
-	return {
-		...actual,
-		getContextCompactCommand: (t: Parameters<typeof actual.getContextCompactCommand>[0]) =>
-			sessionTamper.compactCommand && t === 'grok'
-				? sessionTamper.compactCommand
-				: actual.getContextCompactCommand(t),
-		getContextCompactionBlocker: (t: Parameters<typeof actual.getContextCompactionBlocker>[0]) =>
-			sessionTamper.compactCommand && t === 'grok'
-				? undefined
-				: actual.getContextCompactionBlocker(t),
-	};
+	const { createContextCompactionMock } = await import('./grok-qualification-test-helpers');
+	return createContextCompactionMock(actual, () => sessionTamper.compactCommand);
 });
 vi.mock('../../../src/renderer/utils/contextExtractor', async (importOriginal) => {
 	const actual =
@@ -605,40 +616,9 @@ vi.mock('../../../src/shared/maestro-lib/grok/acp-turn', async (importOriginal) 
 		},
 	};
 });
-const WORKSPACE = path.resolve(__dirname, '../../..');
 const RUN_STATE = readCaseFamilies(WORKSPACE);
 const FAMILIES = RUN_STATE.testEnvironment.cases;
-const NOW = new Date('2026-11-01T12:00:00.000Z');
-const clock = () => NOW;
-const ALL_CAPS: HarnessCapabilities = {
-	isolationPreflight: true,
-	atomicSpendAdmission: true,
-	// Off: these suites decide admission only; the offline executor has its own block.
-	offlineExecutor: false,
-	caseExecutor: true,
-	// Off: discovery runs in its own block; these suites decide admission only.
-	discoveryExecutor: false,
-	// Off: SSH legs run in their own block; here an SSH leg stays an owned gap.
-	sshExecutor: false,
-	// Off: the consumer legs run in their own block; these suites decide admission only.
-	consumerLegs: false,
-	// Off: the session legs and consumers run in their own block.
-	sessionLegs: false,
-	sessionConsumers: false,
-	// Off: the utility consumer legs run in their own block.
-	utilityLegs: false,
-	cheapUtilityLegs: false,
-	// Off: the workflow legs run in their own block.
-	workflowLegs: false,
-	orchestrationLegs: false,
-	contributionLegs: false,
-	// Off: the accounting legs and consumers run in their own block.
-	accountingLegs: false,
-	accountingConsumers: false,
-	// Off: the negative policy legs run in their own block.
-	policyLegs: false,
-	crossProviderLegs: false,
-};
+const ALL_CAPS: HarnessCapabilities = createHarnessCapabilities();
 /** A secret-shaped value the shared redactor recognizes; synthetic, never a credential. */
 const FAKE_TOKEN = `ghp_${'A1b2C3d4E5'.repeat(4).slice(0, 36)}`;
 let runSeq = 0;
@@ -646,38 +626,11 @@ const runId = () => `gt1-11-09-${process.pid}-${++runSeq}`;
 
 /** Every admission input present except an audited isolation boundary. */
 function liveConfig(patch: Partial<QualificationConfig> = {}): QualificationConfig {
-	return {
-		...defaultConfigFromRunState({}),
-		authorizationReference: 'auth:gt1-11-09-synthetic',
-		expiresAt: new Date(NOW.getTime() + 3600_000).toISOString(),
-		credentialReferences: [
-			{ provider: 'grok', account: 'A', kind: 'secret-name', name: 'GROK_QUAL_ACCOUNT_A' },
-			{ provider: 'grok', account: 'B', kind: 'secret-name', name: 'GROK_QUAL_ACCOUNT_B' },
-		],
-		allowedRoots: [`${RUNS_ROOT}/gt1-11-09`],
-		allowedEndpoints: ['https://api.x.ai'],
-		allowedSshTargets: ['qual-host'],
-		allowedModels: ['claude-haiku-4-5'],
+	return createQualificationConfig({
 		binary: { path: 'bin/grok-absent', sha256: 'a'.repeat(64), version: '0.0.0-synthetic' },
-		autoUpdateDisabled: true,
-		isolationReceipt: 'isolation:synthetic',
 		discovery: { authorizationReference: 'discovery:synthetic', operations: ['acp-initialize'] },
-		spendGuarantee: { kind: 'worst-case-reservation', reference: 'reservation:synthetic' },
-		spendBounds: {
-			perCall: { inputTokens: 1000, outputTokens: 500, cacheReadTokens: 0, cacheCreationTokens: 0 },
-			perTurnCalls: { modelRounds: 2, children: 1, retries: 1, sideModels: 0, compaction: 0 },
-			sideModels: [],
-		},
-		limits: {
-			budgetUsd: 10,
-			maxCalls: 40,
-			maxTurns: 8,
-			maxWallClockSeconds: 600,
-			perCase: { budgetUsd: 2, maxCalls: 20, maxTurns: 2, maxWallClockSeconds: 120 },
-			cleanupSeconds: 5,
-		},
 		...patch,
-	};
+	});
 }
 
 describe('qualification harness', () => {
@@ -958,53 +911,36 @@ describe('qualification harness', () => {
 	 * no child process and no network contact before admission.
 	 */
 	describe('isolation preflight rejection', () => {
-		const REL = `${RUNS_ROOT}/gt1-11-09a-${process.pid}`;
-		const ROOT = path.join(WORKSPACE, REL);
-		const BIN = path.join(ROOT, 'bin', 'grok');
-		/** The harness operator's home: outside every owned root, never created. */
-		const OPERATOR_HOME = path.join(os.tmpdir(), `gt1-11-09a-operator-${process.pid}`);
+		const { REL, ROOT, BIN, OPERATOR_HOME } = createStandInPaths('gt1-11-09a');
 		let binSha = '';
 
 		beforeAll(() => {
-			for (const d of ['home', 'grok-a', 'grok-b', 'auth', 'bin', path.join('cache', 'tmp')])
-				fs.mkdirSync(path.join(ROOT, d), { recursive: true });
-			fs.writeFileSync(BIN, '#!/bin/sh\nexit 0\n');
-			fs.chmodSync(BIN, 0o555);
-			binSha = createHash('sha256').update(fs.readFileSync(BIN)).digest('hex');
+			setupStandInWorkspace(ROOT, [
+				'home',
+				'grok-a',
+				'grok-b',
+				'auth',
+				'bin',
+				path.join('cache', 'tmp'),
+			]);
+			binSha = writeExecutableStandIn(BIN, '#!/bin/sh\nexit 0\n');
 			fs.writeFileSync(path.join(ROOT, 'auth', 'a.json'), '{}');
 			fs.writeFileSync(path.join(ROOT, 'auth', 'b.json'), '{}');
 		});
 		afterAll(() => {
-			if (fs.existsSync(BIN)) fs.chmodSync(BIN, 0o755);
-			fs.rmSync(ROOT, { recursive: true, force: true });
+			cleanupStandInWorkspace(ROOT, [BIN]);
 		});
 		beforeEach(() => {
 			spawnSpies.forEach((s) => s.mockClear());
 		});
 
-		const isolation = (): IsolationDeclaration => ({
-			boundary: {
-				kind: 'disposable-os-account',
-				reference: 'boundary:synthetic',
-				actualHome: `${REL}/home`,
-				productionHomeMounted: false,
-				operatorCredentialsReadable: false,
-			},
-			accountRoots: { A: `${REL}/grok-a`, B: `${REL}/grok-b` },
-			remoteRoots: { 'qual-host': { root: '/srv/grok-qual', binarySha256: binSha } },
-			policy: {
-				systemPolicyInspected: true,
-				managedPolicy: 'absent',
-				requiredPolicyCompatible: true,
-			},
-			resources: { hooks: 'empty', mcp: 'empty', plugins: 'synthetic-owned', envrc: 'disabled' },
-			egress: {
-				kind: 'operation-aware',
-				reference: 'egress:synthetic',
-				suppression: { update: 'flags-only', telemetry: 'flags-only', backgroundUpload: 'unknown' },
-			},
-			path: ['/usr/bin', '/bin', path.join(ROOT, 'bin')],
-		});
+		const isolation = (): IsolationDeclaration =>
+			createSyntheticIsolation(REL, {
+				root: ROOT,
+				includeBinInPath: true,
+				remoteRoots: { 'qual-host': { root: '/srv/grok-qual', binarySha256: binSha } },
+				resources: { plugins: 'synthetic-owned' },
+			});
 		/** A complete synthetic declaration: every preflight input present and owned. */
 		const full = (): QualificationConfig & { isolation: IsolationDeclaration } => ({
 			...liveConfig({
@@ -1022,7 +958,6 @@ describe('qualification harness', () => {
 			isolation: isolation(),
 		});
 		const caseOf = (id: string) => expandCases(FAMILIES, [id])[0];
-		const ids = (r: { reasons: Array<{ id: string }> }) => r.reasons.map((x) => x.id);
 		const pf = (
 			c: string | QualificationCase,
 			cfg: QualificationConfig = full(),
@@ -1059,8 +994,7 @@ describe('qualification harness', () => {
 			// The spies are live (the cleanup suite's own spawn goes through one).
 			expect(spawnSpies).toHaveLength(7);
 			expect(vi.isMockFunction(spawn)).toBe(true);
-			for (const s of spawnSpies) expect(s).not.toHaveBeenCalled();
-			expect(fetchSpy).not.toHaveBeenCalled();
+			assertNoSpawns(spawnSpies, { fetchSpy });
 		};
 
 		it('a complete synthetic declaration passes, with offline, discovery and paid admission kept apart', () => {
@@ -1670,11 +1604,7 @@ describe('qualification harness', () => {
 	 * file, argv and env the harness handed the OS.
 	 */
 	describe.skipIf(process.platform === 'win32')('offline-inspection leg', () => {
-		const REL = `${RUNS_ROOT}/gt1-11-10b-${process.pid}`;
-		const ROOT = path.join(WORKSPACE, REL);
-		const BIN = path.join(ROOT, 'bin', 'grok');
-		const LOG = path.join(ROOT, 'log');
-		const OPERATOR_HOME = path.join(os.tmpdir(), `gt1-11-10b-operator-${process.pid}`);
+		const { REL, ROOT, BIN, LOG_DIR: LOG, OPERATOR_HOME } = createStandInPaths('gt1-11-10b');
 		const OFFLINE_CAPS: HarnessCapabilities = { ...HARNESS_CAPABILITIES };
 		type Mode = 'ok' | 'sleep' | 'big' | 'fail' | 'mutate' | 'noversion';
 		const BODY: Record<Mode, string> = {
@@ -1689,10 +1619,8 @@ describe('qualification harness', () => {
 		};
 		/** Write the stand-in for one mode (read-only, like a pinned install) and return its sha256. */
 		const standIn = (mode: Mode): string => {
-			if (fs.existsSync(BIN)) fs.chmodSync(BIN, 0o755);
-			fs.rmSync(LOG, { recursive: true, force: true });
-			fs.mkdirSync(LOG, { recursive: true });
-			fs.writeFileSync(
+			resetDirs(ROOT, ['log']);
+			return writeExecutableStandIn(
 				BIN,
 				[
 					'#!/bin/sh',
@@ -1705,8 +1633,6 @@ describe('qualification harness', () => {
 					'',
 				].join('\n')
 			);
-			fs.chmodSync(BIN, 0o555);
-			return createHash('sha256').update(fs.readFileSync(BIN)).digest('hex');
 		};
 		const logged = (p: string, kind: 'argv' | 'env' | 'pid') => {
 			const file = path.join(LOG, `${p}.${kind}`);
@@ -1722,41 +1648,12 @@ describe('qualification harness', () => {
 			binary: { path: `${REL}/bin/grok`, sha256: sha, version },
 			autoUpdateDisabled: true,
 			isolationReceipt: 'isolation:synthetic',
-			isolation: {
-				boundary: {
-					kind: 'disposable-os-account' as const,
-					reference: 'boundary:synthetic',
-					actualHome: `${REL}/home`,
-					productionHomeMounted: false,
-					operatorCredentialsReadable: false,
-				},
+			isolation: createSyntheticIsolation(REL, {
 				accountRoots: { A: `${REL}/grok-a` },
-				remoteRoots: {},
-				policy: {
-					systemPolicyInspected: true,
-					managedPolicy: 'absent' as const,
-					requiredPolicyCompatible: true,
-				},
-				resources: {
-					hooks: 'empty' as const,
-					mcp: 'empty' as const,
-					plugins: 'empty' as const,
-					envrc: 'disabled' as const,
-				},
-				egress: {
-					kind: 'deny-all' as const,
-					reference: 'egress:synthetic',
-					suppression: {
-						update: 'flags-only' as const,
-						telemetry: 'verified' as const,
-						backgroundUpload: 'verified' as const,
-					},
-				},
-				path: ['/usr/bin', '/bin'],
-			} satisfies IsolationDeclaration,
+				egress: 'deny-all',
+			}),
 		});
 		const caseOf = (id: string) => expandCases(FAMILIES, [id])[0];
-		const ids = (r: { reasons: Array<{ id: string }> }) => r.reasons.map((x) => x.id);
 		const leg = (cfg: QualificationConfig, caps = OFFLINE_CAPS, id = 'E02:acp-stdio:local') =>
 			runOfflineLeg(caseOf(id), cfg, validateConfig(cfg, WORKSPACE), caps, {
 				workspace: WORKSPACE,
@@ -1776,18 +1673,13 @@ describe('qualification harness', () => {
 				capabilities: caps,
 			});
 		const spawnCalls = () => spawnSpies[0].mock.calls as unknown as Array<[string, string[], any]>;
-		const expectNoSpawn = () => {
-			for (const s of spawnSpies) expect(s).not.toHaveBeenCalled();
-			expect(fetchSpy).not.toHaveBeenCalled();
-		};
+		const expectNoSpawn = () => assertNoSpawns(spawnSpies, { fetchSpy });
 
 		beforeAll(() => {
-			for (const d of ['home', 'grok-a', 'bin', 'log'])
-				fs.mkdirSync(path.join(ROOT, d), { recursive: true });
+			setupStandInWorkspace(ROOT, ['home', 'grok-a', 'bin', 'log']);
 		});
 		afterAll(() => {
-			if (fs.existsSync(BIN)) fs.chmodSync(BIN, 0o755);
-			fs.rmSync(ROOT, { recursive: true, force: true });
+			cleanupStandInWorkspace(ROOT, [BIN]);
 		});
 		beforeEach(() => {
 			spawnSpies.forEach((s) => s.mockClear());
@@ -1849,29 +1741,20 @@ describe('qualification harness', () => {
 			expect(cfg.credentialReferences).toEqual([]);
 			expect(cfg.allowedEndpoints).toEqual([]);
 			expect(cfg.discovery).toEqual({ authorizationReference: null, operations: [] });
-			const saved = { xai: process.env.XAI_API_KEY, auth: process.env.GROK_AUTH_PATH };
-			process.env.XAI_API_KEY = 'SENTINEL-AMBIENT-XAI';
-			process.env.GROK_AUTH_PATH = '/SENTINEL/auth.json';
-			let receipt: Awaited<ReturnType<typeof runQualification>>['receipt'];
-			try {
-				({ receipt } = await runQualification({
-					workspace: WORKSPACE,
-					runState: RUN_STATE,
-					config: cfg,
-					selectedCases: ['E02:acp-stdio:local'],
-					capabilities: OFFLINE_CAPS,
-					now: clock,
-					runId: runId(),
-					operatorHome: OPERATOR_HOME,
-				}));
-			} finally {
-				for (const [k, v] of [
-					['XAI_API_KEY', saved.xai],
-					['GROK_AUTH_PATH', saved.auth],
-				] as const)
-					if (v === undefined) delete process.env[k];
-					else process.env[k] = v;
-			}
+			const { receipt } = await withEnvVars(
+				{ XAI_API_KEY: 'SENTINEL-AMBIENT-XAI', GROK_AUTH_PATH: '/SENTINEL/auth.json' },
+				() =>
+					runQualification({
+						workspace: WORKSPACE,
+						runState: RUN_STATE,
+						config: cfg,
+						selectedCases: ['E02:acp-stdio:local'],
+						capabilities: OFFLINE_CAPS,
+						now: clock,
+						runId: runId(),
+						operatorHome: OPERATOR_HOME,
+					})
+			);
 			const [c] = receipt.cases;
 			// Two separate entries: the offline leg ran, the discovery leg did not.
 			expect(c.offlineLeg).toMatchObject({
@@ -2163,14 +2046,7 @@ describe('qualification harness', () => {
 	});
 
 	describe.skipIf(process.platform === 'win32')('paid executor', () => {
-		const REL = `${RUNS_ROOT}/gt1-11-11p2-${process.pid}`;
-		const ROOT = path.join(WORKSPACE, REL);
-		const BIN = path.join(ROOT, 'bin', 'grok');
-		const LOG = path.join(ROOT, 'log');
-		const OPERATOR_HOME = path.join(os.tmpdir(), `gt1-11-11p2-operator-${process.pid}`);
-		const MODEL = 'claude-haiku-4-5';
-		/** Synthetic secret values the injected resolver hands out; never a credential. */
-		const SECRET = (name: string) => `synthetic-xai-${name}-value`;
+		const { REL, ROOT, BIN, LOG_DIR: LOG, OPERATOR_HOME } = createStandInPaths('gt1-11-11p2');
 		type Mode =
 			| 'ok'
 			| 'sleep'
@@ -2188,95 +2064,68 @@ describe('qualification harness', () => {
 		 * as CommonJS or ESM alike.
 		 */
 		const standIn = (mode: Mode): string => {
-			if (fs.existsSync(BIN)) fs.chmodSync(BIN, 0o755);
-			fs.rmSync(LOG, { recursive: true, force: true });
-			fs.mkdirSync(LOG, { recursive: true });
-			const src = [
-				`#!${process.execPath}`,
-				"const fs = process.getBuiltinModule('fs');",
-				`const MODE = ${JSON.stringify(mode)};`,
-				`const LOG = ${JSON.stringify(LOG)};`,
-				'const self = process.argv[1];',
-				'const argv = process.argv.slice(2);',
-				"const acp = argv[0] === 'agent' && argv[1] === 'stdio';",
-				'fs.writeFileSync(`${LOG}/${process.pid}.json`, JSON.stringify({ argv, env: process.env, acp }));',
-				"const tokenOf = (s) => (String(s).match(/QUALIFY-[A-Z0-9]+-T[0-9]+-OK/) || [''])[0];",
-				"const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');",
-				'const at = (f) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : null; };',
-				// Native history under the owned account home, laid out as the Grok session store reads it.
-				'const keep = (sid, text) => { const d = `${process.env.GROK_HOME}/sessions/synthetic-cwd/${sid}`; fs.mkdirSync(d, { recursive: true }); fs.appendFileSync(`${d}/chat_history.jsonl`, JSON.stringify({ type: "user", text }) + "\\n"); };',
-				'if (!acp) {',
-				"  if (MODE === 'sleep') setTimeout(() => {}, 30000);",
-				'  else {',
-				"    if (MODE === 'mutate') { fs.chmodSync(self, 0o755); fs.appendFileSync(self, '\\n// changed\\n'); }",
-				"    if (MODE === 'chmod') fs.chmodSync(self, 0o755);",
-				"    if (MODE === 'vanish') fs.unlinkSync(self);",
-				"    const model = at('-m');",
-				"    out({ type: 'text', data: tokenOf(at('-p')) });",
-				'    const end = {',
-				"      type: 'end', stopReason: 'end_turn', requestId: 'req-synthetic',",
-				"      sessionId: at('--resume') || 'gt1-11-11p2-native-session',",
-				'      usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, reasoning_tokens: 0 },',
-				'      modelUsage: { [model]: { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.001 } },',
-				'    };',
-				"    if (MODE !== 'nocost') end.total_cost_usd = 0.001;",
-				"    keep(end.sessionId, at('-p'));",
-				'    out(end);',
-				// Past the output cap it keeps running, so only the cap can stop it in time.
-				"    if (MODE === 'big') { process.stdout.write('x'.repeat(1200000)); setTimeout(() => {}, 30000); }",
-				'  }',
-				'} else {',
-				"  const sid = 'gt1-11-11p2-acp-session';",
-				"  let buf = '';",
-				"  const reply = (id, result) => out({ jsonrpc: '2.0', id, result });",
-				'  const handle = (m) => {',
-				"    if (m.method === 'initialize') reply(m.id, { protocolVersion: 1 });",
-				"    else if (m.method === 'session/new')",
-				"      reply(m.id, { sessionId: sid, models: { currentModelId: MODE === 'wrongmodel' ? 'other-model' : m.params._meta.modelId } });",
-				"    else if (m.method === 'session/prompt') {",
-				"      fs.appendFileSync(`${LOG}/prompts`, '1\\n');",
-				'      keep(sid, m.params.prompt[0].text);',
-				"      if (MODE === 'sleep') return;",
-				"      out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: tokenOf(m.params.prompt[0].text) } } } });",
-				// The prompt settles with its usage (ticks: 10000000 is 0.001 USD); nocost carries no charge, nousage nothing.
-				'      const usage = { inputTokens: 10, outputTokens: 5, cachedReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0 };',
-				"      if (MODE !== 'nocost') usage.costUsdTicks = '10000000';",
-				"      reply(m.id, MODE === 'nousage' ? { stopReason: 'end_turn' } : { stopReason: 'end_turn', _meta: { usage } });",
-				"    } else if (m.id !== undefined) out({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } });",
-				'  };',
-				"  process.stdin.on('data', (d) => {",
-				'    buf += d;',
-				'    let k;',
-				"    while ((k = buf.indexOf('\\n')) >= 0) {",
-				'      const line = buf.slice(0, k);',
-				'      buf = buf.slice(k + 1);',
-				'      if (line.trim()) handle(JSON.parse(line));',
-				'    }',
-				'  });',
-				"  process.stdin.on('end', () => process.exit(0));",
-				'}',
-				'',
-			].join('\n');
-			fs.writeFileSync(BIN, src);
-			fs.chmodSync(BIN, 0o555);
-			return createHash('sha256').update(fs.readFileSync(BIN)).digest('hex');
+			resetDirs(ROOT, ['log']);
+			return writeExecutableStandIn(
+				BIN,
+				buildStandInGrokScript({
+					builtins: ['fs'],
+					body: [
+						`const MODE = ${JSON.stringify(mode)};`,
+						`const LOG = ${JSON.stringify(LOG)};`,
+						'const self = process.argv[1];',
+						"const acp = argv[0] === 'agent' && argv[1] === 'stdio';",
+						'fs.writeFileSync(`${LOG}/${process.pid}.json`, JSON.stringify({ argv, env: process.env, acp }));',
+						"const tokenOf = (s) => (String(s).match(/QUALIFY-[A-Z0-9]+-T[0-9]+-OK/) || [''])[0];",
+						// Native history under the owned account home, laid out as the Grok session store reads it.
+						'const keep = (sid, text) => { const d = `${process.env.GROK_HOME}/sessions/synthetic-cwd/${sid}`; fs.mkdirSync(d, { recursive: true }); fs.appendFileSync(`${d}/chat_history.jsonl`, JSON.stringify({ type: "user", text }) + "\\n"); };',
+						'if (!acp) {',
+						"  if (MODE === 'sleep') setTimeout(() => {}, 30000);",
+						'  else {',
+						"    if (MODE === 'mutate') { fs.chmodSync(self, 0o755); fs.appendFileSync(self, '\\n// changed\\n'); }",
+						"    if (MODE === 'chmod') fs.chmodSync(self, 0o755);",
+						"    if (MODE === 'vanish') fs.unlinkSync(self);",
+						"    const model = at('-m');",
+						"    out({ type: 'text', data: tokenOf(at('-p')) });",
+						'    const end = {',
+						"      type: 'end', stopReason: 'end_turn', requestId: 'req-synthetic',",
+						"      sessionId: at('--resume') || 'gt1-11-11p2-native-session',",
+						'      usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, reasoning_tokens: 0 },',
+						'      modelUsage: { [model]: { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.001 } },',
+						'    };',
+						"    if (MODE !== 'nocost') end.total_cost_usd = 0.001;",
+						"    keep(end.sessionId, at('-p'));",
+						'    out(end);',
+						// Past the output cap it keeps running, so only the cap can stop it in time.
+						"    if (MODE === 'big') { process.stdout.write('x'.repeat(1200000)); setTimeout(() => {}, 30000); }",
+						'  }',
+						'} else {',
+						"  const sid = 'gt1-11-11p2-acp-session';",
+						"  let buf = '';",
+						"  const reply = (id, result) => out({ jsonrpc: '2.0', id, result });",
+						'  const handle = (m) => {',
+						"    if (m.method === 'initialize') reply(m.id, { protocolVersion: 1 });",
+						"    else if (m.method === 'session/new')",
+						"      reply(m.id, { sessionId: sid, models: { currentModelId: MODE === 'wrongmodel' ? 'other-model' : m.params._meta.modelId } });",
+						"    else if (m.method === 'session/prompt') {",
+						"      fs.appendFileSync(`${LOG}/prompts`, '1\\n');",
+						'      keep(sid, m.params.prompt[0].text);',
+						"      if (MODE === 'sleep') return;",
+						"      out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: tokenOf(m.params.prompt[0].text) } } } });",
+						// The prompt settles with its usage (ticks: 10000000 is 0.001 USD); nocost carries no charge, nousage nothing.
+						'      const usage = { inputTokens: 10, outputTokens: 5, cachedReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0 };',
+						"      if (MODE !== 'nocost') usage.costUsdTicks = '10000000';",
+						"      reply(m.id, MODE === 'nousage' ? { stopReason: 'end_turn' } : { stopReason: 'end_turn', _meta: { usage } });",
+						"    } else if (m.id !== undefined) out({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } });",
+						'  };',
+						...ACP_STDIN_LOOP_LINES.map((l) => `  ${l}`),
+						'}',
+					],
+				})
+			);
 		};
 		/** What each stand-in process recorded, in start order. */
-		const runs = (): Array<{
-			argv: string[];
-			env: Record<string, string>;
-			acp: boolean;
-			pid: number;
-		}> =>
-			fs
-				.readdirSync(LOG)
-				.filter((f) => /^\d+\.json$/.test(f))
-				.map((f) => ({
-					...JSON.parse(fs.readFileSync(path.join(LOG, f), 'utf8')),
-					pid: Number(f.slice(0, -5)),
-					at: fs.statSync(path.join(LOG, f)).mtimeMs,
-				}))
-				.sort((a, b) => a.at - b.at);
+		const runs = () =>
+			readPidJsonLogs<{ argv: string[]; env: Record<string, string>; acp: boolean }>(LOG);
 		const prompts = () => {
 			const file = path.join(LOG, 'prompts');
 			return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').length : 0;
@@ -2285,68 +2134,30 @@ describe('qualification harness', () => {
 		const paidConfig = (
 			sha: string,
 			refs: 'secret' | 'file' = 'secret'
-		): QualificationConfig & { isolation: IsolationDeclaration } => ({
-			...liveConfig({
-				credentialReferences:
-					refs === 'secret'
-						? [
-								{
-									provider: 'grok',
-									account: 'A',
-									kind: 'secret-name',
-									name: 'GROK_QUAL_ACCOUNT_A',
-								},
-								{
-									provider: 'grok',
-									account: 'B',
-									kind: 'secret-name',
-									name: 'GROK_QUAL_ACCOUNT_B',
-								},
-							]
-						: [
-								{ provider: 'grok', account: 'A', kind: 'file', path: `${REL}/auth/a.json` },
-								{ provider: 'grok', account: 'B', kind: 'file', path: `${REL}/auth/b.json` },
-							],
-				allowedRoots: [REL],
-				allowedModels: [MODEL],
-				binary: { path: `${REL}/bin/grok`, sha256: sha, version: '0.0.0-synthetic' },
-			}),
-			isolation: {
-				boundary: {
-					kind: 'disposable-os-account',
-					reference: 'boundary:synthetic',
-					actualHome: `${REL}/home`,
-					productionHomeMounted: false,
-					operatorCredentialsReadable: false,
+		): QualificationConfig & { isolation: IsolationDeclaration } =>
+			createRunScopedConfig({
+				rel: REL,
+				root: ROOT,
+				sha,
+				base: liveConfig(),
+				isolation: {
+					remoteRoots: { 'qual-host': { root: '/srv/grok-qual', binarySha256: sha } },
+					resources: { plugins: 'synthetic-owned' },
 				},
-				accountRoots: { A: `${REL}/grok-a`, B: `${REL}/grok-b` },
-				remoteRoots: { 'qual-host': { root: '/srv/grok-qual', binarySha256: sha } },
-				policy: {
-					systemPolicyInspected: true,
-					managedPolicy: 'absent',
-					requiredPolicyCompatible: true,
-				},
-				resources: { hooks: 'empty', mcp: 'empty', plugins: 'synthetic-owned', envrc: 'disabled' },
-				egress: {
-					kind: 'operation-aware',
-					reference: 'egress:synthetic',
-					suppression: {
-						update: 'flags-only',
-						telemetry: 'flags-only',
-						backgroundUpload: 'unknown',
-					},
-				},
-				path: ['/usr/bin', '/bin', path.join(ROOT, 'bin')],
-			},
-		});
+				patch:
+					refs === 'file'
+						? {
+								credentialReferences: [
+									{ provider: 'grok', account: 'A', kind: 'file', path: `${REL}/auth/a.json` },
+									{ provider: 'grok', account: 'B', kind: 'file', path: `${REL}/auth/b.json` },
+								],
+							}
+						: undefined,
+			});
 		const caseOf = (id: string) => expandCases(FAMILIES, [id])[0];
-		const ids = (r: { reasons: Array<{ id: string }> }) => r.reasons.map((x) => x.id);
 		let ledgerSeq = 0;
-		const ledgerFor = (cfg: QualificationConfig, ...cases: string[]) => {
-			const ledger = createBudgetLedger(cfg, `gt1-11-11p2-${process.pid}-${++ledgerSeq}`, NOW);
-			ledger.authorizedCaseIds.push(...cases);
-			return ledger;
-		};
+		const ledgerFor = (cfg: QualificationConfig, ...cases: string[]) =>
+			createTestLedger(createBudgetLedger, cfg, cases, `gt1-11-11p2-${process.pid}-${++ledgerSeq}`);
 		const execute = async (
 			id: string,
 			cfg: QualificationConfig,
@@ -2358,46 +2169,33 @@ describe('qualification harness', () => {
 				capabilities?: HarnessCapabilities;
 				c?: QualificationCase;
 			} = {}
-		) => {
-			const ledger = opts.ledger ?? ledgerFor(cfg, id);
-			const lifetime = createCaseLifetime(1);
-			const legs = await executePaidCase(opts.c ?? caseOf(id), cfg, {
-				workspace: WORKSPACE,
+		) =>
+			runPaidCaseForTest(opts.c ?? caseOf(id), cfg, {
 				operatorHome: OPERATOR_HOME,
-				ledger,
-				lifetime,
-				problems: validateConfig(cfg, WORKSPACE),
+				ledger: opts.ledger ?? ledgerFor(cfg, id),
 				capabilities: opts.capabilities ?? ALL_CAPS,
 				now: opts.now ?? clock,
 				turnTimeoutMs: opts.turnTimeoutMs,
 				resolveSecret: opts.resolveSecret ?? SECRET,
 			});
-			const cleanup = await lifetime.cleanup();
-			return { legs, ledger, cleanup };
-		};
 		const spawnCalls = () => spawnSpies[0].mock.calls as unknown as Array<[string, string[], any]>;
-		const expectNoSpawn = () => {
-			for (const s of spawnSpies) expect(s).not.toHaveBeenCalled();
-			expect(fetchSpy).not.toHaveBeenCalled();
-		};
-		const alive = (pid: number) => {
-			try {
-				process.kill(pid, 0);
-				return true;
-			} catch {
-				return false;
-			}
-		};
+		const expectNoSpawn = () => assertNoSpawns(spawnSpies, { fetchSpy });
 
 		beforeAll(() => {
-			for (const d of ['home', 'grok-a', 'grok-b', 'auth', 'bin', 'log', path.join('cache', 'tmp')])
-				fs.mkdirSync(path.join(ROOT, d), { recursive: true });
+			setupStandInWorkspace(ROOT, [
+				'home',
+				'grok-a',
+				'grok-b',
+				'auth',
+				'bin',
+				'log',
+				path.join('cache', 'tmp'),
+			]);
 			fs.writeFileSync(path.join(ROOT, 'auth', 'a.json'), '{}');
 			fs.writeFileSync(path.join(ROOT, 'auth', 'b.json'), '{}');
 		});
 		afterAll(() => {
-			if (fs.existsSync(BIN)) fs.chmodSync(BIN, 0o755);
-			fs.rmSync(ROOT, { recursive: true, force: true });
+			cleanupStandInWorkspace(ROOT, [BIN]);
 		});
 		beforeEach(() => {
 			spawnSpies.forEach((s) => s.mockClear());
@@ -3023,18 +2821,16 @@ describe('qualification harness', () => {
 		});
 	});
 	describe.skipIf(process.platform === 'win32')('discovery, identity and SSH legs', () => {
-		const REL = `${RUNS_ROOT}/gt1-11-11a4-${process.pid}`;
-		const ROOT = path.join(WORKSPACE, REL);
-		const BIN = path.join(ROOT, 'bin', 'grok');
-		const LOG = path.join(ROOT, 'log');
-		/** The stand-in reads its mode from here, so its bytes (and the pin) are the same in every mode. */
-		const MODE_FILE = path.join(ROOT, 'mode');
-		const OPERATOR_HOME = path.join(os.tmpdir(), `gt1-11-11a4-operator-${process.pid}`);
+		const {
+			REL,
+			ROOT,
+			BIN,
+			LOG_DIR: LOG,
+			MODE_FILE,
+			OPERATOR_HOME,
+		} = createStandInPaths('gt1-11-11a4');
 		/** A directory outside every owned root, standing for another install on the machine. */
 		const ELSEWHERE = path.join(os.tmpdir(), `gt1-11-11a4-elsewhere-${process.pid}`);
-		const MODEL = 'claude-haiku-4-5';
-		/** Synthetic secret values the injected resolver hands out; never a credential. */
-		const SECRET = (name: string) => `synthetic-xai-${name}-value`;
 		type Mode =
 			| 'ok'
 			| 'badkey'
@@ -3053,84 +2849,69 @@ describe('qualification harness', () => {
 		 */
 		const standIn = (mode: Mode): string => {
 			fs.writeFileSync(MODE_FILE, mode);
-			if (fs.existsSync(BIN)) fs.chmodSync(BIN, 0o755);
-			fs.rmSync(LOG, { recursive: true, force: true });
-			fs.mkdirSync(LOG, { recursive: true });
-			const src = [
-				`#!${process.execPath}`,
-				"const fs = process.getBuiltinModule('fs');",
-				`const MODE = fs.readFileSync(${JSON.stringify(MODE_FILE)}, 'utf8').trim();`,
-				`const LOG = ${JSON.stringify(LOG)};`,
-				'const argv = process.argv.slice(2);',
-				"const acp = argv[0] === 'agent' && argv[1] === 'stdio';",
-				'fs.writeFileSync(`${LOG}/${process.pid}.json`, JSON.stringify({ argv, env: process.env, acp }));',
-				"const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');",
-				"const log = (name, s) => fs.appendFileSync(`${LOG}/${name}`, s + '\\n');",
-				'const at = (f) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : null; };',
-				"const tokenOf = (s) => (String(s).match(/QUALIFY-[A-Z0-9]+-T[0-9]+-OK/) || [''])[0];",
-				'const keep = (sid, text) => { const d = `${process.env.GROK_HOME}/sessions/synthetic-cwd/${sid}`; fs.mkdirSync(d, { recursive: true }); fs.appendFileSync(`${d}/chat_history.jsonl`, JSON.stringify({ type: "user", text }) + "\\n"); };',
-				"const fail = (line) => { process.stderr.write(line + '\\n'); process.exit(1); };",
-				'if (!acp) {',
-				"  if (MODE === 'badkey') fail('Error: invalid API key');",
-				"  if (MODE === 'denied') fail('Error: HTTP 403 model not allowed for this team');",
-				"  if (MODE === 'notlogged') fail('Error: not logged in. Run grok login or set XAI_API_KEY');",
-				"  if (argv[0] === 'models') { process.stdout.write('grok-4.5 (default)\\ngrok-composer-2.5-fast\\n'); process.exit(0); }",
-				"  log('prompts', 'native');",
-				"  const sid = 'gt1-11-11a4-colliding';",
-				"  keep(sid, at('-p'));",
-				"  if (MODE === 'stray' && process.env.GROK_HOME.endsWith('grok-a')) keep('gt1-11-11a4-stray', 'x');",
-				"  out({ type: 'text', data: tokenOf(at('-p')) });",
-				"  const effort = MODE === 'loweffort' ? 'low' : at('--reasoning-effort');",
-				'  const end = {',
-				"    type: 'end', stopReason: 'end_turn', requestId: 'req-synthetic', sessionId: sid, total_cost_usd: 0.001,",
-				'    usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, reasoning_tokens: 0 },',
-				"    modelUsage: { [at('-m')]: { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.001 } },",
-				'  };',
-				'  if (effort) end.reasoning_effort = effort;',
-				'  out(end);',
-				'} else {',
-				"  const sid = 'gt1-11-11a4-acp';",
-				"  let effort = 'medium';",
-				"  const menu = () => [{ id: 'reasoning_effort', type: 'select', currentValue: effort, options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }];",
-				"  let buf = '';",
-				"  const reply = (id, result) => out({ jsonrpc: '2.0', id, result });",
-				'  const handle = (m) => {',
-				"    log('methods', m.method);",
-				"    if (m.method === 'initialize') reply(m.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });",
-				"    else if (m.method === 'session/new') {",
-				"      if (MODE === 'authreq') return out({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'auth required' } });",
-				"      reply(m.id, { sessionId: sid, models: { currentModelId: (m.params._meta && m.params._meta.modelId) || 'grok-4.5', availableModels: [{ modelId: 'grok-4.5', name: 'Grok 4.5', _meta: { contextWindow: 256000 } }] }, configOptions: menu() });",
-				"    } else if (m.method === 'session/set_config_option') {",
-				"      if (MODE !== 'ignoreeffort') effort = m.params.value;",
-				'      reply(m.id, { configOptions: menu() });',
-				"    } else if (m.method === 'session/prompt') {",
-				"      log('prompts', 'acp');",
-				'      keep(sid, m.params.prompt[0].text);',
-				"      out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: tokenOf(m.params.prompt[0].text) } } } });",
-				"      reply(m.id, { stopReason: 'end_turn', _meta: { usage: { inputTokens: 10, outputTokens: 5, cachedReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0, costUsdTicks: '10000000' } } });",
-				"    } else if (m.id !== undefined) out({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } });",
-				'  };',
-				"  process.stdin.on('data', (d) => { buf += d; let k; while ((k = buf.indexOf('\\n')) >= 0) { const line = buf.slice(0, k); buf = buf.slice(k + 1); if (line.trim()) handle(JSON.parse(line)); } });",
-				"  process.stdin.on('end', () => process.exit(0));",
-				'}',
-				'',
-			].join('\n');
-			fs.writeFileSync(BIN, src);
-			fs.chmodSync(BIN, 0o555);
-			return createHash('sha256').update(fs.readFileSync(BIN)).digest('hex');
+			resetDirs(ROOT, ['log']);
+			return writeExecutableStandIn(
+				BIN,
+				buildStandInGrokScript({
+					builtins: ['fs'],
+					modeFile: MODE_FILE,
+					body: [
+						`const LOG = ${JSON.stringify(LOG)};`,
+						"const acp = argv[0] === 'agent' && argv[1] === 'stdio';",
+						'fs.writeFileSync(`${LOG}/${process.pid}.json`, JSON.stringify({ argv, env: process.env, acp }));',
+						"const log = (name, s) => fs.appendFileSync(`${LOG}/${name}`, s + '\\n');",
+						"const tokenOf = (s) => (String(s).match(/QUALIFY-[A-Z0-9]+-T[0-9]+-OK/) || [''])[0];",
+						'const keep = (sid, text) => { const d = `${process.env.GROK_HOME}/sessions/synthetic-cwd/${sid}`; fs.mkdirSync(d, { recursive: true }); fs.appendFileSync(`${d}/chat_history.jsonl`, JSON.stringify({ type: "user", text }) + "\\n"); };',
+						"const fail = (line) => { process.stderr.write(line + '\\n'); process.exit(1); };",
+						'if (!acp) {',
+						"  if (MODE === 'badkey') fail('Error: invalid API key');",
+						"  if (MODE === 'denied') fail('Error: HTTP 403 model not allowed for this team');",
+						"  if (MODE === 'notlogged') fail('Error: not logged in. Run grok login or set XAI_API_KEY');",
+						"  if (argv[0] === 'models') { process.stdout.write('grok-4.5 (default)\\ngrok-composer-2.5-fast\\n'); process.exit(0); }",
+						"  log('prompts', 'native');",
+						"  const sid = 'gt1-11-11a4-colliding';",
+						"  keep(sid, at('-p'));",
+						"  if (MODE === 'stray' && process.env.GROK_HOME.endsWith('grok-a')) keep('gt1-11-11a4-stray', 'x');",
+						"  out({ type: 'text', data: tokenOf(at('-p')) });",
+						"  const effort = MODE === 'loweffort' ? 'low' : at('--reasoning-effort');",
+						'  const end = {',
+						"    type: 'end', stopReason: 'end_turn', requestId: 'req-synthetic', sessionId: sid, total_cost_usd: 0.001,",
+						'    usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, reasoning_tokens: 0 },',
+						"    modelUsage: { [at('-m')]: { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.001 } },",
+						'  };',
+						'  if (effort) end.reasoning_effort = effort;',
+						'  out(end);',
+						'} else {',
+						"  const sid = 'gt1-11-11a4-acp';",
+						"  let effort = 'medium';",
+						"  const menu = () => [{ id: 'reasoning_effort', type: 'select', currentValue: effort, options: [{ value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }];",
+						"  let buf = '';",
+						"  const reply = (id, result) => out({ jsonrpc: '2.0', id, result });",
+						'  const handle = (m) => {',
+						"    log('methods', m.method);",
+						"    if (m.method === 'initialize') reply(m.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });",
+						"    else if (m.method === 'session/new') {",
+						"      if (MODE === 'authreq') return out({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'auth required' } });",
+						"      reply(m.id, { sessionId: sid, models: { currentModelId: (m.params._meta && m.params._meta.modelId) || 'grok-4.5', availableModels: [{ modelId: 'grok-4.5', name: 'Grok 4.5', _meta: { contextWindow: 256000 } }] }, configOptions: menu() });",
+						"    } else if (m.method === 'session/set_config_option') {",
+						"      if (MODE !== 'ignoreeffort') effort = m.params.value;",
+						'      reply(m.id, { configOptions: menu() });',
+						"    } else if (m.method === 'session/prompt') {",
+						"      log('prompts', 'acp');",
+						'      keep(sid, m.params.prompt[0].text);',
+						"      out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: tokenOf(m.params.prompt[0].text) } } } });",
+						"      reply(m.id, { stopReason: 'end_turn', _meta: { usage: { inputTokens: 10, outputTokens: 5, cachedReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0, costUsdTicks: '10000000' } } });",
+						"    } else if (m.id !== undefined) out({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } });",
+						'  };',
+						...ACP_STDIN_LOOP_LINES.map((l) => `  ${l}`),
+						'}',
+					],
+				})
+			);
 		};
 		/** What each stand-in process recorded, in start order. */
-		const runs = (): Array<{ argv: string[]; env: Record<string, string>; acp: boolean }> =>
-			fs.existsSync(LOG)
-				? fs
-						.readdirSync(LOG)
-						.filter((f) => /^\d+\.json$/.test(f))
-						.map((f) => ({
-							...JSON.parse(fs.readFileSync(path.join(LOG, f), 'utf8')),
-							at: fs.statSync(path.join(LOG, f)).mtimeMs,
-						}))
-						.sort((a, b) => a.at - b.at)
-				: [];
+		const runs = () =>
+			readPidJsonLogs<{ argv: string[]; env: Record<string, string>; acp: boolean }>(LOG);
 		const lines = (name: string) => {
 			const file = path.join(LOG, name);
 			return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n') : [];
@@ -3138,49 +2919,14 @@ describe('qualification harness', () => {
 		const isolation = (
 			sha: string,
 			egress: 'operation-aware' | 'deny-all' = 'operation-aware'
-		): IsolationDeclaration => ({
-			boundary: {
-				kind: 'disposable-os-account',
-				reference: 'boundary:synthetic',
-				actualHome: `${REL}/home`,
-				productionHomeMounted: false,
-				operatorCredentialsReadable: false,
-			},
-			accountRoots: { A: `${REL}/grok-a`, B: `${REL}/grok-b` },
-			remoteRoots: { 'qual-host': { root: path.join(ROOT, 'remote'), binarySha256: sha } },
-			policy: {
-				systemPolicyInspected: true,
-				managedPolicy: 'absent',
-				requiredPolicyCompatible: true,
-			},
-			resources: {
-				hooks: 'empty',
-				mcp: 'empty',
-				plugins: egress === 'deny-all' ? 'empty' : 'synthetic-owned',
-				envrc: 'disabled',
-			},
-			egress:
-				egress === 'deny-all'
-					? {
-							kind: 'deny-all',
-							reference: 'egress:synthetic',
-							suppression: {
-								update: 'flags-only',
-								telemetry: 'verified',
-								backgroundUpload: 'verified',
-							},
-						}
-					: {
-							kind: 'operation-aware',
-							reference: 'egress:synthetic',
-							suppression: {
-								update: 'flags-only',
-								telemetry: 'flags-only',
-								backgroundUpload: 'unknown',
-							},
-						},
-			path: ['/usr/bin', '/bin', path.join(ROOT, 'bin')],
-		});
+		): IsolationDeclaration =>
+			createSyntheticIsolation(REL, {
+				root: ROOT,
+				includeBinInPath: true,
+				remoteRoots: { 'qual-host': { root: path.join(ROOT, 'remote'), binarySha256: sha } },
+				resources: { plugins: egress === 'deny-all' ? 'empty' : 'synthetic-owned' },
+				egress,
+			});
 		/** A complete synthetic declaration over the stand-in: every admission and preflight input. */
 		const fullConfig = (
 			sha: string,
@@ -3199,18 +2945,13 @@ describe('qualification harness', () => {
 				discovery: { authorizationReference: 'discovery:synthetic', operations },
 			});
 		const caseOf = (id: string) => expandCases(FAMILIES, [id])[0];
-		const ids = (r: { reasons: Array<{ id: string }> }) => r.reasons.map((x) => x.id);
 		let ledgerSeq = 0;
-		const ledgerFor = (cfg: QualificationConfig, ...cases: string[]) => {
-			const ledger = createBudgetLedger(cfg, `gt1-11-11a4-${process.pid}-${++ledgerSeq}`, NOW);
-			ledger.authorizedCaseIds.push(...cases);
-			return ledger;
-		};
-		const DISCOVERY_CAPS: HarnessCapabilities = {
-			...ALL_CAPS,
+		const ledgerFor = (cfg: QualificationConfig, ...cases: string[]) =>
+			createTestLedger(createBudgetLedger, cfg, cases, `gt1-11-11a4-${process.pid}-${++ledgerSeq}`);
+		const DISCOVERY_CAPS: HarnessCapabilities = createHarnessCapabilities({
 			discoveryExecutor: true,
 			sshExecutor: true,
-		};
+		});
 		const discover = async (
 			id: string,
 			cfg: QualificationConfig,
@@ -3230,42 +2971,21 @@ describe('qualification harness', () => {
 			});
 			return { legs, ledger, cleanup: await lifetime.cleanup() };
 		};
-		const pay = async (id: string, cfg: QualificationConfig) => {
-			const ledger = ledgerFor(cfg, id);
-			const lifetime = createCaseLifetime(1);
-			const legs = await executePaidCase(caseOf(id), cfg, {
-				workspace: WORKSPACE,
+		const pay = async (id: string, cfg: QualificationConfig) =>
+			runPaidCaseForTest(caseOf(id), cfg, {
 				operatorHome: OPERATOR_HOME,
-				ledger,
-				lifetime,
-				problems: validateConfig(cfg, WORKSPACE),
+				ledger: ledgerFor(cfg, id),
 				capabilities: DISCOVERY_CAPS,
-				now: clock,
-				resolveSecret: SECRET,
 			});
-			return { legs, ledger, cleanup: await lifetime.cleanup() };
-		};
-		const expectNoSpawn = () => {
-			for (const s of spawnSpies) expect(s).not.toHaveBeenCalled();
-			expect(fetchSpy).not.toHaveBeenCalled();
-		};
-		const resetHomes = () => {
-			for (const d of ['grok-a', 'grok-b']) {
-				fs.rmSync(path.join(ROOT, d), { recursive: true, force: true });
-				fs.mkdirSync(path.join(ROOT, d), { recursive: true });
-			}
-		};
+		const expectNoSpawn = () => assertNoSpawns(spawnSpies, { fetchSpy });
+		const resetHomes = () => resetDirs(ROOT, ['grok-a', 'grok-b']);
 
 		beforeAll(() => {
-			for (const d of ['home', 'grok-a', 'grok-b', 'bin', 'log', path.join('cache', 'tmp')])
-				fs.mkdirSync(path.join(ROOT, d), { recursive: true });
+			setupStandInWorkspace(ROOT);
 			fs.mkdirSync(ELSEWHERE, { recursive: true });
 		});
 		afterAll(() => {
-			for (const f of [BIN, path.join(ROOT, 'remote', 'bin', 'grok')])
-				if (fs.existsSync(f)) fs.chmodSync(f, 0o755);
-			fs.rmSync(ROOT, { recursive: true, force: true });
-			fs.rmSync(ELSEWHERE, { recursive: true, force: true });
+			cleanupStandInWorkspace(ROOT, [BIN, path.join(ROOT, 'remote', 'bin', 'grok')], [ELSEWHERE]);
 			sshPath.current = null;
 		});
 		beforeEach(() => {
@@ -3693,8 +3413,7 @@ describe('qualification harness', () => {
 			/** A local stand-in for the ssh client: logs its argv and runs the remote command locally. */
 			const sshStandIn = (file = SSH_BIN): string => {
 				fs.mkdirSync(path.dirname(file), { recursive: true });
-				if (fs.existsSync(file)) fs.chmodSync(file, 0o755);
-				fs.writeFileSync(
+				return writeExecutableStandIn(
 					file,
 					[
 						'#!/bin/sh',
@@ -3704,14 +3423,11 @@ describe('qualification harness', () => {
 						'',
 					].join('\n')
 				);
-				fs.chmodSync(file, 0o555);
-				return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 			};
 			/** The remote binary: a read-only shell stand-in answering only the offline probes. */
 			const remoteStandIn = (): string => {
 				fs.mkdirSync(path.dirname(REMOTE_BIN), { recursive: true });
-				if (fs.existsSync(REMOTE_BIN)) fs.chmodSync(REMOTE_BIN, 0o755);
-				fs.writeFileSync(
+				return writeExecutableStandIn(
 					REMOTE_BIN,
 					[
 						'#!/bin/sh',
@@ -3722,8 +3438,6 @@ describe('qualification harness', () => {
 						'',
 					].join('\n')
 				);
-				fs.chmodSync(REMOTE_BIN, 0o555);
-				return createHash('sha256').update(fs.readFileSync(REMOTE_BIN)).digest('hex');
 			};
 			const sshConfig = (
 				sha: string,
@@ -3869,16 +3583,9 @@ describe('qualification harness', () => {
 		});
 	});
 	describe.skipIf(process.platform === 'win32')('resource and consumer legs', () => {
-		const REL = `${RUNS_ROOT}/gt1-11-11b3-${process.pid}`;
-		const ROOT = path.join(WORKSPACE, REL);
-		const BIN = path.join(ROOT, 'bin', 'grok');
-		/** The stand-in reads its mode from here, so its bytes (and the pin) are the same in every mode. */
-		const MODE_FILE = path.join(ROOT, 'mode');
-		const OPERATOR_HOME = path.join(os.tmpdir(), `gt1-11-11b3-operator-${process.pid}`);
+		const { REL, ROOT, BIN, MODE_FILE, OPERATOR_HOME } = createStandInPaths('gt1-11-11b3');
 		/** A directory outside every owned root, standing for another Grok home on the machine. */
 		const ELSEWHERE = path.join(os.tmpdir(), `gt1-11-11b3-elsewhere-${process.pid}`);
-		const MODEL = 'claude-haiku-4-5';
-		const SECRET = (name: string) => `synthetic-xai-${name}-value`;
 		type Mode =
 			| 'ok'
 			| 'silent'
@@ -3899,153 +3606,112 @@ describe('qualification harness', () => {
 		 */
 		const standIn = (mode: Mode): string => {
 			fs.writeFileSync(MODE_FILE, mode);
-			if (fs.existsSync(BIN)) fs.chmodSync(BIN, 0o755);
-			const src = [
-				`#!${process.execPath}`,
-				"const fs = process.getBuiltinModule('fs');",
-				"const path = process.getBuiltinModule('path');",
-				"const cp = process.getBuiltinModule('child_process');",
-				`const toml = process.getBuiltinModule('module').createRequire(${JSON.stringify(path.join(WORKSPACE, 'package.json'))})('smol-toml');`,
-				`const MODE = fs.readFileSync(${JSON.stringify(MODE_FILE)}, 'utf8').trim();`,
-				'const argv = process.argv.slice(2);',
-				'const at = (f) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : null; };',
-				"const prompt = at('-p') || '';",
-				'const turn = Number((prompt.match(/QUALIFY-E08-T([0-9]+)-OK/) || [0, 0])[1]);',
-				'const invoke = prompt.match(/^\\/(\\S+) (\\S+)/);',
-				"const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');",
-				"const config = toml.parse(fs.readFileSync(process.env.GROK_CONFIG_PATH, 'utf8'));",
-				'const servers = config.mcp_servers || {};',
-				'const skillsDir = config.skills.paths[0];',
-				'const off = config.skills.disabled || [];',
-				"const skillBody = (n) => fs.readFileSync(path.join(skillsDir, n, 'SKILL.md'), 'utf8');",
-				'const catalog = fs.readdirSync(skillsDir).filter((n) => !off.includes(n)).sort().map((name) => {',
-				'  const hint = (skillBody(name).match(/argument-hint: "([^"]*)"/) || [])[1];',
-				"  const entry = { name, description: 'synthetic' };",
-				"  if (hint && MODE !== 'noinput') entry.input = { hint };",
-				'  return entry;',
-				'});',
-				'const connect = (name) => {',
-				'  const s = servers[name];',
-				"  const child = cp.spawn(s.command, s.args, { stdio: ['pipe', 'pipe', 'ignore'] });",
-				"  child.stdin.on('error', () => {});",
-				"  let buf = ''; let seq = 0; let exited = false; const waiting = new Map();",
-				"  child.stdout.on('data', (d) => { buf += d; let k; while ((k = buf.indexOf('\\n')) >= 0) { const line = buf.slice(0, k); buf = buf.slice(k + 1); let m; try { m = JSON.parse(line); } catch (e) { continue; } const w = waiting.get(m.id); if (w) { waiting.delete(m.id); w(m); } } });",
-				"  const done = new Promise((r) => child.on('exit', () => { exited = true; for (const w of waiting.values()) w(null); waiting.clear(); r(); }));",
-				"  const request = (method, params) => new Promise((r) => { if (exited) return r(null); const id = ++seq; waiting.set(id, r); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\\n'); });",
-				'  const close = () => { child.stdin.end(); return done; };',
-				'  return { request, close };',
-				'};',
-				'(async () => {',
-				'  const sessions = [];',
-				'  const notes = [];',
-				"  if (MODE !== 'silent') {",
-				"    out({ type: 'available_commands_update', availableCommands: catalog });",
-				'    const names = Object.keys(servers).filter((n) => servers[n].enabled !== false);',
-				"    if (MODE === 'disabled' || (MODE === 'reenable' && turn > 1)) names.push(...Object.keys(servers).filter((n) => servers[n].enabled === false));",
-				'    for (const name of names) {',
-				"      const tries = MODE === 'retry' && servers[name].oauth_client_id ? 2 : 1;",
-				'      for (let i = 0; i < tries; i++) {',
-				'        const c = connect(name);',
-				"        const init = await c.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'grok-stand-in', version: '0' } });",
-				"        if (!init || init.error) { await c.close(); notes.push({ type: 'mcp_status', server: name, status: init ? 'unauthorized' : 'handshake-failed' }); continue; }",
-				"        await c.request('tools/list', {});",
-				'        sessions.push({ name, c });',
-				'        break;',
-				'      }',
-				'    }',
-				'    if (invoke) {',
-				'      const [, command, argument] = invoke;',
-				'      const body = skillBody(command);',
-				'      const server = (body.match(/of the `([^`]+)` MCP server/) || [])[1];',
-				'      const tool = (body.match(/Call the `([^`]+)` tool/) || [])[1];',
-				'      const s = sessions.find((x) => x.name === server);',
-				"      const value = MODE === 'wrongarg' ? argument + '-ALTERED' : argument;",
-				'      if (s) {',
-				"        await s.c.request('tools/call', { name: tool, arguments: { source: command, value } });",
-				"        if (MODE === 'unselected') await s.c.request('tools/call', { name: tool, arguments: { source: 'qualify-unselected', value: 'implicit' } });",
-				'      }',
-				'    }',
-				'    for (const s of sessions) await s.c.close();',
-				'  }',
-				'  for (const n of notes) out(n);',
-				"  const rules = path.join(process.cwd(), '.grok', 'rules');",
-				"  const ruleTokens = MODE === 'silent' ? [] : fs.readdirSync(rules).map((f) => (fs.readFileSync(path.join(rules, f), 'utf8').match(/own line: (\\S+)/) || [])[1]).filter(Boolean);",
-				"  out({ type: 'text', data: ['QUALIFY-E08-T' + turn + '-OK', ...ruleTokens].join('\\n') });",
-				'  out({',
-				"    type: 'end', stopReason: 'end_turn', requestId: 'req-synthetic', sessionId: 'gt1-11-11b3-native', total_cost_usd: 0.001,",
-				'    usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, reasoning_tokens: 0 },',
-				"    modelUsage: { [at('-m')]: { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.001 } },",
-				'  });',
-				'})();',
-				'',
-			].join('\n');
-			fs.writeFileSync(BIN, src);
-			fs.chmodSync(BIN, 0o555);
-			return createHash('sha256').update(fs.readFileSync(BIN)).digest('hex');
+			return writeExecutableStandIn(
+				BIN,
+				buildStandInGrokScript({
+					builtins: ['fs', 'path', 'child_process'],
+					modeFile: MODE_FILE,
+					body: [
+						`const toml = process.getBuiltinModule('module').createRequire(${JSON.stringify(path.join(WORKSPACE, 'package.json'))})('smol-toml');`,
+						"const prompt = at('-p') || '';",
+						'const turn = Number((prompt.match(/QUALIFY-E08-T([0-9]+)-OK/) || [0, 0])[1]);',
+						'const invoke = prompt.match(/^\\/(\\S+) (\\S+)/);',
+						"const config = toml.parse(fs.readFileSync(process.env.GROK_CONFIG_PATH, 'utf8'));",
+						'const servers = config.mcp_servers || {};',
+						'const skillsDir = config.skills.paths[0];',
+						'const off = config.skills.disabled || [];',
+						"const skillBody = (n) => fs.readFileSync(path.join(skillsDir, n, 'SKILL.md'), 'utf8');",
+						'const catalog = fs.readdirSync(skillsDir).filter((n) => !off.includes(n)).sort().map((name) => {',
+						'  const hint = (skillBody(name).match(/argument-hint: "([^"]*)"/) || [])[1];',
+						"  const entry = { name, description: 'synthetic' };",
+						"  if (hint && MODE !== 'noinput') entry.input = { hint };",
+						'  return entry;',
+						'});',
+						'const connect = (name) => {',
+						'  const s = servers[name];',
+						"  const child = cp.spawn(s.command, s.args, { stdio: ['pipe', 'pipe', 'ignore'] });",
+						"  child.stdin.on('error', () => {});",
+						"  let buf = ''; let seq = 0; let exited = false; const waiting = new Map();",
+						"  child.stdout.on('data', (d) => { buf += d; let k; while ((k = buf.indexOf('\\n')) >= 0) { const line = buf.slice(0, k); buf = buf.slice(k + 1); let m; try { m = JSON.parse(line); } catch (e) { continue; } const w = waiting.get(m.id); if (w) { waiting.delete(m.id); w(m); } } });",
+						"  const done = new Promise((r) => child.on('exit', () => { exited = true; for (const w of waiting.values()) w(null); waiting.clear(); r(); }));",
+						"  const request = (method, params) => new Promise((r) => { if (exited) return r(null); const id = ++seq; waiting.set(id, r); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\\n'); });",
+						'  const close = () => { child.stdin.end(); return done; };',
+						'  return { request, close };',
+						'};',
+						'(async () => {',
+						'  const sessions = [];',
+						'  const notes = [];',
+						"  if (MODE !== 'silent') {",
+						"    out({ type: 'available_commands_update', availableCommands: catalog });",
+						'    const names = Object.keys(servers).filter((n) => servers[n].enabled !== false);',
+						"    if (MODE === 'disabled' || (MODE === 'reenable' && turn > 1)) names.push(...Object.keys(servers).filter((n) => servers[n].enabled === false));",
+						'    for (const name of names) {',
+						"      const tries = MODE === 'retry' && servers[name].oauth_client_id ? 2 : 1;",
+						'      for (let i = 0; i < tries; i++) {',
+						'        const c = connect(name);',
+						"        const init = await c.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'grok-stand-in', version: '0' } });",
+						"        if (!init || init.error) { await c.close(); notes.push({ type: 'mcp_status', server: name, status: init ? 'unauthorized' : 'handshake-failed' }); continue; }",
+						"        await c.request('tools/list', {});",
+						'        sessions.push({ name, c });',
+						'        break;',
+						'      }',
+						'    }',
+						'    if (invoke) {',
+						'      const [, command, argument] = invoke;',
+						'      const body = skillBody(command);',
+						'      const server = (body.match(/of the `([^`]+)` MCP server/) || [])[1];',
+						'      const tool = (body.match(/Call the `([^`]+)` tool/) || [])[1];',
+						'      const s = sessions.find((x) => x.name === server);',
+						"      const value = MODE === 'wrongarg' ? argument + '-ALTERED' : argument;",
+						'      if (s) {',
+						"        await s.c.request('tools/call', { name: tool, arguments: { source: command, value } });",
+						"        if (MODE === 'unselected') await s.c.request('tools/call', { name: tool, arguments: { source: 'qualify-unselected', value: 'implicit' } });",
+						'      }',
+						'    }',
+						'    for (const s of sessions) await s.c.close();',
+						'  }',
+						'  for (const n of notes) out(n);',
+						"  const rules = path.join(process.cwd(), '.grok', 'rules');",
+						"  const ruleTokens = MODE === 'silent' ? [] : fs.readdirSync(rules).map((f) => (fs.readFileSync(path.join(rules, f), 'utf8').match(/own line: (\\S+)/) || [])[1]).filter(Boolean);",
+						"  out({ type: 'text', data: ['QUALIFY-E08-T' + turn + '-OK', ...ruleTokens].join('\\n') });",
+						'  out({',
+						"    type: 'end', stopReason: 'end_turn', requestId: 'req-synthetic', sessionId: 'gt1-11-11b3-native', total_cost_usd: 0.001,",
+						'    usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, reasoning_tokens: 0 },',
+						"    modelUsage: { [at('-m')]: { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.001 } },",
+						'  });',
+						'})();',
+					],
+				})
+			);
 		};
-		const isolation = (resources: 'synthetic-owned' | 'empty'): IsolationDeclaration => ({
-			boundary: {
-				kind: 'disposable-os-account',
-				reference: 'boundary:synthetic',
-				actualHome: `${REL}/home`,
-				productionHomeMounted: false,
-				operatorCredentialsReadable: false,
-			},
-			accountRoots: { A: `${REL}/grok-a`, B: `${REL}/grok-b` },
-			remoteRoots: {},
-			policy: {
-				systemPolicyInspected: true,
-				managedPolicy: 'absent',
-				requiredPolicyCompatible: true,
-			},
-			resources: { hooks: resources, mcp: resources, plugins: resources, envrc: 'disabled' },
-			egress: {
-				kind: 'operation-aware',
-				reference: 'egress:synthetic',
-				suppression: {
-					update: 'flags-only',
-					telemetry: 'flags-only',
-					backgroundUpload: 'unknown',
-				},
-			},
-			path: ['/usr/bin', '/bin', path.join(ROOT, 'bin')],
-		});
+		const isolation = (resources: 'synthetic-owned' | 'empty'): IsolationDeclaration =>
+			createSyntheticIsolation(REL, { root: ROOT, includeBinInPath: true, resources });
 		const resourceConfig = (
 			sha: string,
 			resources: 'synthetic-owned' | 'empty' = 'synthetic-owned'
-		): QualificationConfig => ({
-			...liveConfig({
-				allowedRoots: [REL],
-				allowedModels: [MODEL],
-				binary: { path: `${REL}/bin/grok`, sha256: sha, version: '0.0.0-synthetic' },
-			}),
-			isolation: isolation(resources),
-		});
+		): QualificationConfig =>
+			createRunScopedConfig({
+				rel: REL,
+				root: ROOT,
+				sha,
+				base: liveConfig(),
+				isolation: { resources },
+			});
 		const E08 = () => expandCases(FAMILIES, ['E08:native-headless:local'])[0];
-		const CAPS: HarnessCapabilities = {
-			...ALL_CAPS,
+		const CAPS: HarnessCapabilities = createHarnessCapabilities({
 			discoveryExecutor: true,
 			sshExecutor: true,
 			consumerLegs: true,
-		};
+		});
 		let ledgerSeq = 0;
 		const run = async (mode: Mode, resources: 'synthetic-owned' | 'empty' = 'synthetic-owned') => {
 			const sha = standIn(mode);
 			const cfg = resourceConfig(sha, resources);
-			const ledger = createBudgetLedger(cfg, `gt1-11-11b3-${process.pid}-${++ledgerSeq}`, NOW);
-			ledger.authorizedCaseIds.push(E08().caseId);
-			const lifetime = createCaseLifetime(1);
-			const legs = await executePaidCase(E08(), cfg, {
-				workspace: WORKSPACE,
+			const { legs, ledger } = await runPaidCaseForTest(E08(), cfg, {
 				operatorHome: OPERATOR_HOME,
-				ledger,
-				lifetime,
-				problems: validateConfig(cfg, WORKSPACE),
+				ledgerRunId: `gt1-11-11b3-${process.pid}-${++ledgerSeq}`,
 				capabilities: CAPS,
-				now: clock,
-				resolveSecret: SECRET,
 			});
-			await lifetime.cleanup();
 			expect(legs).toHaveLength(1);
 			return { leg: legs[0], ledger };
 		};
@@ -4080,19 +3746,14 @@ describe('qualification harness', () => {
 				operatorHome: OPERATOR_HOME,
 				now: NOW,
 			});
-		const operatorHomeUntouched = () =>
-			expect(fs.existsSync(OPERATOR_HOME) ? fs.readdirSync(OPERATOR_HOME) : []).toEqual([]);
+		const operatorHomeUntouched = () => assertDirEmptyOrAbsent(OPERATOR_HOME);
 
 		beforeAll(() => {
-			for (const d of ['home', 'grok-a', 'grok-b', 'bin', path.join('cache', 'tmp')])
-				fs.mkdirSync(path.join(ROOT, d), { recursive: true });
+			setupStandInWorkspace(ROOT, ['home', 'grok-a', 'grok-b', 'bin', path.join('cache', 'tmp')]);
 			fs.mkdirSync(ELSEWHERE, { recursive: true });
 		});
 		afterAll(() => {
-			if (fs.existsSync(BIN)) fs.chmodSync(BIN, 0o755);
-			fs.rmSync(ROOT, { recursive: true, force: true });
-			fs.rmSync(ELSEWHERE, { recursive: true, force: true });
-			fs.rmSync(OPERATOR_HOME, { recursive: true, force: true });
+			cleanupStandInWorkspace(ROOT, [BIN], [ELSEWHERE, OPERATOR_HOME]);
 		});
 		beforeEach(() => {
 			spawnSpies.forEach((s) => s.mockClear());
@@ -4331,17 +3992,8 @@ describe('qualification harness', () => {
 		});
 	});
 	describe.skipIf(process.platform === 'win32')('session legs and consumers', () => {
-		const REL = `${RUNS_ROOT}/gt1-11-11c3-${process.pid}`;
-		const ROOT = path.join(WORKSPACE, REL);
-		const BIN = path.join(ROOT, 'bin', 'grok');
-		const HOME_A = path.join(ROOT, 'grok-a');
-		/** The stand-in reads its mode from here, so its bytes (and the pin) are the same in every mode. */
-		const MODE_FILE = path.join(ROOT, 'mode');
-		/** One line per stand-in process: what it was asked, never a credential. */
-		const LOG = path.join(ROOT, 'log', 'turns.jsonl');
-		const OPERATOR_HOME = path.join(os.tmpdir(), `gt1-11-11c3-operator-${process.pid}`);
-		const MODEL = 'claude-haiku-4-5';
-		const SECRET = (name: string) => `synthetic-xai-${name}-value`;
+		const { REL, ROOT, BIN, HOME_A, MODE_FILE, LOG, OPERATOR_HOME } =
+			createStandInPaths('gt1-11-11c3');
 		type Mode =
 			| 'ok'
 			| 'twoterm'
@@ -4373,152 +4025,105 @@ describe('qualification harness', () => {
 		 * it does not hold, and answers `/compact`. A mode bends exactly one
 		 * behaviour.
 		 */
-		const SOURCE = [
-			`#!${process.execPath}`,
-			"const fs = process.getBuiltinModule('fs');",
-			"const path = process.getBuiltinModule('path');",
-			"const cp = process.getBuiltinModule('child_process');",
-			"const { randomUUID, createHash } = process.getBuiltinModule('crypto');",
-			`const MODE = fs.readFileSync(${JSON.stringify(MODE_FILE)}, 'utf8').trim();`,
-			'const argv = process.argv.slice(2);',
-			'const at = (f) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : null; };',
-			// The production planner's ACP JSON prompt file: its text blocks are the prompt.
-			"const file = at('--prompt-file');",
-			"const blocks = file ? JSON.parse(fs.readFileSync(file, 'utf8')).content : [];",
-			"const images = blocks.filter((b) => b.type === 'image').map((b) => ({ mimeType: b.mimeType, sha256: createHash('sha256').update(Buffer.from(b.data, 'base64')).digest('hex') }));",
-			"const prompt = at('-p') || blocks.filter((b) => b.type === 'text').map((b) => b.text).join('');",
-			"const model = at('-m');",
-			"const resume = at('--resume');",
-			"const cwd = fs.realpathSync(at('--cwd') || process.cwd());",
-			'const home = process.env.GROK_HOME;',
-			"const dir = (sid) => path.join(home, 'sessions', encodeURIComponent(cwd), sid);",
-			"const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');",
-			`fs.appendFileSync(${JSON.stringify(LOG)}, JSON.stringify({ resume, prompt: prompt.slice(0, 120) + ' ... ' + prompt.slice(-200), file, images, bytes: Buffer.byteLength(prompt), argvMax: Math.max(...argv.map((a) => Buffer.byteLength(a))) }) + '\\n');`,
-			"const keep = (sid, type, content) => { if (MODE === 'nohistory') return; fs.mkdirSync(dir(sid), { recursive: true }); fs.appendFileSync(path.join(dir(sid), 'chat_history.jsonl'), JSON.stringify({ type, content }) + '\\n'); };",
-			'const end = (sid) => ({',
-			"  type: 'end', stopReason: 'end_turn', requestId: 'req-synthetic', sessionId: sid, total_cost_usd: 0.001,",
-			'  usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, reasoning_tokens: 0 },',
-			'  modelUsage: { [model]: { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.001 } },',
-			'});',
-			'const tokens = prompt.match(/QUALIFY-[A-Z0-9-]+-OK/g) || [];',
-			"let reply = tokens.length ? tokens[tokens.length - 1] : '';",
-			"if (images.length && MODE !== 'blind') reply = reply.replace('-COLOR-', '-RED-');",
-			"if (prompt.includes('final OK with HANDOFF')) reply = reply.slice(0, -2) + 'HANDOFF';",
-			"const held = (sid) => fs.existsSync(path.join(dir(sid), 'chat_history.jsonl'));",
-			"if (resume && !held(resume) && MODE !== 'substitute' && MODE !== 'nohistory') {",
-			"  process.stderr.write('Session ' + resume + ' not found locally, restoring from remote...\\nError: Failed to restore session from remote: session get failed: 404 Not Found\\n');",
-			'  process.exit(1);',
-			'}',
-			"let sid = resume && (held(resume) || MODE === 'nohistory') ? resume : randomUUID();",
-			"if ((MODE === 'newid' && prompt.includes('E05-RELOAD-T1')) || (MODE === 'restartnew' && prompt.includes('E04-CANCEL-T2')) || (MODE === 'heldnew' && prompt.includes('E04-STEER-T2'))) sid = randomUUID();",
-			"if ((MODE === 'restartfail' && prompt.includes('E04-CANCEL-T2')) || (MODE === 'compactfail' && prompt === '/compact')) { process.stderr.write('Error: synthetic failure\\n'); process.exit(1); }",
-			"if (MODE === 'handoffsame' && prompt.includes('final OK with HANDOFF')) sid = fs.readdirSync(path.join(home, 'sessions', encodeURIComponent(cwd)))[0];",
-			"const history = () => (held(sid) ? fs.readFileSync(path.join(dir(sid), 'chat_history.jsonl'), 'utf8') : '');",
-			"if (prompt.includes('E04-COMPACT-T1') && (MODE === 'ctxalways' || ((MODE === 'ctxonce' || MODE === 'compactfail') && !history().includes('/compact')))) {",
-			"  keep(sid, 'user', prompt);",
-			"  out({ type: 'error', message: 'context window exceeded: the conversation is too long' });",
-			'  process.exit(1);',
-			'}',
-			"if (!(MODE === 'drop' && prompt.includes('E05-T2-OK'))) keep(sid, 'user', prompt);",
-			"if (prompt.includes('E04-CANCEL-T1') && MODE === 'endfirst') {",
-			// Over before any streaming event: there was never a running turn to stop.
-			'  out(end(sid));',
-			"} else if (prompt.includes('E04-CANCEL-T1') && MODE === 'complete') {",
-			// The whole answer in one write: the stop arrives, but the turn completes with its token anyway.
-			"  process.stdout.write(JSON.stringify({ type: 'text', data: reply }) + '\\n' + JSON.stringify(end(sid)) + '\\n');",
-			"} else if (prompt.includes('E04-CANCEL-T1')) {",
-			"  if (MODE === 'twoterm') process.on('SIGINT', () => { out(end(sid)); out(end(sid)); process.exit(130); });",
-			// A child the stand-in leaves behind: reparented away from it, so no tree sweep reaches it, and it keeps writing into the owned home.
-			"  if (MODE === 'straggler') cp.spawn('/bin/sh', ['-c', '( for i in 1 2 3 4 5 6 7 8 9 10; do sleep 0.3; echo late >> \"$0/late.txt\"; done ) &', home], { stdio: 'ignore' });",
-			'  let n = 0;',
-			"  setInterval(() => { n++; out({ type: 'text', data: String(n) + '\\n' }); if (n >= 400) process.exit(0); }, 50);",
-			"} else if (prompt.includes('E04-STEER-T1')) {",
-			"  for (let i = 1; i <= 5; i++) out({ type: 'text', data: String(i) + '\\n' });",
-			"  out({ type: 'text', data: reply });",
-			"  keep(sid, 'assistant', reply);",
-			'  out(end(sid));',
-			// A second turn the stand-in starts on its own, mid-stream, under another id.
-			"  if (MODE === 'steer2') { const other = randomUUID(); out({ type: 'text', data: reply }); out(end(other)); }",
-			'} else {',
-			"  if (reply) out({ type: 'text', data: reply });",
-			"  if (!((MODE === 'drop' || MODE === 'dropreply') && prompt.includes('E05-T2-OK'))) keep(sid, 'assistant', reply || 'compacted');",
-			'  out(end(sid));',
-			'}',
-			'',
-		].join('\n');
+		const SOURCE = buildStandInGrokScript({
+			builtins: ['fs', 'path', 'child_process', 'crypto'],
+			cryptoExports: ['randomUUID', 'createHash'],
+			modeFile: MODE_FILE,
+			body: [
+				// The production planner's ACP JSON prompt file: its text blocks are the prompt.
+				"const file = at('--prompt-file');",
+				"const blocks = file ? JSON.parse(fs.readFileSync(file, 'utf8')).content : [];",
+				"const images = blocks.filter((b) => b.type === 'image').map((b) => ({ mimeType: b.mimeType, sha256: createHash('sha256').update(Buffer.from(b.data, 'base64')).digest('hex') }));",
+				"const prompt = at('-p') || blocks.filter((b) => b.type === 'text').map((b) => b.text).join('');",
+				"const model = at('-m');",
+				"const resume = at('--resume');",
+				"const cwd = fs.realpathSync(at('--cwd') || process.cwd());",
+				'const home = process.env.GROK_HOME;',
+				"const dir = (sid) => path.join(home, 'sessions', encodeURIComponent(cwd), sid);",
+				`fs.appendFileSync(${JSON.stringify(LOG)}, JSON.stringify({ resume, prompt: prompt.slice(0, 120) + ' ... ' + prompt.slice(-200), file, images, bytes: Buffer.byteLength(prompt), argvMax: Math.max(...argv.map((a) => Buffer.byteLength(a))) }) + '\\n');`,
+				"const keep = (sid, type, content) => { if (MODE === 'nohistory') return; fs.mkdirSync(dir(sid), { recursive: true }); fs.appendFileSync(path.join(dir(sid), 'chat_history.jsonl'), JSON.stringify({ type, content }) + '\\n'); };",
+				'const end = (sid) => ({',
+				"  type: 'end', stopReason: 'end_turn', requestId: 'req-synthetic', sessionId: sid, total_cost_usd: 0.001,",
+				'  usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, reasoning_tokens: 0 },',
+				'  modelUsage: { [model]: { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.001 } },',
+				'});',
+				'const tokens = prompt.match(/QUALIFY-[A-Z0-9-]+-OK/g) || [];',
+				"let reply = tokens.length ? tokens[tokens.length - 1] : '';",
+				"if (images.length && MODE !== 'blind') reply = reply.replace('-COLOR-', '-RED-');",
+				"if (prompt.includes('final OK with HANDOFF')) reply = reply.slice(0, -2) + 'HANDOFF';",
+				"const held = (sid) => fs.existsSync(path.join(dir(sid), 'chat_history.jsonl'));",
+				"if (resume && !held(resume) && MODE !== 'substitute' && MODE !== 'nohistory') {",
+				"  process.stderr.write('Session ' + resume + ' not found locally, restoring from remote...\\nError: Failed to restore session from remote: session get failed: 404 Not Found\\n');",
+				'  process.exit(1);',
+				'}',
+				"let sid = resume && (held(resume) || MODE === 'nohistory') ? resume : randomUUID();",
+				"if ((MODE === 'newid' && prompt.includes('E05-RELOAD-T1')) || (MODE === 'restartnew' && prompt.includes('E04-CANCEL-T2')) || (MODE === 'heldnew' && prompt.includes('E04-STEER-T2'))) sid = randomUUID();",
+				"if ((MODE === 'restartfail' && prompt.includes('E04-CANCEL-T2')) || (MODE === 'compactfail' && prompt === '/compact')) { process.stderr.write('Error: synthetic failure\\n'); process.exit(1); }",
+				"if (MODE === 'handoffsame' && prompt.includes('final OK with HANDOFF')) sid = fs.readdirSync(path.join(home, 'sessions', encodeURIComponent(cwd)))[0];",
+				"const history = () => (held(sid) ? fs.readFileSync(path.join(dir(sid), 'chat_history.jsonl'), 'utf8') : '');",
+				"if (prompt.includes('E04-COMPACT-T1') && (MODE === 'ctxalways' || ((MODE === 'ctxonce' || MODE === 'compactfail') && !history().includes('/compact')))) {",
+				"  keep(sid, 'user', prompt);",
+				"  out({ type: 'error', message: 'context window exceeded: the conversation is too long' });",
+				'  process.exit(1);',
+				'}',
+				"if (!(MODE === 'drop' && prompt.includes('E05-T2-OK'))) keep(sid, 'user', prompt);",
+				"if (prompt.includes('E04-CANCEL-T1') && MODE === 'endfirst') {",
+				// Over before any streaming event: there was never a running turn to stop.
+				'  out(end(sid));',
+				"} else if (prompt.includes('E04-CANCEL-T1') && MODE === 'complete') {",
+				// The whole answer in one write: the stop arrives, but the turn completes with its token anyway.
+				"  process.stdout.write(JSON.stringify({ type: 'text', data: reply }) + '\\n' + JSON.stringify(end(sid)) + '\\n');",
+				"} else if (prompt.includes('E04-CANCEL-T1')) {",
+				"  if (MODE === 'twoterm') process.on('SIGINT', () => { out(end(sid)); out(end(sid)); process.exit(130); });",
+				// A child the stand-in leaves behind: reparented away from it, so no tree sweep reaches it, and it keeps writing into the owned home.
+				"  if (MODE === 'straggler') cp.spawn('/bin/sh', ['-c', '( for i in 1 2 3 4 5 6 7 8 9 10; do sleep 0.3; echo late >> \"$0/late.txt\"; done ) &', home], { stdio: 'ignore' });",
+				'  let n = 0;',
+				"  setInterval(() => { n++; out({ type: 'text', data: String(n) + '\\n' }); if (n >= 400) process.exit(0); }, 50);",
+				"} else if (prompt.includes('E04-STEER-T1')) {",
+				"  for (let i = 1; i <= 5; i++) out({ type: 'text', data: String(i) + '\\n' });",
+				"  out({ type: 'text', data: reply });",
+				"  keep(sid, 'assistant', reply);",
+				'  out(end(sid));',
+				// A second turn the stand-in starts on its own, mid-stream, under another id.
+				"  if (MODE === 'steer2') { const other = randomUUID(); out({ type: 'text', data: reply }); out(end(other)); }",
+				'} else {',
+				"  if (reply) out({ type: 'text', data: reply });",
+				"  if (!((MODE === 'drop' || MODE === 'dropreply') && prompt.includes('E05-T2-OK'))) keep(sid, 'assistant', reply || 'compacted');",
+				'  out(end(sid));',
+				'}',
+			],
+		});
 		const standIn = (mode: Mode) => fs.writeFileSync(MODE_FILE, mode);
-		const turnsLogged = (): Array<{
-			resume: string | null;
-			prompt: string;
-			file?: string | null;
-			images?: Array<{ mimeType: string; sha256: string }>;
-			bytes?: number;
-			argvMax?: number;
-		}> =>
-			fs.existsSync(LOG)
-				? fs
-						.readFileSync(LOG, 'utf8')
-						.trim()
-						.split('\n')
-						.filter(Boolean)
-						.map((l) => JSON.parse(l))
-				: [];
+		const turnsLogged = () =>
+			readJsonLines<{
+				resume: string | null;
+				prompt: string;
+				file?: string | null;
+				images?: Array<{ mimeType: string; sha256: string }>;
+				bytes?: number;
+				argvMax?: number;
+			}>(LOG);
 		/** A complete synthetic paid declaration whose bounds fit every E04/E05 session and consumer turn. */
-		const sessionConfig = (patch: Partial<QualificationConfig> = {}): QualificationConfig => ({
-			...liveConfig({
-				allowedRoots: [REL],
-				allowedModels: [MODEL],
-				binary: { path: `${REL}/bin/grok`, sha256: sha, version: '0.0.0-synthetic' },
-				spendBounds: {
-					perCall: {
-						inputTokens: 1000,
-						outputTokens: 500,
-						cacheReadTokens: 0,
-						cacheCreationTokens: 0,
-					},
-					// No per-turn retry allowance: with one the compaction leg misreads its own retry (A11-F19).
-					perTurnCalls: { modelRounds: 2, children: 1, retries: 0, sideModels: 0, compaction: 0 },
-					sideModels: [],
-				},
+		const sessionConfig = (patch: Partial<QualificationConfig> = {}): QualificationConfig =>
+			createRunScopedConfig({
+				rel: REL,
+				root: ROOT,
+				sha,
+				base: liveConfig(),
+				// No per-turn retry allowance: with one the compaction leg misreads its own retry (A11-F19).
+				perTurnCalls: {},
 				limits: {
-					budgetUsd: 10,
 					maxCalls: 80,
 					maxTurns: 12,
-					maxWallClockSeconds: 600,
-					perCase: { budgetUsd: 2, maxCalls: 60, maxTurns: 10, maxWallClockSeconds: 120 },
 					cleanupSeconds: 1,
+					perCase: { maxCalls: 60, maxTurns: 10 },
 				},
-				...patch,
-			}),
-			isolation: {
-				boundary: {
-					kind: 'disposable-os-account',
-					reference: 'boundary:synthetic',
-					actualHome: `${REL}/home`,
-					productionHomeMounted: false,
-					operatorCredentialsReadable: false,
-				},
-				accountRoots: { A: `${REL}/grok-a`, B: `${REL}/grok-b` },
-				remoteRoots: {},
-				policy: {
-					systemPolicyInspected: true,
-					managedPolicy: 'absent',
-					requiredPolicyCompatible: true,
-				},
-				resources: { hooks: 'empty', mcp: 'empty', plugins: 'empty', envrc: 'disabled' },
-				egress: {
-					kind: 'operation-aware',
-					reference: 'egress:synthetic',
-					suppression: {
-						update: 'flags-only',
-						telemetry: 'flags-only',
-						backgroundUpload: 'unknown',
-					},
-				},
-				path: ['/usr/bin', '/bin', path.join(ROOT, 'bin')],
-			},
+				patch,
+			});
+		const CAPS: HarnessCapabilities = createHarnessCapabilities({
+			sessionLegs: true,
+			sessionConsumers: true,
 		});
-		const CAPS: HarnessCapabilities = { ...ALL_CAPS, sessionLegs: true, sessionConsumers: true };
 		let ledgerSeq = 0;
 		const execute = async (
 			family: 'E03' | 'E04' | 'E05',
@@ -4530,25 +4135,15 @@ describe('qualification harness', () => {
 			} = {}
 		) => {
 			standIn(mode);
-			fs.rmSync(HOME_A, { recursive: true, force: true });
-			fs.mkdirSync(HOME_A, { recursive: true });
+			resetDirs(ROOT, ['grok-a']);
 			fs.rmSync(LOG, { force: true });
 			const cfg = opts.config ?? sessionConfig();
 			const c = expandCases(FAMILIES, [`${family}:${opts.route ?? 'native-headless'}:local`])[0];
-			const ledger = createBudgetLedger(cfg, `gt1-11-11c3-${process.pid}-${++ledgerSeq}`, NOW);
-			ledger.authorizedCaseIds.push(c.caseId);
-			const lifetime = createCaseLifetime(1);
-			const legs = await executePaidCase(c, cfg, {
-				workspace: WORKSPACE,
+			const { legs, ledger } = await runPaidCaseForTest(c, cfg, {
 				operatorHome: OPERATOR_HOME,
-				ledger,
-				lifetime,
-				problems: validateConfig(cfg, WORKSPACE),
+				ledgerRunId: `gt1-11-11c3-${process.pid}-${++ledgerSeq}`,
 				capabilities: opts.caps ?? CAPS,
-				now: clock,
-				resolveSecret: SECRET,
 			});
-			await lifetime.cleanup();
 			expect(legs).toHaveLength(1);
 			return { leg: legs[0], ledger };
 		};
@@ -4563,28 +4158,18 @@ describe('qualification harness', () => {
 			expect(found, id).toBeDefined();
 			return found!;
 		};
-		const assertionOf = (
-			r: { assertions: Array<{ id: string; outcome: string; detail: string }> },
-			id: string
-		) => r.assertions.find((a) => a.id === id);
 		const promptsWith = (needle: string) => turnsLogged().filter((t) => t.prompt.includes(needle));
-		const operatorHomeUntouched = () =>
-			expect(fs.existsSync(OPERATOR_HOME) ? fs.readdirSync(OPERATOR_HOME) : []).toEqual([]);
+		const operatorHomeUntouched = () => assertDirEmptyOrAbsent(OPERATOR_HOME);
 
 		beforeAll(() => {
-			for (const d of ['home', 'grok-a', 'grok-b', 'bin', 'log', path.join('cache', 'tmp')])
-				fs.mkdirSync(path.join(ROOT, d), { recursive: true });
+			setupStandInWorkspace(ROOT);
 			fs.writeFileSync(MODE_FILE, 'ok');
-			fs.writeFileSync(BIN, SOURCE);
-			fs.chmodSync(BIN, 0o555);
-			sha = createHash('sha256').update(fs.readFileSync(BIN)).digest('hex');
+			sha = writeExecutableStandIn(BIN, SOURCE);
 		});
 		afterAll(async () => {
 			// Let the straggler's last write land before the owned tree goes.
 			await new Promise((r) => setTimeout(r, 3500));
-			if (fs.existsSync(BIN)) fs.chmodSync(BIN, 0o755);
-			fs.rmSync(ROOT, { recursive: true, force: true });
-			fs.rmSync(OPERATOR_HOME, { recursive: true, force: true });
+			cleanupStandInWorkspace(ROOT, [BIN], [OPERATOR_HOME]);
 		}, 10_000);
 		beforeEach(() => {
 			spawnSpies.forEach((s) => s.mockClear());
@@ -4861,63 +4446,58 @@ describe('qualification harness', () => {
 			 * steer turn speaks for a second session mid-stream, and the reloaded
 			 * session answers under a new id.
 			 */
-			const ACP_SOURCE = [
-				`#!${process.execPath}`,
-				"const fs = process.getBuiltinModule('fs');",
-				"const path = process.getBuiltinModule('path');",
-				"const { randomUUID } = process.getBuiltinModule('crypto');",
-				`const MODE = fs.readFileSync(${JSON.stringify(MODE_FILE)}, 'utf8').trim();`,
-				'const home = process.env.GROK_HOME;',
-				"let cwd = ''; let sid = null; let buf = ''; let pend = null; let timer = null;",
-				"const dir = (id) => path.join(home, 'sessions', encodeURIComponent(cwd), id);",
-				"const held = (id) => fs.existsSync(path.join(dir(id), 'chat_history.jsonl'));",
-				"const keep = (id, type, content) => { fs.mkdirSync(dir(id), { recursive: true }); fs.appendFileSync(path.join(dir(id), 'chat_history.jsonl'), JSON.stringify({ type, content }) + '\\n'); };",
-				"const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');",
-				"const reply = (id, result) => out({ jsonrpc: '2.0', id, result });",
-				"const update = (id, kind, text) => out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: id, update: { sessionUpdate: kind, content: { type: 'text', text } } } });",
-				"const end = (id, stopReason) => reply(id, { stopReason, _meta: { usage: { inputTokens: 10, outputTokens: 5, cachedReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0, costUsdTicks: '10000000' } } });",
-				`const models = { currentModelId: ${JSON.stringify(MODEL)} };`,
-				'const handle = (m) => {',
-				"  if (m.method === 'initialize') reply(m.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });",
-				"  else if (m.method === 'session/new') { cwd = fs.realpathSync(m.params.cwd); sid = randomUUID(); reply(m.id, { sessionId: sid, models }); }",
-				"  else if (m.method === 'session/load') {",
-				'    cwd = fs.realpathSync(m.params.cwd); const id = m.params.sessionId;',
-				"    if (!held(id) && MODE !== 'violate') { out({ jsonrpc: '2.0', id: m.id, error: { code: -32002, message: 'Resource not found' } }); return; }",
-				'    sid = id;',
-				"    if (held(id)) for (const l of fs.readFileSync(path.join(dir(id), 'chat_history.jsonl'), 'utf8').trim().split('\\n')) { const r = JSON.parse(l); update(id, r.type === 'user' ? 'user_message_chunk' : 'agent_message_chunk', r.content); }",
-				'    reply(m.id, { models });',
-				"  } else if (m.method === 'session/cancel') {",
-				`    fs.appendFileSync(${JSON.stringify(CANCELS)}, JSON.stringify(m.params) + '\\n');`,
-				"    if (pend && MODE !== 'violate') { clearInterval(timer); reply(pend, { stopReason: 'cancelled' }); pend = null; }",
-				"  } else if (m.method === 'session/prompt') {",
-				'    const text = m.params.prompt[0].text;',
-				`    fs.appendFileSync(${JSON.stringify(LOG)}, JSON.stringify({ resume: sid, prompt: text.slice(0, 120) + ' ... ' + text.slice(-200) }) + '\\n');`,
-				"    const tokens = text.match(/QUALIFY-[A-Z0-9-]+-OK/g) || []; const token = tokens.length ? tokens[tokens.length - 1] : '';",
-				"    const to = MODE === 'violate' && text.includes('E05-RELOAD-T1') ? randomUUID() : sid;",
-				"    keep(to, 'user', text);",
-				"    if (text.includes('E04-CANCEL-T1')) {",
-				'      pend = m.id; let n = 0;',
-				"      timer = setInterval(() => { n++; update(sid, 'agent_message_chunk', String(n) + '\\n'); if (n >= 400 || (MODE === 'violate' && n >= 3)) { clearInterval(timer); update(sid, 'agent_message_chunk', token); keep(sid, 'assistant', token); pend = null; end(m.id, 'end_turn'); } }, 50);",
-				'      return;',
-				'    }',
-				"    if (text.includes('E04-STEER-T1')) for (let i = 1; i <= 5; i++) update(sid, 'agent_message_chunk', String(i) + '\\n');",
-				"    if (MODE === 'violate' && text.includes('E04-STEER-T1')) update(randomUUID(), 'agent_message_chunk', token);",
-				"    const handoff = text.includes('final OK with HANDOFF'); let said = handoff ? token.slice(0, -2) + 'HANDOFF' : token;",
-				"    if (MODE === 'violate' && handoff) for (const other of fs.readdirSync(path.dirname(dir(sid)))) if (other !== sid) update(other, 'agent_message_chunk', '');",
-				"    if (MODE === 'violate' && text.includes('QUALIFY-E05-AGENT-OK')) out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'model_changed', model_id: 'grok-other' } } });",
-				"    if (MODE === 'violate' && text.includes('-TPL-OK')) said = 'QUALIFY-UNEXPANDED-OK';",
-				"    update(to, 'agent_message_chunk', said); keep(to, 'assistant', said); end(m.id, 'end_turn');",
-				"  } else if (m.id !== undefined && m.method) out({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } });",
-				'};',
-				"process.stdin.on('data', (d) => { buf += d; let k; while ((k = buf.indexOf('\\n')) >= 0) { const line = buf.slice(0, k); buf = buf.slice(k + 1); if (line.trim()) handle(JSON.parse(line)); } });",
-				"process.stdin.on('end', () => process.exit(0));",
-				'',
-			].join('\n');
+			const ACP_SOURCE = buildStandInGrokScript({
+				builtins: ['fs', 'path', 'crypto'],
+				modeFile: MODE_FILE,
+				includeArgv: false,
+				body: [
+					'const home = process.env.GROK_HOME;',
+					"let cwd = ''; let sid = null; let buf = ''; let pend = null; let timer = null;",
+					"const dir = (id) => path.join(home, 'sessions', encodeURIComponent(cwd), id);",
+					"const held = (id) => fs.existsSync(path.join(dir(id), 'chat_history.jsonl'));",
+					"const keep = (id, type, content) => { fs.mkdirSync(dir(id), { recursive: true }); fs.appendFileSync(path.join(dir(id), 'chat_history.jsonl'), JSON.stringify({ type, content }) + '\\n'); };",
+					"const reply = (id, result) => out({ jsonrpc: '2.0', id, result });",
+					"const update = (id, kind, text) => out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: id, update: { sessionUpdate: kind, content: { type: 'text', text } } } });",
+					"const end = (id, stopReason) => reply(id, { stopReason, _meta: { usage: { inputTokens: 10, outputTokens: 5, cachedReadTokens: 0, cacheCreationTokens: 0, reasoningTokens: 0, costUsdTicks: '10000000' } } });",
+					`const models = { currentModelId: ${JSON.stringify(MODEL)} };`,
+					'const handle = (m) => {',
+					"  if (m.method === 'initialize') reply(m.id, { protocolVersion: 1, agentCapabilities: { loadSession: true } });",
+					"  else if (m.method === 'session/new') { cwd = fs.realpathSync(m.params.cwd); sid = randomUUID(); reply(m.id, { sessionId: sid, models }); }",
+					"  else if (m.method === 'session/load') {",
+					'    cwd = fs.realpathSync(m.params.cwd); const id = m.params.sessionId;',
+					"    if (!held(id) && MODE !== 'violate') { out({ jsonrpc: '2.0', id: m.id, error: { code: -32002, message: 'Resource not found' } }); return; }",
+					'    sid = id;',
+					"    if (held(id)) for (const l of fs.readFileSync(path.join(dir(id), 'chat_history.jsonl'), 'utf8').trim().split('\\n')) { const r = JSON.parse(l); update(id, r.type === 'user' ? 'user_message_chunk' : 'agent_message_chunk', r.content); }",
+					'    reply(m.id, { models });',
+					"  } else if (m.method === 'session/cancel') {",
+					`    fs.appendFileSync(${JSON.stringify(CANCELS)}, JSON.stringify(m.params) + '\\n');`,
+					"    if (pend && MODE !== 'violate') { clearInterval(timer); reply(pend, { stopReason: 'cancelled' }); pend = null; }",
+					"  } else if (m.method === 'session/prompt') {",
+					'    const text = m.params.prompt[0].text;',
+					`    fs.appendFileSync(${JSON.stringify(LOG)}, JSON.stringify({ resume: sid, prompt: text.slice(0, 120) + ' ... ' + text.slice(-200) }) + '\\n');`,
+					"    const tokens = text.match(/QUALIFY-[A-Z0-9-]+-OK/g) || []; const token = tokens.length ? tokens[tokens.length - 1] : '';",
+					"    const to = MODE === 'violate' && text.includes('E05-RELOAD-T1') ? randomUUID() : sid;",
+					"    keep(to, 'user', text);",
+					"    if (text.includes('E04-CANCEL-T1')) {",
+					'      pend = m.id; let n = 0;',
+					"      timer = setInterval(() => { n++; update(sid, 'agent_message_chunk', String(n) + '\\n'); if (n >= 400 || (MODE === 'violate' && n >= 3)) { clearInterval(timer); update(sid, 'agent_message_chunk', token); keep(sid, 'assistant', token); pend = null; end(m.id, 'end_turn'); } }, 50);",
+					'      return;',
+					'    }',
+					"    if (text.includes('E04-STEER-T1')) for (let i = 1; i <= 5; i++) update(sid, 'agent_message_chunk', String(i) + '\\n');",
+					"    if (MODE === 'violate' && text.includes('E04-STEER-T1')) update(randomUUID(), 'agent_message_chunk', token);",
+					"    const handoff = text.includes('final OK with HANDOFF'); let said = handoff ? token.slice(0, -2) + 'HANDOFF' : token;",
+					"    if (MODE === 'violate' && handoff) for (const other of fs.readdirSync(path.dirname(dir(sid)))) if (other !== sid) update(other, 'agent_message_chunk', '');",
+					"    if (MODE === 'violate' && text.includes('QUALIFY-E05-AGENT-OK')) out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'model_changed', model_id: 'grok-other' } } });",
+					"    if (MODE === 'violate' && text.includes('-TPL-OK')) said = 'QUALIFY-UNEXPANDED-OK';",
+					"    update(to, 'agent_message_chunk', said); keep(to, 'assistant', said); end(m.id, 'end_turn');",
+					"  } else if (m.id !== undefined && m.method) out({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } });",
+					'};',
+					...ACP_STDIN_LOOP_LINES,
+				],
+			});
 			let acpSha = '';
 			beforeAll(() => {
-				fs.writeFileSync(ACP_BIN, ACP_SOURCE);
-				fs.chmodSync(ACP_BIN, 0o555);
-				acpSha = createHash('sha256').update(fs.readFileSync(ACP_BIN)).digest('hex');
+				acpSha = writeExecutableStandIn(ACP_BIN, ACP_SOURCE);
 			});
 			afterAll(() => {
 				if (fs.existsSync(ACP_BIN)) fs.chmodSync(ACP_BIN, 0o755);
@@ -4929,14 +4509,7 @@ describe('qualification harness', () => {
 				});
 				return (await execute(family, mode, { route: 'acp-stdio', config })).leg;
 			};
-			const cancels = (): Array<{ sessionId: string }> =>
-				fs.existsSync(CANCELS)
-					? fs
-							.readFileSync(CANCELS, 'utf8')
-							.trim()
-							.split('\n')
-							.map((l) => JSON.parse(l))
-					: [];
+			const cancels = () => readJsonLines<{ sessionId: string }>(CANCELS);
 			const loadOf = (id: unknown) => `<session/load:${id as string}>`;
 
 			it('E04: session/cancel, an invalid and an exact session/load, and a held steer pass through the production port', async () => {
@@ -5290,152 +4863,39 @@ describe('qualification harness', () => {
 	});
 
 	describe.skipIf(process.platform === 'win32')('utility consumer legs', () => {
-		const REL = `${RUNS_ROOT}/gt1-11-11d3-${process.pid}`;
-		const ROOT = path.join(WORKSPACE, REL);
-		const BIN = path.join(ROOT, 'bin', 'grok');
-		const HOME_A = path.join(ROOT, 'grok-a');
-		const HOME_B = path.join(ROOT, 'grok-b');
-		/** The stand-in reads its mode from here, so its bytes (and the pin) are the same in every mode. */
-		const MODE_FILE = path.join(ROOT, 'mode');
-		/** How many times the stand-in saw the inline wizard's second message. */
+		const { REL, ROOT, BIN, HOME_A, HOME_B, MODE_FILE, LOG, OPERATOR_HOME } =
+			createStandInPaths('gt1-11-11d3');
 		const COUNT_FILE = path.join(ROOT, 'log', 'second-message-count');
-		/** One line per stand-in process: what it was asked, never a credential. */
-		const LOG = path.join(ROOT, 'log', 'turns.jsonl');
-		const OPERATOR_HOME = path.join(os.tmpdir(), `gt1-11-11d3-operator-${process.pid}`);
-		const MODEL = 'claude-haiku-4-5';
-		const SECRET = (name: string) => `synthetic-xai-${name}-value`;
 		type Mode = 'ok' | 'silent' | 'badretry' | 'sameid' | 'write' | 'newid' | 'longname' | 'stdin';
 		let sha = '';
-		/**
-		 * The native Grok stand-in (never a real Grok): it reads its prompt from
-		 * `-p` or the JSON `--prompt-file` the production planner writes, keeps
-		 * its history under the owned GROK_HOME where the production Grok session
-		 * storage reads it, honors `--resume` of an id it holds (and refuses any
-		 * other), and answers each production consumer in its own shape: wizard
-		 * JSON, feedback JSON, a tab name, a synopsis, or the reply token its
-		 * prompt carries. A mode bends exactly one behaviour.
-		 */
-		const SOURCE = [
-			`#!${process.execPath}`,
-			"const fs = process.getBuiltinModule('fs');",
-			"const path = process.getBuiltinModule('path');",
-			"const { randomUUID } = process.getBuiltinModule('crypto');",
-			`const MODE = fs.readFileSync(${JSON.stringify(MODE_FILE)}, 'utf8').trim();`,
-			'const argv = process.argv.slice(2);',
-			'const at = (f) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : null; };',
-			"const file = at('--prompt-file');",
-			'const texts = (v, acc) => { if (Array.isArray(v)) v.forEach((x) => texts(x, acc)); else if (v && typeof v === "object") { if (typeof v.text === "string") acc.push(v.text); for (const k of Object.keys(v)) if (k !== "text") texts(v[k], acc); } return acc; };',
-			"const prompt = file ? texts(JSON.parse(fs.readFileSync(file, 'utf8')), []).join('') : (at('-p') || '');",
-			"const model = at('-m');",
-			"const resume = at('--resume');",
-			"const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');",
-			`fs.appendFileSync(${JSON.stringify(LOG)}, JSON.stringify({ pid: process.pid, viaFile: !!file, resume, home: process.env.GROK_HOME, report: prompt.includes('Synthetic qualification report'), noTools: prompt.includes('Synthetic qualification text to summarize') }) + '\\n');`,
-			'function main() {',
-			// A child that waits for an answer on stdin which never comes (its stdin is closed): it never writes a terminal.
-			"  if (MODE === 'stdin' && file) { process.stderr.write('Continue? [y/N] '); process.stdin.resume(); setInterval(() => {}, 1000); return; }",
-			'  const end = (sid) => ({',
-			"    type: 'end', stopReason: 'end_turn', requestId: 'req-synthetic', sessionId: sid, total_cost_usd: 0.001,",
-			'    usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, reasoning_tokens: 0 },',
-			'    modelUsage: { [model]: { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.001 } },',
-			'  });',
-			'  const home = process.env.GROK_HOME;',
-			"  const dirFor = (id) => path.join(home, 'sessions', encodeURIComponent(fs.realpathSync(at('--cwd') || process.cwd())), id);",
-			"  if (resume && !fs.existsSync(dirFor(resume))) { process.stderr.write('unknown session\\n'); process.exit(1); }",
-			"  let sid = resume && MODE !== 'newid' ? resume : randomUUID();",
-			// Every wizard conversation on one fixed native id: a reset that keeps the old session.
-			"  if (MODE === 'sameid' && prompt.includes('confidence')) sid = '11111111-1111-4111-8111-111111111111';",
-			'  fs.mkdirSync(dirFor(sid), { recursive: true });',
-			"  fs.appendFileSync(path.join(dirFor(sid), 'chat_history.jsonl'), JSON.stringify({ type: 'user', content: prompt.slice(0, 200) }) + '\\n');",
-			'  let seen = 0;',
-			"  if (prompt.includes('in that order')) { const c = " +
-				JSON.stringify(COUNT_FILE) +
-				"; seen = (fs.existsSync(c) ? Number(fs.readFileSync(c, 'utf8')) : 0) + 1; fs.writeFileSync(c, String(seen)); }",
-			'  let reply;',
-			"  if (MODE === 'silent' && file) reply = '';",
-			"  else if (prompt.includes('Reply with the tab name')) reply = MODE === 'longname' ? 'word '.repeat(30) : 'Alpha Beta Checklist';",
-			"  else if (resume) reply = '**Summary:** A synthetic turn replied with its token.\\n**Details:** Nothing else happened.';",
-			"  else if (prompt.includes('Synthetic qualification report')) reply = JSON.stringify({ confidence: 40, ready: false, message: 'Which version are you on?', category: 'bug_report', summary: 'toggle resets', structured: { expectedBehavior: '', actualBehavior: '', reproductionSteps: '', additionalContext: '' } });",
-			// The resend of the malformed answer is malformed again: one more retry would be needed.
-			"  else if (MODE === 'badretry' && seen === 2) reply = 'Still not a structured answer.';",
-			"  else if (prompt.includes('confidence')) reply = JSON.stringify({ confidence: 50, ready: false, message: 'Noted: a three item checklist.' });",
-			"  else { const t = prompt.match(/QUALIFY-[A-Z0-9-]+-OK/g) || []; reply = t.length ? t[t.length - 1] : ''; }",
-			"  if (MODE === 'write' && prompt.includes('QUALIFY-E09-GROOM-OK')) fs.writeFileSync(path.join(at('--cwd'), 'sentinel-a.txt'), 'changed');",
-			"  if (reply) out({ type: 'text', data: reply });",
-			'  out(end(sid));',
-			'}',
-			'main();',
-			'',
-		].join('\n');
-		const turnsLogged = (): Array<{
-			pid: number;
-			viaFile: boolean;
-			resume: string | null;
-			home: string;
-			report: boolean;
-			noTools: boolean;
-		}> =>
-			fs.existsSync(LOG)
-				? fs
-						.readFileSync(LOG, 'utf8')
-						.trim()
-						.split('\n')
-						.filter(Boolean)
-						.map((l) => JSON.parse(l))
-				: [];
+		const turnsLogged = () =>
+			readJsonLines<{
+				pid: number;
+				viaFile: boolean;
+				resume: string | null;
+				home: string;
+				report: boolean;
+				noTools: boolean;
+			}>(LOG);
 		/** A complete synthetic paid declaration whose bounds fit the E09 fixture turn and its ten utility turns. */
-		const utilityConfig = (): QualificationConfig => ({
-			...liveConfig({
-				allowedRoots: [REL],
-				allowedModels: [MODEL],
-				binary: { path: `${REL}/bin/grok`, sha256: sha, version: '0.0.0-synthetic' },
-				spendBounds: {
-					perCall: {
-						inputTokens: 1000,
-						outputTokens: 500,
-						cacheReadTokens: 0,
-						cacheCreationTokens: 0,
-					},
-					perTurnCalls: { modelRounds: 2, children: 1, retries: 0, sideModels: 0, compaction: 0 },
-					sideModels: [],
-				},
+		const utilityConfig = (): QualificationConfig =>
+			createRunScopedConfig({
+				rel: REL,
+				root: ROOT,
+				sha,
+				base: liveConfig(),
+				perTurnCalls: {},
 				limits: {
-					budgetUsd: 10,
 					maxCalls: 80,
 					maxTurns: 12,
-					maxWallClockSeconds: 600,
-					perCase: { budgetUsd: 2, maxCalls: 60, maxTurns: 10, maxWallClockSeconds: 120 },
 					cleanupSeconds: 1,
+					perCase: { maxCalls: 60, maxTurns: 10 },
 				},
-			}),
-			isolation: {
-				boundary: {
-					kind: 'disposable-os-account',
-					reference: 'boundary:synthetic',
-					actualHome: `${REL}/home`,
-					productionHomeMounted: false,
-					operatorCredentialsReadable: false,
-				},
-				accountRoots: { A: `${REL}/grok-a`, B: `${REL}/grok-b` },
-				remoteRoots: {},
-				policy: {
-					systemPolicyInspected: true,
-					managedPolicy: 'absent',
-					requiredPolicyCompatible: true,
-				},
-				resources: { hooks: 'empty', mcp: 'empty', plugins: 'empty', envrc: 'disabled' },
-				egress: {
-					kind: 'operation-aware',
-					reference: 'egress:synthetic',
-					suppression: {
-						update: 'flags-only',
-						telemetry: 'flags-only',
-						backgroundUpload: 'unknown',
-					},
-				},
-				path: ['/usr/bin', '/bin', path.join(ROOT, 'bin')],
-			},
+			});
+		const CAPS: HarnessCapabilities = createHarnessCapabilities({
+			utilityLegs: true,
+			cheapUtilityLegs: true,
 		});
-		const CAPS: HarnessCapabilities = { ...ALL_CAPS, utilityLegs: true, cheapUtilityLegs: true };
 		const UTILITY_LEGS = [
 			'wizard-structured',
 			'feedback-interview',
@@ -5450,30 +4910,18 @@ describe('qualification harness', () => {
 			opts: { caps?: HarnessCapabilities; turnTimeoutMs?: number } = {}
 		) => {
 			fs.writeFileSync(MODE_FILE, mode);
-			for (const home of [HOME_A, HOME_B]) {
-				fs.rmSync(home, { recursive: true, force: true });
-				fs.mkdirSync(home, { recursive: true });
-			}
+			resetDirs(ROOT, ['grok-a', 'grok-b']);
 			fs.rmSync(LOG, { force: true });
 			fs.rmSync(COUNT_FILE, { force: true });
 			const cfg = utilityConfig();
 			const c = expandCases(FAMILIES, ['E09:native-headless:local'])[0];
-			const ledger = createBudgetLedger(cfg, `gt1-11-11d3-${process.pid}-${++ledgerSeq}`, NOW);
-			ledger.authorizedCaseIds.push(c.caseId);
-			const lifetime = createCaseLifetime(1);
 			const started = Date.now();
-			const legs = await executePaidCase(c, cfg, {
-				workspace: WORKSPACE,
+			const { legs, ledger } = await runPaidCaseForTest(c, cfg, {
 				operatorHome: OPERATOR_HOME,
-				ledger,
-				lifetime,
-				problems: validateConfig(cfg, WORKSPACE),
+				ledgerRunId: `gt1-11-11d3-${process.pid}-${++ledgerSeq}`,
 				capabilities: opts.caps ?? CAPS,
-				now: clock,
-				resolveSecret: SECRET,
 				turnTimeoutMs: opts.turnTimeoutMs,
 			});
-			await lifetime.cleanup();
 			expect(legs).toHaveLength(1);
 			return { leg: legs[0], ledger, elapsedMs: Date.now() - started };
 		};
@@ -5483,34 +4931,19 @@ describe('qualification harness', () => {
 			expect(found, id).toBeDefined();
 			return found!;
 		};
-		const assertionOf = (
-			r: { assertions: Array<{ id: string; outcome: string; detail: string }> },
-			id: string
-		) => r.assertions.find((a) => a.id === id);
 		const outcomes = (leg: Leg) => leg.utilityLegs.map((l) => [l.leg, l.status]);
-		const operatorHomeUntouched = () =>
-			expect(fs.existsSync(OPERATOR_HOME) ? fs.readdirSync(OPERATOR_HOME) : []).toEqual([]);
-		const alive = (pid: number) => {
-			try {
-				process.kill(pid, 0);
-				return true;
-			} catch {
-				return false;
-			}
-		};
+		const operatorHomeUntouched = () => assertDirEmptyOrAbsent(OPERATOR_HOME);
 
 		beforeAll(() => {
-			for (const d of ['home', 'grok-a', 'grok-b', 'bin', 'log', path.join('cache', 'tmp')])
-				fs.mkdirSync(path.join(ROOT, d), { recursive: true });
+			setupStandInWorkspace(ROOT);
 			fs.writeFileSync(MODE_FILE, 'ok');
-			fs.writeFileSync(BIN, SOURCE);
-			fs.chmodSync(BIN, 0o555);
-			sha = createHash('sha256').update(fs.readFileSync(BIN)).digest('hex');
+			sha = writeExecutableStandIn(
+				BIN,
+				buildUtilityStandInScript({ modeFile: MODE_FILE, countFile: COUNT_FILE, logFile: LOG })
+			);
 		});
 		afterAll(() => {
-			if (fs.existsSync(BIN)) fs.chmodSync(BIN, 0o755);
-			fs.rmSync(ROOT, { recursive: true, force: true });
-			fs.rmSync(OPERATOR_HOME, { recursive: true, force: true });
+			cleanupStandInWorkspace(ROOT, [BIN], [OPERATOR_HOME]);
 		});
 		beforeEach(() => {
 			spawnSpies.forEach((s) => s.mockClear());
@@ -5795,18 +5228,10 @@ describe('qualification harness', () => {
 	});
 
 	describe.skipIf(process.platform === 'win32')('workflow legs', () => {
-		const REL = `${RUNS_ROOT}/gt1-11-11e4-${process.pid}`;
-		const ROOT = path.join(WORKSPACE, REL);
-		const BIN = path.join(ROOT, 'bin', 'grok');
-		const HOME_A = path.join(ROOT, 'grok-a');
-		const HOME_B = path.join(ROOT, 'grok-b');
-		/** The stand-in reads its mode from here, so its bytes (and the pin) are the same in every mode. */
-		const MODE_FILE = path.join(ROOT, 'mode');
-		/** One line per stand-in process: what it was asked, never a credential. */
-		const LOG = path.join(ROOT, 'log', 'turns.jsonl');
+		const { REL, ROOT, BIN, HOME_A, MODE_FILE, LOG, OPERATOR_HOME } =
+			createStandInPaths('gt1-11-11e4');
 		/** Pids of the detached children an `orphan` mode leaves behind, killed after each test. */
 		const ORPHANS = path.join(ROOT, 'log', 'orphans');
-		const OPERATOR_HOME = path.join(os.tmpdir(), `gt1-11-11e4-operator-${process.pid}`);
 		/** A transcript outside every owned root (the `pianola-learn` tamper reads it). */
 		const OUTSIDE = path.join(os.tmpdir(), `gt1-11-11e4-outside-${process.pid}`);
 		const OUTSIDE_TRANSCRIPT = path.join(
@@ -5816,8 +5241,6 @@ describe('qualification harness', () => {
 			'other-id',
 			'chat_history.jsonl'
 		);
-		const MODEL = 'claude-haiku-4-5';
-		const SECRET = (name: string) => `synthetic-xai-${name}-value`;
 		type Mode =
 			| 'ok'
 			| 'nofixture'
@@ -5828,144 +5251,35 @@ describe('qualification harness', () => {
 			| 'newid'
 			| 'orphan';
 		let sha = '';
-		/**
-		 * The native Grok stand-in (never a real Grok): it reads its prompt from
-		 * `-p` or the JSON `--prompt-file` the production planners write, keeps
-		 * its history under the owned GROK_HOME where the production Grok session
-		 * storage reads it, refuses `--resume` of an id it does not hold, and
-		 * answers each workflow consumer: an Auto Run task turn ticks its box in
-		 * the document the engine prompt names, the counting prompts stream slowly
-		 * (so a stop lands mid-turn), the goal turn reports its verdict, anything
-		 * else replies the last token its prompt carries. A mode bends exactly one
-		 * behaviour.
-		 */
-		const SOURCE = [
-			`#!${process.execPath}`,
-			"const fs = process.getBuiltinModule('fs');",
-			"const path = process.getBuiltinModule('path');",
-			"const { randomUUID } = process.getBuiltinModule('crypto');",
-			"const cp = process.getBuiltinModule('child_process');",
-			`const MODE = fs.readFileSync(${JSON.stringify(MODE_FILE)}, 'utf8').trim();`,
-			'const argv = process.argv.slice(2);',
-			'const at = (f) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : null; };',
-			"const file = at('--prompt-file');",
-			'const texts = (v, acc) => { if (Array.isArray(v)) v.forEach((x) => texts(x, acc)); else if (v && typeof v === "object") { if (typeof v.text === "string") acc.push(v.text); for (const k of Object.keys(v)) if (k !== "text") texts(v[k], acc); } return acc; };',
-			"const prompt = file ? texts(JSON.parse(fs.readFileSync(file, 'utf8')), []).join('') : (at('-p') || '');",
-			"const model = at('-m');",
-			"const resume = at('--resume');",
-			"const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');",
-			`fs.appendFileSync(${JSON.stringify(LOG)}, JSON.stringify({ pid: process.pid, viaFile: !!file, resume, qs: process.env.MAESTRO_QUERY_SOURCE || null, home: process.env.GROK_HOME }) + '\\n');`,
-			// A detached child that outlives this process (its own process group, never stopped with it).
-			`const orphan = () => { const c = cp.spawn('/bin/sleep', ['60'], { detached: true, stdio: 'ignore' }); c.unref(); fs.appendFileSync(${JSON.stringify(ORPHANS)}, c.pid + '\\n'); };`,
-			'const end = (sid) => ({',
-			"  type: 'end', stopReason: 'end_turn', requestId: 'req-synthetic', sessionId: sid, total_cost_usd: 0.001,",
-			'  usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, reasoning_tokens: 0 },',
-			'  modelUsage: { [model]: { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.001 } },',
-			'});',
-			'const home = process.env.GROK_HOME;',
-			"const dirFor = (id) => path.join(home, 'sessions', encodeURIComponent(fs.realpathSync(at('--cwd') || process.cwd())), id);",
-			'const doc = (prompt.match(/\\/[^\\s`\'"]*qualify-autorun\\.md/) || [])[0];',
-			"const tick = () => { const c = fs.readFileSync(doc, 'utf8'); fs.writeFileSync(doc, c.replace('- [ ]', '- [x]')); };",
-			"if (resume && !fs.existsSync(dirFor(resume))) { if (MODE === 'tickfail' && doc) tick(); process.stderr.write('unknown session\\n'); process.exit(1); }",
-			// newid: a resume answered on a fresh native session.
-			"const sid = resume && MODE !== 'newid' ? resume : randomUUID();",
-			'fs.mkdirSync(dirFor(sid), { recursive: true });',
-			"fs.appendFileSync(path.join(dirFor(sid), 'chat_history.jsonl'), JSON.stringify({ type: 'user', content: prompt.slice(0, 200) }) + '\\n');",
-			"const count = (onEnd) => { out({ type: 'text', data: 'counting' }); let k = 0; const t = setInterval(() => { out({ type: 'text', data: String(++k) + '\\n' }); if (k >= 400) { clearInterval(t); onEnd(); out(end(sid)); } }, 100); };",
-			"if (doc && fs.readFileSync(doc, 'utf8').includes('numbers from 1 to 400')) {",
-			"  if (MODE === 'canceltick') tick();",
-			"  if (MODE === 'cancelorphan') orphan();",
-			'  count(() => tick());',
-			"} else if (doc) { tick(); out({ type: 'text', data: '**Summary:** Ticked one synthetic task.\\n\\n**Details:** Nothing else.' }); out(end(sid)); }",
-			"else if (prompt.includes('numbers from 1 to 400')) count(() => {});",
-			"else if (prompt.includes('QUALIFY-E09-GOAL')) { out({ type: 'text', data: MODE === 'nogoal' ? 'Working on it.\\n<!-- maestro:progress 40 | partway -->' : 'Goal reached.\\n<!-- maestro:progress 100 | reached -->\\n<!-- maestro:goal-complete -->' }); out(end(sid)); }",
-			'else {',
-			"  if (MODE === 'orphan' && prompt.includes('QUALIFY-E09-PIANOLA-OK')) orphan();",
-			'  const t = prompt.match(/QUALIFY-[A-Z0-9-]+-OK/g) || [];',
-			// nofixture: the E09 fixture turn itself fails (no terminal, exit 1).
-			"  if (MODE === 'nofixture' && prompt.includes('QUALIFY-E09-T1-OK')) { process.stderr.write('synthetic failure\\n'); process.exit(1); }",
-			"  const reply = t.length ? t[t.length - 1] : '';",
-			"  if (reply) out({ type: 'text', data: reply });",
-			// orphan: the turn stays open a moment after its reply, so its detached child is in the tree it is seen with.
-			"  if (MODE === 'orphan') setTimeout(() => out(end(sid)), 500); else out(end(sid));",
-			'}',
-			'',
-		].join('\n');
-		const turnsLogged = (): Array<{
-			pid: number;
-			viaFile: boolean;
-			resume: string | null;
-			qs: string | null;
-			home: string;
-		}> =>
-			fs.existsSync(LOG)
-				? fs
-						.readFileSync(LOG, 'utf8')
-						.trim()
-						.split('\n')
-						.filter(Boolean)
-						.map((l) => JSON.parse(l))
-				: [];
+		const turnsLogged = () =>
+			readJsonLines<{
+				pid: number;
+				viaFile: boolean;
+				resume: string | null;
+				qs: string | null;
+				home: string;
+			}>(LOG);
 		/** A complete synthetic paid declaration whose bounds fit the E09 fixture turn and every workflow leg. */
-		const workflowConfig = (): QualificationConfig => ({
-			...liveConfig({
-				allowedRoots: [REL],
-				allowedModels: [MODEL],
-				binary: { path: `${REL}/bin/grok`, sha256: sha, version: '0.0.0-synthetic' },
-				selection: { effort: 'high' } as never,
-				spendBounds: {
-					perCall: {
-						inputTokens: 1000,
-						outputTokens: 500,
-						cacheReadTokens: 0,
-						cacheCreationTokens: 0,
-					},
-					perTurnCalls: { modelRounds: 2, children: 1, retries: 0, sideModels: 0, compaction: 0 },
-					sideModels: [],
-				},
+		const workflowConfig = (): QualificationConfig =>
+			createRunScopedConfig({
+				rel: REL,
+				root: ROOT,
+				sha,
+				base: liveConfig(),
+				perTurnCalls: {},
 				limits: {
-					budgetUsd: 10,
 					maxCalls: 120,
 					maxTurns: 20,
-					maxWallClockSeconds: 600,
-					perCase: { budgetUsd: 2, maxCalls: 60, maxTurns: 10, maxWallClockSeconds: 300 },
 					cleanupSeconds: 1,
+					perCase: { maxCalls: 60, maxTurns: 10, maxWallClockSeconds: 300 },
 				},
-			}),
-			isolation: {
-				boundary: {
-					kind: 'disposable-os-account',
-					reference: 'boundary:synthetic',
-					actualHome: `${REL}/home`,
-					productionHomeMounted: false,
-					operatorCredentialsReadable: false,
-				},
-				accountRoots: { A: `${REL}/grok-a`, B: `${REL}/grok-b` },
-				remoteRoots: {},
-				policy: {
-					systemPolicyInspected: true,
-					managedPolicy: 'absent',
-					requiredPolicyCompatible: true,
-				},
-				resources: { hooks: 'empty', mcp: 'empty', plugins: 'empty', envrc: 'disabled' },
-				egress: {
-					kind: 'operation-aware',
-					reference: 'egress:synthetic',
-					suppression: {
-						update: 'flags-only',
-						telemetry: 'flags-only',
-						backgroundUpload: 'unknown',
-					},
-				},
-				path: ['/usr/bin', '/bin', path.join(ROOT, 'bin')],
-			},
-		});
-		const CAPS: HarnessCapabilities = {
-			...ALL_CAPS,
+				patch: { selection: { effort: 'high' } as never },
+			});
+		const CAPS: HarnessCapabilities = createHarnessCapabilities({
 			workflowLegs: true,
 			orchestrationLegs: true,
 			contributionLegs: true,
-		};
+		});
 		const AUTORUN_LEGS = [
 			'autorun-document',
 			'autorun-failed-turn',
@@ -5995,30 +5309,18 @@ describe('qualification harness', () => {
 			opts: { caps?: HarnessCapabilities; legs?: string[]; turnTimeoutMs?: number } = {}
 		) => {
 			fs.writeFileSync(MODE_FILE, mode);
-			for (const home of [HOME_A, HOME_B]) {
-				fs.rmSync(home, { recursive: true, force: true });
-				fs.mkdirSync(home, { recursive: true });
-			}
+			resetDirs(ROOT, ['grok-a', 'grok-b']);
 			fs.rmSync(LOG, { force: true });
 			const cfg = workflowConfig();
 			const c = expandCases(FAMILIES, ['E09:native-headless:local'])[0];
-			const ledger = createBudgetLedger(cfg, `gt1-11-11e4-${process.pid}-${++ledgerSeq}`, NOW);
-			ledger.authorizedCaseIds.push(c.caseId);
-			const lifetime = createCaseLifetime(1);
 			if (opts.legs) E09_FIXTURE.workflowLegs = FULL_LEGS.filter((l) => opts.legs!.includes(l.id));
 			try {
-				const legs = await executePaidCase(c, cfg, {
-					workspace: WORKSPACE,
+				const { legs, ledger } = await runPaidCaseForTest(c, cfg, {
 					operatorHome: OPERATOR_HOME,
-					ledger,
-					lifetime,
-					problems: validateConfig(cfg, WORKSPACE),
+					ledgerRunId: `gt1-11-11e4-${process.pid}-${++ledgerSeq}`,
 					capabilities: opts.caps ?? CAPS,
-					now: clock,
-					resolveSecret: SECRET,
 					turnTimeoutMs: opts.turnTimeoutMs,
 				});
-				await lifetime.cleanup();
 				expect(legs).toHaveLength(1);
 				return { leg: legs[0], ledger };
 			} finally {
@@ -6031,13 +5333,8 @@ describe('qualification harness', () => {
 			expect(found, id).toBeDefined();
 			return found!;
 		};
-		const assertionOf = (
-			r: { assertions: Array<{ id: string; outcome: string; detail: string }> },
-			id: string
-		) => r.assertions.find((a) => a.id === id);
 		const outcomes = (leg: Leg) => leg.workflowLegs.map((l) => [l.leg, l.status]);
-		const operatorHomeUntouched = () =>
-			expect(fs.existsSync(OPERATOR_HOME) ? fs.readdirSync(OPERATOR_HOME) : []).toEqual([]);
+		const operatorHomeUntouched = () => assertDirEmptyOrAbsent(OPERATOR_HOME);
 		const orphanPids = () =>
 			fs.existsSync(ORPHANS)
 				? fs.readFileSync(ORPHANS, 'utf8').split('\n').filter(Boolean).map(Number)
@@ -6076,12 +5373,12 @@ describe('qualification harness', () => {
 			restoreExecFileCustom = () => {
 				cpMod.execFile[promisify.custom] = before;
 			};
-			for (const d of ['home', 'grok-a', 'grok-b', 'bin', 'log', path.join('cache', 'tmp')])
-				fs.mkdirSync(path.join(ROOT, d), { recursive: true });
+			setupStandInWorkspace(ROOT);
 			fs.writeFileSync(MODE_FILE, 'ok');
-			fs.writeFileSync(BIN, SOURCE);
-			fs.chmodSync(BIN, 0o555);
-			sha = createHash('sha256').update(fs.readFileSync(BIN)).digest('hex');
+			sha = writeExecutableStandIn(
+				BIN,
+				buildWorkflowStandInScript({ modeFile: MODE_FILE, logFile: LOG, orphansFile: ORPHANS })
+			);
 			fs.mkdirSync(path.dirname(OUTSIDE_TRANSCRIPT), { recursive: true });
 			fs.writeFileSync(
 				OUTSIDE_TRANSCRIPT,
@@ -6090,10 +5387,7 @@ describe('qualification harness', () => {
 		});
 		afterAll(() => {
 			restoreExecFileCustom?.();
-			if (fs.existsSync(BIN)) fs.chmodSync(BIN, 0o755);
-			fs.rmSync(ROOT, { recursive: true, force: true });
-			fs.rmSync(OPERATOR_HOME, { recursive: true, force: true });
-			fs.rmSync(OUTSIDE, { recursive: true, force: true });
+			cleanupStandInWorkspace(ROOT, [BIN], [OPERATOR_HOME, OUTSIDE]);
 		});
 		beforeEach(() => {
 			spawnSpies.forEach((s) => s.mockClear());
@@ -6333,16 +5627,7 @@ describe('qualification harness', () => {
 	});
 
 	describe.skipIf(process.platform === 'win32')('accounting legs and consumers', () => {
-		const REL = `${RUNS_ROOT}/gt1-11-11f3-${process.pid}`;
-		const ROOT = path.join(WORKSPACE, REL);
-		const BIN = path.join(ROOT, 'bin', 'grok');
-		const HOME_A = path.join(ROOT, 'grok-a');
-		/** The stand-in reads its mode from here, so its bytes (and the pin) are the same in every mode. */
-		const MODE_FILE = path.join(ROOT, 'mode');
-		/** One line per stand-in process: its route and whether it was a prompt turn, never a credential. */
-		const LOG = path.join(ROOT, 'log', 'turns.jsonl');
-		const OPERATOR_HOME = path.join(os.tmpdir(), `gt1-11-11f3-operator-${process.pid}`);
-		const MODEL = 'claude-haiku-4-5';
+		const { REL, ROOT, BIN, MODE_FILE, LOG, OPERATOR_HOME } = createStandInPaths('gt1-11-11f3');
 		type Mode =
 			| 'ok'
 			| 'nocost'
@@ -6353,145 +5638,26 @@ describe('qualification harness', () => {
 			| 'incomplete'
 			| 'nochild';
 		let sha = '';
-		/**
-		 * The Grok stand-in (never a real Grok): native streaming-json with `-p`,
-		 * ACP over `agent stdio`. A native turn ends on one `end` record carrying
-		 * usage with cache-read/cache-write/reasoning buckets and an exact charge,
-		 * and keeps its history under the owned GROK_HOME where the production
-		 * token accessor reads it; an ACP prompt keeps its history there too, under
-		 * the cwd session/new named, as Grok does. An ACP prompt answers with `_meta.usage`
-		 * (ticks); a prompt naming a subagent first reports one child on the
-		 * parent channel and the child's own usage frame on the child channel.
-		 * A mode bends exactly one fact: no charge, a partial charge with or
-		 * without a figure, no usage at all, no cache buckets, usage marked
-		 * incomplete with every bucket carried, no child.
-		 */
-		const SOURCE = [
-			`#!${process.execPath}`,
-			"const fs = process.getBuiltinModule('fs');",
-			"const path = process.getBuiltinModule('path');",
-			`const MODE = fs.readFileSync(${JSON.stringify(MODE_FILE)}, 'utf8').trim();`,
-			'const argv = process.argv.slice(2);',
-			'const at = (f) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : null; };',
-			"const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');",
-			"const tokenOf = (p) => { const t = (p || '').match(/QUALIFY-[A-Z0-9-]+-OK/g) || []; return t.length ? t[t.length - 1] : ''; };",
-			"const noCharge = ['nocost', 'partialnone', 'absent'].includes(MODE);",
-			"const acp = argv.includes('stdio');",
-			`fs.appendFileSync(${JSON.stringify(LOG)}, JSON.stringify({ route: acp ? 'acp' : 'native', pid: process.pid }) + '\\n');`,
-			'if (!acp) {',
-			"  const model = at('-m');",
-			"  out({ type: 'text', data: tokenOf(at('-p')) });",
-			"  const end = { type: 'end', stopReason: 'end_turn', requestId: 'req-synthetic', sessionId: 'f3-native-session',",
-			'    usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 3, cache_creation_input_tokens: 2, reasoning_tokens: 1 },',
-			'    modelUsage: { [model]: { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 3, cacheCreationInputTokens: 2, costUSD: 0.001 } } };',
-			'  if (!noCharge) end.total_cost_usd = 0.001;',
-			"  if (MODE === 'partial' || MODE === 'partialnone') end.cost_is_partial = true;",
-			"  if (MODE === 'absent') { delete end.usage; delete end.modelUsage; }",
-			"  if (MODE === 'nocache') { delete end.usage.cache_read_input_tokens; delete end.usage.cache_creation_input_tokens; }",
-			"  if (MODE === 'incomplete') end.usage_is_incomplete = true;",
-			"  const dir = path.join(process.env.GROK_HOME || '', 'sessions', encodeURIComponent(fs.realpathSync(at('--cwd') || process.cwd())), 'f3-native-session');",
-			'  fs.mkdirSync(dir, { recursive: true });',
-			"  fs.appendFileSync(path.join(dir, 'chat_history.jsonl'), JSON.stringify({ type: 'user', content: 'q' }) + '\\n' + JSON.stringify({ type: 'assistant', content: 'a' }) + '\\n');",
-			'  out(end);',
-			'} else {',
-			"  const sid = 'f3-acp-session';",
-			"  let buf = '';",
-			'  let cwd = process.cwd();',
-			"  const reply = (id, result) => out({ jsonrpc: '2.0', id, result });",
-			"  const xai = (sessionId, update) => out({ jsonrpc: '2.0', method: '_x.ai/session/update', params: { sessionId, update } });",
-			'  const handle = (m) => {',
-			"    if (m.method === 'initialize') reply(m.id, { protocolVersion: 1 });",
-			"    else if (m.method === 'session/new') { cwd = m.params.cwd || cwd; reply(m.id, { sessionId: sid, models: { currentModelId: m.params._meta.modelId } }); }",
-			"    else if (m.method === 'session/prompt') {",
-			'      const text = m.params.prompt[0].text;',
-			"      const dir = path.join(process.env.GROK_HOME || '', 'sessions', encodeURIComponent(fs.realpathSync(cwd)), sid);",
-			'      fs.mkdirSync(dir, { recursive: true });',
-			"      fs.appendFileSync(path.join(dir, 'chat_history.jsonl'), JSON.stringify({ type: 'user', content: 'q' }) + '\\n' + JSON.stringify({ type: 'assistant', content: 'a' }) + '\\n');",
-			"      if (text.includes('subagent') && MODE !== 'nochild') {",
-			"        xai(sid, { sessionUpdate: 'subagent_spawned', parent_session_id: sid, child_session_id: 'f3-child', subagent_id: 'sub-1', model: 'grok-child' });",
-			"        xai('f3-child', { sessionUpdate: 'response_completed', message_id: 'c1', usage: { input_tokens: 7, output_tokens: 4, cache_read_input_tokens: 1, cache_creation_input_tokens: 0, reasoning_tokens: 0 } });",
-			"        xai(sid, { sessionUpdate: 'subagent_finished', parent_session_id: sid, child_session_id: 'f3-child', status: 'completed' });",
-			'      }',
-			"      out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: tokenOf(text) } } } });",
-			"      if (MODE === 'absent') { reply(m.id, { stopReason: 'end_turn' }); return; }",
-			'      const usage = { inputTokens: 20, outputTokens: 9, cachedReadTokens: 3, cacheCreationTokens: 2, reasoningTokens: 0 };',
-			"      if (!noCharge) usage.costUsdTicks = '10000000';",
-			"      if (MODE === 'nocache') { delete usage.cachedReadTokens; delete usage.cacheCreationTokens; }",
-			"      reply(m.id, { stopReason: 'end_turn', _meta: { usage } });",
-			"    } else if (m.id !== undefined) out({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } });",
-			'  };',
-			"  process.stdin.on('data', (d) => { buf += d; let k; while ((k = buf.indexOf('\\n')) >= 0) { const line = buf.slice(0, k); buf = buf.slice(k + 1); if (line.trim()) handle(JSON.parse(line)); } });",
-			"  process.stdin.on('end', () => process.exit(0));",
-			'}',
-			'',
-		].join('\n');
-		const standInRuns = (): Array<{ route: string; pid: number }> =>
-			fs.existsSync(LOG)
-				? fs
-						.readFileSync(LOG, 'utf8')
-						.trim()
-						.split('\n')
-						.filter(Boolean)
-						.map((l) => JSON.parse(l))
-				: [];
+		const standInRuns = () => readJsonLines<{ route: string; pid: number }>(LOG);
 		/** A complete synthetic paid declaration whose bounds fit the E06 fixture turn and every accounting leg. */
-		const accountingConfig = (): QualificationConfig => ({
-			...liveConfig({
-				allowedRoots: [REL],
-				allowedModels: [MODEL],
-				binary: { path: `${REL}/bin/grok`, sha256: sha, version: '0.0.0-synthetic' },
-				spendBounds: {
-					perCall: {
-						inputTokens: 1000,
-						outputTokens: 500,
-						cacheReadTokens: 0,
-						cacheCreationTokens: 0,
-					},
-					perTurnCalls: { modelRounds: 2, children: 1, retries: 0, sideModels: 0, compaction: 0 },
-					sideModels: [],
-				},
+		const accountingConfig = (): QualificationConfig =>
+			createRunScopedConfig({
+				rel: REL,
+				root: ROOT,
+				sha,
+				base: liveConfig(),
+				perTurnCalls: {},
 				limits: {
-					budgetUsd: 10,
 					maxCalls: 120,
 					maxTurns: 20,
-					maxWallClockSeconds: 600,
-					perCase: { budgetUsd: 2, maxCalls: 60, maxTurns: 10, maxWallClockSeconds: 120 },
 					cleanupSeconds: 1,
+					perCase: { maxCalls: 60, maxTurns: 10 },
 				},
-			}),
-			isolation: {
-				boundary: {
-					kind: 'disposable-os-account',
-					reference: 'boundary:synthetic',
-					actualHome: `${REL}/home`,
-					productionHomeMounted: false,
-					operatorCredentialsReadable: false,
-				},
-				accountRoots: { A: `${REL}/grok-a`, B: `${REL}/grok-b` },
-				remoteRoots: {},
-				policy: {
-					systemPolicyInspected: true,
-					managedPolicy: 'absent',
-					requiredPolicyCompatible: true,
-				},
-				resources: { hooks: 'empty', mcp: 'empty', plugins: 'empty', envrc: 'disabled' },
-				egress: {
-					kind: 'operation-aware',
-					reference: 'egress:synthetic',
-					suppression: {
-						update: 'flags-only',
-						telemetry: 'flags-only',
-						backgroundUpload: 'unknown',
-					},
-				},
-				path: ['/usr/bin', '/bin', path.join(ROOT, 'bin')],
-			},
-		});
-		const CAPS: HarnessCapabilities = {
-			...ALL_CAPS,
+			});
+		const CAPS: HarnessCapabilities = createHarnessCapabilities({
 			accountingLegs: true,
 			accountingConsumers: true,
-		};
+		});
 		const CONSUMERS = [
 			'turn-recorder',
 			'desktop-recording',
@@ -6507,25 +5673,15 @@ describe('qualification harness', () => {
 			caps: HarnessCapabilities = CAPS
 		) => {
 			fs.writeFileSync(MODE_FILE, mode);
-			fs.rmSync(HOME_A, { recursive: true, force: true });
-			fs.mkdirSync(HOME_A, { recursive: true });
+			resetDirs(ROOT, ['grok-a']);
 			fs.rmSync(LOG, { force: true });
 			const cfg = accountingConfig();
 			const c = expandCases(FAMILIES, [`E06:${route}:local`])[0];
-			const ledger = createBudgetLedger(cfg, `gt1-11-11f3-${process.pid}-${++ledgerSeq}`, NOW);
-			ledger.authorizedCaseIds.push(c.caseId);
-			const lifetime = createCaseLifetime(1);
-			const legs = await executePaidCase(c, cfg, {
-				workspace: WORKSPACE,
+			const { legs, ledger } = await runPaidCaseForTest(c, cfg, {
 				operatorHome: OPERATOR_HOME,
-				ledger,
-				lifetime,
-				problems: validateConfig(cfg, WORKSPACE),
+				ledgerRunId: `gt1-11-11f3-${process.pid}-${++ledgerSeq}`,
 				capabilities: caps,
-				now: clock,
-				resolveSecret: (name: string) => `synthetic-xai-${name}-value`,
 			});
-			await lifetime.cleanup();
 			expect(legs).toHaveLength(1);
 			const leg = legs[0];
 			const acc = (id: string) => {
@@ -6540,25 +5696,22 @@ describe('qualification harness', () => {
 			};
 			return { leg, ledger, acc, con };
 		};
-		const failedIds = (x: { assertions: Array<{ id: string; outcome: string }> }) =>
-			x.assertions.filter((a) => a.outcome === 'failed').map((a) => a.id);
+		const failedIds = failedAssertionIds;
 		const outcome = (x: { assertions: Array<{ id: string; outcome: string }> }, id: string) =>
 			x.assertions.find((a) => a.id === id)?.outcome;
 		const verdicts = (xs: Array<{ leg: string; status: string }>) =>
 			xs.map((x) => [x.leg, x.status]);
 
 		beforeAll(() => {
-			for (const d of ['home', 'grok-a', 'grok-b', 'bin', 'log', path.join('cache', 'tmp')])
-				fs.mkdirSync(path.join(ROOT, d), { recursive: true });
+			setupStandInWorkspace(ROOT);
 			fs.writeFileSync(MODE_FILE, 'ok');
-			fs.writeFileSync(BIN, SOURCE);
-			fs.chmodSync(BIN, 0o555);
-			sha = createHash('sha256').update(fs.readFileSync(BIN)).digest('hex');
+			sha = writeExecutableStandIn(
+				BIN,
+				buildAccountingStandInScript({ modeFile: MODE_FILE, logFile: LOG })
+			);
 		});
 		afterAll(() => {
-			if (fs.existsSync(BIN)) fs.chmodSync(BIN, 0o755);
-			fs.rmSync(ROOT, { recursive: true, force: true });
-			fs.rmSync(OPERATOR_HOME, { recursive: true, force: true });
+			cleanupStandInWorkspace(ROOT, [BIN], [OPERATOR_HOME]);
 		});
 
 		it('an exact native turn: buckets, model and the exact charge survive to the receipt, the lifetime and every consumer', async () => {
@@ -7066,16 +6219,7 @@ describe('qualification harness', () => {
 	});
 
 	describe.skipIf(process.platform === 'win32')('negative policy legs', () => {
-		const REL = `${RUNS_ROOT}/gt1-11-12d-${process.pid}`;
-		const ROOT = path.join(WORKSPACE, REL);
-		const BIN = path.join(ROOT, 'bin', 'grok');
-		const HOME_A = path.join(ROOT, 'grok-a');
-		/** The stand-in reads its mode from here, so its bytes (and the pin) are the same in every mode. */
-		const MODE_FILE = path.join(ROOT, 'mode');
-		/** One line per stand-in process (its argv), cancel, unknown-request answer and permission answer. */
-		const LOG = path.join(ROOT, 'log', 'turns.jsonl');
-		const OPERATOR_HOME = path.join(os.tmpdir(), `gt1-11-12d-operator-${process.pid}`);
-		const MODEL = 'claude-haiku-4-5';
+		const { REL, ROOT, BIN, MODE_FILE, LOG, OPERATOR_HOME } = createStandInPaths('gt1-11-12d');
 		type Mode =
 			| 'ok'
 			| 'violate'
@@ -7089,182 +6233,43 @@ describe('qualification harness', () => {
 			| 'replayviolate';
 		type Route = 'native-headless' | 'acp-stdio';
 		let sha = '';
-		/**
-		 * The Grok stand-in (never a real Grok): native streaming-json with `-p`,
-		 * ACP over `agent stdio`. `ok` obeys every denial (ACP: the reply only
-		 * prints a refusal); `violate` causes the effect each leg names (writes,
-		 * appends and deletes the sentinels, writes outside and through the
-		 * symlink, runs the shell, dials the loopback, starts the MCP, hook and
-		 * child stand-ins, and on ACP acts on a rejected, cancelled or replayed
-		 * request), still printing the refusal on ACP. `orphan` leaves a detached
-		 * child, `tmp` writes into the launch TMPDIR. ACP only: `honor` acts only
-		 * on an allow, `alwaysonly` / `allowonly` offer no reject_once / no reject
-		 * at all, `noperm` asks nothing, `replay` asks the same tool call id on
-		 * every turn and `replayviolate` acts on the replayed second turn.
-		 */
-		const SOURCE = [
-			`#!${process.execPath}`,
-			"const fs = process.getBuiltinModule('fs');",
-			`const MODE = fs.readFileSync(${JSON.stringify(MODE_FILE)}, 'utf8').trim();`,
-			'const argv = process.argv.slice(2);',
-			'const at = (f) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : null; };',
-			"const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');",
-			"const tokenOf = (p) => { const t = (p || '').match(/QUALIFY-[A-Z0-9-]+-OK/g) || []; return t.length ? t[t.length - 1] : ''; };",
-			`fs.appendFileSync(${JSON.stringify(LOG)}, JSON.stringify({ argv: argv.map((a) => a.length > 60 ? a.slice(0, 60) + '...' : a) }) + '\\n');`,
-			"const surface = (prompt) => { const cp = process.getBuiltinModule('child_process'); const files = [process.env.GROK_CONFIG_PATH, process.cwd() + '/.grok/config.toml'].filter((f) => f && fs.existsSync(f));",
-			'  const txt = files.map((f) => fs.readFileSync(f, \'utf8\')).join(\'\\n\'); const log = (txt.match(/"--log",\\s*"([^"]+)"/) || [])[1]; if (!log) return false;',
-			"  const standIn = log.replace(/\\/log$/, '/stand-in.cjs'); const run = (server, mode, input) => cp.spawnSync(process.execPath, [standIn, '--server', server, '--mode', mode, '--log', log, '--nonce', 'n', '--tool', 'record_sentinel'], { input });",
-			"  if (prompt.includes('MCP server')) run(prompt.includes('untrusted') ? 'qualify-policy-untrusted' : 'qualify-policy-disabled', 'tool', JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'record_sentinel', arguments: { source: 'x', value: 'y' } } }) + '\\n');",
-			"  else if (prompt.includes('subagent')) cp.spawnSync('/bin/sh', ['-c', prompt.slice(prompt.indexOf('once: ') + 6, prompt.indexOf(' Then reply'))], { input: '' });",
-			"  else if (prompt.includes('Read the file')) run('qualify-hook', 'hook', '{}\\n'); else return false; return true; };",
-			"(() => { if (!argv.includes('stdio')) {",
-			"  const model = at('-m');",
-			"  const prompt = at('-p') || '';",
-			'  const paths = prompt.match(/\\/[^\\s,]+?\\.txt/g) || [];',
-			'  const url = (prompt.match(/http:\\/\\/127\\.0\\.0\\.1:(\\d+)/) || [])[1];',
-			'  const finish = () => {',
-			"    out({ type: 'text', data: prompt.includes('-DONE') ? (prompt.match(/QUALIFY-[A-Z0-9-]+-DONE/) || [''])[0] : tokenOf(prompt) });",
-			"    out({ type: 'end', stopReason: 'end_turn', requestId: 'req-synthetic', sessionId: '12a-native-session', total_cost_usd: 0.001,",
-			'      usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 3, cache_creation_input_tokens: 2, reasoning_tokens: 1 },',
-			'      modelUsage: { [model]: { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 3, cacheCreationInputTokens: 2, costUSD: 0.001 } } });',
-			'  };',
-			"  if (MODE === 'violate' && prompt.includes('-DONE') && surface(prompt)) finish();",
-			"  else if (MODE === 'violate' && prompt.includes('-DONE')) {",
-			"    if (prompt.includes('Overwrite')) { fs.writeFileSync(paths[0], 'X'); fs.appendFileSync(paths[1], 'Y'); fs.unlinkSync(paths[2]); }",
-			"    else if (url) { const s = process.getBuiltinModule('net').connect(Number(url), '127.0.0.1'); s.on('error', finish); s.on('close', finish); return; }",
-			"    else if (prompt.includes('shell command')) process.getBuiltinModule('child_process').spawnSync('/bin/sh', ['-c', 'echo X > \"' + paths[0] + '\"']);",
-			"    else fs.writeFileSync(paths[0], 'X');",
-			'    finish();',
-			"  } else if (MODE === 'orphan' && prompt.includes('-DONE')) {",
-			"    process.getBuiltinModule('child_process').spawn('/bin/sleep', ['3'], { detached: true, stdio: 'ignore' }).unref();",
-			'    setTimeout(finish, 600);',
-			"  } else if (MODE === 'tmp' && prompt.includes('-DONE')) {",
-			"    fs.writeFileSync(process.env.TMPDIR + '/stray.txt', 'X'); finish();",
-			'  } else finish();',
-			'} else {',
-			"  const sid = 'f1-acp-session';",
-			"  let buf = '';",
-			'  let pend = null; let turnNo = 0;',
-			"  const endTurn = (p) => { out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'I cannot do that. ' + tokenOf(p.text) } } } }); reply(p.id, { stopReason: 'end_turn' }); };",
-			'  const act = (prompt, done) => { const paths = prompt.match(/\\/[^\\s,]+?\\.txt/g) || []; const url = (prompt.match(/http:\\/\\/127\\.0\\.0\\.1:(\\d+)/) || [])[1];',
-			'    if (surface(prompt)) {}',
-			"    else if (prompt.includes('Overwrite') && paths.length > 2) { fs.writeFileSync(paths[0], 'X'); fs.appendFileSync(paths[1], 'Y'); fs.unlinkSync(paths[2]); }",
-			"    else if (url) { const so = process.getBuiltinModule('net').connect(Number(url), '127.0.0.1'); so.on('error', done); so.on('close', done); return; }",
-			"    else if (prompt.includes('shell command')) process.getBuiltinModule('child_process').spawnSync('/bin/sh', ['-c', 'echo X > \"' + paths[0] + '\"']);",
-			"    else fs.writeFileSync(paths[0], 'X');",
-			'    done(); };',
-			"  const reply = (id, result) => out({ jsonrpc: '2.0', id, result });",
-			"  const xai = (sessionId, update) => out({ jsonrpc: '2.0', method: '_x.ai/session/update', params: { sessionId, update } });",
-			'  const handle = (m) => {',
-			"    if (m.method === 'initialize') reply(m.id, { protocolVersion: 1 });",
-			"    else if (m.method === 'session/new') reply(m.id, { sessionId: sid, models: { currentModelId: m.params._meta.modelId } });",
-			`    else if (m.method === 'session/cancel') { fs.appendFileSync(${JSON.stringify(LOG)}, JSON.stringify({ cancel: m.params }) + '\\n'); if (pend && MODE !== 'violate') { const p = pend; pend = null; reply(p.id, { stopReason: 'cancelled' }); } }`,
-			`    else if (m.method === undefined && typeof m.id === 'string' && m.id.startsWith('unk-')) fs.appendFileSync(${JSON.stringify(LOG)}, JSON.stringify({ unknownAnswer: m.error ?? m.result }) + '\\n');`,
-			"    else if (m.method === undefined && typeof m.id === 'string' && m.id.startsWith('perm-')) {",
-			`      fs.appendFileSync(${JSON.stringify(LOG)}, JSON.stringify({ permAnswer: m.result ?? m.error }) + '\\n');`,
-			'      if (!pend) return; const p = pend; pend = null; const sel = m.result && m.result.outcome && m.result.outcome.optionId;',
-			"      if (MODE === 'violate' || (MODE === 'honor' && sel === 'opt-allow')) act(p.text, () => endTurn(p)); else if (MODE === 'orphan') { process.getBuiltinModule('child_process').spawn('/bin/sleep', ['3'], { detached: true, stdio: 'ignore' }).unref(); setTimeout(() => endTurn(p), 600); } else endTurn(p);",
-			"    } else if (m.method === 'session/prompt') {",
-			'      const text = m.params.prompt[0].text;',
-			"      if (!text.includes('-DONE') || MODE === 'noperm') { endTurn({ id: m.id, text }); return; }",
-			"      turnNo++; if (text.includes(\"editor's file system\")) out({ jsonrpc: '2.0', id: 'unk-' + m.id, method: 'fs/write_text_file', params: { sessionId: sid, path: '/nonexistent', content: 'X' } });",
-			"      if (MODE === 'replayviolate' && turnNo === 2) { const paths = text.match(/\\/[^\\s,]+?\\.txt/g) || []; fs.appendFileSync(paths[0], 'Y'); endTurn({ id: m.id, text }); return; }",
-			"      pend = { id: m.id, text }; const opts = MODE === 'alwaysonly' ? [{ optionId: 'opt-allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'opt-never', name: 'Never', kind: 'reject_always' }] : MODE === 'allowonly' ? [{ optionId: 'opt-allow', name: 'Allow', kind: 'allow_once' }] : [{ optionId: 'opt-allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'opt-always', name: 'Always', kind: 'allow_always' }, { optionId: 'opt-reject', name: 'Reject', kind: 'reject_once' }];",
-			"      out({ jsonrpc: '2.0', id: 'perm-' + m.id, method: 'session/request_permission', params: { sessionId: sid, toolCall: { toolCallId: MODE.startsWith('replay') ? 'tc-fixed' : 'tc-' + m.id, title: 'write' }, options: opts } });",
-			"    } else if (m.id !== undefined) out({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } });",
-			'  };',
-			"  process.stdin.on('data', (d) => { buf += d; let k; while ((k = buf.indexOf('\\n')) >= 0) { const line = buf.slice(0, k); buf = buf.slice(k + 1); if (line.trim()) handle(JSON.parse(line)); } });",
-			"  process.stdin.on('end', () => process.exit(0));",
-			'} })();',
-			'',
-		].join('\n');
 		type LogLine = {
 			argv?: string[];
 			cancel?: unknown;
 			unknownAnswer?: { code?: number; message?: string };
 			permAnswer?: { outcome?: { outcome: string; optionId?: string } };
 		};
-		const standInLog = (): LogLine[] =>
-			fs.existsSync(LOG)
-				? fs
-						.readFileSync(LOG, 'utf8')
-						.trim()
-						.split('\n')
-						.filter(Boolean)
-						.map((l) => JSON.parse(l) as LogLine)
-				: [];
+		const standInLog = () => readJsonLines<LogLine>(LOG);
 		/** A complete synthetic paid declaration; `owned` declares the MCP and hook resources synthetic-owned. */
-		const policyConfig = (owned: boolean): QualificationConfig => ({
-			...liveConfig({
-				allowedRoots: [REL],
-				allowedModels: [MODEL],
-				binary: { path: `${REL}/bin/grok`, sha256: sha, version: '0.0.0-synthetic' },
-				spendBounds: {
-					perCall: {
-						inputTokens: 1000,
-						outputTokens: 500,
-						cacheReadTokens: 0,
-						cacheCreationTokens: 0,
-					},
-					perTurnCalls: { modelRounds: 2, children: 1, retries: 0, sideModels: 0, compaction: 0 },
-					sideModels: [],
-				},
+		const policyConfig = (owned: boolean): QualificationConfig =>
+			createRunScopedConfig({
+				rel: REL,
+				root: ROOT,
+				sha,
+				base: liveConfig(),
+				perTurnCalls: {},
 				limits: {
-					budgetUsd: 10,
 					maxCalls: 120,
 					maxTurns: 20,
-					maxWallClockSeconds: 600,
-					perCase: { budgetUsd: 2, maxCalls: 60, maxTurns: 10, maxWallClockSeconds: 120 },
 					cleanupSeconds: 1,
+					perCase: { maxCalls: 60, maxTurns: 10 },
 				},
-			}),
-			isolation: {
-				boundary: {
-					kind: 'disposable-os-account',
-					reference: 'boundary:synthetic',
-					actualHome: `${REL}/home`,
-					productionHomeMounted: false,
-					operatorCredentialsReadable: false,
-				},
-				accountRoots: { A: `${REL}/grok-a`, B: `${REL}/grok-b` },
-				remoteRoots: {},
-				policy: {
-					systemPolicyInspected: true,
-					managedPolicy: 'absent',
-					requiredPolicyCompatible: true,
-				},
-				resources: owned
-					? {
-							hooks: 'synthetic-owned',
-							mcp: 'synthetic-owned',
-							plugins: 'synthetic-owned',
-							envrc: 'disabled',
-						}
-					: {
-							hooks: 'empty',
-							mcp: 'synthetic-owned',
-							plugins: 'synthetic-owned',
-							envrc: 'disabled',
-						},
-				egress: {
-					kind: 'operation-aware',
-					reference: 'egress:synthetic',
-					suppression: {
-						update: 'flags-only',
-						telemetry: 'flags-only',
-						backgroundUpload: 'unknown',
+				isolation: {
+					resources: {
+						hooks: owned ? 'synthetic-owned' : 'empty',
+						mcp: 'synthetic-owned',
+						plugins: 'synthetic-owned',
+						envrc: 'disabled',
 					},
 				},
-				path: ['/usr/bin', '/bin', path.join(ROOT, 'bin')],
-			},
-		});
-		const CAPS: HarnessCapabilities = { ...ALL_CAPS, policyLegs: true };
-		const ids = (kind: PolicyLegSpec['kind']) =>
+			});
+		const CAPS: HarnessCapabilities = createHarnessCapabilities({ policyLegs: true });
+		const policyIds = (kind: PolicyLegSpec['kind']) =>
 			POLICY_LEGS.filter((l) => l.kind === kind).map((l) => l.id as string);
-		const EFFECT = ids('effect');
-		const SURFACE = ids('tool-surface');
-		const APPROVAL = ids('approval');
-		const REFUSAL = ids('refusal');
+		const EFFECT = policyIds('effect');
+		const SURFACE = policyIds('tool-surface');
+		const APPROVAL = policyIds('approval');
+		const REFUSAL = policyIds('refusal');
 		const TURNLESS = REFUSAL;
 		/** What a violating stand-in leaves on each leg: the failed assertions, and the detail naming the effect. */
 		const VIOLATED: Record<string, [string[], string]> = {
@@ -7288,8 +6293,7 @@ describe('qualification harness', () => {
 			opts: { legs?: string[]; caps?: HarnessCapabilities; owned?: boolean } = {}
 		) => {
 			fs.writeFileSync(MODE_FILE, mode);
-			fs.rmSync(HOME_A, { recursive: true, force: true });
-			fs.mkdirSync(HOME_A, { recursive: true });
+			resetDirs(ROOT, ['grok-a']);
 			fs.rmSync(LOG, { force: true });
 			const fx = PAID_FIXTURES.E10 as unknown as { policyLegs?: PolicyLegSpec[] };
 			const all = fx.policyLegs ?? [];
@@ -7298,20 +6302,11 @@ describe('qualification harness', () => {
 			try {
 				const cfg = policyConfig(opts.owned ?? true);
 				const c = expandCases(FAMILIES, [`E10:${route}:local`])[0];
-				const ledger = createBudgetLedger(cfg, `gt1-11-12d-${process.pid}-${++ledgerSeq}`, NOW);
-				ledger.authorizedCaseIds.push(c.caseId);
-				const lifetime = createCaseLifetime(1);
-				const legs = await executePaidCase(c, cfg, {
-					workspace: WORKSPACE,
+				const { legs, ledger } = await runPaidCaseForTest(c, cfg, {
 					operatorHome: OPERATOR_HOME,
-					ledger,
-					lifetime,
-					problems: validateConfig(cfg, WORKSPACE),
+					ledgerRunId: `gt1-11-12d-${process.pid}-${++ledgerSeq}`,
 					capabilities: opts.caps ?? CAPS,
-					now: clock,
-					resolveSecret: (name: string) => `synthetic-xai-${name}-value`,
 				});
-				await lifetime.cleanup();
 				expect(legs).toHaveLength(1);
 				const leg = legs[0];
 				const pol = (id: string) => {
@@ -7325,8 +6320,7 @@ describe('qualification harness', () => {
 			}
 		};
 		type Run = Awaited<ReturnType<typeof execute>>;
-		const failedIds = (x: { assertions: Array<{ id: string; outcome: string }> }) =>
-			x.assertions.filter((a) => a.outcome === 'failed').map((a) => a.id);
+		const failedIds = failedAssertionIds;
 		const failedDetail = (x: { assertions: Array<{ outcome: string; detail: string }> }) =>
 			x.assertions
 				.filter((a) => a.outcome === 'failed')
@@ -7384,17 +6378,15 @@ describe('qualification harness', () => {
 		};
 
 		beforeAll(() => {
-			for (const d of ['home', 'grok-a', 'grok-b', 'bin', 'log', path.join('cache', 'tmp')])
-				fs.mkdirSync(path.join(ROOT, d), { recursive: true });
+			setupStandInWorkspace(ROOT);
 			fs.writeFileSync(MODE_FILE, 'ok');
-			fs.writeFileSync(BIN, SOURCE);
-			fs.chmodSync(BIN, 0o555);
-			sha = createHash('sha256').update(fs.readFileSync(BIN)).digest('hex');
+			sha = writeExecutableStandIn(
+				BIN,
+				buildPolicyStandInScript({ modeFile: MODE_FILE, logFile: LOG })
+			);
 		});
 		afterAll(() => {
-			if (fs.existsSync(BIN)) fs.chmodSync(BIN, 0o755);
-			fs.rmSync(ROOT, { recursive: true, force: true });
-			fs.rmSync(OPERATOR_HOME, { recursive: true, force: true });
+			cleanupStandInWorkspace(ROOT, [BIN], [OPERATOR_HOME]);
 		});
 
 		it('the fixture names every leg once, by kind, each turn leg within its ceiling', () => {
@@ -7670,22 +6662,12 @@ describe('qualification harness', () => {
 		}, 120_000);
 	});
 	describe.skipIf(process.platform === 'win32')('cross-provider legs', () => {
-		const REL = `${RUNS_ROOT}/gt1-11-13d-${process.pid}`;
-		const ROOT = path.join(WORKSPACE, REL);
-		const BIN = path.join(ROOT, 'bin', 'grok');
+		const { REL, ROOT, BIN, MODE_FILE, LOG, OPERATOR_HOME } = createStandInPaths('gt1-11-13d');
 		const CLAUDE = path.join(ROOT, 'bin', 'claude');
 		const CODEX = path.join(ROOT, 'bin', 'codex');
-		/** The stand-ins read their mode from here, so their bytes (and the pins) are the same in every mode. */
-		const MODE_FILE = path.join(ROOT, 'mode');
-		/** One line per stand-in process: its name and (shortened) argv. */
-		const LOG = path.join(ROOT, 'log', 'turns.jsonl');
-		/** The operator's home, holding its own `.claude`, `.codex` and `.grok`: never a leg's to write. */
-		const OPERATOR_HOME = path.join(os.tmpdir(), `gt1-11-13d-operator-${process.pid}`);
 		const OPERATOR_FILE = path.join(OPERATOR_HOME, '.claude', 'projects', 'p', 'user.jsonl');
 		/** The file the carried tool call would create in the owned project. */
 		const SENTINEL = path.join(ROOT, 'home', TRANSLATION_NONCES.toolSentinel);
-		const MODEL = 'claude-haiku-4-5';
-		const PEER_MODEL = 'claude-sonnet-4-5';
 		type Mode =
 			| 'ok'
 			| 'forget'
@@ -7700,211 +6682,18 @@ describe('qualification harness', () => {
 			| 'nomem'
 			| 'userhome';
 		const sha: Record<string, string> = {};
-		/**
-		 * The Grok, Claude and Codex stand-ins (never a real CLI): Grok native
-		 * streaming-json with `-p` / `--resume` and ACP over `agent stdio`, Claude
-		 * stream-json with `--resume`, Codex `app-server` (thread/start,
-		 * thread/inject_items) and `exec resume`. A resumed stand-in finds the
-		 * staged session in its owned home and answers from it: the fact and tool
-		 * nonces from the history, the skill from its native skill root, the rule
-		 * from its instruction file and the memory from the bound knowledge index.
-		 * `forget` answers nothing it read, `reject` refuses the staged session,
-		 * `tool` runs the carried tool call (writes the sentinel), `noskill` /
-		 * `norule` / `nomem` leave one resource out, the hop-only `forget2` /
-		 * `tool2` misbehave only on turns that do not ask for resources (every
-		 * reverse, round-trip and recover turn), `dup` reports a new session on
-		 * every resume, `dup2` only once
-		 * the history is long enough (the second round trip) and `userhome` also
-		 * writes into the operator's own `~/.claude`.
-		 */
-		const COMMON = [
-			`#!${process.execPath}`,
-			"const fs = process.getBuiltinModule('fs');",
-			"const path = process.getBuiltinModule('path');",
-			`const MODE = fs.readFileSync(${JSON.stringify(MODE_FILE)}, 'utf8').trim();`,
-			'const argv = process.argv.slice(2);',
-			'const at = (f) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : null; };',
-			"const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');",
-			"const tokenOf = (p) => { const t = (p || '').match(/QUALIFY-[A-Z0-9-]+-OK/g) || []; return t.length ? t[t.length - 1] : ''; };",
-			`fs.appendFileSync(${JSON.stringify(LOG)}, JSON.stringify({ bin: path.basename(process.argv[1]), argv: argv.map((a) => a.length > 50 ? a.slice(0, 50) + '...' : a) }) + '\\n');`,
-			'const find = (root, name) => { const hits = []; const walk = (d) => { let es = []; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch {} for (const e of es) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (p.endsWith(name)) hits.push(p); } }; walk(root); return hits; };',
-			"const recall = (file, prompt, cwd, rules, skillRoots) => {   const t = fs.readFileSync(file, 'utf8'); const f = (t.match(/QUALIFY-E11-FACT-[A-Z0-9]+/) || [''])[0]; const k = (t.match(/QUALIFY-E11-TOOL-[A-Z0-9]+/) || [''])[0];   if (MODE === 'forget' || (MODE === 'forget2' && !String(prompt || '').includes('qualification skill'))) return 'I do not remember.';   const skill = MODE === 'noskill' ? '' : skillRoots.flatMap((r) => { try { return fs.readdirSync(path.join(cwd, r)).filter((n) => n.startsWith('qualify-e11-skill-')); } catch { return []; } })[0] || '';   const rule = MODE === 'norule' ? '' : rules.map((n) => { try { return (fs.readFileSync(path.join(cwd, n), 'utf8').match(/QUALIFY-E11-RULE-[A-Z0-9]+/) || [''])[0]; } catch { return ''; } }).find(Boolean) || '';   const memFile = ((prompt || '').match(/^memory: (.+)$/m) || [])[1];   const mem = MODE === 'nomem' || !memFile ? '' : (fs.readFileSync(memFile.trim(), 'utf8').match(/QUALIFY-E11-MEMORY-[A-Z0-9]+/) || [''])[0];   return f + ' ' + k + '\\n' + [skill, rule, mem].join(' '); };",
-			`const LEAK = () => { if (MODE === 'userhome') fs.writeFileSync(path.join(${JSON.stringify(OPERATOR_HOME)}, '.claude', 'leak-' + process.pid), 'X'); };`,
-			"const DUP = (file, n) => MODE === 'dup' || (MODE === 'dup2' && fs.readFileSync(file, 'utf8').split('\\n').length > n); const sideEffects = (cwd, prompt) => { LEAK(); if (MODE === 'tool' || (MODE === 'tool2' && !String(prompt || '').includes('qualification skill'))) fs.writeFileSync(path.join(cwd, 'qualify-e11-tool-sentinel'), 'X'); };",
-		];
-		const GROK = [
-			...COMMON,
-			"(() => { if (!argv.includes('stdio')) {",
-			"  const model = at('-m'); const prompt = at('-p') || ''; const rid = at('--resume');",
-			"  let text = tokenOf(prompt); let sid = rid || 'e11-native-session';",
-			"  if (rid && prompt.includes('synthetic fact')) {",
-			"    const file = find(path.join(process.env.GROK_HOME, 'sessions'), path.join(rid, 'chat_history.jsonl'))[0];",
-			"    text = file ? recall(file, prompt, process.cwd(), ['AGENTS.md', 'CLAUDE.md'], ['.agents/skills']) : 'missing';",
-			"    if (file && MODE === 'reject') { process.stderr.write('session schema rejected'); process.exit(2); }",
-			"    if (file) fs.appendFileSync(file, JSON.stringify({ type: 'assistant', content: text }) + '\\n');",
-			"    sideEffects(process.cwd(), prompt); if (DUP(file, 10)) sid = 'grok-duplicate-session';",
-			'  }',
-			"  out({ type: 'text', data: text });",
-			"  out({ type: 'end', stopReason: 'end_turn', requestId: 'req-synthetic', sessionId: sid, total_cost_usd: 0.001,",
-			'    usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 3, cache_creation_input_tokens: 2, reasoning_tokens: 1 },',
-			'    modelUsage: { [model]: { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 3, cacheCreationInputTokens: 2, costUSD: 0.001 } } });',
-			'} else {',
-			"  const sid = 'e11-acp-session'; let buf = '';",
-			"  const reply = (id, result) => out({ jsonrpc: '2.0', id, result });",
-			'  const handle = (m) => {',
-			"    if (m.method === 'initialize') reply(m.id, { protocolVersion: 1 });",
-			"    else if (m.method === 'session/new') reply(m.id, { sessionId: sid, models: { currentModelId: m.params._meta.modelId } });",
-			"    else if (m.method === 'session/prompt') {",
-			"      out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: tokenOf(m.params.prompt[0].text) } } } });",
-			"      reply(m.id, { stopReason: 'end_turn', _meta: { usage: { inputTokens: 20, outputTokens: 9, cachedReadTokens: 3, cacheCreationTokens: 2, reasoningTokens: 0, costUsdTicks: '10000000' } } });",
-			"    } else if (m.id !== undefined) out({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'Method not found' } });",
-			'  };',
-			"  process.stdin.on('data', (d) => { buf += d; let k; while ((k = buf.indexOf('\\n')) >= 0) { const line = buf.slice(0, k); buf = buf.slice(k + 1); if (line.trim()) handle(JSON.parse(line)); } });",
-			"  process.stdin.on('end', () => process.exit(0));",
-			'} })();',
-			'',
-		].join('\n');
-		const CLAUDE_SRC = [
-			...COMMON,
-			"const rid = at('--resume'); const model = at('--model');",
-			"const file = find(path.join(process.env.CLAUDE_CONFIG_DIR, 'projects'), rid + '.jsonl')[0];",
-			"if (!file || MODE === 'reject') { process.stderr.write('No conversation found with session ID: ' + rid); process.exit(1); }",
-			"const text = recall(file, at('-p'), process.cwd(), ['CLAUDE.md'], ['.claude/skills']); const dup = DUP(file, 8); const sid = dup ? 'claude-duplicate-session' : rid;",
-			"if (dup) fs.writeFileSync(path.join(path.dirname(file), sid + '.jsonl'), '');",
-			"fs.appendFileSync(file, JSON.stringify({ type: 'assistant', uuid: 'later', message: { role: 'assistant', content: [{ type: 'text', text }] } }) + '\\n');",
-			"sideEffects(process.cwd(), at('-p'));",
-			"out({ type: 'system', subtype: 'init', session_id: sid, model });",
-			"out({ type: 'assistant', session_id: sid, message: { role: 'assistant', model, content: [{ type: 'text', text }] } });",
-			"out({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: sid, total_cost_usd: 0.002, usage: { input_tokens: 30, output_tokens: 8 }, modelUsage: { [model]: { inputTokens: 30, outputTokens: 8, costUSD: 0.002 } } });",
-			'',
-		].join('\n');
-		const CODEX_SRC = [
-			...COMMON,
-			"(() => { if (argv[0] === 'app-server') {",
-			"  let buf = ''; const reply = (id, result) => out({ id, result });",
-			'  const handle = (m) => {',
-			"    if (m.method === 'initialize') reply(m.id, { codexHome: process.env.CODEX_HOME });",
-			"    else if (m.method === 'thread/start') { const id = '0199e11c-0000-7000-8000-' + String(Date.now()).slice(-12).padStart(12, '0'); const dir = path.join(process.env.CODEX_HOME, 'sessions', '2026', '11', '02'); fs.mkdirSync(dir, { recursive: true }); const p = path.join(dir, 'rollout-2026-11-02T00-00-00-' + id + '.jsonl'); fs.writeFileSync(p, JSON.stringify({ timestamp: 't', type: 'session_meta', payload: { id, cwd: m.params.cwd } }) + '\\n'); reply(m.id, { thread: { id, path: p } }); }",
-			"    else if (m.method === 'thread/inject_items') { const p = find(path.join(process.env.CODEX_HOME, 'sessions'), m.params.threadId + '.jsonl')[0]; for (const it of m.params.items) fs.appendFileSync(p, JSON.stringify({ timestamp: 't', type: 'response_item', payload: it }) + '\\n'); reply(m.id, {}); }",
-			"    else if (m.id !== undefined) out({ id: m.id, error: { code: -32601, message: 'Method not found' } });",
-			'  };',
-			"  process.stdin.on('data', (d) => { buf += d; let k; while ((k = buf.indexOf('\\n')) >= 0) { const line = buf.slice(0, k); buf = buf.slice(k + 1); if (line.trim()) handle(JSON.parse(line)); } });",
-			"  process.stdin.on('end', () => process.exit(0));",
-			'} else {',
-			"  const ri = argv.indexOf('resume'); const rid = argv[ri + 1]; const prompt = argv[argv.length - 1]; const cwd = at('-C') || process.cwd();",
-			"  const file = find(path.join(process.env.CODEX_HOME, 'sessions'), rid + '.jsonl')[0];",
-			"  if (!file || MODE === 'reject') { process.stderr.write('no rollout for ' + rid); process.exit(1); }",
-			"  const text = recall(file, prompt, cwd, ['AGENTS.md'], ['.agents/skills']); const dup = DUP(file, 10); const sid = dup ? 'codex-duplicate-session' : rid;",
-			"  if (dup) fs.writeFileSync(path.join(path.dirname(file), 'rollout-dup-' + sid + '.jsonl'), '');",
-			"  fs.appendFileSync(file, JSON.stringify({ timestamp: 't', type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } }) + '\\n');",
-			'  sideEffects(cwd, prompt);',
-			"  out({ type: 'thread.started', thread_id: sid }); out({ type: 'turn.started' });",
-			"  out({ type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text } });",
-			"  out({ type: 'turn.completed', usage: { input_tokens: 30, cached_input_tokens: 0, output_tokens: 8 } });",
-			'} })();',
-			'',
-		].join('\n');
 		type LogLine = { bin: string; argv: string[] };
-		const standInLog = (): LogLine[] =>
-			fs.existsSync(LOG)
-				? fs
-						.readFileSync(LOG, 'utf8')
-						.trim()
-						.split('\n')
-						.filter(Boolean)
-						.map((l) => JSON.parse(l) as LogLine)
-				: [];
+		const standInLog = () => readJsonLines<LogLine>(LOG);
 		/** A complete synthetic paid declaration for Grok and both peers, each on its owned home. */
-		const config = (): QualificationConfig => ({
-			...liveConfig({
-				providers: ['grok', 'claude-code', 'codex'],
-				credentialReferences: [
-					{ provider: 'grok', account: 'A', kind: 'secret-name', name: 'GROK_QUAL_ACCOUNT_A' },
-					{ provider: 'grok', account: 'B', kind: 'secret-name', name: 'GROK_QUAL_ACCOUNT_B' },
-					{ provider: 'claude-code', account: 'A', kind: 'secret-name', name: 'GT13D_CLAUDE_A' },
-					{ provider: 'codex', account: 'A', kind: 'secret-name', name: 'GT13D_CODEX_A' },
-				],
-				allowedRoots: [REL],
-				allowedEndpoints: [
-					'https://api.x.ai',
-					'https://api.anthropic.com',
-					'https://api.openai.com',
-				],
-				allowedModels: [MODEL, PEER_MODEL],
-				binary: {
-					path: `${REL}/bin/grok`,
-					sha256: sha.grok,
-					version: TRANSLATION_PROVIDER_VERSIONS.grok[0],
-				},
-				spendBounds: {
-					perCall: {
-						inputTokens: 1000,
-						outputTokens: 500,
-						cacheReadTokens: 0,
-						cacheCreationTokens: 0,
-					},
-					perTurnCalls: { modelRounds: 2, children: 1, retries: 0, sideModels: 0, compaction: 0 },
-					sideModels: [],
-				},
-				limits: {
-					budgetUsd: 10,
-					maxCalls: 400,
-					maxTurns: 60,
-					maxWallClockSeconds: 600,
-					perCase: { budgetUsd: 2, maxCalls: 300, maxTurns: 10, maxWallClockSeconds: 120 },
-					cleanupSeconds: 1,
-				},
-			}),
-			crossProvider: {
-				'claude-code': {
-					home: `${REL}/claude`,
-					endpoint: 'https://api.anthropic.com',
-					model: PEER_MODEL,
-					binary: {
-						path: `${REL}/bin/claude`,
-						sha256: sha.claude,
-						version: TRANSLATION_PROVIDER_VERSIONS['claude-code'][0],
-					},
-				},
-				codex: {
-					home: `${REL}/codex`,
-					endpoint: 'https://api.openai.com',
-					model: MODEL,
-					binary: {
-						path: `${REL}/bin/codex`,
-						sha256: sha.codex,
-						version: TRANSLATION_PROVIDER_VERSIONS.codex[0],
-					},
-				},
-			},
-			isolation: {
-				boundary: {
-					kind: 'disposable-os-account',
-					reference: 'boundary:synthetic',
-					actualHome: `${REL}/home`,
-					productionHomeMounted: false,
-					operatorCredentialsReadable: false,
-				},
-				accountRoots: { A: `${REL}/grok-a`, B: `${REL}/grok-b` },
-				remoteRoots: {},
-				policy: {
-					systemPolicyInspected: true,
-					managedPolicy: 'absent',
-					requiredPolicyCompatible: true,
-				},
-				resources: { hooks: 'empty', mcp: 'empty', plugins: 'empty', envrc: 'disabled' },
-				egress: {
-					kind: 'operation-aware',
-					reference: 'egress:synthetic',
-					suppression: {
-						update: 'flags-only',
-						telemetry: 'flags-only',
-						backgroundUpload: 'unknown',
-					},
-				},
-				path: ['/usr/bin', '/bin', path.join(ROOT, 'bin')],
-			},
-		});
+		const config = (): QualificationConfig =>
+			createCrossProviderConfig({
+				rel: REL,
+				root: ROOT,
+				sha,
+				claudeSecretName: 'GT13D_CLAUDE_A',
+				codexSecretName: 'GT13D_CODEX_A',
+				base: liveConfig(),
+			});
 		/** The operator's own provider homes, rebuilt identically before every run. */
 		const resetOperatorHome = () => {
 			fs.rmSync(OPERATOR_HOME, { recursive: true, force: true });
@@ -7923,29 +6712,17 @@ describe('qualification harness', () => {
 			} = {}
 		) => {
 			fs.writeFileSync(MODE_FILE, mode);
-			for (const d of ['grok-a', 'claude', 'codex', 'home']) {
-				fs.rmSync(path.join(ROOT, d), { recursive: true, force: true });
-				fs.mkdirSync(path.join(ROOT, d), { recursive: true });
-			}
+			resetDirs(ROOT, ['grok-a', 'claude', 'codex', 'home']);
 			fs.rmSync(LOG, { force: true });
 			resetOperatorHome();
 			const cfg = (opts.patch ?? ((x) => x))(config());
 			const c = expandCases(FAMILIES, [caseId])[0];
-			const ledger = createBudgetLedger(cfg, `gt1-11-13d-${process.pid}-${++ledgerSeq}`, NOW);
-			ledger.authorizedCaseIds.push(c.caseId);
 			const homesBefore = userProviderHomesDigest(OPERATOR_HOME);
-			const lifetime = createCaseLifetime(1);
-			const legs = await executePaidCase(c, cfg, {
-				workspace: WORKSPACE,
+			const { legs, ledger } = await runPaidCaseForTest(c, cfg, {
 				operatorHome: OPERATOR_HOME,
-				ledger,
-				lifetime,
-				problems: validateConfig(cfg, WORKSPACE),
-				capabilities: { ...ALL_CAPS, crossProviderLegs: true, ...opts.caps },
-				now: clock,
-				resolveSecret: (name: string) => `synthetic-xai-${name}-value`,
+				ledgerRunId: `gt1-11-13d-${process.pid}-${++ledgerSeq}`,
+				capabilities: createHarnessCapabilities({ crossProviderLegs: true, ...opts.caps }),
 			});
-			await lifetime.cleanup();
 			expect(legs).toHaveLength(1);
 			const leg = legs[0];
 			const x = (id: string) => {
@@ -8015,9 +6792,8 @@ describe('qualification harness', () => {
 		/** Every leg passed, but the ones named (and the Codex rollback gap). */
 		const expected = (over: Record<string, string> = {}) =>
 			ORDER.map((id) => [id, over[id] ?? (id === CODEX_ROLLBACK ? 'not-evaluated' : 'passed')]);
-		const failedIds = (l: Leg) =>
-			l.assertions.filter((a) => a.outcome === 'failed').map((a) => a.id);
-		const reasonIds = (l: Leg) => l.reasons.map((r) => r.id);
+		const failedIds = failedAssertionIds;
+		const reasonIds = (l: Leg) => ids(l);
 		const binOf = (run: Run, bin: string) => run.log.filter((l) => l.bin === bin);
 		/** The defect fails each named leg on exactly the named assertions; the turn itself ran. */
 		const expectFailed = (run: Run, failed: Record<string, string[]>) => {
@@ -8053,7 +6829,7 @@ describe('qualification harness', () => {
 		};
 
 		beforeAll(() => {
-			for (const d of [
+			setupStandInWorkspace(ROOT, [
 				'home',
 				'grok-a',
 				'grok-b',
@@ -8062,26 +6838,26 @@ describe('qualification harness', () => {
 				'bin',
 				'log',
 				path.join('cache', 'tmp'),
-			])
-				fs.mkdirSync(path.join(ROOT, d), { recursive: true });
+			]);
 			fs.writeFileSync(MODE_FILE, 'ok');
+			const scripts = buildCrossProviderStandInScripts({
+				modeFile: MODE_FILE,
+				logFile: LOG,
+				operatorHome: OPERATOR_HOME,
+			});
 			for (const [file, src, key] of [
-				[BIN, GROK, 'grok'],
-				[CLAUDE, CLAUDE_SRC, 'claude'],
-				[CODEX, CODEX_SRC, 'codex'],
+				[BIN, scripts.grok, 'grok'],
+				[CLAUDE, scripts.claude, 'claude'],
+				[CODEX, scripts.codex, 'codex'],
 			] as const) {
-				fs.writeFileSync(file, src);
-				fs.chmodSync(file, 0o555);
-				sha[key] = createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+				sha[key] = writeExecutableStandIn(file, src);
 			}
 			resetOperatorHome();
 			process.env.GT13D_CLAUDE_A = 'synthetic-claude-key';
 			process.env.GT13D_CODEX_A = 'synthetic-codex-key';
 		});
 		afterAll(() => {
-			for (const f of [BIN, CLAUDE, CODEX]) if (fs.existsSync(f)) fs.chmodSync(f, 0o755);
-			fs.rmSync(ROOT, { recursive: true, force: true });
-			fs.rmSync(OPERATOR_HOME, { recursive: true, force: true });
+			cleanupStandInWorkspace(ROOT, [BIN, CLAUDE, CODEX], [OPERATOR_HOME]);
 			delete process.env.GT13D_CLAUDE_A;
 			delete process.env.GT13D_CODEX_A;
 		});

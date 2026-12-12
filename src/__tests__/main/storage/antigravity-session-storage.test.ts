@@ -18,9 +18,6 @@ const opened = vi.hoisted(() => ({ files: [] as string[] }));
 
 vi.mock('better-sqlite3', () => nodeSqliteBetterSqlite3Mock());
 vi.mock('electron', () => ({ app: { getPath: () => home.dir } }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
 vi.mock('../../../main/parsers/antigravity-step-store', async (importOriginal) => {
 	const actual =
 		await importOriginal<typeof import('../../../main/parsers/antigravity-step-store')>();

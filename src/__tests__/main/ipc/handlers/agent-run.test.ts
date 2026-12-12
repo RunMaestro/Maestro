@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
-const { registeredHandlers, storeMocks, loggerMock } = vi.hoisted(() => ({
-	registeredHandlers: new Map<string, Function>(),
+const { storeMocks, loggerMock } = vi.hoisted(() => ({
 	storeMocks: {
 		getAgentRun: vi.fn(),
 		getCampaign: vi.fn(),
@@ -19,13 +19,9 @@ const { registeredHandlers, storeMocks, loggerMock } = vi.hoisted(() => ({
 	},
 }));
 
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn((channel: string, handler: Function) => {
-			registeredHandlers.set(channel, handler);
-		}),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 vi.mock('../../../../cli/services/agent-run-store', () => storeMocks);
 
@@ -36,9 +32,12 @@ vi.mock('../../../../main/utils/logger', () => ({
 import { registerAgentRunHandlers } from '../../../../main/ipc/handlers/agent-run';
 
 describe('AgentRun IPC handlers', () => {
+	const ipc = createIpcMainHarness(ipcMain);
+	const registeredHandlers = ipc.handlers;
+
 	beforeEach(() => {
 		vi.clearAllMocks();
-		registeredHandlers.clear();
+		ipc.clear();
 		registerAgentRunHandlers({
 			getProcessManager: () => null,
 			settingsStore: {} as never,
