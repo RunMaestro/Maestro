@@ -12,13 +12,14 @@ import {
 	type AttentionContext,
 } from '../../utils/sessionAttention';
 import { CornerDot } from '../ui/CornerDot';
+import { Spinner } from '../ui/Spinner';
 import { hasUnreadVisibleTab } from '../../utils/tabHelpers';
 import { useConsultedSessionIds } from '../../stores/crossAgentInFlightStore';
 import { buildAgentInitials } from '../../../shared/agentInitials';
 import { readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { useAnchoredMenuPosition } from '../../hooks/ui/useAnchoredMenuPosition';
-import { isArchivedConversation } from '../../utils/studioThreads';
+import { isArchivedConversation, isStudioProjectThread } from '../../utils/studioThreads';
 
 /**
  * How much of the status color the initials badge is filled with. The active
@@ -89,6 +90,7 @@ function SkinnySessionTooltip({
 interface SkinnySidebarProps {
 	theme: Theme;
 	sortedSessions: Session[];
+	projectThreads: boolean;
 	activeSessionId: string;
 	groups: Group[];
 	activeBatchSessionIds: string[];
@@ -107,6 +109,7 @@ interface SkinnySidebarProps {
 export const SkinnySidebar = memo(function SkinnySidebar({
 	theme,
 	sortedSessions,
+	projectThreads,
 	activeSessionId,
 	groups,
 	activeBatchSessionIds,
@@ -136,6 +139,9 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 				(s) => s.id === activeSessionId || sessionNeedsAttention(s, attentionCtx)
 			)
 		: activeRailSessions;
+	const firstAgent = projectThreads
+		? visibleSessions.findIndex((s) => !s.parentSessionId && !isStudioProjectThread(s))
+		: -1;
 	// Clear tooltip if the hovered session disappears from the visible rail.
 	useEffect(() => {
 		if (!hovered) return;
@@ -153,7 +159,7 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 	return (
 		<div className="flex-1 min-h-0 flex flex-col items-center py-4 gap-2 overflow-y-auto overflow-x-visible no-scrollbar">
 			<PluginUiItemsSlot surface="activity-bar" />
-			{visibleSessions.map((session) => {
+			{visibleSessions.map((session, index) => {
 				const isInBatch = activeBatchSessionIds.includes(session.id);
 				const hasUnreadTabs = hasUnreadVisibleTab(session.aiTabs);
 				const isUnboundClaude = hasNoClaudeProviderSession(session);
@@ -187,7 +193,10 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 				const unreadDot = !isActive && hasUnreadTabs && (
 					<CornerDot color={theme.colors.error} title="Unread messages" />
 				);
-				const badgeColor = effectiveStatusColor ?? theme.colors.textDim;
+				const badgeColor =
+					projectThreads && shouldPulse
+						? theme.colors.accent
+						: (effectiveStatusColor ?? theme.colors.textDim);
 				const badgeFill = transparentize(
 					badgeColor,
 					theme.colors.bgSidebar,
@@ -197,6 +206,9 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 				return (
 					<div
 						key={session.id}
+						data-rail-worktree={!!session.parentSessionId || undefined}
+						data-rail-thread={(projectThreads && isStudioProjectThread(session)) || undefined}
+						data-rail-divider={(index > 0 && index === firstAgent) || undefined}
 						role="button"
 						tabIndex={0}
 						aria-label={`Switch to ${session.name}`}
@@ -256,6 +268,15 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 									{initials}
 								</span>
 								{unreadDot}
+								{projectThreads && shouldPulse && (
+									<Spinner
+										size={13}
+										ariaLabel="Running"
+										color={theme.colors.accent}
+										className="absolute -bottom-0.5 -right-1 rounded-full"
+										style={{ backgroundColor: theme.colors.bgSidebar }}
+									/>
+								)}
 							</div>
 						) : (
 							<div className="relative">

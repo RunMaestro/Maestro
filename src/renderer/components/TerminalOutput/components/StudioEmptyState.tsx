@@ -19,13 +19,8 @@ interface StudioEmptyStateProps {
 }
 
 /**
- * Studio's greeting for an AI tab with nothing in it yet: one question that
- * invites the first message, and the agent's provider and folder underneath.
- *
- * For lightweight single-conversation threads (`isConversation`), the heading
- * names the project folder instead of the placeholder "New thread", and when
- * `canChangeFolder` is true the folder chip is clickable so you can switch
- * project folders inline before sending.
+ * A fresh AI tab pairs the prompt with its workspace.
+ * A thread's folder appears only once, in the picker when it can be changed.
  *
  * `data-studio-empty` is also the hook studio.css uses to lift the composer up
  * under this greeting until the first message lands. Rendered only while the
@@ -56,16 +51,14 @@ export const StudioEmptyState = memo(function StudioEmptyState({
 	}, [sessionId, cwd, sshRemoteId]);
 
 	return (
-		<div data-studio-empty className="flex flex-col items-center justify-end text-center px-6">
-			<h2 className="text-2xl font-medium tracking-tight" style={{ color: theme.colors.textMain }}>
-				{isConversation
-					? `What should we work on in ${folder || 'this workspace'}?`
-					: `What should we build in ${agentName}?`}
+		<div data-studio-empty className="flex flex-col items-start min-w-0">
+			<h2 style={{ color: theme.colors.textMain }}>
+				{isConversation ? 'What should we work on?' : `What should we build in ${agentName}?`}
 			</h2>
 			{isConversation && canChangeFolder && sessionId ? (
 				<div
 					data-studio-empty-subtitle
-					className="mt-2.5 flex items-center justify-center gap-2 text-sm"
+					className="flex items-center gap-3 max-w-full"
 					style={{ color: theme.colors.textDim }}
 				>
 					<button
@@ -73,27 +66,24 @@ export const StudioEmptyState = memo(function StudioEmptyState({
 						data-studio-empty-folder-picker
 						onClick={() => void handleChangeFolder()}
 						title={`Change folder (${cwd})`}
-						className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium transition-colors cursor-pointer"
+						className="inline-flex min-w-0 items-center gap-2 px-2 py-1 rounded-lg font-medium transition-colors cursor-pointer"
 						style={{
 							color: theme.colors.textMain,
 							border: `1px solid ${theme.colors.border}`,
 						}}
 					>
-						<Folder className="w-3 h-3 shrink-0 opacity-75" />
-						<span className="max-w-[220px] truncate">{folder || cwd}</span>
-						<ChevronDown className="w-3 h-3 shrink-0 opacity-60" />
+						<Folder size={16} className="shrink-0" aria-hidden="true" />
+						<span className="truncate">{folder || cwd}</span>
+						<ChevronDown size={14} className="shrink-0" aria-hidden="true" />
 					</button>
-					<span aria-hidden="true">·</span>
-					<span>{getAgentDisplayName(toolType)}</span>
 				</div>
 			) : (
 				<p
 					data-studio-empty-subtitle
-					className="mt-2 text-sm"
+					className="max-w-full truncate"
 					style={{ color: theme.colors.textDim }}
 				>
-					{getAgentDisplayName(toolType)}
-					{folder ? ` · ${folder}` : ''}
+					{folder ? `${getAgentDisplayName(toolType)} in ${folder}` : getAgentDisplayName(toolType)}
 				</p>
 			)}
 		</div>

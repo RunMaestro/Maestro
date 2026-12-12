@@ -144,11 +144,11 @@ export const ComposerSendColumn = memo(function ComposerSendColumn({
 								: theme.colors.accent,
 						color: sendDisabled ? theme.colors.textDim : theme.colors.accentForeground,
 					}}
-					title={sendTitle}
+					title={showStop ? 'Queue a message' : sendTitle}
 					aria-haspopup={menuAvailable ? 'menu' : undefined}
 					aria-expanded={menuAvailable ? sendMenuOpen : undefined}
 				>
-					<ArrowUp className="w-4 h-4" />
+					{showStop ? 'Queue' : <ArrowUp className="w-4 h-4" />}
 				</button>
 			)}
 			{sendMenuOpen && sendMenu?.render(sendBtnRef, () => setSendMenuOpen(false))}

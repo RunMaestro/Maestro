@@ -1263,17 +1263,17 @@ describe('useFileTreeManagement', () => {
 		expect(moved.fileTreeLoading).toBe(false);
 	});
 
-	it('cancelFileTreeLoad aborts the in-flight load signal and clears loading state', async () => {
+	it('keeps a stopped initial scan cancelled across renders and ignores late rows and totals', async () => {
 		// Hold the load open so we can cancel while it's pending.
-		let resolveLoad: (value: ReturnType<typeof asResult>) => void = () => {};
-		const pending = new Promise<ReturnType<typeof asResult>>((resolve) => {
-			resolveLoad = resolve;
-		});
-		vi.mocked(loadFileTree).mockReturnValue(pending);
+		const staleTree = asResult([{ name: 'stale.txt', type: 'file' }]);
+		const load = Promise.withResolvers<typeof staleTree>();
+		vi.mocked(loadFileTree).mockReturnValue(load.promise);
+		const stats = { fileCount: 1, folderCount: 0, totalSize: 1 };
+		const totals = Promise.withResolvers<typeof stats>();
+		vi.mocked(window.maestro.fs.directorySize).mockReturnValueOnce(totals.promise);
 
 		const state = createSessionsState([createMockSession({ fileTree: [] })]);
-		const deps = createDeps(state);
-		const { result } = renderHook(() => useFileTreeManagement(deps));
+		const { result, rerender } = renderHook(() => useFileTreeManagement(createDeps(state)));
 
 		// Wait until the auto-load effect has kicked off and marked the session as loading.
 		await waitFor(() => {
@@ -1296,8 +1296,15 @@ describe('useFileTreeManagement', () => {
 		expect(state.getSessions()[0].fileTreeLoading).toBe(false);
 		expect(state.getSessions()[0].fileTreeLoadingProgress).toBeUndefined();
 
-		// Resolve the pending load so the promise machinery settles cleanly.
-		resolveLoad(asResult([]));
+		rerender();
+		expect(state.getSessions()[0].fileTreeLoading).toBe(false);
+		await act(async () => {
+			load.resolve(staleTree);
+			totals.resolve(stats);
+			await Promise.all([load.promise, totals.promise]);
+		});
+		expect(state.getSessions()[0].fileTree).toEqual([]);
+		expect(state.getSessions()[0].fileTreeStats).toBeUndefined();
 	});
 
 	it('cancels an unfinished tree load when the active session changes (web-desktop)', async () => {

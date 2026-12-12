@@ -56,6 +56,7 @@ import { GroupChatList } from '../GroupChatList';
 import { useLiveOverlay } from '../../hooks/remote/useLiveOverlay';
 import { useResizablePanel } from '../../hooks/ui/useResizablePanel';
 import { useViewportBreakpoint } from '../../hooks/ui/useViewportBreakpoint';
+import { useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
 import { useGitFileStatus } from '../../contexts/GitStatusContext';
 import { useUIStore } from '../../stores/uiStore';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -107,6 +108,7 @@ import {
 	groupConversationsByProject,
 	isArchivedConversation,
 	isConversationSession,
+	isStudioProjectThread,
 } from '../../utils/studioThreads';
 import {
 	archiveConversation,
@@ -341,6 +343,7 @@ function SessionListInner(props: SessionListProps) {
 	);
 	const activeSessionId = useSessionStore((s) => s.activeSessionId);
 	const leftSidebarOpen = useUIStore((s) => s.leftSidebarOpen);
+	const studio = useSettingsStore(selectStudioEnabled);
 	const setLeftSidebarOpen = useUIStore((s) => s.setLeftSidebarOpen);
 	const activeFocus = useUIStore((s) => s.activeFocus);
 	const selectedSidebarIndex = useUIStore((s) => s.selectedSidebarIndex);
@@ -620,8 +623,8 @@ function SessionListInner(props: SessionListProps) {
 		const switched = activeGroupChatId
 			? activeGroupChatId !== prev.groupChatId
 			: activeSessionId !== prev.sessionId;
-		const revealSwitch = switched && !takeLeftBarPointerInput();
-		if (!requested && !revealSwitch) return;
+		const clicked = switched && takeLeftBarPointerInput();
+		if (!requested && (!switched || clicked)) return;
 		const frame = requestAnimationFrame(() => {
 			const container = listScrollRef.current;
 			if (!container) return;
@@ -780,7 +783,6 @@ function SessionListInner(props: SessionListProps) {
 		});
 	const sessionFilterOpen = useUIStore((s) => s.sessionFilterOpen);
 	const setSessionFilterOpen = useUIStore((s) => s.setSessionFilterOpen);
-	const studio = useSettingsStore(selectStudioEnabled);
 	const showUnreadAgentsOnly = useUIStore((s) => s.showUnreadAgentsOnly);
 	const toggleShowUnreadAgentsOnly = useUIStore((s) => s.toggleShowUnreadAgentsOnly);
 	// Agent Resilience: agents stuck auto-retrying an outage count as "needs
@@ -860,10 +862,21 @@ function SessionListInner(props: SessionListProps) {
 	);
 	const menuRef = useRef<HTMLDivElement>(null);
 	// Phones swap the anchored hamburger dropdown for a full-screen sheet.
-	const { isXs } = useViewportBreakpoint();
+	const { isXs, isPhone } = useViewportBreakpoint();
 	const ignoreNextBlurRef = useRef(false);
 	// Scrollable list viewport - used to keep the keyboard-selected row in view.
 	const listScrollRef = useRef<HTMLDivElement>(null);
+	// Keep the selection clear of the footer on restore, resize and filter exit.
+	const revealActive = useRevealActiveItem<HTMLDivElement>(
+		sessionFilterOpen || deferredSessionFilter ? null : activeSessionId
+	);
+	const setListViewport = useCallback(
+		(element: HTMLDivElement | null) => {
+			listScrollRef.current = element;
+			if (studio && !isPhone) revealActive(element);
+		},
+		[studio, isPhone, revealActive]
+	);
 	const sessionFilterInputRef = useRef<HTMLInputElement>(null);
 
 	// Drag-over highlight for the group / ungrouped drop zones. While an agent is
@@ -1174,26 +1187,14 @@ function SessionListInner(props: SessionListProps) {
 	const renderStudioThreadsSection = studio && !isSecondaryWindow && !activeVirtualGrouping;
 	const studioSavedProjects = useStudioThreadsStore((s) => s.projectFolders);
 	const studioCollapsedProjects = useStudioThreadsStore((s) => s.collapsedProjects);
-	// In Studio (primary window, manual grouping), standalone single-conversation
-	// threads live in their own project-grouped Threads section rather than mixing
-	// with long-lasting Agents. Threads assigned to a user group or owning worktree
-	// children stay in the regular agent list so groups and worktree trees never vanish
-	// or desync from `visibleRows`.
-	const isStandaloneStudioThread = useCallback(
-		(s: Session) =>
-			isConversationSession(s) &&
-			!s.groupId &&
-			(sortedWorktreeChildrenByParentId.get(s.id)?.length ?? 0) === 0,
-		[sortedWorktreeChildrenByParentId]
-	);
 	const studioConversationSessions = useMemo(
 		() =>
 			renderStudioThreadsSection
 				? sortedFilteredSessions.filter(
-						(s) => isStandaloneStudioThread(s) && !isArchivedConversation(s)
+						(s) => isStudioProjectThread(s) && !isArchivedConversation(s)
 					)
 				: [],
-		[renderStudioThreadsSection, sortedFilteredSessions, isStandaloneStudioThread]
+		[renderStudioThreadsSection, sortedFilteredSessions]
 	);
 	const archivedConversationSessions = useMemo(
 		() => sortedFilteredSessions.filter((s) => isArchivedConversation(s)),
@@ -1203,28 +1204,28 @@ function SessionListInner(props: SessionListProps) {
 		() =>
 			renderStudioThreadsSection
 				? sortedFilteredSessions.filter(
-						(s) => !isStandaloneStudioThread(s) && !isArchivedConversation(s)
+						(s) => !isStudioProjectThread(s) && !isArchivedConversation(s)
 					)
 				: sortedFilteredSessions.filter((s) => !isArchivedConversation(s)),
-		[renderStudioThreadsSection, sortedFilteredSessions, isStandaloneStudioThread]
+		[renderStudioThreadsSection, sortedFilteredSessions]
 	);
 	const ungroupedAgentSessions = useMemo(
 		() =>
 			renderStudioThreadsSection
 				? sortedUngroupedSessions.filter(
-						(s) => !isStandaloneStudioThread(s) && !isArchivedConversation(s)
+						(s) => !isStudioProjectThread(s) && !isArchivedConversation(s)
 					)
 				: sortedUngroupedSessions.filter((s) => !isArchivedConversation(s)),
-		[renderStudioThreadsSection, sortedUngroupedSessions, isStandaloneStudioThread]
+		[renderStudioThreadsSection, sortedUngroupedSessions]
 	);
 	const ungroupedAgentParentSessions = useMemo(
 		() =>
 			renderStudioThreadsSection
 				? sortedUngroupedParentSessions.filter(
-						(s) => !isStandaloneStudioThread(s) && !isArchivedConversation(s)
+						(s) => !isStudioProjectThread(s) && !isArchivedConversation(s)
 					)
 				: sortedUngroupedParentSessions.filter((s) => !isArchivedConversation(s)),
-		[renderStudioThreadsSection, sortedUngroupedParentSessions, isStandaloneStudioThread]
+		[renderStudioThreadsSection, sortedUngroupedParentSessions]
 	);
 	const studioThreadGroups = useMemo(
 		() =>
@@ -1248,6 +1249,34 @@ function SessionListInner(props: SessionListProps) {
 			),
 		[studioThreadGroups, studioCollapsedProjects]
 	);
+
+	// The rail has no project expanders. Keep every thread reachable, in
+	// project order, with the same branches beneath it as the full Left Bar.
+	const railSessions = useMemo(() => {
+		if (leftSidebarOpen || !renderStudioThreadsSection) return sortedSessions;
+		const rows: Session[] = [];
+		const threads = new Set<string>();
+		for (const project of studioThreadGroups) {
+			for (const thread of project.threads) {
+				threads.add(thread.id);
+				rows.push(thread);
+				if (sidebarWorktreesExpanded(thread, showUnreadAgentsOnly)) {
+					rows.push(...worktreeChildrenFor(thread));
+				}
+			}
+		}
+		for (const row of sortedSessions) {
+			if (!threads.has(row.parentSessionId ?? row.id)) rows.push(row);
+		}
+		return rows;
+	}, [
+		leftSidebarOpen,
+		renderStudioThreadsSection,
+		sortedSessions,
+		studioThreadGroups,
+		showUnreadAgentsOnly,
+		worktreeChildrenFor,
+	]);
 
 	const groupSectionLayouts = useMemo(
 		() =>
@@ -1568,7 +1597,70 @@ function SessionListInner(props: SessionListProps) {
 		return map;
 	}, [groupIdsKey, handleDropOnGroup]);
 
-	// Helper component: Renders a session item with its worktree children (if any)
+	// Threads and agents share the same branch rows, including their keyboard targets.
+	const renderWorktreeChildren = (
+		session: Session,
+		worktreeChildren: Session[],
+		variant: SidebarRowVariant = 'flat',
+		navGroupId?: string,
+		dragDisabled = false
+	) => (
+		<div
+			className="tree-children overflow-hidden"
+			style={
+				{
+					'--tree-line-color': `${theme.colors.accent}30`,
+					'--tree-bg-color': theme.colors.bgSidebar,
+				} as React.CSSProperties
+			}
+		>
+			{worktreeChildren.map((child) => {
+				const childNavKey = sidebarChildNavKey(variant, child.id, navGroupId);
+				const childGlobalIdx =
+					navIndexMap?.get(childNavKey) ?? sortedSessionIndexById.get(child.id) ?? -1;
+				const isChildKeyboardSelected =
+					activeFocus === 'sidebar' &&
+					!sidebarExtraSelection &&
+					childGlobalIdx === selectedSidebarIndex;
+				return (
+					<div key={`worktree-${session.id}-${child.id}`} className="tree-child">
+						<SessionItem
+							session={child}
+							variant="worktree"
+							theme={theme}
+							navDomKey={childGlobalIdx >= 0 ? `idx:${childGlobalIdx}` : undefined}
+							isActive={
+								activeSessionId === child.id &&
+								!activeGroupChatId &&
+								sidebarExtraSelection?.kind !== 'starred'
+							}
+							isKeyboardSelected={isChildKeyboardSelected}
+							isDragging={draggingSessionId === child.id}
+							isEditing={editingSessionId === `worktree-${session.id}-${child.id}`}
+							leftSidebarOpen={leftSidebarOpen}
+							gitFileCount={getFileCount(child.id)}
+							isInBatch={activeBatchSessionIds.includes(child.id)}
+							jumpNumber={getSessionJumpNumber(child.id)}
+							cueSubscriptionCount={cueSessionMap.get(child.id)?.count}
+							cueActiveRun={cueSessionMap.get(child.id)?.active}
+							cueFailingCount={cueSessionMap.get(child.id)?.failing}
+							wizardActive={wizardActiveSessions.has(child.id)}
+							wizardGeneratingDocs={!!wizardActiveSessions.get(child.id)?.isGeneratingDocs}
+							otherWindowNumber={windowCtx?.getSessionWindow(child.id)?.windowNumber}
+							dragDisabled={dragDisabled}
+							onSelect={selectHandlers.get(child.id)!}
+							onDragStart={dragStartHandlers.get(child.id)!}
+							onContextMenu={contextMenuHandlers.get(child.id)!}
+							onFinishRename={finishRenameHandlers.get(child.id)!}
+							onStartRename={getStartRenameHandler(`worktree-${session.id}-${child.id}`)}
+							onToggleBookmark={toggleBookmarkHandlers.get(child.id)!}
+						/>
+					</div>
+				);
+			})}
+		</div>
+	);
+
 	const renderSessionWithWorktrees = (
 		session: Session,
 		variant: SidebarRowVariant,
@@ -1655,65 +1747,10 @@ function SessionListInner(props: SessionListProps) {
 					onToggleWorktrees={onToggleWorktreeExpanded}
 				/>
 
-				{/* Worktree children with tree-connector visualization. Only mounted when
-				    expanded so collapsed worktrees do not keep 50+ DOM nodes and Zustand
-				    subscriptions alive in the sidebar. */}
-				{hasWorktrees && onToggleWorktreeExpanded && worktreesExpanded && (
-					<div
-						className="tree-children overflow-hidden"
-						style={
-							{
-								'--tree-line-color': `${theme.colors.accent}30`,
-								'--tree-bg-color': theme.colors.bgSidebar,
-							} as React.CSSProperties
-						}
-					>
-						{worktreeChildren.map((child) => {
-							const childNavKey = sidebarChildNavKey(variant, child.id, navGroupId);
-							const childGlobalIdx =
-								navIndexMap?.get(childNavKey) ?? sortedSessionIndexById.get(child.id) ?? -1;
-							const isChildKeyboardSelected =
-								activeFocus === 'sidebar' &&
-								!sidebarExtraSelection &&
-								childGlobalIdx === selectedSidebarIndex;
-							return (
-								<div key={`worktree-${session.id}-${child.id}`} className="tree-child">
-									<SessionItem
-										session={child}
-										variant="worktree"
-										theme={theme}
-										navDomKey={childGlobalIdx >= 0 ? `idx:${childGlobalIdx}` : undefined}
-										isActive={
-											activeSessionId === child.id &&
-											!activeGroupChatId &&
-											sidebarExtraSelection?.kind !== 'starred'
-										}
-										isKeyboardSelected={isChildKeyboardSelected}
-										isDragging={draggingSessionId === child.id}
-										isEditing={editingSessionId === `worktree-${session.id}-${child.id}`}
-										leftSidebarOpen={leftSidebarOpen}
-										gitFileCount={getFileCount(child.id)}
-										isInBatch={activeBatchSessionIds.includes(child.id)}
-										jumpNumber={getSessionJumpNumber(child.id)}
-										cueSubscriptionCount={cueSessionMap.get(child.id)?.count}
-										cueActiveRun={cueSessionMap.get(child.id)?.active}
-										cueFailingCount={cueSessionMap.get(child.id)?.failing}
-										wizardActive={wizardActiveSessions.has(child.id)}
-										wizardGeneratingDocs={!!wizardActiveSessions.get(child.id)?.isGeneratingDocs}
-										otherWindowNumber={windowCtx?.getSessionWindow(child.id)?.windowNumber}
-										dragDisabled={dragDisabled}
-										onSelect={selectHandlers.get(child.id)!}
-										onDragStart={dragStartHandlers.get(child.id)!}
-										onContextMenu={contextMenuHandlers.get(child.id)!}
-										onFinishRename={finishRenameHandlers.get(child.id)!}
-										onStartRename={getStartRenameHandler(`worktree-${session.id}-${child.id}`)}
-										onToggleBookmark={toggleBookmarkHandlers.get(child.id)!}
-									/>
-								</div>
-							);
-						})}
-					</div>
-				)}
+				{hasWorktrees &&
+					onToggleWorktreeExpanded &&
+					worktreesExpanded &&
+					renderWorktreeChildren(session, worktreeChildren, variant, navGroupId, dragDisabled)}
 			</>
 		);
 
@@ -1836,6 +1873,14 @@ function SessionListInner(props: SessionListProps) {
 		return () => cancelAnimationFrame(frame);
 	}, [isXs, leftSidebarOpen, activeSessionId]);
 
+	const studioActions = studio && leftSidebarOpen && !sessionFilterOpen && (
+		<StudioSidebarTopActions
+			theme={theme}
+			onNewAgent={addNewSession}
+			onSearch={() => setSessionFilterOpen(true)}
+		/>
+	);
+
 	return (
 		<div
 			ref={sidebarContainerRef}
@@ -1850,7 +1895,7 @@ function SessionListInner(props: SessionListProps) {
 					backgroundColor: theme.colors.bgSidebar,
 					borderColor: theme.colors.border,
 					boxShadow:
-						activeFocus === 'sidebar' && !activeGroupChatId
+						!studio && activeFocus === 'sidebar' && !activeGroupChatId
 							? `inset -1px 0 0 ${theme.colors.accent}, inset 1px 0 0 ${theme.colors.accent}, inset 0 -1px 0 ${theme.colors.accent}`
 							: undefined,
 				} as React.CSSProperties
@@ -2121,10 +2166,11 @@ function SessionListInner(props: SessionListProps) {
 				)}
 			</div>
 
+			{!isPhone && studioActions}
 			{/* SIDEBAR CONTENT: EXPANDED */}
 			{leftSidebarOpen ? (
 				<div
-					ref={listScrollRef}
+					ref={setListViewport}
 					className="flex-1 min-h-0 flex flex-col overflow-y-auto py-2 select-none scrollbar-thin"
 					data-tour="session-list"
 				>
@@ -2135,7 +2181,8 @@ function SessionListInner(props: SessionListProps) {
 								ref={sessionFilterInputRef}
 								autoFocus
 								type="text"
-								placeholder="Filter agents..."
+								data-session-filter
+								placeholder={studio ? 'Filter threads and agents...' : 'Filter agents...'}
 								value={sessionFilter}
 								onChange={(e) => setSessionFilter(e.target.value)}
 								onKeyDown={(e) => {
@@ -2159,18 +2206,7 @@ function SessionListInner(props: SessionListProps) {
 						</div>
 					)}
 
-					{/* Studio: New agent and Search agents lead the list, where the
-					    reference apps put New and Search. */}
-					{studio && !sessionFilterOpen && (
-						<StudioSidebarTopActions
-							theme={theme}
-							onNewAgent={addNewSession}
-							onSearch={() => {
-								setSessionFilterOpen(true);
-								setTimeout(() => sessionFilterInputRef.current?.focus(), 0);
-							}}
-						/>
-					)}
+					{isPhone && studioActions}
 
 					{pluginGroupings.length > 0 && !isSecondaryWindow && (
 						<label
@@ -2252,6 +2288,9 @@ function SessionListInner(props: SessionListProps) {
 						<StudioProjectThreadsSection
 							theme={theme}
 							conversations={studioConversationSessions}
+							worktreeChildrenFor={worktreeChildrenFor}
+							renderWorktreeChildren={renderWorktreeChildren}
+							onToggleWorktreeExpanded={onToggleWorktreeExpanded}
 							archivedConversations={archivedConversationSessions}
 							activeSessionId={activeSessionId}
 							activeGroupChatId={activeGroupChatId}
@@ -3022,7 +3061,8 @@ function SessionListInner(props: SessionListProps) {
 				/* SIDEBAR CONTENT: SKINNY MODE */
 				<SkinnySidebar
 					theme={theme}
-					sortedSessions={sortedSessions}
+					sortedSessions={railSessions}
+					projectThreads={renderStudioThreadsSection}
 					activeSessionId={activeSessionId}
 					groups={groups}
 					activeBatchSessionIds={activeBatchSessionIds}
@@ -3037,22 +3077,22 @@ function SessionListInner(props: SessionListProps) {
 				/>
 			)}
 
-			{/* Studio Workbench bottom dock - pinned cleanly above footer */}
-			{studio && !isSecondaryWindow && leftSidebarOpen && <OmpStudioSidebarDock theme={theme} />}
+			<div data-sidebar-bottom className="contents">
+				{studio && !isSecondaryWindow && leftSidebarOpen && <OmpStudioSidebarDock theme={theme} />}
 
-			{/* SIDEBAR BOTTOM ACTIONS */}
-			<SidebarActions
-				theme={theme}
-				leftSidebarOpen={leftSidebarOpen}
-				hasNoSessions={liveSessions.length === 0}
-				shortcuts={shortcuts}
-				showUnreadAgentsOnly={showUnreadAgentsOnly}
-				hasUnreadAgents={hasUnreadAgents}
-				sidebarWidth={leftSidebarWidthState}
-				addNewSession={addNewSession}
-				openFeedback={props.openFeedback}
-				toggleShowUnreadAgentsOnly={toggleShowUnreadAgentsOnly}
-			/>
+				<SidebarActions
+					theme={theme}
+					leftSidebarOpen={leftSidebarOpen}
+					hasNoSessions={liveSessions.length === 0}
+					shortcuts={shortcuts}
+					showUnreadAgentsOnly={showUnreadAgentsOnly}
+					hasUnreadAgents={hasUnreadAgents}
+					sidebarWidth={leftSidebarWidthState}
+					addNewSession={addNewSession}
+					openFeedback={props.openFeedback}
+					toggleShowUnreadAgentsOnly={toggleShowUnreadAgentsOnly}
+				/>
+			</div>
 
 			{/* Session Context Menu */}
 			{contextMenu && contextMenuSession && (

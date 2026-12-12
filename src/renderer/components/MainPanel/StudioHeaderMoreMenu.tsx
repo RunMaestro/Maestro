@@ -4,6 +4,7 @@ import type { Theme } from '../../types';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { AnchoredMenuPopover } from '../ui/AnchoredMenuPopover';
 import { PhoneBottomSheet } from '../ui/PhoneBottomSheet';
+import { ShortcutKeys } from '../ui/ShortcutHint';
 
 /** One header tool listed in the menu, named in words instead of by icon alone. */
 export interface StudioHeaderMoreItem {
@@ -12,8 +13,7 @@ export interface StudioHeaderMoreItem {
 	/** Optional short subtitle shown on phone bottom sheet rows. */
 	description?: string;
 	icon: LucideIcon;
-	/** Formatted shortcut, shown at the row's right edge. */
-	hint?: string;
+	hint?: string[];
 	onSelect: () => void;
 }
 

@@ -862,9 +862,12 @@ export function useKeyboardNavigation(
 	// index is stale.
 	useEffect(() => {
 		if (sidebarExtraSelectionRef.current) return;
+		// SidebarNavSync publishes the new order in a layout effect. The render
+		// snapshot can still be empty when restoring the initial selection.
+		const committedRows = navSessionsProp ?? useSidebarNavStore.getState().navSessions;
 		const cur = selectedSidebarIndexRef.current;
-		if (cur >= 0 && navSessions[cur]?.id === activeSessionId) return;
-		const currentIndex = navSessions.findIndex((s) => s.id === activeSessionId);
+		if (cur >= 0 && committedRows[cur]?.id === activeSessionId) return;
+		const currentIndex = committedRows.findIndex((s) => s.id === activeSessionId);
 		if (currentIndex !== -1) {
 			setSelectedSidebarIndex(currentIndex);
 		}

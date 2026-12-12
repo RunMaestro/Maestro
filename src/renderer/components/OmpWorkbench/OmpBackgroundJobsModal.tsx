@@ -176,10 +176,10 @@ export function OmpBackgroundJobsModal({
 	return (
 		<Modal
 			theme={theme}
-			title="Background Jobs & Workers"
+			title={isPhone ? 'Background jobs' : 'Background Jobs & Workers'}
 			subtitle={
 				isPhone
-					? `${runningJobsCount} running · ${runningSubsCount} workers`
+					? `${runningJobsCount + runningSubsCount} of ${allJobs.length + allSubagents.length} running`
 					: `${runningJobsCount} running job${runningJobsCount === 1 ? '' : 's'} · ${runningSubsCount} active worker${runningSubsCount === 1 ? '' : 's'}`
 			}
 			priority={MODAL_PRIORITIES.OMP_BACKGROUND_JOBS}
@@ -196,7 +196,7 @@ export function OmpBackgroundJobsModal({
 		>
 			<div className="select-none flex flex-col gap-3 flex-1 min-h-0">
 				{/* Top bar: tabs + scope toggle */}
-				<div className="flex items-center justify-between gap-2">
+				<div data-jobs-controls className="flex items-center justify-between gap-2">
 					<div className="flex items-center gap-1.5">
 						<button
 							type="button"
@@ -222,7 +222,7 @@ export function OmpBackgroundJobsModal({
 							}}
 						>
 							<Bot className="w-3.5 h-3.5" />
-							Subagents ({allSubagents.length})
+							{isPhone ? 'Workers' : 'Subagents'} ({allSubagents.length})
 						</button>
 					</div>
 
@@ -257,11 +257,10 @@ export function OmpBackgroundJobsModal({
 						>
 							<Terminal className="w-6 h-6 mb-2 opacity-60" />
 							<p className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-								No background jobs observed yet
+								No background jobs
 							</p>
 							<p className="text-xs mt-1 max-w-md">
-								Long-running background commands, async jobs, and active workers appear here
-								automatically while warm sessions are running.
+								Commands running in the background appear here with their output.
 								{!isPhone && shortcutLabel
 									? ` Press ${shortcutLabel} anytime to inspect or cancel them.`
 									: ''}
@@ -270,54 +269,56 @@ export function OmpBackgroundJobsModal({
 					) : (
 						<div className="flex flex-col sm:grid sm:grid-cols-12 gap-3 flex-1 min-h-0">
 							{/* Job list */}
-							<div
-								className="max-h-[38%] sm:max-h-none sm:col-span-5 rounded-lg border overflow-y-auto divide-y min-h-0 shrink-0"
-								style={{
-									borderColor: theme.colors.border,
-									backgroundColor: theme.colors.bgMain,
-								}}
-							>
-								{allJobs.map((job) => {
-									const isSelected = selectedJob?.id === job.id;
-									const elapsedSec = Math.floor(
-										Math.max(0, (job.endedAt ?? now) - job.startedAt) / 1000
-									);
-									return (
-										<button
-											key={`${job.sessionId}:${job.id}`}
-											ref={(el) => {
-												if (el) jobRowRefs.current.set(job.id, el);
-												else jobRowRefs.current.delete(job.id);
-											}}
-											type="button"
-											onClick={() => setSelectedJobId(job.id)}
-											className="w-full text-left px-3 py-2.5 flex items-start gap-2 hover:bg-[var(--bg-hover-wash)] transition-colors cursor-pointer"
-											style={{
-												backgroundColor: isSelected ? `${theme.colors.accent}18` : 'transparent',
-												borderColor: theme.colors.border,
-											}}
-										>
-											<span className="mt-0.5 shrink-0">{statusIcon(job.status)}</span>
-											<div className="min-w-0 flex-1">
-												<div
-													className="text-xs font-medium truncate"
-													style={{ color: theme.colors.textMain }}
-												>
-													{job.label}
+							{(!isPhone || allJobs.length > 1) && (
+								<div
+									className="max-h-[38%] sm:max-h-none sm:col-span-5 rounded-lg border overflow-y-auto divide-y min-h-0 shrink-0"
+									style={{
+										borderColor: theme.colors.border,
+										backgroundColor: theme.colors.bgMain,
+									}}
+								>
+									{allJobs.map((job) => {
+										const isSelected = selectedJob?.id === job.id;
+										const elapsedSec = Math.floor(
+											Math.max(0, (job.endedAt ?? now) - job.startedAt) / 1000
+										);
+										return (
+											<button
+												key={`${job.sessionId}:${job.id}`}
+												ref={(el) => {
+													if (el) jobRowRefs.current.set(job.id, el);
+													else jobRowRefs.current.delete(job.id);
+												}}
+												type="button"
+												onClick={() => setSelectedJobId(job.id)}
+												className="w-full text-left px-3 py-2.5 flex items-start gap-2 hover:bg-[var(--bg-hover-wash)] transition-colors cursor-pointer"
+												style={{
+													backgroundColor: isSelected ? `${theme.colors.accent}18` : 'transparent',
+													borderColor: theme.colors.border,
+												}}
+											>
+												<span className="mt-0.5 shrink-0">{statusIcon(job.status)}</span>
+												<div className="min-w-0 flex-1">
+													<div
+														className="text-xs font-medium truncate"
+														style={{ color: theme.colors.textMain }}
+													>
+														{job.label}
+													</div>
+													<div
+														className="text-xs-plus flex items-center gap-2 mt-0.5"
+														style={{ color: theme.colors.textDim }}
+													>
+														<span>{job.type}</span>
+														<span>{formatElapsedTimeColon(elapsedSec)}</span>
+														<span>{job.status}</span>
+													</div>
 												</div>
-												<div
-													className="text-xs-plus flex items-center gap-2 mt-0.5"
-													style={{ color: theme.colors.textDim }}
-												>
-													<span>{job.type}</span>
-													<span>{formatElapsedTimeColon(elapsedSec)}</span>
-													<span>{job.status}</span>
-												</div>
-											</div>
-										</button>
-									);
-								})}
-							</div>
+											</button>
+										);
+									})}
+								</div>
+							)}
 
 							{/* Live output detail */}
 							<div
@@ -331,6 +332,7 @@ export function OmpBackgroundJobsModal({
 									<>
 										<div
 											className="px-3 py-2.5 border-b flex items-center justify-between gap-2 shrink-0"
+											data-job-detail-heading
 											style={{ borderColor: theme.colors.border }}
 										>
 											<div className="min-w-0 flex-1">
@@ -340,16 +342,18 @@ export function OmpBackgroundJobsModal({
 														className="text-xs font-semibold truncate select-text"
 														style={{ color: theme.colors.textMain }}
 													>
-														{selectedJob.label}
+														{isPhone && allJobs.length > 1 ? 'Output' : selectedJob.label}
 													</div>
 													<span
-														className="text-2xs px-1.5 py-0.5 rounded font-mono uppercase shrink-0"
+														className="text-2xs px-1.5 py-0.5 rounded font-mono shrink-0"
 														style={{
 															backgroundColor: `${theme.colors.border}55`,
 															color: theme.colors.textDim,
 														}}
 													>
-														{selectedJob.type}
+														{isPhone
+															? `${selectedJob.status} · ${formatElapsedTimeColon(Math.floor(Math.max(0, (selectedJob.endedAt ?? now) - selectedJob.startedAt) / 1000))}`
+															: selectedJob.type}
 													</span>
 												</div>
 												{selectedJob.cwd && (
@@ -361,26 +365,30 @@ export function OmpBackgroundJobsModal({
 													</div>
 												)}
 											</div>
-											{selectedJob.status === 'running' && (
-												<button
-													type="button"
-													onClick={() => triggerJobCancelOrStop(selectedJob)}
-													title={
-														canCancelJobIndividually(selectedJob)
-															? 'Cancel this bash command'
-															: 'This harness only supports stopping the entire active turn'
-													}
-													className="px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1 shrink-0"
-													style={{
-														backgroundColor: `${theme.colors.error}22`,
-														color: theme.colors.error,
-														border: `1px solid ${theme.colors.error}55`,
-													}}
-												>
-													<Square className="w-3 h-3" />
-													{canCancelJobIndividually(selectedJob) ? 'Cancel (x)' : 'Stop Turn (x)'}
-												</button>
-											)}
+											{selectedJob.status === 'running' &&
+												(!isPhone || canCancelJobIndividually(selectedJob)) && (
+													<button
+														type="button"
+														onClick={() => triggerJobCancelOrStop(selectedJob)}
+														title={
+															canCancelJobIndividually(selectedJob)
+																? 'Cancel this bash command'
+																: 'This harness only supports stopping the entire active turn'
+														}
+														className="px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1 shrink-0"
+														style={{
+															backgroundColor: `${theme.colors.error}22`,
+															color: theme.colors.error,
+															border: `1px solid ${theme.colors.error}55`,
+														}}
+													>
+														<Square className="w-3 h-3" />
+														{canCancelJobIndividually(selectedJob)
+															? 'Cancel job'
+															: 'Stop entire turn'}
+														{!isPhone && ' (x)'}
+													</button>
+												)}
 										</div>
 										{selectedJob.command && (
 											<div
@@ -417,20 +425,15 @@ export function OmpBackgroundJobsModal({
 					)
 				) : allSubagents.length === 0 ? (
 					<div
-						className="flex-1 flex flex-col items-center justify-center rounded-lg border p-8 text-center"
-						style={{
-							borderColor: theme.colors.border,
-							backgroundColor: theme.colors.bgMain,
-							color: theme.colors.textDim,
-						}}
+						className="flex-1 flex flex-col items-center justify-center p-8 text-center"
+						style={{ color: theme.colors.textDim }}
 					>
 						<Bot className="w-6 h-6 mb-2 opacity-60" />
 						<p className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							No delegated subagents active
+							No workers running
 						</p>
 						<p className="text-xs mt-1 max-w-md">
-							When a warm session spawns task workers or specialist subagents, live progress and
-							resolved models stream here automatically.
+							When an agent delegates work, you can follow each worker’s progress here.
 						</p>
 					</div>
 				) : (
@@ -445,6 +448,7 @@ export function OmpBackgroundJobsModal({
 							<div
 								key={`${sub.sessionId}:${sub.id}`}
 								className="px-3 py-2.5 flex items-start justify-between gap-3"
+								data-job-worker
 								style={{ borderColor: theme.colors.border }}
 							>
 								<div className="min-w-0 flex-1">
@@ -501,7 +505,7 @@ export function OmpBackgroundJobsModal({
 											}}
 										>
 											<Square className="w-2.5 h-2.5" />
-											{canCancelSubagentIndividually(sub) ? 'Cancel' : 'Stop Turn'}
+											{canCancelSubagentIndividually(sub) ? 'Cancel' : 'Stop entire turn'}
 										</button>
 									)}
 									<span className="text-xs-plus" style={{ color: theme.colors.textDim }}>
@@ -514,6 +518,24 @@ export function OmpBackgroundJobsModal({
 						))}
 					</div>
 				)}
+				{isPhone &&
+					activeTab === 'jobs' &&
+					selectedJob?.status === 'running' &&
+					!canCancelJobIndividually(selectedJob) && (
+						<div data-job-turn-footer className="flex items-center justify-between gap-3 shrink-0">
+							<span className="text-xs" style={{ color: theme.colors.textDim }}>
+								This job can’t be stopped separately.
+							</span>
+							<button
+								type="button"
+								onClick={() => triggerJobCancelOrStop(selectedJob)}
+								className="shrink-0 rounded-lg px-3 text-xs font-medium"
+								style={{ color: theme.colors.error, backgroundColor: `${theme.colors.error}14` }}
+							>
+								Stop entire turn
+							</button>
+						</div>
+					)}
 			</div>
 		</Modal>
 	);

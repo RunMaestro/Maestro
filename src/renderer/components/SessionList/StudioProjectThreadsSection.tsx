@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
 	Archive,
 	ArchiveRestore,
@@ -6,6 +6,7 @@ import {
 	ChevronDown,
 	ChevronRight,
 	Folder,
+	GitBranch,
 	MessageSquare,
 	Plus,
 	Trash2,
@@ -15,8 +16,8 @@ import { Spinner } from '../ui/Spinner';
 import type { Session, Theme } from '../../types';
 import { useStudioThreadsStore } from '../../stores/studioThreadsStore';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
-import { humanizeDuration } from '../../../shared/duration';
 import { hasUnreadVisibleTab } from '../../utils/tabHelpers';
+import { revealActiveProps } from '../../hooks/ui/useRevealActiveItem';
 import { pickDirectory } from '../../services/pathPicker';
 import {
 	archiveConversation,
@@ -28,9 +29,10 @@ import {
 	getSessionActivityTimestamp,
 	groupConversationsByProject,
 	projectFolderDisplayName,
+	studioActivityAge,
 	type ProjectThreadGroup,
 } from '../../utils/studioThreads';
-import { sidebarNavKey } from '../../utils/sidebarRowOrder';
+import { sidebarNavKey, sidebarWorktreesExpanded } from '../../utils/sidebarRowOrder';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { isPhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
@@ -39,6 +41,9 @@ import { requestPrefetchSession } from '../../services/webTranscriptCache';
 interface StudioProjectThreadsSectionProps {
 	theme: Theme;
 	conversations: Session[];
+	worktreeChildrenFor: (thread: Session) => Session[];
+	renderWorktreeChildren: (thread: Session, children: Session[]) => React.ReactNode;
+	onToggleWorktreeExpanded?: (sessionId: string) => void;
 	archivedConversations?: Session[];
 	activeSessionId: string;
 	activeGroupChatId: string | null;
@@ -60,19 +65,6 @@ function focusComposerTextarea() {
 	textarea?.focus();
 }
 
-function shortCliLabel(toolType: string): string {
-	const name = getAgentDisplayName(toolType);
-	return name.replace(/ Code$/i, '').replace(/ CLI$/i, '');
-}
-
-function compactRelativeAge(timestamp: number): string {
-	return humanizeDuration(Math.max(0, Date.now() - timestamp), {
-		units: ['year', 'month', 'week', 'day', 'hour', 'minute'],
-		maxUnits: 1,
-		fallback: 'now',
-	});
-}
-
 /**
  * Project-grouped single conversations in Studio's Left Bar (T3 Code style).
  *
@@ -83,6 +75,9 @@ function compactRelativeAge(timestamp: number): string {
 export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSection({
 	theme,
 	conversations,
+	worktreeChildrenFor,
+	renderWorktreeChildren,
+	onToggleWorktreeExpanded,
 	archivedConversations = [],
 	activeSessionId,
 	activeGroupChatId,
@@ -168,7 +163,24 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 	if (projectGroups.length === 0 && sortedArchivedThreads.length === 0) return null;
 
 	return (
-		<div className="mb-2" data-studio-threads-section>
+		<div
+			className="mb-2"
+			data-studio-threads-section
+			onKeyDown={(event) => {
+				// Let a focused button activate natively before the Left Bar's virtual
+				// cursor consumes Enter or Space for its selected row.
+				if (
+					(event.key === 'Enter' || event.key === ' ') &&
+					!event.metaKey &&
+					!event.ctrlKey &&
+					!event.altKey &&
+					!event.shiftKey &&
+					event.target instanceof HTMLButtonElement
+				) {
+					event.stopPropagation();
+				}
+			}}
+		>
 			<div className="px-3 py-1 flex items-center justify-between gap-1 group">
 				<div
 					data-studio-section-heading
@@ -321,123 +333,140 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 											const isError = thread.state === 'error' || !!thread.agentError;
 											const isWaiting = thread.state === 'waiting_input';
 											const lastActivity = getSessionActivityTimestamp(thread);
+											const branches = worktreeChildrenFor(thread);
+											const expanded = sidebarWorktreesExpanded(thread, showUnreadAgentsOnly);
 
 											return (
-												<div
-													key={thread.id}
-													data-studio-thread={thread.id}
-													data-thread-active={isActive || undefined}
-													data-thread-keyboard-selected={isKeyboardSelected || undefined}
-													data-nav-key={globalIdx >= 0 ? `idx:${globalIdx}` : undefined}
-													onContextMenu={(e) => onContextMenu?.(e, thread)}
-													onMouseEnter={() => scheduleThreadPrefetch(thread, isActive)}
-													onMouseLeave={cancelThreadPrefetch}
-													className="group/thread relative mx-2 px-2 h-7 rounded-md flex items-center gap-2 transition-colors"
-													style={{ color: theme.colors.textMain }}
-												>
-													<button
-														type="button"
-														onClick={() => onSelectSession(thread.id)}
-														title={`${thread.name} - ${getAgentDisplayName(thread.toolType)}`}
-														className="flex items-center gap-2 flex-1 min-w-0 h-full text-left"
+												<Fragment key={thread.id}>
+													<div
+														data-studio-thread={thread.id}
+														data-thread-active={isActive || undefined}
+														{...revealActiveProps(isActive)}
+														data-thread-keyboard-selected={isKeyboardSelected || undefined}
+														data-nav-key={globalIdx >= 0 ? `idx:${globalIdx}` : undefined}
+														onContextMenu={(e) => onContextMenu?.(e, thread)}
+														onMouseEnter={() => scheduleThreadPrefetch(thread, isActive)}
+														onMouseLeave={cancelThreadPrefetch}
+														className="group/thread relative mx-2 px-2 h-7 rounded-md flex items-center gap-2 transition-colors"
+														style={{ color: theme.colors.textMain }}
 													>
-														{/* Leading status slot aligned with Studio's status column */}
-														<span className="w-3.5 h-3.5 flex items-center justify-center shrink-0">
-															{isBusy ? (
-																<Spinner size={12} color={theme.colors.accent} decorative />
-															) : hasUnread ? (
-																<span
-																	className="w-2 h-2 rounded-full"
-																	style={{ backgroundColor: theme.colors.accent }}
-																/>
-															) : isError ? (
-																<span
-																	className="w-2 h-2 rounded-full"
-																	style={{ backgroundColor: theme.colors.error }}
-																/>
-															) : isWaiting ? (
-																<span
-																	className="w-2 h-2 rounded-full"
-																	style={{ backgroundColor: theme.colors.warning }}
-																/>
-															) : (
-																<MessageSquare
-																	className="w-3 h-3"
-																	data-studio-thread-icon
-																	aria-hidden="true"
-																/>
+														{branches.length > 0 &&
+															onToggleWorktreeExpanded &&
+															!showUnreadAgentsOnly && (
+																<button
+																	type="button"
+																	data-thread-branches
+																	aria-expanded={expanded}
+																	aria-label={`Worktrees for ${thread.name} (${branches.length})`}
+																	onClick={() => onToggleWorktreeExpanded(thread.id)}
+																>
+																	{expanded ? (
+																		<ChevronDown size={14} />
+																	) : (
+																		<ChevronRight size={14} />
+																	)}
+																</button>
 															)}
-														</span>
-
-														<span className="studio-thread-title text-sm leading-none truncate flex-1 min-w-0">
-															{thread.name}
-														</span>
-
-														{jumpNumber && (
-															<span
-																className="text-2xs font-mono tabular-nums px-1 rounded shrink-0"
-																style={{
-																	color: theme.colors.textDim,
-																	backgroundColor: `${theme.colors.textMain}10`,
-																}}
-															>
-																{jumpNumber}
+														<button
+															type="button"
+															onClick={() => onSelectSession(thread.id)}
+															title={`${thread.name} - ${getAgentDisplayName(thread.toolType)}`}
+															className="flex items-center gap-2 flex-1 min-w-0 h-full text-left"
+														>
+															{/* Leading status slot aligned with Studio's status column */}
+															<span className="w-3.5 h-3.5 flex items-center justify-center shrink-0">
+																{isBusy ? (
+																	<Spinner size={12} color={theme.colors.accent} decorative />
+																) : hasUnread ? (
+																	<span
+																		className="w-2 h-2 rounded-full"
+																		style={{ backgroundColor: theme.colors.accent }}
+																	/>
+																) : isError ? (
+																	<span
+																		className="w-2 h-2 rounded-full"
+																		style={{ backgroundColor: theme.colors.error }}
+																	/>
+																) : isWaiting ? (
+																	<span
+																		className="w-2 h-2 rounded-full"
+																		style={{ backgroundColor: theme.colors.warning }}
+																	/>
+																) : (
+																	<MessageSquare
+																		className="w-3 h-3"
+																		data-studio-thread-icon
+																		aria-hidden="true"
+																	/>
+																)}
 															</span>
-														)}
 
-														{/* Resting right column: compact relative age */}
-														<span
-															data-studio-thread-time
-															className="text-xs-plus leading-none tabular-nums shrink-0 group-hover/thread:opacity-0 group-focus-within/thread:opacity-0 transition-opacity"
-															style={{ color: theme.colors.textDim }}
-														>
-															{compactRelativeAge(lastActivity)}
-														</span>
-													</button>
+															<span className="studio-thread-title text-sm leading-none truncate flex-1 min-w-0">
+																{thread.name}
+															</span>
 
-													{/* Hover & focus-within trailing overlay: keeps title width stable and actions keyboard-reachable.
-													    Only the actual action buttons receive pointer events so the non-interactive CLI badge never blocks clicking the thread. */}
-													<span
-														data-studio-thread-actions
-														className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 pl-5 opacity-0 pointer-events-none group-hover/thread:opacity-100 group-focus-within/thread:opacity-100 transition-opacity"
-													>
-														<span
-															data-studio-thread-cli
-															className="text-2xs leading-none px-1.5 py-0.5 rounded pointer-events-none"
-															style={{
-																color: theme.colors.textDim,
-																backgroundColor: `${theme.colors.textMain}0f`,
-															}}
-														>
-															{shortCliLabel(thread.toolType)}
+															{jumpNumber && (
+																<span
+																	className="text-2xs font-mono tabular-nums px-1 rounded shrink-0"
+																	style={{
+																		color: theme.colors.textDim,
+																		backgroundColor: `${theme.colors.textMain}10`,
+																	}}
+																>
+																	{jumpNumber}
+																</span>
+															)}
+
+															{/* A closed tree still tells the reader how many branches it holds. */}
+															<span
+																data-studio-thread-time
+																className="inline-flex items-center gap-1 tabular-nums shrink-0"
+																style={{ color: theme.colors.textDim }}
+															>
+																{!expanded && branches.length > 0 ? (
+																	<>
+																		<GitBranch size={13} aria-hidden="true" />
+																		{branches.length}
+																	</>
+																) : (
+																	studioActivityAge(lastActivity)
+																)}
+															</span>
+														</button>
+
+														<span data-studio-thread-actions className="flex items-center shrink-0">
+															<button
+																type="button"
+																data-studio-thread-promote
+																onClick={() => promoteConversationToAgent(thread.id)}
+																title="Promote to long-lasting agent"
+																aria-label={`Promote ${thread.name} to agent`}
+																className="rounded transition-colors"
+																style={{ color: theme.colors.textDim }}
+															>
+																<ArrowUpRight size={15} />
+															</button>
+															<button
+																type="button"
+																data-studio-thread-archive
+																onClick={() => {
+																	if (onArchiveSession) onArchiveSession(thread.id);
+																	else void archiveConversation(thread.id);
+																}}
+																title="Archive thread"
+																aria-label={`Archive thread ${thread.name}`}
+																className="rounded transition-colors"
+																style={{ color: theme.colors.textDim }}
+															>
+																<Archive size={14} />
+															</button>
 														</span>
-														<button
-															type="button"
-															data-studio-thread-promote
-															onClick={() => promoteConversationToAgent(thread.id)}
-															title="Promote to long-lasting agent"
-															aria-label={`Promote ${thread.name} to agent`}
-															className="p-0.5 rounded transition-colors pointer-events-none group-hover/thread:pointer-events-auto group-focus-within/thread:pointer-events-auto"
-															style={{ color: theme.colors.textDim }}
-														>
-															<ArrowUpRight className="w-3 h-3" />
-														</button>
-														<button
-															type="button"
-															data-studio-thread-archive
-															onClick={() => {
-																if (onArchiveSession) onArchiveSession(thread.id);
-																else void archiveConversation(thread.id);
-															}}
-															title="Archive thread"
-															aria-label={`Archive thread ${thread.name}`}
-															className="p-0.5 rounded transition-colors pointer-events-none group-hover/thread:pointer-events-auto group-focus-within/thread:pointer-events-auto"
-															style={{ color: theme.colors.textDim }}
-														>
-															<Archive className="w-3 h-3" />
-														</button>
-													</span>
-												</div>
+													</div>
+													{branches.length > 0 &&
+														onToggleWorktreeExpanded &&
+														expanded &&
+														renderWorktreeChildren(thread, branches)}
+												</Fragment>
 											);
 										})
 									)}

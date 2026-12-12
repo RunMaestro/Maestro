@@ -140,9 +140,13 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 			return;
 		}
 		setHighlightedModelIdx(-1);
-		requestAnimationFrame(() => {
+		const frame = requestAnimationFrame(() => {
 			modelFilterInputRef.current?.focus();
+			modelListRef.current
+				?.querySelector('[aria-checked="true"]')
+				?.scrollIntoView({ block: 'nearest' });
 		});
+		return () => cancelAnimationFrame(frame);
 	}, [modelMenuOpen]);
 
 	useEffect(() => {
@@ -157,10 +161,11 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 		});
 	}, [effortMenuOpen]);
 
-	const allModelOptions = useMemo(
-		() => (availableModels.includes('') ? availableModels : ['', ...availableModels]),
-		[availableModels]
-	);
+	const allModelOptions = useMemo(() => {
+		// An explicit custom ID is valid even if discovery did not list it.
+		const options = availableModels.includes('') ? availableModels : ['', ...availableModels];
+		return currentModel && !options.includes(currentModel) ? [currentModel, ...options] : options;
+	}, [availableModels, currentModel]);
 	const filteredModels = useMemo(() => {
 		const q = typedModel.trim().toLowerCase();
 		if (!q) return allModelOptions;
@@ -202,6 +207,11 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 					? `${getAgentDisplayName(provider)} default`
 					: 'Provider default'
 		: currentModel || 'default';
+	// Keep short version or variant suffixes intact at split-screen widths.
+	const suffixLength =
+		studio && modelLabel.length > 15
+			? (modelLabel.match(/[-_:]([a-z0-9.]{3,8})$/i)?.[1].length ?? 6)
+			: 0;
 
 	return (
 		<>
@@ -225,7 +235,14 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 						title={`Change model${studio && displayedModel ? `: ${displayedModel}` : ''}${shortcutSuffix(shortcutKeys)}`}
 					>
 						<Sparkles className="w-3 h-3 shrink-0" />
-						<span className="max-w-[140px] truncate">{modelLabel}</span>
+						{suffixLength ? (
+							<span className="inline-flex min-w-0 max-w-[140px]" aria-label={modelLabel}>
+								<span className="truncate">{modelLabel.slice(0, -suffixLength)}</span>
+								<span className="shrink-0">{modelLabel.slice(-suffixLength)}</span>
+							</span>
+						) : (
+							<span className="max-w-[140px] truncate">{modelLabel}</span>
+						)}
 					</button>
 					{modelMenuOpen && (
 						<AnchoredDropdownPortal
@@ -234,12 +251,14 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							contentKey={displayedModels.length}
 							ariaLabel="Choose model"
 							portalAttr="model"
-							className="w-[min(340px,calc(100vw-24px))]"
+							className={
+								studio ? 'w-[min(404px,calc(100vw-24px))]' : 'w-[min(340px,calc(100vw-24px))]'
+							}
 						>
 							<ShortcutHint
 								theme={theme}
 								keys={shortcutKeys ?? []}
-								label="Model:"
+								label={studio ? 'Model & effort' : 'Model:'}
 								variant="row"
 								trailing={
 									onRefreshModels && (
@@ -333,7 +352,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 								className="max-h-60 overflow-y-auto scrollbar-thin flex flex-col"
 							>
 								{displayedModels.map((model, idx) => {
-									const isSelected = model === currentModel;
+									const isSelected = model === (currentModel || '');
 									const isHighlighted = idx === highlightedModelIdx;
 									return (
 										<button
@@ -360,7 +379,15 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 											<span className="w-3.5 shrink-0 flex items-center justify-center">
 												{isSelected && <Check className="w-3 h-3" aria-hidden="true" />}
 											</span>
-											<span className="truncate flex-1">{model || '(default)'}</span>
+											<span
+												className={
+													studio && isSelected
+														? 'min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]'
+														: 'truncate flex-1'
+												}
+											>
+												{model || '(default)'}
+											</span>
 										</button>
 									);
 								})}
@@ -418,11 +445,17 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							contentKey={availableEfforts.length}
 							ariaLabel="Choose effort level"
 							portalAttr="effort"
-							className="w-[196px]"
+							className={studio ? 'w-[244px]' : 'w-[196px]'}
 						>
-							<ShortcutHint theme={theme} keys={shortcutKeys ?? []} label="Effort:" variant="row" />
+							<ShortcutHint
+								theme={theme}
+								keys={shortcutKeys ?? []}
+								label={studio ? 'Model & effort' : 'Effort:'}
+								variant="row"
+							/>
 							<div
 								ref={effortListRef}
+								data-effort-list
 								className="max-h-64 overflow-y-auto scrollbar-thin flex flex-col"
 								onKeyDown={(e) => {
 									const buttons = Array.from(
@@ -471,7 +504,11 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 											}}
 											className="w-full flex items-center gap-2 text-left px-3 py-1.5 text-xs whitespace-nowrap hover:bg-[var(--bg-hover-wash)] focus:bg-[var(--bg-hover-wash)] focus:outline-none transition-colors"
 											style={{
-												color: isSelected ? theme.colors.warning : theme.colors.textMain,
+												color: isSelected
+													? studio
+														? theme.colors.accent
+														: theme.colors.warning
+													: theme.colors.textMain,
 												backgroundColor: isSelected
 													? 'var(--studio-active, var(--bg-hover-wash))'
 													: undefined,

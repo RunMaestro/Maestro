@@ -546,6 +546,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 	return (
 		<div
 			className="flex flex-col h-full relative"
+			data-file-explorer
 			onDragEnter={handleRootDragEnter}
 			onDragOver={handleRootDragOver}
 			onDragOverCapture={handleDragOverCapture}
@@ -659,7 +660,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 						>
 							{!compact &&
 								(showHiddenFiles ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />)}
-							{!iconOnly && (phone && studio ? 'Dotfiles' : '.files')}
+							{!iconOnly && (studio ? 'Dotfiles' : '.files')}
 						</button>
 					)}
 					{/* Refresh */}
@@ -1048,8 +1049,11 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 			{/* Status bar. `file-stats-container` enables the container query in index.css
 			    that swaps the label words for icons on narrow widths so the bar never wraps.
 			    Counts show in short form (222.4K); each tooltip carries the exact number. */}
-			{session.fileTreeStats && (
+			{/* Totals arrive independently of the tree. Keep the row in the
+			    desktop layout even when the first count is still in flight. */}
+			{(session.fileTreeStats || (studio && !phone)) && (
 				<div
+					aria-hidden={!session.fileTreeStats || undefined}
 					className="file-stats-container flex-shrink-0 flex items-center justify-center gap-3 px-3 py-1.5 text-xs rounded mt-3 mb-[7px] whitespace-nowrap"
 					style={{
 						backgroundColor: theme.colors.bgActivity,
@@ -1057,40 +1061,44 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 						color: theme.colors.textDim,
 					}}
 				>
-					<span
-						className="flex items-center gap-1"
-						title={`${formatCount(session.fileTreeStats.fileCount)} file${session.fileTreeStats.fileCount !== 1 ? 's' : ''}`}
-					>
-						<FileText className="file-stats-icon w-3 h-3 shrink-0 opacity-60" />
-						<span style={{ color: theme.colors.accent }}>
-							{formatNumber(session.fileTreeStats.fileCount)}
-						</span>
-						<span className="file-stats-label opacity-60">
-							file{session.fileTreeStats.fileCount !== 1 ? 's' : ''},
-						</span>
-					</span>
-					<span
-						className="flex items-center gap-1"
-						title={`${formatCount(session.fileTreeStats.folderCount)} folder${session.fileTreeStats.folderCount !== 1 ? 's' : ''}`}
-					>
-						<Folder className="file-stats-icon w-3 h-3 shrink-0 opacity-60" />
-						<span style={{ color: theme.colors.accent }}>
-							{formatNumber(session.fileTreeStats.folderCount)}
-						</span>
-						<span className="file-stats-label opacity-60">
-							folder{session.fileTreeStats.folderCount !== 1 ? 's' : ''}
-						</span>
-					</span>
-					<span
-						className="flex items-center gap-1"
-						title={`Total size: ${formatSize(session.fileTreeStats.totalSize)}`}
-					>
-						<HardDrive className="file-stats-icon w-3 h-3 shrink-0 opacity-60" />
-						<span className="file-stats-label opacity-60">Size:</span>
-						<span style={{ color: theme.colors.accent }}>
-							{formatSize(session.fileTreeStats.totalSize)}
-						</span>
-					</span>
+					{session.fileTreeStats && (
+						<>
+							<span
+								className="flex items-center gap-1"
+								title={`${formatCount(session.fileTreeStats.fileCount)} file${session.fileTreeStats.fileCount !== 1 ? 's' : ''}`}
+							>
+								<FileText className="file-stats-icon w-3 h-3 shrink-0 opacity-60" />
+								<span style={{ color: theme.colors.accent }}>
+									{formatNumber(session.fileTreeStats.fileCount)}
+								</span>
+								<span className="file-stats-label opacity-60">
+									file{session.fileTreeStats.fileCount !== 1 ? 's' : ''},
+								</span>
+							</span>
+							<span
+								className="flex items-center gap-1"
+								title={`${formatCount(session.fileTreeStats.folderCount)} folder${session.fileTreeStats.folderCount !== 1 ? 's' : ''}`}
+							>
+								<Folder className="file-stats-icon w-3 h-3 shrink-0 opacity-60" />
+								<span style={{ color: theme.colors.accent }}>
+									{formatNumber(session.fileTreeStats.folderCount)}
+								</span>
+								<span className="file-stats-label opacity-60">
+									folder{session.fileTreeStats.folderCount !== 1 ? 's' : ''}
+								</span>
+							</span>
+							<span
+								className="flex items-center gap-1"
+								title={`Total size: ${formatSize(session.fileTreeStats.totalSize)}`}
+							>
+								<HardDrive className="file-stats-icon w-3 h-3 shrink-0 opacity-60" />
+								<span className="file-stats-label opacity-60">Size:</span>
+								<span style={{ color: theme.colors.accent }}>
+									{formatSize(session.fileTreeStats.totalSize)}
+								</span>
+							</span>
+						</>
+					)}
 				</div>
 			)}
 

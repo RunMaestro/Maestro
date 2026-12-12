@@ -885,6 +885,17 @@ export const useOmpWorkbenchStore = create<OmpWorkbenchStoreState>((set, get) =>
 		}),
 }));
 
+/** The Studio indicator counts the same cross-agent work as Background Jobs. */
+export function selectRunningWorkCount(state: OmpWorkbenchStoreState): number {
+	let count = 0;
+	for (const key in state.sessions) {
+		const session = state.sessions[key];
+		for (const job of session.jobs) if (job.status === 'running') count++;
+		for (const worker of session.subagents) if (worker.status === 'running') count++;
+	}
+	return count;
+}
+
 /** Find runtime state matching either a process key (`agent-ai-tab`) or tabId. */
 export function selectOmpRuntimeForTab(
 	sessions: Record<string, OmpSessionRuntimeState>,

@@ -321,6 +321,7 @@ export function useFileTreeManagement(
 		new Map<string, FileTreeRefreshOptions & { initialOnly: boolean }>()
 	);
 	const failedInitialLoads = useRef(new Set<string>());
+	const stoppedInitialLoad = useRef<string | null>(null);
 	const inFlightRefreshes = useRef(new Map<string, number>());
 	const [initialRecoveryGeneration, setInitialRecoveryGeneration] = useState(0);
 	/** Stats and progressive rows do not complete a failed full-tree load. */
@@ -515,6 +516,9 @@ export function useFileTreeManagement(
 				pendingTransportRefreshes.current.delete(sessionId);
 			const controller = loadAbortMapRef.current.get(sessionId);
 			if (!controller) return;
+			// Before any rows or totals arrive, clearing fileTreeLoading would
+			// otherwise make the auto-loader start the same scan on the next render.
+			stoppedInitialLoad.current = sessionId;
 			controller.abort();
 			loadAbortMapRef.current.delete(sessionId);
 			// Invalidate the load even if the pending IPC call resolves normally
@@ -677,6 +681,7 @@ export function useFileTreeManagement(
 			sessionId: string,
 			options?: FileTreeRefreshOptions
 		): Promise<FileTreeChanges | undefined> => {
+			if (stoppedInitialLoad.current === sessionId) stoppedInitialLoad.current = null;
 			if (!isBridgeTransportReady()) {
 				queueTransportRefresh(sessionId, options);
 				return undefined;
@@ -1029,6 +1034,11 @@ export function useFileTreeManagement(
 		!isWebDesktop() ||
 		(rightPanelOpen && activeRightTab === 'files') ||
 		Boolean(activeSession?.activeFileTabId);
+	const activeTreeRoot = activeSession ? resolveFileTreeRoot(activeSession) : undefined;
+	useEffect(() => {
+		// Stop applies to this visit, not to a later switch back to the agent.
+		stoppedInitialLoad.current = null;
+	}, [activeSessionId, activeTreeRoot, webFileTreeNeeded]);
 
 	/**
 	 * Load file tree when active session changes.
@@ -1039,7 +1049,7 @@ export function useFileTreeManagement(
 	useEffect(() => {
 		const session = activeSession;
 		if (!session) return;
-		if (!webFileTreeNeeded) {
+		if (!webFileTreeNeeded || stoppedInitialLoad.current === session.id) {
 			signalInitialFileTreeReady();
 			return;
 		}
@@ -1378,7 +1388,6 @@ export function useFileTreeManagement(
 	// describes the old directory then, so clear it and let the auto-loader scan
 	// the new root. A switch that already cleared the tree is left alone.
 	const lastTreeRootRef = useRef(new Map<string, string>());
-	const activeTreeRoot = activeSession ? resolveFileTreeRoot(activeSession) : undefined;
 	useEffect(() => {
 		const session = activeSession;
 		if (!session || activeTreeRoot === undefined) return;

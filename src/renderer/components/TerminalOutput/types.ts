@@ -143,6 +143,8 @@ export interface LogItemProps {
 	isStreamingThinking?: boolean;
 	/** Studio: elapsed reasoning duration in ms for settled thinking rows ("Thought for 14s"). */
 	thinkingDurationMs?: number;
+	/** A parent activity disclosure already controls this thought. */
+	inlineThinking?: boolean;
 	// Session recovery (session_not_found inline card). Only consumed when
 	// log.recoveryAction is set; otherwise these props are ignored.
 	sessionId: string;

@@ -48,6 +48,7 @@ import { TabCompletionPopover } from './overlays/TabCompletionPopover';
 import type { InputAreaProps } from './types';
 import { filterCommandHistory, getCurrentCommandHistory } from './utils/commandHistory';
 import { resolveCommandCwd } from '../../services/shellCommand';
+import { interruptTurnFromUI } from '../../services/turnInterrupt';
 import { CommandModeBar } from './components/CommandModeBar';
 import { MentionRoutingBar } from './components/MentionRoutingBar';
 import { useMentionRouting } from './hooks/useMentionRouting';
@@ -170,6 +171,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		currentEffort,
 		availableModels = NO_OPTIONS,
 		availableEfforts = NO_OPTIONS,
+		loadingModelOptions,
 		onModelChange,
 		onEffortChange,
 		onRefreshModels,
@@ -506,15 +508,8 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	// Studio: while the active tab works, Stop sits in the composer corner. With
 	// nothing to send it takes the Send slot; once there is a draft (or staged
 	// images), Send returns beside it, so typing ahead never stops the agent.
-	const activeTabState =
-		studio && activeTab?.state === 'busy'
-			? stagedImages.length > 0
-				? 'busy-with-images'
-				: 'busy'
-			: null;
-	const sendStop = studio && !isTerminalMode && activeTabState !== null;
-	const sendVisible =
-		!sendStop || inputValue.trim().length > 0 || activeTabState === 'busy-with-images';
+	const sendStop = studio && !isTerminalMode && activeTab?.state === 'busy';
+	const sendVisible = !sendStop || phoneHandleHasDraft;
 
 	const sendMenu = useAiSendMenu(theme, isTerminalMode, processInput);
 
@@ -538,6 +533,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		lastReportedModel: activeTab?.lastReportedModel,
 		availableModels,
 		availableEfforts,
+		loadingModelOptions,
 		onModelChange,
 		onEffortChange,
 		onRefreshModels,
@@ -625,7 +621,9 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 			hasDraft={phoneHandleHasDraft}
 			warningBorder={showQueueingBorder}
 			sendStop={sendStop}
-			onInterrupt={handleInterrupt}
+			onInterrupt={
+				sendStop ? () => void interruptTurnFromUI(session.id, activeTab.id) : handleInterrupt
+			}
 			sendVisible={sendVisible}
 			// MainPanelContent registers the toast avoid zone around all of InputArea.
 			avoidToasts={false}
