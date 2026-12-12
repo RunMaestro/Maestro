@@ -9,6 +9,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { MAX_SIDECAR_BYTES } from '../../shared/crew/constants';
+import { isSqliteBusyError } from '../../shared/sqliteErrors';
 import { foldPathCase, isPathWithin } from '../utils/real-path-containment';
 
 // ---------------------------------------------------------------------------
@@ -787,4 +788,16 @@ export function validateSqliteDatabasePath(
 		resolvedPath,
 		sidecarsPresent,
 	};
+}
+
+/**
+ * Return `true` when an error from `better-sqlite3` indicates `SQLITE_BUSY` or `SQLITE_LOCKED`
+ * (including extended error codes like `SQLITE_BUSY_SNAPSHOT` or `SQLITE_LOCKED_SHAREDCACHE`).
+ */
+export function isSqliteLockedOrBusy(err: unknown): boolean {
+	if (isSqliteBusyError(err)) return true;
+	const code = (err as { code?: unknown } | null)?.code;
+	return (
+		typeof code === 'string' && (code === 'SQLITE_LOCKED' || code.startsWith('SQLITE_LOCKED_'))
+	);
 }

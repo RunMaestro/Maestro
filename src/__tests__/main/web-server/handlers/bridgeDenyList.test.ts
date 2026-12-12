@@ -11,6 +11,7 @@
 import { describe, it, expect } from 'vitest';
 import {
 	isRemoteMethodAllowed,
+	isRemoteSettingWritable,
 	remoteDeniedChannelError,
 } from '../../../../main/web-server/handlers/bridgeDenyList';
 
@@ -27,5 +28,11 @@ describe('remote method inventory', () => {
 
 	it('names the channel in its refusal', () => {
 		expect(remoteDeniedChannelError('updates:rollback')).toContain('updates:rollback');
+	});
+
+	it('blocks remote settings:set writes to crewSettings so desktop-only path overrides cannot be bypassed', () => {
+		expect(isRemoteSettingWritable('crewSettings')).toBe(false);
+		expect(isRemoteSettingWritable('crewSettingsOverride')).toBe(false);
+		expect(isRemoteSettingWritable('crewSettings.configDirOverride')).toBe(false);
 	});
 });

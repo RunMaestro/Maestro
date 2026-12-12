@@ -27,9 +27,12 @@ import {
 	SQLITE_MAX_QUERY_ROWS,
 } from '../../../shared/crew/constants';
 import type { CrewAcceptanceAuthority } from '../../../shared/crew/types';
-import { isSqliteBusyError } from '../../../shared/sqliteErrors';
 import { redactCrewText } from '../dlp-redactor';
-import { sanitizeUntrustedText, validateSqliteDatabasePath } from '../path-safety';
+import {
+	isSqliteLockedOrBusy,
+	sanitizeUntrustedText,
+	validateSqliteDatabasePath,
+} from '../path-safety';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -207,6 +210,8 @@ export interface CrewLedgerSnapshot {
 	activeEnclaveId: string | null;
 	/** Count of regulated efforts withheld by the enclave compartment wall (zero titles/snippets leaked). */
 	regulatedEffortsWithheldCount: number;
+	/** Opaque 16-char hashes of withheld regulated workspaces (internal compartment guard; zero labels/titles). */
+	withheldRegulatedWorkspaceHashes?: string[];
 	teams: CrewLedgerTeamRow[];
 	efforts: CrewLedgerEffortRow[];
 	runs: CrewLedgerRunRow[];
@@ -324,14 +329,6 @@ function normalizeAcceptance(value: unknown): CrewAcceptanceAuthority | null {
 	const lowered = value.trim().toLowerCase();
 	if (lowered === 'executive' || lowered === 'rainmaker') return lowered;
 	return null;
-}
-
-function isSqliteLockedOrBusy(err: unknown): boolean {
-	if (isSqliteBusyError(err)) return true;
-	const code = (err as { code?: unknown } | null)?.code;
-	return (
-		typeof code === 'string' && (code === 'SQLITE_LOCKED' || code.startsWith('SQLITE_LOCKED_'))
-	);
 }
 
 // ---------------------------------------------------------------------------
@@ -565,6 +562,7 @@ export class CrewLedgerReader {
 			// 2. Efforts (INV-13 HARD FLOOR: NEVER SELECT workspace_root_canonical)
 			const allowedEffortIds = new Set<string>();
 			let regulatedEffortsWithheldCount = 0;
+			const withheldRegulatedWorkspaceHashSet = new Set<string>();
 			const efforts: CrewLedgerEffortRow[] = [];
 			if (tables.has('efforts')) {
 				const eCols = getColumns('efforts');
@@ -575,6 +573,7 @@ export class CrewLedgerReader {
 					${eCols.has('status') ? 'status' : "'active' AS status"},
 					${eCols.has('north_star') ? 'north_star' : "'' AS north_star"},
 					${eCols.has('workspace_label') ? 'workspace_label' : "'' AS workspace_label"},
+					${eCols.has('workspace_hash') ? 'workspace_hash' : 'NULL AS workspace_hash'},
 					${eCols.has('budget_cap_usd') ? 'budget_cap_usd' : 'NULL AS budget_cap_usd'},
 					${eCols.has('spent_usd') ? 'spent_usd' : 'NULL AS spent_usd'},
 					${eCols.has('tokens_input') ? 'tokens_input' : '0 AS tokens_input'},
@@ -598,20 +597,35 @@ export class CrewLedgerReader {
 					const regulated = team?.isRegulated ?? false;
 					const effortEnclaveId = team?.enclaveId ?? null;
 
+					const rawWorkspaceText =
+						typeof r.workspace_label === 'string' ? r.workspace_label.trim() : '';
+					const normalizedWorkspacePath = rawWorkspaceText.replace(/\\/g, '/').replace(/\/+$/, '');
+					const workspaceBase = normalizedWorkspacePath
+						? path.posix.basename(normalizedWorkspacePath)
+						: '';
+					const workspaceLabel = safeCleanString(workspaceBase, 120) || 'Workspace';
+					const explicitWsHash =
+						typeof r.workspace_hash === 'string' && r.workspace_hash.trim()
+							? safeCleanString(r.workspace_hash, 64).toLowerCase().slice(0, 16)
+							: '';
+					const effortWorkspaceHash = explicitWsHash || hashLabel(workspaceLabel, effortId);
+
 					// Enforce Regulated Enclave Compartment Wall
 					if (activeEnclaveId === null) {
 						if (regulated) {
 							regulatedEffortsWithheldCount += 1;
+							withheldRegulatedWorkspaceHashSet.add(effortWorkspaceHash);
 							continue;
 						}
 					} else if (effortEnclaveId !== activeEnclaveId) {
-						if (regulated) regulatedEffortsWithheldCount += 1;
+						if (regulated) {
+							regulatedEffortsWithheldCount += 1;
+							withheldRegulatedWorkspaceHashSet.add(effortWorkspaceHash);
+						}
 						continue;
 					}
 
 					allowedEffortIds.add(effortId);
-					const rawLabel = safeCleanString(r.workspace_label, 120);
-					const workspaceLabel = rawLabel ? path.basename(rawLabel) : 'Workspace';
 					efforts.push({
 						effortId,
 						title: safeCleanString(r.title, 240),
@@ -619,7 +633,7 @@ export class CrewLedgerReader {
 						status: safeCleanString(r.status, 64),
 						northStar: safeCleanString(r.north_star, 300),
 						workspaceLabel,
-						workspaceHash: hashLabel(workspaceLabel, effortId),
+						workspaceHash: effortWorkspaceHash,
 						budgetCapUsd: toNullableFiniteNumber(r.budget_cap_usd),
 						spentUsd: toNullableFiniteNumber(r.spent_usd),
 						tokensInput: toFiniteNumber(r.tokens_input),
@@ -1045,6 +1059,7 @@ export class CrewLedgerReader {
 				userVersion,
 				activeEnclaveId,
 				regulatedEffortsWithheldCount,
+				withheldRegulatedWorkspaceHashes: Array.from(withheldRegulatedWorkspaceHashSet),
 				teams,
 				efforts,
 				runs,

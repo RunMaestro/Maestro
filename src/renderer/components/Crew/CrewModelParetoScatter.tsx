@@ -111,7 +111,11 @@ function buildScopedParetoSeries(
 		let xVal: number | null = null;
 		let reason: string | null = null;
 
-		if (xAxis === 'costPerPass') {
+		if (cell.n === 0 && (cell.inProgressCount ?? 0) > 0) {
+			reason = `In progress (${cell.inProgressCount} active)`;
+		} else if (cell.n === 0) {
+			reason = 'No settled runs';
+		} else if (xAxis === 'costPerPass') {
 			if (cell.passes === 0) {
 				reason = `No verified pass (0/${cell.n})`;
 			} else if (cell.costPerPass === null) {
@@ -266,6 +270,7 @@ export function CrewModelParetoScatter({
 
 	const successText = getCrewSemanticTextColor('success', theme, colorBlindMode);
 	const warningText = getCrewSemanticTextColor('warning', theme, colorBlindMode);
+	const accentText = getCrewSemanticTextColor('accent', theme, colorBlindMode);
 	const svgDimText = readableTextOn(theme.colors.textDim, [theme.colors.bgMain], AA_CONTRAST);
 
 	const successTint = transparentize(successColor, theme.colors.bgMain, 0.14);
@@ -324,12 +329,24 @@ export function CrewModelParetoScatter({
 		[onSelectCell, targetBucketId]
 	);
 
+	const getScopedInProgressCount = useCallback(
+		(modelKey: string): number => {
+			const cell =
+				selectedBucketId === 'all'
+					? report.byModel.find((m) => m.key === modelKey)?.overall
+					: report.cells[`${modelKey}||${selectedBucketId}`];
+			return cell?.inProgressCount ?? 0;
+		},
+		[report.byModel, report.cells, selectedBucketId]
+	);
+
 	// Combined rows for Table mode (plotted + quarantined bench)
 	const tableRows = useMemo(() => {
 		interface RowItem {
 			modelKey: string;
 			provider: string;
 			n: number;
+			inProgressCount: number;
 			confidenceTier: CrewModelParetoPoint['confidenceTier'];
 			plotted: boolean;
 			onFrontier: boolean;
@@ -345,6 +362,7 @@ export function CrewModelParetoScatter({
 					modelKey: pt.modelKey,
 					provider: pt.provider,
 					n: pt.n,
+					inProgressCount: getScopedInProgressCount(pt.modelKey),
 					confidenceTier: pt.confidenceTier,
 					plotted: true,
 					onFrontier,
@@ -357,6 +375,7 @@ export function CrewModelParetoScatter({
 				modelKey: b.modelKey,
 				provider: b.provider,
 				n: b.n,
+				inProgressCount: getScopedInProgressCount(b.modelKey),
 				confidenceTier: b.confidenceTier,
 				plotted: false,
 				onFrontier: false,
@@ -394,7 +413,7 @@ export function CrewModelParetoScatter({
 		});
 
 		return rows;
-	}, [series, frontierSet, yAxis, sortKey, isDescending]);
+	}, [series, frontierSet, yAxis, sortKey, isDescending, getScopedInProgressCount]);
 
 	const yAxisLabel = yAxis === 'firstPassRate' ? '1st-Pass %' : 'Verified Pass %';
 
@@ -758,6 +777,7 @@ export function CrewModelParetoScatter({
 								const isSelected =
 									selectedCell?.modelKey === row.modelKey &&
 									selectedCell?.bucketId === targetBucketId;
+								const isInProgressOnly = row.n === 0 && row.inProgressCount > 0;
 								return (
 									<tr
 										key={row.modelKey}
@@ -771,7 +791,11 @@ export function CrewModelParetoScatter({
 											borderBottom: `1px solid ${theme.colors.border}`,
 											color: theme.colors.textMain,
 										}}
-										aria-label={`${row.modelKey}: ${Math.round(row.yValue)}% ${yAxisLabel}, ${row.statusLabel}. Open evidence drawer.`}
+										aria-label={
+											isInProgressOnly
+												? `${row.modelKey}: LIVE (${row.inProgressCount} active), ${row.statusLabel}. Open evidence drawer.`
+												: `${row.modelKey}: ${Math.round(row.yValue)}% ${yAxisLabel}, ${row.statusLabel}. Open evidence drawer.`
+										}
 										data-testid={`crew-models-pareto-tablerow-${row.modelKey}`}
 									>
 										<td className="p-2 font-semibold">
@@ -785,31 +809,47 @@ export function CrewModelParetoScatter({
 												<span>{sanitizeBoardDisplayText(row.modelKey)}</span>
 											</span>
 										</td>
-										<td className="p-2 text-right font-semibold">{Math.round(row.yValue)}%</td>
+										<td className="p-2 text-right font-semibold">
+											{isInProgressOnly ? (
+												<span style={{ color: accentText }}>LIVE</span>
+											) : (
+												`${Math.round(row.yValue)}%`
+											)}
+										</td>
 										<td className="p-2 text-right">
 											{row.xValue !== null ? formatXAxisValue(xAxis, row.xValue) : '--'}
 										</td>
-										<td className="p-2 text-right">{row.n}</td>
+										<td className="p-2 text-right">
+											{isInProgressOnly ? `${row.inProgressCount} active` : row.n}
+										</td>
 										<td className="p-2">
 											<span
 												className="inline-flex items-center rounded-full border px-2 py-0.5 text-3xs font-semibold"
 												style={{
 													backgroundColor: row.onFrontier
 														? successTint
-														: !row.plotted
-															? warningTint
-															: theme.colors.bgSidebar,
+														: isInProgressOnly
+															? accentTint
+															: !row.plotted
+																? warningTint
+																: theme.colors.bgSidebar,
 													borderColor: row.onFrontier
 														? successColor
-														: !row.plotted
-															? warningColor
-															: theme.colors.border,
-													borderStyle: getConfidenceBorderStyle(row.confidenceTier),
+														: isInProgressOnly
+															? accentColor
+															: !row.plotted
+																? warningColor
+																: theme.colors.border,
+													borderStyle: isInProgressOnly
+														? 'dashed'
+														: getConfidenceBorderStyle(row.confidenceTier),
 													color: row.onFrontier
 														? successText
-														: !row.plotted
-															? warningText
-															: theme.colors.textDim,
+														: isInProgressOnly
+															? accentText
+															: !row.plotted
+																? warningText
+																: theme.colors.textDim,
 												}}
 											>
 												{row.statusLabel}
@@ -852,6 +892,8 @@ export function CrewModelParetoScatter({
 							const isSelected =
 								selectedCell?.modelKey === entry.modelKey &&
 								selectedCell?.bucketId === targetBucketId;
+							const activeCount = getScopedInProgressCount(entry.modelKey);
+							const isInProgressOnly = entry.n === 0 && activeCount > 0;
 							return (
 								<button
 									key={entry.modelKey}
@@ -861,10 +903,12 @@ export function CrewModelParetoScatter({
 									style={{
 										backgroundColor: isSelected ? accentTint : theme.colors.bgSidebar,
 										borderColor: isSelected ? accentColor : theme.colors.border,
-										borderStyle: getConfidenceBorderStyle(entry.confidenceTier),
+										borderStyle: isInProgressOnly
+											? 'dashed'
+											: getConfidenceBorderStyle(entry.confidenceTier),
 										color: theme.colors.textMain,
 									}}
-									aria-label={`${entry.modelKey}: ${entry.reason}, ${formatConfidenceLabel(entry.n)}. Open evidence drawer.`}
+									aria-label={`${entry.modelKey}: ${entry.reason}, ${isInProgressOnly ? `${activeCount} active` : formatConfidenceLabel(entry.n)}. Open evidence drawer.`}
 									data-testid={`crew-models-pareto-bench-item-${entry.modelKey}`}
 								>
 									<CrewModelProviderGlyph
@@ -875,14 +919,14 @@ export function CrewModelParetoScatter({
 									/>
 									<span className="font-semibold">{sanitizeBoardDisplayText(entry.modelKey)}</span>
 									<span className="text-3xs tabular-nums" style={{ color: theme.colors.textDim }}>
-										n={entry.n}
+										{isInProgressOnly ? `${activeCount} active` : `n=${entry.n}`}
 									</span>
 									<span
 										className="inline-flex items-center rounded-full border px-2 py-0.5 text-3xs font-semibold"
 										style={{
-											backgroundColor: warningTint,
-											borderColor: warningColor,
-											color: warningText,
+											backgroundColor: isInProgressOnly ? accentTint : warningTint,
+											borderColor: isInProgressOnly ? accentColor : warningColor,
+											color: isInProgressOnly ? accentText : warningText,
 										}}
 									>
 										{sanitizeBoardDisplayText(entry.reason)}

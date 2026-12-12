@@ -24,6 +24,7 @@ import {
 	CREW_MODEL_MCP_MODES,
 	CREW_MODEL_PROMPT_WEIGHTS,
 	CREW_MODEL_RUN_OUTCOMES,
+	CREW_MODEL_RUN_SOURCES,
 	CREW_MODEL_VERIFIER_PROVIDERS,
 	CREW_POSTURE_AUTONOMY_LEVELS,
 	CREW_PUSHBACK_ACTIONS,
@@ -1763,6 +1764,8 @@ export type CrewModelVerifierProvider = (typeof CREW_MODEL_VERIFIER_PROVIDERS)[n
 
 export type CrewModelRunOutcome = (typeof CREW_MODEL_RUN_OUTCOMES)[number];
 
+export type CrewModelRunSource = (typeof CREW_MODEL_RUN_SOURCES)[number];
+
 export type CrewModelParetoXAxis = 'costPerPass' | 'vvuPerDollar' | 'medianSpeed' | 'vvuPerMtok';
 
 export type CrewModelRadarMetric =
@@ -1812,6 +1815,10 @@ export interface CrewModelRunRecord {
 	lane: string;
 	modelFallback: boolean;
 	workDomain: string;
+	/** Provenance source (`benchmark`, `live_flashmob`, `live_session`, `manual`). */
+	runSource?: CrewModelRunSource;
+	/** Privacy-safe 16-char lowercase hex workspace hash (empty string for global benchmarks). */
+	workspaceHash?: string;
 }
 
 /** Aggregated stats for a single `(modelKey, bucketId)` cell or overall model summary. */
@@ -1851,6 +1858,8 @@ export interface CrewModelWorkCell {
 	composite: number;
 	/** Recent run receipts for Cell Evidence Drawer (sanitized, newest first). */
 	runs: CrewModelRunRecord[];
+	/** Active in-flight runs excluded from completed `n` / `passRate` denominators until settled. */
+	inProgressCount?: number;
 }
 
 export interface CrewModelStrengthWeakness {
@@ -2075,6 +2084,12 @@ export interface CrewModelEfficacyReport {
 	enclaveNotice: string | null;
 	dataSource: 'sqlite' | 'json' | 'empty';
 	totalRuns: number;
+	/** Count of runs originating from live interactive FlashMob/session telemetry. */
+	liveRunCount?: number;
+	/** Count of runs originating from benchmark suites (`crew-bench`, E2E harness). */
+	benchmarkRunCount?: number;
+	/** Count of currently active (`in_progress`) runs excluded from pass-rate denominators. */
+	inProgressRunCount?: number;
 	modelsTracked: number;
 	untaggedRunCount: number;
 	untaggedSharePct: number;

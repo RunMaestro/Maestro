@@ -1061,8 +1061,26 @@ export const CREW_MODEL_TOPOLOGIES = [
 ] as const;
 export type CrewModelTopologyValue = (typeof CREW_MODEL_TOPOLOGIES)[number];
 
-export const CREW_MODEL_RUN_OUTCOMES = ['passed', 'failed', 'timeout', 'error'] as const;
+export const CREW_MODEL_RUN_OUTCOMES = [
+	'passed',
+	'failed',
+	'timeout',
+	'error',
+	'in_progress',
+] as const;
 export type CrewModelRunOutcomeValue = (typeof CREW_MODEL_RUN_OUTCOMES)[number];
+
+export const CREW_MODEL_RUN_SOURCES = [
+	'benchmark',
+	'live_flashmob',
+	'live_session',
+	'manual',
+] as const;
+export type CrewModelRunSourceValue = (typeof CREW_MODEL_RUN_SOURCES)[number];
+
+export function isCrewModelRunSource(value: unknown): value is CrewModelRunSourceValue {
+	return typeof value === 'string' && (CREW_MODEL_RUN_SOURCES as readonly string[]).includes(value);
+}
 
 /** Schema marker and safety ceilings for `crew-hq.sqlite` and `model-profiles.json`. */
 export const CREW_MODEL_PROFILES_SCHEMA = 'crew-flashmob.model-profiles.v1' as const;

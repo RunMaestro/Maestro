@@ -78,10 +78,17 @@ interface PlottedTrackDot {
 	color: string;
 }
 
+interface InProgressTrackModel {
+	model: CrewModelSummary;
+	cell: CrewModelWorkCell;
+	activeCount: number;
+}
+
 interface ComputedTrackRow {
 	track: CrewModelWorkTrackRow;
 	cy: number;
 	dots: PlottedTrackDot[];
+	inProgressModels: InProgressTrackModel[];
 	best: { modelKey: string; score: number } | null;
 	caution: { modelKey: string; reason: string } | null;
 }
@@ -145,10 +152,18 @@ export function CrewModelWorkTypeTracks({
 				cell: CrewModelWorkCell;
 				score: number;
 			}> = [];
+			const inProgressModels: InProgressTrackModel[] = [];
 
 			for (const model of report.byModel) {
 				const cell = report.cells[`${model.key}||${track.bucketId}`] ?? null;
 				if (!cell) continue;
+				if (cell.n <= 0) {
+					const activeCount = cell.inProgressCount ?? 0;
+					if (activeCount > 0) {
+						inProgressModels.push({ model, cell, activeCount });
+					}
+					continue;
+				}
 				const score = getCellMetricValue(cell, metric);
 				evaluated.push({ model, cell, score });
 
@@ -174,7 +189,7 @@ export function CrewModelWorkTypeTracks({
 			}
 
 			// Compute ★ Best (never a 0-pass model; prefer n >= 3 when available)
-			const passing = evaluated.filter((e) => e.cell.passes > 0);
+			const passing = evaluated.filter((e) => e.cell.n > 0 && e.cell.passes > 0);
 			let best: { modelKey: string; score: number } | null = null;
 			if (passing.length > 0) {
 				const ranked = passing.filter((e) => e.cell.n >= 3);
@@ -189,10 +204,11 @@ export function CrewModelWorkTypeTracks({
 				best = { modelKey: pool[0].model.key, score: pool[0].score };
 			}
 
-			// Compute ! Caution (score < 70, timeout, or 0 verified passes)
+			// Compute ! Caution (settled runs only: score < 70, timeout, or 0 verified passes)
+			const settledEvaluated = evaluated.filter((e) => e.cell.n > 0);
 			let caution: { modelKey: string; reason: string } | null = null;
-			if (evaluated.length > 0) {
-				const sortedWorst = [...evaluated].sort(
+			if (settledEvaluated.length > 0) {
+				const sortedWorst = [...settledEvaluated].sort(
 					(a, b) =>
 						a.score - b.score ||
 						b.cell.timeouts - a.cell.timeouts ||
@@ -210,9 +226,14 @@ export function CrewModelWorkTypeTracks({
 				}
 			}
 
-			return { track, cy, dots, best, caution };
+			return { track, cy, dots, inProgressModels, best, caution };
 		});
 	}, [rowsToShow, report.byModel, report.cells, metric, modelColorMap, accentColor]);
+
+	const rowsWithInProgress = useMemo(
+		() => computedRows.filter((row) => row.inProgressModels.length > 0),
+		[computedRows]
+	);
 
 	// Zig-zag polyline connecting the traced model's markers across rows.
 	const tracePoints = useMemo(() => {
@@ -435,6 +456,11 @@ export function CrewModelWorkTypeTracks({
 								const isFilterHighlighted = selectedBucketId === row.track.bucketId;
 								const rx = TRACK_PAD_LEFT + TRACK_PLOT_WIDTH + 14;
 
+								const rowActiveTotal = row.inProgressModels.reduce(
+									(sum, item) => sum + item.activeCount,
+									0
+								);
+
 								return (
 									<g
 										key={row.track.bucketId}
@@ -508,7 +534,9 @@ export function CrewModelWorkTypeTracks({
 												fontSize={10}
 												data-testid={`crew-models-track-best-${row.track.bucketId}`}
 											>
-												No passing runs yet
+												{row.dots.length === 0 && rowActiveTotal > 0
+													? `In progress (${rowActiveTotal} active)`
+													: 'No passing runs yet'}
 											</text>
 										)}
 
@@ -525,7 +553,9 @@ export function CrewModelWorkTypeTracks({
 											</text>
 										) : (
 											<text x={rx} y={row.cy + 13} fill={svgDimText} fontSize={10}>
-												{`${row.dots.length} ${row.dots.length === 1 ? 'model' : 'models'} evaluated`}
+												{row.dots.length === 0 && rowActiveTotal > 0
+													? 'Awaiting settled runs'
+													: `${row.dots.length} ${row.dots.length === 1 ? 'model' : 'models'} evaluated${rowActiveTotal > 0 ? ` · ${rowActiveTotal} active` : ''}`}
 											</text>
 										)}
 									</g>
@@ -618,6 +648,58 @@ export function CrewModelWorkTypeTracks({
 							)}
 						</svg>
 					</ChartErrorBoundary>
+				)}
+
+				{/* Subtle neutral strip for in-progress-only models excluded from 0-100 risk/strong tracks */}
+				{rowsWithInProgress.length > 0 && (
+					<div
+						className="mt-2.5 pt-2 border-t flex flex-wrap items-center gap-2 text-2xs"
+						style={{ borderColor: theme.colors.border }}
+						data-testid="crew-models-worktracks-inprogress-strip"
+					>
+						<span
+							className="font-semibold uppercase tracking-wide"
+							style={{ color: theme.colors.textDim }}
+						>
+							In progress:
+						</span>
+						{rowsWithInProgress.flatMap((row) =>
+							row.inProgressModels.map(({ model, activeCount }) => {
+								const isSelected =
+									selectedCell?.modelKey === model.key &&
+									selectedCell?.bucketId === row.track.bucketId;
+								return (
+									<button
+										key={`${row.track.bucketId}-${model.key}`}
+										type="button"
+										onClick={() => onSelectCell(model.key, row.track.bucketId)}
+										className="inline-flex items-center gap-1.5 rounded-full border border-dashed px-2 py-0.5 text-2xs font-medium tabular-nums cursor-pointer motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+										style={{
+											backgroundColor: isSelected
+												? transparentize(accentColor, theme.colors.bgMain, 0.14)
+												: theme.colors.bgSidebar,
+											borderColor: isSelected ? accentColor : theme.colors.border,
+											color: theme.colors.textMain,
+										}}
+										aria-label={`${model.key} on ${row.track.label}: In progress (${activeCount} active). Open evidence drawer.`}
+										data-testid={`crew-models-worktracks-inprogress-${model.key}-${row.track.bucketId}`}
+									>
+										<CrewModelProviderGlyph
+											provider={model.provider}
+											theme={theme}
+											colorBlindMode={colorBlindMode}
+											size={10}
+										/>
+										<span>{sanitizeBoardDisplayText(model.key)}</span>
+										<span style={{ color: theme.colors.textDim }}>
+											{sanitizeBoardDisplayText(row.track.short)} · In progress ({activeCount}{' '}
+											active)
+										</span>
+									</button>
+								);
+							})
+						)}
+					</div>
 				)}
 			</div>
 		</section>

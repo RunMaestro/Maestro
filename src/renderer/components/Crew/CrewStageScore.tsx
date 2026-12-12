@@ -35,7 +35,12 @@ import {
 } from 'react';
 import { AA_CONTRAST, readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { getElevatedSurfaceColors } from '../../utils/elevatedSurface';
-import { getCrewPersonaTokens, getCrewSemanticColor, sanitizeBoardDisplayText } from './crewTheme';
+import {
+	getCrewPersonaTokens,
+	getCrewSemanticColor,
+	sanitizeBoardDisplayText,
+	truncateSvgLabel,
+} from './crewTheme';
 import type { CrewChoreographyBeat, CrewChoreographyParticipant } from './crewChoreography';
 import type { CrewStageCanvasProps, CrewStageTooltipContent } from './CrewChoreographyStage';
 
@@ -61,12 +66,6 @@ const COLORBLIND_STAVE_DASHES: readonly (string | undefined)[] = [
 ];
 
 type NoteheadShape = 'starburst' | 'rect' | 'diamond' | 'verified' | 'circle';
-
-function truncateLabel(raw: string, maxChars: number): string {
-	const clean = sanitizeBoardDisplayText(raw);
-	if (clean.length <= maxChars) return clean;
-	return `${clean.slice(0, Math.max(1, maxChars - 3)).trimEnd()}...`;
-}
 
 function getBeatPrimaryParticipantId(beat: CrewChoreographyBeat, fallbackId: string): string {
 	if (beat.fromParticipantId && beat.fromParticipantId !== 'user') {
@@ -546,7 +545,7 @@ export function CrewStageScore({
 					const weaveDash = colorBlindMode
 						? COLORBLIND_STAVE_DASHES[staveIdx % COLORBLIND_STAVE_DASHES.length]
 						: undefined;
-					const safeName = truncateLabel(p.displayName, 8);
+					const safeName = truncateSvgLabel(p.displayName, 8);
 
 					return (
 						<g key={`stave-${p.id}`} opacity={focused ? 1 : 0.24}>
@@ -771,7 +770,7 @@ export function CrewStageScore({
 								showTip(e, {
 									title: `#${beat.stepNumber} · ${sanitizeBoardDisplayText(beat.fromDisplayName)}${beat.toDisplayName ? ` -> ${sanitizeBoardDisplayText(beat.toDisplayName)}` : ''}`,
 									subtitle: `${sanitizeBoardDisplayText(beat.verb)}${beat.wireTag ? ` · ${sanitizeBoardDisplayText(beat.wireTag)}` : ''}`,
-									detail: truncateLabel(beat.detail, 90),
+									detail: truncateSvgLabel(beat.detail, 90),
 									accentColor: fillColor,
 								});
 							}}

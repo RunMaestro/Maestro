@@ -993,6 +993,8 @@ export class FederationCrewMirror {
 	private pollTimer: ReturnType<typeof setInterval> | null = null;
 	private running = false;
 	private paused = false;
+	/** Monotonic counter incremented on `stop()` so in-flight RPCs cannot repopulate wiped state. */
+	private generation = 0;
 
 	constructor(options: FederationCrewMirrorOptions = {}) {
 		this.getPeerClients = options.getPeerClients ?? (() => []);
@@ -1030,6 +1032,7 @@ export class FederationCrewMirror {
 	stop(): void {
 		this.running = false;
 		this.paused = false;
+		this.generation += 1;
 		this.clearPollTimer();
 		this.snapshots.clear();
 		this.lastReceivedByPeer.clear();
@@ -1055,7 +1058,8 @@ export class FederationCrewMirror {
 
 	private checkThrottleAndPeerCap(
 		peerId: string,
-		nowMs: number
+		nowMs: number,
+		options?: { skipAggregateThrottle?: boolean }
 	): FederationCrewMirrorRejectReason | null {
 		if (!this.snapshots.has(peerId) && this.snapshots.size >= CREW_FEDERATION_MAX_PEERS) {
 			return 'peer_cap_exceeded';
@@ -1065,6 +1069,7 @@ export class FederationCrewMirror {
 			return 'throttled_peer';
 		}
 		if (
+			!options?.skipAggregateThrottle &&
 			this.lastAggregateReceivedMs > 0 &&
 			nowMs - this.lastAggregateReceivedMs < CREW_FEDERATION_MIN_AGGREGATE_INTERVAL_MS
 		) {
@@ -1127,6 +1132,15 @@ export class FederationCrewMirror {
 
 	/** Poll a single federated peer over its held authenticated SSH-forwarded WS `MaestroClient`. */
 	async pollPeer(source: FederationPeerClientSource): Promise<CrewFederationPeerSnapshot | null> {
+		return this.pollPeerInternal(source, { skipAggregateThrottle: false });
+	}
+
+	private async pollPeerInternal(
+		source: FederationPeerClientSource,
+		options: { skipAggregateThrottle: boolean }
+	): Promise<CrewFederationPeerSnapshot | null> {
+		const pollGen = this.generation;
+		const wasRunning = this.running;
 		const nowMs = this.now();
 		const peerId = sanitizeLabel(source.peerId, '', 64);
 		const hostLabel = sanitizeLabel(source.hostLabel, peerId, 64);
@@ -1195,7 +1209,9 @@ export class FederationCrewMirror {
 			return unsupported;
 		}
 
-		const gateFailure = this.checkThrottleAndPeerCap(peerId, nowMs);
+		const gateFailure = this.checkThrottleAndPeerCap(peerId, nowMs, {
+			skipAggregateThrottle: options.skipAggregateThrottle,
+		});
 		if (gateFailure) {
 			return this.decorateFreshness(existing);
 		}
@@ -1208,6 +1224,10 @@ export class FederationCrewMirror {
 			includeRoster: true,
 			timeoutMs: 5000,
 		});
+		// Guard against `stop()` firing while this RPC was in flight so wiped memory is never repopulated.
+		if (this.generation !== pollGen || (wasRunning && !this.running)) {
+			return null;
+		}
 		const finishedAt = this.now();
 		const latencyMs = Math.max(0, finishedAt - startedAt);
 
@@ -1277,17 +1297,39 @@ export class FederationCrewMirror {
 
 	/** Poll up to `CREW_FEDERATION_MAX_PEERS` (8) configured federated peers. */
 	async pollAllPeers(): Promise<CrewFederationPeerSummary[]> {
+		const sweepGen = this.generation;
+		const wasRunning = this.running;
 		const sources = this.getPeerClients().slice(0, CREW_FEDERATION_MAX_PEERS);
-		const activeIds = new Set(sources.map((s) => s.peerId));
-		// Remove snapshots for peers no longer configured
+		const activeIds = new Set(
+			sources.map((s) => sanitizeLabel(s.peerId, '', 64)).filter((id) => id.length > 0)
+		);
+		// Remove snapshots for peers no longer configured (including when all peers are removed).
 		for (const knownPeerId of [...this.snapshots.keys()]) {
-			if (!activeIds.has(knownPeerId) && sources.length > 0) {
+			if (!activeIds.has(knownPeerId)) {
 				this.snapshots.delete(knownPeerId);
 				this.lastReceivedByPeer.delete(knownPeerId);
+				this.onChange?.(knownPeerId);
 			}
 		}
+		if (sources.length === 0) {
+			return this.listPeers();
+		}
+		// Enforce the aggregate 4 Hz cadence per sweep so sibling peers 2..8 within a single
+		// scheduled sweep do not starve each other, while every individual peer remains capped
+		// at 1 Hz/peer and max 8 mirrored peers.
+		const sweepStartMs = this.now();
+		if (
+			this.lastAggregateReceivedMs > 0 &&
+			sweepStartMs - this.lastAggregateReceivedMs < CREW_FEDERATION_MIN_AGGREGATE_INTERVAL_MS
+		) {
+			return this.listPeers();
+		}
 		for (const source of sources) {
-			await this.pollPeer(source);
+			if (this.generation !== sweepGen || (wasRunning && !this.running)) break;
+			await this.pollPeerInternal(source, { skipAggregateThrottle: true });
+		}
+		if (this.generation !== sweepGen || (wasRunning && !this.running)) {
+			return [];
 		}
 		return this.listPeers();
 	}

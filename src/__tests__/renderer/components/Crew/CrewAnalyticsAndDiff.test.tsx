@@ -5,10 +5,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { mockTheme } from '../../../helpers/mockTheme';
 import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
 import { MODAL_PRIORITIES } from '../../../../renderer/constants/modalPriorities';
+import { useCrewStore } from '../../../../renderer/stores/crewStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import {
 	GitDiffViewer,
@@ -650,5 +651,83 @@ describe('Phase 7 UI: GitDiffViewer Attribution, Quadrant, Chemistry & Trophy Ca
 		expect(firstChemRow?.getAttribute('tabindex')).toBe('0');
 		fireEvent.keyDown(firstChemRow!, { key: 'Enter' });
 		expect(screen.getByTestId('crew-chemistry-pair-drawer')).toBeTruthy();
+	});
+
+	it('syncs CrewRosterView analyticsScope with store workspaceScope and ignores stale Quadrant responses', async () => {
+		let resolveOldQuad!: (r: CrewQuadrantReport) => void;
+		let resolveNewQuad!: (r: CrewQuadrantReport) => void;
+		const getEfficiencyQuadrant = vi
+			.fn()
+			.mockImplementationOnce(
+				() =>
+					new Promise<CrewQuadrantReport>((r) => {
+						resolveOldQuad = r;
+					})
+			)
+			.mockImplementationOnce(
+				() =>
+					new Promise<CrewQuadrantReport>((r) => {
+						resolveNewQuad = r;
+					})
+			);
+		const originalMaestro = (window as unknown as { maestro?: unknown }).maestro;
+		(window as unknown as { maestro?: unknown }).maestro = {
+			crew: { getEfficiencyQuadrant },
+		};
+
+		try {
+			useCrewStore.setState({ workspaceScope: 'current', workspaceHash: 'ws-a' });
+			render(<CrewRosterView theme={mockTheme} colorBlindMode={false} initialSubTab="quadrant" />);
+
+			expect(getEfficiencyQuadrant).toHaveBeenCalledTimes(1);
+			expect(getEfficiencyQuadrant).toHaveBeenLastCalledWith(
+				expect.objectContaining({ workspaceScope: 'current', allWorkspaces: false })
+			);
+
+			// Header workspaceScope switches to 'all' -> CrewRosterView syncs analyticsScope and triggers fresh request
+			act(() => {
+				useCrewStore.setState({ workspaceScope: 'all' });
+			});
+
+			await waitFor(() => {
+				expect(getEfficiencyQuadrant).toHaveBeenCalledTimes(2);
+			});
+			expect(getEfficiencyQuadrant).toHaveBeenLastCalledWith(
+				expect.objectContaining({ workspaceScope: 'all', allWorkspaces: true })
+			);
+
+			// Newer response resolves first, then stale prior-scope response resolves later -> stale response is ignored
+			const freshReport = makeQuadrantReport();
+			freshReport.points = [
+				{
+					...freshReport.points[0],
+					personaId: 'edgelord',
+					displayName: 'EdgeLord Fresh',
+				},
+			];
+			const staleReport = makeQuadrantReport();
+			staleReport.points = [
+				{
+					...staleReport.points[0],
+					personaId: 'rainmaker',
+					displayName: 'RainMaker Stale',
+				},
+			];
+
+			await act(async () => {
+				resolveNewQuad(freshReport);
+			});
+			await waitFor(() => {
+				expect(screen.getByTestId('crew-quadrant-node-edgelord')).toBeTruthy();
+			});
+
+			await act(async () => {
+				resolveOldQuad(staleReport);
+			});
+			expect(screen.getByTestId('crew-quadrant-node-edgelord')).toBeTruthy();
+			expect(screen.queryByTestId('crew-quadrant-node-rainmaker')).toBeNull();
+		} finally {
+			(window as unknown as { maestro?: unknown }).maestro = originalMaestro;
+		}
 	});
 });

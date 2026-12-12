@@ -22,11 +22,12 @@ describe('Crew DLP redactor', () => {
 
 	it('scrubs cloud/API secrets, Bearer tokens, and PEM blocks', () => {
 		const fakeStripeKey = ['sk', 'live', '1234567890abcdefghijklmnop'].join('_');
+		const fakeAnthropicKey = ['sk', 'ant', 'api03', 'abcdefghijklmnopqrstuvwxyz123456'].join('-');
 		const samples = [
 			'aws AKIAIOSFODNN7EXAMPLE',
 			'github ghp_abcdefghijklmnopqrstuvwxyz123456',
 			'oauth gho_abcdefghijklmnopqrstuvwxyz123456',
-			'anthropic sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456',
+			`anthropic ${fakeAnthropicKey}`,
 			'openai sk-proj-abcdefghijklmnopqrstuvwxyz123456',
 			`stripe ${fakeStripeKey}`,
 			'Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456',

@@ -59,6 +59,7 @@ import {
 	MAX_NICKNAME_CHARS,
 	PRICED_TURN_COVERAGE_WARNING_PCT,
 } from '../../../shared/crew/constants';
+import { formatDurationDecimal } from '../../../shared/duration';
 import {
 	formatCost,
 	formatNumber,
@@ -145,10 +146,9 @@ function sampleTierLabel(tier: CrewDossier['auditedMetrics']['sampleTier'], n: n
 	}
 }
 
-function formatMsShort(ms: number | null): string {
-	if (ms === null || !Number.isFinite(ms)) return '--';
-	if (ms < 1000) return `${Math.round(ms)}ms`;
-	return `${(ms / 1000).toFixed(1)}s`;
+function formatLatencyMs(ms: number | null): string {
+	if (ms === null || !Number.isFinite(ms) || ms < 0) return '--';
+	return formatDurationDecimal(Math.round(ms));
 }
 
 function deriveLedgerBadge(dossier: CrewDossier): CrewGateLedgerBadge {
@@ -1522,16 +1522,16 @@ export function CrewDossierView({
 							</div>
 							<div className="flex flex-wrap gap-3">
 								<span style={{ color: theme.colors.textMain }}>
-									p50: <strong>{formatMsShort(m.latencyDistribution.p50Ms)}</strong>
+									p50: <strong>{formatLatencyMs(m.latencyDistribution.p50Ms)}</strong>
 								</span>
 								<span style={{ color: theme.colors.textMain }}>
-									IQR: <strong>{formatMsShort(m.latencyDistribution.iqrMs)}</strong>
+									IQR: <strong>{formatLatencyMs(m.latencyDistribution.iqrMs)}</strong>
 								</span>
 								<span style={{ color: theme.colors.textDim }}>
 									p95:{' '}
 									<strong>
 										{m.latencyDistribution.sampleCount >= 20
-											? formatMsShort(m.latencyDistribution.p95Ms)
+											? formatLatencyMs(m.latencyDistribution.p95Ms)
 											: 'gated (n<20)'}
 									</strong>
 								</span>

@@ -5,6 +5,7 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
 	readCrewModelRuns,
+	readCrewRawSessions,
 	readCrewSessionFootprint,
 	readUserModelProfiles,
 	resetUserModelProfile,
@@ -670,5 +671,122 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 		const escapedSnap = readCrewModelRuns(linkedConfig);
 		expect(escapedSnap.status).toBe('unsafe_path');
 		expect(escapedSnap.runs).toEqual([]);
+	});
+
+	it('reads 39-column in_progress/run_source/workspace_hash rows and extracts basenames before truncating long paths in readCrewRawSessions', () => {
+		const dbPath = path.join(telemetryDir, 'crew-hq.sqlite');
+		const db = new Database(dbPath);
+		db.exec(EXTENDED_37_COL_DDL);
+		db.exec(`
+			ALTER TABLE model_runs ADD COLUMN run_source TEXT NOT NULL DEFAULT 'benchmark';
+			ALTER TABLE model_runs ADD COLUMN workspace_hash TEXT NOT NULL DEFAULT '';
+		`);
+		db.prepare(`INSERT INTO model_runs VALUES (${Array(39).fill('?').join(', ')})`).run(
+			'live-fm:aabbccddeeff0011:gatt-audit:slice-1',
+			'2026-12-10T12:00:00.000Z',
+			'claude-fable-5-2',
+			'claude-fable',
+			'5.2',
+			'anthropic',
+			'flagship',
+			'claude',
+			'security-audit',
+			'flashmob-lean',
+			'lean',
+			2,
+			0,
+			0,
+			0,
+			2,
+			3,
+			5.5,
+			0,
+			0,
+			18000,
+			4000,
+			1000,
+			2000,
+			0.18,
+			'source=live_flashmob flashmob=gatt-audit workspace=aabbccddeeff0011',
+			1,
+			1,
+			'in_progress',
+			0,
+			'',
+			'gatt-audit',
+			'',
+			'tinfoil',
+			'audit',
+			0,
+			'security',
+			'live_flashmob',
+			'aabbccddeeff0011'
+		);
+
+		const longWinPath =
+			'C:\\Users\\developer\\Documents\\VeryLongOrganizationFolderName\\NestedSubdirectory\\Worktrees\\FeatureBranch\\GattDamn';
+		db.prepare('INSERT INTO sessions_cache VALUES (?, ?, ?, ?, ?)').run(
+			'claude:sess-long-path',
+			'claude',
+			Date.parse('2026-12-10T12:05:00.000Z'),
+			4096,
+			JSON.stringify({
+				harness: 'claude',
+				project: longWinPath,
+				model: 'claude-fable-5-2',
+				turns: 12,
+				inputTokens: 25000,
+				outputTokens: 5000,
+				cacheReadTokens: 10000,
+				costUsd: 0.75,
+				startedAtUtc: '2026-12-10T11:55:00.000Z',
+				endedAtUtc: '2026-12-10T12:05:00.000Z',
+				personas: ['tinfoil'],
+			})
+		);
+		db.close();
+
+		const runsSnap = readCrewModelRuns(configDir);
+		expect(runsSnap.status).toBe('ok');
+		expect(runsSnap.runs).toHaveLength(1);
+		expect(runsSnap.runs[0].outcome).toBe('in_progress');
+		expect(runsSnap.runs[0].success).toBe(false);
+		expect(runsSnap.runs[0].vvu).toBe(0);
+		expect(runsSnap.runs[0].runSource).toBe('live_flashmob');
+		expect(runsSnap.runs[0].workspaceHash).toBe('aabbccddeeff0011');
+
+		const rawSessSnap = readCrewRawSessions(configDir);
+		expect(rawSessSnap.status).toBe('ok');
+		expect(rawSessSnap.source).toBe('sqlite');
+		expect(rawSessSnap.sessions).toHaveLength(1);
+		expect(rawSessSnap.sessions[0].project).toBe('GattDamn');
+		expect(rawSessSnap.sessions[0].model).toBe('claude-fable-5-2');
+
+		// Verify JSON fallback when sqlite DB is removed
+		fs.unlinkSync(dbPath);
+		fs.writeFileSync(
+			path.join(telemetryDir, 'sessions-cache.json'),
+			JSON.stringify({
+				'claude:json-1': {
+					mtimeMs: Date.parse('2026-12-10T12:10:00.000Z'),
+					data: {
+						harness: 'claude',
+						project:
+							'/Users/dev/very/deep/nested/worktree/path/exceeding/ninety/six/characters/in/total/length/Maestro',
+						model: 'claude-opus-4-6',
+						turns: 4,
+						inputTokens: 1000,
+						outputTokens: 200,
+						costUsd: 0.04,
+					},
+				},
+			}),
+			'utf8'
+		);
+		const jsonSessSnap = readCrewRawSessions(configDir);
+		expect(jsonSessSnap.status).toBe('ok');
+		expect(jsonSessSnap.source).toBe('json');
+		expect(jsonSessSnap.sessions).toHaveLength(1);
+		expect(jsonSessSnap.sessions[0].project).toBe('Maestro');
 	});
 });

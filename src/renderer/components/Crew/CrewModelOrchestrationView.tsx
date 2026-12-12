@@ -154,6 +154,11 @@ export function CrewModelOrchestrationView({
 		[onSelectCell]
 	);
 
+	const modelByKey = useMemo(() => {
+		const map = new Map(report.byModel.map((m) => [m.key, m]));
+		return map;
+	}, [report.byModel]);
+
 	// Verifier lookup map
 	const verifierLookup = useMemo(() => {
 		const map = new Map<string, CrewModelVerifierPair>();
@@ -250,6 +255,36 @@ export function CrewModelOrchestrationView({
 
 	const renderSliceBar = (cell: CrewModelWorkCell | null) => {
 		if (!cell) {
+			return (
+				<span className="text-2xs" style={{ color: theme.colors.textDim, opacity: 0.5 }}>
+					--
+				</span>
+			);
+		}
+		if (cell.n === 0) {
+			const activeCount = cell.inProgressCount ?? 0;
+			if (activeCount > 0) {
+				return (
+					<div
+						className="flex flex-col gap-0.5 items-center justify-center tabular-nums"
+						data-testid="crew-models-slice-inprogress"
+					>
+						<span
+							className="inline-flex items-center rounded-full border border-dashed px-1.5 py-0.5 text-3xs font-semibold"
+							style={{
+								backgroundColor: accentTint,
+								borderColor: accentColor,
+								color: accentText,
+							}}
+						>
+							In progress
+						</span>
+						<span className="text-3xs" style={{ color: theme.colors.textDim }}>
+							{activeCount} active
+						</span>
+					</div>
+				);
+			}
 			return (
 				<span className="text-2xs" style={{ color: theme.colors.textDim, opacity: 0.5 }}>
 					--
@@ -502,8 +537,29 @@ export function CrewModelOrchestrationView({
 											shape: 'circle' | 'diamond' | 'square';
 										}> = [];
 
+										const modeCells =
+											shootoutMode === 'topology'
+												? [row.singleFreehand, row.flashmobLean, row.flashmobGuided]
+												: [row.promptLean, row.promptGuided];
+										const cellActiveOnlyCount = modeCells.reduce(
+											(sum, c) =>
+												c && c.n === 0 && (c.inProgressCount ?? 0) > 0
+													? sum + (c.inProgressCount ?? 0)
+													: sum,
+											0
+										);
+										const overallCell = modelByKey.get(row.modelKey)?.overall ?? null;
+										const rowActiveOnlyCount =
+											cellActiveOnlyCount > 0
+												? cellActiveOnlyCount
+												: overallCell &&
+													  overallCell.n === 0 &&
+													  (overallCell.inProgressCount ?? 0) > 0
+													? (overallCell.inProgressCount ?? 0)
+													: 0;
+
 										if (shootoutMode === 'topology') {
-											if (row.singleFreehand) {
+											if (row.singleFreehand && row.singleFreehand.n > 0) {
 												pts.push({
 													id: 'single',
 													label: 'Single',
@@ -513,7 +569,7 @@ export function CrewModelOrchestrationView({
 													shape: 'circle',
 												});
 											}
-											if (row.flashmobLean) {
+											if (row.flashmobLean && row.flashmobLean.n > 0) {
 												pts.push({
 													id: 'fm-lean',
 													label: 'FlashMob-Lean',
@@ -523,7 +579,7 @@ export function CrewModelOrchestrationView({
 													shape: 'diamond',
 												});
 											}
-											if (row.flashmobGuided) {
+											if (row.flashmobGuided && row.flashmobGuided.n > 0) {
 												pts.push({
 													id: 'fm-guided',
 													label: 'FlashMob-Guided',
@@ -534,7 +590,7 @@ export function CrewModelOrchestrationView({
 												});
 											}
 										} else {
-											if (row.promptLean) {
+											if (row.promptLean && row.promptLean.n > 0) {
 												pts.push({
 													id: 'lean',
 													label: 'Lean Prompt',
@@ -544,7 +600,7 @@ export function CrewModelOrchestrationView({
 													shape: 'diamond',
 												});
 											}
-											if (row.promptGuided) {
+											if (row.promptGuided && row.promptGuided.n > 0) {
 												pts.push({
 													id: 'guided',
 													label: 'Guided Prompt',
@@ -594,6 +650,40 @@ export function CrewModelOrchestrationView({
 														strokeWidth={3}
 														strokeLinecap="round"
 													/>
+												)}
+
+												{pts.length === 0 && rowActiveOnlyCount > 0 && (
+													<g
+														role="button"
+														tabIndex={0}
+														onClick={() => onSelectCell(row.modelKey, 'ALL')}
+														onKeyDown={(ev) => handleSvgPointKeyDown(ev, row.modelKey)}
+														className="cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2"
+														aria-label={`${row.modelKey}: In progress (${rowActiveOnlyCount} active). Open evidence drawer.`}
+														data-testid={`crew-models-dumbbell-inprogress-${row.modelKey}`}
+													>
+														<rect
+															x={DUMBBELL_PAD_L + DUMBBELL_PLOT_W / 2 - 72}
+															y={cy - 10}
+															width={144}
+															height={20}
+															rx={10}
+															fill={accentTint}
+															stroke={accentColor}
+															strokeWidth={1}
+															strokeDasharray="3 2"
+														/>
+														<text
+															x={DUMBBELL_PAD_L + DUMBBELL_PLOT_W / 2}
+															y={cy + 3.5}
+															textAnchor="middle"
+															fill={accentText}
+															fontSize={9.5}
+															fontWeight={600}
+														>
+															In progress ({rowActiveOnlyCount} active)
+														</text>
+													</g>
 												)}
 
 												{pts.map((pt, pi) => {

@@ -26,6 +26,7 @@ import type {
 	CrewModelEfficacyReport,
 	CrewModelRadarMetric,
 	CrewModelSummary,
+	CrewModelWorkCell,
 } from '../../../shared/crew/types';
 import { AA_CONTRAST, readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { SegmentedControl } from '../ui/SegmentedControl';
@@ -64,6 +65,10 @@ const RADAR_CY = 166;
 const RADAR_RADIUS = 108;
 const RADAR_RINGS: readonly number[] = [25, 50, 75, 100];
 const MAX_OVERLAY_MODELS = 3;
+
+function isInProgressOnlyCell(cell: CrewModelWorkCell | null): boolean {
+	return cell !== null && cell.n === 0 && (cell.inProgressCount ?? 0) > 0;
+}
 
 function polarPoint(
 	axisIdx: number,
@@ -170,6 +175,7 @@ export function CrewModelCapabilityRadar({
 	const successTint = transparentize(successColor, theme.colors.bgMain, 0.16);
 	const warningTint = transparentize(warningColor, theme.colors.bgMain, 0.16);
 	const errorTint = transparentize(errorColor, theme.colors.bgMain, 0.16);
+	const accentTint = transparentize(accentColor, theme.colors.bgMain, 0.16);
 	const successBarFill = transparentize(successColor, theme.colors.bgMain, 0.72);
 	const warningBarFill = transparentize(warningColor, theme.colors.bgMain, 0.72);
 	const errorBarFill = transparentize(errorColor, theme.colors.bgMain, 0.72);
@@ -239,7 +245,7 @@ export function CrewModelCapabilityRadar({
 		return axes
 			.map((ax, i) => {
 				const fs = report.fleetStatsByBucket[ax.id];
-				const val = fs ? getCellMetricValue(fs, radarMetric) : 0;
+				const val = fs && fs.n > 0 ? getCellMetricValue(fs, radarMetric) : 0;
 				const pt = polarPoint(i, axes.length, val);
 				return `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`;
 			})
@@ -454,9 +460,11 @@ export function CrewModelCapabilityRadar({
 
 									const vertices = axes.map((ax, axisIdx) => {
 										const cell = report.cells[`${model.key}||${ax.id}`] ?? null;
-										const score = cell ? getCellMetricValue(cell, radarMetric) : 0;
+										const inProgressOnly = isInProgressOnlyCell(cell);
+										const score =
+											cell && !inProgressOnly ? getCellMetricValue(cell, radarMetric) : 0;
 										const pt = polarPoint(axisIdx, axes.length, score);
-										return { ax, cell, score, pt };
+										return { ax, cell, inProgressOnly, score, pt };
 									});
 
 									const polyPoints = vertices
@@ -480,7 +488,7 @@ export function CrewModelCapabilityRadar({
 												data-testid={`crew-models-radar-polygon-${model.key}`}
 											/>
 
-											{vertices.map(({ ax, cell, score, pt }) => {
+											{vertices.map(({ ax, cell, inProgressOnly, score, pt }) => {
 												if (!cell) {
 													return (
 														<circle
@@ -497,6 +505,53 @@ export function CrewModelCapabilityRadar({
 												}
 												const isSelectedVertex =
 													selectedCell?.modelKey === model.key && selectedCell?.bucketId === ax.id;
+
+												if (inProgressOnly) {
+													const activeCount = cell.inProgressCount ?? 0;
+													const markerR = isSelectedVertex ? 5.6 : 4;
+													const activeLabel = `${model.key} on ${ax.label}: In progress (${activeCount} active)`;
+													return (
+														<g
+															key={`${model.key}-${ax.id}`}
+															role="button"
+															tabIndex={0}
+															aria-label={activeLabel}
+															onClick={() => onSelectCell(model.key, ax.id)}
+															onKeyDown={(e) => handleActivateCellKeyDown(e, model.key, ax.id)}
+															className="cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2"
+															data-testid={`crew-models-radar-vertex-${model.key}-${ax.id}`}
+															data-vertex-state="in-progress"
+														>
+															<title>{activeLabel}</title>
+															<circle
+																cx={pt.x.toFixed(1)}
+																cy={pt.y.toFixed(1)}
+																r={12}
+																fill="transparent"
+															/>
+															{isSelectedVertex && (
+																<circle
+																	cx={pt.x.toFixed(1)}
+																	cy={pt.y.toFixed(1)}
+																	r={markerR + 3}
+																	fill="none"
+																	stroke={accentColor}
+																	strokeWidth={1.8}
+																/>
+															)}
+															<circle
+																cx={pt.x.toFixed(1)}
+																cy={pt.y.toFixed(1)}
+																r={markerR}
+																fill={theme.colors.bgMain}
+																stroke={strokeColor}
+																strokeWidth={1.5}
+																strokeDasharray="2 1"
+															/>
+														</g>
+													);
+												}
+
 												const markerR = isSelectedVertex ? 6.4 : isFocused ? 5.2 : 4.2;
 
 												return (
@@ -594,7 +649,9 @@ export function CrewModelCapabilityRadar({
 							}}
 							data-testid="crew-models-diverging-all-runs-btn"
 						>
-							All {focusedModel.overall.n} Runs
+							{isInProgressOnlyCell(focusedModel.overall)
+								? `${focusedModel.overall.inProgressCount} Active ${(focusedModel.overall.inProgressCount ?? 0) === 1 ? 'Run' : 'Runs'}`
+								: `All ${focusedModel.overall.n} Runs`}
 						</button>
 					</div>
 
@@ -643,6 +700,27 @@ export function CrewModelCapabilityRadar({
 									{sanitizeBoardDisplayText(wk.reason)})
 								</span>
 							))
+						) : focusedModel.overall.n === 0 ? (
+							<span
+								className="inline-flex items-center rounded-full border px-2 py-0.5 text-2xs font-medium"
+								style={{
+									backgroundColor:
+										(focusedModel.overall.inProgressCount ?? 0) > 0
+											? accentTint
+											: theme.colors.bgActivity,
+									borderColor:
+										(focusedModel.overall.inProgressCount ?? 0) > 0
+											? accentColor
+											: theme.colors.border,
+									color:
+										(focusedModel.overall.inProgressCount ?? 0) > 0
+											? accentText
+											: theme.colors.textDim,
+								}}
+								data-testid="crew-models-diverging-awaiting-settled"
+							>
+								Awaiting settled runs
+							</span>
 						) : (
 							<span
 								className="inline-flex items-center rounded-full border px-2 py-0.5 text-2xs font-medium"
@@ -676,7 +754,8 @@ export function CrewModelCapabilityRadar({
 						{axes.map((ax) => {
 							const cell = report.cells[`${focusedModel.key}||${ax.id}`] ?? null;
 							const fleetCell = report.fleetStatsByBucket[ax.id] ?? null;
-							const fleetVal = fleetCell ? getCellMetricValue(fleetCell, radarMetric) : 70;
+							const fleetVal =
+								fleetCell && fleetCell.n > 0 ? getCellMetricValue(fleetCell, radarMetric) : 70;
 							const isHighlightedRow = selectedBucketId === ax.id;
 							const isSelectedRow =
 								selectedCell?.modelKey === focusedModel.key && selectedCell?.bucketId === ax.id;
@@ -735,6 +814,83 @@ export function CrewModelCapabilityRadar({
 											--
 										</span>
 									</div>
+								);
+							}
+
+							if (isInProgressOnlyCell(cell)) {
+								const activeCount = cell.inProgressCount ?? 0;
+								return (
+									<button
+										key={ax.id}
+										type="button"
+										onClick={() => onSelectCell(focusedModel.key, ax.id)}
+										onKeyDown={(e) => handleActivateCellKeyDown(e, focusedModel.key, ax.id)}
+										className="grid grid-cols-[118px_minmax(0,1fr)_88px] gap-2 items-center text-left rounded border px-1.5 py-1.5 min-h-[44px] motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+										style={{
+											backgroundColor: isSelectedRow
+												? transparentize(accentColor, theme.colors.bgMain, 0.12)
+												: isHighlightedRow
+													? transparentize(accentColor, theme.colors.bgMain, 0.06)
+													: 'transparent',
+											borderColor: isSelectedRow ? accentColor : 'transparent',
+										}}
+										title="Inspect active in-progress run receipts for this model and work domain"
+										data-testid={`crew-models-diverging-row-${ax.id}`}
+										data-direction="in-progress"
+									>
+										<div className="min-w-0">
+											<div
+												className="text-xs font-semibold truncate"
+												style={{ color: theme.colors.textMain }}
+											>
+												{sanitizeBoardDisplayText(ax.short)}
+											</div>
+											<div
+												className="text-2xs truncate tabular-nums"
+												style={{ color: theme.colors.textDim }}
+											>
+												{ax.personas ? `${sanitizeBoardDisplayText(ax.personas)} · ` : ''}
+												{activeCount} active
+											</div>
+										</div>
+
+										<div
+											className="relative h-6 rounded border overflow-hidden flex items-center justify-center"
+											style={{
+												backgroundColor: theme.colors.bgMain,
+												borderColor: accentColor,
+												borderStyle: 'dashed',
+											}}
+											data-testid={`crew-models-diverging-inprogress-${ax.id}`}
+										>
+											<div
+												className="absolute left-1/2 top-0 bottom-0 w-[1.5px]"
+												style={{ backgroundColor: theme.colors.border }}
+												aria-hidden="true"
+											/>
+											<span
+												className="relative z-10 text-2xs font-medium px-1.5 rounded tabular-nums"
+												style={{
+													backgroundColor: theme.colors.bgMain,
+													color: accentText,
+												}}
+											>
+												In progress ({activeCount} active)
+											</span>
+										</div>
+
+										<span
+											className="inline-flex items-center justify-center rounded-full border px-1.5 py-0.5 text-2xs font-semibold tabular-nums truncate"
+											style={{
+												backgroundColor: accentTint,
+												borderColor: accentColor,
+												borderStyle: 'dashed',
+												color: accentText,
+											}}
+										>
+											LIVE
+										</span>
+									</button>
 								);
 							}
 
@@ -886,21 +1042,26 @@ export function CrewModelCapabilityRadar({
 				<div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
 					{report.byModel.map((model) => {
 						const isFocused = model.key === focusedModel.key;
+						const isModelInProgressOnly = isInProgressOnlyCell(model.overall);
+						const modelActiveCount = model.overall.inProgressCount ?? 0;
 						const overallScore = model.overall.composite;
-						const badgeColor =
-							overallScore >= 78 && model.overall.passes > 0
+						const badgeColor = isModelInProgressOnly
+							? accentColor
+							: overallScore >= 78 && model.overall.passes > 0
 								? successColor
 								: overallScore >= 55 && model.overall.passes > 0
 									? warningColor
 									: errorColor;
-						const badgeText =
-							overallScore >= 78 && model.overall.passes > 0
+						const badgeText = isModelInProgressOnly
+							? accentText
+							: overallScore >= 78 && model.overall.passes > 0
 								? successText
 								: overallScore >= 55 && model.overall.passes > 0
 									? warningText
 									: errorText;
-						const badgeTint =
-							overallScore >= 78 && model.overall.passes > 0
+						const badgeTint = isModelInProgressOnly
+							? accentTint
+							: overallScore >= 78 && model.overall.passes > 0
 								? successTint
 								: overallScore >= 55 && model.overall.passes > 0
 									? warningTint
@@ -941,8 +1102,11 @@ export function CrewModelCapabilityRadar({
 												className="text-2xs tabular-nums truncate"
 												style={{ color: theme.colors.textDim }}
 											>
-												{sanitizeBoardDisplayText(model.provider)} · n={model.overall.n} ·{' '}
-												{formatModelSpeed(model.overall.medianMs)}
+												{sanitizeBoardDisplayText(model.provider)} ·{' '}
+												{isModelInProgressOnly
+													? `${modelActiveCount} active`
+													: `n=${model.overall.n}`}{' '}
+												· {formatModelSpeed(model.overall.medianMs)}
 											</div>
 										</div>
 									</div>
@@ -952,11 +1116,16 @@ export function CrewModelCapabilityRadar({
 										style={{
 											backgroundColor: badgeTint,
 											borderColor: badgeColor,
-											borderStyle: getConfidenceBorderStyle(model.overall.confidenceTier),
+											borderStyle: isModelInProgressOnly
+												? 'dashed'
+												: getConfidenceBorderStyle(model.overall.confidenceTier),
 											color: badgeText,
 										}}
+										data-badge-state={isModelInProgressOnly ? 'in-progress' : 'settled'}
 									>
-										{overallScore} idx
+										{isModelInProgressOnly
+											? `LIVE · ${modelActiveCount} active`
+											: `${overallScore} idx`}
 									</span>
 								</div>
 
@@ -989,6 +1158,34 @@ export function CrewModelCapabilityRadar({
 															backgroundColor: 'transparent',
 														}}
 														data-spark-state="hollow"
+													/>
+													<span
+														className="text-[8.5px] leading-none truncate max-w-full"
+														style={{ color: theme.colors.textDim }}
+													>
+														{sanitizeBoardDisplayText(bucket.tiny)}
+													</span>
+												</div>
+											);
+										}
+
+										if (isInProgressOnlyCell(cell)) {
+											const activeCount = cell.inProgressCount ?? 0;
+											return (
+												<div
+													key={bucket.id}
+													className="flex flex-col items-center justify-end gap-0.5 h-full"
+													title={`${bucket.label}: In progress (${activeCount} active)`}
+												>
+													<div
+														className="w-full max-w-[16px] rounded-t-sm border"
+														style={{
+															height: 9,
+															borderColor: accentColor,
+															borderStyle: 'dashed',
+															backgroundColor: accentTint,
+														}}
+														data-spark-state="in-progress"
 													/>
 													<span
 														className="text-[8.5px] leading-none truncate max-w-full"
@@ -1094,7 +1291,7 @@ export function CrewModelCapabilityRadar({
 													color: theme.colors.textDim,
 												}}
 											>
-												None detected
+												{isModelInProgressOnly ? 'Awaiting settled runs' : 'None detected'}
 											</span>
 										)}
 									</div>

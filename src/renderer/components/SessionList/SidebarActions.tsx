@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import { PanelLeftClose, PanelLeftOpen, Bell, Bot, Compass, MessageSquarePlus } from 'lucide-react';
 import type { Theme, Shortcut } from '../../types';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
@@ -40,12 +40,31 @@ export const SidebarActions = memo(function SidebarActions({
 	const feedbackMinimized = useFeedbackDraftStore((s) => s.isMinimized);
 	const crewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
 	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
+	const crewSettingsLoaded = useCrewStore((s) => s.settings !== null);
 	const crewShowFooterChip = useCrewStore((s) => s.settings?.showLiveStatusBarChip ?? true);
 	const crewActiveTaskCount = useCrewStore((s) => s.status?.activeTaskCount ?? 0);
 	const crewHasBlockedTask = useCrewStore((s) =>
 		s.tasks.some((t) => t.status === 'blocked' || t.status === 'failed')
 	);
 	const crewMeterSnapshot = useCrewStore((s) => s.meterSnapshot);
+	const crewStartupBootstrappedRef = useRef(false);
+
+	useEffect(() => {
+		if (!crewEnabled) {
+			crewStartupBootstrappedRef.current = false;
+			return;
+		}
+		if (crewSettingsLoaded || crewStartupBootstrappedRef.current) return;
+		crewStartupBootstrappedRef.current = true;
+		void (async () => {
+			const store = useCrewStore.getState();
+			await store.loadSettings();
+			const latest = useCrewStore.getState();
+			if (latest.settings?.showLiveStatusBarChip === false) return;
+			void latest.loadStatus();
+			void latest.loadMeter();
+		})();
+	}, [crewEnabled, crewSettingsLoaded]);
 	const crewShortcutLabel = shortcuts.openCrew?.keys?.length
 		? ` (${formatShortcutKeys(shortcuts.openCrew.keys)})`
 		: '';

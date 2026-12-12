@@ -88,6 +88,7 @@ describe('CrewSessionRosterTab, CrewWorkDistributionBar & CrewTransactionsFeed (
 			selectedTaskId: null,
 			graph: null,
 			selectedLiveSessionId: null,
+			selectedSessionRosterMemberId: null,
 			sampleRunActive: false,
 			selectedPeerId: null,
 			pushbacks: [],
@@ -330,8 +331,8 @@ describe('CrewSessionRosterTab, CrewWorkDistributionBar & CrewTransactionsFeed (
 		expect(screen.getByTestId('crew-roster-inspector-name').textContent).toBe('NeckBeard');
 		expect(screen.getByTestId('mock-stage-selected-participant').textContent).toBe('neckbeard');
 
-		// Pressing Escape restores All Crew view
-		fireEvent.keyDown(window, { key: 'Escape' });
+		// Clicking All Crew restores unified All Crew view (Escape is routed through CrewModal's LayerStack ladder)
+		fireEvent.click(screen.getByTestId('crew-roster-all-crew-btn'));
 		expect(screen.queryByTestId('crew-roster-inspector-name')).toBeNull();
 		expect(screen.getByTestId('crew-tx-all-crew-badge')).toBeTruthy();
 		expect(screen.getByTestId('mock-stage-selected-participant').textContent).toBe('all');

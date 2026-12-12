@@ -22,8 +22,11 @@ import { CrewService } from '../../../main/crew/crew-service';
 import { isRemoteMethodAllowed } from '../../../main/web-server/handlers/bridgeDenyList';
 import { isDesktopOnlyChannel } from '../../../main/ipc/desktop-only-channels';
 import { setMaestroLibCrewMirrorProvider } from '../../../shared/maestro-lib/host';
+import { createWsMaestroClient } from '../../../shared/maestro-lib';
 import { createRequestHandler } from '../../../shared/maestro-lib/runtime/server-requests';
 import type { MaestroClient } from '../../../shared/maestro-lib/client/types';
+import { startRuntimeHost } from '../../../cli/services/runtime-host';
+import type { HostCue } from '../../../cli/services/host-cue';
 
 function makeValidPayload(overrides: Record<string, unknown> = {}) {
 	return {
@@ -109,6 +112,7 @@ describe('FederationCrewMirror (Floor #7 P0)', () => {
 	});
 
 	it('stamps peerId/hostLabel locally, ignores forged remote peerId/hostId, and strips workspace_root_canonical', () => {
+		const syntheticAnthropicKey = ['sk', 'ant', 'api03', 'secretsecretsecretsecret'].join('-');
 		const forgedFrame = JSON.stringify({
 			peerId: 'forged-admin-peer',
 			hostId: 'forged-host',
@@ -120,8 +124,7 @@ describe('FederationCrewMirror (Floor #7 P0)', () => {
 						...makeValidPayload().tasks[0],
 						workspace_root_canonical: '/Users/victim/secret-repo',
 						workspaceRootCanonical: '/Users/victim/secret-repo',
-						title:
-							'Audit CUI//SP-PRVCY and PHI: patient-123 and ITAR-12345 token sk-ant-api03-secretsecretsecretsecret',
+						title: `Audit CUI//SP-PRVCY and PHI: patient-123 and ITAR-12345 token ${syntheticAnthropicKey}`,
 					},
 				],
 			}),
@@ -139,7 +142,7 @@ describe('FederationCrewMirror (Floor #7 P0)', () => {
 		expect(res.snapshot.tasks[0].taskId).toBe('peer:ssh-remote-studio:task-1');
 		expect(hasForbiddenCrewDtoKeys(res.snapshot)).toBe(false);
 		expect(JSON.stringify(res.snapshot)).not.toContain('/Users/victim/secret-repo');
-		expect(JSON.stringify(res.snapshot)).not.toContain(['sk', 'ant', 'api03', 'secretsecretsecretsecret'].join('-'));
+		expect(JSON.stringify(res.snapshot)).not.toContain(syntheticAnthropicKey);
 		expect(JSON.stringify(res.snapshot)).not.toContain('CUI//');
 		expect(JSON.stringify(res.snapshot)).not.toContain('PHI:');
 		expect(JSON.stringify(res.snapshot)).not.toContain('ITAR');
@@ -487,6 +490,7 @@ describe('FederationCrewMirror (Floor #7 P0)', () => {
 		}
 
 		// Remote result.error.message containing bidi overrides, control chars, and secrets is scrubbed
+		const syntheticAnthropicKey = ['sk', 'ant', 'api03', 'secretsecretsecretsecret'].join('-');
 		const mirror = new FederationCrewMirror({ now: () => 1_700_000_000_000 });
 		const fakeClient = {
 			crewMirror: {
@@ -494,8 +498,7 @@ describe('FederationCrewMirror (Floor #7 P0)', () => {
 					ok: false as const,
 					error: {
 						code: 'internal' as const,
-						message:
-							'Auth failed \u202E\u0007 for /Users/victim/secret token ' + ['sk', 'ant', 'api03', 'secretsecretsecretsecret'].join('-'),
+						message: `Auth failed \u202E\u0007 for /Users/victim/secret token ${syntheticAnthropicKey}`,
 					},
 				})),
 			},
@@ -510,7 +513,7 @@ describe('FederationCrewMirror (Floor #7 P0)', () => {
 		expect(snap?.error).not.toContain('\u202E');
 		expect(snap?.error).not.toContain('\u0007');
 		expect(snap?.error).not.toContain('/Users/victim/secret');
-		expect(snap?.error).not.toContain(['sk', 'ant', 'api03', 'secretsecretsecretsecret'].join('-'));
+		expect(snap?.error).not.toContain(syntheticAnthropicKey);
 	});
 
 	it('restricts remote avatarDataUrl to raster png/webp <= 64 KiB and enforces unified recursive regulated enclave detection (SEC-07/SEC-08)', () => {
@@ -577,5 +580,389 @@ describe('FederationCrewMirror (Floor #7 P0)', () => {
 		expect(isRegulatedEnclaveRecord({ compliance_posture: 'commercial', enclave_id: null })).toBe(
 			false
 		);
+	});
+
+	it('polls >= 3 peers in one pollAllPeers() sweep without aggregate starvation while preserving rate limits', async () => {
+		let nowMs = 1_700_000_000_000;
+		const makeClient = (taskId: string) => {
+			const getSnapshot = vi.fn(async () => {
+				// Simulate a fast <250ms LAN/SSH response (10ms) that previously starved peers 2..8
+				nowMs += 10;
+				return {
+					ok: true as const,
+					value: {
+						supported: true,
+						snapshot: makeValidPayload({
+							tasks: [{ ...makeValidPayload().tasks[0], taskId }],
+						}),
+					},
+				};
+			});
+			return {
+				getSnapshot,
+				client: { crewMirror: { getSnapshot } } as unknown as MaestroClient,
+			};
+		};
+
+		const c1 = makeClient('task-p1');
+		const c2 = makeClient('task-p2');
+		const c3 = makeClient('task-p3');
+		const c4 = makeClient('task-p4');
+		const c5 = makeClient('task-p5');
+
+		let sources = [
+			{
+				peerId: 'peer-1',
+				hostLabel: 'host-1',
+				connection: 'connected' as const,
+				client: c1.client,
+			},
+			{
+				peerId: 'peer-2',
+				hostLabel: 'host-2',
+				connection: 'connected' as const,
+				client: c2.client,
+			},
+			{
+				peerId: 'peer-3',
+				hostLabel: 'host-3',
+				connection: 'connected' as const,
+				client: c3.client,
+			},
+			{
+				peerId: 'peer-4',
+				hostLabel: 'host-4',
+				connection: 'connected' as const,
+				client: c4.client,
+			},
+		];
+
+		const mirror = new FederationCrewMirror({
+			getPeerClients: () => sources,
+			now: () => nowMs,
+		});
+
+		// Single sweep must poll all 4 peers despite <250ms responses
+		const peers = await mirror.pollAllPeers();
+		expect(peers).toHaveLength(4);
+		expect(c1.getSnapshot).toHaveBeenCalledTimes(1);
+		expect(c2.getSnapshot).toHaveBeenCalledTimes(1);
+		expect(c3.getSnapshot).toHaveBeenCalledTimes(1);
+		expect(c4.getSnapshot).toHaveBeenCalledTimes(1);
+		for (let i = 1; i <= 4; i++) {
+			const snap = mirror.getPeerSnapshot(`peer-${i}`);
+			expect(snap?.connectionState).toBe('connected');
+			expect(snap?.tasks[0]?.taskId).toBe(`peer:peer-${i}:task-p${i}`);
+		}
+
+		// Immediate second sweep (<250ms) is rejected by the aggregate ceiling
+		nowMs += 50;
+		await mirror.pollAllPeers();
+		expect(c1.getSnapshot).toHaveBeenCalledTimes(1);
+		expect(c2.getSnapshot).toHaveBeenCalledTimes(1);
+
+		// After >=250ms aggregate cooldown but <1000ms per-peer ceiling:
+		// peers 1..4 stay throttled_peer, while a newly added peer-5 is polled
+		nowMs += 300;
+		sources = [
+			...sources,
+			{
+				peerId: 'peer-5',
+				hostLabel: 'host-5',
+				connection: 'connected' as const,
+				client: c5.client,
+			},
+		];
+		await mirror.pollAllPeers();
+		expect(c1.getSnapshot).toHaveBeenCalledTimes(1);
+		expect(c4.getSnapshot).toHaveBeenCalledTimes(1);
+		expect(c5.getSnapshot).toHaveBeenCalledTimes(1);
+		expect(mirror.getPeerSnapshot('peer-5')?.tasks[0]?.taskId).toBe('peer:peer-5:task-p5');
+	});
+
+	it('evicts all stale cached snapshots when every peer is removed (sources.length === 0)', async () => {
+		let nowMs = 1_700_000_000_000;
+		const changedPeers: string[] = [];
+		const makeClient = (taskId: string) =>
+			({
+				crewMirror: {
+					getSnapshot: vi.fn(async () => ({
+						ok: true as const,
+						value: {
+							supported: true,
+							snapshot: makeValidPayload({
+								tasks: [{ ...makeValidPayload().tasks[0], taskId }],
+							}),
+						},
+					})),
+				},
+			}) as unknown as MaestroClient;
+
+		let sources = [
+			{
+				peerId: 'peer-a',
+				hostLabel: 'host-a',
+				connection: 'connected' as const,
+				client: makeClient('t-a'),
+			},
+			{
+				peerId: 'peer-b',
+				hostLabel: 'host-b',
+				connection: 'connected' as const,
+				client: makeClient('t-b'),
+			},
+		];
+
+		const mirror = new FederationCrewMirror({
+			getPeerClients: () => sources,
+			now: () => nowMs,
+			onChange: (peerId) => changedPeers.push(peerId),
+		});
+
+		await mirror.pollAllPeers();
+		expect(mirror.getInMemoryPeerCount()).toBe(2);
+		changedPeers.length = 0;
+
+		// All peers removed -> pollAllPeers() must evict stale snapshots instead of retaining them
+		sources = [];
+		nowMs += 2_000;
+		const remaining = await mirror.pollAllPeers();
+		expect(remaining).toEqual([]);
+		expect(mirror.getInMemoryPeerCount()).toBe(0);
+		expect(mirror.getPeerSnapshot('peer-a')).toBeNull();
+		expect(mirror.getPeerSnapshot('peer-b')).toBeNull();
+		expect(changedPeers.sort()).toEqual(['peer-a', 'peer-b']);
+	});
+
+	it('prevents in-flight pollPeer/pollAllPeers RPCs from repopulating snapshots after stop()', async () => {
+		let resolveRpc!: (value: {
+			ok: true;
+			value: { supported: boolean; snapshot: Record<string, unknown> };
+		}) => void;
+		const pendingRpc = new Promise<{
+			ok: true;
+			value: { supported: boolean; snapshot: Record<string, unknown> };
+		}>((resolve) => {
+			resolveRpc = resolve;
+		});
+
+		const peer2GetSnapshot = vi.fn(async () => ({
+			ok: true as const,
+			value: { supported: true, snapshot: makeValidPayload() },
+		}));
+		const onChange = vi.fn();
+
+		const sources = [
+			{
+				peerId: 'peer-slow',
+				hostLabel: 'slow-host',
+				connection: 'connected' as const,
+				client: {
+					crewMirror: {
+						getSnapshot: vi.fn(() => pendingRpc),
+					},
+				} as unknown as MaestroClient,
+			},
+			{
+				peerId: 'peer-after',
+				hostLabel: 'after-host',
+				connection: 'connected' as const,
+				client: {
+					crewMirror: {
+						getSnapshot: peer2GetSnapshot,
+					},
+				} as unknown as MaestroClient,
+			},
+		];
+
+		const mirror = new FederationCrewMirror({
+			getPeerClients: () => sources,
+			now: () => 1_700_000_000_000,
+			onChange,
+		});
+		mirror.start();
+
+		const sweepPromise = mirror.pollAllPeers();
+		// Stop while peer-slow's RPC is still in flight
+		mirror.stop();
+		expect(mirror.getInMemoryPeerCount()).toBe(0);
+
+		// Resolve the stale in-flight RPC after stop()
+		resolveRpc({
+			ok: true,
+			value: { supported: true, snapshot: makeValidPayload() },
+		});
+		const summaryAfterStop = await sweepPromise;
+
+		expect(summaryAfterStop).toEqual([]);
+		expect(mirror.getInMemoryPeerCount()).toBe(0);
+		expect(mirror.getPeerSnapshot('peer-slow')).toBeNull();
+		expect(peer2GetSnapshot).not.toHaveBeenCalled();
+		expect(onChange).not.toHaveBeenCalled();
+
+		// Direct pollPeer() racing with stop() must also return null and never write back
+		let resolveDirect!: (value: {
+			ok: true;
+			value: { supported: boolean; snapshot: Record<string, unknown> };
+		}) => void;
+		const directRpc = new Promise<{
+			ok: true;
+			value: { supported: boolean; snapshot: Record<string, unknown> };
+		}>((resolve) => {
+			resolveDirect = resolve;
+		});
+		mirror.start();
+		const directPromise = mirror.pollPeer({
+			peerId: 'peer-direct',
+			hostLabel: 'direct-host',
+			connection: 'connected',
+			client: {
+				crewMirror: {
+					getSnapshot: vi.fn(() => directRpc),
+				},
+			} as unknown as MaestroClient,
+		});
+		mirror.stop();
+		resolveDirect({
+			ok: true,
+			value: { supported: true, snapshot: makeValidPayload() },
+		});
+		expect(await directPromise).toBeNull();
+		expect(mirror.getInMemoryPeerCount()).toBe(0);
+		expect(mirror.getPeerSnapshot('peer-direct')).toBeNull();
+		expect(onChange).not.toHaveBeenCalled();
+	});
+
+	it('wires CrewMirrorProvider on headless startRuntimeHost() and cleans it up on stop()', async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-headless-host-'));
+		const localRepo = path.join(tmpDir, 'repo-local');
+		const liftedRepo = path.join(tmpDir, 'repo-lifted');
+		fs.mkdirSync(path.join(localRepo, '.crew', 'flashmob', 'headless-demo'), { recursive: true });
+		fs.mkdirSync(path.join(liftedRepo, '.crew', 'flashmob', 'lifted-demo'), { recursive: true });
+
+		fs.writeFileSync(
+			path.join(localRepo, '.crew', 'flashmob', 'headless-demo', 'board.md'),
+			[
+				'<!-- crew-board:v1 flashmob=headless-demo -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @rainmaker-1 value @hipster-1 verify',
+				'<!-- /post -->',
+				'<!-- post 2 from=coordinator to=rainmaker-1 -->',
+				'You own: src/index.ts',
+				'<!-- /post -->',
+				'<!-- /crew-board -->',
+			].join('\n')
+		);
+		fs.writeFileSync(
+			path.join(liftedRepo, '.crew', 'flashmob', 'lifted-demo', 'board.md'),
+			[
+				'<!-- crew-board:v1 flashmob=lifted-demo -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @edgelord-1 sec',
+				'<!-- /post -->',
+				'<!-- /crew-board -->',
+			].join('\n')
+		);
+		fs.writeFileSync(
+			path.join(tmpDir, 'maestro-settings.json'),
+			JSON.stringify({ encoreFeatures: { crew: true } }, null, 2)
+		);
+		fs.writeFileSync(
+			path.join(tmpDir, 'maestro-sessions.json'),
+			JSON.stringify(
+				{
+					sessions: [
+						{
+							id: 'local-1',
+							name: 'Local Agent',
+							toolType: 'claude-code',
+							cwd: localRepo,
+							projectRoot: localRepo,
+							aiTabs: [{ id: 't1', agentSessionId: null, name: null, logs: [] }],
+							activeTabId: 't1',
+						},
+						{
+							id: 'lifted-1',
+							name: 'Lifted Agent',
+							toolType: 'claude-code',
+							cwd: liftedRepo,
+							projectRoot: liftedRepo,
+							liftedTo: { peerId: 'peer-remote', agentId: 'remote-1' },
+							aiTabs: [{ id: 't2', agentSessionId: null, name: null, logs: [] }],
+							activeTabId: 't2',
+						},
+					],
+					activeSessionId: 'local-1',
+				},
+				null,
+				2
+			)
+		);
+
+		const idleCue: HostCue = {
+			state: () => ({ state: 'disabled' }),
+			activeRuns: () => 0,
+			drain: async () => undefined,
+			forceStop: () => undefined,
+			stop: async () => undefined,
+			answer: async () => undefined,
+		};
+
+		const host = await startRuntimeHost(
+			{
+				paths: {
+					userDataDir: tmpDir,
+					productionDataDir: tmpDir,
+					settingsFile: path.join(tmpDir, 'maestro-settings.json'),
+					cliServerFile: path.join(tmpDir, 'cli-server.json'),
+				},
+				moduleDirectory: tmpDir,
+				log: () => undefined,
+			},
+			{
+				startCue: async () => idleCue,
+				promptsLoad: () => true,
+				createSleepGuard: () => ({
+					update: () => undefined,
+					holding: () => false,
+					stop: () => undefined,
+				}),
+			}
+		);
+
+		try {
+			const client = createWsMaestroClient({ userDataDir: tmpDir, reconcileIntervalMs: 0 });
+			try {
+				const connected = await client.connection.connect();
+				expect(connected.ok).toBe(true);
+				const mirror = new FederationCrewMirror({ now: () => Date.now() });
+				const snap = await mirror.pollPeer({
+					peerId: 'headless-peer',
+					hostLabel: 'headless-box',
+					connection: 'connected',
+					client,
+				});
+				expect(snap).not.toBeNull();
+				expect(snap?.connectionState).toBe('connected');
+				expect(snap?.readOnly).toBe(true);
+				expect(snap?.tasks.some((t) => t.flashmobSlug === 'headless-demo')).toBe(true);
+				expect(snap?.tasks.some((t) => t.flashmobSlug === 'lifted-demo')).toBe(false);
+			} finally {
+				await client.connection.close();
+			}
+		} finally {
+			await host.stop();
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+
+		// After host.stop(), provider is cleaned up back to unsupported
+		const handlerAfterStop = createRequestHandler({} as unknown as MaestroClient, () => ({}));
+		const replyAfterStop = await handlerAfterStop({
+			type: CREW_MIRROR_REQUEST_TYPE,
+			maxTasks: 8,
+			includeRoster: false,
+		});
+		expect(replyAfterStop?.type).toBe(CREW_MIRROR_RESULT_TYPE);
+		expect(replyAfterStop?.supported).toBe(false);
 	});
 });

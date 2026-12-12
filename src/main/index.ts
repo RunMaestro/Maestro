@@ -31,6 +31,7 @@ import { hostCallerRuns } from './agent-run/caller-identity';
 import {
 	app,
 	BrowserWindow,
+	nativeImage,
 	powerMonitor,
 	protocol,
 	safeStorage,
@@ -2124,18 +2125,45 @@ app
 			},
 			cacheDbPath: path.join(app.getPath('userData'), 'crew-cache.sqlite'),
 			statsDbPath: path.join(app.getPath('userData'), 'stats.db'),
+			encodeRasterArtwork: (buffer, mime) => {
+				try {
+					// Electron nativeImage only decodes PNG/JPEG (returns empty for WebP).
+					// crew-registry-reader already enforces containment, size cap, and RIFF/WEBP magic bytes.
+					if (mime === 'image/webp') {
+						return `data:image/webp;base64,${buffer.toString('base64')}`;
+					}
+					const img = nativeImage.createFromBuffer(buffer);
+					if (img.isEmpty()) return null;
+					const { width, height } = img.getSize();
+					const resized =
+						width > 160 || height > 160
+							? img.resize(
+									width >= height
+										? { width: 160, quality: 'good' }
+										: { height: 160, quality: 'good' }
+								)
+							: img;
+					const dataUrl = resized.toDataURL();
+					return dataUrl.startsWith('data:image/png;base64,') ? dataUrl : null;
+				} catch {
+					return null;
+				}
+			},
 			synthesizer: crewAiAdapters.synthesizer,
 			standupAiPolishDeps: crewAiAdapters.standupAiPolishDeps,
 			getActiveWorkspaces: () => {
 				const sessions = (sessionsStore.get('sessions', []) ?? []) as Array<{
 					id?: string;
 					cwd?: string;
+					liftedTo?: unknown;
 					sessionSshRemoteConfig?: { enabled?: boolean };
+					sshRemoteConfig?: { enabled?: boolean };
 				}>;
 				const seen = new Set<string>();
 				const targets: Array<{ workspaceId: string; workspaceRoot: string }> = [];
 				for (const s of sessions) {
-					if (s.sessionSshRemoteConfig?.enabled) continue;
+					if (s.liftedTo) continue;
+					if (s.sessionSshRemoteConfig?.enabled || s.sshRemoteConfig?.enabled) continue;
 					if (typeof s.id !== 'string' || typeof s.cwd !== 'string' || !s.cwd.trim()) continue;
 					const resolved = path.resolve(s.cwd);
 					if (seen.has(resolved)) continue;

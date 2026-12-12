@@ -2791,6 +2791,148 @@ html[data-fx-toolbar='on'] .fx-btn.fx-primary {
 	}
 }
 
+@keyframes crewDioramaWalkPath {
+	0% {
+		transform: translate(var(--w0x, 0px), var(--w0y, 0px));
+	}
+	32% {
+		transform: translate(var(--w1x, 0px), var(--w1y, 0px));
+	}
+	66% {
+		transform: translate(var(--w2x, 0px), var(--w2y, 0px));
+	}
+	94%,
+	100% {
+		transform: translate(0px, 0px);
+	}
+}
+
+@keyframes crewDioramaWalkBob {
+	0%,
+	100% {
+		transform: translateY(0px) rotate(0deg);
+	}
+	25% {
+		transform: translateY(-3.2px) rotate(-3.5deg);
+	}
+	50% {
+		transform: translateY(0px) rotate(0deg);
+	}
+	75% {
+		transform: translateY(-3.2px) rotate(3.5deg);
+	}
+}
+
+@keyframes crewDioramaLegSwing {
+	0%,
+	100% {
+		transform: rotate(0deg);
+	}
+	25% {
+		transform: rotate(16deg);
+	}
+	75% {
+		transform: rotate(-16deg);
+	}
+}
+
+@keyframes crewDioramaTyping {
+	0%,
+	100% {
+		transform: translateY(0px);
+	}
+	50% {
+		transform: translateY(-1.2px);
+	}
+}
+
+@keyframes crewDioramaPropeller {
+	0%,
+	100% {
+		transform: scaleX(1);
+	}
+	50% {
+		transform: scaleX(0.25);
+	}
+}
+
+@keyframes crewDioramaAngerShake {
+	0%,
+	100% {
+		transform: translate(0px, 0px) rotate(0deg);
+	}
+	20% {
+		transform: translate(-1.6px, -1px) rotate(-2.5deg);
+	}
+	40% {
+		transform: translate(1.6px, 0px) rotate(2.5deg);
+	}
+	60% {
+		transform: translate(-1.4px, -1.2px) rotate(-2deg);
+	}
+	80% {
+		transform: translate(1.4px, 0px) rotate(2deg);
+	}
+}
+
+@keyframes crewDioramaSteamL {
+	0% {
+		transform: translate(0px, 0px) scale(0.8);
+		opacity: 0.95;
+	}
+	100% {
+		transform: translate(-6px, -9px) scale(1.2);
+		opacity: 0.15;
+	}
+}
+
+@keyframes crewDioramaSteamR {
+	0% {
+		transform: translate(0px, 0px) scale(0.8);
+		opacity: 0.95;
+	}
+	100% {
+		transform: translate(6px, -9px) scale(1.2);
+		opacity: 0.15;
+	}
+}
+
+@keyframes crewDioramaSweat {
+	0% {
+		transform: translateY(-1.5px);
+		opacity: 0.95;
+	}
+	100% {
+		transform: translateY(3.5px);
+		opacity: 0.35;
+	}
+}
+
+@keyframes crewDioramaCloudFloat {
+	0%,
+	100% {
+		transform: translateY(0px);
+	}
+	50% {
+		transform: translateY(-2.5px);
+	}
+}
+
+@keyframes crewDioramaSlicePop {
+	0% {
+		transform: translateY(-10px) scale(0.74);
+		opacity: 0.2;
+	}
+	70% {
+		transform: translateY(1px) scale(1.04);
+		opacity: 1;
+	}
+	100% {
+		transform: translateY(0px) scale(1);
+		opacity: 1;
+	}
+}
+
 [data-crew-stage-animate='true'] .crew-stage-dash {
 	stroke-dasharray: 8 6;
 	animation: crewStageDashFlow 0.9s linear infinite;
@@ -2817,11 +2959,100 @@ html[data-fx-toolbar='on'] .fx-btn.fx-primary {
 	animation: crewStageStampPop 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+[data-crew-stage-animate='true'] .crew-diorama-walker {
+	animation: crewDioramaWalkPath 1.25s cubic-bezier(0.37, 0, 0.63, 1) forwards;
+}
+
+[data-crew-stage-animate='true'] .crew-diorama-walk-bob {
+	transform-box: fill-box;
+	transform-origin: center bottom;
+	animation: crewDioramaWalkBob 0.28s ease-in-out 5;
+}
+
+[data-crew-stage-animate='true'] .crew-diorama-leg-l {
+	transform-box: fill-box;
+	transform-origin: center top;
+	animation: crewDioramaLegSwing 0.28s ease-in-out 5;
+}
+
+[data-crew-stage-animate='true'] .crew-diorama-leg-r {
+	transform-box: fill-box;
+	transform-origin: center top;
+	animation: crewDioramaLegSwing 0.28s ease-in-out 5 reverse;
+}
+
+[data-crew-stage-animate='true'] .crew-diorama-typing {
+	transform-box: fill-box;
+	transform-origin: center bottom;
+	animation: crewDioramaTyping 0.55s ease-in-out infinite;
+}
+
+[data-crew-stage-animate='true'] .crew-diorama-propeller {
+	transform-box: fill-box;
+	transform-origin: center;
+	animation: crewDioramaPropeller 0.35s linear infinite;
+}
+
+[data-crew-stage-animate='true'] .crew-diorama-anger-shake {
+	transform-box: fill-box;
+	transform-origin: center bottom;
+	animation: crewDioramaAngerShake 0.32s ease-in-out infinite;
+}
+
+[data-crew-stage-animate='true'] .crew-diorama-anger-vein {
+	transform-box: fill-box;
+	transform-origin: center;
+	animation: crewStagePulseRing 0.55s ease-in-out infinite;
+}
+
+[data-crew-stage-animate='true'] .crew-diorama-steam-l {
+	transform-box: fill-box;
+	transform-origin: center;
+	animation: crewDioramaSteamL 0.85s ease-out infinite;
+}
+
+[data-crew-stage-animate='true'] .crew-diorama-steam-r {
+	transform-box: fill-box;
+	transform-origin: center;
+	animation: crewDioramaSteamR 0.85s ease-out infinite 0.18s;
+}
+
+[data-crew-stage-animate='true'] .crew-diorama-sweat {
+	transform-box: fill-box;
+	transform-origin: center top;
+	animation: crewDioramaSweat 0.9s ease-in infinite;
+}
+
+[data-crew-stage-animate='true'] .crew-diorama-cloud-float {
+	transform-box: fill-box;
+	transform-origin: center;
+	animation: crewDioramaCloudFloat 2.8s ease-in-out infinite;
+}
+
+[data-crew-stage-animate='true'] .crew-diorama-slice-pop {
+	transform-box: fill-box;
+	transform-origin: center;
+	animation: crewDioramaSlicePop 360ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
 [data-crew-stage-animate='false'] .crew-stage-dash,
 [data-crew-stage-animate='false'] .crew-stage-dash-rev,
 [data-crew-stage-animate='false'] .crew-stage-pulse,
 [data-crew-stage-animate='false'] .crew-stage-spark,
-[data-crew-stage-animate='false'] .crew-stage-stamp {
+[data-crew-stage-animate='false'] .crew-stage-stamp,
+[data-crew-stage-animate='false'] .crew-diorama-walker,
+[data-crew-stage-animate='false'] .crew-diorama-walk-bob,
+[data-crew-stage-animate='false'] .crew-diorama-leg-l,
+[data-crew-stage-animate='false'] .crew-diorama-leg-r,
+[data-crew-stage-animate='false'] .crew-diorama-typing,
+[data-crew-stage-animate='false'] .crew-diorama-propeller,
+[data-crew-stage-animate='false'] .crew-diorama-anger-shake,
+[data-crew-stage-animate='false'] .crew-diorama-anger-vein,
+[data-crew-stage-animate='false'] .crew-diorama-steam-l,
+[data-crew-stage-animate='false'] .crew-diorama-steam-r,
+[data-crew-stage-animate='false'] .crew-diorama-sweat,
+[data-crew-stage-animate='false'] .crew-diorama-cloud-float,
+[data-crew-stage-animate='false'] .crew-diorama-slice-pop {
 	animation: none !important;
 }
 
@@ -2839,7 +3070,20 @@ html[data-fx-toolbar='on'] .fx-btn.fx-primary {
 	.crew-stage-dash-rev,
 	.crew-stage-pulse,
 	.crew-stage-spark,
-	.crew-stage-stamp {
+	.crew-stage-stamp,
+	.crew-diorama-walker,
+	.crew-diorama-walk-bob,
+	.crew-diorama-leg-l,
+	.crew-diorama-leg-r,
+	.crew-diorama-typing,
+	.crew-diorama-propeller,
+	.crew-diorama-anger-shake,
+	.crew-diorama-anger-vein,
+	.crew-diorama-steam-l,
+	.crew-diorama-steam-r,
+	.crew-diorama-sweat,
+	.crew-diorama-cloud-float,
+	.crew-diorama-slice-pop {
 		animation: none !important;
 	}
 }

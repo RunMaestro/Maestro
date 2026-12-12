@@ -98,10 +98,11 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 		setModelDraft(settings.localInference.model);
 	}, [settings?.localInference?.endpoint, settings?.localInference?.model]);
 
+	const customDraftDirectiveTemplate = settings?.customDraftDirectiveTemplate;
 	useEffect(() => {
-		if (!settings) return;
-		setPromptDraft(settings.customDraftDirectiveTemplate ?? DEFAULT_CREW_DIRECTIVE_TEMPLATE);
-	}, [settings?.customDraftDirectiveTemplate, settings]);
+		if (customDraftDirectiveTemplate === undefined) return;
+		setPromptDraft(customDraftDirectiveTemplate ?? DEFAULT_CREW_DIRECTIVE_TEMPLATE);
+	}, [customDraftDirectiveTemplate]);
 
 	const promptValidation = useMemo(() => validateCrewDirectiveTemplate(promptDraft), [promptDraft]);
 
@@ -161,8 +162,12 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 	const handleResetCustomDirective = useCallback(async () => {
 		setPromptSaveNotice(null);
 		setPromptSaveError(null);
+		const updated = await updateSettings({ customDraftDirectiveTemplate: null });
+		if (!updated) {
+			setPromptSaveError('Could not reset Crew prompt template.');
+			return;
+		}
 		setPromptDraft(DEFAULT_CREW_DIRECTIVE_TEMPLATE);
-		await updateSettings({ customDraftDirectiveTemplate: null });
 		await refreshActiveDraftIfSelected();
 		setPromptSaveNotice('Reset to lean lazy-loading default.');
 	}, [updateSettings, refreshActiveDraftIfSelected]);
@@ -644,11 +649,30 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 							</div>
 						)}
 
-						{(localSaveError || localInferenceError) && !localInferenceProbe && (
-							<div className="text-2xs" style={{ color: errorText }}>
-								{sanitizeBoardDisplayText(localSaveError ?? localInferenceError ?? '')}
+						{localSaveError && (
+							<div
+								className="text-2xs"
+								style={{ color: errorText }}
+								role="alert"
+								data-testid="crew-settings-local-save-error"
+							>
+								{sanitizeBoardDisplayText(localSaveError)}
 							</div>
 						)}
+
+						{localInferenceError &&
+							(!localInferenceProbe ||
+								localInferenceProbe.reachable ||
+								localInferenceProbe.error !== localInferenceError) && (
+								<div
+									className="text-2xs"
+									style={{ color: errorText }}
+									role="alert"
+									data-testid="crew-settings-local-inference-error"
+								>
+									{sanitizeBoardDisplayText(localInferenceError)}
+								</div>
+							)}
 					</div>
 				) : (
 					<div
@@ -936,7 +960,7 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 						<div className="flex items-center justify-between gap-2">
 							<span
 								className="inline-flex items-center gap-1.5 font-bold"
-								style={{ color: chaosDrillReport.passed ? successColor : errorColor }}
+								style={{ color: chaosDrillReport.passed ? successText : errorText }}
 							>
 								{chaosDrillReport.passed ? (
 									<CheckCircle2 className="w-4 h-4" aria-hidden="true" />

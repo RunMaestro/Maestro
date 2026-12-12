@@ -601,6 +601,24 @@ export function CrewModelEfficacyView({
 							: `Versions: Split (${splitModelCount})`}
 					</button>
 
+					{(report?.liveRunCount ?? 0) > 0 && (
+						<span
+							className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-2xs font-semibold tabular-nums"
+							style={{
+								backgroundColor: accentTint,
+								borderColor: accentColor,
+								color: accentText,
+							}}
+							title="Live interactive FlashMob / session telemetry included alongside benchmarks (in-progress runs excluded from pass-rate denominators until settled)"
+							data-testid="crew-models-live-telemetry-pill"
+						>
+							<span>{report?.liveRunCount} live</span>
+							{(report?.inProgressRunCount ?? 0) > 0 && (
+								<span>· {report?.inProgressRunCount} active</span>
+							)}
+						</span>
+					)}
+
 					<button
 						type="button"
 						onClick={handleToggleTuning}
@@ -1397,14 +1415,17 @@ function CellEvidenceDrawer({
 	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
 	const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
 	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
+	const infoColor = getCrewSemanticColor('accent', theme, colorBlindMode);
 
 	const successText = getCrewSemanticTextColor('success', theme, colorBlindMode);
 	const warningText = getCrewSemanticTextColor('warning', theme, colorBlindMode);
 	const errorText = getCrewSemanticTextColor('error', theme, colorBlindMode);
+	const infoText = getCrewSemanticTextColor('accent', theme, colorBlindMode);
 
 	const successTint = transparentize(successColor, theme.colors.bgMain, 0.14);
 	const warningTint = transparentize(warningColor, theme.colors.bgMain, 0.14);
 	const errorTint = transparentize(errorColor, theme.colors.bgMain, 0.14);
+	const infoTint = transparentize(infoColor, theme.colors.bgMain, 0.14);
 
 	const modelSummary = report?.byModel.find((m) => m.key === modelKey) ?? null;
 	const cell: CrewModelWorkCell | null =
@@ -1414,9 +1435,11 @@ function CellEvidenceDrawer({
 	const bucketMeta = report?.buckets.find((b) => b.id === bucketId) ?? null;
 	const bucketLabel = bucketId === 'ALL' ? 'All Work Types' : (bucketMeta?.label ?? bucketId);
 
+	const activeCount = cell?.inProgressCount ?? 0;
+	const isInProgressOnly = cell !== null && cell.n === 0 && activeCount > 0;
 	const firstPassPct = cell && cell.n > 0 ? Math.round((cell.firstPasses / cell.n) * 100) : 0;
 	const retriedPct = cell && cell.n > 0 ? Math.round((cell.passedWithRetries / cell.n) * 100) : 0;
-	const failedPct = Math.max(0, 100 - firstPassPct - retriedPct);
+	const failedPct = cell && cell.n > 0 ? Math.max(0, 100 - firstPassPct - retriedPct) : 0;
 
 	return (
 		<aside
@@ -1445,7 +1468,11 @@ function CellEvidenceDrawer({
 					</div>
 					<div className="text-2xs mt-0.5" style={{ color: theme.colors.textDim }}>
 						{sanitizeBoardDisplayText(bucketLabel)}
-						{cell ? ` · ${formatConfidenceLabel(cell.n)}` : ''}
+						{cell
+							? isInProgressOnly
+								? ` · In progress (${activeCount} active)`
+								: ` · ${formatConfidenceLabel(cell.n)}${activeCount > 0 ? ` · ${activeCount} active` : ''}`
+							: ''}
 					</div>
 				</div>
 
@@ -1473,40 +1500,57 @@ function CellEvidenceDrawer({
 			) : (
 				<>
 					{/* 3-Way Stacked Outcome Bar */}
-					<div className="flex flex-col gap-1.5" data-testid="crew-models-outcome-bar">
-						<div className="flex flex-wrap items-center justify-between gap-1 text-2xs tabular-nums">
-							<span style={{ color: successText }}>1st-Pass: {cell.firstPasses}</span>
-							<span style={{ color: warningText }}>Retried Pass: {cell.passedWithRetries}</span>
-							<span style={{ color: errorText }}>Fail / TO: {cell.failedOrTimeout}</span>
+					{isInProgressOnly ? (
+						<div className="flex flex-col gap-1.5" data-testid="crew-models-outcome-bar">
+							<div className="flex flex-wrap items-center justify-between gap-1 text-2xs tabular-nums">
+								<span style={{ color: infoText }}>In progress ({activeCount} active)</span>
+								<span style={{ color: theme.colors.textDim }}>Pending verification</span>
+							</div>
+							<div
+								className="h-2.5 w-full rounded-full overflow-hidden flex border border-dashed"
+								style={{
+									backgroundColor: infoTint,
+									borderColor: infoColor,
+								}}
+								aria-label={`Outcomes: ${activeCount} active in-progress runs, pending verification`}
+							/>
 						</div>
-						<div
-							className="h-2.5 w-full rounded-full overflow-hidden flex border"
-							style={{
-								backgroundColor: theme.colors.bgActivity,
-								borderColor: theme.colors.border,
-							}}
-							aria-label={`Outcomes: ${cell.firstPasses} first pass, ${cell.passedWithRetries} retried pass, ${cell.failedOrTimeout} failed or timed out`}
-						>
-							{firstPassPct > 0 && (
-								<div
-									style={{ width: `${firstPassPct}%`, backgroundColor: successColor }}
-									data-testid="crew-models-outcome-firstpass"
-								/>
-							)}
-							{retriedPct > 0 && (
-								<div
-									style={{ width: `${retriedPct}%`, backgroundColor: warningColor }}
-									data-testid="crew-models-outcome-retried"
-								/>
-							)}
-							{failedPct > 0 && (
-								<div
-									style={{ width: `${failedPct}%`, backgroundColor: errorColor }}
-									data-testid="crew-models-outcome-failed"
-								/>
-							)}
+					) : (
+						<div className="flex flex-col gap-1.5" data-testid="crew-models-outcome-bar">
+							<div className="flex flex-wrap items-center justify-between gap-1 text-2xs tabular-nums">
+								<span style={{ color: successText }}>1st-Pass: {cell.firstPasses}</span>
+								<span style={{ color: warningText }}>Retried Pass: {cell.passedWithRetries}</span>
+								<span style={{ color: errorText }}>Fail / TO: {cell.failedOrTimeout}</span>
+							</div>
+							<div
+								className="h-2.5 w-full rounded-full overflow-hidden flex border"
+								style={{
+									backgroundColor: theme.colors.bgActivity,
+									borderColor: theme.colors.border,
+								}}
+								aria-label={`Outcomes: ${cell.firstPasses} first pass, ${cell.passedWithRetries} retried pass, ${cell.failedOrTimeout} failed or timed out`}
+							>
+								{firstPassPct > 0 && (
+									<div
+										style={{ width: `${firstPassPct}%`, backgroundColor: successColor }}
+										data-testid="crew-models-outcome-firstpass"
+									/>
+								)}
+								{retriedPct > 0 && (
+									<div
+										style={{ width: `${retriedPct}%`, backgroundColor: warningColor }}
+										data-testid="crew-models-outcome-retried"
+									/>
+								)}
+								{failedPct > 0 && (
+									<div
+										style={{ width: `${failedPct}%`, backgroundColor: errorColor }}
+										data-testid="crew-models-outcome-failed"
+									/>
+								)}
+							</div>
 						</div>
-					</div>
+					)}
 
 					{/* KPI Grid */}
 					<div className="grid grid-cols-2 gap-2 tabular-nums">
@@ -1523,12 +1567,23 @@ function CellEvidenceDrawer({
 							>
 								Verified Pass (95% CI)
 							</div>
-							<div className="text-sm font-bold mt-0.5">
-								{Math.round(cell.passRate)}%{' '}
-								<span className="text-2xs font-normal" style={{ color: theme.colors.textDim }}>
-									[{cell.wilson95Ci[0]}..{cell.wilson95Ci[1]}%]
-								</span>
-							</div>
+							{isInProgressOnly ? (
+								<div className="mt-0.5">
+									<div className="text-sm font-bold" style={{ color: infoText }}>
+										In progress ({activeCount} active)
+									</div>
+									<div className="text-2xs" style={{ color: theme.colors.textDim }}>
+										Pending verification
+									</div>
+								</div>
+							) : (
+								<div className="text-sm font-bold mt-0.5">
+									{Math.round(cell.passRate)}%{' '}
+									<span className="text-2xs font-normal" style={{ color: theme.colors.textDim }}>
+										[{cell.wilson95Ci[0]}..{cell.wilson95Ci[1]}%]
+									</span>
+								</div>
+							)}
 						</div>
 
 						<div
@@ -1544,12 +1599,18 @@ function CellEvidenceDrawer({
 							>
 								Efficacy Index
 							</div>
-							<div className="text-sm font-bold mt-0.5">
-								{cell.composite}{' '}
-								<span className="text-2xs font-normal" style={{ color: theme.colors.textDim }}>
-									/ 100
-								</span>
-							</div>
+							{isInProgressOnly ? (
+								<div className="text-sm font-bold mt-0.5" style={{ color: infoText }}>
+									Pending verification
+								</div>
+							) : (
+								<div className="text-sm font-bold mt-0.5">
+									{cell.composite}{' '}
+									<span className="text-2xs font-normal" style={{ color: theme.colors.textDim }}>
+										/ 100
+									</span>
+								</div>
+							)}
 						</div>
 
 						<div
@@ -1567,12 +1628,16 @@ function CellEvidenceDrawer({
 								Retry Tax
 							</div>
 							<div className="text-sm font-bold mt-0.5">
-								{cell.retryTaxMs !== null
-									? `${cell.retryTaxMs >= 0 ? '+' : '-'}${formatDurationHuman(Math.abs(cell.retryTaxMs))}`
-									: 'No retry tax'}
+								{isInProgressOnly
+									? 'Pending'
+									: cell.retryTaxMs !== null
+										? `${cell.retryTaxMs >= 0 ? '+' : '-'}${formatDurationHuman(Math.abs(cell.retryTaxMs))}`
+										: 'No retry tax'}
 							</div>
 							<div className="text-2xs" style={{ color: theme.colors.textDim }}>
-								{cell.avgRetries.toFixed(2)} avg retries/run
+								{isInProgressOnly
+									? 'Pending verification'
+									: `${cell.avgRetries.toFixed(2)} avg retries/run`}
 							</div>
 						</div>
 
@@ -1590,9 +1655,15 @@ function CellEvidenceDrawer({
 							>
 								Cost / Verified Pass
 							</div>
-							<div className="text-sm font-bold mt-0.5">{formatModelCost(cell.costPerPass)}</div>
+							<div className="text-sm font-bold mt-0.5">
+								{isInProgressOnly ? 'Pending' : formatModelCost(cell.costPerPass)}
+							</div>
 							<div className="text-2xs" style={{ color: theme.colors.textDim }}>
-								{cell.pricedCount}/{cell.n} priced
+								{cell.n === 0
+									? cell.pricedCount > 0
+										? `${cell.pricedCount} active priced`
+										: 'N/A'
+									: `${cell.pricedCount}/${cell.n} priced`}
 							</div>
 						</div>
 
@@ -1611,12 +1682,20 @@ function CellEvidenceDrawer({
 									Median Speed &amp; VVU
 								</div>
 								<div className="text-sm font-bold mt-0.5">
-									{formatModelSpeed(cell.medianMs)} · {cell.totalVvu.toFixed(1)} VV
+									{isInProgressOnly
+										? `${formatModelSpeed(cell.medianMs)} · Pending verification`
+										: `${formatModelSpeed(cell.medianMs)} · ${cell.totalVvu.toFixed(1)} VV`}
 								</div>
 							</div>
 							<div className="text-right text-2xs" style={{ color: theme.colors.textDim }}>
-								<div>Avg {cell.avgVvu.toFixed(1)} VV/run</div>
-								<div>Avg score {Math.round(cell.avgScore)}%</div>
+								{isInProgressOnly ? (
+									<div>In progress ({activeCount} active)</div>
+								) : (
+									<>
+										<div>Avg {cell.avgVvu.toFixed(1)} VV/run</div>
+										<div>Avg score {Math.round(cell.avgScore)}%</div>
+									</>
+								)}
 							</div>
 						</div>
 					</div>
@@ -1627,20 +1706,49 @@ function CellEvidenceDrawer({
 							Run Receipts ({cell.runs.length})
 						</div>
 						{cell.runs.slice(0, 15).map((run: CrewModelRunRecord) => {
+							const isInProgress = run.outcome === 'in_progress';
 							const isFirstPass = run.firstPass && run.outcome === 'passed' && !run.timedOut;
 							const isPass = run.outcome === 'passed' && !run.timedOut;
-							const badgeLabel = isFirstPass
-								? '1st-Pass'
-								: isPass
-									? 'Retried Pass'
-									: run.timedOut || run.outcome === 'timeout'
-										? 'TIMEOUT'
-										: run.outcome === 'error'
-											? 'Error'
-											: 'Failed';
-							const badgeTint = isFirstPass ? successTint : isPass ? warningTint : errorTint;
-							const badgeBorder = isFirstPass ? successColor : isPass ? warningColor : errorColor;
-							const badgeText = isFirstPass ? successText : isPass ? warningText : errorText;
+							const badgeLabel = isInProgress
+								? 'IN PROGRESS'
+								: isFirstPass
+									? '1st-Pass'
+									: isPass
+										? 'Retried Pass'
+										: run.timedOut || run.outcome === 'timeout'
+											? 'TIMEOUT'
+											: run.outcome === 'error'
+												? 'Error'
+												: 'Failed';
+							const badgeTint = isInProgress
+								? infoTint
+								: isFirstPass
+									? successTint
+									: isPass
+										? warningTint
+										: errorTint;
+							const badgeBorder = isInProgress
+								? infoColor
+								: isFirstPass
+									? successColor
+									: isPass
+										? warningColor
+										: errorColor;
+							const badgeText = isInProgress
+								? infoText
+								: isFirstPass
+									? successText
+									: isPass
+										? warningText
+										: errorText;
+							const sourceLabel =
+								run.runSource === 'live_flashmob'
+									? 'Live FlashMob'
+									: run.runSource === 'live_session'
+										? 'Live Session'
+										: run.runSource === 'manual'
+											? 'Manual'
+											: 'Benchmark';
 							const safeNotes = run.notes ? sanitizeBoardDisplayText(run.notes) : '';
 
 							return (
@@ -1653,16 +1761,28 @@ function CellEvidenceDrawer({
 									}}
 								>
 									<div className="flex flex-wrap items-center justify-between gap-1.5">
-										<span
-											className="inline-flex items-center rounded-full border px-1.5 py-0.5 font-semibold"
-											style={{
-												backgroundColor: badgeTint,
-												borderColor: badgeBorder,
-												color: badgeText,
-											}}
-										>
-											{badgeLabel}
-										</span>
+										<div className="flex flex-wrap items-center gap-1">
+											<span
+												className="inline-flex items-center rounded-full border px-1.5 py-0.5 font-semibold"
+												style={{
+													backgroundColor: badgeTint,
+													borderColor: badgeBorder,
+													color: badgeText,
+												}}
+											>
+												{badgeLabel}
+											</span>
+											<span
+												className="inline-flex items-center rounded-full border px-1.5 py-0.5 font-medium"
+												style={{
+													backgroundColor: theme.colors.bgActivity,
+													borderColor: theme.colors.border,
+													color: theme.colors.textDim,
+												}}
+											>
+												{sourceLabel}
+											</span>
+										</div>
 										<span className="font-mono truncate" style={{ color: theme.colors.textMain }}>
 											{sanitizeBoardDisplayText(run.topology)} /{' '}
 											{sanitizeBoardDisplayText(run.promptWeight)}
@@ -1676,12 +1796,16 @@ function CellEvidenceDrawer({
 										className="flex flex-wrap items-center gap-2.5"
 										style={{ color: theme.colors.textDim }}
 									>
-										<span>
-											Score:{' '}
-											<strong style={{ color: theme.colors.textMain }}>
-												{Math.round(run.score)}%
-											</strong>
-										</span>
+										{isInProgress ? (
+											<span style={{ color: infoText }}>In progress</span>
+										) : (
+											<span>
+												Score:{' '}
+												<strong style={{ color: theme.colors.textMain }}>
+													{Math.round(run.score)}%
+												</strong>
+											</span>
+										)}
 										{run.checksTotal > 0 && (
 											<span>
 												Checks: {run.checksPassed}/{run.checksTotal}

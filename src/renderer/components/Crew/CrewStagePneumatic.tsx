@@ -30,7 +30,12 @@ import {
 	readableTextOn,
 	transparentize,
 } from '../../../shared/colorContrast';
-import { getCrewPersonaTokens, getCrewSemanticColor, sanitizeBoardDisplayText } from './crewTheme';
+import {
+	getCrewPersonaTokens,
+	getCrewSemanticColor,
+	sanitizeBoardDisplayText,
+	truncateSvgLabel,
+} from './crewTheme';
 import type {
 	CrewChoreographyModel,
 	CrewChoreographyParticipant,
@@ -40,12 +45,6 @@ import type { CrewStageCanvasProps, CrewStageTooltipContent } from './CrewChoreo
 
 const VIEWBOX_W = 1080;
 const VIEWBOX_H = 356;
-
-function truncateLabel(raw: string, maxChars: number): string {
-	const clean = sanitizeBoardDisplayText(raw);
-	if (clean.length <= maxChars) return clean;
-	return `${clean.slice(0, Math.max(1, maxChars - 3)).trimEnd()}...`;
-}
 
 function resolveSolariFlapWord(model: CrewChoreographyModel): string {
 	const active = model.activeBeat;
@@ -151,8 +150,10 @@ export function CrewStagePneumatic({
 	});
 
 	const coordinator =
+		model.allParticipants.find((p) => p.isCoordinator && p.personaId === 'headhoncho') ??
 		model.allParticipants.find((p) => p.isCoordinator) ??
 		model.allParticipants.find((p) => p.personaId === 'headhoncho') ??
+		model.allParticipants.find((p) => !p.isVerifier) ??
 		model.participants[0] ??
 		null;
 	const coordTokens = getCrewPersonaTokens(
@@ -337,7 +338,7 @@ export function CrewStagePneumatic({
 				fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
 				letterSpacing="0.08em"
 			>
-				{`BRAUN · CREW DISPATCH CONSOLE · ${truncateLabel(model.missionTitle, 30).toUpperCase()}`}
+				{`BRAUN · CREW DISPATCH CONSOLE · ${truncateSvgLabel(model.missionTitle, 30).toUpperCase()}`}
 			</text>
 
 			{/* Solari Split-Flap Tiles */}
@@ -586,11 +587,11 @@ export function CrewStagePneumatic({
 								? 2
 								: 0
 				);
-				const verbLabel = truncateLabel(
+				const verbLabel = truncateSvgLabel(
 					isBayPushback ? 'REVISE' : isBayVerified ? 'VERIFIED' : (p.latestVerb ?? p.statusLabel),
 					11
 				);
-				const safeName = truncateLabel(p.displayName, bay.slim ? 14 : 13);
+				const safeName = truncateSvgLabel(p.displayName, bay.slim ? 14 : 13);
 
 				return (
 					<g
@@ -646,7 +647,7 @@ export function CrewStagePneumatic({
 								fontWeight={700}
 								fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
 							>
-								{truncateLabel(bay.slice.id, 4)}
+								{truncateSvgLabel(bay.slice.id, 4)}
 							</text>
 						)}
 

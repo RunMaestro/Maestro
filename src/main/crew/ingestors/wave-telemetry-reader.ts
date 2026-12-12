@@ -13,8 +13,11 @@
 import Database from 'better-sqlite3';
 import * as path from 'path';
 import { SQLITE_BUSY_TIMEOUT_MS, SQLITE_MAX_QUERY_ROWS } from '../../../shared/crew/constants';
-import { isSqliteBusyError } from '../../../shared/sqliteErrors';
-import { sanitizeUntrustedText, validateSqliteDatabasePath } from '../path-safety';
+import {
+	isSqliteLockedOrBusy,
+	sanitizeUntrustedText,
+	validateSqliteDatabasePath,
+} from '../path-safety';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -88,14 +91,6 @@ function normalizeVerdict(value: unknown): CrewWaveTelemetryEvent['checkerVerdic
 	if (v === 'error' || v === 'fail' || v === 'failed') return 'error';
 	if (v === 'skipped') return 'skipped';
 	return 'unknown';
-}
-
-function isLockedOrBusy(err: unknown): boolean {
-	if (isSqliteBusyError(err)) return true;
-	const code = (err as { code?: unknown } | null)?.code;
-	return (
-		typeof code === 'string' && (code === 'SQLITE_LOCKED' || code.startsWith('SQLITE_LOCKED_'))
-	);
 }
 
 // ---------------------------------------------------------------------------
@@ -250,7 +245,7 @@ export function readWorkspaceWaveTelemetry(
 
 		return { status: 'ok', events };
 	} catch (err) {
-		if (isLockedOrBusy(err)) {
+		if (isSqliteLockedOrBusy(err)) {
 			return { status: 'busy', errorDetail: 'wave-telemetry.sqlite is busy or locked', events: [] };
 		}
 		return {

@@ -93,6 +93,7 @@ describe('CrewModal & buildCrewCommands', () => {
 			floatingPosition: null,
 			selectedNodeId: null,
 			selectedLiveSessionId: null,
+			selectedSessionRosterMemberId: null,
 			dossierModalPersonaId: null,
 			standupModalOpen: false,
 			yearbookModalOpen: false,
@@ -668,28 +669,108 @@ describe('CrewModal & buildCrewCommands', () => {
 			expect(loadModelEfficacyMock).toHaveBeenCalledTimes(1);
 		});
 
-		// Changing workspaceScope while on Model Efficacy reloads efficacy telemetry
+		// Changing workspaceScope while on Model Efficacy reloads efficacy telemetry exactly once (no duplicate fetch)
 		fireEvent.click(screen.getByTestId('crew-workspace-scope-all'));
 		await waitFor(() => {
-			expect(loadModelEfficacyMock.mock.calls.length).toBeGreaterThanOrEqual(2);
+			expect(loadModelEfficacyMock).toHaveBeenCalledTimes(2);
 		});
 
 		// Escape ladder on Model Efficacy tab:
-		// Rung 3 clears work-domain filter -> Rung 4 closes open drawer -> Rung 5 parks Crew HQ
+		// First Escape closes open drawer -> second clears background bucket filter -> third parks Crew HQ
 		useCrewStore.setState({
 			modelEfficacyBucketFilter: 'security',
 			modelEfficacyDrawer: { kind: 'tuning' },
 		});
 
 		fireEvent.keyDown(window, { key: 'Escape' });
-		expect(useCrewStore.getState().modelEfficacyBucketFilter).toBe('all');
-		expect(useCrewStore.getState().modelEfficacyDrawer).toEqual({ kind: 'tuning' });
+		expect(useCrewStore.getState().modelEfficacyDrawer).toBeNull();
+		expect(useCrewStore.getState().modelEfficacyBucketFilter).toBe('security');
 		expect(onClose).not.toHaveBeenCalled();
 
 		fireEvent.keyDown(window, { key: 'Escape' });
-		expect(useCrewStore.getState().modelEfficacyDrawer).toBeNull();
+		expect(useCrewStore.getState().modelEfficacyBucketFilter).toBe('all');
 		expect(onClose).not.toHaveBeenCalled();
 
+		fireEvent.keyDown(window, { key: 'Escape' });
+		expect(onClose).toHaveBeenCalledTimes(1);
+	});
+
+	it('clears soloed session roster member on Escape without double-firing onClose or firing while parked, and avoids duplicate fetches on reopen', async () => {
+		const onClose = vi.fn();
+		const realSetVisibility = useCrewStore.getInitialState().setVisibility;
+		const bridgeSetVisibility = vi.fn().mockResolvedValue(undefined);
+		(window as unknown as { maestro?: unknown }).maestro = {
+			crew: { setVisibility: bridgeSetVisibility },
+		};
+
+		useCrewStore.setState({
+			activeTab: 'stage',
+			visibilityPaused: false,
+			selectedLiveSessionId: 'sess-1',
+			selectedSessionRosterMemberId: 'neckbeard',
+			setVisibility: realSetVisibility,
+		});
+
+		const { rerender } = render(
+			<LayerStackProvider>
+				<CrewModal
+					theme={mockTheme}
+					isOpen={false}
+					onClose={onClose}
+					setupBannerSlot={<div />}
+					rosterTabSlot={<div />}
+					modelsTabSlot={<div />}
+					watercoolerTabSlot={<div />}
+					dossierDetailModalSlot={<div />}
+				/>
+			</LayerStackProvider>
+		);
+
+		// While parked (isOpen=false), Escape must NOT clear selectedSessionRosterMemberId or fire onClose
+		fireEvent.keyDown(window, { key: 'Escape' });
+		expect(useCrewStore.getState().selectedSessionRosterMemberId).toBe('neckbeard');
+		expect(onClose).not.toHaveBeenCalled();
+
+		// Reopen from parked state -> each open-hydration IPC runs strictly ONCE (no duplicate from setVisibility(false))
+		loadSnapshotMock.mockClear();
+		loadPushbacksMock.mockClear();
+		loadMeterMock.mockClear();
+		loadModelEfficacyMock.mockClear();
+
+		rerender(
+			<LayerStackProvider>
+				<CrewModal
+					theme={mockTheme}
+					isOpen={true}
+					onClose={onClose}
+					setupBannerSlot={<div />}
+					rosterTabSlot={<div />}
+					modelsTabSlot={<div />}
+					watercoolerTabSlot={<div />}
+					dossierDetailModalSlot={<div />}
+				/>
+			</LayerStackProvider>
+		);
+
+		await waitFor(() => {
+			expect(bridgeSetVisibility).toHaveBeenCalledWith({ paused: false });
+		});
+		expect(loadSnapshotMock).toHaveBeenCalledTimes(1);
+		expect(loadPushbacksMock).toHaveBeenCalledTimes(1);
+		expect(loadMeterMock).toHaveBeenCalledTimes(1);
+
+		// First Escape clears selectedSessionRosterMemberId ONLY (live session & modal remain open)
+		fireEvent.keyDown(window, { key: 'Escape' });
+		expect(useCrewStore.getState().selectedSessionRosterMemberId).toBeNull();
+		expect(useCrewStore.getState().selectedLiveSessionId).toBe('sess-1');
+		expect(onClose).not.toHaveBeenCalled();
+
+		// Second Escape clears selectedLiveSessionId
+		fireEvent.keyDown(window, { key: 'Escape' });
+		expect(useCrewStore.getState().selectedLiveSessionId).toBeNull();
+		expect(onClose).not.toHaveBeenCalled();
+
+		// Third Escape parks Crew HQ
 		fireEvent.keyDown(window, { key: 'Escape' });
 		expect(onClose).toHaveBeenCalledTimes(1);
 	});

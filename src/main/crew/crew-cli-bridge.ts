@@ -20,10 +20,10 @@
  */
 
 import { execFile } from 'child_process';
-import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { generateUUID } from '../../shared/uuid';
 import {
 	CREW_CLI_BRIDGE_MAX_STDOUT_BYTES,
 	CREW_CLI_BRIDGE_TIMEOUT_MS,
@@ -659,7 +659,7 @@ export class CrewCliBridge {
 
 			// Append immutable audit receipt into Maestro's crew_decision_journal
 			const journalRow: CrewDecisionJournalRow = {
-				id: `dec_${crypto.randomUUID()}`,
+				id: `dec_${generateUUID()}`,
 				pushbackId: request.pushbackId,
 				workspaceId,
 				actor: safeActor,

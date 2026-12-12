@@ -22,7 +22,7 @@
  * - Strictly non-blocking: NEVER kills or injects prompts into running agents.
  */
 
-import * as crypto from 'crypto';
+import { generateUUID } from '../../shared/uuid';
 import {
 	MAX_ACTIVE_TURN_GAP_MS,
 	WATCHDOG_BASELINE_WINDOW_DAYS,
@@ -611,7 +611,7 @@ export class CrewAnomalyWatchdog {
 		}
 
 		const alert: CrewBurnAnomalyAlert = {
-			alertId: `wd_${crypto.randomUUID()}`,
+			alertId: `wd_${generateUUID()}`,
 			runOrSliceKey: input.runOrSliceKey,
 			personaId: input.personaId,
 			workspaceId: input.workspaceId,

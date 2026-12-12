@@ -116,11 +116,14 @@ export interface ParsedBoardPost {
 export interface ParsedFlashMobPlan {
 	slug: string | null;
 	title: string | null;
+	host?: string | null;
 	wavesCount: number;
 	slices: Array<{
 		sliceId: string;
 		personaId: string | null;
 		handle: string | null;
+		role?: string | null;
+		kind?: 'worker' | 'verifier' | 'monitor' | null;
 		ownedPaths: string[];
 		checkerHandle: string | null;
 	}>;
@@ -534,36 +537,61 @@ function parsePlanJsonObject(
 	raw: Record<string, unknown>,
 	fallbackSlug: string
 ): ParsedFlashMobPlan {
-	const slug = typeof raw.slug === 'string' && raw.slug.trim() ? raw.slug.trim() : fallbackSlug;
+	const slug =
+		typeof raw.slug === 'string' && raw.slug.trim()
+			? raw.slug.trim()
+			: typeof raw.name === 'string' && raw.name.trim()
+				? raw.name.trim()
+				: fallbackSlug;
 	const title =
 		typeof raw.title === 'string' && raw.title.trim()
 			? sanitizeUntrustedText(raw.title.trim(), { preserveNewlines: false, maxChars: 200 })
+			: null;
+	const host =
+		typeof raw.host === 'string' && raw.host.trim()
+			? sanitizeUntrustedText(raw.host.trim().toLowerCase(), {
+					preserveNewlines: false,
+					maxChars: 32,
+				})
 			: null;
 	const rawSlices = Array.isArray(raw.slices)
 		? raw.slices
 		: Array.isArray(raw.workers)
 			? raw.workers
-			: [];
+			: Array.isArray(raw.members)
+				? raw.members
+				: [];
 	const slices: ParsedFlashMobPlan['slices'] = [];
 	for (const entry of rawSlices) {
 		if (!entry || typeof entry !== 'object') continue;
 		const rec = entry as Record<string, unknown>;
+		const handle = typeof rec.handle === 'string' ? rec.handle : null;
 		const sliceId =
 			typeof rec.sliceId === 'string'
 				? rec.sliceId
 				: typeof rec.id === 'string'
 					? rec.id
-					: `slice-${slices.length + 1}`;
+					: handle
+						? handle
+						: `slice-${slices.length + 1}`;
 		const personaId =
 			typeof rec.personaId === 'string'
 				? rec.personaId
 				: typeof rec.persona === 'string'
 					? rec.persona
-					: null;
-		const handle = typeof rec.handle === 'string' ? rec.handle : null;
-		const ownedPaths = Array.isArray(rec.ownedPaths)
-			? rec.ownedPaths.filter((p): p is string => typeof p === 'string').slice(0, 64)
-			: [];
+					: typeof rec.basisPersona === 'string'
+						? rec.basisPersona
+						: null;
+		const rawRole = typeof rec.role === 'string' && rec.role.trim() ? rec.role.trim() : null;
+		const rawKind = typeof rec.kind === 'string' ? rec.kind.trim().toLowerCase() : '';
+		const kind: 'worker' | 'verifier' | 'monitor' | null =
+			rawKind === 'worker' || rawKind === 'verifier' || rawKind === 'monitor' ? rawKind : null;
+		const rawOwned = Array.isArray(rec.ownedPaths)
+			? rec.ownedPaths
+			: Array.isArray(rec.owns)
+				? rec.owns
+				: [];
+		const ownedPaths = rawOwned.filter((p): p is string => typeof p === 'string').slice(0, 64);
 		const checkerHandle =
 			typeof rec.checkerHandle === 'string'
 				? rec.checkerHandle
@@ -578,6 +606,10 @@ function parsePlanJsonObject(
 			handle: handle
 				? sanitizeUntrustedText(handle, { preserveNewlines: false, maxChars: 64 })
 				: null,
+			role: rawRole
+				? sanitizeUntrustedText(rawRole, { preserveNewlines: false, maxChars: 48 })
+				: null,
+			kind,
 			ownedPaths,
 			checkerHandle: checkerHandle
 				? sanitizeUntrustedText(checkerHandle, { preserveNewlines: false, maxChars: 64 })
@@ -590,7 +622,7 @@ function parsePlanJsonObject(
 			? raw.wavesCount
 			: 1;
 
-	return { slug, title, wavesCount, slices };
+	return { slug, title, host, wavesCount, slices };
 }
 
 /**

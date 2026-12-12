@@ -313,4 +313,63 @@ describe('CrewFlashMob board-parser (Source B1)', () => {
 		parseBoardMarkdown(evil);
 		expect(performance.now() - t0).toBeLessThan(100);
 	});
+
+	it('parses CrewFlashMob v0.7+ plan.json members array with name, host, basisPersona, role, kind, and owns', () => {
+		const fmDir = path.join(tempDir, '.crew', 'flashmob', 'members-plan-demo');
+		fs.mkdirSync(fmDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(fmDir, 'plan.json'),
+			JSON.stringify(
+				{
+					name: 'members-plan-demo',
+					host: 'claude',
+					wavesCount: 2,
+					members: [
+						{
+							handle: 'ble-engine-review',
+							basisPersona: 'neckbeard',
+							role: 'implement',
+							kind: 'worker',
+							owns: ['shared/ble-kable/src/scanner.kt'],
+						},
+						{
+							handle: 'edgelord-verifier',
+							basisPersona: 'edgelord',
+							role: 'verify',
+							kind: 'verifier',
+							owns: [],
+						},
+					],
+				},
+				null,
+				2
+			),
+			'utf8'
+		);
+		fs.writeFileSync(
+			path.join(fmDir, 'board.md'),
+			'<!-- crew-board:v1 flashmob=members-plan-demo -->\n<!-- post 1 from=coordinator to=all -->\nRoster: @ble-engine-review implement @edgelord-verifier verify\n<!-- /post -->\n',
+			'utf8'
+		);
+
+		const parsed = readFlashMobBoard(tempDir, 'members-plan-demo');
+		expect(parsed).not.toBeNull();
+		expect(parsed?.plan?.slug).toBe('members-plan-demo');
+		expect(parsed?.plan?.host).toBe('claude');
+		expect(parsed?.plan?.wavesCount).toBe(2);
+		expect(parsed?.plan?.slices).toHaveLength(2);
+		expect(parsed?.plan?.slices[0]).toMatchObject({
+			handle: 'ble-engine-review',
+			personaId: 'neckbeard',
+			role: 'implement',
+			kind: 'worker',
+			ownedPaths: ['shared/ble-kable/src/scanner.kt'],
+		});
+		expect(parsed?.plan?.slices[1]).toMatchObject({
+			handle: 'edgelord-verifier',
+			personaId: 'edgelord',
+			role: 'verify',
+			kind: 'verifier',
+		});
+	});
 });

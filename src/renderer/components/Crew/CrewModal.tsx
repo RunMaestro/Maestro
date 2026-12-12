@@ -195,36 +195,53 @@ export function CrewModal({
 		return subscribeToEvents();
 	}, [subscribeToEvents]);
 
-	const wasPausedRef = useRef(true);
+	const prevIsOpenRef = useRef(false);
 
-	// Pause live IPC polling & SVG animations whenever Crew HQ is parked or window-blurred,
-	// and re-hydrate snapshot whenever returning from blur/parked so agent edits on disk appear immediately.
+	// Pause live IPC polling & SVG animations whenever Crew HQ is parked or window-blurred.
+	// On open (false -> true), the open-hydration effect below owns the initial fetch batch so we
+	// pass `{ skipRefresh: true }` to avoid duplicating snapshot/pushbacks/meter/modelEfficacy.
+	// On focus resume while already open, `setVisibility(false)` refreshes stale caches once.
 	useEffect(() => {
-		const wasPaused = wasPausedRef.current;
-		wasPausedRef.current = isPaused;
-		void (async () => {
-			await setVisibility(isPaused);
-			if (!isPaused && wasPaused && isOpen) {
-				void loadSnapshot();
-			}
-		})();
-	}, [isPaused, isOpen, setVisibility, loadSnapshot]);
+		const openingNow = isOpen && !prevIsOpenRef.current;
+		prevIsOpenRef.current = isOpen;
+		if (!isPaused && openingNow) {
+			void setVisibility(false, { skipRefresh: true });
+		} else {
+			void setVisibility(isPaused);
+		}
+	}, [isPaused, isOpen, setVisibility]);
 
-	// Hydrate read-only setup readiness and Phase 6 control-loop state whenever opened.
+	// Hydrate snapshot, read-only setup readiness, and Phase 6 control-loop state whenever opened.
 	useEffect(() => {
 		if (!isOpen) return;
+		void loadSnapshot();
 		void loadSetupStatus();
 		void loadPushbacks();
 		void loadPosture();
 		void loadMeter();
 		void loadFederationPeers();
-	}, [isOpen, loadSetupStatus, loadPushbacks, loadPosture, loadMeter, loadFederationPeers]);
+		const activeDossierId =
+			useCrewStore.getState().dossierModalPersonaId ?? useCrewStore.getState().selectedPersonaId;
+		if (activeDossierId) {
+			void loadDossier(activeDossierId);
+		}
+	}, [
+		isOpen,
+		loadSnapshot,
+		loadSetupStatus,
+		loadPushbacks,
+		loadPosture,
+		loadMeter,
+		loadFederationPeers,
+		loadDossier,
+	]);
 
-	// Hydrate Model Efficacy telemetry on open/tab-switch and when workspace scope or hash changes.
+	// Hydrate Model Efficacy telemetry on open or tab-switch to Models.
+	// Workspace scope/hash changes are already reloaded by crewStore.setWorkspaceScope/setWorkspaceHash.
 	useEffect(() => {
 		if (!isOpen || activeTab !== 'models') return;
 		void loadModelEfficacy();
-	}, [isOpen, activeTab, workspaceScope, workspaceHash, loadModelEfficacy]);
+	}, [isOpen, activeTab, loadModelEfficacy]);
 
 	// Re-hydrate scoped Crew telemetry when the active session's workspaceHash changes while open.
 	const prevWorkspaceHashRef = useRef<string | undefined>(workspaceHash);
@@ -304,7 +321,12 @@ export function CrewModal({
 			return;
 		}
 
-		// Rung 3: Clear active filter query for the current tab.
+		// Rung 3: Close foreground Model Efficacy drawer before clearing background filter chips,
+		// and clear active filter query for the current tab.
+		if (state.activeTab === 'models' && state.modelEfficacyDrawer) {
+			state.setModelEfficacyDrawer(null);
+			return;
+		}
 		if (state.activeTab === 'stage' && state.boardFilterQuery) {
 			state.setBoardFilterQuery('');
 			return;
@@ -318,17 +340,17 @@ export function CrewModal({
 			return;
 		}
 
-		// Rung 4: Close open node, live session drill-down, or slide-over detail drawer.
+		// Rung 4: Clear soloed roster member, open node, live session drill-down, or dossier modal.
+		if (state.activeTab === 'stage' && state.selectedSessionRosterMemberId) {
+			state.setSelectedSessionRosterMemberId(null);
+			return;
+		}
 		if (state.selectedNodeId) {
 			state.setSelectedNodeId(null);
 			return;
 		}
 		if (state.activeTab === 'stage' && state.selectedLiveSessionId) {
 			state.setSelectedLiveSessionId(null);
-			return;
-		}
-		if (state.activeTab === 'models' && state.modelEfficacyDrawer) {
-			state.setModelEfficacyDrawer(null);
 			return;
 		}
 		if (state.dossierModalPersonaId) {

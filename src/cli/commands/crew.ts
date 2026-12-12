@@ -10,7 +10,6 @@
  *   so `maestro-cli crew` is invisible in `--help`, `reference`, and `completions` while off.
  */
 
-import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { Command } from 'commander';
@@ -140,6 +139,7 @@ import type { EncoreFeatureDefaults } from '../../shared/encoreFeatureDefaults';
 import { collectContributions } from '../../shared/plugins/contributions';
 import { validatePluginManifest } from '../../shared/plugins/plugin-manifest';
 import type { CrewCommandRunner } from '../../main/crew/crew-setup-service';
+import { hashWorkspacePath } from '../../main/crew/ingestors/maestro-session-tap';
 import { ExitCode, exitWith } from '../exit-codes';
 import { formatTextTable } from '../output/formatter';
 import { MaestroNotRunningError, withMaestroClient } from '../services/maestro-client';
@@ -278,10 +278,6 @@ function parsePositiveInt(
 	return num;
 }
 
-function computeWorkspaceHash(workspaceRoot: string): string {
-	return crypto.createHash('sha256').update(path.resolve(workspaceRoot)).digest('hex').slice(0, 16);
-}
-
 interface ResolvedWorkspaceFilter {
 	workspaceHash?: string;
 	workspaceScope?: CrewWorkspaceScope;
@@ -307,7 +303,7 @@ function resolveWorkspaceFilter(options: CrewCommonOptions): ResolvedWorkspaceFi
 	if (matchedSession && matchedSession.cwd) {
 		const root = path.resolve(matchedSession.cwd);
 		return {
-			workspaceHash: computeWorkspaceHash(root),
+			workspaceHash: hashWorkspacePath(root),
 			workspaceScope: 'current',
 			explicitWorkspaceRoot: root,
 		};
@@ -316,7 +312,7 @@ function resolveWorkspaceFilter(options: CrewCommonOptions): ResolvedWorkspaceFi
 	const candidatePath = resolveCliPath(target);
 	if (fs.existsSync(candidatePath) && fs.statSync(candidatePath).isDirectory()) {
 		return {
-			workspaceHash: computeWorkspaceHash(candidatePath),
+			workspaceHash: hashWorkspacePath(candidatePath),
 			workspaceScope: 'current',
 			explicitWorkspaceRoot: candidatePath,
 		};
@@ -389,7 +385,8 @@ export async function runOfflineCrewAction<T>(
 		pushWorkspace('cli-workspace', explicitWorkspaceRoot);
 	}
 	for (const s of sessions) {
-		if (s.sessionSshRemoteConfig?.enabled) continue;
+		const legacySsh = (s as { sshRemoteConfig?: { enabled?: boolean } }).sshRemoteConfig;
+		if (s.liftedTo || s.sessionSshRemoteConfig?.enabled || legacySsh?.enabled) continue;
 		if (typeof s.cwd === 'string' && s.cwd.trim()) {
 			pushWorkspace(s.id, s.cwd);
 		}
@@ -3391,9 +3388,17 @@ export async function crewModelsSummary(
 		return;
 	}
 
-	console.log(
-		`Crew Model Efficacy (${report.lens}, horizon=${report.horizon}, scope=${report.workspaceScope}, versions=${report.groupVersions ? 'grouped' : 'split'}, runs=${report.totalRuns}, models=${report.modelsTracked})`
-	);
+	const headerParts = [
+		report.lens,
+		`horizon=${report.horizon}`,
+		`scope=${report.workspaceScope}`,
+		`versions=${report.groupVersions ? 'grouped' : 'split'}`,
+		`runs=${report.totalRuns}`,
+		...((report.liveRunCount ?? 0) > 0 ? [`live=${report.liveRunCount}`] : []),
+		...((report.inProgressRunCount ?? 0) > 0 ? [`in_progress=${report.inProgressRunCount}`] : []),
+		`models=${report.modelsTracked}`,
+	];
+	console.log(`Crew Model Efficacy (${headerParts.join(', ')})`);
 	if (report.enclaveNotice) {
 		console.log(`Notice: ${report.enclaveNotice}`);
 	}
@@ -3402,21 +3407,33 @@ export async function crewModelsSummary(
 		return;
 	}
 
-	const rows = report.byModel.map((m) => [
-		m.key,
-		String(m.overall.n),
-		`${Math.round(m.overall.passRate)}% (${m.overall.passes}/${m.overall.n})`,
-		formatModelSpeedMs(m.overall.medianMs),
-		m.overall.costPerPass !== null ? `$${m.overall.costPerPass.toFixed(2)}` : '--',
-		m.strengths
-			.slice(0, 2)
-			.map((s) => `${s.bucketShort} (${s.score})`)
-			.join(', ') || '--',
-		m.weaknesses
-			.slice(0, 2)
-			.map((w) => `${w.bucketShort} (${w.score})`)
-			.join(', ') || '--',
-	]);
+	const rows = report.byModel.map((m) => {
+		const inProgressCount = m.overall.inProgressCount ?? 0;
+		const isInProgressOnly = m.overall.n === 0 && inProgressCount > 0;
+		const runsCell = isInProgressOnly
+			? `LIVE (${inProgressCount} active)`
+			: inProgressCount > 0
+				? `${m.overall.n} (+${inProgressCount} active)`
+				: String(m.overall.n);
+		const passCell = isInProgressOnly
+			? 'in progress'
+			: `${Math.round(m.overall.passRate)}% (${m.overall.passes}/${m.overall.n})`;
+		return [
+			m.key,
+			runsCell,
+			passCell,
+			formatModelSpeedMs(m.overall.medianMs),
+			m.overall.costPerPass !== null ? `$${m.overall.costPerPass.toFixed(2)}` : '--',
+			m.strengths
+				.slice(0, 2)
+				.map((s) => `${s.bucketShort} (${s.score})`)
+				.join(', ') || '--',
+			m.weaknesses
+				.slice(0, 2)
+				.map((w) => `${w.bucketShort} (${w.score})`)
+				.join(', ') || '--',
+		];
+	});
 
 	console.log(
 		formatTextTable(

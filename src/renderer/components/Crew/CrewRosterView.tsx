@@ -10,7 +10,7 @@
  *   and inline Dossier drill-down (`CrewDossierView`).
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
 	Grid3X3,
 	LayoutGrid,
@@ -151,9 +151,27 @@ export function CrewRosterView({
 	);
 	const [chemistryLoading, setChemistryLoading] = useState(false);
 
+	const mountedRef = useRef(true);
+	const quadrantReqSeqRef = useRef(0);
+	const chemistryReqSeqRef = useRef(0);
+
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+			quadrantReqSeqRef.current += 1;
+			chemistryReqSeqRef.current += 1;
+		};
+	}, []);
+
+	useEffect(() => {
+		setAnalyticsScope(storeWorkspaceScope);
+	}, [storeWorkspaceScope]);
+
 	const fetchQuadrant = useCallback(async () => {
 		const bridge = typeof window !== 'undefined' ? window.maestro?.crew : null;
 		if (!bridge?.getEfficiencyQuadrant) return;
+		const reqSeq = ++quadrantReqSeqRef.current;
 		setQuadrantLoading(true);
 		try {
 			const res = await bridge.getEfficiencyQuadrant({
@@ -163,17 +181,21 @@ export function CrewRosterView({
 				horizon: analyticsHorizon,
 				sanitized: sanitizedShareMode,
 			});
+			if (!mountedRef.current || reqSeq !== quadrantReqSeqRef.current) return;
 			setQuadrantReport(res);
 		} catch {
 			// Keep prior report cleanly on error
 		} finally {
-			setQuadrantLoading(false);
+			if (mountedRef.current && reqSeq === quadrantReqSeqRef.current) {
+				setQuadrantLoading(false);
+			}
 		}
 	}, [analyticsHorizon, analyticsScope, sanitizedShareMode, storeWorkspaceHash]);
 
 	const fetchChemistry = useCallback(async () => {
 		const bridge = typeof window !== 'undefined' ? window.maestro?.crew : null;
 		if (!bridge?.getChemistryMatrix) return;
+		const reqSeq = ++chemistryReqSeqRef.current;
 		setChemistryLoading(true);
 		try {
 			const res = await bridge.getChemistryMatrix({
@@ -183,24 +205,37 @@ export function CrewRosterView({
 				horizon: analyticsHorizon,
 				sanitized: sanitizedShareMode,
 			});
+			if (!mountedRef.current || reqSeq !== chemistryReqSeqRef.current) return;
 			setChemistryReport(res);
 		} catch {
 			// Keep prior report cleanly on error
 		} finally {
-			setChemistryLoading(false);
+			if (mountedRef.current && reqSeq === chemistryReqSeqRef.current) {
+				setChemistryLoading(false);
+			}
 		}
 	}, [analyticsHorizon, analyticsScope, sanitizedShareMode, storeWorkspaceHash]);
 
 	useEffect(() => {
 		if (subTab === 'quadrant' && !initialQuadrantReport) {
 			void fetchQuadrant();
+			return () => {
+				quadrantReqSeqRef.current += 1;
+				setQuadrantLoading(false);
+			};
 		}
+		return undefined;
 	}, [subTab, fetchQuadrant, initialQuadrantReport]);
 
 	useEffect(() => {
 		if (subTab === 'chemistry' && !initialChemistryReport) {
 			void fetchChemistry();
+			return () => {
+				chemistryReqSeqRef.current += 1;
+				setChemistryLoading(false);
+			};
 		}
+		return undefined;
 	}, [subTab, fetchChemistry, initialChemistryReport]);
 
 	const handleSendPairToWatercooler = useCallback(

@@ -28,18 +28,17 @@ import {
 	transparentize,
 } from '../../../shared/colorContrast';
 import { getElevatedSurfaceColors } from '../../utils/elevatedSurface';
-import { getCrewPersonaTokens, getCrewSemanticColor, sanitizeBoardDisplayText } from './crewTheme';
+import {
+	getCrewPersonaTokens,
+	getCrewSemanticColor,
+	sanitizeBoardDisplayText,
+	truncateSvgLabel,
+} from './crewTheme';
 import type { CrewChoreographyParticipant, CrewChoreographySlice } from './crewChoreography';
 import type { CrewStageCanvasProps, CrewStageTooltipContent } from './CrewChoreographyStage';
 
 const VIEWBOX_W = 1080;
 const VIEWBOX_H = 356;
-
-function truncateSvgLabel(raw: string, maxChars: number): string {
-	const clean = sanitizeBoardDisplayText(raw);
-	if (clean.length <= maxChars) return clean;
-	return `${clean.slice(0, Math.max(1, maxChars - 3)).trimEnd()}...`;
-}
 
 function getSliceBadgeMeta(
 	slice: CrewChoreographySlice | null,
@@ -155,8 +154,10 @@ export function CrewStageAtelier({
 
 	// Identify Coordinator, Verifier, Huddle specialists, and Drafting Desk specialists
 	const coordinator =
+		model.allParticipants.find((p) => p.isCoordinator && p.personaId === 'headhoncho') ??
 		model.allParticipants.find((p) => p.isCoordinator) ??
 		model.allParticipants.find((p) => p.personaId === 'headhoncho') ??
+		model.allParticipants.find((p) => !p.isVerifier) ??
 		model.participants[0] ??
 		null;
 	const coordKey = coordinator?.personaId ?? coordinator?.id ?? 'headhoncho';

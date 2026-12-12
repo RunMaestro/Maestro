@@ -3,7 +3,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { mockTheme } from '../../../helpers/mockTheme';
 import { MODAL_PRIORITIES } from '../../../../renderer/constants/modalPriorities';
 import { DEFAULT_SHORTCUTS } from '../../../../renderer/constants/shortcuts';
@@ -207,5 +207,75 @@ describe('Crew Three-Ways-In / Two-Ways-Out & Encore Gating (CP-05-04)', () => {
 		expect(crewSection?.settingIds).toContain('encore-crew');
 		expect(crewSection?.settingIds).toContain('encore-crew-setup');
 		expect(crewSection?.settingIds).toContain('encore-crew-chaos-drill');
+	});
+
+	it('bootstraps Crew settings, status, and meter once on startup in SidebarActions when crew is enabled', async () => {
+		const origLoadSettings = useCrewStore.getInitialState().loadSettings;
+		const origLoadStatus = useCrewStore.getInitialState().loadStatus;
+		const origLoadMeter = useCrewStore.getInitialState().loadMeter;
+
+		const loadSettingsMock = vi.fn().mockImplementation(async () => {
+			useCrewStore.setState({
+				settings: {
+					configDirOverride: null,
+					workspaceScope: 'current',
+					defaultBanterLevel: 'playful',
+					defaultWindowMode: 'rolling',
+					spotlightAiPolishEnabled: false,
+					spotlightProvider: 'auto',
+					showLiveStatusBarChip: true,
+					powerUserMode: false,
+					customDraftDirectiveTemplate: null,
+					localInference: {
+						enabled: false,
+						protocol: 'ollama',
+						endpoint: 'http://127.0.0.1:11434',
+						model: '',
+					},
+				},
+			});
+		});
+		const loadStatusMock = vi.fn().mockResolvedValue(null);
+		const loadMeterMock = vi.fn().mockResolvedValue(null);
+
+		try {
+			useCrewStore.setState({
+				settings: null,
+				status: null,
+				meterSnapshot: null,
+				loadSettings: loadSettingsMock,
+				loadStatus: loadStatusMock,
+				loadMeter: loadMeterMock,
+			});
+			useSettingsStore.setState((prev) => ({
+				encoreFeatures: { ...prev.encoreFeatures, crew: true },
+			}));
+
+			render(
+				<SidebarActions
+					theme={mockTheme}
+					leftSidebarOpen={true}
+					hasNoSessions={false}
+					shortcuts={DEFAULT_SHORTCUTS}
+					showUnreadAgentsOnly={false}
+					hasUnreadAgents={false}
+					sidebarWidth={340}
+					addNewSession={vi.fn()}
+					toggleShowUnreadAgentsOnly={vi.fn()}
+				/>
+			);
+
+			await waitFor(() => {
+				expect(loadSettingsMock).toHaveBeenCalledTimes(1);
+				expect(loadStatusMock).toHaveBeenCalledTimes(1);
+				expect(loadMeterMock).toHaveBeenCalledTimes(1);
+			});
+		} finally {
+			useCrewStore.setState({
+				loadSettings: origLoadSettings,
+				loadStatus: origLoadStatus,
+				loadMeter: origLoadMeter,
+			});
+		}
 	});
 });

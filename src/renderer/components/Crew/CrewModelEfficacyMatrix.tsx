@@ -118,6 +118,16 @@ export function formatMatrixMetricCell(
 		return { primary: '·', sub: '', tone: 'neutral', warn: false, timeoutGuarded: false };
 	}
 
+	if (cell.n === 0 && (cell.inProgressCount ?? 0) > 0) {
+		return {
+			primary: 'LIVE',
+			sub: `${cell.inProgressCount} active`,
+			tone: 'neutral',
+			warn: false,
+			timeoutGuarded: false,
+		};
+	}
+
 	let primary = '';
 	let sub = `n=${cell.n}`;
 	let tone: CellTone = 'neutral';
@@ -264,9 +274,12 @@ export function CrewModelEfficacyMatrix({
 			cell: CrewModelWorkCell,
 			isSelected: boolean
 		): { style: CSSProperties; metaColor: string; warnColor: string; crownColor: string } => {
-			const borderStyle = getConfidenceBorderStyle(cell.confidenceTier);
+			const isInProgressOnly = cell.n === 0 && (cell.inProgressCount ?? 0) > 0;
+			const borderStyle = isInProgressOnly
+				? 'dashed'
+				: getConfidenceBorderStyle(cell.confidenceTier);
 			let bg = theme.colors.bgMain;
-			let borderColor = theme.colors.border;
+			let borderColor = isInProgressOnly ? accentColor : theme.colors.border;
 
 			if (colorBlindMode) {
 				if (tone === 'high') {
@@ -634,7 +647,10 @@ export function CrewModelEfficacyMatrix({
 															className="text-3xs truncate"
 															style={{ color: theme.colors.textDim }}
 														>
-															{sanitizeBoardDisplayText(model.provider)} · n={model.overall.n}
+															{sanitizeBoardDisplayText(model.provider)} ·{' '}
+															{model.overall.n === 0 && (model.overall.inProgressCount ?? 0) > 0
+																? `${model.overall.inProgressCount} active`
+																: `n=${model.overall.n}${(model.overall.inProgressCount ?? 0) > 0 ? ` · ${model.overall.inProgressCount} active` : ''}`}
 														</div>
 													</div>
 												</div>
@@ -749,7 +765,7 @@ export function CrewModelEfficacyMatrix({
 													onClick={() => onSelectCell(model.key, 'ALL')}
 													className="relative w-full min-h-[44px] min-w-[76px] rounded px-1.5 py-1 flex flex-col items-center justify-center gap-0.5 cursor-pointer motion-safe:transition-opacity hover:opacity-95 focus-visible:outline-2 focus-visible:outline-offset-2"
 													style={overallVisual.style}
-													aria-label={`${model.key} overall: ${overallDisp.primary}, n=${model.overall.n}`}
+													aria-label={`${model.key} overall: ${overallDisp.primary}, ${model.overall.n === 0 && (model.overall.inProgressCount ?? 0) > 0 ? overallDisp.sub : `n=${model.overall.n}`}`}
 													data-testid={`crew-models-matrix-cell-${model.key}-ALL`}
 													data-confidence={model.overall.confidenceTier}
 													data-tone={overallDisp.tone}
@@ -771,7 +787,9 @@ export function CrewModelEfficacyMatrix({
 														className="text-3xs leading-tight"
 														style={{ color: overallVisual.metaColor }}
 													>
-														n={model.overall.n}
+														{model.overall.n === 0 && (model.overall.inProgressCount ?? 0) > 0
+															? overallDisp.sub
+															: `n=${model.overall.n}`}
 													</span>
 												</button>
 											</td>
@@ -802,7 +820,13 @@ export function CrewModelEfficacyMatrix({
 															>
 																@{sanitizeBoardDisplayText(vb.modelVersion)}
 															</span>{' '}
-															<span className="text-3xs">(n={vb.overall.n})</span>
+															<span className="text-3xs">
+																(
+																{vb.overall.n === 0 && (vb.overall.inProgressCount ?? 0) > 0
+																	? `${vb.overall.inProgressCount} active`
+																	: `n=${vb.overall.n}`}
+																)
+															</span>
 														</th>
 														{visibleBuckets.map((bucket) => {
 															const isTail = isTailBucket(bucket, report.lens);
@@ -851,13 +875,24 @@ export function CrewModelEfficacyMatrix({
 																		className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-3xs font-semibold tabular-nums"
 																		style={{
 																			backgroundColor: theme.colors.bgMain,
-																			borderColor: badgeBorder,
-																			borderStyle: getConfidenceBorderStyle(vCell.confidenceTier),
-																			color: badgeColor,
+																			borderColor:
+																				vCell.n === 0 && (vCell.inProgressCount ?? 0) > 0
+																					? accentColor
+																					: badgeBorder,
+																			borderStyle:
+																				vCell.n === 0 && (vCell.inProgressCount ?? 0) > 0
+																					? 'dashed'
+																					: getConfidenceBorderStyle(vCell.confidenceTier),
+																			color:
+																				vCell.n === 0 && (vCell.inProgressCount ?? 0) > 0
+																					? accentText
+																					: badgeColor,
 																		}}
 																		data-tone={vDisp.tone}
 																	>
-																		{vDisp.primary} (n={vCell.n})
+																		{vCell.n === 0 && (vCell.inProgressCount ?? 0) > 0
+																			? `${vDisp.primary} (${vDisp.sub})`
+																			: `${vDisp.primary} (n=${vCell.n})`}
 																	</span>
 																</td>
 															);
@@ -1017,15 +1052,19 @@ export function CrewModelEfficacyMatrix({
 							{tableRows.map(({ model, bucket, cell }) => {
 								const isSelected =
 									selectedCell?.modelKey === model.key && selectedCell?.bucketId === bucket.id;
+								const activeCount = cell.inProgressCount ?? 0;
+								const isInProgressOnly = cell.n === 0 && activeCount > 0;
 								const checkDisp = formatMatrixMetricCell(cell, 'checkScore');
-								const confColor =
-									cell.confidenceTier === 'ranked'
+								const confColor = isInProgressOnly
+									? accentText
+									: cell.confidenceTier === 'ranked'
 										? successText
 										: cell.confidenceTier === 'developing'
 											? warningText
 											: theme.colors.textDim;
-								const confBorder =
-									cell.confidenceTier === 'ranked'
+								const confBorder = isInProgressOnly
+									? accentColor
+									: cell.confidenceTier === 'ranked'
 										? successColor
 										: cell.confidenceTier === 'developing'
 											? warningColor
@@ -1044,7 +1083,11 @@ export function CrewModelEfficacyMatrix({
 											borderBottom: `1px solid ${theme.colors.border}`,
 											color: theme.colors.textMain,
 										}}
-										aria-label={`${model.key} on ${bucket.label}: ${Math.round(cell.passRate)}% verified pass across ${cell.n} runs. Open evidence drawer.`}
+										aria-label={
+											isInProgressOnly
+												? `${model.key} on ${bucket.label}: In progress (${activeCount} active). Open evidence drawer.`
+												: `${model.key} on ${bucket.label}: ${Math.round(cell.passRate)}% verified pass across ${cell.n} runs. Open evidence drawer.`
+										}
 										data-testid={`crew-models-matrix-tablerow-${model.key}-${bucket.id}`}
 									>
 										<td className="p-2 font-semibold">
@@ -1059,25 +1102,39 @@ export function CrewModelEfficacyMatrix({
 											</span>
 										</td>
 										<td className="p-2">{sanitizeBoardDisplayText(bucket.short)}</td>
-										<td className="p-2 text-right">{cell.n}</td>
+										<td className="p-2 text-right">
+											{isInProgressOnly ? `${activeCount} active` : cell.n}
+										</td>
 										<td className="p-2 text-right font-semibold">
-											{cell.n <= 2
-												? `${cell.passes}/${cell.n}`
-												: `${Math.round(cell.passRate)}% (${cell.passes}/${cell.n})`}
-											{cell.timeouts > 0 && (
-												<span
-													className="ml-1 inline-flex items-center rounded-full border px-1.5 py-0.5 text-3xs font-semibold"
-													style={{
-														backgroundColor: transparentize(errorColor, theme.colors.bgMain, 0.14),
-														borderColor: errorColor,
-														color: errorText,
-													}}
-												>
-													{cell.timeouts} TO
-												</span>
+											{isInProgressOnly ? (
+												<span style={{ color: accentText }}>LIVE · In progress</span>
+											) : (
+												<>
+													{cell.n <= 2
+														? `${cell.passes}/${cell.n}`
+														: `${Math.round(cell.passRate)}% (${cell.passes}/${cell.n})`}
+													{cell.timeouts > 0 && (
+														<span
+															className="ml-1 inline-flex items-center rounded-full border px-1.5 py-0.5 text-3xs font-semibold"
+															style={{
+																backgroundColor: transparentize(
+																	errorColor,
+																	theme.colors.bgMain,
+																	0.14
+																),
+																borderColor: errorColor,
+																color: errorText,
+															}}
+														>
+															{cell.timeouts} TO
+														</span>
+													)}
+												</>
 											)}
 										</td>
-										<td className="p-2 text-right">{Math.round(cell.firstPassRate)}%</td>
+										<td className="p-2 text-right">
+											{isInProgressOnly ? 'In progress' : `${Math.round(cell.firstPassRate)}%`}
+										</td>
 										<td className="p-2 text-right">{formatModelSpeed(cell.medianMs)}</td>
 										<td className="p-2 text-right">
 											{cell.costPerPass !== null ? formatModelCost(cell.costPerPass) : '--'}
@@ -1102,13 +1159,15 @@ export function CrewModelEfficacyMatrix({
 											<span
 												className="inline-flex items-center rounded-full border px-1.5 py-0.5 text-3xs font-semibold"
 												style={{
-													backgroundColor: theme.colors.bgSidebar,
+													backgroundColor: isInProgressOnly ? accentTint : theme.colors.bgSidebar,
 													borderColor: confBorder,
-													borderStyle: getConfidenceBorderStyle(cell.confidenceTier),
+													borderStyle: isInProgressOnly
+														? 'dashed'
+														: getConfidenceBorderStyle(cell.confidenceTier),
 													color: confColor,
 												}}
 											>
-												{formatConfidenceLabel(cell.n)}
+												{isInProgressOnly ? 'Active' : formatConfidenceLabel(cell.n)}
 											</span>
 										</td>
 									</tr>

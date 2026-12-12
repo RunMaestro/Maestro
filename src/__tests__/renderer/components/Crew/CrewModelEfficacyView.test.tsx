@@ -1295,4 +1295,357 @@ describe('CrewModelEfficacyView', () => {
 			);
 		}
 	});
+
+	it('renders in_progress-only models honestly across Radar, Work Type Tracks, Scoped Pareto Scatter, Matrix, Evidence Drawer, and Orchestration without 0/0 pass or false red failures', () => {
+		const runs: CrewModelRunRecord[] = [
+			// Settled baseline models so fleet averages, tracks, and Pareto frontier are populated
+			makeRun({
+				runId: 'settled-1',
+				modelId: 'claude-sonnet-4-6',
+				provider: 'anthropic',
+				workDomain: 'software-dev',
+				taskType: 'single-slice-bugfix',
+				topology: 'single-freehand',
+				promptWeight: 'lean',
+				sliceCount: 1,
+				wallClockMs: 70_000,
+				costUsd: 0.24,
+			}),
+			makeRun({
+				runId: 'settled-2',
+				modelId: 'claude-sonnet-4-6',
+				provider: 'anthropic',
+				workDomain: 'security',
+				taskType: 'security-audit',
+				topology: 'single-freehand',
+				promptWeight: 'lean',
+				sliceCount: 1,
+				wallClockMs: 85_000,
+				costUsd: 0.3,
+			}),
+			makeRun({
+				runId: 'settled-3',
+				modelId: 'gpt-5-codex',
+				modelFamily: 'gpt-5',
+				modelVersion: '5.4',
+				provider: 'openai',
+				harness: 'codex',
+				workDomain: 'software-dev',
+				taskType: 'single-slice-bugfix',
+				topology: 'single-freehand',
+				promptWeight: 'lean',
+				sliceCount: 1,
+				wallClockMs: 52_000,
+				costUsd: 0.18,
+			}),
+			makeRun({
+				runId: 'settled-4',
+				modelId: 'gemini-4-antigravity',
+				modelFamily: 'gemini-4',
+				modelVersion: '4',
+				provider: 'google',
+				harness: 'antigravity',
+				workDomain: 'ui-ux',
+				taskType: 'ux-polish',
+				topology: 'single-freehand',
+				promptWeight: 'lean',
+				sliceCount: 1,
+				wallClockMs: 60_000,
+				costUsd: 0.12,
+			}),
+			// In-progress-only model: n=0, inProgressCount=2, medianMs=12000, pricedCount=1, 2 version tags
+			makeRun({
+				runId: 'live-only-1',
+				modelId: 'live-only-model',
+				modelFamily: 'live-only',
+				modelVersion: '1.0',
+				provider: 'openai',
+				harness: 'codex',
+				workDomain: 'software-dev',
+				taskType: 'single-slice-bugfix',
+				topology: 'single-freehand',
+				promptWeight: 'lean',
+				sliceCount: 1,
+				success: false,
+				firstPass: false,
+				outcome: 'in_progress',
+				score: 0,
+				vvu: 0,
+				wallClockMs: 12_000,
+				costUsd: 0.15,
+				pricingKnown: true,
+				runSource: 'live_session',
+				notes: 'Actively running live slice 1',
+			}),
+			makeRun({
+				runId: 'live-only-2',
+				modelId: 'live-only-model',
+				modelFamily: 'live-only',
+				modelVersion: '1.1',
+				provider: 'openai',
+				harness: 'codex',
+				workDomain: 'software-dev',
+				taskType: 'single-slice-bugfix',
+				topology: 'single-freehand',
+				promptWeight: 'lean',
+				sliceCount: 1,
+				success: false,
+				firstPass: false,
+				outcome: 'in_progress',
+				score: 0,
+				vvu: 0,
+				wallClockMs: 12_000,
+				costUsd: 0,
+				pricingKnown: false,
+				runSource: 'live_flashmob',
+				notes: 'Actively running live slice 2',
+			}),
+			// Second in-progress-only cell with pricedCount=0 to verify N/A guard in drawer
+			makeRun({
+				runId: 'live-unpriced-1',
+				modelId: 'live-only-model',
+				modelFamily: 'live-only',
+				modelVersion: '1.1',
+				provider: 'openai',
+				harness: 'codex',
+				workDomain: 'research',
+				taskType: 'research',
+				topology: 'flashmob-lean',
+				promptWeight: 'guided',
+				sliceCount: 3,
+				success: false,
+				firstPass: false,
+				outcome: 'in_progress',
+				score: 0,
+				vvu: 0,
+				wallClockMs: 15_000,
+				costUsd: 0,
+				pricingKnown: false,
+				runSource: 'live_flashmob',
+				notes: 'Active unpriced research run',
+			}),
+		];
+
+		const report = computeModelEfficacyReport({
+			runs,
+			horizon: 'all',
+			lens: 'domain',
+			groupVersions: true,
+			workspaceScope: 'all',
+			dataSource: 'sqlite',
+			nowMs: Date.parse('2026-12-10T12:00:00.000Z'),
+		});
+
+		// Sanity-check engine output for live-only-model||software-dev
+		const liveDevCell = report.cells['live-only-model||software-dev'];
+		expect(liveDevCell).toBeTruthy();
+		expect(liveDevCell.n).toBe(0);
+		expect(liveDevCell.inProgressCount).toBe(2);
+		expect(liveDevCell.medianMs).toBe(12_000);
+		expect(liveDevCell.pricedCount).toBe(1);
+
+		// 1. Radar + Diverging Bar + Capability Cards + Spark Profile
+		useCrewStore.setState({ modelEfficacy: report, modelEfficacySubView: 'profiles' });
+		const { unmount } = render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+
+		const liveCard = screen.getByTestId('crew-models-capability-card-live-only-model');
+		expect(liveCard.textContent).toContain('LIVE · 3 active');
+		expect(liveCard.textContent).toContain('3 active');
+		expect(liveCard.textContent).not.toContain('0 idx');
+		expect(liveCard.textContent).not.toContain('n=0');
+		expect(liveCard.textContent).toContain('Awaiting settled runs');
+
+		const liveSpark = screen.getByTestId('crew-models-spark-profile-live-only-model');
+		expect(liveSpark.querySelectorAll('[data-spark-state="in-progress"]').length).toBe(2);
+		expect(liveSpark.querySelectorAll('[data-spark-state="filled"]').length).toBe(0);
+
+		// Focus live-only-model to inspect Diverging Bar Chart & Radar vertex
+		fireEvent.click(liveCard);
+		const divergingPanel = screen.getByTestId('crew-models-diverging-panel');
+		expect(divergingPanel.getAttribute('data-focused-model')).toBe('live-only-model');
+		expect(screen.getByTestId('crew-models-diverging-all-runs-btn').textContent).toBe(
+			'3 Active Runs'
+		);
+		expect(divergingPanel.textContent).toContain('Awaiting settled runs');
+		expect(divergingPanel.textContent).not.toContain('No major weak spots in tested work types');
+		expect(divergingPanel.textContent).not.toContain('0/0 pass');
+		expect(divergingPanel.textContent).not.toContain('n=0');
+
+		const devDivergingRow = screen.getByTestId('crew-models-diverging-row-software-dev');
+		expect(devDivergingRow.getAttribute('data-direction')).toBe('in-progress');
+		expect(devDivergingRow.textContent).toContain('In progress (2 active)');
+		expect(devDivergingRow.textContent).toContain('LIVE');
+		expect(screen.queryByTestId('crew-models-diverging-bar-software-dev')).toBeNull();
+
+		const radarVertex = screen.getByTestId('crew-models-radar-vertex-live-only-model-software-dev');
+		expect(radarVertex.getAttribute('data-vertex-state')).toBe('in-progress');
+		expect(radarVertex.getAttribute('aria-label')).toContain('In progress (2 active)');
+		unmount();
+
+		// 2. By Work Type Tracks (no x=0 dot, no ! Caution, neutral In progress chip strip)
+		useCrewStore.setState({ modelEfficacy: report, modelEfficacySubView: 'worktypes' });
+		const wt = render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+
+		expect(screen.queryByTestId('crew-models-track-dot-live-only-model-software-dev')).toBeNull();
+		const devCaution = screen.queryByTestId('crew-models-track-caution-software-dev');
+		expect(devCaution?.textContent ?? '').not.toContain('live-only-model');
+		expect(screen.getByTestId('crew-models-subview-panel-worktypes').textContent).not.toContain(
+			'0/0 pass'
+		);
+		const inProgressStrip = screen.getByTestId('crew-models-worktracks-inprogress-strip');
+		const liveChip = within(inProgressStrip).getByTestId(
+			'crew-models-worktracks-inprogress-live-only-model-software-dev'
+		);
+		expect(liveChip.textContent).toContain('In progress (2 active)');
+		wt.unmount();
+
+		// 3. Scoped Pareto Scatter (quarantined to bench on costPerPass AND medianSpeed, LIVE in table)
+		useCrewStore.setState({
+			modelEfficacy: report,
+			modelEfficacySubView: 'efficiency',
+			modelEfficacyBucketFilter: 'software-dev',
+		});
+		const pareto = render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+
+		// costPerPass (default): bench reason is In progress (2 active), never No verified pass (0/0)
+		expect(screen.queryByTestId('crew-models-pareto-point-live-only-model')).toBeNull();
+		const benchCost = screen.getByTestId('crew-models-pareto-bench-item-live-only-model');
+		expect(benchCost.textContent).toContain('In progress (2 active)');
+		expect(benchCost.textContent).toContain('2 active');
+		expect(benchCost.textContent).not.toContain('No verified pass (0/0)');
+		expect(benchCost.textContent).not.toContain('n=0');
+
+		// Switch X-axis to medianSpeed: active-only model MUST stay quarantined in bench (NOT plotted at Y=0%)
+		fireEvent.click(screen.getByTestId('crew-models-pareto-xaxis-medianSpeed'));
+		expect(screen.queryByTestId('crew-models-pareto-point-live-only-model')).toBeNull();
+		const benchSpeed = screen.getByTestId('crew-models-pareto-bench-item-live-only-model');
+		expect(benchSpeed.textContent).toContain('In progress (2 active)');
+
+		// Switch Pareto to Table mode: displays LIVE and 2 active instead of 0% and 0
+		fireEvent.click(screen.getByTestId('crew-models-pareto-mode-table'));
+		const paretoRow = screen.getByTestId('crew-models-pareto-tablerow-live-only-model');
+		expect(paretoRow.textContent).toContain('LIVE');
+		expect(paretoRow.textContent).toContain('2 active');
+		expect(paretoRow.textContent).not.toContain('0%');
+		pareto.unmount();
+
+		// 4. Matrix (Heatmap + Version Sub-rows + Table) + 5. Evidence Drawer
+		useCrewStore.setState({
+			modelEfficacy: report,
+			modelEfficacySubView: 'matrix',
+			modelEfficacyBucketFilter: 'all',
+			modelEfficacyDrawer: null,
+		});
+		const matrix = render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+
+		const liveMatrixRow = screen.getByTestId('crew-models-matrix-row-live-only-model');
+		expect(liveMatrixRow.textContent).toContain('3 active');
+		expect(liveMatrixRow.textContent).not.toContain('n=0');
+
+		const liveOverallCell = screen.getByTestId('crew-models-matrix-cell-live-only-model-ALL');
+		expect(liveOverallCell.textContent).toContain('LIVE');
+		expect(liveOverallCell.textContent).toContain('3 active');
+		expect(liveOverallCell.getAttribute('aria-label')).toContain('3 active');
+
+		// Expand version sub-rows
+		fireEvent.click(screen.getByTestId('crew-models-matrix-expand-live-only-model'));
+		const subRow1 = screen.getByTestId('crew-models-matrix-subrow-live-only-model-1.0');
+		expect(subRow1.textContent).toContain('1 active');
+		expect(subRow1.textContent).toContain('LIVE (1 active)');
+		expect(subRow1.textContent).not.toContain('n=0');
+
+		// Open Evidence Drawer for live-only-model||software-dev (pricedCount=1, n=0)
+		fireEvent.click(screen.getByTestId('crew-models-matrix-cell-live-only-model-software-dev'));
+		const drawer = screen.getByTestId('crew-models-evidence-drawer');
+		expect(drawer.textContent).toContain('In progress (2 active)');
+		expect(drawer.textContent).toContain('Pending verification');
+		expect(drawer.textContent).toContain('1 active priced');
+		expect(drawer.textContent).not.toContain('0% [0..0%]');
+		expect(drawer.textContent).not.toContain('0 / 100');
+		expect(drawer.textContent).not.toContain('0/0 priced');
+		expect(drawer.textContent).not.toContain('1/0 priced');
+		expect(drawer.textContent).not.toContain('Score: 0%');
+
+		// Open Evidence Drawer for live-only-model||research (pricedCount=0, n=0) -> N/A
+		fireEvent.click(screen.getByTestId('crew-models-matrix-cell-live-only-model-research'));
+		const costCard = screen.getByTestId('crew-models-cost-per-pass');
+		expect(costCard.textContent).toContain('N/A');
+		expect(costCard.textContent).not.toContain('0/0 priced');
+
+		// Switch Matrix to Table mode
+		fireEvent.click(screen.getByTestId('crew-models-matrix-mode-table'));
+		const matrixTableRow = screen.getByTestId(
+			'crew-models-matrix-tablerow-live-only-model-software-dev'
+		);
+		expect(matrixTableRow.getAttribute('aria-label')).toContain('In progress (2 active)');
+		expect(matrixTableRow.textContent).toContain('2 active');
+		expect(matrixTableRow.textContent).toContain('LIVE');
+		expect(matrixTableRow.textContent).toContain('In progress');
+		expect(matrixTableRow.textContent).toContain('Active');
+		expect(matrixTableRow.textContent).not.toContain('0/0');
+		matrix.unmount();
+
+		// 6. Orchestration & Pairings (Topology dumbbell, Prompt Weight dumbbell, Slice-Size bars)
+		// Verify both engine-computed report AND direct n=0/inProgressCount>0 cells in topology/slice slots
+		const opsReport: CrewModelEfficacyReport = {
+			...report,
+			topologyComparisons: report.topologyComparisons.map((tc) =>
+				tc.modelKey === 'live-only-model'
+					? {
+							...tc,
+							singleFreehand: liveDevCell,
+							promptLean: liveDevCell,
+						}
+					: tc
+			),
+			sliceDegradation: report.sliceDegradation.map((sd) =>
+				sd.modelKey === 'live-only-model'
+					? {
+							...sd,
+							bucket1to2: liveDevCell,
+						}
+					: sd
+			),
+		};
+
+		useCrewStore.setState({
+			modelEfficacy: opsReport,
+			modelEfficacySubView: 'ops',
+			modelEfficacyDrawer: null,
+		});
+		const ops = render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+
+		expect(screen.queryByTestId('crew-models-dumbbell-pt-live-only-model-single')).toBeNull();
+		const topoInProgress = screen.getByTestId('crew-models-dumbbell-inprogress-live-only-model');
+		expect(topoInProgress.textContent).toContain('In progress (2 active)');
+
+		fireEvent.click(screen.getByTestId('crew-models-shootout-mode-promptWeight'));
+		expect(screen.queryByTestId('crew-models-dumbbell-pt-live-only-model-lean')).toBeNull();
+		expect(
+			screen.getByTestId('crew-models-dumbbell-inprogress-live-only-model').textContent
+		).toContain('In progress (2 active)');
+
+		const sliceRow = screen.getByTestId('crew-models-slice-row-live-only-model');
+		expect(sliceRow.textContent).toContain('In progress');
+		expect(sliceRow.textContent).toContain('2 active');
+		expect(sliceRow.textContent).not.toContain('0%');
+		expect(sliceRow.textContent).not.toContain('n=0');
+		ops.unmount();
+
+		// Also verify engine-computed report (where topology/slice slots are null for active-only models)
+		useCrewStore.setState({
+			modelEfficacy: report,
+			modelEfficacySubView: 'ops',
+			modelEfficacyDrawer: null,
+		});
+		const opsEngine = render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+		expect(screen.queryByTestId('crew-models-dumbbell-pt-live-only-model-single')).toBeNull();
+		expect(
+			screen.getByTestId('crew-models-dumbbell-inprogress-live-only-model').textContent
+		).toContain('In progress (3 active)');
+		const engineSliceRow = screen.getByTestId('crew-models-slice-row-live-only-model');
+		expect(engineSliceRow.textContent).not.toContain('0%');
+		expect(engineSliceRow.textContent).not.toContain('n=0');
+		opsEngine.unmount();
+	});
 });

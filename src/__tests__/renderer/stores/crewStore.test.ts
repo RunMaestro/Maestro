@@ -1176,4 +1176,266 @@ describe('crewStore', () => {
 		expect(useCrewStore.getState().modelEfficacyError).toBe('disk readonly');
 		expect(useCrewStore.getState().modelProfileSaving).toBe(false);
 	});
+
+	it('refreshes Model Efficacy on live state deltas when activeTab=models and not paused', () => {
+		const { bridge } = createMockCrewBridge();
+		(window as unknown as { maestro: { crew: typeof bridge } }).maestro = { crew: bridge };
+
+		useCrewStore.setState({
+			activeTab: 'models',
+			visibilityPaused: false,
+			sampleRunActive: false,
+			atStep: null,
+			selectedPersonaId: 'neckbeard',
+		});
+
+		bridge.getModelEfficacy.mockClear();
+		useCrewStore.getState().handleStateDelta({
+			revision: 1,
+			timestampMs: 1000,
+			kind: 'task_updated',
+		});
+		expect(bridge.getModelEfficacy).toHaveBeenCalledTimes(1);
+
+		bridge.getModelEfficacy.mockClear();
+		useCrewStore.getState().handleStateDelta({
+			revision: 2,
+			timestampMs: 2000,
+			kind: 'graph_updated',
+		});
+		expect(bridge.getModelEfficacy).toHaveBeenCalledTimes(1);
+
+		bridge.getModelEfficacy.mockClear();
+		useCrewStore.getState().handleStateDelta({
+			revision: 3,
+			timestampMs: 3000,
+			kind: 'dossier_invalidated',
+			personaId: 'neckbeard',
+		});
+		expect(bridge.getModelEfficacy).toHaveBeenCalledTimes(1);
+
+		// Does not refresh when visibilityPaused is true
+		bridge.getModelEfficacy.mockClear();
+		useCrewStore.setState({ visibilityPaused: true });
+		useCrewStore.getState().handleStateDelta({
+			revision: 4,
+			timestampMs: 4000,
+			kind: 'task_updated',
+		});
+		expect(bridge.getModelEfficacy).not.toHaveBeenCalled();
+
+		// Does not refresh Model Efficacy when on another tab
+		bridge.getModelEfficacy.mockClear();
+		useCrewStore.setState({ visibilityPaused: false, activeTab: 'stage' });
+		useCrewStore.getState().handleStateDelta({
+			revision: 5,
+			timestampMs: 5000,
+			kind: 'task_updated',
+		});
+		expect(bridge.getModelEfficacy).not.toHaveBeenCalled();
+	});
+
+	it('resets stranded dossierLoading and modelEfficacyLoading when workspace scope/hash invalidates in-flight requests', async () => {
+		const { bridge } = createMockCrewBridge();
+		(window as unknown as { maestro: { crew: typeof bridge } }).maestro = { crew: bridge };
+
+		let resolveDossier!: (d: CrewDossier) => void;
+		let resolveEfficacy!: (r: CrewModelEfficacyReport) => void;
+		bridge.getDossier.mockImplementationOnce(
+			() =>
+				new Promise<CrewDossier>((r) => {
+					resolveDossier = r;
+				})
+		);
+		bridge.getModelEfficacy.mockImplementationOnce(
+			() =>
+				new Promise<CrewModelEfficacyReport>((r) => {
+					resolveEfficacy = r;
+				})
+		);
+
+		useCrewStore.setState({
+			activeTab: 'stage',
+			selectedPersonaId: null,
+			dossierModalPersonaId: null,
+		});
+
+		const pendingDossier = useCrewStore.getState().loadDossier('neckbeard');
+		const pendingEfficacy = useCrewStore.getState().loadModelEfficacy();
+		expect(useCrewStore.getState().dossierLoading).toBe(true);
+		expect(useCrewStore.getState().modelEfficacyLoading).toBe(true);
+
+		// Switching workspaceScope while neither dossier nor models tab is active invalidates both in-flight calls
+		useCrewStore.getState().setWorkspaceScope('all');
+		expect(useCrewStore.getState().dossierLoading).toBe(false);
+		expect(useCrewStore.getState().modelEfficacyLoading).toBe(false);
+
+		resolveDossier(makeDossier('neckbeard'));
+		resolveEfficacy(makeModelEfficacyReport({ totalRuns: 99 }));
+		await Promise.all([pendingDossier, pendingEfficacy]);
+
+		expect(useCrewStore.getState().dossier).toBeNull();
+		expect(useCrewStore.getState().modelEfficacy).toBeNull();
+		expect(useCrewStore.getState().dossierLoading).toBe(false);
+		expect(useCrewStore.getState().modelEfficacyLoading).toBe(false);
+
+		// setWorkspaceHash while not on models tab also clears stranded modelEfficacyLoading
+		let resolveEfficacy2!: (r: CrewModelEfficacyReport) => void;
+		bridge.getModelEfficacy.mockImplementationOnce(
+			() =>
+				new Promise<CrewModelEfficacyReport>((r) => {
+					resolveEfficacy2 = r;
+				})
+		);
+		const pendingEfficacy2 = useCrewStore.getState().loadModelEfficacy();
+		expect(useCrewStore.getState().modelEfficacyLoading).toBe(true);
+		useCrewStore.getState().setWorkspaceHash('ws-next');
+		expect(useCrewStore.getState().modelEfficacyLoading).toBe(false);
+		resolveEfficacy2(makeModelEfficacyReport({ totalRuns: 77 }));
+		await pendingEfficacy2;
+		expect(useCrewStore.getState().modelEfficacy).toBeNull();
+	});
+
+	it('rejects stale out-of-order responses in loadPushbacks, loadPosture, and loadMeter', async () => {
+		const { bridge } = createMockCrewBridge();
+		(window as unknown as { maestro: { crew: typeof bridge } }).maestro = { crew: bridge };
+
+		// 1. loadPushbacks seq guard
+		let resolvePbOld!: (items: CrewPushbackItem[]) => void;
+		let resolvePbNew!: (items: CrewPushbackItem[]) => void;
+		bridge.listPushbacks
+			.mockImplementationOnce(
+				() =>
+					new Promise<CrewPushbackItem[]>((r) => {
+						resolvePbOld = r;
+					})
+			)
+			.mockImplementationOnce(
+				() =>
+					new Promise<CrewPushbackItem[]>((r) => {
+						resolvePbNew = r;
+					})
+			);
+		const pbOld = useCrewStore.getState().loadPushbacks();
+		const pbNew = useCrewStore.getState().loadPushbacks();
+		const freshPb = [{ pushbackId: 'pb-fresh', status: 'open' } as unknown as CrewPushbackItem];
+		const stalePb = [{ pushbackId: 'pb-stale', status: 'open' } as unknown as CrewPushbackItem];
+		resolvePbNew(freshPb);
+		await pbNew;
+		resolvePbOld(stalePb);
+		await pbOld;
+		expect(useCrewStore.getState().pushbacks).toEqual(freshPb);
+		expect(useCrewStore.getState().pushbacksLoading).toBe(false);
+
+		// 2. loadPosture seq guard
+		let resolvePostureOld!: (p: CrewPostureConfig) => void;
+		let resolvePostureNew!: (p: CrewPostureConfig) => void;
+		bridge.getPosture
+			.mockImplementationOnce(
+				() =>
+					new Promise<CrewPostureConfig>((r) => {
+						resolvePostureOld = r;
+					})
+			)
+			.mockImplementationOnce(
+				() =>
+					new Promise<CrewPostureConfig>((r) => {
+						resolvePostureNew = r;
+					})
+			);
+		const posOld = useCrewStore.getState().loadPosture('ws-old');
+		const posNew = useCrewStore.getState().loadPosture('ws-new');
+		const freshPosture: CrewPostureConfig = {
+			rigor: 'fast',
+			autonomy: 'hands-off',
+			workspaceId: 'ws-new',
+			source: 'workspace',
+			updatedAtMs: 2000,
+		};
+		const stalePosture: CrewPostureConfig = {
+			rigor: 'full',
+			autonomy: 'pair',
+			workspaceId: 'ws-old',
+			source: 'workspace',
+			updatedAtMs: 1000,
+		};
+		resolvePostureNew(freshPosture);
+		await posNew;
+		resolvePostureOld(stalePosture);
+		await posOld;
+		expect(useCrewStore.getState().posture).toEqual(freshPosture);
+
+		// 3. loadMeter seq guard
+		let resolveMeterOld!: (m: CrewMeterSnapshot) => void;
+		let resolveMeterNew!: (m: CrewMeterSnapshot) => void;
+		bridge.getMeter
+			.mockImplementationOnce(
+				() =>
+					new Promise<CrewMeterSnapshot>((r) => {
+						resolveMeterOld = r;
+					})
+			)
+			.mockImplementationOnce(
+				() =>
+					new Promise<CrewMeterSnapshot>((r) => {
+						resolveMeterNew = r;
+					})
+			);
+		const meterOld = useCrewStore.getState().loadMeter();
+		const meterNew = useCrewStore.getState().loadMeter();
+		const freshMeter = {
+			meters: [],
+			alerts: [],
+			updatedAtMs: 2000,
+		} as unknown as CrewMeterSnapshot;
+		const staleMeter = {
+			meters: [],
+			alerts: [],
+			updatedAtMs: 1000,
+		} as unknown as CrewMeterSnapshot;
+		resolveMeterNew(freshMeter);
+		await meterNew;
+		resolveMeterOld(staleMeter);
+		await meterOld;
+		expect(useCrewStore.getState().meterSnapshot).toEqual(freshMeter);
+	});
+
+	it('refreshes dependent slices when updateSettings changes workspaceScope or defaultWindowMode', async () => {
+		const { bridge } = createMockCrewBridge();
+		(window as unknown as { maestro: { crew: typeof bridge } }).maestro = { crew: bridge };
+
+		useCrewStore.setState({
+			activeTab: 'models',
+			workspaceScope: 'current',
+			dossierWindowMode: 'rolling',
+			selectedPersonaId: 'neckbeard',
+			dossier: makeDossier('neckbeard'),
+		});
+
+		bridge.getStatus.mockClear();
+		bridge.getDossier.mockClear();
+		bridge.getModelEfficacy.mockClear();
+		bridge.listPushbacks.mockClear();
+		bridge.getMeter.mockClear();
+
+		await useCrewStore.getState().updateSettings({ workspaceScope: 'all' });
+		expect(useCrewStore.getState().workspaceScope).toBe('all');
+		expect(bridge.getStatus).toHaveBeenCalledTimes(1);
+		expect(bridge.getDossier).toHaveBeenCalledTimes(1);
+		expect(bridge.getModelEfficacy).toHaveBeenCalledTimes(1);
+		expect(bridge.listPushbacks).toHaveBeenCalledTimes(1);
+		expect(bridge.getMeter).toHaveBeenCalledTimes(1);
+
+		bridge.getDossier.mockClear();
+		bridge.getStatus.mockClear();
+		bridge.updateSettings.mockResolvedValueOnce(
+			makeSettings({ workspaceScope: 'all', defaultWindowMode: 'calendar' })
+		);
+		await useCrewStore.getState().updateSettings({ defaultWindowMode: 'calendar' });
+		expect(useCrewStore.getState().dossierWindowMode).toBe('calendar');
+		expect(bridge.getDossier).toHaveBeenCalledWith(
+			expect.objectContaining({ personaId: 'neckbeard', windowMode: 'calendar' })
+		);
+		expect(bridge.getStatus).not.toHaveBeenCalled();
+	});
 });

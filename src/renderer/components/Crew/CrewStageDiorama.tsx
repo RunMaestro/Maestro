@@ -40,6 +40,7 @@ import {
 	getCrewSemanticColor,
 	isRasterPortraitDataUrl,
 	sanitizeBoardDisplayText,
+	truncateSvgLabel,
 } from './crewTheme';
 import {
 	CrewHeroCharacter,
@@ -70,12 +71,6 @@ interface IsometricCubeColors {
 	left: string;
 	right: string;
 	stroke: string;
-}
-
-function truncateSvgLabel(raw: string, maxChars: number): string {
-	const clean = sanitizeBoardDisplayText(raw);
-	if (clean.length <= maxChars) return clean;
-	return `${clean.slice(0, Math.max(1, maxChars - 3)).trimEnd()}...`;
 }
 
 /** Derive 3-face matte architectural shading strictly from theme tokens (zero hardcoded hexes). */

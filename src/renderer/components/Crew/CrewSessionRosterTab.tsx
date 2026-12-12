@@ -80,6 +80,7 @@ import {
 import { CrewChoreographyStage } from './CrewChoreographyStage';
 import { CrewWorkDistributionBar } from './CrewWorkDistributionBar';
 import { CrewTransactionsFeed } from './CrewTransactionsFeed';
+import { useCrewStore } from '../../stores/crewStore';
 import { useSyncCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
 
 export type RosterMemberStatusKind =
@@ -822,8 +823,9 @@ export function CrewSessionRosterTab({
 	});
 
 	const [rosterFilter, setRosterFilter] = useState<'all' | 'active'>('all');
-	/** `null` = unified `All Crew` view (default); non-null solos that member/persona. */
-	const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
+	/** `null` = unified `All Crew` view (default); non-null solos that member/persona (routed into CrewModal Escape ladder via crewStore). */
+	const selectedMemberId = useCrewStore((s) => s.selectedSessionRosterMemberId);
+	const setSelectedMemberId = useCrewStore((s) => s.setSelectedSessionRosterMemberId);
 	const [hoveredParticipantId, setHoveredParticipantId] = useState<string | null>(null);
 	const [hoveredBeatId, setHoveredBeatId] = useState<string | null>(null);
 	const [beatSelection, setBeatSelection] = useState<{
@@ -955,7 +957,15 @@ export function CrewSessionRosterTab({
 		setBeatSelection({ runKey: 'none', beatId: null, beatIndex: null });
 		setSelectedRunSource('auto');
 		setRosterFilter('all');
-	}, [session?.id]);
+	}, [session?.id, setSelectedMemberId]);
+
+	// Clear soloed roster member when this tab unmounts (e.g. switching Stage sub-tabs)
+	// so hidden sub-tabs never intercept CrewModal's Escape ladder.
+	useEffect(() => {
+		return () => {
+			useCrewStore.getState().setSelectedSessionRosterMemberId(null);
+		};
+	}, []);
 
 	// Automatically fall back to 'auto' when explicit 'board' selection loses its board steps
 	useEffect(() => {
@@ -984,26 +994,7 @@ export function CrewSessionRosterTab({
 		if (!existsInRoster && !existsInShares) {
 			setSelectedMemberId(null);
 		}
-	}, [members, choreographyModel.workloadShares, selectedMemberId]);
-
-	// Escape clears single-persona filter back to All Crew before bubbling to CrewModal
-	useEffect(() => {
-		if (!selectedMemberId) return;
-		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.key !== 'Escape') return;
-			const target = event.target as HTMLElement | null;
-			if (
-				target &&
-				(target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
-			) {
-				return;
-			}
-			event.stopPropagation();
-			setSelectedMemberId(null);
-		};
-		window.addEventListener('keydown', onKeyDown, true);
-		return () => window.removeEventListener('keydown', onKeyDown, true);
-	}, [selectedMemberId]);
+	}, [members, choreographyModel.workloadShares, selectedMemberId, setSelectedMemberId]);
 
 	const selectedMember = useMemo(
 		() => (selectedMemberId ? (members.find((m) => m.id === selectedMemberId) ?? null) : null),
@@ -1021,9 +1012,13 @@ export function CrewSessionRosterTab({
 		return p?.displayName ?? selectedMemberId;
 	}, [selectedMemberId, selectedMember, choreographyModel]);
 
-	const handleToggleMember = useCallback((memberId: string) => {
-		setSelectedMemberId((prev) => (prev === memberId ? null : memberId));
-	}, []);
+	const handleToggleMember = useCallback(
+		(memberId: string) => {
+			const current = useCrewStore.getState().selectedSessionRosterMemberId;
+			setSelectedMemberId(current === memberId ? null : memberId);
+		},
+		[setSelectedMemberId]
+	);
 
 	const handleSelectBeat = useCallback(
 		(beatId: string) => {

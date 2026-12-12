@@ -1,3 +1,5 @@
+import Database from 'better-sqlite3';
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -1121,6 +1123,8 @@ module.exports = {
 		const telemetryDir = path.join(configDir, 'telemetry');
 		fs.mkdirSync(telemetryDir, { recursive: true });
 		const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+		const syntheticStripeKey = ['sk', 'live', 'abcdefghijklmnopqrstuvwx'].join('_');
+		const syntheticGhToken = ['ghp', '1234567890abcdefghijklmnopqrstuv'].join('_');
 		fs.writeFileSync(
 			path.join(telemetryDir, 'model-runs.json'),
 			JSON.stringify(
@@ -1157,8 +1161,7 @@ module.exports = {
 							outcome: 'passed',
 							timed_out: 0,
 							work_domain: 'software-dev',
-							notes:
-								'Leaked token ' + ['ghp', '1234567890abcdefghijklmnopqrstuv'].join('_') + ' and key ' + ['sk', 'live', 'abcdefghijklmnopqrstuvwx'].join('_'),
+							notes: `Leaked token ${syntheticGhToken} and key ${syntheticStripeKey}`,
 						},
 					],
 				},
@@ -1184,8 +1187,8 @@ module.exports = {
 		const cell = reportCurrent.cells['claude-opus-4-6||software-dev'];
 		expect(cell).toBeDefined();
 		expect(cell.runs).toHaveLength(1);
-		expect(cell.runs[0].notes).not.toContain(['ghp', '1234567890abcdefghijklmnopqrstuv'].join('_'));
-		expect(cell.runs[0].notes).not.toContain(['sk', 'live', 'abcdefghijklmnopqrstuvwx'].join('_'));
+		expect(cell.runs[0].notes).not.toContain(syntheticGhToken);
+		expect(cell.runs[0].notes).not.toContain(syntheticStripeKey);
 		expect(hasForbiddenCrewDtoKeys(reportCurrent)).toBe(false);
 
 		const reportAll = service.getModelEfficacyReport({ workspaceScope: 'all' });
@@ -1218,5 +1221,140 @@ module.exports = {
 
 		const reportAfterReset = service.getModelEfficacyReport({ workspaceScope: 'all' });
 		expect(reportAfterReset.userProfiles['claude-opus-4-6']).toBeUndefined();
+	});
+
+	it('enforces regulated enclave compartment wall on SQLite model_runs across all, current, and explicit enclave scopes', () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const nowMs = Date.parse('2026-12-10T18:00:00.000Z');
+		const telemetryDir = path.join(configDir, 'telemetry');
+		fs.mkdirSync(telemetryDir, { recursive: true });
+
+		// Seed ledger.db with one commercial team/effort and one regulated CMMC enclave team/effort
+		const ledgerPath = path.join(configDir, 'ledger.db');
+		const ledgerDb = new Database(ledgerPath);
+		ledgerDb.exec(`
+			CREATE TABLE teams (team_id TEXT PRIMARY KEY, name TEXT, compliance_posture TEXT, enclave_id TEXT);
+			CREATE TABLE efforts (effort_id TEXT PRIMARY KEY, team_id TEXT, title TEXT, domain TEXT, status TEXT, north_star TEXT, workspace_label TEXT, budget_cap_usd REAL, spent_usd REAL, tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER, cache_savings_usd REAL, verified_value_vv REAL, active_persona TEXT, updated_at INTEGER);
+		`);
+		ledgerDb
+			.prepare('INSERT INTO teams VALUES (?, ?, ?, ?)')
+			.run('team-comm', 'Commercial', 'commercial', null);
+		ledgerDb
+			.prepare('INSERT INTO teams VALUES (?, ?, ?, ?)')
+			.run('team-cmmc', 'Defense', 'cmmc', 'enclave-cmmc-1');
+		ledgerDb
+			.prepare('INSERT INTO efforts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+			.run(
+				'eff-comm',
+				'team-comm',
+				'Comm Work',
+				'dev',
+				'active',
+				'ship',
+				'CommApp',
+				null,
+				0,
+				0,
+				0,
+				0,
+				0,
+				0,
+				'neckbeard',
+				nowMs
+			);
+		ledgerDb
+			.prepare('INSERT INTO efforts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+			.run(
+				'eff-cmmc',
+				'team-cmmc',
+				'Regulated Work',
+				'sec',
+				'active',
+				'secure',
+				'DefenseApp',
+				null,
+				0,
+				0,
+				0,
+				0,
+				0,
+				0,
+				'tinfoil',
+				nowMs
+			);
+		ledgerDb.close();
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+
+		const commHash = crypto
+			.createHash('sha256')
+			.update('crew-effort-ws:CommApp')
+			.digest('hex')
+			.slice(0, 16);
+		const cmmcHash = crypto
+			.createHash('sha256')
+			.update('crew-effort-ws:DefenseApp')
+			.digest('hex')
+			.slice(0, 16);
+
+		fs.writeFileSync(
+			path.join(telemetryDir, 'model-runs.json'),
+			JSON.stringify(
+				{
+					runs: [
+						{
+							run_id: `live-fm:${commHash}:comm-mob:s1`,
+							recorded_at: new Date(nowMs - 1000).toISOString(),
+							model_id: 'claude-sonnet-4-6',
+							harness: 'claude',
+							outcome: 'passed',
+							success: 1,
+							run_source: 'live_flashmob',
+							workspace_hash: commHash,
+							work_domain: 'software-dev',
+						},
+						{
+							run_id: `live-fm:${cmmcHash}:cmmc-mob:s1`,
+							recorded_at: new Date(nowMs - 1000).toISOString(),
+							model_id: 'claude-opus-4-6',
+							harness: 'claude',
+							outcome: 'passed',
+							success: 1,
+							run_source: 'live_flashmob',
+							workspace_hash: cmmcHash,
+							work_domain: 'security',
+						},
+					],
+				},
+				null,
+				2
+			)
+		);
+
+		// 1. Commercial "all" scope MUST exclude regulated-enclave SQLite runs
+		const commercialAll = service.getModelEfficacyReport({ workspaceScope: 'all' });
+		expect(commercialAll.byModel.map((m) => m.modelId)).toEqual(['claude-sonnet-4-6']);
+
+		// 2. Commercial "current" scope targeting a regulated workspaceHash MUST NOT leak its SQLite runs
+		const commercialCurrentRegulated = service.getModelEfficacyReport({
+			workspaceScope: 'current',
+			workspaceHash: cmmcHash,
+		});
+		expect(commercialCurrentRegulated.byModel.map((m) => m.modelId)).toEqual([]);
+
+		// 3. Explicit regulated enclaveId MUST return ONLY that enclave's SQLite runs
+		const regulatedOnly = service.getModelEfficacyReport({
+			workspaceScope: 'all',
+			enclaveId: 'enclave-cmmc-1',
+		});
+		expect(regulatedOnly.byModel.map((m) => m.modelId)).toEqual(['claude-opus-4-6']);
 	});
 });

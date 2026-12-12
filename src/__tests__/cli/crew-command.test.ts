@@ -1566,4 +1566,177 @@ describe('CP-04-03: maestro-cli crew command tree & Encore hiding', () => {
 			}
 		}
 	});
+
+	it('renders active in_progress-only runs cleanly in crew models human output and skips liftedTo/legacy SSH sessions offline', async () => {
+		const crewConfigDir = path.join(tmpDir, 'crew-live-models-config');
+		const telemetryDir = path.join(crewConfigDir, 'telemetry');
+		fs.mkdirSync(telemetryDir, { recursive: true });
+		const nowIso = new Date().toISOString();
+		fs.writeFileSync(
+			path.join(telemetryDir, 'model-runs.json'),
+			JSON.stringify(
+				{
+					runs: [
+						{
+							run_id: 'live-active-1',
+							recorded_at: nowIso,
+							model_id: 'claude-sonnet-4-6',
+							model_family: 'claude',
+							model_version: '4.6',
+							provider: 'anthropic',
+							tier: 'balanced',
+							harness: 'claude-code',
+							task_type: 'multi-slice-feature',
+							topology: 'flashmob-guided',
+							prompt_weight: 'guided',
+							slice_count: 2,
+							success: 0,
+							first_pass: 0,
+							score: 0,
+							checks_passed: 0,
+							checks_total: 0,
+							vvu: 0,
+							retries: 0,
+							rejections: 0,
+							wall_clock_ms: 0,
+							input_tokens: 4_000,
+							output_tokens: 800,
+							cached_tokens: 0,
+							cost_usd: 0.04,
+							pricing_known: 1,
+							tokens_known: 1,
+							outcome: 'in_progress',
+							timed_out: 0,
+							work_domain: 'software-dev',
+							run_source: 'live_flashmob',
+							notes: 'active live board run',
+						},
+						{
+							run_id: 'live-active-2',
+							recorded_at: nowIso,
+							model_id: 'claude-sonnet-4-6',
+							model_family: 'claude',
+							model_version: '4.6',
+							provider: 'anthropic',
+							tier: 'balanced',
+							harness: 'claude-code',
+							task_type: 'multi-slice-feature',
+							topology: 'flashmob-guided',
+							prompt_weight: 'guided',
+							slice_count: 2,
+							success: 0,
+							first_pass: 0,
+							score: 0,
+							checks_passed: 0,
+							checks_total: 0,
+							vvu: 0,
+							retries: 0,
+							rejections: 0,
+							wall_clock_ms: 0,
+							input_tokens: 3_000,
+							output_tokens: 500,
+							cached_tokens: 0,
+							cost_usd: 0.03,
+							pricing_known: 1,
+							tokens_known: 1,
+							outcome: 'in_progress',
+							timed_out: 0,
+							work_domain: 'software-dev',
+							run_source: 'live_flashmob',
+							notes: 'second active live board run',
+						},
+					],
+				},
+				null,
+				2
+			)
+		);
+
+		// Add liftedTo and legacy sshRemoteConfig sessions alongside the local workspace;
+		// offline workspace discovery must skip both remote/hosted sessions.
+		const liftedRepo = path.join(tmpDir, 'repo-lifted');
+		const legacySshRepo = path.join(tmpDir, 'repo-legacy-ssh');
+		fs.mkdirSync(path.join(liftedRepo, '.crew', 'flashmob', 'lifted-only'), { recursive: true });
+		fs.mkdirSync(path.join(legacySshRepo, '.crew', 'flashmob', 'legacy-ssh-only'), {
+			recursive: true,
+		});
+		fs.writeFileSync(
+			path.join(liftedRepo, '.crew', 'flashmob', 'lifted-only', 'board.md'),
+			[
+				'<!-- crew-board:v1 flashmob=lifted-only -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @edgelord-1 sec',
+				'<!-- /post -->',
+				'<!-- /crew-board -->',
+			].join('\n')
+		);
+		fs.writeFileSync(
+			path.join(legacySshRepo, '.crew', 'flashmob', 'legacy-ssh-only', 'board.md'),
+			[
+				'<!-- crew-board:v1 flashmob=legacy-ssh-only -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @neckbeard-1 arch',
+				'<!-- /post -->',
+				'<!-- /crew-board -->',
+			].join('\n')
+		);
+		fs.writeFileSync(
+			path.join(dataDir, 'maestro-sessions.json'),
+			JSON.stringify(
+				{
+					sessions: [
+						{
+							id: 'agent-beta',
+							name: 'Beta Agent',
+							toolType: 'claude-code',
+							cwd: workspaceDir,
+						},
+						{
+							id: 'agent-lifted',
+							name: 'Lifted Agent',
+							toolType: 'claude-code',
+							cwd: liftedRepo,
+							liftedTo: { peerId: 'peer-remote', agentId: 'remote-1' },
+						},
+						{
+							id: 'agent-legacy-ssh',
+							name: 'Legacy SSH Agent',
+							toolType: 'claude-code',
+							cwd: legacySshRepo,
+							sshRemoteConfig: { enabled: true, remoteId: 'legacy-1' },
+						},
+					],
+				},
+				null,
+				2
+			)
+		);
+
+		const origCrewConfigDir = process.env.CREW_CONFIG_DIR;
+		process.env.CREW_CONFIG_DIR = crewConfigDir;
+		try {
+			const humanOut = await runCli(['crew', 'models']);
+			expect(humanOut).toContain('live=2');
+			expect(humanOut).toContain('in_progress=2');
+			expect(humanOut).toContain('claude-sonnet-4-6');
+			expect(humanOut).toContain('LIVE (2 active)');
+			expect(humanOut).toContain('in progress');
+			expect(humanOut).not.toContain('0% (0/0)');
+
+			// Offline `crew tasks --all-workspaces --json` must NOT scan liftedTo or legacy SSH sessions
+			const tasksJson = JSON.parse(
+				await runCli(['crew', 'tasks', '--all-workspaces', '--json'])
+			) as Array<{ flashmobSlug: string | null }>;
+			const slugs = tasksJson.map((t) => t.flashmobSlug);
+			expect(slugs).toContain('cli-demo');
+			expect(slugs).not.toContain('lifted-only');
+			expect(slugs).not.toContain('legacy-ssh-only');
+		} finally {
+			if (origCrewConfigDir === undefined) {
+				delete process.env.CREW_CONFIG_DIR;
+			} else {
+				process.env.CREW_CONFIG_DIR = origCrewConfigDir;
+			}
+		}
+	});
 });

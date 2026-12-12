@@ -16,6 +16,7 @@
  * - Open-string Work Domains & Model IDs supported cleanly alongside the 7 canonical domains.
  */
 
+import { formatDurationHuman } from '../../shared/duration';
 import {
 	ANALYTICS_FUTURE_CLOCK_SKEW_MS,
 	CHEMISTRY_ECHO_CHAMBER_MAX_REJECTION_PCT,
@@ -130,8 +131,7 @@ function medianOf(values: readonly number[]): number {
 
 function formatDurationShort(ms: number): string {
 	if (!Number.isFinite(ms) || ms <= 0) return '--';
-	const sec = ms / 1000;
-	return sec >= 120 ? `${(sec / 60).toFixed(1)}m` : `${Math.round(sec)}s`;
+	return formatDurationHuman(ms);
 }
 
 /**
@@ -161,8 +161,17 @@ export function classifyModelConfidenceTier(n: number): CrewModelConfidenceTier 
 	return 'ranked';
 }
 
+export function isInProgressRun(run: CrewModelRunRecord): boolean {
+	return run.outcome === 'in_progress';
+}
+
 export function isVerifiedPass(run: CrewModelRunRecord): boolean {
-	if (run.timedOut || run.outcome === 'timeout' || run.outcome === 'error') {
+	if (
+		run.timedOut ||
+		run.outcome === 'timeout' ||
+		run.outcome === 'error' ||
+		run.outcome === 'in_progress'
+	) {
 		return false;
 	}
 	if (run.outcome === 'passed') return true;
@@ -245,8 +254,80 @@ export function summarizeModelWorkCell(
 	bucketId: string,
 	runs: readonly CrewModelRunRecord[]
 ): CrewModelWorkCell | null {
-	const n = runs.length;
-	if (n === 0) return null;
+	if (runs.length === 0) return null;
+
+	const settledRuns: CrewModelRunRecord[] = [];
+	const inProgressRuns: CrewModelRunRecord[] = [];
+	for (const r of runs) {
+		if (isInProgressRun(r)) {
+			inProgressRuns.push(r);
+		} else {
+			settledRuns.push(r);
+		}
+	}
+
+	const n = settledRuns.length;
+	const inProgressCount = inProgressRuns.length;
+	const recentRuns = [...runs]
+		.sort((a, b) => b.recordedAtMs - a.recordedAtMs || a.runId.localeCompare(b.runId))
+		.slice(0, MAX_RECEIPTS_PER_CELL);
+
+	// In-progress-only cell: surface active telemetry honestly without fabricating 0% failures
+	if (n === 0) {
+		let pricedCount = 0;
+		let totalCostUsd = 0;
+		let totalTokens = 0;
+		const activeLatencies: number[] = [];
+		for (const r of inProgressRuns) {
+			if (Number.isFinite(r.wallClockMs) && r.wallClockMs > 0) {
+				activeLatencies.push(r.wallClockMs);
+			}
+			const ioTokens =
+				(Number.isFinite(r.inputTokens) && r.inputTokens > 0 ? r.inputTokens : 0) +
+				(Number.isFinite(r.outputTokens) && r.outputTokens > 0 ? r.outputTokens : 0);
+			if (ioTokens > 0) totalTokens += ioTokens;
+			if (isPricedRun(r)) {
+				pricedCount += 1;
+				totalCostUsd += r.costUsd;
+			}
+		}
+		return {
+			modelKey,
+			bucketId,
+			n: 0,
+			inProgressCount,
+			passes: 0,
+			firstPasses: 0,
+			passedWithRetries: 0,
+			failedOrTimeout: 0,
+			timeouts: 0,
+			errors: 0,
+			hasTimeoutOrFail: false,
+			passRate: 0,
+			firstPassRate: 0,
+			avgScore: 0,
+			totalVvu: 0,
+			avgVvu: 0,
+			avgRetries: 0,
+			avgRejections: 0,
+			medianMs: Math.round(medianOf(activeLatencies)),
+			retryTaxMs: null,
+			pricedCount,
+			unpricedCount: inProgressCount - pricedCount,
+			totalCostUsd: round4(totalCostUsd),
+			avgCostPriced: pricedCount > 0 ? round4(totalCostUsd / pricedCount) : null,
+			costPerPass: null,
+			vvuPerDollar: null,
+			totalTokens,
+			vvuPerMtok: null,
+			wilson95Ci: [0, 0],
+			confidenceTier: 'none',
+			speedScore: 0,
+			valueScore: 0,
+			composite: 0,
+			runs: recentRuns,
+		};
+	}
 
 	let passes = 0;
 	let firstPasses = 0;
@@ -265,7 +346,7 @@ export function summarizeModelWorkCell(
 	const cleanFirstPassLatencies: number[] = [];
 	const retriedPassLatencies: number[] = [];
 
-	for (const r of runs) {
+	for (const r of settledRuns) {
 		const passed = isVerifiedPass(r);
 		const timedOut = isTimedOutRun(r);
 		if (passed) {
@@ -354,14 +435,11 @@ export function summarizeModelWorkCell(
 			? Math.round(Math.min(25, avgScore * 0.2))
 			: Math.round(passRate * 0.55 + firstPassRate * 0.25 + speedScore * 0.2);
 
-	const recentRuns = [...runs]
-		.sort((a, b) => b.recordedAtMs - a.recordedAtMs || a.runId.localeCompare(b.runId))
-		.slice(0, MAX_RECEIPTS_PER_CELL);
-
 	return {
 		modelKey,
 		bucketId,
 		n,
+		inProgressCount,
 		passes,
 		firstPasses,
 		passedWithRetries: Math.max(0, passes - firstPasses),
@@ -412,7 +490,9 @@ function computeParetoSeries(
 		let xVal: number | null = null;
 		let reason: string | null = null;
 
-		if (xAxis === 'costPerPass') {
+		if (s.n === 0 && (s.inProgressCount ?? 0) > 0) {
+			reason = `In progress (${s.inProgressCount} active)`;
+		} else if (xAxis === 'costPerPass') {
 			if (s.passes === 0) {
 				reason = `No verified pass (0/${s.n})`;
 			} else if (s.costPerPass === null) {
@@ -712,6 +792,7 @@ function computePersonaLanes(
 		}
 	} else {
 		for (const r of runs) {
+			if (isInProgressRun(r)) continue;
 			const personaId = (r.personaId || '').trim().toLowerCase();
 			if (!personaId) continue;
 			const lane = (r.lane || r.workDomain || 'general').trim().toLowerCase() || 'general';
@@ -805,6 +886,7 @@ export function deriveModelTuningRecommendations(
 	>();
 
 	for (const r of runs) {
+		if (isInProgressRun(r)) continue;
 		const key = `${r.modelId}||${r.taskType}`;
 		let grp = byModelTask.get(key);
 		if (!grp) {
@@ -1243,7 +1325,7 @@ export function computeModelEfficacyReport(
 
 		for (const b of primaryBuckets) {
 			const cell = cells[`${mGrp.key}||${b.id}`];
-			if (!cell) continue;
+			if (!cell || cell.n === 0) continue;
 			const fleetScore = fleetStatsByBucket[b.id]?.composite ?? 70;
 			evalEntries.push({
 				meta: b,
@@ -1257,7 +1339,7 @@ export function computeModelEfficacyReport(
 		if (evalEntries.length === 0) {
 			const tailCell = cells[`${mGrp.key}||${tailBucketId}`];
 			const tailMeta = bucketMetaMap.get(tailBucketId);
-			if (tailCell && tailMeta) {
+			if (tailCell && tailCell.n > 0 && tailMeta) {
 				const fleetScore = fleetStatsByBucket[tailBucketId]?.composite ?? 70;
 				evalEntries.push({
 					meta: tailMeta,
@@ -1361,9 +1443,11 @@ export function computeModelEfficacyReport(
 				medianMs: cell.medianMs,
 				confidenceTier: cell.confidenceTier,
 				reason:
-					cell.passRate < 65 || cell.timeouts > 0
-						? formatWeaknessReason(cell)
-						: formatStrengthReason(cell),
+					cell.n === 0 && (cell.inProgressCount ?? 0) > 0
+						? `${cell.inProgressCount} in progress`
+						: cell.passRate < 65 || cell.timeouts > 0
+							? formatWeaknessReason(cell)
+							: formatStrengthReason(cell),
 			});
 		}
 
@@ -1384,7 +1468,9 @@ export function computeModelEfficacyReport(
 
 		trackEntries.sort((a, b2) => b2.score - a.score || b2.passRate - a.passRate || b2.n - a.n);
 
-		const worst = trackEntries.length > 0 ? trackEntries[trackEntries.length - 1] : null;
+		const settledTrackEntries = trackEntries.filter((e) => e.n > 0);
+		const worst =
+			settledTrackEntries.length > 0 ? settledTrackEntries[settledTrackEntries.length - 1] : null;
 		const hasCaution =
 			worst !== null &&
 			worst.modelKey !== leaderKey &&
@@ -1419,7 +1505,7 @@ export function computeModelEfficacyReport(
 	const sliceDegradation: CrewModelSliceDegradation[] = [];
 
 	for (const m of byModel) {
-		const mRuns = modelGroups.get(m.key)?.runs ?? [];
+		const mRuns = (modelGroups.get(m.key)?.runs ?? []).filter((r) => !isInProgressRun(r));
 		const singleRuns = mRuns.filter(
 			(r) => r.topology === 'single-freehand' || r.topology === 'solo-guided'
 		);
@@ -1476,6 +1562,13 @@ export function computeModelEfficacyReport(
 
 	// Coverage & sparsity diagnostics
 	const totalRuns = filteredRuns.length;
+	const inProgressRunCount = filteredRuns.filter((r) => isInProgressRun(r)).length;
+	const liveRunCount = filteredRuns.filter(
+		(r) => r.runSource === 'live_flashmob' || r.runSource === 'live_session'
+	).length;
+	const benchmarkRunCount = filteredRuns.filter(
+		(r) => r.runSource === 'benchmark' || !r.runSource
+	).length;
 	const untaggedRunCount = (bucketRunsMap.get(tailBucketId) ?? []).length;
 	const untaggedSharePct = totalRuns > 0 ? Math.round((untaggedRunCount / totalRuns) * 100) : 0;
 	const populatedBucketCount = primaryBuckets.filter(
@@ -1498,6 +1591,9 @@ export function computeModelEfficacyReport(
 		enclaveNotice: workspaceScope === 'all' ? VERBATIM_ALL_WORKSPACES_ENCLAVE_NOTICE : null,
 		dataSource: input.dataSource ?? (totalRuns > 0 ? 'sqlite' : 'empty'),
 		totalRuns,
+		liveRunCount,
+		benchmarkRunCount,
+		inProgressRunCount,
 		modelsTracked: byModel.length,
 		untaggedRunCount,
 		untaggedSharePct,

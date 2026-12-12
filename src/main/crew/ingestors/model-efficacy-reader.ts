@@ -41,6 +41,7 @@ import {
 	isCrewModelEffort,
 	isCrewModelMcpMode,
 	isCrewModelPromptWeight,
+	isCrewModelRunSource,
 	isCrewModelVerifierProvider,
 } from '../../../shared/crew/constants';
 import type {
@@ -48,12 +49,13 @@ import type {
 	CrewModelProfileMutationReceipt,
 	CrewModelRunOutcome,
 	CrewModelRunRecord,
+	CrewModelRunSource,
 	CrewModelSessionFootprint,
 } from '../../../shared/crew/types';
-import { isSqliteBusyError } from '../../../shared/sqliteErrors';
 import {
 	PROTO_POLLUTION_KEYS,
 	assertPathContainedInRoot,
+	isSqliteLockedOrBusy,
 	parseSafeJson,
 	readBoundedFileSync,
 	sanitizeUntrustedText,
@@ -85,6 +87,32 @@ export interface CrewSessionFootprintSnapshot {
 	entries: CrewModelSessionFootprint[];
 }
 
+/** Privacy-safe per-session metadata from `sessions_cache` (zero raw file paths or prompts). */
+export interface CrewRawSessionRecord {
+	sessionKey: string;
+	harness: string;
+	project: string;
+	model: string;
+	turns: number;
+	inputTokens: number;
+	outputTokens: number;
+	cacheReadTokens: number;
+	costUsd: number;
+	agentComputeMs: number;
+	wallClockMs: number;
+	startedAtMs: number;
+	endedAtMs: number;
+	mtimeMs: number;
+	personas: string[];
+}
+
+export interface CrewRawSessionsSnapshot {
+	status: ModelEfficacyReadStatus;
+	source: 'sqlite' | 'json' | 'empty';
+	errorDetail?: string;
+	sessions: CrewRawSessionRecord[];
+}
+
 export interface CrewUserModelProfilesSnapshot {
 	status: ModelEfficacyReadStatus;
 	schema: string;
@@ -98,6 +126,7 @@ export interface CrewUserModelProfilesSnapshot {
 // ---------------------------------------------------------------------------
 
 const VALID_OUTCOME_SET: ReadonlySet<string> = new Set(CREW_MODEL_RUN_OUTCOMES);
+const WORKSPACE_HASH_HEX_RE = /^[a-f0-9]{8,64}$/i;
 const FALLBACK_MODEL_RE = /^[a-z0-9._-]{1,32}-default$/;
 const PURE_VERSION_RE = /^\d{1,2}(?:\.\d{1,2}){0,2}(?:-[a-z0-9]{1,12})?$/;
 const MAX_SESSIONS_CACHE_ROWS = 5000;
@@ -118,14 +147,6 @@ const ALLOWED_PATCH_KEYS: ReadonlySet<string> = new Set([
 interface ParsedNotesMeta {
 	kv: Record<string, string>;
 	hasTimeoutToken: boolean;
-}
-
-function isLockedOrBusy(err: unknown): boolean {
-	if (isSqliteBusyError(err)) return true;
-	const code = (err as { code?: unknown } | null)?.code;
-	return (
-		typeof code === 'string' && (code === 'SQLITE_LOCKED' || code.startsWith('SQLITE_LOCKED_'))
-	);
 }
 
 function cleanSingleLine(raw: unknown, maxChars: number): string {
@@ -579,7 +600,45 @@ function toBooleanFlag(value: unknown): boolean {
 	return false;
 }
 
-function normalizeModelRunRow(
+function inferRunSource(
+	rawSource: unknown,
+	runId: string,
+	notesMeta: ParsedNotesMeta
+): CrewModelRunSource {
+	const direct = cleanSingleLine(rawSource, 32).toLowerCase();
+	if (isCrewModelRunSource(direct)) return direct;
+
+	const kvSource = cleanSingleLine(notesMeta.kv.source ?? '', 32).toLowerCase();
+	if (isCrewModelRunSource(kvSource)) return kvSource;
+	if (kvSource === 'crew-bench' || kvSource === 'e2e' || kvSource === 'bench') {
+		return 'benchmark';
+	}
+	if (kvSource === 'flashmob' || kvSource === 'board') {
+		return 'live_flashmob';
+	}
+	if (kvSource === 'session' || kvSource === 'hook') {
+		return 'live_session';
+	}
+
+	if (runId.startsWith('live-fm:')) return 'live_flashmob';
+	if (runId.startsWith('live-sess:')) return 'live_session';
+	return 'benchmark';
+}
+
+function inferWorkspaceHash(rawHash: unknown, notesMeta: ParsedNotesMeta): string {
+	const direct = cleanSingleLine(rawHash, 64).toLowerCase();
+	if (direct && WORKSPACE_HASH_HEX_RE.test(direct)) return direct.slice(0, 16);
+
+	const kvHash = cleanSingleLine(
+		notesMeta.kv.workspace ?? notesMeta.kv.workspace_hash ?? notesMeta.kv.ws ?? '',
+		64
+	).toLowerCase();
+	if (kvHash && WORKSPACE_HASH_HEX_RE.test(kvHash)) return kvHash.slice(0, 16);
+
+	return '';
+}
+
+export function normalizeModelRunRow(
 	raw: Record<string, unknown>,
 	hasExtendedCols: boolean
 ): CrewModelRunRecord | null {
@@ -640,17 +699,21 @@ function normalizeModelRunRow(
 		if (Number.isInteger(parsedExit)) exitCode = parsedExit;
 	}
 	const rawOutcome = cleanSingleLine(raw.outcome, 24).toLowerCase();
+	const isInProgress = rawOutcome === 'in_progress';
 	const rawTimedOut = raw.timed_out ?? raw.timedOut;
 	const timedOut =
-		(hasExtendedCols && rawTimedOut !== undefined && toBooleanFlag(rawTimedOut)) ||
-		rawOutcome === 'timeout' ||
-		exitCode === 143 ||
-		exitCode === 124 ||
-		notesMeta.hasTimeoutToken;
+		!isInProgress &&
+		((hasExtendedCols && rawTimedOut !== undefined && toBooleanFlag(rawTimedOut)) ||
+			rawOutcome === 'timeout' ||
+			exitCode === 143 ||
+			exitCode === 124 ||
+			notesMeta.hasTimeoutToken);
 
 	const rawSuccess = toBooleanFlag(raw.success);
 	let outcome: CrewModelRunOutcome;
-	if (timedOut) {
+	if (isInProgress) {
+		outcome = 'in_progress';
+	} else if (timedOut) {
 		outcome = 'timeout';
 	} else if (hasExtendedCols && rawOutcome && VALID_OUTCOME_SET.has(rawOutcome)) {
 		outcome = rawOutcome as CrewModelRunOutcome;
@@ -686,12 +749,12 @@ function normalizeModelRunRow(
 		)
 	);
 
-	// Honest VVU accounting: timed-out / failed / errored runs never earn VVU
+	// Honest VVU accounting: timed-out / failed / errored / in-progress runs never earn VVU
 	const rawVvu = round2(toNonNegFloat(raw.vvu, 0));
 	const vvu = success ? rawVvu : 0;
 
 	let failureReason = '';
-	if (!success) {
+	if (!success && outcome !== 'in_progress') {
 		const explicitFailure = cleanSingleLine(raw.failure_reason ?? raw.failureReason, 120);
 		if (explicitFailure) {
 			failureReason = explicitFailure;
@@ -739,6 +802,8 @@ function normalizeModelRunRow(
 		notes,
 		notesMeta,
 	});
+	const runSource = inferRunSource(raw.run_source ?? raw.runSource, runId, notesMeta);
+	const workspaceHash = inferWorkspaceHash(raw.workspace_hash ?? raw.workspaceHash, notesMeta);
 
 	return {
 		runId,
@@ -779,6 +844,8 @@ function normalizeModelRunRow(
 		lane,
 		modelFallback,
 		workDomain,
+		runSource,
+		workspaceHash,
 	};
 }
 
@@ -985,7 +1052,9 @@ export function readCrewModelRuns(
 			${selectExpr('persona_id', "''")},
 			${selectExpr('lane', "''")},
 			${selectExpr('model_fallback', 'NULL')},
-			${selectExpr('work_domain', "''")}
+			${selectExpr('work_domain', "''")},
+			${selectExpr('run_source', "''")},
+			${selectExpr('workspace_hash', "''")}
 		FROM model_runs
 		ORDER BY ${cols.has('recorded_at') ? 'recorded_at DESC' : 'rowid DESC'}
 		LIMIT ?`;
@@ -1010,7 +1079,7 @@ export function readCrewModelRuns(
 			runs,
 		};
 	} catch (err) {
-		if (isLockedOrBusy(err)) {
+		if (isSqliteLockedOrBusy(err)) {
 			return {
 				status: 'busy',
 				source: 'empty',
@@ -1237,7 +1306,7 @@ export function readCrewSessionFootprint(configDir: string): CrewSessionFootprin
 			entries: finalizeFootprintMap(acc),
 		};
 	} catch (err) {
-		if (isLockedOrBusy(err)) {
+		if (isSqliteLockedOrBusy(err)) {
 			return {
 				status: 'busy',
 				source: 'empty',
@@ -1250,6 +1319,231 @@ export function readCrewSessionFootprint(configDir: string): CrewSessionFootprin
 			source: 'empty',
 			errorDetail: err instanceof Error ? err.message : String(err),
 			entries: [],
+		};
+	} finally {
+		if (db) {
+			try {
+				db.close();
+			} catch {
+				// Best-effort immediate close
+			}
+		}
+	}
+}
+
+function parseRawSessionPayload(
+	sessionKey: string,
+	payload: unknown,
+	fallbackHarness = '',
+	fallbackMtimeMs = 0
+): CrewRawSessionRecord | null {
+	if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+	const rec = payload as Record<string, unknown>;
+	if (rec._empty) return null;
+	const harness =
+		cleanSingleLine(rec.harness ?? fallbackHarness ?? 'unknown', 32).toLowerCase() || 'unknown';
+	const model =
+		cleanSingleLine(rec.model ?? `${harness}-default`, 64).toLowerCase() || `${harness}-default`;
+	const rawProjectStr =
+		rec.project === null || rec.project === undefined ? '' : String(rec.project).trim();
+	const normalizedProjectPath = rawProjectStr.replace(/\\/g, '/').replace(/\/+$/, '');
+	const project = normalizedProjectPath
+		? cleanSingleLine(path.posix.basename(normalizedProjectPath), 96)
+		: '';
+	const startedAtMs = parseTimestampMs(rec.startedAtUtc ?? rec.started_at_utc);
+	const endedAtMs = parseTimestampMs(rec.endedAtUtc ?? rec.ended_at_utc);
+	const mtimeMs = Math.max(toNonNegInt(fallbackMtimeMs, 0), endedAtMs, startedAtMs);
+	const personas = Array.isArray(rec.personas)
+		? rec.personas
+				.map((p) => cleanSingleLine(p, 32).toLowerCase())
+				.filter((p) => p.length > 0 && CREW_MODEL_KEY_RE.test(p))
+				.slice(0, 24)
+		: [];
+	return {
+		sessionKey: cleanSingleLine(sessionKey, 64),
+		harness,
+		project,
+		model,
+		turns: toNonNegInt(rec.turns, 0),
+		inputTokens: toNonNegInt(rec.inputTokens ?? rec.input_tokens, 0),
+		outputTokens: toNonNegInt(rec.outputTokens ?? rec.output_tokens, 0),
+		cacheReadTokens: toNonNegInt(rec.cacheReadTokens ?? rec.cache_read_tokens, 0),
+		costUsd: round4(toNonNegFloat(rec.costUsd ?? rec.cost_usd, 0)),
+		agentComputeMs: toNonNegInt(rec.agentComputeMs ?? rec.agent_compute_ms, 0),
+		wallClockMs: toNonNegInt(rec.wallClockMs ?? rec.wall_clock_ms, 0),
+		startedAtMs,
+		endedAtMs,
+		mtimeMs,
+		personas,
+	};
+}
+
+function readRawSessionsFromJsonFallback(configDir: string): CrewRawSessionsSnapshot {
+	const jsonPath = path.join(configDir, 'telemetry', 'sessions-cache.json');
+	const readRes = readBoundedFileSync(jsonPath, {
+		allowedRoot: configDir,
+		maxBytes: MAX_SESSIONS_CACHE_JSON_BYTES,
+	});
+	if (!readRes.ok) {
+		if (readRes.reason === 'missing') {
+			return { status: 'missing', source: 'empty', sessions: [] };
+		}
+		return {
+			status:
+				readRes.reason === 'symlink' ||
+				readRes.reason === 'outside_root' ||
+				readRes.reason === 'not_regular_file'
+					? 'unsafe_path'
+					: 'error',
+			source: 'empty',
+			errorDetail: readRes.detail,
+			sessions: [],
+		};
+	}
+	if (readRes.truncated) {
+		return {
+			status: 'error',
+			source: 'empty',
+			errorDetail: 'sessions-cache.json exceeds maximum allowed size',
+			sessions: [],
+		};
+	}
+
+	let parsed: unknown;
+	try {
+		parsed = parseSafeJson<unknown>(readRes.content);
+	} catch (err) {
+		return {
+			status: 'error',
+			source: 'empty',
+			errorDetail: `Failed to parse sessions-cache.json: ${err instanceof Error ? err.message : String(err)}`,
+			sessions: [],
+		};
+	}
+
+	const sessions: CrewRawSessionRecord[] = [];
+	if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+		for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+			if (sessions.length >= MAX_SESSIONS_CACHE_ROWS) break;
+			if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+			const wrapper = value as Record<string, unknown>;
+			const payload =
+				wrapper.data && typeof wrapper.data === 'object' && !Array.isArray(wrapper.data)
+					? wrapper.data
+					: wrapper;
+			const row = parseRawSessionPayload(
+				key,
+				payload,
+				'',
+				toNonNegInt(wrapper.mtimeMs ?? wrapper.mtime_ms, 0)
+			);
+			if (row) sessions.push(row);
+		}
+	}
+	sessions.sort((a, b) => b.mtimeMs - a.mtimeMs);
+	return { status: 'ok', source: 'json', sessions };
+}
+
+/**
+ * Strictly read-only reader returning privacy-safe per-session summaries from `sessions_cache`
+ * (zero raw file paths or prompt content) so Maestro can correlate watched FlashMob boards
+ * with their real model ID, token counts, and USD cost.
+ */
+export function readCrewRawSessions(configDir: string): CrewRawSessionsSnapshot {
+	if (!configDir || configDir.includes('\0')) {
+		return {
+			status: 'unsafe_path',
+			source: 'empty',
+			errorDetail: 'Invalid Crew config directory',
+			sessions: [],
+		};
+	}
+
+	const dbPath = path.join(configDir, 'telemetry', 'crew-hq.sqlite');
+	const validation = validateSqliteDatabasePath(dbPath, {
+		allowedRoot: configDir,
+		mustExist: true,
+	});
+	if (!validation.ok) {
+		if (validation.reason === 'missing') {
+			return readRawSessionsFromJsonFallback(configDir);
+		}
+		return {
+			status: 'unsafe_path',
+			source: 'empty',
+			errorDetail: validation.detail,
+			sessions: [],
+		};
+	}
+
+	let db: Database.Database | null = null;
+	try {
+		db = new Database(validation.resolvedPath, {
+			readonly: true,
+			fileMustExist: true,
+			timeout: SQLITE_BUSY_TIMEOUT_MS,
+		});
+		db.pragma('query_only = ON');
+		db.pragma('temp_store = MEMORY');
+
+		const tables = new Set(
+			(
+				db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{
+					name: string;
+				}>
+			).map((r) => r.name)
+		);
+		if (!tables.has('sessions_cache')) {
+			return readRawSessionsFromJsonFallback(configDir);
+		}
+
+		const rows = db
+			.prepare(
+				'SELECT session_key, harness, mtime_ms, payload_json FROM sessions_cache ORDER BY mtime_ms DESC LIMIT ?'
+			)
+			.all(MAX_SESSIONS_CACHE_ROWS) as Array<{
+			session_key?: unknown;
+			harness?: unknown;
+			mtime_ms?: unknown;
+			payload_json?: unknown;
+		}>;
+
+		const sessions: CrewRawSessionRecord[] = [];
+		for (const row of rows) {
+			if (typeof row.payload_json !== 'string' || !row.payload_json.trim()) continue;
+			try {
+				const parsed = parseSafeJson<unknown>(row.payload_json);
+				const entry = parseRawSessionPayload(
+					String(row.session_key ?? ''),
+					parsed,
+					String(row.harness ?? ''),
+					toNonNegInt(row.mtime_ms, 0)
+				);
+				if (entry) sessions.push(entry);
+			} catch {
+				// Skip corrupt JSON payload row safely
+			}
+		}
+
+		return {
+			status: 'ok',
+			source: 'sqlite',
+			sessions,
+		};
+	} catch (err) {
+		if (isSqliteLockedOrBusy(err)) {
+			return {
+				status: 'busy',
+				source: 'empty',
+				errorDetail: 'crew-hq.sqlite is busy or locked',
+				sessions: [],
+			};
+		}
+		return {
+			status: 'error',
+			source: 'empty',
+			errorDetail: err instanceof Error ? err.message : String(err),
+			sessions: [],
 		};
 	} finally {
 		if (db) {

@@ -827,6 +827,15 @@ export function sanitizeBoardDisplayText(input: string): string {
 	return withoutHtml.trim();
 }
 
+/**
+ * Sanitize and truncate untrusted board/telemetry text for fixed-width SVG labels.
+ */
+export function truncateSvgLabel(raw: string, maxChars: number): string {
+	const clean = sanitizeBoardDisplayText(raw);
+	if (clean.length <= maxChars) return clean;
+	return `${clean.slice(0, Math.max(1, maxChars - 3)).trimEnd()}...`;
+}
+
 /** Render a compact paused indicator icon for reduced motion / blurred pause states. */
 export function CrewPausedIcon({ color }: { color: string }) {
 	return <PauseCircle className="w-3 h-3 shrink-0" style={{ color }} aria-hidden="true" />;

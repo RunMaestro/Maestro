@@ -170,11 +170,13 @@ import {
 } from './ingestors/crew-ledger-reader';
 import {
 	readCrewModelRuns,
+	readCrewRawSessions,
 	readCrewSessionFootprint,
 	readUserModelProfiles,
 	resetUserModelProfile,
 	writeUserModelProfilePatch,
 } from './ingestors/model-efficacy-reader';
+import { synthesizeLiveModelRuns } from './ingestors/live-model-efficacy-synthesizer';
 import {
 	applyLocalRepoAlterEgoArtwork,
 	readCrewRegistry,
@@ -3350,11 +3352,10 @@ export class CrewService {
 		return parts.join('|');
 	}
 
-	private collectScopedWaveTelemetryForModelEfficacy(
-		workspaceScope: 'current' | 'all',
-		workspaceHash: string | null,
-		requestedEnclaveId: string | null
-	): CrewWaveTelemetryEvent[] {
+	private buildWorkspaceEnclaveMetaMap(): Map<
+		string,
+		{ enclaveId: string | null; compliancePosture: string | null }
+	> {
 		const teamById = new Map((this.cachedLedger?.teams ?? []).map((t) => [t.teamId, t]));
 		const wsEnclaveMeta = new Map<
 			string,
@@ -3364,37 +3365,57 @@ export class CrewService {
 			const team = effort.teamId ? teamById.get(effort.teamId) : undefined;
 			const effEnclave = effort.enclaveId ?? team?.enclaveId ?? null;
 			const effPosture = team?.compliancePosture ?? null;
-			const existing = wsEnclaveMeta.get(effort.workspaceHash);
-			if (!existing || effEnclave !== null || effPosture !== null) {
-				wsEnclaveMeta.set(effort.workspaceHash, {
-					enclaveId: effEnclave ?? existing?.enclaveId ?? null,
-					compliancePosture: effPosture ?? existing?.compliancePosture ?? null,
-				});
+			const keys = [effort.workspaceHash, effort.workspaceHash.trim().toLowerCase().slice(0, 16)];
+			for (const key of keys) {
+				if (!key) continue;
+				const existing = wsEnclaveMeta.get(key);
+				if (!existing || effEnclave !== null || effPosture !== null) {
+					wsEnclaveMeta.set(key, {
+						enclaveId: effEnclave ?? existing?.enclaveId ?? null,
+						compliancePosture: effPosture ?? existing?.compliancePosture ?? null,
+					});
+				}
 			}
 		}
+		for (const withheldHash of this.cachedLedger?.withheldRegulatedWorkspaceHashes ?? []) {
+			const clean = withheldHash.trim().toLowerCase().slice(0, 16);
+			if (!clean || wsEnclaveMeta.has(clean)) continue;
+			wsEnclaveMeta.set(clean, {
+				enclaveId: '__withheld_regulated__',
+				compliancePosture: 'regulated_custom',
+			});
+		}
+		return wsEnclaveMeta;
+	}
 
-		const events: CrewWaveTelemetryEvent[] = [];
+	private collectScopedWorkspacesForModelEfficacy(
+		workspaceScope: 'current' | 'all',
+		workspaceHash: string | null,
+		requestedEnclaveId: string | null,
+		wsEnclaveMeta: Map<string, { enclaveId: string | null; compliancePosture: string | null }>
+	): WorkspaceRuntimeData[] {
+		const scopedWorkspaces: WorkspaceRuntimeData[] = [];
 		for (const ws of this.cachedWorkspaces) {
 			if (workspaceScope === 'current' && workspaceHash && ws.workspaceHash !== workspaceHash) {
 				continue;
 			}
-			const meta = wsEnclaveMeta.get(ws.workspaceHash) ?? {
-				enclaveId: null,
-				compliancePosture: null,
-			};
+			const meta = wsEnclaveMeta.get(ws.workspaceHash) ??
+				wsEnclaveMeta.get(ws.workspaceHash.trim().toLowerCase().slice(0, 16)) ?? {
+					enclaveId: null,
+					compliancePosture: null,
+				};
 			if (!isCompartmentAllowed(meta, requestedEnclaveId)) {
 				continue;
 			}
-			for (const ev of ws.waveTelemetry) {
-				events.push(ev);
-			}
+			scopedWorkspaces.push(ws);
 		}
-		return events;
+		return scopedWorkspaces;
 	}
 
 	/**
 	 * Compute `$0` local Model Efficacy report from `crew-hq.sqlite` (or JSON fallbacks),
-	 * `sessions_cache`, `model-profiles.json`, and scoped workspace `waveTelemetry`.
+	 * `sessions_cache`, `model-profiles.json`, live watched FlashMob boards, and scoped
+	 * workspace `waveTelemetry`.
 	 * Every outgoing report passes through `this.scrub()` for DLP safety.
 	 */
 	getModelEfficacyReport(options: CrewModelEfficacyRequest = {}): CrewModelEfficacyReport {
@@ -3415,13 +3436,23 @@ export class CrewService {
 		const groupVersions = options.groupVersions ?? true;
 		const configDir = this.resolveEffectiveConfigDir();
 
-		const waveTelemetry = this.collectScopedWaveTelemetryForModelEfficacy(
+		const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap();
+		const scopedWorkspaces = this.collectScopedWorkspacesForModelEfficacy(
 			workspaceScope,
 			workspaceHash,
-			requestedEnclaveId
+			requestedEnclaveId,
+			wsEnclaveMeta
 		);
+		const waveTelemetry: CrewWaveTelemetryEvent[] = [];
+		let scopedBoardCount = 0;
+		for (const ws of scopedWorkspaces) {
+			scopedBoardCount += ws.boards.length;
+			for (const ev of ws.waveTelemetry) {
+				waveTelemetry.push(ev);
+			}
+		}
 
-		const fsStamp = `${this.computeModelEfficacyFsStamp(configDir)}::ws=${this.lastWorkspaceFsStamp}::wt=${waveTelemetry.length}`;
+		const fsStamp = `${this.computeModelEfficacyFsStamp(configDir)}::ws=${this.lastWorkspaceFsStamp}::wt=${waveTelemetry.length}::bd=${scopedBoardCount}`;
 		const cacheKey = JSON.stringify({
 			configDir,
 			horizon,
@@ -3441,10 +3472,64 @@ export class CrewService {
 
 		const runsSnap = readCrewModelRuns(configDir);
 		const footprintSnap = readCrewSessionFootprint(configDir);
+		const rawSessionsSnap = readCrewRawSessions(configDir);
 		const profilesSnap = readUserModelProfiles(configDir);
 
+		// Enforce regulated enclave compartment wall AND workspace scoping on SQLite model_runs
+		const activeWsHash16 = workspaceHash ? workspaceHash.trim().toLowerCase().slice(0, 16) : null;
+		const scopedSqliteRuns = runsSnap.runs.filter((r) => {
+			const runWs16 = r.workspaceHash ? r.workspaceHash.trim().toLowerCase().slice(0, 16) : '';
+			if (requestedEnclaveId !== null) {
+				// Explicit regulated enclave view: only include runs tagged to workspaces in this enclave
+				if (!runWs16) return false;
+				const meta = wsEnclaveMeta.get(runWs16) ?? {
+					enclaveId: null,
+					compliancePosture: null,
+				};
+				if (!isCompartmentAllowed(meta, requestedEnclaveId)) return false;
+				return !(workspaceScope === 'current' && activeWsHash16 && runWs16 !== activeWsHash16);
+			}
+			// Commercial compartment: exclude any run tagged to a regulated-enclave workspace
+			if (runWs16) {
+				const meta = wsEnclaveMeta.get(runWs16) ?? {
+					enclaveId: null,
+					compliancePosture: null,
+				};
+				if (!isCompartmentAllowed(meta, null)) return false;
+			}
+			if (workspaceScope === 'current' && activeWsHash16) {
+				return !runWs16 || runWs16 === activeWsHash16;
+			}
+			return true;
+		});
+
+		// Synthesize live FlashMob runs (deduplicated against authoritative SQLite rows)
+		const synthesizedLiveRuns = synthesizeLiveModelRuns({
+			existingRuns: scopedSqliteRuns,
+			workspaces: scopedWorkspaces.map((ws) => ({
+				workspaceHash: ws.workspaceHash,
+				workspaceLabel: ws.workspaceLabel,
+				boards: ws.boards,
+			})),
+			sessions: rawSessionsSnap.sessions,
+			nowMs: this.now(),
+		});
+
+		const mergedRuns =
+			synthesizedLiveRuns.length > 0
+				? [...scopedSqliteRuns, ...synthesizedLiveRuns]
+				: scopedSqliteRuns;
+		const effectiveDataSource =
+			runsSnap.source !== 'empty'
+				? runsSnap.source
+				: synthesizedLiveRuns.length > 0
+					? rawSessionsSnap.source !== 'empty'
+						? rawSessionsSnap.source
+						: 'json'
+					: 'empty';
+
 		const report = computeModelEfficacyReport({
-			runs: runsSnap.runs,
+			runs: mergedRuns,
 			waveTelemetry,
 			sessionFootprint: footprintSnap.entries,
 			userProfiles: profilesSnap.profiles,
@@ -3452,7 +3537,7 @@ export class CrewService {
 			lens,
 			groupVersions,
 			workspaceScope,
-			dataSource: runsSnap.source,
+			dataSource: effectiveDataSource,
 			nowMs: this.now(),
 		});
 
