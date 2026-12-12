@@ -1,14 +1,11 @@
-import { randomUUID } from 'crypto';
-import { ipcMain } from 'electron';
 import type { WebServer } from '../WebServer';
+import type { GitDiffResult, GitStatusResult } from '../types';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
-import { logger } from '../../utils/logger';
-import { isWebContentsAvailable } from '../../utils/safe-send';
 import type { StoredSession } from '../../stores/types';
 import { execGit } from '../../utils/remote-git';
 import { getSshRemoteById } from '../../stores';
 import { parseGitBranches } from '../../../shared/gitUtils';
-import { requestFromRenderer } from './remoteRequest';
+import { createRendererBridge } from './remoteRequest';
 import {
 	normalizeDiffReviewCommandResult,
 	type DiffReviewCommandRequest,
@@ -29,102 +26,40 @@ export function registerGitCallbacks(
 	>
 ): void {
 	const { getMainWindow, sessionsStore, getWindowForSession } = deps;
+	const mainBridge = createRendererBridge(getMainWindow);
 
-	// Diff review verbs are a ROUND TRIP: the caller is told which comment was
-	// added or removed, what is pending, or what the agent was sent. The request
-	// goes to the window that owns the agent, because the viewer that draws the
-	// pending comments, and the queue the review lands in, are that renderer's.
-	server.setDiffReviewCommandCallback(async (request: DiffReviewCommandRequest) => {
-		const targetWindow = getWindowForSession?.(request.sessionId) ?? getMainWindow();
-		if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
-			logger.warn('No window is available for diffReviewCommand', 'WebServer');
-			return { success: false, error: 'Maestro window is not available' };
-		}
-		return requestFromRenderer<DiffReviewCommandResult>(targetWindow, 'remote:diffReviewCommand', {
+	// Diff review verbs go to the window that owns the agent, because the viewer
+	// that draws the pending comments and the queue the review lands in are that
+	// renderer's.
+	server.setDiffReviewCommandCallback((request: DiffReviewCommandRequest) =>
+		createRendererBridge(
+			() => getWindowForSession?.(request.sessionId) ?? getMainWindow()
+		).request<DiffReviewCommandResult>('diffReviewCommand', 'remote:diffReviewCommand', {
+			args: [request],
 			fallback: { success: false, error: 'Maestro did not answer the diff review request' },
+			unavailableFallback: { success: false, error: 'Maestro window is not available' },
 			parse: normalizeDiffReviewCommandResult,
 			timeoutMs: DIFF_REVIEW_TIMEOUT_MS,
-			args: [request],
-		});
-	});
+		})
+	);
 
-	// Set up callback for web server to get git status
-	// Uses IPC request-response pattern with timeout
-	server.setGetGitStatusCallback(async (sessionId: string) => {
-		const mainWindow = getMainWindow();
-		if (!mainWindow) {
-			logger.warn('mainWindow is null for getGitStatus', 'WebServer');
-			return { branch: '', files: [], ahead: 0, behind: 0 };
-		}
+	server.setGetGitStatusCallback((sessionId: string) =>
+		mainBridge.request<GitStatusResult>('getGitStatus', 'remote:getGitStatus', {
+			args: [sessionId],
+			fallback: { branch: '', files: [], ahead: 0, behind: 0 },
+			parse: (r) => (r || { branch: '', files: [], ahead: 0, behind: 0 }) as GitStatusResult,
+			timeoutLogDetail: `for session ${sessionId}`,
+		})
+	);
 
-		return new Promise((resolve) => {
-			const responseChannel = `remote:getGitStatus:response:${randomUUID()}`;
-			let resolved = false;
-
-			const handleResponse = (_event: Electron.IpcMainEvent, result: any) => {
-				if (resolved) return;
-				resolved = true;
-				clearTimeout(timeoutId);
-				resolve(result || { branch: '', files: [], ahead: 0, behind: 0 });
-			};
-
-			ipcMain.once(responseChannel, handleResponse);
-			if (!isWebContentsAvailable(mainWindow)) {
-				logger.warn('webContents is not available for getGitStatus', 'WebServer');
-				ipcMain.removeListener(responseChannel, handleResponse);
-				resolve({ branch: '', files: [], ahead: 0, behind: 0 });
-				return;
-			}
-			mainWindow.webContents.send('remote:getGitStatus', sessionId, responseChannel);
-
-			const timeoutId = setTimeout(() => {
-				if (resolved) return;
-				resolved = true;
-				ipcMain.removeListener(responseChannel, handleResponse);
-				logger.warn(`getGitStatus callback timed out for session ${sessionId}`, 'WebServer');
-				resolve({ branch: '', files: [], ahead: 0, behind: 0 });
-			}, 10000);
-		});
-	});
-
-	// Set up callback for web server to get git diff
-	// Uses IPC request-response pattern with timeout
-	server.setGetGitDiffCallback(async (sessionId: string, filePath?: string) => {
-		const mainWindow = getMainWindow();
-		if (!mainWindow) {
-			logger.warn('mainWindow is null for getGitDiff', 'WebServer');
-			return { diff: '', files: [] };
-		}
-
-		return new Promise((resolve) => {
-			const responseChannel = `remote:getGitDiff:response:${randomUUID()}`;
-			let resolved = false;
-
-			const handleResponse = (_event: Electron.IpcMainEvent, result: any) => {
-				if (resolved) return;
-				resolved = true;
-				clearTimeout(timeoutId);
-				resolve(result || { diff: '', files: [] });
-			};
-
-			ipcMain.once(responseChannel, handleResponse);
-			if (!isWebContentsAvailable(mainWindow)) {
-				logger.warn('webContents is not available for getGitDiff', 'WebServer');
-				ipcMain.removeListener(responseChannel, handleResponse);
-				resolve({ diff: '', files: [] });
-				return;
-			}
-			mainWindow.webContents.send('remote:getGitDiff', sessionId, filePath, responseChannel);
-
-			const timeoutId = setTimeout(() => {
-				if (resolved) return;
-				resolved = true;
-				ipcMain.removeListener(responseChannel, handleResponse);
-				logger.warn(`getGitDiff callback timed out for session ${sessionId}`, 'WebServer');
-				resolve({ diff: '', files: [] });
-			}, 10000);
-		});
-	});
+	server.setGetGitDiffCallback((sessionId: string, filePath?: string) =>
+		mainBridge.request<GitDiffResult>('getGitDiff', 'remote:getGitDiff', {
+			args: [sessionId, filePath],
+			fallback: { diff: '', files: [] },
+			parse: (r) => (r || { diff: '', files: [] }) as GitDiffResult,
+			timeoutLogDetail: `for session ${sessionId}`,
+		})
+	);
 
 	// Resolve a session's effective git execution context (local cwd + optional
 	// SSH remote). Used by both Run-in-Worktree callbacks below. When SSH is

@@ -18,7 +18,7 @@
  */
 
 import { ipcMain } from 'electron';
-import { withIpcErrorLogging } from '../../utils/ipcHandler';
+import { createHandlerOpts, withIpcErrorLogging } from '../../utils/ipcHandler';
 import { getDataviewService } from '../../dataview/dataview-service';
 import { setDataviewJsServingCheck } from '../../dataview/guest-host';
 import type { SafeSendFn } from '../../utils/safe-send';
@@ -39,9 +39,7 @@ export interface DataviewHandlerDependencies {
 	safeSend: SafeSendFn;
 }
 
-function opts(operation: string) {
-	return { context: LOG_CONTEXT, operation };
-}
+const opts = createHandlerOpts(LOG_CONTEXT);
 
 export function registerDataviewHandlers(deps: DataviewHandlerDependencies): void {
 	const service = getDataviewService();

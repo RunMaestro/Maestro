@@ -1,9 +1,17 @@
 // Notify-toast command - show a toast notification in the Maestro desktop app.
 
-import { withMaestroClient } from '../services/maestro-client';
-import { resolveAgentId } from '../services/storage';
 import type { ToastClickAction } from '../../shared/toastClickAction';
-import { exitIfMaestroNotRunning } from '../services/session-command';
+import { errorText } from '../../shared/serializeError';
+import {
+	failPlain,
+	resolveOptionalAgentOrFail,
+	runDesktopCommand,
+} from '../services/session-command';
+import {
+	parseNotificationColor,
+	parseNotificationTimeoutSeconds,
+	type NotificationColor,
+} from '../utils/parse';
 
 interface NotifyToastOptions {
 	color?: string;
@@ -22,9 +30,6 @@ interface NotifyToastOptions {
 	json?: boolean;
 }
 
-const ALLOWED_COLORS = ['green', 'yellow', 'orange', 'red', 'theme'] as const;
-type AllowedColor = (typeof ALLOWED_COLORS)[number];
-
 /** Toasts are corner notifications, so the cap is more generous than Center Flash. */
 const MAX_TIMEOUT_SECONDS = 60;
 
@@ -34,59 +39,29 @@ export async function notifyToast(
 	options: NotifyToastOptions
 ): Promise<void> {
 	if (!title.trim()) {
-		console.error('Error: title cannot be empty');
-		process.exit(1);
-	}
-
-	let color: AllowedColor;
-	if (options.color !== undefined) {
-		const candidate = options.color.toLowerCase();
-		if (!ALLOWED_COLORS.includes(candidate as AllowedColor)) {
-			console.error(`Error: --color must be one of: ${ALLOWED_COLORS.join(', ')}`);
-			process.exit(1);
-		}
-		color = candidate as AllowedColor;
-	} else {
-		color = 'theme';
+		return failPlain('title cannot be empty');
 	}
 
 	const dismissible = options.dismissible === true;
-
+	let color: NotificationColor;
 	let duration: number | undefined;
-	if (options.timeout !== undefined) {
-		if (dismissible) {
-			console.error(
-				'Error: --dismissible cannot be combined with --timeout (a sticky toast has no auto-dismiss)'
+	try {
+		color = parseNotificationColor(options.color);
+		if (options.timeout !== undefined && dismissible) {
+			return failPlain(
+				'--dismissible cannot be combined with --timeout (a sticky toast has no auto-dismiss)'
 			);
-			process.exit(1);
-		}
-
-		const seconds = Number(options.timeout);
-		if (!Number.isFinite(seconds) || seconds <= 0) {
-			console.error(
-				'Error: --timeout must be a positive number of seconds (use --dismissible for sticky toasts)'
-			);
-			process.exit(1);
-		}
-		if (seconds > MAX_TIMEOUT_SECONDS) {
-			console.error(
-				`Error: --timeout cannot exceed ${MAX_TIMEOUT_SECONDS} seconds (use --dismissible to make the toast sticky)`
-			);
-			process.exit(1);
 		}
 		// The WebSocket contract uses seconds; main normalizes to renderer milliseconds.
-		duration = seconds;
+		duration = parseNotificationTimeoutSeconds(options.timeout, MAX_TIMEOUT_SECONDS, {
+			positiveHint: '(use --dismissible for sticky toasts)',
+			maxHint: '(use --dismissible to make the toast sticky)',
+		});
+	} catch (error) {
+		return failPlain(errorText(error));
 	}
 
-	let sessionId: string | undefined;
-	if (options.agent) {
-		try {
-			sessionId = resolveAgentId(options.agent);
-		} catch (error) {
-			console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
-			process.exit(1);
-		}
-	}
+	const sessionId = resolveOptionalAgentOrFail(options.agent);
 
 	const sourceAgent =
 		options.sourceAgent && options.sourceAgent.trim().length > 0
@@ -95,8 +70,7 @@ export async function notifyToast(
 
 	const tabId = options.tab && options.tab.length > 0 ? options.tab : undefined;
 	if (tabId && !sessionId) {
-		console.error('Error: --tab requires --agent (a tab is scoped to an agent)');
-		process.exit(1);
+		return failPlain('--tab requires --agent (a tab is scoped to an agent)');
 	}
 
 	const actionUrl =
@@ -104,8 +78,7 @@ export async function notifyToast(
 	const actionLabel =
 		options.actionLabel && options.actionLabel.length > 0 ? options.actionLabel : undefined;
 	if (actionLabel && !actionUrl) {
-		console.error('Error: --action-label requires --action-url');
-		process.exit(1);
+		return failPlain('--action-label requires --action-url');
 	}
 
 	// Build the clickAction (data-driven click intent that survives the IPC
@@ -137,22 +110,17 @@ export async function notifyToast(
 		openBrowserTab !== undefined && '--open-browser-tab',
 	].filter((flag): flag is string => typeof flag === 'string');
 	if (chosen.length > 1) {
-		console.error(`Error: ${chosen.join(', ')} are mutually exclusive`);
-		process.exit(1);
+		return failPlain(`${chosen.join(', ')} are mutually exclusive`);
 	}
 
 	if (openFile) {
 		if (!sessionId) {
-			console.error('Error: --open-file requires --agent (file preview is scoped to an agent)');
-			process.exit(1);
+			return failPlain('--open-file requires --agent (file preview is scoped to an agent)');
 		}
 		clickAction = { kind: 'open-file', sessionId, path: openFile };
 	} else if (openTerminal !== undefined) {
 		if (!sessionId) {
-			console.error(
-				'Error: --open-terminal requires --agent (a terminal tab is scoped to an agent)'
-			);
-			process.exit(1);
+			return failPlain('--open-terminal requires --agent (a terminal tab is scoped to an agent)');
 		}
 		clickAction = {
 			kind: 'open-terminal',
@@ -162,8 +130,7 @@ export async function notifyToast(
 	} else if (openBrowser || openBrowserTab) {
 		if (!sessionId) {
 			const flag = openBrowser ? '--open-browser' : '--open-browser-tab';
-			console.error(`Error: ${flag} requires --agent (a browser tab is scoped to an agent)`);
-			process.exit(1);
+			return failPlain(`${flag} requires --agent (a browser tab is scoped to an agent)`);
 		}
 		// A tab id (what `open-browser` hands back) focuses that tab; a URL opens
 		// a new in-app browser tab. Kept as two flags so neither has to be guessed
@@ -173,50 +140,30 @@ export async function notifyToast(
 		clickAction = { kind: 'open-url', url: openUrl };
 	}
 
-	try {
-		const result = await withMaestroClient(async (client) => {
-			return client.sendCommand<{ type: string; success: boolean; error?: string }>(
-				{
-					type: 'notify_toast',
-					title,
-					message,
-					color,
-					duration,
-					dismissible,
-					sessionId,
-					sourceAgent,
-					tabId,
-					actionUrl,
-					actionLabel,
-					clickAction,
-				},
-				'notify_toast_result'
-			);
-		});
-
-		if (result.success) {
+	await runDesktopCommand({
+		payload: {
+			type: 'notify_toast',
+			title,
+			message,
+			color,
+			duration,
+			dismissible,
+			sessionId,
+			sourceAgent,
+			tabId,
+			actionUrl,
+			actionLabel,
+			clickAction,
+		},
+		responseType: 'notify_toast_result',
+		json: options.json,
+		fallbackError: 'Failed to send toast',
+		onSuccess: () => {
 			if (options.json) {
 				console.log(JSON.stringify({ success: true, color, dismissible }));
 			} else {
 				console.log(dismissible ? 'Toast sent (sticky - click to dismiss)' : 'Toast sent');
 			}
-		} else {
-			const errMsg = result.error || 'Failed to send toast';
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: errMsg }));
-			} else {
-				console.error(`Error: ${errMsg}`);
-			}
-			process.exit(1);
-		}
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		const errMsg = error instanceof Error ? error.message : String(error);
-		if (options.json) {
-			console.log(JSON.stringify({ success: false, error: errMsg }));
-		} else {
-			console.error(`Error: ${errMsg}`);
-		}
-		process.exit(1);
-	}
+		},
+	});
 }

@@ -22,17 +22,20 @@ import { readCueConfigFile, writeCueConfigFile } from '../../main/cue/config/cue
 import { validateSettings } from '../../main/cue/config/cue-config-validator';
 import { withCueYamlLocks } from '../../main/cue/config/cue-yaml-lock';
 import { loadCueConfigDetailed } from '../../main/cue/cue-yaml-loader';
-import { ExitCode } from '../exit-codes';
 import { formatTextTable } from '../output/formatter';
 import { applyDataDirOption, requireDataDirOrExit } from '../services/data-dir-option';
 import { MaestroNotRunningError, withMaestroClient } from '../services/maestro-client';
 import { readLiveSessions } from '../services/storage';
 import {
 	enforceConfigPolicyWithInlineFlags,
+	failUsage,
 	reportPolicyErrorAndExit,
 	shouldUseDesktopPolicyBridge,
 	type InlineCuePolicyOptions,
 } from '../services/cue-policy-cli';
+import { parseCliBool } from '../utils/parse';
+import { isRecord } from '../../shared/typeGuards';
+import { pluralize } from '../../shared/stringUtils';
 
 const WS_TIMEOUT_MS = 15_000;
 const VALID_TIMEOUT_ON_FAIL = new Set(['break', 'continue']);
@@ -62,15 +65,6 @@ export interface CueSettingsSetOptions extends InlineCuePolicyOptions {
 	susfactorMaxChars?: string;
 }
 
-function failUsage(message: string, options: { json?: boolean }): never {
-	if (options.json) {
-		console.log(JSON.stringify({ ok: false, code: 'INVALID_USAGE', error: message }, null, 2));
-	} else {
-		console.error(`Error: ${message}`);
-	}
-	process.exit(ExitCode.InvalidUsage);
-}
-
 function parseFiniteNumberOption(
 	flag: string,
 	raw: string,
@@ -87,14 +81,11 @@ function parseFiniteNumberOption(
 }
 
 function parseBooleanOption(flag: string, raw: string, options: { json?: boolean }): boolean {
-	const normalized = raw.trim().toLowerCase();
-	if (normalized === 'true' || normalized === '1' || normalized === 'yes' || normalized === 'on') {
-		return true;
+	try {
+		return parseCliBool(raw, flag);
+	} catch {
+		failUsage(`Invalid ${flag} "${raw}" (expected true or false)`, options);
 	}
-	if (normalized === 'false' || normalized === '0' || normalized === 'no' || normalized === 'off') {
-		return false;
-	}
-	failUsage(`Invalid ${flag} "${raw}" (expected true or false)`, options);
 }
 
 function collectProjectRootsFromDisk(): string[] {
@@ -384,7 +375,7 @@ export async function cueSettingsSet(options: CueSettingsSetOptions): Promise<vo
 				return;
 			}
 			console.log(
-				`Updated Cue settings across ${res.writtenRoots.length} config root${res.writtenRoots.length === 1 ? '' : 's'}.`
+				`Updated Cue settings across ${pluralize(res.writtenRoots.length, 'config root')}.`
 			);
 			console.log(formatSettingsTable(res.settings));
 		} catch (error) {
@@ -413,12 +404,7 @@ export async function cueSettingsSet(options: CueSettingsSetOptions): Promise<vo
 					const file = readCueConfigFile(root);
 					if (!file) continue;
 					const parsed = (yaml.load(file.raw) ?? {}) as Record<string, unknown>;
-					const existingSettings =
-						parsed.settings &&
-						typeof parsed.settings === 'object' &&
-						!Array.isArray(parsed.settings)
-							? (parsed.settings as Record<string, unknown>)
-							: {};
+					const existingSettings = isRecord(parsed.settings) ? parsed.settings : {};
 					const nextSettings = { ...existingSettings, ...globalPatch };
 					const effectiveGlobalSettings = withoutPerRootCueSettings({
 						...DEFAULT_CUE_SETTINGS,
@@ -506,8 +492,6 @@ export async function cueSettingsSet(options: CueSettingsSetOptions): Promise<vo
 		console.log(JSON.stringify({ ok: true, via, settings: savedSettings, writtenRoots }, null, 2));
 		return;
 	}
-	console.log(
-		`Updated Cue settings across ${writtenRoots.length} config root${writtenRoots.length === 1 ? '' : 's'}.`
-	);
+	console.log(`Updated Cue settings across ${pluralize(writtenRoots.length, 'config root')}.`);
 	console.log(formatSettingsTable(savedSettings));
 }

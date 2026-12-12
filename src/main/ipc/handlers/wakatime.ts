@@ -9,17 +9,14 @@
  */
 
 import { ipcMain } from 'electron';
-import { withIpcErrorLogging, CreateHandlerOptions } from '../../utils/ipcHandler';
+import { withIpcErrorLogging, createHandlerOpts } from '../../utils/ipcHandler';
 import { execFileNoThrow } from '../../utils/execFile';
 import type { WakaTimeManager } from '../../wakatime-manager';
 
 const LOG_CONTEXT = '[WakaTime]';
 
 // Helper to create handler options with consistent context
-const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context: LOG_CONTEXT,
-	operation,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 /**
  * Register all WakaTime-related IPC handlers.

@@ -1,25 +1,7 @@
 import { EventEmitter } from 'events';
 import { logger } from '../../utils/logger';
-import { createOutputParser } from '../../parsers';
-import { captureException } from '../../utils/sentry';
 import type { ProcessConfig, ManagedProcess, SpawnResult } from '../types';
 import type { DataBufferManager } from '../handlers/DataBufferManager';
-import { StdoutHandler } from '../handlers/StdoutHandler';
-import { StderrHandler } from '../handlers/StderrHandler';
-import { ExitHandler } from '../handlers/ExitHandler';
-import { buildChildProcessEnv } from '../utils/envBuilder';
-import { planSpawnShell } from '../utils/windowsSpawnShell';
-import { nextSpawnGeneration, isSupersededGeneration } from '../generation';
-import {
-	startTurn,
-	type TurnExit,
-	type TurnHandle,
-} from '../../../shared/maestro-lib/run/start-turn';
-import {
-	stopProcess,
-	INTERACTIVE_STOP_GRACE_MS,
-} from '../../../shared/maestro-lib/control/termination';
-import { AcpOutputParser } from '../../../shared/maestro-lib/harness/acp/output-parser';
 import {
 	NdJsonConnection,
 	type NdJsonRecord,
@@ -32,22 +14,20 @@ import type {
 	HarnessInteractionQuestion,
 } from '../../../shared/harness-control/types';
 import type { SteeringResultFrame } from '../../../shared/chatSteering';
-import type { ToolType } from '../../../shared/types';
 import { resolveHermesGatewayLaunch } from '../../../shared/maestro-lib/providers/hermes-launch';
+import {
+	ChildNativeTurnBase,
+	createManagedStreamProcess,
+	createNativeTurnContext,
+	spawnWithStandardFallback,
+	type NativeTurnContext,
+} from './NativeTurnBase';
 
 const LOG_CONTEXT = 'HermesGateway';
-
-interface HermesTurnContext {
-	processes: Map<string, ManagedProcess>;
-	emitter: EventEmitter;
-	stdoutHandler: StdoutHandler;
-	stderrHandler: StderrHandler;
-	exitHandler: ExitHandler;
-	fallbackToCli: (config: ProcessConfig) => SpawnResult;
-}
+const ERROR_PREFIX = 'Hermes native transport error';
 
 export class HermesApiSpawner {
-	private readonly context: HermesTurnContext;
+	private readonly context: NativeTurnContext;
 
 	constructor(
 		processes: Map<string, ManagedProcess>,
@@ -55,14 +35,7 @@ export class HermesApiSpawner {
 		bufferManager: DataBufferManager,
 		private readonly fallbackToCli: (config: ProcessConfig) => SpawnResult
 	) {
-		this.context = {
-			processes,
-			emitter,
-			stdoutHandler: new StdoutHandler({ processes, emitter, bufferManager }),
-			stderrHandler: new StderrHandler({ processes, emitter }),
-			exitHandler: new ExitHandler({ processes, emitter, bufferManager }),
-			fallbackToCli,
-		};
+		this.context = createNativeTurnContext(processes, emitter, bufferManager, fallbackToCli);
 	}
 
 	spawn(config: ProcessConfig): SpawnResult {
@@ -74,32 +47,18 @@ export class HermesApiSpawner {
 			// existing transport before any native prompt is attempted.
 			return this.fallbackToCli(config);
 		}
-		try {
-			return new HermesTurn(this.context, resolveHermesGatewayLaunch(config), config).start();
-		} catch (error) {
-			if (config.permissionMode === 'standard') {
-				return {
-					pid: -1,
-					success: false,
-					error: `Hermes native mode could not start: ${String(error)}`,
-				};
-			}
-			void captureException(error);
-			return this.fallbackToCli(config);
-		}
+		return spawnWithStandardFallback(config, 'Hermes native mode', this.fallbackToCli, () =>
+			new HermesTurn(this.context, resolveHermesGatewayLaunch(config), config).start()
+		);
 	}
 }
 
-class HermesTurn {
-	private readonly managedProcess: ManagedProcess;
-	private turn!: TurnHandle;
+class HermesTurn extends ChildNativeTurnBase {
+	protected readonly logContext = LOG_CONTEXT;
+	protected readonly logTag = '[HermesTurn]';
 	private connection?: NdJsonConnection;
 	private providerSessionId?: string;
 	private acpSessionId?: string;
-	private promptSent = false;
-	private cancelled = false;
-	private finished = false;
-	private readonly closed = Promise.withResolvers<void>();
 	private readonly pendingRequests = new Map<string, string>();
 	private lastUsage = { input: 0, output: 0 };
 	private readonly completedText: string[] = [];
@@ -117,34 +76,13 @@ class HermesTurn {
 	};
 
 	constructor(
-		private readonly ctx: HermesTurnContext,
-		private readonly config: ProcessConfig,
+		ctx: NativeTurnContext,
+		config: ProcessConfig,
 		private readonly fallbackConfig: ProcessConfig
 	) {
-		const { sessionId, toolType, cwd, command, args } = config;
-		this.managedProcess = {
-			sessionId,
-			toolType,
-			cwd,
-			pid: -1,
-			isTerminal: false,
-			isBatchMode: true,
-			isStreamJsonMode: true,
-			jsonBuffer: '',
-			startTime: Date.now(),
-			outputParser: new AcpOutputParser(
-				toolType as ToolType,
-				createOutputParser(toolType) || undefined
-			),
-			stderrBuffer: '',
-			stdoutBuffer: '',
-			contextWindow: config.contextWindow,
-			command,
-			args,
-			querySource: config.querySource,
-			tabId: config.tabId,
-			projectPath: config.projectPath,
-			agentSessionId: config.agentSessionId,
+		super(ctx, config);
+		this.managedProcess = createManagedStreamProcess(config, {
+			useAcpOutputParser: true,
 			sdkController: {
 				interrupt: () => this.interrupt(),
 				kill: (options) => this.kill(options),
@@ -156,53 +94,24 @@ class HermesTurn {
 				interrupt: async () => this.interrupt(),
 				close: async (options) => this.kill(options),
 			},
-		};
+		});
 	}
 
 	start(): SpawnResult {
-		const { config } = this;
-		const { sessionId, command } = config;
-		const spawnPlan = planSpawnShell(command, ['-m', 'tui_gateway.entry'], {
-			runInShell: config.runInShell,
-			shell: config.shell,
+		this.startChildProcess({
+			command: this.config.command,
+			args: ['-m', 'tui_gateway.entry'],
+			label: 'hermes-gateway',
 		});
-		const env = buildChildProcessEnv(
-			config.customEnvVars,
-			!!config.agentSessionId,
-			config.shellEnvVars,
-			config.extraPathDirs,
-			config.querySource
+		this.registerProcess();
+		void this.turn.done.then((exit) =>
+			this.handleChildExit(exit, {
+				onBeforeExit: () => this.connection?.close(),
+				prePromptErrorLabel: 'Hermes backend',
+				onPrePromptExit: (error) => this.onRunError(error),
+			})
 		);
-		this.turn = startTurn(
-			{
-				command: spawnPlan.command,
-				args: spawnPlan.args,
-				cwd: config.cwd,
-				env,
-				shell: spawnPlan.shell,
-			},
-			{
-				onStderr: (text) => this.ctx.stderrHandler.handleData(sessionId, text),
-				onStdinError: (error) =>
-					logger.debug('[HermesTurn] stdin error', LOG_CONTEXT, {
-						sessionId,
-						error: String(error),
-					}),
-			},
-			{
-				stopGraceMs: INTERACTIVE_STOP_GRACE_MS,
-				keepStdinOpen: true,
-				stdoutTailLimit: 0,
-				stderrTailLimit: 0,
-				sessionId,
-				label: 'hermes-gateway',
-			}
-		);
-		this.managedProcess.pid = this.turn.pid ?? -1;
-		this.managedProcess.spawnGeneration = nextSpawnGeneration(sessionId);
-		this.ctx.processes.set(sessionId, this.managedProcess);
-		void this.turn.done.then((exit) => this.handleChildExit(exit));
-		void this.run().catch((error) => this.handleRunError(error));
+		void this.run().catch((error) => this.onRunError(error));
 		return { pid: this.managedProcess.pid, success: true };
 	}
 
@@ -424,7 +333,7 @@ class HermesTurn {
 				return;
 			}
 			if (detail.includes('4009') || detail.includes('session busy')) return;
-			this.emitAgentError(error);
+			this.emitAgentError(error, ERROR_PREFIX);
 			this.finish(1);
 			this.turn.child.stdin!.end();
 		}
@@ -627,18 +536,6 @@ class HermesTurn {
 		}
 	}
 
-	private forwardLine(line: string): void {
-		if (this.isSuperseded()) return;
-		this.ctx.stdoutHandler.handleData(this.config.sessionId, line + '\n');
-	}
-
-	private finishIfCancelled(): boolean {
-		if (!this.cancelled) return false;
-		this.finish(0);
-		this.turn.child.stdin?.end();
-		return true;
-	}
-
 	private async interrupt(): Promise<void> {
 		this.cancelled = true;
 		if (this.connection && this.providerSessionId) {
@@ -646,15 +543,7 @@ class HermesTurn {
 				.request('session.interrupt', { session_id: this.providerSessionId })
 				.catch(() => undefined);
 		}
-		stopProcess(
-			{ child: this.turn.child },
-			{
-				from: 'interrupt',
-				graceMs: INTERACTIVE_STOP_GRACE_MS,
-				sessionId: this.config.sessionId,
-				label: 'interrupt',
-			}
-		);
+		this.stopChildForInterrupt();
 	}
 
 	private async kill(options?: { sync?: boolean; shutdown?: boolean }): Promise<void> {
@@ -664,18 +553,7 @@ class HermesTurn {
 				.request('session.interrupt', { session_id: this.providerSessionId })
 				.catch(() => undefined);
 		}
-		stopProcess(
-			{ child: this.turn.child },
-			{
-				from: 'terminate',
-				upTo: options?.shutdown ? 'terminate' : 'kill',
-				graceMs: INTERACTIVE_STOP_GRACE_MS,
-				immediate: options?.shutdown,
-				blocking: options?.sync,
-				sessionId: this.config.sessionId,
-				label: 'kill',
-			}
-		);
+		this.stopChildForKill(options);
 	}
 
 	private forwardUsage(raw: unknown): void {
@@ -700,88 +578,12 @@ class HermesTurn {
 		);
 	}
 
-	private handleRunError(error: unknown): void {
-		if (this.finished || this.isSuperseded()) return;
-		if (this.cancelled) {
-			this.finish(0);
-			return;
-		}
-		const canFallback = !this.promptSent;
-		if (canFallback && this.config.permissionMode !== 'standard') {
-			logger.warn('[HermesTurn] Native setup failed; using current transport', LOG_CONTEXT, {
-				sessionId: this.config.sessionId,
-				error: String(error),
-			});
-			stopProcess(
-				{ child: this.turn.child },
-				{
-					from: 'terminate',
-					graceMs: INTERACTIVE_STOP_GRACE_MS,
-					sessionId: this.config.sessionId,
-					label: 'fallback',
-				}
-			);
-			this.finished = true;
-			if (this.ctx.processes.get(this.config.sessionId) === this.managedProcess) {
-				this.ctx.processes.delete(this.config.sessionId);
-				this.ctx.fallbackToCli(this.fallbackConfig);
-			}
-			return;
-		}
-		stopProcess(
-			{ child: this.turn.child },
-			{
-				from: 'terminate',
-				graceMs: INTERACTIVE_STOP_GRACE_MS,
-				sessionId: this.config.sessionId,
-				label: 'error',
-			}
-		);
-		void captureException(error);
-		this.emitAgentError(error);
-		this.finish(1);
-	}
-
-	private handleChildExit(exit: TurnExit): void {
-		this.closed.resolve();
-		this.connection?.close();
-		if (this.finished || this.isSuperseded()) return;
-		if (!this.promptSent) {
-			this.handleRunError(
-				exit.spawnError ?? new Error(`Hermes backend exited with code ${exit.exitCode}`)
-			);
-			return;
-		}
-		this.finish(this.cancelled ? 0 : (exit.exitCode ?? 1));
-	}
-
-	private emitAgentError(error: unknown): void {
-		if (this.managedProcess.errorEmitted) return;
-		this.managedProcess.errorEmitted = true;
-		this.ctx.emitter.emit('agent-error', this.config.sessionId, {
-			type: 'agent_crashed',
-			message: `Hermes native transport error: ${error instanceof Error ? error.message : String(error)}`,
-			recoverable: true,
-			agentId: this.config.toolType,
-			sessionId: this.config.sessionId,
-			timestamp: Date.now(),
+	private onRunError(error: unknown): void {
+		this.handleRunError(error, {
+			errorPrefix: ERROR_PREFIX,
+			fallbackConfig: this.fallbackConfig,
+			onBeforeFallback: () => this.stopChildForTerminate('fallback'),
+			onBeforeError: () => this.stopChildForTerminate('error'),
 		});
-	}
-
-	private finish(code: number): void {
-		if (this.finished) return;
-		this.finished = true;
-		void this.ctx.exitHandler
-			.handleExit(this.config.sessionId, code, this.managedProcess)
-			.catch((error) => {
-				logger.error('[HermesTurn] handleExit failed', LOG_CONTEXT, {
-					sessionId: this.config.sessionId,
-					error: String(error),
-				});
-			});
-	}
-
-	private isSuperseded(): boolean {
-		return isSupersededGeneration(this.config.sessionId, this.managedProcess.spawnGeneration);
 	}
 }

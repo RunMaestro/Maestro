@@ -16,6 +16,7 @@ import {
 } from '../parsers/antigravity-step-store';
 import { encodeClaudeProjectPath } from '../../shared/pathUtils';
 import { stripEmbeddedSystemPrompt } from '../../shared/embeddedSystemPrompt';
+import { extractTextFromContent as extractTranscriptText } from '../../shared/claudeTranscriptMessages';
 import type {
 	OmpRecentSessionCandidate,
 	OmpRecentSessionsRequest,
@@ -99,22 +100,7 @@ function deriveDisplayTitle(
 	return base || sessionId.slice(0, 12);
 }
 
-function extractTextFromContent(content: unknown): string {
-	if (typeof content === 'string') return content;
-	if (!Array.isArray(content)) return '';
-	const parts: string[] = [];
-	for (const block of content) {
-		if (!block || typeof block !== 'object') continue;
-		const b = block as Record<string, unknown>;
-		if (
-			(b.type === 'text' || b.type === 'input_text' || b.type === 'output_text') &&
-			typeof b.text === 'string'
-		) {
-			parts.push(b.text);
-		}
-	}
-	return parts.join('\n');
-}
+const extractTextFromContent = (content: unknown): string => extractTranscriptText(content, '\n');
 
 async function readHeadText(filePath: string, maxBytes = HEADER_READ_BYTES): Promise<string> {
 	const handle = await fsPromises.open(filePath, 'r');

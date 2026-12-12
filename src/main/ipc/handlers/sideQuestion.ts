@@ -29,6 +29,9 @@ import type { AgentConfigsData } from '../../stores/types';
 import type { ProcessManager } from '../../process-manager';
 import type { AgentDetector } from '../../agents';
 import type { MaestroSettings } from './persistence';
+import type { SideQuestionRequest, SideQuestionResult } from '../../../shared/ipcContractTypes';
+
+export type { SideQuestionRequest, SideQuestionResult };
 
 const LOG_CONTEXT = '[SideQuestion]';
 
@@ -47,39 +50,6 @@ export interface SideQuestionHandlerDependencies {
 	getAgentDetector: () => AgentDetector | null;
 	agentConfigsStore: Store<AgentConfigsData>;
 	settingsStore: Store<MaestroSettings>;
-}
-
-/** What the renderer sends. Mirrors the agent config a chat spawn would use. */
-export interface SideQuestionRequest {
-	question: string;
-	/** The Maestro agent asking, for the hosted-launch check (`checkHostedAgentLaunch`). */
-	ownerAgentId?: string;
-	/** Provider that owns the tab. */
-	agentType: string;
-	/** The agent's working directory (where the tab's session lives). */
-	cwd: string;
-	/**
-	 * The tab's provider session. Absent for a tab that has not had a turn yet:
-	 * the question is then answered with no conversation to read.
-	 */
-	agentSessionId?: string;
-	sessionSshRemoteConfig?: {
-		enabled: boolean;
-		remoteId: string | null;
-		workingDirOverride?: string;
-	};
-	customPath?: string;
-	customArgs?: string;
-	customEnvVars?: Record<string, string>;
-	/** The tab's current model and effort, resolved by the caller. */
-	customModel?: string;
-	customEffort?: string;
-}
-
-export interface SideQuestionResult {
-	success: boolean;
-	answer?: string;
-	error?: string;
 }
 
 export function registerSideQuestionHandlers(deps: SideQuestionHandlerDependencies): void {

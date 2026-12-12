@@ -20,7 +20,7 @@ import path from 'path';
 import os from 'os';
 import fs from 'fs/promises';
 import { logger } from '../../utils/logger';
-import { withIpcErrorLogging } from '../../utils/ipcHandler';
+import { createHandlerOpts, withIpcErrorLogging } from '../../utils/ipcHandler';
 import { createSafeSend } from '../../utils/safe-send';
 import {
 	getSessionStorage,
@@ -378,9 +378,7 @@ async function observeGrokHistoryScope(
 /**
  * Helper function to create consistent handler options
  */
-function handlerOpts(operation: string) {
-	return { context: LOG_CONTEXT, operation, logSuccess: false };
-}
+const handlerOpts = createHandlerOpts(LOG_CONTEXT, false);
 
 /**
  * File info for incremental scanning

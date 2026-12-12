@@ -29,8 +29,8 @@
  */
 
 import type { ToolType, AgentError } from '../../types';
-import type { AgentOutputParser, ParsedEvent } from './agent-output-parser';
-import { getErrorPatterns, matchErrorPattern, stripJsonEventLines } from './error-patterns';
+import type { ParsedEvent } from './agent-output-parser';
+import { BaseOutputParser, normalizeToolLifecycleStatus } from './base-output-parser';
 import { cleanToolOutputText } from '../../toolOutput';
 import { antigravityStepStore, type AntigravityStepStore } from '../host';
 
@@ -121,35 +121,6 @@ function sumAntigravityUsage(usages: AntigravityUsage[]): AntigravityUsage {
 	};
 }
 
-/**
- * Map a step's lifecycle word onto the status vocabulary the tool badge reads.
- *
- * The raw `state` string used to be handed to `toolState` directly, which meant
- * the renderer asked `'DONE'.status` and got undefined: every Antigravity badge
- * rendered with no status, so none of them ever left the running state (issue
- * #1485). `toolState` is an OBJECT with a `status` field - see
- * `getToolStatus()` in process-manager/utils/toolResultBlocks and the merge in
- * useAgentToolExecutionListener.
- *
- * A settled step with an error is `failed`, not `completed`: they are different
- * badges, and reporting a failed tool as completed is how a turn looks like it
- * did work it never did. Anything unrecognized stays `running`, since a badge
- * wrongly settled can never be corrected by a later update.
- */
-function toolStatusFromStepState(
-	state: string | undefined,
-	errorMessage: string | undefined
-): 'running' | 'completed' | 'failed' {
-	const value = typeof state === 'string' ? state.trim().toUpperCase() : '';
-	if (value === 'DONE' || value === 'COMPLETED' || value === 'FINISHED') {
-		return errorMessage ? 'failed' : 'completed';
-	}
-	if (value === 'FAILED' || value === 'ERROR' || value === 'CANCELLED' || value === 'CANCELED') {
-		return 'failed';
-	}
-	return 'running';
-}
-
 /** Narrow an unknown payload to an Antigravity stream-json envelope. */
 function isAntigravityStreamMessage(data: unknown): data is AntigravityStreamMessage {
 	if (typeof data !== 'object' || data === null) {
@@ -202,8 +173,13 @@ export function storedResultSummary(result: string): string {
  *
  * Transforms Antigravity's stream-json events into normalized ParsedEvents.
  */
-export class AntigravityOutputParser implements AgentOutputParser {
+export class AntigravityOutputParser extends BaseOutputParser {
 	readonly agentId: ToolType = 'antigravity';
+
+	protected override readonly exitAgentLabel = 'Antigravity CLI';
+	protected override readonly fallbackLineAsPartial = true;
+	protected override readonly fallbackUnrecognizedObjectToText = true;
+	protected override readonly includeExitStderrPreview = true;
 
 	/**
 	 * The model step whose thinking was last looked up, per conversation. An
@@ -255,34 +231,8 @@ export class AntigravityOutputParser implements AgentOutputParser {
 		Map<string, { toolName: string; input?: unknown }>
 	>();
 
-	constructor(private readonly stepStore: AntigravityStepStore = antigravityStepStore) {}
-
-	parseJsonLine(line: string): ParsedEvent | null {
-		if (!line.trim()) {
-			return null;
-		}
-
-		try {
-			const parsed: unknown = JSON.parse(line);
-			// A JSON line that isn't an Antigravity envelope still carries information
-			// worth showing (e.g. a bare progress object), so fall through to raw text.
-			return (
-				this.parseJsonObject(parsed) ?? {
-					type: 'text' as const,
-					text: line,
-					isPartial: true,
-					raw: parsed,
-				}
-			);
-		} catch {
-			// Not JSON - surface the raw line so nothing is silently dropped.
-			return {
-				type: 'text',
-				text: line,
-				isPartial: true,
-				raw: line,
-			};
-		}
+	constructor(private readonly stepStore: AntigravityStepStore = antigravityStepStore) {
+		super();
 	}
 
 	parseJsonObject(parsed: unknown): ParsedEvent | null {
@@ -346,7 +296,7 @@ export class AntigravityOutputParser implements AgentOutputParser {
 		if (step.step_type === 'tool' || step.tool_name || step.tool_info) {
 			const toolInfo = step.tool_info;
 			const errorMessage = toolInfo?.error?.message || toolInfo?.error?.type;
-			let status = toolStatusFromStepState(step.state, errorMessage);
+			let status = normalizeToolLifecycleStatus(step.state, errorMessage);
 			// agy settles a failed command as plain DONE; its exit code only exists
 			// in the result text it stored for the model. Read once, at the settle.
 			const stored =
@@ -570,21 +520,7 @@ export class AntigravityOutputParser implements AgentOutputParser {
 		return typeof error === 'string' && error.trim() ? error : null;
 	}
 
-	/**
-	 * Only a SUCCESSFUL terminal envelope counts as a result message.
-	 *
-	 * A failed `result` is reclassified to type 'error' by parseResult, and it must
-	 * not answer true here even though its raw payload is still `event: 'result'`.
-	 * StdoutHandler returns early on error events before emitting a result, but
-	 * ExitHandler's end-of-stream flush (for a last line with no trailing newline)
-	 * keys off isResultMessage alone - answering true there would emit the failure
-	 * text to the user as if it were the agent's answer.
-	 */
-	isResultMessage(event: ParsedEvent): boolean {
-		return event.type === 'result';
-	}
-
-	extractSessionId(event: ParsedEvent): string | null {
+	override extractSessionId(event: ParsedEvent): string | null {
 		if (event.sessionId) {
 			return event.sessionId;
 		}
@@ -597,16 +533,7 @@ export class AntigravityOutputParser implements AgentOutputParser {
 		);
 	}
 
-	extractUsage(event: ParsedEvent): ParsedEvent['usage'] | null {
-		return event.usage || null;
-	}
-
-	/** Slash commands are a TUI affordance; headless runs never advertise them. */
-	extractSlashCommands(_event: ParsedEvent): string[] | null {
-		return null;
-	}
-
-	detectErrorFromLine(line: string): AgentError | null {
+	override detectErrorFromLine(line: string): AgentError | null {
 		if (!line.trim()) {
 			return null;
 		}
@@ -623,29 +550,17 @@ export class AntigravityOutputParser implements AgentOutputParser {
 			return this.printTimeoutError({ errorLine: line });
 		}
 
-		try {
-			const error = this.detectErrorFromParsed(JSON.parse(line));
-			if (error) {
-				error.raw = { ...(error.raw as Record<string, unknown>), errorLine: line };
-			}
-			return error;
-		} catch {
-			// Not JSON - nothing structured to classify.
-			return null;
-		}
+		return super.detectErrorFromLine(line);
 	}
 
 	/** agy's --print-timeout expired mid-turn; see detectErrorFromLine. */
 	private printTimeoutError(raw: AgentError['raw']): AgentError {
-		return {
-			type: 'unknown',
-			message:
-				'The headless run hit its timeout and returned a partial answer. Raise the "Headless Timeout" option in the agent settings.',
-			recoverable: true,
-			agentId: this.agentId,
-			timestamp: Date.now(),
-			raw,
-		};
+		return this.buildAgentError(
+			'unknown',
+			'The headless run hit its timeout and returned a partial answer. Raise the "Headless Timeout" option in the agent settings.',
+			true,
+			{ raw }
+		);
 	}
 
 	detectErrorFromParsed(parsed: unknown): AgentError | null {
@@ -658,24 +573,22 @@ export class AntigravityOutputParser implements AgentOutputParser {
 			return null;
 		}
 
-		const match = matchErrorPattern(getErrorPatterns(this.agentId), errorText);
-		return {
-			type: match?.type ?? 'unknown',
-			message: match?.message ?? errorText,
-			recoverable: match?.recoverable ?? true,
-			agentId: this.agentId,
-			timestamp: Date.now(),
-			// Keep the conversation association on the failure. A recoverable error
-			// that loses its id cannot be retried with `--conversation`, so the retry
-			// would silently start a fresh conversation instead of resuming this one.
-			// The ExitHandler flush overwrites this with the Maestro session id, but
-			// mid-stream callers see the provider's id.
+		// Keep the conversation association on the failure. A recoverable error
+		// that loses its id cannot be retried with `--conversation`, so the retry
+		// would silently start a fresh conversation instead of resuming this one.
+		// The ExitHandler flush overwrites this with the Maestro session id, but
+		// mid-stream callers see the provider's id.
+		return this.classifyErrorText(errorText, {
 			sessionId: parsed.result?.conversation_id,
 			parsedJson: parsed,
-		};
+		});
 	}
 
-	detectErrorFromExit(exitCode: number, stderr: string, stdout: string): AgentError | null {
+	override detectErrorFromExit(
+		exitCode: number,
+		stderr: string,
+		stdout: string
+	): AgentError | null {
 		if (exitCode === 0) {
 			// The stderr handler checks each chunk as it arrives, so a warning split
 			// across two chunks matches neither. The exit sees all of stderr, and
@@ -685,30 +598,6 @@ export class AntigravityOutputParser implements AgentOutputParser {
 				: null;
 		}
 
-		// JSON event lines were classified as they streamed; see stripJsonEventLines.
-		const combined = `${stderr}\n${stripJsonEventLines(stdout)}`;
-		const match = matchErrorPattern(getErrorPatterns(this.agentId), combined);
-		if (match) {
-			return {
-				type: match.type,
-				message: match.message,
-				recoverable: match.recoverable,
-				agentId: this.agentId,
-				timestamp: Date.now(),
-				raw: { exitCode, stderr, stdout },
-			};
-		}
-
-		const stderrPreview = stderr?.trim()
-			? `: ${stderr.trim().split('\n')[0].substring(0, 200)}`
-			: '';
-		return {
-			type: 'agent_crashed',
-			message: `Antigravity CLI exited with code ${exitCode}${stderrPreview}`,
-			recoverable: true,
-			agentId: this.agentId,
-			timestamp: Date.now(),
-			raw: { exitCode, stderr, stdout },
-		};
+		return super.detectErrorFromExit(exitCode, stderr, stdout);
 	}
 }

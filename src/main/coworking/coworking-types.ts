@@ -8,6 +8,8 @@
  */
 
 import type { CoworkingBrowserEntry } from '../../shared/coworkingBrowser';
+import type { CoworkingInstallStatus } from '../../shared/ipcContractTypes';
+export type { CoworkingInstallStatus };
 export type {
 	BrowserConfirmPolicy,
 	BrowserInteractionKind,
@@ -81,13 +83,6 @@ export interface CoworkingMcpServerSpec {
 	args: string[];
 	/** Env vars the agent's MCP client must inject when spawning the server. */
 	env: Record<string, string>;
-}
-
-/** Per-agent install status for the Coworking Setup panel. */
-export interface CoworkingInstallStatus {
-	agentId: string;
-	configPath: string;
-	installed: boolean;
 }
 
 /** Bridge RPC method names. Kept as string literals for backwards-compat. */

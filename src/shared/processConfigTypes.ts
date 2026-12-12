@@ -1,0 +1,88 @@
+/**
+ * Shared process spawn configuration contracts across renderer, preload, and main.
+ */
+
+import type { AdditionalDirectory } from './types';
+import type { CodexTransport } from './codexTransport';
+import type { GrokSpawnSelectionFingerprint } from './grokSpawnSelection';
+import type { GrokAcpNativeCommandIntent } from './maestro-lib/grok/acp-turn';
+import type { HarnessControlMode } from './maestro-lib/providers/native-control';
+
+/** Per-session SSH remote override passed across IPC boundaries. */
+export interface SessionSshRemoteConfig {
+	enabled: boolean;
+	remoteId: string | null;
+	workingDirOverride?: string;
+	syncHistory?: boolean;
+}
+
+/**
+ * Core process spawn fields shared by both the renderer/preload IPC contract
+ * (`IpcProcessConfig`) and the main-process `ProcessManager` `ProcessConfig`.
+ */
+export interface BaseProcessConfig {
+	/** Submitted native transcript row; a missing boundary disables full-turn observation. */
+	transcriptBoundaryId?: string;
+	sessionId: string;
+	pianolaDispatchId?: string;
+	/** Owning desktop queue consumer only; host releases and claims within this spawn request. */
+	pianolaQueueItemId?: string;
+	pianolaQueueStepId?: string;
+	toolType: string;
+	cwd: string;
+	command: string;
+	args: string[];
+	prompt?: string;
+	shell?: string;
+	images?: string[];
+	/** For session resume (uses agent's resumeArgs builder). */
+	agentSessionId?: string;
+	/** One ACP-advertised native Grok command intent. */
+	grokNativeCommand?: GrokAcpNativeCommandIntent;
+	modelId?: string;
+	/** Three-way permission mode (overrides readOnlyMode/yoloMode). */
+	permissionMode?: 'full' | 'standard' | 'readonly';
+	/** Optional provider-native protocol mode for this turn. */
+	harnessControlMode?: HarnessControlMode;
+	/** Session's Additional Directories. */
+	sessionAdditionalDirectories?: AdditionalDirectory[];
+	/** System prompt to pass via --append-system-prompt or embed in prompt. */
+	appendSystemPrompt?: string;
+	/** If true, send prompt via stdin as JSON (for stream-json compatible agents). */
+	sendPromptViaStdin?: boolean;
+	/** If true, send prompt via stdin as raw text (for agents without stream-json). */
+	sendPromptViaStdinRaw?: boolean;
+	/** Who asked for this turn: a human ('user') or Auto Run ('auto'). */
+	querySource?: 'user' | 'auto';
+	/** Tab ID for multi-tab tracking. */
+	tabId?: string;
+	/** Codex transport fallback when the session has not yet flushed to disk. */
+	codexTransport?: CodexTransport;
+}
+
+/**
+ * Renderer/preload IPC process spawn configuration accepted by `window.maestro.process.spawn`.
+ */
+export interface IpcProcessConfig extends BaseProcessConfig {
+	/** Ephemeral enqueue configuration check, never a native binding or admission. */
+	expectedGrokSpawnSelection?: GrokSpawnSelectionFingerprint | null;
+	readOnlyMode?: boolean;
+	yoloMode?: boolean;
+	// Per-session overrides (take precedence over agent-level config)
+	sessionCustomPath?: string;
+	sessionCustomArgs?: string;
+	sessionCustomEnvVars?: Record<string, string>;
+	sessionCustomModel?: string;
+	sessionCustomEffort?: string;
+	sessionCustomContextWindow?: number;
+	// Per-session SSH remote config (takes precedence over agent-level SSH config)
+	sessionSshRemoteConfig?: SessionSshRemoteConfig;
+	/** The Auto Run this spawn is a task of (MAESTRO_CALLER_AUTORUN_ID). */
+	autoRunId?: string;
+	// Claude token-source selection overrides (used by spawns with synthetic sessionIds)
+	enableMaestroP?: boolean;
+	maestroPMode?: 'interactive' | 'dynamic';
+	maestroPPath?: string;
+	/** maestro-p idle cap (`--max-wait`) for a TUI turn. */
+	maestroPMaxWaitSeconds?: number;
+}

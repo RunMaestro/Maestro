@@ -260,6 +260,16 @@ export function emitPolicyBlockedAndExit(
 	process.exit(ExitCode.PolicyBlocked);
 }
 
+/** Report an invalid CLI usage error (JSON or stderr) and exit with `ExitCode.InvalidUsage` (2). */
+export function failUsage(message: string, options: { json?: boolean }): never {
+	if (options.json) {
+		console.log(JSON.stringify({ ok: false, code: 'INVALID_USAGE', error: message }, null, 2));
+	} else {
+		console.error(`Error: ${message}`);
+	}
+	process.exit(ExitCode.InvalidUsage);
+}
+
 /** Report a policy or general error and exit with the appropriate standardized ExitCode. */
 export function reportPolicyErrorAndExit(
 	error: unknown,

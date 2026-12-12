@@ -14,9 +14,9 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { withMaestroClient } from '../services/maestro-client';
-import { resolveTargetAgent } from '../utils/owning-agent';
-import { exitIfMaestroNotRunning } from '../services/session-command';
+import { resolveTargetAgentOrExit } from '../utils/owning-agent';
+import { failPlain, runDesktopCommand } from '../services/session-command';
+import { pluralize } from '../../shared/stringUtils';
 
 interface OpenGraphOptions {
 	agent?: string;
@@ -70,30 +70,26 @@ function collectMarkdown(dir: string, depth = 0): string[] {
 
 export async function openGraph(paths: string[], options: OpenGraphOptions): Promise<void> {
 	if (!paths || paths.length === 0) {
-		console.error('Error: Give at least one markdown file or directory to graph.');
-		process.exit(1);
+		return failPlain('Give at least one markdown file or directory to graph.');
 	}
 
 	const scope = resolveScope(paths, options);
 
-	try {
-		const result = await withMaestroClient(async (client) => {
-			return client.sendCommand<{ type: string; success: boolean; error?: string }>(
-				{
-					type: 'open_document_graph',
-					sessionId: scope.sessionId,
-					files: scope.files,
-					directory: scope.directory,
-					focusPath: scope.focusPath,
-				},
-				'open_document_graph_result'
-			);
-		});
-
-		if (result.success) {
+	await runDesktopCommand({
+		payload: {
+			type: 'open_document_graph',
+			sessionId: scope.sessionId,
+			files: scope.files,
+			directory: scope.directory,
+			focusPath: scope.focusPath,
+		},
+		responseType: 'open_document_graph_result',
+		json: options.json,
+		fallbackError: 'Failed to open document graph',
+		onSuccess: () => {
 			const described = scope.directory
 				? `everything under ${path.basename(scope.directory) || scope.directory}`
-				: `${scope.files.length} document${scope.files.length === 1 ? '' : 's'}`;
+				: pluralize(scope.files.length, 'document');
 			if (options.json) {
 				console.log(
 					JSON.stringify({
@@ -107,19 +103,8 @@ export async function openGraph(paths: string[], options: OpenGraphOptions): Pro
 			} else {
 				console.log(`Opened Document Graph over ${described}`);
 			}
-		} else {
-			const error = result.error || 'Failed to open document graph';
-			if (options.json) console.log(JSON.stringify({ success: false, error }));
-			else console.error(`Error: ${error}`);
-			process.exit(1);
-		}
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		const msg = error instanceof Error ? error.message : String(error);
-		if (options.json) console.log(JSON.stringify({ success: false, error: msg }));
-		else console.error(`Error: ${msg}`);
-		process.exit(1);
-	}
+		},
+	});
 }
 
 /**
@@ -137,8 +122,7 @@ function resolveScope(paths: string[], options: OpenGraphOptions): ResolvedScope
 
 	for (const p of absolute) {
 		if (!fs.existsSync(p)) {
-			console.error(`Error: Not found: ${p}`);
-			process.exit(1);
+			failPlain(`Not found: ${p}`);
 		}
 	}
 
@@ -160,14 +144,12 @@ function resolveScope(paths: string[], options: OpenGraphOptions): ResolvedScope
 			} else if (isMarkdown(p)) {
 				collected.push(p);
 			} else {
-				console.error(`Error: Not a markdown document: ${p}`);
-				process.exit(1);
+				failPlain(`Not a markdown document: ${p}`);
 			}
 		}
 		files = Array.from(new Set(collected));
 		if (files.length === 0) {
-			console.error('Error: No markdown documents found in the paths given.');
-			process.exit(1);
+			failPlain('No markdown documents found in the paths given.');
 		}
 	}
 
@@ -175,26 +157,7 @@ function resolveScope(paths: string[], options: OpenGraphOptions): ResolvedScope
 	// resolve against, so it is resolved from the scope the same way `open-file`
 	// resolves it from one path.
 	const anchor = singleDirectory ?? files[0];
-	const sessionId = resolveSessionId(anchor, options);
+	const sessionId = resolveTargetAgentOrExit(anchor, options.agent, 'graphed');
 
 	return { sessionId, files, directory: singleDirectory, focusPath };
-}
-
-/**
- * Pick the agent for the graph: `--agent`, else the agent that owns this shell,
- * else the agent whose workspace holds the scope. Same rule as `open-file`.
- */
-function resolveSessionId(anchorPath: string, options: OpenGraphOptions): string {
-	const resolved = resolveTargetAgent(anchorPath, options.agent);
-	if ('error' in resolved) {
-		console.error(`Error: ${resolved.error}`);
-		process.exit(1);
-	}
-	if (resolved.others.length > 0) {
-		const others = resolved.others.map((s) => s.name);
-		console.error(
-			`Note: ${resolved.others.length + 1} agents own this path; graphed in ${resolved.agent.name}. Other candidates: ${others.join(', ')}. Use --agent to override.`
-		);
-	}
-	return resolved.agent.id;
 }

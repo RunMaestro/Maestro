@@ -7,18 +7,8 @@ import type {
 import { acpStdioStream } from './acp-stdio';
 import { logger } from '../../utils/logger';
 import { canonicalJson } from '../../../shared/canonicalJson';
+import { stripAnsiCodes } from '../../../shared/stringUtils';
 import type { ProcessConfig } from '../types';
-import { buildChildProcessEnv } from '../utils/envBuilder';
-import { planSpawnShell } from '../utils/windowsSpawnShell';
-import {
-	startTurn,
-	type TurnExit,
-	type TurnHandle,
-} from '../../../shared/maestro-lib/run/start-turn';
-import {
-	stopProcess,
-	INTERACTIVE_STOP_GRACE_MS,
-} from '../../../shared/maestro-lib/control/termination';
 import {
 	acpPermissionOpenRequest,
 	acpPermissionResponse,
@@ -36,54 +26,30 @@ import type {
 	OmpSubagentPreview,
 	OmpTodoTask,
 } from '../../../shared/ompWorkbench';
+import {
+	asNonEmptyString,
+	normalizeWorkbenchStatus,
+	parseSlashCommands,
+	WarmSessionManagerBase,
+	type WarmLeaseBase,
+	type WarmLeaseHandlersBase,
+} from './WarmSessionManagerBase';
 
 const LOG_CONTEXT = 'WarmAcp';
-const ABORT_SETTLE_GRACE_MS = 4_000;
-const ANSI_ESCAPE_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
 
-function stripAnsi(value: string): string {
-	return value.replace(ANSI_ESCAPE_RE, '');
-}
-
-function asString(value: unknown): string | undefined {
-	return typeof value === 'string' && value.length > 0 ? value : undefined;
-}
-
-export interface WarmAcpLeaseHandlers {
+export interface WarmAcpLeaseHandlers extends WarmLeaseHandlersBase {
 	onNotification: (notification: SessionNotification) => void;
-	onStderr: (text: string) => void;
-	onChildExit: (exit: TurnExit) => void;
-	sessionId: string;
-	tabId?: string;
-	spawnGeneration: number;
-	toolType: string;
 }
 
-export interface WarmAcpLease {
-	ownerKey: string;
-	agentId: string;
-	provider: string;
-	identity: string;
-	turn: TurnHandle;
+export interface WarmAcpLease extends WarmLeaseBase<WarmAcpLeaseHandlers> {
 	connection: ClientConnection;
 	initialized?: InitializeResponse;
-	providerSessionId?: string;
 	defaultModelId?: string;
 	defaultEffort?: string;
-	lastModelId?: string;
-	lastEffort?: string;
 	supportsLoadSession: boolean;
 	supportsImagePrompts: boolean;
 	supportsFork: boolean;
-	busy: boolean;
-	closed: boolean;
-	activeHandlers?: WarmAcpLeaseHandlers;
-	lastSessionId: string;
-	lastTabId?: string;
-	cwd: string;
 	liveState: OmpLiveSessionState;
-	readonly closedPromise: Promise<void>;
-	readonly resolveClosed: () => void;
 }
 
 function leaseIdentity(config: ProcessConfig): string {
@@ -99,30 +65,7 @@ function leaseIdentity(config: ProcessConfig): string {
 }
 
 export function parseAcpAvailableCommands(raw: unknown): OmpSlashCommand[] {
-	if (!Array.isArray(raw)) return [];
-	const results: OmpSlashCommand[] = [];
-	const seen = new Set<string>();
-	for (const item of raw) {
-		if (!item || typeof item !== 'object') continue;
-		const obj = item as Record<string, unknown>;
-		const rawName = asString(obj.name)?.trim();
-		if (!rawName) continue;
-		const normalized = rawName.startsWith('/') ? rawName : `/${rawName}`;
-		const key = normalized.toLowerCase();
-		if (seen.has(key)) continue;
-		seen.add(key);
-		const inputObj =
-			obj.input && typeof obj.input === 'object'
-				? (obj.input as Record<string, unknown>)
-				: undefined;
-		results.push({
-			name: normalized,
-			description: asString(obj.description),
-			hint: asString(inputObj?.hint),
-			source: 'acp',
-		});
-	}
-	return results;
+	return parseSlashCommands(raw, { fixedSource: 'acp' });
 }
 
 export function parseAcpSessionBootstrap(
@@ -135,16 +78,16 @@ export function parseAcpSessionBootstrap(
 
 	if (obj.models && typeof obj.models === 'object') {
 		const modelsObj = obj.models as Record<string, unknown>;
-		const currentModelId = asString(modelsObj.currentModelId);
+		const currentModelId = asNonEmptyString(modelsObj.currentModelId);
 		if (currentModelId) state.modelId = currentModelId;
 		if (Array.isArray(modelsObj.availableModels)) {
 			const availableModels: OmpLiveModelOption[] = [];
 			for (const entry of modelsObj.availableModels) {
 				if (!entry || typeof entry !== 'object') continue;
 				const m = entry as Record<string, unknown>;
-				const id = asString(m.modelId) ?? asString(m.id);
+				const id = asNonEmptyString(m.modelId) ?? asNonEmptyString(m.id);
 				if (!id) continue;
-				availableModels.push({ id, name: asString(m.name) ?? id });
+				availableModels.push({ id, name: asNonEmptyString(m.name) ?? id });
 			}
 			if (availableModels.length > 0) state.availableModels = availableModels;
 		}
@@ -152,19 +95,19 @@ export function parseAcpSessionBootstrap(
 
 	if (obj.modes && typeof obj.modes === 'object') {
 		const modesObj = obj.modes as Record<string, unknown>;
-		const currentModeId = asString(modesObj.currentModeId);
+		const currentModeId = asNonEmptyString(modesObj.currentModeId);
 		if (currentModeId) state.currentModeId = currentModeId;
 		if (Array.isArray(modesObj.availableModes)) {
 			const availableModes: OmpLiveModeOption[] = [];
 			for (const entry of modesObj.availableModes) {
 				if (!entry || typeof entry !== 'object') continue;
 				const m = entry as Record<string, unknown>;
-				const id = asString(m.id);
+				const id = asNonEmptyString(m.id);
 				if (!id) continue;
 				availableModes.push({
 					id,
-					name: asString(m.name) ?? id,
-					description: asString(m.description),
+					name: asNonEmptyString(m.name) ?? id,
+					description: asNonEmptyString(m.description),
 				});
 			}
 			if (availableModes.length > 0) state.availableModes = availableModes;
@@ -198,8 +141,8 @@ export function parseAcpConfigOptions(raw: unknown): OmpLiveConfigOption[] {
 	for (const entry of raw) {
 		if (!entry || typeof entry !== 'object') continue;
 		const c = entry as Record<string, unknown>;
-		const id = asString(c.id);
-		const currentValue = asString(c.currentValue);
+		const id = asNonEmptyString(c.id);
+		const currentValue = asNonEmptyString(c.currentValue);
 		if (!id || !currentValue) continue;
 		const optionsRaw = Array.isArray(c.options) ? c.options : [];
 		const options: Array<{ value: string; name: string }> = [];
@@ -207,14 +150,14 @@ export function parseAcpConfigOptions(raw: unknown): OmpLiveConfigOption[] {
 			if (!opt || typeof opt !== 'object') continue;
 			const o = opt as Record<string, unknown>;
 			if (typeof o.value === 'string') {
-				options.push({ value: o.value, name: asString(o.name) ?? o.value });
+				options.push({ value: o.value, name: asNonEmptyString(o.name) ?? o.value });
 			} else if (Array.isArray(o.options)) {
 				// Grouped ACP config options
 				for (const nested of o.options) {
 					if (!nested || typeof nested !== 'object') continue;
 					const n = nested as Record<string, unknown>;
 					if (typeof n.value === 'string') {
-						options.push({ value: n.value, name: asString(n.name) ?? n.value });
+						options.push({ value: n.value, name: asNonEmptyString(n.name) ?? n.value });
 					}
 				}
 			}
@@ -222,8 +165,8 @@ export function parseAcpConfigOptions(raw: unknown): OmpLiveConfigOption[] {
 		if (options.length > 0) {
 			out.push({
 				id,
-				name: asString(c.name) ?? id,
-				category: asString(c.category),
+				name: asNonEmptyString(c.name) ?? id,
+				category: asNonEmptyString(c.category),
 				currentValue,
 				options,
 			});
@@ -268,14 +211,19 @@ function extractAcpToolPreview(update: Record<string, unknown>): string {
 			}
 		}
 	}
-	if (chunks.length > 0) return stripAnsi(chunks.join('\n')).slice(0, 4_000);
+	if (chunks.length > 0) return stripAnsiCodes(chunks.join('\n')).slice(0, 4_000);
 	if (update.rawOutput) {
-		if (typeof update.rawOutput === 'string') return stripAnsi(update.rawOutput).slice(0, 4_000);
+		if (typeof update.rawOutput === 'string') {
+			return stripAnsiCodes(update.rawOutput).slice(0, 4_000);
+		}
 		if (typeof update.rawOutput === 'object') {
 			const ro = update.rawOutput as Record<string, unknown>;
 			const text =
-				asString(ro.output) ?? asString(ro.stdout) ?? asString(ro.stderr) ?? asString(ro.text);
-			if (text) return stripAnsi(text).slice(0, 4_000);
+				asNonEmptyString(ro.output) ??
+				asNonEmptyString(ro.stdout) ??
+				asNonEmptyString(ro.stderr) ??
+				asNonEmptyString(ro.text);
+			if (text) return stripAnsiCodes(text).slice(0, 4_000);
 		}
 	}
 	return '';
@@ -336,33 +284,21 @@ export function shouldRecycleWarmAcpLeaseForSelection(
  * `current_mode_update`, `config_option_update`, `tool_call`/`tool_call_update`)
  * into `ompWorkbenchRuntime`, and handles Stop as non-destructive `session/cancel`.
  */
-export class WarmAcpSessionManager {
-	private readonly leases = new Map<string, WarmAcpLease>();
-	private readonly commandPreloadInflight = new Map<string, Promise<OmpSlashCommand[]>>();
+export class WarmAcpSessionManager extends WarmSessionManagerBase<
+	WarmAcpLease,
+	WarmAcpLeaseHandlers
+> {
+	protected readonly logContext = LOG_CONTEXT;
+	protected readonly logTag = '[WarmAcpSessionManager]';
+	protected readonly defaultCloseLabel = 'warm-acp-close';
+	protected override readonly abortFailReason = 'cancel-failed';
+	protected override readonly abortTimeoutReason = 'cancel-timeout';
 
 	constructor() {
+		super();
 		// ACP v1 only supports whole-session `session/cancel`, not targeted per-job
 		// or per-subagent cancellation. Do NOT register `cancelActiveTurnBySession`
 		// as a per-item cancel handler; callers use explicit whole-turn `abort`.
-	}
-
-	private ownerKeyFor(config: Pick<ProcessConfig, 'sessionId' | 'tabId'>): string {
-		return config.tabId ?? config.sessionId;
-	}
-
-	private agentIdFor(sessionId: string): string {
-		return sessionId.replace(/-ai(?:-.+)?$/, '');
-	}
-
-	getLeaseBySessionOrTab(sessionId: string, tabId?: string): WarmAcpLease | undefined {
-		if (tabId && this.leases.has(tabId)) return this.leases.get(tabId);
-		if (this.leases.has(sessionId)) return this.leases.get(sessionId);
-		for (const lease of this.leases.values()) {
-			if (lease.lastSessionId === sessionId || (tabId && lease.lastTabId === tabId)) {
-				return lease;
-			}
-		}
-		return undefined;
 	}
 
 	async acquire(
@@ -372,73 +308,24 @@ export class WarmAcpSessionManager {
 	): Promise<{ lease: WarmAcpLease; reused: boolean }> {
 		const ownerKey = this.ownerKeyFor(config);
 		const identity = leaseIdentity(config);
-		const existing = this.leases.get(ownerKey);
-
-		if (existing && !existing.closed) {
-			const sameSession =
-				!config.agentSessionId ||
-				!existing.providerSessionId ||
-				existing.providerSessionId === config.agentSessionId;
-			const mustRecycleForDefault = shouldRecycleWarmAcpLeaseForSelection(existing, config);
-			if (
-				!existing.busy &&
-				existing.identity === identity &&
-				sameSession &&
-				!mustRecycleForDefault
-			) {
-				existing.busy = true;
-				existing.activeHandlers = handlers;
-				existing.lastSessionId = config.sessionId;
-				existing.lastTabId = config.tabId;
-				return { lease: existing, reused: true };
-			}
-			await this.closeLease(existing, {
-				reason: mustRecycleForDefault ? 'selection-reset-default' : 'replaced',
-			});
-		}
-
-		const spawnPlan = planSpawnShell(config.command, config.nativeAcpArgs!, {
-			runInShell: config.runInShell,
-			shell: config.shell,
-		});
-		const env = buildChildProcessEnv(
-			config.customEnvVars,
-			!!config.agentSessionId,
-			config.shellEnvVars,
-			config.extraPathDirs,
-			config.querySource
+		const reused = await this.tryReuseLease(ownerKey, identity, config, handlers, (existing) =>
+			shouldRecycleWarmAcpLeaseForSelection(existing, config)
+				? 'selection-reset-default'
+				: undefined
 		);
+		if (reused) {
+			return { lease: reused, reused: true };
+		}
 
 		const closedResolvers = Promise.withResolvers<void>();
 		const leaseHolder: { current?: WarmAcpLease } = {};
 
-		const turn = startTurn(
-			{
-				command: spawnPlan.command,
-				args: spawnPlan.args,
-				cwd: config.cwd,
-				env,
-				shell: spawnPlan.shell,
-			},
-			{
-				onStderr: (text) => {
-					leaseHolder.current?.activeHandlers?.onStderr(text);
-				},
-				onStdinError: (error) => {
-					logger.debug('[WarmAcpSessionManager] stdin error', LOG_CONTEXT, {
-						ownerKey,
-						error: String(error),
-					});
-				},
-			},
-			{
-				stopGraceMs: INTERACTIVE_STOP_GRACE_MS,
-				keepStdinOpen: true,
-				stdoutTailLimit: 0,
-				stderrTailLimit: 0,
-				sessionId: config.sessionId,
-				label: `warm-acp-${config.toolType}`,
-			}
+		const turn = this.spawnWarmProcess(
+			config,
+			config.nativeAcpArgs!,
+			ownerKey,
+			`warm-acp-${config.toolType}`,
+			leaseHolder
 		);
 
 		const child = turn.child;
@@ -559,7 +446,7 @@ export class WarmAcpSessionManager {
 			string,
 			unknown
 		>;
-		const sessionId = asString(sessionObj.sessionId) ?? config.agentSessionId;
+		const sessionId = asNonEmptyString(sessionObj.sessionId) ?? config.agentSessionId;
 		if (!sessionId) {
 			throw new Error('ACP session did not return a sessionId');
 		}
@@ -650,7 +537,7 @@ export class WarmAcpSessionManager {
 
 	private observeNotification(lease: WarmAcpLease, notification: SessionNotification): void {
 		const update = notification.update as unknown as Record<string, unknown>;
-		const kind = asString(update?.sessionUpdate);
+		const kind = asNonEmptyString(update?.sessionUpdate);
 		if (!kind) return;
 		const now = Date.now();
 		const sessionId = lease.lastSessionId;
@@ -672,7 +559,8 @@ export class WarmAcpSessionManager {
 		}
 
 		if (kind === 'current_mode_update') {
-			const modeId = asString(update.currentModeId) ?? asString(update.modeId) ?? 'default';
+			const modeId =
+				asNonEmptyString(update.currentModeId) ?? asNonEmptyString(update.modeId) ?? 'default';
 			lease.liveState = { ...lease.liveState, currentModeId: modeId };
 			ompWorkbenchRuntime.emit({
 				sessionId,
@@ -730,9 +618,9 @@ export class WarmAcpSessionManager {
 				const rawEntry = update.entries[i];
 				if (!rawEntry || typeof rawEntry !== 'object') continue;
 				const entry = rawEntry as Record<string, unknown>;
-				const content = asString(entry.content);
+				const content = asNonEmptyString(entry.content);
 				if (!content) continue;
-				const rawStatus = asString(entry.status);
+				const rawStatus = asNonEmptyString(entry.status);
 				const status: OmpTodoTask['status'] =
 					rawStatus === 'completed' || rawStatus === 'done'
 						? 'completed'
@@ -755,20 +643,15 @@ export class WarmAcpSessionManager {
 		}
 
 		if (kind === 'tool_call' || kind === 'tool_call_update') {
-			const toolCallId = asString(update.toolCallId);
+			const toolCallId = asNonEmptyString(update.toolCallId);
 			if (!toolCallId) return;
 			const toolName =
-				asString(update.title) ?? asString(update.name) ?? asString(update.kind) ?? 'tool';
-			const toolKind = asString(update.kind);
-			const rawStatus = asString(update.status) ?? 'in_progress';
-			const status: OmpBackgroundJob['status'] =
-				rawStatus === 'completed'
-					? 'completed'
-					: rawStatus === 'failed' || rawStatus === 'error'
-						? 'failed'
-						: rawStatus === 'cancelled'
-							? 'cancelled'
-							: 'running';
+				asNonEmptyString(update.title) ??
+				asNonEmptyString(update.name) ??
+				asNonEmptyString(update.kind) ??
+				'tool';
+			const toolKind = asNonEmptyString(update.kind);
+			const status = normalizeWorkbenchStatus(asNonEmptyString(update.status) ?? 'in_progress');
 
 			if (isSubagentToolName(toolName)) {
 				const rawInput =
@@ -780,13 +663,13 @@ export class WarmAcpSessionManager {
 					sessionId,
 					tabId,
 					label:
-						asString(rawInput?.Role) ??
-						asString(rawInput?.role) ??
-						asString(rawInput?.description) ??
+						asNonEmptyString(rawInput?.Role) ??
+						asNonEmptyString(rawInput?.role) ??
+						asNonEmptyString(rawInput?.description) ??
 						toolName,
-					model: asString(rawInput?.Model) ?? asString(rawInput?.model),
+					model: asNonEmptyString(rawInput?.Model) ?? asNonEmptyString(rawInput?.model),
 					status,
-					latestActivity: extractAcpToolPreview(update) || asString(update.title),
+					latestActivity: extractAcpToolPreview(update) || asNonEmptyString(update.title),
 					startedAt: now,
 					...(status !== 'running' ? { endedAt: now } : {}),
 				};
@@ -804,22 +687,22 @@ export class WarmAcpSessionManager {
 						? (update.rawInput as Record<string, unknown>)
 						: undefined;
 				const command =
-					asString(rawInput?.CommandLine) ??
-					asString(rawInput?.command) ??
-					asString(rawInput?.script) ??
-					asString(update.title);
+					asNonEmptyString(rawInput?.CommandLine) ??
+					asNonEmptyString(rawInput?.command) ??
+					asNonEmptyString(rawInput?.script) ??
+					asNonEmptyString(update.title);
 				const job: OmpBackgroundJob = {
 					id: toolCallId,
 					sessionId,
 					tabId,
 					type: toolKind ?? 'execute',
 					label:
-						asString(rawInput?.toolSummary) ??
-						asString(update.title) ??
+						asNonEmptyString(rawInput?.toolSummary) ??
+						asNonEmptyString(update.title) ??
 						command?.slice(0, 120) ??
 						toolName,
 					command,
-					cwd: asString(rawInput?.cwd) ?? lease.cwd,
+					cwd: asNonEmptyString(rawInput?.cwd) ?? lease.cwd,
 					status,
 					startedAt: now,
 					...(status !== 'running' ? { endedAt: now } : {}),
@@ -837,28 +720,14 @@ export class WarmAcpSessionManager {
 		}
 	}
 
-	release(lease: WarmAcpLease): void {
-		lease.busy = false;
-		lease.activeHandlers = undefined;
+	protected override canAbortTurn(lease: WarmAcpLease): boolean {
+		return Boolean(lease.providerSessionId);
 	}
 
-	async abortActiveTurn(lease: WarmAcpLease, settledPromise: Promise<void>): Promise<void> {
-		if (lease.closed || !lease.providerSessionId) return;
-		try {
-			await lease.connection.agent.notify(acp.methods.agent.session.cancel, {
-				sessionId: lease.providerSessionId,
-			});
-		} catch {
-			await this.closeLease(lease, { reason: 'cancel-failed' });
-			return;
-		}
-		const settled = await Promise.race([
-			settledPromise.then(() => true),
-			new Promise<boolean>((resolve) => setTimeout(() => resolve(false), ABORT_SETTLE_GRACE_MS)),
-		]);
-		if (!settled && !lease.closed) {
-			await this.closeLease(lease, { reason: 'cancel-timeout' });
-		}
+	protected override async sendTurnAbort(lease: WarmAcpLease): Promise<void> {
+		await lease.connection.agent.notify(acp.methods.agent.session.cancel, {
+			sessionId: lease.providerSessionId!,
+		});
 	}
 
 	async setMode(lease: WarmAcpLease, modeId: string): Promise<unknown> {
@@ -952,7 +821,7 @@ export class WarmAcpSessionManager {
 			lease.connection.agent.request as (method: string, params: unknown) => Promise<unknown>
 		)('session/fork', { sessionId: lease.providerSessionId, cwd: lease.cwd });
 		if (res && typeof res === 'object') {
-			const newId = asString((res as Record<string, unknown>).sessionId);
+			const newId = asNonEmptyString((res as Record<string, unknown>).sessionId);
 			if (newId) {
 				lease.providerSessionId = newId;
 				return { ...(res as Record<string, unknown>), sessionId: newId };
@@ -973,28 +842,28 @@ export class WarmAcpSessionManager {
 		}
 		switch (method) {
 			case 'set_mode': {
-				const modeId = asString(params?.modeId) ?? asString(params?.mode);
+				const modeId = asNonEmptyString(params?.modeId) ?? asNonEmptyString(params?.mode);
 				if (!modeId) throw new Error('modeId is required');
 				return this.setMode(lease, modeId);
 			}
 			case 'set_model': {
 				const modelId =
-					asString(params?.modelId) ??
-					asString(params?.model) ??
-					(asString(params?.provider) && asString(params?.modelId)
+					asNonEmptyString(params?.modelId) ??
+					asNonEmptyString(params?.model) ??
+					(asNonEmptyString(params?.provider) && asNonEmptyString(params?.modelId)
 						? `${params?.provider}/${params?.modelId}`
 						: undefined);
 				if (!modelId) throw new Error('modelId is required');
 				return this.setModel(lease, modelId);
 			}
 			case 'set_config_option': {
-				const configId = asString(params?.configId);
-				const value = asString(params?.value);
+				const configId = asNonEmptyString(params?.configId);
+				const value = asNonEmptyString(params?.value);
 				if (!configId || !value) throw new Error('configId and value are required');
 				return this.setConfigOption(lease, configId, value);
 			}
 			case 'set_thinking_level': {
-				const level = asString(params?.level);
+				const level = asNonEmptyString(params?.level);
 				if (!level) throw new Error('level is required');
 				const thoughtOpt = lease.liveState.configOptions?.find(
 					(o) =>
@@ -1033,71 +902,22 @@ export class WarmAcpSessionManager {
 		force?: boolean;
 		clientVersion?: string;
 	}): Promise<OmpSlashCommand[]> {
-		const cached = ompWorkbenchRuntime.getGlobalCommands(options.provider);
-		if (!options.force && cached.length > 0) {
-			return cached;
-		}
-		const inflight = this.commandPreloadInflight.get(options.provider);
-		if (inflight) return inflight;
+		return this.runPreloadProbe({
+			provider: options.provider,
+			command: options.command,
+			args: options.args,
+			cwd: options.cwd,
+			force: options.force,
+			timeoutMs: 20_000,
+			probeLabel: `acp-preload-${options.provider}`,
+			probe: async (ctx) => {
+				if (!ctx.turn.child.stdin || !ctx.turn.child.stdout) return [];
+				let postSessionTimeout: ReturnType<typeof setTimeout> | undefined;
+				ctx.registerCleanup(() => {
+					if (postSessionTimeout) clearTimeout(postSessionTimeout);
+				});
 
-		const run = (async (): Promise<OmpSlashCommand[]> => {
-			const spawnPlan = planSpawnShell(options.command, options.args, {});
-			const env = buildChildProcessEnv(undefined, false, undefined, undefined, 'user');
-			const cwd = options.cwd || process.cwd();
-			const resolved = Promise.withResolvers<OmpSlashCommand[]>();
-			let settled = false;
-			let sessionId: string | undefined;
-
-			let postSessionTimeout: ReturnType<typeof setTimeout> | undefined;
-			const finish = (commands: OmpSlashCommand[]) => {
-				if (settled) return;
-				settled = true;
-				clearTimeout(timeout);
-				if (postSessionTimeout) clearTimeout(postSessionTimeout);
-				resolved.resolve(commands);
-			};
-
-			// Generous overall cap for cold ACP daemon boot, applied to the ENTIRE
-			// initialize + session/new + discovery pipeline (and bounded cleanup).
-			let timedOut = false;
-			const deadlinePromise = new Promise<OmpSlashCommand[]>((resolve) => {
-				// Resolved by `timeout` below so Promise.race breaks out of hung initialize/session/new.
-				deadlineResolve = resolve;
-			});
-			let deadlineResolve!: (value: OmpSlashCommand[]) => void;
-			const timeout = setTimeout(() => {
-				timedOut = true;
-				finish([]);
-				deadlineResolve([]);
-			}, 20_000);
-			let turn: TurnHandle | undefined;
-			let connection: ClientConnection | undefined;
-
-			try {
-				turn = startTurn(
-					{
-						command: spawnPlan.command,
-						args: spawnPlan.args,
-						cwd,
-						env,
-						shell: spawnPlan.shell,
-					},
-					{
-						onStderr: () => undefined,
-						onStdinError: () => undefined,
-					},
-					{
-						stopGraceMs: 1_500,
-						keepStdinOpen: true,
-						stdoutTailLimit: 0,
-						stderrTailLimit: 0,
-						sessionId: `acp-preload-${options.provider}`,
-						label: `acp-preload-${options.provider}`,
-					}
-				);
-
-				if (!turn.child.stdin || !turn.child.stdout) return [];
-				const stream = acpStdioStream(turn.child);
+				const stream = acpStdioStream(ctx.turn.child);
 				const connectionStream = acp.ndJsonStream(stream.writable, stream.readable);
 				const app = acp
 					.client({ name: 'maestro' })
@@ -1109,15 +929,11 @@ export class WarmAcpSessionManager {
 						if (upd?.sessionUpdate === 'available_commands_update') {
 							const commands = parseAcpAvailableCommands(upd.availableCommands);
 							if (commands.length > 0) {
-								finish(commands);
+								ctx.finish(commands);
 							}
 						}
 					});
-				connection = app.connect(connectionStream);
-				void turn.done.then(() => {
-					finish([]);
-					deadlineResolve([]);
-				});
+				const connection = app.connect(connectionStream);
 
 				const initOk = await Promise.race([
 					connection.agent
@@ -1130,160 +946,57 @@ export class WarmAcpSessionManager {
 							clientInfo: { name: 'maestro', version: options.clientVersion ?? '0.0.0' },
 						})
 						.then(() => true),
-					deadlinePromise.then(() => false),
+					ctx.deadlinePromise.then(() => false),
 				]);
-				if (!initOk || timedOut) return [];
+				if (!initOk || ctx.isTimedOut()) return [];
 
 				const session = await Promise.race([
 					connection.agent.request(acp.methods.agent.session.new, {
-						cwd,
+						cwd: ctx.cwd,
 						mcpServers: [],
 					}) as Promise<{ sessionId?: string }>,
-					deadlinePromise.then(() => null),
+					ctx.deadlinePromise.then(() => null),
 				]);
-				if (!session || timedOut) return [];
-				sessionId = session?.sessionId;
-				if (!settled) {
-					postSessionTimeout = setTimeout(() => finish([]), 4_000);
+				if (!session || ctx.isTimedOut()) return [];
+				const sessionId = session?.sessionId;
+				if (sessionId) {
+					ctx.registerCleanup(async () => {
+						if (ctx.isTimedOut()) return;
+						// Bound graceful close so an unresponsive provider cannot hold the preload slot forever.
+						let closeTimer: ReturnType<typeof setTimeout> | undefined;
+						try {
+							await Promise.race([
+								(connection.agent.request as (m: string, p: unknown) => Promise<unknown>)(
+									'session/close',
+									{ sessionId }
+								),
+								new Promise<void>((resolve) => {
+									closeTimer = setTimeout(resolve, 1_500);
+								}),
+							]);
+						} catch {
+							// Best-effort close
+						} finally {
+							if (closeTimer) clearTimeout(closeTimer);
+						}
+					});
+				}
+				if (!ctx.isSettled()) {
+					postSessionTimeout = setTimeout(() => ctx.finish([]), 4_000);
 				}
 
-				const commands = await Promise.race([resolved.promise, deadlinePromise]);
-				if (commands.length > 0) {
-					ompWorkbenchRuntime.setGlobalCommands(commands, options.provider);
-				}
-				return commands;
-			} catch (error) {
-				logger.debug('[WarmAcpSessionManager] command preload failed', LOG_CONTEXT, {
-					provider: options.provider,
-					error: String(error),
-				});
-				return [];
-			} finally {
-				clearTimeout(timeout);
-				if (postSessionTimeout) clearTimeout(postSessionTimeout);
-				if (connection && sessionId && !timedOut) {
-					// Bound graceful close so an unresponsive provider cannot hold the preload slot forever.
-					let closeTimer: ReturnType<typeof setTimeout> | undefined;
-					try {
-						await Promise.race([
-							(connection.agent.request as (m: string, p: unknown) => Promise<unknown>)(
-								'session/close',
-								{ sessionId }
-							),
-							new Promise<void>((resolve) => {
-								closeTimer = setTimeout(resolve, 1_500);
-							}),
-						]);
-					} catch {
-						// Best-effort close
-					} finally {
-						if (closeTimer) clearTimeout(closeTimer);
-					}
-				}
-				if (turn) {
-					try {
-						turn.child.stdin?.end();
-					} catch {
-						// Ignore already closed stdin
-					}
-					if (turn.child.pid) {
-						turn.terminateNow();
-					}
-				}
-			}
-		})().finally(() => {
-			this.commandPreloadInflight.delete(options.provider);
+				return Promise.race([ctx.resolvedPromise, ctx.deadlinePromise]);
+			},
 		});
-
-		this.commandPreloadInflight.set(options.provider, run);
-		return run;
 	}
 
-	async closeLease(
-		lease: WarmAcpLease,
-		options?: { sync?: boolean; shutdown?: boolean; reason?: string }
-	): Promise<void> {
-		if (lease.closed) return;
-		lease.closed = true;
-		lease.busy = false;
-		if (this.leases.get(lease.ownerKey) === lease) {
-			this.leases.delete(lease.ownerKey);
-		}
-		ompWorkbenchRuntime.emit({
-			sessionId: lease.lastSessionId,
-			tabId: lease.lastTabId,
-			provider: lease.provider,
-			kind: 'warm_state',
-			timestamp: Date.now(),
-			warm: false,
-		});
+	protected override onLeaseClosing(lease: WarmAcpLease): void {
 		if (lease.providerSessionId) {
 			void (lease.connection.agent.request as (m: string, p: unknown) => Promise<unknown>)(
 				'session/close',
 				{ sessionId: lease.providerSessionId }
 			).catch(() => undefined);
 		}
-		try {
-			lease.turn.child.stdin?.end();
-		} catch {
-			// Ignore already closed stdin
-		}
-		if (lease.turn.child.pid) {
-			stopProcess(
-				{ child: lease.turn.child },
-				{
-					from: 'terminate',
-					upTo: options?.shutdown ? 'terminate' : 'kill',
-					graceMs: INTERACTIVE_STOP_GRACE_MS,
-					immediate: options?.shutdown,
-					blocking: options?.sync,
-					sessionId: lease.lastSessionId,
-					label: options?.reason ?? 'warm-acp-close',
-				}
-			);
-		}
-		lease.resolveClosed();
-	}
-
-	async closeTab(tabId: string): Promise<void> {
-		const lease = this.leases.get(tabId);
-		if (lease) {
-			await this.closeLease(lease, { reason: 'tab-closed' });
-		}
-	}
-
-	async closeAgent(agentId: string): Promise<void> {
-		const matches = [...this.leases.values()].filter((lease) => lease.agentId === agentId);
-		await Promise.all(matches.map((lease) => this.closeLease(lease, { reason: 'agent-closed' })));
-	}
-
-	async closeAll(options?: { sync?: boolean; shutdown?: boolean }): Promise<void> {
-		const all = [...this.leases.values()];
-		await Promise.all(
-			all.map((lease) => this.closeLease(lease, { ...options, reason: 'shutdown' }))
-		);
-		this.leases.clear();
-	}
-
-	private handleChildExit(lease: WarmAcpLease, exit: TurnExit): void {
-		const handlers = lease.activeHandlers;
-		if (!lease.closed) {
-			lease.closed = true;
-			lease.busy = false;
-			if (this.leases.get(lease.ownerKey) === lease) {
-				this.leases.delete(lease.ownerKey);
-			}
-			ompWorkbenchRuntime.emit({
-				sessionId: lease.lastSessionId,
-				tabId: lease.lastTabId,
-				provider: lease.provider,
-				kind: 'warm_state',
-				timestamp: Date.now(),
-				warm: false,
-			});
-			lease.resolveClosed();
-		}
-		handlers?.onChildExit(exit);
 	}
 }
 

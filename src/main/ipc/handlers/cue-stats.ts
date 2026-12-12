@@ -13,7 +13,7 @@
  */
 
 import { ipcMain } from 'electron';
-import { withIpcErrorLogging, type CreateHandlerOptions } from '../../utils/ipcHandler';
+import { withIpcErrorLogging, createHandlerOpts } from '../../utils/ipcHandler';
 import { getCueStatsAggregation, getCueStatsSourceTotals } from '../../cue/stats/cue-stats-query';
 import { getHistoricalConductorCreditMs } from '../../cue/cue-db';
 import type {
@@ -26,10 +26,7 @@ import type { CueEngine } from '../../cue/cue-engine';
 
 const LOG_CONTEXT = '[CueStats]';
 
-const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context: LOG_CONTEXT,
-	operation,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 /**
  * Dependencies for cue-stats handlers

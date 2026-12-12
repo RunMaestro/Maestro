@@ -14,7 +14,7 @@
 import { ipcMain } from 'electron';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
-import { withIpcErrorLogging, type CreateHandlerOptions } from '../../utils/ipcHandler';
+import { withIpcErrorLogging, createHandlerOpts } from '../../utils/ipcHandler';
 import { validateCueConfig } from '../../cue/cue-yaml-loader';
 import { validateSettings } from '../../cue/config/cue-config-validator';
 import { withCueYamlLock } from '../../cue/config/cue-yaml-lock';
@@ -79,10 +79,7 @@ import type {
 const LOG_CONTEXT = '[Cue]';
 
 // Helper to create handler options with consistent context
-const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context: LOG_CONTEXT,
-	operation,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 /**
  * Every agent, in the shape the scheduled-task module wants. Read straight

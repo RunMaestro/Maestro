@@ -13,7 +13,7 @@
 import { randomUUID } from 'crypto';
 import { app, dialog, ipcMain, type BrowserWindow } from 'electron';
 import type Store from 'electron-store';
-import { withIpcErrorLogging, type CreateHandlerOptions } from '../../utils/ipcHandler';
+import { withIpcErrorLogging, createHandlerOpts } from '../../utils/ipcHandler';
 import { isWebContentsAvailable } from '../../utils/safe-send';
 import { getProductionDataPath, getSettingsStore } from '../../stores/getters';
 import { filterLiveAgents } from '../../../shared/agentVisibility';
@@ -40,10 +40,7 @@ export const CUE_BUNDLE_APPLY_AGENTS_CHANNEL = 'cueBundle:applyAgents';
 /** How long the renderer has to add the agents before the import rolls back. */
 const APPLY_AGENTS_TIMEOUT_MS = 60_000;
 
-const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context: LOG_CONTEXT,
-	operation,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 export interface CueBundleHandlerDependencies {
 	sessionsStore: Store<SessionsData>;

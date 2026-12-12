@@ -128,6 +128,7 @@
  */
 
 import * as fs from 'fs';
+import { sleepSync } from '../../shared/crossProcessLock';
 import * as path from 'path';
 import * as os from 'os';
 import * as crypto from 'crypto';
@@ -419,10 +420,6 @@ export function __setCueEngineLockTestHook(
 	hook: ((point: CueEngineLockTestHookPoint) => void) | undefined
 ): void {
 	testHook = hook;
-}
-
-function sleepSync(ms: number): void {
-	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 function errorCode(err: unknown): string | undefined {

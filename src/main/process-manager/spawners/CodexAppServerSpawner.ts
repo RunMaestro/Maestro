@@ -33,24 +33,15 @@
 
 import { EventEmitter } from 'events';
 import { logger } from '../../utils/logger';
-import { createOutputParser } from '../../parsers';
 import { captureException } from '../../utils/sentry';
 import type { ProcessConfig, ManagedProcess, SpawnResult } from '../types';
 import type { DataBufferManager } from '../handlers/DataBufferManager';
-import { StdoutHandler } from '../handlers/StdoutHandler';
-import { StderrHandler } from '../handlers/StderrHandler';
-import { ExitHandler } from '../handlers/ExitHandler';
 import { buildChildProcessEnv, collectMaestroEnvVars } from '../utils/envBuilder';
 import { planSpawnShell } from '../utils/windowsSpawnShell';
 import { argsResumeSession } from '../utils/resumeArgs';
-import { nextSpawnGeneration, isSupersededGeneration } from '../generation';
 import { DEFAULT_QUERY_SOURCE } from '../../../shared/querySource';
 import { isWindows } from '../../../shared/platformDetection';
-import {
-	startTurn,
-	type TurnExit,
-	type TurnHandle,
-} from '../../../shared/maestro-lib/run/start-turn';
+import type { TurnExit } from '../../../shared/maestro-lib/run/start-turn';
 import {
 	stopProcess,
 	INTERACTIVE_STOP_GRACE_MS,
@@ -87,8 +78,15 @@ import {
 	parseCodexAppServerInvocation,
 	type CodexAppServerInvocation,
 } from '../../codex-app-server/invocation';
+import {
+	ChildNativeTurnBase,
+	createManagedStreamProcess,
+	createNativeTurnContext,
+	type NativeTurnContext,
+} from './NativeTurnBase';
 
 const LOG_CONTEXT = 'CodexAppServer';
+const ERROR_PREFIX = 'Codex app-server error';
 
 /** How long a request the spawner sends may go unanswered before the turn gives up on it. */
 export const CODEX_APP_SERVER_REQUEST_TIMEOUT_MS = 60_000;
@@ -130,13 +128,7 @@ function softStopStage(): 'interrupt' | 'terminate' {
 }
 
 /** What every turn a spawner starts shares: the process map, the handlers, the fallback. */
-interface TurnContext {
-	processes: Map<string, ManagedProcess>;
-	emitter: EventEmitter;
-	stdoutHandler: StdoutHandler;
-	stderrHandler: StderrHandler;
-	exitHandler: ExitHandler;
-	fallbackToCli: (config: ProcessConfig) => SpawnResult;
+interface TurnContext extends NativeTurnContext {
 	clientVersion: string;
 }
 
@@ -152,12 +144,7 @@ export class CodexAppServerSpawner {
 		options: CodexAppServerSpawnerOptions = {}
 	) {
 		this.context = {
-			processes,
-			emitter,
-			stdoutHandler: new StdoutHandler({ processes, emitter, bufferManager }),
-			stderrHandler: new StderrHandler({ processes, emitter }),
-			exitHandler: new ExitHandler({ processes, emitter, bufferManager }),
-			fallbackToCli,
+			...createNativeTurnContext(processes, emitter, bufferManager, fallbackToCli),
 			clientVersion: options.clientVersion ?? '0.0.0',
 		};
 	}
@@ -204,15 +191,12 @@ export class CodexAppServerSpawner {
 }
 
 /** One app-server child and the turn it runs. */
-class CodexAppServerTurn {
+class CodexAppServerTurn extends ChildNativeTurnBase<TurnContext> {
+	protected readonly logContext = LOG_CONTEXT;
+	protected readonly logTag = '[CodexAppServerSpawner]';
 	private readonly translator = new CodexAppServerEventTranslator();
 	private readonly rpc: CodexAppServerRpc;
-	private readonly managedProcess: ManagedProcess;
-	private turn!: TurnHandle;
 	private phase: TurnPhase = 'setup';
-	/** Stop or kill was requested: never fall back, never report a crash. */
-	private cancelled = false;
-	private finished = false;
 	/** Exec lines produced before the turn was committed; forwarded on commit. */
 	private heldLines: CodexExecLine[] = [];
 	/** Stderr produced before the turn was committed; forwarded on commit. */
@@ -223,55 +207,39 @@ class CodexAppServerTurn {
 	private readonly turnEndListeners = new Set<() => void>();
 
 	constructor(
-		private readonly ctx: TurnContext,
-		private readonly config: ProcessConfig,
+		ctx: TurnContext,
+		config: ProcessConfig,
 		private readonly invocation: CodexAppServerInvocation
 	) {
+		super(ctx, config);
 		this.rpc = new CodexAppServerRpc((line) => this.writeLine(line));
 
-		const { sessionId, toolType, cwd, command, args } = config;
+		const { sessionId } = config;
 		const translator = this.translator;
 		const rpc = this.rpc;
-		this.managedProcess = {
-			sessionId,
-			toolType,
-			cwd,
-			pid: -1,
-			isTerminal: false,
-			isBatchMode: true,
-			isStreamJsonMode: true,
-			jsonBuffer: '',
-			startTime: Date.now(),
-			outputParser: createOutputParser(toolType) || undefined,
-			stderrBuffer: '',
-			stdoutBuffer: '',
-			contextWindow: config.contextWindow,
-			command,
-			args,
-			querySource: config.querySource,
-			tabId: config.tabId,
-			projectPath: config.projectPath,
-			agentSessionId: config.agentSessionId,
+		this.managedProcess = createManagedStreamProcess(config, {
 			// No `childProcess`: ProcessManager.write() would type into the
 			// JSON-RPC stream. Lifecycle goes through the controller instead.
 			sdkController: {
 				interrupt: () => this.interrupt(),
 				kill: (options) => this.kill(options),
 			},
-			codexAppServer: {
-				get threadId() {
-					return translator.threadId;
+			extra: {
+				codexAppServer: {
+					get threadId() {
+						return translator.threadId;
+					},
+					get activeTurnId() {
+						return translator.activeTurnId;
+					},
+					sendRequest: <T = unknown>(
+						method: string,
+						params?: unknown,
+						options?: { timeoutMs?: number }
+					) => rpc.request<T>(method, params, options),
+					onUserMessage: (listener) => translator.onUserMessage(listener),
+					onTurnEnd: (listener) => this.onTurnEnd(listener),
 				},
-				get activeTurnId() {
-					return translator.activeTurnId;
-				},
-				sendRequest: <T = unknown>(
-					method: string,
-					params?: unknown,
-					options?: { timeoutMs?: number }
-				) => rpc.request<T>(method, params, options),
-				onUserMessage: (listener) => translator.onUserMessage(listener),
-				onTurnEnd: (listener) => this.onTurnEnd(listener),
 			},
 			harnessControl: {
 				getCapabilities: () => ({
@@ -293,7 +261,7 @@ class CodexAppServerTurn {
 				interrupt: async () => this.interrupt(),
 				close: async (options) => this.kill(options),
 			},
-		};
+		});
 	}
 
 	start(): SpawnResult {
@@ -325,41 +293,22 @@ class CodexAppServerTurn {
 					shell: config.shell,
 				});
 
-		this.turn = startTurn(
-			{
-				command: spawnPlan.command,
-				args: spawnPlan.args,
-				cwd: config.cwd,
-				env,
-				shell: spawnPlan.shell,
-			},
-			{
-				onLine: (line) => this.handleLine(line),
-				onStderr: (text) => this.handleStderr(text),
-				onStdinError: (error) =>
-					logger.debug('[CodexAppServerSpawner] stdin error', LOG_CONTEXT, {
-						sessionId,
-						error: String(error),
-					}),
-			},
-			{
-				stopGraceMs: INTERACTIVE_STOP_GRACE_MS,
-				keepStdinOpen: true,
-				stdoutTailLimit: 0,
-				stderrTailLimit: 0,
-				sessionId,
-				label: 'codex-app-server',
-			}
-		);
+		this.startChildProcess({
+			command: spawnPlan.command,
+			args: spawnPlan.args,
+			spawnPlan,
+			env,
+			label: 'codex-app-server',
+			onLine: (line) => this.handleLine(line),
+			onStderr: (text) => this.handleStderr(text),
+		});
 
 		if (ssh) this.sendSshLaunchScript(ssh);
 
-		managedProcess.pid = this.turn.pid ?? -1;
-		managedProcess.spawnGeneration = nextSpawnGeneration(sessionId);
-		this.ctx.processes.set(sessionId, managedProcess);
+		this.registerProcess();
 
-		void this.turn.done.then((exit) => this.handleChildExit(exit));
-		void this.run().catch((error) => this.handleRunError(error));
+		void this.turn.done.then((exit) => this.onChildExit(exit));
+		void this.run().catch((error) => this.onRunError(error));
 
 		logger.info('[CodexAppServerSpawner] Started app-server turn', LOG_CONTEXT, {
 			sessionId,
@@ -405,14 +354,14 @@ class CodexAppServerTurn {
 		);
 	}
 
-	// ── Protocol ─────────────────────────────────────────────────────────
+	// -- Protocol --
 
 	private async run(): Promise<void> {
 		const { invocation, config } = this;
 		const request = <T>(method: string, params?: unknown) =>
 			this.rpc.request<T>(method, params, { timeoutMs: CODEX_APP_SERVER_REQUEST_TIMEOUT_MS });
 
-		// ── Setup: any failure here falls back to exec ─────────────────────
+		// -- Setup: any failure here falls back to exec --
 		try {
 			await request('initialize', {
 				clientInfo: { name: 'maestro', version: this.ctx.clientVersion },
@@ -448,7 +397,7 @@ class CodexAppServerTurn {
 			return;
 		}
 
-		// ── Starting: the prompt is going out. Only a refusal falls back ──
+		// -- Starting: the prompt is going out. Only a refusal falls back --
 		this.phase = 'starting';
 		let turnResult: unknown;
 		try {
@@ -467,7 +416,7 @@ class CodexAppServerTurn {
 			});
 		} catch (error) {
 			// An error RESPONSE proves the prompt did not start; a timeout or a
-			// lost child does not, and goes to handleRunError.
+			// lost child does not, and goes to onRunError.
 			if (error instanceof CodexRpcRequestError && this.phase === 'starting' && !this.cancelled) {
 				this.fallBack(error);
 				return;
@@ -601,7 +550,7 @@ class CodexAppServerTurn {
 		this.ctx.stderrHandler.handleData(this.config.sessionId, text);
 	}
 
-	// ── Output ───────────────────────────────────────────────────────────
+	// -- Output --
 
 	/** Output is held until the server accepts the turn, so a fallback has shown nothing. */
 	private get holding(): boolean {
@@ -641,7 +590,7 @@ class CodexAppServerTurn {
 		this.forward(lines);
 	}
 
-	// ── Lifecycle ────────────────────────────────────────────────────────
+	// -- Lifecycle --
 
 	/**
 	 * `turn/completed` arrived: report the exit now, then let the child go.
@@ -766,7 +715,7 @@ class CodexAppServerTurn {
 		return true;
 	}
 
-	private handleChildExit(exit: TurnExit): void {
+	private onChildExit(exit: TurnExit): void {
 		if (this.exitGraceTimer) {
 			clearTimeout(this.exitGraceTimer);
 			this.exitGraceTimer = undefined;
@@ -784,7 +733,7 @@ class CodexAppServerTurn {
 		this.flushIfStarting();
 		this.phase = 'ended';
 		if (exit.spawnError) {
-			this.emitAgentError(exit.spawnError);
+			this.emitAgentError(exit.spawnError, ERROR_PREFIX);
 			this.finish(1);
 			return;
 		}
@@ -820,10 +769,7 @@ class CodexAppServerTurn {
 		this.heldStderr = '';
 		if (this.childRunning()) {
 			this.signalRemote('terminate');
-			stopProcess(
-				{ child: this.turn.child },
-				{ from: 'terminate', graceMs: INTERACTIVE_STOP_GRACE_MS, sessionId, label: 'fallback' }
-			);
+			this.stopChildForTerminate('fallback');
 		}
 		// Reclaim the slot only if it is still ours: a respawn that already took
 		// the session id must not be clobbered.
@@ -833,7 +779,10 @@ class CodexAppServerTurn {
 		}
 		this.ctx.processes.delete(sessionId);
 		if (this.config.permissionMode === 'standard') {
-			this.emitAgentError(new Error(`Codex Standard mode requires app-server: ${String(error)}`));
+			this.emitAgentError(
+				new Error(`Codex Standard mode requires app-server: ${String(error)}`),
+				ERROR_PREFIX
+			);
 			this.finish(1);
 			return;
 		}
@@ -846,12 +795,12 @@ class CodexAppServerTurn {
 		} catch (fallbackError) {
 			void captureException(fallbackError);
 		}
-		this.emitAgentError(error);
+		this.emitAgentError(error, ERROR_PREFIX);
 		this.finish(1);
 	}
 
 	/** A failure in the committed path (a `turn/start` the server refused, a lost child). */
-	private handleRunError(error: unknown): void {
+	private onRunError(error: unknown): void {
 		if (this.finished || this.cancelled || this.isSuperseded()) return;
 		if (!(error instanceof Error && error.name.startsWith('CodexRpc')))
 			void captureException(error);
@@ -860,7 +809,7 @@ class CodexAppServerTurn {
 			error: String(error),
 		});
 		this.flushIfStarting();
-		this.emitAgentError(error);
+		this.emitAgentError(error, ERROR_PREFIX);
 		this.phase = 'ended';
 		this.notifyTurnEnded();
 		this.finish(1);
@@ -896,37 +845,6 @@ class CodexAppServerTurn {
 				void captureException(error);
 			}
 		}
-	}
-
-	/** Report the turn's exit through ExitHandler, exactly once. */
-	private finish(code: number, signal?: NodeJS.Signals | null): void {
-		if (this.finished) return;
-		this.finished = true;
-		void this.ctx.exitHandler
-			.handleExit(this.config.sessionId, code, this.managedProcess, signal)
-			.catch((error) => {
-				logger.error('[CodexAppServerSpawner] handleExit threw', LOG_CONTEXT, {
-					sessionId: this.config.sessionId,
-					error: String(error),
-				});
-			});
-	}
-
-	private emitAgentError(error: unknown): void {
-		if (this.managedProcess.errorEmitted) return;
-		this.managedProcess.errorEmitted = true;
-		this.ctx.emitter.emit('agent-error', this.config.sessionId, {
-			type: 'agent_crashed',
-			message: `Codex app-server error: ${error instanceof Error ? error.message : String(error)}`,
-			recoverable: true,
-			agentId: this.config.toolType,
-			sessionId: this.config.sessionId,
-			timestamp: Date.now(),
-		});
-	}
-
-	private isSuperseded(): boolean {
-		return isSupersededGeneration(this.config.sessionId, this.managedProcess.spawnGeneration);
 	}
 
 	private writeLine(line: string): void {

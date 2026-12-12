@@ -25,9 +25,10 @@
  */
 
 import type { ToolType, AgentError } from '../../types';
-import type { AgentOutputParser, ParsedEvent } from './agent-output-parser';
+import type { ParsedEvent } from './agent-output-parser';
+import { BaseOutputParser, extractNestedErrorMessage } from './base-output-parser';
 import { captureException } from '../host';
-import { getErrorPatterns, matchErrorPattern, stripJsonEventLines } from './error-patterns';
+import { getErrorPatterns, matchErrorPattern } from './error-patterns';
 import { cleanToolOutputText } from '../../toolOutput';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -324,16 +325,6 @@ interface CodexUsage {
 }
 
 /**
- * Extract a human-readable error message from Codex's polymorphic error field.
- * Codex sends errors as either a plain string or { message?, type? } object.
- */
-function extractErrorText(error: CodexRawMessage['error'], fallback = 'Unknown error'): string {
-	if (typeof error === 'object' && error?.message) return error.message;
-	if (typeof error === 'string') return error;
-	return fallback;
-}
-
-/**
  * Whether a raw line is Codex announcing a retry it is about to make, rather
  * than a failure of the turn.
  *
@@ -452,7 +443,7 @@ export function extractReasoningSummaryText(summary: unknown): string {
  * Transforms Codex's JSON format into normalized ParsedEvents.
  * Verified against Codex CLI v0.111.0 output schema.
  */
-export class CodexOutputParser implements AgentOutputParser {
+export class CodexOutputParser extends BaseOutputParser {
 	readonly agentId: ToolType = 'codex';
 
 	// Resolve config/cache once on the first parsed object, never during registration.
@@ -510,41 +501,6 @@ export class CodexOutputParser implements AgentOutputParser {
 	 * better than "the most recent one".
 	 */
 	private readonly toolNamesByCallId = new Map<string, string>();
-
-	/**
-	 * Parse a single JSON line from Codex output.
-	 * Delegates to parseJsonObject after JSON.parse.
-	 *
-	 * Current format (v0.111.0+):
-	 * - { type: 'session_meta', payload: { id, cwd, cli_version } }
-	 * - { type: 'event_msg', payload: { type: 'agent_message', message, phase } }
-	 * - { type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage } } }
-	 * - { type: 'response_item', payload: { type: 'message', role, content } }
-	 * - { type: 'response_item', payload: { type: 'function_call', name, arguments, call_id } }
-	 * - { type: 'response_item', payload: { type: 'function_call_output', call_id, output } }
-	 * - { type: 'turn_context', payload: { model, model_context_window } }
-	 *
-	 * Legacy format (older versions):
-	 * - { type: 'thread.started', thread_id }
-	 * - { type: 'item.completed', item: { type, ... } }
-	 * - { type: 'turn.completed', usage: { ... } }
-	 */
-	parseJsonLine(line: string): ParsedEvent | null {
-		if (!line.trim()) {
-			return null;
-		}
-
-		try {
-			return this.parseJsonObject(JSON.parse(line));
-		} catch {
-			// Not valid JSON - return as raw text event
-			return {
-				type: 'text',
-				text: line,
-				raw: line,
-			};
-		}
-	}
 
 	/**
 	 * Parse a pre-parsed JSON object into a normalized event.
@@ -681,7 +637,7 @@ export class CodexOutputParser implements AgentOutputParser {
 		if (msg.type === 'turn.failed') {
 			return {
 				type: 'error',
-				text: extractErrorText(msg.error, 'Turn failed'),
+				text: extractNestedErrorMessage(msg.error) ?? 'Turn failed',
 				raw: msg,
 			};
 		}
@@ -707,7 +663,7 @@ export class CodexOutputParser implements AgentOutputParser {
 		if (msg.type === 'error' || msg.error) {
 			return {
 				type: 'error',
-				text: extractErrorText(msg.error ?? msg.message),
+				text: extractNestedErrorMessage(msg.error ?? msg.message) ?? 'Unknown error',
 				raw: msg,
 			};
 		}
@@ -1338,53 +1294,8 @@ export class CodexOutputParser implements AgentOutputParser {
 	 * For Codex, agent_message items contain the actual response text
 	 * We check for 'result' type which agent_message events are now marked as
 	 */
-	isResultMessage(event: ParsedEvent): boolean {
+	override isResultMessage(event: ParsedEvent): boolean {
 		return event.type === 'result' && !!event.text;
-	}
-
-	/**
-	 * Extract session ID from an event
-	 * Codex uses thread_id for session continuity
-	 */
-	extractSessionId(event: ParsedEvent): string | null {
-		return event.sessionId || null;
-	}
-
-	/**
-	 * Extract usage statistics from an event
-	 */
-	extractUsage(event: ParsedEvent): ParsedEvent['usage'] | null {
-		return event.usage || null;
-	}
-
-	/**
-	 * Extract slash commands from an event
-	 * NOTE: Codex does not support slash commands
-	 */
-	extractSlashCommands(_event: ParsedEvent): string[] | null {
-		// Codex doesn't have discoverable slash commands
-		return null;
-	}
-
-	/**
-	 * Detect an error from a line of agent output.
-	 * Delegates to detectErrorFromParsed after JSON.parse.
-	 */
-	detectErrorFromLine(line: string): AgentError | null {
-		if (!line.trim()) {
-			return null;
-		}
-
-		try {
-			const error = this.detectErrorFromParsed(JSON.parse(line));
-			if (error) {
-				error.raw = { ...(error.raw as Record<string, unknown>), errorLine: line };
-			}
-			return error;
-		} catch {
-			// Not JSON - skip pattern matching entirely
-			return null;
-		}
 	}
 
 	/**
@@ -1398,7 +1309,6 @@ export class CodexOutputParser implements AgentOutputParser {
 
 		const obj = parsed as Record<string, unknown>;
 		let errorText: string | null = null;
-		let parsedJson: unknown = null;
 
 		// Current format (v0.111.0+): errors arrive wrapped in an `event_msg`
 		// envelope with the text in `payload.message`. `stream_error` is
@@ -1408,7 +1318,6 @@ export class CodexOutputParser implements AgentOutputParser {
 		if (obj.type === 'event_msg') {
 			const payload = obj.payload as CodexPayload | undefined;
 			if (payload?.type === 'error' && typeof payload.message === 'string' && payload.message) {
-				parsedJson = parsed;
 				errorText = payload.message;
 			}
 		} else if (isCodexRetryNotice(obj)) {
@@ -1416,15 +1325,15 @@ export class CodexOutputParser implements AgentOutputParser {
 			// ends on a terminal `error` / `turn.failed` line, which is caught here.
 			return null;
 		} else if (obj.type === 'error' || obj.type === 'turn.failed' || obj.error) {
-			parsedJson = parsed;
 			// Legacy shapes carry the text in `error`; the bare exec-JSON `error`
 			// event carries it in `message`. Fall back to `message` instead of
 			// discarding the event as "Unknown error".
-			errorText = extractErrorText(obj.error as CodexRawMessage['error'], '');
-			if (!errorText && typeof obj.message === 'string') {
-				errorText = obj.message;
+			errorText =
+				extractNestedErrorMessage(obj.error) ??
+				(typeof obj.message === 'string' && obj.message.trim() ? obj.message : null);
+			if (errorText === 'Unknown error') {
+				errorText = null;
 			}
-			if (!errorText || errorText === 'Unknown error') errorText = null;
 		}
 
 		if (!errorText) {
@@ -1439,88 +1348,47 @@ export class CodexOutputParser implements AgentOutputParser {
 		const permanentStatus =
 			typeof obj.status === 'number' && HARD_CLIENT_ERROR_STATUSES.has(obj.status);
 
-		const patterns = getErrorPatterns(this.agentId);
-		const match = matchErrorPattern(patterns, errorText);
-
+		const match = matchErrorPattern(getErrorPatterns(this.agentId), errorText);
 		if (match) {
-			return {
-				type: match.type,
-				message: match.message,
-				recoverable: permanentStatus ? false : match.recoverable,
-				agentId: this.agentId,
-				timestamp: Date.now(),
-				parsedJson,
-				// `match.message` is the pattern bank's curated wording, which is what
-				// the user should read - but it is also all the retry scheduler used to
-				// get, and it carries neither the phrasing that tells a plan-quota
-				// outage from a throttle nor any "resets in 4h 12m". Codex says both of
-				// those in its own text and nowhere else, so keep the line itself here.
-				raw: { errorLine: errorText },
-			};
+			// `match.message` is the pattern bank's curated wording, so preserve
+			// Codex's own text in `raw.errorLine` for reset-time parsing.
+			return this.buildAgentError(
+				match.type,
+				match.message,
+				permanentStatus ? false : match.recoverable,
+				{ parsedJson: parsed, raw: { errorLine: errorText } }
+			);
 		}
 
-		if (parsedJson) {
-			return {
-				type: 'unknown',
-				message: errorText,
-				recoverable: !permanentStatus,
-				agentId: this.agentId,
-				timestamp: Date.now(),
-				parsedJson,
-			};
-		}
-
-		return null;
+		return this.buildAgentError('unknown', errorText, !permanentStatus, { parsedJson: parsed });
 	}
 
 	/**
 	 * Detect an error from process exit information
 	 */
-	detectErrorFromExit(exitCode: number, stderr: string, stdout: string): AgentError | null {
-		// Exit code 0 is success
+	override detectErrorFromExit(
+		exitCode: number,
+		stderr: string,
+		stdout: string
+	): AgentError | null {
 		if (exitCode === 0) {
 			return null;
 		}
 
-		// Check stderr and the plain-text part of stdout. Codex's JSONL events
-		// were each classified as they streamed (detectErrorFromLine), and
-		// matching them again here as one blob false-positives on ordinary turn
-		// content.
-		const combined = `${stderr}\n${stripJsonEventLines(stdout)}`;
-		const patterns = getErrorPatterns(this.agentId);
-		const match = matchErrorPattern(patterns, combined);
-
-		if (match) {
-			return {
-				type: match.type,
-				message: match.message,
-				recoverable: match.recoverable,
-				agentId: this.agentId,
-				timestamp: Date.now(),
-				raw: {
-					exitCode,
-					stderr,
-					stdout,
-					// Same reason as the event path above: `message` is the curated bank
-					// wording, so the text that actually names the limit and its reset
-					// has to travel separately or the retry scheduler never sees it.
-					errorLine: combined,
-				},
-			};
+		const matched = this.matchExitError(exitCode, stderr, stdout, {
+			includeCombinedAsErrorLine: true,
+		});
+		if (matched) {
+			return matched;
 		}
 
-		// Non-zero exit with no recognized pattern - treat as crash
-		return {
-			type: 'agent_crashed',
-			message: `Agent exited with code ${exitCode}`,
-			recoverable: true,
-			agentId: this.agentId,
-			timestamp: Date.now(),
-			raw: {
-				exitCode,
-				stderr,
-				stdout,
-			},
-		};
+		return this.buildAgentError(
+			'agent_crashed',
+			`${this.exitAgentLabel} exited with code ${exitCode}`,
+			true,
+			{
+				raw: { exitCode, stderr, stdout },
+			}
+		);
 	}
 }

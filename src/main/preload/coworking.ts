@@ -14,6 +14,9 @@ import type {
 	BrowserOpResult,
 	CoworkingBrowserInput,
 } from '../../shared/coworkingBrowser';
+import type { CoworkingInstallStatus } from '../../shared/ipcContractTypes';
+
+export type { CoworkingInstallStatus };
 
 export interface CoworkingTerminalEntry {
 	id: string;
@@ -24,12 +27,6 @@ export interface CoworkingTerminalEntry {
 export interface CoworkingTerminalRecord extends CoworkingTerminalEntry {
 	tabUuid: string;
 	sessionId: string;
-}
-
-export interface CoworkingInstallStatus {
-	agentId: string;
-	configPath: string;
-	installed: boolean;
 }
 
 export interface CoworkingApi {

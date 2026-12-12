@@ -312,19 +312,7 @@ export async function refreshSpeckitPrompts(): Promise<SpecKitMetadata> {
 		sourceUrl: 'https://github.com/github/spec-kit',
 	};
 
-	await fs.writeFile(
-		path.join(userPromptsDir, 'metadata.json'),
-		JSON.stringify(newMetadata, null, 2),
-		'utf8'
-	);
-
-	// Also save to customizations file for compatibility.
-	const customizations = (await manager.loadUserCustomizations()) ?? {
-		metadata: newMetadata,
-		prompts: {},
-	};
-	customizations.metadata = newMetadata;
-	await manager.saveUserCustomizations(customizations);
+	await manager.persistRefreshedMetadata(newMetadata);
 
 	logger.info(`Refreshed spec-kit prompts to ${version}`, LOG_CONTEXT);
 

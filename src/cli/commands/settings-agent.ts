@@ -29,6 +29,7 @@ import { emitJsonl } from '../output/jsonl';
 import { withMaestroClient } from '../services/maestro-client';
 import { MaestroNotRunningError } from '../services/maestro-not-running';
 import { readCliServerInfo } from '../../shared/maestro-lib/client/discovery';
+import { parseCliCoercedValue } from '../utils/parse';
 
 // Known agent config keys with descriptions for --verbose mode
 const AGENT_CONFIG_METADATA: Record<string, { description: string; type: string }> = {
@@ -83,25 +84,14 @@ interface AgentResetOptions {
 	json?: boolean;
 }
 
-/**
- * Parse a CLI value string into the appropriate JS type.
- */
-function parseValue(input: string): unknown {
-	if (input === 'true') return true;
-	if (input === 'false') return false;
-	if (input === 'null') return null;
-	if (input !== '' && !/^0\d/.test(input)) {
-		const num = Number(input);
-		if (!isNaN(num) && isFinite(num)) return num;
+function failSettingsAgent(error: unknown, json?: boolean, prefix?: string): never {
+	const message = error instanceof Error ? error.message : 'Unknown error';
+	if (json) {
+		console.error(JSON.stringify({ error: message }));
+	} else {
+		console.error(formatError(prefix ? `${prefix}: ${message}` : message));
 	}
-	if (input.startsWith('[') || input.startsWith('{')) {
-		try {
-			return JSON.parse(input);
-		} catch {
-			// Fall through to string
-		}
-	}
-	return input;
+	return process.exit(1);
 }
 
 type SettingsTarget = { kind: 'provider'; id: string } | { kind: 'agent'; agent: SessionInfo };
@@ -256,13 +246,7 @@ export function settingsAgentList(agentId: string | undefined, options: AgentLis
 			}
 		}
 	} catch (error) {
-		const message = error instanceof Error ? error.message : 'Unknown error';
-		if (options.json) {
-			console.error(JSON.stringify({ error: message }));
-		} else {
-			console.error(formatError(`Failed to list agent configs: ${message}`));
-		}
-		process.exit(1);
+		failSettingsAgent(error, options.json, 'Failed to list agent configs');
 	}
 }
 
@@ -320,13 +304,7 @@ export function settingsAgentGet(agentId: string, key: string, options: AgentGet
 			}
 		}
 	} catch (error) {
-		const message = error instanceof Error ? error.message : 'Unknown error';
-		if (options.json) {
-			console.error(JSON.stringify({ error: message }));
-		} else {
-			console.error(formatError(message));
-		}
-		process.exit(1);
+		failSettingsAgent(error, options.json);
 	}
 }
 
@@ -380,16 +358,7 @@ export async function settingsAgentSet(
 		assertProviderTarget(agentId);
 		const oldValue = readAgentConfigValue(agentId, key);
 
-		let parsedValue: unknown;
-		if (options.raw !== undefined) {
-			try {
-				parsedValue = JSON.parse(options.raw);
-			} catch (e) {
-				throw new Error(`Invalid JSON in --raw: ${e instanceof Error ? e.message : String(e)}`);
-			}
-		} else {
-			parsedValue = parseValue(value);
-		}
+		const parsedValue = parseCliCoercedValue(value, options.raw);
 
 		const appliedByDesktop =
 			key === 'customPath' &&
@@ -409,13 +378,7 @@ export async function settingsAgentSet(
 			console.log(formatSuccess(`${agentId}.${key} = ${JSON.stringify(parsedValue)}`));
 		}
 	} catch (error) {
-		const message = error instanceof Error ? error.message : 'Unknown error';
-		if (options.json) {
-			console.error(JSON.stringify({ error: message }));
-		} else {
-			console.error(formatError(`Failed to set "${agentId}.${key}": ${message}`));
-		}
-		process.exit(1);
+		failSettingsAgent(error, options.json, `Failed to set "${agentId}.${key}"`);
 	}
 }
 
@@ -453,12 +416,6 @@ export async function settingsAgentReset(
 			console.log(formatSuccess(`${agentId}.${key} removed`));
 		}
 	} catch (error) {
-		const message = error instanceof Error ? error.message : 'Unknown error';
-		if (options.json) {
-			console.error(JSON.stringify({ error: message }));
-		} else {
-			console.error(formatError(`Failed to reset "${agentId}.${key}": ${message}`));
-		}
-		process.exit(1);
+		failSettingsAgent(error, options.json, `Failed to reset "${agentId}.${key}"`);
 	}
 }

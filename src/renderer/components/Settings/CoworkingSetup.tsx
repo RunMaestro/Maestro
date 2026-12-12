@@ -21,6 +21,7 @@ import {
 	DEFAULT_BROWSER_CONFIRM_POLICY,
 	type BrowserConfirmPolicy,
 } from '../../../shared/coworkingBrowser';
+import type { CoworkingInstallStatus } from '../../../shared/ipcContractTypes';
 import { ToggleSettingRow } from './tabs/DisplayTab/components/ToggleSettingRow';
 
 /** Labels for the per-call approval policies. */
@@ -36,12 +37,6 @@ const CONFIRM_POLICY_DESCRIPTIONS: Record<BrowserConfirmPolicy, string> = {
 	all: 'Asks before every browser action, including clicks and screenshots.',
 	off: 'Asks before running JavaScript. Typing follows its own setting below. Other actions run immediately.',
 };
-
-interface CoworkingInstallStatus {
-	agentId: string;
-	configPath: string;
-	installed: boolean;
-}
 
 export interface CoworkingSetupProps {
 	theme: Theme;

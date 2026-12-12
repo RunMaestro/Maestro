@@ -45,7 +45,6 @@ import {
 import { createCacheCheckpointer } from '../../utils/cache-checkpointer';
 import { mapWithConcurrency, LOCAL_SESSION_PARSE_CONCURRENCY } from '../../utils/concurrency';
 import { runTranscriptParse } from '../../transcript-parse/transcript-parse-pool';
-import { extractClaudeTextFromContent } from '../../transcript-parse/transcript-parse-tasks';
 import { withStatsIndexing } from '../../stats/stats-indexing';
 import { app } from 'electron';
 import { captureException } from '../../utils/sentry';
@@ -54,7 +53,10 @@ import {
 	snapshotStarredTranscript,
 	releaseTranscriptMirror,
 } from '../../storage/starred-transcript-mirror';
-import { countClaudeTranscriptMessages } from '../../../shared/claudeTranscriptMessages';
+import {
+	countClaudeTranscriptMessages,
+	scanClaudeTranscriptSummary,
+} from '../../../shared/claudeTranscriptMessages';
 import { resolveAgentAccountDir } from '../../agents/provider-account-dirs';
 import { removeClaudeMessagePair } from '../../storage/claude-message-pair';
 
@@ -212,40 +214,12 @@ export function registerClaudeHandlers(deps: ClaudeHandlerDependencies): void {
 					try {
 						const stats = await fs.stat(filePath);
 						const content = await fs.readFile(filePath, 'utf-8');
-						const lines = content.split('\n').filter((l) => l.trim());
-
-						let firstUserMessage = '';
-						let timestamp = stats.mtime.toISOString();
-
-						const messageCount = countClaudeTranscriptMessages(content);
-
-						// Extract first meaningful message content
-						for (
-							let i = 0;
-							i < Math.min(lines.length, CLAUDE_SESSION_PARSE_LIMITS.FIRST_MESSAGE_SCAN_LINES);
-							i++
-						) {
-							try {
-								const entry = JSON.parse(lines[i]);
-								if (entry.type === 'user' && entry.message?.content) {
-									const textContent = extractClaudeTextFromContent(entry.message.content);
-									if (textContent.trim()) {
-										firstUserMessage = textContent;
-										timestamp = entry.timestamp || timestamp;
-										break;
-									}
-								}
-								if (!firstUserMessage && entry.type === 'assistant' && entry.message?.content) {
-									const textContent = extractClaudeTextFromContent(entry.message.content);
-									if (textContent.trim()) {
-										firstUserMessage = textContent;
-										timestamp = entry.timestamp || timestamp;
-									}
-								}
-							} catch {
-								// Skip malformed lines
-							}
-						}
+						const { firstMessage, timestamp, durationSeconds, messageCount } =
+							scanClaudeTranscriptSummary(content, stats.mtime.getTime(), {
+								firstMessageScanLines: CLAUDE_SESSION_PARSE_LIMITS.FIRST_MESSAGE_SCAN_LINES,
+								lastTimestampScanLines: CLAUDE_SESSION_PARSE_LIMITS.LAST_TIMESTAMP_SCAN_LINES,
+								previewLength: CLAUDE_SESSION_PARSE_LIMITS.FIRST_MESSAGE_PREVIEW_LENGTH,
+							});
 
 						// Per-model token + cost extraction (a session may mix models).
 						const {
@@ -256,38 +230,12 @@ export function registerClaudeHandlers(deps: ClaudeHandlerDependencies): void {
 							costUsd,
 						} = await computeClaudeSessionUsage(filePath, content);
 
-						// Extract last timestamp for duration
-						let lastTimestamp = timestamp;
-						for (
-							let i = lines.length - 1;
-							i >=
-							Math.max(0, lines.length - CLAUDE_SESSION_PARSE_LIMITS.LAST_TIMESTAMP_SCAN_LINES);
-							i--
-						) {
-							try {
-								const entry = JSON.parse(lines[i]);
-								if (entry.timestamp) {
-									lastTimestamp = entry.timestamp;
-									break;
-								}
-							} catch {
-								// Skip malformed lines
-							}
-						}
-
-						const startTime = new Date(timestamp).getTime();
-						const endTime = new Date(lastTimestamp).getTime();
-						const durationSeconds = Math.max(0, Math.floor((endTime - startTime) / 1000));
-
 						return {
 							sessionId,
 							projectPath,
 							timestamp,
 							modifiedAt: stats.mtime.toISOString(),
-							firstMessage: firstUserMessage.slice(
-								0,
-								CLAUDE_SESSION_PARSE_LIMITS.FIRST_MESSAGE_PREVIEW_LENGTH
-							),
+							firstMessage,
 							messageCount,
 							sizeBytes: stats.size,
 							costUsd,
@@ -407,40 +355,12 @@ export function registerClaudeHandlers(deps: ClaudeHandlerDependencies): void {
 					pageFiles.map(async (fileInfo) => {
 						try {
 							const content = await fs.readFile(fileInfo.filePath, 'utf-8');
-							const lines = content.split('\n').filter((l) => l.trim());
-
-							let firstUserMessage = '';
-							let timestamp = new Date(fileInfo.modifiedAt).toISOString();
-
-							const messageCount = countClaudeTranscriptMessages(content);
-
-							// Extract first meaningful message
-							for (
-								let i = 0;
-								i < Math.min(lines.length, CLAUDE_SESSION_PARSE_LIMITS.FIRST_MESSAGE_SCAN_LINES);
-								i++
-							) {
-								try {
-									const entry = JSON.parse(lines[i]);
-									if (entry.type === 'user' && entry.message?.content) {
-										const textContent = extractClaudeTextFromContent(entry.message.content);
-										if (textContent.trim()) {
-											firstUserMessage = textContent;
-											timestamp = entry.timestamp || timestamp;
-											break;
-										}
-									}
-									if (!firstUserMessage && entry.type === 'assistant' && entry.message?.content) {
-										const textContent = extractClaudeTextFromContent(entry.message.content);
-										if (textContent.trim()) {
-											firstUserMessage = textContent;
-											timestamp = entry.timestamp || timestamp;
-										}
-									}
-								} catch {
-									// Skip malformed lines
-								}
-							}
+							const { firstMessage, timestamp, durationSeconds, messageCount } =
+								scanClaudeTranscriptSummary(content, fileInfo.modifiedAt, {
+									firstMessageScanLines: CLAUDE_SESSION_PARSE_LIMITS.FIRST_MESSAGE_SCAN_LINES,
+									lastTimestampScanLines: CLAUDE_SESSION_PARSE_LIMITS.LAST_TIMESTAMP_SCAN_LINES,
+									previewLength: CLAUDE_SESSION_PARSE_LIMITS.FIRST_MESSAGE_PREVIEW_LENGTH,
+								});
 
 							// Per-model token + cost extraction (a session may mix models).
 							const {
@@ -450,29 +370,6 @@ export function registerClaudeHandlers(deps: ClaudeHandlerDependencies): void {
 								cacheCreationTokens: totalCacheCreationTokens,
 								costUsd,
 							} = await computeClaudeSessionUsage(fileInfo.filePath, content);
-
-							// Extract last timestamp for duration
-							let lastTimestamp = timestamp;
-							for (
-								let i = lines.length - 1;
-								i >=
-								Math.max(0, lines.length - CLAUDE_SESSION_PARSE_LIMITS.LAST_TIMESTAMP_SCAN_LINES);
-								i--
-							) {
-								try {
-									const entry = JSON.parse(lines[i]);
-									if (entry.timestamp) {
-										lastTimestamp = entry.timestamp;
-										break;
-									}
-								} catch {
-									// Skip malformed lines
-								}
-							}
-
-							const startTime = new Date(timestamp).getTime();
-							const endTime = new Date(lastTimestamp).getTime();
-							const durationSeconds = Math.max(0, Math.floor((endTime - startTime) / 1000));
 
 							// Get origin info
 							const originData = projectOrigins[fileInfo.sessionId];
@@ -485,10 +382,7 @@ export function registerClaudeHandlers(deps: ClaudeHandlerDependencies): void {
 								projectPath,
 								timestamp,
 								modifiedAt: new Date(fileInfo.modifiedAt).toISOString(),
-								firstMessage: firstUserMessage.slice(
-									0,
-									CLAUDE_SESSION_PARSE_LIMITS.FIRST_MESSAGE_PREVIEW_LENGTH
-								),
+								firstMessage,
 								messageCount,
 								sizeBytes: fileInfo.sizeBytes,
 								costUsd,

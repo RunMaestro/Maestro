@@ -5,8 +5,12 @@
 import { withMaestroClient } from '../services/maestro-client';
 import { exitIfMaestroNotRunning } from '../services/session-command';
 import { readSettings } from '../services/storage';
-import { resolveEncoreFeatures } from '../../shared/encoreFeatureDefaults';
-import { encoreDisabledMessage } from '../utils/encore-gate';
+import {
+	assertDirectorNotesEnabled,
+	getDefaultDirectorNotesLookbackDays,
+	resolveDirectorNotesFormat,
+	type DirectorNotesOutputFormat,
+} from '../utils/director-notes-common';
 import { formatError } from '../output/formatter';
 import {
 	parseDirectorNotesNarrative,
@@ -16,11 +20,9 @@ import {
 import { AUTO_SYNOPSIS_PROVIDER, synopsisProviderChoice } from '../../shared/directorNotesProvider';
 import type { ToolType } from '../../shared/types';
 
-type OutputFormat = 'json' | 'markdown' | 'text';
-
 interface DirectorNotesSynopsisOptions {
 	days?: string;
-	format?: OutputFormat;
+	format?: DirectorNotesOutputFormat;
 	json?: boolean;
 }
 
@@ -40,17 +42,6 @@ interface SynopsisResult {
 	provider?: string;
 }
 
-function resolveFormat(options: DirectorNotesSynopsisOptions): OutputFormat {
-	if (options.json) return 'json';
-	return options.format || 'text';
-}
-
-function getDefaultLookbackDays(): number {
-	const settings = readSettings();
-	const dnSettings = settings.directorNotesSettings as { defaultLookbackDays?: number } | undefined;
-	return dnSettings?.defaultLookbackDays ?? 7;
-}
-
 /**
  * The `provider` value to send to the desktop. Auto-selection is the default, so
  * unless the conductor turned it off this returns the `'auto'` sentinel and the
@@ -66,14 +57,6 @@ function getDefaultProvider(): string {
 		provider: dnSettings?.provider ?? 'claude-code',
 		autoSelectProvider: dnSettings?.autoSelectProvider,
 	});
-}
-
-// Resolved against the shipped defaults: Director's Notes ships on, so an
-// install that never saved the flag has it on, not off.
-function checkEncoreFeatureEnabled(): void {
-	if (!resolveEncoreFeatures(readSettings().encoreFeatures).directorNotes) {
-		throw new Error(encoreDisabledMessage('directorNotes'));
-	}
 }
 
 /**
@@ -123,12 +106,14 @@ function stripMarkdownFormatting(md: string): string {
 }
 
 export async function directorNotesSynopsis(options: DirectorNotesSynopsisOptions): Promise<void> {
-	const format = resolveFormat(options);
+	const format = resolveDirectorNotesFormat(options);
 
 	try {
-		checkEncoreFeatureEnabled();
+		assertDirectorNotesEnabled();
 
-		const lookbackDays = options.days ? parseInt(options.days, 10) : getDefaultLookbackDays();
+		const lookbackDays = options.days
+			? parseInt(options.days, 10)
+			: getDefaultDirectorNotesLookbackDays();
 		const provider = getDefaultProvider();
 
 		if (format !== 'json') {

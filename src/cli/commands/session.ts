@@ -14,9 +14,10 @@
 // silently get back stale data.
 
 import { withMaestroClient } from '../services/maestro-client';
-import { exitIfMaestroNotRunning } from '../services/session-command';
+import { emitCodedError, exitIfMaestroNotRunning } from '../services/session-command';
 import { parseCliTimestamp } from '../utils/parse';
 import { formatRelativeTime } from '../../shared/formatters';
+import { errorText } from '../../shared/serializeError';
 import type {
 	DesktopTabEntry as DesktopSessionEntry,
 	DesktopStripTabEntry,
@@ -58,10 +59,6 @@ interface SessionShowResult {
 	messages: SessionMessage[];
 }
 
-function emitErrorJson(error: string, code: string): void {
-	console.log(JSON.stringify({ success: false, error, code }, null, 2));
-}
-
 const SESSION_LIST_TYPES = ['ai', 'file', 'browser', 'terminal', 'all'] as const;
 type SessionListType = (typeof SESSION_LIST_TYPES)[number];
 type SessionListScope = 'visible' | 'hidden' | 'visible+hidden' | 'all';
@@ -94,18 +91,14 @@ function visibilityMarker(visibility: TabStripVisibility): string {
 export async function sessionList(options: SessionListOptions): Promise<void> {
 	const scopeFlags = [options.hidden, options.includeHidden, options.all].filter(Boolean).length;
 	if (scopeFlags > 1) {
-		emitErrorJson('Pass only one of --hidden, --include-hidden, --all', 'INVALID_OPTION');
-		process.exit(1);
-		return;
+		return emitCodedError('Pass only one of --hidden, --include-hidden, --all', 'INVALID_OPTION');
 	}
 	const type = (options.type ?? 'ai').toLowerCase() as SessionListType;
 	if (!SESSION_LIST_TYPES.includes(type)) {
-		emitErrorJson(
+		return emitCodedError(
 			`Invalid --type "${options.type}". Use one of: ${SESSION_LIST_TYPES.join(', ')}`,
 			'INVALID_OPTION'
 		);
-		process.exit(1);
-		return;
 	}
 	try {
 		const listing = await withMaestroClient((client) =>
@@ -115,12 +108,10 @@ export async function sessionList(options: SessionListOptions): Promise<void> {
 			)
 		);
 		if (type !== 'ai' && !Array.isArray(listing.tabs)) {
-			emitErrorJson(
+			return emitCodedError(
 				'This Maestro build does not report file, browser or terminal tabs. Update Maestro, or use --type ai.',
 				'UNSUPPORTED'
 			);
-			process.exit(1);
-			return;
 		}
 
 		// The desktop reports every stored tab so tab verbs can still resolve a
@@ -211,9 +202,7 @@ export async function sessionList(options: SessionListOptions): Promise<void> {
 		}
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: true, indent: 2 });
-		const msg = error instanceof Error ? error.message : String(error);
-		emitErrorJson(`Failed to list sessions: ${msg}`, 'COMMAND_FAILED');
-		process.exit(1);
+		return emitCodedError(`Failed to list sessions: ${errorText(error)}`, 'COMMAND_FAILED');
 	}
 }
 
@@ -222,12 +211,10 @@ export async function sessionShow(tabId: string, options: SessionShowOptions): P
 	if (options.since !== undefined) {
 		const parsed = parseCliTimestamp(options.since);
 		if (parsed === null) {
-			emitErrorJson(
+			return emitCodedError(
 				`Invalid --since value: ${options.since} (expected ISO-8601 or epoch number)`,
 				'INVALID_OPTION'
 			);
-			process.exit(1);
-			return;
 		}
 		sinceMs = parsed;
 	}
@@ -240,12 +227,10 @@ export async function sessionShow(tabId: string, options: SessionShowOptions): P
 		// run of digits so the caller learns about the typo immediately.
 		const trimmedTail = options.tail.trim();
 		if (!/^\d+$/.test(trimmedTail)) {
-			emitErrorJson(
+			return emitCodedError(
 				`Invalid --tail value: ${options.tail} (expected non-negative integer)`,
 				'INVALID_OPTION'
 			);
-			process.exit(1);
-			return;
 		}
 		tail = Number(trimmedTail);
 	}
@@ -273,9 +258,7 @@ export async function sessionShow(tabId: string, options: SessionShowOptions): P
 		});
 
 		if (!result.success) {
-			emitErrorJson(result.error ?? 'Unknown error', result.code ?? 'UNKNOWN');
-			process.exit(1);
-			return;
+			return emitCodedError(result.error ?? 'Unknown error', result.code ?? 'UNKNOWN');
 		}
 
 		const payload: SessionShowResult = {
@@ -314,8 +297,6 @@ export async function sessionShow(tabId: string, options: SessionShowOptions): P
 		}
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: true, indent: 2 });
-		const msg = error instanceof Error ? error.message : String(error);
-		emitErrorJson(`Failed to show session: ${msg}`, 'COMMAND_FAILED');
-		process.exit(1);
+		return emitCodedError(`Failed to show session: ${errorText(error)}`, 'COMMAND_FAILED');
 	}
 }

@@ -5,9 +5,8 @@
 // contentTracing is an Electron main-process API; the CLI has no Electron, so
 // every subcommand routes through the desktop app over the WS bridge.
 
-import { withMaestroClient } from '../services/maestro-client';
 import { resolveCliPath } from '../utils/parse';
-import { exitIfMaestroNotRunning } from '../services/session-command';
+import { failPlain, runDesktopCommand } from '../services/session-command';
 
 /**
  * Stopping a capture compresses the raw trace (can be hundreds of MB) into the
@@ -30,18 +29,18 @@ interface StatusOptions {
 }
 
 export async function profilingStart(options: StartOptions): Promise<void> {
-	try {
-		const result = await withMaestroClient((client) =>
-			client.sendCommand<{
-				success: boolean;
-				active?: boolean;
-				startedAt?: number;
-				categories?: string[];
-				error?: string;
-			}>({ type: 'profiling_start' }, 'profiling_start_result')
-		);
-
-		if (result.success) {
+	await runDesktopCommand<{
+		success: boolean;
+		active?: boolean;
+		startedAt?: number;
+		categories?: string[];
+		error?: string;
+	}>({
+		payload: { type: 'profiling_start' },
+		responseType: 'profiling_start_result',
+		json: options.json,
+		fallbackError: 'Failed to start profiling',
+		onSuccess: (result) => {
 			if (options.json) {
 				console.log(JSON.stringify({ success: true, active: result.active }));
 			} else {
@@ -55,51 +54,34 @@ export async function profilingStart(options: StartOptions): Promise<void> {
 				console.log('Watch buffer pressure with `maestro-cli profiling status` and stop');
 				console.log('before it reaches 85% - past that, events are dropped.');
 			}
-		} else {
-			const errMsg = result.error || 'Failed to start profiling';
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: errMsg }));
-			} else {
-				console.error(`Error: ${errMsg}`);
-			}
-			process.exit(1);
-		}
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		const errMsg = error instanceof Error ? error.message : String(error);
-		if (options.json) {
-			console.log(JSON.stringify({ success: false, error: errMsg }));
-		} else {
-			console.error(`Error: ${errMsg}`);
-		}
-		process.exit(1);
-	}
+		},
+	});
 }
 
 export async function profilingStop(options: StopOptions): Promise<void> {
 	if (!options.output || !options.output.trim()) {
-		console.error('Error: --output <path> is required (where the .zip bundle is written)');
-		process.exit(1);
+		return failPlain('--output <path> is required (where the .zip bundle is written)');
 	}
 
 	const outputPath = resolveCliPath(options.output);
 
-	try {
-		const result = await withMaestroClient((client) =>
-			client.sendCommand<{
-				success: boolean;
-				path?: string;
-				bundleSizeBytes?: number;
-				traceSizeBytes?: number;
-				durationMs?: number;
-				peakBufferPercent?: number;
-				autoStopped?: boolean;
-				bufferExhausted?: boolean;
-				error?: string;
-			}>({ type: 'profiling_stop', outputPath }, 'profiling_stop_result', STOP_TIMEOUT_MS)
-		);
-
-		if (result.success) {
+	await runDesktopCommand<{
+		success: boolean;
+		path?: string;
+		bundleSizeBytes?: number;
+		traceSizeBytes?: number;
+		durationMs?: number;
+		peakBufferPercent?: number;
+		autoStopped?: boolean;
+		bufferExhausted?: boolean;
+		error?: string;
+	}>({
+		payload: { type: 'profiling_stop', outputPath },
+		responseType: 'profiling_stop_result',
+		timeoutMs: STOP_TIMEOUT_MS,
+		json: options.json,
+		fallbackError: 'Failed to save profile',
+		onSuccess: (result) => {
 			if (options.json) {
 				console.log(
 					JSON.stringify({
@@ -130,73 +112,51 @@ export async function profilingStop(options: StopOptions): Promise<void> {
 					console.log(`  Complete: peak trace-buffer usage ${peakPct}%, no events dropped.`);
 				}
 			}
-		} else {
-			const errMsg = result.error || 'Failed to save profile';
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: errMsg }));
-			} else {
-				console.error(`Error: ${errMsg}`);
-			}
-			process.exit(1);
-		}
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		const errMsg = error instanceof Error ? error.message : String(error);
-		if (options.json) {
-			console.log(JSON.stringify({ success: false, error: errMsg }));
-		} else {
-			console.error(`Error: ${errMsg}`);
-		}
-		process.exit(1);
-	}
+		},
+	});
 }
 
 export async function profilingStatus(options: StatusOptions): Promise<void> {
-	try {
-		const result = await withMaestroClient((client) =>
-			client.sendCommand<{
-				success: boolean;
-				active?: boolean;
-				startedAt?: number;
-				elapsedMs?: number;
-				categories?: string[];
-				bufferPercent?: number;
-				peakBufferPercent?: number;
-				autoStopRequested?: boolean;
-				error?: string;
-			}>({ type: 'profiling_status' }, 'profiling_status_result')
-		);
-
-		if (options.json) {
-			console.log(
-				JSON.stringify({
-					success: result.success,
-					active: result.active ?? false,
-					elapsedMs: result.elapsedMs ?? 0,
-					// The field a polling loop should branch on: once this is true the
-					// recording is at the edge of dropping events and should be stopped.
-					bufferPercent: result.bufferPercent ?? 0,
-					autoStopRequested: result.autoStopRequested ?? false,
-				})
-			);
-		} else if (result.active) {
-			const secs = ((result.elapsedMs ?? 0) / 1000).toFixed(1);
-			const bufferPct = Math.round((result.bufferPercent ?? 0) * 100);
-			console.log(`Profiling is ACTIVE (recording for ${secs}s, trace buffer ${bufferPct}% full)`);
-			if (result.autoStopRequested) {
-				console.log('  STOP NOW: the buffer is full enough that events are about to be dropped.');
+	await runDesktopCommand<{
+		success: boolean;
+		active?: boolean;
+		startedAt?: number;
+		elapsedMs?: number;
+		categories?: string[];
+		bufferPercent?: number;
+		peakBufferPercent?: number;
+		autoStopRequested?: boolean;
+		error?: string;
+	}>({
+		payload: { type: 'profiling_status' },
+		responseType: 'profiling_status_result',
+		json: options.json,
+		checkSuccess: false,
+		onSuccess: (result) => {
+			if (options.json) {
+				console.log(
+					JSON.stringify({
+						success: result.success,
+						active: result.active ?? false,
+						elapsedMs: result.elapsedMs ?? 0,
+						// The field a polling loop should branch on: once this is true the
+						// recording is at the edge of dropping events and should be stopped.
+						bufferPercent: result.bufferPercent ?? 0,
+						autoStopRequested: result.autoStopRequested ?? false,
+					})
+				);
+			} else if (result.active) {
+				const secs = ((result.elapsedMs ?? 0) / 1000).toFixed(1);
+				const bufferPct = Math.round((result.bufferPercent ?? 0) * 100);
+				console.log(
+					`Profiling is ACTIVE (recording for ${secs}s, trace buffer ${bufferPct}% full)`
+				);
+				if (result.autoStopRequested) {
+					console.log('  STOP NOW: the buffer is full enough that events are about to be dropped.');
+				}
+			} else {
+				console.log('Profiling is not active');
 			}
-		} else {
-			console.log('Profiling is not active');
-		}
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		const errMsg = error instanceof Error ? error.message : String(error);
-		if (options.json) {
-			console.log(JSON.stringify({ success: false, error: errMsg }));
-		} else {
-			console.error(`Error: ${errMsg}`);
-		}
-		process.exit(1);
-	}
+		},
+	});
 }

@@ -14,7 +14,7 @@
 
 import { ipcMain, App, BrowserWindow } from 'electron';
 import { logger } from '../../utils/logger';
-import { createIpcHandler, CreateHandlerOptions } from '../../utils/ipcHandler';
+import { createIpcHandler, createHandlerOpts } from '../../utils/ipcHandler';
 import { createSafeSend } from '../../utils/safe-send';
 import { getSshRemoteById } from '../../stores';
 import {
@@ -36,11 +36,7 @@ export interface MarketplaceHandlerDependencies {
 
 let manifestWatcher: { stop: () => void } | undefined;
 
-const handlerOpts = (operation: string, logSuccess = true): CreateHandlerOptions => ({
-	context: LOG_CONTEXT,
-	operation,
-	logSuccess,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 /**
  * Register all Marketplace-related IPC handlers.

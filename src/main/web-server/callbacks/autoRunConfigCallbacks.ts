@@ -1,266 +1,103 @@
-import { randomUUID } from 'crypto';
-import { ipcMain } from 'electron';
 import type { WebServer } from '../WebServer';
+import type { AutoRunDocument } from '../types';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
-import { logger } from '../../utils/logger';
-import { isWebContentsAvailable } from '../../utils/safe-send';
-import { createRemoteRequest } from './remoteRequest';
+import { createRendererBridge } from './remoteRequest';
 
 export function registerAutoRunConfigCallbacks(
 	server: WebServer,
 	deps: Pick<WebServerFactoryDependencies, 'getMainWindow'>
 ): void {
-	const { getMainWindow } = deps;
+	const bridge = createRendererBridge(deps.getMainWindow);
 
-	server.setRefreshAutoRunDocsCallback(async (sessionId: string, background?: boolean) => {
-		const mainWindow = getMainWindow();
-		if (!mainWindow) {
-			logger.warn('mainWindow is null for refreshAutoRunDocs', 'WebServer');
-			return false;
-		}
+	server.setRefreshAutoRunDocsCallback(async (sessionId: string, background?: boolean) =>
+		bridge.send('refreshAutoRunDocs', 'remote:refreshAutoRunDocs', sessionId, background)
+	);
 
-		if (!isWebContentsAvailable(mainWindow)) {
-			logger.warn('webContents is not available for refreshAutoRunDocs', 'WebServer');
-			return false;
-		}
-		mainWindow.webContents.send('remote:refreshAutoRunDocs', sessionId, background);
-		return true;
-	});
-
-	server.setConfigureAutoRunCallback(async (sessionId: string, config: any) => {
-		const mainWindow = getMainWindow();
-		if (!mainWindow) {
-			logger.warn('mainWindow is null for configureAutoRun', 'WebServer');
-			return { success: false, error: 'Main window not available' };
-		}
-
-		return new Promise((resolve) => {
-			const responseChannel = `remote:configureAutoRun:response:${randomUUID()}`;
-			let resolved = false;
-
-			const handleResponse = (_event: Electron.IpcMainEvent, result: any) => {
-				if (resolved) return;
-				resolved = true;
-				clearTimeout(timeoutId);
-				resolve(result || { success: false, error: 'No response' });
-			};
-
-			ipcMain.once(responseChannel, handleResponse);
-			if (!isWebContentsAvailable(mainWindow)) {
-				logger.warn('webContents is not available for configureAutoRun', 'WebServer');
-				ipcMain.removeListener(responseChannel, handleResponse);
-				resolve({ success: false, error: 'Web contents not available' });
-				return;
+	server.setConfigureAutoRunCallback((sessionId, config) =>
+		bridge.request<{ success: boolean; playbookId?: string; error?: string }>(
+			'configureAutoRun',
+			'remote:configureAutoRun',
+			{
+				args: [sessionId, config],
+				fallback: { success: false, error: 'No response' },
+				unavailableFallback: { success: false, error: 'Main window not available' },
+				webContentsUnavailableFallback: { success: false, error: 'Web contents not available' },
+				timeoutFallback: { success: false, error: 'Timeout' },
+				parse: (r) =>
+					(r || { success: false, error: 'No response' }) as {
+						success: boolean;
+						playbookId?: string;
+						error?: string;
+					},
+				timeoutLogDetail: `for session ${sessionId}`,
 			}
-			mainWindow.webContents.send('remote:configureAutoRun', sessionId, config, responseChannel);
-
-			const timeoutId = setTimeout(() => {
-				if (resolved) return;
-				resolved = true;
-				ipcMain.removeListener(responseChannel, handleResponse);
-				logger.warn(`configureAutoRun callback timed out for session ${sessionId}`, 'WebServer');
-				resolve({ success: false, error: 'Timeout' });
-			}, 10000);
-		});
-	});
-
-	// Goal-Driven Auto Run launched from the CLI (`goal-run --visible`). Uses the
-	// shared remoteRequest round-trip rather than the hand-rolled listener dance
-	// above. The renderer only replies once the run has actually reached a
-	// running state, so the timeout is generous: startGoalRun loads the
-	// `autorun-goal` prompt and reads git status before dispatching START_BATCH.
-	const remoteRequest = createRemoteRequest(getMainWindow);
-	server.setLaunchGoalRunCallback(async (sessionId, config) =>
-		remoteRequest<{ success: boolean; tabId?: string; code?: string; error?: string }>(
-			'launchGoalRun',
-			'launchGoalRun',
-			{ success: false, code: 'LAUNCH_TIMEOUT', error: 'Timed out waiting for the desktop app' },
-			(mainWindow, responseChannel) =>
-				mainWindow.webContents.send('remote:launchGoalRun', sessionId, config, responseChannel),
-			20000
 		)
 	);
 
-	// Set up callback for web server to update the Auto Run folder on a session.
-	// Mirrors `configureAutoRun` IPC pattern: bridge to renderer via remote IPC,
-	// renderer-side `handleAutoRunFolderSelected` reloads docs and persists the
-	// choice through normal session storage.
-	server.setSessionAutoRunFolderCallback(async (sessionId: string, folderPath: string) => {
-		const mainWindow = getMainWindow();
-		if (!mainWindow) {
-			logger.warn('mainWindow is null for setSessionAutoRunFolder', 'WebServer');
-			return { success: false, error: 'Main window not available' };
-		}
-
-		return new Promise((resolve) => {
-			const responseChannel = `remote:setAutoRunFolder:response:${randomUUID()}`;
-			let resolved = false;
-
-			const handleResponse = (
-				_event: Electron.IpcMainEvent,
-				result: { success: boolean; error?: string } | undefined
-			) => {
-				if (resolved) return;
-				resolved = true;
-				clearTimeout(timeoutId);
-				resolve(result || { success: false, error: 'No response' });
-			};
-
-			ipcMain.once(responseChannel, handleResponse);
-			if (!isWebContentsAvailable(mainWindow)) {
-				logger.warn('webContents is not available for setSessionAutoRunFolder', 'WebServer');
-				ipcMain.removeListener(responseChannel, handleResponse);
-				resolve({ success: false, error: 'Web contents not available' });
-				return;
+	// Goal-Driven Auto Run launched from the CLI (`goal-run --visible`). The
+	// renderer only replies once the run has actually reached a running state, so
+	// the timeout is generous: startGoalRun loads the `autorun-goal` prompt and
+	// reads git status before dispatching START_BATCH.
+	server.setLaunchGoalRunCallback((sessionId, config) =>
+		bridge.request<{ success: boolean; tabId?: string; code?: string; error?: string }>(
+			'launchGoalRun',
+			'remote:launchGoalRun',
+			{
+				args: [sessionId, config],
+				fallback: {
+					success: false,
+					code: 'LAUNCH_TIMEOUT',
+					error: 'Timed out waiting for the desktop app',
+				},
+				timeoutMs: 20000,
 			}
-			mainWindow.webContents.send(
-				'remote:setAutoRunFolder',
-				sessionId,
-				folderPath,
-				responseChannel
-			);
+		)
+	);
 
-			const timeoutId = setTimeout(() => {
-				if (resolved) return;
-				resolved = true;
-				ipcMain.removeListener(responseChannel, handleResponse);
-				logger.warn(
-					`setSessionAutoRunFolder callback timed out for session ${sessionId}`,
-					'WebServer'
-				);
-				resolve({ success: false, error: 'Timeout' });
-			}, 10000);
-		});
-	});
-
-	// Set up callback for web server to fetch Auto Run documents list
-	// Uses IPC request-response pattern with timeout
-	server.setGetAutoRunDocsCallback(async (sessionId: string) => {
-		const mainWindow = getMainWindow();
-		if (!mainWindow) {
-			logger.warn('mainWindow is null for getAutoRunDocs', 'WebServer');
-			return [];
-		}
-
-		return new Promise((resolve) => {
-			const responseChannel = `remote:getAutoRunDocs:response:${randomUUID()}`;
-			let resolved = false;
-
-			const handleResponse = (_event: Electron.IpcMainEvent, result: any) => {
-				if (resolved) return;
-				resolved = true;
-				clearTimeout(timeoutId);
-				resolve(result || []);
-			};
-
-			ipcMain.once(responseChannel, handleResponse);
-			if (!isWebContentsAvailable(mainWindow)) {
-				logger.warn('webContents is not available for getAutoRunDocs', 'WebServer');
-				ipcMain.removeListener(responseChannel, handleResponse);
-				resolve([]);
-				return;
+	// Update the Auto Run folder on a session: renderer-side
+	// `handleAutoRunFolderSelected` reloads docs and persists the choice through
+	// normal session storage.
+	server.setSessionAutoRunFolderCallback((sessionId: string, folderPath: string) =>
+		bridge.request<{ success: boolean; error?: string }>(
+			'setSessionAutoRunFolder',
+			'remote:setAutoRunFolder',
+			{
+				args: [sessionId, folderPath],
+				fallback: { success: false, error: 'No response' },
+				unavailableFallback: { success: false, error: 'Main window not available' },
+				webContentsUnavailableFallback: { success: false, error: 'Web contents not available' },
+				timeoutFallback: { success: false, error: 'Timeout' },
+				parse: (r) =>
+					(r || { success: false, error: 'No response' }) as { success: boolean; error?: string },
+				timeoutLogDetail: `for session ${sessionId}`,
 			}
-			mainWindow.webContents.send('remote:getAutoRunDocs', sessionId, responseChannel);
+		)
+	);
 
-			const timeoutId = setTimeout(() => {
-				if (resolved) return;
-				resolved = true;
-				ipcMain.removeListener(responseChannel, handleResponse);
-				logger.warn(`getAutoRunDocs callback timed out for session ${sessionId}`, 'WebServer');
-				resolve([]);
-			}, 10000);
-		});
-	});
+	server.setGetAutoRunDocsCallback((sessionId: string) =>
+		bridge.request<AutoRunDocument[]>('getAutoRunDocs', 'remote:getAutoRunDocs', {
+			args: [sessionId],
+			fallback: [],
+			parse: (r) => (r || []) as AutoRunDocument[],
+			timeoutLogDetail: `for session ${sessionId}`,
+		})
+	);
 
-	// Set up callback for web server to fetch Auto Run document content
-	// Uses IPC request-response pattern with timeout
-	server.setGetAutoRunDocContentCallback(async (sessionId: string, filename: string) => {
-		const mainWindow = getMainWindow();
-		if (!mainWindow) {
-			logger.warn('mainWindow is null for getAutoRunDocContent', 'WebServer');
-			return '';
-		}
+	server.setGetAutoRunDocContentCallback((sessionId: string, filename: string) =>
+		bridge.request<string>('getAutoRunDocContent', 'remote:getAutoRunDocContent', {
+			args: [sessionId, filename],
+			fallback: '',
+			parse: (r) => (r ?? '') as string,
+			timeoutLogDetail: `for session ${sessionId}`,
+		})
+	);
 
-		return new Promise((resolve) => {
-			const responseChannel = `remote:getAutoRunDocContent:response:${randomUUID()}`;
-			let resolved = false;
-
-			const handleResponse = (_event: Electron.IpcMainEvent, result: any) => {
-				if (resolved) return;
-				resolved = true;
-				clearTimeout(timeoutId);
-				resolve(result ?? '');
-			};
-
-			ipcMain.once(responseChannel, handleResponse);
-			if (!isWebContentsAvailable(mainWindow)) {
-				logger.warn('webContents is not available for getAutoRunDocContent', 'WebServer');
-				ipcMain.removeListener(responseChannel, handleResponse);
-				resolve('');
-				return;
-			}
-			mainWindow.webContents.send(
-				'remote:getAutoRunDocContent',
-				sessionId,
-				filename,
-				responseChannel
-			);
-
-			const timeoutId = setTimeout(() => {
-				if (resolved) return;
-				resolved = true;
-				ipcMain.removeListener(responseChannel, handleResponse);
-				logger.warn(
-					`getAutoRunDocContent callback timed out for session ${sessionId}`,
-					'WebServer'
-				);
-				resolve('');
-			}, 10000);
-		});
-	});
-
-	// Set up callback for web server to save Auto Run document content
-	// Uses IPC request-response pattern with timeout
-	server.setSaveAutoRunDocCallback(async (sessionId: string, filename: string, content: string) => {
-		const mainWindow = getMainWindow();
-		if (!mainWindow) {
-			logger.warn('mainWindow is null for saveAutoRunDoc', 'WebServer');
-			return false;
-		}
-
-		return new Promise((resolve) => {
-			const responseChannel = `remote:saveAutoRunDoc:response:${randomUUID()}`;
-			let resolved = false;
-
-			const handleResponse = (_event: Electron.IpcMainEvent, result: any) => {
-				if (resolved) return;
-				resolved = true;
-				clearTimeout(timeoutId);
-				resolve(result ?? false);
-			};
-
-			ipcMain.once(responseChannel, handleResponse);
-			if (!isWebContentsAvailable(mainWindow)) {
-				logger.warn('webContents is not available for saveAutoRunDoc', 'WebServer');
-				ipcMain.removeListener(responseChannel, handleResponse);
-				resolve(false);
-				return;
-			}
-			mainWindow.webContents.send(
-				'remote:saveAutoRunDoc',
-				sessionId,
-				filename,
-				content,
-				responseChannel
-			);
-
-			const timeoutId = setTimeout(() => {
-				if (resolved) return;
-				resolved = true;
-				ipcMain.removeListener(responseChannel, handleResponse);
-				logger.warn(`saveAutoRunDoc callback timed out for session ${sessionId}`, 'WebServer');
-				resolve(false);
-			}, 10000);
-		});
-	});
+	server.setSaveAutoRunDocCallback((sessionId: string, filename: string, content: string) =>
+		bridge.request<boolean>('saveAutoRunDoc', 'remote:saveAutoRunDoc', {
+			args: [sessionId, filename, content],
+			fallback: false,
+			parse: (r) => (r ?? false) as boolean,
+			timeoutLogDetail: `for session ${sessionId}`,
+		})
+	);
 }

@@ -5,37 +5,27 @@ import type {
 	SDKUserMessage,
 	SDKResultMessage,
 } from '@anthropic-ai/claude-agent-sdk';
-import { logger } from '../../utils/logger';
-import { createOutputParser } from '../../parsers';
-import { captureException } from '../../utils/sentry';
 import type { ProcessConfig, ManagedProcess, SpawnResult } from '../types';
 import type { DataBufferManager } from '../handlers/DataBufferManager';
-import { StdoutHandler } from '../handlers/StdoutHandler';
-import { StderrHandler } from '../handlers/StderrHandler';
-import { ExitHandler } from '../handlers/ExitHandler';
 import { buildChildProcessEnv } from '../utils/envBuilder';
-import { nextSpawnGeneration, isSupersededGeneration } from '../generation';
 import { harnessInteractionBroker } from '../../harness-control/integration';
 import type { HarnessControlCapabilities } from '../../../shared/harness-control/types';
 import type { SteeringResultFrame } from '../../../shared/chatSteering';
 import { parseQuestionRequest } from '../../permission-relay/question-request';
 import { encodeQuestionAnswer } from '../../../shared/questionAnswer';
 import { isClaudeReadOnlyTool } from '../../../shared/maestro-lib/providers/claude-permissions';
-import { parseBase64DataUrl } from '../../../shared/dataUrl';
+import {
+	createManagedStreamProcess,
+	createNativeTurnContext,
+	NativeTurnBase,
+	spawnWithStandardFallback,
+	type NativeTurnContext,
+} from './NativeTurnBase';
 
 const LOG_CONTEXT = 'ClaudeSdk';
 
-interface ClaudeTurnContext {
-	processes: Map<string, ManagedProcess>;
-	emitter: EventEmitter;
-	stdoutHandler: StdoutHandler;
-	stderrHandler: StderrHandler;
-	exitHandler: ExitHandler;
-	fallbackToCli: (config: ProcessConfig) => SpawnResult;
-}
-
 export class ClaudeSdkSpawner {
-	private readonly context: ClaudeTurnContext;
+	private readonly context: NativeTurnContext;
 
 	constructor(
 		processes: Map<string, ManagedProcess>,
@@ -43,44 +33,24 @@ export class ClaudeSdkSpawner {
 		bufferManager: DataBufferManager,
 		private readonly fallbackToCli: (config: ProcessConfig) => SpawnResult
 	) {
-		this.context = {
-			processes,
-			emitter,
-			stdoutHandler: new StdoutHandler({ processes, emitter, bufferManager }),
-			stderrHandler: new StderrHandler({ processes, emitter }),
-			exitHandler: new ExitHandler({ processes, emitter, bufferManager }),
-			fallbackToCli,
-		};
+		this.context = createNativeTurnContext(processes, emitter, bufferManager, fallbackToCli);
 	}
 
 	spawn(config: ProcessConfig): SpawnResult {
 		if (config.toolType !== 'claude-code' || config.harnessControlMode !== 'native') {
 			return this.fallbackToCli(config);
 		}
-		try {
-			return new ClaudeTurn(this.context, config).start();
-		} catch (error) {
-			if (config.permissionMode === 'standard') {
-				return {
-					pid: -1,
-					success: false,
-					error: `Claude native mode could not start: ${String(error)}`,
-				};
-			}
-			void captureException(error);
-			return this.fallbackToCli(config);
-		}
+		return spawnWithStandardFallback(config, 'Claude native mode', this.fallbackToCli, () =>
+			new ClaudeTurn(this.context, config).start()
+		);
 	}
 }
 
-class ClaudeTurn {
-	private readonly managedProcess: ManagedProcess;
+class ClaudeTurn extends NativeTurnBase {
+	protected readonly logContext = LOG_CONTEXT;
+	protected readonly logTag = '[ClaudeTurn]';
 	private query?: Query;
-	private promptSent = false;
-	private cancelled = false;
-	private finished = false;
 	private resultCode = 0;
-	private readonly closed = Promise.withResolvers<void>();
 	private readonly messageQueue: SDKUserMessage[] = [];
 	private queueClosed = false;
 	private queueWaiter?: () => void;
@@ -100,31 +70,9 @@ class ClaudeTurn {
 		resume: true,
 	};
 
-	constructor(
-		private readonly ctx: ClaudeTurnContext,
-		private readonly config: ProcessConfig
-	) {
-		const { sessionId, toolType, cwd, command, args } = config;
-		this.managedProcess = {
-			sessionId,
-			toolType,
-			cwd,
-			pid: -1,
-			isTerminal: false,
-			isBatchMode: true,
-			isStreamJsonMode: true,
-			jsonBuffer: '',
-			startTime: Date.now(),
-			outputParser: createOutputParser(toolType) || undefined,
-			stderrBuffer: '',
-			stdoutBuffer: '',
-			contextWindow: config.contextWindow,
-			command,
-			args,
-			querySource: config.querySource,
-			tabId: config.tabId,
-			projectPath: config.projectPath,
-			agentSessionId: config.agentSessionId,
+	constructor(ctx: NativeTurnContext, config: ProcessConfig) {
+		super(ctx, config);
+		this.managedProcess = createManagedStreamProcess(config, {
 			sdkController: {
 				interrupt: () => this.interrupt(),
 				kill: () => this.close(),
@@ -136,14 +84,17 @@ class ClaudeTurn {
 				interrupt: async () => this.interrupt(),
 				close: async () => this.close(),
 			},
-		};
+		});
 	}
 
 	start(): SpawnResult {
-		const { sessionId } = this.config;
-		this.managedProcess.spawnGeneration = nextSpawnGeneration(sessionId);
-		this.ctx.processes.set(sessionId, this.managedProcess);
-		void this.run().catch((error) => this.handleRunError(error));
+		this.registerProcess();
+		void this.run().catch((error) =>
+			this.handleRunError(error, {
+				errorPrefix: 'Claude native transport error',
+				allowStandardFallback: true,
+			})
+		);
 		return { pid: -1, success: true };
 	}
 
@@ -287,10 +238,8 @@ class ClaudeTurn {
 		if (this.config.images && this.config.images.length > 0) {
 			initial.message.content = [
 				{ type: 'text', text: this.config.prompt ?? '' },
-				...this.config.images.map((image) => {
-					const parsed = parseBase64DataUrl(image);
-					if (!parsed) throw new Error('Invalid image payload');
-					return {
+				...this.parsePromptImages({ strict: true, errorMessage: 'Invalid image payload' }).map(
+					(parsed) => ({
 						type: 'image' as const,
 						source: {
 							type: 'base64' as const,
@@ -301,8 +250,8 @@ class ClaudeTurn {
 								| 'image/webp',
 							data: parsed.base64,
 						},
-					};
-				}),
+					})
+				),
 			];
 		}
 		yield initial;
@@ -339,11 +288,6 @@ class ClaudeTurn {
 		return { type: 'steering', id: request.id, verdict: 'queued' };
 	}
 
-	private forwardLine(line: string): void {
-		if (this.isSuperseded()) return;
-		this.ctx.stdoutHandler.handleData(this.config.sessionId, line + '\n');
-	}
-
 	private async interrupt(): Promise<void> {
 		this.cancelled = true;
 		try {
@@ -359,57 +303,11 @@ class ClaudeTurn {
 		this.query?.close();
 	}
 
-	private handleRunError(error: unknown): void {
-		if (this.finished || this.isSuperseded()) return;
-		if (!this.promptSent) {
-			logger.warn('[ClaudeTurn] Native setup failed; using current transport', LOG_CONTEXT, {
-				sessionId: this.config.sessionId,
-				error: String(error),
-			});
-			this.finished = true;
-			if (this.ctx.processes.get(this.config.sessionId) === this.managedProcess) {
-				this.ctx.processes.delete(this.config.sessionId);
-				this.ctx.fallbackToCli(this.config);
-			}
-			return;
-		}
-		void captureException(error);
-		this.emitAgentError(error);
-		this.finish(1);
-	}
-
-	private emitAgentError(error: unknown): void {
-		if (this.managedProcess.errorEmitted) return;
-		this.managedProcess.errorEmitted = true;
-		this.ctx.emitter.emit('agent-error', this.config.sessionId, {
-			type: 'agent_crashed',
-			message: `Claude native transport error: ${error instanceof Error ? error.message : String(error)}`,
-			recoverable: true,
-			agentId: this.config.toolType,
-			sessionId: this.config.sessionId,
-			timestamp: Date.now(),
-		});
-	}
-
-	private finish(code: number): void {
-		if (this.finished) return;
-		this.finished = true;
+	protected override onBeforeFinish(): void {
 		this.queueClosed = true;
 		this.queueWaiter?.();
 		this.queueWaiter = undefined;
 		this.query?.close();
 		this.closed.resolve();
-		void this.ctx.exitHandler
-			.handleExit(this.config.sessionId, code, this.managedProcess)
-			.catch((error) => {
-				logger.error('[ClaudeTurn] handleExit failed', LOG_CONTEXT, {
-					sessionId: this.config.sessionId,
-					error: String(error),
-				});
-			});
-	}
-
-	private isSuperseded(): boolean {
-		return isSupersededGeneration(this.config.sessionId, this.managedProcess.spawnGeneration);
 	}
 }

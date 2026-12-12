@@ -7,15 +7,20 @@
  * - User customization with ability to reset to defaults
  *
  * Source: https://github.com/bmad-code-org/BMAD-METHOD
+ *
+ * The common load/save/reset/getBySlash logic lives in spec-command-manager.ts.
+ * This module provides the BMAD specific configuration and the GitHub raw
+ * refresh strategy (including embedded reference asset collection and runtime
+ * prompt fixes).
  */
 
 import fs from 'fs/promises';
 import path from 'path';
-import { app } from 'electron';
 import { bmadCatalog } from '../prompts/bmad/catalog';
 import { captureException } from './utils/sentry';
 import { logger } from './utils/logger';
 import { fetchWithTimeout } from './utils/fetchWithTimeout';
+import { createSpecCommandManager, SpecCommand, SpecMetadata } from './spec-command-manager';
 
 const LOG_CONTEXT = '[BMAD]';
 const BMAD_REPO_URL = 'https://github.com/bmad-code-org/BMAD-METHOD';
@@ -40,6 +45,42 @@ const BMAD_COMMANDS = bmadCatalog.map((entry) => ({
 	sourcePath: entry.sourcePath,
 	isCustom: entry.isCustom,
 }));
+
+export type BmadCommand = SpecCommand;
+export type BmadMetadata = SpecMetadata;
+
+const manager = createSpecCommandManager({
+	logContext: LOG_CONTEXT,
+	filePrefix: 'bmad',
+	unknownCommandLabel: 'BMAD',
+	bundledDirName: 'bmad',
+	customizationsFileName: 'bmad-customizations.json',
+	userPromptsDirName: 'bmad-prompts',
+	commands: BMAD_COMMANDS,
+	defaultMetadata: {
+		lastRefreshed: '2026-03-14T00:00:00.000Z',
+		commitSha: 'main',
+		sourceVersion: 'main',
+		sourceUrl: BMAD_REPO_URL,
+	},
+	serializeMutations: true,
+	onLoadError: (error, operation) => {
+		if (operation === 'loadUserCustomizations') {
+			captureException(error, { operation: 'bmad:loadUserCustomizations' });
+		} else {
+			void captureException(error);
+		}
+	},
+});
+
+export const getBmadMetadata = (): Promise<BmadMetadata> => manager.getMetadata();
+export const getBmadPrompts = (): Promise<BmadCommand[]> => manager.getPrompts();
+export const saveBmadPrompt = (id: string, content: string): Promise<void> =>
+	manager.savePrompt(id, content);
+export const resetBmadPrompt = (id: string): Promise<string> => manager.resetPrompt(id);
+export const getBmadCommand = (id: string): Promise<BmadCommand | null> => manager.getCommand(id);
+export const getBmadCommandBySlash = (slashCommand: string): Promise<BmadCommand | null> =>
+	manager.getCommandBySlash(slashCommand);
 
 function applyMaestroPromptFixes(id: string, prompt: string): string {
 	let fixed = prompt;
@@ -86,70 +127,6 @@ function applyMaestroPromptFixes(id: string, prompt: string): string {
 	}
 
 	return fixed;
-}
-
-export interface BmadCommand {
-	id: string;
-	command: string;
-	description: string;
-	prompt: string;
-	isCustom: boolean;
-	isModified: boolean;
-}
-
-export interface BmadMetadata {
-	lastRefreshed: string;
-	commitSha: string;
-	sourceVersion: string;
-	sourceUrl: string;
-}
-
-interface StoredPrompt {
-	content: string;
-	isModified: boolean;
-	modifiedAt?: string;
-}
-
-interface StoredData {
-	metadata: BmadMetadata;
-	prompts: Record<string, StoredPrompt>;
-}
-
-let customizationMutationQueue = Promise.resolve();
-
-function withCustomizationLock<T>(mutation: () => Promise<T>): Promise<T> {
-	const run = customizationMutationQueue.then(mutation, mutation);
-	customizationMutationQueue = run.then(
-		() => undefined,
-		() => undefined
-	);
-	return run;
-}
-
-/**
- * Get path to user's BMAD customizations file.
- */
-function getUserDataPath(): string {
-	return path.join(app.getPath('userData'), 'bmad-customizations.json');
-}
-
-/**
- * Load user customizations from disk.
- */
-async function loadUserCustomizations(): Promise<StoredData | null> {
-	try {
-		const content = await fs.readFile(getUserDataPath(), 'utf-8');
-		return JSON.parse(content);
-	} catch (error) {
-		if (
-			(error as NodeJS.ErrnoException)?.code === 'ENOENT' ||
-			(error instanceof Error && /ENOENT/.test(error.message))
-		) {
-			return null;
-		}
-		captureException(error, { operation: 'bmad:loadUserCustomizations' });
-		throw error;
-	}
 }
 
 /**
@@ -327,188 +304,6 @@ function applyMaestroRuntimePromptFixes(id: string, prompt: string): string {
 	return fixed;
 }
 
-/**
- * Save user customizations to disk.
- */
-async function saveUserCustomizations(data: StoredData): Promise<void> {
-	await fs.writeFile(getUserDataPath(), JSON.stringify(data, null, 2), 'utf-8');
-}
-
-/**
- * Get the path to bundled prompts directory.
- * In development, this is src/prompts/bmad
- * In production, this is in the app resources.
- */
-function getBundledPromptsPath(): string {
-	if (app.isPackaged) {
-		return path.join(process.resourcesPath, 'prompts', 'bmad');
-	}
-	return path.join(__dirname, '..', '..', 'src', 'prompts', 'bmad');
-}
-
-/**
- * Get the user data directory for storing downloaded BMAD prompts.
- */
-function getUserPromptsPath(): string {
-	return path.join(app.getPath('userData'), 'bmad-prompts');
-}
-
-/**
- * Get bundled prompts by reading from disk.
- * Checks user prompts directory first (for downloaded updates), then falls back to bundled.
- */
-async function getBundledPrompts(): Promise<
-	Record<string, { prompt: string; description: string; isCustom: boolean }>
-> {
-	const bundledPromptsDir = getBundledPromptsPath();
-	const userPromptsDir = getUserPromptsPath();
-	const result: Record<string, { prompt: string; description: string; isCustom: boolean }> = {};
-
-	for (const cmd of BMAD_COMMANDS) {
-		try {
-			const userPromptPath = path.join(userPromptsDir, `bmad.${cmd.id}.md`);
-			const prompt = await fs.readFile(userPromptPath, 'utf-8');
-			result[cmd.id] = {
-				prompt,
-				description: cmd.description,
-				isCustom: cmd.isCustom,
-			};
-			continue;
-		} catch {
-			// Downloaded prompt not found, try bundled prompt.
-		}
-
-		try {
-			const promptPath = path.join(bundledPromptsDir, `bmad.${cmd.id}.md`);
-			const prompt = await fs.readFile(promptPath, 'utf-8');
-			result[cmd.id] = {
-				prompt,
-				description: cmd.description,
-				isCustom: cmd.isCustom,
-			};
-		} catch (error) {
-			void captureException(error);
-			logger.warn(`Failed to load bundled prompt for ${cmd.id}: ${error}`, LOG_CONTEXT);
-			result[cmd.id] = {
-				prompt: `# ${cmd.id}\n\nPrompt not available.`,
-				description: cmd.description,
-				isCustom: cmd.isCustom,
-			};
-		}
-	}
-
-	return result;
-}
-
-/**
- * Get bundled metadata by reading from disk.
- * Checks user prompts directory first (for downloaded updates), then falls back to bundled.
- */
-async function getBundledMetadata(): Promise<BmadMetadata> {
-	const bundledPromptsDir = getBundledPromptsPath();
-	const userPromptsDir = getUserPromptsPath();
-
-	try {
-		const userMetadataPath = path.join(userPromptsDir, 'metadata.json');
-		const content = await fs.readFile(userMetadataPath, 'utf-8');
-		return JSON.parse(content);
-	} catch {
-		// Downloaded metadata not found, try bundled metadata.
-	}
-
-	try {
-		const metadataPath = path.join(bundledPromptsDir, 'metadata.json');
-		const content = await fs.readFile(metadataPath, 'utf-8');
-		return JSON.parse(content);
-	} catch {
-		return {
-			lastRefreshed: '2026-03-14T00:00:00.000Z',
-			commitSha: 'main',
-			sourceVersion: 'main',
-			sourceUrl: BMAD_REPO_URL,
-		};
-	}
-}
-
-/**
- * Get current BMAD metadata.
- */
-export async function getBmadMetadata(): Promise<BmadMetadata> {
-	const customizations = await loadUserCustomizations();
-	if (customizations?.metadata) {
-		return customizations.metadata;
-	}
-	return getBundledMetadata();
-}
-
-/**
- * Get all BMAD prompts (bundled defaults merged with user customizations).
- */
-export async function getBmadPrompts(): Promise<BmadCommand[]> {
-	const bundled = await getBundledPrompts();
-	const customizations = await loadUserCustomizations();
-
-	return BMAD_COMMANDS.map((cmd) => {
-		const bundledPrompt = bundled[cmd.id];
-		const customPrompt = customizations?.prompts?.[cmd.id];
-		const isModified = customPrompt?.isModified ?? false;
-		const prompt = isModified && customPrompt ? customPrompt.content : bundledPrompt.prompt;
-
-		return {
-			id: cmd.id,
-			command: cmd.command,
-			description: bundledPrompt.description,
-			prompt,
-			isCustom: bundledPrompt.isCustom,
-			isModified,
-		};
-	});
-}
-
-/**
- * Save user's edit to a BMAD prompt.
- */
-export async function saveBmadPrompt(id: string, content: string): Promise<void> {
-	return withCustomizationLock(async () => {
-		const customizations = (await loadUserCustomizations()) ?? {
-			metadata: await getBundledMetadata(),
-			prompts: {},
-		};
-
-		customizations.prompts[id] = {
-			content,
-			isModified: true,
-			modifiedAt: new Date().toISOString(),
-		};
-
-		await saveUserCustomizations(customizations);
-		logger.info(`Saved customization for bmad.${id}`, LOG_CONTEXT);
-	});
-}
-
-/**
- * Reset a BMAD prompt to its bundled default.
- */
-export async function resetBmadPrompt(id: string): Promise<string> {
-	return withCustomizationLock(async () => {
-		const bundled = await getBundledPrompts();
-		const defaultPrompt = bundled[id];
-
-		if (!defaultPrompt) {
-			throw new Error(`Unknown BMAD command: ${id}`);
-		}
-
-		const customizations = await loadUserCustomizations();
-		if (customizations?.prompts?.[id]) {
-			delete customizations.prompts[id];
-			await saveUserCustomizations(customizations);
-			logger.info(`Reset bmad.${id} to bundled default`, LOG_CONTEXT);
-		}
-
-		return defaultPrompt.prompt;
-	});
-}
-
 async function getLatestCommitSha(): Promise<string> {
 	try {
 		const response = await fetchBmadResource(
@@ -546,7 +341,7 @@ async function getLatestVersion(): Promise<string> {
  * Fetch latest prompts from the BMAD GitHub repository.
  */
 export async function refreshBmadPrompts(): Promise<BmadMetadata> {
-	return withCustomizationLock(async () => {
+	return manager.withMutationLock(async () => {
 		logger.info('Refreshing BMAD prompts from GitHub...', LOG_CONTEXT);
 
 		const downloadedPrompts: Array<{ id: string; prompt: string }> = [];
@@ -562,7 +357,7 @@ export async function refreshBmadPrompts(): Promise<BmadMetadata> {
 			downloadedPrompts.push({ id: cmd.id, prompt: appendReferencedAssets(prompt, assets) });
 		}
 
-		const userPromptsDir = getUserPromptsPath();
+		const userPromptsDir = manager.getUserPromptsPath();
 		await fs.mkdir(userPromptsDir, { recursive: true });
 
 		for (const downloadedPrompt of downloadedPrompts) {
@@ -585,36 +380,9 @@ export async function refreshBmadPrompts(): Promise<BmadMetadata> {
 			sourceUrl: BMAD_REPO_URL,
 		};
 
-		await fs.writeFile(
-			path.join(userPromptsDir, 'metadata.json'),
-			JSON.stringify(newMetadata, null, 2),
-			'utf-8'
-		);
-
-		const customizations = (await loadUserCustomizations()) ?? {
-			metadata: newMetadata,
-			prompts: {},
-		};
-		customizations.metadata = newMetadata;
-		await saveUserCustomizations(customizations);
+		await manager.persistRefreshedMetadata(newMetadata);
 
 		logger.info(`Refreshed BMAD prompts to ${sourceVersion}`, LOG_CONTEXT);
 		return newMetadata;
 	});
-}
-
-/**
- * Get a single BMAD command by ID.
- */
-export async function getBmadCommand(id: string): Promise<BmadCommand | null> {
-	const commands = await getBmadPrompts();
-	return commands.find((cmd) => cmd.id === id) ?? null;
-}
-
-/**
- * Get a BMAD command by its slash command string.
- */
-export async function getBmadCommandBySlash(slashCommand: string): Promise<BmadCommand | null> {
-	const commands = await getBmadPrompts();
-	return commands.find((cmd) => cmd.command === slashCommand) ?? null;
 }
