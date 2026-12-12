@@ -45,6 +45,7 @@ interface InvokeMessage {
 	requestId: string | number;
 	channel: string;
 	args?: unknown[];
+	undefinedArgIndices?: number[];
 }
 
 interface IpcMainInternal {
@@ -205,7 +206,14 @@ export async function handleBridgeInvoke<
 ): Promise<void> {
 	const requestId = message.requestId;
 	const channel = message.channel;
-	let args = Array.isArray(message.args) ? message.args : [];
+	let args = Array.isArray(message.args) ? message.args.slice() : [];
+	if (Array.isArray(message.undefinedArgIndices)) {
+		for (const idx of message.undefinedArgIndices) {
+			if (Number.isInteger(idx) && idx >= 0 && idx < args.length && args[idx] === null) {
+				args[idx] = undefined;
+			}
+		}
+	}
 	const event = {
 		...FAKE_EVENT,
 		clientId: client.id,

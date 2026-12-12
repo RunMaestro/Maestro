@@ -747,7 +747,7 @@ export function useDebouncedPersistence(
 				: err instanceof Error && err.message.startsWith('Submission uncertainty:');
 			if (uncertain) uncertainBaselineRef.current = snapshot;
 			if (mountedRef.current) setIsPending(true);
-			if (isExpectedBridgeError(err)) return false;
+			if (uncertain || isExpectedBridgeError(err)) return false;
 			logger.warn('[Persistence] flush failed; pending changes retained for retry', undefined, err);
 			// persistInternal throws a "recoverable disk error" only when the main
 			// process deliberately returned false from setAll/setMany (e.g. a
@@ -768,6 +768,12 @@ export function useDebouncedPersistence(
 			if (!uncertainBaselineRef.current && recoveryGeneration === recoveryGenerationRef.current)
 				submittedQueueRemovalsRef.current = null;
 			flushingRef.current = false;
+			if (pendingBaselineSwapsRef.current.length > 0) {
+				const queuedSwaps = pendingBaselineSwapsRef.current.splice(0);
+				for (const swap of queuedSwaps) {
+					applyBaselineSwapRef.current?.(swap);
+				}
+			}
 			const waiters = rerunWaitersRef.current;
 			rerunWaitersRef.current = [];
 			if (flushRequestedRef.current) {
@@ -851,17 +857,28 @@ export function useDebouncedPersistence(
 				true
 			);
 			// Transcript rows and runtime remain authoritative even when a local
-			// metadata edit was waiting to be saved alongside newer host events.
+			// metadata edit was waiting to be saved alongside newer host events,
+			// except when this browser just hydrated an empty bound external session.
 			const hostTabs = new Map(host.aiTabs.map((tab) => [tab.id, tab]));
+			const observedTabs = new Map(observed.aiTabs.map((tab) => [tab.id, tab]));
 			return [
 				{
 					...rebased,
 					aiLogs: host.aiLogs,
 					shellLogs: host.shellLogs,
-					aiTabs: rebased.aiTabs.map((tab) => ({
-						...tab,
-						logs: hostTabs.get(tab.id)?.logs ?? tab.logs,
-					})),
+					aiTabs: rebased.aiTabs.map((tab) => {
+						const hostLogs = hostTabs.get(tab.id)?.logs;
+						const observedLogsCount = observedTabs.get(tab.id)?.logs?.length ?? 0;
+						const keepHydratedExternalLogs =
+							hostLogs?.length === 0 &&
+							observedLogsCount === 0 &&
+							tab.logs.length > 0 &&
+							Boolean(tab.agentSessionId);
+						return {
+							...tab,
+							logs: keepHydratedExternalLogs ? tab.logs : (hostLogs ?? tab.logs),
+						};
+					}),
 				},
 			];
 		});
@@ -898,11 +915,22 @@ export function useDebouncedPersistence(
 			peerBaselinesRef.current.set(session.id, structuredClone(session));
 		}
 	});
+	const pendingBaselineSwapsRef = useRef<SessionPersistenceBaselineSwapDetail[]>([]);
+	const applyBaselineSwapRef = useRef<
+		((detail: SessionPersistenceBaselineSwapDetail) => void) | null
+	>(null);
 	const applyBaselineSwap = useCallback((detail: SessionPersistenceBaselineSwapDetail) => {
 		const hasCandidates = (detail.candidates?.size ?? 0) > 0;
 		const hasRemovals = (detail.removedSessions?.size ?? 0) > 0;
+		if (!hasCandidates && !hasRemovals) return;
+		// Never silently drop hydrate/peer-sync baseline swaps while a flush is in flight:
+		// queue them so they apply right after the flush settles instead of leaving
+		// previouslyPersistedRef stale with empty logs.
+		if (flushingRef.current && detail.mode !== 'dehydrate') {
+			pendingBaselineSwapsRef.current.push(detail);
+			return;
+		}
 		if (
-			(!hasCandidates && !hasRemovals) ||
 			flushingRef.current ||
 			attemptedSessionsRef.current !== null ||
 			uncertainBaselineRef.current !== null ||
@@ -996,8 +1024,9 @@ export function useDebouncedPersistence(
 			for (const after of acceptedByPersisted.values()) {
 				const existingPeer = peerBaselinesRef.current.get(after.id);
 				if (!existingPeer) continue;
+				const preparedAfter = prepareSessionForPersistence(after);
 				const hydratedTab = detail.hydratedTabId
-					? after.aiTabs.find((tab) => tab.id === detail.hydratedTabId)
+					? preparedAfter.aiTabs.find((tab) => tab.id === detail.hydratedTabId)
 					: undefined;
 				const nextTabIds = (existingPeer.deferredContent?.tabIds ?? []).filter(
 					(id) => id !== detail.hydratedTabId
@@ -1009,15 +1038,22 @@ export function useDebouncedPersistence(
 					...(hydratedTab
 						? {
 								aiTabs: existingPeer.aiTabs.map((tab) =>
-									tab.id === hydratedTab.id ? { ...tab, logs: hydratedTab.logs } : tab
+									tab.id === hydratedTab.id
+										? {
+												...tab,
+												logs: hydratedTab.logs,
+												agentSessionId: hydratedTab.agentSessionId,
+												usageStats: hydratedTab.usageStats,
+											}
+										: tab
 								),
 							}
 						: {}),
 					...(detail.hydratedCommands
 						? {
-								shellLogs: after.shellLogs,
-								agentCommands: after.agentCommands,
-								aiCommandHistory: after.aiCommandHistory,
+								shellLogs: preparedAfter.shellLogs,
+								agentCommands: preparedAfter.agentCommands,
+								aiCommandHistory: preparedAfter.aiCommandHistory,
 							}
 						: {}),
 					deferredContent:
@@ -1032,6 +1068,7 @@ export function useDebouncedPersistence(
 			}
 		}
 	}, []);
+	applyBaselineSwapRef.current = applyBaselineSwap;
 	useEventListener(SESSION_PERSISTENCE_DEHYDRATE_EVENT, (event) => {
 		const detail = (event as CustomEvent<SessionPersistenceDehydrateDetail>).detail;
 		if (!detail) return;

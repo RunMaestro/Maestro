@@ -64,7 +64,10 @@ import {
 import { probeSessionAiProcesses } from '../../services/process';
 import { isAgentAlreadyRunningError } from '../../../shared/processErrors';
 import { hasPendingRetry, noteDirectDispatch } from '../../stores/retryStore';
-import { resolveForceParallel } from '../../stores/settingsStore';
+import { resolveForceParallel, useSettingsStore } from '../../stores/settingsStore';
+import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
+import { refreshTabFromExternalSession } from '../../services/ompSessionImporter';
+import { getHarnessWorkbenchCapabilities } from '../../../shared/ompWorkbench';
 import {
 	useSessionStore,
 	selectActiveSession,
@@ -915,6 +918,59 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						logger.error('[processInput] /skills command failed:', undefined, error);
 					});
 					return;
+				}
+
+				// Workbench interactive slash commands across all harnesses (gated on encoreFeatures.ompWorkbench)
+				if (!isTerminalMode && useSettingsStore.getState().encoreFeatures.ompWorkbench === true) {
+					const lowerCmd = commandText.toLowerCase();
+					const caps = getHarnessWorkbenchCapabilities(activeSession.toolType);
+					if (lowerCmd === '/bgjobs' || lowerCmd === '/jobs') {
+						clearComposerText();
+						useOmpWorkbenchStore.getState().setBgJobsOpen(true, 'jobs');
+						return;
+					}
+					if (lowerCmd === '/import-sessions' || lowerCmd === '/import') {
+						clearComposerText();
+						useOmpWorkbenchStore.getState().setImportSessionsOpen(true);
+						return;
+					}
+					if (lowerCmd === '/sync' || lowerCmd === '/refresh-session') {
+						clearComposerText();
+						const currentTab = getActiveTab(activeSession);
+						if (currentTab?.id) {
+							void refreshTabFromExternalSession(activeSession.id, currentTab.id);
+						}
+						return;
+					}
+					if (lowerCmd === '/tree' && caps.sessionTree) {
+						clearComposerText();
+						useOmpWorkbenchStore.getState().setTreeModalOpen(true);
+						return;
+					}
+					if (
+						(lowerCmd === '/stack' || lowerCmd === '/roles') &&
+						(caps.stackConfig || caps.liveModes || caps.liveConfigOptions)
+					) {
+						clearComposerText();
+						useOmpWorkbenchStore.getState().setStackPopoverOpen(true);
+						return;
+					}
+					if (
+						lowerCmd === '/compact' &&
+						(activeSession.toolType === 'omp' || activeSession.toolType === 'pi')
+					) {
+						const activeTab = resolveTargetTab(activeSession);
+						const runtime = selectOmpRuntimeForTab(
+							useOmpWorkbenchStore.getState().sessions,
+							activeSession.id,
+							activeTab?.id
+						);
+						if (runtime?.warm) {
+							clearComposerText();
+							void useOmpWorkbenchStore.getState().compactSession(runtime.sessionId, activeTab?.id);
+							return;
+						}
+					}
 				}
 
 				// Check for custom AI commands (only in AI mode)

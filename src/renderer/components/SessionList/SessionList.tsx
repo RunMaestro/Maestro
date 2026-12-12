@@ -18,6 +18,7 @@ import {
 	Radio,
 	Folder,
 	Menu,
+	MoreHorizontal,
 	Bookmark,
 	Trophy,
 	Trash2,
@@ -101,6 +102,7 @@ import { SidebarActions } from './SidebarActions';
 import { SkinnySidebar } from './SkinnySidebar';
 import { StudioSidebarTopActions } from './StudioSidebarTopActions';
 import { ArchivedThreadsDrawer, StudioProjectThreadsSection } from './StudioProjectThreadsSection';
+import { OmpStudioSidebarDock } from '../OmpWorkbench/OmpStudioSidebarDock';
 import {
 	groupConversationsByProject,
 	isArchivedConversation,
@@ -339,6 +341,7 @@ function SessionListInner(props: SessionListProps) {
 	);
 	const activeSessionId = useSessionStore((s) => s.activeSessionId);
 	const leftSidebarOpen = useUIStore((s) => s.leftSidebarOpen);
+	const setLeftSidebarOpen = useUIStore((s) => s.setLeftSidebarOpen);
 	const activeFocus = useUIStore((s) => s.activeFocus);
 	const selectedSidebarIndex = useUIStore((s) => s.selectedSidebarIndex);
 	// Keyboard cursor when it lands on a Starred / Group Chat row (the non-agent
@@ -366,6 +369,7 @@ function SessionListInner(props: SessionListProps) {
 	const starredSectionCollapsed = useSettingsStore((s) => s.starredSessionsCollapsed);
 	const showStarredSessionsSection = useSettingsStore((s) => s.showStarredSessionsSection);
 	const pianolaEnabled = useSettingsStore((s) => s.encoreFeatures?.pianola);
+	const ompWorkbenchEnabled = useSettingsStore((s) => Boolean(s.encoreFeatures?.ompWorkbench));
 	const notificationCenterEnabled = useSettingsStore((s) => s.notificationCenterEnabled);
 	const groupsPlusEnabled = useSettingsStore(selectGroupsPlusEnabled);
 	const pianolaSession = useMemo(() => sessions.find((x) => x.isPianola), [sessions]);
@@ -1298,7 +1302,9 @@ function SessionListInner(props: SessionListProps) {
 			onEditGroupChat &&
 			onRenameGroupChat &&
 			onDeleteGroupChat
-		) && liveSessions.filter((s) => s.toolType !== 'terminal').length >= 2;
+		) &&
+		liveSessions.filter((s) => s.toolType !== 'terminal').length >= 2 &&
+		(!studio || groupChats.length > 0);
 
 	const setSidebarGroupCollapsed = useCallback(
 		(groupId: string, collapsed: boolean) => {
@@ -1822,6 +1828,17 @@ function SessionListInner(props: SessionListProps) {
 		});
 	};
 
+	useEffect(() => {
+		if (!isXs || !leftSidebarOpen) return;
+		const frame = requestAnimationFrame(() => {
+			const activeEl = sidebarContainerRef?.current?.querySelector<HTMLElement>(
+				'[data-row-active], [data-thread-active]'
+			);
+			activeEl?.scrollIntoView({ block: 'center', behavior: 'instant' });
+		});
+		return () => cancelAnimationFrame(frame);
+	}, [isXs, leftSidebarOpen, activeSessionId]);
+
 	return (
 		<div
 			ref={sidebarContainerRef}
@@ -2039,7 +2056,11 @@ function SessionListInner(props: SessionListProps) {
 									title="Menu"
 									color={theme.colors.textDim}
 								>
-									<Menu className="w-4 h-4" />
+									{studio && isXs ? (
+										<MoreHorizontal className="w-4 h-4" />
+									) : (
+										<Menu className="w-4 h-4" />
+									)}
 								</GhostIconButton>
 								{/* Menu Overlay */}
 								{menuOpen && (
@@ -2059,6 +2080,18 @@ function SessionListInner(props: SessionListProps) {
 									</HamburgerDropdown>
 								)}
 							</div>
+							{studio && isXs && (
+								<button
+									type="button"
+									onClick={() => setLeftSidebarOpen(false)}
+									aria-label="Close sidebar"
+									title="Close sidebar"
+									className="flex h-10 w-10 items-center justify-center rounded-full transition-colors active:bg-white/10"
+									style={{ color: theme.colors.textDim }}
+								>
+									<X className="w-4 h-4" />
+								</button>
+							)}
 						</div>
 					</>
 				) : (
@@ -2238,6 +2271,29 @@ function SessionListInner(props: SessionListProps) {
 							getSessionJumpNumber={getSessionJumpNumber}
 						/>
 					)}
+
+					{/* Calm empty state for Studio when no threads or agents exist yet */}
+					{studio &&
+						!showUnreadAgentsOnly &&
+						!sessionFilter &&
+						liveSessions.length === 0 &&
+						studioThreadGroups.length === 0 &&
+						archivedConversationSessions.length === 0 && (
+							<div
+								data-studio-sidebar-empty
+								className="px-5 py-10 flex flex-col items-center text-center gap-1.5"
+								style={{ color: theme.colors.textDim }}
+							>
+								<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
+									No threads or agents yet
+								</span>
+								<span className="text-2xs leading-relaxed opacity-75">
+									{ompWorkbenchEnabled
+										? 'Start a thread above or import recent CLI sessions below.'
+										: 'Start a thread or create an agent above.'}
+								</span>
+							</div>
+						)}
 
 					{/* Empty state for unread agents filter */}
 					{showUnreadAgentsOnly && sortedFilteredSessions.length === 0 && (
@@ -2701,7 +2757,7 @@ function SessionListInner(props: SessionListProps) {
 									renderSessionWithWorktrees(session, 'flat', { keyPrefix: 'flat' })
 								)}
 							</div>
-							{!showUnreadAgentsOnly && !isSecondaryWindow && (
+							{!studio && !showUnreadAgentsOnly && !isSecondaryWindow && (
 								<div className="mt-3 px-3">
 									<button
 										type="button"
@@ -2852,21 +2908,23 @@ function SessionListInner(props: SessionListProps) {
 									Drop here to ungroup
 								</div>
 							)}
-							<button
-								type="button"
-								onClick={() => createNewGroup()}
-								className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center justify-center gap-1"
-								style={{
-									backgroundColor: theme.colors.accent + '20',
-									color: theme.colors.accent,
-									border: `1px solid ${theme.colors.accent}40`,
-								}}
-								title="Create new group"
-								data-new-group-action
-							>
-								<Plus className="w-3 h-3" />
-								<span>New Group</span>
-							</button>
+							{!studio && (
+								<button
+									type="button"
+									onClick={() => createNewGroup()}
+									className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center justify-center gap-1"
+									style={{
+										backgroundColor: theme.colors.accent + '20',
+										color: theme.colors.accent,
+										border: `1px solid ${theme.colors.accent}40`,
+									}}
+									title="Create new group"
+									data-new-group-action
+								>
+									<Plus className="w-3 h-3" />
+									<span>New Group</span>
+								</button>
+							)}
 						</div>
 					) : null}
 
@@ -2981,6 +3039,9 @@ function SessionListInner(props: SessionListProps) {
 					showInitials={showLeftPanelCollapsedInitials}
 				/>
 			)}
+
+			{/* Studio Workbench bottom dock - pinned cleanly above footer */}
+			{studio && !isSecondaryWindow && leftSidebarOpen && <OmpStudioSidebarDock theme={theme} />}
 
 			{/* SIDEBAR BOTTOM ACTIONS */}
 			<SidebarActions

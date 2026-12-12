@@ -18,7 +18,7 @@ import {
 	ExternalLink,
 } from 'lucide-react';
 import { formatCount, formatNumber, formatSize, getBasename } from '../../../shared/formatters';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { useGitDetail } from '../../contexts/GitStatusContext';
 import { buildChangedAncestors, buildFileChangeMap } from '../../utils/gitChangeMap';
 import { RIGHT_PANEL_COMPACT_THRESHOLD } from '../../constants/rightPanel';
@@ -112,7 +112,8 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 	// user; a PHONE (`iconOnly`) drops the words and keeps the icons, with the
 	// label living on in each button's title.
 	const phone = usePhoneLayout();
-	const iconOnly = phone;
+	const studio = useSettingsStore(selectStudioEnabled);
+	const iconOnly = phone && !studio;
 	const compact = !phone && rightPanelWidth < RIGHT_PANEL_COMPACT_THRESHOLD;
 
 	const [isTouchPointer, setIsTouchPointer] = useState<boolean>(() =>
@@ -254,7 +255,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 	// ── Virtualizer ───────────────────────────────────────────────────────────
 
 	const parentRef = useRef<HTMLDivElement>(null);
-	const ROW_HEIGHT = 28;
+	const ROW_HEIGHT = phone && studio ? 42 : 28;
 
 	const virtualizer = useVirtualizer({
 		count: flattenedTree.length,
@@ -619,30 +620,33 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 						{!compact && <Search className="w-3 h-3" />}
 						{!iconOnly && 'Find'}
 					</button>
-					{/* Open in file manager. A remote working directory has no location on
-					    this computer, so it is shown in the Files panel with a flash. */}
-					<button
-						onClick={() =>
-							void openFolderInFileManager(
-								{ path: treeRoot, sshRemoteId },
-								{ sessionId: session.id }
-							)
-						}
-						className="fx-btn flex-1 flex items-center justify-center gap-1 py-0.5 px-2 rounded text-xs font-medium transition-colors hover:bg-white/10"
-						style={{
-							color: theme.colors.accent,
-							border: `1px solid ${theme.colors.accent}40`,
-							backgroundColor: `${theme.colors.accent}15`,
-						}}
-						title={getOpenInLabel(window.maestro?.platform || 'darwin')}
-					>
-						{!compact && <FolderOpen className="w-3 h-3" />}
-						{!iconOnly && 'Open'}
-					</button>
+					{/* Open in file manager. Hidden on phone Studio (no desktop file manager). */}
+					{!(phone && studio) && (
+						<button
+							onClick={() =>
+								void openFolderInFileManager(
+									{ path: treeRoot, sshRemoteId },
+									{ sessionId: session.id }
+								)
+							}
+							className="fx-btn flex-1 flex items-center justify-center gap-1 py-0.5 px-2 rounded text-xs font-medium transition-colors hover:bg-white/10"
+							style={{
+								color: theme.colors.accent,
+								border: `1px solid ${theme.colors.accent}40`,
+								backgroundColor: `${theme.colors.accent}15`,
+							}}
+							title={getOpenInLabel(window.maestro?.platform || 'darwin')}
+						>
+							{!compact && <FolderOpen className="w-3 h-3" />}
+							{!iconOnly && 'Open'}
+						</button>
+					)}
 					{/* Show/hide dotfiles */}
 					{!dotfilesToggleHidden && (
 						<button
 							onClick={() => setShowHiddenFiles(!showHiddenFiles)}
+							aria-pressed={showHiddenFiles}
+							data-fx-active={showHiddenFiles ? 'true' : undefined}
 							className="fx-btn flex-1 flex items-center justify-center gap-1 py-0.5 px-2 rounded text-xs font-medium transition-colors hover:bg-white/10"
 							style={{
 								color: theme.colors.accent,
@@ -655,7 +659,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 						>
 							{!compact &&
 								(showHiddenFiles ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />)}
-							{!iconOnly && '.files'}
+							{!iconOnly && (phone && studio ? 'Dotfiles' : '.files')}
 						</button>
 					)}
 					{/* Refresh */}
@@ -680,45 +684,49 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 						{!compact && <RefreshCw className={`w-3 h-3 ${isRefreshing ? 'animate-spin' : ''}`} />}
 						{!iconOnly && 'Refresh'}
 					</button>
-					{/* Expand all */}
-					<button
-						onClick={() => expandAllFolders(session.id, session, setSessions)}
-						className="flex items-center justify-center py-0.5 px-0.5 rounded text-xs font-medium transition-colors hover:bg-white/10"
-						style={{
-							color: theme.colors.accent,
-							border: `1px solid ${theme.colors.accent}40`,
-							backgroundColor: `${theme.colors.accent}15`,
-						}}
-						title="Expand all folders"
-					>
-						<div className="flex flex-col items-center -space-y-1.5">
-							<ChevronUp className="w-3 h-3" />
-							<ChevronDown className="w-3 h-3" />
-						</div>
-					</button>
-					{/* Collapse all */}
-					<button
-						onClick={() => collapseAllFolders(session.id, setSessions)}
-						className="flex items-center justify-center py-0.5 px-0.5 rounded text-xs font-medium transition-colors hover:bg-white/10"
-						style={{
-							color: theme.colors.accent,
-							border: `1px solid ${theme.colors.accent}40`,
-							backgroundColor: `${theme.colors.accent}15`,
-						}}
-						title="Collapse all folders"
-					>
-						<div className="flex flex-col items-center -space-y-1.5">
-							<ChevronDown className="w-3 h-3" />
-							<ChevronUp className="w-3 h-3" />
-						</div>
-					</button>
+					{/* Expand / Collapse all - hidden on phone Studio to keep 44px labeled buttons clean. */}
+					{!(phone && studio) && (
+						<>
+							<button
+								onClick={() => expandAllFolders(session.id, session, setSessions)}
+								className="flex items-center justify-center py-0.5 px-0.5 rounded text-xs font-medium transition-colors hover:bg-white/10"
+								style={{
+									color: theme.colors.accent,
+									border: `1px solid ${theme.colors.accent}40`,
+									backgroundColor: `${theme.colors.accent}15`,
+								}}
+								title="Expand all folders"
+							>
+								<div className="flex flex-col items-center -space-y-1.5">
+									<ChevronUp className="w-3 h-3" />
+									<ChevronDown className="w-3 h-3" />
+								</div>
+							</button>
+							<button
+								onClick={() => collapseAllFolders(session.id, setSessions)}
+								className="flex items-center justify-center py-0.5 px-0.5 rounded text-xs font-medium transition-colors hover:bg-white/10"
+								style={{
+									color: theme.colors.accent,
+									border: `1px solid ${theme.colors.accent}40`,
+									backgroundColor: `${theme.colors.accent}15`,
+								}}
+								title="Collapse all folders"
+							>
+								<div className="flex flex-col items-center -space-y-1.5">
+									<ChevronDown className="w-3 h-3" />
+									<ChevronUp className="w-3 h-3" />
+								</div>
+							</button>
+						</>
+					)}
 				</div>
 				{/* Path row - doubles as a drop target for the workspace root. The path
 				    points at the root working directory, so dropping a tree item (or an
 				    OS file) here moves/imports it to the root, same as the bottom
 				    receptacle. Uses '' as the destination, mirroring handleFolderDrop. */}
 				<div
-					className="flex items-center gap-1.5 min-w-0 overflow-hidden justify-center rounded transition-colors"
+					data-file-tree-path-row
+					className={`flex items-center gap-1.5 min-w-0 overflow-hidden rounded transition-colors ${phone && studio ? 'justify-start px-0.5' : 'justify-center'}`}
 					onDragEnter={(e) => handleFolderDragEnter(e, '')}
 					onDragOver={(e) => handleFolderDragOver(e, '')}
 					onDragLeave={handleFolderDragLeave}
@@ -759,11 +767,11 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 					</span>
 					<FileTreeRootSwitcher session={session} theme={theme} onSelectRoot={handleSelectRoot} />
 					<span
-						className="opacity-50 min-w-0 overflow-hidden whitespace-nowrap cursor-pointer"
+						className={`${phone && studio ? 'font-mono font-normal opacity-75' : 'opacity-50'} min-w-0 overflow-hidden whitespace-nowrap cursor-pointer`}
 						style={{
 							direction: 'rtl',
 							textOverflow: 'ellipsis',
-							textAlign: 'center',
+							textAlign: phone && studio ? 'left' : 'center',
 						}}
 						title={treeRoot}
 						onDoubleClick={async () => {

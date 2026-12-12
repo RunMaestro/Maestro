@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useComposerVimMode } from '../../hooks/input/useComposerVimMode';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import {
 	useComposerInputStore,
@@ -413,6 +414,14 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		[currentCommandHistory, commandHistoryFilter]
 	);
 
+	const handleComposerKeyDown = useComposerVimMode({
+		inputRef,
+		inputValue,
+		setInputValue,
+		isPopoverOpen: slashCommandOpen || commandHistoryOpen || tabCompletionOpen || atMentionOpen,
+		fallbackOnKeyDown: handleInputKeyDown,
+	});
+
 	// PERF: shared handoff flag so the keystroke path and the autosize effect don't
 	// both reflow the textarea on the same keystroke. onChange sets it and schedules
 	// a single deferred (rAF) resize; the effect, which fires synchronously in the
@@ -682,7 +691,17 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 
 					{/* AgentTaskListBar - the agent's current checklist, pinned above the
 					    composer so it doesn't scroll away with the conversation. */}
-					{session.inputMode === 'ai' && <AgentTaskListBar theme={theme} logs={activeTab?.logs} />}
+					{session.inputMode === 'ai' && (
+						<AgentTaskListBar
+							theme={theme}
+							logs={activeTab?.logs}
+							tabKey={`${session.id}:${activeTab?.id ?? 'default'}`}
+							onSteerTodoEdits={(note) => {
+								setInputValue(inputValue.trim() ? `${inputValue.trim()}\n\n${note}` : note);
+								inputRef.current?.focus();
+							}}
+						/>
+					)}
 
 					{/* Mid-thread CLI handoff notice - docked cleanly above the composer until sent or cleared. */}
 					{session.inputMode === 'ai' &&
@@ -860,7 +879,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 					onInputFocus={onInputFocus}
 					onInputBlur={onInputBlur}
 					onChange={handleTextChange}
-					handleInputKeyDown={handleInputKeyDown}
+					handleInputKeyDown={handleComposerKeyDown}
 					handlePaste={handlePaste}
 					handleDrop={handleDrop}
 				/>

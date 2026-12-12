@@ -43,6 +43,12 @@ import { collapseAiResponseLogs } from './utils/collapseAiResponseLogs';
 import { computeTurnDurations } from './utils/turnDurations';
 import { groupSubagentToolLogs } from './utils/groupSubagentToolLogs';
 import { buildRenderedIdMap } from './utils/renderedLogIds';
+import { isWebDesktop } from '../../utils/runtimeContext';
+import {
+	deleteCachedTabTail,
+	readCachedTabTail,
+	readCachedTabTailSync,
+} from '../../services/webTranscriptCache';
 
 const DEFAULT_FILTER_MODE = { mode: 'include' as const, regex: false };
 
@@ -134,6 +140,7 @@ import { useTerminalOutputSearch } from './hooks/useTerminalOutputSearch';
 import { useTerminalOutputScroll } from './hooks/useTerminalOutputScroll';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
 import { pathPickerRemoteId } from '../../services/pathPicker';
+import { externalSyncTabKey, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 
 /**
  * Frames a cross-tab search jump keeps re-asserting its scroll position.
@@ -309,17 +316,83 @@ export const TerminalOutput = memo(
 		const activeLogs = useMemo((): LogEntry[] => activeTab?.logs ?? [], [activeTab?.logs]);
 		const transcriptDeferred =
 			!!activeTab && !!session.deferredContent?.tabIds.includes(activeTab.id);
+		const activeTabIdForCache = activeTab?.id ?? '';
+		const cacheKey = `${session.id}::${activeTabIdForCache}`;
+		const [cachedPreview, setCachedPreview] = useState<{
+			key: string;
+			logs: LogEntry[];
+		} | null>(() => {
+			if (!isWebDesktop() || !transcriptDeferred || activeLogs.length > 0 || !activeTabIdForCache) {
+				return null;
+			}
+			const syncLogs = readCachedTabTailSync(session.id, activeTabIdForCache);
+			return syncLogs && syncLogs.length > 0 ? { key: cacheKey, logs: syncLogs } : null;
+		});
+		useEffect(() => {
+			if (!isWebDesktop() || !transcriptDeferred || activeLogs.length > 0 || !activeTabIdForCache) {
+				setCachedPreview((prev) => (prev === null ? prev : null));
+				// When an authoritative non-deferred tab arrives empty, evict any stale
+				// preview from L1/IndexedDB so cleared/reset tabs never flash old logs.
+				if (
+					isWebDesktop() &&
+					!transcriptDeferred &&
+					activeLogs.length === 0 &&
+					activeTabIdForCache
+				) {
+					deleteCachedTabTail(session.id, activeTabIdForCache);
+				}
+				return;
+			}
+			const syncLogs = readCachedTabTailSync(session.id, activeTabIdForCache);
+			if (syncLogs && syncLogs.length > 0) {
+				setCachedPreview((prev) =>
+					prev?.key === cacheKey ? prev : { key: cacheKey, logs: syncLogs }
+				);
+				return;
+			}
+			let cancelled = false;
+			void readCachedTabTail(session.id, activeTabIdForCache).then((logs) => {
+				if (cancelled) return;
+				if (logs && logs.length > 0) {
+					setCachedPreview({ key: cacheKey, logs });
+				}
+			});
+			return () => {
+				cancelled = true;
+			};
+		}, [session.id, activeTabIdForCache, cacheKey, transcriptDeferred, activeLogs.length]);
+		const syncPreviewLogs =
+			isWebDesktop() && transcriptDeferred && activeLogs.length === 0 && activeTabIdForCache
+				? readCachedTabTailSync(session.id, activeTabIdForCache)
+				: null;
+		const previewLogs =
+			transcriptDeferred && activeLogs.length === 0
+				? (syncPreviewLogs ?? (cachedPreview?.key === cacheKey ? cachedPreview.logs : null))
+				: null;
+		const effectiveLogs = activeLogs.length > 0 ? activeLogs : (previewLogs ?? activeLogs);
+		const isShowingPreview =
+			activeLogs.length === 0 && Boolean(previewLogs && previewLogs.length > 0);
+		const syncTabKey = activeTab ? externalSyncTabKey(session.id, activeTab.id) : null;
+		const externalSyncRefreshing = useOmpWorkbenchStore((s) =>
+			syncTabKey ? Boolean(s.externalSyncByTab[syncTabKey]?.refreshing) : false
+		);
+		const isConversationLoading =
+			(transcriptDeferred && effectiveLogs.length === 0) ||
+			(externalSyncRefreshing && effectiveLogs.length === 0);
 		// Collapse FIRST so tool logs still act as response boundaries
 		// (collapseAiResponseLogs treats source:'tool' as a boundary between
 		// assistant segments); only THEN hide them. Tool visibility is a pure render
 		// concern: tool events are always recorded (useAgentToolExecutionListener),
 		// so hiding here keeps toggling from mutating log storage (the flicker bug)
 		// and preserves running->completed correlation.
-		const collapsedAll = useMemo(() => collapseAiResponseLogs(activeLogs), [activeLogs]);
+		const collapsedAll = useMemo(() => collapseAiResponseLogs(effectiveLogs), [effectiveLogs]);
 		// Per-turn elapsed time for the badge under each reply's clock. Derived from
 		// the RAW logs (not the collapsed ones) because the tool and thinking entries
 		// that mark when the agent stopped working can be filtered out below.
-		const responseDurationByLogId = useMemo(() => computeTurnDurations(activeLogs), [activeLogs]);
+		const responseDurationByLogId = useMemo(
+			() => computeTurnDurations(effectiveLogs),
+			[effectiveLogs]
+		);
 		// Tool visibility is independent of the Thinking toggle. Reading the
 		// reasoning chain and watching tool activity are separate appetites: a tab
 		// can show thinking with a clean, tool-free transcript, or show tools with
@@ -400,10 +473,12 @@ export const TerminalOutput = memo(
 			key: string;
 			tailCount: number | null;
 			initialCount: number | null;
+			awaitingRestoreLogs: boolean;
 		}>({
 			key: '',
 			tailCount: null,
 			initialCount: null,
+			awaitingRestoreLogs: false,
 		});
 		if (restoreWindowTargetRef.current.key !== conversationKey) {
 			const hasSavedScrollPosition =
@@ -417,20 +492,25 @@ export const TerminalOutput = memo(
 				initialCount: hasSavedScrollPosition
 					? savedTailCount !== undefined
 						? Math.max(INITIAL_VISIBLE_LOG_COUNT, savedTailCount)
-						: filteredLogs.length > 0
+						: !isShowingPreview && filteredLogs.length > 0
 							? Math.max(INITIAL_VISIBLE_LOG_COUNT, filteredLogs.length)
 							: null
 					: null,
+				awaitingRestoreLogs:
+					hasSavedScrollPosition &&
+					savedTailCount === undefined &&
+					(isShowingPreview || filteredLogs.length === 0),
 			};
 		} else if (
-			initialIsAtBottom === false &&
-			initialScrollTop !== undefined &&
-			initialScrollTop >= 0 &&
-			restoreWindowTargetRef.current.initialCount === null &&
+			restoreWindowTargetRef.current.awaitingRestoreLogs &&
+			!isShowingPreview &&
 			filteredLogs.length > 0
 		) {
-			// Logs arrived after an empty first render for this conversation: latch the
-			// restore count once so subsequent history prepends still flow through absorbPrepend.
+			// Logs arrived after an empty first render for a conversation that opened
+			// scrolled up: latch the restore count once so subsequent history prepends
+			// still flow through absorbPrepend. Never trigger on a live scroll-up from
+			// the bottom, which must expand via onBeforeExpand + useLayoutEffect anchor.
+			restoreWindowTargetRef.current.awaitingRestoreLogs = false;
 			restoreWindowTargetRef.current.initialCount = Math.max(
 				INITIAL_VISIBLE_LOG_COUNT,
 				restoreWindowTargetRef.current.tailCount ?? filteredLogs.length
@@ -452,12 +532,18 @@ export const TerminalOutput = memo(
 		const initialRenderCount =
 			restoreWindowTargetRef.current.initialCount ?? INITIAL_VISIBLE_LOG_COUNT;
 
+		// Include preview/live phase in the progressive render window key so the
+		// transition from the 60-entry IndexedDB preview to full authoritative host
+		// logs snaps cleanly to the newest slice instead of mounting 200+ entries
+		// synchronously in one frame.
+		const renderWindowKey = `${conversationKey}:${isShowingPreview ? 'preview' : 'live'}`;
+
 		const {
 			startIndex: logStartIndex,
 			expand: expandLogWindow,
 			revealTo: revealLogIndex,
 			absorbPrepend: absorbLogPrepend,
-		} = useProgressiveRenderWindow(filteredLogs.length, conversationKey, {
+		} = useProgressiveRenderWindow(filteredLogs.length, renderWindowKey, {
 			initial: initialRenderCount,
 			chunk: 12,
 			// Keep only the newest slice mounted on switch (~2.5 viewports of rich
@@ -523,7 +609,13 @@ export const TerminalOutput = memo(
 				);
 				onScrollPositionChangeRef.current?.(nextScrollTop);
 			}
-		}, [logStartIndex, conversationKey]);
+		}, [
+			logStartIndex,
+			conversationKey,
+			historyBackfill.isLoading,
+			historyBackfill.reachedStart,
+			historyBackfill.error,
+		]);
 
 		const visibleLogs = useMemo(
 			() => (logStartIndex > 0 ? filteredLogs.slice(logStartIndex) : filteredLogs),
@@ -664,10 +756,19 @@ export const TerminalOutput = memo(
 				expandLogWindow();
 				return;
 			}
-			if (!readOnly) {
+			if (!readOnly && !transcriptDeferred && !isShowingPreview) {
+				handleBeforeBackfill();
 				historyBackfill.loadEarlier();
 			}
-		}, [logStartIndex, expandLogWindow, readOnly, historyBackfill.loadEarlier]);
+		}, [
+			logStartIndex,
+			expandLogWindow,
+			readOnly,
+			transcriptDeferred,
+			isShowingPreview,
+			handleBeforeBackfill,
+			historyBackfill.loadEarlier,
+		]);
 
 		const handleScrollPositionChangeWithWindow = useCallback(
 			(scrollTop: number) => {
@@ -709,7 +810,6 @@ export const TerminalOutput = memo(
 			isAtBottom,
 			hasNewMessages,
 			newMessageCount,
-			autoScrollPaused,
 			isAutoScrollActive,
 			handleScroll,
 			noteUserScrollInput,
@@ -724,6 +824,7 @@ export const TerminalOutput = memo(
 			sessionId: session.id,
 			activeTabId,
 			filteredLogsLength: filteredLogs.length,
+			lastLogId: filteredLogs[filteredLogs.length - 1]?.id,
 			onScrollPositionChange: handleScrollPositionChangeWithWindow,
 			onAtBottomChange: handleAtBottomChangeWithWindow,
 			onNearTop: handleNearTop,
@@ -984,21 +1085,23 @@ export const TerminalOutput = memo(
 					}
 				}}
 			>
-				{transcriptDeferred && (
+				{isConversationLoading && (
 					<div
 						className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 px-4 text-sm"
 						style={{ backgroundColor: theme.colors.bgMain, color: theme.colors.textDim }}
 					>
 						<Spinner size={24} ariaLabel="Loading conversation" />
 						<span>Loading conversation...</span>
-						<button
-							type="button"
-							className="rounded-lg px-3 py-2"
-							style={{ color: theme.colors.accent }}
-							onClick={requestWebBridgeReconcile}
-						>
-							Retry
-						</button>
+						{transcriptDeferred && (
+							<button
+								type="button"
+								className="rounded-lg px-3 py-2"
+								style={{ color: theme.colors.accent }}
+								onClick={requestWebBridgeReconcile}
+							>
+								Retry
+							</button>
+						)}
 					</div>
 				)}
 				{/* Output Search */}
@@ -1031,14 +1134,17 @@ export const TerminalOutput = memo(
 						shortcut={messagePinsShortcut}
 					/>
 				)}
-				{/* Native scroll log list */}
-				{/* overflow-anchor: disabled in AI mode when auto-scroll is off to prevent
-				    browser from automatically keeping viewport pinned to bottom on new content */}
+				{/* Native scroll log list.
+				    Keep CSS overflow-anchor at its default ('auto') even when auto-scroll is
+				    paused: CSS scroll anchoring anchors on the topmost visible element so
+				    appending new content below never pulls a scrolled-up user down, while
+				    older rows above the viewport realizing their true height out of
+				    content-visibility: auto (and top backfill notices) compensate scrollTop
+				    without jolting reading position. */}
 				<div
 					ref={scrollContainerRef}
 					className="flex-1 overflow-y-auto scrollbar-thin"
 					style={{
-						overflowAnchor: session.inputMode === 'ai' && autoScrollPaused ? 'none' : undefined,
 						// The AI Chat surface's own size. Set here and inherited by every
 						// log row rather than threaded as a prop: the transcript is DOM,
 						// so the CSS variable reaches the whole subtree - including the
@@ -1064,7 +1170,10 @@ export const TerminalOutput = memo(
 					    hook only: Studio (studio.css) narrows it to a centered column. */}
 					<div ref={contentRef} data-transcript>
 						{logStartIndex > 0 && (
-							<div className="flex items-center justify-center py-2">
+							<div
+								className="flex items-center justify-center py-2"
+								style={{ overflowAnchor: 'none' }}
+							>
 								<button
 									type="button"
 									onClick={expandLogWindow}
@@ -1085,7 +1194,7 @@ export const TerminalOutput = memo(
 						    conversation" would be a lie. Nothing renders until the user has
 						    actually scrolled up far enough to trigger a read. */}
 						{logStartIndex === 0 && filteredLogs.length > 0 && (
-							<>
+							<div style={{ overflowAnchor: 'none' }}>
 								{historyBackfill.isLoading && (
 									<div
 										className="flex items-center justify-center gap-2 py-3 text-xs"
@@ -1137,7 +1246,7 @@ export const TerminalOutput = memo(
 											Beginning of conversation
 										</div>
 									)}
-							</>
+							</div>
 						)}
 						{/* Log entries - keyed by conversation so switching agents/tabs detaches
 						    the whole subtree in a single removeChild instead of N sibling removals. */}
@@ -1262,6 +1371,7 @@ export const TerminalOutput = memo(
 						{/* Studio: a fresh AI tab greets instead of showing an empty pane. */}
 						{studio &&
 							session.inputMode === 'ai' &&
+							!isConversationLoading &&
 							filteredLogs.length === 0 &&
 							!session.executionQueue?.length && (
 								<StudioEmptyState

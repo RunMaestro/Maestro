@@ -1845,7 +1845,8 @@ html.motion-paused .progress-bar-animated::after {
  * status-dot strip is always visible.
  */
 :root[data-bp='xs'] [data-panel='left'][data-collapsed='false'][data-hidden='false'],
-:root[data-bp='sm'] [data-panel='left'][data-collapsed='false'][data-hidden='false'] {
+:root[data-bp='sm'] [data-panel='left'][data-collapsed='false'][data-hidden='false'],
+html[data-phone='true'] [data-panel='left'][data-collapsed='false'][data-hidden='false'] {
 	position: fixed !important;
 	top: 0;
 	bottom: 0;
@@ -1859,25 +1860,25 @@ html.motion-paused .progress-bar-animated::after {
 }
 
 /*
- * Left sidebar collapsed strip on phones (web-desktop only): the 64px
- * status-dot strip would permanently eat a sixth of a 390px viewport, so hide
- * it entirely at xs. The hamburger in MainPanelHeader still reopens the sidebar
- * (it flips data-collapsed to 'false', which floats the drawer via the rule
- * above). Scoped to web-desktop so a narrow Electron desktop window keeps its
- * strip; scoped to xs so the sm breakpoint keeps the inline strip too.
+ * Left sidebar collapsed strip on phones (web-desktop only, portrait + landscape):
+ * hide the 64px status-dot strip so the transcript gets the full screen width.
  */
-html[data-runtime='web-desktop'][data-bp='xs']
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
 	[data-panel='left'][data-collapsed='true'][data-hidden='false'] {
 	display: none !important;
 }
 
+/* Right panel floats as an overlay drawer below 1200px (xs, sm, md, compact lg)
+   so phones, tablets, and 1024px windows keep a spacious center reading/writing pane. */
 :root[data-bp='xs'] [data-panel='right'],
-:root[data-bp='sm'] [data-panel='right'] {
+:root[data-bp='sm'] [data-panel='right'],
+:root[data-bp='md'] [data-panel='right'],
+:root[data-right-drawer='true'] [data-panel='right'] {
 	position: fixed !important;
 	top: 0;
 	bottom: 0;
 	right: 0;
-	width: min(85vw, 320px) !important;
+	width: min(85vw, 340px) !important;
 	max-width: 85vw;
 	z-index: 50;
 	transform: translateX(0);
@@ -1887,7 +1888,9 @@ html[data-runtime='web-desktop'][data-bp='xs']
 }
 
 :root[data-bp='xs'] [data-panel='right'][data-open='false'],
-:root[data-bp='sm'] [data-panel='right'][data-open='false'] {
+:root[data-bp='sm'] [data-panel='right'][data-open='false'],
+:root[data-bp='md'] [data-panel='right'][data-open='false'],
+:root[data-right-drawer='true'] [data-panel='right'][data-open='false'] {
 	transform: translateX(100%);
 	box-shadow: none;
 	pointer-events: none;
@@ -1972,7 +1975,15 @@ html[data-runtime='web-desktop'] body {
  * safe-area padding.
  */
 html[data-runtime='web-desktop'] .maestro-app-shell {
-	padding-bottom: calc(env(safe-area-inset-bottom) + var(--keyboard-offset, 0px));
+	padding-bottom: env(safe-area-inset-bottom);
+}
+
+/* When the virtual keyboard is open, `--keyboard-offset` already measures from
+   the physical bottom of the screen (covering the home-indicator safe area).
+   Adding `env(safe-area-inset-bottom)` on top would create a 34px dead gap
+   between the composer and the keyboard. */
+html[data-runtime='web-desktop'] .maestro-app-shell[data-keyboard-open='true'] {
+	padding-bottom: var(--keyboard-offset, 0px);
 }
 
 /*
@@ -2006,18 +2017,51 @@ html[data-runtime='web-desktop'] #root {
 	height: 100vh;
 	height: 100dvh;
 }
+html[data-theme-mode='light'] input::placeholder,
+html[data-theme-mode='light'] textarea::placeholder {
+	opacity: 0.72;
+	color: var(--text-dim);
+	font-style: normal;
+}
+html[data-theme-mode='light'] .modal-overlay {
+	background-color: rgba(15, 23, 42, 0.35);
+}
 html[data-runtime='web-desktop'] .maestro-app-shell {
 	padding-top: var(--maestro-top-inset, 0px);
 }
 /* The floating drawers are position: fixed at top: 0, outside the shell's padding. */
-html[data-runtime='web-desktop'][data-bp='xs']
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-bp='sm'], [data-phone='true'])
 	[data-panel='left'][data-collapsed='false'][data-hidden='false'],
-html[data-runtime='web-desktop'][data-bp='sm']
-	[data-panel='left'][data-collapsed='false'][data-hidden='false'],
-html[data-runtime='web-desktop'][data-bp='xs'] [data-panel='right'],
-html[data-runtime='web-desktop'][data-bp='sm'] [data-panel='right'] {
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-bp='sm'], [data-phone='true'])
+	[data-panel='right'] {
 	padding-top: var(--maestro-top-inset, 0px);
 	padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Shrink open mobile drawers to the visible viewport while the soft keyboard is up
+   so Find/Search results and footers stay visible above the keys. */
+html[data-runtime='web-desktop'][data-keyboard-open='true']:is(
+		[data-bp='xs'],
+		[data-bp='sm'],
+		[data-phone='true']
+	)
+	[data-panel='left'][data-collapsed='false'][data-hidden='false'],
+html[data-runtime='web-desktop'][data-keyboard-open='true']:is(
+		[data-bp='xs'],
+		[data-bp='sm'],
+		[data-phone='true']
+	)
+	[data-panel='right'][data-open='true'] {
+	bottom: auto !important;
+	height: var(--maestro-viewport-height, 100dvh) !important;
+	padding-bottom: 0 !important;
+}
+
+/* Drop redundant home-indicator safe-area padding inside bottom sheets and TabSwitcher
+   while the on-screen keyboard covers the home bar. */
+html[data-runtime='web-desktop'][data-keyboard-open='true'] [data-phone-sheet-body],
+html[data-runtime='web-desktop'][data-keyboard-open='true'] [data-testid='tab-switcher-phone'] {
+	padding-bottom: 0.5rem !important;
 }
 
 /*
@@ -2034,52 +2078,41 @@ html[data-runtime='web-desktop'] .overflow-y-scroll {
 
 /*
  * iOS rubber-band fix. `@supports (-webkit-touch-callout: none)` matches iOS
- * Safari only (desktop Safari and other browsers do not support the property),
- * so this never fires on a laptop web-desktop client. Pin the body so the page
- * itself cannot rubber-band, and hand scrolling to the app shell as the scroll
- * container. Mirrors src/web/index.css ~lines 194-208.
+ * Safari only. Keep `height: 100dvh` (matching the standalone PWA fix above so
+ * iOS never clips to `100svh`) and keep the outer shell `overflow: hidden` so
+ * inner scroll panes own scrolling without shifting the shell on input focus.
  */
 @supports (-webkit-touch-callout: none) {
 	html[data-runtime='web-desktop'] body {
 		position: fixed;
 		width: 100%;
-		height: 100%;
+		height: 100dvh;
 		overflow: hidden;
 	}
 
 	html[data-runtime='web-desktop'] .maestro-app-shell {
-		overflow: auto;
-		-webkit-overflow-scrolling: touch;
+		overflow: hidden;
 	}
 }
 
 /*
- * Prevent iOS Safari auto-zoom on input focus at phone breakpoints. iOS zooms
- * the page whenever a focused form control has font-size < 16px; the renderer's
- * inputs are text-sm (14px). Force 16px only at xs/sm inside web-desktop so the
- * zoom never triggers, without touching the components' Tailwind classes or the
- * native desktop app. `!important` guarantees the 16px floor regardless of
- * utility-class specificity; line-height keeps the taller text readable. The
- * AI composer has a decorative mention overlay beneath its transparent textarea,
- * so that overlay receives the same font size or its visible glyphs drift from
- * the native caret on iOS.
+ * Prevent iOS Safari auto-zoom on input focus at phone breakpoints across ALL
+ * text/numeric inputs (both Studio and Classic modes).
  */
-html[data-runtime='web-desktop'][data-bp='xs'] textarea,
-html[data-runtime='web-desktop'][data-bp='xs'] input[type='text'],
-html[data-runtime='web-desktop'][data-bp='xs'] input[type='search'],
-html[data-runtime='web-desktop'][data-bp='xs'] input:not([type]),
-html[data-runtime='web-desktop'][data-bp='xs'] select,
-html[data-runtime='web-desktop'][data-bp='sm'] textarea,
-html[data-runtime='web-desktop'][data-bp='sm'] input[type='text'],
-html[data-runtime='web-desktop'][data-bp='sm'] input[type='search'],
-html[data-runtime='web-desktop'][data-bp='sm'] input:not([type]),
-html[data-runtime='web-desktop'][data-bp='sm'] select {
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	:is(
+		input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not(
+				[type='color']
+			):not([type='button']):not([type='submit']),
+		textarea,
+		select
+	) {
 	font-size: 16px !important;
 	line-height: 1.4;
 }
 
-html[data-runtime='web-desktop'][data-bp='xs'] .maestro-input-text-overlay,
-html[data-runtime='web-desktop'][data-bp='sm'] .maestro-input-text-overlay {
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	.maestro-input-text-overlay {
 	font-size: 16px !important;
 }
 
@@ -2305,37 +2338,24 @@ html[data-runtime='web-desktop'][data-bp='xs'] [data-turn-setting-pill] {
  * resize grips are hidden too: there is no edge to drag. Small dialogs (confirm,
  * rename) pass no resize key and keep their natural size.
  */
-html[data-runtime='web-desktop'][data-bp='xs'] .modal-overlay,
-html[data-runtime='web-desktop'][data-bp='xs'] :has(> [data-modal-resize-key]) {
-	/*
-	 * The status bar band and the home indicator stay outside the modal.
-	 *
-	 * The second selector is what makes this hold for a modal that draws its
-	 * own overlay instead of going through `<Modal>`: nine of them did, and none
-	 * carried `.modal-overlay`, so the modal below was sized to the visible
-	 * viewport but centred in the layout viewport - a dead band above and below
-	 * it, and its top edge under the iOS status-bar layer, which swallows taps.
-	 * Keying on the resizable modal's PARENT catches every one of them without
-	 * each file having to know the class exists. Direct child only: a
-	 * descendant `:has()` would also pad `#root` and every wrapper up the tree.
-	 */
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) .modal-overlay,
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	:has(> [data-modal-resize-key]) {
+	/* Top-align full-screen mobile modals so shrinking height to visualViewport when
+	   the soft keyboard opens keeps the modal pinned to the top instead of vertically
+	   centered 150px down behind the keyboard. */
+	align-items: flex-start !important;
 	padding: var(--maestro-top-inset, 0px) 0 env(safe-area-inset-bottom, 0px) 0 !important;
 }
-html[data-runtime='web-desktop'][data-bp='xs'] [data-modal-resize-key] {
+html[data-runtime='web-desktop'][data-keyboard-open='true']:is([data-bp='xs'], [data-phone='true'])
+	.modal-overlay,
+html[data-runtime='web-desktop'][data-keyboard-open='true']:is([data-bp='xs'], [data-phone='true'])
+	:has(> [data-modal-resize-key]) {
+	padding-bottom: 0 !important;
+}
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) [data-modal-resize-key] {
 	width: 100vw !important;
 	width: 100dvw !important;
-	/*
-	 * Sized to what the user can SEE, not to the layout viewport. On iOS the
-	 * on-screen keyboard slides over the page instead of shrinking it, so
-	 * `100dvh` keeps a full-screen modal at full height with its bottom ~45%
-	 * behind the keys. Both search surfaces autofocus their input, so the
-	 * keyboard is up from the first frame and the results list is born buried:
-	 * typing filters, but the rows the user is trying to scroll through are
-	 * under the keyboard. `--maestro-viewport-height` is `visualViewport.height`,
-	 * republished on every keyboard open and close (standaloneStatusBar.ts);
-	 * `100dvh` is the fallback for a browser with no visualViewport, where the
-	 * two are the same number anyway.
-	 */
 	height: calc(
 		var(--maestro-viewport-height, 100dvh) - var(--maestro-top-inset, 0px) -
 			env(safe-area-inset-bottom, 0px)
@@ -2344,7 +2364,11 @@ html[data-runtime='web-desktop'][data-bp='xs'] [data-modal-resize-key] {
 	max-height: none !important;
 	border-radius: 0 !important;
 }
-html[data-runtime='web-desktop'][data-bp='xs'] [data-resize-handle] {
+html[data-runtime='web-desktop'][data-keyboard-open='true']:is([data-bp='xs'], [data-phone='true'])
+	[data-modal-resize-key] {
+	height: calc(var(--maestro-viewport-height, 100dvh) - var(--maestro-top-inset, 0px)) !important;
+}
+html[data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) [data-resize-handle] {
 	display: none !important;
 }
 

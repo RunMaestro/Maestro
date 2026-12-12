@@ -337,6 +337,26 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Recall: Search All Agents',
 		keys: ['Alt', 'Meta', 'a'],
 	},
+	ompBackgroundJobs: {
+		id: 'ompBackgroundJobs',
+		label: 'OMP Background Jobs & Workers',
+		keys: ['Alt', 'Meta', 'Shift', 'j'],
+	},
+	ompStackSwitcher: {
+		id: 'ompStackSwitcher',
+		label: 'OMP Model Roles & Agents',
+		keys: ['Alt', 'Meta', 'Shift', 'm'],
+	},
+	ompSessionTree: {
+		id: 'ompSessionTree',
+		label: 'OMP Session Tree',
+		keys: ['Alt', 'Meta', 'Shift', 'b'],
+	},
+	newScratchpadThread: {
+		id: 'newScratchpadThread',
+		label: 'New Scratchpad Thread',
+		keys: ['Alt', 'Meta', 'n'],
+	},
 	editClipboardImage: {
 		id: 'editClipboardImage',
 		label: 'Edit Image from Clipboard',

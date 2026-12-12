@@ -1,4 +1,5 @@
 import {
+	isBridgeRecoverableReadError,
 	isBridgeTransportReady,
 	isExpectedBridgeError,
 	WEB_BRIDGE_STATE_EVENT,
@@ -28,6 +29,7 @@ import { fuzzyMatch } from '../../utils/search';
 import { gitService } from '../../services/git';
 import { logger } from '../../utils/logger';
 import { useFileExplorerStore } from '../../stores/fileExplorerStore';
+import { useUIStore } from '../../stores/uiStore';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
 import { resolveFileTreeRoot } from '../../../shared/fileTreeRoot';
@@ -428,11 +430,18 @@ export function useFileTreeManagement(
 	 * Resolve the entry cap for a load. SSH sessions get a smaller cap when
 	 * "Reduce entry cap on SSH remotes" is enabled - each remote dir is its own
 	 * SSH round-trip, so a tighter cap returns sooner on large remote trees.
+	 * On web-desktop / Maestro Lite, cap the initial tree at 5,000 entries so
+	 * huge folders (e.g. a home directory) do not ship 5 MB over the single
+	 * WebSocket on boot; "Load more" / "Load all" still lifts the cap on demand.
 	 */
 	const resolveMaxEntries = useCallback(
 		(isSsh: boolean, baseCap: number): number => {
-			if (!isSsh || !effectiveSshReduceEnabled) return baseCap;
-			return Math.max(FILE_EXPLORER_MIN_ENTRIES, Math.floor(baseCap * effectiveSshFraction));
+			let cap = baseCap;
+			if (isWebDesktop()) {
+				cap = Math.min(cap, 5_000);
+			}
+			if (!isSsh || !effectiveSshReduceEnabled) return cap;
+			return Math.max(FILE_EXPLORER_MIN_ENTRIES, Math.floor(cap * effectiveSshFraction));
 		},
 		[effectiveSshReduceEnabled, effectiveSshFraction]
 	);
@@ -794,8 +803,11 @@ export function useFileTreeManagement(
 
 				return changes;
 			} catch (error) {
-				if (isExpectedBridgeError(error) && !isBridgeTransportReady()) {
+				if (isBridgeRecoverableReadError(error)) {
 					queueTransportRefresh(sessionId, options);
+					if (isBridgeTransportReady()) {
+						setInitialRecoveryGeneration((generation) => generation + 1);
+					}
 					return undefined;
 				}
 				// Refresh failed - log it but preserve the existing file tree.
@@ -1007,6 +1019,16 @@ export function useFileTreeManagement(
 
 	// Ref to track pending retry timers per session
 	const retryTimersRef = useRef<Map<string, NodeJS.Timeout>>(new Map());
+	// On web-desktop (especially mobile over Tailscale/5G), avoid downloading
+	// 1-5 MB `fs:readDirTree` + `fs:directorySize` payloads on boot and on every
+	// thread switch while the Files panel is closed: they head-of-line block
+	// `sessions:getDeferredContent` on the single shared WebSocket.
+	const rightPanelOpen = useUIStore((s) => s.rightPanelOpen);
+	const activeRightTab = useUIStore((s) => s.activeRightTab);
+	const webFileTreeNeeded =
+		!isWebDesktop() ||
+		(rightPanelOpen && activeRightTab === 'files') ||
+		Boolean(activeSession?.activeFileTabId);
 
 	/**
 	 * Load file tree when active session changes.
@@ -1017,6 +1039,10 @@ export function useFileTreeManagement(
 	useEffect(() => {
 		const session = activeSession;
 		if (!session) return;
+		if (!webFileTreeNeeded) {
+			signalInitialFileTreeReady();
+			return;
+		}
 
 		// Stats distinguish an already loaded empty directory from an uninitialized tree.
 		// An interrupted initial pass remains pending even if stats or partial rows arrived.
@@ -1320,6 +1346,7 @@ export function useFileTreeManagement(
 		resolveMaxEntries,
 		signalInitialFileTreeReady,
 		loadFullTree,
+		webFileTreeNeeded,
 	]);
 
 	// A folder the depth cap stopped at comes back with no children, so opening
@@ -1413,7 +1440,7 @@ export function useFileTreeManagement(
 			!session.fileTreeError &&
 			!session.fileTreeLoading;
 
-		if (!needsStatsMigration || !isBridgeTransportReady()) return;
+		if (!needsStatsMigration || !isBridgeTransportReady() || !webFileTreeNeeded) return;
 
 		// Capture stable session ID for async callback (same stale closure fix as initial load)
 		const sessionId = session.id;
@@ -1450,7 +1477,7 @@ export function useFileTreeManagement(
 					sessionId,
 				});
 			});
-	}, [activeSession, setSessions, sshContextOptions, localOptions]);
+	}, [activeSession, setSessions, sshContextOptions, localOptions, webFileTreeNeeded]);
 
 	/**
 	 * Filter file tree based on search query.

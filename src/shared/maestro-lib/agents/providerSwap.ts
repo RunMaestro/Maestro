@@ -34,6 +34,7 @@
 import { isValidAgentId } from '../../agentIds';
 import { getAgentDisplayName } from '../../agentMetadata';
 import { canonicalJson } from '../../canonicalJson';
+import type { HarnessControlMode } from '../providers/native-control';
 import type { ToolType, UsageStats } from '../../types';
 import { mapAgentAiTabs, switchTabProvider } from '../translation/session';
 import type { AiTabContainers } from '../translation/session';
@@ -206,6 +207,8 @@ export interface ProviderAgentOverrides {
 	enableMaestroP?: boolean;
 	maestroPMode?: 'interactive' | 'dynamic';
 	maestroPPath?: string;
+	/** Native vs current transport mode is provider-specific and must never leak across swaps (e.g. OMP -> Claude). */
+	harnessControlMode?: HarnessControlMode;
 }
 
 // Keyed by every field of ProviderAgentOverrides, so a field added there fails
@@ -224,6 +227,7 @@ const OVERRIDE_KEY_SET: Record<keyof ProviderAgentOverrides, true> = {
 	enableMaestroP: true,
 	maestroPMode: true,
 	maestroPPath: true,
+	harnessControlMode: true,
 };
 
 /** Every agent-level field a provider switch parks and restores. */

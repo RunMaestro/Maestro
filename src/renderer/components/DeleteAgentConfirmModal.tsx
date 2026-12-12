@@ -1,13 +1,20 @@
-import React, { useRef, useCallback, useState } from 'react';
-import { AlertTriangle, Trash2 } from 'lucide-react';
+import React, { useRef, useCallback, useState, useEffect } from 'react';
+import { AlertTriangle, ShieldCheck, Trash2 } from 'lucide-react';
 import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Modal } from './ui/Modal';
+import { useSettingsStore } from '../stores/settingsStore';
+import {
+	checkWorkingDirectoryDeleteSafety,
+	type DirectoryDeleteGuardVerdict,
+} from '../../shared/ompWorkbench';
 
 interface DeleteAgentConfirmModalProps {
 	theme: Theme;
 	agentName: string;
 	workingDirectory: string;
+	sessionId?: string;
+	isWorktreeChild?: boolean;
 	onConfirm: () => void;
 	onConfirmAndErase?: () => void;
 	onClose: () => void;
@@ -17,13 +24,89 @@ export function DeleteAgentConfirmModal({
 	theme,
 	agentName,
 	workingDirectory,
+	sessionId,
+	isWorktreeChild,
 	onConfirm,
 	onConfirmAndErase,
 	onClose,
 }: DeleteAgentConfirmModalProps) {
 	const confirmButtonRef = useRef<HTMLButtonElement>(null);
 	const [confirmationText, setConfirmationText] = useState('');
-	const isEraseEnabled = confirmationText === agentName;
+	const ompWorkbenchEnabled = useSettingsStore((s) => Boolean(s.encoreFeatures.ompWorkbench));
+	const deletePathGuardsEnabled = useSettingsStore((s) => s.ompWorkbenchSettings.deletePathGuards);
+	const guardActive = ompWorkbenchEnabled && deletePathGuardsEnabled;
+
+	const [guardStatus, setGuardStatus] = useState<'idle' | 'checking' | 'ready'>(() =>
+		guardActive ? 'checking' : 'ready'
+	);
+	const [guardVerdict, setGuardVerdict] = useState<DirectoryDeleteGuardVerdict>(() =>
+		guardActive
+			? checkWorkingDirectoryDeleteSafety({
+					targetPath: workingDirectory,
+					isWorktreeChild,
+				})
+			: { allowed: true, reason: null }
+	);
+
+	useEffect(() => {
+		if (!guardActive) {
+			setGuardStatus('ready');
+			setGuardVerdict({ allowed: true, reason: null });
+			return;
+		}
+		const syncVerdict = checkWorkingDirectoryDeleteSafety({
+			targetPath: workingDirectory,
+			isWorktreeChild,
+		});
+		setGuardVerdict(syncVerdict);
+		if (!syncVerdict.allowed) {
+			setGuardStatus('ready');
+			return;
+		}
+		const checkDeletePath = window.maestro?.ompWorkbench?.checkDeletePath;
+		if (!checkDeletePath) {
+			setGuardStatus('ready');
+			setGuardVerdict({
+				allowed: false,
+				reason:
+					'Could not verify working directory safety with host. Working directory deletion is disabled until safety can be confirmed.',
+			});
+			return;
+		}
+		let cancelled = false;
+		setGuardStatus('checking');
+		void checkDeletePath({ targetPath: workingDirectory, sessionId, isWorktreeChild })
+			.then((result) => {
+				if (cancelled) return;
+				if (result) {
+					setGuardVerdict(result);
+				} else {
+					setGuardVerdict({
+						allowed: false,
+						reason:
+							'Host did not return a working directory safety verdict. Working directory deletion is disabled.',
+					});
+				}
+				setGuardStatus('ready');
+			})
+			.catch(() => {
+				if (cancelled) return;
+				setGuardVerdict({
+					allowed: false,
+					reason:
+						'Could not verify working directory safety with host. Working directory deletion is disabled until safety can be confirmed.',
+				});
+				setGuardStatus('ready');
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [guardActive, workingDirectory, sessionId, isWorktreeChild]);
+
+	const isCheckingGuard = guardActive && guardStatus === 'checking';
+	const canOfferDirectoryErase =
+		Boolean(onConfirmAndErase) && (!guardActive || (!isCheckingGuard && guardVerdict.allowed));
+	const isEraseEnabled = canOfferDirectoryErase && confirmationText === agentName;
 
 	const handleConfirm = useCallback(() => {
 		onConfirm();
@@ -85,7 +168,7 @@ export function DeleteAgentConfirmModal({
 					>
 						Agent Only
 					</button>
-					{onConfirmAndErase && (
+					{canOfferDirectoryErase && (
 						<button
 							type="button"
 							onClick={isEraseEnabled ? handleConfirmAndErase : undefined}
@@ -114,12 +197,13 @@ export function DeleteAgentConfirmModal({
 				>
 					<AlertTriangle className="w-5 h-5" style={{ color: theme.colors.error }} />
 				</div>
-				<div className="space-y-3">
+				<div className="space-y-3 min-w-0 flex-1">
 					<p className="leading-relaxed" style={{ color: theme.colors.textMain }}>
 						<strong style={{ color: theme.colors.warning }}>Danger:</strong> You are about to delete
 						the agent "{agentName}". This action cannot be undone.
 					</p>
-					{onConfirmAndErase && (
+					{onConfirmAndErase &&
+						(canOfferDirectoryErase ? (
 						<>
 							<p className="text-sm leading-relaxed" style={{ color: theme.colors.textDim }}>
 								<strong>Agent + Working Directory</strong> will also move the working directory to
@@ -152,7 +236,42 @@ export function DeleteAgentConfirmModal({
 								aria-label="Confirm agent name"
 							/>
 						</>
-					)}
+					) : (
+						<div
+							data-testid="delete-directory-guard-banner"
+							className="rounded-lg border p-3 space-y-1.5 text-xs"
+							style={{
+								backgroundColor: `${theme.colors.success}12`,
+								borderColor: `${theme.colors.success}44`,
+								color: theme.colors.textMain,
+							}}
+						>
+							<div
+								className="flex items-center gap-1.5 font-semibold"
+								style={{ color: theme.colors.success }}
+							>
+								<ShieldCheck className="w-4 h-4 shrink-0" />
+								<span>
+									{isCheckingGuard
+										? 'Verifying working directory safety with host...'
+										: 'Working directory protected (files on disk will not be touched)'}
+								</span>
+							</div>
+							<code
+								className="block px-2 py-1 rounded break-all"
+								style={{
+									backgroundColor: theme.colors.bgActivity,
+									color: theme.colors.textDim,
+									border: `1px solid ${theme.colors.border}`,
+								}}
+							>
+								{workingDirectory}
+							</code>
+							{guardVerdict.reason && (
+								<p style={{ color: theme.colors.textDim }}>{guardVerdict.reason}</p>
+							)}
+						</div>
+					))}
 				</div>
 			</div>
 		</Modal>

@@ -7,7 +7,7 @@ import React, {
 	memo,
 	useMemo,
 } from 'react';
-import { Bell } from 'lucide-react';
+import { Bell, Check, ChevronDown, Plus, Search, X } from 'lucide-react';
 import type { AITab, UnifiedTab, UnifiedTabRef } from '../../types';
 import {
 	getTabDisplayName,
@@ -42,6 +42,8 @@ import { buildFileTabDisplayNames } from '../../hooks/tabs/internal/filePreviewT
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { useWindowOwnsSession } from '../../contexts/WindowContext';
 import { useDragAutoScroll } from '../../hooks/ui/useDragAutoScroll';
+import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
+import { PhoneBottomSheet } from '../ui/PhoneBottomSheet';
 import type { TabBarProps } from './types';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { logger } from '../../utils/logger';
@@ -177,6 +179,9 @@ function TabBarInner({
 	// the "+N" overflow menu; and the width of the sticky "+" group, which the
 	// overflow button pins itself beside.
 	const studio = useSettingsStore(selectStudioEnabled);
+	const isPhone = usePhoneLayout();
+	const [mobileTabSheetOpen, setMobileTabSheetOpen] = useState(false);
+	const [mobileTabFilter, setMobileTabFilter] = useState('');
 	const [hiddenTabIds, setHiddenTabIds] = useState<string[]>([]);
 	const [newTabGroupWidth, setNewTabGroupWidth] = useState(0);
 
@@ -881,6 +886,271 @@ function TabBarInner({
 		totalTabs,
 		tabIndex: originalIndex,
 	});
+
+	if (studio && isPhone) {
+		const allMobileItems: Array<{
+			id: string;
+			kind: 'ai' | 'file' | 'browser' | 'terminal';
+			label: string;
+			isActive: boolean;
+			isBusy?: boolean;
+			hasUnread?: boolean;
+			canClose: boolean;
+			onSelect: () => void;
+			onClose?: () => void;
+		}> = [];
+
+		if (unifiedTabs && unifiedTabs.length > 0) {
+			for (const ut of unifiedTabs) {
+				if (ut.type === 'ai') {
+					allMobileItems.push({
+						id: ut.id,
+						kind: 'ai',
+						label: getTabDisplayName(ut.data),
+						isActive: isUnifiedTabActive(
+							ut,
+							activeTabId,
+							activeFileTabId,
+							activeBrowserTabId,
+							activeTerminalTabId,
+							inputMode,
+							activeGroupId
+						),
+						isBusy: ut.data.state === 'busy',
+						hasUnread: ut.data.hasUnread,
+						canClose: tabs.length > 1,
+						onSelect: () => onTabSelect(ut.id),
+						onClose: () => onTabClose(ut.id),
+					});
+				} else if (ut.type === 'file') {
+					allMobileItems.push({
+						id: ut.id,
+						kind: 'file',
+						label: fileTabDisplayNames.get(ut.id) ?? ut.data.name,
+						isActive: ut.id === activeFileTabId,
+						canClose: Boolean(onFileTabClose),
+						onSelect: () => onFileTabSelect?.(ut.id),
+						onClose: onFileTabClose ? () => onFileTabClose(ut.id) : undefined,
+					});
+				} else if (ut.type === 'browser') {
+					allMobileItems.push({
+						id: ut.id,
+						kind: 'browser',
+						label: getBrowserTabLabel(ut.data),
+						isActive: ut.id === activeBrowserTabId,
+						canClose: Boolean(onBrowserTabClose),
+						onSelect: () => onBrowserTabSelect?.(ut.id),
+						onClose: onBrowserTabClose ? () => onBrowserTabClose(ut.id) : undefined,
+					});
+				} else if (ut.type === 'terminal') {
+					allMobileItems.push({
+						id: ut.id,
+						kind: 'terminal',
+						label: getTerminalTabDisplayName(ut.data, terminalIndexById.get(ut.id) ?? 0),
+						isActive: ut.id === activeTerminalTabId && inputMode === 'terminal',
+						canClose: Boolean(onTerminalTabClose),
+						onSelect: () => onTerminalTabSelect?.(ut.id),
+						onClose: onTerminalTabClose ? () => onTerminalTabClose(ut.id) : undefined,
+					});
+				}
+			}
+		} else {
+			for (const tab of tabs) {
+				allMobileItems.push({
+					id: tab.id,
+					kind: 'ai',
+					label: getTabDisplayName(tab),
+					isActive: tab.id === activeTabId && !activeFileTabId,
+					isBusy: tab.state === 'busy',
+					hasUnread: tab.hasUnread,
+					canClose: tabs.length > 1,
+					onSelect: () => onTabSelect(tab.id),
+					onClose: () => onTabClose(tab.id),
+				});
+			}
+		}
+
+		const activeMobileItem = allMobileItems.find((item) => item.isActive) ?? allMobileItems[0];
+		const filteredMobileItems = mobileTabFilter.trim()
+			? allMobileItems.filter((item) =>
+					item.label.toLowerCase().includes(mobileTabFilter.trim().toLowerCase())
+				)
+			: allMobileItems;
+		const unreadCount = allMobileItems.filter((item) => item.hasUnread && !item.isActive).length;
+
+		return (
+			<>
+				<div
+					ref={tabBarRef}
+					data-tour="tab-bar"
+					data-studio-mobile-tab-switcher
+					className="flex items-center justify-between gap-2 px-3 py-1.5 border-b shrink-0"
+					style={{
+						backgroundColor: theme.colors.bgMain,
+						borderColor: theme.colors.border,
+					}}
+				>
+					{leadingSlot && <div className="shrink-0 flex items-center">{leadingSlot}</div>}
+					<button
+						type="button"
+						onClick={() => {
+							setMobileTabFilter('');
+							setMobileTabSheetOpen(true);
+						}}
+						data-testid="studio-mobile-tab-trigger"
+						className="flex-1 min-w-0 min-h-[36px] px-2.5 py-1 rounded-lg flex items-center gap-2 text-left transition-colors active:bg-white/10"
+						style={{
+							backgroundColor: `${theme.colors.textMain}08`,
+							color: theme.colors.textMain,
+						}}
+						aria-label={`Switch tab: ${activeMobileItem?.label ?? 'New Session'}`}
+						aria-haspopup="dialog"
+						aria-expanded={mobileTabSheetOpen}
+					>
+						<span className="flex-1 text-xs-plus font-medium truncate">
+							{activeMobileItem?.label ?? 'New Session'}
+						</span>
+						{allMobileItems.length > 1 && (
+							<span
+								className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-2xs font-medium tabular-nums shrink-0"
+								style={{
+									backgroundColor:
+										unreadCount > 0 ? `${theme.colors.accent}22` : `${theme.colors.textMain}0E`,
+									color: unreadCount > 0 ? theme.colors.accent : theme.colors.textDim,
+								}}
+							>
+								{allMobileItems.length}
+							</span>
+						)}
+						<ChevronDown
+							className="w-3.5 h-3.5 shrink-0 opacity-65"
+							style={{ color: theme.colors.textDim }}
+						/>
+					</button>
+
+					<button
+						type="button"
+						onClick={onNewTab}
+						aria-label="New tab"
+						title="New tab"
+						className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors active:bg-white/10"
+						style={{ color: theme.colors.textDim }}
+					>
+						<Plus className="w-4 h-4" />
+					</button>
+				</div>
+
+				<PhoneBottomSheet
+					open={mobileTabSheetOpen}
+					onClose={() => setMobileTabSheetOpen(false)}
+					theme={theme}
+					ariaLabel="Open tabs"
+					title="Open Tabs"
+					subtitle={`${allMobileItems.length} tab${allMobileItems.length === 1 ? '' : 's'}`}
+					scrimArmMs={0}
+					maxHeight="76dvh"
+					testId="studio-mobile-tab-sheet"
+				>
+					<div className="px-3 py-2.5 flex flex-col gap-2">
+						{allMobileItems.length > 3 && (
+							<div
+								className="flex items-center gap-2 px-3 py-2 rounded-xl border"
+								style={{
+									borderColor: theme.colors.border,
+									backgroundColor: theme.colors.bgMain,
+								}}
+							>
+								<Search className="w-4 h-4 shrink-0" style={{ color: theme.colors.textDim }} />
+								<input
+									type="text"
+									value={mobileTabFilter}
+									onChange={(e) => setMobileTabFilter(e.target.value)}
+									placeholder="Filter tabs..."
+									className="flex-1 bg-transparent outline-none text-sm"
+									style={{ color: theme.colors.textMain }}
+								/>
+							</div>
+						)}
+
+						<button
+							type="button"
+							onClick={() => {
+								setMobileTabSheetOpen(false);
+								onNewTab();
+							}}
+							className="w-full min-h-[44px] px-3 py-2 rounded-xl border flex items-center gap-2.5 text-sm font-medium transition-colors active:bg-white/10"
+							style={{
+								borderColor: theme.colors.border,
+								color: theme.colors.accent,
+								backgroundColor: `${theme.colors.accent}0E`,
+							}}
+						>
+							<Plus className="w-4 h-4 shrink-0" />
+							<span>New tab</span>
+						</button>
+
+						<div className="flex flex-col gap-0.5">
+							{filteredMobileItems.map((item) => (
+								<div
+									key={item.id}
+									className="flex items-center gap-1 rounded-xl transition-colors"
+									style={{
+										backgroundColor: item.isActive ? `${theme.colors.textMain}0E` : 'transparent',
+									}}
+								>
+									<button
+										type="button"
+										onClick={() => {
+											setMobileTabSheetOpen(false);
+											item.onSelect();
+										}}
+										className="flex-1 min-w-0 min-h-[48px] px-3 py-2 flex items-center gap-2.5 text-left outline-none active:bg-white/10 rounded-xl"
+										style={{ color: theme.colors.textMain }}
+									>
+										{item.isBusy ? (
+											<span
+												className="w-2 h-2 rounded-full animate-pulse shrink-0"
+												style={{ backgroundColor: theme.colors.warning }}
+											/>
+										) : item.hasUnread ? (
+											<span
+												className="w-2 h-2 rounded-full shrink-0"
+												style={{ backgroundColor: theme.colors.accent }}
+											/>
+										) : item.isActive ? (
+											<Check
+												className="w-3.5 h-3.5 shrink-0"
+												style={{ color: theme.colors.accent }}
+											/>
+										) : (
+											<span className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+										)}
+										<span
+											className={`flex-1 text-sm truncate ${item.isActive ? 'font-semibold' : 'font-normal'}`}
+										>
+											{item.label}
+										</span>
+									</button>
+									{item.canClose && item.onClose && (
+										<button
+											type="button"
+											onClick={() => item.onClose?.()}
+											aria-label={`Close ${item.label}`}
+											title={`Close ${item.label}`}
+											className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors active:bg-white/10"
+											style={{ color: theme.colors.textDim }}
+										>
+											<X className="w-4 h-4" />
+										</button>
+									)}
+								</div>
+							))}
+						</div>
+					</div>
+				</PhoneBottomSheet>
+			</>
+		);
+	}
 
 	return (
 		<div

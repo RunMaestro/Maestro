@@ -1169,4 +1169,26 @@ describe('Pianola memory over the bridge', () => {
 			expect(isRemoteMethodAllowed(channel)).toBe(true);
 		}
 	});
+
+	it('restores interior undefined arguments indicated by undefinedArgIndices', async () => {
+		const receivedArgs: unknown[] = [];
+		invokeHandlers.set('agentSessions:read', (_event, ...args) => {
+			receivedArgs.push(...args);
+			return { messages: [], total: 0, hasMore: false };
+		});
+		const send = vi.fn();
+		await handleBridgeInvoke(
+			makeClient(),
+			{
+				type: 'bridge.invoke',
+				requestId: 'undef-1',
+				channel: 'agentSessions:read',
+				args: ['antigravity', null, 'session-1', null],
+				undefinedArgIndices: [1, 3],
+			},
+			send
+		);
+		expect(receivedArgs).toEqual(['antigravity', undefined, 'session-1', undefined]);
+		expect(send.mock.calls[0][1]).toMatchObject({ requestId: 'undef-1', ok: true });
+	});
 });

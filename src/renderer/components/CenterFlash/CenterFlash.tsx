@@ -26,6 +26,8 @@ import {
 	type CenterFlashColor,
 } from '../../stores/centerFlashStore';
 import { Z_LAYERS } from '../../constants/zLayers';
+import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 
 interface CenterFlashProps {
 	theme: Theme;
@@ -63,6 +65,10 @@ function colorValue(color: CenterFlashColor, theme: Theme): string {
 
 export const CenterFlash = memo(function CenterFlash({ theme }: CenterFlashProps) {
 	const active = useCenterFlashStore((s) => s.active);
+	const phone = usePhoneLayout();
+	const studio = useSettingsStore(selectStudioEnabled);
+	const ompWorkbenchEnabled = useSettingsStore((s) => Boolean(s.encoreFeatures.ompWorkbench));
+	const mobileTopBanner = phone && studio && ompWorkbenchEnabled;
 	const [rendered, setRendered] = useState<CenterFlashData | null>(active);
 	const [phase, setPhase] = useState<'enter' | 'visible' | 'exit'>('enter');
 	const renderedRef = useRef<CenterFlashData | null>(active);
@@ -103,11 +109,20 @@ export const CenterFlash = memo(function CenterFlash({ theme }: CenterFlashProps
 			role="status"
 			aria-live="polite"
 			aria-atomic="true"
-			className="fixed inset-0 flex items-center justify-center pointer-events-none"
-			style={{ zIndex: Z_LAYERS.CENTER_FLASH }}
+			className={
+				mobileTopBanner
+					? 'fixed inset-x-0 top-0 flex items-start justify-center px-3 pointer-events-none'
+					: 'fixed inset-0 flex items-center justify-center pointer-events-none'
+			}
+			style={{
+				zIndex: Z_LAYERS.CENTER_FLASH,
+				...(mobileTopBanner ? { paddingTop: 'calc(env(safe-area-inset-top, 0px) + 56px)' } : {}),
+			}}
 		>
 			<div
-				className="overflow-hidden rounded-2xl"
+				className={
+					mobileTopBanner ? 'overflow-hidden rounded-xl w-full' : 'overflow-hidden rounded-2xl'
+				}
 				style={{
 					backgroundColor: theme.colors.bgSidebar,
 					backgroundImage: `linear-gradient(135deg, ${accent}${overlayAlpha} 0%, ${accent}08 100%)`,
@@ -119,14 +134,22 @@ export const CenterFlash = memo(function CenterFlash({ theme }: CenterFlashProps
 					transform: isVisible
 						? 'scale(1) translateY(0)'
 						: phase === 'enter'
-							? 'scale(0.94) translateY(8px)'
+							? mobileTopBanner
+								? 'scale(0.97) translateY(-8px)'
+								: 'scale(0.94) translateY(8px)'
 							: 'scale(0.96) translateY(-2px)',
 					transition: `opacity ${isVisible ? ENTRANCE_MS : EXIT_MS}ms cubic-bezier(0.2, 0.8, 0.2, 1), transform ${isVisible ? ENTRANCE_MS : EXIT_MS}ms cubic-bezier(0.2, 0.8, 0.2, 1)`,
-					minWidth: 260,
-					maxWidth: 480,
+					minWidth: mobileTopBanner ? 0 : 260,
+					maxWidth: mobileTopBanner ? 420 : 480,
 				}}
 			>
-				<div className="flex items-center gap-3 px-5 py-4">
+				<div
+					className={
+						mobileTopBanner
+							? 'flex items-center gap-2.5 px-3.5 py-2.5'
+							: 'flex items-center gap-3 px-5 py-4'
+					}
+				>
 					<div
 						className="flex-shrink-0 flex items-center justify-center w-9 h-9 rounded-full"
 						style={{

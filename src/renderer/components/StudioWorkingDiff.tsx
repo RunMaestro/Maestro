@@ -45,11 +45,16 @@ export function StudioWorkingDiff({
 	const refresh = async () => {
 		const gen = repoGenRef.current;
 		await Promise.all([
-			gitService.getReviewDiff(cwd, sshRemoteId).then(({ diff }) => {
-				if (gen !== repoGenRef.current) return;
-				setCurrentDiff(diff);
-				onDiffChange?.(diff);
-			}),
+			gitService
+				.getReviewDiff(cwd, sshRemoteId)
+				.then(({ diff }) => {
+					if (gen !== repoGenRef.current) return;
+					setCurrentDiff(diff);
+					onDiffChange?.(diff);
+				})
+				.catch(() => {
+					// Preserve current diff on transient disconnect/error instead of rejecting unhandled.
+				}),
 			refreshGitStatus(),
 		]);
 	};

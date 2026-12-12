@@ -382,13 +382,17 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 							<span className="truncate font-medium">
 								{effectiveDefaultCli ? getAgentDisplayName(effectiveDefaultCli) : 'None detected'}
 							</span>
-							{installedClis.length > 0 && <ChevronDown className="w-3 h-3 shrink-0 opacity-60" />}
+							{installedClis.length > 0 && (
+								<ChevronDown
+									className={`w-3 h-3 shrink-0 opacity-60 transition-transform ${cliMenuOpen ? 'rotate-180' : ''}`}
+								/>
+							)}
 						</button>
 					</div>
 
 					{cliMenuOpen && installedClis.length > 0 && (
 						<div
-							className="border-t py-1 max-h-40 overflow-y-auto scrollbar-thin"
+							className="border-t py-1 max-h-60 overflow-y-auto scrollbar-thin"
 							style={{ borderColor: theme.colors.border }}
 							data-studio-default-cli-list
 						>

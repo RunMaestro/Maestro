@@ -54,6 +54,7 @@ export const SidebarActions = memo(function SidebarActions({
 				type="button"
 				disabled={hasNoSessions && leftSidebarOpen}
 				onClick={() => setLeftSidebarOpen(!leftSidebarOpen)}
+				data-sidebar-collapse-btn
 				className={`flex items-center justify-center p-2 rounded transition-colors w-8 h-8 shrink-0 ${hasNoSessions && leftSidebarOpen ? 'opacity-20 cursor-not-allowed' : 'hover:bg-white/5'}`}
 				title={
 					hasNoSessions && leftSidebarOpen

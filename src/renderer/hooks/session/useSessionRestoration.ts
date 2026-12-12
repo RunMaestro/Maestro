@@ -23,6 +23,7 @@ import type { Session, SessionState, ToolType, LogEntry } from '../../types';
 import { isLimitError } from '../../../shared/types';
 import { updateSessionWith, useSessionStore } from '../../stores/sessionStore';
 import { useModalStore } from '../../stores/modalStore';
+import { useUIStore } from '../../stores/uiStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
 import { loadAllSettings, useSettingsStore } from '../../stores/settingsStore';
 import { isAgentDormant } from '../../../shared/agentVisibility';
@@ -75,6 +76,13 @@ import { useIsLifecycleOwner } from '../../contexts/WindowContext';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
 import { releaseConnectionHeldQueueItems } from '../../utils/executionQueue';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { isPhoneLayout } from '../ui/useViewportBreakpoint';
+import { getSessionActivityTimestamp } from '../../utils/studioThreads';
+import {
+	PREFETCH_DEFERRED_SESSION_EVENT,
+	writeCachedTabTail,
+	type PrefetchDeferredSessionDetail,
+} from '../../services/webTranscriptCache';
 import {
 	BridgeTransportError,
 	isExpectedBridgeError,
@@ -221,10 +229,13 @@ export function useSessionRestoration(): SessionRestorationReturn {
 	const deferredLoadGeneration = useRef(0);
 	const authoritativeRecoverySignal = useRef<AbortSignal | null>(null);
 	const deferredLoadsFailed = useRef(new Set<string>());
+	const deferredLoadRetries = useRef(new Map<string, number>());
+	const deferredRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	useEffect(
 		() => () => {
 			if (reconcileRetryTimer.current) clearTimeout(reconcileRetryTimer.current);
+			if (deferredRetryTimer.current) clearTimeout(deferredRetryTimer.current);
 			runtimeReconciliation.current?.controller.abort();
 			runtimeReconciliation.current = null;
 		},
@@ -396,6 +407,15 @@ export function useSessionRestoration(): SessionRestorationReturn {
 		if (deferredLoadsFailed.current.has(key)) return false;
 		const inFlight = deferredLoadsInFlight.current.get(key);
 		if (inFlight) return inFlight;
+		// If a speculative prefetch for this exact tab is already in flight, await
+		// it instead of firing a duplicate getDeferredContent RPC for the same logs.
+		if (tabId && includeCommands) {
+			const prefetchKey = `${session.id}:${tabId}:false`;
+			const inFlightPrefetch = deferredLoadsInFlight.current.get(prefetchKey);
+			if (inFlightPrefetch) {
+				return inFlightPrefetch.then(() => loadActiveDeferredContent(recovering));
+			}
+		}
 		const generation = deferredLoadGeneration.current;
 		const work: Promise<boolean> = window.maestro.sessions
 			.getDeferredContent(session.id, tabId, includeCommands)
@@ -408,6 +428,9 @@ export function useSessionRestoration(): SessionRestorationReturn {
 						(!content.shellLogs || !content.agentCommands || !content.aiCommandHistory))
 				)
 					throw new Error('Incomplete host conversation snapshot');
+				if (tabId && content.logs) {
+					writeCachedTabTail(session.id, tabId, content.logs);
+				}
 				updateSessionWith(session.id, (current) => {
 					const pending = current.deferredContent;
 					if (!pending) return current;
@@ -496,6 +519,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					}
 					return updated;
 				});
+				deferredLoadRetries.current.delete(key);
 				return true;
 			})
 			.catch((error) => {
@@ -503,6 +527,19 @@ export function useSessionRestoration(): SessionRestorationReturn {
 				deferredLoadsFailed.current.add(key);
 				if (!isExpectedBridgeError(error))
 					logger.warn(`Failed to load conversation for agent ${session.id}:`, undefined, error);
+				// Transient bridge timeouts or mobile wakeups should self-heal instead of
+				// sticking permanently on "Loading conversation..." until manual Retry.
+				const attempts = deferredLoadRetries.current.get(key) ?? 0;
+				if (!recovering && attempts < 2) {
+					deferredLoadRetries.current.set(key, attempts + 1);
+					if (deferredRetryTimer.current) clearTimeout(deferredRetryTimer.current);
+					deferredRetryTimer.current = setTimeout(() => {
+						deferredRetryTimer.current = null;
+						if (generation !== deferredLoadGeneration.current) return;
+						deferredLoadsFailed.current.delete(key);
+						void loadActiveDeferredContent();
+					}, 1500);
+				}
 				return false;
 			})
 			.then(async (loaded) => {
@@ -518,6 +555,10 @@ export function useSessionRestoration(): SessionRestorationReturn {
 
 	useEventListener(WEB_BRIDGE_STATE_EVENT, () => {
 		if (!isBridgeTransportReady()) return;
+		// Clear transient failure marks when the transport becomes ready again so
+		// tabs that failed during a brief mobile disconnect load immediately.
+		deferredLoadsFailed.current.clear();
+		deferredLoadRetries.current.clear();
 		// A selection made during the final recovery reads was fenced by the
 		// authoritative signal. Ref cleanup alone does not notify the store.
 		void loadActiveDeferredContent();
@@ -595,6 +636,13 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			})
 		);
 		if (accepted.size === 0) return;
+		for (const original of accepted.keys()) {
+			for (const tab of original.aiTabs) {
+				if (tab.logs.length > 0) {
+					writeCachedTabTail(original.id, tab.id, tab.logs);
+				}
+			}
+		}
 		for (const dehydrated of accepted.values()) {
 			for (const key of deferredLoadsFailed.current) {
 				if (key.startsWith(`${dehydrated.id}:`)) deferredLoadsFailed.current.delete(key);
@@ -605,10 +653,179 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			.setSessions((prev) => prev.map((session) => accepted.get(session) ?? session));
 	}, []);
 
+	const prefetchDeferredSession = useCallback(async (sessionId: string): Promise<void> => {
+		if (
+			!isWebDesktop() ||
+			authoritativeRecoverySignal.current ||
+			!isBridgeTransportReady() ||
+			!useSessionStore.getState().sessionsReadOk
+		) {
+			return;
+		}
+		if (typeof window.maestro.sessions.getDeferredContent !== 'function') return;
+		// Never compete with an active visible transcript load or another prefetch.
+		if (deferredLoadsInFlight.current.size > 0) return;
+		const { sessions, activeSessionId } = useSessionStore.getState();
+		if (sessionId === activeSessionId) return;
+		const session = sessions.find((item) => item.id === sessionId);
+		const deferred = session?.deferredContent;
+		if (!session || !deferred || deferred.tabIds.length === 0) return;
+		const activeRef = resolveActiveTabRef(session);
+		if (!activeRef || activeRef.type !== 'ai') return;
+		const tabId = activeRef.id;
+		if (!deferred.tabIds.includes(tabId)) return;
+		const key = `${session.id}:${tabId}:false`;
+		if (deferredLoadsInFlight.current.has(key) || deferredLoadsFailed.current.has(key)) return;
+		const generation = deferredLoadGeneration.current;
+		const work: Promise<boolean> = window.maestro.sessions
+			.getDeferredContent(session.id, tabId, false)
+			.then((content) => {
+				if (generation !== deferredLoadGeneration.current || !content?.logs) return false;
+				writeCachedTabTail(session.id, tabId, content.logs);
+				updateSessionWith(session.id, (current) => {
+					const pending = current.deferredContent;
+					if (!pending || !pending.tabIds.includes(tabId)) return current;
+					const tab = current.aiTabs.find((item) => item.id === tabId);
+					if (!tab) return current;
+					const aiTabs = current.aiTabs.map((item) =>
+						item.id === tabId
+							? { ...item, logs: mergeDeferredLogs(content.logs!, item.logs) }
+							: item
+					);
+					const tabIds = pending.tabIds.filter((id) => id !== tabId);
+					let updated: Session = {
+						...current,
+						aiTabs,
+						deferredContent:
+							tabIds.length || pending.commands
+								? {
+										tabIds,
+										...(pending.commands ? { commands: true as const } : {}),
+									}
+								: undefined,
+					};
+					for (const patch of content.transcriptSnapshots ?? []) {
+						if (patch.sessionId !== session.id) continue;
+						if (patch.tabId) {
+							const baseline = session.aiTabs.find((item) => item.id === patch.tabId);
+							if (!baseline) continue;
+							updated = {
+								...updated,
+								aiTabs: updated.aiTabs.map((item) =>
+									item.id === patch.tabId ? applyRuntime(item, patch, baseline) : item
+								),
+							};
+						} else {
+							updated = applyRuntime(updated, patch, session);
+							updated.unifiedTabOrder = getRepairedUnifiedTabOrder(updated);
+						}
+					}
+					if (updated !== current) {
+						window.dispatchEvent(
+							new CustomEvent<SessionPersistenceBaselineSwapDetail>(
+								SESSION_PERSISTENCE_BASELINE_SWAP_EVENT,
+								{
+									detail: {
+										mode: 'hydrate',
+										candidates: new Map([[current, updated]]),
+										hydratedTabId: tabId,
+										hydratedCommands: false,
+									},
+								}
+							)
+						);
+					}
+					return updated;
+				});
+				// Keep the prefetched session in the hot LRU (up to MAX_HYDRATED_WEB_SESSIONS)
+				// and immediately dehydrate any overflow so repeated prefetches never grow RAM unbounded.
+				const hot = recentWebSessionIds.current.filter((id) => id !== session.id);
+				const activeId = useSessionStore.getState().activeSessionId;
+				const activeFirst = activeId ? [activeId, ...hot.filter((id) => id !== activeId)] : hot;
+				recentWebSessionIds.current = [...activeFirst.slice(0, 3), session.id].slice(0, 4);
+				dehydrateInactiveWebSessions();
+				return true;
+			})
+			.catch(() => false)
+			.finally(() => {
+				if (deferredLoadsInFlight.current.get(key) === work) {
+					deferredLoadsInFlight.current.delete(key);
+				}
+			});
+		deferredLoadsInFlight.current.set(key, work);
+		await work;
+	}, []);
+
+	useEventListener(PREFETCH_DEFERRED_SESSION_EVENT, (event: Event) => {
+		const sessionId = (event as CustomEvent<PrefetchDeferredSessionDetail>).detail?.sessionId;
+		if (sessionId) {
+			void prefetchDeferredSession(sessionId);
+		}
+	});
+
+	// On phone web, opening the thread drawer signals imminent thread switching.
+	// After the drawer slide animation settles, sequentially prefetch up to 2
+	// most recently active unhydrated threads with a cooldown so rapid drawer
+	// spamming cannot trigger an RPC storm or accumulate hydrated tabs in RAM.
+	useEffect(() => {
+		if (!isWebDesktop()) return;
+		let cancelled = false;
+		let drawerTimer: ReturnType<typeof setTimeout> | null = null;
+		let lastDrawerPrefetchAt = 0;
+		const DRAWER_PREFETCH_COOLDOWN_MS = 15_000;
+		const cancelPending = () => {
+			cancelled = true;
+			if (drawerTimer !== null) {
+				clearTimeout(drawerTimer);
+				drawerTimer = null;
+			}
+		};
+		const unsubscribe = useUIStore.subscribe((state, prevState) => {
+			if (!isPhoneLayout()) return;
+			if (state.leftSidebarOpen && !prevState.leftSidebarOpen) {
+				cancelPending();
+				if (Date.now() - lastDrawerPrefetchAt < DRAWER_PREFETCH_COOLDOWN_MS) return;
+				cancelled = false;
+				drawerTimer = setTimeout(() => {
+					drawerTimer = null;
+					if (cancelled || !useUIStore.getState().leftSidebarOpen) return;
+					const { sessions, activeSessionId } = useSessionStore.getState();
+					const candidates = sessions
+						.filter((s) => {
+							if (s.id === activeSessionId || s.archivedAt) return false;
+							if (!s.deferredContent?.tabIds.length) return false;
+							const activeRef = resolveActiveTabRef(s);
+							return activeRef?.type === 'ai' && s.deferredContent.tabIds.includes(activeRef.id);
+						})
+						.sort((a, b) => getSessionActivityTimestamp(b) - getSessionActivityTimestamp(a))
+						.slice(0, 2);
+					if (candidates.length === 0) return;
+					lastDrawerPrefetchAt = Date.now();
+					void (async () => {
+						for (const candidate of candidates) {
+							if (cancelled || !useUIStore.getState().leftSidebarOpen) return;
+							if (useSessionStore.getState().activeSessionId !== activeSessionId) return;
+							await prefetchDeferredSession(candidate.id);
+						}
+					})();
+				}, 280);
+			} else if (!state.leftSidebarOpen && prevState.leftSidebarOpen) {
+				cancelPending();
+			}
+		});
+		return () => {
+			cancelPending();
+			unsubscribe();
+		};
+	}, [prefetchDeferredSession]);
+
 	useEffect(() => {
 		if (!isWebDesktop()) return;
 		const unsubscribe = useSessionStore.subscribe((state, prevState) => {
-			if (state.activeSessionId !== prevState.activeSessionId) {
+			if (
+				state.activeSessionId !== prevState.activeSessionId ||
+				(state.sessionsReadOk && !prevState.sessionsReadOk)
+			) {
 				dehydrateInactiveWebSessions();
 			}
 			void loadActiveDeferredContent();
@@ -1044,7 +1261,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 						// `agentErrorTabId` rides through the spread above (persistence only keeps
 						// it for limit pauses, so it's already undefined for everything else).
 						agentError: isLimitPause ? correctedSession.agentError : undefined,
-						agentErrorPaused: isLimitPause ? true : false,
+						agentErrorPaused: isLimitPause ? true : undefined,
 						closedTabHistory: [],
 						unifiedClosedTabHistory: restoreClosedTabHistory(correctedSession),
 						unifiedTabOrder: repairedUnifiedTabOrder,
@@ -1071,6 +1288,16 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			if (authoritativeRecoverySignal.current) return;
 			deferredLoadsFailed.current.clear();
 			if (!useSessionStore.getState().sessionsReadOk) retrySessionLoad.current();
+			if (!useSessionStore.getState().groupsLoaded) {
+				void window.maestro.groups
+					.getAll()
+					.then((savedGroups) => {
+						setGroups(savedGroups && savedGroups.length > 0 ? savedGroups : []);
+						useSessionStore.setState({ groupPersistenceBaseline: savedGroups || [] });
+						setGroupsLoaded(true);
+					})
+					.catch(() => {});
+			}
 			void loadActiveDeferredContent();
 			// Failed submit probes can request recovery repeatedly while the host
 			// is still answering the first read. Keep one pass in flight and retain
@@ -1379,28 +1606,31 @@ export function useSessionRestoration(): SessionRestorationReturn {
 						{ cwd: string; sshRemoteId: string | undefined; sessionIds: string[] }
 					>();
 
-					for (const session of restoredSessions) {
-						if (isAgentDormant(session, encoreFeatures)) continue;
-						const sshRemoteId =
-							session.sshRemoteId ||
-							(session.sessionSshRemoteConfig?.enabled
-								? session.sessionSshRemoteConfig.remoteId
-								: undefined) ||
-							undefined;
+					// On web-desktop / Maestro Lite, the desktop host already validated
+					// agent availability and SSH git repos; avoid firing 600ms+ SSH probes
+					// from the browser during cold boot.
+					if (!isWebDesktop()) {
+						for (const session of restoredSessions) {
+							if (isAgentDormant(session, encoreFeatures)) continue;
+							const sshRemoteId =
+								session.sshRemoteId ||
+								(session.sessionSshRemoteConfig?.enabled
+									? session.sessionSshRemoteConfig.remoteId
+									: undefined) ||
+								undefined;
 
-						const agentKey = `${session.toolType}::${sshRemoteId ?? ''}`;
-						const existingAgent = sessionsByAgentKey.get(agentKey);
-						if (existingAgent) {
-							existingAgent.sessionIds.push(session.id);
-						} else {
-							sessionsByAgentKey.set(agentKey, {
-								toolType: session.toolType,
-								sshRemoteId,
-								sessionIds: [session.id],
-							});
-						}
+							const agentKey = `${session.toolType}::${sshRemoteId ?? ''}`;
+							const existingAgent = sessionsByAgentKey.get(agentKey);
+							if (existingAgent) {
+								existingAgent.sessionIds.push(session.id);
+							} else {
+								sessionsByAgentKey.set(agentKey, {
+									toolType: session.toolType,
+									sshRemoteId,
+									sessionIds: [session.id],
+								});
+							}
 
-						if (!isWebDesktop() || sshRemoteId) {
 							const gitKey = `${sshRemoteId ?? 'local'}::${session.cwd}`;
 							const existingGit = gitTargetsByKey.get(gitKey);
 							if (existingGit) {

@@ -30,18 +30,19 @@ export function PianolaDashboardTab({
 			aria-pressed={active}
 			onClick={onClick}
 			title="Pianola Dashboard"
-			className="flex items-center gap-1.5 px-2.5 py-1 rounded text-sm shrink-0 transition-colors"
+			className="flex items-center gap-1.5 px-2.5 min-h-[36px] sm:min-h-[24px] py-1 rounded-md text-xs sm:text-xs-plus shrink-0 transition-colors border"
 			style={{
 				color: active ? theme.colors.accentForeground : theme.colors.textDim,
-				backgroundColor: active ? theme.colors.accent : undefined,
-				fontWeight: active ? 600 : 400,
+				backgroundColor: active ? theme.colors.accent : 'transparent',
+				borderColor: active ? theme.colors.accent : 'transparent',
+				fontWeight: active ? 600 : 500,
 			}}
 		>
-			<LayoutDashboard className="w-4 h-4" />
+			<LayoutDashboard className="w-3.5 h-3.5 shrink-0" />
 			<span>Dashboard</span>
 			{needsInputCount > 0 && (
 				<span
-					className="ml-0.5 px-1.5 rounded-full text-xs font-bold"
+					className="ml-0.5 px-1.5 py-0.5 rounded-full text-2xs font-bold leading-none"
 					style={{ backgroundColor: theme.colors.warning, color: theme.colors.accentForeground }}
 				>
 					{needsInputCount}

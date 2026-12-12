@@ -20,6 +20,8 @@ import { getModalActions, selectModalOpen, useModalStore } from '../../stores/mo
 import { toggleAllCadenzas, useCadenzaStore } from '../../stores/cadenzaStore';
 import { buildConcertoCommands } from './commands/concertoCommands';
 import { buildThroughputGaugeCommands } from './commands/throughputGaugeCommands';
+import { buildOmpWorkbenchCommands } from './commands/ompWorkbenchCommands';
+import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
 import { applyThroughputGaugeSettingsPatch } from '../../../shared/throughputGauge';
 import { buildPromptLinksCommands } from './commands/promptLinksCommands';
@@ -305,6 +307,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	// here: the palette entries name what the keypress will actually do.
 	const concertoEnabled = useSettingsStore((s) => s.encoreFeatures.concerto === true);
 	const recallEnabled = useSettingsStore((s) => s.encoreFeatures.recall === true);
+	const ompWorkbenchEnabled = useSettingsStore((s) => s.encoreFeatures.ompWorkbench === true);
 	// Quick Chat is on by default, and only the Electron app has its window.
 	const quickChatAvailable =
 		useSettingsStore((s) => s.encoreFeatures.quickChat !== false) && !isWebDesktop();
@@ -725,6 +728,41 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			applySettings: applyThroughputGaugeSettings,
 			setQuickActionOpen,
 			toggleShortcut: shortcuts.toggleThroughputGauge,
+		}),
+		...buildOmpWorkbenchCommands({
+			enabled: ompWorkbenchEnabled,
+			openBgJobs: () => useOmpWorkbenchStore.getState().setBgJobsOpen(true),
+			openStackSwitcher: () => useOmpWorkbenchStore.getState().setStackPopoverOpen(true),
+			openSessionTree: () => useOmpWorkbenchStore.getState().setTreeModalOpen(true),
+			createScratchpad: () => useOmpWorkbenchStore.getState().setScratchpadLauncherOpen(true),
+			openImportSessions: () => useOmpWorkbenchStore.getState().setImportSessionsOpen(true),
+			compactActiveWarmSession:
+				activeSession?.toolType === 'omp' || activeSession?.toolType === 'pi'
+					? () => {
+							const tabId = activeSession.activeTabId;
+							const key = tabId ? `${activeSession.id}-ai-${tabId}` : `${activeSession.id}-ai`;
+							void useOmpWorkbenchStore.getState().compactSession(key, tabId);
+						}
+					: undefined,
+			resetActiveWarmSession:
+				activeSession?.toolType === 'omp' ||
+				activeSession?.toolType === 'pi' ||
+				activeSession?.toolType === 'antigravity' ||
+				activeSession?.toolType === 'qwen3-coder' ||
+				activeSession?.toolType === 'factory-droid'
+					? () => {
+							void useOmpWorkbenchStore
+								.getState()
+								.resetWarmSession(activeSession.activeTabId, activeSession.id);
+						}
+					: undefined,
+			setQuickActionOpen,
+			shortcuts: {
+				ompBackgroundJobs: shortcuts.ompBackgroundJobs,
+				ompStackSwitcher: shortcuts.ompStackSwitcher,
+				ompSessionTree: shortcuts.ompSessionTree,
+				newScratchpadThread: shortcuts.newScratchpadThread,
+			},
 		}),
 		...buildNotificationCommands({
 			visibleToastCount,

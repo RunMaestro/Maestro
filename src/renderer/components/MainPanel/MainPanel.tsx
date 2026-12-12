@@ -68,6 +68,9 @@ import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useStudioHeaderFit } from '../../hooks/ui/useStudioHeaderFit';
 import { isConversationSession } from '../../utils/studioThreads';
 import { MainPanelHeader } from './MainPanelHeader';
+import { OmpPowerStatusBar } from '../OmpWorkbench/OmpPowerStatusBar';
+import { OmpFleetRail } from '../OmpWorkbench/OmpFleetRail';
+import { OmpMobileStudioNav } from '../OmpWorkbench/OmpMobileStudioNav';
 import { MainPanelContent } from './MainPanelContent';
 import { AgentErrorBanner } from './AgentErrorBanner';
 const PianolaDashboard = lazy(() =>
@@ -1402,7 +1405,7 @@ export const MainPanel = React.memo(
 					<div
 						className="flex-1 h-full min-h-0 max-h-full flex flex-col relative isolate overflow-hidden"
 						style={{
-							minWidth: phone ? undefined : '400px',
+							minWidth: phone ? undefined : '300px',
 							backgroundColor: theme.colors.bgMain,
 						}}
 						onClick={() => useUIStore.getState().setActiveFocus('main')}
@@ -1411,31 +1414,49 @@ export const MainPanel = React.memo(
 						{chatDropZone.overlay}
 						{/* Top Bar (hidden in mobile landscape for focused reading) */}
 						{!isMobileLandscape && (
-							<MainPanelHeader
-								activeSession={activeSession}
-								activeTab={activeTab}
-								theme={theme}
-								gitInfo={gitInfo}
-								activeTabContextWindow={activeTabContextWindow}
-								activeTabContextTokens={activeTabContextTokens}
-								activeTabContextUsage={activeTabContextUsage}
-								isCurrentSessionAutoMode={isCurrentSessionAutoMode}
-								isCurrentSessionStopping={isCurrentSessionStopping}
-								currentSessionBatchState={currentSessionBatchState}
-								isWorktreeChild={isWorktreeChild}
-								activeFileTabId={activeFileTabId}
-								refreshGitStatus={refreshGitStatus}
-								handleViewGitDiff={handleViewGitDiff}
-								getContextColor={getContextColor}
-								setGitLogOpen={setGitLogOpen}
-								setAgentSessionsOpen={setAgentSessionsOpen}
-								setMemoryViewerOpen={setMemoryViewerOpen}
-								setActiveAgentSessionId={setActiveAgentSessionId}
-								onStopBatchRun={onStopBatchRun}
-								onOpenWorktreeConfig={onOpenWorktreeConfig}
-								hasCapability={hasCapability}
-								tabStrip={unifyHeader ? tabStrip : undefined}
-							/>
+							<>
+								<MainPanelHeader
+									activeSession={activeSession}
+									activeTab={activeTab}
+									theme={theme}
+									gitInfo={gitInfo}
+									activeTabContextWindow={activeTabContextWindow}
+									activeTabContextTokens={activeTabContextTokens}
+									activeTabContextUsage={activeTabContextUsage}
+									isCurrentSessionAutoMode={isCurrentSessionAutoMode}
+									isCurrentSessionStopping={isCurrentSessionStopping}
+									currentSessionBatchState={currentSessionBatchState}
+									isWorktreeChild={isWorktreeChild}
+									activeFileTabId={activeFileTabId}
+									refreshGitStatus={refreshGitStatus}
+									handleViewGitDiff={handleViewGitDiff}
+									getContextColor={getContextColor}
+									setGitLogOpen={setGitLogOpen}
+									setAgentSessionsOpen={setAgentSessionsOpen}
+									setMemoryViewerOpen={setMemoryViewerOpen}
+									setActiveAgentSessionId={setActiveAgentSessionId}
+									onStopBatchRun={onStopBatchRun}
+									onOpenWorktreeConfig={onOpenWorktreeConfig}
+									hasCapability={hasCapability}
+									onSummarizeAndContinue={
+										onSummarizeAndContinue
+											? () => onSummarizeAndContinue(activeSession.activeTabId)
+											: undefined
+									}
+									tabStrip={unifyHeader ? tabStrip : undefined}
+								/>
+								<OmpPowerStatusBar
+									theme={theme}
+									session={activeSession}
+									activeTab={activeTab ?? undefined}
+									gitBranch={gitInfo?.branch}
+								/>
+								<OmpFleetRail
+									theme={theme}
+									session={activeSession}
+									activeTab={activeTab ?? undefined}
+								/>
+							</>
 						)}
 
 						{/* The tab strip, unless Studio's unified header holds it. */}
@@ -1673,6 +1694,13 @@ export const MainPanel = React.memo(
 											{' Edit model and effort.'}
 										</button>
 									)}
+								<OmpMobileStudioNav
+									theme={theme}
+									session={activeSession}
+									activeTab={activeTab ?? null}
+									isMobileLandscape={isMobileLandscape}
+									onInterrupt={handleInterrupt}
+								/>
 							</>
 						)}
 					</div>

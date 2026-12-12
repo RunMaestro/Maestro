@@ -156,6 +156,7 @@ describe('first-party plugin registry', () => {
 			['promptLinks', 'com.maestro.prompt-links'],
 			['recall', 'com.maestro.recall'],
 			['studio', 'com.maestro.studio'],
+			['ompWorkbench', 'com.maestro.omp-workbench'],
 		]);
 	});
 

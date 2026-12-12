@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
 	Archive,
 	ArchiveRestore,
@@ -32,6 +32,9 @@ import {
 } from '../../utils/studioThreads';
 import { sidebarNavKey } from '../../utils/sidebarRowOrder';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
+import { isWebDesktop } from '../../utils/runtimeContext';
+import { isPhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
+import { requestPrefetchSession } from '../../services/webTranscriptCache';
 
 interface StudioProjectThreadsSectionProps {
 	theme: Theme;
@@ -97,6 +100,28 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 }: StudioProjectThreadsSectionProps) {
 	const windowCtx = useWindowContextOptional();
 	const [showArchived, setShowArchived] = useState(false);
+	const hoverPrefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	useEffect(
+		() => () => {
+			if (hoverPrefetchTimerRef.current !== null) clearTimeout(hoverPrefetchTimerRef.current);
+		},
+		[]
+	);
+	const scheduleThreadPrefetch = useCallback((thread: Session, isActive: boolean) => {
+		if (isActive || !isWebDesktop() || isPhoneLayout()) return;
+		if (!thread.deferredContent?.tabIds.length) return;
+		if (hoverPrefetchTimerRef.current !== null) clearTimeout(hoverPrefetchTimerRef.current);
+		hoverPrefetchTimerRef.current = setTimeout(() => {
+			hoverPrefetchTimerRef.current = null;
+			requestPrefetchSession(thread.id);
+		}, 120);
+	}, []);
+	const cancelThreadPrefetch = useCallback(() => {
+		if (hoverPrefetchTimerRef.current !== null) {
+			clearTimeout(hoverPrefetchTimerRef.current);
+			hoverPrefetchTimerRef.current = null;
+		}
+	}, []);
 	const savedFolders = useStudioThreadsStore((s) => s.projectFolders);
 	const collapsedProjects = useStudioThreadsStore((s) => s.collapsedProjects);
 	const toggleProjectCollapsed = useStudioThreadsStore((s) => s.toggleProjectCollapsed);
@@ -305,6 +330,8 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 													data-thread-keyboard-selected={isKeyboardSelected || undefined}
 													data-nav-key={globalIdx >= 0 ? `idx:${globalIdx}` : undefined}
 													onContextMenu={(e) => onContextMenu?.(e, thread)}
+													onMouseEnter={() => scheduleThreadPrefetch(thread, isActive)}
+													onMouseLeave={cancelThreadPrefetch}
 													className="group/thread relative mx-2 px-2 h-7 rounded-md flex items-center gap-2 transition-colors"
 													style={{ color: theme.colors.textMain }}
 												>
@@ -368,14 +395,15 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 														</span>
 													</button>
 
-													{/* Hover & focus-within trailing overlay: keeps title width stable and actions keyboard-reachable */}
+													{/* Hover & focus-within trailing overlay: keeps title width stable and actions keyboard-reachable.
+													    Only the actual action buttons receive pointer events so the non-interactive CLI badge never blocks clicking the thread. */}
 													<span
 														data-studio-thread-actions
-														className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 pl-2 opacity-0 pointer-events-none group-hover/thread:opacity-100 group-hover/thread:pointer-events-auto group-focus-within/thread:opacity-100 group-focus-within/thread:pointer-events-auto transition-opacity"
+														className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 pl-5 opacity-0 pointer-events-none group-hover/thread:opacity-100 group-focus-within/thread:opacity-100 transition-opacity"
 													>
 														<span
 															data-studio-thread-cli
-															className="text-2xs leading-none px-1.5 py-0.5 rounded"
+															className="text-2xs leading-none px-1.5 py-0.5 rounded pointer-events-none"
 															style={{
 																color: theme.colors.textDim,
 																backgroundColor: `${theme.colors.textMain}0f`,
@@ -389,7 +417,7 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 															onClick={() => promoteConversationToAgent(thread.id)}
 															title="Promote to long-lasting agent"
 															aria-label={`Promote ${thread.name} to agent`}
-															className="p-0.5 rounded transition-colors"
+															className="p-0.5 rounded transition-colors pointer-events-none group-hover/thread:pointer-events-auto group-focus-within/thread:pointer-events-auto"
 															style={{ color: theme.colors.textDim }}
 														>
 															<ArrowUpRight className="w-3 h-3" />
@@ -403,7 +431,7 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 															}}
 															title="Archive thread"
 															aria-label={`Archive thread ${thread.name}`}
-															className="p-0.5 rounded transition-colors"
+															className="p-0.5 rounded transition-colors pointer-events-none group-hover/thread:pointer-events-auto group-focus-within/thread:pointer-events-auto"
 															style={{ color: theme.colors.textDim }}
 														>
 															<Archive className="w-3 h-3" />

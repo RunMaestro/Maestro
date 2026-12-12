@@ -5,11 +5,15 @@ import type { Theme } from '../../types';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { useAnchoredMenuPosition } from '../../hooks/ui/useAnchoredMenuPosition';
+import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
+import { PhoneBottomSheet } from '../ui/PhoneBottomSheet';
 
 /** One header tool listed in the menu, named in words instead of by icon alone. */
 export interface StudioHeaderMoreItem {
 	id: string;
 	label: string;
+	/** Optional short subtitle shown on phone bottom sheet rows. */
+	description?: string;
 	icon: LucideIcon;
 	/** Formatted shortcut, shown at the row's right edge. */
 	hint?: string;
@@ -20,6 +24,8 @@ interface StudioHeaderMoreMenuProps {
 	theme: Theme;
 	/** Only the tools whose header button would have shown; never empty. */
 	items: StudioHeaderMoreItem[];
+	/** Optional subtitle shown in the phone bottom sheet header (e.g. session name). */
+	subtitle?: string;
 	/** Guided-tour anchor for the tool that now lives behind this button. */
 	dataTour?: string;
 }
@@ -114,7 +120,7 @@ function HeaderMorePopover({ theme, items, anchorRef, onClose }: HeaderMorePopov
 					type="button"
 					role="menuitem"
 					data-header-more-item={id}
-					className="w-full flex items-center gap-2.5 px-3 py-1.5 text-xs text-left outline-none hover:bg-white/10 focus:bg-white/10 transition-colors"
+					className="w-full flex items-center gap-2.5 px-3 py-1.5 text-xs text-left outline-none hover:bg-[var(--bg-hover-wash)] focus:bg-[var(--bg-hover-wash)] transition-colors"
 					style={{ color: theme.colors.textMain }}
 					onClick={() => {
 						onClose();
@@ -149,9 +155,11 @@ function HeaderMorePopover({ theme, items, anchorRef, onClose }: HeaderMorePopov
 export const StudioHeaderMoreMenu = memo(function StudioHeaderMoreMenu({
 	theme,
 	items,
+	subtitle,
 	dataTour,
 }: StudioHeaderMoreMenuProps) {
 	const [open, setOpen] = useState(false);
+	const isPhone = usePhoneLayout();
 	const btnRef = useRef<HTMLButtonElement>(null);
 	const close = useCallback(() => setOpen(false), []);
 	const toggle = useCallback(() => setOpen((wasOpen) => !wasOpen), []);
@@ -162,7 +170,7 @@ export const StudioHeaderMoreMenu = memo(function StudioHeaderMoreMenu({
 				ref={btnRef}
 				type="button"
 				onClick={toggle}
-				className="header-secondary-btn p-2 rounded hover:bg-white/5"
+				className="inline-flex items-center justify-center p-2 rounded hover:bg-[var(--bg-hover-wash)] shrink-0"
 				data-header-tool="more"
 				data-tour={dataTour}
 				title="More tools"
@@ -173,7 +181,47 @@ export const StudioHeaderMoreMenu = memo(function StudioHeaderMoreMenu({
 				<MoreHorizontal className="w-4 h-4" style={{ color: theme.colors.textDim }} />
 			</button>
 
-			{open && <HeaderMorePopover theme={theme} items={items} anchorRef={btnRef} onClose={close} />}
+			{open &&
+				(isPhone ? (
+					<PhoneBottomSheet
+						open={open}
+						onClose={close}
+						theme={theme}
+						ariaLabel="Agent Actions"
+						title="Agent Actions"
+						subtitle={subtitle}
+						scrimArmMs={0}
+						maxHeight="72dvh"
+						testId="studio-header-more-sheet"
+					>
+						<div className="px-3 py-2 flex flex-col gap-0.5" role="menu">
+							{items.map(({ id, label, description, icon: Icon, onSelect }) => (
+								<button
+									key={id}
+									type="button"
+									role="menuitem"
+									data-header-more-item={id}
+									className="w-full min-h-[50px] flex items-center gap-3 px-3 py-2 rounded-xl text-left outline-none active:bg-[var(--studio-active,var(--bg-hover-wash))] transition-colors"
+									style={{ color: theme.colors.textMain }}
+									onClick={() => {
+										close();
+										onSelect();
+									}}
+								>
+									<Icon className="w-4 h-4 shrink-0" style={{ color: theme.colors.textDim }} />
+									<div className="flex-1 min-w-0">
+										<div className="text-sm font-medium leading-snug truncate">{label}</div>
+										{description && (
+											<div className="text-xs opacity-65 truncate">{description}</div>
+										)}
+									</div>
+								</button>
+							))}
+						</div>
+					</PhoneBottomSheet>
+				) : (
+					<HeaderMorePopover theme={theme} items={items} anchorRef={btnRef} onClose={close} />
+				))}
 		</>
 	);
 });

@@ -96,6 +96,10 @@ import { useSessionRestoration } from './hooks/session/useSessionRestoration';
 import { useAppInitialization } from './hooks/ui/useAppInitialization';
 import { useSessionLifecycle } from './hooks/session/useSessionLifecycle';
 import { useSessionCrud } from './hooks/session/useSessionCrud';
+import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from './stores/ompWorkbenchStore';
+import { getHarnessWorkbenchCapabilities, type OmpSlashCommand } from '../shared/ompWorkbench';
+
+const EMPTY_WORKBENCH_COMMANDS: OmpSlashCommand[] = [];
 import { useWizardHandlers } from './hooks/wizard/useWizardHandlers';
 import { useInterruptHandler } from './hooks/agent/useInterruptHandler';
 import { useTourActions } from './hooks/ui/useTourActions';
@@ -411,7 +415,11 @@ function MaestroConsoleInner() {
 	const isMobileLandscape = useMobileLandscape();
 
 	// --- RESPONSIVE BREAKPOINT (drives drawer-mode sidebars on narrow viewports) ---
-	const { isNarrow: isNarrowViewport, isMdDown: isMdDownViewport } = useViewportBreakpoint();
+	const {
+		isNarrow: isNarrowViewport,
+		isRightDrawer: isMdDownViewport,
+		isPhone: isPhoneViewport,
+	} = useViewportBreakpoint();
 	// Auto-collapse / mutual-exclusion effects live further down, after
 	// leftSidebarOpen / rightPanelOpen are pulled from the UI store.
 
@@ -569,6 +577,21 @@ function MaestroConsoleInner() {
 		if (!encoreFeatures.concerto) getModalActions().setConcertoStageOpen(false);
 	}, [encoreFeatures.concerto]);
 
+	useEffect(() => {
+		if (!encoreFeatures.ompWorkbench) {
+			useOmpWorkbenchStore.getState().clearAll();
+			return;
+		}
+		const store = useOmpWorkbenchStore.getState();
+		void store.hydrate();
+		const unsubscribe = window.maestro?.ompWorkbench?.onEvent((event) => {
+			useOmpWorkbenchStore.getState().applyEvent(event);
+		});
+		return () => {
+			unsubscribe?.();
+		};
+	}, [encoreFeatures.ompWorkbench]);
+
 	// --- KEYBOARD SHORTCUT HELPERS ---
 	const { isShortcut, isTabShortcut, isPaneShortcut } = useKeyboardShortcutHelpers({
 		shortcuts,
@@ -679,16 +702,20 @@ function MaestroConsoleInner() {
 	const leftSidebarOpen = useUIStore((s) => s.leftSidebarOpen);
 	const rightPanelOpen = useUIStore((s) => s.rightPanelOpen);
 
-	// Auto-collapse both sidebars when the viewport is narrow (fresh load OR
-	// transition). MainPanel needs the full width. Users can still toggle
-	// either drawer open; on narrow widths opening one auto-closes the other
-	// (the mutual-exclusion effect right below).
+	// Auto-collapse sidebars on narrow/tablet viewports so MainPanel gets generous
+	// width: left collapses below 768px (or phone landscape); right floats as an
+	// overlay drawer below 1024px (xs, sm, md).
 	useEffect(() => {
-		if (isNarrowViewport) {
+		if (isNarrowViewport || isPhoneViewport) {
 			useUIStore.getState().setLeftSidebarOpen(false);
+		}
+	}, [isNarrowViewport, isPhoneViewport]);
+
+	useEffect(() => {
+		if (isMdDownViewport) {
 			useUIStore.getState().setRightPanelOpen(false);
 		}
-	}, [isNarrowViewport]);
+	}, [isMdDownViewport]);
 
 	// Mutual exclusion on narrow: opening one drawer closes the OTHER one.
 	// Track previous values so we react to the transition that just opened a
@@ -1946,6 +1973,28 @@ function MaestroConsoleInner() {
 		return () => registerMaestroBuiltinCommandHandlers(null);
 	}, [handleHistoryCommand, handleSkillsCommand]);
 
+	useEffect(() => {
+		if (!encoreFeatures.ompWorkbench || !activeSession?.toolType) return;
+		const toolType = activeSession.toolType;
+		const caps = getHarnessWorkbenchCapabilities(toolType);
+		if (!caps.liveCommands) return;
+		const store = useOmpWorkbenchStore.getState();
+		if (!store.commandsByProvider[toolType]?.length) {
+			void store.preloadCommands(toolType, activeSession.cwd);
+		}
+	}, [encoreFeatures.ompWorkbench, activeSession?.toolType, activeSession?.cwd]);
+
+	const activeOmpSlashCommands = useOmpWorkbenchStore((state) => {
+		if (!encoreFeatures.ompWorkbench || !activeSession?.toolType) return undefined;
+		const tabCommands = selectOmpRuntimeForTab(
+			state.sessions,
+			activeSession.id,
+			activeSession.activeTabId
+		)?.commands;
+		if (tabCommands && tabCommands.length > 0) return tabCommands;
+		return state.commandsByProvider[activeSession.toolType] ?? EMPTY_WORKBENCH_COMMANDS;
+	});
+
 	// Combine built-in slash commands with custom AI commands, bundled methodology
 	// commands, and agent-specific commands for autocomplete.
 	const allSlashCommands = useMemo(
@@ -1961,6 +2010,7 @@ function MaestroConsoleInner() {
 				],
 				agentCommands: activeSession?.agentCommands,
 				grokDiscovery: grokCommandDiscovery,
+				ompWorkbenchCommands: activeOmpSlashCommands,
 			}),
 		[
 			grokCommandDiscovery,
@@ -1971,6 +2021,7 @@ function MaestroConsoleInner() {
 			activeSession?.agentCommands,
 			activeSession?.toolType,
 			hasActiveSessionCapability,
+			activeOmpSlashCommands,
 		]
 	);
 
@@ -3995,13 +4046,18 @@ export default function MaestroConsole() {
 	useEffect(() => {
 		// Load prompts shortly after first paint so the 19 prompt IPC round-trips
 		// never contend with settings:getAll / sessions:getAll during splash boot.
-		const timer = setTimeout(() => {
-			void initializeRendererPrompts().catch((err) => {
-				captureException(err instanceof Error ? err : new Error(String(err)), {
-					extra: { context: 'MaestroConsole.initializeRendererPrompts' },
+		// Over the web-desktop bridge (5G/Tailscale), give the active thread extra
+		// breathing room before downloading wizard/groomer prompt templates.
+		const timer = setTimeout(
+			() => {
+				void initializeRendererPrompts().catch((err) => {
+					captureException(err instanceof Error ? err : new Error(String(err)), {
+						extra: { context: 'MaestroConsole.initializeRendererPrompts' },
+					});
 				});
-			});
-		}, 150);
+			},
+			isWebDesktop() ? 3000 : 150
+		);
 		return () => clearTimeout(timer);
 	}, []);
 

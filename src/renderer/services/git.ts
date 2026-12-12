@@ -15,6 +15,7 @@ import type {
 	GitStreamingOperation,
 } from '../../shared/gitUtils';
 import { createIpcMethod } from './ipcWrapper';
+import { withBridgeReadRecovery } from '../../shared/bridgeError';
 
 export interface GitStatus {
 	files: Array<{
@@ -138,11 +139,12 @@ export const gitService = {
 
 	async getReviewDiff(cwd: string, sshRemoteId?: string): Promise<GitDiff> {
 		return createIpcMethod({
-			call: async () => {
-				const result = await window.maestro.git.reviewDiff(cwd, sshRemoteId);
-				if (result.error) throw new Error(result.error);
-				return { diff: result.stdout };
-			},
+			call: async () =>
+				withBridgeReadRecovery(async () => {
+					const result = await window.maestro.git.reviewDiff(cwd, sshRemoteId);
+					if (result.error) throw new Error(result.error);
+					return { diff: result.stdout };
+				}),
 			errorContext: 'Git review diff',
 			rethrow: true,
 		});
@@ -182,18 +184,19 @@ export const gitService = {
 	 */
 	async getDiff(cwd: string, files?: string[], sshRemoteId?: string): Promise<GitDiff> {
 		return createIpcMethod({
-			call: async () => {
-				// If no files specified, get full diff
-				if (!files || files.length === 0) {
-					const result = await window.maestro.git.diff(cwd, undefined, sshRemoteId);
-					return { diff: result.stdout };
-				}
-				// Otherwise get diff for specific files
-				const results = await Promise.all(
-					files.map((file) => window.maestro.git.diff(cwd, file, sshRemoteId))
-				);
-				return { diff: results.map((result) => result.stdout).join('\n') };
-			},
+			call: async () =>
+				withBridgeReadRecovery(async () => {
+					// If no files specified, get full diff
+					if (!files || files.length === 0) {
+						const result = await window.maestro.git.diff(cwd, undefined, sshRemoteId);
+						return { diff: result.stdout };
+					}
+					// Otherwise get diff for specific files
+					const results = await Promise.all(
+						files.map((file) => window.maestro.git.diff(cwd, file, sshRemoteId))
+					);
+					return { diff: results.map((result) => result.stdout).join('\n') };
+				}),
 			errorContext: 'Git diff',
 			defaultValue: { diff: '' },
 		});

@@ -235,6 +235,109 @@ export function parseConversationSteps(
 	return out;
 }
 
+/** Read a single top-level summary row by conversation ID (indexed PK lookup). */
+export function readSummaryById(
+	conversationId: string,
+	home = antigravityHome()
+): SummaryRow | undefined {
+	if (!ANTIGRAVITY_CONVERSATION_ID.test(conversationId)) return undefined;
+	const db = openAntigravityDb(path.join(home, 'conversation_summaries.db'));
+	if (!db) return undefined;
+	try {
+		return db
+			.prepare(
+				`SELECT conversation_id, title, step_count, last_modified_time, workspace_uris
+				 FROM conversation_summaries WHERE conversation_id = ? AND parent_conversation_id = '' LIMIT 1`
+			)
+			.get(conversationId) as SummaryRow | undefined;
+	} catch (error) {
+		logger.debug(`Unreadable agy summary ${conversationId}: ${String(error)}`, LOG_CONTEXT);
+		return undefined;
+	} finally {
+		db.close();
+	}
+}
+
+/**
+ * Fast bounded tail reader for live sync & initial mobile load. Queries only the
+ * newest N steps via `ORDER BY idx DESC LIMIT ?` instead of protobuf-decoding
+ * thousands of historical steps synchronously on the main thread.
+ */
+export function readConversationTail(
+	conversationId: string,
+	limit: number,
+	home = antigravityHome()
+): { messages: SessionMessage[]; total: number; hasMore: boolean } | null {
+	const db = openAntigravityDb(antigravityConversationDbPath(conversationId, home));
+	if (!db) return null;
+	try {
+		// O(1) index count avoids scanning thousands of protobuf blobs on cold disk cache.
+		const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM steps').get() as
+			| { cnt?: number }
+			| undefined;
+		const totalSteps = Number(countRow?.cnt ?? 0) || 0;
+		if (totalSteps === 0) return { messages: [], total: 0, hasMore: false };
+
+		// Keep initial step scan bounded (max 720 steps) so cold reads stay fast;
+		// widen once if tool-only steps starved visible text replies.
+		let stepBudget = Math.min(totalSteps, Math.min(720, Math.max(limit * 3, 180)));
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const descRows = db
+				.prepare(
+					'SELECT idx, step_type, step_payload FROM steps WHERE step_type IN (?, ?, ?) ORDER BY idx DESC LIMIT ?'
+				)
+				.all(USER_STEP, MODEL_STEP, TOOL_STEP, stepBudget) as Array<{
+				idx: number;
+				step_type: number;
+				step_payload: Uint8Array | null;
+			}>;
+			descRows.reverse();
+			const parsed = parseConversationSteps(descRows);
+			const visibleCount = parsed.messages.filter((m) => m.content.trim().length > 0).length;
+			const reachedStart = descRows.length < stepBudget || descRows.length >= totalSteps;
+			if (visibleCount >= Math.min(limit, 16) || reachedStart || attempt === 1) {
+				const slice =
+					parsed.messages.length > limit
+						? parsed.messages.slice(parsed.messages.length - limit)
+						: parsed.messages;
+				// Cap oversized raw tool outputs inside bounded tail reads so multi-MB
+				// command dumps never bloat over-the-wire WebSocket transfers on mobile.
+				const compacted = slice.map((msg) => {
+					if (!Array.isArray(msg.toolUse) || msg.toolUse.length === 0) return msg;
+					let touched = false;
+					const toolUse = (msg.toolUse as ToolUseEntry[]).map((tu) => {
+						const out = tu.state?.output;
+						if (typeof out === 'string' && out.length > 2000) {
+							touched = true;
+							return {
+								...tu,
+								state: {
+									...tu.state,
+									output: `${out.slice(0, 2000)}\n... [truncated ${out.length - 2000} chars]`,
+								},
+							};
+						}
+						return tu;
+					});
+					return touched ? { ...msg, toolUse } : msg;
+				});
+				return {
+					messages: compacted,
+					total: Math.max(parsed.messages.length, totalSteps),
+					hasMore: !reachedStart || parsed.messages.length > compacted.length,
+				};
+			}
+			stepBudget = Math.min(totalSteps, Math.min(1440, stepBudget * 2));
+		}
+		return { messages: [], total: 0, hasMore: false };
+	} catch (error) {
+		logger.debug(`Unreadable agy tail ${conversationId}: ${String(error)}`, LOG_CONTEXT);
+		return null;
+	} finally {
+		db.close();
+	}
+}
+
 /** Read a conversation's steps, or null if its store cannot be opened. */
 export function readConversation(
 	conversationId: string,
@@ -396,16 +499,23 @@ export class AntigravitySessionStorage extends BaseSessionStorage {
 		return cwd ? [cwd] : [];
 	}
 
-	/** The summary row for one conversation, when it belongs to the project. */
+	/** The summary row for one conversation, when it belongs to the project
+	 *  (or a git worktree inside that project, or has no indexed workspace yet). */
 	private async summaryForProject(
 		projectPath: string,
 		conversationId: string
 	): Promise<SummaryRow | undefined> {
 		if (!ANTIGRAVITY_CONVERSATION_ID.test(conversationId)) return undefined;
-		const row = readSummaries().find((candidate) => candidate.conversation_id === conversationId);
+		const row = readSummaryById(conversationId);
 		if (!row) return undefined;
 		const workspaces = await this.rowWorkspaces(row, readLastConversationFolders());
-		return workspaces.some((workspace) => matchesProject(workspace, projectPath)) ? row : undefined;
+		if (workspaces.length === 0) return row;
+		const matches = workspaces.some(
+			(workspace) =>
+				matchesProject(workspace, projectPath) ||
+				(projectPath.toLowerCase().includes('.worktrees') && matchesProject(projectPath, workspace))
+		);
+		return matches ? row : undefined;
 	}
 
 	async listSessions(
@@ -487,10 +597,16 @@ export class AntigravitySessionStorage extends BaseSessionStorage {
 		options?: SessionReadOptions,
 		sshConfig?: SshRemoteConfig
 	): Promise<SessionMessagesResult> {
-		const parsed =
-			!sshConfig && (await this.summaryForProject(projectPath, sessionId))
-				? readConversation(sessionId)
-				: null;
+		if (sshConfig || !(await this.summaryForProject(projectPath, sessionId))) {
+			return { messages: [], total: 0, hasMore: false };
+		}
+		const offset = options?.offset ?? 0;
+		const limit = options?.limit;
+		if (offset === 0 && typeof limit === 'number' && limit > 0) {
+			const tail = readConversationTail(sessionId, limit);
+			if (tail) return tail;
+		}
+		const parsed = readConversation(sessionId);
 		if (!parsed) return { messages: [], total: 0, hasMore: false };
 		return BaseSessionStorage.applyMessagePagination(parsed.messages, options);
 	}

@@ -9,6 +9,7 @@ import {
 	selectHostFolder,
 	selectHostSaveFile,
 } from '../../../web-desktop/remote-file-dialog';
+import { BridgeTransportError, WEB_BRIDGE_STATE_EVENT } from '../../../shared/bridgeError';
 
 // This fixture deliberately speaks Windows paths even when the test runner does not.
 async function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
@@ -103,5 +104,48 @@ describe('host folder picker', () => {
 		fireEvent.click(screen.getByRole('button', { name: 'Go' }));
 		expect(await screen.findByRole('alert')).toHaveTextContent('not found');
 		expect(screen.getByRole('button', { name: 'Select this host directory' })).toBeDisabled();
+	});
+
+	it('auto-recovers silently when fs:directoryInfo drops during a mobile bridge disconnect', async () => {
+		const win = window as unknown as Record<string, unknown>;
+		let dirInfoAttempts = 0;
+		const flakyInvoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
+			if (channel === 'fs:directoryInfo') {
+				dirInfoAttempts++;
+				if (dirInfoAttempts === 1) {
+					win.__MAESTRO_BRIDGE_STATE__ = 'reconnecting';
+					throw new BridgeTransportError(
+						'bridge disconnected: connection lost before response to fs:directoryInfo',
+						'BRIDGE_DISCONNECTED',
+						'read-only',
+						'fs:directoryInfo'
+					);
+				}
+			}
+			return invoke(channel, ...args);
+		};
+
+		try {
+			mount();
+			act(() => {
+				void selectHostFolder(flakyInvoke);
+			});
+
+			expect(await screen.findByRole('status')).toHaveTextContent('Reconnecting to host...');
+			expect(screen.queryByRole('alert')).toBeNull();
+
+			act(() => {
+				win.__MAESTRO_BRIDGE_STATE__ = 'connected';
+				window.dispatchEvent(
+					new CustomEvent(WEB_BRIDGE_STATE_EVENT, { detail: { state: 'connected' } })
+				);
+			});
+
+			expect(await screen.findByRole('button', { name: 'project' })).toBeInTheDocument();
+			expect(screen.queryByRole('alert')).toBeNull();
+			expect(dirInfoAttempts).toBe(2);
+		} finally {
+			delete win.__MAESTRO_BRIDGE_STATE__;
+		}
 	});
 });

@@ -17,6 +17,13 @@ import type { DirectoryEntry } from '../../../shared/types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { getParentDir } from '../../../shared/formatters';
 import { ipcErrorMessage } from '../../../shared/serializeError';
+import {
+	formatUserFacingBridgeError,
+	isBridgeRecoverableReadError,
+	isBridgeTransportReady,
+	WEB_BRIDGE_STATE_EVENT,
+	withBridgeReadRecovery,
+} from '../../../shared/bridgeError';
 import { useListNavigation } from '../../hooks/keyboard/useListNavigation';
 import { useScrollIntoView } from '../../hooks/ui/useScrollIntoView';
 import { isImeComposing } from '../../utils/ime';
@@ -66,23 +73,41 @@ export function PathPickerModal({ theme, request, onSettle }: PathPickerModalPro
 	const [entries, setEntries] = useState<DirectoryEntry[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
+	const [waitingForReconnect, setWaitingForReconnect] = useState(false);
 	const listRef = useRef<HTMLDivElement>(null);
 	const loadSeq = useRef(0);
+	const loadAbortRef = useRef<AbortController | null>(null);
+	const lastPathRef = useRef(startPath);
 
 	const load = useCallback(
 		async (path: string) => {
+			loadAbortRef.current?.abort();
+			const controller = new AbortController();
+			loadAbortRef.current = controller;
+			lastPathRef.current = path;
 			const seq = ++loadSeq.current;
 			setLoading(true);
+			setWaitingForReconnect(false);
 			setError(null);
 			try {
-				const listed = await window.maestro.fs.readDir(path, sshRemoteId);
+				const listed = await withBridgeReadRecovery(
+					() => window.maestro.fs.readDir(path, sshRemoteId),
+					{ signal: controller.signal }
+				);
 				if (seq !== loadSeq.current) return;
 				setCurrentPath(path);
 				setPathDraft(path);
 				setEntries(listed);
+				setWaitingForReconnect(false);
 			} catch (err) {
 				if (seq !== loadSeq.current) return;
-				setError(`Could not open ${path}: ${ipcErrorMessage(err, 'folder not found')}`);
+				const recoverable = isBridgeRecoverableReadError(err);
+				setWaitingForReconnect(recoverable);
+				setError(
+					recoverable
+						? formatUserFacingBridgeError(err, 'Connection interrupted.')
+						: `Could not open ${path}: ${ipcErrorMessage(err, 'folder not found')}`
+				);
 			} finally {
 				if (seq === loadSeq.current) setLoading(false);
 			}
@@ -92,7 +117,25 @@ export function PathPickerModal({ theme, request, onSettle }: PathPickerModalPro
 
 	useEffect(() => {
 		void load(startPath);
+		return () => {
+			loadAbortRef.current?.abort();
+		};
 	}, [load, startPath]);
+
+	useEffect(() => {
+		if (!waitingForReconnect) return;
+		if (isBridgeTransportReady()) {
+			void load(lastPathRef.current);
+			return;
+		}
+		const onBridgeState = () => {
+			if (isBridgeTransportReady()) {
+				void load(lastPathRef.current);
+			}
+		};
+		window.addEventListener(WEB_BRIDGE_STATE_EVENT, onBridgeState);
+		return () => window.removeEventListener(WEB_BRIDGE_STATE_EVENT, onBridgeState);
+	}, [waitingForReconnect, load]);
 
 	const rows = useMemo(() => {
 		const visible = entries.filter(

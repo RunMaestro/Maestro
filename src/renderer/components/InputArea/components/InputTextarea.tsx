@@ -17,6 +17,7 @@ import { selectActiveSession, useSessionStore } from '../../../stores/sessionSto
 import { isConversationSession } from '../../../utils/studioThreads';
 import { buildKnownMentionNameSet } from '../../../hooks/input/useAgentMentionCompletion';
 import { useFixedPitchFont } from '../../../hooks/ui/useFixedPitchFont';
+import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
 import { ComposerTextarea } from '../../ChatComposer';
 
 interface InputTextareaProps {
@@ -81,6 +82,7 @@ export const InputTextarea = memo(function InputTextarea({
 	// commands) the textarea behaves exactly as before: opaque text, no overlay.
 	const overlayEnabled = !isTerminalMode;
 	const studio = useSettingsStore(selectStudioEnabled);
+	const isPhone = usePhoneLayout();
 	// While the active tab works, Enter queues the message instead of sending it,
 	// so the Studio placeholder says so. With Studio off (or in terminal mode) the
 	// selector returns false at once, so Classic never re-renders on streaming.
@@ -150,11 +152,16 @@ export const InputTextarea = memo(function InputTextarea({
 								? 'Run shell command... (! for AI Command, Esc for the agent)'
 								: studio
 									? activeTabBusy
-										? `${studioSubject} is working. Your message will be queued`
-										: `Ask ${studioSubject} anything, or type / for commands`
+										? isPhone
+											? `Queue for ${studioSubject}...`
+											: `${studioSubject} is working. Your message will be queued`
+										: isPhone
+											? `Ask ${studioSubject}...`
+											: `Ask ${studioSubject} anything, or type / for commands`
 									: `Talking to ${agentName} powered by ${getProviderDisplayName(toolType)}`
 			}
 			spellCheck={spellCheckEnabled}
+			rows={isPhone ? 1 : 2}
 			knownMentionNames={knownMentionNames}
 			mentionChips={overlayEnabled}
 			prefix={

@@ -7,6 +7,7 @@ import { updateSessionWith } from '../../stores/sessionStore';
 import { subscribeToActivity } from '../../utils/activityBus';
 import { captureException } from '../../utils/sentry';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { isPhoneLayout } from '../ui/useViewportBreakpoint';
 
 /**
  * Extended git status data for a session.
@@ -339,7 +340,11 @@ export function useGitStatusPolling(
 	// which means nothing else stops it from overlapping itself on a slow
 	// folder. One at a time, the same rule `runPoll` applies to the main poll.
 	const transitionCheckInFlightRef = useRef(false);
-	const lastBackgroundTransitionCheckRef = useRef(0);
+	// On web-desktop / Maestro Lite, avoid flooding cold boot with background
+	// git:isRepo (including SSH remotes) and 30+ inactive git:status polls;
+	// poll the active session immediately and sweep inactive repos periodically.
+	const lastBackgroundTransitionCheckRef = useRef(isWebDesktop() ? Date.now() : 0);
+	const lastBackgroundGitPollRef = useRef(isWebDesktop() ? Date.now() : 0);
 
 	// Poll git status for all Git sessions
 	const pollGitStatusOnce = useCallback(async () => {
@@ -405,7 +410,16 @@ export function useGitStatusPolling(
 				return p;
 			};
 
-			const orderedSessions = [...gitSessions].sort((a, b) =>
+			const now = Date.now();
+			const pollAllBackgroundGit =
+				!isWebDesktop() || (!isPhoneLayout() && now - lastBackgroundGitPollRef.current >= 60_000);
+			if (isWebDesktop() && pollAllBackgroundGit) {
+				lastBackgroundGitPollRef.current = now;
+			}
+			const sessionsToPoll = pollAllBackgroundGit
+				? gitSessions
+				: gitSessions.filter((s) => s.id === currentActiveSessionId);
+			const orderedSessions = [...sessionsToPoll].sort((a, b) =>
 				a.id === currentActiveSessionId ? -1 : b.id === currentActiveSessionId ? 1 : 0
 			);
 			const results: Array<PollResult | null> = new Array(orderedSessions.length).fill(null);
@@ -441,6 +455,31 @@ export function useGitStatusPolling(
 							totalAdditions: 0,
 							totalDeletions: 0,
 							modifiedCount: 0,
+							lastUpdated: Date.now(),
+						};
+						return [session.id, statusData, queryKey] as const;
+					}
+
+					// On phone web-desktop, Studio hides the header git-status file-list widget.
+					// Fetch only lightweight `git:info` (branch/ahead/behind) instead of shipping
+					// 50KB+ `git:status` + `git:numstat` file lists on every thread tap.
+					if (isWebDesktop() && isPhoneLayout()) {
+						const gitInfo = await window.maestro.git.info(cwd, sshRemoteId);
+						if (gitInfo.timedOut) {
+							return keepPrevious(session.id, queryKey);
+						}
+						const prevEntry = lastGoodRef.current.get(session.id);
+						const prevData = prevEntry?.queryKey === queryKey ? prevEntry.data : undefined;
+						const statusData: GitStatusData = {
+							fileCount: prevData?.fileCount ?? 0,
+							branch: gitInfo.branch,
+							remote: gitInfo.remote,
+							behind: gitInfo.behind,
+							ahead: gitInfo.ahead,
+							fileChanges: prevData?.fileChanges ?? [],
+							totalAdditions: prevData?.totalAdditions ?? 0,
+							totalDeletions: prevData?.totalDeletions ?? 0,
+							modifiedCount: prevData?.modifiedCount ?? 0,
 							lastUpdated: Date.now(),
 						};
 						return [session.id, statusData, queryKey] as const;
@@ -553,8 +592,17 @@ export function useGitStatusPolling(
 			// A disconnect can settle IPC wrappers with placeholders. Keep the last
 			// authoritative status until the post-recovery poll has real answers.
 			if (!isBridgeTransportReady()) return;
+			const validGitIds = new Set(gitSessions.map((s) => s.id));
 			const newStatusMap = new Map<string, GitStatusData>();
 			const newLastGood = new Map<string, { queryKey: string; data: GitStatusData }>();
+			if (!pollAllBackgroundGit) {
+				for (const [sessionId, entry] of lastGoodRef.current) {
+					if (validGitIds.has(sessionId)) {
+						newStatusMap.set(sessionId, entry.data);
+						newLastGood.set(sessionId, entry);
+					}
+				}
+			}
 			for (const result of results) {
 				if (result) {
 					const [sessionId, data, queryKey] = result;

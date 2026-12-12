@@ -450,13 +450,25 @@ describe('sparse delta pairs and remote diff detection', () => {
 		expect(buildSparseSessionDeltaPair(prev, { ...prev })).toBeNull();
 	});
 
-	it('ignores client-local fields and deferredContent in hasRemotePersistedDiff', () => {
+	it('ignores client-local fields, live fields, and tab scroll/draft changes in hasRemotePersistedDiff', () => {
 		const base = {
 			id: 's1',
 			name: 'Agent',
 			activeTabId: 't1',
 			inputMode: 'ai',
 			terminalDraftInput: '',
+			agentErrorPaused: false,
+			aiTabs: [
+				{
+					id: 't1',
+					name: 'Tab 1',
+					scrollTop: 1200,
+					isAtBottom: true,
+					hasUnread: false,
+					inputValue: '',
+				},
+			],
+			terminalTabs: [{ id: 'term1', ptyInitialized: false }],
 			deferredContent: { tabIds: ['t1'], commands: true },
 		};
 		expect(
@@ -466,11 +478,32 @@ describe('sparse delta pairs and remote diff detection', () => {
 					activeTabId: 't2',
 					inputMode: 'terminal',
 					terminalDraftInput: 'ls',
+					agentErrorPaused: undefined,
+					aiTabs: [
+						{
+							id: 't1',
+							name: 'Tab 1',
+							scrollTop: 20845,
+							isAtBottom: false,
+							hasUnread: true,
+							inputValue: 'typing draft',
+						},
+					],
+					terminalTabs: [{ id: 'term1', ptyInitialized: undefined }],
 					deferredContent: undefined,
 				},
 				base
 			)
 		).toBe(false);
 		expect(hasRemotePersistedDiff({ ...base, name: 'Renamed' }, base)).toBe(true);
+		expect(
+			hasRemotePersistedDiff(
+				{
+					...base,
+					aiTabs: [{ ...base.aiTabs[0], name: 'Renamed Tab' }],
+				},
+				base
+			)
+		).toBe(true);
 	});
 });

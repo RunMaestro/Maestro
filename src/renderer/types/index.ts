@@ -2179,6 +2179,10 @@ export interface EncoreFeatureFlags {
 	// quiet Left Bar, centered transcript, floating composer. Presentation only.
 	// Off by default. Optional so older fixtures and persisted settings remain valid.
 	studio?: boolean;
+	// OMP Workbench - experimental power-user harness integration (persistent warm OMP RPC,
+	// non-destructive abort, live jobs drawer, editable todos, lean wrapper, delete safety,
+	// scratchpad threads, and >100 MB transcript streaming). Off by default.
+	ompWorkbench?: boolean;
 }
 
 // Director's Notes settings for synopsis generation

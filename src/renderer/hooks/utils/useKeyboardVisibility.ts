@@ -61,10 +61,13 @@ export function useKeyboardVisibility(): UseKeyboardVisibilityReturn {
 		const viewport = window.visualViewport;
 		if (!viewport) return;
 
-		// windowHeight - viewportHeight - offsetTop = space taken by the keyboard.
+		// Measure height consumed by the on-screen keyboard directly from
+		// innerHeight - visualViewport.height (without subtracting offsetTop,
+		// because iOS pans visualViewport.offsetTop on input focus while the
+		// keyboard is still open, which otherwise drops offset below threshold).
 		const windowHeight = window.innerHeight;
 		const viewportHeight = viewport.height;
-		const offset = windowHeight - viewportHeight - viewport.offsetTop;
+		const offset = Math.max(0, windowHeight - viewportHeight);
 
 		// Only flag as visible past the threshold so small viewport jitters
 		// (URL-bar collapse, etc.) don't read as a keyboard.

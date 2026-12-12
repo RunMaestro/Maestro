@@ -18,6 +18,7 @@ import {
 	WrapText,
 	Trash2,
 	MoreHorizontal,
+	X,
 } from 'lucide-react';
 import type { FilePreviewToolbarVisibility } from '../../stores/settingsStore';
 import { Spinner } from '../ui/Spinner';
@@ -104,6 +105,8 @@ interface FilePreviewHeaderProps {
 	/** Bring back the path + stats rows after scrolling hid them. Fired by a
 	 *  click on the header row (outside its buttons) while they are hidden. */
 	onRevealDetails?: () => void;
+	/** Close the file preview and return to the chat transcript. */
+	onClose?: () => void;
 }
 
 export const FilePreviewHeader = React.memo(function FilePreviewHeader({
@@ -158,6 +161,7 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 	toolbarVisibility,
 	onDelete,
 	onRevealDetails,
+	onClose,
 }: FilePreviewHeaderProps) {
 	const [showBackPopup, setShowBackPopup] = useState(false);
 	const [showForwardPopup, setShowForwardPopup] = useState(false);
@@ -475,21 +479,39 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 									</button>
 								</HoverTooltip>
 							)}
-						{phone
-							? hasSheetContent && (
+						{phone ? (
+							<>
+								{hasSheetContent && (
 									<button
 										onClick={() => setActionsSheetOpen(true)}
-										className={headerBtnClass}
+										className={`${headerBtnClass} min-w-[36px] min-h-[36px] flex items-center justify-center`}
 										style={{ color: theme.colors.textDim }}
 										aria-haspopup="dialog"
 										aria-expanded={actionsSheetOpen}
 										aria-label="File actions"
+										title="File actions"
 										data-testid="file-preview-actions-button"
 									>
 										<MoreHorizontal className={headerIconClass} />
 									</button>
-								)
-							: actions.map((action) => {
+								)}
+								{onClose && (
+									<button
+										type="button"
+										onClick={onClose}
+										className={`${headerBtnClass} min-w-[36px] min-h-[36px] flex items-center justify-center`}
+										style={{ color: theme.colors.textDim }}
+										aria-label="Close file preview"
+										title="Close preview"
+										data-testid="file-preview-close-button"
+									>
+										<X className={headerIconClass} />
+									</button>
+								)}
+							</>
+						) : (
+							<>
+								{actions.map((action) => {
 									if (action.kind === 'tier') {
 										return (
 											<PreviewTierChip
@@ -505,6 +527,7 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 										);
 									}
 									const Icon = action.icon;
+									const isDelete = action.key === 'delete';
 									return (
 										<HoverTooltip
 											key={action.key}
@@ -514,10 +537,12 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 										>
 											<button
 												onClick={action.onClick}
-												className={headerBtnClass}
+												className={`${headerBtnClass}${isDelete ? ' hover:text-red-400' : ''}`}
 												style={{
 													color: action.active ? theme.colors.accent : theme.colors.textDim,
 												}}
+												aria-label={action.label}
+												title={action.label}
 												data-testid={action.testId}
 											>
 												<Icon className={headerIconClass} />
@@ -525,6 +550,30 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 										</HoverTooltip>
 									);
 								})}
+								{onClose && (
+									<>
+										<span
+											className="w-px h-4 mx-0.5 shrink-0 opacity-40"
+											style={{ backgroundColor: theme.colors.border }}
+											aria-hidden="true"
+										/>
+										<HoverTooltip theme={theme} label="Close preview" shortcut={['Escape']}>
+											<button
+												type="button"
+												onClick={onClose}
+												className={headerBtnClass}
+												style={{ color: theme.colors.textDim }}
+												aria-label="Close file preview"
+												title="Close preview (Esc)"
+												data-testid="file-preview-close-button"
+											>
+												<X className={headerIconClass} />
+											</button>
+										</HoverTooltip>
+									</>
+								)}
+							</>
+						)}
 					</div>
 				</div>
 				{showPath && !phone && (

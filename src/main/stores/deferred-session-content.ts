@@ -111,10 +111,14 @@ export function projectWebSession(session: StoredSession): StoredSession {
 		createdAt = earliest === Infinity ? Date.now() : earliest;
 	}
 	// Closed-tab stacks belong to each client: a browser keeps its own in memory
-	// and never sees or writes the host's.
+	// and never sees or writes the host's. Cached gitBranches/gitTags can add
+	// 300KB+ to bootstrap across dozens of repos and are fetched on demand.
 	const {
 		closedTabHistory: _closedTabHistory,
 		unifiedClosedTabHistory: _unifiedClosedTabHistory,
+		gitBranches: _gitBranches,
+		gitTags: _gitTags,
+		gitRefsCacheTime: _gitRefsCacheTime,
 		...withoutClosedTabs
 	} = projected;
 	return {
@@ -187,6 +191,17 @@ export function keepHostTabLogs(
 		const seen = new Map(
 			((baseline && findStoredAiTab(baseline, tab.id)?.logs) ?? []).map((log) => [log.id, log])
 		);
+		// Allow a browser to persist initial transcript hydration for a bound
+		// external CLI session whose host copy is still empty (e.g. imported before
+		// history hydration or refreshed on mobile).
+		if (
+			hostLogs.length === 0 &&
+			seen.size === 0 &&
+			Boolean((tab as { agentSessionId?: string | null }).agentSessionId) &&
+			(tab.logs?.length ?? 0) > 0
+		) {
+			return tab;
+		}
 		const held = new Set(hostLogs.map((log) => log.id));
 		// Not hostLogs[0]: a transcript a stale phone already scrambled is out of order.
 		const oldest = hostLogs.length ? Math.min(...hostLogs.map((log) => log.timestamp ?? 0)) : 0;
@@ -278,6 +293,15 @@ export function mergeDeferredSessionContent(
 			(command: string) => command,
 			MAX_PERSISTED_AI_COMMAND_HISTORY
 		);
+	}
+	if (!incoming.gitBranches && stored.gitBranches) {
+		complete.gitBranches = stored.gitBranches;
+	}
+	if (!incoming.gitTags && stored.gitTags) {
+		complete.gitTags = stored.gitTags;
+	}
+	if (!incoming.gitRefsCacheTime && stored.gitRefsCacheTime) {
+		complete.gitRefsCacheTime = stored.gitRefsCacheTime;
 	}
 	return complete;
 }

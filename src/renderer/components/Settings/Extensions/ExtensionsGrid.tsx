@@ -24,6 +24,7 @@ import {
 	KeyRound,
 	Gauge,
 	PanelsTopLeft,
+	Cpu,
 	ShieldCheck,
 	ShieldAlert,
 	ShieldX,
@@ -69,6 +70,7 @@ const BUILTIN_ICONS: Record<string, LucideIcon> = {
 	maestroRun: KeyRound,
 	throughputGauge: Gauge,
 	studio: PanelsTopLeft,
+	ompWorkbench: Cpu,
 };
 
 const TRUST_META: Record<

@@ -16,6 +16,7 @@ import {
 	Skull,
 	AlertTriangle,
 	Play,
+	X,
 	XCircle,
 	Square,
 	Brain,
@@ -43,7 +44,8 @@ import { ConfirmModal } from './ConfirmModal';
 import { useResizablePanel } from '../hooks/ui/useResizablePanel';
 import { useAutoRunAutoFollow } from '../hooks/batch/useAutoRunAutoFollow';
 import { useUIStore } from '../stores/uiStore';
-import { useSettingsStore } from '../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
+import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { useFileExplorerStore } from '../stores/fileExplorerStore';
 import { useBatchStore } from '../stores/batchStore';
 import { useThoughtStreamStore, selectActivityCount } from '../stores/thoughtStreamStore';
@@ -499,6 +501,9 @@ export const RightPanel = memo(
 			pendingAutoRunFocusRef.current = false;
 		}, [activeRightTab, rightPanelOpen, activeFocus]);
 
+		const studio = useSettingsStore(selectStudioEnabled);
+		const isPhone = usePhoneLayout();
+
 		if (!session || !ownsActiveSession) return null;
 
 		// Shared props for AutoRun and AutoRunExpandedModal to avoid duplication
@@ -645,17 +650,28 @@ export const RightPanel = memo(
 
 					<PluginUiItemsSlot surface="rightPanelTab" className="px-1 shrink-0" />
 
-					<button
-						onClick={() => setRightPanelOpen(!rightPanelOpen)}
-						className="flex items-center justify-center p-2 rounded hover:bg-white/5 transition-colors w-12 shrink-0"
-						title={`${rightPanelOpen ? 'Collapse' : 'Expand'} Right Panel (${formatShortcutKeys(shortcuts.toggleRightPanel.keys)})`}
-					>
-						{rightPanelOpen ? (
-							<PanelRightClose className="w-4 h-4 opacity-50" />
-						) : (
-							<PanelRightOpen className="w-4 h-4 opacity-50" />
-						)}
-					</button>
+					{(!studio || isPhone) && (
+						<button
+							onClick={() => setRightPanelOpen(!rightPanelOpen)}
+							className="flex items-center justify-center p-2 rounded hover:bg-white/5 transition-colors w-11 h-11 shrink-0"
+							aria-label={
+								isPhone ? 'Close panel' : `${rightPanelOpen ? 'Collapse' : 'Expand'} Right Panel`
+							}
+							title={
+								isPhone
+									? 'Close panel'
+									: `${rightPanelOpen ? 'Collapse' : 'Expand'} Right Panel (${formatShortcutKeys(shortcuts.toggleRightPanel.keys)})`
+							}
+						>
+							{studio && isPhone ? (
+								<X className="w-4 h-4 opacity-70" />
+							) : rightPanelOpen ? (
+								<PanelRightClose className="w-4 h-4 opacity-50" />
+							) : (
+								<PanelRightOpen className="w-4 h-4 opacity-50" />
+							)}
+						</button>
+					)}
 				</div>
 
 				{/* Tab Content */}

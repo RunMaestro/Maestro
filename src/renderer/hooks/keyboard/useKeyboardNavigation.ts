@@ -828,7 +828,8 @@ export function useKeyboardNavigation(
 	const handleEscapeInMain = useCallback(
 		(e: KeyboardEvent): boolean => {
 			const focus = activeFocusRef.current;
-			if (focus !== 'main' || e.key !== 'Escape' || isImeComposing(e)) return false;
+			if (focus !== 'main' || e.key !== 'Escape' || e.defaultPrevented || isImeComposing(e))
+				return false;
 
 			if (document.activeElement === inputRef.current) {
 				e.preventDefault();

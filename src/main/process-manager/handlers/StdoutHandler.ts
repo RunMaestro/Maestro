@@ -37,6 +37,124 @@ import type { ManagedProcess, UsageStats, AgentError } from '../types';
 import type { DataBufferManager } from './DataBufferManager';
 import type { ParsedEvent } from '../../parsers/agent-output-parser';
 import { parseSteeringResult } from '../../../shared/chatSteering';
+import { ompWorkbenchRuntime } from '../../omp-workbench/OmpWorkbenchRuntime';
+import { warmAcpSessionManager } from '../spawners/WarmAcpSessionManager';
+
+function observeUniversalWorkbenchTool(
+	managedProcess: ManagedProcess,
+	sessionId: string,
+	toolName: string,
+	toolCallId: string | undefined,
+	state: unknown
+): void {
+	const provider = managedProcess.toolType;
+	// Warm RPC (`omp`, `pi`) and warm ACP sessions report richer native events directly.
+	if (provider === 'omp' || provider === 'pi') return;
+	if (warmAcpSessionManager.getLeaseBySessionOrTab(sessionId, managedProcess.tabId)) return;
+	if (!toolCallId || !toolName) return;
+
+	const stateObj = (state && typeof state === 'object' ? state : {}) as Record<string, unknown>;
+	const rawStatus = typeof stateObj.status === 'string' ? stateObj.status : 'running';
+	const status =
+		rawStatus === 'completed' || rawStatus === 'done'
+			? ('completed' as const)
+			: rawStatus === 'failed' || rawStatus === 'error'
+				? ('failed' as const)
+				: rawStatus === 'cancelled' || rawStatus === 'aborted'
+					? ('cancelled' as const)
+					: ('running' as const);
+	const now = Date.now();
+	const lower = toolName.toLowerCase();
+	const inputObj =
+		stateObj.input && typeof stateObj.input === 'object'
+			? (stateObj.input as Record<string, unknown>)
+			: undefined;
+
+	const outputTail =
+		typeof stateObj.output === 'string'
+			? stripAllAnsiCodes(stateObj.output).slice(-4_000)
+			: typeof stateObj.error === 'string'
+				? stripAllAnsiCodes(stateObj.error).slice(-4_000)
+				: '';
+
+	if (
+		lower === 'task' ||
+		lower === 'agent' ||
+		lower.includes('subagent') ||
+		lower.includes('delegate') ||
+		lower.includes('swarm')
+	) {
+		const label =
+			(typeof inputObj?.description === 'string' && inputObj.description) ||
+			(typeof inputObj?.subagent_type === 'string' && inputObj.subagent_type) ||
+			(typeof inputObj?.Role === 'string' && inputObj.Role) ||
+			toolName;
+		const model =
+			(typeof inputObj?.model === 'string' && inputObj.model) ||
+			(typeof inputObj?.Model === 'string' && inputObj.Model) ||
+			undefined;
+		ompWorkbenchRuntime.emit({
+			sessionId,
+			tabId: managedProcess.tabId,
+			provider,
+			kind: 'subagent',
+			timestamp: now,
+			subagent: {
+				id: toolCallId,
+				sessionId,
+				tabId: managedProcess.tabId,
+				label,
+				model,
+				status,
+				latestActivity:
+					outputTail ||
+					(typeof inputObj?.prompt === 'string' ? inputObj.prompt.slice(0, 120) : undefined),
+				startedAt: now,
+				...(status !== 'running' ? { endedAt: now } : {}),
+			},
+		});
+		return;
+	}
+
+	if (
+		lower === 'bash' ||
+		lower === 'shell' ||
+		lower === 'execute' ||
+		lower === 'eval' ||
+		lower.includes('command') ||
+		lower.includes('terminal')
+	) {
+		const command =
+			(typeof inputObj?.command === 'string' && inputObj.command) ||
+			(typeof inputObj?.CommandLine === 'string' && inputObj.CommandLine) ||
+			(typeof inputObj?.cmd === 'string' && inputObj.cmd) ||
+			undefined;
+		const label =
+			(typeof inputObj?.description === 'string' && inputObj.description) ||
+			command?.split('\n')[0]?.slice(0, 120) ||
+			toolName;
+		ompWorkbenchRuntime.emit({
+			sessionId,
+			tabId: managedProcess.tabId,
+			provider,
+			kind: 'job',
+			timestamp: now,
+			job: {
+				id: toolCallId,
+				sessionId,
+				tabId: managedProcess.tabId,
+				type: toolName,
+				label,
+				command,
+				cwd: managedProcess.cwd,
+				status,
+				startedAt: now,
+				...(status !== 'running' ? { endedAt: now } : {}),
+				outputTail,
+			},
+		});
+	}
+}
 
 interface StdoutHandlerDependencies {
 	processes: Map<string, ManagedProcess>;
@@ -1004,12 +1122,16 @@ export class StdoutHandler {
 			}
 		}
 
-		// Handle tool execution events (OpenCode, Codex)
+		// Handle tool execution events (OpenCode, Codex, OMP streaming updates)
 		if (event.type === 'tool_use' && event.toolName) {
 			const toolStatus = getToolStatus(event.toolState);
+			const hasStreamingOutput =
+				event.toolState &&
+				typeof event.toolState === 'object' &&
+				(event.toolState as { output?: unknown }).output !== undefined;
 			if (event.toolCallId && toolStatus === 'running') {
 				const emittedToolCallIds = getEmittedToolCallIds(managedProcess);
-				if (emittedToolCallIds.has(event.toolCallId)) {
+				if (emittedToolCallIds.has(event.toolCallId) && !hasStreamingOutput) {
 					return;
 				}
 				emittedToolCallIds.add(event.toolCallId);
@@ -1024,6 +1146,13 @@ export class StdoutHandler {
 				toolCallId: event.toolCallId,
 				parentToolUseId: subagentDisplayParentOf(event),
 			});
+			observeUniversalWorkbenchTool(
+				managedProcess,
+				sessionId,
+				event.toolName,
+				event.toolCallId,
+				event.toolState
+			);
 		}
 
 		// A reported child (Grok ACP lineage) is the tool entry its nested tools name as
@@ -1069,6 +1198,10 @@ export class StdoutHandler {
 					timestamp: Date.now(),
 					toolCallId: tool.id,
 					parentToolUseId: event.parentToolUseId,
+				});
+				observeUniversalWorkbenchTool(managedProcess, sessionId, tool.name, tool.id, {
+					status: 'running',
+					input: tool.input,
 				});
 			}
 		}

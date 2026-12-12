@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PhoneBottomSheet } from '../ui/PhoneBottomSheet';
 import { AgentModePill } from '../SessionList/AgentModePill';
 // Menu + Command are rc-only: the narrow-viewport sidebar opener and the Quick
 // Actions button, neither of which exists on main's header.
@@ -13,8 +14,17 @@ import {
 	Bookmark,
 	Brain,
 	Menu,
+	MessageSquare,
 	Command,
 	Pencil,
+	Layers,
+	Network,
+	Terminal,
+	Minimize2,
+	RotateCcw,
+	RefreshCw,
+	GitFork,
+	Download,
 } from 'lucide-react';
 import { Spinner } from '../ui/Spinner';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
@@ -27,7 +37,6 @@ import { NowPlayingIndicator } from '../MediaPlayback/NowPlayingIndicator';
 import { useUIStore } from '../../stores/uiStore';
 import { getModalActions, useModalStore } from '../../stores/modalStore';
 import { useViewportBreakpoint, usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
-import { isWebDesktop } from '../../utils/runtimeContext';
 import {
 	useContextTimelineStore,
 	CONTEXT_SURFACE_CLOSE_DELAY_MS,
@@ -67,6 +76,10 @@ import {
 	unarchiveConversation,
 } from '../../services/studioProviderSwitch';
 import { useSessionStore } from '../../stores/sessionStore';
+import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
+import { refreshTabFromExternalSession } from '../../services/ompSessionImporter';
+import { OmpStudioHeaderIndicators } from '../OmpWorkbench/OmpStudioHeaderIndicators';
+import { getHarnessWorkbenchCapabilities } from '../../../shared/ompWorkbench';
 
 /** Snapshot an element's viewport rect as plain numbers for the timeline anchor. */
 function rectOf(el: HTMLElement): TimelineAnchorRect {
@@ -123,6 +136,7 @@ export interface MainPanelHeaderProps {
 	onStopBatchRun?: (sessionId?: string) => void;
 	onOpenWorktreeConfig?: () => void;
 	hasCapability: (cap: keyof AgentCapabilities) => boolean;
+	onSummarizeAndContinue?: () => void;
 	/**
 	 * Studio's unified header: the tab strip rendered inside this row, between
 	 * the title group and the controls, instead of in a second row below.
@@ -154,6 +168,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	onStopBatchRun,
 	onOpenWorktreeConfig,
 	hasCapability,
+	onSummarizeAndContinue,
 	tabStrip,
 }: MainPanelHeaderProps) {
 	const shortcuts = useSettingsStore((s) => s.shortcuts);
@@ -164,6 +179,12 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	const leftSidebarHidden = useUIStore((s) => s.leftSidebarHidden);
 	const leftSidebarOpen = useUIStore((s) => s.leftSidebarOpen);
 	const studio = useSettingsStore(selectStudioEnabled);
+	const ompWorkbenchEnabled = useSettingsStore((s) => Boolean(s.encoreFeatures.ompWorkbench));
+	const ompWarm = useOmpWorkbenchStore((s) =>
+		ompWorkbenchEnabled
+			? Boolean(selectOmpRuntimeForTab(s.sessions, activeSession.id, activeTab?.id)?.warm)
+			: false
+	);
 	// Studio quiets the context readout until it crosses the user's own warning
 	// thresholds (the same ones App binds into getContextColor), so a mostly
 	// empty window does not read as a status signal in the title row.
@@ -180,14 +201,15 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 			: activeTabContextUsage >= contextWarningYellowThreshold
 				? 'warn'
 				: 'ok';
-	const { isXs, isNarrow } = useViewportBreakpoint();
+	const { isNarrow } = useViewportBreakpoint();
 	const isPhone = usePhoneLayout();
+	const [mobileContextSheetOpen, setMobileContextSheetOpen] = useState(false);
 	// On web-desktop phones the collapsed 64px strip is hidden entirely (see
 	// index.css), so the collapsed sidebar has no visible affordance to reopen
 	// it. Surface the inline hamburger in that case too - not just when the
 	// sidebar is fully hidden. On the Electron desktop app isWebDesktop() is
 	// false, so this reduces to the original leftSidebarHidden-only behavior.
-	const showSidebarOpener = leftSidebarHidden || (isWebDesktop() && isXs && !leftSidebarOpen);
+	const showSidebarOpener = leftSidebarHidden || (isPhone && !leftSidebarOpen);
 
 	// Claude Max plan usage (5-hour / weekly windows). Shown for any Claude
 	// Code session - the source account is always derivable from session env
@@ -413,6 +435,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 		studioMoreItems.push({
 			id: 'memory',
 			label: 'Memory Viewer',
+			description: 'Inspect project memory and notes',
 			icon: Brain,
 			hint: memoryViewerKeys,
 			onSelect: () => setMemoryViewerOpen(true),
@@ -422,6 +445,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 		studioMoreItems.push({
 			id: 'sessions',
 			label: 'Agent Sessions',
+			description: 'Browse and resume past sessions',
 			icon: List,
 			hint: agentSessionsKeys,
 			onSelect: openAgentSessions,
@@ -467,6 +491,111 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 			});
 		}
 	}
+	if (studio && ompWorkbenchEnabled) {
+		const caps = getHarnessWorkbenchCapabilities(activeSession.toolType);
+		const processKey = activeTab
+			? `${activeSession.id}-ai-${activeTab.id}`
+			: `${activeSession.id}-ai`;
+		// On desktop, always expose Workbench tools in header "...". On phone, include
+		// core Workbench actions when on Dashboard/non-chat views or when Agent Actions
+		// would otherwise be nearly empty (<= 1 item), so tools stay 1 tap away.
+		const includeMobileWorkbenchActions = isPhone && studioMoreItems.length <= 1;
+		if (!isPhone || includeMobileWorkbenchActions) {
+			if (caps.stackConfig || caps.liveModes || caps.liveConfigOptions) {
+				studioMoreItems.push({
+					id: 'omp-roles',
+					label: 'Roles, Modes & Agents',
+					description: isPhone ? 'Switch model roles and agent modes' : undefined,
+					icon: Layers,
+					hint:
+						!isPhone && shortcuts.ompStackSwitcher?.keys?.length
+							? formatShortcutKeys(shortcuts.ompStackSwitcher.keys)
+							: undefined,
+					onSelect: () => useOmpWorkbenchStore.getState().setStackPopoverOpen(true),
+				});
+			}
+			if (caps.sessionTree) {
+				studioMoreItems.push({
+					id: 'omp-tree',
+					label: 'Session Tree',
+					description: isPhone ? 'Inspect branches and fork turns' : undefined,
+					icon: Network,
+					hint:
+						!isPhone && shortcuts.ompSessionTree?.keys?.length
+							? formatShortcutKeys(shortcuts.ompSessionTree.keys)
+							: undefined,
+					onSelect: () => useOmpWorkbenchStore.getState().setTreeModalOpen(true),
+				});
+			}
+			studioMoreItems.push({
+				id: 'omp-bgjobs',
+				label: 'Background Jobs & Workers',
+				description: isPhone ? 'Inspect background jobs and workers' : undefined,
+				icon: Terminal,
+				hint:
+					!isPhone && shortcuts.ompBackgroundJobs?.keys?.length
+						? formatShortcutKeys(shortcuts.ompBackgroundJobs.keys)
+						: undefined,
+				onSelect: () => useOmpWorkbenchStore.getState().setBgJobsOpen(true, 'jobs'),
+			});
+			studioMoreItems.push({
+				id: 'omp-import-sessions',
+				label: 'Import Recent Sessions',
+				description: isPhone ? 'Bring recent CLI sessions into Threads' : undefined,
+				icon: Download,
+				onSelect: () => useOmpWorkbenchStore.getState().setImportSessionsOpen(true),
+			});
+		}
+		if (activeTab?.agentSessionId) {
+			studioMoreItems.push({
+				id: 'omp-refresh-session',
+				label: 'Refresh Session from Disk',
+				description: 'Sync new turns from the CLI session on disk',
+				icon: RefreshCw,
+				onSelect: () => {
+					void refreshTabFromExternalSession(activeSession.id, activeTab.id);
+				},
+			});
+		}
+		if (ompWarm && !isPhone) {
+			if (activeSession.toolType === 'omp' || activeSession.toolType === 'pi') {
+				studioMoreItems.push({
+					id: 'omp-compact',
+					label: 'Compact Warm Context',
+					icon: Minimize2,
+					onSelect: () => {
+						void useOmpWorkbenchStore.getState().compactSession(processKey, activeTab?.id);
+					},
+				});
+			}
+			if (caps.sessionFork && activeSession.toolType === 'antigravity') {
+				studioMoreItems.push({
+					id: 'omp-fork',
+					label: 'Fork Warm Session',
+					icon: GitFork,
+					onSelect: () => {
+						void useOmpWorkbenchStore.getState().forkTree(processKey, activeTab?.id);
+					},
+				});
+			}
+			studioMoreItems.push({
+				id: 'omp-reset-warm',
+				label: 'Reset Warm Session',
+				icon: RotateCcw,
+				onSelect: () => {
+					void useOmpWorkbenchStore.getState().resetWarmSession(activeTab?.id, activeSession.id);
+				},
+			});
+		}
+	}
+	if (studio && isPhone && !ompWorkbenchEnabled) {
+		studioMoreItems.push({
+			id: 'quick-actions',
+			label: 'Quick Actions',
+			icon: Command,
+			onSelect: () => getModalActions().setQuickActionOpen(true),
+		});
+	}
 	return (
 		<div
 			ref={headerRef}
@@ -510,7 +639,9 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 				<div className="flex items-center gap-2 text-sm font-medium min-w-0 overflow-hidden">
 					{/* Session name - hidden at narrow widths via CSS container query */}
 					{showAgentName && (
-						<span className="header-session-name truncate">{activeSession.name}</span>
+						<span className="header-session-name truncate min-w-[6rem] sm:max-w-[260px] xl:max-w-[360px]">
+							{activeSession.name}
+						</span>
 					)}
 					{activeSession.bookmarked && (
 						<Bookmark
@@ -521,44 +652,56 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 						/>
 					)}
 					{/* The mode pill, the same one the Left Bar row draws: `LOCAL`, `REMOTE`, or `HOSTED`.
-					    It is the only mark that differs between the three; hover it for what that means. */}
-					<AgentModePill theme={theme} session={activeSession} />
+					    On phone Studio, omit the default `LOCAL` stamp so the thread title has room to
+					    breathe, while keeping `REMOTE` and `HOSTED` visible. */}
+					{(!studio ||
+						!isPhone ||
+						Boolean(activeSession.liftedTo) ||
+						Boolean(activeSession.sessionSshRemoteConfig?.enabled)) && (
+						<AgentModePill theme={theme} session={activeSession} />
+					)}
 					{/* min-w-0 (not shrink-0) so the pills inside can give up width when the
-					    header runs out of room. A hard cap truncates a name that had space to
-					    spare; letting flex do the clamping means the text is only ever cut when
-					    something else genuinely needs the pixels. */}
-					<div
-						ref={gitPillRef}
-						className="header-git-pill relative min-w-0 flex items-center gap-2"
-						{...gitPillHoverHandlers}
-					>
-						{/* The branch pill, drawn the same for a git repo in every mode. A non-git agent has
-						    none: where it runs is the mode pill's job, not this one's. */}
-						{activeSession.isGitRepo && (
-							<button
-								className="flex items-center gap-1.5 text-xs px-2 py-0.5 rounded-full border min-w-0 cursor-pointer outline-none border-orange-500/30 text-orange-500 bg-orange-500/10 hover:bg-orange-500/20"
-								onClick={handleGitPillClick}
-								title={gitInfo?.branch || undefined}
-								aria-haspopup="menu"
-								aria-expanded={gitMenuOpen}
-							>
-								<GitBranch className="w-3 h-3 shrink-0" />
-								{/* Hide branch name text at narrow widths via CSS container query */}
-								<span className="header-git-branch-text truncate">{gitInfo?.branch || 'GIT'}</span>
-							</button>
-						)}
-						{gitPillMenu}
-					</div>
+					    header runs out of room. Hide the bare icon-only branch pill on phone
+					    Studio so long thread titles do not clip into an unlabeled icon; git
+					    actions remain in the header menu and right panel. */}
+					{!(studio && isPhone) && (
+						<div
+							ref={gitPillRef}
+							className="header-git-pill relative min-w-0 flex items-center gap-2"
+							{...gitPillHoverHandlers}
+						>
+							{/* The branch pill, drawn the same for a git repo in every mode. A non-git agent has
+							    none: where it runs is the mode pill's job, not this one's. */}
+							{activeSession.isGitRepo && (
+								<button
+									className="flex items-center gap-1.5 text-xs px-2 py-0.5 rounded-full border min-w-0 cursor-pointer outline-none border-orange-500/30 text-orange-500 bg-orange-500/10 hover:bg-orange-500/20"
+									onClick={handleGitPillClick}
+									title={gitInfo?.branch || undefined}
+									aria-haspopup="menu"
+									aria-expanded={gitMenuOpen}
+								>
+									<GitBranch className="w-3 h-3 shrink-0" />
+									{/* Hide branch name text at narrow widths via CSS container query */}
+									<span className="header-git-branch-text truncate">
+										{gitInfo?.branch || 'GIT'}
+									</span>
+								</button>
+							)}
+							{gitPillMenu}
+						</div>
+					)}
 				</div>
 
-				{/* Git Status Widget - compact mode handled via CSS container queries */}
-				<GitStatusWidget
-					sessionId={activeSession.id}
-					isGitRepo={activeSession.isGitRepo}
-					theme={theme}
-					onViewDiff={handleViewGitDiff}
-					onViewLog={() => setGitLogOpen?.(true)}
-				/>
+				{/* Git Status Widget - omitted on Studio phone so its -1rem margin never clips the thread title */}
+				{!(studio && isPhone) && (
+					<GitStatusWidget
+						sessionId={activeSession.id}
+						isGitRepo={activeSession.isGitRepo}
+						theme={theme}
+						onViewDiff={handleViewGitDiff}
+						onViewLog={() => setGitLogOpen?.(true)}
+					/>
+				)}
 			</div>
 
 			{/* Center: AUTO Mode Indicator - only show for current session */}
@@ -671,9 +814,11 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 						</span>
 					)}
 
-				{/* Context Window Widget with Tooltip - only show when context window is configured and agent supports usage stats */}
-				{/* Hide when file preview tab is focused - context usage is only relevant for AI tabs */}
-				{activeSession.inputMode === 'ai' &&
+				{/* Context Window Widget with Tooltip - only show on non-phone viewports
+				    when context window is configured and agent supports usage stats. Phone
+				    portrait & landscape render the dedicated mobile pill + sheet below. */}
+				{!isPhone &&
+					activeSession.inputMode === 'ai' &&
 					!activeFileTabId &&
 					(activeTab?.agentSessionId || activeTab?.usageStats) &&
 					hasCapability('supportsUsageStats') &&
@@ -1058,11 +1203,212 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 
 				<PluginUiItemsSlot surface="toolbar" />
 
+				{studio && ompWorkbenchEnabled && (
+					<OmpStudioHeaderIndicators
+						theme={theme}
+						session={activeSession}
+						activeTab={activeTab}
+						gitBranch={gitInfo?.branch}
+					/>
+				)}
+
+				{/* Mobile terminal mode escape hatch: always offer a 1-tap return to AI Chat. */}
+				{isPhone && activeSession.inputMode === 'terminal' && (
+					<button
+						type="button"
+						data-testid="mobile-exit-terminal-btn"
+						onClick={() => {
+							useSessionStore
+								.getState()
+								.setSessions((prev) =>
+									prev.map((s) => (s.id === activeSession.id ? { ...s, inputMode: 'ai' } : s))
+								);
+						}}
+						className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium shrink-0 transition-colors active:opacity-80"
+						style={{
+							backgroundColor: `${theme.colors.accent}22`,
+							color: theme.colors.accent,
+							border: `1px solid ${theme.colors.accent}44`,
+						}}
+						title="Return to AI Chat"
+						aria-label="Return to AI Chat"
+					>
+						<MessageSquare className="w-3.5 h-3.5 shrink-0" />
+						<span>AI Chat</span>
+					</button>
+				)}
+
+				{/* Compact mobile Studio context % indicator (tap to view full stats/cost sheet).
+				    Hidden when usage is 0% and no usageStats were ever reported yet. */}
+				{studio &&
+					isPhone &&
+					activeSession.inputMode === 'ai' &&
+					!activeFileTabId &&
+					activeTabContextWindow > 0 &&
+					(activeTabContextUsage > 0 || Boolean(activeTab?.usageStats)) &&
+					hasCapability('supportsUsageStats') && (
+						<>
+							<button
+								type="button"
+								data-studio-mobile-context
+								onClick={() => setMobileContextSheetOpen(true)}
+								className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-xs font-medium tabular-nums shrink-0 transition-colors active:bg-[var(--studio-active,var(--bg-hover-wash))]"
+								style={{
+									color:
+										contextLevel === 'high'
+											? theme.colors.error
+											: contextLevel === 'warn'
+												? theme.colors.warning
+												: theme.colors.textDim,
+									backgroundColor: `${theme.colors.textMain}08`,
+								}}
+								title={`Context ${activeTabContextUsage}%${(activeTab?.usageStats?.totalCostUsd ?? 0) > 0 ? ` · ${formatCost(activeTab?.usageStats?.totalCostUsd ?? 0)}` : ''}`}
+								aria-label={`Context usage ${activeTabContextUsage} percent`}
+							>
+								<span
+									className="w-1.5 h-1.5 rounded-full shrink-0"
+									style={{
+										backgroundColor:
+											contextLevel === 'high'
+												? theme.colors.error
+												: contextLevel === 'warn'
+													? theme.colors.warning
+													: theme.colors.accent,
+									}}
+									aria-hidden="true"
+								/>
+								<span>{activeTabContextUsage}% ctx</span>
+							</button>
+							<PhoneBottomSheet
+								open={mobileContextSheetOpen}
+								onClose={() => setMobileContextSheetOpen(false)}
+								theme={theme}
+								ariaLabel="Context Details"
+								title="Context Usage"
+								subtitle={activeSession.name}
+								scrimArmMs={0}
+								maxHeight="55dvh"
+								testId="studio-mobile-context-sheet"
+							>
+								<div className="px-4 py-3 space-y-3 text-xs">
+									<div>
+										<div className="flex items-center justify-between mb-1.5">
+											<span style={{ color: theme.colors.textDim }}>Context Window</span>
+											<span
+												className="font-mono font-semibold tabular-nums"
+												style={{ color: getContextColor(activeTabContextUsage, theme) }}
+											>
+												{Math.round(activeTabContextUsage)}%
+											</span>
+										</div>
+										<div
+											className="h-2 rounded-full overflow-hidden"
+											style={{ backgroundColor: theme.colors.border }}
+										>
+											<div
+												className="h-full rounded-full transition-all"
+												style={{
+													width: `${Math.min(100, Math.max(0, activeTabContextUsage))}%`,
+													backgroundColor: getContextColor(activeTabContextUsage, theme),
+												}}
+											/>
+										</div>
+										<div
+											className="flex items-center justify-between mt-1.5 font-mono text-2xs tabular-nums"
+											style={{ color: theme.colors.textDim }}
+										>
+											<span>{activeTabContextTokens.toLocaleString()} tokens used</span>
+											<span>{activeTabContextWindow.toLocaleString()} max</span>
+										</div>
+									</div>
+
+									{(activeTab?.usageStats?.totalCostUsd ?? 0) > 0 && (
+										<div
+											className="flex items-center justify-between pt-2 border-t"
+											style={{ borderColor: theme.colors.border }}
+										>
+											<span style={{ color: theme.colors.textDim }}>Session Cost</span>
+											<span
+												className="font-mono font-medium tabular-nums"
+												style={{ color: theme.colors.textMain }}
+											>
+												{formatCost(activeTab?.usageStats?.totalCostUsd ?? 0)}
+											</span>
+										</div>
+									)}
+
+									{activeTab?.usageStats && (
+										<div
+											className="grid grid-cols-2 gap-2 pt-2 border-t text-2xs"
+											style={{ borderColor: theme.colors.border }}
+										>
+											<div>
+												<div style={{ color: theme.colors.textDim }}>Input tokens</div>
+												<div
+													className="font-mono tabular-nums"
+													style={{ color: theme.colors.textMain }}
+												>
+													{(activeTab.usageStats.inputTokens ?? 0).toLocaleString()}
+												</div>
+											</div>
+											<div>
+												<div style={{ color: theme.colors.textDim }}>Output tokens</div>
+												<div
+													className="font-mono tabular-nums"
+													style={{ color: theme.colors.textMain }}
+												>
+													{(activeTab.usageStats.outputTokens ?? 0).toLocaleString()}
+												</div>
+											</div>
+										</div>
+									)}
+
+									{activeSession.isGitRepo && gitInfo?.branch && (
+										<div
+											className="flex items-center justify-between pt-2 border-t"
+											style={{ borderColor: theme.colors.border }}
+										>
+											<span style={{ color: theme.colors.textDim }}>Git Branch</span>
+											<span
+												className="font-mono truncate max-w-[60%]"
+												style={{ color: theme.colors.textMain }}
+											>
+												{gitInfo.branch}
+											</span>
+										</div>
+									)}
+
+									{onSummarizeAndContinue &&
+										(contextLevel === 'warn' || contextLevel === 'high') && (
+											<div className="pt-2 border-t" style={{ borderColor: theme.colors.border }}>
+												<button
+													type="button"
+													data-testid="studio-mobile-context-compact-btn"
+													onClick={() => {
+														setMobileContextSheetOpen(false);
+														onSummarizeAndContinue();
+													}}
+													className="w-full min-h-[44px] rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition-opacity active:opacity-80"
+													style={{
+														backgroundColor: theme.colors.warning,
+														color: theme.colors.bgMain,
+													}}
+												>
+													Compact &amp; Continue
+												</button>
+											</div>
+										)}
+								</div>
+							</PhoneBottomSheet>
+						</>
+					)}
+
 				{studio ? (
 					studioMoreItems.length > 0 && (
 						<StudioHeaderMoreMenu
 							theme={theme}
 							items={studioMoreItems}
+							subtitle={activeSession.name}
 							// The guided tour's Agent Sessions step points at the button
 							// that now holds it.
 							dataTour={showAgentSessions ? 'agent-sessions-button' : undefined}
@@ -1100,10 +1446,9 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					</>
 				)}
 
-				{/* Quick Actions / command palette opener. Cmd+K is keyboard-only, so
-				    surface a tap target on narrow (phone / small tablet) viewports where
-				    there is no keyboard. Hidden on wide layouts, where Cmd+K suffices. */}
-				{isNarrow && (
+				{/* Quick Actions / command palette opener. On Studio phone this lives inside
+				    the "..." sheet so the 390px header stays calm and uncluttered. */}
+				{isNarrow && !(studio && isPhone) && (
 					<button
 						onClick={() => getModalActions().setQuickActionOpen(true)}
 						className="p-2 rounded hover:bg-white/5"
@@ -1120,7 +1465,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 				{(studio || !rightPanelOpen) && (
 					<button
 						onClick={() => useUIStore.getState().setRightPanelOpen(studio ? !rightPanelOpen : true)}
-						className="p-2 rounded hover:bg-white/5"
+						className="ml-1 p-2 rounded hover:bg-white/5"
 						data-header-tool="right-panel"
 						aria-pressed={studio ? rightPanelOpen : undefined}
 						title={`${studio && rightPanelOpen ? 'Hide' : 'Show'} right panel (${formatShortcutKeys(shortcuts.toggleRightPanel.keys)})`}

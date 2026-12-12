@@ -202,7 +202,7 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 							role={checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
 							aria-checked={checked}
 							onClick={onClick}
-							className="w-full flex items-center gap-2.5 px-3 py-1.5 text-xs text-left hover:bg-white/10 transition-colors"
+							className="w-full flex items-center gap-2.5 px-3 py-1.5 text-xs text-left hover:bg-[var(--bg-hover-wash)] transition-colors"
 							style={{ color: theme.colors.textMain }}
 						>
 							<Icon className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.textDim }} />

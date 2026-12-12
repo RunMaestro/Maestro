@@ -130,7 +130,7 @@ export default defineConfig(({ mode }) => ({
 		// Never inline fonts as data: URIs so bundled webfonts stay cacheable files.
 		assetsInlineLimit: (filePath: string) =>
 			/\.(woff2?|ttf|otf|eot)$/i.test(filePath) ? false : undefined,
-		rollupOptions: {
+		rolldownOptions: {
 			input: {
 				main: path.join(__dirname, 'src/web-desktop/index.html'),
 			},
@@ -196,43 +196,73 @@ export default defineConfig(({ mode }) => ({
 				];
 			})(),
 			output: {
-				manualChunks: (id) => {
-					if (id.includes('node_modules/react-dom')) {
-						return 'vendor-react';
-					}
-					if (id.includes('node_modules/react/') || id.includes('node_modules/react-is')) {
-						return 'vendor-react';
-					}
-					if (id.includes('node_modules/scheduler')) {
-						return 'vendor-react';
-					}
-					// Terminal (xterm) in its own chunk so non-terminal views don't parse it eagerly.
-					if (id.includes('node_modules/@xterm') || id.includes('node_modules/xterm')) {
-						return 'vendor-xterm';
-					}
-					// Markdown processing libraries in a dedicated cacheable vendor chunk.
-					if (
-						id.includes('node_modules/react-markdown') ||
-						id.includes('node_modules/remark-') ||
-						id.includes('node_modules/rehype-') ||
-						id.includes('node_modules/unified') ||
-						id.includes('node_modules/unist-') ||
-						id.includes('node_modules/mdast-') ||
-						id.includes('node_modules/hast-') ||
-						id.includes('node_modules/micromark')
-					) {
-						return 'vendor-markdown';
-					}
-					// Keep these CJS-heavy libraries isolated. Letting Rollup tuck
-					// their interop helpers into unrelated lazy chunks has produced
-					// production-only boot failures in sibling Vite builds.
-					if (id.includes('node_modules/dayjs')) {
-						return 'vendor-dayjs';
-					}
-					if (id.includes('node_modules/khroma')) {
-						return 'vendor-khroma';
-					}
-					return undefined;
+				// Coalesce Rolldown's icon & vendor micro-chunks (120+ tiny lucide icon
+				// files that stall HTTP/1.1 connections over 5G/Tailscale) while keeping
+				// heavy lazy modals and terminal/markdown/vendor chunks cleanly split
+				// without creating circular app-class chunks.
+				codeSplitting: {
+					groups: [
+						{
+							name: 'vendor-react',
+							test: /node_modules[\\/](react-dom|react[\\/]|react-is|scheduler)/,
+							priority: 40,
+						},
+						{
+							name: 'vendor-xterm',
+							test: /node_modules[\\/](@xterm|xterm)/,
+							priority: 40,
+						},
+						{
+							name: 'vendor-markdown',
+							test: /node_modules[\\/](react-markdown|remark-|rehype-|unified|unist-|mdast-|hast-|micromark)/,
+							priority: 40,
+						},
+						{
+							name: 'vendor-icons',
+							test: /node_modules[\\/]lucide-react/,
+							priority: 35,
+						},
+						// Keep CJS-heavy libraries isolated so their interop helpers never land
+						// in unrelated lazy chunks.
+						{
+							name: 'vendor-dayjs',
+							test: /node_modules[\\/]dayjs/,
+							priority: 30,
+						},
+						{
+							name: 'vendor-khroma',
+							test: /node_modules[\\/]khroma/,
+							priority: 30,
+						},
+						// Collapse ~150 tiny (<5KB) shared helper/store/hook micro-chunks into
+						// 4 cycle-free chunks so HTTP/1.1 cold boot over 5G/Tailscale finishes
+						// in ~35 requests instead of 180+, while minShareCount: 2 ensures
+						// single-modal utilities/hooks stay lazy inside their own modal chunks.
+						{
+							name: 'app-shared',
+							test: /[\\/]src[\\/]shared[\\/]/,
+							minShareCount: 2,
+							priority: 20,
+						},
+						{
+							name: 'app-utils',
+							test: /[\\/]src[\\/]renderer[\\/](utils|constants)[\\/]/,
+							minShareCount: 2,
+							priority: 20,
+						},
+						{
+							name: 'app-stores',
+							test: /[\\/]src[\\/]renderer[\\/]stores[\\/]/,
+							minShareCount: 2,
+							priority: 18,
+						},
+						{
+							name: 'app-hooks',
+							test: /[\\/]src[\\/]renderer[\\/]hooks[\\/]/,
+							minShareCount: 2,
+							priority: 15,
+						},
+					],
 				},
 			},
 		},

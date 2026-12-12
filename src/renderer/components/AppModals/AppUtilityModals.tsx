@@ -33,6 +33,28 @@ import { useSessionStore, selectActiveSession } from '../../stores/sessionStore'
 const AccountSwitcherModal = lazy(() =>
 	import('../AccountSwitcherModal').then((m) => ({ default: m.AccountSwitcherModal }))
 );
+const OmpBackgroundJobsModal = lazy(() =>
+	import('../OmpWorkbench/OmpBackgroundJobsModal').then((m) => ({
+		default: m.OmpBackgroundJobsModal,
+	}))
+);
+const OmpStackModal = lazy(() =>
+	import('../OmpWorkbench/OmpStackModal').then((m) => ({ default: m.OmpStackModal }))
+);
+const OmpSessionTreeModal = lazy(() =>
+	import('../OmpWorkbench/OmpSessionTreeModal').then((m) => ({ default: m.OmpSessionTreeModal }))
+);
+const OmpScratchpadLauncherModal = lazy(() =>
+	import('../OmpWorkbench/OmpScratchpadLauncherModal').then((m) => ({
+		default: m.OmpScratchpadLauncherModal,
+	}))
+);
+const OmpImportSessionsModal = lazy(() =>
+	import('../OmpWorkbench/OmpImportSessionsModal').then((m) => ({
+		default: m.OmpImportSessionsModal,
+	}))
+);
+import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { promptLinksAvailable } from '../../services/promptLinks';
 import { snoozeTabWithMirror } from '../../services/snoozeActions';
 import { canReceiveReview } from '../../services/reviewDelivery';
@@ -639,6 +661,33 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	// Zero footprint while the Encore Feature is off: nothing renders, even if
 	// the modal id was left open when the flag flipped.
 	const recallEnabled = useSettingsStore((s) => s.encoreFeatures.recall === true);
+	const ompWorkbenchEnabled = useSettingsStore((s) => s.encoreFeatures.ompWorkbench === true);
+	const ompBgJobsOpen = useOmpWorkbenchStore((s) => s.bgJobsOpen);
+	const ompStackOpen = useOmpWorkbenchStore((s) => s.stackPopoverOpen);
+	const ompTreeOpen = useOmpWorkbenchStore((s) => s.treeModalOpen);
+	const ompScratchpadOpen = useOmpWorkbenchStore((s) => s.scratchpadLauncherOpen);
+	const ompImportSessionsOpen = useOmpWorkbenchStore((s) => s.importSessionsOpen);
+	const closeOmpBgJobs = useCallback(
+		() => useOmpWorkbenchStore.getState().setBgJobsOpen(false),
+		[]
+	);
+	const closeOmpStack = useCallback(
+		() => useOmpWorkbenchStore.getState().setStackPopoverOpen(false),
+		[]
+	);
+	const closeOmpTree = useCallback(
+		() => useOmpWorkbenchStore.getState().setTreeModalOpen(false),
+		[]
+	);
+	const closeOmpScratchpad = useCallback(
+		() => useOmpWorkbenchStore.getState().setScratchpadLauncherOpen(false),
+		[]
+	);
+	const closeOmpImportSessions = useCallback(
+		() => useOmpWorkbenchStore.getState().setImportSessionsOpen(false),
+		[]
+	);
+	const activeOmpTab = activeSession?.aiTabs?.find((t) => t.id === activeSession.activeTabId);
 	const closeRecall = useCallback(() => useModalStore.getState().closeModal('recall'), []);
 	const closePromptLinks = useCallback(
 		() => useModalStore.getState().closeModal('promptLinks'),
@@ -1025,6 +1074,58 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 			{recallOpen && recallEnabled && (
 				<LazyBoundary>
 					<RecallModal theme={theme} onClose={closeRecall} />
+				</LazyBoundary>
+			)}
+			{ompBgJobsOpen && ompWorkbenchEnabled && (
+				<LazyBoundary>
+					<OmpBackgroundJobsModal
+						theme={theme}
+						isOpen={ompBgJobsOpen}
+						activeSessionId={activeSession?.id}
+						onClose={closeOmpBgJobs}
+					/>
+				</LazyBoundary>
+			)}
+			{ompStackOpen && ompWorkbenchEnabled && (
+				<LazyBoundary>
+					<OmpStackModal
+						theme={theme}
+						isOpen={ompStackOpen}
+						session={activeSession ?? undefined}
+						activeTab={activeOmpTab}
+						onClose={closeOmpStack}
+					/>
+				</LazyBoundary>
+			)}
+			{ompTreeOpen && ompWorkbenchEnabled && (
+				<LazyBoundary>
+					<OmpSessionTreeModal
+						theme={theme}
+						isOpen={ompTreeOpen}
+						session={activeSession ?? undefined}
+						activeTab={activeOmpTab}
+						onClose={closeOmpTree}
+					/>
+				</LazyBoundary>
+			)}
+			{ompScratchpadOpen && ompWorkbenchEnabled && (
+				<LazyBoundary>
+					<OmpScratchpadLauncherModal
+						theme={theme}
+						isOpen={ompScratchpadOpen}
+						currentCwd={activeSession?.cwd}
+						defaultToolType={activeSession?.toolType}
+						onClose={closeOmpScratchpad}
+					/>
+				</LazyBoundary>
+			)}
+			{ompImportSessionsOpen && ompWorkbenchEnabled && (
+				<LazyBoundary>
+					<OmpImportSessionsModal
+						theme={theme}
+						isOpen={ompImportSessionsOpen}
+						onClose={closeOmpImportSessions}
+					/>
 				</LazyBoundary>
 			)}
 			{promptLinksOpen && promptLinksEnabled && (

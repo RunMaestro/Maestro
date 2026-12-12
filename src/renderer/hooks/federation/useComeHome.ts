@@ -13,6 +13,7 @@
  */
 
 import { useEffect, useRef } from 'react';
+import { isWebDesktop } from '../../utils/runtimeContext';
 import {
 	COME_HOME_RETRY_INTERVAL_MS,
 	summarizeComeHomeReport,
@@ -91,6 +92,8 @@ export function useComeHome({ enabled, sessionsLoaded, onReport }: UseComeHomeOp
 	// Every window, owner or not, keeps the last report, so its queued cards say why a moved agent's
 	// messages wait: main pushes each report, and a window opened later reads the last one.
 	useEffect(() => {
+		// Federation come-home IPC channels are desktop-only (denied over the web bridge).
+		if (isWebDesktop()) return;
 		const federation = window.maestro?.federation;
 		if (!federation?.onComeHomeReport) return;
 		const unsubscribe = federation.onComeHomeReport(storeNewestReport);

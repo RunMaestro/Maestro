@@ -155,11 +155,14 @@ export function resolveEmbedCandidates(src: string, context: EmbedResolutionCont
 	return [...unique.filter(inTree), ...unique.filter((path) => !inTree(path))];
 }
 
+import { isBridgeTransportError } from '../../../shared/bridgeError';
+
 /**
  * Probe candidates in order and return the first one `probe` accepts, with the
  * value it produced. `probe` returns `null` (or throws) for a miss. A throw on
  * one candidate does not stop the walk; the last error is rethrown only when
- * every candidate failed and at least one threw.
+ * every candidate failed and at least one threw. Transport disconnects abort
+ * immediately instead of probing every remaining candidate over a dead socket.
  */
 export async function findFirstExistingPath<T>(
 	candidates: string[],
@@ -171,6 +174,7 @@ export async function findFirstExistingPath<T>(
 			const value = await probe(path);
 			if (value !== null && value !== undefined) return { path, value };
 		} catch (err) {
+			if (isBridgeTransportError(err)) throw err;
 			lastError = err;
 		}
 	}

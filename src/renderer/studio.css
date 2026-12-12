@@ -32,11 +32,17 @@ html[data-studio] {
 	--studio-faint: color-mix(in srgb, var(--text-main) 55%, var(--bg-main));
 	--studio-card: color-mix(in srgb, var(--text-main) 4%, var(--bg-main));
 	--studio-bubble: color-mix(in srgb, var(--text-main) 8%, var(--bg-main));
-	--studio-column: 48rem;
+	--studio-column: min(max(62rem, 920px), calc(100% - 3rem));
 	--studio-bar: 2.75rem;
 	--studio-radius: 8px;
 	--studio-radius-lg: 22px;
 	--studio-shadow: 0 1px 2px rgb(0 0 0 / 12%), 0 6px 24px rgb(0 0 0 / 18%);
+}
+
+@media (min-width: 2000px) {
+	html[data-studio] {
+		--studio-column: min(max(66rem, 980px), calc(100% - 4rem));
+	}
 }
 
 html[data-studio][data-theme-mode='light'] {
@@ -246,18 +252,17 @@ html[data-studio] [data-unread-badge] {
 html[data-studio] [data-panel='left'] .uppercase.tracking-wider:not([data-studio-section-heading]) {
 	margin-left: 0;
 	padding-left: 0.375rem;
-	font-size: 0.8125rem;
+	font-size: 10px;
 	font-weight: 500;
-	font-variant-caps: all-small-caps;
-	letter-spacing: 0.03em;
-	text-transform: none;
+	letter-spacing: 0.05em;
+	text-transform: uppercase;
 	color: var(--studio-faint) !important;
 }
 
 html[data-studio] [data-panel='left'] [data-studio-section-heading] {
 	margin-left: 0;
 	padding-left: 0.25rem;
-	font-size: 0.6875rem;
+	font-size: 11px;
 	font-weight: 600;
 	letter-spacing: 0.06em;
 	text-transform: uppercase;
@@ -370,10 +375,11 @@ html[data-studio] [data-group-body] {
 	padding-left: 0.125rem;
 }
 
-/* Group Chats follow the agents instead of sinking to the bottom of the bar. */
+/* Let breathing room flex cleanly between primary work and bottom-anchored
+   secondary sections (Group Chats when present + quiet Workbench dock). */
 html[data-studio] [data-group-chats-spacer] {
-	flex-grow: 0;
-	min-height: 0.5rem;
+	flex-grow: 1;
+	min-height: 1.5rem;
 }
 
 /* Inline section "+ New Group" / "+ New Chat" headers stay compact icon buttons
@@ -520,8 +526,8 @@ html[data-studio] [data-tour='tab-bar'] [role='tab'][aria-selected='false'] > bu
 html[data-studio] [data-tour='tab-bar'] [role='tab'][aria-selected='true'] {
 	background-color: var(--studio-card) !important;
 	box-shadow:
-		0 0 0 1px var(--studio-line-strong),
-		0 1px 2px rgb(0 0 0 / 12%) !important;
+		inset 0 0 0 1px var(--studio-line-strong),
+		0 1px 2px rgb(0 0 0 / 8%) !important;
 }
 
 html[data-studio] [data-tour='tab-bar'] [role='tab'][aria-selected='true'] [data-tab-label] {
@@ -629,13 +635,14 @@ html[data-studio] [data-log-role]:hover > [data-log-gutter] {
 	opacity: 0.6 !important;
 }
 
-/* Your words: a quiet bubble on the right. */
+/* Your words: a quiet pill bubble on the right (capped radius so single-word
+   replies like "yeah" stay sleek bubbles instead of circular orbs). */
 html[data-studio] [data-log-role='user'] > [data-log-bubble] {
 	flex: 0 1 auto;
-	max-width: min(85%, 40rem);
+	max-width: min(85%, 56rem);
 	margin-left: auto;
-	padding: 0.625rem 1rem 1.75rem;
-	border-radius: var(--studio-radius-lg) !important;
+	padding: 0.55rem 0.95rem 1.45rem;
+	border-radius: 16px !important;
 	border-color: transparent !important;
 	background-color: var(--studio-bubble) !important;
 }
@@ -714,39 +721,85 @@ html[data-studio] .terminal-output .prose > :first-child {
 }
 
 html[data-studio] .terminal-output .prose h1 {
-	font-size: 1.2em !important;
+	font-size: 1.35em !important;
 }
 
 html[data-studio] .terminal-output .prose h2 {
-	font-size: 1.07em !important;
+	font-size: 1.2em !important;
 	margin-top: 1.25em !important;
 }
 
 html[data-studio] .terminal-output .prose :is(h3, h4, h5, h6) {
-	font-size: 1em !important;
+	font-size: 1.08em !important;
 	margin-top: 0.9em !important;
 }
 
-/* A transcript reads a step smaller than the interface, the density agent
-   apps use for long answers; it still follows the chat size setting. */
+/* Floor transcript prose at 13px so 12px root font sizes never collapse desktop
+   answers to unreadable 10px monospace. */
 html[data-studio] [data-transcript] {
-	font-size: calc(var(--maestro-size-chat, 15px) - 2px);
+	font-size: max(13px, calc(var(--maestro-size-chat, 15px) - 1px));
 }
 
 html[data-studio] .terminal-output .prose :is(p, li) {
 	line-height: 1.55 !important;
 }
 
-/* Code fences: monospace in the code face, a slim header strip for the
-   language label and the copy button, and the composer's border and radius. */
+/* Code fences: monospace in the code face, slim header strip, floored at 12px
+   without compound em shrinkage on nested pre > code. */
 html[data-studio] .terminal-output :is(pre, pre code, :not(pre) > code) {
 	font-family: var(--maestro-font-mono, ui-monospace, monospace) !important;
+}
+
+html[data-studio] .terminal-output .prose :not(pre) > code {
+	background-color: color-mix(in srgb, var(--text-main) 7%, transparent) !important;
+	border: 1px solid var(--studio-line);
+	border-radius: 4px;
+	padding: 0.08em 0.35em;
+	font-size: max(11.5px, 0.9em);
 }
 
 html[data-studio] .terminal-output .code-fence {
 	border-color: var(--studio-line-strong) !important;
 	border-radius: var(--studio-radius) !important;
-	font-size: 0.85em !important;
+}
+
+html[data-studio] .terminal-output .code-fence pre {
+	font-size: max(12px, 0.92em) !important;
+	line-height: 1.5 !important;
+	padding: 2.35rem 0.875rem 0.75rem !important;
+}
+
+html[data-studio] .terminal-output .code-fence pre code {
+	font-size: inherit !important;
+	line-height: inherit !important;
+}
+
+/* Calm horizontal-hairline markdown tables instead of heavy spreadsheet grids. */
+html[data-studio] .terminal-output .prose table {
+	width: auto;
+	min-width: min(100%, 320px);
+	max-width: 100%;
+	border-collapse: collapse;
+	border: 1px solid var(--studio-line);
+	border-radius: var(--studio-radius);
+}
+
+html[data-studio] .terminal-output .prose :is(th, td) {
+	border-left: none !important;
+	border-right: none !important;
+	border-top: none !important;
+	border-bottom: 1px solid var(--studio-line) !important;
+	padding: 0.45rem 0.75rem;
+	font-variant-numeric: tabular-nums;
+}
+
+html[data-studio] .terminal-output .prose th {
+	background-color: color-mix(in srgb, var(--text-main) 4%, transparent) !important;
+	font-weight: 600;
+}
+
+html[data-studio] .terminal-output .prose tr:last-child td {
+	border-bottom: none !important;
 }
 
 html[data-studio] .terminal-output .code-fence::before {
@@ -779,12 +832,21 @@ html[data-studio] .terminal-output .code-fence > .absolute.top-2.left-2 > button
 
 html[data-studio] .terminal-output .code-fence > button {
 	top: 0.1875rem !important;
-	right: 0.375rem !important;
 	z-index: 2;
 	padding: 0.25rem !important;
 	background-color: transparent !important;
 	border-color: transparent !important;
 	color: var(--studio-muted) !important;
+}
+
+html[data-studio] .terminal-output .code-fence > button[data-testid='code-copy-button'] {
+	right: 0.375rem !important;
+}
+
+html[data-studio] .terminal-output .code-fence > button[data-testid='code-run-button'] {
+	right: 2.375rem !important;
+	padding: 0.1875rem 0.4375rem !important;
+	color: var(--accent-color) !important;
 }
 
 html[data-studio] .terminal-output .prose :is(ul, ol) {
@@ -1001,38 +1063,49 @@ html[data-studio]
 	display: none !important;
 }
 
-/* Tuck model/effort attribution pills cleanly into the hover turn footer beside
-   the left timestamp instead of floating centered on their own line. */
+/* Show model/effort attribution softly at rest on the right edge, and fade it
+   out on hover when the 6 message-action icons appear in that slot so the two
+   never collide regardless of button count or root font size. */
 html[data-studio]
 	[data-log-role='agent']
 	> [data-log-bubble]
 	> [data-testid='turn-attribution-pills'] {
-	left: 5.5rem;
+	left: auto;
+	right: 0.65rem;
 	bottom: 0.25rem;
 	transform: none;
-	opacity: 0;
+	opacity: 0.55;
 	transition: opacity 0.15s ease;
 }
 
 html[data-studio]
 	[data-log-role='agent']:hover
 	> [data-log-bubble]
+	> [data-testid='turn-attribution-pills'],
+html[data-studio]
+	[data-log-role='agent']:focus-within
+	> [data-log-bubble]
 	> [data-testid='turn-attribution-pills'] {
-	opacity: 0.75;
+	opacity: 0 !important;
 }
 
 html[data-studio] [data-log-source='thinking'] [data-log-activity] {
 	border-left-color: transparent !important;
 }
 
-/* Back to the latest message: a small round button in the right gutter, above
-   the composer, never on top of a line of text. */
+/* Back to the latest message: calm Studio surface pill anchored cleanly inside
+   the reading column so it never strands 400px away on ultrawide or cuts across
+   the composer card border. */
 html[data-studio] [data-scroll-to-bottom] {
 	left: auto !important;
-	right: 1.25rem !important;
-	bottom: 0.75rem;
-	padding: 0.4rem;
+	right: max(1.25rem, calc((100% - var(--studio-column)) / 2 + 0.5rem)) !important;
+	bottom: 1.15rem;
+	padding: 0.4rem 0.55rem;
+	background-color: var(--bg-sidebar) !important;
+	color: var(--text-main) !important;
+	border: 1px solid var(--studio-line-strong) !important;
 	box-shadow: var(--studio-shadow);
+	z-index: 20;
 }
 
 /* ---------------------------------------------------------------------------
@@ -1505,9 +1578,10 @@ html[data-studio]
 	opacity: 1;
 }
 
-/* A fresh tab gets the whole window: the Right Bar steps aside until the
-   first message lands (its open/closed setting is untouched). */
-html[data-studio]:has([data-studio-empty]) [data-panel='right'] {
+/* A fresh tab gets the whole window on docked desktop: the Right Bar steps aside
+   until the first message lands. On drawer breakpoints (< 1200px / mobile), keep
+   the right drawer mountable so tapping the header toggle actually opens it. */
+html[data-studio]:not([data-right-drawer='true']):has([data-studio-empty]) [data-panel='right'] {
 	display: none;
 }
 
@@ -2176,9 +2250,118 @@ html[data-studio] [data-log-role='user']:hover span[title='Message delivered'] {
 }
 
 /* New agent leads the Left Bar (StudioSidebarTopActions), so the footer keeps
-   only Feedback and the notification bell. */
+   only Feedback and the notification bell. Collapse its 2-col grid to 1-col so
+   Feedback expands cleanly across narrow sidebars instead of squishing to 54px. */
 html[data-studio] [data-panel-footer] [data-new-agent-button] {
 	display: none;
+}
+
+html[data-studio] [data-panel-footer] .grid:has([data-new-agent-button]) {
+	grid-template-columns: minmax(0, 1fr) !important;
+}
+
+/* Proportional desktop sidebar caps so the center transcript ALWAYS expands
+   monotonically with viewport width (never inverting 1440px below 1280px). */
+@media (min-width: 1024px) and (max-width: 1439px) {
+	html[data-studio] [data-panel='left'][data-collapsed='false'] {
+		max-width: 240px !important;
+	}
+	html[data-studio] .maestro-side-panel--right[data-open='true'] {
+		max-width: 280px !important;
+	}
+}
+
+@media (min-width: 1440px) and (max-width: 1799px) {
+	html[data-studio] [data-panel='left'][data-collapsed='false'] {
+		max-width: 280px !important;
+	}
+	html[data-studio] .maestro-side-panel--right[data-open='true'] {
+		max-width: 316px !important;
+	}
+}
+
+/* Narrow/laptop sidebars (768px-1359px): hide repeating inline provider text pills
+   so similar agent names stay readable and distinguishable. */
+@media (min-width: 768px) and (max-width: 1359px) {
+	html[data-studio] [data-panel='left'] [data-studio-agent-cli] {
+		display: none !important;
+	}
+}
+
+/* Container-responsive Pianola Command Center grids (adapt to pane width, not viewport). */
+[data-pianola-dashboard] {
+	container-type: inline-size;
+	container-name: pianola;
+}
+
+[data-testid='pianola-program-strip'] {
+	display: grid !important;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 0.625rem;
+}
+
+@container pianola (min-width: 540px) {
+	[data-testid='pianola-program-strip'] {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+
+@container pianola (min-width: 640px) {
+	[data-pianola-kpis] {
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+	}
+}
+
+@container pianola (min-width: 860px) {
+	[data-pianola-main-grid] {
+		grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
+	}
+	[data-testid='pianola-program-strip'] {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
+}
+
+@container pianola (min-width: 1120px) {
+	[data-testid='pianola-program-strip'] {
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+	}
+}
+
+/* Studio File Preview heading alignment: calm single-color headings matching Studio prose. */
+html[data-studio] .file-preview-prose h1,
+html[data-studio] [data-file-preview-content] .prose h1 {
+	color: var(--text-main) !important;
+}
+
+/* Mobile Pianola: readable interface font, comfortable 36px touch targets, and
+   no nested scroll-hijack traps inside the page scroller. */
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[data-pianola-dashboard] {
+	font-family: var(--maestro-font-interface, system-ui, -apple-system, sans-serif);
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[data-pianola-dashboard]
+	button {
+	min-height: 36px;
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[data-pianola-needs-scroll],
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[data-pianola-working-scroll] {
+	max-height: none !important;
+	overflow-y: visible !important;
+}
+
+/* Tablet / coarse-pointer touch targets (independent of xs so iPads are tappable). */
+@media (pointer: coarse) {
+	html[data-studio][data-runtime='web-desktop'] .header-container button,
+	html[data-studio][data-runtime='web-desktop'] [role='dialog'] button[aria-label='Close modal'],
+	html[data-studio][data-runtime='web-desktop'] [role='dialog'] button[aria-label='Close'] {
+		min-width: 36px;
+		min-height: 36px;
+	}
 }
 
 /* The running tool call reads like its neighbours in the activity run: the
@@ -2566,15 +2749,34 @@ html[data-studio] [data-studio-diff-actions] button:disabled {
    vs agent iconography in both dark and light themes.
    ---------------------------------------------------------------------------- */
 html[data-studio] [data-studio-sidebar-actions] {
-	padding-bottom: 0.5rem;
+	padding-bottom: 0.625rem;
 	margin-bottom: 0.625rem;
-	border-bottom: 1px solid var(--studio-line);
+	position: relative;
+}
+
+html[data-studio] [data-studio-sidebar-actions]::after {
+	content: '';
+	position: absolute;
+	left: 0.875rem;
+	right: 0.875rem;
+	bottom: 0;
+	height: 1px;
+	background-color: var(--studio-line);
 }
 
 html[data-studio] [data-studio-threads-section] {
-	padding-bottom: 0.625rem;
+	padding-bottom: 0.25rem;
 	margin-bottom: 0.625rem;
-	border-bottom: 1px solid var(--studio-line);
+}
+
+html[data-studio] [data-studio-sidebar-dock] {
+	border-top: 1px solid var(--studio-line);
+}
+
+html[data-studio] [data-studio-sidebar-dock-item]:hover,
+html[data-studio] [data-studio-sidebar-dock-item]:focus-visible {
+	background-color: var(--studio-hover) !important;
+	color: var(--text-main) !important;
 }
 
 html[data-studio] [data-studio-threads-section] [data-studio-project-threads] {
@@ -2652,7 +2854,7 @@ html[data-studio] [data-studio-threads-section] [data-studio-thread-time] {
 }
 
 html[data-studio] [data-studio-threads-section] [data-studio-thread-actions] {
-	background: linear-gradient(90deg, transparent 0%, var(--bg-sidebar) 24%);
+	background: linear-gradient(90deg, transparent 0%, var(--bg-sidebar) 18%);
 }
 
 html[data-studio]
@@ -2662,7 +2864,7 @@ html[data-studio]
 	background: linear-gradient(
 		90deg,
 		transparent 0%,
-		color-mix(in srgb, var(--text-main) 10%, var(--bg-sidebar)) 24%
+		color-mix(in srgb, var(--text-main) 10%, var(--bg-sidebar)) 18%
 	);
 }
 
@@ -2742,4 +2944,1107 @@ html[data-studio][data-theme-mode='light'] [data-studio-new-thread-popover] inpu
 html[data-studio][data-theme-mode='light'] [data-studio-empty-folder-picker] {
 	background-color: var(--studio-card);
 	border-color: var(--studio-line-strong) !important;
+}
+
+/* Smoothly fade scrolling tabs into the sticky "+N" overflow trigger. */
+html[data-studio] [data-tour='tab-bar'] [data-studio-tab-overflow] {
+	background: linear-gradient(90deg, transparent 0%, var(--bg-main) 45%) !important;
+	padding-left: 1.25rem !important;
+}
+
+/* ===========================================================================
+   STUDIO MOBILE REVAMP (web-desktop phone layout: < 640px)
+   Strictly scoped to `html[data-studio][data-runtime='web-desktop'][data-bp='xs']`
+   so Electron desktop and wider browser viewports are unaffected.
+   =========================================================================== */
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true']) {
+	--studio-mobile-sans:
+		'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+	--studio-column: 100%;
+	--studio-bar: 50px;
+	--studio-radius: 10px;
+	--studio-radius-lg: 20px;
+}
+
+@media (max-height: 500px) {
+	html[data-studio][data-runtime='web-desktop'][data-phone='true'] {
+		--studio-bar: 44px;
+	}
+	html[data-studio][data-runtime='web-desktop'][data-phone='true']
+		[data-studio-mobile-composer-dock] {
+		padding-top: 4px !important;
+		padding-bottom: 6px !important;
+	}
+	html[data-studio][data-runtime='web-desktop'][data-phone='true']
+		[data-studio-mobile-composer-pill] {
+		min-height: 44px !important;
+		padding: 4px 8px !important;
+	}
+}
+
+/* Apply proportional sans-serif across mobile UI chrome and prose (overriding
+   inline `--maestro-font-interface` monospace), while keeping code strictly monospace. */
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] body,
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-panel='left'],
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-panel='right'],
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] .header-container,
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-tour='tab-bar'],
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-transcript],
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-log-bubble],
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-log-bubble]
+	:is(p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, strong, em, a),
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] .terminal-output .prose,
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-composer],
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-composer-strip],
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-studio-folded-status],
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-studio-mobile-composer-dock],
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] .maestro-phone-sheet__panel,
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [role='dialog'] {
+	font-family: var(--studio-mobile-sans) !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	:is(
+		code,
+		pre,
+		pre *,
+		.code-fence pre,
+		.code-fence pre *,
+		.code-fence code,
+		.code-fence code *,
+		.shiki-host,
+		.shiki-host *,
+		.font-mono
+	),
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-log-bubble]
+	:is(
+		code,
+		pre,
+		pre *,
+		.code-fence pre,
+		.code-fence pre *,
+		.code-fence code,
+		.code-fence code *,
+		.shiki-host,
+		.shiki-host *
+	),
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	.terminal-output
+	.prose
+	table
+	:is(a, a *, code) {
+	font-family: var(--maestro-font-mono, 'JetBrains Mono', ui-monospace, monospace) !important;
+}
+
+/* Keep code-fence UI chrome buttons (Run / Copy) in the proportional Studio UI face. */
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] .terminal-output .code-fence > button {
+	font-family: var(--studio-mobile-sans) !important;
+}
+
+/* Prevent iOS Safari auto-zoom and unify placeholder typography across all mobile inputs. */
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	:is(input:not([type='checkbox']):not([type='radio']), textarea, select) {
+	font-size: 16px !important;
+	line-height: 1.45;
+	font-family: var(--studio-mobile-sans) !important;
+}
+
+/* Crisp 50px mobile top bar with borderless 40px icons and clean title spacing. */
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[data-panel-header],
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	.header-container {
+	height: var(--studio-bar) !important;
+	min-height: var(--studio-bar);
+	padding-left: 6px !important;
+	padding-right: 6px !important;
+	gap: 4px !important;
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	.header-container
+	> div:first-child {
+	gap: 6px !important;
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	.header-container
+	h1,
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	.header-container
+	.header-session-name,
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	.header-container
+	[data-testid='header-agent-name'] {
+	font-size: 15px !important;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[data-panel-header]
+	button,
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	.header-container
+	button {
+	min-width: 40px;
+	min-height: 40px;
+}
+
+/* Drop desktop's heavy bordered segmented box around "..." and right-panel buttons on phone. */
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	.header-container
+	[data-header-tool] {
+	border: 0 !important;
+	border-radius: 9999px !important;
+	background-color: transparent !important;
+	box-shadow: none !important;
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	.header-container
+	[data-studio-mobile-context] {
+	min-width: auto !important;
+	min-height: 32px !important;
+}
+
+/* Calm git indicator on phone: drop heavy bordered boxes crowding the title. */
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	.header-git-pill
+	button {
+	min-width: auto;
+	min-height: 28px;
+	padding: 2px 4px !important;
+	border-color: transparent !important;
+	background-color: transparent !important;
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	.header-container
+	[data-header-git-changes],
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	.header-container
+	div:has(> [data-header-git-changes]) {
+	display: none !important;
+}
+
+/* Edge-to-edge readable conversation transcript with explicit px typography so
+   a 12px desktop root font-size never shrinks mobile prose below 15px. */
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[data-transcript] {
+	font-size: 15px !important;
+	padding: 10px 0 56px !important;
+	font-family: var(--studio-mobile-sans);
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-log-role] {
+	padding-left: 1rem !important;
+	padding-right: 1rem !important;
+}
+
+/* Align thought folds cleanly on the exact 16px prose left edge, hide repetitive
+   inline preview trailers on collapsed thoughts so long recaps never echo the reply. */
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-thinking-fold]
+	[data-thinking-toggle] {
+	margin-left: 0 !important;
+	margin-right: 0 !important;
+	padding-left: 0 !important;
+	padding-right: 0 !important;
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-thinking-fold]:not([data-open])
+	[data-thinking-toggle]
+	> :not(:first-child):not([data-studio-row-chevron]) {
+	display: none !important;
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	:is([data-thinking-fold], [data-studio-tool-call])
+	[data-studio-row-chevron] {
+	opacity: 0.7 !important;
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	:is([data-studio-tool-toggle], [data-thinking-toggle]) {
+	min-height: 36px;
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[data-studio-tool-drawer] {
+	padding-left: 0 !important;
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[data-studio-tool-card]
+	[data-studio-tool-action] {
+	opacity: 0.85 !important;
+	min-width: 32px;
+	min-height: 32px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	.header-container
+	[data-testid='mobile-exit-terminal-btn'] {
+	min-height: 32px !important;
+	height: 32px !important;
+	padding: 0 10px !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] .terminal-output .prose {
+	font-family: var(--studio-mobile-sans) !important;
+	font-size: 0.9375rem;
+	line-height: 1.6 !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] .terminal-output .prose :is(p, li) {
+	line-height: 1.6 !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] .terminal-output :not(pre) > code {
+	font-size: 0.92em !important;
+	padding: 0.125em 0.375em;
+	border-radius: 5px;
+}
+
+/* Generous touch-safe header on code fences (true CSS px, unaffected by root font-size). */
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] .terminal-output .code-fence::before {
+	height: 44px !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	.terminal-output
+	.code-fence
+	> .absolute.top-2.left-2 {
+	top: 12px !important;
+	left: 12px !important;
+	font-size: 13px !important;
+	line-height: 20px !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	.terminal-output
+	.code-fence
+	> button[data-testid='code-copy-button'] {
+	top: 4px !important;
+	right: 6px !important;
+	min-width: 40px !important;
+	min-height: 36px !important;
+	display: inline-flex !important;
+	align-items: center;
+	justify-content: center;
+	border-radius: 8px !important;
+	background-color: var(--studio-hover) !important;
+	border: 1px solid var(--studio-line) !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	.terminal-output
+	.code-fence
+	> button[data-testid='code-run-button'] {
+	top: 4px !important;
+	right: 56px !important;
+	min-height: 36px !important;
+	padding: 0 12px !important;
+	border-radius: 8px !important;
+	border: 1px solid color-mix(in srgb, var(--accent-color) 35%, transparent) !important;
+	background-color: color-mix(in srgb, var(--accent-color) 14%, transparent) !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] .terminal-output .code-fence pre {
+	padding: 54px 14px 14px !important;
+	font-size: 13px !important;
+	line-height: 1.5 !important;
+}
+
+/* Snug, native-iOS user message bubbles (no empty bottom/left hover voids). */
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-log-role='user'] {
+	padding-top: 0.375rem !important;
+	padding-bottom: 0.375rem !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-log-role='user']
+	> [data-log-bubble] {
+	padding: 0.625rem 0.9375rem !important;
+	border-radius: 18px 18px 4px 18px !important;
+	max-width: 84% !important;
+	width: fit-content;
+	font-family: var(--studio-mobile-sans) !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-log-role='user']
+	> [data-log-gutter],
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-log-role='user']
+	[data-message-footer-control] {
+	display: none !important;
+}
+
+/* Clean agent message footer on phone: drop desktop Jump-to-Top arrow and the
+   6-icon hover cluster; keep a readable bottom-left timestamp and a single Copy button. */
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-log-role='agent']
+	> [data-log-bubble] {
+	padding: 0.25rem 0 1.875rem !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-log-role='agent']
+	> [data-log-bubble]
+	> button.absolute.bottom-2 {
+	display: none !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-log-role='agent']
+	> [data-log-gutter] {
+	left: 1rem !important;
+	bottom: 0.4375rem !important;
+	opacity: 0.82 !important;
+	color: var(--studio-muted) !important;
+	font-family: var(--studio-mobile-sans) !important;
+	font-size: 0.75rem !important;
+	line-height: 1.2;
+	align-items: center;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-log-role='agent']
+	> [data-log-gutter]
+	> div.tabular-nums {
+	margin-top: 0 !important;
+	opacity: 1 !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-log-role='agent']
+	> [data-log-gutter]
+	> div.tabular-nums::before {
+	content: '·';
+	margin-right: 0.375rem;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-log-role='agent']
+	[data-message-footer-control] {
+	right: 0 !important;
+	bottom: 0.125rem !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-log-role='agent']
+	[data-message-footer-control]
+	> button:not([title='Copy to clipboard']):not([aria-pressed='true']) {
+	display: none !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-log-role='agent']
+	[data-message-footer-control]
+	> button[title='Copy to clipboard'] {
+	opacity: 0.7 !important;
+	padding: 0.375rem !important;
+	border-radius: 8px;
+}
+
+/* Refined, scrollable Markdown tables on phone & narrow tablet screens (true table
+   layout inside its overflow-x-auto wrapper, clean mono cells, tabular numbers). */
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-bp='sm'], [data-bp='md'])
+	.terminal-output
+	.prose
+	.overflow-x-auto:has(> table) {
+	border: 1px solid var(--studio-line);
+	border-radius: var(--studio-radius);
+	margin: 0.625rem 0 0.875rem !important;
+	max-width: 100%;
+	overflow-x: auto;
+	-webkit-overflow-scrolling: touch;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] .terminal-output .prose table {
+	display: table !important;
+	width: 100% !important;
+	border-collapse: collapse;
+	font-size: 0.8125rem !important;
+	font-variant-numeric: tabular-nums;
+	margin: 0 !important;
+	border: 0 !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] .terminal-output .prose table code,
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] .terminal-output .prose table a {
+	background-color: transparent !important;
+	padding: 0 !important;
+	font-size: 0.8125rem !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] .terminal-output .prose table code {
+	color: var(--text-main) !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] .terminal-output .prose thead th {
+	background-color: var(--studio-card) !important;
+	color: var(--studio-muted) !important;
+	font-weight: 600;
+	font-size: 0.75rem;
+	padding: 0.5rem 0.6875rem !important;
+	border-color: var(--studio-line) !important;
+	border-top: 0 !important;
+	white-space: nowrap;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] .terminal-output .prose tbody td {
+	padding: 0.5rem 0.6875rem !important;
+	border-color: var(--studio-line) !important;
+	vertical-align: top;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	.terminal-output
+	.prose
+	tr
+	> :first-child {
+	border-left: 0 !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	.terminal-output
+	.prose
+	tr
+	> :last-child {
+	border-right: 0 !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	.terminal-output
+	.prose
+	tbody
+	tr:last-child
+	td {
+	border-bottom: 0 !important;
+}
+
+/* Keep wide code blocks and diffs scrollable inside the card, and fit 3-column
+   markdown tables cleanly inside 375px viewports without silent text clipping. */
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	.terminal-output
+	pre {
+	max-width: 100%;
+	overflow-x: auto;
+	-webkit-overflow-scrolling: touch;
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	.terminal-output
+	.prose
+	:is(th, td) {
+	padding: 6px 8px !important;
+	font-size: 12px !important;
+	overflow-wrap: anywhere;
+	word-break: break-word;
+}
+
+/* Keep multiline mobile composer text inside padded inner clearance so Line 1
+   never slices against the rounded top border while scrolled. */
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[data-composer-card]
+	textarea {
+	font-size: 16px !important;
+	line-height: 1.35 !important;
+	min-height: 40px !important;
+	max-height: 124px !important;
+	padding: 10px 14px 4px !important;
+	scroll-padding-top: 8px;
+}
+
+@media (max-height: 500px) {
+	html[data-studio][data-runtime='web-desktop'][data-phone='true'] [data-composer-card] textarea {
+		max-height: 82px !important;
+	}
+}
+
+/* Floating scroll-to-bottom button on phone: solid opaque 40px pill docked to
+   bottom-right (never blocking the middle of prose sentences) and layered below
+   z-40 slash/mention popovers. */
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[data-scroll-to-bottom] {
+	left: auto !important;
+	right: 12px !important;
+	transform: none !important;
+	bottom: 12px !important;
+	z-index: 20 !important;
+	width: auto !important;
+	min-width: 40px !important;
+	height: 40px !important;
+	display: inline-flex !important;
+	align-items: center;
+	justify-content: center;
+	padding: 0 12px !important;
+	background-color: var(--bg-sidebar) !important;
+	color: var(--text-main) !important;
+	opacity: 1 !important;
+	animation: none !important;
+	border: 1px solid var(--studio-line-strong) !important;
+	box-shadow: 0 4px 16px rgb(0 0 0 / 48%) !important;
+}
+
+/* Auto Run / task list status bar: true 44px bar with cleanly separated 40x40 dismiss button. */
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-testid='agent-task-list-bar'] {
+	min-height: 44px !important;
+	padding: 0 4px 0 12px !important;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-testid='agent-task-list-bar']
+	> div:first-child {
+	min-height: 44px !important;
+	gap: 8px !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-testid='agent-task-list-bar']
+	[data-task-list-toggle] {
+	min-height: 44px !important;
+	padding-right: 8px !important;
+	font-size: 13px !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-testid='agent-task-list-bar']
+	[data-task-list-dismiss] {
+	width: 40px !important;
+	height: 40px !important;
+	min-width: 40px !important;
+	min-height: 40px !important;
+	margin-left: 4px !important;
+	display: inline-flex !important;
+	align-items: center;
+	justify-content: center;
+	border-left: 1px solid var(--studio-line);
+	border-radius: 0 8px 8px 0 !important;
+}
+
+/* On phones, keep the composer anchored cleanly at the bottom thumb zone instead of
+   floating mid-screen on empty or loading conversations. */
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	:has(> [data-tour='main-terminal'] [data-studio-empty]) {
+	justify-content: flex-start !important;
+	padding-bottom: 0 !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-tour='main-terminal']:has([data-studio-empty]) {
+	flex: 1 1 0% !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-tour='main-terminal']:has([data-studio-empty])
+	[data-transcript] {
+	min-height: 100%;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+}
+
+/* Unified mobile composer dock (collapsed pill + expanded card) in true CSS px.
+   `.maestro-app-shell` already owns `env(safe-area-inset-bottom)` at rest and
+   `--keyboard-offset` when the soft keyboard is up, so `[data-composer]` uses
+   clean symmetrical padding with zero double-safe-area dead gap above the keyboard. */
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[data-composer] {
+	padding: 0 10px 10px !important;
+	background-color: var(--bg-main) !important;
+	border-top-color: transparent !important;
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	.maestro-app-shell[data-keyboard-open='true']
+	[data-composer] {
+	padding: 0 10px 6px !important;
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	.maestro-app-shell[data-keyboard-open='true']
+	[data-studio-composer-collapse-handle] {
+	min-height: 16px !important;
+	padding-top: 4px !important;
+	padding-bottom: 4px !important;
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	.maestro-app-shell[data-keyboard-open='true']
+	[data-composer-card]
+	textarea {
+	max-height: 92px !important;
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[data-composer-card] {
+	border-radius: 18px !important;
+	border-color: var(--studio-line-strong) !important;
+	background-color: var(--studio-card) !important;
+	box-shadow: 0 4px 20px rgb(0 0 0 / 26%) !important;
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[data-composer-card]
+	textarea::placeholder {
+	opacity: 0.78 !important;
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[data-studio-mobile-status-row] {
+	gap: 6px !important;
+	padding: 4px 10px 2px !important;
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[data-studio-mobile-status-row]
+	> button {
+	min-height: 30px !important;
+	padding: 0 10px !important;
+	font-size: 12px !important;
+	gap: 5px !important;
+	max-width: 144px !important;
+	border-radius: 9999px !important;
+}
+
+/* Comfortable touch targets on mobile for modal close buttons and mobile tab "+" button. */
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[role='dialog']
+	button[aria-label='Close'],
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[role='dialog']
+	button[aria-label='Close modal'],
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[role='dialog']
+	button[title='Close (Esc)'],
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[data-studio-mobile-tab-switcher]
+	button[aria-label='New tab'] {
+	min-width: 40px !important;
+	min-height: 40px !important;
+	display: inline-flex !important;
+	align-items: center !important;
+	justify-content: center !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-composer-card]
+	> div:last-child
+	button {
+	min-width: 40px !important;
+	min-height: 40px !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-studio-mobile-composer-pill] {
+	min-height: 52px !important;
+	padding: 6px 8px !important;
+	background-color: var(--studio-card) !important;
+	border-color: var(--studio-line-strong) !important;
+	box-shadow: 0 2px 14px rgb(0 0 0 / 22%);
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-studio-mobile-composer-pill]
+	[data-testid='studio-mobile-tools-trigger'] {
+	width: 40px !important;
+	height: 40px !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-studio-mobile-composer-pill]
+	[data-testid='phone-composer-handle'] {
+	min-height: 40px !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-studio-mobile-composer-pill]
+	[data-testid='phone-composer-handle']
+	> span:first-of-type {
+	font-size: 16px !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-studio-mobile-composer-pill]
+	[data-testid='phone-composer-handle']
+	> span:nth-of-type(2) {
+	min-height: 28px !important;
+	padding: 0 9px !important;
+	font-size: 12px !important;
+	border-radius: 8px !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-studio-mobile-composer-pill]
+	button[aria-label='Write message'] {
+	width: 38px !important;
+	height: 38px !important;
+}
+
+/* Native-feeling mobile drawers with 44px touch targets and frosted backdrop.
+   Uses `--maestro-top-inset` (never raw `env(safe-area-inset-top)`) so iOS
+   WebKit Bug 301994 standalone web apps never bury drawer headers under the Dynamic Island. */
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	.maestro-mobile-backdrop {
+	backdrop-filter: blur(6px);
+	-webkit-backdrop-filter: blur(6px);
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[data-panel='left'][data-collapsed='false'][data-hidden='false'] {
+	width: min(86vw, 332px) !important;
+	border-top-right-radius: 18px;
+	border-bottom-right-radius: 18px;
+	padding-top: var(--maestro-top-inset, 0px);
+	padding-bottom: env(safe-area-inset-bottom);
+	box-shadow: 12px 0 36px rgb(0 0 0 / 42%);
+}
+
+html[data-studio][data-runtime='web-desktop']:is([data-bp='xs'], [data-phone='true'])
+	[data-panel='right'][data-open='true'] {
+	width: min(90vw, 356px) !important;
+	border-top-left-radius: 18px;
+	border-bottom-left-radius: 18px;
+	padding-top: var(--maestro-top-inset, 0px);
+	padding-bottom: env(safe-area-inset-bottom);
+	box-shadow: -12px 0 36px rgb(0 0 0 / 42%);
+}
+
+/* Soften mobile shadows in Light Mode so drawers, composer cards, and floating
+   pills never cast muddy dark charcoal halos on light surfaces. */
+html[data-studio][data-theme-mode='light'][data-runtime='web-desktop']:is(
+		[data-bp='xs'],
+		[data-phone='true']
+	)
+	[data-scroll-to-bottom] {
+	box-shadow: 0 4px 14px rgb(15 23 42 / 14%) !important;
+}
+
+html[data-studio][data-theme-mode='light'][data-runtime='web-desktop']:is(
+		[data-bp='xs'],
+		[data-phone='true']
+	)
+	[data-composer-card],
+html[data-studio][data-theme-mode='light'][data-runtime='web-desktop']:is(
+		[data-bp='xs'],
+		[data-phone='true']
+	)
+	[data-studio-mobile-composer-pill] {
+	box-shadow: 0 2px 14px rgb(15 23 42 / 10%) !important;
+}
+
+html[data-studio][data-theme-mode='light'][data-runtime='web-desktop']:is(
+		[data-bp='xs'],
+		[data-phone='true']
+	)
+	[data-panel='left'][data-collapsed='false'][data-hidden='false'] {
+	box-shadow: 8px 0 28px rgb(15 23 42 / 14%);
+}
+
+html[data-studio][data-theme-mode='light'][data-runtime='web-desktop']:is(
+		[data-bp='xs'],
+		[data-phone='true']
+	)
+	[data-panel='right'][data-open='true'] {
+	box-shadow: -8px 0 28px rgb(15 23 42 / 14%);
+}
+
+/* Hide desktop-only Left Drawer chrome on phone (achievement trophy, rail collapse button,
+   and accidental hover-exposed red group-delete buttons). */
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='left']
+	button[title*='achievements' i],
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='left']
+	[data-sidebar-collapse-btn],
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='left']
+	button[title='Delete empty group'],
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='left']
+	button[title='Remove group and all agents'] {
+	display: none !important;
+}
+
+/* Genuine 44px touch targets in true CSS px (unaffected by root font-size scaling). */
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-tour='session-list'] {
+	padding-bottom: 16px !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-studio-sidebar-action],
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-studio-thread],
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-panel='left'] [data-nav-key],
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] .session-row {
+	min-height: 44px !important;
+	padding-top: 8px !important;
+	padding-bottom: 8px !important;
+	border-radius: var(--studio-radius);
+}
+
+/* Fix thread title descender clipping (g, y, p) inside overflow-hidden truncate spans. */
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='left']
+	[data-studio-thread]
+	span.truncate {
+	line-height: 1.45 !important;
+	padding-top: 1px;
+	padding-bottom: 1px;
+}
+
+/* Left Drawer section headers, group-collapse headers, and "+" buttons in true CSS px. */
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='left']
+	:is(
+		[data-studio-threads-section] > div:first-child,
+		[data-studio-agents-heading],
+		[data-studio-project-header],
+		[data-group-depth] > [role='button'][aria-expanded]
+	) {
+	min-height: 40px !important;
+	padding-top: 4px !important;
+	padding-bottom: 4px !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='left']
+	[data-studio-project] {
+	margin-top: 4px !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='left']
+	:is([data-section-action], [data-studio-project-new-thread]) {
+	min-width: 36px !important;
+	min-height: 36px !important;
+	display: inline-flex !important;
+	align-items: center;
+	justify-content: center;
+	border-radius: 8px;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='left']
+	[data-nav-key]:not([data-row-active])
+	.row-name,
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='left']
+	[data-nav-key]:not([data-row-active])
+	span {
+	font-weight: 400 !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='left']
+	[data-nav-key][data-row-active] {
+	margin-right: 8px !important;
+	background-color: var(--studio-active) !important;
+	box-shadow: inset 2px 0 0 var(--accent-color);
+	border-left-width: 0 !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='left']
+	[data-nav-key][data-row-active]
+	.row-name,
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='left']
+	[data-nav-key][data-row-active]
+	span {
+	font-weight: 600 !important;
+}
+
+/* Remove filled logo tile in Left Drawer header on phone so it matches Desktop Studio. */
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='left']
+	[data-panel-header]
+	button[title='Switch agent'],
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='left']
+	[data-panel-header]
+	button[title*='Maestro' i],
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='left']
+	[data-panel-header]
+	> div:first-child
+	> div:first-child {
+	background-color: transparent !important;
+	border-color: transparent !important;
+}
+
+/* Legible, explicit-px Left Drawer section and group-collapse labels (bypassing 12px root rem scaling). */
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='left']
+	:is(.uppercase.tracking-wider, [data-studio-section-heading]) {
+	font-size: 12px !important;
+	line-height: 16px !important;
+	font-weight: 600 !important;
+	letter-spacing: 0.06em !important;
+	color: color-mix(in srgb, var(--text-main) 68%, var(--bg-sidebar)) !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='left']
+	:is(
+		.uppercase.tracking-wider,
+		[data-studio-section-heading],
+		[data-section-action],
+		[data-studio-project-new-thread]
+	)
+	svg {
+	width: 14px !important;
+	height: 14px !important;
+	opacity: 0.85;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-studio-sidebar-dock] {
+	margin-left: 0 !important;
+	margin-right: 0 !important;
+	padding: 0.5rem 0.75rem !important;
+	background-color: var(--bg-sidebar);
+}
+
+/* Balance Left Drawer footer when Studio hides the legacy New Agent button. */
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='left']
+	[data-panel-footer]
+	.grid {
+	display: flex !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='left']
+	[data-panel-footer]
+	.grid
+	> .relative {
+	flex: 1 1 auto;
+}
+
+/* Right Drawer tab bar: full-height tabs so the active underline spans cleanly inside the 50px bar. */
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='right']
+	[data-panel-header] {
+	padding-left: 0 !important;
+	padding-right: 4px !important;
+	overflow: hidden;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='right']
+	[data-panel-header]
+	> button[data-tour] {
+	height: 100% !important;
+	min-height: 0 !important;
+	align-self: stretch !important;
+	padding-top: 0 !important;
+	padding-bottom: 0 !important;
+	font-size: 14px !important;
+	box-sizing: border-box !important;
+}
+
+/* Comfortable touch targets in Right Drawer (Files toolbar & tree rows) in true CSS px. */
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-panel='right'] .fx-btn {
+	min-height: 40px !important;
+	border-radius: 10px !important;
+	background-color: var(--studio-card) !important;
+	border: 1px solid var(--studio-line) !important;
+	color: var(--text-main) !important;
+}
+
+/* Import Recent Sessions modal: true CSS px touch targets & crisp placeholder legibility. */
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-import-window-btn] {
+	min-height: 38px !important;
+	font-size: 13px !important;
+	padding: 0 4px !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-import-refresh] {
+	width: 40px !important;
+	height: 40px !important;
+	min-width: 40px !important;
+	min-height: 40px !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-import-search-box] {
+	min-height: 44px !important;
+	padding: 0 12px !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-import-search-box]
+	input::placeholder {
+	opacity: 0.78 !important;
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-import-filter-chip] {
+	min-height: 36px !important;
+	padding: 0 12px !important;
+	font-size: 13px !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-import-select-all] {
+	min-height: 36px !important;
+	padding: 0 10px !important;
+	font-size: 13px !important;
+	border-radius: 8px !important;
+	background-color: color-mix(in srgb, var(--accent-color) 14%, transparent);
+	display: inline-flex !important;
+	align-items: center;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-import-footer-btn] {
+	min-height: 44px !important;
+	padding: 0 16px !important;
+	font-size: 14px !important;
+	border-radius: 10px !important;
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-import-open-btn] {
+	min-height: 36px !important;
+	padding: 0 10px !important;
+	font-size: 13px !important;
+	border-radius: 8px !important;
+	background-color: color-mix(in srgb, var(--accent-color) 12%, transparent);
+}
+
+html[data-studio][data-runtime='web-desktop'][data-bp='xs']
+	[data-panel='right']
+	.fx-btn[data-fx-active='true'] {
+	background-color: color-mix(in srgb, var(--accent-color) 16%, var(--studio-card)) !important;
+	border-color: color-mix(in srgb, var(--accent-color) 48%, transparent) !important;
+	color: var(--accent-color) !important;
+}
+
+/* Full-screen phone modals: drop desktop 1px outer viewport frame border. */
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-modal-resize-key] {
+	border-width: 0 !important;
+	border-radius: 0 !important;
+}
+
+/* Bottom sheets get cleaner Studio hairlines and rounded top corners. */
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] .maestro-phone-sheet__panel {
+	border-top-color: var(--studio-line-strong) !important;
+	border-top-left-radius: 20px;
+	border-top-right-radius: 20px;
+}
+
+/* Mobile Fleet Rail stretches edge-to-edge with compact gutters. */
+html[data-studio][data-runtime='web-desktop'][data-bp='xs'] [data-testid='omp-fleet-rail'] {
+	padding-left: 0.75rem !important;
+	padding-right: 0.75rem !important;
 }

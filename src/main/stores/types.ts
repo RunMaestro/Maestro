@@ -11,6 +11,7 @@ import type { MultiWindowState } from '../../shared/window-types';
 import type { QuickChatSettings, QuickChatWindowBounds } from '../../shared/quickChat';
 import type { FloatingWidgetBounds, FloatingWidgetId } from '../../shared/floatingWidgets';
 import type { ThroughputGaugeSettings } from '../../shared/throughputGauge';
+import type { OmpWorkbenchSettings } from '../../shared/ompWorkbench';
 import type { MessagePin } from '../../shared/messagePins';
 
 // ============================================================================
@@ -164,6 +165,9 @@ export interface MaestroSettings {
 	// Throughput Gauge (Encore Feature): scope, metric, layout, style, and rate
 	// window. See src/shared/throughputGauge.ts.
 	throughputGaugeSettings: ThroughputGaugeSettings;
+	// OMP Workbench (Encore Feature): granular toggles for warm OMP RPC, lean wrapper,
+	// power status bar, editable todos, delete path guards, and large transcript streaming.
+	ompWorkbenchSettings: OmpWorkbenchSettings;
 	// Utility agent for auxiliary tasks (tab naming, context grooming). When null,
 	// the task uses the session's own agent (fully backward compatible).
 	utilityAgentId: string | null;

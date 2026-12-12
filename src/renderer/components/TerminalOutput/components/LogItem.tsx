@@ -43,6 +43,27 @@ import { getTokenSourcePill } from '../../../../shared/claudeTokenModeLabel';
 import { stripBlankLineEdges } from '../../../../shared/stringUtils';
 import { TurnSettingPills } from '../../ui/TurnSettingPills';
 import { elementOverlapsAny } from '../../../utils/rectOverlap';
+
+// Only enable `content-visibility: auto` on transcript rows when the browser
+// supports CSS Scroll Anchoring (`overflow-anchor: auto`). WebKit / iOS Safari
+// supports `content-visibility: auto` without `overflow-anchor`, so offscreen
+// rows expanding from their `contain-intrinsic-size` placeholder above the
+// viewport would shove the reading position downward by hundreds of pixels on
+// every scroll-up tick.
+const SUPPORTS_OVERFLOW_ANCHOR =
+	typeof CSS !== 'undefined' &&
+	typeof CSS.supports === 'function' &&
+	CSS.supports('overflow-anchor', 'auto');
+
+const LOG_ROW_CV_120: React.CSSProperties | undefined = SUPPORTS_OVERFLOW_ANCHOR
+	? { contentVisibility: 'auto', containIntrinsicSize: 'auto 120px' }
+	: undefined;
+const LOG_ROW_CV_80: React.CSSProperties | undefined = SUPPORTS_OVERFLOW_ANCHOR
+	? { contentVisibility: 'auto', containIntrinsicSize: 'auto 80px' }
+	: undefined;
+const LOG_ROW_CV_36: React.CSSProperties | undefined = SUPPORTS_OVERFLOW_ANCHOR
+	? { contentVisibility: 'auto', containIntrinsicSize: 'auto 36px' }
+	: undefined;
 import { CrossAgentResponseHeader } from '../../CrossAgentResponseHeader';
 import { SteeredMessageHeader, SteerTurnConnector } from '../../SteeredMessageHeader';
 import { steerJoinsRunningTurn } from '../../../utils/logEntries';
@@ -436,7 +457,7 @@ export const LogItem = memo(
 					className="flex gap-4 px-3 sm:px-6 py-2"
 					data-log-index={index}
 					data-log-id={log.id}
-					style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 120px' }}
+					style={LOG_ROW_CV_120}
 				>
 					<div className="hidden sm:block w-20 shrink-0" />
 					<div className="flex-1 min-w-0">
@@ -463,7 +484,7 @@ export const LogItem = memo(
 					className="flex gap-4 px-3 sm:px-6 py-2"
 					data-log-index={index}
 					data-log-id={log.id}
-					style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 80px' }}
+					style={LOG_ROW_CV_80}
 				>
 					<div className="hidden sm:block w-20 shrink-0" />
 					<div className="flex-1 min-w-0">
@@ -482,7 +503,7 @@ export const LogItem = memo(
 					className="flex gap-4 px-3 sm:px-6 py-1.5"
 					data-log-index={index}
 					data-log-id={log.id}
-					style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 36px' }}
+					style={LOG_ROW_CV_36}
 				>
 					{/* When the hand-off happened, in the same gutter and format as a message. */}
 					<div
@@ -513,7 +534,7 @@ export const LogItem = memo(
 					className="flex gap-4 px-3 sm:px-6 py-1.5"
 					data-log-index={index}
 					data-log-id={log.id}
-					style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 36px' }}
+					style={LOG_ROW_CV_36}
 				>
 					<div
 						className="hidden sm:block w-20 shrink-0 text-2xs sm:pt-1"
@@ -537,7 +558,7 @@ export const LogItem = memo(
 					className="flex gap-4 px-3 sm:px-6 py-1.5"
 					data-log-index={index}
 					data-log-id={log.id}
-					style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 36px' }}
+					style={LOG_ROW_CV_36}
 				>
 					<div className="hidden sm:block w-20 shrink-0" />
 					<div className="flex-1 min-w-0">
@@ -556,7 +577,7 @@ export const LogItem = memo(
 					className="flex gap-4 px-3 sm:px-6 py-2"
 					data-log-index={index}
 					data-log-id={log.id}
-					style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 120px' }}
+					style={LOG_ROW_CV_120}
 				>
 					<div className="hidden sm:block w-20 shrink-0" />
 					<div className="flex-1 min-w-0">
@@ -613,7 +634,7 @@ export const LogItem = memo(
 				// reserves height so the scrollbar stays stable; `auto` makes the browser
 				// remember each row's real rendered size after it's been shown once. No DOM,
 				// React, or behavior change - purely a rendering hint.
-				style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 120px' }}
+				style={LOG_ROW_CV_120}
 			>
 				<div
 					className={`shrink-0 text-2xs sm:w-20 sm:pt-2 flex gap-1 sm:block ${isReversed ? 'text-right justify-end' : 'text-left'}`}

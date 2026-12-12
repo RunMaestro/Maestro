@@ -63,6 +63,13 @@ import {
 	type GrokNativeCommandRefusal,
 } from '../../../../shared/maestro-lib/grok/acp-turn';
 import { GROK_ACP_PORT_SUPPORT } from '../../../../shared/maestro-lib/grok/route';
+import { isEncoreFeatureEnabled } from '../../../../shared/encoreFeatureDefaults';
+import {
+	isWorkbenchNativeHarness,
+	OMP_WORKBENCH_SETTINGS_KEY,
+	resolveOmpWorkbenchSettings,
+} from '../../../../shared/ompWorkbench';
+import { buildAntigravityAcpArgs } from '../../../process-manager/spawners/WarmAcpSessionManager';
 import { QUERY_USER_ENV_VAR } from '../../../../shared/webLogin';
 import { getActingUser } from '../../../web-server/auth/acting-user';
 import { noteTurnActor } from '../../../web-server/auth/turn-attribution';
@@ -532,12 +539,47 @@ async function handleProcessSpawnImpl(
 	// agent record so a stale renderer cannot route the turn differently from
 	// what is saved. Handed to ProcessManager.spawn() below.
 	const codexTransport = resolveCodexSpawnTransport(config, baseSessionId, deps.sessionsStore);
-	const harnessControlMode = resolveHarnessControlSpawnMode(
+	const ompWorkbenchEnabled = isEncoreFeatureEnabled(deps.settingsStore, 'ompWorkbench');
+	const ompWorkbenchSettings = ompWorkbenchEnabled
+		? resolveOmpWorkbenchSettings(deps.settingsStore.get(OMP_WORKBENCH_SETTINGS_KEY))
+		: null;
+	let harnessControlMode = resolveHarnessControlSpawnMode(
 		config,
 		baseSessionId,
 		deps.sessionsStore,
 		config.sessionId
 	);
+	// Auto-route local RPC & ACP harnesses to native mode when Workbench is on.
+	// Deliberately excludes `claude-code` so Claude subscriptions stay on stock CLI/PTY.
+	const effectivePermissionMode =
+		config.permissionMode ?? (config.readOnlyMode === true ? 'readonly' : undefined);
+	if (
+		ompWorkbenchEnabled &&
+		ompWorkbenchSettings?.autoNativeOmp &&
+		isWorkbenchNativeHarness(agent?.id) &&
+		!isSshEnabled
+	) {
+		harnessControlMode = 'native';
+	}
+	// Antigravity Read-Only MUST run through the verified CLI-enforced `--settings`
+	// write fence rather than Warm ACP or SDK, so force stock CLI for Read-Only turns.
+	if (agent?.id === 'antigravity' && effectivePermissionMode === 'readonly') {
+		harnessControlMode = 'current';
+	}
+	const ompWorkbenchWarmRpc =
+		ompWorkbenchEnabled &&
+		ompWorkbenchSettings?.warmRpc === true &&
+		isWorkbenchNativeHarness(agent?.id) &&
+		!isSshEnabled &&
+		harnessControlMode === 'native';
+	// Scope lean interactive wrapper to Workbench's native RPC/ACP harnesses so
+	// unrelated Claude/Codex agents keep their standard system prompt & synopsis behavior.
+	const ompWorkbenchLeanWrapper =
+		ompWorkbenchEnabled &&
+		ompWorkbenchSettings?.leanInteractiveWrapper === true &&
+		isWorkbenchNativeHarness(agent?.id) &&
+		!isSshEnabled &&
+		config.querySource === 'user';
 
 	let finalArgs = buildAgentArgs(agent, {
 		baseArgs: config.args,
@@ -566,21 +608,35 @@ async function handleProcessSpawnImpl(
 		sessionCustomEnvVars: config.sessionCustomEnvVars,
 	});
 	finalArgs = configResolution.args;
-	const effectivePermissionMode =
-		config.permissionMode ?? (config.readOnlyMode === true ? 'readonly' : undefined);
-	const nativeAcpBaseArgs =
-		harnessControlMode === 'native' && agent
+	// Refuse Warm ACP for Antigravity Read-Only turns so Read-Only ALWAYS runs
+	// through Antigravity's verified CLI-enforced `--settings` write fence.
+	const useAntigravityAcp =
+		ompWorkbenchEnabled &&
+		harnessControlMode === 'native' &&
+		agent?.id === 'antigravity' &&
+		effectivePermissionMode !== 'readonly' &&
+		!isSshEnabled;
+	const nativeAcpBaseArgs = useAntigravityAcp
+		? buildAntigravityAcpArgs(
+				effectivePermissionMode,
+				config.sessionAdditionalDirectories?.map((dir) => dir.path)
+			)
+		: harnessControlMode === 'native' && agent
 			? buildNativeAcpBaseArgs(agent, effectivePermissionMode)
 			: null;
+	// Antigravity ACP negotiates model & effort over ACP protocol methods
+	// (`session/set_model`, `session/set_config_option`), not CLI flags.
 	const nativeAcpArgs = nativeAcpBaseArgs
-		? applyAgentConfigOverrides(agent, nativeAcpBaseArgs, {
-				agentConfigValues,
-				sessionCustomModel: config.sessionCustomModel,
-				sessionCustomEffort: config.sessionCustomEffort,
-				sessionCustomEnvVars: config.sessionCustomEnvVars,
-				sessionCustomArgs: config.sessionCustomArgs,
-				readOnlyMode: effectivePermissionMode === 'readonly',
-			}).args
+		? useAntigravityAcp
+			? nativeAcpBaseArgs
+			: applyAgentConfigOverrides(agent, nativeAcpBaseArgs, {
+					agentConfigValues,
+					sessionCustomModel: config.sessionCustomModel,
+					sessionCustomEffort: config.sessionCustomEffort,
+					sessionCustomEnvVars: config.sessionCustomEnvVars,
+					sessionCustomArgs: config.sessionCustomArgs,
+					readOnlyMode: effectivePermissionMode === 'readonly',
+				}).args
 		: undefined;
 	const nativeRpcProtocolId =
 		(harnessControlMode === 'native' && agent ? nativeRpcProtocol(agent.id) : null) ?? undefined;
@@ -1139,7 +1195,7 @@ async function handleProcessSpawnImpl(
 	const delivered = await applySystemPromptDelivery({
 		args: finalArgs,
 		prompt: config.prompt,
-		systemPrompt: config.appendSystemPrompt,
+		systemPrompt: ompWorkbenchLeanWrapper ? undefined : config.appendSystemPrompt,
 		supportsAppendSystemPrompt: !!agent?.capabilities?.supportsAppendSystemPrompt,
 		isResume: !!config.agentSessionId,
 		isSshSession: !!config.sessionSshRemoteConfig?.enabled,
@@ -1699,6 +1755,7 @@ async function handleProcessSpawnImpl(
 		nativeAcpArgs,
 		nativeRpcProtocol: nativeRpcProtocolId,
 		nativeRpcArgs,
+		ompWorkbenchWarmRpc,
 		effort: config.sessionCustomEffort,
 		...(harnessControlMode === 'native'
 			? {

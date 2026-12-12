@@ -387,12 +387,18 @@ export function switchSessionProviderInline(
 		notifyToast({ color: 'yellow', title: 'Queued message settings cleared', message });
 	}
 
-	// Avoid duplicating the handoff strip: only show a quiet toast when resuming cleanly with no strip.
+	// Inform the user clearly when switching CLIs on an existing multi-tab or resumed agent.
 	if (activeTabPre?.hasTurns && activeResumedParked && !handedOffContext) {
 		notifyToast({
 			type: 'info',
 			title: `Resumed ${getAgentDisplayName(destination)}`,
 			message: `Returned to your parked ${getAgentDisplayName(destination)} session.`,
+		});
+	} else if (before.aiTabs.length > 1) {
+		notifyToast({
+			type: 'info',
+			title: `Switched to ${getAgentDisplayName(destination)}`,
+			message: `Parked ${before.aiTabs.length} ${getAgentDisplayName(fromProvider)} tabs (switch back anytime to restore).`,
 		});
 	}
 

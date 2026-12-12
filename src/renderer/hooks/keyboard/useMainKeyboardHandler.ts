@@ -10,6 +10,7 @@ import {
 import { DESTINATION_SHORTCUT_IDS, getModalActions, useModalStore } from '../../stores/modalStore';
 import { toggleAllCadenzas } from '../../stores/cadenzaStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
+import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { reopenDesktopTabIfNeeded } from '../../services/desktopTabClose';
 import { isPromptLinksEnabled, openPromptLinks } from '../../services/promptLinks';
 import { requestEditLastQueuedMessage } from '../../services/editQueuedMessage';
@@ -1152,6 +1153,26 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				useModalStore.getState().openModal('recall');
 				trackShortcut('recall');
+			} else if (ctx.isShortcut(e, 'ompBackgroundJobs') && ctx.encoreFeatures?.ompWorkbench) {
+				e.preventDefault();
+				const store = useOmpWorkbenchStore.getState();
+				store.setBgJobsOpen(!store.bgJobsOpen);
+				trackShortcut('ompBackgroundJobs');
+			} else if (ctx.isShortcut(e, 'ompStackSwitcher') && ctx.encoreFeatures?.ompWorkbench) {
+				e.preventDefault();
+				const store = useOmpWorkbenchStore.getState();
+				store.setStackPopoverOpen(!store.stackPopoverOpen);
+				trackShortcut('ompStackSwitcher');
+			} else if (ctx.isShortcut(e, 'ompSessionTree') && ctx.encoreFeatures?.ompWorkbench) {
+				e.preventDefault();
+				const store = useOmpWorkbenchStore.getState();
+				store.setTreeModalOpen(!store.treeModalOpen);
+				trackShortcut('ompSessionTree');
+			} else if (ctx.isShortcut(e, 'newScratchpadThread') && ctx.encoreFeatures?.ompWorkbench) {
+				e.preventDefault();
+				const store = useOmpWorkbenchStore.getState();
+				store.setScratchpadLauncherOpen(!store.scratchpadLauncherOpen);
+				trackShortcut('newScratchpadThread');
 			} else if (ctx.isShortcut(e, 'openPromptLinks') && isPromptLinksEnabled()) {
 				e.preventDefault();
 				openPromptLinks();

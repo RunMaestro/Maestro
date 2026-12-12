@@ -34,7 +34,8 @@ export type UiSurfaceEncoreFlag =
 	| 'quickChat'
 	| 'throughputGauge'
 	| 'promptLinks'
-	| 'recall';
+	| 'recall'
+	| 'ompWorkbench';
 
 export interface UiSurface {
 	/** CLI name (kebab-case), and the wire value on the `open_modal` message. */
@@ -199,6 +200,55 @@ export const UI_SURFACES: UiSurface[] = [
 		click:
 			'the hamburger menu > Recall, or Search Messages (all agents) in the tab bar search menu',
 		encore: 'recall',
+	},
+	{
+		id: 'omp-background-jobs',
+		label: 'OMP Background Jobs',
+		aliases: ['bgjobs', 'jobs', 'workers'],
+		modal: 'ompBackgroundJobs',
+		description:
+			'Browse running and recent OMP background jobs and delegated subagents, inspect live output tails, and cancel jobs.',
+		shortcutId: 'ompBackgroundJobs',
+		commandPalette: 'OMP Background Jobs',
+		click:
+			'the hamburger menu > OMP Background Jobs, or the jobs counter in the OMP power status bar',
+		encore: 'ompWorkbench',
+	},
+	{
+		id: 'omp-stack-switcher',
+		label: 'OMP Model Roles & Agents',
+		aliases: ['omp-stack', 'omp-roles', 'omp-agents'],
+		modal: 'ompStackSwitcher',
+		description:
+			'Switch warm OMP sessions across your configured modelRoles, toggle Fast/Slow/Thinking effort, and launch your custom specialist agents.',
+		shortcutId: 'ompStackSwitcher',
+		commandPalette: 'OMP Model Roles & Agents',
+		click: 'the model pill in the OMP power status bar, or /stack in an OMP tab',
+		encore: 'ompWorkbench',
+	},
+	{
+		id: 'omp-session-tree',
+		label: 'OMP Session Tree',
+		aliases: ['omp-tree', 'tree', 'branches'],
+		modal: 'ompSessionTree',
+		description:
+			'Inspect the live OMP session branch tree, navigate to earlier nodes, or fork a branch in place.',
+		shortcutId: 'ompSessionTree',
+		commandPalette: 'OMP Session Tree',
+		click: 'the tree button in the OMP power status bar, or /tree in an OMP tab',
+		encore: 'ompWorkbench',
+	},
+	{
+		id: 'omp-scratchpad-launcher',
+		label: 'New Scratchpad Thread',
+		aliases: ['scratchpad', 'scratchpad-launcher'],
+		modal: 'ompScratchpadLauncher',
+		description:
+			'Pick a folder with zero typing (current folder, ~/Software repos, recent folders, ~, or /tmp) to open an isolated scratchpad thread.',
+		shortcutId: 'newScratchpadThread',
+		commandPalette: 'New Scratchpad Thread',
+		click: 'the hamburger menu > New Scratchpad Thread',
+		encore: 'ompWorkbench',
 	},
 	{
 		id: 'symphony',
