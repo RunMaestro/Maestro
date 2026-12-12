@@ -109,6 +109,9 @@ describe('useRemoteIntegration', () => {
 	let onRemoteSnoozeCommandHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
+	let onRemoteDraftCommandHandler:
+		| ((request: Record<string, unknown>, responseChannel: string) => void)
+		| undefined;
 	let onRemoteAutoRunSteeringCommandHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
@@ -227,6 +230,11 @@ describe('useRemoteIntegration', () => {
 			return () => {};
 		}),
 		sendRemoteSnoozeCommandResponse: vi.fn(),
+		onRemoteDraftCommand: vi.fn().mockImplementation((handler) => {
+			onRemoteDraftCommandHandler = handler;
+			return () => {};
+		}),
+		sendRemoteDraftCommandResponse: vi.fn(),
 		onRemoteAccountCommand: vi.fn().mockImplementation(() => () => {}),
 		sendRemoteAccountCommandResponse: vi.fn(),
 		onRemoteAutoRunSteeringCommand: vi.fn().mockImplementation((handler) => {
@@ -1950,6 +1958,40 @@ describe('useRemoteIntegration', () => {
 			>;
 			expect(send).toHaveBeenCalledWith(
 				'snooze-response',
+				expect.objectContaining({ success: false })
+			);
+		});
+	});
+
+	describe('remote draft command', () => {
+		// Same contract as snooze: the CLI blocks on the reply, so every outcome
+		// is answered on the response channel.
+		it('answers a draft verb on its response channel', () => {
+			const session = createMockSession({ id: 'session-1', aiTabs: [createMockTab()] });
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			act(() => {
+				onRemoteDraftCommandHandler?.({ action: 'list' }, 'draft-response');
+			});
+
+			expect(window.maestro.process.sendRemoteDraftCommandResponse).toHaveBeenCalledWith(
+				'draft-response',
+				expect.objectContaining({ success: true })
+			);
+		});
+
+		it('reports a miss rather than leaving the caller waiting', () => {
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [] })));
+
+			act(() => {
+				onRemoteDraftCommandHandler?.(
+					{ action: 'edit', tabIds: ['nope'], text: 'x' },
+					'draft-response'
+				);
+			});
+
+			expect(window.maestro.process.sendRemoteDraftCommandResponse).toHaveBeenCalledWith(
+				'draft-response',
 				expect.objectContaining({ success: false })
 			);
 		});

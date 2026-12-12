@@ -280,7 +280,7 @@ The wire path is `cross_agent_ask` (WS) -> `handleCrossAgentAsk` -> the `consult
 
 Everything that asks an agent a question without a user typing it - the CLI's `dispatch --queue`, a snooze's wake prompt - builds its queue item here.
 
-- `buildQueuedMessageItem({ session, tab, text, images?, planMentions? })` - the `QueuedItem` a message becomes, exactly as the composer builds it.
+- `buildQueuedMessageItem({ session, tab, text, images?, planMentions?, designPickPageText? })` - the `QueuedItem` a message becomes, exactly as the composer builds it. Pass `designPickPageText` (from `expandDesignPicks().pageText`) when `text` has Design Mode chips expanded into it: it is stamped on the item and kept out of `@mention` planning.
 - `enqueuePromptForTab({ sessionId, tabId, text, images?, planMentions? })` - resolve both from the store and append to the tail of `session.executionQueue`. Returns the item, or `null` when the agent is gone or has no AI tab.
 
 **Queue it, do not spawn it.** The queue solves the timing problem for free: `useQueueProcessing` drains an idle agent on its next render and a busy one when its turn finishes, so no caller re-implements "is the agent free?", and nothing has to reach for the spawn config. It also re-resolves the target at DRAIN time through `resolveQueuedItemTarget`, which is what makes this safe to call in the same tick as the store write that created the tab. The alternative - dispatching the `maestro:remoteCommand` event - reads a render-time `sessionsRef`, so a prompt fired before React re-rendered finds a stale session and is dropped.
@@ -288,6 +288,17 @@ Everything that asks an agent a question without a user typing it - the CLI's `d
 Three fields are easy to omit and each has a visible cost. `tabName` is the label a queued item falls back to once its tab is closed. `readOnlyMode` is what lets the item bypass the parallel-execution guard. `turnSettings` (from `captureQueuedTurnSettings`) freezes the model and effort at queue time, so a queue that drains after the user switches models still runs - and is labeled - with what was selected when it was queued. The `@mention` flags are STAMPED here and fired by `agentStore.processQueuedItem` at drain time, per the contract above; this module plans, it never consults. `planMentions: false` skips the planning for text that is not the user's own words (a Design Mode pick carries the page's text and HTML): the drain fires only an item that carries the flag, so such an item can never consult another agent.
 
 Module-level functions, not a hook: the callers are a 15s sweep timer and an IPC listener, both outside React. `useRemoteIntegration`'s `dispatch --queue` path hand-rolled this item and had already drifted - a `agentSessionId.split('-')[0]` tab label instead of `getTabDisplayName`, and no `turnSettings` capture at all.
+
+### draftMessages.ts - the unsent drafts across agents
+
+The Draft Messages review (Cmd+K -> "Send All Draft Messages") and `maestro-cli drafts` both call this module.
+
+- `collectDraftMessages(sessions, sessionId?)` - every sendable draft, agent order then tab order, as `DraftMessageSummary` (`src/shared/draftCommands.ts`).
+- `sendDraftMessages(tabIds, sessionId?)` / `deleteDraftMessages(tabIds, sessionId?)` - act on the named tabs, read from the live store at call time; tabs with no sendable draft come back in `missing`.
+- `editDraftMessage(tabId, text, sessionId?)` - replace the text, keep the images and chips.
+- `runRemoteDraftCommand(request)` - the CLI's far end, through the same four.
+
+A draft is `hasDraft()` minus shell and AI-command drafts, wizard tabs, and hidden tabs. Sending builds the item the composer would (chips expanded, a slash command resolved to a command item) and appends it to the agent's queue, per `queuedPrompt.ts` above: queue it, do not spawn it. The tab the composer drafts for is read and written through `composerInputStore`, or the textarea would show (and later flush back) the old text.
 
 ### snoozeWakePrompt.ts - run a snooze's prompt when its tab returns
 

@@ -1,0 +1,281 @@
+/**
+ * draftMessages - list, edit, send and delete the unsent drafts sitting in AI
+ * tab composers across every agent.
+ *
+ * One service for both callers: the Draft Messages review modal (Cmd+K ->
+ * "Send All Draft Messages") and `maestro-cli drafts`, so the two cannot
+ * disagree on what counts as a draft or on what sending one does.
+ *
+ * What counts as a draft is `hasDraft()` (text, staged images, or Design Mode
+ * chips), minus three kinds of composer content that are not a message for the
+ * agent: a shell command line or an AI-command request (command mode `shell` /
+ * `ai`; sending those in bulk would run commands nobody looked at), a tab with
+ * an active wizard (its input belongs to the wizard conversation), and a hidden
+ * tab.
+ *
+ * Sending never spawns anything. Each draft becomes the queue item the composer
+ * would have built (Design Mode chips expanded, slash commands resolved) and is
+ * appended to its agent's execution queue, whose drain starts an idle agent on
+ * its next render and a busy one when its turn ends. That is the same path
+ * `dispatch --queue` and a queued Design Mode pick take, so the drain's rules
+ * (one writer per agent, retry and consult holds) all still apply.
+ *
+ * Module functions rather than a hook: the CLI listener runs outside React.
+ */
+
+import type { AITab, QueuedItem, Session } from '../types';
+import type {
+	DraftCommandRequest,
+	DraftCommandResult,
+	DraftMessageSummary,
+} from '../../shared/draftCommands';
+import { useSessionStore, updateAiTab, updateSessionWith } from '../stores/sessionStore';
+import { useComposerInputStore } from '../stores/composerInputStore';
+import { clearLiveDraft, setLiveDraft } from '../utils/liveDraftStore';
+import { getDraftText, getTabDisplayName, hasActiveWizard, hasDraft } from '../utils/tabHelpers';
+import { isAiTabHidden } from '../utils/unifiedTabOrderUtils';
+import { normalizeComposerCommandMode, type ComposerCommandMode } from '../utils/shellCommandInput';
+import { expandDesignPicks } from '../utils/designModePicker';
+import { toQueuedCommandItem } from '../utils/executionQueue';
+import { buildQueuedMessageItem, matchQueuedSlashCommand } from './queuedPrompt';
+
+/** What a bulk send or delete did. */
+export interface DraftActionOutcome {
+	/** The drafts acted on, as they were just before. */
+	drafts: DraftMessageSummary[];
+	/** Requested tab ids with no sendable draft; nothing was done for them. */
+	missing: string[];
+}
+
+/**
+ * The command mode of a tab's draft. The tab the composer is drafting for keeps
+ * its mode in the composer store (written back to the tab only on a flush), so
+ * that copy wins for it, as `getDraftText` prefers the live text.
+ */
+function draftCommandMode(tab: AITab): ComposerCommandMode {
+	const composer = useComposerInputStore.getState();
+	return composer.aiValueTabId === tab.id
+		? composer.aiCommandMode
+		: normalizeComposerCommandMode(tab.commandMode);
+}
+
+/** Whether a tab holds a draft this service lists and sends. See the module comment. */
+export function isSendableDraft(tab: AITab): boolean {
+	return (
+		!isAiTabHidden(tab) && !hasActiveWizard(tab) && draftCommandMode(tab) === 'off' && hasDraft(tab)
+	);
+}
+
+function toDraftSummary(session: Session, tab: AITab): DraftMessageSummary {
+	return {
+		agentId: session.id,
+		agentName: session.name,
+		tabId: tab.id,
+		tabName: getTabDisplayName(tab, session.agentSessionId),
+		text: getDraftText(tab),
+		imageCount: tab.stagedImages?.length ?? 0,
+		designPickCount: tab.stagedDesignPicks?.length ?? 0,
+		waits:
+			session.state === 'busy' || tab.state === 'busy' || (session.executionQueue?.length ?? 0) > 0,
+	};
+}
+
+/**
+ * Every sendable draft in `sessions`, in agent order and then tab order.
+ * Optionally scoped to one agent.
+ */
+export function collectDraftMessages(
+	sessions: readonly Session[],
+	sessionId?: string
+): DraftMessageSummary[] {
+	const drafts: DraftMessageSummary[] = [];
+	for (const session of sessions) {
+		if (sessionId && session.id !== sessionId) continue;
+		for (const tab of session.aiTabs ?? []) {
+			if (isSendableDraft(tab)) drafts.push(toDraftSummary(session, tab));
+		}
+	}
+	return drafts;
+}
+
+/** The live agent and tab holding a sendable draft in `tabId`, or null. */
+function findDraft(tabId: string, sessionId?: string): { session: Session; tab: AITab } | null {
+	for (const session of useSessionStore.getState().sessions) {
+		if (sessionId && session.id !== sessionId) continue;
+		const tab = session.aiTabs?.find((t) => t.id === tabId);
+		if (tab) return isSendableDraft(tab) ? { session, tab } : null;
+	}
+	return null;
+}
+
+/**
+ * Replace a tab's draft text. The tab the composer is drafting for is written
+ * through the composer store, or the textarea would keep showing (and later
+ * flush back) the old text; any other tab's stale live-draft entry is dropped
+ * so its persisted `inputValue` is what `getDraftText` reads.
+ */
+function writeDraftText(sessionId: string, tabId: string, text: string): void {
+	const composer = useComposerInputStore.getState();
+	if (composer.aiValueTabId === tabId) {
+		composer.setAiValue(text);
+		setLiveDraft(tabId, text);
+	} else {
+		clearLiveDraft(tabId);
+	}
+	updateAiTab(sessionId, tabId, (t) => (t.inputValue === text ? t : { ...t, inputValue: text }));
+}
+
+/**
+ * Empty a tab's composer: text, staged images, and the Design Mode chips the
+ * draft was read with (a chip staged since then is a newer draft and stays).
+ */
+function clearDraft(sessionId: string, tab: AITab): void {
+	writeDraftText(sessionId, tab.id, '');
+	const sentPickIds = new Set((tab.stagedDesignPicks ?? []).map((p) => p.id));
+	updateAiTab(sessionId, tab.id, (t) => ({
+		...t,
+		stagedImages: [],
+		stagedDesignPicks: (t.stagedDesignPicks ?? []).filter((p) => !sentPickIds.has(p.id)),
+	}));
+}
+
+/**
+ * The queue item a draft becomes, exactly as the composer builds it on Enter:
+ * Design Mode chips expanded around the typed text (their screenshots after the
+ * staged images, their page text kept out of `@mention` planning), and a draft
+ * that is one of the user's slash commands queued as that command.
+ */
+function buildDraftQueueItem(session: Session, tab: AITab): QueuedItem {
+	const typedText = getDraftText(tab);
+	const stagedImages = tab.stagedImages ?? [];
+	const picks = tab.stagedDesignPicks ?? [];
+	if (picks.length > 0) {
+		const expanded = expandDesignPicks(picks, typedText);
+		return buildQueuedMessageItem({
+			session,
+			tab,
+			text: expanded.text,
+			images: [...stagedImages, ...expanded.images],
+			designPickPageText: expanded.pageText,
+		});
+	}
+	const item = buildQueuedMessageItem({ session, tab, text: typedText, images: stagedImages });
+	const slashCommand = matchQueuedSlashCommand(session, typedText);
+	return slashCommand ? toQueuedCommandItem(item, slashCommand) : item;
+}
+
+/**
+ * Resolve tab ids to live drafts, reading the store at action time rather than
+ * from whatever snapshot the caller rendered. `sessionId` scopes the lookup.
+ */
+function resolveDrafts(
+	tabIds: readonly string[],
+	sessionId?: string
+): { found: { session: Session; tab: AITab }[]; missing: string[] } {
+	const found: { session: Session; tab: AITab }[] = [];
+	const missing: string[] = [];
+	for (const tabId of new Set(tabIds)) {
+		const draft = findDraft(tabId, sessionId);
+		if (draft) found.push(draft);
+		else missing.push(tabId);
+	}
+	return { found, missing };
+}
+
+/**
+ * Send the drafts in `tabIds`: queue each as its composer would have, then
+ * empty the composer. A tab with no sendable draft is reported in `missing`.
+ */
+export function sendDraftMessages(
+	tabIds: readonly string[],
+	sessionId?: string
+): DraftActionOutcome {
+	const { found, missing } = resolveDrafts(tabIds, sessionId);
+	const itemsBySession = new Map<string, QueuedItem[]>();
+	for (const { session, tab } of found) {
+		const items = itemsBySession.get(session.id) ?? [];
+		items.push(buildDraftQueueItem(session, tab));
+		itemsBySession.set(session.id, items);
+	}
+	for (const [id, items] of itemsBySession) {
+		updateSessionWith(id, (s) => ({
+			...s,
+			executionQueue: [...(s.executionQueue ?? []), ...items],
+		}));
+	}
+	const drafts = found.map(({ session, tab }) => toDraftSummary(session, tab));
+	for (const { session, tab } of found) clearDraft(session.id, tab);
+	return { drafts, missing };
+}
+
+/** Discard the drafts in `tabIds`: text, staged images and Design Mode chips. */
+export function deleteDraftMessages(
+	tabIds: readonly string[],
+	sessionId?: string
+): DraftActionOutcome {
+	const { found, missing } = resolveDrafts(tabIds, sessionId);
+	const drafts = found.map(({ session, tab }) => toDraftSummary(session, tab));
+	for (const { session, tab } of found) clearDraft(session.id, tab);
+	return { drafts, missing };
+}
+
+/**
+ * Replace the text of the draft in `tabId`, leaving its staged images and chips
+ * alone. Returns the draft as it now is, or null when the tab holds no
+ * sendable draft. Emptying the text of a text-only draft leaves no draft.
+ */
+export function editDraftMessage(
+	tabId: string,
+	text: string,
+	sessionId?: string
+): DraftMessageSummary | null {
+	const draft = findDraft(tabId, sessionId);
+	if (!draft) return null;
+	writeDraftText(draft.session.id, tabId, text);
+	const session = useSessionStore.getState().sessions.find((s) => s.id === draft.session.id);
+	const tab = session?.aiTabs.find((t) => t.id === tabId);
+	return session && tab ? toDraftSummary(session, tab) : null;
+}
+
+/**
+ * Answer a `maestro-cli drafts` verb, through the same functions the modal
+ * calls. Synchronous, like the snooze bridge: every verb is a store read or
+ * write, and the IPC reply has a timeout on the other side.
+ */
+export function runRemoteDraftCommand(request: DraftCommandRequest): DraftCommandResult {
+	const { action, sessionId } = request;
+	const scopedDrafts = () => collectDraftMessages(useSessionStore.getState().sessions, sessionId);
+
+	switch (action) {
+		case 'list':
+			return { success: true, drafts: scopedDrafts() };
+
+		case 'edit': {
+			const tabId = request.tabIds?.[0];
+			if (!tabId || request.text === undefined) {
+				return { success: false, error: 'draft edit requires a tab id and the new text' };
+			}
+			const draft = editDraftMessage(tabId, request.text, sessionId);
+			if (!draft) return { success: false, error: `No draft in tab ${tabId}` };
+			return { success: true, drafts: [draft] };
+		}
+
+		case 'send':
+		case 'delete': {
+			// "Everything" is only ever an explicit `all`; an empty id list is nothing.
+			const tabIds = request.all ? scopedDrafts().map((d) => d.tabId) : (request.tabIds ?? []);
+			if (tabIds.length === 0 && !request.all) {
+				return { success: false, error: `draft ${action} requires tab ids or all` };
+			}
+			const outcome =
+				action === 'send'
+					? sendDraftMessages(tabIds, sessionId)
+					: deleteDraftMessages(tabIds, sessionId);
+			return {
+				success: true,
+				drafts: outcome.drafts,
+				...(outcome.missing.length > 0 ? { missing: outcome.missing } : {}),
+			};
+		}
+	}
+}

@@ -6,6 +6,7 @@
 import type { AutoRunBroadcastState } from '../../shared/autoRunBroadcast';
 import type { DesktopTabEntry } from '../../shared/desktopTabs';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../../shared/snoozeCommands';
+import type { DraftCommandRequest, DraftCommandResult } from '../../shared/draftCommands';
 import type {
 	AccountCommandRequest,
 	AccountCommandResult,
@@ -415,6 +416,12 @@ export type StarTabCallback = (
  * thrown error there reads as a broken command instead of "no such snooze".
  */
 export type SnoozeCommandCallback = (request: SnoozeCommandRequest) => Promise<SnoozeCommandResult>;
+/**
+ * One draft verb (`maestro-cli drafts`), forwarded to the renderer that owns
+ * the drafts. Resolves rather than rejects on a miss, for the same reason
+ * `SnoozeCommandCallback` does.
+ */
+export type DraftCommandCallback = (request: DraftCommandRequest) => Promise<DraftCommandResult>;
 /** `maestro-cli account` - list an agent's provider accounts, or switch it to one. Resolves on a miss. */
 export type AccountCommandCallback = (
 	request: AccountCommandRequest

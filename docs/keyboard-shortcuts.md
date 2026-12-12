@@ -59,6 +59,7 @@ Tips and gotchas:
 | System Process Monitor        | `Opt+Cmd+P`             | `Alt+Ctrl+P`              |
 | Usage Dashboard               | `Opt+Cmd+U`             | `Alt+Ctrl+U`              |
 | View Execution Queue          | `Cmd+Shift+X`           | `Ctrl+Shift+X`            |
+| Send All Draft Messages       | unassigned by default   | unassigned by default     |
 | Jump to Nearest Terminal      | `Opt+Cmd+J`             | `Alt+Ctrl+J`              |
 | Jump to Bottom                | `Cmd+Shift+J`           | `Ctrl+Shift+J`            |
 | Toggle Bookmark               | `Cmd+Shift+B`           | `Ctrl+Shift+B`            |

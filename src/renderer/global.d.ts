@@ -233,6 +233,7 @@ import type {
 	ProviderAccountIdentity,
 } from '../shared/providerAccountSwitch';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../shared/snoozeCommands';
+import type { DraftCommandRequest, DraftCommandResult } from '../shared/draftCommands';
 import type { AccountCommandRequest, AccountCommandResult } from '../shared/agentAccountCommands';
 import type { ReopenClosedTabResult } from '../shared/reopenClosedTab';
 import type {
@@ -541,6 +542,10 @@ interface MaestroAPI {
 			callback: (request: SnoozeCommandRequest, responseChannel: string) => void
 		) => () => void;
 		sendRemoteSnoozeCommandResponse: (responseChannel: string, result: SnoozeCommandResult) => void;
+		onRemoteDraftCommand: (
+			callback: (request: DraftCommandRequest, responseChannel: string) => void
+		) => () => void;
+		sendRemoteDraftCommandResponse: (responseChannel: string, result: DraftCommandResult) => void;
 		onRemoteReorderTab: (
 			callback: (sessionId: string, fromIndex: number, toIndex: number) => void
 		) => () => void;

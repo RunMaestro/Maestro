@@ -24,6 +24,7 @@ import { buildQueuedMessageItem } from '../../services/queuedPrompt';
 import { runCrossAgentAsk } from '../../services/crossAgentAsk';
 import { runRemoteSideQuestion } from '../../services/sideQuestion';
 import { runRemoteSnoozeCommand } from '../../services/snoozeActions';
+import { runRemoteDraftCommand } from '../../services/draftMessages';
 import { reopenClosedTabInAgent } from '../../services/reopenClosedTab';
 import { runRemoteSteeringCommand } from '../../services/autoRunSteering';
 import { runRemoteDiffReviewCommand } from '../../services/diffReview';
@@ -31,6 +32,7 @@ import { runRemoteFileReviewCommand } from '../../services/fileReview';
 import { runRemoteDesignPickCommand } from '../../services/designModePick';
 import type { DiffReviewCommandResult } from '../../../shared/diffReviewCommands';
 import type { SnoozeCommandResult } from '../../../shared/snoozeCommands';
+import type { DraftCommandResult } from '../../../shared/draftCommands';
 import type { AccountCommandResult } from '../../../shared/agentAccountCommands';
 import { runRemoteAccountCommand } from '../../services/agentAccountCommands';
 import type { ReopenClosedTabResult } from '../../../shared/reopenClosedTab';
@@ -994,6 +996,24 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			}
 		);
 
+		// Handle a remote draft verb (`maestro-cli drafts`), through the same
+		// service the Draft Messages review calls.
+		const unsubscribeDraftCommand = window.maestro.process.onRemoteDraftCommand(
+			(request, responseChannel) => {
+				const reply = (result: DraftCommandResult) =>
+					window.maestro.process.sendRemoteDraftCommandResponse(responseChannel, result);
+				try {
+					reply(runRemoteDraftCommand(request));
+				} catch (error) {
+					logger.error('[useRemoteIntegration] Draft command failed', undefined, error);
+					reply({
+						success: false,
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
+			}
+		);
+
 		// Handle a remote snooze verb (`maestro-cli snooze`). The renderer owns the
 		// authoritative snooze state - the parked tabs themselves live in
 		// `session.snoozedTabs` - so every verb is answered here, through the same
@@ -1247,6 +1267,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			unsubscribeStarTab();
 			unsubscribeReopenClosedTab();
 			unsubscribeSnoozeCommand();
+			unsubscribeDraftCommand();
 			unsubscribeAccountCommand();
 			unsubscribeReorderTab();
 			unsubscribeToggleBookmark();

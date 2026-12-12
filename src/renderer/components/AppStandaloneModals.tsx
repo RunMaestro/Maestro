@@ -1,4 +1,5 @@
 import { NotificationCenterHost } from './NotificationCenter';
+import { DraftMessagesModalHost } from './DraftMessagesModal';
 import { lazy, memo, Suspense, useMemo } from 'react';
 import { useModalActions, useModalStore } from '../stores/modalStore';
 import { useFileExplorerStore } from '../stores/fileExplorerStore';
@@ -312,6 +313,7 @@ function AppStandaloneModalsInner({
 	return (
 		<>
 			<NotificationCenterHost theme={theme} />
+			<DraftMessagesModalHost theme={theme} />
 			{/* --- DEBUG PACKAGE MODAL --- */}
 			<DebugPackageModal
 				theme={theme}

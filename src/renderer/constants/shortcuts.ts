@@ -148,6 +148,9 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'View Execution Queue',
 		keys: ['Meta', 'Shift', 'x'],
 	},
+	// Unbound by default: no chord was asked for, and every free one near the
+	// queue shortcuts is taken. Bind it in Settings -> Shortcuts.
+	sendAllDrafts: { id: 'sendAllDrafts', label: 'Send All Draft Messages', keys: [] },
 	editLastQueuedMessage: {
 		id: 'editLastQueuedMessage',
 		label: 'Edit Last Queued Message',
