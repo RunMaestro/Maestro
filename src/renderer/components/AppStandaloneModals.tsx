@@ -662,6 +662,7 @@ function AppStandaloneModalsInner({
 						// Memory viewer is graphing memories, not project documents.
 						title={graphReturnTo === 'memoryViewer' ? 'Memory Graph' : undefined}
 						theme={theme}
+						agentId={activeSession?.id}
 						rootPath={graphRootPath || activeSession?.projectRoot || activeSession?.cwd || ''}
 						onDocumentOpen={async (filePath) => {
 							// Resolve against the SAME root the graph was built with. A scoped

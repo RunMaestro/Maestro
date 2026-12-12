@@ -13,6 +13,7 @@ interface EditorContentProps {
 	onPaste: ClipboardEventHandler<HTMLTextAreaElement>;
 	markdownComponents: ComponentProps<typeof MarkdownPreview>['markdownComponents'];
 	proseStyles: string;
+	dataview: ComponentProps<typeof MarkdownPreview>['dataview'];
 	proseClassPrefix: string;
 	theme: Theme;
 	isLocked: boolean;
@@ -29,6 +30,7 @@ export function EditorContent({
 	onPaste,
 	markdownComponents,
 	proseStyles,
+	dataview,
 	proseClassPrefix,
 	theme,
 	isLocked,
@@ -53,6 +55,7 @@ export function EditorContent({
 					markdownComponents={markdownComponents}
 					proseClassPrefix={proseClassPrefix}
 					proseStyles={proseStyles}
+					dataview={dataview}
 					previewRef={previewRef}
 					theme={theme}
 					onEditShortcut={() => onModeChange('edit')}

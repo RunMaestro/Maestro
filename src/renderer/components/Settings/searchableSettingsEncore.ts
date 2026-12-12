@@ -604,7 +604,7 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		tabLabel: 'Plugins',
 		label: 'Dataview',
 		description:
-			'Render Obsidian Dataview queries as live tables, lists, and task lists in File Preview and Auto Run',
+			'Render Obsidian Dataview queries as live tables, lists, and task lists in notes, the Document Graph, and chat',
 		keywords: [
 			'dataview',
 			'obsidian',

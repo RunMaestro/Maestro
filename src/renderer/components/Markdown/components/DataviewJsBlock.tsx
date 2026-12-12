@@ -12,9 +12,8 @@
  */
 
 import type { Theme } from '../../../types';
-import { useSettingsStore } from '../../../stores/settingsStore';
 import { useDataviewJsRunPolicy } from '../../../hooks/file/useDataviewJsRunPolicy';
-import { useDataviewDocument, type DataviewDocumentScope } from './DataviewDocumentContext';
+import { useActiveDataviewDocument, type DataviewDocumentScope } from './DataviewDocumentContext';
 import { DataviewJsTrustGate } from './DataviewJsTrustGate';
 import { PrismHighlightedCode } from './PrismCodeBlock';
 
@@ -41,9 +40,8 @@ export function DataviewJsDesktopOnlyPill({ theme }: { theme: Theme }) {
 }
 
 export function DataviewJsBlock({ code, theme }: { code: string; theme: Theme }) {
-	const doc = useDataviewDocument();
-	const enabled = useSettingsStore((s) => s.encoreFeatures?.dataview === true);
-	if (!doc || !enabled || !doc.filePath) {
+	const doc = useActiveDataviewDocument();
+	if (!doc) {
 		return <PrismHighlightedCode code={code} language="dataviewjs" theme={theme} />;
 	}
 	return <PolicyBlock code={code} theme={theme} doc={doc} />;

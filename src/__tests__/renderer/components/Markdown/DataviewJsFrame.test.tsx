@@ -253,6 +253,12 @@ describe('DataviewJsFrame: runs', () => {
 		expect(run.blockId).toMatch(/^[\w.:-]+$/);
 	});
 
+	it('keeps the display the guest needs to fill its frame', async () => {
+		// Under `block`, Chromium leaves the guest's viewport at 150px and cuts off taller output.
+		const { guest } = await startFrame();
+		expect(guest.style.display).toBe('flex');
+	});
+
 	it('sizes the frame to the reported height, clamped, and drops the placeholder', async () => {
 		const { guest, run } = await startFrame();
 		expect(document.querySelector('[data-dataview-placeholder]')).not.toBeNull();

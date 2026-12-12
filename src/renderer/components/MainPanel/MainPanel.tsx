@@ -10,6 +10,7 @@ import React, {
 import { Wand2 } from 'lucide-react';
 import { FilePreviewHandle } from '../FilePreview';
 import { ErrorBoundary } from '../ErrorBoundary';
+import { DataviewSourceProvider } from '../Markdown/components/DataviewSourceContext';
 
 const LogViewer = lazy(() => import('../LogViewer').then((m) => ({ default: m.LogViewer })));
 const AgentSessionsBrowser = lazy(() =>
@@ -1710,7 +1711,11 @@ export const MainPanel = React.memo(
 
 		return (
 			<>
-				{renderBranch()}
+				{/* Everything the agent's panel renders as markdown (chat, queue, side
+				    questions, the wizard, memory) may query the agent's vault. */}
+				<DataviewSourceProvider agentId={activeSession?.id}>
+					{renderBranch()}
+				</DataviewSourceProvider>
 				<CoworkingApprovalHost theme={theme} />
 				<CoworkingBackgroundBrowsers theme={theme} />
 			</>

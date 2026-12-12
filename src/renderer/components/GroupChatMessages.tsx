@@ -30,6 +30,7 @@ import { isDirectModeratorMessage } from '../../shared/groupChatModeratorView';
 import { useMessageGistStore } from '../stores/messageGistStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { isTextInputTarget } from '../utils/messageScrollNavigation';
+import { DataviewSourceProvider } from './Markdown/components/DataviewSourceContext';
 import { JumpToMessageTopButton } from './JumpToMessageTopButton';
 import { SteeredMessageHeader } from './SteeredMessageHeader';
 import { useVirtualizer } from '@tanstack/react-virtual';
@@ -456,6 +457,8 @@ export const GroupChatMessages = memo(
 									? msg.content.split('\n').slice(0, maxOutputLines).join('\n')
 									: msg.content;
 
+							const sourceAgentId = participants.find((p) => p.name === msg.from)?.sourceSessionId;
+
 							// Get sender color for non-user messages
 							// Use 'Moderator' (capitalized) to match the color map key
 							// System messages use error color
@@ -555,106 +558,109 @@ export const GroupChatMessages = memo(
 											</div>
 										)}
 
-										{/* Message content */}
-										{shouldCollapse && !isExpanded ? (
-											// Collapsed view
-											<div>
-												<div
-													className="text-sm overflow-hidden"
-													style={{ maxHeight: `${maxOutputLines * 1.5}em` }}
-												>
-													{!markdownEditMode ? (
-														<MarkdownRenderer
-															content={displayContent}
-															theme={theme}
-															onCopy={copyToClipboard}
-															chatLineBreaks
-															chatMath
-														/>
-													) : (
-														<div className="whitespace-pre-wrap">
-															{isUser ? displayContent : stripMarkdown(displayContent)}
-														</div>
-													)}
+										{/* Message content. A participant's message may query its own agent's
+										    vault; the user, the moderator, and the system have none. */}
+										<DataviewSourceProvider agentId={sourceAgentId}>
+											{shouldCollapse && !isExpanded ? (
+												// Collapsed view
+												<div>
+													<div
+														className="text-sm overflow-hidden"
+														style={{ maxHeight: `${maxOutputLines * 1.5}em` }}
+													>
+														{!markdownEditMode ? (
+															<MarkdownRenderer
+																content={displayContent}
+																theme={theme}
+																onCopy={copyToClipboard}
+																chatLineBreaks
+																chatMath
+															/>
+														) : (
+															<div className="whitespace-pre-wrap">
+																{isUser ? displayContent : stripMarkdown(displayContent)}
+															</div>
+														)}
+													</div>
+													<button
+														onClick={() => toggleExpanded(msgKey)}
+														className="flex items-center gap-2 mt-2 text-xs px-3 py-1.5 rounded border hover:opacity-70 transition-opacity"
+														style={{
+															borderColor: theme.colors.border,
+															backgroundColor: theme.colors.bgActivity,
+															color: theme.colors.accent,
+														}}
+													>
+														<ChevronDown className="w-3 h-3" />
+														Show all {lineCount} lines
+													</button>
 												</div>
-												<button
-													onClick={() => toggleExpanded(msgKey)}
-													className="flex items-center gap-2 mt-2 text-xs px-3 py-1.5 rounded border hover:opacity-70 transition-opacity"
-													style={{
-														borderColor: theme.colors.border,
-														backgroundColor: theme.colors.bgActivity,
-														color: theme.colors.accent,
-													}}
-												>
-													<ChevronDown className="w-3 h-3" />
-													Show all {lineCount} lines
-												</button>
-											</div>
-										) : shouldCollapse && isExpanded ? (
-											// Expanded view (was collapsed)
-											<div>
-												<div
-													className="text-sm overflow-auto scrollbar-thin"
-													style={{ maxHeight: '600px', overscrollBehavior: 'contain' }}
-													onWheel={(e) => {
-														const el = e.currentTarget;
-														const { scrollTop, scrollHeight, clientHeight } = el;
-														const atTop = scrollTop <= 0;
-														const atBottom = scrollTop + clientHeight >= scrollHeight - 1;
-														if ((e.deltaY < 0 && !atTop) || (e.deltaY > 0 && !atBottom)) {
-															e.stopPropagation();
-														}
-													}}
-												>
-													{!markdownEditMode ? (
-														<MarkdownRenderer
-															content={msg.content}
-															theme={theme}
-															onCopy={copyToClipboard}
-															chatLineBreaks
-															chatMath
-														/>
-													) : (
-														<div className="whitespace-pre-wrap">
-															{isUser ? msg.content : stripMarkdown(msg.content)}
-														</div>
-													)}
+											) : shouldCollapse && isExpanded ? (
+												// Expanded view (was collapsed)
+												<div>
+													<div
+														className="text-sm overflow-auto scrollbar-thin"
+														style={{ maxHeight: '600px', overscrollBehavior: 'contain' }}
+														onWheel={(e) => {
+															const el = e.currentTarget;
+															const { scrollTop, scrollHeight, clientHeight } = el;
+															const atTop = scrollTop <= 0;
+															const atBottom = scrollTop + clientHeight >= scrollHeight - 1;
+															if ((e.deltaY < 0 && !atTop) || (e.deltaY > 0 && !atBottom)) {
+																e.stopPropagation();
+															}
+														}}
+													>
+														{!markdownEditMode ? (
+															<MarkdownRenderer
+																content={msg.content}
+																theme={theme}
+																onCopy={copyToClipboard}
+																chatLineBreaks
+																chatMath
+															/>
+														) : (
+															<div className="whitespace-pre-wrap">
+																{isUser ? msg.content : stripMarkdown(msg.content)}
+															</div>
+														)}
+													</div>
+													<button
+														onClick={() => toggleExpanded(msgKey)}
+														className="flex items-center gap-2 mt-2 text-xs px-3 py-1.5 rounded border hover:opacity-70 transition-opacity"
+														style={{
+															borderColor: theme.colors.border,
+															backgroundColor: theme.colors.bgActivity,
+															color: theme.colors.accent,
+														}}
+													>
+														<ChevronUp className="w-3 h-3" />
+														Show less
+													</button>
 												</div>
-												<button
-													onClick={() => toggleExpanded(msgKey)}
-													className="flex items-center gap-2 mt-2 text-xs px-3 py-1.5 rounded border hover:opacity-70 transition-opacity"
-													style={{
-														borderColor: theme.colors.border,
-														backgroundColor: theme.colors.bgActivity,
-														color: theme.colors.accent,
-													}}
-												>
-													<ChevronUp className="w-3 h-3" />
-													Show less
-												</button>
-											</div>
-										) : !markdownEditMode ? (
-											// Normal non-collapsed markdown view (#622: user
-											// messages get the same markdown treatment as
-											// assistant messages by default - toggle exposes
-											// the raw view consistently for both)
-											<div className="text-sm">
-												<MarkdownRenderer
-													content={msg.content}
-													theme={theme}
-													onCopy={copyToClipboard}
-													chatLineBreaks
-													chatMath
-												/>
-											</div>
-										) : (
-											// Raw mode - user sees their literal input; for
-											// assistant content we strip markdown so the raw
-											// view is readable as plain text.
-											<div className="text-sm whitespace-pre-wrap">
-												{isUser ? msg.content : stripMarkdown(msg.content)}
-											</div>
-										)}
+											) : !markdownEditMode ? (
+												// Normal non-collapsed markdown view (#622: user
+												// messages get the same markdown treatment as
+												// assistant messages by default - toggle exposes
+												// the raw view consistently for both)
+												<div className="text-sm">
+													<MarkdownRenderer
+														content={msg.content}
+														theme={theme}
+														onCopy={copyToClipboard}
+														chatLineBreaks
+														chatMath
+													/>
+												</div>
+											) : (
+												// Raw mode - user sees their literal input; for
+												// assistant content we strip markdown so the raw
+												// view is readable as plain text.
+												<div className="text-sm whitespace-pre-wrap">
+													{isUser ? msg.content : stripMarkdown(msg.content)}
+												</div>
+											)}
+										</DataviewSourceProvider>
 
 										{/* Jump to top of this message - bottom left corner */}
 										<JumpToMessageTopButton

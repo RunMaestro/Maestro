@@ -6,6 +6,7 @@ import type { Theme } from '../../../../../types';
 import { REMARK_GFM_PLUGINS } from '../../../../../utils/markdownConfig';
 import { remarkAlert } from '../../../../Markdown/remarkAlert';
 import { remarkMaestroMarkers } from '../../../../Markdown/remarkMaestroMarkers';
+import type { MarkdownDataview } from '../../../../Markdown/useMarkdownDataview';
 import { remarkStripHtmlComments } from '../../../../../../shared/remarkStripHtmlComments';
 import { REHYPE_PLUGINS } from '../constants';
 
@@ -29,6 +30,8 @@ interface MarkdownPreviewProps {
 	markdownComponents: Components;
 	proseClassPrefix: string;
 	proseStyles: string;
+	/** Set when the document holds Dataview and an agent's vault to query (`useMarkdownDataview`). */
+	dataview: MarkdownDataview | null;
 	previewRef: RefObject<HTMLDivElement>;
 	theme: Theme;
 	onEditShortcut: () => void;
@@ -39,6 +42,7 @@ export function MarkdownPreview({
 	markdownComponents,
 	proseClassPrefix,
 	proseStyles,
+	dataview,
 	previewRef,
 	theme,
 	onEditShortcut,
@@ -50,6 +54,17 @@ export function MarkdownPreview({
 			onEditShortcut();
 		}
 	};
+
+	const DataviewProvider = dataview?.surface.DataviewDocumentProvider;
+	const rendered = (
+		<ReactMarkdown
+			remarkPlugins={REMARK_PLUGINS}
+			rehypePlugins={REHYPE_PLUGINS as PluggableList}
+			components={markdownComponents}
+		>
+			{content || '*No content yet.*'}
+		</ReactMarkdown>
+	);
 
 	return (
 		<div
@@ -65,13 +80,11 @@ export function MarkdownPreview({
 		>
 			<style>{proseStyles}</style>
 			<div className="prose prose-sm max-w-none">
-				<ReactMarkdown
-					remarkPlugins={REMARK_PLUGINS}
-					rehypePlugins={REHYPE_PLUGINS as PluggableList}
-					components={markdownComponents}
-				>
-					{content || '*No content yet.*'}
-				</ReactMarkdown>
+				{dataview && DataviewProvider ? (
+					<DataviewProvider value={dataview.scope}>{rendered}</DataviewProvider>
+				) : (
+					rendered
+				)}
 			</div>
 		</div>
 	);

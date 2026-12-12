@@ -31,6 +31,7 @@ import { getTokenSourcePill } from '../../shared/claudeTokenModeLabel';
 import { stripAnsiCodes } from '../../shared/stringUtils';
 import { stripMaestroMarkers } from '../../shared/goalDriven/goalMarkers';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { DataviewSourceProvider } from './Markdown/components/DataviewSourceContext';
 import { generateTerminalProseStyles } from '../utils/markdownConfig';
 import { calculateContextDisplay, calculateDisplayInputTokens } from '../utils/contextUsage';
 import { getContextColor } from '../utils/theme';
@@ -41,6 +42,7 @@ import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { flashCopiedToClipboard } from '../utils/flashCopiedToClipboard';
 import { ResizeHandles } from './ui/ResizeHandles';
 import { useSettingsStore } from '../stores/settingsStore';
+import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import type { HistoryEntryItemProps } from './History/HistoryEntryItem';
 import { clampHistoryEntry } from '../../shared/history';
 
@@ -221,6 +223,8 @@ export function HistoryDetailModal({
 	const rawResponse = shown.fullResponse || shown.summary || '';
 	// Strip ANSI, then the internal `<!-- maestro:... -->` control markers the Auto
 	// Run engine reads (progress/goal-complete/deadlock/halt) - users shouldn't see them.
+	// An entry can outlive its agent, or come from another machine's shared History: no vault to query then.
+	const dataviewAgentId = useSessionStore((s) => selectSessionById(entry.sessionId ?? '')(s)?.id);
 	const cleanResponse = stripMaestroMarkers(stripAnsiCodes(rawResponse));
 	const resizableModal = useResizableModal({
 		resizeKey: 'history-detail',
@@ -648,18 +652,20 @@ export function HistoryDetailModal({
 							This run produced no captured output.
 						</p>
 					) : (
-						<MarkdownRenderer
-							content={cleanResponse}
-							theme={theme}
-							onCopy={copyTextWithFlash}
-							fileTree={fileTree}
-							cwd={cwd}
-							projectRoot={projectRoot}
-							onFileClick={onFileClick}
-							enableBionifyReadingMode={bionifyReadingMode}
-							chatLineBreaks
-							chatMath
-						/>
+						<DataviewSourceProvider agentId={dataviewAgentId}>
+							<MarkdownRenderer
+								content={cleanResponse}
+								theme={theme}
+								onCopy={copyTextWithFlash}
+								fileTree={fileTree}
+								cwd={cwd}
+								projectRoot={projectRoot}
+								onFileClick={onFileClick}
+								enableBionifyReadingMode={bionifyReadingMode}
+								chatLineBreaks
+								chatMath
+							/>
+						</DataviewSourceProvider>
 					)}
 				</div>
 

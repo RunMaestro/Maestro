@@ -12,6 +12,7 @@ import type { ExtraProps } from 'react-markdown';
 import type { Theme } from '../../../types';
 import { SyntaxHighlightBoundary } from '../../SyntaxHighlightBoundary';
 import { CodeCopyButton } from '../../CodeFence/CodeCopyButton';
+import { isOpenFence } from '../remarkOpenDataviewFence';
 
 // Lazy-load react-syntax-highlighter + refractor/all (~600 KB) so initial app
 // startup never parses Prism grammars unless a document code fence is rendered.
@@ -117,7 +118,11 @@ export function createPrismCodeBlock(options: PrismCodeBlockOptions) {
 
 			// Check for custom language renderer (e.g., mermaid). Own keys only: a
 			// `constructor` or `toString` fence must not reach Object.prototype.
-			if (Object.prototype.hasOwnProperty.call(customLanguageRenderers, language)) {
+			// A fence still being written stays code until it closes.
+			if (
+				Object.prototype.hasOwnProperty.call(customLanguageRenderers, language) &&
+				!isOpenFence(codeElement.props)
+			) {
 				const CustomRenderer = customLanguageRenderers[language];
 				const rendered = React.createElement(CustomRenderer, { code: codeContent, theme });
 				// The custom element replaces the `pre`, so its line tag would be lost.

@@ -545,9 +545,22 @@ describe('parseSandboxMessage: paths', () => {
 			);
 		});
 
-		it.each(['', '.', './', 'People/..'])('refuses %j, which names the vault root', (path) => {
+		it.each(['.', './', 'People/..'])('refuses %j, which names the vault root', (path) => {
 			expect(guestReason(build(path))).toBe(`${field} names the vault root itself`);
 		});
+	});
+
+	it('takes an empty path only where it means "no note", never as a file to act on', () => {
+		// A script in a chat message has no note: `dv.current()` is undefined and relative paths start at the root.
+		expect(guestOk({ ...VALID_GUEST['query.dql'], originPath: '' })).toMatchObject({
+			originPath: '',
+		});
+		expect(hostOk(run({ thisPath: '' }))).toMatchObject({ thisPath: '' });
+		expect(hostOk(evalRun({ thisPath: '' }))).toMatchObject({ thisPath: '' });
+		for (const [field, build] of PATH_FIELDS) {
+			if (field === 'query.dql.originPath') continue;
+			expect(guestReason(build(''))).toBe(`${field} names the vault root itself`);
+		}
 	});
 });
 

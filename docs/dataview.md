@@ -42,9 +42,16 @@ Results behave like the rest of the preview:
 - **Large results.** A block shows at most 1,000 rows (or tasks) and says how many the query found. Add a `LIMIT` to choose which ones.
 - **Slow queries.** Queries run in the background, so a slow one never freezes Maestro. A query that runs longer than 5 seconds is stopped and shows an error. It runs again after a minute, or as soon as you edit it.
 - **While it computes.** A block with no result yet shows placeholder rows and a **Calculating** pill. A refresh keeps the last result on screen, dimmed, with a **Recalculating** pill. Inline values dim the same way, without a pill. An answer that comes back within 300 ms shows no indicator.
-- **Source stays readable.** Wherever a `dataview` or `dataviewjs` fence shows as code (the feature is off, an agent's chat message, the DataviewJS trust prompt, or the markdown editor), it is syntax-highlighted: DQL keywords, functions, links, and tags for `dataview`, JavaScript for `dataviewjs`.
+- **Source stays readable.** Wherever a `dataview` or `dataviewjs` fence shows as code (the feature is off, the **Source** view of a result in chat, the DataviewJS trust prompt, or the markdown editor), it is syntax-highlighted: DQL keywords, functions, links, and tags for `dataview`, JavaScript for `dataviewjs`.
 
-Dataview renders in File Preview (both the rich and the fast renderer) and in the Auto Run document preview. Agent chat messages never run queries: a query an agent shows you stays code.
+Dataview renders wherever Maestro shows markdown that belongs to an agent:
+
+- **Notes:** File Preview (both the rich and the fast renderer), the Auto Run document preview, and the Document Graph preview. `this` is the note.
+- **Messages:** agent chat, queued messages, History details, Recall, Group Chat replies, the Thought Stream, Quick Chat, the memory viewer, and cadenzas. A query runs in the vault of that agent's working directory. A message is not a note, so `this` is empty there and `dv.current()` is `undefined`. The result sits in a frame with **Result** and **Source** buttons, so the query an agent shows you is one click away. A fence that is still streaming in stays code until it closes, and an inline `` `= ...` `` with no answer stays code.
+
+DataviewJS follows the same trust rules in both. In a trusted vault a script in a message runs without asking; anywhere else it shows the trust prompt first. Quick Chat and the floating cadenza window cannot run scripts and show them as code.
+
+Markdown with no agent behind it stays code: release notes, Marketplace and Symphony pages, Director's Notes, and Maestro Prompts.
 
 ## Turning it on
 

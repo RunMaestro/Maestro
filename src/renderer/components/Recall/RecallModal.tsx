@@ -15,6 +15,7 @@ import { Modal } from '../ui/Modal';
 import { MiniBadge } from '../ui/MiniBadge';
 import { PanelResizeHandle } from '../ui/PanelResizeHandle';
 import { Markdown } from '../Markdown';
+import { DataviewSourceProvider } from '../Markdown/components/DataviewSourceContext';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -743,13 +744,15 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 								</div>
 							</div>
 							<div className="flex-1 overflow-y-auto p-3 select-text">
-								<PreviewMessage
-									text={selected.text}
-									query={trimmedQuery}
-									regex={regexMode}
-									caseSensitive={caseSensitive}
-									theme={theme}
-								/>
+								<DataviewSourceProvider agentId={selected.agentId}>
+									<PreviewMessage
+										text={selected.text}
+										query={trimmedQuery}
+										regex={regexMode}
+										caseSensitive={caseSensitive}
+										theme={theme}
+									/>
+								</DataviewSourceProvider>
 							</div>
 							<div
 								className="px-3 py-1.5 border-t text-xs-plus flex items-center gap-1"

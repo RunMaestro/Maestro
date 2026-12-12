@@ -28,16 +28,17 @@ export interface DataviewJsRunState {
 }
 
 /** The cache key of a note's vault root. */
-export function dataviewJsRootCacheKey(agentId: string, filePath: string): string {
+export function dataviewJsRootCacheKey(agentId: string, filePath: string | null): string {
 	return JSON.stringify(['dataview:jsRoot', agentId, filePath]);
 }
 
 export function useDataviewJsRunPolicy(note: {
 	agentId: string;
-	filePath: string;
+	filePath: string | null;
+	scripts?: boolean;
 }): DataviewJsRunState {
 	const encoreOn = useSettingsStore((s) => s.encoreFeatures?.dataview === true);
-	const jsEnabled = useSettingsStore((s) => s.dataviewJsEnabled);
+	const jsEnabled = useSettingsStore((s) => s.dataviewJsEnabled) && note.scripts !== false;
 	const trustedRoots = useSettingsStore((s) => s.dataviewJsTrustedRoots);
 	const webDesktop = isWebDesktop();
 	const needsRoot = encoreOn && jsEnabled && !webDesktop;

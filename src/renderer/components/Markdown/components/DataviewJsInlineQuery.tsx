@@ -15,10 +15,9 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import type { Theme } from '../../../types';
 import { DataviewSettings } from '../../../../shared/dataview';
-import { useSettingsStore } from '../../../stores/settingsStore';
 import { useDataviewJsRunPolicy } from '../../../hooks/file/useDataviewJsRunPolicy';
 import { ipcErrorMessage } from '../../../utils/ipcErrorMessage';
-import { useDataviewDocument, type DataviewDocumentScope } from './DataviewDocumentContext';
+import { useActiveDataviewDocument, type DataviewDocumentScope } from './DataviewDocumentContext';
 import { DataviewInlineError } from './DataviewInlineQuery';
 import { useDataviewJsInlineStore, type DataviewJsInlineStore } from './DataviewJsInlineHost';
 import { DataviewJsDesktopOnlyPill } from './DataviewJsBlock';
@@ -57,9 +56,8 @@ export interface DataviewJsInlineQueryProps {
 }
 
 export function DataviewJsInlineQuery(props: DataviewJsInlineQueryProps) {
-	const doc = useDataviewDocument();
-	const enabled = useSettingsStore((s) => s.encoreFeatures?.dataview === true);
-	if (!doc || !enabled || !doc.filePath) return props.fallback;
+	const doc = useActiveDataviewDocument();
+	if (!doc) return props.fallback;
 	// A new note is a new span: a Run in one note never evaluates a span of another.
 	return <PolicySpan key={`${doc.agentId}\0${doc.filePath}`} {...props} doc={doc} />;
 }

@@ -1,6 +1,6 @@
 /**
- * Where Dataview renders (D3, D7, DV-10): only on a document surface that opted
- * in, only while the Encore Feature is on, and never in the chat preset. Also
+ * Where Dataview renders (D3, D7, DV-10): on a document surface that opted in and in
+ * a `<Markdown>` under a `DataviewSourceProvider`, only while the Encore Feature is on. Also
  * covers the line tags `createPrismCodeBlock()` now keeps around a rendered
  * block, which preview/edit scroll sync reads.
  */
@@ -26,15 +26,19 @@ import {
 	DataviewDocumentContext,
 	type DataviewDocumentScope,
 } from '../../../../renderer/components/Markdown/components/DataviewDocumentContext';
+import { DataviewSourceProvider } from '../../../../renderer/components/Markdown/components/DataviewSourceContext';
 import { DataviewDocumentProvider } from '../../../../renderer/components/Markdown/components/DataviewDocumentProvider';
 import { clearCachedResources } from '../../../../renderer/hooks/utils/useCachedResource';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import { toWireValue } from '../../../../shared/dataview';
 import { mockTheme } from '../../../helpers/mockTheme';
 
-// The chat preset highlights through Shiki; stub it so the synchronous fallback renders.
+// The chat preset highlights through Shiki. The stub keeps the code it was given, so a test reads the same
+// text before and after the (module-level) highlighter has loaded.
 vi.mock('shiki', () => ({
 	createHighlighter: vi.fn(async () => ({
-		codeToHtml: () => '<pre class="shiki"><code>mocked</code></pre>',
+		codeToHtml: (code: string) =>
+			`<pre class="shiki"><code>${code.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</code></pre>`,
 		getLoadedLanguages: () => [],
 		loadLanguage: async () => undefined,
 	})),
@@ -218,8 +222,93 @@ describe('dataviewSurface', () => {
 		});
 	});
 
-	describe('chat preset (DV-10)', () => {
-		it('never renders a dataview fence or inline span, even inside a document scope', () => {
+	describe('<Markdown> with an agent behind it (DV-10)', () => {
+		const people = {
+			root: '/vault',
+			sshRemoteId: null,
+			revision: 1,
+			path: '',
+			result: {
+				kind: 'list' as const,
+				items: [toWireValue('Ada Lovelace')],
+				idMeaning: { type: 'path' as const },
+				warnings: [],
+			},
+		};
+
+		function renderMessage(content: string, source: { filePath?: string; scripts?: boolean } = {}) {
+			return render(
+				<DataviewSourceProvider agentId="agent-1" {...source}>
+					<Markdown preset="chat" content={content} theme={mockTheme} onCopy={() => {}} />
+				</DataviewSourceProvider>
+			);
+		}
+
+		beforeEach(() => {
+			vi.mocked(window.maestro.dataview.query).mockResolvedValue(people);
+		});
+
+		it('runs a fence of a chat message in the vault of the agent, with its source one click away', async () => {
+			const { container, findByText } = renderMessage(FENCE);
+			await findByText('Ada Lovelace');
+			expect(window.maestro.dataview.query).toHaveBeenCalledWith(
+				expect.objectContaining({ agentId: 'agent-1', filePath: null })
+			);
+			expect(container.querySelector('.dataview-code-block')).not.toBeNull();
+		});
+
+		it('renders a note (the Document Graph preview) unframed, with `this` bound to it', async () => {
+			const { container, findByText } = renderMessage(FENCE, { filePath: '/vault/Graph.md' });
+			await findByText('Ada Lovelace');
+			expect(window.maestro.dataview.query).toHaveBeenCalledWith(
+				expect.objectContaining({ filePath: '/vault/Graph.md' })
+			);
+			expect(container.querySelector('.dataview-code-block')).toBeNull();
+		});
+
+		it('leaves a fence that is still streaming in as code', async () => {
+			const { container, rerender } = renderMessage(FENCE);
+			await vi.waitFor(() => expect(window.maestro.dataview.query).toHaveBeenCalled(), {
+				interval: 5,
+			});
+			vi.mocked(window.maestro.dataview.query).mockClear();
+			rerender(
+				<DataviewSourceProvider agentId="agent-1">
+					<Markdown
+						preset="chat"
+						content={'```dataview\nLIST FROM "Peo'}
+						theme={mockTheme}
+						onCopy={() => {}}
+					/>
+				</DataviewSourceProvider>
+			);
+			expect(container.querySelector('[data-dataview-block]')).toBeNull();
+			expect(container.textContent).toContain('LIST FROM "Peo');
+			expect(window.maestro.dataview.query).not.toHaveBeenCalled();
+		});
+
+		it('stays code without a source, and with the feature off', async () => {
+			render(<Markdown preset="chat" content={FENCE} theme={mockTheme} onCopy={() => {}} />);
+			setDataviewEnabled(false);
+			const { container } = renderMessage(FENCE);
+			await Promise.resolve();
+			expect(container.querySelector('[data-dataview-block]')).toBeNull();
+			expect(container.textContent).toContain('LIST FROM "People"');
+			expect(window.maestro.dataview.query).not.toHaveBeenCalled();
+		});
+
+		it('keeps scripts as code in a window that cannot host the guest', async () => {
+			trustEverything();
+			const { container } = renderMessage(JS_FENCE, { scripts: false });
+			await Promise.resolve();
+			expect(container.querySelector('webview')).toBeNull();
+			expect(container.textContent).toContain('dv.paragraph(dv.current().file.name)');
+			expect(window.maestro.dataview.jsRoot).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('<Markdown> inside a Dataview result', () => {
+		it('never renders a dataview fence or inline span inside a document scope', () => {
 			const { container } = render(
 				<DataviewDocumentContext.Provider value={scope()}>
 					<Markdown

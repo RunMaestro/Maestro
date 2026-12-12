@@ -113,6 +113,7 @@ import {
 } from './scrollMode';
 import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
 import { MarkdownRenderer } from '../MarkdownRenderer';
+import { DataviewSourceProvider } from '../Markdown/components/DataviewSourceContext';
 import { generateProseStyles } from '../../utils/markdownConfig';
 import { safeClipboardWriteImage } from '../../utils/clipboard';
 import { copyTextWithFlash } from '../../utils/inlineCodeCopy';
@@ -216,6 +217,8 @@ export interface DocumentGraphViewProps {
 	 * (`UNRESOLVED_REMOTE_MESSAGE`), so it never draws this machine's files for a remote agent.
 	 */
 	sshRemoteId?: string | null;
+	/** The agent whose documents these are. The preview runs a note's Dataview queries as this agent. */
+	agentId?: string;
 	/**
 	 * What to call this graph in the header, the dialog label, and the close
 	 * prompt. Same component either way - a graph over the agent's memory
@@ -262,6 +265,7 @@ export function DocumentGraphView({
 	defaultLayoutType = 'hierarchical',
 	onLayoutTypeChange,
 	sshRemoteId,
+	agentId,
 	title = 'Document Graph',
 }: DocumentGraphViewProps) {
 	const bionifyReadingMode = useSettingsStore((s) => s.bionifyReadingMode);
@@ -2555,17 +2559,23 @@ export function DocumentGraphView({
 										{previewError}
 									</p>
 								) : previewFile ? (
-									<MarkdownRenderer
-										content={previewFile.content}
-										theme={theme}
-										onCopy={copyTextWithFlash}
-										fileTree={previewFileTree}
-										projectRoot={previewFile.rootPath}
-										cwd={previewFile.relativePath.split('/').slice(0, -1).join('/')}
-										onFileClick={(path) => handlePreviewFile(path, previewFile)}
-										sshRemoteId={previewFile.remoteId}
-										enableBionifyReadingMode={bionifyReadingMode}
-									/>
+									<DataviewSourceProvider
+										agentId={agentId}
+										filePath={previewFile.path}
+										background={theme.colors.bgActivity}
+									>
+										<MarkdownRenderer
+											content={previewFile.content}
+											theme={theme}
+											onCopy={copyTextWithFlash}
+											fileTree={previewFileTree}
+											projectRoot={previewFile.rootPath}
+											cwd={previewFile.relativePath.split('/').slice(0, -1).join('/')}
+											onFileClick={(path) => handlePreviewFile(path, previewFile)}
+											sshRemoteId={previewFile.remoteId}
+											enableBionifyReadingMode={bionifyReadingMode}
+										/>
+									</DataviewSourceProvider>
 								) : null}
 							</div>
 						</div>
