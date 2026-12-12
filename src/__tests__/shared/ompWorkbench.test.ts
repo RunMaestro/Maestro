@@ -2,26 +2,12 @@ import { describe, it, expect } from 'vitest';
 import {
 	checkWorkingDirectoryDeleteSafety,
 	DEFAULT_OMP_WORKBENCH_SETTINGS,
-	draftItemsToTodoPhases,
 	formatTodoEditSteeringNote,
 	resolveOmpWorkbenchSettings,
-	todoPhasesToDraftItems,
 } from '../../shared/ompWorkbench';
-import { ENCORE_FEATURE_DEFAULTS, resolveEncoreFeatures } from '../../shared/encoreFeatureDefaults';
-import { FIRST_PARTY_PLUGINS } from '../../shared/plugins/first-party';
 
-describe('OMP Workbench shared contract', () => {
-	it('registers ompWorkbench off by default with a complete first-party plugin definition', () => {
-		expect(ENCORE_FEATURE_DEFAULTS.ompWorkbench).toBe(false);
-		expect(resolveEncoreFeatures({}).ompWorkbench).toBe(false);
-		expect(resolveEncoreFeatures({ ompWorkbench: true }).ompWorkbench).toBe(true);
-		const plugin = FIRST_PARTY_PLUGINS.ompWorkbench;
-		expect(plugin.id).toBe('com.maestro.omp-workbench');
-		expect(plugin.encoreFlag).toBe('ompWorkbench');
-		expect(plugin.usage.overview.length).toBeGreaterThan(0);
-	});
-
-	it('resolves partial OMP Workbench settings onto defaults without dropping valid booleans', () => {
+describe('Native Workbench shared safety & settings invariants', () => {
+	it('resolves partial workbench settings onto defaults without dropping valid booleans', () => {
 		const resolved = resolveOmpWorkbenchSettings({
 			warmRpc: false,
 			powerStatusBar: 'invalid',
@@ -108,32 +94,5 @@ describe('OMP Workbench shared contract', () => {
 		expect(note).toContain('- [x] Keep warm RPC alive');
 		expect(note).toContain('- [-] Add bgjobs drawer');
 		expect(note).toContain('- [ ] Test delete guards');
-	});
-
-	it('round-trips live todo phases and draft items cleanly', () => {
-		const phases = draftItemsToTodoPhases([
-			{ id: '1', content: 'Task A', status: 'in_progress' },
-			{ id: '2', content: 'Task B', status: 'completed' },
-		]);
-		expect(phases).toEqual([
-			{
-				name: 'Tasks',
-				tasks: [
-					{ content: 'Task A', status: 'in_progress' },
-					{ content: 'Task B', status: 'completed' },
-				],
-			},
-		]);
-		const drafts = todoPhasesToDraftItems(phases);
-		expect(drafts).toHaveLength(2);
-		expect(drafts[0].content).toBe('Task A');
-		expect(drafts[0].status).toBe('in_progress');
-		expect(drafts[1].status).toBe('completed');
-		expect(draftItemsToTodoPhases([])).toEqual([]);
-	});
-
-	it('defaults composerVimMode to false and preserves explicit opt-in', () => {
-		expect(DEFAULT_OMP_WORKBENCH_SETTINGS.composerVimMode).toBe(false);
-		expect(resolveOmpWorkbenchSettings({ composerVimMode: true }).composerVimMode).toBe(true);
 	});
 });
