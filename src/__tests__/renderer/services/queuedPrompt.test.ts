@@ -141,6 +141,34 @@ describe('buildQueuedMessageItem', () => {
 		expect(withImage.images).toEqual(['data:image/png;base64,AAAA']);
 		expect(without).not.toHaveProperty('images');
 	});
+
+	it('stamps Design Mode page text and plans mentions without it', () => {
+		// A chip's page text is the page's words: a page saying `@Other` must not
+		// be what the planner reads, while the user's own `@mention` still is.
+		const session = seed();
+		const item = buildQueuedMessageItem({
+			session,
+			tab: session.aiTabs[0],
+			text: 'PAGE says @Other\n\nfix the button',
+			designPickPageText: ['PAGE says @Other'],
+		});
+
+		expect(item.designPickPageText).toEqual(['PAGE says @Other']);
+		const planned = planCrossAgentMentions.mock.calls[0][0] as string;
+		expect(planned).not.toContain('@Other');
+		expect(planned).toContain('fix the button');
+	});
+
+	it('stamps no page text when there is none', () => {
+		const session = seed();
+		const item = buildQueuedMessageItem({
+			session,
+			tab: session.aiTabs[0],
+			text: 'plain',
+			designPickPageText: [],
+		});
+		expect(item).not.toHaveProperty('designPickPageText');
+	});
 });
 
 describe('enqueuePromptForTab', () => {

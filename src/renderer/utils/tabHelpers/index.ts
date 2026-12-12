@@ -550,9 +550,18 @@ export function hasStagedAttachments(tab: AITab): boolean {
  * @returns True if the tab has unsent text input or staged attachments
  */
 export function hasDraft(tab: AITab): boolean {
+	return getDraftText(tab).trim() !== '' || hasStagedAttachments(tab);
+}
+
+/**
+ * The text of a tab's unsent draft, as it is on screen: the live textarea
+ * value for the tab the composer is drafting for (liveDraftStore), else the
+ * persisted `tab.inputValue`. Read this rather than `tab.inputValue`, which
+ * lags the active tab's composer until blur, submit or tab switch.
+ */
+export function getDraftText(tab: AITab): string {
 	const liveValue = getLiveDraft(tab.id);
-	const text = liveValue !== undefined ? liveValue : (tab.inputValue ?? '');
-	return text.trim() !== '' || hasStagedAttachments(tab);
+	return liveValue !== undefined ? liveValue : (tab.inputValue ?? '');
 }
 
 /**

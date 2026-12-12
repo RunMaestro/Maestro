@@ -2,6 +2,7 @@ import { ipcRenderer } from 'electron';
 import type { AITabData } from '../../web-server/types';
 import type { MediaOpenMode } from '../../../shared/mediaTypes';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../../../shared/snoozeCommands';
+import type { DraftCommandRequest, DraftCommandResult } from '../../../shared/draftCommands';
 import type {
 	AccountCommandRequest,
 	AccountCommandResult,
@@ -112,6 +113,24 @@ export function createTabRemoteApi() {
 			responseChannel: string,
 			result: ReopenClosedTabResult
 		): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
+
+		/**
+		 * Subscribe to a remote draft verb (`maestro-cli drafts`). A round trip,
+		 * like the snooze verbs: the caller is told what was listed, edited,
+		 * sent or deleted.
+		 */
+		onRemoteDraftCommand: (
+			callback: (request: DraftCommandRequest, responseChannel: string) => void
+		): (() => void) => {
+			const handler = (_: unknown, request: DraftCommandRequest, responseChannel: string) =>
+				callback(request, responseChannel);
+			ipcRenderer.on('remote:draftCommand', handler);
+			return () => ipcRenderer.removeListener('remote:draftCommand', handler);
+		},
+
+		sendRemoteDraftCommandResponse: (responseChannel: string, result: DraftCommandResult): void => {
 			ipcRenderer.send(responseChannel, result);
 		},
 

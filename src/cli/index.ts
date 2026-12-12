@@ -24,6 +24,7 @@ import {
 	snoozeTabCommand,
 	snoozeWake,
 } from './commands/snooze';
+import { draftsDelete, draftsEdit, draftsList, draftsSend } from './commands/drafts';
 import { accountList, accountSwitch } from './commands/account';
 import { windowList, windowMoveAgent, windowMoveGroup } from './commands/window';
 import { sessionList, sessionShow } from './commands/session';
@@ -729,6 +730,43 @@ snooze
 	.option('--limit <n>', 'Only show the newest <n> entries')
 	.option('--json', 'Output as JSON')
 	.action(snoozeHistory);
+
+// Draft commands - the CLI half of the Draft Messages review (Cmd+K -> "Send All
+// Draft Messages"): the unsent text, images and Design Mode picks waiting in AI
+// tab composers. Shell-mode drafts are never listed or sent.
+const drafts = program
+	.command('drafts')
+	.description('List, edit, send or delete unsent draft messages across agents');
+
+drafts
+	.command('list')
+	.description('List every unsent draft, agent by agent')
+	.option('-a, --agent <id>', 'Only list drafts in this agent')
+	.option('--json', 'Output as JSON')
+	.action(draftsList);
+
+drafts
+	.command('edit <tab-id> <text>')
+	.description("Replace a draft's text (accepts a unique tab id prefix; images and picks stay)")
+	.option('-a, --agent <id>', 'Agent that owns the tab')
+	.option('--json', 'Output the edited draft as JSON')
+	.action(draftsEdit);
+
+drafts
+	.command('send [tab-ids...]')
+	.description('Send drafts to their own tabs, queued behind any work the agent has')
+	.option('--all', 'Send every draft (of --agent, when given)')
+	.option('-a, --agent <id>', 'Only act on drafts in this agent')
+	.option('--json', 'Output as JSON')
+	.action(draftsSend);
+
+drafts
+	.command('delete [tab-ids...]')
+	.description('Discard drafts: their text, staged images and Design Mode picks')
+	.option('--all', 'Delete every draft (of --agent, when given)')
+	.option('-a, --agent <id>', 'Only act on drafts in this agent')
+	.option('--json', 'Output as JSON')
+	.action(draftsDelete);
 
 // `unsnooze` is the verb people reach for, and it is what the Snoozed Tabs list
 // calls the button, so it is spelled out here rather than left as `snooze wake`.

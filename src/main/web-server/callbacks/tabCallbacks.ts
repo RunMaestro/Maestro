@@ -8,6 +8,11 @@ import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
 import { normalizeRenameTabResult, type OpenFileTabOptions, type RenameTabResult } from '../types';
 import { requestFromRenderer } from './remoteRequest';
 import {
+	normalizeDraftCommandResult,
+	type DraftCommandRequest,
+	type DraftCommandResult,
+} from '../../../shared/draftCommands';
+import {
 	ACCOUNT_COMMAND_TIMEOUT_MS,
 	normalizeAccountCommandResult,
 	type AccountCommandRequest,
@@ -309,6 +314,25 @@ export function registerTabCallbacks(
 			// command rather than as the renderer never answering.
 			fallback: { success: false, error: 'Maestro did not answer the snooze request' },
 			parse: normalizeSnoozeCommandResult,
+			args: [request],
+		});
+	});
+
+	// Draft verbs: the same round trip as snooze. A request scoped to an agent is
+	// answered by the window holding that agent's tabs (the CLI sends one
+	// request per agent for a multi-agent send); an unscoped `list` is an
+	// app-wide read.
+	server.setDraftCommandCallback(async (request: DraftCommandRequest) => {
+		const targetWindow = request.sessionId
+			? resolveSessionWindow(request.sessionId)
+			: getMainWindow();
+		if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
+			logger.warn('No window is available for draftCommand', 'WebServer');
+			return { success: false, error: 'Maestro window is not available' };
+		}
+		return requestFromRenderer<DraftCommandResult>(targetWindow, 'remote:draftCommand', {
+			fallback: { success: false, error: 'Maestro did not answer the draft request' },
+			parse: normalizeDraftCommandResult,
 			args: [request],
 		});
 	});

@@ -117,6 +117,7 @@ import {
 	handleAbortAutoRunError,
 } from './autoRun';
 import { handleSnoozeCommand } from './snooze';
+import { handleDraftCommand } from './drafts';
 import { handleAccountCommand } from './accountCommand';
 import { handleAutoRunSteeringCommand } from './autoRunSteering';
 import { handleDiffReviewCommand } from './diffReview';
@@ -345,6 +346,10 @@ export class WebSocketMessageHandler {
 
 			case 'snooze_command':
 				handleSnoozeCommand(this.ctx, client, message);
+				break;
+
+			case 'draft_command':
+				handleDraftCommand(this.ctx, client, message);
 				break;
 
 			case 'account_command':

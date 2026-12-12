@@ -205,6 +205,16 @@ export const UI_SURFACES: UiSurface[] = [
 		commandPalette: 'Execution Queue',
 	},
 	{
+		id: 'draft-messages',
+		label: 'Draft Messages',
+		aliases: ['drafts', 'send-all-drafts'],
+		modal: 'draftMessages',
+		description: 'Review, edit, send or delete the unsent drafts across every agent.',
+		shortcutId: 'sendAllDrafts',
+		commandPalette: 'Send All Draft Messages',
+		click: 'Main menu > Draft Messages',
+	},
+	{
 		id: 'prompt-composer',
 		label: 'Prompt Composer',
 		aliases: ['composer'],

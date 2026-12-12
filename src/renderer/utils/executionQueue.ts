@@ -63,18 +63,30 @@ export function applyQueuedItemEdit(
 			turnSettings: patch.turnSettings,
 			...(crossAgent ?? {}),
 		};
-		if (!slashCommand) return edited;
-		return {
-			...edited,
-			type: 'command',
-			text: undefined,
-			command: slashCommand.command,
-			commandArgs: slashCommand.commandArgs,
-			commandDescription: slashCommand.description,
-			crossAgentMention: undefined,
-			crossAgentOnly: undefined,
-		};
+		return slashCommand ? toQueuedCommandItem(edited, slashCommand) : edited;
 	});
+}
+
+/**
+ * Turn a queued MESSAGE into the slash COMMAND its text names, as the composer
+ * would have queued it: the text becomes `command` + `commandArgs`, and the
+ * `@mention` flags go (a command consults nobody). Everything else on the item
+ * (id, tab, images, turn settings) is kept.
+ */
+export function toQueuedCommandItem(
+	item: QueuedItem,
+	slashCommand: QueuedSlashCommand
+): QueuedItem {
+	return {
+		...item,
+		type: 'command',
+		text: undefined,
+		command: slashCommand.command,
+		commandArgs: slashCommand.commandArgs,
+		commandDescription: slashCommand.description,
+		crossAgentMention: undefined,
+		crossAgentOnly: undefined,
+	};
 }
 
 /** A slash command a queued message's text resolves to (see `matchQueuedSlashCommand`). */

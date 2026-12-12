@@ -48,6 +48,7 @@ import type {
 	ConsultAgentResult,
 	RenameTabResult,
 	SnoozeCommandCallback,
+	DraftCommandCallback,
 	AccountCommandCallback,
 	ReopenClosedTabCallback,
 	AutoRunSteeringCommandCallback,
@@ -167,6 +168,8 @@ export interface MessageHandlerCallbacks {
 	reopenClosedTab: ReopenClosedTabCallback;
 	/** `maestro-cli snooze` - park, list, wake, dismiss, reschedule, history. */
 	snoozeCommand: SnoozeCommandCallback;
+	/** `maestro-cli drafts` - list, edit, send, delete unsent composer drafts. */
+	draftCommand: DraftCommandCallback;
 	/** `maestro-cli account` - list provider accounts, switch the agent to one. */
 	accountCommand: AccountCommandCallback;
 	/** `maestro-cli steer-auto-run` - send a note, list notes and replies, cancel. */
