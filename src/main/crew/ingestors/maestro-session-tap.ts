@@ -18,8 +18,6 @@
  */
 
 import Database from 'better-sqlite3';
-import * as crypto from 'crypto';
-import * as fs from 'fs';
 import * as path from 'path';
 import {
 	CREW_BUILTIN_PERSONA_CATALOG,
@@ -29,7 +27,13 @@ import {
 } from '../../../shared/crew/constants';
 import { isSqliteBusyError } from '../../../shared/sqliteErrors';
 import type { CrewSessionAttributionRow } from '../crew-cache-db';
-import { sanitizeUntrustedText, validateSqliteDatabasePath } from '../path-safety';
+import {
+	hashWorkspacePath,
+	sanitizeUntrustedText,
+	validateSqliteDatabasePath,
+} from '../path-safety';
+
+export { hashWorkspacePath };
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -222,24 +226,6 @@ export interface MaestroSessionTapOptions {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-/** Compute a deterministic non-reversible workspace hash from a local project path. */
-export function hashWorkspacePath(projectPath: string | null | undefined): string {
-	const normalized = (projectPath ?? '').trim();
-	if (!normalized) return 'unknown-workspace';
-	const resolved = path.resolve(normalized);
-	let canonical = resolved;
-	try {
-		canonical = fs.realpathSync(resolved);
-	} catch {
-		canonical = resolved;
-	}
-	// Fold Windows drive-letter casing (`C:\...` vs `c:\...`) so identical folders produce one hash
-	const folded = /^[A-Z]:[\\/]/.test(canonical)
-		? `${canonical[0].toLowerCase()}${canonical.slice(1)}`
-		: canonical;
-	return crypto.createHash('sha256').update(folded, 'utf8').digest('hex').slice(0, 16);
-}
 
 /** Extract safe INV-13 basename label from a local project path (never returns raw host path). */
 export function safeWorkspaceLabel(projectPath: string | null | undefined): string {

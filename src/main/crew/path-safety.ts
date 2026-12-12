@@ -6,6 +6,7 @@
  * Enforces EdgeLord Hard Floors #1 and #2 (board.md Post #11 & Post #18).
  */
 
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { MAX_SIDECAR_BYTES } from '../../shared/crew/constants';
@@ -800,4 +801,25 @@ export function isSqliteLockedOrBusy(err: unknown): boolean {
 	return (
 		typeof code === 'string' && (code === 'SQLITE_LOCKED' || code.startsWith('SQLITE_LOCKED_'))
 	);
+}
+
+/**
+ * Compute a deterministic non-reversible 16-char workspace hash from a local project path.
+ * Canonicalizes symlinks when present and folds Windows drive-letter casing so Maestro and
+ * CrewFlashMob always agree on the same 16-char workspace hash without requiring `better-sqlite3`.
+ */
+export function hashWorkspacePath(projectPath: string | null | undefined): string {
+	const normalized = (projectPath ?? '').trim();
+	if (!normalized) return 'unknown-workspace';
+	const resolved = path.resolve(normalized);
+	let canonical = resolved;
+	try {
+		canonical = fs.realpathSync(resolved);
+	} catch {
+		canonical = resolved;
+	}
+	const folded = /^[A-Z]:[\\/]/.test(canonical)
+		? `${canonical[0].toLowerCase()}${canonical.slice(1)}`
+		: canonical;
+	return crypto.createHash('sha256').update(folded, 'utf8').digest('hex').slice(0, 16);
 }

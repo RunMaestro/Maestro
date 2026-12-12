@@ -139,7 +139,7 @@ import type { EncoreFeatureDefaults } from '../../shared/encoreFeatureDefaults';
 import { collectContributions } from '../../shared/plugins/contributions';
 import { validatePluginManifest } from '../../shared/plugins/plugin-manifest';
 import type { CrewCommandRunner } from '../../main/crew/crew-setup-service';
-import { hashWorkspacePath } from '../../main/crew/ingestors/maestro-session-tap';
+import { hashWorkspacePath } from '../../main/crew/path-safety';
 import { ExitCode, exitWith } from '../exit-codes';
 import { formatTextTable } from '../output/formatter';
 import { MaestroNotRunningError, withMaestroClient } from '../services/maestro-client';
