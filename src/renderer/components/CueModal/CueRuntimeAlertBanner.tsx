@@ -339,7 +339,8 @@ function CueRuntimeAlertBannerInner({
 							SusFactor Fail-Open Active:
 						</span>
 						<span style={{ color: theme.colors.textMain }}>
-							External triggers proceed unscreened if the prompt-injection detector is unreachable.
+							External triggers proceed unscreened when the prompt-injection detector gives no
+							verdict.
 						</span>
 					</div>
 					{onSwitchFailClosed && (

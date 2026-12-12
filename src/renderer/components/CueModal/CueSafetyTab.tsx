@@ -926,7 +926,7 @@ function CueSafetyTabInner({
 								color: susFactorFailOpen ? theme.colors.error : theme.colors.textMain,
 							}}
 						>
-							{presetConfig.susfactor_fail_mode_desktop} (desktop)
+							No verdict: {presetConfig.susfactor_fail_mode_desktop} (desktop)
 						</div>
 						<div className="text-2xs mt-0.5" style={{ color: theme.colors.textDim }}>
 							External default: {presetConfig.external_trigger_permission_mode}
@@ -1118,9 +1118,14 @@ function CueSafetyTabInner({
 							color: susFactorFailOpen ? theme.colors.error : theme.colors.success,
 						}}
 					>
-						Mode: {presetConfig.susfactor_fail_mode_desktop}
+						No verdict: {presetConfig.susfactor_fail_mode_desktop}
 					</span>
 				</div>
+				<p className="text-2xs" style={{ color: theme.colors.textDim }}>
+					Applies when SusFactor is connected but returns no usable score. While it is not connected
+					(no token, access refused, or unreachable), events run unscreened unless a managed policy
+					requires the scan.
+				</p>
 
 				{activeSusFactorBlocks.length === 0 ? (
 					<div

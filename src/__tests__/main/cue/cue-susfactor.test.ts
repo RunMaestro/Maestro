@@ -346,18 +346,17 @@ describe('guardGitHubEvent', () => {
 		expect(emptyTextResult.reason).toBe('empty-scorable-text');
 	});
 
-	it('enforces susfactor_fail_mode closed, escalate, and open on API failure and missing token', async () => {
+	it('enforces susfactor_fail_mode closed, escalate, and open when a connected API gives no verdict', async () => {
 		fetchWithTimeout.mockImplementation(async (url: string) => {
 			if (url === TOKEN_URL) return jsonResponse({ token: 'jwt-123', expires_in: 900 });
-			return jsonResponse({ error: 'upstream 503' }, 503);
+			return jsonResponse({ error: 'unprocessable' }, 422);
 		});
 
 		const closedResult = await guardGitHubEventDetailed({
 			...guardParams({ body: 'untrusted', repo: 'o/r', number: 21 }),
 			failMode: 'closed',
 		});
-		expect(closedResult.allowed).toBe(false);
-		expect(closedResult.outcome).toBe('block');
+		expect(closedResult).toMatchObject({ allowed: false, outcome: 'block', reason: 'api-error' });
 
 		const onEscalate = vi.fn();
 		const escalateResult = await guardGitHubEventDetailed({
@@ -378,15 +377,117 @@ describe('guardGitHubEvent', () => {
 		expect(openResult.allowed).toBe(true);
 		expect(openResult.outcome).toBe('allow');
 		expect(onFailOpen).toHaveBeenCalledTimes(1);
+	});
 
-		// Missing token under failMode=closed also blocks.
-		delete process.env.ODIN_API_TOKEN;
-		const missingClosed = await guardGitHubEventDetailed({
+	it.each([
+		['access-denied', async () => jsonResponse({ error: 'insufficient claims' }, 403)],
+		['access-denied', async () => jsonResponse({ error: 'expired' }, 401)],
+		['unreachable', async () => jsonResponse({ error: 'down' }, 503)],
+		[
+			'unreachable',
+			async () => {
+				throw new TypeError('fetch failed');
+			},
+		],
+	])('delivers unscreened when SusFactor is not connected (%s)', async (reason, respond) => {
+		fetchWithTimeout.mockImplementation(async (url: string) =>
+			url === TOKEN_URL ? jsonResponse({ token: 'jwt-123', expires_in: 900 }) : respond()
+		);
+		for (const failMode of ['closed', 'escalate'] as const) {
+			const onEscalate = vi.fn();
+			const onFailOpen = vi.fn();
+			const result = await guardGitHubEventDetailed({
+				...guardParams({ body: 'untrusted', repo: 'o/r', number: 24 }),
+				failMode,
+				onEscalate,
+				onFailOpen,
+			});
+			expect(result).toMatchObject({ allowed: true, reason });
+			expect(onEscalate).not.toHaveBeenCalled();
+			expect(onFailOpen).toHaveBeenCalledWith(expect.objectContaining({ reason }));
+		}
+
+		// A managed policy that requires the scan still blocks.
+		const required = await guardGitHubEventDetailed({
 			...guardParams({ body: 'untrusted', repo: 'o/r', number: 24 }),
+			requirement: 'required',
+		});
+		expect(required).toMatchObject({ allowed: false, outcome: 'block', reason });
+	});
+
+	it('does not read one failed chunk as "not connected", and still blocks on a chunk that scored high', async () => {
+		const body = `${'A'.repeat(CHUNK_SIZE)}${'B'.repeat(CHUNK_SIZE)}`;
+		const mockFirstChunkDown = (otherScore: number) => {
+			let call = 0;
+			fetchWithTimeout.mockImplementation(async (url: string) => {
+				if (url === TOKEN_URL) return jsonResponse({ token: 'jwt-123', expires_in: 900 });
+				call++;
+				return call === 1 ? jsonResponse({}, 500) : jsonResponse({ score: otherScore });
+			});
+		};
+
+		mockFirstChunkDown(0.1);
+		const partial = await guardGitHubEventDetailed({
+			...guardParams({ body, repo: 'o/r', number: 26 }),
 			failMode: 'closed',
 		});
-		expect(missingClosed.allowed).toBe(false);
-		expect(missingClosed.outcome).toBe('block');
+		expect(partial).toMatchObject({ allowed: false, reason: 'no-usable-score' });
+
+		mockFirstChunkDown(0.99);
+		const suspicious = await guardGitHubEventDetailed({
+			...guardParams({ body, repo: 'o/r', number: 27 }),
+			failMode: 'open',
+		});
+		expect(suspicious).toMatchObject({ allowed: false, reason: 'suspicious' });
+	});
+
+	it('blocks on a high score even when a later chunk gets 401 twice', async () => {
+		const body = `${'A'.repeat(CHUNK_SIZE)}${'B'.repeat(CHUNK_SIZE)}`;
+		let call = 0;
+		fetchWithTimeout.mockImplementation(async (url: string) => {
+			if (url === TOKEN_URL) return jsonResponse({ token: 'jwt-123', expires_in: 900 });
+			call++;
+			return call === 1 ? jsonResponse({ score: 0.99 }) : jsonResponse({}, 401);
+		});
+		const result = await guardGitHubEventDetailed({
+			...guardParams({ body, repo: 'o/r', number: 29 }),
+			failMode: 'open',
+		});
+		expect(result).toMatchObject({ allowed: false, reason: 'suspicious' });
+	});
+
+	it.each([429, 500])('lets susfactor_fail_mode decide on HTTP %i', async (status) => {
+		fetchWithTimeout.mockImplementation(async (url: string) =>
+			url === TOKEN_URL
+				? jsonResponse({ token: 'jwt-123', expires_in: 900 })
+				: jsonResponse({}, status)
+		);
+		const result = await guardGitHubEventDetailed({
+			...guardParams({ body: 'untrusted', repo: 'o/r', number: 31 }),
+			failMode: 'closed',
+		});
+		expect(result).toMatchObject({ allowed: false, reason: 'api-error' });
+	});
+
+	it('waits for a credential-store read in flight instead of treating it as no token', async () => {
+		delete process.env.ODIN_API_TOKEN;
+		mockApi(() => 0.99);
+		enableSusFactorKeyringFallback(async () => 'keyring-token');
+		const result = await guardGitHubEventDetailed({
+			...guardParams({ body: 'evil', repo: 'o/r', number: 32 }),
+			failMode: 'escalate',
+		});
+		expect(result).toMatchObject({ allowed: false, reason: 'suspicious' });
+	});
+
+	it('keeps an earlier block on the same text after the token is removed', async () => {
+		delete process.env.ODIN_API_TOKEN;
+		getSusFactorBlock.mockReturnValue({ score: 0.99, allowed: false, dismissed: false });
+		const result = await guardGitHubEventDetailed({
+			...guardParams({ body: 'evil', repo: 'o/r', number: 28 }),
+			failMode: 'escalate',
+		});
+		expect(result).toMatchObject({ allowed: false, reason: 'cached-block' });
 	});
 
 	it('looks up and marks blocks scoped by (subscriptionId, contentHash)', async () => {
@@ -602,7 +703,8 @@ describe('PR #2252 SusFactor regression guards (incomplete chunks & budget abort
 			await vi.advanceTimersByTimeAsync(SUSFACTOR_TOTAL_BUDGET_MS + 50);
 			const result = await promise;
 
-			expect(result.allowed).toBe(false);
+			// 0DIN never answered one chunk: not connected, so the event is not held.
+			expect(result).toMatchObject({ allowed: true, reason: 'unreachable' });
 			expect(signals.length).toBeGreaterThan(0);
 			expect(signals.every((s) => s.aborted)).toBe(true);
 			// Must NOT have started chunks beyond the initial concurrency batch of 4

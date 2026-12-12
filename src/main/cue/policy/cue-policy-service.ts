@@ -1980,7 +1980,7 @@ export class CuePolicyService {
 					},
 					blastRadius: {
 						summary:
-							'External payloads will bypass prompt-injection scanning if 0DIN SusFactor is unreachable.',
+							'External payloads reach agents unscreened when a connected 0DIN SusFactor returns no usable score.',
 						affectedAgents: [],
 						affectedSubscriptions: allSubNames,
 					},
@@ -3518,7 +3518,9 @@ export class CuePolicyService {
 	/**
 	 * Resolve the effective SusFactor fail mode (`'closed' | 'escalate' | 'open'`)
 	 * for the active preset, optional per-config `settings.susfactor_fail_mode`,
-	 * and any active enterprise ceiling.
+	 * and any active enterprise ceiling. The mode covers a connected SusFactor that
+	 * gives no verdict; one that is not connected never holds an event unless
+	 * `required` is true (see `isSusFactorUnconnected` in `cue-susfactor.ts`).
 	 */
 	resolveSusFactorFailMode(requested?: CueSusFactorFailMode): {
 		failMode: CueSusFactorFailMode;

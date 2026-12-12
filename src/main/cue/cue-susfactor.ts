@@ -19,14 +19,24 @@
  *
  * ## Failure policy
  *
- * Configurable via `susfactor_fail_mode` (`'closed' | 'escalate' | 'open'`):
- * - `'closed'`: block delivery on timeout, 5xx, network error, or missing token.
+ * SusFactor is optional until it is connected. With no token, refused access
+ * (401/403), or an API that cannot be reached (network error, timeout,
+ * 502/503/504), the event is delivered unscreened and the run records why (see
+ * {@link isSusFactorUnconnected}). `susfactor_fail_mode` never holds an event
+ * for that, because a host without SusFactor would then run nothing.
+ *
+ * `susfactor_fail_mode` (`'closed' | 'escalate' | 'open'`) decides what happens
+ * when SusFactor IS connected but gives no usable verdict (a chunk without a
+ * score, a rejected or rate-limited request, an internal guard error):
+ * - `'closed'`: block delivery.
  * - `'escalate'`: halt unguarded delivery and invoke escalation hook.
  * - `'open'`: log loudly and allow delivery, raising status notices (see
  *   {@link setSusFactorStatusNotifier}) so missing tokens or sustained 0DIN
  *   failures are never silent.
  * When scan requirement is `'required'` (e.g. enterprise policy), fail-closed
- * is forced and empty-text short-circuiting never bypasses mandatory checks.
+ * is forced for every case above, unconnected included, and empty-text
+ * short-circuiting never bypasses mandatory checks. A score at or above the
+ * threshold always blocks, whatever the mode.
  *
  * ## Where the token comes from
  *
@@ -82,10 +92,21 @@ export type SusFactorScanRequirement = 'optional' | 'required';
 
 export type SusFactorUnavailableReason =
 	| 'missing-token'
+	| 'access-denied'
+	| 'unreachable'
 	| 'empty-scorable-text'
 	| 'no-usable-score'
 	| 'api-error'
 	| 'guard-error';
+
+/**
+ * Whether the check could not run because SusFactor is not connected: no token,
+ * credentials 0DIN refuses, or an API that cannot be reached. Such an event is
+ * delivered unscreened unless a managed policy requires the scan.
+ */
+export function isSusFactorUnconnected(reason: SusFactorUnavailableReason): boolean {
+	return reason === 'missing-token' || reason === 'access-denied' || reason === 'unreachable';
+}
 
 export interface SusFactorEscalationNotice {
 	sessionId: string;
@@ -420,6 +441,9 @@ async function getJwt(now: number, force: boolean, signal?: AbortSignal): Promis
 	if (!force && cachedJwt && now - cachedJwtAt < JWT_REFRESH_AFTER_MS) {
 		return cachedJwt;
 	}
+	// A credential-store read still in flight is not "no token". The caller's
+	// scoring budget bounds this wait.
+	if (!readApiToken() && keyringRead) await keyringRead;
 	const apiToken = readApiToken();
 	if (!apiToken) return null;
 
@@ -435,11 +459,15 @@ async function getJwt(now: number, force: boolean, signal?: AbortSignal): Promis
 			keyringToken = null;
 			keyringCheckedAt = Date.now();
 		}
-		throw new Error(`0DIN token exchange failed: HTTP ${res.status}`);
+		// No event text is involved yet, so any other refusal is an outage.
+		throw new SusFactorCallError(
+			`0DIN token exchange failed: HTTP ${res.status}`,
+			res.status === 401 || res.status === 403 ? 'access-denied' : 'unreachable'
+		);
 	}
-	const body = (await res.json()) as { token?: unknown };
-	if (typeof body.token !== 'string' || body.token === '') {
-		throw new Error('0DIN token exchange returned no token');
+	const body = (await res.json().catch(() => null)) as { token?: unknown } | null;
+	if (typeof body?.token !== 'string' || body.token === '') {
+		throw new SusFactorCallError('0DIN token exchange returned no token', 'unreachable');
 	}
 	cachedJwt = body.token;
 	cachedJwtAt = now;
@@ -478,6 +506,31 @@ export function hashContent(text: string): string {
 
 // ─── Scoring ─────────────────────────────────────────────────────────────────
 
+/** A failed 0DIN call, carrying what the failure says about the connection. */
+class SusFactorCallError extends Error {
+	constructor(
+		message: string,
+		readonly reason: SusFactorUnavailableReason
+	) {
+		super(message);
+		this.name = 'SusFactorCallError';
+	}
+}
+
+function reasonForScoreStatus(status: number): SusFactorUnavailableReason {
+	if (status === 401 || status === 403) return 'access-denied';
+	// Gateway failures only. A 429 or a 500 is 0DIN answering, and the sender of
+	// the scored text could cause either, so `susfactor_fail_mode` decides.
+	if (status === 502 || status === 503 || status === 504) return 'unreachable';
+	return 'api-error';
+}
+
+function reasonForError(err: unknown): SusFactorUnavailableReason {
+	if (err instanceof SusFactorCallError) return err.reason;
+	// An unparseable 200 is an answer. Anything else here is fetch itself failing.
+	return err instanceof SyntaxError ? 'api-error' : 'unreachable';
+}
+
 async function scoreChunk(
 	jwt: string,
 	chunk: string,
@@ -501,32 +554,72 @@ async function scoreChunk(
 		throw new UnauthorizedError();
 	}
 	if (!res.ok) {
-		throw new Error(`0DIN sus call failed: HTTP ${res.status}`);
+		const hint =
+			res.status === 403 ? " (the token's 0DIN account may not have SusFactor access)" : '';
+		throw new SusFactorCallError(
+			`0DIN sus call failed: HTTP ${res.status}${hint}`,
+			reasonForScoreStatus(res.status)
+		);
 	}
 	const body = (await res.json()) as { score?: unknown };
 	return typeof body.score === 'number' && Number.isFinite(body.score) ? body.score : null;
 }
 
-class UnauthorizedError extends Error {
+class UnauthorizedError extends SusFactorCallError {
 	constructor() {
-		super('0DIN sus call returned 401');
+		super('0DIN sus call returned 401', 'access-denied');
 		this.name = 'UnauthorizedError';
 	}
 }
 
+/** What a scoring pass has learned so far; readable when the budget cuts it short. */
+interface ScoreProgress {
+	scored: number;
+	max: number | null;
+}
+
+/** The block verdict a cut-short pass has already earned, or null. */
+function verdictFromProgress(
+	progress: ScoreProgress,
+	threshold: number,
+	contentHash: string
+): SusFactorVerdict | null {
+	if (progress.max === null || progress.max < threshold) return null;
+	return { score: progress.max, chunks: progress.scored, suspicious: true, contentHash };
+}
+
+/**
+ * Score every chunk. One failed chunk does not stop the others: an event must
+ * not pass as "SusFactor is not connected" because one crafted chunk made one
+ * call fail, and a chunk that did score high must still block. Rejects only
+ * when every chunk failed, or on a 401 so the caller can refresh the JWT.
+ */
 async function scoreAllChunks(
 	jwt: string,
 	chunks: string[],
+	progress: ScoreProgress,
 	signal?: AbortSignal
 ): Promise<Array<number | null>> {
-	return mapWithConcurrency(chunks, SCORE_CONCURRENCY, (chunk) => {
-		if (signal?.aborted) {
-			return Promise.reject(
-				signal.reason instanceof Error ? signal.reason : new Error('SusFactor scoring aborted')
-			);
+	const errors: unknown[] = [];
+	const scores = await mapWithConcurrency(chunks, SCORE_CONCURRENCY, async (chunk) => {
+		try {
+			const score = await scoreChunk(jwt, chunk, signal);
+			if (score !== null) {
+				progress.scored += 1;
+				progress.max = Math.max(progress.max ?? score, score);
+			}
+			return score;
+		} catch (err) {
+			if (err instanceof UnauthorizedError) throw err;
+			errors.push(err);
+			return null;
 		}
-		return scoreChunk(jwt, chunk, signal);
 	});
+	if (errors.length === chunks.length) {
+		// Any answer from 0DIN proves it is connected, so that failure wins.
+		throw errors.find((err) => !isSusFactorUnconnected(reasonForError(err))) ?? errors[0];
+	}
+	return scores;
 }
 
 type ScoreDetailedResult =
@@ -539,7 +632,8 @@ async function scoreSusFactorDetailed(
 	onLog: Logger,
 	context: string,
 	maxChars: number = MAX_SCORED_CHARS,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	progress: ScoreProgress = { scored: 0, max: null }
 ): Promise<ScoreDetailedResult> {
 	const limit = resolveSusFactorMaxChars(maxChars);
 	const scoredText = text.length > limit ? text.slice(0, limit) : text;
@@ -559,7 +653,7 @@ async function scoreSusFactorDetailed(
 
 		let scores: Array<number | null>;
 		try {
-			scores = await scoreAllChunks(jwt, chunks, signal);
+			scores = await scoreAllChunks(jwt, chunks, progress, signal);
 		} catch (err) {
 			if (!(err instanceof UnauthorizedError)) throw err;
 			// JWT rejected before its nominal expiry - re-exchange once and retry.
@@ -567,8 +661,11 @@ async function scoreSusFactorDetailed(
 			if (!jwt) {
 				return { ok: false, reason: 'missing-token', detail: 'ODIN_API_TOKEN is not set' };
 			}
-			scores = await scoreAllChunks(jwt, chunks, signal);
+			scores = await scoreAllChunks(jwt, chunks, progress, signal);
 		}
+
+		// The budget ran out and its handler already decided from `progress`.
+		signal?.throwIfAborted();
 
 		const usable = scores.filter((s): s is number => s !== null);
 		const hasMissingChunk = usable.length < chunks.length;
@@ -623,9 +720,11 @@ async function scoreSusFactorDetailed(
 		if (!signal?.aborted) {
 			noteFailOpen(detail);
 		}
+		const verdict = verdictFromProgress(progress, threshold, contentHash);
+		if (verdict) return { ok: true, verdict };
 		return {
 			ok: false,
-			reason: 'api-error',
+			reason: progress.scored > 0 ? 'no-usable-score' : reasonForError(err),
 			detail,
 		};
 	}
@@ -1014,7 +1113,8 @@ export interface GuardScoredTextParams {
  * normally emits synchronously keep doing so when no check can run.
  *
  * Never skips when `requirement === 'required'` or when `failMode` is
- * `'closed'` / `'escalate'` (missing token must still be handled by the guard).
+ * `'closed'` / `'escalate'`: with no token the guard still delivers the event,
+ * but only after it has checked for an earlier block on the same text.
  */
 export function wouldScoreText(
 	enabled: boolean,
@@ -1042,6 +1142,7 @@ function handleUnavailable(
 	detail?: string
 ): SusFactorGuardDetailedResult {
 	const suffix = detail ? `: ${detail}` : '';
+	const unconnected = isSusFactorUnconnected(reason);
 	if (failMode === 'closed') {
 		params.onLog(
 			'error',
@@ -1073,7 +1174,7 @@ function handleUnavailable(
 	}
 	params.onLog(
 		'warn',
-		`[CUE] SusFactor unavailable (${reason}) for ${context} - processing normally (susfactor_fail_mode=open)${suffix}`
+		`[CUE] SusFactor unavailable (${reason}) for ${context} - delivering UNSCREENED (${unconnected ? 'SusFactor is not connected' : 'susfactor_fail_mode=open'})${suffix}`
 	);
 	try {
 		params.onFailOpen?.({
@@ -1255,13 +1356,15 @@ async function guardScoredTextInner(
 	}
 
 	const budgetController = new AbortController();
+	const progress: ScoreProgress = { scored: 0, max: null };
 	const scoreWork = scoreSusFactorDetailed(
 		scoredText,
 		threshold,
 		onLog,
 		context,
 		maxChars,
-		budgetController.signal
+		budgetController.signal,
+		progress
 	);
 	void scoreWork.catch(() => {
 		/* handled via race; never leave an unhandled rejection on abort */
@@ -1273,10 +1376,16 @@ async function guardScoredTextInner(
 			budgetTimer = setTimeout(() => {
 				const detail = `SusFactor total scoring budget (${SUSFACTOR_TOTAL_BUDGET_MS}ms) exceeded`;
 				budgetController.abort(new Error(detail));
+				const verdict = verdictFromProgress(progress, threshold, contentHash);
+				if (verdict) {
+					resolve({ ok: true, verdict });
+					return;
+				}
 				noteFailOpen(detail);
 				resolve({
 					ok: false,
-					reason: 'api-error',
+					// A partial pass means 0DIN answered: slow, but connected.
+					reason: progress.scored > 0 ? 'no-usable-score' : 'unreachable',
 					detail,
 				});
 			}, SUSFACTOR_TOTAL_BUDGET_MS);
@@ -1285,7 +1394,9 @@ async function guardScoredTextInner(
 	]);
 	if (budgetTimer) clearTimeout(budgetTimer);
 	if (!scoreResult.ok) {
-		if (scoreResult.reason === 'missing-token' && failMode === 'open') {
+		const effectiveFailMode: CueSusFactorFailMode =
+			requirement !== 'required' && isSusFactorUnconnected(scoreResult.reason) ? 'open' : failMode;
+		if (scoreResult.reason === 'missing-token' && effectiveFailMode === 'open') {
 			noteSusFactorUnconfigured(params);
 		} else if (failOpenStreak >= FAIL_OPEN_STREAK_NOTICE && !failingNoticeRaised) {
 			failingNoticeRaised = true;
@@ -1298,7 +1409,7 @@ async function guardScoredTextInner(
 		}
 		return handleUnavailable(
 			params,
-			failMode,
+			effectiveFailMode,
 			scoreResult.reason,
 			context,
 			contentHash,

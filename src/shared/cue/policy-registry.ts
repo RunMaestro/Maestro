@@ -635,7 +635,7 @@ export const CUE_BOUNDARY_PRESET_CONFIGS: Readonly<
 		preset: 'strict',
 		label: 'Strict',
 		summary:
-			'Tight concurrency, chain, rate, and daily spend caps; read-only external triggers and fail-closed SusFactor.',
+			'Tight concurrency, chain, rate, and daily spend caps; read-only external triggers and fail-closed when a connected SusFactor gives no verdict.',
 		max_concurrent: 1,
 		max_global_concurrent: 3,
 		max_chain_depth: 5,
@@ -654,7 +654,7 @@ export const CUE_BOUNDARY_PRESET_CONFIGS: Readonly<
 		preset: 'balanced',
 		label: 'Balanced',
 		summary:
-			'Recommended default: sensible runaway caps, standard external trigger permissions, desktop escalation on SusFactor outage (fail-closed headless).',
+			'Recommended default: sensible runaway caps, standard external trigger permissions, escalation on desktop when a connected SusFactor gives no verdict (fail-closed headless).',
 		max_concurrent: 2,
 		max_concurrent_soft_warn: 4,
 		max_global_concurrent: 6,
