@@ -859,6 +859,7 @@ export function createMockMaestro() {
 			addReason: vi.fn(),
 			removeReason: vi.fn(),
 			setEnabled: vi.fn(),
+			setKeepDisplayAwake: vi.fn().mockResolvedValue(undefined),
 			isEnabled: vi.fn().mockResolvedValue(true),
 			getStatus: vi
 				.fn()
