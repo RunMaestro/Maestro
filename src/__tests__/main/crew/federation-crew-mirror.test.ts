@@ -1040,4 +1040,63 @@ describe('FederationCrewMirror (Floor #7 P0)', () => {
 		expect(mirror.getPeerSnapshot('peer-remove')).toBeNull();
 		expect(mirror.getPeerSnapshot('peer-keep')?.connectionState).toBe('connected');
 	});
+
+	it('fires onChange on connected->offline and connected->unsupported transitions without duplicating identical failures', async () => {
+		let nowMs = 1_700_000_000_000;
+		const onChange = vi.fn();
+		let nextOutcome:
+			| { ok: true; value: { supported: boolean; snapshot?: Record<string, unknown> } }
+			| { ok: false; error: { code: string; message: string } } = {
+			ok: true,
+			value: { supported: true, snapshot: makeValidPayload() },
+		};
+
+		const peerSource: FederationPeerClientSource = {
+			peerId: 'peer-flaky',
+			hostLabel: 'flaky-host',
+			connection: 'connected',
+			client: {
+				crewMirror: {
+					getSnapshot: vi.fn(async () => nextOutcome),
+				},
+			} as unknown as MaestroClient,
+		};
+
+		const mirror = new FederationCrewMirror({
+			getPeerClients: () => [peerSource],
+			now: () => nowMs,
+			onChange,
+		});
+
+		// 1. Initial healthy poll notifies once
+		const healthy = await mirror.pollPeer(peerSource);
+		expect(healthy?.connectionState).toBe('connected');
+		expect(onChange).toHaveBeenCalledTimes(1);
+
+		// 2. Transition connected -> offline notifies once
+		nowMs += 2_000;
+		nextOutcome = { ok: false, error: { code: 'timeout', message: 'RPC timed out' } };
+		const offline1 = await mirror.pollPeer(peerSource);
+		expect(offline1?.connectionState).toBe('offline');
+		expect(onChange).toHaveBeenCalledTimes(2);
+
+		// 3. Repeated identical offline failure must NOT fire duplicate onChange
+		nowMs += 2_000;
+		const offline2 = await mirror.pollPeer(peerSource);
+		expect(offline2?.connectionState).toBe('offline');
+		expect(onChange).toHaveBeenCalledTimes(2);
+
+		// 4. Transition offline -> unsupported notifies once
+		nowMs += 2_000;
+		nextOutcome = { ok: true, value: { supported: false } };
+		const unsup1 = await mirror.pollPeer(peerSource);
+		expect(unsup1?.connectionState).toBe('unsupported');
+		expect(onChange).toHaveBeenCalledTimes(3);
+
+		// 5. Repeated identical unsupported response must NOT fire duplicate onChange
+		nowMs += 2_000;
+		const unsup2 = await mirror.pollPeer(peerSource);
+		expect(unsup2?.connectionState).toBe('unsupported');
+		expect(onChange).toHaveBeenCalledTimes(3);
+	});
 });

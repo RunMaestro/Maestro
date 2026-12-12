@@ -722,5 +722,116 @@ describe('playbooks IPC handlers', () => {
 
 			expect(fs.mkdir).toHaveBeenCalledWith('/autorun/path', { recursive: true });
 		});
+
+		it('should preserve nested relative document paths for Crew Draft playbooks', async () => {
+			vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+				canceled: false,
+				filePaths: ['/import/path/crew-draft.maestro-playbook.zip'],
+			});
+
+			const mockManifest = {
+				name: 'Crew Draft Rollout',
+				documents: [
+					{ filename: 'crew-drafts/auth-rollout/01-architect', order: 0 },
+					{ filename: 'flat-summary', order: 1 },
+				],
+				loopEnabled: false,
+				prompt: 'Execute rollout steps',
+			};
+
+			const mockEntries = [
+				{
+					entryName: 'manifest.json',
+					getData: () => Buffer.from(JSON.stringify(mockManifest)),
+				},
+				{
+					entryName: 'documents/crew-drafts/auth-rollout/01-architect.md',
+					getData: () => Buffer.from('# Architect Step'),
+				},
+				{
+					entryName: 'documents/flat-summary.md',
+					getData: () => Buffer.from('# Flat Summary'),
+				},
+			];
+
+			vi.mocked(readZipArchive).mockReturnValue({
+				getEntries: () => mockEntries,
+				getEntry: () => undefined,
+			});
+
+			vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+			vi.mocked(fs.mkdir).mockResolvedValue(undefined);
+			vi.mocked(fs.writeFile).mockResolvedValue(undefined);
+
+			const handler = handlers.get('playbooks:import');
+			const result = await handler!({} as any, 'session-123', '/autorun/path');
+
+			expect(result.success).toBe(true);
+			expect(result.importedDocs).toEqual([
+				'crew-drafts/auth-rollout/01-architect',
+				'flat-summary',
+			]);
+			expect(fs.mkdir).toHaveBeenCalledWith(
+				path.join('/autorun/path', 'crew-drafts', 'auth-rollout'),
+				{ recursive: true }
+			);
+			expect(fs.writeFile).toHaveBeenCalledWith(
+				path.join('/autorun/path', 'crew-drafts', 'auth-rollout', '01-architect.md'),
+				'# Architect Step',
+				'utf-8'
+			);
+			expect(fs.writeFile).toHaveBeenCalledWith(
+				path.join('/autorun/path', 'flat-summary.md'),
+				'# Flat Summary',
+				'utf-8'
+			);
+		});
+
+		it.each([
+			'documents/../escape.md',
+			'documents/sub/../../escape.md',
+			'documents/sub/../sneaky.md',
+			'documents//etc/passwd.md',
+			'documents/C:/evil.md',
+			'documents/.git/hooks/pre-commit.md',
+			'documents/sub/.GIT/hook.md',
+		])('should reject unsafe document entry %s without writing files', async (unsafeEntryName) => {
+			vi.mocked(dialog.showOpenDialog).mockResolvedValue({
+				canceled: false,
+				filePaths: ['/import/path/malicious.zip'],
+			});
+
+			const mockManifest = {
+				name: 'Malicious Playbook',
+				documents: [{ filename: 'safe', order: 0 }],
+			};
+
+			const mockEntries = [
+				{
+					entryName: 'manifest.json',
+					getData: () => Buffer.from(JSON.stringify(mockManifest)),
+				},
+				{
+					entryName: 'documents/safe.md',
+					getData: () => Buffer.from('# Safe'),
+				},
+				{
+					entryName: unsafeEntryName,
+					getData: () => Buffer.from('# Malicious'),
+				},
+			];
+
+			vi.mocked(readZipArchive).mockReturnValue({
+				getEntries: () => mockEntries,
+				getEntry: () => undefined,
+			});
+
+			const handler = handlers.get('playbooks:import');
+			const result = await handler!({} as any, 'session-123', '/autorun/path');
+
+			expect(result.success).toBe(false);
+			expect(result.error).toMatch(/invalid playbook document path/i);
+			expect(fs.writeFile).not.toHaveBeenCalled();
+		});
 	});
 });

@@ -979,6 +979,23 @@ export function buildLocalCrewMirrorEgressPayload(
 // Memory-Only FederationCrewMirror Service
 // ---------------------------------------------------------------------------
 
+function hasPeerAvailabilityChanged(
+	prev: CrewFederationPeerSnapshot | null,
+	next: CrewFederationPeerSnapshot
+): boolean {
+	if (!prev) return true;
+	return (
+		prev.connectionState !== next.connectionState ||
+		prev.stale !== next.stale ||
+		prev.offline !== next.offline ||
+		prev.hostLabel !== next.hostLabel ||
+		(prev.error ?? null) !== (next.error ?? null) ||
+		prev.tasks.length !== next.tasks.length ||
+		prev.roster.length !== next.roster.length ||
+		prev.alerts.length !== next.alerts.length
+	);
+}
+
 export class FederationCrewMirror {
 	private readonly getPeerClients: () => readonly FederationPeerClientSource[];
 	private readonly hasPeerClientProvider: boolean;
@@ -1213,7 +1230,11 @@ export class FederationCrewMirror {
 						quarantinedEnclaveCount: 0,
 						...(source.error ? { error: sanitizeRemoteError(source.error) } : {}),
 					};
+			const changed = hasPeerAvailabilityChanged(existing, next);
 			this.snapshots.set(peerId, next);
+			if (changed) {
+				this.onChange?.(peerId);
+			}
 			return next;
 		}
 
@@ -1235,7 +1256,11 @@ export class FederationCrewMirror {
 				quarantinedEnclaveCount: 0,
 				error: 'Remote host does not support Crew mirroring.',
 			};
+			const changed = hasPeerAvailabilityChanged(existing, unsupported);
 			this.snapshots.set(peerId, unsupported);
+			if (changed) {
+				this.onChange?.(peerId);
+			}
 			return unsupported;
 		}
 
@@ -1283,7 +1308,11 @@ export class FederationCrewMirror {
 				latencyMs,
 				error: sanitizeRemoteError(result.error.message),
 			};
+			const changed = hasPeerAvailabilityChanged(existing, next);
 			this.snapshots.set(peerId, next);
+			if (changed) {
+				this.onChange?.(peerId);
+			}
 			return next;
 		}
 
@@ -1305,7 +1334,11 @@ export class FederationCrewMirror {
 				quarantinedEnclaveCount: 0,
 				error: 'Crew is disabled or unavailable on this host.',
 			};
+			const changed = hasPeerAvailabilityChanged(existing, next);
 			this.snapshots.set(peerId, next);
+			if (changed) {
+				this.onChange?.(peerId);
+			}
 			return next;
 		}
 

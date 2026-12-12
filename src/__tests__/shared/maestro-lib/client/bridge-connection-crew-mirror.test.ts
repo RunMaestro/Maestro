@@ -165,4 +165,106 @@ describe('BridgeConnection Crew mirror pre-parse 256 KB ceiling (SEC-05)', () =>
 			await otherPending;
 		}
 	});
+
+	it('rejects >256 KB frames pre-parse when both top-level "type" key and value use \\uXXXX escapes', async () => {
+		const server = await startRawWsServer((sendRaw, rawMsg) => {
+			const req = JSON.parse(rawMsg) as { type: string; requestId?: string };
+			if (req.type === CREW_MIRROR_REQUEST_TYPE) {
+				const filler = 'w'.repeat(CREW_FEDERATION_MAX_FRAME_BYTES + 2048);
+				const frame = `{"\\u0074ype":"crew_\\u006dirror_result","requestId":"${req.requestId}","data":"${filler}"}`;
+				sendRaw(Buffer.from(frame, 'utf8'));
+			}
+		});
+		cleanups.push(server.close);
+
+		const conn = new BridgeConnection({
+			endpoint: { port: server.port, token: 'tok', cliSecret: 'sec' },
+			timeoutMs: 2000,
+		});
+		await conn.connect();
+		cleanups.push(async () => conn.disconnect());
+
+		const otherPending = conn.sendCommand({ type: 'ping' }, 'pong', 2000).catch(() => null);
+		const parseSpy = vi.spyOn(JSON, 'parse');
+		try {
+			await expect(
+				conn.sendCommand(
+					{ type: CREW_MIRROR_REQUEST_TYPE, maxTasks: 4, includeRoster: false },
+					CREW_MIRROR_RESULT_TYPE,
+					2000
+				)
+			).rejects.toThrow(/pre-parse limit/i);
+
+			for (const call of parseSpy.mock.calls) {
+				const arg = String(call[0] ?? '');
+				expect(arg.length).toBeLessThanOrEqual(CREW_FEDERATION_MAX_FRAME_BYTES);
+			}
+		} finally {
+			parseSpy.mockRestore();
+			conn.disconnect();
+			await otherPending;
+		}
+	});
+
+	it('does NOT drop >256 KB non-Crew replies whose body quotes crew_mirror_result (solo and mixed pending)', async () => {
+		const bigBody = `${'log line mentioning "type":"crew_mirror_result" '.repeat(6000)}END`;
+		expect(Buffer.byteLength(bigBody, 'utf8')).toBeGreaterThan(CREW_FEDERATION_MAX_FRAME_BYTES);
+
+		const server = await startRawWsServer((sendRaw, rawMsg) => {
+			const req = JSON.parse(rawMsg) as { type: string; requestId?: string };
+			if (req.type === 'get_transcript') {
+				sendRaw(
+					JSON.stringify({
+						type: 'transcript_result',
+						requestId: req.requestId,
+						nested: { type: CREW_MIRROR_RESULT_TYPE },
+						body: bigBody,
+					})
+				);
+			} else if (req.type === CREW_MIRROR_REQUEST_TYPE) {
+				sendRaw(
+					JSON.stringify({
+						type: CREW_MIRROR_RESULT_TYPE,
+						requestId: req.requestId,
+						success: true,
+						supported: true,
+						snapshot: { tasks: [] },
+					})
+				);
+			}
+		});
+		cleanups.push(server.close);
+
+		const conn = new BridgeConnection({
+			endpoint: { port: server.port, token: 'tok', cliSecret: 'sec' },
+			timeoutMs: 2000,
+		});
+		await conn.connect();
+		cleanups.push(async () => conn.disconnect());
+
+		// 1. No Crew mirror request pending: >256 KB non-Crew reply quoting crew_mirror_result succeeds
+		const soloReply = await conn.sendCommand<{ type: string; body: string }>(
+			{ type: 'get_transcript' },
+			'transcript_result',
+			2000
+		);
+		expect(soloReply.type).toBe('transcript_result');
+		expect(soloReply.body.endsWith('END')).toBe(true);
+
+		// 2. Mixed pending (Crew mirror + non-Crew transcript): >256 KB non-Crew reply still succeeds
+		const crewPromise = conn.sendCommand<{ type: string; success: boolean }>(
+			{ type: CREW_MIRROR_REQUEST_TYPE, maxTasks: 4, includeRoster: false },
+			CREW_MIRROR_RESULT_TYPE,
+			2000
+		);
+		const transcriptPromise = conn.sendCommand<{ type: string; body: string }>(
+			{ type: 'get_transcript' },
+			'transcript_result',
+			2000
+		);
+		const [crewReply, mixedReply] = await Promise.all([crewPromise, transcriptPromise]);
+		expect(crewReply.success).toBe(true);
+		expect(mixedReply.type).toBe('transcript_result');
+		expect(mixedReply.body.endsWith('END')).toBe(true);
+	});
 });

@@ -553,4 +553,55 @@ describe('CrewRosterService & Playful Banter Engine (INV-CREW-FUN-01)', () => {
 		expect(mergedEl2.banterLevel).toBe('unhinged-lite');
 		expect(mergedEl2.nickname).toBe('RedTeam');
 	});
+
+	it('filters Watercooler conversation history strictly to the requested workspaceHash', async () => {
+		const capturedPrompts: string[] = [];
+		const engine = new CrewBanterEngine({
+			cacheDb,
+			synthesizer: {
+				resolveAgent: () => ({ id: 'local-inference', noToolsArgs: ['--local-zero-tools'] }),
+				groom: async (req: ZeroToolGroomRequest) => {
+					capturedPrompts.push(req.prompt);
+					return 'Scoped reply for workspace B only.';
+				},
+			},
+		});
+
+		const res = await engine.generate({
+			kind: 'watercooler',
+			persona: edgelord,
+			globalBanterLevel: 'playful',
+			allowAiBanter: true,
+			requestAi: true,
+			userMessage: 'What should we verify next?',
+			workspaceHash: 'ws-beta',
+			workspaceContext: 'BetaRepo',
+			recentTurns: [
+				{
+					promptLabel: 'Secret alpha question',
+					reply: 'ALPHA_ONLY_HISTORY_TOKEN',
+					workspaceHash: 'ws-alpha',
+				},
+				{
+					promptLabel: 'Untagged legacy question',
+					reply: 'UNTAGGED_HISTORY_TOKEN',
+				},
+				{
+					promptLabel: 'Beta question',
+					reply: 'BETA_SCOPED_HISTORY_TOKEN',
+					receiptRefs: ['workspace:ws-beta'],
+				},
+			],
+			nowMs: 1_760_000_020_000,
+		});
+
+		expect(res.ok).toBe(true);
+		if (res.ok) {
+			expect(res.event.receiptRefs).toContain('workspace:ws-beta');
+		}
+		expect(capturedPrompts).toHaveLength(1);
+		expect(capturedPrompts[0]).toContain('BETA_SCOPED_HISTORY_TOKEN');
+		expect(capturedPrompts[0]).not.toContain('ALPHA_ONLY_HISTORY_TOKEN');
+		expect(capturedPrompts[0]).not.toContain('UNTAGGED_HISTORY_TOKEN');
+	});
 });

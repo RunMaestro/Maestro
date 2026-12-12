@@ -10,6 +10,11 @@ import {
 	resolvePlaybookDocumentPathLexical,
 	resolvePlaybooksJsonPathLexical,
 } from '../../playbooks/playbook-store';
+import {
+	hasGitMetadataSegment,
+	isPathInsideRoot,
+	normalizeRootRelativePath,
+} from '../../../shared/pathContainment';
 
 const LOG_CONTEXT = '[Playbooks]';
 
@@ -410,20 +415,51 @@ export function registerPlaybooksHandlers(deps: PlaybooksHandlerDependencies): v
 					throw new Error('Invalid playbook manifest');
 				}
 
-				// Extract document files to autorun folder
-				const importedDocs: string[] = [];
+				// Validate and extract document files to autorun folder, preserving safe relative subfolders
+				const documentsToWrite: Array<{
+					relativeDocPath: string;
+					destPath: string;
+					content: string;
+				}> = [];
 				for (const entry of zipEntries) {
-					if (entry.entryName.startsWith('documents/') && entry.entryName.endsWith('.md')) {
-						const filename = path.basename(entry.entryName);
-						const destPath = path.join(autoRunFolderPath, filename);
+					if (entry.isDirectory) continue;
+					const hasDocumentsPrefix =
+						entry.entryName.startsWith('documents/') || entry.entryName.startsWith('documents\\');
+					if (!hasDocumentsPrefix || !entry.entryName.endsWith('.md')) continue;
 
-						// Ensure autorun folder exists
-						await fs.mkdir(autoRunFolderPath, { recursive: true });
-
-						// Write document file
-						await fs.writeFile(destPath, entry.getData().toString('utf-8'), 'utf-8');
-						importedDocs.push(filename.replace('.md', ''));
+					const rawRelativePath = entry.entryName.slice('documents/'.length);
+					const normalizedRelativePath = normalizeRootRelativePath(rawRelativePath);
+					if (
+						!rawRelativePath ||
+						rawRelativePath.split(/[/\\]/).includes('..') ||
+						!normalizedRelativePath ||
+						!isPathInsideRoot(rawRelativePath) ||
+						hasGitMetadataSegment(rawRelativePath) ||
+						hasGitMetadataSegment(normalizedRelativePath) ||
+						!normalizedRelativePath.endsWith('.md')
+					) {
+						throw new Error(`Invalid playbook document path in archive: ${entry.entryName}`);
 					}
+
+					const destPath = resolvePlaybookDocumentPathLexical(
+						autoRunFolderPath,
+						normalizedRelativePath
+					);
+					documentsToWrite.push({
+						relativeDocPath: normalizedRelativePath,
+						destPath,
+						content: entry.getData().toString('utf-8'),
+					});
+				}
+
+				const importedDocs: string[] = [];
+				for (const doc of documentsToWrite) {
+					// Ensure parent directory inside autorun folder exists (creates autorunFolderPath for flat docs)
+					await fs.mkdir(path.dirname(doc.destPath), { recursive: true });
+
+					// Write document file
+					await fs.writeFile(doc.destPath, doc.content, 'utf-8');
+					importedDocs.push(doc.relativeDocPath.slice(0, -3));
 				}
 
 				// Extract asset files to assets/ subfolder

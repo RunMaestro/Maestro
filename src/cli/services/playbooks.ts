@@ -141,8 +141,18 @@ export function listAllPlaybooks(): Array<Playbook & { sessionId: string }> {
 		for (const file of files) {
 			if (!file.endsWith('.json')) continue;
 
-			const sessionId = file.replace('.json', '');
-			const playbooks = readPlaybooks(sessionId);
+			const sessionId = file.slice(0, -'.json'.length);
+			let playbooks: Playbook[];
+			try {
+				playbooks = readPlaybooks(sessionId);
+			} catch (error) {
+				if (error instanceof SyntaxError) {
+					throw error;
+				}
+				// Skip legacy or unreadable filenames that fail validation/read so a single
+				// rejected entry does not abort the entire playbook listing.
+				continue;
+			}
 
 			for (const playbook of playbooks) {
 				result.push({ ...playbook, sessionId });

@@ -184,6 +184,34 @@ export interface CrewBanterEngineOptions {
 	passiveWatercoolerCooldownMs?: number;
 }
 
+export function extractBanterWorkspaceHash(
+	receiptRefs: readonly string[] | null | undefined
+): string | null {
+	if (!Array.isArray(receiptRefs)) return null;
+	for (const ref of receiptRefs) {
+		if (typeof ref !== 'string') continue;
+		const trimmed = ref.trim();
+		if (trimmed.startsWith('workspace:')) {
+			const ws = trimmed.slice('workspace:'.length).trim();
+			if (ws) return ws;
+		}
+		if (trimmed.startsWith('wave:')) {
+			const rest = trimmed.slice('wave:'.length);
+			const sep = rest.indexOf(':');
+			const ws = (sep >= 0 ? rest.slice(0, sep) : rest).trim();
+			if (ws) return ws;
+		}
+		if (trimmed.startsWith('flashmob:')) {
+			const rest = trimmed.slice('flashmob:'.length);
+			const parts = rest.split(':');
+			if (parts.length >= 2 && parts[0].trim()) {
+				return parts[0].trim();
+			}
+		}
+	}
+	return null;
+}
+
 export interface GenerateBanterInput {
 	kind: CrewBanterKind;
 	persona: CrewPersonaProfile;
@@ -202,7 +230,15 @@ export interface GenerateBanterInput {
 	/** Optional bounded excerpt from the persona's installed SKILL.md for authentic voice. */
 	skillVoiceExcerpt?: string | null;
 	/** Recent prior Watercooler turns with this persona for conversational continuity. */
-	recentTurns?: ReadonlyArray<{ promptLabel: string; reply: string }>;
+	recentTurns?: ReadonlyArray<{
+		promptLabel: string;
+		reply: string;
+		workspaceHash?: string | null;
+		workspaceContext?: string | null;
+		receiptRefs?: readonly string[];
+	}>;
+	/** Optional active workspace hash for strict conversation-history scoping. */
+	workspaceHash?: string | null;
 	/** Optional active workspace/project context for grounded conversation. */
 	workspaceContext?: string | null;
 	nowMs?: number;
@@ -309,6 +345,29 @@ export class CrewBanterEngine {
 		let reply = sanitizeBanterReply(deterministic.reply, replyMaxChars);
 		let mode: 'deterministic' | 'ai_spiced' = 'deterministic';
 
+		const requestedWsHash = input.workspaceHash?.trim() || null;
+		const requestedWsContext = input.workspaceContext?.trim() || null;
+		const scopedRecentTurns = (input.recentTurns ?? [])
+			.filter((turn) => {
+				const turnWsHash =
+					turn.workspaceHash?.trim() || extractBanterWorkspaceHash(turn.receiptRefs);
+				const turnWsContext = turn.workspaceContext?.trim() || null;
+				if (requestedWsHash !== null) {
+					return turnWsHash !== null && turnWsHash === requestedWsHash;
+				}
+				if (requestedWsContext !== null) {
+					if (turnWsContext !== null) {
+						return turnWsContext === requestedWsContext;
+					}
+					if (turnWsHash !== null) {
+						return false;
+					}
+				}
+				return true;
+			})
+			.slice(-4)
+			.map((turn) => ({ promptLabel: turn.promptLabel, reply: turn.reply }));
+
 		// 5. Optional Tier 2 AI synthesis (fail-closed zero-tool, local inference or zero-tool CLI).
 		//    Require explicit AI opt-in (`allowAiBanter && requestAi === true`) for ALL banter
 		//    including interactive Watercooler messages, and reserve the non-interactive quota
@@ -338,9 +397,9 @@ export class CrewBanterEngine {
 						: null,
 					kind: input.kind,
 					tone: effectiveLevel,
-					workspace: input.workspaceContext ?? null,
+					workspace: requestedWsContext,
 					userMessage: trimmedUserMessage || null,
-					recentTurns: (input.recentTurns ?? []).slice(-4),
+					recentTurns: scopedRecentTurns,
 					skillVoiceExcerpt: input.skillVoiceExcerpt
 						? input.skillVoiceExcerpt.slice(0, 1200)
 						: null,
@@ -376,7 +435,14 @@ export class CrewBanterEngine {
 			}
 		}
 
-		const receiptRefs = (input.receiptRefs ?? []).slice(0, 8);
+		const baseReceiptRefs = (input.receiptRefs ?? []).filter(
+			(r): r is string => typeof r === 'string' && r.trim().length > 0
+		);
+		const wsReceiptRef = requestedWsHash ? `workspace:${requestedWsHash}` : null;
+		const receiptRefs =
+			wsReceiptRef && !baseReceiptRefs.includes(wsReceiptRef)
+				? [wsReceiptRef, ...baseReceiptRefs].slice(0, 8)
+				: baseReceiptRefs.slice(0, 8);
 		const banterId = `banter-${generateUUID()}`;
 		const promptLabel = sanitizeBanterReply(deterministic.promptLabel, labelMaxChars);
 		this.cacheDb.insertBanterEvent({

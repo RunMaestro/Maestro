@@ -99,6 +99,7 @@ import {
 	type CrewModelEfficacyReport,
 	type CrewModelProfileMutationReceipt,
 	type CrewModelProfilePatchRequest,
+	type CrewModelProfileResetRequest,
 	type CrewPersonaPackSummary,
 	type CrewPersonaPackTrustStatus,
 	type CrewPersonaProfile,
@@ -147,7 +148,11 @@ import {
 	type WatchdogEvaluateTurnInput,
 	type WatchdogEvaluationResult,
 } from './anomaly-watchdog';
-import { CrewBanterEngine, type ZeroToolSynthesizer } from './banter-engine';
+import {
+	CrewBanterEngine,
+	extractBanterWorkspaceHash,
+	type ZeroToolSynthesizer,
+} from './banter-engine';
 import { runCrewChaosDrill } from './chaos-drill';
 import {
 	buildLocalCrewMirrorEgressPayload,
@@ -172,7 +177,6 @@ import {
 import {
 	readCrewModelRuns,
 	readCrewRawSessions,
-	readCrewSessionFootprint,
 	readUserModelProfiles,
 	resetUserModelProfile,
 	writeUserModelProfilePatch,
@@ -2685,15 +2689,42 @@ export class CrewService {
 		const metrics = unified.byPersona[persona.id]?.auditedMetrics ?? null;
 		const userMessage = typeof req.userMessage === 'string' ? req.userMessage.trim() : '';
 		const isInteractiveChat = req.kind === 'watercooler' && userMessage.length > 0;
+		const requestedWorkspaceHash = req.workspaceHash?.trim() || null;
+		const matchedWorkspace = requestedWorkspaceHash
+			? (this.cachedWorkspaces.find((w) => w.workspaceHash === requestedWorkspaceHash) ?? null)
+			: (this.cachedWorkspaces[0] ?? null);
+		const effectiveWorkspaceHash =
+			requestedWorkspaceHash ?? matchedWorkspace?.workspaceHash ?? null;
+		const workspaceContext = matchedWorkspace?.workspaceLabel ?? null;
+
 		const recentTurns = isInteractiveChat
 			? this.cacheDb
-					.listBanterHistory(persona.id, 4)
+					.listBanterHistory(persona.id, 50)
+					.map((b) => {
+						let receiptRefs: string[] = [];
+						try {
+							const parsed: unknown = JSON.parse(b.receiptRefsJson);
+							if (Array.isArray(parsed)) {
+								receiptRefs = parsed.filter((x): x is string => typeof x === 'string');
+							}
+						} catch {
+							receiptRefs = [];
+						}
+						return {
+							promptLabel: b.promptLabel,
+							reply: b.reply,
+							workspaceHash: extractBanterWorkspaceHash(receiptRefs),
+							receiptRefs,
+						};
+					})
+					.filter((turn) =>
+						effectiveWorkspaceHash !== null ? turn.workspaceHash === effectiveWorkspaceHash : true
+					)
+					.slice(0, 4)
 					.reverse()
-					.map((b) => ({ promptLabel: b.promptLabel, reply: b.reply }))
 			: undefined;
 		const skillVoiceExcerpt =
 			isInteractiveChat || req.ai === true ? this.readPersonaSkillVoiceExcerpt(persona.id) : null;
-		const workspaceContext = this.cachedWorkspaces[0]?.workspaceLabel ?? null;
 
 		const result = await this.banterEngine.generate({
 			kind: req.kind,
@@ -2707,6 +2738,7 @@ export class CrewService {
 			userMessage: userMessage || null,
 			skillVoiceExcerpt,
 			recentTurns,
+			workspaceHash: effectiveWorkspaceHash,
 			workspaceContext,
 			nowMs: this.now(),
 		});
@@ -3782,7 +3814,6 @@ export class CrewService {
 		}
 
 		const runsSnap = readCrewModelRuns(configDir);
-		const footprintSnap = readCrewSessionFootprint(configDir);
 		const rawSessionsSnap = readCrewRawSessions(configDir);
 		const profilesSnap = readUserModelProfiles(configDir);
 
@@ -3814,6 +3845,43 @@ export class CrewService {
 			return true;
 		});
 
+		// Enforce the same compartment wall and workspace scoping on raw sessions_cache rows
+		// so sessionFootprint totals never cross enclaves or workspaces.
+		const scopedRawSessions = rawSessionsSnap.sessions.filter((s) => {
+			const sessionWs16 = s.workspaceHash ? s.workspaceHash.trim().toLowerCase().slice(0, 16) : '';
+			if (requestedEnclaveId !== null) {
+				if (!sessionWs16) return false;
+				const meta = wsEnclaveMeta.get(sessionWs16) ?? {
+					enclaveId: null,
+					compliancePosture: null,
+				};
+				if (!isCompartmentAllowed(meta, requestedEnclaveId)) return false;
+				return !(workspaceScope === 'current' && activeWsHash16 && sessionWs16 !== activeWsHash16);
+			}
+			if (sessionWs16) {
+				const meta = wsEnclaveMeta.get(sessionWs16) ?? {
+					enclaveId: null,
+					compliancePosture: null,
+				};
+				if (!isCompartmentAllowed(meta, null)) return false;
+			}
+			if (workspaceScope === 'current' && activeWsHash16) {
+				return Boolean(sessionWs16) && sessionWs16 === activeWsHash16;
+			}
+			return true;
+		});
+
+		const authorizedWorkspaceHashes = new Set<string>();
+		for (const ws of scopedWorkspaces) {
+			const norm = ws.workspaceHash.trim().toLowerCase().slice(0, 16);
+			if (norm) authorizedWorkspaceHashes.add(norm);
+		}
+		for (const [ws16, meta] of wsEnclaveMeta) {
+			if (!isCompartmentAllowed(meta, requestedEnclaveId)) continue;
+			if (workspaceScope === 'current' && activeWsHash16 && ws16 !== activeWsHash16) continue;
+			authorizedWorkspaceHashes.add(ws16);
+		}
+
 		// Synthesize live FlashMob runs (deduplicated against authoritative SQLite rows)
 		const synthesizedLiveRuns = synthesizeLiveModelRuns({
 			existingRuns: scopedSqliteRuns,
@@ -3822,7 +3890,7 @@ export class CrewService {
 				workspaceLabel: ws.workspaceLabel,
 				boards: ws.boards,
 			})),
-			sessions: rawSessionsSnap.sessions,
+			sessions: scopedRawSessions,
 			nowMs: this.now(),
 		});
 
@@ -3842,7 +3910,13 @@ export class CrewService {
 		const report = computeModelEfficacyReport({
 			runs: mergedRuns,
 			waveTelemetry,
-			sessionFootprint: footprintSnap.entries,
+			rawSessions: scopedRawSessions,
+			workspaceHash,
+			allowedWorkspaceHashes:
+				requestedEnclaveId !== null || workspaceScope === 'current'
+					? authorizedWorkspaceHashes
+					: undefined,
+			enclaveId: requestedEnclaveId,
 			userProfiles: profilesSnap.profiles,
 			horizon,
 			lens,
@@ -3857,12 +3931,12 @@ export class CrewService {
 			readerWarnings.push(`model_runs reader (${runsSnap.status}): ${runsSnap.errorDetail}`);
 		}
 		if (
-			footprintSnap.status !== 'ok' &&
-			footprintSnap.status !== 'missing' &&
-			footprintSnap.errorDetail
+			rawSessionsSnap.status !== 'ok' &&
+			rawSessionsSnap.status !== 'missing' &&
+			rawSessionsSnap.errorDetail
 		) {
 			readerWarnings.push(
-				`sessions_cache reader (${footprintSnap.status}): ${footprintSnap.errorDetail}`
+				`sessions_cache reader (${rawSessionsSnap.status}): ${rawSessionsSnap.errorDetail}`
 			);
 		}
 		if (
@@ -3916,10 +3990,19 @@ export class CrewService {
 	 * Atomically remove a custom harness profile override from `$CREW_CONFIG_DIR/model-profiles.json`.
 	 * Invalidates cached model efficacy state so subsequent reads immediately reflect the change.
 	 */
-	resetModelProfile(modelKey: string): CrewModelProfileMutationReceipt {
+	resetModelProfile(
+		req: string | CrewModelProfileResetRequest,
+		options?: { expectedUpdatedAt?: string | null }
+	): CrewModelProfileMutationReceipt {
 		this.requireCrew();
 		const configDir = this.resolveEffectiveConfigDir();
-		const receipt = resetUserModelProfile(configDir, modelKey);
+		const modelKey = typeof req === 'string' ? req : req.modelKey;
+		const expectedUpdatedAt =
+			typeof req === 'string' ? options?.expectedUpdatedAt : req.expectedUpdatedAt;
+		const receipt =
+			expectedUpdatedAt !== undefined
+				? resetUserModelProfile(configDir, modelKey, { expectedUpdatedAt })
+				: resetUserModelProfile(configDir, modelKey);
 		this.cachedModelEfficacy = null;
 		this.scheduleDelta({ kind: 'snapshot' });
 		return this.scrub(receipt, false);
@@ -4076,12 +4159,14 @@ export class CrewService {
 			: null;
 
 		let matchingBoard: ParsedFlashMobBoard | null = null;
-		if (task?.flashmobSlug) {
-			for (const ws of allowedWorkspaces) {
-				const found = ws.boards.find((b) => b.slug === task.flashmobSlug);
+		let matchingBoardWorkspaceHash: string | null = null;
+		if (task?.flashmobSlug && task.workspaceHash) {
+			const matchingWs = allowedWorkspaces.find((ws) => ws.workspaceHash === task.workspaceHash);
+			if (matchingWs) {
+				const found = matchingWs.boards.find((b) => b.slug === task.flashmobSlug);
 				if (found) {
 					matchingBoard = found;
-					break;
+					matchingBoardWorkspaceHash = matchingWs.workspaceHash;
 				}
 			}
 		}
@@ -4093,6 +4178,7 @@ export class CrewService {
 			task,
 			graph,
 			board: matchingBoard,
+			boardWorkspaceHash: matchingBoardWorkspaceHash,
 			userDataDir,
 			nowMs: this.now(),
 		});

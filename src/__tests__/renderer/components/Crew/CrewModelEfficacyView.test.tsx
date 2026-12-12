@@ -1802,4 +1802,151 @@ describe('CrewModelEfficacyView', () => {
 		expect(resetModelProfileMock).not.toHaveBeenCalled();
 		expect(screen.queryByTestId('crew-models-undo-banner')).toBeNull();
 	});
+
+	it('does not publish Undo banner when workspace scope changes while Apply Patch is in flight', async () => {
+		const reportA = buildPopulatedReport();
+		const reportB = buildPopulatedReport({
+			generatedAtMs: Date.now() + 1000,
+			totalRuns: 50,
+		});
+		const rec = reportA.recommendations[0];
+		expect(rec).toBeDefined();
+
+		let resolveApply!: (receipt: CrewModelProfileMutationReceipt) => void;
+		const applyPromise = new Promise<CrewModelProfileMutationReceipt>((resolve) => {
+			resolveApply = resolve;
+		});
+		updateModelProfileMock.mockReturnValueOnce(applyPromise);
+
+		useCrewStore.setState({
+			workspaceScope: 'current',
+			workspaceHash: 'ws-alpha-11111111',
+			selectedPeerId: null,
+			modelEfficacy: reportA,
+			modelEfficacyDrawer: { kind: 'tuning' },
+		});
+		render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+
+		// Start Apply Patch in workspace A
+		fireEvent.click(screen.getByTestId(`crew-models-apply-patch-${rec.id}`));
+		expect(updateModelProfileMock).toHaveBeenCalledTimes(1);
+
+		// Switch workspace while Apply is still pending
+		act(() => {
+			useCrewStore.setState({
+				workspaceHash: 'ws-beta-22222222',
+				modelEfficacy: reportB,
+			});
+		});
+
+		// Resolve the earlier Apply after scope already changed
+		await act(async () => {
+			resolveApply({
+				ok: true,
+				action: 'update',
+				modelKey: rec.modelId,
+				profile: {
+					promptWeight: 'lean',
+					updatedAt: '2026-12-10T12:20:00.000Z',
+				},
+				previousProfile: null,
+				updatedAt: '2026-12-10T12:20:00.000Z',
+			});
+			await Promise.resolve();
+		});
+
+		// Save success notification is still emitted
+		await waitFor(() => {
+			expect(
+				useNotificationStore
+					.getState()
+					.toasts.some((t) => t.type === 'success' && t.title === 'Harness Profile Updated')
+			).toBe(true);
+		});
+
+		// Re-open tuning drawer in workspace B: stale Undo banner from workspace A must NOT appear
+		act(() => {
+			useCrewStore.setState({ modelEfficacyDrawer: { kind: 'tuning' } });
+		});
+		expect(screen.getByTestId('crew-models-tuning-drawer')).toBeTruthy();
+		expect(screen.queryByTestId('crew-models-undo-banner')).toBeNull();
+	});
+
+	it('passes expectedUpdatedAt on Undo deletion and surfaces conflict rejection without claiming Profile Restored', async () => {
+		const report = buildPopulatedReport({
+			userProfiles: {},
+		});
+		const rec = report.recommendations[0];
+		expect(rec).toBeDefined();
+
+		const applyReceipt: CrewModelProfileMutationReceipt = {
+			ok: true,
+			action: 'update',
+			modelKey: rec.modelId,
+			profile: {
+				promptWeight: 'lean',
+				updatedAt: '2026-12-10T12:30:00.000Z',
+			},
+			previousProfile: null,
+			updatedAt: '2026-12-10T12:30:00.000Z',
+		};
+		const conflictReceipt: CrewModelProfileMutationReceipt = {
+			ok: false,
+			action: 'reset',
+			modelKey: rec.modelId,
+			profile: {
+				promptWeight: 'lean',
+				effort: 'high',
+				updatedAt: '2026-12-10T12:31:00.000Z',
+			},
+			previousProfile: {
+				promptWeight: 'lean',
+				effort: 'high',
+				updatedAt: '2026-12-10T12:31:00.000Z',
+			},
+			removed: false,
+			updatedAt: '2026-12-10T12:31:00.000Z',
+			error: 'Profile was modified by another edit',
+		};
+
+		updateModelProfileMock.mockResolvedValueOnce(applyReceipt);
+		resetModelProfileMock.mockResolvedValueOnce(conflictReceipt);
+
+		useCrewStore.setState({
+			modelEfficacy: report,
+			modelEfficacyDrawer: { kind: 'tuning' },
+		});
+		render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+
+		fireEvent.click(screen.getByTestId(`crew-models-apply-patch-${rec.id}`));
+		await waitFor(() => {
+			expect(screen.getByTestId('crew-models-undo-banner')).toBeTruthy();
+		});
+
+		// Renderer report has NOT refreshed yet, so write boundary receives expectedUpdatedAt and rejects conflict
+		fireEvent.click(screen.getByTestId('crew-models-undo-patch-btn'));
+		await waitFor(() => {
+			expect(resetModelProfileMock).toHaveBeenCalledTimes(1);
+		});
+		expect(resetModelProfileMock).toHaveBeenCalledWith({
+			modelKey: rec.modelId,
+			expectedUpdatedAt: '2026-12-10T12:30:00.000Z',
+		});
+
+		await waitFor(() => {
+			const toasts = useNotificationStore.getState().toasts;
+			expect(
+				toasts.some(
+					(t) =>
+						t.type === 'error' &&
+						t.title === 'Undo Failed' &&
+						/modified by another edit/i.test(t.message)
+				)
+			).toBe(true);
+		});
+		expect(useNotificationStore.getState().toasts.some((t) => t.title === 'Profile Restored')).toBe(
+			false
+		);
+		expect(screen.queryByTestId('crew-models-undo-banner')).toBeNull();
+	});
 });

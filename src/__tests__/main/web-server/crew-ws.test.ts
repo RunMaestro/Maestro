@@ -3,10 +3,16 @@
  * `WebSocketMessageHandler.ts`) and `bridgeDenyList.ts` policy for Crew.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { CREW_IPC_CHANNELS, CREW_IPC_EVENTS, CREW_WS_ACTIONS } from '../../../shared/crew/ipc';
 import { MAX_IPC_PAYLOAD_BYTES } from '../../../shared/crew/constants';
+import {
+	CREW_FEDERATION_MAX_FRAME_BYTES,
+	CREW_MIRROR_REQUEST_TYPE,
+	CREW_MIRROR_RESULT_TYPE,
+} from '../../../shared/crew/types';
+import { setMaestroLibCrewMirrorProvider } from '../../../shared/maestro-lib/host';
 
 vi.mock('../../../main/utils/logger', () => ({
 	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -531,5 +537,87 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 				code: 'POLICY_DENIED',
 			});
 		}
+	});
+
+	afterEach(() => {
+		setMaestroLibCrewMirrorProvider(() => ({ supported: false }));
+	});
+
+	it('routes desktop crew_mirror_request to the registered CrewMirrorProvider with requestId, Crew gate, and 256 KB cap', async () => {
+		const providerSpy = vi.fn((opts: { maxTasks?: number; includeRoster?: boolean }) => ({
+			supported: true,
+			snapshot: {
+				schemaVersion: 1,
+				enclavePolicy: 'commercial-only',
+				maxTasksEcho: opts.maxTasks,
+				includeRosterEcho: opts.includeRoster,
+				tasks: [],
+				roster: [],
+				alerts: [],
+				graphsByTaskId: {},
+				quarantinedEnclaveCount: 0,
+			},
+		}));
+		setMaestroLibCrewMirrorProvider(providerSpy);
+
+		const cliClient = createMockClient(true);
+		handler.handleMessage(cliClient, {
+			type: CREW_MIRROR_REQUEST_TYPE,
+			requestId: 'mirror-req-1',
+			maxTasks: 99,
+			includeRoster: true,
+		});
+		await flush();
+
+		const reply = lastReply(cliClient);
+		expect(reply.type).toBe(CREW_MIRROR_RESULT_TYPE);
+		expect(reply.requestId).toBe('mirror-req-1');
+		expect(reply.success).toBe(true);
+		expect(reply.supported).toBe(true);
+		expect(reply.snapshot).toMatchObject({
+			enclavePolicy: 'commercial-only',
+			maxTasksEcho: 32,
+			includeRosterEcho: true,
+		});
+		expect(providerSpy).toHaveBeenCalledWith({ maxTasks: 32, includeRoster: true });
+
+		// Crew feature gate disabled must refuse without invoking the provider
+		providerSpy.mockClear();
+		crewEnabled = false;
+		handler.handleMessage(cliClient, {
+			type: CREW_MIRROR_REQUEST_TYPE,
+			requestId: 'mirror-req-off',
+			maxTasks: 8,
+		});
+		await flush();
+
+		expect(lastReply(cliClient)).toMatchObject({
+			type: CREW_MIRROR_RESULT_TYPE,
+			requestId: 'mirror-req-off',
+			success: false,
+			supported: false,
+		});
+		expect(providerSpy).not.toHaveBeenCalled();
+
+		// Oversized snapshot (> 256 KiB) must be refused cleanly
+		crewEnabled = true;
+		setMaestroLibCrewMirrorProvider(() => ({
+			supported: true,
+			snapshot: {
+				blob: 'x'.repeat(CREW_FEDERATION_MAX_FRAME_BYTES + 1024),
+			},
+		}));
+		handler.handleMessage(cliClient, {
+			type: CREW_MIRROR_REQUEST_TYPE,
+			requestId: 'mirror-req-big',
+		});
+		await flush();
+
+		expect(lastReply(cliClient)).toMatchObject({
+			type: CREW_MIRROR_RESULT_TYPE,
+			requestId: 'mirror-req-big',
+			success: false,
+			supported: true,
+		});
 	});
 });

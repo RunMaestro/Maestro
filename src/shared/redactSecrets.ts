@@ -124,12 +124,87 @@ function isCardNumber(match: string): boolean {
 	return passesLuhn(digits);
 }
 
+function isUriAuthorityTerminator(code: number): boolean {
+	return (
+		code <= 0x20 ||
+		code === 0x2f || // /
+		code === 0x3f || // ?
+		code === 0x23 || // #
+		code === 0x22 || // "
+		code === 0x27 || // '
+		code === 0x3c || // <
+		code === 0x3e || // >
+		code === 0x00a0 ||
+		code === 0xfeff ||
+		(code >= 0x2000 && code <= 0x200a) ||
+		code === 0x2028 ||
+		code === 0x2029
+	);
+}
+
+/**
+ * Strictly O(n) single-pass scanner for URI embedded credentials (`scheme://user:pass@host`
+ * or `scheme://:pass@host`) with no username/password length ceiling, preserving host, port,
+ * and path while leaving URLs without credentials untouched.
+ */
+function redactUriCredentials(
+	text: string,
+	label: string,
+	replaceWholeMatch: boolean
+): { text: string; redacted: boolean } {
+	let searchPos = 0;
+	let out = '';
+	let lastEmit = 0;
+	let redacted = false;
+
+	while (searchPos < text.length) {
+		const idx = text.indexOf('://', searchPos);
+		if (idx === -1) break;
+
+		const authStart = idx + 3;
+		let colonPos = -1;
+		let atPos = -1;
+		let j = authStart;
+
+		while (j < text.length) {
+			const code = text.charCodeAt(j);
+			if (isUriAuthorityTerminator(code)) break;
+			if (code === 0x40) {
+				atPos = j;
+				break;
+			}
+			if (code === 0x3a && colonPos === -1) {
+				colonPos = j;
+			}
+			j += 1;
+		}
+
+		if (atPos !== -1 && colonPos !== -1 && atPos > colonPos + 1) {
+			const replaceStart = replaceWholeMatch ? idx : authStart;
+			out += text.slice(lastEmit, replaceStart) + label;
+			lastEmit = atPos;
+			redacted = true;
+			searchPos = atPos + 1;
+		} else {
+			const nextPos =
+				j > authStart && text.charCodeAt(j) === 0x2f && text.charCodeAt(j - 1) === 0x3a
+					? j - 1
+					: Math.max(authStart, j + 1);
+			searchPos = Math.max(authStart, nextPos);
+		}
+	}
+
+	if (!redacted) return { text, redacted: false };
+	out += text.slice(lastEmit);
+	return { text: out, redacted: true };
+}
+
 /**
  * Ordered: wider shapes first so a narrower rule never splits a span a wider
  * one owns (a JWT contains dots a key=value value would stop at; a key=value
  * value may itself look like an `sk-` key).
  */
-const RULES: readonly Rule[] = [
+const BLOCK_RULES: readonly Rule[] = [
 	// PEM private key blocks. A block cut off by a capture cap (no END line)
 	// is redacted through the end of the text.
 	{
@@ -143,12 +218,9 @@ const RULES: readonly Rule[] = [
 		pattern:
 			/-----BEGIN PGP PRIVATE KEY BLOCK-----[\s\S]*?(?:-----END PGP PRIVATE KEY BLOCK-----|$)/g,
 	},
-	// URI embedded credentials (`scheme://user:pass@host` or `scheme://:pass@host`). Bounded classes keep this linear.
-	{
-		kind: 'secret',
-		pattern: /(:\/\/)[^:@/\s"'<>]{0,128}:[^@/\s"'<>]{1,256}(?=@)/g,
-		keepGroup: 1,
-	},
+];
+
+const RULES: readonly Rule[] = [
 	// JSON Web Tokens: three base64url segments, the first a JSON header.
 	// Each segment is matched ATOMICALLY (`(?=(x+))\1`: a lookahead never gives
 	// characters back) and bounded, because the segment class contains `-`,
@@ -303,18 +375,11 @@ export function redactSecrets(
 	options: RedactSecretsOptions = {}
 ): RedactSecretsResult {
 	if (!text) return { text, redacted: false };
-	const rules = [
-		...RULES,
-		...(options.hexBlobs ? [HEX_BLOB_RULE] : []),
-		...(options.prosePasswords ? [PROSE_PASSWORD_RULE] : []),
-		...(options.oneTimeCodes ? ONE_TIME_CODE_RULES : []),
-	];
-	let out = text;
-	let redacted = false;
-	for (const rule of rules) {
-		out = out.replace(rule.pattern, (match: string, ...groups: unknown[]) => {
+	const applyRule = (current: string, rule: Rule): { text: string; redacted: boolean } => {
+		let hit = false;
+		const next = current.replace(rule.pattern, (match: string, ...groups: unknown[]) => {
 			if (rule.accept && !rule.accept(match, groups)) return match;
-			redacted = true;
+			hit = true;
 			if (options.placeholder !== undefined) return options.placeholder;
 			const label = options.labels?.[rule.kind] ?? SECRET_PLACEHOLDERS[rule.kind];
 			if (rule.keepGroup !== undefined) {
@@ -323,6 +388,33 @@ export function redactSecrets(
 			}
 			return label;
 		});
+		return { text: next, redacted: hit };
+	};
+
+	let out = text;
+	let redacted = false;
+
+	for (const rule of BLOCK_RULES) {
+		const res = applyRule(out, rule);
+		out = res.text;
+		if (res.redacted) redacted = true;
+	}
+
+	const uriLabel = options.placeholder ?? options.labels?.secret ?? SECRET_PLACEHOLDERS.secret;
+	const uriRes = redactUriCredentials(out, uriLabel, options.placeholder !== undefined);
+	out = uriRes.text;
+	if (uriRes.redacted) redacted = true;
+
+	const rules = [
+		...RULES,
+		...(options.hexBlobs ? [HEX_BLOB_RULE] : []),
+		...(options.prosePasswords ? [PROSE_PASSWORD_RULE] : []),
+		...(options.oneTimeCodes ? ONE_TIME_CODE_RULES : []),
+	];
+	for (const rule of rules) {
+		const res = applyRule(out, rule);
+		out = res.text;
+		if (res.redacted) redacted = true;
 	}
 	return { text: out, redacted };
 }

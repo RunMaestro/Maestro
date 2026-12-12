@@ -187,6 +187,24 @@ describe('redactSecrets - options', () => {
 		expect(redactSecrets(`key ${gcpTrailingHyphen}`).text).toBe('key [REDACTED_API_KEY]');
 		// Ordinary HTTPS URL with port (no @ credentials) must remain untouched
 		expect(redactSecrets('visit https://example.com:8443/docs').redacted).toBe(false);
+
+		// Long URI credentials (>128-char username and >256-char JWT-shaped password) are still redacted
+		const longUser = 'u'.repeat(140);
+		const longJwtPass = `eyJ${'a'.repeat(40)}.${'b'.repeat(200)}.${'c'.repeat(80)}`;
+		expect(
+			redactSecrets(`connect postgres://${longUser}:secretPass@db.internal:5432/prod done`).text
+		).toBe('connect postgres://[REDACTED_SECRET]@db.internal:5432/prod done');
+		expect(
+			redactSecrets(`connect https://svc:${longJwtPass}@api.internal:8443/v1/items done`).text
+		).toBe('connect https://[REDACTED_SECRET]@api.internal:8443/v1/items done');
+		expect(
+			redactSecrets(`connect https://${longUser}:${longJwtPass}@api.internal:8443/v1/items done`)
+				.text
+		).toBe('connect https://[REDACTED_SECRET]@api.internal:8443/v1/items done');
+		// URL with query email but no authority credentials stays unchanged
+		expect(redactSecrets('visit https://example.com:8443?email=dev@example.com').redacted).toBe(
+			false
+		);
 	});
 });
 

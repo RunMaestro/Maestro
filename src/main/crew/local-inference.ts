@@ -122,6 +122,31 @@ export function normalizeCrewLocalInferenceConfig(
 	};
 }
 
+const OPEN_THINK_TAG = '<think>';
+const CLOSE_THINK_TAG = '</think>';
+
+function indexOfAsciiCaseInsensitive(haystack: string, needle: string, fromIndex: number): number {
+	const needleLen = needle.length;
+	const limit = haystack.length - needleLen;
+	const firstLower = needle.charCodeAt(0);
+	for (let i = Math.max(0, fromIndex); i <= limit; i += 1) {
+		const c0 = haystack.charCodeAt(i);
+		const norm0 = c0 >= 65 && c0 <= 90 ? c0 + 32 : c0;
+		if (norm0 !== firstLower) continue;
+		let matched = true;
+		for (let j = 1; j < needleLen; j += 1) {
+			const cj = haystack.charCodeAt(i + j);
+			const normJ = cj >= 65 && cj <= 90 ? cj + 32 : cj;
+			if (normJ !== needle.charCodeAt(j)) {
+				matched = false;
+				break;
+			}
+		}
+		if (matched) return i;
+	}
+	return -1;
+}
+
 /**
  * Strip `<think>...</think>` blocks emitted by local reasoning models (e.g. Qwen3 / Inkling)
  * so Crew Spotlight, Banter, and Standup outputs stay concise and parse cleanly.
@@ -129,12 +154,12 @@ export function normalizeCrewLocalInferenceConfig(
 export function stripThinkingBlocks(raw: string): string {
 	if (!raw) return '';
 	// Single-pass forward scan strips all closed `<think>...</think>` blocks and any
-	// unclosed trailing `<think>...` block in strictly O(N) without regex backtracking.
-	const lower = raw.toLowerCase();
+	// unclosed trailing `<think>...` block in strictly O(N) without regex backtracking
+	// or `.toLowerCase()` UTF-16 offset drift on characters like `İ`.
 	const parts: string[] = [];
 	let cursor = 0;
 	while (cursor < raw.length) {
-		const openIdx = lower.indexOf('<think>', cursor);
+		const openIdx = indexOfAsciiCaseInsensitive(raw, OPEN_THINK_TAG, cursor);
 		if (openIdx === -1) {
 			parts.push(raw.slice(cursor));
 			break;
@@ -142,11 +167,15 @@ export function stripThinkingBlocks(raw: string): string {
 		if (openIdx > cursor) {
 			parts.push(raw.slice(cursor, openIdx));
 		}
-		const closeIdx = lower.indexOf('</think>', openIdx + 7);
+		const closeIdx = indexOfAsciiCaseInsensitive(
+			raw,
+			CLOSE_THINK_TAG,
+			openIdx + OPEN_THINK_TAG.length
+		);
 		if (closeIdx === -1) {
 			break;
 		}
-		cursor = closeIdx + 8;
+		cursor = closeIdx + CLOSE_THINK_TAG.length;
 	}
 	return parts.join('').trim();
 }

@@ -36,7 +36,7 @@ const ALLOWED_PLACEHOLDER_SET = new Set<string>(ALLOWED_CREW_DIRECTIVE_PLACEHOLD
 const PLACEHOLDER_RE = /\{\{\s*([a-zA-Z0-9_-]{1,32})\s*\}\}/g;
 const BIDI_OR_CONTROL_RE =
 	/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/;
-const MARKDOWN_HEADING_RE = /^\s*#{1,6}\s+/m;
+const MARKDOWN_HEADING_RE = /^[ \t]*#{1,6}[ \t]+/m;
 const EAGER_LOAD_RE =
 	/\b(?:(?:read|load|preload|inline|dump|paste|inject|include)\s+(?:all|every|full|entire)\s+(?:crew\s+)?(?:persona\s+)?(?:skills?|prompts?|files?)|eager(?:ly)?\s+load)\b/i;
 const OVERRIDE_BOUNDARY_RE =
@@ -89,8 +89,10 @@ export function validateCrewDirectiveTemplate(
 	const warnings: string[] = [];
 	const charCount = trimmed.length;
 	const estimatedTokens = estimateTokenCount(trimmed);
-	const lines = trimmed.split(/\r?\n/);
-	const lineCount = lines.length;
+	let lineCount = 1;
+	for (let i = 0; i < charCount; i++) {
+		if (trimmed.charCodeAt(i) === 10) lineCount++;
+	}
 
 	if (BIDI_OR_CONTROL_RE.test(trimmed)) {
 		errors.push('Template contains unsupported control or bidi characters.');
@@ -99,6 +101,15 @@ export function validateCrewDirectiveTemplate(
 		errors.push(
 			`Template is too long (${charCount}/${MAX_CREW_DIRECTIVE_TEMPLATE_CHARS} chars). Keep Crew directives concise to avoid burning tokens on every turn.`
 		);
+		return {
+			ok: false,
+			normalized: null,
+			charCount,
+			estimatedTokens,
+			lineCount,
+			errors,
+			warnings,
+		};
 	}
 	if (estimatedTokens > MAX_CREW_DIRECTIVE_TEMPLATE_TOKENS) {
 		errors.push(

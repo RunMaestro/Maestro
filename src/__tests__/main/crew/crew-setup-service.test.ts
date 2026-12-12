@@ -884,6 +884,88 @@ describe('CrewSetupService (Enablement Readiness & Host-Owned One-Click Installe
 		expect(emptyPlanReceipt.checks.find((c) => c.id === 'plan_smoke')?.passed).toBe(false);
 	});
 
+	it('rejects unknown explicitly supplied harness IDs and reuses validated target harnesses consistently', async () => {
+		const runner = vi.fn(async (req: CrewExecFileRequest): Promise<CrewExecFileResult> => {
+			if (req.command === 'git') {
+				return { exitCode: 0, stdout: 'git version 2.45.0', stderr: '' };
+			}
+			if (req.command === 'node' && req.args[0] === '--version') {
+				return { exitCode: 0, stdout: 'v22.5.0', stderr: '' };
+			}
+			if (req.command === 'node' && req.args[0] === 'scripts/install-all.js') {
+				return { exitCode: 0, stdout: JSON.stringify({ ok: true }), stderr: '' };
+			}
+			if (req.args[0] === 'doctor' || req.args[0] === 'status') {
+				return { exitCode: 0, stdout: JSON.stringify({ ok: true }), stderr: '' };
+			}
+			if (req.args[0] === 'plan') {
+				return { exitCode: 0, stdout: JSON.stringify({ name: 'smoke', members: [] }), stderr: '' };
+			}
+			return { exitCode: 0, stdout: '1.0.0', stderr: '' };
+		});
+
+		const service = new CrewSetupService({
+			homeDir,
+			configDirOverride: configDir,
+			reposDirOverride: reposDir,
+			commandRunner: runner,
+			getDetectedProviders: () => [],
+		});
+
+		// 1. Unknown explicitly supplied harness IDs MUST throw instead of silently filtering to []
+		expect(() =>
+			service.buildInstallScriptArgs(
+				{ preset: 'founding-5', harnesses: ['nonexistent-harness'], antigravityMode: 'skills' },
+				reposDir,
+				false
+			)
+		).toThrow(/Unknown harness ID/i);
+		await expect(
+			service.previewInstall({
+				preset: 'founding-5',
+				harnesses: ['claude', 'bogus-harness'],
+				antigravityMode: 'skills',
+			})
+		).rejects.toThrow(/Unknown harness ID/i);
+		await expect(
+			service.install({
+				preset: 'founding-5',
+				harnesses: ['bogus-harness'],
+				antigravityMode: 'skills',
+			})
+		).rejects.toThrow(/Unknown harness ID/i);
+		expect(runner).not.toHaveBeenCalled();
+
+		// 2. Effective fallback harnesses (when detected providers is empty) are resolved ONCE and
+		//    used identically in preview, install --harness argv, AND post-install readiness checks.
+		populateReadyEnvironment(homeDir, configDir, reposDir);
+		// Remove codex skill sync while keeping claude and antigravity synced
+		fs.rmSync(path.join(homeDir, '.codex'), { recursive: true, force: true });
+
+		const preview = await service.previewInstall({
+			preset: 'all',
+			antigravityMode: 'skills',
+		});
+		expect(preview.harnessesToConfigure).toEqual(['claude', 'codex', 'antigravity']);
+
+		const receipt = await service.install({
+			preset: 'all',
+			antigravityMode: 'skills',
+		});
+		const installCall = runner.mock.calls
+			.map((c) => c[0])
+			.find((r) => r.command === 'node' && r.args[0] === 'scripts/install-all.js');
+		expect(installCall).toBeDefined();
+		const harnessFlagIdx = installCall!.args.indexOf('--harness');
+		expect(harnessFlagIdx).toBeGreaterThan(-1);
+		expect(installCall!.args[harnessFlagIdx + 1]).toBe('claude,codex,antigravity');
+		// Post-install readiness MUST check the same resolved target harnesses (flagging missing codex!)
+		expect(receipt.passed).toBe(false);
+		expect(receipt.readiness.missingComponents.some((m) => m.id === 'missing-harness-codex')).toBe(
+			true
+		);
+	});
+
 	it('remains 100% Electron-free and dash-clean', () => {
 		const src = fs.readFileSync(path.resolve('src/main/crew/crew-setup-service.ts'), 'utf8');
 		expect(src).not.toMatch(/\bfrom\s+['"]electron['"]/);

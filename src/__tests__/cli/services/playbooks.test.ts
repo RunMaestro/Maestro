@@ -396,6 +396,42 @@ describe('playbooks service', () => {
 				sessionId: 'session-1',
 			});
 		});
+
+		it('should skip legacy filenames that fail validation or read without aborting listing', () => {
+			vi.mocked(fs.existsSync).mockReturnValue(true);
+			vi.mocked(fs.readdirSync).mockReturnValue([
+				'session-1.json',
+				'legacy.v1.json',
+				'old session (copy).json',
+				`${'a'.repeat(80)}.json`,
+				'unreadable-dir.json',
+				'session-2.json',
+			] as unknown as fs.Dirent[]);
+
+			vi.mocked(fs.readFileSync).mockImplementation((filepath) => {
+				const target = String(filepath);
+				if (target.includes('session-1.json')) {
+					return JSON.stringify({ playbooks: [mockPlaybook({ id: 'pb-1', name: 'Valid 1' })] });
+				}
+				if (target.includes('session-2.json')) {
+					return JSON.stringify({ playbooks: [mockPlaybook({ id: 'pb-2', name: 'Valid 2' })] });
+				}
+				if (target.includes('unreadable-dir.json')) {
+					const err = new Error(
+						'EISDIR: illegal operation on a directory'
+					) as NodeJS.ErrnoException;
+					err.code = 'EISDIR';
+					throw err;
+				}
+				throw new Error(`Unexpected file read: ${target}`);
+			});
+
+			const result = listAllPlaybooks();
+
+			expect(result).toHaveLength(2);
+			expect(result.map((p) => p.id)).toEqual(['pb-1', 'pb-2']);
+			expect(result.map((p) => p.sessionId)).toEqual(['session-1', 'session-2']);
+		});
 	});
 
 	describe('findPlaybookById', () => {

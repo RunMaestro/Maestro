@@ -1725,4 +1725,321 @@ module.exports = {
 		expect(Array.isArray(snapshot.tasks)).toBe(true);
 		expect((snapshot.tasks as unknown[]).length).toBeGreaterThan(0);
 	});
+
+	it('scopes model efficacy sessionFootprint by compartment/workspace and forwards expectedUpdatedAt on resetModelProfile', () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const nowMs = Date.parse('2026-12-10T18:00:00.000Z');
+		const telemetryDir = path.join(configDir, 'telemetry');
+		fs.mkdirSync(telemetryDir, { recursive: true });
+
+		const commHash = crypto
+			.createHash('sha256')
+			.update('crew-effort-ws:CommFootprintApp')
+			.digest('hex')
+			.slice(0, 16);
+		const regHash = crypto
+			.createHash('sha256')
+			.update('crew-effort-ws:DefenseFootprintApp')
+			.digest('hex')
+			.slice(0, 16);
+
+		// Seed ledger.db with commercial and CMMC enclave compartments
+		const ledgerDb = new Database(path.join(configDir, 'ledger.db'));
+		ledgerDb.exec(`
+			CREATE TABLE teams (team_id TEXT PRIMARY KEY, name TEXT, compliance_posture TEXT, enclave_id TEXT);
+			CREATE TABLE efforts (effort_id TEXT PRIMARY KEY, team_id TEXT, title TEXT, domain TEXT, status TEXT, north_star TEXT, workspace_label TEXT, workspace_hash TEXT, budget_cap_usd REAL, spent_usd REAL, tokens_input INTEGER, tokens_output INTEGER, tokens_cache_read INTEGER, cache_savings_usd REAL, verified_value_vv REAL, active_persona TEXT, updated_at INTEGER);
+		`);
+		ledgerDb
+			.prepare('INSERT INTO teams VALUES (?, ?, ?, ?)')
+			.run('team-comm', 'Commercial', 'commercial', null);
+		ledgerDb
+			.prepare('INSERT INTO teams VALUES (?, ?, ?, ?)')
+			.run('team-cmmc', 'Defense', 'cmmc', 'enclave-cmmc-fp');
+		ledgerDb
+			.prepare('INSERT INTO efforts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+			.run(
+				'eff-comm-fp',
+				'team-comm',
+				'Comm Work',
+				'dev',
+				'active',
+				'ship',
+				'CommFootprintApp',
+				commHash,
+				null,
+				0,
+				0,
+				0,
+				0,
+				0,
+				0,
+				'neckbeard',
+				nowMs
+			);
+		ledgerDb
+			.prepare('INSERT INTO efforts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+			.run(
+				'eff-reg-fp',
+				'team-cmmc',
+				'Regulated Work',
+				'sec',
+				'active',
+				'secure',
+				'DefenseFootprintApp',
+				regHash,
+				null,
+				0,
+				0,
+				0,
+				0,
+				0,
+				0,
+				'tinfoil',
+				nowMs
+			);
+		ledgerDb.close();
+
+		// Seed sessions_cache in crew-hq.sqlite with one commercial session and one regulated enclave session
+		const hqDb = new Database(path.join(telemetryDir, 'crew-hq.sqlite'));
+		hqDb.exec(`
+			CREATE TABLE sessions_cache (
+				session_key TEXT PRIMARY KEY NOT NULL,
+				harness TEXT NOT NULL,
+				mtime_ms INTEGER NOT NULL,
+				file_size INTEGER NOT NULL,
+				payload_json TEXT NOT NULL
+			);
+		`);
+		hqDb.prepare('INSERT INTO sessions_cache VALUES (?, ?, ?, ?, ?)').run(
+			'claude:comm-sess-1',
+			'claude',
+			nowMs - 5_000,
+			512,
+			JSON.stringify({
+				harness: 'claude',
+				project: 'CommFootprintApp',
+				workspaceHash: commHash,
+				model: 'claude-sonnet-4-6',
+				turns: 6,
+				inputTokens: 10_000,
+				outputTokens: 2_000,
+				costUsd: 0.42,
+				endedAtUtc: new Date(nowMs - 5_000).toISOString(),
+			})
+		);
+		hqDb.prepare('INSERT INTO sessions_cache VALUES (?, ?, ?, ?, ?)').run(
+			'claude:reg-sess-1',
+			'claude',
+			nowMs - 4_000,
+			512,
+			JSON.stringify({
+				harness: 'claude',
+				project: 'DefenseFootprintApp',
+				workspaceHash: regHash,
+				model: 'claude-opus-4-6',
+				turns: 14,
+				inputTokens: 50_000,
+				outputTokens: 9_000,
+				costUsd: 3.15,
+				endedAtUtc: new Date(nowMs - 4_000).toISOString(),
+			})
+		);
+		hqDb.close();
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+
+		const commAll = service.getModelEfficacyReport({ workspaceScope: 'all' });
+		expect(commAll.sessionFootprint.map((f) => f.model)).toEqual(['claude-sonnet-4-6']);
+		expect(commAll.sessionFootprint[0].costUsd).toBe(0.42);
+
+		const commCurrentReg = service.getModelEfficacyReport({
+			workspaceScope: 'current',
+			workspaceHash: regHash,
+		});
+		expect(commCurrentReg.sessionFootprint).toEqual([]);
+
+		const enclaveAll = service.getModelEfficacyReport({
+			workspaceScope: 'all',
+			enclaveId: 'enclave-cmmc-fp',
+		});
+		expect(enclaveAll.sessionFootprint.map((f) => f.model)).toEqual(['claude-opus-4-6']);
+		expect(enclaveAll.sessionFootprint[0].costUsd).toBe(3.15);
+
+		// resetModelProfile forwards expectedUpdatedAt and rejects stale resets without deleting newer edits
+		const edit1 = service.updateModelProfile({
+			modelKey: 'claude-opus-4-6',
+			patch: { promptWeight: 'lean' },
+		});
+		const edit2 = service.updateModelProfile({
+			modelKey: 'claude-opus-4-6',
+			patch: { boardCeremony: 'minimal' },
+			expectedUpdatedAt: edit1.updatedAt,
+		});
+		expect(edit2.ok).toBe(true);
+		expect(edit2.updatedAt).not.toBe(edit1.updatedAt);
+
+		const staleReset = service.resetModelProfile({
+			modelKey: 'claude-opus-4-6',
+			expectedUpdatedAt: edit1.updatedAt,
+		});
+		expect(staleReset.ok).toBe(false);
+		expect(staleReset.removed).toBe(false);
+
+		const validReset = service.resetModelProfile({
+			modelKey: 'claude-opus-4-6',
+			expectedUpdatedAt: edit2.updatedAt,
+		});
+		expect(validReset.ok).toBe(true);
+		expect(validReset.removed).toBe(true);
+	});
+
+	it('selects matching board by BOTH workspaceHash and flashmobSlug when exporting a DAG playbook', () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const nowMs = Date.parse('2026-12-10T18:00:00.000Z');
+		const wsOtherDir = path.join(tmpDir, 'ws-other-listed-first');
+		const wsTargetDir = path.join(tmpDir, 'ws-target-listed-second');
+		const sharedSlug = 'shared-playbook-slug';
+
+		fs.mkdirSync(path.join(wsOtherDir, '.crew', 'flashmob', sharedSlug), { recursive: true });
+		fs.mkdirSync(path.join(wsTargetDir, '.crew', 'flashmob', sharedSlug), { recursive: true });
+
+		fs.writeFileSync(
+			path.join(wsOtherDir, '.crew', 'flashmob', sharedSlug, 'board.md'),
+			[
+				`<!-- crew-board:v1 flashmob=${sharedSlug} -->`,
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @worker-a code @verifier-a verify',
+				'<!-- /post -->',
+				'<!-- post 2 from=coordinator to=worker-a -->',
+				'You are NeckBeard (code) in flashmob shared-playbook-slug.',
+				'Goal: OTHER_WORKSPACE_SECRET_GOAL_MUST_NOT_LEAK',
+				'You own: src/other.ts',
+				'<!-- /post -->',
+				'<!-- post 3 from=coordinator to=verifier-a -->',
+				'You are EdgeLord (verify) in flashmob shared-playbook-slug.',
+				'Check these workers: worker-a',
+				'<!-- /post -->',
+				'<!-- post 4 from=verifier-a to=worker-a -->',
+				'[EDGELORD-REPORT] APPROVED cleanly.',
+				'<!-- /post -->',
+			].join('\n'),
+			'utf8'
+		);
+		fs.writeFileSync(
+			path.join(wsTargetDir, '.crew', 'flashmob', sharedSlug, 'board.md'),
+			[
+				`<!-- crew-board:v1 flashmob=${sharedSlug} -->`,
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @worker-a code @verifier-a verify',
+				'<!-- /post -->',
+				'<!-- post 2 from=coordinator to=worker-a -->',
+				'You are NeckBeard (code) in flashmob shared-playbook-slug.',
+				'Goal: TARGET_WORKSPACE_EXPECTED_GOAL',
+				'You own: src/target.ts',
+				'<!-- /post -->',
+				'<!-- post 3 from=coordinator to=verifier-a -->',
+				'You are EdgeLord (verify) in flashmob shared-playbook-slug.',
+				'Check these workers: worker-a',
+				'<!-- /post -->',
+				'<!-- post 4 from=verifier-a to=worker-a -->',
+				'[EDGELORD-REPORT] APPROVED cleanly.',
+				'<!-- /post -->',
+			].join('\n'),
+			'utf8'
+		);
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [
+				{ workspaceId: 'ws-other', workspaceRoot: wsOtherDir },
+				{ workspaceId: 'ws-target', workspaceRoot: wsTargetDir },
+			],
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+
+		const targetTasks = service.listTasks({ workspaceScope: 'all', limit: 20 });
+		const targetTask = targetTasks.find(
+			(t) => t.flashmobSlug === sharedSlug && t.workspaceLabel === 'ws-target-listed-second'
+		);
+		expect(targetTask).toBeDefined();
+
+		const exportReceipt = service.exportDagAsPlaybook({
+			taskId: targetTask!.taskId,
+			dryRun: true,
+		});
+		expect(exportReceipt.ok).toBe(true);
+		const combinedMd = exportReceipt.writtenFiles.map((f) => f.previewMarkdown ?? '').join('\n');
+		expect(combinedMd).toContain('TARGET_WORKSPACE_EXPECTED_GOAL');
+		expect(combinedMd).not.toContain('OTHER_WORKSPACE_SECRET_GOAL_MUST_NOT_LEAK');
+	});
+
+	it('isolates triggerBanter Watercooler conversation history strictly to the requested workspace', async () => {
+		const store = makeMemorySettingsStore({
+			encoreFeatures: { crew: true },
+			crew: { defaultBanterLevel: 'playful', banterMode: 'ai_spiced' },
+		});
+		const wsAlphaDir = path.join(tmpDir, 'ws-banter-alpha');
+		const wsBetaDir = path.join(tmpDir, 'ws-banter-beta');
+		fs.mkdirSync(wsAlphaDir, { recursive: true });
+		fs.mkdirSync(wsBetaDir, { recursive: true });
+
+		const capturedPrompts: string[] = [];
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [
+				{ workspaceId: 'ws-alpha', workspaceRoot: wsAlphaDir },
+				{ workspaceId: 'ws-beta', workspaceRoot: wsBetaDir },
+			],
+			synthesizer: {
+				resolveAgent: () => ({ id: 'local-inference', noToolsArgs: ['--local-zero-tools'] }),
+				groom: async (req) => {
+					capturedPrompts.push(req.prompt);
+					return capturedPrompts.length === 1
+						? 'ALPHA_WORKSPACE_BANTER_REPLY'
+						: 'BETA_WORKSPACE_BANTER_REPLY';
+				},
+			},
+			now: () => Date.parse('2026-12-10T18:00:00.000Z') + capturedPrompts.length * 1000,
+		});
+		activeServices.push(service);
+		await service.refresh();
+
+		const alphaHash = resolveCrewWorkspaceHash(wsAlphaDir);
+		const betaHash = resolveCrewWorkspaceHash(wsBetaDir);
+
+		await service.triggerBanter({
+			kind: 'watercooler',
+			personaId: 'edgelord',
+			workspaceHash: alphaHash,
+			userMessage: 'Alpha secret topic',
+			ai: true,
+		});
+		await service.triggerBanter({
+			kind: 'watercooler',
+			personaId: 'edgelord',
+			workspaceHash: betaHash,
+			userMessage: 'Beta fresh topic',
+			ai: true,
+		});
+
+		expect(capturedPrompts).toHaveLength(2);
+		expect(capturedPrompts[1]).toContain('ws-banter-beta');
+		expect(capturedPrompts[1]).not.toContain('ALPHA_WORKSPACE_BANTER_REPLY');
+		expect(capturedPrompts[1]).not.toContain('Alpha secret topic');
+	});
 });

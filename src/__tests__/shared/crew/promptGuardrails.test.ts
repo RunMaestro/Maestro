@@ -122,4 +122,17 @@ describe('Crew Power User Mode prompt guardrails', () => {
 			'Coordinate auto-selected by Crew for this task lazily (preset=auto, verify=single_verifier).'
 		);
 	});
+
+	it('short-circuits immediately on huge blank-line pastes before running structure regexes', () => {
+		const giantBlankLines = `x${' \n'.repeat(20000)}y`;
+		const startMs = performance.now();
+		const result = validateCrewDirectiveTemplate(giantBlankLines);
+		const elapsedMs = performance.now() - startMs;
+
+		expect(result.ok).toBe(false);
+		expect(result.normalized).toBeNull();
+		expect(result.errors).toHaveLength(1);
+		expect(result.errors[0]).toMatch(/too long/i);
+		expect(elapsedMs).toBeLessThan(250);
+	});
 });

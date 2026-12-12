@@ -79,4 +79,17 @@ describe('Crew handleResolver', () => {
 			expect(verifierPost.workerHandle).toBe('hipster');
 		}
 	});
+
+	it('preserves chained suffixes and resolves pathological repeating-suffix handles in linear time', () => {
+		expect(resolveCrewHandleToPersonaId('neckbeard-s1-verifier')).toBe('neckbeard');
+		expect(resolveCrewHandleToPersonaId('cipherpunk_w2_auditor')).toBe('cipherpunk');
+
+		const adversarial = `zz${'-s1'.repeat(8000)}x`;
+		const startMs = performance.now();
+		const resolved = resolveCrewHandleToPersonaId(adversarial);
+		const elapsedMs = performance.now() - startMs;
+
+		expect(resolved).toBeNull();
+		expect(elapsedMs).toBeLessThan(250);
+	});
 });

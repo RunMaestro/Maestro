@@ -2137,7 +2137,17 @@ export function writeUserModelProfilePatch(
 		};
 	}
 
-	const nowIso = new Date().toISOString();
+	let nowMs = Date.now();
+	const prevUpdatedAt = previousProfile?.updatedAt;
+	if (prevUpdatedAt) {
+		const prevMs = Date.parse(prevUpdatedAt);
+		if (Number.isFinite(prevMs) && nowMs <= prevMs) {
+			nowMs = prevMs + 1;
+		} else if (!Number.isFinite(prevMs) && new Date(nowMs).toISOString() === prevUpdatedAt) {
+			nowMs += 1;
+		}
+	}
+	const nowIso = new Date(nowMs).toISOString();
 	const nextProfile: CrewModelProfileConfig = options?.replace
 		? {
 				...validatedPatch,
@@ -2210,7 +2220,17 @@ export function resetUserModelProfile(
 	const nextProfiles = { ...existing.profiles };
 	delete nextProfiles[cleanKey];
 
-	const nowIso = new Date().toISOString();
+	let nowMs = Date.now();
+	const prevUpdatedAt = previousProfile?.updatedAt;
+	if (prevUpdatedAt) {
+		const prevMs = Date.parse(prevUpdatedAt);
+		if (Number.isFinite(prevMs) && nowMs <= prevMs) {
+			nowMs = prevMs + 1;
+		} else if (!Number.isFinite(prevMs) && new Date(nowMs).toISOString() === prevUpdatedAt) {
+			nowMs += 1;
+		}
+	}
+	const nowIso = new Date(nowMs).toISOString();
 	const nextStore = {
 		schema: CREW_MODEL_PROFILES_SCHEMA,
 		updatedAt: nowIso,

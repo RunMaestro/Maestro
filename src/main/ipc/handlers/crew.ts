@@ -425,8 +425,10 @@ export function registerCrewHandlers(deps: CrewHandlerDependencies): () => void 
 		CREW_IPC_CHANNELS.modelProfileReset,
 		'modelProfileReset',
 		(req: CrewModelProfileResetRequest | string) => {
-			const modelKey = typeof req === 'string' ? req : (req?.modelKey ?? '');
-			return requireService().resetModelProfile(modelKey);
+			if (typeof req === 'string') {
+				return requireService().resetModelProfile(req);
+			}
+			return requireService().resetModelProfile(req ?? { modelKey: '' });
 		}
 	);
 

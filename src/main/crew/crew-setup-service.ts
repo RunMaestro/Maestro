@@ -1162,7 +1162,8 @@ export class CrewSetupService {
 	buildInstallScriptArgs(
 		opts: CrewSetupInstallOptions,
 		validatedReposDir: string,
-		dryRun: boolean
+		dryRun: boolean,
+		resolvedHarnesses?: readonly string[]
 	): string[] {
 		const preset = validateCrewSetupPreset(opts.preset);
 		const antigravityMode = validateCrewAntigravityMode(opts.antigravityMode ?? 'skills');
@@ -1182,7 +1183,7 @@ export class CrewSetupService {
 		}
 
 		if (!opts.allHarnesses) {
-			const targetHarnesses = this.resolveTargetHarnesses(opts);
+			const targetHarnesses = resolvedHarnesses ?? this.resolveTargetHarnesses(opts);
 			if (targetHarnesses.length > 0) {
 				args.push('--harness', targetHarnesses.join(','));
 			}
@@ -1203,9 +1204,23 @@ export class CrewSetupService {
 	}): string[] {
 		if (opts.allHarnesses) return [...CREW_SUPPORTED_HARNESSES];
 		if (opts.harnesses && opts.harnesses.length > 0) {
-			return opts.harnesses
-				.map((h) => h.trim().toLowerCase())
-				.filter((h) => (CREW_SUPPORTED_HARNESSES as readonly string[]).includes(h));
+			const supported = new Set<string>(CREW_SUPPORTED_HARNESSES);
+			const validated: string[] = [];
+			const unknown: string[] = [];
+			for (const raw of opts.harnesses) {
+				const h = raw.trim().toLowerCase();
+				if (!h || !supported.has(h)) {
+					unknown.push(raw);
+				} else if (!validated.includes(h)) {
+					validated.push(h);
+				}
+			}
+			if (unknown.length > 0) {
+				throw new Error(
+					`Unknown harness ID(s): ${unknown.join(', ')}. Supported harnesses: ${CREW_SUPPORTED_HARNESSES.join(', ')}`
+				);
+			}
+			return validated;
 		}
 		const detected = Array.from(normalizeDetectedHarnesses(this.getDetectedProviders?.() ?? []));
 		return detected.length > 0 ? detected : ['claude', 'codex', 'antigravity'];
@@ -1218,10 +1233,12 @@ export class CrewSetupService {
 	async previewInstall(opts: CrewSetupInstallOptions): Promise<CrewSetupInstallPlan> {
 		const preset = validateCrewSetupPreset(opts.preset);
 		const antigravityMode = validateCrewAntigravityMode(opts.antigravityMode ?? 'skills');
+		const harnessesToConfigure = this.resolveTargetHarnesses(opts);
 		const normalizedOpts: CrewSetupInstallOptions = {
 			...opts,
 			preset,
 			antigravityMode,
+			...(opts.allHarnesses ? {} : { harnesses: harnessesToConfigure }),
 			dryRun: true,
 		};
 
@@ -1233,7 +1250,6 @@ export class CrewSetupService {
 
 		const repoDir = path.join(dirValidation.resolvedPath, 'CrewFlashMob');
 		const personasToInstall = resolvePersonasForPreset(preset, opts.personas);
-		const harnessesToConfigure = this.resolveTargetHarnesses(opts);
 		const shimTarget = path.join(this.homeDir, '.local', 'bin', 'crew-flashmob');
 
 		let repoAlreadyPresent = false;
@@ -1279,6 +1295,7 @@ export class CrewSetupService {
 
 		const preset = validateCrewSetupPreset(opts.preset);
 		const antigravityMode = validateCrewAntigravityMode(opts.antigravityMode ?? 'skills');
+		const targetHarnesses = this.resolveTargetHarnesses(opts);
 
 		const reposBase = opts.reposDir ? path.resolve(opts.reposDir) : this.defaultReposDir;
 		const dirValidation = validateSafeReposDir(reposBase, { homeDir: this.homeDir });
@@ -1286,11 +1303,21 @@ export class CrewSetupService {
 			throw new Error(`Refused unsafe reposDir: ${dirValidation.reason}`);
 		}
 
-		const effectiveOpts: CrewSetupInstallOptions = { ...opts, preset, antigravityMode };
+		const effectiveOpts: CrewSetupInstallOptions = {
+			...opts,
+			preset,
+			antigravityMode,
+			...(opts.allHarnesses ? {} : { harnesses: targetHarnesses }),
+		};
 
 		if (effectiveOpts.dryRun) {
-			await this.previewInstall(effectiveOpts);
-			return this.validate();
+			const plan = await this.previewInstall(effectiveOpts);
+			return this.validate({
+				reposDir: dirValidation.resolvedPath,
+				expectedPersonaIds: plan.personasToInstall,
+				targetHarnesses,
+				antigravityMode,
+			});
 		}
 
 		const controller = new AbortController();
@@ -1462,7 +1489,8 @@ export class CrewSetupService {
 			const installArgs = this.buildInstallScriptArgs(
 				effectiveOpts,
 				dirValidation.resolvedPath,
-				false
+				false,
+				targetHarnesses
 			);
 			const installRes = await this.runCommand({
 				command: 'node',
@@ -1496,11 +1524,6 @@ export class CrewSetupService {
 			// Step 3: Post-install end-to-end validation scoped to the targets the user chose
 			emit('validating', 88, 'Running crew-flashmob doctor, status, plan, and chaos-drill');
 			const expectedPersonaIds = resolvePersonasForPreset(preset, effectiveOpts.personas);
-			const targetHarnesses =
-				effectiveOpts.allHarnesses ||
-				(effectiveOpts.harnesses && effectiveOpts.harnesses.length > 0)
-					? this.resolveTargetHarnesses(effectiveOpts)
-					: undefined;
 			const receipt = await this.validate({
 				signal: controller.signal,
 				reposDir: dirValidation.resolvedPath,

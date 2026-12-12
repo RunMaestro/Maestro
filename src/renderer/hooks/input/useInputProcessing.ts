@@ -1085,6 +1085,9 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							}),
 							querySource,
 							commandDescription: queuedCommand.description,
+							...(matchingCustomCommand && capturedCrewDraftPreamble
+								? { agentContext: capturedCrewDraftPreamble }
+								: {}),
 							...(forceParallel && { forceParallel: true }),
 							...(options?.hold && { paused: true }),
 						};

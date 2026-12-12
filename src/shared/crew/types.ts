@@ -2066,6 +2066,8 @@ export interface CrewModelProfilePatchRequest {
 
 export interface CrewModelProfileResetRequest {
 	modelKey: string;
+	/** Optional optimistic concurrency guard: reject the reset if current `updatedAt` differs. */
+	expectedUpdatedAt?: string | null;
 }
 
 export interface CrewModelProfileMutationReceipt {

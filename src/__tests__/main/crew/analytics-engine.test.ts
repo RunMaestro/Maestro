@@ -1010,5 +1010,289 @@ describe('analytics-engine.ts (CP-08-02)', () => {
 			expect(boardACell?.rubberStampStatus).toBe('low_friction_check_rigor');
 			expect(boardACell?.downstreamDefectCanonicalIds).toEqual([]);
 		});
+
+		it('enforces workspace-scoped defect dedup, Tier C workspace enclave checks, board-scoped ledger matching, and identified Tier B checkers', () => {
+			// 1. L1348: Same board slug + post number across two workspaces MUST NOT drop the second workspace's defect
+			const makeSharedBoard = (slug: string, postNumber: number): ParsedFlashMobBoard => ({
+				slug,
+				boardPath: `/tmp/${slug}/board.md`,
+				goal: 'Verify auth',
+				briefs: {
+					'neckbeard-1': {
+						handle: 'neckbeard-1',
+						personaName: 'neckbeard',
+						role: 'worker',
+						summary: 'Implement slice',
+						rawBody: 'Implement slice',
+					},
+					'hipster-1': {
+						handle: 'hipster-1',
+						personaName: 'hipster',
+						role: 'verify',
+						summary: 'Verify slice',
+						rawBody: 'Verify slice',
+					},
+					'edgelord-1': {
+						handle: 'edgelord-1',
+						personaName: 'edgelord',
+						role: 'audit',
+						summary: 'Audit slice',
+						rawBody: 'Audit slice',
+					},
+				},
+				posts: [
+					{
+						postNumber,
+						from: 'edgelord-1',
+						to: 'coordinator',
+						timestampMs: NOW_MS - 1_000,
+						body: '[CREW-PUSHBACK] hard-block slice:s1 regression detected',
+						wireTags: ['[CREW-PUSHBACK]'],
+						verdict: 'reject',
+						explicitVvAward: null,
+					},
+				],
+				warnings: [],
+				mtimeMs: NOW_MS - 1_000,
+			});
+
+			const ws1Waves = Array.from({ length: 10 }, (_, i) =>
+				makeWaveEvent({
+					flashmobSlug: 'shared-slug',
+					sliceId: i === 0 ? 's1' : `ws1-${i}`,
+					personaId: 'neckbeard',
+					checkerHandle: 'hipster',
+					checkerVerdict: 'pass',
+					recordedAtMs: NOW_MS - 20_000,
+				})
+			);
+			const ws2Waves = Array.from({ length: 10 }, (_, i) =>
+				makeWaveEvent({
+					flashmobSlug: 'shared-slug',
+					sliceId: i === 0 ? 's1' : `ws2-${i}`,
+					personaId: 'neckbeard',
+					checkerHandle: 'hipster',
+					checkerVerdict: 'pass',
+					recordedAtMs: NOW_MS - 20_000,
+				})
+			);
+
+			const dualWsChem = computeChemistryMatrix({
+				workspaces: [
+					{
+						workspaceHash: 'ws-one',
+						workspaceLabel: 'RepoOne',
+						boards: [makeSharedBoard('shared-slug', 3)],
+						waveTelemetry: ws1Waves,
+					},
+					{
+						workspaceHash: 'ws-two',
+						workspaceLabel: 'RepoTwo',
+						boards: [makeSharedBoard('shared-slug', 3)],
+						waveTelemetry: ws2Waves,
+					},
+				],
+				workspaceScope: 'all',
+				nowMs: NOW_MS,
+			});
+			const pairCell = dualWsChem.cells.find(
+				(c) => c.writerPersonaId === 'neckbeard' && c.verifierPersonaId === 'hipster'
+			);
+			expect(pairCell?.downstreamDefectCanonicalIds).toHaveLength(2);
+			expect(pairCell?.downstreamDefectCanonicalIds).toEqual(
+				expect.arrayContaining([
+					'flashmob:ws-one:shared-slug#post-3',
+					'flashmob:ws-two:shared-slug#post-3',
+				])
+			);
+
+			// 2. L852: Tier C turns from an explicitly classified regulated workspace MUST be withheld from commercial lowSampleBench
+			const quadWithExplicitRegWs = computeEfficiencyQuadrant({
+				workspaces: [
+					{
+						workspaceHash: 'ws-cmmc-only',
+						workspaceLabel: 'DefenseRepo',
+						enclaveId: 'enclave-cmmc',
+						compliancePosture: 'cmmc',
+					},
+				],
+				maestroStats: {
+					status: 'ok',
+					attributedTurns: [
+						{
+							maestroTurnKey: 't-explicit-reg',
+							queryEventId: 'q-explicit-reg',
+							sessionId: 's-explicit-reg',
+							tabId: 'tab-1',
+							workspaceHash: 'ws-cmmc-only',
+							workspaceLabel: 'DefenseRepo',
+							agentType: 'claude',
+							source: 'user',
+							personaId: 'cipherpunk',
+							attributionId: 'a-explicit-reg',
+							attributionSource: 'slash_command',
+							sourceTier: 'C',
+							vvLabel: 'Unverified / Pending Gate',
+							verifiedValueVv: 0,
+							gatePassed: false,
+							acceptedBy: null,
+							startTimeMs: NOW_MS - 1_000,
+							durationMs: 500,
+							tokensInput: 1_000,
+							tokensOutput: 200,
+							tokensCacheRead: 0,
+							tokensCacheWrite: 0,
+							costUsd: 0.1,
+							isPriced: true,
+						},
+					],
+					unattributed: {
+						bucket: 'unattributed_direct_harness',
+						turnsCount: 0,
+						pricedTurnsCount: 0,
+						tokensInput: 0,
+						tokensOutput: 0,
+						tokensCacheRead: 0,
+						tokensCacheWrite: 0,
+						totalTokens: 0,
+						totalCostUsd: 0,
+					},
+					excludedAutoRunTasksCount: 0,
+					uncoveredAutoRunTasksCount: 0,
+				},
+				workspaceScope: 'all',
+				nowMs: NOW_MS,
+			});
+			expect(
+				quadWithExplicitRegWs.lowSampleBench.find((b) => b.personaId === 'cipherpunk')
+			).toBeUndefined();
+			expect(quadWithExplicitRegWs.scope.regulatedRowsWithheldCount).toBeGreaterThanOrEqual(1);
+
+			// 3. L769-771 & L1604: Ledger effort `flashmob:board-a` MUST NOT match/suppress or override cost on `board-b`
+			const boardBBoard: ParsedFlashMobBoard = {
+				slug: 'board-b',
+				boardPath: '/tmp/board-b/board.md',
+				goal: 'Board B',
+				briefs: {
+					'neckbeard-1': {
+						handle: 'neckbeard-1',
+						personaName: 'neckbeard',
+						role: 'worker',
+						summary: 'Work',
+						rawBody: 'Work',
+					},
+				},
+				posts: [
+					{
+						postNumber: 2,
+						from: 'edgelord',
+						to: 'neckbeard-1',
+						timestampMs: NOW_MS - 1_000,
+						body: 'Approved slice:s1 [CREW-SYNC vv=12]',
+						wireTags: ['[CREW-SYNC]'],
+						verdict: 'approve',
+						explicitVvAward: { vv: 12, rawTag: '[CREW-SYNC vv=12]' },
+					},
+				],
+				warnings: [],
+				mtimeMs: NOW_MS - 1_000,
+			};
+			const crossBoardLedger = makeLedger(
+				[
+					makeStat({
+						statId: 101,
+						effortId: 'flashmob:board-a',
+						personaId: 'neckbeard',
+						sliceId: 's1',
+						costUsd: 9.0,
+						effectiveVerifiedValueVv: 5,
+					}),
+				],
+				[makeEffort({ effortId: 'flashmob:board-a', workspaceHash: 'ws-1' })]
+			);
+			const crossBoardQuad = computeEfficiencyQuadrant({
+				ledger: crossBoardLedger,
+				workspaces: [
+					{
+						workspaceHash: 'ws-1',
+						workspaceLabel: 'Repo',
+						boards: [boardBBoard],
+						waveTelemetry: [
+							makeWaveEvent({
+								flashmobSlug: 'board-b',
+								sliceId: 's1',
+								personaId: 'neckbeard',
+								checkerHandle: 'edgelord',
+								checkerVerdict: 'pass',
+								estimatedCostUsd: 1.5,
+							}),
+						],
+					},
+				],
+				workspaceHash: 'ws-1',
+				nowMs: NOW_MS,
+			});
+			// Both flashmob:board-a (5 VV) AND board-b (12 VV) must be preserved (2 evaluated slices, not suppressed!)
+			const nbBench = crossBoardQuad.lowSampleBench.find((b) => b.personaId === 'neckbeard');
+			expect(nbBench?.nEvaluated).toBe(2);
+
+			const crossBoardChem = computeChemistryMatrix({
+				ledger: crossBoardLedger,
+				workspaces: [
+					{
+						workspaceHash: 'ws-1',
+						workspaceLabel: 'Repo',
+						waveTelemetry: [
+							makeWaveEvent({
+								flashmobSlug: 'board-b',
+								sliceId: 's1',
+								personaId: 'neckbeard',
+								checkerHandle: 'edgelord',
+								checkerVerdict: 'pass',
+								estimatedCostUsd: 1.5,
+							}),
+						],
+					},
+				],
+				workspaceHash: 'ws-1',
+				nowMs: NOW_MS,
+			});
+			const nbEdCell = crossBoardChem.cells.find(
+				(c) => c.writerPersonaId === 'neckbeard' && c.verifierPersonaId === 'edgelord'
+			);
+			// Must keep board-b's $1.50 cost, NOT $9.00 from flashmob:board-a
+			expect(nbEdCell?.combinedCostPerAcceptedSliceUsd).toBe(1.5);
+
+			// 4. L812: Tier B pass WITHOUT an identified checkerHandle MUST NOT score as a clean verified pass
+			const unidentifiedCheckerQuad = computeEfficiencyQuadrant({
+				workspaces: [
+					{
+						workspaceHash: 'ws-1',
+						workspaceLabel: 'Repo',
+						boards: [boardBBoard],
+						waveTelemetry: Array.from({ length: 5 }, (_, i) =>
+							makeWaveEvent({
+								flashmobSlug: 'board-b',
+								sliceId: i === 0 ? 's1' : `u-${i}`,
+								personaId: 'neckbeard',
+								checkerHandle: null,
+								checkerVerdict: 'pass',
+								retryCount: 0,
+								estimatedCostUsd: 1.0,
+							})
+						),
+					},
+				],
+				workspaceHash: 'ws-1',
+				nowMs: NOW_MS,
+			});
+			// None of the 5 slices had an identified checker, so neckbeard must NOT qualify for the plotted quadrant
+			expect(unidentifiedCheckerQuad.points).toHaveLength(0);
+			const nbUnidentified = unidentifiedCheckerQuad.lowSampleBench.find(
+				(b) => b.personaId === 'neckbeard'
+			);
+			expect(nbUnidentified?.nEvaluated).toBe(5);
+			expect(nbUnidentified?.benchReason).toBe('unscored_vv_only');
+		});
 	});
 });

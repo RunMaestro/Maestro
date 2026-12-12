@@ -64,6 +64,7 @@ import type {
 	CrewModelEfficacyReport,
 	CrewModelProfileMutationReceipt,
 	CrewModelProfilePatchRequest,
+	CrewModelProfileResetRequest,
 	CrewPersonaPackSummary,
 	CrewPersonaProfile,
 	CrewPlaybookExportReceipt,
@@ -260,8 +261,13 @@ export function createCrewApi() {
 			ipcRenderer.invoke(CREW_IPC_CHANNELS.modelProfileUpdate, req),
 
 		/** Atomically reset a custom harness profile override (desktop-only). */
-		resetModelProfile: (modelKey: string): Promise<CrewModelProfileMutationReceipt> =>
-			ipcRenderer.invoke(CREW_IPC_CHANNELS.modelProfileReset, { modelKey }),
+		resetModelProfile: (
+			req: string | CrewModelProfileResetRequest
+		): Promise<CrewModelProfileMutationReceipt> =>
+			ipcRenderer.invoke(
+				CREW_IPC_CHANNELS.modelProfileReset,
+				typeof req === 'string' ? { modelKey: req } : req
+			),
 
 		/** Generate `$0` deterministic Shift Handoff / Crew Standup digest (optional zero-tool AI polish). */
 		getStandupDigest: (req?: CrewStandupDigestRequest): Promise<CrewStandupDigest> =>

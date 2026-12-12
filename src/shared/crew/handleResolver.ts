@@ -39,9 +39,51 @@ export const CREW_SYSTEM_HANDLES: ReadonlySet<string> = new Set([
 const GENERIC_POSITIONAL_HANDLE_RE =
 	/^(?:worker|slice|verifier|reviewer|auditor|checker|monitor|lane|agent|task|step|code|ux|ui|sec|qa|ops|test|docs|perf|build|verify|design|infra|data|ml|ai|api|web|cli|core|app|backend|frontend|fullstack)(?:[-_][a-z0-9._-]+)?$/i;
 
-/** Trailing role/slice suffixes stripped when matching suffixed handles like `neckbeard-s1` or `cipherpunk-verifier`. */
-const TRAILING_ROLE_OR_SLICE_SUFFIX_RE =
-	/(?:[-_](?:verifier|reviewer|auditor|postmortem|checker|worker|critic|guard|s\d+|w\d+|r\d+))+$/i;
+/** Trailing role tokens stripped when matching suffixed handles like `neckbeard-s1` or `cipherpunk-verifier`. */
+const TRAILING_ROLE_SUFFIX_TOKENS: ReadonlySet<string> = new Set([
+	'verifier',
+	'reviewer',
+	'auditor',
+	'postmortem',
+	'checker',
+	'worker',
+	'critic',
+	'guard',
+]);
+
+function isNumericSlotSuffix(token: string): boolean {
+	if (token.length < 2) return false;
+	const first = token.charCodeAt(0);
+	// 's' (115), 'w' (119), 'r' (114)
+	if (first !== 115 && first !== 119 && first !== 114) return false;
+	for (let i = 1; i < token.length; i++) {
+		const code = token.charCodeAt(i);
+		if (code < 48 || code > 57) return false;
+	}
+	return true;
+}
+
+/**
+ * Strip trailing role/slice suffixes (`-s1`, `_verifier`, `-s1-verifier`, etc.)
+ * in O(N) time with a right-to-left token scan to prevent regex backtracking.
+ */
+function stripTrailingRoleOrSliceSuffixes(input: string): string {
+	let end = input.length;
+	while (end > 0) {
+		let sepIdx = end - 1;
+		while (sepIdx >= 0 && input[sepIdx] !== '-' && input[sepIdx] !== '_') {
+			sepIdx--;
+		}
+		if (sepIdx < 0) break;
+		const token = input.slice(sepIdx + 1, end).toLowerCase();
+		if (TRAILING_ROLE_SUFFIX_TOKENS.has(token) || isNumericSlotSuffix(token)) {
+			end = sepIdx;
+		} else {
+			break;
+		}
+	}
+	return end === input.length ? input : input.slice(0, end);
+}
 
 /** Handle suffixes that identify a pure verifier/reviewer lane. */
 const PURE_REVIEWER_SUFFIX_RE = /(?:verifier|reviewer|auditor|postmortem)$/i;
@@ -320,7 +362,7 @@ export function resolveCrewHandleToPersonaId(
 
 			if (allowAffixInference) {
 				// Strip trailing slice/verifier suffixes (`neckbeard-s1`, `cipherpunk-verifier`)
-				const stripped = hyphenated.replace(TRAILING_ROLE_OR_SLICE_SUFFIX_RE, '');
+				const stripped = stripTrailingRoleOrSliceSuffixes(hyphenated);
 				if (stripped && stripped !== hyphenated) {
 					const byStripped = ctx.aliasToId.get(stripped);
 					if (byStripped) return byStripped;
@@ -380,7 +422,7 @@ export function resolveCrewHandleToPersonaId(
 		// 3. Open-string DomainCraft fallback for non-generic direct persona handles
 		// (e.g. `cipherpunk`, `cipherpunk-verifier`, `quantum_smith-s1`), while refusing
 		// generic positional handles (`worker-alpha`, `verifier-sec`, `code-arch`).
-		const stripped = cleanedHandle.replace(TRAILING_ROLE_OR_SLICE_SUFFIX_RE, '');
+		const stripped = stripTrailingRoleOrSliceSuffixes(cleanedHandle);
 		const candidate = stripped || cleanedHandle;
 		if (
 			candidate &&

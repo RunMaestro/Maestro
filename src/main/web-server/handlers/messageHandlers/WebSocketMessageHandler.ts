@@ -144,6 +144,15 @@ import { handleMaestroRunCommand } from './maestroRun';
 import { handleDataviewCommand } from './dataview';
 import { handleCrewCommand } from './crew';
 import {
+	CREW_FEDERATION_MAX_FRAME_BYTES,
+	CREW_MIRROR_REQUEST_TYPE,
+	CREW_MIRROR_RESULT_TYPE,
+} from '../../../../shared/crew/types';
+import { isEncoreFeatureEnabled } from '../../../../shared/encoreFeatureDefaults';
+import { serializedJsonByteLength } from '../../../../shared/jsonUtils';
+import { getCrewMirrorSnapshot } from '../../../../shared/maestro-lib/host';
+import { getSettingsStore } from '../../../stores';
+import {
 	handleSqliteCountRows,
 	handleSqliteDeleteRow,
 	handleSqliteExportQuery,
@@ -1210,12 +1219,85 @@ export class WebSocketMessageHandler {
 				handleGetSessionHistory(this.ctx, client, message);
 				break;
 
+			case CREW_MIRROR_REQUEST_TYPE:
+				void this.handleCrewMirrorRequest(client, message);
+				break;
+
 			case 'bridge.invoke':
 				void this.handleBridgeInvoke(client, message);
 				break;
 
 			default:
 				this.handleUnknown(client, message);
+		}
+	}
+
+	/**
+	 * Floor #7: Read-only Cross-Machine Federation Crew Mirror snapshot (<= 256 KB, zero write RPCs).
+	 * Routes `crew_mirror_request` to the registered desktop Crew mirror provider while enforcing
+	 * the Crew Encore gate, requestId correlation, and the 256 KB response ceiling.
+	 */
+	private async handleCrewMirrorRequest(
+		client: WebClient,
+		message: WebClientMessage
+	): Promise<void> {
+		const reply = (payload: Record<string, unknown>) => {
+			this.send(client, {
+				type: CREW_MIRROR_RESULT_TYPE,
+				...payload,
+				requestId: message.requestId,
+			});
+		};
+
+		if (!isEncoreFeatureEnabled(getSettingsStore(), 'crew')) {
+			reply({
+				success: false,
+				supported: false,
+				error: 'Crew is disabled on this host.',
+			});
+			return;
+		}
+
+		const maxTasksRaw =
+			typeof message.maxTasks === 'number' && Number.isFinite(message.maxTasks)
+				? message.maxTasks
+				: undefined;
+		const maxTasks =
+			maxTasksRaw !== undefined ? Math.max(1, Math.min(32, Math.floor(maxTasksRaw))) : undefined;
+		const includeRoster =
+			typeof message.includeRoster === 'boolean' ? message.includeRoster : undefined;
+
+		try {
+			const res = await getCrewMirrorSnapshot({ maxTasks, includeRoster });
+			if (!res.supported || !res.snapshot) {
+				reply({
+					success: false,
+					supported: false,
+					error: res.error ?? 'Crew mirror is not enabled on this host.',
+				});
+				return;
+			}
+			const payloadBytes = serializedJsonByteLength(res.snapshot);
+			if (payloadBytes === null || payloadBytes > CREW_FEDERATION_MAX_FRAME_BYTES) {
+				reply({
+					success: false,
+					supported: true,
+					error: `Crew mirror snapshot exceeds ${CREW_FEDERATION_MAX_FRAME_BYTES} byte limit.`,
+				});
+				return;
+			}
+			reply({
+				success: true,
+				supported: true,
+				snapshot: res.snapshot,
+			});
+		} catch (error) {
+			const errMessage = error instanceof Error ? error.message : String(error);
+			reply({
+				success: false,
+				supported: false,
+				error: errMessage,
+			});
 		}
 	}
 

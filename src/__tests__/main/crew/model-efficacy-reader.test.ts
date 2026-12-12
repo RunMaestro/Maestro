@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	readCrewModelRuns,
 	readCrewRawSessions,
@@ -915,5 +915,60 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 		expect(rejected).toBe(true);
 		// File on disk must STILL remain readable by readUserModelProfiles!
 		expect(readUserModelProfiles(configDir).status).toBe('ok');
+	});
+
+	it('advances updatedAt strictly on same-millisecond edits and rejects stale replace/reset calls under a frozen clock', () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-12-10T12:00:00.000Z'));
+		try {
+			const edit1 = writeUserModelProfilePatch(configDir, 'claude-opus-4-6', {
+				promptWeight: 'lean',
+			});
+			expect(edit1.ok).toBe(true);
+
+			// Second edit in the exact same frozen millisecond MUST produce a strictly distinct updatedAt
+			const edit2 = writeUserModelProfilePatch(
+				configDir,
+				'claude-opus-4-6',
+				{ boardCeremony: 'minimal' },
+				{ expectedUpdatedAt: edit1.updatedAt }
+			);
+			expect(edit2.ok).toBe(true);
+			expect(edit2.updatedAt).not.toBe(edit1.updatedAt);
+			expect(edit2.updatedAt > edit1.updatedAt).toBe(true);
+
+			// Stale replace using edit1.updatedAt MUST be rejected without clobbering edit2
+			const staleReplace = writeUserModelProfilePatch(
+				configDir,
+				'claude-opus-4-6',
+				{ promptWeight: 'guided' },
+				{ replace: true, expectedUpdatedAt: edit1.updatedAt }
+			);
+			expect(staleReplace.ok).toBe(false);
+			expect(staleReplace.error).toMatch(/modified/i);
+			expect(readUserModelProfiles(configDir).profiles['claude-opus-4-6']?.boardCeremony).toBe(
+				'minimal'
+			);
+
+			// Stale reset using edit1.updatedAt MUST be rejected without deleting edit2
+			const staleReset = resetUserModelProfile(configDir, 'claude-opus-4-6', {
+				expectedUpdatedAt: edit1.updatedAt,
+			});
+			expect(staleReset.ok).toBe(false);
+			expect(staleReset.removed).toBe(false);
+			expect(readUserModelProfiles(configDir).profiles['claude-opus-4-6']?.boardCeremony).toBe(
+				'minimal'
+			);
+
+			// Reset with current edit2.updatedAt succeeds and removes the override
+			const validReset = resetUserModelProfile(configDir, 'claude-opus-4-6', {
+				expectedUpdatedAt: edit2.updatedAt,
+			});
+			expect(validReset.ok).toBe(true);
+			expect(validReset.removed).toBe(true);
+			expect(readUserModelProfiles(configDir).profiles['claude-opus-4-6']).toBeUndefined();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

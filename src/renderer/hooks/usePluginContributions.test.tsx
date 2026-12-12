@@ -47,6 +47,9 @@ function Probe() {
 			{contributions.groupings.map((grouping) => (
 				<span key={grouping.id}>{grouping.label}</span>
 			))}
+			{contributions.crewPersonaPacks.map((pack) => (
+				<span key={pack.id}>{pack.label}</span>
+			))}
 		</>
 	);
 }
@@ -238,6 +241,34 @@ describe('usePluginContributions', () => {
 		expect(screen.queryByRole('textbox', { name: 'p/config' })).not.toBeInTheDocument();
 		await act(async () => resolveRefresh(active));
 		expect(screen.queryByRole('textbox', { name: 'p/config' })).not.toBeInTheDocument();
+		expect(screen.getByLabelText('Contribution read')).toHaveTextContent('settled');
+	});
+
+	it('clears stale contributions when plugins are disabled and only crewPersonaPacks is populated', async () => {
+		const packOnly: AggregatedContributions = {
+			...EMPTY,
+			crewPersonaPacks: [
+				{
+					id: 'community-pack/retro-crew',
+					localId: 'retro-crew',
+					pluginId: 'community-pack',
+					label: 'Retro Crew Flavor Pack',
+					personas: [],
+				},
+			],
+		};
+		window.maestro.plugins = {
+			contributions: vi.fn().mockResolvedValueOnce(packOnly),
+			onChanged: vi.fn(() => () => {}),
+		} as unknown as typeof window.maestro.plugins;
+
+		render(<Probe />);
+		expect(await screen.findByText('Retro Crew Flavor Pack')).toBeInTheDocument();
+
+		act(() => setPluginsEnabled(false));
+		await waitFor(() =>
+			expect(screen.queryByText('Retro Crew Flavor Pack')).not.toBeInTheDocument()
+		);
 		expect(screen.getByLabelText('Contribution read')).toHaveTextContent('settled');
 	});
 });

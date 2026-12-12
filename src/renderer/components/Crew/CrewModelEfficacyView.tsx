@@ -285,6 +285,13 @@ export function CrewModelEfficacyView({
 	const workspaceIdentity = `${selectedPeerId ?? 'local'}::${workspaceScope}::${
 		workspaceScope === 'all' ? '*' : (workspaceHash ?? '')
 	}`;
+	const scopeKey = `${selectedPeerId ?? 'local'}::${workspaceScope}::${workspaceHash ?? ''}`;
+	const scopeGenRef = useRef(0);
+	const lastScopeKeyRef = useRef(scopeKey);
+	if (lastScopeKeyRef.current !== scopeKey) {
+		lastScopeKeyRef.current = scopeKey;
+		scopeGenRef.current += 1;
+	}
 	const [scopeTracker, setScopeTracker] = useState<{
 		identity: string;
 		staleReport: CrewModelEfficacyReport | null;
@@ -470,17 +477,20 @@ export function CrewModelEfficacyView({
 	const handleApplyPatch = useCallback(
 		async (rec: CrewModelTuningRecommendation) => {
 			if (isReadOnly) return;
+			const startGen = scopeGenRef.current;
 			const receipt = await updateModelProfile({
 				modelKey: rec.modelId,
 				patch: rec.patch,
 			});
 			if (receipt.ok) {
-				setLastApplied({
-					recId: rec.id,
-					modelKey: rec.modelId,
-					previousProfile: receipt.previousProfile,
-					appliedUpdatedAt: receipt.profile?.updatedAt ?? receipt.updatedAt,
-				});
+				if (scopeGenRef.current === startGen) {
+					setLastApplied({
+						recId: rec.id,
+						modelKey: rec.modelId,
+						previousProfile: receipt.previousProfile,
+						appliedUpdatedAt: receipt.profile?.updatedAt ?? receipt.updatedAt,
+					});
+				}
 				notifyToast({
 					type: 'success',
 					title: 'Harness Profile Updated',
@@ -529,7 +539,10 @@ export function CrewModelEfficacyView({
 						replace: true,
 						expectedUpdatedAt: appliedUpdatedAt,
 					})
-				: await resetModelProfile(modelKey);
+				: await resetModelProfile({
+						modelKey,
+						expectedUpdatedAt: appliedUpdatedAt,
+					});
 
 		if (receipt.ok) {
 			setLastApplied(null);

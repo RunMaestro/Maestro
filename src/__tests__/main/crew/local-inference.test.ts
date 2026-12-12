@@ -57,6 +57,10 @@ describe('Crew loopback local inference & zero-tool synthesizer', () => {
 		expect(stripThinkingBlocks('Summary before <think>unclosed reasoning')).toBe('Summary before');
 		expect(stripThinkingBlocks(`${'<think>x</think>'.repeat(17)}Answer`)).toBe('Answer');
 		expect(stripThinkingBlocks(`${'<think>x</think>'.repeat(25)}Keep<think>dangling`)).toBe('Keep');
+		// Turkish dotted capital I ('İ') expands to 2 UTF-16 code units under .toLowerCase();
+		// direct ASCII case-insensitive scanning must preserve exact offsets.
+		expect(stripThinkingBlocks('İ<think>x</think>Answer')).toBe('İAnswer');
+		expect(stripThinkingBlocks('İ<THINK>reasoning</ThInK>Answer')).toBe('İAnswer');
 	});
 
 	it('passes redirect: error and enforces streaming byte cap before buffering oversized responses', async () => {

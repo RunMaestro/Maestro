@@ -25,6 +25,7 @@ import type {
 	CrewModelEfficacySubView,
 	CrewModelProfileMutationReceipt,
 	CrewModelProfilePatchRequest,
+	CrewModelProfileResetRequest,
 	CrewPersonaProfile,
 	CrewPostureConfig,
 	CrewPushbackItem,
@@ -980,7 +981,9 @@ export interface CrewStoreState {
 	updateModelProfile: (
 		req: CrewModelProfilePatchRequest
 	) => Promise<CrewModelProfileMutationReceipt>;
-	resetModelProfile: (modelKey: string) => Promise<CrewModelProfileMutationReceipt>;
+	resetModelProfile: (
+		req: string | CrewModelProfileResetRequest
+	) => Promise<CrewModelProfileMutationReceipt>;
 
 	// Event bridge
 	handleStateDelta: (delta: CrewStateDelta) => void;
@@ -2329,7 +2332,10 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		}
 	},
 
-	resetModelProfile: async (modelKey) => {
+	resetModelProfile: async (req) => {
+		const normalizedReq: CrewModelProfileResetRequest =
+			typeof req === 'string' ? { modelKey: req } : req;
+		const modelKey = normalizedReq.modelKey;
 		const bridge = getCrewBridge();
 		if (!bridge?.resetModelProfile) {
 			const error = 'Model profile resets are only available on desktop.';
@@ -2347,7 +2353,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		}
 		set({ modelProfileSaving: true, modelEfficacyError: null });
 		try {
-			const receipt = await bridge.resetModelProfile(modelKey);
+			const receipt = await bridge.resetModelProfile(normalizedReq);
 			set({
 				modelProfileSaving: false,
 				modelEfficacyError: receipt.ok ? null : (receipt.error ?? null),

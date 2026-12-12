@@ -473,6 +473,13 @@ function filterLedgerForScope(
 	};
 }
 
+function effortMatchesBoardSlug(effortId: string, flashmobSlug: string): boolean {
+	if (effortId.startsWith('flashmob:')) {
+		return effortId === `flashmob:${flashmobSlug}`;
+	}
+	return true;
+}
+
 function isWorkspaceCompartmentAllowed(
 	ws: AnalyticsWorkspaceInput,
 	requestedEnclaveId: string | null,
@@ -766,8 +773,12 @@ export function computeEfficiencyQuadrant(input: ComputeQuadrantInput): CrewQuad
 				`${ws.workspaceHash}::${ev.sliceId}::${personaId}`
 			);
 			const boardsForSlice = boardsPerSlicePersona.get(`${ev.sliceId}::${personaId}`)?.size ?? 0;
+			const soleEffortId =
+				wsEffortSet !== undefined && wsEffortSet.size === 1 ? Array.from(wsEffortSet)[0] : null;
 			const uniqueWorkspaceSliceMatch =
-				wsEffortSet !== undefined && wsEffortSet.size === 1 && boardsForSlice === 1;
+				soleEffortId !== null &&
+				boardsForSlice === 1 &&
+				effortMatchesBoardSlug(soleEffortId, ev.flashmobSlug);
 			if (directEffortMatch || uniqueWorkspaceSliceMatch) continue;
 
 			const sliceKey = `tierB::${ws.workspaceHash}::${ev.flashmobSlug}::${ev.sliceId}::${personaId}`;
@@ -809,7 +820,8 @@ export function computeEfficiencyQuadrant(input: ComputeQuadrantInput): CrewQuad
 				tierBSlicesCreated.set(sliceKey, { acc: sAcc, linkedSignedVv });
 			}
 
-			if (ev.checkerVerdict === 'pass' && ev.retryCount === 0 && !isSelfCheck) {
+			const hasIdentifiedChecker = checkerPersona !== null && !isSelfCheck;
+			if (ev.checkerVerdict === 'pass' && ev.retryCount === 0 && hasIdentifiedChecker) {
 				sAcc.hadCleanPass = true;
 			}
 			if (ev.checkerVerdict === 'reject' || ev.checkerVerdict === 'error' || ev.retryCount > 0) {
@@ -842,6 +854,12 @@ export function computeEfficiencyQuadrant(input: ComputeQuadrantInput): CrewQuad
 
 	// 3. Count Tier C unverified turns ONLY for `lowSampleBench` reason classification (NEVER VV or X denominator).
 	if (input.maestroStats && enclaveId === null) {
+		const disallowedCommercialWsHashes = new Set<string>(filteredLedger.withheldWorkspaceHashes);
+		for (const ws of input.workspaces ?? []) {
+			if (!isWorkspaceCompartmentAllowed(ws, null, filteredLedger)) {
+				disallowedCommercialWsHashes.add(ws.workspaceHash);
+			}
+		}
 		for (const turn of input.maestroStats.attributedTurns ?? []) {
 			if (isPoisonedTimestamp(turn.startTimeMs, nowMs)) {
 				poisonedRowsRejectedCount += 1;
@@ -849,7 +867,7 @@ export function computeEfficiencyQuadrant(input: ComputeQuadrantInput): CrewQuad
 			}
 			if (windowStartMs !== null && turn.startTimeMs < windowStartMs) continue;
 			if (turn.startTimeMs > windowEndMs) continue;
-			if (turn.workspaceHash && filteredLedger.withheldWorkspaceHashes.has(turn.workspaceHash)) {
+			if (turn.workspaceHash && disallowedCommercialWsHashes.has(turn.workspaceHash)) {
 				regulatedRowsWithheldCount += 1;
 				continue;
 			}
@@ -1345,14 +1363,25 @@ export function computeChemistryMatrix(input: ComputeChemistryInput): CrewChemis
 	) => {
 		if (!sliceId) return;
 		const list = downstreamDefectsBySlice.get(sliceId) ?? [];
-		if (!list.some((d) => d.canonicalId === canonicalId)) {
+		const normWsHash = identity.workspaceHash?.trim() || null;
+		const normSlug = identity.flashmobSlug?.trim() || null;
+		const normEffortId = identity.effortId?.trim() || null;
+		if (
+			!list.some(
+				(d) =>
+					d.canonicalId === canonicalId &&
+					d.workspaceHash === normWsHash &&
+					d.flashmobSlug === normSlug &&
+					d.effortId === normEffortId
+			)
+		) {
 			list.push({
 				canonicalId,
 				detectedAtMs,
 				verifierPersonaId,
-				workspaceHash: identity.workspaceHash?.trim() || null,
-				flashmobSlug: identity.flashmobSlug?.trim() || null,
-				effortId: identity.effortId?.trim() || null,
+				workspaceHash: normWsHash,
+				flashmobSlug: normSlug,
+				effortId: normEffortId,
 			});
 		}
 		downstreamDefectsBySlice.set(sliceId, list);
@@ -1411,7 +1440,7 @@ export function computeChemistryMatrix(input: ComputeChemistryInput): CrewChemis
 					if (sliceMatch && pushbackTs !== null) {
 						addDownstreamDefect(
 							sliceMatch[1],
-							`flashmob:${board.slug}#post-${post.postNumber}`,
+							`flashmob:${ws.workspaceHash}:${board.slug}#post-${post.postNumber}`,
 							pushbackTs,
 							handleToPersona.get(`${board.slug}::${post.from}`) ??
 								normalizePersonaToken(post.from),
@@ -1603,10 +1632,12 @@ export function computeChemistryMatrix(input: ComputeChemistryInput): CrewChemis
 					boardsPerSliceWriter.get(`${grp.sliceId}::${grp.writerPersonaId}`)?.size ?? 0;
 				if (candidateEfforts && candidateEfforts.size === 1 && boardCount === 1) {
 					const soleEffortId = Array.from(candidateEfforts)[0];
-					tierAOverride = tierAWriterEffortSliceAgg.get(
-						`${ws.workspaceHash}::${soleEffortId}::${grp.sliceId}::${grp.writerPersonaId}`
-					);
-					matchedEffortId = tierAOverride ? soleEffortId : null;
+					if (effortMatchesBoardSlug(soleEffortId, grp.flashmobSlug)) {
+						tierAOverride = tierAWriterEffortSliceAgg.get(
+							`${ws.workspaceHash}::${soleEffortId}::${grp.sliceId}::${grp.writerPersonaId}`
+						);
+						matchedEffortId = tierAOverride ? soleEffortId : null;
+					}
 				}
 			}
 
@@ -1990,8 +2021,9 @@ export function computeChemistryMatrix(input: ComputeChemistryInput): CrewChemis
 				) {
 					continue;
 				}
-				if (!seen.has(def.canonicalId)) {
-					seen.add(def.canonicalId);
+				const dedupeKey = `${def.workspaceHash ?? ''}::${def.flashmobSlug ?? ''}::${def.effortId ?? ''}::${def.canonicalId}`;
+				if (!seen.has(dedupeKey)) {
+					seen.add(dedupeKey);
 					found.push(def.canonicalId);
 				}
 			}
