@@ -68,6 +68,8 @@ export interface MerkleCheckpointLedgerOptions<TContext = undefined> {
 	tags: MerkleDomainTags;
 	schemaSql: string;
 	createError?: MerkleErrorFactory;
+	/** Latch the ledger as failed on a direct row HMAC mismatch (default true). */
+	latchOnRowMismatch?: boolean;
 	resolveAnchor: (helpers: MerkleResolveAnchorHelpers) => MerkleResolveAnchorResult<TContext>;
 }
 
@@ -106,6 +108,7 @@ export class MerkleCheckpointLedger<TContext = undefined> {
 	private readonly tags: MerkleDomainTags;
 	private readonly schemaSql: string;
 	private readonly createError: MerkleErrorFactory;
+	private readonly latchOnRowMismatch: boolean;
 	private readonly resolveAnchor: (
 		helpers: MerkleResolveAnchorHelpers
 	) => MerkleResolveAnchorResult<TContext>;
@@ -123,6 +126,7 @@ export class MerkleCheckpointLedger<TContext = undefined> {
 		this.tags = options.tags;
 		this.schemaSql = options.schemaSql;
 		this.createError = options.createError ?? defaultErrorFactory;
+		this.latchOnRowMismatch = options.latchOnRowMismatch ?? true;
 		this.resolveAnchor = options.resolveAnchor;
 
 		this.empty[16] = createHash('sha256').update(this.tags.emptyLeaf).digest('hex');
@@ -187,7 +191,9 @@ export class MerkleCheckpointLedger<TContext = undefined> {
 			.prepare('SELECT key,kind,value,proof,bucket FROM entries WHERE key=?')
 			.get(key) as MerkleEntryRow | undefined;
 		if (row && this.digest(checkpoint, row.key, row.kind, row.value) !== row.proof) {
-			this.failed = true;
+			if (this.latchOnRowMismatch) {
+				this.failed = true;
+			}
 			throw this.createError('integrity', `${this.label} integrity failure`);
 		}
 		const route = this.route(key);

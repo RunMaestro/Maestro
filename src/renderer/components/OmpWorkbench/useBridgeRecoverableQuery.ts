@@ -23,15 +23,21 @@ import {
 import { useStableCallback } from '../../hooks/utils/useStableCallback';
 
 /**
- * Invoke `onRetry` as soon as the web bridge transport is ready (either
- * immediately if already ready, or on the next `WEB_BRIDGE_STATE_EVENT`).
+ * Invoke `onRetry` when the web bridge transport is ready (either immediately
+ * if already ready, or on the next `WEB_BRIDGE_STATE_EVENT`). Set `eventOnly`
+ * to wait strictly for a subsequent `WEB_BRIDGE_STATE_EVENT` so callers that
+ * retry non-bridge errors do not spin in an immediate loop while online.
  */
-export function useBridgeReconnectRetry(enabled: boolean, onRetry: () => void): void {
+export function useBridgeReconnectRetry(
+	enabled: boolean,
+	onRetry: () => void,
+	eventOnly = false
+): void {
 	const retryStable = useStableCallback(onRetry);
 
 	useEffect(() => {
 		if (!enabled) return;
-		if (isBridgeTransportReady()) {
+		if (!eventOnly && isBridgeTransportReady()) {
 			retryStable();
 			return;
 		}
@@ -42,7 +48,7 @@ export function useBridgeReconnectRetry(enabled: boolean, onRetry: () => void): 
 		};
 		window.addEventListener(WEB_BRIDGE_STATE_EVENT, onBridgeState);
 		return () => window.removeEventListener(WEB_BRIDGE_STATE_EVENT, onBridgeState);
-	}, [enabled, retryStable]);
+	}, [enabled, retryStable, eventOnly]);
 }
 
 export interface UseBridgeRecoverableQueryOptions<T> {
@@ -134,9 +140,13 @@ export function useBridgeRecoverableQuery<T>({
 		};
 	}, [enabled, queryKey, refetch]);
 
-	useBridgeReconnectRetry(enabled && waitingForReconnect, () => {
-		void refetch();
-	});
+	useBridgeReconnectRetry(
+		enabled && waitingForReconnect,
+		() => {
+			void refetch();
+		},
+		retryAnyErrorOnReconnect
+	);
 
 	return {
 		data,

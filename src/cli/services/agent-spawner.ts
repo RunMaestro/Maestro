@@ -1339,10 +1339,30 @@ async function spawnClaudeAgent(
 				const inBand = claudeParser.detectErrorFromParsed(event.raw);
 				if (inBand) errorText = inBand.message;
 			}
-			// Accumulate assistant text blocks as fallback when `result` field is empty.
-			if (event.type === 'text' && !event.isReasoning && event.text) {
-				if (assistantText) assistantText += '\n';
-				assistantText += event.text;
+			// Accumulate assistant text blocks from raw assistant messages as fallback
+			// when `result` is empty (preserves text blocks even when thinking blocks
+			// are present in the same message, and preserves newline block separators).
+			const rawMsg =
+				event.raw && typeof event.raw === 'object'
+					? (event.raw as {
+							type?: unknown;
+							message?: {
+								content?: string | Array<{ type?: unknown; text?: unknown }>;
+							};
+						})
+					: undefined;
+			if (rawMsg?.type === 'assistant' && rawMsg.message?.content) {
+				if (typeof rawMsg.message.content === 'string') {
+					if (assistantText) assistantText += '\n';
+					assistantText += rawMsg.message.content;
+				} else if (Array.isArray(rawMsg.message.content)) {
+					for (const block of rawMsg.message.content) {
+						if (block.type === 'text' && typeof block.text === 'string' && block.text) {
+							if (assistantText) assistantText += '\n';
+							assistantText += block.text;
+						}
+					}
+				}
 			}
 			if (event.sessionId && !sessionId) sessionId = event.sessionId;
 			if (event.usage) {

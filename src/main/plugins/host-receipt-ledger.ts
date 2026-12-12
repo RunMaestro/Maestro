@@ -61,6 +61,7 @@ export class HostReceiptLedger {
 				bucket: 'relay-bucket-v1',
 			},
 			schemaSql: HOST_SCHEMA_SQL,
+			latchOnRowMismatch: false,
 			resolveAnchor: ({ baseDir: resolvedBase, dbFile, emptyRoot, createInitialAnchor }) => {
 				if (!anchor.available()) throw Error('Relay receipt checkpoint unavailable');
 				const existing = anchor.read();

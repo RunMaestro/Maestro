@@ -14,6 +14,7 @@ export interface EntityOverviewToolbarProps<TSort extends string> {
 	theme: Theme;
 	filterValue: string;
 	onFilterChange: (value: string) => void;
+	onFilterClear?: () => void;
 	filterPlaceholder: string;
 	filterAriaLabel: string;
 	filterResultLabel?: string;
@@ -39,6 +40,7 @@ export function EntityOverviewToolbar<TSort extends string>({
 	theme,
 	filterValue,
 	onFilterChange,
+	onFilterClear,
 	filterPlaceholder,
 	filterAriaLabel,
 	filterResultLabel,
@@ -62,6 +64,7 @@ export function EntityOverviewToolbar<TSort extends string>({
 			theme={theme}
 			value={filterValue}
 			onChange={onFilterChange}
+			onClear={onFilterClear}
 			placeholder={filterPlaceholder}
 			ariaLabel={filterAriaLabel}
 			resultLabel={filterResultLabel}

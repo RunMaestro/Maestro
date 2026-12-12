@@ -236,7 +236,10 @@ export class WebSocketMessageHandler {
 			LOG_CONTEXT
 		);
 
-		if (Object.prototype.hasOwnProperty.call(HANDLERS, message.type)) {
+		if (
+			typeof message.type === 'string' &&
+			Object.prototype.hasOwnProperty.call(HANDLERS, message.type)
+		) {
 			void HANDLERS[message.type](this.ctx, client, message);
 			return;
 		}

@@ -79,7 +79,8 @@ function createLocalStorageFs(): StorageFs {
 					try {
 						const s = await fs.stat(path.join(dirPath, raw.name));
 						isDirectory = typeof s?.isDirectory === 'function' ? s.isDirectory() : false;
-					} catch {
+					} catch (error) {
+						onError?.(error);
 						isDirectory = false;
 					}
 				}
@@ -165,7 +166,19 @@ function createRemoteStorageFs(sshConfig: SshRemoteConfig): StorageFs {
 
 	return {
 		isRemote: true,
-		pathJoin: (...segments: string[]) => path.posix.join(...segments),
+		pathJoin: (...segments: string[]) => {
+			// Concatenate remote POSIX segments without collapsing `..` or `~`,
+			// leaving symlink and home-relative resolution to the remote host.
+			const parts = segments.filter((segment) => segment.length > 0);
+			if (parts.length === 0) return '.';
+			let joined = parts[0];
+			for (let i = 1; i < parts.length; i++) {
+				const next = parts[i].replace(/^\/+/, '');
+				if (!next) continue;
+				joined = joined.endsWith('/') ? `${joined}${next}` : `${joined}/${next}`;
+			}
+			return joined;
+		},
 		exists: async (targetPath: string) => {
 			const result = await statRemote(targetPath, sshConfig);
 			return result.success;

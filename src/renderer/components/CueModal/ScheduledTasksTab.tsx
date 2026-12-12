@@ -303,6 +303,7 @@ export function ScheduledTasksTab({
 						theme={theme}
 						value={filterQuery}
 						onChange={setFilterQuery}
+						onClear={clearFilter}
 						placeholder="Filter tasks, agents, schedules..."
 						ariaLabel="Filter scheduled tasks"
 						resultLabel={isNarrowed ? `${visibleTasks.length} of ${tasks.length}` : undefined}

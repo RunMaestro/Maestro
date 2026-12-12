@@ -464,10 +464,11 @@ export function Modal({
 		>
 			<div
 				ref={setCardRef}
+				tabIndex={-1}
 				className={
 					isPhoneFullscreen
 						? `relative w-full flex flex-col outline-none ${cardClassName}`
-						: `relative border rounded-lg shadow-2xl flex flex-col ${allowOverflow ? 'overflow-visible' : 'overflow-hidden'} ${
+						: `relative border rounded-lg shadow-2xl flex flex-col outline-none ${allowOverflow ? 'overflow-visible' : 'overflow-hidden'} ${
 								isFloating ? 'pointer-events-auto absolute' : ''
 							} ${cardClassName}`
 				}

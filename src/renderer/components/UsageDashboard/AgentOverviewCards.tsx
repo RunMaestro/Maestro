@@ -476,6 +476,7 @@ export const AgentOverviewCards = memo(function AgentOverviewCards({
 				theme={theme}
 				filterValue={filterQuery}
 				onFilterChange={setFilterQuery}
+				onFilterClear={clearFilter}
 				filterPlaceholder="Filter agents..."
 				filterAriaLabel="Filter agents"
 				filterResultLabel={

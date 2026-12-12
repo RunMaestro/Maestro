@@ -981,6 +981,7 @@ type RemoteFsErrorKind =
 	| 'file-tail'
 	| 'stat'
 	| 'dir'
+	| 'dir-size'
 	| 'file-write'
 	| 'permission-only'
 	| 'mkdir'
@@ -1000,6 +1001,10 @@ const REMOTE_FS_ERROR_RULES: Record<RemoteFsErrorKind, ReadonlyArray<readonly [s
 	dir: [
 		['Permission denied', 'Permission denied'],
 		['No such file', 'Directory not found'],
+	],
+	'dir-size': [
+		['No such file', 'Directory not found'],
+		['Permission denied', 'Permission denied'],
 	],
 	'file-write': [
 		['Permission denied', 'Permission denied'],
@@ -1499,7 +1504,7 @@ export async function directorySizeRemote(
 			result.stderr,
 			dirPath,
 			`Failed to get directory size: ${dirPath}`,
-			'dir'
+			'dir-size'
 		);
 	}
 

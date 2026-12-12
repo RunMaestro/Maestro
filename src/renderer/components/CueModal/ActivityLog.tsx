@@ -179,16 +179,15 @@ export function ActivityLog({
 					)}
 				</h3>
 				<div className="flex items-center gap-2">
-					<div className={log.length === 0 ? 'opacity-50 pointer-events-none' : undefined}>
-						<FilterInput
-							ref={searchInputRef}
-							theme={theme}
-							value={searchQuery}
-							onChange={setSearchQuery}
-							placeholder="Search activity..."
-							width={220}
-						/>
-					</div>
+					<FilterInput
+						ref={searchInputRef}
+						theme={theme}
+						value={searchQuery}
+						onChange={setSearchQuery}
+						disabled={log.length === 0}
+						placeholder="Search activity..."
+						width={220}
+					/>
 					<button
 						onClick={toggleAll}
 						disabled={visible.length === 0}

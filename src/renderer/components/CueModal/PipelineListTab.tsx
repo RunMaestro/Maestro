@@ -350,15 +350,14 @@ export function PipelineListTab({
 					)}
 				</h3>
 				<div className="flex items-center gap-2 flex-wrap">
-					<div className={pipelines.length === 0 ? 'opacity-50 pointer-events-none' : undefined}>
-						<FilterInput
-							theme={theme}
-							value={query}
-							onChange={setQuery}
-							placeholder="Search pipelines..."
-							width={200}
-						/>
-					</div>
+					<FilterInput
+						theme={theme}
+						value={query}
+						onChange={setQuery}
+						disabled={pipelines.length === 0}
+						placeholder="Search pipelines..."
+						width={200}
+					/>
 					<SegmentedControl
 						value={statusFilter}
 						onChange={setStatusFilter}

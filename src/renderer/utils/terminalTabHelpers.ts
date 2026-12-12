@@ -10,6 +10,7 @@ import {
 	insertAfterActiveInUnifiedTabOrder,
 } from './unifiedTabOrderUtils';
 import { focusFieldsForTabRef, terminalTabFocusFields } from './tabHelpers/focusFields';
+import { groupFocusFields } from './tabHelpers/groupFocus';
 import { MAX_CLOSED_TAB_HISTORY } from '../../shared/closedTabHistory';
 
 /** Maximum number of closed terminal tab entries to expose via the public API (e.g., for UI limits). */
@@ -335,16 +336,24 @@ export function closeTerminalTab(session: Session, tabId: string): Session {
 	};
 
 	if (fallbackRef) {
-		return { ...baseSession, ...focusFieldsForTabRef(fallbackRef) };
+		if (fallbackRef.type === 'group') {
+			const group = session.tabGroups?.find((g) => g.id === fallbackRef.id);
+			if (group) {
+				return { ...baseSession, ...groupFocusFields(group) };
+			}
+			// Stale group ref: fall through to no-fallback branch below.
+		} else {
+			return { ...baseSession, ...focusFieldsForTabRef(fallbackRef) };
+		}
 	}
 
-	// No fallback ref (unifiedTabOrder out of sync or no tabs left). Every
+	// No fallback ref (unifiedTabOrder out of sync, stale group ref, or no tabs left). Every
 	// branch above names a surviving tab, so only this one can leave the
 	// strip empty.
 	const newInputMode = updatedTerminalTabs.length === 0 ? 'ai' : session.inputMode;
 	return ensureAgentHasVisibleTab({
 		...baseSession,
-		activeTerminalTabId: newActiveTerminalTabId,
+		activeTerminalTabId: newActiveTerminalTabId === tabId ? null : newActiveTerminalTabId,
 		inputMode: newInputMode,
 	});
 }

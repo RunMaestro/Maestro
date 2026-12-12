@@ -1281,13 +1281,16 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 	ipcMain.handle(
 		'fs:writeImageFile',
 		async (_, filePath: string, dataUrl: string, sshRemoteId?: string) => {
-			const commaIndex = dataUrl.indexOf(',');
-			const base64 =
-				commaIndex >= 0 && dataUrl.startsWith('data:') ? dataUrl.slice(commaIndex + 1) : dataUrl;
-			const buffer = Buffer.from(base64, 'base64');
+			const decodeImageBuffer = (): Buffer => {
+				const commaIndex = dataUrl.indexOf(',');
+				const base64 =
+					commaIndex >= 0 && dataUrl.startsWith('data:') ? dataUrl.slice(commaIndex + 1) : dataUrl;
+				return Buffer.from(base64, 'base64');
+			};
 			return runLocalOrRemoteFs(sshRemoteId, {
 				wrapErrorPrefix: 'Failed to write image file',
 				remote: async (sshConfig) => {
+					const buffer = decodeImageBuffer();
 					unwrapRemoteFsResult(
 						await writeFileRemote(filePath, buffer, sshConfig),
 						'Failed to write remote file'
@@ -1295,6 +1298,7 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 					return { success: true };
 				},
 				local: async () => {
+					const buffer = decodeImageBuffer();
 					await fs.writeFile(filePath, buffer);
 					return { success: true };
 				},

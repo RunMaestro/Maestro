@@ -12,7 +12,7 @@ import fs from 'fs/promises';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 import { readLocalTranscript, readRemoteTranscript } from './transcript-read';
-import { BaseSessionStorage } from './base-session-storage';
+import { BaseSessionStorage, type SearchableMessage } from './base-session-storage';
 import { createStorageFs, type StorageStat } from './storage-fs';
 import { MESSAGE_NOT_IN_TRANSCRIPT, type DeleteMessagePairResult } from '../agents/session-storage';
 import { ModelUsageAccumulator } from '../../shared/modelUsage';
@@ -278,6 +278,22 @@ export class FactoryDroidSessionStorage extends BaseSessionStorage {
 		}
 
 		return BaseSessionStorage.applyMessagePagination(sessionMessages, options);
+	}
+
+	/**
+	 * Keep search lenient when a local transcript cannot be read so session
+	 * title/preview matching still succeeds while conversation reads stay strict.
+	 */
+	protected override async getSearchableMessages(
+		projectPath: string,
+		sessionId: string,
+		sshConfig?: SshRemoteConfig
+	): Promise<SearchableMessage[]> {
+		try {
+			return await super.getSearchableMessages(projectPath, sessionId, sshConfig);
+		} catch {
+			return [];
+		}
 	}
 
 	getSessionPath(

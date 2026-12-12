@@ -1898,14 +1898,20 @@ function closeUnifiedNonAiTab(
 				? navigableRemaining[Math.max(0, navigableIndex - 1)]
 				: (navigableRemaining[0] ?? null);
 
-		focusPatch = fallbackRef
-			? focusFieldsForTabRef(fallbackRef)
-			: {
-					activeFileTabId: null,
-					activeBrowserTabId: null,
-					activeTerminalTabId: null,
-					inputMode: 'ai',
-				};
+		const noFallbackFocus: Partial<Session> = {
+			activeFileTabId: null,
+			activeBrowserTabId: null,
+			activeTerminalTabId: null,
+			inputMode: 'ai',
+		};
+		if (!fallbackRef) {
+			focusPatch = noFallbackFocus;
+		} else if (fallbackRef.type === 'group') {
+			const group = session.tabGroups?.find((g) => g.id === fallbackRef.id);
+			focusPatch = group ? groupFocusFields(group) : noFallbackFocus;
+		} else {
+			focusPatch = focusFieldsForTabRef(fallbackRef);
+		}
 	}
 
 	const updatedUnifiedHistory = [closedTabEntry, ...(session.unifiedClosedTabHistory || [])].slice(

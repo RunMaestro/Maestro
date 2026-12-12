@@ -82,11 +82,13 @@ function resolveConfigTarget(
 		if (fs.existsSync(candidatePath)) {
 			const stat = fs.statSync(candidatePath);
 			if (stat.isDirectory()) return { projectRoot: candidatePath };
-			const dir = path.dirname(candidatePath);
-			const projectRoot = path.basename(dir) === '.maestro' ? path.dirname(dir) : dir;
-			return opts.includeFilePath && stat.isFile()
-				? { filePath: candidatePath, projectRoot }
-				: { projectRoot };
+			if (!opts.rejectMissingPathLike || stat.isFile()) {
+				const dir = path.dirname(candidatePath);
+				const projectRoot = path.basename(dir) === '.maestro' ? path.dirname(dir) : dir;
+				return opts.includeFilePath && stat.isFile()
+					? { filePath: candidatePath, projectRoot }
+					: { projectRoot };
+			}
 		}
 		if (
 			opts.rejectMissingPathLike &&

@@ -305,6 +305,19 @@ async function collectOmpMessages(
 			if (typeof event.id === 'string') sessionId = event.id;
 			return;
 		}
+		if (event.type === 'compaction') {
+			if (includeCompactions) {
+				collector.push({
+					type: 'assistant',
+					role: 'assistant',
+					content: '--- Context compacted ---',
+					timestamp: typeof event.timestamp === 'string' ? event.timestamp : createdAt,
+					uuid: typeof event.id === 'string' ? event.id : `${sessionId}-compaction-${messageCount}`,
+				});
+				messageCount += 1;
+			}
+			return;
+		}
 		if (event.type !== 'message' || !event.message) return;
 		const role = event.message.role;
 		if (role !== 'user' && role !== 'assistant') return;

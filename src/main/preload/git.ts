@@ -279,13 +279,17 @@ export function createGitApi() {
 			cwd: string,
 			sshRemoteId?: string,
 			remoteCwd?: string
-		): Promise<{ branches: string[] }> =>
+		): Promise<{ branches: string[]; stderr?: string }> =>
 			ipcRenderer.invoke('git:branches', cwd, sshRemoteId, remoteCwd),
 
 		/**
 		 * Get list of tags
 		 */
-		tags: (cwd: string, sshRemoteId?: string, remoteCwd?: string): Promise<{ tags: string[] }> =>
+		tags: (
+			cwd: string,
+			sshRemoteId?: string,
+			remoteCwd?: string
+		): Promise<{ tags: string[]; stderr?: string }> =>
 			ipcRenderer.invoke('git:tags', cwd, sshRemoteId, remoteCwd),
 
 		/**

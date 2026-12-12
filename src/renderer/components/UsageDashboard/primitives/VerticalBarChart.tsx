@@ -113,6 +113,8 @@ export const VerticalBarChart = memo(function VerticalBarChart({
 	const totals = items.map(itemTotal);
 	const max = maxValue ?? Math.max(1, ...totals);
 	const { activeIndex, anchor, containerProps, barProps } = useBarChartFocus(items.length);
+	const safeActiveIndex =
+		activeIndex !== null && activeIndex >= 0 && activeIndex < items.length ? activeIndex : null;
 	const positionedTicks = axisTicks?.some((t) => t.index !== undefined) ?? false;
 
 	return (
@@ -127,13 +129,13 @@ export const VerticalBarChart = memo(function VerticalBarChart({
 				>
 					{items.map((item, i) => {
 						const total = totals[i];
-						const isActive = activeIndex === i;
+						const isActive = safeActiveIndex === i;
 						const rawPct = max > 0 ? (total / max) * 100 : 0;
 						const heightPct = total > 0 ? Math.max(rawPct, minBarPct) : minZeroBarPct;
 						const baseOpacity = item.inactiveOpacity ?? inactiveOpacity;
 						const barOpacity = isActive
 							? (item.activeOpacity ?? 1)
-							: activeIndex !== null && dimOthersOpacity !== undefined
+							: safeActiveIndex !== null && dimOthersOpacity !== undefined
 								? dimOthersOpacity
 								: baseOpacity;
 
@@ -234,13 +236,13 @@ export const VerticalBarChart = memo(function VerticalBarChart({
 
 			{describeBar && (
 				<span className="sr-only" aria-live="polite">
-					{activeIndex !== null ? describeBar(activeIndex) : ''}
+					{safeActiveIndex !== null ? describeBar(safeActiveIndex) : ''}
 				</span>
 			)}
 
-			{activeIndex !== null && (
+			{safeActiveIndex !== null && (
 				<ChartTooltip anchor={anchor} theme={theme} testId={tooltipTestId}>
-					{renderTooltip(activeIndex)}
+					{renderTooltip(safeActiveIndex)}
 				</ChartTooltip>
 			)}
 		</div>
