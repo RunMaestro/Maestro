@@ -135,8 +135,8 @@ async function hydrateCandidateLogs(candidate: OmpRecentSessionCandidate): Promi
 		}
 	}
 
-	// 2. Registered AgentSessionStorage backend (Antigravity, Claude Code, Codex, OMP fallback, etc.)
-	if (candidate.provider !== 'pi' && candidate.provider !== 'grok') {
+	// 2. Registered AgentSessionStorage backend (Antigravity, Claude Code, Codex, Grok, OMP fallback, etc.)
+	if (candidate.provider !== 'pi') {
 		try {
 			// Antigravity's tail reader already widens automatically for tool-heavy runs,
 			// so ask once for a balanced window instead of paying two sequential roundtrips.

@@ -68,6 +68,8 @@ export interface WarmAcpLease {
 	connection: ClientConnection;
 	initialized?: InitializeResponse;
 	providerSessionId?: string;
+	defaultModelId?: string;
+	defaultEffort?: string;
 	lastModelId?: string;
 	lastEffort?: string;
 	supportsLoadSession: boolean;
@@ -304,6 +306,28 @@ function isJobToolName(name: string, kind?: string): boolean {
 }
 
 /**
+ * Returns true when an existing warm ACP lease must be recycled rather than
+ * reused because the user cleared a previous model/effort override back to
+ * Default and we do not have a known default value to restore via RPC.
+ */
+export function shouldRecycleWarmAcpLeaseForSelection(
+	existing: Pick<WarmAcpLease, 'defaultModelId' | 'defaultEffort' | 'lastModelId' | 'lastEffort'>,
+	config: Pick<ProcessConfig, 'modelId' | 'effort'>
+): boolean {
+	const modelClearedWithoutKnownDefault =
+		!config.modelId &&
+		Boolean(existing.lastModelId) &&
+		existing.lastModelId !== existing.defaultModelId &&
+		!existing.defaultModelId;
+	const effortClearedWithoutKnownDefault =
+		!config.effort &&
+		Boolean(existing.lastEffort) &&
+		existing.lastEffort !== existing.defaultEffort &&
+		!existing.defaultEffort;
+	return modelClearedWithoutKnownDefault || effortClearedWithoutKnownDefault;
+}
+
+/**
  * Persistent per-tab manager for warm ACP v1 stdio children (`antigravity`,
  * `grok`, `qwen3-coder`, `factory-droid`).
  *
@@ -355,14 +379,22 @@ export class WarmAcpSessionManager {
 				!config.agentSessionId ||
 				!existing.providerSessionId ||
 				existing.providerSessionId === config.agentSessionId;
-			if (!existing.busy && existing.identity === identity && sameSession) {
+			const mustRecycleForDefault = shouldRecycleWarmAcpLeaseForSelection(existing, config);
+			if (
+				!existing.busy &&
+				existing.identity === identity &&
+				sameSession &&
+				!mustRecycleForDefault
+			) {
 				existing.busy = true;
 				existing.activeHandlers = handlers;
 				existing.lastSessionId = config.sessionId;
 				existing.lastTabId = config.tabId;
 				return { lease: existing, reused: true };
 			}
-			await this.closeLease(existing, { reason: 'replaced' });
+			await this.closeLease(existing, {
+				reason: mustRecycleForDefault ? 'selection-reset-default' : 'replaced',
+			});
 		}
 
 		const spawnPlan = planSpawnShell(config.command, config.nativeAcpArgs!, {
@@ -535,8 +567,14 @@ export class WarmAcpSessionManager {
 
 		const bootstrapped = parseAcpSessionBootstrap(rawSession, lease.provider, lease.supportsFork);
 		lease.liveState = { ...lease.liveState, ...bootstrapped };
-		if (bootstrapped.modelId) lease.lastModelId = bootstrapped.modelId;
-		if (bootstrapped.thinkingLevel) lease.lastEffort = bootstrapped.thinkingLevel;
+		if (bootstrapped.modelId) {
+			lease.defaultModelId ??= bootstrapped.modelId;
+			lease.lastModelId = bootstrapped.modelId;
+		}
+		if (bootstrapped.thinkingLevel) {
+			lease.defaultEffort ??= bootstrapped.thinkingLevel;
+			lease.lastEffort = bootstrapped.thinkingLevel;
+		}
 
 		ompWorkbenchRuntime.emit({
 			sessionId: lease.lastSessionId,
@@ -562,18 +600,26 @@ export class WarmAcpSessionManager {
 
 	async applyTurnSelection(lease: WarmAcpLease, config: ProcessConfig): Promise<void> {
 		if (!lease.providerSessionId || lease.closed) return;
-		if (config.modelId && config.modelId !== lease.lastModelId) {
+		const desiredModelId = config.modelId || lease.defaultModelId;
+		if (desiredModelId && desiredModelId !== lease.lastModelId) {
 			try {
-				await this.setModel(lease, config.modelId);
+				await this.setModel(lease, desiredModelId);
 			} catch (error) {
+				// If the user explicitly cleared an override back to Default and the
+				// provider refused to switch back, propagate so the caller falls back
+				// or recycles the lease instead of silently keeping the old model.
+				if (!config.modelId) {
+					throw error;
+				}
 				logger.debug('[WarmAcpSessionManager] setModel skipped', LOG_CONTEXT, {
 					provider: lease.provider,
-					modelId: config.modelId,
+					modelId: desiredModelId,
 					error: String(error),
 				});
 			}
 		}
-		if (config.effort && config.effort !== lease.lastEffort) {
+		const desiredEffort = config.effort || lease.defaultEffort;
+		if (desiredEffort && desiredEffort !== lease.lastEffort) {
 			const effortOpt = lease.liveState.configOptions?.find(
 				(o) =>
 					o.category === 'thought_level' ||
@@ -583,14 +629,21 @@ export class WarmAcpSessionManager {
 			);
 			if (effortOpt) {
 				try {
-					await this.setConfigOption(lease, effortOpt.id, config.effort);
+					await this.setConfigOption(lease, effortOpt.id, desiredEffort);
 				} catch (error) {
+					if (!config.effort) {
+						throw error;
+					}
 					logger.debug('[WarmAcpSessionManager] setEffort skipped', LOG_CONTEXT, {
 						provider: lease.provider,
-						effort: config.effort,
+						effort: desiredEffort,
 						error: String(error),
 					});
 				}
+			} else if (!config.effort) {
+				throw new Error(
+					'Cannot restore default thinking level without an advertised effort option'
+				);
 			}
 		}
 	}

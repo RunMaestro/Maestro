@@ -32,7 +32,6 @@ import {
 	Sparkles,
 	Terminal,
 	Layers,
-	Network,
 } from 'lucide-react';
 import type { Theme } from '../../types';
 import { ShortcutHint } from '../ui/ShortcutHint';

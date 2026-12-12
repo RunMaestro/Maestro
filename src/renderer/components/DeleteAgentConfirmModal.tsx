@@ -204,74 +204,74 @@ export function DeleteAgentConfirmModal({
 					</p>
 					{onConfirmAndErase &&
 						(canOfferDirectoryErase ? (
-						<>
-							<p className="text-sm leading-relaxed" style={{ color: theme.colors.textDim }}>
-								<strong>Agent + Working Directory</strong> will also move the working directory to
-								the trash:
-							</p>
-							<code
-								className="block text-xs px-2 py-1 rounded break-all"
-								style={{
-									backgroundColor: theme.colors.bgActivity,
-									color: theme.colors.textDim,
-									border: `1px solid ${theme.colors.border}`,
-								}}
-							>
-								{workingDirectory}
-							</code>
-							<p className="text-xs leading-relaxed" style={{ color: theme.colors.textDim }}>
-								Enter agent name below to enable working directory deletion:
-							</p>
-							<input
-								type="text"
-								value={confirmationText}
-								onChange={(e) => setConfirmationText(e.target.value)}
-								placeholder=""
-								className="block w-full text-sm px-3 py-2 rounded outline-none focus:ring-2 focus:ring-offset-1"
-								style={{
-									backgroundColor: theme.colors.bgMain,
-									color: theme.colors.textMain,
-									border: `1px solid ${theme.colors.border}`,
-								}}
-								aria-label="Confirm agent name"
-							/>
-						</>
-					) : (
-						<div
-							data-testid="delete-directory-guard-banner"
-							className="rounded-lg border p-3 space-y-1.5 text-xs"
-							style={{
-								backgroundColor: `${theme.colors.success}12`,
-								borderColor: `${theme.colors.success}44`,
-								color: theme.colors.textMain,
-							}}
-						>
+							<>
+								<p className="text-sm leading-relaxed" style={{ color: theme.colors.textDim }}>
+									<strong>Agent + Working Directory</strong> will also move the working directory to
+									the trash:
+								</p>
+								<code
+									className="block text-xs px-2 py-1 rounded break-all"
+									style={{
+										backgroundColor: theme.colors.bgActivity,
+										color: theme.colors.textDim,
+										border: `1px solid ${theme.colors.border}`,
+									}}
+								>
+									{workingDirectory}
+								</code>
+								<p className="text-xs leading-relaxed" style={{ color: theme.colors.textDim }}>
+									Enter agent name below to enable working directory deletion:
+								</p>
+								<input
+									type="text"
+									value={confirmationText}
+									onChange={(e) => setConfirmationText(e.target.value)}
+									placeholder=""
+									className="block w-full text-sm px-3 py-2 rounded outline-none focus:ring-2 focus:ring-offset-1"
+									style={{
+										backgroundColor: theme.colors.bgMain,
+										color: theme.colors.textMain,
+										border: `1px solid ${theme.colors.border}`,
+									}}
+									aria-label="Confirm agent name"
+								/>
+							</>
+						) : (
 							<div
-								className="flex items-center gap-1.5 font-semibold"
-								style={{ color: theme.colors.success }}
-							>
-								<ShieldCheck className="w-4 h-4 shrink-0" />
-								<span>
-									{isCheckingGuard
-										? 'Verifying working directory safety with host...'
-										: 'Working directory protected (files on disk will not be touched)'}
-								</span>
-							</div>
-							<code
-								className="block px-2 py-1 rounded break-all"
+								data-testid="delete-directory-guard-banner"
+								className="rounded-lg border p-3 space-y-1.5 text-xs"
 								style={{
-									backgroundColor: theme.colors.bgActivity,
-									color: theme.colors.textDim,
-									border: `1px solid ${theme.colors.border}`,
+									backgroundColor: `${theme.colors.success}12`,
+									borderColor: `${theme.colors.success}44`,
+									color: theme.colors.textMain,
 								}}
 							>
-								{workingDirectory}
-							</code>
-							{guardVerdict.reason && (
-								<p style={{ color: theme.colors.textDim }}>{guardVerdict.reason}</p>
-							)}
-						</div>
-					))}
+								<div
+									className="flex items-center gap-1.5 font-semibold"
+									style={{ color: theme.colors.success }}
+								>
+									<ShieldCheck className="w-4 h-4 shrink-0" />
+									<span>
+										{isCheckingGuard
+											? 'Verifying working directory safety with host...'
+											: 'Working directory protected (files on disk will not be touched)'}
+									</span>
+								</div>
+								<code
+									className="block px-2 py-1 rounded break-all"
+									style={{
+										backgroundColor: theme.colors.bgActivity,
+										color: theme.colors.textDim,
+										border: `1px solid ${theme.colors.border}`,
+									}}
+								>
+									{workingDirectory}
+								</code>
+								{guardVerdict.reason && (
+									<p style={{ color: theme.colors.textDim }}>{guardVerdict.reason}</p>
+								)}
+							</div>
+						))}
 				</div>
 			</div>
 		</Modal>

@@ -1,9 +1,12 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
 	buildAntigravityAcpArgs,
 	parseAcpAvailableCommands,
 	parseAcpConfigOptions,
 	parseAcpSessionBootstrap,
+	shouldRecycleWarmAcpLeaseForSelection,
+	WarmAcpSessionManager,
+	type WarmAcpLease,
 } from '../../main/process-manager/spawners/WarmAcpSessionManager';
 import { ANTIGRAVITY_READ_ONLY_SETTINGS } from '../../shared/maestro-lib/providers/definitions';
 import { getHarnessWorkbenchCapabilities } from '../../shared/ompWorkbench';
@@ -109,5 +112,97 @@ describe('WarmAcpSessionManager protocol helpers & multi-harness capabilities', 
 			warmTransport: 'none',
 			stackConfig: true,
 		});
+	});
+
+	it('recycles a warm ACP lease when an override is cleared without a known CLI default', () => {
+		expect(
+			shouldRecycleWarmAcpLeaseForSelection(
+				{
+					lastModelId: 'claude-opus-5-5',
+					defaultModelId: undefined,
+					lastEffort: undefined,
+					defaultEffort: undefined,
+				},
+				{ modelId: undefined, effort: undefined }
+			)
+		).toBe(true);
+		expect(
+			shouldRecycleWarmAcpLeaseForSelection(
+				{
+					lastModelId: 'claude-opus-5-5',
+					defaultModelId: 'gemini-4-neon-high',
+					lastEffort: undefined,
+					defaultEffort: undefined,
+				},
+				{ modelId: undefined, effort: undefined }
+			)
+		).toBe(false);
+		expect(
+			shouldRecycleWarmAcpLeaseForSelection(
+				{
+					lastModelId: undefined,
+					defaultModelId: undefined,
+					lastEffort: 'high',
+					defaultEffort: undefined,
+				},
+				{ modelId: undefined, effort: undefined }
+			)
+		).toBe(true);
+	});
+
+	it('restores default model and effort via RPC when overrides are cleared on a reused warm lease', async () => {
+		const manager = new WarmAcpSessionManager();
+		const requests: Array<{ method: string; params: unknown }> = [];
+		const fakeLease = {
+			provider: 'antigravity',
+			providerSessionId: 'agy-sess-1',
+			defaultModelId: 'gemini-4-neon-high',
+			lastModelId: 'claude-opus-5-5',
+			defaultEffort: 'medium',
+			lastEffort: 'high',
+			closed: false,
+			lastSessionId: 's1',
+			lastTabId: 't1',
+			liveState: {
+				configOptions: [
+					{
+						id: 'reasoning_effort',
+						name: 'Effort',
+						category: 'thought_level',
+						currentValue: 'high',
+						options: [
+							{ value: 'medium', name: 'Medium' },
+							{ value: 'high', name: 'High' },
+						],
+					},
+				],
+			},
+			connection: {
+				agent: {
+					request: vi.fn(async (method: string, params: unknown) => {
+						requests.push({ method, params });
+						return {};
+					}),
+				},
+			},
+		} as unknown as WarmAcpLease;
+
+		await manager.applyTurnSelection(fakeLease, {
+			modelId: undefined,
+			effort: undefined,
+		} as never);
+
+		expect(requests).toEqual([
+			{
+				method: 'session/set_model',
+				params: { sessionId: 'agy-sess-1', modelId: 'gemini-4-neon-high' },
+			},
+			{
+				method: 'session/set_config_option',
+				params: { sessionId: 'agy-sess-1', configId: 'reasoning_effort', value: 'medium' },
+			},
+		]);
+		expect(fakeLease.lastModelId).toBe('gemini-4-neon-high');
+		expect(fakeLease.lastEffort).toBe('medium');
 	});
 });

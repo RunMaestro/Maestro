@@ -627,7 +627,7 @@ export function registerOmpWorkbenchHandlers(deps: OmpWorkbenchHandlerDependenci
 					: undefined);
 
 			let freshLogs: PersistedLog[] = [];
-			if (sourceFilePath && (provider === 'omp' || provider === 'pi' || provider === 'grok')) {
+			if (sourceFilePath && (provider === 'omp' || provider === 'pi')) {
 				const msgs = await readOmpLikeSessionTranscript(sourceFilePath, 160);
 				if (msgs.length > 0) {
 					freshLogs = msgs.map((msg, idx) => ({
@@ -641,7 +641,7 @@ export function registerOmpWorkbenchHandlers(deps: OmpWorkbenchHandlerDependenci
 				}
 			}
 
-			if (freshLogs.length === 0 && provider !== 'pi' && provider !== 'grok') {
+			if (freshLogs.length === 0 && provider !== 'pi') {
 				const storage = getSessionStorage(provider as Parameters<typeof getSessionStorage>[0]);
 				if (storage) {
 					const res = await storage.readSessionMessages(cwd, lookupId, {

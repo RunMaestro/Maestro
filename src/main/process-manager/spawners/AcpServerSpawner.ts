@@ -488,6 +488,8 @@ class WarmAcpTurn {
 	private providerSessionId?: string;
 	private promptSent = false;
 	private cancelled = false;
+	private killRequested = false;
+	private killOptions?: { sync?: boolean; shutdown?: boolean };
 	private finished = false;
 	private readonly settled = Promise.withResolvers<void>();
 	private capabilities: HarnessControlCapabilities = {
@@ -582,7 +584,7 @@ class WarmAcpTurn {
 			resume: lease.supportsLoadSession,
 			imagePrompts: lease.supportsImagePrompts,
 		};
-		if (this.finishIfCancelled()) return;
+		if (await this.cleanupIfCancelled()) return;
 
 		if (
 			config.toolType !== 'antigravity' &&
@@ -590,16 +592,18 @@ class WarmAcpTurn {
 		) {
 			throw new Error('ACP native mode cannot preserve per-directory read/write grants');
 		}
-		if (config.agentSessionId && !lease.supportsLoadSession) {
+		const needsLoadSession =
+			Boolean(config.agentSessionId) && lease.providerSessionId !== config.agentSessionId;
+		if (needsLoadSession && !lease.supportsLoadSession) {
 			throw new Error('ACP agent does not support resume; use the current transport');
 		}
 
 		const providerSessionId = await warmAcpSessionManager.ensureSession(lease, config);
-		if (this.finishIfCancelled()) return;
+		if (await this.cleanupIfCancelled()) return;
 		this.providerSessionId = providerSessionId;
 
 		await warmAcpSessionManager.applyTurnSelection(lease, config);
-		if (this.finishIfCancelled()) return;
+		if (await this.cleanupIfCancelled()) return;
 
 		this.forwardLine(
 			JSON.stringify({
@@ -654,9 +658,22 @@ class WarmAcpTurn {
 		this.ctx.stdoutHandler.handleData(this.config.sessionId, line + '\n');
 	}
 
-	private finishIfCancelled(): boolean {
-		if (!this.cancelled) return false;
-		this.finish(0);
+	private async cleanupIfCancelled(): Promise<boolean> {
+		if (!this.cancelled && !this.finished) return false;
+		if (this.lease && !this.lease.closed) {
+			if (this.killRequested || !this.lease.providerSessionId) {
+				await warmAcpSessionManager.closeLease(this.lease, {
+					sync: this.killOptions?.sync,
+					shutdown: this.killOptions?.shutdown,
+					reason: this.killRequested ? 'kill-during-startup' : 'cancelled-during-startup',
+				});
+			} else {
+				warmAcpSessionManager.release(this.lease);
+			}
+		}
+		if (!this.finished) {
+			this.finish(0);
+		}
 		return true;
 	}
 
@@ -674,6 +691,8 @@ class WarmAcpTurn {
 
 	private async kill(options?: { sync?: boolean; shutdown?: boolean }): Promise<void> {
 		this.cancelled = true;
+		this.killRequested = true;
+		this.killOptions = options;
 		if (this.lease) {
 			await warmAcpSessionManager.closeLease(this.lease, {
 				sync: options?.sync,
@@ -687,11 +706,11 @@ class WarmAcpTurn {
 	}
 
 	private handleRunError(error: unknown): void {
-		if (this.finished || this.isSuperseded()) return;
 		if (this.cancelled) {
-			this.finish(0);
+			void this.cleanupIfCancelled();
 			return;
 		}
+		if (this.finished || this.isSuperseded()) return;
 		if (this.lease && !this.lease.closed) {
 			void warmAcpSessionManager.closeLease(this.lease, { reason: 'run-error' });
 		}

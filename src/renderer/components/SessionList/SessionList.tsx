@@ -1374,27 +1374,24 @@ function SessionListInner(props: SessionListProps) {
 		if (renderStudioThreadsSection && visibleStudioThreads.length > 0) {
 			addAgentSection('studioThreads', { variant: 'flat', sessions: visibleStudioThreads });
 		}
-		if (activeVirtualGrouping) {
-			for (const { group, parent, collapsed, sessions } of virtualGroupSectionLayouts) {
-				addAgentSection(
-					`group:${group.id}`,
-					{ variant: 'group', useSavedGroup: true, sessions },
-					collapsed,
-					(next) => setVirtualGroupCollapsed(group.id, next),
-					parent ? `group:${parent.id}` : undefined
-				);
-			}
-		} else {
-			for (const { group, nested, expanded, sessions } of groupSectionLayouts) {
-				addAgentSection(
-					`group:${group.id}`,
-					{ variant: 'group', groupId: group.id, sessions },
-					!expanded,
-					(next) => setSidebarGroupCollapsed(group.id, next),
-					nested ? `group:${group.parentGroupId}` : undefined,
-					stationsByGroupId.has(group.id) ? `sidebar-unlink:${group.id}` : undefined
-				);
-			}
+		for (const { group, parent, collapsed, sessions } of virtualGroupSectionLayouts) {
+			addAgentSection(
+				`group:${group.id}`,
+				{ variant: 'group', useSavedGroup: true, sessions },
+				collapsed,
+				(next) => setVirtualGroupCollapsed(group.id, next),
+				parent ? `group:${parent.id}` : undefined
+			);
+		}
+		for (const { group, nested, expanded, sessions } of groupSectionLayouts) {
+			addAgentSection(
+				`group:${group.id}`,
+				{ variant: 'group', groupId: group.id, sessions },
+				!expanded,
+				(next) => setSidebarGroupCollapsed(group.id, next),
+				nested ? `group:${group.parentGroupId}` : undefined,
+				stationsByGroupId.has(group.id) ? `sidebar-unlink:${group.id}` : undefined
+			);
 		}
 		if (ungroupedLayout === 'flat') {
 			addAgentSection('flat', { variant: 'flat', sessions: flatAgentSessions });
