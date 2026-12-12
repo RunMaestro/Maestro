@@ -76,6 +76,35 @@ const TWO_MESSAGES: TurnRecording = {
 	exitCode: 0,
 };
 
+/**
+ * A Codex `exec --json` turn with a reasoning item, in the shape the parser's `item.completed`
+ * reasoning branch reads. Hand-written because no capture has one: Codex 0.175.0 on
+ * gpt-5.6-luna printed no reasoning item here, even with `-c model_reasoning_summary=detailed`.
+ */
+const CODEX_REASONING_TEXT = 'The user wants a capital city; one line is enough.';
+const CODEX_REASONING: TurnRecording = {
+	name: 'codex-reasoning',
+	description: 'A Codex exec turn: a reasoning item, an agent_message, turn.completed.',
+	toolType: 'codex',
+	chunks: [
+		jsonLine({ type: 'thread.started', thread_id: 'thread-codex-reasoning-1' }),
+		jsonLine({ type: 'turn.started' }),
+		jsonLine({
+			type: 'item.completed',
+			item: { id: 'item_0', type: 'reasoning', text: CODEX_REASONING_TEXT },
+		}),
+		jsonLine({
+			type: 'item.completed',
+			item: { id: 'item_1', type: 'agent_message', text: 'Paris.' },
+		}),
+		jsonLine({
+			type: 'turn.completed',
+			usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 8 },
+		}),
+	],
+	exitCode: 0,
+};
+
 const STREAMS: TurnRecording[] = [
 	CAPTURED_RECORDINGS['captured-claude-code-normal'],
 	TWO_MESSAGES,
@@ -83,6 +112,9 @@ const STREAMS: TurnRecording[] = [
 	CAPTURED_RECORDINGS['captured-opencode-normal'],
 	// Antigravity's only normal turn is a capture now (no documented one).
 	CAPTURED_RECORDINGS['captured-antigravity-normal'],
+	// So is Codex's. It has no reasoning item, so CODEX_REASONING carries Codex thinking.
+	CAPTURED_RECORDINGS['captured-codex-normal'],
+	CODEX_REASONING,
 	...Object.values(DOCUMENTED_RECORDINGS),
 ];
 
@@ -193,6 +225,12 @@ describe('thinking entries from one provider stream (T2)', () => {
 			answer: true,
 		});
 		expect(partialTextRoute('copilot-cli', true)).toEqual({ thinking: false, answer: false });
+	});
+
+	it('a Codex reasoning item is the only thinking chunk in every mode', () => {
+		for (const mode of AGENT_MODES) {
+			expect(thinkingOf(CODEX_REASONING, mode)).toEqual([CODEX_REASONING_TEXT]);
+		}
 	});
 
 	describe('the entries a sticky hosted tab keeps', () => {

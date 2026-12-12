@@ -1,0 +1,31 @@
+{
+	"provider": "codex",
+	"providerVersion": "0.175.0",
+	"capturedOn": "2026-12-09",
+	"platform": "darwin",
+	"command": [
+		"codex",
+		"-C",
+		"/project",
+		"exec",
+		"--dangerously-bypass-approvals-and-sandbox",
+		"--skip-git-repo-check",
+		"--json",
+		"-m",
+		"gpt-5.6-luna",
+		"--",
+		"<prompt>"
+	],
+	"prompt": "Use your shell tool to run exactly this command: sleep 41. After it finishes, reply with the single word: done.",
+	"stop": "SIGTERM 1500ms after \"sleep 41\" appeared in stdout. The tool (sleep 41) was gone once the agent exited.",
+	"chunks": [
+		"{\"type\":\"thread.started\",\"thread_id\":\"01a25b68-3e71-7672-aab8-b2ada07cf29c\"}\n",
+		"{\"type\":\"turn.started\"}\n",
+		"{\"type\":\"item.started\",\"item\":{\"id\":\"item_0\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'sleep 41'\",\"aggregated_output\":\"\",\"exit_code\":null,\"status\":\"in_progress\"}}\n"
+	],
+	"stderr": "Reading additional input from stdin...\n",
+	"close": {
+		"code": 1,
+		"signal": null
+	}
+}
