@@ -44,6 +44,7 @@ import { preprocessMarkdown } from './preprocess';
 import { createChatMarkdownComponents } from './chatComponents';
 import { writeRenderedChatSelectionToClipboard } from './renderedCopy';
 import type { MarkdownPreset } from './config';
+import { useMarkdownDataview } from './useMarkdownDataview';
 
 export interface MarkdownProps {
 	/** The markdown content to render. */
@@ -246,6 +247,11 @@ export const Markdown = memo(function Markdown({
 		[runSessionId, runTabId]
 	);
 
+	// Dataview fences and inline queries, for markdown that belongs to an agent
+	// (`DataviewSourceProvider`). Null everywhere else.
+	const dataview = useMarkdownDataview({ content, onFileClick, sshRemoteId });
+	const dataviewSurface = dataview?.surface;
+
 	// Right-click context menus (chat only).
 	const [linkMenu, setLinkMenu] = useState<LinkContextMenuState | null>(null);
 	const dismissLinkMenu = useCallback(() => setLinkMenu(null), []);
@@ -271,6 +277,7 @@ export const Markdown = memo(function Markdown({
 			// said it. A document or a release note renders text somebody
 			// authored, where the same string is content.
 			codexDirectives: hasCodexDirectives,
+			dataview: dataviewSurface !== undefined,
 			allowRawHtml: effectiveAllowRawHtml,
 			fileLinks: { indices: fileTreeIndices, cwd, projectRoot, homeDir, pathExists },
 			mentionChips: hasMentions,
@@ -285,6 +292,7 @@ export const Markdown = memo(function Markdown({
 		chatLineBreaks,
 		hasMath,
 		hasCodexDirectives,
+		dataviewSurface,
 		effectiveAllowRawHtml,
 		fileTreeIndices,
 		cwd,
@@ -314,6 +322,8 @@ export const Markdown = memo(function Markdown({
 						setFileMenu({ x: e.clientX, y: e.clientY, filePath: absPath, fileName }),
 					codexFollowup: chatFollowup,
 					commandRun: chatCommandRun,
+					languageRenderers: dataviewSurface?.DATAVIEW_CHAT_LANGUAGE_RENDERERS,
+					renderInlineCode: dataviewSurface?.dataviewInlineCodeRenderer(theme, true),
 				});
 			case 'release-notes':
 				return createReleaseNotesMarkdownComponents(theme);
@@ -322,7 +332,10 @@ export const Markdown = memo(function Markdown({
 				return createMarkdownComponents({
 					theme,
 					imageRenderer,
-					customLanguageRenderers,
+					customLanguageRenderers: dataviewSurface
+						? dataviewSurface.withDataviewLanguageRenderers(customLanguageRenderers ?? {}, true)
+						: customLanguageRenderers,
+					renderInlineCode: dataviewSurface?.dataviewInlineCodeRenderer(theme, true),
 					onFileClick,
 					onExternalLinkClick,
 					onAnchorClick,
@@ -353,6 +366,7 @@ export const Markdown = memo(function Markdown({
 		codeBlockStyle,
 		chatFollowup,
 		chatCommandRun,
+		dataviewSurface,
 	]);
 
 	// Memoize the ReactMarkdown element: react-markdown re-runs the full remark+
@@ -360,7 +374,7 @@ export const Markdown = memo(function Markdown({
 	// this a re-render with referentially-stable inputs still re-parses the whole
 	// message. Keyed on the already-memoized plugin arrays, components, and
 	// content (urlTransform is a module constant). (#1180)
-	const markdown = useMemo(
+	const rendered = useMemo(
 		() => (
 			<ReactMarkdown
 				remarkPlugins={remarkPlugins}
@@ -372,6 +386,14 @@ export const Markdown = memo(function Markdown({
 			</ReactMarkdown>
 		),
 		[remarkPlugins, rehypePlugins, components, processedContent]
+	);
+
+	const markdown = dataview ? (
+		<dataview.surface.DataviewDocumentProvider value={dataview.scope}>
+			{rendered}
+		</dataview.surface.DataviewDocumentProvider>
+	) : (
+		rendered
 	);
 
 	// Chat owns its prose container + context menus. Other presets render bare so

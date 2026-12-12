@@ -26,6 +26,7 @@ import { remarkAlert } from './remarkAlert';
 import { remarkMaestroMarkers } from './remarkMaestroMarkers';
 import { remarkCodexDirectives } from './remarkCodexDirectives';
 import { remarkWindowsImagePaths } from './remarkWindowsImagePaths';
+import { remarkOpenDataviewFence } from './remarkOpenDataviewFence';
 import { REMARK_GFM_PLUGINS } from '../../../shared/markdownPlugins';
 import { remarkFrontmatterTable } from '../../utils/remarkFrontmatterTable';
 import { remarkFileLinks, type buildFileTreeIndices } from '../../utils/remarkFileLinks';
@@ -73,6 +74,8 @@ export interface BuildMarkdownPluginsOptions {
 	 * false.
 	 */
 	codexDirectives?: boolean;
+	/** Keep a half-streamed `dataview` fence as code until it closes. Default false. */
+	dataview?: boolean;
 	/** When provided and active, adds the remarkFileLinks transform. */
 	fileLinks?: MarkdownFileLinkOptions;
 	/**
@@ -114,6 +117,7 @@ export function buildMarkdownPlugins(
 		alerts = true,
 		autorunMarkers = false,
 		codexDirectives = false,
+		dataview = false,
 		fileLinks,
 		mentionChips = false,
 		extraRemarkPlugins,
@@ -129,6 +133,10 @@ export function buildMarkdownPlugins(
 	// shape remarkAlert's matcher expects.
 	if (alerts) {
 		remarkPlugins.push(remarkAlert);
+	}
+
+	if (dataview) {
+		remarkPlugins.push(remarkOpenDataviewFence);
 	}
 
 	if (frontmatter) {

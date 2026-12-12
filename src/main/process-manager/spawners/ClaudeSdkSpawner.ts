@@ -14,6 +14,11 @@ import type { SteeringResultFrame } from '../../../shared/chatSteering';
 import { parseQuestionRequest } from '../../permission-relay/question-request';
 import { encodeQuestionAnswer } from '../../../shared/questionAnswer';
 import { isClaudeReadOnlyTool } from '../../../shared/maestro-lib/providers/claude-permissions';
+import { logger } from '../../utils/logger';
+import {
+	clearDenialErrorFlag,
+	isAnswerFlaggedForDenial,
+} from '../../../shared/maestro-lib/providers/claude-sdk-result';
 import {
 	createManagedStreamProcess,
 	createNativeTurnContext,
@@ -57,6 +62,8 @@ class ClaudeTurn extends NativeTurnBase {
 	private followUpInFlight = false;
 	private lastResult?: SDKResultMessage;
 	private readonly completedResults: SDKResultMessage[] = [];
+	/** The last result left no turn running or queued behind it. */
+	private settledByResult = false;
 	private readonly capabilities: HarnessControlCapabilities = {
 		protocol: 'claude-sdk',
 		protocolVersion: 'streaming-input',
@@ -89,13 +96,30 @@ class ClaudeTurn extends NativeTurnBase {
 
 	start(): SpawnResult {
 		this.registerProcess();
-		void this.run().catch((error) =>
-			this.handleRunError(error, {
-				errorPrefix: 'Claude native transport error',
-				allowStandardFallback: true,
-			})
-		);
+		void this.run().catch((error) => this.onRunError(error));
 		return { pid: -1, success: true };
+	}
+
+	private onRunError(error: unknown): void {
+		if (
+			!this.finished &&
+			!this.isSuperseded() &&
+			this.promptSent &&
+			this.settledByResult &&
+			this.lastResult &&
+			isAnswerFlaggedForDenial(this.lastResult)
+		) {
+			logger.info('[ClaudeTurn] Turn answered after a denied tool call', LOG_CONTEXT, {
+				sessionId: this.config.sessionId,
+				deniedTools: this.lastResult.permission_denials.map((denial) => denial.tool_name),
+			});
+			this.completeTurn();
+			return;
+		}
+		this.handleRunError(error, {
+			errorPrefix: 'Claude native transport error',
+			allowStandardFallback: true,
+		});
 	}
 
 	private async run(): Promise<void> {
@@ -197,19 +221,24 @@ class ClaudeTurn extends NativeTurnBase {
 				this.lastResult = message;
 				this.followUpInFlight = false;
 				if (message.subtype !== 'success') this.resultCode = 1;
-				if (
+				this.settledByResult =
 					this.messageQueue.length === 0 &&
 					!this.followUpInFlight &&
-					(message.queued_turn_count ?? 0) === 0
-				) {
+					(message.queued_turn_count ?? 0) === 0;
+				if (this.settledByResult) {
 					this.queueClosed = true;
 					this.queueWaiter?.();
 					this.queueWaiter = undefined;
 				}
 				continue;
 			}
+			if (message.type === 'assistant' || message.type === 'user') this.settledByResult = false;
 			this.forwardLine(JSON.stringify(message));
 		}
+		this.completeTurn();
+	}
+
+	private completeTurn(): void {
 		if (this.lastResult) {
 			const text = this.completedResults
 				.map((result) => ('result' in result ? result.result : result.errors.join('\n')))
@@ -218,7 +247,7 @@ class ClaudeTurn extends NativeTurnBase {
 			this.forwardLine(
 				JSON.stringify(
 					this.lastResult.subtype === 'success'
-						? { ...this.lastResult, result: text }
+						? { ...clearDenialErrorFlag(this.lastResult), result: text }
 						: this.lastResult
 				)
 			);

@@ -1395,8 +1395,8 @@ export const THROUGHPUT_GAUGE_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 };
 
 /**
- * Dataview renders Obsidian Dataview queries in File Preview and the Auto Run
- * preview. The index of each vault root lives in the main process
+ * Dataview renders Obsidian Dataview queries wherever Maestro shows an agent's
+ * notes or messages. The index of each vault root lives in the main process
  * (`src/main/dataview/`), next to the query engine, and exists only while the
  * flag is on: turning it off disposes every index, watcher, and poller.
  */
@@ -1406,7 +1406,7 @@ export const DATAVIEW_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	id: DATAVIEW_FIRST_PARTY_PLUGIN_ID,
 	name: 'Dataview',
 	description:
-		'Render Obsidian Dataview queries as live tables, lists, and task lists in File Preview and Auto Run.',
+		'Render Obsidian Dataview queries as live tables, lists, and task lists in notes, the Document Graph, and chat.',
 	firstParty: true,
 	category: 'data',
 	permissions: [

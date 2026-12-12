@@ -35,6 +35,7 @@ import {
 } from '../utils/executionQueue';
 import { Modal, ModalFooter } from './ui/Modal';
 import { QueuedItemEditModal } from './QueuedItemEditModal';
+import { DataviewSourceProvider } from './Markdown/components/DataviewSourceContext';
 import { QueuedMergeConfirmModal } from './QueuedMergeConfirmModal';
 import { ForcedParallelRequiredModal } from './ForcedParallelRequiredModal';
 import { TurnSettingPills } from './ui/TurnSettingPills';
@@ -647,16 +648,18 @@ export function ExecutionQueueBrowser({
 			    priority puts it above this browser for Escape. */}
 			{mergeConfirm && mergeLower && mergeUpper && onMergeItem && (
 				<div onClick={(e) => e.stopPropagation()}>
-					<QueuedMergeConfirmModal
-						theme={theme}
-						upper={mergeUpper}
-						lower={mergeLower}
-						onConfirm={() => {
-							onMergeItem(mergeConfirm.sessionId, mergeConfirm.itemId);
-							setMergeConfirm(null);
-						}}
-						onCancel={() => setMergeConfirm(null)}
-					/>
+					<DataviewSourceProvider agentId={mergeConfirm.sessionId}>
+						<QueuedMergeConfirmModal
+							theme={theme}
+							upper={mergeUpper}
+							lower={mergeLower}
+							onConfirm={() => {
+								onMergeItem(mergeConfirm.sessionId, mergeConfirm.itemId);
+								setMergeConfirm(null);
+							}}
+							onCancel={() => setMergeConfirm(null)}
+						/>
+					</DataviewSourceProvider>
 				</div>
 			)}
 
