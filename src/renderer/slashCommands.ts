@@ -185,22 +185,22 @@ export function grokCommandCompletions(result: GrokCommandDiscoveryResult | null
 const OMP_WORKBENCH_BUILTIN_COMMANDS: SlashCommand[] = [
 	{
 		command: '/bgjobs',
-		description: 'Open OMP background jobs & live subagents drawer',
+		description: 'Open background jobs & live subagents drawer',
 		aiOnly: true,
 	},
 	{
 		command: '/tree',
-		description: 'Inspect, navigate, or fork the OMP session tree',
+		description: 'Inspect, navigate, or fork the session tree',
 		aiOnly: true,
 	},
 	{
 		command: '/stack',
-		description: 'Switch OMP model roles, thinking level, or custom specialist agents',
+		description: 'Switch model roles, modes, thinking level, or custom specialist agents',
 		aiOnly: true,
 	},
 	{
 		command: '/compact',
-		description: 'Compact conversation context on the warm OMP session',
+		description: 'Compact conversation context on the warm session',
 		aiOnly: true,
 	},
 	{

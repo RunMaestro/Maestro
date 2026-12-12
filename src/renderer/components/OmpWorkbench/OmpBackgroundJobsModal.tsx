@@ -429,7 +429,7 @@ export function OmpBackgroundJobsModal({
 							No delegated subagents active
 						</p>
 						<p className="text-xs mt-1 max-w-md">
-							When an OMP session spawns task workers or specialist subagents, live progress and
+							When a warm session spawns task workers or specialist subagents, live progress and
 							resolved models stream here automatically.
 						</p>
 					</div>

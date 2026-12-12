@@ -633,7 +633,7 @@ export function HamburgerMenuContent({
 						<Terminal className="w-5 h-5" style={{ color: theme.colors.accent }} />
 						<div className="flex-1">
 							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-								OMP Background Jobs
+								Background Jobs &amp; Workers
 							</div>
 							<div className="text-xs" style={{ color: theme.colors.textDim }}>
 								Inspect running jobs and delegated subagents
@@ -653,7 +653,7 @@ export function HamburgerMenuContent({
 						<Layers className="w-5 h-5" style={{ color: theme.colors.accent }} />
 						<div className="flex-1">
 							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-								OMP Model Roles &amp; Agents
+								Roles, Modes &amp; Agents
 							</div>
 							<div className="text-xs" style={{ color: theme.colors.textDim }}>
 								Switch roles, effort, or launch custom specialist agents
@@ -673,10 +673,10 @@ export function HamburgerMenuContent({
 						<Network className="w-5 h-5" style={{ color: theme.colors.accent }} />
 						<div className="flex-1">
 							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-								OMP Session Tree
+								Session Tree
 							</div>
 							<div className="text-xs" style={{ color: theme.colors.textDim }}>
-								Navigate branches or fork a warm OMP session
+								Navigate branches or fork a warm session
 							</div>
 						</div>
 						{shortcuts.ompSessionTree && (

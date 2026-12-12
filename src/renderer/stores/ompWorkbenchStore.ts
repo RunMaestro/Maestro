@@ -514,14 +514,14 @@ export const useOmpWorkbenchStore = create<OmpWorkbenchStoreState>((set, get) =>
 			});
 			notifyToast({
 				type: 'info',
-				title: 'OMP Compact',
-				message: 'Requested live context compaction on the warm OMP session.',
+				title: 'Context Compacted',
+				message: 'Requested live context compaction on the warm session.',
 			});
 			return true;
 		} catch (error) {
 			notifyToast({
 				type: 'warning',
-				title: 'OMP Compact Unavailable',
+				title: 'Context Compaction Unavailable',
 				message: error instanceof Error ? error.message : String(error),
 			});
 			return false;
@@ -569,14 +569,14 @@ export const useOmpWorkbenchStore = create<OmpWorkbenchStoreState>((set, get) =>
 			}
 			notifyToast({
 				type: 'info',
-				title: `OMP Role: ${role.role}`,
+				title: `Role: ${role.role}`,
 				message: `Switched warm session to ${role.spec}`,
 			});
 			return true;
 		} catch (error) {
 			notifyToast({
 				type: 'warning',
-				title: 'OMP Model Switch Failed',
+				title: 'Model Switch Failed',
 				message: error instanceof Error ? error.message : String(error),
 			});
 			return false;
@@ -638,7 +638,7 @@ export const useOmpWorkbenchStore = create<OmpWorkbenchStoreState>((set, get) =>
 		} catch (error) {
 			notifyToast({
 				type: 'warning',
-				title: 'OMP Thinking Switch Failed',
+				title: 'Thinking Level Switch Failed',
 				message: error instanceof Error ? error.message : String(error),
 			});
 			return false;
@@ -657,7 +657,7 @@ export const useOmpWorkbenchStore = create<OmpWorkbenchStoreState>((set, get) =>
 		} catch (error) {
 			notifyToast({
 				type: 'warning',
-				title: 'OMP Fast Mode Unavailable',
+				title: 'Fast Mode Unavailable',
 				message: error instanceof Error ? error.message : String(error),
 			});
 			return false;
@@ -676,7 +676,7 @@ export const useOmpWorkbenchStore = create<OmpWorkbenchStoreState>((set, get) =>
 		} catch (error) {
 			notifyToast({
 				type: 'warning',
-				title: 'OMP Slow Mode Unavailable',
+				title: 'Slow Mode Unavailable',
 				message: error instanceof Error ? error.message : String(error),
 			});
 			return false;
@@ -693,14 +693,14 @@ export const useOmpWorkbenchStore = create<OmpWorkbenchStoreState>((set, get) =>
 			});
 			notifyToast({
 				type: 'info',
-				title: 'OMP Branch Switched',
+				title: 'Branch Switched',
 				message: `Navigated warm session tree to node ${entryId.slice(0, 8)}.`,
 			});
 			return true;
 		} catch (error) {
 			notifyToast({
 				type: 'warning',
-				title: 'OMP Tree Navigation Failed',
+				title: 'Tree Navigation Failed',
 				message: error instanceof Error ? error.message : String(error),
 			});
 			return false;

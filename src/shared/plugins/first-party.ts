@@ -1651,15 +1651,15 @@ export const OMP_WORKBENCH_FIRST_PARTY_PLUGIN_ID = 'com.maestro.omp-workbench';
 
 export const OMP_WORKBENCH_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	id: OMP_WORKBENCH_FIRST_PARTY_PLUGIN_ID,
-	name: 'OMP Workbench',
+	name: 'Native Workbench',
 	description:
-		'Experimental power-user OMP integration: warm persistent RPC, non-destructive abort, live jobs drawer, editable todos, lean wrapper, scratchpads, delete safety, and >100 MB transcripts.',
+		'Experimental multi-harness power-user workbench: persistent warm RPC/ACP sessions (OMP, Pi, Antigravity, Grok, Qwen, Factory Droid), non-destructive Stop, live jobs drawer, recent session import & live sync, editable todos, scratchpads, delete safety, and >100 MB transcript streaming.',
 	firstParty: true,
 	category: 'agents',
 	permissions: [
 		{
 			capability: 'settings:read',
-			reason: 'Read OMP Workbench feature toggles and per-capability preferences.',
+			reason: 'Read Native Workbench feature toggles and per-capability preferences.',
 		},
 		{
 			capability: 'sessions:read',
@@ -1667,7 +1667,8 @@ export const OMP_WORKBENCH_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 		},
 		{
 			capability: 'transcripts:read',
-			reason: 'Stream and tail-index large (>100 MB) local OMP JSONL transcripts.',
+			reason:
+				'Stream and tail-index large (>100 MB) local transcripts and sync external CLI sessions.',
 		},
 	],
 	settingsNamespace: 'ompWorkbench',
@@ -1676,19 +1677,19 @@ export const OMP_WORKBENCH_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	backgroundServices: [],
 	usage: {
 		overview: [
-			'OMP Workbench upgrades Oh My Pi and power-user workflows inside Maestro without adding a bolted-on overlay window. Each capability can be toggled individually in this tile Settings tab so you can test what works best before shipping it permanently.',
-			'When enabled, local OMP tabs keep a warm persistent `omp --mode rpc-ui` child alive across turns (preserving eval kernel state, background jobs, and async events), Stop sends a non-destructive `abort`, streaming tool updates and extension notices surface live, the interactive wrapper skips bulky context/synopsis/tab-namer overhead, live todos become directly editable, working-directory deletion enforces strict path safety, and OMP transcripts over 100 MB stream instead of being skipped.',
+			'Native Workbench upgrades multi-harness native RPC/ACP workflows inside Maestro (OMP, Pi, Antigravity, Grok, Qwen, Factory Droid; Claude Code remains on stock CLI/PTY) without adding a bolted-on overlay window. Each capability can be toggled individually in this tile Settings tab so you can test what works best before shipping it permanently.',
+			'When enabled, supported local tabs keep a warm persistent RPC/ACP process alive across turns (preserving runtime state, background jobs, and live slash commands), Stop sends a non-destructive abort/cancel, external CLI sessions can be imported and synced live from disk, the interactive wrapper skips bulky context/synopsis/tab-namer overhead, live todos become directly editable, working-directory deletion enforces strict host path safety, and transcripts over 100 MB stream instead of being skipped.',
 		],
 		access: [
 			{
-				label: 'Turn OMP Workbench on or off',
-				menu: 'the OMP Workbench tile in Settings > Plugins',
+				label: 'Turn Native Workbench on or off',
+				menu: 'the Native Workbench tile in Settings > Plugins',
 			},
 			{
 				label: 'Open Background Jobs drawer',
 				shortcutId: 'ompBackgroundJobs',
-				commandPalette: 'Background Jobs',
-				menu: 'Main menu -> Background Jobs',
+				commandPalette: 'Background Jobs & Workers',
+				menu: 'Main menu -> Background Jobs & Workers',
 			},
 			{
 				label: 'New Scratchpad Thread',
@@ -1697,12 +1698,12 @@ export const OMP_WORKBENCH_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 			},
 		],
 		agentCommands: [
-			{ label: 'Turn OMP Workbench on', command: 'maestro-cli encore enable omp-workbench' },
-			{ label: 'Turn OMP Workbench off', command: 'maestro-cli encore disable omp-workbench' },
+			{ label: 'Turn Native Workbench on', command: 'maestro-cli encore enable omp-workbench' },
+			{ label: 'Turn Native Workbench off', command: 'maestro-cli encore disable omp-workbench' },
 		],
 		notes: [
-			'Off by default. Turning OMP Workbench off immediately restores stock Maestro behavior and closes warm idle OMP RPC children.',
-			'Pairs best with Studio enabled so scratchpad threads, archive-not-delete, and inline CLI switching work together.',
+			'Off by default. Turning Native Workbench off immediately restores stock Maestro behavior and closes warm idle RPC/ACP children.',
+			'Pairs best with Studio enabled so scratchpad threads, archive-not-delete, mobile Studio controls, and inline CLI switching work together.',
 		],
 	},
 };

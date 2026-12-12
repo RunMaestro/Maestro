@@ -30,9 +30,9 @@ export function OmpWorkbenchSection({
 			<div>
 				<SettingsSectionHeading
 					icon={Cpu}
-					description="Toggle individual experimental runtime and UX behaviors. Turning the OMP Workbench plugin off disables all of these at once."
+					description="Toggle individual experimental runtime and UX behaviors. Turning Native Workbench off disables all of these at once."
 				>
-					OMP Workbench Capabilities
+					Native Workbench Capabilities
 				</SettingsSectionHeading>
 				<SectionCard theme={theme}>
 					<div data-setting-id="encore-omp-workbench-warm-rpc">
@@ -70,7 +70,7 @@ export function OmpWorkbenchSection({
 					<div data-setting-id="encore-omp-workbench-power-status">
 						<ToggleSettingRow
 							theme={theme}
-							title="Live OMP status indicators & quick controls"
+							title="Live Workbench status indicators & quick controls"
 							description="In Studio, integrates warm status, active PR, cost/cache tooltip, and live job/worker indicators directly into the single header and composer row. In Classic, shows the compact top status strip."
 							checked={ompWorkbenchSettings.powerStatusBar}
 							onChange={(powerStatusBar) => update({ powerStatusBar })}

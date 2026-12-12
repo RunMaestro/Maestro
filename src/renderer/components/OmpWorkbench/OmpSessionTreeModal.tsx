@@ -261,7 +261,7 @@ export function OmpSessionTreeModal({
 	return (
 		<Modal
 			theme={theme}
-			title="OMP Session Tree"
+			title="Session Tree"
 			subtitle={
 				tree
 					? `${tree.source === 'rpc' ? 'Live warm RPC tree' : 'Transcript JSONL tree'} · ${rows.length} node${rows.length === 1 ? '' : 's'}`
@@ -352,7 +352,7 @@ export function OmpSessionTreeModal({
 							color: theme.colors.textDim,
 						}}
 					>
-						Loading OMP session tree...
+						Loading session tree...
 					</div>
 				) : error ? (
 					<div

@@ -127,7 +127,7 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	},
 	ompWorkbenchSettings: {
 		description:
-			'OMP Workbench settings: warm persistent OMP RPC, auto-native OMP routing, lean interactive wrapper, compact power status bar, editable live todos, working-directory delete path guards, and >100 MB transcript streaming.',
+			'Native Workbench settings: persistent warm RPC/ACP sessions, auto-native harness routing, lean interactive wrapper, live status indicators, editable live todos, working-directory delete path guards, and >100 MB transcript streaming.',
 		type: 'object',
 		default: { ...DEFAULT_OMP_WORKBENCH_SETTINGS },
 		category: 'advanced',

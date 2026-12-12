@@ -35,8 +35,8 @@ export function buildOmpWorkbenchCommands({
 	const actions: QuickAction[] = [
 		{
 			id: 'omp-workbench-bgjobs',
-			label: 'OMP Background Jobs & Workers',
-			subtext: 'Inspect running/recent OMP jobs and subagents',
+			label: 'Background Jobs & Workers',
+			subtext: 'Inspect running/recent background jobs and delegated subagents',
 			shortcut: shortcuts.ompBackgroundJobs,
 			action: () => {
 				setQuickActionOpen(false);
@@ -56,7 +56,7 @@ export function buildOmpWorkbenchCommands({
 		},
 		{
 			id: 'omp-workbench-tree',
-			label: 'OMP Session Tree',
+			label: 'Session Tree',
 			subtext: 'Inspect branches, switch to an earlier node, or fork in place (/tree)',
 			shortcut: shortcuts.ompSessionTree,
 			action: () => {

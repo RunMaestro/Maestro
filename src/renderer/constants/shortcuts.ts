@@ -339,17 +339,17 @@ export const DEFAULT_SHORTCUTS = {
 	},
 	ompBackgroundJobs: {
 		id: 'ompBackgroundJobs',
-		label: 'OMP Background Jobs & Workers',
+		label: 'Background Jobs & Workers',
 		keys: ['Alt', 'Meta', 'Shift', 'j'],
 	},
 	ompStackSwitcher: {
 		id: 'ompStackSwitcher',
-		label: 'OMP Model Roles & Agents',
+		label: 'Roles, Modes & Agents',
 		keys: ['Alt', 'Meta', 'Shift', 'm'],
 	},
 	ompSessionTree: {
 		id: 'ompSessionTree',
-		label: 'OMP Session Tree',
+		label: 'Session Tree',
 		keys: ['Alt', 'Meta', 'Shift', 'b'],
 	},
 	newScratchpadThread: {
