@@ -6,11 +6,6 @@ import { getStatusColor } from '../../utils/theme';
 import { hasNoClaudeProviderSession } from '../SessionItem';
 import { SessionTooltipContent } from './SessionTooltipContent';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
-import {
-	sessionNeedsAttention,
-	outageIdsFromSignature,
-	type AttentionContext,
-} from '../../utils/sessionAttention';
 import { CornerDot } from '../ui/CornerDot';
 import { Spinner } from '../ui/Spinner';
 import { hasUnreadVisibleTab } from '../../utils/tabHelpers';
@@ -19,7 +14,7 @@ import { buildAgentInitials } from '../../../shared/agentInitials';
 import { readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { useAnchoredMenuPosition } from '../../hooks/ui/useAnchoredMenuPosition';
-import { isArchivedConversation, isStudioProjectThread } from '../../utils/studioThreads';
+import { isStudioProjectThread } from '../../utils/studioThreads';
 
 /**
  * How much of the status color the initials badge is filled with. The active
@@ -99,9 +94,7 @@ interface SkinnySidebarProps {
 	getFileCount: (sessionId: string) => number;
 	setActiveSessionId: (id: string) => void;
 	handleContextMenu: (e: React.MouseEvent, sessionId: string) => void;
-	showUnreadAgentsOnly: boolean;
-	/** Comma-joined signature of agents stuck auto-retrying an outage. */
-	stuckOutageSignature: string;
+	visibleSessions: Session[];
 	/** Draw each agent as a two-letter badge instead of a bare status dot. */
 	showInitials: boolean;
 }
@@ -118,27 +111,12 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 	getFileCount,
 	setActiveSessionId,
 	handleContextMenu,
-	showUnreadAgentsOnly,
-	stuckOutageSignature,
+	visibleSessions,
 	showInitials,
 }: SkinnySidebarProps) {
 	const [hovered, setHovered] = useState<{ sessionId: string; anchor: HTMLElement } | null>(null);
 	const consultedSessionIds = useConsultedSessionIds();
 	const headlessCounts = useHeadlessActivityStore((s) => s.counts);
-	const attentionCtx: AttentionContext = {
-		headlessCounts,
-		batchSessionIds: new Set(activeBatchSessionIds),
-		stuckOutageIds: outageIdsFromSignature(stuckOutageSignature),
-	};
-	const activeRailSessions = useMemo(
-		() => sortedSessions.filter((s) => !isArchivedConversation(s)),
-		[sortedSessions]
-	);
-	const visibleSessions = showUnreadAgentsOnly
-		? activeRailSessions.filter(
-				(s) => s.id === activeSessionId || sessionNeedsAttention(s, attentionCtx)
-			)
-		: activeRailSessions;
 	const firstAgent = projectThreads
 		? visibleSessions.findIndex((s) => !s.parentSessionId && !isStudioProjectThread(s))
 		: -1;

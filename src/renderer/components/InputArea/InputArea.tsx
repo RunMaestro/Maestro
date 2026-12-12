@@ -498,7 +498,11 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		[voice.voiceSupported, voice.isListening, handleToggleVoiceInput]
 	);
 
-	const phoneHandleBusy = thinkingItems.length > 0 || !!autoRunState?.isRunning;
+	const phoneHandleBusy = studio
+		? !isShellInput &&
+			!isAiCommandDraft &&
+			(activeTab?.state === 'busy' || (!!autoRunState?.isRunning && !tabReadOnlyMode))
+		: thinkingItems.length > 0 || !!autoRunState?.isRunning;
 	// Chips are an AI draft, like staged images (which read empty in terminal mode).
 	const phoneHandleHasDraft =
 		inputValue.trim().length > 0 ||
@@ -510,6 +514,15 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	// images), Send returns beside it, so typing ahead never stops the agent.
 	const sendStop = studio && !isTerminalMode && activeTab?.state === 'busy';
 	const sendVisible = !sendStop || phoneHandleHasDraft;
+	// Command mode and local slash commands can run immediately during a turn.
+	const queueMessage = sendStop && commandMode === 'off' && !inputValue.trimStart().startsWith('/');
+	const sendTitle = isShellInput
+		? 'Run command (Enter)'
+		: isAiCommandDraft
+			? 'Generate command'
+			: queueMessage
+				? 'Queue a message'
+				: 'Send message';
 
 	const sendMenu = useAiSendMenu(theme, isTerminalMode, processInput);
 
@@ -621,6 +634,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 			hasDraft={phoneHandleHasDraft}
 			warningBorder={showQueueingBorder}
 			sendStop={sendStop}
+			queueMessage={queueMessage}
 			onInterrupt={
 				sendStop ? () => void interruptTurnFromUI(session.id, activeTab.id) : handleInterrupt
 			}
@@ -638,15 +652,15 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 							sourceSessionId={session.id}
 							sourceTabId={getActiveTab(session)?.id}
 							onSessionClick={onSessionClick}
-							// A message that LEADS with a mention is answered only by the consulted
-							// agents, so this agent never goes busy and the thinking pill (the usual
-							// home of Stop) never appears - leaving the user with nothing to press
-							// while other agents work on their behalf. Carry Stop here in exactly
-							// that case, and stay out of the way when the thinking pill is already
-							// offering it: both buttons run the same agent-level interrupt, so two
-							// of them on screen is just a second copy of one control.
+							// An unrelated running turn does not cover a mention-only consult.
 							onInterrupt={
-								thinkingItems.length > 0 || autoRunState?.isRunning ? undefined : handleInterrupt
+								studio
+									? sendStop || !activeTab
+										? undefined
+										: () => void interruptTurnFromUI(session.id, activeTab.id)
+									: thinkingItems.length > 0 || autoRunState?.isRunning
+										? undefined
+										: handleInterrupt
 							}
 						/>
 					)}
@@ -924,7 +938,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 			showFlashNotification={showFlashNotification}
 			toolbarProps={toolbarProps}
 			onSend={processInput}
-			columnSendTitle={isTerminalMode ? 'Run command (Enter)' : 'Send message'}
+			sendTitle={sendTitle}
 			sendMenu={sendMenu}
 		/>
 	);

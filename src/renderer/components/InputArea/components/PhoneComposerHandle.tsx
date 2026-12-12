@@ -15,7 +15,6 @@ import { useSwipeGestures } from '../../../hooks/utils/useSwipeGestures';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { selectActiveSession, useSessionStore } from '../../../stores/sessionStore';
 import { useGroupChatStore } from '../../../stores/groupChatStore';
-import { useComposerInputStore } from '../../../stores/composerInputStore';
 import { selectRunningWorkCount, useOmpWorkbenchStore } from '../../../stores/ompWorkbenchStore';
 import { getActiveTab } from '../../../utils/tabHelpers';
 
@@ -28,6 +27,7 @@ export interface PhoneComposerHandleProps {
 	busy?: boolean;
 	/** Unsent text or staged images are waiting behind the fold. */
 	hasDraft?: boolean;
+	draftText?: string;
 }
 
 export function PhoneComposerHandle({
@@ -36,6 +36,7 @@ export function PhoneComposerHandle({
 	onToggle,
 	busy = false,
 	hasDraft = false,
+	draftText = '',
 }: PhoneComposerHandleProps) {
 	// Swipe in the direction the composer would move: up to reveal, down to fold.
 	const swipe = useSwipeGestures({
@@ -51,13 +52,6 @@ export function PhoneComposerHandle({
 			: null
 	);
 	const activeTab = activeSession ? getActiveTab(activeSession) : null;
-	const draftText = useComposerInputStore((s) =>
-		collapsed && hasDraft
-			? activeSession?.inputMode === 'terminal'
-				? s.terminalValue
-				: s.aiValue
-			: ''
-	);
 	const runningCount = useOmpWorkbenchStore((s) =>
 		collapsed && studio && ompWorkbenchEnabled ? selectRunningWorkCount(s) : 0
 	);

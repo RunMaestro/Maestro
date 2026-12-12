@@ -865,17 +865,18 @@ function SessionListInner(props: SessionListProps) {
 	const { isXs, isPhone } = useViewportBreakpoint();
 	const ignoreNextBlurRef = useRef(false);
 	// Scrollable list viewport - used to keep the keyboard-selected row in view.
-	const listScrollRef = useRef<HTMLDivElement>(null);
+	const listScrollRef = useRef<HTMLDivElement | null>(null);
 	// Keep the selection clear of the footer on restore, resize and filter exit.
+	const filteringSessions = sessionFilterOpen || !!deferredSessionFilter;
 	const revealActive = useRevealActiveItem<HTMLDivElement>(
-		sessionFilterOpen || deferredSessionFilter ? null : activeSessionId
+		filteringSessions ? null : activeSessionId
 	);
 	const setListViewport = useCallback(
 		(element: HTMLDivElement | null) => {
 			listScrollRef.current = element;
-			if (studio && !isPhone) revealActive(element);
+			revealActive(studio && !isPhone && !filteringSessions ? element : null);
 		},
-		[studio, isPhone, revealActive]
+		[studio, isPhone, filteringSessions, revealActive]
 	);
 	const sessionFilterInputRef = useRef<HTMLInputElement>(null);
 
@@ -1277,6 +1278,19 @@ function SessionListInner(props: SessionListProps) {
 		showUnreadAgentsOnly,
 		worktreeChildrenFor,
 	]);
+	const visibleRailSessions = useMemo(
+		() =>
+			leftSidebarOpen
+				? []
+				: railSessions.filter(
+						(s) =>
+							!isArchivedConversation(s) &&
+							(!showUnreadAgentsOnly ||
+								s.id === activeSessionId ||
+								sessionNeedsAttention(s, attentionCtx))
+					),
+		[leftSidebarOpen, railSessions, showUnreadAgentsOnly, activeSessionId, attentionCtx]
+	);
 
 	const groupSectionLayouts = useMemo(
 		() =>
@@ -1350,7 +1364,14 @@ function SessionListInner(props: SessionListProps) {
 	}, []);
 
 	const navigationSections = useMemo(() => {
-		if (!leftSidebarOpen) return null;
+		if (!leftSidebarOpen)
+			return [
+				{
+					id: 'rail',
+					rows: visibleRailSessions.map(({ id }) => ({ type: 'session' as const, id, navKey: '' })),
+					collapsed: false,
+				},
+			];
 		const sections: SidebarNavigationSection[] = [];
 		const drawnWorktreeChildren = (parent: Session) =>
 			onToggleWorktreeExpanded && sidebarWorktreesExpanded(parent, showUnreadAgentsOnly)
@@ -1400,7 +1421,7 @@ function SessionListInner(props: SessionListProps) {
 				isPinnedSectionCollapsed(bookmarksCollapsed, studio)
 			);
 		}
-		if (renderStudioThreadsSection && visibleStudioThreads.length > 0) {
+		if (renderStudioThreadsSection) {
 			addAgentSection('studioThreads', { variant: 'flat', sessions: visibleStudioThreads });
 		}
 		for (const { group, parent, collapsed, sessions } of virtualGroupSectionLayouts) {
@@ -1450,6 +1471,7 @@ function SessionListInner(props: SessionListProps) {
 		return sections;
 	}, [
 		leftSidebarOpen,
+		visibleRailSessions,
 		studio,
 		pianolaRowDrawn,
 		pianolaSession,
@@ -2288,6 +2310,7 @@ function SessionListInner(props: SessionListProps) {
 						<StudioProjectThreadsSection
 							theme={theme}
 							conversations={studioConversationSessions}
+							getWorktreeChildren={getWorktreeChildren}
 							worktreeChildrenFor={worktreeChildrenFor}
 							renderWorktreeChildren={renderWorktreeChildren}
 							onToggleWorktreeExpanded={onToggleWorktreeExpanded}
@@ -3071,8 +3094,7 @@ function SessionListInner(props: SessionListProps) {
 					getFileCount={getFileCount}
 					setActiveSessionId={setActiveSessionId}
 					handleContextMenu={handleContextMenu}
-					showUnreadAgentsOnly={showUnreadAgentsOnly}
-					stuckOutageSignature={stuckOutageSignature}
+					visibleSessions={visibleRailSessions}
 					showInitials={showLeftPanelCollapsedInitials}
 				/>
 			)}

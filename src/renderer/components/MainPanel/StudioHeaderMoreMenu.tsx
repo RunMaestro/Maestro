@@ -132,14 +132,7 @@ export const StudioHeaderMoreMenu = memo(function StudioHeaderMoreMenu({
 							>
 								<Icon className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.textDim }} />
 								<span className="flex-1 whitespace-nowrap">{label}</span>
-								{hint && (
-									<span
-										className="text-2xs whitespace-nowrap"
-										style={{ color: theme.colors.textDim }}
-									>
-										{hint}
-									</span>
-								)}
+								{hint && <ShortcutKeys theme={theme} keys={hint} />}
 							</button>
 						))}
 					</AnchoredMenuPopover>

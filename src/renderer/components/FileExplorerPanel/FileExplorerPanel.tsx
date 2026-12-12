@@ -858,7 +858,21 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 							onCollapse={() => setTruncationCollapsed(true)}
 						/>
 					)}
+					{session.fileTreeLoadStopped && !session.fileTreeLoading && (
+						<div role="status" className="flex items-center justify-center gap-2 py-3 text-sm">
+							File scan stopped
+							<button
+								type="button"
+								onClick={handleRefresh}
+								disabled={isRefreshing}
+								style={{ color: theme.colors.accent }}
+							>
+								Refresh
+							</button>
+						</div>
+					)}
 					{!session.fileTreeLoading &&
+						!session.fileTreeLoadStopped &&
 						(!session.fileTree || session.fileTree.length === 0) &&
 						!fileTreeFilter && (
 							<div

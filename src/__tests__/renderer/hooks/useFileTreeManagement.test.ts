@@ -1307,6 +1307,39 @@ describe('useFileTreeManagement', () => {
 		expect(state.getSessions()[0].fileTreeStats).toBeUndefined();
 	});
 
+	it('rescans a stopped partial tree on revisit even when totals arrived first', async () => {
+		const full = asResult([{ name: 'complete.txt', type: 'file' }]);
+		const pending = Promise.withResolvers<typeof full>();
+		vi.mocked(loadFileTree).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(full);
+		const state = createSessionsState([createMockSession({ fileTree: [] })]);
+		const { result, rerender } = renderHook(
+			(open: boolean) =>
+				useFileTreeManagement(
+					createDeps(state, {
+						activeSession: open ? state.getSessions()[0] : null,
+						activeSessionId: open ? state.getSessions()[0].id : null,
+					})
+				),
+			{ initialProps: true }
+		);
+		await waitFor(() => expect(state.getSessions()[0].fileTreeLoading).toBe(true));
+		state.setSessions(([session]) => [
+			{
+				...session,
+				fileTree: [{ name: 'partial', type: 'folder' }],
+				fileTreeStats: { fileCount: 1, folderCount: 1, totalSize: 5 },
+			},
+		]);
+		act(() => result.current.cancelFileTreeLoad(state.getSessions()[0].id));
+		rerender(true);
+		expect(state.getSessions()[0].fileTreeLoadStopped).toBe(true);
+		rerender(false);
+		rerender(true);
+		await waitFor(() => expect(state.getSessions()[0].fileTree).toEqual(full.tree));
+		expect(state.getSessions()[0].fileTreeLoadStopped).toBeUndefined();
+		pending.resolve(asResult([]));
+	});
+
 	it('cancels an unfinished tree load when the active session changes (web-desktop)', async () => {
 		asWebDesktop();
 		let resolveFirst: (value: ReturnType<typeof asResult>) => void = () => {};

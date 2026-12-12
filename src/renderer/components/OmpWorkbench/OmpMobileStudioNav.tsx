@@ -135,9 +135,7 @@ export const OmpMobileStudioNav = memo(function OmpMobileStudioNav({
 
 					<button
 						type="button"
-						onClick={() =>
-							runTool(() => useOmpWorkbenchStore.getState().setBgJobsOpen(true, 'jobs'))
-						}
+						onClick={() => runTool(() => useOmpWorkbenchStore.getState().setBgJobsOpen(true))}
 						className="w-full min-h-[50px] px-3 py-2 rounded-xl flex items-center gap-3 text-left active:bg-[var(--studio-active,var(--bg-hover-wash))] transition-colors"
 						style={{ color: theme.colors.textMain }}
 					>

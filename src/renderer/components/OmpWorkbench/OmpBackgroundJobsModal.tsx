@@ -4,7 +4,7 @@ import type { Theme } from '../../types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { Modal } from '../ui/Modal';
 import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { formatElapsedTimeColon } from '../../../shared/formatters';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
@@ -30,7 +30,8 @@ export function OmpBackgroundJobsModal({
 	activeSessionId,
 	onClose,
 }: OmpBackgroundJobsModalProps) {
-	const isPhone = usePhoneLayout();
+	const studio = useSettingsStore(selectStudioEnabled);
+	const isPhone = usePhoneLayout() && studio;
 	const sessions = useOmpWorkbenchStore((s) => s.sessions);
 	const bgJobsInitialTab = useOmpWorkbenchStore((s) => s.bgJobsInitialTab);
 	const hydrate = useOmpWorkbenchStore((s) => s.hydrate);

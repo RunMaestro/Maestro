@@ -670,6 +670,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 									className="flex items-center gap-1.5 text-xs px-2 py-0.5 rounded-full border min-w-0 cursor-pointer outline-none border-orange-500/30 text-orange-500 bg-orange-500/10 hover:bg-orange-500/20"
 									onClick={handleGitPillClick}
 									title={gitInfo?.branch || undefined}
+									aria-label={gitInfo?.branch ? `Git menu: ${gitInfo.branch}` : 'Git menu'}
 									aria-haspopup="menu"
 									aria-expanded={gitMenuOpen}
 								>

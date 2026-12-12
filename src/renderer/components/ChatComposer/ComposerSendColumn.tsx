@@ -37,6 +37,7 @@ export interface ComposerSendColumnProps {
 	sendMenu?: ComposerSendMenu;
 	/** Studio: while the active tab works, draw Stop in the composer corner. */
 	sendStop?: boolean;
+	queueMessage?: boolean;
 	/** Whether Send draws beside Stop (or alone). Defaults to true. */
 	sendVisible?: boolean;
 	/** Stops the active tab's turn; `sendStop` only draws when this is set. */
@@ -53,6 +54,7 @@ export const ComposerSendColumn = memo(function ComposerSendColumn({
 	sendTone = 'accent',
 	sendMenu,
 	sendStop = false,
+	queueMessage = false,
 	sendVisible = true,
 	onInterrupt,
 	className,
@@ -144,11 +146,11 @@ export const ComposerSendColumn = memo(function ComposerSendColumn({
 								: theme.colors.accent,
 						color: sendDisabled ? theme.colors.textDim : theme.colors.accentForeground,
 					}}
-					title={showStop ? 'Queue a message' : sendTitle}
+					title={sendTitle}
 					aria-haspopup={menuAvailable ? 'menu' : undefined}
 					aria-expanded={menuAvailable ? sendMenuOpen : undefined}
 				>
-					{showStop ? 'Queue' : <ArrowUp className="w-4 h-4" />}
+					{queueMessage ? 'Queue' : <ArrowUp className="w-4 h-4" />}
 				</button>
 			)}
 			{sendMenuOpen && sendMenu?.render(sendBtnRef, () => setSendMenuOpen(false))}

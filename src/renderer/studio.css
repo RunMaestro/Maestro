@@ -47,6 +47,10 @@ html[data-studio] {
 	--studio-shadow: 0 3px 12px rgb(0 0 0 / 12%);
 }
 
+html[data-studio][data-chat-font] {
+	--studio-reading: var(--maestro-font-chat);
+}
+
 @media (min-width: 2000px) {
 	html[data-studio] {
 		--studio-measure: max(50rem, 800px);

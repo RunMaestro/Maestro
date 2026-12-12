@@ -162,15 +162,18 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	}, [effortMenuOpen]);
 
 	const allModelOptions = useMemo(() => {
-		// An explicit custom ID is valid even if discovery did not list it.
-		const options = availableModels.includes('') ? availableModels : ['', ...availableModels];
-		return currentModel && !options.includes(currentModel) ? [currentModel, ...options] : options;
-	}, [availableModels, currentModel]);
+		return availableModels.includes('') ? availableModels : ['', ...availableModels];
+	}, [availableModels]);
 	const filteredModels = useMemo(() => {
 		const q = typedModel.trim().toLowerCase();
-		if (!q) return allModelOptions;
+		// A saved custom ID belongs in the initial list, not in discovery's
+		// implicit substring matches when the user enters a different ID.
+		if (!q)
+			return currentModel && !allModelOptions.includes(currentModel)
+				? [currentModel, ...allModelOptions]
+				: allModelOptions;
 		return allModelOptions.filter((m) => (m || '(default)').toLowerCase().includes(q));
-	}, [allModelOptions, typedModel]);
+	}, [allModelOptions, currentModel, typedModel]);
 	const MODEL_ROW_CAP = 60;
 	const displayedModels = useMemo(() => {
 		if (filteredModels.length <= MODEL_ROW_CAP) return filteredModels;

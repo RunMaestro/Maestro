@@ -21,6 +21,7 @@ import { revealActiveProps } from '../../hooks/ui/useRevealActiveItem';
 import { pickDirectory } from '../../services/pathPicker';
 import {
 	archiveConversation,
+	archiveConversationBlocker,
 	createQuickConversation,
 	promoteConversationToAgent,
 	unarchiveConversation,
@@ -41,6 +42,7 @@ import { requestPrefetchSession } from '../../services/webTranscriptCache';
 interface StudioProjectThreadsSectionProps {
 	theme: Theme;
 	conversations: Session[];
+	getWorktreeChildren: (parentId: string) => Session[];
 	worktreeChildrenFor: (thread: Session) => Session[];
 	renderWorktreeChildren: (thread: Session, children: Session[]) => React.ReactNode;
 	onToggleWorktreeExpanded?: (sessionId: string) => void;
@@ -75,6 +77,7 @@ function focusComposerTextarea() {
 export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSection({
 	theme,
 	conversations,
+	getWorktreeChildren,
 	worktreeChildrenFor,
 	renderWorktreeChildren,
 	onToggleWorktreeExpanded,
@@ -334,6 +337,10 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 											const isWaiting = thread.state === 'waiting_input';
 											const lastActivity = getSessionActivityTimestamp(thread);
 											const branches = worktreeChildrenFor(thread);
+											const archiveBlocker = archiveConversationBlocker(
+												thread,
+												getWorktreeChildren(thread.id)
+											);
 											const expanded = sidebarWorktreesExpanded(thread, showUnreadAgentsOnly);
 
 											return (
@@ -453,9 +460,10 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 																	if (onArchiveSession) onArchiveSession(thread.id);
 																	else void archiveConversation(thread.id);
 																}}
-																title="Archive thread"
+																disabled={!!archiveBlocker}
+																title={archiveBlocker ?? 'Archive thread'}
 																aria-label={`Archive thread ${thread.name}`}
-																className="rounded transition-colors"
+																className="rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
 																style={{ color: theme.colors.textDim }}
 															>
 																<Archive size={14} />

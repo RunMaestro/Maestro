@@ -772,6 +772,12 @@ function ThinkingStatusPillInner({
 	const hasMultiple = extraCount > 0;
 	const mobileStudio = phone && studio;
 	const showRunList = hasMultiple || desktopStudio;
+	const turnsByAgent = studio && showRunList && isExpanded ? new Map<string, number>() : null;
+	if (turnsByAgent) {
+		for (const { session } of thinkingItems) {
+			turnsByAgent.set(session.id, (turnsByAgent.get(session.id) ?? 0) + 1);
+		}
+	}
 
 	const { session: primarySession, tab: primaryTab } = primaryItem;
 	// Studio desktop filters out the current tab. Its Stop belongs to the
@@ -1069,9 +1075,7 @@ function ThinkingStatusPillInner({
 										!namedSessions?.[
 											item.tab?.agentSessionId || item.session.agentSessionId || ''
 										] &&
-										!thinkingItems.some(
-											(other) => other !== item && other.session.id === item.session.id
-										)
+										turnsByAgent?.get(item.session.id) === 1
 									}
 									onSessionClick={onSessionClick}
 								/>

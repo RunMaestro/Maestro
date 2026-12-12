@@ -18,7 +18,7 @@ import {
 import { getBrowserTabLabel } from '../../utils/browserTabPersistence';
 import { getTerminalTabDisplayName } from '../../utils/terminalTabHelpers';
 import { updateSessionWith } from '../../stores/sessionStore';
-import { promotePaneToStandalone } from '../../utils/panelLayout';
+import { collectLeafTabRefs, promotePaneToStandalone } from '../../utils/panelLayout';
 import {
 	writeTabTilePayload,
 	readTabTilePayload,
@@ -719,11 +719,8 @@ function TabBarInner({
 		[displayedUnifiedTabs, displayedTabs]
 	);
 
-	// Studio: re-measure on scroll, on any strip or chip resize, and when the tab
-	// list changes. A docked Git Diff pane narrows the strip without resizing the
-	// window, so only a ResizeObserver sees it; the same width change re-reveals
-	// the active tab so it is never left clipped. A chip resize alone (a rename)
-	// does not, so it never yanks the strip away from where the user scrolled.
+	// Resizing the strip always reveals the selection. A chip resize should only
+	// restore a previously visible selection, not undo a deliberate scroll.
 	const stripWidthRef = useRef<number | null>(null);
 	const measureFrameRef = useRef(0);
 	const scheduleMeasure = useCallback(() => {
@@ -778,7 +775,10 @@ function TabBarInner({
 				container.style.setProperty('--studio-packed-width', `${chipWidth}px`);
 			}
 			setIsOverflowing(container.scrollWidth > width);
-			if (stripWidthRef.current !== width) {
+			if (
+				stripWidthRef.current !== width ||
+				(selected && !selected.hasAttribute('data-studio-clipped'))
+			) {
 				stripWidthRef.current = width;
 				revealTab(activeChipId);
 			}
@@ -841,7 +841,14 @@ function TabBarInner({
 							{
 								id,
 								label: labelOf(unifiedTab),
-								unread: unifiedTab.type === 'ai' && !!unifiedTab.data.hasUnread,
+								unread:
+									unifiedTab.type === 'group'
+										? collectLeafTabRefs(unifiedTab.data.layout).some(
+												(ref) =>
+													ref.type === 'ai' &&
+													tabs.some((tab) => tab.id === ref.id && tab.hasUnread)
+											)
+										: unifiedTab.type === 'ai' && !!unifiedTab.data.hasUnread,
 							},
 						]
 					: [];
@@ -856,6 +863,7 @@ function TabBarInner({
 		hiddenTabIds,
 		displayedUnifiedTabs,
 		displayedTabs,
+		tabs,
 		sessionAgentSessionId,
 		fileTabDisplayNames,
 		terminalIndexById,

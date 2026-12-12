@@ -208,7 +208,7 @@ export const OmpStudioHeaderIndicators = React.memo(function OmpStudioHeaderIndi
 				<button
 					type="button"
 					data-studio-jobs
-					onClick={() => setBgJobsOpen(true, 'jobs')}
+					onClick={() => setBgJobsOpen(true)}
 					className="inline-flex items-center justify-center gap-1.5 rounded-md hover:bg-[var(--studio-hover)]"
 					aria-label={`Background jobs and workers: ${runningCount} running`}
 					title={`Background jobs and workers across all agents: ${runningCount} running${bgJobsHint}`}

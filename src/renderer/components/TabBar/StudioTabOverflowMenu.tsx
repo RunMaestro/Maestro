@@ -92,6 +92,9 @@ export const StudioTabOverflowMenu = memo(function StudioTabOverflowMenu({
 								onSelect(item.id);
 							}}
 						>
+							{item.unread && (
+								<span data-tab-unread className="mr-2 shrink-0 rounded-full" aria-label="Unread" />
+							)}
 							<span className="truncate">{item.label}</span>
 						</button>
 					))}

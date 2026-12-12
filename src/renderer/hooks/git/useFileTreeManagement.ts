@@ -83,6 +83,7 @@ function fileTreeActiveSessionEquality(a: Session | null, b: Session | null): bo
 		a.fileTree === b.fileTree &&
 		a.fileTreeStats === b.fileTreeStats &&
 		a.fileTreeLoading === b.fileTreeLoading &&
+		a.fileTreeLoadStopped === b.fileTreeLoadStopped &&
 		a.fileTreeError === b.fileTreeError &&
 		a.fileTreeRetryAt === b.fileTreeRetryAt &&
 		a.fileTreeTruncated === b.fileTreeTruncated &&
@@ -331,6 +332,7 @@ export function useFileTreeManagement(
 			!inFlightRefreshes.current.has(session.id) &&
 			session.fileTreeLoadedCap === undefined &&
 			(failedInitialLoads.current.has(session.id) ||
+				session.fileTreeLoadStopped ||
 				(!session.fileTree?.length && session.fileTreeStats === undefined))
 		);
 	}, []);
@@ -533,6 +535,7 @@ export function useFileTreeManagement(
 						? {
 								...s,
 								fileTreeLoading: false,
+								fileTreeLoadStopped: true,
 								fileTreeLoadingProgress: undefined,
 							}
 						: s
@@ -550,9 +553,9 @@ export function useFileTreeManagement(
 	//
 	// Electron has no such choke point: readDir runs in main over per-call IPC
 	// and competes with nothing. Cancelling there would only throw away a walk
-	// the user is going to want. A cancelled load never sets `fileTreeStats`, so
-	// the auto-loader restarts it from the top on switch-back, and on a large
-	// repo that is a second scan for no gain. Switching agents is not a request
+	// the user is going to want. A cancelled initial load is incomplete even
+	// if totals or shallow rows already arrived. A switch back starts a new
+	// walk, which on a large repo would be a second scan for no gain.
 	// to stop loading files.
 	//
 	// The manual cancel button stays available on both, in every mode (the
@@ -793,6 +796,7 @@ export function useFileTreeManagement(
 							...s,
 							fileTree: nextTree,
 							fileTreeError: undefined,
+							fileTreeLoadStopped: undefined,
 							fileTreeTruncated: loadResult.truncated,
 							fileTreeLoadedCap: maxEntriesForRefresh,
 							fileTreeMaestroTruncatedCap: maestroTruncatedCap,
@@ -972,6 +976,7 @@ export function useFileTreeManagement(
 								// doesn't force a full markdown re-parse of the transcript (#1180).
 								fileTree: treeUnchanged ? (s.fileTree ?? loadResult.tree) : loadResult.tree,
 								fileTreeError: undefined,
+								fileTreeLoadStopped: undefined,
 								fileTreeTruncated: loadResult.truncated,
 								fileTreeLoadedCap: maxEntriesForRefresh,
 								fileTreeMaestroTruncatedCap: loadResult.alwaysVisibleTruncatedOnly
@@ -1262,6 +1267,7 @@ export function useFileTreeManagement(
 										? ALWAYS_VISIBLE_MAX_ENTRIES
 										: undefined,
 									fileTreeError: undefined,
+									fileTreeLoadStopped: undefined,
 									fileTreeRetryAt: undefined,
 									fileTreeLoading: false,
 									fileTreeLoadingProgress: undefined,
