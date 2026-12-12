@@ -19,7 +19,8 @@
 
 import { useCallback, useState } from 'react';
 import type { LogEntry } from '../../types';
-import { useSessionStore, updateSessionWith } from '../../stores/sessionStore';
+import { getSessionById, updateAiTab } from '../../stores/sessionStore';
+import { getSessionDisplayName } from '../../utils/sessionHelpers';
 import { contextGroomingService, buildContextTransferPrompt } from '../../services/contextGroomer';
 import { extractTabContext } from '../../utils/contextExtractor';
 import { logger } from '../../utils/logger';
@@ -48,10 +49,6 @@ export interface UseSessionRecoveryResult {
 	recoveryError: string | null;
 }
 
-function getSessionDisplayName(name?: string, projectRoot?: string): string {
-	return name || projectRoot?.split('/').pop() || 'Unnamed Session';
-}
-
 function formatLogsAsConversation(logs: LogEntry[]): string {
 	return logs
 		.filter((log) => log.text && log.text.trim() && log.source !== 'system')
@@ -78,16 +75,12 @@ export function useSessionRecovery(deps: UseSessionRecoveryDeps): UseSessionReco
 			setRecoveryError(null);
 
 			try {
-				const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+				const session = getSessionById(sessionId);
 				if (!session) throw new Error('Session not found in store');
 				const tab = session.aiTabs.find((t) => t.id === tabId);
 				if (!tab) throw new Error('Tab not found in session');
 
-				const sourceContext = extractTabContext(
-					tab,
-					getSessionDisplayName(session.name, session.projectRoot),
-					session
-				);
+				const sourceContext = extractTabContext(tab, getSessionDisplayName(session), session);
 
 				let conversationText: string;
 				if (groomContext) {
@@ -129,10 +122,7 @@ ${conversationText}
 					: undefined;
 
 				if (pendingMergedContext) {
-					updateSessionWith(sessionId, (s) => ({
-						...s,
-						aiTabs: s.aiTabs.map((t) => (t.id === tabId ? { ...t, pendingMergedContext } : t)),
-					}));
+					updateAiTab(sessionId, tabId, (t) => ({ ...t, pendingMergedContext }));
 				}
 
 				// Defer one tick so the store update flushes before processInput reads it.

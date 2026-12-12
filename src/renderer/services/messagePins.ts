@@ -27,7 +27,12 @@ import type {
 	MessagePinCommandResult,
 	MessagePinSummary,
 } from '../../shared/messagePinCommands';
-import { updateAiTab, updateSessionWith, useSessionStore } from '../stores/sessionStore';
+import {
+	getSessionAiTab,
+	getSessionById,
+	updateAiTab,
+	updateSessionWith,
+} from '../stores/sessionStore';
 import { useUIStore } from '../stores/uiStore';
 import { resolveSessionProjectPath } from '../components/AgentSessionsBrowser/utils/sessionProjectPath';
 import { collapseAiResponseLogs } from '../components/TerminalOutput/utils/collapseAiResponseLogs';
@@ -70,12 +75,6 @@ export function persistTabPins(session: Session, tab: AITab): void {
 		});
 }
 
-function findTab(sessionId: string, tabId: string): { session: Session; tab: AITab } | null {
-	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
-	const tab = session?.aiTabs.find((t) => t.id === tabId);
-	return session && tab ? { session, tab } : null;
-}
-
 /**
  * Apply `change` to a tab's pins, write the tab, and mirror it. Returns the
  * new pins, or null when the tab is gone or nothing changed.
@@ -85,18 +84,19 @@ function commitPins(
 	tabId: string,
 	change: (pins: MessagePin[], tab: AITab) => MessagePin[]
 ): MessagePin[] | null {
-	const found = findTab(sessionId, tabId);
-	if (!found) return null;
-	const current = found.tab.pinnedMessages ?? [];
-	const next = change(current, found.tab);
+	const tab = getSessionAiTab(sessionId, tabId);
+	if (!tab) return null;
+	const current = tab.pinnedMessages ?? [];
+	const next = change(current, tab);
 	if (next === current) return null;
-	updateAiTab(sessionId, tabId, (tab) => {
-		if (next.length > 0) return { ...tab, pinnedMessages: next };
-		const { pinnedMessages: _cleared, ...rest } = tab;
+	updateAiTab(sessionId, tabId, (t) => {
+		if (next.length > 0) return { ...t, pinnedMessages: next };
+		const { pinnedMessages: _cleared, ...rest } = t;
 		return rest;
 	});
-	const after = findTab(sessionId, tabId);
-	if (after) persistTabPins(after.session, after.tab);
+	const updatedSession = getSessionById(sessionId);
+	const updatedTab = updatedSession?.aiTabs.find((t) => t.id === tabId);
+	if (updatedSession && updatedTab) persistTabPins(updatedSession, updatedTab);
 	// The panel has nothing to show once the last pin goes.
 	if (next.length === 0 && useUIStore.getState().messagePinsTabId === tabId) {
 		useUIStore.getState().setMessagePinsTabId(null);
@@ -226,11 +226,10 @@ export function runRemoteMessagePinCommand(
 	deps: MessagePinCommandDeps = {}
 ): MessagePinCommandResult {
 	const { sessionId, tabId } = request;
-	const found = findTab(sessionId, tabId);
-	if (!found) return { success: false, error: `AI tab not found: ${tabId}` };
-	const { tab } = found;
+	const tab = getSessionAiTab(sessionId, tabId);
+	if (!tab) return { success: false, error: `AI tab not found: ${tabId}` };
 	const summaries = () => {
-		const latest = findTab(sessionId, tabId)?.tab;
+		const latest = getSessionAiTab(sessionId, tabId);
 		return latest ? summarizeTabPins(latest) : [];
 	};
 	const summaryFor = (pinId: string) => summaries().find((pin) => pin.id === pinId);
@@ -265,7 +264,7 @@ export function runRemoteMessagePinCommand(
 			}
 			toggleMessagePin(sessionId, tabId, picked.row);
 			const added = findPinForRow(
-				findTab(sessionId, tabId)?.tab.pinnedMessages ?? [],
+				getSessionAiTab(sessionId, tabId)?.pinnedMessages ?? [],
 				picked.row,
 				rows
 			);

@@ -17,44 +17,20 @@ import {
 	normalizeAdditionalDirectories,
 } from '../../../../shared/additionalDirectories';
 import { resolveHomeDir } from '../../../utils/homeDir';
+import { getPrompt, loadPromptIds } from '../../../services/promptCache';
 
-let cachedWizardSystemPrompt: string | null = null;
-let cachedWizardSystemContinuationPrompt: string | null = null;
-let wizardPromptsLoaded = false;
+const WIZARD_PROMPT_IDS = ['wizard-system', 'wizard-system-continuation'] as const;
 
 export async function loadWizardPrompts(force = false): Promise<void> {
-	if (wizardPromptsLoaded && !force) return;
-
-	const [systemResult, continuationResult] = await Promise.all([
-		window.maestro.prompts.get('wizard-system'),
-		window.maestro.prompts.get('wizard-system-continuation'),
-	]);
-
-	if (!systemResult.success) {
-		throw new Error(`Failed to load wizard-system prompt: ${systemResult.error}`);
-	}
-	if (!continuationResult.success) {
-		throw new Error(
-			`Failed to load wizard-system-continuation prompt: ${continuationResult.error}`
-		);
-	}
-	cachedWizardSystemPrompt = systemResult.content!;
-	cachedWizardSystemContinuationPrompt = continuationResult.content!;
-	wizardPromptsLoaded = true;
+	await loadPromptIds(WIZARD_PROMPT_IDS, force);
 }
 
 export function getWizardSystemPrompt(): string {
-	if (!wizardPromptsLoaded || cachedWizardSystemPrompt === null) {
-		return '';
-	}
-	return cachedWizardSystemPrompt;
+	return getPrompt('wizard-system');
 }
 
 export function getWizardSystemContinuationPrompt(): string {
-	if (!wizardPromptsLoaded || cachedWizardSystemContinuationPrompt === null) {
-		return '';
-	}
-	return cachedWizardSystemContinuationPrompt;
+	return getPrompt('wizard-system-continuation');
 }
 
 /**

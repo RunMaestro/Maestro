@@ -7,8 +7,6 @@ import type {
 	Group,
 	GroupChat,
 	Shortcut,
-	RightPanelTab,
-	SettingsTab,
 	BatchRunConfig,
 	SnoozeContent,
 	ThinkingMode,
@@ -20,8 +18,14 @@ import type { MainPanelHandle } from '../MainPanel/types';
 import type { WizardStep } from '../Wizard/WizardContext';
 import type { FlatFileItem } from '../FileSearchModal';
 
-// Modal store (for reading per-modal data passed by callers)
-import { useModalStore, selectModalData, selectModalOpen } from '../../stores/modalStore';
+// Modal & UI stores (for reading per-modal data and canonical setters)
+import {
+	getModalActions,
+	useModalStore,
+	selectModalData,
+	selectModalOpen,
+} from '../../stores/modalStore';
+import { useUIStore } from '../../stores/uiStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { filterLiveAgents } from '../../../shared/agentVisibility';
 import type { GitLogModalData } from '../../stores/modalStore';
@@ -107,12 +111,45 @@ const GitLogViewer = lazy(() =>
 	import('../GitLogViewer').then((m) => ({ default: m.GitLogViewer }))
 );
 
+export type ActiveSessionCapability =
+	| 'supportsSessionStorage'
+	| 'supportsSlashCommands'
+	| 'supportsContextMerge'
+	| 'supportsThinkingDisplay'
+	| 'supportsProjectMemory';
+
+export type NamedSessionSelectHandler = (
+	agentSessionId: string,
+	projectPath: string,
+	sessionName: string,
+	starred?: boolean
+) => void;
+
+export type PromptOpenLightboxHandler = (
+	image: string,
+	contextImages?: string[],
+	source?: 'staged' | 'history'
+) => void;
+
+export type EditQueueItemHandler = (
+	sessionId: string,
+	itemId: string,
+	patch: QueuedItemEditPatch
+) => Promise<ModalSaveOutcome>;
+
+export interface AutoRunDocumentTreeNode {
+	name: string;
+	type: 'file' | 'folder';
+	path: string;
+	children?: unknown[];
+}
+
 /**
  * Props for the AppUtilityModals component
  *
- * NOTE: This is a large props interface because it wraps 10 different modals,
- * each with their own prop requirements. The complexity is intentional to
- * consolidate all utility modals in one place.
+ * NOTE: Canonical modal/UI store setters are read directly from `modalStore` and
+ * `uiStore` inside this component rather than prop-drilled through `App.tsx` and
+ * `AppModals.tsx`.
  */
 export interface AppUtilityModalsProps {
 	theme: Theme;
@@ -130,59 +167,30 @@ export interface AppUtilityModalsProps {
 	// QuickActionsModal
 	quickActionOpen: boolean;
 	quickActionInitialMode: 'main' | 'move-to-group' | 'agents';
-	setQuickActionOpen: (open: boolean) => void;
 	setActiveSessionId: (id: string) => void;
 	addNewSession: () => void;
-	setRenameInstanceValue: (value: string) => void;
-	setRenameInstanceModalOpen: (open: boolean) => void;
-	setRenameGroupId: (id: string) => void;
-	setRenameGroupValue: (value: string) => void;
-	setRenameGroupEmoji: (emoji: string) => void;
-	setRenameGroupIcon: (icon: string | undefined) => void;
-	setRenameGroupColor: (color: string | undefined) => void;
-	setRenameGroupModalOpen: (open: boolean) => void;
 	setCreateGroupModalOpen: (open: boolean) => void;
-	setLeftSidebarOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
-	setRightPanelOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
 	toggleInputMode: () => void;
 	deleteSession: (id: string) => void;
-	setSettingsModalOpen: (open: boolean) => void;
-	setSettingsTab: (tab: SettingsTab) => void;
-	setShortcutsHelpOpen: (open: boolean) => void;
-	setAboutModalOpen: (open: boolean) => void;
-	setFeedbackModalOpen: (open: boolean) => void;
-	setLogViewerOpen: (open: boolean) => void;
-	setProcessMonitorOpen: (open: boolean) => void;
-	setUsageDashboardOpen?: (open: boolean) => void;
-	setAgentRunDashboardOpen?: (open: boolean) => void;
-	setActiveRightTab: (tab: RightPanelTab) => void;
-	setAgentSessionsOpen: (open: boolean) => void;
-	setMemoryViewerOpen?: (open: boolean) => void;
-	setActiveAgentSessionId: (id: string | null) => void;
 	isAiMode: boolean;
-	onRenameTab: () => void;
-	onToggleReadOnlyMode: () => void;
-	onToggleTabShowThinking: () => void;
-	onToggleTabEnterToSend: () => void;
-	onOpenTabSwitcher: () => void;
+	onQuickActionsRenameTab: () => void;
+	onQuickActionsToggleReadOnlyMode: () => void;
+	onQuickActionsToggleTabShowThinking: () => void;
+	onQuickActionsToggleTabEnterToSend: () => void;
+	onQuickActionsOpenTabSwitcher: () => void;
 	// Bulk tab close operations
 	onCloseAllTabs?: () => void;
 	onCloseOtherTabs?: (pivotTabId?: string) => void;
 	onCloseTabsLeft?: (pivotTabId?: string) => void;
 	onCloseTabsRight?: (pivotTabId?: string) => void;
 	onCloseTabGroup?: (groupId: string) => void;
-	setPlaygroundOpen?: (open: boolean) => void;
-	onRefreshGitFileState: () => Promise<void>;
-	onDebugReleaseQueuedItem: () => void;
+	onQuickActionsRefreshGitFileState: () => Promise<void>;
+	onQuickActionsDebugReleaseQueuedItem: () => void;
 	markdownEditMode: boolean;
-	onToggleMarkdownEditMode: () => void;
-	setUpdateCheckModalOpen?: (open: boolean) => void;
+	onQuickActionsToggleMarkdownEditMode: () => void;
 	openWizard: () => void;
 	wizardGoToStep: (step: WizardStep) => void;
-	setDebugPackageModalOpen?: (open: boolean) => void;
-	setDebugApplicationStatsOpen?: (open: boolean) => void;
 	startTour: () => void;
-	setFuzzyFileSearchOpen: (open: boolean) => void;
 	onEditAgent: (session: Session) => void;
 	groupChats: GroupChat[];
 	onNewGroupChat: () => void;
@@ -190,14 +198,7 @@ export interface AppUtilityModalsProps {
 	onCloseGroupChat: () => void;
 	onDeleteGroupChat: (id: string) => void;
 	activeGroupChatId: string | null;
-	hasActiveSessionCapability: (
-		capability:
-			| 'supportsSessionStorage'
-			| 'supportsSlashCommands'
-			| 'supportsContextMerge'
-			| 'supportsThinkingDisplay'
-			| 'supportsProjectMemory'
-	) => boolean;
+	hasActiveSessionCapability: (capability: ActiveSessionCapability) => boolean;
 	onOpenMergeSession: () => void;
 	onOpenSendToAgent: () => void;
 	onQuickCreateWorktree: (session: Session) => void;
@@ -290,12 +291,7 @@ export interface AppUtilityModalsProps {
 	onSaveBatchPrompt: (prompt: string) => void;
 	showConfirmation: (message: string, onConfirm: () => void) => void;
 	autoRunDocumentList: string[];
-	autoRunDocumentTree?: Array<{
-		name: string;
-		type: 'file' | 'folder';
-		path: string;
-		children?: unknown[];
-	}>;
+	autoRunDocumentTree?: AutoRunDocumentTreeNode[];
 	getDocumentTaskCount: (filename: string) => Promise<number>;
 	onAutoRunRefresh: () => Promise<void>;
 	onOpenMarketplace?: () => void;
@@ -307,12 +303,7 @@ export interface AppUtilityModalsProps {
 	onFileTabSelect?: (tabId: string) => void;
 	onTerminalTabSelect?: (tabId: string) => void;
 	onBrowserTabSelect?: (tabId: string) => void;
-	onNamedSessionSelect: (
-		agentSessionId: string,
-		projectPath: string,
-		sessionName: string,
-		starred?: boolean
-	) => void;
+	onNamedSessionSelect: NamedSessionSelectHandler;
 	/** Whether colorblind-friendly colors should be used for extension badges */
 	colorBlindMode?: boolean;
 
@@ -337,11 +328,7 @@ export interface AppUtilityModalsProps {
 	promptComposerStagedImages: string[];
 	setPromptComposerStagedImages?: React.Dispatch<React.SetStateAction<string[]>>;
 	onPromptImageAttachBlocked?: () => void;
-	onPromptOpenLightbox: (
-		image: string,
-		contextImages?: string[],
-		source?: 'staged' | 'history'
-	) => void;
+	onPromptOpenLightbox: PromptOpenLightboxHandler;
 	promptTabSaveToHistory: boolean;
 	onPromptToggleTabSaveToHistory?: () => void;
 	promptTabReadOnlyMode: boolean;
@@ -361,11 +348,7 @@ export interface AppUtilityModalsProps {
 	onSwitchQueueSession: (sessionId: string, tabId?: string) => void;
 	onReorderQueueItems: (sessionId: string, fromIndex: number, toIndex: number) => void;
 	onTogglePauseQueueItem: (sessionId: string, itemId: string) => void;
-	onEditQueueItem: (
-		sessionId: string,
-		itemId: string,
-		patch: QueuedItemEditPatch
-	) => Promise<ModalSaveOutcome>;
+	onEditQueueItem: EditQueueItemHandler;
 	onForceSendQueueItem: (sessionId: string, itemId: string) => void;
 	onMergeQueueItem: (sessionId: string, itemId: string) => void;
 	// New tab creation (for QuickActionsModal)
@@ -411,59 +394,30 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	// QuickActionsModal
 	quickActionOpen,
 	quickActionInitialMode,
-	setQuickActionOpen,
 	setActiveSessionId,
 	addNewSession,
-	setRenameInstanceValue,
-	setRenameInstanceModalOpen,
-	setRenameGroupId,
-	setRenameGroupValue,
-	setRenameGroupEmoji,
-	setRenameGroupIcon,
-	setRenameGroupColor,
-	setRenameGroupModalOpen,
 	setCreateGroupModalOpen,
-	setLeftSidebarOpen,
-	setRightPanelOpen,
 	toggleInputMode,
 	deleteSession,
-	setSettingsModalOpen,
-	setSettingsTab,
-	setShortcutsHelpOpen,
-	setAboutModalOpen,
-	setFeedbackModalOpen,
-	setLogViewerOpen,
-	setProcessMonitorOpen,
-	setUsageDashboardOpen,
-	setAgentRunDashboardOpen,
-	setActiveRightTab,
-	setAgentSessionsOpen,
-	setMemoryViewerOpen,
-	setActiveAgentSessionId,
 	isAiMode,
-	onRenameTab,
-	onToggleReadOnlyMode,
-	onToggleTabShowThinking,
-	onToggleTabEnterToSend,
-	onOpenTabSwitcher,
+	onQuickActionsRenameTab,
+	onQuickActionsToggleReadOnlyMode,
+	onQuickActionsToggleTabShowThinking,
+	onQuickActionsToggleTabEnterToSend,
+	onQuickActionsOpenTabSwitcher,
 	// Bulk tab close operations
 	onCloseAllTabs,
 	onCloseOtherTabs,
 	onCloseTabsLeft,
 	onCloseTabsRight,
 	onCloseTabGroup,
-	setPlaygroundOpen,
-	onRefreshGitFileState,
-	onDebugReleaseQueuedItem,
+	onQuickActionsRefreshGitFileState,
+	onQuickActionsDebugReleaseQueuedItem,
 	markdownEditMode,
-	onToggleMarkdownEditMode,
-	setUpdateCheckModalOpen,
+	onQuickActionsToggleMarkdownEditMode,
 	openWizard,
 	wizardGoToStep,
-	setDebugPackageModalOpen,
-	setDebugApplicationStatsOpen,
 	startTour,
-	setFuzzyFileSearchOpen,
 	onEditAgent,
 	groupChats,
 	onNewGroupChat,
@@ -608,9 +562,14 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	onNavBack,
 	onNavForward,
 }: AppUtilityModalsProps) {
+	// Canonical store setters (stable references; avoids prop-drilling 27 setters through AppModals)
+	const modalActions = getModalActions();
+	const { setLeftSidebarOpen, setRightPanelOpen, setActiveRightTab } = useUIStore.getState();
+
 	// Live agents only: a dormant Pianola (flag off) is not offered as a prompt
 	// target and its queue is not browsed.
 	const pianolaEnabled = useSettingsStore((s) => s.encoreFeatures.pianola);
+	const usageStatsEnabled = useSettingsStore((s) => s.encoreFeatures.usageStats);
 	const liveSessions = useMemo(
 		() => filterLiveAgents(sessions, { pianola: pianolaEnabled }),
 		[sessions, pianolaEnabled]
@@ -741,59 +700,61 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 					setGroups={setGroups}
 					shortcuts={shortcuts}
 					initialMode={quickActionInitialMode}
-					setQuickActionOpen={setQuickActionOpen}
+					setQuickActionOpen={modalActions.setQuickActionOpen}
 					setActiveSessionId={setActiveSessionId}
 					addNewSession={addNewSession}
-					setRenameInstanceValue={setRenameInstanceValue}
-					setRenameInstanceModalOpen={setRenameInstanceModalOpen}
-					setRenameGroupId={setRenameGroupId}
-					setRenameGroupValue={setRenameGroupValue}
-					setRenameGroupEmoji={setRenameGroupEmoji}
-					setRenameGroupIcon={setRenameGroupIcon}
-					setRenameGroupColor={setRenameGroupColor}
-					setRenameGroupModalOpen={setRenameGroupModalOpen}
+					setRenameInstanceValue={modalActions.setRenameInstanceValue}
+					setRenameInstanceModalOpen={modalActions.setRenameInstanceModalOpen}
+					setRenameGroupId={modalActions.setRenameGroupId}
+					setRenameGroupValue={modalActions.setRenameGroupValue}
+					setRenameGroupEmoji={modalActions.setRenameGroupEmoji}
+					setRenameGroupIcon={modalActions.setRenameGroupIcon}
+					setRenameGroupColor={modalActions.setRenameGroupColor}
+					setRenameGroupModalOpen={modalActions.setRenameGroupModalOpen}
 					setCreateGroupModalOpen={setCreateGroupModalOpen}
 					setLeftSidebarOpen={setLeftSidebarOpen}
 					setRightPanelOpen={setRightPanelOpen}
 					toggleInputMode={toggleInputMode}
 					deleteSession={deleteSession}
-					setSettingsModalOpen={setSettingsModalOpen}
-					setSettingsTab={setSettingsTab}
-					setShortcutsHelpOpen={setShortcutsHelpOpen}
-					setAboutModalOpen={setAboutModalOpen}
-					setFeedbackModalOpen={setFeedbackModalOpen}
-					setLogViewerOpen={setLogViewerOpen}
-					setProcessMonitorOpen={setProcessMonitorOpen}
-					setUsageDashboardOpen={setUsageDashboardOpen}
-					setAgentRunDashboardOpen={setAgentRunDashboardOpen}
+					setSettingsModalOpen={modalActions.setSettingsModalOpen}
+					setSettingsTab={modalActions.setSettingsTab}
+					setShortcutsHelpOpen={modalActions.setShortcutsHelpOpen}
+					setAboutModalOpen={modalActions.setAboutModalOpen}
+					setFeedbackModalOpen={modalActions.setFeedbackModalOpen}
+					setLogViewerOpen={modalActions.setLogViewerOpen}
+					setProcessMonitorOpen={modalActions.setProcessMonitorOpen}
+					setUsageDashboardOpen={usageStatsEnabled ? modalActions.setUsageDashboardOpen : undefined}
+					setAgentRunDashboardOpen={
+						pianolaEnabled ? modalActions.setAgentRunDashboardOpen : undefined
+					}
 					setActiveRightTab={setActiveRightTab}
-					setAgentSessionsOpen={setAgentSessionsOpen}
-					setMemoryViewerOpen={setMemoryViewerOpen}
-					setActiveAgentSessionId={setActiveAgentSessionId}
+					setAgentSessionsOpen={modalActions.setAgentSessionsOpen}
+					setMemoryViewerOpen={modalActions.setMemoryViewerOpen}
+					setActiveAgentSessionId={modalActions.setActiveAgentSessionId}
 					isAiMode={isAiMode}
 					tabShortcuts={tabShortcuts}
-					onRenameTab={onRenameTab}
-					onToggleReadOnlyMode={onToggleReadOnlyMode}
-					onToggleTabShowThinking={onToggleTabShowThinking}
-					onToggleTabEnterToSend={onToggleTabEnterToSend}
-					onOpenTabSwitcher={onOpenTabSwitcher}
+					onRenameTab={onQuickActionsRenameTab}
+					onToggleReadOnlyMode={onQuickActionsToggleReadOnlyMode}
+					onToggleTabShowThinking={onQuickActionsToggleTabShowThinking}
+					onToggleTabEnterToSend={onQuickActionsToggleTabEnterToSend}
+					onOpenTabSwitcher={onQuickActionsOpenTabSwitcher}
 					onCloseAllTabs={onCloseAllTabs}
 					onCloseOtherTabs={onCloseOtherTabs}
 					onCloseTabsLeft={onCloseTabsLeft}
 					onCloseTabsRight={onCloseTabsRight}
 					onCloseTabGroup={onCloseTabGroup}
-					setPlaygroundOpen={setPlaygroundOpen}
-					onRefreshGitFileState={onRefreshGitFileState}
-					onDebugReleaseQueuedItem={onDebugReleaseQueuedItem}
+					setPlaygroundOpen={modalActions.setPlaygroundOpen}
+					onRefreshGitFileState={onQuickActionsRefreshGitFileState}
+					onDebugReleaseQueuedItem={onQuickActionsDebugReleaseQueuedItem}
 					markdownEditMode={markdownEditMode}
-					onToggleMarkdownEditMode={onToggleMarkdownEditMode}
-					setUpdateCheckModalOpen={setUpdateCheckModalOpen}
+					onToggleMarkdownEditMode={onQuickActionsToggleMarkdownEditMode}
+					setUpdateCheckModalOpen={modalActions.setUpdateCheckModalOpen}
 					openWizard={openWizard}
 					wizardGoToStep={wizardGoToStep}
-					setDebugPackageModalOpen={setDebugPackageModalOpen}
-					setDebugApplicationStatsOpen={setDebugApplicationStatsOpen}
+					setDebugPackageModalOpen={modalActions.setDebugPackageModalOpen}
+					setDebugApplicationStatsOpen={modalActions.setDebugApplicationStatsOpen}
 					startTour={startTour}
-					setFuzzyFileSearchOpen={setFuzzyFileSearchOpen}
+					setFuzzyFileSearchOpen={modalActions.setFuzzyFileSearchOpen}
 					onEditAgent={onEditAgent}
 					groupChats={groupChats}
 					onNewGroupChat={onNewGroupChat}

@@ -22,6 +22,7 @@ import { useLiveSessions } from '../../../../../hooks/session/useLiveSessions';
 import { useModalStore } from '../../../../../stores/modalStore';
 import { notifyToast } from '../../../../../stores/notificationStore';
 import { formatSize } from '../../../../../../shared/formatters';
+import { ipcErrorMessage } from '../../../../../../shared/serializeError';
 import { GIB } from '../../../../../../shared/computer-history/config';
 import type { RecorderState } from '../../../../../../shared/computer-history/status';
 import type { ComputerHistoryConfig } from '../../../../../../shared/computer-history/types';
@@ -42,10 +43,6 @@ const STATE_LABELS: Record<RecorderState, string> = {
 };
 
 const HOUR_MS = 60 * 60_000;
-
-function errorText(err: unknown): string {
-	return err instanceof Error ? err.message : String(err);
-}
 
 type BannerTone = 'ok' | 'warn' | 'error' | 'idle';
 
@@ -173,7 +170,7 @@ export function ComputerHistorySection({ theme }: ComputerHistorySectionProps) {
 			try {
 				return await action();
 			} catch (err) {
-				notifyToast({ color: 'red', title: failureTitle, message: errorText(err) });
+				notifyToast({ color: 'red', title: failureTitle, message: ipcErrorMessage(err) });
 				return null;
 			}
 		},

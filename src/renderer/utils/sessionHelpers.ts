@@ -419,3 +419,38 @@ export function buildSharedHistoryContext(
 		remoteCwd,
 	};
 }
+
+/**
+ * Canonical display name for a session: its explicit name, falling back to the
+ * last segment of `projectRoot`, then `'Unnamed Session'`.
+ */
+export function getSessionDisplayName(
+	session: Pick<Session, 'name' | 'projectRoot'> | null | undefined
+): string {
+	return session?.name || session?.projectRoot?.split('/').pop() || 'Unnamed Session';
+}
+
+export interface RecordAgentCreatedOptions {
+	isWorktree?: boolean;
+	projectPath?: string;
+}
+
+/**
+ * Record an agent creation event in the stats `session_lifecycle` table.
+ * Shared across creation paths (wizard, worktree, merge, send-to-agent).
+ */
+export function recordAgentCreated(
+	session: Pick<Session, 'id' | 'toolType' | 'cwd' | 'createdAt' | 'sessionSshRemoteConfig'> & {
+		projectRoot?: string;
+	},
+	opts?: RecordAgentCreatedOptions
+): void {
+	void window.maestro?.stats?.recordSessionCreated?.({
+		sessionId: session.id,
+		agentType: session.toolType,
+		projectPath: opts?.projectPath ?? session.projectRoot ?? session.cwd,
+		createdAt: session.createdAt || Date.now(),
+		isRemote: Boolean(session.sessionSshRemoteConfig?.enabled),
+		isWorktree: opts?.isWorktree ?? false,
+	});
+}

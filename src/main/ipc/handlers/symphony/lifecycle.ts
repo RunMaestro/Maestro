@@ -7,6 +7,7 @@ import { execFileNoThrow } from '../../../utils/execFile';
 import { getExpandedEnv } from '../../../agents/path-prober';
 import { resolveGhPath } from '../../../utils/cliDetection';
 import { captureException } from '../../../utils/sentry';
+import { formatCount } from '../../../../shared/formatters';
 import type {
 	ActiveContribution,
 	CompletedContribution,
@@ -79,9 +80,6 @@ async function postPRComment(
 				? `${minutes}m ${seconds}s`
 				: `${seconds}s`;
 
-	// Format token counts with commas
-	const formatNumber = (n: number) => n.toLocaleString('en-US');
-
 	// Build the comment body
 	const commentBody = `## Symphony Contribution Summary
 
@@ -90,9 +88,9 @@ This pull request was created using [Maestro Symphony](https://runmaestro.ai/sym
 ### Contribution Stats
 | Metric | Value |
 |--------|-------|
-| Input Tokens | ${formatNumber(stats.inputTokens)} |
-| Output Tokens | ${formatNumber(stats.outputTokens)} |
-| Total Tokens | ${formatNumber(stats.inputTokens + stats.outputTokens)} |
+| Input Tokens | ${formatCount(stats.inputTokens)} |
+| Output Tokens | ${formatCount(stats.outputTokens)} |
+| Total Tokens | ${formatCount(stats.inputTokens + stats.outputTokens)} |
 | Estimated Cost | $${stats.estimatedCost.toFixed(2)} |
 | Time Spent | ${timeStr} |
 | Documents Processed | ${stats.documentsProcessed} |

@@ -33,6 +33,78 @@ import { useSessionStore } from '../../stores/sessionStore';
 import type { CodexTransport } from '../../../shared/codexTransport';
 import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
 
+/** Shared callback signature for creating a new agent session. */
+export type CreateSessionHandler = (
+	agentId: string,
+	workingDir: string,
+	name: string,
+	nudgeMessage?: string,
+	newSessionMessage?: string,
+	customPath?: string,
+	customArgs?: string,
+	customEnvVars?: Record<string, string>,
+	customModel?: string,
+	customContextWindow?: number,
+	customProviderPath?: string,
+	sessionSshRemoteConfig?: {
+		enabled: boolean;
+		remoteId: string | null;
+		workingDirOverride?: string;
+	},
+	customEffort?: string,
+	groupId?: string,
+	enableMaestroP?: boolean,
+	maestroPPath?: string,
+	maestroPMode?: 'interactive' | 'dynamic',
+	retryOnAvailabilityErrors?: boolean,
+	retryOnTokenExhaustion?: boolean,
+	additionalDirectories?: AdditionalDirectory[],
+	/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
+	codexAutoResetOnExhaustion?: boolean,
+	/** Codex only: which transport chat turns use. `undefined` means `exec`. */
+	codexTransport?: CodexTransport,
+	harnessControlMode?: HarnessControlMode
+) => void;
+
+/** Shared callback signature for saving edits to an existing agent session. */
+export type SaveEditAgentHandler = (
+	sessionId: string,
+	name: string,
+	toolType?: ToolType,
+	nudgeMessage?: string,
+	newSessionMessage?: string,
+	customPath?: string,
+	customArgs?: string,
+	customEnvVars?: Record<string, string>,
+	customModel?: string,
+	customEffort?: string,
+	customContextWindow?: number,
+	sessionSshRemoteConfig?: {
+		enabled: boolean;
+		remoteId: string | null;
+		workingDirOverride?: string;
+	},
+	enableMaestroP?: boolean,
+	maestroPPath?: string,
+	maestroPMode?: 'interactive' | 'dynamic',
+	retryOnAvailabilityErrors?: boolean,
+	retryOnTokenExhaustion?: boolean,
+	additionalDirectories?: AdditionalDirectory[],
+	/** Provenance of `customContextWindow` (finding AD1). */
+	contextWindowSource?: 'user-edited',
+	/** Env vars parked with the eye button: kept, but never handed to a spawn. */
+	customEnvVarsDisabled?: Record<string, string>,
+	workingDirectory?: string,
+	/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
+	codexAutoResetOnExhaustion?: boolean,
+	/** Codex only: which transport chat turns use. `undefined` means `exec`. */
+	codexTransport?: CodexTransport,
+	harnessControlMode?: HarnessControlMode
+) => void;
+
+/** Shared callback signature for saving a renamed tab. */
+export type RenameTabHandler = (newName: string) => Promise<ModalSaveOutcome>;
+
 /**
  * Props for the AppSessionModals component
  */
@@ -45,37 +117,7 @@ export interface AppSessionModalsProps {
 	// NewInstanceModal
 	newInstanceModalOpen: boolean;
 	onCloseNewInstanceModal: () => void;
-	onCreateSession: (
-		agentId: string,
-		workingDir: string,
-		name: string,
-		nudgeMessage?: string,
-		newSessionMessage?: string,
-		customPath?: string,
-		customArgs?: string,
-		customEnvVars?: Record<string, string>,
-		customModel?: string,
-		customContextWindow?: number,
-		customProviderPath?: string,
-		sessionSshRemoteConfig?: {
-			enabled: boolean;
-			remoteId: string | null;
-			workingDirOverride?: string;
-		},
-		customEffort?: string,
-		groupId?: string,
-		enableMaestroP?: boolean,
-		maestroPPath?: string,
-		maestroPMode?: 'interactive' | 'dynamic',
-		retryOnAvailabilityErrors?: boolean,
-		retryOnTokenExhaustion?: boolean,
-		additionalDirectories?: AdditionalDirectory[],
-		/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
-		codexAutoResetOnExhaustion?: boolean,
-		/** Codex only: which transport chat turns use. `undefined` means `exec`. */
-		codexTransport?: CodexTransport,
-		harnessControlMode?: HarnessControlMode
-	) => void;
+	onCreateSession: CreateSessionHandler;
 	existingSessions: Session[];
 	sourceSession?: Session; // For agent duplication
 	newInstancePresetGroupId?: string | null; // Group to place the new agent in
@@ -85,40 +127,7 @@ export interface AppSessionModalsProps {
 	// EditAgentModal
 	editAgentModalOpen: boolean;
 	onCloseEditAgentModal: () => void;
-	onSaveEditAgent: (
-		sessionId: string,
-		name: string,
-		toolType?: ToolType,
-		nudgeMessage?: string,
-		newSessionMessage?: string,
-		customPath?: string,
-		customArgs?: string,
-		customEnvVars?: Record<string, string>,
-		customModel?: string,
-		customEffort?: string,
-		customContextWindow?: number,
-		sessionSshRemoteConfig?: {
-			enabled: boolean;
-			remoteId: string | null;
-			workingDirOverride?: string;
-		},
-		enableMaestroP?: boolean,
-		maestroPPath?: string,
-		maestroPMode?: 'interactive' | 'dynamic',
-		retryOnAvailabilityErrors?: boolean,
-		retryOnTokenExhaustion?: boolean,
-		additionalDirectories?: AdditionalDirectory[],
-		/** Provenance of `customContextWindow` (finding AD1). */
-		contextWindowSource?: 'user-edited',
-		/** Env vars parked with the eye button: kept, but never handed to a spawn. */
-		customEnvVarsDisabled?: Record<string, string>,
-		workingDirectory?: string,
-		/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
-		codexAutoResetOnExhaustion?: boolean,
-		/** Codex only: which transport chat turns use. `undefined` means `exec`. */
-		codexTransport?: CodexTransport,
-		harnessControlMode?: HarnessControlMode
-	) => void;
+	onSaveEditAgent: SaveEditAgentHandler;
 	editAgentSession: Session | null;
 
 	// RenameSessionModal
@@ -135,7 +144,7 @@ export interface AppSessionModalsProps {
 	renameTabId: string | null;
 	renameTabInitialName: string;
 	onCloseRenameTabModal: () => void;
-	onRenameTab: (newName: string) => Promise<ModalSaveOutcome>;
+	onRenameTab: RenameTabHandler;
 	onAutoNameTab: () => void;
 
 	// NewAgentChoiceModal

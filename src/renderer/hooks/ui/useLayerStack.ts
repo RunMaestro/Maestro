@@ -10,6 +10,7 @@
 
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { Layer, LayerInput } from '../../types/layer';
+import { generateId } from '../../utils/ids';
 import { logger } from '../../utils/logger';
 
 /**
@@ -28,13 +29,6 @@ declare global {
 			};
 		};
 	}
-}
-
-/**
- * Generate a simple unique ID
- */
-function generateId(): string {
-	return `layer-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 }
 
 /**
@@ -153,7 +147,7 @@ export function useLayerStack(): LayerStackAPI {
 	 * Register a new layer in the stack
 	 */
 	const registerLayer = useCallback((layer: LayerInput): string => {
-		const id = generateId();
+		const id = `layer-${Date.now()}-${generateId().replace(/-/g, '')}`;
 		const newLayer: Layer = { ...layer, id } as Layer;
 
 		// Store the initial handler in the ref map

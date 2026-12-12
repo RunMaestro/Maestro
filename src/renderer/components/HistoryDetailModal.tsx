@@ -24,8 +24,7 @@ import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { trackShortcutUsage } from '../utils/shortcutTracking';
 import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
-import { formatElapsedTime } from '../utils/formatters';
-import { formatTimestamp } from '../../shared/formatters';
+import { formatElapsedTime, formatTimestamp } from '../../shared/formatters';
 import { humanizeCueEventType } from '../../shared/cue/cue-summary';
 import { getTokenSourcePill } from '../../shared/claudeTokenModeLabel';
 import { stripAnsiCodes } from '../../shared/stringUtils';
@@ -36,6 +35,7 @@ import { calculateContextDisplay, calculateDisplayInputTokens } from '../utils/c
 import { getContextColor } from '../utils/theme';
 import { DoubleCheck, getPillColor, getEntryIcon, hasRunOutcome } from './History';
 import { HoverTooltip } from './ui/HoverTooltip';
+import { GhostIconButton } from './ui/GhostIconButton';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { flashCopiedToClipboard } from '../utils/flashCopiedToClipboard';
@@ -184,8 +184,6 @@ export function HistoryDetailModal({
 		}
 	});
 
-	const formatTime = (timestamp: number) => formatTimestamp(timestamp, 'datetime');
-
 	// Pill color + icon come from the shared History helpers so this modal can
 	// never drift from the list rows behind it (it used to re-declare both,
 	// hardcoding CUE's hex, which is how AGENT would have been missed here).
@@ -274,12 +272,14 @@ export function HistoryDetailModal({
 					style={{ borderColor: theme.colors.border }}
 				>
 					{/* Close button - absolute top right */}
-					<button
+					<GhostIconButton
 						onClick={onClose}
-						className="absolute top-4 right-4 p-1 rounded hover:bg-white/10 transition-colors"
+						ariaLabel="Close"
+						color={theme.colors.textDim}
+						className="absolute top-4 right-4"
 					>
-						<X className="w-5 h-5" style={{ color: theme.colors.textDim }} />
-					</button>
+						<X className="w-5 h-5" />
+					</GhostIconButton>
 
 					<div className="flex flex-col gap-3 pr-8">
 						{/* Agent Name - shown as prominent header when available (from Director's Notes) */}
@@ -511,7 +511,7 @@ export function HistoryDetailModal({
 
 							{/* Timestamp - right-justified (last element pushes to the right edge) */}
 							<span className="text-xs ml-auto" style={{ color: theme.colors.textDim }}>
-								{formatTime(entry.timestamp)}
+								{formatTimestamp(entry.timestamp, 'datetime')}
 							</span>
 						</div>
 					</div>

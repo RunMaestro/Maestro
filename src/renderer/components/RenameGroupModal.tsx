@@ -1,9 +1,7 @@
-import React, { useRef } from 'react';
+import React from 'react';
 import type { Theme, Group } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
-import { Modal, ModalFooter, FormInput, GroupAppearancePicker } from './ui';
-import { usePluginContributions } from '../hooks/usePluginContributions';
-import { selectGroupsPlusEnabled, useSettingsStore } from '../stores/settingsStore';
+import { GroupEditorModal } from './GroupEditorModal';
 
 interface RenameGroupModalProps {
 	theme: Theme;
@@ -38,71 +36,40 @@ export function RenameGroupModal(props: RenameGroupModalProps) {
 		setGroups,
 	} = props;
 
-	const inputRef = useRef<HTMLInputElement>(null);
-	const groupsPlusEnabled = useSettingsStore(selectGroupsPlusEnabled);
-	const pluginContributions = usePluginContributions();
-
 	const handleRename = () => {
-		if (groupName.trim() && groupId) {
-			setGroups((prev) =>
-				prev.map((g) =>
-					g.id === groupId
-						? {
-								...g,
-								name: groupName.trim().toUpperCase(),
-								emoji: groupEmoji,
-								icon: groupIcon,
-								color: groupColor,
-							}
-						: g
-				)
-			);
-			onClose();
-		}
+		if (!groupName.trim() || !groupId) return;
+		setGroups((prev) =>
+			prev.map((g) =>
+				g.id === groupId
+					? {
+							...g,
+							name: groupName.trim().toUpperCase(),
+							emoji: groupEmoji,
+							icon: groupIcon,
+							color: groupColor,
+						}
+					: g
+			)
+		);
+		onClose();
 	};
 
 	return (
-		<Modal
+		<GroupEditorModal
 			theme={theme}
 			title="Rename Group"
 			priority={MODAL_PRIORITIES.RENAME_GROUP}
+			confirmLabel="Rename"
+			groupName={groupName}
+			onGroupNameChange={setGroupName}
+			groupEmoji={groupEmoji}
+			onGroupEmojiChange={setGroupEmoji}
+			groupIcon={groupIcon}
+			onGroupIconChange={setGroupIcon}
+			groupColor={groupColor}
+			onGroupColorChange={setGroupColor}
+			onConfirm={handleRename}
 			onClose={onClose}
-			initialFocusRef={inputRef}
-			footer={
-				<ModalFooter
-					theme={theme}
-					onCancel={onClose}
-					onConfirm={handleRename}
-					confirmLabel="Rename"
-					confirmDisabled={!groupName.trim()}
-				/>
-			}
-		>
-			<div className="space-y-4">
-				<GroupAppearancePicker
-					theme={theme}
-					emoji={groupEmoji}
-					icon={groupIcon}
-					color={groupColor}
-					onEmojiChange={setGroupEmoji}
-					onIconChange={setGroupIcon}
-					onColorChange={setGroupColor}
-					iconPacks={pluginContributions.iconPacks}
-					restoreFocusRef={inputRef}
-					groupsPlusEnabled={groupsPlusEnabled}
-				/>
-				<FormInput
-					ref={inputRef}
-					theme={theme}
-					label="Group Name"
-					value={groupName}
-					onChange={setGroupName}
-					onSubmit={handleRename}
-					placeholder="Enter group name..."
-					heightClass="h-[52px]"
-					autoFocus
-				/>
-			</div>
-		</Modal>
+		/>
 	);
 }

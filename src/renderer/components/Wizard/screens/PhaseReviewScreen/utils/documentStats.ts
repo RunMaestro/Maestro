@@ -1,9 +1,7 @@
 import type { GeneratedDocument, WizardMessage } from '../../../WizardContext';
+import { countTasks } from '../../../../../services/wizardDocumentUtils';
 
-export function countTasks(content: string): number {
-	const matches = content.match(/^- \[([ x])\]/gm);
-	return matches ? matches.length : 0;
-}
+export { countTasks };
 
 export function buildPhaseReviewStatsText(
 	documents: GeneratedDocument[],

@@ -44,7 +44,13 @@ import {
 	type QuickChatTabChoice,
 	type QuickChatTabOption,
 } from '../../shared/quickChat';
-import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
+import {
+	useSessionStore,
+	getSessionById,
+	getSessionAiTab,
+	updateAiTab,
+	updateSessionWith,
+} from '../stores/sessionStore';
 import { selectGroupsPlusEnabled, useSettingsStore } from '../stores/settingsStore';
 import { cancelRecoveryForTab, hasPendingRetry, isHeldByRecovery } from '../stores/retryStore';
 import type { AITab, LogEntry, Session } from '../types';
@@ -269,8 +275,7 @@ function quickChatSettings() {
 }
 
 function findSession(sessionId: string | null): Session | null {
-	if (!sessionId) return null;
-	return useSessionStore.getState().sessions.find((s) => s.id === sessionId) ?? null;
+	return getSessionById(sessionId) ?? null;
 }
 
 /**
@@ -374,7 +379,7 @@ function thinkingMode(): ThinkingMode {
  */
 function applyThinking(c: Chat, sessionId: string, tabId: string, mode: ThinkingMode): void {
 	const owned = c.ownedTabIds.has(tabId);
-	const tab = findSession(sessionId)?.aiTabs.find((t) => t.id === tabId);
+	const tab = getSessionAiTab(sessionId, tabId);
 	if (!tab) return;
 	const current = tab.showThinking ?? 'off';
 	const raise = THINKING_MODES.indexOf(mode) > THINKING_MODES.indexOf(current);
@@ -1659,18 +1664,11 @@ async function restoreHome(sessionId: string, recent: QuickChatRecent): Promise<
 			chat.ownedTabIds.add(tabId);
 			const reopened = tabId;
 			if (createdTabId === tabId)
-				updateSessionWith(sessionId, (s) => ({
-					...s,
-					aiTabs: s.aiTabs.map((t) =>
-						t.id === reopened
-							? {
-									...t,
-									quickChat: true,
-									hidden: !persistent,
-									saveToHistory: saveToHistoryFor(persistent),
-								}
-							: t
-					),
+				updateAiTab(sessionId, reopened, (t) => ({
+					...t,
+					quickChat: true,
+					hidden: !persistent,
+					saveToHistory: saveToHistoryFor(persistent),
 				}));
 		}
 	}
@@ -1790,7 +1788,7 @@ export async function runQuickChatCommand(
 			setThinking(command.mode);
 			break;
 		case 'setAgent': {
-			const target = useSessionStore.getState().sessions.find((s) => s.id === command.agentId);
+			const target = getSessionById(command.agentId);
 			if (!target || !canChat(target)) {
 				error = `Agent not found: ${command.agentId}`;
 				break;

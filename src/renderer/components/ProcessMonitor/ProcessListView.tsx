@@ -15,6 +15,7 @@ import { formatRuntime } from './runtime';
 import { isCoarsePointer } from '../../utils/touch';
 import { cueSourceBadgeLabel } from './processTree';
 import { AgentModePill } from '../SessionList/AgentModePill';
+import { Spinner } from '../ui/Spinner';
 
 export interface ProcessListViewProps {
 	theme: Theme;
@@ -557,7 +558,7 @@ export function ProcessListView(props: ProcessListViewProps) {
 				className="px-6 py-8 text-center flex items-center justify-center gap-2"
 				style={{ color: theme.colors.textDim }}
 			>
-				<RefreshCw className="w-4 h-4 animate-spin" />
+				<Spinner size={16} icon={RefreshCw} decorative />
 				Loading processes...
 			</div>
 		);

@@ -6,8 +6,6 @@ import { Plus, Minus, ImageIcon, Columns2, AlignJustify, MessageSquarePlus } fro
 import type { Theme } from '../types';
 import { parseGitDiff, getFileName, getDiffStats } from '../utils/gitDiffParser';
 import { getBasename } from '../../shared/formatters';
-import { useModalLayer } from '../hooks/ui/useModalLayer';
-import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { revealActiveProps, useRevealActiveItem } from '../hooks/ui/useRevealActiveItem';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { ImageDiffViewer } from './ImageDiffViewer';
@@ -16,10 +14,9 @@ import { StudioDiffStack, type StudioDiffReviewProps } from './StudioDiffStack';
 import { generateDiffViewStyles } from '../utils/markdownConfig';
 import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import { safeStorageGet, safeStorageSet } from '../utils/safeLocalStorage';
-import { ResizeHandles } from './ui/ResizeHandles';
 import { Keycap } from './ui/Keycap';
+import { GitViewerShell } from './shared/GitViewerShell';
 import { useEventListener } from '../hooks/utils/useEventListener';
-import { ModalSubtitle } from './ui/Modal';
 import { useSessionStore } from '../stores/sessionStore';
 import { ReviewCommentCard, ReviewCommentEditor, ReviewTray } from './ReviewComments';
 import { StudioWorkingDiff } from './StudioWorkingDiff';
@@ -793,29 +790,19 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 		onOpenFile(`${cwd}/${relPath}`, getBasename(relPath));
 	};
 
-	// Register layer on mount
-	// Note: Using 'modal' type so App.tsx blocks all shortcuts and lets this component
-	// handle its own Cmd+Shift+[] for tab navigation
 	// Escape peels one review layer at a time: an open comment box first, then
 	// a line selection, then the viewer itself.
-	useModalLayer(
-		priority ?? MODAL_PRIORITIES.GIT_DIFF,
-		'Git Diff Preview',
-		() => {
-			if (editingRef.current) {
-				closeEditor();
-				return;
-			}
-			if (selectionRef.current) {
-				setSelection(null);
-				return;
-			}
-			onCloseRef.current();
-		},
-		{
-			focusTrap: 'lenient',
+	const handleEscape = useCallback(() => {
+		if (editingRef.current) {
+			closeEditor();
+			return;
 		}
-	);
+		if (selectionRef.current) {
+			setSelection(null);
+			return;
+		}
+		onCloseRef.current();
+	}, [closeEditor]);
 
 	// Review keys. Returns true when the key was handled. Arrows move a line
 	// cursor through the active file (Shift extends it into a range within the
@@ -895,16 +882,6 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 			setViewType((v) => (v === 'unified' ? 'split' : 'unified'));
 		}
 	});
-	const resizableModal = useResizableModal({
-		resizeKey: 'git-diff',
-		defaultSize: { width: 1200, height: 760 },
-		minSize: { width: 720, height: 480 },
-		externalRef: dialogRef,
-	});
-
-	useEffect(() => {
-		dialogRef.current?.focus();
-	}, []);
 
 	// If a live refresh removes the last changed file while a review draft is open,
 	// save any non-empty draft to the store so it remains visible and discardable
@@ -937,125 +914,18 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 		};
 	}, []);
 
-	if (parsedFiles.length === 0) {
-		return (
-			<div
-				className="fixed inset-0 z-[9999] flex items-center justify-center modal-overlay"
-				onClick={onClose}
-			>
-				<div
-					ref={dialogRef}
-					className="relative rounded-lg shadow-2xl flex flex-col overflow-hidden outline-none"
-					style={{
-						...resizableModal.style,
-						backgroundColor: theme.colors.bgMain,
-						border: `1px solid ${theme.colors.border}`,
-					}}
-					data-modal-resize-key="git-diff"
-					onClick={(e) => e.stopPropagation()}
-					role="dialog"
-					aria-modal="true"
-					aria-label="Git Diff Preview"
-					tabIndex={-1}
-				>
-					<ResizeHandles
-						onResizeStart={resizableModal.onResizeStart}
-						accentColor={theme.colors.accent}
-						onResetSize={resizableModal.onResetSize}
-						canReset={resizableModal.canReset}
-					/>
-
-					<div
-						className="flex items-center justify-between px-6 py-4 border-b"
-						style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
-					>
-						<div className="flex items-center gap-3 min-w-0">
-							<span
-								className="text-lg font-semibold shrink-0"
-								style={{ color: theme.colors.textMain }}
-							>
-								{title}
-							</span>
-							<ModalSubtitle theme={theme} subtitle={agentName} />
-						</div>
-						<button
-							onClick={onClose}
-							className="px-3 py-1 rounded text-sm hover:bg-white/10 transition-colors"
-							style={{ color: theme.colors.textDim }}
-							aria-label="Close diff viewer"
-						>
-							<span className="hidden md:inline">Close (Esc)</span>
-							<span className="md:hidden text-base leading-none">×</span>
-						</button>
-					</div>
-					<div className="flex-1 flex items-center justify-center">
-						<p className="text-sm" style={{ color: theme.colors.textDim }}>
-							No changes to display
-						</p>
-					</div>
-					{canReview && comments.length > 0 && (
-						<ReviewTray
-							theme={theme}
-							comments={comments}
-							formatLocation={formatCommentLocation}
-							sendKeys={FIXED_SHORTCUTS.gitDiffSendReview.keys}
-							outdatedIds={outdatedIds}
-							targetName={agentName}
-							onEdit={editComment}
-							onRemove={removeComment}
-							onDiscard={discardReview}
-							onSend={sendReview}
-							onEditInComposer={editReviewInComposer}
-						/>
-					)}
-				</div>
-			</div>
-		);
-	}
-
+	const hasFiles = parsedFiles.length > 0;
 	const activeFile = parsedFiles[safeActiveTab];
 	const stats = activeFile ? getDiffStats(activeFile.parsedDiff) : { additions: 0, deletions: 0 };
 
 	return (
-		<div
-			className="fixed inset-0 z-[9999] flex items-center justify-center modal-overlay"
-			onClick={onClose}
-		>
-			<div
-				ref={dialogRef}
-				className="relative rounded-lg shadow-2xl flex flex-col overflow-hidden outline-none"
-				style={{
-					...resizableModal.style,
-					backgroundColor: theme.colors.bgMain,
-					border: `1px solid ${theme.colors.border}`,
-				}}
-				data-modal-resize-key="git-diff"
-				onClick={(e) => e.stopPropagation()}
-				role="dialog"
-				aria-modal="true"
-				aria-label="Git Diff Preview"
-				tabIndex={-1}
-			>
-				<ResizeHandles
-					onResizeStart={resizableModal.onResizeStart}
-					accentColor={theme.colors.accent}
-					onResetSize={resizableModal.onResetSize}
-					canReset={resizableModal.canReset}
-				/>
-
-				{/* Header */}
-				<div
-					className="flex items-center justify-between gap-2 px-3 sm:px-6 py-3 sm:py-4 border-b"
-					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
-				>
-					<div className="flex items-center gap-3 min-w-0">
-						<span
-							className="text-lg font-semibold shrink-0"
-							style={{ color: theme.colors.textMain }}
-						>
-							{title}
-						</span>
-						<ModalSubtitle theme={theme} subtitle={agentName} />
+		<GitViewerShell
+			theme={theme}
+			title={title}
+			subtitle={agentName}
+			headerMeta={
+				hasFiles ? (
+					<>
 						<span
 							className="text-xs px-2 py-1 rounded truncate min-w-0"
 							data-diff-cwd
@@ -1072,273 +942,285 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 						>
 							File {safeActiveTab + 1} of {parsedFiles.length}
 						</span>
-					</div>
-					<div className="flex items-center gap-2 shrink-0">
-						{/* Layout toggle hidden on narrow viewports - unified is the only
-						    practical view at small widths. */}
-						<button
-							onClick={() => setViewType((v) => (v === 'unified' ? 'split' : 'unified'))}
-							className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded text-xs hover:bg-white/10 transition-colors"
-							style={{
-								color: theme.colors.textDim,
-								border: `1px solid ${theme.colors.border}`,
-							}}
-							aria-label={viewType === 'unified' ? 'Switch to side-by-side' : 'Switch to unified'}
-							title={viewType === 'unified' ? 'Switch to side-by-side' : 'Switch to unified'}
-						>
-							{viewType === 'unified' ? (
-								<>
-									<Columns2 className="w-3.5 h-3.5" />
-									Side-by-side
-								</>
-							) : (
-								<>
-									<AlignJustify className="w-3.5 h-3.5" />
-									Unified
-								</>
-							)}
-						</button>
-						<button
-							onClick={onClose}
-							className="px-3 py-1 rounded text-sm hover:bg-white/10 transition-colors"
-							style={{ color: theme.colors.textDim }}
-							aria-label="Close diff viewer"
-						>
-							<span className="hidden md:inline">Close (Esc)</span>
-							<span className="md:hidden text-base leading-none">×</span>
-						</button>
-					</div>
-				</div>
-
-				{/* Tabs */}
-				<div
-					ref={tabStripRef}
-					className="flex gap-0 border-b overflow-x-auto scrollbar-thin"
-					data-diff-file-tabs
-					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
-				>
-					{parsedFiles.map((file, index) => {
-						const fileStats = getDiffStats(file.parsedDiff);
-						return (
-							<button
-								key={file.newPath || file.oldPath || `file-${index}`}
-								{...revealActiveProps(safeActiveTab === index)}
-								onClick={() => setActiveTab(index)}
-								className={`px-4 py-3 text-sm whitespace-nowrap transition-colors ${
-									safeActiveTab === index ? 'border-b-2' : 'hover:bg-white/5'
-								}`}
-								style={{
-									color: safeActiveTab === index ? theme.colors.accent : theme.colors.textDim,
-									borderColor: safeActiveTab === index ? theme.colors.accent : 'transparent',
-									backgroundColor: safeActiveTab === index ? theme.colors.bgMain : 'transparent',
-								}}
-							>
-								<div className="flex items-center gap-2">
-									{file.isImage && (
-										<ImageIcon className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-									)}
-									<span className="font-mono">{getFileName(file.newPath)}</span>
-									<div className="flex items-center gap-1 text-xs">
-										{file.isBinary ? (
-											<span style={{ color: theme.colors.textDim }}>binary</span>
-										) : (
-											<>
-												{fileStats.additions > 0 && (
-													<span
-														className="flex items-center gap-0.5"
-														style={{ color: colorBlindMode ? '#009988' : '#22c55e' }}
-													>
-														<Plus className="w-3 h-3" />
-														{fileStats.additions}
-													</span>
-												)}
-												{fileStats.deletions > 0 && (
-													<span
-														className="flex items-center gap-0.5"
-														style={{ color: colorBlindMode ? '#CC3311' : '#ef4444' }}
-													>
-														<Minus className="w-3 h-3" />
-														{fileStats.deletions}
-													</span>
-												)}
-											</>
-										)}
-									</div>
-								</div>
-							</button>
-						);
-					})}
-				</div>
-
-				{/* Diff Content */}
-				<div ref={contentRef} className="flex-1 overflow-auto p-6">
-					{studio ? (
-						<div className="text-sm">
-							<style>{generateDiffViewStyles(theme, colorBlindMode)}</style>
-							{canReview && <style>{generateDiffReviewStyles(theme)}</style>}
-							{workingTree ? (
-								<StudioWorkingDiff
-									key={`${cwd}\0${sshRemoteId ?? ''}`}
-									diffText={liveDiffText}
-									theme={theme}
-									cwd={cwd}
-									sshRemoteId={sshRemoteId}
-									viewType={viewType}
-									colorBlindMode={colorBlindMode}
-									onOpenFile={onOpenFile ? openFileInPreview : undefined}
-									review={studioReview}
-									onDiffChange={setLiveDiffText}
-								/>
-							) : (
-								<StudioDiffStack
-									files={parsedFiles}
-									theme={theme}
-									cwd={cwd}
-									viewType={viewType}
-									colorBlindMode={colorBlindMode}
-									onOpenFile={onOpenFile ? openFileInPreview : undefined}
-									review={studioReview}
-								/>
-							)}
-						</div>
-					) : activeFile && activeFile.isImage ? (
-						// Image diff view - side-by-side comparison
-						<ImageDiffViewer
-							oldPath={activeFile.oldPath}
-							newPath={activeFile.newPath}
-							cwd={cwd}
-							theme={theme}
-							isNewFile={activeFile.isNewFile}
-							isDeletedFile={activeFile.isDeletedFile}
-						/>
-					) : activeFile && activeFile.isBinary ? (
-						// Non-image binary file
-						<div className="flex flex-col items-center justify-center h-full gap-2">
-							<p className="text-sm" style={{ color: theme.colors.textDim }}>
-								Binary file changed
-							</p>
-							<p className="text-xs" style={{ color: theme.colors.textDim }}>
-								{activeFile.newPath}
-							</p>
-						</div>
-					) : activeFile && activeFile.parsedDiff.length > 0 ? (
-						<div className="font-mono text-sm">
-							<style>{generateDiffViewStyles(theme, colorBlindMode)}</style>
-							{canReview && <style>{generateDiffReviewStyles(theme)}</style>}
-							{activeFile.parsedDiff.map((file, fileIndex) => (
-								<div key={fileIndex} data-diff-file>
-									{/* File header (click to open the file as a preview tab) */}
-									<GitFilePathHeader
-										theme={theme}
-										className="mb-4"
-										onOpen={
-											onOpenFile && !activeFile.isDeletedFile
-												? () => openFileInPreview(activeFile.newPath)
-												: undefined
-										}
-										title={
-											activeFile.isDeletedFile
-												? undefined
-												: `Open ${activeFile.newPath} in a preview tab`
-										}
-									>
-										{file.oldPath} → {file.newPath}
-									</GitFilePathHeader>
-
-									{/* Render each hunk */}
-									<Diff
-										viewType={viewType}
-										diffType={file.type}
-										hunks={file.hunks}
-										widgets={widgets}
-										selectedChanges={selectedChanges}
-										gutterEvents={gutterEvents}
-										renderGutter={canReview ? renderGutter : undefined}
-									>
-										{(hunks) => hunks.map((hunk) => <Hunk key={hunk.content} hunk={hunk} />)}
-									</Diff>
-								</div>
-							))}
-						</div>
-					) : (
-						<div className="flex items-center justify-center h-full">
-							<p className="text-sm" style={{ color: theme.colors.textDim }}>
-								Unable to parse diff for this file
-							</p>
-						</div>
-					)}
-				</div>
-
-				{canReview && comments.length > 0 && (
-					<ReviewTray
-						theme={theme}
-						comments={comments}
-						formatLocation={formatCommentLocation}
-						sendKeys={FIXED_SHORTCUTS.gitDiffSendReview.keys}
-						outdatedIds={outdatedIds}
-						targetName={agentName}
-						onEdit={editComment}
-						onRemove={removeComment}
-						onDiscard={discardReview}
-						onSend={sendReview}
-						onEditInComposer={editReviewInComposer}
-					/>
-				)}
-
-				{/* Footer with stats */}
-				<div
-					className="flex items-center justify-between gap-4 px-6 py-3 border-t text-xs"
-					data-diff-footer
-					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
-				>
-					<div className="flex items-center gap-4 shrink-0">
-						<span className="whitespace-nowrap" style={{ color: theme.colors.textDim }}>
-							Current file:{' '}
-							<span className="font-mono" style={{ color: theme.colors.textMain }}>
-								{getFileName(activeFile.newPath)}
-							</span>
-						</span>
-						{activeFile.isBinary ? (
-							<span style={{ color: theme.colors.textDim }}>
-								{activeFile.isImage ? 'Image file' : 'Binary file'}
-							</span>
+					</>
+				) : undefined
+			}
+			headerActions={
+				hasFiles ? (
+					/* Layout toggle hidden on narrow viewports - unified is the only
+					   practical view at small widths. */
+					<button
+						onClick={() => setViewType((v) => (v === 'unified' ? 'split' : 'unified'))}
+						className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded text-xs hover:bg-white/10 transition-colors"
+						style={{
+							color: theme.colors.textDim,
+							border: `1px solid ${theme.colors.border}`,
+						}}
+						aria-label={viewType === 'unified' ? 'Switch to side-by-side' : 'Switch to unified'}
+						title={viewType === 'unified' ? 'Switch to side-by-side' : 'Switch to unified'}
+					>
+						{viewType === 'unified' ? (
+							<>
+								<Columns2 className="w-3.5 h-3.5" />
+								Side-by-side
+							</>
 						) : (
-							<div className="flex items-center gap-2">
-								<span
-									className="flex items-center gap-1 whitespace-nowrap"
-									style={{ color: colorBlindMode ? '#009988' : '#22c55e' }}
-								>
-									<Plus className="w-3 h-3" />
-									{stats.additions} additions
+							<>
+								<AlignJustify className="w-3.5 h-3.5" />
+								Unified
+							</>
+						)}
+					</button>
+				) : undefined
+			}
+			headerClassName={hasFiles ? 'gap-2 px-3 sm:px-6 py-3 sm:py-4' : 'px-6 py-4'}
+			closeAriaLabel="Close diff viewer"
+			compactCloseOnMobile
+			onClose={onClose}
+			onEscape={handleEscape}
+			priority={priority ?? MODAL_PRIORITIES.GIT_DIFF}
+			ariaLabel="Git Diff Preview"
+			resizeKey="git-diff"
+			dialogRef={dialogRef}
+			footerDataDiff={hasFiles}
+			footerClassName={hasFiles ? 'gap-4' : undefined}
+			footer={
+				hasFiles && activeFile ? (
+					<>
+						<div className="flex items-center gap-4 shrink-0">
+							<span className="whitespace-nowrap" style={{ color: theme.colors.textDim }}>
+								Current file:{' '}
+								<span className="font-mono" style={{ color: theme.colors.textMain }}>
+									{getFileName(activeFile.newPath)}
 								</span>
-								<span
-									className="flex items-center gap-1 whitespace-nowrap"
-									style={{ color: colorBlindMode ? '#CC3311' : '#ef4444' }}
-								>
-									<Minus className="w-3 h-3" />
-									{stats.deletions} deletions
+							</span>
+							{activeFile.isBinary ? (
+								<span style={{ color: theme.colors.textDim }}>
+									{activeFile.isImage ? 'Image file' : 'Binary file'}
 								</span>
+							) : (
+								<div className="flex items-center gap-2">
+									<span
+										className="flex items-center gap-1 whitespace-nowrap"
+										style={{ color: colorBlindMode ? '#009988' : '#22c55e' }}
+									>
+										<Plus className="w-3 h-3" />
+										{stats.additions} additions
+									</span>
+									<span
+										className="flex items-center gap-1 whitespace-nowrap"
+										style={{ color: colorBlindMode ? '#CC3311' : '#ef4444' }}
+									>
+										<Minus className="w-3 h-3" />
+										{stats.deletions} deletions
+									</span>
+								</div>
+							)}
+						</div>
+						<span className="text-right" style={{ color: theme.colors.textDim }}>
+							Press{' '}
+							<Keycap theme={theme} className="mx-0.5">
+								Enter
+							</Keycap>{' '}
+							to toggle {viewType === 'unified' ? 'side-by-side' : 'unified'} view
+							{canReview && (
+								<>
+									{' · '}
+									<Keycap theme={theme} className="mx-0.5">
+										↑↓ C
+									</Keycap>{' '}
+									or drag line numbers to comment
+								</>
+							)}
+						</span>
+					</>
+				) : undefined
+			}
+		>
+			{!hasFiles ? (
+				<div className="flex-1 flex items-center justify-center">
+					<p className="text-sm" style={{ color: theme.colors.textDim }}>
+						No changes to display
+					</p>
+				</div>
+			) : (
+				<>
+					{/* Tabs */}
+					<div
+						ref={tabStripRef}
+						className="flex gap-0 border-b overflow-x-auto scrollbar-thin"
+						data-diff-file-tabs
+						style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
+					>
+						{parsedFiles.map((file, index) => {
+							const fileStats = getDiffStats(file.parsedDiff);
+							return (
+								<button
+									key={file.newPath || file.oldPath || `file-${index}`}
+									{...revealActiveProps(safeActiveTab === index)}
+									onClick={() => setActiveTab(index)}
+									className={`px-4 py-3 text-sm whitespace-nowrap transition-colors ${
+										safeActiveTab === index ? 'border-b-2' : 'hover:bg-white/5'
+									}`}
+									style={{
+										color: safeActiveTab === index ? theme.colors.accent : theme.colors.textDim,
+										borderColor: safeActiveTab === index ? theme.colors.accent : 'transparent',
+										backgroundColor: safeActiveTab === index ? theme.colors.bgMain : 'transparent',
+									}}
+								>
+									<div className="flex items-center gap-2">
+										{file.isImage && (
+											<ImageIcon className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
+										)}
+										<span className="font-mono">{getFileName(file.newPath)}</span>
+										<div className="flex items-center gap-1 text-xs">
+											{file.isBinary ? (
+												<span style={{ color: theme.colors.textDim }}>binary</span>
+											) : (
+												<>
+													{fileStats.additions > 0 && (
+														<span
+															className="flex items-center gap-0.5"
+															style={{ color: colorBlindMode ? '#009988' : '#22c55e' }}
+														>
+															<Plus className="w-3 h-3" />
+															{fileStats.additions}
+														</span>
+													)}
+													{fileStats.deletions > 0 && (
+														<span
+															className="flex items-center gap-0.5"
+															style={{ color: colorBlindMode ? '#CC3311' : '#ef4444' }}
+														>
+															<Minus className="w-3 h-3" />
+															{fileStats.deletions}
+														</span>
+													)}
+												</>
+											)}
+										</div>
+									</div>
+								</button>
+							);
+						})}
+					</div>
+
+					{/* Diff Content */}
+					<div ref={contentRef} className="flex-1 overflow-auto p-6">
+						{studio ? (
+							<div className="text-sm">
+								<style>{generateDiffViewStyles(theme, colorBlindMode)}</style>
+								{canReview && <style>{generateDiffReviewStyles(theme)}</style>}
+								{workingTree ? (
+									<StudioWorkingDiff
+										key={`${cwd}\0${sshRemoteId ?? ''}`}
+										diffText={liveDiffText}
+										theme={theme}
+										cwd={cwd}
+										sshRemoteId={sshRemoteId}
+										viewType={viewType}
+										colorBlindMode={colorBlindMode}
+										onOpenFile={onOpenFile ? openFileInPreview : undefined}
+										review={studioReview}
+										onDiffChange={setLiveDiffText}
+									/>
+								) : (
+									<StudioDiffStack
+										files={parsedFiles}
+										theme={theme}
+										cwd={cwd}
+										viewType={viewType}
+										colorBlindMode={colorBlindMode}
+										onOpenFile={onOpenFile ? openFileInPreview : undefined}
+										review={studioReview}
+									/>
+								)}
+							</div>
+						) : activeFile && activeFile.isImage ? (
+							// Image diff view - side-by-side comparison
+							<ImageDiffViewer
+								oldPath={activeFile.oldPath}
+								newPath={activeFile.newPath}
+								cwd={cwd}
+								theme={theme}
+								isNewFile={activeFile.isNewFile}
+								isDeletedFile={activeFile.isDeletedFile}
+							/>
+						) : activeFile && activeFile.isBinary ? (
+							// Non-image binary file
+							<div className="flex flex-col items-center justify-center h-full gap-2">
+								<p className="text-sm" style={{ color: theme.colors.textDim }}>
+									Binary file changed
+								</p>
+								<p className="text-xs" style={{ color: theme.colors.textDim }}>
+									{activeFile.newPath}
+								</p>
+							</div>
+						) : activeFile && activeFile.parsedDiff.length > 0 ? (
+							<div className="font-mono text-sm">
+								<style>{generateDiffViewStyles(theme, colorBlindMode)}</style>
+								{canReview && <style>{generateDiffReviewStyles(theme)}</style>}
+								{activeFile.parsedDiff.map((file, fileIndex) => (
+									<div key={fileIndex} data-diff-file>
+										{/* File header (click to open the file as a preview tab) */}
+										<GitFilePathHeader
+											theme={theme}
+											className="mb-4"
+											onOpen={
+												onOpenFile && !activeFile.isDeletedFile
+													? () => openFileInPreview(activeFile.newPath)
+													: undefined
+											}
+											title={
+												activeFile.isDeletedFile
+													? undefined
+													: `Open ${activeFile.newPath} in a preview tab`
+											}
+										>
+											{file.oldPath} → {file.newPath}
+										</GitFilePathHeader>
+
+										{/* Render each hunk */}
+										<Diff
+											viewType={viewType}
+											diffType={file.type}
+											hunks={file.hunks}
+											widgets={widgets}
+											selectedChanges={selectedChanges}
+											gutterEvents={gutterEvents}
+											renderGutter={canReview ? renderGutter : undefined}
+										>
+											{(hunks) => hunks.map((hunk) => <Hunk key={hunk.content} hunk={hunk} />)}
+										</Diff>
+									</div>
+								))}
+							</div>
+						) : (
+							<div className="flex items-center justify-center h-full">
+								<p className="text-sm" style={{ color: theme.colors.textDim }}>
+									Unable to parse diff for this file
+								</p>
 							</div>
 						)}
 					</div>
-					<span className="text-right" style={{ color: theme.colors.textDim }}>
-						Press{' '}
-						<Keycap theme={theme} className="mx-0.5">
-							Enter
-						</Keycap>{' '}
-						to toggle {viewType === 'unified' ? 'side-by-side' : 'unified'} view
-						{canReview && (
-							<>
-								{' · '}
-								<Keycap theme={theme} className="mx-0.5">
-									↑↓ C
-								</Keycap>{' '}
-								or drag line numbers to comment
-							</>
-						)}
-					</span>
-				</div>
-			</div>
-		</div>
+				</>
+			)}
+
+			{canReview && comments.length > 0 && (
+				<ReviewTray
+					theme={theme}
+					comments={comments}
+					formatLocation={formatCommentLocation}
+					sendKeys={FIXED_SHORTCUTS.gitDiffSendReview.keys}
+					outdatedIds={outdatedIds}
+					targetName={agentName}
+					onEdit={editComment}
+					onRemove={removeComment}
+					onDiscard={discardReview}
+					onSend={sendReview}
+					onEditInComposer={editReviewInComposer}
+				/>
+			)}
+		</GitViewerShell>
 	);
 });

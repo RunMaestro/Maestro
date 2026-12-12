@@ -29,6 +29,7 @@ import {
 import { wizardDebugLogger } from './phaseGenerator';
 import { agentNotInstalledMessage } from '../../../../shared/agentInstall';
 import { hostPlatform } from '../../../utils/platformUtils';
+import { generateId } from '../../../utils/ids';
 import { readGrokWizardOutput, GROK_WIZARD_DISCOVERY_ARGS } from '../../../utils/grokWizard';
 import {
 	getClaudeTokenSourceFields,
@@ -177,13 +178,6 @@ interface ConversationSession extends Pick<
 }
 
 /**
- * Generate a unique session ID for wizard conversations
- */
-function generateWizardSessionId(): string {
-	return `wizard-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-}
-
-/**
  * ConversationManager class
  *
  * Manages a single conversation session between the wizard and an AI agent.
@@ -213,7 +207,7 @@ class ConversationManager {
 			throw new Error('Wizard conversation setup was superseded.');
 		}
 
-		const sessionId = generateWizardSessionId();
+		const sessionId = `wizard-${generateId()}`;
 		const additionalDirectories = await resolveWizardReadableDirectories(
 			config.additionalDirectories,
 			config.sshRemoteConfig

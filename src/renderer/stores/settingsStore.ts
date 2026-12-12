@@ -141,12 +141,12 @@ import {
 	normalizeAutoUpdateMaxWaitHours,
 } from '../../shared/autoUpdatePolicy';
 
+import { getPrompt, hasPrompt, setPrompt } from '../services/promptCache';
+
 // ============================================================================
 // Prompt cache (loaded via IPC at startup)
 // ============================================================================
 
-let cachedCommitCommandPrompt: string = '';
-let settingsStorePromptsLoaded = false;
 let legacyCommitMigrationChecked = false;
 
 type CommitPromptResult = {
@@ -160,13 +160,13 @@ export async function loadSettingsStorePrompts(
 	force = false,
 	prefetchedResult?: CommitPromptResult
 ): Promise<void> {
-	if (settingsStorePromptsLoaded && !force && !prefetchedResult) return;
+	if (hasPrompt('commit-command') && !force && !prefetchedResult) return;
 
 	const result = prefetchedResult ?? (await window.maestro.prompts.get('commit-command'));
 	if (!result.success) {
 		throw new Error(`Failed to load commit-command prompt: ${result.error}`);
 	}
-	cachedCommitCommandPrompt = result.content!;
+	let commitPrompt = result.content!;
 
 	// Migrate legacy AI Commands override before finalizing the prompt value.
 	// Only check legacy migration once saved settings are loaded into the store
@@ -176,20 +176,20 @@ export async function loadSettingsStorePrompts(
 	const canMigrateLegacy = !force && !legacyCommitMigrationChecked && !result.isModified;
 	const currentCommands = useSettingsStore.getState().customAICommands;
 	const commitCmd = currentCommands.find((c) => c.id === 'commit');
-	if (commitCmd && commitCmd.prompt !== cachedCommitCommandPrompt) {
+	if (commitCmd && commitCmd.prompt !== commitPrompt) {
 		if (commitCmd.prompt && canMigrateLegacy) {
 			// User has a non-empty custom prompt from AI Commands (old way) and no
 			// newer commit-command customization exists yet - migrate it.
 			const saveResult = await window.maestro.prompts.save('commit-command', commitCmd.prompt);
 			if (saveResult.success) {
-				cachedCommitCommandPrompt = commitCmd.prompt;
+				commitPrompt = commitCmd.prompt;
 			}
 		} else if (!commitCmd.prompt || force || result.isModified) {
 			// First load (empty), explicit prompt customization, or Settings refresh/reset -
 			// sync store (and persist on explicit Settings reset/refresh so a legacy
 			// customAICommands /commit entry cannot re-migrate over a reset on restart).
 			const updatedCommands = currentCommands.map((c) =>
-				c.id === 'commit' ? { ...c, prompt: cachedCommitCommandPrompt } : c
+				c.id === 'commit' ? { ...c, prompt: commitPrompt } : c
 			);
 			useSettingsStore.setState({ customAICommands: updatedCommands });
 			if (force) {
@@ -201,21 +201,22 @@ export async function loadSettingsStorePrompts(
 		legacyCommitMigrationChecked = true;
 	}
 
+	setPrompt('commit-command', commitPrompt);
+
 	// Finalize after migration so DEFAULT_AI_COMMANDS reflects the final prompt value
 	DEFAULT_AI_COMMANDS = [
 		{
 			id: 'commit',
 			command: '/commit',
 			description: 'Commit outstanding changes and push up',
-			prompt: cachedCommitCommandPrompt,
+			prompt: commitPrompt,
 			isBuiltIn: true,
 		},
 	];
-	settingsStorePromptsLoaded = true;
 }
 
 function getCommitCommandPrompt(): string {
-	return cachedCommitCommandPrompt;
+	return getPrompt('commit-command');
 }
 
 // ============================================================================

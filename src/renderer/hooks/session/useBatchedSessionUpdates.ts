@@ -18,6 +18,7 @@ import type { Session, SessionState, UsageStats, LogEntry } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
 import { canAppendToLogEntry } from '../../utils/logEntries';
 import { isAiTabHidden } from '../../utils/unifiedTabOrderUtils';
+import { generateId } from '../../utils/ids';
 import { STREAM_FLUSH_INTERVAL_MS } from '../../../shared/streamFlushInterval';
 
 // Default flush interval in milliseconds: the one cadence every streaming reply is drawn at, a
@@ -139,11 +140,6 @@ export interface UseBatchedSessionUpdatesReturn extends BatchedUpdater {
 	/** Whether there are pending updates waiting to be flushed */
 	hasPending: boolean;
 }
-
-/**
- * Generate a unique ID for log entries
- */
-const generateId = (): string => `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 
 /**
  * Hook that batches session updates to reduce React re-renders.

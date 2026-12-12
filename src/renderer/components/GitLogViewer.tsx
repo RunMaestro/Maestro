@@ -1,9 +1,9 @@
 import { useState, useMemo, useEffect, useRef, useCallback, memo } from 'react';
 import { GitCommit, GitBranch, Tag, List, Network } from 'lucide-react';
 import { FilterInput } from './ui/FilterInput';
+import { Keycap } from './ui/Keycap';
+import { GitViewerShell } from './shared/GitViewerShell';
 import type { Theme } from '../types';
-import { useModalLayer } from '../hooks/ui/useModalLayer';
-import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Diff, Hunk } from 'react-diff-view';
 import { parseGitDiff } from '../utils/gitDiffParser';
@@ -17,8 +17,6 @@ import { gitLogSearchTerms, matchesGitLogTerms } from '../utils/gitLogSearch';
 import { highlightMatches } from '../utils/highlightMatches';
 import { isEditingTextTarget } from '../utils/editableTarget';
 import { useSettingsStore } from '../stores/settingsStore';
-import { ResizeHandles } from './ui/ResizeHandles';
-import { ModalSubtitle } from './ui/Modal';
 import { useSessionStore } from '../stores/sessionStore';
 import { gitService, type GitGraphNode } from '../services/git';
 import { GitGraphView } from './GitGraphView';
@@ -152,7 +150,6 @@ export const GitLogViewer = memo(function GitLogViewer({
 	}, [viewMode]);
 
 	const listRef = useRef<HTMLDivElement>(null);
-	const dialogRef = useRef<HTMLDivElement>(null);
 	const itemRefs = useRef<(HTMLDivElement | null)[]>([]);
 	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
 
@@ -315,18 +312,13 @@ export const GitLogViewer = memo(function GitLogViewer({
 	// who only wanted to reset the filter.
 	const queryRef = useRef(query);
 	queryRef.current = query;
-	useModalLayer(
-		MODAL_PRIORITIES.GIT_LOG,
-		'Git Log Viewer',
-		() => {
-			if (queryRef.current) {
-				setQuery('');
-				return;
-			}
-			onCloseRef.current();
-		},
-		{ focusTrap: 'lenient' }
-	);
+	const handleEscape = useCallback(() => {
+		if (queryRef.current) {
+			setQuery('');
+			return;
+		}
+		onCloseRef.current();
+	}, []);
 
 	// Scroll selected item into view
 	useEffect(() => {
@@ -579,16 +571,6 @@ export const GitLogViewer = memo(function GitLogViewer({
 
 		return stats.length > 0 ? stats : null;
 	}, [selectedCommitDiff]);
-	const resizableModal = useResizableModal({
-		resizeKey: 'git-log',
-		defaultSize: { width: 1200, height: 760 },
-		minSize: { width: 720, height: 480 },
-		externalRef: dialogRef,
-	});
-
-	useEffect(() => {
-		dialogRef.current?.focus();
-	}, []);
 
 	// Platform-correct spelling of the view-switch chord for the toggle tooltips
 	// and the footer hint (⌘ ⇧ [ on macOS, Ctrl+Shift+[ elsewhere).
@@ -613,443 +595,101 @@ export const GitLogViewer = memo(function GitLogViewer({
 	]);
 
 	return (
-		<div
-			className="fixed inset-0 z-[9999] flex items-center justify-center modal-overlay"
-			onClick={onClose}
-		>
-			<div
-				ref={dialogRef}
-				className="relative rounded-lg shadow-2xl flex flex-col overflow-hidden"
-				style={{
-					...resizableModal.style,
-					backgroundColor: theme.colors.bgMain,
-					border: `1px solid ${theme.colors.border}`,
-				}}
-				data-modal-resize-key="git-log"
-				onClick={(e) => e.stopPropagation()}
-				role="dialog"
-				aria-modal="true"
-				aria-label="Git Log Viewer"
-				tabIndex={-1}
-			>
-				<ResizeHandles
-					onResizeStart={resizableModal.onResizeStart}
-					accentColor={theme.colors.accent}
-					onResetSize={resizableModal.onResetSize}
-					canReset={resizableModal.canReset}
-				/>
-
-				{/* Header */}
-				<div
-					className="flex items-center justify-between gap-3 px-6 py-4 border-b"
-					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
-				>
-					<div className="flex items-center gap-3 min-w-0">
-						<GitCommit className="w-5 h-5" style={{ color: theme.colors.accent }} />
-						<span
-							className="text-lg font-semibold shrink-0"
-							style={{ color: theme.colors.textMain }}
-						>
-							Git Log
-						</span>
-						<ModalSubtitle theme={theme} subtitle={agentName} />
-						<span
-							className="text-xs px-2 py-1 rounded truncate"
-							style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-							title={cwd}
-						>
-							{cwd}
-						</span>
-						<span className="text-xs whitespace-nowrap" style={{ color: theme.colors.textDim }}>
-							{totalCommits !== null && totalCommits > entries.length
-								? `${entries.length} of ${totalCommits} commits`
-								: `${entries.length} commits`}
-						</span>
-					</div>
-					<FilterInput
-						ref={searchInputRef}
-						theme={theme}
-						value={query}
-						onChange={setQuery}
-						width={260}
-						className="shrink-0"
-						placeholder="Search hash, message, author..."
-						ariaLabel="Search commits"
-						title={`Filter the log by hash, message, author, branch or date (${searchFocusHint})`}
-						resultLabel={filterResultLabel}
-					/>
-					<div className="flex items-center gap-2 shrink-0">
-						{/* List | Graph toggle */}
-						<div
-							className="flex items-center rounded overflow-hidden border"
-							style={{ borderColor: theme.colors.border }}
-						>
-							<button
-								onClick={() => setViewMode('list')}
-								className="flex items-center gap-1 px-2.5 py-1 text-xs transition-colors"
-								style={{
-									backgroundColor: viewMode === 'list' ? theme.colors.bgActivity : 'transparent',
-									color: viewMode === 'list' ? theme.colors.textMain : theme.colors.textDim,
-								}}
-								title={`List view (${viewToggleHint})`}
-								aria-pressed={viewMode === 'list'}
-							>
-								<List className="w-3.5 h-3.5" />
-								List
-							</button>
-							<button
-								onClick={() => setViewMode('graph')}
-								className="flex items-center gap-1 px-2.5 py-1 text-xs transition-colors"
-								style={{
-									backgroundColor: viewMode === 'graph' ? theme.colors.bgActivity : 'transparent',
-									color: viewMode === 'graph' ? theme.colors.textMain : theme.colors.textDim,
-								}}
-								title={`Graph view (${viewToggleHintForward})`}
-								aria-pressed={viewMode === 'graph'}
-							>
-								<Network className="w-3.5 h-3.5" />
-								Graph
-							</button>
-						</div>
-						<button
-							onClick={onClose}
-							className="px-3 py-1 rounded text-sm hover:bg-white/10 transition-colors"
-							style={{ color: theme.colors.textDim }}
-						>
-							Close (Esc)
-						</button>
-					</div>
-				</div>
-
-				{/* Content */}
-				<div className="flex-1 flex overflow-hidden">
-					{/* Left side: Commit list OR graph (graph gets more room for lanes) */}
-					<div
-						ref={listRef}
-						className={`${viewMode === 'graph' ? 'w-3/5' : 'w-2/5'} border-r overflow-y-auto overflow-x-auto`}
-						style={{ borderColor: theme.colors.border }}
+		<GitViewerShell
+			theme={theme}
+			title="Git Log"
+			subtitle={agentName}
+			headerIcon={<GitCommit className="w-5 h-5" style={{ color: theme.colors.accent }} />}
+			headerMeta={
+				<>
+					<span
+						className="text-xs px-2 py-1 rounded truncate"
+						style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
+						title={cwd}
 					>
-						{viewMode === 'graph' ? (
-							graphLoading ? (
-								<div className="flex items-center justify-center h-full">
-									<p className="text-sm" style={{ color: theme.colors.textDim }}>
-										Loading graph...
-									</p>
-								</div>
-							) : graphError ? (
-								<div className="flex items-center justify-center h-full p-6">
-									<p className="text-sm text-red-500">{graphError}</p>
-								</div>
-							) : visibleGraphNodes.length === 0 ? (
-								<div className="flex items-center justify-center h-full p-6">
-									<p className="text-sm text-center" style={{ color: theme.colors.textDim }}>
-										{graphNodes.length === 0
-											? 'No commits found'
-											: `No commits match "${query.trim()}"`}
-									</p>
-								</div>
-							) : (
-								<GitGraphView
-									nodes={visibleGraphNodes}
-									theme={theme}
-									selectedHash={displayedCommit?.hash}
-									onCommitClick={handleGraphCommitClick}
-								/>
-							)
-						) : loading ? (
-							<div className="flex items-center justify-center h-full">
-								<p className="text-sm" style={{ color: theme.colors.textDim }}>
-									Loading git log...
-								</p>
-							</div>
-						) : error ? (
-							<div className="flex items-center justify-center h-full p-6">
-								<p className="text-sm text-red-500">{error}</p>
-							</div>
-						) : visibleEntries.length === 0 ? (
-							<div className="flex items-center justify-center h-full p-6">
-								<p className="text-sm text-center" style={{ color: theme.colors.textDim }}>
-									{entries.length === 0 ? 'No commits found' : `No commits match "${query.trim()}"`}
-								</p>
-							</div>
-						) : (
-							<div className="divide-y" style={{ borderColor: theme.colors.border }}>
-								{visibleEntries.map((entry, index) => (
-									<div
-										key={entry.hash}
-										ref={(el) => (itemRefs.current[index] = el)}
-										onClick={() => setSelectedIndex(index)}
-										className={`px-4 py-3 cursor-pointer transition-colors ${
-											selectedIndex === index ? '' : 'hover:bg-white/5'
-										}`}
-										style={{
-											backgroundColor:
-												selectedIndex === index ? theme.colors.bgActivity : 'transparent',
-											borderColor: theme.colors.border,
-										}}
-									>
-										{/* Refs (branches, tags) */}
-										{entry.refs.length > 0 && (
-											<div className="flex flex-wrap gap-1 mb-1">
-												{entry.refs.map((ref, i) => {
-													const isTag = ref.startsWith('tag:');
-													const isBranch = !isTag && !ref.includes('/');
-
-													return (
-														<span
-															key={i}
-															className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs font-mono"
-															style={{
-																backgroundColor: isTag
-																	? 'rgba(234, 179, 8, 0.2)'
-																	: isBranch
-																		? 'rgba(34, 197, 94, 0.2)'
-																		: 'rgba(59, 130, 246, 0.2)',
-																color: isTag
-																	? 'rgb(234, 179, 8)'
-																	: isBranch
-																		? 'rgb(34, 197, 94)'
-																		: 'rgb(59, 130, 246)',
-															}}
-														>
-															{isTag ? (
-																<Tag className="w-3 h-3" />
-															) : (
-																<GitBranch className="w-3 h-3" />
-															)}
-															{ref.replace('tag: ', '').replace('HEAD -> ', '')}
-														</span>
-													);
-												})}
-											</div>
-										)}
-
-										{/* Commit message */}
-										<p
-											className="text-sm font-medium truncate"
-											style={{ color: theme.colors.textMain }}
-										>
-											{highlightMatches(entry.subject, searchTerms, theme.colors.accent)}
-										</p>
-
-										{/* Metadata */}
-										<div
-											className="flex items-center gap-3 mt-1 text-xs"
-											style={{ color: theme.colors.textDim }}
-										>
-											<span className="font-mono">
-												{highlightMatches(entry.shortHash, searchTerms, theme.colors.accent)}
-											</span>
-											<span>
-												{highlightMatches(entry.author, searchTerms, theme.colors.accent)}
-											</span>
-											<span>{formatDate(entry.date)}</span>
-											{/* Addition/deletion stats */}
-											{((entry.additions ?? 0) > 0 || (entry.deletions ?? 0) > 0) && (
-												<span className="font-mono flex items-center gap-1">
-													{(entry.additions ?? 0) > 0 && (
-														<span style={{ color: 'rgb(34, 197, 94)' }}>+{entry.additions}</span>
-													)}
-													{(entry.deletions ?? 0) > 0 && (
-														<span style={{ color: 'rgb(239, 68, 68)' }}>-{entry.deletions}</span>
-													)}
-												</span>
-											)}
-										</div>
-									</div>
-								))}
-							</div>
-						)}
-					</div>
-
-					{/* Right side: Commit details & diff */}
-					<div className="flex-1 overflow-y-auto">
-						{displayedCommit && (
-							<div className="p-6">
-								{/* Commit header */}
-								<div className="mb-6">
-									<h3
-										className="text-lg font-semibold mb-2"
-										style={{ color: theme.colors.textMain }}
-									>
-										{displayedCommit.subject}
-									</h3>
-									<div
-										className="flex items-center gap-4 text-sm"
-										style={{ color: theme.colors.textDim }}
-									>
-										<span
-											className="font-mono px-2 py-1 rounded"
-											style={{ backgroundColor: theme.colors.bgActivity }}
-										>
-											{displayedCommit.hash}
-										</span>
-										<span>{displayedCommit.author}</span>
-										<span>{new Date(displayedCommit.date).toLocaleString('en-US')}</span>
-									</div>
-								</div>
-
-								{/* Full commit message body */}
-								{commitBody && (
-									<div
-										className="mb-6 p-3 rounded"
-										style={{ backgroundColor: theme.colors.bgActivity }}
-									>
-										<div
-											className="text-xs font-mono space-y-1 whitespace-pre-wrap"
-											style={{ color: theme.colors.textDim }}
-										>
-											{commitBody}
-										</div>
-									</div>
-								)}
-
-								{/* File stats */}
-								{commitStats && (
-									<div
-										className="mb-6 p-3 rounded"
-										style={{ backgroundColor: theme.colors.bgActivity }}
-									>
-										<div
-											className="text-xs font-mono space-y-1"
-											style={{ color: theme.colors.textDim }}
-										>
-											{commitStats.map((stat, i) => (
-												<div key={i}>{stat}</div>
-											))}
-										</div>
-									</div>
-								)}
-
-								{/* Diff content */}
-								{loadingDiff ? (
-									<div className="flex items-center justify-center py-12">
-										<p className="text-sm" style={{ color: theme.colors.textDim }}>
-											Loading diff...
-										</p>
-									</div>
-								) : parsedDiff && parsedDiff.length > 0 ? (
-									<div className="font-mono text-sm">
-										<style>{generateDiffViewStyles(theme, colorBlindMode)}</style>
-										{parsedDiff.map((file, fileIndex) => (
-											<div key={fileIndex} className="mb-6">
-												{/* File header (click to open the file as a preview tab) */}
-												<GitFilePathHeader
-													theme={theme}
-													className="mb-2"
-													onOpen={
-														onOpenFile && !file.isDeletedFile
-															? () => openFileInPreview(file.newPath)
-															: undefined
-													}
-													title={
-														file.isDeletedFile ? undefined : `Open ${file.newPath} in a preview tab`
-													}
-												>
-													{file.newPath}
-												</GitFilePathHeader>
-
-												{/* Render hunks */}
-												{file.parsedDiff.map((parsedFile, pIndex) => (
-													<Diff
-														key={pIndex}
-														viewType="unified"
-														diffType={parsedFile.type}
-														hunks={parsedFile.hunks}
-													>
-														{(hunks) =>
-															hunks.map((hunk) => <Hunk key={hunk.content} hunk={hunk} />)
-														}
-													</Diff>
-												))}
-											</div>
-										))}
-									</div>
-								) : (
-									<div className="flex items-center justify-center py-12">
-										<p className="text-sm" style={{ color: theme.colors.textDim }}>
-											No diff available for this commit
-										</p>
-									</div>
-								)}
-							</div>
-						)}
-					</div>
-				</div>
-
-				{/* Footer */}
+						{cwd}
+					</span>
+					<span className="text-xs whitespace-nowrap" style={{ color: theme.colors.textDim }}>
+						{totalCommits !== null && totalCommits > entries.length
+							? `${entries.length} of ${totalCommits} commits`
+							: `${entries.length} commits`}
+					</span>
+				</>
+			}
+			headerCenter={
+				<FilterInput
+					ref={searchInputRef}
+					theme={theme}
+					value={query}
+					onChange={setQuery}
+					width={260}
+					className="shrink-0"
+					placeholder="Search hash, message, author..."
+					ariaLabel="Search commits"
+					title={`Filter the log by hash, message, author, branch or date (${searchFocusHint})`}
+					resultLabel={filterResultLabel}
+				/>
+			}
+			headerActions={
+				/* List | Graph toggle */
 				<div
-					className="flex items-center justify-between px-6 py-3 border-t text-xs"
-					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
+					className="flex items-center rounded overflow-hidden border"
+					style={{ borderColor: theme.colors.border }}
 				>
+					<button
+						onClick={() => setViewMode('list')}
+						className="flex items-center gap-1 px-2.5 py-1 text-xs transition-colors"
+						style={{
+							backgroundColor: viewMode === 'list' ? theme.colors.bgActivity : 'transparent',
+							color: viewMode === 'list' ? theme.colors.textMain : theme.colors.textDim,
+						}}
+						title={`List view (${viewToggleHint})`}
+						aria-pressed={viewMode === 'list'}
+					>
+						<List className="w-3.5 h-3.5" />
+						List
+					</button>
+					<button
+						onClick={() => setViewMode('graph')}
+						className="flex items-center gap-1 px-2.5 py-1 text-xs transition-colors"
+						style={{
+							backgroundColor: viewMode === 'graph' ? theme.colors.bgActivity : 'transparent',
+							color: viewMode === 'graph' ? theme.colors.textMain : theme.colors.textDim,
+						}}
+						title={`Graph view (${viewToggleHintForward})`}
+						aria-pressed={viewMode === 'graph'}
+					>
+						<Network className="w-3.5 h-3.5" />
+						Graph
+					</button>
+				</div>
+			}
+			onClose={onClose}
+			onEscape={handleEscape}
+			priority={MODAL_PRIORITIES.GIT_LOG}
+			ariaLabel="Git Log Viewer"
+			resizeKey="git-log"
+			footer={
+				<>
 					<div className="flex items-center gap-4" style={{ color: theme.colors.textDim }}>
-						<span>
-							<kbd
-								className="px-1 py-0.5 rounded"
-								style={{ backgroundColor: theme.colors.bgActivity }}
-							>
-								{searchFocusHint}
-							</kbd>{' '}
-							or
-							<kbd
-								className="px-1 py-0.5 rounded ml-1"
-								style={{ backgroundColor: theme.colors.bgActivity }}
-							>
-								/
-							</kbd>{' '}
+						<span className="inline-flex items-center gap-1">
+							<Keycap theme={theme}>{searchFocusHint}</Keycap> or <Keycap theme={theme}>/</Keycap>{' '}
 							search
 						</span>
-						<span>
-							<kbd
-								className="px-1 py-0.5 rounded"
-								style={{ backgroundColor: theme.colors.bgActivity }}
-							>
-								↑↓
-							</kbd>{' '}
-							or
-							<kbd
-								className="px-1 py-0.5 rounded ml-1"
-								style={{ backgroundColor: theme.colors.bgActivity }}
-							>
-								j/k
-							</kbd>{' '}
-							navigate
+						<span className="inline-flex items-center gap-1">
+							<Keycap theme={theme}>↑↓</Keycap> or <Keycap theme={theme}>j/k</Keycap> navigate
 						</span>
 						{viewMode === 'graph' && (
-							<span>
-								<kbd
-									className="px-1 py-0.5 rounded"
-									style={{ backgroundColor: theme.colors.bgActivity }}
-								>
-									←→
-								</kbd>{' '}
-								switch branch
+							<span className="inline-flex items-center gap-1">
+								<Keycap theme={theme}>←→</Keycap> switch branch
 							</span>
 						)}
-						<span>
-							<kbd
-								className="px-1 py-0.5 rounded"
-								style={{ backgroundColor: theme.colors.bgActivity }}
-							>
-								{viewToggleHint}
-							</kbd>{' '}
-							/{' '}
-							<kbd
-								className="px-1 py-0.5 rounded"
-								style={{ backgroundColor: theme.colors.bgActivity }}
-							>
-								]
-							</kbd>{' '}
+						<span className="inline-flex items-center gap-1">
+							<Keycap theme={theme}>{viewToggleHint}</Keycap> / <Keycap theme={theme}>]</Keycap>{' '}
 							switch view
 						</span>
-						<span>
-							<kbd
-								className="px-1 py-0.5 rounded"
-								style={{ backgroundColor: theme.colors.bgActivity }}
-							>
-								Esc
-							</kbd>{' '}
-							close
+						<span className="inline-flex items-center gap-1">
+							<Keycap theme={theme}>Esc</Keycap> close
 						</span>
 					</div>
 					{visibleEntries.length > 0 && (
@@ -1058,8 +698,257 @@ export const GitLogViewer = memo(function GitLogViewer({
 							{searchTerms.length > 0 ? ` (filtered from ${entries.length})` : ''}
 						</span>
 					)}
+				</>
+			}
+		>
+			{/* Content */}
+			<div className="flex-1 flex overflow-hidden">
+				{/* Left side: Commit list OR graph (graph gets more room for lanes) */}
+				<div
+					ref={listRef}
+					className={`${viewMode === 'graph' ? 'w-3/5' : 'w-2/5'} border-r overflow-y-auto overflow-x-auto`}
+					style={{ borderColor: theme.colors.border }}
+				>
+					{viewMode === 'graph' ? (
+						graphLoading ? (
+							<div className="flex items-center justify-center h-full">
+								<p className="text-sm" style={{ color: theme.colors.textDim }}>
+									Loading graph...
+								</p>
+							</div>
+						) : graphError ? (
+							<div className="flex items-center justify-center h-full p-6">
+								<p className="text-sm text-red-500">{graphError}</p>
+							</div>
+						) : visibleGraphNodes.length === 0 ? (
+							<div className="flex items-center justify-center h-full p-6">
+								<p className="text-sm text-center" style={{ color: theme.colors.textDim }}>
+									{graphNodes.length === 0
+										? 'No commits found'
+										: `No commits match "${query.trim()}"`}
+								</p>
+							</div>
+						) : (
+							<GitGraphView
+								nodes={visibleGraphNodes}
+								theme={theme}
+								selectedHash={displayedCommit?.hash}
+								onCommitClick={handleGraphCommitClick}
+							/>
+						)
+					) : loading ? (
+						<div className="flex items-center justify-center h-full">
+							<p className="text-sm" style={{ color: theme.colors.textDim }}>
+								Loading git log...
+							</p>
+						</div>
+					) : error ? (
+						<div className="flex items-center justify-center h-full p-6">
+							<p className="text-sm text-red-500">{error}</p>
+						</div>
+					) : visibleEntries.length === 0 ? (
+						<div className="flex items-center justify-center h-full p-6">
+							<p className="text-sm text-center" style={{ color: theme.colors.textDim }}>
+								{entries.length === 0 ? 'No commits found' : `No commits match "${query.trim()}"`}
+							</p>
+						</div>
+					) : (
+						<div className="divide-y" style={{ borderColor: theme.colors.border }}>
+							{visibleEntries.map((entry, index) => (
+								<div
+									key={entry.hash}
+									ref={(el) => (itemRefs.current[index] = el)}
+									onClick={() => setSelectedIndex(index)}
+									className={`px-4 py-3 cursor-pointer transition-colors ${
+										selectedIndex === index ? '' : 'hover:bg-white/5'
+									}`}
+									style={{
+										backgroundColor:
+											selectedIndex === index ? theme.colors.bgActivity : 'transparent',
+										borderColor: theme.colors.border,
+									}}
+								>
+									{/* Refs (branches, tags) */}
+									{entry.refs.length > 0 && (
+										<div className="flex flex-wrap gap-1 mb-1">
+											{entry.refs.map((ref, i) => {
+												const isTag = ref.startsWith('tag:');
+												const isBranch = !isTag && !ref.includes('/');
+
+												return (
+													<span
+														key={i}
+														className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs font-mono"
+														style={{
+															backgroundColor: isTag
+																? 'rgba(234, 179, 8, 0.2)'
+																: isBranch
+																	? 'rgba(34, 197, 94, 0.2)'
+																	: 'rgba(59, 130, 246, 0.2)',
+															color: isTag
+																? 'rgb(234, 179, 8)'
+																: isBranch
+																	? 'rgb(34, 197, 94)'
+																	: 'rgb(59, 130, 246)',
+														}}
+													>
+														{isTag ? (
+															<Tag className="w-3 h-3" />
+														) : (
+															<GitBranch className="w-3 h-3" />
+														)}
+														{ref.replace('tag: ', '').replace('HEAD -> ', '')}
+													</span>
+												);
+											})}
+										</div>
+									)}
+
+									{/* Commit message */}
+									<p
+										className="text-sm font-medium truncate"
+										style={{ color: theme.colors.textMain }}
+									>
+										{highlightMatches(entry.subject, searchTerms, theme.colors.accent)}
+									</p>
+
+									{/* Metadata */}
+									<div
+										className="flex items-center gap-3 mt-1 text-xs"
+										style={{ color: theme.colors.textDim }}
+									>
+										<span className="font-mono">
+											{highlightMatches(entry.shortHash, searchTerms, theme.colors.accent)}
+										</span>
+										<span>{highlightMatches(entry.author, searchTerms, theme.colors.accent)}</span>
+										<span>{formatDate(entry.date)}</span>
+										{/* Addition/deletion stats */}
+										{((entry.additions ?? 0) > 0 || (entry.deletions ?? 0) > 0) && (
+											<span className="font-mono flex items-center gap-1">
+												{(entry.additions ?? 0) > 0 && (
+													<span style={{ color: 'rgb(34, 197, 94)' }}>+{entry.additions}</span>
+												)}
+												{(entry.deletions ?? 0) > 0 && (
+													<span style={{ color: 'rgb(239, 68, 68)' }}>-{entry.deletions}</span>
+												)}
+											</span>
+										)}
+									</div>
+								</div>
+							))}
+						</div>
+					)}
+				</div>
+
+				{/* Right side: Commit details & diff */}
+				<div className="flex-1 overflow-y-auto">
+					{displayedCommit && (
+						<div className="p-6">
+							{/* Commit header */}
+							<div className="mb-6">
+								<h3 className="text-lg font-semibold mb-2" style={{ color: theme.colors.textMain }}>
+									{displayedCommit.subject}
+								</h3>
+								<div
+									className="flex items-center gap-4 text-sm"
+									style={{ color: theme.colors.textDim }}
+								>
+									<span
+										className="font-mono px-2 py-1 rounded"
+										style={{ backgroundColor: theme.colors.bgActivity }}
+									>
+										{displayedCommit.hash}
+									</span>
+									<span>{displayedCommit.author}</span>
+									<span>{new Date(displayedCommit.date).toLocaleString('en-US')}</span>
+								</div>
+							</div>
+
+							{/* Full commit message body */}
+							{commitBody && (
+								<div
+									className="mb-6 p-3 rounded"
+									style={{ backgroundColor: theme.colors.bgActivity }}
+								>
+									<div
+										className="text-xs font-mono space-y-1 whitespace-pre-wrap"
+										style={{ color: theme.colors.textDim }}
+									>
+										{commitBody}
+									</div>
+								</div>
+							)}
+
+							{/* File stats */}
+							{commitStats && (
+								<div
+									className="mb-6 p-3 rounded"
+									style={{ backgroundColor: theme.colors.bgActivity }}
+								>
+									<div
+										className="text-xs font-mono space-y-1"
+										style={{ color: theme.colors.textDim }}
+									>
+										{commitStats.map((stat, i) => (
+											<div key={i}>{stat}</div>
+										))}
+									</div>
+								</div>
+							)}
+
+							{/* Diff content */}
+							{loadingDiff ? (
+								<div className="flex items-center justify-center py-12">
+									<p className="text-sm" style={{ color: theme.colors.textDim }}>
+										Loading diff...
+									</p>
+								</div>
+							) : parsedDiff && parsedDiff.length > 0 ? (
+								<div className="font-mono text-sm">
+									<style>{generateDiffViewStyles(theme, colorBlindMode)}</style>
+									{parsedDiff.map((file, fileIndex) => (
+										<div key={fileIndex} className="mb-6">
+											{/* File header (click to open the file as a preview tab) */}
+											<GitFilePathHeader
+												theme={theme}
+												className="mb-2"
+												onOpen={
+													onOpenFile && !file.isDeletedFile
+														? () => openFileInPreview(file.newPath)
+														: undefined
+												}
+												title={
+													file.isDeletedFile ? undefined : `Open ${file.newPath} in a preview tab`
+												}
+											>
+												{file.newPath}
+											</GitFilePathHeader>
+
+											{/* Render hunks */}
+											{file.parsedDiff.map((parsedFile, pIndex) => (
+												<Diff
+													key={pIndex}
+													viewType="unified"
+													diffType={parsedFile.type}
+													hunks={parsedFile.hunks}
+												>
+													{(hunks) => hunks.map((hunk) => <Hunk key={hunk.content} hunk={hunk} />)}
+												</Diff>
+											))}
+										</div>
+									))}
+								</div>
+							) : (
+								<div className="flex items-center justify-center py-12">
+									<p className="text-sm" style={{ color: theme.colors.textDim }}>
+										No diff available for this commit
+									</p>
+								</div>
+							)}
+						</div>
+					)}
 				</div>
 			</div>
-		</div>
+		</GitViewerShell>
 	);
 });

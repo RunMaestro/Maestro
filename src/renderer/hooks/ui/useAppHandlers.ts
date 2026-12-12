@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
+import { useEventListener } from '../utils/useEventListener';
 import type { Session, FocusArea } from '../../types';
 import {
 	shouldOpenExternally,
@@ -253,23 +254,48 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 	// dragover and drop at the document level, the browser can fall into a state
 	// where subsequent drag-and-drop operations are rejected after the first drop.
 	// Both events must have preventDefault() called to maintain a valid drop zone.
-	useEffect(() => {
-		const handleDragEnd = () => {
-			dragCounterRef.current = 0;
-			setIsDraggingFile(false);
-			// Session drag state is only cleared on successful drops onto groups or
-			// the ungrouped zone. If the drag ends anywhere else (released on the
-			// originating row, an empty area, ESC, or outside the window), the row
-			// would otherwise stay stuck at opacity-50 ("ghosted"). dragend always
-			// fires after drop, so clearing here is safe.
-			useUIStore.getState().setDraggingSessionId(null);
-		};
+	const doc = typeof document !== 'undefined' ? document : null;
+	const handleDragEnd = () => {
+		dragCounterRef.current = 0;
+		setIsDraggingFile(false);
+		// Session drag state is only cleared on successful drops onto groups or
+		// the ungrouped zone. If the drag ends anywhere else (released on the
+		// originating row, an empty area, ESC, or outside the window), the row
+		// would otherwise stay stuck at opacity-50 ("ghosted"). dragend always
+		// fires after drop, so clearing here is safe.
+		useUIStore.getState().setDraggingSessionId(null);
+	};
 
-		const handleDocumentDragOver = (e: DragEvent) => {
+	// dragend fires when the drag operation ends (drop or cancel)
+	useEventListener('dragend', handleDragEnd, { target: doc });
+
+	// Mouse release always ends a session drag, period. `dragend` covers the
+	// HTML5 drag lifecycle, but releasing the button is the user's mental
+	// model of "the drag is over" - clear the ghosting flag unconditionally
+	// on mouseup so a row can never stay faded once the mouse is up.
+	useEventListener(
+		'mouseup',
+		() => {
+			if (useUIStore.getState().draggingSessionId !== null) {
+				useUIStore.getState().setDraggingSessionId(null);
+			}
+		},
+		{ target: doc }
+	);
+
+	// Use capture phase for dragover/drop so they fire BEFORE React handlers that call stopPropagation().
+	// This ensures preventDefault() is called at document level even when element handlers stop bubbling.
+	useEventListener(
+		'dragover',
+		(e) => {
 			e.preventDefault();
-		};
+		},
+		{ target: doc, capture: true }
+	);
 
-		const handleDocumentDrop = (e: DragEvent) => {
+	useEventListener(
+		'drop',
+		(e) => {
 			// This fires in the CAPTURE phase (document -> target), i.e. BEFORE the
 			// bubble-phase React onDrop on a group / ungrouped zone. preventDefault()
 			// here keeps Chromium's drop zone valid for subsequent drags, but we must
@@ -280,31 +306,40 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 			// React drop (handleDropOnGroup / handleDropOnUngrouped) or, on a missed
 			// drop / cancel, by the dragend listener which always fires after drop.
 			e.preventDefault();
-		};
+		},
+		{ target: doc, capture: true }
+	);
 
-		// Escape during a drag doesn't reliably fire `dragend` for OS-initiated
-		// drags in Chromium/Electron, leaving the overlay stuck. Catch ESC
-		// directly as a fallback.
-		const handleKeyDown = (e: KeyboardEvent) => {
-			if (e.key === 'Escape' && dragCounterRef.current > 0) {
+	// Escape during a drag doesn't reliably fire `dragend` for OS-initiated
+	// drags in Chromium/Electron, leaving the overlay stuck. Catch ESC
+	// directly as a fallback.
+	useEventListener(
+		'keydown',
+		(e) => {
+			if ((e as KeyboardEvent).key === 'Escape' && dragCounterRef.current > 0) {
 				handleDragEnd();
 			}
-		};
+		},
+		{ target: doc }
+	);
 
-		// When the cursor leaves the window entirely during an external drag,
-		// any subsequent ESC/drop happens outside our event scope. Detect this
-		// via a `dragleave` whose relatedTarget is null OR whose coordinates are
-		// at/past the viewport edge, and reset the overlay state proactively.
-		//
-		// This heuristic exists solely for the FILE-drag overlay, so gate it on
-		// an active file drag (dragCounterRef > 0), matching the ESC handler
-		// above. Internal session drags never touch dragCounterRef, and Chromium
-		// fires `dragleave` with a null relatedTarget for ordinary element-to-
-		// element transitions inside the window - without this guard those would
-		// call handleDragEnd() mid-drag, clear draggingSessionId, and silently
-		// break drag-to-group / drag-to-ungroup before the drop ever lands.
-		const handleDocumentDragLeave = (e: DragEvent) => {
+	// When the cursor leaves the window entirely during an external drag,
+	// any subsequent ESC/drop happens outside our event scope. Detect this
+	// via a `dragleave` whose relatedTarget is null OR whose coordinates are
+	// at/past the viewport edge, and reset the overlay state proactively.
+	//
+	// This heuristic exists solely for the FILE-drag overlay, so gate it on
+	// an active file drag (dragCounterRef > 0), matching the ESC handler
+	// above. Internal session drags never touch dragCounterRef, and Chromium
+	// fires `dragleave` with a null relatedTarget for ordinary element-to-
+	// element transitions inside the window - without this guard those would
+	// call handleDragEnd() mid-drag, clear draggingSessionId, and silently
+	// break drag-to-group / drag-to-ungroup before the drop ever lands.
+	useEventListener(
+		'dragleave',
+		(event) => {
 			if (dragCounterRef.current === 0) return;
+			const e = event as DragEvent;
 			const leftWindow =
 				e.relatedTarget === null ||
 				e.clientX <= 0 ||
@@ -314,37 +349,9 @@ export function useAppHandlers(deps: UseAppHandlersDeps): UseAppHandlersReturn {
 			if (leftWindow) {
 				handleDragEnd();
 			}
-		};
-
-		// Mouse release always ends a session drag, period. `dragend` covers the
-		// HTML5 drag lifecycle, but releasing the button is the user's mental
-		// model of "the drag is over" - clear the ghosting flag unconditionally
-		// on mouseup so a row can never stay faded once the mouse is up.
-		const handleMouseUp = () => {
-			if (useUIStore.getState().draggingSessionId !== null) {
-				useUIStore.getState().setDraggingSessionId(null);
-			}
-		};
-
-		// dragend fires when the drag operation ends (drop or cancel)
-		document.addEventListener('dragend', handleDragEnd);
-		document.addEventListener('mouseup', handleMouseUp);
-		// Use capture phase for dragover/drop so they fire BEFORE React handlers that call stopPropagation().
-		// This ensures preventDefault() is called at document level even when element handlers stop bubbling.
-		document.addEventListener('dragover', handleDocumentDragOver, { capture: true });
-		document.addEventListener('drop', handleDocumentDrop, { capture: true });
-		document.addEventListener('keydown', handleKeyDown);
-		document.addEventListener('dragleave', handleDocumentDragLeave);
-
-		return () => {
-			document.removeEventListener('dragend', handleDragEnd);
-			document.removeEventListener('mouseup', handleMouseUp);
-			document.removeEventListener('dragover', handleDocumentDragOver, { capture: true });
-			document.removeEventListener('drop', handleDocumentDrop, { capture: true });
-			document.removeEventListener('keydown', handleKeyDown);
-			document.removeEventListener('dragleave', handleDocumentDragLeave);
-		};
-	}, []);
+		},
+		{ target: doc }
+	);
 
 	// --- FILE HANDLERS ---
 

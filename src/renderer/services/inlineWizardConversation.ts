@@ -19,41 +19,23 @@ import {
 	getConfidenceColor,
 } from '../components/Wizard/services/wizardPrompts';
 
-let cachedWizardInlineIteratePrompt: string | null = null;
-let cachedWizardInlineNewPrompt: string | null = null;
-let inlineWizardConversationPromptsLoaded = false;
+import { getPrompt, loadPromptIds } from './promptCache';
+
+const INLINE_WIZARD_CONVERSATION_PROMPT_IDS = [
+	'wizard-inline-iterate',
+	'wizard-inline-new',
+] as const;
 
 export async function loadInlineWizardConversationPrompts(force = false): Promise<void> {
-	if (inlineWizardConversationPromptsLoaded && !force) return;
-
-	const [iterateResult, newResult] = await Promise.all([
-		window.maestro.prompts.get('wizard-inline-iterate'),
-		window.maestro.prompts.get('wizard-inline-new'),
-	]);
-
-	if (!iterateResult.success) {
-		throw new Error(`Failed to load wizard-inline-iterate prompt: ${iterateResult.error}`);
-	}
-	if (!newResult.success) {
-		throw new Error(`Failed to load wizard-inline-new prompt: ${newResult.error}`);
-	}
-	cachedWizardInlineIteratePrompt = iterateResult.content!;
-	cachedWizardInlineNewPrompt = newResult.content!;
-	inlineWizardConversationPromptsLoaded = true;
+	await loadPromptIds(INLINE_WIZARD_CONVERSATION_PROMPT_IDS, force);
 }
 
 function getWizardInlineIteratePrompt(): string {
-	if (!inlineWizardConversationPromptsLoaded || cachedWizardInlineIteratePrompt === null) {
-		return '';
-	}
-	return cachedWizardInlineIteratePrompt;
+	return getPrompt('wizard-inline-iterate');
 }
 
 function getWizardInlineNewPrompt(): string {
-	if (!inlineWizardConversationPromptsLoaded || cachedWizardInlineNewPrompt === null) {
-		return '';
-	}
-	return cachedWizardInlineNewPrompt;
+	return getPrompt('wizard-inline-new');
 }
 
 /**
