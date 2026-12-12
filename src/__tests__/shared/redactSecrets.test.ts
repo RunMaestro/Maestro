@@ -201,6 +201,10 @@ describe('redactSecrets - options', () => {
 			redactSecrets(`connect https://${longUser}:${longJwtPass}@api.internal:8443/v1/items done`)
 				.text
 		).toBe('connect https://[REDACTED_SECRET]@api.internal:8443/v1/items done');
+		// Password containing '@' redacts through the final '@' in the authority
+		expect(redactSecrets('connect https://user:pa@ss@host.internal/path done').text).toBe(
+			'connect https://[REDACTED_SECRET]@host.internal/path done'
+		);
 		// URL with query email but no authority credentials stays unchanged
 		expect(redactSecrets('visit https://example.com:8443?email=dev@example.com').redacted).toBe(
 			false

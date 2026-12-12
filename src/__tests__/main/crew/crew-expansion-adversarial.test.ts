@@ -208,7 +208,10 @@ describe('Crew Expansion Adversarial Security Suite (EdgeLord Floors #6-#12)', (
 			expect(hardBlocked.errorCode).toBe('SAFEGATE_NON_OVERRIDABLE');
 
 			// Concurrent mutex serialization test on CrewCliBridge.resolvePushback
-			const dummyBin = path.join(tempDir, 'crew-dummy');
+			const dummyBin = path.join(
+				tempDir,
+				process.platform === 'win32' ? 'crew-dummy.exe' : 'crew-dummy'
+			);
 			fs.writeFileSync(dummyBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
 			const order: string[] = [];
 			let markR1Entered!: () => void;

@@ -170,8 +170,8 @@ function redactUriCredentials(
 			const code = text.charCodeAt(j);
 			if (isUriAuthorityTerminator(code)) break;
 			if (code === 0x40) {
+				// Track the final '@' in the authority so passwords containing '@' are redacted completely.
 				atPos = j;
-				break;
 			}
 			if (code === 0x3a && colonPos === -1) {
 				colonPos = j;

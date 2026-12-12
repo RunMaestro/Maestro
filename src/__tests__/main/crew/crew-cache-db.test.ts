@@ -217,6 +217,9 @@ describe('CrewCacheDB', () => {
 		const secondHandle = new CrewCacheDB(dbPath);
 		const info = secondHandle.initialize();
 		expect(info.schemaVersion).toBe(CREW_CACHE_SCHEMA_VERSION);
+		expect(
+			secondHandle.database.prepare('SELECT version FROM _migrations WHERE version = 4').get()
+		).toEqual({ version: 4 });
 		expect(secondHandle.isOpen()).toBe(true);
 		secondHandle.close();
 

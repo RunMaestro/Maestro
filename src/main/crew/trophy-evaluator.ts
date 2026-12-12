@@ -216,7 +216,10 @@ export function evaluatePersonaTrophyCase(input: EvaluateTrophyCaseInput): CrewT
 				regulatedRowsWithheldCount += 1;
 				continue;
 			}
-			if (workspaceScope === 'current' && workspaceHash && effort.workspaceHash !== workspaceHash) {
+			if (
+				workspaceScope === 'current' &&
+				(!workspaceHash || effort.workspaceHash !== workspaceHash)
+			) {
 				continue;
 			}
 

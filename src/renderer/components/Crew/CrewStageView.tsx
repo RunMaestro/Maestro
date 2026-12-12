@@ -775,6 +775,14 @@ export function CrewStageView({
 													message: saved.error ?? 'Unable to save Draft playbook.',
 												});
 											}
+										} catch (err) {
+											if (playbookPreviewReqSeqRef.current !== saveSeq) return;
+											notifyToast({
+												type: 'error',
+												title: 'Playbook Export Failed',
+												message:
+													err instanceof Error ? err.message : 'Unable to save Draft playbook.',
+											});
 										} finally {
 											if (playbookPreviewReqSeqRef.current === saveSeq) {
 												setExportingPlaybook(false);
@@ -836,6 +844,14 @@ export function CrewStageView({
 											message: preview.error ?? 'Crew DAG did not pass export checks.',
 										});
 									}
+								} catch (err) {
+									if (playbookPreviewReqSeqRef.current !== reqSeq) return;
+									notifyToast({
+										type: 'error',
+										title: 'Playbook Preview Failed',
+										message:
+											err instanceof Error ? err.message : 'Unable to preview Draft playbook.',
+									});
 								} finally {
 									if (playbookPreviewReqSeqRef.current === reqSeq) {
 										setExportingPlaybook(false);
