@@ -109,6 +109,7 @@ export function useInlineWizardGenerationActions({
 					sessionCustomEffort: currentState.sessionCustomEffort,
 					sessionClaudeTokenSource: currentState.sessionClaudeTokenSource,
 					conductorProfile: currentState.conductorProfile,
+					crewCompatible: Boolean(currentState.crewCompatible),
 					signal: controller.signal,
 					callbacks: {
 						onStart: () => {

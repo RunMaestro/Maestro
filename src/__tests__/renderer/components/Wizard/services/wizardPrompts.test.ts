@@ -1114,4 +1114,21 @@ I'm about 45% confident I understand your needs so far.`;
 			expect(resolveHomeDir).not.toHaveBeenCalled();
 		});
 	});
+
+	describe('generateSystemPrompt crewCompatible option', () => {
+		it('omits Crew discovery addendum by default and appends it when crewCompatible is true', () => {
+			const baseConfig: SystemPromptConfig = {
+				agentName: 'Demo Project',
+				agentPath: '/project',
+			};
+
+			const defaultPrompt = generateSystemPrompt(baseConfig);
+			const falsePrompt = generateSystemPrompt({ ...baseConfig, crewCompatible: false });
+			const crewPrompt = generateSystemPrompt({ ...baseConfig, crewCompatible: true });
+
+			expect(defaultPrompt).not.toContain('Crew-Compatible Auto Run Playbook Mode');
+			expect(falsePrompt).toBe(defaultPrompt);
+			expect(crewPrompt).toContain('Crew-Compatible Auto Run Playbook Mode');
+		});
+	});
 });

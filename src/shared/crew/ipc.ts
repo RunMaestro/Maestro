@@ -21,6 +21,8 @@ import type {
 	CrewFederationPeerSnapshot,
 	CrewFederationPeerSummary,
 	CrewFileAttribution,
+	CrewFlashMobRuntimeConfig,
+	CrewFlashMobRuntimeConfigPatch,
 	CrewGraphModel,
 	CrewLocalInferenceConfig,
 	CrewLocalInferenceProbeResult,
@@ -141,6 +143,8 @@ export const CREW_IPC_CHANNELS = {
 	banterHistory: 'crew:banter-history',
 	settingsGet: 'crew:settings-get',
 	settingsSet: 'crew:settings-set',
+	flashmobConfigGet: 'crew:flashmob-config-get',
+	flashmobConfigSet: 'crew:flashmob-config-set',
 	probeLocalInference: 'crew:probe-local-inference',
 	chaosDrill: 'crew:chaos-drill',
 	refresh: 'crew:refresh',
@@ -350,6 +354,7 @@ export const CREW_AGENT_BLOCKED_WS_ACTIONS = [
 	'rosterAction',
 	'modelProfileUpdate',
 	'modelProfileReset',
+	'flashmobConfigSet',
 ] as const;
 
 /**
@@ -373,6 +378,7 @@ export const CREW_AGENT_BLOCKED_IPC_CHANNELS = [
 	CREW_IPC_CHANNELS.rosterAction,
 	CREW_MODEL_EFFICACY_IPC_CHANNELS.modelProfileUpdate,
 	CREW_MODEL_EFFICACY_IPC_CHANNELS.modelProfileReset,
+	CREW_IPC_CHANNELS.flashmobConfigSet,
 ] as const;
 
 export interface CrewDraftSquadRequest {
@@ -702,6 +708,14 @@ export interface CrewIpcChannelMap
 		request: CrewSettingsPatch;
 		response: CrewSettings;
 	};
+	[CREW_IPC_CHANNELS.flashmobConfigGet]: {
+		request: undefined;
+		response: CrewFlashMobRuntimeConfig;
+	};
+	[CREW_IPC_CHANNELS.flashmobConfigSet]: {
+		request: CrewFlashMobRuntimeConfigPatch;
+		response: CrewFlashMobRuntimeConfig;
+	};
 	[CREW_IPC_CHANNELS.probeLocalInference]: {
 		request: CrewLocalInferenceProbeRequest | undefined;
 		response: CrewLocalInferenceProbeResult;
@@ -805,6 +819,8 @@ export const CREW_WS_ACTIONS = [
 	'banterHistory',
 	'settingsGet',
 	'settingsSet',
+	'flashmobConfigGet',
+	'flashmobConfigSet',
 	'chaosDrill',
 	'refresh',
 	'setupStatus',

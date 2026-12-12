@@ -1,4 +1,6 @@
+import { Users } from 'lucide-react';
 import type { Theme } from '../../../../../types';
+import { useSettingsStore } from '../../../../../stores/settingsStore';
 
 interface PlaybookChoicePanelProps {
 	theme: Theme;
@@ -7,6 +9,10 @@ interface PlaybookChoicePanelProps {
 	isSkipping: boolean;
 	skipError: string | null;
 	onSkip: () => void;
+	/** Whether Crew-compatible Auto Run Playbook mode is enabled */
+	crewCompatible?: boolean;
+	/** Callback when user toggles Crew-compatible Auto Run Playbook mode */
+	onToggleCrewCompatible?: (enabled: boolean) => void;
 }
 
 /**
@@ -23,7 +29,10 @@ export function PlaybookChoicePanel({
 	isSkipping,
 	skipError,
 	onSkip,
+	crewCompatible = false,
+	onToggleCrewCompatible,
 }: PlaybookChoicePanelProps): JSX.Element | null {
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures?.crew === true);
 	if (!show) return null;
 
 	return (
@@ -32,6 +41,65 @@ export function PlaybookChoicePanel({
 				Next I'll look over the project and write you a <strong>playbook</strong>: a markdown
 				checklist of tasks that Auto Run can work through unattended.
 			</p>
+
+			{crewEnabled && onToggleCrewCompatible && (
+				<button
+					type="button"
+					onClick={() => onToggleCrewCompatible(!crewCompatible)}
+					aria-pressed={Boolean(crewCompatible)}
+					className="w-full max-w-lg mt-1 px-3.5 py-2.5 rounded-lg border text-left transition-all focus:outline-none focus:ring-2 focus:ring-offset-2"
+					style={{
+						borderColor: crewCompatible ? theme.colors.accent : theme.colors.border,
+						backgroundColor: crewCompatible ? `${theme.colors.accent}12` : theme.colors.bgSidebar,
+						['--tw-ring-color' as any]: theme.colors.accent,
+						['--tw-ring-offset-color' as any]: theme.colors.bgMain,
+					}}
+					data-testid="onboarding-wizard-crew-playbook-toggle"
+				>
+					<div className="flex items-start gap-2.5">
+						<div
+							className="p-1.5 rounded-md shrink-0 mt-0.5"
+							style={{
+								backgroundColor: crewCompatible
+									? `${theme.colors.accent}25`
+									: `${theme.colors.border}40`,
+							}}
+						>
+							<Users
+								className="w-3.5 h-3.5"
+								style={{
+									color: crewCompatible ? theme.colors.accent : theme.colors.textDim,
+								}}
+							/>
+						</div>
+						<div className="flex-1 min-w-0">
+							<div className="flex items-center justify-between gap-2">
+								<span className="text-xs font-semibold" style={{ color: theme.colors.textMain }}>
+									Crew-compatible Auto Run Playbook
+								</span>
+								<span
+									className="text-2xs font-medium px-2 py-0.5 rounded-full shrink-0"
+									style={{
+										backgroundColor: crewCompatible
+											? `${theme.colors.accent}25`
+											: theme.colors.bgMain,
+										color: crewCompatible ? theme.colors.accent : theme.colors.textDim,
+										border: `1px solid ${
+											crewCompatible ? `${theme.colors.accent}60` : theme.colors.border
+										}`,
+									}}
+								>
+									{crewCompatible ? 'On' : 'Off'}
+								</span>
+							</div>
+							<p className="text-2xs mt-0.5" style={{ color: theme.colors.textDim }}>
+								Use Crew personas for planning, decomposition, implementation waves, and adversarial
+								verification.
+							</p>
+						</div>
+					</div>
+				</button>
+			)}
 
 			<button
 				onClick={onSkip}

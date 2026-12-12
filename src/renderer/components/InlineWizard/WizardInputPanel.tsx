@@ -32,6 +32,7 @@ import {
 	Keyboard,
 	Brain,
 	Square,
+	Users,
 } from 'lucide-react';
 import type { Session, StagedDesignPick, Theme } from '../../types';
 import { WizardPill } from './WizardPill';
@@ -44,6 +45,7 @@ import {
 	formatEnterToSendTooltip,
 } from '../../utils/shortcutFormatter';
 import { useSessionStore } from '../../stores/sessionStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { closeTab } from '../../utils/tabHelpers';
 import { displayImageSrc } from '../../utils/sessionImageSrc';
 import { useAutosizeTextarea } from '../../hooks/ui/useAutosizeTextarea';
@@ -52,7 +54,7 @@ import { isImeComposing } from '../../utils/ime';
 /** Height cap for the wizard composer; past it the textarea scrolls. */
 const WIZARD_TEXTAREA_MAX_HEIGHT = 112;
 
-interface WizardInputPanelProps {
+export interface WizardInputPanelProps {
 	/** Current session with wizard state */
 	session: Session;
 	/** Theme for styling */
@@ -109,6 +111,10 @@ interface WizardInputPanelProps {
 	showThinking?: boolean;
 	/** Toggle show thinking mode */
 	onToggleShowThinking?: () => void;
+	/** Whether Crew-compatible Auto Run Playbook mode is enabled */
+	crewCompatible?: boolean;
+	/** Toggle Crew-compatible Auto Run Playbook mode */
+	onToggleCrewCompatible?: () => void;
 	/**
 	 * The Design Mode chips staged on this tab. A wizard message sends them as
 	 * the normal composer does, so the strip is shown here too, to read, edit
@@ -157,10 +163,13 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 	setLightboxImage,
 	showThinking = false,
 	onToggleShowThinking,
+	crewCompatible = false,
+	onToggleCrewCompatible,
 	designPicks,
 	onDesignPickNoteChange,
 	onRemoveDesignPick,
 }: WizardInputPanelProps) {
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures?.crew === true);
 	// State for exit confirmation dialog
 	const [showExitConfirm, setShowExitConfirm] = useState(false);
 
@@ -410,6 +419,31 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 							</div>
 
 							<div className="flex items-center gap-2">
+								{/* Crew-compatible Auto Run Playbook toggle (hidden unless Crew Encore feature is enabled) */}
+								{crewEnabled && !isTerminalMode && onToggleCrewCompatible && (
+									<button
+										type="button"
+										onClick={onToggleCrewCompatible}
+										aria-pressed={Boolean(crewCompatible)}
+										className={`flex items-center gap-1 text-2xs px-2 py-1 rounded border transition-all ${
+											crewCompatible ? 'opacity-100' : 'opacity-60 hover:opacity-100'
+										}`}
+										title={
+											crewCompatible
+												? 'Crew-compatible Auto Run Playbook enabled (click to disable)'
+												: 'Build a Crew-compatible Auto Run Playbook using Crew personas'
+										}
+										style={{
+											color: crewCompatible ? theme.colors.accent : theme.colors.textDim,
+											borderColor: crewCompatible ? `${theme.colors.accent}60` : 'transparent',
+											backgroundColor: crewCompatible ? `${theme.colors.accent}18` : 'transparent',
+										}}
+										data-testid="inline-wizard-crew-playbook-toggle"
+									>
+										<Users className="w-3 h-3" />
+										<span>Crew Playbook</span>
+									</button>
+								)}
 								{/* Show Thinking toggle - when on, shows raw AI thinking instead of filler phrases */}
 								{!isTerminalMode && onToggleShowThinking && (
 									<button

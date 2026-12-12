@@ -2694,4 +2694,45 @@ module.exports = {
 		expect(recovered.ok).toBe(true);
 		expect(resolveCalls).toBe(2);
 	});
+
+	it('reads and atomically updates CrewFlashMob runtime config files and blocks agent callers', () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+		});
+		activeServices.push(service);
+
+		const initial = service.getFlashMobConfig();
+		expect(initial.turnCap.default_quit).toBe(true);
+		expect(initial.autoUpdate.intervalHours).toBe(8);
+		expect(initial.userStyle.enabled).toBe(false);
+
+		const updated = service.updateFlashMobConfig(
+			{
+				turnCap: { default_quit: false, maxCapTurns: 300 },
+				autoUpdate: { intervalHours: 24, updatePersonas: false },
+				userStyle: {
+					enabled: true,
+					thinkingStyle: { depth: 'deep', skepticism: 'high' },
+					writingVoice: { tone: 'direct and concise' },
+				},
+			},
+			'human-desktop'
+		);
+		expect(updated.turnCap.default_quit).toBe(false);
+		expect(updated.turnCap.maxCapTurns).toBe(300);
+		expect(updated.autoUpdate.intervalHours).toBe(24);
+		expect(updated.autoUpdate.updatePersonas).toBe(false);
+		expect(updated.userStyle.enabled).toBe(true);
+		expect(updated.userStyle.thinkingStyle.depth).toBe('deep');
+		expect(updated.userStyle.writingVoice.tone).toBe('direct and concise');
+
+		// Agent actor is rejected fail-closed at service layer
+		expect(() =>
+			service.updateFlashMobConfig({ turnCap: { default_quit: true } }, 'agent-cli')
+		).toThrow(/POLICY_DENIED/);
+	});
 });

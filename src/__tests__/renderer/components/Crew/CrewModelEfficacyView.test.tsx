@@ -10,6 +10,9 @@ import { mockTheme } from '../../../helpers/mockTheme';
 import {
 	CrewModelEfficacyView,
 	computeQuickPickRecommendation,
+	formatPromptWeightLabel,
+	getPromptWeightDescription,
+	resolveEffectiveModelProfile,
 } from '../../../../renderer/components/Crew/CrewModelEfficacyView';
 import { useCrewStore } from '../../../../renderer/stores/crewStore';
 import { useNotificationStore } from '../../../../renderer/stores/notificationStore';
@@ -2070,5 +2073,133 @@ describe('CrewModelEfficacyView', () => {
 			'error'
 		);
 		expect(screen.getByTestId('crew-models-state-error').textContent).toContain('1W query failed');
+	});
+
+	it('formats strict promptWeight and resolves inherited global default profiles cleanly across Quick Pick, Evidence, and Tuning drawers', async () => {
+		expect(formatPromptWeightLabel('auto')).toBe('Auto');
+		expect(formatPromptWeightLabel('lean')).toBe('Lean');
+		expect(formatPromptWeightLabel('guided')).toBe('Guided');
+		expect(formatPromptWeightLabel('strict')).toBe('Strict');
+		expect(getPromptWeightDescription('strict')).toContain('<= 1');
+
+		const strictDefaultReport = buildPopulatedReport({
+			userProfiles: {
+				default: {
+					promptWeight: 'strict',
+					preferSingleBelowSlices: 1,
+					boardCeremony: 'full',
+					updatedAt: '2026-12-12T10:00:00.000Z',
+				},
+			},
+		});
+
+		// Inject a strict promptWeight run receipt on claude-sonnet-4-6 so receipt formatting is verified too
+		const sonnetCell = strictDefaultReport.byModel.find((m) => m.key === 'claude-sonnet-4-6');
+		expect(sonnetCell).toBeTruthy();
+		if (sonnetCell && sonnetCell.overall.runs.length > 0) {
+			sonnetCell.overall.runs[0] = {
+				...sonnetCell.overall.runs[0],
+				promptWeight: 'strict',
+			};
+		}
+
+		// Pure resolver inherits default profile without poisoning model-specific updatedAt
+		const resolved = resolveEffectiveModelProfile(
+			strictDefaultReport.userProfiles,
+			'claude-sonnet-4-6',
+			'claude-sonnet'
+		);
+		expect(resolved.hasInheritedDefault).toBe(true);
+		expect(resolved.hasDirectOverride).toBe(false);
+		expect(resolved.effectiveProfile.promptWeight).toBe('strict');
+		expect(resolved.effectiveProfile.preferSingleBelowSlices).toBe(1);
+		expect(resolved.effectiveProfile.updatedAt).toBeUndefined();
+
+		// Quick Pick inherits global default strict profile (single-slice threshold <= 1)
+		const quickPick = computeQuickPickRecommendation(strictDefaultReport, 'all', 'quality');
+		expect(quickPick).toBeTruthy();
+		expect(quickPick?.promptWeight).toBe('strict');
+		expect(quickPick?.inheritedDefault).toBe(true);
+		expect(quickPick?.topology).toContain('strict');
+		expect(quickPick?.topology).toContain('<= 1');
+
+		useCrewStore.setState({ modelEfficacy: strictDefaultReport });
+		render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+
+		// Expanded Quick Pick reflects inherited default profile
+		fireEvent.click(screen.getByTestId('crew-models-quickpick-toggle'));
+		expect(screen.getByTestId('crew-models-quickpick-verdict').textContent).toContain(
+			'Inherited from default profile (Strict)'
+		);
+
+		// Cell Evidence Drawer shows inherited default profile badge & Strict receipt badge
+		fireEvent.click(screen.getByTestId('crew-models-capability-card-claude-sonnet-4-6'));
+		fireEvent.click(screen.getByTestId('crew-models-diverging-all-runs-btn'));
+		const evidenceDrawer = screen.getByTestId('crew-models-evidence-drawer');
+		const profileBadge = within(evidenceDrawer).getByTestId('crew-models-evidence-profile-badge');
+		expect(profileBadge.textContent).toContain('Prompt: Strict');
+		expect(profileBadge.textContent).toContain('single-slice <= 1');
+		expect(profileBadge.textContent).toContain('Inherited from default');
+		expect(within(evidenceDrawer).getByTestId('crew-models-receipts-list').textContent).toContain(
+			'Strict'
+		);
+
+		// Open Tuning Drawer: Active model-profiles.json must display global default badge, never "none"
+		fireEvent.click(screen.getByTestId('crew-models-tuning-btn'));
+		const tuningDrawer = screen.getByTestId('crew-models-tuning-drawer');
+		const activeProfilesBox = within(tuningDrawer).getByTestId('crew-models-active-profiles');
+		expect(activeProfilesBox.textContent).not.toContain('No custom model profile overrides');
+		expect(
+			within(activeProfilesBox).getByTestId('crew-models-default-profile-badge').textContent
+		).toContain('Global default profile active');
+		expect(
+			within(activeProfilesBox).getByTestId('crew-models-default-profile-badge').textContent
+		).toContain('Prompt: Strict');
+
+		// Tuning diffs reflect inherited default promptWeight instead of claiming "default"
+		const firstRec = strictDefaultReport.recommendations.find((r) => r.patch.promptWeight);
+		if (firstRec) {
+			const diffBox = screen.getByTestId(`crew-models-diff-${firstRec.id}`);
+			expect(diffBox.textContent).toContain('- "promptWeight": "strict" /* inherited default */');
+		}
+
+		// Quick Prompt Weight editor lists all 4 canonical weights including strict & applies strict patch
+		const weightSelect = within(tuningDrawer).getByTestId(
+			'crew-models-prompt-weight-select'
+		) as HTMLSelectElement;
+		const optionValues = Array.from(weightSelect.options).map((o) => o.value);
+		expect(optionValues).toEqual(['auto', 'lean', 'guided', 'strict']);
+
+		updateModelProfileMock.mockResolvedValueOnce({
+			ok: true,
+			action: 'update',
+			modelKey: 'default',
+			profile: {
+				promptWeight: 'strict',
+				preferSingleBelowSlices: 1,
+				boardCeremony: 'full',
+				updatedAt: '2026-12-12T10:05:00.000Z',
+			},
+			previousProfile: strictDefaultReport.userProfiles.default,
+			updatedAt: '2026-12-12T10:05:00.000Z',
+		});
+
+		fireEvent.change(within(tuningDrawer).getByTestId('crew-models-prompt-weight-target'), {
+			target: { value: 'default' },
+		});
+		fireEvent.change(weightSelect, { target: { value: 'strict' } });
+		fireEvent.click(within(tuningDrawer).getByTestId('crew-models-prompt-weight-apply-btn'));
+
+		await waitFor(() => {
+			expect(updateModelProfileMock).toHaveBeenCalledWith({
+				modelKey: 'default',
+				patch: {
+					promptWeight: 'strict',
+					preferSingleBelowSlices: 1,
+					boardCeremony: 'full',
+				},
+				expectedUpdatedAt: '2026-12-12T10:00:00.000Z',
+			});
+		});
 	});
 });

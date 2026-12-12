@@ -10,7 +10,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+	AlertTriangle,
 	CheckCircle2,
+	ChevronDown,
+	ChevronRight,
 	Compass,
 	Cpu,
 	FolderLock,
@@ -20,8 +23,19 @@ import {
 	ShieldCheck,
 	SlidersHorizontal,
 	Sparkles,
+	Terminal,
 } from 'lucide-react';
 import type { Theme } from '../../types';
+import { transparentize } from '../../../shared/colorContrast';
+import {
+	CREW_FLASHMOB_AUTO_UPDATE_BOUNDS,
+	CREW_FLASHMOB_TURN_CAP_BOUNDS,
+	CREW_FLASHMOB_USER_STYLE_BOUNDS,
+	CREW_USER_STYLE_DEPTHS,
+	CREW_USER_STYLE_SKEPTICISM_LEVELS,
+	type CrewUserStyleDepthValue,
+	type CrewUserStyleSkepticismValue,
+} from '../../../shared/crew/constants';
 import {
 	ALLOWED_CREW_DIRECTIVE_PLACEHOLDERS,
 	DEFAULT_CREW_DIRECTIVE_TEMPLATE,
@@ -33,11 +47,13 @@ import {
 } from '../../../shared/crew/promptGuardrails';
 import type {
 	CrewBanterLevel,
+	CrewFlashMobRuntimeConfig,
+	CrewFlashMobRuntimeConfigPatch,
 	CrewLocalInferenceProtocol,
 	CrewWorkspaceScope,
 } from '../../../shared/crew/types';
 import { SegmentedControl } from '../ui/SegmentedControl';
-import { ToggleSwitch } from '../ui/ToggleSwitch';
+import { ToggleSwitch, ToggleSwitchTrack } from '../ui/ToggleSwitch';
 import { Spinner } from '../ui/Spinner';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { getModalActions } from '../../stores/modalStore';
@@ -54,6 +70,146 @@ import {
 export interface CrewSettingsSectionProps {
 	theme: Theme;
 	isOpen?: boolean;
+}
+
+const CUSTOM_SCOPE_SENTINEL = '__custom__';
+
+interface FlashMobConfigBridge {
+	getFlashMobConfig?: () => Promise<CrewFlashMobRuntimeConfig>;
+	updateFlashMobConfig?: (
+		patch: CrewFlashMobRuntimeConfigPatch
+	) => Promise<CrewFlashMobRuntimeConfig>;
+}
+
+function getFlashMobConfigBridge(): FlashMobConfigBridge | null {
+	if (typeof window === 'undefined') return null;
+	const crew = (window as unknown as { maestro?: { crew?: FlashMobConfigBridge } }).maestro?.crew;
+	return crew ?? null;
+}
+
+interface FlashMobDraftState {
+	defaultQuit: boolean;
+	promptTimeoutSeconds: string;
+	raiseStepTurns: string;
+	maxCapTurns: string;
+	autoUpdateEnabled: boolean;
+	autoUpdatePersonas: boolean;
+	autoUpdateIntervalHours: string;
+	styleEnabled: boolean;
+	thinkingScope: 'all' | 'none' | string[];
+	voiceScope: 'comms' | 'all' | 'none' | string[];
+	depth: CrewUserStyleDepthValue;
+	skepticism: CrewUserStyleSkepticismValue;
+	maxDirectiveBytes: string;
+	tone: string;
+	avoidText: string;
+	useContractions: boolean;
+	useBullets: boolean;
+	useEmoji: boolean;
+}
+
+function createDefaultFlashMobDraft(): FlashMobDraftState {
+	return {
+		defaultQuit: false,
+		promptTimeoutSeconds: String(CREW_FLASHMOB_TURN_CAP_BOUNDS.defaultPromptTimeoutSeconds),
+		raiseStepTurns: String(CREW_FLASHMOB_TURN_CAP_BOUNDS.defaultRaiseStepTurns),
+		maxCapTurns: String(CREW_FLASHMOB_TURN_CAP_BOUNDS.defaultMaxCapTurns),
+		autoUpdateEnabled: true,
+		autoUpdatePersonas: true,
+		autoUpdateIntervalHours: String(CREW_FLASHMOB_AUTO_UPDATE_BOUNDS.defaultIntervalHours),
+		styleEnabled: false,
+		thinkingScope: 'all',
+		voiceScope: 'comms',
+		depth: 'balanced',
+		skepticism: 'medium',
+		maxDirectiveBytes: String(CREW_FLASHMOB_USER_STYLE_BOUNDS.defaultDirectiveBytes),
+		tone: '',
+		avoidText: '',
+		useContractions: true,
+		useBullets: true,
+		useEmoji: false,
+	};
+}
+
+function draftFromFlashMobConfig(config: CrewFlashMobRuntimeConfig): FlashMobDraftState {
+	const thinkingScope = Array.isArray(config.userStyle.scope.thinking)
+		? [...config.userStyle.scope.thinking]
+		: config.userStyle.scope.thinking;
+	const voiceScope = Array.isArray(config.userStyle.scope.voice)
+		? [...config.userStyle.scope.voice]
+		: config.userStyle.scope.voice;
+	return {
+		defaultQuit: Boolean(config.turnCap.default_quit),
+		promptTimeoutSeconds: String(config.turnCap.promptTimeoutSeconds),
+		raiseStepTurns: String(config.turnCap.raiseStepTurns),
+		maxCapTurns: String(config.turnCap.maxCapTurns),
+		autoUpdateEnabled: Boolean(config.autoUpdate.enabled),
+		autoUpdatePersonas: Boolean(config.autoUpdate.updatePersonas),
+		autoUpdateIntervalHours: String(config.autoUpdate.intervalHours),
+		styleEnabled: Boolean(config.userStyle.enabled),
+		thinkingScope,
+		voiceScope,
+		depth: config.userStyle.thinkingStyle.depth,
+		skepticism: config.userStyle.thinkingStyle.skepticism,
+		maxDirectiveBytes: String(config.userStyle.maxDirectiveBytes),
+		tone: config.userStyle.writingVoice.tone ?? '',
+		avoidText: (config.userStyle.writingVoice.avoid ?? []).join(', '),
+		useContractions: Boolean(config.userStyle.writingVoice.useContractions),
+		useBullets: Boolean(config.userStyle.writingVoice.useBullets),
+		useEmoji: Boolean(config.userStyle.writingVoice.useEmoji),
+	};
+}
+
+function parseBoundedInt(
+	raw: string,
+	min: number,
+	max: number,
+	label: string
+): { value: number | null; error: string | null } {
+	const trimmed = raw.trim();
+	if (!/^\d+$/.test(trimmed)) {
+		return { value: null, error: `${label} must be an integer between ${min} and ${max}.` };
+	}
+	const num = Number.parseInt(trimmed, 10);
+	if (!Number.isFinite(num) || num < min || num > max) {
+		return { value: null, error: `${label} must be between ${min} and ${max}.` };
+	}
+	return { value: num, error: null };
+}
+
+function FlashMobToggle({
+	checked,
+	onChange,
+	theme,
+	ariaLabel,
+	testId,
+	disabled = false,
+}: {
+	checked: boolean;
+	onChange: (next: boolean) => void;
+	theme: Theme;
+	ariaLabel: string;
+	testId: string;
+	disabled?: boolean;
+}) {
+	return (
+		<button
+			type="button"
+			role="switch"
+			aria-checked={checked}
+			aria-label={ariaLabel}
+			disabled={disabled}
+			data-testid={testId}
+			onClick={() => {
+				if (!disabled) onChange(!checked);
+			}}
+			className={`focus-ring rounded-full flex-shrink-0 ${
+				disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+			}`}
+		>
+			<ToggleSwitchTrack checked={checked} theme={theme} size="sm" />
+		</button>
+	);
 }
 
 export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectionProps) {
@@ -85,12 +241,69 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 	const [promptDraft, setPromptDraft] = useState(DEFAULT_CREW_DIRECTIVE_TEMPLATE);
 	const [promptSaveNotice, setPromptSaveNotice] = useState<string | null>(null);
 	const [promptSaveError, setPromptSaveError] = useState<string | null>(null);
+	const [flashMobExpanded, setFlashMobExpanded] = useState(false);
+	const [flashMobConfig, setFlashMobConfig] = useState<CrewFlashMobRuntimeConfig | null>(null);
+	const [flashMobDraft, setFlashMobDraft] = useState<FlashMobDraftState>(() =>
+		createDefaultFlashMobDraft()
+	);
+	const [flashMobLoading, setFlashMobLoading] = useState(false);
+	const [flashMobSaving, setFlashMobSaving] = useState(false);
+	const [flashMobStatus, setFlashMobStatus] = useState<{
+		kind: 'saved' | 'error';
+		message: string;
+	} | null>(null);
+	const [flashMobBridgeAvailable, setFlashMobBridgeAvailable] = useState(() =>
+		Boolean(getFlashMobConfigBridge()?.getFlashMobConfig)
+	);
+	const mountedRef = useRef(true);
+
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
 
 	useEffect(() => {
 		if (!isOpen) return;
 		void loadSettings();
 		void loadPosture();
 	}, [isOpen, loadSettings, loadPosture]);
+
+	useEffect(() => {
+		if (!isOpen) return;
+		const bridge = getFlashMobConfigBridge();
+		if (!bridge?.getFlashMobConfig) {
+			setFlashMobBridgeAvailable(false);
+			return;
+		}
+		setFlashMobBridgeAvailable(true);
+		let cancelled = false;
+		setFlashMobLoading(true);
+		void bridge
+			.getFlashMobConfig()
+			.then((cfg) => {
+				if (cancelled) return;
+				setFlashMobConfig(cfg);
+				setFlashMobDraft(draftFromFlashMobConfig(cfg));
+				setFlashMobStatus(null);
+			})
+			.catch((err: unknown) => {
+				if (cancelled) return;
+				setFlashMobStatus({
+					kind: 'error',
+					message: sanitizeBoardDisplayText(
+						err instanceof Error ? err.message : 'Could not load CrewFlashMob runtime config.'
+					),
+				});
+			})
+			.finally(() => {
+				if (!cancelled) setFlashMobLoading(false);
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [isOpen]);
 
 	useEffect(() => {
 		if (!settings?.localInference) return;
@@ -181,6 +394,169 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 			setRunningDrill(false);
 		}
 	}, [runningDrill, runChaosDrill]);
+
+	const updateFlashMobDraft = useCallback(
+		(updater: (prev: FlashMobDraftState) => FlashMobDraftState) => {
+			setFlashMobDraft(updater);
+			setFlashMobStatus(null);
+		},
+		[]
+	);
+
+	const flashMobValidation = useMemo(() => {
+		const errors: string[] = [];
+		const timeout = parseBoundedInt(
+			flashMobDraft.promptTimeoutSeconds,
+			CREW_FLASHMOB_TURN_CAP_BOUNDS.minPromptTimeoutSeconds,
+			CREW_FLASHMOB_TURN_CAP_BOUNDS.maxPromptTimeoutSeconds,
+			'Prompt timeout (s)'
+		);
+		if (timeout.error) errors.push(timeout.error);
+
+		const raiseStep = parseBoundedInt(
+			flashMobDraft.raiseStepTurns,
+			CREW_FLASHMOB_TURN_CAP_BOUNDS.minRaiseStepTurns,
+			CREW_FLASHMOB_TURN_CAP_BOUNDS.maxRaiseStepTurns,
+			'Raise step (turns)'
+		);
+		if (raiseStep.error) errors.push(raiseStep.error);
+
+		const maxCap = parseBoundedInt(
+			flashMobDraft.maxCapTurns,
+			CREW_FLASHMOB_TURN_CAP_BOUNDS.minMaxCapTurns,
+			CREW_FLASHMOB_TURN_CAP_BOUNDS.maxMaxCapTurns,
+			'Max turn cap'
+		);
+		if (maxCap.error) errors.push(maxCap.error);
+
+		const intervalHours = parseBoundedInt(
+			flashMobDraft.autoUpdateIntervalHours,
+			CREW_FLASHMOB_AUTO_UPDATE_BOUNDS.minIntervalHours,
+			CREW_FLASHMOB_AUTO_UPDATE_BOUNDS.maxIntervalHours,
+			'Check interval (hours)'
+		);
+		if (intervalHours.error) errors.push(intervalHours.error);
+
+		const maxDirectiveBytes = parseBoundedInt(
+			flashMobDraft.maxDirectiveBytes,
+			CREW_FLASHMOB_USER_STYLE_BOUNDS.minDirectiveBytes,
+			CREW_FLASHMOB_USER_STYLE_BOUNDS.maxDirectiveBytes,
+			'Max directive bytes'
+		);
+		if (maxDirectiveBytes.error) errors.push(maxDirectiveBytes.error);
+
+		const tone = flashMobDraft.tone.trim();
+		if (tone.length > CREW_FLASHMOB_USER_STYLE_BOUNDS.maxToneChars) {
+			errors.push(
+				`Tone must be ${CREW_FLASHMOB_USER_STYLE_BOUNDS.maxToneChars} characters or fewer.`
+			);
+		}
+
+		const avoid = flashMobDraft.avoidText
+			.split(',')
+			.map((item) => item.trim())
+			.filter((item) => item.length > 0);
+		if (avoid.length > CREW_FLASHMOB_USER_STYLE_BOUNDS.maxListItems) {
+			errors.push(
+				`Avoid phrases supports at most ${CREW_FLASHMOB_USER_STYLE_BOUNDS.maxListItems} entries.`
+			);
+		}
+
+		return {
+			ok: errors.length === 0,
+			errors,
+			parsed: {
+				promptTimeoutSeconds:
+					timeout.value ?? CREW_FLASHMOB_TURN_CAP_BOUNDS.defaultPromptTimeoutSeconds,
+				raiseStepTurns: raiseStep.value ?? CREW_FLASHMOB_TURN_CAP_BOUNDS.defaultRaiseStepTurns,
+				maxCapTurns: maxCap.value ?? CREW_FLASHMOB_TURN_CAP_BOUNDS.defaultMaxCapTurns,
+				intervalHours: intervalHours.value ?? CREW_FLASHMOB_AUTO_UPDATE_BOUNDS.defaultIntervalHours,
+				maxDirectiveBytes:
+					maxDirectiveBytes.value ?? CREW_FLASHMOB_USER_STYLE_BOUNDS.defaultDirectiveBytes,
+				tone,
+				avoid,
+			},
+		};
+	}, [flashMobDraft]);
+
+	const handleSaveFlashMobConfig = useCallback(async () => {
+		if (flashMobSaving) return;
+		if (!flashMobValidation.ok) {
+			setFlashMobStatus({
+				kind: 'error',
+				message: flashMobValidation.errors[0] ?? 'Fix validation errors before saving.',
+			});
+			return;
+		}
+		const bridge = getFlashMobConfigBridge();
+		if (!bridge?.updateFlashMobConfig) {
+			setFlashMobStatus({
+				kind: 'error',
+				message: 'CrewFlashMob runtime config API is unavailable in this environment.',
+			});
+			return;
+		}
+		setFlashMobSaving(true);
+		setFlashMobStatus(null);
+		try {
+			const patch: CrewFlashMobRuntimeConfigPatch = {
+				turnCap: {
+					default_quit: flashMobDraft.defaultQuit,
+					promptTimeoutSeconds: flashMobValidation.parsed.promptTimeoutSeconds,
+					raiseStepTurns: flashMobValidation.parsed.raiseStepTurns,
+					maxCapTurns: flashMobValidation.parsed.maxCapTurns,
+				},
+				autoUpdate: {
+					enabled: flashMobDraft.autoUpdateEnabled,
+					updatePersonas: flashMobDraft.autoUpdatePersonas,
+					intervalHours: flashMobValidation.parsed.intervalHours,
+				},
+				userStyle: {
+					enabled: flashMobDraft.styleEnabled,
+					scope: {
+						thinking: Array.isArray(flashMobDraft.thinkingScope)
+							? [...flashMobDraft.thinkingScope]
+							: flashMobDraft.thinkingScope,
+						voice: Array.isArray(flashMobDraft.voiceScope)
+							? [...flashMobDraft.voiceScope]
+							: flashMobDraft.voiceScope,
+					},
+					maxDirectiveBytes: flashMobValidation.parsed.maxDirectiveBytes,
+					thinkingStyle: {
+						depth: flashMobDraft.depth,
+						skepticism: flashMobDraft.skepticism,
+					},
+					writingVoice: {
+						tone: flashMobValidation.parsed.tone,
+						useContractions: flashMobDraft.useContractions,
+						useBullets: flashMobDraft.useBullets,
+						useEmoji: flashMobDraft.useEmoji,
+						avoid: flashMobValidation.parsed.avoid,
+					},
+				},
+			};
+			const saved = await bridge.updateFlashMobConfig(patch);
+			if (!mountedRef.current) return;
+			setFlashMobConfig(saved);
+			setFlashMobDraft(draftFromFlashMobConfig(saved));
+			setFlashMobStatus({
+				kind: 'saved',
+				message: 'CrewFlashMob runtime config saved.',
+			});
+		} catch (err: unknown) {
+			if (!mountedRef.current) return;
+			setFlashMobStatus({
+				kind: 'error',
+				message: sanitizeBoardDisplayText(
+					err instanceof Error ? err.message : 'Could not save CrewFlashMob runtime config.'
+				),
+			});
+		} finally {
+			if (mountedRef.current) {
+				setFlashMobSaving(false);
+			}
+		}
+	}, [flashMobDraft, flashMobSaving, flashMobValidation]);
 
 	const localInference = settings?.localInference ?? {
 		enabled: false,
@@ -276,10 +652,29 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 	]);
 
 	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
+	const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
 	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
 	const successText = getCrewSemanticTextColor('success', theme, colorBlindMode);
+	const warningText = getCrewSemanticTextColor('warning', theme, colorBlindMode);
 	const errorText = getCrewSemanticTextColor('error', theme, colorBlindMode);
 	const accentText = getCrewSemanticTextColor('accent', theme, colorBlindMode);
+	const warningTint = transparentize(warningColor, theme.colors.bgMain, 0.14);
+
+	const autoUpdateStatusParts = useMemo(() => {
+		const au = flashMobConfig?.autoUpdate;
+		if (!au) return [];
+		const parts: string[] = [];
+		if (au.installedVersion) {
+			parts.push(`Installed: ${sanitizeBoardDisplayText(au.installedVersion)}`);
+		}
+		if (au.latestVersion) {
+			parts.push(`Latest: ${sanitizeBoardDisplayText(au.latestVersion)}`);
+		}
+		if (au.lastCheckStatus) {
+			parts.push(`Status: ${sanitizeBoardDisplayText(au.lastCheckStatus)}`);
+		}
+		return parts;
+	}, [flashMobConfig?.autoUpdate]);
 
 	return (
 		<div data-setting-id="encore-crew" className="space-y-4 pt-3">
@@ -922,6 +1317,713 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 									{promptSaveError}
 								</span>
 							)}
+						</div>
+					</div>
+				)}
+			</div>
+
+			{/* CrewFlashMob Runtime Controls (turn-cap.json, auto-update.json, user-style.json) */}
+			<div
+				className="rounded border p-3 space-y-3"
+				style={{
+					backgroundColor: theme.colors.bgActivity,
+					borderColor: theme.colors.border,
+				}}
+				data-testid="crew-settings-flashmob-runtime"
+			>
+				<button
+					type="button"
+					onClick={() => setFlashMobExpanded((prev) => !prev)}
+					aria-expanded={flashMobExpanded}
+					className="w-full flex items-center justify-between gap-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 rounded"
+					style={{ outlineColor: theme.colors.accent }}
+					data-testid="crew-fm-runtime-toggle"
+				>
+					<div className="min-w-0 flex-1">
+						<div
+							className="text-sm font-medium flex flex-wrap items-center gap-1.5"
+							style={{ color: theme.colors.textMain }}
+						>
+							<Terminal
+								className="w-3.5 h-3.5 shrink-0"
+								style={{ color: theme.colors.accent }}
+								aria-hidden="true"
+							/>
+							<span>CrewFlashMob Runtime Controls</span>
+							{flashMobConfig?.enclaveBlockedAutoUpdate && (
+								<span
+									className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-medium"
+									style={{
+										backgroundColor: warningTint,
+										borderColor: warningColor,
+										color: warningText,
+									}}
+								>
+									Enclave Offline
+								</span>
+							)}
+						</div>
+						<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
+							Configure turn-cap checkpoints, CLI/persona auto-update cadence, and zero-token style
+							directives under $CREW_CONFIG_DIR.
+						</div>
+					</div>
+					<span
+						className="inline-flex items-center gap-1 text-xs shrink-0"
+						style={{ color: theme.colors.textDim }}
+					>
+						{flashMobLoading && <Spinner size={12} color={theme.colors.accent} />}
+						{flashMobExpanded ? (
+							<ChevronDown className="w-4 h-4" aria-hidden="true" />
+						) : (
+							<ChevronRight className="w-4 h-4" aria-hidden="true" />
+						)}
+					</span>
+				</button>
+
+				{flashMobExpanded && (
+					<div className="space-y-3 pt-2.5 border-t" style={{ borderColor: theme.colors.border }}>
+						{!flashMobBridgeAvailable && (
+							<div
+								className="rounded border px-2.5 py-2 text-2xs"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: theme.colors.border,
+									color: theme.colors.textDim,
+								}}
+								data-testid="crew-fm-runtime-unavailable"
+							>
+								CrewFlashMob runtime configuration bridge is unavailable in this environment.
+							</div>
+						)}
+
+						{/* Subsection 1: Turn-Cap Policy (turn-cap.json) */}
+						<div
+							className="rounded border p-2.5 space-y-2.5"
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								borderColor: theme.colors.border,
+							}}
+						>
+							<div className="flex items-center justify-between gap-2">
+								<div className="text-xs font-semibold" style={{ color: theme.colors.textMain }}>
+									Turn-Cap Policy
+								</div>
+								<span className="text-2xs font-mono" style={{ color: theme.colors.textDim }}>
+									turn-cap.json
+								</span>
+							</div>
+
+							<div className="flex items-center justify-between gap-3">
+								<div className="min-w-0 flex-1">
+									<div className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
+										Stop &amp; checkpoint on timeout (default_quit)
+									</div>
+									<div className="text-2xs" style={{ color: theme.colors.textDim }}>
+										When the turn-cap prompt expires, halt cleanly and write a checkpoint instead of
+										auto-raising.
+									</div>
+								</div>
+								<FlashMobToggle
+									checked={flashMobDraft.defaultQuit}
+									onChange={(defaultQuit) =>
+										updateFlashMobDraft((prev) => ({ ...prev, defaultQuit }))
+									}
+									theme={theme}
+									ariaLabel="Stop and checkpoint on timeout (default_quit)"
+									testId="crew-fm-turncap-default-quit"
+									disabled={!flashMobBridgeAvailable}
+								/>
+							</div>
+
+							<div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+								<label className="space-y-1 text-2xs block">
+									<span className="font-medium" style={{ color: theme.colors.textMain }}>
+										Prompt timeout (s)
+									</span>
+									<input
+										type="number"
+										min={CREW_FLASHMOB_TURN_CAP_BOUNDS.minPromptTimeoutSeconds}
+										max={CREW_FLASHMOB_TURN_CAP_BOUNDS.maxPromptTimeoutSeconds}
+										value={flashMobDraft.promptTimeoutSeconds}
+										disabled={!flashMobBridgeAvailable}
+										onChange={(e) =>
+											updateFlashMobDraft((prev) => ({
+												...prev,
+												promptTimeoutSeconds: e.target.value,
+											}))
+										}
+										className="w-full px-2 py-1 rounded border text-xs font-mono tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
+										style={{
+											backgroundColor: theme.colors.bgSidebar,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+											outlineColor: theme.colors.accent,
+										}}
+										data-testid="crew-fm-turncap-timeout"
+									/>
+									<span className="block" style={{ color: theme.colors.textDim }}>
+										{CREW_FLASHMOB_TURN_CAP_BOUNDS.minPromptTimeoutSeconds}-
+										{CREW_FLASHMOB_TURN_CAP_BOUNDS.maxPromptTimeoutSeconds}s
+									</span>
+								</label>
+
+								<label className="space-y-1 text-2xs block">
+									<span className="font-medium" style={{ color: theme.colors.textMain }}>
+										Raise step (turns)
+									</span>
+									<input
+										type="number"
+										min={CREW_FLASHMOB_TURN_CAP_BOUNDS.minRaiseStepTurns}
+										max={CREW_FLASHMOB_TURN_CAP_BOUNDS.maxRaiseStepTurns}
+										value={flashMobDraft.raiseStepTurns}
+										disabled={!flashMobBridgeAvailable}
+										onChange={(e) =>
+											updateFlashMobDraft((prev) => ({
+												...prev,
+												raiseStepTurns: e.target.value,
+											}))
+										}
+										className="w-full px-2 py-1 rounded border text-xs font-mono tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
+										style={{
+											backgroundColor: theme.colors.bgSidebar,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+											outlineColor: theme.colors.accent,
+										}}
+										data-testid="crew-fm-turncap-raise-step"
+									/>
+									<span className="block" style={{ color: theme.colors.textDim }}>
+										{CREW_FLASHMOB_TURN_CAP_BOUNDS.minRaiseStepTurns}-
+										{CREW_FLASHMOB_TURN_CAP_BOUNDS.maxRaiseStepTurns} turns
+									</span>
+								</label>
+
+								<label className="space-y-1 text-2xs block">
+									<span className="font-medium" style={{ color: theme.colors.textMain }}>
+										Max turn cap
+									</span>
+									<input
+										type="number"
+										min={CREW_FLASHMOB_TURN_CAP_BOUNDS.minMaxCapTurns}
+										max={CREW_FLASHMOB_TURN_CAP_BOUNDS.maxMaxCapTurns}
+										value={flashMobDraft.maxCapTurns}
+										disabled={!flashMobBridgeAvailable}
+										onChange={(e) =>
+											updateFlashMobDraft((prev) => ({
+												...prev,
+												maxCapTurns: e.target.value,
+											}))
+										}
+										className="w-full px-2 py-1 rounded border text-xs font-mono tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
+										style={{
+											backgroundColor: theme.colors.bgSidebar,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+											outlineColor: theme.colors.accent,
+										}}
+										data-testid="crew-fm-turncap-max-cap"
+									/>
+									<span className="block" style={{ color: theme.colors.textDim }}>
+										{CREW_FLASHMOB_TURN_CAP_BOUNDS.minMaxCapTurns}-
+										{CREW_FLASHMOB_TURN_CAP_BOUNDS.maxMaxCapTurns} turns
+									</span>
+								</label>
+							</div>
+						</div>
+
+						{/* Subsection 2: CLI & Persona Auto-Update (auto-update.json) */}
+						<div
+							className="rounded border p-2.5 space-y-2.5"
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								borderColor: theme.colors.border,
+							}}
+						>
+							<div className="flex items-center justify-between gap-2">
+								<div className="text-xs font-semibold" style={{ color: theme.colors.textMain }}>
+									CLI &amp; Persona Auto-Update
+								</div>
+								<span className="text-2xs font-mono" style={{ color: theme.colors.textDim }}>
+									auto-update.json
+								</span>
+							</div>
+
+							{flashMobConfig?.enclaveBlockedAutoUpdate && (
+								<div
+									className="rounded border px-2.5 py-1.5 text-2xs flex items-center gap-1.5"
+									style={{
+										backgroundColor: warningTint,
+										borderColor: warningColor,
+										color: warningText,
+									}}
+									role="status"
+									data-testid="crew-fm-autoupdate-enclave-notice"
+								>
+									<AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+									<span className="font-medium">Blocked by CREW_ENCLAVE / offline policy</span>
+								</div>
+							)}
+
+							<div className="flex items-center justify-between gap-3">
+								<div className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
+									Enable 8-hour CLI auto-update
+								</div>
+								<FlashMobToggle
+									checked={flashMobDraft.autoUpdateEnabled}
+									onChange={(autoUpdateEnabled) =>
+										updateFlashMobDraft((prev) => ({ ...prev, autoUpdateEnabled }))
+									}
+									theme={theme}
+									ariaLabel="Enable 8-hour CLI auto-update"
+									testId="crew-fm-autoupdate-enabled"
+									disabled={!flashMobBridgeAvailable}
+								/>
+							</div>
+
+							<div className="flex items-center justify-between gap-3">
+								<div className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
+									Auto-update installed Crew personas
+								</div>
+								<FlashMobToggle
+									checked={flashMobDraft.autoUpdatePersonas}
+									onChange={(autoUpdatePersonas) =>
+										updateFlashMobDraft((prev) => ({ ...prev, autoUpdatePersonas }))
+									}
+									theme={theme}
+									ariaLabel="Auto-update installed Crew personas"
+									testId="crew-fm-autoupdate-personas"
+									disabled={!flashMobBridgeAvailable}
+								/>
+							</div>
+
+							<div className="flex flex-wrap items-center justify-between gap-2">
+								<label className="flex items-center gap-2 text-2xs">
+									<span className="font-medium" style={{ color: theme.colors.textMain }}>
+										Check interval (hours)
+									</span>
+									<input
+										type="number"
+										min={CREW_FLASHMOB_AUTO_UPDATE_BOUNDS.minIntervalHours}
+										max={CREW_FLASHMOB_AUTO_UPDATE_BOUNDS.maxIntervalHours}
+										value={flashMobDraft.autoUpdateIntervalHours}
+										disabled={!flashMobBridgeAvailable}
+										onChange={(e) =>
+											updateFlashMobDraft((prev) => ({
+												...prev,
+												autoUpdateIntervalHours: e.target.value,
+											}))
+										}
+										className="w-20 px-2 py-1 rounded border text-xs font-mono tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
+										style={{
+											backgroundColor: theme.colors.bgSidebar,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+											outlineColor: theme.colors.accent,
+										}}
+										data-testid="crew-fm-autoupdate-interval"
+									/>
+									<span style={{ color: theme.colors.textDim }}>
+										({CREW_FLASHMOB_AUTO_UPDATE_BOUNDS.minIntervalHours}-
+										{CREW_FLASHMOB_AUTO_UPDATE_BOUNDS.maxIntervalHours}h)
+									</span>
+								</label>
+
+								{autoUpdateStatusParts.length > 0 && (
+									<div
+										className="text-2xs font-mono"
+										style={{ color: theme.colors.textDim }}
+										data-testid="crew-fm-autoupdate-status"
+									>
+										{autoUpdateStatusParts.join(' · ')}
+									</div>
+								)}
+							</div>
+						</div>
+
+						{/* Subsection 3: User Style & Thinking Profile (user-style.json) */}
+						<div
+							className="rounded border p-2.5 space-y-2.5"
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								borderColor: theme.colors.border,
+							}}
+						>
+							<div className="flex items-center justify-between gap-2">
+								<div className="text-xs font-semibold" style={{ color: theme.colors.textMain }}>
+									User Style &amp; Thinking Profile
+								</div>
+								<span className="text-2xs font-mono" style={{ color: theme.colors.textDim }}>
+									user-style.json
+								</span>
+							</div>
+
+							<div className="flex items-center justify-between gap-3">
+								<div className="min-w-0 flex-1">
+									<div className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
+										Enable zero-token style directives
+									</div>
+									<div className="text-2xs" style={{ color: theme.colors.textDim }}>
+										Inject compact thinking and writing-voice hints into Crew prompts within a
+										strict byte cap.
+									</div>
+								</div>
+								<FlashMobToggle
+									checked={flashMobDraft.styleEnabled}
+									onChange={(styleEnabled) =>
+										updateFlashMobDraft((prev) => ({ ...prev, styleEnabled }))
+									}
+									theme={theme}
+									ariaLabel="Enable zero-token style directives"
+									testId="crew-fm-style-enabled"
+									disabled={!flashMobBridgeAvailable}
+								/>
+							</div>
+
+							<div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+								<label className="space-y-1 text-2xs block">
+									<span className="font-medium" style={{ color: theme.colors.textMain }}>
+										Thinking scope
+									</span>
+									<select
+										value={
+											Array.isArray(flashMobDraft.thinkingScope)
+												? CUSTOM_SCOPE_SENTINEL
+												: flashMobDraft.thinkingScope
+										}
+										disabled={!flashMobBridgeAvailable}
+										onChange={(e) => {
+											const next = e.target.value;
+											if (next === 'all' || next === 'none') {
+												updateFlashMobDraft((prev) => ({ ...prev, thinkingScope: next }));
+											}
+										}}
+										className="w-full px-2 py-1 rounded border text-xs focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
+										style={{
+											backgroundColor: theme.colors.bgSidebar,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+											outlineColor: theme.colors.accent,
+										}}
+										data-testid="crew-fm-style-thinking-scope"
+									>
+										{Array.isArray(flashMobDraft.thinkingScope) && (
+											<option value={CUSTOM_SCOPE_SENTINEL}>
+												Custom personas (
+												{sanitizeBoardDisplayText(flashMobDraft.thinkingScope.join(', '))})
+											</option>
+										)}
+										<option value="all">all</option>
+										<option value="none">none</option>
+									</select>
+									{Array.isArray(flashMobDraft.thinkingScope) && (
+										<span
+											className="block font-mono"
+											style={{ color: theme.colors.textDim }}
+											data-testid="crew-fm-style-thinking-custom-note"
+										>
+											Preserving custom personas (read-only):{' '}
+											{sanitizeBoardDisplayText(flashMobDraft.thinkingScope.join(', '))}
+										</span>
+									)}
+								</label>
+
+								<label className="space-y-1 text-2xs block">
+									<span className="font-medium" style={{ color: theme.colors.textMain }}>
+										Voice scope
+									</span>
+									<select
+										value={
+											Array.isArray(flashMobDraft.voiceScope)
+												? CUSTOM_SCOPE_SENTINEL
+												: flashMobDraft.voiceScope
+										}
+										disabled={!flashMobBridgeAvailable}
+										onChange={(e) => {
+											const next = e.target.value;
+											if (next === 'comms' || next === 'all' || next === 'none') {
+												updateFlashMobDraft((prev) => ({ ...prev, voiceScope: next }));
+											}
+										}}
+										className="w-full px-2 py-1 rounded border text-xs focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
+										style={{
+											backgroundColor: theme.colors.bgSidebar,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+											outlineColor: theme.colors.accent,
+										}}
+										data-testid="crew-fm-style-voice-scope"
+									>
+										{Array.isArray(flashMobDraft.voiceScope) && (
+											<option value={CUSTOM_SCOPE_SENTINEL}>
+												Custom personas (
+												{sanitizeBoardDisplayText(flashMobDraft.voiceScope.join(', '))})
+											</option>
+										)}
+										<option value="comms">comms</option>
+										<option value="all">all</option>
+										<option value="none">none</option>
+									</select>
+									{Array.isArray(flashMobDraft.voiceScope) && (
+										<span
+											className="block font-mono"
+											style={{ color: theme.colors.textDim }}
+											data-testid="crew-fm-style-voice-custom-note"
+										>
+											Preserving custom personas (read-only):{' '}
+											{sanitizeBoardDisplayText(flashMobDraft.voiceScope.join(', '))}
+										</span>
+									)}
+								</label>
+
+								<label className="space-y-1 text-2xs block">
+									<span className="font-medium" style={{ color: theme.colors.textMain }}>
+										Depth
+									</span>
+									<select
+										value={flashMobDraft.depth}
+										disabled={!flashMobBridgeAvailable}
+										onChange={(e) =>
+											updateFlashMobDraft((prev) => ({
+												...prev,
+												depth: e.target.value as CrewUserStyleDepthValue,
+											}))
+										}
+										className="w-full px-2 py-1 rounded border text-xs focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
+										style={{
+											backgroundColor: theme.colors.bgSidebar,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+											outlineColor: theme.colors.accent,
+										}}
+										data-testid="crew-fm-style-depth"
+									>
+										{CREW_USER_STYLE_DEPTHS.map((d) => (
+											<option key={d} value={d}>
+												{d}
+											</option>
+										))}
+									</select>
+								</label>
+
+								<label className="space-y-1 text-2xs block">
+									<span className="font-medium" style={{ color: theme.colors.textMain }}>
+										Skepticism
+									</span>
+									<select
+										value={flashMobDraft.skepticism}
+										disabled={!flashMobBridgeAvailable}
+										onChange={(e) =>
+											updateFlashMobDraft((prev) => ({
+												...prev,
+												skepticism: e.target.value as CrewUserStyleSkepticismValue,
+											}))
+										}
+										className="w-full px-2 py-1 rounded border text-xs focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
+										style={{
+											backgroundColor: theme.colors.bgSidebar,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+											outlineColor: theme.colors.accent,
+										}}
+										data-testid="crew-fm-style-skepticism"
+									>
+										{CREW_USER_STYLE_SKEPTICISM_LEVELS.map((level) => (
+											<option key={level} value={level}>
+												{level}
+											</option>
+										))}
+									</select>
+								</label>
+							</div>
+
+							<div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+								<label className="space-y-1 text-2xs block">
+									<span className="font-medium" style={{ color: theme.colors.textMain }}>
+										Max directive bytes
+									</span>
+									<input
+										type="number"
+										min={CREW_FLASHMOB_USER_STYLE_BOUNDS.minDirectiveBytes}
+										max={CREW_FLASHMOB_USER_STYLE_BOUNDS.maxDirectiveBytes}
+										value={flashMobDraft.maxDirectiveBytes}
+										disabled={!flashMobBridgeAvailable}
+										onChange={(e) =>
+											updateFlashMobDraft((prev) => ({
+												...prev,
+												maxDirectiveBytes: e.target.value,
+											}))
+										}
+										className="w-full px-2 py-1 rounded border text-xs font-mono tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
+										style={{
+											backgroundColor: theme.colors.bgSidebar,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+											outlineColor: theme.colors.accent,
+										}}
+										data-testid="crew-fm-style-max-bytes"
+									/>
+									<span className="block" style={{ color: theme.colors.textDim }}>
+										{CREW_FLASHMOB_USER_STYLE_BOUNDS.minDirectiveBytes}-
+										{CREW_FLASHMOB_USER_STYLE_BOUNDS.maxDirectiveBytes} bytes
+									</span>
+								</label>
+
+								<label className="space-y-1 text-2xs block">
+									<span className="font-medium" style={{ color: theme.colors.textMain }}>
+										Tone
+									</span>
+									<input
+										type="text"
+										maxLength={CREW_FLASHMOB_USER_STYLE_BOUNDS.maxToneChars}
+										value={flashMobDraft.tone}
+										disabled={!flashMobBridgeAvailable}
+										placeholder="e.g. crisp, direct, dry wit"
+										onChange={(e) =>
+											updateFlashMobDraft((prev) => ({ ...prev, tone: e.target.value }))
+										}
+										className="w-full px-2 py-1 rounded border text-xs focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
+										style={{
+											backgroundColor: theme.colors.bgSidebar,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+											outlineColor: theme.colors.accent,
+										}}
+										data-testid="crew-fm-style-tone"
+									/>
+								</label>
+
+								<label className="space-y-1 text-2xs block">
+									<span className="font-medium" style={{ color: theme.colors.textMain }}>
+										Avoid phrases
+									</span>
+									<input
+										type="text"
+										value={flashMobDraft.avoidText}
+										disabled={!flashMobBridgeAvailable}
+										placeholder="synergy, leverage, delve"
+										onChange={(e) =>
+											updateFlashMobDraft((prev) => ({ ...prev, avoidText: e.target.value }))
+										}
+										className="w-full px-2 py-1 rounded border text-xs focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
+										style={{
+											backgroundColor: theme.colors.bgSidebar,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+											outlineColor: theme.colors.accent,
+										}}
+										data-testid="crew-fm-style-avoid"
+									/>
+								</label>
+							</div>
+
+							<div className="flex flex-wrap items-center gap-4 pt-1">
+								<div className="inline-flex items-center gap-2 text-2xs">
+									<span style={{ color: theme.colors.textMain }}>Contractions</span>
+									<FlashMobToggle
+										checked={flashMobDraft.useContractions}
+										onChange={(useContractions) =>
+											updateFlashMobDraft((prev) => ({ ...prev, useContractions }))
+										}
+										theme={theme}
+										ariaLabel="Use contractions"
+										testId="crew-fm-style-contractions"
+										disabled={!flashMobBridgeAvailable}
+									/>
+								</div>
+
+								<div className="inline-flex items-center gap-2 text-2xs">
+									<span style={{ color: theme.colors.textMain }}>Bullets</span>
+									<FlashMobToggle
+										checked={flashMobDraft.useBullets}
+										onChange={(useBullets) =>
+											updateFlashMobDraft((prev) => ({ ...prev, useBullets }))
+										}
+										theme={theme}
+										ariaLabel="Use bullets"
+										testId="crew-fm-style-bullets"
+										disabled={!flashMobBridgeAvailable}
+									/>
+								</div>
+
+								<div className="inline-flex items-center gap-2 text-2xs">
+									<span style={{ color: theme.colors.textMain }}>Emoji</span>
+									<FlashMobToggle
+										checked={flashMobDraft.useEmoji}
+										onChange={(useEmoji) => updateFlashMobDraft((prev) => ({ ...prev, useEmoji }))}
+										theme={theme}
+										ariaLabel="Use emoji"
+										testId="crew-fm-style-emoji"
+										disabled={!flashMobBridgeAvailable}
+									/>
+								</div>
+							</div>
+						</div>
+
+						{!flashMobValidation.ok && (
+							<div
+								className="rounded border px-2.5 py-1.5 space-y-0.5 text-2xs"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: errorColor,
+									color: errorText,
+								}}
+								role="alert"
+								data-testid="crew-fm-runtime-validation-errors"
+							>
+								{flashMobValidation.errors.map((err, idx) => (
+									<div key={idx}>{err}</div>
+								))}
+							</div>
+						)}
+
+						{flashMobConfig && flashMobConfig.warnings.length > 0 && (
+							<div
+								className="rounded border px-2.5 py-1.5 space-y-0.5 text-2xs"
+								style={{
+									backgroundColor: warningTint,
+									borderColor: warningColor,
+									color: warningText,
+								}}
+								data-testid="crew-fm-runtime-warnings"
+							>
+								{flashMobConfig.warnings.map((warn, idx) => (
+									<div key={idx}>{sanitizeBoardDisplayText(warn)}</div>
+								))}
+							</div>
+						)}
+
+						<div className="flex flex-wrap items-center justify-between gap-2">
+							<button
+								type="button"
+								disabled={!flashMobBridgeAvailable || flashMobSaving || !flashMobValidation.ok}
+								onClick={() => void handleSaveFlashMobConfig()}
+								className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium disabled:opacity-40"
+								style={{
+									backgroundColor: theme.colors.accent,
+									color: theme.colors.accentForeground,
+								}}
+								data-testid="crew-fm-runtime-save-btn"
+							>
+								{flashMobSaving && <Spinner size={12} color={theme.colors.accentForeground} />}
+								{flashMobSaving ? 'Saving...' : 'Save CrewFlashMob Config'}
+							</button>
+
+							<div
+								className="text-2xs"
+								style={{
+									color:
+										flashMobStatus?.kind === 'error'
+											? errorText
+											: flashMobStatus?.kind === 'saved'
+												? successText
+												: theme.colors.textDim,
+								}}
+								role={flashMobStatus?.kind === 'error' ? 'alert' : 'status'}
+								data-testid="crew-fm-runtime-status"
+							>
+								{flashMobSaving ? 'Saving CrewFlashMob config...' : (flashMobStatus?.message ?? '')}
+							</div>
 						</div>
 					</div>
 				)}

@@ -54,6 +54,7 @@ import {
 	type CrewYearbookRequest,
 } from '../../../../shared/crew/ipc';
 import type {
+	CrewFlashMobRuntimeConfigPatch,
 	CrewModelProfilePatchRequest,
 	CrewPlaybookExportRequest,
 	CrewPushbackResolveRequest,
@@ -74,6 +75,7 @@ const CLI_ONLY_ACTIONS: ReadonlySet<CrewWsCommandAction> = new Set<CrewWsCommand
 	'federationSnapshot',
 	'modelProfileUpdate',
 	'modelProfileReset',
+	'flashmobConfigSet',
 ]);
 
 /** Floor #6 (P0): Crew mutation actions strictly blocked for agent-spawned CLI callers. */
@@ -130,6 +132,13 @@ async function dispatchCrewAction(
 			return service.getSettings();
 		case 'settingsSet':
 			return service.updateSettings(params as unknown as CrewSettingsPatch, { caller });
+		case 'flashmobConfigGet':
+			return service.getFlashMobConfig();
+		case 'flashmobConfigSet':
+			return service.updateFlashMobConfig(
+				params as unknown as CrewFlashMobRuntimeConfigPatch,
+				'human-cli'
+			);
 		case 'chaosDrill':
 			return service.runChaosDrill();
 		case 'refresh':

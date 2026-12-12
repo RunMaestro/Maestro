@@ -296,6 +296,7 @@ export function useWizardConversationSend({
 		state.enableMaestroP,
 		state.maestroPMode,
 		state.maestroPPath,
+		state.crewCompatible,
 		refs,
 		setters,
 		setConversationLoading,
@@ -362,6 +363,7 @@ export function useWizardConversationSend({
 				sshRemoteConfig: state.sessionSshRemoteConfig,
 				additionalDirectories: state.additionalDirectories,
 				claudeTokenSource: getClaudeTokenSourceFields(state),
+				crewCompatible: Boolean(state.crewCompatible),
 			});
 			if (!isCurrentRequest()) return;
 
@@ -419,6 +421,7 @@ export function useWizardConversationSend({
 		state.maestroPMode,
 		state.maestroPPath,
 		state.sessionSshRemoteConfig,
+		state.crewCompatible,
 		refs,
 		setters,
 		addMessage,
@@ -478,6 +481,7 @@ export function useWizardConversationSend({
 					sshRemoteConfig: state.sessionSshRemoteConfig,
 					additionalDirectories: state.additionalDirectories,
 					claudeTokenSource: getClaudeTokenSourceFields(state),
+					crewCompatible: Boolean(state.crewCompatible),
 				});
 				if (!isCurrentRequest()) return;
 
@@ -534,6 +538,7 @@ export function useWizardConversationSend({
 			state.maestroPMode,
 			state.maestroPPath,
 			state.sessionSshRemoteConfig,
+			state.crewCompatible,
 			refs,
 			setters,
 			addMessage,

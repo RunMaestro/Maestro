@@ -869,6 +869,22 @@ function isEligibleWinnerCell(cell: CrewModelWorkCell | null): cell is CrewModel
 	return cell !== null && cell.n > 0 && cell.passes > 0 && cell.passRate > 0;
 }
 
+function resolveEffectiveUserProfile(
+	userProfiles: Readonly<Record<string, CrewModelProfileConfig>>,
+	modelId: string,
+	modelFamily?: string
+): CrewModelProfileConfig | null {
+	const base = userProfiles.default;
+	const fam = modelFamily ? userProfiles[modelFamily] : undefined;
+	const exact = userProfiles[modelId];
+	if (!base && !fam && !exact) return null;
+	return {
+		...(base ?? {}),
+		...(fam ?? {}),
+		...(exact ?? {}),
+	};
+}
+
 function patchHasDiff(
 	patch: Partial<Omit<CrewModelProfileConfig, 'updatedAt'>>,
 	current: CrewModelProfileConfig | null
@@ -898,6 +914,7 @@ export function deriveModelTuningRecommendations(
 		string,
 		{
 			modelId: string;
+			modelFamily: string;
 			taskType: string;
 			byTopo: Map<string, CrewModelRunRecord[]>;
 		}
@@ -908,7 +925,12 @@ export function deriveModelTuningRecommendations(
 		const key = `${r.modelId}||${r.taskType}`;
 		let grp = byModelTask.get(key);
 		if (!grp) {
-			grp = { modelId: r.modelId, taskType: r.taskType, byTopo: new Map() };
+			grp = {
+				modelId: r.modelId,
+				modelFamily: r.modelFamily,
+				taskType: r.taskType,
+				byTopo: new Map(),
+			};
 			byModelTask.set(key, grp);
 		}
 		const list = grp.byTopo.get(r.topology) ?? [];
@@ -934,7 +956,7 @@ export function deriveModelTuningRecommendations(
 			grp.taskType,
 			grp.byTopo.get('flashmob-guided') ?? []
 		);
-		const currentProfile = userProfiles[grp.modelId] ?? null;
+		const currentProfile = resolveEffectiveUserProfile(userProfiles, grp.modelId, grp.modelFamily);
 
 		const singleEligible = isEligibleWinnerCell(single);
 		const challengers: Array<{ name: string; cell: CrewModelWorkCell }> = [];
@@ -1051,7 +1073,9 @@ export function deriveModelTuningRecommendations(
 			if (!cell || cell.n < 2) continue;
 			const timeoutRatePct = round2((cell.timeouts / cell.n) * 100);
 			if (timeoutRatePct >= 50 || cell.avgRetries >= 0.5) {
-				const dominantWeight = topoRuns[0]?.promptWeight === 'guided' ? 'guided' : 'lean';
+				const rawWeight = topoRuns[0]?.promptWeight;
+				const dominantWeight =
+					rawWeight === 'guided' || rawWeight === 'strict' ? rawWeight : 'lean';
 				const suggestedWeight = dominantWeight === 'lean' ? 'guided' : 'lean';
 				const patch: Partial<Omit<CrewModelProfileConfig, 'updatedAt'>> = {
 					promptWeight: suggestedWeight,
@@ -1666,7 +1690,7 @@ export function computeModelEfficacyReport(
 			promptGuided: summarizeModelWorkCell(m.key, 'prompt-guided', guidedRuns),
 		});
 
-		const profile = userProfiles[m.modelId] ?? userProfiles[m.modelFamily];
+		const profile = resolveEffectiveUserProfile(userProfiles, m.modelId, m.modelFamily);
 		const defaultThresh = m.tier === 'local' ? 1 : m.tier === 'standard' ? 2 : 3;
 
 		sliceDegradation.push({

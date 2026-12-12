@@ -328,12 +328,12 @@ describe('Crew persona ID validation and open catalog', () => {
 		expectTypeOf<CrewPersonaProfile['id']>().toEqualTypeOf<string>();
 	});
 
-	it('includes all 13 Universal Personas plus pacemaker and tinfoil in the fallback catalog', () => {
+	it('includes all 13 Universal Personas plus pacemaker, tinfoil, and cipherpunk in the fallback catalog', () => {
 		expect(CREW_UNIVERSAL_PERSONA_IDS).toHaveLength(13);
-		expect(CREW_PUBLIC_PERSONA_IDS).toHaveLength(15);
-		expect(CREW_BUILTIN_PERSONA_CATALOG).toHaveLength(15);
-		expect(new Set(CREW_PUBLIC_PERSONA_IDS).size).toBe(15);
-		for (const id of [...CREW_UNIVERSAL_PERSONA_IDS, 'pacemaker', 'tinfoil']) {
+		expect(CREW_PUBLIC_PERSONA_IDS).toHaveLength(16);
+		expect(CREW_BUILTIN_PERSONA_CATALOG).toHaveLength(16);
+		expect(new Set(CREW_PUBLIC_PERSONA_IDS).size).toBe(16);
+		for (const id of [...CREW_UNIVERSAL_PERSONA_IDS, 'pacemaker', 'tinfoil', 'cipherpunk']) {
 			expect(CREW_BUILTIN_PERSONA_MAP[id], `missing catalog entry for ${id}`).toBeDefined();
 			expect(CREW_BUILTIN_PERSONA_MAP[id].gates.length).toBeGreaterThanOrEqual(3);
 			expect(CREW_BUILTIN_PERSONA_MAP[id].alterEgos.length).toBeGreaterThanOrEqual(2);
@@ -535,12 +535,13 @@ describe('IPC channels, WS bridge envelopes, and Post #19 Setup contracts', () =
 		expect(CREW_PERSONA_WORK_DOMAIN_MAP.neckbeard).toBe('software-dev');
 		expect(CREW_PERSONA_WORK_DOMAIN_MAP.hipster).toBe('ui-ux');
 		expect(CREW_PERSONA_WORK_DOMAIN_MAP.edgelord).toBe('security');
+		expect(CREW_PERSONA_WORK_DOMAIN_MAP.cipherpunk).toBe('security');
 		expect(CREW_PERSONA_WORK_DOMAIN_MAP.propellerhead).toBe('architecture');
 		expect(CREW_PERSONA_WORK_DOMAIN_MAP.cloutchaser).toBe('marketing');
 		expect(CREW_PERSONA_WORK_DOMAIN_MAP.userchamp).toBe('research');
 		expect(CREW_PERSONA_WORK_DOMAIN_MAP.pacemaker).toBe('ops-docs');
 
-		expect(CREW_MODEL_PROMPT_WEIGHTS).toEqual(['auto', 'lean', 'guided']);
+		expect(CREW_MODEL_PROMPT_WEIGHTS).toEqual(['auto', 'lean', 'guided', 'strict']);
 		expect(CREW_MODEL_BOARD_CEREMONIES).toEqual(['full', 'minimal', 'off']);
 		expect(CREW_MODEL_MCP_MODES).toEqual(['off', 'minimal', 'default']);
 		expect(CREW_MODEL_EFFORTS).toEqual(['low', 'medium', 'high', 'max']);
@@ -554,9 +555,11 @@ describe('IPC channels, WS bridge envelopes, and Post #19 Setup contracts', () =
 
 		expect(isValidCrewModelKey('claude-sonnet-4-6')).toBe(true);
 		expect(isValidCrewModelKey('openai/gpt-5.4:high')).toBe(true);
+		expect(isValidCrewModelKey('default')).toBe(true);
 		expect(isValidCrewModelKey('../evil')).toBe(false);
 		expect(isValidCrewModelKey('-flag')).toBe(false);
 		expect(isCrewModelPromptWeight('lean')).toBe(true);
+		expect(isCrewModelPromptWeight('strict')).toBe(true);
 		expect(isCrewModelPromptWeight('invalid')).toBe(false);
 		expect(isCrewModelBoardCeremony('minimal')).toBe(true);
 		expect(isCrewModelMcpMode('off')).toBe(true);
@@ -571,6 +574,8 @@ describe('IPC channels, WS bridge envelopes, and Post #19 Setup contracts', () =
 		expect(CREW_IPC_CHANNELS.modelEfficacy).toBe('crew:model-efficacy');
 		expect(CREW_IPC_CHANNELS.modelProfileUpdate).toBe('crew:model-profile-update');
 		expect(CREW_IPC_CHANNELS.modelProfileReset).toBe('crew:model-profile-reset');
+		expect(CREW_IPC_CHANNELS.flashmobConfigGet).toBe('crew:flashmob-config-get');
+		expect(CREW_IPC_CHANNELS.flashmobConfigSet).toBe('crew:flashmob-config-set');
 
 		expect(CREW_MODEL_EFFICACY_WS_ACTIONS).toEqual([
 			'modelEfficacy',
@@ -580,8 +585,11 @@ describe('IPC channels, WS bridge envelopes, and Post #19 Setup contracts', () =
 		expect(isCrewWsCommandAction('modelEfficacy')).toBe(true);
 		expect(isCrewWsCommandAction('modelProfileUpdate')).toBe(true);
 		expect(isCrewWsCommandAction('modelProfileReset')).toBe(true);
+		expect(isCrewWsCommandAction('flashmobConfigGet')).toBe(true);
+		expect(isCrewWsCommandAction('flashmobConfigSet')).toBe(true);
 		expect(CREW_AGENT_BLOCKED_WS_ACTIONS).toContain('modelProfileUpdate');
 		expect(CREW_AGENT_BLOCKED_WS_ACTIONS).toContain('modelProfileReset');
+		expect(CREW_AGENT_BLOCKED_WS_ACTIONS).toContain('flashmobConfigSet');
 	});
 
 	it('pins Post #19 One-Click Setup presets, Antigravity modes, and phase shapes', () => {
@@ -661,6 +669,7 @@ describe('Bundle safety and dash hygiene of src/shared/crew/', () => {
 		const files = readdirSync(crewDir).filter((name) => name.endsWith('.ts'));
 		expect(files.sort()).toEqual([
 			'constants.ts',
+			'crewPlaybookPrompt.ts',
 			'handleResolver.ts',
 			'index.ts',
 			'ipc.ts',

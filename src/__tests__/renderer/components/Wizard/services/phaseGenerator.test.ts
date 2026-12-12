@@ -13,6 +13,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
 	phaseGenerator,
 	type GenerationConfig,
+	generateDocumentGenerationPrompt,
 	parseGeneratedDocuments,
 	splitIntoPhases,
 	countTasks,
@@ -903,6 +904,35 @@ This phase establishes the project foundation and delivers a working prototype.
 			// This would be considered valid
 			const hasValidTasks = taskCount > 0;
 			expect(hasValidTasks).toBe(true);
+		});
+	});
+
+	describe('generateDocumentGenerationPrompt crewCompatible option', () => {
+		it('omits Crew generation addendum by default and appends it when crewCompatible is true', () => {
+			const baseConfig: GenerationConfig = {
+				agentType: 'claude-code',
+				directoryPath: '/project',
+				projectName: 'Demo Project',
+				conversationHistory: [
+					{ id: '1', role: 'user', content: 'Build a CLI tool', timestamp: Date.now() },
+				],
+			};
+
+			const defaultPrompt = generateDocumentGenerationPrompt(baseConfig);
+			const falsePrompt = generateDocumentGenerationPrompt({
+				...baseConfig,
+				crewCompatible: false,
+			});
+			const crewPrompt = generateDocumentGenerationPrompt({
+				...baseConfig,
+				crewCompatible: true,
+			});
+
+			expect(defaultPrompt).not.toContain('Crew-Compatible Auto Run Playbook Requirements');
+			expect(falsePrompt).toBe(defaultPrompt);
+			expect(crewPrompt).toContain('Crew-Compatible Auto Run Playbook Requirements');
+			expect(crewPrompt).toContain('CrewFlashMob v0.8.10');
+			expect(crewPrompt).toContain('crew-flashmob board audit');
 		});
 	});
 });

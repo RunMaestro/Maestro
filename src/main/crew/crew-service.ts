@@ -93,6 +93,8 @@ import {
 	type CrewExecutiveReview,
 	type CrewFederationPeerSnapshot,
 	type CrewFederationPeerSummary,
+	type CrewFlashMobRuntimeConfig,
+	type CrewFlashMobRuntimeConfigPatch,
 	type CrewGraphModel,
 	type CrewLocalInferenceProbeResult,
 	type CrewMeterSnapshot,
@@ -181,6 +183,10 @@ import {
 import { resolveDiffAttribution, resolveSafeRepoFilePath } from './diff-attribution';
 import { CREW_REDACTION_VERIFIED_STAMP, redactCrewPayload, redactCrewText } from './dlp-redactor';
 import { scanWorkspaceFlashMobs, type ParsedFlashMobBoard } from './ingestors/board-parser';
+import {
+	readFlashMobRuntimeConfig,
+	writeFlashMobRuntimeConfig,
+} from './ingestors/flashmob-config-store';
 import {
 	CrewLedgerReader,
 	resolveCrewConfigDir,
@@ -3198,6 +3204,36 @@ export class CrewService {
 		}
 		this.scheduleDelta({ kind: 'snapshot' });
 		return this.scrub(next, false, undefined, { redactPaths: false });
+	}
+
+	/**
+	 * Read CrewFlashMob v0.8.4+ runtime configuration (`turn-cap.json`, `auto-update.json`,
+	 * `user-style.json`) from `$CREW_CONFIG_DIR`.
+	 */
+	getFlashMobConfig(): CrewFlashMobRuntimeConfig {
+		this.requireCrew();
+		const configDir = this.resolveEffectiveConfigDir();
+		const config = readFlashMobRuntimeConfig(configDir);
+		return this.scrub(config, false, undefined, { redactPaths: false });
+	}
+
+	/**
+	 * Atomically validate and persist CrewFlashMob v0.8.4+ runtime configuration patches
+	 * into `$CREW_CONFIG_DIR/{turn-cap,auto-update,user-style}.json`.
+	 */
+	updateFlashMobConfig(
+		patch: CrewFlashMobRuntimeConfigPatch,
+		actor = 'human-desktop'
+	): CrewFlashMobRuntimeConfig {
+		this.requireCrew();
+		if (typeof actor === 'string' && actor.trim().toLowerCase().startsWith('agent')) {
+			throw new Error('POLICY_DENIED: Agent callers cannot mutate CrewFlashMob runtime config');
+		}
+		const configDir = this.resolveEffectiveConfigDir();
+		const updated = writeFlashMobRuntimeConfig(configDir, patch ?? {});
+		this.cachedModelEfficacy = null;
+		this.scheduleDelta({ kind: 'snapshot' });
+		return this.scrub(updated, false, undefined, { redactPaths: false });
 	}
 
 	async probeLocalInference(

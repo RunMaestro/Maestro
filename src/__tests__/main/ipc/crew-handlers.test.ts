@@ -281,6 +281,22 @@ describe('CP-04-01: Crew IPC Handlers, Preload & Encore Lifecycle', () => {
 		const updatedSettings = await api.updateSettings({ defaultBanterLevel: 'unhinged-lite' });
 		expect(updatedSettings.defaultBanterLevel).toBe('unhinged-lite');
 
+		const fmConfigInitial = await api.getFlashMobConfig();
+		expect(fmConfigInitial.turnCap.default_quit).toBe(true);
+		expect(fmConfigInitial.autoUpdate.intervalHours).toBe(8);
+		expect(fmConfigInitial.userStyle.enabled).toBe(false);
+
+		const fmConfigUpdated = await api.updateFlashMobConfig({
+			turnCap: { maxCapTurns: 250, promptTimeoutSeconds: 45 },
+			autoUpdate: { intervalHours: 12 },
+			userStyle: { enabled: true, maxDirectiveBytes: 512 },
+		});
+		expect(fmConfigUpdated.turnCap.maxCapTurns).toBe(250);
+		expect(fmConfigUpdated.turnCap.promptTimeoutSeconds).toBe(45);
+		expect(fmConfigUpdated.autoUpdate.intervalHours).toBe(12);
+		expect(fmConfigUpdated.userStyle.enabled).toBe(true);
+		expect(fmConfigUpdated.userStyle.maxDirectiveBytes).toBe(512);
+
 		const drill = await api.runChaosDrill();
 		expect(drill.passed).toBe(true);
 		expect(drill.checks.length).toBeGreaterThan(0);
@@ -569,6 +585,8 @@ describe('CP-04-01: Crew IPC Handlers, Preload & Encore Lifecycle', () => {
 			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.modelProfileUpdate)).toBe(true);
 			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.modelProfileReset)).toBe(true);
 			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.modelEfficacy)).toBe(false);
+			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.flashmobConfigSet)).toBe(true);
+			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.flashmobConfigGet)).toBe(false);
 
 			// Re-registering removes prior handlers cleanly (idempotent)
 			const removeCountBefore = ipcRemoveHandlerMock.mock.calls.length;

@@ -59,6 +59,7 @@ import {
 	type CrewYearbookRequest,
 } from '../../../shared/crew/ipc';
 import type {
+	CrewFlashMobRuntimeConfigPatch,
 	CrewModelProfilePatchRequest,
 	CrewModelProfileResetRequest,
 	CrewPlaybookExportRequest,
@@ -237,6 +238,16 @@ export function registerCrewHandlers(deps: CrewHandlerDependencies): () => void 
 	registerGated(CREW_IPC_CHANNELS.settingsGet, 'settingsGet', () => requireService().getSettings());
 	registerGated(CREW_IPC_CHANNELS.settingsSet, 'settingsSet', (patch: CrewSettingsPatch) =>
 		requireService().updateSettings(patch ?? {})
+	);
+	registerGated(CREW_IPC_CHANNELS.flashmobConfigGet, 'flashmobConfigGet', () =>
+		requireService().getFlashMobConfig()
+	);
+	markDesktopOnlyChannel(CREW_IPC_CHANNELS.flashmobConfigSet);
+	registerGated(
+		CREW_IPC_CHANNELS.flashmobConfigSet,
+		'flashmobConfigSet',
+		(patch: CrewFlashMobRuntimeConfigPatch) =>
+			requireService().updateFlashMobConfig(patch ?? {}, 'human-desktop')
 	);
 	markDesktopOnlyChannel(CREW_IPC_CHANNELS.probeLocalInference);
 	registerGated(

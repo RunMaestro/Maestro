@@ -17,6 +17,8 @@ import { AgentTaskListBar } from '../AgentTaskListBar';
 import { ContextWarningSash } from '../ContextWarningSash';
 import { SummarizeProgressOverlay } from '../SummarizeProgressOverlay';
 import { WizardInputPanel } from '../InlineWizard';
+import type { WizardInputPanelProps } from '../InlineWizard/WizardInputPanel';
+import { useInlineWizardContext } from '../../contexts/InlineWizardContext';
 import { useImageAnnotatorStore } from '../ImageAnnotator/imageAnnotatorStore';
 import { useAgentCapabilities } from '../../hooks/agent/useAgentCapabilities';
 import { useScrollIntoView } from '../../hooks/ui/useScrollIntoView';
@@ -76,6 +78,29 @@ export const PHONE_COMPOSER_COLLAPSED_KEY = 'phone.composer.collapsed';
 // Stable fallbacks: a fresh `[]` default per render would hand the memoized
 // toolbar a new array on every keystroke.
 const NO_OPTIONS: string[] = [];
+
+/**
+ * Bridges per-tab Crew Playbook state from InlineWizardContext into WizardInputPanel
+ * without subscribing ordinary non-wizard composer renders to wizard context updates.
+ */
+function InlineWizardInputPanelHost(
+	props: Omit<WizardInputPanelProps, 'crewCompatible' | 'onToggleCrewCompatible'>
+) {
+	const { getStateForTab, setCrewCompatible } = useInlineWizardContext();
+	const tabId = props.session.activeTabId;
+	const crewCompatible = tabId ? Boolean(getStateForTab(tabId)?.crewCompatible) : false;
+	const handleToggleCrewCompatible = useCallback(() => {
+		setCrewCompatible(!crewCompatible, tabId);
+	}, [crewCompatible, setCrewCompatible, tabId]);
+
+	return (
+		<WizardInputPanel
+			{...props}
+			crewCompatible={crewCompatible}
+			onToggleCrewCompatible={handleToggleCrewCompatible}
+		/>
+	);
+}
 
 /** One shared "no chips", so a tab without any never hands the strip a fresh []. */
 const EMPTY_DESIGN_PICKS: StagedDesignPick[] = [];
@@ -691,7 +716,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	// When in terminal mode, show the normal terminal input even if wizard is active
 	if (wizardState?.isActive && onExitWizard && session.inputMode === 'ai') {
 		return (
-			<WizardInputPanel
+			<InlineWizardInputPanelHost
 				session={session}
 				theme={theme}
 				inputValue={inputValue}

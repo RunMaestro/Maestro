@@ -53,6 +53,7 @@ import { safeClipboardWrite } from '../../utils/clipboard';
 import { AA_CONTRAST, readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { formatCost, formatCount } from '../../../shared/formatters';
 import { formatDurationHuman } from '../../../shared/duration';
+import { CREW_MODEL_PROMPT_WEIGHTS } from '../../../shared/crew/constants';
 import type {
 	CrewAnalyticsHorizon,
 	CrewModelEfficacyGoal,
@@ -60,6 +61,7 @@ import type {
 	CrewModelEfficacyReport,
 	CrewModelEfficacySubView,
 	CrewModelProfileConfig,
+	CrewModelPromptWeight,
 	CrewModelRunRecord,
 	CrewModelSummary,
 	CrewModelTuningRecommendation,
@@ -102,12 +104,113 @@ const VERBATIM_ALL_WORKSPACES_ENCLAVE_NOTICE =
 
 type CrewModelHorizonChoice = '1w' | '1m' | '1q' | 'all';
 
+export interface CrewPromptWeightMeta {
+	readonly label: string;
+	readonly description: string;
+}
+
+export const CREW_PROMPT_WEIGHT_META: Readonly<
+	Record<CrewModelPromptWeight, CrewPromptWeightMeta>
+> = {
+	auto: {
+		label: 'Auto',
+		description: 'Adaptive prompt weight selected from task complexity',
+	},
+	lean: {
+		label: 'Lean',
+		description: 'Minimal ceremony and concise instructions',
+	},
+	guided: {
+		label: 'Guided',
+		description: 'Structured guidance with explicit verification checkpoints',
+	},
+	strict: {
+		label: 'Strict',
+		description: 'Full ceremony, strict guardrails, single-slice threshold <= 1',
+	},
+};
+
+export function formatPromptWeightLabel(weight: string | null | undefined): string {
+	if (!weight) return CREW_PROMPT_WEIGHT_META.auto.label;
+	const normalized = weight.trim().toLowerCase() as CrewModelPromptWeight;
+	if (normalized in CREW_PROMPT_WEIGHT_META) {
+		return CREW_PROMPT_WEIGHT_META[normalized].label;
+	}
+	return sanitizeBoardDisplayText(weight);
+}
+
+export function getPromptWeightDescription(weight: string | null | undefined): string | null {
+	if (!weight) return null;
+	const normalized = weight.trim().toLowerCase() as CrewModelPromptWeight;
+	return normalized in CREW_PROMPT_WEIGHT_META
+		? CREW_PROMPT_WEIGHT_META[normalized].description
+		: null;
+}
+
+export interface ResolvedModelProfile {
+	effectiveProfile: CrewModelProfileConfig;
+	directProfile: CrewModelProfileConfig | null;
+	defaultProfile: CrewModelProfileConfig | null;
+	hasDirectOverride: boolean;
+	hasInheritedDefault: boolean;
+	inheritedKeys: string[];
+}
+
+export function resolveEffectiveModelProfile(
+	userProfiles: Readonly<Record<string, CrewModelProfileConfig>> | null | undefined,
+	modelId: string,
+	modelFamily?: string
+): ResolvedModelProfile {
+	const profiles = userProfiles ?? {};
+	const defaultProfile = profiles.default ?? null;
+	const familyProfile =
+		modelFamily && modelFamily !== 'default' && modelFamily !== modelId
+			? (profiles[modelFamily] ?? null)
+			: null;
+	const directProfile = modelId === 'default' ? defaultProfile : (profiles[modelId] ?? null);
+
+	const defaultFields = defaultProfile ? stripProfileUpdatedAt(defaultProfile) : {};
+	const familyFields = familyProfile ? stripProfileUpdatedAt(familyProfile) : {};
+	const directFields = directProfile ? stripProfileUpdatedAt(directProfile) : {};
+
+	const effectiveProfile: CrewModelProfileConfig = {
+		...defaultFields,
+		...familyFields,
+		...directFields,
+		...(directProfile?.updatedAt ? { updatedAt: directProfile.updatedAt } : {}),
+	};
+
+	const inheritedKeys =
+		modelId === 'default'
+			? []
+			: Object.keys(defaultFields).filter(
+					(key) =>
+						defaultFields[key as keyof typeof defaultFields] !== undefined &&
+						directFields[key as keyof typeof directFields] === undefined &&
+						familyFields[key as keyof typeof familyFields] === undefined
+				);
+
+	const hasDirectOverride = Object.keys(directFields).length > 0;
+	const hasInheritedDefault = modelId !== 'default' && inheritedKeys.length > 0;
+
+	return {
+		effectiveProfile,
+		directProfile,
+		defaultProfile,
+		hasDirectOverride,
+		hasInheritedDefault,
+		inheritedKeys,
+	};
+}
+
 export interface CrewQuickPickVerdict {
 	winner: CrewModelSummary;
 	winnerCell: CrewModelWorkCell;
 	runnerUp: { model: CrewModelSummary; cell: CrewModelWorkCell } | null;
 	verifierLabel: string;
 	topology: string;
+	promptWeight?: string;
+	inheritedDefault?: boolean;
 }
 
 /**
@@ -199,15 +302,26 @@ export function computeQuickPickRecommendation(
 		}
 	}
 
-	const activeProfile = report.userProfiles[top.model.modelId];
-	const preferSingleBelow = activeProfile?.preferSingleBelowSlices ?? 3;
+	const resolvedProfile = resolveEffectiveModelProfile(
+		report.userProfiles,
+		top.model.modelId,
+		top.model.modelFamily
+	);
+	const activeWeight = resolvedProfile.effectiveProfile.promptWeight;
+	const preferSingleBelow =
+		resolvedProfile.effectiveProfile.preferSingleBelowSlices ?? (activeWeight === 'strict' ? 1 : 3);
 	const isMultiSliceWork =
 		selectedBucketId === 'multi-slice-feature' ||
 		selectedBucketId === 'security-audit' ||
 		selectedBucketId === 'security';
-	const topology = isMultiSliceWork
-		? `flashmob-lean (>= ${preferSingleBelow} slices)`
-		: `single-freehand (< ${preferSingleBelow} slices)`;
+	const topology =
+		activeWeight === 'strict'
+			? isMultiSliceWork
+				? `flashmob-audit (strict, >= ${Math.max(1, preferSingleBelow)} slices)`
+				: `solo-guided (strict, <= ${Math.min(preferSingleBelow, 1)} slice)`
+			: isMultiSliceWork
+				? `flashmob-lean (>= ${preferSingleBelow} slices)`
+				: `single-freehand (< ${preferSingleBelow} slices)`;
 
 	return {
 		winner: top.model,
@@ -215,6 +329,8 @@ export function computeQuickPickRecommendation(
 		runnerUp,
 		verifierLabel,
 		topology,
+		promptWeight: activeWeight,
+		inheritedDefault: resolvedProfile.hasInheritedDefault && !resolvedProfile.hasDirectOverride,
 	};
 }
 
@@ -513,8 +629,12 @@ export function CrewModelEfficacyView({
 		async (rec: CrewModelTuningRecommendation) => {
 			if (isReadOnly || modelProfileSaving || !report) return;
 			const startGen = scopeGenRef.current;
-			const displayedRevision =
-				report.userProfiles?.[rec.modelId]?.updatedAt ?? rec.currentProfile?.updatedAt ?? null;
+			const hasExplicitModelEntry = Boolean(report.userProfiles?.[rec.modelId]);
+			const displayedRevision = hasExplicitModelEntry
+				? (report.userProfiles?.[rec.modelId]?.updatedAt ?? null)
+				: report.userProfiles?.default
+					? null
+					: (rec.currentProfile?.updatedAt ?? null);
 			const receipt = await updateModelProfile({
 				modelKey: rec.modelId,
 				patch: rec.patch,
@@ -603,6 +723,39 @@ export function CrewModelEfficacyView({
 			});
 		}
 	}, [lastApplied, isReadOnly, report, updateModelProfile, resetModelProfile]);
+
+	const handleQuickUpdatePromptWeight = useCallback(
+		async (modelKey: string, promptWeight: CrewModelPromptWeight) => {
+			if (isReadOnly || modelProfileSaving || !report) return;
+			const displayedRevision = report.userProfiles?.[modelKey]?.updatedAt ?? null;
+			const patch: Partial<Omit<CrewModelProfileConfig, 'updatedAt'>> =
+				promptWeight === 'strict'
+					? { promptWeight: 'strict', preferSingleBelowSlices: 1, boardCeremony: 'full' }
+					: { promptWeight };
+			const receipt = await updateModelProfile({
+				modelKey,
+				patch,
+				expectedUpdatedAt: displayedRevision,
+			});
+			if (receipt.ok) {
+				notifyToast({
+					type: 'success',
+					title: 'Prompt Weight Updated',
+					message: `Set ${modelKey} promptWeight to ${promptWeight}.`,
+				});
+			} else {
+				if (receipt.error && /modified by another edit/i.test(receipt.error)) {
+					void loadModelEfficacy();
+				}
+				notifyToast({
+					type: 'error',
+					title: 'Profile Update Failed',
+					message: receipt.error ?? `Could not update promptWeight for ${modelKey}.`,
+				});
+			}
+		},
+		[isReadOnly, loadModelEfficacy, modelProfileSaving, report, updateModelProfile]
+	);
 
 	const selectedCellCoords =
 		drawer?.kind === 'cell' ? { modelKey: drawer.modelKey, bucketId: drawer.bucketId } : null;
@@ -988,6 +1141,7 @@ export function CrewModelEfficacyView({
 							onApplyPatch={handleApplyPatch}
 							onCopyPatch={handleCopyPatch}
 							onUndoPatch={handleUndoLastPatch}
+							onQuickUpdatePromptWeight={handleQuickUpdatePromptWeight}
 						/>
 					)}
 				</div>
@@ -1071,6 +1225,7 @@ export function CrewModelEfficacyView({
 							onApplyPatch={handleApplyPatch}
 							onCopyPatch={handleCopyPatch}
 							onUndoPatch={handleUndoLastPatch}
+							onQuickUpdatePromptWeight={handleQuickUpdatePromptWeight}
 						/>
 					)}
 				</div>
@@ -1322,7 +1477,11 @@ export function CrewModelEfficacyView({
 												{quickPick.topology}
 											</span>
 											<span className="text-2xs" style={{ color: theme.colors.textDim }}>
-												Matched to active profile
+												{quickPick.inheritedDefault
+													? `Inherited from default profile (${formatPromptWeightLabel(quickPick.promptWeight)})`
+													: quickPick.promptWeight
+														? `Matched to active profile (${formatPromptWeightLabel(quickPick.promptWeight)})`
+														: 'Matched to active profile'}
 											</span>
 										</div>
 
@@ -1452,6 +1611,7 @@ export function CrewModelEfficacyView({
 								onApplyPatch={handleApplyPatch}
 								onCopyPatch={handleCopyPatch}
 								onUndoPatch={handleUndoLastPatch}
+								onQuickUpdatePromptWeight={handleQuickUpdatePromptWeight}
 							/>
 						)}
 					</div>
@@ -1534,6 +1694,10 @@ interface ModelEfficacyDrawerProps {
 	onApplyPatch: (rec: CrewModelTuningRecommendation) => Promise<void>;
 	onCopyPatch: (rec: CrewModelTuningRecommendation) => Promise<void>;
 	onUndoPatch: () => Promise<void>;
+	onQuickUpdatePromptWeight: (
+		modelKey: string,
+		promptWeight: CrewModelPromptWeight
+	) => Promise<void>;
 }
 
 function ModelEfficacyDrawer({
@@ -1551,6 +1715,7 @@ function ModelEfficacyDrawer({
 	onApplyPatch,
 	onCopyPatch,
 	onUndoPatch,
+	onQuickUpdatePromptWeight,
 }: ModelEfficacyDrawerProps) {
 	if (drawer.kind === 'tuning') {
 		return (
@@ -1559,6 +1724,7 @@ function ModelEfficacyDrawer({
 				theme={theme}
 				colorBlindMode={colorBlindMode}
 				recommendations={orderedRecommendations}
+				focusModelId={drawer.focusModelId}
 				isReadOnly={isReadOnly}
 				readOnlyReason={readOnlyReason}
 				saving={saving}
@@ -1568,6 +1734,7 @@ function ModelEfficacyDrawer({
 				onApplyPatch={onApplyPatch}
 				onCopyPatch={onCopyPatch}
 				onUndoPatch={onUndoPatch}
+				onQuickUpdatePromptWeight={onQuickUpdatePromptWeight}
 			/>
 		);
 	}
@@ -1615,6 +1782,15 @@ function CellEvidenceDrawer({
 	const infoTint = transparentize(infoColor, theme.colors.bgMain, 0.14);
 
 	const modelSummary = report?.byModel.find((m) => m.key === modelKey) ?? null;
+	const resolvedProfile = resolveEffectiveModelProfile(
+		report?.userProfiles,
+		modelSummary?.modelId ?? modelKey,
+		modelSummary?.modelFamily
+	);
+	const effectivePromptWeight = resolvedProfile.effectiveProfile.promptWeight;
+	const effectiveSingleLimit =
+		resolvedProfile.effectiveProfile.preferSingleBelowSlices ??
+		(effectivePromptWeight === 'strict' ? 1 : undefined);
 	const cell: CrewModelWorkCell | null =
 		bucketId === 'ALL'
 			? (modelSummary?.overall ?? null)
@@ -1661,6 +1837,50 @@ function CellEvidenceDrawer({
 								: ` · ${formatConfidenceLabel(cell.n)}${activeCount > 0 ? ` · ${activeCount} active` : ''}`
 							: ''}
 					</div>
+					{(resolvedProfile.hasDirectOverride || resolvedProfile.hasInheritedDefault) && (
+						<div
+							className="flex flex-wrap items-center gap-1 mt-1"
+							data-testid="crew-models-evidence-profile-badge"
+						>
+							{effectivePromptWeight && (
+								<span
+									className="inline-flex items-center rounded-full border px-1.5 py-0.5 text-2xs font-semibold"
+									style={{
+										backgroundColor: effectivePromptWeight === 'strict' ? warningTint : infoTint,
+										borderColor: effectivePromptWeight === 'strict' ? warningColor : infoColor,
+										color: effectivePromptWeight === 'strict' ? warningText : infoText,
+									}}
+									title={getPromptWeightDescription(effectivePromptWeight) ?? undefined}
+								>
+									Prompt: {formatPromptWeightLabel(effectivePromptWeight)}
+								</span>
+							)}
+							{effectiveSingleLimit !== undefined && (
+								<span
+									className="inline-flex items-center rounded-full border px-1.5 py-0.5 text-2xs font-mono"
+									style={{
+										backgroundColor: theme.colors.bgActivity,
+										borderColor: theme.colors.border,
+										color: theme.colors.textDim,
+									}}
+								>
+									single-slice &lt;= {effectiveSingleLimit}
+								</span>
+							)}
+							{resolvedProfile.hasInheritedDefault && (
+								<span
+									className="inline-flex items-center rounded-full border px-1.5 py-0.5 text-2xs font-medium"
+									style={{
+										backgroundColor: theme.colors.bgActivity,
+										borderColor: theme.colors.border,
+										color: theme.colors.textDim,
+									}}
+								>
+									Inherited from default
+								</span>
+							)}
+						</div>
+					)}
 				</div>
 
 				<button
@@ -1970,9 +2190,27 @@ function CellEvidenceDrawer({
 												{sourceLabel}
 											</span>
 										</div>
-										<span className="font-mono truncate" style={{ color: theme.colors.textMain }}>
-											{sanitizeBoardDisplayText(run.topology)} /{' '}
-											{sanitizeBoardDisplayText(run.promptWeight)}
+										<span
+											className="inline-flex items-center gap-1 font-mono truncate"
+											style={{ color: theme.colors.textMain }}
+											title={getPromptWeightDescription(run.promptWeight) ?? undefined}
+										>
+											<span>
+												{sanitizeBoardDisplayText(run.topology)} /{' '}
+												{sanitizeBoardDisplayText(run.promptWeight)}
+											</span>
+											{run.promptWeight === 'strict' && (
+												<span
+													className="inline-flex items-center rounded-full border px-1 py-0 text-2xs font-sans font-semibold"
+													style={{
+														backgroundColor: warningTint,
+														borderColor: warningColor,
+														color: warningText,
+													}}
+												>
+													Strict
+												</span>
+											)}
 										</span>
 										<span style={{ color: theme.colors.textDim }}>
 											{String(run.recordedAt).slice(0, 10)}
@@ -2033,6 +2271,7 @@ function HarnessProfileDiffDrawer({
 	theme,
 	colorBlindMode,
 	recommendations,
+	focusModelId,
 	isReadOnly,
 	readOnlyReason,
 	saving,
@@ -2042,11 +2281,13 @@ function HarnessProfileDiffDrawer({
 	onApplyPatch,
 	onCopyPatch,
 	onUndoPatch,
+	onQuickUpdatePromptWeight,
 }: {
 	report: CrewModelEfficacyReport | null;
 	theme: Theme;
 	colorBlindMode: boolean;
 	recommendations: CrewModelTuningRecommendation[];
+	focusModelId?: string;
 	isReadOnly: boolean;
 	readOnlyReason?: string;
 	saving: boolean;
@@ -2056,6 +2297,10 @@ function HarnessProfileDiffDrawer({
 	onApplyPatch: (rec: CrewModelTuningRecommendation) => Promise<void>;
 	onCopyPatch: (rec: CrewModelTuningRecommendation) => Promise<void>;
 	onUndoPatch: () => Promise<void>;
+	onQuickUpdatePromptWeight: (
+		modelKey: string,
+		promptWeight: CrewModelPromptWeight
+	) => Promise<void>;
 }) {
 	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
 	const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
@@ -2073,8 +2318,58 @@ function HarnessProfileDiffDrawer({
 	const accentTint = transparentize(accentColor, theme.colors.bgMain, 0.15);
 	const primaryBtnText = readableTextOn(theme.colors.bgMain, [accentColor], AA_CONTRAST);
 
-	const userProfiles = report?.userProfiles ?? {};
-	const profileKeys = Object.keys(userProfiles).sort();
+	const userProfiles = useMemo(() => report?.userProfiles ?? {}, [report?.userProfiles]);
+	const defaultProfile = userProfiles.default ?? null;
+	const profileKeys = useMemo(() => Object.keys(userProfiles).sort(), [userProfiles]);
+	const modelOverrideKeys = useMemo(
+		() => profileKeys.filter((k) => k !== 'default'),
+		[profileKeys]
+	);
+
+	const editableTargets = useMemo(() => {
+		const seen = new Set<string>();
+		const ordered: string[] = ['default'];
+		seen.add('default');
+		if (focusModelId && !seen.has(focusModelId)) {
+			ordered.push(focusModelId);
+			seen.add(focusModelId);
+		}
+		for (const m of report?.byModel ?? []) {
+			if (m.modelId && !seen.has(m.modelId)) {
+				ordered.push(m.modelId);
+				seen.add(m.modelId);
+			}
+		}
+		for (const key of modelOverrideKeys) {
+			if (!seen.has(key)) {
+				ordered.push(key);
+				seen.add(key);
+			}
+		}
+		return ordered;
+	}, [focusModelId, modelOverrideKeys, report?.byModel]);
+
+	const [selectedTarget, setSelectedTarget] = useState<string>(
+		() => focusModelId || editableTargets[0] || 'default'
+	);
+	useEffect(() => {
+		if (focusModelId && editableTargets.includes(focusModelId)) {
+			setSelectedTarget(focusModelId);
+		} else if (!editableTargets.includes(selectedTarget)) {
+			setSelectedTarget(editableTargets[0] ?? 'default');
+		}
+	}, [editableTargets, focusModelId, selectedTarget]);
+
+	const selectedResolved = useMemo(
+		() => resolveEffectiveModelProfile(userProfiles, selectedTarget),
+		[selectedTarget, userProfiles]
+	);
+	const [selectedWeight, setSelectedWeight] = useState<CrewModelPromptWeight>(
+		() => selectedResolved.effectiveProfile.promptWeight ?? 'auto'
+	);
+	useEffect(() => {
+		setSelectedWeight(selectedResolved.effectiveProfile.promptWeight ?? 'auto');
+	}, [selectedTarget, selectedResolved.effectiveProfile.promptWeight]);
 
 	return (
 		<aside
@@ -2186,9 +2481,16 @@ function HarnessProfileDiffDrawer({
 			) : (
 				<div className="flex flex-col gap-2.5">
 					{recommendations.map((rec) => {
-						const activeProfile: Record<string, unknown> = {
-							...(rec.currentProfile ?? {}),
+						const defaultFields: Record<string, unknown> = defaultProfile
+							? stripProfileUpdatedAt(defaultProfile)
+							: {};
+						const explicitModelProfile: Record<string, unknown> = {
 							...(userProfiles[rec.modelId] ?? {}),
+						};
+						const activeProfile: Record<string, unknown> = {
+							...defaultFields,
+							...(rec.currentProfile ?? {}),
+							...explicitModelProfile,
 						};
 						const patchEntries = Object.entries(rec.patch);
 						const patchMatchesActive =
@@ -2222,6 +2524,28 @@ function HarnessProfileDiffDrawer({
 										>
 											{sanitizeBoardDisplayText(rec.taskType)}
 										</span>
+										{rec.patch.promptWeight && (
+											<span
+												className="inline-flex items-center rounded-full border px-1.5 py-0.5 text-2xs font-semibold"
+												style={{
+													backgroundColor:
+														rec.patch.promptWeight === 'strict'
+															? warningTint
+															: theme.colors.bgActivity,
+													borderColor:
+														rec.patch.promptWeight === 'strict'
+															? warningColor
+															: theme.colors.border,
+													color:
+														rec.patch.promptWeight === 'strict'
+															? warningText
+															: theme.colors.textMain,
+												}}
+												title={getPromptWeightDescription(rec.patch.promptWeight) ?? undefined}
+											>
+												{formatPromptWeightLabel(rec.patch.promptWeight)}
+											</span>
+										)}
 										<span
 											className="inline-flex items-center rounded-full border px-1.5 py-0.5 text-2xs font-medium tabular-nums"
 											style={{
@@ -2254,9 +2578,12 @@ function HarnessProfileDiffDrawer({
 									</span>
 									{patchEntries.map(([key, nextVal]) => {
 										const oldRaw = activeProfile[key];
+										const inheritedFromDefault =
+											explicitModelProfile[key] === undefined && defaultFields[key] !== undefined;
 										const oldJson = oldRaw !== undefined ? JSON.stringify(oldRaw) : 'default';
+										const inheritedNote = inheritedFromDefault ? ' /* inherited default */' : '';
 										const newJson = JSON.stringify(nextVal);
-										if (oldJson === newJson) {
+										if (oldJson === newJson && !inheritedFromDefault) {
 											return (
 												<span
 													key={key}
@@ -2276,7 +2603,7 @@ function HarnessProfileDiffDrawer({
 														color: errorText,
 													}}
 												>
-													{`- "${key}": ${oldJson}`}
+													{`- "${key}": ${oldJson}${inheritedNote}`}
 												</span>
 												<span
 													className="block px-1"
@@ -2350,6 +2677,93 @@ function HarnessProfileDiffDrawer({
 				</div>
 			)}
 
+			{/* Quick Prompt Weight Override Editor */}
+			{report && (
+				<div
+					className="rounded-lg border p-2.5 flex flex-col gap-2"
+					style={{
+						backgroundColor: theme.colors.bgMain,
+						borderColor: theme.colors.border,
+					}}
+					data-testid="crew-models-prompt-weight-editor"
+				>
+					<div className="flex items-center justify-between gap-2 text-2xs font-bold uppercase tracking-wide">
+						<span>Prompt Weight Override</span>
+						{selectedResolved.hasInheritedDefault && (
+							<span className="font-normal normal-case" style={{ color: theme.colors.textDim }}>
+								Inherits default
+							</span>
+						)}
+					</div>
+					<div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+						<label className="flex flex-col gap-0.5 text-2xs">
+							<span style={{ color: theme.colors.textDim }}>Target Profile</span>
+							<select
+								value={selectedTarget}
+								onChange={(e) => setSelectedTarget(e.target.value)}
+								disabled={isReadOnly || saving}
+								className="px-2 py-1 rounded border text-2xs font-mono disabled:opacity-50"
+								style={{
+									backgroundColor: theme.colors.bgSidebar,
+									borderColor: theme.colors.border,
+									color: theme.colors.textMain,
+								}}
+								data-testid="crew-models-prompt-weight-target"
+							>
+								{editableTargets.map((target) => (
+									<option key={target} value={target}>
+										{target === 'default' ? 'default (Global fallback)' : target}
+									</option>
+								))}
+							</select>
+						</label>
+
+						<label className="flex flex-col gap-0.5 text-2xs">
+							<span style={{ color: theme.colors.textDim }}>Prompt Weight</span>
+							<select
+								value={selectedWeight}
+								onChange={(e) => setSelectedWeight(e.target.value as CrewModelPromptWeight)}
+								disabled={isReadOnly || saving}
+								className="px-2 py-1 rounded border text-2xs disabled:opacity-50"
+								style={{
+									backgroundColor: theme.colors.bgSidebar,
+									borderColor: theme.colors.border,
+									color: theme.colors.textMain,
+								}}
+								data-testid="crew-models-prompt-weight-select"
+							>
+								{CREW_MODEL_PROMPT_WEIGHTS.map((weight) => (
+									<option key={weight} value={weight}>
+										{formatPromptWeightLabel(weight)} ({weight})
+									</option>
+								))}
+							</select>
+						</label>
+					</div>
+
+					<p className="text-2xs m-0" style={{ color: theme.colors.textDim }}>
+						{getPromptWeightDescription(selectedWeight)}
+					</p>
+
+					<div className="flex items-center justify-end">
+						<button
+							type="button"
+							disabled={isReadOnly || saving}
+							onClick={() => void onQuickUpdatePromptWeight(selectedTarget, selectedWeight)}
+							className="inline-flex items-center gap-1 rounded border px-2.5 py-1 text-2xs font-semibold disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2"
+							style={{
+								backgroundColor: isReadOnly || saving ? theme.colors.bgActivity : accentColor,
+								borderColor: isReadOnly || saving ? theme.colors.border : accentColor,
+								color: isReadOnly || saving ? theme.colors.textDim : primaryBtnText,
+							}}
+							data-testid="crew-models-prompt-weight-apply-btn"
+						>
+							Apply Weight
+						</button>
+					</div>
+				</div>
+			)}
+
 			{/* Active model-profiles.json Readout */}
 			<div
 				className="rounded-lg border p-2.5 flex flex-col gap-1.5"
@@ -2362,9 +2776,32 @@ function HarnessProfileDiffDrawer({
 				<div className="flex items-center justify-between gap-2 text-2xs font-bold uppercase tracking-wide">
 					<span>Active model-profiles.json</span>
 					<span className="tabular-nums font-normal" style={{ color: theme.colors.textDim }}>
-						{profileKeys.length} {profileKeys.length === 1 ? 'override' : 'overrides'}
+						{defaultProfile
+							? `Global default · ${modelOverrideKeys.length} ${modelOverrideKeys.length === 1 ? 'model override' : 'model overrides'}`
+							: `${profileKeys.length} ${profileKeys.length === 1 ? 'override' : 'overrides'}`}
 					</span>
 				</div>
+				{defaultProfile && (
+					<div
+						className="rounded border px-2 py-1.5 text-2xs flex flex-wrap items-center justify-between gap-1.5"
+						style={{
+							backgroundColor: defaultProfile.promptWeight === 'strict' ? warningTint : accentTint,
+							borderColor: defaultProfile.promptWeight === 'strict' ? warningColor : accentColor,
+							color: defaultProfile.promptWeight === 'strict' ? warningText : accentText,
+						}}
+						data-testid="crew-models-default-profile-badge"
+					>
+						<span className="font-semibold">Global default profile active</span>
+						<span className="font-mono">
+							Prompt: {formatPromptWeightLabel(defaultProfile.promptWeight)}
+							{defaultProfile.preferSingleBelowSlices !== undefined
+								? ` · single-slice <= ${defaultProfile.preferSingleBelowSlices}`
+								: defaultProfile.promptWeight === 'strict'
+									? ' · single-slice <= 1'
+									: ''}
+						</span>
+					</div>
+				)}
 				{profileKeys.length === 0 ? (
 					<p className="text-2xs m-0" style={{ color: theme.colors.textDim }}>
 						No custom model profile overrides saved yet.

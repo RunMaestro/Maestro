@@ -10,7 +10,12 @@ import {
 } from '../TerminalView';
 import { InputArea } from '../InputArea';
 import type { FilePreviewHandle } from '../FilePreview';
-import { WizardConversationView, DocumentGenerationView } from '../InlineWizard';
+import {
+	WizardConversationView,
+	DocumentGenerationView,
+	type WizardConversationViewProps,
+} from '../InlineWizard';
+import { useInlineWizardContext } from '../../contexts/InlineWizardContext';
 import type { BrowserTabViewHandle } from './BrowserTabView';
 const BrowserTabView = React.lazy(() =>
 	import('./BrowserTabView').then((m) => ({ default: m.BrowserTabView }))
@@ -74,6 +79,31 @@ import type {
 	MergeResult,
 } from '../../types/contextMerge';
 import type { ForceSendEligibility, SteerEligibility } from '../../utils/executionQueue';
+
+/**
+ * Bridges per-tab Crew Playbook state from InlineWizardContext into WizardConversationView
+ * without subscribing normal terminal renders to inline wizard context updates.
+ */
+function InlineWizardConversationHost({
+	tabId,
+	...props
+}: Omit<WizardConversationViewProps, 'crewCompatible' | 'onToggleCrewCompatible'> & {
+	tabId?: string;
+}) {
+	const { getStateForTab, setCrewCompatible } = useInlineWizardContext();
+	const crewCompatible = tabId ? Boolean(getStateForTab(tabId)?.crewCompatible) : false;
+	const handleToggleCrewCompatible = React.useCallback(() => {
+		setCrewCompatible(!crewCompatible, tabId);
+	}, [crewCompatible, setCrewCompatible, tabId]);
+
+	return (
+		<WizardConversationView
+			{...props}
+			crewCompatible={crewCompatible}
+			onToggleCrewCompatible={handleToggleCrewCompatible}
+		/>
+	);
+}
 
 // Lazy-loaded: FilePreview is the single aggregation point that pulls mermaid,
 // react-syntax-highlighter, and the full react-markdown/remark/rehype stack into
@@ -1007,8 +1037,9 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 								startedAt={activeTab?.wizardState?.docGenerationStartedAt}
 							/>
 						) : activeSession.inputMode === 'ai' && activeTab?.wizardState?.isActive ? (
-							<WizardConversationView
+							<InlineWizardConversationHost
 								key={`wizard-${activeSession.id}-${activeSession.activeTabId}`}
+								tabId={activeSession.activeTabId}
 								theme={theme}
 								conversationHistory={activeTab.wizardState.conversationHistory}
 								isLoading={activeTab.wizardState.isWaiting ?? false}

@@ -58,6 +58,8 @@ import type {
 	CrewExecutiveReview,
 	CrewFederationPeerSnapshot,
 	CrewFederationPeerSummary,
+	CrewFlashMobRuntimeConfig,
+	CrewFlashMobRuntimeConfigPatch,
 	CrewGraphModel,
 	CrewLocalInferenceProbeResult,
 	CrewMeterSnapshot,
@@ -150,6 +152,16 @@ export function createCrewApi() {
 		/** Update mutable Crew plugin settings. */
 		updateSettings: (patch: CrewSettingsPatch): Promise<CrewSettings> =>
 			ipcRenderer.invoke(CREW_IPC_CHANNELS.settingsSet, patch),
+
+		/** Read CrewFlashMob runtime config (`turn-cap.json`, `auto-update.json`, `user-style.json`). */
+		getFlashMobConfig: (): Promise<CrewFlashMobRuntimeConfig> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.flashmobConfigGet),
+
+		/** Atomically validate and update CrewFlashMob runtime config files (desktop-only). */
+		updateFlashMobConfig: (
+			patch: CrewFlashMobRuntimeConfigPatch
+		): Promise<CrewFlashMobRuntimeConfig> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.flashmobConfigSet, patch),
 
 		/** Probe a loopback Ollama or OpenAI-compatible local inference endpoint for available models. */
 		probeLocalInference: (

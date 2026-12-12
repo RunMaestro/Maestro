@@ -95,6 +95,7 @@ import type {
 	CrewExecutiveReviewFormat,
 	CrewFederationPeerSnapshot,
 	CrewFederationPeerSummary,
+	CrewFlashMobRuntimeConfigPatch,
 	CrewLocalInferenceConfig,
 	CrewLocalInferenceProtocol,
 	CrewMeterSnapshot,
@@ -492,6 +493,13 @@ export async function runOfflineCrewAction<T>(
 				return service.getSettings() as T;
 			case 'settingsSet':
 				return service.updateSettings(params as unknown as CrewSettingsPatch) as T;
+			case 'flashmobConfigGet':
+				return service.getFlashMobConfig() as T;
+			case 'flashmobConfigSet':
+				return service.updateFlashMobConfig(
+					params as unknown as CrewFlashMobRuntimeConfigPatch,
+					'human-cli'
+				) as T;
 			case 'chaosDrill':
 				return (await service.runChaosDrill()) as T;
 			case 'refresh':

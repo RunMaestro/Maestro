@@ -44,8 +44,32 @@ import {
 // ---------------------------------------------------------------------------
 
 export const MAX_BOARD_POSTS = 200;
+export const MAX_TURN_CAP_ALERTS = 12;
+const MAX_PLAN_SLICES = 256;
 const MAX_OWNERSHIP_AUDIT_CLAIMS = 200_000;
 const MAX_OWNERSHIP_WILDCARD_CHECKS = 4096;
+
+/** Bounded literal turn-cap phrases aligned with CrewFlashMob `report-aggregate.js`. */
+const TURN_CAP_PHRASES: readonly string[] = [
+	'error_max_turns',
+	'reached max turns',
+	'reached the maximum number of turns',
+	'max_turns exceeded',
+	'max turns exceeded',
+	'hit turn limit',
+	'hit its turn limit',
+	'turn cap hit',
+	'turn cap reached',
+	'turn limit reached',
+	'stopped at max turns',
+	'exhausted turn cap',
+	'exhausted turn limit',
+];
+
+const SAFE_ALERT_HANDLE_RE = /^@?[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const TURN_RATIO_RE = /\b(\d{1,5})\s*\/\s*(\d{1,5})\s*turns?\b/i;
+const TURN_COUNT_RE = /\bturns?\s*[=:]\s*(\d{1,5})\b/i;
+const TURN_LIMIT_RE = /\b(?:limit|cap|max_turns|maxturns)\s*[=:]\s*(\d{1,5})\b/i;
 
 const BOARD_HEADER_RE = /<!--\s*crew-board:v1\s+flashmob=([A-Za-z0-9._-]+)\s*-->/;
 const POST_OPEN_RE =
@@ -121,6 +145,7 @@ export interface ParsedFlashMobPlan {
 	title: string | null;
 	host?: string | null;
 	wavesCount: number;
+	recommendedMaxTurns?: number;
 	slices: Array<{
 		sliceId: string;
 		personaId: string | null;
@@ -129,7 +154,16 @@ export interface ParsedFlashMobPlan {
 		kind?: 'worker' | 'verifier' | 'monitor' | null;
 		ownedPaths: string[];
 		checkerHandle: string | null;
+		recommendedMaxTurns?: number;
 	}>;
+}
+
+export interface ParsedBoardTurnCapAlert {
+	handle: string;
+	postNumber: number;
+	turns?: number;
+	limit?: number;
+	message: string;
 }
 
 export interface ParsedBoardSliceVerdictSummary {
@@ -158,6 +192,8 @@ export interface ParsedFlashMobBoard {
 	sliceVerdicts?: Record<string, ParsedBoardSliceVerdictSummary>;
 	/** Count of audited closed posts beyond `MAX_BOARD_POSTS` omitted from `posts`. */
 	postsOmittedCount?: number;
+	/** Optional bounded turn-cap alerts detected in closed board posts (`postNumber > 1`, capped at 12). */
+	turnCapAlerts?: ParsedBoardTurnCapAlert[];
 	auditGates: CrewBoardAuditGates;
 	truncated: boolean;
 	liveTailOnly: boolean;
@@ -527,6 +563,160 @@ function boardBodyMentionsHandle(body: string, handleLower: string): boolean {
 	return false;
 }
 
+function parsePositiveInt(value: unknown): number | undefined {
+	if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) {
+		return value;
+	}
+	return undefined;
+}
+
+function parseNonNegIntToken(raw: string | undefined): number | undefined {
+	if (!raw || !/^\d{1,6}$/.test(raw)) return undefined;
+	const n = Number.parseInt(raw, 10);
+	return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+}
+
+function extractTurnCapAlertsFromPost(
+	postNumber: number,
+	from: string,
+	to: string,
+	sanitizedBody: string,
+	seenAlertKeys: Set<string>,
+	maxRemaining: number
+): ParsedBoardTurnCapAlert[] {
+	if (postNumber <= 1 || maxRemaining <= 0 || !sanitizedBody) return [];
+
+	const alerts: ParsedBoardTurnCapAlert[] = [];
+	const lines = sanitizedBody.split('\n');
+	let foundStructuredInPost = false;
+
+	for (const rawLine of lines) {
+		if (alerts.length >= maxRemaining) break;
+		const line = rawLine.trim();
+		if (!line) continue;
+
+		if (line.includes('|') && /\bTURN_CAP_HIT\b/.test(line)) {
+			const parts = line.split('|');
+			const markerIdx = parts.findIndex((p) => /\bTURN_CAP_HIT\b/.test(p));
+			if (markerIdx === -1) continue;
+
+			const kv: Record<string, string> = Object.create(null);
+			let hasHandleKey = false;
+			let hasInvalidHandleValue = false;
+			for (let i = markerIdx + 1; i < parts.length; i += 1) {
+				const part = parts[i];
+				const eq = part.indexOf('=');
+				if (eq <= 0) continue;
+				const k = part.slice(0, eq).trim().toLowerCase();
+				const v = part.slice(eq + 1).trim();
+				if (k === 'handle') {
+					hasHandleKey = true;
+					if (!v || !SAFE_ALERT_HANDLE_RE.test(v)) {
+						hasInvalidHandleValue = true;
+					}
+				}
+				if (k && v && k !== '__proto__' && k !== 'constructor' && k !== 'prototype') {
+					kv[k] = v;
+				}
+			}
+
+			// Ignore template instruction lines such as `handle=<handle>`, `handle=...`, or stripped empty `handle=`
+			if (hasInvalidHandleValue) {
+				continue;
+			}
+			// In coordinator per-worker briefs, ignore instruction lines mentioning `TURN_CAP_HIT` without a concrete handle + numeric cap
+			const turns = parseNonNegIntToken(kv.turns);
+			const parsedLimit = parseNonNegIntToken(kv.limit ?? kv.max_turns ?? kv.cap);
+			const limit = parsedLimit !== undefined && parsedLimit > 0 ? parsedLimit : undefined;
+			if (
+				from.toLowerCase() === 'coordinator' &&
+				to.toLowerCase() !== 'all' &&
+				(!hasHandleKey || (turns === undefined && limit === undefined))
+			) {
+				continue;
+			}
+
+			const rawHandle = (kv.handle ?? from ?? 'unknown').replace(/^@/, '').trim() || 'unknown';
+			const handle = sanitizeUntrustedText(rawHandle, {
+				preserveNewlines: false,
+				maxChars: 64,
+			});
+			const message = sanitizeUntrustedText(line, {
+				preserveNewlines: false,
+				maxChars: 240,
+			});
+
+			const dedupKey = `${handle.toLowerCase()}#${postNumber}`;
+			if (!seenAlertKeys.has(dedupKey)) {
+				seenAlertKeys.add(dedupKey);
+				foundStructuredInPost = true;
+				alerts.push({
+					handle,
+					postNumber,
+					...(turns !== undefined ? { turns } : {}),
+					...(limit !== undefined ? { limit } : {}),
+					message,
+				});
+			}
+		}
+	}
+
+	// Skip prose fallback on coordinator per-worker briefs to avoid instruction false positives.
+	if (foundStructuredInPost || alerts.length >= maxRemaining) {
+		return alerts;
+	}
+	if (from.toLowerCase() === 'coordinator' && to.toLowerCase() !== 'all') {
+		return alerts;
+	}
+
+	for (const rawLine of lines) {
+		if (alerts.length >= maxRemaining) break;
+		const line = rawLine.trim();
+		if (!line) continue;
+		const lower = line.toLowerCase();
+		if (!TURN_CAP_PHRASES.some((phrase) => lower.includes(phrase))) {
+			continue;
+		}
+
+		const handle =
+			sanitizeUntrustedText((from || 'unknown').replace(/^@/, ''), {
+				preserveNewlines: false,
+				maxChars: 64,
+			}) || 'unknown';
+		const dedupKey = `${handle.toLowerCase()}#${postNumber}`;
+		if (seenAlertKeys.has(dedupKey)) continue;
+
+		let turns: number | undefined;
+		let limit: number | undefined;
+		const ratioMatch = TURN_RATIO_RE.exec(line);
+		if (ratioMatch) {
+			turns = parseNonNegIntToken(ratioMatch[1]);
+			const lim = parseNonNegIntToken(ratioMatch[2]);
+			if (lim !== undefined && lim > 0) limit = lim;
+		} else {
+			const countMatch = TURN_COUNT_RE.exec(line);
+			if (countMatch) turns = parseNonNegIntToken(countMatch[1]);
+			const limMatch = TURN_LIMIT_RE.exec(line);
+			if (limMatch) {
+				const lim = parseNonNegIntToken(limMatch[1]);
+				if (lim !== undefined && lim > 0) limit = lim;
+			}
+		}
+
+		seenAlertKeys.add(dedupKey);
+		alerts.push({
+			handle,
+			postNumber,
+			...(turns !== undefined ? { turns } : {}),
+			...(limit !== undefined ? { limit } : {}),
+			message: sanitizeUntrustedText(line, { preserveNewlines: false, maxChars: 240 }),
+		});
+		break;
+	}
+
+	return alerts;
+}
+
 // ---------------------------------------------------------------------------
 // Core Board Parser & 3-Gate Evaluator
 // ---------------------------------------------------------------------------
@@ -548,6 +738,8 @@ export function parseBoardMarkdown(
 	const roster: ParsedBoardRosterEntry[] = [];
 	const briefs: Record<string, ParsedBoardBrief> = {};
 	const reviewRoundsByWorker: Record<string, number> = {};
+	const turnCapAlerts: ParsedBoardTurnCapAlert[] = [];
+	const seenTurnCapAlertKeys = new Set<string>();
 
 	let totalHtmlStripped = 0;
 	let totalImagesBlocked = 0;
@@ -713,6 +905,20 @@ export function parseBoardMarkdown(
 				mustNotTouchPaths: forbidMatch ? splitPathList(forbidMatch[1]) : [],
 				checksWorkers,
 			};
+		}
+
+		if (postNumber > 1 && turnCapAlerts.length < MAX_TURN_CAP_ALERTS) {
+			const detected = extractTurnCapAlertsFromPost(
+				postNumber,
+				from,
+				to,
+				sanitized.text,
+				seenTurnCapAlertKeys,
+				MAX_TURN_CAP_ALERTS - turnCapAlerts.length
+			);
+			for (const alert of detected) {
+				turnCapAlerts.push(alert);
+			}
 		}
 
 		const toLower = to.trim().toLowerCase();
@@ -884,6 +1090,7 @@ export function parseBoardMarkdown(
 		reviewRoundsByWorker,
 		sliceVerdicts,
 		postsOmittedCount,
+		...(turnCapAlerts.length > 0 ? { turnCapAlerts } : {}),
 		auditGates,
 		truncated: options.truncated ?? false,
 		liveTailOnly: options.liveTailOnly ?? false,
@@ -1060,26 +1267,64 @@ function parsePlanJsonObject(
 					maxChars: 32,
 				})
 			: null;
-	const rawSlices = Array.isArray(raw.slices)
+	let rawSlices: unknown[] = Array.isArray(raw.slices)
 		? raw.slices
 		: Array.isArray(raw.workers)
 			? raw.workers
 			: Array.isArray(raw.members)
 				? raw.members
 				: [];
+
+	if (rawSlices.length === 0 && Array.isArray(raw.waves)) {
+		const flattened: unknown[] = [];
+		for (const waveEntry of raw.waves) {
+			if (!waveEntry || typeof waveEntry !== 'object' || Array.isArray(waveEntry)) continue;
+			const wave = waveEntry as Record<string, unknown>;
+			const nestedPlan =
+				wave.plan && typeof wave.plan === 'object' && !Array.isArray(wave.plan)
+					? (wave.plan as Record<string, unknown>)
+					: null;
+			const waveEntries = Array.isArray(wave.members)
+				? wave.members
+				: Array.isArray(wave.slices)
+					? wave.slices
+					: Array.isArray(wave.workers)
+						? wave.workers
+						: nestedPlan && Array.isArray(nestedPlan.members)
+							? nestedPlan.members
+							: nestedPlan && Array.isArray(nestedPlan.slices)
+								? nestedPlan.slices
+								: [];
+			for (const member of waveEntries) {
+				flattened.push(member);
+			}
+		}
+		rawSlices = flattened;
+	}
+
 	const slices: ParsedFlashMobPlan['slices'] = [];
+	const seenSliceKeys = new Set<string>();
 	for (const entry of rawSlices) {
-		if (!entry || typeof entry !== 'object') continue;
+		if (slices.length >= MAX_PLAN_SLICES) break;
+		if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
 		const rec = entry as Record<string, unknown>;
-		const handle = typeof rec.handle === 'string' ? rec.handle : null;
+		const handle = typeof rec.handle === 'string' && rec.handle.trim() ? rec.handle.trim() : null;
 		const sliceId =
-			typeof rec.sliceId === 'string'
-				? rec.sliceId
-				: typeof rec.id === 'string'
-					? rec.id
+			typeof rec.sliceId === 'string' && rec.sliceId.trim()
+				? rec.sliceId.trim()
+				: typeof rec.id === 'string' && rec.id.trim()
+					? rec.id.trim()
 					: handle
 						? handle
 						: `slice-${slices.length + 1}`;
+		const cleanSliceId = sanitizeUntrustedText(sliceId, { preserveNewlines: false, maxChars: 80 });
+		const cleanHandle = handle
+			? sanitizeUntrustedText(handle, { preserveNewlines: false, maxChars: 64 })
+			: null;
+		const dedupKey = `${(cleanHandle ?? '').toLowerCase()}||${cleanSliceId.toLowerCase()}`;
+		if (seenSliceKeys.has(dedupKey)) continue;
+		seenSliceKeys.add(dedupKey);
+
 		const personaId =
 			typeof rec.personaId === 'string'
 				? rec.personaId
@@ -1104,14 +1349,15 @@ function parsePlanJsonObject(
 				: typeof rec.checker === 'string'
 					? rec.checker
 					: null;
+		const sliceRecommendedMaxTurns = parsePositiveInt(
+			rec.recommendedMaxTurns ?? rec.recommended_max_turns
+		);
 		slices.push({
-			sliceId: sanitizeUntrustedText(sliceId, { preserveNewlines: false, maxChars: 80 }),
+			sliceId: cleanSliceId,
 			personaId: personaId
 				? sanitizeUntrustedText(personaId, { preserveNewlines: false, maxChars: 64 })
 				: null,
-			handle: handle
-				? sanitizeUntrustedText(handle, { preserveNewlines: false, maxChars: 64 })
-				: null,
+			handle: cleanHandle,
 			role: rawRole
 				? sanitizeUntrustedText(rawRole, { preserveNewlines: false, maxChars: 48 })
 				: null,
@@ -1120,6 +1366,9 @@ function parsePlanJsonObject(
 			checkerHandle: checkerHandle
 				? sanitizeUntrustedText(checkerHandle, { preserveNewlines: false, maxChars: 64 })
 				: null,
+			...(sliceRecommendedMaxTurns !== undefined
+				? { recommendedMaxTurns: sliceRecommendedMaxTurns }
+				: {}),
 		});
 	}
 	const wavesCount = Array.isArray(raw.waves)
@@ -1127,8 +1376,18 @@ function parsePlanJsonObject(
 		: typeof raw.wavesCount === 'number'
 			? raw.wavesCount
 			: 1;
+	const recommendedMaxTurns = parsePositiveInt(
+		raw.recommendedMaxTurns ?? raw.recommended_max_turns
+	);
 
-	return { slug, title, host, wavesCount, slices };
+	return {
+		slug,
+		title,
+		host,
+		wavesCount,
+		...(recommendedMaxTurns !== undefined ? { recommendedMaxTurns } : {}),
+		slices,
+	};
 }
 
 /**

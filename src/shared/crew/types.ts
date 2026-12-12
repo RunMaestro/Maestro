@@ -2130,3 +2130,84 @@ export interface CrewModelEfficacyReport {
 	recommendations: CrewModelTuningRecommendation[];
 	warnings: string[];
 }
+
+// ---------------------------------------------------------------------------
+// CrewFlashMob v0.8.4-v0.8.11 Runtime Config (`$CREW_CONFIG_DIR/*.json`)
+// ---------------------------------------------------------------------------
+
+/** Persisted in `$CREW_CONFIG_DIR/turn-cap.json` (`CrewFlashMob/lib/turn-cap-control.js`). */
+export interface CrewFlashMobTurnCapConfig {
+	schemaVersion: 1;
+	/** When true, stop & checkpoint cleanly when the turn-cap countdown expires. */
+	default_quit: boolean;
+	/** Countdown prompt duration in seconds (1..600, default 60). */
+	promptTimeoutSeconds: number;
+	/** Turn increment offered when raising an exhausted cap (5..100, default 30). */
+	raiseStepTurns: number;
+	/** Hard upper turn ceiling per agent wave (20..500, default 500). */
+	maxCapTurns: number;
+}
+
+/** Persisted in `$CREW_CONFIG_DIR/auto-update.json` (`CrewFlashMob/lib/auto-update.js`). */
+export interface CrewFlashMobAutoUpdateConfig {
+	schemaVersion: 1;
+	enabled: boolean;
+	updatePersonas: boolean;
+	/** Check interval in hours (1..168, default 8). */
+	intervalHours: number;
+	installedVersion?: string | null;
+	latestVersion?: string | null;
+	lastCheckedAt?: string | null;
+	lastCheckStatus?: string | null;
+}
+
+/** Persisted in `$CREW_CONFIG_DIR/user-style.json` (`CrewFlashMob/lib/user-style.js`). */
+export interface CrewFlashMobUserStyleConfig {
+	schemaVersion: 1;
+	enabled: boolean;
+	scope: {
+		thinking: 'all' | 'none' | string[];
+		voice: 'comms' | 'all' | 'none' | string[];
+	};
+	/** Maximum compiled micro-directive byte ceiling (160..1024, default 480). */
+	maxDirectiveBytes: number;
+	thinkingStyle: {
+		depth: 'concise' | 'balanced' | 'deep';
+		skepticism: 'low' | 'medium' | 'high';
+		heuristics: string[];
+	};
+	writingVoice: {
+		tone: string;
+		useContractions: boolean;
+		useBullets: boolean;
+		useEmoji: boolean;
+		useExclamation: boolean;
+		avoid: string[];
+	};
+}
+
+/** Unified snapshot of CrewFlashMob runtime config files under `$CREW_CONFIG_DIR`. */
+export interface CrewFlashMobRuntimeConfig {
+	configDir: string;
+	turnCap: CrewFlashMobTurnCapConfig;
+	autoUpdate: CrewFlashMobAutoUpdateConfig;
+	userStyle: CrewFlashMobUserStyleConfig;
+	/** True when `CREW_ENCLAVE=1` or `CREW_NO_NETWORK=1` blocks outbound auto-updates. */
+	enclaveBlockedAutoUpdate: boolean;
+	warnings: string[];
+}
+
+/** Partial patch updating one or more CrewFlashMob runtime config files atomically. */
+export interface CrewFlashMobRuntimeConfigPatch {
+	turnCap?: Partial<Omit<CrewFlashMobTurnCapConfig, 'schemaVersion'>>;
+	autoUpdate?: Partial<
+		Pick<CrewFlashMobAutoUpdateConfig, 'enabled' | 'updatePersonas' | 'intervalHours'>
+	>;
+	userStyle?: {
+		enabled?: boolean;
+		scope?: Partial<CrewFlashMobUserStyleConfig['scope']>;
+		maxDirectiveBytes?: number;
+		thinkingStyle?: Partial<CrewFlashMobUserStyleConfig['thinkingStyle']>;
+		writingVoice?: Partial<CrewFlashMobUserStyleConfig['writingVoice']>;
+	};
+}

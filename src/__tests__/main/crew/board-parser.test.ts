@@ -539,4 +539,149 @@ describe('CrewFlashMob board-parser (Source B1)', () => {
 		expect(parsed.sliceVerdicts?.['worker-a']?.rejections).toBe(1);
 		expect(parsed.sliceVerdicts?.['worker-a']?.lastVerdictPostNumber).toBe(201);
 	});
+
+	it('flattens CrewFlashMob v0.8.5+ multi-wave plan.json waves with deduplication and preserves recommendedMaxTurns', () => {
+		const fmDir = path.join(tempDir, '.crew', 'flashmob', 'multi-wave-funnel');
+		fs.mkdirSync(fmDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(fmDir, 'plan.json'),
+			JSON.stringify(
+				{
+					name: 'multi-wave-funnel',
+					title: 'Multi-Wave Security Funnel',
+					host: 'claude',
+					recommendedMaxTurns: 120,
+					waves: [
+						{
+							wave: 1,
+							members: [
+								{
+									handle: 'crypto-auditor',
+									sliceId: 'w1-crypto',
+									basisPersona: 'cipherpunk',
+									role: 'audit',
+									kind: 'verifier',
+									recommendedMaxTurns: 60,
+									owns: ['src/crypto/'],
+								},
+								{
+									handle: 'worker-core',
+									sliceId: 'w1-core',
+									basisPersona: 'neckbeard',
+									role: 'implement',
+									kind: 'worker',
+									owns: ['src/core.ts'],
+								},
+							],
+						},
+						{
+							wave: 2,
+							plan: {
+								slices: [
+									// Duplicate (handle, sliceId) from wave 1 should be deduplicated
+									{
+										handle: 'worker-core',
+										sliceId: 'w1-core',
+										basisPersona: 'neckbeard',
+										role: 'implement',
+									},
+									{
+										handle: 'edgelord-redteam',
+										sliceId: 'w2-redteam',
+										persona: 'edgelord',
+										role: 'verify',
+										recommendedMaxTurns: 80,
+									},
+								],
+							},
+						},
+						{
+							wave: 3,
+							workers: [
+								{
+									handle: 'hipster-polish',
+									id: 'w3-ui',
+									personaId: 'hipster',
+									role: 'experience',
+									recommendedMaxTurns: -5, // Invalid non-positive ignored
+								},
+							],
+						},
+					],
+				},
+				null,
+				2
+			),
+			'utf8'
+		);
+		fs.writeFileSync(
+			path.join(fmDir, 'board.md'),
+			'<!-- crew-board:v1 flashmob=multi-wave-funnel -->\n<!-- post 1 from=coordinator to=all -->\nRoster: @worker-core implement @edgelord-redteam verify\n<!-- /post -->\n',
+			'utf8'
+		);
+
+		const parsed = readFlashMobBoard(tempDir, 'multi-wave-funnel');
+		expect(parsed?.plan?.wavesCount).toBe(3);
+		expect(parsed?.plan?.recommendedMaxTurns).toBe(120);
+		expect(parsed?.plan?.slices).toHaveLength(4);
+		expect(parsed?.plan?.slices[0]).toMatchObject({
+			handle: 'crypto-auditor',
+			sliceId: 'w1-crypto',
+			personaId: 'cipherpunk',
+			kind: 'verifier',
+			recommendedMaxTurns: 60,
+		});
+		expect(parsed?.plan?.slices[2]).toMatchObject({
+			handle: 'edgelord-redteam',
+			sliceId: 'w2-redteam',
+			personaId: 'edgelord',
+			recommendedMaxTurns: 80,
+		});
+		expect(parsed?.plan?.slices[3]?.recommendedMaxTurns).toBeUndefined();
+	});
+
+	it('detects structured TURN_CAP_HIT lines and bounded turn-cap phrases in closed posts (postNumber > 1) capped at 12', () => {
+		const lines = [
+			'<!-- crew-board:v1 flashmob=turn-cap-demo -->',
+			'<!-- post 1 from=coordinator to=all -->',
+			'Roster: @worker-a build @worker-b build',
+			'TURN_CAP_HIT | handle=worker-a | turns=10 | limit=10 | remaining=ignored in post 1',
+			'<!-- /post -->',
+			'<!-- post 2 from=coordinator to=worker-a -->',
+			'If you hit turn limit, post TURN_CAP_HIT | handle=<handle> | turns=N | limit=M',
+			'<!-- /post -->',
+			'<!-- post 3 from=worker-a to=coordinator -->',
+			'TURN_CAP_HIT | handle=worker-a | turns=30 | limit=30 | remaining=2 files left',
+			'Worker reached max turns while auditing.',
+			'<!-- /post -->',
+			'<!-- post 4 from=worker-b to=coordinator -->',
+			'Checkpoint saved: stopped at max turns (45/45 turns) pending cap raise.',
+			'<!-- /post -->',
+		];
+		// Add 14 more structured turn cap posts to verify hard cap of 12 alerts
+		for (let i = 5; i <= 18; i += 1) {
+			lines.push(
+				`<!-- post ${i} from=worker-${i} to=coordinator -->\nTURN_CAP_HIT | handle=worker-${i} | turns=60 | limit=60 | remaining=pending\n<!-- /post -->`
+			);
+		}
+		lines.push('<!-- /crew-board -->');
+
+		const parsed = parseBoardMarkdown(lines.join('\n'));
+		expect(parsed.turnCapAlerts).toBeDefined();
+		expect(parsed.turnCapAlerts).toHaveLength(12);
+		expect(parsed.turnCapAlerts?.[0]).toMatchObject({
+			handle: 'worker-a',
+			postNumber: 3,
+			turns: 30,
+			limit: 30,
+		});
+		expect(parsed.turnCapAlerts?.[1]).toMatchObject({
+			handle: 'worker-b',
+			postNumber: 4,
+			turns: 45,
+			limit: 45,
+		});
+		// Post 1 and coordinator brief placeholder line (post 2) must not generate alerts
+		expect(parsed.turnCapAlerts?.some((a) => a.postNumber <= 2)).toBe(false);
+	});
 });

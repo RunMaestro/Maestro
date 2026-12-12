@@ -827,4 +827,83 @@ describe('ME-01-03: Pure $0 Model Efficacy Analytics Engine', () => {
 		});
 		expect(enclaveNoRaw.sessionFootprint).toEqual([]);
 	});
+
+	it('resolves userProfiles fallback chain (exact -> modelFamily -> default) for sliceDegradation and recommendations', () => {
+		const runs = [
+			makeRun({
+				runId: 'def-single',
+				modelId: 'claude-sonnet-4-6',
+				modelFamily: 'claude-sonnet',
+				taskType: 'single-slice-bugfix',
+				topology: 'single-freehand',
+				promptWeight: 'lean',
+				success: true,
+				wallClockMs: 50_000,
+			}),
+			makeRun({
+				runId: 'def-fm',
+				modelId: 'claude-sonnet-4-6',
+				modelFamily: 'claude-sonnet',
+				taskType: 'single-slice-bugfix',
+				topology: 'flashmob-guided',
+				promptWeight: 'strict',
+				success: true,
+				wallClockMs: 180_000,
+			}),
+			makeRun({
+				runId: 'fam-run',
+				modelId: 'gpt-5-codex',
+				modelFamily: 'gpt-5',
+				provider: 'openai',
+				sliceCount: 2,
+				success: true,
+			}),
+		];
+
+		// 1. Only `default` profile present: both models inherit preferSingleBelowSlices=5 and recommendations see default as currentProfile
+		const withDefault = computeModelEfficacyReport({
+			runs,
+			userProfiles: {
+				default: {
+					promptWeight: 'lean',
+					preferSingleBelowSlices: 3,
+					boardCeremony: 'minimal',
+				},
+			},
+			nowMs: NOW_MS,
+		});
+		const gptDeg = withDefault.sliceDegradation.find((s) => s.modelId === 'gpt-5-codex')!;
+		expect(gptDeg.preferSingleBelowSlices).toBe(3);
+
+		const recWithDefault = withDefault.recommendations.find(
+			(r) => r.modelId === 'claude-sonnet-4-6' && r.winner === 'single-freehand'
+		)!;
+		expect(recWithDefault).toBeDefined();
+		expect(recWithDefault.currentProfile?.promptWeight).toBe('lean');
+		expect(recWithDefault.hasDiff).toBe(false);
+
+		// 2. Family overrides default, and exact modelId overrides family
+		const withLayered = computeModelEfficacyReport({
+			runs,
+			userProfiles: {
+				default: { promptWeight: 'strict', preferSingleBelowSlices: 5 },
+				'gpt-5': { preferSingleBelowSlices: 4 },
+				'claude-sonnet-4-6': { preferSingleBelowSlices: 1 },
+			},
+			nowMs: NOW_MS,
+		});
+		expect(
+			withLayered.sliceDegradation.find((s) => s.modelId === 'gpt-5-codex')?.preferSingleBelowSlices
+		).toBe(4);
+		expect(
+			withLayered.sliceDegradation.find((s) => s.modelId === 'claude-sonnet-4-6')
+				?.preferSingleBelowSlices
+		).toBe(1);
+		const recLayered = withLayered.recommendations.find(
+			(r) => r.modelId === 'claude-sonnet-4-6' && r.winner === 'single-freehand'
+		)!;
+		expect(recLayered.currentProfile?.promptWeight).toBe('strict');
+		expect(recLayered.currentProfile?.preferSingleBelowSlices).toBe(1);
+		expect(recLayered.hasDiff).toBe(true);
+	});
 });

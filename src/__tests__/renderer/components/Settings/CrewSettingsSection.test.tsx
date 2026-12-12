@@ -2,13 +2,15 @@
  * @vitest-environment jsdom
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { mockTheme } from '../../../helpers/mockTheme';
 import { CrewSettingsSection } from '../../../../renderer/components/Settings/CrewSettingsSection';
 import { useCrewStore } from '../../../../renderer/stores/crewStore';
 import type {
 	CrewChaosDrillReport,
+	CrewFlashMobRuntimeConfig,
+	CrewFlashMobRuntimeConfigPatch,
 	CrewLocalInferenceProbeResult,
 	CrewSettings,
 } from '../../../../shared/crew/types';
@@ -42,6 +44,60 @@ function makeSettings(overrides: Partial<CrewSettings> = {}): CrewSettings {
 	};
 }
 
+function makeFlashMobConfig(
+	overrides: Partial<CrewFlashMobRuntimeConfig> = {}
+): CrewFlashMobRuntimeConfig {
+	return {
+		configDir: '/tmp/.crew',
+		turnCap: {
+			schemaVersion: 1,
+			default_quit: false,
+			promptTimeoutSeconds: 60,
+			raiseStepTurns: 30,
+			maxCapTurns: 500,
+			...(overrides.turnCap ?? {}),
+		},
+		autoUpdate: {
+			schemaVersion: 1,
+			enabled: true,
+			updatePersonas: true,
+			intervalHours: 8,
+			installedVersion: '0.8.11',
+			latestVersion: '0.8.11',
+			lastCheckedAt: '2026-12-12T18:00:00.000Z',
+			lastCheckStatus: 'up-to-date',
+			...(overrides.autoUpdate ?? {}),
+		},
+		userStyle: {
+			schemaVersion: 1,
+			enabled: true,
+			scope: {
+				thinking: 'all',
+				voice: 'comms',
+				...(overrides.userStyle?.scope ?? {}),
+			},
+			maxDirectiveBytes: 480,
+			thinkingStyle: {
+				depth: 'balanced',
+				skepticism: 'medium',
+				heuristics: [],
+				...(overrides.userStyle?.thinkingStyle ?? {}),
+			},
+			writingVoice: {
+				tone: 'direct',
+				useContractions: true,
+				useBullets: true,
+				useEmoji: false,
+				useExclamation: false,
+				avoid: ['synergy', 'delve'],
+				...(overrides.userStyle?.writingVoice ?? {}),
+			},
+		},
+		enclaveBlockedAutoUpdate: overrides.enclaveBlockedAutoUpdate ?? false,
+		warnings: overrides.warnings ?? [],
+	};
+}
+
 describe('CrewSettingsSection', () => {
 	const loadSettings = vi.fn().mockResolvedValue(undefined);
 	const updateSettings = vi.fn();
@@ -51,8 +107,12 @@ describe('CrewSettingsSection', () => {
 	const probeLocalInference = vi.fn();
 	const requestDraftSquad = vi.fn().mockResolvedValue(null);
 
+	let originalMaestro: unknown;
+
 	beforeEach(() => {
 		vi.clearAllMocks();
+		originalMaestro = (window as unknown as { maestro?: unknown }).maestro;
+		(window as unknown as { maestro?: unknown }).maestro = undefined;
 		updateSettings.mockImplementation(async (patch: Partial<CrewSettings>) => {
 			const next = makeSettings({
 				...useCrewStore.getState().settings,
@@ -89,6 +149,10 @@ describe('CrewSettingsSection', () => {
 			probeLocalInference,
 			requestDraftSquad,
 		});
+	});
+
+	afterEach(() => {
+		(window as unknown as { maestro?: unknown }).maestro = originalMaestro;
 	});
 
 	it('renders all searchable data-setting-id blocks and updates scope, banter, AI polish, and status bar', () => {
@@ -401,6 +465,197 @@ describe('CrewSettingsSection', () => {
 			expect(screen.getByTestId('crew-settings-local-save-error').textContent).toContain(
 				'loopback URL'
 			);
+		});
+	});
+
+	it('falls back gracefully when CrewFlashMob config bridge is absent', () => {
+		render(<CrewSettingsSection theme={mockTheme} isOpen />);
+
+		expect(screen.getByTestId('crew-settings-flashmob-runtime')).toBeTruthy();
+		fireEvent.click(screen.getByTestId('crew-fm-runtime-toggle'));
+
+		expect(screen.getByTestId('crew-fm-runtime-unavailable')).toBeTruthy();
+		expect((screen.getByTestId('crew-fm-runtime-save-btn') as HTMLButtonElement).disabled).toBe(
+			true
+		);
+	});
+
+	it('loads CrewFlashMob runtime config, validates bounds, preserves custom persona scopes, and saves patches', async () => {
+		const initialConfig = makeFlashMobConfig({
+			enclaveBlockedAutoUpdate: true,
+			userStyle: {
+				schemaVersion: 1,
+				enabled: true,
+				scope: {
+					thinking: ['neckbeard', 'edgelord'],
+					voice: ['storyteller'],
+				},
+				maxDirectiveBytes: 512,
+				thinkingStyle: {
+					depth: 'deep',
+					skepticism: 'high',
+					heuristics: ['measure-first'],
+				},
+				writingVoice: {
+					tone: 'crisp',
+					useContractions: true,
+					useBullets: false,
+					useEmoji: false,
+					useExclamation: false,
+					avoid: ['synergy', 'delve'],
+				},
+			},
+		});
+
+		const getFlashMobConfig = vi.fn().mockResolvedValue(initialConfig);
+		const updateFlashMobConfig = vi
+			.fn()
+			.mockImplementation(async (patch: CrewFlashMobRuntimeConfigPatch) => ({
+				...initialConfig,
+				turnCap: {
+					...initialConfig.turnCap,
+					...(patch.turnCap ?? {}),
+				},
+				autoUpdate: {
+					...initialConfig.autoUpdate,
+					...(patch.autoUpdate ?? {}),
+				},
+				userStyle: {
+					...initialConfig.userStyle,
+					...(patch.userStyle?.enabled !== undefined ? { enabled: patch.userStyle.enabled } : {}),
+					...(patch.userStyle?.maxDirectiveBytes !== undefined
+						? { maxDirectiveBytes: patch.userStyle.maxDirectiveBytes }
+						: {}),
+					scope: {
+						...initialConfig.userStyle.scope,
+						...(patch.userStyle?.scope ?? {}),
+					},
+					thinkingStyle: {
+						...initialConfig.userStyle.thinkingStyle,
+						...(patch.userStyle?.thinkingStyle ?? {}),
+					},
+					writingVoice: {
+						...initialConfig.userStyle.writingVoice,
+						...(patch.userStyle?.writingVoice ?? {}),
+					},
+				},
+			}));
+
+		(window as unknown as { maestro?: unknown }).maestro = {
+			crew: {
+				getFlashMobConfig,
+				updateFlashMobConfig,
+			},
+		};
+
+		render(<CrewSettingsSection theme={mockTheme} isOpen />);
+
+		await waitFor(() => {
+			expect(getFlashMobConfig).toHaveBeenCalledTimes(1);
+		});
+
+		fireEvent.click(screen.getByTestId('crew-fm-runtime-toggle'));
+
+		// Auto-update enclave notice & read-only status line render
+		expect(screen.getByTestId('crew-fm-autoupdate-enclave-notice').textContent).toContain(
+			'Blocked by CREW_ENCLAVE / offline policy'
+		);
+		expect(screen.getByTestId('crew-fm-autoupdate-status').textContent).toContain('0.8.11');
+		expect(screen.getByTestId('crew-fm-autoupdate-status').textContent).toContain('up-to-date');
+
+		// Custom persona arrays are preserved read-only
+		expect(screen.getByTestId('crew-fm-style-thinking-custom-note').textContent).toContain(
+			'neckbeard, edgelord'
+		);
+		expect(screen.getByTestId('crew-fm-style-voice-custom-note').textContent).toContain(
+			'storyteller'
+		);
+
+		// Out-of-bounds value blocks saving and shows validation alert
+		fireEvent.change(screen.getByTestId('crew-fm-turncap-timeout'), { target: { value: '999' } });
+		expect(screen.getByTestId('crew-fm-runtime-validation-errors').textContent).toContain(
+			'Prompt timeout (s)'
+		);
+		expect((screen.getByTestId('crew-fm-runtime-save-btn') as HTMLButtonElement).disabled).toBe(
+			true
+		);
+
+		// Restore valid bounds and edit controls across all 3 subsections
+		fireEvent.change(screen.getByTestId('crew-fm-turncap-timeout'), { target: { value: '120' } });
+		fireEvent.change(screen.getByTestId('crew-fm-turncap-raise-step'), { target: { value: '25' } });
+		fireEvent.change(screen.getByTestId('crew-fm-turncap-max-cap'), { target: { value: '300' } });
+		fireEvent.click(screen.getByTestId('crew-fm-turncap-default-quit'));
+
+		fireEvent.click(screen.getByTestId('crew-fm-autoupdate-enabled'));
+		fireEvent.click(screen.getByTestId('crew-fm-autoupdate-personas'));
+		fireEvent.change(screen.getByTestId('crew-fm-autoupdate-interval'), {
+			target: { value: '24' },
+		});
+
+		fireEvent.change(screen.getByTestId('crew-fm-style-max-bytes'), { target: { value: '640' } });
+		fireEvent.change(screen.getByTestId('crew-fm-style-tone'), {
+			target: { value: 'dry technical' },
+		});
+		fireEvent.change(screen.getByTestId('crew-fm-style-avoid'), {
+			target: { value: 'leverage, buzzword' },
+		});
+		fireEvent.click(screen.getByTestId('crew-fm-style-bullets'));
+		fireEvent.click(screen.getByTestId('crew-fm-style-emoji'));
+
+		expect((screen.getByTestId('crew-fm-runtime-save-btn') as HTMLButtonElement).disabled).toBe(
+			false
+		);
+
+		fireEvent.click(screen.getByTestId('crew-fm-runtime-save-btn'));
+
+		await waitFor(() => {
+			expect(updateFlashMobConfig).toHaveBeenCalledTimes(1);
+		});
+
+		expect(updateFlashMobConfig).toHaveBeenCalledWith({
+			turnCap: {
+				default_quit: true,
+				promptTimeoutSeconds: 120,
+				raiseStepTurns: 25,
+				maxCapTurns: 300,
+			},
+			autoUpdate: {
+				enabled: false,
+				updatePersonas: false,
+				intervalHours: 24,
+			},
+			userStyle: {
+				enabled: true,
+				scope: {
+					thinking: ['neckbeard', 'edgelord'],
+					voice: ['storyteller'],
+				},
+				maxDirectiveBytes: 640,
+				thinkingStyle: {
+					depth: 'deep',
+					skepticism: 'high',
+				},
+				writingVoice: {
+					tone: 'dry technical',
+					useContractions: true,
+					useBullets: true,
+					useEmoji: true,
+					avoid: ['leverage', 'buzzword'],
+				},
+			},
+		});
+
+		await waitFor(() => {
+			expect(screen.getByTestId('crew-fm-runtime-status').textContent).toContain(
+				'CrewFlashMob runtime config saved.'
+			);
+		});
+
+		// Save error surfaces cleanly
+		updateFlashMobConfig.mockRejectedValueOnce(new Error('Disk read-only'));
+		fireEvent.click(screen.getByTestId('crew-fm-runtime-save-btn'));
+		await waitFor(() => {
+			expect(screen.getByTestId('crew-fm-runtime-status').textContent).toContain('Disk read-only');
 		});
 	});
 });

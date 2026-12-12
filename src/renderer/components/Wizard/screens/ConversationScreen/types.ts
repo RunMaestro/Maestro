@@ -64,4 +64,5 @@ export type WizardConversationState = Pick<
 	| 'maestroPMode'
 	| 'maestroPPath'
 	| 'harnessControlMode'
+	| 'crewCompatible'
 >;

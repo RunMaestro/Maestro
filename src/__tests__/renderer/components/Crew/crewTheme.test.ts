@@ -58,8 +58,8 @@ describe('crewTheme deterministic per-persona color & glyph tokens', () => {
 		}
 	});
 
-	it('resolves deterministic, ordering-independent slots for all 15 built-ins and open-string IDs', () => {
-		expect(BUILTIN_IDS.length).toBe(15);
+	it('resolves deterministic, ordering-independent slots for all 16 built-ins and open-string IDs', () => {
+		expect(BUILTIN_IDS.length).toBe(16);
 
 		// Founding 5 + headhoncho occupy the 6 maximally distinct slots 0..5
 		expect(FOUNDING_SIX.map((id) => resolvePersonaColorSlot(id))).toEqual([0, 1, 2, 3, 4, 5]);

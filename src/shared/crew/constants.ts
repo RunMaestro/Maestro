@@ -40,9 +40,9 @@ export function isValidCrewPersonaId(value: unknown): value is string {
 }
 
 /**
- * Canonical fallback catalog for the 13 Universal Personas plus `pacemaker` and `tinfoil`
- * (15 public personas total). Used only as fallback defaults when `$CREW_CONFIG_DIR/registry`
- * is absent or omits a field.
+ * Canonical fallback catalog for the 13 Universal Personas plus `pacemaker`, `tinfoil`, and
+ * `cipherpunk` (16 public personas total, matching `CrewFlashMob/lib/auto-update.js`).
+ * Used only as fallback defaults when `$CREW_CONFIG_DIR/registry` is absent or omits a field.
  */
 export const CREW_BUILTIN_PERSONA_CATALOG: readonly CrewBuiltinPersonaCatalogEntry[] = [
 	{
@@ -286,6 +286,23 @@ export const CREW_BUILTIN_PERSONA_CATALOG: readonly CrewBuiltinPersonaCatalogEnt
 		alterEgos: [
 			{ id: 'cipher-sid', name: 'Cipher Sid' },
 			{ id: 'cipher-sylvia', name: 'Cipher Sylvia' },
+		],
+	},
+	{
+		id: 'cipherpunk',
+		handle: 'CipherPunk',
+		displayName: 'CipherPunk',
+		kind: 'specialist',
+		squad: 'governance',
+		roleSummary:
+			'Applied cryptography, post-quantum agility, constant-time boundaries, and CBOM audits.',
+		wireEnvelope: '[CIPHERPUNK-CRYPTO]',
+		storeFile: '.cipherpunk.json',
+		gates: ['Agile & Audited', 'Hybrid & Verified', 'Cutover-Proven'],
+		pushbackDomain: 'cryptography_agility',
+		alterEgos: [
+			{ id: 'quantum-quint', name: 'Quantum Quint' },
+			{ id: 'quantum-quinn', name: 'Quantum Quinn' },
 		],
 	},
 ] as const;
@@ -1031,7 +1048,7 @@ export const CREW_TASK_TYPE_WORK_DOMAIN_MAP: Readonly<Record<string, string>> = 
 };
 
 /** Allowlists matching `$CREW_CONFIG_DIR/model-profiles.json` (`CrewFlashMob/lib/model-profiles.js`). */
-export const CREW_MODEL_PROMPT_WEIGHTS = ['auto', 'lean', 'guided'] as const;
+export const CREW_MODEL_PROMPT_WEIGHTS = ['auto', 'lean', 'guided', 'strict'] as const;
 export type CrewModelPromptWeightValue = (typeof CREW_MODEL_PROMPT_WEIGHTS)[number];
 
 export const CREW_MODEL_BOARD_CEREMONIES = ['full', 'minimal', 'off'] as const;
@@ -1122,3 +1139,42 @@ export function isCrewModelVerifierProvider(
 		(CREW_MODEL_VERIFIER_PROVIDERS as readonly string[]).includes(value)
 	);
 }
+
+/**
+ * Bounds and defaults matching `$CREW_CONFIG_DIR/{turn-cap,auto-update,user-style}.json`
+ * from CrewFlashMob v0.8.4-v0.8.11 (`lib/turn-cap-control.js`, `lib/auto-update.js`,
+ * `lib/user-style.js`).
+ */
+export const CREW_FLASHMOB_CONFIG_MAX_BYTES = 16 * 1024;
+
+export const CREW_FLASHMOB_TURN_CAP_BOUNDS = {
+	minPromptTimeoutSeconds: 1,
+	maxPromptTimeoutSeconds: 600,
+	defaultPromptTimeoutSeconds: 60,
+	minRaiseStepTurns: 5,
+	maxRaiseStepTurns: 100,
+	defaultRaiseStepTurns: 30,
+	minMaxCapTurns: 20,
+	maxMaxCapTurns: 500,
+	defaultMaxCapTurns: 500,
+} as const;
+
+export const CREW_FLASHMOB_AUTO_UPDATE_BOUNDS = {
+	minIntervalHours: 1,
+	maxIntervalHours: 168,
+	defaultIntervalHours: 8,
+} as const;
+
+export const CREW_FLASHMOB_USER_STYLE_BOUNDS = {
+	minDirectiveBytes: 160,
+	maxDirectiveBytes: 1024,
+	defaultDirectiveBytes: 480,
+	maxListItems: 12,
+	maxToneChars: 120,
+} as const;
+
+export const CREW_USER_STYLE_DEPTHS = ['concise', 'balanced', 'deep'] as const;
+export type CrewUserStyleDepthValue = (typeof CREW_USER_STYLE_DEPTHS)[number];
+
+export const CREW_USER_STYLE_SKEPTICISM_LEVELS = ['low', 'medium', 'high'] as const;
+export type CrewUserStyleSkepticismValue = (typeof CREW_USER_STYLE_SKEPTICISM_LEVELS)[number];

@@ -422,7 +422,7 @@ describe('Crew HQ Transactions & Choreography Adversarial Regression Suite (TX-0
 	describe('2. Full theme matrix WCAG AA contrast proof', () => {
 		it('clears WCAG AA >= 4.5:1 for tokens.text on bgMain, bgSidebar, and tokens.tint across all 20+ Maestro THEMES in normal and colorBlindMode', () => {
 			expect(ALL_THEMES.length).toBeGreaterThanOrEqual(20);
-			expect(BUILTIN_IDS.length).toBe(15);
+			expect(BUILTIN_IDS.length).toBe(16);
 
 			const allIds: readonly string[] = [...BUILTIN_IDS, ...CUSTOM_DOMAINCRAFT_IDS];
 

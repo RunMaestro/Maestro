@@ -12,7 +12,9 @@
  */
 
 import { useEffect, useRef, useCallback, useState } from 'react';
+import { Users } from 'lucide-react';
 import type { Theme } from '../../types';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { WizardMessageBubble, type WizardMessageBubbleMessage } from './WizardMessageBubble';
 import { getNextFillerPhrase } from '../Wizard/services/fillerPhrases';
 import { TypingIndicator } from '../Wizard/shared/TypingIndicator';
@@ -62,6 +64,10 @@ export interface WizardConversationViewProps {
 	toolExecutions?: Array<{ toolName: string; state?: unknown; timestamp: number }>;
 	/** Whether document generation has started (to hide Let's Go button once generation begins) */
 	hasStartedGenerating?: boolean;
+	/** Whether Crew-compatible Auto Run Playbook mode is enabled */
+	crewCompatible?: boolean;
+	/** Callback to toggle Crew-compatible Auto Run Playbook mode */
+	onToggleCrewCompatible?: () => void;
 	/** Callback to open the lightbox for an image */
 	setLightboxImage?: (
 		image: string | null,
@@ -369,8 +375,10 @@ export function WizardConversationView({
 	thinkingContent = '',
 	toolExecutions = [],
 	hasStartedGenerating = false,
+	crewCompatible = false,
 	setLightboxImage,
 }: WizardConversationViewProps): JSX.Element {
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures?.crew === true);
 	const containerRef = useRef<HTMLDivElement>(null);
 	const messagesEndRef = useRef<HTMLDivElement>(null);
 	const [fillerPhrase, setFillerPhrase] = useState(() => getNextFillerPhrase());
@@ -613,6 +621,20 @@ export function WizardConversationView({
 						<p className="text-sm font-medium mb-3" style={{ color: theme.colors.success }}>
 							I think I have a good understanding of your project. Ready to create your Playbook?
 						</p>
+						{crewEnabled && crewCompatible && (
+							<div
+								className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full mb-3"
+								style={{
+									backgroundColor: `${theme.colors.accent}20`,
+									color: theme.colors.accent,
+									border: `1px solid ${theme.colors.accent}40`,
+								}}
+								data-testid="inline-wizard-crew-playbook-status"
+							>
+								<Users className="w-3.5 h-3.5" />
+								<span>Crew-compatible Auto Run Playbook</span>
+							</div>
+						)}
 						<button
 							onClick={onLetsGo}
 							className="px-6 py-2.5 rounded-lg text-sm font-bold transition-all hover:scale-105"

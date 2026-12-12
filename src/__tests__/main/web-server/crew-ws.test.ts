@@ -56,6 +56,49 @@ const mockCrewService = {
 	getBanterHistory: vi.fn(() => []),
 	getSettings: vi.fn(() => ({ defaultBanterLevel: 'playful' })),
 	updateSettings: vi.fn((patch: Record<string, unknown>) => ({ ...patch })),
+	getFlashMobConfig: vi.fn(() => ({
+		configDir: '/tmp/crew-config',
+		turnCap: {
+			schemaVersion: 1,
+			default_quit: true,
+			promptTimeoutSeconds: 60,
+			raiseStepTurns: 30,
+			maxCapTurns: 500,
+		},
+		autoUpdate: {
+			schemaVersion: 1,
+			enabled: true,
+			updatePersonas: true,
+			intervalHours: 8,
+			installedVersion: null,
+			latestVersion: null,
+			lastCheckedAt: null,
+			lastCheckStatus: null,
+		},
+		userStyle: {
+			schemaVersion: 1,
+			enabled: false,
+			scope: { thinking: 'all', voice: 'comms' },
+			maxDirectiveBytes: 480,
+			thinkingStyle: { depth: 'balanced', skepticism: 'medium', heuristics: [] },
+			writingVoice: {
+				tone: '',
+				useContractions: true,
+				useBullets: true,
+				useEmoji: false,
+				useExclamation: false,
+				avoid: [],
+			},
+		},
+		enclaveBlockedAutoUpdate: false,
+		warnings: [],
+	})),
+	updateFlashMobConfig: vi.fn((patch: Record<string, unknown>) => ({
+		configDir: '/tmp/crew-config',
+		patch,
+		enclaveBlockedAutoUpdate: false,
+		warnings: [],
+	})),
 	runChaosDrill: vi.fn(async () => ({ passed: true, checks: [] })),
 	refresh: vi.fn(async () => ({ enabled: true })),
 	getSetupStatus: vi.fn(async () => ({ ready: true, missingComponents: [] })),
@@ -322,6 +365,7 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			'setupCancel',
 			'modelProfileUpdate',
 			'modelProfileReset',
+			'flashmobConfigSet',
 		] as const) {
 			handler.handleMessage(webClient, {
 				type: 'crew_command',
@@ -342,6 +386,7 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 		expect(mockCrewService.cancelSetupInstall).not.toHaveBeenCalled();
 		expect(mockCrewService.updateModelProfile).not.toHaveBeenCalled();
 		expect(mockCrewService.resetModelProfile).not.toHaveBeenCalled();
+		expect(mockCrewService.updateFlashMobConfig).not.toHaveBeenCalled();
 
 		// Read-only setup & modelEfficacy probes are permitted on web clients
 		handler.handleMessage(webClient, {
@@ -440,6 +485,7 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			CREW_IPC_CHANNELS.setupCancel,
 			CREW_IPC_CHANNELS.modelProfileUpdate,
 			CREW_IPC_CHANNELS.modelProfileReset,
+			CREW_IPC_CHANNELS.flashmobConfigSet,
 			'crew:internal-exec',
 		];
 		for (const ch of deniedChannels) {
@@ -468,6 +514,7 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			'rosterAction',
 			'modelProfileUpdate',
 			'modelProfileReset',
+			'flashmobConfigSet',
 		] as const) {
 			handler.handleMessage(agentClient, {
 				type: 'crew_command',
@@ -496,6 +543,20 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 		expect(mockCrewService.exportDagAsPlaybook).not.toHaveBeenCalled();
 		expect(mockCrewService.updateModelProfile).not.toHaveBeenCalled();
 		expect(mockCrewService.resetModelProfile).not.toHaveBeenCalled();
+		expect(mockCrewService.updateFlashMobConfig).not.toHaveBeenCalled();
+
+		// Read-only actions still succeed for agent callers
+		handler.handleMessage(agentClient, {
+			type: 'crew_command',
+			requestId: 'agent-flashmob-config-get',
+			action: 'flashmobConfigGet',
+		});
+		await flush();
+		expect(lastReply(agentClient)).toMatchObject({
+			type: 'crew_result',
+			requestId: 'agent-flashmob-config-get',
+			success: true,
+		});
 
 		// Read-only actions still succeed for agent callers
 		handler.handleMessage(agentClient, {
@@ -523,6 +584,7 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			'crew:export-playbook',
 			'crew:model-profile-update',
 			'crew:model-profile-reset',
+			'crew:flashmob-config-set',
 		]) {
 			await handleBridgeInvoke(
 				agentClient,
@@ -530,7 +592,7 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 				sendBridge as never
 			);
 		}
-		expect(bridgeReplies).toHaveLength(7);
+		expect(bridgeReplies).toHaveLength(8);
 		for (const rep of bridgeReplies) {
 			expect(rep).toMatchObject({
 				type: 'bridge.response',

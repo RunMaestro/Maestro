@@ -1035,4 +1035,27 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 		expect(fs.readFileSync(outsideTarget, 'utf8')).toBe('do-not-touch');
 		fs.unlinkSync(lockPath);
 	});
+
+	it('accepts promptWeight strict and default model profile key on both write and read', () => {
+		const validated = validateModelProfilePatch({
+			promptWeight: 'strict',
+			boardCeremony: 'full',
+			preferSingleBelowSlices: 4,
+		});
+		expect(validated.promptWeight).toBe('strict');
+
+		const writeRes = writeUserModelProfilePatch(configDir, 'default', {
+			promptWeight: 'strict',
+			preferSingleBelowSlices: 4,
+			boardCeremony: 'minimal',
+		});
+		expect(writeRes.ok).toBe(true);
+		expect(writeRes.modelKey).toBe('default');
+		expect(writeRes.profile?.promptWeight).toBe('strict');
+
+		const snap = readUserModelProfiles(configDir);
+		expect(snap.status).toBe('ok');
+		expect(snap.profiles.default?.promptWeight).toBe('strict');
+		expect(snap.profiles.default?.preferSingleBelowSlices).toBe(4);
+	});
 });
