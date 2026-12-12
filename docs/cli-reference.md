@@ -578,6 +578,29 @@ Move every agent in a group (with subgroups when nesting is on) to another windo
 | `--to <window>` | "new", "main", a window number, a window id, or a window name | -       |
 | `--json`        | Output as JSON                                                | -       |
 
+## `maestro-cli account`
+
+List an agent's provider accounts, or switch the agent to another
+
+## `maestro-cli account list`
+
+List the provider accounts an agent can run as, with who is signed in
+
+| Option             | Description                | Default |
+| ------------------ | -------------------------- | ------- |
+| `-a, --agent <id>` | Agent to list accounts for | -       |
+| `--json`           | Output as JSON             | -       |
+
+## `maestro-cli account switch`
+
+Run an agent as another provider account (no login; open conversations carry over)
+
+| Option              | Description                                         | Default |
+| ------------------- | --------------------------------------------------- | ------- |
+| `-a, --agent <id>`  | Agent to switch                                     | -       |
+| `--to <accountKey>` | Account directory to switch to (see `account list`) | -       |
+| `--json`            | Output as JSON                                      | -       |
+
 ## `maestro-cli snooze`
 
 Park a tab until later, and manage what is parked
@@ -1484,12 +1507,19 @@ Interact with Maestro Cue automation
 
 Manually trigger a Cue subscription by name (pipeline siblings with identical trigger settings fire too)
 
-| Option                   | Description                                                                     | Default |
-| ------------------------ | ------------------------------------------------------------------------------- | ------- |
-| `-p, --prompt <text>`    | Override the subscription prompt with custom text                               | -       |
-| `--json`                 | Output as JSON (for scripting)                                                  | -       |
-| `--source-agent-id <id>` | Agent ID to pass as source context for write-back                               | -       |
-| `--data-dir <path>`      | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+| Option                           | Description                                                                                                       | Default |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------- |
+| `-p, --prompt <text>`            | Override the subscription prompt with custom text                                                                 | -       |
+| `--json`                         | Output as JSON (for scripting)                                                                                    | -       |
+| `--source-agent-id <id>`         | Agent ID to pass as source context for write-back                                                                 | -       |
+| `--data-dir <path>`              | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)                                   | -       |
+| `--override <policy-id=value>`   | Explicitly override a Tier 1/2 Cue guardrail (repeatable, e.g. cue.guard.max-concurrent=8)                        | `[]`    |
+| `--acknowledge-risk <policy-id>` | Explicitly acknowledge a Tier 2/3 Cue boundary risk (repeatable; --force never satisfies this)                    | `[]`    |
+| `--scope <scope>`                | Waiver scope for inline policy overrides: once, duration, subscription, pipeline, project, global (default: once) | -       |
+| `--ttl <duration>`               | Waiver duration for --scope duration or Tier 3 subscription (e.g. 15m, 1h, 24h, 7d)                               | -       |
+| `--reason <text>`                | Reason recorded in the policy audit trail (required >= 8 chars for Tier 3)                                        | -       |
+| `--confirm-phrase <exact>`       | Exact confirmation phrase required for Tier 3 critical rules (printed in violation output)                        | -       |
+| `--policy-key-file <path>`       | Explicit 0400/0600 key file for headless Tier 3 policy receipts when OS keyring is unavailable                    | -       |
 
 ## `maestro-cli cue list`
 
@@ -1499,6 +1529,14 @@ List all Cue subscriptions across agents
 | ------------------- | ------------------------------------------------------------------------------- | ------- |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+
+## `maestro-cli cue status`
+
+Show whether the Cue engine is running, stopped, or blocked by a lease
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
 
 ## `maestro-cli cue model <subscription-name>`
 
@@ -1550,49 +1588,57 @@ Show recent Cue runs, newest first
 
 Create a scheduled task (or --list / --cancel / --reschedule / --pause)
 
-| Option                          | Description                                                                                                                                                                  | Default |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `--in <duration>`               | One-shot: fire after a relative delay (e.g. 30s, 20m, 2h, 1d)                                                                                                                | -       |
-| `--at <timestamp>`              | One-shot: fire at ISO-8601 timestamp or "YYYY-MM-DD HH:MM" (local)                                                                                                           | -       |
-| `--daily-at <times>`            | Repeating: comma-separated HH:MM times (e.g. 09:00,17:30)                                                                                                                    | -       |
-| `--days <days>`                 | Limit --daily-at to these days (e.g. mon,tue,wed,thu,fri)                                                                                                                    | -       |
-| `--every <duration>`            | Repeating: fire on an interval (e.g. 30m, 2h, 1d)                                                                                                                            | -       |
-| `--list`                        | List scheduled tasks across agents                                                                                                                                           | -       |
-| `--kind <kind>`                 | Filter --list by kind: once, daily, interval, all (default: all)                                                                                                             | -       |
-| `--cancel <name>`               | Cancel a scheduled task by name                                                                                                                                              | -       |
-| `--reschedule <name>`           | Change when an existing task fires (pass the timing flag too)                                                                                                                | -       |
-| `--pause <name>`                | Disable a task without deleting it                                                                                                                                           | -       |
-| `--resume <name>`               | Re-enable a paused task                                                                                                                                                      | -       |
-| `-a, --agent <id-or-name>`      | Target agent (required when creating; scopes other modes)                                                                                                                    | -       |
-| `-p, --prompt <text>`           | Prompt to send when the task fires. With --auto-run: extra instructions for the run                                                                                          | -       |
-| `--auto-run <documents...>`     | Launch an Auto Run of these .md documents (inside the agent's Auto Run folder) instead of sending a prompt. Kept on a failed launch                                          | -       |
-| `--reset-on-completion`         | With --auto-run: uncheck every task when the run finishes                                                                                                                    | -       |
-| `--loop`                        | With --auto-run: re-run the documents once every task is checked off                                                                                                         | -       |
-| `--max-loops <n>`               | With --auto-run: loop ceiling (implies --loop)                                                                                                                               | -       |
-| `--per-document`                | With --auto-run: one agent turn per document instead of one per task                                                                                                         | -       |
-| `--ignore-model-hints`          | With --auto-run: ignore the documents' MAESTRO:MODEL hints                                                                                                                   | -       |
-| `--no-auto-resume`              | With --auto-run: stay paused after an agent error                                                                                                                            | -       |
-| `--auto-resume-after <minutes>` | With --auto-run: minutes between auto-resume attempts                                                                                                                        | -       |
-| `--max-auto-resumes <n>`        | With --auto-run: auto-resume attempt ceiling                                                                                                                                 | -       |
-| `--worktree-branch <name>`      | With --auto-run: create a worktree on this branch when the run fires, and run there                                                                                          | -       |
-| `--worktree-agent <id-or-name>` | With --auto-run: run in this already-open worktree agent                                                                                                                     | -       |
-| `--worktree-path <path>`        | With --auto-run: run in the worktree already on disk at this path                                                                                                            | -       |
-| `--base-branch <ref>`           | With a worktree flag: ref a new branch is cut from, and the pull request target                                                                                              | -       |
-| `--create-pr`                   | With a worktree flag: open a pull request when the run finishes                                                                                                              | -       |
-| `--tab <tab-id>`                | Deliver the prompt into this existing AI tab of --agent (waits behind a busy turn, marks the tab unread, never moves the view; a closed tab falls back to a new tab + toast) | -       |
-| `--here`                        | Like --tab, for the AI tab this command runs from (an agent scheduling its own follow-up); --agent defaults to that agent                                                    | -       |
-| `--notify`                      | Show a toast notification when the task fires                                                                                                                                | -       |
-| `--sticky`                      | Make the notify toast sticky (requires --notify)                                                                                                                             | -       |
-| `-m, --message <text>`          | Body for the notify toast (defaults to label/prompt)                                                                                                                         | -       |
-| `-n, --name <name>`             | Custom subscription name (auto-generated when omitted)                                                                                                                       | -       |
-| `-l, --label <text>`            | Human-readable label (defaults to truncated prompt)                                                                                                                          | -       |
-| `--pipeline <name>`             | Pipeline name (default: Tasks)                                                                                                                                               | -       |
-| `--grace-minutes <n>`           | Override the default 360-minute grace window                                                                                                                                 | -       |
-| `--tier <level>`                | Model tier for the prompt run: low, medium, high (mapped per provider)                                                                                                       | -       |
-| `--model <id>`                  | Exact model id for the prompt run (instead of --tier). With --auto-run: model for this run only                                                                              | -       |
-| `--effort <level>`              | Effort for the prompt run: low, medium, high (mapped per provider). With --auto-run: reasoning effort for this run only                                                      | -       |
-| `--keep-on-failure`             | Keep the subscription on a failed/timed-out run (default: self-destructs on both success and failure)                                                                        | -       |
-| `--json`                        | Output as JSON (for scripting)                                                                                                                                               | -       |
+| Option                           | Description                                                                                                                                                                  | Default |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `--in <duration>`                | One-shot: fire after a relative delay (e.g. 30s, 20m, 2h, 1d)                                                                                                                | -       |
+| `--at <timestamp>`               | One-shot: fire at ISO-8601 timestamp or "YYYY-MM-DD HH:MM" (local)                                                                                                           | -       |
+| `--daily-at <times>`             | Repeating: comma-separated HH:MM times (e.g. 09:00,17:30)                                                                                                                    | -       |
+| `--days <days>`                  | Limit --daily-at to these days (e.g. mon,tue,wed,thu,fri)                                                                                                                    | -       |
+| `--every <duration>`             | Repeating: fire on an interval (e.g. 30m, 2h, 1d)                                                                                                                            | -       |
+| `--list`                         | List scheduled tasks across agents                                                                                                                                           | -       |
+| `--kind <kind>`                  | Filter --list by kind: once, daily, interval, all (default: all)                                                                                                             | -       |
+| `--cancel <name>`                | Cancel a scheduled task by name                                                                                                                                              | -       |
+| `--reschedule <name>`            | Change when an existing task fires (pass the timing flag too)                                                                                                                | -       |
+| `--pause <name>`                 | Disable a task without deleting it                                                                                                                                           | -       |
+| `--resume <name>`                | Re-enable a paused task                                                                                                                                                      | -       |
+| `-a, --agent <id-or-name>`       | Target agent (required when creating; scopes other modes)                                                                                                                    | -       |
+| `-p, --prompt <text>`            | Prompt to send when the task fires. With --auto-run: extra instructions for the run                                                                                          | -       |
+| `--auto-run <documents...>`      | Launch an Auto Run of these .md documents (inside the agent's Auto Run folder) instead of sending a prompt. Kept on a failed launch                                          | -       |
+| `--reset-on-completion`          | With --auto-run: uncheck every task when the run finishes                                                                                                                    | -       |
+| `--loop`                         | With --auto-run: re-run the documents once every task is checked off                                                                                                         | -       |
+| `--max-loops <n>`                | With --auto-run: loop ceiling (implies --loop)                                                                                                                               | -       |
+| `--per-document`                 | With --auto-run: one agent turn per document instead of one per task                                                                                                         | -       |
+| `--ignore-model-hints`           | With --auto-run: ignore the documents' MAESTRO:MODEL hints                                                                                                                   | -       |
+| `--no-auto-resume`               | With --auto-run: stay paused after an agent error                                                                                                                            | -       |
+| `--auto-resume-after <minutes>`  | With --auto-run: minutes between auto-resume attempts                                                                                                                        | -       |
+| `--max-auto-resumes <n>`         | With --auto-run: auto-resume attempt ceiling                                                                                                                                 | -       |
+| `--worktree-branch <name>`       | With --auto-run: create a worktree on this branch when the run fires, and run there                                                                                          | -       |
+| `--worktree-agent <id-or-name>`  | With --auto-run: run in this already-open worktree agent                                                                                                                     | -       |
+| `--worktree-path <path>`         | With --auto-run: run in the worktree already on disk at this path                                                                                                            | -       |
+| `--base-branch <ref>`            | With a worktree flag: ref a new branch is cut from, and the pull request target                                                                                              | -       |
+| `--create-pr`                    | With a worktree flag: open a pull request when the run finishes                                                                                                              | -       |
+| `--tab <tab-id>`                 | Deliver the prompt into this existing AI tab of --agent (waits behind a busy turn, marks the tab unread, never moves the view; a closed tab falls back to a new tab + toast) | -       |
+| `--here`                         | Like --tab, for the AI tab this command runs from (an agent scheduling its own follow-up); --agent defaults to that agent                                                    | -       |
+| `--notify`                       | Show a toast notification when the task fires                                                                                                                                | -       |
+| `--sticky`                       | Make the notify toast sticky (requires --notify)                                                                                                                             | -       |
+| `-m, --message <text>`           | Body for the notify toast (defaults to label/prompt)                                                                                                                         | -       |
+| `-n, --name <name>`              | Custom subscription name (auto-generated when omitted)                                                                                                                       | -       |
+| `-l, --label <text>`             | Human-readable label (defaults to truncated prompt)                                                                                                                          | -       |
+| `--pipeline <name>`              | Pipeline name (default: Tasks)                                                                                                                                               | -       |
+| `--grace-minutes <n>`            | Override the default 360-minute grace window                                                                                                                                 | -       |
+| `--tier <level>`                 | Model tier for the prompt run: low, medium, high (mapped per provider)                                                                                                       | -       |
+| `--model <id>`                   | Exact model id for the prompt run (instead of --tier). With --auto-run: model for this run only                                                                              | -       |
+| `--effort <level>`               | Effort for the prompt run: low, medium, high (mapped per provider). With --auto-run: reasoning effort for this run only                                                      | -       |
+| `--keep-on-failure`              | Keep the subscription on a failed/timed-out run (default: self-destructs on both success and failure)                                                                        | -       |
+| `--data-dir <path>`              | Maestro data directory to use (overrides MAESTRO_USER_DATA)                                                                                                                  | -       |
+| `--json`                         | Output as JSON (for scripting)                                                                                                                                               | -       |
+| `--override <policy-id=value>`   | Explicitly override a Tier 1/2 Cue guardrail (repeatable, e.g. cue.guard.max-concurrent=8)                                                                                   | `[]`    |
+| `--acknowledge-risk <policy-id>` | Explicitly acknowledge a Tier 2/3 Cue boundary risk (repeatable; --force never satisfies this)                                                                               | `[]`    |
+| `--scope <scope>`                | Waiver scope for inline policy overrides: once, duration, subscription, pipeline, project, global (default: once)                                                            | -       |
+| `--ttl <duration>`               | Waiver duration for --scope duration or Tier 3 subscription (e.g. 15m, 1h, 24h, 7d)                                                                                          | -       |
+| `--reason <text>`                | Reason recorded in the policy audit trail (required >= 8 chars for Tier 3)                                                                                                   | -       |
+| `--confirm-phrase <exact>`       | Exact confirmation phrase required for Tier 3 critical rules (printed in violation output)                                                                                   | -       |
+| `--policy-key-file <path>`       | Explicit 0400/0600 key file for headless Tier 3 policy receipts when OS keyring is unavailable                                                                               | -       |
 
 ## `maestro-cli cue pipeline`
 
@@ -1650,6 +1696,15 @@ Remove a pipeline entry by name or id
 | `--force` | Suppress the no-op error when the pipeline is already absent | -       |
 | `--json`  | Output as JSON (for scripting)                               | -       |
 
+## `maestro-cli cue pipeline rename <old-name> <new-name>`
+
+Rename a Cue pipeline across every participating .maestro/cue.yaml and layout file
+
+| Option              | Description                                                                     | Default |
+| ------------------- | ------------------------------------------------------------------------------- | ------- |
+| `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                                  | -       |
+
 ## `maestro-cli cue engine`
 
 Run Maestro Cue unattended (no desktop app) and control that runner
@@ -1658,15 +1713,22 @@ Run Maestro Cue unattended (no desktop app) and control that runner
 
 Start the Cue engine in this process and block until Ctrl+C / stopped. Agents inherit the whole environment unless MAESTRO_SERVER_MODE=1 (set by the server unit and image), which passes only the server allowlist plus MAESTRO_SERVER_ENV_ALLOW and declared secrets
 
-| Option                      | Description                                                                                                    | Default  |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------- | -------- |
-| `--json`                    | Print machine-readable start/failure status                                                                    | -        |
-| `--data-dir <path>`         | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)                                | -        |
-| `--log-format <format>`     | Log line format: text, or one JSON object per line on stderr                                                   | `"text"` |
-| `--require-ready`           | Refuse to start (exit 1, nothing armed) when the readiness check finds any gap; see "cue engine check"         | -        |
-| `--status-port <port>`      | Serve /healthz, /readyz and /status on 127.0.0.1 at this port (documented port: 7433). Off unless given        | -        |
-| `--drain-timeout <seconds>` | On SIGTERM/SIGINT, let runs in flight finish for this long before stopping them; a second signal stops at once | `90`     |
-| `--notify-webhook <url>`    | POST a JSON notice for every notify action and every expired agent login to this http(s) URL                   | -        |
+| Option                           | Description                                                                                                       | Default  |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------- | -------- |
+| `--json`                         | Print machine-readable start/failure status                                                                       | -        |
+| `--data-dir <path>`              | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)                                   | -        |
+| `--log-format <format>`          | Log line format: text, or one JSON object per line on stderr                                                      | `"text"` |
+| `--require-ready`                | Refuse to start (exit 1, nothing armed) when the readiness check finds any gap; see "cue engine check"            | -        |
+| `--status-port <port>`           | Serve /healthz, /readyz and /status on 127.0.0.1 at this port (documented port: 7433). Off unless given           | -        |
+| `--drain-timeout <seconds>`      | On SIGTERM/SIGINT, let runs in flight finish for this long before stopping them; a second signal stops at once    | `90`     |
+| `--notify-webhook <url>`         | POST a JSON notice for every notify action and every expired agent login to this http(s) URL                      | -        |
+| `--override <policy-id=value>`   | Explicitly override a Tier 1/2 Cue guardrail (repeatable, e.g. cue.guard.max-concurrent=8)                        | `[]`     |
+| `--acknowledge-risk <policy-id>` | Explicitly acknowledge a Tier 2/3 Cue boundary risk (repeatable; --force never satisfies this)                    | `[]`     |
+| `--scope <scope>`                | Waiver scope for inline policy overrides: once, duration, subscription, pipeline, project, global (default: once) | -        |
+| `--ttl <duration>`               | Waiver duration for --scope duration or Tier 3 subscription (e.g. 15m, 1h, 24h, 7d)                               | -        |
+| `--reason <text>`                | Reason recorded in the policy audit trail (required >= 8 chars for Tier 3)                                        | -        |
+| `--confirm-phrase <exact>`       | Exact confirmation phrase required for Tier 3 critical rules (printed in violation output)                        | -        |
+| `--policy-key-file <path>`       | Explicit 0400/0600 key file for headless Tier 3 policy receipts when OS keyring is unavailable                    | -        |
 
 ## `maestro-cli cue engine check`
 
@@ -1704,6 +1766,330 @@ List every agent with a readable .maestro/cue.yaml and its subscription counts
 | ------------------- | ------------------------------------------------------------------------------- | ------- |
 | `--json`            | Output as JSON (for scripting)                                                  | -       |
 | `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+
+## `maestro-cli cue engine enable`
+
+Start the Cue engine inside the running Maestro desktop app
+
+| Option              | Description                                                               | Default |
+| ------------------- | ------------------------------------------------------------------------- | ------- |
+| `--data-dir <path>` | Maestro data directory whose desktop app is targeted (must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                            | -       |
+
+## `maestro-cli cue engine disable`
+
+Stop the Cue engine inside the running Maestro desktop app
+
+| Option              | Description                                                               | Default |
+| ------------------- | ------------------------------------------------------------------------- | ------- |
+| `--data-dir <path>` | Maestro data directory whose desktop app is targeted (must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                            | -       |
+
+## `maestro-cli cue policy`
+
+Inspect and manage Maestro Cue boundary rules, presets, waivers, escalations, and audit receipts
+
+## `maestro-cli cue policy list`
+
+List canonical Cue boundary policy rules (optionally filtered by tier)
+
+| Option              | Description                                                                     | Default |
+| ------------------- | ------------------------------------------------------------------------------- | ------- |
+| `--tier <tier>`     | Filter by policy tier: 0, 1, 2, or 3                                            | -       |
+| `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+## `maestro-cli cue policy preset [action] [preset]`
+
+Get or set the host Cue boundary preset (get | set &lt;strict|balanced|power-user|custom>)
+
+| Option              | Description                                                                     | Default |
+| ------------------- | ------------------------------------------------------------------------------- | ------- |
+| `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+## `maestro-cli cue policy waivers`
+
+List active (or all) Cue policy waivers
+
+| Option              | Description                                                                     | Default |
+| ------------------- | ------------------------------------------------------------------------------- | ------- |
+| `--active`          | Show active waivers only (default)                                              | -       |
+| `--all`             | Include expired, consumed, and revoked waivers                                  | -       |
+| `--policy <id>`     | Filter by policy ID                                                             | -       |
+| `--project <path>`  | Filter by project root path                                                     | -       |
+| `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+## `maestro-cli cue policy waive <policy-id>`
+
+Grant a scoped waiver for an overridable Tier 1/2/3 Cue policy rule
+
+| Option                     | Description                                                                                    | Default |
+| -------------------------- | ---------------------------------------------------------------------------------------------- | ------- |
+| `--scope <scope>`          | Waiver scope: once, duration, subscription, pipeline, project, or global                       | -       |
+| `--ttl <duration>`         | Duration for --scope duration or Tier 3 subscription (e.g. 15m, 1h, 24h, 7d)                   | -       |
+| `--subscription <name>`    | Bind waiver to a specific subscription name                                                    | -       |
+| `--pipeline <name>`        | Bind waiver to a specific pipeline name                                                        | -       |
+| `--project <path>`         | Bind waiver to a project root path                                                             | -       |
+| `--override-value <json>`  | Optional numeric or JSON override value for guardrail rules                                    | -       |
+| `--reason <text>`          | Reason recorded in the audit receipt (required >= 8 chars for Tier 3)                          | -       |
+| `--confirm-phrase <exact>` | Exact typed confirmation phrase required for Tier 3 rules                                      | -       |
+| `--policy-key-file <path>` | Explicit 0400/0600 key file for headless Tier 3 policy receipts when OS keyring is unavailable | -       |
+| `--data-dir <path>`        | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)                | -       |
+| `--json`                   | Output as JSON (for scripting)                                                                 | -       |
+
+## `maestro-cli cue policy revoke [waiver-id]`
+
+Revoke one Cue policy waiver by ID or all active waivers with --all
+
+| Option              | Description                                                                     | Default |
+| ------------------- | ------------------------------------------------------------------------------- | ------- |
+| `--all`             | Revoke all active waivers (optionally scoped by --project or --tier)            | -       |
+| `--project <path>`  | With --all: only revoke waivers scoped to this project root                     | -       |
+| `--tier <tier>`     | With --all: only revoke waivers of tier 1, 2, or 3                              | -       |
+| `--reason <text>`   | Reason recorded in the audit receipt                                            | -       |
+| `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+## `maestro-cli cue policy escalations`
+
+List pending runtime Cue policy escalations awaiting resolution
+
+| Option              | Description                                                                     | Default |
+| ------------------- | ------------------------------------------------------------------------------- | ------- |
+| `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+## `maestro-cli cue policy resolve <escalation-id>`
+
+Approve or abort a parked Cue policy escalation using its single-use correlation token
+
+| Option                     | Description                                                                                    | Default |
+| -------------------------- | ---------------------------------------------------------------------------------------------- | ------- |
+| `--approve`                | Approve the escalation and resume the parked run                                               | -       |
+| `--abort`                  | Abort the escalation without running                                                           | -       |
+| `--token <tok>`            | Single-use correlation token from `cue policy escalations`                                     | -       |
+| `--scope <scope>`          | Waiver scope when approving (default: once)                                                    | -       |
+| `--ttl <duration>`         | Waiver duration when approving with --scope duration (e.g. 15m, 1h, 24h, 7d)                   | -       |
+| `--override-value <json>`  | Optional JSON override value when approving                                                    | -       |
+| `--reason <text>`          | Reason recorded in the audit receipt (required >= 8 chars for Tier 3)                          | -       |
+| `--confirm-phrase <exact>` | Exact typed confirmation phrase required for Tier 3 approvals                                  | -       |
+| `--policy-key-file <path>` | Explicit 0400/0600 key file for headless Tier 3 policy receipts when OS keyring is unavailable | -       |
+| `--data-dir <path>`        | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)                | -       |
+| `--json`                   | Output as JSON (for scripting)                                                                 | -       |
+
+## `maestro-cli cue policy audit`
+
+Query the hash-chained Cue policy audit trail
+
+| Option              | Description                                                                     | Default |
+| ------------------- | ------------------------------------------------------------------------------- | ------- |
+| `-n, --limit <n>`   | Maximum audit events to return (default: 50)                                    | -       |
+| `--policy <id>`     | Filter by policy ID                                                             | -       |
+| `--kind <kind>`     | Filter by audit event kind                                                      | -       |
+| `--since <iso>`     | Only events at or after this ISO-8601 timestamp or epoch ms                     | -       |
+| `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+## `maestro-cli cue susfactor`
+
+Inspect, allow, and dismiss quarantined 0DIN SusFactor prompt-injection blocks
+
+## `maestro-cli cue susfactor list`
+
+List quarantined SusFactor blocks
+
+| Option                  | Description                                                                     | Default |
+| ----------------------- | ------------------------------------------------------------------------------- | ------- |
+| `--session <id>`        | Filter by session/agent ID                                                      | -       |
+| `--subscription <name>` | Filter by subscription name                                                     | -       |
+| `--all`                 | Include previously allowed blocks                                               | -       |
+| `-n, --limit <n>`       | Maximum blocks to return                                                        | -       |
+| `--data-dir <path>`     | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+| `--json`                | Output as JSON (for scripting)                                                  | -       |
+
+## `maestro-cli cue susfactor allow <subscription-id> <content-hash>`
+
+Allow a quarantined SusFactor item (writes a Tier 2 policy receipt)
+
+| Option              | Description                                                                     | Default |
+| ------------------- | ------------------------------------------------------------------------------- | ------- |
+| `--reason <text>`   | Optional reason recorded in the policy receipt                                  | -       |
+| `--dispatch`        | Re-dispatch the quarantined item immediately if supported                       | -       |
+| `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+## `maestro-cli cue susfactor dismiss <subscription-id> <content-hash>`
+
+Dismiss a quarantined SusFactor item without running it
+
+| Option              | Description                                                                     | Default |
+| ------------------- | ------------------------------------------------------------------------------- | ------- |
+| `--reason <text>`   | Optional reason recorded in the audit trail                                     | -       |
+| `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+## `maestro-cli cue settings`
+
+Read and update global Maestro Cue settings across participating cue.yaml files
+
+## `maestro-cli cue settings get`
+
+Show merged global Cue settings
+
+| Option              | Description                                                                     | Default |
+| ------------------- | ------------------------------------------------------------------------------- | ------- |
+| `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+## `maestro-cli cue settings set`
+
+Update global Cue settings (policy-gated via CuePolicyService)
+
+| Option                                   | Description                                                                                                       | Default |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------- |
+| `--timeout-minutes <n>`                  | Run timeout in minutes                                                                                            | -       |
+| `--timeout-on-fail <mode>`               | Fan-in timeout behavior: break or continue                                                                        | -       |
+| `--max-concurrent <n>`                   | Max concurrent runs per session                                                                                   | -       |
+| `--queue-size <n>`                       | Per-session queue capacity (0 = no buffering)                                                                     | -       |
+| `--max-global-concurrent <n>`            | Max concurrent Cue runs across all agents                                                                         | -       |
+| `--max-chain-depth <n>`                  | Max chain propagation hops from root trigger                                                                      | -       |
+| `--max-chain-runs <n>`                   | Max total runs spawned per chain root                                                                             | -       |
+| `--max-runs-per-hour <n>`                | Sliding-window runs per hour cap per subscription                                                                 | -       |
+| `--circuit-breaker-failures <n>`         | Consecutive failures before tripping circuit breaker                                                              | -       |
+| `--circuit-breaker-cooldown-minutes <n>` | Cooldown in minutes after circuit breaker trips                                                                   | -       |
+| `--max-cost-usd-per-day <usd>`           | Rolling 24h USD spend cap across Cue runs                                                                         | -       |
+| `--max-tokens-per-day <n>`               | Rolling 24h token cap fallback when USD is omitted                                                                | -       |
+| `--susfactor-enabled <bool>`             | Enable or disable 0DIN SusFactor scanning (true\|false)                                                           | -       |
+| `--susfactor-threshold <n>`              | SusFactor block threshold (0..1)                                                                                  | -       |
+| `--susfactor-fail-mode <mode>`           | SusFactor fail mode: open, closed, or escalate                                                                    | -       |
+| `--susfactor-max-chars <n>`              | Max characters scored and injected for external bodies                                                            | -       |
+| `--data-dir <path>`                      | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)                                   | -       |
+| `--json`                                 | Output as JSON (for scripting)                                                                                    | -       |
+| `--override <policy-id=value>`           | Explicitly override a Tier 1/2 Cue guardrail (repeatable, e.g. cue.guard.max-concurrent=8)                        | `[]`    |
+| `--acknowledge-risk <policy-id>`         | Explicitly acknowledge a Tier 2/3 Cue boundary risk (repeatable; --force never satisfies this)                    | `[]`    |
+| `--scope <scope>`                        | Waiver scope for inline policy overrides: once, duration, subscription, pipeline, project, global (default: once) | -       |
+| `--ttl <duration>`                       | Waiver duration for --scope duration or Tier 3 subscription (e.g. 15m, 1h, 24h, 7d)                               | -       |
+| `--reason <text>`                        | Reason recorded in the policy audit trail (required >= 8 chars for Tier 3)                                        | -       |
+| `--confirm-phrase <exact>`               | Exact confirmation phrase required for Tier 3 critical rules (printed in violation output)                        | -       |
+| `--policy-key-file <path>`               | Explicit 0400/0600 key file for headless Tier 3 policy receipts when OS keyring is unavailable                    | -       |
+
+## `maestro-cli cue run`
+
+List and stop active Cue runs in the running Maestro desktop engine
+
+## `maestro-cli cue run list`
+
+List currently active Cue runs
+
+| Option              | Description                                                               | Default |
+| ------------------- | ------------------------------------------------------------------------- | ------- |
+| `--data-dir <path>` | Maestro data directory whose desktop app is targeted (must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                            | -       |
+
+## `maestro-cli cue run stop <run-id>`
+
+Stop a specific active Cue run by ID
+
+| Option              | Description                                                               | Default |
+| ------------------- | ------------------------------------------------------------------------- | ------- |
+| `--data-dir <path>` | Maestro data directory whose desktop app is targeted (must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                            | -       |
+
+## `maestro-cli cue run stop-all`
+
+Stop all currently active Cue runs
+
+| Option              | Description                                                               | Default |
+| ------------------- | ------------------------------------------------------------------------- | ------- |
+| `--data-dir <path>` | Maestro data directory whose desktop app is targeted (must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                            | -       |
+
+## `maestro-cli cue backup`
+
+Create, list, inspect, diff, restore, and delete Cue configuration backups
+
+## `maestro-cli cue backup create`
+
+Create a new zip backup of every workspace .maestro/cue.yaml and prompts
+
+| Option              | Description                                                                     | Default |
+| ------------------- | ------------------------------------------------------------------------------- | ------- |
+| `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+## `maestro-cli cue backup list`
+
+List Cue backups in the data directory, newest first
+
+| Option              | Description                                                                     | Default |
+| ------------------- | ------------------------------------------------------------------------------- | ------- |
+| `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+## `maestro-cli cue backup inspect <id>`
+
+Inspect a backup manifest (accepts filename, unique prefix, or path)
+
+| Option              | Description                                                                     | Default |
+| ------------------- | ------------------------------------------------------------------------------- | ------- |
+| `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+## `maestro-cli cue backup diff <id>`
+
+Compare every file in a backup against its live counterpart on disk
+
+| Option              | Description                                                                     | Default |
+| ------------------- | ------------------------------------------------------------------------------- | ------- |
+| `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+## `maestro-cli cue backup restore <id>`
+
+Restore a single file (--file &lt;rel>) or all files (--all) from a backup
+
+| Option              | Description                                                                     | Default |
+| ------------------- | ------------------------------------------------------------------------------- | ------- |
+| `--file <rel>`      | Relative path inside .maestro/ to restore (e.g. cue.yaml)                       | -       |
+| `--workspace <id>`  | Workspace ID when --file appears in multiple workspaces                         | -       |
+| `--all`             | Restore every file in the backup (default when --file is omitted)               | -       |
+| `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+## `maestro-cli cue backup delete <id>`
+
+Delete a backup zip from the cue-backups directory
+
+| Option              | Description                                                                     | Default |
+| ------------------- | ------------------------------------------------------------------------------- | ------- |
+| `--data-dir <path>` | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+| `--json`            | Output as JSON (for scripting)                                                  | -       |
+
+## `maestro-cli cue config`
+
+Show and validate .maestro/cue.yaml files against schema and boundary policies
+
+## `maestro-cli cue config show [agent-or-path]`
+
+Print the raw .maestro/cue.yaml for an agent or project directory
+
+| Option                     | Description                                                                     | Default |
+| -------------------------- | ------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id-or-name>` | Agent ID or name whose cue.yaml to display                                      | -       |
+| `--data-dir <path>`        | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+| `--json`                   | Output as JSON (for scripting)                                                  | -       |
+
+## `maestro-cli cue config validate [path-or-agent]`
+
+Validate a .maestro/cue.yaml file against Cue schema and boundary policies
+
+| Option                     | Description                                                                     | Default |
+| -------------------------- | ------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id-or-name>` | Agent ID or name whose cue.yaml to validate                                     | -       |
+| `--data-dir <path>`        | Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist) | -       |
+| `--json`                   | Output as JSON (for scripting)                                                  | -       |
 
 ## `maestro-cli bundle`
 
@@ -1749,17 +2135,29 @@ Describe a bundle from its manifest and README without unpacking the rest
 
 Import a bundle into the running app, or with it closed into a data directory, plus local workspace folders. Prints the plan, shell commands included, before the first write
 
-| Option                       | Description                                                                             | Default |
-| ---------------------------- | --------------------------------------------------------------------------------------- | ------- |
-| `-w, --workspace <key=path>` | Map a bundle workspace to its own local folder (repeatable, one per workspace)          | `[]`    |
-| `--agent-path <tool=path>`   | Set the binary a provider runs, e.g. claude-code=/usr/local/bin/claude (repeatable)     | `[]`    |
-| `--data-dir <path>`          | Import into this Maestro data directory instead of the default                          | -       |
-| `--dry-run`                  | Report everything the import would do, including conflicts; write nothing               | -       |
-| `--force`                    | Overwrite conflicting agents, subscriptions, playbooks, files, and paths                | -       |
-| `-g, --group <id>`           | Put the agents the import creates in this Left Bar group                                | -       |
-| `--no-local`                 | Ignore an exact copy's machine data (secret values, binary paths, SSH, folders)         | -       |
-| `--reject-shell-commands`    | Refuse the import, before anything is written, if any subscription runs a shell command | -       |
-| `--json`                     | Output as JSON (for scripting): one document, after the import                          | -       |
+| Option                           | Description                                                                                                       | Default |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------- |
+| `-w, --workspace <key=path>`     | Map a bundle workspace to its own local folder (repeatable, one per workspace)                                    | `[]`    |
+| `--agent-path <tool=path>`       | Set the binary a provider runs, e.g. claude-code=/usr/local/bin/claude (repeatable)                               | `[]`    |
+| `--data-dir <path>`              | Import into this Maestro data directory instead of the default                                                    | -       |
+| `--dry-run`                      | Report everything the import would do, including conflicts; write nothing                                         | -       |
+| `--force`                        | Overwrite conflicting agents, subscriptions, playbooks, files, and paths                                          | -       |
+| `-g, --group <id>`               | Put the agents the import creates in this Left Bar group                                                          | -       |
+| `--use-local`                    | Apply an exact copy's machine data (secret values, binary paths, SSH, folders; off by default)                    | -       |
+| `--no-local`                     | Ignore an exact copy's machine data (secret values, binary paths, SSH, folders; default)                          | -       |
+| `--allow-shell`                  | Allow importing subscriptions that run shell commands (refused by default)                                        | -       |
+| `--reject-shell-commands`        | Refuse the import, before anything is written, if any subscription runs a shell command (default)                 | -       |
+| `--allow-mcp`                    | Allow importing or merging .mcp.json MCP server definitions (refused by default)                                  | -       |
+| `--allow-executables`            | Allow importing skill scripts with executable (0755) permissions (refused by default)                             | -       |
+| `--start-active`                 | Keep imported Cue triggers enabled instead of pausing them on import (paused by default)                          | -       |
+| `--json`                         | Output as JSON (for scripting): one document, after the import                                                    | -       |
+| `--override <policy-id=value>`   | Explicitly override a Tier 1/2 Cue guardrail (repeatable, e.g. cue.guard.max-concurrent=8)                        | `[]`    |
+| `--acknowledge-risk <policy-id>` | Explicitly acknowledge a Tier 2/3 Cue boundary risk (repeatable; --force never satisfies this)                    | `[]`    |
+| `--scope <scope>`                | Waiver scope for inline policy overrides: once, duration, subscription, pipeline, project, global (default: once) | -       |
+| `--ttl <duration>`               | Waiver duration for --scope duration or Tier 3 subscription (e.g. 15m, 1h, 24h, 7d)                               | -       |
+| `--reason <text>`                | Reason recorded in the policy audit trail (required >= 8 chars for Tier 3)                                        | -       |
+| `--confirm-phrase <exact>`       | Exact confirmation phrase required for Tier 3 critical rules (printed in violation output)                        | -       |
+| `--policy-key-file <path>`       | Explicit 0400/0600 key file for headless Tier 3 policy receipts when OS keyring is unavailable                    | -       |
 
 ## `maestro-cli director-notes`
 
@@ -2045,7 +2443,7 @@ List hosted agents' settings that this machine and the host both changed (exit 1
 
 ## `maestro-cli federation resolve <agent> <field>`
 
-Settle one settings conflict of a hosted agent (peer:agent): take the host's value, keep this machine's, or send a merged text
+Settle a settings conflict using its listed target: take the host's value, keep this machine's, or send a merged text
 
 | Option           | Description                                          | Default |
 | ---------------- | ---------------------------------------------------- | ------- |
