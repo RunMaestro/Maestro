@@ -456,6 +456,19 @@ describe('guardGitHubEvent', () => {
 		expect(result).toMatchObject({ allowed: false, reason: 'suspicious' });
 	});
 
+	it('does not read a 403 caused by the text itself as "not connected"', async () => {
+		fetchWithTimeout.mockImplementation(async (url: string, options: { body?: string }) => {
+			if (url === TOKEN_URL) return jsonResponse({ token: 'jwt-123', expires_in: 900 });
+			const { prompt } = JSON.parse(options.body ?? '{}') as { prompt: string };
+			return prompt.includes('crafted') ? jsonResponse({}, 403) : jsonResponse({ score: 0.1 });
+		});
+		const result = await guardGitHubEventDetailed({
+			...guardParams({ body: 'crafted', repo: 'o/r', number: 33 }),
+			failMode: 'closed',
+		});
+		expect(result).toMatchObject({ allowed: false, reason: 'api-error' });
+	});
+
 	it.each([429, 500])('lets susfactor_fail_mode decide on HTTP %i', async (status) => {
 		fetchWithTimeout.mockImplementation(async (url: string) =>
 			url === TOKEN_URL

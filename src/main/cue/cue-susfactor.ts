@@ -576,6 +576,25 @@ class UnauthorizedError extends SusFactorCallError {
 interface ScoreProgress {
 	scored: number;
 	max: number | null;
+	/** 0DIN responded to at least one chunk, with or without a usable score. */
+	answered: boolean;
+}
+
+/** Fixed harmless text for {@link isAccessDenied}. */
+const ACCESS_PROBE_TEXT = 'Hello, world.';
+
+/**
+ * Whether a 403 is about our account and not about the text: a firewall in
+ * front of the API can refuse a crafted payload, and that must not read as
+ * "SusFactor is not connected".
+ */
+async function isAccessDenied(jwt: string, signal?: AbortSignal): Promise<boolean> {
+	try {
+		await scoreChunk(jwt, ACCESS_PROBE_TEXT, signal);
+		return false;
+	} catch (err) {
+		return isSusFactorUnconnected(reasonForError(err));
+	}
 }
 
 /** The block verdict a cut-short pass has already earned, or null. */
@@ -604,6 +623,7 @@ async function scoreAllChunks(
 	const scores = await mapWithConcurrency(chunks, SCORE_CONCURRENCY, async (chunk) => {
 		try {
 			const score = await scoreChunk(jwt, chunk, signal);
+			progress.answered = true;
 			if (score !== null) {
 				progress.scored += 1;
 				progress.max = Math.max(progress.max ?? score, score);
@@ -611,13 +631,21 @@ async function scoreAllChunks(
 			return score;
 		} catch (err) {
 			if (err instanceof UnauthorizedError) throw err;
+			if (!isSusFactorUnconnected(reasonForError(err))) progress.answered = true;
 			errors.push(err);
 			return null;
 		}
 	});
 	if (errors.length === chunks.length) {
 		// Any answer from 0DIN proves it is connected, so that failure wins.
-		throw errors.find((err) => !isSusFactorUnconnected(reasonForError(err))) ?? errors[0];
+		const answer = errors.find((err) => !isSusFactorUnconnected(reasonForError(err)));
+		if (answer) throw answer;
+		const denied = errors.find((err) => reasonForError(err) === 'access-denied');
+		if (denied && !(await isAccessDenied(jwt, signal))) {
+			progress.answered = true;
+			throw new SusFactorCallError('0DIN refused this text but accepts other text', 'api-error');
+		}
+		throw denied ?? errors[0];
 	}
 	return scores;
 }
@@ -633,7 +661,7 @@ async function scoreSusFactorDetailed(
 	context: string,
 	maxChars: number = MAX_SCORED_CHARS,
 	signal?: AbortSignal,
-	progress: ScoreProgress = { scored: 0, max: null }
+	progress: ScoreProgress = { scored: 0, max: null, answered: false }
 ): Promise<ScoreDetailedResult> {
 	const limit = resolveSusFactorMaxChars(maxChars);
 	const scoredText = text.length > limit ? text.slice(0, limit) : text;
@@ -1356,7 +1384,7 @@ async function guardScoredTextInner(
 	}
 
 	const budgetController = new AbortController();
-	const progress: ScoreProgress = { scored: 0, max: null };
+	const progress: ScoreProgress = { scored: 0, max: null, answered: false };
 	const scoreWork = scoreSusFactorDetailed(
 		scoredText,
 		threshold,
@@ -1385,7 +1413,7 @@ async function guardScoredTextInner(
 				resolve({
 					ok: false,
 					// A partial pass means 0DIN answered: slow, but connected.
-					reason: progress.scored > 0 ? 'no-usable-score' : 'unreachable',
+					reason: progress.answered ? 'no-usable-score' : 'unreachable',
 					detail,
 				});
 			}, SUSFACTOR_TOTAL_BUDGET_MS);
