@@ -1299,22 +1299,45 @@ export function extractSessionPromptRuns(args: {
 			const isTabLive = tab.state === 'busy';
 			const logs = tab.logs ?? [];
 
-			// Partition tab.logs into chronological user-prompt turns and track every tool log ID
-			// across the tab so adjacent turns can never steal each other's log tools via slack windows.
+			// Partition tab.logs into chronological user-prompt turns and pre-index every tool log ID
+			// to its owning turn in a single O(L) pass so adjacent turns can never steal each other's
+			// log tools via slack windows and tool assignment runs in O(P + T) per tab.
 			const userIndices: number[] = [];
 			const allLogToolIds = new Set<string>();
+			const logToolIdToTurns = new Map<string, number | number[]>();
+			const registerLogToolOwner = (key: string, turnIdx: number) => {
+				const existing = logToolIdToTurns.get(key);
+				if (existing === undefined) {
+					logToolIdToTurns.set(key, turnIdx);
+				} else if (typeof existing === 'number') {
+					if (existing !== turnIdx) {
+						logToolIdToTurns.set(key, [existing, turnIdx]);
+					}
+				} else if (!existing.includes(turnIdx)) {
+					existing.push(turnIdx);
+				}
+			};
+			let currentTurnIdx = -1;
 			for (let i = 0; i < logs.length; i += 1) {
 				const entry = logs[i];
 				if (!entry) continue;
 				if (entry.source === 'tool') {
+					const normId = normalizeToolLookupId(entry.id);
 					allLogToolIds.add(entry.id);
-					allLogToolIds.add(normalizeToolLookupId(entry.id));
+					allLogToolIds.add(normId);
+					if (currentTurnIdx >= 0) {
+						registerLogToolOwner(entry.id, currentTurnIdx);
+						if (normId !== entry.id) {
+							registerLogToolOwner(normId, currentTurnIdx);
+						}
+					}
 				} else if (entry.source === 'user' && entry.text) {
 					const cleaned = sanitizeBoardDisplayText(stripCrewDraftPreamble(entry.text))
 						.replace(/\s+/g, ' ')
 						.trim();
 					if (cleaned.length > 0) {
 						userIndices.push(i);
+						currentTurnIdx = userIndices.length - 1;
 					}
 				}
 			}
@@ -1391,30 +1414,163 @@ export function extractSessionPromptRuns(args: {
 				continue;
 			}
 
-			const seenBaseRunIds = new Map<string, number>();
+			// Precompute per-turn timestamp windows once for this tab.
+			const turnCount = userIndices.length;
+			const turnWindows: Array<{
+				startedAtMs: number;
+				endedAtMs: number | null;
+				lowerBound: number;
+			}> = new Array(turnCount);
+			const toolsByTurn: SessionUnifiedToolInvocation[][] = Array.from(
+				{ length: turnCount },
+				() => []
+			);
 
-			for (let tIdx = 0; tIdx < userIndices.length; tIdx += 1) {
-				const startLogIdx = userIndices[tIdx];
-				const endLogIdx = tIdx + 1 < userIndices.length ? userIndices[tIdx + 1] : logs.length;
-				const isLastTurn = tIdx === userIndices.length - 1;
-				const userEntry = logs[startLogIdx];
-				const rawPrompt = sanitizeBoardDisplayText(stripCrewDraftPreamble(userEntry.text ?? ''))
-					.replace(/\s+/g, ' ')
-					.trim();
-				const promptText = truncateAtWordBoundary(rawPrompt, 200);
+			let isMonotonicPartition = true;
+			for (let tIdx = 0; tIdx < turnCount; tIdx += 1) {
+				const userEntry = logs[userIndices[tIdx]];
+				const isLastTurn = tIdx === turnCount - 1;
 				const startedAtMs = pickTimestamp(
 					userEntry.timestamp,
 					isLastTurn ? tab.thinkingStartTime : undefined,
 					tab.createdAt
 				);
-				const nextUserEntry = tIdx + 1 < userIndices.length ? logs[userIndices[tIdx + 1]] : null;
+				const nextUserEntry = tIdx + 1 < turnCount ? logs[userIndices[tIdx + 1]] : null;
 				const endedAtMs =
 					nextUserEntry && isValidTimestamp(nextUserEntry.timestamp)
 						? nextUserEntry.timestamp
 						: null;
+				// Allow -1500ms clock/IPC slack only on the first turn (no preceding turn to contaminate).
+				const lowerBound = tIdx === 0 ? startedAtMs - 1500 : startedAtMs;
+				turnWindows[tIdx] = { startedAtMs, endedAtMs, lowerBound };
 
-				// Collect tool log entry IDs belonging strictly to this turn slice
-				const turnLogToolIds = new Set<string>();
+				if (!isValidTimestamp(startedAtMs)) {
+					isMonotonicPartition = false;
+				} else if (!isLastTurn && (endedAtMs === null || lowerBound > endedAtMs)) {
+					isMonotonicPartition = false;
+				}
+				if (tIdx > 0) {
+					const prev = turnWindows[tIdx - 1];
+					if (
+						prev.endedAtMs === null ||
+						prev.endedAtMs !== startedAtMs ||
+						prev.startedAtMs > startedAtMs
+					) {
+						isMonotonicPartition = false;
+					}
+				}
+			}
+
+			// Partition tabTools once per tab in O(P + T): O(1) map lookup for log-backed tools and
+			// a single sorted two-pointer sweep (with binary-search fallback) for stream-only tools.
+			let streamTurnPtr = 0;
+			let lastStreamTs = Number.NEGATIVE_INFINITY;
+			for (const inv of tabTools) {
+				const normId = normalizeToolLookupId(inv.id);
+				const ownerByRaw = logToolIdToTurns.get(inv.id);
+				const ownerByNorm = normId !== inv.id ? logToolIdToTurns.get(normId) : undefined;
+				if (ownerByRaw !== undefined || ownerByNorm !== undefined) {
+					if (
+						typeof ownerByRaw === 'number' &&
+						(ownerByNorm === undefined || ownerByNorm === ownerByRaw)
+					) {
+						toolsByTurn[ownerByRaw].push(inv);
+					} else if (ownerByRaw === undefined && typeof ownerByNorm === 'number') {
+						toolsByTurn[ownerByNorm].push(inv);
+					} else {
+						const targetTurns = new Set<number>();
+						if (typeof ownerByRaw === 'number') {
+							targetTurns.add(ownerByRaw);
+						} else if (ownerByRaw) {
+							for (const owner of ownerByRaw) targetTurns.add(owner);
+						}
+						if (typeof ownerByNorm === 'number') {
+							targetTurns.add(ownerByNorm);
+						} else if (ownerByNorm) {
+							for (const owner of ownerByNorm) targetTurns.add(owner);
+						}
+						for (const owner of targetTurns) {
+							toolsByTurn[owner].push(inv);
+						}
+					}
+					continue;
+				}
+
+				// Tools already present in tab.logs belong strictly to their own turn slice;
+				// never let adjacent turns steal them via timestamp slack windows.
+				if (allLogToolIds.has(inv.id) || allLogToolIds.has(normId)) {
+					continue;
+				}
+
+				// Live thoughtStream-only tools associate by non-overlapping turn timestamp windows.
+				if (!isValidTimestamp(inv.timestamp)) {
+					if (turnCount === 1) {
+						toolsByTurn[0].push(inv);
+					}
+					continue;
+				}
+
+				if (isMonotonicPartition) {
+					const ts = inv.timestamp;
+					if (ts < lastStreamTs) {
+						let lo = 0;
+						let hi = turnCount - 1;
+						while (lo < hi) {
+							const mid = (lo + hi) >>> 1;
+							const end = turnWindows[mid].endedAtMs;
+							if (end !== null && ts >= end) {
+								lo = mid + 1;
+							} else {
+								hi = mid;
+							}
+						}
+						streamTurnPtr = lo;
+					} else {
+						while (
+							streamTurnPtr < turnCount &&
+							turnWindows[streamTurnPtr].endedAtMs !== null &&
+							ts >= turnWindows[streamTurnPtr].endedAtMs!
+						) {
+							streamTurnPtr += 1;
+						}
+					}
+					lastStreamTs = ts;
+					if (streamTurnPtr < turnCount) {
+						const win = turnWindows[streamTurnPtr];
+						if (ts >= win.lowerBound && (win.endedAtMs === null || ts < win.endedAtMs)) {
+							toolsByTurn[streamTurnPtr].push(inv);
+						}
+					}
+				} else {
+					for (let tIdx = 0; tIdx < turnCount; tIdx += 1) {
+						const win = turnWindows[tIdx];
+						if (isValidTimestamp(win.startedAtMs)) {
+							if (
+								inv.timestamp >= win.lowerBound &&
+								(win.endedAtMs === null || inv.timestamp < win.endedAtMs)
+							) {
+								toolsByTurn[tIdx].push(inv);
+							}
+						} else if (tIdx === turnCount - 1 && turnCount === 1) {
+							toolsByTurn[tIdx].push(inv);
+						}
+					}
+				}
+			}
+
+			const seenBaseRunIds = new Map<string, number>();
+
+			for (let tIdx = 0; tIdx < turnCount; tIdx += 1) {
+				const startLogIdx = userIndices[tIdx];
+				const endLogIdx = tIdx + 1 < turnCount ? userIndices[tIdx + 1] : logs.length;
+				const isLastTurn = tIdx === turnCount - 1;
+				const userEntry = logs[startLogIdx];
+				const rawPrompt = sanitizeBoardDisplayText(stripCrewDraftPreamble(userEntry.text ?? ''))
+					.replace(/\s+/g, ' ')
+					.trim();
+				const promptText = truncateAtWordBoundary(rawPrompt, 200);
+				const { startedAtMs, endedAtMs } = turnWindows[tIdx];
+
 				const foundPersonas = new Map<string, DetectedOperatingPersona['source']>();
 				scanTextForPersonaIds(userEntry.text ?? '', index, foundPersonas);
 
@@ -1424,13 +1580,10 @@ export function extractSessionPromptRuns(args: {
 				for (let li = startLogIdx + 1; li < endLogIdx; li += 1) {
 					const entry = logs[li];
 					if (!entry) continue;
-					if (entry.source === 'tool') {
-						turnLogToolIds.add(entry.id);
-						turnLogToolIds.add(normalizeToolLookupId(entry.id));
-					} else if (entry.source === 'thinking' && entry.text) {
+					if (entry.source === 'thinking' && entry.text) {
 						const cleaned = sanitizeBoardDisplayText(entry.text).replace(/\s+/g, ' ').trim();
 						if (cleaned) turnThinking = truncateAtWordBoundary(cleaned, 200);
-					} else if (entry.source !== 'user' && entry.text) {
+					} else if (entry.source !== 'user' && entry.source !== 'tool' && entry.text) {
 						const cleaned = sanitizeBoardDisplayText(entry.text).replace(/\s+/g, ' ').trim();
 						if (cleaned) turnAssistant = truncateAtWordBoundary(cleaned, 200);
 					}
@@ -1448,28 +1601,11 @@ export function extractSessionPromptRuns(args: {
 					}
 				}
 
-				const turnTools = tabTools
-					.filter((inv) => {
-						const normId = normalizeToolLookupId(inv.id);
-						if (turnLogToolIds.has(inv.id) || turnLogToolIds.has(normId)) {
-							return true;
-						}
-						// Tools already present in tab.logs belong strictly to their own turn slice;
-						// never let adjacent turns steal them via timestamp slack windows.
-						if (allLogToolIds.has(inv.id) || allLogToolIds.has(normId)) {
-							return false;
-						}
-						// Live thoughtStream-only tools associate by non-overlapping turn timestamp windows.
-						// Allow -1500ms clock/IPC slack only on the first turn (no preceding turn to contaminate).
-						if (isValidTimestamp(startedAtMs) && isValidTimestamp(inv.timestamp)) {
-							const lowerBound = tIdx === 0 ? startedAtMs - 1500 : startedAtMs;
-							const afterStart = inv.timestamp >= lowerBound;
-							const beforeEnd = endedAtMs === null || inv.timestamp < endedAtMs;
-							return afterStart && beforeEnd;
-						}
-						return isLastTurn && userIndices.length === 1;
-					})
-					.slice(-MAX_TOOLS_PER_PROMPT);
+				const rawTurnTools = toolsByTurn[tIdx];
+				const turnTools =
+					rawTurnTools.length > MAX_TOOLS_PER_PROMPT
+						? rawTurnTools.slice(-MAX_TOOLS_PER_PROMPT)
+						: rawTurnTools;
 
 				const verifierIds = new Set<string>();
 				for (const inv of turnTools) {

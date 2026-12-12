@@ -161,7 +161,11 @@ import {
 	type FederationPeerClientSource,
 } from './federation-crew-mirror';
 import { CrewCacheDB, type CrewLocalPersonaRunRow } from './crew-cache-db';
-import { CrewCliBridge, type CrewCliExecRunner } from './crew-cli-bridge';
+import {
+	CREW_PENDING_AUDIT_FILENAME,
+	CrewCliBridge,
+	type CrewCliExecRunner,
+} from './crew-cli-bridge';
 import {
 	CrewSetupService,
 	validateSafeReposDir,
@@ -660,11 +664,34 @@ export class CrewService {
 		});
 	}
 
+	private resolvePendingAuditRecoveryPath(): string | null {
+		if (this.readOnly) {
+			return null;
+		}
+		const dbPath = typeof this.cacheDb.path === 'string' ? this.cacheDb.path.trim() : '';
+		if (!dbPath || dbPath === ':memory:' || dbPath.startsWith('file::memory:')) {
+			return null;
+		}
+		return path.join(path.dirname(path.resolve(dbPath)), CREW_PENDING_AUDIT_FILENAME);
+	}
+
+	private reconcilePendingAuditBestEffort(): void {
+		if (this.readOnly || !this.cacheDb.isOpen()) {
+			return;
+		}
+		try {
+			this.cliBridge.reconcilePendingAuditJournal();
+		} catch {
+			// Best-effort durable audit journal reconciliation
+		}
+	}
+
 	private createCliBridge(configDir: string | undefined): CrewCliBridge {
 		return new CrewCliBridge({
 			cacheDb: this.cacheDb,
 			configDir,
 			crewBinaryPath: this.crewBinaryPath,
+			pendingAuditRecoveryPath: this.resolvePendingAuditRecoveryPath(),
 			execRunner: this.cliBridgeExecRunner,
 			resolvePushbackMeta: (pushbackId) =>
 				this.collectPushbackItems({ includeResolved: true, workspaceScope: 'all' }).find(
@@ -687,6 +714,7 @@ export class CrewService {
 			this.cachedLedger = null;
 			this.cachedModelEfficacy = null;
 			this.cliBridge = this.createCliBridge(configDir);
+			this.reconcilePendingAuditBestEffort();
 
 			this.watcher.stopAll();
 			this.watcher = this.createWatcher(configDir);
@@ -719,6 +747,7 @@ export class CrewService {
 		if (this.readOnly) return;
 		if (!this.cacheDb.isOpen()) {
 			this.cacheDb.initialize();
+			this.reconcilePendingAuditBestEffort();
 		}
 	}
 
@@ -855,6 +884,7 @@ export class CrewService {
 	async start(): Promise<CrewSetupReadiness | null> {
 		this.requireCrew();
 		this.ensureCacheOpen();
+		this.reconcilePendingAuditBestEffort();
 		const startEpoch = ++this.lifecycleEpoch;
 		this.disposed = false;
 		this.visibilityPaused = false;
@@ -898,6 +928,7 @@ export class CrewService {
 		this.anomalyWatchdog.clearRuntimeState();
 		this.federationMirror.stop();
 		this.notifiedEntities.clear();
+		this.reconcilePendingAuditBestEffort();
 		this.cacheDb.close();
 	}
 

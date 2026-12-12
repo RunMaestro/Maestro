@@ -618,6 +618,144 @@ describe('Phase 8A: Playbook Exporter & Path Containment (Floor #9)', () => {
 		const finalList = readPlaybooksForSession(userDataDir, 'sess-concurrent');
 		expect(finalList.map((p) => p.name).sort()).toEqual(['Crew Draft', 'Desktop Playbook']);
 	});
+
+	it('binds Draft Playbook confirmation to the exact previewed contentFingerprint and rejects stale saves with zero disk writes', () => {
+		const autoRunDir = path.join(tmpRoot, 'fp-autorun');
+		const userDataDir = path.join(tmpRoot, 'fp-userdata');
+		fs.mkdirSync(autoRunDir, { recursive: true });
+		fs.mkdirSync(userDataDir, { recursive: true });
+
+		const initialBoard: ParsedFlashMobBoard = {
+			slug: 'phase-8-build',
+			boardPath: 'board.md',
+			rosterHandles: ['arch-worker'],
+			briefs: {
+				'arch-worker': {
+					handle: 'arch-worker',
+					personaName: 'PropellerHead',
+					goal: 'Implement auth policy checks',
+					ownedPaths: ['src/auth/policy.ts'],
+					checkedPaths: [],
+					mustNotTouchPaths: [],
+					checksWorkers: [],
+				},
+			},
+			posts: [
+				{
+					postNumber: 2,
+					from: 'coordinator',
+					to: 'arch-worker',
+					body: 'Initial reviewed board instructions',
+					wireTags: [],
+					verdict: 'pass',
+					explicitVvAward: null,
+					rawHtmlStrippedCount: 0,
+					externalImagesBlockedCount: 0,
+				},
+			],
+			gates: { disjointOwnership: 'pass', verified1to4: 'pass', idempotentBoard: 'pass' },
+			parseWarning: null,
+		} as unknown as ParsedFlashMobBoard;
+
+		// 1. Dry-run preview returns a deterministic 64-char SHA-256 hex fingerprint
+		const preview1 = exportCrewDagAsPlaybook({
+			taskId: 'task-pass-01',
+			sessionId: 'session-fp-01',
+			playbookName: 'Auth Hardening',
+			dryRun: true,
+			task: makePassingTask(),
+			graph: makePassingGraph(),
+			board: initialBoard,
+			nowMs: NOW_MS,
+		});
+		expect(preview1.ok).toBe(true);
+		expect(preview1.contentFingerprint).toMatch(/^[a-f0-9]{64}$/);
+
+		// 2. Mutate the board post/instruction after preview
+		const mutatedBoard: ParsedFlashMobBoard = {
+			...initialBoard,
+			posts: [
+				{
+					...initialBoard.posts[0],
+					body: 'Mutated instructions injected after preview',
+				},
+			],
+		} as unknown as ParsedFlashMobBoard;
+
+		// 3. Attempting to save with the stale fingerprint must fail with ZERO disk writes
+		const staleSave = exportCrewDagAsPlaybook({
+			taskId: 'task-pass-01',
+			sessionId: 'session-fp-01',
+			playbookName: 'Auth Hardening',
+			targetFolder: autoRunDir,
+			userDataDir,
+			dryRun: false,
+			expectedContentFingerprint: preview1.contentFingerprint,
+			task: makePassingTask(),
+			graph: makePassingGraph(),
+			board: mutatedBoard,
+			nowMs: NOW_MS,
+		});
+		expect(staleSave.ok).toBe(false);
+		expect(staleSave.errorCode).toBe('CONTENT_CHANGED');
+		expect(staleSave.error).toContain('Playbook content changed since preview');
+		expect(fs.readdirSync(autoRunDir)).toEqual([]);
+		expect(readPlaybooksForSession(userDataDir, 'session-fp-01')).toHaveLength(0);
+
+		// Also enforce expectedContentFingerprint on single-file outputPath saves
+		const singleFilePath = path.join(autoRunDir, 'single-export.md');
+		const staleSingleSave = exportCrewDagAsPlaybook({
+			taskId: 'task-pass-01',
+			sessionId: 'session-fp-01',
+			playbookName: 'Auth Hardening',
+			outputPath: singleFilePath,
+			dryRun: false,
+			expectedContentFingerprint: preview1.contentFingerprint,
+			task: makePassingTask(),
+			graph: makePassingGraph(),
+			board: mutatedBoard,
+			nowMs: NOW_MS,
+		});
+		expect(staleSingleSave.ok).toBe(false);
+		expect(staleSingleSave.errorCode).toBe('CONTENT_CHANGED');
+		expect(fs.existsSync(singleFilePath)).toBe(false);
+
+		// 4. Re-preview on the mutated board produces a new fingerprint, and confirming with it succeeds
+		const preview2 = exportCrewDagAsPlaybook({
+			taskId: 'task-pass-01',
+			sessionId: 'session-fp-01',
+			playbookName: 'Auth Hardening',
+			dryRun: true,
+			task: makePassingTask(),
+			graph: makePassingGraph(),
+			board: mutatedBoard,
+			nowMs: NOW_MS,
+		});
+		expect(preview2.ok).toBe(true);
+		expect(preview2.contentFingerprint).toMatch(/^[a-f0-9]{64}$/);
+		expect(preview2.contentFingerprint).not.toBe(preview1.contentFingerprint);
+
+		const confirmedSave = exportCrewDagAsPlaybook({
+			taskId: 'task-pass-01',
+			sessionId: 'session-fp-01',
+			playbookName: 'Auth Hardening',
+			targetFolder: autoRunDir,
+			userDataDir,
+			dryRun: false,
+			expectedContentFingerprint: preview2.contentFingerprint,
+			task: makePassingTask(),
+			graph: makePassingGraph(),
+			board: mutatedBoard,
+			nowMs: NOW_MS,
+		});
+		expect(confirmedSave.ok).toBe(true);
+		expect(confirmedSave.contentFingerprint).toBe(preview2.contentFingerprint);
+		expect(confirmedSave.playbookId).toBeTruthy();
+		for (const wf of confirmedSave.writtenFiles) {
+			expect(fs.existsSync(path.join(autoRunDir, wf.relativePath))).toBe(true);
+		}
+		expect(readPlaybooksForSession(userDataDir, 'session-fp-01')).toHaveLength(1);
+	});
 });
 
 describe('Phase 8A: Shift Handoff / Crew Standup Digest (Floor #9 Zero-Tool Isolation)', () => {

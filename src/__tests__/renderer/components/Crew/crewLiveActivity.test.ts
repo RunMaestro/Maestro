@@ -954,4 +954,105 @@ describe('extractSessionPromptRuns edge cases (AUDIT-04-01)', () => {
 		const earlierBusyTabRun = runs.find((r) => r.promptText === 'Earlier turn on busy tab');
 		expect(earlierBusyTabRun?.isLive).toBe(false);
 	});
+
+	it('partitions 1,600+ prompt/tool pairs and stream-only tools in a single O(P + T) pass per tab', () => {
+		const t0 = 1_750_000_000_000;
+		const pairCount = 1_600;
+		const logs: AITab['logs'] = [];
+		for (let i = 0; i < pairCount; i += 1) {
+			const promptTs = t0 + i * 10_000;
+			logs.push({
+				id: `u-perf-${i}`,
+				timestamp: promptTs,
+				source: 'user',
+				text: `Prompt turn #${i}`,
+			});
+			logs.push({
+				id: `tool-perf-${i}`,
+				timestamp: promptTs + 500,
+				source: 'tool',
+				text: 'Read',
+				metadata: {
+					toolState: {
+						status: 'completed',
+						input: { file_path: `src/module-${i}.ts` },
+					},
+				},
+			});
+		}
+
+		const buffer: ThoughtBuffer = {
+			entries: [
+				{
+					id: 'stream-early-slack',
+					timestamp: t0 - 1_000, // Within -1500ms slack of first turn (index 0)
+					tabId: 'tab-perf',
+					tool: {
+						name: 'Grep',
+						toolCallId: 'call_stream_0',
+						status: 'completed',
+						label: { verb: 'Searching', target: 'turnZeroStream', targetIsCode: true },
+					},
+				},
+				{
+					id: 'stream-mid',
+					timestamp: t0 + 800 * 10_000 + 2_000, // Turn 800
+					tabId: 'tab-perf',
+					tool: {
+						name: 'Grep',
+						toolCallId: 'call_stream_800',
+						status: 'completed',
+						label: { verb: 'Searching', target: 'turnMidStream', targetIsCode: true },
+					},
+				},
+				{
+					id: 'stream-last',
+					timestamp: t0 + (pairCount - 1) * 10_000 + 3_000, // Final turn (1599)
+					tabId: 'tab-perf',
+					tool: {
+						name: 'Grep',
+						toolCallId: 'call_stream_last',
+						status: 'running',
+						label: { verb: 'Searching', target: 'turnLastStream', targetIsCode: true },
+					},
+				},
+			],
+			trimmed: false,
+		};
+
+		const tab = makeTab({ id: 'tab-perf', state: 'busy', logs });
+		const session = makeSession([tab], { state: 'busy' });
+
+		const startMs = performance.now();
+		const runs = extractSessionPromptRuns({
+			session,
+			thoughtBuffers: { [session.id]: buffer },
+			maxPrompts: pairCount + 10,
+		});
+		const elapsedMs = performance.now() - startMs;
+
+		expect(runs).toHaveLength(pairCount);
+		expect(elapsedMs).toBeLessThan(1_500);
+
+		const byTurnIndex = new Map<number, (typeof runs)[number]>();
+		for (const run of runs) {
+			byTurnIndex.set(run.turnIndex, run);
+		}
+
+		// Every single turn owns its exact log-backed tool and zero foreign log tools
+		for (let i = 0; i < pairCount; i += 1) {
+			const run = byTurnIndex.get(i + 1);
+			expect(run).toBeDefined();
+			const ids = run!.toolInvocations.map((inv) => inv.id);
+			if (i === 0) {
+				expect(ids).toEqual(['tool-call_stream_0', 'tool-perf-0']);
+			} else if (i === 800) {
+				expect(ids).toEqual(['tool-perf-800', 'tool-call_stream_800']);
+			} else if (i === pairCount - 1) {
+				expect(ids).toEqual([`tool-perf-${pairCount - 1}`, 'tool-call_stream_last']);
+			} else {
+				expect(ids).toEqual([`tool-perf-${i}`]);
+			}
+		}
+	});
 });

@@ -364,4 +364,97 @@ describe('Source B workspace ingestors (wave-telemetry, sidecar-reader, workspac
 			disabledLedgerWatcher.stopAll();
 		}
 	});
+
+	it('sorts mixed ISO-8601 and numeric epoch wave_events chronologically before LIMIT and applies sinceMs consistently', () => {
+		const dbPath = path.join(tempRoot, '.local', 'wave-telemetry.sqlite');
+		fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+		const db = new Database(dbPath);
+		db.pragma('journal_mode = WAL');
+		db.exec(`
+			CREATE TABLE wave_events (
+				recorded_at TEXT NOT NULL,
+				flashmob_slug TEXT NOT NULL,
+				wave_number INTEGER NOT NULL,
+				slice_id TEXT NOT NULL,
+				persona_id TEXT NOT NULL,
+				lane TEXT NOT NULL,
+				checker_handle TEXT,
+				worker_model_family TEXT,
+				checker_model_family TEXT,
+				latency_ms INTEGER NOT NULL,
+				retry_count INTEGER NOT NULL,
+				checker_verdict TEXT NOT NULL,
+				input_tokens INTEGER NOT NULL,
+				output_tokens INTEGER NOT NULL,
+				cached_tokens INTEGER NOT NULL,
+				estimated_cost_usd REAL,
+				files_owned_count INTEGER NOT NULL
+			);
+		`);
+
+		const insert = db.prepare(
+			`INSERT INTO wave_events VALUES (
+				?, 'mixed-ts', 1, ?, 'neckbeard', 'build',
+				'edgelord', 'claude-sonnet', 'claude-opus', 1200, 0, 'pass',
+				500, 200, 100, 0.05, 1
+			)`
+		);
+
+		const olderIso = '2026-04-01T03:00:00.000Z';
+		const newerEpochMs = Date.parse('2026-04-01T03:05:00.000Z');
+		// Lexicographically '2026-...' > '1775...' even though '1775...' is 5 minutes newer
+		insert.run(olderIso, 'slice-older-iso');
+		insert.run(String(newerEpochMs), 'slice-newer-epoch-ms');
+		db.close();
+
+		const topOne = readWorkspaceWaveTelemetry(tempRoot, { limit: 1 });
+		expect(topOne.status).toBe('ok');
+		expect(topOne.events).toHaveLength(1);
+		expect(topOne.events[0].sliceId).toBe('slice-newer-epoch-ms');
+		expect(topOne.events[0].recordedAtMs).toBe(newerEpochMs);
+
+		// Add sub-second ISO newer than epoch-ms, plus an even newer epoch-seconds row
+		const db2 = new Database(dbPath);
+		const insert2 = db2.prepare(
+			`INSERT INTO wave_events VALUES (
+				?, 'mixed-ts', 1, ?, 'neckbeard', 'build',
+				'edgelord', 'claude-sonnet', 'claude-opus', 1200, 0, 'pass',
+				500, 200, 100, 0.05, 1
+			)`
+		);
+		const subsecIso = '2026-04-01T03:05:00.250Z';
+		const subsecEpochMs = Date.parse('2026-04-01T03:05:00.100Z');
+		const newestEpochSec = Math.floor(Date.parse('2026-04-01T03:06:00.000Z') / 1000);
+		insert2.run(String(subsecEpochMs), 'slice-subsec-epoch-ms');
+		insert2.run(subsecIso, 'slice-subsec-iso');
+		insert2.run(String(newestEpochSec), 'slice-newest-epoch-s');
+		db2.close();
+
+		const allOrdered = readWorkspaceWaveTelemetry(tempRoot);
+		expect(allOrdered.status).toBe('ok');
+		expect(allOrdered.events.map((e) => e.sliceId)).toEqual([
+			'slice-newest-epoch-s',
+			'slice-subsec-iso',
+			'slice-subsec-epoch-ms',
+			'slice-newer-epoch-ms',
+			'slice-older-iso',
+		]);
+
+		// Verify sub-second ordering when excluding the 03:06 row via limit + sinceMs
+		const sinceSubsec = readWorkspaceWaveTelemetry(tempRoot, {
+			sinceMs: Date.parse(subsecIso),
+		});
+		expect(sinceSubsec.status).toBe('ok');
+		expect(sinceSubsec.events.map((e) => e.sliceId)).toEqual([
+			'slice-newest-epoch-s',
+			'slice-subsec-iso',
+		]);
+
+		const topTwo = readWorkspaceWaveTelemetry(tempRoot, { limit: 2 });
+		expect(topTwo.status).toBe('ok');
+		expect(topTwo.events.map((e) => e.sliceId)).toEqual([
+			'slice-newest-epoch-s',
+			'slice-subsec-iso',
+		]);
+	});
 });

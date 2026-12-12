@@ -757,4 +757,108 @@ describe('CP-09-03 (P8-C): Crew Phase 8 UI (Standup, Draft Playbook Review, Year
 			expect(screen.queryByTestId('crew-draft-playbook-review')).toBeNull();
 		});
 	});
+
+	it('forwards expectedContentFingerprint from Draft Playbook preview to confirm save and clears stale preview on mismatch', async () => {
+		const previewFingerprint = 'a'.repeat(64);
+		const exportMock = window.maestro.crew.exportDagAsPlaybook as ReturnType<typeof vi.fn>;
+		exportMock
+			.mockResolvedValueOnce({
+				ok: true,
+				draftOnly: true,
+				autoRunBlocked: true,
+				untrustedBanner: PLAYBOOK_UNTRUSTED_HEADER,
+				dryRun: true,
+				taskId: 'task-pass-ui',
+				sessionId: 'session-ui-1',
+				playbookId: null,
+				playbookName: 'Ship Phase 8 Exports',
+				targetFolder: null,
+				writtenFiles: [
+					{
+						filename: '01-wave-1.md',
+						relativePath: 'ship-phase-8-exports/01-wave-1.md',
+						taskCount: 1,
+						strippedMarkersCount: 0,
+						neutralizedCheckboxesCount: 0,
+						previewMarkdown: `> **${PLAYBOOK_UNTRUSTED_HEADER}**\n\n- [ ] **W1-T01: Hipster (experience)**`,
+					},
+				],
+				totalTasks: 1,
+				strippedMarkersCount: 0,
+				neutralizedCheckboxesCount: 0,
+				redactedCount: 0,
+				contentFingerprint: previewFingerprint,
+				generatedAtMs: 1_700_000_100_000,
+			})
+			.mockResolvedValueOnce({
+				ok: false,
+				draftOnly: true,
+				autoRunBlocked: true,
+				untrustedBanner: PLAYBOOK_UNTRUSTED_HEADER,
+				dryRun: false,
+				taskId: 'task-pass-ui',
+				sessionId: 'session-ui-1',
+				playbookId: null,
+				playbookName: 'Ship Phase 8 Exports',
+				targetFolder: null,
+				writtenFiles: [],
+				totalTasks: 0,
+				strippedMarkersCount: 0,
+				neutralizedCheckboxesCount: 0,
+				redactedCount: 0,
+				generatedAtMs: 1_700_000_105_000,
+				errorCode: 'CONTENT_CHANGED',
+				error: 'Playbook content changed since preview. Please preview again before saving.',
+			});
+
+		useCrewStore.setState({
+			tasks: [makePassingTask()],
+			selectedTaskId: 'task-pass-ui',
+			graph: makePassingGraph(),
+			sampleRunActive: false,
+			roster: [],
+			pushbacks: [],
+			meterSnapshot: null,
+			loading: false,
+			graphLoading: false,
+			error: null,
+			graphError: null,
+		});
+
+		render(
+			<LayerStackProvider>
+				<CrewStageView
+					theme={mockTheme}
+					colorBlindMode={false}
+					paused={false}
+					onOpenDossier={vi.fn()}
+				/>
+			</LayerStackProvider>
+		);
+
+		fireEvent.click(screen.getByTestId('crew-save-dag-playbook-btn'));
+		fireEvent.click(await screen.findByRole('button', { name: 'Preview Draft' }));
+		await waitFor(() => {
+			expect(screen.getByTestId('crew-draft-playbook-review')).toBeTruthy();
+		});
+
+		fireEvent.click(screen.getByTestId('crew-confirm-save-draft-playbook-btn'));
+		await waitFor(() => {
+			expect(exportMock).toHaveBeenCalledTimes(2);
+		});
+
+		expect(exportMock).toHaveBeenNthCalledWith(
+			2,
+			expect.objectContaining({
+				taskId: 'task-pass-ui',
+				dryRun: false,
+				expectedContentFingerprint: previewFingerprint,
+			})
+		);
+
+		// Stale preview clears on CONTENT_CHANGED so the user re-previews before saving again
+		await waitFor(() => {
+			expect(screen.queryByTestId('crew-draft-playbook-review')).toBeNull();
+		});
+	});
 });

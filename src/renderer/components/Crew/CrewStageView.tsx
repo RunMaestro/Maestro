@@ -162,6 +162,7 @@ export function CrewStageView({
 		sessionId: string | undefined;
 		sanitized: boolean;
 		playbookName: string;
+		contentFingerprint: string | undefined;
 	} | null>(null);
 	const playbookPreviewReqSeqRef = useRef(0);
 	const [showAllTasks, setShowAllTasks] = useState(false);
@@ -759,6 +760,9 @@ export function CrewStageView({
 												sessionId: matchingDraftPreview.sessionId,
 												dryRun: false,
 												sanitized: matchingDraftPreview.sanitized,
+												...(matchingDraftPreview.contentFingerprint
+													? { expectedContentFingerprint: matchingDraftPreview.contentFingerprint }
+													: {}),
 											});
 											if (playbookPreviewReqSeqRef.current !== saveSeq) return;
 											if (saved.ok) {
@@ -769,6 +773,9 @@ export function CrewStageView({
 												});
 												setDraftPlaybookPreviewState(null);
 											} else {
+												if (saved.errorCode === 'CONTENT_CHANGED') {
+													setDraftPlaybookPreviewState(null);
+												}
 												notifyToast({
 													type: 'error',
 													title: 'Playbook Export Rejected',
@@ -836,6 +843,7 @@ export function CrewStageView({
 											sessionId: targetSessionId,
 											sanitized: targetSanitized,
 											playbookName: chosenName || preview.playbookName,
+											contentFingerprint: preview.contentFingerprint,
 										});
 									} else {
 										notifyToast({

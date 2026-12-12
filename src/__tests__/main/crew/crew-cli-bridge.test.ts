@@ -823,4 +823,147 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 		expect(res.timedOut).toBe(true);
 		expect(elapsed).toBeLessThan(3_000);
 	});
+
+	it('persists pending audit rows durably and reconciles them from a brand-new CrewCliBridge without re-invoking CLI', async () => {
+		let execCalls = 0;
+		const execRunner: CrewCliExecRunner = async () => {
+			execCalls += 1;
+			return { exitCode: 0, stdout: '{"ok":true}', stderr: '', timedOut: false, notFound: false };
+		};
+
+		const appendSpy = vi.spyOn(cacheDb, 'appendDecisionJournal');
+		appendSpy.mockImplementationOnce(() => {
+			throw new Error('SQLITE_BUSY: database is locked');
+		});
+
+		const recoveryPath = path.join(tmpDir, 'crew-pending-audit.json');
+		const firstBridge = new CrewCliBridge({
+			cacheDb,
+			configDir,
+			crewBinaryPath: fakeCrewBin,
+			pendingAuditRecoveryPath: recoveryPath,
+			execRunner,
+			now: () => 1_700_000_900_000,
+		});
+
+		const first = await firstBridge.resolvePushback({
+			pushbackId: 'PB-DURABLE-1',
+			action: 'approve',
+			expectedStatus: 'open',
+			personaId: 'edgelord',
+			workspaceHash: 'ws-durable',
+		});
+
+		expect(first.ok).toBe(true);
+		expect(first.crewCliSynced).toBe(true);
+		expect(first.persistedTo).toBe('crew_cli');
+		expect(first.journalId).toBeNull();
+		expect(first.error).toMatch(/persisted for durable recovery/i);
+		expect(execCalls).toBe(1);
+		expect(fs.existsSync(recoveryPath)).toBe(true);
+		if (process.platform !== 'win32') {
+			const mode = fs.statSync(recoveryPath).mode & 0o777;
+			expect(mode).toBe(0o600);
+		}
+		expect(cacheDb.getLatestDecisionForPushback('PB-DURABLE-1', 'ws-durable')).toBeNull();
+		appendSpy.mockRestore();
+
+		// Simulate app restart / CrewService replacing CrewCliBridge with a brand-new instance
+		const replacementExec = vi.fn<CrewCliExecRunner>();
+		const secondBridge = new CrewCliBridge({
+			cacheDb,
+			configDir,
+			crewBinaryPath: fakeCrewBin,
+			pendingAuditRecoveryPath: recoveryPath,
+			execRunner: replacementExec,
+		});
+
+		const reconciled = secondBridge.reconcilePendingAuditJournal();
+		expect(reconciled).toEqual({ reconciled: 1, remaining: 0 });
+		expect(replacementExec).not.toHaveBeenCalled();
+		expect(execCalls).toBe(1);
+
+		const saved = cacheDb.getLatestDecisionForPushback('PB-DURABLE-1', 'ws-durable');
+		expect(saved).toMatchObject({
+			pushbackId: 'PB-DURABLE-1',
+			workspaceId: 'ws-durable',
+			action: 'approve',
+			persistedTo: 'crew_cli',
+			cliExitCode: 0,
+		});
+		expect(fs.existsSync(recoveryPath)).toBe(false);
+
+		// A subsequent retry on a third bridge must also fail with CONFLICT without calling CLI
+		const thirdBridge = new CrewCliBridge({
+			cacheDb,
+			configDir,
+			crewBinaryPath: fakeCrewBin,
+			pendingAuditRecoveryPath: recoveryPath,
+			execRunner: replacementExec,
+		});
+		const retry = await thirdBridge.resolvePushback({
+			pushbackId: 'PB-DURABLE-1',
+			action: 'approve',
+			expectedStatus: 'open',
+			personaId: 'edgelord',
+			workspaceHash: 'ws-durable',
+		});
+		expect(retry.ok).toBe(false);
+		expect(retry.errorCode).toBe('CONFLICT');
+		expect(replacementExec).not.toHaveBeenCalled();
+	});
+
+	it('explicitly reports durable recovery failure when recovery persistence path is unwritable', async () => {
+		let execCalls = 0;
+		const execRunner: CrewCliExecRunner = async () => {
+			execCalls += 1;
+			return { exitCode: 0, stdout: '{"ok":true}', stderr: '', timedOut: false, notFound: false };
+		};
+
+		const appendSpy = vi.spyOn(cacheDb, 'appendDecisionJournal');
+		appendSpy.mockImplementationOnce(() => {
+			throw new Error('SQLITE_BUSY: database is locked');
+		});
+
+		// Point recovery path at an existing directory so atomic file replacement fails deterministically
+		const unwritableRecoveryTarget = path.join(tmpDir, 'recovery-dir-blocker');
+		fs.mkdirSync(unwritableRecoveryTarget, { recursive: true });
+
+		const bridge = new CrewCliBridge({
+			cacheDb,
+			configDir,
+			crewBinaryPath: fakeCrewBin,
+			pendingAuditRecoveryPath: unwritableRecoveryTarget,
+			execRunner,
+		});
+
+		const receipt = await bridge.resolvePushback({
+			pushbackId: 'PB-DURABLE-FAIL',
+			action: 'approve',
+			expectedStatus: 'open',
+			personaId: 'edgelord',
+		});
+
+		expect(receipt.ok).toBe(true);
+		expect(receipt.crewCliSynced).toBe(true);
+		expect(receipt.journalId).toBeNull();
+		expect(receipt.error).toMatch(/local audit journal append failed/i);
+		expect(receipt.error).toMatch(/durable recovery persistence failed/i);
+		expect(execCalls).toBe(1);
+		appendSpy.mockRestore();
+
+		// Corrupt recovery file is ignored safely on construction
+		const corruptPath = path.join(tmpDir, 'corrupt-pending-audit.json');
+		fs.writeFileSync(corruptPath, '{not-valid-json', 'utf8');
+		expect(
+			() =>
+				new CrewCliBridge({
+					cacheDb,
+					configDir,
+					crewBinaryPath: fakeCrewBin,
+					pendingAuditRecoveryPath: corruptPath,
+					execRunner,
+				})
+		).not.toThrow();
+	});
 });

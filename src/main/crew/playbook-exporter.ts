@@ -19,7 +19,9 @@
  *   (`draftOnly: true, autoRunBlocked: true`, NEVER auto-running).
  */
 
+import * as crypto from 'crypto';
 import * as path from 'path';
+import { canonicalJson } from '../../shared/canonicalJson';
 import { PLAYBOOK_UNTRUSTED_HEADER } from '../../shared/crew/constants';
 import {
 	stripHtmlTagsLinear,
@@ -492,6 +494,31 @@ function renderWaveMarkdown(options: {
 	};
 }
 
+const PLAYBOOK_CONTENT_CHANGED_ERROR =
+	'Playbook content changed since preview. Please preview again before saving.';
+
+/**
+ * Compute a deterministic SHA-256 hex fingerprint over the exact playbook metadata
+ * and document bytes that are previewed and written to disk.
+ */
+function computePlaybookContentFingerprint(payload: {
+	playbookName: string;
+	sanitized: boolean;
+	prompt: string;
+	documents: ReadonlyArray<{ relativePath: string; markdownContent: string }>;
+}): string {
+	const canonical = canonicalJson({
+		playbookName: payload.playbookName,
+		sanitized: payload.sanitized,
+		prompt: payload.prompt,
+		documents: payload.documents.map((doc) => ({
+			relativePath: doc.relativePath,
+			markdownContent: doc.markdownContent,
+		})),
+	});
+	return crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
+}
+
 // ---------------------------------------------------------------------------
 // Main Exporter
 // ---------------------------------------------------------------------------
@@ -630,6 +657,11 @@ export function exportCrewDagAsPlaybook(
 		}
 	}
 
+	const expectedContentFingerprint =
+		typeof input.expectedContentFingerprint === 'string'
+			? input.expectedContentFingerprint.trim()
+			: '';
+
 	if (outputPath) {
 		const resolvedOut = path.resolve(outputPath);
 		const parentDir = path.dirname(resolvedOut);
@@ -641,6 +673,19 @@ export function exportCrewDagAsPlaybook(
 			);
 		}
 		const combinedMarkdown = renderedFiles.map((f) => f.previewMarkdown).join('\n---\n\n');
+		const contentFingerprint = computePlaybookContentFingerprint({
+			playbookName: safeDisplayName,
+			sanitized,
+			prompt: '',
+			documents: [{ relativePath: leafName, markdownContent: combinedMarkdown }],
+		});
+		if (
+			!dryRun &&
+			expectedContentFingerprint &&
+			contentFingerprint !== expectedContentFingerprint
+		) {
+			return makeFailure('CONTENT_CHANGED', PLAYBOOK_CONTENT_CHANGED_ERROR);
+		}
 		const check = resolveSafePlaybookPath(parentDir, [leafName], {
 			platform: input.platform,
 			validateLeafFilename: true,
@@ -682,8 +727,22 @@ export function exportCrewDagAsPlaybook(
 			strippedMarkersCount: totalStripped,
 			neutralizedCheckboxesCount: totalNeutralized,
 			redactedCount: totalRedacted,
+			contentFingerprint,
 			generatedAtMs: nowMs,
 		};
+	}
+
+	const contentFingerprint = computePlaybookContentFingerprint({
+		playbookName: safeDisplayName,
+		sanitized,
+		prompt: '',
+		documents: renderedFiles.map((f) => ({
+			relativePath: f.relativePath,
+			markdownContent: f.previewMarkdown,
+		})),
+	});
+	if (!dryRun && expectedContentFingerprint && contentFingerprint !== expectedContentFingerprint) {
+		return makeFailure('CONTENT_CHANGED', PLAYBOOK_CONTENT_CHANGED_ERROR);
 	}
 
 	if (!dryRun && !targetFolder) {
@@ -770,6 +829,7 @@ export function exportCrewDagAsPlaybook(
 		strippedMarkersCount: totalStripped,
 		neutralizedCheckboxesCount: totalNeutralized,
 		redactedCount: totalRedacted,
+		contentFingerprint,
 		generatedAtMs: nowMs,
 	};
 }

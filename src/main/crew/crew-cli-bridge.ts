@@ -20,6 +20,7 @@
  */
 
 import { spawn } from 'child_process';
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -52,7 +53,11 @@ import { createKeyedWriteQueue, type KeyedWriteQueue } from '../../shared/keyedW
 import type { CrewCacheDB, CrewDecisionJournalRow } from './crew-cache-db';
 import { redactCrewText } from './dlp-redactor';
 import { resolveCrewConfigDir } from './ingestors/crew-ledger-reader';
-import { sanitizeUntrustedText } from './path-safety';
+import {
+	assertPathContainedInRoot,
+	readBoundedJsonSync,
+	sanitizeUntrustedText,
+} from './path-safety';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -86,6 +91,12 @@ export interface CrewCliBridgeOptions {
 	configDir?: string;
 	/** Explicit non-symlink path to the `crew` binary (optional; auto-probed from PATH otherwise). */
 	crewBinaryPath?: string | null;
+	/**
+	 * Optional path for durable pending-audit recovery file surviving restarts/bridge replacement.
+	 * Defaults to `<dirname(cacheDb.path)>/crew-pending-audit.json` when `cacheDb` is file-backed.
+	 * Pass `null` to disable disk persistence (e.g. read-only mode or `:memory:` DB).
+	 */
+	pendingAuditRecoveryPath?: string | null;
 	/** Timeout cap in ms (clamped strictly to `<= 15_000`). */
 	timeoutMs?: number;
 	/** Optional lookup for live pushback metadata (severity, safeGateHardBlock, current status). */
@@ -466,6 +477,226 @@ function actionToPushbackStatus(action: CrewPushbackAction): CrewPushbackStatus 
 	return 'guidance_sent';
 }
 
+export const CREW_PENDING_AUDIT_FILENAME = 'crew-pending-audit.json';
+const MAX_PENDING_AUDIT_FILE_BYTES = 256 * 1024;
+
+interface PersistedPendingAuditFile {
+	version: 1;
+	entries: CrewDecisionJournalRow[];
+}
+
+function resolvePendingAuditRecoveryPath(
+	explicitPath: string | null | undefined,
+	cacheDb: CrewCacheDB
+): string | null {
+	if (explicitPath === null) {
+		return null;
+	}
+	if (typeof explicitPath === 'string') {
+		const trimmed = explicitPath.trim();
+		if (!trimmed || trimmed === ':memory:' || trimmed.startsWith('file::memory:')) {
+			return null;
+		}
+		return path.resolve(trimmed);
+	}
+	const maybeGetDbPath = (cacheDb as { getDbPath?: () => string }).getDbPath;
+	const rawDbPath =
+		typeof cacheDb.path === 'string'
+			? cacheDb.path
+			: typeof maybeGetDbPath === 'function'
+				? maybeGetDbPath.call(cacheDb)
+				: '';
+	const dbPath = typeof rawDbPath === 'string' ? rawDbPath.trim() : '';
+	if (!dbPath || dbPath === ':memory:' || dbPath.startsWith('file::memory:')) {
+		return null;
+	}
+	return path.join(path.dirname(path.resolve(dbPath)), CREW_PENDING_AUDIT_FILENAME);
+}
+
+function parsePersistedPendingAuditRow(raw: unknown): CrewDecisionJournalRow | null {
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+		return null;
+	}
+	const r = raw as Record<string, unknown>;
+	if (typeof r.id !== 'string' || r.id.trim().length === 0 || r.id.length > 128) {
+		return null;
+	}
+	if (typeof r.pushbackId !== 'string' || !isValidCrewPushbackId(r.pushbackId)) {
+		return null;
+	}
+	if (
+		typeof r.workspaceId !== 'string' ||
+		r.workspaceId.trim().length === 0 ||
+		r.workspaceId.length > 128
+	) {
+		return null;
+	}
+	if (typeof r.actor !== 'string' || r.actor.trim().length === 0 || r.actor.length > 64) {
+		return null;
+	}
+	if (!(CREW_PUSHBACK_ACTIONS as readonly string[]).includes(String(r.action))) {
+		return null;
+	}
+	if (
+		r.reasonRedacted !== null &&
+		(typeof r.reasonRedacted !== 'string' ||
+			r.reasonRedacted.length > MAX_PUSHBACK_REASON_CHARS * 2)
+	) {
+		return null;
+	}
+	if (
+		r.cliExitCode !== null &&
+		(typeof r.cliExitCode !== 'number' || !Number.isFinite(r.cliExitCode))
+	) {
+		return null;
+	}
+	if (r.persistedTo !== 'crew_cli' && r.persistedTo !== 'maestro_local_journal') {
+		return null;
+	}
+	if (typeof r.createdAtMs !== 'number' || !Number.isFinite(r.createdAtMs) || r.createdAtMs < 0) {
+		return null;
+	}
+
+	return {
+		id: r.id,
+		pushbackId: r.pushbackId,
+		workspaceId: r.workspaceId,
+		actor: r.actor,
+		action: r.action as CrewPushbackAction,
+		reasonRedacted: r.reasonRedacted as string | null,
+		cliExitCode: r.cliExitCode as number | null,
+		persistedTo: r.persistedTo,
+		createdAtMs: r.createdAtMs,
+	};
+}
+
+function writePendingAuditAtomicNoFollow(
+	targetPath: string,
+	payload: string,
+	platform: NodeJS.Platform
+): void {
+	const buf = Buffer.from(payload, 'utf8');
+	if (buf.length > MAX_PENDING_AUDIT_FILE_BYTES) {
+		throw new Error(
+			`Serialized pending audit recovery payload exceeds ${MAX_PENDING_AUDIT_FILE_BYTES} bytes`
+		);
+	}
+
+	const dir = path.dirname(targetPath);
+	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const realDir = fs.realpathSync(dir);
+
+	const targetContained = assertPathContainedInRoot(targetPath, dir, {
+		allowMissing: true,
+		platform,
+	});
+	if (!targetContained.ok) {
+		throw new Error(`Unsafe pending audit recovery path: ${targetContained.detail}`);
+	}
+
+	try {
+		const existingStat = fs.lstatSync(targetContained.realPath);
+		if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
+			throw new Error('Pending audit recovery target is a symlink or non-regular file');
+		}
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException | null)?.code;
+		if (code !== 'ENOENT') throw err;
+	}
+
+	const tmpName = `${path.basename(targetContained.realPath)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+	const tmpPath = path.join(realDir, tmpName);
+	const tmpContained = assertPathContainedInRoot(tmpPath, realDir, {
+		allowMissing: true,
+		platform,
+	});
+	if (!tmpContained.ok) {
+		throw new Error(`Unsafe pending audit temp path: ${tmpContained.detail}`);
+	}
+
+	let flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
+	if (typeof fs.constants.O_NOFOLLOW === 'number') {
+		flags |= fs.constants.O_NOFOLLOW;
+	}
+
+	let fd: number | null = null;
+	try {
+		fd = fs.openSync(tmpContained.realPath, flags, 0o600);
+		const fstat = fs.fstatSync(fd);
+		if (!fstat.isFile()) {
+			throw new Error('Pending audit temp descriptor is not a regular file');
+		}
+		let written = 0;
+		while (written < buf.length) {
+			const n = fs.writeSync(fd, buf, written, buf.length - written);
+			if (n <= 0) break;
+			written += n;
+		}
+		fs.fsyncSync(fd);
+		fs.closeSync(fd);
+		fd = null;
+
+		try {
+			const targetStat = fs.lstatSync(targetContained.realPath);
+			if (targetStat.isSymbolicLink() || !targetStat.isFile()) {
+				throw new Error('Pending audit recovery target became unsafe prior to rename');
+			}
+		} catch (err) {
+			const code = (err as NodeJS.ErrnoException | null)?.code;
+			if (code !== 'ENOENT') throw err;
+		}
+
+		fs.renameSync(tmpContained.realPath, targetContained.realPath);
+		if (platform !== 'win32' && process.platform !== 'win32') {
+			try {
+				fs.chmodSync(targetContained.realPath, 0o600);
+			} catch {
+				// Best-effort permission hardening
+			}
+		}
+	} catch (err) {
+		if (fd !== null) {
+			try {
+				fs.closeSync(fd);
+			} catch {
+				// Ignore close error
+			}
+		}
+		try {
+			fs.unlinkSync(tmpContained.realPath);
+		} catch {
+			// Best-effort temp cleanup
+		}
+		throw err;
+	}
+}
+
+function removePendingAuditFileNoFollow(targetPath: string, platform: NodeJS.Platform): void {
+	let targetStat: fs.Stats;
+	try {
+		targetStat = fs.lstatSync(targetPath);
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException | null)?.code;
+		if (code === 'ENOENT') {
+			return;
+		}
+		throw err;
+	}
+	if (targetStat.isSymbolicLink() || !targetStat.isFile()) {
+		throw new Error('Refusing to unlink unsafe pending audit recovery target');
+	}
+	const contained = assertPathContainedInRoot(targetPath, path.dirname(targetPath), { platform });
+	if (!contained.ok) {
+		throw new Error(`Unsafe pending audit recovery target: ${contained.detail}`);
+	}
+	try {
+		fs.unlinkSync(contained.realPath);
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException | null)?.code;
+		if (code !== 'ENOENT') throw err;
+	}
+}
+
 // ---------------------------------------------------------------------------
 // CrewCliBridge
 // ---------------------------------------------------------------------------
@@ -481,6 +712,7 @@ export class CrewCliBridge {
 	private readonly writeQueue: KeyedWriteQueue;
 	private readonly platform: NodeJS.Platform;
 	private readonly baseEnv: NodeJS.ProcessEnv;
+	private readonly pendingAuditRecoveryPath: string | null;
 	/**
 	 * Tracks external `crew` CLI resolutions whose local audit journal write failed, so retries
 	 * reconcile the audit row instead of dispatching a duplicate external mutation.
@@ -503,6 +735,11 @@ export class CrewCliBridge {
 		this.writeQueue = options.writeQueue ?? createKeyedWriteQueue();
 		this.platform = options.platform ?? process.platform;
 		this.baseEnv = options.baseEnv ?? process.env;
+		this.pendingAuditRecoveryPath = resolvePendingAuditRecoveryPath(
+			options.pendingAuditRecoveryPath,
+			options.cacheDb
+		);
+		this.loadPendingAuditJournal();
 	}
 
 	/** Canonical lock key for `createKeyedWriteQueue`. */
@@ -510,10 +747,76 @@ export class CrewCliBridge {
 		return canonicalizeConfigDirKey(this.configDir);
 	}
 
+	/** Path of the durable pending audit recovery file (or null when disabled / in-memory). */
+	getPendingAuditRecoveryPath(): string | null {
+		return this.pendingAuditRecoveryPath;
+	}
+
+	/**
+	 * Load any durably persisted pending audit rows from disk into memory without throwing
+	 * on missing, corrupt, or unsafe files.
+	 */
+	private loadPendingAuditJournal(): void {
+		if (!this.pendingAuditRecoveryPath) {
+			return;
+		}
+		const result = readBoundedJsonSync<unknown>(this.pendingAuditRecoveryPath, {
+			allowedRoot: path.dirname(this.pendingAuditRecoveryPath),
+			maxBytes: MAX_PENDING_AUDIT_FILE_BYTES,
+			platform: this.platform,
+		});
+		if (!result.ok) {
+			return;
+		}
+		const rawEntries = Array.isArray(result.value)
+			? result.value
+			: result.value &&
+				  typeof result.value === 'object' &&
+				  Array.isArray((result.value as { entries?: unknown }).entries)
+				? (result.value as { entries: unknown[] }).entries
+				: [];
+		for (const item of rawEntries) {
+			const parsed = parsePersistedPendingAuditRow(item);
+			if (parsed && !this.pendingAuditByPushback.has(parsed.pushbackId)) {
+				this.pendingAuditByPushback.set(parsed.pushbackId, parsed);
+			}
+		}
+	}
+
+	/**
+	 * Atomically persist (or remove when empty) the pending audit recovery file with `0o600`
+	 * permissions and symlink refusal.
+	 */
+	private persistPendingAuditJournal(): void {
+		if (!this.pendingAuditRecoveryPath) {
+			return;
+		}
+		if (this.pendingAuditByPushback.size === 0) {
+			removePendingAuditFileNoFollow(this.pendingAuditRecoveryPath, this.platform);
+			return;
+		}
+		const doc: PersistedPendingAuditFile = {
+			version: 1,
+			entries: Array.from(this.pendingAuditByPushback.values()),
+		};
+		writePendingAuditAtomicNoFollow(
+			this.pendingAuditRecoveryPath,
+			JSON.stringify(doc, null, 2),
+			this.platform
+		);
+	}
+
 	/**
 	 * Attempt to flush any pending local audit journal rows recorded after external CLI success.
 	 */
 	reconcilePendingAuditJournal(): { reconciled: number; remaining: number } {
+		this.loadPendingAuditJournal();
+		if (this.pendingAuditByPushback.size === 0) {
+			return { reconciled: 0, remaining: 0 };
+		}
+		if (typeof this.cacheDb.isOpen === 'function' && !this.cacheDb.isOpen()) {
+			return { reconciled: 0, remaining: this.pendingAuditByPushback.size };
+		}
 		let reconciled = 0;
 		for (const [pushbackId, row] of Array.from(this.pendingAuditByPushback.entries())) {
 			try {
@@ -524,6 +827,13 @@ export class CrewCliBridge {
 				reconciled += 1;
 			} catch {
 				// Leave pending for next reconciliation attempt
+			}
+		}
+		if (reconciled > 0) {
+			try {
+				this.persistPendingAuditJournal();
+			} catch {
+				// Journal rows are already safely persisted in SQLite; retry recovery cleanup next time
 			}
 		}
 		return { reconciled, remaining: this.pendingAuditByPushback.size };
@@ -681,10 +991,13 @@ export class CrewCliBridge {
 		return this.writeQueue.enqueue(this.getLockKey(), async () => {
 			const resolvedAtMs = this.now();
 
-			// First reconcile any previously succeeded external mutation whose local audit write failed.
+			// First reload durable recovery entries and reconcile any previously succeeded external
+			// mutation whose local audit write failed before dispatching any new CLI mutation.
+			this.loadPendingAuditJournal();
 			const pendingAudit = this.pendingAuditByPushback.get(request.pushbackId);
 			if (pendingAudit) {
 				let flushedNow = false;
+				let recoveryCleanupFailed = false;
 				try {
 					if (
 						!this.cacheDb.getLatestDecisionForPushback(request.pushbackId, pendingAudit.workspaceId)
@@ -693,6 +1006,11 @@ export class CrewCliBridge {
 					}
 					this.pendingAuditByPushback.delete(request.pushbackId);
 					flushedNow = true;
+					try {
+						this.persistPendingAuditJournal();
+					} catch {
+						recoveryCleanupFailed = true;
+					}
 				} catch {
 					flushedNow = false;
 				}
@@ -703,9 +1021,14 @@ export class CrewCliBridge {
 					resolvedAtMs,
 					'CONFLICT',
 					flushedNow
-						? `Pushback "${request.pushbackId}" was already resolved via crew CLI and has been reconciled to the local audit journal.`
+						? recoveryCleanupFailed
+							? `Pushback "${request.pushbackId}" was already resolved via crew CLI and reconciled to the local audit journal, but updating the durable recovery file failed.`
+							: `Pushback "${request.pushbackId}" was already resolved via crew CLI and has been reconciled to the local audit journal.`
 						: `Pushback "${request.pushbackId}" already succeeded in crew CLI; local audit journal reconciliation is still pending.`
 				);
+			}
+			if (this.pendingAuditByPushback.size > 0) {
+				this.reconcilePendingAuditJournal();
 			}
 
 			// Optimistic concurrency check & authoritative SafeGate policy recheck INSIDE the write queue.
@@ -899,7 +1222,25 @@ export class CrewCliBridge {
 				if (crewCliSynced) {
 					this.pendingAuditByPushback.set(request.pushbackId, journalRow);
 					journalId = null;
-					auditWarning = `External crew CLI succeeded, but local audit journal append failed (${errMsg}). Pending audit reconciliation recorded.`;
+					if (this.pendingAuditRecoveryPath) {
+						try {
+							this.persistPendingAuditJournal();
+							auditWarning = `External crew CLI succeeded, but local audit journal append failed (${errMsg}). Pending audit reconciliation persisted for durable recovery.`;
+						} catch (persistErr) {
+							const persistErrMsg = redactCrewText(
+								sanitizeUntrustedText(
+									persistErr instanceof Error ? persistErr.message : String(persistErr),
+									{
+										preserveNewlines: false,
+										maxChars: 160,
+									}
+								)
+							).text;
+							auditWarning = `External crew CLI succeeded, but local audit journal append failed (${errMsg}) and durable recovery persistence failed (${persistErrMsg}). Pending audit row is kept in memory only and may be lost on restart.`;
+						}
+					} else {
+						auditWarning = `External crew CLI succeeded, but local audit journal append failed (${errMsg}). Pending audit reconciliation recorded in memory only.`;
+					}
 				} else {
 					return this.errorReceipt(
 						request.pushbackId,

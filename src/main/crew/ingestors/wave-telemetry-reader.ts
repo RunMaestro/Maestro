@@ -65,6 +65,7 @@ const MAX_WAVE_SLUG_CHARS = 128;
 const MAX_WAVE_ID_CHARS = 64;
 const MAX_WAVE_VERDICT_CHARS = 32;
 const MAX_WAVE_TELEMETRY_TOTAL_BYTES = 512 * 1024;
+const EPOCH_SECONDS_CUTOFF = 100_000_000_000;
 
 function toFiniteNumber(value: unknown, fallback = 0): number {
 	if (typeof value === 'number') return Number.isFinite(value) ? value : fallback;
@@ -101,13 +102,61 @@ function sqlBoundedTimestamp(col: string): string {
 	return `CASE WHEN typeof(${col}) IN ('integer', 'real') THEN ${col} WHEN typeof(${col}) = 'text' AND length(${col}) <= 64 THEN SUBSTR(${col}, 1, 64) ELSE 0 END AS ${col}`;
 }
 
+/**
+ * Normalize a `recorded_at` column holding mixed numeric epoch-ms, epoch-s, numeric text,
+ * or ISO-8601 text (including fractional seconds and timezone offsets) into a single
+ * chronological epoch-ms numeric expression for `WHERE` and `ORDER BY ... DESC LIMIT ?`.
+ */
+function sqlNormalizedTimestampMs(col: string): string {
+	return `(CASE
+		WHEN typeof(${col}) IN ('integer', 'real') THEN
+			CASE
+				WHEN ${col} <= 0 THEN 0.0
+				WHEN ${col} < ${EPOCH_SECONDS_CUTOFF} THEN CAST(${col} AS REAL) * 1000.0
+				ELSE CAST(${col} AS REAL)
+			END
+		WHEN typeof(${col}) = 'text' AND length(${col}) <= 64 THEN
+			CASE
+				WHEN length(trim(${col})) > 0
+					AND trim(${col}) != '.'
+					AND trim(${col}) NOT GLOB '*[^0-9.]*'
+					AND (length(trim(${col})) - length(replace(trim(${col}), '.', ''))) <= 1
+				THEN
+					CASE
+						WHEN CAST(trim(${col}) AS REAL) <= 0 THEN 0.0
+						WHEN CAST(trim(${col}) AS REAL) < ${EPOCH_SECONDS_CUTOFF} THEN CAST(trim(${col}) AS REAL) * 1000.0
+						ELSE CAST(trim(${col}) AS REAL)
+					END
+				ELSE
+					CASE
+						WHEN julianday(trim(${col})) IS NOT NULL
+							AND ROUND((julianday(trim(${col})) - 2440587.5) * 86400000.0) > 0
+						THEN ROUND((julianday(trim(${col})) - 2440587.5) * 86400000.0)
+						ELSE 0.0
+					END
+			END
+		ELSE 0.0
+	END)`;
+}
+
+function normalizeEpochNumberToMs(n: number): number {
+	if (!Number.isFinite(n) || n <= 0) return 0;
+	return n < EPOCH_SECONDS_CUTOFF ? n * 1000 : n;
+}
+
 function parseRecordedAtMs(value: unknown): number {
-	if (typeof value === 'number' && Number.isFinite(value)) return value;
+	if (typeof value === 'number' && Number.isFinite(value)) {
+		return normalizeEpochNumberToMs(value);
+	}
 	if (typeof value === 'string') {
-		const n = Number(value);
-		if (Number.isFinite(n)) return n;
-		const parsed = Date.parse(value);
-		if (Number.isFinite(parsed)) return parsed;
+		const trimmed = value.trim();
+		if (trimmed.length === 0) return 0;
+		const n = Number(trimmed);
+		if (Number.isFinite(n)) {
+			return normalizeEpochNumberToMs(n);
+		}
+		const parsed = Date.parse(trimmed);
+		if (Number.isFinite(parsed) && parsed > 0) return parsed;
 	}
 	return 0;
 }
@@ -173,6 +222,8 @@ export function readWorkspaceWaveTelemetry(
 			)
 		);
 
+		const hasRecordedAt = cols.has('recorded_at');
+		const normalizedTsExpr = hasRecordedAt ? sqlNormalizedTimestampMs('recorded_at') : null;
 		const whereParts: string[] = [];
 		const params: unknown[] = [];
 		if (options.flashmobSlug) {
@@ -182,6 +233,17 @@ export function readWorkspaceWaveTelemetry(
 			whereParts.push('flashmob_slug = ?');
 			params.push(options.flashmobSlug);
 		}
+		if (
+			typeof options.sinceMs === 'number' &&
+			Number.isFinite(options.sinceMs) &&
+			options.sinceMs > 0
+		) {
+			if (!normalizedTsExpr) {
+				return { status: 'ok', events: [] };
+			}
+			whereParts.push(`${normalizedTsExpr} >= ?`);
+			params.push(options.sinceMs);
+		}
 		const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
 		const limit = Math.max(
 			1,
@@ -190,7 +252,7 @@ export function readWorkspaceWaveTelemetry(
 		params.push(limit);
 
 		const sql = `SELECT
-			${cols.has('recorded_at') ? sqlBoundedTimestamp('recorded_at') : '0 AS recorded_at'},
+			${hasRecordedAt ? sqlBoundedTimestamp('recorded_at') : '0 AS recorded_at'},
 			${cols.has('flashmob_slug') ? sqlBoundedText('flashmob_slug', MAX_WAVE_SLUG_CHARS, "''") : "'' AS flashmob_slug"},
 			${cols.has('flashmob_slug') ? sqlOversizedFlag('flashmob_slug', MAX_WAVE_SLUG_CHARS, 'oversized_slug') : '0 AS oversized_slug'},
 			${cols.has('wave_number') ? sqlBoundedNumber('wave_number', '1') : '1 AS wave_number'},
@@ -213,7 +275,7 @@ export function readWorkspaceWaveTelemetry(
 			${cols.has('files_owned_count') ? sqlBoundedNumber('files_owned_count', '0') : '0 AS files_owned_count'}
 		FROM wave_events
 		${whereSql}
-		ORDER BY ${cols.has('recorded_at') ? 'recorded_at DESC' : 'rowid DESC'}
+		ORDER BY ${normalizedTsExpr ? `${normalizedTsExpr} DESC, rowid DESC` : 'rowid DESC'}
 		LIMIT ?`;
 
 		const stmt = db.prepare(sql);

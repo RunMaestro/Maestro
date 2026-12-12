@@ -1366,6 +1366,7 @@ export type CrewPlaybookExportErrorCode =
 	| 'TASK_NOT_FOUND'
 	| 'TASK_NOT_PASSING'
 	| 'POLICY_DENIED'
+	| 'CONTENT_CHANGED'
 	| 'IO_ERROR';
 
 export interface CrewPlaybookExportRequest {
@@ -1376,6 +1377,8 @@ export interface CrewPlaybookExportRequest {
 	outputPath?: string;
 	dryRun?: boolean;
 	sanitized?: boolean;
+	/** Optional SHA-256 hex fingerprint from a prior dryRun preview; save aborts if content changed. */
+	expectedContentFingerprint?: string;
 }
 
 export interface CrewPlaybookExportFile {
@@ -1404,6 +1407,8 @@ export interface CrewPlaybookExportReceipt {
 	strippedMarkersCount: number;
 	neutralizedCheckboxesCount: number;
 	redactedCount: number;
+	/** Deterministic SHA-256 hex fingerprint of the previewed/saved playbook metadata and documents. */
+	contentFingerprint?: string;
 	generatedAtMs: number;
 	errorCode?: CrewPlaybookExportErrorCode;
 	error?: string;
