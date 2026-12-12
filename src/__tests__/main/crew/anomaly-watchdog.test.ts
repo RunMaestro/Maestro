@@ -386,4 +386,89 @@ describe('CP-07-02: CrewAnomalyWatchdog & Live [crew-meter]', () => {
 		});
 		expect(parseCrewMeterLine('[crew-meter tokens=-500 cost=NaN]')).toBeNull();
 	});
+
+	it('triggers active-slice stall alert without waiting for another turn and cancels when slice progresses or ends', async () => {
+		let fakeNow = NOW_MS;
+		const emittedAlerts: string[] = [];
+		const watchdog = new CrewAnomalyWatchdog({
+			cacheDb,
+			now: () => fakeNow,
+			stallThresholdMs: 25,
+			onAlert: (alert) => {
+				emittedAlerts.push(alert.runOrSliceKey);
+			},
+		});
+
+		try {
+			// Slice A starts at 0 VV with no explicit stallDurationMs and goes silent past threshold
+			const initialA = watchdog.evaluateTurn({
+				runOrSliceKey: 'slice-silent-a',
+				personaId: 'hipster',
+				workspaceId: 'ws-stall',
+				turnIndexInRun: 1,
+				observedTurnBillable: 5_000,
+				verifiedValueVv: 0,
+				runTurns: [{ billableTokens: 5_000, costUsd: 0.05, timestampMs: fakeNow }],
+				baselineSamples: [],
+				nowMs: fakeNow,
+			});
+			expect(initialA.alert).toBeNull();
+
+			// Slice B starts at 0 VV but progresses with VV > 0 before threshold, cancelling its stall timer
+			watchdog.evaluateTurn({
+				runOrSliceKey: 'slice-progress-b',
+				personaId: 'rainmaker',
+				workspaceId: 'ws-stall',
+				turnIndexInRun: 1,
+				observedTurnBillable: 4_000,
+				verifiedValueVv: 0,
+				runTurns: [{ billableTokens: 4_000, costUsd: 0.04, timestampMs: fakeNow }],
+				baselineSamples: [],
+				nowMs: fakeNow,
+			});
+			watchdog.evaluateTurn({
+				runOrSliceKey: 'slice-progress-b',
+				personaId: 'rainmaker',
+				workspaceId: 'ws-stall',
+				turnIndexInRun: 2,
+				observedTurnBillable: 4_000,
+				verifiedValueVv: 2.5,
+				runTurns: [{ billableTokens: 4_000, costUsd: 0.04, timestampMs: fakeNow }],
+				baselineSamples: [],
+				nowMs: fakeNow,
+			});
+
+			// Slice C starts at 0 VV then ends via cancelSlice()
+			watchdog.evaluateTurn({
+				runOrSliceKey: 'sess-c:tab-1:edgelord',
+				personaId: 'edgelord',
+				workspaceId: 'ws-stall',
+				turnIndexInRun: 1,
+				observedTurnBillable: 4_000,
+				verifiedValueVv: 0,
+				runTurns: [{ billableTokens: 4_000, costUsd: 0.04, timestampMs: fakeNow }],
+				baselineSamples: [],
+				nowMs: fakeNow,
+			});
+			expect(
+				watchdog.cancelSlice({
+					workspaceId: 'ws-stall',
+					personaId: 'edgelord',
+					runOrSliceKeyPrefix: 'sess-c:tab-1:',
+				})
+			).toBe(1);
+
+			// Advance clock past threshold and wait for unref'd timer to fire without any new turn
+			fakeNow += 50;
+			await new Promise((resolve) => setTimeout(resolve, 60));
+
+			expect(emittedAlerts).toEqual(['slice-silent-a']);
+			const alerts = watchdog.getAlerts({ workspaceId: 'ws-stall' });
+			expect(alerts).toHaveLength(1);
+			expect(alerts[0].runOrSliceKey).toBe('slice-silent-a');
+			expect(alerts[0].triggeredRules).toContain('inv_llm_07_slice_stall');
+		} finally {
+			watchdog.dispose();
+		}
+	});
 });

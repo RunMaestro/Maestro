@@ -1490,6 +1490,207 @@ describe('Crew Telemetry Unifier (3-tier + intra-Tier-C dedup & INV-14)', () => 
 		expect(result.byPersona.storyteller.auditedMetrics.retryTokenWastePct).toBe(100);
 	});
 
+	it('requires counted Tier A stats for session coverage, binds board awards per slice once, omits unscoped unattributed in scoped views, and splits tokens by tier', () => {
+		const fixedNowMs = 1_700_000_100_000;
+
+		// 1. A ledger run naming a Maestro session with NO counted personaRunStats must NOT suppress Tier C
+		const uncoveredLedger: CrewLedgerSnapshot = makeEmptyLedger({
+			efforts: [
+				{
+					effortId: 'eff-uncovered',
+					title: 'Uncovered Run Effort',
+					status: 'active',
+					workspaceHash: 'ws-a',
+					workspaceHashResolved: true,
+					workspaceLabel: 'repo-a',
+					teamId: null,
+					enclaveId: null,
+					createdAtMs: fixedNowMs - 10_000,
+					updatedAtMs: fixedNowMs - 1_000,
+				},
+			],
+			runs: [
+				{
+					runId: 'run-empty-stats',
+					effortId: 'eff-uncovered',
+					personaId: 'neckbeard',
+					workflowMode: 'standard',
+					harnessType: 'claude',
+					harnessSessionRef: 'sess-tier-c-live',
+					sliceId: null,
+					startedAtMs: fixedNowMs - 5_000,
+					endedAtMs: fixedNowMs - 4_000,
+				},
+			],
+			personaRunStats: [],
+		});
+
+		const result = unifyCrewTelemetry({
+			ledger: uncoveredLedger,
+			workspaces: [
+				{
+					workspaceHash: 'ws-a',
+					workspaceLabel: 'repo-a',
+					boards: [
+						{
+							slug: 'award-mob',
+							hasValidHeader: true,
+							roster: [
+								{ handle: 'neckbeard-s1', role: 'build', kind: 'worker' },
+								{ handle: 'neckbeard-s2', role: 'build', kind: 'worker' },
+								{ handle: 'edgelord-v', role: 'verify', kind: 'verifier' },
+							],
+							briefs: {},
+							posts: [
+								{
+									postNumber: 1,
+									from: 'edgelord-v',
+									to: 'neckbeard-s1',
+									body: 'APPROVED vv=6.0 signed_by=rainmaker',
+									wireTags: [],
+									verdict: 'pass',
+									explicitVvAward: { vv: 6.0, acceptedBy: 'rainmaker' },
+									rawHtmlStrippedCount: 0,
+									externalImagesBlockedCount: 0,
+								},
+							],
+							reviewRoundsByWorker: { 'neckbeard-s1': 1 },
+							auditGates: {
+								disjointOwnership: 'pass',
+								verified1to4: 'pass',
+								idempotentBoard: 'pass',
+							},
+							truncated: false,
+							liveTailOnly: false,
+							boardParseWarning: null,
+							rawHtmlStrippedCount: 0,
+							externalImagesBlockedCount: 0,
+							plan: null,
+						},
+					],
+					waveTelemetry: [
+						{
+							recordedAtMs: fixedNowMs - 3_000,
+							flashmobSlug: 'award-mob',
+							waveNumber: 1,
+							sliceId: 'neckbeard-s1',
+							personaId: 'neckbeard',
+							lane: 'build',
+							checkerHandle: 'edgelord-v',
+							workerModelFamily: 'claude',
+							checkerModelFamily: 'openai',
+							latencyMs: 500,
+							retryCount: 0,
+							checkerVerdict: 'pass',
+							tokensInput: 1000,
+							tokensOutput: 200,
+							tokensCacheRead: 0,
+							estimatedCostUsd: 0.05,
+							filesOwnedCount: 1,
+						},
+						// Second clean wave row for the same slice must NOT count the same board award twice
+						{
+							recordedAtMs: fixedNowMs - 2_500,
+							flashmobSlug: 'award-mob',
+							waveNumber: 2,
+							sliceId: 'neckbeard-s1',
+							personaId: 'neckbeard',
+							lane: 'build',
+							checkerHandle: 'edgelord-v',
+							workerModelFamily: 'claude',
+							checkerModelFamily: 'openai',
+							latencyMs: 400,
+							retryCount: 0,
+							checkerVerdict: 'pass',
+							tokensInput: 300,
+							tokensOutput: 100,
+							tokensCacheRead: 0,
+							estimatedCostUsd: 0.02,
+							filesOwnedCount: 1,
+						},
+						// Distinct slice by the same persona without its own award gets 0.0 VV
+						{
+							recordedAtMs: fixedNowMs - 2_000,
+							flashmobSlug: 'award-mob',
+							waveNumber: 1,
+							sliceId: 'neckbeard-s2',
+							personaId: 'neckbeard',
+							lane: 'build',
+							checkerHandle: 'edgelord-v',
+							workerModelFamily: 'claude',
+							checkerModelFamily: 'openai',
+							latencyMs: 500,
+							retryCount: 0,
+							checkerVerdict: 'pass',
+							tokensInput: 500,
+							tokensOutput: 100,
+							tokensCacheRead: 0,
+							estimatedCostUsd: 0.03,
+							filesOwnedCount: 1,
+						},
+					],
+				},
+			],
+			maestroStats: makeEmptyMaestroStats({
+				attributedTurns: [
+					{
+						maestroTurnKey: 'maestro::sess-tier-c-live::t1',
+						queryEventId: 't1',
+						sessionId: 'sess-tier-c-live',
+						tabId: 'tab-1',
+						workspaceHash: 'ws-a',
+						workspaceLabel: 'repo-a',
+						agentType: 'claude',
+						source: 'user',
+						personaId: 'hipster',
+						attributionId: 'attr-1',
+						attributionSource: 'wire_envelope',
+						sourceTier: 'C',
+						vvLabel: 'Unverified / Pending Gate',
+						verifiedValueVv: 0,
+						gatePassed: false,
+						acceptedBy: null,
+						startTimeMs: fixedNowMs - 1_000,
+						durationMs: 500,
+						tokensInput: 700,
+						tokensOutput: 300,
+						tokensCacheRead: 0,
+						tokensCacheWrite: 0,
+						costUsd: 0.04,
+						isPriced: true,
+					},
+				],
+				unattributed: {
+					...makeEmptyMaestroStats().unattributed,
+					turnsCount: 5,
+					totalTokens: 99_000,
+					totalCostUsd: 4.5,
+				},
+			}),
+			workspaceHash: 'ws-a',
+			workspaceScope: 'current',
+			nowMs: fixedNowMs,
+		});
+
+		// Tier C turn was NOT suppressed by the stat-less Tier A run
+		expect(result.byPersona.hipster?.auditedMetrics.grossTokens).toBe(1000);
+		expect(result.reconciliation.suppressedDuplicateTokens).toBe(0);
+
+		// Signed board award (6.0 VV) counted ONCE for neckbeard-s1 only (NOT 12.0 or 18.0)
+		expect(result.byPersona.neckbeard?.auditedMetrics.totalAuditedVv).toBe(6);
+		expect(result.reconciliation.totalAuditedVv).toBe(6);
+
+		// Unscoped unattributed aggregate is NOT leaked into workspace-scoped reconciliation
+		expect(result.reconciliation.unattributedTokens).toBe(0);
+		expect(result.reconciliation.unattributedCostUsd).toBe(0);
+
+		// Per-tier tokens accurately reflect Tier A = 0, Tier B = 2200, Tier C = 1000
+		expect(result.reconciliation.tierATokens).toBe(0);
+		expect(result.reconciliation.tierBTokens).toBe(2200);
+		expect(result.reconciliation.tierCTokens).toBe(1000);
+		expect(result.reconciliation.totalReconciledTokens).toBe(3200);
+	});
+
 	it('remains 100% Electron-free and dash-clean', () => {
 		const source = readFileSync(resolve('src/main/crew/unifier.ts'), 'utf8');
 		expect(source).not.toMatch(/\bfrom\s+['"]electron['"]/);

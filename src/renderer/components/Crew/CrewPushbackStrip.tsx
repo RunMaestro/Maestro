@@ -48,6 +48,7 @@ export interface CrewPushbackStripProps {
 		expectedStatus: 'open';
 		personaId?: string;
 		safeGateHardBlock?: boolean;
+		workspaceHash?: string;
 	}) => Promise<CrewPushbackReceipt | null>;
 	onJumpToNode?: (personaId: string) => void;
 	onOpenSetup?: () => void;
@@ -128,6 +129,7 @@ export function CrewPushbackStrip({
 			expectedStatus: 'open',
 			personaId: currentCard.personaId,
 			safeGateHardBlock: currentCard.safeGateHardBlock,
+			workspaceHash: currentCard.workspaceHash ?? undefined,
 		});
 		if (activeCardIdRef.current !== targetId || formInstanceRef.current !== instanceId) {
 			return;
@@ -161,6 +163,7 @@ export function CrewPushbackStrip({
 			expectedStatus: 'open',
 			personaId: currentCard.personaId,
 			safeGateHardBlock: currentCard.safeGateHardBlock,
+			workspaceHash: currentCard.workspaceHash ?? undefined,
 		});
 		if (activeCardIdRef.current !== targetId || formInstanceRef.current !== instanceId) {
 			return;

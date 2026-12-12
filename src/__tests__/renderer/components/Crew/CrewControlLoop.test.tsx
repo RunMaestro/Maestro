@@ -978,4 +978,122 @@ describe('CP-07-04: Phase 6 Control Loop & Watchdog UI', () => {
 			'Card B rationale'
 		);
 	});
+
+	it('includes card workspaceHash in CrewPushbackStrip onResolve calls and guards CrewPostureControls against mismatched workspace posture', async () => {
+		const onResolve = vi.fn(async () => ({
+			ok: true,
+			journalId: 'j-1',
+			pushbackId: 'PB-WS-1',
+			action: 'approve' as const,
+			status: 'approved' as const,
+			persistedTo: 'crew_cli' as const,
+			crewCliSynced: true,
+			cliExitCode: 0,
+			reasonRedacted: null,
+			actor: 'human-desktop',
+			resolvedAtMs: 1_750_000_000_000,
+			item: null,
+		}));
+
+		const pbWithWs = makePushback({
+			pushbackId: 'PB-WS-1',
+			workspaceHash: 'ws-card-999',
+			safeGateHardBlock: false,
+		});
+		const strip = render(
+			<CrewPushbackStrip
+				theme={mockTheme}
+				colorBlindMode={false}
+				pushbacks={[pbWithWs]}
+				resolvingPushbackId={null}
+				onResolve={onResolve}
+			/>
+		);
+
+		fireEvent.click(screen.getByTestId('crew-pushback-approve-btn'));
+		await waitFor(() =>
+			expect(onResolve).toHaveBeenCalledWith(
+				expect.objectContaining({
+					pushbackId: 'PB-WS-1',
+					action: 'approve',
+					workspaceHash: 'ws-card-999',
+				})
+			)
+		);
+
+		fireEvent.click(screen.getByTestId('crew-pushback-override-toggle'));
+		fireEvent.change(screen.getByTestId('crew-pushback-override-input'), {
+			target: { value: 'Explicit override scoped to ws-card-999' },
+		});
+		fireEvent.click(screen.getByTestId('crew-pushback-override-confirm'));
+		await waitFor(() =>
+			expect(onResolve).toHaveBeenCalledWith(
+				expect.objectContaining({
+					pushbackId: 'PB-WS-1',
+					action: 'override',
+					workspaceHash: 'ws-card-999',
+				})
+			)
+		);
+		strip.unmount();
+
+		// CrewPostureControls must NOT display or edit workspace A posture while workspace B is active
+		const postureA: CrewPostureConfig = {
+			workspaceId: 'ws-a',
+			rigor: 'full',
+			autonomy: 'critical-only',
+			personaRigorOverrides: {},
+			persistenceTarget: 'maestro-cache',
+			source: 'override',
+			updatedAtMs: 1_750_000_000_000,
+			updatedBy: 'human',
+		};
+		const onUpdatePosture = vi.fn(async () => null);
+		const onRetry = vi.fn(async () => null);
+
+		act(() => {
+			useCrewStore.setState({ workspaceHash: 'ws-b', postureLoading: false });
+		});
+
+		const postureView = render(
+			<CrewPostureControls
+				theme={mockTheme}
+				colorBlindMode={false}
+				posture={postureA}
+				error="Failed to read workspace B posture"
+				variant="panel"
+				onUpdatePosture={onUpdatePosture}
+				onRetry={onRetry}
+			/>
+		);
+
+		expect(screen.queryByTestId('crew-settings-rigor-control')).toBeNull();
+		expect(screen.getByTestId('crew-posture-loading-state')).toBeTruthy();
+		fireEvent.click(screen.getByTestId('crew-posture-retry-btn'));
+		expect(onRetry).toHaveBeenCalledTimes(1);
+		expect(onUpdatePosture).not.toHaveBeenCalled();
+		postureView.unmount();
+
+		// Verify PromptComposerModal and InputArea scope/invalidation wiring
+		const inputAreaSource = fs.readFileSync(
+			path.resolve(process.cwd(), 'src/renderer/components/InputArea/InputArea.tsx'),
+			'utf8'
+		);
+		expect(inputAreaSource).not.toContain(
+			'if (crewEnabled && useCrewStore.getState().activeDraft)'
+		);
+		const promptComposerSource = fs.readFileSync(
+			path.resolve(process.cwd(), 'src/renderer/components/PromptComposerModal.tsx'),
+			'utf8'
+		);
+		expect(promptComposerSource).toContain('workspaceHash: composerWorkspaceHash');
+		expect(promptComposerSource).toContain('workspaceScopeKey: composerWorkspaceScopeKey');
+
+		const batchSource = fs.readFileSync(
+			path.resolve(process.cwd(), 'src/renderer/components/BatchRunnerModal.tsx'),
+			'utf8'
+		);
+		expect(batchSource).toContain("worktreeTarget.mode === 'create-new'");
+		expect(batchSource).not.toContain('batchTargetHostHash');
+	});
 });

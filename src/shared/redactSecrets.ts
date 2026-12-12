@@ -124,14 +124,25 @@ function isCardNumber(match: string): boolean {
 	return passesLuhn(digits);
 }
 
-function isUriAuthorityTerminator(code: number): boolean {
+function isUriSchemeChar(code: number): boolean {
+	return (
+		(code >= 0x61 && code <= 0x7a) || // a-z
+		(code >= 0x41 && code <= 0x5a) || // A-Z
+		(code >= 0x30 && code <= 0x39) || // 0-9
+		code === 0x2b || // +
+		code === 0x2d || // -
+		code === 0x2e // .
+	);
+}
+
+function isUriAuthorityTerminator(code: number, stopAtSingleQuote: boolean): boolean {
 	return (
 		code <= 0x20 ||
 		code === 0x2f || // /
 		code === 0x3f || // ?
 		code === 0x23 || // #
 		code === 0x22 || // "
-		code === 0x27 || // '
+		(stopAtSingleQuote && code === 0x27) || // ' (RFC 3986 allows ' in userinfo; only terminate when closing a single-quoted URI)
 		code === 0x3c || // <
 		code === 0x3e || // >
 		code === 0x00a0 ||
@@ -161,6 +172,14 @@ function redactUriCredentials(
 		const idx = text.indexOf('://', searchPos);
 		if (idx === -1) break;
 
+		// Walk back over RFC 3986 scheme characters to detect a single-quoted URI (`'https://...'`).
+		// Because ':' is not a scheme character, consecutive occurrences never rescan the same bytes.
+		let schemeStart = idx;
+		while (schemeStart > 0 && isUriSchemeChar(text.charCodeAt(schemeStart - 1))) {
+			schemeStart -= 1;
+		}
+		const singleQuoted = schemeStart > 0 && text.charCodeAt(schemeStart - 1) === 0x27;
+
 		const authStart = idx + 3;
 		let colonPos = -1;
 		let atPos = -1;
@@ -168,7 +187,7 @@ function redactUriCredentials(
 
 		while (j < text.length) {
 			const code = text.charCodeAt(j);
-			if (isUriAuthorityTerminator(code)) break;
+			if (isUriAuthorityTerminator(code, singleQuoted)) break;
 			if (code === 0x40) {
 				// Track the final '@' in the authority so passwords containing '@' are redacted completely.
 				atPos = j;

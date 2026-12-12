@@ -90,7 +90,8 @@ export type CrewCliTimeoutReconcileStatus = 'not_committed' | 'committed' | 'unk
 
 export type CrewCliTimeoutReconciler = (
 	pushbackId: string,
-	timedOutAtMs: number
+	timedOutAtMs: number,
+	workspaceId?: string
 ) => Promise<CrewCliTimeoutReconcileStatus> | CrewCliTimeoutReconcileStatus;
 
 export interface CrewCliTimeoutReconcileResult {
@@ -113,10 +114,28 @@ export interface CrewCliBridgeOptions {
 	 * Pass `null` to disable disk persistence (e.g. read-only mode or `:memory:` DB).
 	 */
 	pendingAuditRecoveryPath?: string | null;
+	/**
+	 * Optional path for durable unresolved-timeout markers surviving restarts/bridge replacement.
+	 * Defaults to `<dirname(cacheDb.path)>/crew-unresolved-timeouts.json` when `cacheDb` is file-backed.
+	 * Pass `null` to disable disk persistence (e.g. read-only mode or `:memory:` DB).
+	 */
+	unresolvedTimeoutsPath?: string | null;
 	/** Timeout cap in ms (clamped strictly to `<= 15_000`). */
 	timeoutMs?: number;
 	/** Optional lookup for live pushback metadata (severity, safeGateHardBlock, current status). */
-	resolvePushbackMeta?: (pushbackId: string) => CrewPushbackItem | null;
+	resolvePushbackMeta?: (
+		pushbackId: string,
+		workspaceHash?: string | null
+	) => CrewPushbackItem | null;
+	/**
+	 * Optional multi-workspace lookup for live pushback metadata. When provided, allows the bridge
+	 * to match by `(workspaceHash, pushbackId)` and fail closed with `CONFLICT` if an older caller
+	 * omits `workspaceHash` and multiple workspaces have a matching `pushbackId`.
+	 */
+	resolvePushbackMatches?: (
+		pushbackId: string,
+		workspaceHash?: string | null
+	) => readonly CrewPushbackItem[];
 	/**
 	 * Optional authoritative reconciliation check for timed-out pushback dispatches.
 	 * Must return `'not_committed'` ONLY when an authoritative check confirms the prior
@@ -319,6 +338,13 @@ export function buildPushbackResolveArgv(params: {
 }
 
 /**
+ * Build fixed read-only argv for querying authoritative pushback status during timeout reconciliation.
+ */
+export function buildPushbackStatusArgv(pushbackId: string): string[] {
+	return ['--json', 'mission', 'status', `--card=${pushbackId}`, '--'];
+}
+
+/**
  * Default child-process runner enforcing `shell: false`, strict buffer caps, and bounded
  * termination (`SIGTERM` -> grace -> `SIGKILL`) so a stalled child process on POSIX cannot
  * ignore `SIGTERM` and hang the serialized write queue indefinitely.
@@ -500,8 +526,13 @@ function actionToPushbackStatus(action: CrewPushbackAction): CrewPushbackStatus 
 }
 
 export const CREW_PENDING_AUDIT_FILENAME = 'crew-pending-audit.json';
+export const CREW_UNRESOLVED_TIMEOUTS_FILENAME = 'crew-unresolved-timeouts.json';
 const MAX_PENDING_AUDIT_FILE_BYTES = 256 * 1024;
 const MAX_WORKSPACE_ID_CHARS = 128;
+
+function pushbackStateKey(workspaceId: string, pushbackId: string): string {
+	return `${workspaceId}\0${pushbackId}`;
+}
 
 function normalizeWorkspaceId(raw: unknown): string | null {
 	if (typeof raw !== 'string') {
@@ -519,9 +550,22 @@ interface PersistedPendingAuditFile {
 	entries: CrewDecisionJournalRow[];
 }
 
-function resolvePendingAuditRecoveryPath(
+interface PersistedUnresolvedTimeoutEntry {
+	configKey: string;
+	workspaceId: string;
+	pushbackId: string;
+	timedOutAtMs: number;
+}
+
+interface PersistedUnresolvedTimeoutsFile {
+	version: 1;
+	entries: PersistedUnresolvedTimeoutEntry[];
+}
+
+function resolveSidecarRecoveryPath(
 	explicitPath: string | null | undefined,
-	cacheDb: CrewCacheDB
+	cacheDb: CrewCacheDB,
+	defaultFilename: string
 ): string | null {
 	if (explicitPath === null) {
 		return null;
@@ -544,7 +588,57 @@ function resolvePendingAuditRecoveryPath(
 	if (!dbPath || dbPath === ':memory:' || dbPath.startsWith('file::memory:')) {
 		return null;
 	}
-	return path.join(path.dirname(path.resolve(dbPath)), CREW_PENDING_AUDIT_FILENAME);
+	return path.join(path.dirname(path.resolve(dbPath)), defaultFilename);
+}
+
+function resolvePendingAuditRecoveryPath(
+	explicitPath: string | null | undefined,
+	cacheDb: CrewCacheDB
+): string | null {
+	return resolveSidecarRecoveryPath(explicitPath, cacheDb, CREW_PENDING_AUDIT_FILENAME);
+}
+
+function resolveUnresolvedTimeoutsPath(
+	explicitPath: string | null | undefined,
+	cacheDb: CrewCacheDB
+): string | null {
+	return resolveSidecarRecoveryPath(explicitPath, cacheDb, CREW_UNRESOLVED_TIMEOUTS_FILENAME);
+}
+
+function parsePersistedUnresolvedTimeoutEntry(
+	raw: unknown
+): PersistedUnresolvedTimeoutEntry | null {
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+		return null;
+	}
+	const r = raw as Record<string, unknown>;
+	if (
+		typeof r.configKey !== 'string' ||
+		r.configKey.trim().length === 0 ||
+		r.configKey.length > 1024
+	) {
+		return null;
+	}
+	const workspaceId = normalizeWorkspaceId(r.workspaceId);
+	if (workspaceId === null) {
+		return null;
+	}
+	if (typeof r.pushbackId !== 'string' || !isValidCrewPushbackId(r.pushbackId)) {
+		return null;
+	}
+	if (
+		typeof r.timedOutAtMs !== 'number' ||
+		!Number.isFinite(r.timedOutAtMs) ||
+		r.timedOutAtMs < 0
+	) {
+		return null;
+	}
+	return {
+		configKey: r.configKey,
+		workspaceId,
+		pushbackId: r.pushbackId,
+		timedOutAtMs: r.timedOutAtMs,
+	};
 }
 
 function parsePersistedPendingAuditRow(raw: unknown): CrewDecisionJournalRow | null {
@@ -737,7 +831,14 @@ export class CrewCliBridge {
 	private readonly configDir: string;
 	private readonly crewBinaryPath: string | null | undefined;
 	private readonly timeoutMs: number;
-	private readonly resolvePushbackMeta?: (pushbackId: string) => CrewPushbackItem | null;
+	private readonly resolvePushbackMeta?: (
+		pushbackId: string,
+		workspaceHash?: string | null
+	) => CrewPushbackItem | null;
+	private readonly resolvePushbackMatches?: (
+		pushbackId: string,
+		workspaceHash?: string | null
+	) => readonly CrewPushbackItem[];
 	private readonly reconcileTimeoutStatus?: CrewCliTimeoutReconciler;
 	private readonly execRunner: CrewCliExecRunner;
 	private readonly now: () => number;
@@ -745,13 +846,19 @@ export class CrewCliBridge {
 	private readonly platform: NodeJS.Platform;
 	private readonly baseEnv: NodeJS.ProcessEnv;
 	private readonly pendingAuditRecoveryPath: string | null;
+	private readonly unresolvedTimeoutsPath: string | null;
 	/**
-	 * Tracks external `crew` CLI resolutions whose local audit journal write failed, so retries
-	 * reconcile the audit row instead of dispatching a duplicate external mutation.
+	 * Tracks external `crew` CLI resolutions whose local audit journal write failed, keyed by
+	 * `(workspaceId, pushbackId)`, so retries reconcile instead of dispatching a duplicate mutation.
 	 */
 	private readonly pendingAuditByPushback = new Map<string, CrewDecisionJournalRow>();
-	/** Tracks timed-out external dispatches whose final state requires reconciliation before retry. */
+	/**
+	 * Tracks timed-out external dispatches keyed by `(workspaceId, pushbackId)` for this config dir,
+	 * durably mirrored to `crew-unresolved-timeouts.json` so restarts cannot bypass reconciliation.
+	 */
 	private readonly unresolvedTimeoutsByPushback = new Map<string, number>();
+	/** Preserves durable unresolved-timeout entries belonging to other config dirs in the same file. */
+	private otherConfigUnresolvedTimeouts: PersistedUnresolvedTimeoutEntry[] = [];
 
 	constructor(options: CrewCliBridgeOptions) {
 		this.cacheDb = options.cacheDb;
@@ -762,6 +869,7 @@ export class CrewCliBridge {
 			Math.min(options.timeoutMs ?? CREW_CLI_BRIDGE_TIMEOUT_MS, CREW_CLI_BRIDGE_TIMEOUT_MS)
 		);
 		this.resolvePushbackMeta = options.resolvePushbackMeta;
+		this.resolvePushbackMatches = options.resolvePushbackMatches;
 		this.reconcileTimeoutStatus = options.reconcileTimeoutStatus;
 		this.execRunner = options.execRunner ?? defaultCrewCliExecRunner;
 		this.now = options.now ?? (() => Date.now());
@@ -772,7 +880,12 @@ export class CrewCliBridge {
 			options.pendingAuditRecoveryPath,
 			options.cacheDb
 		);
+		this.unresolvedTimeoutsPath = resolveUnresolvedTimeoutsPath(
+			options.unresolvedTimeoutsPath,
+			options.cacheDb
+		);
 		this.loadPendingAuditJournal();
+		this.loadUnresolvedTimeouts();
 	}
 
 	/** Canonical lock key for `createKeyedWriteQueue`. */
@@ -783,6 +896,61 @@ export class CrewCliBridge {
 	/** Path of the durable pending audit recovery file (or null when disabled / in-memory). */
 	getPendingAuditRecoveryPath(): string | null {
 		return this.pendingAuditRecoveryPath;
+	}
+
+	/** Path of the durable unresolved-timeouts recovery file (or null when disabled / in-memory). */
+	getUnresolvedTimeoutsPath(): string | null {
+		return this.unresolvedTimeoutsPath;
+	}
+
+	private hasMetaResolver(): boolean {
+		return (
+			typeof this.resolvePushbackMatches === 'function' ||
+			typeof this.resolvePushbackMeta === 'function'
+		);
+	}
+
+	private lookupPushbackMeta(
+		pushbackId: string,
+		requestedWorkspaceHash: string | null
+	):
+		| { status: 'found'; item: CrewPushbackItem }
+		| { status: 'not_found'; item: null }
+		| { status: 'ambiguous'; workspaces: string[] }
+		| { status: 'no_resolver'; item: null } {
+		if (typeof this.resolvePushbackMatches === 'function') {
+			const rawMatches = this.resolvePushbackMatches(pushbackId, requestedWorkspaceHash);
+			const matches = Array.isArray(rawMatches)
+				? rawMatches.filter((m) => m && m.pushbackId === pushbackId)
+				: [];
+			if (requestedWorkspaceHash !== null) {
+				const wsFiltered = matches.filter(
+					(m) => normalizeWorkspaceId(m.workspaceHash) === requestedWorkspaceHash
+				);
+				if (wsFiltered.length === 1) {
+					return { status: 'found', item: wsFiltered[0] };
+				}
+				if (wsFiltered.length > 1) {
+					return { status: 'ambiguous', workspaces: [requestedWorkspaceHash] };
+				}
+				return { status: 'not_found', item: null };
+			}
+			if (matches.length === 0) {
+				return { status: 'not_found', item: null };
+			}
+			const distinctWorkspaces = Array.from(
+				new Set(matches.map((m) => normalizeWorkspaceId(m.workspaceHash) ?? 'default'))
+			);
+			if (distinctWorkspaces.length > 1 || matches.length > 1) {
+				return { status: 'ambiguous', workspaces: distinctWorkspaces };
+			}
+			return { status: 'found', item: matches[0] };
+		}
+		if (typeof this.resolvePushbackMeta === 'function') {
+			const item = this.resolvePushbackMeta(pushbackId, requestedWorkspaceHash) ?? null;
+			return item ? { status: 'found', item } : { status: 'not_found', item: null };
+		}
+		return { status: 'no_resolver', item: null };
 	}
 
 	/**
@@ -810,8 +978,11 @@ export class CrewCliBridge {
 				: [];
 		for (const item of rawEntries) {
 			const parsed = parsePersistedPendingAuditRow(item);
-			if (parsed && !this.pendingAuditByPushback.has(parsed.pushbackId)) {
-				this.pendingAuditByPushback.set(parsed.pushbackId, parsed);
+			if (parsed) {
+				const key = pushbackStateKey(parsed.workspaceId, parsed.pushbackId);
+				if (!this.pendingAuditByPushback.has(key)) {
+					this.pendingAuditByPushback.set(key, parsed);
+				}
 			}
 		}
 	}
@@ -840,6 +1011,107 @@ export class CrewCliBridge {
 	}
 
 	/**
+	 * Load durably persisted unresolved timeout markers for this Crew config dir from disk.
+	 */
+	private loadUnresolvedTimeouts(): void {
+		if (!this.unresolvedTimeoutsPath) {
+			return;
+		}
+		const result = readBoundedJsonSync<unknown>(this.unresolvedTimeoutsPath, {
+			allowedRoot: path.dirname(this.unresolvedTimeoutsPath),
+			maxBytes: MAX_PENDING_AUDIT_FILE_BYTES,
+			platform: this.platform,
+		});
+		if (!result.ok) {
+			return;
+		}
+		const rawEntries = Array.isArray(result.value)
+			? result.value
+			: result.value &&
+				  typeof result.value === 'object' &&
+				  Array.isArray((result.value as { entries?: unknown }).entries)
+				? (result.value as { entries: unknown[] }).entries
+				: [];
+		const currentConfigKey = this.getLockKey();
+		const otherEntries: PersistedUnresolvedTimeoutEntry[] = [];
+		for (const raw of rawEntries) {
+			const parsed = parsePersistedUnresolvedTimeoutEntry(raw);
+			if (!parsed) continue;
+			if (parsed.configKey === currentConfigKey) {
+				const key = pushbackStateKey(parsed.workspaceId, parsed.pushbackId);
+				if (!this.unresolvedTimeoutsByPushback.has(key)) {
+					this.unresolvedTimeoutsByPushback.set(key, parsed.timedOutAtMs);
+				}
+			} else {
+				otherEntries.push(parsed);
+			}
+		}
+		this.otherConfigUnresolvedTimeouts = otherEntries;
+	}
+
+	/**
+	 * Atomically persist (or remove when empty) unresolved timeout markers scoped to config dir
+	 * and `(workspaceId, pushbackId)`.
+	 */
+	private persistUnresolvedTimeouts(): void {
+		if (!this.unresolvedTimeoutsPath) {
+			return;
+		}
+		const currentConfigKey = this.getLockKey();
+		const entries: PersistedUnresolvedTimeoutEntry[] = [...this.otherConfigUnresolvedTimeouts];
+		for (const [stateKey, timedOutAtMs] of this.unresolvedTimeoutsByPushback.entries()) {
+			const sep = stateKey.indexOf('\0');
+			if (sep <= 0) continue;
+			const workspaceId = stateKey.slice(0, sep);
+			const pushbackId = stateKey.slice(sep + 1);
+			entries.push({
+				configKey: currentConfigKey,
+				workspaceId,
+				pushbackId,
+				timedOutAtMs,
+			});
+		}
+		if (entries.length === 0) {
+			removePendingAuditFileNoFollow(this.unresolvedTimeoutsPath, this.platform);
+			return;
+		}
+		const doc: PersistedUnresolvedTimeoutsFile = {
+			version: 1,
+			entries,
+		};
+		writePendingAuditAtomicNoFollow(
+			this.unresolvedTimeoutsPath,
+			JSON.stringify(doc, null, 2),
+			this.platform
+		);
+	}
+
+	private setUnresolvedTimeout(
+		workspaceId: string,
+		pushbackId: string,
+		timedOutAtMs: number
+	): void {
+		this.unresolvedTimeoutsByPushback.set(pushbackStateKey(workspaceId, pushbackId), timedOutAtMs);
+		try {
+			this.persistUnresolvedTimeouts();
+		} catch {
+			// Best-effort durable persistence; in-memory guard remains active
+		}
+	}
+
+	private clearUnresolvedTimeout(workspaceId: string, pushbackId: string): void {
+		const key = pushbackStateKey(workspaceId, pushbackId);
+		if (!this.unresolvedTimeoutsByPushback.delete(key)) {
+			return;
+		}
+		try {
+			this.persistUnresolvedTimeouts();
+		} catch {
+			// Best-effort durable cleanup
+		}
+	}
+
+	/**
 	 * Attempt to flush any pending local audit journal rows recorded after external CLI success.
 	 */
 	reconcilePendingAuditJournal(): { reconciled: number; remaining: number } {
@@ -851,12 +1123,12 @@ export class CrewCliBridge {
 			return { reconciled: 0, remaining: this.pendingAuditByPushback.size };
 		}
 		let reconciled = 0;
-		for (const [pushbackId, row] of Array.from(this.pendingAuditByPushback.entries())) {
+		for (const [stateKey, row] of Array.from(this.pendingAuditByPushback.entries())) {
 			try {
-				if (!this.cacheDb.getLatestDecisionForPushback(pushbackId, row.workspaceId)) {
+				if (!this.cacheDb.getLatestDecisionForPushback(row.pushbackId, row.workspaceId)) {
 					this.cacheDb.appendDecisionJournal(row);
 				}
-				this.pendingAuditByPushback.delete(pushbackId);
+				this.pendingAuditByPushback.delete(stateKey);
 				reconciled += 1;
 			} catch {
 				// Leave pending for next reconciliation attempt
@@ -872,9 +1144,20 @@ export class CrewCliBridge {
 		return { reconciled, remaining: this.pendingAuditByPushback.size };
 	}
 
-	/** Whether the given pushback currently has an unresolved timeout blocking retries. */
-	hasUnresolvedTimeout(pushbackId: string): boolean {
-		return this.unresolvedTimeoutsByPushback.has(pushbackId);
+	/** Whether the given pushback (optionally scoped to workspaceId) has an unresolved timeout. */
+	hasUnresolvedTimeout(pushbackId: string, workspaceId?: string | null): boolean {
+		this.loadUnresolvedTimeouts();
+		const normalizedWs = workspaceId ? normalizeWorkspaceId(workspaceId) : null;
+		if (normalizedWs !== null) {
+			return this.unresolvedTimeoutsByPushback.has(pushbackStateKey(normalizedWs, pushbackId));
+		}
+		const suffix = `\0${pushbackId}`;
+		for (const key of this.unresolvedTimeoutsByPushback.keys()) {
+			if (key.endsWith(suffix)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -884,30 +1167,62 @@ export class CrewCliBridge {
 	 */
 	async reconcileUnresolvedTimeout(
 		pushbackId: string,
-		checker?: CrewCliTimeoutReconciler
+		checker?: CrewCliTimeoutReconciler,
+		workspaceId?: string | null
 	): Promise<CrewCliTimeoutReconcileResult> {
 		if (!isValidCrewPushbackId(pushbackId)) {
 			return { pushbackId: String(pushbackId ?? ''), status: 'no_pending_timeout' };
 		}
+		const normalizedRequestedWs = workspaceId ? normalizeWorkspaceId(workspaceId) : null;
 		return this.writeQueue.enqueue(this.getLockKey(), async () => {
-			const timedOutAtMs = this.unresolvedTimeoutsByPushback.get(pushbackId);
-			if (timedOutAtMs === undefined) {
+			this.loadUnresolvedTimeouts();
+			this.loadPendingAuditJournal();
+
+			let targetWorkspaceId: string | null = normalizedRequestedWs;
+			let timedOutAtMs: number | undefined;
+			if (targetWorkspaceId !== null) {
+				timedOutAtMs = this.unresolvedTimeoutsByPushback.get(
+					pushbackStateKey(targetWorkspaceId, pushbackId)
+				);
+			} else {
+				const suffix = `\0${pushbackId}`;
+				const matchingEntries: Array<{ ws: string; atMs: number }> = [];
+				for (const [key, atMs] of this.unresolvedTimeoutsByPushback.entries()) {
+					if (key.endsWith(suffix)) {
+						matchingEntries.push({ ws: key.slice(0, key.length - suffix.length), atMs });
+					}
+				}
+				if (matchingEntries.length > 1) {
+					return { pushbackId, status: 'still_unresolved' };
+				}
+				if (matchingEntries.length === 1) {
+					targetWorkspaceId = matchingEntries[0].ws;
+					timedOutAtMs = matchingEntries[0].atMs;
+				}
+			}
+
+			if (timedOutAtMs === undefined || targetWorkspaceId === null) {
 				return { pushbackId, status: 'no_pending_timeout' };
 			}
 
-			this.loadPendingAuditJournal();
-			const refreshedMeta = this.resolvePushbackMeta?.(pushbackId) ?? null;
-			const metaWorkspaceId = normalizeWorkspaceId(refreshedMeta?.workspaceHash);
+			const lookup = this.lookupPushbackMeta(pushbackId, targetWorkspaceId);
+			if (lookup.status === 'ambiguous') {
+				return { pushbackId, status: 'still_unresolved' };
+			}
+			const refreshedMeta = lookup.status === 'found' ? lookup.item : null;
+			const metaWorkspaceId =
+				normalizeWorkspaceId(refreshedMeta?.workspaceHash) ?? targetWorkspaceId;
 			const existingJournal = this.cacheDb.getLatestDecisionForPushback(
 				pushbackId,
-				metaWorkspaceId ?? undefined
+				metaWorkspaceId
 			);
+			const stateKey = pushbackStateKey(targetWorkspaceId, pushbackId);
 			if (
 				existingJournal ||
-				this.pendingAuditByPushback.has(pushbackId) ||
+				this.pendingAuditByPushback.has(stateKey) ||
 				(refreshedMeta && refreshedMeta.status !== 'open')
 			) {
-				this.unresolvedTimeoutsByPushback.delete(pushbackId);
+				this.clearUnresolvedTimeout(targetWorkspaceId, pushbackId);
 				return { pushbackId, status: 'confirmed_committed' };
 			}
 
@@ -918,21 +1233,26 @@ export class CrewCliBridge {
 
 			let verdict: CrewCliTimeoutReconcileStatus = 'unknown';
 			try {
-				verdict = await effectiveChecker(pushbackId, timedOutAtMs);
+				verdict = await effectiveChecker(pushbackId, timedOutAtMs, targetWorkspaceId);
 			} catch {
 				verdict = 'unknown';
 			}
 
 			if (verdict === 'not_committed') {
-				const recheckedMeta = this.resolvePushbackMeta?.(pushbackId) ?? null;
+				const recheckedLookup = this.lookupPushbackMeta(pushbackId, targetWorkspaceId);
+				if (recheckedLookup.status === 'ambiguous') {
+					return { pushbackId, status: 'still_unresolved' };
+				}
+				const recheckedMeta = recheckedLookup.status === 'found' ? recheckedLookup.item : null;
 				if (recheckedMeta && recheckedMeta.status !== 'open') {
-					this.unresolvedTimeoutsByPushback.delete(pushbackId);
+					this.clearUnresolvedTimeout(targetWorkspaceId, pushbackId);
 					return { pushbackId, status: 'confirmed_committed' };
 				}
-				this.unresolvedTimeoutsByPushback.delete(pushbackId);
+				this.clearUnresolvedTimeout(targetWorkspaceId, pushbackId);
 				return { pushbackId, status: 'released_uncommitted' };
 			}
 			if (verdict === 'committed') {
+				this.clearUnresolvedTimeout(targetWorkspaceId, pushbackId);
 				return { pushbackId, status: 'confirmed_committed' };
 			}
 			return { pushbackId, status: 'still_unresolved' };
@@ -994,8 +1314,35 @@ export class CrewCliBridge {
 			);
 		}
 
-		const liveMeta = this.resolvePushbackMeta?.(request.pushbackId) ?? null;
-		const hasMetaResolver = typeof this.resolvePushbackMeta === 'function';
+		const hasExplicitRequestWs =
+			request.workspaceHash !== undefined && request.workspaceHash !== null;
+		const normalizedRequestWs = hasExplicitRequestWs
+			? normalizeWorkspaceId(request.workspaceHash)
+			: null;
+		if (hasExplicitRequestWs && normalizedRequestWs === null) {
+			return this.errorReceipt(
+				request.pushbackId,
+				request.action,
+				safeActor,
+				timestampMs,
+				'INVALID_INPUT',
+				`Invalid workspaceHash: must be a non-empty string of at most ${MAX_WORKSPACE_ID_CHARS} characters.`
+			);
+		}
+
+		const initialLookup = this.lookupPushbackMeta(request.pushbackId, normalizedRequestWs);
+		if (initialLookup.status === 'ambiguous') {
+			return this.errorReceipt(
+				request.pushbackId,
+				request.action,
+				safeActor,
+				timestampMs,
+				'CONFLICT',
+				`Pushback "${request.pushbackId}" is ambiguous across multiple workspaces (${initialLookup.workspaces.join(', ')}). Specify workspaceHash to resolve the intended card.`
+			);
+		}
+		const liveMeta = initialLookup.status === 'found' ? initialLookup.item : null;
+		const hasMetaResolver = this.hasMetaResolver();
 		// Fail closed on override when live pushback metadata cannot be verified.
 		// A caller-supplied `safeGateHardBlock: false` must never substitute for verified policy.
 		if (request.action === 'override' && liveMeta === null && hasMetaResolver) {
@@ -1085,22 +1432,6 @@ export class CrewCliBridge {
 
 		const reasonRedacted = sanitizedReason.length > 0 ? redactCrewText(sanitizedReason).text : null;
 
-		const hasExplicitRequestWs =
-			request.workspaceHash !== undefined && request.workspaceHash !== null;
-		const normalizedRequestWs = hasExplicitRequestWs
-			? normalizeWorkspaceId(request.workspaceHash)
-			: null;
-		if (hasExplicitRequestWs && normalizedRequestWs === null) {
-			return this.errorReceipt(
-				request.pushbackId,
-				request.action,
-				safeActor,
-				timestampMs,
-				'INVALID_INPUT',
-				`Invalid workspaceHash: must be a non-empty string of at most ${MAX_WORKSPACE_ID_CHARS} characters.`
-			);
-		}
-
 		const hasLiveWs = liveMeta?.workspaceHash !== undefined && liveMeta?.workspaceHash !== null;
 		const normalizedLiveWs = hasLiveWs ? normalizeWorkspaceId(liveMeta!.workspaceHash) : null;
 		if (hasLiveWs && normalizedLiveWs === null) {
@@ -1134,51 +1465,26 @@ export class CrewCliBridge {
 		return this.writeQueue.enqueue(this.getLockKey(), async () => {
 			const resolvedAtMs = this.now();
 
-			// First reload durable recovery entries and reconcile any previously succeeded external
-			// mutation whose local audit write failed before dispatching any new CLI mutation.
+			// First reload durable recovery entries and unresolved timeout markers before dispatch.
 			this.loadPendingAuditJournal();
-			const pendingAudit = this.pendingAuditByPushback.get(request.pushbackId);
-			if (pendingAudit) {
-				let flushedNow = false;
-				let recoveryCleanupFailed = false;
-				try {
-					if (
-						!this.cacheDb.getLatestDecisionForPushback(request.pushbackId, pendingAudit.workspaceId)
-					) {
-						this.cacheDb.appendDecisionJournal(pendingAudit);
-					}
-					this.pendingAuditByPushback.delete(request.pushbackId);
-					flushedNow = true;
-					try {
-						this.persistPendingAuditJournal();
-					} catch {
-						recoveryCleanupFailed = true;
-					}
-				} catch {
-					flushedNow = false;
-				}
+			this.loadUnresolvedTimeouts();
+
+			// Refresh authoritative metadata first so workspace selection, journal lookup, pending-state
+			// keys, and writes all use the exact same validated normalized workspace hash.
+			const refreshedLookup = hasMetaResolver
+				? this.lookupPushbackMeta(request.pushbackId, normalizedRequestWs)
+				: initialLookup;
+			if (refreshedLookup.status === 'ambiguous') {
 				return this.errorReceipt(
 					request.pushbackId,
 					request.action,
 					safeActor,
 					resolvedAtMs,
 					'CONFLICT',
-					flushedNow
-						? recoveryCleanupFailed
-							? `Pushback "${request.pushbackId}" was already resolved via crew CLI and reconciled to the local audit journal, but updating the durable recovery file failed.`
-							: `Pushback "${request.pushbackId}" was already resolved via crew CLI and has been reconciled to the local audit journal.`
-						: `Pushback "${request.pushbackId}" already succeeded in crew CLI; local audit journal reconciliation is still pending.`
+					`Pushback "${request.pushbackId}" is ambiguous across multiple workspaces (${refreshedLookup.workspaces.join(', ')}). Specify workspaceHash to resolve the intended card.`
 				);
 			}
-			if (this.pendingAuditByPushback.size > 0) {
-				this.reconcilePendingAuditJournal();
-			}
-
-			// Refresh authoritative metadata first so workspace selection, journal lookup, and writes
-			// all use the exact same validated normalized workspace hash.
-			const refreshedMeta = hasMetaResolver
-				? this.resolvePushbackMeta!(request.pushbackId)
-				: liveMeta;
+			const refreshedMeta = refreshedLookup.status === 'found' ? refreshedLookup.item : null;
 			let effectiveWorkspaceId = workspaceId;
 			if (refreshedMeta?.workspaceHash !== undefined && refreshedMeta?.workspaceHash !== null) {
 				const normalizedRefreshedWs = normalizeWorkspaceId(refreshedMeta.workspaceHash);
@@ -1205,6 +1511,44 @@ export class CrewCliBridge {
 				effectiveWorkspaceId = normalizedRefreshedWs;
 			}
 
+			const stateKey = pushbackStateKey(effectiveWorkspaceId, request.pushbackId);
+			const pendingAudit = this.pendingAuditByPushback.get(stateKey);
+			if (pendingAudit) {
+				let flushedNow = false;
+				let recoveryCleanupFailed = false;
+				try {
+					if (
+						!this.cacheDb.getLatestDecisionForPushback(request.pushbackId, pendingAudit.workspaceId)
+					) {
+						this.cacheDb.appendDecisionJournal(pendingAudit);
+					}
+					this.pendingAuditByPushback.delete(stateKey);
+					flushedNow = true;
+					try {
+						this.persistPendingAuditJournal();
+					} catch {
+						recoveryCleanupFailed = true;
+					}
+				} catch {
+					flushedNow = false;
+				}
+				return this.errorReceipt(
+					request.pushbackId,
+					request.action,
+					safeActor,
+					resolvedAtMs,
+					'CONFLICT',
+					flushedNow
+						? recoveryCleanupFailed
+							? `Pushback "${request.pushbackId}" was already resolved via crew CLI and reconciled to the local audit journal, but updating the durable recovery file failed.`
+							: `Pushback "${request.pushbackId}" was already resolved via crew CLI and has been reconciled to the local audit journal.`
+						: `Pushback "${request.pushbackId}" already succeeded in crew CLI; local audit journal reconciliation is still pending.`
+				);
+			}
+			if (this.pendingAuditByPushback.size > 0) {
+				this.reconcilePendingAuditJournal();
+			}
+
 			// Optimistic concurrency check & authoritative SafeGate policy recheck INSIDE the write queue.
 			const existingJournal = this.cacheDb.getLatestDecisionForPushback(
 				request.pushbackId,
@@ -1212,7 +1556,7 @@ export class CrewCliBridge {
 			);
 
 			if (existingJournal || (refreshedMeta && refreshedMeta.status !== 'open')) {
-				this.unresolvedTimeoutsByPushback.delete(request.pushbackId);
+				this.clearUnresolvedTimeout(effectiveWorkspaceId, request.pushbackId);
 				return this.errorReceipt(
 					request.pushbackId,
 					request.action,
@@ -1223,18 +1567,21 @@ export class CrewCliBridge {
 				);
 			}
 
-			const pendingTimeoutAtMs = this.unresolvedTimeoutsByPushback.get(request.pushbackId);
+			const pendingTimeoutAtMs = this.unresolvedTimeoutsByPushback.get(stateKey);
 			if (pendingTimeoutAtMs !== undefined) {
 				let releasedUncommitted = false;
 				if (this.reconcileTimeoutStatus) {
 					try {
 						const verdict = await this.reconcileTimeoutStatus(
 							request.pushbackId,
-							pendingTimeoutAtMs
+							pendingTimeoutAtMs,
+							effectiveWorkspaceId
 						);
 						if (verdict === 'not_committed') {
-							this.unresolvedTimeoutsByPushback.delete(request.pushbackId);
+							this.clearUnresolvedTimeout(effectiveWorkspaceId, request.pushbackId);
 							releasedUncommitted = true;
+						} else if (verdict === 'committed') {
+							this.clearUnresolvedTimeout(effectiveWorkspaceId, request.pushbackId);
 						}
 					} catch {
 						releasedUncommitted = false;
@@ -1331,7 +1678,7 @@ export class CrewCliBridge {
 				});
 
 				if (execResult.timedOut) {
-					this.unresolvedTimeoutsByPushback.set(request.pushbackId, resolvedAtMs);
+					this.setUnresolvedTimeout(effectiveWorkspaceId, request.pushbackId, resolvedAtMs);
 					return this.errorReceipt(
 						request.pushbackId,
 						request.action,
@@ -1374,7 +1721,7 @@ export class CrewCliBridge {
 						error: errDetail,
 					};
 				} else {
-					this.unresolvedTimeoutsByPushback.delete(request.pushbackId);
+					this.clearUnresolvedTimeout(effectiveWorkspaceId, request.pushbackId);
 					persistedTo = 'crew_cli';
 					crewCliSynced = true;
 					cliExitCode = 0;
@@ -1409,7 +1756,7 @@ export class CrewCliBridge {
 					})
 				).text;
 				if (crewCliSynced) {
-					this.pendingAuditByPushback.set(request.pushbackId, journalRow);
+					this.pendingAuditByPushback.set(stateKey, journalRow);
 					journalId = null;
 					if (this.pendingAuditRecoveryPath) {
 						try {

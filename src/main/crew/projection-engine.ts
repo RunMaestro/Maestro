@@ -318,6 +318,23 @@ export function projectCrewTaskGraph(
 		return node;
 	};
 
+	// Map plan slice IDs to their worker handle node IDs so wave telemetry joins onto the planned node
+	const planNodeIdBySliceId = new Map<string, string>();
+	const resolveWaveNodeId = (
+		sliceId: string | null | undefined,
+		personaId: string | null | undefined
+	): string => {
+		const trimmedSlice = (sliceId ?? '').trim();
+		if (trimmedSlice) {
+			const mapped =
+				planNodeIdBySliceId.get(trimmedSlice) ??
+				planNodeIdBySliceId.get(trimmedSlice.toLowerCase());
+			if (mapped) return mapped;
+			return trimmedSlice;
+		}
+		return (personaId ?? '').trim() || 'worker';
+	};
+
 	// 1. Seed nodes from plan.json slices
 	if (plan) {
 		ensureNode({
@@ -331,6 +348,10 @@ export function projectCrewTaskGraph(
 		});
 		for (const slice of plan.slices) {
 			const handle = slice.handle || slice.sliceId;
+			if (slice.sliceId) {
+				planNodeIdBySliceId.set(slice.sliceId, handle);
+				planNodeIdBySliceId.set(slice.sliceId.toLowerCase(), handle);
+			}
 			const node = ensureNode({
 				id: handle,
 				personaId: slice.personaId ?? resolvePersonaId(handle, null, handleResolverCtx),
@@ -415,7 +436,7 @@ export function projectCrewTaskGraph(
 
 	// 3. Seed nodes from wave telemetry & live observations
 	for (const ev of waveEvents) {
-		const id = ev.sliceId || ev.personaId || 'worker';
+		const id = resolveWaveNodeId(ev.sliceId, ev.personaId);
 		const node = ensureNode({
 			id,
 			personaId: resolvePersonaId(ev.personaId, null, handleResolverCtx),
@@ -764,10 +785,21 @@ export function projectCrewTaskGraph(
 		}
 	}
 
-	// Overlay wave telemetry status ONLY when viewing live head (`requestedAtStep === null`)
+	// Overlay wave telemetry status ONLY when viewing live head (`requestedAtStep === null`).
+	// Sort oldest -> newest (breaking ties in reverse array order because `wave-telemetry-reader`
+	// returns newest-first) so a newer reject is never overwritten by an older pass.
 	if (requestedAtStep === null) {
-		for (const ev of waveEvents) {
-			const node = nodeMap.get(ev.sliceId) ?? nodeMap.get(ev.personaId);
+		const chronologicalWaveEvents = waveEvents
+			.map((ev, idx) => ({ ev, idx }))
+			.sort((a, b) => {
+				const aTs = Number.isFinite(a.ev.recordedAtMs) ? a.ev.recordedAtMs : 0;
+				const bTs = Number.isFinite(b.ev.recordedAtMs) ? b.ev.recordedAtMs : 0;
+				if (aTs !== bTs) return aTs - bTs;
+				return b.idx - a.idx;
+			});
+		for (const { ev } of chronologicalWaveEvents) {
+			const resolvedId = resolveWaveNodeId(ev.sliceId, ev.personaId);
+			const node = nodeMap.get(resolvedId) ?? nodeMap.get(ev.sliceId) ?? nodeMap.get(ev.personaId);
 			if (!node) continue;
 			node.reviewRounds = Math.max(node.reviewRounds, 1 + ev.retryCount);
 			if (ev.checkerVerdict === 'pass') {

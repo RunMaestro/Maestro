@@ -567,9 +567,16 @@ export async function generateStandupDigest(
 	// 3. Active Watchdog flags (unacknowledged alerts scoped to workspace & enclave compartment).
 	const scopedAlerts = (input.watchdogAlerts ?? []).filter((alert) => {
 		if (alert.acknowledged) return false;
-		if (
+		const alertEnclaveId = alert.enclaveId?.trim() || null;
+		if (enclaveId !== null) {
+			// Require the alert's own recorded enclaveId to match the requested enclave;
+			// do not admit older commercial alerts (enclaveId == null) using later workspace metadata.
+			if (alertEnclaveId !== enclaveId) {
+				return false;
+			}
+		} else if (
 			!isRecordAllowedByEnclave({
-				enclaveId: alert.enclaveId,
+				enclaveId: alertEnclaveId,
 				workspaceHash: alert.workspaceId,
 			})
 		) {

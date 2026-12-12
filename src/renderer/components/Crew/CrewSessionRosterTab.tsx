@@ -81,7 +81,7 @@ import { CrewChoreographyStage } from './CrewChoreographyStage';
 import { CrewWorkDistributionBar } from './CrewWorkDistributionBar';
 import { CrewTransactionsFeed } from './CrewTransactionsFeed';
 import { useCrewStore } from '../../stores/crewStore';
-import { useSyncCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
+import { useResolvedCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
 
 export type RosterMemberStatusKind =
 	| 'working'
@@ -816,9 +816,10 @@ export function CrewSessionRosterTab({
 	onJumpToTab,
 	renderChoreographyStage,
 }: CrewSessionRosterTabProps) {
-	// Keep crewStore.workspaceHash synchronized with the drilled-in session's workspace.
-	useSyncCrewWorkspaceHash({
-		explicitPath: session?.cwd || session?.projectRoot || null,
+	// Resolve the drilled-in session's workspace hash locally without overwriting
+	// Crew HQ's shared active-session workspaceHash in crewStore.
+	useResolvedCrewWorkspaceHash({
+		path: session?.cwd || session?.projectRoot || null,
 		enabled: Boolean(session),
 	});
 

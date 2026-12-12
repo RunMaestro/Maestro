@@ -37,6 +37,8 @@ export interface CrewStandupCardProps {
 	lookbackDays?: number;
 	workspaceScope?: CrewWorkspaceScope;
 	workspaceHash?: string;
+	/** True while the active session's workspace hash is still resolving asynchronously. */
+	workspaceHashPending?: boolean;
 	sanitized?: boolean;
 	/** Optional pre-fetched digest (useful in tests or SSR-like previews). */
 	initialDigest?: CrewStandupDigest | null;
@@ -53,6 +55,7 @@ export function CrewStandupCard({
 	lookbackDays = 7,
 	workspaceScope,
 	workspaceHash,
+	workspaceHashPending = false,
 	sanitized = false,
 	initialDigest = null,
 	sectionId,
@@ -60,6 +63,10 @@ export function CrewStandupCard({
 	onOpenCrewHq,
 }: CrewStandupCardProps) {
 	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
+	// For 'current' workspace scope, wait until the active session's own workspace hash has
+	// resolved instead of sending stale or omitted workspaceHash (which falls back to workspace #1).
+	// Keep 'all' scope completely independent of hash readiness.
+	const waitingForWorkspaceHash = workspaceScope === 'current' && workspaceHashPending;
 	const digestRequestKey = `${lookbackDays}::${workspaceScope ?? ''}::${workspaceHash ?? ''}::${sanitized ? '1' : '0'}`;
 	const [digestState, setDigestState] = useState<{
 		key: string;
@@ -67,16 +74,24 @@ export function CrewStandupCard({
 	} | null>(() => (initialDigest ? { key: digestRequestKey, digest: initialDigest } : null));
 	const digest = initialDigest
 		? initialDigest
-		: digestState?.key === digestRequestKey
-			? digestState.digest
-			: null;
+		: waitingForWorkspaceHash
+			? null
+			: digestState?.key === digestRequestKey
+				? digestState.digest
+				: null;
 	const [loading, setLoading] = useState(!initialDigest);
 	const [polishing, setPolishing] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const reqIdRef = useRef(0);
+	const effectiveLoading = loading || waitingForWorkspaceHash;
 
 	const fetchDigest = useCallback(
 		async (aiPolish: boolean) => {
+			if (waitingForWorkspaceHash) {
+				setLoading(true);
+				setPolishing(false);
+				return;
+			}
 			const bridge = window.maestro?.crew;
 			if (!bridge?.getStandupDigest) {
 				setLoading(false);
@@ -114,7 +129,14 @@ export function CrewStandupCard({
 				}
 			}
 		},
-		[digestRequestKey, lookbackDays, sanitized, workspaceHash, workspaceScope]
+		[
+			digestRequestKey,
+			lookbackDays,
+			sanitized,
+			waitingForWorkspaceHash,
+			workspaceHash,
+			workspaceScope,
+		]
 	);
 
 	useEffect(() => {
@@ -123,8 +145,15 @@ export function CrewStandupCard({
 			setLoading(false);
 			return;
 		}
+		if (waitingForWorkspaceHash) {
+			reqIdRef.current += 1;
+			setLoading(true);
+			setPolishing(false);
+			setError(null);
+			return;
+		}
 		void fetchDigest(false);
-	}, [digestRequestKey, fetchDigest, initialDigest]);
+	}, [digestRequestKey, fetchDigest, initialDigest, waitingForWorkspaceHash]);
 
 	const handleCopyMarkdown = useCallback(async () => {
 		if (!digest?.markdown) return;
@@ -171,14 +200,14 @@ export function CrewStandupCard({
 			<button
 				type="button"
 				onClick={() => void fetchDigest(true)}
-				disabled={loading || polishing}
+				disabled={effectiveLoading || polishing}
 				title="Optional zero-tool isolated AI polish (requires provider noToolsArgs; falls back to $0 deterministic summary)"
 				className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-2xs font-medium"
 				style={{
 					backgroundColor: theme.colors.accentDim,
 					borderColor: theme.colors.accent,
 					color: accentText,
-					opacity: loading || polishing ? 0.6 : 1,
+					opacity: effectiveLoading || polishing ? 0.6 : 1,
 				}}
 				data-testid="crew-standup-polish-ai-btn"
 			>
@@ -189,14 +218,14 @@ export function CrewStandupCard({
 			<button
 				type="button"
 				onClick={() => void handleCopyMarkdown()}
-				disabled={!digest?.markdown}
+				disabled={!digest?.markdown || waitingForWorkspaceHash}
 				title="Copy Standup Markdown"
 				className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-2xs font-medium"
 				style={{
 					backgroundColor: theme.colors.bgActivity,
 					borderColor: theme.colors.border,
 					color: theme.colors.textMain,
-					opacity: digest?.markdown ? 1 : 0.5,
+					opacity: digest?.markdown && !waitingForWorkspaceHash ? 1 : 0.5,
 				}}
 				data-testid="crew-standup-copy-btn"
 			>
@@ -207,7 +236,7 @@ export function CrewStandupCard({
 			<button
 				type="button"
 				onClick={() => void fetchDigest(false)}
-				disabled={loading || polishing}
+				disabled={effectiveLoading || polishing}
 				title="Refresh $0 deterministic standup"
 				aria-label="Refresh Crew standup"
 				className="p-1 rounded border"
@@ -218,7 +247,7 @@ export function CrewStandupCard({
 				}}
 			>
 				<RefreshCw
-					className={`w-3 h-3 ${loading ? 'motion-safe:animate-spin' : ''}`}
+					className={`w-3 h-3 ${effectiveLoading ? 'motion-safe:animate-spin' : ''}`}
 					aria-hidden="true"
 				/>
 			</button>
@@ -229,7 +258,7 @@ export function CrewStandupCard({
 		<div className="space-y-3" data-testid="crew-standup-card">
 			{bare && <div className="flex items-center justify-between gap-2">{headerAction}</div>}
 
-			{loading && !digest && (
+			{effectiveLoading && !digest && (
 				<div className="text-xs py-3" style={{ color: theme.colors.textDim }}>
 					Building $0 deterministic Crew Shift Handoff...
 				</div>
@@ -466,6 +495,7 @@ export interface CrewStandupModalProps {
 	lookbackDays?: number;
 	workspaceScope?: CrewWorkspaceScope;
 	workspaceHash?: string;
+	workspaceHashPending?: boolean;
 	sanitized?: boolean;
 	initialDigest?: CrewStandupDigest | null;
 	onOpenCrewHq?: (pushbackId?: string) => void;
@@ -482,6 +512,7 @@ export function CrewStandupModal({
 	lookbackDays = 7,
 	workspaceScope,
 	workspaceHash,
+	workspaceHashPending = false,
 	sanitized = false,
 	initialDigest = null,
 	onOpenCrewHq,
@@ -506,6 +537,7 @@ export function CrewStandupModal({
 					lookbackDays={lookbackDays}
 					workspaceScope={workspaceScope}
 					workspaceHash={workspaceHash}
+					workspaceHashPending={workspaceHashPending}
 					sanitized={sanitized}
 					initialDigest={initialDigest}
 					onOpenCrewHq={onOpenCrewHq}

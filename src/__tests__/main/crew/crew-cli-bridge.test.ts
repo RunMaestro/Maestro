@@ -1150,4 +1150,134 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 		expect(succeeded.status).toBe('approved');
 		expect(execCalls).toBe(2);
 	});
+
+	it('persists unresolved timeouts across bridge restart and resolves pushbacks by (workspaceHash, pushbackId) with ambiguity rejection', async () => {
+		const fileDbPath = path.join(tmpDir, 'crew-cache-timeouts.sqlite');
+		const fileCacheDb = new CrewCacheDB(fileDbPath);
+		fileCacheDb.initialize();
+
+		try {
+			const cardWsA: CrewPushbackItem = {
+				pushbackId: 'PB-SHARED-1',
+				taskId: 't-a',
+				effortId: 'EFF-A',
+				workspaceHash: 'ws-alpha',
+				workspaceLabel: 'alpha',
+				personaId: 'edgelord',
+				severity: 'critical',
+				safeGateHardBlock: false,
+				title: 'Alpha card',
+				askSummary: 'Confirm alpha',
+				recommendedCall: 'Approve',
+				status: 'open',
+				resolutionReason: null,
+				resolutionSource: null,
+				createdAtMs: 1_700_003_000_000,
+				resolvedAtMs: null,
+			};
+			const cardWsB: CrewPushbackItem = {
+				...cardWsA,
+				taskId: 't-b',
+				effortId: 'EFF-B',
+				workspaceHash: 'ws-beta',
+				workspaceLabel: 'beta',
+				title: 'Beta card',
+			};
+
+			const matchFn = (id: string, ws?: string | null): CrewPushbackItem[] =>
+				[cardWsA, cardWsB].filter((c) => c.pushbackId === id && (!ws || c.workspaceHash === ws));
+
+			let execCalls = 0;
+			const execRunner: CrewCliExecRunner = async () => {
+				execCalls += 1;
+				if (execCalls === 1) {
+					return {
+						exitCode: null,
+						stdout: '',
+						stderr: '',
+						timedOut: true,
+						notFound: false,
+						errorMessage: 'Timed out',
+					};
+				}
+				return { exitCode: 0, stdout: '{}', stderr: '', timedOut: false, notFound: false };
+			};
+
+			const bridge1 = new CrewCliBridge({
+				cacheDb: fileCacheDb,
+				configDir,
+				crewBinaryPath: fakeCrewBin,
+				execRunner,
+				resolvePushbackMatches: matchFn,
+			});
+
+			// 1. Omitting workspaceHash when multiple workspaces share PB-SHARED-1 rejects as ambiguous CONFLICT
+			const ambiguous = await bridge1.resolvePushback({
+				pushbackId: 'PB-SHARED-1',
+				action: 'approve',
+				expectedStatus: 'open',
+			});
+			expect(ambiguous.ok).toBe(false);
+			expect(ambiguous.errorCode).toBe('CONFLICT');
+			expect(ambiguous.error).toMatch(/ambiguous/i);
+			expect(execCalls).toBe(0);
+
+			// 2. Timeout on ws-alpha persists durable marker to disk
+			const timedOutA = await bridge1.resolvePushback({
+				pushbackId: 'PB-SHARED-1',
+				workspaceHash: 'ws-alpha',
+				action: 'approve',
+				expectedStatus: 'open',
+			});
+			expect(timedOutA.ok).toBe(false);
+			expect(timedOutA.errorCode).toBe('TIMEOUT');
+			expect(bridge1.getUnresolvedTimeoutsPath()).not.toBeNull();
+			expect(fs.existsSync(bridge1.getUnresolvedTimeoutsPath()!)).toBe(true);
+
+			// 3. Same pushbackId on ws-beta is NOT blocked by ws-alpha's timeout and resolves cleanly
+			const resolvedB = await bridge1.resolvePushback({
+				pushbackId: 'PB-SHARED-1',
+				workspaceHash: 'ws-beta',
+				action: 'approve',
+				expectedStatus: 'open',
+			});
+			expect(resolvedB.ok).toBe(true);
+			expect(fileCacheDb.getLatestDecisionForPushback('PB-SHARED-1', 'ws-beta')).not.toBeNull();
+			expect(fileCacheDb.getLatestDecisionForPushback('PB-SHARED-1', 'ws-alpha')).toBeNull();
+
+			// 4. Restart / bridge replacement reloads durable timeout marker and keeps ws-alpha blocked
+			let reconcileVerdict: 'unknown' | 'not_committed' = 'unknown';
+			const bridge2 = new CrewCliBridge({
+				cacheDb: fileCacheDb,
+				configDir,
+				crewBinaryPath: fakeCrewBin,
+				execRunner,
+				resolvePushbackMatches: matchFn,
+				reconcileTimeoutStatus: async () => reconcileVerdict,
+			});
+			expect(bridge2.hasUnresolvedTimeout('PB-SHARED-1', 'ws-alpha')).toBe(true);
+			const blockedAfterRestart = await bridge2.resolvePushback({
+				pushbackId: 'PB-SHARED-1',
+				workspaceHash: 'ws-alpha',
+				action: 'approve',
+				expectedStatus: 'open',
+			});
+			expect(blockedAfterRestart.ok).toBe(false);
+			expect(blockedAfterRestart.errorCode).toBe('CONFLICT');
+
+			// 5. Once reconciliation confirms not_committed, retry succeeds and removes durable file
+			reconcileVerdict = 'not_committed';
+			const recoveredA = await bridge2.resolvePushback({
+				pushbackId: 'PB-SHARED-1',
+				workspaceHash: 'ws-alpha',
+				action: 'approve',
+				expectedStatus: 'open',
+			});
+			expect(recoveredA.ok).toBe(true);
+			expect(bridge2.hasUnresolvedTimeout('PB-SHARED-1', 'ws-alpha')).toBe(false);
+			expect(fs.existsSync(bridge2.getUnresolvedTimeoutsPath()!)).toBe(false);
+		} finally {
+			fileCacheDb.close();
+		}
+	});
 });

@@ -377,6 +377,79 @@ Check these workers: CipherPunk-S1, bio_ops-s1
 		expect(svgTruncated).toContain('StepMarker-55');
 	});
 
+	it('joins wave telemetry onto planned workers by sliceId and applies newest verdict when waveEvents arrive newest-first', () => {
+		const model = projectCrewTaskGraph(
+			{
+				taskId: 'ws:slice-join-and-order',
+				plan: {
+					slug: 'slice-join-and-order',
+					title: 'Slice Join & Order',
+					wavesCount: 1,
+					slices: [
+						{
+							sliceId: 'S1',
+							personaId: 'neckbeard',
+							handle: 'neckbeard-1',
+							ownedPaths: ['src/core.ts'],
+							checkerHandle: 'edgelord-v',
+						},
+					],
+				},
+				// wave-telemetry-reader emits newest-first: newer reject at 2000, older pass at 1000
+				waveTelemetry: [
+					{
+						recordedAtMs: 1_700_000_002_000,
+						flashmobSlug: 'slice-join-and-order',
+						waveNumber: 1,
+						sliceId: 'S1',
+						personaId: 'neckbeard',
+						lane: 'build',
+						checkerHandle: 'edgelord-v',
+						workerModelFamily: 'claude',
+						checkerModelFamily: 'openai',
+						latencyMs: 500,
+						retryCount: 1,
+						checkerVerdict: 'reject',
+						tokensInput: 1000,
+						tokensOutput: 200,
+						tokensCacheRead: 0,
+						estimatedCostUsd: 0.02,
+						filesOwnedCount: 1,
+					},
+					{
+						recordedAtMs: 1_700_000_001_000,
+						flashmobSlug: 'slice-join-and-order',
+						waveNumber: 1,
+						sliceId: 'S1',
+						personaId: 'neckbeard',
+						lane: 'build',
+						checkerHandle: 'edgelord-v',
+						workerModelFamily: 'claude',
+						checkerModelFamily: 'openai',
+						latencyMs: 400,
+						retryCount: 0,
+						checkerVerdict: 'pass',
+						tokensInput: 800,
+						tokensOutput: 100,
+						tokensCacheRead: 0,
+						estimatedCostUsd: 0.01,
+						filesOwnedCount: 1,
+					},
+				],
+			},
+			{ nowMs: 1_700_000_005_000 }
+		);
+
+		// Telemetry for sliceId "S1" MUST join onto planned worker "neckbeard-1" without creating a duplicate "S1" node
+		const workerNodes = model.nodes.filter((n) => n.kind === 'worker');
+		expect(workerNodes).toHaveLength(1);
+		expect(workerNodes[0].id).toBe('neckbeard-1');
+		// Newer reject must NOT be overwritten by older pass; usage & retries still aggregate
+		expect(workerNodes[0].status).toBe('changes_requested');
+		expect(workerNodes[0].reviewRounds).toBe(2);
+		expect(workerNodes[0].tokensTotal).toBe(2100);
+	});
+
 	it('remains 100% Electron-free and dash-clean', () => {
 		const source = readFileSync(resolve('src/main/crew/projection-engine.ts'), 'utf8');
 		expect(source).not.toMatch(/\bfrom\s+['"]electron['"]/);

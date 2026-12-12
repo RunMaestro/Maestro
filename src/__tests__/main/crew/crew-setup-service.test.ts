@@ -1005,4 +1005,87 @@ describe('CrewSetupService (Enablement Readiness & Host-Owned One-Click Installe
 		expect(src).not.toMatch(/\bfrom\s+['"]electron['"]/);
 		expect(src).not.toMatch(/[\u2013\u2014]/);
 	});
+
+	it('persists Founding 5 setup targets on install so Re-check and restart stay Crew Ready', async () => {
+		// Create repo + shim + Claude harness + ONLY the 5 Founding 5 personas
+		const repoDir = path.join(reposDir, 'CrewFlashMob');
+		fs.mkdirSync(path.join(repoDir, 'scripts'), { recursive: true });
+		fs.mkdirSync(path.join(repoDir, '.git'), { recursive: true });
+		fs.writeFileSync(path.join(repoDir, 'scripts', 'install-all.js'), '// stub\n');
+		fs.writeFileSync(path.join(repoDir, 'package.json'), JSON.stringify({ version: '1.2.3' }));
+
+		const shimDir = path.join(homeDir, '.local', 'bin');
+		fs.mkdirSync(shimDir, { recursive: true });
+		const shimName = process.platform === 'win32' ? 'crew-flashmob.exe' : 'crew-flashmob';
+		const shimPath = path.join(shimDir, shimName);
+		fs.writeFileSync(shimPath, '#!/bin/sh\necho 1.2.3\n');
+		if (process.platform !== 'win32') fs.chmodSync(shimPath, 0o755);
+
+		fs.mkdirSync(path.join(homeDir, '.claude', 'skills', 'neckbeard'), { recursive: true });
+		fs.mkdirSync(configDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(configDir, 'registry.json'),
+			JSON.stringify({
+				personas: [
+					{ id: 'rainmaker' },
+					{ id: 'propellerhead' },
+					{ id: 'neckbeard' },
+					{ id: 'hipster' },
+					{ id: 'edgelord' },
+				],
+			})
+		);
+
+		const runner = vi.fn(async (req: CrewExecFileRequest): Promise<CrewExecFileResult> => {
+			if (req.command === 'git') {
+				if (req.args.includes('status')) return { exitCode: 0, stdout: '', stderr: '' };
+				return { exitCode: 0, stdout: '', stderr: '' };
+			}
+			if (req.command === 'node' && req.args[0] === '--version') {
+				return { exitCode: 0, stdout: 'v22.5.0', stderr: '' };
+			}
+			if (req.command === 'node' && req.args[0] === 'scripts/install-all.js') {
+				return { exitCode: 0, stdout: JSON.stringify({ ok: true }), stderr: '' };
+			}
+			if (req.args[0] === 'plan') {
+				return {
+					exitCode: 0,
+					stdout: JSON.stringify({ name: 'smoke', members: [{ handle: 'w1' }] }),
+					stderr: '',
+				};
+			}
+			return { exitCode: 0, stdout: JSON.stringify({ ok: true }), stderr: '' };
+		});
+
+		const svc1 = new CrewSetupService({
+			homeDir,
+			configDirOverride: configDir,
+			reposDirOverride: reposDir,
+			commandRunner: runner,
+			getDetectedProviders: () => ['claude-code'],
+		});
+
+		const receipt = await svc1.install({ preset: 'founding-5' });
+		expect(receipt.passed).toBe(true);
+		expect(receipt.readiness.ready).toBe(true);
+		expect(receipt.readiness.expectedPersonaCount).toBe(5);
+
+		// Immediate Re-check via default checkReadiness() stays ready (5/5 instead of 5/18)
+		const recheck = await svc1.checkReadiness();
+		expect(recheck.ready).toBe(true);
+		expect(recheck.expectedPersonaCount).toBe(5);
+		expect(recheck.missingComponents).toEqual([]);
+
+		// Fresh instance after restart also stays ready
+		const svc2 = new CrewSetupService({
+			homeDir,
+			configDirOverride: configDir,
+			reposDirOverride: reposDir,
+			commandRunner: runner,
+			getDetectedProviders: () => ['claude-code'],
+		});
+		const afterRestart = await svc2.checkReadiness();
+		expect(afterRestart.ready).toBe(true);
+		expect(afterRestart.expectedPersonaCount).toBe(5);
+	});
 });

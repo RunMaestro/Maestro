@@ -517,6 +517,8 @@ export interface CrewDiffAttributionRequest {
 export interface CrewValidateRepoFilePathRequest {
 	repoRoot: string;
 	relPath: string;
+	/** Optional SSH remote ID when validating a path on a pinned remote host. */
+	sshRemoteId?: string;
 }
 
 export interface CrewAnalyticsRequest {

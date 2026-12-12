@@ -824,5 +824,18 @@ describe('CrewModal & buildCrewCommands', () => {
 		fireEvent.click(screen.getByTestId('crew-modal-tabs-models'));
 		expect(screen.getByTestId('mock-models-slot')).toBeTruthy();
 		expect(loadModelEfficacyMock).not.toHaveBeenCalled();
+
+		// Switching to Watercooler tab while inspecting a hosted peer renders local-only notice
+		// and NEVER mounts the local Watercooler view or slot
+		const selectFederationPeerMock = vi.fn().mockResolvedValue(null);
+		useCrewStore.setState({ selectFederationPeer: selectFederationPeerMock });
+		fireEvent.click(screen.getByTestId('crew-modal-tabs-watercooler'));
+		const notice = screen.getByTestId('crew-watercooler-hosted-unavailable');
+		expect(notice.textContent).toContain('Watercooler is local-only');
+		expect(notice.textContent).toContain('studio-mac');
+		expect(screen.queryByTestId('crew-watercooler-view')).toBeNull();
+
+		fireEvent.click(screen.getByTestId('crew-watercooler-switch-local-btn'));
+		expect(selectFederationPeerMock).toHaveBeenCalledWith(null);
 	});
 });

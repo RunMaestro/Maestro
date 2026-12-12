@@ -724,4 +724,144 @@ describe('MaestroSessionTap (Source C Ingestor)', () => {
 			observedTurnBillable: 2500,
 		});
 	});
+
+	it('closes open attributions in stopAll(), ignores ambiguous tabId=null multi-tab history flushes, and attributes turns emitting their first Crew signal mid-response', () => {
+		// 1. stopAll() closes open attributions and prevents inheriting stale personas after re-attach
+		const endedOnStop: CrewSessionAttributionRow[] = [];
+		const watchdogTurns: Array<{ personaId: string; tabId: string | null; billable: number }> = [];
+		const tap = new MaestroSessionTap({
+			statsDbPath,
+			onAttributionEnded: (attr) => endedOnStop.push({ ...attr }),
+			onTurnTelemetry: (ev) =>
+				watchdogTurns.push({
+					personaId: ev.personaId,
+					tabId: ev.tabId,
+					billable: ev.observedTurnBillable,
+				}),
+		});
+		tap.handleProcessChunk({
+			sessionId: 'sess-stop',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			chunk: '[NECKBEARD-TASK] Start work',
+			timestampMs: 1700000500000,
+		});
+		expect(tap.getLiveAttributions()).toHaveLength(1);
+		expect(tap.getLiveAttributions()[0].effectiveToMs).toBeNull();
+
+		tap.stopAll();
+		expect(endedOnStop).toHaveLength(1);
+		expect(endedOnStop[0].effectiveToMs).not.toBeNull();
+		// Closed interval stays available for historical reads
+		expect(tap.getLiveAttributions()).toHaveLength(1);
+		expect(tap.getLiveAttributions()[0].effectiveToMs).not.toBeNull();
+
+		// Usage after stopAll() without a new signal must NOT inherit the old persona
+		tap.handleUsageEvent({
+			sessionId: 'sess-stop',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			inputTokens: 1000,
+			outputTokens: 500,
+			costUsd: 0.02,
+			timestampMs: 1700000600000,
+		});
+		tap.handleHistoryEntry({
+			sessionId: 'sess-stop',
+			tabId: 'tab-1',
+			projectPath: '/Users/alice/dev/app',
+			inputTokens: 1000,
+			outputTokens: 500,
+			costUsd: 0.02,
+			timestampMs: 1700000601000,
+		});
+		expect(watchdogTurns).toHaveLength(0);
+
+		// 2. handleHistoryEntry with tabId=null must NOT settle sibling pending tabs when >1 tab is pending
+		tap.handleProcessChunk({
+			sessionId: 'sess-multi',
+			tabId: 'tab-a',
+			projectPath: '/Users/alice/dev/app',
+			chunk: '[NECKBEARD-TASK] Tab A',
+			timestampMs: 1700000700000,
+		});
+		tap.handleProcessChunk({
+			sessionId: 'sess-multi',
+			tabId: 'tab-b',
+			projectPath: '/Users/alice/dev/app',
+			chunk: '[HIPSTER-TASK] Tab B',
+			timestampMs: 1700000700100,
+		});
+		tap.handleUsageEvent({
+			sessionId: 'sess-multi',
+			tabId: 'tab-a',
+			projectPath: '/Users/alice/dev/app',
+			inputTokens: 1000,
+			outputTokens: 200,
+			costUsd: 0.01,
+			timestampMs: 1700000701000,
+		});
+		tap.handleUsageEvent({
+			sessionId: 'sess-multi',
+			tabId: 'tab-b',
+			projectPath: '/Users/alice/dev/app',
+			inputTokens: 2000,
+			outputTokens: 300,
+			costUsd: 0.02,
+			timestampMs: 1700000701500,
+		});
+		// Ambiguous history entry (tabId omitted) must NOT flush tab-a or tab-b
+		tap.handleHistoryEntry({
+			sessionId: 'sess-multi',
+			tabId: null,
+			projectPath: '/Users/alice/dev/app',
+			inputTokens: 1000,
+			outputTokens: 200,
+			costUsd: 0.01,
+			timestampMs: 1700000702000,
+		});
+		expect(watchdogTurns).toHaveLength(0);
+
+		// Explicit tab-a completion flushes only tab-a; tab-b remains intact until its own completion
+		tap.handleHistoryEntry({
+			sessionId: 'sess-multi',
+			tabId: 'tab-a',
+			projectPath: '/Users/alice/dev/app',
+			timestampMs: 1700000703000,
+		});
+		expect(watchdogTurns).toHaveLength(1);
+		expect(watchdogTurns[0]).toEqual({ personaId: 'neckbeard', tabId: 'tab-a', billable: 1200 });
+
+		// Now only tab-b is pending, so an unambiguous history flush settles tab-b once
+		tap.handleHistoryEntry({
+			sessionId: 'sess-multi',
+			tabId: null,
+			projectPath: '/Users/alice/dev/app',
+			timestampMs: 1700000704000,
+		});
+		expect(watchdogTurns).toHaveLength(2);
+		expect(watchdogTurns[1]).toEqual({ personaId: 'hipster', tabId: 'tab-b', billable: 2300 });
+
+		// 3. Turn emitting its first Crew signal AFTER start_time (mid-response) is attributed,
+		//    while an earlier finished turn stays unattributed.
+		//    In fixture DB: qe-1 is [1700000005000, 1700000007400], qe-2 is [1700000010000, 1700000013100].
+		//    Signal observed mid-turn during qe-2 at 1700000011500 must match qe-2 (and qe-4), NOT qe-1!
+		const midTurnSnap = tap.readStatsTelemetrySnapshot({
+			explicitAttributions: [
+				{
+					attributionId: 'attr-mid-turn',
+					sessionId: 'sess-crew',
+					tabId: 'tab-1',
+					workspaceHash: hashWorkspacePath('/Users/alice/dev/secret-project'),
+					personaId: 'cipherpunk',
+					source: 'wire_envelope',
+					effectiveFromMs: 1700000011500,
+					effectiveToMs: 1700000013100,
+					createdAtMs: 1700000011500,
+				},
+			],
+		});
+		expect(midTurnSnap.attributedTurns.map((t) => t.queryEventId)).toEqual(['qe-2']);
+		expect(midTurnSnap.attributedTurns[0].personaId).toBe('cipherpunk');
+	});
 });

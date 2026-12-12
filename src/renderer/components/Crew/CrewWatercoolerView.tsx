@@ -18,6 +18,7 @@ import {
 	Award,
 	Coffee,
 	Cpu,
+	Eye,
 	FileWarning,
 	Flame,
 	Loader2,
@@ -53,7 +54,7 @@ import {
 	getPersonaSubtitle,
 	sanitizeBoardDisplayText,
 } from './crewTheme';
-import { transparentize } from '../../../shared/colorContrast';
+import { AA_CONTRAST, readableTextOn, transparentize } from '../../../shared/colorContrast';
 
 export interface CrewWatercoolerViewProps {
 	theme: Theme;
@@ -113,6 +114,14 @@ export function CrewWatercoolerView({
 	const storeTriggerBanter = useCrewStore((s) => s.triggerBanter);
 	const storeApplyRosterAction = useCrewStore((s) => s.applyRosterAction);
 	const storeLoadBanterHistory = useCrewStore((s) => s.loadBanterHistory);
+	const selectedPeerId = useCrewStore((s) => s.selectedPeerId);
+	const federationPeers = useCrewStore((s) => s.federationPeers);
+	const selectFederationPeer = useCrewStore((s) => s.selectFederationPeer);
+	const isViewingHostedPeer = Boolean(selectedPeerId);
+	const selectedHostedPeer = useMemo(
+		() => federationPeers.find((p) => p.peerId === selectedPeerId) ?? null,
+		[federationPeers, selectedPeerId]
+	);
 
 	const banterLevel: CrewBanterLevel =
 		banterLevelOverride ?? storeSettings?.defaultBanterLevel ?? 'playful';
@@ -182,10 +191,10 @@ export function CrewWatercoolerView({
 	const chatEndRef = useRef<HTMLDivElement | null>(null);
 
 	useEffect(() => {
-		if (!banterHistoryOverride) {
+		if (!banterHistoryOverride && !isViewingHostedPeer) {
 			void storeLoadBanterHistory(undefined, 50);
 		}
-	}, [banterHistoryOverride, storeLoadBanterHistory]);
+	}, [banterHistoryOverride, isViewingHostedPeer, storeLoadBanterHistory]);
 
 	const activePersona =
 		effectiveRoster.find((p) => p.id === selectedPersonaId) ?? effectiveRoster[0];
@@ -279,6 +288,7 @@ export function CrewWatercoolerView({
 	}, [activeThread.length]);
 
 	const handleLevelChange = (next: CrewBanterLevel) => {
+		if (isViewingHostedPeer) return;
 		if (onBanterLevelChange) {
 			void onBanterLevelChange(next);
 		} else {
@@ -287,7 +297,7 @@ export function CrewWatercoolerView({
 	};
 
 	const handleBanterAction = async (kind: CrewBanterKind) => {
-		if (banterLevel === 'off' || busyKind) return;
+		if (isViewingHostedPeer || banterLevel === 'off' || busyKind) return;
 		setBusyKind(kind);
 		try {
 			const target = kind === 'roast' && roastTargetId !== 'diff' ? roastTargetId : undefined;
@@ -306,6 +316,7 @@ export function CrewWatercoolerView({
 	};
 
 	const handleSendChat = async (overrideMessage?: string, speakerOverrideId?: string) => {
+		if (isViewingHostedPeer) return;
 		const message = (overrideMessage ?? chatDraft).trim();
 		if (!message || banterLevel === 'off' || busyKind || !activePersona) return;
 		const speakerId = speakerOverrideId ?? activePersona.id;
@@ -333,6 +344,7 @@ export function CrewWatercoolerView({
 	};
 
 	const handleSubmitKudos = async () => {
+		if (isViewingHostedPeer) return;
 		const trimmed = kudosNote.trim().slice(0, MAX_COMMENDATION_CHARS);
 		if (!trimmed || !activePersona || kudosSubmitting) return;
 		const selectedTask = awardTaskOptions.find((t) => t.taskId === kudosTaskId) ?? null;
@@ -404,6 +416,7 @@ export function CrewWatercoolerView({
 
 	const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
 	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
+	const accentColor = getCrewSemanticColor('accent', theme, colorBlindMode);
 	const warningText = getCrewSemanticTextColor('warning', theme, colorBlindMode);
 	const successText = getCrewSemanticTextColor('success', theme, colorBlindMode);
 	const errorText = getCrewSemanticTextColor('error', theme, colorBlindMode);
@@ -413,6 +426,63 @@ export function CrewWatercoolerView({
 		theme.colors.bgActivity,
 		transparentize(theme.colors.accent, theme.colors.bgMain, 0.18),
 	]);
+	const primaryBtnText = readableTextOn(theme.colors.bgMain, [accentColor], AA_CONTRAST);
+
+	// Watercooler chat, kudos, and banter settings are strictly local-only.
+	// Never load or mutate local lounge state while mirroring a remote Federation peer.
+	if (isViewingHostedPeer) {
+		const hostLabel = selectedHostedPeer?.hostLabel ?? selectedPeerId ?? 'hosted peer';
+		return (
+			<div
+				className="h-full overflow-y-auto p-4 flex flex-col items-center justify-center"
+				style={{
+					backgroundColor: theme.colors.bgMain,
+					color: theme.colors.textMain,
+				}}
+				data-testid="crew-watercooler-hosted-unavailable"
+			>
+				<div
+					className="max-w-lg w-full rounded-lg border p-6 text-center flex flex-col items-center gap-3"
+					style={{
+						backgroundColor: theme.colors.bgSidebar,
+						borderColor: theme.colors.border,
+					}}
+				>
+					<span
+						className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs font-semibold"
+						style={{
+							backgroundColor: theme.colors.bgActivity,
+							borderColor: theme.colors.border,
+							color: theme.colors.textDim,
+						}}
+					>
+						<Eye className="w-3 h-3" aria-hidden="true" />
+						Read-Only Mirror · {hostLabel}
+					</span>
+					<h3 className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
+						Watercooler is local-only
+					</h3>
+					<p className="text-xs leading-relaxed" style={{ color: theme.colors.textDim }}>
+						Hosted on {hostLabel} (read-only mirror). Watercooler chat, kudos, and banter settings
+						are only available on the local host and are not mirrored from remote peers.
+					</p>
+					<button
+						type="button"
+						onClick={() => void selectFederationPeer(null)}
+						className="inline-flex items-center gap-1.5 rounded border px-3 py-1.5 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-offset-2"
+						style={{
+							backgroundColor: accentColor,
+							borderColor: accentColor,
+							color: primaryBtnText,
+						}}
+						data-testid="crew-watercooler-switch-local-btn"
+					>
+						Switch to Local Host
+					</button>
+				</div>
+			</div>
+		);
+	}
 
 	return (
 		<div

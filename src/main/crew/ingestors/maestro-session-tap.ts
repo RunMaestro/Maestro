@@ -631,8 +631,9 @@ export class MaestroSessionTap {
 		}
 	}
 
-	/** Detach all callbacks and clear rolling chunk buffers synchronously. */
+	/** Detach all callbacks, close open live persona attributions, and clear rolling buffers synchronously. */
 	stopAll(): void {
+		const endedAt = Date.now();
 		for (const unsub of this.unsubscribers) {
 			try {
 				unsub();
@@ -641,6 +642,13 @@ export class MaestroSessionTap {
 			}
 		}
 		this.unsubscribers = [];
+		for (const [attrKey, attr] of Array.from(this.activeAttributions.entries())) {
+			if (attr.effectiveToMs === null) {
+				attr.effectiveToMs = Math.max(endedAt, attr.effectiveFromMs);
+				this.onAttributionEnded?.(attr);
+			}
+			this.activeAttributions.delete(attrKey);
+		}
 		this.tabStreamStates.clear();
 		this.activeRunTelemetry.clear();
 		this.pendingTurnUsage.clear();
@@ -863,29 +871,41 @@ export class MaestroSessionTap {
 			}
 		}
 
+		// When tabId is omitted and multiple tabs have pending usage in this session/workspace,
+		// the history entry is ambiguous: never settle sibling tabs prematurely or emit a duplicate.
+		const isAmbiguousMultiTab = tabId === null && matchedPending.length > 1;
+		if (isAmbiguousMultiTab) {
+			return emitted;
+		}
+
 		let hadExplicitCrewMeter = false;
 		if (tabId !== null) {
 			hadExplicitCrewMeter = this.tabHadExplicitCrewMeter.delete(tabKey);
+		} else if (matchedPending.length === 1) {
+			const singleKey = `${matchedPending[0].sessionId}:${matchedPending[0].tabId ?? 'default'}`;
+			hadExplicitCrewMeter = this.tabHadExplicitCrewMeter.delete(singleKey);
 		} else {
 			const prefix = `${event.sessionId}:`;
-			for (const key of Array.from(this.tabHadExplicitCrewMeter.values())) {
-				if (key.startsWith(prefix)) {
-					this.tabHadExplicitCrewMeter.delete(key);
-					hadExplicitCrewMeter = true;
-				}
+			const matchingMeterKeys = Array.from(this.tabHadExplicitCrewMeter.values()).filter((key) =>
+				key.startsWith(prefix)
+			);
+			if (matchingMeterKeys.length === 1) {
+				this.tabHadExplicitCrewMeter.delete(matchingMeterKeys[0]);
+				hadExplicitCrewMeter = true;
+			} else if (matchingMeterKeys.length > 1) {
+				// Multiple tabs have explicit Crew meters and tabId is unknown: avoid wiping sibling flags
+				// or emitting a duplicate fallback turn.
+				hadExplicitCrewMeter = true;
 			}
 		}
 
-		if (matchedPending.length > 0) {
-			const single = matchedPending.length === 1;
-			for (const pending of matchedPending) {
-				this.flushPendingTurnUsage(pending, {
-					billableTokens: single ? historyBillableTokens : undefined,
-					costUsd: single ? historyCostUsd : undefined,
-					timestampMs,
-					workspaceLabel,
-				});
-			}
+		if (matchedPending.length === 1) {
+			this.flushPendingTurnUsage(matchedPending[0], {
+				billableTokens: historyBillableTokens,
+				costUsd: historyCostUsd,
+				timestampMs,
+				workspaceLabel,
+			});
 		} else if (!hadExplicitCrewMeter) {
 			const activeAttr = this.findActiveAttribution(event.sessionId, tabId, workspaceHash);
 			if (activeAttr && (historyBillableTokens > 0 || historyCostUsd !== null)) {
@@ -1527,7 +1547,14 @@ function matchExplicitAttribution(
 		) {
 			return false;
 		}
-		if (event.start_time < attr.effectiveFromMs) {
+		const turnDurationMs =
+			typeof event.duration === 'number' && Number.isFinite(event.duration) && event.duration > 0
+				? event.duration
+				: 0;
+		const turnEndMs = event.start_time + turnDurationMs;
+		// Attribute a turn if it overlaps or ends on/after the first Crew signal emitted during that turn,
+		// without retroactively attributing earlier turns that already finished before effectiveFromMs.
+		if (turnEndMs < attr.effectiveFromMs) {
 			return false;
 		}
 		if (attr.effectiveToMs !== null && event.start_time > attr.effectiveToMs) {

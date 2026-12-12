@@ -661,4 +661,98 @@ Roster: @worker-alpha implement @worker-beta implement
 			`live-fm:${wsHash.slice(0, 16)}:${longSlug}:worker-beta`,
 		]);
 	});
+
+	it('resolves role-only verify plan entries as verifiers and honors rejections past MAX_BOARD_POSTS', () => {
+		// 1. Plan entry with role: 'verify' and no explicit kind must act as a verifier (not a worker)
+		const roleOnlyPlan: ParsedFlashMobPlan = {
+			slug: 'role-only-verifier',
+			title: 'Role Only Verifier',
+			host: 'claude',
+			wavesCount: 1,
+			slices: [
+				{
+					sliceId: 'worker-a',
+					personaId: 'neckbeard',
+					handle: 'worker-a',
+					role: 'implement',
+					ownedPaths: ['src/a.ts'],
+					checkerHandle: null,
+				},
+				{
+					sliceId: 'checker-x',
+					personaId: 'edgelord',
+					handle: 'checker-x',
+					role: 'verify',
+					ownedPaths: [],
+					checkerHandle: null,
+				},
+			],
+		};
+		const roleOnlyBoard = parseBoardMarkdown(
+			[
+				'<!-- crew-board:v1 flashmob=role-only-verifier -->',
+				'<!-- post 1 from=coordinator to=worker-a -->',
+				'You own: src/a.ts',
+				'<!-- /post -->',
+				'<!-- post 2 from=coordinator to=checker-x -->',
+				'Check these workers: worker-a',
+				'<!-- /post -->',
+				'<!-- post 3 from=checker-x to=worker-a -->',
+				'APPROVED vv=5.0 accepted_by=rainmaker',
+				'<!-- /post -->',
+			].join('\n'),
+			{
+				fallbackSlug: 'role-only-verifier',
+				plan: roleOnlyPlan,
+				createdAtMs: Date.parse('2026-12-10T19:00:00.000Z'),
+				updatedAtMs: Date.parse('2026-12-10T19:10:00.000Z'),
+			}
+		);
+		const roleRuns = synthesizeLiveModelRuns({
+			existingRuns: [],
+			workspaces: [{ workspaceHash: wsHash, workspaceLabel: 'GattDamn', boards: [roleOnlyBoard] }],
+			sessions: [gattDamnSession],
+			nowMs,
+		});
+		expect(roleRuns).toHaveLength(1);
+		expect(roleRuns[0].runId).toContain(':worker-a');
+		expect(roleRuns[0].outcome).toBe('passed');
+		expect(roleRuns[0].success).toBe(true);
+
+		// 2. Rejection at post 201 must supersede post 100 approval in synthesized outcome
+		const lines = [
+			'<!-- crew-board:v1 flashmob=over-200-reject -->',
+			'<!-- post 1 from=coordinator to=all -->',
+			'Roster: @worker-a implement @verifier-1 verify',
+			'<!-- /post -->',
+			'<!-- post 2 from=coordinator to=worker-a -->',
+			'You own: src/a.ts',
+			'<!-- /post -->',
+			'<!-- post 3 from=coordinator to=verifier-1 -->',
+			'Check these workers: worker-a',
+			'<!-- /post -->',
+		];
+		for (let p = 4; p <= 200; p += 1) {
+			if (p === 100) {
+				lines.push('<!-- post 100 from=verifier-1 to=worker-a -->\nAPPROVED\n<!-- /post -->');
+			} else {
+				lines.push(`<!-- post ${p} from=coordinator to=all -->\nNote ${p}\n<!-- /post -->`);
+			}
+		}
+		lines.push('<!-- post 201 from=verifier-1 to=worker-a -->\nREJECTED: bug\n<!-- /post -->');
+		const over200Board = parseBoardMarkdown(lines.join('\n'), {
+			fallbackSlug: 'over-200-reject',
+			createdAtMs: Date.parse('2026-12-10T19:00:00.000Z'),
+			updatedAtMs: Date.parse('2026-12-10T19:15:00.000Z'),
+		});
+		const over200Runs = synthesizeLiveModelRuns({
+			existingRuns: [],
+			workspaces: [{ workspaceHash: wsHash, workspaceLabel: 'GattDamn', boards: [over200Board] }],
+			sessions: [gattDamnSession],
+			nowMs,
+		});
+		expect(over200Runs).toHaveLength(1);
+		expect(over200Runs[0].outcome).toBe('failed');
+		expect(over200Runs[0].success).toBe(false);
+	});
 });

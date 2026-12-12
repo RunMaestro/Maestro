@@ -92,4 +92,23 @@ describe('Crew handleResolver', () => {
 		expect(resolved).toBeNull();
 		expect(elapsedMs).toBeLessThan(250);
 	});
+
+	it('trims leading and trailing hyphens in linear time on pathological internal hyphen runs', () => {
+		const adversarialBrief = `a${'-'.repeat(20_000)}x`;
+		const startMs = performance.now();
+		const resolved = resolveCrewHandleToPersonaId('worker-1', {
+			briefPersonaName: adversarialBrief,
+		});
+		const elapsedMs = performance.now() - startMs;
+
+		expect(resolved).toBeNull();
+		expect(elapsedMs).toBeLessThan(250);
+
+		// Edge hyphens are still trimmed cleanly for valid aliases
+		expect(
+			resolveCrewHandleToPersonaId('worker-1', {
+				briefPersonaName: '---NeckBeard---',
+			})
+		).toBe('neckbeard');
+	});
 });

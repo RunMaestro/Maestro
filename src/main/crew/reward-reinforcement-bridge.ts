@@ -52,6 +52,7 @@ const STATIC_CREW_MEMORY_DISPATCH_RUNNER = `
 'use strict';
 const crypto = require('crypto');
 const fs = require('fs');
+const Module = require('module');
 const path = require('path');
 const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
 
@@ -108,7 +109,18 @@ if (actualSha256 !== payload.expectedSha256) {
   fail('module digest changed between validation and load');
 }
 
-const mod = require(realModulePath);
+// Compile the exact verified bytes read from the FD rather than reopening realModulePath via
+// require(), closing the post-verification TOCTOU gap on the entry module while preserving
+// relative require() resolution inside it. Note: verifying the entry module digest does not
+// verify transitive dependencies loaded by the entry module.
+const rawSource = fileBytes.toString('utf8');
+const verifiedSource = rawSource.charCodeAt(0) === 0xFEFF ? rawSource.slice(1) : rawSource;
+const loadedModule = new Module(realModulePath, module);
+loadedModule.filename = realModulePath;
+loadedModule.paths = Module._nodeModulePaths(path.dirname(realModulePath));
+loadedModule._compile(verifiedSource, realModulePath);
+loadedModule.loaded = true;
+const mod = loadedModule.exports;
 const env = process.env;
 if (typeof mod.recordGrpoSignal === 'function' && typeof mod.addMemory === 'function') {
   const grpo = mod.recordGrpoSignal(

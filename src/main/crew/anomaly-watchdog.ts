@@ -441,20 +441,51 @@ export interface CrewAnomalyWatchdogOptions {
 	cacheDb?: CrewCacheDB;
 	now?: () => number;
 	maxRetainedAlerts?: number;
+	/** Optional stall threshold override in ms (defaults to WATCHDOG_STALL_THRESHOLD_MS = 20m). */
+	stallThresholdMs?: number;
+	/** Optional callback invoked when an active-slice stall timer fires asynchronously. */
+	onAlert?: (alert: CrewBurnAnomalyAlert) => void;
+}
+
+interface ActiveSliceStallTracker {
+	runOrSliceKey: string;
+	personaId: string;
+	workspaceId: string;
+	enclaveId: string | null;
+	compliancePosture: string | null;
+	lastActivityAtMs: number;
+	lastWallClockAtMs: number;
+	verifiedValueVv: number;
+	attemptCount: number;
+	observedTurnBillable: number;
+	baseline: WatchdogBaselineStats;
+	meter: CrewLiveMeter;
+	stallTimer: ReturnType<typeof setTimeout> | null;
+	stallAlertEmitted: boolean;
 }
 
 export class CrewAnomalyWatchdog {
 	private readonly cacheDb?: CrewCacheDB;
 	private readonly now: () => number;
 	private readonly maxRetainedAlerts: number;
+	private readonly stallThresholdMs: number;
+	private readonly onAlert?: (alert: CrewBurnAnomalyAlert) => void;
 	private readonly memoryCooldowns = new Map<string, CrewWatchdogCooldownRow>();
 	private readonly liveMeters = new Map<string, CrewLiveMeter>();
+	private readonly activeSlices = new Map<string, ActiveSliceStallTracker>();
 	private readonly alerts: CrewBurnAnomalyAlert[] = [];
 
 	constructor(options: CrewAnomalyWatchdogOptions = {}) {
 		this.cacheDb = options.cacheDb;
 		this.now = options.now ?? (() => Date.now());
 		this.maxRetainedAlerts = Math.max(10, Math.min(options.maxRetainedAlerts ?? 200, 500));
+		this.stallThresholdMs =
+			typeof options.stallThresholdMs === 'number' &&
+			Number.isFinite(options.stallThresholdMs) &&
+			options.stallThresholdMs > 0
+				? options.stallThresholdMs
+				: WATCHDOG_STALL_THRESHOLD_MS;
+		this.onAlert = options.onAlert;
 	}
 
 	/**
@@ -551,15 +582,23 @@ export class CrewAnomalyWatchdog {
 			);
 		}
 
-		const validStallMs =
+		const sliceKey = this.meterKey(input.workspaceId, input.personaId, input.runOrSliceKey);
+		const priorTracker = this.activeSlices.get(sliceKey);
+		const vvProduced = isFiniteNonNegative(input.verifiedValueVv) ? input.verifiedValueVv : 0;
+
+		const explicitStallMs =
 			input.stallDurationMs !== null &&
 			input.stallDurationMs !== undefined &&
 			isFiniteNonNegative(input.stallDurationMs)
 				? input.stallDurationMs
 				: null;
-		const vvProduced = isFiniteNonNegative(input.verifiedValueVv) ? input.verifiedValueVv : 0;
+		const derivedElapsedStallMs =
+			explicitStallMs === null && vvProduced === 0 && priorTracker !== undefined
+				? Math.max(0, nowMs - priorTracker.lastActivityAtMs)
+				: null;
+		const validStallMs = explicitStallMs ?? derivedElapsedStallMs;
 
-		if (validStallMs !== null && validStallMs > WATCHDOG_STALL_THRESHOLD_MS && vvProduced === 0) {
+		if (validStallMs !== null && validStallMs > this.stallThresholdMs && vvProduced === 0) {
 			triggeredRules.push('inv_llm_07_slice_stall');
 			severity = 'critical';
 			const mins = Math.round(validStallMs / 60_000);
@@ -567,6 +606,24 @@ export class CrewAnomalyWatchdog {
 				`INV-LLM-07 slice stall: active slice stalled ${mins}m (> 20m) with 0.0 VV`
 			);
 		}
+
+		// Update active-slice stall tracker: cancel when verified value is produced, otherwise
+		// schedule an unref'd timer so silent 0-VV slices alert without waiting for another turn.
+		this.updateActiveSliceTracker(sliceKey, {
+			runOrSliceKey: input.runOrSliceKey,
+			personaId: input.personaId,
+			workspaceId: input.workspaceId,
+			enclaveId: input.enclaveId?.trim() || null,
+			compliancePosture: input.compliancePosture?.trim() || null,
+			eventNowMs: nowMs,
+			wallNowMs: this.now(),
+			verifiedValueVv: vvProduced,
+			attemptCount: derivedAttemptCount,
+			observedTurnBillable: input.observedTurnBillable,
+			baseline,
+			meter,
+			alreadyAlertedStall: triggeredRules.includes('inv_llm_07_slice_stall'),
+		});
 
 		if (triggeredRules.length === 0) {
 			return {
@@ -711,10 +768,220 @@ export class CrewAnomalyWatchdog {
 		});
 	}
 
+	/**
+	 * Cancel active-slice stall tracking when a slice progresses, completes, or its session ends.
+	 */
+	cancelSlice(filter: {
+		workspaceId?: string;
+		personaId?: string;
+		runOrSliceKey?: string;
+		runOrSliceKeyPrefix?: string;
+	}): number {
+		let cancelled = 0;
+		for (const [key, tracker] of this.activeSlices.entries()) {
+			if (filter.workspaceId && tracker.workspaceId !== filter.workspaceId) continue;
+			if (filter.personaId && tracker.personaId !== filter.personaId) continue;
+			if (filter.runOrSliceKey && tracker.runOrSliceKey !== filter.runOrSliceKey) continue;
+			if (
+				filter.runOrSliceKeyPrefix &&
+				tracker.runOrSliceKey !== filter.runOrSliceKeyPrefix &&
+				!tracker.runOrSliceKey.startsWith(filter.runOrSliceKeyPrefix)
+			) {
+				continue;
+			}
+			if (tracker.stallTimer !== null) {
+				clearTimeout(tracker.stallTimer);
+				tracker.stallTimer = null;
+			}
+			this.activeSlices.delete(key);
+			cancelled += 1;
+		}
+		return cancelled;
+	}
+
+	/**
+	 * Synchronously evaluate elapsed silence on all tracked 0-VV active slices at `nowMs`.
+	 * Useful for deterministic tests and periodic refreshes without waiting for another turn.
+	 */
+	evaluateStalls(nowMs: number = this.now()): CrewBurnAnomalyAlert[] {
+		const emitted: CrewBurnAnomalyAlert[] = [];
+		for (const sliceKey of [...this.activeSlices.keys()]) {
+			const alert = this.checkSliceStall(sliceKey, nowMs, false);
+			if (alert) {
+				emitted.push(alert);
+			}
+		}
+		return emitted;
+	}
+
+	/** Dispose all active-slice stall timers without throwing. */
+	dispose(): void {
+		for (const tracker of this.activeSlices.values()) {
+			if (tracker.stallTimer !== null) {
+				clearTimeout(tracker.stallTimer);
+				tracker.stallTimer = null;
+			}
+		}
+		this.activeSlices.clear();
+	}
+
 	clearRuntimeState(): void {
+		this.dispose();
 		this.liveMeters.clear();
 		this.alerts.length = 0;
 		this.memoryCooldowns.clear();
+	}
+
+	private updateActiveSliceTracker(
+		sliceKey: string,
+		params: {
+			runOrSliceKey: string;
+			personaId: string;
+			workspaceId: string;
+			enclaveId: string | null;
+			compliancePosture: string | null;
+			eventNowMs: number;
+			wallNowMs: number;
+			verifiedValueVv: number;
+			attemptCount: number;
+			observedTurnBillable: number;
+			baseline: WatchdogBaselineStats;
+			meter: CrewLiveMeter;
+			alreadyAlertedStall: boolean;
+		}
+	): void {
+		const existing = this.activeSlices.get(sliceKey);
+		if (existing?.stallTimer !== null && existing?.stallTimer !== undefined) {
+			clearTimeout(existing.stallTimer);
+			existing.stallTimer = null;
+		}
+		if (params.verifiedValueVv > 0) {
+			// Slice produced verified value: clear stall tracking.
+			this.activeSlices.delete(sliceKey);
+			return;
+		}
+		const tracker: ActiveSliceStallTracker = {
+			runOrSliceKey: params.runOrSliceKey,
+			personaId: params.personaId,
+			workspaceId: params.workspaceId,
+			enclaveId: params.enclaveId,
+			compliancePosture: params.compliancePosture,
+			lastActivityAtMs: params.eventNowMs,
+			lastWallClockAtMs: params.wallNowMs,
+			verifiedValueVv: params.verifiedValueVv,
+			attemptCount: params.attemptCount,
+			observedTurnBillable: params.observedTurnBillable,
+			baseline: params.baseline,
+			meter: params.meter,
+			stallTimer: null,
+			stallAlertEmitted: params.alreadyAlertedStall,
+		};
+		this.activeSlices.set(sliceKey, tracker);
+		if (!tracker.stallAlertEmitted) {
+			this.scheduleSliceStallTimer(sliceKey, tracker, this.stallThresholdMs + 1);
+		}
+	}
+
+	private scheduleSliceStallTimer(
+		sliceKey: string,
+		tracker: ActiveSliceStallTracker,
+		delayMs: number
+	): void {
+		if (tracker.stallTimer !== null) {
+			clearTimeout(tracker.stallTimer);
+			tracker.stallTimer = null;
+		}
+		const clampedDelay = Math.max(1, Math.min(delayMs, 2_147_483_647));
+		const timer = setTimeout(() => {
+			tracker.stallTimer = null;
+			this.checkSliceStall(sliceKey, this.now(), true);
+		}, clampedDelay);
+		timer.unref?.();
+		tracker.stallTimer = timer;
+	}
+
+	private checkSliceStall(
+		sliceKey: string,
+		nowMs: number,
+		fromTimer: boolean
+	): CrewBurnAnomalyAlert | null {
+		const tracker = this.activeSlices.get(sliceKey);
+		if (!tracker || tracker.verifiedValueVv > 0 || tracker.stallAlertEmitted) {
+			return null;
+		}
+		const elapsedStallMs = Math.max(0, nowMs - tracker.lastWallClockAtMs);
+		if (elapsedStallMs <= this.stallThresholdMs) {
+			if (fromTimer) {
+				const remainingMs = this.stallThresholdMs + 1 - elapsedStallMs;
+				this.scheduleSliceStallTimer(sliceKey, tracker, remainingMs);
+			}
+			return null;
+		}
+
+		const cooldownBefore = this.getCooldown(tracker.personaId, tracker.workspaceId);
+		if (cooldownBefore?.acknowledgedRunKey === tracker.runOrSliceKey) {
+			tracker.stallAlertEmitted = true;
+			return null;
+		}
+
+		const severity: 'warning' | 'critical' = 'critical';
+		if (cooldownBefore) {
+			const elapsedCooldownMs = nowMs - cooldownBefore.lastAlertMs;
+			const isEscalation = cooldownBefore.lastSeverity === 'warning';
+			const cooldownSatisfied =
+				elapsedCooldownMs >= WATCHDOG_COOLDOWN_MS &&
+				cooldownBefore.turnsSinceAlert >= WATCHDOG_COOLDOWN_MIN_TURNS;
+			if (!cooldownSatisfied && !isEscalation) {
+				return null;
+			}
+		}
+
+		const mins = Math.round(elapsedStallMs / 60_000);
+		const triggeredRules: CrewWatchdogRuleId[] = ['inv_llm_07_slice_stall'];
+		const alert: CrewBurnAnomalyAlert = {
+			alertId: `wd_${generateUUID()}`,
+			runOrSliceKey: tracker.runOrSliceKey,
+			personaId: tracker.personaId,
+			workspaceId: tracker.workspaceId,
+			severity,
+			triggeredRules,
+			invLlm07Reason: `INV-LLM-07 slice stall: active slice stalled ${mins}m (> 20m) with 0.0 VV`,
+			baselineN: tracker.baseline.count,
+			baselineP50Billable: tracker.baseline.p50,
+			baselineEffectiveIqr: tracker.baseline.effectiveIqr,
+			iqrThresholdBillable: tracker.baseline.iqrThreshold,
+			p95ThresholdBillable: tracker.baseline.p95Threshold,
+			observedTurnBillable: tracker.observedTurnBillable,
+			attemptCount: tracker.attemptCount,
+			stallDurationMs: elapsedStallMs,
+			meter: tracker.meter,
+			acknowledged: false,
+			...(tracker.enclaveId ? { enclaveId: tracker.enclaveId } : {}),
+			emittedAtMs: nowMs,
+		};
+
+		this.saveCooldown({
+			personaId: tracker.personaId,
+			workspaceId: tracker.workspaceId,
+			lastAlertMs: nowMs,
+			turnsSinceAlert: 0,
+			lastRuleId: 'inv_llm_07_slice_stall',
+			lastSeverity: severity,
+			acknowledgedRunKey: null,
+		});
+
+		this.alerts.unshift(alert);
+		if (this.alerts.length > this.maxRetainedAlerts) {
+			this.alerts.length = this.maxRetainedAlerts;
+		}
+
+		tracker.stallAlertEmitted = true;
+		if (tracker.stallTimer !== null) {
+			clearTimeout(tracker.stallTimer);
+			tracker.stallTimer = null;
+		}
+		this.onAlert?.(alert);
+		return alert;
 	}
 
 	private cooldownKey(personaId: string, workspaceId: string): string {

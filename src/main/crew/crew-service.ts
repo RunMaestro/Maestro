@@ -162,9 +162,16 @@ import {
 } from './federation-crew-mirror';
 import { CrewCacheDB, type CrewLocalPersonaRunRow } from './crew-cache-db';
 import {
+	buildPushbackStatusArgv,
+	buildScrubbedCrewCliEnv,
 	CREW_PENDING_AUDIT_FILENAME,
+	CREW_UNRESOLVED_TIMEOUTS_FILENAME,
 	CrewCliBridge,
+	defaultCrewCliExecRunner,
+	resolveCrewBinary,
 	type CrewCliExecRunner,
+	type CrewCliTimeoutReconcileResult,
+	type CrewCliTimeoutReconcileStatus,
 } from './crew-cli-bridge';
 import {
 	CrewSetupService,
@@ -559,6 +566,15 @@ export class CrewService {
 			onAttributionEnded: (attr) => {
 				if (this.disposed) return;
 				this.cachedMaestroStats = null;
+				try {
+					this.anomalyWatchdog.cancelSlice({
+						workspaceId: attr.workspaceHash,
+						personaId: attr.personaId,
+						runOrSliceKeyPrefix: `${attr.sessionId}:${attr.tabId ?? 'default'}:`,
+					});
+				} catch {
+					// Best-effort stall timer cleanup
+				}
 				if (!this.readOnly && this.cacheDb.isOpen()) {
 					try {
 						this.cacheDb.upsertSessionAttribution(attr);
@@ -610,6 +626,20 @@ export class CrewService {
 		this.anomalyWatchdog = new CrewAnomalyWatchdog({
 			cacheDb: this.cacheDb,
 			now: this.now,
+			onAlert: (alert) => {
+				if (this.disposed) return;
+				if (!isEncoreFeatureEnabled(this.settingsStore, 'crew')) return;
+				try {
+					this.mirrorWatchdogNotification(alert);
+					this.scheduleDelta({
+						kind: 'anomaly_alert',
+						personaId: alert.personaId,
+						taskId: alert.runOrSliceKey,
+					});
+				} catch {
+					// Best-effort non-blocking watchdog notification
+				}
+			},
 		});
 		this.squadDraftService = new SquadDraftService({
 			now: this.now,
@@ -657,6 +687,7 @@ export class CrewService {
 			homeDir: this.homeDir,
 			configDirOverride: configDir,
 			reposDirOverride: reposDir,
+			readOnly: this.readOnly,
 			commandRunner: this.setupCommandRunner,
 			getDetectedProviders: this.getDetectedProviders,
 			runChaosDrill: () => runCrewChaosDrill({ now: this.now }),
@@ -675,6 +706,17 @@ export class CrewService {
 		return path.join(path.dirname(path.resolve(dbPath)), CREW_PENDING_AUDIT_FILENAME);
 	}
 
+	private resolveUnresolvedTimeoutsPath(): string | null {
+		if (this.readOnly) {
+			return null;
+		}
+		const dbPath = typeof this.cacheDb.path === 'string' ? this.cacheDb.path.trim() : '';
+		if (!dbPath || dbPath === ':memory:' || dbPath.startsWith('file::memory:')) {
+			return null;
+		}
+		return path.join(path.dirname(path.resolve(dbPath)), CREW_UNRESOLVED_TIMEOUTS_FILENAME);
+	}
+
 	private reconcilePendingAuditBestEffort(): void {
 		if (this.readOnly || !this.cacheDb.isOpen()) {
 			return;
@@ -686,17 +728,115 @@ export class CrewService {
 		}
 	}
 
+	/**
+	 * Authoritative timeout reconciliation probe used by `CrewCliBridge`.
+	 * Refreshes local workspace/ledger state and queries `crew --json mission status --card=<id>`
+	 * read-only, releasing a timeout block ONLY when the external authoritative status confirms
+	 * the card is still open / uncommitted. Keeps ambiguous or unreachable outcomes fail-closed.
+	 */
+	private async probeAuthoritativePushbackTimeoutStatus(
+		configDir: string | undefined,
+		pushbackId: string,
+		_timedOutAtMs: number,
+		workspaceId?: string
+	): Promise<CrewCliTimeoutReconcileStatus> {
+		try {
+			this.cachedLedger = this.ledgerReader.readSnapshot();
+			this.collectWorkspaceRuntimeData();
+		} catch {
+			// Continue to authoritative CLI probe if local refresh fails
+		}
+
+		const matchingCards = this.collectPushbackItems({
+			includeResolved: true,
+			workspaceScope: 'all',
+		}).filter(
+			(item) =>
+				item.pushbackId === pushbackId && (!workspaceId || item.workspaceHash === workspaceId)
+		);
+		if (matchingCards.some((item) => item.status !== 'open')) {
+			return 'committed';
+		}
+
+		const binaryCheck = resolveCrewBinary(this.crewBinaryPath);
+		if (!binaryCheck.ok || !binaryCheck.resolvedPath) {
+			return 'unknown';
+		}
+
+		const effectiveConfigDir = resolveCrewConfigDir(configDir);
+		const runner = this.cliBridgeExecRunner ?? defaultCrewCliExecRunner;
+		const res = await runner(binaryCheck.resolvedPath, buildPushbackStatusArgv(pushbackId), {
+			env: buildScrubbedCrewCliEnv(effectiveConfigDir),
+			timeoutMs: 5_000,
+			maxBuffer: 64 * 1024,
+			shell: false,
+		});
+		if (res.timedOut || res.notFound || res.exitCode !== 0) {
+			return 'unknown';
+		}
+
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(res.stdout.trim());
+		} catch {
+			return 'unknown';
+		}
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+			return 'unknown';
+		}
+		const rec = parsed as Record<string, unknown>;
+		if (rec.committed === true) {
+			return 'committed';
+		}
+		if (rec.committed === false) {
+			return 'not_committed';
+		}
+		const cardObj =
+			rec.card && typeof rec.card === 'object' && !Array.isArray(rec.card)
+				? (rec.card as Record<string, unknown>)
+				: rec.pushback && typeof rec.pushback === 'object' && !Array.isArray(rec.pushback)
+					? (rec.pushback as Record<string, unknown>)
+					: rec;
+		const statusVal = typeof cardObj.status === 'string' ? cardObj.status.trim().toLowerCase() : '';
+		if (statusVal === 'open' || statusVal === 'pending') {
+			return 'not_committed';
+		}
+		if (
+			statusVal === 'approved' ||
+			statusVal === 'overridden' ||
+			statusVal === 'guidance_sent' ||
+			statusVal === 'resolved' ||
+			statusVal === 'closed' ||
+			statusVal === 'deferred'
+		) {
+			return 'committed';
+		}
+		return 'unknown';
+	}
+
 	private createCliBridge(configDir: string | undefined): CrewCliBridge {
 		return new CrewCliBridge({
 			cacheDb: this.cacheDb,
 			configDir,
 			crewBinaryPath: this.crewBinaryPath,
 			pendingAuditRecoveryPath: this.resolvePendingAuditRecoveryPath(),
+			unresolvedTimeoutsPath: this.resolveUnresolvedTimeoutsPath(),
 			execRunner: this.cliBridgeExecRunner,
-			resolvePushbackMeta: (pushbackId) =>
-				this.collectPushbackItems({ includeResolved: true, workspaceScope: 'all' }).find(
-					(p) => p.pushbackId === pushbackId
-				) ?? null,
+			resolvePushbackMatches: (pushbackId, workspaceHash) => {
+				const all = this.collectPushbackItems({ includeResolved: true, workspaceScope: 'all' });
+				const matches = all.filter((p) => p.pushbackId === pushbackId);
+				if (workspaceHash) {
+					return matches.filter((p) => p.workspaceHash === workspaceHash);
+				}
+				return matches;
+			},
+			reconcileTimeoutStatus: (pushbackId, timedOutAtMs, workspaceId) =>
+				this.probeAuthoritativePushbackTimeoutStatus(
+					configDir,
+					pushbackId,
+					timedOutAtMs,
+					workspaceId
+				),
 			now: this.now,
 		});
 	}
@@ -1713,8 +1853,11 @@ export class CrewService {
 				row,
 			])
 		);
+		const seenPackIds = new Set<string>();
 		for (const source of this.getRegisteredPersonaPacks()) {
 			if (source.trustStatus === 'invalid') continue;
+			if (seenPackIds.has(source.pack.id)) continue;
+			seenPackIds.add(source.pack.id);
 			const optRow = optInMap.get(source.pack.id);
 			// Floor #8: unsigned/untrusted Tier-0 crewPersonaPacks NEVER auto-enable;
 			// require explicit persisted opt-in in crew-cache.sqlite.
@@ -2750,8 +2893,24 @@ export class CrewService {
 	async triggerBanter(req: CrewBanterRequest): Promise<CrewBanterEvent> {
 		this.requireCrew();
 		this.ensureCacheOpen();
+		const ledger = this.getLedgerForCompartment(null);
+		const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap(ledger);
+		const allowedWorkspaces = this.filterWorkspacesForCompartment(
+			this.cachedWorkspaces,
+			null,
+			ledger
+		);
+		const requestedWorkspaceHash = req.workspaceHash?.trim() || null;
+		if (
+			requestedWorkspaceHash !== null &&
+			!this.isWorkspaceAllowedForCompartment(requestedWorkspaceHash, null, wsEnclaveMeta)
+		) {
+			throw new Error(
+				'Crew Watercooler banter is blocked for regulated enclave workspaces in commercial mode.'
+			);
+		}
 		const roster = this.buildMergedRoster({
-			workspaceHash: req.workspaceHash,
+			workspaceHash: requestedWorkspaceHash ?? undefined,
 		});
 		const persona = req.personaId
 			? roster.find((p) => p.id === req.personaId?.trim().toLowerCase())
@@ -2764,16 +2923,25 @@ export class CrewService {
 			: null;
 
 		const settings = this.readSettingsInternal();
-		const unified = this.getUnifiedTelemetry({ workspaceHash: req.workspaceHash });
+		const unified = this.getUnifiedTelemetry({
+			workspaceHash: requestedWorkspaceHash ?? undefined,
+		});
 		const metrics = unified.byPersona[persona.id]?.auditedMetrics ?? null;
 		const userMessage = typeof req.userMessage === 'string' ? req.userMessage.trim() : '';
 		const isInteractiveChat = req.kind === 'watercooler' && userMessage.length > 0;
-		const requestedWorkspaceHash = req.workspaceHash?.trim() || null;
 		const matchedWorkspace = requestedWorkspaceHash
-			? (this.cachedWorkspaces.find((w) => w.workspaceHash === requestedWorkspaceHash) ?? null)
-			: (this.cachedWorkspaces[0] ?? null);
+			? (allowedWorkspaces.find((w) => w.workspaceHash === requestedWorkspaceHash) ?? null)
+			: (allowedWorkspaces[0] ?? null);
 		const effectiveWorkspaceHash =
 			requestedWorkspaceHash ?? matchedWorkspace?.workspaceHash ?? null;
+		if (
+			effectiveWorkspaceHash !== null &&
+			!this.isWorkspaceAllowedForCompartment(effectiveWorkspaceHash, null, wsEnclaveMeta)
+		) {
+			throw new Error(
+				'Crew Watercooler banter is blocked for regulated enclave workspaces in commercial mode.'
+			);
+		}
 		const workspaceContext = matchedWorkspace?.workspaceLabel ?? null;
 
 		const recentTurns = isInteractiveChat
@@ -2796,11 +2964,17 @@ export class CrewService {
 							receiptRefs,
 						};
 					})
-					.filter((turn) =>
-						effectiveWorkspaceHash !== null
+					.filter((turn) => {
+						if (
+							turn.workspaceHash !== null &&
+							!this.isWorkspaceAllowedForCompartment(turn.workspaceHash, null, wsEnclaveMeta)
+						) {
+							return false;
+						}
+						return effectiveWorkspaceHash !== null
 							? turn.workspaceHash === effectiveWorkspaceHash
-							: turn.workspaceHash === null
-					)
+							: turn.workspaceHash === null;
+					})
 					.slice(0, 4)
 					.reverse()
 			: undefined;
@@ -2835,8 +3009,13 @@ export class CrewService {
 	getBanterHistory(filter: CrewBanterHistoryFilter = {}): CrewBanterEvent[] {
 		this.requireCrew();
 		this.ensureCacheOpen();
-		const rows = this.cacheDb.listBanterHistory(filter.personaId, filter.limit ?? 50);
-		const events: CrewBanterEvent[] = rows.map((b) => {
+		const ledger = this.getLedgerForCompartment(null);
+		const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap(ledger);
+		const requestedLimit = Math.max(1, Math.min(filter.limit ?? 50, 500));
+		const fetchLimit = Math.min(500, Math.max(requestedLimit * 4, 100));
+		const rows = this.cacheDb.listBanterHistory(filter.personaId, fetchLimit);
+		const events: CrewBanterEvent[] = [];
+		for (const b of rows) {
 			let receiptRefs: string[] = [];
 			try {
 				const parsed: unknown = JSON.parse(b.receiptRefsJson);
@@ -2846,7 +3025,14 @@ export class CrewService {
 			} catch {
 				receiptRefs = [];
 			}
-			return {
+			const banterWorkspaceHash = extractBanterWorkspaceHash(receiptRefs);
+			if (
+				banterWorkspaceHash !== null &&
+				!this.isWorkspaceAllowedForCompartment(banterWorkspaceHash, null, wsEnclaveMeta)
+			) {
+				continue;
+			}
+			events.push({
 				banterId: b.banterId,
 				personaId: b.personaId,
 				alterEgoId: b.alterEgoId,
@@ -2857,8 +3043,9 @@ export class CrewService {
 				receiptRefs,
 				nonVvBadge: true,
 				createdAtMs: b.createdAtMs,
-			};
-		});
+			});
+			if (events.length >= requestedLimit) break;
+		}
 		return this.scrub(events, false);
 	}
 
@@ -3192,6 +3379,18 @@ export class CrewService {
 	}
 
 	/**
+	 * Authoritatively reconcile an unresolved pushback timeout marker on the active CLI bridge.
+	 */
+	async reconcilePushbackTimeout(
+		pushbackId: string,
+		workspaceHash?: string | null
+	): Promise<CrewCliTimeoutReconcileResult> {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		return this.cliBridge.reconcileUnresolvedTimeout(pushbackId, undefined, workspaceHash);
+	}
+
+	/**
 	 * Read effective workspace Rigor & Autonomy posture (combining Maestro `crew-cache.sqlite` v2
 	 * overrides with read-only workspace sidecar defaults; never mutates external Crew files).
 	 */
@@ -3260,6 +3459,7 @@ export class CrewService {
 	getMeter(req: CrewMeterRequest = {}): CrewMeterSnapshot {
 		this.requireCrew();
 		this.ensureCacheOpen();
+		this.anomalyWatchdog.evaluateStalls(this.now());
 		const ledger = this.getLedgerForCompartment(null);
 		const wsEnclaveMeta = this.buildWorkspaceEnclaveMetaMap(ledger);
 		const filterWorkspace = req.workspaceScope === 'all' ? undefined : req.workspaceId;
@@ -3614,6 +3814,11 @@ export class CrewService {
 			sanitized: req.sanitized === true,
 			nowMs: this.now(),
 		});
+	}
+
+	/** Verify Crew Encore feature is enabled (used by IPC handlers before remote/auxiliary probes). */
+	assertCrewEnabled(): void {
+		this.requireCrew();
 	}
 
 	/**
@@ -4195,14 +4400,9 @@ export class CrewService {
 						this.isWorkspaceAllowedForCompartment(alert.workspaceId, null, wsEnclaveMeta)
 					);
 				}
-				return (
-					alert.enclaveId === requestedEnclaveId ||
-					this.isWorkspaceAllowedForCompartment(
-						alert.workspaceId,
-						requestedEnclaveId,
-						wsEnclaveMeta
-					)
-				);
+				// Require the alert's own recorded enclaveId to match the requested enclave so
+				// older commercial alerts (enclaveId == null) are never admitted via later workspace metadata.
+				return (alert.enclaveId?.trim() || null) === requestedEnclaveId;
 			}),
 			false
 		);
@@ -4410,7 +4610,28 @@ export class CrewService {
 				})
 			: [];
 		const banterHistory = this.cacheDb.isOpen()
-			? this.cacheDb.listBanterHistory(undefined, 100)
+			? this.cacheDb.listBanterHistory(undefined, 100).filter((b) => {
+					let receiptRefs: string[] = [];
+					try {
+						const parsed: unknown = JSON.parse(b.receiptRefsJson);
+						if (Array.isArray(parsed)) {
+							receiptRefs = parsed.filter((x): x is string => typeof x === 'string');
+						}
+					} catch {
+						receiptRefs = [];
+					}
+					const banterWsHash = extractBanterWorkspaceHash(receiptRefs);
+					if (requestedEnclaveId === null) {
+						return (
+							banterWsHash === null ||
+							this.isWorkspaceAllowedForCompartment(banterWsHash, null, wsEnclaveMeta)
+						);
+					}
+					return (
+						banterWsHash !== null &&
+						this.isWorkspaceAllowedForCompartment(banterWsHash, requestedEnclaveId, wsEnclaveMeta)
+					);
+				})
 			: [];
 		const includeBlooper =
 			req.includeBlooper !== undefined ? req.includeBlooper : settings.defaultBanterLevel !== 'off';

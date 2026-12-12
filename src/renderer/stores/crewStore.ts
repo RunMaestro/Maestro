@@ -101,6 +101,37 @@ let postureSaveReqSeq = 0;
 let meterReqSeq = 0;
 let draftReqSeq = 0;
 
+/**
+ * Deterministic filter signature for a Model Efficacy request/report so UI views can retain
+ * same-filter reports during refreshes while never showing a mismatched-filter report under
+ * newly selected filters.
+ */
+export function buildModelEfficacyFilterKey(params: {
+	horizon: CrewAnalyticsHorizon;
+	lens: CrewModelEfficacyLens;
+	groupVersions: boolean;
+	workspaceScope: CrewWorkspaceScope;
+	workspaceHash?: string;
+}): string {
+	return [
+		params.horizon,
+		params.lens,
+		params.groupVersions ? 'grouped' : 'split',
+		params.workspaceScope,
+		params.workspaceScope === 'all' ? '*' : (params.workspaceHash ?? ''),
+	].join('::');
+}
+
+const modelEfficacyReportFilterKeys = new WeakMap<CrewModelEfficacyReport, string>();
+
+/** Return the recorded filter signature for a report fetched via `loadModelEfficacy`, if any. */
+export function getModelEfficacyReportFilterKey(
+	report: CrewModelEfficacyReport | null
+): string | null {
+	if (!report) return null;
+	return modelEfficacyReportFilterKeys.get(report) ?? null;
+}
+
 function isCrewChoreographyLayout(value: unknown): value is CrewChoreographyLayout {
 	return (
 		typeof value === 'string' && (CREW_CHOREOGRAPHY_LAYOUTS as readonly string[]).includes(value)
@@ -929,6 +960,7 @@ export interface CrewStoreState {
 	lastPushbackReceipt: CrewPushbackReceipt | null;
 	focusedPushbackId: string | null;
 	posture: CrewPostureConfig | null;
+	postureLoading: boolean;
 	postureSaving: boolean;
 	postureError: string | null;
 	meterSnapshot: CrewMeterSnapshot | null;
@@ -941,6 +973,7 @@ export interface CrewStoreState {
 
 	// Model Efficacy analytics & desktop-only harness profile overrides (CREW-ME-02 / ME-03)
 	modelEfficacy: CrewModelEfficacyReport | null;
+	modelEfficacyFilterKey: string | null;
 	modelEfficacyLoading: boolean;
 	modelEfficacyError: string | null;
 	modelEfficacyLens: CrewModelEfficacyLens;
@@ -1058,6 +1091,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	lastPushbackReceipt: null,
 	focusedPushbackId: null,
 	posture: null,
+	postureLoading: false,
 	postureSaving: false,
 	postureError: null,
 	meterSnapshot: null,
@@ -1067,6 +1101,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	federationLoading: false,
 
 	modelEfficacy: null,
+	modelEfficacyFilterKey: null,
 	modelEfficacyLoading: false,
 	modelEfficacyError: null,
 	modelEfficacyLens: 'domain',
@@ -1152,6 +1187,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 			pushbacksLoading: false,
 			meterSnapshot: null,
 			modelEfficacy: prev.activeTab === 'models' ? prev.modelEfficacy : null,
+			modelEfficacyFilterKey: prev.activeTab === 'models' ? prev.modelEfficacyFilterKey : null,
 			modelEfficacyLoading: false,
 			modelEfficacyError: null,
 		});
@@ -1174,11 +1210,15 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		const activeTab = prevState.activeTab;
 		const isCurrentScope = prevState.workspaceScope === 'current';
 		modelEfficacySeq += 1;
+		postureReqSeq += 1;
 		if (isCurrentScope) {
 			dossierReqSeq += 1;
 		}
 		set((prev) => ({
 			workspaceHash: hash,
+			posture: null,
+			postureLoading: false,
+			postureError: null,
 			...(isCurrentScope
 				? {
 						dossier: null,
@@ -1187,6 +1227,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 					}
 				: {}),
 			modelEfficacy: activeTab === 'models' ? prev.modelEfficacy : null,
+			modelEfficacyFilterKey: activeTab === 'models' ? prev.modelEfficacyFilterKey : null,
 			modelEfficacyLoading: false,
 			modelEfficacyError: null,
 		}));
@@ -1660,6 +1701,8 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 							pushbacksLoading: false,
 							meterSnapshot: null,
 							modelEfficacy: current.activeTab === 'models' ? current.modelEfficacy : null,
+							modelEfficacyFilterKey:
+								current.activeTab === 'models' ? current.modelEfficacyFilterKey : null,
 							modelEfficacyLoading: false,
 							modelEfficacyError: null,
 						}
@@ -2070,6 +2113,15 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		if (!bridge?.getPosture) return null;
 		const reqSeq = ++postureReqSeq;
 		const targetWorkspaceId = workspaceId ?? get().workspaceHash;
+		set((prev) => ({
+			postureLoading: true,
+			postureError: null,
+			...(prev.posture &&
+			targetWorkspaceId !== undefined &&
+			prev.posture.workspaceId !== targetWorkspaceId
+				? { posture: null }
+				: {}),
+		}));
 		try {
 			const posture = await bridge.getPosture({
 				workspaceId: targetWorkspaceId,
@@ -2078,14 +2130,17 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 			if (workspaceId === undefined && targetWorkspaceId !== get().workspaceHash) {
 				return get().posture;
 			}
-			set({ posture, postureError: null });
+			set({ posture, postureLoading: false, postureError: null });
 			return posture;
 		} catch (err) {
 			if (reqSeq !== postureReqSeq) return get().posture;
 			if (workspaceId === undefined && targetWorkspaceId !== get().workspaceHash) {
 				return null;
 			}
-			set({ postureError: err instanceof Error ? err.message : String(err) });
+			set({
+				postureLoading: false,
+				postureError: err instanceof Error ? err.message : String(err),
+			});
 			return null;
 		}
 	},
@@ -2249,6 +2304,13 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		const workspaceScope = overrides?.workspaceScope ?? state.workspaceScope;
 		const workspaceHash =
 			overrides && 'workspaceHash' in overrides ? overrides.workspaceHash : state.workspaceHash;
+		const requestFilterKey = buildModelEfficacyFilterKey({
+			horizon,
+			lens,
+			groupVersions,
+			workspaceScope,
+			workspaceHash,
+		});
 
 		set({
 			modelEfficacyLens: lens,
@@ -2276,8 +2338,10 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 				workspaceHash,
 			});
 			if (reqSeq !== modelEfficacySeq) return get().modelEfficacy;
+			modelEfficacyReportFilterKeys.set(report, requestFilterKey);
 			set({
 				modelEfficacy: report,
+				modelEfficacyFilterKey: requestFilterKey,
 				modelEfficacyLoading: false,
 				modelEfficacyError: null,
 			});
@@ -2310,17 +2374,16 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		set({ modelProfileSaving: true, modelEfficacyError: null });
 		try {
 			const receipt = await bridge.updateModelProfile(req);
-			set({
-				modelProfileSaving: false,
-				modelEfficacyError: receipt.ok ? null : (receipt.error ?? null),
-			});
-			if (receipt.ok) {
-				await get().loadModelEfficacy();
+			if (!receipt.ok) {
+				set({ modelEfficacyError: receipt.error ?? null });
+				return receipt;
 			}
+			set({ modelEfficacyError: null });
+			await get().loadModelEfficacy();
 			return receipt;
 		} catch (err) {
 			const error = formatSetupIpcError(err);
-			set({ modelProfileSaving: false, modelEfficacyError: error });
+			set({ modelEfficacyError: error });
 			return {
 				ok: false,
 				action: 'update',
@@ -2330,6 +2393,8 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 				updatedAt: new Date().toISOString(),
 				error,
 			};
+		} finally {
+			set({ modelProfileSaving: false });
 		}
 	},
 
@@ -2355,17 +2420,16 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		set({ modelProfileSaving: true, modelEfficacyError: null });
 		try {
 			const receipt = await bridge.resetModelProfile(normalizedReq);
-			set({
-				modelProfileSaving: false,
-				modelEfficacyError: receipt.ok ? null : (receipt.error ?? null),
-			});
-			if (receipt.ok) {
-				await get().loadModelEfficacy();
+			if (!receipt.ok) {
+				set({ modelEfficacyError: receipt.error ?? null });
+				return receipt;
 			}
+			set({ modelEfficacyError: null });
+			await get().loadModelEfficacy();
 			return receipt;
 		} catch (err) {
 			const error = formatSetupIpcError(err);
-			set({ modelProfileSaving: false, modelEfficacyError: error });
+			set({ modelEfficacyError: error });
 			return {
 				ok: false,
 				action: 'reset',
@@ -2376,6 +2440,8 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 				updatedAt: new Date().toISOString(),
 				error,
 			};
+		} finally {
+			set({ modelProfileSaving: false });
 		}
 	},
 

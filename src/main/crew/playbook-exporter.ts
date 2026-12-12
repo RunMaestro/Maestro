@@ -20,6 +20,7 @@
  */
 
 import * as crypto from 'crypto';
+import * as fs from 'fs';
 import * as path from 'path';
 import { canonicalJson } from '../../shared/canonicalJson';
 import { PLAYBOOK_UNTRUSTED_HEADER } from '../../shared/crew/constants';
@@ -41,12 +42,14 @@ import {
 	isStrictlyContainedPath,
 	isValidPlaybookFilename,
 	isValidPlaybookSessionId,
+	readPlaybooksForSession,
 	resolveSafePlaybookPath,
 	slugifyPlaybookSegment,
+	withPlaybookSessionLock,
 	writePlaybookFileAtomicNoFollow,
 } from '../playbooks/playbook-store';
 import { readSessionsStoreFile } from '../stores/sessions-store-file';
-import { realpathThroughAncestor } from '../utils/real-path-containment';
+import { foldPathCase, realpathThroughAncestor } from '../utils/real-path-containment';
 import { getSanitizedProjectCodename, redactCrewText } from './dlp-redactor';
 import type { ParsedFlashMobBoard } from './ingestors/board-parser';
 import { sanitizeUntrustedText } from './path-safety';
@@ -584,6 +587,89 @@ function collectDocumentsContainedInSessionRoot(
 	return registered;
 }
 
+function collectOccupiedPlaybookFolderSlugs(options: {
+	userDataDir?: string | null;
+	sessionId?: string | null;
+	targetFolder?: string | null;
+	platform?: NodeJS.Platform;
+}): Set<string> {
+	const occupied = new Set<string>();
+	const platform = options.platform ?? process.platform;
+	const markSlug = (raw: string): void => {
+		const trimmed = raw.trim();
+		if (trimmed) {
+			occupied.add(foldPathCase(trimmed, platform));
+		}
+	};
+
+	if (options.userDataDir && options.sessionId && isValidPlaybookSessionId(options.sessionId)) {
+		try {
+			const existingPlaybooks = readPlaybooksForSession(options.userDataDir, options.sessionId);
+			for (const pb of existingPlaybooks) {
+				if (!Array.isArray(pb.documents)) continue;
+				for (const doc of pb.documents) {
+					const rel = typeof doc?.filename === 'string' ? doc.filename.replace(/\\/g, '/') : '';
+					const parts = rel.split('/').filter(Boolean);
+					if (parts.length >= 2) {
+						markSlug(parts[0]);
+						markSlug(parts[parts.length - 2]);
+					}
+				}
+			}
+		} catch {
+			// Best-effort read; fall back to filesystem scan below
+		}
+	}
+
+	if (options.targetFolder) {
+		try {
+			const resolvedRoot = realpathThroughAncestor(path.resolve(options.targetFolder));
+			if (fs.existsSync(resolvedRoot) && fs.statSync(resolvedRoot).isDirectory()) {
+				for (const entry of fs.readdirSync(resolvedRoot, { withFileTypes: true })) {
+					// Never route around a planted symlink; let Floor #9 containment reject it.
+					if (entry.isSymbolicLink()) continue;
+					markSlug(entry.name);
+				}
+			}
+		} catch {
+			// Target directory may not exist yet
+		}
+	}
+
+	return occupied;
+}
+
+function resolveUniquePlaybookFolderSlug(
+	baseFolderSlug: string,
+	options: {
+		userDataDir?: string | null;
+		sessionId?: string | null;
+		targetFolder?: string | null;
+		platform?: NodeJS.Platform;
+	}
+): string {
+	const platform = options.platform ?? process.platform;
+	const occupied = collectOccupiedPlaybookFolderSlugs(options);
+	if (!occupied.has(foldPathCase(baseFolderSlug, platform))) {
+		return baseFolderSlug;
+	}
+	for (let suffixNum = 2; suffixNum <= 999; suffixNum++) {
+		const suffix = `-${suffixNum}`;
+		const trimmedBase =
+			baseFolderSlug.slice(0, Math.max(1, 48 - suffix.length)).replace(/-+$/, '') ||
+			'crew-playbook';
+		const candidate = `${trimmedBase}${suffix}`;
+		if (!occupied.has(foldPathCase(candidate, platform))) {
+			return candidate;
+		}
+	}
+	const randSuffix = `-${crypto.randomBytes(3).toString('hex')}`;
+	const trimmedBase =
+		baseFolderSlug.slice(0, Math.max(1, 48 - randSuffix.length)).replace(/-+$/, '') ||
+		'crew-playbook';
+	return `${trimmedBase}${randSuffix}`;
+}
+
 function prepareAndWritePlaybookExport(input: ExportCrewDagPlaybookInput): PreparedPlaybookExport {
 	const nowMs = input.nowMs ?? Date.now();
 	const dryRun = input.dryRun === true;
@@ -669,8 +755,40 @@ function prepareAndWritePlaybookExport(input: ExportCrewDagPlaybookInput): Prepa
 		(!boardWsHash || !input.task.workspaceHash || boardWsHash === input.task.workspaceHash);
 	const scopedBoard = boardMatchesTask ? input.board : null;
 
-	// 3. Build deterministic wave files and validate every filename strictly.
-	const folderSlug = slugifyPlaybookSegment(safeDisplayName, 'crew-playbook', 48);
+	// Resolve target folder & session Auto Run document root BEFORE choosing the folderSlug so
+	// both preview (`dryRun: true`) and confirm (`dryRun: false`) reserve the same unique wave directory
+	// and never overwrite markdown files referenced by an earlier saved Draft Playbook.
+	let targetFolder = input.targetFolder?.trim() || null;
+	const outputPath = input.outputPath?.trim() || null;
+	let sessionAutoRunRoot: string | null = null;
+	let hasSessionRecord = false;
+	if (input.sessionId && input.userDataDir) {
+		try {
+			const store = readSessionsStoreFile(input.userDataDir);
+			const matchedSession = store.sessions.find((s) => s.id === input.sessionId);
+			if (matchedSession) {
+				hasSessionRecord = true;
+				sessionAutoRunRoot = matchedSession.autoRunFolderPath?.trim() || null;
+			}
+		} catch {
+			// Fall through to missing-destination or explicit-targetFolder handling below.
+		}
+	}
+
+	if (!dryRun && !outputPath && !targetFolder && sessionAutoRunRoot) {
+		targetFolder = sessionAutoRunRoot;
+	}
+
+	// 3. Build deterministic wave files under a unique folder slug and validate every filename strictly.
+	const baseFolderSlug = slugifyPlaybookSegment(safeDisplayName, 'crew-playbook', 48);
+	const folderSlug = outputPath
+		? baseFolderSlug
+		: resolveUniquePlaybookFolderSlug(baseFolderSlug, {
+				userDataDir: input.userDataDir,
+				sessionId: input.sessionId,
+				targetFolder: targetFolder ?? sessionAutoRunRoot,
+				platform: input.platform,
+			});
 	const wavePlans = buildWaveExportPlans(input.graph);
 
 	const renderedFiles: CrewPlaybookExportFile[] = [];
@@ -713,31 +831,6 @@ function prepareAndWritePlaybookExport(input: ExportCrewDagPlaybookInput): Prepa
 	}
 
 	// 4. Validate target containment (even in dryRun when targetFolder/outputPath is provided).
-	let targetFolder = input.targetFolder?.trim() || null;
-	const outputPath = input.outputPath?.trim() || null;
-
-	// Resolve the session's configured Auto Run document root from maestro-sessions.json when
-	// sessionId + userDataDir are supplied so we both infer missing targetFolder and ensure
-	// session playbook registration never records paths outside the session's Auto Run root.
-	let sessionAutoRunRoot: string | null = null;
-	let hasSessionRecord = false;
-	if (input.sessionId && input.userDataDir) {
-		try {
-			const store = readSessionsStoreFile(input.userDataDir);
-			const matchedSession = store.sessions.find((s) => s.id === input.sessionId);
-			if (matchedSession) {
-				hasSessionRecord = true;
-				sessionAutoRunRoot = matchedSession.autoRunFolderPath?.trim() || null;
-			}
-		} catch {
-			// Fall through to missing-destination or explicit-targetFolder handling below.
-		}
-	}
-
-	if (!dryRun && !outputPath && !targetFolder && sessionAutoRunRoot) {
-		targetFolder = sessionAutoRunRoot;
-	}
-
 	const expectedContentFingerprint =
 		typeof input.expectedContentFingerprint === 'string'
 			? input.expectedContentFingerprint.trim()
@@ -1006,6 +1099,48 @@ export function exportCrewDagAsPlaybook(
 export async function exportCrewDagAsPlaybookAsync(
 	input: ExportCrewDagPlaybookInput
 ): Promise<CrewPlaybookExportReceipt> {
+	const dryRun = input.dryRun === true;
+	const hasOutputPath = Boolean(input.outputPath?.trim());
+	if (
+		!dryRun &&
+		!hasOutputPath &&
+		input.sessionId &&
+		input.userDataDir &&
+		isValidPlaybookSessionId(input.sessionId)
+	) {
+		return withPlaybookSessionLock(input.userDataDir, input.sessionId, () => {
+			const prepared = prepareAndWritePlaybookExport(input);
+			if (!prepared.receipt.ok || !prepared.pendingRegistration) {
+				return prepared.receipt;
+			}
+			try {
+				const record = createPlaybookRecord(
+					prepared.pendingRegistration.userDataDir,
+					prepared.pendingRegistration.sessionId,
+					{
+						name: prepared.pendingRegistration.name,
+						documents: prepared.pendingRegistration.documents,
+						loopEnabled: false,
+						maxLoops: null,
+						prompt: '',
+						taskSelectionMode: 'task',
+					},
+					prepared.pendingRegistration.nowMs
+				);
+				return {
+					...prepared.receipt,
+					playbookId: record.id,
+				};
+			} catch (err) {
+				return prepared.makeFailure(
+					'IO_ERROR',
+					err instanceof Error ? err.message : 'Failed to register Draft playbook record',
+					prepared.receipt.writtenFiles
+				);
+			}
+		});
+	}
+
 	const prepared = prepareAndWritePlaybookExport(input);
 	if (!prepared.receipt.ok || !prepared.pendingRegistration) {
 		return prepared.receipt;

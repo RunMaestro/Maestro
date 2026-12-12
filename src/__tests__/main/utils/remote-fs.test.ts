@@ -8,6 +8,7 @@ import {
 	readDirRemote,
 	readFileRemote,
 	readFileInRootRemote,
+	resolveRepoFilePathRemote,
 	observePathRemote,
 	type RemotePathIdentity,
 	readBinaryFileRemoteAsBase64,
@@ -3837,6 +3838,65 @@ finally:
 				createMockDeps({ stdout: '', stderr: 'cat: a.md: Permission denied', exitCode: 1 })
 			);
 			expect(result).toEqual({ success: false, error: 'cat: a.md: Permission denied' });
+		});
+	});
+
+	describe('resolveRepoFilePathRemote', () => {
+		it('rejects traversal, absolute paths, and URL schemes before spawning SSH', async () => {
+			const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+			expect(
+				await resolveRepoFilePathRemote('/srv/repo', '../secret', baseConfig, deps)
+			).toMatchObject({
+				ok: false,
+				reason: 'traversal',
+			});
+			expect(
+				await resolveRepoFilePathRemote('/srv/repo', '/etc/passwd', baseConfig, deps)
+			).toMatchObject({
+				ok: false,
+				reason: 'absolute_path',
+			});
+			expect(
+				await resolveRepoFilePathRemote('/srv/repo', 'file:///etc/passwd', baseConfig, deps)
+			).toMatchObject({
+				ok: false,
+				reason: 'url_scheme',
+			});
+			expect(deps.execSsh).not.toHaveBeenCalled();
+		});
+
+		it('returns resolvedPath on exit 0 and maps symlink / outside_root / missing exit codes', async () => {
+			const okDeps = createMockDeps({ stdout: '/srv/repo/src/main.ts', stderr: '', exitCode: 0 });
+			const okRes = await resolveRepoFilePathRemote('/srv/repo', 'src/main.ts', baseConfig, okDeps);
+			expect(okRes).toEqual({
+				ok: true,
+				relPath: 'src/main.ts',
+				resolvedPath: '/srv/repo/src/main.ts',
+			});
+
+			const symlinkRes = await resolveRepoFilePathRemote(
+				'/srv/repo',
+				'src/link.ts',
+				baseConfig,
+				createMockDeps({ stdout: '', stderr: '', exitCode: 8 })
+			);
+			expect(symlinkRes).toMatchObject({ ok: false, reason: 'symlink' });
+
+			const outsideRes = await resolveRepoFilePathRemote(
+				'/srv/repo',
+				'src/escape.ts',
+				baseConfig,
+				createMockDeps({ stdout: '', stderr: '', exitCode: 4 })
+			);
+			expect(outsideRes).toMatchObject({ ok: false, reason: 'outside_root' });
+
+			const missingRes = await resolveRepoFilePathRemote(
+				'/srv/repo',
+				'src/gone.ts',
+				baseConfig,
+				createMockDeps({ stdout: '', stderr: '', exitCode: 3 })
+			);
+			expect(missingRes).toMatchObject({ ok: false, reason: 'missing' });
 		});
 	});
 });

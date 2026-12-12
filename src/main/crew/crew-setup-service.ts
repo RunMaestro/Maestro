@@ -22,6 +22,7 @@
  */
 
 import { spawn } from 'child_process';
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -56,7 +57,11 @@ import { validateNonSymlinkBinary } from './crew-cli-bridge';
 import { redactCrewText } from './dlp-redactor';
 import { resolveCrewConfigDir } from './ingestors/crew-ledger-reader';
 import { readCrewRegistry } from './ingestors/crew-registry-reader';
-import { assertPathContainedInRoot, validateSqliteDatabasePath } from './path-safety';
+import {
+	assertPathContainedInRoot,
+	readBoundedJsonSync,
+	validateSqliteDatabasePath,
+} from './path-safety';
 
 // ---------------------------------------------------------------------------
 // Constants & Hardcoded Allowlists
@@ -67,6 +72,20 @@ export const ALLOWED_CREW_FLASHMOB_ORIGIN =
 	'https://github.com/openasocket/CrewFlashMob.git' as const;
 
 export const ALLOWED_CREW_ORIGINS: readonly string[] = [ALLOWED_CREW_FLASHMOB_ORIGIN];
+
+/** Persisted setup target selection file stored under `$CREW_CONFIG_DIR` (or explicit stateFilePath). */
+export const CREW_SETUP_STATE_FILENAME = 'maestro-setup-state.json';
+const MAX_SETUP_STATE_FILE_BYTES = 32 * 1024;
+
+export interface PersistedCrewSetupState {
+	version: 1;
+	preset: CrewSetupPreset;
+	expectedPersonaIds: string[];
+	targetHarnesses?: string[];
+	antigravityMode?: CrewAntigravityMode;
+	reposDir?: string;
+	updatedAtMs: number;
+}
 
 /** Explicit allowlist of environment variables forwarded to Crew setup child processes. */
 const ALLOWED_CHILD_ENV_KEYS_COMMON: readonly string[] = [
@@ -168,6 +187,10 @@ export interface CrewSetupServiceOptions {
 	homeDir?: string;
 	configDirOverride?: string | null;
 	reposDirOverride?: string | null;
+	/** Optional override for persisted setup state file (`null` disables writing state). */
+	stateFilePath?: string | null;
+	/** When true, never writes persisted setup state (strictly read-only). */
+	readOnly?: boolean;
 	/** Optional override for CrewFlashMob origin URL (validated strictly against allowlist). */
 	originUrl?: string;
 	/** Optional injected command runner (defaults to safe `execFile` with `shell: false`). */
@@ -937,6 +960,8 @@ export class CrewSetupService {
 	private readonly homeDir: string;
 	private readonly configDir: string;
 	private readonly defaultReposDir: string;
+	private readonly stateFilePath: string | null;
+	private readonly readOnly: boolean;
 	private readonly originUrl: string;
 	private readonly runCommand: CrewCommandRunner;
 	private readonly getDetectedProviders?: () => readonly string[];
@@ -952,11 +977,186 @@ export class CrewSetupService {
 		this.defaultReposDir = options.reposDirOverride
 			? path.resolve(options.reposDirOverride)
 			: path.join(this.homeDir, '.local', 'share', 'crew-flashmob', 'repos');
+		this.readOnly = options.readOnly === true;
+		this.stateFilePath =
+			options.stateFilePath === null
+				? null
+				: typeof options.stateFilePath === 'string' && options.stateFilePath.trim().length > 0
+					? path.resolve(options.stateFilePath.trim())
+					: path.join(this.configDir, CREW_SETUP_STATE_FILENAME);
 		this.originUrl = assertAllowedCrewOriginUrl(options.originUrl ?? ALLOWED_CREW_FLASHMOB_ORIGIN);
 		this.runCommand = options.commandRunner ?? runSafeExecFile;
 		this.getDetectedProviders = options.getDetectedProviders;
 		this.runChaosDrill = options.runChaosDrill;
 		this.now = options.now ?? (() => Date.now());
+	}
+
+	/** Path of the persisted setup target state file (or null when disabled). */
+	getSetupStateFilePath(): string | null {
+		return this.stateFilePath;
+	}
+
+	/**
+	 * Read persisted setup target selection (preset, expected persona IDs, target harnesses,
+	 * Antigravity mode, reposDir) strictly read-only with symlink refusal.
+	 */
+	readPersistedSetupState(): PersistedCrewSetupState | null {
+		if (!this.stateFilePath) {
+			return null;
+		}
+		const res = readBoundedJsonSync<unknown>(this.stateFilePath, {
+			allowedRoot: path.dirname(this.stateFilePath),
+			maxBytes: MAX_SETUP_STATE_FILE_BYTES,
+		});
+		if (!res.ok || !res.value || typeof res.value !== 'object' || Array.isArray(res.value)) {
+			return null;
+		}
+		const raw = res.value as Record<string, unknown>;
+		if (raw.version !== 1) return null;
+
+		let preset: CrewSetupPreset;
+		try {
+			preset = validateCrewSetupPreset(raw.preset);
+		} catch {
+			return null;
+		}
+
+		const rawPersonas = Array.isArray(raw.expectedPersonaIds) ? raw.expectedPersonaIds : [];
+		const expectedPersonaIds: string[] = [];
+		for (const item of rawPersonas) {
+			if (typeof item !== 'string') continue;
+			const clean = item.trim().toLowerCase();
+			if (isValidCrewPersonaId(clean) && !expectedPersonaIds.includes(clean)) {
+				expectedPersonaIds.push(clean);
+			}
+		}
+		if (expectedPersonaIds.length === 0) {
+			return null;
+		}
+
+		let targetHarnesses: string[] | undefined;
+		if (Array.isArray(raw.targetHarnesses)) {
+			const supported = new Set<string>(CREW_SUPPORTED_HARNESSES);
+			const cleanHarnesses: string[] = [];
+			for (const h of raw.targetHarnesses) {
+				if (typeof h !== 'string') continue;
+				const clean = h.trim().toLowerCase();
+				if (supported.has(clean) && !cleanHarnesses.includes(clean)) {
+					cleanHarnesses.push(clean);
+				}
+			}
+			if (cleanHarnesses.length > 0) {
+				targetHarnesses = cleanHarnesses;
+			}
+		}
+
+		let antigravityMode: CrewAntigravityMode | undefined;
+		if (raw.antigravityMode !== undefined) {
+			try {
+				antigravityMode = validateCrewAntigravityMode(raw.antigravityMode);
+			} catch {
+				antigravityMode = undefined;
+			}
+		}
+
+		let reposDir: string | undefined;
+		if (typeof raw.reposDir === 'string' && raw.reposDir.trim().length > 0) {
+			const check = validateSafeReposDir(raw.reposDir.trim(), { homeDir: this.homeDir });
+			if (check.ok) {
+				reposDir = check.resolvedPath;
+			}
+		}
+
+		const updatedAtMs =
+			typeof raw.updatedAtMs === 'number' &&
+			Number.isFinite(raw.updatedAtMs) &&
+			raw.updatedAtMs >= 0
+				? raw.updatedAtMs
+				: 0;
+
+		return {
+			version: 1,
+			preset,
+			expectedPersonaIds,
+			...(targetHarnesses ? { targetHarnesses } : {}),
+			...(antigravityMode ? { antigravityMode } : {}),
+			...(reposDir ? { reposDir } : {}),
+			updatedAtMs,
+		};
+	}
+
+	private persistSetupState(state: PersistedCrewSetupState): void {
+		if (this.readOnly || !this.stateFilePath) {
+			return;
+		}
+		const targetPath = this.stateFilePath;
+		const dir = path.dirname(targetPath);
+		fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+		const realDir = fs.realpathSync(dir);
+		const targetContained = assertPathContainedInRoot(targetPath, dir, { allowMissing: true });
+		if (!targetContained.ok) {
+			return;
+		}
+		try {
+			const st = fs.lstatSync(targetContained.realPath);
+			if (st.isSymbolicLink() || !st.isFile()) {
+				return;
+			}
+		} catch (err) {
+			const code = (err as NodeJS.ErrnoException | null)?.code;
+			if (code !== 'ENOENT') return;
+		}
+
+		const payload = Buffer.from(JSON.stringify(state, null, 2), 'utf8');
+		if (payload.length > MAX_SETUP_STATE_FILE_BYTES) {
+			return;
+		}
+		const tmpPath = path.join(
+			realDir,
+			`${path.basename(targetContained.realPath)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
+		);
+		let flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
+		if (typeof fs.constants.O_NOFOLLOW === 'number') {
+			flags |= fs.constants.O_NOFOLLOW;
+		}
+		let fd: number | null = null;
+		try {
+			fd = fs.openSync(tmpPath, flags, 0o600);
+			const fstat = fs.fstatSync(fd);
+			if (!fstat.isFile()) {
+				throw new Error('Setup state temp descriptor is not a regular file');
+			}
+			let written = 0;
+			while (written < payload.length) {
+				const n = fs.writeSync(fd, payload, written, payload.length - written);
+				if (n <= 0) break;
+				written += n;
+			}
+			fs.fsyncSync(fd);
+			fs.closeSync(fd);
+			fd = null;
+			fs.renameSync(tmpPath, targetContained.realPath);
+			if (process.platform !== 'win32') {
+				try {
+					fs.chmodSync(targetContained.realPath, 0o600);
+				} catch {
+					// Best-effort permission hardening
+				}
+			}
+		} catch {
+			if (fd !== null) {
+				try {
+					fs.closeSync(fd);
+				} catch {
+					// Ignore close error
+				}
+			}
+			try {
+				fs.unlinkSync(tmpPath);
+			} catch {
+				// Best-effort temp cleanup
+			}
+		}
 	}
 
 	isInstallInFlight(): boolean {
@@ -1166,6 +1366,7 @@ export class CrewSetupService {
 		}
 
 		// 3. Check `crew-flashmob` CLI shim (validate non-symlink binary first; try `--version`, then `--help`)
+		const persistedState = this.readPersistedSetupState();
 		const shimResolution = this.resolveShimPath(env);
 		const repoDir = this.resolveRepoDir(targetOptions?.reposDir);
 		let cliVersion: string | null = null;
@@ -1234,7 +1435,9 @@ export class CrewSetupService {
 		const expectedPersonaIds =
 			targetOptions?.expectedPersonaIds && targetOptions.expectedPersonaIds.length > 0
 				? targetOptions.expectedPersonaIds
-				: CREW_PUBLIC_PERSONA_IDS;
+				: persistedState && persistedState.expectedPersonaIds.length > 0
+					? persistedState.expectedPersonaIds
+					: CREW_PUBLIC_PERSONA_IDS;
 		const missingExpectedPersonas = expectedPersonaIds.filter((id) => !installedSet.has(id));
 		const missingFoundingFive = CREW_FOUNDING_FIVE_IDS.filter(
 			(id) => expectedPersonaIds.includes(id) && !installedSet.has(id)
@@ -1709,6 +1912,20 @@ export class CrewSetupService {
 				throw new Error('Crew setup cancelled by user');
 			}
 
+			// Persist installed setup targets so subsequent mount probes, Re-check, and restarts
+			// validate against the exact preset/personas the user installed (e.g. Founding 5).
+			if (receipt.passed || receipt.readiness.ready) {
+				this.persistSetupState({
+					version: 1,
+					preset,
+					expectedPersonaIds: [...expectedPersonaIds],
+					targetHarnesses: [...targetHarnesses],
+					antigravityMode,
+					reposDir: dirValidation.resolvedPath,
+					updatedAtMs: this.now(),
+				});
+			}
+
 			emit(
 				receipt.passed ? 'ready' : 'failed',
 				100,
@@ -1728,13 +1945,18 @@ export class CrewSetupService {
 		opts: CrewSetupUpdateOptions = {},
 		onProgress?: (event: CrewSetupProgressEvent) => void
 	): Promise<CrewSetupValidationReceipt> {
+		const persistedState = this.readPersistedSetupState();
+		const preservedPreset = persistedState?.preset ?? 'all';
 		return this.install(
 			{
-				preset: 'all',
-				harnesses: opts.harnesses,
+				preset: preservedPreset,
+				...(preservedPreset === 'custom' && persistedState?.expectedPersonaIds
+					? { personas: persistedState.expectedPersonaIds }
+					: {}),
+				harnesses: opts.harnesses ?? persistedState?.targetHarnesses,
 				allHarnesses: opts.allHarnesses,
-				antigravityMode: opts.antigravityMode ?? 'skills',
-				reposDir: opts.reposDir,
+				antigravityMode: opts.antigravityMode ?? persistedState?.antigravityMode ?? 'skills',
+				reposDir: opts.reposDir ?? persistedState?.reposDir,
 				dryRun: opts.dryRun,
 			},
 			onProgress

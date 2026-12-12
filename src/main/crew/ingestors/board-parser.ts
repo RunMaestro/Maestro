@@ -132,6 +132,18 @@ export interface ParsedFlashMobPlan {
 	}>;
 }
 
+export interface ParsedBoardSliceVerdictSummary {
+	/** Latest decisive verifier verdict for this slice across all audited closed posts. */
+	lastVerdict: 'pass' | 'reject' | 'blocked' | null;
+	lastVerdictPostNumber: number;
+	approvals: number;
+	rejections: number;
+	verifierVerdictPosts: number;
+	reworkOpenAfterLastReject: boolean;
+	explicitVvu: number;
+	explicitVvAcceptedBy: CrewAcceptanceAuthority | null;
+}
+
 export interface ParsedFlashMobBoard {
 	slug: string;
 	hasValidHeader: boolean;
@@ -139,6 +151,13 @@ export interface ParsedFlashMobBoard {
 	briefs: Record<string, ParsedBoardBrief>;
 	posts: ParsedBoardPost[];
 	reviewRoundsByWorker: Record<string, number>;
+	/**
+	 * Per-slice verdict summaries (keyed by lowercase target handle, plus `'*'` for board-wide)
+	 * derived across ALL audited closed posts, including posts beyond `MAX_BOARD_POSTS`.
+	 */
+	sliceVerdicts?: Record<string, ParsedBoardSliceVerdictSummary>;
+	/** Count of audited closed posts beyond `MAX_BOARD_POSTS` omitted from `posts`. */
+	postsOmittedCount?: number;
 	auditGates: CrewBoardAuditGates;
 	truncated: boolean;
 	liveTailOnly: boolean;
@@ -361,74 +380,101 @@ function evaluateDisjointOwnership(
 		if (totalClaims > MAX_OWNERSHIP_AUDIT_CLAIMS) break;
 	}
 
-	// Check wildcard claims against literal trie entries and other owners' wildcard claims (bounded)
+	// Check wildcard claims against literal trie entries (bounded)
 	let wildcardChecks = 0;
-	for (let i = 0; i < wildcardClaims.length; i++) {
-		const wc = wildcardClaims[i];
+	const hasLiteralTrieEntries = root.owner !== null || root.children.size > 0;
+	if (hasLiteralTrieEntries) {
+		for (let i = 0; i < wildcardClaims.length; i++) {
+			const wc = wildcardClaims[i];
 
-		// 1. Descend trie along wildcard's literal prefix; any ancestor owned by another owner overlaps
-		let node: OwnershipTrieNode | undefined = root;
-		for (const seg of wc.prefix) {
-			if (!node) break;
-			if (node.owner !== null && node.owner !== wc.owner) {
-				return 'fail';
-			}
-			node = node.children.get(seg);
-		}
-		if (node) {
-			if (node.owner !== null && node.owner !== wc.owner) {
-				return 'fail';
-			}
-			// Walk candidate literals under this prefix subtree
-			const stack: Array<{ cur: OwnershipTrieNode; pathSegs: string[] }> = [
-				{ cur: node, pathSegs: [...wc.prefix] },
-			];
-			while (stack.length > 0) {
-				const frame = stack.pop()!;
-				if (frame.cur.owner !== null && frame.cur.owner !== wc.owner) {
-					wildcardChecks += 1;
-					if (wildcardChecks > MAX_OWNERSHIP_WILDCARD_CHECKS) {
-						hasUnknown = true;
-						break;
-					}
-					const litPath = frame.pathSegs.join('/');
-					const cmp = compareOwnershipPatterns(wc.pattern, litPath);
-					if (cmp === 'overlap') return 'fail';
-					if (cmp === 'unknown') hasUnknown = true;
+			// 1. Descend trie along wildcard's literal prefix; any ancestor owned by another owner overlaps
+			let node: OwnershipTrieNode | undefined = root;
+			for (const seg of wc.prefix) {
+				if (!node) break;
+				if (node.owner !== null && node.owner !== wc.owner) {
+					return 'fail';
 				}
-				if (frame.cur.subtreeOwner === wc.owner) continue;
-				for (const [seg, child] of frame.cur.children.entries()) {
-					wildcardChecks += 1;
-					if (wildcardChecks > MAX_OWNERSHIP_WILDCARD_CHECKS) {
-						hasUnknown = true;
-						break;
-					}
-					stack.push({ cur: child, pathSegs: [...frame.pathSegs, seg] });
-				}
-				if (wildcardChecks > MAX_OWNERSHIP_WILDCARD_CHECKS) break;
+				node = node.children.get(seg);
 			}
+			if (node) {
+				if (node.owner !== null && node.owner !== wc.owner) {
+					return 'fail';
+				}
+				// Walk candidate literals under this prefix subtree
+				const stack: Array<{ cur: OwnershipTrieNode; pathSegs: string[] }> = [
+					{ cur: node, pathSegs: [...wc.prefix] },
+				];
+				while (stack.length > 0) {
+					const frame = stack.pop()!;
+					if (frame.cur.owner !== null && frame.cur.owner !== wc.owner) {
+						wildcardChecks += 1;
+						if (wildcardChecks > MAX_OWNERSHIP_WILDCARD_CHECKS) {
+							hasUnknown = true;
+							break;
+						}
+						const litPath = frame.pathSegs.join('/');
+						const cmp = compareOwnershipPatterns(wc.pattern, litPath);
+						if (cmp === 'overlap') return 'fail';
+						if (cmp === 'unknown') hasUnknown = true;
+					}
+					if (frame.cur.subtreeOwner === wc.owner) continue;
+					for (const [seg, child] of frame.cur.children.entries()) {
+						wildcardChecks += 1;
+						if (wildcardChecks > MAX_OWNERSHIP_WILDCARD_CHECKS) {
+							hasUnknown = true;
+							break;
+						}
+						stack.push({ cur: child, pathSegs: [...frame.pathSegs, seg] });
+					}
+					if (wildcardChecks > MAX_OWNERSHIP_WILDCARD_CHECKS) break;
+				}
+			}
+			if (wildcardChecks > MAX_OWNERSHIP_WILDCARD_CHECKS) break;
 		}
+	}
 
-		// 2. Compare against other owners' wildcard claims
-		for (let j = i + 1; j < wildcardClaims.length; j++) {
-			const other = wildcardClaims[j];
-			if (other.owner === wc.owner) continue;
-			wildcardChecks += 1;
-			if (wildcardChecks > MAX_OWNERSHIP_WILDCARD_CHECKS) {
-				hasUnknown = true;
-				break;
+	// 2. Group wildcard claims by owner before comparing cross-owner pairs so same-owner
+	//    wildcards require zero pair scans and every pair check counts against the budget.
+	if (wildcardChecks <= MAX_OWNERSHIP_WILDCARD_CHECKS && wildcardClaims.length > 1) {
+		const wildcardsByOwner = new Map<string, typeof wildcardClaims>();
+		for (const wc of wildcardClaims) {
+			let list = wildcardsByOwner.get(wc.owner);
+			if (!list) {
+				list = [];
+				wildcardsByOwner.set(wc.owner, list);
 			}
-			const cmp = compareOwnershipPatterns(wc.pattern, other.pattern);
-			if (cmp === 'overlap') return 'fail';
-			if (cmp === 'unknown') hasUnknown = true;
+			list.push(wc);
 		}
-		if (wildcardChecks > MAX_OWNERSHIP_WILDCARD_CHECKS) break;
+		if (wildcardsByOwner.size >= 2) {
+			const ownerGroups = Array.from(wildcardsByOwner.values());
+			outer: for (let g1 = 0; g1 < ownerGroups.length; g1++) {
+				const groupA = ownerGroups[g1];
+				for (let g2 = g1 + 1; g2 < ownerGroups.length; g2++) {
+					const groupB = ownerGroups[g2];
+					for (let a = 0; a < groupA.length; a++) {
+						for (let b = 0; b < groupB.length; b++) {
+							wildcardChecks += 1;
+							if (wildcardChecks > MAX_OWNERSHIP_WILDCARD_CHECKS) {
+								hasUnknown = true;
+								break outer;
+							}
+							const cmp = compareOwnershipPatterns(groupA[a].pattern, groupB[b].pattern);
+							if (cmp === 'overlap') return 'fail';
+							if (cmp === 'unknown') hasUnknown = true;
+						}
+					}
+				}
+			}
+		}
 	}
 
 	return hasUnknown ? 'unknown' : 'pass';
 }
 
-function classifyRosterKind(handle: string, role: string): 'worker' | 'verifier' | 'monitor' {
+export function classifyRosterKind(
+	handle: string,
+	role: string
+): 'worker' | 'verifier' | 'monitor' {
 	const r = role.toLowerCase();
 	const h = handle.toLowerCase();
 	if (r === 'monitor' || h === 'monitor') return 'monitor';
@@ -443,6 +489,42 @@ function classifyRosterKind(handle: string, role: string): 'worker' | 'verifier'
 		return 'verifier';
 	}
 	return 'worker';
+}
+
+/**
+ * Shared plan-slice role resolver used by both `board-parser.ts` and
+ * `live-model-efficacy-synthesizer.ts` so `role: 'verify'` without `kind`
+ * follows the exact same verifier path everywhere.
+ */
+export function resolvePlanSliceKind(slice: {
+	handle?: string | null;
+	sliceId?: string | null;
+	kind?: 'worker' | 'verifier' | 'monitor' | null;
+	role?: string | null;
+}): 'worker' | 'verifier' | 'monitor' | null {
+	if (slice.kind === 'worker' || slice.kind === 'verifier' || slice.kind === 'monitor') {
+		return slice.kind;
+	}
+	const h = (slice.handle ?? slice.sliceId ?? '').trim().toLowerCase();
+	if (slice.role && slice.role.trim().length > 0) {
+		return classifyRosterKind(h, slice.role.trim());
+	}
+	return null;
+}
+
+function boardBodyMentionsHandle(body: string, handleLower: string): boolean {
+	if (!body || !handleLower) return false;
+	const hay = body.toLowerCase();
+	let pos = hay.indexOf(handleLower);
+	while (pos !== -1) {
+		const before = pos === 0 ? ' ' : hay[pos - 1];
+		const after = pos + handleLower.length >= hay.length ? ' ' : hay[pos + handleLower.length];
+		const isWord = (c: string) =>
+			(c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c === '-' || c === '_';
+		if (!isWord(before) && !isWord(after)) return true;
+		pos = hay.indexOf(handleLower, pos + handleLower.length);
+	}
+	return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -476,6 +558,14 @@ export function parseBoardMarkdown(
 	const seenPostNumbers = new Set<number>();
 	let lastPostNumber = 0;
 	let auditedClosedPostsCount = 0;
+	const auditedVerdictEvents: Array<{
+		postNumber: number;
+		from: string;
+		to: string;
+		verdict: ParsedBoardPost['verdict'];
+		explicitVvAward: ParsedBoardPost['explicitVvAward'];
+		bodyForMentionCheck: string | null;
+	}> = [];
 
 	const openMatches = Array.from(cleaned.matchAll(POST_OPEN_RE));
 	// Single-pass close-marker cursor (strict O(N), never rescans past next opening marker)
@@ -509,15 +599,12 @@ export function parseBoardMarkdown(
 		lastPostNumber = Math.max(lastPostNumber, postNumber);
 		auditedClosedPostsCount += 1;
 
-		// Keep DTO bounded to MAX_BOARD_POSTS while auditing marker order/closure across the full board
-		if (posts.length >= MAX_BOARD_POSTS) {
-			continue;
-		}
+		const withinPostDtoCap = posts.length < MAX_BOARD_POSTS;
 
 		const from = sanitizeUntrustedText(m[2], { preserveNewlines: false, maxChars: 64 });
 		const to = sanitizeUntrustedText(m[3], { preserveNewlines: false, maxChars: 64 });
 		let postTimestampMs: number | undefined;
-		if (m[4]) {
+		if (withinPostDtoCap && m[4]) {
 			const tsMatch = POST_ATTR_TS_RE.exec(m[4]);
 			if (tsMatch) {
 				const rawTs = tsMatch[1].replace(/^['"]|['"]$/g, '');
@@ -538,11 +625,13 @@ export function parseBoardMarkdown(
 		totalHtmlStripped += sanitized.rawHtmlStrippedCount;
 		totalImagesBlocked += sanitized.externalImagesBlockedCount;
 
-		// Extract wire envelopes
+		// Extract wire envelopes (only needed on retained DTO posts)
 		const wireTags: string[] = [];
-		for (const wm of sanitized.text.matchAll(WIRE_ENVELOPE_RE)) {
-			const tag = `[${wm[1]}]`;
-			if (!wireTags.includes(tag)) wireTags.push(tag);
+		if (withinPostDtoCap) {
+			for (const wm of sanitized.text.matchAll(WIRE_ENVELOPE_RE)) {
+				const tag = `[${wm[1]}]`;
+				if (!wireTags.includes(tag)) wireTags.push(tag);
+			}
 		}
 
 		// Determine verdict (uppercase BLOCKED status only, so prose like "vector blocked" never overrides APPROVED;
@@ -626,40 +715,148 @@ export function parseBoardMarkdown(
 			};
 		}
 
-		posts.push({
+		const toLower = to.trim().toLowerCase();
+		auditedVerdictEvents.push({
 			postNumber,
 			from,
 			to,
-			body: sanitized.text,
-			wireTags,
 			verdict,
 			explicitVvAward,
-			rawHtmlStrippedCount: sanitized.rawHtmlStrippedCount,
-			externalImagesBlockedCount: sanitized.externalImagesBlockedCount,
-			...(postTimestampMs !== undefined ? { timestampMs: postTimestampMs } : {}),
+			bodyForMentionCheck:
+				verdict !== 'info' && (toLower === 'all' || toLower === 'coordinator')
+					? sanitized.text
+					: null,
 		});
+
+		if (withinPostDtoCap) {
+			posts.push({
+				postNumber,
+				from,
+				to,
+				body: sanitized.text,
+				wireTags,
+				verdict,
+				explicitVvAward,
+				rawHtmlStrippedCount: sanitized.rawHtmlStrippedCount,
+				externalImagesBlockedCount: sanitized.externalImagesBlockedCount,
+				...(postTimestampMs !== undefined ? { timestampMs: postTimestampMs } : {}),
+			});
+		}
 	}
 
 	// Build resolved role sets (roster + plan + briefs) so only verifier posts count as review rounds
+	// and derive review rounds + per-slice verdict summaries across ALL audited closed posts.
 	const roleSets = resolveBoardRoleSets(roster, briefs, options.plan ?? null);
-	for (const post of posts) {
-		const fromLower = post.from.toLowerCase();
-		const toLower = post.to.toLowerCase();
+	const knownSliceTargets = new Set<string>(roleSets.workerHandles);
+	for (const ev of auditedVerdictEvents) {
+		const fromLower = ev.from.trim().toLowerCase();
+		const toLower = ev.to.trim().toLowerCase();
 		if (
 			fromLower !== 'coordinator' &&
 			fromLower !== 'director' &&
 			toLower !== 'all' &&
 			toLower !== 'coordinator' &&
 			toLower !== fromLower &&
-			(post.verdict === 'pass' || post.verdict === 'reject') &&
+			(ev.verdict === 'pass' || ev.verdict === 'reject') &&
 			roleSets.verifierHandles.has(fromLower) &&
 			(roleSets.workerHandles.size === 0
 				? !roleSets.verifierHandles.has(toLower) && !roleSets.monitorHandles.has(toLower)
 				: roleSets.workerHandles.has(toLower))
 		) {
-			reviewRoundsByWorker[post.to] = (reviewRoundsByWorker[post.to] ?? 0) + 1;
+			reviewRoundsByWorker[ev.to] = (reviewRoundsByWorker[ev.to] ?? 0) + 1;
+			knownSliceTargets.add(toLower);
 		}
 	}
+
+	const sliceVerdicts: Record<string, ParsedBoardSliceVerdictSummary> = {};
+	const singleWorkerBoard = roleSets.workerHandles.size <= 1;
+	const targetKeys: Array<string | null> = [null, ...knownSliceTargets];
+	for (const targetHandle of targetKeys) {
+		let approvals = 0;
+		let rejections = 0;
+		let lastVerdict: 'pass' | 'reject' | 'blocked' | null = null;
+		let lastVerdictPostNumber = 0;
+		let reworkOpenAfterLastReject = false;
+		let verifierVerdictPosts = 0;
+		let explicitVvu = 0;
+		let explicitVvAcceptedBy: CrewAcceptanceAuthority | null = null;
+
+		for (const ev of auditedVerdictEvents) {
+			const fromLower = ev.from.trim().toLowerCase();
+			const toLower = ev.to.trim().toLowerCase();
+			const isCoordinator = fromLower === 'coordinator' || fromLower === 'director';
+			const isKnownVerifier = roleSets.verifierHandles.has(fromLower);
+			const isKnownWorker = roleSets.workerHandles.has(fromLower);
+			const isKnownMonitor = roleSets.monitorHandles.has(fromLower) || fromLower === 'monitor';
+
+			if (ev.explicitVvAward && ev.explicitVvAward.vv > 0) {
+				if (
+					!targetHandle ||
+					toLower === targetHandle ||
+					(fromLower === targetHandle && !isKnownVerifier)
+				) {
+					explicitVvu += ev.explicitVvAward.vv;
+					explicitVvAcceptedBy = ev.explicitVvAward.acceptedBy;
+				}
+			}
+
+			const isTargetWorkerPost =
+				targetHandle !== null
+					? fromLower === targetHandle
+					: isKnownWorker && !isKnownVerifier && !isKnownMonitor && !isCoordinator;
+			if (isTargetWorkerPost) {
+				if (lastVerdict === 'reject' || lastVerdict === 'blocked') {
+					reworkOpenAfterLastReject = true;
+				}
+				continue;
+			}
+
+			if (isCoordinator || isKnownMonitor) continue;
+			const isEligibleVerifier = isKnownVerifier && !isKnownWorker && !isKnownMonitor;
+			if (!isEligibleVerifier) continue;
+
+			let touchesSlice = false;
+			if (!targetHandle) {
+				touchesSlice = true;
+			} else if (toLower === targetHandle) {
+				touchesSlice = true;
+			} else if (toLower === 'coordinator' || toLower === 'all') {
+				touchesSlice =
+					(ev.bodyForMentionCheck !== null &&
+						boardBodyMentionsHandle(ev.bodyForMentionCheck, targetHandle)) ||
+					(singleWorkerBoard &&
+						(roleSets.workerHandles.size === 0 || roleSets.workerHandles.has(targetHandle)));
+			}
+			if (!touchesSlice) continue;
+
+			if (ev.verdict === 'pass') {
+				verifierVerdictPosts += 1;
+				approvals += 1;
+				lastVerdict = 'pass';
+				lastVerdictPostNumber = ev.postNumber;
+				reworkOpenAfterLastReject = false;
+			} else if (ev.verdict === 'reject' || ev.verdict === 'blocked') {
+				verifierVerdictPosts += 1;
+				rejections += 1;
+				lastVerdict = ev.verdict;
+				lastVerdictPostNumber = ev.postNumber;
+				reworkOpenAfterLastReject = false;
+			}
+		}
+
+		sliceVerdicts[targetHandle ?? '*'] = {
+			lastVerdict,
+			lastVerdictPostNumber,
+			approvals,
+			rejections,
+			verifierVerdictPosts,
+			reworkOpenAfterLastReject,
+			explicitVvu,
+			explicitVvAcceptedBy,
+		};
+	}
+
+	const postsOmittedCount = Math.max(0, auditedClosedPostsCount - posts.length);
 
 	// Evaluate the 3 deterministic CrewFlashMob landing gates
 	const auditGates = evaluateBoardAuditGates({
@@ -685,6 +882,8 @@ export function parseBoardMarkdown(
 		briefs,
 		posts,
 		reviewRoundsByWorker,
+		sliceVerdicts,
+		postsOmittedCount,
 		auditGates,
 		truncated: options.truncated ?? false,
 		liveTailOnly: options.liveTailOnly ?? false,
@@ -717,14 +916,17 @@ function resolveBoardRoleSets(
 	for (const r of roster) {
 		rosterKindByHandle.set(r.handle.toLowerCase(), r.kind);
 	}
+	const candidateCheckers = new Set<string>();
 	if (plan) {
 		for (const s of plan.slices) {
+			if (s.checkerHandle && s.checkerHandle.trim()) {
+				candidateCheckers.add(s.checkerHandle.trim().toLowerCase());
+			}
 			const h = (s.handle ?? s.sliceId ?? '').trim().toLowerCase();
 			if (!h || rosterKindByHandle.has(h)) continue;
-			if (s.kind === 'worker' || s.kind === 'verifier' || s.kind === 'monitor') {
-				rosterKindByHandle.set(h, s.kind);
-			} else if (s.role) {
-				rosterKindByHandle.set(h, classifyRosterKind(h, s.role));
+			const resolvedKind = resolvePlanSliceKind(s);
+			if (resolvedKind) {
+				rosterKindByHandle.set(h, resolvedKind);
 			}
 		}
 	}
@@ -738,6 +940,11 @@ function resolveBoardRoleSets(
 		if (kind === 'verifier') verifierHandles.add(h);
 		else if (kind === 'monitor') monitorHandles.add(h);
 		else workerHandles.add(h);
+	}
+	for (const ch of candidateCheckers) {
+		if (!workerHandles.has(ch) && !monitorHandles.has(ch)) {
+			verifierHandles.add(ch);
+		}
 	}
 
 	for (const b of Object.values(briefs)) {

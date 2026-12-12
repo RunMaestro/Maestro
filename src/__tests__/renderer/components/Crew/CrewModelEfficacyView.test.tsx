@@ -619,12 +619,13 @@ describe('CrewModelEfficacyView', () => {
 			useNotificationStore.getState().toasts.some((t) => t.title === 'Profile Patch Copied')
 		).toBe(true);
 
-		// Apply Patch calls updateModelProfile and enables Undo restore
+		// Apply Patch calls updateModelProfile with expectedUpdatedAt revision guard and enables Undo restore
 		fireEvent.click(screen.getByTestId(`crew-models-apply-patch-${rec.id}`));
 		await waitFor(() => {
 			expect(updateModelProfileMock).toHaveBeenCalledWith({
 				modelKey: rec.modelId,
 				patch: rec.patch,
+				expectedUpdatedAt: null,
 			});
 		});
 		expect(screen.getByTestId('crew-models-undo-banner')).toBeTruthy();
@@ -1986,5 +1987,88 @@ describe('CrewModelEfficacyView', () => {
 
 		fireEvent.click(screen.getByTestId('crew-models-switch-local-btn'));
 		expect(selectFederationPeerMock).toHaveBeenCalledWith(null);
+	});
+
+	it('hides mismatched-filter reports while loading or on error, retains same-filter reports during refresh, and passes displayed expectedUpdatedAt on Apply', async () => {
+		const allReport = buildPopulatedReport({
+			horizon: 'all',
+			workspaceScope: 'current',
+			userProfiles: {
+				'claude-sonnet-4-6': {
+					promptWeight: 'guided',
+					preferSingleBelowSlices: 3,
+					boardCeremony: 'full',
+					updatedAt: '2026-12-10T11:00:00.000Z',
+				},
+			},
+		});
+		const rec = allReport.recommendations.find(
+			(r) => r.hasDiff && r.modelId === 'claude-sonnet-4-6'
+		)!;
+		expect(rec).toBeTruthy();
+
+		// Same-filter refresh keeps report visible while loading
+		useCrewStore.setState({
+			modelEfficacy: allReport,
+			modelEfficacyFilterKey: 'all::domain::grouped::current::',
+			modelEfficacyHorizon: 'all',
+			modelEfficacyLens: 'domain',
+			modelEfficacyGroupVersions: true,
+			workspaceScope: 'current',
+			workspaceHash: undefined,
+			modelEfficacyLoading: true,
+		});
+		const { rerender } = render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+		expect(screen.getByTestId('crew-model-efficacy-view').getAttribute('data-ui-state')).toBe(
+			'populated'
+		);
+
+		// Apply Patch passes the displayed profile revision as expectedUpdatedAt
+		updateModelProfileMock.mockResolvedValueOnce({
+			ok: true,
+			action: 'update',
+			modelKey: rec.modelId,
+			profile: { ...rec.patch, updatedAt: '2026-12-10T12:05:00.000Z' },
+			previousProfile: allReport.userProfiles[rec.modelId],
+			updatedAt: '2026-12-10T12:05:00.000Z',
+		});
+		useCrewStore.setState({ modelEfficacyLoading: false });
+		fireEvent.click(screen.getByTestId('crew-models-tuning-btn'));
+		fireEvent.click(screen.getByTestId(`crew-models-apply-patch-${rec.id}`));
+		await waitFor(() => {
+			expect(updateModelProfileMock).toHaveBeenCalledWith({
+				modelKey: rec.modelId,
+				patch: rec.patch,
+				expectedUpdatedAt: '2026-12-10T11:00:00.000Z',
+			});
+		});
+
+		// Switching horizon to 1W hides the mismatched All report while loading and disables Tuning
+		act(() => {
+			useCrewStore.setState({
+				modelEfficacyHorizon: '1w',
+				modelEfficacyLoading: true,
+				modelEfficacyError: null,
+			});
+		});
+		rerender(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+		expect(screen.getByTestId('crew-model-efficacy-view').getAttribute('data-ui-state')).toBe(
+			'loading'
+		);
+		expect(screen.queryByTestId('crew-models-tuning-drawer')).toBeNull();
+		expect((screen.getByTestId('crew-models-tuning-btn') as HTMLButtonElement).disabled).toBe(true);
+
+		// If 1W request fails, show error state instead of falling back to stale All report
+		act(() => {
+			useCrewStore.setState({
+				modelEfficacyLoading: false,
+				modelEfficacyError: '1W query failed',
+			});
+		});
+		rerender(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+		expect(screen.getByTestId('crew-model-efficacy-view').getAttribute('data-ui-state')).toBe(
+			'error'
+		);
+		expect(screen.getByTestId('crew-models-state-error').textContent).toContain('1W query failed');
 	});
 });

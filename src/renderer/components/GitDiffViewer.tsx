@@ -910,6 +910,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 				const check = await bridge.validateRepoFilePath({
 					repoRoot: cwd,
 					relPath: lexical.relPath,
+					sshRemoteId: sshRemoteId ?? undefined,
 				});
 				if (!check.ok || !check.resolvedPath) {
 					notifyCenterFlash({

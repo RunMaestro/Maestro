@@ -948,4 +948,40 @@ describe('CrewSessionRosterTab, CrewWorkDistributionBar & CrewTransactionsFeed (
 			'Active live prompt must stay focused'
 		);
 	});
+
+	it('resolves drilled-in session workspace hash locally without overwriting Crew HQ global workspaceHash', async () => {
+		const { useCrewStore } = await import('../../../../renderer/stores/crewStore');
+		const { clearCrewWorkspaceHashCache } =
+			await import('../../../../renderer/utils/crewWorkspaceHash');
+		clearCrewWorkspaceHashCache();
+		useCrewStore.setState({ workspaceHash: 'hq-active-session-a-hash' });
+
+		const drilledSessionB = makeSession({
+			id: 'sess-drilled-b',
+			name: 'Drilled Session B',
+			cwd: '/repos/drilled-session-b',
+		});
+
+		render(
+			<CrewSessionRosterTab
+				theme={mockTheme}
+				colorBlindMode={false}
+				paused={false}
+				nowMs={1_750_000_000_000}
+				session={drilledSessionB}
+				thoughtBuffers={{}}
+				roster={[]}
+				activeTask={null}
+				graph={null}
+				banterEnabled={false}
+				activePokeBubble={null}
+			/>
+		);
+
+		// Allow async hash computation to settle
+		await new Promise((resolve) => setTimeout(resolve, 25));
+
+		// Crew HQ global workspaceHash MUST stay on session A
+		expect(useCrewStore.getState().workspaceHash).toBe('hq-active-session-a-hash');
+	});
 });

@@ -19,7 +19,7 @@
  */
 
 import type { CrewModelRunOutcome, CrewModelRunRecord } from '../../../shared/crew/types';
-import type { ParsedFlashMobBoard } from './board-parser';
+import { resolvePlanSliceKind, type ParsedFlashMobBoard } from './board-parser';
 import { type CrewRawSessionRecord, normalizeModelRunRow } from './model-efficacy-reader';
 
 export interface LiveBoardWorkspaceInput {
@@ -203,66 +203,83 @@ function evaluateBoardOutcome(
 
 	const targetHandle = sliceHandle ? sliceHandle.trim().toLowerCase() : null;
 	const singleWorkerBoard = workerHandles.size <= 1;
+	const hasOmittedPosts =
+		typeof board.postsOmittedCount === 'number' && board.postsOmittedCount > 0;
+	const fullBoardSummary = board.sliceVerdicts?.[targetHandle ?? '*'];
 
-	for (const post of board.posts) {
-		const fromLower = post.from.trim().toLowerCase();
-		const toLower = post.to.trim().toLowerCase();
-		const isCoordinator = fromLower === 'coordinator' || fromLower === 'director';
-		const isKnownVerifier = verifierHandles.has(fromLower);
-		const isKnownWorker = workerHandles.has(fromLower);
-		const isKnownMonitor = monitorHandles.has(fromLower) || fromLower === 'monitor';
+	if (hasOmittedPosts && fullBoardSummary) {
+		approvals = fullBoardSummary.approvals;
+		rejections = fullBoardSummary.rejections;
+		lastVerdict =
+			fullBoardSummary.lastVerdict === 'pass'
+				? 'pass'
+				: fullBoardSummary.lastVerdict === 'reject' || fullBoardSummary.lastVerdict === 'blocked'
+					? 'reject'
+					: null;
+		reworkOpenAfterLastReject = fullBoardSummary.reworkOpenAfterLastReject;
+		verifierVerdictPosts = fullBoardSummary.verifierVerdictPosts;
+		explicitVvu = fullBoardSummary.explicitVvu;
+	} else if (!hasOmittedPosts) {
+		for (const post of board.posts) {
+			const fromLower = post.from.trim().toLowerCase();
+			const toLower = post.to.trim().toLowerCase();
+			const isCoordinator = fromLower === 'coordinator' || fromLower === 'director';
+			const isKnownVerifier = verifierHandles.has(fromLower);
+			const isKnownWorker = workerHandles.has(fromLower);
+			const isKnownMonitor = monitorHandles.has(fromLower) || fromLower === 'monitor';
 
-		if (post.explicitVvAward && post.explicitVvAward.vv > 0) {
-			if (
-				!targetHandle ||
-				toLower === targetHandle ||
-				(fromLower === targetHandle && !isKnownVerifier)
-			) {
-				explicitVvu += post.explicitVvAward.vv;
+			if (post.explicitVvAward && post.explicitVvAward.vv > 0) {
+				if (
+					!targetHandle ||
+					toLower === targetHandle ||
+					(fromLower === targetHandle && !isKnownVerifier)
+				) {
+					explicitVvu += post.explicitVvAward.vv;
+				}
 			}
-		}
 
-		// Track worker rework submitted after a verifier rejection so active rework stays in_progress
-		const isTargetWorkerPost =
-			targetHandle !== null
-				? fromLower === targetHandle
-				: isKnownWorker && !isKnownVerifier && !isKnownMonitor && !isCoordinator;
-		if (isTargetWorkerPost) {
-			if (lastVerdict === 'reject') {
-				reworkOpenAfterLastReject = true;
+			// Track worker rework submitted after a verifier rejection so active rework stays in_progress
+			const isTargetWorkerPost =
+				targetHandle !== null
+					? fromLower === targetHandle
+					: isKnownWorker && !isKnownVerifier && !isKnownMonitor && !isCoordinator;
+			if (isTargetWorkerPost) {
+				if (lastVerdict === 'reject') {
+					reworkOpenAfterLastReject = true;
+				}
+				continue;
 			}
-			continue;
-		}
 
-		// Never allow coordinator, monitor, or worker posts to approve/reject a slice;
-		// require an explicitly declared verifier role or verified checker assignment.
-		if (isCoordinator || isKnownMonitor) continue;
-		const isEligibleVerifier = isKnownVerifier && !isKnownWorker && !isKnownMonitor;
-		if (!isEligibleVerifier) continue;
+			// Never allow coordinator, monitor, or worker posts to approve/reject a slice;
+			// require an explicitly declared verifier role or verified checker assignment.
+			if (isCoordinator || isKnownMonitor) continue;
+			const isEligibleVerifier = isKnownVerifier && !isKnownWorker && !isKnownMonitor;
+			if (!isEligibleVerifier) continue;
 
-		// Match verifier verdicts strictly targeting this slice (avoid to=all cross-slice contamination)
-		let touchesSlice = false;
-		if (!targetHandle) {
-			touchesSlice = true;
-		} else if (toLower === targetHandle) {
-			touchesSlice = true;
-		} else if (toLower === 'coordinator' || toLower === 'all') {
-			touchesSlice =
-				bodyMentionsHandle(post.body, targetHandle) ||
-				(singleWorkerBoard && (workerHandles.size === 0 || workerHandles.has(targetHandle)));
-		}
-		if (!touchesSlice) continue;
+			// Match verifier verdicts strictly targeting this slice (avoid to=all cross-slice contamination)
+			let touchesSlice = false;
+			if (!targetHandle) {
+				touchesSlice = true;
+			} else if (toLower === targetHandle) {
+				touchesSlice = true;
+			} else if (toLower === 'coordinator' || toLower === 'all') {
+				touchesSlice =
+					bodyMentionsHandle(post.body, targetHandle) ||
+					(singleWorkerBoard && (workerHandles.size === 0 || workerHandles.has(targetHandle)));
+			}
+			if (!touchesSlice) continue;
 
-		if (post.verdict === 'pass') {
-			verifierVerdictPosts += 1;
-			approvals += 1;
-			lastVerdict = 'pass';
-			reworkOpenAfterLastReject = false;
-		} else if (post.verdict === 'reject' || post.verdict === 'blocked') {
-			verifierVerdictPosts += 1;
-			rejections += 1;
-			lastVerdict = 'reject';
-			reworkOpenAfterLastReject = false;
+			if (post.verdict === 'pass') {
+				verifierVerdictPosts += 1;
+				approvals += 1;
+				lastVerdict = 'pass';
+				reworkOpenAfterLastReject = false;
+			} else if (post.verdict === 'reject' || post.verdict === 'blocked') {
+				verifierVerdictPosts += 1;
+				rejections += 1;
+				lastVerdict = 'reject';
+				reworkOpenAfterLastReject = false;
+			}
 		}
 	}
 
@@ -438,11 +455,12 @@ export function synthesizeLiveModelRuns(input: SynthesizeLiveModelRunsInput): Cr
 						if (ch) candidateCheckers.add(ch);
 					}
 					if (!handle) continue;
-					if (s.kind === 'verifier') {
+					const resolvedKind = resolvePlanSliceKind(s);
+					if (resolvedKind === 'verifier') {
 						verifierHandles.add(handle);
 						continue;
 					}
-					if (s.kind === 'monitor') {
+					if (resolvedKind === 'monitor') {
 						monitorHandles.add(handle);
 						continue;
 					}

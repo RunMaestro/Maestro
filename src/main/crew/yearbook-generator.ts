@@ -497,12 +497,7 @@ function aggregatePeriod(
 	const retrySliceKeys = new Set<string>();
 	const verifiedEffortIds = new Set<string>();
 
-	let totalBillableTokens = 0;
 	let retryWasteBillableTokens = 0;
-	let pricedTurns = 0;
-	let totalNonZeroTokenTurns = 0;
-	let totalCostUsdSum = 0;
-	let hasAnyPrice = false;
 	let cacheSavingsUsd = 0;
 
 	const statEffVv = (stat: CrewLedgerPersonaStatRow, run?: CrewLedgerRunRow): number =>
@@ -519,16 +514,7 @@ function aggregatePeriod(
 		const run = stat.runId ? scopedLedger.runsById.get(stat.runId) : undefined;
 		const isFast = stat.workflowMode === 'fast' || run?.workflowMode === 'fast';
 		const billable = stat.tokensInput + stat.tokensOutput + stat.tokensCacheWrite;
-		totalBillableTokens += billable;
 
-		if (billable > 0) {
-			totalNonZeroTokenTurns += 1;
-			if (stat.costUsd !== null) {
-				pricedTurns += 1;
-				totalCostUsdSum += stat.costUsd;
-				hasAnyPrice = true;
-			}
-		}
 		if (stat.cacheSavingsUsd !== null && stat.cacheSavingsUsd > 0) {
 			cacheSavingsUsd += stat.cacheSavingsUsd;
 		}
@@ -558,30 +544,25 @@ function aggregatePeriod(
 		}
 	}
 
+	// Calculate headline efficiency from ONE consistent reconciliation population (`unified`),
+	// matching audited VV, billable tokens, total cost, and priced coverage across Tier A/B/C.
 	let totalAuditedVv = 0;
 	let verifiedSlicesFromUnifier = 0;
 	let openCriticalRisks = 0;
-	let unifierBillableTokens = 0;
-	// Decide whether to fall back to reconciled per-persona costs BEFORE iterating so every
-	// qualifying persona's cost is summed rather than stopping after the first persona.
-	const useReconciledCostFallback = !hasAnyPrice;
+	let totalBillableTokens = 0;
+	let reconciledPricedTurns = 0;
+	let reconciledTotalTurns = 0;
 
 	for (const persona of Object.values(unified.byPersona)) {
 		totalAuditedVv += persona.auditedMetrics.totalAuditedVv;
 		verifiedSlicesFromUnifier += persona.auditedMetrics.verifiedRunsCount;
 		openCriticalRisks = Math.max(openCriticalRisks, persona.auditedMetrics.openCriticalRisks);
-		unifierBillableTokens +=
+		totalBillableTokens +=
 			persona.auditedMetrics.tokensInput +
 			persona.auditedMetrics.tokensOutput +
 			persona.auditedMetrics.tokensCacheWrite;
-		if (useReconciledCostFallback && persona.auditedMetrics.totalCostUsd !== null) {
-			totalCostUsdSum += persona.auditedMetrics.totalCostUsd;
-			hasAnyPrice = true;
-		}
-	}
-
-	if (totalBillableTokens === 0 && unifierBillableTokens > 0) {
-		totalBillableTokens = unifierBillableTokens;
+		reconciledPricedTurns += persona.auditedMetrics.pricedTurnsCount;
+		reconciledTotalTurns += persona.auditedMetrics.totalTurnsCount;
 	}
 
 	const scoredSlices = scoredSliceKeys.size;
@@ -592,8 +573,8 @@ function aggregatePeriod(
 		evaluatedSlices > 0 ? round2((firstPassCount / evaluatedSlices) * 100) : null;
 	const firstPassWilson95CiPct = wilson95Pct(firstPassCount, evaluatedSlices);
 	const pricedTurnCoveragePct =
-		totalNonZeroTokenTurns > 0 ? round2((pricedTurns / totalNonZeroTokenTurns) * 100) : null;
-	const totalCostUsd = hasAnyPrice ? round4(totalCostUsdSum) : null;
+		reconciledTotalTurns > 0 ? round2((reconciledPricedTurns / reconciledTotalTurns) * 100) : null;
+	const totalCostUsd = unified.reconciliation.totalReconciledCostUsd;
 	const vvPerDollar =
 		totalCostUsd !== null &&
 		totalCostUsd > 0 &&
@@ -801,8 +782,6 @@ function buildPersonaScorecard(
 	const evalByPersona = new Map<string, Set<string>>();
 	const firstPassByPersona = new Map<string, Set<string>>();
 	const retryByPersona = new Map<string, Set<string>>();
-	const billableByPersona = new Map<string, number>();
-	const costByPersona = new Map<string, { sum: number; hasPrice: boolean }>();
 
 	for (const stat of scopedLedger.statsInWindow) {
 		const run = stat.runId ? scopedLedger.runsById.get(stat.runId) : undefined;
@@ -810,7 +789,6 @@ function buildPersonaScorecard(
 		if (isFast) continue;
 		const p = normalizePersonaToken(stat.personaId) ?? stat.personaId;
 		const sliceKey = `${stat.effortId}:${stat.sliceId ?? run?.sliceId ?? `stat-${stat.statId}`}`;
-		const billable = stat.tokensInput + stat.tokensOutput + stat.tokensCacheWrite;
 
 		const evalSet = evalByPersona.get(p) ?? new Set<string>();
 		evalSet.add(sliceKey);
@@ -834,12 +812,6 @@ function buildPersonaScorecard(
 			scoredSet.add(sliceKey);
 			scoredByPersona.set(p, scoredSet);
 		}
-
-		billableByPersona.set(p, (billableByPersona.get(p) ?? 0) + billable);
-		if (stat.costUsd !== null) {
-			const prevCost = costByPersona.get(p) ?? { sum: 0, hasPrice: false };
-			costByPersona.set(p, { sum: prevCost.sum + stat.costUsd, hasPrice: true });
-		}
 	}
 
 	for (const [p, evalSet] of evalByPersona.entries()) {
@@ -858,15 +830,8 @@ function buildPersonaScorecard(
 		const evalN = Math.max(evalByPersona.get(personaId)?.size ?? 0, m.verifiedRunsCount);
 		const scoredN = scoredByPersona.get(personaId)?.size ?? m.verifiedRunsCount;
 		const fpN = firstPassByPersona.get(personaId)?.size ?? 0;
-		const billable =
-			billableByPersona.get(personaId) ?? m.tokensInput + m.tokensOutput + m.tokensCacheWrite;
-		const costRec = costByPersona.get(personaId);
-		const totalCostUsd =
-			costRec?.hasPrice === true
-				? round4(costRec.sum)
-				: m.totalCostUsd !== null
-					? round4(m.totalCostUsd)
-					: null;
+		const billable = m.tokensInput + m.tokensOutput + m.tokensCacheWrite;
+		const totalCostUsd = m.totalCostUsd !== null ? round4(m.totalCostUsd) : null;
 		const yieldPer1m = billable > 0 ? round2((m.totalAuditedVv / billable) * 1_000_000) : null;
 		const vvPerDollar =
 			totalCostUsd !== null && totalCostUsd > 0 ? round4(m.totalAuditedVv / totalCostUsd) : null;
@@ -2066,9 +2031,11 @@ export function generateExecutiveReview(input: GenerateExecutiveReviewInput): Cr
 		},
 		topChemistryDuos,
 		reconciliation: {
-			tierATokens: currRes.aggregate.unified.reconciliation.totalReconciledTokens,
-			tierBUnmatchedTokens: 0,
-			tierCUnmatchedTokens: currRes.aggregate.unified.reconciliation.unattributedTokens,
+			tierATokens: currRes.aggregate.unified.reconciliation.tierATokens,
+			tierBUnmatchedTokens: currRes.aggregate.unified.reconciliation.tierBTokens,
+			tierCUnmatchedTokens:
+				currRes.aggregate.unified.reconciliation.tierCTokens +
+				currRes.aggregate.unified.reconciliation.unattributedTokens,
 			unattributedDirectHarnessCostUsd:
 				currRes.aggregate.unified.reconciliation.unattributedCostUsd,
 			suppressedDupTokens: currRes.aggregate.unified.reconciliation.suppressedDuplicateTokens,

@@ -261,6 +261,8 @@ export function CrewSetupCard({
 		else void storeCancel();
 	}, [onCancel, storeCancel]);
 
+	// Re-check invokes the host's persisted-target readiness probe with no full-catalog override
+	// so partial/preset installs (e.g. Founding 5) stay aligned with their installed setup targets.
 	const handleProbeRefresh = useCallback(() => {
 		if (onProbeStatus) void onProbeStatus();
 		else void storeLoadStatus();
@@ -364,7 +366,7 @@ export function CrewSetupCard({
 							type="button"
 							onClick={handleUpdate}
 							disabled={loading || updateHarnesses.length === 0}
-							title={`Update Crew (preset: all, targets: ${updateHarnesses.join(', ') || 'none'}, antigravity: ${updateAntigravityMode})`}
+							title={`Update Crew (targets: ${updateHarnesses.join(', ') || 'none'}, antigravity: ${updateAntigravityMode})`}
 							className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-2xs font-medium disabled:opacity-50"
 							style={{
 								backgroundColor: theme.colors.bgActivity,

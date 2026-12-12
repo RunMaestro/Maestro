@@ -29,6 +29,19 @@ import { exportCrewGraphToSvg, projectCrewTaskGraph } from './projection-engine'
 export interface RunCrewChaosDrillOptions {
 	/** Optional timestamp provider for deterministic tests. */
 	now?: () => number;
+	/** Optional platform override for cross-platform capability tests. */
+	platform?: NodeJS.Platform;
+	/** Optional symlink creator override for deterministic capability tests. */
+	symlinkSync?: (target: fs.PathLike, linkPath: fs.PathLike) => void;
+}
+
+function isWindowsSymlinkPrivilegeError(err: unknown, platform: NodeJS.Platform): boolean {
+	if (platform !== 'win32') return false;
+	const code =
+		err && typeof err === 'object' && 'code' in err
+			? String((err as { code?: unknown }).code ?? '')
+			: '';
+	return code === 'EPERM' || code === 'ERR_ACCESS_DENIED' || code === 'EACCES';
 }
 
 /**
@@ -39,9 +52,12 @@ export async function runCrewChaosDrill(
 	options: RunCrewChaosDrillOptions = {}
 ): Promise<CrewChaosDrillReport> {
 	const now = options.now ?? (() => Date.now());
+	const platform = options.platform ?? process.platform;
+	const createSymlink = options.symlinkSync ?? fs.symlinkSync;
 	const startedAtMs = now();
 	const drillRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-crew-chaos-drill-'));
 	const checks: CrewChaosDrillCheck[] = [];
+	let skippedCapabilityChecks = 0;
 
 	const runCheck = async (
 		id: string,
@@ -78,7 +94,22 @@ export async function runCrewChaosDrill(
 			const secretPath = path.join(drillRoot, 'outside-secret.json');
 			fs.writeFileSync(secretPath, JSON.stringify({ activeOutcome: 'TOP_SECRET_VALUE_999' }));
 			const symlinkSidecar = path.join(workspaceDir, '.rainmaker.json');
-			fs.symlinkSync(secretPath, symlinkSidecar);
+			try {
+				createSymlink(secretPath, symlinkSidecar);
+			} catch (err) {
+				if (isWindowsSymlinkPrivilegeError(err, platform)) {
+					skippedCapabilityChecks += 1;
+					const code =
+						err && typeof err === 'object' && 'code' in err
+							? String((err as { code?: unknown }).code ?? 'EPERM')
+							: 'EPERM';
+					return {
+						passed: true,
+						detail: `Skipped symlink fixture (${code}): OS process lacks Windows symlink creation privilege; not a path-guard failure.`,
+					};
+				}
+				throw err;
+			}
 
 			const boundedRes = readBoundedFileSync(symlinkSidecar, { allowedRoot: workspaceDir });
 			const sidecars = readWorkspaceSidecars(workspaceDir);
@@ -229,15 +260,41 @@ export async function runCrewChaosDrill(
 			const dummyTarget = path.join(drillRoot, 'outside-wal');
 			fs.writeFileSync(dummyTarget, 'wal-data');
 			const walSymlink = `${dbPath}-wal`;
-			fs.symlinkSync(dummyTarget, walSymlink);
+			let walSymlinkSkippedCode: string | null = null;
+			let symlinkCheck: ReturnType<typeof validateSqliteDatabasePath> | null = null;
+			let symlinkCreated = false;
+			try {
+				createSymlink(dummyTarget, walSymlink);
+				symlinkCreated = true;
+			} catch (err) {
+				if (isWindowsSymlinkPrivilegeError(err, platform)) {
+					skippedCapabilityChecks += 1;
+					walSymlinkSkippedCode =
+						err && typeof err === 'object' && 'code' in err
+							? String((err as { code?: unknown }).code ?? 'EPERM')
+							: 'EPERM';
+				} else {
+					throw err;
+				}
+			}
 
-			const symlinkCheck = validateSqliteDatabasePath(dbPath, {
-				allowedRoot: dbDir,
-				mustExist: true,
-			});
-			fs.unlinkSync(walSymlink);
+			if (symlinkCreated) {
+				try {
+					symlinkCheck = validateSqliteDatabasePath(dbPath, {
+						allowedRoot: dbDir,
+						mustExist: true,
+					});
+				} finally {
+					try {
+						fs.unlinkSync(walSymlink);
+					} catch {
+						// Best-effort cleanup
+					}
+				}
+			}
 
-			// Part B: verify CrewLedgerReader degrades gracefully on SQLITE_BUSY when writer holds EXCLUSIVE lock
+			// Part B: verify CrewLedgerReader degrades gracefully on SQLITE_BUSY when writer holds EXCLUSIVE lock.
+			// Runs independently even if Part A's symlink fixture was skipped on Windows due to OS privilege.
 			const lockDb = new Database(dbPath);
 			lockDb.exec('BEGIN EXCLUSIVE;');
 			const reader = new CrewLedgerReader({
@@ -254,14 +311,27 @@ export async function runCrewChaosDrill(
 				lockDb.close();
 			}
 
+			if (walSymlinkSkippedCode !== null) {
+				const passed = snapshotStatus === 'busy';
+				return {
+					passed,
+					detail: passed
+						? `Degraded cleanly to ledgerStatus=busy under exclusive lock (WAL symlink fixture skipped due to OS privilege ${walSymlinkSkippedCode}).`
+						: `SQLite busy probe failed (busy=${snapshotStatus}; WAL symlink fixture skipped due to OS privilege ${walSymlinkSkippedCode}).`,
+				};
+			}
+
 			const passed =
-				!symlinkCheck.ok && symlinkCheck.reason === 'sidecar_unsafe' && snapshotStatus === 'busy';
+				symlinkCheck !== null &&
+				!symlinkCheck.ok &&
+				symlinkCheck.reason === 'sidecar_unsafe' &&
+				snapshotStatus === 'busy';
 
 			return {
 				passed,
 				detail: passed
 					? 'Rejected symlinked -wal sidecar and degraded cleanly to ledgerStatus=busy under exclusive lock.'
-					: `Unexpected SQLite probe state (symlink=${symlinkCheck.ok ? 'ok' : symlinkCheck.reason}, busy=${snapshotStatus}).`,
+					: `Unexpected SQLite probe state (symlink=${symlinkCheck?.ok ? 'ok' : (symlinkCheck?.reason ?? 'missing')}, busy=${snapshotStatus}).`,
 			};
 		});
 	} finally {
@@ -276,12 +346,16 @@ export async function runCrewChaosDrill(
 	const passed = checks.length > 0 && passedCount === checks.length;
 	const badge = passed ? 'BULLETPROOF' : 'FAULT';
 	const durationMs = Math.max(0, now() - startedAtMs);
+	const skippedNote =
+		skippedCapabilityChecks > 0
+			? ` (${skippedCapabilityChecks} symlink fixture check(s) skipped: OS lacks symlink privilege)`
+			: '';
 
 	return {
 		passed,
 		ranAtMs: startedAtMs,
 		durationMs,
 		checks,
-		summary: `${badge}: ${passedCount}/${checks.length} chaos drill checks passed in ${durationMs}ms.`,
+		summary: `${badge}: ${passedCount}/${checks.length} chaos drill checks passed in ${durationMs}ms${skippedNote}.`,
 	};
 }

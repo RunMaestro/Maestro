@@ -603,4 +603,100 @@ describe('CrewLedgerReader (Source A1 Ingestor)', () => {
 		expect(unified.byPersona.neckbeard?.auditedMetrics.totalAuditedVv).toBe(12);
 		expect(unified.byPersona.edgelord?.auditedMetrics.totalAuditedVv).toBe(8);
 	});
+
+	it('classifies regulated workspaces independently of rowLimit and uses exact unmodified effort IDs for child authorization', () => {
+		const db = new Database(ledgerPath);
+		try {
+			db.pragma('user_version = 12');
+			db.exec(`
+				CREATE TABLE teams (
+					team_id TEXT PRIMARY KEY,
+					display_name TEXT,
+					compliance_posture TEXT,
+					member_persona_ids_json TEXT,
+					enclave_id TEXT,
+					workspace_hash TEXT
+				);
+				CREATE TABLE efforts (
+					effort_id TEXT PRIMARY KEY,
+					title TEXT,
+					domain TEXT,
+					status TEXT,
+					north_star TEXT,
+					workspace_label TEXT,
+					workspace_hash TEXT,
+					team_id TEXT,
+					enclave_id TEXT,
+					compliance_posture TEXT,
+					created_at_ms INTEGER,
+					updated_at_ms INTEGER
+				);
+				CREATE TABLE persona_run_stats (
+					stat_id INTEGER PRIMARY KEY,
+					effort_id TEXT,
+					persona_id TEXT,
+					harness_type TEXT,
+					current_focus TEXT,
+					workflow_mode TEXT,
+					tokens_input INTEGER,
+					tokens_output INTEGER,
+					verified_value_vv REAL,
+					accepted_by TEXT,
+					gate_passed INTEGER,
+					is_retry_churn INTEGER,
+					created_at_ms INTEGER
+				);
+			`);
+
+			db.prepare(
+				`INSERT INTO teams VALUES ('team-comm', 'Commercial', 'commercial', '[]', NULL, 'ws-comm-0001')`
+			).run();
+			db.prepare(
+				`INSERT INTO teams VALUES ('team-reg', 'Regulated', 'cmmc', '[]', 'enclave-old-01', 'ws-old-reg-0001')`
+			).run();
+
+			// Old regulated effort falls OUTSIDE limit=2 newest display rows, yet its workspace MUST be withheld
+			db.prepare(
+				`INSERT INTO efforts VALUES ('eff-old-reg', 'Old Regulated Effort', 'defense', 'done', 'Secret', 'OldRegRepo', 'ws-old-reg-0001', 'team-reg', 'enclave-old-01', 'cmmc', 1700000000001, 1700000000001)`
+			).run();
+
+			// Two newer commercial efforts occupy the entire limit=2 window
+			db.prepare(
+				`INSERT INTO efforts VALUES ('eff-new-1', 'New Comm 1', 'core', 'active', 'Ship', 'CommRepo', 'ws-comm-0001', 'team-comm', NULL, 'commercial', 1700000001000, 1700000001000)`
+			).run();
+			db.prepare(
+				`INSERT INTO efforts VALUES ('eff-new-2', 'New Comm 2', 'core', 'active', 'Ship', 'CommRepo', 'ws-comm-0001', 'team-comm', NULL, 'commercial', 1700000002000, 1700000002000)`
+			).run();
+
+			// Two 129-char effort IDs sharing the exact same 128-char prefix: commercial vs regulated
+			const sharedPrefix = 'e'.repeat(128);
+			const longCommId = `${sharedPrefix}A`;
+			const longRegId = `${sharedPrefix}B`;
+			db.prepare(
+				`INSERT INTO efforts VALUES (?, 'Long Comm Effort', 'core', 'active', 'Ship', 'CommRepo', 'ws-comm-0001', 'team-comm', NULL, 'commercial', 1700000003000, 1700000003000)`
+			).run(longCommId);
+			db.prepare(
+				`INSERT INTO efforts VALUES (?, 'Long Reg Effort', 'defense', 'active', 'Secret', 'RegRepo', 'ws-long-reg-0001', 'team-reg', 'enclave-old-01', 'cmmc', 1700000004000, 1700000004000)`
+			).run(longRegId);
+			db.prepare(
+				`INSERT INTO persona_run_stats VALUES (1, ?, 'edgelord', 'claude', 'CLASSIFIED-PREFIX-COLLISION-FOCUS', 'standard', 100, 50, 3.0, 'rainmaker', 1, 0, 1700000005000)`
+			).run(longRegId);
+		} finally {
+			db.close();
+		}
+
+		reader = new CrewLedgerReader({ configDirOverride: tempDir, idleCloseMs: 60_000 });
+
+		// Even with limit=2 (where eff-old-reg is excluded from display rows), ws-old-reg-0001 and ws-long-reg-0001
+		// MUST be present in withheldRegulatedWorkspaceHashes.
+		const capped = reader.readSnapshot({ limit: 2 });
+		expect(capped.withheldRegulatedWorkspaceHashes).toContain('ws-old-reg-0001');
+		expect(capped.withheldRegulatedWorkspaceHashes).toContain('ws-long-reg-0001');
+
+		// 129-char effort IDs are rejected rather than truncated to 128 chars, so longRegId's stat NEVER leaks.
+		const full = reader.readSnapshot({ limit: 100 });
+		expect(full.personaRunStats).toHaveLength(0);
+		expect(JSON.stringify(full)).not.toContain('CLASSIFIED-PREFIX-COLLISION-FOCUS');
+		expect(reader.isOpen()).toBe(true);
+	});
 });

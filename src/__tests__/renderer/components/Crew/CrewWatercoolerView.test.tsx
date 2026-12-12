@@ -340,4 +340,43 @@ describe('CrewWatercoolerView', () => {
 			'external'
 		);
 	});
+
+	it('renders local-only hosted-mirror notice and never loads local banter history when a hosted peer is selected', () => {
+		const loadBanterHistoryMock = vi.fn().mockResolvedValue(undefined);
+		const selectFederationPeerMock = vi.fn().mockResolvedValue(null);
+		useCrewStore.setState({
+			selectedPeerId: 'peer-studio-mac',
+			federationPeers: [
+				{
+					peerId: 'peer-studio-mac',
+					hostLabel: 'studio-mac',
+					connectionState: 'connected',
+					stale: false,
+					offline: false,
+					readOnly: true,
+					latencyMs: 12,
+					lastSyncedAtMs: 1_750_000_000_000,
+					activeTaskCount: 1,
+					alertCount: 0,
+				},
+			],
+			loadBanterHistory: loadBanterHistoryMock,
+			selectFederationPeer: selectFederationPeerMock,
+		});
+
+		render(<CrewWatercoolerView theme={mockTheme} colorBlindMode={false} />);
+
+		expect(screen.getByTestId('crew-watercooler-hosted-unavailable').textContent).toContain(
+			'Watercooler is local-only'
+		);
+		expect(screen.queryByTestId('crew-watercooler-view')).toBeNull();
+		expect(loadBanterHistoryMock).not.toHaveBeenCalled();
+
+		fireEvent.click(screen.getByTestId('crew-watercooler-switch-local-btn'));
+		expect(selectFederationPeerMock).toHaveBeenCalledWith(null);
+
+		act(() => {
+			useCrewStore.setState({ selectedPeerId: null, federationPeers: [] });
+		});
+	});
 });

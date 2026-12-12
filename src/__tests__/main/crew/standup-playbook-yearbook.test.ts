@@ -2009,4 +2009,258 @@ describe('Phase 8A: Executive Impact Review & Crew Yearbook Generator', () => {
 		// Neither ws-b's retry loop nor unscoped global banter leaks into ws-a's Blooper award
 		expect(scopedYearbook.watercoolerAwards.blooperAward?.status).toBe('clean_period_no_bloopers');
 	});
+
+	it('reports per-tier tokens and consistent reconciled efficiency in Executive Review, preserves unique draft playbook paths, and folds case-variant session lock keys', async () => {
+		// 1. Executive Review: Tier A (10 VV, $1, 1000 billable) + Tier C ($1, 1000 billable) + Tier B (500 tokens, $0.50)
+		//    must use ONE consistent reconciled denominator ($2.50, 2500 billable) and report tokens under their actual tiers.
+		const mixedLedger = makeLedger({
+			efforts: [
+				makeEffort({
+					effortId: 'eff-mixed',
+					workspaceHash: 'ws-mix',
+					workspaceLabel: 'mix-repo',
+					status: 'shipped_verified',
+					createdAtMs: NOW_MS - 3 * DAY_MS,
+					updatedAtMs: NOW_MS - DAY_MS,
+				}),
+			],
+			stats: [
+				makeStat(701, {
+					effortId: 'eff-mixed',
+					personaId: 'neckbeard',
+					sliceId: 'S-A',
+					tokensInput: 800,
+					tokensOutput: 200,
+					tokensCacheRead: 0,
+					tokensCacheWrite: 0,
+					costUsd: 1.0,
+					rawVerifiedValueVv: 10,
+					effectiveVerifiedValueVv: 10,
+					createdAtMs: NOW_MS - 2 * DAY_MS,
+				}),
+			],
+		});
+
+		const review = generateExecutiveReview({
+			horizon: '1m',
+			workspaceScope: 'current',
+			workspaceHash: 'ws-mix',
+			sanitized: false,
+			ledger: mixedLedger,
+			workspaces: [
+				{
+					workspaceHash: 'ws-mix',
+					workspaceLabel: 'mix-repo',
+					waveTelemetry: [
+						{
+							recordedAtMs: NOW_MS - 2 * DAY_MS,
+							flashmobSlug: 'mob-mix',
+							waveNumber: 1,
+							sliceId: 'S-B',
+							personaId: 'hipster',
+							lane: 'ux',
+							checkerHandle: 'edgelord',
+							workerModelFamily: 'claude',
+							checkerModelFamily: 'openai',
+							latencyMs: 500,
+							retryCount: 0,
+							checkerVerdict: 'pass',
+							tokensInput: 400,
+							tokensOutput: 100,
+							tokensCacheRead: 0,
+							estimatedCostUsd: 0.5,
+							filesOwnedCount: 1,
+						},
+					],
+				},
+			],
+			maestroStats: {
+				status: 'ok',
+				attributedTurns: [
+					{
+						maestroTurnKey: 'maestro::sess-c::1',
+						queryEventId: 'qe-c-1',
+						sessionId: 'sess-c',
+						tabId: 'tab-1',
+						workspaceHash: 'ws-mix',
+						workspaceLabel: 'mix-repo',
+						agentType: 'claude',
+						source: 'user',
+						personaId: 'neckbeard',
+						attributionId: 'attr-c-1',
+						attributionSource: 'wire_envelope',
+						sourceTier: 'C',
+						vvLabel: 'Unverified / Pending Gate',
+						verifiedValueVv: 0,
+						gatePassed: false,
+						acceptedBy: null,
+						startTimeMs: NOW_MS - DAY_MS,
+						durationMs: 1000,
+						tokensInput: 700,
+						tokensOutput: 300,
+						tokensCacheRead: 0,
+						tokensCacheWrite: 0,
+						costUsd: 1.0,
+						isPriced: true,
+					},
+				],
+				unattributed: {
+					bucket: 'unattributed_direct_harness',
+					turnsCount: 3,
+					pricedTurnsCount: 3,
+					tokensInput: 50_000,
+					tokensOutput: 10_000,
+					tokensCacheRead: 0,
+					tokensCacheWrite: 0,
+					totalTokens: 60_000,
+					totalCostUsd: 9.99,
+				},
+				excludedAutoRunTasksCount: 0,
+				uncoveredAutoRunTasksCount: 0,
+				conservation: {
+					totalQueryEventsRead: 4,
+					attributedTurnsCount: 1,
+					unattributedTurnsCount: 3,
+					totalTokens: 61_000,
+					attributedTokens: 1_000,
+					unattributedTokens: 60_000,
+					totalCostUsd: 10.99,
+					attributedCostUsd: 1.0,
+					unattributedCostUsd: 9.99,
+				},
+			},
+			nowMs: NOW_MS,
+		});
+
+		// Consistent reconciled denominators: $1 (Tier A) + $0.50 (Tier B) + $1 (Tier C) = $2.50, 2500 billable tokens
+		expect(review.headline.totalAuditedVv).toBe(10);
+		expect(review.headline.totalCostUsd).toBe(2.5);
+		expect(review.headline.totalBillableTokens).toBe(2500);
+		expect(review.headline.vvPerDollar).toBe(4);
+		expect(review.headline.yieldVvPer1mBillableTokens).toBe(4000);
+		// Scorecard row for neckbeard also uses reconciled population ($2.00, 2000 billable, 5 VV/$, 5000 VV/1M)
+		const nbRow = review.scorecard.find((r) => r.personaId === 'neckbeard');
+		expect(nbRow?.totalCostUsd).toBe(2);
+		expect(nbRow?.billableTokens).toBe(2000);
+		expect(nbRow?.vvPerDollar).toBe(5);
+		expect(nbRow?.yieldVvPer1mBillableTokens).toBe(5000);
+		// Per-tier token reporting (unscoped unattributed excluded in scoped review)
+		expect(review.reconciliation.tierATokens).toBe(1000);
+		expect(review.reconciliation.tierBUnmatchedTokens).toBe(500);
+		expect(review.reconciliation.tierCUnmatchedTokens).toBe(1000);
+		expect(review.reconciliation.unattributedDirectHarnessCostUsd).toBe(0);
+
+		// 2. Saving a second Draft Playbook with the same name and session reserves unique wave paths
+		const uniqueTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-pb-unique-'));
+		try {
+			const autoRunDir = path.join(uniqueTmp, 'auto-run');
+			const userDataDir = path.join(uniqueTmp, 'user-data');
+			fs.mkdirSync(autoRunDir, { recursive: true });
+			fs.mkdirSync(userDataDir, { recursive: true });
+
+			const firstPreview = exportCrewDagAsPlaybook({
+				taskId: 'task-pass-01',
+				sessionId: 'sess-uniq',
+				playbookName: 'Repeated Draft',
+				targetFolder: autoRunDir,
+				userDataDir,
+				dryRun: true,
+				task: makePassingTask(),
+				graph: makePassingGraph(),
+				nowMs: NOW_MS,
+			});
+			const firstSave = exportCrewDagAsPlaybook({
+				taskId: 'task-pass-01',
+				sessionId: 'sess-uniq',
+				playbookName: 'Repeated Draft',
+				targetFolder: autoRunDir,
+				userDataDir,
+				dryRun: false,
+				expectedContentFingerprint: firstPreview.contentFingerprint,
+				task: makePassingTask(),
+				graph: makePassingGraph(),
+				nowMs: NOW_MS,
+			});
+			expect(firstSave.ok).toBe(true);
+			const firstWaveRel = firstSave.writtenFiles[0].relativePath;
+			const firstWaveDiskPath = path.join(autoRunDir, firstWaveRel);
+			const firstWaveOriginalBytes = fs.readFileSync(firstWaveDiskPath, 'utf8');
+
+			// Change the DAG and export a second draft with the exact same name & session
+			const changedGraph = makePassingGraph({
+				nodes: makePassingGraph().nodes.map((n) =>
+					n.id === 'worker-a' ? { ...n, displayName: 'Updated Worker A' } : n
+				),
+			});
+			const secondPreview = exportCrewDagAsPlaybook({
+				taskId: 'task-pass-01',
+				sessionId: 'sess-uniq',
+				playbookName: 'Repeated Draft',
+				targetFolder: autoRunDir,
+				userDataDir,
+				dryRun: true,
+				task: makePassingTask(),
+				graph: changedGraph,
+				nowMs: NOW_MS + 1000,
+			});
+			expect(secondPreview.ok).toBe(true);
+			expect(secondPreview.writtenFiles[0].relativePath).not.toBe(firstWaveRel);
+			expect(secondPreview.writtenFiles[0].relativePath).toMatch(/^repeated-draft-2\//);
+
+			const secondSave = exportCrewDagAsPlaybook({
+				taskId: 'task-pass-01',
+				sessionId: 'sess-uniq',
+				playbookName: 'Repeated Draft',
+				targetFolder: autoRunDir,
+				userDataDir,
+				dryRun: false,
+				expectedContentFingerprint: secondPreview.contentFingerprint,
+				task: makePassingTask(),
+				graph: changedGraph,
+				nowMs: NOW_MS + 1000,
+			});
+			expect(secondSave.ok).toBe(true);
+			expect(secondSave.writtenFiles[0].relativePath).toBe(
+				secondPreview.writtenFiles[0].relativePath
+			);
+			// First playbook's file on disk MUST remain completely untouched!
+			expect(fs.readFileSync(firstWaveDiskPath, 'utf8')).toBe(firstWaveOriginalBytes);
+			const savedPlaybooks = readPlaybooksForSession(userDataDir, 'sess-uniq');
+			expect(savedPlaybooks).toHaveLength(2);
+			expect(savedPlaybooks[0].documents[0].filename).not.toBe(
+				savedPlaybooks[1].documents[0].filename
+			);
+
+			// 3. On case-insensitive FS (macOS/Windows), case-variant session IDs ('Abc' vs 'abc') share one lock
+			if (process.platform === 'darwin' || process.platform === 'win32') {
+				let releaseCaseLock!: () => void;
+				const caseBarrier = new Promise<void>((resolve) => {
+					releaseCaseLock = resolve;
+				});
+				let firstEntered!: () => void;
+				const enteredPromise = new Promise<void>((resolve) => {
+					firstEntered = resolve;
+				});
+				let secondStarted = false;
+
+				const op1 = mutatePlaybooksForSession(userDataDir, 'Abc', async (existing) => {
+					firstEntered();
+					await caseBarrier;
+					return { next: existing, result: 'op1' };
+				});
+				await enteredPromise;
+				const op2 = mutatePlaybooksForSession(userDataDir, 'abc', async (existing) => {
+					secondStarted = true;
+					return { next: existing, result: 'op2' };
+				});
+				await new Promise((r) => setTimeout(r, 15));
+				expect(secondStarted).toBe(false);
+				releaseCaseLock();
+				await Promise.all([op1, op2]);
+				expect(secondStarted).toBe(true);
+			}
+		} finally {
+			fs.rmSync(uniqueTmp, { recursive: true, force: true });
+		}
+	});
 });

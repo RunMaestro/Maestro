@@ -21,6 +21,9 @@ import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { CrewSquadDraftPicker } from './Crew/CrewSquadDraftPicker';
+import { useCrewStore } from '../stores/crewStore';
+import { useSettingsStore } from '../stores/settingsStore';
+import { useResolvedCrewWorkspaceHash } from '../utils/crewWorkspaceHash';
 import { estimateTokenCount } from '../../shared/formatters';
 import { getReadOnlyModeLabel, getReadOnlyModeTooltip } from '../../shared/agentMetadata';
 import {
@@ -131,6 +134,26 @@ export function PromptComposerModal({
 	const mentionListRef = useRef<HTMLDivElement>(null);
 	const selectedMentionRef = useRef<HTMLButtonElement>(null);
 	const hasAgentMentions = sessions != null && sessions.length > 0;
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
+	const composerWorkspacePath = activeSession?.cwd || activeSession?.projectRoot || null;
+	const composerWorkspaceScopeKey = activeSession
+		? `${activeSession.id}::${composerWorkspacePath ?? ''}`
+		: '';
+	const { hash: resolvedComposerWorkspaceHash } = useResolvedCrewWorkspaceHash({
+		path: composerWorkspacePath,
+		enabled: crewEnabled && isOpen && Boolean(activeSession),
+	});
+	const composerWorkspaceHash = resolvedComposerWorkspaceHash ?? null;
+
+	// Invalidate any stale or in-flight shared squad draft when the recipient session/workspace changes.
+	const prevComposerScopeRef = useRef<string>(composerWorkspaceScopeKey);
+	useEffect(() => {
+		if (prevComposerScopeRef.current === composerWorkspaceScopeKey) return;
+		prevComposerScopeRef.current = composerWorkspaceScopeKey;
+		if (crewEnabled && isOpen && activeSession) {
+			useCrewStore.getState().clearActiveDraft();
+		}
+	}, [crewEnabled, isOpen, activeSession, composerWorkspaceScopeKey]);
 
 	// File @mention completion (same as InputArea)
 	const { getSuggestions: getFileSuggestions } = useAtMentionCompletion(activeSession ?? null);
@@ -337,6 +360,17 @@ export function PromptComposerModal({
 
 	const handleSend = () => {
 		if (!value.trim()) return;
+		// Verify shared Crew draft ownership before direct send consumes activeDraft.
+		if (crewEnabled && activeSession) {
+			const crewState = useCrewStore.getState();
+			const draft = crewState.activeDraft;
+			if (
+				draft?.workspaceHash &&
+				(!composerWorkspaceHash || draft.workspaceHash !== composerWorkspaceHash)
+			) {
+				crewState.clearActiveDraft();
+			}
+		}
 		onSend(value);
 		onClose();
 	};
@@ -829,7 +863,17 @@ export function PromptComposerModal({
 						)}
 
 						{/* Crew Squad Draft Picker (hidden unless encoreFeatures.crew is enabled; attached seamlessly on send) */}
-						<CrewSquadDraftPicker theme={theme} surface="prompt-modal" />
+						<CrewSquadDraftPicker
+							theme={theme}
+							surface="prompt-modal"
+							{...(activeSession
+								? {
+										workspaceHash: composerWorkspaceHash,
+										workspacePath: composerWorkspacePath,
+										workspaceScopeKey: composerWorkspaceScopeKey,
+									}
+								: {})}
+						/>
 
 						{/* Enter to send toggle */}
 						{onToggleEnterToSend && (

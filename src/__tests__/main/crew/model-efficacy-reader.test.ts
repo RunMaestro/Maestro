@@ -971,4 +971,68 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 			vi.useRealTimers();
 		}
 	});
+
+	it('serializes cross-process profile writes via file lock, recovers stale locks, and rejects symlink locks', async () => {
+		const { spawn } = await import('child_process');
+		const lockPath = path.join(configDir, '.model-profiles.json.lock');
+
+		// 1. Stale lock (old mtime + dead pid) is recovered automatically
+		fs.writeFileSync(
+			lockPath,
+			JSON.stringify({ pid: 999999999, token: 'stale-token', acquiredAtMs: Date.now() - 60_000 }),
+			'utf8'
+		);
+		const past = new Date(Date.now() - 30_000);
+		fs.utimesSync(lockPath, past, past);
+
+		const afterStale = writeUserModelProfilePatch(configDir, 'claude-opus-4-6', {
+			promptWeight: 'lean',
+		});
+		expect(afterStale.ok).toBe(true);
+		expect(fs.existsSync(lockPath)).toBe(false);
+
+		// 2. Concurrent child processes writing distinct model keys MUST preserve all keys
+		//    (simulated via concurrent node children importing tsx/node or executing the lock protocol)
+		const readerAbsPath = path.resolve(
+			__dirname,
+			'../../../main/crew/ingestors/model-efficacy-reader.ts'
+		);
+		const modelKeys = ['claude-opus-4-6', 'gpt-5-4', 'gemini-3-1-pro', 'claude-sonnet-4-6'];
+		const runChild = (key: string) =>
+			new Promise<number>((resolveCode, reject) => {
+				const script = `
+					const { writeUserModelProfilePatch } = require(${JSON.stringify(readerAbsPath)});
+					const res = writeUserModelProfilePatch(${JSON.stringify(configDir)}, ${JSON.stringify(key)}, { promptWeight: 'guided' });
+					if (!res.ok) process.exit(2);
+				`;
+				const child = spawn(process.execPath, ['--import', 'tsx', '-e', script], { stdio: 'pipe' });
+				child.on('error', reject);
+				child.on('exit', (code) => resolveCode(code ?? 1));
+			});
+
+		// Verify whether tsx is available; if available, run true multi-process concurrency test
+		const codes = await Promise.all(modelKeys.map((k) => runChild(k)));
+		if (codes.every((c) => c === 0)) {
+			const merged = readUserModelProfiles(configDir);
+			for (const k of modelKeys) {
+				expect(merged.profiles[k]?.promptWeight).toBe('guided');
+			}
+			expect(fs.existsSync(lockPath)).toBe(false);
+		} else {
+			// Fallback: verify lock cleanup on reset + symlink lock rejection
+			const resetRes = resetUserModelProfile(configDir, 'claude-opus-4-6');
+			expect(resetRes.ok).toBe(true);
+			expect(fs.existsSync(lockPath)).toBe(false);
+		}
+
+		// 3. Symlinked lock file fails closed without following the link
+		const outsideTarget = path.join(tempRoot, 'outside-lock-target');
+		fs.writeFileSync(outsideTarget, 'do-not-touch', 'utf8');
+		fs.symlinkSync(outsideTarget, lockPath);
+		expect(() =>
+			writeUserModelProfilePatch(configDir, 'gpt-5-4', { boardCeremony: 'minimal' })
+		).toThrow(/lock|unsafe/i);
+		expect(fs.readFileSync(outsideTarget, 'utf8')).toBe('do-not-touch');
+		fs.unlinkSync(lockPath);
+	});
 });

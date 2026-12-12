@@ -46,6 +46,8 @@ export const REGULATED_COMPLIANCE_POSTURES: ReadonlySet<string> =
 
 /** Maximum length permitted for identity columns before rejecting the row rather than truncating. */
 const MAX_IDENTITY_CHARS = 256;
+/** Maximum length permitted for effort / team / enclave authorization IDs (never truncated). */
+const MAX_AUTH_IDENTITY_CHARS = 128;
 /** Sentinel returned by SQL CASE when an identity column exceeds MAX_IDENTITY_CHARS. */
 const OVERSIZED_ID_SENTINEL = '__CREW_OVERSIZED_ID__';
 /** Aggregate character budget for materialized display text per ledger snapshot (4 MiB). */
@@ -345,6 +347,22 @@ function boundedIdExpr(
 
 function isOversizedId(value: unknown): boolean {
 	return value === OVERSIZED_ID_SENTINEL;
+}
+
+/**
+ * Extract an exact, unmodified ledger identity for authorization and joins.
+ * Rejects oversized (`> maxChars`) or non-primitive values instead of truncating or redacting,
+ * preventing distinct commercial and regulated IDs from colliding on a shared prefix or placeholder.
+ */
+function extractExactLedgerId(
+	value: unknown,
+	maxChars: number = MAX_AUTH_IDENTITY_CHARS
+): string | null {
+	if (value === null || value === undefined || isOversizedId(value)) return null;
+	if (typeof value !== 'string' && typeof value !== 'number') return null;
+	const raw = typeof value === 'string' ? value : String(value);
+	if (raw.length === 0 || raw.length > maxChars) return null;
+	return raw;
 }
 
 function normalizeAcceptance(value: unknown): CrewAcceptanceAuthority | null {
@@ -771,19 +789,138 @@ export class CrewLedgerReader {
 
 			// 2. Efforts (INV-13 HARD FLOOR: NEVER SELECT workspace_root_canonical)
 			const allowedEffortIds = new Set<string>();
+			const rawEffortWorkspaceHashById = new Map<string, string>();
 			let regulatedEffortsWithheldCount = 0;
 			const withheldRegulatedWorkspaceHashSet = new Set<string>();
+
+			// Uncapped regulated-workspace classification for teams with explicit workspace_hash
+			// (independent of the 1,000-row display limit so older regulated workspaces cannot be treated as commercial).
+			if (hasTeamsTable && tCols.has('workspace_hash')) {
+				const teamWsSql = `SELECT DISTINCT
+					${boundedIdExpr('workspace_hash', 'workspace_hash', MAX_AUTH_IDENTITY_CHARS)},
+					${tCols.has('compliance_posture') ? boundedTextExpr('compliance_posture', 'compliance_posture', 128) : "'commercial' AS compliance_posture"},
+					${tCols.has('enclave_id') ? boundedIdExpr('enclave_id', 'enclave_id', MAX_AUTH_IDENTITY_CHARS) : 'NULL AS enclave_id'}
+				FROM teams
+				WHERE workspace_hash IS NOT NULL AND TRIM(CAST(workspace_hash AS TEXT)) <> ''`;
+				const teamWsRows = db.prepare(teamWsSql).all() as Array<Record<string, unknown>>;
+				for (const tr of teamWsRows) {
+					if (isOversizedId(tr.workspace_hash)) continue;
+					const teamWsHash =
+						typeof tr.workspace_hash === 'string' && tr.workspace_hash.trim()
+							? safeCleanString(tr.workspace_hash, 64).toLowerCase().slice(0, 16)
+							: '';
+					if (!teamWsHash) continue;
+					if (isOversizedId(tr.enclave_id)) {
+						withheldRegulatedWorkspaceHashSet.add(teamWsHash);
+						continue;
+					}
+					const rawPosture = tCols.has('compliance_posture') ? tr.compliance_posture : 'commercial';
+					const rawEnclaveId = tCols.has('enclave_id') ? tr.enclave_id : null;
+					const teamEnclaveId =
+						rawEnclaveId === null || rawEnclaveId === undefined
+							? null
+							: typeof rawEnclaveId === 'string'
+								? extractExactLedgerId(rawEnclaveId, MAX_AUTH_IDENTITY_CHARS)
+								: '__invalid_enclave__';
+					const regulated = isTeamRegulated(rawPosture, rawEnclaveId) || teamEnclaveId !== null;
+					if (regulated && (activeEnclaveId === null || teamEnclaveId !== activeEnclaveId)) {
+						withheldRegulatedWorkspaceHashSet.add(teamWsHash);
+					}
+				}
+			}
+
 			const efforts: CrewLedgerEffortRow[] = [];
 			if (tables.has('efforts')) {
 				const eCols = getColumns('efforts');
+
+				// Uncapped regulated-workspace classification across ALL efforts (independent of rowLimit).
+				// Guarantees a workspace whose only regulated effort is older than row 1,000 is still
+				// recorded in withheldRegulatedWorkspaceHashes and never leaks into commercial analytics.
+				const effortCompartmentWhere: string[] = [];
+				if (eCols.has('team_id')) effortCompartmentWhere.push('team_id IS NOT NULL');
+				if (eCols.has('enclave_id')) effortCompartmentWhere.push('enclave_id IS NOT NULL');
+				if (eCols.has('compliance_posture')) {
+					effortCompartmentWhere.push('compliance_posture IS NOT NULL');
+				}
+				if (eCols.has('compliance_regime')) {
+					effortCompartmentWhere.push('compliance_regime IS NOT NULL');
+				}
+				if (
+					effortCompartmentWhere.length > 0 &&
+					(eCols.has('workspace_hash') || eCols.has('team_id'))
+				) {
+					const uncappedWsSql = `SELECT DISTINCT
+						${eCols.has('workspace_hash') ? boundedIdExpr('workspace_hash', 'workspace_hash', MAX_AUTH_IDENTITY_CHARS) : 'NULL AS workspace_hash'},
+						${eCols.has('team_id') ? boundedIdExpr('team_id', 'team_id', MAX_AUTH_IDENTITY_CHARS) : 'NULL AS team_id'},
+						${eCols.has('enclave_id') ? boundedIdExpr('enclave_id', 'enclave_id', MAX_AUTH_IDENTITY_CHARS) : 'NULL AS enclave_id'},
+						${eCols.has('compliance_posture') ? boundedTextExpr('compliance_posture', 'compliance_posture', 128) : 'NULL AS compliance_posture'},
+						${eCols.has('compliance_regime') ? boundedTextExpr('compliance_regime', 'compliance_regime', 128) : 'NULL AS compliance_regime'}
+					FROM efforts
+					WHERE ${effortCompartmentWhere.join(' OR ')}`;
+					const wsRows = db.prepare(uncappedWsSql).all() as Array<Record<string, unknown>>;
+					for (const wr of wsRows) {
+						if (isOversizedId(wr.workspace_hash)) continue;
+						const explicitWsHash =
+							typeof wr.workspace_hash === 'string' && wr.workspace_hash.trim()
+								? safeCleanString(wr.workspace_hash, 64).toLowerCase().slice(0, 16)
+								: '';
+						if (isOversizedId(wr.team_id) || isOversizedId(wr.enclave_id)) {
+							if (explicitWsHash) {
+								withheldRegulatedWorkspaceHashSet.add(explicitWsHash);
+							}
+							continue;
+						}
+						const rawTeamId =
+							wr.team_id === null || wr.team_id === undefined
+								? null
+								: extractExactLedgerId(wr.team_id, MAX_AUTH_IDENTITY_CHARS);
+						const hasRawTeam = wr.team_id !== null && wr.team_id !== undefined;
+						const teamPolicy = rawTeamId ? resolveTeamPolicy(rawTeamId) : null;
+						const resolvedWsHash = explicitWsHash || teamPolicy?.workspaceHash || '';
+						if (!resolvedWsHash) continue;
+
+						if (hasRawTeam && teamPolicy === null) {
+							withheldRegulatedWorkspaceHashSet.add(resolvedWsHash);
+							continue;
+						}
+
+						const rowEnclaveId =
+							eCols.has('enclave_id') && wr.enclave_id !== null && wr.enclave_id !== undefined
+								? typeof wr.enclave_id === 'string'
+									? safeCleanString(wr.enclave_id, 128) || null
+									: '__invalid_enclave__'
+								: null;
+						const rowPostureRegulated =
+							(eCols.has('compliance_posture') &&
+								wr.compliance_posture !== null &&
+								wr.compliance_posture !== undefined &&
+								isRegulatedEnclaveValues(wr.compliance_posture, null, { posturePresent: true })) ||
+							(eCols.has('compliance_regime') &&
+								wr.compliance_regime !== null &&
+								wr.compliance_regime !== undefined &&
+								isRegulatedEnclaveValues(wr.compliance_regime, null, { posturePresent: true }));
+
+						if (teamPolicy?.enclaveId && rowEnclaveId && teamPolicy.enclaveId !== rowEnclaveId) {
+							withheldRegulatedWorkspaceHashSet.add(resolvedWsHash);
+							continue;
+						}
+						const effortEnclaveId = rowEnclaveId ?? teamPolicy?.enclaveId ?? null;
+						const regulated =
+							Boolean(teamPolicy?.isRegulated) || rowPostureRegulated || effortEnclaveId !== null;
+						if (regulated && (activeEnclaveId === null || effortEnclaveId !== activeEnclaveId)) {
+							withheldRegulatedWorkspaceHashSet.add(resolvedWsHash);
+						}
+					}
+				}
+
 				const sql = `SELECT
-					${eCols.has('effort_id') ? boundedIdExpr('effort_id', 'effort_id') : "'' AS effort_id"},
+					${eCols.has('effort_id') ? boundedIdExpr('effort_id', 'effort_id', MAX_AUTH_IDENTITY_CHARS) : "'' AS effort_id"},
 					${eCols.has('title') ? boundedTextExpr('title', 'title', 512) : "'' AS title"},
 					${eCols.has('domain') ? boundedTextExpr('domain', 'domain', 160) : "'' AS domain"},
 					${eCols.has('status') ? boundedTextExpr('status', 'status', 128) : "'active' AS status"},
 					${eCols.has('north_star') ? boundedTextExpr('north_star', 'north_star', 640) : "'' AS north_star"},
 					${eCols.has('workspace_label') ? boundedTextExpr('workspace_label', 'workspace_label', 512) : "'' AS workspace_label"},
-					${eCols.has('workspace_hash') ? boundedIdExpr('workspace_hash', 'workspace_hash', 128) : 'NULL AS workspace_hash'},
+					${eCols.has('workspace_hash') ? boundedIdExpr('workspace_hash', 'workspace_hash', MAX_AUTH_IDENTITY_CHARS) : 'NULL AS workspace_hash'},
 					${eCols.has('budget_cap_usd') ? 'budget_cap_usd' : 'NULL AS budget_cap_usd'},
 					${eCols.has('spent_usd') ? 'spent_usd' : 'NULL AS spent_usd'},
 					${eCols.has('tokens_input') ? 'tokens_input' : '0 AS tokens_input'},
@@ -795,8 +932,8 @@ export class CrewLedgerReader {
 					${eCols.has('active_harness') ? boundedTextExpr('active_harness', 'active_harness', 128) : 'NULL AS active_harness'},
 					${eCols.has('latest_release_version') ? boundedTextExpr('latest_release_version', 'latest_release_version', 128) : 'NULL AS latest_release_version'},
 					${eCols.has('latest_release_verdict') ? boundedTextExpr('latest_release_verdict', 'latest_release_verdict', 128) : 'NULL AS latest_release_verdict'},
-					${eCols.has('team_id') ? boundedIdExpr('team_id', 'team_id') : 'NULL AS team_id'},
-					${eCols.has('enclave_id') ? boundedIdExpr('enclave_id', 'enclave_id') : 'NULL AS enclave_id'},
+					${eCols.has('team_id') ? boundedIdExpr('team_id', 'team_id', MAX_AUTH_IDENTITY_CHARS) : 'NULL AS team_id'},
+					${eCols.has('enclave_id') ? boundedIdExpr('enclave_id', 'enclave_id', MAX_AUTH_IDENTITY_CHARS) : 'NULL AS enclave_id'},
 					${eCols.has('compliance_posture') ? boundedTextExpr('compliance_posture', 'compliance_posture', 128) : 'NULL AS compliance_posture'},
 					${eCols.has('compliance_regime') ? boundedTextExpr('compliance_regime', 'compliance_regime', 128) : 'NULL AS compliance_regime'},
 					${eCols.has('created_at_ms') ? 'created_at_ms' : '0 AS created_at_ms'},
@@ -815,10 +952,13 @@ export class CrewLedgerReader {
 						}
 						continue;
 					}
-					const effortId = safeCleanString(r.effort_id, 128);
-					if (!effortId) continue;
-					const teamId = r.team_id === null ? null : safeCleanString(r.team_id, 128) || null;
-					const teamPolicy = teamId ? resolveTeamPolicy(teamId) : null;
+					const rawEffortId = extractExactLedgerId(r.effort_id, MAX_AUTH_IDENTITY_CHARS);
+					if (!rawEffortId) continue;
+					const hasRawTeamId = r.team_id !== null && r.team_id !== undefined;
+					const rawTeamId = hasRawTeamId
+						? extractExactLedgerId(r.team_id, MAX_AUTH_IDENTITY_CHARS)
+						: null;
+					const teamPolicy = rawTeamId ? resolveTeamPolicy(rawTeamId) : null;
 
 					const rawWorkspaceText =
 						typeof r.workspace_label === 'string' ? r.workspace_label.trim() : '';
@@ -835,7 +975,7 @@ export class CrewLedgerReader {
 					const workspaceHashResolved = resolvedWsHash.length > 0;
 
 					// Fail closed: withhold any effort tagged with a team_id whose team cannot be resolved.
-					if (teamId !== null && teamPolicy === null) {
+					if (hasRawTeamId && teamPolicy === null) {
 						regulatedEffortsWithheldCount += 1;
 						if (workspaceHashResolved) {
 							withheldRegulatedWorkspaceHashSet.add(resolvedWsHash);
@@ -897,7 +1037,13 @@ export class CrewLedgerReader {
 						break;
 					}
 
-					allowedEffortIds.add(effortId);
+					// Authorize using the exact, unmodified ledger effort ID (never truncated or redacted).
+					allowedEffortIds.add(rawEffortId);
+					if (resolvedWsHash) {
+						rawEffortWorkspaceHashById.set(rawEffortId, resolvedWsHash);
+					}
+					const effortId = safeCleanString(rawEffortId, 128);
+					const teamId = rawTeamId === null ? null : safeCleanString(rawTeamId, 128) || null;
 					efforts.push({
 						effortId,
 						title,
@@ -954,28 +1100,24 @@ export class CrewLedgerReader {
 					row[effortColName] !== null &&
 					row[effortColName] !== undefined
 				) {
-					if (isOversizedId(row[effortColName])) return false;
-					const rowEffortId = safeCleanString(row[effortColName], 128);
-					if (rowEffortId) {
-						hasExplicitTag = true;
-						if (!isEffortPermitted(rowEffortId)) return false;
-						if (activeEnclaveId !== null) hasPositiveEnclaveMatch = true;
-					}
+					const rawEffortId = extractExactLedgerId(row[effortColName], MAX_AUTH_IDENTITY_CHARS);
+					if (!rawEffortId) return false;
+					hasExplicitTag = true;
+					if (!isEffortPermitted(rawEffortId)) return false;
+					if (activeEnclaveId !== null) hasPositiveEnclaveMatch = true;
 				}
 
 				if (cols.has('team_id') && row.team_id !== null && row.team_id !== undefined) {
-					if (isOversizedId(row.team_id)) return false;
-					const rowTeamId = safeCleanString(row.team_id, 128);
-					if (rowTeamId) {
-						hasExplicitTag = true;
-						const team = resolveTeamPolicy(rowTeamId);
-						if (!team) return false;
-						if (activeEnclaveId === null) {
-							if (team.isRegulated) return false;
-						} else {
-							if (team.enclaveId !== activeEnclaveId) return false;
-							hasPositiveEnclaveMatch = true;
-						}
+					const rawTeamId = extractExactLedgerId(row.team_id, MAX_AUTH_IDENTITY_CHARS);
+					if (!rawTeamId) return false;
+					hasExplicitTag = true;
+					const team = resolveTeamPolicy(rawTeamId);
+					if (!team) return false;
+					if (activeEnclaveId === null) {
+						if (team.isRegulated) return false;
+					} else {
+						if (team.enclaveId !== activeEnclaveId) return false;
+						hasPositiveEnclaveMatch = true;
 					}
 				}
 
@@ -1039,8 +1181,9 @@ export class CrewLedgerReader {
 					) {
 						continue;
 					}
-					const effortId = safeCleanString(r.effort_id, 128);
-					if (!isEffortPermitted(effortId)) continue;
+					const rawEffortId = extractExactLedgerId(r.effort_id, MAX_AUTH_IDENTITY_CHARS);
+					if (!isEffortPermitted(rawEffortId)) continue;
+					const effortId = rawEffortId ? safeCleanString(rawEffortId, 128) : '';
 					runs.push({
 						runId: safeCleanString(r.run_id, 128),
 						effortId,
@@ -1133,8 +1276,9 @@ export class CrewLedgerReader {
 					) {
 						continue;
 					}
-					const effortId = safeCleanString(r.effort_id, 128);
-					if (!isEffortPermitted(effortId)) continue;
+					const rawEffortId = extractExactLedgerId(r.effort_id, MAX_AUTH_IDENTITY_CHARS);
+					if (!isEffortPermitted(rawEffortId)) continue;
+					const effortId = rawEffortId ? safeCleanString(rawEffortId, 128) : '';
 
 					const currentFocus = safeCleanString(r.current_focus, 240);
 					if (!consumeTextBudget(currentFocus.length + effortId.length)) break;
@@ -1385,8 +1529,9 @@ export class CrewLedgerReader {
 				const rows = db.prepare(sql).all(rowLimit) as Array<Record<string, unknown>>;
 				for (const r of rows) {
 					if (isOversizedId(r.release_id) || isOversizedId(r.effort_id)) continue;
-					const effortId = safeCleanString(r.effort_id, 128);
-					if (!isEffortPermitted(effortId)) continue;
+					const rawEffortId = extractExactLedgerId(r.effort_id, MAX_AUTH_IDENTITY_CHARS);
+					if (!isEffortPermitted(rawEffortId)) continue;
+					const effortId = rawEffortId ? safeCleanString(rawEffortId, 128) : '';
 					const notes = safeCleanString(r.notes, 300);
 					if (!consumeTextBudget(notes.length + effortId.length)) break;
 					effortReleases.push({
@@ -1436,23 +1581,27 @@ export class CrewLedgerReader {
 					if (isOversizedId(r.session_key) || isOversizedId(r.workspace_hash)) continue;
 					if (!isCompartmentRowPermitted(r, hCols)) continue;
 					const rawLabel = safeCleanString(r.workspace_label, 120);
-					const rawEffortId =
+					const exactEffortId =
 						r.effort_id === null || r.effort_id === undefined
 							? null
-							: safeCleanString(r.effort_id, 120) || null;
+							: extractExactLedgerId(r.effort_id, MAX_AUTH_IDENTITY_CHARS);
+					const displayEffortId = exactEffortId
+						? safeCleanString(exactEffortId, 128) || null
+						: null;
 					const rawWsHash =
 						r.workspace_hash === null || r.workspace_hash === undefined
 							? null
 							: safeCleanString(r.workspace_hash, 64) || null;
 					const resolvedWsHash =
-						rawWsHash ?? (rawEffortId ? (effortWorkspaceHashById.get(rawEffortId) ?? null) : null);
+						rawWsHash ??
+						(exactEffortId ? (rawEffortWorkspaceHashById.get(exactEffortId) ?? null) : null);
 					if (!consumeTextBudget(rawLabel.length + 128)) break;
 					harnessSessionsCache.push({
 						sessionKey: safeCleanString(r.session_key, 160),
 						harnessType: safeCleanString(r.harness_type, 64),
 						workspaceLabel: rawLabel ? path.basename(rawLabel) : 'Workspace',
 						workspaceHash: resolvedWsHash,
-						effortId: rawEffortId,
+						effortId: displayEffortId,
 						attributedPersonas: parseJsonStringArray(r.attributed_personas_json),
 						tokensInput: toFiniteNumber(r.tokens_input),
 						tokensOutput: toFiniteNumber(r.tokens_output),

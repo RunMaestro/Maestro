@@ -30,6 +30,7 @@ import {
 	BarChart3,
 	Compass,
 	Download,
+	Eye,
 	FileText,
 	Globe,
 	Maximize2,
@@ -59,7 +60,10 @@ import {
 import { useCrewStore, type CrewModalTab } from '../../stores/crewStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { safeClipboardWrite } from '../../utils/clipboard';
-import { useSyncCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
+import {
+	useResolvedCrewWorkspaceHash,
+	useSyncCrewWorkspaceHash,
+} from '../../utils/crewWorkspaceHash';
 import { CrewStageView } from './CrewStageView';
 import { CrewRosterView } from './CrewRosterView';
 import { CrewModelEfficacyView } from './CrewModelEfficacyView';
@@ -69,6 +73,8 @@ import { CrewWatercoolerView } from './CrewWatercoolerView';
 import { CrewPostureControls } from './CrewPostureControls';
 import { CrewStandupModal } from './CrewStandupCard';
 import { CrewYearbookModal } from './CrewYearbookModal';
+import { getCrewSemanticColor } from './crewTheme';
+import { AA_CONTRAST, readableTextOn } from '../../../shared/colorContrast';
 import type { CrewWorkspaceScope } from '../../../shared/crew/types';
 
 export const CREW_HQ_RESIZE_KEY = 'crew-hq';
@@ -145,8 +151,10 @@ export function CrewModal({
 	const loadFederationPeers = useCrewStore((s) => s.loadFederationPeers);
 	const selectedPeerId = useCrewStore((s) => s.selectedPeerId);
 	const federationPeers = useCrewStore((s) => s.federationPeers);
+	const selectFederationPeer = useCrewStore((s) => s.selectFederationPeer);
 	const selectedHostedPeer = federationPeers.find((p) => p.peerId === selectedPeerId) ?? null;
 	const posture = useCrewStore((s) => s.posture);
+	const postureLoading = useCrewStore((s) => s.postureLoading);
 	const postureSaving = useCrewStore((s) => s.postureSaving);
 	const postureError = useCrewStore((s) => s.postureError);
 	const setPosture = useCrewStore((s) => s.setPosture);
@@ -155,6 +163,14 @@ export function CrewModal({
 	const subscribeToEvents = useCrewStore((s) => s.subscribeToEvents);
 	const loading = useCrewStore((s) => s.loading);
 	const workspaceHash = useSyncCrewWorkspaceHash({ enabled: isOpen });
+	const {
+		hash: activeSessionWorkspaceHash,
+		pending: activeSessionWorkspaceHashPending,
+		normalizedPath: activeSessionWorkspacePath,
+	} = useResolvedCrewWorkspaceHash({ enabled: isOpen });
+	const standupWorkspaceHash = activeSessionWorkspacePath
+		? activeSessionWorkspaceHash
+		: workspaceHash;
 
 	const boardFilterInputRef = useRef<HTMLInputElement>(null);
 	const [windowBlurred, setWindowBlurred] = useState(false);
@@ -255,10 +271,11 @@ export function CrewModal({
 	useEffect(() => {
 		if (prevWorkspaceHashRef.current === workspaceHash) return;
 		prevWorkspaceHashRef.current = workspaceHash;
-		if (!isOpen || workspaceScope !== 'current') return;
+		if (!isOpen) return;
+		void loadPosture();
+		if (workspaceScope !== 'current') return;
 		void loadSnapshot();
 		void loadPushbacks();
-		void loadPosture();
 		void loadMeter();
 		const activeDossierId = dossierModalPersonaId ?? useCrewStore.getState().selectedPersonaId;
 		if (activeDossierId && !useCrewStore.getState().selectedPeerId) {
@@ -509,10 +526,12 @@ export function CrewModal({
 							theme={theme}
 							colorBlindMode={colorBlindMode}
 							posture={posture}
+							loading={postureLoading}
 							saving={postureSaving}
 							error={postureError}
 							variant="compact"
 							onUpdatePosture={setPosture}
+							onRetry={() => loadPosture()}
 							readOnly={Boolean(selectedPeerId)}
 							readOnlyReason={
 								selectedHostedPeer
@@ -653,9 +672,73 @@ export function CrewModal({
 							/>
 						))}
 					{activeTab === 'watercooler' &&
-						(watercoolerTabSlot ?? (
-							<CrewWatercoolerView theme={theme} colorBlindMode={colorBlindMode} />
-						))}
+						(selectedPeerId
+							? (() => {
+									const hostLabel = selectedHostedPeer?.hostLabel ?? selectedPeerId;
+									const accentColor = getCrewSemanticColor('accent', theme, colorBlindMode);
+									const primaryBtnText = readableTextOn(
+										theme.colors.bgMain,
+										[accentColor],
+										AA_CONTRAST
+									);
+									return (
+										<div
+											className="h-full overflow-y-auto p-4 flex flex-col items-center justify-center"
+											style={{
+												backgroundColor: theme.colors.bgMain,
+												color: theme.colors.textMain,
+											}}
+											data-testid="crew-watercooler-hosted-unavailable"
+										>
+											<div
+												className="max-w-lg w-full rounded-lg border p-6 text-center flex flex-col items-center gap-3"
+												style={{
+													backgroundColor: theme.colors.bgSidebar,
+													borderColor: theme.colors.border,
+												}}
+											>
+												<span
+													className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs font-semibold"
+													style={{
+														backgroundColor: theme.colors.bgActivity,
+														borderColor: theme.colors.border,
+														color: theme.colors.textDim,
+													}}
+												>
+													<Eye className="w-3 h-3" aria-hidden="true" />
+													Read-Only Mirror · {hostLabel}
+												</span>
+												<h3 className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
+													Watercooler is local-only
+												</h3>
+												<p
+													className="text-xs leading-relaxed"
+													style={{ color: theme.colors.textDim }}
+												>
+													Hosted on {hostLabel} (read-only mirror). Watercooler chat, kudos, and
+													banter settings are only available on the local host and are not mirrored
+													from remote peers.
+												</p>
+												<button
+													type="button"
+													onClick={() => void selectFederationPeer(null)}
+													className="inline-flex items-center gap-1.5 rounded border px-3 py-1.5 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-offset-2"
+													style={{
+														backgroundColor: accentColor,
+														borderColor: accentColor,
+														color: primaryBtnText,
+													}}
+													data-testid="crew-watercooler-switch-local-btn"
+												>
+													Switch to Local Host
+												</button>
+											</div>
+										</div>
+									);
+								})()
+							: (watercoolerTabSlot ?? (
+									<CrewWatercoolerView theme={theme} colorBlindMode={colorBlindMode} />
+								)))}
 				</main>
 			</Modal>
 
@@ -692,7 +775,8 @@ export function CrewModal({
 				isOpen={standupModalOpen}
 				onClose={() => setStandupModalOpen(false)}
 				workspaceScope={workspaceScope}
-				workspaceHash={workspaceHash}
+				workspaceHash={standupWorkspaceHash}
+				workspaceHashPending={activeSessionWorkspaceHashPending}
 				sanitized={sanitizedShareMode}
 				onOpenCrewHq={handleOpenCrewHqFromStandup}
 			/>

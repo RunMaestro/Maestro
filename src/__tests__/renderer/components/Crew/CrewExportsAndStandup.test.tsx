@@ -861,4 +861,68 @@ describe('CP-09-03 (P8-C): Crew Phase 8 UI (Standup, Draft Playbook Review, Year
 			expect(screen.queryByTestId('crew-draft-playbook-review')).toBeNull();
 		});
 	});
+
+	it('waits for current workspace hash resolution before requesting standup digest while keeping all scope independent', async () => {
+		const getStandupDigestMock = vi.fn(async () => makeStandupDigest());
+		(
+			window as unknown as { maestro: { crew: { getStandupDigest: typeof getStandupDigestMock } } }
+		).maestro = { crew: { getStandupDigest: getStandupDigestMock } };
+
+		const { rerender } = render(
+			<CrewStandupCard
+				theme={mockTheme}
+				lookbackDays={7}
+				workspaceScope="current"
+				workspaceHash={undefined}
+				workspaceHashPending={true}
+			/>
+		);
+
+		await Promise.resolve();
+		expect(getStandupDigestMock).not.toHaveBeenCalled();
+		expect((screen.getByTestId('crew-standup-copy-btn') as HTMLButtonElement).disabled).toBe(true);
+		expect((screen.getByTestId('crew-standup-polish-ai-btn') as HTMLButtonElement).disabled).toBe(
+			true
+		);
+
+		// Once workspace hash resolves, current-scope standup request fires with that hash
+		rerender(
+			<CrewStandupCard
+				theme={mockTheme}
+				lookbackDays={7}
+				workspaceScope="current"
+				workspaceHash="hash-session-b"
+				workspaceHashPending={false}
+			/>
+		);
+
+		await waitFor(() => {
+			expect(getStandupDigestMock).toHaveBeenCalledWith(
+				expect.objectContaining({
+					workspaceScope: 'current',
+					workspaceHash: 'hash-session-b',
+				})
+			);
+		});
+
+		// 'all' scope stays independent of hash resolution even when workspaceHashPending is true
+		getStandupDigestMock.mockClear();
+		rerender(
+			<CrewStandupCard
+				theme={mockTheme}
+				lookbackDays={7}
+				workspaceScope="all"
+				workspaceHash={undefined}
+				workspaceHashPending={true}
+			/>
+		);
+
+		await waitFor(() => {
+			expect(getStandupDigestMock).toHaveBeenCalledWith(
+				expect.objectContaining({
+					workspaceScope: 'all',
+				})
+			);
+		});
+	});
 });

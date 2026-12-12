@@ -485,4 +485,58 @@ describe('CrewFlashMob board-parser (Source B1)', () => {
 		expect(mutualParsed.auditGates.verified1to4).toBe('fail');
 		expect(mutualParsed.reviewRoundsByWorker['w1']).toBeUndefined();
 	});
+
+	it('groups same-owner wildcard claims before pair checks and preserves slice verdicts beyond MAX_BOARD_POSTS', () => {
+		// 1. 20,000 distinct same-owner wildcard claims must finish linearly without quadratic self-scans
+		const wildcards = Array.from({ length: 20_000 }, (_, i) => `p${i}/*`).join(', ');
+		const wildcardBoard = [
+			'<!-- crew-board:v1 flashmob=wildcard-single-owner -->',
+			'<!-- post 1 from=coordinator to=all -->',
+			'Roster: @worker-a build @verifier-1 verify',
+			'<!-- /post -->',
+			'<!-- post 2 from=coordinator to=worker-a -->',
+			`You own: ${wildcards}`,
+			'<!-- /post -->',
+			'<!-- post 3 from=coordinator to=verifier-1 -->',
+			'Check these workers: worker-a',
+			'<!-- /post -->',
+		].join('\n');
+		const t0 = performance.now();
+		const wildcardParsed = parseBoardMarkdown(wildcardBoard);
+		expect(performance.now() - t0).toBeLessThan(500);
+		expect(wildcardParsed.auditGates.disjointOwnership).toBe('pass');
+
+		// 2. Post 201 rejection must supersede an earlier post 100 approval even while posts DTO stays capped at 200
+		const lines = [
+			'<!-- crew-board:v1 flashmob=over-200-verdict -->',
+			'<!-- post 1 from=coordinator to=all -->',
+			'Roster: @worker-a build @verifier-1 verify',
+			'<!-- /post -->',
+			'<!-- post 2 from=coordinator to=worker-a -->',
+			'You own: src/a.ts',
+			'<!-- /post -->',
+			'<!-- post 3 from=coordinator to=verifier-1 -->',
+			'Check these workers: worker-a',
+			'<!-- /post -->',
+		];
+		for (let p = 4; p <= 200; p += 1) {
+			if (p === 100) {
+				lines.push('<!-- post 100 from=verifier-1 to=worker-a -->\nAPPROVED\n<!-- /post -->');
+			} else {
+				lines.push(`<!-- post ${p} from=coordinator to=all -->\nNote ${p}\n<!-- /post -->`);
+			}
+		}
+		lines.push(
+			'<!-- post 201 from=verifier-1 to=worker-a -->\nCHANGES REQUESTED: regression found\n<!-- /post -->'
+		);
+
+		const parsed = parseBoardMarkdown(lines.join('\n'));
+		expect(parsed.posts).toHaveLength(200);
+		expect(parsed.postsOmittedCount).toBe(1);
+		expect(parsed.reviewRoundsByWorker['worker-a']).toBe(2);
+		expect(parsed.sliceVerdicts?.['worker-a']?.lastVerdict).toBe('reject');
+		expect(parsed.sliceVerdicts?.['worker-a']?.approvals).toBe(1);
+		expect(parsed.sliceVerdicts?.['worker-a']?.rejections).toBe(1);
+		expect(parsed.sliceVerdicts?.['worker-a']?.lastVerdictPostNumber).toBe(201);
+	});
 });

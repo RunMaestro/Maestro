@@ -50,8 +50,7 @@ import { ToggleButtonGroup } from './ToggleButtonGroup';
 import { WorktreeRunSection } from './WorktreeRunSection';
 import { applyCrewDraftPreamble, CrewSquadDraftPicker } from './Crew/CrewSquadDraftPicker';
 import type { CrewSquadDraft } from '../../shared/crew/types';
-import { useCrewStore } from '../stores/crewStore';
-import { computeCrewWorkspaceHash, getCachedCrewWorkspaceHash } from '../utils/crewWorkspaceHash';
+import { useResolvedCrewWorkspaceHash } from '../utils/crewWorkspaceHash';
 import {
 	ScheduleRunSection,
 	fromDateTimeLocalValue,
@@ -312,11 +311,12 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 	const [batchCrewDraft, setBatchCrewDraft] = useState<CrewSquadDraft | null>(null);
 	const [batchCrewDraftPending, setBatchCrewDraftPending] = useState(false);
 	const crewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
-	const batchTargetSessionId = !worktreeTarget
-		? sessionId
-		: worktreeTarget.mode === 'existing-open'
-			? worktreeTarget.sessionId
-			: undefined;
+	// Explicit workspace path for Crew squad drafting:
+	// - Existing worktrees use their own path (never the parent).
+	// - New worktrees ("create-new") have no worktreePath before creation, so we scope
+	//   explicitly to the parent repository path rather than falling back to an implicit workspace.
+	// - Always resolve the hash from the current directory path rather than an old session-ID-keyed
+	//   task hash, since changing an agent's cwd preserves its session ID.
 	const batchTargetWorkspacePath = !worktreeTarget
 		? activeSession?.cwd || activeSession?.projectRoot || null
 		: worktreeTarget.mode === 'existing-open'
@@ -324,53 +324,28 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 				discoverySession?.projectRoot ||
 				worktreeTarget.worktreePath ||
 				null
-			: worktreeTarget.worktreePath || null;
+			: worktreeTarget.mode === 'create-new'
+				? worktreeTarget.worktreePath ||
+					worktreeParentSession?.cwd ||
+					worktreeParentSession?.projectRoot ||
+					activeSession?.cwd ||
+					activeSession?.projectRoot ||
+					null
+				: worktreeTarget.worktreePath || null;
 	const batchTargetScopeKey = !worktreeTarget
 		? `session:${sessionId}:${batchTargetWorkspacePath ?? ''}`
-		: `${worktreeTarget.mode}:${worktreeTarget.sessionId ?? ''}:${worktreeTarget.worktreePath ?? ''}:${worktreeTarget.newBranchName ?? ''}`;
-	const batchTargetHostHash = useCrewStore((s) => {
-		if (!crewEnabled || !batchTargetSessionId) return undefined;
-		const matching = s.tasks.find(
-			(task) =>
-				task.maestroSessionId === batchTargetSessionId &&
-				typeof task.workspaceHash === 'string' &&
-				task.workspaceHash.trim().length > 0 &&
-				task.workspaceHash.trim() !== 'unknown-workspace'
-		);
-		return matching?.workspaceHash.trim();
+		: `${worktreeTarget.mode}:${worktreeTarget.sessionId ?? ''}:${batchTargetWorkspacePath ?? ''}:${worktreeTarget.newBranchName ?? ''}`;
+	const { hash: resolvedBatchTargetHash } = useResolvedCrewWorkspaceHash({
+		path: batchTargetWorkspacePath,
+		enabled: crewEnabled && Boolean(batchTargetWorkspacePath),
 	});
-	const [batchTargetWorkspaceHash, setBatchTargetWorkspaceHash] = useState<string | null>(
-		() => batchTargetHostHash ?? getCachedCrewWorkspaceHash(batchTargetWorkspacePath) ?? null
-	);
+	const batchTargetWorkspaceHash = resolvedBatchTargetHash ?? null;
 	useEffect(() => {
-		if (!crewEnabled) {
-			setBatchTargetWorkspaceHash(null);
-			return;
-		}
-		if (batchTargetHostHash) {
-			setBatchTargetWorkspaceHash(batchTargetHostHash);
-			return;
-		}
 		if (!batchTargetWorkspacePath) {
-			setBatchTargetWorkspaceHash(null);
-			return;
+			setBatchCrewDraft(null);
+			setBatchCrewDraftPending(false);
 		}
-		const cached = getCachedCrewWorkspaceHash(batchTargetWorkspacePath);
-		if (cached) {
-			setBatchTargetWorkspaceHash(cached);
-			return;
-		}
-		setBatchTargetWorkspaceHash(null);
-		let cancelled = false;
-		void computeCrewWorkspaceHash(batchTargetWorkspacePath).then((hash) => {
-			if (!cancelled) {
-				setBatchTargetWorkspaceHash(hash ?? null);
-			}
-		});
-		return () => {
-			cancelled = true;
-		};
-	}, [crewEnabled, batchTargetHostHash, batchTargetWorkspacePath]);
+	}, [batchTargetWorkspacePath]);
 
 	// Goal-Driven Auto Run: tab, goal, exit criteria, max iterations, and
 	// debounced persistence back onto the session.
@@ -1192,17 +1167,19 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 					)}
 
 					{/* Crew Squad Draft Picker (Encore-gated on crew; scoped locally to this Auto Run) */}
-					<CrewSquadDraftPicker
-						theme={theme}
-						surface="batch-section"
-						isolated
-						draft={batchCrewDraft}
-						onDraftChange={setBatchCrewDraft}
-						workspaceHash={batchTargetWorkspaceHash}
-						workspacePath={batchTargetWorkspacePath}
-						workspaceScopeKey={batchTargetScopeKey}
-						onPendingChange={setBatchCrewDraftPending}
-					/>
+					{batchTargetWorkspacePath && (
+						<CrewSquadDraftPicker
+							theme={theme}
+							surface="batch-section"
+							isolated
+							draft={batchCrewDraft}
+							onDraftChange={setBatchCrewDraft}
+							workspaceHash={batchTargetWorkspaceHash}
+							workspacePath={batchTargetWorkspacePath}
+							workspaceScopeKey={batchTargetScopeKey}
+							onPendingChange={setBatchCrewDraftPending}
+						/>
+					)}
 
 					{/* Spec-Driven config: Fresh-context selector + Agent Prompt. Hidden in
 					    goal mode, where the agent prompt is built internally by the goal

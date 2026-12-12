@@ -680,4 +680,60 @@ describe('CP-04-01: Crew IPC Handlers, Preload & Encore Lifecycle', () => {
 		expect(r4).toEqual({ paused: true });
 		expect(service.isVisibilityPaused()).toBe(true);
 	});
+
+	it('routes crew:validate-repo-file-path to resolveRepoFilePathRemote when sshRemoteId is supplied', async () => {
+		const store = makeSettingsStore(true);
+		const safeSend = vi.fn();
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath: path.join(tmpDir, 'crew-cache-ssh.sqlite'),
+			homeDir: path.join(tmpDir, 'home'),
+			configDirOverride: path.join(tmpDir, 'crew-config'),
+			watchLedgerWal: false,
+		});
+		setCrewService(service);
+
+		const remoteSpy = vi.fn(async () => ({
+			ok: true,
+			relPath: 'src/app.ts',
+			resolvedPath: '/srv/repo/src/app.ts',
+		}));
+		const sshRemote = {
+			id: 'ssh-prod-1',
+			name: 'Prod Box',
+			host: 'prod.example.invalid',
+			port: 22,
+			username: 'dev',
+			privateKeyPath: '~/.ssh/id_ed25519',
+			enabled: true,
+		};
+
+		cleanupHandlers = registerCrewHandlers({
+			settingsStore: store,
+			safeSend,
+			getSshRemoteById: (id) => (id === 'ssh-prod-1' ? sshRemote : undefined),
+			resolveRepoFilePathRemote: remoteSpy,
+		});
+
+		const handler = ipcHandlers.get(CREW_IPC_CHANNELS.validateRepoFilePath);
+		expect(handler).toBeDefined();
+
+		const okRes = await handler!(
+			{},
+			{ repoRoot: '/srv/repo', relPath: 'src/app.ts', sshRemoteId: 'ssh-prod-1' }
+		);
+		expect(okRes).toEqual({
+			ok: true,
+			relPath: 'src/app.ts',
+			resolvedPath: '/srv/repo/src/app.ts',
+		});
+		expect(remoteSpy).toHaveBeenCalledWith('/srv/repo', 'src/app.ts', sshRemote);
+
+		// Unknown SSH remote fails closed without calling local FS
+		const missingRemoteRes = await handler!(
+			{},
+			{ repoRoot: '/srv/repo', relPath: 'src/app.ts', sshRemoteId: 'ssh-missing' }
+		);
+		expect(missingRemoteRes).toMatchObject({ ok: false, reason: 'io_error' });
+	});
 });

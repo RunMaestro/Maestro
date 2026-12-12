@@ -179,6 +179,9 @@ export interface UnifiedPersonaResult {
 
 export interface CrewFleetReconciliation {
 	totalReconciledTokens: number;
+	tierATokens: number;
+	tierBTokens: number;
+	tierCTokens: number;
 	totalReconciledCostUsd: number | null;
 	suppressedDuplicateTokens: number;
 	suppressedDuplicateCostUsd: number;
@@ -616,6 +619,9 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 	};
 
 	let totalReconciledTokens = 0;
+	let tierATokens = 0;
+	let tierBTokens = 0;
+	let tierCTokens = 0;
 	let totalReconciledCostSum = 0;
 	let hasAnyReconciledCost = false;
 	let suppressedDuplicateTokens = 0;
@@ -646,6 +652,7 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 	const tierBBoardMetadataBySlice = new Map<
 		string,
 		{
+			awardKey: string;
 			flashmobSlug: string;
 			postNumber: number | null;
 			checkerHandle: string | null;
@@ -654,6 +661,7 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 			explicitVv: { vv: number; acceptedBy: CrewAcceptanceAuthority } | null;
 		}
 	>();
+	const consumedBoardAwardKeys = new Set<string>();
 
 	// -----------------------------------------------------------------------
 	// Compartment Gate: classify watched workspaces before indexing/aggregating
@@ -755,6 +763,18 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 			}
 
 			const rosterKindMap = buildBoardRosterKindMap(board);
+			const planSliceIdsByHandle = new Map<string, string[]>();
+			if (board.plan && Array.isArray(board.plan.slices)) {
+				for (const s of board.plan.slices) {
+					const h = normalizeId(s.handle);
+					const sid = normalizeId(s.sliceId);
+					if (h && sid && h !== sid) {
+						const list = planSliceIdsByHandle.get(h) ?? [];
+						list.push(sid);
+						planSliceIdsByHandle.set(h, list);
+					}
+				}
+			}
 			for (const post of board.posts) {
 				if (post.verdict !== 'pass') continue;
 				const classified = classifyBoardPostForTelemetry(board, post, {
@@ -762,20 +782,29 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 					rosterKindByHandle: rosterKindMap,
 				});
 				if (classified.kind !== 'verifier_review') continue;
-				const workerKey = classified.workerHandle;
-				const sliceKey = `${ws.workspaceHash}::${board.slug}::${workerKey}`;
+				const workerKey = normalizeId(classified.workerHandle);
+				if (!workerKey) continue;
+				const awardKey = `${ws.workspaceHash}::${board.slug}::${workerKey}`;
 				const roundsForWorker = findBoardReviewRoundsCaseInsensitive(
 					board.reviewRoundsByWorker,
 					workerKey
 				);
-				tierBBoardMetadataBySlice.set(sliceKey, {
+				const boardMeta = {
+					awardKey,
 					flashmobSlug: board.slug,
 					postNumber: post.postNumber,
 					checkerHandle: classified.reviewerHandle,
 					retryCount: Math.max(0, (roundsForWorker ?? 1) - 1),
 					approvedOnBoard: gatesPass,
 					explicitVv: post.explicitVvAward,
-				});
+				};
+				tierBBoardMetadataBySlice.set(awardKey, boardMeta);
+				for (const aliasSliceId of planSliceIdsByHandle.get(workerKey) ?? []) {
+					tierBBoardMetadataBySlice.set(
+						`${ws.workspaceHash}::${board.slug}::${aliasSliceId}`,
+						boardMeta
+					);
+				}
 			}
 		}
 	}
@@ -871,21 +900,15 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 			}
 		}
 
-		// Index Tier A runs (for harness_session_ref dedup and active intervals).
-		// Do NOT mark runs(workflow_mode='fast') as cost-covered here because CrewLedgerReader
-		// excludes fast persona_run_stats; only suppress fast_runs when cost was actually counted.
+		// Index Tier A runs for metadata lookup (active intervals, workflowMode, harnessSessionRef).
+		// Do NOT mark sessions as Tier A covered here: a run without counted `persona_run_stats` in the
+		// selected scope/window must not suppress Tier C telemetry as duplicates.
 		const runsById = new Map<string, (typeof ledger.runs)[number]>();
 		for (const run of ledger.runs) {
 			if (ledger.efforts.length > 0 && run.effortId && !permittedEffortsById.has(run.effortId)) {
 				continue;
 			}
 			runsById.set(run.runId, run);
-			if (run.harnessSessionRef) {
-				tierAHarnessSessionRefs.add(run.harnessSessionRef);
-				tierAHarnessSessionRefs.add(
-					`${normalizeId(run.harnessType)}::${run.harnessSessionRef}::${normalizeId(run.personaId)}`
-				);
-			}
 			if (run.effortId && run.personaId) {
 				const set = distinctPersonasPerEffort.get(run.effortId) ?? new Set();
 				set.add(normalizeId(run.personaId));
@@ -968,8 +991,15 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 			acc.tokensCacheRead += stat.tokensCacheRead;
 			acc.tokensCacheWrite += stat.tokensCacheWrite;
 			totalReconciledTokens += grossTok;
+			tierATokens += grossTok;
 
 			const isPriced = typeof stat.costUsd === 'number' && Number.isFinite(stat.costUsd);
+			if (linkedRun?.harnessSessionRef && (grossTok > 0 || isPriced)) {
+				tierAHarnessSessionRefs.add(linkedRun.harnessSessionRef);
+				tierAHarnessSessionRefs.add(
+					`${normalizeId(linkedRun.harnessType)}::${linkedRun.harnessSessionRef}::${acc.personaId}`
+				);
+			}
 			if (isPriced) {
 				acc.pricedTurnsCount += 1;
 			}
@@ -1693,6 +1723,7 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 			acc.tokensOutput += ev.tokensOutput;
 			acc.tokensCacheRead += ev.tokensCacheRead;
 			totalReconciledTokens += grossTok;
+			tierBTokens += grossTok;
 
 			const isPriced =
 				typeof ev.estimatedCostUsd === 'number' && Number.isFinite(ev.estimatedCostUsd);
@@ -1718,9 +1749,10 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 			recordTimestamp(acc, ev.recordedAtMs);
 
 			const board = boardBySlug.get(ev.flashmobSlug);
-			const boardMeta = tierBBoardMetadataBySlice.get(
-				`${ws.workspaceHash}::${ev.flashmobSlug}::${acc.personaId}`
-			);
+			const evSliceNorm = normalizeId(ev.sliceId);
+			const boardMeta = evSliceNorm
+				? tierBBoardMetadataBySlice.get(`${ws.workspaceHash}::${ev.flashmobSlug}::${evSliceNorm}`)
+				: undefined;
 			const checkerIsDistinct =
 				ev.checkerHandle !== null &&
 				normalizeId(ev.checkerHandle) !== acc.personaId &&
@@ -1765,7 +1797,12 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 			if (slicePassed) {
 				acc.verifiedRunsCount += 1;
 				effortVerified.add(`flashmob:${ev.flashmobSlug}`);
-				if (boardMeta?.explicitVv && ev.retryCount === 0) {
+				if (
+					boardMeta?.explicitVv &&
+					ev.retryCount === 0 &&
+					!consumedBoardAwardKeys.has(boardMeta.awardKey)
+				) {
+					consumedBoardAwardKeys.add(boardMeta.awardKey);
 					provisionalVv = boardMeta.explicitVv.vv;
 					acceptedBy = boardMeta.explicitVv.acceptedBy;
 					vvTier = 'tier_b_board';
@@ -1901,6 +1938,7 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 			acc.tokensCacheRead += turn.tokensCacheRead;
 			acc.tokensCacheWrite += turn.tokensCacheWrite;
 			totalReconciledTokens += grossTok;
+			tierCTokens += grossTok;
 
 			if (turn.isPriced) {
 				acc.pricedTurnsCount += 1;
@@ -2004,6 +2042,7 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 
 			const split = uniquePersonas.length;
 			totalReconciledTokens += grossTok;
+			tierCTokens += grossTok;
 			if (cachedSession.costUsd !== null) {
 				totalReconciledCostSum += cachedSession.costUsd;
 				hasAnyReconciledCost = true;
@@ -2192,6 +2231,13 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 		acc.tokensCacheRead += run.tokensCacheRead;
 		acc.tokensCacheWrite += run.tokensCacheWrite;
 		totalReconciledTokens += grossTok;
+		if (run.sourceTier === 'A') {
+			tierATokens += grossTok;
+		} else if (run.sourceTier === 'B') {
+			tierBTokens += grossTok;
+		} else {
+			tierCTokens += grossTok;
+		}
 		if (typeof run.costUsd === 'number' && Number.isFinite(run.costUsd)) acc.pricedTurnsCount += 1;
 		if (run.costUsd !== null) {
 			acc.totalCostUsd += run.costUsd;
@@ -2406,13 +2452,26 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 		}
 	}
 
-	const unattributedTokens = maestroStats?.unattributed.totalTokens ?? 0;
-	const unattributedCostUsd = round4(maestroStats?.unattributed.totalCostUsd ?? 0);
+	// Never copy unscoped `unattributed` aggregate into workspace-, enclave-, or date-scoped results.
+	const hasActiveScopeOrWindowFilter =
+		targetWorkspaceHash !== null ||
+		targetEnclaveId !== null ||
+		typeof input.sinceMs === 'number' ||
+		typeof input.untilMs === 'number';
+	const unattributedTokens = hasActiveScopeOrWindowFilter
+		? 0
+		: (maestroStats?.unattributed.totalTokens ?? 0);
+	const unattributedCostUsd = hasActiveScopeOrWindowFilter
+		? 0
+		: round4(maestroStats?.unattributed.totalCostUsd ?? 0);
 
 	return {
 		byPersona,
 		reconciliation: {
 			totalReconciledTokens,
+			tierATokens,
+			tierBTokens,
+			tierCTokens,
 			totalReconciledCostUsd: hasAnyReconciledCost ? round4(totalReconciledCostSum) : null,
 			suppressedDuplicateTokens,
 			suppressedDuplicateCostUsd: round4(suppressedDuplicateCostUsd),

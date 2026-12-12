@@ -11,7 +11,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ShieldAlert, SlidersHorizontal } from 'lucide-react';
+import { Check, ChevronDown, RefreshCw, ShieldAlert, SlidersHorizontal } from 'lucide-react';
 import type { Theme } from '../../types';
 import type {
 	CrewPostureAutonomyLevel,
@@ -28,11 +28,13 @@ export interface CrewPostureControlsProps {
 	theme: Theme;
 	colorBlindMode: boolean;
 	posture: CrewPostureConfig | null;
+	loading?: boolean;
 	saving?: boolean;
 	error?: string | null;
 	variant: 'compact' | 'panel';
 	personaId?: string;
 	onUpdatePosture: (req: CrewPostureSetRequest) => Promise<CrewPostureConfig | null>;
+	onRetry?: () => Promise<CrewPostureConfig | null> | void;
 	/** Floor #7: lock posture edits while inspecting a read-only hosted peer mirror. */
 	readOnly?: boolean;
 	readOnlyReason?: string;
@@ -74,11 +76,13 @@ export function CrewPostureControls({
 	theme,
 	colorBlindMode,
 	posture,
+	loading: loadingProp,
 	saving = false,
 	error = null,
 	variant,
 	personaId,
 	onUpdatePosture,
+	onRetry,
 	readOnly = false,
 	readOnlyReason,
 }: CrewPostureControlsProps) {
@@ -95,9 +99,24 @@ export function CrewPostureControls({
 	const containerRef = useRef<HTMLDivElement | null>(null);
 	const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const storeWorkspaceHash = useCrewStore((s) => s.workspaceHash);
+	const storePostureLoading = useCrewStore((s) => s.postureLoading);
+	const storeLoadPosture = useCrewStore((s) => s.loadPosture);
+	const loading = loadingProp ?? storePostureLoading;
+	// Only display and permit edits when the loaded posture belongs to the active target workspace.
+	const postureMatchesTarget =
+		posture !== null && (!storeWorkspaceHash || posture.workspaceId === storeWorkspaceHash);
 	const currentTargetWorkspaceId = storeWorkspaceHash ?? posture?.workspaceId;
 	const currentTargetWorkspaceRef = useRef<string | undefined>(currentTargetWorkspaceId);
 	currentTargetWorkspaceRef.current = currentTargetWorkspaceId;
+	const postureReadyForTarget = postureMatchesTarget && !loading;
+
+	const handleRetry = useCallback(() => {
+		if (onRetry) {
+			void onRetry();
+		} else {
+			void storeLoadPosture(storeWorkspaceHash);
+		}
+	}, [onRetry, storeLoadPosture, storeWorkspaceHash]);
 
 	useEffect(() => {
 		return () => {
@@ -116,19 +135,29 @@ export function CrewPostureControls({
 		setPendingRigorOffConfirm(null);
 	}, [readOnly]);
 
-	// Cancel pending confirmations if the target workspace or persona changes after opening.
+	// Cancel pending confirmations if the target workspace or persona changes or posture is no longer ready.
 	useEffect(() => {
-		if (pendingAutonomyConfirm && pendingAutonomyConfirm.workspaceId !== currentTargetWorkspaceId) {
+		if (
+			pendingAutonomyConfirm &&
+			(!postureReadyForTarget || pendingAutonomyConfirm.workspaceId !== currentTargetWorkspaceId)
+		) {
 			setPendingAutonomyConfirm(null);
 		}
 		if (
 			pendingRigorOffConfirm &&
-			(pendingRigorOffConfirm.workspaceId !== currentTargetWorkspaceId ||
+			(!postureReadyForTarget ||
+				pendingRigorOffConfirm.workspaceId !== currentTargetWorkspaceId ||
 				pendingRigorOffConfirm.personaId !== personaId)
 		) {
 			setPendingRigorOffConfirm(null);
 		}
-	}, [currentTargetWorkspaceId, personaId, pendingAutonomyConfirm, pendingRigorOffConfirm]);
+	}, [
+		currentTargetWorkspaceId,
+		personaId,
+		postureReadyForTarget,
+		pendingAutonomyConfirm,
+		pendingRigorOffConfirm,
+	]);
 
 	useEffect(() => {
 		if (!menuOpen || variant !== 'compact') return;
@@ -151,14 +180,18 @@ export function CrewPostureControls({
 		};
 	}, [menuOpen, variant]);
 
-	const effectiveRigor: CrewRigorLevel = personaId
-		? (posture?.personaRigorOverrides[personaId] ?? posture?.rigor ?? 'full')
-		: (posture?.rigor ?? 'full');
-	const effectiveAutonomy: CrewPostureAutonomyLevel = posture?.autonomy ?? 'critical-only';
+	const effectiveRigor: CrewRigorLevel =
+		postureReadyForTarget && posture
+			? personaId
+				? (posture.personaRigorOverrides[personaId] ?? posture.rigor)
+				: posture.rigor
+			: 'full';
+	const effectiveAutonomy: CrewPostureAutonomyLevel =
+		postureReadyForTarget && posture ? posture.autonomy : 'critical-only';
 
 	const commitChange = useCallback(
 		async (req: CrewPostureSetRequest) => {
-			if (readOnly) return;
+			if (readOnly || saving || !postureReadyForTarget) return;
 			const targetWorkspaceId = req.workspaceId ?? currentTargetWorkspaceRef.current;
 			const res = await onUpdatePosture({
 				...req,
@@ -173,12 +206,12 @@ export function CrewPostureControls({
 				}, 2000);
 			}
 		},
-		[onUpdatePosture, readOnly]
+		[onUpdatePosture, postureReadyForTarget, readOnly, saving]
 	);
 
 	const handleAutonomySelect = useCallback(
 		(next: CrewPostureAutonomyLevel) => {
-			if (readOnly || next === effectiveAutonomy) return;
+			if (readOnly || saving || !postureReadyForTarget || next === effectiveAutonomy) return;
 			// Escalating agent autonomy above critical-only (`autopilot`) requires inline confirmation
 			if (next === 'autopilot') {
 				setPendingAutonomyConfirm({
@@ -190,12 +223,12 @@ export function CrewPostureControls({
 			setPendingAutonomyConfirm(null);
 			void commitChange({ autonomy: next });
 		},
-		[commitChange, effectiveAutonomy, readOnly]
+		[commitChange, effectiveAutonomy, postureReadyForTarget, readOnly, saving]
 	);
 
 	const handleRigorSelect = useCallback(
 		(next: CrewRigorLevel) => {
-			if (readOnly || next === effectiveRigor) return;
+			if (readOnly || saving || !postureReadyForTarget || next === effectiveRigor) return;
 			if (next === 'off') {
 				setPendingRigorOffConfirm({
 					workspaceId: currentTargetWorkspaceRef.current,
@@ -206,7 +239,7 @@ export function CrewPostureControls({
 			setPendingRigorOffConfirm(null);
 			void commitChange({ rigor: next, ...(personaId ? { personaId } : {}) });
 		},
-		[commitChange, effectiveRigor, personaId, readOnly]
+		[commitChange, effectiveRigor, personaId, postureReadyForTarget, readOnly, saving]
 	);
 
 	const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
@@ -325,13 +358,14 @@ export function CrewPostureControls({
 
 	// Compact header trigger + dropdown for CrewModal header
 	if (variant === 'compact') {
+		const triggerDisabled = readOnly || (!postureReadyForTarget && !error);
 		return (
 			<div ref={containerRef} className="relative" data-testid="crew-posture-compact">
 				<button
 					type="button"
-					disabled={readOnly}
+					disabled={triggerDisabled}
 					onClick={() => {
-						if (!readOnly) setMenuOpen((prev) => !prev);
+						if (!triggerDisabled) setMenuOpen((prev) => !prev);
 					}}
 					aria-expanded={menuOpen}
 					className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium disabled:opacity-50 disabled:cursor-not-allowed"
@@ -343,7 +377,11 @@ export function CrewPostureControls({
 					title={
 						readOnly
 							? (readOnlyReason ?? 'Read-only hosted mirror. Manage posture directly on that host.')
-							: 'Edit workspace Rigor & Autonomy posture overrides'
+							: !postureReadyForTarget
+								? error
+									? 'Failed to load workspace posture. Click to retry.'
+									: 'Loading workspace posture...'
+								: 'Edit workspace Rigor & Autonomy posture overrides'
 					}
 					data-testid="crew-posture-compact-trigger"
 				>
@@ -353,9 +391,13 @@ export function CrewPostureControls({
 						aria-hidden="true"
 					/>
 					<span>
-						{AUTONOMY_LABELS[effectiveAutonomy]} · {effectiveRigor}
+						{postureReadyForTarget
+							? `${AUTONOMY_LABELS[effectiveAutonomy]} · ${effectiveRigor}`
+							: error
+								? 'Posture · Retry'
+								: 'Posture · Loading...'}
 					</span>
-					{saving ? (
+					{saving || (!postureReadyForTarget && !error) ? (
 						<Spinner size={10} />
 					) : savedFlash ? (
 						<Check className="w-3 h-3" style={{ color: successColor }} aria-hidden="true" />
@@ -382,42 +424,80 @@ export function CrewPostureControls({
 							</span>
 						</div>
 
-						<div className="space-y-1">
-							<div className="text-2xs font-medium" style={{ color: theme.colors.textDim }}>
-								Autonomy Bar
-							</div>
-							<SegmentedControl<CrewPostureAutonomyLevel>
-								value={effectiveAutonomy}
-								onChange={handleAutonomySelect}
-								theme={theme}
-								ariaLabel="Crew Autonomy level"
-								testId="crew-posture-autonomy-control"
-								options={AUTONOMY_OPTIONS}
-							/>
-							<div className="text-2xs" style={{ color: theme.colors.textDim }}>
-								{AUTONOMY_DESCRIPTIONS[effectiveAutonomy]}
-							</div>
-						</div>
+						{postureReadyForTarget ? (
+							<>
+								<div className="space-y-1">
+									<div className="text-2xs font-medium" style={{ color: theme.colors.textDim }}>
+										Autonomy Bar
+									</div>
+									<SegmentedControl<CrewPostureAutonomyLevel>
+										value={effectiveAutonomy}
+										onChange={handleAutonomySelect}
+										theme={theme}
+										ariaLabel="Crew Autonomy level"
+										testId="crew-posture-autonomy-control"
+										options={AUTONOMY_OPTIONS}
+									/>
+									<div className="text-2xs" style={{ color: theme.colors.textDim }}>
+										{AUTONOMY_DESCRIPTIONS[effectiveAutonomy]}
+									</div>
+								</div>
 
-						<div className="space-y-1">
-							<div className="text-2xs font-medium" style={{ color: theme.colors.textDim }}>
-								Verification Rigor
-							</div>
-							<SegmentedControl<CrewRigorLevel>
-								value={effectiveRigor}
-								onChange={handleRigorSelect}
-								theme={theme}
-								ariaLabel="Crew Rigor level"
-								testId="crew-posture-rigor-control"
-								options={RIGOR_OPTIONS}
-							/>
-						</div>
+								<div className="space-y-1">
+									<div className="text-2xs font-medium" style={{ color: theme.colors.textDim }}>
+										Verification Rigor
+									</div>
+									<SegmentedControl<CrewRigorLevel>
+										value={effectiveRigor}
+										onChange={handleRigorSelect}
+										theme={theme}
+										ariaLabel="Crew Rigor level"
+										testId="crew-posture-rigor-control"
+										options={RIGOR_OPTIONS}
+									/>
+								</div>
 
-						{confirmationBlocks}
+								{confirmationBlocks}
+							</>
+						) : (
+							<div
+								className="rounded border p-2.5 text-2xs flex items-center justify-between gap-2"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: theme.colors.border,
+									color: theme.colors.textDim,
+								}}
+								data-testid="crew-posture-loading-state"
+							>
+								<span className="inline-flex items-center gap-1.5">
+									{!error && <Spinner size={12} />}
+									<span>
+										{error
+											? 'Posture could not be loaded for this workspace.'
+											: 'Loading workspace posture...'}
+									</span>
+								</span>
+							</div>
+						)}
 
 						{error && (
-							<div className="text-2xs" style={{ color: errorText }}>
-								{error}
+							<div className="flex items-center justify-between gap-2 text-2xs">
+								<span style={{ color: errorText }}>{error}</span>
+								<button
+									type="button"
+									onClick={handleRetry}
+									disabled={loading}
+									className="inline-flex items-center gap-1 px-2 py-0.5 rounded border shrink-0 disabled:opacity-50"
+									style={{
+										backgroundColor: theme.colors.bgActivity,
+										borderColor: theme.colors.border,
+										color: theme.colors.textMain,
+									}}
+									data-testid="crew-posture-retry-btn"
+								>
+									<RefreshCw className="w-3 h-3" aria-hidden="true" />
+									Retry
+								</button>
 							</div>
 						)}
 					</div>
@@ -446,7 +526,7 @@ export function CrewPostureControls({
 					</div>
 				</div>
 				<div className="flex items-center gap-1.5 text-2xs" style={{ color: theme.colors.textDim }}>
-					{saving && <Spinner size={12} />}
+					{(saving || (!postureReadyForTarget && !error)) && <Spinner size={12} />}
 					{savedFlash && (
 						<span className="inline-flex items-center gap-1" style={{ color: successText }}>
 							<Check className="w-3 h-3" aria-hidden="true" />
@@ -456,42 +536,80 @@ export function CrewPostureControls({
 				</div>
 			</div>
 
-			<div className="flex flex-wrap items-center justify-between gap-2">
-				<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
-					Autonomy Bar
-				</span>
-				<SegmentedControl<CrewPostureAutonomyLevel>
-					value={effectiveAutonomy}
-					onChange={handleAutonomySelect}
-					theme={theme}
-					ariaLabel="Crew Autonomy level"
-					testId="crew-settings-autonomy-control"
-					options={AUTONOMY_OPTIONS}
-				/>
-			</div>
-			<div className="text-2xs" style={{ color: theme.colors.textDim }}>
-				{AUTONOMY_DESCRIPTIONS[effectiveAutonomy]}
-			</div>
+			{postureReadyForTarget ? (
+				<>
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
+							Autonomy Bar
+						</span>
+						<SegmentedControl<CrewPostureAutonomyLevel>
+							value={effectiveAutonomy}
+							onChange={handleAutonomySelect}
+							theme={theme}
+							ariaLabel="Crew Autonomy level"
+							testId="crew-settings-autonomy-control"
+							options={AUTONOMY_OPTIONS}
+						/>
+					</div>
+					<div className="text-2xs" style={{ color: theme.colors.textDim }}>
+						{AUTONOMY_DESCRIPTIONS[effectiveAutonomy]}
+					</div>
 
-			<div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-				<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
-					Verification Rigor
-				</span>
-				<SegmentedControl<CrewRigorLevel>
-					value={effectiveRigor}
-					onChange={handleRigorSelect}
-					theme={theme}
-					ariaLabel="Crew Rigor level"
-					testId="crew-settings-rigor-control"
-					options={RIGOR_OPTIONS}
-				/>
-			</div>
+					<div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+						<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
+							Verification Rigor
+						</span>
+						<SegmentedControl<CrewRigorLevel>
+							value={effectiveRigor}
+							onChange={handleRigorSelect}
+							theme={theme}
+							ariaLabel="Crew Rigor level"
+							testId="crew-settings-rigor-control"
+							options={RIGOR_OPTIONS}
+						/>
+					</div>
 
-			{confirmationBlocks}
+					{confirmationBlocks}
+				</>
+			) : (
+				<div
+					className="rounded border px-3 py-2 text-xs flex items-center gap-2"
+					style={{
+						backgroundColor: theme.colors.bgMain,
+						borderColor: theme.colors.border,
+						color: theme.colors.textDim,
+					}}
+					data-testid="crew-posture-loading-state"
+				>
+					{!error && <Spinner size={12} />}
+					<span>
+						{error
+							? 'Posture could not be loaded for this workspace. Retry to edit.'
+							: 'Loading workspace posture...'}
+					</span>
+				</div>
+			)}
 
 			{error && (
-				<div className="text-2xs" style={{ color: errorText }}>
-					{error}
+				<div className="flex items-center justify-between gap-2 text-2xs">
+					<span style={{ color: errorText }}>{error}</span>
+					{!readOnly && (
+						<button
+							type="button"
+							onClick={handleRetry}
+							disabled={loading}
+							className="inline-flex items-center gap-1 px-2 py-0.5 rounded border shrink-0 disabled:opacity-50"
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								borderColor: theme.colors.border,
+								color: theme.colors.textMain,
+							}}
+							data-testid="crew-posture-retry-btn"
+						>
+							<RefreshCw className="w-3 h-3" aria-hidden="true" />
+							Retry
+						</button>
+					)}
 				</div>
 			)}
 		</div>

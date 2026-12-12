@@ -8,7 +8,7 @@
  * byte-for-byte.
  */
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useCrewStore } from '../stores/crewStore';
 import { useSessionStore } from '../stores/sessionStore';
 
@@ -126,17 +126,104 @@ export function clearCrewWorkspaceHashCache(): void {
 }
 
 /**
+ * Local React hook that resolves the 16-hex-char Crew `workspaceHash` for either an
+ * explicit directory path (`path`) or the active Maestro session, WITHOUT writing to
+ * `crewStore.workspaceHash`.
+ *
+ * The returned `hash` is strictly bound to the current normalized path so switching
+ * sessions or changing working directories can never leak a previous path's hash on
+ * the first render. `pending` is true while an uncached path is still hashing.
+ */
+export function useResolvedCrewWorkspaceHash(
+	options: {
+		path?: string | null;
+		hostWorkspaceHash?: string | null;
+		enabled?: boolean;
+	} = {}
+): {
+	hash: string | undefined;
+	pending: boolean;
+	normalizedPath: string;
+} {
+	const { path, hostWorkspaceHash, enabled = true } = options;
+
+	const activeSessionPath = useSessionStore((s) => {
+		if (path !== undefined) return null;
+		const active = s.sessions.find((sess) => sess.id === s.activeSessionId);
+		return active?.cwd || active?.projectRoot || null;
+	});
+
+	const targetPath = path !== undefined ? path : activeSessionPath;
+	const normalizedPath = normalizeWorkspacePathForHash(targetPath);
+	const preferredHostHash = normalizeHostWorkspaceHash(hostWorkspaceHash);
+
+	const [resolvedState, setResolvedState] = useState<{ path: string; hash: string } | null>(() => {
+		if (!enabled || !normalizedPath) return null;
+		const cached = hashCache.get(normalizedPath);
+		return cached ? { path: normalizedPath, hash: cached } : null;
+	});
+
+	useEffect(() => {
+		if (!enabled || preferredHostHash || !normalizedPath) {
+			return;
+		}
+		const cached = hashCache.get(normalizedPath);
+		if (cached) {
+			setResolvedState((prev) =>
+				prev?.path === normalizedPath && prev.hash === cached
+					? prev
+					: { path: normalizedPath, hash: cached }
+			);
+			return;
+		}
+		let cancelled = false;
+		void computeCrewWorkspaceHash(normalizedPath).then((computed) => {
+			if (cancelled || !computed) return;
+			setResolvedState({ path: normalizedPath, hash: computed });
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [enabled, preferredHostHash, normalizedPath]);
+
+	if (!enabled) {
+		return { hash: undefined, pending: false, normalizedPath };
+	}
+
+	if (preferredHostHash) {
+		return { hash: preferredHostHash, pending: false, normalizedPath };
+	}
+
+	if (!normalizedPath) {
+		return { hash: undefined, pending: false, normalizedPath };
+	}
+
+	const hash =
+		hashCache.get(normalizedPath) ??
+		(resolvedState?.path === normalizedPath ? resolvedState.hash : undefined);
+	return {
+		hash,
+		pending: !hash,
+		normalizedPath,
+	};
+}
+
+/**
  * React hook that keeps `crewStore.workspaceHash` synchronized with either an
  * explicit session path (`explicitPath`) or the active Maestro session in `useSessionStore`.
+ *
+ * Pass `syncToStore: false` for drill-in or view-local scopes so they never overwrite
+ * Crew HQ's shared global `workspaceHash`.
  */
 export function useSyncCrewWorkspaceHash(
 	options: {
 		explicitPath?: string | null;
 		hostWorkspaceHash?: string | null;
 		enabled?: boolean;
+		syncToStore?: boolean;
 	} = {}
 ): string | undefined {
-	const { explicitPath, hostWorkspaceHash, enabled = true } = options;
+	const { explicitPath, hostWorkspaceHash, enabled = true, syncToStore = true } = options;
 
 	const activeSessionId = useSessionStore((s) =>
 		explicitPath !== undefined ? null : s.activeSessionId
@@ -160,26 +247,33 @@ export function useSyncCrewWorkspaceHash(
 	const hadSyncedPathRef = useRef(false);
 
 	const targetPath = explicitPath !== undefined ? explicitPath : activeSessionPath;
+	const normalizedTargetPath = normalizeWorkspacePathForHash(targetPath);
 	const preferredHostHash =
 		normalizeHostWorkspaceHash(hostWorkspaceHash) ??
-		(explicitPath === undefined ? hostTaskWorkspaceHash : undefined);
+		(explicitPath === undefined && !normalizedTargetPath ? hostTaskWorkspaceHash : undefined);
+	const [localResolved, setLocalResolved] = useState<{ path: string; hash: string } | null>(() => {
+		if (!enabled || !normalizedTargetPath) return null;
+		const cached = hashCache.get(normalizedTargetPath);
+		return cached ? { path: normalizedTargetPath, hash: cached } : null;
+	});
 
 	useEffect(() => {
 		if (!enabled) return;
 
 		if (preferredHostHash) {
-			hadSyncedPathRef.current = true;
-			if (useCrewStore.getState().workspaceHash !== preferredHostHash) {
-				useCrewStore.getState().setWorkspaceHash(preferredHostHash);
+			if (syncToStore) {
+				hadSyncedPathRef.current = true;
+				if (useCrewStore.getState().workspaceHash !== preferredHostHash) {
+					useCrewStore.getState().setWorkspaceHash(preferredHostHash);
+				}
 			}
 			return;
 		}
 
-		const normalized = normalizeWorkspacePathForHash(targetPath);
-		if (!normalized) {
-			// Only clear workspaceHash if we previously synced one from a session or
-			// sessions exist and the active session has no workspace path.
-			if (hadSyncedPathRef.current || hasAnySession) {
+		if (!normalizedTargetPath) {
+			if (syncToStore && (hadSyncedPathRef.current || hasAnySession)) {
+				// Only clear workspaceHash if we previously synced one from a session or
+				// sessions exist and the active session has no workspace path.
 				hadSyncedPathRef.current = false;
 				if (useCrewStore.getState().workspaceHash !== undefined) {
 					useCrewStore.getState().setWorkspaceHash(undefined);
@@ -188,27 +282,51 @@ export function useSyncCrewWorkspaceHash(
 			return;
 		}
 
-		hadSyncedPathRef.current = true;
-		const cached = hashCache.get(normalized);
+		if (syncToStore) {
+			hadSyncedPathRef.current = true;
+		}
+		const cached = hashCache.get(normalizedTargetPath);
 		if (cached) {
-			if (useCrewStore.getState().workspaceHash !== cached) {
-				useCrewStore.getState().setWorkspaceHash(cached);
+			if (syncToStore) {
+				if (useCrewStore.getState().workspaceHash !== cached) {
+					useCrewStore.getState().setWorkspaceHash(cached);
+				}
+			} else {
+				setLocalResolved((prev) =>
+					prev?.path === normalizedTargetPath && prev.hash === cached
+						? prev
+						: { path: normalizedTargetPath, hash: cached }
+				);
 			}
 			return;
 		}
 
 		let cancelled = false;
-		void computeCrewWorkspaceHash(normalized).then((hash) => {
+		void computeCrewWorkspaceHash(normalizedTargetPath).then((hash) => {
 			if (cancelled || !hash) return;
-			if (useCrewStore.getState().workspaceHash !== hash) {
-				useCrewStore.getState().setWorkspaceHash(hash);
+			if (syncToStore) {
+				if (useCrewStore.getState().workspaceHash !== hash) {
+					useCrewStore.getState().setWorkspaceHash(hash);
+				}
+			} else {
+				setLocalResolved({ path: normalizedTargetPath, hash });
 			}
 		});
 
 		return () => {
 			cancelled = true;
 		};
-	}, [enabled, preferredHostHash, targetPath, hasAnySession]);
+	}, [enabled, preferredHostHash, normalizedTargetPath, hasAnySession, syncToStore]);
+
+	if (!syncToStore) {
+		if (!enabled) return undefined;
+		if (preferredHostHash) return preferredHostHash;
+		if (!normalizedTargetPath) return undefined;
+		return (
+			hashCache.get(normalizedTargetPath) ??
+			(localResolved?.path === normalizedTargetPath ? localResolved.hash : undefined)
+		);
+	}
 
 	return storeWorkspaceHash;
 }

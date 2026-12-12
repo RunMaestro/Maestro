@@ -61,6 +61,7 @@ import { useCrewStore } from '../../stores/crewStore';
 import {
 	computeCrewWorkspaceHash,
 	getCachedCrewWorkspaceHash,
+	normalizeWorkspacePathForHash,
 } from '../../utils/crewWorkspaceHash';
 import { FilterInput } from '../ui/FilterInput';
 import {
@@ -372,39 +373,50 @@ export function CrewLiveSessionsPanel({
 		});
 	}, []);
 
-	const [sessionWorkspaceHashes, setSessionWorkspaceHashes] = useState<Record<string, string>>({});
+	// Key resolved workspace hashes by normalized directory path (never by session ID alone),
+	// so changing an agent's working directory immediately stops matching boards from its old path.
+	const [workspaceHashesByPath, setWorkspaceHashesByPath] = useState<Record<string, string>>({});
 
 	useEffect(() => {
 		let cancelled = false;
-		const unresolved: Array<{ id: string; path: string }> = [];
+		const unresolved = new Set<string>();
 		const immediate: Record<string, string> = {};
 		for (const session of sessions) {
-			const wsPath = session.cwd || session.projectRoot;
-			if (!wsPath) continue;
-			const cached = getCachedCrewWorkspaceHash(wsPath);
+			const normalizedPath = normalizeWorkspacePathForHash(session.cwd || session.projectRoot);
+			if (!normalizedPath) continue;
+			const cached = getCachedCrewWorkspaceHash(normalizedPath);
 			if (cached) {
-				immediate[session.id] = cached;
+				immediate[normalizedPath] = cached;
 			} else {
-				unresolved.push({ id: session.id, path: wsPath });
+				unresolved.add(normalizedPath);
 			}
 		}
 		if (Object.keys(immediate).length > 0) {
-			setSessionWorkspaceHashes((prev) => ({ ...prev, ...immediate }));
+			setWorkspaceHashesByPath((prev) => {
+				let changed = false;
+				for (const [key, val] of Object.entries(immediate)) {
+					if (prev[key] !== val) {
+						changed = true;
+						break;
+					}
+				}
+				return changed ? { ...prev, ...immediate } : prev;
+			});
 		}
-		if (unresolved.length === 0) return;
+		if (unresolved.size === 0) return;
 		void Promise.all(
-			unresolved.map(async (entry) => ({
-				id: entry.id,
-				hash: await computeCrewWorkspaceHash(entry.path),
+			Array.from(unresolved).map(async (normalizedPath) => ({
+				normalizedPath,
+				hash: await computeCrewWorkspaceHash(normalizedPath),
 			}))
 		).then((results) => {
 			if (cancelled) return;
 			const resolvedMap: Record<string, string> = {};
 			for (const r of results) {
-				if (r.hash) resolvedMap[r.id] = r.hash;
+				if (r.hash) resolvedMap[r.normalizedPath] = r.hash;
 			}
 			if (Object.keys(resolvedMap).length > 0) {
-				setSessionWorkspaceHashes((prev) => ({ ...prev, ...resolvedMap }));
+				setWorkspaceHashesByPath((prev) => ({ ...prev, ...resolvedMap }));
 			}
 		});
 		return () => {
@@ -418,9 +430,11 @@ export function CrewLiveSessionsPanel({
 				const batch = batchRunStates[session.id];
 				const buffer = thoughtBuffers[session.id];
 				const summary = summarizeLiveSession(session, batch, buffer, roster);
-				const sessionWsHash =
-					sessionWorkspaceHashes[session.id] ??
-					getCachedCrewWorkspaceHash(session.cwd || session.projectRoot);
+				const normalizedWsPath = normalizeWorkspacePathForHash(session.cwd || session.projectRoot);
+				const sessionWsHash = normalizedWsPath
+					? (getCachedCrewWorkspaceHash(normalizedWsPath) ??
+						workspaceHashesByPath[normalizedWsPath])
+					: undefined;
 				// Match explicit maestroSessionId first; never claim a board bound to another session
 				// or link boards by workspace basename alone. Unbound boards match canonical workspaceHash.
 				const matchingCrewTasks = linkedTasks.filter((t) => {
@@ -444,7 +458,7 @@ export function CrewLiveSessionsPanel({
 				}
 				return a.session.name.localeCompare(b.session.name);
 			});
-	}, [sessions, batchRunStates, thoughtBuffers, roster, linkedTasks, sessionWorkspaceHashes]);
+	}, [sessions, batchRunStates, thoughtBuffers, roster, linkedTasks, workspaceHashesByPath]);
 
 	const activeSessionCount = useMemo(
 		() => summarizedSessions.filter((item) => item.summary.isActive).length,

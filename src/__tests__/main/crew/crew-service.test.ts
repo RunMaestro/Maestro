@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	CrewService,
 	createCrewSupervisorHooks,
+	runCrewChaosDrill,
 	type CrewExecFileRequest,
 	type CrewExecFileResult,
 	type CrewSettingsStore,
@@ -2388,5 +2389,309 @@ module.exports = {
 		const serialized = JSON.stringify(sanitizedHighlight);
 		expect(serialized).not.toContain('UltraSecretProjectOrion');
 		expect(serialized).not.toContain(secretWsDir);
+	});
+
+	it('runCrewChaosDrill distinguishes Windows EPERM symlink capability restrictions and still runs the independent SQLite busy probe', async () => {
+		const epermSymlink = () => {
+			const err = new Error('operation not permitted, symlink') as NodeJS.ErrnoException;
+			err.code = 'EPERM';
+			throw err;
+		};
+		const winReport = await runCrewChaosDrill({
+			platform: 'win32',
+			symlinkSync: epermSymlink,
+		});
+		expect(winReport.passed).toBe(true);
+		expect(winReport.summary).toContain('skipped');
+		const symlinkCheck = winReport.checks.find((c) => c.id === 'symlink_secret');
+		expect(symlinkCheck?.passed).toBe(true);
+		expect(symlinkCheck?.detail).toContain('EPERM');
+		const walBusyCheck = winReport.checks.find((c) => c.id === 'sqlite_wal_busy');
+		expect(walBusyCheck?.passed).toBe(true);
+		expect(walBusyCheck?.detail).toContain('ledgerStatus=busy');
+		expect(walBusyCheck?.detail).toContain('skipped');
+	});
+
+	it('excludes older commercial watchdog alerts from enclave standups even when the workspace later joins that enclave', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const nowMs = Date.parse('2026-12-10T18:00:00.000Z');
+		const sharedWsDir = path.join(tmpDir, 'ws-later-enclave');
+		fs.mkdirSync(sharedWsDir, { recursive: true });
+		const sharedWsHash = resolveCrewWorkspaceHash(sharedWsDir);
+
+		// Create ledger where sharedWsHash belongs to enclave-sec-01
+		fs.mkdirSync(configDir, { recursive: true });
+		const encLedgerPath = path.join(configDir, 'ledger.db');
+		const db = new Database(encLedgerPath);
+		try {
+			db.pragma('user_version = 12');
+			db.exec(`
+				CREATE TABLE teams (team_id TEXT PRIMARY KEY, display_name TEXT, compliance_posture TEXT, member_persona_ids_json TEXT, enclave_id TEXT, workspace_hash TEXT);
+				CREATE TABLE efforts (effort_id TEXT PRIMARY KEY, title TEXT, domain TEXT, status TEXT, north_star TEXT, workspace_label TEXT, workspace_hash TEXT, team_id TEXT, enclave_id TEXT, compliance_posture TEXT, created_at_ms INTEGER, updated_at_ms INTEGER);
+			`);
+			db.prepare(
+				`INSERT INTO teams VALUES ('team-sec', 'Sec Enclave', 'cmmc', '["edgelord"]', 'enclave-sec-01', ?)`
+			).run(sharedWsHash);
+			db.prepare(
+				`INSERT INTO efforts VALUES ('eff-sec-1', 'Enclave Effort', 'defense', 'active', 'Harden', 'ws-later-enclave', ?, 'team-sec', 'enclave-sec-01', 'cmmc', ?, ?)`
+			).run(sharedWsHash, nowMs - 60_000, nowMs - 10_000);
+		} finally {
+			db.close();
+		}
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-enc', workspaceRoot: sharedWsDir }],
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+		await service.refresh();
+
+		// 1. Emit an old commercial alert (enclaveId: null) for sharedWsHash
+		service.evaluateWatchdogTurn({
+			runOrSliceKey: 'slice-old-commercial',
+			personaId: 'hipster',
+			workspaceId: sharedWsHash,
+			enclaveId: null,
+			turnIndexInRun: 1,
+			observedTurnBillable: 12_000,
+			attemptCount: 4,
+			verifiedValueVv: 0,
+			runTurns: [{ billableTokens: 12_000, costUsd: 0.1, timestampMs: nowMs - 1000 }],
+			baselineSamples: [],
+			nowMs: nowMs - 1000,
+		});
+
+		// 2. Emit an authentic enclave alert tagged with enclave-sec-01
+		service.evaluateWatchdogTurn({
+			runOrSliceKey: 'slice-real-enclave',
+			personaId: 'edgelord',
+			workspaceId: sharedWsHash,
+			enclaveId: 'enclave-sec-01',
+			compliancePosture: 'cmmc',
+			turnIndexInRun: 1,
+			observedTurnBillable: 15_000,
+			attemptCount: 4,
+			verifiedValueVv: 0,
+			runTurns: [{ billableTokens: 15_000, costUsd: 0.12, timestampMs: nowMs }],
+			baselineSamples: [],
+			nowMs,
+		});
+
+		const digest = await service.getStandupDigest({
+			workspaceScope: 'all',
+			enclaveId: 'enclave-sec-01',
+			sanitized: false,
+		});
+		expect(digest.activeWatchdogFlags.map((f) => f.personaId)).toEqual(['edgelord']);
+		expect(digest.activeWatchdogFlags.some((f) => f.personaId === 'hipster')).toBe(false);
+	});
+
+	it('isolates Watercooler triggerBanter and getBanterHistory from regulated enclave workspaces', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const nowMs = Date.parse('2026-12-10T18:00:00.000Z');
+		const regWsDir = path.join(tmpDir, 'ws-reg-watercooler');
+		const commWsDir = path.join(tmpDir, 'ws-comm-watercooler');
+		fs.mkdirSync(regWsDir, { recursive: true });
+		fs.mkdirSync(commWsDir, { recursive: true });
+		const regWsHash = resolveCrewWorkspaceHash(regWsDir);
+		const commWsHash = resolveCrewWorkspaceHash(commWsDir);
+
+		fs.mkdirSync(configDir, { recursive: true });
+		const db = new Database(path.join(configDir, 'ledger.db'));
+		try {
+			db.pragma('user_version = 12');
+			db.exec(`
+				CREATE TABLE teams (team_id TEXT PRIMARY KEY, display_name TEXT, compliance_posture TEXT, member_persona_ids_json TEXT, enclave_id TEXT, workspace_hash TEXT);
+				CREATE TABLE efforts (effort_id TEXT PRIMARY KEY, title TEXT, domain TEXT, status TEXT, north_star TEXT, workspace_label TEXT, workspace_hash TEXT, team_id TEXT, enclave_id TEXT, compliance_posture TEXT, created_at_ms INTEGER, updated_at_ms INTEGER);
+			`);
+			db.prepare(
+				`INSERT INTO teams VALUES ('team-reg-wc', 'CMMC Team', 'cmmc', '[]', 'enclave-wc-1', ?)`
+			).run(regWsHash);
+			db.prepare(
+				`INSERT INTO efforts VALUES ('eff-reg-wc', 'Classified', 'defense', 'active', 'Harden', 'ws-reg-watercooler', ?, 'team-reg-wc', 'enclave-wc-1', 'cmmc', ?, ?)`
+			).run(regWsHash, nowMs, nowMs);
+		} finally {
+			db.close();
+		}
+
+		// Pre-seed a regulated banter row directly into crew-cache.sqlite to test read-path filtering too
+		const seedCache = new CrewCacheDB(cacheDbPath);
+		seedCache.initialize();
+		seedCache.insertBanterEvent({
+			banterId: 'banter-reg-preseeded',
+			personaId: 'neckbeard',
+			alterEgoId: null,
+			kind: 'watercooler',
+			mode: 'deterministic',
+			promptLabel: 'CLASSIFIED-WATERCOOLER-PROMPT',
+			reply: 'CLASSIFIED-WATERCOOLER-REPLY',
+			receiptRefsJson: JSON.stringify([`workspace:${regWsHash}`]),
+			createdAtMs: nowMs - 5000,
+		});
+		seedCache.close();
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [
+				{ workspaceId: 'ws-reg', workspaceRoot: regWsDir },
+				{ workspaceId: 'ws-comm', workspaceRoot: commWsDir },
+			],
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+		await service.refresh();
+
+		// triggerBanter on regulated workspace MUST be blocked before persistence
+		await expect(
+			service.triggerBanter({
+				kind: 'watercooler',
+				personaId: 'neckbeard',
+				workspaceHash: regWsHash,
+				userMessage: 'Any CMMC details?',
+			})
+		).rejects.toThrow(/regulated enclave/i);
+
+		// triggerBanter on commercial workspace succeeds
+		const okBanter = await service.triggerBanter({
+			kind: 'watercooler',
+			personaId: 'neckbeard',
+			workspaceHash: commWsHash,
+			userMessage: 'How is the build?',
+		});
+		expect(okBanter.receiptRefs).toContain(`workspace:${commWsHash}`);
+
+		// getBanterHistory / getWatercooler MUST withhold the pre-seeded regulated row
+		const history = service.getBanterHistory({ limit: 50 });
+		expect(history.some((e) => e.banterId === 'banter-reg-preseeded')).toBe(false);
+		expect(JSON.stringify(history)).not.toContain('CLASSIFIED-WATERCOOLER');
+		expect(history.some((e) => e.banterId === okBanter.banterId)).toBe(true);
+	});
+
+	it('wires production reconcileTimeoutStatus on CrewService and rejects cross-workspace ambiguous pushbacks', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const nowMs = Date.parse('2026-12-10T18:00:00.000Z');
+		const wsOneDir = path.join(tmpDir, 'ws-pb-one');
+		const wsTwoDir = path.join(tmpDir, 'ws-pb-two');
+		for (const dir of [wsOneDir, wsTwoDir]) {
+			fs.mkdirSync(path.join(dir, '.crew', 'flashmob', 'shared-slug'), { recursive: true });
+			fs.writeFileSync(
+				path.join(dir, '.crew', 'flashmob', 'shared-slug', 'board.md'),
+				[
+					'<!-- crew-board:v1 flashmob=shared-slug -->',
+					'<!-- post 1 from=coordinator to=all -->',
+					'Roster: @worker-el code',
+					'<!-- /post -->',
+					'<!-- post 2 from=worker-el to=coordinator -->',
+					'[CREW-PUSHBACK severity=critical] Need approval on shared card',
+					'<!-- /post -->',
+				].join('\n'),
+				'utf8'
+			);
+		}
+
+		const fakeCrewBin = path.join(
+			tmpDir,
+			process.platform === 'win32' ? 'fake-crew-svc.exe' : 'fake-crew-svc'
+		);
+		fs.writeFileSync(fakeCrewBin, '#!/bin/sh\necho "{}"\n', 'utf8');
+		if (process.platform !== 'win32') fs.chmodSync(fakeCrewBin, 0o755);
+
+		let resolveCalls = 0;
+		let statusProbeResponse: { exitCode: number; stdout: string } = {
+			exitCode: 1,
+			stdout: '',
+		};
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			crewBinaryPath: fakeCrewBin,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [
+				{ workspaceId: 'ws-one', workspaceRoot: wsOneDir },
+				{ workspaceId: 'ws-two', workspaceRoot: wsTwoDir },
+			],
+			cliBridgeExecRunner: async (_bin, argv) => {
+				if (argv.includes('status')) {
+					return {
+						exitCode: statusProbeResponse.exitCode,
+						stdout: statusProbeResponse.stdout,
+						stderr: '',
+						timedOut: false,
+						notFound: false,
+					};
+				}
+				resolveCalls += 1;
+				if (resolveCalls === 1) {
+					return {
+						exitCode: null,
+						stdout: '',
+						stderr: '',
+						timedOut: true,
+						notFound: false,
+						errorMessage: 'Timed out',
+					};
+				}
+				return { exitCode: 0, stdout: '{}', stderr: '', timedOut: false, notFound: false };
+			},
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+		await service.refresh();
+
+		const wsOneHash = resolveCrewWorkspaceHash(wsOneDir);
+		const listed = service.listPushbacks({ workspaceScope: 'all' });
+		const sharedId = listed[0]?.pushbackId;
+		expect(sharedId).toBeDefined();
+		expect(listed.filter((p) => p.pushbackId === sharedId)).toHaveLength(2);
+
+		// Omitting workspaceHash when two workspaces share pushbackId rejects as CONFLICT
+		const ambiguous = await service.resolvePushback({
+			pushbackId: sharedId!,
+			action: 'approve',
+			expectedStatus: 'open',
+		});
+		expect(ambiguous.ok).toBe(false);
+		expect(ambiguous.errorCode).toBe('CONFLICT');
+		expect(resolveCalls).toBe(0);
+
+		// First attempt on ws-one times out
+		const timedOut = await service.resolvePushback({
+			pushbackId: sharedId!,
+			workspaceHash: wsOneHash,
+			action: 'approve',
+			expectedStatus: 'open',
+		});
+		expect(timedOut.ok).toBe(false);
+		expect(timedOut.errorCode).toBe('TIMEOUT');
+
+		// While status probe fails/ambiguous, retry stays blocked
+		const stillBlocked = await service.resolvePushback({
+			pushbackId: sharedId!,
+			workspaceHash: wsOneHash,
+			action: 'approve',
+			expectedStatus: 'open',
+		});
+		expect(stillBlocked.ok).toBe(false);
+		expect(stillBlocked.errorCode).toBe('CONFLICT');
+		expect(resolveCalls).toBe(1);
+
+		// Once crew CLI status probe confirms card is still open (uncommitted), retry recovers cleanly
+		statusProbeResponse = { exitCode: 0, stdout: JSON.stringify({ status: 'open' }) };
+		const recovered = await service.resolvePushback({
+			pushbackId: sharedId!,
+			workspaceHash: wsOneHash,
+			action: 'approve',
+			expectedStatus: 'open',
+		});
+		expect(recovered.ok).toBe(true);
+		expect(resolveCalls).toBe(2);
 	});
 });

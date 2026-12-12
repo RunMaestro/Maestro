@@ -16,6 +16,7 @@
  * - Complete memory wipe and timer cancellation on disconnect or disable.
  */
 
+import * as crypto from 'crypto';
 import {
 	CREW_FEDERATION_MAX_EDGES,
 	CREW_FEDERATION_MAX_FRAME_BYTES,
@@ -335,10 +336,38 @@ export function isRegulatedEnclaveRecord(
 	return false;
 }
 
+const MAX_LOSSLESS_REMOTE_TASK_ID_CHARS = 320;
+
 function sanitizeLabel(raw: unknown, fallback: string, maxChars = 64): string {
 	if (typeof raw !== 'string') return fallback;
 	const clean = sanitizeUntrustedText(raw, { preserveNewlines: false, maxChars }).trim();
 	return clean || fallback;
+}
+
+/**
+ * Lossless peer identity sanitization (strips bidi/control chars without truncating at 64 chars)
+ * so enrollment, polling, snapshot storage, reads, and removal always share the exact same key.
+ */
+function sanitizePeerId(raw: unknown, fallback = ''): string {
+	if (typeof raw !== 'string') return fallback;
+	const clean = sanitizeUntrustedText(raw, { preserveNewlines: false }).trim();
+	return clean || fallback;
+}
+
+/**
+ * Collision-resistant remote task ID sanitizer shared by task sanitization and graph key mapping.
+ * Preserves full FlashMob task IDs up to 320 chars and appends a deterministic SHA-256 suffix
+ * if an extraordinarily long key exceeds the bound so distinct slugs never collide.
+ */
+function sanitizeRemoteTaskId(raw: unknown): string {
+	if (typeof raw !== 'string') return '';
+	const clean = sanitizeUntrustedText(raw, { preserveNewlines: false }).trim();
+	if (!clean) return '';
+	if (clean.length <= MAX_LOSSLESS_REMOTE_TASK_ID_CHARS) {
+		return clean;
+	}
+	const digest = crypto.createHash('sha256').update(clean).digest('hex').slice(0, 12);
+	return `${clean.slice(0, MAX_LOSSLESS_REMOTE_TASK_ID_CHARS - 13)}-${digest}`;
 }
 
 function sanitizeNullableLabel(raw: unknown, maxChars = 64): string | null {
@@ -396,7 +425,7 @@ function sanitizeRemoteTask(
 		typeof rawTask.taskId === 'string' && rawTask.taskId.startsWith(`peer:${cleanPeerId}:`)
 			? rawTask.taskId.slice(`peer:${cleanPeerId}:`.length)
 			: rawTask.taskId;
-	const remoteTaskId = sanitizeLabel(strippedPrefix, '', 80);
+	const remoteTaskId = sanitizeRemoteTaskId(strippedPrefix);
 	if (!remoteTaskId) return null;
 	const namespacedTaskId = `peer:${cleanPeerId}:${remoteTaskId}`;
 
@@ -591,7 +620,7 @@ function clampGraphs(
 		const unprefixed = rawTaskId.startsWith(peerPrefix)
 			? rawTaskId.slice(peerPrefix.length)
 			: rawTaskId;
-		const cleanTaskId = sanitizeLabel(unprefixed, '', 80);
+		const cleanTaskId = sanitizeRemoteTaskId(unprefixed);
 		if (!cleanTaskId) continue;
 		const namespacedId = `${peerPrefix}${cleanTaskId}`;
 		if (!allowedTaskIds.has(namespacedId)) continue;
@@ -750,7 +779,7 @@ export function sanitizeCrewMirrorPayload(
 	if (!isPlainRecord(rawPayload)) return null;
 
 	const nowMs = options.nowMs ?? Date.now();
-	const cleanPeerId = sanitizeLabel(localPeerId, 'peer', 64);
+	const cleanPeerId = sanitizePeerId(localPeerId, 'peer');
 	const cleanHostLabel = sanitizeLabel(localHostLabel, cleanPeerId, 64);
 
 	let quarantinedEnclaveCount = 0;
@@ -1064,7 +1093,7 @@ export class FederationCrewMirror {
 	private isPeerCurrentlyEnrolled(peerId: string): boolean {
 		if (!this.hasPeerClientProvider) return true;
 		const sources = this.getPeerClients().slice(0, CREW_FEDERATION_MAX_PEERS);
-		return sources.some((s) => sanitizeLabel(s.peerId, '', 64) === peerId);
+		return sources.some((s) => sanitizePeerId(s.peerId) === peerId);
 	}
 
 	private ensurePollTimer(): void {
@@ -1118,7 +1147,7 @@ export class FederationCrewMirror {
 		latencyMs: number | null = null
 	): FederationCrewMirrorIngestResult {
 		const nowMs = this.now();
-		const cleanPeerId = sanitizeLabel(localPeerId, '', 64);
+		const cleanPeerId = sanitizePeerId(localPeerId);
 		if (!cleanPeerId) {
 			return { accepted: false, reason: 'invalid_payload', detail: 'Missing local peerId' };
 		}
@@ -1170,7 +1199,7 @@ export class FederationCrewMirror {
 		const pollGen = this.generation;
 		const wasRunning = this.running;
 		const nowMs = this.now();
-		const peerId = sanitizeLabel(source.peerId, '', 64);
+		const peerId = sanitizePeerId(source.peerId);
 		const hostLabel = sanitizeLabel(source.hostLabel, peerId, 64);
 		if (!peerId) return null;
 
@@ -1368,7 +1397,7 @@ export class FederationCrewMirror {
 		const wasRunning = this.running;
 		const sources = this.getPeerClients().slice(0, CREW_FEDERATION_MAX_PEERS);
 		const activeIds = new Set(
-			sources.map((s) => sanitizeLabel(s.peerId, '', 64)).filter((id) => id.length > 0)
+			sources.map((s) => sanitizePeerId(s.peerId)).filter((id) => id.length > 0)
 		);
 		// Remove snapshots for peers no longer configured (including when all peers are removed).
 		for (const knownPeerId of [...this.snapshots.keys()]) {
@@ -1394,7 +1423,7 @@ export class FederationCrewMirror {
 		}
 		for (const source of sources) {
 			if (this.generation !== sweepGen || (wasRunning && !this.running)) break;
-			const sourcePeerId = sanitizeLabel(source.peerId, '', 64);
+			const sourcePeerId = sanitizePeerId(source.peerId);
 			if (!sourcePeerId || !this.isPeerCurrentlyEnrolled(sourcePeerId)) continue;
 			await this.pollPeerInternal(source, { skipAggregateThrottle: true, checkEnrollment: true });
 		}
@@ -1409,7 +1438,7 @@ export class FederationCrewMirror {
 	 * cannot repopulate it with stale or offline placeholder data.
 	 */
 	handlePeerRemoved(peerId: string): void {
-		const cleanPeerId = sanitizeLabel(peerId, '', 64);
+		const cleanPeerId = sanitizePeerId(peerId);
 		if (!cleanPeerId) return;
 		this.peerGenerations.set(cleanPeerId, (this.peerGenerations.get(cleanPeerId) ?? 0) + 1);
 		const removed = this.snapshots.delete(cleanPeerId);
@@ -1421,9 +1450,11 @@ export class FederationCrewMirror {
 
 	/** Handle clean disconnect of a single peer without leaking stale active state. */
 	handlePeerDisconnected(peerId: string, error?: string): void {
-		const existing = this.snapshots.get(peerId);
+		const cleanPeerId = sanitizePeerId(peerId);
+		if (!cleanPeerId) return;
+		const existing = this.snapshots.get(cleanPeerId);
 		if (!existing) return;
-		this.snapshots.set(peerId, {
+		this.snapshots.set(cleanPeerId, {
 			...existing,
 			connectionState: 'offline',
 			stale: true,
@@ -1431,13 +1462,15 @@ export class FederationCrewMirror {
 			readOnly: true,
 			...(error ? { error: sanitizeRemoteError(error) } : {}),
 		});
-		this.onChange?.(peerId);
+		this.onChange?.(cleanPeerId);
 	}
 
 	/** Drop a disconnected or removed peer completely from memory. */
 	removePeer(peerId: string): void {
-		this.snapshots.delete(peerId);
-		this.lastReceivedByPeer.delete(peerId);
+		const cleanPeerId = sanitizePeerId(peerId);
+		if (!cleanPeerId) return;
+		this.snapshots.delete(cleanPeerId);
+		this.lastReceivedByPeer.delete(cleanPeerId);
 	}
 
 	private decorateFreshness(
@@ -1468,7 +1501,9 @@ export class FederationCrewMirror {
 		const byId = new Map<string, CrewFederationPeerSummary>();
 
 		for (const source of this.getPeerClients().slice(0, CREW_FEDERATION_MAX_PEERS)) {
-			const snap = this.decorateFreshness(this.snapshots.get(source.peerId) ?? null);
+			const cleanPeerId = sanitizePeerId(source.peerId);
+			if (!cleanPeerId) continue;
+			const snap = this.decorateFreshness(this.snapshots.get(cleanPeerId) ?? null);
 			const offline =
 				snap?.offline ??
 				(source.connection !== 'connected' &&
@@ -1478,9 +1513,9 @@ export class FederationCrewMirror {
 				snap?.stale ?? (source.connection === 'connecting' || source.connection === 'reconnecting');
 			const connectionState: CrewFederationPeerConnectionState =
 				snap?.connectionState ?? (offline ? 'offline' : stale ? 'stale' : 'connected');
-			byId.set(source.peerId, {
-				peerId: source.peerId,
-				hostLabel: sanitizeLabel(source.hostLabel, source.peerId, 64),
+			byId.set(cleanPeerId, {
+				peerId: cleanPeerId,
+				hostLabel: sanitizeLabel(source.hostLabel, cleanPeerId, 64),
 				connectionState,
 				stale,
 				offline,
@@ -1524,7 +1559,9 @@ export class FederationCrewMirror {
 
 	/** Return the bounded, memory-only read-only snapshot for a single peer (or null if unknown). */
 	getPeerSnapshot(peerId: string): CrewFederationPeerSnapshot | null {
-		const raw = this.snapshots.get(peerId);
+		const cleanPeerId = sanitizePeerId(peerId);
+		if (!cleanPeerId) return null;
+		const raw = this.snapshots.get(cleanPeerId);
 		if (!raw) return null;
 		return this.decorateFreshness(raw);
 	}

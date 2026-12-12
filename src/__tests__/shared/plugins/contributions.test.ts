@@ -1213,4 +1213,55 @@ describe('crewPersonaPacks Tier-0 contributions (Floor #8)', () => {
 		expect(hugeManifest.crewPersonaPacks).toEqual([]);
 		expect(hugeManifest.errors.some((e) => e.includes('byte'))).toBe(true);
 	});
+
+	it('rejects non-string persona IDs without coercing { toString: null } and drops duplicate pack IDs', () => {
+		const nonStringIdManifest = manifest('com.community.safe', {
+			crewPersonaPacks: [
+				{
+					id: 'mixed-pack',
+					label: 'Mixed Pack',
+					personas: [
+						{
+							...validPersona('valid_one'),
+							id: { toString: null },
+						},
+						validPersona('survivor_one'),
+					],
+				},
+			],
+		});
+		expect(() => collectContributions(nonStringIdManifest)).not.toThrow();
+		const res = collectContributions(nonStringIdManifest);
+		expect(res.crewPersonaPacks).toHaveLength(1);
+		expect(res.crewPersonaPacks[0].personas.map((p) => p.localId)).toEqual(['survivor_one']);
+		expect(res.errors.some((e) => e.includes('persona id must be a string'))).toBe(true);
+
+		const dupPacks = collectContributions(
+			manifest('com.community.dups', {
+				crewPersonaPacks: [
+					{
+						id: 'shared-pack',
+						label: 'First Pack',
+						personas: [validPersona('first_persona')],
+					},
+					{
+						id: 'shared-pack',
+						label: 'Second Spoofed Pack',
+						personas: [validPersona('second_persona')],
+					},
+					{
+						id: 'distinct-pack',
+						label: 'Distinct Pack',
+						personas: [validPersona('third_persona')],
+					},
+				],
+			})
+		);
+		expect(dupPacks.crewPersonaPacks.map((p) => p.id)).toEqual([
+			'com.community.dups/shared-pack',
+			'com.community.dups/distinct-pack',
+		]);
+		expect(dupPacks.crewPersonaPacks[0].label).toBe('First Pack');
+		expect(dupPacks.errors.some((e) => e.includes('duplicate crew persona pack id'))).toBe(true);
+	});
 });

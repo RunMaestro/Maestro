@@ -1708,4 +1708,96 @@ describe('crewStore', () => {
 			})
 		);
 	});
+
+	it('keeps modelProfileSaving true until loadModelEfficacy finishes refreshing, records modelEfficacyFilterKey, and clears stale posture on workspaceHash change', async () => {
+		const { bridge } = createMockCrewBridge();
+		let resolveRefresh: ((val: unknown) => void) | null = null;
+		const refreshedReport = {
+			generatedAtMs: 2_000,
+			horizon: '1w' as const,
+			lens: 'domain' as const,
+			groupVersions: true,
+			workspaceScope: 'current' as const,
+			enclaveNotice: null,
+			dataSource: 'empty' as const,
+			totalRuns: 0,
+			modelsTracked: 0,
+			untaggedRunCount: 0,
+			untaggedSharePct: 0,
+			populatedBucketCount: 0,
+			isSparseCoverage: false,
+			buckets: [],
+			byModel: [],
+			cells: {},
+			fleetStatsByBucket: {},
+			leadersByBucket: {},
+			workTracks: [],
+			paretoByAxis: {} as never,
+			topologyComparisons: [],
+			sliceDegradation: [],
+			verifierFamilies: [],
+			verifierPairs: [],
+			crossFamilyLift: {
+				crossFamilyCatchRatePct: null,
+				sameFamilyCatchRatePct: null,
+				crossFamilySlices: 0,
+				sameFamilySlices: 0,
+			},
+			personaLanes: [],
+			sessionFootprint: [],
+			userProfiles: {},
+			recommendations: [],
+			warnings: [],
+		};
+		bridge.getModelEfficacy.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveRefresh = resolve;
+				})
+		);
+		(window as unknown as { maestro: { crew: typeof bridge } }).maestro = { crew: bridge };
+
+		useCrewStore.setState({
+			modelEfficacyHorizon: '1w',
+			modelEfficacyLens: 'domain',
+			modelEfficacyGroupVersions: true,
+			workspaceScope: 'current',
+			workspaceHash: 'ws-a',
+			posture: {
+				workspaceId: 'ws-a',
+				rigor: 'full',
+				autonomy: 'critical-only',
+				personaRigorOverrides: {},
+				persistenceTarget: 'maestro-cache',
+				source: 'override',
+				updatedAtMs: 1000,
+				updatedBy: 'human',
+			},
+		});
+
+		const savePromise = useCrewStore.getState().updateModelProfile({
+			modelKey: 'claude-sonnet-4-6',
+			patch: { promptWeight: 'lean' },
+			expectedUpdatedAt: null,
+		});
+
+		// Wait for bridge.updateModelProfile to resolve and trigger loadModelEfficacy
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(bridge.getModelEfficacy).toHaveBeenCalledTimes(1);
+		// modelProfileSaving MUST still be true while loadModelEfficacy refresh is in flight
+		expect(useCrewStore.getState().modelProfileSaving).toBe(true);
+
+		resolveRefresh?.(refreshedReport);
+		const receipt = await savePromise;
+		expect(receipt.ok).toBe(true);
+		expect(useCrewStore.getState().modelProfileSaving).toBe(false);
+		expect(useCrewStore.getState().modelEfficacyFilterKey).toBe(
+			'1w::domain::grouped::current::ws-a'
+		);
+
+		// Switching workspaceHash clears workspace A's stale posture immediately
+		useCrewStore.getState().setWorkspaceHash('ws-b');
+		expect(useCrewStore.getState().posture).toBeNull();
+	});
 });

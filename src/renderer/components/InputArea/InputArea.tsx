@@ -575,12 +575,12 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		};
 	}, [crewEnabled, isTerminalMode, composerHostWorkspaceHash, composerWorkspacePath]);
 
-	// Invalidate any stale composer squad draft when the session or workspace changes.
+	// Invalidate any stale or in-flight composer squad draft when the session or workspace changes.
 	const prevComposerScopeRef = useRef<string>(composerWorkspaceScopeKey);
 	useEffect(() => {
 		if (prevComposerScopeRef.current === composerWorkspaceScopeKey) return;
 		prevComposerScopeRef.current = composerWorkspaceScopeKey;
-		if (crewEnabled && useCrewStore.getState().activeDraft) {
+		if (crewEnabled) {
 			useCrewStore.getState().clearActiveDraft();
 		}
 	}, [crewEnabled, composerWorkspaceScopeKey]);

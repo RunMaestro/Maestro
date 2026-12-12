@@ -2093,6 +2093,155 @@ function writeJsonAtomicNoFollow(realDir: string, targetPath: string, payload: s
 	}
 }
 
+const MODEL_PROFILES_LOCK_FILENAME = '.model-profiles.json.lock';
+const MODEL_PROFILES_LOCK_TIMEOUT_MS = 5_000;
+const MODEL_PROFILES_STALE_LOCK_MS = 15_000;
+const MODEL_PROFILES_DEAD_PID_MIN_AGE_MS = 250;
+const lockSleepBuffer = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSyncBounded(ms: number): void {
+	const clamped = Math.max(1, Math.min(200, Math.floor(ms)));
+	try {
+		Atomics.wait(lockSleepBuffer, 0, 0, clamped);
+	} catch {
+		const deadline = Date.now() + clamped;
+		while (Date.now() < deadline) {
+			// Fallback spin only if Atomics.wait is unavailable
+		}
+	}
+}
+
+function isDefinitelyDeadPid(pid: unknown): boolean {
+	if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0 || pid === process.pid) {
+		return false;
+	}
+	try {
+		process.kill(pid, 0);
+		return false;
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException | null)?.code;
+		return code === 'ESRCH';
+	}
+}
+
+function readLockTokenSafe(lockPath: string): { pid?: number; token?: string } | null {
+	try {
+		const stat = fs.lstatSync(lockPath);
+		if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 4096) return null;
+		const raw = fs.readFileSync(lockPath, 'utf8');
+		const parsed = JSON.parse(raw) as unknown;
+		if (!parsed || typeof parsed !== 'object') return null;
+		return parsed as { pid?: number; token?: string };
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Cross-process file lock protecting read + revision check + atomic replace of `model-profiles.json`.
+ * Uses atomic `O_CREAT | O_EXCL` lockfile creation with bounded non-spinning retry and stale-lock recovery.
+ */
+function withModelProfilesFileLock<T>(realDir: string, fn: () => T): T {
+	const lockCandidate = path.join(realDir, MODEL_PROFILES_LOCK_FILENAME);
+	const lockContained = assertPathContainedInRoot(lockCandidate, realDir, { allowMissing: true });
+	if (!lockContained.ok) {
+		throw new Error(`Unsafe model-profiles lock path: ${lockContained.detail}`);
+	}
+	const lockPath = lockContained.realPath;
+	const token = crypto.randomBytes(12).toString('hex');
+
+	let flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
+	if (typeof fs.constants.O_NOFOLLOW === 'number') {
+		flags |= fs.constants.O_NOFOLLOW;
+	}
+
+	const deadline = Date.now() + MODEL_PROFILES_LOCK_TIMEOUT_MS;
+	let backoffMs = 5;
+	let acquired = false;
+
+	while (!acquired) {
+		let fd: number | null = null;
+		try {
+			fd = fs.openSync(lockPath, flags, 0o600);
+			const fstat = fs.fstatSync(fd);
+			if (!fstat.isFile()) {
+				throw new Error('Model profiles lock descriptor is not a regular file');
+			}
+			const payload = JSON.stringify({
+				pid: process.pid,
+				token,
+				acquiredAtMs: Date.now(),
+			});
+			fs.writeSync(fd, payload, 0, 'utf8');
+			fs.closeSync(fd);
+			fd = null;
+			acquired = true;
+		} catch (err) {
+			if (fd !== null) {
+				try {
+					fs.closeSync(fd);
+				} catch {
+					// Ignore close error
+				}
+			}
+			const code = (err as NodeJS.ErrnoException | null)?.code;
+			if (code !== 'EEXIST') {
+				throw err;
+			}
+
+			// Inspect existing lock for symlink safety or stale-lock recovery
+			try {
+				const existingStat = fs.lstatSync(lockPath);
+				if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
+					throw new Error('Unsafe non-regular model-profiles.json lock file');
+				}
+				const ageMs = Date.now() - existingStat.mtimeMs;
+				const meta =
+					ageMs >= MODEL_PROFILES_DEAD_PID_MIN_AGE_MS ? readLockTokenSafe(lockPath) : null;
+				const isStale =
+					ageMs >= MODEL_PROFILES_STALE_LOCK_MS || (meta !== null && isDefinitelyDeadPid(meta.pid));
+				if (isStale) {
+					try {
+						fs.unlinkSync(lockPath);
+					} catch (unlinkErr) {
+						const unlinkCode = (unlinkErr as NodeJS.ErrnoException | null)?.code;
+						if (unlinkCode !== 'ENOENT') {
+							// Retry on next backoff cycle
+						}
+					}
+					continue;
+				}
+			} catch (statErr) {
+				const statCode = (statErr as NodeJS.ErrnoException | null)?.code;
+				if (statCode === 'ENOENT') {
+					continue;
+				}
+				throw statErr;
+			}
+
+			const remainingMs = deadline - Date.now();
+			if (remainingMs <= 0) {
+				throw new Error('Timed out acquiring model-profiles.json lock');
+			}
+			sleepSyncBounded(Math.min(backoffMs, remainingMs));
+			backoffMs = Math.min(40, backoffMs * 2);
+		}
+	}
+
+	try {
+		return fn();
+	} finally {
+		try {
+			const meta = readLockTokenSafe(lockPath);
+			if (meta && meta.token === token) {
+				fs.unlinkSync(lockPath);
+			}
+		} catch {
+			// Best-effort lock cleanup
+		}
+	}
+}
+
 export interface WriteUserModelProfilePatchOptions {
 	/** When true, build the saved profile strictly from `patch` (dropping keys omitted from `patch`). */
 	replace?: boolean;
@@ -2113,71 +2262,73 @@ export function writeUserModelProfilePatch(
 	const validatedPatch = validateModelProfilePatch(patch);
 	const { realConfigDir, targetPath } = assertSafeConfigDirForWrite(configDir);
 
-	const existing = readUserModelProfiles(realConfigDir);
-	if (existing.status === 'unsafe_path') {
-		throw new Error(existing.errorDetail ?? 'Unsafe model-profiles.json');
-	}
-	if (existing.status === 'error') {
-		throw new Error(existing.errorDetail ?? 'Failed to read existing model-profiles.json');
-	}
+	return withModelProfilesFileLock(realConfigDir, () => {
+		const existing = readUserModelProfiles(realConfigDir);
+		if (existing.status === 'unsafe_path') {
+			throw new Error(existing.errorDetail ?? 'Unsafe model-profiles.json');
+		}
+		if (existing.status === 'error') {
+			throw new Error(existing.errorDetail ?? 'Failed to read existing model-profiles.json');
+		}
 
-	const previousProfile = existing.profiles[cleanKey] ? { ...existing.profiles[cleanKey] } : null;
-	if (
-		options?.expectedUpdatedAt !== undefined &&
-		(previousProfile?.updatedAt ?? null) !== options.expectedUpdatedAt
-	) {
+		const previousProfile = existing.profiles[cleanKey] ? { ...existing.profiles[cleanKey] } : null;
+		if (
+			options?.expectedUpdatedAt !== undefined &&
+			(previousProfile?.updatedAt ?? null) !== options.expectedUpdatedAt
+		) {
+			return {
+				ok: false,
+				action: 'update',
+				modelKey: cleanKey,
+				profile: previousProfile,
+				previousProfile,
+				updatedAt: previousProfile?.updatedAt ?? new Date().toISOString(),
+				error: 'Profile was modified by another edit',
+			};
+		}
+
+		let nowMs = Date.now();
+		const prevUpdatedAt = previousProfile?.updatedAt;
+		if (prevUpdatedAt) {
+			const prevMs = Date.parse(prevUpdatedAt);
+			if (Number.isFinite(prevMs) && nowMs <= prevMs) {
+				nowMs = prevMs + 1;
+			} else if (!Number.isFinite(prevMs) && new Date(nowMs).toISOString() === prevUpdatedAt) {
+				nowMs += 1;
+			}
+		}
+		const nowIso = new Date(nowMs).toISOString();
+		const nextProfile: CrewModelProfileConfig = options?.replace
+			? {
+					...validatedPatch,
+					updatedAt: nowIso,
+				}
+			: {
+					...(previousProfile ?? {}),
+					...validatedPatch,
+					updatedAt: nowIso,
+				};
+
+		const nextStore = {
+			schema: CREW_MODEL_PROFILES_SCHEMA,
+			updatedAt: nowIso,
+			profiles: {
+				...existing.profiles,
+				[cleanKey]: nextProfile,
+			},
+		};
+
+		writeJsonAtomicNoFollow(realConfigDir, targetPath, serializeModelProfilesStore(nextStore));
+
 		return {
-			ok: false,
+			ok: true,
 			action: 'update',
 			modelKey: cleanKey,
-			profile: previousProfile,
+			profile: nextProfile,
 			previousProfile,
-			updatedAt: previousProfile?.updatedAt ?? new Date().toISOString(),
-			error: 'Profile was modified by another edit',
+			updatedAt: nowIso,
 		};
-	}
-
-	let nowMs = Date.now();
-	const prevUpdatedAt = previousProfile?.updatedAt;
-	if (prevUpdatedAt) {
-		const prevMs = Date.parse(prevUpdatedAt);
-		if (Number.isFinite(prevMs) && nowMs <= prevMs) {
-			nowMs = prevMs + 1;
-		} else if (!Number.isFinite(prevMs) && new Date(nowMs).toISOString() === prevUpdatedAt) {
-			nowMs += 1;
-		}
-	}
-	const nowIso = new Date(nowMs).toISOString();
-	const nextProfile: CrewModelProfileConfig = options?.replace
-		? {
-				...validatedPatch,
-				updatedAt: nowIso,
-			}
-		: {
-				...(previousProfile ?? {}),
-				...validatedPatch,
-				updatedAt: nowIso,
-			};
-
-	const nextStore = {
-		schema: CREW_MODEL_PROFILES_SCHEMA,
-		updatedAt: nowIso,
-		profiles: {
-			...existing.profiles,
-			[cleanKey]: nextProfile,
-		},
-	};
-
-	writeJsonAtomicNoFollow(realConfigDir, targetPath, serializeModelProfilesStore(nextStore));
-
-	return {
-		ok: true,
-		action: 'update',
-		modelKey: cleanKey,
-		profile: nextProfile,
-		previousProfile,
-		updatedAt: nowIso,
-	};
+	});
 }
 
 /**
@@ -2191,61 +2342,63 @@ export function resetUserModelProfile(
 	const cleanKey = normalizeModelKey(modelKey);
 	const { realConfigDir, targetPath } = assertSafeConfigDirForWrite(configDir);
 
-	const existing = readUserModelProfiles(realConfigDir);
-	if (existing.status === 'unsafe_path') {
-		throw new Error(existing.errorDetail ?? 'Unsafe model-profiles.json');
-	}
-	if (existing.status === 'error') {
-		throw new Error(existing.errorDetail ?? 'Failed to read existing model-profiles.json');
-	}
+	return withModelProfilesFileLock(realConfigDir, () => {
+		const existing = readUserModelProfiles(realConfigDir);
+		if (existing.status === 'unsafe_path') {
+			throw new Error(existing.errorDetail ?? 'Unsafe model-profiles.json');
+		}
+		if (existing.status === 'error') {
+			throw new Error(existing.errorDetail ?? 'Failed to read existing model-profiles.json');
+		}
 
-	const previousProfile = existing.profiles[cleanKey] ? { ...existing.profiles[cleanKey] } : null;
-	if (
-		options?.expectedUpdatedAt !== undefined &&
-		(previousProfile?.updatedAt ?? null) !== options.expectedUpdatedAt
-	) {
+		const previousProfile = existing.profiles[cleanKey] ? { ...existing.profiles[cleanKey] } : null;
+		if (
+			options?.expectedUpdatedAt !== undefined &&
+			(previousProfile?.updatedAt ?? null) !== options.expectedUpdatedAt
+		) {
+			return {
+				ok: false,
+				action: 'reset',
+				modelKey: cleanKey,
+				profile: previousProfile,
+				previousProfile,
+				removed: false,
+				updatedAt: previousProfile?.updatedAt ?? new Date().toISOString(),
+				error: 'Profile was modified by another edit',
+			};
+		}
+
+		const existed = previousProfile !== null;
+		const nextProfiles = { ...existing.profiles };
+		delete nextProfiles[cleanKey];
+
+		let nowMs = Date.now();
+		const prevUpdatedAt = previousProfile?.updatedAt;
+		if (prevUpdatedAt) {
+			const prevMs = Date.parse(prevUpdatedAt);
+			if (Number.isFinite(prevMs) && nowMs <= prevMs) {
+				nowMs = prevMs + 1;
+			} else if (!Number.isFinite(prevMs) && new Date(nowMs).toISOString() === prevUpdatedAt) {
+				nowMs += 1;
+			}
+		}
+		const nowIso = new Date(nowMs).toISOString();
+		const nextStore = {
+			schema: CREW_MODEL_PROFILES_SCHEMA,
+			updatedAt: nowIso,
+			profiles: nextProfiles,
+		};
+
+		writeJsonAtomicNoFollow(realConfigDir, targetPath, serializeModelProfilesStore(nextStore));
+
 		return {
-			ok: false,
+			ok: true,
 			action: 'reset',
 			modelKey: cleanKey,
-			profile: previousProfile,
+			profile: null,
 			previousProfile,
-			removed: false,
-			updatedAt: previousProfile?.updatedAt ?? new Date().toISOString(),
-			error: 'Profile was modified by another edit',
+			removed: existed,
+			updatedAt: nowIso,
 		};
-	}
-
-	const existed = previousProfile !== null;
-	const nextProfiles = { ...existing.profiles };
-	delete nextProfiles[cleanKey];
-
-	let nowMs = Date.now();
-	const prevUpdatedAt = previousProfile?.updatedAt;
-	if (prevUpdatedAt) {
-		const prevMs = Date.parse(prevUpdatedAt);
-		if (Number.isFinite(prevMs) && nowMs <= prevMs) {
-			nowMs = prevMs + 1;
-		} else if (!Number.isFinite(prevMs) && new Date(nowMs).toISOString() === prevUpdatedAt) {
-			nowMs += 1;
-		}
-	}
-	const nowIso = new Date(nowMs).toISOString();
-	const nextStore = {
-		schema: CREW_MODEL_PROFILES_SCHEMA,
-		updatedAt: nowIso,
-		profiles: nextProfiles,
-	};
-
-	writeJsonAtomicNoFollow(realConfigDir, targetPath, serializeModelProfilesStore(nextStore));
-
-	return {
-		ok: true,
-		action: 'reset',
-		modelKey: cleanKey,
-		profile: null,
-		previousProfile,
-		removed: existed,
-		updatedAt: nowIso,
-	};
+	});
 }

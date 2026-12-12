@@ -67,6 +67,9 @@ import type {
 	CrewSetupInstallOptions,
 } from '../../../shared/crew/types';
 import { getCrewService, onCrewServiceChanged, type CrewService } from '../../crew/crew-service';
+import type { SshRemoteConfig } from '../../../shared/types';
+import { getSshRemoteById } from '../../stores/getters';
+import { resolveRepoFilePathRemote } from '../../utils/remote-fs';
 
 const LOG_CONTEXT = '[Crew]';
 
@@ -87,6 +90,10 @@ export interface CrewHandlerDependencies {
 	safeSend: SafeSendFn;
 	/** Optional service getter override (defaults to process-wide `getCrewService`). */
 	getService?: () => CrewService | null;
+	/** Optional SSH remote lookup override for tests (defaults to `getSshRemoteById`). */
+	getSshRemoteById?: (id: string) => SshRemoteConfig | undefined;
+	/** Optional remote repo file path validator override for tests. */
+	resolveRepoFilePathRemote?: typeof resolveRepoFilePathRemote;
 }
 
 /** True only when `encoreFeatures.crew` is explicitly enabled. Read live per call. */
@@ -392,7 +399,29 @@ export function registerCrewHandlers(deps: CrewHandlerDependencies): () => void 
 	registerGated(
 		CREW_IPC_CHANNELS.validateRepoFilePath,
 		'validateRepoFilePath',
-		(req: CrewValidateRepoFilePathRequest) => requireService().validateRepoFilePath(req)
+		async (req: CrewValidateRepoFilePathRequest) => {
+			const service = requireService();
+			const sshRemoteId =
+				typeof req?.sshRemoteId === 'string' && req.sshRemoteId.trim().length > 0
+					? req.sshRemoteId.trim()
+					: null;
+			if (!sshRemoteId) {
+				return service.validateRepoFilePath(req);
+			}
+			service.assertCrewEnabled();
+			const lookupRemote = deps.getSshRemoteById ?? getSshRemoteById;
+			const sshRemote = lookupRemote(sshRemoteId);
+			if (!sshRemote) {
+				return {
+					ok: false,
+					relPath: typeof req?.relPath === 'string' ? req.relPath : '',
+					reason: 'io_error' as const,
+					detail: `Unknown SSH remote "${sshRemoteId}"`,
+				};
+			}
+			const validateRemote = deps.resolveRepoFilePathRemote ?? resolveRepoFilePathRemote;
+			return validateRemote(req.repoRoot, req.relPath, sshRemote);
+		}
 	);
 	registerGated(
 		CREW_IPC_CHANNELS.analyticsQuadrant,

@@ -1099,4 +1099,127 @@ describe('FederationCrewMirror (Floor #7 P0)', () => {
 		expect(unsup2?.connectionState).toBe('unsupported');
 		expect(onChange).toHaveBeenCalledTimes(3);
 	});
+
+	it('preserves >80-char task IDs without graph collisions and uses full >64-char peerId as snapshot key', async () => {
+		const longPeerId = `ssh-remote-${'a'.repeat(55)}-suffix`;
+		expect(longPeerId.length).toBeGreaterThan(64);
+
+		const shared63Prefix = 'x'.repeat(63);
+		const taskIdA = `1234567890abcdef:${shared63Prefix}-alpha`;
+		const taskIdB = `1234567890abcdef:${shared63Prefix}-beta`;
+		expect(taskIdA.length).toBeGreaterThan(80);
+		expect(taskIdB.length).toBeGreaterThan(80);
+
+		const snapshotPayload = {
+			tasks: [
+				{
+					taskId: taskIdA,
+					workspaceHash: 'ws-1',
+					workspaceLabel: 'repo-1',
+					title: 'Task Alpha',
+					status: 'running',
+					progressPct: 40,
+					engagedPersonaIds: ['neckbeard'],
+					hiredPersonaIds: ['neckbeard'],
+				},
+				{
+					taskId: taskIdB,
+					workspaceHash: 'ws-1',
+					workspaceLabel: 'repo-1',
+					title: 'Task Beta',
+					status: 'running',
+					progressPct: 75,
+					engagedPersonaIds: ['hipster'],
+					hiredPersonaIds: ['hipster'],
+				},
+			],
+			graphsByTaskId: {
+				[taskIdA]: {
+					taskId: taskIdA,
+					revision: 1,
+					overallProgressPct: 40,
+					activePhaseLabel: 'Alpha Phase',
+					nodes: [
+						{
+							id: 'worker-alpha',
+							personaId: 'neckbeard',
+							displayName: 'Alpha',
+							role: 'build',
+							kind: 'worker',
+							status: 'working',
+						},
+					],
+					edges: [],
+					segments: [],
+					sequenceSteps: [],
+					overflowClusters: [],
+				},
+				[taskIdB]: {
+					taskId: taskIdB,
+					revision: 2,
+					overallProgressPct: 75,
+					activePhaseLabel: 'Beta Phase',
+					nodes: [
+						{
+							id: 'worker-beta',
+							personaId: 'hipster',
+							displayName: 'Beta',
+							role: 'ux',
+							kind: 'worker',
+							status: 'working',
+						},
+					],
+					edges: [],
+					segments: [],
+					sequenceSteps: [],
+					overflowClusters: [],
+				},
+			},
+		};
+
+		const peerSource: FederationPeerClientSource = {
+			peerId: longPeerId,
+			hostLabel: `Host Label ${'L'.repeat(70)}`,
+			connection: 'connected',
+			client: {
+				crewMirror: {
+					getSnapshot: vi.fn(async () => ({
+						ok: true as const,
+						value: { supported: true, snapshot: snapshotPayload },
+					})),
+				},
+			} as unknown as MaestroClient,
+		};
+
+		const mirror = new FederationCrewMirror({
+			getPeerClients: () => [peerSource],
+			now: () => 1_700_000_000_000,
+		});
+
+		const polled = await mirror.pollPeer(peerSource);
+		expect(polled).not.toBeNull();
+		expect(polled?.peerId).toBe(longPeerId);
+		expect(polled?.hostLabel.length).toBeLessThanOrEqual(64);
+
+		// Snapshot lookup and peer list MUST use the full peerId without duplicate truncated entries
+		const peers = mirror.listPeers();
+		expect(peers).toHaveLength(1);
+		expect(peers[0].peerId).toBe(longPeerId);
+		const fetched = mirror.getPeerSnapshot(longPeerId);
+		expect(fetched).not.toBeNull();
+		expect(fetched?.tasks).toHaveLength(2);
+
+		const namespacedA = `peer:${longPeerId}:${taskIdA}`;
+		const namespacedB = `peer:${longPeerId}:${taskIdB}`;
+		expect(fetched?.tasks.map((t) => t.taskId).sort()).toEqual([namespacedA, namespacedB].sort());
+		expect(Object.keys(fetched?.graphsByTaskId ?? {}).sort()).toEqual(
+			[namespacedA, namespacedB].sort()
+		);
+		expect(fetched?.graphsByTaskId[namespacedA]?.activePhaseLabel).toBe('Alpha Phase');
+		expect(fetched?.graphsByTaskId[namespacedB]?.activePhaseLabel).toBe('Beta Phase');
+
+		// Removal with full peerId cleans up cleanly
+		mirror.handlePeerRemoved(longPeerId);
+		expect(mirror.getPeerSnapshot(longPeerId)).toBeNull();
+	});
 });

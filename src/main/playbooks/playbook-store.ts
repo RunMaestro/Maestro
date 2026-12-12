@@ -544,13 +544,13 @@ export function readPlaybooksForSession(userDataDir: string, sessionId: string):
 const sessionWriteQueues = new Map<string, Promise<void>>();
 
 function sessionQueueKey(userDataDir: string, sessionId: string): string {
-	let canonicalDir = path.resolve(userDataDir);
+	let canonicalFilePath = path.join(path.resolve(userDataDir), 'playbooks', `${sessionId}.json`);
 	try {
-		canonicalDir = realpathThroughAncestor(canonicalDir);
+		canonicalFilePath = realpathThroughAncestor(canonicalFilePath);
 	} catch {
 		// Fall back to resolved path when realpath is unavailable in unit-test mocks.
 	}
-	return `${foldPathCase(canonicalDir)}::${sessionId}`;
+	return foldPathCase(canonicalFilePath);
 }
 
 /**

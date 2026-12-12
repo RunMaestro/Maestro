@@ -209,6 +209,21 @@ describe('redactSecrets - options', () => {
 		expect(redactSecrets('visit https://example.com:8443?email=dev@example.com').redacted).toBe(
 			false
 		);
+		// RFC 3986 permits apostrophe in URI userinfo; passwords containing `'` are scrubbed
+		expect(redactSecrets("connect https://demo:o'brienSecret@example.invalid/docs done").text).toBe(
+			'connect https://[REDACTED_SECRET]@example.invalid/docs done'
+		);
+		expect(
+			redactSecrets(`connect "postgres://svc:pa'ss'word@db.internal:5432/prod" done`).text
+		).toBe('connect "postgres://[REDACTED_SECRET]@db.internal:5432/prod" done');
+		// Single-quoted URL without credentials still terminates at closing quote without eating later '@'
+		expect(redactSecrets("url='https://example.com:8443',email='dev@example.com'").redacted).toBe(
+			false
+		);
+		// Single-quoted URL WITH credentials still redacts credentials cleanly
+		expect(redactSecrets("url='https://demo:secretPass@example.invalid/docs'").text).toBe(
+			"url='https://[REDACTED_SECRET]@example.invalid/docs'"
+		);
 	});
 });
 

@@ -1407,10 +1407,14 @@ function parseCrewPersonaPackPersona(
 		);
 		return null;
 	}
-	const rawId = typeof raw.id === 'string' ? raw.id.trim().toLowerCase() : '';
+	if (typeof raw.id !== 'string') {
+		errors.push(`[${pluginId}] crew persona pack "${packLocalId}" persona id must be a string`);
+		return null;
+	}
+	const rawId = raw.id.trim().toLowerCase();
 	if (!CREW_PERSONA_SLUG_PATTERN.test(rawId)) {
 		errors.push(
-			`[${pluginId}] crew persona pack "${packLocalId}" persona id "${String(raw.id)}" is invalid`
+			`[${pluginId}] crew persona pack "${packLocalId}" persona id "${raw.id}" is invalid`
 		);
 		return null;
 	}
@@ -1611,9 +1615,16 @@ function collectCrewPersonaPacks(
 			`[${pluginId}] crewPersonaPacks exceeds ${CREW_PERSONA_PACK_LIMITS.maxPacksPerPlugin} packs per plugin`
 		);
 	}
+	const seenPackIds = new Set(out.map((pack) => pack.id));
 	for (const raw of rawPacks.slice(0, CREW_PERSONA_PACK_LIMITS.maxPacksPerPlugin)) {
 		const pack = parseCrewPersonaPack(pluginId, raw, errors);
-		if (pack) out.push(pack);
+		if (!pack) continue;
+		if (seenPackIds.has(pack.id)) {
+			errors.push(`[${pluginId}] duplicate crew persona pack id "${pack.id}" ignored`);
+			continue;
+		}
+		seenPackIds.add(pack.id);
+		out.push(pack);
 	}
 }
 

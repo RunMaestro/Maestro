@@ -42,7 +42,12 @@ import type { Theme } from '../../types';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { SkeletonBox } from '../ui/SkeletonBox';
 import { useEventListener } from '../../hooks/utils/useEventListener';
-import { useCrewStore, type CrewModelEfficacyDrawerState } from '../../stores/crewStore';
+import {
+	buildModelEfficacyFilterKey,
+	getModelEfficacyReportFilterKey,
+	useCrewStore,
+	type CrewModelEfficacyDrawerState,
+} from '../../stores/crewStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { AA_CONTRAST, readableTextOn, transparentize } from '../../../shared/colorContrast';
@@ -253,6 +258,7 @@ export function CrewModelEfficacyView({
 	renderSubView,
 }: CrewModelEfficacyViewProps) {
 	const storeReport = useCrewStore((s) => s.modelEfficacy);
+	const storeFilterKey = useCrewStore((s) => s.modelEfficacyFilterKey);
 	const loading = useCrewStore((s) => s.modelEfficacyLoading);
 	const error = useCrewStore((s) => s.modelEfficacyError);
 	const lens = useCrewStore((s) => s.modelEfficacyLens);
@@ -304,15 +310,37 @@ export function CrewModelEfficacyView({
 	}));
 	const lastSeenReportRef = useRef<CrewModelEfficacyReport | null>(storeReport);
 
+	const activeFilterKey = buildModelEfficacyFilterKey({
+		horizon,
+		lens,
+		groupVersions,
+		workspaceScope,
+		workspaceHash,
+	});
+	const reportRecordedFilterKey = getModelEfficacyReportFilterKey(storeReport);
+	const reportMatchesActiveFilters = Boolean(
+		storeReport &&
+		storeReport.horizon === horizon &&
+		storeReport.lens === lens &&
+		storeReport.groupVersions === groupVersions &&
+		(reportRecordedFilterKey !== null
+			? reportRecordedFilterKey === activeFilterKey
+			: storeFilterKey === null || storeFilterKey === activeFilterKey)
+	);
+	const hasMismatchedReport = Boolean(storeReport && !reportMatchesActiveFilters);
+
 	const workspaceChanged = scopeTracker.identity !== workspaceIdentity;
 	const activeStaleReport = workspaceChanged ? lastSeenReportRef.current : scopeTracker.staleReport;
-	// Never display local model telemetry under a hosted Federation peer context.
-	const report = isViewingHostedPeer
-		? null
-		: storeReport && activeStaleReport && storeReport === activeStaleReport
+	// Never display local model telemetry under a hosted Federation peer context, and never
+	// present a report fetched for a different filter signature under newly selected filters.
+	const report =
+		isViewingHostedPeer || !reportMatchesActiveFilters
 			? null
-			: storeReport;
-	const drawer = isViewingHostedPeer || workspaceChanged ? null : storeDrawer;
+			: storeReport && activeStaleReport && storeReport === activeStaleReport
+				? null
+				: storeReport;
+	const drawer =
+		isViewingHostedPeer || workspaceChanged || hasMismatchedReport ? null : storeDrawer;
 
 	useEffect(() => {
 		if (scopeTracker.identity !== workspaceIdentity) {
@@ -483,11 +511,14 @@ export function CrewModelEfficacyView({
 
 	const handleApplyPatch = useCallback(
 		async (rec: CrewModelTuningRecommendation) => {
-			if (isReadOnly) return;
+			if (isReadOnly || modelProfileSaving || !report) return;
 			const startGen = scopeGenRef.current;
+			const displayedRevision =
+				report.userProfiles?.[rec.modelId]?.updatedAt ?? rec.currentProfile?.updatedAt ?? null;
 			const receipt = await updateModelProfile({
 				modelKey: rec.modelId,
 				patch: rec.patch,
+				expectedUpdatedAt: displayedRevision,
 			});
 			if (receipt.ok) {
 				if (scopeGenRef.current === startGen) {
@@ -504,6 +535,9 @@ export function CrewModelEfficacyView({
 					message: `Applied tuning patch for ${rec.modelId} to model-profiles.json.`,
 				});
 			} else {
+				if (receipt.error && /modified by another edit/i.test(receipt.error)) {
+					void loadModelEfficacy();
+				}
 				notifyToast({
 					type: 'error',
 					title: 'Profile Update Failed',
@@ -511,7 +545,7 @@ export function CrewModelEfficacyView({
 				});
 			}
 		},
-		[isReadOnly, updateModelProfile]
+		[isReadOnly, loadModelEfficacy, modelProfileSaving, report, updateModelProfile]
 	);
 
 	const handleUndoLastPatch = useCallback(async () => {
@@ -774,8 +808,9 @@ export function CrewModelEfficacyView({
 					<button
 						type="button"
 						onClick={handleToggleTuning}
+						disabled={hasMismatchedReport}
 						aria-pressed={drawer?.kind === 'tuning'}
-						className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold motion-safe:transition-colors tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2"
+						className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold motion-safe:transition-colors tabular-nums disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2"
 						style={{
 							backgroundColor:
 								actionableTuningCount > 0 || drawer?.kind === 'tuning'
@@ -2156,8 +2191,11 @@ function HarnessProfileDiffDrawer({
 							...(userProfiles[rec.modelId] ?? {}),
 						};
 						const patchEntries = Object.entries(rec.patch);
+						const patchMatchesActive =
+							patchEntries.length > 0 &&
+							patchEntries.every(([key, value]) => activeProfile[key] === value);
 						const isJustApplied = lastApplied?.recId === rec.id;
-						const applyDisabled = isReadOnly || saving || !rec.hasDiff;
+						const applyDisabled = isReadOnly || saving || !rec.hasDiff || patchMatchesActive;
 
 						return (
 							<div

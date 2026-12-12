@@ -1070,4 +1070,100 @@ describe('CrewLiveSessionsPanel (Live Stage Active Sessions & Drill-Down)', () =
 		);
 		expect(screen.getByTestId('slot-workflow').textContent).toBe('TASK_B_WORKFLOW_CONTENT');
 	});
+
+	it('keys live session workspace hashes by current directory path so cwd changes stop matching old directory boards', async () => {
+		const { computeCrewWorkspaceHash, clearCrewWorkspaceHashCache } =
+			await import('../../../../renderer/utils/crewWorkspaceHash');
+		clearCrewWorkspaceHashCache();
+		const hashA = await computeCrewWorkspaceHash('/repos/project-a');
+		const hashB = await computeCrewWorkspaceHash('/repos/project-b');
+		expect(hashA).toBeTruthy();
+		expect(hashB).toBeTruthy();
+
+		const session = makeSession({
+			id: 'sess-cwd-switch',
+			name: 'Mutable CWD Agent',
+			cwd: '/repos/project-a',
+		});
+		const taskA: CrewTaskSession = {
+			taskId: `${hashA}:board-a`,
+			workspaceHash: hashA!,
+			workspaceLabel: 'project-a',
+			maestroSessionId: null,
+			maestroTabId: null,
+			flashmobSlug: 'board-a',
+			effortId: null,
+			provenance: 'flashmob_telemetry',
+			title: 'Directory A Board',
+			promptPreview: 'A',
+			status: 'running',
+			progressPct: 40,
+			engagedPersonaIds: ['neckbeard'],
+			hiredPersonaIds: ['neckbeard'],
+			tokensInput: 100,
+			tokensOutput: 100,
+			tokensCacheRead: 0,
+			tokensCacheWrite: 0,
+			costUsd: null,
+			vvProduced: 0,
+			startedAtMs: FIXED_NOW_MS - 10_000,
+			updatedAtMs: FIXED_NOW_MS,
+			endedAtMs: null,
+			boardAuditGates: {
+				disjointOwnership: 'pass',
+				verified1to4: 'pending',
+				idempotentBoard: 'pass',
+			},
+			gateLedgerBadge: null,
+		};
+		const taskB: CrewTaskSession = {
+			...taskA,
+			taskId: `${hashB}:board-b`,
+			workspaceHash: hashB!,
+			workspaceLabel: 'project-b',
+			flashmobSlug: 'board-b',
+			title: 'Directory B Board',
+		};
+
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		useCrewStore.setState({ selectedLiveSessionId: null });
+
+		const onSelectCrewTask = vi.fn();
+		const { rerender } = render(
+			<CrewLiveSessionsPanel
+				theme={mockTheme}
+				colorBlindMode={false}
+				paused={false}
+				linkedTasks={[taskA, taskB]}
+				onSelectCrewTask={onSelectCrewTask}
+			/>
+		);
+
+		const card = screen.getByTestId(`crew-live-session-card-${session.id}`);
+		fireEvent.click(card);
+		expect(onSelectCrewTask).toHaveBeenCalledWith(taskA.taskId);
+
+		// Return to overview and change the same session ID's cwd from project-a to project-b
+		onSelectCrewTask.mockClear();
+		act(() => {
+			useCrewStore.setState({ selectedLiveSessionId: null });
+			useSessionStore.setState({
+				sessions: [{ ...session, cwd: '/repos/project-b', projectRoot: '/repos/project-b' }],
+			});
+		});
+		rerender(
+			<CrewLiveSessionsPanel
+				theme={mockTheme}
+				colorBlindMode={false}
+				paused={false}
+				linkedTasks={[taskA, taskB]}
+				onSelectCrewTask={onSelectCrewTask}
+			/>
+		);
+
+		const updatedCard = screen.getByTestId(`crew-live-session-card-${session.id}`);
+		fireEvent.click(updatedCard);
+		expect(onSelectCrewTask).toHaveBeenCalledWith(taskB.taskId);
+		expect(onSelectCrewTask).not.toHaveBeenCalledWith(taskA.taskId);
+	});
 });

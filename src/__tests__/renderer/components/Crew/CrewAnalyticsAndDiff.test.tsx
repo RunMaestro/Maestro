@@ -871,4 +871,68 @@ describe('Phase 7 UI: GitDiffViewer Attribution, Quadrant, Chemistry & Trophy Ca
 			(window as unknown as { maestro?: unknown }).maestro = originalMaestro;
 		}
 	});
+
+	it('GitDiffViewer passes sshRemoteId to validateRepoFilePath when opening a remote SSH diff file', async () => {
+		const originalMaestro = (window as unknown as { maestro?: unknown }).maestro;
+		const validateRepoFilePath = vi.fn(async () => ({
+			ok: true,
+			resolvedPath: '/remote/repo/src/app.ts',
+		}));
+		const onOpenFile = vi.fn();
+		const onClose = vi.fn();
+
+		(window as unknown as { maestro?: unknown }).maestro = {
+			...(typeof originalMaestro === 'object' && originalMaestro ? originalMaestro : {}),
+			crew: {
+				validateRepoFilePath,
+				getDiffAttribution: vi.fn(async () => ({ byPath: {}, totalAttributedFiles: 0 })),
+			},
+		};
+
+		try {
+			useSettingsStore.setState({
+				encoreFeatures: {
+					...useSettingsStore.getState().encoreFeatures,
+					crew: true,
+				},
+			});
+
+			const sampleDiff = [
+				'diff --git a/src/app.ts b/src/app.ts',
+				'index 1111111..2222222 100644',
+				'--- a/src/app.ts',
+				'+++ b/src/app.ts',
+				'@@ -1,1 +1,2 @@',
+				' const a = 1;',
+				'+const b = 2;',
+			].join('\n');
+
+			render(
+				<LayerStackProvider>
+					<GitDiffViewer
+						diffText={sampleDiff}
+						cwd="/remote/repo"
+						pinnedSshRemoteId="ssh-host-1"
+						theme={mockTheme}
+						onClose={onClose}
+						onOpenFile={onOpenFile}
+					/>
+				</LayerStackProvider>
+			);
+
+			const openBtn = await screen.findByTitle('Open src/app.ts in a preview tab');
+			fireEvent.click(openBtn);
+
+			await waitFor(() => {
+				expect(validateRepoFilePath).toHaveBeenCalledWith({
+					repoRoot: '/remote/repo',
+					relPath: 'src/app.ts',
+					sshRemoteId: 'ssh-host-1',
+				});
+			});
+			expect(onOpenFile).toHaveBeenCalledWith('/remote/repo/src/app.ts', 'app.ts');
+		} finally {
+			(window as unknown as { maestro?: unknown }).maestro = originalMaestro;
+		}
+	});
 });

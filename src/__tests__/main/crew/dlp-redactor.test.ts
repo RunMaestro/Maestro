@@ -268,4 +268,28 @@ describe('Crew DLP redactor', () => {
 		expect(pathRes.text).not.toContain('My Secret Work');
 		expect(pathRes.text).toContain('[REDACTED_PATH]');
 	});
+
+	it('redacts full PEM private-key body when a regulated marking shares the BEGIN line, and redacts URI passwords containing apostrophes', () => {
+		const overlapping = [
+			'CUI//SP-PRVCY -----BEGIN RSA PRIVATE KEY-----',
+			'MIIEpAIBAAKCAQEAsecretBodyLineOne123456',
+			'MIIEpAIBAAKCAQEAsecretBodyLineTwo789012',
+			'-----END RSA PRIVATE KEY-----',
+			'Public trailing line stays visible',
+		].join('\n');
+		const res = redactCrewText(overlapping);
+		expect(res.redacted).toBe(true);
+		expect(res.text).not.toContain('CUI//SP-PRVCY');
+		expect(res.text).not.toContain('BEGIN RSA PRIVATE KEY');
+		expect(res.text).not.toContain('secretBodyLineOne');
+		expect(res.text).not.toContain('secretBodyLineTwo');
+		expect(res.text).not.toContain('END RSA PRIVATE KEY');
+		expect(res.text).toContain('[REDACTED_REGULATED]');
+		expect(res.text).toContain('Public trailing line stays visible');
+
+		const uriRes = redactCrewText("db https://demo:pa'ssword99@example.invalid/docs ok");
+		expect(uriRes.redacted).toBe(true);
+		expect(uriRes.text).not.toContain("pa'ssword99");
+		expect(uriRes.text).toContain('https://[REDACTED_SECRET]@example.invalid/docs');
+	});
 });

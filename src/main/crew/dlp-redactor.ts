@@ -236,18 +236,70 @@ export function redactCrewText(input: string, options: CrewDlpTextOptions = {}):
 		preserveNewlines: true,
 	});
 
-	// 2. Regulated enclave markings (CUI//, PHI:, ITAR - EdgeLord Floor #12): redact the complete
-	//    marked line BEFORE flattening line breaks so prefixes on the marked line do not survive
-	//    and adjacent unmarked lines are preserved.
-	if (REGULATED_LINE_RE.test(out)) {
-		const lines = out.split('\n');
-		for (let i = 0; i < lines.length; i += 1) {
-			if (REGULATED_LINE_RE.test(lines[i])) {
-				lines[i] = CREW_DLP_PLACEHOLDERS.regulated;
-				redactionCount += 1;
+	// 2. Compute multiline PEM/PGP private-key block spans AND regulated-line spans (`CUI//`,
+	//    `PHI:`, `ITAR`) against the SAME pre-redacted text before replacing either. If a regulated
+	//    marking and a PEM/PGP `BEGIN` or `END` line overlap, merging their spans guarantees that
+	//    neither the regulated line nor the private-key body survives.
+	const spanRedactions: Array<{ start: number; end: number; regulated: boolean }> = [];
+	const privateKeyBlockPatterns = [
+		/-----BEGIN (?:[A-Z0-9]{1,16} ){0,4}PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9]{1,16} ){0,4}PRIVATE KEY-----|$)/g,
+		/-----BEGIN PGP PRIVATE KEY BLOCK-----[\s\S]*?(?:-----END PGP PRIVATE KEY BLOCK-----|$)/g,
+	];
+	for (const pattern of privateKeyBlockPatterns) {
+		pattern.lastIndex = 0;
+		let match: RegExpExecArray | null;
+		while ((match = pattern.exec(out)) !== null) {
+			spanRedactions.push({
+				start: match.index,
+				end: match.index + match[0].length,
+				regulated: false,
+			});
+			if (match[0].length === 0) {
+				pattern.lastIndex += 1;
 			}
 		}
-		out = lines.join('\n');
+	}
+
+	if (REGULATED_LINE_RE.test(out)) {
+		let lineStart = 0;
+		while (lineStart <= out.length) {
+			const nlIdx = out.indexOf('\n', lineStart);
+			const lineEnd = nlIdx === -1 ? out.length : nlIdx;
+			const line = out.slice(lineStart, lineEnd);
+			if (REGULATED_LINE_RE.test(line)) {
+				spanRedactions.push({
+					start: lineStart,
+					end: lineEnd,
+					regulated: true,
+				});
+			}
+			if (nlIdx === -1) break;
+			lineStart = nlIdx + 1;
+		}
+	}
+
+	if (spanRedactions.length > 0) {
+		spanRedactions.sort((a, b) => a.start - b.start || b.end - a.end);
+		const merged: Array<{ start: number; end: number; regulated: boolean }> = [];
+		for (const span of spanRedactions) {
+			const prev = merged[merged.length - 1];
+			if (prev && span.start <= prev.end) {
+				prev.end = Math.max(prev.end, span.end);
+				prev.regulated = prev.regulated || span.regulated;
+			} else {
+				merged.push({ ...span });
+			}
+		}
+		let rebuilt = '';
+		let cursor = 0;
+		for (const span of merged) {
+			rebuilt += out.slice(cursor, span.start);
+			rebuilt += span.regulated ? CREW_DLP_PLACEHOLDERS.regulated : '[REDACTED_SECRET]';
+			cursor = span.end;
+			redactionCount += 1;
+		}
+		rebuilt += out.slice(cursor);
+		out = rebuilt;
 	}
 
 	// 3. Delegate core cloud keys, GitHub/Anthropic/OpenAI keys, Bearer tokens, PEM blocks, JWTs,

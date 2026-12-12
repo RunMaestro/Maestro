@@ -51,10 +51,7 @@ import { useTabStore } from '../../stores/tabStore';
 import { useThoughtStreamStore } from '../../stores/thoughtStreamStore';
 import { useComposerInputStore } from '../../stores/composerInputStore';
 import { notifyToast } from '../../stores/notificationStore';
-import {
-	computeCrewWorkspaceHash,
-	getCachedCrewWorkspaceHash,
-} from '../../utils/crewWorkspaceHash';
+import { useResolvedCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
 import { CrewProgressBar, diagnoseTaskFaults } from './CrewProgressBar';
 import { CrewLiveSessionsPanel, type CrewSessionSubTab } from './CrewLiveSessionsPanel';
 import { CrewSessionRosterTab } from './CrewSessionRosterTab';
@@ -156,38 +153,10 @@ export function CrewStageView({
 	}, [hasLocalSessions, selectedLiveSessionId, liveSessions]);
 	const isDrilledIntoSession = Boolean(drilledSession);
 
-	const [drilledSessionWsHash, setDrilledSessionWsHash] = useState<string | undefined>(() =>
-		drilledSession
-			? getCachedCrewWorkspaceHash(drilledSession.cwd || drilledSession.projectRoot)
-			: undefined
-	);
-
-	useEffect(() => {
-		if (!drilledSession) {
-			setDrilledSessionWsHash(undefined);
-			return;
-		}
-		const wsPath = drilledSession.cwd || drilledSession.projectRoot;
-		if (!wsPath) {
-			setDrilledSessionWsHash(undefined);
-			return;
-		}
-		const cached = getCachedCrewWorkspaceHash(wsPath);
-		if (cached) {
-			setDrilledSessionWsHash(cached);
-			return;
-		}
-		setDrilledSessionWsHash(undefined);
-		let cancelled = false;
-		void computeCrewWorkspaceHash(wsPath).then((hash) => {
-			if (!cancelled) {
-				setDrilledSessionWsHash(hash);
-			}
-		});
-		return () => {
-			cancelled = true;
-		};
-	}, [drilledSession]);
+	const { hash: drilledSessionWsHash } = useResolvedCrewWorkspaceHash({
+		path: drilledSession ? drilledSession.cwd || drilledSession.projectRoot || null : null,
+		enabled: Boolean(drilledSession),
+	});
 
 	const [topStageTab, setTopStageTab] = useState<CrewTopStageTab>(() =>
 		hasLocalSessions ? 'sessions' : 'workflow'
@@ -247,9 +216,7 @@ export function CrewStageView({
 
 	const effectiveTasks: CrewTaskSession[] = useMemo(() => {
 		if (!drilledSession) return allEffectiveTasks;
-		const resolvedHash =
-			drilledSessionWsHash ??
-			getCachedCrewWorkspaceHash(drilledSession.cwd || drilledSession.projectRoot);
+		const resolvedHash = drilledSessionWsHash;
 		return allEffectiveTasks.filter((t) => {
 			if (t.maestroSessionId) {
 				return t.maestroSessionId === drilledSession.id;

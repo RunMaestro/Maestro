@@ -177,13 +177,21 @@ function toCompactSlug(raw: string): string {
 		.replace(/[^a-z0-9_-]/g, '');
 }
 
+function trimEdgeHyphens(value: string): string {
+	let start = 0;
+	let end = value.length;
+	while (start < end && value.charCodeAt(start) === 45) start += 1;
+	while (end > start && value.charCodeAt(end - 1) === 45) end -= 1;
+	return start === 0 && end === value.length ? value : value.slice(start, end);
+}
+
 function toHyphenSlug(raw: string): string {
-	return raw
+	const slug = raw
 		.trim()
 		.toLowerCase()
 		.replace(/\s+/g, '-')
-		.replace(/[^a-z0-9_-]/g, '')
-		.replace(/^-+|-+$/g, '');
+		.replace(/[^a-z0-9_-]/g, '');
+	return trimEdgeHyphens(slug);
 }
 
 /**

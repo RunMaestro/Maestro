@@ -44,7 +44,10 @@ import { NarrativeParseError } from './NarrativeParseError';
 import { CrewStandupCard } from '../Crew/CrewStandupCard';
 import { useCrewStore } from '../../stores/crewStore';
 import { getModalActions } from '../../stores/modalStore';
-import { useSyncCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
+import {
+	useResolvedCrewWorkspaceHash,
+	useSyncCrewWorkspaceHash,
+} from '../../utils/crewWorkspaceHash';
 import {
 	looksLikeStructuredOutput,
 	STRUCTURED_OUTPUT_UNPARSED_MESSAGE,
@@ -105,7 +108,15 @@ export function RichOverview({
 	const crewEnabled = useSettingsStore((s) => s.encoreFeatures?.crew === true);
 	const crewWorkspaceScope = useCrewStore((s) => s.workspaceScope);
 	const crewSanitizedShareMode = useCrewStore((s) => s.sanitizedShareMode);
-	const crewWorkspaceHash = useSyncCrewWorkspaceHash({ enabled: crewEnabled });
+	const crewStoreWorkspaceHash = useSyncCrewWorkspaceHash({ enabled: crewEnabled });
+	const {
+		hash: activeSessionWorkspaceHash,
+		pending: activeSessionWorkspaceHashPending,
+		normalizedPath: activeSessionWorkspacePath,
+	} = useResolvedCrewWorkspaceHash({ enabled: crewEnabled });
+	const crewWorkspaceHash = activeSessionWorkspacePath
+		? activeSessionWorkspaceHash
+		: crewStoreWorkspaceHash;
 	const handleOpenCrewHq = useCallback((pushbackId?: string) => {
 		const crewState = useCrewStore.getState();
 		crewState.setActiveTab('stage');
@@ -336,6 +347,7 @@ export function RichOverview({
 					lookbackDays={lookbackDays}
 					workspaceScope={crewWorkspaceScope}
 					workspaceHash={crewWorkspaceHash}
+					workspaceHashPending={activeSessionWorkspaceHashPending}
 					sanitized={crewSanitizedShareMode}
 					onOpenCrewHq={handleOpenCrewHq}
 					sectionId={richSectionId('Crew Shift Handoff (Standup)')}

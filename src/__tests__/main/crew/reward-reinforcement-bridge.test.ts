@@ -387,4 +387,43 @@ module.exports = {
 		expect(lateExitReceipt.detail).toMatch(/unresolved/i);
 		expect(lateExitReceipt.detail).not.toMatch(/declined/i);
 	});
+
+	it('compiles the exact verified FD bytes via Module._compile and preserves relative require() resolution', async () => {
+		const reposDir = path.join(tempDir, 'repos');
+		const cfgDir = path.join(tempDir, 'cfg-rel');
+		fs.mkdirSync(cfgDir, { recursive: true });
+		const hooksDir = path.join(reposDir, 'Hipster', 'hooks');
+		fs.mkdirSync(hooksDir, { recursive: true });
+
+		fs.writeFileSync(
+			path.join(hooksDir, 'helper.js'),
+			`'use strict';
+module.exports = {
+  tagSummary(s) { return 'rel-helper:' + s; },
+};`,
+			'utf8'
+		);
+		fs.writeFileSync(
+			path.join(hooksDir, 'memory.js'),
+			`\uFEFF'use strict';
+const helper = require('./helper');
+module.exports = {
+  recordGrpoSignal(sig) { return { id: 'grpo-rel-1', summary: helper.tagSummary(sig.summary) }; },
+  addMemory(bucket, entry) { return { id: 'mem-rel-1', bucket, summary: helper.tagSummary(entry.summary) }; },
+};`,
+			'utf8'
+		);
+
+		const receipt = await dispatchAwardToCrewReinforcement({
+			personaId: 'hipster',
+			stamp: 'MVP',
+			note: 'Relative helper check',
+			reposDir,
+			configDirOverride: cfgDir,
+		});
+		expect(receipt.status).toBe('recorded');
+		expect(receipt.engine).toBe('hooks/memory.js');
+		expect(receipt.bucket).toBe('preferences');
+		expect(receipt.grpoDelta).toBe(1);
+	});
 });
