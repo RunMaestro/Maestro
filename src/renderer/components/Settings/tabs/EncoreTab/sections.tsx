@@ -16,6 +16,7 @@ import {
 	DataviewSection,
 	DirectorNotesSection,
 	MaestroRunSection,
+	OmpWorkbenchSection,
 	PianolaSection,
 	QuickChatSection,
 	SymphonyRegistrySection,
@@ -141,6 +142,17 @@ function Dataview({ theme }: SettingsSectionProps) {
 	return <DataviewSection theme={theme} />;
 }
 
+function OmpWorkbench({ theme }: SettingsSectionProps) {
+	const settings = useSettingsValues();
+	return (
+		<OmpWorkbenchSection
+			theme={theme}
+			ompWorkbenchSettings={settings.ompWorkbenchSettings}
+			setOmpWorkbenchSettings={settings.setOmpWorkbenchSettings}
+		/>
+	);
+}
+
 export interface EncoreSettingsSectionDef extends SettingsSectionDef {
 	/** The Encore Feature whose tile shows this section. */
 	flag: keyof EncoreFeatureFlags;
@@ -231,5 +243,20 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 			'encore-crew-chaos-drill',
 		],
 		CrewSettings
+	),
+	encoreSection(
+		'ompWorkbench',
+		[
+			'encore-omp-workbench',
+			'encore-omp-workbench-warm-rpc',
+			'encore-omp-workbench-auto-native',
+			'encore-omp-workbench-lean-wrapper',
+			'encore-omp-workbench-power-status',
+			'encore-omp-workbench-editable-todos',
+			'encore-omp-workbench-delete-guards',
+			'encore-omp-workbench-large-transcripts',
+			'encore-omp-workbench-composer-vim',
+		],
+		OmpWorkbench
 	),
 ];

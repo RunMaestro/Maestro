@@ -219,6 +219,8 @@ export interface ProcessConfig {
 	sessionAdditionalDirectories?: AdditionalDirectory[];
 	nativeRpcProtocol?: 'pi-rpc' | 'omp-rpc';
 	nativeRpcArgs?: string[];
+	/** Keep a warm persistent `omp --mode rpc-ui` process per tab across turns (OMP Workbench plugin). */
+	ompWorkbenchWarmRpc?: boolean;
 	effort?: string;
 	/** An app-server turn on an SSH remote: the launch the spawn handler built
 	 *  beside the exec wrapper, set only when the turn wants app-server. The

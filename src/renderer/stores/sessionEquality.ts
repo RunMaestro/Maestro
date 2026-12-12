@@ -63,6 +63,10 @@ export function sidebarSessionEquality(a: Session[], b: Session[]): boolean {
 		if (
 			x.id !== y.id ||
 			x.name !== y.name ||
+			x.sessionKind !== y.sessionKind ||
+			x.archivedAt !== y.archivedAt ||
+			x.cwd !== y.cwd ||
+			x.projectRoot !== y.projectRoot ||
 			x.state !== y.state ||
 			x.toolType !== y.toolType ||
 			x.bookmarked !== y.bookmarked ||
@@ -199,6 +203,7 @@ function aiTabChromeEqual(a: AITab, b: AITab): boolean {
 		a.customModel === b.customModel &&
 		a.customEffort === b.customEffort &&
 		!!a.pendingMergedContext === !!b.pendingMergedContext &&
+		a.pendingProviderHandoff?.toProvider === b.pendingProviderHandoff?.toProvider &&
 		a.agentError?.timestamp === b.agentError?.timestamp &&
 		a.agentError?.message === b.agentError?.message
 	);
@@ -226,6 +231,8 @@ export function activeSessionChromeEquality(a: Session | null, b: Session | null
 	if (
 		a.id !== b.id ||
 		a.name !== b.name ||
+		a.sessionKind !== b.sessionKind ||
+		a.archivedAt !== b.archivedAt ||
 		a.groupId !== b.groupId ||
 		a.toolType !== b.toolType ||
 		a.inputMode !== b.inputMode ||

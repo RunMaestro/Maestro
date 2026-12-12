@@ -2,10 +2,13 @@ import { useState, useEffect, useMemo, useRef, type ReactNode, type RefObject } 
 import { createPortal } from 'react-dom';
 import { isImeComposing } from '../../utils/ime';
 import {
+	Archive,
+	ArchiveRestore,
 	ArrowDown,
 	ArrowDownToLine,
 	ArrowUp,
 	ArrowUpFromLine,
+	ArrowUpRight,
 	ChevronRight,
 	Settings,
 	Copy,
@@ -47,6 +50,7 @@ import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { useAgentFederationStatus, useMoveBackTarget } from '../../hooks/federation/useAgentLift';
 import { canMoveToHost } from '../../utils/peerMirrorView';
 import { requestMoveBackFromHost, requestMoveToHost } from '../../services/agentLift';
+import { isArchivedConversation, isConversationSession } from '../../utils/studioThreads';
 
 interface SessionContextMenuProps {
 	x: number;
@@ -63,6 +67,10 @@ interface SessionContextMenuProps {
 	onToggleBookmark: () => void;
 	onMoveToGroup: (groupId: string) => void;
 	onDelete: () => void;
+	/** Studio thread actions: archive/restore/promote instead of agent deletion. */
+	onArchive?: () => void;
+	onRestore?: () => void;
+	onPromoteToAgent?: () => void;
 	onDismiss: () => void;
 	onCreatePR?: () => void;
 	onQuickCreateWorktree?: () => void;
@@ -221,6 +229,9 @@ export function SessionContextMenu({
 	onToggleBookmark,
 	onMoveToGroup,
 	onDelete,
+	onArchive,
+	onRestore,
+	onPromoteToAgent,
 	onDismiss,
 	onCreatePR,
 	onQuickCreateWorktree,
@@ -961,19 +972,90 @@ export function SessionContextMenu({
 				Copy Agent GUID to Clipboard
 			</button>
 
-			{!session.parentSessionId && !session.isPianola && (
-				<button
-					type="button"
-					onClick={() => {
-						onDelete();
-						onDismiss();
-					}}
-					className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
-					style={{ color: theme.colors.error }}
-				>
-					<Trash2 className="w-3.5 h-3.5" />
-					Remove Agent
-				</button>
+			{!session.parentSessionId && !session.isPianola && isConversationSession(session) ? (
+				<>
+					{onPromoteToAgent && (
+						<button
+							type="button"
+							onClick={() => {
+								onPromoteToAgent();
+								onDismiss();
+							}}
+							className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
+							style={{ color: theme.colors.textMain }}
+						>
+							<ArrowUpRight className="w-3.5 h-3.5" />
+							Promote to Agent
+						</button>
+					)}
+					{isArchivedConversation(session) ? (
+						<>
+							{onRestore && (
+								<button
+									type="button"
+									onClick={() => {
+										onRestore();
+										onDismiss();
+									}}
+									className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
+									style={{ color: theme.colors.accent }}
+								>
+									<ArchiveRestore className="w-3.5 h-3.5" />
+									Restore Thread
+								</button>
+							)}
+							<button
+								type="button"
+								onClick={() => {
+									onDelete();
+									onDismiss();
+								}}
+								className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
+								style={{ color: theme.colors.error }}
+							>
+								<Trash2 className="w-3.5 h-3.5" />
+								Delete Thread Permanently
+							</button>
+						</>
+					) : (
+						<button
+							type="button"
+							disabled={hasWorktreeChildren}
+							title={
+								hasWorktreeChildren
+									? 'Remove worktree children before archiving this thread'
+									: undefined
+							}
+							onClick={() => {
+								if (hasWorktreeChildren) return;
+								if (onArchive) onArchive();
+								else onDelete();
+								onDismiss();
+							}}
+							className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+							style={{ color: theme.colors.textMain }}
+						>
+							<Archive className="w-3.5 h-3.5" />
+							Archive Thread
+						</button>
+					)}
+				</>
+			) : (
+				!session.parentSessionId &&
+				!session.isPianola && (
+					<button
+						type="button"
+						onClick={() => {
+							onDelete();
+							onDismiss();
+						}}
+						className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
+						style={{ color: theme.colors.error }}
+					>
+						<Trash2 className="w-3.5 h-3.5" />
+						Remove Agent
+					</button>
+				)
 			)}
 		</div>
 	);

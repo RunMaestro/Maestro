@@ -29,6 +29,10 @@ export const SHORTCUT_ENCORE_FLAGS: Readonly<Record<string, keyof EncoreFeatureF
 	openCrewDossiers: 'crew',
 	toggleCrewFloating: 'crew',
 	recall: 'recall',
+	ompBackgroundJobs: 'ompWorkbench',
+	ompStackSwitcher: 'ompWorkbench',
+	ompSessionTree: 'ompWorkbench',
+	newScratchpadThread: 'ompWorkbench',
 };
 
 type EncoreFlagsInput = Partial<EncoreFeatureFlags> | null | undefined;

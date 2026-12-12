@@ -200,6 +200,23 @@ describe('keepHostTabLogs', () => {
 		expect(keep([], [card('running')], [card('running')])).toEqual([]);
 	});
 
+	it('allows initial transcript hydration for a bound external session with empty host logs', () => {
+		const hydrated = [row('ext-1', 100), row('ext-2', 200)];
+		const incoming = {
+			id: 'a',
+			aiTabs: [{ id: 't1', agentSessionId: 'agy-123', logs: hydrated }],
+		} as StoredSession;
+		const stored = {
+			id: 'a',
+			aiTabs: [{ id: 't1', agentSessionId: 'agy-123', logs: [] }],
+		} as StoredSession;
+		const baseline = {
+			id: 'a',
+			aiTabs: [{ id: 't1', agentSessionId: 'agy-123', logs: [] }],
+		} as StoredSession;
+		expect((keepHostTabLogs(incoming, stored, baseline) as any).aiTabs[0].logs).toEqual(hydrated);
+	});
+
 	it('keeps the host copy of a card this browser did not change', () => {
 		expect(
 			keep(

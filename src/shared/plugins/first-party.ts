@@ -48,7 +48,9 @@ export type FirstPartyEncoreFlag =
 	| 'dataview'
 	| 'promptLinks'
 	| 'crew'
-	| 'recall';
+	| 'recall'
+	| 'studio'
+	| 'ompWorkbench';
 
 /** A supervised background service a first-party plugin runs. */
 export interface FirstPartyBackgroundService {
@@ -1529,6 +1531,51 @@ export const PROMPT_LINKS_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	},
 };
 
+/** Studio restyles host-owned renderer surfaces and nothing else: it re-reads its
+ * own flag and touches no agent, file, process, or network surface. */
+export const STUDIO_FIRST_PARTY_PLUGIN_ID = 'com.maestro.studio';
+
+export const STUDIO_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
+	id: STUDIO_FIRST_PARTY_PLUGIN_ID,
+	name: 'Studio',
+	description:
+		'A calmer, conversation-first main window: a quiet Left Bar, a centered transcript, and a floating composer.',
+	firstParty: true,
+	category: 'ui',
+	permissions: [
+		{
+			capability: 'settings:read',
+			reason: 'Re-read the Studio Encore flag before restyling the main window.',
+		},
+	],
+	settingsNamespace: 'studio',
+	encoreFlag: 'studio',
+	releaseDate: '2026-11-07',
+	usage: {
+		overview: [
+			'Studio puts the conversation first. The transcript and the composer sit in one centered reading column, assistant replies read as plain text instead of cards, and your own messages sit in quiet bubbles on the right.',
+			'The chrome around it steps back: Left Bar rows are one calm line with their badges and actions shown on hover, the header and tab strip lose their colored pills, and the accent color is kept for the things you act on.',
+		],
+		access: [
+			{
+				label: 'Turn it on or off',
+				menu: 'the Studio tile in Settings > Plugins',
+			},
+		],
+		agentCommands: [
+			{ label: 'Turn Studio on', command: 'maestro-cli encore enable studio' },
+			{ label: 'Turn Studio off', command: 'maestro-cli encore disable studio' },
+		],
+		notes: [
+			'Studio changes how the main window looks, never what it does: every panel, shortcut, and setting works the same, and your theme still supplies every color.',
+			'Turning it off restores the classic look at once. Nothing is stored that needs cleaning up.',
+		],
+		docsSlug: 'studio',
+	},
+	// Presentation only: no service, no broker entry point, nothing to stop on disable.
+	backgroundServices: [],
+};
+
 /**
  * Maestro Crew first-party Encore plugin definition (`com.maestro.crew`).
  *
@@ -1813,6 +1860,67 @@ export const RECALL_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 	},
 };
 
+export const OMP_WORKBENCH_FIRST_PARTY_PLUGIN_ID = 'com.maestro.omp-workbench';
+
+export const OMP_WORKBENCH_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
+	id: OMP_WORKBENCH_FIRST_PARTY_PLUGIN_ID,
+	name: 'Native Workbench',
+	description:
+		'Experimental multi-harness power-user workbench: persistent warm RPC/ACP sessions (OMP, Pi, Antigravity, Grok, Qwen, Factory Droid), non-destructive Stop, live jobs drawer, recent session import & live sync, editable todos, scratchpads, delete safety, and >100 MB transcript streaming.',
+	firstParty: true,
+	category: 'agents',
+	permissions: [
+		{
+			capability: 'settings:read',
+			reason: 'Read Native Workbench feature toggles and per-capability preferences.',
+		},
+		{
+			capability: 'sessions:read',
+			reason: 'Inspect active tabs, live todos, and shared working directories for delete safety.',
+		},
+		{
+			capability: 'transcripts:read',
+			reason:
+				'Stream and tail-index large (>100 MB) local transcripts and sync external CLI sessions.',
+		},
+	],
+	settingsNamespace: 'ompWorkbench',
+	encoreFlag: 'ompWorkbench',
+	releaseDate: '2026-12-08',
+	backgroundServices: [],
+	usage: {
+		overview: [
+			'Native Workbench upgrades multi-harness native RPC/ACP workflows inside Maestro (OMP, Pi, Antigravity, Grok, Qwen, Factory Droid; Claude Code remains on stock CLI/PTY) without adding a bolted-on overlay window. Each capability can be toggled individually in this tile Settings tab so you can test what works best before shipping it permanently.',
+			'When enabled, supported local tabs keep a warm persistent RPC/ACP process alive across turns (preserving runtime state, background jobs, and live slash commands), Stop sends a non-destructive abort/cancel, external CLI sessions can be imported and synced live from disk, the interactive wrapper skips bulky context/synopsis/tab-namer overhead, live todos become directly editable, working-directory deletion enforces strict host path safety, and transcripts over 100 MB stream instead of being skipped.',
+		],
+		access: [
+			{
+				label: 'Turn Native Workbench on or off',
+				menu: 'the Native Workbench tile in Settings > Plugins',
+			},
+			{
+				label: 'Open Background Jobs drawer',
+				shortcutId: 'ompBackgroundJobs',
+				commandPalette: 'Background Jobs & Workers',
+				menu: 'Main menu -> Background Jobs & Workers',
+			},
+			{
+				label: 'New Scratchpad Thread',
+				shortcutId: 'newScratchpadThread',
+				commandPalette: 'New Scratchpad Thread',
+			},
+		],
+		agentCommands: [
+			{ label: 'Turn Native Workbench on', command: 'maestro-cli encore enable omp-workbench' },
+			{ label: 'Turn Native Workbench off', command: 'maestro-cli encore disable omp-workbench' },
+		],
+		notes: [
+			'Off by default. Turning Native Workbench off immediately restores stock Maestro behavior and closes warm idle RPC/ACP children.',
+			'Pairs best with Studio enabled so scratchpad threads, archive-not-delete, mobile Studio controls, and inline CLI switching work together.',
+		],
+	},
+};
+
 /**
  * Every first-party plugin definition, in marketplace display order (matches
  * the pre-lift BUILTIN_FEATURES tile order).
@@ -1836,6 +1944,8 @@ export const FIRST_PARTY_PLUGIN_DEFINITIONS: readonly FirstPartyPluginDefinition
 	PROMPT_LINKS_FIRST_PARTY_PLUGIN,
 	CREW_FIRST_PARTY_PLUGIN,
 	RECALL_FIRST_PARTY_PLUGIN,
+	STUDIO_FIRST_PARTY_PLUGIN,
+	OMP_WORKBENCH_FIRST_PARTY_PLUGIN,
 ];
 
 /**
@@ -1865,4 +1975,6 @@ export const FIRST_PARTY_PLUGINS: Readonly<
 	promptLinks: PROMPT_LINKS_FIRST_PARTY_PLUGIN,
 	crew: CREW_FIRST_PARTY_PLUGIN,
 	recall: RECALL_FIRST_PARTY_PLUGIN,
+	studio: STUDIO_FIRST_PARTY_PLUGIN,
+	ompWorkbench: OMP_WORKBENCH_FIRST_PARTY_PLUGIN,
 };

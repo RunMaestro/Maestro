@@ -1,0 +1,638 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+	Archive,
+	ArchiveRestore,
+	ArrowUpRight,
+	ChevronDown,
+	ChevronRight,
+	Folder,
+	MessageSquare,
+	Plus,
+	Trash2,
+	X,
+} from 'lucide-react';
+import { Spinner } from '../ui/Spinner';
+import type { Session, Theme } from '../../types';
+import { useStudioThreadsStore } from '../../stores/studioThreadsStore';
+import { getAgentDisplayName } from '../../../shared/agentMetadata';
+import { humanizeDuration } from '../../../shared/duration';
+import { hasUnreadVisibleTab } from '../../utils/tabHelpers';
+import { pickDirectory } from '../../services/pathPicker';
+import {
+	archiveConversation,
+	createQuickConversation,
+	promoteConversationToAgent,
+	unarchiveConversation,
+} from '../../services/studioProviderSwitch';
+import {
+	getSessionActivityTimestamp,
+	groupConversationsByProject,
+	projectFolderDisplayName,
+	type ProjectThreadGroup,
+} from '../../utils/studioThreads';
+import { sidebarNavKey } from '../../utils/sidebarRowOrder';
+import { useWindowContextOptional } from '../../contexts/WindowContext';
+import { isWebDesktop } from '../../utils/runtimeContext';
+import { isPhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
+import { requestPrefetchSession } from '../../services/webTranscriptCache';
+
+interface StudioProjectThreadsSectionProps {
+	theme: Theme;
+	conversations: Session[];
+	archivedConversations?: Session[];
+	activeSessionId: string;
+	activeGroupChatId: string | null;
+	showUnreadAgentsOnly?: boolean;
+	onSelectSession: (sessionId: string) => void;
+	onArchiveSession?: (sessionId: string) => void;
+	onDeleteArchivedSession?: (sessionId: string) => void;
+	onContextMenu?: (e: React.MouseEvent, session: Session) => void;
+	navIndexMap?: Map<string, number>;
+	sortedSessionIndexById?: Map<string, number>;
+	selectedSidebarIndex?: number;
+	activeFocus?: string;
+	sidebarExtraSelection?: { kind: string } | null;
+	getSessionJumpNumber?: (sessionId: string) => string | null;
+}
+
+function focusComposerTextarea() {
+	const textarea = document.querySelector<HTMLTextAreaElement>('[data-tour="input-area"] textarea');
+	textarea?.focus();
+}
+
+function shortCliLabel(toolType: string): string {
+	const name = getAgentDisplayName(toolType);
+	return name.replace(/ Code$/i, '').replace(/ CLI$/i, '');
+}
+
+function compactRelativeAge(timestamp: number): string {
+	return humanizeDuration(Math.max(0, Date.now() - timestamp), {
+		units: ['year', 'month', 'week', 'day', 'hour', 'minute'],
+		maxUnits: 1,
+		fallback: 'now',
+	});
+}
+
+/**
+ * Project-grouped single conversations in Studio's Left Bar (T3 Code style).
+ *
+ * Each project folder header carries a 1-click `+` button that opens a fresh
+ * thread in that folder with your default CLI and focuses the composer immediately.
+ * Long-lasting configured agents stay in their own sections below.
+ */
+export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSection({
+	theme,
+	conversations,
+	archivedConversations = [],
+	activeSessionId,
+	activeGroupChatId,
+	showUnreadAgentsOnly = false,
+	onSelectSession,
+	onArchiveSession,
+	onDeleteArchivedSession,
+	onContextMenu,
+	navIndexMap,
+	sortedSessionIndexById,
+	selectedSidebarIndex = -1,
+	activeFocus,
+	sidebarExtraSelection,
+	getSessionJumpNumber,
+}: StudioProjectThreadsSectionProps) {
+	const windowCtx = useWindowContextOptional();
+	const [showArchived, setShowArchived] = useState(false);
+	const hoverPrefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	useEffect(
+		() => () => {
+			if (hoverPrefetchTimerRef.current !== null) clearTimeout(hoverPrefetchTimerRef.current);
+		},
+		[]
+	);
+	const scheduleThreadPrefetch = useCallback((thread: Session, isActive: boolean) => {
+		if (isActive || !isWebDesktop() || isPhoneLayout()) return;
+		if (!thread.deferredContent?.tabIds.length) return;
+		if (hoverPrefetchTimerRef.current !== null) clearTimeout(hoverPrefetchTimerRef.current);
+		hoverPrefetchTimerRef.current = setTimeout(() => {
+			hoverPrefetchTimerRef.current = null;
+			requestPrefetchSession(thread.id);
+		}, 120);
+	}, []);
+	const cancelThreadPrefetch = useCallback(() => {
+		if (hoverPrefetchTimerRef.current !== null) {
+			clearTimeout(hoverPrefetchTimerRef.current);
+			hoverPrefetchTimerRef.current = null;
+		}
+	}, []);
+	const savedFolders = useStudioThreadsStore((s) => s.projectFolders);
+	const collapsedProjects = useStudioThreadsStore((s) => s.collapsedProjects);
+	const toggleProjectCollapsed = useStudioThreadsStore((s) => s.toggleProjectCollapsed);
+	const removeProjectFolder = useStudioThreadsStore((s) => s.removeProjectFolder);
+
+	const projectGroups = useMemo(
+		() => groupConversationsByProject(conversations, showUnreadAgentsOnly ? [] : savedFolders),
+		[conversations, showUnreadAgentsOnly, savedFolders]
+	);
+	const sortedArchivedThreads = useMemo(
+		() => [...archivedConversations].sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0)),
+		[archivedConversations]
+	);
+
+	const handleNewThreadInProject = useCallback(
+		(project: Pick<ProjectThreadGroup, 'path' | 'sshRemoteId' | 'key'>) => {
+			void createQuickConversation({
+				workingDir: project.path,
+				sshRemoteId: project.sshRemoteId,
+				groupKey: project.key,
+				onFocusComposer: focusComposerTextarea,
+				registerNewSession: windowCtx?.registerNewSession,
+				isOwnedHere: windowCtx ? (id) => !windowCtx.getSessionWindow(id) : undefined,
+			});
+		},
+		[windowCtx]
+	);
+
+	const handleAddProject = useCallback(async () => {
+		const picked = await pickDirectory({
+			title: 'Add Project Folder',
+			startPath: projectGroups[0]?.path,
+		});
+		if (picked) {
+			await createQuickConversation({
+				workingDir: picked,
+				onFocusComposer: focusComposerTextarea,
+				registerNewSession: windowCtx?.registerNewSession,
+				isOwnedHere: windowCtx ? (id) => !windowCtx.getSessionWindow(id) : undefined,
+			});
+		}
+	}, [projectGroups, windowCtx]);
+
+	if (projectGroups.length === 0 && sortedArchivedThreads.length === 0) return null;
+
+	return (
+		<div className="mb-2" data-studio-threads-section>
+			<div className="px-3 py-1 flex items-center justify-between gap-1 group">
+				<div
+					data-studio-section-heading
+					className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider flex-1 min-w-0"
+					style={{ color: theme.colors.textDim }}
+				>
+					<MessageSquare className="w-3 h-3 shrink-0" aria-hidden="true" />
+					<span>Threads</span>
+				</div>
+				{sortedArchivedThreads.length > 0 && (
+					<button
+						type="button"
+						data-studio-archived-toggle
+						data-studio-hover-btn
+						onClick={() => setShowArchived((v) => !v)}
+						title={
+							showArchived
+								? 'Hide archived threads'
+								: `Show ${sortedArchivedThreads.length} archived thread${sortedArchivedThreads.length === 1 ? '' : 's'}`
+						}
+						aria-label={
+							showArchived
+								? 'Hide archived threads'
+								: `Show ${sortedArchivedThreads.length} archived thread${sortedArchivedThreads.length === 1 ? '' : 's'}`
+						}
+						aria-pressed={showArchived}
+						className="px-1.5 py-0.5 rounded-full text-2xs font-medium flex items-center gap-1 transition-colors shrink-0"
+						style={{
+							backgroundColor: showArchived ? `${theme.colors.textDim}22` : 'transparent',
+							color: theme.colors.textDim,
+							border: `1px solid ${theme.colors.border}`,
+						}}
+					>
+						<Archive className="w-3 h-3 shrink-0" />
+						<span className="tabular-nums">{sortedArchivedThreads.length}</span>
+					</button>
+				)}
+				<button
+					type="button"
+					onClick={() => void handleAddProject()}
+					title="Add project folder"
+					aria-label="Add project folder"
+					data-section-action
+					data-studio-hover-btn
+					className="p-1 rounded transition-colors shrink-0"
+					style={{ color: theme.colors.textDim }}
+				>
+					<Plus className="w-3 h-3" />
+				</button>
+			</div>
+
+			<div className="flex flex-col gap-0.5">
+				{projectGroups.map((project) => {
+					const isCollapsed = !!collapsedProjects[project.key];
+					return (
+						<div key={project.key} data-studio-project={project.name} className="flex flex-col">
+							<div
+								data-studio-project-header
+								className="group/proj mx-2 px-1.5 py-0.5 rounded-md flex items-center gap-1 transition-colors"
+							>
+								<button
+									type="button"
+									aria-expanded={!isCollapsed}
+									onClick={() => toggleProjectCollapsed(project.key)}
+									title={project.path}
+									className="flex items-center gap-1.5 flex-1 min-w-0 py-0.5 px-0.5 text-left rounded"
+								>
+									<span
+										className="w-3.5 h-3.5 flex items-center justify-center shrink-0"
+										style={{ color: theme.colors.textDim }}
+									>
+										{isCollapsed ? (
+											<ChevronRight className="w-3 h-3" />
+										) : (
+											<ChevronDown className="w-3 h-3" />
+										)}
+									</span>
+									<Folder
+										className="w-3.5 h-3.5 shrink-0"
+										style={{ color: theme.colors.textDim }}
+									/>
+									<span
+										className="text-xs font-medium truncate flex-1"
+										style={{ color: theme.colors.textMain }}
+									>
+										{project.name}
+									</span>
+								</button>
+
+								{project.threads.length === 0 && project.saved && (
+									<button
+										type="button"
+										data-studio-hover-btn
+										onClick={() => removeProjectFolder(project.path)}
+										title={`Remove ${project.name} from projects`}
+										aria-label={`Remove ${project.name} from projects`}
+										className="p-0.5 rounded opacity-0 group-hover/proj:opacity-80 focus-visible:opacity-100 hover:!opacity-100 transition-opacity"
+										style={{ color: theme.colors.textDim }}
+									>
+										<X className="w-3 h-3" />
+									</button>
+								)}
+
+								{project.canCreateQuickThread && (
+									<button
+										type="button"
+										data-studio-project-new-thread={project.name}
+										data-studio-hover-btn
+										onClick={() => handleNewThreadInProject(project)}
+										title={`New thread in ${project.name}`}
+										aria-label={`New thread in ${project.name}`}
+										className="p-0.5 rounded opacity-55 group-hover/proj:opacity-100 focus-visible:opacity-100 transition-opacity shrink-0"
+										style={{ color: theme.colors.textMain }}
+									>
+										<Plus className="w-3.5 h-3.5" />
+									</button>
+								)}
+							</div>
+
+							{!isCollapsed && (
+								<div className="flex flex-col pl-3" data-studio-project-threads>
+									{project.threads.length === 0 && project.canCreateQuickThread ? (
+										<button
+											type="button"
+											data-studio-hover-btn
+											onClick={() => handleNewThreadInProject(project)}
+											className="mx-2 px-3 py-1 rounded text-left text-xs italic transition-colors"
+											style={{ color: theme.colors.textDim }}
+										>
+											Start a thread…
+										</button>
+									) : (
+										project.threads.map((thread) => {
+											const isActive =
+												activeSessionId === thread.id &&
+												!activeGroupChatId &&
+												sidebarExtraSelection?.kind !== 'starred';
+											const navKey = sidebarNavKey('flat', thread.id);
+											const globalIdx =
+												navIndexMap?.get(navKey) ?? sortedSessionIndexById?.get(thread.id) ?? -1;
+											const isKeyboardSelected =
+												activeFocus === 'sidebar' &&
+												!sidebarExtraSelection &&
+												globalIdx >= 0 &&
+												globalIdx === selectedSidebarIndex;
+											const jumpNumber = getSessionJumpNumber?.(thread.id) ?? null;
+											const isBusy =
+												thread.state === 'busy' || thread.aiTabs.some((t) => t.state === 'busy');
+											const hasUnread = !isActive && hasUnreadVisibleTab(thread.aiTabs);
+											const isError = thread.state === 'error' || !!thread.agentError;
+											const isWaiting = thread.state === 'waiting_input';
+											const lastActivity = getSessionActivityTimestamp(thread);
+
+											return (
+												<div
+													key={thread.id}
+													data-studio-thread={thread.id}
+													data-thread-active={isActive || undefined}
+													data-thread-keyboard-selected={isKeyboardSelected || undefined}
+													data-nav-key={globalIdx >= 0 ? `idx:${globalIdx}` : undefined}
+													onContextMenu={(e) => onContextMenu?.(e, thread)}
+													onMouseEnter={() => scheduleThreadPrefetch(thread, isActive)}
+													onMouseLeave={cancelThreadPrefetch}
+													className="group/thread relative mx-2 px-2 h-7 rounded-md flex items-center gap-2 transition-colors"
+													style={{ color: theme.colors.textMain }}
+												>
+													<button
+														type="button"
+														onClick={() => onSelectSession(thread.id)}
+														title={`${thread.name} - ${getAgentDisplayName(thread.toolType)}`}
+														className="flex items-center gap-2 flex-1 min-w-0 h-full text-left"
+													>
+														{/* Leading status slot aligned with Studio's status column */}
+														<span className="w-3.5 h-3.5 flex items-center justify-center shrink-0">
+															{isBusy ? (
+																<Spinner size={12} color={theme.colors.accent} decorative />
+															) : hasUnread ? (
+																<span
+																	className="w-2 h-2 rounded-full"
+																	style={{ backgroundColor: theme.colors.accent }}
+																/>
+															) : isError ? (
+																<span
+																	className="w-2 h-2 rounded-full"
+																	style={{ backgroundColor: theme.colors.error }}
+																/>
+															) : isWaiting ? (
+																<span
+																	className="w-2 h-2 rounded-full"
+																	style={{ backgroundColor: theme.colors.warning }}
+																/>
+															) : (
+																<MessageSquare
+																	className="w-3 h-3"
+																	data-studio-thread-icon
+																	aria-hidden="true"
+																/>
+															)}
+														</span>
+
+														<span className="studio-thread-title text-sm leading-none truncate flex-1 min-w-0">
+															{thread.name}
+														</span>
+
+														{jumpNumber && (
+															<span
+																className="text-2xs font-mono tabular-nums px-1 rounded shrink-0"
+																style={{
+																	color: theme.colors.textDim,
+																	backgroundColor: `${theme.colors.textMain}10`,
+																}}
+															>
+																{jumpNumber}
+															</span>
+														)}
+
+														{/* Resting right column: compact relative age */}
+														<span
+															data-studio-thread-time
+															className="text-xs-plus leading-none tabular-nums shrink-0 group-hover/thread:opacity-0 group-focus-within/thread:opacity-0 transition-opacity"
+															style={{ color: theme.colors.textDim }}
+														>
+															{compactRelativeAge(lastActivity)}
+														</span>
+													</button>
+
+													{/* Hover & focus-within trailing overlay: keeps title width stable and actions keyboard-reachable.
+													    Only the actual action buttons receive pointer events so the non-interactive CLI badge never blocks clicking the thread. */}
+													<span
+														data-studio-thread-actions
+														className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 pl-5 opacity-0 pointer-events-none group-hover/thread:opacity-100 group-focus-within/thread:opacity-100 transition-opacity"
+													>
+														<span
+															data-studio-thread-cli
+															className="text-2xs leading-none px-1.5 py-0.5 rounded pointer-events-none"
+															style={{
+																color: theme.colors.textDim,
+																backgroundColor: `${theme.colors.textMain}0f`,
+															}}
+														>
+															{shortCliLabel(thread.toolType)}
+														</span>
+														<button
+															type="button"
+															data-studio-thread-promote
+															onClick={() => promoteConversationToAgent(thread.id)}
+															title="Promote to long-lasting agent"
+															aria-label={`Promote ${thread.name} to agent`}
+															className="p-0.5 rounded transition-colors pointer-events-none group-hover/thread:pointer-events-auto group-focus-within/thread:pointer-events-auto"
+															style={{ color: theme.colors.textDim }}
+														>
+															<ArrowUpRight className="w-3 h-3" />
+														</button>
+														<button
+															type="button"
+															data-studio-thread-archive
+															onClick={() => {
+																if (onArchiveSession) onArchiveSession(thread.id);
+																else void archiveConversation(thread.id);
+															}}
+															title="Archive thread"
+															aria-label={`Archive thread ${thread.name}`}
+															className="p-0.5 rounded transition-colors pointer-events-none group-hover/thread:pointer-events-auto group-focus-within/thread:pointer-events-auto"
+															style={{ color: theme.colors.textDim }}
+														>
+															<Archive className="w-3 h-3" />
+														</button>
+													</span>
+												</div>
+											);
+										})
+									)}
+								</div>
+							)}
+						</div>
+					);
+				})}
+			</div>
+
+			{showArchived && sortedArchivedThreads.length > 0 && (
+				<ArchivedThreadsRows
+					theme={theme}
+					threads={sortedArchivedThreads}
+					activeSessionId={activeSessionId}
+					activeGroupChatId={activeGroupChatId}
+					sidebarExtraSelection={sidebarExtraSelection}
+					onSelectSession={onSelectSession}
+					onDeleteArchivedSession={onDeleteArchivedSession}
+					onContextMenu={onContextMenu}
+				/>
+			)}
+		</div>
+	);
+});
+
+interface ArchivedThreadsRowsProps {
+	theme: Theme;
+	threads: Session[];
+	activeSessionId: string;
+	activeGroupChatId: string | null;
+	sidebarExtraSelection?: { kind: string } | null;
+	onSelectSession: (sessionId: string) => void;
+	onDeleteArchivedSession?: (sessionId: string) => void;
+	onContextMenu?: (e: React.MouseEvent, session: Session) => void;
+}
+
+function ArchivedThreadsRows({
+	theme,
+	threads,
+	activeSessionId,
+	activeGroupChatId,
+	sidebarExtraSelection,
+	onSelectSession,
+	onDeleteArchivedSession,
+	onContextMenu,
+}: ArchivedThreadsRowsProps) {
+	return (
+		<div
+			className="mt-2 pt-1.5 border-t flex flex-col gap-0.5"
+			style={{ borderColor: theme.colors.border }}
+			data-studio-archived-threads
+		>
+			<div
+				className="px-3 py-0.5 flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider"
+				style={{ color: theme.colors.textDim }}
+			>
+				<Archive className="w-3 h-3 shrink-0 opacity-75" aria-hidden="true" />
+				<span>Archived ({threads.length})</span>
+			</div>
+			{threads.map((thread) => {
+				const isActive =
+					activeSessionId === thread.id &&
+					!activeGroupChatId &&
+					sidebarExtraSelection?.kind !== 'starred';
+				const projectLabel = projectFolderDisplayName(thread.projectRoot || thread.cwd || '');
+				return (
+					<div
+						key={thread.id}
+						data-studio-archived-thread={thread.id}
+						data-thread-active={isActive || undefined}
+						onContextMenu={(e) => onContextMenu?.(e, thread)}
+						className="group/thread relative mx-2 px-2 h-7 rounded-md flex items-center gap-2 transition-opacity opacity-70 hover:opacity-100 focus-within:opacity-100"
+						style={{ color: theme.colors.textMain }}
+					>
+						<button
+							type="button"
+							onClick={() => onSelectSession(thread.id)}
+							title={`${thread.name} (Archived) - ${projectLabel}`}
+							className="flex items-center gap-2 flex-1 min-w-0 h-full text-left"
+						>
+							<span
+								className="w-3.5 h-3.5 flex items-center justify-center shrink-0"
+								style={{ color: theme.colors.textDim }}
+							>
+								<Archive className="w-3 h-3" aria-hidden="true" />
+							</span>
+							<span className="studio-thread-title text-sm leading-none truncate flex-1 min-w-0">
+								{thread.name}
+							</span>
+							<span
+								className="text-2xs leading-none truncate max-w-[5.5rem] shrink-0 group-hover/thread:opacity-0 group-focus-within/thread:opacity-0 transition-opacity"
+								style={{ color: theme.colors.textDim }}
+							>
+								{projectLabel}
+							</span>
+						</button>
+
+						<span
+							data-studio-thread-actions
+							className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 pl-2 opacity-0 pointer-events-none group-hover/thread:opacity-100 group-hover/thread:pointer-events-auto group-focus-within/thread:opacity-100 group-focus-within/thread:pointer-events-auto transition-opacity"
+						>
+							<button
+								type="button"
+								data-studio-thread-restore
+								onClick={() => void unarchiveConversation(thread.id)}
+								title="Restore thread"
+								aria-label={`Restore thread ${thread.name}`}
+								className="p-0.5 rounded transition-colors"
+								style={{ color: theme.colors.accent }}
+							>
+								<ArchiveRestore className="w-3 h-3" />
+							</button>
+							{onDeleteArchivedSession && (
+								<button
+									type="button"
+									data-studio-thread-delete-permanent
+									onClick={() => onDeleteArchivedSession(thread.id)}
+									title="Delete thread permanently"
+									aria-label={`Delete archived thread ${thread.name}`}
+									className="p-0.5 rounded transition-colors"
+									style={{ color: theme.colors.error }}
+								>
+									<Trash2 className="w-3 h-3" />
+								</button>
+							)}
+						</span>
+					</div>
+				);
+			})}
+		</div>
+	);
+}
+
+/**
+ * Fallback Archived Threads toggle + list rendered at the foot of the Left Bar
+ * whenever `StudioProjectThreadsSection` is not shown (Classic mode, plugin
+ * virtual grouping, or secondary windows) so archived threads stay reachable
+ * and restorable in every mode.
+ */
+export const ArchivedThreadsDrawer = memo(function ArchivedThreadsDrawer({
+	theme,
+	archivedConversations,
+	activeSessionId,
+	activeGroupChatId,
+	sidebarExtraSelection,
+	onSelectSession,
+	onDeleteArchivedSession,
+	onContextMenu,
+}: Omit<ArchivedThreadsRowsProps, 'threads'> & { archivedConversations: Session[] }) {
+	const [open, setOpen] = useState(false);
+	const sorted = useMemo(
+		() => [...archivedConversations].sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0)),
+		[archivedConversations]
+	);
+	if (sorted.length === 0) return null;
+
+	return (
+		<div className="mt-2" data-archived-threads-drawer>
+			<div className="px-3">
+				<button
+					type="button"
+					onClick={() => setOpen((v) => !v)}
+					aria-pressed={open}
+					data-studio-archived-toggle
+					className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center justify-center gap-1"
+					style={{
+						backgroundColor: open ? `${theme.colors.textDim}22` : 'transparent',
+						color: theme.colors.textDim,
+						border: `1px solid ${theme.colors.border}`,
+					}}
+					title={
+						open
+							? 'Hide archived threads'
+							: `Show ${sorted.length} archived thread${sorted.length === 1 ? '' : 's'}`
+					}
+				>
+					<Archive className="w-3 h-3 shrink-0" />
+					<span>
+						{open ? 'Hide Archived Threads' : 'Archived Threads'} ({sorted.length})
+					</span>
+				</button>
+			</div>
+			{open && (
+				<ArchivedThreadsRows
+					theme={theme}
+					threads={sorted}
+					activeSessionId={activeSessionId}
+					activeGroupChatId={activeGroupChatId}
+					sidebarExtraSelection={sidebarExtraSelection}
+					onSelectSession={onSelectSession}
+					onDeleteArchivedSession={onDeleteArchivedSession}
+					onContextMenu={onContextMenu}
+				/>
+			)}
+		</div>
+	);
+});

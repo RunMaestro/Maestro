@@ -8,13 +8,15 @@
  */
 
 import { useRef } from 'react';
-import { Info, Edit2, Columns, DollarSign, StopCircle } from 'lucide-react';
+import { Info, Edit2, Columns, DollarSign, StopCircle, Menu } from 'lucide-react';
 import type { Theme, Shortcut, GroupChatState } from '../types';
 import type { GroupChatViewMode } from '../../shared/groupChatModeratorView';
 import { formatShortcutKeys } from '../utils/shortcutFormatter';
 import { SegmentedControl } from './ui/SegmentedControl';
 import { useSettingsStore } from '../stores/settingsStore';
+import { useUIStore } from '../stores/uiStore';
 import { useOptionalLabelFits } from '../hooks/ui/useOptionalLabelFits';
+import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 
 interface GroupChatHeaderProps {
 	theme: Theme;
@@ -55,6 +57,7 @@ export function GroupChatHeader({
 }: GroupChatHeaderProps): JSX.Element {
 	// Same Display setting that governs the main header's cost pill.
 	const showSessionCostPill = useSettingsStore((s) => s.showSessionCostPill);
+	const isPhone = usePhoneLayout();
 
 	// Whether the name still fits. Measured rather than guessed at a breakpoint,
 	// because what is left for it depends on which conditional controls (Stop
@@ -69,25 +72,30 @@ export function GroupChatHeader({
 	return (
 		<div
 			ref={rowRef}
-			className={`group-chat-header-container flex items-center justify-between gap-3 px-6 h-16 border-b shrink-0 overflow-hidden ${state !== 'idle' ? 'group-chat-header-busy' : ''}`}
+			className={`group-chat-header-container flex items-center justify-between gap-2 sm:gap-3 ${isPhone ? 'px-3 h-12' : 'px-6 h-16'} border-b shrink-0 overflow-hidden ${state !== 'idle' ? 'group-chat-header-busy' : ''}`}
 			style={{
 				backgroundColor: theme.colors.bgSidebar,
 				borderColor: theme.colors.border,
 			}}
 		>
-			{/*
-			  The name is shown IN FULL or not at all, never clipped: "Group Chat:
-			  Maes..." costs the same row space as the whole name and says less,
-			  and every other control here is fixed-width, so the name is the only
-			  thing that can yield. `shrink-0` + the root's `overflow-hidden` are
-			  what make that decidable - see useOptionalLabelFits. When it is
-			  dropped the name is still on the rename button's tooltip and is the
-			  info overlay's title.
-			*/}
-			<div className="flex items-center gap-3 shrink-0">
-				{nameFits && (
+			<div
+				className={`flex items-center gap-2 sm:gap-3 ${isPhone ? 'min-w-0 flex-1' : 'shrink-0'}`}
+			>
+				{isPhone && (
+					<button
+						type="button"
+						onClick={() => useUIStore.getState().setLeftSidebarOpen(true)}
+						className="flex items-center justify-center w-9 h-9 rounded shrink-0 hover:bg-[var(--bg-hover-wash)]"
+						style={{ color: theme.colors.textDim }}
+						aria-label="Show agents sidebar"
+						title="Show agents sidebar"
+					>
+						<Menu className="w-4 h-4" />
+					</button>
+				)}
+				{(isPhone || nameFits) && (
 					<h1
-						className="text-lg font-semibold cursor-pointer hover:opacity-80 shrink-0 whitespace-nowrap"
+						className={`${isPhone ? 'text-sm truncate min-w-0 flex-1' : 'text-lg shrink-0 whitespace-nowrap'} font-semibold cursor-pointer hover:opacity-80`}
 						style={{ color: theme.colors.textMain }}
 						onClick={onRename}
 						onKeyDown={(e) => {
@@ -98,20 +106,22 @@ export function GroupChatHeader({
 						}}
 						tabIndex={0}
 						role="button"
-						title="Click to rename"
+						title={isPhone ? name : 'Click to rename'}
 					>
-						Group Chat: {name}
+						{isPhone ? name : `Group Chat: ${name}`}
 					</h1>
 				)}
-				<button
-					onClick={onRename}
-					className="p-1 rounded hover:opacity-80 shrink-0"
-					style={{ color: theme.colors.textDim }}
-					title={`Rename "${name}"`}
-					aria-label={`Rename group chat "${name}"`}
-				>
-					<Edit2 className="w-4 h-4" />
-				</button>
+				{!isPhone && (
+					<button
+						onClick={onRename}
+						className="p-1 rounded hover:opacity-80 shrink-0"
+						style={{ color: theme.colors.textDim }}
+						title={`Rename "${name}"`}
+						aria-label={`Rename group chat "${name}"`}
+					>
+						<Edit2 className="w-4 h-4" />
+					</button>
+				)}
 			</div>
 
 			{/*

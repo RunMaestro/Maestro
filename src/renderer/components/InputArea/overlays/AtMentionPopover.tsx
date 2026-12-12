@@ -171,7 +171,7 @@ export const AtMentionPopover = memo(function AtMentionPopover({
 								type="button"
 								key={cat}
 								onClick={() => selectCategory(cat)}
-								className="flex-1 px-2 py-1.5 flex items-center justify-center gap-1 transition-colors"
+								className="flex-1 px-2 min-h-[40px] sm:min-h-0 py-1.5 flex items-center justify-center gap-1 transition-colors"
 								style={{
 									backgroundColor: isActive ? theme.colors.bgActivity : 'transparent',
 									color: isActive ? theme.colors.textMain : theme.colors.textDim,
@@ -198,7 +198,7 @@ export const AtMentionPopover = memo(function AtMentionPopover({
 				</div>
 			)}
 
-			<div className="overflow-y-auto max-h-56 scrollbar-thin">
+			<div className="overflow-y-auto max-h-[max(84px,min(14rem,calc(var(--maestro-viewport-height,100dvh)-var(--maestro-top-inset,0px)-265px)))] sm:max-h-56 scrollbar-thin">
 				{items.length === 0 ? (
 					<div
 						className="px-3 py-3 text-sm italic text-center"
@@ -225,7 +225,7 @@ export const AtMentionPopover = memo(function AtMentionPopover({
 									type="button"
 									key={`${item.kind}-${item.value}-${idx}`}
 									ref={(el) => (itemRefs.current[idx] = el)}
-									className={`w-full px-3 py-2 text-left text-sm flex items-center gap-2 ${isSelected ? 'ring-1 ring-inset' : ''}`}
+									className={`w-full px-3 min-h-[44px] sm:min-h-0 py-2 text-left text-sm flex items-center gap-2 ${isSelected ? 'ring-1 ring-inset' : ''}`}
 									style={rowStyle}
 									onClick={() => acceptItem(item)}
 									onMouseEnter={() => setSelectedIndex?.(idx)}
@@ -281,7 +281,7 @@ export const AtMentionPopover = memo(function AtMentionPopover({
 									type="button"
 									key={`${item.kind}-${item.value}-${idx}`}
 									ref={(el) => (itemRefs.current[idx] = el)}
-									className={`w-full px-3 py-2 text-left text-sm font-mono flex items-center gap-2 ${isSelected ? 'ring-1 ring-inset' : ''}`}
+									className={`w-full px-3 min-h-[44px] sm:min-h-0 py-2 text-left text-sm font-mono flex items-center gap-2 ${isSelected ? 'ring-1 ring-inset' : ''}`}
 									style={rowStyle}
 									onClick={() => acceptItem(item)}
 									onMouseEnter={() => setSelectedIndex?.(idx)}

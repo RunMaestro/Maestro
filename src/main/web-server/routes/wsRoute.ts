@@ -251,6 +251,10 @@ export class WsRoute {
 					const currentAuth = resolveWebRequestAuth(request, context);
 					if (!isWebRequestAuthorized(currentAuth)) {
 						socket.close(WEB_LOGIN_WS_CLOSE_CODE, 'Login required');
+						const fallback = setTimeout(() => {
+							if (socket.readyState !== WebSocket.CLOSED) socket.terminate();
+						}, 1000);
+						fallback.unref?.();
 						return false;
 					}
 					client.user = currentAuth.user;

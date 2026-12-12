@@ -13,7 +13,7 @@
 import { create } from 'zustand';
 import type { FocusArea, RightPanelTab, UnifiedTabRef, UsageDashboardViewMode } from '../types';
 import { notifyCenterFlash } from './centerFlashStore';
-import { isNarrowViewportNow } from '../hooks/ui/useViewportBreakpoint';
+import { isMdDownViewportNow, isNarrowViewportNow } from '../hooks/ui/useViewportBreakpoint';
 
 /**
  * Keyboard-selection cursor for the two Left Bar sections that are NOT plain
@@ -52,6 +52,12 @@ export interface UIStoreState {
 	leftSidebarOpen: boolean;
 	leftSidebarHidden: boolean;
 	rightPanelOpen: boolean;
+	/**
+	 * True once useWindowState has applied this window's persisted panel state
+	 * (or found none). Logic that reacts to the panels' open state across
+	 * restarts must wait for it, or hydration overwrites what it decided.
+	 */
+	panelStateHydrated: boolean;
 
 	// Focus
 	activeFocus: FocusArea;
@@ -216,6 +222,7 @@ export interface UIStoreActions {
 	setLeftSidebarHidden: (hidden: boolean | ((prev: boolean) => boolean)) => void;
 	cycleLeftSidebar: () => void;
 	setRightPanelOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
+	setPanelStateHydrated: (hydrated: boolean) => void;
 	toggleRightPanel: () => void;
 	/**
 	 * Narrow viewports: the left drawer covers the main panel, so activating
@@ -429,6 +436,7 @@ export const useUIStore = create<UIStore>()((set) => ({
 	leftSidebarOpen: true,
 	leftSidebarHidden: false,
 	rightPanelOpen: true,
+	panelStateHydrated: false,
 	activeFocus: 'main',
 	activeRightTab: 'files',
 	zoomedPaneId: null,
@@ -476,11 +484,12 @@ export const useUIStore = create<UIStore>()((set) => ({
 			return { leftSidebarOpen: false, leftSidebarHidden: true };
 		}),
 	setRightPanelOpen: (v) => set((s) => ({ rightPanelOpen: resolve(v, s.rightPanelOpen) })),
+	setPanelStateHydrated: (hydrated) => set({ panelStateHydrated: hydrated }),
 	toggleRightPanel: () => set((s) => ({ rightPanelOpen: !s.rightPanelOpen })),
 	closeLeftSidebarForNavigation: () =>
 		set((s) => (s.leftSidebarOpen && isNarrowViewportNow() ? { leftSidebarOpen: false } : s)),
 	closeRightPanelForNavigation: () =>
-		set((s) => (s.rightPanelOpen && isNarrowViewportNow() ? { rightPanelOpen: false } : s)),
+		set((s) => (s.rightPanelOpen && isMdDownViewportNow() ? { rightPanelOpen: false } : s)),
 
 	setActiveFocus: (v) => set((s) => ({ activeFocus: resolve(v, s.activeFocus) })),
 	setActiveRightTab: (v) => set((s) => ({ activeRightTab: resolve(v, s.activeRightTab) })),

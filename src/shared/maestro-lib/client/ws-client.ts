@@ -342,6 +342,7 @@ function agentWireFields(
 		['customContextWindow', input.contextWindow],
 		['sessionSshRemoteConfig', input.ssh],
 		['autoRunFolderPath', input.autoRunFolderPath],
+		['sessionKind', input.sessionKind],
 	];
 	for (const [key, value] of optional) if (value !== undefined && value !== '') fields[key] = value;
 	if (input.contextWindow !== undefined) fields.contextWindowSource = 'user-edited';

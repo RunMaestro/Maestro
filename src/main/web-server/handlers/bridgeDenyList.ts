@@ -55,7 +55,7 @@ const METHODS: Record<string, string> = {
 		'check-gh-auth compose-prompt drafts:delete drafts:list drafts:save get-conversation-prompt gh-login-command issues:delete issues:list issues:refresh-states list-accounts remember-account search-issues submit submit-conversation subscribe-issue',
 	fonts: 'detect',
 	fs: 'cancelReadFile compressFolder copyPath countItems delete deleteMany directoryInfo directorySize downloadRemoteFile fetchImageAsBase64 homeDir listTreeRemote mkdir readDir readDirTree readFile rename stat writeFile writeImageFile',
-	git: 'branch branches cancelCommand checkGhCli checkoutBranch commitAll commitCount createGist createPR diff getDefaultBranch getRepoRoot graph info init isRepo listWorktrees log numstat remote removeWorktree runCommand scanWorktreeDirectory show showFile status switch tags unwatchWorktreeDirectory watchWorktreeDirectory worktreeCheckout worktreeInfo worktreeRunSetup worktreeSetup',
+	git: 'branch branches cancelCommand checkGhCli checkoutBranch commitAll commitCount createGist createPR diff getDefaultBranch getRepoRoot graph info init isRepo listWorktrees log numstat remote removeWorktree revert reviewDiff runCommand scanWorktreeDirectory show showFile stage status switch tags unstage unwatchWorktreeDirectory watchWorktreeDirectory worktreeCheckout worktreeInfo worktreeRunSetup worktreeSetup',
 	groupChat:
 		'addHistoryEntry addParticipant appendMessage archive clearHistory create delete deleteHistoryEntry getHistory getHistoryFilePath getImages getMessages getModeratorSessionId getQueue list load queueAdd queueEdit queueRemove queueReorder queueResume queueSteer removeParticipant rename reportAutoRunComplete resetParticipantContext saveImage sendToModerator sendToParticipant startModerator steerNew stopAll stopModerator submitMessage update',
 	groups: 'getAll setAll',
@@ -74,6 +74,8 @@ const METHODS: Record<string, string> = {
 	memory: 'create delete getPath list orphans read search write',
 	// Main owns the inbox; a browser marks read or clears through the same delta.
 	notification: 'changeHistory',
+	ompWorkbench:
+		'cancelJob cancelSubagent checkDeletePath closeWarmSession getBranchPr getConfig getSessionSyncState getSessionTree getSnapshot listRecentSessions listScratchpadFolders preloadCommands readRecentTranscript refreshExternalSession sendRpc',
 	openspec: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
 	parquet: 'close export open query',
 	permission: 'respond',
@@ -131,10 +133,11 @@ const EVENTS: Record<string, string> = {
 	history: 'entryAdded externalChange',
 	marketplace: 'manifestChanged',
 	notification: 'commandCompleted historyChanged',
+	'omp-workbench': 'event',
 	parquet: 'fetchProgress',
 	plugins: 'changed groupings-changed',
 	process:
-		'call-usage claude-mode-resolved command-exit data exit harness-interaction-request harness-interaction-settled headlessActivity permission-request session-id slash-commands ssh-remote stderr thinking-chunk tool-execution usage user-input',
+		'call-usage claude-mode-resolved command-exit data exit harness-interaction-request harness-interaction-settled headlessActivity model-reported permission-request session-id slash-commands ssh-remote stderr thinking-chunk tool-execution usage user-input',
 	// Display-only remote pushes, not owner command/reply listeners. Movement
 	// is mirrored intentionally so host-created Concerto panels remain visible.
 	remote:

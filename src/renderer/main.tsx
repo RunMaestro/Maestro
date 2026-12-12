@@ -13,6 +13,8 @@ import { WizardProvider } from './components/Wizard/WizardContext';
 import { logger } from './utils/logger';
 import { installMotionPause } from './utils/motionPause';
 import './index.css';
+// Encore Feature `studio`: every rule is scoped to html[data-studio], inert while off.
+import './studio.css';
 
 const FLOATING_WIDGET_QUERY_PARAM = 'floatingWidget';
 const CadenzaHudRoot = lazy(() =>

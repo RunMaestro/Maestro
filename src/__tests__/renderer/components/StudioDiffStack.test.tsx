@@ -1,0 +1,199 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { StudioDiffStack } from '../../../renderer/components/StudioDiffStack';
+import { StudioWorkingDiff } from '../../../renderer/components/StudioWorkingDiff';
+import { GitDiffViewer } from '../../../renderer/components/GitDiffViewer';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { gitService } from '../../../renderer/services/git';
+import { useModalStore } from '../../../renderer/stores/modalStore';
+import { parseGitDiff } from '../../../renderer/utils/gitDiffParser';
+import { mockTheme } from '../../helpers/mockTheme';
+
+const { refreshGitStatus, notifyToast } = vi.hoisted(() => ({
+	refreshGitStatus: vi.fn(),
+	notifyToast: vi.fn(),
+}));
+vi.mock('../../../renderer/contexts/GitStatusContext', () => ({
+	useGitDetail: () => ({ refreshGitStatus }),
+}));
+vi.mock('../../../renderer/stores/notificationStore', () => ({ notifyToast }));
+vi.mock('../../../renderer/services/git', () => ({
+	gitService: {
+		stage: vi.fn(),
+		revert: vi.fn(),
+		commitAll: vi.fn(),
+		getReviewDiff: vi.fn(),
+	},
+}));
+vi.mock('../../../renderer/hooks/ui/useModalLayer', () => ({ useModalLayer: vi.fn() }));
+vi.mock('../../../renderer/components/ui/Modal', () => ({
+	ModalSubtitle: () => null,
+	Modal: ({
+		children,
+		footer,
+		title,
+	}: {
+		children: React.ReactNode;
+		footer: React.ReactNode;
+		title: string;
+	}) => (
+		<div role="dialog" aria-label={title}>
+			{children}
+			{footer}
+		</div>
+	),
+	ModalFooter: ({
+		onConfirm,
+		onCancel,
+		confirmLabel,
+		confirmDisabled,
+	}: {
+		onConfirm: () => void;
+		onCancel: () => void;
+		confirmLabel: string;
+		confirmDisabled: boolean;
+	}) => (
+		<>
+			<button disabled={confirmDisabled} onClick={onConfirm}>
+				{confirmLabel}
+			</button>
+			<button onClick={onCancel}>Cancel</button>
+		</>
+	),
+}));
+
+const patch = (name: string) =>
+	`diff --git a/${name} b/${name}\nindex 1234567..2345678 100644\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-old\n+new\n`;
+const diffText = patch('src/a.ts') + patch('src/b.ts');
+const props = {
+	files: parseGitDiff(diffText),
+	theme: mockTheme,
+	cwd: '/repo',
+	sshRemoteId: 'remote',
+	viewType: 'unified' as const,
+	colorBlindMode: false,
+};
+beforeEach(() => {
+	vi.clearAllMocks();
+	vi.mocked(gitService.stage).mockResolvedValue({ success: true });
+	vi.mocked(gitService.revert).mockResolvedValue({ success: true });
+	vi.mocked(gitService.commitAll).mockResolvedValue({ success: true, committed: true });
+	vi.mocked(gitService.getReviewDiff).mockResolvedValue({ diff: '' });
+	refreshGitStatus.mockResolvedValue(undefined);
+	useModalStore.getState().closeModal('confirm');
+	useSettingsStore.setState({
+		encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, studio: false },
+	});
+});
+
+describe('Studio diff actions', () => {
+	it('stages one file or all visible files with the same SSH target and refreshes', async () => {
+		const onRefresh = vi.fn().mockResolvedValue(undefined);
+		render(<StudioDiffStack {...props} onRefresh={onRefresh} />);
+		fireEvent.click(screen.getByRole('button', { name: 'Stage src/a.ts' }));
+		await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
+		expect(gitService.stage).toHaveBeenCalledWith('/repo', ['src/a.ts'], 'remote');
+		fireEvent.click(screen.getByRole('button', { name: 'Stage all' }));
+		await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(2));
+		expect(gitService.stage).toHaveBeenLastCalledWith('/repo', ['src/a.ts', 'src/b.ts'], 'remote');
+	});
+
+	it.each([
+		['Revert src/a.ts', ['src/a.ts']],
+		['Revert all', ['src/a.ts', 'src/b.ts']],
+	])('confirms %s with exact paths before reverting', async (label, paths) => {
+		render(<StudioDiffStack {...props} onRefresh={vi.fn().mockResolvedValue(undefined)} />);
+		fireEvent.click(screen.getByRole('button', { name: label as string }));
+		expect(gitService.revert).not.toHaveBeenCalled();
+		const confirm = useModalStore.getState().getData('confirm')!;
+		for (const file of paths) expect(confirm.message).toContain(file);
+		expect(confirm.message).toContain('New files will be deleted');
+		expect(confirm.message).toContain('changes will be discarded');
+		await act(async () => {
+			confirm.onConfirm();
+		});
+		expect(gitService.revert).toHaveBeenCalledWith('/repo', paths, 'remote');
+	});
+
+	it('opens message entry and commits only after a nonempty message is submitted', async () => {
+		render(<StudioDiffStack {...props} onRefresh={vi.fn().mockResolvedValue(undefined)} />);
+		fireEvent.click(screen.getByRole('button', { name: 'Commit...' }));
+		expect(gitService.commitAll).not.toHaveBeenCalled();
+		expect(screen.getByRole('button', { name: 'Commit' })).toBeDisabled();
+		fireEvent.change(screen.getByLabelText('Commit message'), { target: { value: 'Fix review' } });
+		fireEvent.click(screen.getByRole('button', { name: 'Commit' }));
+		await waitFor(() =>
+			expect(gitService.commitAll).toHaveBeenCalledWith('/repo', 'Fix review', 'remote')
+		);
+	});
+
+	it('disables mutation buttons throughout the operation and refresh', async () => {
+		const { promise, resolve: finish } = Promise.withResolvers<{ success: boolean }>();
+		vi.mocked(gitService.stage).mockReturnValue(promise);
+		render(<StudioDiffStack {...props} onRefresh={vi.fn().mockResolvedValue(undefined)} />);
+		fireEvent.click(screen.getByRole('button', { name: 'Stage all' }));
+		for (const name of [
+			'Stage all',
+			'Revert all',
+			'Commit...',
+			'Stage src/a.ts',
+			'Revert src/b.ts',
+		]) {
+			expect(screen.getByRole('button', { name })).toBeDisabled();
+		}
+		await act(async () => {
+			finish({ success: true });
+		});
+		expect(screen.getByRole('button', { name: 'Stage all' })).not.toBeDisabled();
+	});
+
+	it('reports failures and refreshes even when git rejects an action', async () => {
+		vi.mocked(gitService.stage).mockResolvedValue({ success: false, error: 'index locked' });
+		const refresh = vi.fn().mockResolvedValue(undefined);
+		render(<StudioDiffStack {...props} onRefresh={refresh} />);
+		fireEvent.click(screen.getByRole('button', { name: 'Stage all' }));
+		await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+		expect(notifyToast).toHaveBeenCalledWith(
+			expect.objectContaining({ color: 'red', message: 'index locked' })
+		);
+	});
+
+	it('refreshes the live pane and centralized git status after an action', async () => {
+		render(<StudioWorkingDiff {...props} diffText={diffText} />);
+		fireEvent.click(screen.getByRole('button', { name: 'Stage all' }));
+		await waitFor(() => expect(screen.getByText('0 files changed')).toBeInTheDocument());
+		expect(gitService.getReviewDiff).toHaveBeenCalledWith('/repo', 'remote');
+		expect(refreshGitStatus).toHaveBeenCalledOnce();
+		expect(screen.queryByRole('button', { name: 'Stage src/a.ts' })).not.toBeInTheDocument();
+	});
+
+	it('keeps historical or synthetic diff stacks read-only', () => {
+		render(<StudioDiffStack {...props} />);
+		expect(screen.queryByRole('button', { name: 'Stage all' })).not.toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: 'Revert all' })).not.toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: 'Commit...' })).not.toBeInTheDocument();
+	});
+	it.each([false, true])('only exposes working-tree buttons when Studio is %s', (studio) => {
+		useSettingsStore.setState({
+			encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, studio },
+		});
+		render(
+			<GitDiffViewer
+				diffText={diffText}
+				cwd="/repo"
+				theme={mockTheme}
+				onClose={vi.fn()}
+				workingTree
+			/>
+		);
+		if (studio) {
+			expect(screen.getByRole('button', { name: 'Stage all' })).toBeInTheDocument();
+			expect(screen.getByRole('button', { name: 'Revert all' })).toBeInTheDocument();
+			expect(screen.getByRole('button', { name: 'Commit...' })).toBeInTheDocument();
+		} else {
+			expect(screen.queryByRole('button', { name: 'Stage all' })).not.toBeInTheDocument();
+			expect(screen.queryByRole('button', { name: 'Revert all' })).not.toBeInTheDocument();
+			expect(screen.queryByRole('button', { name: 'Commit...' })).not.toBeInTheDocument();
+		}
+	});
+});

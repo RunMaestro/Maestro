@@ -19,7 +19,7 @@ import type { RecoveryAction } from '../../components/AgentErrorModal';
 import type { UnifiedHistoryTabProps } from '../../components/DirectorNotes/UnifiedHistoryTab';
 import type { UseAgentSessionManagementReturn } from '../agent/useAgentSessionManagement';
 import { getModalActions, useModalStore } from '../../stores/modalStore';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import {
 	useSessionStore,
 	selectActiveSession,
@@ -1028,6 +1028,7 @@ export function useModalHandlers(
 		const activeSession = selectActiveSession(useSessionStore.getState());
 		if (!activeSession || !activeSession.isGitRepo) return;
 
+		const sessionId = activeSession.id;
 		const cwd =
 			activeSession.inputMode === 'terminal'
 				? activeSession.shellCwd || activeSession.cwd
@@ -1038,10 +1039,12 @@ export function useModalHandlers(
 				? activeSession.sessionSshRemoteConfig.remoteId
 				: undefined) ||
 			undefined;
-		const diff = await gitService.getDiff(cwd, undefined, sshRemoteId);
+		const diff = selectStudioEnabled(useSettingsStore.getState())
+			? await gitService.getReviewDiff(cwd, sshRemoteId)
+			: await gitService.getDiff(cwd, undefined, sshRemoteId);
 
 		if (diff.diff) {
-			getModalActions().setGitDiffPreview(diff.diff);
+			getModalActions().setGitDiffPreview(diff.diff, { cwd, sessionId, sshRemoteId });
 		} else {
 			notifyCenterFlash({ message: 'No diff to examine', color: 'theme' });
 			// Polling cache said there were changes but `git diff` is empty -

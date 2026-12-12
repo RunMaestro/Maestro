@@ -18,6 +18,7 @@ const mockProcess = {
 		handler = h;
 		return mockUnsubscribe;
 	}),
+	onModelReported: vi.fn(() => vi.fn()),
 };
 
 function makeBatched(): BatchedUpdater {

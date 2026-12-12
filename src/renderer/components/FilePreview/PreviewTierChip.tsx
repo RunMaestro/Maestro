@@ -118,6 +118,8 @@ export const PreviewTierChip: React.FC<PreviewTierChipProps> = ({
 						onClick={() => setOpen((v) => !v)}
 						className={headerBtnClass}
 						style={{ color: override ? theme.colors.accent : theme.colors.textDim }}
+						aria-label={hoverLabel}
+						title={triggerTitle}
 						aria-haspopup="menu"
 						aria-expanded={open}
 						data-testid="preview-tier-chip-button"

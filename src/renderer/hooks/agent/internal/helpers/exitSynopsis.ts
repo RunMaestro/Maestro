@@ -20,6 +20,8 @@ import { notifyToast } from '../../../../stores/notificationStore';
 import { notifySynopsisSaved } from '../../../../services/historyEntryToast';
 import { formatRelativeTime } from '../../../../../shared/formatters';
 import { parseSynopsis } from '../../../../../shared/synopsis';
+import { isWorkbenchNativeHarness } from '../../../../../shared/ompWorkbench';
+import { useSettingsStore } from '../../../../stores/settingsStore';
 import { hasRunnableQueueItem } from '../../../../utils/executionQueue';
 import { isSessionIdLabel } from '../../../../utils/tabHelpers';
 import type { ToolType, Session, LogEntry } from '../../../../types';
@@ -82,6 +84,16 @@ export async function runExitSynopsis(
 	synopsisData: SynopsisData,
 	deps: RunExitSynopsisDeps
 ): Promise<void> {
+	// OMP Workbench lean wrapper: skip injecting post-turn synopsis turns into
+	// interactive Workbench native RPC/ACP transcripts to avoid token waste.
+	const settingsState = useSettingsStore.getState();
+	if (
+		settingsState.encoreFeatures.ompWorkbench &&
+		settingsState.ompWorkbenchSettings.leanInteractiveWrapper &&
+		isWorkbenchNativeHarness(synopsisData.toolType)
+	) {
+		return;
+	}
 	const spawn = deps.spawnBackgroundSynopsisRef.current;
 	const addHistoryEntry = deps.addHistoryEntryRef.current;
 	if (!spawn || !addHistoryEntry) return;

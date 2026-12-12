@@ -371,6 +371,7 @@ export function QueuedItemEditModal({
 							<ModelEffortPills
 								isVisible={showTurnSettings && session?.toolType !== 'grok'}
 								theme={theme}
+								provider={session?.toolType}
 								currentModel={turnSettings.model ?? providerOptions.defaultModel}
 								currentEffort={turnSettings.effort ?? providerOptions.defaultEffort}
 								availableModels={providerOptions.models}

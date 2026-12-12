@@ -11,16 +11,50 @@ export function useModelEffortMenus() {
 		'mousedown',
 		(event) => {
 			const target = event.target as Node;
-			if (modelMenuOpen && modelMenuRef.current && !modelMenuRef.current.contains(target)) {
+			const targetEl = target instanceof Element ? target : null;
+			if (
+				modelMenuOpen &&
+				modelMenuRef.current &&
+				!modelMenuRef.current.contains(target) &&
+				!targetEl?.closest('[data-model-menu-portal]')
+			) {
 				setModelMenuOpen(false);
 			}
-			if (effortMenuOpen && effortMenuRef.current && !effortMenuRef.current.contains(target)) {
+			if (
+				effortMenuOpen &&
+				effortMenuRef.current &&
+				!effortMenuRef.current.contains(target) &&
+				!targetEl?.closest('[data-effort-menu-portal]')
+			) {
 				setEffortMenuOpen(false);
 			}
 		},
 		{
 			target: typeof document !== 'undefined' ? document : null,
 			enabled: modelMenuOpen || effortMenuOpen,
+		}
+	);
+
+	useEventListener(
+		'keydown',
+		(event) => {
+			if ((event as KeyboardEvent).key !== 'Escape') return;
+			event.stopPropagation();
+			const returnTrigger = modelMenuOpen
+				? modelMenuRef.current?.querySelector<HTMLButtonElement>('button')
+				: effortMenuOpen
+					? effortMenuRef.current?.querySelector<HTMLButtonElement>('button')
+					: null;
+			setModelMenuOpen(false);
+			setEffortMenuOpen(false);
+			if (returnTrigger) {
+				requestAnimationFrame(() => returnTrigger.focus());
+			}
+		},
+		{
+			target: typeof document !== 'undefined' ? document : null,
+			enabled: modelMenuOpen || effortMenuOpen,
+			capture: true,
 		}
 	);
 

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import { PassThrough, Writable } from 'stream';
 import { AcpServerSpawner } from '../../../main/process-manager/spawners/AcpServerSpawner';
+import { warmAcpSessionManager } from '../../../main/process-manager/spawners/WarmAcpSessionManager';
 import { DataBufferManager } from '../../../main/process-manager/handlers/DataBufferManager';
 import type { ManagedProcess, ProcessConfig } from '../../../main/process-manager/types';
 import {
@@ -202,7 +203,7 @@ function harness(agent: FakeAcpAgent) {
 		tabId: 'tab-a',
 		...overrides,
 	});
-	return { spawner, config, processes, data, errors, exited, fallbackToCli };
+	return { spawner, config, processes, emitter, data, errors, exited, fallbackToCli };
 }
 
 function answerWindow(): HarnessInteractionRequest[] {
@@ -341,6 +342,71 @@ describe('AcpServerSpawner', () => {
 		h.spawner.spawn(h.config());
 
 		await vi.waitFor(() => expect(h.errors).toHaveLength(1));
+		expect(mockStopProcess).toHaveBeenCalled();
+	});
+
+	it('reuses an open warm ACP conversation across turns even when loadSession is unsupported', async () => {
+		const agent = new FakeAcpAgent(false, false);
+		const h = harness(agent);
+		const exitCodes: number[] = [];
+		h.emitter.on('exit', (_sessionId, code: number) => exitCodes.push(code));
+
+		const warmConfig = (overrides: Partial<ProcessConfig> = {}) =>
+			h.config({
+				ompWorkbenchWarmRpc: true,
+				tabId: 'warm-tab-no-load',
+				...overrides,
+			});
+
+		// Turn 1 opens 'acp-session' in the warm lease
+		h.spawner.spawn(warmConfig({ prompt: 'turn 1' }));
+		await vi.waitFor(() => expect(exitCodes).toHaveLength(1));
+		expect(exitCodes[0]).toBe(0);
+
+		// Turn 2 resumes the same already-open conversation without requiring loadSession
+		h.spawner.spawn(warmConfig({ prompt: 'turn 2', agentSessionId: 'acp-session' }));
+		await vi.waitFor(() => expect(exitCodes).toHaveLength(2));
+		expect(exitCodes[1]).toBe(0);
+		expect(h.errors).toHaveLength(0);
+		expect(h.fallbackToCli).not.toHaveBeenCalled();
+
+		await warmAcpSessionManager.closeTab('warm-tab-no-load');
+	});
+
+	it('closes a newly acquired warm ACP child when stopped during initialize before lease assignment', async () => {
+		const agent = new FakeAcpAgent(false, true);
+		const origHandle = (agent as unknown as { handle: (msg: ClientMessage) => void }).handle.bind(
+			agent
+		);
+		let releaseInit: (() => void) | undefined;
+		(agent as unknown as { handle: (msg: ClientMessage) => void }).handle = (msg) => {
+			if (msg.method === 'initialize') {
+				releaseInit = () => origHandle(msg);
+				return;
+			}
+			origHandle(msg);
+		};
+
+		const h = harness(agent);
+		h.spawner.spawn(
+			h.config({
+				ompWorkbenchWarmRpc: true,
+				tabId: 'warm-tab-kill-during-init',
+			})
+		);
+
+		await vi.waitFor(() => expect(typeof releaseInit).toBe('function'));
+		const proc = h.processes.get('maestro-acp');
+		expect(proc).toBeDefined();
+		await proc?.sdkController?.kill();
+
+		// Now let initialize finish; the newly acquired lease must be closed instead of left busy.
+		releaseInit!();
+		await vi.waitFor(() =>
+			expect(
+				warmAcpSessionManager.getLeaseBySessionOrTab('maestro-acp', 'warm-tab-kill-during-init')
+			).toBeUndefined()
+		);
 		expect(mockStopProcess).toHaveBeenCalled();
 	});
 });

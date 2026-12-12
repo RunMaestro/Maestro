@@ -79,6 +79,8 @@ export const SidebarActions = memo(function SidebarActions({
 	return (
 		<div
 			className="p-2 border-t flex gap-2 items-center shrink-0"
+			// Styling hooks only (studio.css), like `data-new-agent-button` below.
+			data-panel-footer
 			style={{ borderColor: theme.colors.border }}
 		>
 			<PluginUiItemsSlot surface="sidebar" />
@@ -86,6 +88,7 @@ export const SidebarActions = memo(function SidebarActions({
 				type="button"
 				disabled={hasNoSessions && leftSidebarOpen}
 				onClick={() => setLeftSidebarOpen(!leftSidebarOpen)}
+				data-sidebar-collapse-btn
 				className={`flex items-center justify-center p-2 rounded transition-colors w-8 h-8 shrink-0 ${hasNoSessions && leftSidebarOpen ? 'opacity-20 cursor-not-allowed' : 'hover:bg-white/5'}`}
 				title={
 					hasNoSessions && leftSidebarOpen
@@ -112,6 +115,7 @@ export const SidebarActions = memo(function SidebarActions({
 						type="button"
 						onClick={addNewSession}
 						className="flex items-center justify-center gap-2 py-2 rounded text-xs font-bold transition-colors hover:opacity-90 whitespace-nowrap overflow-hidden"
+						data-new-agent-button
 						style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 					>
 						{!compact && <Bot className="w-3 h-3 shrink-0" />} New Agent

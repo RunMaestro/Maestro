@@ -31,6 +31,7 @@
  */
 
 import { formatShortcutKeysFor } from '../shared/shortcutKeys';
+import { isBridgeTransportReady, isExpectedBridgeError } from '../shared/bridgeError';
 
 /**
  * sessionStorage key holding the timestamp of the last automatic reload.
@@ -81,6 +82,8 @@ export interface LoadFailureContext {
 	now: number;
 	/** Timestamp of the last automatic reload in this tab, or 0 if none. */
 	lastReloadAt: number;
+	/** False when the browser or WS bridge is offline/reconnecting (defaults true). */
+	online?: boolean;
 }
 
 /**
@@ -129,9 +132,20 @@ export function isStaleAssetFailure(reason: unknown): boolean {
  */
 export function decideLoadFailureAction(
 	reason: unknown,
-	{ booted, now, lastReloadAt }: LoadFailureContext
+	{ booted, now, lastReloadAt, online = true }: LoadFailureContext
 ): LoadFailureAction {
+	// Transient bridge transport errors (disconnect/reconnecting/restoring) must
+	// never wipe #root even if they fire during the brief pre-mount boot window.
+	if (isExpectedBridgeError(reason)) {
+		return 'ignore';
+	}
+
 	if (isStaleAssetFailure(reason)) {
+		// Never reload while offline or disconnected: reloading offline destroys
+		// the running SPA and unsaved drafts with a browser offline error page.
+		if (!online) {
+			return booted ? 'ignore' : 'show-error';
+		}
 		// Within the cooldown the reload clearly did not help, so stop looping
 		// and let the user see what actually happened.
 		if (lastReloadAt > 0 && now - lastReloadAt < RELOAD_COOLDOWN_MS) {
@@ -254,10 +268,19 @@ export function markBooted(): void {
  * same reference on every call and dedupes it - installing twice must not make
  * one failure reload twice.
  */
+function isRuntimeOnline(): boolean {
+	if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+	return isBridgeTransportReady();
+}
+
 function onVitePreloadError(event: Event): void {
 	const payload = (event as Event & { payload?: unknown }).payload;
-	// Tell Vite the failure is handled so it does not also rethrow it.
-	if (isStaleAssetFailure(payload)) event.preventDefault();
+	// Only suppress Vite's rethrow when online and about to handle via reload/error.
+	// When offline or reconnecting, let the lazy import reject cleanly into
+	// LazyBoundary instead of resolving to `undefined` and crashing React.lazy.
+	if (isRuntimeOnline() && isStaleAssetFailure(payload)) {
+		event.preventDefault();
+	}
 	bootWindow().__maestroHandleLoadFailure?.(payload);
 }
 
@@ -270,6 +293,7 @@ export function installLoadFailureHandler(): void {
 			booted: bootWindow().__maestroBooted === true,
 			now,
 			lastReloadAt: readLastReloadAt(),
+			online: isRuntimeOnline(),
 		});
 
 		if (action === 'ignore') return;

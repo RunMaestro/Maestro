@@ -757,6 +757,8 @@ function AppStandaloneModalsInner({
 					theme={theme}
 					agentName={deleteAgentSession.name}
 					workingDirectory={deleteAgentSession.cwd}
+					sessionId={deleteAgentSession.id}
+					isWorktreeChild={Boolean(deleteAgentSession.parentSessionId)}
 					onConfirm={() => onPerformDeleteSession(deleteAgentSession, false)}
 					onConfirmAndErase={
 						readLiftedTo(deleteAgentSession.liftedTo)

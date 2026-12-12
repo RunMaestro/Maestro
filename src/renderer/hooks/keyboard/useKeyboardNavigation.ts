@@ -13,6 +13,13 @@ import {
 	setFederationStationCollapsed,
 	useFederationStationStore,
 } from '../../services/federationStations';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
+import { isPinnedSectionCollapsed } from '../../utils/pinnedGroup';
+
+// Studio draws starred and bookmark rows in one Pinned group with no collapse,
+// so there they are always on screen and Left / Right have nothing to fold.
+// Read at event time like the nav projections, so App does not subscribe.
+const isStudioNow = () => selectStudioEnabled(useSettingsStore.getState());
 
 /**
  * Minimal group-chat shape the sidebar navigation needs. Mirrors the fields
@@ -401,11 +408,13 @@ export function useKeyboardNavigation(
 			if (entry.layout) return !entry.layout.collapsed;
 			switch (entry.type) {
 				case 'starred':
-					return !starredSectionCollapsedRef.current;
+					return !isPinnedSectionCollapsed(starredSectionCollapsedRef.current, isStudioNow());
 				case 'groupChat':
 					return groupChatsExpandedRef.current;
 				case 'session': {
-					if (entry.section === 'bookmarks') return !bookmarksCollapsedRef.current;
+					if (entry.section === 'bookmarks') {
+						return !isPinnedSectionCollapsed(bookmarksCollapsedRef.current, isStudioNow());
+					}
 					if (entry.section.startsWith('group:')) {
 						return !groupCollapsed(entry.session.groupId);
 					}
@@ -576,11 +585,15 @@ export function useKeyboardNavigation(
 			// ArrowLeft: collapse the current entry's section.
 			if (e.key === 'ArrowLeft') {
 				if (currentEntry.type === 'starred') {
-					if (!starredSectionCollapsedRef.current) setStarredSectionCollapsed(true);
+					if (!isStudioNow() && !starredSectionCollapsedRef.current) {
+						setStarredSectionCollapsed(true);
+					}
 				} else if (currentEntry.type === 'groupChat') {
 					if (groupChatsExpandedRef.current) setGroupChatsExpanded(false);
 				} else if (currentEntry.type === 'session' && currentEntry.section === 'bookmarks') {
-					if (!bookmarksCollapsedRef.current) setBookmarksCollapsed(true);
+					if (!isStudioNow() && !bookmarksCollapsedRef.current) {
+						setBookmarksCollapsed(true);
+					}
 				} else if (currentEntry.type === 'session' && currentEntry.section.startsWith('group:')) {
 					const groupId = currentEntry.session.groupId;
 					if (isEntryVisible(currentEntry)) {
@@ -594,11 +607,15 @@ export function useKeyboardNavigation(
 			// ArrowRight: expand the current entry's section if collapsed.
 			if (e.key === 'ArrowRight') {
 				if (currentEntry.type === 'starred') {
-					if (starredSectionCollapsedRef.current) setStarredSectionCollapsed(false);
+					if (isPinnedSectionCollapsed(starredSectionCollapsedRef.current, isStudioNow())) {
+						setStarredSectionCollapsed(false);
+					}
 				} else if (currentEntry.type === 'groupChat') {
 					if (!groupChatsExpandedRef.current) setGroupChatsExpanded(true);
 				} else if (currentEntry.section === 'bookmarks') {
-					if (bookmarksCollapsedRef.current) setBookmarksCollapsed(false);
+					if (isPinnedSectionCollapsed(bookmarksCollapsedRef.current, isStudioNow())) {
+						setBookmarksCollapsed(false);
+					}
 				} else if (currentEntry.section.startsWith('group:')) {
 					if (!isEntryVisible(currentEntry)) expandSectionFor(currentEntry);
 				}
@@ -811,7 +828,8 @@ export function useKeyboardNavigation(
 	const handleEscapeInMain = useCallback(
 		(e: KeyboardEvent): boolean => {
 			const focus = activeFocusRef.current;
-			if (focus !== 'main' || e.key !== 'Escape' || isImeComposing(e)) return false;
+			if (focus !== 'main' || e.key !== 'Escape' || e.defaultPrevented || isImeComposing(e))
+				return false;
 
 			if (document.activeElement === inputRef.current) {
 				e.preventDefault();

@@ -1,0 +1,170 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'fs/promises';
+import os from 'os';
+import path from 'path';
+import { execFileNoThrow } from '../../../main/utils/execFile';
+import {
+	commitGitAll,
+	getGitReviewDiff,
+	runGitPathAction,
+} from '../../../main/services/gitActions';
+
+vi.mock('../../../main/utils/logger', () => ({
+	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
+
+let cwd: string;
+async function git(...args: string[]) {
+	const result = await execFileNoThrow('git', args, cwd);
+	expect(result.exitCode, result.stderr).toBe(0);
+	return result.stdout;
+}
+beforeEach(async () => {
+	cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'maestro-git-actions-'));
+	await git('init');
+	await git('config', 'user.email', 'tests@example.invalid');
+	await git('config', 'user.name', 'Maestro Tests');
+	await git('config', 'commit.gpgsign', 'false');
+	// User-level autocrlf must not change the fixture's expected restored bytes.
+	await git('config', 'core.autocrlf', 'false');
+	await fs.writeFile(path.join(cwd, 'tracked.txt'), 'original\n');
+	await git('add', '--', 'tracked.txt');
+	await git('commit', '-m', 'initial');
+});
+afterEach(async () => {
+	await fs.rm(cwd, { recursive: true, force: true });
+});
+
+describe('shared git actions in a real repository', () => {
+	it('stages and unstages paths without changing working files', async () => {
+		await fs.writeFile(path.join(cwd, 'tracked.txt'), 'changed\n');
+		expect(await runGitPathAction({ cwd }, 'stage', ['tracked.txt'])).toEqual({ success: true });
+		expect(await git('diff', '--cached', '--name-only')).toContain('tracked.txt');
+		expect(await runGitPathAction({ cwd }, 'unstage', ['tracked.txt'])).toEqual({ success: true });
+		expect(await git('diff', '--cached', '--name-only')).toBe('');
+		expect(await fs.readFile(path.join(cwd, 'tracked.txt'), 'utf8')).toBe('changed\n');
+	});
+
+	it('reverts tracked changes, deletes selected staged and untracked new files, and preserves other files', async () => {
+		await fs.writeFile(path.join(cwd, 'tracked.txt'), 'staged\n');
+		await fs.writeFile(path.join(cwd, 'added.txt'), 'staged new\n');
+		await git('add', '--', 'tracked.txt', 'added.txt');
+		await fs.writeFile(path.join(cwd, 'tracked.txt'), 'unstaged\n');
+		await fs.writeFile(path.join(cwd, 'new.txt'), 'untracked\n');
+		await fs.writeFile(path.join(cwd, 'keep.txt'), 'keep\n');
+		expect(
+			await runGitPathAction({ cwd }, 'revert', ['tracked.txt', 'added.txt', 'new.txt'])
+		).toEqual({ success: true });
+		expect(await fs.readFile(path.join(cwd, 'tracked.txt'), 'utf8')).toBe('original\n');
+		await expect(fs.stat(path.join(cwd, 'added.txt'))).rejects.toThrow();
+		await expect(fs.stat(path.join(cwd, 'new.txt'))).rejects.toThrow();
+		expect(await fs.readFile(path.join(cwd, 'keep.txt'), 'utf8')).toBe('keep\n');
+		expect(await git('diff', '--cached', '--name-only')).toBe('');
+	});
+
+	it('keeps staged and untracked files in the review diff after staging', async () => {
+		await fs.writeFile(path.join(cwd, 'tracked.txt'), 'changed\n');
+		await fs.writeFile(path.join(cwd, 'new.txt'), 'new\n');
+		await git('add', '--', 'tracked.txt');
+		const diff = await getGitReviewDiff({ cwd });
+		expect(diff.error).toBeUndefined();
+		expect(diff.stdout).toContain('diff --git a/tracked.txt b/tracked.txt');
+		expect(diff.stdout).toContain('diff --git a/new.txt b/new.txt');
+	});
+
+	it('rejects outside paths without changing files or index', async () => {
+		await fs.writeFile(path.join(cwd, 'tracked.txt'), 'changed\n');
+		expect((await runGitPathAction({ cwd }, 'revert', ['../tracked.txt'])).success).toBe(false);
+		expect(
+			(await runGitPathAction({ cwd }, 'stage', [path.join(cwd, 'tracked.txt')])).success
+		).toBe(false);
+		expect(await fs.readFile(path.join(cwd, 'tracked.txt'), 'utf8')).toBe('changed\n');
+		expect(await git('diff', '--cached', '--name-only')).toBe('');
+	});
+
+	it('commits all changes and reports a clean-tree no-op honestly', async () => {
+		await fs.writeFile(path.join(cwd, 'new.txt'), 'new\n');
+		const result = await commitGitAll({ cwd }, 'Add new file');
+		expect(result).toEqual({ success: true, committed: true, commitHash: expect.any(String) });
+		expect(await git('status', '--porcelain')).toBe('');
+		expect(await commitGitAll({ cwd }, 'No changes')).toEqual({ success: true, committed: false });
+	});
+	it('keeps paths relative to an agent working in a repository subdirectory', async () => {
+		const nested = path.join(cwd, 'nested');
+		await fs.mkdir(nested);
+		await fs.writeFile(path.join(nested, 'file.txt'), 'original\n');
+		await git('add', '--', 'nested/file.txt');
+		await git('commit', '-m', 'nested');
+		await fs.writeFile(path.join(nested, 'file.txt'), 'changed\n');
+		expect((await getGitReviewDiff({ cwd: nested })).stdout).toContain(
+			'diff --git a/file.txt b/file.txt'
+		);
+		expect(await runGitPathAction({ cwd: nested }, 'revert', ['file.txt'])).toEqual({
+			success: true,
+		});
+		expect(await fs.readFile(path.join(nested, 'file.txt'), 'utf8')).toBe('original\n');
+
+		// Refuses whole-repo commit-all from a subdirectory if unreviewed changes exist outside it.
+		await fs.writeFile(path.join(cwd, 'tracked.txt'), 'outside-change\n');
+		await fs.writeFile(path.join(nested, 'file.txt'), 'inside-change\n');
+		const blocked = await commitGitAll({ cwd: nested }, 'Should block outside changes');
+		expect(blocked.success).toBe(false);
+		expect(blocked.committed).toBe(false);
+		expect(blocked.error).toContain('outside');
+	});
+
+	it('reviews and explicitly reverts new files before the first commit', async () => {
+		const empty = path.join(cwd, 'unborn');
+		await fs.mkdir(empty);
+		const init = await execFileNoThrow('git', ['init'], empty);
+		expect(init.exitCode).toBe(0);
+		await fs.writeFile(path.join(empty, 'new.txt'), 'new\n');
+		expect((await getGitReviewDiff({ cwd: empty })).stdout).toContain('b/new.txt');
+		expect(await runGitPathAction({ cwd: empty }, 'revert', ['new.txt'])).toEqual({
+			success: true,
+		});
+		await expect(fs.stat(path.join(empty, 'new.txt'))).rejects.toThrow();
+	});
+
+	it('forces a/ and b/ prefixes and disables color in getGitReviewDiff even with diff.noprefix=true and color.diff=always', async () => {
+		await git('config', 'diff.noprefix', 'true');
+		await git('config', 'color.diff', 'always');
+		await fs.writeFile(path.join(cwd, 'tracked.txt'), 'noprefix-change\n');
+		await fs.writeFile(path.join(cwd, 'brand-new.txt'), 'hello\n');
+		const diff = await getGitReviewDiff({ cwd });
+		expect(diff.error).toBeUndefined();
+		expect(diff.stdout).not.toContain('\x1b[');
+		expect(diff.stdout).toContain('diff --git a/tracked.txt b/tracked.txt');
+		expect(diff.stdout).toContain('diff --git a/brand-new.txt b/brand-new.txt');
+	});
+
+	it('ignores inherited GIT_DIR and GIT_WORK_TREE from a parent hook environment', async () => {
+		const otherRepo = await fs.mkdtemp(path.join(os.tmpdir(), 'maestro-git-hook-other-'));
+		const prevGitDir = process.env.GIT_DIR;
+		const prevWorkTree = process.env.GIT_WORK_TREE;
+		try {
+			const initOther = await execFileNoThrow('git', ['init'], otherRepo);
+			expect(initOther.exitCode).toBe(0);
+			await fs.writeFile(path.join(otherRepo, 'other.txt'), 'do-not-touch\n');
+			await fs.writeFile(path.join(cwd, 'tracked.txt'), 'updated-in-target\n');
+
+			process.env.GIT_DIR = path.join(otherRepo, '.git');
+			process.env.GIT_WORK_TREE = otherRepo;
+
+			const diff = await getGitReviewDiff({ cwd });
+			expect(diff.error).toBeUndefined();
+			expect(diff.stdout).toContain('diff --git a/tracked.txt b/tracked.txt');
+			expect(diff.stdout).not.toContain('other.txt');
+
+			expect(await runGitPathAction({ cwd }, 'revert', ['tracked.txt'])).toEqual({ success: true });
+			expect(await fs.readFile(path.join(cwd, 'tracked.txt'), 'utf8')).toBe('original\n');
+			expect(await fs.readFile(path.join(otherRepo, 'other.txt'), 'utf8')).toBe('do-not-touch\n');
+		} finally {
+			if (prevGitDir === undefined) delete process.env.GIT_DIR;
+			else process.env.GIT_DIR = prevGitDir;
+			if (prevWorkTree === undefined) delete process.env.GIT_WORK_TREE;
+			else process.env.GIT_WORK_TREE = prevWorkTree;
+			await fs.rm(otherRepo, { recursive: true, force: true });
+		}
+	});
+});

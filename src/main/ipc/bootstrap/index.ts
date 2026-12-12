@@ -82,6 +82,7 @@ import {
 	wireEmptySecondaryWindowAutoClose,
 	setupLoggerEventForwarding,
 } from '../handlers';
+import { registerOmpWorkbenchHandlers } from '../handlers/ompWorkbench';
 import { wireMultiWindowTelemetry } from '../../stats';
 import { saveWindowState } from '../../window-state-persistence';
 import { startCoworkingService } from '../../coworking/coworking-lifecycle';
@@ -368,6 +369,7 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		getMainWindow: deps.getMainWindow,
 		app: deps.app,
 		settingsStore: deps.settingsStore,
+		sessionsStore: deps.sessionsStore,
 		bootstrapStore: deps.bootstrapStore, // For iCloud/sync settings
 	});
 
@@ -692,5 +694,12 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		debugPackageDeps: deps.debugPackageDeps,
 		// Lets the feedback conversation prompt say whether maestro-cli is installed.
 		getMaestroCliManager: () => deps.maestroCliManager,
+	});
+
+	// Register OMP Workbench handlers (first-party experimental Encore plugin)
+	registerOmpWorkbenchHandlers({
+		settingsStore: deps.settingsStore,
+		sessionsStore: deps.sessionsStore,
+		getAgentDetector: deps.getAgentDetector,
 	});
 }

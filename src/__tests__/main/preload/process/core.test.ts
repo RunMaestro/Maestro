@@ -675,4 +675,18 @@ describe('Process Core Preload API', () => {
 			expect(mockRemoveListener).toHaveBeenCalledWith('agent:authExpired', expect.any(Function));
 		});
 	});
+
+	it('delivers model metadata and removes its exact listener on unsubscribe', () => {
+		const callback = vi.fn();
+		const unsubscribe = api.onModelReported(callback);
+		const registration = mockOn.mock.calls.find(
+			([channel]) => channel === 'process:model-reported'
+		);
+		expect(registration).toBeDefined();
+		const handler = registration![1];
+		handler({}, 'agent-ai-tab', 'claude-opus-4-5-20251101');
+		expect(callback).toHaveBeenCalledWith('agent-ai-tab', 'claude-opus-4-5-20251101');
+		unsubscribe();
+		expect(mockRemoveListener).toHaveBeenCalledWith('process:model-reported', handler);
+	});
 });

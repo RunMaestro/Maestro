@@ -1492,6 +1492,7 @@ interface MaestroAPI {
 		onStderr: (callback: (sessionId: string, data: string) => void) => () => void;
 		onCommandExit: (callback: (sessionId: string, code: number) => void) => () => void;
 		onUsage: (callback: (sessionId: string, usageStats: UsageStats) => void) => () => void;
+		onModelReported: (callback: (sessionId: string, model: string) => void) => () => void;
 		onCallUsage: (callback: (sessionId: string, usage: CallUsage) => void) => () => void;
 		onAgentError: (
 			callback: (
@@ -1808,6 +1809,10 @@ interface MaestroAPI {
 			sshRemoteId?: string,
 			remoteCwd?: string
 		) => Promise<{ success: boolean; committed: boolean; commitHash?: string; error?: string }>;
+		stage: import('../main/preload/git').GitApi['stage'];
+		unstage: import('../main/preload/git').GitApi['unstage'];
+		revert: import('../main/preload/git').GitApi['revert'];
+		reviewDiff: import('../main/preload/git').GitApi['reviewDiff'];
 		numstat: (
 			cwd: string,
 			sshRemoteId?: string,
@@ -5686,6 +5691,61 @@ interface MaestroAPI {
 		save: (key: string, data: string) => Promise<boolean>;
 		load: (key: string) => Promise<string | null>;
 		prune: (keepKeys: string[]) => Promise<number>;
+	};
+	ompWorkbench: {
+		getSnapshot: () => Promise<
+			import('../main/omp-workbench/OmpWorkbenchRuntime').OmpWorkbenchSnapshot
+		>;
+		preloadCommands: (request?: {
+			provider?: string;
+			cwd?: string;
+			force?: boolean;
+		}) => Promise<import('../shared/ompWorkbench').OmpSlashCommand[]>;
+		getConfig: (
+			toolType?: string
+		) => Promise<import('../shared/ompWorkbench').OmpStackConfig | null>;
+		getBranchPr: (request: {
+			cwd: string;
+			branch: string;
+		}) => Promise<import('../shared/ompWorkbench').OmpBranchPrInfo | null>;
+		listScratchpadFolders: (request?: {
+			currentCwd?: string;
+		}) => Promise<import('../shared/ompWorkbench').OmpScratchpadFolderCandidate[]>;
+		listRecentSessions: (
+			request?: import('../shared/ompWorkbench').OmpRecentSessionsRequest
+		) => Promise<import('../shared/ompWorkbench').OmpRecentSessionsResult>;
+		readRecentTranscript: (request: {
+			filePath: string;
+			limit?: number;
+		}) => Promise<import('../shared/ompWorkbench').OmpRecentSessionTranscriptMessage[]>;
+		getSessionSyncState: (
+			request: import('../shared/ompWorkbench').OmpSessionSyncRequest
+		) => Promise<import('../shared/ompWorkbench').OmpSessionSyncState>;
+		refreshExternalSession: (
+			request: import('../shared/ompWorkbench').OmpRefreshExternalSessionRequest
+		) => Promise<import('../shared/ompWorkbench').OmpRefreshExternalSessionResult>;
+		getSessionTree: (request: {
+			sessionId: string;
+			tabId?: string;
+			sessionFilePath?: string;
+		}) => Promise<import('../shared/ompWorkbench').OmpSessionTreeResult>;
+		cancelJob: (sessionId: string, jobId: string) => Promise<boolean>;
+		cancelSubagent: (sessionId: string, subagentId: string) => Promise<boolean>;
+		sendRpc: (request: {
+			sessionId: string;
+			tabId?: string;
+			method: string;
+			params?: Record<string, unknown>;
+		}) => Promise<unknown>;
+		closeWarmSession: (tabId?: string, agentId?: string) => Promise<boolean>;
+		checkDeletePath: (request: {
+			targetPath: string;
+			sessionId?: string;
+			isWorktreeChild?: boolean;
+		}) => Promise<import('../shared/ompWorkbench').DirectoryDeleteGuardVerdict>;
+		onEvent: (
+			callback: (event: import('../shared/ompWorkbench').OmpWorkbenchRuntimeEvent) => void
+		) => () => void;
 	};
 }
 

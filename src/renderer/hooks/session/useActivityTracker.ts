@@ -1,6 +1,7 @@
 import { useEffect, useRef, useCallback } from 'react';
 import type { Session } from '../../types';
 import { subscribeToActivity } from '../../utils/activityBus';
+import { isWebDesktop } from '../../utils/runtimeContext';
 
 const ACTIVITY_TIMEOUT_MS = 60000; // 1 minute of inactivity = idle
 const TICK_INTERVAL_MS = 1000; // Update every second
@@ -39,6 +40,9 @@ export function useActivityTracker(
 	activeSessionIdRef.current = activeSessionId;
 
 	const startInterval = useCallback(() => {
+		// Desktop owns activeTimeMs so read-only mobile/web browsing never dirties
+		// sessions and fires spurious sessions:setMany writes on thread switch.
+		if (isWebDesktop()) return;
 		if (!intervalRef.current && !document.hidden) {
 			intervalRef.current = setInterval(() => {
 				const now = Date.now();
@@ -113,7 +117,7 @@ export function useActivityTracker(
 		return () => {
 			stopInterval();
 			// Flush any accumulated time when effect cleans up (e.g., session change)
-			if (accumulatedTimeRef.current > 0 && sessionIdAtMount) {
+			if (!isWebDesktop() && accumulatedTimeRef.current > 0 && sessionIdAtMount) {
 				const accumulatedTime = accumulatedTimeRef.current;
 				accumulatedTimeRef.current = 0;
 				setSessionsRef.current((prev) =>

@@ -17,6 +17,7 @@ import { useUIStore } from '../stores/uiStore';
 import { useFeedbackDraftStore } from '../stores/feedbackDraftStore';
 import { useThroughputGaugeStore } from '../stores/throughputGaugeStore';
 import { useCrewStore, type CrewModalTab } from '../stores/crewStore';
+import { useOmpWorkbenchStore } from '../stores/ompWorkbenchStore';
 import { notifyToast, useNotificationStore } from '../stores/notificationStore';
 import { resolveUiSurface, resolveUiSurfaceTab, uiSurfaceRefusal } from '../../shared/uiSurfaces';
 import { isWebDesktop } from './runtimeContext';
@@ -112,6 +113,18 @@ export function openUiSurface(
 			// A floating card, not a modal: show it through its own store. Showing
 			// never moves focus, so the user keeps typing where they were.
 			useThroughputGaugeStore.getState().show();
+			return { ok: true };
+		case 'omp-background-jobs':
+			useOmpWorkbenchStore.getState().setBgJobsOpen(true);
+			return { ok: true };
+		case 'omp-stack-switcher':
+			useOmpWorkbenchStore.getState().setStackPopoverOpen(true);
+			return { ok: true };
+		case 'omp-session-tree':
+			useOmpWorkbenchStore.getState().setTreeModalOpen(true);
+			return { ok: true };
+		case 'omp-scratchpad-launcher':
+			useOmpWorkbenchStore.getState().setScratchpadLauncherOpen(true);
 			return { ok: true };
 		case 'federation-conflicts':
 			// Not a modalStore modal: the conflicts live with the settings sync's own store.

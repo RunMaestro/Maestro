@@ -12,10 +12,12 @@
 import React, { memo, useCallback, useMemo } from 'react';
 import type { Session, Group, Theme, ToolType } from '../../../types';
 import { getProviderDisplayName } from '../../../utils/sessionValidation';
-import { useSettingsStore } from '../../../stores/settingsStore';
-import { useSessionStore } from '../../../stores/sessionStore';
+import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
+import { selectActiveSession, useSessionStore } from '../../../stores/sessionStore';
+import { isConversationSession } from '../../../utils/studioThreads';
 import { buildKnownMentionNameSet } from '../../../hooks/input/useAgentMentionCompletion';
 import { useFixedPitchFont } from '../../../hooks/ui/useFixedPitchFont';
+import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
 import { ComposerTextarea } from '../../ChatComposer';
 
 interface InputTextareaProps {
@@ -79,6 +81,21 @@ export const InputTextarea = memo(function InputTextarea({
 	// The chip overlay is an AI-mode enhancement. In terminal mode (shell
 	// commands) the textarea behaves exactly as before: opaque text, no overlay.
 	const overlayEnabled = !isTerminalMode;
+	const studio = useSettingsStore(selectStudioEnabled);
+	const isPhone = usePhoneLayout();
+	// While the active tab works, Enter queues the message instead of sending it,
+	// so the Studio placeholder says so. With Studio off (or in terminal mode) the
+	// selector returns false at once, so Classic never re-renders on streaming.
+	const activeTabBusy = useSessionStore((s) => {
+		if (!studio || isTerminalMode) return false;
+		const active = selectActiveSession(s);
+		return active?.aiTabs?.find((t) => t.id === active.activeTabId)?.state === 'busy';
+	});
+	const isConversation = useSessionStore((s) => {
+		if (!studio || isTerminalMode) return false;
+		return isConversationSession(selectActiveSession(s));
+	});
+	const studioSubject = isConversation ? getProviderDisplayName(toolType) : agentName;
 
 	// The mentionable agent/group roster (from this agent's vantage point).
 	// A bare `@word` only lights up when it names a known agent/group; unknown
@@ -133,9 +150,18 @@ export const InputTextarea = memo(function InputTextarea({
 							? 'Describe what you want to accomplish... (Esc for Command Mode)'
 							: isCommandModeDraft
 								? 'Run shell command... (! for AI Command, Esc for the agent)'
-								: `Talking to ${agentName} powered by ${getProviderDisplayName(toolType)}`
+								: studio
+									? activeTabBusy
+										? isPhone
+											? `Queue for ${studioSubject}...`
+											: `${studioSubject} is working. Your message will be queued`
+										: isPhone
+											? `Ask ${studioSubject}...`
+											: `Ask ${studioSubject} anything, or type / for commands`
+									: `Talking to ${agentName} powered by ${getProviderDisplayName(toolType)}`
 			}
 			spellCheck={spellCheckEnabled}
+			rows={isPhone ? 1 : 2}
 			knownMentionNames={knownMentionNames}
 			mentionChips={overlayEnabled}
 			prefix={

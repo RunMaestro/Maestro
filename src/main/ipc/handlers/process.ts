@@ -8,6 +8,7 @@ import {
 import { canonicalJson } from '../../../shared/canonicalJson';
 import { queuedItemRunsReadOnly } from '../../../shared/queuedTurnSettings';
 import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
+import { prependProviderHandoff } from '../../../shared/maestro-lib/turns/prompt';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { getPrompt } from '../../prompt-manager';
 import { getPendingPermissionSnapshot } from '../../permission-relay/registry';
@@ -375,10 +376,14 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					command: hostQueueAgent.path || hostQueueAgent.binaryName,
 					args: [...(hostQueueAgent.apiModeArgs ?? hostQueueAgent.args)],
 					agentSessionId: tab.agentSessionId ?? undefined,
-					prompt: prependNewSessionMessageOnFirstTurn(
-						expected,
-						agent.newSessionMessage,
-						tab.agentSessionId
+					prompt: prependProviderHandoff(
+						prependNewSessionMessageOnFirstTurn(
+							expected,
+							agent.newSessionMessage,
+							tab.agentSessionId
+						),
+						tab.pendingProviderHandoff,
+						agent.toolType
 					),
 					images: item.images,
 					sessionCustomModel: settings ? settings.model : (tab.customModel ?? agent.customModel),
@@ -409,10 +414,14 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				config.cwd !== agent.cwd ||
 				config.agentSessionId !== (tab.agentSessionId ?? undefined) ||
 				config.prompt !==
-					prependNewSessionMessageOnFirstTurn(
-						expected,
-						agent.newSessionMessage,
-						tab.agentSessionId
+					prependProviderHandoff(
+						prependNewSessionMessageOnFirstTurn(
+							expected,
+							agent.newSessionMessage,
+							tab.agentSessionId
+						),
+						tab.pendingProviderHandoff,
+						agent.toolType
 					) ||
 				config.sessionCustomModel !==
 					(settings ? settings.model : (tab.customModel ?? agent.customModel)) ||

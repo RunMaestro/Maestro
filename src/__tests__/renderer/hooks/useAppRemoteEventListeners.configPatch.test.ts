@@ -9,6 +9,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import { useAppRemoteEventListeners } from '../../../renderer/hooks/remote/useAppRemoteEventListeners';
+import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import type { Session } from '../../../renderer/types';
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
 
@@ -50,6 +51,7 @@ async function applyPatch(
 	session: Session,
 	configPatch: Record<string, unknown>
 ): Promise<Partial<Session>> {
+	useSessionStore.setState({ sessions: [session] });
 	const deps = makeDeps(session);
 	renderHook(() => useAppRemoteEventListeners(deps));
 
@@ -63,10 +65,9 @@ async function applyPatch(
 		await Promise.resolve();
 	});
 
-	const setSessions = (deps as unknown as { setSessions: ReturnType<typeof vi.fn> }).setSessions;
-	expect(setSessions).toHaveBeenCalled();
-	const updater = setSessions.mock.calls[0][0] as (prev: Session[]) => Session[];
-	return updater([session])[0];
+	const updated = useSessionStore.getState().sessions.find((s) => s.id === session.id);
+	expect(updated).toBeDefined();
+	return updated!;
 }
 
 beforeEach(() => {
@@ -78,7 +79,10 @@ beforeEach(() => {
 	).sendRemoteUpdateSessionConfigResponse = vi.fn();
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+	cleanup();
+	useSessionStore.setState({ sessions: [] });
+});
 
 describe('remoteUpdateSessionConfig - context window provenance (finding AD1)', () => {
 	it('writes contextWindowSource through the editable-key allowlist', async () => {

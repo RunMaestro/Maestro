@@ -111,14 +111,27 @@ export function projectWebSession(session: StoredSession): StoredSession {
 		createdAt = earliest === Infinity ? Date.now() : earliest;
 	}
 	// Closed-tab stacks belong to each client: a browser keeps its own in memory
-	// and never sees or writes the host's.
+	// and never sees or writes the host's. Oversized cached gitBranches/gitTags
+	// lists (>12 entries) can add 300KB+ to bootstrap across dozens of repos, so
+	// strip only large lists while preserving small host git metadata intact.
 	const {
 		closedTabHistory: _closedTabHistory,
 		unifiedClosedTabHistory: _unifiedClosedTabHistory,
+		gitBranches,
+		gitTags,
+		gitRefsCacheTime,
 		...withoutClosedTabs
 	} = projected;
+	const keepGitBranches =
+		Array.isArray(gitBranches) && gitBranches.length <= 12 ? gitBranches : undefined;
+	const keepGitTags = Array.isArray(gitTags) && gitTags.length <= 12 ? gitTags : undefined;
+	const keepGitRefsCacheTime =
+		keepGitBranches !== undefined || keepGitTags !== undefined ? gitRefsCacheTime : undefined;
 	return {
 		...withoutClosedTabs,
+		...(keepGitBranches !== undefined ? { gitBranches: keepGitBranches } : {}),
+		...(keepGitTags !== undefined ? { gitTags: keepGitTags } : {}),
+		...(keepGitRefsCacheTime !== undefined ? { gitRefsCacheTime: keepGitRefsCacheTime } : {}),
 		// The browser scans its own tree on activation; a stored one is megabytes
 		// a phone would download, and a write that kept it is not this read's fault.
 		...unloadedFileTreeState(),
@@ -187,6 +200,17 @@ export function keepHostTabLogs(
 		const seen = new Map(
 			((baseline && findStoredAiTab(baseline, tab.id)?.logs) ?? []).map((log) => [log.id, log])
 		);
+		// Allow a browser to persist initial transcript hydration for a bound
+		// external CLI session whose host copy is still empty (e.g. imported before
+		// history hydration or refreshed on mobile).
+		if (
+			hostLogs.length === 0 &&
+			seen.size === 0 &&
+			Boolean((tab as { agentSessionId?: string | null }).agentSessionId) &&
+			(tab.logs?.length ?? 0) > 0
+		) {
+			return tab;
+		}
 		const held = new Set(hostLogs.map((log) => log.id));
 		// Not hostLogs[0]: a transcript a stale phone already scrambled is out of order.
 		const oldest = hostLogs.length ? Math.min(...hostLogs.map((log) => log.timestamp ?? 0)) : 0;
@@ -278,6 +302,15 @@ export function mergeDeferredSessionContent(
 			(command: string) => command,
 			MAX_PERSISTED_AI_COMMAND_HISTORY
 		);
+	}
+	if (!incoming.gitBranches && stored.gitBranches) {
+		complete.gitBranches = stored.gitBranches;
+	}
+	if (!incoming.gitTags && stored.gitTags) {
+		complete.gitTags = stored.gitTags;
+	}
+	if (!incoming.gitRefsCacheTime && stored.gitRefsCacheTime) {
+		complete.gitRefsCacheTime = stored.gitRefsCacheTime;
 	}
 	return complete;
 }

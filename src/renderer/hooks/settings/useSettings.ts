@@ -35,6 +35,7 @@ import type { ToastPosition } from '../../../shared/toastPosition';
 import type { GlossLevel } from '../../../shared/themeGloss';
 import type { QuickChatSettings } from '../../../shared/quickChat';
 import type { ThroughputGaugeSettings } from '../../../shared/throughputGauge';
+import type { OmpWorkbenchSettings } from '../../../shared/ompWorkbench';
 import {
 	useSettingsStore,
 	loadAllSettings,
@@ -551,6 +552,10 @@ export interface UseSettingsReturn {
 	// Throughput Gauge settings (scope, metric, layout, style, rate window)
 	throughputGaugeSettings: ThroughputGaugeSettings;
 	setThroughputGaugeSettings: (value: ThroughputGaugeSettings) => Promise<boolean>;
+
+	// OMP Workbench settings (experimental power-user OMP integration)
+	ompWorkbenchSettings: OmpWorkbenchSettings;
+	setOmpWorkbenchSettings: (value: OmpWorkbenchSettings) => Promise<boolean>;
 
 	// Maestro Cue history retention (days kept in cue.db)
 	cueHistoryRetentionDays: number;

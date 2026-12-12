@@ -76,6 +76,7 @@ interface ClaudeRawMessage {
 	type: string;
 	subtype?: string;
 	session_id?: string;
+	model?: string;
 	/**
 	 * Set on assistant/user messages produced by a Task subagent; references the
 	 * tool_use id of the Task call that spawned it. Absent on main-transcript
@@ -352,7 +353,17 @@ export class ClaudeOutputParser implements AgentOutputParser {
 
 		const msg = parsed as ClaudeRawMessage;
 
-		return this.transformMessage(msg);
+		const event = this.transformMessage(msg);
+		const model =
+			msg.type === 'system' && msg.subtype === 'init'
+				? msg.model
+				: msg.type === 'assistant' && !isSubagentMessage(msg)
+					? msg.message?.model
+					: undefined;
+		if (typeof model === 'string' && model && model !== '<synthetic>') {
+			event.reportedModel = model;
+		}
+		return event;
 	}
 
 	/**

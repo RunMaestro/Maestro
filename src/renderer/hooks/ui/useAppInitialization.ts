@@ -428,22 +428,34 @@ export function useAppInitialization(): AppInitializationReturn {
 
 	// --- SpecKit commands loading ---
 	// Wait for settings so we know whether the user has disabled this bundle.
-	// When disabled, skip the IPC fetch and clear any previously loaded commands
-	// so they disappear from slash-command autocomplete immediately.
+	// On web-desktop, defer these 670KB+ prompt bundles off the critical boot path
+	// so the active thread renders first without competing on the shared WebSocket.
 	useEffect(() => {
 		if (!settingsLoaded) return;
 		if (!speckitEnabled) {
 			setSpeckitCommands([]);
 			return;
 		}
-		(async () => {
+		let cancelled = false;
+		const load = async () => {
 			try {
 				const commands = await getSpeckitCommands();
-				setSpeckitCommands(commands);
+				if (!cancelled) setSpeckitCommands(commands);
 			} catch (error) {
 				logger.error('[SpecKit] Failed to load commands:', undefined, error);
 			}
-		})();
+		};
+		if (isWebDesktop()) {
+			const timer = setTimeout(() => void load(), 12_000);
+			return () => {
+				cancelled = true;
+				clearTimeout(timer);
+			};
+		}
+		void load();
+		return () => {
+			cancelled = true;
+		};
 	}, [settingsLoaded, speckitEnabled]);
 
 	// --- OpenSpec commands loading ---
@@ -453,14 +465,26 @@ export function useAppInitialization(): AppInitializationReturn {
 			setOpenspecCommands([]);
 			return;
 		}
-		(async () => {
+		let cancelled = false;
+		const load = async () => {
 			try {
 				const commands = await getOpenSpecCommands();
-				setOpenspecCommands(commands);
+				if (!cancelled) setOpenspecCommands(commands);
 			} catch (error) {
 				logger.error('[OpenSpec] Failed to load commands:', undefined, error);
 			}
-		})();
+		};
+		if (isWebDesktop()) {
+			const timer = setTimeout(() => void load(), 12_000);
+			return () => {
+				cancelled = true;
+				clearTimeout(timer);
+			};
+		}
+		void load();
+		return () => {
+			cancelled = true;
+		};
 	}, [settingsLoaded, openspecEnabled]);
 
 	// --- BMAD commands loading ---
@@ -470,10 +494,11 @@ export function useAppInitialization(): AppInitializationReturn {
 			setBmadCommands([]);
 			return;
 		}
-		(async () => {
+		let cancelled = false;
+		const load = async () => {
 			try {
 				const commands = await getBmadCommands();
-				setBmadCommands(commands);
+				if (!cancelled) setBmadCommands(commands);
 			} catch (error) {
 				captureException(error, {
 					extra: {
@@ -481,7 +506,18 @@ export function useAppInitialization(): AppInitializationReturn {
 					},
 				});
 			}
-		})();
+		};
+		if (isWebDesktop()) {
+			const timer = setTimeout(() => void load(), 12_000);
+			return () => {
+				cancelled = true;
+				clearTimeout(timer);
+			};
+		}
+		void load();
+		return () => {
+			cancelled = true;
+		};
 	}, [settingsLoaded, bmadEnabled]);
 
 	// --- SSH remote configs loading (deferred off critical cold-start path) ---

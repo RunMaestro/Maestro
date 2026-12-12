@@ -6,12 +6,42 @@ import { withIpcErrorLogging, createIpcHandler } from '../../../utils/ipcHandler
 import { gitRefArgProblem, parseGitBranches, parseGitTags } from '../../../../shared/gitUtils';
 import { branchSwitchBlocker } from '../../../utils/branch-switch-guard';
 import { handlerOpts, readOnlyGitReply, type GitHandlerDependencies } from './shared';
+import { commitGitAll, getGitReviewDiff, runGitPathAction } from '../../../services/gitActions';
 
 /**
  * Register branch/tag/repo-mutation Git IPC handlers: init, commitAll, branch,
  * branches, tags, switch, checkoutBranch, getDefaultBranch.
  */
 export function registerBranchHandlers(deps: GitHandlerDependencies): void {
+	for (const action of ['stage', 'unstage', 'revert'] as const) {
+		ipcMain.handle(
+			`git:${action}`,
+			withIpcErrorLogging(
+				handlerOpts(action),
+				async (cwd: string, paths: string[], sshRemoteId?: string, remoteCwd?: string) => {
+					const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
+					if (sshRemoteId && !sshRemote) {
+						return { success: false, error: `SSH remote not found: ${sshRemoteId}` };
+					}
+					return runGitPathAction({ cwd, sshRemote, remoteCwd }, action, paths);
+				}
+			)
+		);
+	}
+	ipcMain.handle(
+		'git:reviewDiff',
+		withIpcErrorLogging(
+			handlerOpts('reviewDiff'),
+			async (cwd: string, sshRemoteId?: string, remoteCwd?: string) => {
+				const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
+				if (sshRemoteId && !sshRemote) {
+					return { stdout: '', error: `SSH remote not found: ${sshRemoteId}` };
+				}
+				return getGitReviewDiff({ cwd, sshRemote, remoteCwd });
+			}
+		)
+	);
+
 	// Initialize a new git repository at the given directory.
 	// Returns { success, error? }. Used by the agent-create UI to offer
 	// `git init` when a chosen working directory isn't already a repo.
@@ -63,54 +93,7 @@ export function registerBranchHandlers(deps: GitHandlerDependencies): void {
 						error: `SSH remote not found: ${sshRemoteId}`,
 					};
 				}
-				const effectiveRemoteCwd = sshRemote ? remoteCwd || cwd : undefined;
-
-				// Stage everything first so the porcelain check below reflects the
-				// full pending change set (including untracked files).
-				const addResult = await execGit(['add', '-A'], cwd, sshRemote, effectiveRemoteCwd);
-				if (addResult.exitCode !== 0) {
-					return {
-						success: false,
-						committed: false,
-						error: addResult.stderr?.trim() || 'git add failed',
-					};
-				}
-
-				// Nothing staged → clean tree, nothing to commit. Report success.
-				const statusResult = await execGit(
-					['status', '--porcelain'],
-					cwd,
-					sshRemote,
-					effectiveRemoteCwd
-				);
-				if (statusResult.exitCode === 0 && statusResult.stdout.trim() === '') {
-					return { success: true, committed: false };
-				}
-
-				const commitResult = await execGit(
-					['commit', '-m', message],
-					cwd,
-					sshRemote,
-					effectiveRemoteCwd
-				);
-				if (commitResult.exitCode !== 0) {
-					return {
-						success: false,
-						committed: false,
-						error:
-							commitResult.stderr?.trim() || commitResult.stdout?.trim() || 'git commit failed',
-					};
-				}
-
-				// Best-effort short hash for feedback/logging; absence is non-fatal.
-				const hashResult = await execGit(
-					['rev-parse', '--short', 'HEAD'],
-					cwd,
-					sshRemote,
-					effectiveRemoteCwd
-				);
-				const commitHash = hashResult.exitCode === 0 ? hashResult.stdout.trim() : undefined;
-				return { success: true, committed: true, commitHash };
+				return commitGitAll({ cwd, sshRemote, remoteCwd }, message);
 			}
 		)
 	);

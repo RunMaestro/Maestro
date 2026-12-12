@@ -294,6 +294,10 @@ export const AGENT_PATCH_FEDERATION: Readonly<Record<AgentPatchField, Federation
 	maestroPPath: { scope: 'machine', why: 'A binary path on one machine.' },
 	codexTransport: { scope: 'shared', why: 'How the host runs Codex turns.' },
 	harnessControlMode: { scope: 'shared', why: 'How the host drives the provider.' },
+	sessionKind: {
+		scope: 'machine',
+		why: 'Studio Left Bar organization (quick thread vs long-lasting agent) belongs to each machine.',
+	},
 };
 
 /**

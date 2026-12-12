@@ -13,6 +13,8 @@
 import { useEffect, useCallback, useRef } from 'react';
 import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
 import { useBatchStore } from '../../stores/batchStore';
+import { useUIStore } from '../../stores/uiStore';
+import { isWebDesktop } from '../../utils/runtimeContext';
 import { captureException } from '../../utils/sentry';
 import { isExpectedBridgeError } from '../../../shared/bridgeError';
 import { countMarkdownTasks } from './batchUtils';
@@ -155,12 +157,20 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 		[setSessions]
 	);
 
+	const autoRunPanelActive = useUIStore(
+		(s) => !isWebDesktop() || (s.rightPanelOpen && s.activeRightTab === 'autorun')
+	);
+	const hasActiveBatchForSession = useBatchStore((s) =>
+		Boolean(activeSessionId && s.batchRunStates[activeSessionId]?.isRunning)
+	);
+	const shouldLoadAutoRunDocs = autoRunPanelActive || hasActiveBatchForSession;
+
 	// Loader effect: full reload on session/folder/sshRemoteId change,
 	// targeted single-file content fetch when only selectedFile changes.
 	useEffect(() => {
 		const currentLoadSequence = ++loadSequenceRef.current;
 
-		if (!autoRunFolderPath || !activeSessionId) {
+		if (!autoRunFolderPath || !activeSessionId || !shouldLoadAutoRunDocs) {
 			loadedStructureKeyRef.current = null;
 			setAutoRunDocumentList([]);
 			setAutoRunDocumentTree([]);
@@ -266,7 +276,13 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 			});
 		});
 		// Note: Use primitive values (remoteId) not object refs (sessionSshRemoteConfig) to avoid infinite re-render loops
-	}, [activeSessionId, autoRunFolderPath, autoRunSelectedFile, autoRunSshRemoteId]);
+	}, [
+		activeSessionId,
+		autoRunFolderPath,
+		autoRunSelectedFile,
+		autoRunSshRemoteId,
+		shouldLoadAutoRunDocs,
+	]);
 
 	// File watching for Auto Run - watch whenever a folder is configured
 	// Updates reflect immediately whether from batch runs, terminal commands, or external editors
@@ -277,8 +293,8 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 		const folderPath = autoRunFolderPath;
 		const sshRemoteId = autoRunSshRemoteId;
 
-		// Only watch if folder is set
-		if (!folderPath || !sessionId) return;
+		// Only watch if folder is set and Auto Run is active (avoiding 40+ doc reads per switch on web/mobile)
+		if (!folderPath || !sessionId || !shouldLoadAutoRunDocs) return;
 
 		let disposed = false;
 		let unsubscribe = () => {};
@@ -476,7 +492,13 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 		// the latest selected file from the store at refresh time, so changing
 		// the selected doc shouldn't tear down and re-establish the watcher.
 		// Note: Use primitive values (remoteId) not object refs (sessionSshRemoteConfig) to avoid infinite re-render loops
-	}, [activeSessionId, autoRunFolderPath, autoRunSshRemoteId, applySelectedContent]);
+	}, [
+		activeSessionId,
+		autoRunFolderPath,
+		autoRunSshRemoteId,
+		shouldLoadAutoRunDocs,
+		applySelectedContent,
+	]);
 
 	return { loadTaskCounts };
 }

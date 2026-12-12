@@ -71,6 +71,8 @@ export const ENCORE_FEATURE_LABELS: Record<EncoreFlag, string> = {
 	promptLinks: 'Prompt Links',
 	crew: 'Maestro Crew',
 	recall: 'Recall',
+	studio: 'Studio',
+	ompWorkbench: 'Native Workbench',
 };
 
 /** One `key: value` line of a provider's config, ready to print. A secret is already masked. */

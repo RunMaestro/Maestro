@@ -634,4 +634,40 @@ describe('create-agent --codex-transport', () => {
 			expect.stringContaining('--codex-transport expects')
 		);
 	});
+
+	it('forwards --kind conversation on create_session and rejects unknown --kind values', async () => {
+		const mockSendCommand = vi.fn().mockResolvedValue({
+			type: 'create_session_result',
+			success: true,
+			sessionId: 'thread-new-1',
+		});
+		vi.mocked(withMaestroClient).mockImplementation(async (fn) =>
+			fn({ sendCommand: mockSendCommand } as any)
+		);
+
+		await createAgent('Quick Thread', {
+			cwd: '/tmp/project',
+			type: 'codex',
+			kind: 'conversation',
+			json: true,
+		});
+
+		const sentPayload = mockSendCommand.mock.calls[0][0];
+		expect(sentPayload.sessionKind).toBe('conversation');
+		expect(JSON.parse(String(consoleSpy.mock.calls.at(-1)?.[0]))).toMatchObject({
+			success: true,
+			agentId: 'thread-new-1',
+			sessionKind: 'conversation',
+		});
+
+		vi.mocked(withMaestroClient).mockClear();
+		await createAgent('Bad Kind', {
+			cwd: '/tmp/project',
+			type: 'codex',
+			kind: 'workspace',
+			json: true,
+		});
+		expect(withMaestroClient).not.toHaveBeenCalled();
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+	});
 });

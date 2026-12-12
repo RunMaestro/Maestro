@@ -88,6 +88,7 @@ describe('sticky Thinking after the turn (P7)', () => {
 					]
 				: [
 						['user', 'read it'],
+						['tool', 'Read'],
 						['stdout', ANSWER],
 					]
 		);
@@ -107,18 +108,24 @@ describe('Thinking while the turn runs (L30)', () => {
 		return logsShownMidTurn(live!.entries, mode).map((entry) => [entry.source, entry.text]);
 	};
 
-	it("'off' shows no thinking entry, and the tool card only until the answer arrives", () => {
+	it("'off' shows no thinking entry, and keeps tool cards alongside the answer", () => {
 		expect(shownAfter(5, 'off')).toEqual([['tool', 'Read']]);
-		expect(shownAfter(6, 'off')).toEqual([['stdout', ANSWER]]);
+		expect(shownAfter(6, 'off')).toEqual([
+			['tool', 'Read'],
+			['stdout', ANSWER],
+		]);
 	});
 
-	it("'on' shows the reasoning until the answer arrives, then the answer alone", () => {
+	it("'on' shows the reasoning until the answer arrives, while keeping tool cards", () => {
 		expect(shownAfter(5, 'on')).toEqual([
 			['thinking', 'Plan it.'],
 			['tool', 'Read'],
 			['thinking', 'Now answer.'],
 		]);
-		expect(shownAfter(6, 'on')).toEqual([['stdout', ANSWER]]);
+		expect(shownAfter(6, 'on')).toEqual([
+			['tool', 'Read'],
+			['stdout', ANSWER],
+		]);
 	});
 
 	it("'sticky' shows everything, and nothing dropped is the same array", () => {
