@@ -65,12 +65,9 @@ import {
 	type BarDatum,
 	type DonutSlice,
 } from '../widgets';
+import type { RichOverviewStats, SynopsisStats } from '../../../shared/directorNotesTypes';
 
-/** Derived from the IPC contract so this stays in sync with the bridge. */
-type SynopsisStats = NonNullable<
-	Awaited<ReturnType<typeof window.maestro.directorNotes.generateSynopsis>>['stats']
->;
-type RichStats = Awaited<ReturnType<typeof window.maestro.directorNotes.getRichOverviewStats>>;
+type RichStats = RichOverviewStats;
 
 interface RichOverviewProps {
 	theme: Theme;

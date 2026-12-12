@@ -2,8 +2,8 @@
  * Shared Escape-layer lifecycle for the Find bar used by AI chat and group chat.
  * Keeps overlay options identical so both surfaces dismiss the same way.
  */
-import { useEffect, useRef } from 'react';
-import { useLayerStack } from '../../contexts/LayerStackContext';
+import { useEffect } from 'react';
+import { useModalLayer } from './useModalLayer';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 
 const OUTPUT_SEARCH_INPUT_SELECTOR = '[data-output-search-input]';
@@ -22,33 +22,14 @@ export function useOutputSearchLayer({
 	ariaLabel,
 	focusInputOnOpen = true,
 }: UseOutputSearchLayerOptions): void {
-	const { registerLayer, unregisterLayer, updateLayerHandler } = useLayerStack();
-	const layerIdRef = useRef<string>();
-
-	useEffect(() => {
-		if (!open) return;
-		layerIdRef.current = registerLayer({
-			type: 'overlay',
-			priority: MODAL_PRIORITIES.SLASH_AUTOCOMPLETE,
-			blocksLowerLayers: false,
-			capturesFocus: true,
-			focusTrap: 'none',
-			onEscape,
-			allowClickOutside: true,
-			ariaLabel,
-		});
-		return () => {
-			if (layerIdRef.current) {
-				unregisterLayer(layerIdRef.current);
-			}
-		};
-	}, [open, registerLayer, unregisterLayer, onEscape, ariaLabel]);
-
-	useEffect(() => {
-		if (open && layerIdRef.current) {
-			updateLayerHandler(layerIdRef.current, onEscape);
-		}
-	}, [open, updateLayerHandler, onEscape]);
+	useModalLayer(MODAL_PRIORITIES.SLASH_AUTOCOMPLETE, ariaLabel, onEscape, {
+		type: 'overlay',
+		blocksLowerLayers: false,
+		capturesFocus: true,
+		focusTrap: 'none',
+		allowClickOutside: true,
+		enabled: open,
+	});
 
 	useEffect(() => {
 		if (open && focusInputOnOpen) {

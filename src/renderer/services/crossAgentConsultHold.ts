@@ -74,16 +74,18 @@ import {
 	type QueuedTurnOverrideFields,
 } from '../../shared/queuedTurnSettings';
 import { generateId } from '../utils/ids';
+import { getPrompt, loadPromptIds } from './promptCache';
 
 // ============================================================================
 // Prompts
 // ============================================================================
 
-let pendingNoteTemplate = '';
-let replyTemplate = '';
-let consultFirstTemplate = '';
-let handoffNoteTemplate = '';
-let consultPromptsLoaded = false;
+const CROSS_AGENT_CONSULT_PROMPT_IDS = [
+	'cross-agent-consult-pending',
+	'cross-agent-consult-reply',
+	'cross-agent-consult-first',
+	'cross-agent-handoff-pending',
+] as const;
 
 /**
  * Load every cross-agent turn prompt (editable in Settings -> Maestro Prompts):
@@ -91,23 +93,7 @@ let consultPromptsLoaded = false;
  * the hand-off note.
  */
 export async function loadCrossAgentConsultPrompts(force = false): Promise<void> {
-	if (consultPromptsLoaded && !force) return;
-	const ids = [
-		'cross-agent-consult-pending',
-		'cross-agent-consult-reply',
-		'cross-agent-consult-first',
-		'cross-agent-handoff-pending',
-	] as const;
-	const results = await Promise.all(ids.map((id) => window.maestro.prompts.get(id)));
-	results.forEach((result, i) => {
-		if (!result.success) {
-			throw new Error(`Failed to load ${ids[i]} prompt: ${result.error}`);
-		}
-	});
-	[pendingNoteTemplate, replyTemplate, consultFirstTemplate, handoffNoteTemplate] = results.map(
-		(result) => result.content!
-	);
-	consultPromptsLoaded = true;
+	await loadPromptIds(CROSS_AGENT_CONSULT_PROMPT_IDS, force);
 }
 
 // ============================================================================
@@ -126,6 +112,7 @@ export function withConsultPendingNote(prompt: string, targets: ConsultHoldTarge
 
 /** The pending note alone, or undefined when nothing is consulted or the prompt has not loaded. */
 export function consultPendingNoteText(targets: ConsultHoldTarget[]): string | undefined {
+	const pendingNoteTemplate = getPrompt('cross-agent-consult-pending');
 	if (targets.length === 0 || !pendingNoteTemplate) return undefined;
 	return buildConsultPendingNote(
 		pendingNoteTemplate,
@@ -145,6 +132,7 @@ export function withHandoffPendingNote(prompt: string, targets: ConsultHoldTarge
 
 /** The hand-off note alone, or undefined when nothing is handed off or the prompt has not loaded. */
 export function handoffPendingNoteText(targets: ConsultHoldTarget[]): string | undefined {
+	const handoffNoteTemplate = getPrompt('cross-agent-handoff-pending');
 	if (targets.length === 0 || !handoffNoteTemplate) return undefined;
 	return buildHandoffPendingNote(
 		handoffNoteTemplate,
@@ -254,7 +242,7 @@ export function settleConsultInQueue(
 	queue: QueuedItem[],
 	settlement: ConsultSettlement,
 	template: string,
-	firstTemplate: string = consultFirstTemplate
+	firstTemplate: string = getPrompt('cross-agent-consult-first')
 ): QueuedItem[] {
 	const index = queue.findIndex(
 		(item) =>
@@ -316,7 +304,7 @@ export const CONSULT_INTERRUPTED_BY_RESTART =
  */
 export function interruptConsultHolds(
 	queue: QueuedItem[],
-	template: string = replyTemplate
+	template: string = getPrompt('cross-agent-consult-reply')
 ): QueuedItem[] {
 	let next = queue;
 	for (const item of queue) {
@@ -382,6 +370,7 @@ export function settleConsultHold(settlement: ConsultSettlement): void {
 		.sessions.find((s) => s.id === settlement.sourceSessionId);
 	if (!session) return;
 	const queue = session.executionQueue ?? [];
+	const replyTemplate = getPrompt('cross-agent-consult-reply');
 	if (settleConsultInQueue(queue, settlement, replyTemplate) === queue) return;
 	// Re-run inside the updater against the live queue, so a concurrent write
 	// between the probe above and this update cannot be overwritten.

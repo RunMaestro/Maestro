@@ -1,32 +1,25 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { ipcMain } from 'electron';
 import type Store from 'electron-store';
 import type { MaestroSettings, SessionsData } from '../../../../main/stores/types';
 import type { NativeSessionBinding } from '../../../../shared/maestro-lib/agents/providerSwap';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
 const {
-	ipcHandlers,
 	mockReadOwnedAgentSessionMessages,
 	mockResolveAgentAccountDir,
 	mockGetSessionDiskSyncState,
 	mockBroadcastBridgeEvent,
 } = vi.hoisted(() => ({
-	ipcHandlers: new Map<string, (...args: unknown[]) => Promise<unknown>>(),
 	mockReadOwnedAgentSessionMessages: vi.fn(),
 	mockResolveAgentAccountDir: vi.fn(),
 	mockGetSessionDiskSyncState: vi.fn(),
 	mockBroadcastBridgeEvent: vi.fn(),
 }));
 
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn((channel: string, handler: (...args: unknown[]) => Promise<unknown>) => {
-			ipcHandlers.set(channel, handler);
-		}),
-	},
-	BrowserWindow: {
-		getAllWindows: vi.fn(() => []),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 vi.mock('../../../../main/ipc/handlers/agentSessions', () => ({
 	readOwnedAgentSessionMessages: mockReadOwnedAgentSessionMessages,
@@ -107,6 +100,9 @@ function createMemoryStore<T extends Record<string, unknown>>(initial: T): Store
 	} as unknown as Store<T>;
 }
 
+const ipc = createIpcMainHarness(ipcMain);
+const ipcHandlers = ipc.handlers;
+
 describe('ompWorkbench:refreshExternalSession account & binding resolution', () => {
 	const boundGrokBinding: NativeSessionBinding = {
 		version: 1,
@@ -119,8 +115,8 @@ describe('ompWorkbench:refreshExternalSession account & binding resolution', () 
 	};
 
 	beforeEach(() => {
-		ipcHandlers.clear();
 		vi.clearAllMocks();
+		ipc.clear();
 		mockResolveAgentAccountDir.mockReturnValue('/custom/grok-home');
 		mockGetSessionDiskSyncState.mockResolvedValue({
 			found: true,

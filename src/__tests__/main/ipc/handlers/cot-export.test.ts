@@ -30,6 +30,10 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 type IpcHandler = (event: unknown, ...args: unknown[]) => unknown;
 
+const ipc = await vi.hoisted(async () =>
+	(await import('../../../helpers/mockElectron')).createIpcMainHarness()
+);
+
 const electronMock = vi.hoisted(() => {
 	const state = {
 		userData: '',
@@ -43,7 +47,6 @@ const electronMock = vi.hoisted(() => {
 		/** Every notification that was made, in order. */
 		notices: [] as Array<{ title: string; body: string; shown: boolean }>,
 	};
-	const invokeHandlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
 
 	class Notification {
 		static isSupported(): boolean {
@@ -64,40 +67,33 @@ const electronMock = vi.hoisted(() => {
 
 	return {
 		state,
-		invokeHandlers,
-		module: {
-			app: { getPath: (): string => state.userData, getVersion: (): string => '0.0.0-test' },
-			// The app's store seals its file with this. The seal only marks the text.
-			safeStorage: {
-				isEncryptionAvailable: (): boolean => true,
-				encryptString: (plain: string): Buffer => Buffer.from(`sealed:${plain}`, 'utf8'),
-				decryptString: (blob: Buffer): string => blob.toString('utf8').slice('sealed:'.length),
-			},
-			ipcMain: {
-				handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
-					invokeHandlers.set(channel, handler);
-				},
-				// Where Electron keeps `handle` registrations, and where the web
-				// bridge looks a channel up.
-				_invokeHandlers: invokeHandlers,
-				on: (): void => undefined,
-				listenerCount: (): number => 0,
-				emit: (): boolean => false,
-			},
-			BrowserWindow: {
-				fromWebContents: (contents: object): object | null => state.owners.get(contents) ?? null,
-			},
-			webContents: {
-				fromId: (id: number): object | undefined => state.contents.get(id),
-			},
-			Notification,
-		},
+		invokeHandlers: ipc.handlers,
+		Notification,
 	};
 });
 
 const sessionsMock = vi.hoisted(() => ({ sessions: [] as Array<Record<string, unknown>> }));
 
-vi.mock('electron', () => electronMock.module);
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		app: { getPath: (): string => electronMock.state.userData },
+		// The app's store seals its file with this. The seal only marks the text.
+		safeStorage: {
+			isEncryptionAvailable: (): boolean => true,
+			encryptString: (plain: string): Buffer => Buffer.from(`sealed:${plain}`, 'utf8'),
+			decryptString: (blob: Buffer): string => blob.toString('utf8').slice('sealed:'.length),
+		},
+		ipcMain: ipc.ipcMain,
+		BrowserWindow: {
+			fromWebContents: (contents: object): object | null =>
+				electronMock.state.owners.get(contents) ?? null,
+		},
+		webContents: {
+			fromId: (id: number): object | undefined => electronMock.state.contents.get(id),
+		},
+		Notification: electronMock.Notification,
+	})
+);
 vi.mock('../../../../main/stores/getters', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../../main/stores/getters')>()),
 	// The app's store asks this for every agent's folders.

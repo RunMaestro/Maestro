@@ -228,20 +228,7 @@ export async function refreshOpenSpecPrompts(): Promise<OpenSpecMetadata> {
 		sourceUrl: 'https://github.com/Fission-AI/OpenSpec',
 	};
 
-	// Save metadata to user prompts directory
-	await fs.writeFile(
-		path.join(userPromptsDir, 'metadata.json'),
-		JSON.stringify(newMetadata, null, 2),
-		'utf8'
-	);
-
-	// Also save to customizations file for compatibility
-	const customizations = (await manager.loadUserCustomizations()) ?? {
-		metadata: newMetadata,
-		prompts: {},
-	};
-	customizations.metadata = newMetadata;
-	await manager.saveUserCustomizations(customizations);
+	await manager.persistRefreshedMetadata(newMetadata);
 
 	logger.info(`Refreshed OpenSpec prompts to ${version}`, LOG_CONTEXT);
 

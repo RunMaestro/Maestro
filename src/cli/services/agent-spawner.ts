@@ -109,8 +109,10 @@ import { spawnNativeSdkAgent } from './native-sdk-agent';
 // happens for non-SSH sessions - the SSH chain pulls in execFile/which helpers
 // that aren't needed when a session runs locally. The wrapSpawnWithSsh
 // implementation is dynamically imported inside maybeWrapSpawnWithSsh().
-type SshSpawnWrapConfig = import('../../main/utils/ssh-spawn-wrapper').SshSpawnWrapConfig;
-type SshSpawnWrapResult = import('../../main/utils/ssh-spawn-wrapper').SshSpawnWrapResult;
+type SshSpawnWrapConfig =
+	import('../../shared/maestro-lib/launch/ssh-spawn-wrapper').SshSpawnWrapConfig;
+type SshSpawnWrapResult =
+	import('../../shared/maestro-lib/launch/ssh-spawn-wrapper').SshSpawnWrapResult;
 
 /**
  * Locate the maestro-p script shipped beside the bundled CLI. esbuild emits the

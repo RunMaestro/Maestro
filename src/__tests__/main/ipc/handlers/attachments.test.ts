@@ -1,17 +1,12 @@
 import path from 'path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
-// Track registered handlers
-const registeredHandlers = new Map<string, Function>();
-
-// Mock ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn((channel: string, handler: Function) => {
-			registeredHandlers.set(channel, handler);
-		}),
-	},
-}));
+// Mock electron
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock app
 const mockApp = {
@@ -45,9 +40,12 @@ import { registerAttachmentsHandlers } from '../../../../main/ipc/handlers/attac
 import fs from 'fs/promises';
 
 describe('attachments handlers', () => {
+	const ipc = createIpcMainHarness(ipcMain);
+	const registeredHandlers = ipc.handlers;
+
 	beforeEach(() => {
 		vi.clearAllMocks();
-		registeredHandlers.clear();
+		ipc.clear();
 		registerAttachmentsHandlers({ app: mockApp as any });
 	});
 

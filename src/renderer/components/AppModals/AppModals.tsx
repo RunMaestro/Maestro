@@ -1,472 +1,131 @@
 import { memo, useMemo } from 'react';
-import type React from 'react';
-import type { MainPanelHandle } from '../MainPanel/types';
-import type { QuitConfirmOptions } from '../QuitConfirmModal';
 import { useShallow } from 'zustand/react/shallow';
 import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
 import { useModalStore } from '../../stores/modalStore';
 import type { GitDiffModalData, GitLogModalData } from '../../stores/modalStore';
-import type {
-	Theme,
-	Session,
-	GroupChatMessage,
-	ModeratorConfig,
-	Shortcut,
-	KeyboardMasteryStats,
-	AutoRunStats,
-	MaestroUsageStats,
-	RightPanelTab,
-	SettingsTab,
-	BatchRunConfig,
-	AgentError,
-	ToolType,
-	LeaderboardRegistration,
-	ThinkingMode,
-	AdditionalDirectory,
-	SessionWorktreeConfig,
-	ModalSaveOutcome,
-	QueuedItemEditPatch,
-} from '../../types';
-import type { FileNode } from '../../types/fileTree';
-import type { WizardStep } from '../Wizard/WizardContext';
-import type { GroomingProgress, MergeResult } from '../../types/contextMerge';
-import type { PRDetails } from '../CreatePRModal';
-import type { FlatFileItem } from '../FileSearchModal';
-import type { CrossTabSearchJumpTarget } from '../CrossTabSearchModal';
-import type { RecoveryAction } from '../AgentErrorModal';
-import type { MergeOptions } from '../MergeSessionModal';
-import type { SendToAgentOptions } from '../SendToAgentModal';
+import type { Session } from '../../types';
 
-// Group components
-import { AppInfoModals } from './AppInfoModals';
-import { AppConfirmModals } from './AppConfirmModals';
-import { AppSessionModals } from './AppSessionModals';
-import { AppGroupModals } from './AppGroupModals';
-import { AppWorktreeModals } from './AppWorktreeModals';
-import { AppUtilityModals } from './AppUtilityModals';
-import { AppGroupChatModals } from './AppGroupChatModals';
-import { AppAgentModals } from './AppAgentModals';
-import type { GroupChatErrorInfo } from './AppAgentModals';
+// Group components and their prop interfaces
+import { AppInfoModals, type AppInfoModalsProps } from './AppInfoModals';
+import { AppConfirmModals, type AppConfirmModalsProps } from './AppConfirmModals';
+import { AppSessionModals, type AppSessionModalsProps } from './AppSessionModals';
+import { AppGroupModals, type AppGroupModalsProps } from './AppGroupModals';
+import { AppWorktreeModals, type AppWorktreeModalsProps } from './AppWorktreeModals';
+import { AppUtilityModals, type AppUtilityModalsProps } from './AppUtilityModals';
+import { AppGroupChatModals, type AppGroupChatModalsProps } from './AppGroupChatModals';
+import { AppAgentModals, type AppAgentModalsProps } from './AppAgentModals';
 import { getPromptComposerInitialValue } from '../../hooks/modal/usePromptComposerHandlers';
 
 /**
  * Combined props interface for the unified AppModals component.
- * This consolidates all modal group props into a single interface for simpler
- * usage in App.tsx.
+ * Composed from the eight modal group prop interfaces via intersection + Omit
+ * for fields that AppModals self-sources from Zustand stores.
  */
-export interface AppModalsProps {
-	// Common props (sessions/groups/groupChats/modal booleans self-sourced from stores - Tier 1B)
-	theme: Theme;
-	shortcuts: Record<string, Shortcut>;
-	tabShortcuts: Record<string, Shortcut>;
-
-	// --- AppInfoModals props ---
-	onCloseShortcutsHelp: () => void;
-	hasNoAgents: boolean;
-	keyboardMasteryStats: KeyboardMasteryStats;
-	onCloseAboutModal: () => void;
-	feedbackModalOpen: boolean;
-	onCloseFeedbackModal: () => void;
-	autoRunStats: AutoRunStats;
-	usageStats?: MaestroUsageStats | null;
-	onSwitchToSession: (sessionId: string) => void;
-	/** Global hands-on time in milliseconds (from settings) */
-	handsOnTimeMs: number;
-	onOpenLeaderboardRegistration: () => void;
-	isLeaderboardRegistered: boolean;
-	// leaderboardRegistration is provided via AppAgentModals props below
-	onCloseUpdateCheckModal: () => void;
-	onCloseProcessMonitor: () => void;
-	onNavigateToSession: (sessionId: string, tabId?: string, processType?: string) => void;
-	onNavigateToGroupChat: (groupChatId: string) => void;
-	onCloseUsageDashboard: () => void;
-	onCloseAgentRunDashboard: () => void;
-	/** Default time range for the Usage Dashboard from settings */
-	defaultStatsTimeRange?: 'day' | 'week' | 'month' | 'quarter' | 'year' | 'all';
-	/** Enable colorblind-friendly colors for dashboard charts */
-	colorBlindMode?: boolean;
-
-	// --- AppConfirmModals props ---
-	confirmModalMessage: string;
-	confirmModalOnConfirm: (() => void) | null;
-	confirmModalTitle?: string;
-	confirmModalDestructive?: boolean;
-	onCloseConfirmModal: () => void;
-	onConfirmQuit: (options: QuitConfirmOptions) => void;
-	onCancelQuit: () => void;
-	onQuitWhenIdle: () => void;
-	/** Session IDs with active auto-runs (batch processing) */
-	activeBatchSessionIds?: string[];
-
-	// --- AppSessionModals props ---
-	onCloseNewInstanceModal: () => void;
-	onCreateSession: (
-		agentId: string,
-		workingDir: string,
-		name: string,
-		nudgeMessage?: string,
-		newSessionMessage?: string,
-		customPath?: string,
-		customArgs?: string,
-		customEnvVars?: Record<string, string>,
-		customModel?: string,
-		customContextWindow?: number,
-		customProviderPath?: string,
-		sessionSshRemoteConfig?: {
-			enabled: boolean;
-			remoteId: string | null;
-			workingDirOverride?: string;
-		},
-		customEffort?: string,
-		groupId?: string,
-		enableMaestroP?: boolean,
-		maestroPPath?: string,
-		maestroPMode?: 'interactive' | 'dynamic'
-	) => void;
-	duplicatingSessionId?: string | null; // Session ID to duplicate from
-	newInstancePresetGroupId?: string | null; // Group to place the new agent in
-	newInstancePresetWorkingDir?: string | null; // Working directory to seed the new agent with
-	newInstancePresetSshRemoteId?: string | null; // SSH remote the seeded working directory is on
-	onCloseEditAgentModal: () => void;
-	onSaveEditAgent: (
-		sessionId: string,
-		name: string,
-		toolType?: ToolType,
-		nudgeMessage?: string,
-		newSessionMessage?: string,
-		customPath?: string,
-		customArgs?: string,
-		customEnvVars?: Record<string, string>,
-		customModel?: string,
-		customEffort?: string,
-		customContextWindow?: number,
-		sessionSshRemoteConfig?: {
-			enabled: boolean;
-			remoteId: string | null;
-			workingDirOverride?: string;
-		},
-		enableMaestroP?: boolean,
-		maestroPPath?: string,
-		maestroPMode?: 'interactive' | 'dynamic',
-		retryOnAvailabilityErrors?: boolean,
-		retryOnTokenExhaustion?: boolean,
-		additionalDirectories?: AdditionalDirectory[],
-		/** Provenance of `customContextWindow` (finding AD1). */
-		contextWindowSource?: 'user-edited'
-	) => void;
-	editAgentSession: Session | null;
-	renameSessionValue: string;
-	setRenameSessionValue: (value: string) => void;
-	onCloseRenameSessionModal: () => void;
-	renameSessionTargetId: string | null;
-	onAfterRename?: () => void;
-	renameTabId: string | null;
-	renameTabInitialName: string;
-	onCloseRenameTabModal: () => void;
-	onRenameTab: (newName: string) => Promise<ModalSaveOutcome>;
-	onAutoNameTab: () => void;
-
-	// --- AppGroupModals props ---
-	createGroupModalOpen: boolean;
-	createGroupParentId?: string;
-	onCloseCreateGroupModal: () => void;
-	onGroupCreated?: (groupId: string) => void;
-	renameGroupId: string | null;
-	renameGroupValue: string;
-	setRenameGroupValue: (value: string) => void;
-	renameGroupEmoji: string;
-	setRenameGroupEmoji: (emoji: string) => void;
-	renameGroupIcon?: string;
-	setRenameGroupIcon: (icon: string | undefined) => void;
-	renameGroupColor?: string;
-	setRenameGroupColor: (color: string | undefined) => void;
-	onCloseRenameGroupModal: () => void;
-
-	// --- AppWorktreeModals props ---
-	onCloseWorktreeConfigModal: () => void;
-	onSaveWorktreeConfig: (config: SessionWorktreeConfig) => void;
-	onCreateWorktreeFromConfig: (branchName: string, basePath: string) => void;
-	onDisableWorktreeConfig: () => void;
-	createWorktreeSession: Session | null;
-	onCloseCreateWorktreeModal: () => void;
-	onCreateWorktree: (branchName: string) => Promise<void>;
-	createPRSession: Session | null;
-	createPRSourceBranch?: string;
-	onCloseCreatePRModal: () => void;
-	onPRCreated: (prDetails: PRDetails) => void;
-	deleteWorktreeSession: Session | null;
-	onCloseDeleteWorktreeModal: () => void;
-	onConfirmDeleteWorktree: () => void;
-	onConfirmAndDeleteWorktreeOnDisk: () => Promise<void>;
-
-	// --- AppUtilityModals props ---
-	/** Left Bar draw order; the first ten own the Opt+Cmd+# slots */
-	visibleSessions?: Session[];
-	quickActionInitialMode: 'main' | 'move-to-group' | 'agents';
-	setQuickActionOpen: (open: boolean) => void;
-	setActiveSessionId: (id: string) => void;
-	addNewSession: () => void;
-	setRenameInstanceValue: (value: string) => void;
-	setRenameInstanceModalOpen: (open: boolean) => void;
-	setRenameGroupId: (id: string) => void;
-	setRenameGroupValueForQuickActions: (value: string) => void;
-	setRenameGroupEmojiForQuickActions: (emoji: string) => void;
-	setRenameGroupIconForQuickActions: (icon: string | undefined) => void;
-	setRenameGroupColorForQuickActions: (color: string | undefined) => void;
-	setRenameGroupModalOpenForQuickActions: (open: boolean) => void;
-	setCreateGroupModalOpenForQuickActions: (open: boolean) => void;
-	setLeftSidebarOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
-	setRightPanelOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
-	toggleInputMode: () => void;
-	deleteSession: (id: string) => void;
-	setSettingsModalOpen: (open: boolean) => void;
-	setSettingsTab: (tab: SettingsTab) => void;
-	setShortcutsHelpOpen: (open: boolean) => void;
-	setAboutModalOpen: (open: boolean) => void;
-	setFeedbackModalOpen: (open: boolean) => void;
-	setLogViewerOpen: (open: boolean) => void;
-	setProcessMonitorOpen: (open: boolean) => void;
-	setUsageDashboardOpen?: (open: boolean) => void;
-	setAgentRunDashboardOpen?: (open: boolean) => void;
-	setActiveRightTab: (tab: RightPanelTab) => void;
-	setAgentSessionsOpen: (open: boolean) => void;
-	setMemoryViewerOpen?: (open: boolean) => void;
-	setActiveAgentSessionId: (id: string | null) => void;
-	isAiMode: boolean;
-	onQuickActionsRenameTab: () => void;
-	onQuickActionsToggleReadOnlyMode: () => void;
-	onQuickActionsToggleTabShowThinking: () => void;
-	onQuickActionsToggleTabEnterToSend: () => void;
-	onQuickActionsOpenTabSwitcher: () => void;
-	// Bulk tab close operations (for QuickActionsModal)
-	onCloseAllTabs?: () => void;
-	onCloseOtherTabs?: (pivotTabId?: string) => void;
-	onCloseTabsLeft?: (pivotTabId?: string) => void;
-	onCloseTabsRight?: (pivotTabId?: string) => void;
-	onCloseTabGroup?: (groupId: string) => void;
-	setPlaygroundOpen?: (open: boolean) => void;
-	onQuickActionsRefreshGitFileState: () => Promise<void>;
-	onQuickActionsDebugReleaseQueuedItem: () => void;
-	markdownEditMode: boolean;
-	onQuickActionsToggleMarkdownEditMode: () => void;
-	setUpdateCheckModalOpenForQuickActions?: (open: boolean) => void;
-	openWizard: () => void;
-	wizardGoToStep: (step: WizardStep) => void;
-	setDebugPackageModalOpen?: (open: boolean) => void;
-	setDebugApplicationStatsOpen?: (open: boolean) => void;
-	startTour: () => void;
-	setFuzzyFileSearchOpen: (open: boolean) => void;
-	onEditAgent: (session: Session) => void;
-	onNewGroupChat: () => void;
-	onOpenGroupChat: (id: string) => void;
-	onCloseGroupChat: () => void;
-	onDeleteGroupChat: (id: string) => void;
-	hasActiveSessionCapability: (
-		capability:
-			| 'supportsSessionStorage'
-			| 'supportsSlashCommands'
-			| 'supportsContextMerge'
-			| 'supportsThinkingDisplay'
-			| 'supportsProjectMemory'
-	) => boolean;
-	onOpenMergeSession: () => void;
-	onOpenSendToAgent: () => void;
-	onQuickCreateWorktree: (session: Session) => void;
-	onOpenCreatePR: (session: Session) => void;
-	onSummarizeAndContinue: () => void;
-	/** Send a plugin command-macro's templated prompt to the active agent. */
-	onRunPromptMacro?: (prompt: string) => void;
-	canSummarizeActiveTab: boolean;
-	onToggleRemoteControl: () => Promise<void>;
-	autoRunSelectedDocument: string | null;
-	autoRunCompletedTaskCount: number;
-	onAutoRunResetTasks: () => void;
-	onToggleAutoRunExpanded?: () => void;
-	onClearActiveTerminal?: () => void;
-	// Tab-level actions
-	onCloseCurrentTab?: () => void;
-	onMoveTabToFirst?: () => void;
-	onMoveTabToLast?: () => void;
-	onFocusActiveTab?: () => void;
-	onCopyTabContext?: (tabId: string) => void;
-	onExportTabHtml?: (tabId: string) => void;
-	onPublishTabGist?: (tabId: string) => void;
-	mainPanelRef?: React.RefObject<MainPanelHandle | null>;
-	// Gist publishing
-	isFilePreviewOpen: boolean;
-	ghCliAvailable: boolean;
-	onPublishGist?: () => void;
-	// Document Graph - quick re-open last graph
-	lastGraphFocusFile?: string;
-	onOpenLastDocumentGraph?: () => void;
-	// Document Graph - view the active markdown file
-	currentGraphFile?: string;
-	onOpenCurrentFileInGraph?: () => void;
-	lightboxImage: string | null;
-	lightboxImages: string[];
-	stagedImages: string[];
-	onCloseLightbox: () => void;
-	onNavigateLightbox: (img: string) => void;
-	onDeleteLightboxImage?: (img: string) => void;
-	onUpdateLightboxImage?: (oldImg: string, newDataUrl: string) => void;
-	gitDiffPreview: string | null;
-	gitViewerCwd: string;
-	onCloseGitDiff: () => void;
-	/** Open a file clicked in either git viewer as a preview tab. */
-	onOpenGitFile?: (absolutePath: string, fileName: string) => void;
-	onCloseGitLog: () => void;
-	onCloseAutoRunSetup: () => void;
-	onAutoRunFolderSelected: (folderPath: string) => void;
-	onCloseBatchRunner: () => void;
-	onStartBatchRun: (config: BatchRunConfig) => void | Promise<void>;
-	onSaveBatchPrompt: (prompt: string) => void;
-	showConfirmation: (message: string, onConfirm: () => void) => void;
-	autoRunDocumentList: string[];
-	autoRunDocumentTree?: Array<{
-		name: string;
-		type: 'file' | 'folder';
-		path: string;
-		children?: unknown[];
-	}>;
-	getDocumentTaskCount: (filename: string) => Promise<number>;
-	onAutoRunRefresh: () => Promise<void>;
-	onOpenMarketplace?: () => void;
-	// Symphony
-	onOpenSymphony?: () => void;
-	// Director's Notes
-	onOpenDirectorNotes?: () => void;
-	// Maestro Cue
-	onOpenMaestroCue?: () => void;
-	// Pianola
-	onOpenPianola?: () => void;
-	onConfigureCue?: (session: Session) => void;
-	onCloseTabSwitcher: () => void;
-	onCloseCrossTabSearch: () => void;
-	onCrossTabSearchJump: (target: CrossTabSearchJumpTarget) => void;
-	onTabSelect: (tabId: string) => void;
-	onFileTabSelect?: (tabId: string) => void;
-	onTerminalTabSelect?: (tabId: string) => void;
-	onBrowserTabSelect?: (tabId: string) => void;
-	onNamedSessionSelect: (
-		agentSessionId: string,
-		projectPath: string,
-		sessionName: string,
-		starred?: boolean
-	) => void;
-	filteredFileTree: FileNode[];
-	onCloseFileSearch: () => void;
-	onFileSearchSelect: (file: FlatFileItem) => void;
-	onClosePromptComposer: () => void;
-	onPromptComposerSubmit: (value: string) => void;
-	onPromptComposerSend: (value: string) => void;
-	promptComposerSessionName?: string;
-	promptComposerStagedImages: string[];
-	setPromptComposerStagedImages?: React.Dispatch<React.SetStateAction<string[]>>;
-	onPromptImageAttachBlocked?: () => void;
-	onPromptOpenLightbox: (
-		image: string,
-		contextImages?: string[],
-		source?: 'staged' | 'history'
-	) => void;
-	promptTabSaveToHistory: boolean;
-	onPromptToggleTabSaveToHistory?: () => void;
-	promptTabReadOnlyMode: boolean;
-	onPromptToggleTabReadOnlyMode: () => void;
-	promptComposerAgentId?: string;
-	promptTabShowThinking: ThinkingMode;
-	onPromptToggleTabShowThinking?: () => void;
-	promptSupportsThinking: boolean;
-	promptEnterToSend: boolean;
-	onPromptToggleEnterToSend: () => void;
-	onOpenQueueBrowser: () => void;
-	onCloseQueueBrowser: () => void;
-	onRemoveQueueItem: (sessionId: string, itemId: string) => void;
-	onSwitchQueueSession: (sessionId: string, tabId?: string) => void;
-	onReorderQueueItems: (sessionId: string, fromIndex: number, toIndex: number) => void;
-	onTogglePauseQueueItem: (sessionId: string, itemId: string) => void;
-	onEditQueueItem: (
-		sessionId: string,
-		itemId: string,
-		patch: QueuedItemEditPatch
-	) => Promise<ModalSaveOutcome>;
-	onForceSendQueueItem: (sessionId: string, itemId: string) => void;
-	onMergeQueueItem: (sessionId: string, itemId: string) => void;
-	// New tab creation (for QuickActionsModal)
-	onQuickActionsNewTab?: () => void;
-	onQuickActionsNewFileTab?: () => void;
-	onQuickActionsNewBrowserTab?: () => void;
-	onQuickActionsNewTerminalTab?: () => void;
-	// Next unread / draft tab navigation (shared with Alt+Cmd+Down)
-	onGoToNextUnread?: () => void;
-	onGoToPreviousUnread?: () => void;
-	// Session/tab history navigation (shared with Cmd+Shift+, / Cmd+Shift+.)
-	onNavBack?: () => void;
-	onNavForward?: () => void;
-
-	// --- AppGroupChatModals props ---
-	onCloseNewGroupChatModal: () => void;
-	onCreateGroupChat: (
-		name: string,
-		moderatorAgentId: string,
-		moderatorConfig?: ModeratorConfig,
-		requireIdleParticipants?: boolean
-	) => void;
-	showDeleteGroupChatModal: string | null;
-	onCloseDeleteGroupChatModal: () => void;
-	onConfirmDeleteGroupChat: () => void;
-	showRenameGroupChatModal: string | null;
-	onCloseRenameGroupChatModal: () => void;
-	onRenameGroupChatFromModal: (newName: string) => void;
-	showEditGroupChatModal: string | null;
-	onCloseEditGroupChatModal: () => void;
-	onUpdateGroupChat: (
-		id: string,
-		name: string,
-		moderatorAgentId: string,
-		moderatorConfig?: ModeratorConfig,
-		requireIdleParticipants?: boolean
-	) => void;
-	groupChatMessages: GroupChatMessage[];
-	onCloseGroupChatInfo: () => void;
-	onOpenModeratorSession: (moderatorSessionId: string) => void;
-
-	// --- AppAgentModals props ---
-	onCloseLeaderboardRegistration: () => void;
-	leaderboardRegistration: LeaderboardRegistration | null;
-	onSaveLeaderboardRegistration: (registration: LeaderboardRegistration) => void;
-	onLeaderboardOptOut: () => void;
-	onSyncAutoRunStats?: (stats: {
-		cumulativeTimeMs: number;
-		totalRuns: number;
-		currentBadgeLevel: number;
-		longestRunMs: number;
-		longestRunTimestamp: number;
-	}) => void;
-	errorSession: Session | null | undefined;
-	/** The effective error to display - live or historical from chat log */
-	effectiveAgentError: AgentError | null;
-	recoveryActions: RecoveryAction[];
-	onDismissAgentError: () => void;
-	onJumpToAgent?: () => void;
-	groupChatError: GroupChatErrorInfo | null;
-	groupChatRecoveryActions: RecoveryAction[];
-	onClearGroupChatError: () => void;
-	onCloseMergeSession: () => void;
-	onMerge: (
-		targetSessionId: string,
-		targetTabId: string | undefined,
-		options: MergeOptions
-	) => Promise<MergeResult>;
-	transferState: 'idle' | 'grooming' | 'creating' | 'complete' | 'error';
-	transferProgress: GroomingProgress | null;
-	transferSourceAgent: ToolType | null;
-	transferTargetAgent: ToolType | null;
-	onCancelTransfer: () => void;
-	onCompleteTransfer: () => void;
-	onCloseSendToAgent: () => void;
-	onSendToAgent: (targetSessionId: string, options: SendToAgentOptions) => Promise<MergeResult>;
-}
+export type AppModalsProps = Omit<
+	AppInfoModalsProps,
+	| 'shortcutsHelpOpen'
+	| 'aboutModalOpen'
+	| 'updateCheckModalOpen'
+	| 'processMonitorOpen'
+	| 'sessions'
+	| 'groups'
+	| 'groupChats'
+	| 'usageDashboardOpen'
+	| 'agentRunDashboardOpen'
+	| 'leaderboardRegistration'
+> &
+	Omit<
+		AppConfirmModalsProps,
+		| 'theme'
+		| 'sessions'
+		| 'confirmModalOpen'
+		| 'quitConfirmModalOpen'
+		| 'activeTerminalTasks'
+		| 'activeCueRunCount'
+		| 'activeGroupChatCount'
+	> &
+	Omit<
+		AppSessionModalsProps,
+		| 'theme'
+		| 'sessions'
+		| 'activeSessionId'
+		| 'activeSession'
+		| 'newInstanceModalOpen'
+		| 'existingSessions'
+		| 'sourceSession'
+		| 'editAgentModalOpen'
+		| 'renameSessionModalOpen'
+		| 'setSessions'
+		| 'renameTabModalOpen'
+		| 'onOpenManualSetup'
+		| 'onOpenWizardSetup'
+		| 'wizardAvailable'
+	> & {
+		/** Session ID to duplicate from (resolved to `sourceSession` via store). */
+		duplicatingSessionId?: string | null;
+	} & Omit<AppGroupModalsProps, 'theme' | 'groups' | 'setGroups' | 'renameGroupModalOpen'> &
+	Omit<
+		AppWorktreeModalsProps,
+		| 'theme'
+		| 'activeSession'
+		| 'worktreeConfigModalOpen'
+		| 'createWorktreeModalOpen'
+		| 'createPRModalOpen'
+		| 'deleteWorktreeModalOpen'
+	> &
+	Omit<
+		AppUtilityModalsProps,
+		| 'theme'
+		| 'sessions'
+		| 'setSessions'
+		| 'activeSessionId'
+		| 'activeSession'
+		| 'groups'
+		| 'setGroups'
+		| 'shortcuts'
+		| 'tabShortcuts'
+		| 'colorBlindMode'
+		| 'quickActionOpen'
+		| 'groupChats'
+		| 'activeGroupChatId'
+		| 'gitDiffCwd'
+		| 'gitDiffSessionId'
+		| 'gitDiffSshRemoteId'
+		| 'gitDiffPinned'
+		| 'gitLogOpen'
+		| 'gitLogTarget'
+		| 'autoRunSetupModalOpen'
+		| 'batchRunnerModalOpen'
+		| 'tabSwitcherOpen'
+		| 'crossTabSearchOpen'
+		| 'fuzzyFileSearchOpen'
+		| 'promptComposerOpen'
+		| 'promptComposerInitialValue'
+		| 'queueBrowserOpen'
+	> &
+	Omit<
+		AppGroupChatModalsProps,
+		| 'theme'
+		| 'groupChats'
+		| 'showNewGroupChatModal'
+		| 'showGroupChatInfo'
+		| 'activeGroupChatId'
+		| 'onRenameGroupChat'
+	> & {
+		onRenameGroupChatFromModal: AppGroupChatModalsProps['onRenameGroupChat'];
+	} & Omit<
+		AppAgentModalsProps,
+		| 'theme'
+		| 'sessions'
+		| 'activeSession'
+		| 'groupChats'
+		| 'autoRunStats'
+		| 'keyboardMasteryStats'
+		| 'leaderboardRegistrationOpen'
+		| 'mergeSessionModalOpen'
+		| 'sendToAgentModalOpen'
+	>;
 
 /**
  * AppModals - Unified component that renders all modal groups
@@ -482,6 +141,9 @@ export interface AppModalsProps {
  * - AppAgentModals: Agent error and transfer modals
  */
 const EMPTY_MODAL_SESSIONS: Session[] = [];
+
+const openManualSetupModal = () =>
+	useModalStore.getState().openModal('newInstance', { duplicatingSessionId: null });
 
 export const AppModals = memo(function AppModals(props: AppModalsProps) {
 	// Gate reactive `sessions` subscription so AppModals does not re-render its entire
@@ -510,7 +172,7 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 		useShallow((s) => ({
 			sessions: anyModalOpen ? s.sessions : EMPTY_MODAL_SESSIONS,
 			activeSessionId: anyModalOpen ? s.activeSessionId : '',
-			groups: anyModalOpen ? s.groups : s.groups,
+			groups: s.groups,
 			setSessions: s.setSessions,
 			setGroups: s.setGroups,
 		}))
@@ -735,35 +397,11 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 		// Utility modals
 		visibleSessions,
 		quickActionInitialMode,
-		setQuickActionOpen,
 		setActiveSessionId,
 		addNewSession,
-		setRenameInstanceValue,
-		setRenameInstanceModalOpen,
-		setRenameGroupId,
-		setRenameGroupValueForQuickActions,
-		setRenameGroupEmojiForQuickActions,
-		setRenameGroupIconForQuickActions,
-		setRenameGroupColorForQuickActions,
-		setRenameGroupModalOpenForQuickActions,
-		setCreateGroupModalOpenForQuickActions,
-		setLeftSidebarOpen,
-		setRightPanelOpen,
+		setCreateGroupModalOpen,
 		toggleInputMode,
 		deleteSession,
-		setSettingsModalOpen,
-		setSettingsTab,
-		setShortcutsHelpOpen,
-		setAboutModalOpen,
-		setFeedbackModalOpen,
-		setLogViewerOpen,
-		setProcessMonitorOpen,
-		setUsageDashboardOpen,
-		setAgentRunDashboardOpen,
-		setActiveRightTab,
-		setAgentSessionsOpen,
-		setMemoryViewerOpen,
-		setActiveAgentSessionId,
 		isAiMode,
 		onQuickActionsRenameTab,
 		onQuickActionsToggleReadOnlyMode,
@@ -776,18 +414,13 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 		onCloseTabsLeft,
 		onCloseTabsRight,
 		onCloseTabGroup,
-		setPlaygroundOpen,
 		onQuickActionsRefreshGitFileState,
 		onQuickActionsDebugReleaseQueuedItem,
 		markdownEditMode,
 		onQuickActionsToggleMarkdownEditMode,
-		setUpdateCheckModalOpenForQuickActions,
 		openWizard,
 		wizardGoToStep,
-		setDebugPackageModalOpen,
-		setDebugApplicationStatsOpen,
 		startTour,
-		setFuzzyFileSearchOpen,
 		onEditAgent,
 		onNewGroupChat,
 		onOpenGroupChat,
@@ -1040,9 +673,7 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 				onCloseRenameTabModal={onCloseRenameTabModal}
 				onRenameTab={onRenameTab}
 				onAutoNameTab={onAutoNameTab}
-				onOpenManualSetup={() =>
-					useModalStore.getState().openModal('newInstance', { duplicatingSessionId: null })
-				}
+				onOpenManualSetup={openManualSetupModal}
 				onOpenWizardSetup={openWizard}
 				wizardAvailable={Boolean(openWizard)}
 			/>
@@ -1108,58 +739,29 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 				quickActionOpen={quickActionOpen}
 				visibleSessions={visibleSessions}
 				quickActionInitialMode={quickActionInitialMode}
-				setQuickActionOpen={setQuickActionOpen}
 				setActiveSessionId={setActiveSessionId}
 				addNewSession={addNewSession}
-				setRenameInstanceValue={setRenameInstanceValue}
-				setRenameInstanceModalOpen={setRenameInstanceModalOpen}
-				setRenameGroupId={setRenameGroupId}
-				setRenameGroupValue={setRenameGroupValueForQuickActions}
-				setRenameGroupEmoji={setRenameGroupEmojiForQuickActions}
-				setRenameGroupIcon={setRenameGroupIconForQuickActions}
-				setRenameGroupColor={setRenameGroupColorForQuickActions}
-				setRenameGroupModalOpen={setRenameGroupModalOpenForQuickActions}
-				setCreateGroupModalOpen={setCreateGroupModalOpenForQuickActions}
-				setLeftSidebarOpen={setLeftSidebarOpen}
-				setRightPanelOpen={setRightPanelOpen}
+				setCreateGroupModalOpen={setCreateGroupModalOpen}
 				toggleInputMode={toggleInputMode}
 				deleteSession={deleteSession}
-				setSettingsModalOpen={setSettingsModalOpen}
-				setSettingsTab={setSettingsTab}
-				setShortcutsHelpOpen={setShortcutsHelpOpen}
-				setAboutModalOpen={setAboutModalOpen}
-				setFeedbackModalOpen={setFeedbackModalOpen}
-				setLogViewerOpen={setLogViewerOpen}
-				setProcessMonitorOpen={setProcessMonitorOpen}
-				setUsageDashboardOpen={setUsageDashboardOpen}
-				setAgentRunDashboardOpen={setAgentRunDashboardOpen}
-				setActiveRightTab={setActiveRightTab}
-				setAgentSessionsOpen={setAgentSessionsOpen}
-				setMemoryViewerOpen={setMemoryViewerOpen}
-				setActiveAgentSessionId={setActiveAgentSessionId}
 				isAiMode={isAiMode}
-				onRenameTab={onQuickActionsRenameTab}
-				onToggleReadOnlyMode={onQuickActionsToggleReadOnlyMode}
-				onToggleTabShowThinking={onQuickActionsToggleTabShowThinking}
-				onToggleTabEnterToSend={onQuickActionsToggleTabEnterToSend}
-				onOpenTabSwitcher={onQuickActionsOpenTabSwitcher}
+				onQuickActionsRenameTab={onQuickActionsRenameTab}
+				onQuickActionsToggleReadOnlyMode={onQuickActionsToggleReadOnlyMode}
+				onQuickActionsToggleTabShowThinking={onQuickActionsToggleTabShowThinking}
+				onQuickActionsToggleTabEnterToSend={onQuickActionsToggleTabEnterToSend}
+				onQuickActionsOpenTabSwitcher={onQuickActionsOpenTabSwitcher}
 				onCloseAllTabs={onCloseAllTabs}
 				onCloseOtherTabs={onCloseOtherTabs}
 				onCloseTabsLeft={onCloseTabsLeft}
 				onCloseTabsRight={onCloseTabsRight}
 				onCloseTabGroup={onCloseTabGroup}
-				setPlaygroundOpen={setPlaygroundOpen}
-				onRefreshGitFileState={onQuickActionsRefreshGitFileState}
-				onDebugReleaseQueuedItem={onQuickActionsDebugReleaseQueuedItem}
+				onQuickActionsRefreshGitFileState={onQuickActionsRefreshGitFileState}
+				onQuickActionsDebugReleaseQueuedItem={onQuickActionsDebugReleaseQueuedItem}
 				markdownEditMode={markdownEditMode}
-				onToggleMarkdownEditMode={onQuickActionsToggleMarkdownEditMode}
-				setUpdateCheckModalOpen={setUpdateCheckModalOpenForQuickActions}
+				onQuickActionsToggleMarkdownEditMode={onQuickActionsToggleMarkdownEditMode}
 				openWizard={openWizard}
 				wizardGoToStep={wizardGoToStep}
-				setDebugPackageModalOpen={setDebugPackageModalOpen}
-				setDebugApplicationStatsOpen={setDebugApplicationStatsOpen}
 				startTour={startTour}
-				setFuzzyFileSearchOpen={setFuzzyFileSearchOpen}
 				onEditAgent={onEditAgent}
 				groupChats={groupChats}
 				onNewGroupChat={onNewGroupChat}

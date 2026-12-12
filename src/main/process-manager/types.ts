@@ -4,20 +4,17 @@ import type { IPty } from 'node-pty';
 import type { OpencodeClient } from '@opencode-ai/sdk';
 import type { AgentOutputParser, ParsedEvent } from '../parsers';
 import type { AgentError, CallUsage } from '../../shared/types';
-import type { AdditionalDirectory } from '../../shared/types';
-import type { HarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
 import type { UsageAccumulator } from '../../shared/maestro-lib/streaming/usage-accumulator';
 import type { TurnOutcome } from '../../shared/maestro-lib/streaming/turn-outcome';
-import type { CodexTransport } from '../../shared/codexTransport';
 import type { CodexAppServerSshLaunch } from '../codex-app-server/ssh-launch';
 import type { RemoteSteeringChannel } from './steering-client';
 import type { CodexAppServerProcessHandle } from '../codex-app-server/protocol';
 import type { HarnessControlHandle } from '../../shared/harness-control/types';
 import type { NativeSessionBinding } from '../../shared/maestro-lib/agents/providerSwap';
-import type { GrokAcpNativeCommandIntent } from '../../shared/maestro-lib/grok/acp-turn';
 import type { LaunchPermissionMode } from '../../shared/maestro-lib/launch/env';
 import type { LaunchPermissionDecision } from '../../shared/maestro-lib/launch/launch-plan';
 import type { PromptDelivery } from '../../shared/maestro-lib/launch/prompt-delivery';
+import type { BaseProcessConfig } from '../../shared/processConfigTypes';
 
 export { grokLaunchArgsProblem } from '../../shared/maestro-lib/launch/agent-args';
 
@@ -101,24 +98,13 @@ export interface NativeSessionLaunch {
 }
 
 /**
- * Configuration for spawning a new process
+ * Configuration for spawning a new process in ProcessManager.
+ * Extends the shared {@link BaseProcessConfig} with main-process internal fields.
  */
-export interface ProcessConfig {
-	/** Submitted native transcript row; a missing boundary disables full-turn observation. */
-	transcriptBoundaryId?: string;
-	pianolaDispatchId?: string;
-	pianolaQueueItemId?: string;
-	pianolaQueueStepId?: string;
-	sessionId: string;
-	toolType: string;
-	cwd: string;
-	command: string;
-	args: string[];
+export interface ProcessConfig extends BaseProcessConfig {
 	/** Attach to an existing terminal handle instead of replacing it. */
 	reuseTerminal?: boolean;
 	requiresPty?: boolean;
-	prompt?: string;
-	appendSystemPrompt?: string;
 	/**
 	 * Private, host-planned prompt file, retained through request copies. Local
 	 * files belong to startTurn; remote files belong to the SSH script owner.
@@ -126,10 +112,8 @@ export interface ProcessConfig {
 	 * responses or spawn capture events.
 	 */
 	promptArtifact?: Extract<PromptDelivery, { via: 'file' }>['artifact'];
-	shell?: string;
 	shellArgs?: string;
 	shellEnvVars?: Record<string, string>;
-	images?: string[];
 	imageArgs?: (imagePath: string) => string[];
 	imagePromptBuilder?: (imagePaths: string[]) => string;
 	promptArgs?: (prompt: string) => string[];
@@ -139,8 +123,6 @@ export interface ProcessConfig {
 	noPromptSeparator?: boolean;
 	sshRemoteId?: string;
 	sshRemoteHost?: string;
-	querySource?: 'user' | 'auto';
-	tabId?: string;
 	projectPath?: string;
 	/**
 	 * Identity key for the omp model->context-window catalog (see
@@ -151,10 +133,6 @@ export interface ProcessConfig {
 	ompModelCatalogKey?: string;
 	/** If true, always spawn in a shell (for PATH resolution on Windows) */
 	runInShell?: boolean;
-	/** If true, send the prompt via stdin as JSON instead of command line */
-	sendPromptViaStdin?: boolean;
-	/** If true, send the prompt via stdin as raw text instead of command line */
-	sendPromptViaStdinRaw?: boolean;
 	/** If true, the prompt is already embedded in `args` by the caller. The spawner
 	 *  must not append it again. Used by SSH tab naming for non-stream-json agents:
 	 *  the prompt has to live inside the `bash -c '<cmd>'` wrapper, otherwise it
@@ -178,45 +156,20 @@ export interface ProcessConfig {
 	 *  script's `#!/usr/bin/env node` shebang. Local spawn only - SSH builds
 	 *  its remote PATH separately. */
 	extraPathDirs?: string[];
-	/** Agent-reported session id when this spawn is resuming a prior session
-	 *  (e.g. Copilot's `--resume=<id>`, Claude's `--resume <id>`). The spawner
-	 *  uses it to seed `ManagedProcess.agentSessionId` so post-exit work that
-	 *  needs to inspect on-disk session state (Copilot's events.jsonl) can run
-	 *  even when the resumed stream never re-announces the sessionId - Copilot
-	 *  in particular emits `session.resume` (no sessionId) on resume rather
-	 *  than `session.start`, so without this seed the disk reconciliation
-	 *  never runs and the renderer falls back to streamed commentary instead
-	 *  of the authoritative final answer / context window snapshot. */
-	agentSessionId?: string;
 	/** Caller correlation only; see NativeSessionLaunch.nativeSessionRequestId. */
 	nativeSessionRequestId?: NativeSessionLaunch['nativeSessionRequestId'];
 	/** Host-observed scope, never accepted from an IPC payload. */
 	nativeSessionScope?: NativeSessionLaunchScope;
 	/** Retained owner/tab binding that a Grok resume must match. */
 	nativeSessionBinding?: NativeSessionBinding;
-	/** One ACP-advertised native Grok command (the command intent), forwarded by the
-	 *  spawn handler after its request checks. Any spawn carrying it is routed to
-	 *  `GrokAcpSpawner`, which submits it through the shared ACP driver or refuses;
-	 *  it never reaches an ordinary prompt or the headless CLI. */
-	grokNativeCommand?: GrokAcpNativeCommandIntent;
-	/** Resolved Codex transport for this turn (`resolveCodexTransport`). Set by
-	 *  the desktop spawn handler from the persisted agent record; anything other
-	 *  than `'app-server'` (including absent) means `codex exec`. A preference:
-	 *  the spawner still runs exec for turns app-server cannot carry. */
-	codexTransport?: CodexTransport;
-	modelId?: string;
-	/** Effective three-way permission mode, when the caller selected one. */
-	permissionMode?: 'full' | 'standard' | 'readonly';
 	/** The launch plan's permission decision for this spawn: the mode the turn
 	 *  asked for. Stamped by the spawn handler off `plan.permission` after
 	 *  custom arguments were joined (nothing the renderer sends names it), and
 	 *  read by `runsOnGrokAcpRoute` to send a standard-mode Grok turn to ACP.
 	 *  A terminal plans nothing and carries none. */
 	permission?: LaunchPermissionDecision;
-	/** Opt-in native protocol mode and its independently built ACP launch args. */
-	harnessControlMode?: HarnessControlMode;
+	/** Independently built ACP launch args for opt-in native protocol mode. */
 	nativeAcpArgs?: string[];
-	sessionAdditionalDirectories?: AdditionalDirectory[];
 	nativeRpcProtocol?: 'pi-rpc' | 'omp-rpc';
 	nativeRpcArgs?: string[];
 	/** Keep a warm persistent `omp --mode rpc-ui` process per tab across turns (OMP Workbench plugin). */

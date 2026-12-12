@@ -42,6 +42,35 @@ export function collapseWhitespace(text: string): string {
 }
 
 /**
+ * Collapse whitespace to a single line and optionally cap its length with `...`.
+ */
+export function oneLine(text: string, maxChars?: number): string {
+	const flat = collapseWhitespace(text);
+	if (maxChars === undefined || flat.length <= maxChars) return flat;
+	return `${flat.slice(0, Math.max(0, maxChars - 3))}...`;
+}
+
+/**
+ * Escape HTML special characters so an untrusted string can be safely embedded
+ * inside HTML text or double-/single-quoted attributes.
+ */
+export function escapeHtml(text: string): string {
+	return text
+		.replace(/&/g, '&amp;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;')
+		.replace(/"/g, '&quot;')
+		.replace(/'/g, '&#39;');
+}
+
+/**
+ * Format a count with its singular or plural noun (e.g. `1 file`, `3 files`).
+ */
+export function pluralize(count: number, singular: string, plural = `${singular}s`): string {
+	return `${count} ${count === 1 ? singular : plural}`;
+}
+
+/**
  * Escape special regex characters so a literal string can be embedded in a
  * `RegExp` without being interpreted as a pattern.
  *

@@ -7,40 +7,30 @@ import {
 	selectSessionById,
 } from '../../../renderer/stores/sessionStore';
 import type { Session, Group, FilePreviewTab } from '../../../renderer/types';
-import { createMockSession, resetStore } from '../../helpers';
+import {
+	createMockFileTab,
+	createMockGroup as baseCreateMockGroup,
+	createMockSession,
+	resetStore,
+} from '../../helpers';
 
 // ============================================================================
 // Test Helpers
 // ============================================================================
 
-/**
- * Create a minimal mock FilePreviewTab for testing.
- */
 function createMockFilePreviewTab(overrides: Partial<FilePreviewTab> = {}): FilePreviewTab {
-	return {
-		id: overrides.id ?? `file-tab-${Math.random().toString(36).slice(2, 8)}`,
-		path: overrides.path ?? '/test/file.ts',
-		name: overrides.name ?? 'file',
-		extension: overrides.extension ?? '.ts',
-		content: overrides.content ?? 'console.log("test");',
-		scrollTop: overrides.scrollTop ?? 0,
-		searchQuery: overrides.searchQuery ?? '',
-		editMode: overrides.editMode ?? false,
-		editContent: overrides.editContent ?? undefined,
-		createdAt: overrides.createdAt ?? Date.now(),
-		lastModified: overrides.lastModified ?? Date.now(),
-		sshRemoteId: overrides.sshRemoteId,
-		isLoading: overrides.isLoading,
-	};
+	return createMockFileTab({
+		id: `file-tab-${Math.random().toString(36).slice(2, 8)}`,
+		content: 'console.log("test");',
+		...overrides,
+	});
 }
 
 function createMockGroup(overrides: Partial<Group> = {}): Group {
-	return {
-		id: overrides.id ?? `group-${Math.random().toString(36).slice(2, 8)}`,
-		name: overrides.name ?? 'Test Group',
-		emoji: overrides.emoji ?? '📁',
-		collapsed: overrides.collapsed ?? false,
-	};
+	return baseCreateMockGroup({
+		id: `group-${Math.random().toString(36).slice(2, 8)}`,
+		...overrides,
+	});
 }
 
 // ============================================================================

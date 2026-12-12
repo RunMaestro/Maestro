@@ -7,8 +7,8 @@
  * table, a list, grouped task lists, an inline callout for an error or an
  * unsupported query type, and a small result count.
  *
- * The note's path and agent come from `DataviewDocumentContext`. Outside a
- * provider, with the Encore Feature off, or in an untitled buffer, the fence
+ * The note's path and agent come from `DataviewDocumentContext`; an agent's chat
+ * message has an agent but no note, and `this` is empty there. Outside a provider, with the Encore Feature off, or in an untitled buffer, the fence
  * renders as ordinary highlighted code.
  *
  * Results live in the module-level resource cache (`useLiveDataviewResult`), keyed
@@ -43,14 +43,13 @@ import {
 	type Literal,
 	type RevivedDataviewResult,
 } from '../../../../shared/dataview';
-import { useSettingsStore } from '../../../stores/settingsStore';
 import { useLiveDataviewResult } from '../../../hooks/file/useLiveDataviewResult';
 import { toggleDataviewResultTask } from '../../../services/dataviewTaskToggle';
 import { ipcErrorMessage } from '../../../utils/ipcErrorMessage';
 import { AlertCallout } from './AlertCallout';
 import { TaskCheckbox } from './TaskCheckbox';
 import { PrismHighlightedCode } from './PrismCodeBlock';
-import { useDataviewDocument, type DataviewDocumentScope } from './DataviewDocumentContext';
+import { useActiveDataviewDocument, type DataviewDocumentScope } from './DataviewDocumentContext';
 import { DataviewMarkdown, DataviewValue, DataviewValueProvider } from './DataviewValue';
 import { DataviewRefreshing, DataviewSkeleton } from './DataviewLoading';
 
@@ -65,16 +64,19 @@ type DataviewBlockData = DataviewQueryResponse<RevivedDataviewResult>;
 type TaskItem = Record<string, Literal>;
 
 export function DataviewBlock({ code, theme }: DataviewBlockProps) {
-	const doc = useDataviewDocument();
-	const enabled = useSettingsStore((s) => s.encoreFeatures?.dataview === true);
-	if (!doc || !enabled || !doc.filePath) {
+	const doc = useActiveDataviewDocument();
+	if (!doc) {
 		return <PrismHighlightedCode code={code} language="dataview" theme={theme} />;
 	}
 	return <DataviewQueryView code={code} theme={theme} doc={doc} />;
 }
 
 /** The cache key of one block's result. */
-export function dataviewBlockCacheKey(agentId: string, filePath: string, source: string): string {
+export function dataviewBlockCacheKey(
+	agentId: string,
+	filePath: string | null,
+	source: string
+): string {
 	return JSON.stringify(['dataview:block', agentId, filePath, source]);
 }
 

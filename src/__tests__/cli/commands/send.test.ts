@@ -63,7 +63,8 @@ vi.mock('../../../cli/services/storage', () => ({
 }));
 
 // Mock the desktop tab list `--session` is checked against
-vi.mock('../../../cli/services/session-command', () => ({
+vi.mock('../../../cli/services/session-command', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../cli/services/session-command')>()),
 	listDesktopTabs: vi.fn(),
 }));
 

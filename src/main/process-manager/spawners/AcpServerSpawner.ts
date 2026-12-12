@@ -7,47 +7,28 @@ import type {
 	PromptResponse,
 	SessionNotification,
 } from '@agentclientprotocol/sdk';
-import { logger } from '../../utils/logger';
-import { createOutputParser } from '../../parsers';
-import { captureException } from '../../utils/sentry';
 import type { ProcessConfig, ManagedProcess, SpawnResult } from '../types';
 import type { DataBufferManager } from '../handlers/DataBufferManager';
-import { StdoutHandler } from '../handlers/StdoutHandler';
-import { StderrHandler } from '../handlers/StderrHandler';
-import { ExitHandler } from '../handlers/ExitHandler';
-import { buildChildProcessEnv } from '../utils/envBuilder';
-import { planSpawnShell } from '../utils/windowsSpawnShell';
-import type { ToolType } from '../../../shared/types';
-import { nextSpawnGeneration, isSupersededGeneration } from '../generation';
-import {
-	startTurn,
-	type TurnExit,
-	type TurnHandle,
-} from '../../../shared/maestro-lib/run/start-turn';
-import {
-	stopProcess,
-	INTERACTIVE_STOP_GRACE_MS,
-} from '../../../shared/maestro-lib/control/termination';
+import type { TurnExit } from '../../../shared/maestro-lib/run/start-turn';
 import { AcpEventTranslator } from '../../../shared/maestro-lib/harness/acp/events';
-import { AcpOutputParser } from '../../../shared/maestro-lib/harness/acp/output-parser';
 import {
 	acpPermissionOpenRequest,
 	acpPermissionResponse,
 } from '../../../shared/maestro-lib/harness/acp/interactions';
 import { harnessInteractionBroker } from '../../harness-control/integration';
 import type { HarnessControlCapabilities } from '../../../shared/harness-control/types';
-import { parseBase64DataUrl } from '../../../shared/dataUrl';
 import { warmAcpSessionManager, type WarmAcpLease } from './WarmAcpSessionManager';
+import {
+	ChildNativeTurnBase,
+	createManagedStreamProcess,
+	createNativeTurnContext,
+	spawnWithStandardFallback,
+	type NativeTurnContext,
+} from './NativeTurnBase';
 
 const LOG_CONTEXT = 'AcpServer';
 
-interface AcpTurnContext {
-	processes: Map<string, ManagedProcess>;
-	emitter: EventEmitter;
-	stdoutHandler: StdoutHandler;
-	stderrHandler: StderrHandler;
-	exitHandler: ExitHandler;
-	fallbackToCli: (config: ProcessConfig) => SpawnResult;
+interface AcpTurnContext extends NativeTurnContext {
 	clientVersion: string;
 }
 
@@ -62,88 +43,48 @@ export class AcpServerSpawner {
 		options: { clientVersion?: string } = {}
 	) {
 		this.context = {
-			processes,
-			emitter,
-			stdoutHandler: new StdoutHandler({ processes, emitter, bufferManager }),
-			stderrHandler: new StderrHandler({ processes, emitter }),
-			exitHandler: new ExitHandler({ processes, emitter, bufferManager }),
-			fallbackToCli,
+			...createNativeTurnContext(processes, emitter, bufferManager, fallbackToCli),
 			clientVersion: options.clientVersion ?? '0.0.0',
 		};
 	}
 
 	spawn(config: ProcessConfig): SpawnResult {
 		if (!config.nativeAcpArgs) return this.fallbackToCli(config);
-		try {
+		return spawnWithStandardFallback(config, 'ACP Standard mode', this.fallbackToCli, () => {
 			if (config.ompWorkbenchWarmRpc === true) {
 				return new WarmAcpTurn(this.context, config).start();
 			}
 			return new AcpTurn(this.context, config).start();
-		} catch (error) {
-			if (config.permissionMode === 'standard') {
-				return {
-					pid: -1,
-					success: false,
-					error: `ACP Standard mode could not start: ${String(error)}`,
-				};
-			}
-			void captureException(error);
-			return this.fallbackToCli(config);
-		}
+		});
 	}
 }
 
-class AcpTurn {
-	private readonly translator = new AcpEventTranslator();
-	private readonly managedProcess: ManagedProcess;
-	private turn!: TurnHandle;
-	private connection?: ClientConnection;
-	private providerSessionId?: string;
-	private promptSent = false;
-	private cancelled = false;
-	private finished = false;
-	private readonly closed = Promise.withResolvers<void>();
-	private capabilities: HarnessControlCapabilities = {
-		protocol: 'acp',
-		protocolVersion: '1',
-		steering: 'none',
-		permissionRequests: true,
-		questions: false,
-		elicitations: false,
-		modelSwitch: false,
-		modeSwitch: false,
-		imagePrompts: false,
-		resume: false,
-	};
+abstract class AcpTurnBase extends ChildNativeTurnBase<AcpTurnContext> {
+	protected readonly logContext = LOG_CONTEXT;
+	protected readonly translator = new AcpEventTranslator();
+	protected providerSessionId?: string;
+	protected capabilities: HarnessControlCapabilities;
 
 	constructor(
-		private readonly ctx: AcpTurnContext,
-		private readonly config: ProcessConfig
+		ctx: AcpTurnContext,
+		config: ProcessConfig,
+		capabilityOverrides?: Pick<HarnessControlCapabilities, 'modelSwitch' | 'modeSwitch'>
 	) {
-		const { sessionId, toolType, cwd, command, args } = config;
-		this.managedProcess = {
-			sessionId,
-			toolType,
-			cwd,
-			pid: -1,
-			isTerminal: false,
-			isBatchMode: true,
-			isStreamJsonMode: true,
-			jsonBuffer: '',
-			startTime: Date.now(),
-			outputParser: new AcpOutputParser(
-				toolType as ToolType,
-				createOutputParser(toolType) || undefined
-			),
-			stderrBuffer: '',
-			stdoutBuffer: '',
-			contextWindow: config.contextWindow,
-			command,
-			args,
-			querySource: config.querySource,
-			tabId: config.tabId,
-			projectPath: config.projectPath,
-			agentSessionId: config.agentSessionId,
+		super(ctx, config);
+		this.capabilities = {
+			protocol: 'acp',
+			protocolVersion: '1',
+			steering: 'none',
+			permissionRequests: true,
+			questions: false,
+			elicitations: false,
+			modelSwitch: capabilityOverrides?.modelSwitch ?? false,
+			modeSwitch: capabilityOverrides?.modeSwitch ?? false,
+			imagePrompts: false,
+			resume: false,
+		};
+		this.managedProcess = createManagedStreamProcess(config, {
+			useAcpOutputParser: true,
 			sdkController: {
 				interrupt: () => this.interrupt(),
 				kill: (options) => this.kill(options),
@@ -161,66 +102,108 @@ class AcpTurn {
 				interrupt: async () => this.interrupt(),
 				close: async (options) => this.kill(options),
 			},
-		};
+		});
+	}
+
+	protected abstract interrupt(): Promise<void>;
+	protected abstract kill(options?: { sync?: boolean; shutdown?: boolean }): Promise<void>;
+
+	protected promptContent(): acp.ContentBlock[] {
+		const content: acp.ContentBlock[] = [{ type: 'text', text: this.config.prompt ?? '' }];
+		if ((this.config.images?.length ?? 0) > 0) {
+			if (!this.capabilities.imagePrompts) {
+				throw new Error('ACP agent does not advertise image prompt support');
+			}
+			const images = this.parsePromptImages({
+				strict: true,
+				errorMessage: 'ACP agent does not advertise image prompt support',
+			});
+			for (const parsed of images) {
+				content.push({ type: 'image', data: parsed.base64, mimeType: parsed.mediaType });
+			}
+		}
+		return content;
+	}
+
+	protected handleSessionUpdate(notification: SessionNotification): void {
+		if (this.isSuperseded() || !this.promptSent) return;
+		if (this.providerSessionId && notification.sessionId !== this.providerSessionId) return;
+		for (const line of this.translator.handle(notification).lines) {
+			this.forwardLine(line);
+		}
+	}
+
+	protected emitAcpInit(sessionId: string, agentInfo: unknown): void {
+		this.forwardLine(
+			JSON.stringify({
+				type: 'acp.init',
+				sessionId,
+				agentInfo,
+			})
+		);
+	}
+
+	protected async submitAcpPrompt(
+		acpMod: typeof acp,
+		connection: ClientConnection,
+		sessionId: string
+	): Promise<void> {
+		this.promptSent = true;
+		const result: PromptResponse = await connection.agent.request(
+			acpMod.methods.agent.session.prompt,
+			{
+				sessionId,
+				prompt: this.promptContent(),
+			}
+		);
+		this.forwardLine(
+			JSON.stringify({
+				type: 'acp.result',
+				sessionId,
+				stopReason: result.stopReason,
+				text: this.translator.finalText,
+			})
+		);
+		this.finish(result.stopReason === 'end_turn' || result.stopReason === 'cancelled' ? 0 : 1);
+	}
+}
+
+class AcpTurn extends AcpTurnBase {
+	protected readonly logTag = '[AcpTurn]';
+	private connection?: ClientConnection;
+
+	constructor(ctx: AcpTurnContext, config: ProcessConfig) {
+		super(ctx, config);
 	}
 
 	start(): SpawnResult {
-		const { config } = this;
-		const { sessionId, command } = config;
-		const spawnPlan = planSpawnShell(command, config.nativeAcpArgs!, {
-			runInShell: config.runInShell,
-			shell: config.shell,
+		this.startChildProcess({
+			command: this.config.command,
+			args: this.config.nativeAcpArgs!,
+			label: 'acp',
 		});
-		const env = buildChildProcessEnv(
-			config.customEnvVars,
-			!!config.agentSessionId,
-			config.shellEnvVars,
-			config.extraPathDirs,
-			config.querySource
+		this.registerProcess();
+		void this.turn.done.then((exit) =>
+			this.handleChildExit(exit, {
+				onBeforeExit: () => this.connection?.close(),
+				prePromptErrorLabel: 'ACP child',
+				onPrePromptExit: (error) => this.onRunError(error),
+			})
 		);
-		this.turn = startTurn(
-			{
-				command: spawnPlan.command,
-				args: spawnPlan.args,
-				cwd: config.cwd,
-				env,
-				shell: spawnPlan.shell,
-			},
-			{
-				onStderr: (text) => this.ctx.stderrHandler.handleData(sessionId, text),
-				onStdinError: (error) =>
-					logger.debug('[AcpTurn] stdin error', LOG_CONTEXT, {
-						sessionId,
-						error: String(error),
-					}),
-			},
-			{
-				stopGraceMs: INTERACTIVE_STOP_GRACE_MS,
-				keepStdinOpen: true,
-				stdoutTailLimit: 0,
-				stderrTailLimit: 0,
-				sessionId,
-				label: 'acp',
-			}
-		);
-		this.managedProcess.pid = this.turn.pid ?? -1;
-		this.managedProcess.spawnGeneration = nextSpawnGeneration(sessionId);
-		this.ctx.processes.set(sessionId, this.managedProcess);
-		void this.turn.done.then((exit) => this.handleChildExit(exit));
-		void this.run().catch((error) => this.handleRunError(error));
+		void this.run().catch((error) => this.onRunError(error));
 		return { pid: this.managedProcess.pid, success: true };
 	}
 
 	private async run(): Promise<void> {
-		const acp = await import('@agentclientprotocol/sdk');
+		const acpMod = await import('@agentclientprotocol/sdk');
 		const { config } = this;
 		const child = this.turn.child;
 		if (!child.stdin || !child.stdout) throw new Error('ACP child requires stdin and stdout');
 		const stream = acpStdioStream(child);
-		const connectionStream = acp.ndJsonStream(stream.writable, stream.readable);
-		const app = acp
+		const connectionStream = acpMod.ndJsonStream(stream.writable, stream.readable);
+		const app = acpMod
 			.client({ name: 'maestro' })
-			.onRequest(acp.methods.client.session.requestPermission, async ({ params }) => {
+			.onRequest(acpMod.methods.client.session.requestPermission, async ({ params }) => {
 				if (this.providerSessionId && params.sessionId !== this.providerSessionId) {
 					return { outcome: { outcome: 'cancelled' as const } };
 				}
@@ -234,14 +217,12 @@ class AcpTurn {
 				);
 				return acpPermissionResponse(await opened.completion);
 			})
-			.onNotification(acp.methods.client.session.update, ({ params }) => {
-				if (!this.promptSent) return;
-				if (this.providerSessionId && params.sessionId !== this.providerSessionId) return;
-				this.forwardUpdate(params);
+			.onNotification(acpMod.methods.client.session.update, ({ params }) => {
+				this.handleSessionUpdate(params);
 			});
 		this.connection = app.connect(connectionStream);
-		const initialized = await this.connection.agent.request(acp.methods.agent.initialize, {
-			protocolVersion: acp.PROTOCOL_VERSION,
+		const initialized = await this.connection.agent.request(acpMod.methods.agent.initialize, {
+			protocolVersion: acpMod.PROTOCOL_VERSION,
 			clientCapabilities: {
 				fs: { readTextFile: false, writeTextFile: false },
 				terminal: false,
@@ -263,12 +244,12 @@ class AcpTurn {
 		}
 		const session = (
 			config.agentSessionId && initialized.agentCapabilities?.loadSession === true
-				? await this.connection.agent.request(acp.methods.agent.session.load, {
+				? await this.connection.agent.request(acpMod.methods.agent.session.load, {
 						sessionId: config.agentSessionId,
 						cwd: config.cwd,
 						mcpServers: [],
 					})
-				: await this.connection.agent.request(acp.methods.agent.session.new, {
+				: await this.connection.agent.request(acpMod.methods.agent.session.new, {
 						cwd: config.cwd,
 						mcpServers: [],
 					})
@@ -278,31 +259,9 @@ class AcpTurn {
 		if (this.finishIfCancelled()) return;
 		this.providerSessionId = session?.sessionId ?? config.agentSessionId;
 		if (!this.providerSessionId) throw new Error('ACP session did not return a session id');
-		this.forwardLine(
-			JSON.stringify({
-				type: 'acp.init',
-				sessionId: this.providerSessionId,
-				agentInfo: initialized.agentInfo,
-			})
-		);
+		this.emitAcpInit(this.providerSessionId, initialized.agentInfo);
 		if (this.finishIfCancelled()) return;
-		this.promptSent = true;
-		const result: PromptResponse = await this.connection.agent.request(
-			acp.methods.agent.session.prompt,
-			{
-				sessionId: this.providerSessionId,
-				prompt: this.promptContent(),
-			}
-		);
-		this.forwardLine(
-			JSON.stringify({
-				type: 'acp.result',
-				sessionId: this.providerSessionId,
-				stopReason: result.stopReason,
-				text: this.translator.finalText,
-			})
-		);
-		this.finish(result.stopReason === 'end_turn' || result.stopReason === 'cancelled' ? 0 : 1);
+		await this.submitAcpPrompt(acpMod, this.connection, this.providerSessionId);
 		child.stdin.end();
 	}
 
@@ -315,70 +274,23 @@ class AcpTurn {
 		};
 	}
 
-	private promptContent(): acp.ContentBlock[] {
-		const content: acp.ContentBlock[] = [{ type: 'text', text: this.config.prompt ?? '' }];
-		for (const image of this.config.images ?? []) {
-			const parsed = parseBase64DataUrl(image);
-			if (!parsed || !this.capabilities.imagePrompts) {
-				throw new Error('ACP agent does not advertise image prompt support');
-			}
-			content.push({ type: 'image', data: parsed.base64, mimeType: parsed.mediaType });
-		}
-		return content;
-	}
-
-	private forwardUpdate(notification: SessionNotification): void {
-		for (const line of this.translator.handle(notification).lines) this.forwardLine(line);
-	}
-
-	private forwardLine(line: string): void {
-		if (this.isSuperseded()) return;
-		this.ctx.stdoutHandler.handleData(this.config.sessionId, line + '\n');
-	}
-
-	private finishIfCancelled(): boolean {
-		if (!this.cancelled) return false;
-		this.finish(0);
-		this.turn.child.stdin?.end();
-		return true;
-	}
-
-	private async interrupt(): Promise<void> {
+	protected override async interrupt(): Promise<void> {
 		this.cancelled = true;
 		void this.cancelNative();
-		stopProcess(
-			{ child: this.turn.child },
-			{
-				from: 'interrupt',
-				graceMs: INTERACTIVE_STOP_GRACE_MS,
-				sessionId: this.config.sessionId,
-				label: 'interrupt',
-			}
-		);
+		this.stopChildForInterrupt();
 	}
 
-	private async kill(options?: { sync?: boolean; shutdown?: boolean }): Promise<void> {
+	protected override async kill(options?: { sync?: boolean; shutdown?: boolean }): Promise<void> {
 		this.cancelled = true;
 		void this.cancelNative();
-		stopProcess(
-			{ child: this.turn.child },
-			{
-				from: 'terminate',
-				upTo: options?.shutdown ? 'terminate' : 'kill',
-				graceMs: INTERACTIVE_STOP_GRACE_MS,
-				immediate: options?.shutdown,
-				blocking: options?.sync,
-				sessionId: this.config.sessionId,
-				label: 'kill',
-			}
-		);
+		this.stopChildForKill(options);
 	}
 
 	private async cancelNative(): Promise<void> {
 		if (!this.connection || !this.providerSessionId) return;
 		try {
-			const acp = await import('@agentclientprotocol/sdk');
-			await this.connection.agent.notify(acp.methods.agent.session.cancel, {
+			const acpMod = await import('@agentclientprotocol/sdk');
+			await this.connection.agent.notify(acpMod.methods.agent.session.cancel, {
 				sessionId: this.providerSessionId,
 			});
 		} catch {
@@ -386,89 +298,12 @@ class AcpTurn {
 		}
 	}
 
-	private handleRunError(error: unknown): void {
-		if (this.finished || this.isSuperseded()) return;
-		if (this.cancelled) {
-			this.finish(0);
-			return;
-		}
-		const canFallback = !this.promptSent;
-		if (canFallback && this.config.permissionMode !== 'standard') {
-			logger.warn('[AcpTurn] Native setup failed; using current transport', LOG_CONTEXT, {
-				sessionId: this.config.sessionId,
-				error: String(error),
-			});
-			stopProcess(
-				{ child: this.turn.child },
-				{
-					from: 'terminate',
-					graceMs: INTERACTIVE_STOP_GRACE_MS,
-					sessionId: this.config.sessionId,
-					label: 'fallback',
-				}
-			);
-			this.finished = true;
-			if (this.ctx.processes.get(this.config.sessionId) === this.managedProcess) {
-				this.ctx.processes.delete(this.config.sessionId);
-				this.ctx.fallbackToCli(this.config);
-			}
-			return;
-		}
-		stopProcess(
-			{ child: this.turn.child },
-			{
-				from: 'terminate',
-				graceMs: INTERACTIVE_STOP_GRACE_MS,
-				sessionId: this.config.sessionId,
-				label: 'error',
-			}
-		);
-		void captureException(error);
-		this.emitAgentError(error);
-		this.finish(1);
-	}
-
-	private handleChildExit(exit: TurnExit): void {
-		this.closed.resolve();
-		this.connection?.close();
-		if (this.finished || this.isSuperseded()) return;
-		if (!this.promptSent) {
-			this.handleRunError(
-				exit.spawnError ?? new Error(`ACP child exited with code ${exit.exitCode}`)
-			);
-			return;
-		}
-		this.finish(this.cancelled ? 0 : (exit.exitCode ?? 1));
-	}
-
-	private emitAgentError(error: unknown): void {
-		if (this.managedProcess.errorEmitted) return;
-		this.managedProcess.errorEmitted = true;
-		this.ctx.emitter.emit('agent-error', this.config.sessionId, {
-			type: 'agent_crashed',
-			message: `ACP transport error: ${error instanceof Error ? error.message : String(error)}`,
-			recoverable: true,
-			agentId: this.config.toolType,
-			sessionId: this.config.sessionId,
-			timestamp: Date.now(),
+	private onRunError(error: unknown): void {
+		this.handleRunError(error, {
+			errorPrefix: 'ACP transport error',
+			onBeforeFallback: () => this.stopChildForTerminate('fallback'),
+			onBeforeError: () => this.stopChildForTerminate('error'),
 		});
-	}
-
-	private finish(code: number): void {
-		if (this.finished) return;
-		this.finished = true;
-		void this.ctx.exitHandler
-			.handleExit(this.config.sessionId, code, this.managedProcess)
-			.catch((error) => {
-				logger.error('[AcpTurn] handleExit failed', LOG_CONTEXT, {
-					sessionId: this.config.sessionId,
-					error: String(error),
-				});
-			});
-	}
-
-	private isSuperseded(): boolean {
-		return isSupersededGeneration(this.config.sessionId, this.managedProcess.spawnGeneration);
 	}
 }
 
@@ -481,83 +316,19 @@ class AcpTurn {
  * modes, models, and config options, and treats Stop as non-destructive
  * `session/cancel`.
  */
-class WarmAcpTurn {
-	private readonly translator = new AcpEventTranslator();
-	private readonly managedProcess: ManagedProcess;
+class WarmAcpTurn extends AcpTurnBase {
+	protected readonly logTag = '[WarmAcpTurn]';
 	private lease?: WarmAcpLease;
-	private providerSessionId?: string;
-	private promptSent = false;
-	private cancelled = false;
 	private killRequested = false;
 	private killOptions?: { sync?: boolean; shutdown?: boolean };
-	private finished = false;
-	private readonly settled = Promise.withResolvers<void>();
-	private capabilities: HarnessControlCapabilities = {
-		protocol: 'acp',
-		protocolVersion: '1',
-		steering: 'none',
-		permissionRequests: true,
-		questions: false,
-		elicitations: false,
-		modelSwitch: true,
-		modeSwitch: true,
-		imagePrompts: false,
-		resume: false,
-	};
 
-	constructor(
-		private readonly ctx: AcpTurnContext,
-		private readonly config: ProcessConfig
-	) {
-		const { sessionId, toolType, cwd, command, args } = config;
-		this.managedProcess = {
-			sessionId,
-			toolType,
-			cwd,
-			pid: -1,
-			isTerminal: false,
-			isBatchMode: true,
-			isStreamJsonMode: true,
-			jsonBuffer: '',
-			startTime: Date.now(),
-			outputParser: new AcpOutputParser(
-				toolType as ToolType,
-				createOutputParser(toolType) || undefined
-			),
-			stderrBuffer: '',
-			stdoutBuffer: '',
-			contextWindow: config.contextWindow,
-			command,
-			args,
-			querySource: config.querySource,
-			tabId: config.tabId,
-			projectPath: config.projectPath,
-			agentSessionId: config.agentSessionId,
-			sdkController: {
-				interrupt: () => this.interrupt(),
-				kill: (options) => this.kill(options),
-			},
-			harnessControl: {
-				closed: this.settled.promise,
-				getCapabilities: () => this.capabilities,
-				steer: async ({ id }) => ({
-					type: 'steering',
-					id,
-					verdict: 'refused',
-					refusal: 'editor-unavailable',
-					detail: 'ACP v1 does not define mid-turn steering.',
-				}),
-				interrupt: async () => this.interrupt(),
-				close: async (options) => this.kill(options),
-			},
-		};
+	constructor(ctx: AcpTurnContext, config: ProcessConfig) {
+		super(ctx, config, { modelSwitch: true, modeSwitch: true });
 	}
 
 	start(): SpawnResult {
-		const { sessionId } = this.config;
-		this.managedProcess.spawnGeneration = nextSpawnGeneration(sessionId);
-		this.ctx.processes.set(sessionId, this.managedProcess);
-		void this.run().catch((error) => this.handleRunError(error));
+		this.registerProcess();
+		void this.run().catch((error) => this.onRunError(error));
 		return { pid: this.managedProcess.pid, success: true };
 	}
 
@@ -570,9 +341,9 @@ class WarmAcpTurn {
 				tabId: config.tabId,
 				spawnGeneration: this.managedProcess.spawnGeneration ?? 1,
 				toolType: config.toolType,
-				onNotification: (notification) => this.onNotification(notification),
+				onNotification: (notification) => this.handleSessionUpdate(notification),
 				onStderr: (text) => this.ctx.stderrHandler.handleData(config.sessionId, text),
-				onChildExit: (exit) => this.handleChildExit(exit),
+				onChildExit: (exit) => this.onWarmChildExit(exit),
 			},
 			this.ctx.clientVersion
 		);
@@ -605,57 +376,10 @@ class WarmAcpTurn {
 		await warmAcpSessionManager.applyTurnSelection(lease, config);
 		if (await this.cleanupIfCancelled()) return;
 
-		this.forwardLine(
-			JSON.stringify({
-				type: 'acp.init',
-				sessionId: providerSessionId,
-				agentInfo: lease.initialized?.agentInfo,
-			})
-		);
+		this.emitAcpInit(providerSessionId, lease.initialized?.agentInfo);
 
-		this.promptSent = true;
-		const acp = await import('@agentclientprotocol/sdk');
-		const result: PromptResponse = await lease.connection.agent.request(
-			acp.methods.agent.session.prompt,
-			{
-				sessionId: providerSessionId,
-				prompt: this.promptContent(),
-			}
-		);
-		this.forwardLine(
-			JSON.stringify({
-				type: 'acp.result',
-				sessionId: providerSessionId,
-				stopReason: result.stopReason,
-				text: this.translator.finalText,
-			})
-		);
-		this.finish(result.stopReason === 'end_turn' || result.stopReason === 'cancelled' ? 0 : 1);
-	}
-
-	private promptContent(): acp.ContentBlock[] {
-		const content: acp.ContentBlock[] = [{ type: 'text', text: this.config.prompt ?? '' }];
-		for (const image of this.config.images ?? []) {
-			const parsed = parseBase64DataUrl(image);
-			if (!parsed || !this.capabilities.imagePrompts) {
-				throw new Error('ACP agent does not advertise image prompt support');
-			}
-			content.push({ type: 'image', data: parsed.base64, mimeType: parsed.mediaType });
-		}
-		return content;
-	}
-
-	private onNotification(notification: SessionNotification): void {
-		if (this.isSuperseded() || !this.promptSent) return;
-		if (this.providerSessionId && notification.sessionId !== this.providerSessionId) return;
-		for (const line of this.translator.handle(notification).lines) {
-			this.forwardLine(line);
-		}
-	}
-
-	private forwardLine(line: string): void {
-		if (this.isSuperseded()) return;
-		this.ctx.stdoutHandler.handleData(this.config.sessionId, line + '\n');
+		const acpMod = await import('@agentclientprotocol/sdk');
+		await this.submitAcpPrompt(acpMod, lease.connection, providerSessionId);
 	}
 
 	private async cleanupIfCancelled(): Promise<boolean> {
@@ -677,19 +401,19 @@ class WarmAcpTurn {
 		return true;
 	}
 
-	private async interrupt(): Promise<void> {
+	protected override async interrupt(): Promise<void> {
 		this.cancelled = true;
 		if (!this.lease || this.lease.closed) {
 			this.finish(0);
 			return;
 		}
-		await warmAcpSessionManager.abortActiveTurn(this.lease, this.settled.promise);
+		await warmAcpSessionManager.abortActiveTurn(this.lease, this.closed.promise);
 		if (!this.finished) {
 			this.finish(0);
 		}
 	}
 
-	private async kill(options?: { sync?: boolean; shutdown?: boolean }): Promise<void> {
+	protected override async kill(options?: { sync?: boolean; shutdown?: boolean }): Promise<void> {
 		this.cancelled = true;
 		this.killRequested = true;
 		this.killOptions = options;
@@ -705,43 +429,29 @@ class WarmAcpTurn {
 		}
 	}
 
-	private handleRunError(error: unknown): void {
-		if (this.cancelled) {
-			void this.cleanupIfCancelled();
-			return;
-		}
-		if (this.finished || this.isSuperseded()) return;
-		if (this.lease && !this.lease.closed) {
-			void warmAcpSessionManager.closeLease(this.lease, { reason: 'run-error' });
-		}
-		const canFallback = !this.promptSent;
-		if (canFallback && this.config.permissionMode !== 'standard') {
-			logger.warn(
-				'[WarmAcpTurn] Warm ACP setup failed; falling back to current transport',
-				LOG_CONTEXT,
-				{
-					sessionId: this.config.sessionId,
-					provider: this.config.toolType,
-					error: String(error),
-				}
-			);
-			this.finished = true;
-			this.settled.resolve();
-			if (this.ctx.processes.get(this.config.sessionId) === this.managedProcess) {
-				this.ctx.processes.delete(this.config.sessionId);
-				this.ctx.fallbackToCli(this.config);
+	private onRunError(error: unknown): void {
+		const closeOpenLease = () => {
+			if (this.lease && !this.lease.closed) {
+				void warmAcpSessionManager.closeLease(this.lease, { reason: 'run-error' });
 			}
-			return;
-		}
-		void captureException(error);
-		this.emitAgentError(error);
-		this.finish(1);
+		};
+		this.handleRunError(error, {
+			errorPrefix: 'Warm ACP transport error',
+			onCancelled: () => {
+				void this.cleanupIfCancelled();
+			},
+			onBeforeFallback: closeOpenLease,
+			onBeforeError: closeOpenLease,
+			resolveClosedOnFallback: true,
+			fallbackLogMessage: '[WarmAcpTurn] Warm ACP setup failed; falling back to current transport',
+			fallbackLogExtra: { provider: this.config.toolType },
+		});
 	}
 
-	private handleChildExit(exit: TurnExit): void {
+	private onWarmChildExit(exit: TurnExit): void {
 		if (this.finished || this.isSuperseded()) return;
 		if (!this.promptSent) {
-			this.handleRunError(
+			this.onRunError(
 				exit.spawnError ?? new Error(`Warm ACP child exited with code ${exit.exitCode}`)
 			);
 			return;
@@ -749,37 +459,10 @@ class WarmAcpTurn {
 		this.finish(this.cancelled ? 0 : (exit.exitCode ?? 1));
 	}
 
-	private emitAgentError(error: unknown): void {
-		if (this.managedProcess.errorEmitted) return;
-		this.managedProcess.errorEmitted = true;
-		this.ctx.emitter.emit('agent-error', this.config.sessionId, {
-			type: 'agent_crashed',
-			message: `Warm ACP transport error: ${error instanceof Error ? error.message : String(error)}`,
-			recoverable: true,
-			agentId: this.config.toolType,
-			sessionId: this.config.sessionId,
-			timestamp: Date.now(),
-		});
-	}
-
-	private finish(code: number): void {
-		if (this.finished) return;
-		this.finished = true;
+	protected override onBeforeFinish(): void {
 		if (this.lease && !this.lease.closed) {
 			warmAcpSessionManager.release(this.lease);
 		}
-		this.settled.resolve();
-		void this.ctx.exitHandler
-			.handleExit(this.config.sessionId, code, this.managedProcess)
-			.catch((error) => {
-				logger.error('[WarmAcpTurn] handleExit failed', LOG_CONTEXT, {
-					sessionId: this.config.sessionId,
-					error: String(error),
-				});
-			});
-	}
-
-	private isSuperseded(): boolean {
-		return isSupersededGeneration(this.config.sessionId, this.managedProcess.spawnGeneration);
+		this.closed.resolve();
 	}
 }

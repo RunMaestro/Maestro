@@ -16,7 +16,7 @@ import type { LogEntry, TerminalTab } from '../../../../renderer/types';
 import type { BrowserTab } from '../../../../shared/browserPage';
 import type { SessionTranscriptPatch } from '../../../../shared/sessionTranscript';
 import { useAgentThinkingListener } from '../../../../renderer/hooks/agent/internal/useAgentThinkingListener';
-import { OmpOutputParser } from '../../../../main/parsers/omp-output-parser';
+import { OmpOutputParser } from '../../../../shared/maestro-lib/parsers/omp-output-parser';
 import { BridgeTransportError } from '../../../../shared/bridgeError';
 import { captureException } from '../../../../renderer/utils/sentry';
 import { registerBatchedOutputFlush } from '../../../../renderer/services/sessionPersistenceFlush';

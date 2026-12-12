@@ -1,26 +1,7 @@
 import { antigravitySdkSelection } from '../../../shared/antigravityModels';
 import { EventEmitter } from 'events';
-import { logger } from '../../utils/logger';
-import { createOutputParser } from '../../parsers';
-import { captureException } from '../../utils/sentry';
 import type { ProcessConfig, ManagedProcess, SpawnResult } from '../types';
 import type { DataBufferManager } from '../handlers/DataBufferManager';
-import { StdoutHandler } from '../handlers/StdoutHandler';
-import { StderrHandler } from '../handlers/StderrHandler';
-import { ExitHandler } from '../handlers/ExitHandler';
-import { buildChildProcessEnv } from '../utils/envBuilder';
-import { planSpawnShell } from '../utils/windowsSpawnShell';
-import { nextSpawnGeneration, isSupersededGeneration } from '../generation';
-import {
-	startTurn,
-	type TurnExit,
-	type TurnHandle,
-} from '../../../shared/maestro-lib/run/start-turn';
-import {
-	stopProcess,
-	INTERACTIVE_STOP_GRACE_MS,
-} from '../../../shared/maestro-lib/control/termination';
-import { AcpOutputParser } from '../../../shared/maestro-lib/harness/acp/output-parser';
 import {
 	NdJsonConnection,
 	type NdJsonRecord,
@@ -29,22 +10,19 @@ import {
 import { harnessInteractionBroker } from '../../harness-control/integration';
 import type { HarnessControlCapabilities } from '../../../shared/harness-control/types';
 import type { SteeringResultFrame } from '../../../shared/chatSteering';
-import type { ToolType } from '../../../shared/types';
 import { ANTIGRAVITY_SDK_SIDECAR } from './antigravitySdkSidecar';
+import {
+	ChildNativeTurnBase,
+	createManagedStreamProcess,
+	createNativeTurnContext,
+	spawnWithStandardFallback,
+	type NativeTurnContext,
+} from './NativeTurnBase';
 
 const LOG_CONTEXT = 'AntigravitySdk';
 
-interface AntigravityTurnContext {
-	processes: Map<string, ManagedProcess>;
-	emitter: EventEmitter;
-	stdoutHandler: StdoutHandler;
-	stderrHandler: StderrHandler;
-	exitHandler: ExitHandler;
-	fallbackToCli: (config: ProcessConfig) => SpawnResult;
-}
-
 export class AntigravitySdkSpawner {
-	private readonly context: AntigravityTurnContext;
+	private readonly context: NativeTurnContext;
 
 	constructor(
 		processes: Map<string, ManagedProcess>,
@@ -52,21 +30,14 @@ export class AntigravitySdkSpawner {
 		bufferManager: DataBufferManager,
 		private readonly fallbackToCli: (config: ProcessConfig) => SpawnResult
 	) {
-		this.context = {
-			processes,
-			emitter,
-			stdoutHandler: new StdoutHandler({ processes, emitter, bufferManager }),
-			stderrHandler: new StderrHandler({ processes, emitter }),
-			exitHandler: new ExitHandler({ processes, emitter, bufferManager }),
-			fallbackToCli,
-		};
+		this.context = createNativeTurnContext(processes, emitter, bufferManager, fallbackToCli);
 	}
 
 	spawn(config: ProcessConfig): SpawnResult {
 		if (config.toolType !== 'antigravity' || config.harnessControlMode !== 'native') {
 			return this.fallbackToCli(config);
 		}
-		try {
+		return spawnWithStandardFallback(config, 'Antigravity native mode', this.fallbackToCli, () => {
 			if ((config.images?.length ?? 0) > 0) {
 				throw new Error('Antigravity SDK native mode does not support image prompts');
 			}
@@ -74,27 +45,14 @@ export class AntigravitySdkSpawner {
 				throw new Error('Antigravity SDK resume is not supported; use the current transport');
 			}
 			return new AntigravityTurn(this.context, config).start();
-		} catch (error) {
-			if (config.permissionMode === 'standard') {
-				return {
-					pid: -1,
-					success: false,
-					error: `Antigravity native mode could not start: ${String(error)}`,
-				};
-			}
-			void captureException(error);
-			return this.fallbackToCli(config);
-		}
+		});
 	}
 }
 
-class AntigravityTurn {
-	private readonly managedProcess: ManagedProcess;
-	private turn: TurnHandle;
+class AntigravityTurn extends ChildNativeTurnBase {
+	protected readonly logContext = LOG_CONTEXT;
+	protected readonly logTag = '[AntigravityTurn]';
 	private connection?: NdJsonConnection;
-	private cancelled = false;
-	private finished = false;
-	private readonly closed = Promise.withResolvers<void>();
 	private readonly capabilities: HarnessControlCapabilities = {
 		protocol: 'antigravity-sdk',
 		protocolVersion: '1',
@@ -108,33 +66,10 @@ class AntigravityTurn {
 		resume: false,
 	};
 
-	constructor(
-		private readonly ctx: AntigravityTurnContext,
-		private readonly config: ProcessConfig
-	) {
-		const { sessionId, toolType, cwd, command, args } = config;
-		this.managedProcess = {
-			sessionId,
-			toolType,
-			cwd,
-			pid: -1,
-			isTerminal: false,
-			isBatchMode: true,
-			isStreamJsonMode: true,
-			jsonBuffer: '',
-			startTime: Date.now(),
-			outputParser: new AcpOutputParser(
-				toolType as ToolType,
-				createOutputParser(toolType) || undefined
-			),
-			stderrBuffer: '',
-			stdoutBuffer: '',
-			contextWindow: config.contextWindow,
-			command,
-			args,
-			querySource: config.querySource,
-			tabId: config.tabId,
-			projectPath: config.projectPath,
+	constructor(ctx: NativeTurnContext, config: ProcessConfig) {
+		super(ctx, config);
+		this.managedProcess = createManagedStreamProcess(config, {
+			useAcpOutputParser: true,
 			sdkController: {
 				interrupt: () => this.interrupt(),
 				kill: () => this.close(),
@@ -146,49 +81,29 @@ class AntigravityTurn {
 				interrupt: async () => this.interrupt(),
 				close: async () => this.close(),
 			},
-		};
-		const python = config.customEnvVars?.ANTIGRAVITY_PYTHON || 'python';
-		const sidecarArgs = ['-u', '-c', ANTIGRAVITY_SDK_SIDECAR];
-		const spawnPlan = planSpawnShell(python, sidecarArgs, {
-			runInShell: config.runInShell,
-			shell: config.shell,
 		});
-		this.turn = startTurn(
-			{
-				command: spawnPlan.command,
-				args: spawnPlan.args,
-				cwd: config.cwd,
-				env: buildChildProcessEnv(
-					config.customEnvVars,
-					false,
-					config.shellEnvVars,
-					config.extraPathDirs,
-					config.querySource
-				),
-				shell: spawnPlan.shell,
-			},
-			{
-				onStderr: (chunk) => this.ctx.stderrHandler.handleData(this.config.sessionId, chunk),
-			},
-			{
-				stopGraceMs: INTERACTIVE_STOP_GRACE_MS,
-				keepStdinOpen: true,
-				stdoutTailLimit: 0,
-				stderrTailLimit: 0,
-				sessionId: config.sessionId,
-				label: 'antigravity-sdk',
-			}
-		);
-		this.managedProcess.pid = this.turn.pid ?? -1;
-		this.managedProcess.childProcess = this.turn.child;
-		void this.turn.done.then((exit) => this.handleChildExit(exit));
 	}
 
 	start(): SpawnResult {
-		const { sessionId } = this.config;
-		this.managedProcess.spawnGeneration = nextSpawnGeneration(sessionId);
-		this.ctx.processes.set(sessionId, this.managedProcess);
-		void this.run().catch((error) => this.handleRunError(error));
+		const python = this.config.customEnvVars?.ANTIGRAVITY_PYTHON || 'python';
+		this.startChildProcess({
+			command: python,
+			args: ['-u', '-c', ANTIGRAVITY_SDK_SIDECAR],
+			label: 'antigravity-sdk',
+			isResuming: false,
+			attachChildProcess: true,
+		});
+		this.registerProcess();
+		void this.turn.done.then((exit) =>
+			this.handleChildExit(exit, { onBeforeExit: () => this.connection?.close() })
+		);
+		void this.run().catch((error) =>
+			this.handleRunError(error, {
+				errorPrefix: 'Antigravity SDK transport error',
+				allowFallback: false,
+				onBeforeError: () => this.stopChildForTerminate('error'),
+			})
+		);
 		return { pid: this.managedProcess.pid, success: true };
 	}
 
@@ -264,88 +179,15 @@ class AntigravityTurn {
 		});
 	}
 
-	private forwardLine(line: string): void {
-		if (!this.isSuperseded()) this.ctx.stdoutHandler.handleData(this.config.sessionId, line + '\n');
-	}
-
 	private async interrupt(): Promise<void> {
 		this.cancelled = true;
 		void this.connection?.request('interrupt').catch(() => undefined);
-		stopProcess(
-			{ child: this.turn.child },
-			{
-				from: 'interrupt',
-				graceMs: INTERACTIVE_STOP_GRACE_MS,
-				sessionId: this.config.sessionId,
-				label: 'interrupt',
-			}
-		);
+		this.stopChildForInterrupt();
 	}
 
 	private async close(): Promise<void> {
 		this.cancelled = true;
 		void this.connection?.request('close').catch(() => undefined);
-		stopProcess(
-			{ child: this.turn.child },
-			{
-				from: 'terminate',
-				graceMs: INTERACTIVE_STOP_GRACE_MS,
-				sessionId: this.config.sessionId,
-				label: 'close',
-			}
-		);
-	}
-
-	private handleRunError(error: unknown): void {
-		if (this.finished || this.isSuperseded()) return;
-		stopProcess(
-			{ child: this.turn.child },
-			{
-				from: 'terminate',
-				graceMs: INTERACTIVE_STOP_GRACE_MS,
-				sessionId: this.config.sessionId,
-				label: 'error',
-			}
-		);
-		void captureException(error);
-		this.emitAgentError(error);
-		this.finish(1);
-	}
-
-	private handleChildExit(exit: TurnExit): void {
-		this.closed.resolve();
-		this.connection?.close();
-		if (this.finished || this.isSuperseded()) return;
-		this.finish(this.cancelled ? 0 : (exit.exitCode ?? 1));
-	}
-
-	private emitAgentError(error: unknown): void {
-		if (this.managedProcess.errorEmitted) return;
-		this.managedProcess.errorEmitted = true;
-		this.ctx.emitter.emit('agent-error', this.config.sessionId, {
-			type: 'agent_crashed',
-			message: `Antigravity SDK transport error: ${error instanceof Error ? error.message : String(error)}`,
-			recoverable: true,
-			agentId: this.config.toolType,
-			sessionId: this.config.sessionId,
-			timestamp: Date.now(),
-		});
-	}
-
-	private finish(code: number): void {
-		if (this.finished) return;
-		this.finished = true;
-		void this.ctx.exitHandler
-			.handleExit(this.config.sessionId, code, this.managedProcess)
-			.catch((error) => {
-				logger.error('[AntigravityTurn] handleExit failed', LOG_CONTEXT, {
-					sessionId: this.config.sessionId,
-					error: String(error),
-				});
-			});
-	}
-
-	private isSuperseded(): boolean {
-		return isSupersededGeneration(this.config.sessionId, this.managedProcess.spawnGeneration);
+		this.stopChildForTerminate('close');
 	}
 }

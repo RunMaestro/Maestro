@@ -249,7 +249,12 @@ function DataviewJsGuestFrame({ code, theme, doc }: DataviewJsFrameProps) {
 
 	// --- Guest lifecycle: ready, theme, crash, failed load. ---
 	const ready = webview !== null && readyGuest === webview;
-	const themePayload = useMemo(() => buildPanelThemePayload(theme), [theme]);
+	// The guest paints its own page, so it takes the color of the surface it sits on.
+	const surfaceColor = doc.background ?? theme.colors.bgMain;
+	const themePayload = useMemo(
+		() => buildPanelThemePayload({ ...theme, colors: { ...theme.colors, bgMain: surfaceColor } }),
+		[theme, surfaceColor]
+	);
 
 	useEventListener(
 		'dom-ready',
@@ -418,7 +423,7 @@ function DataviewJsGuestFrame({ code, theme, doc }: DataviewJsFrameProps) {
 	const partition = snapshot ? dataviewGuestPartition(snapshot.root, snapshot.sshRemoteId) : null;
 	const mountGuest = hasSlot && partition !== null;
 	const omittedListPages = snapshot?.result.omittedListPages ?? 0;
-	const background = isPanelThemeColor(theme.colors.bgMain) ? theme.colors.bgMain : 'transparent';
+	const background = isPanelThemeColor(surfaceColor) ? surfaceColor : 'transparent';
 	// Output on screen and a run re-computing it: keep the output, dimmed, under the "Recalculating" pill.
 	const refreshShown = useDataviewRefreshIndicator(running && height !== null && !problem);
 
@@ -444,7 +449,9 @@ function DataviewJsGuestFrame({ code, theme, doc }: DataviewJsFrameProps) {
 					src={DATAVIEW_GUEST_URL}
 					title="DataviewJS output"
 					style={{
-						display: 'block',
+						// `flex`, as Electron's own style sets it: with `block` the guest's viewport stays 150px high
+						// and everything below that is cut off.
+						display: 'flex',
 						width: '100%',
 						// At least 1px, so Chromium never treats the guest as hidden and throttles it.
 						height: `${Math.max(1, height ?? 0)}px`,

@@ -16,17 +16,17 @@
  * - Agent-specific messaging (source → target)
  */
 
-import { useState, useEffect, useRef, useMemo, useCallback, memo } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { X, Check, AlertTriangle, ArrowRight, Wand2 } from 'lucide-react';
 import { GhostIconButton } from './ui/GhostIconButton';
 import { Spinner } from './ui/Spinner';
+import { ElapsedTimeDisplay } from './ui/ElapsedTimeDisplay';
 import type { Theme, ToolType } from '../types';
 import type { GroomingProgress } from '../types/contextMerge';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { getAgentDisplayName } from '../services/contextGroomer';
-import { formatElapsedTime } from '../../shared/formatters';
 import { ResizeHandles } from './ui/ResizeHandles';
 
 /**
@@ -75,30 +75,6 @@ export interface TransferProgressModalProps {
 	/** Called when the transfer completes successfully and user clicks Done */
 	onComplete?: () => void;
 }
-
-/**
- * Elapsed time display component with auto-updating timer
- */
-const ElapsedTimeDisplay = memo(
-	({ startTime, textColor }: { startTime: number; textColor: string }) => {
-		const [elapsedMs, setElapsedMs] = useState(Date.now() - startTime);
-
-		useEffect(() => {
-			const interval = setInterval(() => {
-				setElapsedMs(Date.now() - startTime);
-			}, 1000);
-			return () => clearInterval(interval);
-		}, [startTime]);
-
-		return (
-			<span className="font-mono text-xs" style={{ color: textColor }}>
-				{formatElapsedTime(elapsedMs)}
-			</span>
-		);
-	}
-);
-
-ElapsedTimeDisplay.displayName = 'ElapsedTimeDisplay';
 
 /**
  * Animated spinner component

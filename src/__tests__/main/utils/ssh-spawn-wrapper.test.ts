@@ -20,10 +20,6 @@ vi.mock('../../../shared/maestro-lib/launch/ssh-command-builder', () => ({
 	buildSshCommandWithStdin: (...args: unknown[]) => mockBuildSshCommandWithStdin(...args),
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() },
-}));
-
 import {
 	wrapSpawnWithSsh,
 	sshUnresolvedRemoteMessage,

@@ -11,6 +11,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain, App } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import fs from 'fs/promises';
 import crypto from 'crypto';
 import path from 'path';
@@ -24,16 +25,9 @@ import type { MarketplaceManifest, MarketplaceCache } from '../../../../shared/m
 import type { SshRemoteConfig } from '../../../../shared/types';
 
 // Mock electron's ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	app: {
-		getPath: vi.fn(),
-		on: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock stores
 vi.mock('../../../../main/stores', () => ({
@@ -94,7 +88,8 @@ const mockFetch = vi.fn();
 global.fetch = mockFetch;
 
 describe('marketplace IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockApp: App;
 	let mockSettingsStore: { get: ReturnType<typeof vi.fn>; set: ReturnType<typeof vi.fn> };
 	let mockDeps: MarketplaceHandlerDependencies;
@@ -160,12 +155,7 @@ describe('marketplace IPC handlers', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Setup mock app
 		mockApp = {

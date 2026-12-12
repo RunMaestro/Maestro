@@ -73,44 +73,34 @@ function createMockAgentConfig(overrides: Partial<AgentConfig> = {}): AgentConfi
 // Setup
 // ============================================================================
 
-// Mock window.maestro (add to existing window, don't replace it)
-const mockSpawn = vi.fn().mockResolvedValue({ pid: 123, success: true });
-const mockKill = vi.fn().mockResolvedValue(true);
-const mockInterrupt = vi.fn().mockResolvedValue(true);
-const mockDetect = vi.fn().mockResolvedValue([]);
-const mockGetAgent = vi.fn().mockResolvedValue(null);
-const mockClearError = vi.fn().mockResolvedValue(undefined);
+// Targeted mocks on the global window.maestro bridge
+const mockSpawn = vi.mocked(window.maestro.process.spawn);
+const mockKill = vi.mocked(window.maestro.process.kill);
+const mockInterrupt = vi.mocked(window.maestro.process.interrupt);
+const mockDetect = vi.mocked(window.maestro.agents.detect);
+const mockGetAgent = vi.mocked(window.maestro.agents.get);
+const mockClearError = vi.mocked(window.maestro.agentError.clearError);
 const mockDiscoverSlashCommands = vi.fn().mockResolvedValue(null);
 const mockGetActiveProcesses = vi.fn().mockResolvedValue([]);
 
-(window as any).maestro = {
-	process: {
-		spawn: mockSpawn,
-		kill: mockKill,
-		interrupt: mockInterrupt,
-	},
-	agents: {
-		detect: mockDetect,
-		get: mockGetAgent,
-	},
-	agentError: {
-		clearError: mockClearError,
-	},
-	prompts: {
-		get: vi.fn((id: string) => {
-			const prompts: Record<string, string> = {
-				'maestro-system-prompt': 'Mock system prompt for {{CWD}}',
-				'autorun-synopsis': '',
-				'image-only-default': 'Describe this image',
-				'commit-command': '',
-			};
-			if (id in prompts) {
-				return Promise.resolve({ success: true, content: prompts[id] });
-			}
-			return Promise.resolve({ success: false, error: `Unknown prompt: ${id}` });
-		}),
-	},
-};
+mockSpawn.mockResolvedValue({ pid: 123, success: true } as never);
+mockKill.mockResolvedValue(true as never);
+mockInterrupt.mockResolvedValue(true as never);
+mockDetect.mockResolvedValue([] as never);
+mockGetAgent.mockResolvedValue(null as never);
+mockClearError.mockResolvedValue(undefined as never);
+vi.mocked(window.maestro.prompts.get).mockImplementation(((id: string) => {
+	const prompts: Record<string, string> = {
+		'maestro-system-prompt': 'Mock system prompt for {{CWD}}',
+		'autorun-synopsis': '',
+		'image-only-default': 'Describe this image',
+		'commit-command': '',
+	};
+	if (id in prompts) {
+		return Promise.resolve({ success: true, content: prompts[id] });
+	}
+	return Promise.resolve({ success: false, error: `Unknown prompt: ${id}` });
+}) as never);
 
 // Mock gitService
 vi.mock('../../../renderer/services/git', () => ({

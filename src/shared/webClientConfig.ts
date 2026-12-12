@@ -1,19 +1,15 @@
 /**
  * The config object the web server injects into every served page.
  *
- * `staticRoutes.ts` writes `window.__MAESTRO_CONFIG__` as one literal, and two
- * different bundles read it back: the web-desktop shim (`src/web-desktop/
- * electron-shim.ts`, which needs `wsUrl` to reach the bridge) and the legacy
- * web client (`src/web/utils/config.ts`). Each used to `declare global` its own
- * shape, and the two had already drifted - the shim's omitted `sessionId` and
- * `tabId` and added `concertoToken`, which is a `TS2717` the moment both files
- * land in one program. That is exactly what happened when `src/web-desktop` was
- * added to the typecheck: it had never been checked at all, so nothing had ever
- * compared the two.
+ * `staticRoutes.ts` writes `window.__MAESTRO_CONFIG__` as one literal, and the
+ * web-desktop shim (`src/web-desktop/electron-shim.ts`, which needs `wsUrl` to
+ * reach the bridge) plus renderer utilities (`clientDownload.ts`,
+ * `webLoginSession.ts`) read it back. Keeping one global declaration in
+ * `src/shared/` prevents duplicate `declare global` shapes from drifting across
+ * bundles (which triggers `TS2717` when typechecked together).
  *
- * One declaration, imported by both, so a field the server starts injecting
- * cannot be described two ways. Keep this in step with the literal in
- * `staticRoutes.ts` - that is the producer, and this is only its type.
+ * Keep this in step with the literal in `staticRoutes.ts` - that is the
+ * producer, and this is only its type.
  */
 
 import type { WebActingUser } from './webLogin';

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
-import { useLayerStack } from '../../../contexts/LayerStackContext';
+import { useModalLayer } from '../../../hooks/ui/useModalLayer';
 import { MODAL_PRIORITIES } from '../../../constants/modalPriorities';
 import type { Session, FocusArea } from '../../../types';
 import type { FlattenedNode } from '../types';
@@ -39,8 +39,6 @@ export function useFileTreeFilter({
 	fileTreeContainerRef,
 	virtualizer,
 }: UseFileTreeFilterArgs): UseFileTreeFilterResult {
-	const { registerLayer, unregisterLayer, updateLayerHandler } = useLayerStack();
-	const layerIdRef = useRef<string>();
 	const [pendingRevealPath, setPendingRevealPath] = useState<string | null>(null);
 
 	// Closing the filter via Escape: if the user clicked a result first, expand
@@ -88,31 +86,14 @@ export function useFileTreeFilter({
 	]);
 
 	// Register layer when filter is open
-	useEffect(() => {
-		if (fileTreeFilterOpen) {
-			const id = registerLayer({
-				type: 'overlay',
-				priority: MODAL_PRIORITIES.FILE_TREE_FILTER,
-				blocksLowerLayers: false,
-				capturesFocus: true,
-				focusTrap: 'none',
-				onEscape: handleFilterEscape,
-				allowClickOutside: true,
-				ariaLabel: 'File Tree Filter',
-			});
-			layerIdRef.current = id;
-			return () => unregisterLayer(id);
-		}
-		// handleFilterEscape intentionally omitted - updateLayerHandler effect below
-		// keeps the registered callback fresh without re-registering the layer.
-	}, [fileTreeFilterOpen, registerLayer, unregisterLayer]);
-
-	// Update handler when dependencies change
-	useEffect(() => {
-		if (fileTreeFilterOpen && layerIdRef.current) {
-			updateLayerHandler(layerIdRef.current, handleFilterEscape);
-		}
-	}, [fileTreeFilterOpen, handleFilterEscape, updateLayerHandler]);
+	useModalLayer(MODAL_PRIORITIES.FILE_TREE_FILTER, 'File Tree Filter', handleFilterEscape, {
+		type: 'overlay',
+		blocksLowerLayers: false,
+		capturesFocus: true,
+		focusTrap: 'none',
+		allowClickOutside: true,
+		enabled: fileTreeFilterOpen,
+	});
 
 	// After Escape expanded ancestor folders, the flattened tree includes the
 	// previously-hidden row - select it, focus the file pane, and scroll it into

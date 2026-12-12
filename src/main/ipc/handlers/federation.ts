@@ -74,7 +74,7 @@ import {
 	type DesktopLiftOptions,
 	type DesktopLiftRuntime,
 } from '../../federation/lift';
-import { withIpcErrorLogging } from '../../utils/ipcHandler';
+import { createHandlerOpts, requireDependency, withIpcErrorLogging } from '../../utils/ipcHandler';
 import { setFederationWindow } from '../../federation/federation-window';
 import {
 	historyLookbackCutoff,
@@ -163,15 +163,10 @@ async function inlineImageList(list: unknown[]): Promise<unknown[]> {
 	return images;
 }
 
-function opts(operation: string) {
-	return { context: LOG_CONTEXT, operation };
-}
+const opts = createHandlerOpts(LOG_CONTEXT);
 
-function requireService(): PeerMirrorService {
-	const service = getPeerMirrorService();
-	if (!service) throw new Error(FEDERATION_NOT_RUNNING_MESSAGE);
-	return service;
-}
+const requireService = (): PeerMirrorService =>
+	requireDependency(getPeerMirrorService, 'Federation', FEDERATION_NOT_RUNNING_MESSAGE);
 
 function requireId(value: unknown, label: string): string {
 	if (typeof value !== 'string' || !value.trim()) throw new Error(`Missing ${label}`);

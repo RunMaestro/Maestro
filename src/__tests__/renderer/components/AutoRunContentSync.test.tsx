@@ -11,22 +11,14 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { screen, fireEvent, waitFor, act } from '@testing-library/react';
 import React from 'react';
 import { AutoRun, AutoRunHandle } from '../../../renderer/components/AutoRun';
-import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
-
-import { createMockTheme } from '../../helpers/mockTheme';
-
-// Helper to wrap component in LayerStackProvider with custom rerender
-const renderWithProviders = (ui: React.ReactElement) => {
-	const result = render(<LayerStackProvider>{ui}</LayerStackProvider>);
-	return {
-		...result,
-		rerender: (newUi: React.ReactElement) =>
-			result.rerender(<LayerStackProvider>{newUi}</LayerStackProvider>),
-	};
-};
+import { renderWithLayerStack } from '../../helpers/renderWithLayerStack';
+import {
+	configureAutoRunMaestroMock,
+	createAutoRunDefaultProps,
+} from '../../helpers/autoRunTestHarness';
 
 // Mock the external dependencies
 // CodeMirror cannot lay itself out in jsdom, so the Auto Run source editor is
@@ -36,149 +28,42 @@ vi.mock('../../../renderer/components/FilePreview/markdownEditor', async () => {
 	return markdownEditorModuleMock();
 });
 
-vi.mock('react-markdown', () => ({
-	default: ({ children }: { children: string }) => (
-		<div data-testid="react-markdown">{children}</div>
-	),
-}));
+vi.mock('react-markdown', async () =>
+	(await import('../../helpers/autoRunTestHarness')).reactMarkdownModuleMock()
+);
+vi.mock('remark-gfm', () => ({ default: {} }));
+vi.mock('react-syntax-highlighter', async () =>
+	(await import('../../helpers/autoRunTestHarness')).reactSyntaxHighlighterModuleMock()
+);
+vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({ vscDarkPlus: {}, vs: {} }));
+vi.mock('../../../renderer/components/AutoRunnerHelpModal', async () =>
+	(await import('../../helpers/autoRunTestHarness')).autoRunnerHelpModalModuleMock()
+);
+vi.mock('../../../renderer/components/MermaidRenderer', async () =>
+	(await import('../../helpers/autoRunTestHarness')).mermaidRendererModuleMock()
+);
+vi.mock('../../../renderer/components/AutoRunDocumentSelector', async () =>
+	(await import('../../helpers/autoRunTestHarness')).autoRunDocumentSelectorModuleMock()
+);
+vi.mock('../../../renderer/hooks/input/useTemplateAutocomplete', async () =>
+	(await import('../../helpers/autoRunTestHarness')).useTemplateAutocompleteModuleMock()
+);
+vi.mock('../../../renderer/components/TemplateAutocompleteDropdown', async () =>
+	(await import('../../helpers/autoRunTestHarness')).templateAutocompleteDropdownModuleMock()
+);
 
-vi.mock('remark-gfm', () => ({
-	default: {},
-}));
-
-vi.mock('react-syntax-highlighter', () => ({
-	Prism: ({ children }: { children: string }) => (
-		<code data-testid="syntax-highlighter">{children}</code>
-	),
-}));
-
-vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({
-	vscDarkPlus: {},
-	vs: {},
-}));
-
-vi.mock('../../../renderer/components/AutoRunnerHelpModal', () => ({
-	AutoRunnerHelpModal: ({ onClose }: { onClose: () => void }) => (
-		<div data-testid="help-modal">
-			<button onClick={onClose}>Close</button>
-		</div>
-	),
-}));
-
-vi.mock('../../../renderer/components/MermaidRenderer', () => ({
-	MermaidRenderer: ({ chart }: { chart: string }) => (
-		<div data-testid="mermaid-renderer">{chart}</div>
-	),
-}));
-
-vi.mock('../../../renderer/components/AutoRunDocumentSelector', () => ({
-	AutoRunDocumentSelector: ({
-		documents,
-		selectedDocument,
-		onSelectDocument,
-		onRefresh,
-		onChangeFolder,
-		isLoading,
-	}: any) => (
-		<div data-testid="document-selector">
-			<select
-				data-testid="doc-select"
-				value={selectedDocument || ''}
-				onChange={(e) => onSelectDocument(e.target.value)}
-			>
-				{documents.map((doc: string) => (
-					<option key={doc} value={doc}>
-						{doc}
-					</option>
-				))}
-			</select>
-			<button data-testid="refresh-btn" onClick={onRefresh}>
-				Refresh
-			</button>
-			<button data-testid="change-folder-btn" onClick={onChangeFolder}>
-				Change
-			</button>
-			{isLoading && <span data-testid="loading-indicator">Loading...</span>}
-		</div>
-	),
-}));
-
-vi.mock('../../../renderer/hooks/input/useTemplateAutocomplete', () => ({
-	useTemplateAutocomplete: ({
-		value,
-		onChange,
-	}: {
-		value: string;
-		onChange: (value: string) => void;
-	}) => {
-		return {
-			autocompleteState: {
-				isOpen: false,
-				suggestions: [],
-				selectedIndex: 0,
-				position: { top: 0, left: 0 },
-			},
-			handleKeyDown: () => false,
-			handleChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-				onChange(e.target.value);
-			},
-			selectVariable: () => {},
-			closeAutocomplete: () => {},
-			autocompleteRef: { current: null },
-		};
-	},
-}));
-
-vi.mock('../../../renderer/components/TemplateAutocompleteDropdown', () => ({
-	TemplateAutocompleteDropdown: React.forwardRef(() => null),
-}));
-
-// Setup window.maestro mock
-const setupMaestroMock = () => {
-	const mockMaestro = {
-		fs: {
-			readFile: vi.fn().mockResolvedValue('data:image/png;base64,abc123'),
-			readDir: vi.fn().mockResolvedValue([]),
-		},
-		autorun: {
-			listImages: vi.fn().mockResolvedValue({ success: true, images: [] }),
-			saveImage: vi.fn().mockResolvedValue({ success: true, relativePath: 'images/test-123.png' }),
-			deleteImage: vi.fn().mockResolvedValue({ success: true }),
-			writeDoc: vi.fn().mockResolvedValue(undefined),
-		},
-		settings: {
-			get: vi.fn().mockResolvedValue(null),
-			set: vi.fn().mockResolvedValue(undefined),
-		},
-	};
-
-	(window as any).maestro = mockMaestro;
-	return mockMaestro;
-};
-
-// Default props for AutoRun component
-const createDefaultProps = (overrides: Partial<React.ComponentProps<typeof AutoRun>> = {}) => ({
-	theme: createMockTheme(),
-	sessionId: 'session-a',
-	folderPath: '/test/folder',
-	selectedFile: 'test-doc',
-	documentList: ['test-doc', 'another-doc'],
-	content: '# Original Content',
-	onContentChange: vi.fn(),
-	mode: 'edit' as const,
-	onModeChange: vi.fn(),
-	onOpenSetup: vi.fn(),
-	onRefresh: vi.fn(),
-	onSelectDocument: vi.fn(),
-	onCreateDocument: vi.fn().mockResolvedValue(true),
-	...overrides,
-});
+const createDefaultProps = (overrides: Partial<React.ComponentProps<typeof AutoRun>> = {}) =>
+	createAutoRunDefaultProps({
+		sessionId: 'session-a',
+		content: '# Original Content',
+		...overrides,
+	});
 
 describe('AutoRun Content Synchronization Race Conditions', () => {
-	let mockMaestro: ReturnType<typeof setupMaestroMock>;
+	let mockMaestro: ReturnType<typeof configureAutoRunMaestroMock>;
 
 	beforeEach(() => {
-		mockMaestro = setupMaestroMock();
+		mockMaestro = configureAutoRunMaestroMock();
 	});
 
 	afterEach(() => {
@@ -194,7 +79,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			expect(textarea).toHaveValue('Initial content from props');
@@ -220,7 +105,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} ref={ref} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: 'User local edits' } });
@@ -246,7 +131,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			rerender(<AutoRun {...props} content="Externally modified content" contentVersion={2} />);
 
@@ -260,7 +145,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} ref={ref} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: 'First line. Second line.' } });
@@ -288,7 +173,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: 'User local edits' } });
@@ -319,7 +204,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 
@@ -347,7 +232,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: 'Local edits in session 1' } });
@@ -369,7 +254,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: 'Local edits in doc 1' } });
@@ -393,7 +278,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 
@@ -426,7 +311,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 
@@ -451,7 +336,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 
@@ -473,7 +358,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 
@@ -490,7 +375,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			// Large version jump (e.g., multiple rapid external changes)
 			rerender(<AutoRun {...props} content="After many changes" contentVersion={100} />);
@@ -503,7 +388,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 0,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			expect(textarea).toHaveValue('Content with version 0');
@@ -519,7 +404,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				// contentVersion not specified (undefined)
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: 'Local edits' } });
@@ -538,7 +423,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			renderWithProviders(<AutoRun {...props} ref={ref} />);
+			renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 			// Initially not dirty
 			expect(ref.current?.isDirty()).toBe(false);
@@ -564,7 +449,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				selectedFile: 'my-doc',
 			});
 
-			renderWithProviders(<AutoRun {...props} ref={ref} />);
+			renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: 'New content to save' } });
@@ -594,7 +479,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				content: 'Original saved content',
 			});
 
-			renderWithProviders(<AutoRun {...props} ref={ref} />);
+			renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: 'Dirty changes' } });
@@ -618,7 +503,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} ref={ref} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: 'Dirty' } });
@@ -642,7 +527,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			expect(textarea).toHaveValue('');
@@ -663,7 +548,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			expect(textarea).toHaveValue(longContent);
@@ -682,7 +567,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			expect(textarea).toHaveValue(specialContent);
@@ -699,7 +584,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			expect(textarea).toHaveValue('   \n\n   \t\t\n   ');
@@ -717,7 +602,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: 'Local edits' } });
@@ -742,7 +627,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} />);
 
 			const textarea = screen.getByRole('textbox');
 			fireEvent.change(textarea, { target: { value: 'Local edits' } });
@@ -765,7 +650,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} ref={ref} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 			// Make dirty in session 1
 			const textarea = screen.getByRole('textbox');
@@ -798,7 +683,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} ref={ref} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 			// Make dirty
 			const textarea = screen.getByRole('textbox');
@@ -820,7 +705,7 @@ describe('AutoRun Content Synchronization Race Conditions', () => {
 				contentVersion: 1,
 			});
 
-			const { rerender } = renderWithProviders(<AutoRun {...props} ref={ref} />);
+			const { rerender } = renderWithLayerStack(<AutoRun {...props} ref={ref} />);
 
 			// Make dirty
 			const textarea = screen.getByRole('textbox');

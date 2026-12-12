@@ -16,6 +16,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain, BrowserWindow, App } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerAutorunHandlers } from '../../../../main/ipc/handlers/autorun';
 import fs from 'fs/promises';
 import path from 'path';
@@ -23,14 +24,11 @@ import Store from 'electron-store';
 import type { SshRemoteConfig } from '../../../../shared/types';
 
 // Mock electron's ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	BrowserWindow: vi.fn(),
-	App: vi.fn(),
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		App: vi.fn(),
+	})
+);
 
 // Mock fs/promises - use named exports to match how vitest handles the module
 vi.mock('fs/promises', () => ({
@@ -145,7 +143,8 @@ vi.mock('../../../../main/utils/sentry', () => ({
 }));
 
 describe('autorun IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockMainWindow: Partial<BrowserWindow>;
 	let mockApp: Partial<App>;
 	let appEventHandlers: Map<string, Function>;
@@ -163,12 +162,7 @@ describe('autorun IPC handlers', () => {
 	beforeEach(() => {
 		// Clear mocks
 		vi.clearAllMocks();
-
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Create mock BrowserWindow
 		mockMainWindow = {

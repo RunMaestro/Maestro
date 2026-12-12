@@ -1,26 +1,16 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain } from 'electron';
-
-// Track registered handlers
-const registeredHandlers = new Map<string, Function>();
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
 // Desktop windows the Live Mode state push should reach. Mutated per test.
 let mockBrowserWindows: any[] = [];
 
-// Mock ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn((channel: string, handler: Function) => {
-			registeredHandlers.set(channel, handler);
-		}),
-	},
-	app: {
-		getVersion: vi.fn(() => '0.0.0-test'),
-	},
-	BrowserWindow: {
-		getAllWindows: vi.fn(() => mockBrowserWindows),
-	},
-}));
+// Mock electron
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		BrowserWindow: { getAllWindows: vi.fn(() => mockBrowserWindows) },
+	})
+);
 
 // Mock logger
 vi.mock('../../../../main/utils/logger', () => ({
@@ -65,6 +55,9 @@ import {
 } from '../../../../shared/cli-server-discovery';
 import { resetAutoRunStateTracker } from '../../../../main/autorun/autorun-state-tracker';
 
+const ipc = createIpcMainHarness(ipcMain);
+const registeredHandlers = ipc.handlers;
+
 describe('web handlers', () => {
 	let mockWebServer: any;
 	let webServerRef: { current: any };
@@ -73,7 +66,7 @@ describe('web handlers', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		registeredHandlers.clear();
+		ipc.clear();
 		lastWrittenInfo = null;
 		mockBrowserWindows = [];
 		resetAutoRunStateTracker();

@@ -1,10 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../../helpers/mockElectron';
 import { registerBranchHandlers } from '../../../../../main/ipc/handlers/git/branch';
 import { execGit } from '../../../../../main/utils/remote-git';
 import { getSshRemoteById } from '../../../../../main/stores';
 
-vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() } }));
+vi.mock('electron', async () =>
+	(await import('../../../../helpers/mockElectron')).createMockElectron()
+);
 vi.mock('../../../../../main/stores', () => ({ getSshRemoteById: vi.fn() }));
 vi.mock('../../../../../main/utils/remote-git', () => ({
 	execGit: vi.fn(),
@@ -17,14 +20,13 @@ vi.mock('../../../../../main/utils/logger', () => ({
 }));
 
 const ok = { exitCode: 0, stdout: '', stderr: '' };
-const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>();
+const ipc = createIpcMainHarness(ipcMain);
+const handlers = ipc.handlers;
 beforeEach(() => {
 	vi.clearAllMocks();
+	ipc.clear();
 	vi.mocked(execGit).mockResolvedValue(ok);
 	vi.mocked(getSshRemoteById).mockReturnValue(undefined);
-	vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-		handlers.set(channel, handler);
-	});
 	registerBranchHandlers({ settingsStore: { get: vi.fn() }, getMainWindow: () => null });
 });
 

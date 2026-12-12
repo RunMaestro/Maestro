@@ -13,6 +13,7 @@ import type { ProcessConfig } from '../../../../main/process-manager/types';
 import { captureException } from '../../../../main/utils/sentry';
 import { getPrompt } from '../../../../main/prompt-manager';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import {
 	generateTabName,
 	registerTabNamingHandlers,
@@ -36,11 +37,9 @@ vi.mock('../../../../main/utils/logger', () => ({
 }));
 
 // Mock electron's ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock uuid
 vi.mock('../../../../shared/uuid', () => ({
@@ -123,7 +122,8 @@ vi.mock('fs', async (importOriginal) => {
 });
 
 // Capture registered handlers
-const registeredHandlers: Map<string, (...args: unknown[]) => Promise<unknown>> = new Map();
+const ipc = createIpcMainHarness(ipcMain);
+const registeredHandlers = ipc.handlers;
 
 describe('Tab Naming IPC Handlers', () => {
 	let mockProcessManager: {
@@ -168,16 +168,9 @@ describe('Tab Naming IPC Handlers', () => {
 
 	beforeEach(async () => {
 		vi.clearAllMocks();
-		registeredHandlers.clear();
+		ipc.clear();
 		const { isWindows } = await import('../../../../shared/platformDetection');
 		(isWindows as Mock).mockReturnValue(false);
-
-		// Capture handler registrations
-		(ipcMain.handle as Mock).mockImplementation(
-			(channel: string, handler: (...args: unknown[]) => Promise<unknown>) => {
-				registeredHandlers.set(channel, handler);
-			}
-		);
 
 		// Create mock process manager
 		mockProcessManager = {
@@ -1789,12 +1782,7 @@ describe('Tab Naming IPC Handlers', () => {
 
 		it('handles process manager not available', async () => {
 			// Re-register with null process manager
-			registeredHandlers.clear();
-			(ipcMain.handle as Mock).mockImplementation(
-				(channel: string, handler: (...args: unknown[]) => Promise<unknown>) => {
-					registeredHandlers.set(channel, handler);
-				}
-			);
+			ipc.clear();
 
 			registerTabNamingHandlers({
 				getProcessManager: () => null,
@@ -3103,16 +3091,10 @@ describe('tab naming diagnostic logging', () => {
 
 	beforeEach(async () => {
 		vi.clearAllMocks();
-		registeredHandlers.clear();
+		ipc.clear();
 
 		const loggerModule = await import('../../../../main/utils/logger');
 		loggerMock = loggerModule.logger as unknown as typeof loggerMock;
-
-		(ipcMain.handle as Mock).mockImplementation(
-			(channel: string, handler: (...args: unknown[]) => Promise<unknown>) => {
-				registeredHandlers.set(channel, handler);
-			}
-		);
 
 		mockProcessManager = {
 			spawn: vi.fn(),
@@ -3387,13 +3369,7 @@ describe('extractTabName utility', () => {
 
 		beforeEach(() => {
 			vi.clearAllMocks();
-			registeredHandlers.clear();
-
-			(ipcMain.handle as Mock).mockImplementation(
-				(channel: string, handler: (...args: unknown[]) => Promise<unknown>) => {
-					registeredHandlers.set(channel, handler);
-				}
-			);
+			ipc.clear();
 
 			mockProcessManager = {
 				spawn: vi.fn(),

@@ -17,10 +17,6 @@ import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SshRemoteConfig } from '../../../shared/types';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() },
-}));
-
 vi.mock('../../../main/utils/sentry', () => ({
 	captureException: vi.fn(),
 }));

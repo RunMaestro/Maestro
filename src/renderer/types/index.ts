@@ -1,3 +1,9 @@
+import type { IpcProcessConfig as ProcessConfig } from '../../shared/processConfigTypes';
+export type { ProcessConfig };
+export type {
+	LeaderboardRankingInfo,
+	LeaderboardSubmitResponse,
+} from '../../shared/ipcContractTypes';
 import type {
 	ProviderMigrationState,
 	HistoryTranslationMapping,
@@ -1946,57 +1952,7 @@ export interface Session {
 
 // AgentConfigOption, AgentCapabilities, and AgentConfig are re-exported from shared/types above
 
-// Process spawning configuration
-export interface ProcessConfig {
-	/** Submitted native transcript row; a missing boundary disables full-turn observation. */
-	transcriptBoundaryId?: string;
-	sessionId: string;
-	pianolaDispatchId?: string;
-	/** Owning desktop queue consumer only; host releases and claims within this spawn request. */
-	pianolaQueueItemId?: string;
-	toolType: string;
-	cwd: string;
-	command: string;
-	args: string[];
-	prompt?: string; // For batch mode agents like Claude (passed as CLI argument)
-	shell?: string; // Shell to use for terminal sessions (e.g., 'zsh', 'bash', 'fish')
-	images?: string[]; // Base64 data URLs for images
-	// Agent-specific spawn options (used to build args via agent config)
-	agentSessionId?: string; // For session resume (uses agent's resumeArgs builder)
-	readOnlyMode?: boolean; // For read-only/plan mode (uses agent's readOnlyArgs)
-	modelId?: string; // For model selection (uses agent's modelArgs builder)
-	yoloMode?: boolean; // For YOLO/full-access mode (uses agent's yoloModeArgs)
-	permissionMode?: 'full' | 'standard' | 'readonly'; // Preferred over readOnlyMode + yoloMode
-	// Per-session overrides (take precedence over agent-level config)
-	sessionCustomPath?: string;
-	sessionCustomArgs?: string;
-	sessionCustomEnvVars?: Record<string, string>;
-	sessionCustomModel?: string;
-	sessionCustomEffort?: string;
-	sessionCustomContextWindow?: number;
-	// Session's Additional Directories. Providers that declare
-	// `supportsAdditionalDirectories` turn these into native grant flags
-	// (e.g. --add-dir); every agent also gets them via the system prompt.
-	sessionAdditionalDirectories?: AdditionalDirectory[];
-	// Per-session SSH remote config (takes precedence over agent-level SSH config)
-	sessionSshRemoteConfig?: {
-		enabled: boolean;
-		remoteId: string | null;
-		workingDirOverride?: string;
-		syncHistory?: boolean;
-	};
-	// System prompt delivery (separate from user message for token efficiency)
-	appendSystemPrompt?: string; // System prompt to pass via --append-system-prompt or embed in prompt
-	// NOTE: prompt delivery (argv vs stdin) is decided by the main process in
-	// handleProcessSpawn - it depends on the HOST platform and the agent's CLI,
-	// neither of which a renderer (possibly a browser on another OS) can know.
-	/** Who asked for this turn: a human ('user') or Auto Run ('auto'). Stamped into
-	 *  the spawned process env as MAESTRO_QUERY_SOURCE. Cue runs never come through
-	 *  this IPC path - they spawn in the main process and mark themselves 'cue'. */
-	querySource?: 'user' | 'auto';
-	/** Codex transport fallback when the session has not yet flushed to disk. */
-	codexTransport?: CodexTransport;
-}
+// ProcessConfig is re-exported from shared/processConfigTypes above
 
 // DirectoryEntry and ShellInfo re-exported from shared/types above
 
@@ -2087,13 +2043,7 @@ export interface LeaderboardRegistration {
 	keyboardMasteryPercentage?: number; // 0-100
 }
 
-// Ranking info for a single leaderboard category
-export interface LeaderboardRankingInfo {
-	rank: number; // User's position (1 = first place)
-	total: number; // Total entries on leaderboard
-	previousRank: number | null; // Previous position (null if new entry)
-	improved: boolean; // Did they move up?
-}
+// LeaderboardRankingInfo is re-exported from shared/ipcContractTypes above
 
 // Keyboard Mastery gamification types
 export type KeyboardMasteryLevel = 'beginner' | 'student' | 'performer' | 'virtuoso' | 'maestro';
@@ -2105,18 +2055,7 @@ export interface KeyboardMasteryStats {
 	lastAcknowledgedLevel: number; // Last level user dismissed celebration for
 }
 
-// Response from leaderboard submission API
-export interface LeaderboardSubmitResponse {
-	success: boolean;
-	message: string;
-	requiresConfirmation?: boolean;
-	confirmationUrl?: string;
-	error?: string;
-	ranking?: {
-		cumulative: LeaderboardRankingInfo;
-		longestRun: LeaderboardRankingInfo | null; // null if no longestRunMs submitted
-	};
-}
+// LeaderboardSubmitResponse is re-exported from shared/ipcContractTypes above
 
 // Encore Features - capabilities behind a single toggle. The four graduated
 // ones ship ON by default (see ENCORE_FEATURE_DEFAULTS in

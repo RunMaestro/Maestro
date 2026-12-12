@@ -11,7 +11,7 @@
  */
 
 import { ipcMain } from 'electron';
-import { withIpcErrorLogging } from '../../utils/ipcHandler';
+import { createHandlerOpts, requireDependency, withIpcErrorLogging } from '../../utils/ipcHandler';
 import { getComputerHistoryService } from '../../computer-history';
 import type { ComputerHistoryService } from '../../computer-history';
 import { getSettingsStore } from '../../stores';
@@ -43,15 +43,14 @@ export interface ComputerHistoryRangeRequest {
 	untilMs?: number;
 }
 
-function requireService(): ComputerHistoryService {
-	const service = getComputerHistoryService();
-	if (!service) throw new Error('Computer History is not available in this session');
-	return service;
-}
+const requireService = (): ComputerHistoryService =>
+	requireDependency(
+		getComputerHistoryService,
+		'Computer History',
+		'Computer History is not available in this session'
+	);
 
-function opts(operation: string) {
-	return { context: LOG_CONTEXT, operation };
-}
+const opts = createHandlerOpts(LOG_CONTEXT);
 
 /**
  * Writes that drive or reconfigure the recorder refuse while Computer History

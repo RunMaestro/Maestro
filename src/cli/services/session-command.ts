@@ -9,6 +9,7 @@ import { UnsupportedCommandError, withMaestroClient } from './maestro-client';
 import { MaestroNotRunningError } from './maestro-not-running';
 import { ExitCode, exitCodeForError, exitWith } from '../exit-codes';
 import { resolveAgentId, readActiveAgentId } from './storage';
+import { errorText } from '../../shared/serializeError';
 import type { DesktopTabEntry } from '../../shared/desktopTabs';
 import type { WindowCommandResult } from '../../shared/windowCommands';
 
@@ -60,6 +61,53 @@ export function failCommand(message: string, json?: boolean): never {
 		console.error(formatError(message));
 	}
 	return process.exit(1);
+}
+
+/** Print a plain `Error: <message>` (or `{ success: false, error }` in JSON) and exit 1. */
+export function failPlain(message: string, json?: boolean): never {
+	if (json) {
+		console.log(JSON.stringify({ success: false, error: message }));
+	} else {
+		console.error(`Error: ${message}`);
+	}
+	return process.exit(1);
+}
+
+export interface CodedErrorOptions {
+	/**
+	 * Emit JSON (`{ success: false, error, code, ...extra }`). Defaults to `true`
+	 * because most coded-error verbs are JSON-only; mixed-mode verbs pass
+	 * `Boolean(options.json)`.
+	 */
+	json?: boolean;
+	/** Pretty-print indent for JSON output. Defaults to `2`. */
+	indent?: number;
+	/** Extra top-level fields merged into the JSON payload (e.g. `{ peer }`). */
+	extra?: Record<string, unknown>;
+	/** Optional extra line written to stderr after the JSON payload. */
+	stderrNote?: string;
+	/** Exit code. Defaults to `ExitCode.GeneralError` (1). */
+	exitCode?: ExitCode | number;
+}
+
+/** Print a coded error (JSON `{ success: false, error, code, ...extra }` or plain stderr) and exit. */
+export function emitCodedError(
+	error: string,
+	code: string,
+	options: CodedErrorOptions = {}
+): never {
+	const json = options.json ?? true;
+	if (json) {
+		console.log(
+			JSON.stringify({ success: false, error, code, ...options.extra }, null, options.indent ?? 2)
+		);
+	} else {
+		console.error(`Error: ${error}`);
+	}
+	if (options.stderrNote) {
+		console.error(options.stderrNote);
+	}
+	return exitWith((options.exitCode ?? ExitCode.GeneralError) as ExitCode);
 }
 
 export interface NotRunningReportOptions {
@@ -130,7 +178,7 @@ export function diskFallbackPeer(error: unknown): DiskFallbackPeer | null {
  */
 export function failFromError(error: unknown, json?: boolean): never {
 	exitIfMaestroNotRunning(error, { json });
-	const message = error instanceof Error ? error.message : String(error);
+	const message = errorText(error);
 	if (json) console.log(JSON.stringify({ success: false, error: message }));
 	else console.error(`Error: ${message}`);
 	return exitWith(exitCodeForError(error));
@@ -169,7 +217,23 @@ export function resolveAgentOrFail(agentId: string, json?: boolean): string {
 	try {
 		return resolveAgentId(agentId);
 	} catch (error) {
-		return failCommand(error instanceof Error ? error.message : String(error), json);
+		return failCommand(errorText(error), json);
+	}
+}
+
+/**
+ * Resolve an optional `--agent` reference, or exit 1 with a plain error when
+ * given an unknown/ambiguous ID. Returns `undefined` when omitted.
+ */
+export function resolveOptionalAgentOrFail(
+	agent: string | undefined,
+	json?: boolean
+): string | undefined {
+	if (!agent) return undefined;
+	try {
+		return resolveAgentId(agent);
+	} catch (error) {
+		return failPlain(errorText(error), json);
 	}
 }
 
@@ -292,6 +356,63 @@ export async function resolveTabOwner(
 	return { agentId: entry.agentId, tabId: entry.tabId };
 }
 
+export interface DesktopCommandSpec<
+	T extends Pick<SimpleResult, 'success' | 'error'> = SimpleResult,
+> {
+	/** Outgoing bridge message payload (must include `type`). */
+	payload: Record<string, unknown>;
+	/** Expected reply frame `type`. */
+	responseType: string;
+	/** Optional reply timeout override (ms). */
+	timeoutMs?: number;
+	/** Whether the caller asked for `--json` output. */
+	json?: boolean;
+	/** Fallback error message when `result.success` is false without `result.error`. */
+	fallbackError?: string;
+	/**
+	 * Error output style for non-JSON mode: `'plain'` prints `Error: <msg>`
+	 * (via {@link failPlain}), `'formatted'` prints `formatError(msg)` (via
+	 * {@link failCommand}). Defaults to `'plain'`.
+	 */
+	errorStyle?: 'plain' | 'formatted';
+	/**
+	 * When `true` (default), a reply with `!result.success` exits 1 before
+	 * calling `onSuccess`. Set `false` for status-style verbs that handle
+	 * `result.success` themselves.
+	 */
+	checkSuccess?: boolean;
+	/** Handle a successful (or unchecked) reply. */
+	onSuccess?: (result: T) => void | Promise<void>;
+}
+
+/**
+ * Send one command to the desktop bridge, map `MaestroNotRunningError` to exit
+ * 3, fail on `!result.success` (unless `checkSuccess: false`), and invoke
+ * `onSuccess` when provided.
+ */
+export async function runDesktopCommand<
+	T extends Pick<SimpleResult, 'success' | 'error'> = SimpleResult,
+>(spec: DesktopCommandSpec<T>): Promise<T> {
+	const fail = spec.errorStyle === 'formatted' ? failCommand : failPlain;
+	let result: T;
+	try {
+		result = await sendSimpleCommand<T>(spec.payload, spec.responseType, spec.timeoutMs);
+	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: spec.json });
+		return fail(errorText(error), spec.json);
+	}
+	if (spec.checkSuccess !== false && !result.success) {
+		return fail(
+			result.error || errorFrameMessage(result) || spec.fallbackError || 'Command failed',
+			spec.json
+		);
+	}
+	if (spec.onSuccess) {
+		await spec.onSuccess(result);
+	}
+	return result;
+}
+
 /**
  * Common shape for an agent-scoped command: resolve the agent, send a single
  * message, report the result. `build` returns the message type, expected
@@ -314,6 +435,6 @@ export async function runAgentCommand(
 		reportResult(result, { json: options.json, successMessage, jsonExtra: { sessionId } });
 	} catch (error) {
 		exitIfMaestroNotRunning(error, options);
-		failCommand(error instanceof Error ? error.message : String(error), options.json);
+		failCommand(errorText(error), options.json);
 	}
 }

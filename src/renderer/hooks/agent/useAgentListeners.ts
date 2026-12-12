@@ -38,12 +38,18 @@ import { useAgentErrorListener } from './internal/useAgentErrorListener';
 import { useAgentExitListener } from './internal/useAgentExitListener';
 import { registerContextCompactionSpawner } from '../../services/contextCompaction';
 
+import { getPrompt, loadPromptIds } from '../../services/promptCache';
+
 export type { BatchedUpdater, UseAgentListenersDeps } from './internal/types';
 export { getErrorTitleForType } from './internal/helpers/errorTitles';
-export {
-	loadAgentListenersPrompts,
-	getAutorunSynopsisPrompt,
-} from './internal/helpers/autorunSynopsisPrompt';
+
+export async function loadAgentListenersPrompts(force = false): Promise<void> {
+	await loadPromptIds(['autorun-synopsis'], force);
+}
+
+export function getAutorunSynopsisPrompt(): string {
+	return getPrompt('autorun-synopsis');
+}
 
 // ============================================================================
 // Hook

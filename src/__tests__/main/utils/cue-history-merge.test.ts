@@ -9,9 +9,6 @@
 
 import { describe, it, expect, vi } from 'vitest';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
 vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import { dropCueRowsAlreadyInJsonl, mergeEntriesById } from '../../../main/utils/cue-history-merge';

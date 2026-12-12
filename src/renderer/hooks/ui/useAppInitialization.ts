@@ -69,6 +69,59 @@ export interface AppInitializationReturn {
 }
 
 // ============================================================================
+// Helpers
+// ============================================================================
+
+/**
+ * Load a bundled methodology command set once settings have hydrated and the
+ * bundle is enabled. On web-desktop, defer these 670KB+ prompt bundles off the
+ * critical boot path so the active thread renders first without competing on
+ * the shared WebSocket.
+ */
+function useDeferredSpecCommands<T>(
+	settingsLoaded: boolean,
+	enabled: boolean,
+	loader: () => Promise<T[]>,
+	onError: (error: unknown) => void
+): T[] {
+	const [commands, setCommands] = useState<T[]>([]);
+	const loaderRef = useRef(loader);
+	const onErrorRef = useRef(onError);
+	loaderRef.current = loader;
+	onErrorRef.current = onError;
+
+	useEffect(() => {
+		if (!settingsLoaded) return;
+		if (!enabled) {
+			setCommands([]);
+			return;
+		}
+		let cancelled = false;
+		const load = async () => {
+			try {
+				const loaded = await loaderRef.current();
+				if (!cancelled) setCommands(loaded);
+			} catch (error) {
+				onErrorRef.current(error);
+			}
+		};
+		if (isWebDesktop()) {
+			const timer = setTimeout(() => void load(), 12_000);
+			return () => {
+				cancelled = true;
+				clearTimeout(timer);
+			};
+		}
+		void load();
+		return () => {
+			cancelled = true;
+		};
+	}, [settingsLoaded, enabled]);
+
+	return commands;
+}
+
+// ============================================================================
 // Hook
 // ============================================================================
 
@@ -112,9 +165,6 @@ export function useAppInitialization(): AppInitializationReturn {
 	// --- Local state ---
 	const [ghCliAvailable, setGhCliAvailable] = useState(false);
 	const [sshRemoteConfigs, setSshRemoteConfigs] = useState<Array<{ id: string; name: string }>>([]);
-	const [speckitCommands, setSpeckitCommands] = useState<SpecKitCommand[]>([]);
-	const [openspecCommands, setOpenspecCommands] = useState<OpenSpecCommand[]>([]);
-	const [bmadCommands, setBmadCommands] = useState<BmadCommand[]>([]);
 
 	// --- Splash screen coordination ---
 	// Dismiss as soon as settings and sessions are hydrated and React paints the
@@ -426,99 +476,25 @@ export function useAppInitialization(): AppInitializationReturn {
 		return () => clearTimeout(timer);
 	}, [settingsLoaded, leaderboardAuthToken, isLifecycleOwner]);
 
-	// --- SpecKit commands loading ---
-	// Wait for settings so we know whether the user has disabled this bundle.
-	// On web-desktop, defer these 670KB+ prompt bundles off the critical boot path
-	// so the active thread renders first without competing on the shared WebSocket.
-	useEffect(() => {
-		if (!settingsLoaded) return;
-		if (!speckitEnabled) {
-			setSpeckitCommands([]);
-			return;
-		}
-		let cancelled = false;
-		const load = async () => {
-			try {
-				const commands = await getSpeckitCommands();
-				if (!cancelled) setSpeckitCommands(commands);
-			} catch (error) {
-				logger.error('[SpecKit] Failed to load commands:', undefined, error);
-			}
-		};
-		if (isWebDesktop()) {
-			const timer = setTimeout(() => void load(), 12_000);
-			return () => {
-				cancelled = true;
-				clearTimeout(timer);
-			};
-		}
-		void load();
-		return () => {
-			cancelled = true;
-		};
-	}, [settingsLoaded, speckitEnabled]);
-
-	// --- OpenSpec commands loading ---
-	useEffect(() => {
-		if (!settingsLoaded) return;
-		if (!openspecEnabled) {
-			setOpenspecCommands([]);
-			return;
-		}
-		let cancelled = false;
-		const load = async () => {
-			try {
-				const commands = await getOpenSpecCommands();
-				if (!cancelled) setOpenspecCommands(commands);
-			} catch (error) {
-				logger.error('[OpenSpec] Failed to load commands:', undefined, error);
-			}
-		};
-		if (isWebDesktop()) {
-			const timer = setTimeout(() => void load(), 12_000);
-			return () => {
-				cancelled = true;
-				clearTimeout(timer);
-			};
-		}
-		void load();
-		return () => {
-			cancelled = true;
-		};
-	}, [settingsLoaded, openspecEnabled]);
-
-	// --- BMAD commands loading ---
-	useEffect(() => {
-		if (!settingsLoaded) return;
-		if (!bmadEnabled) {
-			setBmadCommands([]);
-			return;
-		}
-		let cancelled = false;
-		const load = async () => {
-			try {
-				const commands = await getBmadCommands();
-				if (!cancelled) setBmadCommands(commands);
-			} catch (error) {
-				captureException(error, {
-					extra: {
-						context: 'useAppInitialization - BMAD load',
-					},
-				});
-			}
-		};
-		if (isWebDesktop()) {
-			const timer = setTimeout(() => void load(), 12_000);
-			return () => {
-				cancelled = true;
-				clearTimeout(timer);
-			};
-		}
-		void load();
-		return () => {
-			cancelled = true;
-		};
-	}, [settingsLoaded, bmadEnabled]);
+	// --- SpecKit / OpenSpec / BMAD commands loading ---
+	const speckitCommands = useDeferredSpecCommands(
+		settingsLoaded,
+		speckitEnabled,
+		getSpeckitCommands,
+		(error) => logger.error('[SpecKit] Failed to load commands:', undefined, error)
+	);
+	const openspecCommands = useDeferredSpecCommands(
+		settingsLoaded,
+		openspecEnabled,
+		getOpenSpecCommands,
+		(error) => logger.error('[OpenSpec] Failed to load commands:', undefined, error)
+	);
+	const bmadCommands = useDeferredSpecCommands(
+		settingsLoaded,
+		bmadEnabled,
+		getBmadCommands,
+		(error) => captureException(error, { extra: { context: 'useAppInitialization - BMAD load' } })
+	);
 
 	// --- SSH remote configs loading (deferred off critical cold-start path) ---
 	// Non-critical: SSH may not be configured. Failures are logged but not

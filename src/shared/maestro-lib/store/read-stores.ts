@@ -17,6 +17,7 @@
 
 import * as fs from 'fs';
 
+import { isRecord as isPlainObject } from '../../typeGuards';
 import type { MaestroPaths } from '../paths/resolve';
 import { parseStoreJson } from './corrupt-store';
 import type {
@@ -46,10 +47,6 @@ export type StoreReadResult<T> =
 
 /** Checks a parsed document's shape; returns why it is wrong, or null. */
 export type ShapeCheck = (value: Record<string, unknown>) => string | null;
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 /** A failed read, classified: no file, or a read that errored. */
 export function classifyReadError<T>(file: string, error: unknown): StoreReadResult<T> {

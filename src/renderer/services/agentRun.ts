@@ -1,23 +1,9 @@
-import type { AgentRun, AgentRunEvent, AgentRunStatus } from '../../shared/agent-run';
-import type { Campaign, CampaignStatus } from '../../shared/campaign';
+import type { AgentRun, AgentRunEvent } from '../../shared/agent-run';
+import type { Campaign } from '../../shared/campaign';
+import type { AgentRunListOptions, CampaignListOptions } from '../../shared/ipcContractTypes';
 import { createIpcMethod } from './ipcWrapper';
 
-export interface AgentRunListOptions {
-	status?: AgentRunStatus;
-	campaign?: string;
-	limit?: number;
-	// ISC-7.2: offset threads through the opaque pass-through (service -> preload
-	// -> IPC `...storeOptions` -> store `listAgentRuns`, which already accepts offset)
-	// without editing the hook/preload/IPC that the F3 live-push wave owns.
-	// TODO(F7): mirror `offset` on the preload/IPC AgentRunListOptions type annotations
-	// once F3 lands, so the boundary is typed end-to-end (functionally already works).
-	offset?: number;
-}
-
-export interface CampaignListOptions {
-	status?: CampaignStatus;
-	limit?: number;
-}
+export type { AgentRunListOptions, CampaignListOptions };
 
 function requireSuccess<T extends { success: boolean; error?: string }>(
 	response: T,

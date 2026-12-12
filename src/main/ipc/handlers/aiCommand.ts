@@ -18,11 +18,7 @@ import { ipcMain } from 'electron';
 import * as os from 'os';
 import type Store from 'electron-store';
 import { logger } from '../../utils/logger';
-import {
-	withIpcErrorLogging,
-	requireDependency,
-	CreateHandlerOptions,
-} from '../../utils/ipcHandler';
+import { withIpcErrorLogging, requireDependency, createHandlerOpts } from '../../utils/ipcHandler';
 import { getPrompt } from '../../prompt-manager';
 import { groomContext } from '../../utils/context-groomer';
 import { createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
@@ -42,15 +38,7 @@ import type { ClaudeTokenSourceFields } from '../../../shared/claudeTokenMode';
 
 const LOG_CONTEXT = '[AICommand]';
 
-const handlerOpts = (
-	operation: string,
-	extra?: Partial<CreateHandlerOptions>
-): Pick<CreateHandlerOptions, 'context' | 'operation' | 'logSuccess'> => ({
-	context: LOG_CONTEXT,
-	operation,
-	logSuccess: false,
-	...extra,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT, false);
 
 export interface AiCommandHandlerDependencies {
 	getProcessManager: () => ProcessManager | null;

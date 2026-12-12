@@ -4,9 +4,9 @@
  */
 
 import { Activity, Clock, GitFork, Users } from 'lucide-react';
-import type { ReactNode } from 'react';
 import type { Theme } from '../../types';
 import { formatElapsedTime, formatNumber } from '../../../shared/formatters';
+import { StatCard } from '../widgets/output/StatCard';
 
 /** GitHub-stars style: lower-case suffix (1k, 1.1k, 10.3k). */
 function formatCompactCount(n: number): string {
@@ -22,37 +22,6 @@ interface CueDashboardStatsProps {
 	agentCount: number;
 }
 
-interface StatCardProps {
-	label: string;
-	value: string;
-	icon: ReactNode;
-	theme: Theme;
-}
-
-function StatCard({ label, value, icon, theme }: StatCardProps) {
-	return (
-		<div
-			className="flex items-center gap-3 p-3 rounded-lg"
-			style={{ backgroundColor: theme.colors.bgActivity }}
-		>
-			<div className="p-2 rounded-lg" style={{ backgroundColor: `${theme.colors.accent}20` }}>
-				{icon}
-			</div>
-			<div className="min-w-0">
-				<div
-					className="text-lg font-semibold leading-tight"
-					style={{ color: theme.colors.textMain }}
-				>
-					{value}
-				</div>
-				<div className="text-xs" style={{ color: theme.colors.textDim }}>
-					{label}
-				</div>
-			</div>
-		</div>
-	);
-}
-
 export function CueDashboardStats({
 	theme,
 	pipelineCount,
@@ -65,26 +34,30 @@ export function CueDashboardStats({
 			<StatCard
 				theme={theme}
 				label="Pipelines"
-				value={formatCompactCount(pipelineCount)}
-				icon={<GitFork className="w-4 h-4" style={{ color: theme.colors.accent }} />}
+				value={pipelineCount}
+				displayValue={formatCompactCount(pipelineCount)}
+				icon={GitFork}
 			/>
 			<StatCard
 				theme={theme}
 				label="Total Executions"
-				value={formatCompactCount(executionCount)}
-				icon={<Activity className="w-4 h-4" style={{ color: theme.colors.accent }} />}
+				value={executionCount}
+				displayValue={formatCompactCount(executionCount)}
+				icon={Activity}
 			/>
 			<StatCard
 				theme={theme}
 				label="Average Runtime"
-				value={averageRuntimeMs === null ? '-' : formatElapsedTime(averageRuntimeMs)}
-				icon={<Clock className="w-4 h-4" style={{ color: theme.colors.accent }} />}
+				value={averageRuntimeMs ?? 0}
+				displayValue={averageRuntimeMs === null ? '-' : formatElapsedTime(averageRuntimeMs)}
+				icon={Clock}
 			/>
 			<StatCard
 				theme={theme}
 				label="Agents"
-				value={formatCompactCount(agentCount)}
-				icon={<Users className="w-4 h-4" style={{ color: theme.colors.accent }} />}
+				value={agentCount}
+				displayValue={formatCompactCount(agentCount)}
+				icon={Users}
 			/>
 		</div>
 	);

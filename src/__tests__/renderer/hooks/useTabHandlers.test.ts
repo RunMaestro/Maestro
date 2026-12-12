@@ -18,7 +18,9 @@ import type { Session, AITab, FilePreviewTab } from '../../../renderer/types';
 import type { BrowserTab } from '../../../shared/browserPage';
 import {
 	createMockAITab as createBaseMockAITab,
+	createMockBrowserTab as createBaseMockBrowserTab,
 	createMockFileTab as createBaseMockFileTab,
+	setupSessionWithTabs,
 } from '../../helpers/mockTab';
 import { AGENT_MODES, createMockSession, createModeSession } from '../../helpers/mockSession';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
@@ -68,48 +70,7 @@ function createMockFileTab(overrides: Partial<FilePreviewTab> = {}): FilePreview
 
 function createMockBrowserTab(overrides: Partial<BrowserTab> = {}): BrowserTab {
 	const id = overrides.id ?? `browser-${Math.random().toString(36).slice(2, 8)}`;
-	return {
-		id,
-		url: overrides.url ?? 'https://example.com/',
-		title: overrides.title ?? 'Example',
-		createdAt: Date.now(),
-		canGoBack: false,
-		canGoForward: false,
-		isLoading: false,
-		favicon: null,
-		...overrides,
-	};
-}
-
-function setupSessionWithTabs(
-	tabs: AITab[],
-	fileTabs: FilePreviewTab[] = [],
-	activeTabId?: string,
-	activeFileTabId?: string | null
-): string {
-	const sessionId = 'test-session';
-	const unifiedTabOrder = [
-		...tabs.map((t) => ({ type: 'ai' as const, id: t.id })),
-		...fileTabs.map((t) => ({ type: 'file' as const, id: t.id })),
-	];
-
-	const session = createMockSession({
-		id: sessionId,
-		aiTabs: tabs,
-		activeTabId: activeTabId ?? tabs[0]?.id ?? '',
-		filePreviewTabs: fileTabs,
-		activeFileTabId: activeFileTabId ?? null,
-		unifiedTabOrder,
-		closedTabHistory: [],
-		unifiedClosedTabHistory: [],
-	});
-
-	useSessionStore.setState({
-		sessions: [session],
-		activeSessionId: sessionId,
-	});
-
-	return sessionId;
+	return createBaseMockBrowserTab({ id, ...overrides });
 }
 
 function getSession(): Session {
@@ -165,13 +126,6 @@ describe('useTabHandlers', () => {
 			createdAt: new Date().toISOString(),
 			modifiedAt: new Date().toISOString(),
 		} as any);
-
-		// Ensure setSessionStarred exists (may not be in global setup)
-		if (!(window.maestro.agentSessions as any).setSessionStarred) {
-			(window.maestro.agentSessions as any).setSessionStarred = vi
-				.fn()
-				.mockResolvedValue(undefined);
-		}
 
 		// Live draft store is module-level; reset known test entries.
 		clearLiveDraft('tab-1');

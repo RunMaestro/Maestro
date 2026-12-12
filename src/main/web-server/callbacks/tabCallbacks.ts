@@ -6,7 +6,7 @@ import { logger } from '../../utils/logger';
 import { isWebContentsAvailable } from '../../utils/safe-send';
 import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
 import { normalizeRenameTabResult, type OpenFileTabOptions, type RenameTabResult } from '../types';
-import { requestFromRenderer } from './remoteRequest';
+import { createRendererBridge, requestFromRenderer } from './remoteRequest';
 import {
 	ACCOUNT_COMMAND_TIMEOUT_MS,
 	normalizeAccountCommandResult,
@@ -65,18 +65,12 @@ export function registerTabCallbacks(
 	const { getMainWindow, getWindowForSession } = deps;
 	const resolveSessionWindow = (sessionId: string) =>
 		getWindowForSession?.(sessionId) ?? getMainWindow();
+	const sessionBridge = (sessionId?: string) =>
+		createRendererBridge(() => (sessionId ? resolveSessionWindow(sessionId) : getMainWindow()));
 
-	// Renames for ONE tab run strictly one at a time. A rename is a round trip
-	// through the renderer that persists the name to the provider's session
-	// metadata and to every matching history entry before it answers, so two
-	// overlapping renames race: the request that started FIRST can finish LAST
-	// and leave the tab named after the older request in both the persisted
-	// metadata and the UI. Serializing makes the LATEST rename authoritative,
-	// and it also puts the results back on the wire in request order, so a
-	// client applying them as they arrive cannot regress to an older name.
-	// It lives here rather than in the renderer because this callback is the
-	// single path every remote rename takes (CLI, web client, any future
-	// caller). Different tabs still run concurrently: the key is per tab.
+	// Renames for ONE tab run strictly one at a time so overlapping renames
+	// cannot race and leave the tab named after an older request. Different tabs
+	// still run concurrently: the key is per tab.
 	const renameQueue = createKeyedWriteQueue();
 
 	// Tab operation callbacks
@@ -85,97 +79,54 @@ export function registerTabCallbacks(
 			`[Web→Desktop] Tab select callback invoked: session=${sessionId}, tab=${tabId}`,
 			'WebServer'
 		);
-		const targetWindow = resolveSessionWindow(sessionId);
-		if (!targetWindow) {
-			logger.warn('No owning window is available for selectTab', 'WebServer');
-			return false;
-		}
-
-		if (!isWebContentsAvailable(targetWindow)) {
-			logger.warn('webContents is not available for selectTab', 'WebServer');
-			return false;
-		}
-		targetWindow.webContents.send('remote:selectTab', sessionId, tabId);
-		return true;
+		return sessionBridge(sessionId).send('selectTab', 'remote:selectTab', sessionId, tabId);
 	});
 
-	server.setNewTabCallback(async (sessionId: string, background?: boolean, tabId?: string) => {
+	server.setNewTabCallback((sessionId: string, background?: boolean, tabId?: string) => {
 		logger.info(
 			`[Web→Desktop] New tab callback invoked: session=${sessionId}, background=${background === true}`,
 			'WebServer'
 		);
-		const targetWindow = resolveSessionWindow(sessionId);
-		if (!isWebContentsAvailable(targetWindow)) {
-			logger.warn('No owning window is available for newTab', 'WebServer');
-			return null;
-		}
-
-		// Use invoke for synchronous response with tab ID
-		return new Promise((resolve) => {
-			const responseChannel = `remote:newTab:response:${randomUUID()}`;
-			let resolved = false;
-
-			const handleResponse = (_event: Electron.IpcMainEvent, result: any) => {
-				if (resolved) return;
-				resolved = true;
-				clearTimeout(timeoutId);
-				resolve(result);
-			};
-
-			ipcMain.once(responseChannel, handleResponse);
-			targetWindow.webContents.send(
-				'remote:newTab',
-				sessionId,
-				responseChannel,
-				background === true,
-				...(tabId ? [tabId] : [])
-			);
-
-			// Timeout after 5 seconds - clean up the listener to prevent memory leak
-			const timeoutId = setTimeout(() => {
-				if (resolved) return;
-				resolved = true;
-				ipcMain.removeListener(responseChannel, handleResponse);
-				logger.warn(`newTab callback timed out for session ${sessionId}`, 'WebServer');
-				resolve(null);
-			}, 5000);
+		return sessionBridge(sessionId).request<{ tabId: string } | null>('newTab', 'remote:newTab', {
+			fallback: null,
+			parse: (r) => r as { tabId: string } | null,
+			timeoutMs: 5000,
+			timeoutLogDetail: `for session ${sessionId}`,
+			send: (win, responseChannel) =>
+				win.webContents.send(
+					'remote:newTab',
+					sessionId,
+					responseChannel,
+					background === true,
+					...(tabId ? [tabId] : [])
+				),
 		});
 	});
 
-	server.setCloseTabCallback(async (sessionId: string, tabId: string) => {
+	server.setCloseTabCallback((sessionId: string, tabId: string) => {
 		logger.info(
 			`[Web→Desktop] Close tab callback invoked: session=${sessionId}, tab=${tabId}`,
 			'WebServer'
 		);
-		const targetWindow = resolveSessionWindow(sessionId);
-		if (!targetWindow) {
-			logger.warn('No owning window is available for closeTab', 'WebServer');
-			return false;
-		}
-
-		if (!isWebContentsAvailable(targetWindow)) {
-			logger.warn('webContents is not available for closeTab', 'WebServer');
-			return false;
-		}
-		return requestFromRenderer(targetWindow, 'remote:closeTab', {
+		return sessionBridge(sessionId).request<boolean>('closeTab', 'remote:closeTab', {
 			args: [sessionId, tabId],
 			fallback: false,
 			parse: (raw) => raw === true,
+			timeoutMs: 3000,
 		});
 	});
 
-	server.setReopenTabCallback(async (sessionId: string, tabId: string) => {
-		const targetWindow = resolveSessionWindow(sessionId);
-		if (!isWebContentsAvailable(targetWindow)) return null;
-		return requestFromRenderer<{ tabId: string } | null>(targetWindow, 'remote:reopenTab', {
+	server.setReopenTabCallback((sessionId: string, tabId: string) =>
+		sessionBridge(sessionId).request<{ tabId: string } | null>('reopenTab', 'remote:reopenTab', {
 			args: [sessionId, tabId],
 			fallback: null,
 			parse: (raw) =>
 				raw && typeof raw === 'object' && 'tabId' in raw && typeof raw.tabId === 'string'
 					? { tabId: raw.tabId }
 					: null,
-		});
-	});
+			timeoutMs: 3000,
+		})
+	);
 
 	server.setRenameTabCallback(async (sessionId: string, tabId: string, newName: string) => {
 		logger.info(
@@ -281,88 +232,64 @@ export function registerTabCallbacks(
 		});
 	});
 
-	server.setStarTabCallback(async (sessionId: string, tabId: string, starred: boolean) => {
-		const targetWindow = resolveSessionWindow(sessionId);
-		if (!targetWindow) {
-			logger.warn('No owning window is available for starTab', 'WebServer');
-			return false;
-		}
+	server.setStarTabCallback(async (sessionId: string, tabId: string, starred: boolean) =>
+		sessionBridge(sessionId).send('starTab', 'remote:starTab', sessionId, tabId, starred)
+	);
 
-		if (!isWebContentsAvailable(targetWindow)) {
-			logger.warn('webContents is not available for starTab', 'WebServer');
-			return false;
-		}
-		targetWindow.webContents.send('remote:starTab', sessionId, tabId, starred);
-		return true;
-	});
+	server.setAccountCommandCallback((request: AccountCommandRequest) =>
+		// A switch copies every open conversation's transcript before it commits,
+		// so the window covers the copies.
+		sessionBridge(request.sessionId).request<AccountCommandResult>(
+			'accountCommand',
+			'remote:accountCommand',
+			{
+				args: [request],
+				fallback: {
+					success: false,
+					error:
+						'Maestro did not answer the account request in time. The switch may still finish; check `account list`.',
+				},
+				unavailableFallback: { success: false, error: 'Maestro window is not available' },
+				parse: normalizeAccountCommandResult,
+				timeoutMs: ACCOUNT_COMMAND_TIMEOUT_MS,
+			}
+		)
+	);
 
-	server.setAccountCommandCallback(async (request: AccountCommandRequest) => {
-		const targetWindow = resolveSessionWindow(request.sessionId);
-		if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
-			logger.warn('No window is available for accountCommand', 'WebServer');
-			return { success: false, error: 'Maestro window is not available' };
-		}
-		// A switch copies every open conversation's transcript before it commits, so
-		// the renderer can take well past the default reply window. A reply that
-		// arrives after the window closes would report failure for a switch that
-		// still completes, so the window covers the copies.
-		return requestFromRenderer<AccountCommandResult>(targetWindow, 'remote:accountCommand', {
-			fallback: {
-				success: false,
-				error:
-					'Maestro did not answer the account request in time. The switch may still finish; check `account list`.',
-			},
-			parse: normalizeAccountCommandResult,
-			timeoutMs: ACCOUNT_COMMAND_TIMEOUT_MS,
-			args: [request],
-		});
-	});
+	// Snooze verbs: `list` and `history` are app-wide reads (main window);
+	// agent-scoped verbs route to the owning window.
+	server.setSnoozeCommandCallback((request: SnoozeCommandRequest) =>
+		sessionBridge(request.sessionId).request<SnoozeCommandResult>(
+			'snoozeCommand',
+			'remote:snoozeCommand',
+			{
+				args: [request],
+				fallback: { success: false, error: 'Maestro did not answer the snooze request' },
+				unavailableFallback: { success: false, error: 'Maestro window is not available' },
+				parse: normalizeSnoozeCommandResult,
+				timeoutMs: 3000,
+			}
+		)
+	);
 
-	// Snooze verbs are a ROUND TRIP, not a fire-and-forget send: the CLI's caller
-	// is waiting to be told what was parked, what came back, or what is on the
-	// list. The window is resolved from the request's own agent so a snooze
-	// driven at an agent living in a second window is applied by that window,
-	// which is the one holding its tabs.
-	server.setSnoozeCommandCallback(async (request: SnoozeCommandRequest) => {
-		// `list` and `history` are app-wide reads with no agent of their own.
-		const targetWindow = request.sessionId
-			? resolveSessionWindow(request.sessionId)
-			: getMainWindow();
-		if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
-			logger.warn('No window is available for snoozeCommand', 'WebServer');
-			return { success: false, error: 'Maestro window is not available' };
-		}
-		return requestFromRenderer<SnoozeCommandResult>(targetWindow, 'remote:snoozeCommand', {
-			// A miss RESOLVES rather than rejecting: the caller is a CLI process
-			// reporting to a human, and a thrown error there reads as a broken
-			// command rather than as the renderer never answering.
-			fallback: { success: false, error: 'Maestro did not answer the snooze request' },
-			parse: normalizeSnoozeCommandResult,
-			args: [request],
-		});
-	});
+	// Cmd+Shift+T from the CLI. Reopen gets a longer deadline than a plain read.
+	server.setClosedTabCommandCallback((request: ClosedTabCommandRequest) =>
+		sessionBridge(request.sessionId).request<ClosedTabCommandResult>(
+			'closedTabCommand',
+			'remote:closedTabCommand',
+			{
+				args: [request],
+				fallback: { success: false, error: 'Maestro did not answer the closed-tab request' },
+				unavailableFallback: { success: false, error: 'Maestro window is not available' },
+				parse: normalizeClosedTabCommandResult,
+				timeoutMs: request.action === 'reopen' ? CLOSED_TAB_REOPEN_REPLY_MS : 3000,
+			}
+		)
+	);
 
-	// Cmd+Shift+T from the CLI. Answered by the agent's owning window, which
-	// holds the live stack. A reopen waits for the tab's content and a tracked
-	// flush before it answers (both bounded renderer-side so the reply fits the
-	// CLI's 10 s request budget), hence the longer deadline than a plain read.
-	server.setClosedTabCommandCallback(async (request: ClosedTabCommandRequest) => {
-		const targetWindow = resolveSessionWindow(request.sessionId);
-		if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
-			logger.warn('No owning window is available for closedTabCommand', 'WebServer');
-			return { success: false, error: 'Maestro window is not available' };
-		}
-		return requestFromRenderer<ClosedTabCommandResult>(targetWindow, 'remote:closedTabCommand', {
-			fallback: { success: false, error: 'Maestro did not answer the closed-tab request' },
-			parse: normalizeClosedTabCommandResult,
-			timeoutMs: request.action === 'reopen' ? CLOSED_TAB_REOPEN_REPLY_MS : undefined,
-			args: [request],
-		});
-	});
-
-	// `maestro-cli recall`. The corpus is the renderer's. A search spans every
-	// agent and names none, so the main window answers it; an open is answered
-	// by the window that owns the agent, which is the one that can show it.
+	// `maestro-cli recall`. Search spans every agent (main window); open goes to
+	// the agent's owning window. Uses `requestFromRenderer` directly so existing
+	// unit tests mocking `requestFromRenderer` keep observing the exact contract.
 	server.setRecallCommandCallback(async (request: RecallCommandRequest) => {
 		const targetWindow =
 			request.action === 'open' ? resolveSessionWindow(request.agentId) : getMainWindow();
@@ -378,112 +305,47 @@ export function registerTabCallbacks(
 		});
 	});
 
-	// `maestro-cli tab pins`. Answered by the agent's owning window: the pins
-	// live on its tab, and the pin button and panel change them there too.
-	server.setMessagePinCommandCallback(async (request: MessagePinCommandRequest) => {
-		const targetWindow = resolveSessionWindow(request.sessionId);
-		if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
-			logger.warn('No owning window is available for messagePinCommand', 'WebServer');
-			return { success: false, error: 'Maestro window is not available' };
-		}
-		return requestFromRenderer<MessagePinCommandResult>(targetWindow, 'remote:messagePinCommand', {
-			fallback: { success: false, error: 'Maestro did not answer the pin request' },
-			parse: normalizeMessagePinCommandResult,
-			args: [request],
-		});
-	});
+	// `maestro-cli tab pins`. Answered by the agent's owning window.
+	server.setMessagePinCommandCallback((request: MessagePinCommandRequest) =>
+		sessionBridge(request.sessionId).request<MessagePinCommandResult>(
+			'messagePinCommand',
+			'remote:messagePinCommand',
+			{
+				args: [request],
+				fallback: { success: false, error: 'Maestro did not answer the pin request' },
+				unavailableFallback: { success: false, error: 'Maestro window is not available' },
+				parse: normalizeMessagePinCommandResult,
+				timeoutMs: 3000,
+			}
+		)
+	);
 
-	server.setReorderTabCallback(async (sessionId: string, fromIndex: number, toIndex: number) => {
-		const targetWindow = resolveSessionWindow(sessionId);
-		if (!targetWindow) {
-			logger.warn('No owning window is available for reorderTab', 'WebServer');
-			return false;
-		}
+	server.setReorderTabCallback(async (sessionId: string, fromIndex: number, toIndex: number) =>
+		sessionBridge(sessionId).send('reorderTab', 'remote:reorderTab', sessionId, fromIndex, toIndex)
+	);
 
-		if (!isWebContentsAvailable(targetWindow)) {
-			logger.warn('webContents is not available for reorderTab', 'WebServer');
-			return false;
-		}
-		targetWindow.webContents.send('remote:reorderTab', sessionId, fromIndex, toIndex);
-		return true;
-	});
-
-	server.setToggleBookmarkCallback(async (sessionId: string) => {
-		const targetWindow = resolveSessionWindow(sessionId);
-		if (!targetWindow) {
-			logger.warn('No owning window is available for toggleBookmark', 'WebServer');
-			return false;
-		}
-
-		if (!isWebContentsAvailable(targetWindow)) {
-			logger.warn('webContents is not available for toggleBookmark', 'WebServer');
-			return false;
-		}
-		targetWindow.webContents.send('remote:toggleBookmark', sessionId);
-		return true;
-	});
+	server.setToggleBookmarkCallback(async (sessionId: string) =>
+		sessionBridge(sessionId).send('toggleBookmark', 'remote:toggleBookmark', sessionId)
+	);
 
 	server.setOpenFileTabCallback(
-		async (sessionId: string, filePath: string, options: OpenFileTabOptions) => {
-			const targetWindow = resolveSessionWindow(sessionId);
-			if (!targetWindow) {
-				logger.warn('No owning window is available for openFileTab', 'WebServer');
-				return false;
-			}
-
-			if (!isWebContentsAvailable(targetWindow)) {
-				logger.warn('webContents is not available for openFileTab', 'WebServer');
-				return false;
-			}
-			targetWindow.webContents.send('remote:openFileTab', sessionId, filePath, {
+		async (sessionId: string, filePath: string, options: OpenFileTabOptions) =>
+			sessionBridge(sessionId).send('openFileTab', 'remote:openFileTab', sessionId, filePath, {
 				background: options.background,
 				switchToAgent: options.switchToAgent,
 				mediaMode: options.mediaMode,
-			});
-			return true;
-		}
+			})
 	);
 
-	server.setOpenDocumentGraphCallback(async (params) => {
-		const targetWindow = resolveSessionWindow(params.sessionId);
-		if (!targetWindow) {
-			logger.warn('No owning window is available for openDocumentGraph', 'WebServer');
-			return false;
-		}
-		if (!isWebContentsAvailable(targetWindow)) {
-			logger.warn('webContents is not available for openDocumentGraph', 'WebServer');
-			return false;
-		}
-		targetWindow.webContents.send('remote:openDocumentGraph', params);
-		return true;
-	});
+	server.setOpenDocumentGraphCallback(async (params) =>
+		sessionBridge(params.sessionId).send('openDocumentGraph', 'remote:openDocumentGraph', params)
+	);
 
-	server.setRefreshFileTreeCallback(async (sessionId: string) => {
-		const targetWindow = resolveSessionWindow(sessionId);
-		if (!targetWindow) {
-			logger.warn('No owning window is available for refreshFileTree', 'WebServer');
-			return false;
-		}
+	server.setRefreshFileTreeCallback(async (sessionId: string) =>
+		sessionBridge(sessionId).send('refreshFileTree', 'remote:refreshFileTree', sessionId)
+	);
 
-		if (!isWebContentsAvailable(targetWindow)) {
-			logger.warn('webContents is not available for refreshFileTree', 'WebServer');
-			return false;
-		}
-		targetWindow.webContents.send('remote:refreshFileTree', sessionId);
-		return true;
-	});
-
-	server.setOpenModalCallback(async (params) => {
-		const mainWindow = getMainWindow();
-		if (!mainWindow) {
-			logger.warn('mainWindow is null for openModal', 'WebServer');
-			return false;
-		}
-		if (!isWebContentsAvailable(mainWindow)) {
-			logger.warn('webContents is not available for openModal', 'WebServer');
-			return false;
-		}
-		mainWindow.webContents.send('remote:openModal', params);
-		return true;
-	});
+	server.setOpenModalCallback(async (params) =>
+		sessionBridge().send('openModal', 'remote:openModal', params)
+	);
 }

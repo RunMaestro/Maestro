@@ -39,7 +39,7 @@ import {
 	readRemoteEntriesLocal,
 	hasLocalSharedHistory,
 } from '../../shared-history-manager';
-import { withIpcErrorLogging, CreateHandlerOptions } from '../../utils/ipcHandler';
+import { withIpcErrorLogging, createHandlerOpts } from '../../utils/ipcHandler';
 import type { SafeSendFn } from '../../utils/safe-send';
 import { captureException } from '../../utils/sentry';
 import {
@@ -256,10 +256,7 @@ function readCueGraphBuckets(
 }
 
 // Helper to create handler options with consistent context
-const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context: LOG_CONTEXT,
-	operation,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 /**
  * Register all History-related IPC handlers.

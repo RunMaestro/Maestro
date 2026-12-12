@@ -40,10 +40,6 @@ vi.mock('fs', () => ({
 	watch: (...args: unknown[]) => mockWatch(...args),
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { error: vi.fn(), info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
-}));
-
 describe('app-lifecycle/settings-watcher', () => {
 	let send: ReturnType<typeof vi.fn>;
 	// rc broadcasts the reload to EVERY open window rather than just the main

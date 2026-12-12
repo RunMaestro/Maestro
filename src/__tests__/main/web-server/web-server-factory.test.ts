@@ -1537,10 +1537,8 @@ describe('web-server/web-server-factory', () => {
 			if (!call) throw new Error('no remote:enqueueCommand send was issued');
 			// Send args: (channel, sessionId, command, responseChannel, ...)
 			const responseChannel = call[3] as string;
-			const listener = vi
-				.mocked(ipcMain.once)
-				.mock.calls.find((c) => c[0] === responseChannel)?.[1];
-			listener?.({} as never, result);
+			const listener = vi.mocked(ipcMain.on).mock.calls.find((c) => c[0] === responseChannel)?.[1];
+			listener?.({ sender: mockWebContents } as never, result);
 		};
 
 		const invokeEnqueue = (server: ReturnType<ReturnType<typeof createWebServerFactory>>) => {
@@ -2642,9 +2640,9 @@ describe('web-server/web-server-factory', () => {
 			);
 			expect(request).toEqual(['remote:steerQueueItem', 'session-1', 'item-1', expect.any(String)]);
 			const responseListener = vi
-				.mocked(ipcMain.once)
+				.mocked(ipcMain.on)
 				.mock.calls.find((call) => call[0] === request?.[3])?.[1];
-			responseListener?.({} as never, {
+			responseListener?.({ sender: mockWebContents } as never, {
 				success: true,
 				result: { outcome: 'delivered', verdict: 'delivered' },
 			});
@@ -2664,9 +2662,12 @@ describe('web-server/web-server-factory', () => {
 				(call) => call[0] === 'remote:steerQueueItem'
 			);
 			const responseListener = vi
-				.mocked(ipcMain.once)
+				.mocked(ipcMain.on)
 				.mock.calls.find((call) => call[0] === request?.[3])?.[1];
-			responseListener?.({} as never, { success: true, result: { outcome: 'exploded' } });
+			responseListener?.({ sender: mockWebContents } as never, {
+				success: true,
+				result: { outcome: 'exploded' },
+			});
 
 			await expect(resultPromise).resolves.toMatchObject({ success: false });
 		});
@@ -2934,9 +2935,9 @@ describe('web-server/web-server-factory', () => {
 				(call) => call[0] === 'remote:createSession'
 			);
 			const respond = vi
-				.mocked(ipcMain.once)
+				.mocked(ipcMain.on)
 				.mock.calls.find((call) => call[0] === request?.[6])?.[1];
-			respond?.({} as never, { sessionId: request?.[5].newAgentId });
+			respond?.({ sender: mockWebContents } as never, { sessionId: request?.[5].newAgentId });
 
 			await expect(result).resolves.toEqual({ sessionId: request?.[5].newAgentId });
 		});
@@ -3046,14 +3047,14 @@ describe('web-server/web-server-factory', () => {
 						(call) => call[0] === 'remote:updateSessionConfig'
 					);
 					const responseListener = vi
-						.mocked(ipcMain.once)
+						.mocked(ipcMain.on)
 						.mock.calls.find((call) => call[0] === request?.[3])?.[1];
 					const report = {
 						success: true,
 						plan: { id: 'migration' },
 						result: { state: 'committed', mappings: [{ tabId: 'preserved-tab' }] },
 					};
-					responseListener?.({} as never, report);
+					responseListener?.({ sender: mockWebContents } as never, report);
 					await expect(resultPromise).resolves.toMatchObject(report);
 				} finally {
 					vi.clearAllTimers();
@@ -3491,9 +3492,9 @@ describe('web-server/web-server-factory', () => {
 			expect(request).toEqual(['remote:setSetting', 'fontSize', 16, expect.any(String)]);
 			const responseChannel = request?.[3] as string;
 			const responseListener = vi
-				.mocked(ipcMain.once)
+				.mocked(ipcMain.on)
 				.mock.calls.find((call) => call[0] === responseChannel)?.[1];
-			responseListener?.({} as never, true);
+			responseListener?.({ sender: mockWebContents } as never, true);
 
 			await expect(resultPromise).resolves.toBe(true);
 			expect(server.broadcastSettingsChanged).toHaveBeenCalledWith(
@@ -3512,9 +3513,9 @@ describe('web-server/web-server-factory', () => {
 			);
 			const responseChannel = request?.[3] as string;
 			const responseListener = vi
-				.mocked(ipcMain.once)
+				.mocked(ipcMain.on)
 				.mock.calls.find((call) => call[0] === responseChannel)?.[1];
-			responseListener?.({} as never, false);
+			responseListener?.({ sender: mockWebContents } as never, false);
 
 			await expect(resultPromise).resolves.toBe(false);
 			expect(server.broadcastSettingsChanged).not.toHaveBeenCalled();
@@ -3647,9 +3648,9 @@ describe('web-server/web-server-factory', () => {
 				.mocked(secondaryWebContents.send)
 				.mock.calls.find((call) => call[0] === 'remote:newTab')?.[2] as string;
 			const responseListener = vi
-				.mocked(ipcMain.once)
+				.mocked(ipcMain.on)
 				.mock.calls.find((call) => call[0] === responseChannel)?.[1];
-			responseListener?.({} as never, { tabId: 'new-tab' });
+			responseListener?.({ sender: secondaryWebContents } as never, { tabId: 'new-tab' });
 
 			await expect(resultPromise).resolves.toEqual({ tabId: 'new-tab' });
 

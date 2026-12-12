@@ -58,7 +58,7 @@ describe('WorktreeConfigModal', () => {
 		});
 
 		// Move focus inside the modal so it would be stranded on document.body on close
-		const closeButton = screen.getByRole('button', { name: 'Close' });
+		const closeButton = screen.getByRole('button', { name: 'Close modal' });
 		closeButton.focus();
 		expect(document.activeElement).toBe(closeButton);
 

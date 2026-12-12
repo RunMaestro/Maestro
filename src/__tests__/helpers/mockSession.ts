@@ -1,4 +1,5 @@
 import type { Session } from '../../renderer/types';
+import type { SessionInfo } from '../../shared/types';
 
 /**
  * Shared test factory for the `Session` interface.
@@ -84,4 +85,18 @@ export function agentModeFields(mode: AgentMode): Partial<Session> {
 		sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
 		...(mode === 'hosted' ? { liftedTo: { peer: 'box', agentId: 'h1', at: 1 } } : {}),
 	} as Partial<Session>;
+}
+
+/**
+ * Shared test factory for the simplified `SessionInfo` interface (CLI / Cue / main-process).
+ */
+export function createMockSessionInfo(overrides: Partial<SessionInfo> = {}): SessionInfo {
+	return {
+		id: 'session-1',
+		name: 'Test Session',
+		toolType: 'claude-code',
+		cwd: '/test/project',
+		projectRoot: '/test/project',
+		...overrides,
+	};
 }

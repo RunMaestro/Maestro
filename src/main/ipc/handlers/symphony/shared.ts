@@ -5,7 +5,7 @@ import path from 'path';
 import { logger } from '../../../utils/logger';
 import { SafeSendFn } from '../../../utils/safe-send';
 import type { SessionsData, MaestroSettings } from '../../../stores/types';
-import { CreateHandlerOptions } from '../../../utils/ipcHandler';
+import { createHandlerOpts } from '../../../utils/ipcHandler';
 import { execFileNoThrow } from '../../../utils/execFile';
 import { getExpandedEnv } from '../../../agents/path-prober';
 import { resolveGhPath } from '../../../utils/cliDetection';
@@ -49,10 +49,7 @@ function requireSymphony(): void {
 	if (!isSymphonyEnabled()) throw new Error('SymphonyDisabled');
 }
 
-export const handlerOpts = (operation: string, logSuccess = true): CreateHandlerOptions => ({
-	context: LOG_CONTEXT,
-	operation,
-	logSuccess,
+export const handlerOpts = createHandlerOpts(LOG_CONTEXT, true, {
 	precondition: requireSymphony,
 });
 

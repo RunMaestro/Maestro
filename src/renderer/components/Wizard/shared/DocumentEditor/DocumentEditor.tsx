@@ -46,7 +46,8 @@ export function DocumentEditor({
 		textareaRef,
 	});
 
-	const { proseStyles, markdownComponents } = useMarkdownPreview({
+	const { proseStyles, markdownComponents, dataview } = useMarkdownPreview({
+		content,
 		folderPath,
 		proseClassPrefix,
 		theme,
@@ -87,6 +88,7 @@ export function DocumentEditor({
 				onPaste={handlePaste}
 				markdownComponents={markdownComponents}
 				proseStyles={proseStyles}
+				dataview={dataview}
 				proseClassPrefix={proseClassPrefix}
 				theme={theme}
 				isLocked={isLocked}

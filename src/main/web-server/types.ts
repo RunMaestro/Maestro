@@ -78,6 +78,7 @@ import type {
 	MovementDesignerInspection,
 } from '../../shared/concerto-html';
 import type { MediaOpenMode } from '../../shared/mediaTypes';
+import type { SynopsisResult } from '../../shared/directorNotesTypes';
 import type { DebugPackageDependencies } from '../debug-package';
 
 // Re-export Theme for convenience
@@ -1863,17 +1864,7 @@ export type GetAchievementsCallback = () => Promise<AchievementData[]>;
 // Director's Notes Callback Types
 // =============================================================================
 
-export interface DirectorNotesSynopsisResult {
-	success: boolean;
-	synopsis: string;
-	generatedAt?: number;
-	stats?: {
-		agentCount: number;
-		entryCount: number;
-		durationMs: number;
-	};
-	error?: string;
-}
+export type DirectorNotesSynopsisResult = SynopsisResult;
 
 export type GenerateDirectorNotesSynopsisCallback = (
 	lookbackDays: number,

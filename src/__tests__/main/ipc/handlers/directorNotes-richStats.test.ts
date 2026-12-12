@@ -17,18 +17,16 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerDirectorNotesHandlers } from '../../../../main/ipc/handlers/director-notes';
 import * as historyManagerModule from '../../../../main/history-manager';
 import type { HistoryManager } from '../../../../main/history-manager';
 import type { HistoryEntry } from '../../../../shared/types';
 
 // Mock electron's ipcMain so handler registration is captured, not wired to IPC.
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock the history-manager module - the sole data source for the stats engine.
 vi.mock('../../../../main/history-manager', () => ({
@@ -67,7 +65,8 @@ vi.mock('../../../../main/prompt-manager', () => ({
 }));
 
 describe('director-notes:getRichOverviewStats', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	// History-manager mock: each method is a bare Mock so test bodies can
 	// override return values without re-deriving the (async) real signatures.
 	let mockHistoryManager: {
@@ -113,11 +112,7 @@ describe('director-notes:getRichOverviewStats', () => {
 			get: vi.fn().mockReturnValue([]),
 		});
 
-		// Capture every registered handler keyed by channel.
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		registerDirectorNotesHandlers({
 			getProcessManager: () => null,

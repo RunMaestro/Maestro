@@ -1,9 +1,5 @@
-import { randomUUID } from 'crypto';
-import { ipcMain } from 'electron';
 import type { WebServer } from '../WebServer';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
-import { logger } from '../../utils/logger';
-import { isWebContentsAvailable } from '../../utils/safe-send';
 import type {
 	TerminalTabInfo,
 	ReadTerminalTabResult,
@@ -16,7 +12,7 @@ import type { MentionRouting } from '../../../shared/crossAgentContext';
 import { coworkingRegistry, type CoworkingRegistry } from '../../coworking/coworking-registry';
 import { runHostBrowserOp } from '../../coworking/coworking-tools';
 import { requestNewAITabWithPrompt } from '../../utils/new-ai-tab-request';
-import { requestFromRenderer } from './remoteRequest';
+import { createRendererBridge } from './remoteRequest';
 import {
 	readBrowserPickTarget,
 	type BrowserOp,
@@ -162,125 +158,72 @@ export async function browserViewport(
 	return { success: true, tabId, ...(browserId ? { browserId } : {}), preset, previous };
 }
 
+/** Renderer acks with `{ success, tabId? }`; older bare booleans stay supported. */
+function parseOpenTabReply(result: unknown): { success: boolean; tabId?: string } {
+	if (typeof result === 'object' && result !== null) {
+		const r = result as { success?: unknown; tabId?: unknown };
+		return {
+			success: r.success === true,
+			tabId: typeof r.tabId === 'string' ? r.tabId : undefined,
+		};
+	}
+	return { success: result === true };
+}
+
 export function registerBrowserTabCallbacks(
 	server: WebServer,
 	deps: Pick<WebServerFactoryDependencies, 'getMainWindow' | 'getWindowForSession'>
 ): void {
 	const { getMainWindow, getWindowForSession } = deps;
+	const mainBridge = createRendererBridge(getMainWindow);
 
 	server.setOpenBrowserTabCallback(
-		async (sessionId: string, url: string, options?: { background?: boolean }) => {
-			const mainWindow = getMainWindow();
-			if (!mainWindow) {
-				logger.warn('mainWindow is null for openBrowserTab', 'WebServer');
-				return { success: false };
-			}
-
-			// Request-response: wait for the renderer to confirm the tab was
-			// actually created before telling the CLI the call succeeded.
-			return new Promise<{ success: boolean; tabId?: string }>((resolve) => {
-				const responseChannel = `remote:openBrowserTab:response:${randomUUID()}`;
-				let resolved = false;
-
-				const handleResponse = (_event: Electron.IpcMainEvent, result: unknown) => {
-					if (resolved) return;
-					resolved = true;
-					clearTimeout(timeoutId);
-					// Renderer acks with `{ success, tabId? }`; older renderers that
-					// still send a bare boolean stay supported.
-					if (typeof result === 'object' && result !== null) {
-						const r = result as { success?: unknown; tabId?: unknown };
-						resolve({
-							success: r.success === true,
-							tabId: typeof r.tabId === 'string' ? r.tabId : undefined,
-						});
-						return;
-					}
-					resolve({ success: result === true });
-				};
-
-				ipcMain.once(responseChannel, handleResponse);
-				if (!isWebContentsAvailable(mainWindow)) {
-					logger.warn('webContents is not available for openBrowserTab', 'WebServer');
-					ipcMain.removeListener(responseChannel, handleResponse);
-					resolve({ success: false });
-					return;
+		(sessionId: string, url: string, options?: { background?: boolean }) =>
+			mainBridge.request<{ success: boolean; tabId?: string }>(
+				'openBrowserTab',
+				'remote:openBrowserTab',
+				{
+					fallback: { success: false },
+					parse: parseOpenTabReply,
+					timeoutMs: 5000,
+					timeoutLogDetail: `for session ${sessionId}`,
+					send: (win, responseChannel) =>
+						win.webContents.send('remote:openBrowserTab', sessionId, url, responseChannel, {
+							background: options?.background === true,
+						}),
 				}
-				mainWindow.webContents.send('remote:openBrowserTab', sessionId, url, responseChannel, {
-					background: options?.background === true,
-				});
-
-				const timeoutId = setTimeout(() => {
-					if (resolved) return;
-					resolved = true;
-					ipcMain.removeListener(responseChannel, handleResponse);
-					logger.warn(`openBrowserTab callback timed out for session ${sessionId}`, 'WebServer');
-					resolve({ success: false });
-				}, 5000);
-			});
-		}
+			)
 	);
 
-	server.setCloseBrowserTabCallback(async (tabId: string) => {
-		const mainWindow = getMainWindow();
-		if (!mainWindow) {
-			logger.warn('mainWindow is null for closeBrowserTab', 'WebServer');
-			return false;
-		}
-
-		return new Promise<boolean>((resolve) => {
-			const responseChannel = `remote:closeBrowserTab:response:${randomUUID()}`;
-			let resolved = false;
-
-			const handleResponse = (_event: Electron.IpcMainEvent, result: unknown) => {
-				if (resolved) return;
-				resolved = true;
-				clearTimeout(timeoutId);
-				resolve(result === true);
-			};
-
-			ipcMain.once(responseChannel, handleResponse);
-			if (!isWebContentsAvailable(mainWindow)) {
-				logger.warn('webContents is not available for closeBrowserTab', 'WebServer');
-				ipcMain.removeListener(responseChannel, handleResponse);
-				resolve(false);
-				return;
-			}
-			mainWindow.webContents.send('remote:closeBrowserTab', tabId, responseChannel);
-
-			const timeoutId = setTimeout(() => {
-				if (resolved) return;
-				resolved = true;
-				ipcMain.removeListener(responseChannel, handleResponse);
-				logger.warn(`closeBrowserTab callback timed out for tab ${tabId}`, 'WebServer');
-				resolve(false);
-			}, 5000);
-		});
-	});
+	server.setCloseBrowserTabCallback((tabId: string) =>
+		mainBridge.request<boolean>('closeBrowserTab', 'remote:closeBrowserTab', {
+			args: [tabId],
+			fallback: false,
+			parse: (r) => r === true,
+			timeoutMs: 5000,
+			timeoutLogDetail: `for tab ${tabId}`,
+		})
+	);
 
 	server.setPickBrowserElementCallback((request) => pickBrowserElement(request));
 
 	server.setBrowserViewportCallback((request) => browserViewport(request));
 
-	// Design Mode chip verbs are a ROUND TRIP: the caller is told which chips
-	// wait in the composer, or which one it took off. The chips are renderer
-	// state, so the request goes to the window that owns the agent, the one
-	// whose composer draws them.
-	server.setDesignPickCommandCallback(async (request: DesignPickCommandRequest) => {
-		const targetWindow = getWindowForSession?.(request.sessionId) ?? getMainWindow();
-		if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
-			logger.warn('No window is available for designPickCommand', 'WebServer');
-			return { success: false, error: 'Maestro window is not available' };
-		}
-		return requestFromRenderer<DesignPickCommandResult>(targetWindow, 'remote:designPickCommand', {
-			fallback: { success: false, error: 'Maestro did not answer the Design Mode chip request' },
-			parse: normalizeDesignPickCommandResult,
+	// Design Mode chip verbs go to the window that owns the agent, whose composer draws them.
+	server.setDesignPickCommandCallback((request: DesignPickCommandRequest) =>
+		createRendererBridge(
+			() => getWindowForSession?.(request.sessionId) ?? getMainWindow()
+		).request<DesignPickCommandResult>('designPickCommand', 'remote:designPickCommand', {
 			args: [request],
-		});
-	});
+			fallback: { success: false, error: 'Maestro did not answer the Design Mode chip request' },
+			unavailableFallback: { success: false, error: 'Maestro window is not available' },
+			parse: normalizeDesignPickCommandResult,
+			timeoutMs: 3000,
+		})
+	);
 
 	server.setOpenTerminalTabCallback(
-		async (
+		(
 			sessionId: string,
 			config: {
 				cwd?: string;
@@ -290,77 +233,40 @@ export function registerBrowserTabCallbacks(
 				inputRequired?: boolean;
 			},
 			options?: { background?: boolean }
-		) => {
-			const mainWindow = getMainWindow();
-			if (!mainWindow) {
-				logger.warn('mainWindow is null for openTerminalTab', 'WebServer');
-				return { success: false };
-			}
-
-			return new Promise<{ success: boolean; tabId?: string }>((resolve) => {
-				const responseChannel = `remote:openTerminalTab:response:${randomUUID()}`;
-				let resolved = false;
-
-				const handleResponse = (_event: Electron.IpcMainEvent, result: unknown) => {
-					if (resolved) return;
-					resolved = true;
-					clearTimeout(timeoutId);
-					// Renderer acks with `{ success, tabId? }`; older renderers that
-					// still send a bare boolean stay supported.
-					if (typeof result === 'object' && result !== null) {
-						const r = result as { success?: unknown; tabId?: unknown };
-						resolve({
-							success: r.success === true,
-							tabId: typeof r.tabId === 'string' ? r.tabId : undefined,
-						});
-						return;
-					}
-					resolve({ success: result === true });
-				};
-
-				ipcMain.once(responseChannel, handleResponse);
-				if (!isWebContentsAvailable(mainWindow)) {
-					logger.warn('webContents is not available for openTerminalTab', 'WebServer');
-					ipcMain.removeListener(responseChannel, handleResponse);
-					resolve({ success: false });
-					return;
+		) =>
+			mainBridge.request<{ success: boolean; tabId?: string }>(
+				'openTerminalTab',
+				'remote:openTerminalTab',
+				{
+					fallback: { success: false },
+					parse: parseOpenTabReply,
+					timeoutMs: 5000,
+					timeoutLogDetail: `for session ${sessionId}`,
+					send: (win, responseChannel) =>
+						win.webContents.send('remote:openTerminalTab', sessionId, config, responseChannel, {
+							background: options?.background === true,
+						}),
 				}
-				mainWindow.webContents.send('remote:openTerminalTab', sessionId, config, responseChannel, {
-					background: options?.background === true,
-				});
-
-				const timeoutId = setTimeout(() => {
-					if (resolved) return;
-					resolved = true;
-					ipcMain.removeListener(responseChannel, handleResponse);
-					logger.warn(`openTerminalTab callback timed out for session ${sessionId}`, 'WebServer');
-					resolve({ success: false });
-				}, 5000);
-			});
-		}
+			)
 	);
 
 	server.setWriteTerminalTabCallback(
-		async (sessionId: string, payload: { tabRef?: string; data: string }) => {
-			const mainWindow = getMainWindow();
-			if (!mainWindow) {
-				logger.warn('mainWindow is null for writeTerminalTab', 'WebServer');
-				return { success: false, error: 'Desktop window not available' };
-			}
-
-			return new Promise<{
+		(sessionId: string, payload: { tabRef?: string; data: string }) =>
+			mainBridge.request<{
 				success: boolean;
 				error?: string;
 				tabId?: string;
 				tabName?: string;
-			}>((resolve) => {
-				const responseChannel = `remote:writeTerminalTab:response:${randomUUID()}`;
-				let resolved = false;
-
-				const handleResponse = (_event: Electron.IpcMainEvent, result: unknown) => {
-					if (resolved) return;
-					resolved = true;
-					clearTimeout(timeoutId);
+			}>('writeTerminalTab', 'remote:writeTerminalTab', {
+				args: [sessionId, payload],
+				fallback: { success: false },
+				unavailableFallback: { success: false, error: 'Desktop window not available' },
+				timeoutFallback: { success: false, error: 'Timed out waiting for the desktop app' },
+				// Longer than the other remote channels: the renderer may spend up
+				// to 4s waiting for a lazily-spawned PTY before it can write.
+				timeoutMs: 8000,
+				timeoutLogDetail: `for session ${sessionId}`,
+				parse: (result) => {
 					if (typeof result === 'object' && result !== null) {
 						const r = result as {
 							success?: unknown;
@@ -368,58 +274,31 @@ export function registerBrowserTabCallbacks(
 							tabId?: unknown;
 							tabName?: unknown;
 						};
-						resolve({
+						return {
 							success: r.success === true,
 							error: typeof r.error === 'string' ? r.error : undefined,
 							tabId: typeof r.tabId === 'string' ? r.tabId : undefined,
 							tabName: typeof r.tabName === 'string' ? r.tabName : undefined,
-						});
-						return;
+						};
 					}
-					resolve({ success: result === true });
-				};
-
-				ipcMain.once(responseChannel, handleResponse);
-				if (!isWebContentsAvailable(mainWindow)) {
-					logger.warn('webContents is not available for writeTerminalTab', 'WebServer');
-					ipcMain.removeListener(responseChannel, handleResponse);
-					resolve({ success: false, error: 'Desktop window not available' });
-					return;
-				}
-				mainWindow.webContents.send('remote:writeTerminalTab', sessionId, payload, responseChannel);
-
-				// Longer than the other remote channels: the renderer may spend up
-				// to 4s waiting for a lazily-spawned PTY before it can write.
-				const timeoutId = setTimeout(() => {
-					if (resolved) return;
-					resolved = true;
-					ipcMain.removeListener(responseChannel, handleResponse);
-					logger.warn(`writeTerminalTab callback timed out for session ${sessionId}`, 'WebServer');
-					resolve({ success: false, error: 'Timed out waiting for the desktop app' });
-				}, 8000);
-			});
-		}
+					return { success: result === true };
+				},
+			})
 	);
 
 	server.setReadTerminalTabCallback(
-		async (sessionId: string, payload: { tabRef?: string; tail?: number }) => {
-			const mainWindow = getMainWindow();
-			if (!mainWindow) {
-				logger.warn('mainWindow is null for readTerminalTab', 'WebServer');
-				return { success: false, error: 'Desktop window not available' };
-			}
-
-			return new Promise<ReadTerminalTabResult>((resolve) => {
-				const responseChannel = `remote:readTerminalTab:response:${randomUUID()}`;
-				let resolved = false;
-
-				const handleResponse = (_event: Electron.IpcMainEvent, result: unknown) => {
-					if (resolved) return;
-					resolved = true;
-					clearTimeout(timeoutId);
+		(sessionId: string, payload: { tabRef?: string; tail?: number }) =>
+			mainBridge.request<ReadTerminalTabResult>('readTerminalTab', 'remote:readTerminalTab', {
+				args: [sessionId, payload],
+				fallback: { success: false, error: 'Malformed response from the desktop app' },
+				unavailableFallback: { success: false, error: 'Desktop window not available' },
+				timeoutFallback: { success: false, error: 'Timed out waiting for the desktop app' },
+				timeoutMs: 5000,
+				timeoutLogDetail: `for session ${sessionId}`,
+				parse: (result) => {
 					if (typeof result === 'object' && result !== null) {
 						const r = result as Record<string, unknown>;
-						resolve({
+						return {
 							success: r.success === true,
 							error: typeof r.error === 'string' ? r.error : undefined,
 							tabId: typeof r.tabId === 'string' ? r.tabId : undefined,
@@ -428,68 +307,21 @@ export function registerBrowserTabCallbacks(
 							state: typeof r.state === 'string' ? r.state : undefined,
 							content: typeof r.content === 'string' ? r.content : undefined,
 							totalLines: typeof r.totalLines === 'number' ? r.totalLines : undefined,
-						});
-						return;
+						};
 					}
-					resolve({ success: false, error: 'Malformed response from the desktop app' });
-				};
-
-				ipcMain.once(responseChannel, handleResponse);
-				if (!isWebContentsAvailable(mainWindow)) {
-					logger.warn('webContents is not available for readTerminalTab', 'WebServer');
-					ipcMain.removeListener(responseChannel, handleResponse);
-					resolve({ success: false, error: 'Desktop window not available' });
-					return;
-				}
-				mainWindow.webContents.send('remote:readTerminalTab', sessionId, payload, responseChannel);
-
-				const timeoutId = setTimeout(() => {
-					if (resolved) return;
-					resolved = true;
-					ipcMain.removeListener(responseChannel, handleResponse);
-					logger.warn(`readTerminalTab callback timed out for session ${sessionId}`, 'WebServer');
-					resolve({ success: false, error: 'Timed out waiting for the desktop app' });
-				}, 5000);
-			});
-		}
+					return { success: false, error: 'Malformed response from the desktop app' };
+				},
+			})
 	);
 
-	server.setListTerminalTabsCallback(async (sessionId?: string) => {
-		const mainWindow = getMainWindow();
-		if (!mainWindow) {
-			logger.warn('mainWindow is null for listTerminalTabs', 'WebServer');
-			return [];
-		}
-
-		return new Promise<TerminalTabInfo[]>((resolve) => {
-			const responseChannel = `remote:listTerminalTabs:response:${randomUUID()}`;
-			let resolved = false;
-
-			const handleResponse = (_event: Electron.IpcMainEvent, result: unknown) => {
-				if (resolved) return;
-				resolved = true;
-				clearTimeout(timeoutId);
-				resolve(Array.isArray(result) ? (result as TerminalTabInfo[]) : []);
-			};
-
-			ipcMain.once(responseChannel, handleResponse);
-			if (!isWebContentsAvailable(mainWindow)) {
-				logger.warn('webContents is not available for listTerminalTabs', 'WebServer');
-				ipcMain.removeListener(responseChannel, handleResponse);
-				resolve([]);
-				return;
-			}
-			mainWindow.webContents.send('remote:listTerminalTabs', sessionId, responseChannel);
-
-			const timeoutId = setTimeout(() => {
-				if (resolved) return;
-				resolved = true;
-				ipcMain.removeListener(responseChannel, handleResponse);
-				logger.warn('listTerminalTabs callback timed out', 'WebServer');
-				resolve([]);
-			}, 5000);
-		});
-	});
+	server.setListTerminalTabsCallback((sessionId?: string) =>
+		mainBridge.request<TerminalTabInfo[]>('listTerminalTabs', 'remote:listTerminalTabs', {
+			args: [sessionId],
+			fallback: [],
+			parse: (result) => (Array.isArray(result) ? (result as TerminalTabInfo[]) : []),
+			timeoutMs: 5000,
+		})
+	);
 
 	// One implementation, shared with a fired Prompt Link: see
 	// utils/new-ai-tab-request.ts.

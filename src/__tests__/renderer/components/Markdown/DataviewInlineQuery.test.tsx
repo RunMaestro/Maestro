@@ -103,6 +103,25 @@ describe('DataviewInlineQuery', () => {
 		setDataviewEnabled(false);
 	});
 
+	it('keeps a span of code in a chat message as code when it has no answer', async () => {
+		respond({ kind: 'error', message: 'Parse failed' });
+		const noteless = scope({ filePath: null });
+		const { container } = renderNote('Use `=> x` there.', noteless);
+		await waitFor(() =>
+			expect(container.querySelector('[data-dataview-inline-placeholder]')).toBeNull()
+		);
+		expect(container.querySelector('[data-dataview-inline-error]')).toBeNull();
+		expect(container.querySelector('code')?.textContent).toBe('=> x');
+
+		respond({ kind: 'value', value: toWireValue(42) });
+		const answered = renderNote('Pages: `= 40 + 2`.', noteless);
+		await answered.findByText('42');
+		// The expression stays one hover away: a message has no editor to look it up in.
+		expect(answered.container.querySelector('[data-dataview-inline]')?.getAttribute('title')).toBe(
+			'= 40 + 2'
+		);
+	});
+
 	it('renders the value of an inline query in place of the code span', async () => {
 		respond({ kind: 'value', value: toWireValue('Ada Lovelace') });
 		const { container } = renderNote('Name: `= this.file.name` and `plain`.');

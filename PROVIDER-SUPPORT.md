@@ -1044,7 +1044,7 @@ describe('YourAgentOutputParser', () => {
 
 **Implementation Status:**
 
-- ✅ Output Parser: `src/main/parsers/claude-output-parser.ts`
+- ✅ Output Parser: `src/shared/maestro-lib/parsers/claude-output-parser.ts`
 - ✅ Session Storage: `src/main/storage/claude-session-storage.ts`
 - ✅ Error Patterns: `src/main/parsers/error-patterns.ts`
 - ✅ All capabilities enabled
@@ -1381,7 +1381,7 @@ codex exec --json resume <thread_id> "continue"
 - **Agent ID:** `copilot-cli`
 - **Binary:** `copilot`
 - **CLI Flags:** `-p/--prompt`, `--output-format json`, `--continue`, `--resume[=session-id]`, `--allow-tool`, `--deny-tool`, `--no-ask-user`, `--model`
-- **Output Parser:** `src/main/parsers/copilot-output-parser.ts` - handles concatenated JSONL (no newline separators), `assistant.message_delta` / `assistant.message` / `assistant.reasoning*` / `tool.execution_start|complete` / `session.shutdown` / `result` events, and per-process tool-name tracking.
+- **Output Parser:** `src/shared/maestro-lib/parsers/copilot-output-parser.ts` - handles concatenated JSONL (no newline separators), `assistant.message_delta` / `assistant.message` / `assistant.reasoning*` / `tool.execution_start|complete` / `session.shutdown` / `result` events, and per-process tool-name tracking.
 - **Session Storage:** `src/main/storage/copilot-session-storage.ts` - reads `~/.copilot/session-state/<session-id>/workspace.yaml` + `events.jsonl`, supports local and SSH-remote.
 - **Error Patterns:** auth failures, rate limiting, token exhaustion (7 variants), network errors, model-availability errors, session-not-found.
 - **Model Discovery:** Fetches the `github-copilot` model list from [models.dev](https://models.dev) (3s timeout) and merges it with the user's configured model from `~/.copilot/config.json`. See `readCopilotConfiguredModel` / `fetchCopilotModelsFromApi` in `src/main/agents/detector.ts`.
@@ -1411,7 +1411,7 @@ codex exec --json resume <thread_id> "continue"
 **Where the implementation lives (canonical shared library first):**
 
 - Definition and capabilities: `src/shared/maestro-lib/providers/definitions.ts`, `src/shared/maestro-lib/providers/capabilities.ts` (`AGENT_CAPABILITIES.grok`, `GROK_CAPABILITY_EVIDENCE`, `GROK_DIRECTORY_GRANT_SUPPORT`). `src/main/agents/definitions.ts` and `capabilities.ts` are re-exports.
-- Headless output parser: `src/shared/maestro-lib/parsers/grok-output-parser.ts` (`src/main/parsers/grok-output-parser.ts` is a re-export); error patterns in `src/shared/maestro-lib/parsers/error-patterns.ts`.
+- Headless output parser: `src/shared/maestro-lib/parsers/grok-output-parser.ts`; error patterns in `src/shared/maestro-lib/parsers/error-patterns.ts`.
 - Route selector: `src/shared/maestro-lib/grok/route.ts` (`selectGrokRoute`, `beginGrokAcpNegotiation`, `completeGrokAcpNegotiation`, contract `grok-route-contract/v1`).
 - ACP transport: `src/shared/maestro-lib/grok/acp-protocol.ts`, `acp-client.ts`, `acp-session.ts`, `acp-requests.ts`, `acp-events.ts`, `acp-turn.ts` (`startGrokAcpTurn`).
 - Consumers: desktop `src/main/process-manager/spawners/GrokAcpSpawner.ts` (routed by `ProcessManager`), headless runtime/CLI/Cue through `src/shared/maestro-lib/turns/run-agent-turn.ts`. Spawn-selection staleness: `src/shared/grokSpawnSelection.ts`.
@@ -1491,7 +1491,7 @@ Google's terminal coding agent, and the successor to the Gemini CLI effort above
 
 **Implementation Status:**
 
-- ✅ Output Parser: `src/main/parsers/antigravity-output-parser.ts`
+- ✅ Output Parser: `src/shared/maestro-lib/parsers/antigravity-output-parser.ts`
 - ✅ Step store reader: `src/main/parsers/antigravity-step-store.ts` (thinking and tool results, see below)
 - ✅ Error Patterns: `src/main/parsers/error-patterns.ts` (`ANTIGRAVITY_ERROR_PATTERNS`)
 - ✅ Session Storage: `src/main/storage/antigravity-session-storage.ts` (local only; SSH remotes show no history)

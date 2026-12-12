@@ -406,6 +406,27 @@ describe('DataviewService requests', () => {
 		expect(resolveAgent).toHaveBeenCalledWith('local');
 	});
 
+	it('queries the vault of the agent for markdown that is no note, with an empty `this`', async () => {
+		const response = await service.query({
+			source: 'LIST FROM "People" WHERE !this.file',
+			agentId: 'local',
+		});
+
+		expect(response).toMatchObject({ root: localRoot, path: '' });
+		expect(response.result.kind).toBe('list');
+		if (response.result.kind !== 'list') return;
+		expect(response.result.items).toHaveLength(2);
+
+		await expect(
+			service.queryInline({ filePath: null, expression: 'this.file.name', agentId: 'remote' })
+		).resolves.toMatchObject({
+			root: remoteRoot,
+			sshRemoteId: 'remote-1',
+			path: '',
+			result: { kind: 'value', value: null },
+		});
+	});
+
 	it('runs a TABLE over a folder source and returns wire values', async () => {
 		const response = await service.query({
 			filePath: path.join(localRoot, 'Notes', 'C.md'),
@@ -793,6 +814,14 @@ describe('DataviewJS requests (D3, D4)', () => {
 			expect(snapshot.stars).toEqual([]);
 		});
 
+		it('answers a script in no note with the same index and no page to bind', async () => {
+			const noteless = await service.jsSnapshot({ filePath: null, agentId: 'local' });
+			const inNote = await service.jsSnapshot({ filePath: note, agentId: 'local' });
+			expect(noteless.path).toBe('');
+			expect(noteless.root).toBe(root);
+			expect(noteless.result).toBe(inNote.result);
+		});
+
 		it('encodes once per index state: every block that asks gets the same text', async () => {
 			const first = await service.jsSnapshot({ filePath: note, agentId: 'local' });
 			const second = await service.jsSnapshot({ filePath: note, agentId: 'local' });
@@ -1031,6 +1060,11 @@ describe('DataviewJS trust (D3, DV-12, D8)', () => {
 			await expect(service.jsRoot({ filePath: remoteNote, agentId: 'remote' })).resolves.toEqual({
 				root: remoteRoot,
 				sshRemoteId: 'remote-1',
+			});
+			// A chat message is held to the trust of the vault its agent works in.
+			await expect(service.jsRoot({ filePath: null, agentId: 'local' })).resolves.toEqual({
+				root,
+				sshRemoteId: null,
 			});
 			expect(opened).toBe(0);
 		});

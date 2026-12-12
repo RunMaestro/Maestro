@@ -12,22 +12,18 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, waitFor } from '@testing-library/react';
 import { useWorktreeValidation } from '../../../renderer/hooks/batch/useWorktreeValidation';
 
-// Mock the window.maestro.git object
 const mockGit = {
-	worktreeInfo: vi.fn(),
-	getRepoRoot: vi.fn(),
-	status: vi.fn(),
+	worktreeInfo: vi.mocked(window.maestro.git.worktreeInfo),
+	getRepoRoot: vi.mocked(window.maestro.git.getRepoRoot),
+	status: vi.mocked(window.maestro.git.status),
 };
 
 // Setup mock before each test
 beforeEach(() => {
 	vi.clearAllMocks();
-
-	// Ensure window.maestro.git is mocked
-	(window as any).maestro = {
-		...(window as any).maestro,
-		git: mockGit,
-	};
+	mockGit.worktreeInfo.mockReset();
+	mockGit.getRepoRoot.mockReset();
+	mockGit.status.mockReset();
 });
 
 afterEach(() => {

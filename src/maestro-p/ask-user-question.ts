@@ -21,6 +21,7 @@ import {
 	formatAskUserQuestionsAsText,
 	parseAskUserQuestions,
 } from '../shared/askUserQuestion';
+import { findToolUseBlock } from './reply-text';
 
 /**
  * Inspect an assistant `message` for an AskUserQuestion tool_use block.
@@ -31,21 +32,12 @@ import {
  * claude rejects with a tool_result error rather than a picker.
  */
 export function extractAskUserQuestionText(message: unknown): string | null {
-	if (!message || typeof message !== 'object') return null;
-	const content = (message as { content?: unknown }).content;
-	if (!Array.isArray(content)) return null;
-	for (const block of content) {
-		if (
-			!block ||
-			typeof block !== 'object' ||
-			(block as { type?: unknown }).type !== 'tool_use' ||
-			(block as { name?: unknown }).name !== ASK_USER_QUESTION_TOOL
-		) {
-			continue;
-		}
-		const questions = parseAskUserQuestions((block as { input?: unknown }).input);
-		if (questions.length === 0) continue;
-		return formatAskUserQuestionsAsText(questions);
-	}
-	return null;
+	let rendered: string | null = null;
+	findToolUseBlock(message, ASK_USER_QUESTION_TOOL, (block) => {
+		const questions = parseAskUserQuestions(block.input);
+		if (questions.length === 0) return false;
+		rendered = formatAskUserQuestionsAsText(questions);
+		return true;
+	});
+	return rendered;
 }
