@@ -424,6 +424,13 @@ export function Modal({
 			aria-hidden={hidden || undefined}
 			data-floating={isFloating || undefined}
 			tabIndex={-1}
+			onMouseDown={
+				isFloating
+					? undefined
+					: (e) => {
+							mousedownInsideCardRef.current = e.target !== e.currentTarget;
+						}
+			}
 			onClick={isFloating ? undefined : handleBackdropClick}
 			onKeyDown={(e) => {
 				e.stopPropagation();
@@ -486,9 +493,6 @@ export function Modal({
 								borderColor: theme.colors.border,
 							}
 				}
-				onMouseDown={() => {
-					mousedownInsideCardRef.current = true;
-				}}
 				onClick={(e) => e.stopPropagation()}
 				data-modal-resize-key={resizingEnabled ? effectiveResizeKey : undefined}
 				data-testid={cardTestId}

@@ -73,10 +73,20 @@ function createLocalStorageFs(): StorageFs {
 				}
 				entries.push({ name: raw, isDirectory, isSymlink: false });
 			} else {
+				const isSymlink = raw.isSymbolicLink();
+				let isDirectory = raw.isDirectory();
+				if (isSymlink) {
+					try {
+						const s = await fs.stat(path.join(dirPath, raw.name));
+						isDirectory = typeof s?.isDirectory === 'function' ? s.isDirectory() : false;
+					} catch {
+						isDirectory = false;
+					}
+				}
 				entries.push({
 					name: raw.name,
-					isDirectory: raw.isDirectory(),
-					isSymlink: raw.isSymbolicLink(),
+					isDirectory,
+					isSymlink,
 				});
 			}
 		}
