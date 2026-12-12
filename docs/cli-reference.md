@@ -178,7 +178,7 @@ Close Maestro Lite only; host work continues
 
 Review and change an agent repository (local or SSH)
 
-## `maestro-cli git stage <agent> <paths>`
+## `maestro-cli git stage <agent> <paths...>`
 
 Stage repository-relative paths
 
@@ -186,7 +186,7 @@ Stage repository-relative paths
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
-## `maestro-cli git unstage <agent> <paths>`
+## `maestro-cli git unstage <agent> <paths...>`
 
 Unstage repository-relative paths
 
@@ -194,7 +194,7 @@ Unstage repository-relative paths
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
-## `maestro-cli git revert <agent> <paths>`
+## `maestro-cli git revert <agent> <paths...>`
 
 Discard selected changes and delete selected new files (requires --yes)
 
@@ -5038,7 +5038,7 @@ Show the window state, the agent, the mode, and the current conversation
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
-## `maestro-cli quick-chat send [message]`
+## `maestro-cli quick-chat send [message...]`
 
 Send a message in the current Quick Chat (starts a chat if none is open); --image attaches images
 
