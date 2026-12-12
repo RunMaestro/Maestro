@@ -162,7 +162,7 @@ class HermesTurn {
 	start(): SpawnResult {
 		const { config } = this;
 		const { sessionId, command } = config;
-		const spawnPlan = planSpawnShell(command, ['-m', 'tui_gateway.entry'], {
+		const spawnPlan = planSpawnShell(command, config.args ?? [], {
 			runInShell: config.runInShell,
 			shell: config.shell,
 		});
