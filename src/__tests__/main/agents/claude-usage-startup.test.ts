@@ -55,34 +55,14 @@ vi.mock('fs', async () => {
 	};
 });
 
-vi.mock('electron-store', () => {
-	return {
-		default: class MockStore {
-			data: Record<string, unknown>;
-			constructor(options: Record<string, unknown>) {
-				this.data = { ...((options.defaults as Record<string, unknown>) ?? {}) };
-			}
-			get(key: string, defaultValue?: unknown): unknown {
-				if (Object.prototype.hasOwnProperty.call(this.data, key)) {
-					return this.data[key];
-				}
-				return defaultValue;
-			}
-			set(key: string, value: unknown): void {
-				this.data[key] = value;
-			}
-		},
-	};
+vi.mock('electron-store', async () => {
+	const { createElectronStoreMock } = await import('../../helpers/mockElectronStore');
+	return createElectronStoreMock();
 });
 
 vi.mock('os', async () => {
-	const actual = await vi.importActual<typeof import('os')>('os');
-	const homedir = () => '/Users/test';
-	return {
-		...actual,
-		homedir,
-		default: { ...actual, homedir },
-	};
+	const { createMockOsWithHomedir } = await import('../../helpers/mockElectronStore');
+	return createMockOsWithHomedir(() => vi.importActual<typeof import('os')>('os'));
 });
 
 import * as fs from 'fs';
@@ -99,6 +79,7 @@ import {
 	type UsageSnapshot,
 } from '../../../main/stores/claudeUsageStore';
 import { canonKey } from '../../helpers/pathExpect';
+import { makeFakeStore as makeStore } from '../../helpers/mockElectronStore';
 import {
 	clearRememberedQuotaAccounts,
 	getRememberedQuotaAccountKeys,
@@ -108,28 +89,6 @@ import {
 
 const FROZEN_NOW = new Date('2026-05-15T12:00:00.000Z').getTime();
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-
-interface FakeStore<T> {
-	get(key: string, defaultValue?: unknown): unknown;
-	set(key: string, value: unknown): void;
-	_data: T;
-}
-
-function makeStore<T extends Record<string, unknown>>(data: T): FakeStore<T> {
-	const _data = { ...data };
-	return {
-		_data,
-		get(key: string, defaultValue?: unknown): unknown {
-			if (Object.prototype.hasOwnProperty.call(_data, key)) {
-				return (_data as Record<string, unknown>)[key];
-			}
-			return defaultValue;
-		},
-		set(key: string, value: unknown): void {
-			(_data as Record<string, unknown>)[key] = value;
-		},
-	};
-}
 
 function makeDetector(agentResult: unknown): {
 	getAgent: ReturnType<typeof vi.fn>;

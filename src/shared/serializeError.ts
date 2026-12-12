@@ -8,6 +8,11 @@
  * Error is copied into a plain object before it is stored or sent.
  */
 
+/** Return an Error's message, or `String(error)` for non-Error throws. */
+export function errorText(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
 /** Copy an Error's useful fields into a plain, JSON-safe object. */
 export function serializeError(error: unknown): Record<string, unknown> {
 	if (error instanceof Error) {

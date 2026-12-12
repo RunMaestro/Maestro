@@ -5,6 +5,7 @@
  * reaches the moderator differs, so the host passes that in.
  */
 
+import { errorText } from '../../../serializeError';
 import type {
 	GroupChatWorkflowAction,
 	GroupChatWorkflowActionResult,
@@ -20,9 +21,6 @@ export interface GroupChatWorkflowActionDeps {
 	/** Send the approval to the moderator the way the host sends a typed message. Throws a refusal. */
 	sendApproval(chatId: string, message: string): Promise<void>;
 }
-
-const errorText = (error: unknown): string =>
-	error instanceof Error ? error.message : String(error);
 
 export async function runGroupChatWorkflowAction(
 	deps: GroupChatWorkflowActionDeps,

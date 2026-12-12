@@ -7,15 +7,6 @@ vi.mock('../../../main/utils/execFile', () => ({
 	execFileNoThrow: (...args: unknown[]) => mockExecFileNoThrow(...args),
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 vi.mock('../../../shared/maestro-lib/launch/path-prober', () => ({
 	getExpandedEnv: () => ({ PATH: '/usr/bin' }),
 }));

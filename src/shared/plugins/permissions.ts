@@ -24,6 +24,7 @@
 
 import { parsePluginEndpointScopes } from './primitives';
 import { isValidServiceCallTarget } from './services';
+import { isRecord as isPlainObject } from '../typeGuards';
 
 /**
  * The fixed vocabulary of things a sandboxed plugin can ask to do. Adding a
@@ -313,10 +314,6 @@ export interface PermissionGrant {
 export interface PermissionParseResult {
 	requests: PermissionRequest[];
 	errors: string[];
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /**

@@ -7,41 +7,11 @@ import { formatSuccess, formatError, formatWarning } from '../output/formatter';
 import { emitJsonl } from '../output/jsonl';
 import { SETTINGS_METADATA } from '../../shared/settingsMetadata';
 import { resolveMediaModelDirectory } from '../../main/plugins/plugin-media-tools';
+import { parseCliCoercedValue } from '../utils/parse';
 
 interface SettingsSetOptions {
 	json?: boolean;
 	raw?: string;
-}
-
-/**
- * Parse a CLI value string into the appropriate JS type.
- * - "true"/"false" → boolean
- * - numeric strings → number
- * - "null" → null
- * - JSON arrays/objects → parsed
- * - everything else → string
- */
-function parseValue(input: string): unknown {
-	if (input === 'true') return true;
-	if (input === 'false') return false;
-	if (input === 'null') return null;
-
-	// Try number (but not empty string or strings with leading zeros like "007")
-	if (input !== '' && !/^0\d/.test(input)) {
-		const num = Number(input);
-		if (!isNaN(num) && isFinite(num)) return num;
-	}
-
-	// Try JSON for arrays/objects
-	if (input.startsWith('[') || input.startsWith('{')) {
-		try {
-			return JSON.parse(input);
-		} catch {
-			// Fall through to string
-		}
-	}
-
-	return input;
 }
 
 export async function settingsSet(
@@ -60,16 +30,7 @@ export async function settingsSet(
 		}
 
 		// Parse the value
-		let parsedValue: unknown;
-		if (options.raw !== undefined) {
-			try {
-				parsedValue = JSON.parse(options.raw);
-			} catch (e) {
-				throw new Error(`Invalid JSON in --raw: ${e instanceof Error ? e.message : String(e)}`);
-			}
-		} else {
-			parsedValue = parseValue(value);
-		}
+		let parsedValue = parseCliCoercedValue(value, options.raw);
 
 		if (topKey === 'mediaModelDirectory') {
 			if (key !== topKey) throw new Error('mediaModelDirectory does not accept nested keys');

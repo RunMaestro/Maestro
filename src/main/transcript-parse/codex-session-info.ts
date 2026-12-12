@@ -19,6 +19,7 @@ import type { AgentSessionInfo } from '../agents/session-storage';
 import { CodexTokenCounts } from '../../shared/codexTokenUsage';
 import { ModelUsageAccumulator } from '../../shared/modelUsage';
 import { CodexTokenSpeedTracker } from '../../shared/tokenSpeed';
+import { extractTextFromContent as extractSharedTextFromContent } from '../../shared/claudeTranscriptMessages';
 
 /** Characters of the first message kept as the session preview. */
 export const CODEX_FIRST_MESSAGE_PREVIEW_LENGTH = 200;
@@ -68,18 +69,8 @@ export interface CodexMessageContent {
  * Extract text from Codex message content array
  */
 export function extractTextFromContent(content: CodexMessageContent[] | undefined): string {
-	if (!content || !Array.isArray(content)) {
-		return '';
-	}
-
-	const textParts = content
-		.filter(
-			(part) => part.type === 'input_text' || part.type === 'text' || part.type === 'output_text'
-		)
-		.map((part) => part.text || '')
-		.filter((text) => text.trim());
-
-	return textParts.join(' ');
+	if (!Array.isArray(content)) return '';
+	return extractSharedTextFromContent(content);
 }
 
 /**

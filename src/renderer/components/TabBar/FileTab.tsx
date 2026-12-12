@@ -1,15 +1,11 @@
 import React, { useState, useCallback, useEffect, useRef, memo, useMemo } from 'react';
 import {
-	X,
 	Pencil,
 	Edit2,
 	Copy,
 	Clipboard,
 	ExternalLink,
 	FolderOpen,
-	ChevronsLeft,
-	Clock,
-	ChevronsRight,
 	FileText,
 	Share2,
 } from 'lucide-react';
@@ -17,15 +13,18 @@ import type { FilePreviewTab, Theme } from '../../types';
 import { getExtensionColor } from '../../utils/extensionColors';
 import { getRevealLabel } from '../../utils/platformUtils';
 import { safeClipboardWrite } from '../../utils/clipboard';
-import { useTabHoverOverlay } from '../../hooks/tabs/useTabHoverOverlay';
-import { LongPressable } from '../shared/LongPressable';
-import { TabOverlayPortal } from './TabOverlayPortal';
 import { getTabKindColor } from './tabBarUtils';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { ShortcutHint, shortcutSuffix } from '../ui/ShortcutHint';
 import { useTabStore } from '../../stores/tabStore';
 import { isGistPublishableFile } from '../FilePreview/filePreviewUtils';
 import { openFileInDefaultApp, revealInFileManager } from '../../services/fileActions';
+import { TabChipShell } from './TabChipShell';
+import {
+	TabOverlayDivider,
+	TabOverlayMenu,
+	TabOverlayMenuItem,
+	TabStandardOverlayActions,
+} from './TabOverlayMenu';
 
 /**
  * Props for the FileTab component.
@@ -135,206 +134,28 @@ export const FileTab = memo(function FileTab({
 	const [showCopied, setShowCopied] = useState<'path' | 'name' | null>(null);
 	const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-	// Clear copy feedback timeout on unmount
 	useEffect(() => {
 		return () => {
 			if (copyTimeoutRef.current) clearTimeout(copyTimeoutRef.current);
 		};
 	}, []);
 
-	const {
-		isHovered,
-		overlayOpen,
-		setOverlayOpen,
-		overlayPosition,
-		setOverlayRef,
-		positionReady,
-		setTabRef,
-		openOverlay,
-		handleMouseEnter,
-		handleMouseLeave,
-		overlayMouseEnter,
-		overlayMouseLeave,
-	} = useTabHoverOverlay({ registerRef });
+	const renameTabKeys = useSettingsStore((s) => s.tabShortcuts.renameTab?.keys);
 
-	const tabShortcuts = useSettingsStore((s) => s.tabShortcuts);
+	const handleCopyFilePath = useCallback(() => {
+		safeClipboardWrite(tab.path);
+		setShowCopied('path');
+		if (copyTimeoutRef.current) clearTimeout(copyTimeoutRef.current);
+		copyTimeoutRef.current = setTimeout(() => setShowCopied(null), 1500);
+	}, [tab.path]);
 
-	// Event handlers using stable tabId to avoid inline closure captures
-	const handleMouseDown = useCallback(
-		(e: React.MouseEvent) => {
-			// Middle-click to close
-			if (e.button === 1) {
-				e.preventDefault();
-				onClose(tab.id);
-			}
-		},
-		[onClose, tab.id]
-	);
+	const handleCopyFileName = useCallback(() => {
+		safeClipboardWrite(tab.name + tab.extension);
+		setShowCopied('name');
+		if (copyTimeoutRef.current) clearTimeout(copyTimeoutRef.current);
+		copyTimeoutRef.current = setTimeout(() => setShowCopied(null), 1500);
+	}, [tab.name, tab.extension]);
 
-	const handleCloseClick = useCallback(
-		(e: React.MouseEvent) => {
-			e.stopPropagation();
-			onClose(tab.id);
-		},
-		[onClose, tab.id]
-	);
-
-	// File-specific action handlers
-	const handleCopyFilePath = useCallback(
-		(e: React.MouseEvent) => {
-			e.stopPropagation();
-			safeClipboardWrite(tab.path);
-			setShowCopied('path');
-			if (copyTimeoutRef.current) clearTimeout(copyTimeoutRef.current);
-			copyTimeoutRef.current = setTimeout(() => setShowCopied(null), 1500);
-		},
-		[tab.path]
-	);
-
-	const handleCopyFileName = useCallback(
-		(e: React.MouseEvent) => {
-			e.stopPropagation();
-			// Copy filename with extension
-			const fullName = tab.name + tab.extension;
-			safeClipboardWrite(fullName);
-			setShowCopied('name');
-			if (copyTimeoutRef.current) clearTimeout(copyTimeoutRef.current);
-			copyTimeoutRef.current = setTimeout(() => setShowCopied(null), 1500);
-		},
-		[tab.name, tab.extension]
-	);
-
-	const handleOpenInDefaultApp = useCallback(
-		(e: React.MouseEvent) => {
-			e.stopPropagation();
-			void openFileInDefaultApp({ path: tab.path, sshRemoteId });
-			setOverlayOpen(false);
-		},
-		[tab.path, sshRemoteId, setOverlayOpen]
-	);
-
-	const handleRevealInFinder = useCallback(
-		(e: React.MouseEvent) => {
-			e.stopPropagation();
-			void revealInFileManager({ path: tab.path, sshRemoteId });
-			setOverlayOpen(false);
-		},
-		[tab.path, sshRemoteId, setOverlayOpen]
-	);
-
-	const handleRenameClick = useCallback(
-		(e: React.MouseEvent) => {
-			e.stopPropagation();
-			onRename?.(tab.id);
-			setOverlayOpen(false);
-		},
-		[onRename, tab.id, setOverlayOpen]
-	);
-
-	const handlePublishGistClick = useCallback(
-		(e: React.MouseEvent) => {
-			e.stopPropagation();
-			onPublishGist?.(tab.id);
-			setOverlayOpen(false);
-		},
-		[onPublishGist, tab.id, setOverlayOpen]
-	);
-
-	const handleSnoozeClick = useCallback(
-		(e: React.MouseEvent) => {
-			e.stopPropagation();
-			onSnooze?.(tab.id);
-			setOverlayOpen(false);
-		},
-		[onSnooze, tab.id, setOverlayOpen]
-	);
-
-	const handleMoveToFirstClick = useCallback(
-		(e: React.MouseEvent) => {
-			e.stopPropagation();
-			onMoveToFirst?.(tab.id);
-			setOverlayOpen(false);
-		},
-		[onMoveToFirst, tab.id, setOverlayOpen]
-	);
-
-	const handleMoveToLastClick = useCallback(
-		(e: React.MouseEvent) => {
-			e.stopPropagation();
-			onMoveToLast?.(tab.id);
-			setOverlayOpen(false);
-		},
-		[onMoveToLast, tab.id, setOverlayOpen]
-	);
-
-	const handleCloseTabClick = useCallback(
-		(e: React.MouseEvent) => {
-			e.stopPropagation();
-			onClose(tab.id);
-			setOverlayOpen(false);
-		},
-		[onClose, tab.id, setOverlayOpen]
-	);
-
-	const handleCloseOtherTabsClick = useCallback(
-		(e: React.MouseEvent) => {
-			e.stopPropagation();
-			onSelect(tab.id);
-			onCloseOtherTabs?.(tab.id);
-			setOverlayOpen(false);
-		},
-		[onSelect, onCloseOtherTabs, tab.id, setOverlayOpen]
-	);
-
-	const handleCloseTabsLeftClick = useCallback(
-		(e: React.MouseEvent) => {
-			e.stopPropagation();
-			onSelect(tab.id);
-			onCloseTabsLeft?.(tab.id);
-			setOverlayOpen(false);
-		},
-		[onSelect, onCloseTabsLeft, tab.id, setOverlayOpen]
-	);
-
-	const handleCloseTabsRightClick = useCallback(
-		(e: React.MouseEvent) => {
-			e.stopPropagation();
-			onSelect(tab.id);
-			onCloseTabsRight?.(tab.id);
-			setOverlayOpen(false);
-		},
-		[onSelect, onCloseTabsRight, tab.id, setOverlayOpen]
-	);
-
-	// Handlers for drag events using stable tabId
-	// A tap selects, on any tab. Touch has no hover, so the action overlay opens
-	// on a LONG-PRESS instead (the chip is a LongPressable below). Mouse/keyboard
-	// unchanged.
-	const handleTabSelect = useCallback(() => {
-		onSelect(tab.id);
-	}, [onSelect, tab.id]);
-	const handleTabDragStart = useCallback(
-		(e: React.DragEvent) => {
-			onDragStart(tab.id, e);
-		},
-		[onDragStart, tab.id]
-	);
-
-	const handleTabDragOver = useCallback(
-		(e: React.DragEvent) => {
-			onDragOver(tab.id, e);
-		},
-		[onDragOver, tab.id]
-	);
-
-	const handleTabDrop = useCallback(
-		(e: React.DragEvent) => {
-			onDrop(tab.id, e);
-		},
-		[onDrop, tab.id]
-	);
-
-	// Get extension badge colors
 	const extensionColors = useMemo(
 		() => getExtensionColor(tab.extension, theme, colorBlindMode),
 		[tab.extension, theme, colorBlindMode]
@@ -355,106 +176,114 @@ export const FileTab = memo(function FileTab({
 	// Already published? The modal opens on its existing-gist view, so the label
 	// has to say so rather than promising a fresh publish.
 	const publishedGist = useTabStore((s) => s.fileGistUrls[tab.path]);
-
-	// Hover background varies by theme mode for proper contrast
-	const hoverBgColor = theme.mode === 'light' ? 'rgba(0, 0, 0, 0.06)' : 'rgba(255, 255, 255, 0.08)';
-
-	// Memoize tab styles to avoid creating new object references on every render
-	const tabStyle = useMemo(
-		() =>
-			({
-				// All tabs have rounded top corners
-				borderTopLeftRadius: '6px',
-				borderTopRightRadius: '6px',
-				// Active tab: bright background matching content area
-				// Inactive tabs: transparent with subtle hover
-				backgroundColor: isActive ? theme.colors.bgMain : isHovered ? hoverBgColor : 'transparent',
-				// Active tab has visible borders, inactive tabs have no borders (cleaner look)
-				borderTop: isActive ? `1px solid ${theme.colors.border}` : '1px solid transparent',
-				borderLeft: isActive ? `1px solid ${theme.colors.border}` : '1px solid transparent',
-				borderRight: isActive ? `1px solid ${theme.colors.border}` : '1px solid transparent',
-				// Active tab has no bottom border (connects to content)
-				borderBottom: isActive ? `1px solid ${theme.colors.bgMain}` : '1px solid transparent',
-				// Active tab sits on top of the tab bar's bottom border
-				marginBottom: isActive ? '-1px' : '0',
-				// Slight z-index for active tab to cover border properly
-				zIndex: isActive ? 1 : 0,
-				'--tw-ring-color': isDragOver ? theme.colors.accent : 'transparent',
-			}) as React.CSSProperties,
-		[
-			isActive,
-			isHovered,
-			isDragOver,
-			theme.colors.bgMain,
-			theme.colors.border,
-			theme.colors.accent,
-			hoverBgColor,
-		]
-	);
-
-	// Check if tab has unsaved edits
 	const hasUnsavedEdits = tab.editContent !== undefined;
 
 	return (
-		<LongPressable
-			innerRef={setTabRef}
-			onLongPress={openOverlay}
-			data-tab-id={tab.id}
-			tabIndex={0}
-			role="tab"
-			aria-selected={isActive}
-			className={`
-        relative flex items-center gap-1.5 px-3 py-1.5 cursor-pointer
-        transition-all duration-150 select-none shrink-0 outline-none
-        ${isDragging ? 'opacity-50' : ''}
-        ${isDragOver ? 'ring-2 ring-inset' : ''}
-      `}
-			style={tabStyle}
-			onClick={handleTabSelect}
-			onMouseDown={handleMouseDown}
-			onMouseEnter={handleMouseEnter}
-			onMouseLeave={handleMouseLeave}
-			onKeyDown={(e) => {
-				if (e.key === 'Enter' || e.key === ' ') {
-					e.preventDefault();
-					handleTabSelect();
-				}
-			}}
-			draggable
-			onDragStart={handleTabDragStart}
-			onDragOver={handleTabDragOver}
+		<TabChipShell
+			tabId={tab.id}
+			isActive={isActive}
+			theme={theme}
+			onSelect={onSelect}
+			onClose={onClose}
+			onDragStart={onDragStart}
+			onDragOver={onDragOver}
 			onDragEnd={onDragEnd}
-			onDrop={handleTabDrop}
+			onDrop={onDrop}
+			isDragging={isDragging}
+			isDragOver={isDragOver}
+			registerRef={registerRef}
+			shortcutHint={shortcutHint}
+			leadingIndicators={
+				hasUnsavedEdits && (
+					<span title="Has unsaved changes">
+						<Pencil className="w-3 h-3 shrink-0" style={{ color: theme.colors.warning }} />
+					</span>
+				)
+			}
+			renderOverlay={(closeOverlay) => (
+				<TabOverlayMenu theme={theme} onClose={closeOverlay}>
+					{onRename && (
+						<>
+							<TabOverlayMenuItem
+								icon={Edit2}
+								label="Rename Tab"
+								shortcutKeys={renameTabKeys}
+								onClick={() => onRename(tab.id)}
+							/>
+							<TabOverlayDivider />
+						</>
+					)}
+
+					{hasDiskPath && (
+						<TabOverlayMenuItem
+							icon={Copy}
+							label={showCopied === 'path' ? 'Copied!' : 'Copy File Path'}
+							title={tab.path}
+							closeOnClick={false}
+							onClick={handleCopyFilePath}
+						/>
+					)}
+
+					<TabOverlayMenuItem
+						icon={Clipboard}
+						label={showCopied === 'name' ? 'Copied!' : 'Copy File Name'}
+						closeOnClick={false}
+						onClick={handleCopyFileName}
+					/>
+
+					{hasDiskPath && (
+						<TabOverlayMenuItem
+							icon={ExternalLink}
+							label="Open in Default App"
+							onClick={() => {
+								void openFileInDefaultApp({ path: tab.path, sshRemoteId });
+							}}
+						/>
+					)}
+
+					{hasDiskPath && (
+						<TabOverlayMenuItem
+							icon={FolderOpen}
+							label={getRevealLabel(window.maestro.platform)}
+							onClick={() => {
+								void revealInFileManager({ path: tab.path, sshRemoteId });
+							}}
+						/>
+					)}
+
+					{canPublishGist && onPublishGist && (
+						<TabOverlayMenuItem
+							icon={Share2}
+							iconColor={publishedGist ? theme.colors.accent : undefined}
+							label={publishedGist ? 'View Published Gist' : 'Publish as GitHub Gist'}
+							onClick={() => onPublishGist(tab.id)}
+						/>
+					)}
+
+					<TabStandardOverlayActions
+						tabId={tab.id}
+						onSnooze={onSnooze}
+						onMoveToFirst={onMoveToFirst}
+						onMoveToLast={onMoveToLast}
+						isFirstTab={isFirstTab}
+						isLastTab={isLastTab}
+						onClose={onClose}
+						onSelect={onSelect}
+						onCloseOtherTabs={onCloseOtherTabs}
+						onCloseTabsLeft={onCloseTabsLeft}
+						onCloseTabsRight={onCloseTabsRight}
+						totalTabs={totalTabs}
+						tabIndex={tabIndex}
+					/>
+				</TabOverlayMenu>
+			)}
 		>
-			{/* Unsaved edits indicator - pencil icon */}
-			{hasUnsavedEdits && (
-				<span title="Has unsaved changes">
-					<Pencil className="w-3 h-3 shrink-0" style={{ color: theme.colors.warning }} />
-				</span>
-			)}
-
-			{/* Shortcut hint badge - shows tab number for Cmd+1-9 or Cmd+0 navigation */}
-			{shortcutHint !== null && shortcutHint !== undefined && (
-				<span
-					className="w-4 h-4 flex items-center justify-center rounded text-2xs font-medium shrink-0 opacity-50"
-					data-tab-shortcut-hint
-					style={{
-						backgroundColor: theme.colors.border,
-						color: theme.colors.textMain,
-					}}
-				>
-					{shortcutHint}
-				</span>
-			)}
-
-			{/* Kind icon - identifies this as a file tab, always visible (active or not) */}
 			<FileText
 				className="w-3.5 h-3.5 shrink-0"
 				style={{ color: getTabKindColor('file', theme) }}
 				aria-hidden="true"
 			/>
 
-			{/* Tab name - filename without extension, folder-prefixed when ambiguous */}
 			<span
 				data-tab-label
 				className="text-xs font-medium whitespace-nowrap"
@@ -463,7 +292,6 @@ export const FileTab = memo(function FileTab({
 				{tab.customName || displayName || tab.name}
 			</span>
 
-			{/* Extension badge - small rounded pill, uppercase without leading dot */}
 			<span
 				className="px-1 rounded text-3xs font-semibold uppercase leading-none shrink-0"
 				style={{
@@ -475,257 +303,6 @@ export const FileTab = memo(function FileTab({
 			>
 				{tab.extension.replace(/^\./, '').toUpperCase()}
 			</span>
-
-			{/* Close button - visible on hover or when active */}
-			{(isHovered || isActive) && (
-				<button
-					onClick={handleCloseClick}
-					data-tab-close
-					className="p-0.5 rounded hover:bg-white/10 transition-colors shrink-0"
-					title={`Close tab${shortcutSuffix(tabShortcuts.closeTab?.keys)}`}
-				>
-					<X className="w-3 h-3" style={{ color: theme.colors.textDim }} />
-				</button>
-			)}
-
-			{/* Hover / long-press overlay with file info and actions - a portal
-			    (anchored popover on desktop, bottom sheet on a phone) to escape the
-			    tab bar's stacking context */}
-			<TabOverlayPortal
-				open={overlayOpen}
-				position={overlayPosition}
-				positionReady={positionReady}
-				setOverlayRef={setOverlayRef}
-				onMouseEnter={overlayMouseEnter}
-				onMouseLeave={overlayMouseLeave}
-				onClose={() => setOverlayOpen(false)}
-				theme={theme}
-			>
-				{/* Main overlay content - connects directly to tab like an open folder */}
-				<div
-					className="shadow-xl overflow-hidden whitespace-nowrap"
-					style={{
-						backgroundColor: theme.colors.bgSidebar,
-						borderLeft: `1px solid ${theme.colors.border}`,
-						borderRight: `1px solid ${theme.colors.border}`,
-						borderBottom: `1px solid ${theme.colors.border}`,
-						borderBottomLeftRadius: '8px',
-						borderBottomRightRadius: '8px',
-						minWidth: '13.75rem',
-					}}
-				>
-					{/* Actions */}
-					<div className="p-1">
-						{/* Rename - primary action, mirrors AI/browser tab overlays */}
-						{onRename && (
-							<>
-								<button
-									onClick={handleRenameClick}
-									className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-									style={{ color: theme.colors.textMain }}
-								>
-									<Edit2 className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-									Rename Tab
-									{tabShortcuts.renameTab && (
-										<ShortcutHint keys={tabShortcuts.renameTab.keys} theme={theme} />
-									)}
-								</button>
-								<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
-							</>
-						)}
-
-						{/* Copy File Path */}
-						{hasDiskPath && (
-							<button
-								onClick={handleCopyFilePath}
-								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-								style={{ color: theme.colors.textMain }}
-								title={tab.path}
-							>
-								<Copy className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-								{showCopied === 'path' ? 'Copied!' : 'Copy File Path'}
-							</button>
-						)}
-
-						{/* Copy File Name */}
-						<button
-							onClick={handleCopyFileName}
-							className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-							style={{ color: theme.colors.textMain }}
-						>
-							<Clipboard className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-							{showCopied === 'name' ? 'Copied!' : 'Copy File Name'}
-						</button>
-
-						{/* Open in Default App */}
-						{hasDiskPath && (
-							<button
-								onClick={handleOpenInDefaultApp}
-								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-								style={{ color: theme.colors.textMain }}
-							>
-								<ExternalLink className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-								Open in Default App
-							</button>
-						)}
-
-						{/* Reveal in Finder / Explorer - a remote file reveals its fetched copy */}
-						{hasDiskPath && (
-							<button
-								onClick={handleRevealInFinder}
-								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-								style={{ color: theme.colors.textMain }}
-							>
-								<FolderOpen className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-								{getRevealLabel(window.maestro.platform)}
-							</button>
-						)}
-
-						{/* Publish as Gist - text files only, and only when the gh CLI is
-									available. Mirrors the FilePreview toolbar button, so a tab that is
-									not the active one can be published without opening it first. */}
-						{canPublishGist && (
-							<button
-								onClick={handlePublishGistClick}
-								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-								style={{ color: theme.colors.textMain }}
-							>
-								<Share2
-									className="w-3.5 h-3.5"
-									style={{
-										color: publishedGist ? theme.colors.accent : theme.colors.textDim,
-									}}
-								/>
-								{publishedGist ? 'View Published Gist' : 'Publish as GitHub Gist'}
-							</button>
-						)}
-
-						{/* Snooze - park the file until a chosen moment. The path is
-									re-checked on wake, so a file deleted while it slept comes back
-									as a notice rather than an empty tab. */}
-						{onSnooze && (
-							<button
-								onClick={handleSnoozeClick}
-								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs transition-colors hover:bg-white/10"
-								style={{ color: theme.colors.textMain }}
-							>
-								<Clock className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-								Snooze Tab
-								{tabShortcuts.snoozeTab && (
-									<ShortcutHint keys={tabShortcuts.snoozeTab.keys} theme={theme} />
-								)}
-							</button>
-						)}
-
-						{/* Tab Move Actions Section - divider and move options */}
-						{(onMoveToFirst || onMoveToLast) && (
-							<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
-						)}
-
-						{/* Move to First Position - suppressed if already first tab or no handler */}
-						{onMoveToFirst && !isFirstTab && (
-							<button
-								onClick={handleMoveToFirstClick}
-								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs transition-colors hover:bg-white/10"
-								style={{ color: theme.colors.textMain }}
-							>
-								<ChevronsLeft className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-								Move to First Position
-								{tabShortcuts.moveTabToStart && (
-									<ShortcutHint keys={tabShortcuts.moveTabToStart.keys} theme={theme} />
-								)}
-							</button>
-						)}
-
-						{/* Move to Last Position - suppressed if already last tab or no handler */}
-						{onMoveToLast && !isLastTab && (
-							<button
-								onClick={handleMoveToLastClick}
-								className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs transition-colors hover:bg-white/10"
-								style={{ color: theme.colors.textMain }}
-							>
-								<ChevronsRight className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-								Move to Last Position
-								{tabShortcuts.moveTabToEnd && (
-									<ShortcutHint keys={tabShortcuts.moveTabToEnd.keys} theme={theme} />
-								)}
-							</button>
-						)}
-
-						{/* Tab Close Actions Section - divider and close options */}
-						<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
-
-						{/* Close Tab */}
-						<button
-							onClick={handleCloseTabClick}
-							className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs transition-colors hover:bg-white/10"
-							style={{ color: theme.colors.textMain }}
-						>
-							<X className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-							Close Tab
-							{tabShortcuts.closeTab && (
-								<ShortcutHint keys={tabShortcuts.closeTab.keys} theme={theme} />
-							)}
-						</button>
-
-						{/* Close Other Tabs */}
-						{onCloseOtherTabs && (
-							<button
-								onClick={handleCloseOtherTabsClick}
-								className={`w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs transition-colors ${
-									totalTabs === 1 ? 'opacity-40 cursor-default' : 'hover:bg-white/10'
-								}`}
-								style={{ color: theme.colors.textMain }}
-								disabled={totalTabs === 1}
-							>
-								<X className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-								Close Other Tabs
-								{tabShortcuts.closeOtherTabs && (
-									<ShortcutHint keys={tabShortcuts.closeOtherTabs.keys} theme={theme} />
-								)}
-							</button>
-						)}
-
-						{/* Close Tabs to Left */}
-						{onCloseTabsLeft && (
-							<button
-								onClick={handleCloseTabsLeftClick}
-								className={`w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs transition-colors ${
-									tabIndex === 0 ? 'opacity-40 cursor-default' : 'hover:bg-white/10'
-								}`}
-								style={{ color: theme.colors.textMain }}
-								disabled={tabIndex === 0}
-							>
-								<ChevronsLeft className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-								Close Tabs to Left
-								{tabShortcuts.closeTabsLeft && (
-									<ShortcutHint keys={tabShortcuts.closeTabsLeft.keys} theme={theme} />
-								)}
-							</button>
-						)}
-
-						{/* Close Tabs to Right */}
-						{onCloseTabsRight && (
-							<button
-								onClick={handleCloseTabsRightClick}
-								className={`w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs transition-colors ${
-									tabIndex === (totalTabs ?? 1) - 1
-										? 'opacity-40 cursor-default'
-										: 'hover:bg-white/10'
-								}`}
-								style={{ color: theme.colors.textMain }}
-								disabled={tabIndex === (totalTabs ?? 1) - 1}
-							>
-								<ChevronsRight className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-								Close Tabs to Right
-								{tabShortcuts.closeTabsRight && (
-									<ShortcutHint keys={tabShortcuts.closeTabsRight.keys} theme={theme} />
-								)}
-							</button>
-						)}
-					</div>
-				</div>
-			</TabOverlayPortal>
-		</LongPressable>
+		</TabChipShell>
 	);
 });

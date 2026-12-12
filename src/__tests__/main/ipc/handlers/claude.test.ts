@@ -14,6 +14,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain, app, BrowserWindow } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import {
 	registerClaudeHandlers,
 	ClaudeHandlerDependencies,
@@ -21,16 +22,11 @@ import {
 import { captureException } from '../../../../main/utils/sentry';
 
 // Mock electron's ipcMain and app
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	app: {
-		getPath: vi.fn().mockReturnValue('/mock/app/path'),
-	},
-	BrowserWindow: vi.fn(),
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		app: { getPath: vi.fn().mockReturnValue('/mock/app/path') },
+	})
+);
 
 // Mock the logger
 vi.mock('../../../../main/utils/logger', () => ({
@@ -181,7 +177,8 @@ vi.mock('../../../../main/utils/pricing', () => {
 });
 
 describe('Claude IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockClaudeSessionOriginsStore: {
 		get: ReturnType<typeof vi.fn>;
 		set: ReturnType<typeof vi.fn>;
@@ -192,12 +189,7 @@ describe('Claude IPC handlers', () => {
 	beforeEach(() => {
 		// Clear mocks
 		vi.clearAllMocks();
-
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Create mock dependencies
 		mockClaudeSessionOriginsStore = {

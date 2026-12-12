@@ -184,32 +184,36 @@ describe('useInputProcessing', () => {
 		// describes below switch it back on for themselves.
 		useSettingsStore.setState({ automaticTabNamingEnabled: false } as any);
 
-		// Mock window.maestro.process.spawn
-		window.maestro = {
-			...window.maestro,
-			process: {
-				...window.maestro?.process,
-				spawn: vi.fn().mockResolvedValue(undefined),
-				write: vi.fn().mockResolvedValue(undefined),
-				runCommand: vi.fn().mockResolvedValue(undefined),
-				getActiveProcesses: vi.fn().mockResolvedValue([]),
-				broadcastUserInput: vi.fn().mockResolvedValue(undefined),
-				onUserInput: vi.fn().mockReturnValue(() => {}),
-			},
-			agents: {
-				...window.maestro?.agents,
-				get: vi.fn().mockResolvedValue({
-					id: 'claude-code',
-					command: 'claude',
-					path: '/usr/local/bin/claude',
-					args: ['--print', '--verbose'],
-				}),
-			},
-			web: {
-				...window.maestro?.web,
-				broadcastUserInput: vi.fn().mockResolvedValue(undefined),
-			},
-		} as typeof window.maestro;
+		// Configure targeted mocks on global window.maestro
+		vi.mocked(window.maestro.process.spawn)
+			.mockReset()
+			.mockResolvedValue(undefined as never);
+		vi.mocked(window.maestro.process.write)
+			.mockReset()
+			.mockResolvedValue(undefined as never);
+		vi.mocked(window.maestro.process.runCommand)
+			.mockReset()
+			.mockResolvedValue(undefined as never);
+		vi.mocked(window.maestro.process.getActiveProcesses)
+			.mockReset()
+			.mockResolvedValue([] as never);
+		vi.mocked(window.maestro.process.broadcastUserInput)
+			.mockReset()
+			.mockResolvedValue(undefined as never);
+		vi.mocked(window.maestro.process.onUserInput)
+			.mockReset()
+			.mockReturnValue(() => {});
+		vi.mocked(window.maestro.agents.get)
+			.mockReset()
+			.mockResolvedValue({
+				id: 'claude-code',
+				command: 'claude',
+				path: '/usr/local/bin/claude',
+				args: ['--print', '--verbose'],
+			} as never);
+		vi.mocked(window.maestro.web.broadcastUserInput)
+			.mockReset()
+			.mockResolvedValue(undefined as never);
 	});
 
 	afterEach(() => {

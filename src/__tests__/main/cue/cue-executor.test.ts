@@ -21,7 +21,7 @@ import * as path from 'path';
 import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';
 import { signalRemoteAgent } from '../../../shared/maestro-lib/control/ssh-remote-signal';
 import { isolateAgentEnv } from '../../helpers/agentEnvIsolation';
-import { GrokOutputParser } from '../../../main/parsers/grok-output-parser';
+import { GrokOutputParser } from '../../../shared/maestro-lib/parsers/grok-output-parser';
 import * as proofIdentity from '../../../main/plugins/plugin-tool-run-identity';
 import * as wakaTime from '../../../main/wakatime-instance';
 import { logger } from '../../../main/utils/logger';

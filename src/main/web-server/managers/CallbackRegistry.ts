@@ -1,14 +1,3 @@
-import type {
-	GroupChatWorkflowAction,
-	GroupChatWorkflowActionResult,
-} from '../../../shared/group-chat-workflow-types';
-import type { PianolaQueueControl } from '../../../shared/pianola/pianola-dispatch';
-import type { TranslationReport } from '../../../shared/maestro-lib/translation/types';
-import type {
-	QueuedTurnEdit,
-	TurnAgentText,
-	TurnOverrides,
-} from '../../../shared/maestro-lib/client/types';
 /**
  * CallbackRegistry - Manages callback functions for the WebServer
  *
@@ -20,11 +9,9 @@ import type {
 	NotificationInboxRequest,
 	NotificationInboxResult,
 } from '../../../shared/notificationInbox';
-
 import { logger } from '../../utils/logger';
 import { interruptTurnFailure, type InterruptTurnResult } from '../../../shared/turnInterrupt';
-import type { GroupChatSteerResult } from '../../../shared/groupChatSteering';
-import type { MentionRouting } from '../../../shared/crossAgentContext';
+import type { MessageHandlerCallbacks } from '../handlers/messageHandlers/types';
 import type {
 	GetSessionsCallback,
 	GetSessionDetailCallback,
@@ -39,7 +26,6 @@ import type {
 	CloseTabCallback,
 	ReopenTabCallback,
 	RenameTabCallback,
-	RenameTabResult,
 	StarTabCallback,
 	SnoozeCommandCallback,
 	ClosedTabCommandCallback,
@@ -53,57 +39,31 @@ import type {
 	ReorderTabCallback,
 	ToggleBookmarkCallback,
 	OpenFileTabCallback,
-	OpenFileTabOptions,
 	OpenDocumentGraphCallback,
-	OpenDocumentGraphParams,
 	OpenModalCallback,
-	OpenModalParams,
 	RefreshFileTreeCallback,
 	OpenBrowserTabCallback,
-	OpenBrowserTabOptions,
-	OpenBrowserTabResult,
 	CloseBrowserTabCallback,
 	PickBrowserElementCallback,
-	PickBrowserElementRequest,
-	PickBrowserElementResult,
 	BrowserViewportCallback,
-	BrowserViewportRequest,
-	BrowserViewportResult,
 	DesignPickCommandCallback,
 	OpenTerminalTabCallback,
-	OpenTerminalTabConfig,
-	OpenTerminalTabResult,
 	WriteTerminalTabCallback,
-	WriteTerminalTabPayload,
-	WriteTerminalTabResult,
 	ListTerminalTabsCallback,
-	TerminalTabInfo,
 	ReadTerminalTabCallback,
-	ReadTerminalTabPayload,
-	ReadTerminalTabResult,
 	NewAITabWithPromptCallback,
 	ConsultAgentCallback,
-	ConsultAgentParams,
-	ConsultAgentResult,
 	NoteAgentDelegationCallback,
 	EnqueueCommandCallback,
 	EnqueueCommandResult,
 	ListQueueCallback,
-	ListQueueResult,
 	RemoveQueueItemCallback,
-	RemoveQueueItemResult,
 	SteerQueueItemCallback,
-	SteerQueueItemResult,
 	SetQueueItemPausedCallback,
-	SetQueueItemPausedResult,
 	MergeQueueItemCallback,
-	MergeQueueItemResult,
 	EditQueueItemCallback,
-	EditQueueItemResult,
 	MoveQueueItemCallback,
-	MoveQueueItemResult,
 	SendQueueItemNowCallback,
-	SendQueueItemNowResult,
 	RefreshAutoRunDocsCallback,
 	ConfigureAutoRunCallback,
 	LaunchGoalRunCallback,
@@ -124,8 +84,6 @@ import type {
 	CreatePlaybookCallback,
 	UpdatePlaybookCallback,
 	DeletePlaybookCallback,
-	WebPlaybook,
-	WebPlaybookDocument,
 	GetSettingsCallback,
 	SetSettingCallback,
 	GetGroupsCallback,
@@ -136,55 +94,37 @@ import type {
 	MoveSessionToGroupCallback,
 	CreateSessionCallback,
 	CreateWorktreeSessionCallback,
-	CreateSessionConfig,
 	DeleteSessionCallback,
-	DeleteSessionResult,
 	RenameSessionCallback,
 	UpdateSessionCwdCallback,
 	UpdateSessionSshCallback,
 	UpdateSessionConfigCallback,
 	WebSettings,
-	SettingValue,
-	GroupData,
 	GetGitStatusCallback,
 	GetGitDiffCallback,
 	GetGitBranchesForSessionCallback,
 	ListWorktreesForSessionCallback,
-	GitStatusResult,
-	GitDiffResult,
-	GitBranchesResult,
-	ListWorktreesResult,
 	GetGroupChatsCallback,
 	StartGroupChatCallback,
-	StartGroupChatOptions,
-	StartGroupChatResult,
 	GetGroupChatStateCallback,
 	StopGroupChatCallback,
 	ArchiveGroupChatCallback,
 	SetGroupChatUnreadCallback,
 	AddGroupChatParticipantCallback,
-	AddGroupChatParticipantResult,
 	SendGroupChatMessageCallback,
 	SteerGroupChatCallback,
-	SteerGroupChatRequest,
 	EditGroupChatQueuedItemCallback,
 	GroupChatWorkflowCallback,
-	GroupChatState,
 	TabContextOpCallback,
 	CreateGistCallback,
-	CueEngineStatusInfo,
 	GetCueStatusCallback,
 	GetCueSubscriptionsCallback,
 	ToggleCueSubscriptionCallback,
 	GetCueActivityCallback,
 	TriggerCueSubscriptionCallback,
 	CueParityActionCallback,
-	CueSubscriptionInfo,
-	CueActivityEntry,
 	GetAchievementsCallback,
-	AchievementData,
 	GenerateDirectorNotesSynopsisCallback,
-	DirectorNotesSynopsisResult,
 	NotifyToastCallback,
 	CadenzaViewCallback,
 	MovementViewCallback,
@@ -193,63 +133,33 @@ import type {
 	InteractMovementDesignerCallback,
 	NotifyCenterFlashCallback,
 	GetDebugPackageDepsCallback,
-	NotifyToastParams,
-	NotifyCenterFlashParams,
 	GetMarketplaceManifestCallback,
 	GetMarketplaceDocumentCallback,
 	GetMarketplaceReadmeCallback,
 	ImportMarketplacePlaybookCallback,
-	MarketplaceManifestResult,
-	MarketplaceImportResult,
 	ListDesktopSessionsCallback,
 	GetSessionHistoryCallback,
-	GetSessionHistoryOptions,
-	SessionHistoryResult,
 } from '../types';
-import type { SnoozeCommandRequest, SnoozeCommandResult } from '../../../shared/snoozeCommands';
-import type {
-	ClosedTabCommandRequest,
-	ClosedTabCommandResult,
-} from '../../../shared/closedTabCommands';
-import type { RecallCommandRequest, RecallCommandResult } from '../../../shared/recallCommands';
-import type {
-	MessagePinCommandRequest,
-	MessagePinCommandResult,
-} from '../../../shared/messagePinCommands';
-import type { TabContextOpRequest, TabContextOpResult } from '../../../shared/tabContextOps';
-import type {
-	AccountCommandRequest,
-	AccountCommandResult,
-} from '../../../shared/agentAccountCommands';
-import type {
-	SteeringCommandRequest,
-	SteeringCommandResult,
-} from '../../../shared/autoRunSteeringCommands';
-import type {
-	DiffReviewCommandRequest,
-	DiffReviewCommandResult,
-} from '../../../shared/diffReviewCommands';
-import type { WindowCommandRequest, WindowCommandResult } from '../../../shared/windowCommands';
-import type {
-	ThroughputGaugeCommandRequest,
-	ThroughputGaugeCommandResult,
-} from '../../../shared/throughputGaugeCommands';
-import type {
-	DesignPickCommandRequest,
-	DesignPickCommandResult,
-} from '../../../shared/designPickCommands';
-import type { GroupAppearance, GroupUpdateRequest } from '../../../shared/groupAppearance';
-import type { CadenzaPayload } from '../../../shared/cadenza-types';
-import type { MovementPayload, MovementStateSnapshot } from '../../../shared/movement-types';
-import type {
-	AutoRunRemoteControl,
-	AutoRunRemoteResult,
-	StartAutoRunCallback,
-	ControlAutoRunCallback,
-} from '../../../shared/autoRunRemote';
-import type { BatchRunConfig } from '../../../shared/types';
+import type { StartAutoRunCallback, ControlAutoRunCallback } from '../../../shared/autoRunRemote';
 
 const LOG_CONTEXT = 'CallbackRegistry';
+
+const DEFAULT_WEB_SETTINGS: Omit<WebSettings, 'shortcuts'> = {
+	theme: 'dracula',
+	fontSize: 14,
+	enterToSendAI: false,
+	relayArchiveHours: 24,
+	defaultSaveToHistory: true,
+	defaultShowThinking: 'off',
+	autoScroll: true,
+	notificationsEnabled: true,
+	audioFeedbackEnabled: false,
+	colorBlindMode: 'none',
+	conductorProfile: '',
+	maxOutputLines: null,
+};
+
+const notConfigured = (error: string) => ({ success: false as const, error });
 
 /**
  * All callback types supported by the WebServer
@@ -385,160 +295,216 @@ export interface WebServerCallbacks {
 	getSessionHistory: GetSessionHistoryCallback | null;
 }
 
-export class CallbackRegistry {
-	private callbacks: WebServerCallbacks = {
-		getSessions: null,
-		getSessionDetail: null,
-		getTheme: null,
-		getBionifyReadingMode: null,
-		getCustomCommands: null,
-		writeToSession: null,
-		executeCommand: null,
-		interruptSession: null,
-		switchMode: null,
-		selectSession: null,
-		selectTab: null,
-		newTab: null,
-		closeTab: null,
-		reopenTab: null,
-		renameTab: null,
-		starTab: null,
-		snoozeCommand: null,
-		closedTabCommand: null,
-		recallCommand: null,
-		messagePinCommand: null,
-		accountCommand: null,
-		autoRunSteeringCommand: null,
-		diffReviewCommand: null,
-		windowCommand: null,
-		throughputGaugeCommand: null,
-		reorderTab: null,
-		toggleBookmark: null,
-		openFileTab: null,
-		openDocumentGraph: null,
-		openModal: null,
-		notificationInbox: null,
-		refreshFileTree: null,
-		openBrowserTab: null,
-		closeBrowserTab: null,
-		pickBrowserElement: null,
-		browserViewport: null,
-		designPickCommand: null,
-		openTerminalTab: null,
-		writeTerminalTab: null,
-		listTerminalTabs: null,
-		readTerminalTab: null,
-		newAITabWithPrompt: null,
-		consultAgent: null,
-		noteAgentDelegation: null,
-		enqueueCommand: null,
-		listQueue: null,
-		removeQueueItem: null,
-		steerQueueItem: null,
-		setQueueItemPaused: null,
-		mergeQueueItem: null,
-		editQueueItem: null,
-		moveQueueItem: null,
-		sendQueueItemNow: null,
-		refreshAutoRunDocs: null,
-		configureAutoRun: null,
-		launchGoalRun: null,
-		setSessionAutoRunFolder: null,
-		getHistory: null,
-		getAutoRunDocs: null,
-		getAutoRunDocContent: null,
-		saveAutoRunDoc: null,
-		stopAutoRun: null,
-		startAutoRun: null,
-		controlAutoRun: null,
-		resetAutoRunDocTasks: null,
-		resumeAutoRunError: null,
-		skipAutoRunDocument: null,
-		abortAutoRunError: null,
-		listPlaybooks: null,
-		createPlaybook: null,
-		updatePlaybook: null,
-		deletePlaybook: null,
-		getSettings: null,
-		setSetting: null,
-		getGroups: null,
-		createGroup: null,
-		renameGroup: null,
-		updateGroup: null,
-		deleteGroup: null,
-		moveSessionToGroup: null,
-		createSession: null,
-		createWorktreeSession: null,
-		deleteSession: null,
-		renameSession: null,
-		updateSessionCwd: null,
-		updateSessionSsh: null,
-		updateSessionConfig: null,
-		getGitStatus: null,
-		getGitDiff: null,
-		getGitBranchesForSession: null,
-		listWorktreesForSession: null,
-		getGroupChats: null,
-		startGroupChat: null,
-		getGroupChatState: null,
-		stopGroupChat: null,
-		archiveGroupChat: null,
-		setGroupChatUnread: null,
-		addGroupChatParticipant: null,
-		sendGroupChatMessage: null,
-		steerGroupChat: null,
-		editGroupChatQueuedItem: null,
-		groupChatWorkflow: null,
-		tabContextOp: null,
-		createGist: null,
-		getCueStatus: null,
-		getCueSubscriptions: null,
-		toggleCueSubscription: null,
-		getCueActivity: null,
-		triggerCueSubscription: null,
-		cueParityAction: null,
-		getAchievements: null,
-		generateDirectorNotesSynopsis: null,
-		notifyToast: null,
-		cadenzaView: null,
-		movementView: null,
-		getMovementState: null,
-		getMovementDesignerInspection: null,
-		interactMovementDesigner: null,
-		notifyCenterFlash: null,
-		getDebugPackageDeps: null,
-		getMarketplaceManifest: null,
-		getMarketplaceDocument: null,
-		getMarketplaceReadme: null,
-		importMarketplacePlaybook: null,
-		listDesktopSessions: null,
-		getSessionHistory: null,
-	};
+/** Message handler callbacks supplied directly by WebServer rather than CallbackRegistry. */
+type WebServerLocalCallbackKey =
+	| 'getAutoRunState'
+	| 'getLiveSessionInfo'
+	| 'isSessionLive'
+	| 'confirmQueueItem'
+	| 'releaseQueueItem'
+	| 'listCuePipelines'
+	| 'getCuePipeline'
+	| 'setCuePipeline'
+	| 'removeCuePipeline'
+	| 'exportCueBundle'
+	| 'importCueBundle'
+	| 'cuePolicyAction'
+	| 'writeToTerminal'
+	| 'resizeTerminal'
+	| 'spawnTerminalForWeb'
+	| 'killTerminalForWeb';
 
-	// ============ Getter Methods ============
+/** Subset of MessageHandlerCallbacks backed directly by CallbackRegistry methods. */
+export type RegistryMessageHandlerCallbacks = Omit<
+	MessageHandlerCallbacks,
+	WebServerLocalCallbackKey
+>;
+
+/** Exhaustive key map verified against RegistryMessageHandlerCallbacks at compile time. */
+const MESSAGE_HANDLER_CALLBACK_MAP: Record<keyof RegistryMessageHandlerCallbacks, true> = {
+	getSessionDetail: true,
+	executeCommand: true,
+	switchMode: true,
+	selectSession: true,
+	selectTab: true,
+	newTab: true,
+	closeTab: true,
+	renameTab: true,
+	starTab: true,
+	snoozeCommand: true,
+	closedTabCommand: true,
+	recallCommand: true,
+	messagePinCommand: true,
+	accountCommand: true,
+	autoRunSteeringCommand: true,
+	diffReviewCommand: true,
+	windowCommand: true,
+	throughputGaugeCommand: true,
+	reorderTab: true,
+	toggleBookmark: true,
+	openFileTab: true,
+	refreshFileTree: true,
+	openBrowserTab: true,
+	closeBrowserTab: true,
+	pickBrowserElement: true,
+	browserViewport: true,
+	designPickCommand: true,
+	notificationInbox: true,
+	openModal: true,
+	openDocumentGraph: true,
+	openTerminalTab: true,
+	writeTerminalTab: true,
+	listTerminalTabs: true,
+	readTerminalTab: true,
+	newAITabWithPrompt: true,
+	interruptSession: true,
+	consultAgent: true,
+	noteAgentDelegation: true,
+	enqueueCommand: true,
+	listQueue: true,
+	removeQueueItem: true,
+	steerQueueItem: true,
+	setQueueItemPaused: true,
+	mergeQueueItem: true,
+	editQueueItem: true,
+	moveQueueItem: true,
+	sendQueueItemNow: true,
+	refreshAutoRunDocs: true,
+	configureAutoRun: true,
+	launchGoalRun: true,
+	setSessionAutoRunFolder: true,
+	getSessions: true,
+	getAutoRunDocs: true,
+	getAutoRunDocContent: true,
+	saveAutoRunDoc: true,
+	stopAutoRun: true,
+	resetAutoRunDocTasks: true,
+	resumeAutoRunError: true,
+	skipAutoRunDocument: true,
+	abortAutoRunError: true,
+	listPlaybooks: true,
+	createPlaybook: true,
+	updatePlaybook: true,
+	deletePlaybook: true,
+	getSettings: true,
+	setSetting: true,
+	getGroups: true,
+	createGroup: true,
+	renameGroup: true,
+	updateGroup: true,
+	deleteGroup: true,
+	moveSessionToGroup: true,
+	createSession: true,
+	createWorktreeSession: true,
+	deleteSession: true,
+	renameSession: true,
+	updateSessionCwd: true,
+	updateSessionSsh: true,
+	updateSessionConfig: true,
+	getGitStatus: true,
+	getGitDiff: true,
+	getGitBranchesForSession: true,
+	listWorktreesForSession: true,
+	getGroupChats: true,
+	startGroupChat: true,
+	getGroupChatState: true,
+	stopGroupChat: true,
+	archiveGroupChat: true,
+	setGroupChatUnread: true,
+	addGroupChatParticipant: true,
+	sendGroupChatMessage: true,
+	steerGroupChat: true,
+	editGroupChatQueuedItem: true,
+	groupChatWorkflow: true,
+	tabContextOp: true,
+	createGist: true,
+	getCueStatus: true,
+	getCueSubscriptions: true,
+	toggleCueSubscription: true,
+	getCueActivity: true,
+	triggerCueSubscription: true,
+	cueParityAction: true,
+	getAchievements: true,
+	generateDirectorNotesSynopsis: true,
+	notifyToast: true,
+	cadenzaView: true,
+	movementView: true,
+	getMovementState: true,
+	getMovementDesignerInspection: true,
+	interactMovementDesigner: true,
+	notifyCenterFlash: true,
+	getDebugPackageDeps: true,
+	getMarketplaceManifest: true,
+	getMarketplaceDocument: true,
+	getMarketplaceReadme: true,
+	importMarketplacePlaybook: true,
+	listDesktopSessions: true,
+	getSessionHistory: true,
+};
+
+const MESSAGE_HANDLER_CALLBACK_KEYS = Object.keys(MESSAGE_HANDLER_CALLBACK_MAP) as Array<
+	keyof RegistryMessageHandlerCallbacks
+>;
+
+export class CallbackRegistry {
+	private callbacks: Partial<WebServerCallbacks> = {};
+
+	/** Bulk-register any subset of WebServer callbacks. */
+	registerCallbacks(partial: Partial<WebServerCallbacks>): void {
+		Object.assign(this.callbacks, partial);
+	}
+
+	/** Build the MessageHandlerCallbacks view backed by this registry. */
+	toMessageHandlerCallbacks(): RegistryMessageHandlerCallbacks {
+		const view: Record<string, unknown> = {};
+		for (const key of MESSAGE_HANDLER_CALLBACK_KEYS) {
+			view[key] = (...args: unknown[]) => (this[key] as (...a: unknown[]) => unknown)(...args);
+		}
+		return view as unknown as RegistryMessageHandlerCallbacks;
+	}
+
+	private invoke<K extends keyof WebServerCallbacks, R>(
+		key: K,
+		fallback: R,
+		...args: Parameters<NonNullable<WebServerCallbacks[K]>>
+	): R {
+		const fn = this.callbacks[key] as ((...a: unknown[]) => R) | null | undefined;
+		return fn ? fn(...args) : fallback;
+	}
+
+	private async invokeAsync<K extends keyof WebServerCallbacks, R>(
+		key: K,
+		fallback: R,
+		...args: Parameters<NonNullable<WebServerCallbacks[K]>>
+	): Promise<R> {
+		const fn = this.callbacks[key] as ((...a: unknown[]) => Promise<R>) | null | undefined;
+		return fn ? fn(...args) : fallback;
+	}
+
+	// ============ Getter / Dispatch Methods ============
 
 	getSessions(hostRoster?: boolean): ReturnType<GetSessionsCallback> | [] {
-		return this.callbacks.getSessions?.(hostRoster) ?? [];
+		return this.invoke('getSessions', [], hostRoster);
 	}
 
 	getSessionDetail(sessionId: string, tabId?: string): ReturnType<GetSessionDetailCallback> | null {
-		return this.callbacks.getSessionDetail?.(sessionId, tabId) ?? null;
+		return this.invoke('getSessionDetail', null, sessionId, tabId);
 	}
 
 	getTheme(): ReturnType<GetThemeCallback> | null {
-		return this.callbacks.getTheme?.() ?? null;
+		return this.invoke('getTheme', null);
 	}
 
 	getBionifyReadingMode(): ReturnType<GetBionifyReadingModeCallback> {
-		return this.callbacks.getBionifyReadingMode?.() ?? false;
+		return this.invoke('getBionifyReadingMode', false);
 	}
 
 	getCustomCommands(): ReturnType<GetCustomCommandsCallback> | [] {
-		return this.callbacks.getCustomCommands?.() ?? [];
+		return this.invoke('getCustomCommands', []);
 	}
 
 	writeToSession(sessionId: string, data: string): boolean {
-		return this.callbacks.writeToSession?.(sessionId, data) ?? false;
+		return this.invoke('writeToSession', false, sessionId, data);
 	}
 
 	async executeCommand(
@@ -549,7 +515,7 @@ export class CallbackRegistry {
 		force?: boolean,
 		images?: string[],
 		background?: boolean,
-		mentionRouting?: MentionRouting,
+		mentionRouting?: Parameters<ExecuteCommandCallback>[7],
 		requireDeliveryReceipt?: boolean,
 		pianolaDispatchId?: string
 	): Promise<ExecuteCommandOutcome> {
@@ -571,35 +537,30 @@ export class CallbackRegistry {
 		);
 	}
 
-	async interruptSession(sessionId: string, tabId?: string): Promise<InterruptTurnResult> {
-		if (!this.callbacks.interruptSession) {
-			return interruptTurnFailure(
+	interruptSession(sessionId: string, tabId?: string): Promise<InterruptTurnResult> {
+		return this.invokeAsync(
+			'interruptSession',
+			interruptTurnFailure(
 				sessionId,
 				tabId ?? null,
 				'RENDERER_UNAVAILABLE',
 				'Session interrupt service not configured'
-			);
-		}
-		return this.callbacks.interruptSession(sessionId, tabId);
+			),
+			sessionId,
+			tabId
+		);
 	}
 
-	async switchMode(
-		sessionId: string,
-		mode: 'ai' | 'terminal',
-		background?: boolean
-	): Promise<boolean> {
-		if (!this.callbacks.switchMode) return false;
-		return this.callbacks.switchMode(sessionId, mode, background);
+	switchMode(sessionId: string, mode: 'ai' | 'terminal', background?: boolean): Promise<boolean> {
+		return this.invokeAsync('switchMode', false, sessionId, mode, background);
 	}
 
-	async selectSession(sessionId: string, tabId?: string, focus?: boolean): Promise<boolean> {
-		if (!this.callbacks.selectSession) return false;
-		return this.callbacks.selectSession(sessionId, tabId, focus);
+	selectSession(sessionId: string, tabId?: string, focus?: boolean): Promise<boolean> {
+		return this.invokeAsync('selectSession', false, sessionId, tabId, focus);
 	}
 
-	async selectTab(sessionId: string, tabId: string): Promise<boolean> {
-		if (!this.callbacks.selectTab) return false;
-		return this.callbacks.selectTab(sessionId, tabId);
+	selectTab(...args: Parameters<SelectTabCallback>): ReturnType<SelectTabCallback> {
+		return this.invokeAsync('selectTab', false, ...args);
 	}
 
 	async newTab(
@@ -613,223 +574,227 @@ export class CallbackRegistry {
 			: this.callbacks.newTab(sessionId, background);
 	}
 
-	async closeTab(sessionId: string, tabId: string): Promise<boolean> {
-		if (!this.callbacks.closeTab) return false;
-		return this.callbacks.closeTab(sessionId, tabId);
+	closeTab(...args: Parameters<CloseTabCallback>): ReturnType<CloseTabCallback> {
+		return this.invokeAsync('closeTab', false, ...args);
 	}
 
 	/** Restore the requested conversation from the owning renderer's close history. */
-	async reopenTab(sessionId: string, tabId: string): Promise<{ tabId: string } | null> {
-		return this.callbacks.reopenTab?.(sessionId, tabId) ?? null;
+	reopenTab(...args: Parameters<ReopenTabCallback>): ReturnType<ReopenTabCallback> {
+		return this.invokeAsync('reopenTab', null, ...args);
 	}
 
-	async renameTab(
-		sessionId: string,
-		tabId: string,
-		newName: string
-	): Promise<boolean | RenameTabResult> {
-		if (!this.callbacks.renameTab) return false;
-		return this.callbacks.renameTab(sessionId, tabId, newName);
+	renameTab(...args: Parameters<RenameTabCallback>): ReturnType<RenameTabCallback> {
+		return this.invokeAsync('renameTab', false, ...args);
 	}
 
-	async starTab(sessionId: string, tabId: string, starred: boolean): Promise<boolean> {
-		if (!this.callbacks.starTab) return false;
-		return this.callbacks.starTab(sessionId, tabId, starred);
+	starTab(...args: Parameters<StarTabCallback>): ReturnType<StarTabCallback> {
+		return this.invokeAsync('starTab', false, ...args);
 	}
 
-	async accountCommand(request: AccountCommandRequest): Promise<AccountCommandResult> {
-		if (!this.callbacks.accountCommand) {
-			return { success: false, error: 'Account switching is not configured' };
-		}
-		return this.callbacks.accountCommand(request);
+	accountCommand(...args: Parameters<AccountCommandCallback>): ReturnType<AccountCommandCallback> {
+		return this.invokeAsync(
+			'accountCommand',
+			notConfigured('Account switching is not configured'),
+			...args
+		);
 	}
 
-	async snoozeCommand(request: SnoozeCommandRequest): Promise<SnoozeCommandResult> {
-		if (!this.callbacks.snoozeCommand) {
-			return { success: false, error: 'Snooze is not configured' };
-		}
-		return this.callbacks.snoozeCommand(request);
+	snoozeCommand(...args: Parameters<SnoozeCommandCallback>): ReturnType<SnoozeCommandCallback> {
+		return this.invokeAsync('snoozeCommand', notConfigured('Snooze is not configured'), ...args);
 	}
 
-	async closedTabCommand(request: ClosedTabCommandRequest): Promise<ClosedTabCommandResult> {
-		if (!this.callbacks.closedTabCommand) {
-			return { success: false, error: 'Reopening closed tabs is not configured' };
-		}
-		return this.callbacks.closedTabCommand(request);
+	closedTabCommand(
+		...args: Parameters<ClosedTabCommandCallback>
+	): ReturnType<ClosedTabCommandCallback> {
+		return this.invokeAsync(
+			'closedTabCommand',
+			notConfigured('Reopening closed tabs is not configured'),
+			...args
+		);
 	}
 
-	async recallCommand(request: RecallCommandRequest): Promise<RecallCommandResult> {
-		if (!this.callbacks.recallCommand) {
-			return { success: false, error: 'Recall is not configured' };
-		}
-		return this.callbacks.recallCommand(request);
+	recallCommand(...args: Parameters<RecallCommandCallback>): ReturnType<RecallCommandCallback> {
+		return this.invokeAsync('recallCommand', notConfigured('Recall is not configured'), ...args);
 	}
 
-	async messagePinCommand(request: MessagePinCommandRequest): Promise<MessagePinCommandResult> {
-		if (!this.callbacks.messagePinCommand) {
-			return { success: false, error: 'Message pins are not configured' };
-		}
-		return this.callbacks.messagePinCommand(request);
+	messagePinCommand(
+		...args: Parameters<MessagePinCommandCallback>
+	): ReturnType<MessagePinCommandCallback> {
+		return this.invokeAsync(
+			'messagePinCommand',
+			notConfigured('Message pins are not configured'),
+			...args
+		);
 	}
 
-	async autoRunSteeringCommand(request: SteeringCommandRequest): Promise<SteeringCommandResult> {
-		if (!this.callbacks.autoRunSteeringCommand) {
-			return { success: false, error: 'Auto Run steering is not configured' };
-		}
-		return this.callbacks.autoRunSteeringCommand(request);
+	autoRunSteeringCommand(
+		...args: Parameters<AutoRunSteeringCommandCallback>
+	): ReturnType<AutoRunSteeringCommandCallback> {
+		return this.invokeAsync(
+			'autoRunSteeringCommand',
+			notConfigured('Auto Run steering is not configured'),
+			...args
+		);
 	}
 
-	async diffReviewCommand(request: DiffReviewCommandRequest): Promise<DiffReviewCommandResult> {
-		if (!this.callbacks.diffReviewCommand) {
-			return { success: false, error: 'Diff review is not configured' };
-		}
-		return this.callbacks.diffReviewCommand(request);
+	diffReviewCommand(
+		...args: Parameters<DiffReviewCommandCallback>
+	): ReturnType<DiffReviewCommandCallback> {
+		return this.invokeAsync(
+			'diffReviewCommand',
+			notConfigured('Diff review is not configured'),
+			...args
+		);
 	}
 
-	async windowCommand(request: WindowCommandRequest): Promise<WindowCommandResult> {
-		if (!this.callbacks.windowCommand) {
-			return { success: false, error: 'Window commands are not configured' };
-		}
-		return this.callbacks.windowCommand(request);
+	windowCommand(...args: Parameters<WindowCommandCallback>): ReturnType<WindowCommandCallback> {
+		return this.invokeAsync(
+			'windowCommand',
+			notConfigured('Window commands are not configured'),
+			...args
+		);
 	}
 
-	async throughputGaugeCommand(
-		request: ThroughputGaugeCommandRequest
-	): Promise<ThroughputGaugeCommandResult> {
-		if (!this.callbacks.throughputGaugeCommand) {
-			return { success: false, error: 'Throughput Gauge commands are not configured' };
-		}
-		return this.callbacks.throughputGaugeCommand(request);
+	throughputGaugeCommand(
+		...args: Parameters<ThroughputGaugeCommandCallback>
+	): ReturnType<ThroughputGaugeCommandCallback> {
+		return this.invokeAsync(
+			'throughputGaugeCommand',
+			notConfigured('Throughput Gauge commands are not configured'),
+			...args
+		);
 	}
 
-	async reorderTab(sessionId: string, fromIndex: number, toIndex: number): Promise<boolean> {
-		if (!this.callbacks.reorderTab) return false;
-		return this.callbacks.reorderTab(sessionId, fromIndex, toIndex);
+	reorderTab(...args: Parameters<ReorderTabCallback>): ReturnType<ReorderTabCallback> {
+		return this.invokeAsync('reorderTab', false, ...args);
 	}
 
-	async toggleBookmark(sessionId: string): Promise<boolean> {
-		if (!this.callbacks.toggleBookmark) return false;
-		return this.callbacks.toggleBookmark(sessionId);
+	toggleBookmark(...args: Parameters<ToggleBookmarkCallback>): ReturnType<ToggleBookmarkCallback> {
+		return this.invokeAsync('toggleBookmark', false, ...args);
 	}
 
-	async openFileTab(
-		sessionId: string,
-		filePath: string,
-		options: OpenFileTabOptions
-	): Promise<boolean> {
-		if (!this.callbacks.openFileTab) return false;
-		return this.callbacks.openFileTab(sessionId, filePath, options);
+	openFileTab(...args: Parameters<OpenFileTabCallback>): ReturnType<OpenFileTabCallback> {
+		return this.invokeAsync('openFileTab', false, ...args);
 	}
 
-	async openDocumentGraph(params: OpenDocumentGraphParams): Promise<boolean> {
-		if (!this.callbacks.openDocumentGraph) return false;
-		return this.callbacks.openDocumentGraph(params);
+	openDocumentGraph(
+		...args: Parameters<OpenDocumentGraphCallback>
+	): ReturnType<OpenDocumentGraphCallback> {
+		return this.invokeAsync('openDocumentGraph', false, ...args);
 	}
 
 	/** Execute a history operation in the desktop renderer. */
-	async notificationInbox(request: NotificationInboxRequest): Promise<NotificationInboxResult> {
-		return (
-			this.callbacks.notificationInbox?.(request) ?? {
-				success: false,
-				error: 'Notification inbox unavailable',
-			}
+	notificationInbox(request: NotificationInboxRequest): Promise<NotificationInboxResult> {
+		return this.invokeAsync(
+			'notificationInbox',
+			notConfigured('Notification inbox unavailable'),
+			request
 		);
 	}
+
 	setNotificationInboxCallback(
 		callback: (request: NotificationInboxRequest) => Promise<NotificationInboxResult>
 	): void {
 		this.callbacks.notificationInbox = callback;
 	}
 
-	async openModal(params: OpenModalParams): Promise<boolean> {
-		if (!this.callbacks.openModal) return false;
-		return this.callbacks.openModal(params);
+	openModal(...args: Parameters<OpenModalCallback>): ReturnType<OpenModalCallback> {
+		return this.invokeAsync('openModal', false, ...args);
 	}
 
-	async refreshFileTree(sessionId: string): Promise<boolean> {
-		if (!this.callbacks.refreshFileTree) return false;
-		return this.callbacks.refreshFileTree(sessionId);
+	refreshFileTree(
+		...args: Parameters<RefreshFileTreeCallback>
+	): ReturnType<RefreshFileTreeCallback> {
+		return this.invokeAsync('refreshFileTree', false, ...args);
 	}
 
-	async openBrowserTab(
+	openBrowserTab(
 		sessionId: string,
 		url: string,
-		options?: OpenBrowserTabOptions
-	): Promise<OpenBrowserTabResult> {
-		if (!this.callbacks.openBrowserTab) return { success: false };
-		return this.callbacks.openBrowserTab(sessionId, url, options);
+		options?: Parameters<OpenBrowserTabCallback>[2]
+	): ReturnType<OpenBrowserTabCallback> {
+		return this.invokeAsync('openBrowserTab', { success: false }, sessionId, url, options);
 	}
 
-	async closeBrowserTab(tabId: string): Promise<boolean> {
-		if (!this.callbacks.closeBrowserTab) return false;
-		return this.callbacks.closeBrowserTab(tabId);
+	closeBrowserTab(
+		...args: Parameters<CloseBrowserTabCallback>
+	): ReturnType<CloseBrowserTabCallback> {
+		return this.invokeAsync('closeBrowserTab', false, ...args);
 	}
 
-	async pickBrowserElement(request: PickBrowserElementRequest): Promise<PickBrowserElementResult> {
-		if (!this.callbacks.pickBrowserElement) {
-			return { success: false, error: 'Browser Design Mode not configured', screenshot: false };
-		}
-		return this.callbacks.pickBrowserElement(request);
+	pickBrowserElement(
+		...args: Parameters<PickBrowserElementCallback>
+	): ReturnType<PickBrowserElementCallback> {
+		return this.invokeAsync(
+			'pickBrowserElement',
+			{ success: false, error: 'Browser Design Mode not configured', screenshot: false },
+			...args
+		);
 	}
 
-	async browserViewport(request: BrowserViewportRequest): Promise<BrowserViewportResult> {
-		if (!this.callbacks.browserViewport) {
-			return { success: false, error: 'Browser viewport not configured' };
-		}
-		return this.callbacks.browserViewport(request);
+	browserViewport(
+		...args: Parameters<BrowserViewportCallback>
+	): ReturnType<BrowserViewportCallback> {
+		return this.invokeAsync(
+			'browserViewport',
+			notConfigured('Browser viewport not configured'),
+			...args
+		);
 	}
 
-	async designPickCommand(request: DesignPickCommandRequest): Promise<DesignPickCommandResult> {
-		if (!this.callbacks.designPickCommand) {
-			return { success: false, error: 'Browser Design Mode not configured' };
-		}
-		return this.callbacks.designPickCommand(request);
+	designPickCommand(
+		...args: Parameters<DesignPickCommandCallback>
+	): ReturnType<DesignPickCommandCallback> {
+		return this.invokeAsync(
+			'designPickCommand',
+			notConfigured('Browser Design Mode not configured'),
+			...args
+		);
 	}
 
-	async openTerminalTab(
+	openTerminalTab(
 		sessionId: string,
-		config: OpenTerminalTabConfig,
-		options?: { background?: boolean }
-	): Promise<OpenTerminalTabResult> {
-		if (!this.callbacks.openTerminalTab) return { success: false };
-		return this.callbacks.openTerminalTab(sessionId, config, options);
+		config: Parameters<OpenTerminalTabCallback>[1],
+		options?: Parameters<OpenTerminalTabCallback>[2]
+	): ReturnType<OpenTerminalTabCallback> {
+		return this.invokeAsync('openTerminalTab', { success: false }, sessionId, config, options);
 	}
 
-	async writeTerminalTab(
-		sessionId: string,
-		payload: WriteTerminalTabPayload
-	): Promise<WriteTerminalTabResult> {
-		if (!this.callbacks.writeTerminalTab) {
-			return { success: false, error: 'Terminal writes not configured' };
-		}
-		return this.callbacks.writeTerminalTab(sessionId, payload);
+	writeTerminalTab(
+		...args: Parameters<WriteTerminalTabCallback>
+	): ReturnType<WriteTerminalTabCallback> {
+		return this.invokeAsync(
+			'writeTerminalTab',
+			notConfigured('Terminal writes not configured'),
+			...args
+		);
 	}
 
-	async listTerminalTabs(sessionId?: string): Promise<TerminalTabInfo[]> {
-		if (!this.callbacks.listTerminalTabs) return [];
-		return this.callbacks.listTerminalTabs(sessionId);
+	listTerminalTabs(sessionId?: string): ReturnType<ListTerminalTabsCallback> {
+		return this.invokeAsync('listTerminalTabs', [], sessionId);
 	}
 
-	async readTerminalTab(
-		sessionId: string,
-		payload: ReadTerminalTabPayload
-	): Promise<ReadTerminalTabResult> {
-		if (!this.callbacks.readTerminalTab) {
-			return { success: false, error: 'Terminal reads not configured' };
-		}
-		return this.callbacks.readTerminalTab(sessionId, payload);
+	readTerminalTab(
+		...args: Parameters<ReadTerminalTabCallback>
+	): ReturnType<ReadTerminalTabCallback> {
+		return this.invokeAsync(
+			'readTerminalTab',
+			notConfigured('Terminal reads not configured'),
+			...args
+		);
 	}
 
-	async newAITabWithPrompt(
+	newAITabWithPrompt(
 		sessionId: string,
 		prompt: string,
 		background?: boolean,
 		hidden?: boolean,
-		mentionRouting?: MentionRouting,
-		control?: import('../../../shared/pianola/pianola-dispatch').PianolaNewTabControl
-	): Promise<import('../types').NewAITabWithPromptResult> {
-		if (!this.callbacks.newAITabWithPrompt) return { success: false };
-		return this.callbacks.newAITabWithPrompt(
+		mentionRouting?: Parameters<NewAITabWithPromptCallback>[4],
+		control?: Parameters<NewAITabWithPromptCallback>[5]
+	): ReturnType<NewAITabWithPromptCallback> {
+		return this.invokeAsync(
+			'newAITabWithPrompt',
+			{ success: false },
 			sessionId,
 			prompt,
 			background,
@@ -839,16 +804,16 @@ export class CallbackRegistry {
 		);
 	}
 
-	async consultAgent(params: ConsultAgentParams): Promise<ConsultAgentResult> {
-		if (!this.callbacks.consultAgent) {
-			return { success: false, error: 'Cross-agent consults are not configured' };
-		}
-		return this.callbacks.consultAgent(params);
+	consultAgent(...args: Parameters<ConsultAgentCallback>): ReturnType<ConsultAgentCallback> {
+		return this.invokeAsync(
+			'consultAgent',
+			notConfigured('Cross-agent consults are not configured'),
+			...args
+		);
 	}
 
 	noteAgentDelegation(notice: Parameters<NoteAgentDelegationCallback>[0]): void {
-		if (!this.callbacks.noteAgentDelegation) return;
-		this.callbacks.noteAgentDelegation(notice);
+		this.callbacks.noteAgentDelegation?.(notice);
 	}
 
 	async enqueueCommand(
@@ -859,14 +824,14 @@ export class CallbackRegistry {
 		images?: string[],
 		background?: boolean,
 		held?: boolean,
-		mentionRouting?: MentionRouting,
+		mentionRouting?: Parameters<EnqueueCommandCallback>[7],
 		dispatchCallback?: boolean,
-		control?: PianolaQueueControl,
-		turnOverrides?: TurnOverrides,
-		agentText?: TurnAgentText,
+		control?: Parameters<EnqueueCommandCallback>[9],
+		turnOverrides?: Parameters<EnqueueCommandCallback>[10],
+		agentText?: Parameters<EnqueueCommandCallback>[11],
 		entryId?: string
 	): Promise<EnqueueCommandResult> {
-		if (!this.callbacks.enqueueCommand) return { success: false, error: 'not configured' };
+		if (!this.callbacks.enqueueCommand) return notConfigured('not configured');
 		const args: Parameters<EnqueueCommandCallback> = [
 			sessionId,
 			command,
@@ -885,1121 +850,959 @@ export class CallbackRegistry {
 		return this.callbacks.enqueueCommand(...args);
 	}
 
-	async listQueue(sessionId?: string): Promise<ListQueueResult> {
-		if (!this.callbacks.listQueue) return { success: false, queues: [], error: 'not configured' };
-		return this.callbacks.listQueue(sessionId);
+	listQueue(sessionId?: string): ReturnType<ListQueueCallback> {
+		return this.invokeAsync(
+			'listQueue',
+			{ success: false, queues: [], error: 'not configured' },
+			sessionId
+		);
 	}
 
-	async removeQueueItem(sessionId: string, itemId: string): Promise<RemoveQueueItemResult> {
-		if (!this.callbacks.removeQueueItem)
-			return { success: false, removed: false, error: 'not configured' };
-		return this.callbacks.removeQueueItem(sessionId, itemId);
+	removeQueueItem(
+		...args: Parameters<RemoveQueueItemCallback>
+	): ReturnType<RemoveQueueItemCallback> {
+		return this.invokeAsync(
+			'removeQueueItem',
+			{ success: false, removed: false, error: 'not configured' },
+			...args
+		);
 	}
 
-	async steerQueueItem(sessionId: string, itemId: string): Promise<SteerQueueItemResult> {
-		if (!this.callbacks.steerQueueItem) return { success: false, error: 'not configured' };
-		return this.callbacks.steerQueueItem(sessionId, itemId);
+	steerQueueItem(...args: Parameters<SteerQueueItemCallback>): ReturnType<SteerQueueItemCallback> {
+		return this.invokeAsync('steerQueueItem', notConfigured('not configured'), ...args);
 	}
 
-	async setQueueItemPaused(
-		sessionId: string,
-		itemId: string,
-		paused: boolean
-	): Promise<SetQueueItemPausedResult> {
-		if (!this.callbacks.setQueueItemPaused)
-			return { success: false, found: false, error: 'not configured' };
-		return this.callbacks.setQueueItemPaused(sessionId, itemId, paused);
+	setQueueItemPaused(
+		...args: Parameters<SetQueueItemPausedCallback>
+	): ReturnType<SetQueueItemPausedCallback> {
+		return this.invokeAsync(
+			'setQueueItemPaused',
+			{ success: false, found: false, error: 'not configured' },
+			...args
+		);
 	}
 
-	async mergeQueueItem(sessionId: string, itemId: string): Promise<MergeQueueItemResult> {
-		if (!this.callbacks.mergeQueueItem)
-			return { success: false, merged: false, error: 'not configured' };
-		return this.callbacks.mergeQueueItem(sessionId, itemId);
+	mergeQueueItem(...args: Parameters<MergeQueueItemCallback>): ReturnType<MergeQueueItemCallback> {
+		return this.invokeAsync(
+			'mergeQueueItem',
+			{ success: false, merged: false, error: 'not configured' },
+			...args
+		);
 	}
 
-	async editQueueItem(
-		sessionId: string,
-		itemId: string,
-		edit: QueuedTurnEdit
-	): Promise<EditQueueItemResult> {
-		if (!this.callbacks.editQueueItem)
-			return { success: false, found: false, error: 'not configured' };
-		return this.callbacks.editQueueItem(sessionId, itemId, edit);
+	editQueueItem(...args: Parameters<EditQueueItemCallback>): ReturnType<EditQueueItemCallback> {
+		return this.invokeAsync(
+			'editQueueItem',
+			{ success: false, found: false, error: 'not configured' },
+			...args
+		);
 	}
 
-	async moveQueueItem(
+	moveQueueItem(
 		sessionId: string,
 		itemId: string,
 		toIndex: number,
 		tabId?: string
-	): Promise<MoveQueueItemResult> {
-		if (!this.callbacks.moveQueueItem)
-			return { success: false, moved: false, error: 'not configured' };
-		return this.callbacks.moveQueueItem(sessionId, itemId, toIndex, tabId);
+	): ReturnType<MoveQueueItemCallback> {
+		return this.invokeAsync(
+			'moveQueueItem',
+			{ success: false, moved: false, error: 'not configured' },
+			sessionId,
+			itemId,
+			toIndex,
+			tabId
+		);
 	}
 
-	async sendQueueItemNow(sessionId: string, itemId: string): Promise<SendQueueItemNowResult> {
-		if (!this.callbacks.sendQueueItemNow)
-			return { success: false, sent: false, error: 'not configured' };
-		return this.callbacks.sendQueueItemNow(sessionId, itemId);
+	sendQueueItemNow(
+		...args: Parameters<SendQueueItemNowCallback>
+	): ReturnType<SendQueueItemNowCallback> {
+		return this.invokeAsync(
+			'sendQueueItemNow',
+			{ success: false, sent: false, error: 'not configured' },
+			...args
+		);
 	}
 
-	async refreshAutoRunDocs(sessionId: string, background?: boolean): Promise<boolean> {
-		if (!this.callbacks.refreshAutoRunDocs) return false;
-		return this.callbacks.refreshAutoRunDocs(sessionId, background);
+	refreshAutoRunDocs(sessionId: string, background?: boolean): Promise<boolean> {
+		return this.invokeAsync('refreshAutoRunDocs', false, sessionId, background);
 	}
 
-	async configureAutoRun(
-		sessionId: string,
-		config: {
-			documents: Array<{ filename: string; resetOnCompletion?: boolean }>;
-			prompt?: string;
-			loopEnabled?: boolean;
-			maxLoops?: number;
-			saveAsPlaybook?: string;
-			launch?: boolean;
-			/** Per-run model/effort override - wins over the session model for this run only. */
-			model?: string;
-			effort?: string;
-			/** Skip the documents' MAESTRO:MODEL markers for this run (CLI `--ignore-model-hints`). */
-			ignoreModelHints?: boolean;
-			worktree?: {
-				enabled: boolean;
-				path: string;
-				branchName: string;
-				createPROnCompletion: boolean;
-				prTargetBranch: string;
-			};
-		}
-	): Promise<{ success: boolean; playbookId?: string; error?: string }> {
-		if (!this.callbacks.configureAutoRun) return { success: false, error: 'Not configured' };
-		return this.callbacks.configureAutoRun(sessionId, config);
+	configureAutoRun(
+		...args: Parameters<ConfigureAutoRunCallback>
+	): ReturnType<ConfigureAutoRunCallback> {
+		return this.invokeAsync('configureAutoRun', notConfigured('Not configured'), ...args);
 	}
 
-	async launchGoalRun(
-		sessionId: string,
-		config: Parameters<LaunchGoalRunCallback>[1]
-	): ReturnType<LaunchGoalRunCallback> {
-		if (!this.callbacks.launchGoalRun) {
-			return { success: false, code: 'NOT_CONFIGURED', error: 'Not configured' };
-		}
-		return this.callbacks.launchGoalRun(sessionId, config);
+	launchGoalRun(...args: Parameters<LaunchGoalRunCallback>): ReturnType<LaunchGoalRunCallback> {
+		return this.invokeAsync(
+			'launchGoalRun',
+			{ success: false, code: 'NOT_CONFIGURED', error: 'Not configured' },
+			...args
+		);
 	}
 
-	async setSessionAutoRunFolder(
-		sessionId: string,
-		folderPath: string
-	): Promise<{ success: boolean; error?: string }> {
-		if (!this.callbacks.setSessionAutoRunFolder) return { success: false, error: 'Not configured' };
-		return this.callbacks.setSessionAutoRunFolder(sessionId, folderPath);
+	setSessionAutoRunFolder(
+		...args: Parameters<SetSessionAutoRunFolderCallback>
+	): ReturnType<SetSessionAutoRunFolderCallback> {
+		return this.invokeAsync('setSessionAutoRunFolder', notConfigured('Not configured'), ...args);
 	}
 
 	getHistory(projectPath?: string, sessionId?: string): ReturnType<GetHistoryCallback> | [] {
-		return this.callbacks.getHistory?.(projectPath, sessionId) ?? [];
+		return this.invoke('getHistory', [], projectPath, sessionId);
 	}
 
-	async getAutoRunDocs(sessionId: string): Promise<import('../types').AutoRunDocument[]> {
-		if (!this.callbacks.getAutoRunDocs) return [];
-		return this.callbacks.getAutoRunDocs(sessionId);
+	getAutoRunDocs(...args: Parameters<GetAutoRunDocsCallback>): ReturnType<GetAutoRunDocsCallback> {
+		return this.invokeAsync('getAutoRunDocs', [], ...args);
 	}
 
-	async getAutoRunDocContent(sessionId: string, filename: string): Promise<string> {
-		if (!this.callbacks.getAutoRunDocContent) return '';
-		return this.callbacks.getAutoRunDocContent(sessionId, filename);
+	getAutoRunDocContent(
+		...args: Parameters<GetAutoRunDocContentCallback>
+	): ReturnType<GetAutoRunDocContentCallback> {
+		return this.invokeAsync('getAutoRunDocContent', '', ...args);
 	}
 
-	async saveAutoRunDoc(sessionId: string, filename: string, content: string): Promise<boolean> {
-		if (!this.callbacks.saveAutoRunDoc) return false;
-		return this.callbacks.saveAutoRunDoc(sessionId, filename, content);
+	saveAutoRunDoc(...args: Parameters<SaveAutoRunDocCallback>): ReturnType<SaveAutoRunDocCallback> {
+		return this.invokeAsync('saveAutoRunDoc', false, ...args);
 	}
 
-	async stopAutoRun(sessionId: string): Promise<boolean> {
-		if (!this.callbacks.stopAutoRun) return false;
-		return this.callbacks.stopAutoRun(sessionId);
+	stopAutoRun(...args: Parameters<StopAutoRunCallback>): ReturnType<StopAutoRunCallback> {
+		return this.invokeAsync('stopAutoRun', false, ...args);
 	}
 
-	async startAutoRun(
-		sessionId: string,
-		config: BatchRunConfig,
-		folderPath: string
-	): Promise<AutoRunRemoteResult> {
-		if (!this.callbacks.startAutoRun)
-			return { success: false, error: 'Host Auto Run is unavailable' };
-		return this.callbacks.startAutoRun(sessionId, config, folderPath);
+	startAutoRun(...args: Parameters<StartAutoRunCallback>): ReturnType<StartAutoRunCallback> {
+		return this.invokeAsync('startAutoRun', notConfigured('Host Auto Run is unavailable'), ...args);
 	}
 
-	async controlAutoRun(
-		sessionId: string,
-		control: AutoRunRemoteControl
-	): Promise<AutoRunRemoteResult> {
-		if (!this.callbacks.controlAutoRun)
-			return { success: false, error: 'Host Auto Run is unavailable' };
-		return this.callbacks.controlAutoRun(sessionId, control);
+	controlAutoRun(...args: Parameters<ControlAutoRunCallback>): ReturnType<ControlAutoRunCallback> {
+		return this.invokeAsync(
+			'controlAutoRun',
+			notConfigured('Host Auto Run is unavailable'),
+			...args
+		);
 	}
 
-	async resetAutoRunDocTasks(sessionId: string, filename: string): Promise<boolean> {
-		if (!this.callbacks.resetAutoRunDocTasks) return false;
-		return this.callbacks.resetAutoRunDocTasks(sessionId, filename);
+	resetAutoRunDocTasks(
+		...args: Parameters<ResetAutoRunDocTasksCallback>
+	): ReturnType<ResetAutoRunDocTasksCallback> {
+		return this.invokeAsync('resetAutoRunDocTasks', false, ...args);
 	}
 
-	async resumeAutoRunError(sessionId: string): Promise<boolean> {
-		if (!this.callbacks.resumeAutoRunError) return false;
-		return this.callbacks.resumeAutoRunError(sessionId);
+	resumeAutoRunError(
+		...args: Parameters<ResumeAutoRunErrorCallback>
+	): ReturnType<ResumeAutoRunErrorCallback> {
+		return this.invokeAsync('resumeAutoRunError', false, ...args);
 	}
 
-	async skipAutoRunDocument(sessionId: string): Promise<boolean> {
-		if (!this.callbacks.skipAutoRunDocument) return false;
-		return this.callbacks.skipAutoRunDocument(sessionId);
+	skipAutoRunDocument(
+		...args: Parameters<SkipAutoRunDocumentCallback>
+	): ReturnType<SkipAutoRunDocumentCallback> {
+		return this.invokeAsync('skipAutoRunDocument', false, ...args);
 	}
 
-	async abortAutoRunError(sessionId: string): Promise<boolean> {
-		if (!this.callbacks.abortAutoRunError) return false;
-		return this.callbacks.abortAutoRunError(sessionId);
+	abortAutoRunError(
+		...args: Parameters<AbortAutoRunErrorCallback>
+	): ReturnType<AbortAutoRunErrorCallback> {
+		return this.invokeAsync('abortAutoRunError', false, ...args);
 	}
 
-	async listPlaybooks(sessionId: string): Promise<WebPlaybook[]> {
-		if (!this.callbacks.listPlaybooks) return [];
-		return this.callbacks.listPlaybooks(sessionId);
+	listPlaybooks(...args: Parameters<ListPlaybooksCallback>): ReturnType<ListPlaybooksCallback> {
+		return this.invokeAsync('listPlaybooks', [], ...args);
 	}
 
-	async createPlaybook(
-		sessionId: string,
-		playbook: {
-			name: string;
-			documents: WebPlaybookDocument[];
-			loopEnabled: boolean;
-			maxLoops?: number | null;
-			prompt: string;
-		}
-	): Promise<WebPlaybook | null> {
-		if (!this.callbacks.createPlaybook) return null;
-		return this.callbacks.createPlaybook(sessionId, playbook);
+	createPlaybook(...args: Parameters<CreatePlaybookCallback>): ReturnType<CreatePlaybookCallback> {
+		return this.invokeAsync('createPlaybook', null, ...args);
 	}
 
-	async updatePlaybook(
-		sessionId: string,
-		playbookId: string,
-		updates: Partial<{
-			name: string;
-			documents: WebPlaybookDocument[];
-			loopEnabled: boolean;
-			maxLoops?: number | null;
-			prompt: string;
-		}>
-	): Promise<WebPlaybook | null> {
-		if (!this.callbacks.updatePlaybook) return null;
-		return this.callbacks.updatePlaybook(sessionId, playbookId, updates);
+	updatePlaybook(...args: Parameters<UpdatePlaybookCallback>): ReturnType<UpdatePlaybookCallback> {
+		return this.invokeAsync('updatePlaybook', null, ...args);
 	}
 
-	async deletePlaybook(sessionId: string, playbookId: string): Promise<boolean> {
-		if (!this.callbacks.deletePlaybook) return false;
-		return this.callbacks.deletePlaybook(sessionId, playbookId);
+	deletePlaybook(...args: Parameters<DeletePlaybookCallback>): ReturnType<DeletePlaybookCallback> {
+		return this.invokeAsync('deletePlaybook', false, ...args);
 	}
 
 	getSettings(): WebSettings {
-		if (this.callbacks.getSettings) {
-			return this.callbacks.getSettings();
-		}
-		return {
-			theme: 'dracula',
-			fontSize: 14,
-			enterToSendAI: false,
-			relayArchiveHours: 24,
-			defaultSaveToHistory: true,
-			defaultShowThinking: 'off',
-			autoScroll: true,
-			notificationsEnabled: true,
-			audioFeedbackEnabled: false,
-			colorBlindMode: 'none',
-			conductorProfile: '',
-			maxOutputLines: null,
-			shortcuts: {},
-		};
+		return this.callbacks.getSettings
+			? this.callbacks.getSettings()
+			: { ...DEFAULT_WEB_SETTINGS, shortcuts: {} };
 	}
 
-	async setSetting(key: string, value: SettingValue): Promise<boolean> {
-		if (!this.callbacks.setSetting) return false;
-		return this.callbacks.setSetting(key, value);
+	setSetting(...args: Parameters<SetSettingCallback>): ReturnType<SetSettingCallback> {
+		return this.invokeAsync('setSetting', false, ...args);
 	}
 
-	getGroups(): GroupData[] {
-		return this.callbacks.getGroups?.() ?? [];
+	getGroups(): ReturnType<GetGroupsCallback> {
+		return this.invoke('getGroups', []);
 	}
 
-	async createGroup(
+	createGroup(
 		name: string,
 		emoji?: string,
 		parentGroupId?: string,
-		appearance?: GroupAppearance
-	): Promise<{ id: string } | null> {
-		if (!this.callbacks.createGroup) return null;
-		return this.callbacks.createGroup(name, emoji, parentGroupId, appearance);
+		appearance?: Parameters<CreateGroupCallback>[3]
+	): ReturnType<CreateGroupCallback> {
+		return this.invokeAsync('createGroup', null, name, emoji, parentGroupId, appearance);
 	}
 
-	async renameGroup(groupId: string, name: string): Promise<boolean> {
-		if (!this.callbacks.renameGroup) return false;
-		return this.callbacks.renameGroup(groupId, name);
+	renameGroup(...args: Parameters<RenameGroupCallback>): ReturnType<RenameGroupCallback> {
+		return this.invokeAsync('renameGroup', false, ...args);
 	}
 
-	async updateGroup(groupId: string, update: GroupUpdateRequest): Promise<boolean> {
-		if (!this.callbacks.updateGroup) return false;
-		return this.callbacks.updateGroup(groupId, update);
+	updateGroup(...args: Parameters<UpdateGroupCallback>): ReturnType<UpdateGroupCallback> {
+		return this.invokeAsync('updateGroup', false, ...args);
 	}
 
-	async deleteGroup(groupId: string): Promise<boolean> {
-		if (!this.callbacks.deleteGroup) return false;
-		return this.callbacks.deleteGroup(groupId);
+	deleteGroup(...args: Parameters<DeleteGroupCallback>): ReturnType<DeleteGroupCallback> {
+		return this.invokeAsync('deleteGroup', false, ...args);
 	}
 
-	async moveSessionToGroup(sessionId: string, groupId: string | null): Promise<boolean> {
-		if (!this.callbacks.moveSessionToGroup) return false;
-		return this.callbacks.moveSessionToGroup(sessionId, groupId);
+	moveSessionToGroup(
+		...args: Parameters<MoveSessionToGroupCallback>
+	): ReturnType<MoveSessionToGroupCallback> {
+		return this.invokeAsync('moveSessionToGroup', false, ...args);
 	}
 
-	async createSession(
+	createSession(
 		name: string,
 		toolType: string,
 		cwd: string,
 		groupId?: string,
-		config?: CreateSessionConfig,
+		config?: Parameters<CreateSessionCallback>[4],
 		background?: boolean
-	): Promise<{ sessionId: string } | null> {
-		if (!this.callbacks.createSession) return null;
-		return this.callbacks.createSession(name, toolType, cwd, groupId, config, background);
+	): ReturnType<CreateSessionCallback> {
+		return this.invokeAsync(
+			'createSession',
+			null,
+			name,
+			toolType,
+			cwd,
+			groupId,
+			config,
+			background
+		);
 	}
 
-	async createWorktreeSession(
+	createWorktreeSession(
 		parentSessionId: string,
-		config: {
-			branchName: string;
-			baseBranch?: string;
-		},
+		config: Parameters<CreateWorktreeSessionCallback>[1],
 		background?: boolean
-	): Promise<{ success: boolean; sessionId?: string; error?: string }> {
-		if (!this.callbacks.createWorktreeSession) return { success: false, error: 'Not configured' };
-		return this.callbacks.createWorktreeSession(parentSessionId, config, background);
+	): ReturnType<CreateWorktreeSessionCallback> {
+		return this.invokeAsync(
+			'createWorktreeSession',
+			notConfigured('Not configured'),
+			parentSessionId,
+			config,
+			background
+		);
 	}
 
-	async deleteSession(sessionId: string): Promise<DeleteSessionResult> {
-		if (!this.callbacks.deleteSession)
-			return { success: false, error: 'Session deletion not configured' };
-		return this.callbacks.deleteSession(sessionId);
+	deleteSession(...args: Parameters<DeleteSessionCallback>): ReturnType<DeleteSessionCallback> {
+		return this.invokeAsync(
+			'deleteSession',
+			notConfigured('Session deletion not configured'),
+			...args
+		);
 	}
 
-	async renameSession(sessionId: string, newName: string): Promise<boolean> {
-		if (!this.callbacks.renameSession) return false;
-		return this.callbacks.renameSession(sessionId, newName);
+	renameSession(...args: Parameters<RenameSessionCallback>): ReturnType<RenameSessionCallback> {
+		return this.invokeAsync('renameSession', false, ...args);
 	}
 
-	async updateSessionCwd(
-		sessionId: string,
-		newCwd: string
-	): Promise<{ success: boolean; error?: string }> {
-		if (!this.callbacks.updateSessionCwd) {
-			return { success: false, error: 'Session cwd updates not configured' };
-		}
-		return this.callbacks.updateSessionCwd(sessionId, newCwd);
+	updateSessionCwd(
+		...args: Parameters<UpdateSessionCwdCallback>
+	): ReturnType<UpdateSessionCwdCallback> {
+		return this.invokeAsync(
+			'updateSessionCwd',
+			notConfigured('Session cwd updates not configured'),
+			...args
+		);
 	}
 
-	async updateSessionSsh(
-		sessionId: string,
-		sshPatch: Record<string, unknown>
-	): Promise<{ success: boolean; error?: string }> {
-		if (!this.callbacks.updateSessionSsh) {
-			return { success: false, error: 'Session SSH updates not configured' };
-		}
-		return this.callbacks.updateSessionSsh(sessionId, sshPatch);
+	updateSessionSsh(
+		...args: Parameters<UpdateSessionSshCallback>
+	): ReturnType<UpdateSessionSshCallback> {
+		return this.invokeAsync(
+			'updateSessionSsh',
+			notConfigured('Session SSH updates not configured'),
+			...args
+		);
 	}
 
-	async updateSessionConfig(
-		sessionId: string,
-		configPatch: Record<string, unknown>
-	): Promise<TranslationReport> {
-		if (!this.callbacks.updateSessionConfig) {
-			return { success: false, error: 'Session config updates not configured' };
-		}
-		return this.callbacks.updateSessionConfig(sessionId, configPatch);
+	updateSessionConfig(
+		...args: Parameters<UpdateSessionConfigCallback>
+	): ReturnType<UpdateSessionConfigCallback> {
+		return this.invokeAsync(
+			'updateSessionConfig',
+			notConfigured('Session config updates not configured'),
+			...args
+		);
 	}
 
-	async getGitStatus(sessionId: string): Promise<GitStatusResult> {
-		if (!this.callbacks.getGitStatus) return { branch: '', files: [], ahead: 0, behind: 0 };
-		return this.callbacks.getGitStatus(sessionId);
+	getGitStatus(...args: Parameters<GetGitStatusCallback>): ReturnType<GetGitStatusCallback> {
+		return this.invokeAsync(
+			'getGitStatus',
+			{ branch: '', files: [], ahead: 0, behind: 0 },
+			...args
+		);
 	}
 
-	async getGitDiff(sessionId: string, filePath?: string): Promise<GitDiffResult> {
-		if (!this.callbacks.getGitDiff) return { diff: '', files: [] };
-		return this.callbacks.getGitDiff(sessionId, filePath);
+	getGitDiff(sessionId: string, filePath?: string): ReturnType<GetGitDiffCallback> {
+		return this.invokeAsync('getGitDiff', { diff: '', files: [] }, sessionId, filePath);
 	}
 
-	async getGitBranchesForSession(sessionId: string): Promise<GitBranchesResult> {
-		if (!this.callbacks.getGitBranchesForSession) return { branches: [] };
-		return this.callbacks.getGitBranchesForSession(sessionId);
+	getGitBranchesForSession(
+		...args: Parameters<GetGitBranchesForSessionCallback>
+	): ReturnType<GetGitBranchesForSessionCallback> {
+		return this.invokeAsync('getGitBranchesForSession', { branches: [] }, ...args);
 	}
 
-	async listWorktreesForSession(sessionId: string): Promise<ListWorktreesResult> {
-		if (!this.callbacks.listWorktreesForSession) return { worktrees: [] };
-		return this.callbacks.listWorktreesForSession(sessionId);
+	listWorktreesForSession(
+		...args: Parameters<ListWorktreesForSessionCallback>
+	): ReturnType<ListWorktreesForSessionCallback> {
+		return this.invokeAsync('listWorktreesForSession', { worktrees: [] }, ...args);
 	}
 
-	async getGroupChats(): Promise<GroupChatState[]> {
-		if (!this.callbacks.getGroupChats) return [];
-		return this.callbacks.getGroupChats();
+	getGroupChats(): ReturnType<GetGroupChatsCallback> {
+		return this.invokeAsync('getGroupChats', []);
 	}
 
-	async startGroupChat(
+	startGroupChat(
 		topic: string,
 		participantIds: string[],
-		options?: StartGroupChatOptions
-	): Promise<StartGroupChatResult | null> {
-		if (!this.callbacks.startGroupChat) return null;
-		return this.callbacks.startGroupChat(topic, participantIds, options);
+		options?: Parameters<StartGroupChatCallback>[2]
+	): ReturnType<StartGroupChatCallback> {
+		return this.invokeAsync('startGroupChat', null, topic, participantIds, options);
 	}
 
-	async getGroupChatState(chatId: string): Promise<GroupChatState | null> {
-		if (!this.callbacks.getGroupChatState) return null;
-		return this.callbacks.getGroupChatState(chatId);
+	getGroupChatState(
+		...args: Parameters<GetGroupChatStateCallback>
+	): ReturnType<GetGroupChatStateCallback> {
+		return this.invokeAsync('getGroupChatState', null, ...args);
 	}
 
-	async stopGroupChat(chatId: string): Promise<boolean> {
-		if (!this.callbacks.stopGroupChat) return false;
-		return this.callbacks.stopGroupChat(chatId);
+	stopGroupChat(...args: Parameters<StopGroupChatCallback>): ReturnType<StopGroupChatCallback> {
+		return this.invokeAsync('stopGroupChat', false, ...args);
 	}
 
-	async archiveGroupChat(chatId: string, archived: boolean): Promise<boolean> {
-		if (!this.callbacks.archiveGroupChat) return false;
-		return this.callbacks.archiveGroupChat(chatId, archived);
+	archiveGroupChat(
+		...args: Parameters<ArchiveGroupChatCallback>
+	): ReturnType<ArchiveGroupChatCallback> {
+		return this.invokeAsync('archiveGroupChat', false, ...args);
 	}
 
-	async setGroupChatUnread(chatId: string, unread: boolean): Promise<boolean> {
-		if (!this.callbacks.setGroupChatUnread) return false;
-		return this.callbacks.setGroupChatUnread(chatId, unread);
+	setGroupChatUnread(
+		...args: Parameters<SetGroupChatUnreadCallback>
+	): ReturnType<SetGroupChatUnreadCallback> {
+		return this.invokeAsync('setGroupChatUnread', false, ...args);
 	}
 
-	async addGroupChatParticipant(
-		chatId: string,
-		agentId: string
-	): Promise<AddGroupChatParticipantResult> {
-		if (!this.callbacks.addGroupChatParticipant) {
-			return { success: false, error: 'Group chat not configured' };
-		}
-		return this.callbacks.addGroupChatParticipant(chatId, agentId);
+	addGroupChatParticipant(
+		...args: Parameters<AddGroupChatParticipantCallback>
+	): ReturnType<AddGroupChatParticipantCallback> {
+		return this.invokeAsync(
+			'addGroupChatParticipant',
+			notConfigured('Group chat not configured'),
+			...args
+		);
 	}
 
-	async sendGroupChatMessage(chatId: string, message: string): Promise<boolean> {
-		if (!this.callbacks.sendGroupChatMessage) return false;
-		return this.callbacks.sendGroupChatMessage(chatId, message);
+	sendGroupChatMessage(
+		...args: Parameters<SendGroupChatMessageCallback>
+	): ReturnType<SendGroupChatMessageCallback> {
+		return this.invokeAsync('sendGroupChatMessage', false, ...args);
 	}
 
-	async steerGroupChat(
-		chatId: string,
-		request: SteerGroupChatRequest
-	): Promise<GroupChatSteerResult> {
-		if (!this.callbacks.steerGroupChat) {
-			return { outcome: 'unavailable', detail: 'group chat steering is not configured' };
-		}
-		return this.callbacks.steerGroupChat(chatId, request);
+	steerGroupChat(...args: Parameters<SteerGroupChatCallback>): ReturnType<SteerGroupChatCallback> {
+		return this.invokeAsync(
+			'steerGroupChat',
+			{ outcome: 'unavailable', detail: 'group chat steering is not configured' },
+			...args
+		);
 	}
 
 	async editGroupChatQueuedItem(
-		chatId: string,
-		itemId: string,
-		text: string
+		...args: Parameters<EditGroupChatQueuedItemCallback>
 	): ReturnType<EditGroupChatQueuedItemCallback> {
 		if (!this.callbacks.editGroupChatQueuedItem) {
 			throw new Error('Group chat queue editing is not configured');
 		}
-		return this.callbacks.editGroupChatQueuedItem(chatId, itemId, text);
+		return this.callbacks.editGroupChatQueuedItem(...args);
 	}
 
-	async groupChatWorkflow(
-		chatId: string,
-		action: GroupChatWorkflowAction
-	): Promise<GroupChatWorkflowActionResult> {
-		if (!this.callbacks.groupChatWorkflow) {
-			return { ok: false, error: 'Group chat workflows are not configured', run: null };
-		}
-		return this.callbacks.groupChatWorkflow(chatId, action);
+	groupChatWorkflow(
+		...args: Parameters<GroupChatWorkflowCallback>
+	): ReturnType<GroupChatWorkflowCallback> {
+		return this.invokeAsync(
+			'groupChatWorkflow',
+			{ ok: false, error: 'Group chat workflows are not configured', run: null },
+			...args
+		);
 	}
 
-	async tabContextOp(request: TabContextOpRequest): Promise<TabContextOpResult> {
-		if (!this.callbacks.tabContextOp) {
-			return { success: false, error: 'Context operations not configured' };
-		}
-		return this.callbacks.tabContextOp(request);
+	tabContextOp(...args: Parameters<TabContextOpCallback>): ReturnType<TabContextOpCallback> {
+		return this.invokeAsync(
+			'tabContextOp',
+			notConfigured('Context operations not configured'),
+			...args
+		);
 	}
 
-	async createGist(
+	createGist(
 		sessionId: string,
 		description: string,
 		isPublic: boolean,
 		agentSessionId?: string
-	): Promise<{ success: boolean; gistUrl?: string; error?: string }> {
-		if (!this.callbacks.createGist) {
-			return { success: false, error: 'Gist creation not configured' };
-		}
-		return this.callbacks.createGist(sessionId, description, isPublic, agentSessionId);
+	): ReturnType<CreateGistCallback> {
+		return this.invokeAsync(
+			'createGist',
+			notConfigured('Gist creation not configured'),
+			sessionId,
+			description,
+			isPublic,
+			agentSessionId
+		);
 	}
 
-	async getCueStatus(): Promise<CueEngineStatusInfo> {
-		if (!this.callbacks.getCueStatus) {
-			return { enabled: false, leaseBlockedReason: null };
-		}
-		return this.callbacks.getCueStatus();
+	getCueStatus(): ReturnType<GetCueStatusCallback> {
+		return this.invokeAsync('getCueStatus', { enabled: false, leaseBlockedReason: null });
 	}
 
-	async getCueSubscriptions(sessionId?: string): Promise<CueSubscriptionInfo[]> {
-		if (!this.callbacks.getCueSubscriptions) return [];
-		return this.callbacks.getCueSubscriptions(sessionId);
+	getCueSubscriptions(sessionId?: string): ReturnType<GetCueSubscriptionsCallback> {
+		return this.invokeAsync('getCueSubscriptions', [], sessionId);
 	}
 
-	async toggleCueSubscription(subscriptionId: string, enabled: boolean): Promise<boolean> {
-		if (!this.callbacks.toggleCueSubscription) return false;
-		return this.callbacks.toggleCueSubscription(subscriptionId, enabled);
+	toggleCueSubscription(
+		...args: Parameters<ToggleCueSubscriptionCallback>
+	): ReturnType<ToggleCueSubscriptionCallback> {
+		return this.invokeAsync('toggleCueSubscription', false, ...args);
 	}
 
-	async getCueActivity(sessionId?: string, limit?: number): Promise<CueActivityEntry[]> {
-		if (!this.callbacks.getCueActivity) return [];
-		return this.callbacks.getCueActivity(sessionId, limit);
+	getCueActivity(sessionId?: string, limit?: number): ReturnType<GetCueActivityCallback> {
+		return this.invokeAsync('getCueActivity', [], sessionId, limit);
 	}
 
-	async triggerCueSubscription(
+	triggerCueSubscription(
 		subscriptionName: string,
 		prompt?: string,
 		sourceAgentId?: string
-	): Promise<boolean> {
-		if (!this.callbacks.triggerCueSubscription) return false;
-		return this.callbacks.triggerCueSubscription(subscriptionName, prompt, sourceAgentId);
+	): ReturnType<TriggerCueSubscriptionCallback> {
+		return this.invokeAsync(
+			'triggerCueSubscription',
+			false,
+			subscriptionName,
+			prompt,
+			sourceAgentId
+		);
 	}
 
 	async cueParityAction(
-		action: string,
-		payload: Record<string, unknown>,
-		actor: { cli: boolean; clientId?: string }
-	): Promise<unknown> {
+		...args: Parameters<CueParityActionCallback>
+	): ReturnType<CueParityActionCallback> {
 		if (!this.callbacks.cueParityAction) {
 			throw new Error('Cue parity actions are not available');
 		}
-		return this.callbacks.cueParityAction(action, payload, actor);
+		return this.callbacks.cueParityAction(...args);
 	}
 
-	async getAchievements(): Promise<AchievementData[]> {
-		if (!this.callbacks.getAchievements) return [];
-		return this.callbacks.getAchievements();
+	getAchievements(): ReturnType<GetAchievementsCallback> {
+		return this.invokeAsync('getAchievements', []);
 	}
 
-	async generateDirectorNotesSynopsis(
-		lookbackDays: number,
-		provider: string
-	): Promise<DirectorNotesSynopsisResult> {
-		if (!this.callbacks.generateDirectorNotesSynopsis) {
-			return { success: false, synopsis: '', error: "Director's Notes synopsis not available" };
-		}
-		return this.callbacks.generateDirectorNotesSynopsis(lookbackDays, provider);
+	generateDirectorNotesSynopsis(
+		...args: Parameters<GenerateDirectorNotesSynopsisCallback>
+	): ReturnType<GenerateDirectorNotesSynopsisCallback> {
+		return this.invokeAsync(
+			'generateDirectorNotesSynopsis',
+			{ success: false, synopsis: '', error: "Director's Notes synopsis not available" },
+			...args
+		);
 	}
 
-	async notifyToast(params: NotifyToastParams): Promise<boolean> {
-		if (!this.callbacks.notifyToast) return false;
-		return this.callbacks.notifyToast(params);
+	notifyToast(...args: Parameters<NotifyToastCallback>): ReturnType<NotifyToastCallback> {
+		return this.invokeAsync('notifyToast', false, ...args);
 	}
 
-	async cadenzaView(params: CadenzaPayload): Promise<boolean> {
-		if (!this.callbacks.cadenzaView) return false;
-		return this.callbacks.cadenzaView(params);
+	cadenzaView(...args: Parameters<CadenzaViewCallback>): ReturnType<CadenzaViewCallback> {
+		return this.invokeAsync('cadenzaView', false, ...args);
 	}
 
-	async movementView(params: MovementPayload): Promise<boolean> {
-		if (!this.callbacks.movementView) return false;
-		return this.callbacks.movementView(params);
+	movementView(...args: Parameters<MovementViewCallback>): ReturnType<MovementViewCallback> {
+		return this.invokeAsync('movementView', false, ...args);
 	}
 
-	async getMovementState(): Promise<MovementStateSnapshot | null> {
-		if (!this.callbacks.getMovementState) return null;
-		return this.callbacks.getMovementState();
+	getMovementState(): ReturnType<GetMovementStateCallback> {
+		return this.invokeAsync('getMovementState', null);
 	}
 
-	async getMovementDesignerInspection(id: string) {
-		if (!this.callbacks.getMovementDesignerInspection) return null;
-		return this.callbacks.getMovementDesignerInspection(id);
+	getMovementDesignerInspection(
+		...args: Parameters<GetMovementDesignerInspectionCallback>
+	): ReturnType<GetMovementDesignerInspectionCallback> {
+		return this.invokeAsync('getMovementDesignerInspection', null, ...args);
 	}
 
-	async interactMovementDesigner(
+	interactMovementDesigner(
 		id: string,
 		action: Parameters<InteractMovementDesignerCallback>[1]
-	) {
-		if (!this.callbacks.interactMovementDesigner) {
-			return {
+	): ReturnType<InteractMovementDesignerCallback> {
+		return this.invokeAsync(
+			'interactMovementDesigner',
+			{
 				ok: false,
 				action: action.kind,
 				selector: action.selector,
 				message: 'Movement designer interaction is not configured',
-			};
-		}
-		return this.callbacks.interactMovementDesigner(id, action);
+			},
+			id,
+			action
+		);
 	}
 
-	async notifyCenterFlash(params: NotifyCenterFlashParams): Promise<boolean> {
-		if (!this.callbacks.notifyCenterFlash) return false;
-		return this.callbacks.notifyCenterFlash(params);
+	notifyCenterFlash(
+		...args: Parameters<NotifyCenterFlashCallback>
+	): ReturnType<NotifyCenterFlashCallback> {
+		return this.invokeAsync('notifyCenterFlash', false, ...args);
 	}
 
 	getDebugPackageDeps(): ReturnType<GetDebugPackageDepsCallback> | null {
-		return this.callbacks.getDebugPackageDeps?.() ?? null;
+		return this.invoke('getDebugPackageDeps', null);
 	}
 
-	async getMarketplaceManifest(options?: {
+	getMarketplaceManifest(options?: {
 		refresh?: boolean;
-	}): Promise<MarketplaceManifestResult | null> {
-		if (!this.callbacks.getMarketplaceManifest) return null;
-		return this.callbacks.getMarketplaceManifest(options);
+	}): Promise<Awaited<ReturnType<GetMarketplaceManifestCallback>> | null> {
+		return this.invokeAsync('getMarketplaceManifest', null, options);
 	}
 
-	async getMarketplaceDocument(
-		playbookPath: string,
-		filename: string
-	): Promise<{ content: string } | null> {
-		if (!this.callbacks.getMarketplaceDocument) return null;
-		return this.callbacks.getMarketplaceDocument(playbookPath, filename);
+	getMarketplaceDocument(
+		...args: Parameters<GetMarketplaceDocumentCallback>
+	): Promise<Awaited<ReturnType<GetMarketplaceDocumentCallback>> | null> {
+		return this.invokeAsync('getMarketplaceDocument', null, ...args);
 	}
 
-	async getMarketplaceReadme(playbookPath: string): Promise<{ content: string | null } | null> {
-		if (!this.callbacks.getMarketplaceReadme) return null;
-		return this.callbacks.getMarketplaceReadme(playbookPath);
+	getMarketplaceReadme(
+		...args: Parameters<GetMarketplaceReadmeCallback>
+	): Promise<Awaited<ReturnType<GetMarketplaceReadmeCallback>> | null> {
+		return this.invokeAsync('getMarketplaceReadme', null, ...args);
 	}
 
-	async importMarketplacePlaybook(
-		sessionId: string,
-		playbookId: string,
-		targetFolderName: string
-	): Promise<MarketplaceImportResult> {
-		if (!this.callbacks.importMarketplacePlaybook) {
-			return { success: false, error: 'Marketplace import not configured' };
-		}
-		return this.callbacks.importMarketplacePlaybook(sessionId, playbookId, targetFolderName);
+	importMarketplacePlaybook(
+		...args: Parameters<ImportMarketplacePlaybookCallback>
+	): ReturnType<ImportMarketplacePlaybookCallback> {
+		return this.invokeAsync(
+			'importMarketplacePlaybook',
+			notConfigured('Marketplace import not configured'),
+			...args
+		);
 	}
 
 	listDesktopSessions(): ReturnType<ListDesktopSessionsCallback> | null {
-		return this.callbacks.listDesktopSessions?.() ?? null;
+		return this.invoke('listDesktopSessions', null);
 	}
 
 	getSessionHistory(
 		tabId: string,
-		options?: GetSessionHistoryOptions
-	): SessionHistoryResult | null {
-		return this.callbacks.getSessionHistory?.(tabId, options) ?? null;
+		options?: Parameters<GetSessionHistoryCallback>[1]
+	): ReturnType<GetSessionHistoryCallback> | null {
+		return this.invoke('getSessionHistory', null, tabId, options);
 	}
 
 	// ============ Setter Methods ============
 
-	setGetSessionsCallback(callback: GetSessionsCallback): void {
-		this.callbacks.getSessions = callback;
+	setGetSessionsCallback(cb: GetSessionsCallback): void {
+		this.callbacks.getSessions = cb;
+	}
+	setGetSessionDetailCallback(cb: GetSessionDetailCallback): void {
+		this.callbacks.getSessionDetail = cb;
+	}
+	setGetThemeCallback(cb: GetThemeCallback): void {
+		this.callbacks.getTheme = cb;
+	}
+	setGetBionifyReadingModeCallback(cb: GetBionifyReadingModeCallback): void {
+		this.callbacks.getBionifyReadingMode = cb;
+	}
+	setGetCustomCommandsCallback(cb: GetCustomCommandsCallback): void {
+		this.callbacks.getCustomCommands = cb;
+	}
+	setWriteToSessionCallback(cb: WriteToSessionCallback): void {
+		this.callbacks.writeToSession = cb;
+	}
+	setExecuteCommandCallback(cb: ExecuteCommandCallback): void {
+		this.callbacks.executeCommand = cb;
+	}
+	setInterruptSessionCallback(cb: InterruptSessionCallback): void {
+		this.callbacks.interruptSession = cb;
 	}
 
-	setGetSessionDetailCallback(callback: GetSessionDetailCallback): void {
-		this.callbacks.getSessionDetail = callback;
-	}
-
-	setGetThemeCallback(callback: GetThemeCallback): void {
-		this.callbacks.getTheme = callback;
-	}
-
-	setGetBionifyReadingModeCallback(callback: GetBionifyReadingModeCallback): void {
-		this.callbacks.getBionifyReadingMode = callback;
-	}
-
-	setGetCustomCommandsCallback(callback: GetCustomCommandsCallback): void {
-		this.callbacks.getCustomCommands = callback;
-	}
-
-	setWriteToSessionCallback(callback: WriteToSessionCallback): void {
-		this.callbacks.writeToSession = callback;
-	}
-
-	setExecuteCommandCallback(callback: ExecuteCommandCallback): void {
-		this.callbacks.executeCommand = callback;
-	}
-
-	setInterruptSessionCallback(callback: InterruptSessionCallback): void {
-		this.callbacks.interruptSession = callback;
-	}
-
-	setSwitchModeCallback(callback: SwitchModeCallback): void {
+	setSwitchModeCallback(cb: SwitchModeCallback): void {
 		logger.info('[CallbackRegistry] setSwitchModeCallback called', LOG_CONTEXT);
-		this.callbacks.switchMode = callback;
+		this.callbacks.switchMode = cb;
 	}
 
-	setSelectSessionCallback(callback: SelectSessionCallback): void {
+	setSelectSessionCallback(cb: SelectSessionCallback): void {
 		logger.info('[CallbackRegistry] setSelectSessionCallback called', LOG_CONTEXT);
-		this.callbacks.selectSession = callback;
+		this.callbacks.selectSession = cb;
 	}
 
-	setSelectTabCallback(callback: SelectTabCallback): void {
+	setSelectTabCallback(cb: SelectTabCallback): void {
 		logger.info('[CallbackRegistry] setSelectTabCallback called', LOG_CONTEXT);
-		this.callbacks.selectTab = callback;
+		this.callbacks.selectTab = cb;
 	}
 
-	setNewTabCallback(callback: NewTabCallback): void {
+	setNewTabCallback(cb: NewTabCallback): void {
 		logger.info('[CallbackRegistry] setNewTabCallback called', LOG_CONTEXT);
-		this.callbacks.newTab = callback;
+		this.callbacks.newTab = cb;
 	}
 
-	setCloseTabCallback(callback: CloseTabCallback): void {
+	setCloseTabCallback(cb: CloseTabCallback): void {
 		logger.info('[CallbackRegistry] setCloseTabCallback called', LOG_CONTEXT);
-		this.callbacks.closeTab = callback;
+		this.callbacks.closeTab = cb;
 	}
 
 	/** Register the owner-side conversation restore callback. */
-	setReopenTabCallback(callback: ReopenTabCallback): void {
-		this.callbacks.reopenTab = callback;
+	setReopenTabCallback(cb: ReopenTabCallback): void {
+		this.callbacks.reopenTab = cb;
 	}
 
-	setRenameTabCallback(callback: RenameTabCallback): void {
+	setRenameTabCallback(cb: RenameTabCallback): void {
 		logger.info('[CallbackRegistry] setRenameTabCallback called', LOG_CONTEXT);
-		this.callbacks.renameTab = callback;
+		this.callbacks.renameTab = cb;
 	}
 
-	setStarTabCallback(callback: StarTabCallback): void {
-		this.callbacks.starTab = callback;
+	setStarTabCallback(cb: StarTabCallback): void {
+		this.callbacks.starTab = cb;
 	}
-
-	setAccountCommandCallback(callback: AccountCommandCallback): void {
-		this.callbacks.accountCommand = callback;
+	setAccountCommandCallback(cb: AccountCommandCallback): void {
+		this.callbacks.accountCommand = cb;
 	}
-
-	setSnoozeCommandCallback(callback: SnoozeCommandCallback): void {
-		this.callbacks.snoozeCommand = callback;
+	setSnoozeCommandCallback(cb: SnoozeCommandCallback): void {
+		this.callbacks.snoozeCommand = cb;
 	}
-
-	setClosedTabCommandCallback(callback: ClosedTabCommandCallback): void {
-		this.callbacks.closedTabCommand = callback;
+	setClosedTabCommandCallback(cb: ClosedTabCommandCallback): void {
+		this.callbacks.closedTabCommand = cb;
 	}
-
-	setRecallCommandCallback(callback: RecallCommandCallback): void {
-		this.callbacks.recallCommand = callback;
+	setRecallCommandCallback(cb: RecallCommandCallback): void {
+		this.callbacks.recallCommand = cb;
 	}
-
-	setMessagePinCommandCallback(callback: MessagePinCommandCallback): void {
-		this.callbacks.messagePinCommand = callback;
+	setMessagePinCommandCallback(cb: MessagePinCommandCallback): void {
+		this.callbacks.messagePinCommand = cb;
 	}
-
-	setAutoRunSteeringCommandCallback(callback: AutoRunSteeringCommandCallback): void {
-		this.callbacks.autoRunSteeringCommand = callback;
+	setAutoRunSteeringCommandCallback(cb: AutoRunSteeringCommandCallback): void {
+		this.callbacks.autoRunSteeringCommand = cb;
 	}
-
-	setDiffReviewCommandCallback(callback: DiffReviewCommandCallback): void {
-		this.callbacks.diffReviewCommand = callback;
+	setDiffReviewCommandCallback(cb: DiffReviewCommandCallback): void {
+		this.callbacks.diffReviewCommand = cb;
 	}
-
-	setWindowCommandCallback(callback: WindowCommandCallback): void {
-		this.callbacks.windowCommand = callback;
+	setWindowCommandCallback(cb: WindowCommandCallback): void {
+		this.callbacks.windowCommand = cb;
 	}
-
-	setThroughputGaugeCommandCallback(callback: ThroughputGaugeCommandCallback): void {
-		this.callbacks.throughputGaugeCommand = callback;
+	setThroughputGaugeCommandCallback(cb: ThroughputGaugeCommandCallback): void {
+		this.callbacks.throughputGaugeCommand = cb;
 	}
-
-	setReorderTabCallback(callback: ReorderTabCallback): void {
-		this.callbacks.reorderTab = callback;
+	setReorderTabCallback(cb: ReorderTabCallback): void {
+		this.callbacks.reorderTab = cb;
 	}
-
-	setToggleBookmarkCallback(callback: ToggleBookmarkCallback): void {
-		this.callbacks.toggleBookmark = callback;
+	setToggleBookmarkCallback(cb: ToggleBookmarkCallback): void {
+		this.callbacks.toggleBookmark = cb;
 	}
-
-	setOpenFileTabCallback(callback: OpenFileTabCallback): void {
-		this.callbacks.openFileTab = callback;
+	setOpenFileTabCallback(cb: OpenFileTabCallback): void {
+		this.callbacks.openFileTab = cb;
 	}
-
-	setOpenDocumentGraphCallback(callback: OpenDocumentGraphCallback): void {
-		this.callbacks.openDocumentGraph = callback;
+	setOpenDocumentGraphCallback(cb: OpenDocumentGraphCallback): void {
+		this.callbacks.openDocumentGraph = cb;
 	}
-
-	setOpenModalCallback(callback: OpenModalCallback): void {
-		this.callbacks.openModal = callback;
+	setOpenModalCallback(cb: OpenModalCallback): void {
+		this.callbacks.openModal = cb;
 	}
-
-	setRefreshFileTreeCallback(callback: RefreshFileTreeCallback): void {
-		this.callbacks.refreshFileTree = callback;
+	setRefreshFileTreeCallback(cb: RefreshFileTreeCallback): void {
+		this.callbacks.refreshFileTree = cb;
 	}
-
-	setOpenBrowserTabCallback(callback: OpenBrowserTabCallback): void {
-		this.callbacks.openBrowserTab = callback;
+	setOpenBrowserTabCallback(cb: OpenBrowserTabCallback): void {
+		this.callbacks.openBrowserTab = cb;
 	}
-
-	setCloseBrowserTabCallback(callback: CloseBrowserTabCallback): void {
-		this.callbacks.closeBrowserTab = callback;
+	setCloseBrowserTabCallback(cb: CloseBrowserTabCallback): void {
+		this.callbacks.closeBrowserTab = cb;
 	}
-
-	setPickBrowserElementCallback(callback: PickBrowserElementCallback): void {
-		this.callbacks.pickBrowserElement = callback;
+	setPickBrowserElementCallback(cb: PickBrowserElementCallback): void {
+		this.callbacks.pickBrowserElement = cb;
 	}
-
-	setBrowserViewportCallback(callback: BrowserViewportCallback): void {
-		this.callbacks.browserViewport = callback;
+	setBrowserViewportCallback(cb: BrowserViewportCallback): void {
+		this.callbacks.browserViewport = cb;
 	}
-
-	setDesignPickCommandCallback(callback: DesignPickCommandCallback): void {
-		this.callbacks.designPickCommand = callback;
+	setDesignPickCommandCallback(cb: DesignPickCommandCallback): void {
+		this.callbacks.designPickCommand = cb;
 	}
-
-	setWriteTerminalTabCallback(callback: WriteTerminalTabCallback): void {
-		this.callbacks.writeTerminalTab = callback;
+	setWriteTerminalTabCallback(cb: WriteTerminalTabCallback): void {
+		this.callbacks.writeTerminalTab = cb;
 	}
-
-	setListTerminalTabsCallback(callback: ListTerminalTabsCallback): void {
-		this.callbacks.listTerminalTabs = callback;
+	setListTerminalTabsCallback(cb: ListTerminalTabsCallback): void {
+		this.callbacks.listTerminalTabs = cb;
 	}
-
-	setReadTerminalTabCallback(callback: ReadTerminalTabCallback): void {
-		this.callbacks.readTerminalTab = callback;
+	setReadTerminalTabCallback(cb: ReadTerminalTabCallback): void {
+		this.callbacks.readTerminalTab = cb;
 	}
-
-	setOpenTerminalTabCallback(callback: OpenTerminalTabCallback): void {
-		this.callbacks.openTerminalTab = callback;
+	setOpenTerminalTabCallback(cb: OpenTerminalTabCallback): void {
+		this.callbacks.openTerminalTab = cb;
 	}
-
-	setNewAITabWithPromptCallback(callback: NewAITabWithPromptCallback): void {
-		this.callbacks.newAITabWithPrompt = callback;
+	setNewAITabWithPromptCallback(cb: NewAITabWithPromptCallback): void {
+		this.callbacks.newAITabWithPrompt = cb;
 	}
-
-	setConsultAgentCallback(callback: ConsultAgentCallback): void {
-		this.callbacks.consultAgent = callback;
+	setConsultAgentCallback(cb: ConsultAgentCallback): void {
+		this.callbacks.consultAgent = cb;
 	}
-
-	setNoteAgentDelegationCallback(callback: NoteAgentDelegationCallback): void {
-		this.callbacks.noteAgentDelegation = callback;
+	setNoteAgentDelegationCallback(cb: NoteAgentDelegationCallback): void {
+		this.callbacks.noteAgentDelegation = cb;
 	}
-
-	setEnqueueCommandCallback(callback: EnqueueCommandCallback): void {
-		this.callbacks.enqueueCommand = callback;
+	setEnqueueCommandCallback(cb: EnqueueCommandCallback): void {
+		this.callbacks.enqueueCommand = cb;
 	}
-
-	setListQueueCallback(callback: ListQueueCallback): void {
-		this.callbacks.listQueue = callback;
+	setListQueueCallback(cb: ListQueueCallback): void {
+		this.callbacks.listQueue = cb;
 	}
-
-	setRemoveQueueItemCallback(callback: RemoveQueueItemCallback): void {
-		this.callbacks.removeQueueItem = callback;
+	setRemoveQueueItemCallback(cb: RemoveQueueItemCallback): void {
+		this.callbacks.removeQueueItem = cb;
 	}
-
-	setSteerQueueItemCallback(callback: SteerQueueItemCallback): void {
-		this.callbacks.steerQueueItem = callback;
+	setSteerQueueItemCallback(cb: SteerQueueItemCallback): void {
+		this.callbacks.steerQueueItem = cb;
 	}
-
-	setSetQueueItemPausedCallback(callback: SetQueueItemPausedCallback): void {
-		this.callbacks.setQueueItemPaused = callback;
+	setSetQueueItemPausedCallback(cb: SetQueueItemPausedCallback): void {
+		this.callbacks.setQueueItemPaused = cb;
 	}
-
-	setMergeQueueItemCallback(callback: MergeQueueItemCallback): void {
-		this.callbacks.mergeQueueItem = callback;
+	setMergeQueueItemCallback(cb: MergeQueueItemCallback): void {
+		this.callbacks.mergeQueueItem = cb;
 	}
-
-	setEditQueueItemCallback(callback: EditQueueItemCallback): void {
-		this.callbacks.editQueueItem = callback;
+	setEditQueueItemCallback(cb: EditQueueItemCallback): void {
+		this.callbacks.editQueueItem = cb;
 	}
-
-	setMoveQueueItemCallback(callback: MoveQueueItemCallback): void {
-		this.callbacks.moveQueueItem = callback;
+	setMoveQueueItemCallback(cb: MoveQueueItemCallback): void {
+		this.callbacks.moveQueueItem = cb;
 	}
-
-	setSendQueueItemNowCallback(callback: SendQueueItemNowCallback): void {
-		this.callbacks.sendQueueItemNow = callback;
+	setSendQueueItemNowCallback(cb: SendQueueItemNowCallback): void {
+		this.callbacks.sendQueueItemNow = cb;
 	}
-
-	setRefreshAutoRunDocsCallback(callback: RefreshAutoRunDocsCallback): void {
-		this.callbacks.refreshAutoRunDocs = callback;
+	setRefreshAutoRunDocsCallback(cb: RefreshAutoRunDocsCallback): void {
+		this.callbacks.refreshAutoRunDocs = cb;
 	}
-
-	setConfigureAutoRunCallback(callback: ConfigureAutoRunCallback): void {
-		this.callbacks.configureAutoRun = callback;
+	setConfigureAutoRunCallback(cb: ConfigureAutoRunCallback): void {
+		this.callbacks.configureAutoRun = cb;
 	}
-
-	setLaunchGoalRunCallback(callback: LaunchGoalRunCallback): void {
-		this.callbacks.launchGoalRun = callback;
+	setLaunchGoalRunCallback(cb: LaunchGoalRunCallback): void {
+		this.callbacks.launchGoalRun = cb;
 	}
-
-	setSessionAutoRunFolderCallback(callback: SetSessionAutoRunFolderCallback): void {
-		this.callbacks.setSessionAutoRunFolder = callback;
+	setSessionAutoRunFolderCallback(cb: SetSessionAutoRunFolderCallback): void {
+		this.callbacks.setSessionAutoRunFolder = cb;
 	}
-
-	setGetHistoryCallback(callback: GetHistoryCallback): void {
-		this.callbacks.getHistory = callback;
+	setGetHistoryCallback(cb: GetHistoryCallback): void {
+		this.callbacks.getHistory = cb;
 	}
-
-	setGetAutoRunDocsCallback(callback: GetAutoRunDocsCallback): void {
-		this.callbacks.getAutoRunDocs = callback;
+	setGetAutoRunDocsCallback(cb: GetAutoRunDocsCallback): void {
+		this.callbacks.getAutoRunDocs = cb;
 	}
-
-	setGetAutoRunDocContentCallback(callback: GetAutoRunDocContentCallback): void {
-		this.callbacks.getAutoRunDocContent = callback;
+	setGetAutoRunDocContentCallback(cb: GetAutoRunDocContentCallback): void {
+		this.callbacks.getAutoRunDocContent = cb;
 	}
-
-	setSaveAutoRunDocCallback(callback: SaveAutoRunDocCallback): void {
-		this.callbacks.saveAutoRunDoc = callback;
+	setSaveAutoRunDocCallback(cb: SaveAutoRunDocCallback): void {
+		this.callbacks.saveAutoRunDoc = cb;
 	}
-
-	setStopAutoRunCallback(callback: StopAutoRunCallback): void {
-		this.callbacks.stopAutoRun = callback;
+	setStopAutoRunCallback(cb: StopAutoRunCallback): void {
+		this.callbacks.stopAutoRun = cb;
 	}
-
-	setStartAutoRunCallback(callback: StartAutoRunCallback): void {
-		this.callbacks.startAutoRun = callback;
+	setStartAutoRunCallback(cb: StartAutoRunCallback): void {
+		this.callbacks.startAutoRun = cb;
 	}
-
-	setControlAutoRunCallback(callback: ControlAutoRunCallback): void {
-		this.callbacks.controlAutoRun = callback;
+	setControlAutoRunCallback(cb: ControlAutoRunCallback): void {
+		this.callbacks.controlAutoRun = cb;
 	}
-
-	setResetAutoRunDocTasksCallback(callback: ResetAutoRunDocTasksCallback): void {
-		this.callbacks.resetAutoRunDocTasks = callback;
+	setResetAutoRunDocTasksCallback(cb: ResetAutoRunDocTasksCallback): void {
+		this.callbacks.resetAutoRunDocTasks = cb;
 	}
-
-	setResumeAutoRunErrorCallback(callback: ResumeAutoRunErrorCallback): void {
-		this.callbacks.resumeAutoRunError = callback;
+	setResumeAutoRunErrorCallback(cb: ResumeAutoRunErrorCallback): void {
+		this.callbacks.resumeAutoRunError = cb;
 	}
-
-	setSkipAutoRunDocumentCallback(callback: SkipAutoRunDocumentCallback): void {
-		this.callbacks.skipAutoRunDocument = callback;
+	setSkipAutoRunDocumentCallback(cb: SkipAutoRunDocumentCallback): void {
+		this.callbacks.skipAutoRunDocument = cb;
 	}
-
-	setAbortAutoRunErrorCallback(callback: AbortAutoRunErrorCallback): void {
-		this.callbacks.abortAutoRunError = callback;
+	setAbortAutoRunErrorCallback(cb: AbortAutoRunErrorCallback): void {
+		this.callbacks.abortAutoRunError = cb;
 	}
-
-	setListPlaybooksCallback(callback: ListPlaybooksCallback): void {
-		this.callbacks.listPlaybooks = callback;
+	setListPlaybooksCallback(cb: ListPlaybooksCallback): void {
+		this.callbacks.listPlaybooks = cb;
 	}
-
-	setCreatePlaybookCallback(callback: CreatePlaybookCallback): void {
-		this.callbacks.createPlaybook = callback;
+	setCreatePlaybookCallback(cb: CreatePlaybookCallback): void {
+		this.callbacks.createPlaybook = cb;
 	}
-
-	setUpdatePlaybookCallback(callback: UpdatePlaybookCallback): void {
-		this.callbacks.updatePlaybook = callback;
+	setUpdatePlaybookCallback(cb: UpdatePlaybookCallback): void {
+		this.callbacks.updatePlaybook = cb;
 	}
-
-	setDeletePlaybookCallback(callback: DeletePlaybookCallback): void {
-		this.callbacks.deletePlaybook = callback;
+	setDeletePlaybookCallback(cb: DeletePlaybookCallback): void {
+		this.callbacks.deletePlaybook = cb;
 	}
-
-	setGetSettingsCallback(callback: GetSettingsCallback): void {
-		this.callbacks.getSettings = callback;
+	setGetSettingsCallback(cb: GetSettingsCallback): void {
+		this.callbacks.getSettings = cb;
 	}
-
-	setSetSettingCallback(callback: SetSettingCallback): void {
-		this.callbacks.setSetting = callback;
+	setSetSettingCallback(cb: SetSettingCallback): void {
+		this.callbacks.setSetting = cb;
 	}
-
-	setGetGroupsCallback(callback: GetGroupsCallback): void {
-		this.callbacks.getGroups = callback;
+	setGetGroupsCallback(cb: GetGroupsCallback): void {
+		this.callbacks.getGroups = cb;
 	}
-
-	setCreateGroupCallback(callback: CreateGroupCallback): void {
-		this.callbacks.createGroup = callback;
+	setCreateGroupCallback(cb: CreateGroupCallback): void {
+		this.callbacks.createGroup = cb;
 	}
-
-	setRenameGroupCallback(callback: RenameGroupCallback): void {
-		this.callbacks.renameGroup = callback;
+	setRenameGroupCallback(cb: RenameGroupCallback): void {
+		this.callbacks.renameGroup = cb;
 	}
-
-	setUpdateGroupCallback(callback: UpdateGroupCallback): void {
-		this.callbacks.updateGroup = callback;
+	setUpdateGroupCallback(cb: UpdateGroupCallback): void {
+		this.callbacks.updateGroup = cb;
 	}
-
-	setDeleteGroupCallback(callback: DeleteGroupCallback): void {
-		this.callbacks.deleteGroup = callback;
+	setDeleteGroupCallback(cb: DeleteGroupCallback): void {
+		this.callbacks.deleteGroup = cb;
 	}
-
-	setMoveSessionToGroupCallback(callback: MoveSessionToGroupCallback): void {
-		this.callbacks.moveSessionToGroup = callback;
+	setMoveSessionToGroupCallback(cb: MoveSessionToGroupCallback): void {
+		this.callbacks.moveSessionToGroup = cb;
 	}
-
-	setCreateSessionCallback(callback: CreateSessionCallback): void {
-		this.callbacks.createSession = callback;
+	setCreateSessionCallback(cb: CreateSessionCallback): void {
+		this.callbacks.createSession = cb;
 	}
-
-	setCreateWorktreeSessionCallback(callback: CreateWorktreeSessionCallback): void {
-		this.callbacks.createWorktreeSession = callback;
+	setCreateWorktreeSessionCallback(cb: CreateWorktreeSessionCallback): void {
+		this.callbacks.createWorktreeSession = cb;
 	}
-
-	setDeleteSessionCallback(callback: DeleteSessionCallback): void {
-		this.callbacks.deleteSession = callback;
+	setDeleteSessionCallback(cb: DeleteSessionCallback): void {
+		this.callbacks.deleteSession = cb;
 	}
-
-	setRenameSessionCallback(callback: RenameSessionCallback): void {
-		this.callbacks.renameSession = callback;
+	setRenameSessionCallback(cb: RenameSessionCallback): void {
+		this.callbacks.renameSession = cb;
 	}
-
-	setUpdateSessionCwdCallback(callback: UpdateSessionCwdCallback): void {
-		this.callbacks.updateSessionCwd = callback;
+	setUpdateSessionCwdCallback(cb: UpdateSessionCwdCallback): void {
+		this.callbacks.updateSessionCwd = cb;
 	}
-
-	setUpdateSessionSshCallback(callback: UpdateSessionSshCallback): void {
-		this.callbacks.updateSessionSsh = callback;
+	setUpdateSessionSshCallback(cb: UpdateSessionSshCallback): void {
+		this.callbacks.updateSessionSsh = cb;
 	}
-
-	setUpdateSessionConfigCallback(callback: UpdateSessionConfigCallback): void {
-		this.callbacks.updateSessionConfig = callback;
+	setUpdateSessionConfigCallback(cb: UpdateSessionConfigCallback): void {
+		this.callbacks.updateSessionConfig = cb;
 	}
-
-	setGetGitStatusCallback(callback: GetGitStatusCallback): void {
-		this.callbacks.getGitStatus = callback;
+	setGetGitStatusCallback(cb: GetGitStatusCallback): void {
+		this.callbacks.getGitStatus = cb;
 	}
-
-	setGetGitDiffCallback(callback: GetGitDiffCallback): void {
-		this.callbacks.getGitDiff = callback;
+	setGetGitDiffCallback(cb: GetGitDiffCallback): void {
+		this.callbacks.getGitDiff = cb;
 	}
-
-	setGetGitBranchesForSessionCallback(callback: GetGitBranchesForSessionCallback): void {
-		this.callbacks.getGitBranchesForSession = callback;
+	setGetGitBranchesForSessionCallback(cb: GetGitBranchesForSessionCallback): void {
+		this.callbacks.getGitBranchesForSession = cb;
 	}
-
-	setListWorktreesForSessionCallback(callback: ListWorktreesForSessionCallback): void {
-		this.callbacks.listWorktreesForSession = callback;
+	setListWorktreesForSessionCallback(cb: ListWorktreesForSessionCallback): void {
+		this.callbacks.listWorktreesForSession = cb;
 	}
-
-	setGetGroupChatsCallback(callback: GetGroupChatsCallback): void {
-		this.callbacks.getGroupChats = callback;
+	setGetGroupChatsCallback(cb: GetGroupChatsCallback): void {
+		this.callbacks.getGroupChats = cb;
 	}
-
-	setStartGroupChatCallback(callback: StartGroupChatCallback): void {
-		this.callbacks.startGroupChat = callback;
+	setStartGroupChatCallback(cb: StartGroupChatCallback): void {
+		this.callbacks.startGroupChat = cb;
 	}
-
-	setGetGroupChatStateCallback(callback: GetGroupChatStateCallback): void {
-		this.callbacks.getGroupChatState = callback;
+	setGetGroupChatStateCallback(cb: GetGroupChatStateCallback): void {
+		this.callbacks.getGroupChatState = cb;
 	}
-
-	setStopGroupChatCallback(callback: StopGroupChatCallback): void {
-		this.callbacks.stopGroupChat = callback;
+	setStopGroupChatCallback(cb: StopGroupChatCallback): void {
+		this.callbacks.stopGroupChat = cb;
 	}
-
-	setArchiveGroupChatCallback(callback: ArchiveGroupChatCallback): void {
-		this.callbacks.archiveGroupChat = callback;
+	setArchiveGroupChatCallback(cb: ArchiveGroupChatCallback): void {
+		this.callbacks.archiveGroupChat = cb;
 	}
-
-	setSetGroupChatUnreadCallback(callback: SetGroupChatUnreadCallback): void {
-		this.callbacks.setGroupChatUnread = callback;
+	setSetGroupChatUnreadCallback(cb: SetGroupChatUnreadCallback): void {
+		this.callbacks.setGroupChatUnread = cb;
 	}
-
-	setAddGroupChatParticipantCallback(callback: AddGroupChatParticipantCallback): void {
-		this.callbacks.addGroupChatParticipant = callback;
+	setAddGroupChatParticipantCallback(cb: AddGroupChatParticipantCallback): void {
+		this.callbacks.addGroupChatParticipant = cb;
 	}
-
-	setSendGroupChatMessageCallback(callback: SendGroupChatMessageCallback): void {
-		this.callbacks.sendGroupChatMessage = callback;
+	setSendGroupChatMessageCallback(cb: SendGroupChatMessageCallback): void {
+		this.callbacks.sendGroupChatMessage = cb;
 	}
-
-	setSteerGroupChatCallback(callback: SteerGroupChatCallback): void {
-		this.callbacks.steerGroupChat = callback;
+	setSteerGroupChatCallback(cb: SteerGroupChatCallback): void {
+		this.callbacks.steerGroupChat = cb;
 	}
-
-	setEditGroupChatQueuedItemCallback(callback: EditGroupChatQueuedItemCallback): void {
-		this.callbacks.editGroupChatQueuedItem = callback;
+	setEditGroupChatQueuedItemCallback(cb: EditGroupChatQueuedItemCallback): void {
+		this.callbacks.editGroupChatQueuedItem = cb;
 	}
-
-	setGroupChatWorkflowCallback(callback: GroupChatWorkflowCallback): void {
-		this.callbacks.groupChatWorkflow = callback;
+	setGroupChatWorkflowCallback(cb: GroupChatWorkflowCallback): void {
+		this.callbacks.groupChatWorkflow = cb;
 	}
-
-	setTabContextOpCallback(callback: TabContextOpCallback): void {
-		this.callbacks.tabContextOp = callback;
+	setTabContextOpCallback(cb: TabContextOpCallback): void {
+		this.callbacks.tabContextOp = cb;
 	}
-
-	setCreateGistCallback(callback: CreateGistCallback): void {
-		this.callbacks.createGist = callback;
+	setCreateGistCallback(cb: CreateGistCallback): void {
+		this.callbacks.createGist = cb;
 	}
-
-	setGetCueStatusCallback(callback: GetCueStatusCallback): void {
-		this.callbacks.getCueStatus = callback;
+	setGetCueStatusCallback(cb: GetCueStatusCallback): void {
+		this.callbacks.getCueStatus = cb;
 	}
-
-	setGetCueSubscriptionsCallback(callback: GetCueSubscriptionsCallback): void {
-		this.callbacks.getCueSubscriptions = callback;
+	setGetCueSubscriptionsCallback(cb: GetCueSubscriptionsCallback): void {
+		this.callbacks.getCueSubscriptions = cb;
 	}
-
-	setToggleCueSubscriptionCallback(callback: ToggleCueSubscriptionCallback): void {
-		this.callbacks.toggleCueSubscription = callback;
+	setToggleCueSubscriptionCallback(cb: ToggleCueSubscriptionCallback): void {
+		this.callbacks.toggleCueSubscription = cb;
 	}
-
-	setGetCueActivityCallback(callback: GetCueActivityCallback): void {
-		this.callbacks.getCueActivity = callback;
+	setGetCueActivityCallback(cb: GetCueActivityCallback): void {
+		this.callbacks.getCueActivity = cb;
 	}
-
-	setTriggerCueSubscriptionCallback(callback: TriggerCueSubscriptionCallback): void {
-		this.callbacks.triggerCueSubscription = callback;
+	setTriggerCueSubscriptionCallback(cb: TriggerCueSubscriptionCallback): void {
+		this.callbacks.triggerCueSubscription = cb;
 	}
-
-	setCueParityActionCallback(callback: CueParityActionCallback): void {
-		this.callbacks.cueParityAction = callback;
+	setCueParityActionCallback(cb: CueParityActionCallback): void {
+		this.callbacks.cueParityAction = cb;
 	}
-
-	setGetAchievementsCallback(callback: GetAchievementsCallback): void {
-		this.callbacks.getAchievements = callback;
+	setGetAchievementsCallback(cb: GetAchievementsCallback): void {
+		this.callbacks.getAchievements = cb;
 	}
-
-	setGenerateDirectorNotesSynopsisCallback(callback: GenerateDirectorNotesSynopsisCallback): void {
-		this.callbacks.generateDirectorNotesSynopsis = callback;
+	setGenerateDirectorNotesSynopsisCallback(cb: GenerateDirectorNotesSynopsisCallback): void {
+		this.callbacks.generateDirectorNotesSynopsis = cb;
 	}
-
-	setNotifyToastCallback(callback: NotifyToastCallback): void {
-		this.callbacks.notifyToast = callback;
+	setNotifyToastCallback(cb: NotifyToastCallback): void {
+		this.callbacks.notifyToast = cb;
 	}
-
-	setCadenzaViewCallback(callback: CadenzaViewCallback): void {
-		this.callbacks.cadenzaView = callback;
+	setCadenzaViewCallback(cb: CadenzaViewCallback): void {
+		this.callbacks.cadenzaView = cb;
 	}
-
-	setMovementViewCallback(callback: MovementViewCallback): void {
-		this.callbacks.movementView = callback;
+	setMovementViewCallback(cb: MovementViewCallback): void {
+		this.callbacks.movementView = cb;
 	}
-
-	setGetMovementStateCallback(callback: GetMovementStateCallback): void {
-		this.callbacks.getMovementState = callback;
+	setGetMovementStateCallback(cb: GetMovementStateCallback): void {
+		this.callbacks.getMovementState = cb;
 	}
-
-	setGetMovementDesignerInspectionCallback(callback: GetMovementDesignerInspectionCallback): void {
-		this.callbacks.getMovementDesignerInspection = callback;
+	setGetMovementDesignerInspectionCallback(cb: GetMovementDesignerInspectionCallback): void {
+		this.callbacks.getMovementDesignerInspection = cb;
 	}
-
-	setInteractMovementDesignerCallback(callback: InteractMovementDesignerCallback): void {
-		this.callbacks.interactMovementDesigner = callback;
+	setInteractMovementDesignerCallback(cb: InteractMovementDesignerCallback): void {
+		this.callbacks.interactMovementDesigner = cb;
 	}
-
-	setNotifyCenterFlashCallback(callback: NotifyCenterFlashCallback): void {
-		this.callbacks.notifyCenterFlash = callback;
+	setNotifyCenterFlashCallback(cb: NotifyCenterFlashCallback): void {
+		this.callbacks.notifyCenterFlash = cb;
 	}
-
-	setGetDebugPackageDepsCallback(callback: GetDebugPackageDepsCallback): void {
-		this.callbacks.getDebugPackageDeps = callback;
+	setGetDebugPackageDepsCallback(cb: GetDebugPackageDepsCallback): void {
+		this.callbacks.getDebugPackageDeps = cb;
 	}
-
-	setGetMarketplaceManifestCallback(callback: GetMarketplaceManifestCallback): void {
-		this.callbacks.getMarketplaceManifest = callback;
+	setGetMarketplaceManifestCallback(cb: GetMarketplaceManifestCallback): void {
+		this.callbacks.getMarketplaceManifest = cb;
 	}
-
-	setGetMarketplaceDocumentCallback(callback: GetMarketplaceDocumentCallback): void {
-		this.callbacks.getMarketplaceDocument = callback;
+	setGetMarketplaceDocumentCallback(cb: GetMarketplaceDocumentCallback): void {
+		this.callbacks.getMarketplaceDocument = cb;
 	}
-
-	setGetMarketplaceReadmeCallback(callback: GetMarketplaceReadmeCallback): void {
-		this.callbacks.getMarketplaceReadme = callback;
+	setGetMarketplaceReadmeCallback(cb: GetMarketplaceReadmeCallback): void {
+		this.callbacks.getMarketplaceReadme = cb;
 	}
-
-	setImportMarketplacePlaybookCallback(callback: ImportMarketplacePlaybookCallback): void {
-		this.callbacks.importMarketplacePlaybook = callback;
+	setImportMarketplacePlaybookCallback(cb: ImportMarketplacePlaybookCallback): void {
+		this.callbacks.importMarketplacePlaybook = cb;
 	}
-
-	setListDesktopSessionsCallback(callback: ListDesktopSessionsCallback): void {
-		this.callbacks.listDesktopSessions = callback;
+	setListDesktopSessionsCallback(cb: ListDesktopSessionsCallback): void {
+		this.callbacks.listDesktopSessions = cb;
 	}
-
-	setGetSessionHistoryCallback(callback: GetSessionHistoryCallback): void {
-		this.callbacks.getSessionHistory = callback;
+	setGetSessionHistoryCallback(cb: GetSessionHistoryCallback): void {
+		this.callbacks.getSessionHistory = cb;
 	}
 
 	// ============ Check Methods ============
 
 	hasCallback(name: keyof WebServerCallbacks): boolean {
-		return this.callbacks[name] !== null;
+		return this.callbacks[name] != null;
 	}
 }

@@ -9,46 +9,48 @@
  */
 
 import { captureException } from '../utils/sentry';
+import { loadPromptIds } from './promptCache';
 
-// Stores
+// Loaders with side-effectful bindings or migration logic (or owned separately)
 import { loadSettingsStorePrompts } from '../stores/settingsStore';
-
-// Hooks
 import { loadInputProcessingPrompts } from '../hooks/input/useInputProcessing';
 import { loadWizardHandlersPrompts } from '../hooks/wizard/useWizardHandlers';
-import { loadAgentListenersPrompts } from '../hooks/agent/useAgentListeners';
 import { loadBatchUtilsPrompts } from '../hooks/batch/batchUtils';
 
-// Services
-import { loadContextGroomerPrompts } from './contextGroomer';
-import { loadContextSummarizerPrompts } from './contextSummarizer';
-import { loadCrossAgentConsultPrompts } from './crossAgentConsultHold';
-import { loadInlineWizardConversationPrompts } from './inlineWizardConversation';
-import { loadInlineWizardDocGenPrompts } from './inlineWizardDocumentGeneration';
-import { loadWizardPrompts } from '../components/Wizard/services/wizardPrompts';
-import { loadPhaseGeneratorPrompts } from '../components/Wizard/services/phaseGenerator';
+const CENTRAL_PROMPT_IDS = [
+	'autorun-synopsis',
+	'context-grooming',
+	'context-transfer',
+	'context-summarize',
+	'cross-agent-consult-pending',
+	'cross-agent-consult-reply',
+	'cross-agent-consult-first',
+	'cross-agent-handoff-pending',
+	'wizard-inline-iterate',
+	'wizard-inline-new',
+	'wizard-document-generation',
+	'wizard-inline-iterate-generation',
+	'wizard-system',
+	'wizard-system-continuation',
+] as const;
 
 let initialized = false;
 let initPromise: Promise<void> | null = null;
 
 async function loadAll(force = false): Promise<void> {
-	await Promise.all([
-		// Stores
+	const outcomes = await Promise.allSettled([
+		loadPromptIds(CENTRAL_PROMPT_IDS, force),
 		loadSettingsStorePrompts(force),
-		// Hooks
 		loadInputProcessingPrompts(force),
 		loadWizardHandlersPrompts(force),
-		loadAgentListenersPrompts(force),
 		loadBatchUtilsPrompts(force),
-		// Services
-		loadContextGroomerPrompts(force),
-		loadContextSummarizerPrompts(force),
-		loadCrossAgentConsultPrompts(force),
-		loadInlineWizardConversationPrompts(force),
-		loadInlineWizardDocGenPrompts(force),
-		loadWizardPrompts(force),
-		loadPhaseGeneratorPrompts(force),
 	]);
+	const firstFailure = outcomes.find(
+		(outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected'
+	);
+	if (firstFailure) {
+		throw firstFailure.reason;
+	}
 }
 
 /**

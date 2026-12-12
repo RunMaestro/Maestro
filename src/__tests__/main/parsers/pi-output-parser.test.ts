@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PiOutputParser } from '../../../main/parsers/pi-output-parser';
+import { PiOutputParser } from '../../../shared/maestro-lib/parsers/pi-output-parser';
 
 describe('PiOutputParser', () => {
 	const parser = new PiOutputParser();

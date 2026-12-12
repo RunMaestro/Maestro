@@ -5,13 +5,15 @@
  * Move to Host (FED-SSH-06).
  */
 
-import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
-vi.mock('electron', () => ({
-	ipcMain: { handle: vi.fn() },
-	app: { getVersion: () => '1.0.0' },
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		app: { getVersion: () => '1.0.0' },
+	})
+);
 vi.mock('../../../../main/maestro-cli-manager', () => ({
 	resolveBundledCliPathSync: () => null,
 }));
@@ -84,12 +86,9 @@ const peerHistory = [
 	},
 ];
 
-const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>();
-const call = (channel: string, ...args: unknown[]) => {
-	const handler = handlers.get(channel);
-	if (!handler) throw new Error(`No handler for ${channel}`);
-	return handler({}, ...args);
-};
+const ipc = createIpcMainHarness(ipcMain);
+const handlers = ipc.handlers;
+const call = (channel: string, ...args: unknown[]) => ipc.invoke(channel, ...args);
 
 function fakeService() {
 	const importAgent = vi.fn(async () => ({ ok: true, value: { agentId: 'host-1', queued: 0 } }));
@@ -115,12 +114,7 @@ const safeSend = vi.fn();
 describe('federation IPC handlers', () => {
 	beforeEach(() => {
 		safeSend.mockReset();
-		handlers.clear();
-		(ipcMain.handle as Mock).mockImplementation(
-			(channel: string, handler: (...args: unknown[]) => Promise<unknown>) => {
-				handlers.set(channel, handler);
-			}
-		);
+		ipc.clear();
 		setPeerMirrorServiceForTests(null);
 		requestFromRenderer.mockReset();
 		sessions = [liftableAgent];

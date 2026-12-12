@@ -13,13 +13,11 @@ import { failCommand, failFromError, resolveAgentOrFail } from '../services/sess
 import { generateDefaultFolderName } from '../../shared/marketplaceFolderName';
 import type { MarketplaceManifest, MarketplacePlaybook } from '../../shared/marketplace-types';
 
+import type { CliJsonOption as JsonOption } from '../types';
+
 /** A cold catalog fetch goes to GitHub; an import downloads every document. */
 const FETCH_TIMEOUT_MS = 60_000;
 const IMPORT_TIMEOUT_MS = 180_000;
-
-interface JsonOption {
-	json?: boolean;
-}
 
 interface ListOptions extends JsonOption {
 	category?: string;

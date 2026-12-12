@@ -6,12 +6,12 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { ClaudeOutputParser } from '../../../main/parsers/claude-output-parser';
-import { QwenOutputParser } from '../../../main/parsers/qwen-output-parser';
-import { OpenCodeOutputParser } from '../../../main/parsers/opencode-output-parser';
-import { PiOutputParser } from '../../../main/parsers/pi-output-parser';
-import { OmpOutputParser } from '../../../main/parsers/omp-output-parser';
-import { CopilotOutputParser } from '../../../main/parsers/copilot-output-parser';
+import { ClaudeOutputParser } from '../../../shared/maestro-lib/parsers/claude-output-parser';
+import { QwenOutputParser } from '../../../shared/maestro-lib/parsers/qwen-output-parser';
+import { OpenCodeOutputParser } from '../../../shared/maestro-lib/parsers/opencode-output-parser';
+import { PiOutputParser } from '../../../shared/maestro-lib/parsers/pi-output-parser';
+import { OmpOutputParser } from '../../../shared/maestro-lib/parsers/omp-output-parser';
+import { CopilotOutputParser } from '../../../shared/maestro-lib/parsers/copilot-output-parser';
 import { StreamCallTimer, type CallTimingSignal } from '../../../shared/tokenSpeed';
 
 /** Feed events to a timer one second apart (plus any extra gap) and collect the calls. */

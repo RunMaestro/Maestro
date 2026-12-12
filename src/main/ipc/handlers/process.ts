@@ -29,7 +29,7 @@ import { isWebContentsAvailable } from '../../utils/safe-send';
 import {
 	withIpcErrorLogging,
 	requireProcessManager,
-	CreateHandlerOptions,
+	createHandlerOpts,
 } from '../../utils/ipcHandler';
 import { getSshRemoteConfig, createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
 import { shellEscape, shellEscapeRemotePath } from '../../utils/shell-escape';
@@ -72,14 +72,7 @@ const LOG_CONTEXT = '[ProcessManager]';
 /**
  * Helper to create handler options with consistent context
  */
-const handlerOpts = (
-	operation: string,
-	extra?: Partial<CreateHandlerOptions>
-): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context: LOG_CONTEXT,
-	operation,
-	...extra,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 /** Extract a fail-closed owner from either an Electron or bridge invocation event. */
 function harnessControlOwner(event: { sender?: { id: number }; clientId?: unknown }): {

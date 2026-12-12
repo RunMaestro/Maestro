@@ -5,25 +5,24 @@ import type {
 	PermissionRequest,
 	SessionEvent,
 } from '@github/copilot-sdk';
-import { logger } from '../../utils/logger';
-import { createOutputParser } from '../../parsers';
 import { captureException } from '../../utils/sentry';
 import type { ProcessConfig, ManagedProcess, SpawnResult } from '../types';
 import type { DataBufferManager } from '../handlers/DataBufferManager';
-import { StdoutHandler } from '../handlers/StdoutHandler';
-import { StderrHandler } from '../handlers/StderrHandler';
-import { ExitHandler } from '../handlers/ExitHandler';
-import { nextSpawnGeneration, isSupersededGeneration } from '../generation';
 import { harnessInteractionBroker } from '../../harness-control/integration';
 import { CopilotConnectionManager, type CopilotConnectionLease } from './CopilotConnectionManager';
-import { AcpOutputParser } from '../../../shared/maestro-lib/harness/acp/output-parser';
 import type { HarnessControlCapabilities } from '../../../shared/harness-control/types';
 import type { SteeringResultFrame } from '../../../shared/chatSteering';
-import type { ToolType } from '../../../shared/types';
 import {
 	copilotElicitationQuestions,
 	copilotElicitationResult,
 } from '../../../shared/maestro-lib/harness/copilot/elicitation';
+import {
+	createManagedStreamProcess,
+	createNativeTurnContext,
+	NativeTurnBase,
+	spawnWithStandardFallback,
+	type NativeTurnContext,
+} from './NativeTurnBase';
 
 const LOG_CONTEXT = 'CopilotSdk';
 interface CopilotUserInputRequest {
@@ -32,13 +31,7 @@ interface CopilotUserInputRequest {
 	allowFreeform?: boolean;
 }
 
-interface CopilotTurnContext {
-	processes: Map<string, ManagedProcess>;
-	emitter: EventEmitter;
-	stdoutHandler: StdoutHandler;
-	stderrHandler: StderrHandler;
-	exitHandler: ExitHandler;
-	fallbackToCli: (config: ProcessConfig) => SpawnResult;
+interface CopilotTurnContext extends NativeTurnContext {
 	connections: CopilotConnectionManager;
 	leasesBySession: Map<string, CopilotConnectionLease>;
 }
@@ -55,12 +48,7 @@ export class CopilotSdkSpawner {
 	) {
 		const leasesBySession = new Map<string, CopilotConnectionLease>();
 		this.context = {
-			processes,
-			emitter,
-			stdoutHandler: new StdoutHandler({ processes, emitter, bufferManager }),
-			stderrHandler: new StderrHandler({ processes, emitter }),
-			exitHandler: new ExitHandler({ processes, emitter, bufferManager }),
-			fallbackToCli,
+			...createNativeTurnContext(processes, emitter, bufferManager, fallbackToCli),
 			connections,
 			leasesBySession,
 		};
@@ -90,33 +78,20 @@ export class CopilotSdkSpawner {
 		if (config.toolType !== 'copilot-cli' || config.harnessControlMode !== 'native') {
 			return this.fallbackToCli(config);
 		}
-		try {
-			return new CopilotTurn(this.context, config).start();
-		} catch (error) {
-			if (config.permissionMode === 'standard') {
-				return {
-					pid: -1,
-					success: false,
-					error: `Copilot native mode could not start: ${String(error)}`,
-				};
-			}
-			void captureException(error);
-			return this.fallbackToCli(config);
-		}
+		return spawnWithStandardFallback(config, 'Copilot native mode', this.fallbackToCli, () =>
+			new CopilotTurn(this.context, config).start()
+		);
 	}
 }
 
-class CopilotTurn {
-	private readonly managedProcess: ManagedProcess;
+class CopilotTurn extends NativeTurnBase<CopilotTurnContext> {
+	protected readonly logContext = LOG_CONTEXT;
+	protected readonly logTag = '[CopilotTurn]';
 	private lease?: CopilotConnectionLease;
 	private session?: CopilotSession;
 	private unsubscribe?: () => void;
-	private promptSent = false;
-	private cancelled = false;
-	private finished = false;
 	private finalizing = false;
 	private sawMessageDelta = false;
-	private readonly closed = Promise.withResolvers<void>();
 	private readonly capabilities: HarnessControlCapabilities = {
 		protocol: 'copilot-sdk',
 		protocolVersion: 'jsonrpc',
@@ -130,35 +105,11 @@ class CopilotTurn {
 		resume: true,
 	};
 
-	constructor(
-		private readonly ctx: CopilotTurnContext,
-		private readonly config: ProcessConfig
-	) {
-		const { sessionId, toolType, cwd, command, args } = config;
-		this.managedProcess = {
-			sessionId,
-			toolType,
-			cwd,
-			pid: -1,
-			isTerminal: false,
-			isBatchMode: true,
-			isStreamJsonMode: true,
-			jsonBuffer: '',
-			startTime: Date.now(),
-			outputParser: new AcpOutputParser(
-				toolType as ToolType,
-				createOutputParser(toolType) || undefined
-			),
-			stderrBuffer: '',
-			stdoutBuffer: '',
-			contextWindow: config.contextWindow,
-			command,
-			args,
-			querySource: config.querySource,
-			tabId: config.tabId,
-			projectPath: config.projectPath,
-			agentSessionId: config.agentSessionId,
-			skipCopilotShutdownWait: true,
+	constructor(ctx: CopilotTurnContext, config: ProcessConfig) {
+		super(ctx, config);
+		this.managedProcess = createManagedStreamProcess(config, {
+			useAcpOutputParser: true,
+			extra: { skipCopilotShutdownWait: true },
 			sdkController: {
 				interrupt: () => this.interrupt(),
 				kill: () => this.close(),
@@ -170,14 +121,23 @@ class CopilotTurn {
 				interrupt: async () => this.interrupt(),
 				close: async () => this.close(),
 			},
-		};
+		});
 	}
 
 	start(): SpawnResult {
-		const { sessionId } = this.config;
-		this.managedProcess.spawnGeneration = nextSpawnGeneration(sessionId);
-		this.ctx.processes.set(sessionId, this.managedProcess);
-		void this.run().catch((error) => this.handleRunError(error));
+		this.registerProcess();
+		void this.run().catch((error) =>
+			this.handleRunError(error, {
+				errorPrefix: 'Copilot native transport error',
+				onBeforeFallback: () => {
+					if (this.lease) void this.ctx.connections.close(this.lease);
+					this.ctx.leasesBySession.delete(this.config.sessionId);
+				},
+				onFinish: (code) => {
+					void this.finishAsync(code);
+				},
+			})
+		);
 		return { pid: -1, success: true };
 	}
 
@@ -201,7 +161,7 @@ class CopilotTurn {
 		});
 		if (this.cancelled || this.finished || this.isSuperseded()) {
 			await this.ctx.connections.close(lease);
-			await this.finish(0);
+			await this.finishAsync(0);
 			this.closed.resolve();
 			return;
 		}
@@ -286,7 +246,7 @@ class CopilotTurn {
 				return;
 			case 'session.idle':
 				this.sawMessageDelta = false;
-				void this.finish(this.cancelled ? 0 : 0);
+				void this.finishAsync(0);
 				return;
 			default:
 				this.forwardLine(JSON.stringify({ type: 'acp.system', update: event }));
@@ -394,11 +354,6 @@ class CopilotTurn {
 		}
 	}
 
-	private forwardLine(line: string): void {
-		if (this.isSuperseded()) return;
-		this.ctx.stdoutHandler.handleData(this.config.sessionId, line + '\n');
-	}
-
 	private async interrupt(): Promise<void> {
 		this.cancelled = true;
 		void this.session?.abort().catch(() => undefined);
@@ -410,48 +365,10 @@ class CopilotTurn {
 		if (this.lease) await this.ctx.connections.close(this.lease);
 		this.ctx.leasesBySession.delete(this.config.sessionId);
 		this.closed.resolve();
-		await this.finish(0);
+		await this.finishAsync(0);
 	}
 
-	private handleRunError(error: unknown): void {
-		if (this.finished || this.isSuperseded()) return;
-		if (this.cancelled) {
-			void this.finish(0);
-			return;
-		}
-		if (!this.promptSent && this.config.permissionMode !== 'standard') {
-			logger.warn('[CopilotTurn] Native setup failed; using current transport', LOG_CONTEXT, {
-				sessionId: this.config.sessionId,
-				error: String(error),
-			});
-			this.finished = true;
-			if (this.lease) void this.ctx.connections.close(this.lease);
-			this.ctx.leasesBySession.delete(this.config.sessionId);
-			if (this.ctx.processes.get(this.config.sessionId) === this.managedProcess) {
-				this.ctx.processes.delete(this.config.sessionId);
-				this.ctx.fallbackToCli(this.config);
-			}
-			return;
-		}
-		void captureException(error);
-		this.emitAgentError(error);
-		void this.finish(1);
-	}
-
-	private emitAgentError(error: unknown): void {
-		if (this.managedProcess.errorEmitted) return;
-		this.managedProcess.errorEmitted = true;
-		this.ctx.emitter.emit('agent-error', this.config.sessionId, {
-			type: 'agent_crashed',
-			message: `Copilot native transport error: ${error instanceof Error ? error.message : String(error)}`,
-			recoverable: true,
-			agentId: this.config.toolType,
-			sessionId: this.config.sessionId,
-			timestamp: Date.now(),
-		});
-	}
-
-	private async finish(code: number): Promise<void> {
+	private async finishAsync(code: number): Promise<void> {
 		if (this.finalizing) return this.closed.promise;
 		this.finalizing = true;
 		this.finished = true;
@@ -459,9 +376,5 @@ class CopilotTurn {
 		this.unsubscribe = undefined;
 		if (this.lease) this.ctx.connections.release(this.lease);
 		await this.ctx.exitHandler.handleExit(this.config.sessionId, code, this.managedProcess);
-	}
-
-	private isSuperseded(): boolean {
-		return isSupersededGeneration(this.config.sessionId, this.managedProcess.spawnGeneration);
 	}
 }

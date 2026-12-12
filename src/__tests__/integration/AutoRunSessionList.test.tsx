@@ -17,20 +17,12 @@ import { LayerStackProvider } from '../../renderer/contexts/LayerStackContext';
 import { createMockTheme } from '../helpers/mockTheme';
 import type { Session, Group, Shortcut, BatchRunState, SessionState } from '../../renderer/types';
 import { createMockSession as baseCreateMockSession } from '../helpers/mockSession';
+import { createMockGroup } from '../helpers/mockTab';
 import { seedSidebarNav, resetSidebarNavStore } from '../helpers/seedSidebarNav';
 import { useSessionStore } from '../../renderer/stores/sessionStore';
 import { useUIStore } from '../../renderer/stores/uiStore';
 import { useSettingsStore } from '../../renderer/stores/settingsStore';
-
-// Helper to wrap component in LayerStackProvider with custom rerender
-const renderWithProviders = (ui: React.ReactElement) => {
-	const result = render(<LayerStackProvider>{ui}</LayerStackProvider>);
-	return {
-		...result,
-		rerender: (newUi: React.ReactElement) =>
-			result.rerender(<LayerStackProvider>{newUi}</LayerStackProvider>),
-	};
-};
+import { configureAutoRunMaestroMock } from '../helpers/autoRunTestHarness';
 
 // Mock external dependencies
 // CodeMirror cannot lay itself out in jsdom, so the Auto Run source editor is
@@ -40,96 +32,29 @@ vi.mock('../../renderer/components/FilePreview/markdownEditor', async () => {
 	return markdownEditorModuleMock();
 });
 
-vi.mock('react-markdown', () => ({
-	default: ({ children }: { children: string }) => (
-		<div data-testid="react-markdown">{children}</div>
-	),
-}));
-
-vi.mock('remark-gfm', () => ({
-	default: {},
-}));
-
-vi.mock('react-syntax-highlighter', () => ({
-	Prism: ({ children }: { children: string }) => (
-		<code data-testid="syntax-highlighter">{children}</code>
-	),
-}));
-
-vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({
-	vscDarkPlus: {},
-	vs: {},
-}));
-
-vi.mock('../../renderer/components/AutoRunnerHelpModal', () => ({
-	AutoRunnerHelpModal: ({ onClose }: { onClose: () => void }) => (
-		<div data-testid="help-modal">
-			<button onClick={onClose}>Close</button>
-		</div>
-	),
-}));
-
-vi.mock('../../renderer/components/MermaidRenderer', () => ({
-	MermaidRenderer: ({ chart }: { chart: string }) => (
-		<div data-testid="mermaid-renderer">{chart}</div>
-	),
-}));
-
-vi.mock('../../renderer/components/AutoRunDocumentSelector', () => ({
-	AutoRunDocumentSelector: ({
-		documents,
-		selectedDocument,
-		onSelectDocument,
-		onRefresh,
-		onChangeFolder,
-		isLoading,
-	}: any) => (
-		<div data-testid="document-selector">
-			<select
-				data-testid="doc-select"
-				value={selectedDocument || ''}
-				onChange={(e) => onSelectDocument(e.target.value)}
-			>
-				{documents.map((doc: string) => (
-					<option key={doc} value={doc}>
-						{doc}
-					</option>
-				))}
-			</select>
-			<button data-testid="refresh-btn" onClick={onRefresh}>
-				Refresh
-			</button>
-			<button data-testid="change-folder-btn" onClick={onChangeFolder}>
-				Change
-			</button>
-			{isLoading && <span data-testid="loading-indicator">Loading...</span>}
-		</div>
-	),
-}));
-
-vi.mock('../../renderer/hooks/useTemplateAutocomplete', () => ({
-	useTemplateAutocomplete: ({ onChange }: { value: string; onChange: (value: string) => void }) => {
-		return {
-			autocompleteState: {
-				isOpen: false,
-				suggestions: [],
-				selectedIndex: 0,
-				position: { top: 0, left: 0 },
-			},
-			handleKeyDown: () => false,
-			handleChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-				onChange(e.target.value);
-			},
-			selectVariable: () => {},
-			closeAutocomplete: () => {},
-			autocompleteRef: { current: null },
-		};
-	},
-}));
-
-vi.mock('../../renderer/components/TemplateAutocompleteDropdown', () => ({
-	TemplateAutocompleteDropdown: React.forwardRef(() => null),
-}));
+vi.mock('react-markdown', async () =>
+	(await import('../helpers/autoRunTestHarness')).reactMarkdownModuleMock()
+);
+vi.mock('remark-gfm', () => ({ default: {} }));
+vi.mock('react-syntax-highlighter', async () =>
+	(await import('../helpers/autoRunTestHarness')).reactSyntaxHighlighterModuleMock()
+);
+vi.mock('react-syntax-highlighter/dist/esm/styles/prism', () => ({ vscDarkPlus: {}, vs: {} }));
+vi.mock('../../renderer/components/AutoRunnerHelpModal', async () =>
+	(await import('../helpers/autoRunTestHarness')).autoRunnerHelpModalModuleMock()
+);
+vi.mock('../../renderer/components/MermaidRenderer', async () =>
+	(await import('../helpers/autoRunTestHarness')).mermaidRendererModuleMock()
+);
+vi.mock('../../renderer/components/AutoRunDocumentSelector', async () =>
+	(await import('../helpers/autoRunTestHarness')).autoRunDocumentSelectorModuleMock()
+);
+vi.mock('../../renderer/hooks/useTemplateAutocomplete', async () =>
+	(await import('../helpers/autoRunTestHarness')).useTemplateAutocompleteModuleMock()
+);
+vi.mock('../../renderer/components/TemplateAutocompleteDropdown', async () =>
+	(await import('../helpers/autoRunTestHarness')).templateAutocompleteDropdownModuleMock()
+);
 
 vi.mock('../../renderer/utils/shortcutFormatter', () => ({
 	formatShortcutKeys: vi.fn((keys) => keys?.join('+') || ''),
@@ -179,33 +104,6 @@ vi.mock('qrcode.react', () => ({
 	QRCodeSVG: () => <div data-testid="qrcode">QR Code</div>,
 }));
 
-// Setup window.maestro mock
-const setupMaestroMock = () => {
-	const mockMaestro = {
-		fs: {
-			readFile: vi.fn().mockResolvedValue('data:image/png;base64,abc123'),
-			readDir: vi.fn().mockResolvedValue([]),
-		},
-		autorun: {
-			listDocs: vi
-				.fn()
-				.mockResolvedValue({ success: true, files: ['Phase 1', 'Phase 2'], tree: [] }),
-			readDoc: vi.fn().mockResolvedValue({ success: true, content: '# Test Content' }),
-			listImages: vi.fn().mockResolvedValue({ success: true, images: [] }),
-			saveImage: vi.fn().mockResolvedValue({ success: true, relativePath: 'images/test-123.png' }),
-			deleteImage: vi.fn().mockResolvedValue({ success: true }),
-			writeDoc: vi.fn().mockResolvedValue({ success: true }),
-		},
-		settings: {
-			get: vi.fn().mockResolvedValue(null),
-			set: vi.fn().mockResolvedValue(undefined),
-		},
-	};
-
-	(window as any).maestro = mockMaestro;
-	return mockMaestro;
-};
-
 // Thin wrapper: seeds auto run content so SessionList shows auto run
 // progress indicators.
 const createMockSession = (overrides: Partial<Session> = {}): Session =>
@@ -231,15 +129,6 @@ const createMockSession = (overrides: Partial<Session> = {}): Session =>
 		autoRunPreviewScrollPos: 0,
 		...overrides,
 	});
-
-// Create mock group
-const createMockGroup = (overrides: Partial<Group> = {}): Group => ({
-	id: 'group-1',
-	name: 'Test Group',
-	emoji: '📁',
-	collapsed: false,
-	...overrides,
-});
 
 // Create mock shortcuts
 const createMockShortcuts = (): Record<string, Shortcut> => ({
@@ -578,11 +467,11 @@ const IntegrationTestWrapper = ({
 };
 
 describe('Auto Run + Session List Integration', () => {
-	let mockMaestro: ReturnType<typeof setupMaestroMock>;
+	let mockMaestro: ReturnType<typeof configureAutoRunMaestroMock>;
 
 	beforeEach(() => {
 		resetSidebarNavStore();
-		mockMaestro = setupMaestroMock();
+		mockMaestro = configureAutoRunMaestroMock();
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
 			cb(0);

@@ -114,3 +114,27 @@ export function resolveTargetAgent(
 		error: `${absolutePath ?? 'the current directory'} is not inside any agent's working directory. Pick an agent with --agent <id>.`,
 	};
 }
+
+/**
+ * Resolve the target agent for a path-taking verb (`open-file`, `open-graph`)
+ * or print `Error: ...` and exit 1. When multiple agents own `anchorPath`,
+ * prints the tie-break note using `actionVerb` (e.g. `'opened'`, `'graphed'`).
+ */
+export function resolveTargetAgentOrExit(
+	anchorPath: string | null,
+	agentHint: string | undefined,
+	actionVerb: string
+): string {
+	const resolved = resolveTargetAgent(anchorPath, agentHint);
+	if ('error' in resolved) {
+		console.error(`Error: ${resolved.error}`);
+		process.exit(1);
+	}
+	if (resolved.others.length > 0) {
+		const others = resolved.others.map((s) => s.name);
+		console.error(
+			`Note: ${resolved.others.length + 1} agents own this path; ${actionVerb} in ${resolved.agent.name}. Other candidates: ${others.join(', ')}. Use --agent to override.`
+		);
+	}
+	return resolved.agent.id;
+}

@@ -19,6 +19,7 @@
 import { createHash } from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { errorText } from '../../shared/serializeError';
 import {
 	MAESTRO_RUN_APP_NAME,
 	MAESTRO_RUN_CODE_REQUIREMENT,
@@ -89,10 +90,6 @@ interface Inspection {
 	installedVersion: string | null;
 	fullDiskAccess: MaestroRunFullDiskAccess;
 	detail: string | null;
-}
-
-function errorText(err: unknown): string {
-	return err instanceof Error ? err.message : String(err);
 }
 
 export class MaestroRunService {

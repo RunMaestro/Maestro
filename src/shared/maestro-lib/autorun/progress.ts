@@ -9,6 +9,7 @@
  */
 
 import type { AutoRunBroadcastState } from '../../autoRunBroadcast';
+import { isRecord as isObject } from '../../typeGuards';
 
 /** The error type the engine raises when a task waits on a person (a HITL gate). */
 export const HITL_GATE_ERROR_TYPE = 'hitl_gate';
@@ -59,10 +60,6 @@ export interface AutoRunProgress {
 	pause?: AutoRunPause;
 	/** Present for a goal-driven run. */
 	goal?: AutoRunGoalProgress;
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 const asNumber = (value: unknown): number | undefined =>

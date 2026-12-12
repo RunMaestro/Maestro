@@ -1,5 +1,6 @@
 import { useEffect, useRef, useCallback } from 'react';
-import type { Session } from '../../types';
+import { updateSessionWith } from '../../stores/sessionStore';
+import { useEventListener } from '../utils/useEventListener';
 import { subscribeToActivity } from '../../utils/activityBus';
 import { isWebDesktop } from '../../utils/runtimeContext';
 
@@ -23,21 +24,32 @@ export interface UseActivityTrackerReturn {
  * CPU optimization: The interval stops after 60s of inactivity and restarts
  * when user activity is detected. This means zero CPU usage when truly idle.
  */
-export function useActivityTracker(
-	activeSessionId: string | null,
-	setSessions: React.Dispatch<React.SetStateAction<Session[]>>
-): UseActivityTrackerReturn {
+export function useActivityTracker(activeSessionId: string | null): UseActivityTrackerReturn {
 	const lastActivityRef = useRef<number>(Date.now());
 	const isActiveRef = useRef<boolean>(false);
 	const accumulatedTimeRef = useRef<number>(0);
 	const lastBatchUpdateRef = useRef<number>(Date.now());
 	const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-	const setSessionsRef = useRef(setSessions);
 	const activeSessionIdRef = useRef(activeSessionId);
 
-	// Keep refs in sync
-	setSessionsRef.current = setSessions;
 	activeSessionIdRef.current = activeSessionId;
+
+	const flushAccumulatedTime = useCallback((sessionId: string) => {
+		const accumulatedTime = accumulatedTimeRef.current;
+		if (accumulatedTime <= 0) return;
+		accumulatedTimeRef.current = 0;
+		updateSessionWith(sessionId, (session) => ({
+			...session,
+			activeTimeMs: (session.activeTimeMs || 0) + accumulatedTime,
+		}));
+	}, []);
+
+	const stopInterval = useCallback(() => {
+		if (intervalRef.current) {
+			clearInterval(intervalRef.current);
+			intervalRef.current = null;
+		}
+	}, []);
 
 	const startInterval = useCallback(() => {
 		// Desktop owns activeTimeMs so read-only mobile/web browsing never dirties
@@ -56,58 +68,31 @@ export function useActivityTracker(
 					// Only batch-update state every 30 seconds to avoid causing re-renders
 					const timeSinceLastBatchUpdate = now - lastBatchUpdateRef.current;
 					if (timeSinceLastBatchUpdate >= BATCH_UPDATE_INTERVAL_MS && activeSessionIdRef.current) {
-						const accumulatedTime = accumulatedTimeRef.current;
-						accumulatedTimeRef.current = 0;
 						lastBatchUpdateRef.current = now;
-
-						setSessionsRef.current((prev) =>
-							prev.map((session) => {
-								if (session.id === activeSessionIdRef.current) {
-									return {
-										...session,
-										activeTimeMs: (session.activeTimeMs || 0) + accumulatedTime,
-									};
-								}
-								return session;
-							})
-						);
+						flushAccumulatedTime(activeSessionIdRef.current);
 					}
 				} else {
 					// Mark as inactive and stop the interval to save CPU
 					isActiveRef.current = false;
-					if (intervalRef.current) {
-						clearInterval(intervalRef.current);
-						intervalRef.current = null;
-					}
+					stopInterval();
 				}
 			}, TICK_INTERVAL_MS);
 		}
-	}, []);
-
-	const stopInterval = useCallback(() => {
-		if (intervalRef.current) {
-			clearInterval(intervalRef.current);
-			intervalRef.current = null;
-		}
-	}, []);
+	}, [flushAccumulatedTime, stopInterval]);
 
 	// Handle visibility changes
-	useEffect(() => {
-		const handleVisibilityChange = () => {
+	useEventListener(
+		'visibilitychange',
+		() => {
 			if (document.hidden) {
 				stopInterval();
 			} else if (isActiveRef.current) {
 				// Only restart if user was active
 				startInterval();
 			}
-		};
-
-		document.addEventListener('visibilitychange', handleVisibilityChange);
-
-		return () => {
-			document.removeEventListener('visibilitychange', handleVisibilityChange);
-		};
-	}, [startInterval, stopInterval]);
+		},
+		{ target: typeof document !== 'undefined' ? document : null }
+	);
 
 	// Cleanup on unmount or session change
 	useEffect(() => {
@@ -117,23 +102,11 @@ export function useActivityTracker(
 		return () => {
 			stopInterval();
 			// Flush any accumulated time when effect cleans up (e.g., session change)
-			if (!isWebDesktop() && accumulatedTimeRef.current > 0 && sessionIdAtMount) {
-				const accumulatedTime = accumulatedTimeRef.current;
-				accumulatedTimeRef.current = 0;
-				setSessionsRef.current((prev) =>
-					prev.map((session) => {
-						if (session.id === sessionIdAtMount) {
-							return {
-								...session,
-								activeTimeMs: (session.activeTimeMs || 0) + accumulatedTime,
-							};
-						}
-						return session;
-					})
-				);
+			if (!isWebDesktop() && sessionIdAtMount) {
+				flushAccumulatedTime(sessionIdAtMount);
 			}
 		};
-	}, [activeSessionId, stopInterval]);
+	}, [activeSessionId, flushAccumulatedTime, stopInterval]);
 
 	// Mark activity occurred and restart interval if needed
 	const onActivity = useCallback(() => {
@@ -150,20 +123,7 @@ export function useActivityTracker(
 	// Listen to global activity events via shared activity bus
 	// (Consolidates keydown/mousedown/wheel/touchstart into a single set of passive listeners
 	// shared with useHandsOnTimeTracker and useGitStatusPolling)
-	useEffect(() => {
-		const handleActivity = () => {
-			lastActivityRef.current = Date.now();
-			const wasInactive = !isActiveRef.current;
-			isActiveRef.current = true;
-
-			// Restart interval if it was stopped due to inactivity
-			if (wasInactive) {
-				startInterval();
-			}
-		};
-
-		return subscribeToActivity(handleActivity);
-	}, [startInterval]);
+	useEffect(() => subscribeToActivity(onActivity), [onActivity]);
 
 	return { onActivity };
 }

@@ -5,9 +5,11 @@
 // same vocabulary. Three near-identical copies of the boolean parser had
 // already drifted (one accepted on/off, the others didn't).
 
+import * as fs from 'fs';
 import * as path from 'path';
 import { expandTilde } from '../../shared/pathUtils';
 import { isWindows } from '../../shared/platformDetection';
+import { errorText } from '../../shared/serializeError';
 
 /** Values that read as `true` / `false` on the command line. */
 const TRUE_WORDS = new Set(['true', '1', 'yes', 'on']);
@@ -114,4 +116,127 @@ export function resolveAgentCwdArg(input: string): string {
 		return trimmed;
 	}
 	return resolveCliPath(trimmed);
+}
+
+/**
+ * Parse a CLI setting value string into the appropriate JS type, or parse
+ * explicit JSON when `raw` (`--raw`) is supplied.
+ * - "true"/"false" -> boolean
+ * - "null" -> null
+ * - numeric strings (without leading zeros like "007") -> number
+ * - JSON arrays/objects -> parsed
+ * - everything else -> string
+ */
+export function parseCliCoercedValue(input: string, raw?: string): unknown {
+	if (raw !== undefined) {
+		try {
+			return JSON.parse(raw);
+		} catch (error) {
+			throw new Error(`Invalid JSON in --raw: ${errorText(error)}`);
+		}
+	}
+	if (input === 'true') return true;
+	if (input === 'false') return false;
+	if (input === 'null') return null;
+
+	// Try number (but not empty string or strings with leading zeros like "007")
+	if (input !== '' && !/^0\d/.test(input)) {
+		const num = Number(input);
+		if (!isNaN(num) && isFinite(num)) return num;
+	}
+
+	// Try JSON for arrays/objects
+	if (input.startsWith('[') || input.startsWith('{')) {
+		try {
+			return JSON.parse(input);
+		} catch {
+			// Fall through to string
+		}
+	}
+
+	return input;
+}
+
+/**
+ * Parse repeatable `--env KEY=VALUE` flags into a record. Throws on malformed
+ * entries (missing `=` or empty key).
+ */
+export function parseCliEnvVars(
+	entries: readonly string[],
+	flag = '--env'
+): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const entry of entries) {
+		const eqIndex = entry.indexOf('=');
+		if (eqIndex <= 0) {
+			throw new Error(`Invalid ${flag} format "${entry}". Expected KEY=VALUE`);
+		}
+		const key = entry.slice(0, eqIndex).trim();
+		if (!key) {
+			throw new Error(`Invalid ${flag} format "${entry}". Expected KEY=VALUE`);
+		}
+		out[key] = entry.slice(eqIndex + 1);
+	}
+	return out;
+}
+
+/**
+ * Resolve content from an inline flag (`--body`) or a file path (`--body-file`).
+ * Throws a descriptive error if reading the file fails.
+ */
+export function resolveInlineOrFileBody(
+	body: string | undefined,
+	bodyFile: string | undefined,
+	flag = '--body-file'
+): string | undefined {
+	if (!bodyFile) return body;
+	try {
+		return fs.readFileSync(bodyFile, 'utf8');
+	} catch (error) {
+		throw new Error(`could not read ${flag}: ${errorText(error)}`);
+	}
+}
+
+export const NOTIFICATION_COLORS = ['green', 'yellow', 'orange', 'red', 'theme'] as const;
+export type NotificationColor = (typeof NOTIFICATION_COLORS)[number];
+
+/** Parse a notification `--color` flag (defaults to `'theme'`). Throws on invalid values. */
+export function parseNotificationColor(raw: string | undefined): NotificationColor {
+	if (raw === undefined) return 'theme';
+	const candidate = raw.toLowerCase();
+	if (!(NOTIFICATION_COLORS as readonly string[]).includes(candidate)) {
+		throw new Error(`--color must be one of: ${NOTIFICATION_COLORS.join(', ')}`);
+	}
+	return candidate as NotificationColor;
+}
+
+export interface NotificationTimeoutOptions {
+	/** Optional hint appended to the non-positive error message. */
+	positiveHint?: string;
+	/** Optional hint appended to the max-exceeded error message. */
+	maxHint?: string;
+}
+
+/**
+ * Parse a positive `--timeout` value in seconds, capped at `maxSeconds`.
+ * Returns `undefined` when omitted; throws with a clear message on invalid input.
+ */
+export function parseNotificationTimeoutSeconds(
+	raw: string | undefined,
+	maxSeconds: number,
+	options: NotificationTimeoutOptions = {}
+): number | undefined {
+	if (raw === undefined) return undefined;
+	const seconds = Number(raw);
+	if (!Number.isFinite(seconds) || seconds <= 0) {
+		throw new Error(
+			`--timeout must be a positive number of seconds${options.positiveHint ? ` ${options.positiveHint}` : ''}`
+		);
+	}
+	if (seconds > maxSeconds) {
+		throw new Error(
+			`--timeout cannot exceed ${maxSeconds} seconds${options.maxHint ? ` ${options.maxHint}` : ''}`
+		);
+	}
+	return seconds;
 }

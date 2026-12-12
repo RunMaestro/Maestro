@@ -62,11 +62,11 @@ import {
 	matchErrorPattern,
 	matchSshErrorPattern,
 } from '../../../../shared/maestro-lib/parsers/error-patterns';
-import { ClaudeOutputParser } from '../../../../main/parsers/claude-output-parser';
+import { ClaudeOutputParser } from '../../../../shared/maestro-lib/parsers/claude-output-parser';
 import { CodexOutputParser } from '../../../../main/parsers/codex-output-parser';
-import { CopilotOutputParser } from '../../../../main/parsers/copilot-output-parser';
-import { OmpOutputParser } from '../../../../main/parsers/omp-output-parser';
-import { PiOutputParser } from '../../../../main/parsers/pi-output-parser';
+import { CopilotOutputParser } from '../../../../shared/maestro-lib/parsers/copilot-output-parser';
+import { OmpOutputParser } from '../../../../shared/maestro-lib/parsers/omp-output-parser';
+import { PiOutputParser } from '../../../../shared/maestro-lib/parsers/pi-output-parser';
 import type { ManagedProcess } from '../../../../main/process-manager/types';
 import { logger } from '../../../../main/utils/logger';
 import type { AgentOutputParser } from '../../../../main/parsers/agent-output-parser';
@@ -3311,7 +3311,8 @@ describe('StdoutHandler - single JSON parse per line', () => {
 
 	describe('Grok thinking-chunk vs streamedText routing', () => {
 		it('streams assistant text as it arrives and does not repeat it at end', async () => {
-			const { GrokOutputParser } = await import('../../../../main/parsers/grok-output-parser');
+			const { GrokOutputParser } =
+				await import('../../../../shared/maestro-lib/parsers/grok-output-parser');
 			const parser = new GrokOutputParser();
 			const { handler, emitter, sessionId, proc, bufferManager } = createTestContext({
 				isStreamJsonMode: true,
@@ -3348,7 +3349,7 @@ describe('StdoutHandler - single JSON parse per line', () => {
 
 		it('emits only reasoningText as Antigravity thinking: the answer stays out of the thinking block', async () => {
 			const { AntigravityOutputParser } =
-				await import('../../../../main/parsers/antigravity-output-parser');
+				await import('../../../../shared/maestro-lib/parsers/antigravity-output-parser');
 			const parser = new AntigravityOutputParser({
 				readThinking: () => 'Uppercasing keeps the order.',
 				readToolResult: () => '',
@@ -3376,7 +3377,7 @@ describe('StdoutHandler - single JSON parse per line', () => {
 
 		it('still emits thinking-chunk for Factory Droid assistant partials without isReasoning', async () => {
 			const { FactoryDroidOutputParser } =
-				await import('../../../../main/parsers/factory-droid-output-parser');
+				await import('../../../../shared/maestro-lib/parsers/factory-droid-output-parser');
 			const parser = new FactoryDroidOutputParser();
 			const { handler, emitter, sessionId, proc } = createTestContext({
 				isStreamJsonMode: true,
@@ -3404,7 +3405,8 @@ describe('StdoutHandler - single JSON parse per line', () => {
 		// headless, it ends a cancelled turn with `stopReason: "cancelled"`, which
 		// the parser (correctly) classifies as a turn that died early.
 		it('does not emit agent-error for a cancelled grok end after interrupt', async () => {
-			const { GrokOutputParser } = await import('../../../../main/parsers/grok-output-parser');
+			const { GrokOutputParser } =
+				await import('../../../../shared/maestro-lib/parsers/grok-output-parser');
 			const { handler, emitter, sessionId, proc } = createTestContext({
 				isStreamJsonMode: true,
 				toolType: 'grok',
@@ -3476,7 +3478,8 @@ describe('StdoutHandler - single JSON parse per line', () => {
 		});
 
 		it('still emits agent-error for a cancelled grok end when the user did not stop it', async () => {
-			const { GrokOutputParser } = await import('../../../../main/parsers/grok-output-parser');
+			const { GrokOutputParser } =
+				await import('../../../../shared/maestro-lib/parsers/grok-output-parser');
 			const { handler, emitter, sessionId } = createTestContext({
 				isStreamJsonMode: true,
 				toolType: 'grok',
@@ -3500,7 +3503,8 @@ describe('StdoutHandler - single JSON parse per line', () => {
 		// died early, the error branch is the last place the id passes through -
 		// dropping it makes recovery resume into a brand-new conversation.
 		it('still captures the provider session id from a failing terminal envelope', async () => {
-			const { GrokOutputParser } = await import('../../../../main/parsers/grok-output-parser');
+			const { GrokOutputParser } =
+				await import('../../../../shared/maestro-lib/parsers/grok-output-parser');
 			const { handler, emitter, sessionId, proc } = createTestContext({
 				isStreamJsonMode: true,
 				toolType: 'grok',
@@ -3530,7 +3534,8 @@ describe('StdoutHandler - single JSON parse per line', () => {
 			state: Record<string, any>;
 		};
 		async function grokCapture() {
-			const { GrokOutputParser } = await import('../../../../main/parsers/grok-output-parser');
+			const { GrokOutputParser } =
+				await import('../../../../shared/maestro-lib/parsers/grok-output-parser');
 			const { GrokAcpEventAdapter } =
 				await import('../../../../shared/maestro-lib/grok/acp-events');
 			const { subagentToolCallId } =

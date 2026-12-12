@@ -18,6 +18,8 @@
  * `src/main/agents/opencode-config.ts`.
  */
 
+import { isRecord } from './typeGuards';
+
 /** The permission block Maestro sends when the user has written no deny rule. */
 export const OPENCODE_AUTO_APPROVE_PERMISSION: Readonly<Record<string, string>> = Object.freeze({
 	'*': 'allow',
@@ -48,10 +50,6 @@ export interface OpencodeDenyRule {
 	tool: string;
 	/** The resource glob the rule covers; `*` for the whole tool. */
 	pattern: string;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /**

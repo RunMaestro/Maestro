@@ -135,7 +135,7 @@ export default defineConfig({
 				test: {
 					name: 'node',
 					environment: 'node',
-					setupFiles: ['./src/__tests__/setup-folder-trust.ts'],
+					setupFiles: ['./src/__tests__/setup-node.ts', './src/__tests__/setup-folder-trust.ts'],
 					// include matches .ts only, so .tsx files can never land here.
 					include: ['src/**/*.{test,spec}.ts'],
 					exclude: [

@@ -9,13 +9,15 @@
  * jump, in every mode.
  */
 
-import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
-vi.mock('electron', () => ({
-	ipcMain: { handle: vi.fn(), removeHandler: vi.fn() },
-	app: { getVersion: () => '1.0.0', getPath: () => '/tmp/maestro-cue-history-parity' },
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		app: { getVersion: () => '1.0.0', getPath: () => '/tmp/maestro-cue-history-parity' },
+	})
+);
 vi.mock('../../../../main/history-manager', () => ({ getHistoryManager: vi.fn() }));
 vi.mock('../../../../main/shared-history-manager', () => ({
 	writeEntryRemote: vi.fn(() => Promise.resolve()),
@@ -74,8 +76,8 @@ function record(mode: (typeof AGENT_MODES)[number]): Record<string, unknown> {
 	};
 }
 
-const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>();
-const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!({}, ...args);
+const ipc = createIpcMainHarness(ipcMain);
+const call = (channel: string, ...args: unknown[]) => ipc.invoke(channel, ...args);
 
 const getCueHistoryEntries = vi.fn((query: CueHistoryQuery) =>
 	query.sessionId === 'agent-1' ? [cueRun] : []
@@ -98,12 +100,7 @@ describe('A1.8: a Cue run in a local, SSH, or hosted agent History panel', () =>
 	let sessions: Array<Record<string, unknown>>;
 
 	beforeEach(() => {
-		handlers.clear();
-		(ipcMain.handle as Mock).mockImplementation(
-			(channel: string, handler: (...args: unknown[]) => Promise<unknown>) => {
-				handlers.set(channel, handler);
-			}
-		);
+		ipc.clear();
 		vi.mocked(historyManagerModule.getHistoryManager).mockReturnValue({
 			// The agent's own JSONL History: USER/AUTO only, never a Cue run.
 			getEntries: vi.fn(async () => [userEntry]),

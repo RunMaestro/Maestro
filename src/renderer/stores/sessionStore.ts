@@ -481,6 +481,33 @@ export const selectHasAnyRunnableQueuedWork = (state: SessionStore): boolean =>
 // ============================================================================
 
 /**
+ * Look up a session by ID from the live store (outside React).
+ */
+export function getSessionById(id: string | null | undefined): Session | undefined {
+	if (!id) return undefined;
+	return useSessionStore.getState().sessions.find((s) => s.id === id);
+}
+
+/**
+ * Read the active session from the live store (outside React).
+ * Falls back to the first session if activeSessionId doesn't match, then null.
+ */
+export function getActiveSession(): Session | null {
+	return selectActiveSession(useSessionStore.getState());
+}
+
+/**
+ * Look up a specific AI tab on a session from the live store (outside React).
+ */
+export function getSessionAiTab(
+	sessionId: string | null | undefined,
+	tabId: string | null | undefined
+): AITab | undefined {
+	if (!sessionId || !tabId) return undefined;
+	return getSessionById(sessionId)?.aiTabs?.find((t) => t.id === tabId);
+}
+
+/**
  * Update a session by ID using a mapper function.
  * Convenience helper for call sites that need a full session → session transform
  * rather than just a Partial<Session> update.
@@ -494,6 +521,30 @@ export function updateSessionWith(sessionId: string, updater: (session: Session)
 	useSessionStore
 		.getState()
 		.setSessions((prev: Session[]) => prev.map((s) => (s.id === sessionId ? updater(s) : s)));
+}
+
+type SessionTabListKey = 'aiTabs' | 'filePreviewTabs' | 'browserTabs';
+
+function updateSessionTabList<K extends SessionTabListKey>(
+	sessionId: string,
+	key: K,
+	tabId: string,
+	updater: (tab: NonNullable<Session[K]>[number]) => NonNullable<Session[K]>[number]
+): void {
+	useSessionStore.getState().setSessions((prev: Session[]) =>
+		prev.map((s) => {
+			if (s.id !== sessionId) return s;
+			const tabs = (s[key] || []) as NonNullable<Session[K]>[number][];
+			let changed = false;
+			const nextTabs = tabs.map((t) => {
+				if (t.id !== tabId) return t;
+				const updated = updater(t);
+				if (updated !== t) changed = true;
+				return updated;
+			});
+			return changed ? { ...s, [key]: nextTabs } : s;
+		})
+	);
 }
 
 /**
@@ -510,15 +561,19 @@ export function updateAiTab(
 	tabId: string,
 	updater: (tab: AITab) => AITab
 ): void {
-	useSessionStore.getState().setSessions((prev: Session[]) =>
-		prev.map((s) => {
-			if (s.id !== sessionId) return s;
-			return {
-				...s,
-				aiTabs: s.aiTabs.map((t) => (t.id === tabId ? updater(t) : t)),
-			};
-		})
-	);
+	updateSessionTabList(sessionId, 'aiTabs', tabId, updater);
+}
+
+/**
+ * Update the active AI tab of the active session using a mapper function.
+ * No-op if there is no active session or active AI tab.
+ */
+export function updateActiveAiTab(updater: (tab: AITab) => AITab): void {
+	const session = getActiveSession();
+	if (!session) return;
+	const activeTab = getActiveTab(session);
+	if (!activeTab) return;
+	updateAiTab(session.id, activeTab.id, updater);
 }
 
 /**
@@ -535,15 +590,7 @@ export function updateFileTab(
 	tabId: string,
 	updater: (tab: FilePreviewTab) => FilePreviewTab
 ): void {
-	useSessionStore.getState().setSessions((prev: Session[]) =>
-		prev.map((s) => {
-			if (s.id !== sessionId) return s;
-			return {
-				...s,
-				filePreviewTabs: s.filePreviewTabs.map((t) => (t.id === tabId ? updater(t) : t)),
-			};
-		})
-	);
+	updateSessionTabList(sessionId, 'filePreviewTabs', tabId, updater);
 }
 
 /**
@@ -560,15 +607,7 @@ export function updateBrowserTab(
 	tabId: string,
 	updater: (tab: BrowserTab) => BrowserTab
 ): void {
-	useSessionStore.getState().setSessions((prev: Session[]) =>
-		prev.map((s) => {
-			if (s.id !== sessionId) return s;
-			return {
-				...s,
-				browserTabs: (s.browserTabs || []).map((t) => (t.id === tabId ? updater(t) : t)),
-			};
-		})
-	);
+	updateSessionTabList(sessionId, 'browserTabs', tabId, updater);
 }
 
 /**
@@ -584,8 +623,7 @@ export function updateBrowserTab(
  * Reads the live store, so it is safe to call from async spawn code.
  */
 export function takePendingMergedContext(sessionId: string, tabId: string, prompt: string): string {
-	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
-	const context = session?.aiTabs.find((t) => t.id === tabId)?.pendingMergedContext;
+	const context = getSessionAiTab(sessionId, tabId)?.pendingMergedContext;
 	if (!context) return prompt;
 	updateAiTab(sessionId, tabId, (tab) => ({ ...tab, pendingMergedContext: undefined }));
 	return prependMergedContext(prompt, context);
@@ -608,8 +646,7 @@ export function peekPendingProviderHandoff(
 	targetProvider: Session['toolType'],
 	prompt: string
 ): { prompt: string; claimed?: NonNullable<AITab['pendingProviderHandoff']> } {
-	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
-	const handoff = session?.aiTabs.find((t) => t.id === tabId)?.pendingProviderHandoff;
+	const handoff = getSessionAiTab(sessionId, tabId)?.pendingProviderHandoff;
 	if (!handoff || handoff.toProvider !== targetProvider) {
 		return { prompt };
 	}
@@ -626,8 +663,7 @@ export function consumePendingProviderHandoff(
 	expected: NonNullable<AITab['pendingProviderHandoff']> | undefined
 ): void {
 	if (!expected) return;
-	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
-	const current = session?.aiTabs.find((t) => t.id === tabId)?.pendingProviderHandoff;
+	const current = getSessionAiTab(sessionId, tabId)?.pendingProviderHandoff;
 	if (
 		!current ||
 		current.toProvider !== expected.toProvider ||
@@ -673,7 +709,7 @@ export function restorePendingProviderHandoff(
 	if (inFlightProviderHandoffs.get(key) === claimed) {
 		inFlightProviderHandoffs.delete(key);
 	}
-	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+	const session = getSessionById(sessionId);
 	if (!session || session.toolType !== claimed.toProvider) return;
 	updateAiTab(sessionId, tabId, (tab) =>
 		tab.pendingProviderHandoff ? tab : { ...tab, pendingProviderHandoff: claimed }
@@ -695,7 +731,7 @@ export function settleInFlightProviderHandoff(
 	if (!claimed) return;
 	inFlightProviderHandoffs.delete(key);
 	if (succeeded) return;
-	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+	const session = getSessionById(sessionId);
 	const tab = session?.aiTabs.find((t) => t.id === tabId);
 	if (!session || !tab || session.toolType !== claimed.toProvider) return;
 	if (tab.pendingProviderHandoff) return;

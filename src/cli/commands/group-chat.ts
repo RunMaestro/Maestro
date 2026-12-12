@@ -23,14 +23,11 @@ import type {
 	GroupChatWorkflowAction,
 	GroupChatWorkflowRun,
 } from '../../shared/group-chat-workflow-types';
+import type { CliJsonOption as JsonOption } from '../types';
 
 // Starting a chat spawns a moderator and every participant before the app
 // answers; the desktop allows itself 60s, so the CLI waits a little longer.
 const START_TIMEOUT_MS = 65_000;
-
-interface JsonOption {
-	json?: boolean;
-}
 
 interface StartOptions extends JsonOption {
 	participant?: string[];

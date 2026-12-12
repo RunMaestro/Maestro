@@ -4,13 +4,11 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 vi.mock('../../../../main/utils/logger', () => ({
 	logger: {
@@ -42,17 +40,13 @@ const usage = (overrides: Partial<UsageStats> = {}): UsageStats => ({
 });
 
 describe('Context Timeline IPC Handlers', () => {
-	let handlers: Map<string, Handler>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 
 	beforeEach(() => {
 		vi.clearAllMocks();
 		__resetUsageCaptureLogForTests();
-		handlers = new Map();
-		(ipcMain.handle as unknown as ReturnType<typeof vi.fn>).mockImplementation(
-			(channel: string, handler: Handler) => {
-				handlers.set(channel, handler);
-			}
-		);
+		ipc.clear();
 		registerContextTimelineHandlers();
 	});
 

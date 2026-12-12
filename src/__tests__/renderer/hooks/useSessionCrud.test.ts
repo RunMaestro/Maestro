@@ -73,91 +73,36 @@ import { getAgentDefinition } from '../../../shared/maestro-lib/providers/defini
 import { getAgentCapabilities } from '../../../shared/maestro-lib/providers/capabilities';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { resetStores } from '../../helpers/resetStores';
-
-// ============================================================================
-// Window mock
-// ============================================================================
-
-const mockMaestro = {
-	agents: {
-		get: vi.fn().mockResolvedValue({ id: 'claude-code', name: 'Claude Code', command: 'claude' }),
-	},
-	stats: {
-		recordSessionCreated: vi.fn(),
-	},
-	process: {
-		kill: vi.fn().mockResolvedValue(undefined),
-	},
-	playbooks: {
-		deleteAll: vi.fn().mockResolvedValue(undefined),
-	},
-	claude: {
-		updateSessionName: vi.fn().mockResolvedValue(undefined),
-	},
-	agentSessions: {
-		setSessionName: vi.fn().mockResolvedValue(undefined),
-	},
-};
-
-(window as any).maestro = mockMaestro;
+import { createMockSession } from '../../helpers/mockSession';
+import { createMockAITab } from '../../helpers/mockTab';
 
 // ============================================================================
 // Helpers
 // ============================================================================
 
+const mockMaestro = {
+	agents: { get: vi.mocked(window.maestro.agents.get) },
+	stats: { recordSessionCreated: vi.mocked(window.maestro.stats.recordSessionCreated) },
+	process: { kill: vi.mocked(window.maestro.process.kill) },
+	playbooks: { deleteAll: vi.mocked(window.maestro.playbooks.deleteAll) },
+	claude: { updateSessionName: vi.mocked(window.maestro.claude.updateSessionName) },
+	agentSessions: { setSessionName: vi.mocked(window.maestro.agentSessions.setSessionName) },
+};
+
 function createSession(overrides: Partial<Session> = {}): Session {
-	return {
+	return createMockSession({
 		id: 'sess-1',
-		name: 'Test Session',
-		toolType: 'claude-code' as any,
-		state: 'idle',
-		cwd: '/test/project',
-		fullPath: '/test/project',
-		projectRoot: '/test/project',
-		isGitRepo: false,
-		aiLogs: [],
-		shellLogs: [],
-		workLog: [],
-		contextUsage: 0,
-		inputMode: 'ai',
-		aiPid: 0,
-		terminalPid: 0,
 		port: 3001,
-		isLive: false,
-		changedFiles: [],
-		fileTree: [],
-		fileExplorerExpanded: [],
-		fileExplorerScrollPos: 0,
 		fileTreeAutoRefreshInterval: 180,
 		shellCwd: '/test/project',
 		aiCommandHistory: [],
 		shellCommandHistory: [],
-		executionQueue: [],
-		activeTimeMs: 0,
-		aiTabs: [
-			{
-				id: 'tab-1',
-				agentSessionId: null,
-				name: null,
-				starred: false,
-				logs: [],
-				inputValue: '',
-				stagedImages: [],
-				createdAt: Date.now(),
-				state: 'idle',
-				saveToHistory: false,
-				showThinking: false,
-			},
-		],
+		aiTabs: [createMockAITab({ saveToHistory: false, showThinking: false })],
 		activeTabId: 'tab-1',
-		closedTabHistory: [],
-		filePreviewTabs: [],
-		activeFileTabId: null,
 		unifiedTabOrder: [{ type: 'ai' as const, id: 'tab-1' }],
-		unifiedClosedTabHistory: [],
 		autoRunFolderPath: '/test/project/.maestro/playbooks',
 		...overrides,
-	} as Session;
+	});
 }
 
 function createDeps(overrides: Partial<UseSessionCrudDeps> = {}): UseSessionCrudDeps {
@@ -178,6 +123,11 @@ function createDeps(overrides: Partial<UseSessionCrudDeps> = {}): UseSessionCrud
 beforeEach(() => {
 	idCounter = 0;
 	vi.clearAllMocks();
+	mockMaestro.agents.get.mockResolvedValue({
+		id: 'claude-code',
+		name: 'Claude Code',
+		command: 'claude',
+	} as never);
 
 	// Reset stores
 	useSessionStore.setState({

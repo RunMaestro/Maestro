@@ -59,7 +59,7 @@ import {
 } from './helpers/exitSynopsis';
 import { thinkingLogsRecorded } from './helpers/thinkingLogs';
 import { drainTurnUsage, turnUsageStatsFields } from '../../../../shared/turnUsageLedger';
-import { getAutorunSynopsisPrompt } from './helpers/autorunSynopsisPrompt';
+import { getPrompt } from '../../../services/promptCache';
 import { releaseMentionHandoff } from '../../../services/crossAgentHandoff';
 import { useOwnedSessionGate, useOwnedSideEffectGate } from './useOwnedSessionGate';
 import type { LogEntry, QueuedItem, Session, SessionState, UsageStats } from '../../../types';
@@ -98,7 +98,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 			spawnBackgroundSynopsisRef: deps.spawnBackgroundSynopsisRef,
 			addHistoryEntryRef: deps.addHistoryEntryRef,
 			rightPanelRef: deps.rightPanelRef,
-			getAutorunSynopsisPrompt,
+			getAutorunSynopsisPrompt: () => getPrompt('autorun-synopsis'),
 			updateLastSynopsisTime: (sId, tId, time) => {
 				updateAiTab(sId, tId, (tab) => ({ ...tab, lastSynopsisTime: time }));
 			},

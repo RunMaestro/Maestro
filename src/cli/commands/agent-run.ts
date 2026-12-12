@@ -19,6 +19,7 @@ import {
 	upsertAgentRun,
 	upsertCampaign,
 } from '../services/agent-run-store';
+import type { CliJsonOption } from '../types';
 
 const CAMPAIGN_STATUSES = new Set([
 	'queued',
@@ -29,42 +30,34 @@ const CAMPAIGN_STATUSES = new Set([
 	'archived',
 ]);
 
-interface JsonFileOptions {
+interface JsonFileOptions extends CliJsonOption {
 	file?: string;
-	json?: boolean;
 }
 
 export interface AgentRunRecordOptions extends JsonFileOptions {}
 
-export interface AgentRunAppendEventOptions {
+export interface AgentRunAppendEventOptions extends CliJsonOption {
 	type?: string;
 	status?: string;
 	message?: string;
-	json?: boolean;
 }
 
-export interface AgentRunListOptions {
+export interface AgentRunListOptions extends CliJsonOption {
 	status?: string;
 	campaign?: string;
 	limit?: string;
-	json?: boolean;
 }
 
-export interface AgentRunShowOptions {
-	json?: boolean;
-}
+export type AgentRunShowOptions = CliJsonOption;
 
 export interface CampaignRecordOptions extends JsonFileOptions {}
 
-export interface CampaignListOptions {
+export interface CampaignListOptions extends CliJsonOption {
 	status?: string;
 	limit?: string;
-	json?: boolean;
 }
 
-export interface CampaignShowOptions {
-	json?: boolean;
-}
+export type CampaignShowOptions = CliJsonOption;
 
 function emitJson(payload: Record<string, unknown>): void {
 	console.log(JSON.stringify(payload, null, 2));

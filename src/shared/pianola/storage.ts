@@ -26,6 +26,7 @@ import {
 } from './pianola-programs';
 import { learnableDecisionAction, matchHasNarrowingPredicate } from './pianola-policy';
 import { canonicalJson } from '../canonicalJson';
+import { isRecord, isStringArray } from '../typeGuards';
 import { isPianolaOwnerPrincipal, type PianolaOwnerPrincipal } from './owner-identity';
 import {
 	isPianolaScopeId,
@@ -215,14 +216,6 @@ export interface PianolaDecisionLifecycle {
 		timestamp?: string;
 	};
 	answerMessageId?: string;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isStringArray(value: unknown): value is string[] {
-	return Array.isArray(value) && value.every((v) => typeof v === 'string');
 }
 
 function validateMatch(raw: unknown): PianolaRule['match'] | null {

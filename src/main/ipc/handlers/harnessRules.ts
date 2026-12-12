@@ -8,23 +8,19 @@
  */
 
 import { ipcMain } from 'electron';
-import { withIpcErrorLogging } from '../../utils/ipcHandler';
-import {
-	getHarnessRulesService,
-	type HarnessRulesService,
-} from '../../harness-rules/harness-rules-service';
+import { createHandlerOpts, requireDependency, withIpcErrorLogging } from '../../utils/ipcHandler';
+import { getHarnessRulesService } from '../../harness-rules/harness-rules-service';
 
 const LOG_CONTEXT = '[HarnessRules]';
 
-function requireService(): HarnessRulesService {
-	const service = getHarnessRulesService();
-	if (!service) throw new Error('Harness rules are not available in this session');
-	return service;
-}
+const requireService = () =>
+	requireDependency(
+		getHarnessRulesService,
+		'Harness rules',
+		'Harness rules are not available in this session'
+	);
 
-function opts(operation: string) {
-	return { context: LOG_CONTEXT, operation };
-}
+const opts = createHandlerOpts(LOG_CONTEXT);
 
 export function registerHarnessRulesHandlers(): void {
 	ipcMain.handle(

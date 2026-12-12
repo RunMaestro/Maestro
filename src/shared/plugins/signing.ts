@@ -15,6 +15,8 @@
  * A plugin can be integral but untrusted (valid signature, unknown publisher).
  */
 
+import { isRecord as isPlainObject } from '../typeGuards';
+
 /** Filename of the detached signature manifest inside a plugin directory. */
 export const SIGNATURE_FILENAME = 'signature.json';
 
@@ -44,10 +46,6 @@ export interface SignatureCheck {
 }
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 /**
  * Build the canonical bytes that get signed/verified from the file-hash map.

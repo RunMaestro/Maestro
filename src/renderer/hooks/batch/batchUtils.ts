@@ -22,45 +22,23 @@ export { countMarkdownTasks, type MarkdownTaskCounts } from '../../../shared/mar
 // markdown renderer can read gates the same way this engine does. Re-exported
 // here because the batch hooks import it from this module.
 export { findPendingHitlGate, type HitlGate } from '../../../shared/autorunMarkers';
+import { arePromptsLoaded, getPrompt, loadPromptIds } from '../../services/promptCache';
 
-let cachedAutorunDefaultPrompt: string = '';
-let cachedAutorunPerTaskBlock: string = '';
-let cachedAutorunPerDocumentBlock: string = '';
-let cachedAutorunDocumentBlock: string = '';
-let batchUtilsPromptsLoaded = false;
+const BATCH_UTILS_PROMPT_IDS = [
+	'autorun-default',
+	'autorun-per-task',
+	'autorun-per-document',
+	'autorun-document',
+] as const;
 
 export async function loadBatchUtilsPrompts(force = false): Promise<void> {
-	if (batchUtilsPromptsLoaded && !force) return;
-
-	const [defaultResult, perTaskResult, perDocResult, documentResult] = await Promise.all([
-		window.maestro.prompts.get('autorun-default'),
-		window.maestro.prompts.get('autorun-per-task'),
-		window.maestro.prompts.get('autorun-per-document'),
-		window.maestro.prompts.get('autorun-document'),
-	]);
-	if (!defaultResult.success) {
-		throw new Error(`Failed to load autorun-default prompt: ${defaultResult.error}`);
-	}
-	if (!perTaskResult.success) {
-		throw new Error(`Failed to load autorun-per-task prompt: ${perTaskResult.error}`);
-	}
-	if (!perDocResult.success) {
-		throw new Error(`Failed to load autorun-per-document prompt: ${perDocResult.error}`);
-	}
-	if (!documentResult.success) {
-		throw new Error(`Failed to load autorun-document prompt: ${documentResult.error}`);
-	}
-	cachedAutorunDefaultPrompt = defaultResult.content!;
-	cachedAutorunPerTaskBlock = perTaskResult.content!;
-	cachedAutorunPerDocumentBlock = perDocResult.content!;
-	cachedAutorunDocumentBlock = documentResult.content!;
-	batchUtilsPromptsLoaded = true;
+	await loadPromptIds(BATCH_UTILS_PROMPT_IDS, force);
 	// Update the exported binding so consumers see the loaded value
-	DEFAULT_BATCH_PROMPT = cachedAutorunDefaultPrompt;
+	DEFAULT_BATCH_PROMPT = getPrompt('autorun-default');
 }
 
 function getAutorunDefaultPrompt(): string {
-	return cachedAutorunDefaultPrompt;
+	return getPrompt('autorun-default');
 }
 
 /**
@@ -73,7 +51,8 @@ export function getTaskSelectionBlock(
 	mode: TaskSelectionMode | undefined,
 	segment?: { count: number; total: number }
 ): string {
-	const content = mode === 'document' ? cachedAutorunPerDocumentBlock : cachedAutorunPerTaskBlock;
+	const content =
+		mode === 'document' ? getPrompt('autorun-per-document') : getPrompt('autorun-per-task');
 	const block = content.replace(/\s+$/, '');
 
 	// Only document mode has a boundary to honour - per-task already stops after
@@ -103,7 +82,7 @@ export function buildDesktopAutoRunPrompt(
 ): string {
 	return resolveAutoRunPromptTemplate(template, {
 		selectionBlock: getTaskSelectionBlock(mode, segment),
-		documentBlock: cachedAutorunDocumentBlock,
+		documentBlock: getPrompt('autorun-document'),
 	});
 }
 
@@ -118,7 +97,7 @@ export async function prepareDesktopAutoRunPrompt(
 	mode: TaskSelectionMode | undefined,
 	segment?: { count: number; total: number }
 ): Promise<string> {
-	if (!batchUtilsPromptsLoaded) {
+	if (!arePromptsLoaded(BATCH_UTILS_PROMPT_IDS)) {
 		try {
 			await loadBatchUtilsPrompts(true);
 		} catch (error) {

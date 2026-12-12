@@ -191,27 +191,21 @@ beforeEach(() => {
 		batchRunStates: {},
 	});
 
-	// Ensure window.maestro.app is available for quit confirmation
-	(window as any).maestro = {
-		...((window as any).maestro || {}),
-		app: {
-			onQuitConfirmationRequest: vi.fn().mockReturnValue(vi.fn()),
-			confirmQuit: vi.fn(),
-			cancelQuit: vi.fn(),
-		},
-		history: {
-			add: vi.fn().mockResolvedValue(undefined),
-		},
-		groupChat: {
-			reportAutoRunComplete: vi.fn().mockResolvedValue(undefined),
-		},
-		leaderboard: {
-			submit: vi.fn().mockResolvedValue({ success: false }),
-		},
-		process: {
-			getActiveProcesses: vi.fn().mockResolvedValue([]),
-		},
-	};
+	vi.mocked(window.maestro.app.onQuitConfirmationRequest).mockReset().mockReturnValue(vi.fn());
+	vi.mocked(window.maestro.app.confirmQuit).mockReset();
+	vi.mocked(window.maestro.app.cancelQuit).mockReset();
+	vi.mocked(window.maestro.history.add)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.groupChat.reportAutoRunComplete)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.leaderboard.submit)
+		.mockReset()
+		.mockResolvedValue({ success: false } as never);
+	vi.mocked(window.maestro.process.getActiveProcesses)
+		.mockReset()
+		.mockResolvedValue([] as never);
 });
 
 afterEach(() => {

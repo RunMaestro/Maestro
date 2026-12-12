@@ -14,8 +14,9 @@ import {
 	readGroups,
 } from '../services/storage';
 import { withMaestroClient, UnsupportedCommandError } from '../services/maestro-client';
-import { resolveDesktopAgentId } from '../services/session-command';
+import { emitCodedError, resolveDesktopAgentId } from '../services/session-command';
 import { ExitCode } from '../exit-codes';
+import { errorText } from '../../shared/serializeError';
 import { MaestroNotRunningError, MAESTRO_NOT_RUNNING_CODE } from '../services/maestro-not-running';
 import { getSettingDefault } from '../../shared/settingsMetadata';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
@@ -309,10 +310,6 @@ class DispatchRefusedError extends Error {
 	}
 }
 
-function emitErrorJson(error: string, code: string): void {
-	console.log(JSON.stringify({ success: false, error, code }, null, 2));
-}
-
 /**
  * Map a thrown dispatch/enqueue error to the stable DispatchResponse error
  * codes downstream consumers (Maestro-Discord, Cue) rely on. Shared by the
@@ -362,7 +359,7 @@ function mapDispatchError(error: unknown, agentId: string): DispatchResponse {
 	if (error instanceof DispatchRefusedError) {
 		return { success: false, error: error.message, code: error.code };
 	}
-	const msg = error instanceof Error ? error.message : String(error);
+	const msg = errorText(error);
 	// Checked before the substring sniffing below: this reason came from the
 	// desktop verbatim, so it must not be re-classified by whatever words it
 	// happens to contain.
@@ -999,26 +996,18 @@ export async function dispatch(
 
 	if (!result.success) {
 		const { exitCode, ...printed } = result;
-		if (printed.unknown || printed.admission) console.log(JSON.stringify(printed, null, 2));
-		else if (printed.peer) {
-			console.log(
-				JSON.stringify(
-					{
-						success: false,
-						error: printed.error ?? 'Unknown error',
-						code: printed.code ?? 'UNKNOWN',
-						peer: printed.peer,
-					},
-					null,
-					2
-				)
-			);
-		} else emitErrorJson(printed.error ?? 'Unknown error', printed.code ?? 'UNKNOWN');
-		process.exit(
+		const finalExit =
 			exitCode ??
-				(printed.code === MAESTRO_NOT_RUNNING_CODE ? ExitCode.NotRunning : ExitCode.GeneralError)
-		);
-		return;
+			(printed.code === MAESTRO_NOT_RUNNING_CODE ? ExitCode.NotRunning : ExitCode.GeneralError);
+		if (printed.unknown || printed.admission) {
+			console.log(JSON.stringify(printed, null, 2));
+			process.exit(finalExit);
+			return;
+		}
+		return emitCodedError(printed.error ?? 'Unknown error', printed.code ?? 'UNKNOWN', {
+			...(printed.peer ? { extra: { peer: printed.peer } } : {}),
+			exitCode: finalExit,
+		});
 	}
 
 	console.log(

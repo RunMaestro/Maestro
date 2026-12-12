@@ -41,10 +41,7 @@ import {
 	STRUCTURED_OUTPUT_UNPARSED_MESSAGE,
 	type DirectorNotesNarrative,
 } from '../../../shared/directorNotesNarrative';
-
-type SynopsisStats = NonNullable<
-	Awaited<ReturnType<typeof window.maestro.directorNotes.generateSynopsis>>['stats']
->;
+import type { SynopsisResult, SynopsisStats } from '../../../shared/directorNotesTypes';
 
 interface AIOverviewTabProps {
 	theme: Theme;
@@ -113,7 +110,6 @@ export function hasCachedSynopsis(): boolean {
 // Module-level: tracks the in-flight synopsis IPC promise.
 // Prevents duplicate generation when the modal is closed and reopened
 // while a generation is still running in the main process.
-type SynopsisResult = Awaited<ReturnType<typeof window.maestro.directorNotes.generateSynopsis>>;
 let activeGenerationPromise: Promise<SynopsisResult> | null = null;
 
 /**

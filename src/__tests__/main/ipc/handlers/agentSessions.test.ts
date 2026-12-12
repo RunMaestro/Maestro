@@ -7,6 +7,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import {
 	registerAgentSessionsHandlers,
 	isExpectedSessionReadError,
@@ -87,12 +88,9 @@ const endpoint: SshRemoteEndpointIdentity = {
 };
 
 // Mock electron's ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock the agents module (session storage exports)
 vi.mock('../../../../main/agents', () => ({
@@ -149,8 +147,10 @@ vi.mock('../../../../main/utils/logger', () => ({
 	},
 }));
 
+const ipc = createIpcMainHarness(ipcMain);
+
 describe('agentSessions IPC handlers', () => {
-	let handlers: Map<string, (...args: any[]) => any>;
+	const handlers = ipc.handlers;
 
 	beforeEach(() => {
 		// Clear mocks
@@ -161,18 +161,14 @@ describe('agentSessions IPC handlers', () => {
 		accountStores.provider = {};
 		accountStores.global = {};
 
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Register handlers
 		registerAgentSessionsHandlers();
 	});
 
 	afterEach(() => {
-		handlers.clear();
+		ipc.clear();
 		vi.restoreAllMocks();
 		vi.unstubAllEnvs();
 	});
@@ -1948,13 +1944,9 @@ describe('agentSessions:getGlobalStats discovery', () => {
 	beforeEach(async () => {
 		home = await realFs.mkdtemp(path.join(os.tmpdir(), 'maestro-global-stats-'));
 		vi.spyOn(os, 'homedir').mockReturnValue(home);
-		const handlers = new Map<string, (...args: any[]) => any>();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 		registerAgentSessionsHandlers();
-		const handler = handlers.get('agentSessions:getGlobalStats')!;
-		getGlobalStats = () => handler({});
+		getGlobalStats = () => ipc.invoke('agentSessions:getGlobalStats');
 	});
 
 	afterEach(async () => {
@@ -2221,13 +2213,9 @@ describe('agentSessions:getGlobalStats Grok history', () => {
 		vi.mocked(agentSessionStorage.getSessionStorage).mockImplementation((id) =>
 			id === 'grok' ? storage : null
 		);
-		const handlers = new Map<string, (...args: any[]) => any>();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 		registerAgentSessionsHandlers();
-		const handler = handlers.get('agentSessions:getGlobalStats')!;
-		getGlobalStats = () => handler({});
+		getGlobalStats = () => ipc.invoke('agentSessions:getGlobalStats');
 	});
 
 	afterEach(async () => {
@@ -2495,13 +2483,9 @@ describe.skipIf(!canLoadNodeSqlite())('agentSessions:getGlobalStats Antigravity 
 		vi.spyOn(os, 'homedir').mockReturnValue(home);
 		vi.stubEnv('GROK_HOME', '');
 		vi.mocked(saveGlobalStatsCache).mockClear();
-		const handlers = new Map<string, (...args: any[]) => any>();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 		registerAgentSessionsHandlers();
-		const handler = handlers.get('agentSessions:getGlobalStats')!;
-		getGlobalStats = () => handler({});
+		getGlobalStats = () => ipc.invoke('agentSessions:getGlobalStats');
 	});
 
 	afterEach(async () => {
@@ -2596,16 +2580,13 @@ describe('agentSessions:setSessionPins', () => {
 		pinnedAt: 200,
 	};
 
-	let handlers: Map<string, Function>;
+	const handlers = ipc.handlers;
 	let claudeStore: ReturnType<typeof fakeStore>;
 	let genericStore: ReturnType<typeof fakeStore>;
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 		claudeStore = fakeStore({ origins: { '/p': { 's-1': 'user' } } });
 		genericStore = fakeStore({
 			origins: { opencode: { '/p': { 's-2': { sessionName: 'Named' } } } },

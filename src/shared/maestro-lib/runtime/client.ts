@@ -22,8 +22,6 @@ import type {
 	AgentImportInput,
 	AgentImportReceipt,
 	AutoRunApi,
-	ClientError,
-	ClientErrorCode,
 	ClientMethod,
 	ClientResult,
 	ConnectionState,
@@ -43,6 +41,7 @@ import type { SshRemoteConfig } from '../../types';
 import { parseWireAskerKey, remoteAskerConsultKey } from '../../crossAgentTypes';
 import type { MaestroPaths } from '../paths/resolve';
 import { readStoreDocument } from '../store/io';
+import { fail, ok } from './result';
 import { withInlineEntryImages } from '../launch/image-refs';
 import { sliceTranscript, transcriptOf, type LogEntryRecord } from '../store/transcript';
 
@@ -81,17 +80,6 @@ export interface RuntimeClientDeps {
 	};
 	/** An agent's History, with the shared History of its project. */
 	history: HistoryApi;
-}
-
-const ok = <T>(value: T): ClientResult<T> => ({ ok: true, value });
-
-function fail<T = never>(
-	method: ClientMethod,
-	code: ClientErrorCode,
-	message: string
-): ClientResult<T> {
-	const error: ClientError = { code, message, method };
-	return { ok: false, error };
 }
 
 export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {

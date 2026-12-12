@@ -45,9 +45,6 @@ vi.mock('fs', () => ({
 vi.mock('../../../../main/stores/getters', () => ({
 	getSessionsStore: vi.fn(),
 }));
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
 
 import {
 	migratePlaybooksFolder,

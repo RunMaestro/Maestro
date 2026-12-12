@@ -10,16 +10,6 @@ vi.mock('../../../main/parsers', () => ({
 	getOutputParser: vi.fn(),
 }));
 
-// Mock the logger to avoid console noise
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		warn: vi.fn(),
-		debug: vi.fn(),
-		info: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 import {
 	extractTextGeneric,
 	extractTextFromAgentOutput,

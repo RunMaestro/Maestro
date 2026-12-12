@@ -8,20 +8,19 @@
  */
 
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { ipcMain } from 'electron';
 import type { DataviewChangeEvent } from '../../../../shared/dataview';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
 const h = vi.hoisted(() => ({
-	handlers: new Map<string, (...args: unknown[]) => unknown>(),
 	changeListeners: [] as Array<(event: unknown) => void>,
 	trustListeners: [] as Array<(roots: string[]) => void>,
 	service: null as Record<string, ReturnType<typeof vi.fn>> | null,
 }));
 
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: (channel: string, fn: (...args: unknown[]) => unknown) => h.handlers.set(channel, fn),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 vi.mock('../../../../main/utils/logger', () => ({
 	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
@@ -54,12 +53,14 @@ const status = {
 	watchMode: 'chokidar',
 };
 
-const invoke = (channel: string, ...args: unknown[]) => h.handlers.get(channel)!({}, ...args);
+const invoke = (channel: string, ...args: unknown[]) => ipc.handlers.get(channel)!({}, ...args);
 
 let safeSend: Mock<(channel: string, ...args: unknown[]) => void>;
 
+const ipc = createIpcMainHarness(ipcMain);
+
 beforeEach(() => {
-	h.handlers.clear();
+	ipc.clear();
 	h.changeListeners = [];
 	h.trustListeners = [];
 	h.service = {
@@ -96,7 +97,7 @@ beforeEach(() => {
 
 describe('dataview IPC', () => {
 	it('registers the four DQL channels, the DataviewJS channels, and the trust channels', () => {
-		expect([...h.handlers.keys()].sort()).toEqual([
+		expect([...ipc.handlers.keys()].sort()).toEqual([
 			'dataview:jsRoot',
 			'dataview:jsRunOnce',
 			'dataview:jsSnapshot',

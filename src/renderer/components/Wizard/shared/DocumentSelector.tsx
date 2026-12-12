@@ -17,6 +17,7 @@ import { ChevronDown } from 'lucide-react';
 import type { Theme } from '../../../types';
 import type { GeneratedDocument } from '../WizardContext';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
+import { widestLabelWidth } from '../../../utils/labelWidth';
 
 export interface DocumentSelectorProps {
 	/** List of generated documents */
@@ -101,22 +102,15 @@ export function DocumentSelector({
 		}
 	}, [isOpen]);
 
-	// Calculate dropdown width based on longest filename
-	const longestFilename = useMemo(() => {
-		if (documents.length === 0) return '';
-		return documents.reduce(
-			(longest, doc) => (doc.filename.length > longest.length ? doc.filename : longest),
-			''
-		);
-	}, [documents]);
-
-	// Min 280px, max 500px, scale with filename length
-	const dropdownWidth = useMemo(() => {
-		const charWidth = 7.5; // approximate px per character in the font
-		const padding = 60; // padding + chevron icon space
-		const calculatedWidth = longestFilename.length * charWidth + padding;
-		return Math.min(500, Math.max(280, calculatedWidth));
-	}, [longestFilename]);
+	// Min 280px, max 500px, scale with longest filename
+	const dropdownWidth = useMemo(
+		() =>
+			widestLabelWidth(
+				documents.map((doc) => doc.filename),
+				{ fontSizePx: 14, chromePx: 60, minPx: 280, maxPx: 500 }
+			),
+		[documents]
+	);
 
 	return (
 		<div ref={dropdownRef} className={`relative ${className}`} style={{ width: dropdownWidth }}>

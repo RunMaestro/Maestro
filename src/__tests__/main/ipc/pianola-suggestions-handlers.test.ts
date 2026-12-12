@@ -39,26 +39,28 @@ describe('owner identity own-property semantics', () => {
 	});
 });
 
+const ipc = await vi.hoisted(async () =>
+	(await import('../../helpers/mockElectron')).createIpcMainHarness()
+);
+
 const { handlers, native } = vi.hoisted(() => {
 	const sender = { id: 100, mainFrame: {}, isDestroyed: () => false, getType: () => 'window' };
 	const window = { webContents: sender, isDestroyed: () => false };
 	return {
-		handlers: new Map<string, (...args: unknown[]) => unknown>(),
+		handlers: ipc.handlers,
 		native: { sender, window },
 	};
 });
 
-vi.mock('electron', () => ({
-	BrowserWindow: {
-		fromWebContents: (sender: unknown) => (sender === native.sender ? native.window : null),
-	},
-	webContents: { fromId: (id: number) => (id === native.sender.id ? native.sender : undefined) },
-	ipcMain: {
-		_invokeHandlers: handlers,
-		listenerCount: () => 0,
-		handle: (channel: string, fn: (...args: unknown[]) => unknown) => handlers.set(channel, fn),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../helpers/mockElectron')).createMockElectron({
+		BrowserWindow: {
+			fromWebContents: (sender: unknown) => (sender === native.sender ? native.window : null),
+		},
+		webContents: { fromId: (id: number) => (id === native.sender.id ? native.sender : undefined) },
+		ipcMain: ipc.ipcMain,
+	})
+);
 
 const store = vi.hoisted(() => ({
 	readRulesResult: vi.fn(() => ({ rules: [] as PianolaRule[], malformed: false })),

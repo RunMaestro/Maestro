@@ -213,25 +213,24 @@ beforeEach(() => {
 	stableDeps.activeSessionIdRef.current = 'session-1';
 	(stableDeps.setActiveSessionId as ReturnType<typeof vi.fn>).mockReset();
 
-	// Mock window.maestro APIs
-	(window as any).maestro = {
-		notification: { show: vi.fn() },
-		agents: {
-			get: vi.fn().mockResolvedValue({
-				command: 'claude',
-				args: [],
-				path: '/usr/bin/claude',
-				capabilities: { supportsStreamJsonInput: false },
-			}),
-		},
-		process: { spawn: vi.fn().mockResolvedValue(undefined) },
-		prompts: {
-			get: vi.fn().mockResolvedValue({ success: true, content: '' }),
-		},
-		history: {
-			getFilePath: vi.fn().mockResolvedValue(null),
-		},
-	};
+	vi.mocked(window.maestro.notification.show).mockReset();
+	vi.mocked(window.maestro.agents.get)
+		.mockReset()
+		.mockResolvedValue({
+			command: 'claude',
+			args: [],
+			path: '/usr/bin/claude',
+			capabilities: { supportsStreamJsonInput: false },
+		} as never);
+	vi.mocked(window.maestro.process.spawn)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.prompts.get)
+		.mockReset()
+		.mockResolvedValue({ success: true, content: '' } as never);
+	vi.mocked(window.maestro.history.getFilePath)
+		.mockReset()
+		.mockResolvedValue(null as never);
 });
 
 afterEach(() => {

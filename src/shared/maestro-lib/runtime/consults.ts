@@ -51,14 +51,7 @@ import {
 } from '../agents/consult-prompt';
 import type { AgentRepository } from '../agents/repository';
 import { DEFAULT_RULE_CONTEXT, type RuleContext } from '../agents/rules';
-import type {
-	ClientError,
-	ClientErrorCode,
-	ClientMethod,
-	ClientResult,
-	ConsultAnswer,
-	ConsultAskInput,
-} from '../client/types';
+import type { ClientMethod, ClientResult, ConsultAnswer, ConsultAskInput } from '../client/types';
 import { logger } from '../host';
 import type { MaestroPaths } from '../paths/resolve';
 import { readAgentConfigsStore, readSettingsStore } from '../store/read-stores';
@@ -69,6 +62,7 @@ import { toTurnAgent } from '../turns/records';
 import { createHistoryWriter, type HistoryWriter } from '../turns/history';
 import type { BackgroundTurns } from './background-turns';
 import type { DataDirVerdict } from './data-dir-lock';
+import { fail, ok } from './result';
 import type { RuntimeSideQuestions } from './side-questions';
 import type { RuntimeTurnOptions } from './turns';
 
@@ -130,17 +124,6 @@ export interface RuntimeConsults {
 	dispose(): void;
 	/** Resolves once every consult that was asked has finished writing down how it ended. */
 	settled(): Promise<void>;
-}
-
-const ok = <T>(value: T): ClientResult<T> => ({ ok: true, value });
-
-function fail<T = never>(
-	method: ClientMethod,
-	code: ClientErrorCode,
-	message: string
-): ClientResult<T> {
-	const error: ClientError = { code, message, method };
-	return { ok: false, error };
 }
 
 const str = (value: unknown): string | undefined =>

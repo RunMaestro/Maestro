@@ -3,10 +3,6 @@ import os from 'os';
 import path from 'path';
 import { promises as fs } from 'fs';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 vi.mock('../../../main/utils/sentry', () => ({
 	captureException: vi.fn(),
 }));

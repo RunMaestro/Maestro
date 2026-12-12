@@ -14,6 +14,7 @@ import { ProcessListView } from './ProcessListView';
 import { ProcessDetailView } from './ProcessDetailView';
 import { KillConfirmDialog } from './KillConfirmDialog';
 import { ResizeHandles } from '../ui/ResizeHandles';
+import { Spinner } from '../ui/Spinner';
 
 // Hook composition order:
 //   1. useProcessMonitorData owns polling and exposes refresh.
@@ -212,7 +213,11 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 									onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
 									title="Refresh (R)"
 								>
-									<RefreshCw className={`w-4 h-4 ${data.isRefreshing ? 'animate-spin' : ''}`} />
+									{data.isRefreshing ? (
+										<Spinner size={16} icon={RefreshCw} decorative />
+									) : (
+										<RefreshCw className="w-4 h-4" />
+									)}
 								</button>
 								<button
 									onClick={expansion.expandStep}

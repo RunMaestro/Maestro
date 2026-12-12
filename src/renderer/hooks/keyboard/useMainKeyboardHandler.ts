@@ -35,6 +35,7 @@ import { OUTPUT_SEARCH_INPUT_SELECTOR } from '../ui/useOutputSearchLayer';
 import { tileNewTabInSession } from '../../services/tileNewTabAction';
 import type { TileableTabKind } from '../tabs/tileNewTab';
 import { isMacOSKeyboard } from '../../utils/platformUtils';
+import { isEditingTextTarget } from '../../utils/editableTarget';
 import { editClipboardImage } from '../../components/ImageAnnotator/editClipboardImage';
 import { FORCED_PARALLEL_SEND_EVENT } from '../input/useInputKeyDown';
 import { requestSteerSend } from '../../services/chatSteering';
@@ -150,10 +151,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				el instanceof Element &&
 				(el.classList.contains('xterm-helper-textarea') || !!el.closest('.xterm'));
 			const isXtermTarget = isXtermElement(target) || isXtermElement(activeElement);
-			const isEditableTarget =
-				target instanceof HTMLInputElement ||
-				target instanceof HTMLTextAreaElement ||
-				(target instanceof HTMLElement && target.isContentEditable);
+			const isEditableTarget = isEditingTextTarget(target);
 
 			// Block browser refresh (Cmd+R / Ctrl+R / Cmd+Shift+R / Ctrl+Shift+R) globally
 			// We override these shortcuts for other purposes, but even in views where that

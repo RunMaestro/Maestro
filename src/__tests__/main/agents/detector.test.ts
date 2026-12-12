@@ -21,15 +21,6 @@ vi.mock('../../../shared/maestro-lib/launch/exec-file', () => ({
 	execFileNoThrow: vi.fn(),
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 vi.mock('../../../main/agents/opencode-config', async () => {
 	const actual = await vi.importActual<typeof import('../../../main/agents/opencode-config')>(
 		'../../../main/agents/opencode-config'

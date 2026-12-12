@@ -22,6 +22,7 @@ import {
 	type EncoreFeatureDefaults,
 } from '../../encoreFeatureDefaults';
 import { isSecretEnvKey, maskEnvValue } from '../../agentEnvironment';
+import { isRecord } from '../../typeGuards';
 import { asThinkingMode, type SshRemoteConfig, type ThinkingMode } from '../../types';
 import type { MaestroClient } from '../client/types';
 import type { MaestroPaths } from '../paths/resolve';
@@ -135,10 +136,6 @@ export interface SettingsInput {
 	source: SettingsSource;
 	note?: string;
 	problems?: string[];
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** `NAME=value` pairs, secrets masked. A blank-valued name is shown as unset. */

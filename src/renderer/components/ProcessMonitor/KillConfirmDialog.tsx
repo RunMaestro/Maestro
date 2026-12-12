@@ -9,6 +9,7 @@
 // layer stack - don't handle Escape locally".
 import { useEffect, useRef } from 'react';
 import { RefreshCw } from 'lucide-react';
+import { Spinner } from '../ui/Spinner';
 import type { Theme } from '../../types';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
@@ -76,7 +77,7 @@ export function KillConfirmDialog({
 					>
 						{isKilling ? (
 							<>
-								<RefreshCw className="w-3 h-3 animate-spin" />
+								<Spinner size={12} icon={RefreshCw} decorative />
 								Killing...
 							</>
 						) : (

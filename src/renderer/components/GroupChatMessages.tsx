@@ -25,7 +25,7 @@ import { generateParticipantColor, buildParticipantColorMap } from '../utils/par
 import { generateTerminalProseStyles } from '../utils/markdownConfig';
 import { shortcutSuffix } from './ui/ShortcutHint';
 import { safeClipboardWrite } from '../utils/clipboard';
-import { formatTimestamp as formatTimestampShared } from '../../shared/formatters';
+import { formatTimestamp } from '../../shared/formatters';
 import { isDirectModeratorMessage } from '../../shared/groupChatModeratorView';
 import { useMessageGistStore } from '../stores/messageGistStore';
 import { useSettingsStore } from '../stores/settingsStore';
@@ -277,29 +277,6 @@ export const GroupChatMessages = memo(
 			return participantColors[name] || generateParticipantColor(0, theme);
 		};
 
-		// Format timestamp like AI Terminal (outside bubble)
-		// Accepts both ISO string and Unix timestamp
-		// Returns JSX for non-today dates (date on one line, time on another)
-		const formatTimestamp = (timestamp: string | number) => {
-			const date = new Date(timestamp);
-			const today = new Date();
-			const isToday = date.toDateString() === today.toDateString();
-			const time = formatTimestampShared(timestamp, 'time');
-			if (isToday) {
-				return time;
-			}
-			const year = date.getFullYear();
-			const month = String(date.getMonth() + 1).padStart(2, '0');
-			const day = String(date.getDate()).padStart(2, '0');
-			return (
-				<>
-					<div>
-						{year}-{month}-{day}
-					</div>
-					<div>{time}</div>
-				</>
-			);
-		};
 		const typingIndicatorContent = state !== 'idle' && (
 			<>
 				{/* Matches the timestamp gutter, which only exists from `sm` up. */}

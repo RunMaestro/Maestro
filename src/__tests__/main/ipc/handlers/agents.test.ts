@@ -7,6 +7,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import path from 'path';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { capabilitySnapshots } from '../../../../main/agents/capability-snapshot';
 import {
 	registerAgentsHandlers,
@@ -50,12 +51,9 @@ vi.mock('../../../../shared/maestro-lib/launch/spawn-path', async (importOrigina
 }));
 
 // Mock electron's ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock agents module (capabilities exports)
 vi.mock('../../../../main/agents', async () => {
@@ -141,9 +139,10 @@ vi.mock('../../../../main/utils/ssh-command-builder', async (importOriginal) => 
 	buildSshCommandWithStdin: vi.fn(),
 }));
 
-// Mock stripAnsi (pass through by default)
-vi.mock('../../../../main/utils/stripAnsi', () => ({
-	stripAnsi: vi.fn((str: string) => str),
+// Mock stripAnsiCodes (pass through by default)
+vi.mock('../../../../shared/stringUtils', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../shared/stringUtils')>()),
+	stripAnsiCodes: vi.fn((str: string) => str),
 }));
 
 import { execFileNoThrow } from '../../../../main/utils/execFile';
@@ -154,7 +153,8 @@ import * as fs from 'fs';
 import { getCodexSkillDirs, getCodexPromptDirs } from '../../../../main/agents/codex-config';
 
 describe('agents IPC handlers', () => {
-	let handlers: Map<string, (...args: never[]) => unknown>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockAgentDetector: {
 		detectAgents: ReturnType<typeof vi.fn>;
 		getAgent: ReturnType<typeof vi.fn>;
@@ -208,11 +208,7 @@ describe('agents IPC handlers', () => {
 			agentConfigsStore: mockAgentConfigsStore as any,
 		};
 
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Register handlers
 		registerAgentsHandlers(deps);
@@ -4018,10 +4014,7 @@ describe('agents IPC handlers', () => {
 			});
 
 			// Re-register with the full dep set so the handler can delegate.
-			handlers.clear();
-			vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-				handlers.set(channel, handler);
-			});
+			ipc.clear();
 			registerAgentsHandlers({
 				getAgentDetector: () => mockAgentDetector as any,
 				agentConfigsStore: mockAgentConfigsStore as any,

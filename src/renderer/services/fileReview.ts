@@ -12,11 +12,10 @@
  */
 
 import type { Session } from '../types';
-import { useSessionStore } from '../stores/sessionStore';
 import { fileReviewKey, useFileReviewStore } from '../stores/fileReviewStore';
 import {
-	canReceiveReview,
 	deliverPendingReview,
+	runRemoteReviewCommand,
 	type ReviewDeliveryMode,
 	type ReviewDeliveryResult,
 } from './reviewDelivery';
@@ -111,110 +110,45 @@ function summarize(comment: FileComment, outdated: boolean): DiffReviewCommentSu
 export async function runRemoteFileReviewCommand(
 	request: DiffReviewCommandRequest & { file: string }
 ): Promise<DiffReviewCommandResult> {
-	const session = useSessionStore.getState().sessions.find((s) => s.id === request.sessionId);
-	if (!session) return { success: false, error: `Agent not found: ${request.sessionId}` };
-	if (!canReceiveReview(session)) {
+	return runRemoteReviewCommand<FileComment, string>(request, (session) => {
+		const { filePath, key, sshRemoteId } = resolveReviewFile(session, request.file);
 		return {
-			success: false,
-			error: `${session.name} is a terminal agent and cannot take a review`,
+			key,
+			resultMeta: { file: filePath },
+			getStore: () => useFileReviewStore.getState(),
+			loadSnapshot: async () => {
+				const content = await window.maestro.fs.readFile(filePath, sshRemoteId);
+				if (content === null) return { ok: false, error: `Could not read ${filePath}` };
+				return { ok: true, snapshot: content };
+			},
+			createComment: (content) => {
+				const anchor = anchorForFileLines({
+					content,
+					path: fileReviewPath(filePath, session.cwd),
+					startLine: request.startLine!,
+					endLine: request.endLine ?? request.startLine!,
+					language: getLanguageFromFilename(getBasename(filePath)),
+				});
+				if (!anchor) {
+					const lineCount = content.split(/\r?\n/).length;
+					return {
+						ok: false,
+						error: `${filePath} has ${lineCount} line${lineCount === 1 ? '' : 's'}; line ${request.endLine ?? request.startLine} is past its end`,
+					};
+				}
+				return { ok: true, comment: { ...anchor, id: generateId(), body: request.body! } };
+			},
+			findOutdated: findOutdatedFileComments,
+			formatLocation: formatFileCommentLocation,
+			summarize,
+			deliver: (content, mode, background) =>
+				deliverFileReview({
+					sessionId: session.id,
+					key,
+					content,
+					mode,
+					background,
+				}),
 		};
-	}
-	const { filePath, key, sshRemoteId } = resolveReviewFile(session, request.file);
-	const store = useFileReviewStore.getState();
-	const pendingComments = () => useFileReviewStore.getState().commentsByKey[key] ?? [];
-	const loadContent = async (): Promise<string | null> =>
-		window.maestro.fs.readFile(filePath, sshRemoteId);
-	const unreadable = { success: false, error: `Could not read ${filePath}` };
-	const listAgainst = (content: string) => {
-		const comments = pendingComments();
-		const outdated = findOutdatedFileComments(comments, content);
-		return comments.map((c) => summarize(c, outdated.has(c.id)));
-	};
-
-	switch (request.action) {
-		case 'list': {
-			const content = await loadContent();
-			if (content === null) return unreadable;
-			return { success: true, file: filePath, comments: listAgainst(content) };
-		}
-
-		case 'add': {
-			const content = await loadContent();
-			if (content === null) return unreadable;
-			const anchor = anchorForFileLines({
-				content,
-				path: fileReviewPath(filePath, session.cwd),
-				startLine: request.startLine!,
-				endLine: request.endLine ?? request.startLine!,
-				language: getLanguageFromFilename(getBasename(filePath)),
-			});
-			if (!anchor) {
-				const lineCount = content.split(/\r?\n/).length;
-				return {
-					success: false,
-					error: `${filePath} has ${lineCount} line${lineCount === 1 ? '' : 's'}; line ${request.endLine ?? request.startLine} is past its end`,
-				};
-			}
-			const comment: FileComment = { ...anchor, id: generateId(), body: request.body! };
-			store.addComment(key, comment);
-			return { success: true, file: filePath, comment: summarize(comment, false) };
-		}
-
-		case 'edit': {
-			const pending = () => pendingComments().find((c) => c.id === request.commentId);
-			const missing = { success: false, error: `No pending comment ${request.commentId}` };
-			if (!pending()) return missing;
-			const content = await loadContent();
-			if (content === null) return unreadable;
-			// Read it again: the tray may have sent or removed it while the file loaded.
-			const existing = pending();
-			if (!existing) return missing;
-			if (findOutdatedFileComments([existing], content).size > 0) {
-				return {
-					success: false,
-					error: `${formatFileCommentLocation(existing)} is outdated (its lines changed); remove it and add a new comment`,
-				};
-			}
-			store.updateComment(key, existing.id, request.body!);
-			return {
-				success: true,
-				file: filePath,
-				comment: summarize({ ...existing, body: request.body! }, false),
-			};
-		}
-
-		case 'remove': {
-			const existing = pendingComments().find((c) => c.id === request.commentId);
-			if (!existing) return { success: false, error: `No pending comment ${request.commentId}` };
-			store.removeComment(key, existing.id);
-			return { success: true, file: filePath, comment: summarize(existing, false) };
-		}
-
-		case 'clear': {
-			const count = pendingComments().length;
-			store.clearComments(key);
-			return { success: true, file: filePath, cleared: count };
-		}
-
-		case 'send': {
-			const content = await loadContent();
-			if (content === null) return unreadable;
-			const result = deliverFileReview({
-				sessionId: session.id,
-				key,
-				content,
-				mode: request.compose ? 'compose' : 'send',
-				background: request.background,
-			});
-			const outdated = result.outdated.map((c) => summarize(c, true));
-			if (!result.ok) return { success: false, error: result.error, outdated };
-			return {
-				success: true,
-				file: filePath,
-				delivered: result.delivered.map((c) => summarize(c, false)),
-				outdated,
-				prompt: result.prompt,
-			};
-		}
-	}
+	});
 }

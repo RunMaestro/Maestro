@@ -3,8 +3,6 @@
 // user is working on (a "Poke" primitive). Rides the same bridge as notify/toast.
 
 import { readFileSync } from 'fs';
-import { withMaestroClient } from '../services/maestro-client';
-import { resolveAgentId } from '../services/storage';
 import {
 	CADENZA_COLORS,
 	CADENZA_VIEW_TYPES,
@@ -13,7 +11,13 @@ import {
 	type CadenzaPayload,
 	type CadenzaDecisionOption,
 } from '../../shared/cadenza-types';
-import { exitIfMaestroNotRunning } from '../services/session-command';
+import { errorText } from '../../shared/serializeError';
+import {
+	failPlain,
+	resolveOptionalAgentOrFail,
+	runDesktopCommand,
+} from '../services/session-command';
+import { resolveInlineOrFileBody } from '../utils/parse';
 
 interface ViewOpenOptions {
 	type?: string;
@@ -89,17 +93,11 @@ interface ViewUpdateOptions {
 
 /** Resolve body content from --body (inline) or --body-file (read a file). */
 function resolveBody(body: string | undefined, bodyFile: string | undefined): string | undefined {
-	if (bodyFile) {
-		try {
-			return readFileSync(bodyFile, 'utf8');
-		} catch (error) {
-			console.error(
-				`Error: could not read --body-file: ${error instanceof Error ? error.message : String(error)}`
-			);
-			process.exit(1);
-		}
+	try {
+		return resolveInlineOrFileBody(body, bodyFile);
+	} catch (error) {
+		return failPlain(errorText(error));
 	}
-	return body;
 }
 
 interface ViewCloseOptions {
@@ -112,74 +110,46 @@ async function sendCadenza(
 	json: boolean | undefined,
 	successMessage: string
 ): Promise<void> {
-	try {
-		const result = await withMaestroClient(async (client) =>
-			client.sendCommand<{ type: string; success: boolean; error?: string }>(
-				{ type: 'cadenza', ...payload },
-				'cadenza_result'
-			)
-		);
-
-		if (result.success) {
+	await runDesktopCommand({
+		payload: { type: 'cadenza', ...payload },
+		responseType: 'cadenza_result',
+		json,
+		fallbackError: 'Failed to update cadenza view',
+		onSuccess: () => {
 			if (json) console.log(JSON.stringify({ success: true, id: payload.id, op: payload.op }));
 			else console.log(successMessage);
-		} else {
-			const error = result.error || 'Failed to update cadenza view';
-			if (json) console.log(JSON.stringify({ success: false, error }));
-			else console.error(`Error: ${error}`);
-			process.exit(1);
-		}
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json });
-		const msg = error instanceof Error ? error.message : String(error);
-		if (json) console.log(JSON.stringify({ success: false, error: msg }));
-		else console.error(`Error: ${msg}`);
-		process.exit(1);
-	}
+		},
+	});
 }
 
-/** Resolve --agent to a session id, exiting on an invalid id. Undefined when omitted. */
-function resolveOptionalAgent(agent: string | undefined): string | undefined {
-	if (!agent) return undefined;
-	try {
-		return resolveAgentId(agent);
-	} catch (error) {
-		console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
-		process.exit(1);
+function parseCadenzaColor(raw: string | undefined): CadenzaColor | undefined {
+	if (raw === undefined) return undefined;
+	const candidate = raw.toLowerCase() as CadenzaColor;
+	if (!CADENZA_COLORS.includes(candidate)) {
+		failPlain(`--color must be one of: ${CADENZA_COLORS.join(', ')}`);
 	}
+	return candidate;
 }
 
 export async function cadenzaOpen(id: string, options: ViewOpenOptions): Promise<void> {
 	if (!id.trim()) {
-		console.error('Error: id cannot be empty');
-		process.exit(1);
+		return failPlain('id cannot be empty');
 	}
 
 	const viewType: CadenzaViewType = (options.type ?? 'tracker') as CadenzaViewType;
 	if (!CADENZA_VIEW_TYPES.includes(viewType)) {
-		console.error(`Error: --type must be one of: ${CADENZA_VIEW_TYPES.join(', ')}`);
-		process.exit(1);
+		return failPlain(`--type must be one of: ${CADENZA_VIEW_TYPES.join(', ')}`);
 	}
 
-	let color: CadenzaColor | undefined;
-	if (options.color !== undefined) {
-		const candidate = options.color.toLowerCase() as CadenzaColor;
-		if (!CADENZA_COLORS.includes(candidate)) {
-			console.error(`Error: --color must be one of: ${CADENZA_COLORS.join(', ')}`);
-			process.exit(1);
-		}
-		color = candidate;
-	}
+	const color = parseCadenzaColor(options.color);
 
 	if ((viewType === 'file' || viewType === 'image') && !options.path) {
-		console.error(`Error: --path is required for --type ${viewType}`);
-		process.exit(1);
+		return failPlain(`--path is required for --type ${viewType}`);
 	}
 
 	let body = resolveBody(options.body, options.bodyFile);
 	if ((viewType === 'markdown' || viewType === 'view' || viewType === 'html') && !body) {
-		console.error(`Error: --body or --body-file is required for --type ${viewType}`);
-		process.exit(1);
+		return failPlain(`--body or --body-file is required for --type ${viewType}`);
 	}
 
 	// `code` renders as a syntax-highlighted snippet: pull from --path (a file) or
@@ -192,16 +162,12 @@ export async function cadenzaOpen(id: string, options: ViewOpenOptions): Promise
 			try {
 				code = readFileSync(options.path, 'utf8');
 			} catch (error) {
-				console.error(
-					`Error: could not read --path: ${error instanceof Error ? error.message : String(error)}`
-				);
-				process.exit(1);
+				return failPlain(`could not read --path: ${errorText(error)}`);
 			}
 			if (!lang) lang = extToLang(options.path);
 		}
 		if (!code) {
-			console.error('Error: --type code requires --path, --body, or --body-file');
-			process.exit(1);
+			return failPlain('--type code requires --path, --body, or --body-file');
 		}
 		// Fence longer than any backtick run inside the code, so displaying a file
 		// that itself contains ``` cannot close the fence early.
@@ -210,7 +176,7 @@ export async function cadenzaOpen(id: string, options: ViewOpenOptions): Promise
 		body = `${fence}${lang ?? ''}\n${code}\n${fence}`;
 	}
 
-	const sessionId = resolveOptionalAgent(options.agent);
+	const sessionId = resolveOptionalAgentOrFail(options.agent);
 	if (viewType === 'file' && !sessionId && !options.json) {
 		// A file cadenza without an agent still displays, but can't expand into a
 		// tab. Warn rather than fail so trackers-of-files stay easy to open. Kept
@@ -224,12 +190,10 @@ export async function cadenzaOpen(id: string, options: ViewOpenOptions): Promise
 	if (viewType === 'decision') {
 		decisionOptions = parseDecisionOptions(options.option);
 		if (decisionOptions.length === 0) {
-			console.error('Error: --type decision requires at least one --option "Label:value"');
-			process.exit(1);
+			return failPlain('--type decision requires at least one --option "Label:value"');
 		}
 		if (!sessionId) {
-			console.error('Error: --agent is required for --type decision (the reply target)');
-			process.exit(1);
+			return failPlain('--agent is required for --type decision (the reply target)');
 		}
 	}
 
@@ -252,20 +216,10 @@ export async function cadenzaOpen(id: string, options: ViewOpenOptions): Promise
 
 export async function cadenzaUpdate(id: string, options: ViewUpdateOptions): Promise<void> {
 	if (!id.trim()) {
-		console.error('Error: id cannot be empty');
-		process.exit(1);
+		return failPlain('id cannot be empty');
 	}
 
-	let color: CadenzaColor | undefined;
-	if (options.color !== undefined) {
-		const candidate = options.color.toLowerCase() as CadenzaColor;
-		if (!CADENZA_COLORS.includes(candidate)) {
-			console.error(`Error: --color must be one of: ${CADENZA_COLORS.join(', ')}`);
-			process.exit(1);
-		}
-		color = candidate;
-	}
-
+	const color = parseCadenzaColor(options.color);
 	const body = resolveBody(options.body, options.bodyFile);
 
 	await sendCadenza(
@@ -284,8 +238,7 @@ export async function cadenzaUpdate(id: string, options: ViewUpdateOptions): Pro
 
 export async function cadenzaClose(id: string, options: ViewCloseOptions): Promise<void> {
 	if (!id.trim()) {
-		console.error('Error: id cannot be empty');
-		process.exit(1);
+		return failPlain('id cannot be empty');
 	}
 
 	await sendCadenza({ op: 'close', id }, options.json, `Cadenza '${id}' closed`);

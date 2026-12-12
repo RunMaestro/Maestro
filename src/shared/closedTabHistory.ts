@@ -33,6 +33,7 @@
 import { trimPersistedLogs } from './deferredSessionContent';
 import { isEphemeralBrowserTab } from './browserTabPartition';
 import { hasCapability } from './maestro-lib/providers/capabilities';
+import { isRecord } from './typeGuards';
 import { parseNativeSessionBinding } from './maestro-lib/agents/providerSwap';
 import type { ClosedTabSummary, ClosedTabType } from './closedTabCommands';
 
@@ -71,10 +72,6 @@ const FILE_RUNTIME_KEYS = [
 ];
 const BROWSER_RUNTIME_KEYS = ['webContentsId', 'remotePage'];
 const TERMINAL_RUNTIME_KEYS = ['exitCode', 'ptyInitialized'];
-
-function isRecord(value: unknown): value is RecordData {
-	return !!value && typeof value === 'object' && !Array.isArray(value);
-}
 
 /** `value` with `values` set and `keys` removed; the same reference when nothing changes. */
 function patch(value: RecordData, values: RecordData, keys: string[] = []): RecordData {

@@ -23,11 +23,11 @@ import {
 	restoreCueBackupAll,
 	restoreCueBackupFile,
 } from '../../main/cue/backup/cue-backup-manager';
-import { ExitCode } from '../exit-codes';
 import { formatTextTable } from '../output/formatter';
 import { MaestroNotRunningError, withMaestroClient } from '../services/maestro-client';
 import { readSessions } from '../services/storage';
 import {
+	failUsage,
 	reportPolicyErrorAndExit,
 	resolvePolicyDataDir,
 	shouldUseDesktopPolicyBridge,
@@ -68,15 +68,6 @@ interface DeletePayload {
 	deleted: boolean;
 	filePath: string;
 	fileName: string;
-}
-
-function failUsage(message: string, options: { json?: boolean }): never {
-	if (options.json) {
-		console.log(JSON.stringify({ ok: false, code: 'INVALID_USAGE', error: message }, null, 2));
-	} else {
-		console.error(`Error: ${message}`);
-	}
-	process.exit(ExitCode.InvalidUsage);
 }
 
 function backupsDirFor(options: CueBackupCommonOptions): string {

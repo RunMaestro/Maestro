@@ -78,6 +78,7 @@ import {
 import type { CueRunResult } from '../../shared/cue/contracts';
 import type { CueExternalNotification } from '../../main/cue/cue-notify-webhook';
 import { formatJsonLogLine } from '../../shared/jsonLogLine';
+import { errorText } from '../../shared/serializeError';
 import {
 	readLiveSessions,
 	readSessions,
@@ -217,10 +218,6 @@ export type StandaloneCueAutoRun = (
 export const AUTO_RUN_NEEDS_HOST =
 	'Auto Run actions need `maestro-cli host`: this Cue engine has no runtime to run an Auto Run in. ' +
 	'Stop it and run `maestro-cli host start`, or use the desktop app.';
-
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
 
 type LoadedExecutors = Awaited<ReturnType<typeof loadExecutorsUncached>>;
 

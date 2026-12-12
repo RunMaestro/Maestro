@@ -12,6 +12,7 @@
 
 import { describe, it, expect, beforeEach, vi, Mock } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerSshRemoteHandlers } from '../../../../main/ipc/handlers/ssh-remote';
 import { SshRemoteConfig } from '../../../../shared/types';
 import * as sshRemoteManagerModule from '../../../../main/ssh-remote-manager';
@@ -27,11 +28,9 @@ vi.mock('../../../../main/utils/logger', () => ({
 }));
 
 // Mock electron's ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 const mockCheckSshRemote = vi.fn();
 const mockGetUnreachable = vi.fn(() => [] as unknown[]);
@@ -43,7 +42,8 @@ vi.mock('../../../../main/ssh-reachability', () => ({
 }));
 
 // Capture registered handlers
-const registeredHandlers: Map<string, (...args: unknown[]) => Promise<unknown>> = new Map();
+const ipc = createIpcMainHarness(ipcMain);
+const registeredHandlers = ipc.handlers;
 
 describe('SSH Remote IPC Handlers', () => {
 	let mockSettingsStore: {
@@ -64,14 +64,7 @@ describe('SSH Remote IPC Handlers', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		registeredHandlers.clear();
-
-		// Capture handler registrations
-		(ipcMain.handle as Mock).mockImplementation(
-			(channel: string, handler: (...args: unknown[]) => Promise<unknown>) => {
-				registeredHandlers.set(channel, handler);
-			}
-		);
+		ipc.clear();
 
 		// Create mock settings store
 		mockSettingsStore = {

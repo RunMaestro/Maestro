@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { OpenCodeOutputParser } from '../../../main/parsers/opencode-output-parser';
+import { OpenCodeOutputParser } from '../../../shared/maestro-lib/parsers/opencode-output-parser';
 
 describe('OpenCodeOutputParser', () => {
 	const parser = new OpenCodeOutputParser();

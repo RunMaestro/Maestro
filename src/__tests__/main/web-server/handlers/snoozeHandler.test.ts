@@ -8,7 +8,6 @@
 // so a dropped or unlabeled answer is a command that hangs.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { WebSocket } from 'ws';
 
 vi.mock('../../../../main/utils/logger', () => ({
 	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -23,22 +22,7 @@ vi.mock('../../../../main/plugins/plugin-manager-singleton', () => ({
 import { WebSocketMessageHandler } from '../../../../main/web-server/handlers/messageHandlers';
 import type { WebClient } from '../../../../main/web-server/handlers/messageHandlers';
 import type { SnoozeCommandRequest } from '../../../../shared/snoozeCommands';
-
-function createMockClient(): WebClient {
-	return {
-		socket: { readyState: WebSocket.OPEN, send: vi.fn() } as unknown as WebClient['socket'],
-		id: 'client-1',
-		connectedAt: 0,
-	};
-}
-
-function lastResponse(client: WebClient): Record<string, unknown> {
-	const calls = (client.socket.send as ReturnType<typeof vi.fn>).mock.calls;
-	return JSON.parse(calls[calls.length - 1][0] as string);
-}
-
-/** Flush the promise chain the handler's `.then(...)` reply rides on. */
-const flush = () => new Promise((resolve) => setImmediate(resolve));
+import { createMockClient, lastResponse, flush } from './handlerTestUtils';
 
 describe('snooze_command handler', () => {
 	let handler: WebSocketMessageHandler;

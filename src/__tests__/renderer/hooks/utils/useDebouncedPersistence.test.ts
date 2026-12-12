@@ -25,6 +25,8 @@ import {
 } from '../../../../shared/maestro-lib/agents/providerSwap';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { resetStore } from '../../../helpers/resetStores';
+import { createMockSession } from '../../../helpers/mockSession';
+import { createMockAITab, createMockBrowserTab, createMockFileTab } from '../../../helpers/mockTab';
 
 import { useSessionLifecycleSync } from '../../../../renderer/hooks/session/useSessionLifecycleSync';
 import { mergeSessionPersistenceChanges } from '../../../../shared/sessionPersistenceMerge';
@@ -50,83 +52,38 @@ const makeLog = (id: string): LogEntry => ({
 	text: `log-${id}`,
 });
 
-/** Create a minimal FilePreviewTab for testing */
-const makeFilePreviewTab = (overrides: Partial<FilePreviewTab> = {}): FilePreviewTab => ({
-	id: overrides.id ?? `file-tab-${Math.random().toString(36).slice(2, 8)}`,
-	path: overrides.path ?? '/test/file.ts',
-	name: overrides.name ?? 'file',
-	extension: overrides.extension ?? '.ts',
-	content: overrides.content ?? 'console.log("test");',
-	scrollTop: overrides.scrollTop ?? 0,
-	searchQuery: overrides.searchQuery ?? '',
-	editMode: overrides.editMode ?? false,
-	editContent: overrides.editContent ?? undefined,
-	createdAt: overrides.createdAt ?? Date.now(),
-	lastModified: overrides.lastModified ?? Date.now(),
-	sshRemoteId: overrides.sshRemoteId,
-	isLoading: overrides.isLoading,
-});
+const makeFilePreviewTab = (overrides: Partial<FilePreviewTab> = {}): FilePreviewTab =>
+	createMockFileTab({
+		id: `file-tab-${Math.random().toString(36).slice(2, 8)}`,
+		content: 'console.log("test");',
+		...overrides,
+	});
 
-/** Create a minimal AITab with sensible defaults */
-const makeTab = (overrides: Partial<AITab> = {}): AITab => ({
-	id: overrides.id ?? `tab-${Math.random().toString(36).slice(2, 8)}`,
-	agentSessionId: null,
-	name: null,
-	starred: false,
-	logs: [],
-	inputValue: '',
-	stagedImages: [],
-	createdAt: Date.now(),
-	state: 'idle',
-	...overrides,
-});
+const makeTab = (overrides: Partial<AITab> = {}): AITab =>
+	createMockAITab({
+		id: `tab-${Math.random().toString(36).slice(2, 8)}`,
+		...overrides,
+	});
 
-/** Create a minimal BrowserTab with sensible defaults */
-const makeBrowserTab = (overrides: Partial<BrowserTab> = {}): BrowserTab => ({
-	id: overrides.id ?? `browser-${Math.random().toString(36).slice(2, 8)}`,
-	url: overrides.url ?? 'https://example.com/docs',
-	title: overrides.title ?? 'Example Docs',
-	createdAt: overrides.createdAt ?? Date.now(),
-	partition: overrides.partition,
-	canGoBack: overrides.canGoBack ?? false,
-	canGoForward: overrides.canGoForward ?? false,
-	isLoading: overrides.isLoading ?? false,
-	favicon: overrides.favicon ?? null,
-	webContentsId: overrides.webContentsId,
-});
+const makeBrowserTab = (overrides: Partial<BrowserTab> = {}): BrowserTab =>
+	createMockBrowserTab({
+		id: `browser-${Math.random().toString(36).slice(2, 8)}`,
+		url: 'https://example.com/docs',
+		title: 'Example Docs',
+		...overrides,
+	});
 
-/** Create a minimal Session with sensible defaults */
 const makeSession = (overrides: Partial<Session> = {}): Session => {
 	const defaultTab = makeTab({ id: 'default-tab' });
-	return {
-		id: overrides.id ?? `session-${Math.random().toString(36).slice(2, 8)}`,
-		name: 'Test Session',
-		toolType: 'claude-code',
-		state: 'idle',
+	return createMockSession({
+		id: `session-${Math.random().toString(36).slice(2, 8)}`,
 		cwd: '/test',
 		fullPath: '/test',
 		projectRoot: '/test',
-		aiLogs: [],
-		shellLogs: [],
-		workLog: [],
-		contextUsage: 0,
-		inputMode: 'ai',
-		aiPid: 0,
-		terminalPid: 0,
-		port: 0,
-		isLive: false,
-		changedFiles: [],
-		isGitRepo: false,
-		fileTree: [],
-		fileExplorerExpanded: [],
-		fileExplorerScrollPos: 0,
-		executionQueue: [],
-		activeTimeMs: 0,
 		aiTabs: [defaultTab],
 		activeTabId: defaultTab.id,
-		closedTabHistory: [],
 		...overrides,
-	} as Session;
+	});
 };
 
 /** Create a ref that renderHook can use for initialLoadComplete */

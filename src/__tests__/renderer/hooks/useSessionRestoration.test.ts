@@ -124,13 +124,13 @@ function createMockSession(overrides: Partial<Session> = {}): Session {
 	});
 }
 
-// Mock IPC
-const mockGetAll = vi.fn();
-const mockGetBootstrap = vi.fn();
-const mockGetDeferredContent = vi.fn();
-const mockGroupsGetAll = vi.fn();
-const mockGroupChatList = vi.fn();
-const mockAgentsGet = vi.fn();
+// Targeted mocks on global window.maestro
+const mockGetAll = vi.mocked(window.maestro.sessions.getAll);
+const mockGetBootstrap = vi.mocked(window.maestro.sessions.getBootstrap);
+const mockGetDeferredContent = vi.mocked(window.maestro.sessions.getDeferredContent);
+const mockGroupsGetAll = vi.mocked(window.maestro.groups.getAll);
+const mockGroupChatList = vi.mocked(window.maestro.groupChat.list);
+const mockAgentsGet = vi.mocked(window.maestro.agents.get);
 
 // ============================================================================
 // Setup / Teardown
@@ -156,29 +156,21 @@ beforeEach(() => {
 		groupChats: [],
 	} as any);
 
-	// Setup IPC mocks
-	if (!(window as any).maestro) {
-		(window as any).maestro = {};
-	}
-	(window as any).maestro.sessions = {
-		getAll: mockGetAll,
-		getBootstrap: mockGetBootstrap,
-		getDeferredContent: mockGetDeferredContent,
-		getActiveSessionId: vi.fn().mockResolvedValue(''),
-		setActiveSessionId: vi.fn(),
-	};
-	(window as any).maestro.groups = { getAll: mockGroupsGetAll };
-	(window as any).maestro.groupChat = { list: mockGroupChatList };
-	(window as any).maestro.web = { getAutoRunStates: vi.fn().mockResolvedValue({}) };
 	useBatchStore.setState({ batchRunStates: {} });
-	(window as any).maestro.agents = {
-		get: mockAgentsGet.mockResolvedValue({ id: 'claude-code', name: 'Claude Code' }),
-	};
 
-	mockGetAll.mockResolvedValue([]);
-	mockGetBootstrap.mockResolvedValue([]);
-	mockGroupsGetAll.mockResolvedValue([]);
-	mockGroupChatList.mockResolvedValue([]);
+	mockGetAll.mockReset().mockResolvedValue([] as never);
+	mockGetBootstrap.mockReset().mockResolvedValue([] as never);
+	mockGetDeferredContent.mockReset().mockResolvedValue(null as never);
+	vi.mocked(window.maestro.sessions.getActiveSessionId)
+		.mockReset()
+		.mockResolvedValue('' as never);
+	vi.mocked(window.maestro.sessions.setActiveSessionId).mockReset();
+	mockGroupsGetAll.mockReset().mockResolvedValue([] as never);
+	mockGroupChatList.mockReset().mockResolvedValue([] as never);
+	vi.mocked(window.maestro.web.getAutoRunStates)
+		.mockReset()
+		.mockResolvedValue({} as never);
+	mockAgentsGet.mockReset().mockResolvedValue({ id: 'claude-code', name: 'Claude Code' } as never);
 });
 
 afterEach(() => {

@@ -20,6 +20,8 @@ import {
 import { groupConversationsByProject } from '../../../../../renderer/utils/studioThreads';
 import { prependProviderHandoff } from '../../../../../shared/maestro-lib/turns/prompt';
 import { mockTheme } from '../../../../helpers/mockTheme';
+import { createMockSession } from '../../../../helpers/mockSession';
+import { createMockAITab } from '../../../../helpers/mockTab';
 import type { Session } from '../../../../../renderer/types';
 
 let studioEnabled = true;
@@ -31,63 +33,31 @@ vi.mock('../../../../../renderer/stores/settingsStore', () => ({
 }));
 
 function makeSession(overrides: Partial<Session> = {}): Session {
-	return {
+	return createMockSession({
 		id: 'thread-1',
 		sessionKind: 'conversation',
 		name: 'New thread',
-		toolType: 'claude-code',
-		state: 'idle',
 		cwd: '/repo',
 		fullPath: '/repo',
 		projectRoot: '/repo',
 		createdAt: 1000,
-		aiLogs: [],
-		shellLogs: [],
-		workLog: [],
-		contextUsage: 0,
-		inputMode: 'ai',
-		aiPid: 0,
-		terminalPid: 0,
 		port: 3001,
-		isLive: false,
-		changedFiles: [],
-		fileTree: [],
-		fileExplorerExpanded: [],
-		fileExplorerScrollPos: 0,
 		shellCwd: '/repo',
-		executionQueue: [],
-		activeTimeMs: 0,
 		aiTabs: [
-			{
-				id: 'tab-1',
+			createMockAITab({
 				agentSessionId: 'claude-sess-1',
-				name: null,
-				starred: false,
 				logs: [
 					{ id: 'u1', timestamp: 1, source: 'user', text: 'Investigate flaky test' },
 					{ id: 'a1', timestamp: 2, source: 'stdout', text: 'It races on startup.' },
 				],
-				inputValue: '',
-				stagedImages: [],
 				createdAt: 1000,
-				state: 'idle',
-			},
+			}),
 		],
 		activeTabId: 'tab-1',
-		closedTabHistory: [],
-		filePreviewTabs: [],
-		activeFileTabId: null,
-		browserTabs: [],
-		activeBrowserTabId: null,
-		terminalTabs: [],
-		activeTerminalTabId: null,
 		unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
-		unifiedClosedTabHistory: [],
-		tabGroups: [],
-		activeGroupId: null,
 		isGitRepo: true,
 		...overrides,
-	} as Session;
+	});
 }
 
 describe('ProviderPickerPill & inline provider handoff', () => {

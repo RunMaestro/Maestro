@@ -1,7 +1,7 @@
-import { EventEmitter } from 'events';
 import * as os from 'os';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ChildProcess, SpawnOptionsWithoutStdio } from 'child_process';
+import { FakeChildProcess, makeFakePty } from '../../helpers/mockChildProcess';
 
 const { mockPtySpawn, mockChildSpawn, mockGetBridgeSocketPath } = vi.hoisted(() => ({
 	mockPtySpawn: vi.fn(),
@@ -61,39 +61,6 @@ type PtySpawnOptions = {
 };
 
 type ChildSpawnCall = [command: string, args: string[], options: SpawnOptionsWithoutStdio];
-
-class FakeReadable extends EventEmitter {
-	setEncoding = vi.fn();
-}
-
-class FakeWritable extends EventEmitter {
-	write = vi.fn();
-	end = vi.fn();
-}
-
-class FakeChildProcess extends EventEmitter {
-	pid = 24680;
-	stdout = new FakeReadable();
-	stderr = new FakeReadable();
-	stdin = new FakeWritable();
-	killed = false;
-	exitCode: number | null = null;
-	kill = vi.fn(() => {
-		this.killed = true;
-		return true;
-	});
-}
-
-function makeFakePty() {
-	return {
-		pid: 13579,
-		onData: vi.fn(),
-		onExit: vi.fn(),
-		write: vi.fn(),
-		resize: vi.fn(),
-		kill: vi.fn(),
-	};
-}
 
 function spawnTerminal(pm: ProcessManager, cwd: string, sessionId = `term-${cwd}`) {
 	return pm.spawn({

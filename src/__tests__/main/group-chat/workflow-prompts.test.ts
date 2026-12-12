@@ -18,15 +18,6 @@ vi.mock('electron', () => ({
 	},
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 describe('workflow prompt registration', () => {
 	it.each([
 		[

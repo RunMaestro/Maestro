@@ -13,7 +13,7 @@
 import { ipcMain, type BrowserWindow } from 'electron';
 import { logger } from '../../utils/logger';
 import { createSafeSend } from '../../utils/safe-send';
-import { HistoryEntry, HistoryEntryType, ToolType } from '../../../shared/types';
+import { HistoryEntry } from '../../../shared/types';
 import {
 	createHistorySearchMatcher,
 	paginateEntries,
@@ -28,18 +28,24 @@ import {
 	requireDependency,
 	CreateHandlerOptions,
 } from '../../utils/ipcHandler';
-import { groomContext } from '../../utils/context-groomer';
-import { buildDirectorNotesSynopsisPrompt } from '../../utils/director-notes-prompt';
-import { resolveSynopsisProvider } from '../../utils/director-notes-provider';
-import type { SynopsisProviderChoice } from '../../../shared/directorNotesProvider';
-import { getPrompt } from '../../prompt-manager';
 import { requireEncoreFeature } from '../../../shared/encoreFeatureDefaults';
 import {
-	looksLikeStructuredOutput,
-	parseDirectorNotesNarrative,
-	recoverDirectorNotesNarrative,
-	type DirectorNotesNarrative,
-} from '../../../shared/directorNotesNarrative';
+	generateDirectorNotesSynopsis,
+	readConfiguredIdealEndState,
+} from '../../utils/director-notes-synopsis';
+import type {
+	RichAgentStat,
+	RichOverviewStats,
+	RichOverviewStatsOptions,
+	RichTimelineBucket,
+	SynopsisOptions,
+	SynopsisResult,
+	SynopsisStats,
+	UnifiedHistoryEntry,
+	UnifiedHistoryFilter,
+	UnifiedHistoryOptions,
+	UnifiedHistoryStats,
+} from '../../../shared/directorNotesTypes';
 import type { ProcessManager } from '../../process-manager';
 import type { AgentDetector } from '../../agents';
 import type Store from 'electron-store';
@@ -65,22 +71,29 @@ import {
 import {
 	collectSharedHistoryEntries,
 	hasSharedHistorySources,
-	prepareSharedHistoryForSynopsis,
 	sharedEntryAgentKey,
 	sharedEntryAgentName,
 	type SharedHistoryCollection,
 } from '../../utils/director-notes-shared-history';
 import type { HistoryGraphData } from './history';
 
+export type {
+	RichAgentStat,
+	RichOverviewStats,
+	RichOverviewStatsOptions,
+	RichTimelineBucket,
+	SynopsisOptions,
+	SynopsisResult,
+	SynopsisStats,
+	UnifiedHistoryEntry,
+	UnifiedHistoryOptions,
+	UnifiedHistoryStats,
+};
+
 /** Corpus with no foreign-host contribution - the all-local case. */
 const NO_SHARED_HISTORY: SharedHistoryCollection = { entries: [], hosts: [], scopeCount: 0 };
 
 const LOG_CONTEXT = '[DirectorNotes]';
-
-/** Filter accepted by the unified-history IPCs: a single type, an array of
- *  types to include, or null/undefined for "all types". An empty array means
- *  "no types selected" and therefore matches nothing. */
-type UnifiedHistoryFilter = HistoryEntryType | HistoryEntryType[] | null;
 
 /** Whether an entry's type passes the given filter. */
 function entryPassesFilter(type: HistoryEntry['type'], filter: UnifiedHistoryFilter): boolean {
@@ -339,19 +352,6 @@ function buildSessionNameMap(): Map<string, string> {
 }
 
 /**
- * Read the conductor's Ideal End State from settings, or '' when unset.
- *
- * Read at generation time rather than passed in from the renderer so the
- * web/CLI synopsis paths - which have no renderer to read settings for them -
- * get the same behavior from the same source.
- */
-function getConfiguredIdealEndState(): string {
-	const settingsStore = getSettingsStore();
-	const dn = (settingsStore.get('directorNotesSettings') ?? {}) as Record<string, unknown>;
-	return typeof dn.idealEndState === 'string' ? dn.idealEndState : '';
-}
-
-/**
  * Dependencies required for Director's Notes handler registration
  */
 export interface DirectorNotesHandlerDependencies {
@@ -385,216 +385,6 @@ export interface DirectorNotesHandlerDependencies {
 	 * the CUE bars freeze at whatever was first computed.
 	 */
 	getCueHistoryFingerprint?: CueHistoryFingerprintQuery;
-}
-
-export interface UnifiedHistoryOptions {
-	lookbackDays: number;
-	// A single type, an array of types to include, or null for "all".
-	// An empty array selects nothing.
-	filter?: UnifiedHistoryFilter;
-	/** Number of entries to return per page (default: 100) */
-	limit?: number;
-	/** Number of entries to skip for pagination (default: 0) */
-	offset?: number;
-	/** Number of buckets for the activity graph (passed from frontend lookback config) */
-	graphBucketCount?: number;
-	/**
-	 * Text search, applied here BEFORE pagination so it covers the whole lookback
-	 * window. Filtering in the renderer only ever saw the one loaded page.
-	 * Blank or omitted means no search. `stats` stay unsearched (window totals).
-	 */
-	search?: string;
-}
-
-export interface UnifiedHistoryEntry extends HistoryEntry {
-	agentName?: string; // The Maestro session name for display
-	sourceSessionId: string; // Which session this entry came from
-}
-
-/** Aggregate stats returned alongside unified history (computed from the full unfiltered set) */
-export interface UnifiedHistoryStats {
-	agentCount: number; // Distinct Maestro agents with history
-	sessionCount: number; // Distinct provider sessions across all agents
-	autoCount: number; // Total AUTO entries
-	userCount: number; // Total USER entries
-	cueCount: number; // Total CUE entries
-	/**
-	 * Total AGENT entries (messages proxied in from another agent). Named
-	 * `agentEntryCount`, not `agentCount`, because `agentCount` above already
-	 * means "distinct Maestro agents" on this interface.
-	 */
-	agentEntryCount: number;
-	totalCount: number; // Total entries (sum of the four type counts)
-}
-
-/** Options for the deterministic Rich Overview stats IPC */
-export interface RichOverviewStatsOptions {
-	/** Lookback window in days; <= 0 means "all time" (mirrors getUnifiedHistory). */
-	lookbackDays: number;
-	/** Number of timeline buckets to compute (default 24). */
-	bucketCount?: number;
-}
-
-/** One activity time-slice in the Rich Overview timeline, with its start time. */
-export interface RichTimelineBucket {
-	startTime: number;
-	auto: number;
-	user: number;
-	cue: number;
-	agent: number;
-}
-
-/** Per-agent activity rollup for the Rich Overview, sorted by entryCount desc. */
-export interface RichAgentStat {
-	sessionId: string;
-	agentName: string;
-	entryCount: number;
-	successCount: number;
-	failureCount: number;
-}
-
-/**
- * Fully deterministic stats for Director's Notes Rich Mode. Every field is
- * computed in the main process from history entries so the Rich widgets never
- * depend on the AI synopsis for a number. Additive: separate from SynopsisStats
- * and UnifiedHistoryStats, which keep their existing shapes.
- */
-export interface RichOverviewStats {
-	totalEntries: number;
-	agentCount: number; // Distinct Maestro agents with entries in the window
-	sessionCount: number; // Distinct provider sessions across all agents
-	autoCount: number;
-	userCount: number;
-	cueCount: number;
-	/** Total AGENT entries; `agentCount` above already means "distinct agents". */
-	agentEntryCount: number;
-	successCount: number; // Entries with success === true
-	failureCount: number; // Entries with success === false (missing success is neither)
-	successRate: number; // successCount / (successCount + failureCount); 0 when no outcomes
-	totalElapsedMs: number; // Summed entry elapsedTimeMs across the window
-	avgElapsedMs: number; // totalElapsedMs / entries-with-timing; 0 when none
-	timelineBuckets: RichTimelineBucket[];
-	perAgent: RichAgentStat[];
-	lookbackDays: number;
-	generatedAt: number; // Unix ms timestamp of computation
-}
-
-export interface SynopsisOptions {
-	lookbackDays: number;
-	/**
-	 * The agent to spawn, or `'auto'` to use the first installed supported
-	 * provider (see `resolveSynopsisProvider`). Auto is what every surface sends
-	 * unless the conductor turned auto-selection off in Settings.
-	 */
-	provider: SynopsisProviderChoice;
-	customPath?: string;
-	customArgs?: string;
-	customEnvVars?: Record<string, string>;
-}
-
-export interface SynopsisStats {
-	agentCount: number; // Maestro agents with history in the lookback window
-	entryCount: number; // Total history entries in the lookback window
-	durationMs: number; // Time taken for AI generation
-}
-
-/** Options for the deterministic Rich Overview stats IPC */
-export interface RichOverviewStatsOptions {
-	/** Lookback window in days; <= 0 means "all time" (mirrors getUnifiedHistory). */
-	lookbackDays: number;
-	/** Number of timeline buckets to compute (default 24). */
-	bucketCount?: number;
-}
-
-/** One activity time-slice in the Rich Overview timeline, with its start time. */
-export interface RichTimelineBucket {
-	startTime: number;
-	auto: number;
-	user: number;
-	cue: number;
-	agent: number;
-}
-
-/** Per-agent activity rollup for the Rich Overview, sorted by entryCount desc. */
-export interface RichAgentStat {
-	sessionId: string;
-	agentName: string;
-	entryCount: number;
-	successCount: number;
-	failureCount: number;
-	/**
-	 * True when RETENTION, not the lookback window, is what bounded this count:
-	 * the agent's history file sits at the `maxLogBuffer` cap and its oldest
-	 * surviving entry is still inside the window, so older runs were already
-	 * evicted and the real total is unknown and larger. Without this, a busy
-	 * agent's bar silently pins to the cap and reads as an exact figure - two
-	 * agents at wildly different volumes both render "5.0K" and tie for top.
-	 */
-	truncated: boolean;
-}
-
-/**
- * Fully deterministic stats for Director's Notes Rich Mode. Every field is
- * computed in the main process from history entries so the Rich widgets never
- * depend on the AI synopsis for a number. Additive: separate from SynopsisStats
- * and UnifiedHistoryStats, which keep their existing shapes.
- */
-export interface RichOverviewStats {
-	totalEntries: number;
-	agentCount: number; // Distinct Maestro agents with entries in the window
-	sessionCount: number; // Distinct provider sessions across all agents
-	autoCount: number;
-	userCount: number;
-	cueCount: number;
-	/** Total AGENT entries; `agentCount` above already means "distinct agents". */
-	agentEntryCount: number;
-	successCount: number; // Entries with success === true
-	failureCount: number; // Entries with success === false (missing success is neither)
-	successRate: number; // successCount / (successCount + failureCount); 0 when no outcomes
-	totalElapsedMs: number; // Summed entry elapsedTimeMs across the window
-	avgElapsedMs: number; // totalElapsedMs / entries-with-timing; 0 when none
-	timelineBuckets: RichTimelineBucket[];
-	perAgent: RichAgentStat[];
-	lookbackDays: number;
-	generatedAt: number; // Unix ms timestamp of computation
-}
-
-export interface SynopsisResult {
-	success: boolean;
-	synopsis: string;
-	generatedAt?: number; // Unix ms timestamp of when the synopsis was generated
-	stats?: SynopsisStats;
-	error?: string;
-	/**
-	 * Parsed structured narrative. Rich Mode renders it as section cards and
-	 * Plain Mode renders it as markdown prose, so this is what every reading
-	 * surface consumes; `synopsis` stays the verbatim raw output. Present on a
-	 * clean parse AND on a successful salvage (see `narrativeRecovery`).
-	 */
-	narrative?: DirectorNotesNarrative;
-	/**
-	 * Set when the output was JSON-shaped but yielded no usable narrative. The
-	 * synopsis call still succeeds (raw output is preserved) so the renderer can
-	 * show an overt failure banner while keeping the raw text reachable. Never a
-	 * reason to fail the whole call.
-	 *
-	 * Deliberately unset for prose output: the prompt is a user-editable
-	 * setting, so a profile holding a markdown-contract prompt makes the agent
-	 * return a report rather than a narrative. That is not a parse failure.
-	 */
-	narrativeError?: string;
-	/**
-	 * Set when `narrative` came from a salvage of output the strict parser
-	 * rejected (a cut-off response, stray control characters, malformed bullets).
-	 * Explains what was recovered so the UI can say so rather than passing a
-	 * partial report off as a complete one.
-	 */
-	narrativeRecovery?: string;
-	/**
-	 * The provider that actually ran. Worth reporting because under auto-selection
-	 * the caller does not know which agent it asked for.
-	 */
-	provider?: ToolType;
 }
 
 /**
@@ -1124,161 +914,27 @@ export function registerDirectorNotesHandlers(deps: DirectorNotesHandlerDependen
 				const processManager = requireDependency(getProcessManager, 'Process manager');
 				const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
 
-				// Resolve 'auto' to a concrete agent and verify it is available.
-				const resolved = await resolveSynopsisProvider(options.provider, agentDetector);
-				if ('error' in resolved) {
-					return { success: false, synopsis: '', error: resolved.error };
-				}
-				const provider = resolved.provider;
-				if (resolved.auto) {
-					logger.info(`Auto-selected synopsis provider: ${provider}`, LOG_CONTEXT);
-				}
-
-				// Build the synopsis prompt: a manifest of history file paths scoped
-				// to the lookback window so the agent only reads files it needs.
-				const cutoffTime =
-					options.lookbackDays > 0 ? Date.now() - options.lookbackDays * 24 * 60 * 60 * 1000 : 0;
-				const { prompt, agentCount, entryCount } = await buildDirectorNotesSynopsisPrompt({
+				return generateDirectorNotesSynopsis({
+					lookbackDays: options.lookbackDays,
+					provider: options.provider,
+					customPath: options.customPath,
+					customArgs: options.customArgs,
+					customEnvVars: options.customEnvVars,
+					processManager,
+					agentDetector,
+					agentConfigsStore,
 					historyManager,
 					sessionNameMap: buildSessionNameMap(),
-					lookbackDays: options.lookbackDays,
-					basePrompt: getPrompt('director-notes'),
-					idealEndState: getConfiguredIdealEndState(),
-					sharedHistoryFile: await prepareSharedHistoryForSynopsis(cutoffTime),
 					excludeSessionIds: dormantAgentIds(),
-				});
-
-				if (!prompt) {
-					return {
-						success: true,
-						synopsis: `# Director's Notes\n\n*Generated for the past ${options.lookbackDays} days*\n\nNo history files found.`,
-						generatedAt: Date.now(),
-						stats: { agentCount: 0, entryCount: 0, durationMs: 0 },
-					};
-				}
-
-				logger.info(`Generating synopsis from ${agentCount} session files`, LOG_CONTEXT, {
-					promptLength: prompt.length,
-					sessionCount: agentCount,
-				});
-
-				try {
-					// Look up agent-level config values for override resolution
-					const allConfigs = agentConfigsStore.get('configs', {});
-					const dnAgentConfigValues = allConfigs[provider] || {};
-
-					// Send progress updates to the renderer and web-desktop bridge clients
-					const sendProgress = (update: {
-						chunkCount: number;
-						bytesReceived: number;
-						elapsedMs: number;
-					}) => {
+					idealEndState: readConfiguredIdealEndState(getSettingsStore()),
+					onProgress: (update) => {
 						safeSend('director-notes:synopsisProgress', update);
-					};
-
-					// Intentionally local: the synopsis prompt is a manifest of history
-					// file paths on THIS machine, so no `sessionSshRemoteConfig` is
-					// passed and groomContext spawns locally. See issue #1416 - the
-					// grooming path now honors SSH when a caller does supply a config.
-					const result = await groomContext(
-						{
-							projectRoot: process.cwd(),
-							agentType: provider,
-							prompt,
-							readOnlyMode: true,
-							sessionCustomPath: options.customPath,
-							sessionCustomArgs: options.customArgs,
-							sessionCustomEnvVars: options.customEnvVars,
-							agentConfigValues: dnAgentConfigValues,
-							onProgress: sendProgress,
-						},
-						processManager,
-						agentDetector
-					);
-
-					const synopsis = result.response.trim();
-					if (!synopsis) {
-						return {
-							success: false,
-							synopsis: '',
-							error: 'Agent returned an empty response. Try again or use a different provider.',
-						};
-					}
-
-					logger.info('Synopsis generation complete', LOG_CONTEXT, {
-						responseLength: synopsis.length,
-						durationMs: result.durationMs,
-						completionReason: result.completionReason,
-					});
-
-					// Parse the raw output into the structured narrative every reading
-					// surface renders. `synopsis` stays the verbatim raw string.
-					//
-					// Shape decides what a failed parse MEANS. The Director's Notes prompt
-					// is a user-editable setting persisted to userData, so a profile can
-					// hold a prompt written against the markdown contract while this build
-					// expects JSON. Prose is not a broken narrative - the agent obeyed the
-					// prompt it was given - so it ships with neither field and the reading
-					// surfaces render it as markdown. Only JSON-shaped output that yields
-					// nothing usable is reported as an error, and even then a best-effort
-					// salvage runs first: a run costs minutes, so a cut-off response should
-					// still be readable.
-					const parsed = parseDirectorNotesNarrative(synopsis);
-					let narrativeFields: Partial<SynopsisResult>;
-					if (parsed.ok) {
-						narrativeFields = { narrative: parsed.narrative };
-					} else if (!looksLikeStructuredOutput(synopsis)) {
-						// Not a broken narrative - prose. See the shape note above.
-						logger.info('Synopsis is prose, not a structured narrative', LOG_CONTEXT, {
-							responseLength: synopsis.length,
-						});
-						narrativeFields = {};
-					} else {
-						const recovered = recoverDirectorNotesNarrative(synopsis);
-						logger.warn('Synopsis narrative parse failed', LOG_CONTEXT, {
-							narrativeError: parsed.error,
-							recovered: recovered.ok,
-							lossless: recovered.ok ? recovered.lossless : undefined,
-							recoveryReason: recovered.ok ? recovered.reason : undefined,
-						});
-						// A lossless repair (an agent that stopped one brace short of
-						// finishing, a stray line break inside a string) produced the whole
-						// report. Shipping the error fields anyway put a red banner over a
-						// complete document and told the user it might be missing parts.
-						if (recovered.ok && recovered.lossless) {
-							narrativeFields = { narrative: recovered.narrative };
-						} else if (recovered.ok) {
-							narrativeFields = {
-								narrative: recovered.narrative,
-								narrativeError: parsed.error,
-								narrativeRecovery: recovered.reason,
-							};
-						} else {
-							narrativeFields = { narrativeError: parsed.error };
-						}
-					}
-
-					return {
-						success: true,
-						synopsis,
-						generatedAt: Date.now(),
-						provider,
-						stats: {
-							agentCount,
-							entryCount,
-							durationMs: result.durationMs,
-						},
-						...narrativeFields,
-					};
-				} catch (err) {
-					const errorMsg = err instanceof Error ? err.message : String(err);
-					logger.error('Synopsis generation failed', LOG_CONTEXT, { error: errorMsg });
-					return {
-						success: false,
-						synopsis: '',
-						error: `Synopsis generation failed: ${errorMsg}`,
-					};
-				}
+					},
+					parseNarrative: true,
+					emptyResponseError:
+						'Agent returned an empty response. Try again or use a different provider.',
+					log: true,
+				});
 			}
 		)
 	);

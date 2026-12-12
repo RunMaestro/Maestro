@@ -126,6 +126,7 @@ import { logger } from '../../utils/logger';
 import { fileOpRemoteId } from '../../services/pathPicker';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { isTextInputTarget } from '../../utils/messageScrollNavigation';
 
 /** Debounce delay for graph rebuilds when settings change (ms) */
 const GRAPH_REBUILD_DEBOUNCE_DELAY = 300;
@@ -1642,9 +1643,7 @@ export function DocumentGraphView({
 			// is held (browser zoom on Cmd/Ctrl +/-, OS chords) and when the user is
 			// typing into an input (the search box, the sliders).
 			if (e.metaKey || e.ctrlKey || e.altKey) return;
-			const target = e.target as HTMLElement | null;
-			const tag = target?.tagName;
-			if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) return;
+			if (isTextInputTarget(e.target)) return;
 
 			// L cycles the layout; D widens the neighbor depth. Both go through the
 			// same handlers the toolbar controls use, so a key press persists the

@@ -32,6 +32,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
 import { isWindows } from '../../../shared/platformDetection';
+import { isNonEmptyString, isRecord } from '../../../shared/typeGuards';
+import { errorText } from '../../../shared/serializeError';
 import type { CuePipeline, PipelineLayoutState } from '../../../shared/cue-pipeline-types';
 import type { SessionInfo } from '../../../shared/types';
 import {
@@ -480,10 +482,6 @@ function asStringList(value: unknown): string[] {
 	return [];
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
 function existingAbsoluteDir(folder: unknown): folder is string {
 	if (typeof folder !== 'string' || !path.isAbsolute(folder)) return false;
 	return fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory() === true;
@@ -491,8 +489,6 @@ function existingAbsoluteDir(folder: unknown): folder is string {
 
 /** Binary paths an exact copy can set, listed in the plan before anything is written. */
 const LOCAL_BINARY_FIELDS = ['customPath', 'customProviderPath', 'maestroPPath'] as const;
-
-const isNonEmptyString = (value: unknown) => typeof value === 'string' && value.length > 0;
 const isStringRecord = (value: unknown) =>
 	isRecord(value) && Object.values(value).every((v) => typeof v === 'string');
 
@@ -648,7 +644,7 @@ function containedTarget(root: string, relPosix: string, what: string): string {
 	} catch (error) {
 		throw new CueBundleImportError(
 			'PATH_ESCAPE',
-			`${what} would be written through a symlink: ${error instanceof Error ? error.message : String(error)}`,
+			`${what} would be written through a symlink: ${errorText(error)}`,
 			{ root, path: relPosix }
 		);
 	}
@@ -770,7 +766,7 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 	} catch (error) {
 		throw new CueBundleImportError(
 			'BUNDLE_UNREADABLE',
-			`Could not read bundle: ${error instanceof Error ? error.message : String(error)}`,
+			`Could not read bundle: ${errorText(error)}`,
 			{ bundlePath: options.bundlePath }
 		);
 	}
@@ -1048,7 +1044,7 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 			conflicts.push({
 				kind: 'file',
 				target,
-				message: `${target} cannot be merged (${error instanceof Error ? error.message : String(error)}); force replaces it`,
+				message: `${target} cannot be merged (${errorText(error)}); force replaces it`,
 			});
 		}
 		files.push({ kind: 'workspace', source, target, action });
@@ -1586,7 +1582,7 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 			} catch (error) {
 				throw new CueBundleImportError(
 					'CUE_CONFIG_INVALID',
-					`${existingPath} is not valid YAML: ${error instanceof Error ? error.message : String(error)}`,
+					`${existingPath} is not valid YAML: ${errorText(error)}`,
 					{ path: existingPath }
 				);
 			}
@@ -1893,7 +1889,7 @@ function verifyBundleUnchanged(bundlePath: string, expectedSha256: string): void
 	} catch (error) {
 		throw new CueBundleImportError(
 			'BUNDLE_CHANGED',
-			`The bundle file could not be re-verified before apply: ${error instanceof Error ? error.message : String(error)}`,
+			`The bundle file could not be re-verified before apply: ${errorText(error)}`,
 			{ bundlePath, expectedSha256 }
 		);
 	}
@@ -1994,7 +1990,7 @@ function verifyTargetContainmentAtApply(
 	} catch (error) {
 		throw new CueBundleImportError(
 			'PATH_ESCAPE',
-			`Refusing to write through a symlink introduced before apply: ${error instanceof Error ? error.message : String(error)}`,
+			`Refusing to write through a symlink introduced before apply: ${errorText(error)}`,
 			{ root: realRoot, target }
 		);
 	}
@@ -2164,9 +2160,7 @@ export async function importCueBundle(
 			try {
 				await restore(write);
 			} catch (restoreError) {
-				failures.push(
-					`${write.target}: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`
-				);
+				failures.push(`${write.target}: ${errorText(restoreError)}`);
 			}
 		}
 		for (const dir of createdDirs.reverse()) {
@@ -2176,7 +2170,7 @@ export async function importCueBundle(
 				// Not empty (a restore failed above) or already gone; leave it.
 			}
 		}
-		const message = error instanceof Error ? error.message : String(error);
+		const message = errorText(error);
 		const preservedCode =
 			error instanceof CueBundleImportError &&
 			(error.code === 'PATH_ESCAPE' ||

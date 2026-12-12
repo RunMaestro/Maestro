@@ -8,8 +8,9 @@
  * over SSH.
  */
 
-import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import {
 	registerAiCommandHandlers,
 	type AiCommandSuggestRequest,
@@ -28,9 +29,9 @@ vi.mock('../../../../main/utils/logger', () => ({
 	},
 }));
 
-vi.mock('electron', () => ({
-	ipcMain: { handle: vi.fn() },
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 vi.mock('../../../../main/prompt-manager', () => ({
 	getPrompt: vi.fn(
@@ -44,17 +45,12 @@ vi.mock('../../../../main/utils/context-groomer', () => ({
 
 const mockGroomContext = groomContext as unknown as Mock;
 
+const ipc = createIpcMainHarness(ipcMain);
+
 /** Invoke the registered `aiCommand:suggest` handler the way ipcMain would. */
 function invokeSuggest(config: Partial<AiCommandSuggestRequest>): Promise<AiCommandSuggestResult> {
-	const registered = (ipcMain.handle as Mock).mock.calls.find(
-		([channel]) => channel === 'aiCommand:suggest'
-	);
-	expect(registered).toBeDefined();
-	const handler = registered![1] as (
-		event: unknown,
-		config: AiCommandSuggestRequest
-	) => Promise<AiCommandSuggestResult>;
-	return handler({}, {
+	expect(ipc.has('aiCommand:suggest')).toBe(true);
+	return ipc.invoke<AiCommandSuggestResult>('aiCommand:suggest', {
 		request: 'find the biggest files here',
 		agentType: 'claude-code',
 		cwd: '/repo',
@@ -68,6 +64,7 @@ describe('aiCommand IPC handler', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		ipc.clear();
 		settingsValues = {};
 		mockGroomContext.mockResolvedValue({ response: 'du -sh *' });
 		getAgent = vi.fn().mockResolvedValue({ id: 'claude-code', available: true });

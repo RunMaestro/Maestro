@@ -15,15 +15,13 @@
  */
 
 import { ipcMain } from 'electron';
-import { withIpcErrorLogging } from '../../utils/ipcHandler';
+import { createHandlerOpts, withIpcErrorLogging } from '../../utils/ipcHandler';
 import { getWebUserStore } from '../../web-server/auth/web-user-store';
 import type { WebUserPublic } from '../../../shared/webLogin';
 
 const LOG_CONTEXT = '[WebLogin]';
 
-function handlerOpts(operation: string) {
-	return { context: LOG_CONTEXT, operation };
-}
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 /** Register the `webLogin:*` account-management channels. */
 export function registerWebLoginHandlers(): void {

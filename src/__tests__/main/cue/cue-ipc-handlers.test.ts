@@ -42,6 +42,9 @@ vi.mock('js-yaml', () => ({
 }));
 
 vi.mock('../../../main/utils/ipcHandler', () => ({
+	createHandlerOpts:
+		(context: string, defaultLogSuccess = true) =>
+		(operation: string, logSuccess = defaultLogSuccess) => ({ context, operation, logSuccess }),
 	withIpcErrorLogging: vi.fn(
 		(
 			_opts: unknown,

@@ -1,5 +1,4 @@
 import React, { RefObject } from 'react';
-import { Loader2 } from 'lucide-react';
 import { Spinner } from '../../ui/Spinner';
 import type { Theme } from '../../../types';
 import type { SessionMessage } from '../../../hooks/agent/useSessionViewer';
@@ -39,10 +38,7 @@ export const SessionMessagesView = React.memo(function SessionMessagesView({
 			{hasMoreMessages && (
 				<div className="text-center py-2">
 					{messagesLoading ? (
-						<Loader2
-							className="w-5 h-5 animate-spin mx-auto"
-							style={{ color: theme.colors.textDim }}
-						/>
+						<Spinner size={20} color={theme.colors.textDim} className="mx-auto" decorative />
 					) : (
 						<button
 							onClick={handleLoadMore}

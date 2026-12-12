@@ -1,17 +1,6 @@
-import { logger } from '../../utils/logger';
 import { canonicalJson } from '../../../shared/canonicalJson';
+import { stripAnsiCodes } from '../../../shared/stringUtils';
 import type { ProcessConfig } from '../types';
-import { buildChildProcessEnv } from '../utils/envBuilder';
-import { planSpawnShell } from '../utils/windowsSpawnShell';
-import {
-	startTurn,
-	type TurnExit,
-	type TurnHandle,
-} from '../../../shared/maestro-lib/run/start-turn';
-import {
-	stopProcess,
-	INTERACTIVE_STOP_GRACE_MS,
-} from '../../../shared/maestro-lib/control/termination';
 import {
 	NdJsonConnection,
 	type NdJsonRecord,
@@ -26,38 +15,19 @@ import type {
 	OmpSubagentPreview,
 	OmpTodoPhase,
 } from '../../../shared/ompWorkbench';
+import {
+	asNonEmptyString,
+	normalizeWorkbenchStatus,
+	parseSlashCommands,
+	WarmSessionManagerBase,
+	type WarmLeaseBase,
+	type WarmLeaseHandlersBase,
+} from './WarmSessionManagerBase';
 
 const LOG_CONTEXT = 'OmpWarmRpc';
-const ABORT_SETTLE_GRACE_MS = 4_000;
 
 export function parseAvailableCommandsUpdate(raw: unknown): OmpSlashCommand[] {
-	if (!Array.isArray(raw)) return [];
-	const results: OmpSlashCommand[] = [];
-	const seen = new Set<string>();
-	for (const item of raw) {
-		if (!item || typeof item !== 'object') continue;
-		const obj = item as Record<string, unknown>;
-		if (typeof obj.name !== 'string' || !obj.name.trim()) continue;
-		const rawName = obj.name.trim();
-		const normalized = rawName.startsWith('/') ? rawName : `/${rawName}`;
-		const key = normalized.toLowerCase();
-		if (seen.has(key)) continue;
-		seen.add(key);
-		const inputObj =
-			obj.input && typeof obj.input === 'object'
-				? (obj.input as Record<string, unknown>)
-				: undefined;
-		results.push({
-			name: normalized,
-			description: typeof obj.description === 'string' ? obj.description : undefined,
-			hint: typeof inputObj?.hint === 'string' ? inputObj.hint : undefined,
-			aliases: Array.isArray(obj.aliases)
-				? obj.aliases.filter((a): a is string => typeof a === 'string')
-				: undefined,
-			source: typeof obj.source === 'string' ? obj.source : undefined,
-		});
-	}
-	return results;
+	return parseSlashCommands(raw);
 }
 
 export function parseOmpGetStateResponse(raw: unknown): OmpLiveSessionState | null {
@@ -120,34 +90,12 @@ export function parseOmpGetStateResponse(raw: unknown): OmpLiveSessionState | nu
 	};
 }
 
-export interface WarmOmpLeaseHandlers {
+export interface WarmOmpLeaseHandlers extends WarmLeaseHandlersBase {
 	onNotification: (record: NdJsonRecord) => void;
-	onStderr: (text: string) => void;
-	onChildExit: (exit: TurnExit) => void;
-	sessionId: string;
-	tabId?: string;
-	spawnGeneration: number;
-	toolType: string;
 }
 
-export interface WarmOmpRpcLease {
-	ownerKey: string;
-	agentId: string;
-	provider: string;
-	identity: string;
-	turn: TurnHandle;
+export interface WarmOmpRpcLease extends WarmLeaseBase<WarmOmpLeaseHandlers> {
 	connection: NdJsonConnection;
-	providerSessionId?: string;
-	lastModelId?: string;
-	lastEffort?: string;
-	busy: boolean;
-	closed: boolean;
-	activeHandlers?: WarmOmpLeaseHandlers;
-	lastSessionId: string;
-	lastTabId?: string;
-	cwd: string;
-	readonly closedPromise: Promise<void>;
-	readonly resolveClosed: () => void;
 }
 
 function leaseIdentity(config: ProcessConfig): string {
@@ -161,21 +109,11 @@ function leaseIdentity(config: ProcessConfig): string {
 	});
 }
 
-const ANSI_ESCAPE_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
-
-function stripAnsi(value: string): string {
-	return value.replace(ANSI_ESCAPE_RE, '');
-}
-
-function asString(value: unknown): string | undefined {
-	return typeof value === 'string' && value.length > 0 ? value : undefined;
-}
-
 function extractTextPreview(value: unknown): string {
-	if (typeof value === 'string') return stripAnsi(value);
+	if (typeof value === 'string') return stripAnsiCodes(value);
 	if (!value || typeof value !== 'object') return '';
 	const obj = value as Record<string, unknown>;
-	if (typeof obj.text === 'string' && obj.text.trim()) return stripAnsi(obj.text);
+	if (typeof obj.text === 'string' && obj.text.trim()) return stripAnsiCodes(obj.text);
 	if (Array.isArray(obj.content)) {
 		const joined = obj.content
 			.map((block) =>
@@ -187,12 +125,12 @@ function extractTextPreview(value: unknown): string {
 			)
 			.filter(Boolean)
 			.join('\n');
-		if (joined.trim()) return stripAnsi(joined);
+		if (joined.trim()) return stripAnsiCodes(joined);
 	}
-	if (typeof obj.output === 'string' && obj.output.trim()) return stripAnsi(obj.output);
-	if (typeof obj.stdout === 'string' && obj.stdout.trim()) return stripAnsi(obj.stdout);
-	if (typeof obj.stderr === 'string' && obj.stderr.trim()) return stripAnsi(obj.stderr);
-	if (typeof obj.message === 'string' && obj.message.trim()) return stripAnsi(obj.message);
+	if (typeof obj.output === 'string' && obj.output.trim()) return stripAnsiCodes(obj.output);
+	if (typeof obj.stdout === 'string' && obj.stdout.trim()) return stripAnsiCodes(obj.stdout);
+	if (typeof obj.stderr === 'string' && obj.stderr.trim()) return stripAnsiCodes(obj.stderr);
+	if (typeof obj.message === 'string' && obj.message.trim()) return stripAnsiCodes(obj.message);
 	if (obj.details && typeof obj.details === 'object') {
 		const details = obj.details as Record<string, unknown>;
 		const detailText =
@@ -202,10 +140,10 @@ function extractTextPreview(value: unknown): string {
 			(typeof details.text === 'string' && details.text) ||
 			(typeof details.result === 'string' && details.result) ||
 			'';
-		if (detailText.trim()) return stripAnsi(detailText);
+		if (detailText.trim()) return stripAnsiCodes(detailText);
 	}
 	try {
-		return stripAnsi(JSON.stringify(value).slice(0, 800));
+		return stripAnsiCodes(JSON.stringify(value).slice(0, 800));
 	} catch {
 		return '';
 	}
@@ -220,11 +158,16 @@ function extractTextPreview(value: unknown): string {
  * prompts, and handles Stop as a non-destructive RPC `abort` instead of
  * killing the process tree.
  */
-export class OmpRpcSessionManager {
-	private readonly leases = new Map<string, WarmOmpRpcLease>();
-	private commandPreloadInflight?: Promise<OmpSlashCommand[]>;
+export class OmpRpcSessionManager extends WarmSessionManagerBase<
+	WarmOmpRpcLease,
+	WarmOmpLeaseHandlers
+> {
+	protected readonly logContext = LOG_CONTEXT;
+	protected readonly logTag = '[OmpRpcSessionManager]';
+	protected readonly defaultCloseLabel = 'omp-warm-close';
 
 	constructor() {
+		super();
 		ompWorkbenchRuntime.setJobCancelHandler((sessionId, jobId) =>
 			this.cancelBackgroundJob(sessionId, jobId)
 		);
@@ -233,90 +176,26 @@ export class OmpRpcSessionManager {
 		);
 	}
 
-	private ownerKeyFor(config: Pick<ProcessConfig, 'sessionId' | 'tabId'>): string {
-		return config.tabId ?? config.sessionId;
-	}
-
-	private agentIdFor(sessionId: string): string {
-		return sessionId.replace(/-ai(?:-.+)?$/, '');
-	}
-
-	getLeaseBySessionOrTab(sessionId: string, tabId?: string): WarmOmpRpcLease | undefined {
-		if (tabId && this.leases.has(tabId)) return this.leases.get(tabId);
-		if (this.leases.has(sessionId)) return this.leases.get(sessionId);
-		for (const lease of this.leases.values()) {
-			if (lease.lastSessionId === sessionId || (tabId && lease.lastTabId === tabId)) {
-				return lease;
-			}
-		}
-		return undefined;
-	}
-
 	async acquire(
 		config: ProcessConfig,
 		handlers: WarmOmpLeaseHandlers
 	): Promise<{ lease: WarmOmpRpcLease; reused: boolean }> {
 		const ownerKey = this.ownerKeyFor(config);
 		const identity = leaseIdentity(config);
-		const existing = this.leases.get(ownerKey);
-
-		if (existing && !existing.closed) {
-			const sameSession =
-				!config.agentSessionId ||
-				!existing.providerSessionId ||
-				existing.providerSessionId === config.agentSessionId;
-			if (!existing.busy && existing.identity === identity && sameSession) {
-				existing.busy = true;
-				existing.activeHandlers = handlers;
-				existing.lastSessionId = config.sessionId;
-				existing.lastTabId = config.tabId;
-				return { lease: existing, reused: true };
-			}
-			await this.closeLease(existing, { reason: 'replaced' });
+		const reused = await this.tryReuseLease(ownerKey, identity, config, handlers);
+		if (reused) {
+			return { lease: reused, reused: true };
 		}
-
-		const spawnPlan = planSpawnShell(config.command, config.nativeRpcArgs!, {
-			runInShell: config.runInShell,
-			shell: config.shell,
-		});
-		const env = buildChildProcessEnv(
-			config.customEnvVars,
-			!!config.agentSessionId,
-			config.shellEnvVars,
-			config.extraPathDirs,
-			config.querySource
-		);
 
 		const closedResolvers = Promise.withResolvers<void>();
 		const leaseHolder: { current?: WarmOmpRpcLease } = {};
 
-		const turn = startTurn(
-			{
-				command: spawnPlan.command,
-				args: spawnPlan.args,
-				cwd: config.cwd,
-				env,
-				shell: spawnPlan.shell,
-			},
-			{
-				onStderr: (text) => {
-					leaseHolder.current?.activeHandlers?.onStderr(text);
-				},
-				onStdinError: (error) => {
-					logger.debug('[OmpRpcSessionManager] stdin error', LOG_CONTEXT, {
-						ownerKey,
-						error: String(error),
-					});
-				},
-			},
-			{
-				stopGraceMs: INTERACTIVE_STOP_GRACE_MS,
-				keepStdinOpen: true,
-				stdoutTailLimit: 0,
-				stderrTailLimit: 0,
-				sessionId: config.sessionId,
-				label: 'omp-warm-rpc',
-			}
+		const turn = this.spawnWarmProcess(
+			config,
+			config.nativeRpcArgs!,
+			ownerKey,
+			'omp-warm-rpc',
+			leaseHolder
 		);
 
 		const connection = new NdJsonConnection(turn.child, {
@@ -431,17 +310,11 @@ export class OmpRpcSessionManager {
 			if (lease.closed || !Array.isArray(raw?.subagents)) return;
 			const now = Date.now();
 			for (const entry of raw.subagents) {
-				const id = asString(entry.subagentId) ?? asString(entry.id);
+				const id = asNonEmptyString(entry.subagentId) ?? asNonEmptyString(entry.id);
 				if (!id) continue;
-				const rawStatus = asString(entry.status) ?? asString(entry.state) ?? 'running';
-				const status: OmpSubagentPreview['status'] =
-					rawStatus === 'completed' || rawStatus === 'done'
-						? 'completed'
-						: rawStatus === 'failed' || rawStatus === 'error'
-							? 'failed'
-							: rawStatus === 'cancelled' || rawStatus === 'aborted'
-								? 'cancelled'
-								: 'running';
+				const status = normalizeWorkbenchStatus(
+					asNonEmptyString(entry.status) ?? asNonEmptyString(entry.state)
+				);
 				ompWorkbenchRuntime.emit({
 					sessionId: lease.lastSessionId,
 					tabId: lease.lastTabId,
@@ -451,11 +324,17 @@ export class OmpRpcSessionManager {
 						id,
 						sessionId: lease.lastSessionId,
 						tabId: lease.lastTabId,
-						label: asString(entry.label) ?? asString(entry.name) ?? asString(entry.role) ?? id,
-						model: asString(entry.model),
+						label:
+							asNonEmptyString(entry.label) ??
+							asNonEmptyString(entry.name) ??
+							asNonEmptyString(entry.role) ??
+							id,
+						model: asNonEmptyString(entry.model),
 						status,
 						latestActivity:
-							asString(entry.latestActivity) ?? asString(entry.summary) ?? asString(entry.activity),
+							asNonEmptyString(entry.latestActivity) ??
+							asNonEmptyString(entry.summary) ??
+							asNonEmptyString(entry.activity),
 						startedAt: typeof entry.startedAt === 'number' ? entry.startedAt : now,
 						...(status !== 'running' ? { endedAt: now } : {}),
 					},
@@ -473,8 +352,11 @@ export class OmpRpcSessionManager {
 		if (record.type === 'extension_ui_request' && typeof record.method === 'string') {
 			const method = record.method;
 			if (method === 'notify') {
-				const message = asString(record.message) ?? asString(record.text) ?? asString(record.title);
-				const rawLevel = asString(record.level) ?? asString(record.notifyType);
+				const message =
+					asNonEmptyString(record.message) ??
+					asNonEmptyString(record.text) ??
+					asNonEmptyString(record.title);
+				const rawLevel = asNonEmptyString(record.level) ?? asNonEmptyString(record.notifyType);
 				const level =
 					rawLevel === 'error' || rawLevel === 'warning' || rawLevel === 'info' ? rawLevel : 'info';
 				if (message) {
@@ -484,27 +366,27 @@ export class OmpRpcSessionManager {
 						kind: 'notify',
 						timestamp: Date.now(),
 						level,
-						text: stripAnsi(message),
+						text: stripAnsiCodes(message),
 					});
 				}
 				return { kind: 'extension', value: { acknowledged: true } };
 			}
 			if (method === 'setStatus' || method === 'setWidget') {
 				const key =
-					asString(record.statusKey) ??
-					asString(record.widgetKey) ??
-					asString(record.key) ??
-					asString(record.id) ??
+					asNonEmptyString(record.statusKey) ??
+					asNonEmptyString(record.widgetKey) ??
+					asNonEmptyString(record.key) ??
+					asNonEmptyString(record.id) ??
 					method;
 				const lines = Array.isArray(record.widgetLines)
 					? record.widgetLines
 					: Array.isArray(record.lines)
 						? record.lines
 						: null;
-				const text = stripAnsi(
-					asString(record.statusText) ??
-						asString(record.text) ??
-						asString(record.value) ??
+				const text = stripAnsiCodes(
+					asNonEmptyString(record.statusText) ??
+						asNonEmptyString(record.text) ??
+						asNonEmptyString(record.value) ??
 						(lines ? lines.filter((l): l is string => typeof l === 'string').join(' | ') : '')
 				);
 				ompWorkbenchRuntime.emit({
@@ -532,7 +414,7 @@ export class OmpRpcSessionManager {
 	}
 
 	private observeNotification(lease: WarmOmpRpcLease, record: NdJsonRecord): void {
-		const type = asString(record.type);
+		const type = asNonEmptyString(record.type);
 		if (!type) return;
 		const now = Date.now();
 		const sessionId = lease.lastSessionId;
@@ -560,8 +442,8 @@ export class OmpRpcSessionManager {
 
 		if (type === 'mode_change' || type === 'goal_updated') {
 			const mode =
-				asString(record.mode) ??
-				asString(record.to) ??
+				asNonEmptyString(record.mode) ??
+				asNonEmptyString(record.to) ??
 				(type === 'goal_updated' ? 'goal' : undefined) ??
 				'none';
 			ompWorkbenchRuntime.emit({
@@ -600,31 +482,29 @@ export class OmpRpcSessionManager {
 			type === 'subagent_event'
 		) {
 			const id =
-				asString(record.subagentId) ??
-				asString(record.agentId) ??
-				asString(record.id) ??
+				asNonEmptyString(record.subagentId) ??
+				asNonEmptyString(record.agentId) ??
+				asNonEmptyString(record.id) ??
 				'subagent';
-			const rawStatus = asString(record.status) ?? asString(record.state) ?? 'running';
-			const status: OmpSubagentPreview['status'] =
-				rawStatus === 'completed' || rawStatus === 'done'
-					? 'completed'
-					: rawStatus === 'failed' || rawStatus === 'error'
-						? 'failed'
-						: rawStatus === 'cancelled' || rawStatus === 'aborted'
-							? 'cancelled'
-							: 'running';
+			const status = normalizeWorkbenchStatus(
+				asNonEmptyString(record.status) ?? asNonEmptyString(record.state)
+			);
 			const preview: OmpSubagentPreview = {
 				id,
 				sessionId,
 				tabId,
-				label: asString(record.label) ?? asString(record.name) ?? asString(record.role) ?? id,
-				model: asString(record.model),
+				label:
+					asNonEmptyString(record.label) ??
+					asNonEmptyString(record.name) ??
+					asNonEmptyString(record.role) ??
+					id,
+				model: asNonEmptyString(record.model),
 				status,
 				latestActivity:
-					asString(record.message) ??
-					asString(record.activity) ??
-					asString(record.summary) ??
-					asString(record.toolName),
+					asNonEmptyString(record.message) ??
+					asNonEmptyString(record.activity) ??
+					asNonEmptyString(record.summary) ??
+					asNonEmptyString(record.toolName),
 				startedAt: now,
 				...(status !== 'running' ? { endedAt: now } : {}),
 			};
@@ -640,27 +520,30 @@ export class OmpRpcSessionManager {
 
 		// Track long-running bash/eval/job tool calls and async job updates for /bgjobs drawer
 		if (type === 'tool_execution_start') {
-			const toolName = asString(record.toolName);
-			const toolCallId = asString(record.toolCallId);
+			const toolName = asNonEmptyString(record.toolName);
+			const toolCallId = asNonEmptyString(record.toolCallId);
 			if (toolCallId && (toolName === 'bash' || toolName === 'eval' || toolName === 'job')) {
 				const args = (
 					record.args && typeof record.args === 'object'
 						? (record.args as Record<string, unknown>)
 						: {}
 				) as Record<string, unknown>;
-				const command = asString(args.command) ?? asString(args.code) ?? asString(args.script);
+				const command =
+					asNonEmptyString(args.command) ??
+					asNonEmptyString(args.code) ??
+					asNonEmptyString(args.script);
 				const job: OmpBackgroundJob = {
 					id: toolCallId,
 					sessionId,
 					tabId,
 					type: toolName,
 					label:
-						asString(args.intent) ??
-						asString(args.description) ??
+						asNonEmptyString(args.intent) ??
+						asNonEmptyString(args.description) ??
 						command?.split('\n')[0]?.slice(0, 120) ??
 						toolName,
 					command,
-					cwd: asString(args.cwd) ?? lease.cwd,
+					cwd: asNonEmptyString(args.cwd) ?? lease.cwd,
 					status: 'running',
 					startedAt: now,
 					outputTail: '',
@@ -671,8 +554,8 @@ export class OmpRpcSessionManager {
 		}
 
 		if (type === 'tool_execution_update') {
-			const toolName = asString(record.toolName);
-			const toolCallId = asString(record.toolCallId);
+			const toolName = asNonEmptyString(record.toolName);
+			const toolCallId = asNonEmptyString(record.toolCallId);
 			if (toolCallId && (toolName === 'bash' || toolName === 'eval' || toolName === 'job')) {
 				const preview = extractTextPreview(record.partialResult);
 				if (preview) {
@@ -694,8 +577,8 @@ export class OmpRpcSessionManager {
 		}
 
 		if (type === 'tool_execution_end') {
-			const toolName = asString(record.toolName);
-			const toolCallId = asString(record.toolCallId);
+			const toolName = asNonEmptyString(record.toolName);
+			const toolCallId = asNonEmptyString(record.toolCallId);
 			if (toolCallId && (toolName === 'bash' || toolName === 'eval' || toolName === 'job')) {
 				const preview = extractTextPreview(record.result);
 				const job: OmpBackgroundJob = {
@@ -721,25 +604,22 @@ export class OmpRpcSessionManager {
 			type === 'async-result' ||
 			type === 'async-notify'
 		) {
-			const id = asString(record.jobId) ?? asString(record.id) ?? `async-${now}`;
-			const rawStatus =
-				asString(record.status) ?? (type === 'async-result' ? 'completed' : 'running');
-			const status: OmpBackgroundJob['status'] =
-				rawStatus === 'completed' || rawStatus === 'done'
-					? 'completed'
-					: rawStatus === 'failed' || rawStatus === 'error'
-						? 'failed'
-						: rawStatus === 'cancelled' || rawStatus === 'aborted'
-							? 'cancelled'
-							: 'running';
+			const id = asNonEmptyString(record.jobId) ?? asNonEmptyString(record.id) ?? `async-${now}`;
+			const status = normalizeWorkbenchStatus(
+				asNonEmptyString(record.status) ?? (type === 'async-result' ? 'completed' : 'running')
+			);
 			const job: OmpBackgroundJob = {
 				id,
 				sessionId,
 				tabId,
-				type: asString(record.jobType) ?? 'async',
-				label: asString(record.label) ?? asString(record.intent) ?? asString(record.command) ?? id,
-				command: asString(record.command),
-				cwd: asString(record.cwd) ?? lease.cwd,
+				type: asNonEmptyString(record.jobType) ?? 'async',
+				label:
+					asNonEmptyString(record.label) ??
+					asNonEmptyString(record.intent) ??
+					asNonEmptyString(record.command) ??
+					id,
+				command: asNonEmptyString(record.command),
+				cwd: asNonEmptyString(record.cwd) ?? lease.cwd,
 				status,
 				startedAt: now,
 				...(status !== 'running' ? { endedAt: now } : {}),
@@ -751,46 +631,8 @@ export class OmpRpcSessionManager {
 		}
 	}
 
-	release(lease: WarmOmpRpcLease): void {
-		lease.busy = false;
-		lease.activeHandlers = undefined;
-	}
-
-	/**
-	 * Non-destructive turn abort: asks the warm OMP process to abort only the
-	 * current turn and waits briefly for settlement. Escalates to closing the
-	 * child only if OMP fails to settle within ABORT_SETTLE_GRACE_MS.
-	 */
-	async abortActiveTurn(lease: WarmOmpRpcLease, settledPromise: Promise<void>): Promise<void> {
-		if (lease.closed) return;
-		try {
-			await lease.connection.request('abort');
-		} catch (error) {
-			logger.debug(
-				'[OmpRpcSessionManager] RPC abort request failed; closing warm lease',
-				LOG_CONTEXT,
-				{
-					ownerKey: lease.ownerKey,
-					error: String(error),
-				}
-			);
-			await this.closeLease(lease, { reason: 'abort-failed' });
-			return;
-		}
-		const settled = await Promise.race([
-			settledPromise.then(() => true),
-			new Promise<boolean>((resolve) => setTimeout(() => resolve(false), ABORT_SETTLE_GRACE_MS)),
-		]);
-		if (!settled && !lease.closed) {
-			logger.warn(
-				'[OmpRpcSessionManager] Warm OMP turn did not settle after abort; terminating child',
-				LOG_CONTEXT,
-				{
-					ownerKey: lease.ownerKey,
-				}
-			);
-			await this.closeLease(lease, { reason: 'abort-timeout' });
-		}
+	protected override async sendTurnAbort(lease: WarmOmpRpcLease): Promise<void> {
+		await lease.connection.request('abort');
 	}
 
 	async sendRpcCommand(
@@ -866,195 +708,52 @@ export class OmpRpcSessionManager {
 		force?: boolean;
 	}): Promise<OmpSlashCommand[]> {
 		const provider = options.provider ?? 'omp';
-		const cached = ompWorkbenchRuntime.getGlobalCommands(provider);
-		if (!options.force && cached.length > 0) {
-			return cached;
-		}
-		if (this.commandPreloadInflight && provider === 'omp') {
-			return this.commandPreloadInflight;
-		}
-
 		const rpcArgs =
 			options.args ??
 			(provider === 'pi'
 				? ['--mode', 'rpc', '--no-session']
 				: ['--mode', 'rpc-ui', '--no-session']);
-		const run = (async (): Promise<OmpSlashCommand[]> => {
-			const spawnPlan = planSpawnShell(options.command, rpcArgs, {});
-			const env = buildChildProcessEnv(undefined, false, undefined, undefined, 'user');
-			const cwd = options.cwd || process.cwd();
-			const resolved = Promise.withResolvers<OmpSlashCommand[]>();
-			let settled = false;
-
-			const finish = (commands: OmpSlashCommand[]) => {
-				if (settled) return;
-				settled = true;
-				clearTimeout(timeout);
-				resolved.resolve(commands);
-			};
-
-			const timeout = setTimeout(() => finish([]), 8_000);
-
-			let turn: TurnHandle | undefined;
-			let connection: NdJsonConnection | undefined;
-			try {
-				turn = startTurn(
-					{
-						command: spawnPlan.command,
-						args: spawnPlan.args,
-						cwd,
-						env,
-						shell: spawnPlan.shell,
-					},
-					{
-						onStderr: () => undefined,
-						onStdinError: () => undefined,
-					},
-					{
-						stopGraceMs: 1_500,
-						keepStdinOpen: true,
-						stdoutTailLimit: 0,
-						stderrTailLimit: 0,
-						sessionId: `rpc-command-preload-${provider}`,
-						label: `rpc-command-preload-${provider}`,
-					}
-				);
-
-				connection = new NdJsonConnection(turn.child, {
+		return this.runPreloadProbe({
+			provider,
+			command: options.command,
+			args: rpcArgs,
+			cwd: options.cwd,
+			force: options.force,
+			timeoutMs: 8_000,
+			probeLabel: `rpc-command-preload-${provider}`,
+			probe: async (ctx) => {
+				const connection = new NdJsonConnection(ctx.turn.child, {
 					protocol: 'pi',
 					negotiateV2: provider === 'omp',
 					onNotification: (record) => {
 						if (record.type === 'available_commands_update') {
 							const commands = parseAvailableCommandsUpdate(record.commands);
 							if (commands.length > 0) {
-								finish(commands);
+								ctx.finish(commands);
 							}
 						}
 					},
 					onServerRequest: () =>
 						Promise.resolve({ kind: 'extension', value: { acknowledged: true } }),
 				});
-
-				void turn.done.then(() => finish([]));
-
-				const commands = await resolved.promise;
-				if (commands.length > 0) {
-					ompWorkbenchRuntime.setGlobalCommands(commands, provider);
-				}
-				return commands;
-			} catch (error) {
-				logger.debug('[OmpRpcSessionManager] command preload failed', LOG_CONTEXT, {
-					provider,
-					error: String(error),
-				});
-				return [];
-			} finally {
-				clearTimeout(timeout);
-				connection?.close();
-				if (turn) {
-					try {
-						turn.child.stdin?.end();
-					} catch {
-						// Ignore already closed stdin
-					}
-					if (turn.child.pid) {
-						turn.terminateNow();
-					}
-				}
-			}
-		})().finally(() => {
-			if (provider === 'omp') {
-				this.commandPreloadInflight = undefined;
-			}
+				ctx.registerCleanup(() => connection.close());
+				return ctx.resolvedPromise;
+			},
 		});
-
-		if (provider === 'omp') {
-			this.commandPreloadInflight = run;
-		}
-		return run;
 	}
 
-	async closeLease(
-		lease: WarmOmpRpcLease,
-		options?: { sync?: boolean; shutdown?: boolean; reason?: string }
-	): Promise<void> {
-		if (lease.closed) return;
-		lease.closed = true;
-		lease.busy = false;
-		if (this.leases.get(lease.ownerKey) === lease) {
-			this.leases.delete(lease.ownerKey);
-		}
-		ompWorkbenchRuntime.emit({
-			sessionId: lease.lastSessionId,
-			tabId: lease.lastTabId,
-			kind: 'warm_state',
-			timestamp: Date.now(),
-			warm: false,
-		});
+	protected override onLeaseClosing(lease: WarmOmpRpcLease): void {
 		void lease.connection.request('abort').catch(() => undefined);
 		lease.connection.close();
-		try {
-			lease.turn.child.stdin?.end();
-		} catch {
-			// Ignore already-closed stdin
-		}
-		if (lease.turn.child.pid) {
-			stopProcess(
-				{ child: lease.turn.child },
-				{
-					from: 'terminate',
-					upTo: options?.shutdown ? 'terminate' : 'kill',
-					graceMs: INTERACTIVE_STOP_GRACE_MS,
-					immediate: options?.shutdown,
-					blocking: options?.sync,
-					sessionId: lease.lastSessionId,
-					label: options?.reason ?? 'omp-warm-close',
-				}
-			);
-		}
-		lease.resolveClosed();
 	}
 
-	async closeTab(tabId: string): Promise<void> {
-		const lease = this.leases.get(tabId);
-		if (lease) {
-			await this.closeLease(lease, { reason: 'tab-closed' });
-		}
+	protected override onChildExited(lease: WarmOmpRpcLease): void {
+		lease.connection.close();
 	}
 
-	async closeAgent(agentId: string): Promise<void> {
-		const matches = [...this.leases.values()].filter((lease) => lease.agentId === agentId);
-		await Promise.all(matches.map((lease) => this.closeLease(lease, { reason: 'agent-closed' })));
-	}
-
-	async closeAll(options?: { sync?: boolean; shutdown?: boolean }): Promise<void> {
-		const all = [...this.leases.values()];
-		await Promise.all(
-			all.map((lease) => this.closeLease(lease, { ...options, reason: 'shutdown' }))
-		);
-		this.leases.clear();
+	override async closeAll(options?: { sync?: boolean; shutdown?: boolean }): Promise<void> {
+		await super.closeAll(options);
 		ompWorkbenchRuntime.clearAll();
-	}
-
-	private handleChildExit(lease: WarmOmpRpcLease, exit: TurnExit): void {
-		const handlers = lease.activeHandlers;
-		if (!lease.closed) {
-			lease.closed = true;
-			lease.busy = false;
-			if (this.leases.get(lease.ownerKey) === lease) {
-				this.leases.delete(lease.ownerKey);
-			}
-			lease.connection.close();
-			ompWorkbenchRuntime.emit({
-				sessionId: lease.lastSessionId,
-				tabId: lease.lastTabId,
-				kind: 'warm_state',
-				timestamp: Date.now(),
-				warm: false,
-			});
-			lease.resolveClosed();
-		}
-		handlers?.onChildExit(exit);
 	}
 }
 

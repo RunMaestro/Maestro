@@ -4,17 +4,12 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
-const handlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => unknown>());
-
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: (channel: string, handler: (...args: unknown[]) => unknown) => {
-			handlers.set(channel, handler);
-		},
-	},
-	BrowserWindow: { getAllWindows: () => [] },
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // What the handlers push to every window.
 const sent = vi.hoisted(() => [] as Array<[string, ...unknown[]]>);
@@ -94,10 +89,13 @@ import { splitSqliteErrorOffset } from '../../../../shared/sqlite/queryError';
 
 const invoke = (channel: string, ...args: unknown[]) => handlers.get(channel)!({}, ...args);
 
+const ipc = createIpcMainHarness(ipcMain);
+const handlers = ipc.handlers;
+
 describe('SQLite IPC handlers', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		handlers.clear();
+		ipc.clear();
 		sent.length = 0;
 		statementLog.listeners = [];
 		statementLog.onSqliteStatementLogged.mockImplementation(

@@ -16,7 +16,7 @@ import { isWebDesktop } from './runtimeContext';
 
 /** The host's `process.platform` value (`darwin`, `win32`, `linux`), or '' when unknown. */
 export function getPlatform(): string {
-	return (window as any).maestro?.platform ?? '';
+	return typeof window !== 'undefined' ? ((window as any).maestro?.platform ?? '') : '';
 }
 
 /**

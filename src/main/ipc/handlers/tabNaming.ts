@@ -20,11 +20,7 @@ import {
 	resolveOmpWorkbenchSettings,
 } from '../../../shared/ompWorkbench';
 import { logger } from '../../utils/logger';
-import {
-	withIpcErrorLogging,
-	requireDependency,
-	CreateHandlerOptions,
-} from '../../utils/ipcHandler';
+import { withIpcErrorLogging, requireDependency, createHandlerOpts } from '../../utils/ipcHandler';
 import { buildAgentArgs, applyAgentConfigOverrides } from '../../utils/agent-args';
 import { createOutputParser } from '../../parsers/parser-factory';
 import {
@@ -61,15 +57,7 @@ const LOG_CONTEXT = '[TabNaming]';
 /**
  * Helper to create handler options with consistent context
  */
-const handlerOpts = (
-	operation: string,
-	extra?: Partial<CreateHandlerOptions>
-): Pick<CreateHandlerOptions, 'context' | 'operation' | 'logSuccess'> => ({
-	context: LOG_CONTEXT,
-	operation,
-	logSuccess: false,
-	...extra,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT, false);
 
 // AgentConfigsData imported from stores/types
 

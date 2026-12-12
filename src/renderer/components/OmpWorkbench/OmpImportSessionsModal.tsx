@@ -6,7 +6,6 @@ import {
 	Download,
 	ExternalLink,
 	Folder,
-	Loader2,
 	RefreshCw,
 	Search,
 	X,
@@ -22,7 +21,9 @@ import {
 	WEB_BRIDGE_STATE_EVENT,
 	withBridgeReadRecovery,
 } from '../../../shared/bridgeError';
+import { formatRelativeTime, truncatePath } from '../../../shared/formatters';
 import { Modal } from '../ui/Modal';
+import { Spinner } from '../ui/Spinner';
 import { isImeComposing } from '../../utils/ime';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -49,25 +50,6 @@ const WINDOW_PRESETS: Array<{ label: string; hours: number }> = [
 
 function candidateKey(item: Pick<OmpRecentSessionCandidate, 'provider' | 'sessionId'>): string {
 	return `${item.provider}::${item.sessionId}`;
-}
-
-function formatRelativeAge(timestampMs: number, nowMs: number): string {
-	const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
-	if (diffSec < 60) return 'just now';
-	const diffMin = Math.floor(diffSec / 60);
-	if (diffMin < 60) return `${diffMin}m ago`;
-	const diffHrs = Math.floor(diffMin / 60);
-	if (diffHrs < 48) return `${diffHrs}h ago`;
-	const diffDays = Math.floor(diffHrs / 24);
-	return `${diffDays}d ago`;
-}
-
-function compactPath(fullPath: string, tailSegments = 3): string {
-	if (!fullPath) return '';
-	const normalized = fullPath.replace(/\\/g, '/');
-	const parts = normalized.split('/').filter(Boolean);
-	if (parts.length <= tailSegments) return parts.join('/');
-	return `.../${parts.slice(-tailSegments).join('/')}`;
 }
 
 function cleanSessionTitle(raw: string): string {
@@ -102,7 +84,6 @@ export function OmpImportSessionsModal({ theme, isOpen, onClose }: OmpImportSess
 	const [providerFilter, setProviderFilter] = useState<string>('all');
 	const [hideImported, setHideImported] = useState(false);
 	const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
-	const [scannedAt, setScannedAt] = useState<number>(() => Date.now());
 
 	const searchInputRef = useRef<HTMLInputElement>(null);
 	const requestCounterRef = useRef(0);
@@ -128,7 +109,6 @@ export function OmpImportSessionsModal({ theme, isOpen, onClose }: OmpImportSess
 			if (requestCounterRef.current !== reqId) return;
 			const list = res?.sessions ?? [];
 			setCandidates(list);
-			setScannedAt(res?.scannedAt ?? Date.now());
 			setWaitingForReconnect(false);
 			// Drop any selected keys no longer in the result set
 			const availableKeys = new Set(list.map(candidateKey));
@@ -395,7 +375,7 @@ export function OmpImportSessionsModal({ theme, isOpen, onClose }: OmpImportSess
 				>
 					{importing ? (
 						<>
-							<Loader2 className="w-3.5 h-3.5 animate-spin" />
+							<Spinner size={14} decorative />
 							<span>Importing...</span>
 						</>
 					) : (
@@ -532,7 +512,11 @@ export function OmpImportSessionsModal({ theme, isOpen, onClose }: OmpImportSess
 						aria-label="Refresh sessions"
 						title="Rescan local session stores"
 					>
-						<RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+						{loading ? (
+							<Spinner size={14} icon={RefreshCw} decorative />
+						) : (
+							<RefreshCw className="w-3.5 h-3.5" />
+						)}
 						{!isPhone && <span>Refresh</span>}
 					</button>
 				</div>
@@ -699,7 +683,7 @@ export function OmpImportSessionsModal({ theme, isOpen, onClose }: OmpImportSess
 							className="h-full min-h-[180px] flex flex-col items-center justify-center gap-2 text-xs"
 							style={{ color: theme.colors.textDim }}
 						>
-							<Loader2 className="w-5 h-5 animate-spin" style={{ color: theme.colors.accent }} />
+							<Spinner size={20} color={theme.colors.accent} decorative />
 							<span>Scanning recent CLI sessions across installed harnesses...</span>
 						</div>
 					) : error ? (
@@ -880,7 +864,9 @@ export function OmpImportSessionsModal({ theme, isOpen, onClose }: OmpImportSess
 												title={item.cwd}
 											>
 												{!isPhone && <Folder className="w-3 h-3 shrink-0 opacity-75" />}
-												<span className="truncate">{compactPath(item.cwd, isPhone ? 1 : 3)}</span>
+												<span className="truncate">
+													{truncatePath(item.cwd, isPhone ? 20 : 45)}
+												</span>
 											</span>
 											<span className="shrink-0 opacity-60">·</span>
 											<span className="shrink-0 tabular-nums">
@@ -897,7 +883,7 @@ export function OmpImportSessionsModal({ theme, isOpen, onClose }: OmpImportSess
 											style={{ color: theme.colors.textDim }}
 											title={new Date(item.modifiedAt).toLocaleString()}
 										>
-											{formatRelativeAge(item.modifiedAt, scannedAt)}
+											{formatRelativeTime(item.modifiedAt)}
 										</span>
 										{existing && (
 											<button

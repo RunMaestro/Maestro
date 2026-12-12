@@ -21,6 +21,8 @@ import { withMaestroClient } from '../services/maestro-client';
 import { formatSuccess } from '../output/formatter';
 import { isQuiet } from '../output/verbosity';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
+import { errorText } from '../../shared/serializeError';
+import { pluralize } from '../../shared/stringUtils';
 import { resolveAgentCwdArg } from '../utils/parse';
 import {
 	parseLineSpan,
@@ -91,7 +93,7 @@ async function sendDiffReview(
 			)
 		);
 	} catch (error) {
-		return failCommand(error instanceof Error ? error.message : String(error), json);
+		return failCommand(errorText(error), json);
 	}
 	if (!result.success) failCommand(result.error || 'Review command failed', json);
 	return result;
@@ -322,7 +324,7 @@ async function clearReview(target: ReviewTarget, options: DiffReviewOptions): Pr
 		return;
 	}
 	if (isQuiet()) return;
-	console.log(formatSuccess(`Discarded ${cleared} review comment${cleared === 1 ? '' : 's'}`));
+	console.log(formatSuccess(`Discarded ${pluralize(cleared, 'review comment')}`));
 }
 
 /**
@@ -373,7 +375,7 @@ async function sendReview(target: ReviewTarget, options: DiffReviewSendOptions):
 		return;
 	}
 	if (isQuiet()) return;
-	const n = `${delivered.length} comment${delivered.length === 1 ? '' : 's'}`;
+	const n = pluralize(delivered.length, 'comment');
 	console.log(
 		formatSuccess(
 			options.compose

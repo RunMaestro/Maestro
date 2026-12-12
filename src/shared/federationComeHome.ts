@@ -4,6 +4,8 @@
  * `maestro-cli federation auto`. Shared so the two never say different things.
  */
 
+import { pluralize } from './stringUtils';
+
 /** One agent the job settled, or could not. */
 export interface ComeHomeAgentOutcome {
 	id: string;
@@ -79,8 +81,6 @@ export interface ComeHomeSummary {
 	needsReview: boolean;
 }
 
-const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
-
 /** The peer name of a `peer:agentId` reference. */
 const peerOf = (from: string) => from.slice(0, from.lastIndexOf(':')) || from;
 
@@ -115,9 +115,9 @@ export function summarizeComeHomeReport(
 	const parts: string[] = [];
 	if (home > 0)
 		parts.push(
-			`${plural(home, 'agent')} moved back from ${home === 1 ? 'its host' : 'their hosts'}`
+			`${pluralize(home, 'agent')} moved back from ${home === 1 ? 'its host' : 'their hosts'}`
 		);
-	if (stuck > 0) parts.push(`${plural(stuck, 'agent')} still on a host`);
+	if (stuck > 0) parts.push(`${pluralize(stuck, 'agent')} still on a host`);
 	return {
 		title: parts.join(', '),
 		lines: report.agents.map((outcome) => outcomeLine(outcome, formatTime)),

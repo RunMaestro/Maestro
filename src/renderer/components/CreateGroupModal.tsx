@@ -1,11 +1,10 @@
-import React, { useState, useRef } from 'react';
+import React, { useState } from 'react';
 import type { Theme, Group } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
-import { Modal, ModalFooter, FormInput, GroupAppearancePicker } from './ui';
 import { generateId } from '../utils/ids';
 import { canCreateGroupInside } from '../../shared/groupHierarchy';
-import { usePluginContributions } from '../hooks/usePluginContributions';
 import { selectGroupsPlusEnabled, useSettingsStore } from '../stores/settingsStore';
+import { GroupEditorModal } from './GroupEditorModal';
 
 interface CreateGroupModalProps {
 	theme: Theme;
@@ -30,109 +29,79 @@ export function CreateGroupModal(props: CreateGroupModalProps) {
 	const [groupIcon, setGroupIcon] = useState<string | undefined>(undefined);
 	const [groupColor, setGroupColor] = useState<string | undefined>(undefined);
 	const [parentGroupId, setParentGroupId] = useState(initialParentId);
-	const inputRef = useRef<HTMLInputElement>(null);
-	const pluginContributions = usePluginContributions();
 
 	const handleCreate = () => {
-		if (groupName.trim()) {
-			const resolvedParentGroupId =
-				groupsPlusEnabled && canCreateGroupInside(groups, parentGroupId)
-					? parentGroupId
-					: undefined;
-			const newGroupId = `group-${generateId()}`;
-			const newGroup: Group = {
-				id: newGroupId,
-				name: groupName.trim().toUpperCase(),
-				emoji: groupEmoji,
-				kind: 'user',
-				icon: groupIcon,
-				color: groupColor,
-				...(resolvedParentGroupId ? { parentGroupId: resolvedParentGroupId } : {}),
-				collapsed: false,
-			};
-			setGroups([...groups, newGroup]);
+		if (!groupName.trim()) return;
+		const resolvedParentGroupId =
+			groupsPlusEnabled && canCreateGroupInside(groups, parentGroupId) ? parentGroupId : undefined;
+		const newGroupId = `group-${generateId()}`;
+		const newGroup: Group = {
+			id: newGroupId,
+			name: groupName.trim().toUpperCase(),
+			emoji: groupEmoji,
+			kind: 'user',
+			icon: groupIcon,
+			color: groupColor,
+			...(resolvedParentGroupId ? { parentGroupId: resolvedParentGroupId } : {}),
+			collapsed: false,
+		};
+		setGroups([...groups, newGroup]);
 
-			// Call callback with new group ID if provided
-			if (onGroupCreated) {
-				onGroupCreated(newGroupId);
-			}
-
-			setGroupName('');
-			setGroupEmoji('📂');
-			setGroupIcon(undefined);
-			setGroupColor(undefined);
-			setParentGroupId('');
-			onClose();
+		if (onGroupCreated) {
+			onGroupCreated(newGroupId);
 		}
+
+		setGroupName('');
+		setGroupEmoji('📂');
+		setGroupIcon(undefined);
+		setGroupColor(undefined);
+		setParentGroupId('');
+		onClose();
 	};
 
 	return (
-		<Modal
+		<GroupEditorModal
 			theme={theme}
 			title="Create New Group"
 			priority={MODAL_PRIORITIES.CREATE_GROUP}
+			confirmLabel="Create"
+			groupName={groupName}
+			onGroupNameChange={setGroupName}
+			groupEmoji={groupEmoji}
+			onGroupEmojiChange={setGroupEmoji}
+			groupIcon={groupIcon}
+			onGroupIconChange={setGroupIcon}
+			groupColor={groupColor}
+			onGroupColorChange={setGroupColor}
+			onConfirm={handleCreate}
 			onClose={onClose}
-			initialFocusRef={inputRef}
-			footer={
-				<ModalFooter
-					theme={theme}
-					onCancel={onClose}
-					onConfirm={handleCreate}
-					confirmLabel="Create"
-					confirmDisabled={!groupName.trim()}
-				/>
-			}
+			groupsPlusEnabled={groupsPlusEnabled}
 		>
-			<div className="space-y-4">
-				<GroupAppearancePicker
-					theme={theme}
-					emoji={groupEmoji}
-					icon={groupIcon}
-					color={groupColor}
-					onEmojiChange={setGroupEmoji}
-					onIconChange={setGroupIcon}
-					onColorChange={setGroupColor}
-					iconPacks={pluginContributions.iconPacks}
-					restoreFocusRef={inputRef}
-					groupsPlusEnabled={groupsPlusEnabled}
-				/>
-				<FormInput
-					ref={inputRef}
-					theme={theme}
-					label="Group Name"
-					value={groupName}
-					onChange={setGroupName}
-					onSubmit={groupName.trim() ? handleCreate : undefined}
-					placeholder="Enter group name..."
-					heightClass="h-[52px]"
-					autoFocus
-				/>
-				{groupsPlusEnabled && (
-					<div>
-						<label
-							htmlFor="create-group-parent"
-							className="block text-xs font-medium uppercase tracking-wide mb-1"
-							style={{ color: theme.colors.textDim }}
-						>
-							Inside folder
-						</label>
-						<select
-							id="create-group-parent"
-							value={parentGroupId}
-							onChange={(event) => setParentGroupId(event.target.value)}
-							className="w-full px-3 py-2 rounded border bg-transparent outline-none text-sm cursor-pointer"
-							style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-						>
-							<option value="">Top level</option>
-							{rootGroups.map((group) => (
-								<option key={group.id} value={group.id}>
-									{group.name}
-								</option>
-							))}
-						</select>
-					</div>
-				)}
-			</div>
-		</Modal>
+			{groupsPlusEnabled && (
+				<div>
+					<label
+						htmlFor="create-group-parent"
+						className="block text-xs font-medium uppercase tracking-wide mb-1"
+						style={{ color: theme.colors.textDim }}
+					>
+						Inside folder
+					</label>
+					<select
+						id="create-group-parent"
+						value={parentGroupId}
+						onChange={(event) => setParentGroupId(event.target.value)}
+						className="w-full px-3 py-2 rounded border bg-transparent outline-none text-sm cursor-pointer"
+						style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
+					>
+						<option value="">Top level</option>
+						{rootGroups.map((group) => (
+							<option key={group.id} value={group.id}>
+								{group.name}
+							</option>
+						))}
+					</select>
+				</div>
+			)}
+		</GroupEditorModal>
 	);
 }

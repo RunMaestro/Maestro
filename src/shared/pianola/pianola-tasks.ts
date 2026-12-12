@@ -13,6 +13,8 @@
  * Pianola storage layer drops bad data instead of crashing.
  */
 
+import { isRecord, isStringArray } from '../typeGuards';
+
 /** Lifecycle state of a single task in a plan. `needs_review` and `fixing` (F8)
  *  mirror the AgentRun/CampaignTask states so a task can reflect a ledger-driven
  *  review/fix cycle, not just busy-to-idle completion. */
@@ -108,14 +110,6 @@ const OPTIONAL_STRING_FIELDS = [
 	'executionRunId',
 	'completionCursor',
 ] as const;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isStringArray(value: unknown): value is string[] {
-	return Array.isArray(value) && value.every((v) => typeof v === 'string');
-}
 
 /** True for statuses a task can never leave on its own: done, failed, or skipped. */
 export function isTerminalStatus(s: PianolaTaskStatus): boolean {

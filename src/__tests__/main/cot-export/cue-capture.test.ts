@@ -15,10 +15,6 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() },
-}));
-
 import { createCueRunCapture } from '../../../main/cot-export/cue-capture';
 import type { CotCueRunCapture } from '../../../main/cot-export/cue-capture';
 import { listTurnFiles } from '../../../main/cot-export/layout';

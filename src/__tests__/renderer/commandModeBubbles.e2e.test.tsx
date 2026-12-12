@@ -39,6 +39,7 @@ import { useSessionStore } from '../../renderer/stores/sessionStore';
 import { runShellCommand } from '../../renderer/services/shellCommand';
 import { createMockSession } from '../helpers/mockSession';
 import { createMockAITab } from '../helpers/mockTab';
+import { mockTheme as defaultTheme } from '../helpers/mockTheme';
 import type { LogEntry, Session } from '../../renderer/types';
 
 const SESSION_ID = 'session-1';
@@ -75,25 +76,6 @@ function tabLogs(): LogEntry[] {
 function currentSession(): Session {
 	return useSessionStore.getState().sessions.find((x) => x.id === SESSION_ID)!;
 }
-
-const defaultTheme = {
-	id: 'test',
-	name: 'Test',
-	colors: {
-		bgMain: '#1a1a2e',
-		bgSidebar: '#16213e',
-		bgActivity: '#0f3460',
-		textMain: '#e94560',
-		textDim: '#a0a0a0',
-		accent: '#e94560',
-		accentDim: '#b83b5e',
-		accentForeground: '#fff',
-		border: '#2a2a4e',
-		success: '#00ff88',
-		warning: '#ffcc00',
-		error: '#ff4444',
-	},
-} as never;
 
 function renderTranscript() {
 	return render(

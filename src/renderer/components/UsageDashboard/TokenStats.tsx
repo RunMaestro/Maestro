@@ -33,6 +33,7 @@
 
 import { memo, useEffect, useMemo, useState } from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, Coins, Database, RefreshCw } from 'lucide-react';
+import { Spinner } from '../ui/Spinner';
 import type { Theme } from '../../types';
 import type { StatsTimeRange } from '../../../shared/stats-types';
 import type {
@@ -550,7 +551,7 @@ function TokenRefreshButton({
 			style={{ color: theme.colors.textDim }}
 			data-testid="token-stats-refresh"
 		>
-			<RefreshCw size={12} className={refreshing ? 'animate-spin' : undefined} />
+			{refreshing ? <Spinner size={12} icon={RefreshCw} decorative /> : <RefreshCw size={12} />}
 			{refreshing ? 'Refreshing' : 'Refresh'}
 		</button>
 	);

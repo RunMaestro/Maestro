@@ -39,6 +39,7 @@ import {
 	formatLiveDiagnosisForPrompt,
 	type FeedbackLiveDiagnosis,
 } from '../../shared/feedbackLiveState';
+import type { CliJsonOption as JsonOption } from '../types';
 
 /**
  * Filing uploads screenshots, may build and upload a support package, and runs
@@ -48,10 +49,6 @@ import {
 const SUBMIT_TIMEOUT_MS = 180_000;
 /** Search fans out several `gh search` calls in parallel. */
 const GH_TIMEOUT_MS = 60_000;
-
-interface JsonOption {
-	json?: boolean;
-}
 
 interface SubmitOptions extends JsonOption {
 	category: string;

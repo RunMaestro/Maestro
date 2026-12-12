@@ -66,10 +66,7 @@ import {
 	type SimpleResult,
 } from '../services/session-command';
 import { formatSuccess, formatWarning } from '../output/formatter';
-
-interface JsonOption {
-	json?: boolean;
-}
+import type { CliJsonOption as JsonOption } from '../types';
 
 interface RangeOptions extends JsonOption {
 	since?: string;

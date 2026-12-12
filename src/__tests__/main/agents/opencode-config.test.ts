@@ -28,16 +28,6 @@ vi.mock('fs', () => ({
 	},
 }));
 
-// Mock logger
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		debug: vi.fn(),
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 // Mock platformDetection
 vi.mock('../../../shared/platformDetection', () => ({
 	isWindows: vi.fn(() => false),

@@ -36,11 +36,14 @@ import { formatTextTable } from '../output/formatter';
 import { resolveCliPath } from '../utils/parse';
 import {
 	callCuePolicyBackend,
+	failUsage,
 	parseCliJsonOrScalar,
 	parsePolicyScope,
 	parsePolicyTtlMs,
 	reportPolicyErrorAndExit,
 } from '../services/cue-policy-cli';
+import { errorText } from '../../shared/serializeError';
+import { isRecord } from '../../shared/typeGuards';
 
 export interface CuePolicyListOptions {
 	tier?: string;
@@ -113,15 +116,6 @@ export interface CuePolicyAuditOptions {
 	json?: boolean;
 }
 
-function failUsage(message: string, options: { json?: boolean }): never {
-	if (options.json) {
-		console.log(JSON.stringify({ ok: false, code: 'INVALID_USAGE', error: message }, null, 2));
-	} else {
-		console.error(`Error: ${message}`);
-	}
-	process.exit(ExitCode.InvalidUsage);
-}
-
 function parseTierOption(
 	raw: string | undefined,
 	options: { json?: boolean }
@@ -156,14 +150,11 @@ function readProjectSubscription(
 		if (!fs.existsSync(filePath)) continue;
 		try {
 			const parsed = yaml.load(fs.readFileSync(filePath, 'utf8'));
-			if (!parsed || typeof parsed !== 'object') continue;
-			const subs = (parsed as { subscriptions?: unknown }).subscriptions;
+			if (!isRecord(parsed)) continue;
+			const subs = parsed.subscriptions;
 			if (!Array.isArray(subs)) continue;
-			const match = subs.find(
-				(item) =>
-					item && typeof item === 'object' && (item as { name?: unknown }).name === subscriptionName
-			);
-			if (match && typeof match === 'object') {
+			const match = subs.find((item) => isRecord(item) && item.name === subscriptionName);
+			if (isRecord(match)) {
 				return match as CueSubscriptionPolicyInput;
 			}
 		} catch {
@@ -365,7 +356,7 @@ export async function cuePolicyWaive(
 			durationMs = parsePolicyTtlMs(options.ttl);
 		}
 	} catch (error) {
-		failUsage(error instanceof Error ? error.message : String(error), options);
+		failUsage(errorText(error), options);
 	}
 
 	const projectRoot = options.project ? resolveCliPath(options.project) : undefined;
@@ -434,15 +425,12 @@ export async function cuePolicyWaive(
 	} catch (error) {
 		// Enrich policy-blocked errors with rule metadata matching the Section 4.3 CLI contract.
 		const rule = getCuePolicyRule(policyId);
-		const errCode =
-			error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
-				? (error as { code: string }).code
-				: undefined;
+		const errCode = isRecord(error) && typeof error.code === 'string' ? error.code : undefined;
 		if (rule && errCode && options.json) {
 			const expectedConfirmPhrase = rule.requireConfirmPhrase
 				? formatCueConfirmPhrase(rule, targetLabel)
 				: undefined;
-			const message = error instanceof Error ? error.message : String(error);
+			const message = errorText(error);
 			console.log(
 				JSON.stringify(
 					{
@@ -645,7 +633,7 @@ export async function cuePolicyResolve(
 		if (options.scope !== undefined) scope = parsePolicyScope(options.scope);
 		if (options.ttl !== undefined) durationMs = parsePolicyTtlMs(options.ttl);
 	} catch (error) {
-		failUsage(error instanceof Error ? error.message : String(error), options);
+		failUsage(errorText(error), options);
 	}
 	const overrideValue =
 		options.overrideValue !== undefined ? parseCliJsonOrScalar(options.overrideValue) : undefined;

@@ -27,20 +27,9 @@ vi.mock('../../../../main/web-server/handlers/bridgeHandlers', () => ({
 }));
 
 // Lightweight mocks for unrelated modules pulled in transitively by system.ts.
-vi.mock('electron', () => ({
-	ipcMain: { handle: vi.fn(), removeHandler: vi.fn() },
-	dialog: { showOpenDialog: vi.fn(), showSaveDialog: vi.fn() },
-	shell: {
-		openExternal: vi.fn(),
-		openPath: vi.fn(),
-		showItemInFolder: vi.fn(),
-		trashItem: vi.fn(),
-	},
-	BrowserWindow: { getFocusedWindow: vi.fn() },
-	app: { getVersion: vi.fn(), getPath: vi.fn() },
-	clipboard: { writeText: vi.fn(), readText: vi.fn() },
-	nativeImage: { createFromBuffer: vi.fn() },
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 vi.mock('../../../../main/utils/shellDetector', () => ({ detectShells: vi.fn() }));
 vi.mock('../../../../main/utils/cliDetection', () => ({ isCloudflaredInstalled: vi.fn() }));

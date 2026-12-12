@@ -19,6 +19,8 @@
 // plan`. This helper extracts that plan body and, by returning non-null,
 // signals "this assistant message ends the turn".
 
+import { findToolUseBlock } from './reply-text';
+
 const EXIT_PLAN_MODE_TOOL = 'ExitPlanMode';
 
 /**
@@ -33,22 +35,11 @@ const EXIT_PLAN_MODE_TOOL = 'ExitPlanMode';
  * A non-null return means the turn is terminal and should be finalized.
  */
 export function extractExitPlanText(message: unknown): string | null {
-	if (!message || typeof message !== 'object') return null;
-	const content = (message as { content?: unknown }).content;
-	if (!Array.isArray(content)) return null;
-	for (const block of content) {
-		if (
-			!block ||
-			typeof block !== 'object' ||
-			(block as { type?: unknown }).type !== 'tool_use' ||
-			(block as { name?: unknown }).name !== EXIT_PLAN_MODE_TOOL
-		) {
-			continue;
-		}
-		const input = (block as { input?: unknown }).input;
-		const plan =
-			input && typeof input === 'object' ? (input as { plan?: unknown }).plan : undefined;
-		return typeof plan === 'string' ? plan : '';
-	}
-	return null;
+	const block = findToolUseBlock(message, EXIT_PLAN_MODE_TOOL);
+	if (!block) return null;
+	const plan =
+		block.input && typeof block.input === 'object'
+			? (block.input as { plan?: unknown }).plan
+			: undefined;
+	return typeof plan === 'string' ? plan : '';
 }

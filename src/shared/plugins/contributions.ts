@@ -16,6 +16,7 @@ import type { PluginManifest } from './plugin-manifest';
 import type { PluginCapability } from './permissions';
 import { serializedJsonByteLength } from '../jsonUtils';
 import { isStrictCssColor } from '../cssColor';
+import { isRecord as isPlainObject } from '../typeGuards';
 
 /**
  * Maximum UTF-8 size of one host view's serialized BlockView data. This pure
@@ -484,10 +485,6 @@ export interface AggregatedContributions {
 
 /** Local-id shape for a contribution: kebab/dotted, starts with a letter. */
 const LOCAL_ID_PATTERN = /^[a-z][a-z0-9]*([._-][a-z0-9]+)*$/;
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function isNonEmptyString(value: unknown): value is string {
 	return typeof value === 'string' && value.trim() !== '';

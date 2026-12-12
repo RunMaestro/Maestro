@@ -4,6 +4,7 @@ import * as fs from 'fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerMemoryHandlers } from '../../../../main/ipc/handlers/memory';
 import { logger } from '../../../../main/utils/logger';
 import { execGitReadOnly } from '../../../../main/utils/remote-git';
@@ -11,7 +12,9 @@ import { runProviderProbe } from '../../../../main/agents/grok-probe';
 import { resolveClaudeMemoryPath } from '../../../../shared/maestro-lib/translation/memory';
 import { createMockSession } from '../../../helpers/mockSession';
 
-vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() } }));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 vi.mock('fs/promises', async (importOriginal) => ({
 	...(await importOriginal<typeof import('fs/promises')>()),
 }));
@@ -47,16 +50,16 @@ describe('memory IPC selected provider scope', () => {
 	let root: string;
 	let project: string;
 	let sessions: ReturnType<typeof createMockSession>[];
-	let handlers: Map<string, (...args: never[]) => unknown>;
+	const ipc = createIpcMainHarness(ipcMain);
 	const call = (operation: string, args: string[], id: string, cwd = project) =>
-		handlers.get(`memory:${operation}`)!(
-			{} as never,
+		ipc.invoke(
+			`memory:${operation}`,
 			{
 				projectPath: cwd,
 				toolType: sessions.find((session) => session.id === id)?.toolType ?? id,
 				agentId: id,
-			} as never,
-			...(args as never[])
+			},
+			...args
 		) as Promise<Record<string, unknown>>;
 
 	beforeEach(async () => {
@@ -76,10 +79,7 @@ describe('memory IPC selected provider scope', () => {
 		sessionsStore.get.mockImplementation(() => sessions);
 		agentConfigsStore.get.mockImplementation(() => ({}));
 		settingsStore.get.mockImplementation((_key: string, fallback?: unknown) => fallback);
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler as never);
-		});
+		ipc.clear();
 		registerMemoryHandlers();
 	});
 

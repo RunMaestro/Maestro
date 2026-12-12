@@ -42,6 +42,9 @@ vi.mock('electron', () => ({
 }));
 
 vi.mock('../../../../main/utils/ipcHandler', () => ({
+	createHandlerOpts:
+		(context: string, defaultLogSuccess = true) =>
+		(operation: string, logSuccess = defaultLogSuccess) => ({ context, operation, logSuccess }),
 	withIpcErrorLogging:
 		(_opts: unknown, handler: (...args: unknown[]) => unknown) =>
 		(_event: unknown, ...args: unknown[]) =>

@@ -32,6 +32,7 @@
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { isRecord } from '../../typeGuards';
 
 import { assertSerializedJsonIsSafe } from '../../jsonUtils';
 import { createKeyedWriteQueue } from '../../keyedWriteQueue';
@@ -89,10 +90,6 @@ export class StoreWriteError extends Error {
 		);
 		this.name = 'StoreWriteError';
 	}
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /**

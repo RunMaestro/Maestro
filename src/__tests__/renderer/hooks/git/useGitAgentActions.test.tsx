@@ -17,6 +17,7 @@ import {
 	type GitRunStatus,
 } from '../../../../renderer/stores/gitCommandRunStore';
 import type { Session } from '../../../../renderer/types';
+import { createMockSession } from '../../../helpers/mockSession';
 
 const DEFAULT_BRANCH_INFO = { branch: 'feature/login', remote: '', ahead: 4, behind: 1 };
 const mockGetBranchInfo = vi.fn(() => DEFAULT_BRANCH_INFO);
@@ -58,20 +59,14 @@ vi.mock('../../../../renderer/stores/modalStore', () => ({
 	),
 }));
 
-function makeSession(overrides: Partial<Session> = {}): Session {
-	return {
-		id: 'session-1',
+const makeSession = (overrides: Partial<Session> = {}): Session =>
+	createMockSession({
 		name: 'Test Agent',
 		cwd: '/test/repo',
 		fullPath: '/test/repo',
-		toolType: 'claude-code',
-		inputMode: 'ai',
-		aiTabs: [],
-		terminalTabs: [],
 		isGitRepo: true,
 		...overrides,
-	} as Session;
-}
+	});
 
 describe('resolveGitCwd', () => {
 	it('uses cwd for an AI-mode agent', () => {

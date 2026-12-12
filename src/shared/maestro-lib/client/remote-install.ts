@@ -45,6 +45,7 @@ import {
 	RemoteDiscoveryError,
 	buildRemoteScriptArgs,
 	discoverRemoteHost,
+	remoteLabel,
 	remoteVersionSkew,
 	startRemoteHost,
 	type RemoteHostDiscovery,
@@ -484,10 +485,6 @@ export interface InstallRemoteCliOptions extends RemoteInstallScriptOptions {
 	/** The `ssh` binary. Default `resolveSshPath()`. */
 	sshPath?: string;
 	exec?: RemoteBinaryExec;
-}
-
-function remoteLabel(remote: SshRemoteConfig): string {
-	return remote.name || remote.host;
 }
 
 /**

@@ -1,3 +1,4 @@
+import { isFiniteNumber, isNonEmptyString, isRecord as isPlainObject } from '../typeGuards';
 import {
 	AGENT_RUN_CHECK_STATUSES,
 	AGENT_RUN_MERGE_STATUSES,
@@ -23,18 +24,6 @@ const AGENT_RUN_CHECK_STATUS_SET: ReadonlySet<string> = new Set(AGENT_RUN_CHECK_
 const AGENT_RUN_REVIEW_SEVERITY_SET: ReadonlySet<string> = new Set(AGENT_RUN_REVIEW_SEVERITIES);
 const AGENT_RUN_REVIEW_STATUS_SET: ReadonlySet<string> = new Set(AGENT_RUN_REVIEW_STATUSES);
 const AGENT_RUN_MERGE_STATUS_SET: ReadonlySet<string> = new Set(AGENT_RUN_MERGE_STATUSES);
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isFiniteNumber(value: unknown): value is number {
-	return typeof value === 'number' && Number.isFinite(value);
-}
-
-function isNonEmptyString(value: unknown): value is string {
-	return typeof value === 'string' && value.length > 0;
-}
 
 function readOptionalString(raw: Record<string, unknown>, key: string): string | undefined {
 	const value = raw[key];

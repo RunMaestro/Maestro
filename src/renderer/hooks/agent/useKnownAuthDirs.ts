@@ -1,9 +1,5 @@
-import { useEffect, useState } from 'react';
 import { EMPTY_KNOWN_AUTH_DIRS, type KnownAuthDirs } from '../../../shared/authPaths';
-
-function isStringArray(value: unknown): value is string[] {
-	return Array.isArray(value) && value.every((dir) => typeof dir === 'string');
-}
+import { isStringArray, useOptionalIpcResource } from './useOptionalIpcResource';
 
 /**
  * The bridge payload as a complete `KnownAuthDirs`, or `null` when it is
@@ -20,31 +16,10 @@ function toKnownAuthDirs(value: unknown): KnownAuthDirs | null {
 }
 
 export function useKnownAuthDirs(enabled = true): KnownAuthDirs {
-	const [knownAuthDirs, setKnownAuthDirs] = useState<KnownAuthDirs>(EMPTY_KNOWN_AUTH_DIRS);
-
-	useEffect(() => {
-		if (!enabled) {
-			setKnownAuthDirs(EMPTY_KNOWN_AUTH_DIRS);
-			return;
-		}
-		const getKnownAuthDirs = window.maestro?.agents?.getKnownAuthDirs;
-		if (!getKnownAuthDirs) return;
-
-		let cancelled = false;
-		void getKnownAuthDirs()
-			.then((dirs) => {
-				const known = toKnownAuthDirs(dirs);
-				if (!cancelled && known) {
-					setKnownAuthDirs(known);
-				}
-			})
-			.catch(() => {
-				// Account suggestions are optional; manual path entry remains available.
-			});
-		return () => {
-			cancelled = true;
-		};
-	}, [enabled]);
-
-	return knownAuthDirs;
+	return useOptionalIpcResource(
+		enabled,
+		EMPTY_KNOWN_AUTH_DIRS,
+		() => window.maestro?.agents?.getKnownAuthDirs,
+		toKnownAuthDirs
+	);
 }

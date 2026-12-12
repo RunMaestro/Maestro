@@ -141,12 +141,12 @@ import {
 	normalizeAutoUpdateMaxWaitHours,
 } from '../../shared/autoUpdatePolicy';
 
+import { getPrompt, hasPrompt, setPrompt } from '../services/promptCache';
+
 // ============================================================================
 // Prompt cache (loaded via IPC at startup)
 // ============================================================================
 
-let cachedCommitCommandPrompt: string = '';
-let settingsStorePromptsLoaded = false;
 let legacyCommitMigrationChecked = false;
 
 type CommitPromptResult = {
@@ -160,13 +160,13 @@ export async function loadSettingsStorePrompts(
 	force = false,
 	prefetchedResult?: CommitPromptResult
 ): Promise<void> {
-	if (settingsStorePromptsLoaded && !force && !prefetchedResult) return;
+	if (hasPrompt('commit-command') && !force && !prefetchedResult) return;
 
 	const result = prefetchedResult ?? (await window.maestro.prompts.get('commit-command'));
 	if (!result.success) {
 		throw new Error(`Failed to load commit-command prompt: ${result.error}`);
 	}
-	cachedCommitCommandPrompt = result.content!;
+	let commitPrompt = result.content!;
 
 	// Migrate legacy AI Commands override before finalizing the prompt value.
 	// Only check legacy migration once saved settings are loaded into the store
@@ -176,20 +176,20 @@ export async function loadSettingsStorePrompts(
 	const canMigrateLegacy = !force && !legacyCommitMigrationChecked && !result.isModified;
 	const currentCommands = useSettingsStore.getState().customAICommands;
 	const commitCmd = currentCommands.find((c) => c.id === 'commit');
-	if (commitCmd && commitCmd.prompt !== cachedCommitCommandPrompt) {
+	if (commitCmd && commitCmd.prompt !== commitPrompt) {
 		if (commitCmd.prompt && canMigrateLegacy) {
 			// User has a non-empty custom prompt from AI Commands (old way) and no
 			// newer commit-command customization exists yet - migrate it.
 			const saveResult = await window.maestro.prompts.save('commit-command', commitCmd.prompt);
 			if (saveResult.success) {
-				cachedCommitCommandPrompt = commitCmd.prompt;
+				commitPrompt = commitCmd.prompt;
 			}
 		} else if (!commitCmd.prompt || force || result.isModified) {
 			// First load (empty), explicit prompt customization, or Settings refresh/reset -
 			// sync store (and persist on explicit Settings reset/refresh so a legacy
 			// customAICommands /commit entry cannot re-migrate over a reset on restart).
 			const updatedCommands = currentCommands.map((c) =>
-				c.id === 'commit' ? { ...c, prompt: cachedCommitCommandPrompt } : c
+				c.id === 'commit' ? { ...c, prompt: commitPrompt } : c
 			);
 			useSettingsStore.setState({ customAICommands: updatedCommands });
 			if (force) {
@@ -201,21 +201,22 @@ export async function loadSettingsStorePrompts(
 		legacyCommitMigrationChecked = true;
 	}
 
+	setPrompt('commit-command', commitPrompt);
+
 	// Finalize after migration so DEFAULT_AI_COMMANDS reflects the final prompt value
 	DEFAULT_AI_COMMANDS = [
 		{
 			id: 'commit',
 			command: '/commit',
 			description: 'Commit outstanding changes and push up',
-			prompt: cachedCommitCommandPrompt,
+			prompt: commitPrompt,
 			isBuiltIn: true,
 		},
 	];
-	settingsStorePromptsLoaded = true;
 }
 
 function getCommitCommandPrompt(): string {
-	return cachedCommitCommandPrompt;
+	return getPrompt('commit-command');
 }
 
 // ============================================================================
@@ -3142,206 +3143,4 @@ async function backfillCueTimeIfNeeded(alreadyApplied: boolean): Promise<void> {
 		// available. Leave the flag unset so a later launch can retry.
 		logger.warn('[Settings] Cue time backfill skipped', undefined, error);
 	}
-}
-
-// ============================================================================
-// Non-React Access
-// ============================================================================
-
-export function getSettingsState(): SettingsStoreState {
-	return useSettingsStore.getState();
-}
-
-export function getSettingsActions() {
-	const state = useSettingsStore.getState();
-	return {
-		setConductorProfile: state.setConductorProfile,
-		setGlobalShowHotkey: state.setGlobalShowHotkey,
-		setDefaultShell: state.setDefaultShell,
-		setCustomShellPath: state.setCustomShellPath,
-		setShellArgs: state.setShellArgs,
-		setShellEnvVars: state.setShellEnvVars,
-		setShellEnvVarsDisabled: state.setShellEnvVarsDisabled,
-		setGhPath: state.setGhPath,
-		setFontFamily: state.setFontFamily,
-		setTerminalFontFamily: state.setTerminalFontFamily,
-		setChatFontFamily: state.setChatFontFamily,
-		setFilePreviewFontFamily: state.setFilePreviewFontFamily,
-		setFileEditorFontFamily: state.setFileEditorFontFamily,
-		setSurfaceFontFamily: state.setSurfaceFontFamily,
-		setSurfaceFontSize: state.setSurfaceFontSize,
-		setFontZoom: state.setFontZoom,
-		setHeadingFontFamily: state.setHeadingFontFamily,
-		setHeadingFontSize: state.setHeadingFontSize,
-		resetHeadingTypography: state.resetHeadingTypography,
-		resetTypography: state.resetTypography,
-		setTypographyPromptSeen: state.setTypographyPromptSeen,
-		setThemePromptSeen: state.setThemePromptSeen,
-		setUpdatesPromptSeen: state.setUpdatesPromptSeen,
-		setAgentPowersPromptSeen: state.setAgentPowersPromptSeen,
-		applyTypographyPreset: state.applyTypographyPreset,
-		setFontSize: state.setFontSize,
-		setMediaPlaybackRate: state.setMediaPlaybackRate,
-		setActiveThemeId: state.setActiveThemeId,
-		setCustomThemeColors: state.setCustomThemeColors,
-		setCustomThemeBaseId: state.setCustomThemeBaseId,
-		setEnterToSendAI: state.setEnterToSendAI,
-		setDefaultSaveToHistory: state.setDefaultSaveToHistory,
-		setSynopsisDebounceSeconds: state.setSynopsisDebounceSeconds,
-		setDefaultShowThinking: state.setDefaultShowThinking,
-		setShowToolCalls: state.setShowToolCalls,
-		setLeftSidebarWidth: state.setLeftSidebarWidth,
-		setRightPanelWidth: state.setRightPanelWidth,
-		setModalSize: state.setModalSize,
-		resetModalSize: state.resetModalSize,
-		resetModalSizes: state.resetModalSizes,
-		setConcertoStageFloating: state.setConcertoStageFloating,
-		setConcertoStagePosition: state.setConcertoStagePosition,
-		setTextareaHeight: state.setTextareaHeight,
-		setMarkdownEditMode: state.setMarkdownEditMode,
-		setChatRawTextMode: state.setChatRawTextMode,
-		setGroupChatAutoScroll: state.setGroupChatAutoScroll,
-		setBionifyReadingMode: state.setBionifyReadingMode,
-		setBionifyIntensity: state.setBionifyIntensity,
-		setBionifyAlgorithm: state.setBionifyAlgorithm,
-		setShowHiddenFiles: state.setShowHiddenFiles,
-		setFileExplorerIconTheme: state.setFileExplorerIconTheme,
-		setToastWidth: state.setToastWidth,
-		setToastPosition: state.setToastPosition,
-		setTerminalWidth: state.setTerminalWidth,
-		setLogLevel: state.setLogLevel,
-		setMaxLogBuffer: state.setMaxLogBuffer,
-		setMaxOutputLines: state.setMaxOutputLines,
-		setOsNotificationsEnabled: state.setOsNotificationsEnabled,
-		setAudioFeedbackEnabled: state.setAudioFeedbackEnabled,
-		setAudioFeedbackCommand: state.setAudioFeedbackCommand,
-		setToastDuration: state.setToastDuration,
-		setToastsEnabled: state.setToastsEnabled,
-		setCheckForUpdatesOnStartup: state.setCheckForUpdatesOnStartup,
-		setAutoResumeOnLimit: state.setAutoResumeOnLimit,
-		setAutoResumeCheckIntervalHours: state.setAutoResumeCheckIntervalHours,
-		setAutoResumeGiveUpDays: state.setAutoResumeGiveUpDays,
-		setAutoInstallUpdates: state.setAutoInstallUpdates,
-		setAutoInstallUpdatesMaxWaitHours: state.setAutoInstallUpdatesMaxWaitHours,
-		setEnableBetaUpdates: state.setEnableBetaUpdates,
-		setHarnessRuleUpdates: state.setHarnessRuleUpdates,
-		setCrashReportingEnabled: state.setCrashReportingEnabled,
-		setLogViewerSelectedLevels: state.setLogViewerSelectedLevels,
-		setShortcuts: state.setShortcuts,
-		setTabShortcuts: state.setTabShortcuts,
-		setCustomAICommands: state.setCustomAICommands,
-		setTotalActiveTimeMs: state.setTotalActiveTimeMs,
-		addTotalActiveTimeMs: state.addTotalActiveTimeMs,
-		unlockDelegationMilestone: state.unlockDelegationMilestone,
-		setAutoRunStats: state.setAutoRunStats,
-		recordAutoRunComplete: state.recordAutoRunComplete,
-		updateAutoRunProgress: state.updateAutoRunProgress,
-		acknowledgeBadge: state.acknowledgeBadge,
-		getUnacknowledgedBadgeLevel: state.getUnacknowledgedBadgeLevel,
-		setUsageStats: state.setUsageStats,
-		updateUsageStats: state.updateUsageStats,
-		setUngroupedCollapsed: state.setUngroupedCollapsed,
-		setShowHiddenGroups: state.setShowHiddenGroups,
-		setGroupChatsExpanded: state.setGroupChatsExpanded,
-		setGroupChatSortAlphabetical: state.setGroupChatSortAlphabetical,
-		setStarredSessionsCollapsed: state.setStarredSessionsCollapsed,
-		setTourCompleted: state.setTourCompleted,
-		setFirstAutoRunCompleted: state.setFirstAutoRunCompleted,
-		setOnboardingStats: state.setOnboardingStats,
-		recordWizardStart: state.recordWizardStart,
-		recordWizardComplete: state.recordWizardComplete,
-		recordWizardAbandon: state.recordWizardAbandon,
-		recordWizardResume: state.recordWizardResume,
-		recordTourStart: state.recordTourStart,
-		recordTourComplete: state.recordTourComplete,
-		recordTourSkip: state.recordTourSkip,
-		getOnboardingAnalytics: state.getOnboardingAnalytics,
-		setLeaderboardRegistration: state.setLeaderboardRegistration,
-		setPersistentWebLink: state.setPersistentWebLink,
-		setWebInterfaceAutoStart: state.setWebInterfaceAutoStart,
-		setWebInterfaceUseCustomPort: state.setWebInterfaceUseCustomPort,
-		setWebInterfaceCustomPort: state.setWebInterfaceCustomPort,
-		setContextManagementSettings: state.setContextManagementSettings,
-		updateContextManagementSettings: state.updateContextManagementSettings,
-		setKeyboardMasteryStats: state.setKeyboardMasteryStats,
-		recordShortcutUsage: state.recordShortcutUsage,
-		acknowledgeKeyboardMasteryLevel: state.acknowledgeKeyboardMasteryLevel,
-		getUnacknowledgedKeyboardMasteryLevel: state.getUnacknowledgedKeyboardMasteryLevel,
-		setColorBlindMode: state.setColorBlindMode,
-		setThemeGloss: state.setThemeGloss,
-		setDocumentGraphShowExternalLinks: state.setDocumentGraphShowExternalLinks,
-		setDocumentGraphConfirmClose: state.setDocumentGraphConfirmClose,
-		setDocumentGraphMaxNodes: state.setDocumentGraphMaxNodes,
-		setDocumentGraphPreviewCharLimit: state.setDocumentGraphPreviewCharLimit,
-		setDocumentGraphLayoutType: state.setDocumentGraphLayoutType,
-		setStatsCollectionEnabled: state.setStatsCollectionEnabled,
-		setDefaultStatsTimeRange: state.setDefaultStatsTimeRange,
-		setPreventSleepEnabled: state.setPreventSleepEnabled,
-		setPreventDisplaySleepEnabled: state.setPreventDisplaySleepEnabled,
-		setDisableGpuAcceleration: state.setDisableGpuAcceleration,
-		setDisableConfetti: state.setDisableConfetti,
-		setLocalIgnorePatterns: state.setLocalIgnorePatterns,
-		setLocalHonorGitignore: state.setLocalHonorGitignore,
-		setSshRemoteIgnorePatterns: state.setSshRemoteIgnorePatterns,
-		setSshRemoteHonorGitignore: state.setSshRemoteHonorGitignore,
-		setAutomaticTabNamingEnabled: state.setAutomaticTabNamingEnabled,
-		setShortenLongTabNames: state.setShortenLongTabNames,
-		setNewTabPlacement: state.setNewTabPlacement,
-		setNewBrowserTabPlacement: state.setNewBrowserTabPlacement,
-		setNewTerminalPlacement: state.setNewTerminalPlacement,
-		setOpenedFilePlacement: state.setOpenedFilePlacement,
-		setFileTabAutoRefreshEnabled: state.setFileTabAutoRefreshEnabled,
-		setSuppressWindowsWarning: state.setSuppressWindowsWarning,
-		setUtilityAgentId: state.setUtilityAgentId,
-		setPrimaryAgentId: state.setPrimaryAgentId,
-		setUtilityModelId: state.setUtilityModelId,
-		setEncoreFeatures: state.setEncoreFeatures,
-		setDirectorNotesSettings: state.setDirectorNotesSettings,
-		setQuickChatSettings: state.setQuickChatSettings,
-		setThroughputGaugeSettings: state.setThroughputGaugeSettings,
-		setOmpWorkbenchSettings: state.setOmpWorkbenchSettings,
-		setWakatimeApiKey: state.setWakatimeApiKey,
-		setWakatimeEnabled: state.setWakatimeEnabled,
-		setWakatimeDetailedTracking: state.setWakatimeDetailedTracking,
-		setUseNativeTitleBar: state.setUseNativeTitleBar,
-		setAutoHideMenuBar: state.setAutoHideMenuBar,
-		setShowAgentName: state.setShowAgentName,
-		setShowSessionIdPill: state.setShowSessionIdPill,
-		setShowSessionCostPill: state.setShowSessionCostPill,
-		setShowProviderModePill: state.setShowProviderModePill,
-		setShowWorktreePill: state.setShowWorktreePill,
-		setShowWorktreeBranchName: state.setShowWorktreeBranchName,
-		setShowLeftPanelGroupMemberCount: state.setShowLeftPanelGroupMemberCount,
-		setShowLeftPanelCollapsedInitials: state.setShowLeftPanelCollapsedInitials,
-		showStarredSessionsSection: state.showStarredSessionsSection,
-		setShowStarredSessionsSection: state.setShowStarredSessionsSection,
-		setLeftPanelCollapsedPillsPerRow: state.setLeftPanelCollapsedPillsPerRow,
-		setShowLeftPanelLocationPills: state.setShowLeftPanelLocationPills,
-		setShowLeftPanelGitIndicator: state.setShowLeftPanelGitIndicator,
-		setShowLeftPanelCueIndicator: state.setShowLeftPanelCueIndicator,
-		setShowLeftPanelStartupCommandIndicator: state.setShowLeftPanelStartupCommandIndicator,
-		setShowAgentTaskListBar: state.setShowAgentTaskListBar,
-		setAutoExpandAgentTaskListBar: state.setAutoExpandAgentTaskListBar,
-		setFileEditWordWrap: state.setFileEditWordWrap,
-		setFileEditShowLineNumbers: state.setFileEditShowLineNumbers,
-		setFileEditVimMode: state.setFileEditVimMode,
-		setFilePreviewToolbarButtonVisibility: state.setFilePreviewToolbarButtonVisibility,
-		setModeratorStandingInstructions: state.setModeratorStandingInstructions,
-		setSpellCheck: state.setSpellCheck,
-		setUserJourneyEnabled: state.setUserJourneyEnabled,
-		setPianolaAutoWatchNewAgents: state.setPianolaAutoWatchNewAgents,
-		setPianolaAutoFixEnabled: state.setPianolaAutoFixEnabled,
-		setAutoRunDisabled: state.setAutoRunDisabled,
-		setDotfilesToggleHidden: state.setDotfilesToggleHidden,
-		setAutoRunInactivityTimeoutMin: state.setAutoRunInactivityTimeoutMin,
-		setAutoRunMaxTaskDurationMin: state.setAutoRunMaxTaskDurationMin,
-		setLastSelectedPromptId: state.setLastSelectedPromptId,
-		setAnnotatorPenColor: state.setAnnotatorPenColor,
-		setAnnotatorPenSize: state.setAnnotatorPenSize,
-		setAnnotatorThinning: state.setAnnotatorThinning,
-		setAnnotatorSmoothing: state.setAnnotatorSmoothing,
-		setAnnotatorStreamline: state.setAnnotatorStreamline,
-		setAnnotatorTaperStart: state.setAnnotatorTaperStart,
-		setAnnotatorTaperEnd: state.setAnnotatorTaperEnd,
-	};
 }

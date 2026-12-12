@@ -20,6 +20,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { sleepSync } from '../../shared/crossProcessLock';
 import { getConfigDirectory } from './storage';
 
 const LOCK_DIR_NAME = 'maestro-agent-store.lock';
@@ -27,12 +28,6 @@ const DEFAULT_TIMEOUT_MS = 5000;
 const RETRY_INTERVAL_MS = 15;
 /** A lock older than this is treated as abandoned by a crashed holder. */
 const STALE_LOCK_MS = 30_000;
-
-/** Synchronous sleep, the only portable one in Node (no busy CPU spin). */
-function sleepSync(ms: number): void {
-	if (ms <= 0) return;
-	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
 
 function ensureConfigDirectory(): void {
 	const dir = getConfigDirectory();

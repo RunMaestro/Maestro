@@ -13,19 +13,15 @@ import { withMaestroClient } from '../services/maestro-client';
 import { diskFallbackPeer, exitIfMaestroNotRunning } from '../services/session-command';
 import { applyDataDirOption, requireDataDirOrExit } from '../services/data-dir-option';
 import { readLiveSessions } from '../services/storage';
-import { formatCueTurnSettings, type CueTurnSettings } from '../../shared/cue/turn-settings';
+import { formatCueTurnSettings } from '../../shared/cue/turn-settings';
 import { createCueQueryService } from '../../main/cue/cue-query-service';
 import { loadCueConfigDetailed } from '../../main/cue/cue-yaml-loader';
 import { toCueSubscriptionInfos } from '../../main/cue/cue-subscription-entries';
 import type { CueSubscriptionInfo } from '../../main/web-server/types';
-import {
-	describeFailureStreak,
-	type CueFailureStreak,
-	type CueSubscriptionHealth,
-} from '../../shared/cue/failure-streak';
+import { describeFailureStreak, type CueSubscriptionHealth } from '../../shared/cue/failure-streak';
+import type { CliJsonOption } from '../types';
 
-interface CueListOptions {
-	json?: boolean;
+interface CueListOptions extends CliJsonOption {
 	/** Explicit data directory; decides which host (or desktop) is asked and whose cue.yaml is read. */
 	dataDir?: string;
 }
@@ -58,32 +54,8 @@ export function readCueSubscriptionsFromDisk(sessionId?: string): CueSubscriptio
 	return toCueSubscriptionInfos(query.getGraphData(), sessionId);
 }
 
-interface CueSubscription {
-	id: string;
-	name: string;
-	eventType: string;
-	pattern?: string;
-	schedule?: string;
-	sessionId: string;
-	sessionName: string;
-	enabled: boolean;
-	lastTriggered?: number;
-	triggerCount: number;
-	tier?: CueTurnSettings['tier'];
-	model?: string;
-	effort?: CueTurnSettings['effort'];
-	/** Absent from hosts that predate failure tracking; read as `ok`. */
-	health?: CueSubscriptionHealth;
-	failureStreak?: Pick<
-		CueFailureStreak,
-		| 'consecutiveFailures'
-		| 'firstFailedAt'
-		| 'lastFailedAt'
-		| 'lastStatus'
-		| 'lastError'
-		| 'alertThreshold'
-	>;
-}
+/** Absent `health` from hosts that predate failure tracking is read as `ok`. */
+type CueSubscription = Omit<CueSubscriptionInfo, 'health'> & { health?: CueSubscriptionHealth };
 
 export async function cueList(options: CueListOptions): Promise<void> {
 	// First, so the discovery file, the agent list and every cue.yaml come from the one directory.

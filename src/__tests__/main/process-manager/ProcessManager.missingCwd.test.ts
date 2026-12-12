@@ -7,9 +7,9 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { EventEmitter } from 'events';
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 import type { ChildProcess } from 'child_process';
+import { FakeChildProcess, makeFakePty } from '../../helpers/mockChildProcess';
 
 import { unusableCwdReason } from '../../../main/process-manager/utils/spawnCwd';
 
@@ -52,34 +52,6 @@ vi.mock('../../../main/coworking/coworking-socket-path', () => ({
 
 import { ProcessManager } from '../../../main/process-manager';
 import type { AgentError } from '../../../shared/types';
-
-class FakeReadable extends EventEmitter {
-	setEncoding = vi.fn();
-}
-
-class FakeWritable extends EventEmitter {
-	write = vi.fn();
-	end = vi.fn();
-}
-
-class FakeChildProcess extends EventEmitter {
-	pid = 24680;
-	stdout = new FakeReadable();
-	stderr = new FakeReadable();
-	stdin = new FakeWritable();
-	kill = vi.fn(() => true);
-}
-
-function makeFakePty() {
-	return {
-		pid: 13579,
-		onData: vi.fn(),
-		onExit: vi.fn(),
-		write: vi.fn(),
-		resize: vi.fn(),
-		kill: vi.fn(),
-	};
-}
 
 /** A path under the temp dir that is guaranteed not to exist. */
 const missingDir = path.join(os.tmpdir(), `maestro-missing-cwd-${process.pid}-${Date.now()}`);

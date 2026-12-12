@@ -3,7 +3,9 @@
 import { withMaestroClient } from '../services/maestro-client';
 import { resolveAgentId } from '../services/storage';
 import { formatError, formatSuccess } from '../output/formatter';
-import { exitIfMaestroNotRunning } from '../services/session-command';
+import { exitIfMaestroNotRunning, failCommand } from '../services/session-command';
+import { errorText } from '../../shared/serializeError';
+import { pluralize } from '../../shared/stringUtils';
 import {
 	PeerResolveError,
 	hostCallError,
@@ -37,7 +39,7 @@ export function removeBusyRefusal(agent: RunningTurnProbe, label: string): strin
 /** What a remove takes away and what it keeps, said on success. */
 export function removedSummary(agent: { aiTabs?: readonly unknown[] } | undefined): string {
 	const count = Array.isArray(agent?.aiTabs) ? agent.aiTabs.length : undefined;
-	const tabs = count === undefined ? 'its tabs' : `its ${count} tab${count === 1 ? '' : 's'}`;
+	const tabs = count === undefined ? 'its tabs' : `its ${pluralize(count, 'tab')}`;
 	return `${tabs}, closed tabs and playbooks are gone and its processes stopped; its History, provider sessions and working directory are kept`;
 }
 
@@ -51,13 +53,7 @@ export async function removeAgent(agentId: string, options: RemoveAgentOptions):
 	try {
 		sessionId = resolveAgentId(agentId);
 	} catch (error) {
-		const msg = error instanceof Error ? error.message : String(error);
-		if (options.json) {
-			console.log(JSON.stringify({ success: false, error: msg }));
-		} else {
-			console.error(formatError(msg));
-		}
-		return process.exit(1);
+		return failCommand(errorText(error), options.json);
 	}
 
 	try {
@@ -95,23 +91,11 @@ export async function removeAgent(agentId: string, options: RemoveAgentOptions):
 				console.log(formatSuccess(`Removed agent ${sessionId}: ${removed}`));
 			}
 		} else {
-			const msg = result.error || 'Failed to remove agent';
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: msg }));
-			} else {
-				console.error(formatError(msg));
-			}
-			process.exit(1);
+			return failCommand(result.error || 'Failed to remove agent', options.json);
 		}
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: options.json });
-		const msg = error instanceof Error ? error.message : String(error);
-		if (options.json) {
-			console.log(JSON.stringify({ success: false, error: msg }));
-		} else {
-			console.error(formatError(msg));
-		}
-		process.exit(1);
+		return failCommand(errorText(error), options.json);
 	}
 }
 
@@ -139,7 +123,7 @@ async function removePeerAgent(target: PeerTarget, options: RemoveAgentOptions):
 			);
 		}
 	} catch (error) {
-		const msg = error instanceof Error ? error.message : String(error);
+		const msg = errorText(error);
 		const peerError = error instanceof PeerResolveError ? error : undefined;
 		if (options.json) {
 			console.log(

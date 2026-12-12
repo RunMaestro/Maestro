@@ -1,7 +1,7 @@
 import { ipcMain, BrowserWindow, App } from 'electron';
 import chokidar, { FSWatcher } from 'chokidar';
 import { logger } from '../../utils/logger';
-import { createHandler, CreateHandlerOptions } from '../../utils/ipcHandler';
+import { createHandler, createHandlerOpts } from '../../utils/ipcHandler';
 import { createSafeSend } from '../../utils/safe-send';
 import { WINDOWS_LOCKED_SYSTEM_FILES, ignoreDotfilesUnder } from '../../utils/watcher-ignore';
 import { WatcherLeases } from '../../utils/watcher-leases';
@@ -9,11 +9,7 @@ import { WatcherLeases } from '../../utils/watcher-leases';
 const LOG_CONTEXT = '[DocumentGraph]';
 
 // Helper to create handler options with consistent context
-const handlerOpts = (operation: string, logSuccess = true): CreateHandlerOptions => ({
-	context: LOG_CONTEXT,
-	operation,
-	logSuccess,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 // State managed by this module
 const documentGraphWatchers = new Map<string, FSWatcher>();
