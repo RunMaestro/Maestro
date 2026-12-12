@@ -554,10 +554,21 @@ jobs:
       # The x64 package runs under Rosetta 2 on this arm64 runner. Install Rosetta
       # only when the image lacks it. Rosetta's first launch takes about 115 s to
       # open the window, so the default 120 s ready timeout is too short here.
+      # Each smoke run must start like a fresh install. The arm64 run above
+      # leaves the app's safeStorage key ("Maestro Safe Storage") in the login
+      # keychain, trusted only for the arm64 binary: an unsigned branch build is
+      # identified by its cdhash, which differs per arch. The x64 app reads that
+      # item at startup, macOS raises an access prompt no one can answer here,
+      # and the main thread blocks until the ready timeout. Release builds pass
+      # either way (both arches share one Developer ID requirement). The runner
+      # is ephemeral; this delete must never run on a machine with a real install.
       - name: Smoke test packaged app (macOS x64)
         if: matrix.platform == 'mac'
         timeout-minutes: 10
         run: |
+          if security delete-generic-password -s "Maestro Safe Storage" >/dev/null 2>&1; then
+            echo "Removed the arm64 run's Maestro Safe Storage keychain item."
+          fi
           if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
             sudo softwareupdate --install-rosetta --agree-to-license
           fi
