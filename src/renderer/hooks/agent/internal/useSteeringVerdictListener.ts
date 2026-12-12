@@ -18,16 +18,28 @@ import {
 	settlePendingSteersOnExit,
 } from '../../../services/chatSteering';
 import { useSessionStore } from '../../../stores/sessionStore';
-import { useOwnedProcessEvent, useOwnedSessionGate } from './useOwnedSessionGate';
+import { useOwnedSessionGate } from './useOwnedSessionGate';
 
 export function useSteeringVerdictListener(): void {
 	const ownedGate = useOwnedSessionGate();
-	useOwnedProcessEvent('onSteeringVerdict', (processKey, verdict) => {
-		applySteeringVerdict(processKey, verdict);
-	});
-	useOwnedProcessEvent('onExit', (processKey) => {
-		settlePendingSteersOnExit(processKey);
-	});
+	useEffect(() => {
+		const process = window.maestro?.process;
+		if (!process?.onSteeringVerdict) return;
+
+		const unsubscribeVerdict = process.onSteeringVerdict((processKey, verdict) => {
+			if (!ownedGate.current?.(processKey)) return;
+			applySteeringVerdict(processKey, verdict);
+		});
+		const unsubscribeExit = process.onExit((processKey: string) => {
+			if (!ownedGate.current?.(processKey)) return;
+			settlePendingSteersOnExit(processKey);
+		});
+
+		return () => {
+			unsubscribeVerdict();
+			unsubscribeExit();
+		};
+	}, [ownedGate]);
 
 	const initialLoadComplete = useSessionStore((s) => s.initialLoadComplete);
 	useEffect(() => {

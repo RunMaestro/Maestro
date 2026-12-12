@@ -117,15 +117,13 @@ describe('dispatch command', () => {
 			supervision: 'feature-off',
 			outcome: queue ? 'queued' : 'accepted',
 		};
-		const sendCommand = vi
-			.fn()
-			.mockResolvedValue({
-				success: true,
-				tabId: 'tab',
-				dispatchId: 'dispatch',
-				admission,
-				queued: queue,
-			});
+		const sendCommand = vi.fn().mockResolvedValue({
+			success: true,
+			tabId: 'tab',
+			dispatchId: 'dispatch',
+			admission,
+			queued: queue,
+		});
 		mockMaestroClientWith(withMaestroClient, sendCommand);
 		await dispatch('agent-abc', 'Hello', { queue });
 		expect(spies.getJsonOutput()).toMatchObject({
@@ -313,15 +311,13 @@ describe('dispatch command', () => {
 				targetTabId: 'held-tab',
 				supervision: 'enrolled',
 			};
-			const sendCommand = vi
-				.fn()
-				.mockResolvedValue({
-					success: false,
-					unknown: true,
-					dispatchId,
-					tabId: 'held-tab',
-					admission,
-				});
+			const sendCommand = vi.fn().mockResolvedValue({
+				success: false,
+				unknown: true,
+				dispatchId,
+				tabId: 'held-tab',
+				admission,
+			});
 			mockMaestroClientWith(withMaestroClient, sendCommand);
 			const result = await runDispatch('agent-abc', 'Hello', { newTab: true, dispatchId });
 			expect(result).toMatchObject({
@@ -337,13 +333,11 @@ describe('dispatch command', () => {
 
 		it('sends new_ai_tab_with_prompt hidden and in the background by default and returns the freshly-created tabId', async () => {
 			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
-			const mockSendCommand = vi
-				.fn()
-				.mockResolvedValue({
-					type: 'new_ai_tab_with_prompt_result',
-					success: true,
-					tabId: 'tab-fresh-42',
-				});
+			const mockSendCommand = vi.fn().mockResolvedValue({
+				type: 'new_ai_tab_with_prompt_result',
+				success: true,
+				tabId: 'tab-fresh-42',
+			});
 			vi.mocked(withMaestroClient).mockImplementation(async (action) => {
 				const mockClient = { sendCommand: mockSendCommand };
 				return action(mockClient as never);
@@ -481,13 +475,11 @@ describe('dispatch command', () => {
 
 		it('omits background from new_ai_tab_with_prompt when --focus is combined with --new-tab', async () => {
 			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
-			const mockSendCommand = vi
-				.fn()
-				.mockResolvedValue({
-					type: 'new_ai_tab_with_prompt_result',
-					success: true,
-					tabId: 'tab-fresh-42',
-				});
+			const mockSendCommand = vi.fn().mockResolvedValue({
+				type: 'new_ai_tab_with_prompt_result',
+				success: true,
+				tabId: 'tab-fresh-42',
+			});
 			vi.mocked(withMaestroClient).mockImplementation(async (action) => {
 				const mockClient = { sendCommand: mockSendCommand };
 				return action(mockClient as never);
@@ -508,13 +500,11 @@ describe('dispatch command', () => {
 
 		it('gives the new tab a chip with --visible (still in the background)', async () => {
 			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
-			const mockSendCommand = vi
-				.fn()
-				.mockResolvedValue({
-					type: 'new_ai_tab_with_prompt_result',
-					success: true,
-					tabId: 'tab-fresh-42',
-				});
+			const mockSendCommand = vi.fn().mockResolvedValue({
+				type: 'new_ai_tab_with_prompt_result',
+				success: true,
+				tabId: 'tab-fresh-42',
+			});
 			vi.mocked(withMaestroClient).mockImplementation(async (action) => {
 				const mockClient = { sendCommand: mockSendCommand };
 				return action(mockClient as never);
@@ -852,14 +842,12 @@ describe('dispatch command', () => {
 
 		it('reports queued=false (no position) when the idle target dispatched immediately', async () => {
 			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
-			const mockSendCommand = vi
-				.fn()
-				.mockResolvedValue({
-					type: 'enqueue_command_result',
-					success: true,
-					tabId: 'tab-1',
-					queued: false,
-				});
+			const mockSendCommand = vi.fn().mockResolvedValue({
+				type: 'enqueue_command_result',
+				success: true,
+				tabId: 'tab-1',
+				queued: false,
+			});
 			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
 				action({ sendCommand: mockSendCommand } as never)
 			);
@@ -953,13 +941,11 @@ describe('dispatch command', () => {
 
 		it('maps a renderer tab-not-found reply to TAB_NOT_FOUND', async () => {
 			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
-			const mockSendCommand = vi
-				.fn()
-				.mockResolvedValue({
-					type: 'enqueue_command_result',
-					success: false,
-					error: 'Tab not found: ghost',
-				});
+			const mockSendCommand = vi.fn().mockResolvedValue({
+				type: 'enqueue_command_result',
+				success: false,
+				error: 'Tab not found: ghost',
+			});
 			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
 				action({ sendCommand: mockSendCommand } as never)
 			);

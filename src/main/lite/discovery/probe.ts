@@ -110,12 +110,14 @@ export async function probeService(
 	const direct = row.endpoint.startsWith('http:');
 	let bound = {};
 	try {
-		bound =
-			(await resolvePrivateRoute(row, {
-				signal,
-				nonPrivateError: 'Not a private network host',
-				peerMismatchError: 'Tailscale node changed',
-			})) ?? {};
+		if (direct) {
+			bound =
+				(await resolvePrivateRoute(row, {
+					signal,
+					nonPrivateError: 'Not a private network host',
+					peerMismatchError: 'Tailscale node changed',
+				})) ?? {};
+		}
 	} catch {
 		return {
 			...row,

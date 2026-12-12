@@ -1489,7 +1489,10 @@ export function createGroupChatEngine(options: GroupChatEngineOptions) {
 
 		const binary = await participantBinary(agent, matchingSession);
 		logger.debug(
-			`[GroupChat:Debug] Spawn ${debugLabel}: cmd=${binary.command}, promptLen=${prompt.length}, customEnv=${JSON.stringify(maskEnvVarValues(configResolution.effectiveCustomEnvVars || {}))}`
+			`[GroupChat:Debug] Spawn ${debugLabel}: cmd=${binary.command}, promptLen=${prompt.length}`
+		);
+		logger.debug(
+			`[GroupChat:Debug] CustomEnvVars: ${JSON.stringify(maskEnvVarValues(configResolution.effectiveCustomEnvVars || {}))}`
 		);
 
 		return launcher.runner.start({

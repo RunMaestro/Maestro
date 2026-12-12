@@ -272,7 +272,6 @@ vi.mock('electron-devtools-installer', () => ({
 }));
 
 // Mock Sentry main so we can assert which renderer terminations get reported.
-vi.unmock('../../../main/utils/sentry');
 const { sentryCaptureMessageMock } = vi.hoisted(() => ({
 	sentryCaptureMessageMock: vi.fn(),
 }));

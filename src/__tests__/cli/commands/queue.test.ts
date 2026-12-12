@@ -163,14 +163,12 @@ describe('queue command', () => {
 		});
 
 		it('exits 1 with LIST_FAILED when the renderer returns success:false', async () => {
-			const mockSendCommand = vi
-				.fn()
-				.mockResolvedValue({
-					type: 'list_queue_result',
-					success: false,
-					error: 'boom',
-					queues: [],
-				});
+			const mockSendCommand = vi.fn().mockResolvedValue({
+				type: 'list_queue_result',
+				success: false,
+				error: 'boom',
+				queues: [],
+			});
 			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
 				action({ sendCommand: mockSendCommand } as never)
 			);

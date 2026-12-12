@@ -203,14 +203,12 @@ describe('session list command', () => {
 			visibility,
 		});
 		const mockList = (sessions: unknown[], tabs?: unknown[]) => {
-			const mockSendCommand = vi
-				.fn()
-				.mockResolvedValue({
-					type: 'desktop_sessions_list',
-					success: true,
-					sessions,
-					...(tabs ? { tabs } : {}),
-				});
+			const mockSendCommand = vi.fn().mockResolvedValue({
+				type: 'desktop_sessions_list',
+				success: true,
+				sessions,
+				...(tabs ? { tabs } : {}),
+			});
 			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
 				action({ sendCommand: mockSendCommand } as never)
 			);

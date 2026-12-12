@@ -2917,16 +2917,14 @@ describe('Effects', () => {
 
 			// Add a worktree child session (has parentSessionId but no worktreeConfig)
 			act(() => {
-				useSessionStore
-					.getState()
-					.setSessions((prev) => [
-						...prev,
-						createChildSession({
-							id: 'new-child',
-							worktreeBranch: 'feature-2',
-							cwd: '/projects/worktrees/feature-2',
-						}),
-					]);
+				useSessionStore.getState().setSessions((prev) => [
+					...prev,
+					createChildSession({
+						id: 'new-child',
+						worktreeBranch: 'feature-2',
+						cwd: '/projects/worktrees/feature-2',
+					}),
+				]);
 			});
 
 			// Watcher should NOT have been torn down and restarted

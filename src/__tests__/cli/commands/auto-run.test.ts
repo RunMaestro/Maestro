@@ -573,13 +573,11 @@ describe('auto-run command', () => {
 		vi.mocked(resolveTargetSessionId).mockReturnValue('agent-123');
 		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
 			const mockClient = {
-				sendCommand: vi
-					.fn()
-					.mockResolvedValue({
-						type: 'configure_auto_run_result',
-						success: false,
-						error: 'Agent not found',
-					}),
+				sendCommand: vi.fn().mockResolvedValue({
+					type: 'configure_auto_run_result',
+					success: false,
+					error: 'Agent not found',
+				}),
 			};
 			return action(mockClient as never);
 		});

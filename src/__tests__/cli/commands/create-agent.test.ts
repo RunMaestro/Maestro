@@ -53,13 +53,11 @@ describe('create-agent command', () => {
 		// makes a second one. The CLI outwaits the desktop, so the desktop's own
 		// "unconfirmed" answer (with the agent id) is the one the caller reads.
 		it('waits longer than the desktop does for the new agent', async () => {
-			const sendCommand = vi
-				.fn()
-				.mockResolvedValue({
-					type: 'create_session_result',
-					success: true,
-					sessionId: 'new-id-123',
-				});
+			const sendCommand = vi.fn().mockResolvedValue({
+				type: 'create_session_result',
+				success: true,
+				sessionId: 'new-id-123',
+			});
 			mockMaestroClientWith(withMaestroClient, sendCommand);
 
 			await createAgent('My Agent', { cwd: '/tmp/project', type: 'claude-code' });
@@ -75,13 +73,11 @@ describe('create-agent command', () => {
 		it('should create an agent with required options', async () => {
 			vi.mocked(withMaestroClient).mockImplementation(async (action) => {
 				const mockClient = {
-					sendCommand: vi
-						.fn()
-						.mockResolvedValue({
-							type: 'create_session_result',
-							success: true,
-							sessionId: 'new-id-123',
-						}),
+					sendCommand: vi.fn().mockResolvedValue({
+						type: 'create_session_result',
+						success: true,
+						sessionId: 'new-id-123',
+					}),
 				};
 				return action(mockClient as never);
 			});
@@ -344,13 +340,11 @@ describe('create-agent command', () => {
 		it('should output JSON when --json flag is set', async () => {
 			vi.mocked(withMaestroClient).mockImplementation(async (action) => {
 				const mockClient = {
-					sendCommand: vi
-						.fn()
-						.mockResolvedValue({
-							type: 'create_session_result',
-							success: true,
-							sessionId: 'json-id',
-						}),
+					sendCommand: vi.fn().mockResolvedValue({
+						type: 'create_session_result',
+						success: true,
+						sessionId: 'json-id',
+					}),
 				};
 				return action(mockClient as never);
 			});
@@ -399,13 +393,11 @@ describe('create-agent command', () => {
 		it('should handle server returning failure', async () => {
 			vi.mocked(withMaestroClient).mockImplementation(async (action) => {
 				const mockClient = {
-					sendCommand: vi
-						.fn()
-						.mockResolvedValue({
-							type: 'create_session_result',
-							success: false,
-							error: 'Duplicate name',
-						}),
+					sendCommand: vi.fn().mockResolvedValue({
+						type: 'create_session_result',
+						success: false,
+						error: 'Duplicate name',
+					}),
 				};
 				return action(mockClient as never);
 			});
@@ -644,13 +636,11 @@ describe('create-agent --codex-transport', () => {
 	});
 
 	it('forwards --kind conversation on create_session and rejects unknown --kind values', async () => {
-		const mockSendCommand = vi
-			.fn()
-			.mockResolvedValue({
-				type: 'create_session_result',
-				success: true,
-				sessionId: 'thread-new-1',
-			});
+		const mockSendCommand = vi.fn().mockResolvedValue({
+			type: 'create_session_result',
+			success: true,
+			sessionId: 'thread-new-1',
+		});
 		vi.mocked(withMaestroClient).mockImplementation(async (fn) =>
 			fn({ sendCommand: mockSendCommand } as any)
 		);
