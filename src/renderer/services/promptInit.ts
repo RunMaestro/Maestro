@@ -38,13 +38,19 @@ let initialized = false;
 let initPromise: Promise<void> | null = null;
 
 async function loadAll(force = false): Promise<void> {
-	await Promise.all([
+	const outcomes = await Promise.allSettled([
 		loadPromptIds(CENTRAL_PROMPT_IDS, force),
 		loadSettingsStorePrompts(force),
 		loadInputProcessingPrompts(force),
 		loadWizardHandlersPrompts(force),
 		loadBatchUtilsPrompts(force),
 	]);
+	const firstFailure = outcomes.find(
+		(outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected'
+	);
+	if (firstFailure) {
+		throw firstFailure.reason;
+	}
 }
 
 /**

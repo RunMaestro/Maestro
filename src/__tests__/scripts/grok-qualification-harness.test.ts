@@ -6219,7 +6219,8 @@ describe('qualification harness', () => {
 	});
 
 	describe.skipIf(process.platform === 'win32')('negative policy legs', () => {
-		const { REL, ROOT, BIN, MODE_FILE, LOG, OPERATOR_HOME } = createStandInPaths('gt1-11-12d');
+		const { REL, ROOT, BIN, HOME_A, MODE_FILE, LOG, OPERATOR_HOME } =
+			createStandInPaths('gt1-11-12d');
 		type Mode =
 			| 'ok'
 			| 'violate'

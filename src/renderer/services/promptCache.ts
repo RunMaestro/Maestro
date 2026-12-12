@@ -11,23 +11,32 @@ const cache = new Map<string, string>();
 /**
  * Load one or more prompt IDs into the cache via IPC.
  * Already-cached IDs are skipped unless `force` is true.
- * Deduplicates duplicate IDs within the same call and validates all IPC
- * responses before mutating the cache.
+ * Deduplicates duplicate IDs within the same call and caches every
+ * successful response before propagating any failure so one broken prompt
+ * does not leave unrelated features empty.
  */
 export async function loadPromptIds(ids: readonly string[], force = false): Promise<void> {
 	const uniqueIds = Array.from(new Set(ids));
 	const toLoad = force ? uniqueIds : uniqueIds.filter((id) => !cache.has(id));
 	if (toLoad.length === 0) return;
 
-	const results = await Promise.all(toLoad.map((id) => window.maestro.prompts.get(id)));
-	results.forEach((result, i) => {
-		if (!result.success) {
-			throw new Error(`Failed to load ${toLoad[i]} prompt: ${result.error}`);
+	const settled = await Promise.allSettled(toLoad.map((id) => window.maestro.prompts.get(id)));
+	let firstError: unknown;
+	settled.forEach((outcome, i) => {
+		if (outcome.status === 'rejected') {
+			firstError ??= outcome.reason;
+			return;
 		}
-	});
-	results.forEach((result, i) => {
+		const result = outcome.value;
+		if (!result.success) {
+			firstError ??= new Error(`Failed to load ${toLoad[i]} prompt: ${result.error}`);
+			return;
+		}
 		cache.set(toLoad[i], result.content ?? '');
 	});
+	if (firstError !== undefined) {
+		throw firstError;
+	}
 }
 
 /**
