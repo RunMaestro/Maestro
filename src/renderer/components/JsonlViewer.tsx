@@ -1,5 +1,14 @@
 import { useState, useMemo, useCallback, useEffect, memo } from 'react';
-import { ChevronRight, ChevronDown, Copy, Check, ChevronUp, List, Table2 } from 'lucide-react';
+import {
+	Braces,
+	ChevronRight,
+	ChevronDown,
+	Copy,
+	Check,
+	ChevronUp,
+	List,
+	Table2,
+} from 'lucide-react';
 import type { Theme } from '../types';
 import { CollapsibleJsonViewer } from './CollapsibleJsonViewer';
 import { parseJq, evaluateJq, JqError } from '../utils/jqFilter';
@@ -9,6 +18,7 @@ import { safeClipboardWrite } from '../utils/clipboard';
 import { flashCopiedToClipboard } from '../utils/flashCopiedToClipboard';
 import { PREVIEW_SCROLLER_ATTR } from './FilePreview/filePreviewUtils';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
+import { formatCount } from '../../shared/formatters';
 import {
 	DataGrid,
 	dataGridColumnWidth,
@@ -16,7 +26,9 @@ import {
 	type DataGridColumn,
 	type DataGridSort,
 } from './ui/DataGrid';
+import { DataSummaryCount, DataSummaryFacts, DataSummaryStrip } from './ui/DataSummaryStrip';
 import { GhostIconButton } from './ui/GhostIconButton';
+import { HeaderActionButton } from './ui/HeaderActionButton';
 import { RecordDetailModal, type RecordDetailField } from './ui/RecordDetailModal';
 import { SegmentedControl, type SegmentedOption } from './ui/SegmentedControl';
 
@@ -611,62 +623,82 @@ export function JsonlViewer({
 		setExpandedLines(new Set());
 	}, []);
 
+	const filtering = debouncedFilter.trim() !== '';
+	const lineWord = (count: number) => (count === 1 ? 'line' : 'lines');
+
 	return (
 		<div className="flex flex-col flex-1 min-h-0">
-			{/* Toolbar */}
-			<div
-				className="flex-shrink-0 flex items-center gap-3 px-4 py-1.5"
-				style={{ borderBottom: `1px solid ${theme.colors.border}` }}
-			>
-				<span className="text-xs" style={{ color: theme.colors.textDim }}>
-					{debouncedFilter.trim()
-						? `${textSearchFiltered.length.toLocaleString()} of ${allLines.length.toLocaleString()} lines`
-						: `${allLines.length.toLocaleString()} lines`}
-					{parseErrors > 0 && (
-						<span style={{ color: theme.colors.warning }}>
-							{' '}
-							({parseErrors} parse error{parseErrors !== 1 ? 's' : ''})
-						</span>
-					)}
-					{viewMode === 'table' && schema.columns.length > 0 && (
-						<span> × {schema.columns.length} columns</span>
-					)}
-				</span>
-				<div className="flex-1" />
-
-				<SegmentedControl
-					value={viewMode}
-					onChange={setViewModeOverride}
-					options={viewModeOptions}
-					theme={theme}
-					ariaLabel="Show the lines as a tree or a table"
-					testId="jsonl-view-mode"
-				/>
-
-				{/* Expand/Collapse (tree mode only) */}
-				{viewMode === 'tree' && (
+			{/* Summary: the same strip as the SQLite and Parquet viewers. */}
+			<DataSummaryStrip
+				theme={theme}
+				icon={<Braces />}
+				testId="jsonl-summary-strip"
+				actions={
 					<>
-						<button
-							onClick={expandAll}
-							className="flex items-center gap-1 px-2 py-0.5 rounded text-xs hover:bg-white/10 transition-colors"
-							style={{ color: theme.colors.textDim }}
-							title="Expand all"
-						>
-							<ChevronDown className="w-3 h-3" />
-							Expand
-						</button>
-						<button
-							onClick={collapseAll}
-							className="flex items-center gap-1 px-2 py-0.5 rounded text-xs hover:bg-white/10 transition-colors"
-							style={{ color: theme.colors.textDim }}
-							title="Collapse all"
-						>
-							<ChevronUp className="w-3 h-3" />
-							Collapse
-						</button>
+						<SegmentedControl
+							value={viewMode}
+							onChange={setViewModeOverride}
+							options={viewModeOptions}
+							theme={theme}
+							ariaLabel="Show the lines as a tree or a table"
+							testId="jsonl-view-mode"
+						/>
+						{viewMode === 'tree' && (
+							<>
+								<HeaderActionButton
+									theme={theme}
+									variant="ghost"
+									icon={<ChevronDown />}
+									onClick={expandAll}
+									title="Expand all"
+									testId="jsonl-expand-all"
+								>
+									Expand
+								</HeaderActionButton>
+								<HeaderActionButton
+									theme={theme}
+									variant="ghost"
+									icon={<ChevronUp />}
+									onClick={collapseAll}
+									title="Collapse all"
+									testId="jsonl-collapse-all"
+								>
+									Collapse
+								</HeaderActionButton>
+							</>
+						)}
 					</>
+				}
+			>
+				<DataSummaryCount theme={theme} testId="jsonl-summary-count">
+					{parseMode === 'json' && !filtering
+						? 'JSON document'
+						: filtering
+							? `${formatCount(textSearchFiltered.length)} of ${formatCount(allLines.length)} ${lineWord(allLines.length)}`
+							: `${formatCount(allLines.length)} ${lineWord(allLines.length)}`}
+				</DataSummaryCount>
+				{parseErrors > 0 && (
+					<span className="text-xs-plus" style={{ color: theme.colors.warning }}>
+						{formatCount(parseErrors)} parse error{parseErrors !== 1 ? 's' : ''}
+					</span>
 				)}
-			</div>
+				<DataSummaryFacts
+					theme={theme}
+					facts={
+						viewMode === 'table' && schema.columns.length > 0
+							? [
+									{
+										key: 'columns',
+										label: 'Columns',
+										value: formatCount(schema.columns.length),
+										title: 'Keys shared by most lines, shown as table columns',
+									},
+								]
+							: []
+					}
+					factTestIdPrefix="jsonl-fact"
+				/>
+			</DataSummaryStrip>
 
 			{/* Truncation warning */}
 			{isTruncated && (

@@ -52,12 +52,14 @@ import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useDebouncedValue } from '../../hooks/utils/useThrottle';
 import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
 import { notifyToast } from '../../stores/notificationStore';
+import { DataSummaryCount, DataSummaryFacts, DataSummaryStrip } from '../ui/DataSummaryStrip';
+import { HeaderActionButton } from '../ui/HeaderActionButton';
 import { ProgressBar } from '../ui/ProgressBar';
 import { RecordDetailModal, type RecordDetailField } from '../ui/RecordDetailModal';
 import { ParquetFilterBar, type ParquetFilterBarHandle } from './ParquetFilterBar';
 import { ParquetGrid } from './ParquetGrid';
 import { ParquetSchemaPanel } from './ParquetSchemaPanel';
-import { formatCellExact } from './parquetFormat';
+import { formatCellExact, parquetSummaryFacts } from './parquetFormat';
 
 /** Rows fetched per request. Large enough to fill a tall window in one call. */
 const PAGE_SIZE = 300;
@@ -449,48 +451,50 @@ export const ParquetViewer = forwardRef<ParquetViewerHandle, ParquetViewerProps>
 
 		return (
 			<div className="flex flex-col h-full min-h-0" data-testid="parquet-viewer">
-				{/* File summary */}
-				<div
-					className="shrink-0 flex items-center gap-3 px-3 py-2 flex-wrap"
-					style={{ borderBottom: `1px solid ${theme.colors.border}` }}
+				{/* File summary: the same strip as the SQLite and JSONL viewers. */}
+				<DataSummaryStrip
+					theme={theme}
+					icon={<Database />}
+					testId="parquet-summary-strip"
+					actions={
+						<>
+							<HeaderActionButton
+								theme={theme}
+								variant="ghost"
+								icon={<Columns3 />}
+								onClick={schemaPanel.toggle}
+								pressed={schemaPanel.value}
+								title="Toggle the schema rail"
+								testId="parquet-toggle-schema"
+							>
+								Schema
+							</HeaderActionButton>
+							<HeaderActionButton
+								theme={theme}
+								variant="ghost"
+								icon={<Download />}
+								onClick={handleExport}
+								title="Export the matching rows as CSV or JSON Lines"
+								testId="parquet-export"
+							>
+								Export
+							</HeaderActionButton>
+						</>
+					}
 				>
-					<Database className="w-4 h-4 shrink-0" style={{ color: theme.colors.accent }} />
-					<span className="text-xs" style={{ color: theme.colors.textMain }}>
+					<DataSummaryCount theme={theme} testId="parquet-summary-count">
 						{formatCount(info.totalRows)} rows, {info.columns.length} columns
-					</span>
+					</DataSummaryCount>
 					<span className="text-xs-plus" style={{ color: theme.colors.textDim }}>
-						{formatSize(info.fileBytes)} - {info.rowGroups.length} row group
-						{info.rowGroups.length === 1 ? '' : 's'}
-						{info.createdBy ? ` - ${info.createdBy}` : ''}
-						{info.fetchedFromRemote ? ' - cached copy' : ''}
+						{formatSize(info.fileBytes)}
 					</span>
-					<div className="flex-1" />
-					<button
-						type="button"
-						onClick={schemaPanel.toggle}
-						className="flex items-center gap-1 text-xs-plus px-2 py-1 rounded"
-						style={{
-							color: schemaPanel.value ? theme.colors.accentText : theme.colors.textDim,
-							backgroundColor: schemaPanel.value ? `${theme.colors.accent}22` : 'transparent',
-						}}
-						title="Toggle the schema rail"
-						data-testid="parquet-toggle-schema"
-					>
-						<Columns3 className="w-3.5 h-3.5" />
-						Schema
-					</button>
-					<button
-						type="button"
-						onClick={handleExport}
-						className="flex items-center gap-1 text-xs-plus px-2 py-1 rounded"
-						style={{ color: theme.colors.textDim }}
-						title="Export the matching rows as CSV or JSON Lines"
-						data-testid="parquet-export"
-					>
-						<Download className="w-3.5 h-3.5" />
-						Export
-					</button>
-				</div>
+					<DataSummaryFacts
+						theme={theme}
+						facts={parquetSummaryFacts(info)}
+						testId="parquet-facts"
+						factTestIdPrefix="parquet-fact"
+					/>
+				</DataSummaryStrip>
 
 				<ParquetFilterBar
 					ref={filterBarRef}
@@ -547,15 +551,16 @@ export const ParquetViewer = forwardRef<ParquetViewerHandle, ParquetViewerProps>
 						<span>{hiddenColumns.size} column(s) hidden from the scan</span>
 					)}
 					{result && !result.complete && !countingActive && (
-						<button
-							type="button"
-							className="underline"
+						<HeaderActionButton
+							theme={theme}
+							variant="ghost"
+							size="compact"
 							onClick={() => setCountingRequested(true)}
-							style={{ color: theme.colors.accentText }}
-							data-testid="parquet-count-all"
+							title="Keep scanning to count every matching row"
+							testId="parquet-count-all"
 						>
 							Count all matches
-						</button>
+						</HeaderActionButton>
 					)}
 					{result?.truncated && (
 						<span style={{ color: theme.colors.warning }}>

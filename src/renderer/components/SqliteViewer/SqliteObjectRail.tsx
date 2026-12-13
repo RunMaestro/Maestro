@@ -2,10 +2,12 @@
  * SqliteObjectRail - the table-list rail beside the SQLite viewer's content.
  *
  * Lists every table, view, index, and trigger in the database, grouped by kind
- * in that order. Each table carries its row count and each b-tree (table or
- * index) its on-disk size, with a bar relative to the largest one, so the rail
- * answers "which table is this database actually made of" before anything is
- * opened. Counts and sizes arrive after the names (see
+ * in that order, one line per object. Each b-tree (table or index) carries its
+ * on-disk size, with a short bar relative to the largest one, and each table
+ * its row count, in fixed-width columns so a section reads as a table: the
+ * rail answers "which table is this database actually made of" before
+ * anything is opened. A tag every object of a section carries (every table
+ * STRICT) is said once in the section header; a row badges only its own. Counts and sizes arrive after the names (see
  * src/main/sqlite/sqlite-objects.ts): a row still waiting shows a placeholder,
  * never a zero.
  *
@@ -31,11 +33,18 @@ import {
 	formatSqliteRowCount,
 	groupSqliteObjects,
 	sqliteObjectTags,
+	sqliteSharedObjectTags,
 } from '../../../shared/sqlite/objects';
 import { formatCount, formatSize } from '../../../shared/formatters';
 import type { Theme } from '../../types';
+import { HeaderActionButton } from '../ui/HeaderActionButton';
 import { MiniBadge } from '../ui/MiniBadge';
 import { SkeletonBox } from '../ui/SkeletonBox';
+
+/** Fixed widths of the size bar, size, and row count columns, in pixels. */
+const SIZE_BAR_WIDTH = 28;
+const SIZE_WIDTH = 46;
+const COUNT_WIDTH = 50;
 
 const KIND_ICONS: Record<SqliteObjectKind, LucideIcon> = {
 	table: Table2,
@@ -130,6 +139,11 @@ export function SqliteObjectRail({
 			<div role="listbox" aria-label="Database objects" onKeyDown={handleKeyDown}>
 				{groups.map((group) => {
 					const Icon = KIND_ICONS[group.kind];
+					const sharedTags = sqliteSharedObjectTags(group.objects);
+					// Columns are per section, so every row of it lines up: a section
+					// with nothing to size or count gives that room to the names.
+					const showSize = list.sizesAvailable && group.objects.some((object) => object.hasStorage);
+					const showCount = group.objects.some((object) => object.countable);
 					return (
 						<div key={group.kind} data-testid={`sqlite-rail-section-${group.kind}`}>
 							<div
@@ -143,9 +157,20 @@ export function SqliteObjectRail({
 								<span className="text-xs font-semibold" style={{ color: theme.colors.textMain }}>
 									{SQLITE_OBJECT_KIND_LABELS[group.kind]}
 								</span>
-								<span className="text-xs-plus" style={{ color: theme.colors.textDim }}>
+								<span className="text-xs-plus tabular-nums" style={{ color: theme.colors.textDim }}>
 									{group.objects.length}
 								</span>
+								{sharedTags.length > 0 && (
+									<span
+										className="flex items-center gap-1 min-w-0"
+										title={`All ${SQLITE_OBJECT_KIND_LABELS[group.kind].toLowerCase()} here are ${sharedTags.join(' and ')}`}
+										data-testid={`sqlite-rail-shared-tags-${group.kind}`}
+									>
+										{sharedTags.map((tag) => (
+											<MiniBadge key={tag} label={tag} theme={theme} />
+										))}
+									</span>
+								)}
 							</div>
 
 							{group.objects.length === 0 && (
@@ -164,6 +189,8 @@ export function SqliteObjectRail({
 									object.kind === 'index' || object.kind === 'trigger'
 										? `on ${object.tableName}`
 										: null;
+								// The section header already says what every row shares.
+								const tags = sqliteObjectTags(object).filter((tag) => !sharedTags.includes(tag));
 								return (
 									<button
 										key={object.name}
@@ -176,7 +203,7 @@ export function SqliteObjectRail({
 										aria-selected={selected}
 										tabIndex={selected || (selectedName === null && object === ordered[0]) ? 0 : -1}
 										onClick={() => onSelect(object.name)}
-										className="w-full text-left px-3 py-1.5 block outline-none focus-visible:ring-1"
+										className="w-full text-left px-3 py-1 flex items-center gap-1.5 min-w-0 outline-none focus-visible:ring-1"
 										style={{
 											backgroundColor: selected ? `${theme.colors.accent}22` : 'transparent',
 											borderBottom: `1px solid ${theme.colors.border}40`,
@@ -184,9 +211,9 @@ export function SqliteObjectRail({
 										}}
 										data-testid={`sqlite-rail-object-${object.name}`}
 									>
-										<div className="flex items-center gap-2 min-w-0">
+										<span className="flex-1 min-w-0 flex items-center gap-1.5 overflow-hidden">
 											<span
-												className="text-xs font-mono truncate flex-1 min-w-0"
+												className="text-xs font-mono truncate min-w-0"
 												style={{
 													color: selected ? theme.colors.accentText : theme.colors.textMain,
 												}}
@@ -194,27 +221,81 @@ export function SqliteObjectRail({
 											>
 												{object.name}
 											</span>
-											{measured?.error && (
+											{owner && (
 												<span
-													className="shrink-0"
-													title={measured.error}
-													data-testid={`sqlite-rail-error-${object.name}`}
+													className="text-2xs truncate min-w-0 shrink-[2]"
+													style={{ color: theme.colors.textDim }}
+													title={owner}
 												>
-													<AlertTriangle
-														className="w-3.5 h-3.5"
-														style={{ color: theme.colors.warning }}
-														aria-label={measured.error}
-													/>
+													{owner}
 												</span>
 											)}
-											{object.countable &&
-												(pending ? (
-													<SkeletonBox theme={theme} className="h-2.5 w-8 shrink-0" />
+											{tags.map((tag) => (
+												<MiniBadge key={tag} label={tag} theme={theme} />
+											))}
+											{object.internal && (
+												<MiniBadge label="internal" theme={theme} color={theme.colors.textDim} />
+											)}
+										</span>
+										{measured?.error && (
+											<span
+												className="shrink-0"
+												title={measured.error}
+												data-testid={`sqlite-rail-error-${object.name}`}
+											>
+												<AlertTriangle
+													className="w-3.5 h-3.5"
+													style={{ color: theme.colors.warning }}
+													aria-label={measured.error}
+												/>
+											</span>
+										)}
+										{showSize && (
+											<>
+												<span
+													className="shrink-0 h-1 rounded"
+													style={{
+														width: SIZE_BAR_WIDTH,
+														backgroundColor: object.hasStorage
+															? theme.colors.border
+															: 'transparent',
+													}}
+													aria-hidden
+												>
+													{object.hasStorage && sizeBytes !== null && (
+														<span
+															className="block h-1 rounded"
+															style={{
+																width: `${Math.max(4, (sizeBytes / largestBytes) * 100)}%`,
+																backgroundColor: theme.colors.accent,
+															}}
+														/>
+													)}
+												</span>
+												<span
+													className="shrink-0 flex justify-end text-2xs tabular-nums"
+													style={{ width: SIZE_WIDTH, color: theme.colors.textDim }}
+												>
+													{!object.hasStorage ? null : pending ? (
+														<SkeletonBox theme={theme} className="h-2.5 w-9" />
+													) : (
+														<span data-testid={`sqlite-rail-size-${object.name}`}>
+															{sizeBytes !== null ? formatSize(sizeBytes) : '?'}
+														</span>
+													)}
+												</span>
+											</>
+										)}
+										{showCount && (
+											<span
+												className="shrink-0 flex justify-end text-2xs tabular-nums"
+												style={{ width: COUNT_WIDTH, color: theme.colors.textDim }}
+											>
+												{!object.countable ? null : pending ? (
+													<SkeletonBox theme={theme} className="h-2.5 w-8" />
 												) : (
 													rowCount !== null && (
 														<span
-															className="text-2xs shrink-0 tabular-nums"
-															style={{ color: theme.colors.textDim }}
 															title={
 																measured?.rowCountCapped
 																	? `At least ${formatCount(measured.rowCount ?? 0)} rows; counting stops there`
@@ -225,56 +306,8 @@ export function SqliteObjectRail({
 															{rowCount}
 														</span>
 													)
-												))}
-										</div>
-
-										{(owner || sqliteObjectTags(object).length > 0 || object.internal) && (
-											<div className="flex items-center gap-1.5 mt-0.5 min-w-0">
-												{owner && (
-													<span
-														className="text-2xs truncate"
-														style={{ color: theme.colors.textDim }}
-													>
-														{owner}
-													</span>
 												)}
-												{sqliteObjectTags(object).map((tag) => (
-													<MiniBadge key={tag} label={tag} theme={theme} />
-												))}
-												{object.internal && (
-													<MiniBadge label="internal" theme={theme} color={theme.colors.textDim} />
-												)}
-											</div>
-										)}
-
-										{object.hasStorage && list.sizesAvailable && (
-											<div className="mt-1 flex items-center gap-2">
-												<div
-													className="flex-1 h-1 rounded"
-													style={{ backgroundColor: theme.colors.border }}
-												>
-													{sizeBytes !== null && (
-														<div
-															className="h-1 rounded"
-															style={{
-																width: `${Math.max(2, (sizeBytes / largestBytes) * 100)}%`,
-																backgroundColor: theme.colors.accent,
-															}}
-														/>
-													)}
-												</div>
-												{pending ? (
-													<SkeletonBox theme={theme} className="h-2.5 w-10 shrink-0" />
-												) : (
-													<span
-														className="text-2xs shrink-0 tabular-nums"
-														style={{ color: theme.colors.textDim }}
-														data-testid={`sqlite-rail-size-${object.name}`}
-													>
-														{sizeBytes !== null ? formatSize(sizeBytes) : '?'}
-													</span>
-												)}
-											</div>
+											</span>
 										)}
 									</button>
 								);
@@ -289,17 +322,18 @@ export function SqliteObjectRail({
 				style={{ borderTop: `1px solid ${theme.colors.border}` }}
 			>
 				{internalCount > 0 && (
-					<button
-						type="button"
+					<HeaderActionButton
+						theme={theme}
+						variant="ghost"
+						size="compact"
 						onClick={onToggleInternal}
-						className="text-xs-plus underline text-left"
-						style={{ color: theme.colors.accentText }}
-						data-testid="sqlite-rail-toggle-internal"
+						className="self-start"
+						testId="sqlite-rail-toggle-internal"
 					>
 						{showInternal
 							? 'Hide internal objects'
 							: `Show ${internalCount} internal object${internalCount === 1 ? '' : 's'}`}
-					</button>
+					</HeaderActionButton>
 				)}
 				{list.sizeNote && (
 					<span className="text-2xs" style={{ color: theme.colors.textDim }}>
