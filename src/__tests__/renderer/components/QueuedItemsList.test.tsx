@@ -2,6 +2,7 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { QueuedItemsList } from '../../../renderer/components/QueuedItemsList';
+import { FITTING_PILL_GRID } from '../../../renderer/components/ui/FittingPillRow';
 import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
@@ -350,6 +351,21 @@ describe('QueuedItemsList turn setting pills', () => {
 		});
 		expect(screen.getByTestId('turn-model-pill')).toHaveTextContent('opus');
 		expect(screen.getByTestId('turn-effort-pill')).toHaveTextContent('xhigh');
+	});
+
+	// On a narrow card the Force Send button and the icon cluster painted over
+	// the pills. jsdom has no layout, so this pins the two halves of the fix: the
+	// control tracks never go below their content, and the pills sit in the row
+	// that drops what does not fit.
+	it('lets the pills give way to the controls on a narrow card', () => {
+		setup({
+			executionQueue: [item({ turnSettings: { model: 'opus', effort: 'xhigh' } })],
+		});
+		const row = screen.getByTestId('fitting-pill-row');
+		expect(row).toContainElement(screen.getByTestId('turn-model-pill'));
+		expect(row).toContainElement(screen.getByTestId('turn-effort-pill'));
+		expect(row).toHaveClass('flex-wrap', 'overflow-hidden');
+		expect(row.parentElement).toHaveClass(...FITTING_PILL_GRID.split(' '));
 	});
 
 	// An item queued on the agent's own default is not labeled with a guess.

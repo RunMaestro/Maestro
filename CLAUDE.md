@@ -314,6 +314,7 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **Expanding `{{INCLUDE:name}}` in a prompt:** `resolvePromptIncludes()`, `findPromptIncludeNames()` in `src/shared/promptIncludes.ts`
 - **Clickable task checkboxes in rendered markdown:** `toggleTaskCheckboxAtLine(content, line)` in `src/renderer/utils/markdownTasks.ts`, plus `rehypeSourceLine` (`src/renderer/components/Markdown/rehypeSourceLine.ts`) and the `onTaskToggle` option on `createMarkdownComponents()`, which swaps in `<TaskCheckbox>`.
 - **Model/effort badges on a finished turn:** `<TurnSettingPills>` in `src/renderer/components/ui/TurnSettingPills.tsx`, fed from `LogEntry.turnModel` / `turnEffort`.
+- **Pills between two groups of controls that must drop when space is tight:** `<FittingPillRow>` + `FITTING_PILL_GRID` in `src/renderer/components/ui/FittingPillRow.tsx`.
 - **Tab overlay-menu shortcut badge:** `<ShortcutHint keys={...} theme={theme} />` in `src/renderer/components/ui/ShortcutHint.tsx`.
 - **Which tab a tab-scoped action targets:** `resolveActiveTabRef(session)` in `src/renderer/utils/panelLayout.ts` returns the `UnifiedTabRef` a per-tab command (rename, etc.) should act on.
 - **The tab a queued item is going to:** `resolveQueuedItemTabName(session, item)` in `src/renderer/utils/executionQueue.ts` for the LABEL, `resolveQueuedItemTarget()` in `src/renderer/utils/tabHelpers` for the tab itself.
