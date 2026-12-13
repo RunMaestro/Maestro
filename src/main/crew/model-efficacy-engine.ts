@@ -52,9 +52,10 @@ import type {
 	CrewWorkspaceScope,
 } from '../../shared/crew/types';
 import { percentileOfSorted } from '../../shared/percentiles';
+import { round2, round4, wilson95Ci } from './crew-math-utils';
+import { resolveTrustedRunWorkspaceHash16 } from './ingestors/live-model-efficacy-synthesizer';
 import type { CrewRawSessionRecord } from './ingestors/model-efficacy-reader';
 import type { CrewWaveTelemetryEvent } from './ingestors/wave-telemetry-reader';
-import { wilson95Ci } from './unifier';
 
 // ---------------------------------------------------------------------------
 // Constants & Input Contract
@@ -124,14 +125,6 @@ export interface ComputeModelEfficacyInput {
 // Exported Pure Statistical Helpers
 // ---------------------------------------------------------------------------
 
-function round2(n: number): number {
-	return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
-}
-
-function round4(n: number): number {
-	return Number.isFinite(n) ? Math.round(n * 10000) / 10000 : 0;
-}
-
 function medianOf(values: readonly number[]): number {
 	if (values.length === 0) return 0;
 	const sorted = [...values].sort((a, b) => a - b);
@@ -170,11 +163,11 @@ export function classifyModelConfidenceTier(n: number): CrewModelConfidenceTier 
 	return 'ranked';
 }
 
-export function isInProgressRun(run: CrewModelRunRecord): boolean {
+function isInProgressRun(run: CrewModelRunRecord): boolean {
 	return run.outcome === 'in_progress';
 }
 
-export function isVerifiedPass(run: CrewModelRunRecord): boolean {
+function isVerifiedPass(run: CrewModelRunRecord): boolean {
 	if (
 		run.timedOut ||
 		run.outcome === 'timeout' ||
@@ -1389,8 +1382,11 @@ export function computeModelEfficacyReport(
 				continue;
 			}
 			if (workspaceScope === 'current' && activeWs16) {
-				const runWs16 = (r.workspaceHash ?? '').trim().toLowerCase().slice(0, 16);
-				if (runWs16 && runWs16 !== activeWs16) {
+				const runWs16 = resolveTrustedRunWorkspaceHash16(r);
+				const isGlobalBenchmark = !r.runSource || r.runSource === 'benchmark';
+				// Keep hashless historical workspace runs (live_flashmob / live_session / manual)
+				// out of workspace-attributed totals; only global benchmarks lack a workspace hash.
+				if (runWs16 ? runWs16 !== activeWs16 : !isGlobalBenchmark) {
 					continue;
 				}
 			}

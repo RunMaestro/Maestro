@@ -471,4 +471,70 @@ describe('CP-07-02: CrewAnomalyWatchdog & Live [crew-meter]', () => {
 			watchdog.dispose();
 		}
 	});
+
+	it('caps and evicts in-memory liveMeters and memoryCooldowns to prevent unbounded heap growth', () => {
+		let fakeNow = Date.parse('2026-12-10T18:00:00.000Z');
+		const watchdog = new CrewAnomalyWatchdog({
+			now: () => fakeNow,
+			maxLiveMeters: 20,
+			maxMemoryCooldowns: 20,
+		});
+		try {
+			for (let i = 0; i < 40; i += 1) {
+				fakeNow += 1_000;
+				watchdog.evaluateTurn({
+					runOrSliceKey: `slice-evict-${i}`,
+					personaId: `persona-${i}`,
+					workspaceId: 'ws-evict',
+					turnIndexInRun: 1,
+					observedTurnBillable: 4_000,
+					attemptCount: 4, // triggers INV-LLM-07 alert -> writes cooldown entry
+					verifiedValueVv: 0,
+					runTurns: [{ billableTokens: 4_000, costUsd: 0.04, timestampMs: fakeNow }],
+					baselineSamples: [],
+					nowMs: fakeNow,
+				});
+			}
+
+			// liveMeters capped strictly at maxLiveMeters (20) with newest retained
+			const meters = watchdog.getMeters({ workspaceId: 'ws-evict' });
+			expect(meters).toHaveLength(20);
+			expect(meters[0].runOrSliceKey).toBe('slice-evict-39');
+			expect(meters.some((m) => m.runOrSliceKey === 'slice-evict-0')).toBe(false);
+
+			// Oldest persona-0 cooldown was evicted -> re-evaluating persona-0 fires instead of being suppressed by stale cooldown
+			fakeNow += 1_000;
+			const evictedPersonaRes = watchdog.evaluateTurn({
+				runOrSliceKey: 'slice-recheck-0',
+				personaId: 'persona-0',
+				workspaceId: 'ws-evict',
+				turnIndexInRun: 1,
+				observedTurnBillable: 4_000,
+				attemptCount: 4,
+				verifiedValueVv: 0,
+				runTurns: [{ billableTokens: 4_000, costUsd: 0.04, timestampMs: fakeNow }],
+				baselineSamples: [],
+				nowMs: fakeNow,
+			});
+			expect(evictedPersonaRes.suppressedByCooldown).toBe(false);
+			expect(evictedPersonaRes.alert).not.toBeNull();
+
+			// Most recent persona-39 cooldown is still retained -> re-evaluating is suppressed by cooldown
+			const recentPersonaRes = watchdog.evaluateTurn({
+				runOrSliceKey: 'slice-recheck-39',
+				personaId: 'persona-39',
+				workspaceId: 'ws-evict',
+				turnIndexInRun: 2,
+				observedTurnBillable: 4_000,
+				attemptCount: 4,
+				verifiedValueVv: 0,
+				runTurns: [{ billableTokens: 4_000, costUsd: 0.04, timestampMs: fakeNow }],
+				baselineSamples: [],
+				nowMs: fakeNow,
+			});
+			expect(recentPersonaRes.suppressedByCooldown).toBe(true);
+		} finally {
+			watchdog.dispose();
+		}
+	});
 });

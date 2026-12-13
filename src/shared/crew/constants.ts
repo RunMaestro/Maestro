@@ -415,7 +415,6 @@ export function isCrewBanterLevel(value: unknown): value is CrewBanterLevelValue
 
 /** Canonical playful interaction kinds. */
 export const CREW_BANTER_KINDS = ['poke', 'roast', 'hype', 'pip', 'watercooler'] as const;
-export type CrewBanterKindValue = (typeof CREW_BANTER_KINDS)[number];
 
 /** Canonical Contribution Spotlight time horizon keys. */
 export const CREW_CONTRIBUTION_HORIZONS = ['day', 'week', 'month', 'quarter', 'year'] as const;
@@ -459,7 +458,9 @@ export function parseCrewHorizon(input: unknown): CrewContributionHorizonValue |
 	if ((CREW_CONTRIBUTION_HORIZONS as readonly string[]).includes(normalized)) {
 		return normalized as CrewContributionHorizonValue;
 	}
-	return CREW_HORIZON_SHORT_ALIASES[normalized] ?? null;
+	return Object.prototype.hasOwnProperty.call(CREW_HORIZON_SHORT_ALIASES, normalized)
+		? CREW_HORIZON_SHORT_ALIASES[normalized]
+		: null;
 }
 
 /** Canonical window modes for Contribution Spotlight calculations. */
@@ -603,13 +604,6 @@ export function normalizeCrewPostureAutonomy(
 	return fallback;
 }
 
-/** Map canonical hyphenated autonomy into legacy `CrewAutonomyLevel` (`critical_only`). */
-export function toLegacyCrewAutonomy(
-	value: CrewPostureAutonomyLevelValue
-): 'autopilot' | 'critical_only' | 'strategic' | 'boardroom' {
-	return value === 'critical-only' ? 'critical_only' : value;
-}
-
 /** Strict regex for pushback card IDs (disallows leading `-` to prevent flag injection). */
 export const CREW_PUSHBACK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 
@@ -692,7 +686,6 @@ export const CREW_SQUAD_VERIFICATION_MODES = [
 	'cross_family_verifier',
 	'full_3_gate_flashmob',
 ] as const;
-export type CrewSquadVerificationModeValue = (typeof CREW_SQUAD_VERIFICATION_MODES)[number];
 
 /** Reconciled Watchdog constants (expansion-board.md Post #18 Sections 2-3 & Floor #12). */
 export const WATCHDOG_BASELINE_WINDOW_DAYS = 30;
@@ -944,8 +937,6 @@ export const CREW_WORK_DOMAINS: readonly CrewWorkDomainMeta[] = [
 	},
 ] as const;
 
-export const CREW_WORK_DOMAIN_IDS: readonly string[] = CREW_WORK_DOMAINS.map((d) => d.id);
-
 export const CREW_UNCLASSIFIED_WORK_DOMAIN: CrewWorkDomainMeta = {
 	id: 'unclassified',
 	label: 'Untagged / Other',
@@ -966,8 +957,6 @@ export const CREW_TASK_SHAPES: readonly CrewTaskShapeMeta[] = [
 	{ id: 'research', label: 'Research', short: 'Research', tiny: 'Res' },
 	{ id: 'custom', label: 'Custom / Untagged', short: 'Custom', tiny: 'Cust', isCustom: true },
 ] as const;
-
-export const CREW_TASK_SHAPE_IDS: readonly string[] = CREW_TASK_SHAPES.map((t) => t.id);
 
 /** Persona -> Work Domain mapping mirroring CrewFlashMob `lib/model-profiles.js`. */
 export const CREW_PERSONA_WORK_DOMAIN_MAP: Readonly<Record<string, string>> = {
@@ -1069,15 +1058,6 @@ export const CREW_MODEL_VERIFIER_PROVIDERS = [
 ] as const;
 export type CrewModelVerifierProviderValue = (typeof CREW_MODEL_VERIFIER_PROVIDERS)[number];
 
-export const CREW_MODEL_TOPOLOGIES = [
-	'single-freehand',
-	'solo-guided',
-	'flashmob-lean',
-	'flashmob-guided',
-	'flashmob-audit',
-] as const;
-export type CrewModelTopologyValue = (typeof CREW_MODEL_TOPOLOGIES)[number];
-
 export const CREW_MODEL_RUN_OUTCOMES = [
 	'passed',
 	'failed',
@@ -1085,7 +1065,6 @@ export const CREW_MODEL_RUN_OUTCOMES = [
 	'error',
 	'in_progress',
 ] as const;
-export type CrewModelRunOutcomeValue = (typeof CREW_MODEL_RUN_OUTCOMES)[number];
 
 export const CREW_MODEL_RUN_SOURCES = [
 	'benchmark',

@@ -68,8 +68,8 @@ import { resolveForceParallel, useSettingsStore } from '../../stores/settingsSto
 import { useCrewStore } from '../../stores/crewStore';
 import { prependCrewDraftPreamble } from '../../components/Crew/CrewSquadDraftPicker';
 import {
-	computeCrewWorkspaceHashSync,
 	getCachedCrewWorkspaceHash,
+	resolveCrewWorkspaceHash,
 } from '../../utils/crewWorkspaceHash';
 import { isSessionRemote } from '../../utils/sessionHelpers';
 import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
@@ -548,33 +548,49 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				targetsActiveComposerSession &&
 				targetsActiveComposerTab;
 
-			let capturedCrewDraftPreamble: string | null = null;
-			if (crewFeatureEnabled && activeSession) {
+			const capturedCrewCandidate: { preamble: string; workspaceHash: string } | null = (() => {
+				if (!crewFeatureEnabled || !activeSession) return null;
 				if (options?.crewContext !== undefined) {
-					capturedCrewDraftPreamble = options.crewContext?.trim() || null;
-				} else if (ownsComposerCrewDraft) {
-					const liveDraft = useCrewStore.getState().activeDraft;
-					const draftPreamble = liveDraft?.preamble?.trim() || null;
-					if (draftPreamble) {
-						const draftHash = liveDraft?.workspaceHash?.trim() || '';
-						if (!draftHash) {
-							capturedCrewDraftPreamble = draftPreamble;
-						} else {
-							const targetWorkspacePath = activeSession.cwd || activeSession.projectRoot || null;
-							if (targetWorkspacePath) {
-								const targetIsRemote = isSessionRemote(activeSession);
-								const resolvedTargetHash =
-									getCachedCrewWorkspaceHash(targetWorkspacePath, {
-										resolveOnHost: !targetIsRemote,
-									}) ?? computeCrewWorkspaceHashSync(targetWorkspacePath);
-								if (resolvedTargetHash && resolvedTargetHash === draftHash) {
-									capturedCrewDraftPreamble = draftPreamble;
-								}
-							}
-						}
+					const explicit = options.crewContext?.trim() || null;
+					return explicit ? { preamble: explicit, workspaceHash: '' } : null;
+				}
+				if (!ownsComposerCrewDraft) return null;
+				const liveDraft = useCrewStore.getState().activeDraft;
+				const draftPreamble = liveDraft?.preamble?.trim() || null;
+				if (!draftPreamble) return null;
+				return { preamble: draftPreamble, workspaceHash: liveDraft?.workspaceHash?.trim() || '' };
+			})();
+
+			// Re-verify the Crew draft against the target session's live cwd at dispatch time
+			// (after any readiness probe). Re-resolve via IPC on cache miss instead of falling back
+			// to a mismatched lexical hash for symlinked checkouts (I21 & O13).
+			const resolveVerifiedCrewDraftPreamble = async (
+				sessionToVerify: Session | null | undefined
+			): Promise<string | null> => {
+				if (!capturedCrewCandidate || !sessionToVerify) return null;
+				if (useSettingsStore.getState().encoreFeatures.crew !== true) return null;
+				if (sessionToVerify.inputMode !== 'ai') return null;
+				if (!capturedCrewCandidate.workspaceHash) return capturedCrewCandidate.preamble;
+				const targetWorkspacePath = sessionToVerify.cwd || sessionToVerify.projectRoot || null;
+				if (!targetWorkspacePath) return null;
+				const targetIsRemote = isSessionRemote(sessionToVerify);
+				let resolvedTargetHash = getCachedCrewWorkspaceHash(targetWorkspacePath, {
+					isRemote: targetIsRemote,
+				});
+				if (!resolvedTargetHash) {
+					try {
+						resolvedTargetHash = await resolveCrewWorkspaceHash(targetWorkspacePath, {
+							isRemote: targetIsRemote,
+						});
+					} catch {
+						return null;
 					}
 				}
-			}
+				return resolvedTargetHash && resolvedTargetHash === capturedCrewCandidate.workspaceHash
+					? capturedCrewCandidate.preamble
+					: null;
+			};
+			const capturedCrewDraftPreamble = await resolveVerifiedCrewDraftPreamble(activeSession);
 			/**
 			 * Clear, on the tab a submit came from, only the draft fields that are still the ones it
 			 * sent: text typed or images staged since belong to the next message. For a composer that
@@ -1681,6 +1697,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				});
 
 				if (shouldQueue) {
+					const verifiedQueuedCrewPreamble = await resolveVerifiedCrewDraftPreamble(liveSession);
 					const queuedItem: QueuedItem = {
 						id: generateId(),
 						timestamp: Date.now(),
@@ -1705,7 +1722,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						// Freeze the model/effort now - see the slash-command queue path
 						// above. Queuing is the send; the dispatch happens later.
 						turnSettings: captureQueuedTurnSettings(liveTab, liveSession),
-						...(capturedCrewDraftPreamble ? { agentContext: capturedCrewDraftPreamble } : {}),
+						...(verifiedQueuedCrewPreamble ? { agentContext: verifiedQueuedCrewPreamble } : {}),
 					};
 
 					// Add to queue - will be processed when:
@@ -2025,7 +2042,12 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			// Capture input value and images before clearing (needed for async batch mode spawn)
 			// Seamlessly attach the submit-time Crew Squad Draft directive (invisible in composer & UI bubble)
 			// without stripping user-authored text, and append nudge message if present.
-			const crewDraftPreamble = currentMode === 'ai' ? capturedCrewDraftPreamble : null;
+			// Re-verify the Crew draft against the session's live cwd right at dispatch time
+			// (after any readiness probe or async waits, I21 & O13).
+			const liveSessionAtDispatch =
+				sessionsRef.current.find((s) => s.id === resolvedSessionId) ?? activeSession;
+			const crewDraftPreamble =
+				currentMode === 'ai' ? await resolveVerifiedCrewDraftPreamble(liveSessionAtDispatch) : null;
 			const rawInputHadText = effectiveInputValue.trim().length > 0;
 			const promptWithCrew = crewDraftPreamble
 				? prependCrewDraftPreamble(effectiveInputValue, crewDraftPreamble)

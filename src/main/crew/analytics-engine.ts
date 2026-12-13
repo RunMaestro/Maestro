@@ -25,7 +25,6 @@
  */
 
 import {
-	ANALYTICS_FUTURE_CLOCK_SKEW_MS,
 	CHEMISTRY_EARLY_SIGNAL_MIN_SLICES,
 	CHEMISTRY_ECHO_CHAMBER_MAX_REJECTION_PCT,
 	CHEMISTRY_ECHO_CHAMBER_MIN_SLICES,
@@ -71,21 +70,31 @@ import type {
 } from '../../shared/crew/types';
 import { addLocalDays, parseLocalYmd, startOfLocalDay, toLocalYmd } from '../../shared/localDay';
 import { percentileOfSorted } from '../../shared/percentiles';
+import {
+	filterLedgerForScope,
+	isCompartmentAllowed,
+	isPoisonedMetric,
+	isPoisonedTimestamp,
+	isRegulatedCompliancePosture,
+	round2,
+	round4,
+	wilson95Ci,
+	type FilteredLedgerScopeResult as FilteredLedgerData,
+} from './crew-math-utils';
 import { normalizePersonaToken } from './diff-attribution';
 import { redactCrewPayload } from './dlp-redactor';
 import type { ParsedFlashMobBoard } from './ingestors/board-parser';
-import {
-	REGULATED_COMPLIANCE_POSTURES,
-	type CrewLedgerEffortRow,
-	type CrewLedgerPersonaStatRow,
-	type CrewLedgerReleaseRow,
-	type CrewLedgerRunRow,
-	type CrewLedgerSnapshot,
-	type CrewLedgerTeamRow,
-} from './ingestors/crew-ledger-reader';
+import type { CrewLedgerPersonaStatRow, CrewLedgerSnapshot } from './ingestors/crew-ledger-reader';
 import type { TierCStatsSnapshot } from './ingestors/maestro-session-tap';
 import type { CrewWaveTelemetryEvent } from './ingestors/wave-telemetry-reader';
-import { computeEffectiveVerifiedValue, wilson95Ci } from './unifier';
+import { computeEffectiveVerifiedValue } from './unifier';
+
+export {
+	isCompartmentAllowed,
+	isPoisonedMetric,
+	isPoisonedTimestamp,
+	isRegulatedCompliancePosture,
+};
 
 // ---------------------------------------------------------------------------
 // Shared Constants & Helpers (Reused by trophy-evaluator.ts)
@@ -93,13 +102,6 @@ import { computeEffectiveVerifiedValue, wilson95Ci } from './unifier';
 
 const DAY_MS = 86_400_000;
 const DOWNSTREAM_DEFECT_WINDOW_MS = 14 * DAY_MS;
-
-const EXTENDED_REGULATED_POSTURES = new Set([
-	...REGULATED_COMPLIANCE_POSTURES,
-	'regulated',
-	'itar',
-	'fedramp',
-]);
 
 const VERIFIED_RELEASE_VERDICTS = new Set(['verified', 'passed', 'pass', 'approved']);
 
@@ -125,48 +127,6 @@ const UNVERIFIED_MODEL_LABELS = new Set([
 	'multi',
 	'custom',
 ]);
-
-/** Rejects `!Number.isFinite(v)` or `v < 0` (Floor #12 poison filter). */
-export function isPoisonedMetric(value: unknown): boolean {
-	return typeof value !== 'number' || !Number.isFinite(value) || value < 0;
-}
-
-/** Rejects `!Number.isFinite(ts)`, `ts < 0`, or `ts > nowMs + 300_000` (year-9999 poison). */
-export function isPoisonedTimestamp(ts: unknown, nowMs: number): boolean {
-	return (
-		typeof ts !== 'number' ||
-		!Number.isFinite(ts) ||
-		ts < 0 ||
-		ts > nowMs + ANALYTICS_FUTURE_CLOCK_SKEW_MS
-	);
-}
-
-/** Whether a compliance posture string designates a regulated compartment. */
-export function isRegulatedCompliancePosture(posture: string | null | undefined): boolean {
-	if (!posture || typeof posture !== 'string') return false;
-	return EXTENDED_REGULATED_POSTURES.has(posture.trim().toLowerCase());
-}
-
-/**
- * Enforce the regulated enclave compartment wall (Floor #12).
- * - Commercial query (`requestedEnclaveId == null`): drops any regulated row (`enclaveId != null`
- *   OR regulated `compliancePosture`).
- * - Regulated enclave query (`requestedEnclaveId != null`): admits ONLY rows matching that exact
- *   `enclaveId`.
- */
-export function isCompartmentAllowed(
-	record: { enclaveId?: string | null; compliancePosture?: string | null },
-	requestedEnclaveId: string | null
-): boolean {
-	const recEnclave = record.enclaveId?.trim() || null;
-	const recRegulated =
-		recEnclave !== null || isRegulatedCompliancePosture(record.compliancePosture);
-
-	if (requestedEnclaveId === null) {
-		return !recRegulated;
-	}
-	return recEnclave === requestedEnclaveId;
-}
 
 /**
  * Normalize raw model/harness identifiers to canonical model families.
@@ -221,14 +181,6 @@ export function resolveAnalyticsWindow(
 		windowStartMs: nowMs - days * DAY_MS,
 		windowEndMs: nowMs,
 	};
-}
-
-function round2(n: number): number {
-	return Math.round(n * 100) / 100;
-}
-
-function round4(n: number): number {
-	return Math.round(n * 10_000) / 10_000;
 }
 
 function clamp(n: number, lo: number, hi: number): number {
@@ -296,44 +248,8 @@ export interface ComputeChemistryInput extends ComputeAnalyticsBaseInput {
 }
 
 // ---------------------------------------------------------------------------
-// Shared Ledger Compartment Indexing
+// Shared Wave Event Poison Guard
 // ---------------------------------------------------------------------------
-
-interface FilteredLedgerData {
-	allowedEffortIds: Set<string>;
-	effortsById: Map<string, CrewLedgerEffortRow>;
-	runsById: Map<string, CrewLedgerRunRow>;
-	releasesByEffort: Map<string, CrewLedgerReleaseRow[]>;
-	stats: CrewLedgerPersonaStatRow[];
-	regulatedWithheldCount: number;
-	poisonedRejectedCount: number;
-	withheldWorkspaceHashes: Set<string>;
-	enclavePermittedWorkspaceHashes: Set<string>;
-}
-
-function buildTeamMap(teams: readonly CrewLedgerTeamRow[]): Map<string, CrewLedgerTeamRow> {
-	const map = new Map<string, CrewLedgerTeamRow>();
-	for (const t of teams) {
-		map.set(t.teamId, t);
-	}
-	return map;
-}
-
-function isStatPoisoned(stat: CrewLedgerPersonaStatRow, nowMs: number): boolean {
-	if (isPoisonedTimestamp(stat.createdAtMs, nowMs)) return true;
-	if (isPoisonedMetric(stat.tokensInput)) return true;
-	if (isPoisonedMetric(stat.tokensOutput)) return true;
-	if (isPoisonedMetric(stat.tokensCacheRead)) return true;
-	if (isPoisonedMetric(stat.tokensCacheWrite)) return true;
-	if (stat.costUsd !== null && isPoisonedMetric(stat.costUsd)) return true;
-	if (stat.cacheSavingsUsd !== null && isPoisonedMetric(stat.cacheSavingsUsd)) return true;
-	if (isPoisonedMetric(stat.effectiveVerifiedValueVv)) return true;
-	if (isPoisonedMetric(stat.rawVerifiedValueVv)) return true;
-	if (isPoisonedMetric(stat.bloatCutUsd)) return true;
-	if (isPoisonedMetric(stat.vectorsBlocked)) return true;
-	if (isPoisonedMetric(stat.slicesVerified)) return true;
-	return false;
-}
 
 function isWaveEventPoisoned(ev: CrewWaveTelemetryEvent, nowMs: number): boolean {
 	if (isPoisonedTimestamp(ev.recordedAtMs, nowMs)) return true;
@@ -344,133 +260,6 @@ function isWaveEventPoisoned(ev: CrewWaveTelemetryEvent, nowMs: number): boolean
 	if (isPoisonedMetric(ev.retryCount)) return true;
 	if (isPoisonedMetric(ev.latencyMs)) return true;
 	return false;
-}
-
-function filterLedgerForScope(
-	ledger: CrewLedgerSnapshot | null | undefined,
-	options: {
-		workspaceScope: CrewWorkspaceScope;
-		workspaceHash: string | null;
-		enclaveId: string | null;
-		windowStartMs: number | null;
-		windowEndMs: number;
-		nowMs: number;
-	}
-): FilteredLedgerData {
-	const allowedEffortIds = new Set<string>();
-	const effortsById = new Map<string, CrewLedgerEffortRow>();
-	const runsById = new Map<string, CrewLedgerRunRow>();
-	const releasesByEffort = new Map<string, CrewLedgerReleaseRow[]>();
-	const stats: CrewLedgerPersonaStatRow[] = [];
-	const withheldWorkspaceHashes = new Set<string>();
-	const enclavePermittedWorkspaceHashes = new Set<string>();
-	let regulatedWithheldCount = ledger?.regulatedEffortsWithheldCount ?? 0;
-	let poisonedRejectedCount = 0;
-
-	if (ledger) {
-		for (const h of ledger.withheldRegulatedWorkspaceHashes ?? []) {
-			if (typeof h === 'string' && h.trim().length > 0) {
-				withheldWorkspaceHashes.add(h.trim());
-			}
-		}
-	}
-
-	if (!ledger || ledger.ledgerStatus !== 'connected') {
-		return {
-			allowedEffortIds,
-			effortsById,
-			runsById,
-			releasesByEffort,
-			stats,
-			regulatedWithheldCount,
-			poisonedRejectedCount,
-			withheldWorkspaceHashes,
-			enclavePermittedWorkspaceHashes,
-		};
-	}
-
-	const teamsById = buildTeamMap(ledger.teams);
-
-	for (const effort of ledger.efforts) {
-		const team = effort.teamId ? teamsById.get(effort.teamId) : undefined;
-		const effectiveEnclave = effort.enclaveId ?? team?.enclaveId ?? null;
-		const effectivePosture = team?.compliancePosture ?? null;
-		const effortWsHash = effort.workspaceHash?.trim() ?? '';
-
-		if (
-			!isCompartmentAllowed(
-				{ enclaveId: effectiveEnclave, compliancePosture: effectivePosture },
-				options.enclaveId
-			)
-		) {
-			regulatedWithheldCount += 1;
-			if (effortWsHash) {
-				withheldWorkspaceHashes.add(effortWsHash);
-			}
-			continue;
-		}
-
-		if (options.enclaveId !== null && effortWsHash) {
-			enclavePermittedWorkspaceHashes.add(effortWsHash);
-		}
-
-		// Fail closed when Current Workspace scope has no workspaceHash.
-		if (options.workspaceScope === 'current') {
-			if (!options.workspaceHash || effortWsHash !== options.workspaceHash) {
-				continue;
-			}
-		}
-
-		allowedEffortIds.add(effort.effortId);
-		effortsById.set(effort.effortId, effort);
-	}
-
-	for (const run of ledger.runs) {
-		if (!allowedEffortIds.has(run.effortId)) continue;
-		if (isPoisonedTimestamp(run.startedAtMs, options.nowMs)) {
-			poisonedRejectedCount += 1;
-			continue;
-		}
-		runsById.set(run.runId, run);
-	}
-
-	for (const rel of ledger.effortReleases) {
-		if (!allowedEffortIds.has(rel.effortId)) continue;
-		if (isPoisonedTimestamp(rel.createdAtMs, options.nowMs)) {
-			poisonedRejectedCount += 1;
-			continue;
-		}
-		const list = releasesByEffort.get(rel.effortId) ?? [];
-		list.push(rel);
-		releasesByEffort.set(rel.effortId, list);
-	}
-
-	for (const stat of ledger.personaRunStats) {
-		if (!allowedEffortIds.has(stat.effortId)) continue;
-		if (isStatPoisoned(stat, options.nowMs)) {
-			poisonedRejectedCount += 1;
-			continue;
-		}
-		if (options.windowStartMs !== null && stat.createdAtMs < options.windowStartMs) {
-			continue;
-		}
-		if (stat.createdAtMs > options.windowEndMs) {
-			continue;
-		}
-		stats.push(stat);
-	}
-
-	return {
-		allowedEffortIds,
-		effortsById,
-		runsById,
-		releasesByEffort,
-		stats,
-		regulatedWithheldCount,
-		poisonedRejectedCount,
-		withheldWorkspaceHashes,
-		enclavePermittedWorkspaceHashes,
-	};
 }
 
 function effortMatchesBoardSlug(effortId: string, flashmobSlug: string): boolean {

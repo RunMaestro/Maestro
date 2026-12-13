@@ -51,8 +51,8 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	});
 
-	it('migrates crew-cache.sqlite to v2+ with append-only crew_decision_journal, posture overrides, and watchdog cooldowns', () => {
-		expect(CREW_CACHE_SCHEMA_VERSION).toBeGreaterThanOrEqual(2);
+	it('initializes crew-cache.sqlite v1 baseline with append-only crew_decision_journal, posture overrides, and watchdog cooldowns', () => {
+		expect(CREW_CACHE_SCHEMA_VERSION).toBe(1);
 		expect(cacheDb.getSchemaVersion()).toBe(CREW_CACHE_SCHEMA_VERSION);
 
 		cacheDb.appendDecisionJournal({

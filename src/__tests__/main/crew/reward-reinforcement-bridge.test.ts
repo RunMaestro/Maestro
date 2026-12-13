@@ -426,4 +426,52 @@ module.exports = {
 		expect(receipt.bucket).toBe('preferences');
 		expect(receipt.grpoDelta).toBe(1);
 	});
+
+	it('runs DLP redaction with line boundaries intact BEFORE flattening/clipping inputs and stderr (CodeRabbit I6)', async () => {
+		const reposDir = path.join(tempDir, 'repos-dlp');
+		const cfgDir = path.join(tempDir, 'cfg-dlp');
+		fs.mkdirSync(cfgDir, { recursive: true });
+		const hooksDir = path.join(reposDir, 'NeckBeard', 'hooks');
+		fs.mkdirSync(hooksDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(hooksDir, 'memory.js'),
+			`'use strict';
+module.exports = {
+  recordGrpoSignal() { return { id: 'g1' }; },
+  addMemory() { return { id: 'm1' }; },
+};`,
+			'utf8'
+		);
+
+		const pemBlock = [
+			'-----BEGIN RSA PRIVATE KEY-----',
+			'MIIEowIBAAKCAQEA' + 'A'.repeat(260),
+			'SECRET_KEY_BODY_LINE_PAST_240_CHARS',
+			'-----END RSA PRIVATE KEY-----',
+		].join('\n');
+
+		let capturedSummary = '';
+		const receipt = await dispatchAwardToCrewReinforcement({
+			personaId: 'neckbeard',
+			stamp: 'MVP',
+			note: `Great catch on key handling:\n${pemBlock}`,
+			reposDir,
+			configDirOverride: cfgDir,
+			runNodeScript: async ({ stdinJson }) => {
+				const parsed = JSON.parse(stdinJson) as { summary: string };
+				capturedSummary = parsed.summary;
+				return {
+					exitCode: 1,
+					stdout: '',
+					stderr: `Engine error with leaked key:\n${pemBlock}`,
+				};
+			},
+		});
+
+		expect(capturedSummary).not.toContain('MIIEowIBAAKCAQEA');
+		expect(capturedSummary).not.toContain('SECRET_KEY_BODY_LINE');
+		expect(receipt.status).toBe('error');
+		expect(receipt.detail).not.toContain('MIIEowIBAAKCAQEA');
+		expect(receipt.detail).not.toContain('SECRET_KEY_BODY_LINE');
+	});
 });

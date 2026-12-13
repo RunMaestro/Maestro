@@ -7,6 +7,7 @@ import {
 	assertAllowedCrewOriginUrl,
 	buildHardenedGitFlags,
 	buildScrubbedChildEnv,
+	CREW_SETUP_STATE_FILENAME,
 	CrewSetupService,
 	runSafeExecFile,
 	validateSafeReposDir,
@@ -1338,5 +1339,66 @@ console.log(JSON.stringify({ ok: true }));
 		expect(readiness.hasNode18Plus).toBe(false);
 		expect(readiness.nodeVersion).toBeNull();
 		expect(readiness.missingComponents.some((c) => c.id === 'prereq-node')).toBe(true);
+	});
+
+	it('derives Windows forbidden system prefixes from SYSTEMROOT and populates savedPreset + expectedPersonaIds on readiness (CodeRabbit I11)', async () => {
+		const prevSystemRoot = process.env.SYSTEMROOT;
+		const prevProgramFiles = process.env.ProgramFiles;
+		process.env.SYSTEMROOT = 'D:\\Windows';
+		delete process.env.ProgramFiles;
+		try {
+			const blockedWin = validateSafeReposDir('D:\\Windows\\System32\\crew', {
+				platform: 'win32',
+			});
+			expect(blockedWin.ok).toBe(false);
+			const blockedProgFiles = validateSafeReposDir('D:\\Program Files\\Crew', {
+				platform: 'win32',
+			});
+			expect(blockedProgFiles.ok).toBe(false);
+		} finally {
+			if (prevSystemRoot === undefined) {
+				delete process.env.SYSTEMROOT;
+			} else {
+				process.env.SYSTEMROOT = prevSystemRoot;
+			}
+			if (prevProgramFiles !== undefined) {
+				process.env.ProgramFiles = prevProgramFiles;
+			}
+		}
+
+		// CodeRabbit I11: checkReadiness() populates savedPreset and expectedPersonaIds from persisted state
+		populateReadyEnvironment(homeDir, configDir, reposDir);
+		fs.writeFileSync(
+			path.join(configDir, CREW_SETUP_STATE_FILENAME),
+			JSON.stringify({
+				version: 1,
+				preset: 'founding-5',
+				expectedPersonaIds: ['rainmaker', 'propellerhead', 'neckbeard', 'hipster', 'edgelord'],
+				updatedAtMs: Date.now(),
+			}),
+			'utf8'
+		);
+		const svc = new CrewSetupService({
+			homeDir,
+			configDirOverride: configDir,
+			reposDirOverride: reposDir,
+			commandRunner: vi.fn(async (req: CrewExecFileRequest): Promise<CrewExecFileResult> => {
+				if (req.command === 'git') return { exitCode: 0, stdout: 'git version 2.45.0', stderr: '' };
+				if (req.command === 'node' && req.args[0] === '--version') {
+					return { exitCode: 0, stdout: 'v22.5.0', stderr: '' };
+				}
+				return { exitCode: 0, stdout: '2.0.0', stderr: '' };
+			}),
+		});
+		const readiness = await svc.checkReadiness(['claude-code']);
+		expect(readiness.savedPreset).toBe('founding-5');
+		expect(readiness.expectedPersonaIds).toEqual([
+			'rainmaker',
+			'propellerhead',
+			'neckbeard',
+			'hipster',
+			'edgelord',
+		]);
+		expect(readiness.expectedPersonaCount).toBe(5);
 	});
 });

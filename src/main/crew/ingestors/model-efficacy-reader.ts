@@ -16,7 +16,6 @@
  *   `0o600` mode, and `renameSync`.
  */
 
-import Database from 'better-sqlite3';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -36,7 +35,6 @@ import {
 	MAX_MODEL_PROFILES_BYTES,
 	MAX_MODEL_RUNS_JSON_BYTES,
 	MAX_MODEL_RUNS_QUERY_ROWS,
-	SQLITE_BUSY_TIMEOUT_MS,
 	isCrewModelBoardCeremony,
 	isCrewModelEffort,
 	isCrewModelMcpMode,
@@ -52,16 +50,16 @@ import type {
 	CrewModelRunSource,
 	CrewModelSessionFootprint,
 } from '../../../shared/crew/types';
+import { withFileLock, writeFileAtomicNoFollow } from '../lockfile';
 import {
 	PROTO_POLLUTION_KEYS,
 	assertPathContainedInRoot,
 	hashWorkspacePath,
-	isSqliteLockedOrBusy,
 	parseSafeJson,
 	readBoundedFileSync,
 	sanitizeUntrustedText,
-	validateSqliteDatabasePath,
 } from '../path-safety';
+import { withSafeReadOnlySqlite } from '../sqlite-reader-helpers';
 
 // ---------------------------------------------------------------------------
 // Exported Snapshot Types
@@ -988,32 +986,7 @@ export function readCrewModelRuns(
 	}
 
 	const dbPath = path.join(configDir, 'telemetry', 'crew-hq.sqlite');
-	const validation = validateSqliteDatabasePath(dbPath, {
-		allowedRoot: configDir,
-		mustExist: true,
-	});
-	if (!validation.ok) {
-		if (validation.reason === 'missing') {
-			return readModelRunsFromJsonFallback(configDir, options);
-		}
-		return {
-			status: 'unsafe_path',
-			source: 'empty',
-			errorDetail: validation.detail,
-			runs: [],
-		};
-	}
-
-	let db: Database.Database | null = null;
-	try {
-		db = new Database(validation.resolvedPath, {
-			readonly: true,
-			fileMustExist: true,
-			timeout: SQLITE_BUSY_TIMEOUT_MS,
-		});
-		db.pragma('query_only = ON');
-		db.pragma('temp_store = MEMORY');
-
+	const res = withSafeReadOnlySqlite(dbPath, { allowedRoot: configDir }, (db) => {
 		const tables = new Set(
 			(
 				db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{
@@ -1022,7 +995,7 @@ export function readCrewModelRuns(
 			).map((r) => r.name)
 		);
 		if (!tables.has('model_runs')) {
-			return readModelRunsFromJsonFallback(configDir, options);
+			return null;
 		}
 
 		const cols = new Set(
@@ -1102,35 +1075,28 @@ export function readCrewModelRuns(
 			}
 			runs.push(normalized);
 		}
-		return {
-			status: 'ok',
-			source: 'sqlite',
-			runs,
-		};
-	} catch (err) {
-		if (isSqliteLockedOrBusy(err)) {
-			return {
-				status: 'busy',
-				source: 'empty',
-				errorDetail: 'crew-hq.sqlite is busy or locked',
-				runs: [],
-			};
+		return runs;
+	});
+
+	if (!res.ok) {
+		if (res.reason === 'missing') {
+			return readModelRunsFromJsonFallback(configDir, options);
 		}
 		return {
-			status: 'error',
+			status: res.reason,
 			source: 'empty',
-			errorDetail: err instanceof Error ? err.message : String(err),
+			errorDetail: res.reason === 'busy' ? 'crew-hq.sqlite is busy or locked' : res.detail,
 			runs: [],
 		};
-	} finally {
-		if (db) {
-			try {
-				db.close();
-			} catch {
-				// Best-effort immediate close
-			}
-		}
 	}
+	if (res.value === null) {
+		return readModelRunsFromJsonFallback(configDir, options);
+	}
+	return {
+		status: 'ok',
+		source: 'sqlite',
+		runs: res.value,
+	};
 }
 
 // ---------------------------------------------------------------------------
@@ -1274,32 +1240,7 @@ export function readCrewSessionFootprint(configDir: string): CrewSessionFootprin
 	}
 
 	const dbPath = path.join(configDir, 'telemetry', 'crew-hq.sqlite');
-	const validation = validateSqliteDatabasePath(dbPath, {
-		allowedRoot: configDir,
-		mustExist: true,
-	});
-	if (!validation.ok) {
-		if (validation.reason === 'missing') {
-			return readSessionFootprintFromJsonFallback(configDir);
-		}
-		return {
-			status: 'unsafe_path',
-			source: 'empty',
-			errorDetail: validation.detail,
-			entries: [],
-		};
-	}
-
-	let db: Database.Database | null = null;
-	try {
-		db = new Database(validation.resolvedPath, {
-			readonly: true,
-			fileMustExist: true,
-			timeout: SQLITE_BUSY_TIMEOUT_MS,
-		});
-		db.pragma('query_only = ON');
-		db.pragma('temp_store = MEMORY');
-
+	const res = withSafeReadOnlySqlite(dbPath, { allowedRoot: configDir }, (db) => {
 		const tables = new Set(
 			(
 				db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{
@@ -1308,7 +1249,7 @@ export function readCrewSessionFootprint(configDir: string): CrewSessionFootprin
 			).map((r) => r.name)
 		);
 		if (!tables.has('sessions_cache')) {
-			return readSessionFootprintFromJsonFallback(configDir);
+			return null;
 		}
 
 		const stmt = db.prepare(
@@ -1336,36 +1277,28 @@ export function readCrewSessionFootprint(configDir: string): CrewSessionFootprin
 				// Skip corrupt JSON payload row safely
 			}
 		}
+		return finalizeFootprintMap(acc);
+	});
 
-		return {
-			status: 'ok',
-			source: 'sqlite',
-			entries: finalizeFootprintMap(acc),
-		};
-	} catch (err) {
-		if (isSqliteLockedOrBusy(err)) {
-			return {
-				status: 'busy',
-				source: 'empty',
-				errorDetail: 'crew-hq.sqlite is busy or locked',
-				entries: [],
-			};
+	if (!res.ok) {
+		if (res.reason === 'missing') {
+			return readSessionFootprintFromJsonFallback(configDir);
 		}
 		return {
-			status: 'error',
+			status: res.reason,
 			source: 'empty',
-			errorDetail: err instanceof Error ? err.message : String(err),
+			errorDetail: res.reason === 'busy' ? 'crew-hq.sqlite is busy or locked' : res.detail,
 			entries: [],
 		};
-	} finally {
-		if (db) {
-			try {
-				db.close();
-			} catch {
-				// Best-effort immediate close
-			}
-		}
 	}
+	if (res.value === null) {
+		return readSessionFootprintFromJsonFallback(configDir);
+	}
+	return {
+		status: 'ok',
+		source: 'sqlite',
+		entries: res.value,
+	};
 }
 
 function parseRawSessionPayload(
@@ -1503,32 +1436,7 @@ export function readCrewRawSessions(configDir: string): CrewRawSessionsSnapshot 
 	}
 
 	const dbPath = path.join(configDir, 'telemetry', 'crew-hq.sqlite');
-	const validation = validateSqliteDatabasePath(dbPath, {
-		allowedRoot: configDir,
-		mustExist: true,
-	});
-	if (!validation.ok) {
-		if (validation.reason === 'missing') {
-			return readRawSessionsFromJsonFallback(configDir);
-		}
-		return {
-			status: 'unsafe_path',
-			source: 'empty',
-			errorDetail: validation.detail,
-			sessions: [],
-		};
-	}
-
-	let db: Database.Database | null = null;
-	try {
-		db = new Database(validation.resolvedPath, {
-			readonly: true,
-			fileMustExist: true,
-			timeout: SQLITE_BUSY_TIMEOUT_MS,
-		});
-		db.pragma('query_only = ON');
-		db.pragma('temp_store = MEMORY');
-
+	const res = withSafeReadOnlySqlite(dbPath, { allowedRoot: configDir }, (db) => {
 		const tables = new Set(
 			(
 				db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{
@@ -1537,7 +1445,7 @@ export function readCrewRawSessions(configDir: string): CrewRawSessionsSnapshot 
 			).map((r) => r.name)
 		);
 		if (!tables.has('sessions_cache')) {
-			return readRawSessionsFromJsonFallback(configDir);
+			return null;
 		}
 
 		const stmt = db.prepare(
@@ -1578,36 +1486,28 @@ export function readCrewRawSessions(configDir: string): CrewRawSessionsSnapshot 
 				// Skip corrupt JSON payload row safely
 			}
 		}
+		return sessions;
+	});
 
-		return {
-			status: 'ok',
-			source: 'sqlite',
-			sessions,
-		};
-	} catch (err) {
-		if (isSqliteLockedOrBusy(err)) {
-			return {
-				status: 'busy',
-				source: 'empty',
-				errorDetail: 'crew-hq.sqlite is busy or locked',
-				sessions: [],
-			};
+	if (!res.ok) {
+		if (res.reason === 'missing') {
+			return readRawSessionsFromJsonFallback(configDir);
 		}
 		return {
-			status: 'error',
+			status: res.reason,
 			source: 'empty',
-			errorDetail: err instanceof Error ? err.message : String(err),
+			errorDetail: res.reason === 'busy' ? 'crew-hq.sqlite is busy or locked' : res.detail,
 			sessions: [],
 		};
-	} finally {
-		if (db) {
-			try {
-				db.close();
-			} catch {
-				// Best-effort immediate close
-			}
-		}
 	}
+	if (res.value === null) {
+		return readRawSessionsFromJsonFallback(configDir);
+	}
+	return {
+		status: 'ok',
+		source: 'sqlite',
+		sessions: res.value,
+	};
 }
 
 // ---------------------------------------------------------------------------
@@ -2021,388 +1921,32 @@ function serializeModelProfilesStore(store: unknown): string {
 }
 
 function writeJsonAtomicNoFollow(realDir: string, targetPath: string, payload: string): void {
-	const buf = Buffer.from(payload, 'utf8');
-	if (buf.length > MAX_MODEL_PROFILES_BYTES) {
-		throw new Error(
-			`Serialized model-profiles.json exceeds maximum allowed size (${MAX_MODEL_PROFILES_BYTES} bytes)`
-		);
-	}
-
-	const tmpName = `model-profiles.json.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-	const tmpPath = path.join(realDir, tmpName);
-	const tmpContained = assertPathContainedInRoot(tmpPath, realDir, { allowMissing: true });
-	if (!tmpContained.ok) {
-		throw new Error(`Unsafe temp path: ${tmpContained.detail}`);
-	}
-
-	let flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
-	if (typeof fs.constants.O_NOFOLLOW === 'number') {
-		flags |= fs.constants.O_NOFOLLOW;
-	}
-
-	let fd: number | null = null;
-	try {
-		fd = fs.openSync(tmpContained.realPath, flags, 0o600);
-		const fstat = fs.fstatSync(fd);
-		if (!fstat.isFile()) {
-			throw new Error('Temp file descriptor is not a regular file');
-		}
-		let written = 0;
-		while (written < buf.length) {
-			const n = fs.writeSync(fd, buf, written, buf.length - written);
-			if (n <= 0) break;
-			written += n;
-		}
-		fs.fsyncSync(fd);
-		fs.closeSync(fd);
-		fd = null;
-
-		// Re-check target immediately prior to atomic rename
-		try {
-			const targetStat = fs.lstatSync(targetPath);
-			if (targetStat.isSymbolicLink() || !targetStat.isFile()) {
-				throw new Error('Target model-profiles.json became unsafe prior to rename');
-			}
-		} catch (err) {
-			const code = (err as NodeJS.ErrnoException | null)?.code;
-			if (code !== 'ENOENT') throw err;
-		}
-
-		fs.renameSync(tmpContained.realPath, targetPath);
-		if (process.platform !== 'win32') {
-			try {
-				fs.chmodSync(targetPath, 0o600);
-			} catch {
-				// Best-effort permission hardening
-			}
-		}
-	} catch (err) {
-		if (fd !== null) {
-			try {
-				fs.closeSync(fd);
-			} catch {
-				// Ignore close error
-			}
-		}
-		try {
-			fs.unlinkSync(tmpContained.realPath);
-		} catch {
-			// Best-effort cleanup
-		}
-		throw err;
-	}
+	writeFileAtomicNoFollow({
+		realDir,
+		targetPath,
+		filename: 'model-profiles.json',
+		data: payload,
+		maxBytes: MAX_MODEL_PROFILES_BYTES,
+		prefixDot: false,
+	});
 }
 
 const MODEL_PROFILES_LOCK_FILENAME = '.model-profiles.json.lock';
 const MODEL_PROFILES_RECLAIM_LOCK_FILENAME = '.model-profiles.json.lock.reclaim';
-const MODEL_PROFILES_LOCK_TIMEOUT_MS = 5_000;
-const MODEL_PROFILES_STALE_LOCK_MS = 15_000;
-const MODEL_PROFILES_DEAD_PID_MIN_AGE_MS = 250;
-const lockSleepBuffer = new Int32Array(new SharedArrayBuffer(4));
-
-function sleepSyncBounded(ms: number): void {
-	const clamped = Math.max(1, Math.min(200, Math.floor(ms)));
-	try {
-		Atomics.wait(lockSleepBuffer, 0, 0, clamped);
-	} catch {
-		const deadline = Date.now() + clamped;
-		while (Date.now() < deadline) {
-			// Fallback spin only if Atomics.wait is unavailable
-		}
-	}
-}
-
-function isDefinitelyDeadPid(pid: unknown): boolean {
-	if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0 || pid === process.pid) {
-		return false;
-	}
-	try {
-		process.kill(pid, 0);
-		return false;
-	} catch (err) {
-		const code = (err as NodeJS.ErrnoException | null)?.code;
-		return code === 'ESRCH';
-	}
-}
-
-function readLockTokenSafe(lockPath: string): { pid?: number; token?: string } | null {
-	try {
-		const stat = fs.lstatSync(lockPath);
-		if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 4096) return null;
-		const raw = fs.readFileSync(lockPath, 'utf8');
-		const parsed = JSON.parse(raw) as unknown;
-		if (!parsed || typeof parsed !== 'object') return null;
-		return parsed as { pid?: number; token?: string };
-	} catch {
-		return null;
-	}
-}
-
-function isModelProfilesLockMetadataStale(
-	meta: { pid?: number; token?: string } | null,
-	ageMs: number,
-	staleLockMs: number
-): boolean {
-	if (meta !== null && typeof meta.pid === 'number' && Number.isInteger(meta.pid) && meta.pid > 0) {
-		// Never reclaim a lock solely due to age while its recorded owner PID is still alive.
-		return isDefinitelyDeadPid(meta.pid);
-	}
-	// Corrupt or unparseable lock metadata is only eligible for reclamation after stale grace.
-	return ageMs >= staleLockMs;
-}
-
-function tryReclaimStaleLock(params: {
-	lockPath: string;
-	reclaimLockPath: string;
-	flags: number;
-	observedIno: number;
-	observedMtimeMs: number;
-	observedToken: string | undefined;
-	staleLockMs: number;
-	deadPidMinAgeMs: number;
-	label: string;
-}): boolean {
-	const reclaimToken = crypto.randomBytes(12).toString('hex');
-	let reclaimFd: number | null = null;
-	try {
-		reclaimFd = fs.openSync(params.reclaimLockPath, params.flags, 0o600);
-		const fstat = fs.fstatSync(reclaimFd);
-		if (!fstat.isFile()) {
-			throw new Error(`Unsafe non-regular ${params.label} reclaim lock descriptor`);
-		}
-		const payload = JSON.stringify({
-			pid: process.pid,
-			token: reclaimToken,
-			acquiredAtMs: Date.now(),
-		});
-		fs.writeSync(reclaimFd, payload, 0, 'utf8');
-		fs.closeSync(reclaimFd);
-		reclaimFd = null;
-	} catch (err) {
-		if (reclaimFd !== null) {
-			try {
-				fs.closeSync(reclaimFd);
-			} catch {
-				// Ignore close error
-			}
-			try {
-				fs.unlinkSync(params.reclaimLockPath);
-			} catch {
-				// Best-effort cleanup of lock created by this attempt
-			}
-		}
-		const code = (err as NodeJS.ErrnoException | null)?.code;
-		if (code !== 'EEXIST') {
-			throw err;
-		}
-		// Another process is actively reclaiming, or crashed holding the reclaim lock.
-		try {
-			const reclaimStat = fs.lstatSync(params.reclaimLockPath);
-			if (reclaimStat.isSymbolicLink() || !reclaimStat.isFile()) {
-				throw new Error(`Unsafe non-regular ${params.label} reclaim lock file`);
-			}
-			const reclaimAgeMs = Date.now() - reclaimStat.mtimeMs;
-			const reclaimMeta =
-				reclaimAgeMs >= params.deadPidMinAgeMs ? readLockTokenSafe(params.reclaimLockPath) : null;
-			const reclaimIsStale =
-				reclaimAgeMs >= params.deadPidMinAgeMs &&
-				isModelProfilesLockMetadataStale(reclaimMeta, reclaimAgeMs, params.staleLockMs);
-			if (reclaimIsStale) {
-				try {
-					fs.unlinkSync(params.reclaimLockPath);
-				} catch (unlinkErr) {
-					const unlinkCode = (unlinkErr as NodeJS.ErrnoException | null)?.code;
-					if (unlinkCode !== 'ENOENT') {
-						throw unlinkErr;
-					}
-				}
-			}
-		} catch (statErr) {
-			const statCode = (statErr as NodeJS.ErrnoException | null)?.code;
-			if (statCode !== 'ENOENT') {
-				throw statErr;
-			}
-		}
-		return false;
-	}
-
-	try {
-		let currentStat: fs.Stats;
-		try {
-			currentStat = fs.lstatSync(params.lockPath);
-		} catch (statErr) {
-			const statCode = (statErr as NodeJS.ErrnoException | null)?.code;
-			if (statCode === 'ENOENT') {
-				return false;
-			}
-			throw statErr;
-		}
-		if (currentStat.isSymbolicLink() || !currentStat.isFile()) {
-			throw new Error(`Unsafe non-regular ${params.label} lock file`);
-		}
-		const currentMeta = readLockTokenSafe(params.lockPath);
-		const currentAgeMs = Date.now() - currentStat.mtimeMs;
-		const stillStale = isModelProfilesLockMetadataStale(
-			currentMeta,
-			currentAgeMs,
-			params.staleLockMs
-		);
-		const sameIno =
-			params.observedIno !== 0 && currentStat.ino !== 0
-				? currentStat.ino === params.observedIno
-				: true;
-		const sameMtime = currentStat.mtimeMs === params.observedMtimeMs;
-		const sameToken = currentMeta?.token === params.observedToken;
-		if (!stillStale || !sameIno || !sameMtime || !sameToken) {
-			return false;
-		}
-		try {
-			fs.unlinkSync(params.lockPath);
-			return true;
-		} catch (unlinkErr) {
-			const unlinkCode = (unlinkErr as NodeJS.ErrnoException | null)?.code;
-			if (unlinkCode === 'ENOENT') {
-				return false;
-			}
-			throw unlinkErr;
-		}
-	} finally {
-		try {
-			const meta = readLockTokenSafe(params.reclaimLockPath);
-			if (meta && meta.token === reclaimToken) {
-				fs.unlinkSync(params.reclaimLockPath);
-			}
-		} catch {
-			// Best-effort reclaim lock cleanup
-		}
-	}
-}
 
 /**
  * Cross-process file lock protecting read + revision check + atomic replace of `model-profiles.json`.
- * Uses atomic `O_CREAT | O_EXCL` lockfile creation with bounded non-spinning retry and serialized stale-lock recovery.
  */
 function withModelProfilesFileLock<T>(realDir: string, fn: () => T): T {
-	const lockCandidate = path.join(realDir, MODEL_PROFILES_LOCK_FILENAME);
-	const lockContained = assertPathContainedInRoot(lockCandidate, realDir, { allowMissing: true });
-	if (!lockContained.ok) {
-		throw new Error(`Unsafe model-profiles lock path: ${lockContained.detail}`);
-	}
-	const reclaimCandidate = path.join(realDir, MODEL_PROFILES_RECLAIM_LOCK_FILENAME);
-	const reclaimContained = assertPathContainedInRoot(reclaimCandidate, realDir, {
-		allowMissing: true,
-	});
-	if (!reclaimContained.ok) {
-		throw new Error(`Unsafe model-profiles reclaim lock path: ${reclaimContained.detail}`);
-	}
-	const lockPath = lockContained.realPath;
-	const reclaimLockPath = reclaimContained.realPath;
-	const token = crypto.randomBytes(12).toString('hex');
-
-	let flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
-	if (typeof fs.constants.O_NOFOLLOW === 'number') {
-		flags |= fs.constants.O_NOFOLLOW;
-	}
-
-	const deadline = Date.now() + MODEL_PROFILES_LOCK_TIMEOUT_MS;
-	let backoffMs = 5;
-	let reclaimAttempts = 0;
-	let acquired = false;
-
-	while (!acquired) {
-		let fd: number | null = null;
-		try {
-			fd = fs.openSync(lockPath, flags, 0o600);
-			const fstat = fs.fstatSync(fd);
-			if (!fstat.isFile()) {
-				throw new Error('Model profiles lock descriptor is not a regular file');
-			}
-			const payload = JSON.stringify({
-				pid: process.pid,
-				token,
-				acquiredAtMs: Date.now(),
-			});
-			fs.writeSync(fd, payload, 0, 'utf8');
-			fs.closeSync(fd);
-			fd = null;
-			acquired = true;
-		} catch (err) {
-			if (fd !== null) {
-				try {
-					fs.closeSync(fd);
-				} catch {
-					// Ignore close error
-				}
-				try {
-					fs.unlinkSync(lockPath);
-				} catch {
-					// Best-effort cleanup of lock created by this attempt
-				}
-			}
-			const code = (err as NodeJS.ErrnoException | null)?.code;
-			if (code !== 'EEXIST') {
-				throw err;
-			}
-
-			// Inspect existing lock for symlink safety or serialized stale-lock recovery
-			let reclaimedStale = false;
-			try {
-				const existingStat = fs.lstatSync(lockPath);
-				if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
-					throw new Error('Unsafe non-regular model-profiles.json lock file');
-				}
-				const ageMs = Date.now() - existingStat.mtimeMs;
-				const meta =
-					ageMs >= MODEL_PROFILES_DEAD_PID_MIN_AGE_MS ? readLockTokenSafe(lockPath) : null;
-				const isStale =
-					ageMs >= MODEL_PROFILES_DEAD_PID_MIN_AGE_MS &&
-					isModelProfilesLockMetadataStale(meta, ageMs, MODEL_PROFILES_STALE_LOCK_MS);
-				if (isStale) {
-					reclaimedStale = tryReclaimStaleLock({
-						lockPath,
-						reclaimLockPath,
-						flags,
-						observedIno: existingStat.ino,
-						observedMtimeMs: existingStat.mtimeMs,
-						observedToken: meta?.token,
-						staleLockMs: MODEL_PROFILES_STALE_LOCK_MS,
-						deadPidMinAgeMs: MODEL_PROFILES_DEAD_PID_MIN_AGE_MS,
-						label: 'model-profiles.json',
-					});
-					if (reclaimedStale) {
-						reclaimAttempts += 1;
-					}
-				}
-			} catch (statErr) {
-				const statCode = (statErr as NodeJS.ErrnoException | null)?.code;
-				if (statCode !== 'ENOENT') {
-					throw statErr;
-				}
-			}
-
-			const remainingMs = deadline - Date.now();
-			if (remainingMs <= 0) {
-				throw new Error('Timed out acquiring model-profiles.json lock');
-			}
-			if (!reclaimedStale || reclaimAttempts > 1) {
-				sleepSyncBounded(Math.min(backoffMs, remainingMs));
-				backoffMs = Math.min(40, backoffMs * 2);
-			}
-		}
-	}
-
-	try {
-		return fn();
-	} finally {
-		try {
-			const meta = readLockTokenSafe(lockPath);
-			if (meta && meta.token === token) {
-				fs.unlinkSync(lockPath);
-			}
-		} catch {
-			// Best-effort lock cleanup
-		}
-	}
+	return withFileLock(
+		{
+			realDir,
+			lockFilename: MODEL_PROFILES_LOCK_FILENAME,
+			reclaimLockFilename: MODEL_PROFILES_RECLAIM_LOCK_FILENAME,
+			label: 'model-profiles.json',
+		},
+		fn
+	);
 }
 
 function computeMonotonicProfileUpdatedAtIso(

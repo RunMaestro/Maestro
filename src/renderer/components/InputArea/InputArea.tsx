@@ -605,6 +605,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 					surface="toolbar"
 					workspaceHash={composerWorkspaceHash}
 					workspacePath={composerWorkspacePath}
+					isRemote={composerSessionIsRemote}
 					workspaceScopeKey={composerWorkspaceScopeKey}
 				/>
 			) : undefined,
@@ -614,6 +615,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 			theme,
 			composerWorkspaceHash,
 			composerWorkspacePath,
+			composerSessionIsRemote,
 			composerWorkspaceScopeKey,
 		]
 	);
@@ -626,6 +628,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 					surface="phone-sheet"
 					workspaceHash={composerWorkspaceHash}
 					workspacePath={composerWorkspacePath}
+					isRemote={composerSessionIsRemote}
 					workspaceScopeKey={composerWorkspaceScopeKey}
 				/>
 			) : undefined,
@@ -635,6 +638,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 			theme,
 			composerWorkspaceHash,
 			composerWorkspacePath,
+			composerSessionIsRemote,
 			composerWorkspaceScopeKey,
 		]
 	);

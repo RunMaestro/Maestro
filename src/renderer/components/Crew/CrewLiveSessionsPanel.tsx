@@ -59,10 +59,12 @@ import { useBatchStore } from '../../stores/batchStore';
 import { useThoughtStreamStore, type ThoughtBuffer } from '../../stores/thoughtStreamStore';
 import { useCrewStore } from '../../stores/crewStore';
 import {
-	computeCrewWorkspaceHash,
 	getCachedCrewWorkspaceHash,
 	normalizeWorkspacePathForHash,
+	resolveCrewWorkspaceHash,
 } from '../../utils/crewWorkspaceHash';
+import { isSessionRemote } from '../../utils/sessionHelpers';
+import { getInspectableTabs } from './crewStageHelpers';
 import { FilterInput } from '../ui/FilterInput';
 import {
 	CrewAvatar,
@@ -117,26 +119,6 @@ export interface CrewLiveSessionsPanelProps {
 	onSelectCrewTask?: (taskId: string) => void;
 	onOpenDossier?: (personaId: string) => void;
 	onParkForTabJump?: () => void;
-}
-
-/** Get the tabs worth displaying for a session (visible tabs + any busy hidden/orphaned tabs). */
-function getInspectableTabs(session: Session): AITab[] {
-	const result: AITab[] = [];
-	const seen = new Set<string>();
-	for (const tab of session.aiTabs ?? []) {
-		if (tab.hidden && tab.state !== 'busy') continue;
-		if (!seen.has(tab.id)) {
-			seen.add(tab.id);
-			result.push(tab);
-		}
-	}
-	for (const orphan of session.orphanedThinkingTabs ?? []) {
-		if (!seen.has(orphan.id)) {
-			seen.add(orphan.id);
-			result.push(orphan);
-		}
-	}
-	return result;
 }
 
 function getTabQueuedItems(session: Session, tabId: string): QueuedItem[] {
@@ -373,22 +355,24 @@ export function CrewLiveSessionsPanel({
 		});
 	}, []);
 
-	// Key resolved workspace hashes by normalized directory path (never by session ID alone),
-	// so changing an agent's working directory immediately stops matching boards from its old path.
+	// Key resolved workspace hashes by locality + normalized directory path (never by session ID alone),
+	// so changing cwd or mixing local vs SSH remote sessions with identical paths never cross-pollinates.
 	const [workspaceHashesByPath, setWorkspaceHashesByPath] = useState<Record<string, string>>({});
 
 	useEffect(() => {
 		let cancelled = false;
-		const unresolved = new Set<string>();
+		const unresolved = new Map<string, { normalizedPath: string; isRemote: boolean }>();
 		const immediate: Record<string, string> = {};
 		for (const session of sessions) {
 			const normalizedPath = normalizeWorkspacePathForHash(session.cwd || session.projectRoot);
 			if (!normalizedPath) continue;
-			const cached = getCachedCrewWorkspaceHash(normalizedPath);
+			const isRemote = isSessionRemote(session);
+			const cacheKey = `${isRemote ? 'remote' : 'local'}::${normalizedPath}`;
+			const cached = getCachedCrewWorkspaceHash(normalizedPath, { isRemote });
 			if (cached) {
-				immediate[normalizedPath] = cached;
+				immediate[cacheKey] = cached;
 			} else {
-				unresolved.add(normalizedPath);
+				unresolved.set(cacheKey, { normalizedPath, isRemote });
 			}
 		}
 		if (Object.keys(immediate).length > 0) {
@@ -405,15 +389,17 @@ export function CrewLiveSessionsPanel({
 		}
 		if (unresolved.size === 0) return;
 		void Promise.all(
-			Array.from(unresolved).map(async (normalizedPath) => ({
-				normalizedPath,
-				hash: await computeCrewWorkspaceHash(normalizedPath),
+			Array.from(unresolved.entries()).map(async ([cacheKey, item]) => ({
+				cacheKey,
+				hash: await resolveCrewWorkspaceHash(item.normalizedPath, {
+					isRemote: item.isRemote,
+				}).catch(() => undefined),
 			}))
 		).then((results) => {
 			if (cancelled) return;
 			const resolvedMap: Record<string, string> = {};
 			for (const r of results) {
-				if (r.hash) resolvedMap[r.normalizedPath] = r.hash;
+				if (r.hash) resolvedMap[r.cacheKey] = r.hash;
 			}
 			if (Object.keys(resolvedMap).length > 0) {
 				setWorkspaceHashesByPath((prev) => ({ ...prev, ...resolvedMap }));
@@ -431,9 +417,11 @@ export function CrewLiveSessionsPanel({
 				const buffer = thoughtBuffers[session.id];
 				const summary = summarizeLiveSession(session, batch, buffer, roster);
 				const normalizedWsPath = normalizeWorkspacePathForHash(session.cwd || session.projectRoot);
+				const isRemote = isSessionRemote(session);
+				const cacheKey = `${isRemote ? 'remote' : 'local'}::${normalizedWsPath}`;
 				const sessionWsHash = normalizedWsPath
-					? (getCachedCrewWorkspaceHash(normalizedWsPath) ??
-						workspaceHashesByPath[normalizedWsPath])
+					? (getCachedCrewWorkspaceHash(normalizedWsPath, { isRemote }) ??
+						workspaceHashesByPath[cacheKey])
 					: undefined;
 				// Match explicit maestroSessionId first; never claim a board bound to another session
 				// or link boards by workspace basename alone. Unbound boards match canonical workspaceHash.

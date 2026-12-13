@@ -17,7 +17,10 @@
  * - Live `encoreFeatures.crew` check failing closed with `CrewDisabled`.
  */
 
+import * as crypto from 'crypto';
+import * as path from 'path';
 import { logger } from '../../../utils/logger';
+import { realpathThroughAncestor } from '../../../../shared/pathUtils';
 import { getSettingsStore } from '../../../stores';
 import { hostCallerRuns } from '../../../agent-run/caller-identity';
 import { isEncoreFeatureEnabled } from '../../../../shared/encoreFeatureDefaults';
@@ -45,6 +48,8 @@ import {
 	type CrewPostureSetRequest,
 	type CrewPushbackListRequest,
 	type CrewRefreshHighlightRequest,
+	type CrewResolveWorkspaceHashRequest,
+	type CrewResolveWorkspaceHashResult,
 	type CrewRosterFilter,
 	type CrewSettingsPatch,
 	type CrewSetupUpdateOptions,
@@ -114,6 +119,38 @@ function hasLocalInferenceEndpointMutation(params: Record<string, unknown>): boo
 	return 'endpoint' in localInference;
 }
 
+function resolveCrewWorkspaceHashOnHost(
+	req?: CrewResolveWorkspaceHashRequest
+): CrewResolveWorkspaceHashResult {
+	const raw = typeof req?.workspacePath === 'string' ? req.workspacePath.trim() : '';
+	if (!raw || raw.includes('\0')) return { workspaceHash: null };
+	const canonical = req?.isRemote
+		? (() => {
+				const winDriveMatch = /^([A-Za-z]:)([\\/].*)?$/.exec(raw);
+				if (winDriveMatch) {
+					const drive = winDriveMatch[1].toLowerCase();
+					const resolved: string[] = [];
+					for (const part of (winDriveMatch[2] ?? '\\').split(/[\\/]+/)) {
+						if (!part || part === '.') continue;
+						if (part === '..') resolved.pop();
+						else resolved.push(part);
+					}
+					return resolved.length === 0 ? `${drive}\\` : `${drive}\\${resolved.join('\\')}`;
+				}
+				const norm = path.posix.normalize(raw);
+				return norm.length > 1 && norm.endsWith('/') ? norm.slice(0, -1) : norm;
+			})()
+		: (() => {
+				const resolved = realpathThroughAncestor(path.resolve(raw));
+				return /^[A-Z]:[\\/]/.test(resolved)
+					? `${resolved[0].toLowerCase()}${resolved.slice(1)}`
+					: resolved;
+			})();
+	return {
+		workspaceHash: crypto.createHash('sha256').update(canonical, 'utf8').digest('hex').slice(0, 16),
+	};
+}
+
 async function dispatchCrewAction(
 	service: CrewService,
 	action: CrewWsCommandAction,
@@ -164,6 +201,8 @@ async function dispatchCrewAction(
 			throw new Error('Crew chaosDrill is desktop-only and unavailable over WebSocket');
 		case 'refresh':
 			return service.refresh();
+		case 'resolveWorkspaceHash':
+			return resolveCrewWorkspaceHashOnHost(params as unknown as CrewResolveWorkspaceHashRequest);
 		case 'setupStatus':
 			return service.getSetupStatus();
 		case 'setupPreview':

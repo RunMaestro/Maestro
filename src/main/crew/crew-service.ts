@@ -25,7 +25,6 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
-	CREW_CONTRIBUTION_HORIZONS,
 	IPC_THROTTLE_MS,
 	isValidCrewPersonaId,
 	MAX_IPC_PAYLOAD_BYTES,
@@ -77,60 +76,58 @@ import type {
 	CrewWatchdogAckResult,
 	CrewYearbookRequest,
 } from '../../shared/crew/ipc';
-import {
-	stripSocialStatsForExecutiveExport,
-	type CrewBanterEvent,
-	type CrewBanterLevel,
-	type CrewBurnAnomalyAlert,
-	type CrewChaosDrillReport,
-	type CrewChemistryReport,
-	type CrewContributionHighlight,
-	type CrewContributionHorizon,
-	type CrewDiffAttributionMap,
-	type CrewDossier,
-	type CrewDossierAuditedMetrics,
-	type CrewDossierCollaborator,
-	type CrewEngagementStatus,
-	type CrewExecutiveReview,
-	type CrewFederationPeerSnapshot,
-	type CrewFederationPeerSummary,
-	type CrewFlashMobRuntimeConfig,
-	type CrewFlashMobRuntimeConfigPatch,
-	type CrewGraphModel,
-	type CrewLocalInferenceProbeResult,
-	type CrewMeterSnapshot,
-	type CrewModelEfficacyReport,
-	type CrewModelProfileMutationReceipt,
-	type CrewModelProfilePatchRequest,
-	type CrewModelProfileResetRequest,
-	type CrewPersonaPackSummary,
-	type CrewPersonaPackTrustStatus,
-	type CrewPersonaProfile,
-	type CrewPlaybookExportReceipt,
-	type CrewPlaybookExportRequest,
-	type CrewPostureConfig,
-	type CrewPushbackItem,
-	type CrewPushbackReceipt,
-	type CrewPushbackResolveRequest,
-	type CrewPushbackSeverity,
-	type CrewPushbackStatus,
-	type CrewQuadrantReport,
-	type CrewRosterAction,
-	type CrewSafeRepoPathCheckResult,
-	type CrewSettings,
-	type CrewSetupInstallOptions,
-	type CrewSetupInstallPlan,
-	type CrewSetupProgressEvent,
-	type CrewSetupReadiness,
-	type CrewSetupValidationReceipt,
-	type CrewSquadDraft,
-	type CrewStandupDigest,
-	type CrewStateDelta,
-	type CrewStatusSummary,
-	type CrewTaskSession,
-	type CrewTrophyCase,
-	type CrewWindowMode,
-	type CrewYearbookCard,
+import type {
+	CrewBanterEvent,
+	CrewBanterLevel,
+	CrewBurnAnomalyAlert,
+	CrewChaosDrillReport,
+	CrewChemistryReport,
+	CrewContributionHighlight,
+	CrewContributionHorizon,
+	CrewDiffAttributionMap,
+	CrewDossier,
+	CrewDossierCollaborator,
+	CrewEngagementStatus,
+	CrewExecutiveReview,
+	CrewFederationPeerSnapshot,
+	CrewFederationPeerSummary,
+	CrewFlashMobRuntimeConfig,
+	CrewFlashMobRuntimeConfigPatch,
+	CrewGraphModel,
+	CrewLocalInferenceProbeResult,
+	CrewMeterSnapshot,
+	CrewModelEfficacyReport,
+	CrewModelProfileMutationReceipt,
+	CrewModelProfilePatchRequest,
+	CrewModelProfileResetRequest,
+	CrewPersonaPackSummary,
+	CrewPersonaPackTrustStatus,
+	CrewPersonaProfile,
+	CrewPlaybookExportReceipt,
+	CrewPlaybookExportRequest,
+	CrewPostureConfig,
+	CrewPushbackItem,
+	CrewPushbackReceipt,
+	CrewPushbackResolveRequest,
+	CrewPushbackSeverity,
+	CrewPushbackStatus,
+	CrewQuadrantReport,
+	CrewRosterAction,
+	CrewSafeRepoPathCheckResult,
+	CrewSettings,
+	CrewSetupInstallOptions,
+	CrewSetupInstallPlan,
+	CrewSetupProgressEvent,
+	CrewSetupReadiness,
+	CrewSetupValidationReceipt,
+	CrewSquadDraft,
+	CrewStandupDigest,
+	CrewStateDelta,
+	CrewStatusSummary,
+	CrewTaskSession,
+	CrewTrophyCase,
+	CrewWindowMode,
+	CrewYearbookCard,
 } from '../../shared/crew/types';
 import {
 	isEncoreFeatureEnabled,
@@ -138,13 +135,14 @@ import {
 	type EncoreSettingsReader,
 } from '../../shared/encoreFeatureDefaults';
 import { serializedJsonByteLength } from '../../shared/jsonUtils';
+import { isMacOS, isWindows } from '../../shared/platformDetection';
 import type { CrewPersonaPackContribution } from '../../shared/plugins/contributions';
 import type { NotificationHistoryRecord } from '../../shared/notificationHistory';
+import { isRecord } from '../../shared/typeGuards';
 import {
 	computeChemistryMatrix,
 	computeEfficiencyQuadrant,
 	isCompartmentAllowed,
-	isRegulatedCompliancePosture,
 } from './analytics-engine';
 import {
 	CrewAnomalyWatchdog,
@@ -176,13 +174,28 @@ import {
 	type CrewCliTimeoutReconcileResult,
 	type CrewCliTimeoutReconcileStatus,
 } from './crew-cli-bridge';
+import { round2 } from './crew-math-utils';
+import {
+	BoundedDedupSet,
+	buildEmptyAuditedMetrics,
+	buildWorkspaceEnclaveMetaMap,
+	computeModelEfficacyFsStamp,
+	computeWorkspaceFsStamp,
+	DEFAULT_MAX_NOTIFIED_ENTITIES,
+	filterModelRunsForScopeAndCompartment,
+	filterRawSessionsForScopeAndCompartment,
+	mergeAndDeduplicateLiveModelRuns,
+	renderDossierExportResult,
+	resolveCrewGraphTaskStatus,
+	type WorkspaceEnclaveMeta,
+} from './crew-service-helpers';
 import {
 	CrewSetupService,
 	validateSafeReposDir,
 	type CrewCommandRunner,
 } from './crew-setup-service';
 import { resolveDiffAttribution, resolveSafeRepoFilePath } from './diff-attribution';
-import { CREW_REDACTION_VERIFIED_STAMP, redactCrewPayload, redactCrewText } from './dlp-redactor';
+import { redactCrewPayload, redactCrewText } from './dlp-redactor';
 import { scanWorkspaceFlashMobs, type ParsedFlashMobBoard } from './ingestors/board-parser';
 import {
 	readFlashMobRuntimeConfig,
@@ -350,75 +363,6 @@ interface WorkspaceRuntimeData {
 }
 
 // ---------------------------------------------------------------------------
-// Empty Metrics Helper
-// ---------------------------------------------------------------------------
-
-function buildEmptyAuditedMetrics(): CrewDossierAuditedMetrics {
-	return {
-		runsCount: 0,
-		verifiedRunsCount: 0,
-		runsByTier: { tierA: 0, tierB: 0, tierC: 0 },
-		slicesOwned: 0,
-		verificationsPerformed: 0,
-		distinctEfforts: 0,
-		milestonesTouched: 0,
-		activeHours: null,
-		tokensInput: 0,
-		tokensOutput: 0,
-		tokensCacheRead: 0,
-		tokensCacheWrite: 0,
-		grossTokens: 0,
-		billableTokens: 0,
-		cacheHitPct: null,
-		cacheSavingsUsd: null,
-		totalCostUsd: null,
-		totalAuditedVv: 0,
-		vvPerUsd: null,
-		vvPerMillionBillableTokens: null,
-		vvPerMillionGrossTokens: null,
-		deliveryPaceVvPerHr: null,
-		firstPassGateRatePct: null,
-		firstPassGatePassedCount: 0,
-		firstPassGateEvaluatedCount: 0,
-		wilson95Ci: null,
-		sampleTier: 'no_data',
-		pricedTurnCoveragePct: null,
-		pricedTurnsCount: 0,
-		totalTurnsCount: 0,
-		retryChurnRunsCount: 0,
-		retryChurnRatePct: null,
-		retryTokenWastePct: null,
-		avgReviewRounds: null,
-		maxReviewRounds: 0,
-		openCriticalRisks: 0,
-		latencyDistribution: {
-			sampleCount: 0,
-			p50Ms: null,
-			p25Ms: null,
-			p75Ms: null,
-			iqrMs: null,
-			p95Ms: null,
-			minMs: null,
-			maxMs: null,
-			source: 'none',
-		},
-		unverifiedRunsCount: 0,
-		unverifiedCostUsd: null,
-		specialtyCounters: {
-			bloatCutUsd: 0,
-			slicesVerified: 0,
-			frictionRemoved: 0,
-			vectorsBlocked: 0,
-			invariantsLocked: 0,
-			rootCausesResolved: 0,
-			liveGlassProofs: 0,
-		},
-		firstSeenAtMs: null,
-		lastActiveAtMs: null,
-	};
-}
-
-// ---------------------------------------------------------------------------
 // CrewService
 // ---------------------------------------------------------------------------
 
@@ -442,7 +386,7 @@ export class CrewService {
 	private readonly getPluginPersonaPacks: () => readonly CrewPluginPersonaPackEntry[];
 	private readonly getRegisteredPersonaPacks: () => readonly CrewRegisteredPersonaPackSource[];
 	private readonly pushNotification?: (record: NotificationHistoryRecord) => void;
-	private readonly notifiedEntities = new Set<string>();
+	private readonly notifiedEntities = new BoundedDedupSet(DEFAULT_MAX_NOTIFIED_ENTITIES);
 	private readonly throttleMs: number;
 	private readonly now: () => number;
 	private readonly explicitUserDataDir: string | null;
@@ -798,16 +742,11 @@ export class CrewService {
 		} catch {
 			return 'unknown';
 		}
-		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+		if (!isRecord(parsed)) {
 			return 'unknown';
 		}
-		const rec = parsed as Record<string, unknown>;
-		const cardObj =
-			rec.card && typeof rec.card === 'object' && !Array.isArray(rec.card)
-				? (rec.card as Record<string, unknown>)
-				: rec.pushback && typeof rec.pushback === 'object' && !Array.isArray(rec.pushback)
-					? (rec.pushback as Record<string, unknown>)
-					: rec;
+		const rec = parsed;
+		const cardObj = isRecord(rec.card) ? rec.card : isRecord(rec.pushback) ? rec.pushback : rec;
 
 		const rawRespWorkspace =
 			typeof cardObj.workspaceHash === 'string'
@@ -1361,51 +1300,8 @@ export class CrewService {
 		};
 	}
 
-	/**
-	 * Lightweight stat fingerprint over active workspace FlashMob boards, plans, telemetry,
-	 * and root persona sidecars so any disk edit (even while Crew HQ was parked or unfocused)
-	 * immediately invalidates `cachedWorkspaces` without redundant full re-parses when unchanged.
-	 */
 	private computeWorkspaceFsStamp(targets: readonly WatchedWorkspaceTarget[]): string {
-		const parts: string[] = [];
-		const statToken = (filePath: string): string => {
-			try {
-				const st = fs.statSync(filePath);
-				return `${Math.trunc(st.mtimeMs)}:${st.size}`;
-			} catch {
-				return '0';
-			}
-		};
-
-		for (const t of targets) {
-			const root = t.workspaceRoot;
-			parts.push(`${t.workspaceId}|${root}`);
-			const fmRoot = path.join(root, '.crew', 'flashmob');
-			try {
-				const entries = fs
-					.readdirSync(fmRoot, { withFileTypes: true })
-					.filter((d) => d.isDirectory())
-					.map((d) => d.name)
-					.sort()
-					.slice(0, 64);
-				parts.push(`fm:${entries.length}`);
-				for (const slug of entries) {
-					const dir = path.join(fmRoot, slug);
-					parts.push(
-						`${slug}:${statToken(path.join(dir, 'board.md'))}:${statToken(path.join(dir, 'plan.json'))}`
-					);
-				}
-			} catch {
-				parts.push('fm:none');
-			}
-			parts.push(
-				`wt:${statToken(path.join(root, '.local', 'wave-telemetry.sqlite'))}:${statToken(path.join(root, '.local', 'wave-telemetry.sqlite-wal'))}`
-			);
-			parts.push(
-				`sc:${statToken(path.join(root, '.rainmaker.json'))}:${statToken(path.join(root, '.measureup.json'))}:${statToken(path.join(root, '.crew.json'))}`
-			);
-		}
-		return parts.join(';');
+		return computeWorkspaceFsStamp(targets);
 	}
 
 	private collectWorkspaceRuntimeData(): WorkspaceRuntimeData[] {
@@ -1478,9 +1374,7 @@ export class CrewService {
 		}
 		const canonicalLedgerPath = path.join(canonicalDir, 'ledger.db');
 		const normalizedPath =
-			process.platform === 'win32' || process.platform === 'darwin'
-				? canonicalLedgerPath.toLowerCase()
-				: canonicalLedgerPath;
+			isWindows() || isMacOS() ? canonicalLedgerPath.toLowerCase() : canonicalLedgerPath;
 		return crypto.createHash('sha256').update(normalizedPath).digest('hex').slice(0, 16);
 	}
 
@@ -2366,85 +2260,15 @@ export class CrewService {
 	 */
 	async exportDossier(req: CrewDossierExportRequest): Promise<CrewDossierExportResult> {
 		this.requireCrew();
-		const format = req.format ?? 'md';
-		const includeBanter = req.includeBanter === true;
-		const sanitized = req.sanitized === true;
 		const dossier = await this.getDossier({
 			personaId: req.personaId,
 			horizon: req.horizon,
 			windowMode: req.windowMode,
 			workspaceHash: req.workspaceHash,
 			workspaceScope: req.workspaceScope,
-			sanitized,
+			sanitized: req.sanitized === true,
 		});
-
-		const generatedAtMs = this.now();
-		if (format === 'json') {
-			const exportObj = includeBanter
-				? {
-						...dossier,
-						...(sanitized ? { redactionStamp: CREW_REDACTION_VERIFIED_STAMP } : {}),
-					}
-				: {
-						...stripSocialStatsForExecutiveExport(dossier),
-						...(sanitized ? { redactionStamp: CREW_REDACTION_VERIFIED_STAMP } : {}),
-					};
-			return {
-				personaId: dossier.profile.id,
-				format: 'json',
-				includeBanter,
-				sanitized,
-				content: redactCrewText(JSON.stringify(exportObj, null, 2), { preserveNewlines: true })
-					.text,
-				generatedAtMs,
-			};
-		}
-
-		// Markdown Executive Dossier Export
-		const m = dossier.auditedMetrics;
-		const lines: string[] = [
-			`# Crew Dossier: ${dossier.profile.displayName} (${dossier.profile.handle})`,
-			...(sanitized ? [`> ${CREW_REDACTION_VERIFIED_STAMP} (Sanitized Share Card)`] : []),
-			'',
-			'## Audited Performance KPIs',
-			`- **Total Audited VV:** ${m.totalAuditedVv.toFixed(2)}`,
-			`- **First-Pass Gate Rate:** ${m.firstPassGateRatePct !== null ? `${m.firstPassGateRatePct.toFixed(1)}% (${m.firstPassGatePassedCount}/${m.firstPassGateEvaluatedCount})` : 'n/a'}`,
-			`- **VV / USD:** ${m.vvPerUsd !== null ? m.vvPerUsd.toFixed(2) : 'n/a'}`,
-			`- **Billable Tokens:** ${m.billableTokens.toLocaleString()} (Gross: ${m.grossTokens.toLocaleString()})`,
-			`- **Total Cost USD:** ${m.totalCostUsd !== null ? `$${m.totalCostUsd.toFixed(2)}` : 'n/a'}`,
-			`- **Sample Tier:** ${m.sampleTier} (n=${m.verifiedRunsCount} verified runs)`,
-			`- **Open Critical Risks:** ${m.openCriticalRisks}`,
-			'',
-			'## 5-Horizon Contribution Spotlights',
-		];
-
-		for (const h of CREW_CONTRIBUTION_HORIZONS) {
-			const hl = dossier.highlights[h];
-			lines.push(
-				`- **${h.toUpperCase()}:** ${hl.title}${hl.cisScore !== null ? ` (CIS ${hl.cisScore})` : ''} - ${hl.summary}`
-			);
-		}
-
-		if (includeBanter) {
-			lines.push('');
-			lines.push('## Team Banter & Commendations (Non-Audited)');
-			lines.push(`- **Kudos Count (Non-VV):** ${dossier.socialStats.kudosCount}`);
-			lines.push(`- **Roasts Survived (Non-VV):** ${dossier.socialStats.roastsSurvivedCount}`);
-			if (dossier.socialStats.managerStamp) {
-				lines.push(
-					`- **Manager Stamp (Non-VV):** ${dossier.socialStats.managerStamp.label} - ${dossier.socialStats.managerStamp.note}`
-				);
-			}
-		}
-
-		return {
-			personaId: dossier.profile.id,
-			format: 'md',
-			includeBanter,
-			sanitized,
-			content: redactCrewText(lines.join('\n'), { preserveNewlines: true }).text,
-			generatedAtMs,
-		};
+		return renderDossierExportResult(dossier, req, this.now());
 	}
 
 	async getHighlights(
@@ -2553,17 +2377,7 @@ export class CrewService {
 					sidecars: ws.sidecars,
 					knownPersonas,
 				});
-				const status: CrewTaskSession['status'] =
-					graph.overallProgressPct >= 100
-						? 'completed'
-						: graph.activePhaseLabel.includes('Blocked')
-							? 'blocked'
-							: graph.activePhaseLabel.includes('Verifying') ||
-								  graph.activePhaseLabel.includes('Critic')
-								? 'waiting_review'
-								: graph.overallProgressPct > 0
-									? 'running'
-									: 'queued';
+				const status: CrewTaskSession['status'] = resolveCrewGraphTaskStatus(graph);
 
 				const engagedPersonaIds = Array.from(
 					new Set(
@@ -2579,13 +2393,13 @@ export class CrewService {
 
 				const boardVvProduced = hasFault
 					? 0
-					: Math.round(
+					: round2(
 							board.posts.reduce(
 								(sum, p) =>
 									sum + (p.verdict === 'pass' && p.explicitVvAward ? p.explicitVvAward.vv : 0),
 								0
-							) * 100
-						) / 100;
+							)
+						);
 				const postTimestamps = board.posts
 					.map((p) => p.timestampMs)
 					.filter((ts): ts is number => typeof ts === 'number' && Number.isFinite(ts) && ts > 0);
@@ -4132,83 +3946,13 @@ export class CrewService {
 	}
 
 	private computeModelEfficacyFsStamp(configDir: string): string {
-		const targets = [
-			path.join(configDir, 'telemetry', 'crew-hq.sqlite'),
-			path.join(configDir, 'telemetry', 'crew-hq.sqlite-wal'),
-			path.join(configDir, 'telemetry', 'model-runs.json'),
-			path.join(configDir, 'telemetry', 'sessions-cache.json'),
-			path.join(configDir, 'model-profiles.json'),
-		];
-		const parts: string[] = [];
-		for (const filePath of targets) {
-			try {
-				const st = fs.lstatSync(filePath);
-				parts.push(`${st.size}:${Math.trunc(st.mtimeMs)}`);
-			} catch {
-				parts.push('missing');
-			}
-		}
-		return parts.join('|');
+		return computeModelEfficacyFsStamp(configDir);
 	}
 
 	private buildWorkspaceEnclaveMetaMap(
 		ledger: CrewLedgerSnapshot | null = this.cachedLedger
-	): Map<string, { enclaveId: string | null; compliancePosture: string | null }> {
-		const teamById = new Map((ledger?.teams ?? []).map((t) => [t.teamId, t]));
-		const wsEnclaveMeta = new Map<
-			string,
-			{ enclaveId: string | null; compliancePosture: string | null }
-		>();
-		for (const effort of ledger?.efforts ?? []) {
-			const team = effort.teamId ? teamById.get(effort.teamId) : undefined;
-			const effEnclave = effort.enclaveId ?? team?.enclaveId ?? null;
-			const effPosture = team?.compliancePosture ?? null;
-			const trimmedHash = effort.workspaceHash.trim();
-			const lowerHash = trimmedHash.toLowerCase();
-			const keys = Array.from(
-				new Set([trimmedHash, lowerHash, lowerHash.slice(0, 16)].filter(Boolean))
-			);
-			for (const key of keys) {
-				const existing = wsEnclaveMeta.get(key);
-				const existingRegulated =
-					existing !== undefined &&
-					(existing.enclaveId !== null || isRegulatedCompliancePosture(existing.compliancePosture));
-				const nextRegulated = effEnclave !== null || isRegulatedCompliancePosture(effPosture);
-				if (!existing) {
-					wsEnclaveMeta.set(key, {
-						enclaveId: effEnclave,
-						compliancePosture: effPosture,
-					});
-				} else if (nextRegulated) {
-					wsEnclaveMeta.set(key, {
-						enclaveId: effEnclave ?? existing.enclaveId ?? null,
-						compliancePosture: isRegulatedCompliancePosture(effPosture)
-							? effPosture
-							: (existing.compliancePosture ?? effPosture ?? null),
-					});
-				} else if (!existingRegulated && effPosture !== null) {
-					wsEnclaveMeta.set(key, {
-						enclaveId: existing.enclaveId,
-						compliancePosture: effPosture,
-					});
-				}
-			}
-		}
-		for (const withheldHash of ledger?.withheldRegulatedWorkspaceHashes ?? []) {
-			const trimmed = withheldHash.trim();
-			if (!trimmed) continue;
-			const lower = trimmed.toLowerCase();
-			const shortKey = lower.slice(0, 16);
-			const withheldMeta = {
-				enclaveId: '__withheld_regulated__',
-				compliancePosture: 'regulated_custom',
-			};
-			for (const key of new Set([trimmed, lower, shortKey])) {
-				if (!key) continue;
-				wsEnclaveMeta.set(key, withheldMeta);
-			}
-		}
-		return wsEnclaveMeta;
+	): Map<string, WorkspaceEnclaveMeta> {
+		return buildWorkspaceEnclaveMetaMap(ledger);
 	}
 
 	private collectScopedWorkspacesForModelEfficacy(
@@ -4300,57 +4044,22 @@ export class CrewService {
 		const profilesSnap = readUserModelProfiles(configDir);
 
 		// Enforce regulated enclave compartment wall AND workspace scoping on SQLite model_runs
+		// (keeping hashless historical workspace runs out of workspace-attributed totals).
 		const activeWsHash16 = workspaceHash ? workspaceHash.trim().toLowerCase().slice(0, 16) : null;
-		const scopedSqliteRuns = runsSnap.runs.filter((r) => {
-			const runWs16 = r.workspaceHash ? r.workspaceHash.trim().toLowerCase().slice(0, 16) : '';
-			if (requestedEnclaveId !== null) {
-				// Explicit regulated enclave view: only include runs tagged to workspaces in this enclave
-				if (!runWs16) return false;
-				const meta = wsEnclaveMeta.get(runWs16) ?? {
-					enclaveId: null,
-					compliancePosture: null,
-				};
-				if (!isCompartmentAllowed(meta, requestedEnclaveId)) return false;
-				return !(workspaceScope === 'current' && activeWsHash16 && runWs16 !== activeWsHash16);
-			}
-			// Commercial compartment: exclude any run tagged to a regulated-enclave workspace
-			if (runWs16) {
-				const meta = wsEnclaveMeta.get(runWs16) ?? {
-					enclaveId: null,
-					compliancePosture: null,
-				};
-				if (!isCompartmentAllowed(meta, null)) return false;
-			}
-			if (workspaceScope === 'current' && activeWsHash16) {
-				return !runWs16 || runWs16 === activeWsHash16;
-			}
-			return true;
+		const scopedSqliteRuns = filterModelRunsForScopeAndCompartment(runsSnap.runs, {
+			workspaceScope,
+			activeWsHash16,
+			requestedEnclaveId,
+			wsEnclaveMeta,
 		});
 
 		// Enforce the same compartment wall and workspace scoping on raw sessions_cache rows
 		// so sessionFootprint totals never cross enclaves or workspaces.
-		const scopedRawSessions = rawSessionsSnap.sessions.filter((s) => {
-			const sessionWs16 = s.workspaceHash ? s.workspaceHash.trim().toLowerCase().slice(0, 16) : '';
-			if (requestedEnclaveId !== null) {
-				if (!sessionWs16) return false;
-				const meta = wsEnclaveMeta.get(sessionWs16) ?? {
-					enclaveId: null,
-					compliancePosture: null,
-				};
-				if (!isCompartmentAllowed(meta, requestedEnclaveId)) return false;
-				return !(workspaceScope === 'current' && activeWsHash16 && sessionWs16 !== activeWsHash16);
-			}
-			if (sessionWs16) {
-				const meta = wsEnclaveMeta.get(sessionWs16) ?? {
-					enclaveId: null,
-					compliancePosture: null,
-				};
-				if (!isCompartmentAllowed(meta, null)) return false;
-			}
-			if (workspaceScope === 'current' && activeWsHash16) {
-				return Boolean(sessionWs16) && sessionWs16 === activeWsHash16;
-			}
-			return true;
+		const scopedRawSessions = filterRawSessionsForScopeAndCompartment(rawSessionsSnap.sessions, {
+			workspaceScope,
+			activeWsHash16,
+			requestedEnclaveId,
+			wsEnclaveMeta,
 		});
 
 		const authorizedWorkspaceHashes = new Set<string>();
@@ -4376,10 +4085,7 @@ export class CrewService {
 			nowMs: this.now(),
 		});
 
-		const mergedRuns =
-			synthesizedLiveRuns.length > 0
-				? [...scopedSqliteRuns, ...synthesizedLiveRuns]
-				: scopedSqliteRuns;
+		const mergedRuns = mergeAndDeduplicateLiveModelRuns(scopedSqliteRuns, synthesizedLiveRuns);
 		const effectiveDataSource =
 			runsSnap.source !== 'empty'
 				? runsSnap.source

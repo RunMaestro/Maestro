@@ -48,6 +48,7 @@ import type {
 } from '../../shared/crew/types';
 import { percentileOfSorted, percentilesFromSorted } from '../../shared/percentiles';
 import type { CrewCacheDB, CrewWatchdogCooldownRow } from './crew-cache-db';
+import { round2, round4, round6 } from './crew-math-utils';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -135,6 +136,10 @@ export interface ParsedCrewMeterLine {
 
 const DAY_MS = 86_400_000;
 const CREW_METER_LINE_RE = /\[crew-meter\s+([^\]]{1,240})\]/i;
+const DEFAULT_MAX_MEMORY_COOLDOWNS = 2_000;
+const DEFAULT_MAX_LIVE_METERS = 500;
+const STALE_LIVE_METER_TTL_MS = 24 * 60 * 60 * 1000;
+const STALE_MEMORY_COOLDOWN_TTL_MS = 7 * DAY_MS;
 
 function isFiniteNonNegative(value: unknown): value is number {
 	return typeof value === 'number' && Number.isFinite(value) && value >= 0;
@@ -147,18 +152,6 @@ function isValidTimestamp(ts: unknown, nowMs: number): ts is number {
 		ts > 0 &&
 		ts <= nowMs + WATCHDOG_FUTURE_CLOCK_SKEW_MS
 	);
-}
-
-function round2(n: number): number {
-	return Math.round(n * 100) / 100;
-}
-
-function round4(n: number): number {
-	return Math.round(n * 10_000) / 10_000;
-}
-
-function round6(n: number): number {
-	return Math.round(n * 1_000_000) / 1_000_000;
 }
 
 function normalizeCompartmentKey(
@@ -441,6 +434,10 @@ export interface CrewAnomalyWatchdogOptions {
 	cacheDb?: CrewCacheDB;
 	now?: () => number;
 	maxRetainedAlerts?: number;
+	/** Optional cap on retained in-memory cooldown rows (defaults to 2,000). */
+	maxMemoryCooldowns?: number;
+	/** Optional cap on retained in-memory live meters (defaults to 500). */
+	maxLiveMeters?: number;
 	/** Optional stall threshold override in ms (defaults to WATCHDOG_STALL_THRESHOLD_MS = 20m). */
 	stallThresholdMs?: number;
 	/** Optional callback invoked when an active-slice stall timer fires asynchronously. */
@@ -468,6 +465,8 @@ export class CrewAnomalyWatchdog {
 	private readonly cacheDb?: CrewCacheDB;
 	private readonly now: () => number;
 	private readonly maxRetainedAlerts: number;
+	private readonly maxMemoryCooldowns: number;
+	private readonly maxLiveMeters: number;
 	private readonly stallThresholdMs: number;
 	private readonly onAlert?: (alert: CrewBurnAnomalyAlert) => void;
 	private readonly memoryCooldowns = new Map<string, CrewWatchdogCooldownRow>();
@@ -479,6 +478,14 @@ export class CrewAnomalyWatchdog {
 		this.cacheDb = options.cacheDb;
 		this.now = options.now ?? (() => Date.now());
 		this.maxRetainedAlerts = Math.max(10, Math.min(options.maxRetainedAlerts ?? 200, 500));
+		this.maxMemoryCooldowns = Math.max(
+			16,
+			Math.min(options.maxMemoryCooldowns ?? DEFAULT_MAX_MEMORY_COOLDOWNS, 10_000)
+		);
+		this.maxLiveMeters = Math.max(
+			16,
+			Math.min(options.maxLiveMeters ?? DEFAULT_MAX_LIVE_METERS, 5_000)
+		);
 		this.stallThresholdMs =
 			typeof options.stallThresholdMs === 'number' &&
 			Number.isFinite(options.stallThresholdMs) &&
@@ -503,9 +510,10 @@ export class CrewAnomalyWatchdog {
 			elapsedActiveMs: input.elapsedActiveMs,
 			nowMs,
 		});
-		this.liveMeters.set(
+		this.recordLiveMeter(
 			this.meterKey(input.workspaceId, input.personaId, input.runOrSliceKey),
-			meter
+			meter,
+			nowMs
 		);
 
 		const baseline = computeWatchdogBaseline(input.baselineSamples, {
@@ -992,11 +1000,37 @@ export class CrewAnomalyWatchdog {
 		return `${workspaceId}::${personaId}::${runOrSliceKey}`;
 	}
 
+	private recordLiveMeter(key: string, meter: CrewLiveMeter, nowMs: number): void {
+		// Refresh insertion order for LRU eviction
+		this.liveMeters.delete(key);
+		this.liveMeters.set(key, meter);
+
+		if (this.liveMeters.size > this.maxLiveMeters) {
+			const staleCutoff = nowMs - STALE_LIVE_METER_TTL_MS;
+			for (const [k, existing] of this.liveMeters.entries()) {
+				if (k !== key && existing.updatedAtMs < staleCutoff) {
+					this.liveMeters.delete(k);
+				}
+			}
+			while (this.liveMeters.size > this.maxLiveMeters) {
+				const oldestKey = this.liveMeters.keys().next().value;
+				if (oldestKey === undefined) break;
+				this.liveMeters.delete(oldestKey);
+			}
+		}
+	}
+
 	private getCooldown(personaId: string, workspaceId: string): CrewWatchdogCooldownRow | null {
 		if (this.cacheDb?.isOpen()) {
 			return this.cacheDb.getWatchdogCooldown(personaId, workspaceId);
 		}
-		return this.memoryCooldowns.get(this.cooldownKey(personaId, workspaceId)) ?? null;
+		const key = this.cooldownKey(personaId, workspaceId);
+		const row = this.memoryCooldowns.get(key);
+		if (!row) return null;
+		// Refresh LRU recency on hit
+		this.memoryCooldowns.delete(key);
+		this.memoryCooldowns.set(key, row);
+		return row;
 	}
 
 	private saveCooldown(row: CrewWatchdogCooldownRow): void {
@@ -1004,6 +1038,23 @@ export class CrewAnomalyWatchdog {
 			this.cacheDb.upsertWatchdogCooldown(row);
 			return;
 		}
-		this.memoryCooldowns.set(this.cooldownKey(row.personaId, row.workspaceId), row);
+		const key = this.cooldownKey(row.personaId, row.workspaceId);
+		this.memoryCooldowns.delete(key);
+		this.memoryCooldowns.set(key, row);
+
+		if (this.memoryCooldowns.size > this.maxMemoryCooldowns) {
+			const nowMs = Math.max(this.now(), row.lastAlertMs);
+			const staleCutoff = nowMs - STALE_MEMORY_COOLDOWN_TTL_MS;
+			for (const [k, existing] of this.memoryCooldowns.entries()) {
+				if (k !== key && existing.lastAlertMs < staleCutoff) {
+					this.memoryCooldowns.delete(k);
+				}
+			}
+			while (this.memoryCooldowns.size > this.maxMemoryCooldowns) {
+				const oldestKey = this.memoryCooldowns.keys().next().value;
+				if (oldestKey === undefined) break;
+				this.memoryCooldowns.delete(oldestKey);
+			}
+		}
 	}
 }

@@ -14,6 +14,11 @@ import {
 } from '../../../main/crew';
 import { CrewCacheDB } from '../../../main/crew/crew-cache-db';
 import { resolveCrewWorkspaceHash } from '../../../main/crew/crew-service';
+import {
+	BoundedDedupSet,
+	resolveCrewGraphTaskStatus,
+} from '../../../main/crew/crew-service-helpers';
+import { CrewRosterService } from '../../../main/crew/roster-service';
 import { hasForbiddenCrewDtoKeys, isCrewDossierFirewallIntact } from '../../../shared/crew';
 import type { CrewStateDelta } from '../../../shared/crew/types';
 
@@ -3169,5 +3174,190 @@ module.exports = {
 			workspaceScope: 'all',
 		});
 		expect(verifiedDossier.gateLedgerBadge).toBe('BULLETPROOF');
+	});
+
+	it('CodeRabbit I1: keeps hashless historical live runs out of workspace-attributed totals and avoids double-counting live board rows', () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const nowMs = Date.now() + 60_000;
+		const telemetryDir = path.join(configDir, 'telemetry');
+		fs.mkdirSync(telemetryDir, { recursive: true });
+
+		// Create a live FlashMob board in workspaceDir
+		const liveBoardDir = path.join(workspaceDir, '.crew', 'flashmob', 'live-dedup-board');
+		fs.mkdirSync(liveBoardDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(liveBoardDir, 'plan.json'),
+			JSON.stringify({
+				slug: 'live-dedup-board',
+				host: 'claude',
+				slices: [
+					{
+						sliceId: 'worker-a',
+						handle: 'worker-a',
+						personaId: 'neckbeard',
+						ownedPaths: ['src/a.ts'],
+					},
+				],
+			}),
+			'utf8'
+		);
+		fs.writeFileSync(
+			path.join(liveBoardDir, 'board.md'),
+			[
+				'<!-- crew-board:v1 flashmob=live-dedup-board -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @worker-a implement @verifier-1 verify',
+				'<!-- /post -->',
+				'<!-- post 2 from=coordinator to=worker-a -->',
+				'You own: src/a.ts',
+				'<!-- /post -->',
+				'<!-- post 3 from=coordinator to=verifier-1 -->',
+				'Check these workers: worker-a',
+				'<!-- /post -->',
+				'<!-- post 4 from=verifier-1 to=worker-a -->',
+				'APPROVED',
+				'<!-- /post -->',
+			].join('\n'),
+			'utf8'
+		);
+
+		// Seed model-runs.json with:
+		// 1. A hashless historical live_flashmob row (same slug, no workspace_hash)
+		// 2. A hashless historical live_session row (no workspace_hash)
+		fs.writeFileSync(
+			path.join(telemetryDir, 'model-runs.json'),
+			JSON.stringify({
+				runs: [
+					{
+						run_id: 'legacy-fm-nohash-1',
+						recorded_at: new Date(nowMs - 60_000).toISOString(),
+						model_id: 'claude-sonnet-4-6',
+						harness: 'claude',
+						outcome: 'passed',
+						success: 1,
+						run_source: 'live_flashmob',
+						notes: 'source=live_flashmob flashmob=live-dedup-board',
+					},
+					{
+						run_id: 'legacy-sess-nohash-1',
+						recorded_at: new Date(nowMs - 120_000).toISOString(),
+						model_id: 'gpt-5-codex',
+						harness: 'codex',
+						outcome: 'passed',
+						success: 1,
+						run_source: 'live_session',
+						notes: 'source=live_session',
+					},
+				],
+			}),
+			'utf8'
+		);
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			homeDir: path.join(tmpDir, 'fake-home'),
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+
+		// Current workspace scope MUST exclude both hashless historical workspace runs (keeping only the synthesized live board row)
+		const currentReport = service.getModelEfficacyReport({ workspaceScope: 'current' });
+		expect(currentReport.totalRuns).toBe(1);
+		expect(currentReport.byModel.some((m) => m.modelId === 'gpt-5-codex')).toBe(false);
+
+		// All-workspaces scope MUST NOT double-count the hashless live_flashmob row alongside the synthesized live board row
+		const allReport = service.getModelEfficacyReport({ workspaceScope: 'all' });
+		const liveBoardRuns = Object.values(allReport.cells)
+			.flatMap((c) => c.runs)
+			.filter((r) => r.runSource === 'live_flashmob');
+		expect(liveBoardRuns).toHaveLength(1);
+		expect(liveBoardRuns[0].runId).toContain(':live-dedup-board:worker-a');
+	});
+
+	it('CodeRabbit I4, O7 & BoundedDedupSet: uses explicit completion status, redacts roster secrets before clipping, and bounds dedup memory', () => {
+		// I4: resolveCrewGraphTaskStatus never treats unfinished progress as completed
+		expect(
+			resolveCrewGraphTaskStatus({
+				activePhaseLabel: 'Active Execution',
+				overallProgressPct: 99,
+				segments: [
+					{
+						nodeId: 'w1',
+						personaId: 'neckbeard',
+						label: 'w1',
+						status: 'verified',
+						weight: 100,
+						completionPct: 100,
+					},
+					{
+						nodeId: 'w2',
+						personaId: 'hipster',
+						label: 'w2',
+						status: 'working',
+						weight: 1,
+						completionPct: 45,
+					},
+				],
+			})
+		).toBe('running');
+		expect(
+			resolveCrewGraphTaskStatus({
+				activePhaseLabel: 'Completed',
+				overallProgressPct: 100,
+				segments: [
+					{
+						nodeId: 'w1',
+						personaId: 'neckbeard',
+						label: 'w1',
+						status: 'verified',
+						weight: 1,
+						completionPct: 100,
+					},
+				],
+			})
+		).toBe('completed');
+
+		// O7: DLP redacts multi-line PEM blocks and long API keys BEFORE flattening and clipping
+		const rosterCache = new CrewCacheDB(path.join(tmpDir, 'roster-o7.sqlite'));
+		rosterCache.initialize();
+		try {
+			const roster = new CrewRosterService(rosterCache);
+			const longSecretToken = ['ghp', '1234567890abcdefghijklmnopqrstuv123456'].join('_');
+			const nickPref = roster.setNickname('neckbeard', `Lead ${longSecretToken}`);
+			expect(nickPref.nickname).not.toContain('ghp_');
+			expect(nickPref.nickname).not.toContain('1234567890');
+			expect(nickPref.nickname).toContain('[REDACTED');
+
+			const pemBlock = [
+				'Great work on TLS!',
+				'-----BEGIN PRIVATE KEY-----',
+				'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7',
+				'-----END PRIVATE KEY-----',
+			].join('\n');
+			const kudos = roster.addKudos('neckbeard', pemBlock, {
+				taskTitle: `Fix auth ${longSecretToken}`,
+			});
+			expect(kudos.commendation.note).not.toContain('PRIVATE KEY');
+			expect(kudos.commendation.note).not.toContain('MIIEvQIBADAN');
+			expect(kudos.commendation.taskTitle).not.toContain('ghp_');
+			expect(kudos.commendation.taskTitle).not.toContain('1234567890');
+		} finally {
+			rosterCache.close();
+		}
+
+		// Memory leak guard: BoundedDedupSet caps entries and evicts oldest
+		const dedup = new BoundedDedupSet(20);
+		for (let i = 0; i < 50; i += 1) {
+			dedup.add(`entity-${i}`);
+		}
+		expect(dedup.size).toBe(20);
+		expect(dedup.has('entity-0')).toBe(false);
+		expect(dedup.has('entity-49')).toBe(true);
+		dedup.clear();
+		expect(dedup.size).toBe(0);
 	});
 });

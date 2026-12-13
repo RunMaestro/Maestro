@@ -17,28 +17,25 @@
  * - INV-13: Never leaks raw `project_path`, `document_path`, or `workspace_root_canonical`.
  */
 
-import Database from 'better-sqlite3';
 import * as path from 'path';
 import {
 	CREW_BUILTIN_PERSONA_CATALOG,
 	isValidCrewPersonaId,
-	SQLITE_BUSY_TIMEOUT_MS,
 	SQLITE_MAX_QUERY_ROWS,
 } from '../../../shared/crew/constants';
-import { isSqliteBusyError } from '../../../shared/sqliteErrors';
 import { parseCrewMeterLine, type WatchdogLiveTurnSample } from '../anomaly-watchdog';
 import type { CrewSessionAttributionRow } from '../crew-cache-db';
-import {
-	hashWorkspacePath,
-	sanitizeUntrustedText,
-	validateSqliteDatabasePath,
-} from '../path-safety';
+import { hashWorkspacePath, sanitizeUntrustedText } from '../path-safety';
+import { withSafeReadOnlySqlite } from '../sqlite-reader-helpers';
 
 export { hashWorkspacePath };
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
+
+/** Maximum closed live attribution intervals retained in memory before FIFO eviction. */
+const MAX_CLOSED_LIVE_ATTRIBUTIONS = 500;
 
 /** Rolling scan buffer cap per active tab (64 KiB). Never persists raw transcripts. */
 export const MAX_TAP_CHUNK_WINDOW_BYTES = 64 * 1024;
@@ -659,12 +656,37 @@ export class MaestroSessionTap {
 			}
 			this.activeAttributions.delete(attrKey);
 		}
+		this.liveAttributions.clear();
+		this.attributionOrder.clear();
 		this.tabStreamStates.clear();
 		this.activeRunTelemetry.clear();
 		this.pendingTurnUsage.clear();
 		this.lastCumulativeCostByTab.clear();
 		this.tabHadExplicitCrewMeter.clear();
 		this.attached = false;
+	}
+
+	/**
+	 * Prune oldest closed attribution intervals so long-running sessions never accumulate
+	 * unbounded `liveAttributions` / `attributionOrder` entries in memory.
+	 */
+	private pruneClosedLiveAttributions(): void {
+		let closedCount = 0;
+		for (const attr of this.liveAttributions.values()) {
+			if (attr.effectiveToMs !== null) {
+				closedCount += 1;
+			}
+		}
+		if (closedCount <= MAX_CLOSED_LIVE_ATTRIBUTIONS) return;
+		let excess = closedCount - MAX_CLOSED_LIVE_ATTRIBUTIONS;
+		for (const [attrId, attr] of this.liveAttributions.entries()) {
+			if (excess <= 0) break;
+			if (attr.effectiveToMs !== null) {
+				this.liveAttributions.delete(attrId);
+				this.attributionOrder.delete(attrId);
+				excess -= 1;
+			}
+		}
 	}
 
 	getLiveAttributions(): CrewSessionAttributionRow[] {
@@ -1022,9 +1044,11 @@ export class MaestroSessionTap {
 			) {
 				attr.effectiveToMs = endedAt;
 				this.activeAttributions.delete(attrKey);
+				this.attributionOrder.delete(attr.attributionId);
 				this.onAttributionEnded?.(attr);
 			}
 		}
+		this.pruneClosedLiveAttributions();
 	}
 
 	private computeBillableTokens(
@@ -1259,7 +1283,9 @@ export class MaestroSessionTap {
 				if (existing && existing.effectiveToMs === null) {
 					existing.effectiveToMs = Math.max(meta.timestampMs, existing.effectiveFromMs);
 					this.activeAttributions.delete(attrKey);
+					this.attributionOrder.delete(existing.attributionId);
 					this.onAttributionEnded?.(existing);
+					this.pruneClosedLiveAttributions();
 				}
 				const orderSeq = ++this.attributionSeq;
 				const baseAttrId = `tap:${attrKey}:${meta.timestampMs}`;
@@ -1367,27 +1393,7 @@ export class MaestroSessionTap {
 		}
 
 		const allowedRoot = this.statsDbAllowedRoot ?? path.dirname(path.resolve(targetPath));
-		const pathCheck = validateSqliteDatabasePath(targetPath, {
-			allowedRoot,
-			mustExist: true,
-		});
-		if (!pathCheck.ok) {
-			return emptyResult(
-				pathCheck.reason === 'missing' ? 'missing' : 'unsafe_path',
-				pathCheck.detail
-			);
-		}
-
-		let db: Database.Database | null = null;
-		try {
-			db = new Database(pathCheck.resolvedPath, {
-				readonly: true,
-				fileMustExist: true,
-				timeout: SQLITE_BUSY_TIMEOUT_MS,
-			});
-			db.pragma('query_only = ON');
-			db.pragma('temp_store = MEMORY');
-
+		const snapshotRes = withSafeReadOnlySqlite(targetPath, { allowedRoot }, (db) => {
 			const tableRows = db
 				.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
 				.all() as Array<{ name: string }>;
@@ -1577,7 +1583,7 @@ export class MaestroSessionTap {
 			}
 
 			return {
-				status: 'ok',
+				status: 'ok' as const,
 				attributedTurns,
 				unattributed,
 				excludedAutoRunTasksCount,
@@ -1594,20 +1600,15 @@ export class MaestroSessionTap {
 					unattributedCostUsd: unattributed.totalCostUsd,
 				},
 			};
-		} catch (err) {
-			if (isSqliteBusyError(err)) {
-				return emptyResult('busy', 'Maestro stats.db is currently busy');
-			}
-			return emptyResult('error', err instanceof Error ? err.message : String(err));
-		} finally {
-			if (db) {
-				try {
-					db.close();
-				} catch {
-					// Best-effort close
-				}
-			}
+		});
+
+		if (!snapshotRes.ok) {
+			return emptyResult(
+				snapshotRes.reason,
+				snapshotRes.reason === 'busy' ? 'Maestro stats.db is currently busy' : snapshotRes.detail
+			);
 		}
+		return snapshotRes.value;
 	}
 }
 

@@ -32,6 +32,8 @@ import {
 	type CrewPostureSetRequest,
 	type CrewPushbackListRequest,
 	type CrewRefreshHighlightRequest,
+	type CrewResolveWorkspaceHashRequest,
+	type CrewResolveWorkspaceHashResult,
 	type CrewRosterFilter,
 	type CrewSetVisibilityRequest,
 	type CrewSetVisibilityResult,
@@ -176,6 +178,12 @@ export function createCrewApi() {
 
 		/** Force a fresh ingestion snapshot across ledger, workspaces, and Maestro stats. */
 		refresh: (): Promise<CrewStatusSummary> => ipcRenderer.invoke(CREW_IPC_CHANNELS.refresh),
+
+		/** Resolve a canonical 16-hex-char Crew workspace hash on the host (never touches local fs when `isRemote: true`). */
+		resolveWorkspaceHash: (
+			req: CrewResolveWorkspaceHashRequest
+		): Promise<CrewResolveWorkspaceHashResult> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.resolveWorkspaceHash, req),
 
 		/** Pause or resume live watchers and coalesced broadcasts when the Crew UI is parked/blurred. */
 		setVisibility: (req: CrewSetVisibilityRequest): Promise<CrewSetVisibilityResult> =>

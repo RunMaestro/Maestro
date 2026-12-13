@@ -18,7 +18,9 @@
  * - Privacy Safe: zero raw workspace paths or prompt bodies ever enter emitted records.
  */
 
+import { findBoardBriefCaseInsensitive } from '../../../shared/crew/handleResolver';
 import type { CrewModelRunOutcome, CrewModelRunRecord } from '../../../shared/crew/types';
+import { round4 } from '../crew-math-utils';
 import { resolvePlanSliceKind, type ParsedFlashMobBoard } from './board-parser';
 import { type CrewRawSessionRecord, normalizeModelRunRow } from './model-efficacy-reader';
 
@@ -64,6 +66,9 @@ function extractFlashmobSliceFromNotes(notes: string): string {
 	return match ? normalizeSlugToken(match[1]) : '';
 }
 
+const WORKSPACE_HASH_HEX_RE = /^[0-9a-f]{16,64}$/i;
+const NOTES_WORKSPACE_HASH_RE = /\b(?:workspace|workspace_hash|ws)=([0-9a-f]{16,64})\b/i;
+
 function normalizeSlugToken(raw: string): string {
 	return raw
 		.trim()
@@ -73,8 +78,12 @@ function normalizeSlugToken(raw: string): string {
 		.slice(0, 48);
 }
 
-function round4(n: number): number {
-	return Number.isFinite(n) ? Math.round(n * 10000) / 10000 : 0;
+/**
+ * Normalize a board handle for exact lookup against `board-parser.ts` (`sliceVerdicts`,
+ * `reviewRoundsByWorker`, `posts.from`/`to`) WITHOUT truncating to 48 chars.
+ */
+function normalizeBoardHandle(raw: string | null | undefined): string {
+	return (raw ?? '').trim().replace(/^@+/, '').toLowerCase();
 }
 
 function extractFlashmobSlugFromNotes(notes: string): string {
@@ -93,6 +102,40 @@ function extractBoardIdFromRunId(
 	if (!slug) return null;
 	const rawSlice = parts.length >= 4 ? parts.slice(3).join(':').trim().toLowerCase() : '';
 	return { wsHash16, slug, sliceHandle: rawSlice || null };
+}
+
+/**
+ * Resolve a run's 16-char workspace hash from trusted provenance (`workspaceHash`,
+ * `live-fm:<wsHash16>:<slug>` `runId`, or explicit `workspace=<hex>` notes tag).
+ * Returns `''` when workspace identity is unresolved.
+ */
+export function resolveTrustedRunWorkspaceHash16(
+	run: Pick<CrewModelRunRecord, 'runId' | 'workspaceHash' | 'notes'>
+): string {
+	const direct = (run.workspaceHash ?? '').trim().toLowerCase();
+	if (direct) {
+		return direct.slice(0, 16);
+	}
+	const fromId = extractBoardIdFromRunId(run.runId);
+	if (fromId && WORKSPACE_HASH_HEX_RE.test(fromId.wsHash16)) {
+		return fromId.wsHash16.slice(0, 16);
+	}
+	if (run.notes) {
+		const noteMatch = NOTES_WORKSPACE_HASH_RE.exec(run.notes);
+		if (noteMatch && WORKSPACE_HASH_HEX_RE.test(noteMatch[1])) {
+			return noteMatch[1].toLowerCase().slice(0, 16);
+		}
+	}
+	return '';
+}
+
+/** Extract the normalized FlashMob board slug from a run's `runId` or `notes`, if any. */
+export function extractFlashmobSlugFromRun(
+	run: Pick<CrewModelRunRecord, 'runId' | 'notes'>
+): string {
+	const fromId = extractBoardIdFromRunId(run.runId);
+	if (fromId?.slug) return fromId.slug;
+	return extractFlashmobSlugFromNotes(run.notes);
 }
 
 interface SessionMatchCandidate {
@@ -432,8 +475,8 @@ export function synthesizeLiveModelRuns(input: SynthesizeLiveModelRunsInput): Cr
 				existingFullBoardKeys.add(`${fromId.wsHash16}||${fromId.slug}`);
 			}
 		} else if (r.runSource === 'live_flashmob') {
-			// Require a verified workspaceHash before deduplicating legacy rows
-			const ws16 = (r.workspaceHash ?? '').trim().toLowerCase().slice(0, 16);
+			// Require a verified workspaceHash from trusted provenance before deduplicating legacy rows
+			const ws16 = resolveTrustedRunWorkspaceHash16(r);
 			const noteSlug = extractFlashmobSlugFromNotes(r.notes);
 			if (ws16 && noteSlug) {
 				const noteSlice = extractFlashmobSliceFromNotes(r.notes);
@@ -450,7 +493,7 @@ export function synthesizeLiveModelRuns(input: SynthesizeLiveModelRunsInput): Cr
 		wsHash16: string;
 		slug: string;
 		board: ParsedFlashMobBoard;
-		slices: Array<{ handle: string; personaId: string; role: string }>;
+		slices: Array<{ handle: string; boardHandle: string; personaId: string; role: string }>;
 		pendingSliceIndices: number[];
 		verifierHandles: Set<string>;
 		workerHandles: Set<string>;
@@ -467,13 +510,26 @@ export function synthesizeLiveModelRuns(input: SynthesizeLiveModelRunsInput): Cr
 			const slug = normalizeSlugToken(board.slug);
 			if (!slug) continue;
 
-			// Yield entire board ONLY when a board-level authoritative row exists
+			// Keep boards that already have authoritative rows in `preparedBoards` with empty
+			// `pendingSliceIndices` so global session matching still reserves their best-matching
+			// session and prevents worse-matching boards from inheriting its cost/tokens.
 			if (existingFullBoardKeys.has(`${wsHash16}||${slug}`)) {
+				preparedBoards.push({
+					wsHash16,
+					slug,
+					board,
+					slices: [],
+					pendingSliceIndices: [],
+					verifierHandles: new Set<string>(),
+					workerHandles: new Set<string>(),
+					monitorHandles: new Set<string>(),
+				});
 				continue;
 			}
 
 			// Collect worker slices (excluding monitors and verifiers) and keep discovering
 			// all roles even after reaching MAX_SYNTHESIZED_SLICES_PER_BOARD.
+			// Preserve full canonical board handles (up to 64 chars) for verdict/review-round lookups.
 			const verifierHandles = new Set<string>();
 			const workerHandles = new Set<string>();
 			const monitorHandles = new Set<string>();
@@ -481,31 +537,35 @@ export function synthesizeLiveModelRuns(input: SynthesizeLiveModelRunsInput): Cr
 			const candidateCheckers = new Set<string>();
 			const rawSlices: Array<{
 				handle: string;
+				boardHandle: string;
 				personaId: string;
 				role: string;
 			}> = [];
 
 			if (board.plan && board.plan.slices.length > 0) {
 				for (const s of board.plan.slices) {
-					const handle = normalizeSlugToken(s.handle || s.sliceId);
+					const rawHandle = s.handle || s.sliceId;
+					const boardHandle = normalizeBoardHandle(rawHandle);
+					const slugHandle = normalizeSlugToken(rawHandle);
 					if (s.checkerHandle) {
-						const ch = normalizeSlugToken(s.checkerHandle);
+						const ch = normalizeBoardHandle(s.checkerHandle);
 						if (ch) candidateCheckers.add(ch);
 					}
-					if (!handle) continue;
+					if (!boardHandle || !slugHandle) continue;
 					const resolvedKind = resolvePlanSliceKind(s);
 					if (resolvedKind === 'verifier') {
-						verifierHandles.add(handle);
+						verifierHandles.add(boardHandle);
 						continue;
 					}
 					if (resolvedKind === 'monitor') {
-						monitorHandles.add(handle);
+						monitorHandles.add(boardHandle);
 						continue;
 					}
-					workerHandles.add(handle);
+					workerHandles.add(boardHandle);
 					if (rawSlices.length < MAX_SYNTHESIZED_SLICES_PER_BOARD) {
 						rawSlices.push({
-							handle,
+							handle: slugHandle,
+							boardHandle,
 							personaId: (s.personaId ?? '').trim().toLowerCase(),
 							role: (s.role ?? '').trim().toLowerCase(),
 						});
@@ -515,21 +575,23 @@ export function synthesizeLiveModelRuns(input: SynthesizeLiveModelRunsInput): Cr
 
 			if (rawSlices.length === 0 && board.roster.length > 0) {
 				for (const entry of board.roster) {
-					const handle = normalizeSlugToken(entry.handle);
-					if (!handle) continue;
+					const boardHandle = normalizeBoardHandle(entry.handle);
+					const slugHandle = normalizeSlugToken(entry.handle);
+					if (!boardHandle || !slugHandle) continue;
 					if (entry.kind === 'verifier') {
-						verifierHandles.add(handle);
+						verifierHandles.add(boardHandle);
 						continue;
 					}
 					if (entry.kind === 'monitor') {
-						monitorHandles.add(handle);
+						monitorHandles.add(boardHandle);
 						continue;
 					}
-					workerHandles.add(handle);
+					workerHandles.add(boardHandle);
 					if (rawSlices.length < MAX_SYNTHESIZED_SLICES_PER_BOARD) {
-						const brief = board.briefs[entry.handle];
+						const brief = findBoardBriefCaseInsensitive(board.briefs, entry.handle);
 						rawSlices.push({
-							handle,
+							handle: slugHandle,
+							boardHandle,
 							personaId: (brief?.personaName ?? '').trim().toLowerCase(),
 							role: entry.role.trim().toLowerCase(),
 						});
@@ -538,12 +600,12 @@ export function synthesizeLiveModelRuns(input: SynthesizeLiveModelRunsInput): Cr
 			}
 			// Always index verifier & monitor handles from board.roster even when plan.json was present
 			for (const entry of board.roster) {
-				const handle = normalizeSlugToken(entry.handle);
-				if (!handle) continue;
+				const boardHandle = normalizeBoardHandle(entry.handle);
+				if (!boardHandle) continue;
 				if (entry.kind === 'verifier') {
-					verifierHandles.add(handle);
+					verifierHandles.add(boardHandle);
 				} else if (entry.kind === 'monitor') {
-					monitorHandles.add(handle);
+					monitorHandles.add(boardHandle);
 				}
 			}
 			// Add plan-declared checkerHandle assignments only if not workers or monitors
@@ -554,7 +616,7 @@ export function synthesizeLiveModelRuns(input: SynthesizeLiveModelRunsInput): Cr
 			}
 			// Add brief-discovered verifiers (consistent with board-parser's resolveBoardRoleSets)
 			for (const [briefHandle, brief] of Object.entries(board.briefs)) {
-				const h = normalizeSlugToken(briefHandle);
+				const h = normalizeBoardHandle(briefHandle);
 				if (!h || workerHandles.has(h) || monitorHandles.has(h)) continue;
 				if (brief.checksWorkers.length > 0 || brief.checkedPaths.length > 0) {
 					verifierHandles.add(h);
@@ -562,7 +624,10 @@ export function synthesizeLiveModelRuns(input: SynthesizeLiveModelRunsInput): Cr
 			}
 
 			// Fallback: single board-level record if plan/roster has no slices
-			const slices = rawSlices.length > 0 ? rawSlices : [{ handle: '', personaId: '', role: '' }];
+			const slices =
+				rawSlices.length > 0
+					? rawSlices
+					: [{ handle: '', boardHandle: '', personaId: '', role: '' }];
 
 			// Check which slices still need synthesis (yield only slices already present in SQLite)
 			const pendingSliceIndices: number[] = [];
@@ -576,9 +641,6 @@ export function synthesizeLiveModelRuns(input: SynthesizeLiveModelRunsInput): Cr
 					continue;
 				}
 				pendingSliceIndices.push(idx);
-			}
-			if (pendingSliceIndices.length === 0) {
-				continue;
 			}
 
 			preparedBoards.push({
@@ -662,6 +724,12 @@ export function synthesizeLiveModelRuns(input: SynthesizeLiveModelRunsInput): Cr
 			monitorHandles,
 		} = preparedBoards[boardIdx];
 
+		// Skip emission for boards whose slices are already covered by authoritative SQLite rows
+		// (their best-matching session was already reserved above).
+		if (pendingSliceIndices.length === 0) {
+			continue;
+		}
+
 		// Prefer the globally best unclaimed matching session so tokens/cost are allocated AT MOST ONCE across boards
 		const unclaimedMatch = unclaimedMatchByBoardIdx.get(boardIdx) ?? null;
 		const fallbackClaimedMatch = unclaimedMatch
@@ -740,7 +808,7 @@ export function synthesizeLiveModelRuns(input: SynthesizeLiveModelRunsInput): Cr
 
 			const evalRes = evaluateBoardOutcome(
 				board,
-				slice.handle || null,
+				slice.boardHandle || null,
 				verifierHandles,
 				workerHandles,
 				monitorHandles

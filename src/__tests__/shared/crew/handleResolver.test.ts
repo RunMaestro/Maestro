@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parseCrewHorizon } from '../../../shared/crew/constants';
 import {
 	classifyBoardPostForTelemetry,
 	isBoardVerifierHandle,
@@ -148,5 +149,85 @@ describe('Crew handleResolver', () => {
 			expect(checked.reviewerHandle).toBe('neckbeard');
 			expect(checked.workerHandle).toBe('hipster');
 		}
+	});
+
+	it('CodeRabbit I15: uses roster roles to resolve direction when checksWorkers links are reciprocal', () => {
+		const reciprocalBoard = {
+			slug: 'reciprocal-links',
+			roster: [
+				{ handle: 'worker-a', kind: 'worker' as const },
+				{ handle: 'verifier-b', kind: 'verifier' as const },
+			],
+			briefs: {
+				'worker-a': { handle: 'worker-a', personaName: 'NeckBeard', checksWorkers: ['verifier-b'] },
+				'verifier-b': {
+					handle: 'verifier-b',
+					personaName: 'EdgeLord',
+					checksWorkers: ['worker-a'],
+				},
+			},
+		};
+
+		// Roster-confirmed verifier posting to worker MUST remain a verifier_review
+		const verifierPass = classifyBoardPostForTelemetry(reciprocalBoard, {
+			postNumber: 1,
+			from: 'verifier-b',
+			to: 'worker-a',
+			verdict: 'pass',
+		});
+		expect(verifierPass.kind).toBe('verifier_review');
+		if (verifierPass.kind === 'verifier_review') {
+			expect(verifierPass.reviewerHandle).toBe('verifier-b');
+			expect(verifierPass.workerHandle).toBe('worker-a');
+		}
+
+		// Worker posting to verifier MUST remain a worker_post handoff
+		const workerHandoff = classifyBoardPostForTelemetry(reciprocalBoard, {
+			postNumber: 2,
+			from: 'worker-a',
+			to: 'verifier-b',
+			verdict: 'pass',
+		});
+		expect(workerHandoff.kind).toBe('worker_post');
+		if (workerHandoff.kind === 'worker_post') {
+			expect(workerHandoff.workerHandle).toBe('worker-a');
+		}
+	});
+
+	it('CodeRabbit O5: prevents an opted-in persona pack displayName collision from hijacking exact canonical persona ID lookups', () => {
+		const collidingCustomPack = [
+			{
+				id: 'custom-arch',
+				handle: 'CustomArch',
+				displayName: 'NeckBeard',
+			},
+		];
+
+		expect(resolveCrewHandleToPersonaId('neckbeard', { knownPersonas: collidingCustomPack })).toBe(
+			'neckbeard'
+		);
+		expect(resolveCrewHandleToPersonaId('NeckBeard', { knownPersonas: collidingCustomPack })).toBe(
+			'neckbeard'
+		);
+		expect(
+			resolveCrewHandleToPersonaId('neckbeard-s1', { knownPersonas: collidingCustomPack })
+		).toBe('neckbeard');
+		// Non-colliding custom ID and handle still resolve to custom-arch
+		expect(
+			resolveCrewHandleToPersonaId('custom-arch', { knownPersonas: collidingCustomPack })
+		).toBe('custom-arch');
+		expect(resolveCrewHandleToPersonaId('CustomArch', { knownPersonas: collidingCustomPack })).toBe(
+			'custom-arch'
+		);
+	});
+
+	it('CodeRabbit I35: parseCrewHorizon ignores inherited Object.prototype keys', () => {
+		expect(parseCrewHorizon('constructor')).toBeNull();
+		expect(parseCrewHorizon('__proto__')).toBeNull();
+		expect(parseCrewHorizon('toString')).toBeNull();
+		expect(parseCrewHorizon('valueOf')).toBeNull();
+		expect(parseCrewHorizon('1w')).toBe('week');
+		expect(parseCrewHorizon('1m')).toBe('month');
+		expect(parseCrewHorizon('quarter')).toBe('quarter');
 	});
 });

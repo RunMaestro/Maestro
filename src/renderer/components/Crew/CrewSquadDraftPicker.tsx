@@ -68,6 +68,8 @@ export interface CrewSquadDraftPickerProps {
 	 * `workspaceHash` has not finished hashing yet when the user picks a squad.
 	 */
 	workspacePath?: string | null;
+	/** Whether the target workspace belongs to an SSH remote session (lexical hash only). */
+	isRemote?: boolean;
 	/**
 	 * Optional scope identifier (e.g. session ID or worktree target key) whose change
 	 * invalidates pending and resolved drafts immediately.

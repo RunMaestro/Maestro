@@ -4,11 +4,12 @@
  * Every control is wrapped in a `data-setting-id` matching `searchableSettingsEncore.ts`
  * so `searchableSettings.test.ts` registry/DOM parity passes 1:1.
  *
- * Embeds `CrewSetupCard` at the top so enabling Maestro Crew immediately shows read-only
- * readiness status and One-Click Install without silently mutating the user's machine.
+ * Built on shared `Settings/primitives/*` (`SectionCard`, `ToggleSettingRow`) with
+ * `CrewSetupCard` embedded at the top so enabling Maestro Crew immediately shows
+ * read-only readiness status and One-Click Install without silently mutating disk.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
 	AlertTriangle,
 	CheckCircle2,
@@ -25,6 +26,7 @@ import {
 	Sparkles,
 	Terminal,
 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import type { Theme } from '../../types';
 import { transparentize } from '../../../shared/colorContrast';
 import {
@@ -53,9 +55,10 @@ import type {
 	CrewSquadDraft,
 	CrewWorkspaceScope,
 } from '../../../shared/crew/types';
-import { SegmentedControl } from '../ui/SegmentedControl';
-import { ToggleSwitch, ToggleSwitchTrack } from '../ui/ToggleSwitch';
+import { SegmentedControl, type SegmentedOption } from '../ui/SegmentedControl';
+import { ToggleSwitchTrack } from '../ui/ToggleSwitch';
 import { Spinner } from '../ui/Spinner';
+import { SectionCard, ToggleSettingRow } from './primitives';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { getModalActions } from '../../stores/modalStore';
 import { useCrewStore } from '../../stores/crewStore';
@@ -74,6 +77,8 @@ export interface CrewSettingsSectionProps {
 }
 
 const CUSTOM_SCOPE_SENTINEL = '__custom__';
+const FOCUS_INPUT_CLS =
+	'w-full px-2 py-1 rounded border text-xs focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50';
 
 interface FlashMobConfigBridge {
 	getFlashMobConfig?: () => Promise<CrewFlashMobRuntimeConfig>;
@@ -82,11 +87,10 @@ interface FlashMobConfigBridge {
 	) => Promise<CrewFlashMobRuntimeConfig>;
 }
 
-function getFlashMobConfigBridge(): FlashMobConfigBridge | null {
-	if (typeof window === 'undefined') return null;
-	const crew = (window as unknown as { maestro?: { crew?: FlashMobConfigBridge } }).maestro?.crew;
-	return crew ?? null;
-}
+const getFlashMobConfigBridge = (): FlashMobConfigBridge | null =>
+	typeof window === 'undefined'
+		? null
+		: ((window as unknown as { maestro?: { crew?: FlashMobConfigBridge } }).maestro?.crew ?? null);
 
 interface FlashMobDraftState {
 	defaultQuit: boolean;
@@ -109,83 +113,150 @@ interface FlashMobDraftState {
 	useEmoji: boolean;
 }
 
-function createDefaultFlashMobDraft(): FlashMobDraftState {
-	return {
-		defaultQuit: false,
-		promptTimeoutSeconds: String(CREW_FLASHMOB_TURN_CAP_BOUNDS.defaultPromptTimeoutSeconds),
-		raiseStepTurns: String(CREW_FLASHMOB_TURN_CAP_BOUNDS.defaultRaiseStepTurns),
-		maxCapTurns: String(CREW_FLASHMOB_TURN_CAP_BOUNDS.defaultMaxCapTurns),
-		autoUpdateEnabled: true,
-		autoUpdatePersonas: true,
-		autoUpdateIntervalHours: String(CREW_FLASHMOB_AUTO_UPDATE_BOUNDS.defaultIntervalHours),
-		styleEnabled: false,
-		thinkingScope: 'all',
-		voiceScope: 'comms',
-		depth: 'balanced',
-		skepticism: 'medium',
-		maxDirectiveBytes: String(CREW_FLASHMOB_USER_STYLE_BOUNDS.defaultDirectiveBytes),
-		tone: '',
-		avoidText: '',
-		useContractions: true,
-		useBullets: true,
-		useEmoji: false,
-	};
+type FmNumberKey =
+	| 'promptTimeoutSeconds'
+	| 'raiseStepTurns'
+	| 'maxCapTurns'
+	| 'autoUpdateIntervalHours'
+	| 'maxDirectiveBytes';
+
+const FM_NUMBER_SPECS: Record<
+	FmNumberKey,
+	{ min: number; max: number; def: number; label: string; unit: string; testId: string }
+> = {
+	promptTimeoutSeconds: {
+		min: CREW_FLASHMOB_TURN_CAP_BOUNDS.minPromptTimeoutSeconds,
+		max: CREW_FLASHMOB_TURN_CAP_BOUNDS.maxPromptTimeoutSeconds,
+		def: CREW_FLASHMOB_TURN_CAP_BOUNDS.defaultPromptTimeoutSeconds,
+		label: 'Prompt timeout (s)',
+		unit: 's',
+		testId: 'crew-fm-turncap-timeout',
+	},
+	raiseStepTurns: {
+		min: CREW_FLASHMOB_TURN_CAP_BOUNDS.minRaiseStepTurns,
+		max: CREW_FLASHMOB_TURN_CAP_BOUNDS.maxRaiseStepTurns,
+		def: CREW_FLASHMOB_TURN_CAP_BOUNDS.defaultRaiseStepTurns,
+		label: 'Raise step (turns)',
+		unit: ' turns',
+		testId: 'crew-fm-turncap-raise-step',
+	},
+	maxCapTurns: {
+		min: CREW_FLASHMOB_TURN_CAP_BOUNDS.minMaxCapTurns,
+		max: CREW_FLASHMOB_TURN_CAP_BOUNDS.maxMaxCapTurns,
+		def: CREW_FLASHMOB_TURN_CAP_BOUNDS.defaultMaxCapTurns,
+		label: 'Max turn cap',
+		unit: ' turns',
+		testId: 'crew-fm-turncap-max-cap',
+	},
+	autoUpdateIntervalHours: {
+		min: CREW_FLASHMOB_AUTO_UPDATE_BOUNDS.minIntervalHours,
+		max: CREW_FLASHMOB_AUTO_UPDATE_BOUNDS.maxIntervalHours,
+		def: CREW_FLASHMOB_AUTO_UPDATE_BOUNDS.defaultIntervalHours,
+		label: 'Check interval (hours)',
+		unit: 'h',
+		testId: 'crew-fm-autoupdate-interval',
+	},
+	maxDirectiveBytes: {
+		min: CREW_FLASHMOB_USER_STYLE_BOUNDS.minDirectiveBytes,
+		max: CREW_FLASHMOB_USER_STYLE_BOUNDS.maxDirectiveBytes,
+		def: CREW_FLASHMOB_USER_STYLE_BOUNDS.defaultDirectiveBytes,
+		label: 'Max directive bytes',
+		unit: ' bytes',
+		testId: 'crew-fm-style-max-bytes',
+	},
+};
+
+const createDefaultFlashMobDraft = (): FlashMobDraftState => ({
+	defaultQuit: false,
+	promptTimeoutSeconds: String(FM_NUMBER_SPECS.promptTimeoutSeconds.def),
+	raiseStepTurns: String(FM_NUMBER_SPECS.raiseStepTurns.def),
+	maxCapTurns: String(FM_NUMBER_SPECS.maxCapTurns.def),
+	autoUpdateEnabled: true,
+	autoUpdatePersonas: true,
+	autoUpdateIntervalHours: String(FM_NUMBER_SPECS.autoUpdateIntervalHours.def),
+	styleEnabled: false,
+	thinkingScope: 'all',
+	voiceScope: 'comms',
+	depth: 'balanced',
+	skepticism: 'medium',
+	maxDirectiveBytes: String(FM_NUMBER_SPECS.maxDirectiveBytes.def),
+	tone: '',
+	avoidText: '',
+	useContractions: true,
+	useBullets: true,
+	useEmoji: false,
+});
+
+const draftFromFlashMobConfig = (cfg: CrewFlashMobRuntimeConfig): FlashMobDraftState => ({
+	defaultQuit: Boolean(cfg.turnCap.default_quit),
+	promptTimeoutSeconds: String(cfg.turnCap.promptTimeoutSeconds),
+	raiseStepTurns: String(cfg.turnCap.raiseStepTurns),
+	maxCapTurns: String(cfg.turnCap.maxCapTurns),
+	autoUpdateEnabled: Boolean(cfg.autoUpdate.enabled),
+	autoUpdatePersonas: Boolean(cfg.autoUpdate.updatePersonas),
+	autoUpdateIntervalHours: String(cfg.autoUpdate.intervalHours),
+	styleEnabled: Boolean(cfg.userStyle.enabled),
+	thinkingScope: Array.isArray(cfg.userStyle.scope.thinking)
+		? [...cfg.userStyle.scope.thinking]
+		: cfg.userStyle.scope.thinking,
+	voiceScope: Array.isArray(cfg.userStyle.scope.voice)
+		? [...cfg.userStyle.scope.voice]
+		: cfg.userStyle.scope.voice,
+	depth: cfg.userStyle.thinkingStyle.depth,
+	skepticism: cfg.userStyle.thinkingStyle.skepticism,
+	maxDirectiveBytes: String(cfg.userStyle.maxDirectiveBytes),
+	tone: cfg.userStyle.writingVoice.tone ?? '',
+	avoidText: (cfg.userStyle.writingVoice.avoid ?? []).join(', '),
+	useContractions: Boolean(cfg.userStyle.writingVoice.useContractions),
+	useBullets: Boolean(cfg.userStyle.writingVoice.useBullets),
+	useEmoji: Boolean(cfg.userStyle.writingVoice.useEmoji),
+});
+
+const inputStyleFor = (theme: Theme, surface: 'bgMain' | 'bgSidebar' = 'bgSidebar') => ({
+	backgroundColor: theme.colors[surface],
+	borderColor: theme.colors.border,
+	color: theme.colors.textMain,
+	outlineColor: theme.colors.accent,
+});
+
+function SettingSegmentedCard<T extends string>(p: {
+	theme: Theme;
+	settingId: string;
+	title: string;
+	description: string;
+	value: T;
+	onChange: (next: T) => void;
+	ariaLabel: string;
+	testId: string;
+	options: SegmentedOption<T>[];
+}) {
+	return (
+		<SectionCard
+			theme={p.theme}
+			data-setting-id={p.settingId}
+			className="flex flex-wrap items-center justify-between gap-3"
+		>
+			<div className="min-w-0 flex-1">
+				<div className="text-sm font-medium" style={{ color: p.theme.colors.textMain }}>
+					{p.title}
+				</div>
+				<div className="text-xs mt-0.5" style={{ color: p.theme.colors.textDim }}>
+					{p.description}
+				</div>
+			</div>
+			<SegmentedControl<T>
+				value={p.value}
+				onChange={p.onChange}
+				theme={p.theme}
+				ariaLabel={p.ariaLabel}
+				testId={p.testId}
+				options={p.options}
+			/>
+		</SectionCard>
+	);
 }
 
-function draftFromFlashMobConfig(config: CrewFlashMobRuntimeConfig): FlashMobDraftState {
-	const thinkingScope = Array.isArray(config.userStyle.scope.thinking)
-		? [...config.userStyle.scope.thinking]
-		: config.userStyle.scope.thinking;
-	const voiceScope = Array.isArray(config.userStyle.scope.voice)
-		? [...config.userStyle.scope.voice]
-		: config.userStyle.scope.voice;
-	return {
-		defaultQuit: Boolean(config.turnCap.default_quit),
-		promptTimeoutSeconds: String(config.turnCap.promptTimeoutSeconds),
-		raiseStepTurns: String(config.turnCap.raiseStepTurns),
-		maxCapTurns: String(config.turnCap.maxCapTurns),
-		autoUpdateEnabled: Boolean(config.autoUpdate.enabled),
-		autoUpdatePersonas: Boolean(config.autoUpdate.updatePersonas),
-		autoUpdateIntervalHours: String(config.autoUpdate.intervalHours),
-		styleEnabled: Boolean(config.userStyle.enabled),
-		thinkingScope,
-		voiceScope,
-		depth: config.userStyle.thinkingStyle.depth,
-		skepticism: config.userStyle.thinkingStyle.skepticism,
-		maxDirectiveBytes: String(config.userStyle.maxDirectiveBytes),
-		tone: config.userStyle.writingVoice.tone ?? '',
-		avoidText: (config.userStyle.writingVoice.avoid ?? []).join(', '),
-		useContractions: Boolean(config.userStyle.writingVoice.useContractions),
-		useBullets: Boolean(config.userStyle.writingVoice.useBullets),
-		useEmoji: Boolean(config.userStyle.writingVoice.useEmoji),
-	};
-}
-
-function parseBoundedInt(
-	raw: string,
-	min: number,
-	max: number,
-	label: string
-): { value: number | null; error: string | null } {
-	const trimmed = raw.trim();
-	if (!/^\d+$/.test(trimmed)) {
-		return { value: null, error: `${label} must be an integer between ${min} and ${max}.` };
-	}
-	const num = Number.parseInt(trimmed, 10);
-	if (!Number.isFinite(num) || num < min || num > max) {
-		return { value: null, error: `${label} must be between ${min} and ${max}.` };
-	}
-	return { value: num, error: null };
-}
-
-function FlashMobToggle({
-	checked,
-	onChange,
-	theme,
-	ariaLabel,
-	testId,
-	disabled = false,
-}: {
+function FlashMobToggle(p: {
 	checked: boolean;
 	onChange: (next: boolean) => void;
 	theme: Theme;
@@ -197,42 +268,198 @@ function FlashMobToggle({
 		<button
 			type="button"
 			role="switch"
-			aria-checked={checked}
-			aria-label={ariaLabel}
-			disabled={disabled}
-			data-testid={testId}
-			onClick={() => {
-				if (!disabled) onChange(!checked);
-			}}
+			aria-checked={p.checked}
+			aria-label={p.ariaLabel}
+			disabled={p.disabled}
+			data-testid={p.testId}
+			onClick={() => !p.disabled && p.onChange(!p.checked)}
 			className={`focus-ring rounded-full flex-shrink-0 ${
-				disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+				p.disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
 			}`}
 		>
-			<ToggleSwitchTrack checked={checked} theme={theme} size="sm" />
+			<ToggleSwitchTrack checked={p.checked} theme={p.theme} size="sm" />
 		</button>
+	);
+}
+
+function FmToggleRow(p: {
+	theme: Theme;
+	title: string;
+	description?: string;
+	checked: boolean;
+	onChange: (next: boolean) => void;
+	ariaLabel: string;
+	testId: string;
+	disabled: boolean;
+}) {
+	return (
+		<div className="flex items-center justify-between gap-3">
+			<div className="min-w-0 flex-1">
+				<div className="text-xs font-medium" style={{ color: p.theme.colors.textMain }}>
+					{p.title}
+				</div>
+				{p.description && (
+					<div className="text-2xs" style={{ color: p.theme.colors.textDim }}>
+						{p.description}
+					</div>
+				)}
+			</div>
+			<FlashMobToggle
+				checked={p.checked}
+				onChange={p.onChange}
+				theme={p.theme}
+				ariaLabel={p.ariaLabel}
+				testId={p.testId}
+				disabled={p.disabled}
+			/>
+		</div>
+	);
+}
+
+function FmNumberField(p: {
+	theme: Theme;
+	field: FmNumberKey;
+	value: string;
+	onChange: (next: string) => void;
+	disabled: boolean;
+	inline?: boolean;
+}) {
+	const spec = FM_NUMBER_SPECS[p.field];
+	const input = (
+		<input
+			type="number"
+			min={spec.min}
+			max={spec.max}
+			value={p.value}
+			disabled={p.disabled}
+			onChange={(e) => p.onChange(e.target.value)}
+			className={
+				p.inline
+					? 'w-20 px-2 py-1 rounded border text-xs font-mono tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50'
+					: `${FOCUS_INPUT_CLS} font-mono tabular-nums`
+			}
+			style={inputStyleFor(p.theme)}
+			data-testid={spec.testId}
+		/>
+	);
+	return (
+		<label className={p.inline ? 'flex items-center gap-2 text-2xs' : 'space-y-1 text-2xs block'}>
+			<span className="font-medium" style={{ color: p.theme.colors.textMain }}>
+				{spec.label}
+			</span>
+			{input}
+			<span className={p.inline ? undefined : 'block'} style={{ color: p.theme.colors.textDim }}>
+				{p.inline ? `(${spec.min}-${spec.max}${spec.unit})` : `${spec.min}-${spec.max}${spec.unit}`}
+			</span>
+		</label>
+	);
+}
+
+function FmSubsection(p: { theme: Theme; title: string; filename: string; children: ReactNode }) {
+	return (
+		<SectionCard theme={p.theme} className="p-2.5 space-y-2.5">
+			<div className="flex items-center justify-between gap-2">
+				<div className="text-xs font-semibold" style={{ color: p.theme.colors.textMain }}>
+					{p.title}
+				</div>
+				<span className="text-2xs font-mono" style={{ color: p.theme.colors.textDim }}>
+					{p.filename}
+				</span>
+			</div>
+			{p.children}
+		</SectionCard>
+	);
+}
+
+function FmScopeSelect<T extends string>(p: {
+	theme: Theme;
+	label: string;
+	value: T | string[];
+	options: readonly T[];
+	onChange: (next: T) => void;
+	disabled: boolean;
+	testId: string;
+	customNoteTestId: string;
+}) {
+	const isCustom = Array.isArray(p.value);
+	const customLabel = Array.isArray(p.value) ? sanitizeBoardDisplayText(p.value.join(', ')) : '';
+	return (
+		<label className="space-y-1 text-2xs block">
+			<span className="font-medium" style={{ color: p.theme.colors.textMain }}>
+				{p.label}
+			</span>
+			<select
+				value={isCustom ? CUSTOM_SCOPE_SENTINEL : p.value}
+				disabled={p.disabled}
+				onChange={(e) => {
+					const next = e.target.value as T;
+					if ((p.options as readonly string[]).includes(next)) p.onChange(next);
+				}}
+				className={FOCUS_INPUT_CLS}
+				style={inputStyleFor(p.theme)}
+				data-testid={p.testId}
+			>
+				{isCustom && <option value={CUSTOM_SCOPE_SENTINEL}>Custom personas ({customLabel})</option>}
+				{p.options.map((opt) => (
+					<option key={opt} value={opt}>
+						{opt}
+					</option>
+				))}
+			</select>
+			{isCustom && (
+				<span
+					className="block font-mono"
+					style={{ color: p.theme.colors.textDim }}
+					data-testid={p.customNoteTestId}
+				>
+					Preserving custom personas (read-only): {customLabel}
+				</span>
+			)}
+		</label>
 	);
 }
 
 export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectionProps) {
 	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
-
-	const settings = useCrewStore((s) => s.settings);
-	const loadSettings = useCrewStore((s) => s.loadSettings);
-	const updateSettings = useCrewStore((s) => s.updateSettings);
-	const posture = useCrewStore((s) => s.posture);
-	const postureSaving = useCrewStore((s) => s.postureSaving);
-	const postureError = useCrewStore((s) => s.postureError);
-	const loadPosture = useCrewStore((s) => s.loadPosture);
-	const setPosture = useCrewStore((s) => s.setPosture);
-	const chaosDrillReport = useCrewStore((s) => s.chaosDrillReport);
-	const runChaosDrill = useCrewStore((s) => s.runChaosDrill);
-	const localInferenceProbe = useCrewStore((s) => s.localInferenceProbe);
-	const localInferenceProbing = useCrewStore((s) => s.localInferenceProbing);
-	const localInferenceError = useCrewStore((s) => s.localInferenceError);
-	const probeLocalInference = useCrewStore((s) => s.probeLocalInference);
-	const requestDraftSquad = useCrewStore((s) => s.requestDraftSquad);
-	const setupBannerDismissed = useCrewStore((s) => s.setupBannerDismissed);
-	const setSetupBannerDismissed = useCrewStore((s) => s.setSetupBannerDismissed);
+	const {
+		settings,
+		loadSettings,
+		updateSettings,
+		posture,
+		postureSaving,
+		postureError,
+		loadPosture,
+		setPosture,
+		chaosDrillReport,
+		runChaosDrill,
+		localInferenceProbe,
+		localInferenceProbing,
+		localInferenceError,
+		probeLocalInference,
+		requestDraftSquad,
+		setupBannerDismissed,
+		setSetupBannerDismissed,
+	} = useCrewStore(
+		useShallow((s) => ({
+			settings: s.settings,
+			loadSettings: s.loadSettings,
+			updateSettings: s.updateSettings,
+			posture: s.posture,
+			postureSaving: s.postureSaving,
+			postureError: s.postureError,
+			loadPosture: s.loadPosture,
+			setPosture: s.setPosture,
+			chaosDrillReport: s.chaosDrillReport,
+			runChaosDrill: s.runChaosDrill,
+			localInferenceProbe: s.localInferenceProbe,
+			localInferenceProbing: s.localInferenceProbing,
+			localInferenceError: s.localInferenceError,
+			probeLocalInference: s.probeLocalInference,
+			requestDraftSquad: s.requestDraftSquad,
+			setupBannerDismissed: s.setupBannerDismissed,
+			setSetupBannerDismissed: s.setSetupBannerDismissed,
+		}))
+	);
 
 	const [runningDrill, setRunningDrill] = useState(false);
 	const [endpointDraft, setEndpointDraft] = useState('http://127.0.0.1:11434');
@@ -243,8 +470,8 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 	const [promptSaveError, setPromptSaveError] = useState<string | null>(null);
 	const [flashMobExpanded, setFlashMobExpanded] = useState(false);
 	const [flashMobConfig, setFlashMobConfig] = useState<CrewFlashMobRuntimeConfig | null>(null);
-	const [flashMobDraft, setFlashMobDraft] = useState<FlashMobDraftState>(() =>
-		createDefaultFlashMobDraft()
+	const [flashMobDraft, setFlashMobDraft] = useState<FlashMobDraftState>(
+		createDefaultFlashMobDraft
 	);
 	const [flashMobLoading, setFlashMobLoading] = useState(false);
 	const [flashMobSaving, setFlashMobSaving] = useState(false);
@@ -289,17 +516,16 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 				setFlashMobStatus(null);
 			})
 			.catch((err: unknown) => {
-				if (cancelled) return;
-				setFlashMobStatus({
-					kind: 'error',
-					message: sanitizeBoardDisplayText(
-						err instanceof Error ? err.message : 'Could not load CrewFlashMob runtime config.'
-					),
-				});
+				if (!cancelled) {
+					setFlashMobStatus({
+						kind: 'error',
+						message: sanitizeBoardDisplayText(
+							err instanceof Error ? err.message : 'Could not load CrewFlashMob runtime config.'
+						),
+					});
+				}
 			})
-			.finally(() => {
-				if (!cancelled) setFlashMobLoading(false);
-			});
+			.finally(() => !cancelled && setFlashMobLoading(false));
 		return () => {
 			cancelled = true;
 		};
@@ -313,12 +539,12 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 
 	const customDraftDirectiveTemplate = settings?.customDraftDirectiveTemplate;
 	useEffect(() => {
-		if (customDraftDirectiveTemplate === undefined) return;
-		setPromptDraft(customDraftDirectiveTemplate ?? DEFAULT_CREW_DIRECTIVE_TEMPLATE);
+		if (customDraftDirectiveTemplate !== undefined) {
+			setPromptDraft(customDraftDirectiveTemplate ?? DEFAULT_CREW_DIRECTIVE_TEMPLATE);
+		}
 	}, [customDraftDirectiveTemplate]);
 
 	const promptValidation = useMemo(() => validateCrewDirectiveTemplate(promptDraft), [promptDraft]);
-
 	const promptPreview = useMemo(
 		() =>
 			renderCrewDirectiveLine(promptValidation.ok ? promptValidation.normalized : null, {
@@ -332,27 +558,17 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 		[promptValidation.ok, promptValidation.normalized, posture?.autonomy]
 	);
 
-	const captureCurrentDraftIntent = useCallback((): {
-		draftIntentSeq: number;
-		activeDraft: CrewSquadDraft;
-	} | null => {
-		const state = useCrewStore.getState();
-		if (!state.activeDraft) return null;
-		return {
-			draftIntentSeq: state.draftIntentSeq,
-			activeDraft: state.activeDraft,
-		};
-	}, []);
-
-	const refreshActiveDraftIfIntentCurrent = useCallback(
+	const refreshActiveDraftIfCurrent = useCallback(
 		async (captured: { draftIntentSeq: number; activeDraft: CrewSquadDraft } | null) => {
 			if (!captured) return;
 			const live = useCrewStore.getState();
-			// Never resurrect or overwrite a draft that the user cleared or changed while
-			// settings persistence was in flight.
-			if (!live.activeDraft) return;
-			if (live.draftIntentSeq !== captured.draftIntentSeq) return;
-			if (live.activeDraft !== captured.activeDraft) return;
+			if (
+				!live.activeDraft ||
+				live.draftIntentSeq !== captured.draftIntentSeq ||
+				live.activeDraft !== captured.activeDraft
+			) {
+				return;
+			}
 			await requestDraftSquad({
 				presetId: live.activeDraft.presetId,
 				personas: live.activeDraft.personas,
@@ -365,15 +581,20 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 		[requestDraftSquad]
 	);
 
+	const captureDraftIntent = () => {
+		const s = useCrewStore.getState();
+		return s.activeDraft ? { draftIntentSeq: s.draftIntentSeq, activeDraft: s.activeDraft } : null;
+	};
+
 	const handleTogglePowerUserMode = useCallback(
 		async (powerUserMode: boolean) => {
 			setPromptSaveNotice(null);
 			setPromptSaveError(null);
-			const capturedDraftIntent = captureCurrentDraftIntent();
+			const captured = captureDraftIntent();
 			await updateSettings({ powerUserMode });
-			await refreshActiveDraftIfIntentCurrent(capturedDraftIntent);
+			await refreshActiveDraftIfCurrent(captured);
 		},
-		[updateSettings, captureCurrentDraftIntent, refreshActiveDraftIfIntentCurrent]
+		[updateSettings, refreshActiveDraftIfCurrent]
 	);
 
 	const handleSaveCustomDirective = useCallback(async () => {
@@ -383,40 +604,31 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 			setPromptSaveError(promptValidation.errors[0] ?? 'Prompt failed guardrails.');
 			return;
 		}
-		const trimmed = promptDraft.trim();
 		const toPersist =
-			trimmed === DEFAULT_CREW_DIRECTIVE_TEMPLATE ? null : promptValidation.normalized;
-		const capturedDraftIntent = captureCurrentDraftIntent();
-		const updated = await updateSettings({ customDraftDirectiveTemplate: toPersist });
-		if (!updated) {
+			promptDraft.trim() === DEFAULT_CREW_DIRECTIVE_TEMPLATE ? null : promptValidation.normalized;
+		const captured = captureDraftIntent();
+		if (!(await updateSettings({ customDraftDirectiveTemplate: toPersist }))) {
 			setPromptSaveError('Could not save Crew prompt template.');
 			return;
 		}
-		await refreshActiveDraftIfIntentCurrent(capturedDraftIntent);
+		await refreshActiveDraftIfCurrent(captured);
 		setPromptSaveNotice(
 			toPersist ? 'Custom Crew directive saved.' : 'Using lean default directive.'
 		);
-	}, [
-		promptDraft,
-		promptValidation,
-		updateSettings,
-		captureCurrentDraftIntent,
-		refreshActiveDraftIfIntentCurrent,
-	]);
+	}, [promptDraft, promptValidation, updateSettings, refreshActiveDraftIfCurrent]);
 
 	const handleResetCustomDirective = useCallback(async () => {
 		setPromptSaveNotice(null);
 		setPromptSaveError(null);
-		const capturedDraftIntent = captureCurrentDraftIntent();
-		const updated = await updateSettings({ customDraftDirectiveTemplate: null });
-		if (!updated) {
+		const captured = captureDraftIntent();
+		if (!(await updateSettings({ customDraftDirectiveTemplate: null }))) {
 			setPromptSaveError('Could not reset Crew prompt template.');
 			return;
 		}
 		setPromptDraft(DEFAULT_CREW_DIRECTIVE_TEMPLATE);
-		await refreshActiveDraftIfIntentCurrent(capturedDraftIntent);
+		await refreshActiveDraftIfCurrent(captured);
 		setPromptSaveNotice('Reset to lean lazy-loading default.');
-	}, [updateSettings, captureCurrentDraftIntent, refreshActiveDraftIfIntentCurrent]);
+	}, [updateSettings, refreshActiveDraftIfCurrent]);
 
 	const handleRunChaosDrill = useCallback(async () => {
 		if (runningDrill) return;
@@ -438,78 +650,34 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 
 	const flashMobValidation = useMemo(() => {
 		const errors: string[] = [];
-		const timeout = parseBoundedInt(
-			flashMobDraft.promptTimeoutSeconds,
-			CREW_FLASHMOB_TURN_CAP_BOUNDS.minPromptTimeoutSeconds,
-			CREW_FLASHMOB_TURN_CAP_BOUNDS.maxPromptTimeoutSeconds,
-			'Prompt timeout (s)'
-		);
-		if (timeout.error) errors.push(timeout.error);
-
-		const raiseStep = parseBoundedInt(
-			flashMobDraft.raiseStepTurns,
-			CREW_FLASHMOB_TURN_CAP_BOUNDS.minRaiseStepTurns,
-			CREW_FLASHMOB_TURN_CAP_BOUNDS.maxRaiseStepTurns,
-			'Raise step (turns)'
-		);
-		if (raiseStep.error) errors.push(raiseStep.error);
-
-		const maxCap = parseBoundedInt(
-			flashMobDraft.maxCapTurns,
-			CREW_FLASHMOB_TURN_CAP_BOUNDS.minMaxCapTurns,
-			CREW_FLASHMOB_TURN_CAP_BOUNDS.maxMaxCapTurns,
-			'Max turn cap'
-		);
-		if (maxCap.error) errors.push(maxCap.error);
-
-		const intervalHours = parseBoundedInt(
-			flashMobDraft.autoUpdateIntervalHours,
-			CREW_FLASHMOB_AUTO_UPDATE_BOUNDS.minIntervalHours,
-			CREW_FLASHMOB_AUTO_UPDATE_BOUNDS.maxIntervalHours,
-			'Check interval (hours)'
-		);
-		if (intervalHours.error) errors.push(intervalHours.error);
-
-		const maxDirectiveBytes = parseBoundedInt(
-			flashMobDraft.maxDirectiveBytes,
-			CREW_FLASHMOB_USER_STYLE_BOUNDS.minDirectiveBytes,
-			CREW_FLASHMOB_USER_STYLE_BOUNDS.maxDirectiveBytes,
-			'Max directive bytes'
-		);
-		if (maxDirectiveBytes.error) errors.push(maxDirectiveBytes.error);
-
+		const nums = {} as Record<FmNumberKey, number>;
+		for (const key of Object.keys(FM_NUMBER_SPECS) as FmNumberKey[]) {
+			const spec = FM_NUMBER_SPECS[key];
+			const trimmed = flashMobDraft[key].trim();
+			const num = /^\d+$/.test(trimmed) ? Number.parseInt(trimmed, 10) : Number.NaN;
+			if (!Number.isFinite(num) || num < spec.min || num > spec.max) {
+				errors.push(`${spec.label} must be between ${spec.min} and ${spec.max}.`);
+				nums[key] = spec.def;
+			} else {
+				nums[key] = num;
+			}
+		}
 		const tone = flashMobDraft.tone.trim();
 		if (tone.length > CREW_FLASHMOB_USER_STYLE_BOUNDS.maxToneChars) {
 			errors.push(
 				`Tone must be ${CREW_FLASHMOB_USER_STYLE_BOUNDS.maxToneChars} characters or fewer.`
 			);
 		}
-
 		const avoid = flashMobDraft.avoidText
 			.split(',')
 			.map((item) => item.trim())
-			.filter((item) => item.length > 0);
+			.filter(Boolean);
 		if (avoid.length > CREW_FLASHMOB_USER_STYLE_BOUNDS.maxListItems) {
 			errors.push(
 				`Avoid phrases supports at most ${CREW_FLASHMOB_USER_STYLE_BOUNDS.maxListItems} entries.`
 			);
 		}
-
-		return {
-			ok: errors.length === 0,
-			errors,
-			parsed: {
-				promptTimeoutSeconds:
-					timeout.value ?? CREW_FLASHMOB_TURN_CAP_BOUNDS.defaultPromptTimeoutSeconds,
-				raiseStepTurns: raiseStep.value ?? CREW_FLASHMOB_TURN_CAP_BOUNDS.defaultRaiseStepTurns,
-				maxCapTurns: maxCap.value ?? CREW_FLASHMOB_TURN_CAP_BOUNDS.defaultMaxCapTurns,
-				intervalHours: intervalHours.value ?? CREW_FLASHMOB_AUTO_UPDATE_BOUNDS.defaultIntervalHours,
-				maxDirectiveBytes:
-					maxDirectiveBytes.value ?? CREW_FLASHMOB_USER_STYLE_BOUNDS.defaultDirectiveBytes,
-				tone,
-				avoid,
-			},
-		};
+		return { ok: errors.length === 0, errors, parsed: { ...nums, tone, avoid } };
 	}, [flashMobDraft]);
 
 	const handleSaveFlashMobConfig = useCallback(async () => {
@@ -532,17 +700,18 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 		setFlashMobSaving(true);
 		setFlashMobStatus(null);
 		try {
-			const patch: CrewFlashMobRuntimeConfigPatch = {
+			const p = flashMobValidation.parsed;
+			const saved = await bridge.updateFlashMobConfig({
 				turnCap: {
 					default_quit: flashMobDraft.defaultQuit,
-					promptTimeoutSeconds: flashMobValidation.parsed.promptTimeoutSeconds,
-					raiseStepTurns: flashMobValidation.parsed.raiseStepTurns,
-					maxCapTurns: flashMobValidation.parsed.maxCapTurns,
+					promptTimeoutSeconds: p.promptTimeoutSeconds,
+					raiseStepTurns: p.raiseStepTurns,
+					maxCapTurns: p.maxCapTurns,
 				},
 				autoUpdate: {
 					enabled: flashMobDraft.autoUpdateEnabled,
 					updatePersonas: flashMobDraft.autoUpdatePersonas,
-					intervalHours: flashMobValidation.parsed.intervalHours,
+					intervalHours: p.autoUpdateIntervalHours,
 				},
 				userStyle: {
 					enabled: flashMobDraft.styleEnabled,
@@ -554,40 +723,32 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 							? [...flashMobDraft.voiceScope]
 							: flashMobDraft.voiceScope,
 					},
-					maxDirectiveBytes: flashMobValidation.parsed.maxDirectiveBytes,
-					thinkingStyle: {
-						depth: flashMobDraft.depth,
-						skepticism: flashMobDraft.skepticism,
-					},
+					maxDirectiveBytes: p.maxDirectiveBytes,
+					thinkingStyle: { depth: flashMobDraft.depth, skepticism: flashMobDraft.skepticism },
 					writingVoice: {
-						tone: flashMobValidation.parsed.tone,
+						tone: p.tone,
 						useContractions: flashMobDraft.useContractions,
 						useBullets: flashMobDraft.useBullets,
 						useEmoji: flashMobDraft.useEmoji,
-						avoid: flashMobValidation.parsed.avoid,
+						avoid: p.avoid,
 					},
 				},
-			};
-			const saved = await bridge.updateFlashMobConfig(patch);
+			});
 			if (!mountedRef.current) return;
 			setFlashMobConfig(saved);
 			setFlashMobDraft(draftFromFlashMobConfig(saved));
-			setFlashMobStatus({
-				kind: 'saved',
-				message: 'CrewFlashMob runtime config saved.',
-			});
+			setFlashMobStatus({ kind: 'saved', message: 'CrewFlashMob runtime config saved.' });
 		} catch (err: unknown) {
-			if (!mountedRef.current) return;
-			setFlashMobStatus({
-				kind: 'error',
-				message: sanitizeBoardDisplayText(
-					err instanceof Error ? err.message : 'Could not save CrewFlashMob runtime config.'
-				),
-			});
-		} finally {
 			if (mountedRef.current) {
-				setFlashMobSaving(false);
+				setFlashMobStatus({
+					kind: 'error',
+					message: sanitizeBoardDisplayText(
+						err instanceof Error ? err.message : 'Could not save CrewFlashMob runtime config.'
+					),
+				});
 			}
+		} finally {
+			if (mountedRef.current) setFlashMobSaving(false);
 		}
 	}, [flashMobDraft, flashMobSaving, flashMobValidation]);
 
@@ -597,8 +758,7 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 		endpoint: 'http://127.0.0.1:11434',
 		model: '',
 	};
-
-	const normalizeEndpointForCompare = (value: string): string => value.trim().replace(/\/+$/, '');
+	const normEp = (v: string) => v.trim().replace(/\/+$/, '');
 	const effectiveEndpoint = endpointDraft.trim() || localInference.endpoint;
 	const probeGenerationRef = useRef(0);
 	const currentServerConfigRef = useRef({
@@ -613,8 +773,7 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 	const matchingProbe =
 		localInferenceProbe &&
 		localInferenceProbe.protocol === localInference.protocol &&
-		normalizeEndpointForCompare(localInferenceProbe.endpoint) ===
-			normalizeEndpointForCompare(effectiveEndpoint)
+		normEp(localInferenceProbe.endpoint) === normEp(effectiveEndpoint)
 			? localInferenceProbe
 			: null;
 
@@ -646,29 +805,23 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 		setLocalSaveError(null);
 		const targetProtocol = localInference.protocol;
 		const targetEndpoint = endpointDraft.trim() || localInference.endpoint;
-		const targetEndpointNorm = normalizeEndpointForCompare(targetEndpoint);
+		const targetNorm = normEp(targetEndpoint);
 		const gen = ++probeGenerationRef.current;
 		const res = await probeLocalInference({
 			endpoint: targetEndpoint,
 			protocol: targetProtocol,
 			model: modelDraft.trim(),
 		});
-		if (probeGenerationRef.current !== gen) return;
 		if (
+			probeGenerationRef.current !== gen ||
 			currentServerConfigRef.current.protocol !== targetProtocol ||
-			normalizeEndpointForCompare(currentServerConfigRef.current.endpoint) !== targetEndpointNorm
+			normEp(currentServerConfigRef.current.endpoint) !== targetNorm
 		) {
 			return;
 		}
-		if (
-			res?.reachable &&
-			res.protocol === targetProtocol &&
-			normalizeEndpointForCompare(res.endpoint) === targetEndpointNorm
-		) {
+		if (res?.reachable && res.protocol === targetProtocol && normEp(res.endpoint) === targetNorm) {
 			const nextModel = modelDraft.trim() || res.models[0] || '';
-			if (nextModel && nextModel !== modelDraft) {
-				setModelDraft(nextModel);
-			}
+			if (nextModel && nextModel !== modelDraft) setModelDraft(nextModel);
 			await handleLocalInferencePatch({
 				protocol: res.protocol,
 				endpoint: res.endpoint,
@@ -696,17 +849,11 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 	const autoUpdateStatusParts = useMemo(() => {
 		const au = flashMobConfig?.autoUpdate;
 		if (!au) return [];
-		const parts: string[] = [];
-		if (au.installedVersion) {
-			parts.push(`Installed: ${sanitizeBoardDisplayText(au.installedVersion)}`);
-		}
-		if (au.latestVersion) {
-			parts.push(`Latest: ${sanitizeBoardDisplayText(au.latestVersion)}`);
-		}
-		if (au.lastCheckStatus) {
-			parts.push(`Status: ${sanitizeBoardDisplayText(au.lastCheckStatus)}`);
-		}
-		return parts;
+		return [
+			au.installedVersion ? `Installed: ${sanitizeBoardDisplayText(au.installedVersion)}` : null,
+			au.latestVersion ? `Latest: ${sanitizeBoardDisplayText(au.latestVersion)}` : null,
+			au.lastCheckStatus ? `Status: ${sanitizeBoardDisplayText(au.lastCheckStatus)}` : null,
+		].filter((part): part is string => Boolean(part));
 	}, [flashMobConfig?.autoUpdate]);
 
 	return (
@@ -720,10 +867,7 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 					type="button"
 					onClick={() => launchFromSettings(() => getModalActions().setCrewHqOpen(true))}
 					className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium shrink-0"
-					style={{
-						backgroundColor: theme.colors.accent,
-						color: theme.colors.accentForeground,
-					}}
+					style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 					data-testid="crew-settings-open-hq-btn"
 				>
 					<Compass className="w-3.5 h-3.5" aria-hidden="true" />
@@ -731,44 +875,33 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 				</button>
 			</div>
 
-			{/* Setup & One-Click Install + Read-only config dir override */}
 			<div data-setting-id="encore-crew-setup" className="space-y-3">
 				<CrewSetupCard theme={theme} />
-
 				{setupBannerDismissed && (
-					<div
-						className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded border text-xs"
-						style={{
-							backgroundColor: theme.colors.bgActivity,
-							borderColor: theme.colors.border,
-						}}
-						data-testid="crew-settings-restore-banner-row"
+					<SectionCard
+						theme={theme}
+						className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
 					>
-						<span style={{ color: theme.colors.textDim }}>
+						<span
+							style={{ color: theme.colors.textDim }}
+							data-testid="crew-settings-restore-banner-row"
+						>
 							The Crew HQ setup readiness banner is currently hidden.
 						</span>
 						<button
 							type="button"
 							onClick={() => setSetupBannerDismissed(false)}
 							className="px-2.5 py-1 rounded border text-2xs font-medium"
-							style={{
-								backgroundColor: theme.colors.bgMain,
-								borderColor: theme.colors.border,
-								color: theme.colors.textMain,
-							}}
+							style={inputStyleFor(theme, 'bgSidebar')}
 							data-testid="crew-settings-restore-banner-btn"
 						>
 							Show Banner in Crew HQ
 						</button>
-					</div>
+					</SectionCard>
 				)}
-
-				<div
-					className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded border text-xs"
-					style={{
-						backgroundColor: theme.colors.bgActivity,
-						borderColor: theme.colors.border,
-					}}
+				<SectionCard
+					theme={theme}
+					className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs"
 				>
 					<div className="flex items-center gap-2 min-w-0">
 						<FolderLock
@@ -790,10 +923,9 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 					<span className="text-2xs" style={{ color: theme.colors.textDim }}>
 						Read-only WAL access
 					</span>
-				</div>
+				</SectionCard>
 			</div>
 
-			{/* Editable Rigor & Autonomy Posture Controls */}
 			<div data-setting-id="encore-crew-posture">
 				<CrewPostureControls
 					theme={theme}
@@ -806,1297 +938,860 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 				/>
 			</div>
 
-			{/* Default Workspace Scope */}
-			<div
-				data-setting-id="encore-crew-workspace-scope"
-				className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 rounded border"
-				style={{
-					backgroundColor: theme.colors.bgActivity,
-					borderColor: theme.colors.border,
-				}}
-			>
-				<div className="min-w-0 flex-1">
-					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-						Default Workspace Scope
-					</div>
-					<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
-						Scope Crew Stage and Dossiers to the active workspace by default, or opt into
-						cross-workspace rollups.
-					</div>
-				</div>
-				<SegmentedControl<CrewWorkspaceScope>
-					value={settings?.workspaceScope ?? 'current'}
-					onChange={(workspaceScope) => void updateSettings({ workspaceScope })}
-					theme={theme}
-					ariaLabel="Default Crew workspace scope"
-					testId="crew-settings-workspace-scope"
-					options={[
-						{ value: 'current', label: 'Current Workspace', shortLabel: 'Current' },
-						{ value: 'all', label: 'All Workspaces', shortLabel: 'All' },
-					]}
-				/>
-			</div>
+			<SettingSegmentedCard<CrewWorkspaceScope>
+				theme={theme}
+				settingId="encore-crew-workspace-scope"
+				title="Default Workspace Scope"
+				description="Scope Crew Stage and Dossiers to the active workspace by default, or opt into cross-workspace rollups."
+				value={settings?.workspaceScope ?? 'current'}
+				onChange={(workspaceScope) => void updateSettings({ workspaceScope })}
+				ariaLabel="Default Crew workspace scope"
+				testId="crew-settings-workspace-scope"
+				options={[
+					{ value: 'current', label: 'Current Workspace', shortLabel: 'Current' },
+					{ value: 'all', label: 'All Workspaces', shortLabel: 'All' },
+				]}
+			/>
 
-			{/* Banter Level */}
-			<div
-				data-setting-id="encore-crew-banter-level"
-				className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 rounded border"
-				style={{
-					backgroundColor: theme.colors.bgActivity,
-					borderColor: theme.colors.border,
-				}}
-			>
-				<div className="min-w-0 flex-1">
-					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-						Watercooler Banter Level
-					</div>
-					<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
-						Controls optional $0 telemetry banter (Desk Pokes, Diff Roasts, Mock PIP Cards).
-						Strictly isolated from Verified Value (Non-VV).
-					</div>
-				</div>
-				<SegmentedControl<CrewBanterLevel>
-					value={settings?.defaultBanterLevel ?? 'playful'}
-					onChange={(defaultBanterLevel) => void updateSettings({ defaultBanterLevel })}
-					theme={theme}
-					ariaLabel="Crew Banter Level"
-					testId="crew-settings-banter-level"
-					options={[
-						{ value: 'off', label: 'Off' },
-						{ value: 'playful', label: 'Playful' },
-						{ value: 'unhinged-lite', label: 'Unhinged-Lite' },
-					]}
-				/>
-			</div>
+			<SettingSegmentedCard<CrewBanterLevel>
+				theme={theme}
+				settingId="encore-crew-banter-level"
+				title="Watercooler Banter Level"
+				description="Controls optional $0 telemetry banter (Desk Pokes, Diff Roasts, Mock PIP Cards). Strictly isolated from Verified Value (Non-VV)."
+				value={settings?.defaultBanterLevel ?? 'playful'}
+				onChange={(defaultBanterLevel) => void updateSettings({ defaultBanterLevel })}
+				ariaLabel="Crew Banter Level"
+				testId="crew-settings-banter-level"
+				options={[
+					{ value: 'off', label: 'Off' },
+					{ value: 'playful', label: 'Playful' },
+					{ value: 'unhinged-lite', label: 'Unhinged-Lite' },
+				]}
+			/>
 
-			{/* Opt-in AI Spotlight & Banter Polish */}
-			<div
-				data-setting-id="encore-crew-ai-polish"
-				className="flex items-center justify-between gap-3 px-3 py-2.5 rounded border"
-				style={{
-					backgroundColor: theme.colors.bgActivity,
-					borderColor: theme.colors.border,
-				}}
-			>
-				<div className="min-w-0 flex-1">
-					<div
-						className="text-sm font-medium flex items-center gap-1.5"
-						style={{ color: theme.colors.textMain }}
-					>
-						<Sparkles
-							className="w-3.5 h-3.5"
-							style={{ color: theme.colors.accent }}
-							aria-hidden="true"
-						/>
-						Opt-in AI Spotlight &amp; Banter Polish
-					</div>
-					<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
-						Off by default ($0 local deterministic templates). When enabled, user-triggered Polish
-						Summary calls run zero-tool, hash-cached synthesis in an isolated temp directory.
-					</div>
-				</div>
-				<ToggleSwitch
-					checked={settings?.spotlightAiPolishEnabled ?? false}
-					onChange={(spotlightAiPolishEnabled) => void updateSettings({ spotlightAiPolishEnabled })}
+			<SectionCard theme={theme} data-setting-id="encore-crew-ai-polish">
+				<ToggleSettingRow
 					theme={theme}
-					ariaLabel="Enable opt-in AI spotlight and banter polish"
-				/>
-			</div>
-
-			{/* Local Inference & AI Synthesis Provider */}
-			<div
-				data-setting-id="encore-crew-local-inference"
-				className="rounded border p-3 space-y-3"
-				style={{
-					backgroundColor: theme.colors.bgActivity,
-					borderColor: theme.colors.border,
-				}}
-				data-testid="crew-settings-local-inference"
-			>
-				<div className="flex flex-wrap items-start justify-between gap-2">
-					<div className="min-w-0 flex-1">
-						<div
-							className="text-sm font-medium flex items-center gap-1.5"
-							style={{ color: theme.colors.textMain }}
-						>
-							<Cpu
+					title={
+						<span className="inline-flex items-center gap-1.5 font-medium">
+							<Sparkles
 								className="w-3.5 h-3.5"
 								style={{ color: theme.colors.accent }}
 								aria-hidden="true"
 							/>
-							Local Inference &amp; AI Synthesis Provider
-						</div>
-						<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
-							Route Crew AI Spotlight, Banter Polish, and Standup Polish to a loopback local server
-							(Ollama or OpenAI-compatible, $0, zero tools) or a zero-tool Maestro CLI agent.
-						</div>
-					</div>
-					<SegmentedControl<'local' | 'cli'>
-						value={localInference.enabled ? 'local' : 'cli'}
-						onChange={(mode) => {
-							const useLocal = mode === 'local';
-							void handleLocalInferencePatch(
-								{ enabled: useLocal },
-								useLocal ? 'local' : settings?.spotlightProvider === 'local' ? 'auto' : undefined
-							);
-						}}
-						theme={theme}
-						ariaLabel="Crew AI synthesis backend"
-						testId="crew-settings-inference-backend"
-						options={[
-							{ value: 'local', label: 'Local Inference ($0)', shortLabel: 'Local' },
-							{ value: 'cli', label: 'CLI Agent', shortLabel: 'CLI' },
-						]}
-					/>
-				</div>
+							Opt-in AI Spotlight &amp; Banter Polish
+						</span>
+					}
+					description="Off by default ($0 local deterministic templates). When enabled, user-triggered Polish Summary calls run zero-tool, hash-cached synthesis in an isolated temp directory."
+					checked={settings?.spotlightAiPolishEnabled ?? false}
+					onChange={(spotlightAiPolishEnabled) => void updateSettings({ spotlightAiPolishEnabled })}
+					ariaLabel="Enable opt-in AI spotlight and banter polish"
+				/>
+			</SectionCard>
 
-				{localInference.enabled ? (
-					<div className="space-y-2.5 pt-1 border-t" style={{ borderColor: theme.colors.border }}>
-						<div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-							<div className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
-								Local Server Protocol
-							</div>
-							<SegmentedControl<CrewLocalInferenceProtocol>
-								value={localInference.protocol}
-								onChange={(protocol) => {
-									const nextEndpoint =
-										protocol === 'openai_compatible' &&
-										endpointDraft.trim() === 'http://127.0.0.1:11434'
-											? 'http://127.0.0.1:1234'
-											: protocol === 'ollama' && endpointDraft.trim() === 'http://127.0.0.1:1234'
-												? 'http://127.0.0.1:11434'
-												: endpointDraft.trim() || localInference.endpoint;
-									probeGenerationRef.current += 1;
-									currentServerConfigRef.current = { protocol, endpoint: nextEndpoint };
-									setEndpointDraft(nextEndpoint);
-									void handleLocalInferencePatch({ protocol, endpoint: nextEndpoint });
-								}}
-								theme={theme}
-								ariaLabel="Local inference protocol"
-								testId="crew-settings-local-protocol"
-								options={[
-									{ value: 'ollama', label: 'Ollama', shortLabel: 'Ollama' },
-									{
-										value: 'openai_compatible',
-										label: 'OpenAI-Compatible',
-										shortLabel: 'OpenAI API',
-									},
-								]}
-							/>
-						</div>
-
-						<div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-							<label className="space-y-1 text-xs block">
-								<span className="font-medium" style={{ color: theme.colors.textMain }}>
-									Loopback Endpoint URL
-								</span>
-								<input
-									type="text"
-									value={endpointDraft}
-									onChange={(e) => {
-										const nextVal = e.target.value;
-										probeGenerationRef.current += 1;
-										currentServerConfigRef.current = {
-											protocol: localInference.protocol,
-											endpoint: nextVal.trim() || localInference.endpoint,
-										};
-										setEndpointDraft(nextVal);
-									}}
-									onBlur={() => {
-										const trimmed = endpointDraft.trim();
-										if (trimmed && trimmed !== localInference.endpoint) {
-											void handleLocalInferencePatch({ endpoint: trimmed });
-										}
-									}}
-									placeholder={
-										localInference.protocol === 'openai_compatible'
-											? 'http://127.0.0.1:1234'
-											: 'http://127.0.0.1:11434'
-									}
-									className="w-full px-2.5 py-1.5 rounded border text-xs font-mono focus-visible:outline-2 focus-visible:outline-offset-2"
-									style={{
-										backgroundColor: theme.colors.bgMain,
-										borderColor: theme.colors.border,
-										color: theme.colors.textMain,
-										outlineColor: theme.colors.accent,
-									}}
-									data-testid="crew-settings-local-endpoint"
-								/>
-							</label>
-
-							<label className="space-y-1 text-xs block">
-								<span className="font-medium" style={{ color: theme.colors.textMain }}>
-									Local Model
-								</span>
-								{matchingProbe?.reachable && matchingProbe.models.length > 0 ? (
-									<select
-										value={modelDraft}
-										onChange={(e) => {
-											const nextModel = e.target.value;
-											setModelDraft(nextModel);
-											void handleLocalInferencePatch({ model: nextModel });
-										}}
-										className="w-full px-2.5 py-1.5 rounded border text-xs font-mono focus-visible:outline-2 focus-visible:outline-offset-2"
-										style={{
-											backgroundColor: theme.colors.bgMain,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-											outlineColor: theme.colors.accent,
-										}}
-										data-testid="crew-settings-local-model-select"
-									>
-										<option value="">Auto (first available model)</option>
-										{matchingProbe.models.map((m) => (
-											<option key={m} value={m}>
-												{m}
-											</option>
-										))}
-									</select>
-								) : (
-									<input
-										type="text"
-										value={modelDraft}
-										onChange={(e) => setModelDraft(e.target.value)}
-										onBlur={() => {
-											const trimmed = modelDraft.trim();
-											if (trimmed !== localInference.model) {
-												void handleLocalInferencePatch({ model: trimmed });
-											}
-										}}
-										placeholder="Auto (or e.g. qwen3.8:latest)"
-										className="w-full px-2.5 py-1.5 rounded border text-xs font-mono focus-visible:outline-2 focus-visible:outline-offset-2"
-										style={{
-											backgroundColor: theme.colors.bgMain,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-											outlineColor: theme.colors.accent,
-										}}
-										data-testid="crew-settings-local-model-input"
-									/>
-								)}
-							</label>
-						</div>
-
-						<div className="flex flex-wrap items-center justify-between gap-2">
-							<button
-								type="button"
-								onClick={() => void handleProbeLocalInference()}
-								disabled={localInferenceProbing}
-								className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs font-medium disabled:opacity-50"
-								style={{
-									backgroundColor: theme.colors.bgSidebar,
-									borderColor: theme.colors.border,
-									color: theme.colors.textMain,
-								}}
-								data-testid="crew-settings-local-probe-btn"
+			<SectionCard theme={theme} data-setting-id="encore-crew-local-inference">
+				<div className="space-y-3" data-testid="crew-settings-local-inference">
+					<div className="flex flex-wrap items-start justify-between gap-2">
+						<div className="min-w-0 flex-1">
+							<div
+								className="text-sm font-medium flex items-center gap-1.5"
+								style={{ color: theme.colors.textMain }}
 							>
-								<RefreshCw
-									className={`w-3 h-3 ${localInferenceProbing ? 'motion-safe:animate-spin' : ''}`}
+								<Cpu
+									className="w-3.5 h-3.5"
+									style={{ color: theme.colors.accent }}
 									aria-hidden="true"
 								/>
-								{localInferenceProbing ? 'Detecting Models...' : 'Test & Detect Models'}
-							</button>
-
-							<span className="text-2xs" style={{ color: theme.colors.textDim }}>
-								Loopback-only guard (127.0.0.1 / localhost / [::1])
-							</span>
+								Local Inference &amp; AI Synthesis Provider
+							</div>
+							<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
+								Route Crew AI Spotlight, Banter Polish, and Standup Polish to a loopback local
+								server (Ollama or OpenAI-compatible, $0, zero tools) or a zero-tool Maestro CLI
+								agent.
+							</div>
 						</div>
+						<SegmentedControl<'local' | 'cli'>
+							value={localInference.enabled ? 'local' : 'cli'}
+							onChange={(mode) => {
+								const useLocal = mode === 'local';
+								void handleLocalInferencePatch(
+									{ enabled: useLocal },
+									useLocal ? 'local' : settings?.spotlightProvider === 'local' ? 'auto' : undefined
+								);
+							}}
+							theme={theme}
+							ariaLabel="Crew AI synthesis backend"
+							testId="crew-settings-inference-backend"
+							options={[
+								{ value: 'local', label: 'Local Inference ($0)', shortLabel: 'Local' },
+								{ value: 'cli', label: 'CLI Agent', shortLabel: 'CLI' },
+							]}
+						/>
+					</div>
 
-						{matchingProbe && (
-							<div
-								className="rounded border px-2.5 py-1.5 text-2xs flex flex-wrap items-center justify-between gap-2"
-								style={{
-									backgroundColor: theme.colors.bgMain,
-									borderColor: matchingProbe.reachable ? successColor : errorColor,
-									color: matchingProbe.reachable ? successText : errorText,
-								}}
-								data-testid="crew-settings-local-probe-status"
-							>
-								<span>
+					{localInference.enabled ? (
+						<div className="space-y-2.5 pt-2 border-t" style={{ borderColor: theme.colors.border }}>
+							<div className="flex flex-wrap items-center justify-between gap-2">
+								<div className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
+									Local Server Protocol
+								</div>
+								<SegmentedControl<CrewLocalInferenceProtocol>
+									value={localInference.protocol}
+									onChange={(protocol) => {
+										const nextEndpoint =
+											protocol === 'openai_compatible' &&
+											endpointDraft.trim() === 'http://127.0.0.1:11434'
+												? 'http://127.0.0.1:1234'
+												: protocol === 'ollama' && endpointDraft.trim() === 'http://127.0.0.1:1234'
+													? 'http://127.0.0.1:11434'
+													: endpointDraft.trim() || localInference.endpoint;
+										probeGenerationRef.current += 1;
+										currentServerConfigRef.current = { protocol, endpoint: nextEndpoint };
+										setEndpointDraft(nextEndpoint);
+										void handleLocalInferencePatch({ protocol, endpoint: nextEndpoint });
+									}}
+									theme={theme}
+									ariaLabel="Local inference protocol"
+									testId="crew-settings-local-protocol"
+									options={[
+										{ value: 'ollama', label: 'Ollama', shortLabel: 'Ollama' },
+										{
+											value: 'openai_compatible',
+											label: 'OpenAI-Compatible',
+											shortLabel: 'OpenAI API',
+										},
+									]}
+								/>
+							</div>
+
+							<div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+								<label className="space-y-1 text-xs block">
+									<span className="font-medium" style={{ color: theme.colors.textMain }}>
+										Loopback Endpoint URL
+									</span>
+									<input
+										type="text"
+										value={endpointDraft}
+										onChange={(e) => {
+											const nextVal = e.target.value;
+											probeGenerationRef.current += 1;
+											currentServerConfigRef.current = {
+												protocol: localInference.protocol,
+												endpoint: nextVal.trim() || localInference.endpoint,
+											};
+											setEndpointDraft(nextVal);
+										}}
+										onBlur={() => {
+											const trimmed = endpointDraft.trim();
+											if (trimmed && trimmed !== localInference.endpoint) {
+												void handleLocalInferencePatch({ endpoint: trimmed });
+											}
+										}}
+										placeholder={
+											localInference.protocol === 'openai_compatible'
+												? 'http://127.0.0.1:1234'
+												: 'http://127.0.0.1:11434'
+										}
+										className={`${FOCUS_INPUT_CLS} px-2.5 py-1.5 font-mono`}
+										style={inputStyleFor(theme)}
+										data-testid="crew-settings-local-endpoint"
+									/>
+								</label>
+
+								<label className="space-y-1 text-xs block">
+									<span className="font-medium" style={{ color: theme.colors.textMain }}>
+										Local Model
+									</span>
+									{matchingProbe?.reachable && matchingProbe.models.length > 0 ? (
+										<select
+											value={modelDraft}
+											onChange={(e) => {
+												setModelDraft(e.target.value);
+												void handleLocalInferencePatch({ model: e.target.value });
+											}}
+											className={`${FOCUS_INPUT_CLS} px-2.5 py-1.5 font-mono`}
+											style={inputStyleFor(theme)}
+											data-testid="crew-settings-local-model-select"
+										>
+											<option value="">Auto (first available model)</option>
+											{matchingProbe.models.map((m) => (
+												<option key={m} value={m}>
+													{m}
+												</option>
+											))}
+										</select>
+									) : (
+										<input
+											type="text"
+											value={modelDraft}
+											onChange={(e) => setModelDraft(e.target.value)}
+											onBlur={() => {
+												const trimmed = modelDraft.trim();
+												if (trimmed !== localInference.model) {
+													void handleLocalInferencePatch({ model: trimmed });
+												}
+											}}
+											placeholder="Auto (or e.g. qwen3.8:latest)"
+											className={`${FOCUS_INPUT_CLS} px-2.5 py-1.5 font-mono`}
+											style={inputStyleFor(theme)}
+											data-testid="crew-settings-local-model-input"
+										/>
+									)}
+								</label>
+							</div>
+
+							<div className="flex flex-wrap items-center justify-between gap-2">
+								<button
+									type="button"
+									onClick={() => void handleProbeLocalInference()}
+									disabled={localInferenceProbing}
+									className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs font-medium disabled:opacity-50"
+									style={inputStyleFor(theme)}
+									data-testid="crew-settings-local-probe-btn"
+								>
+									<RefreshCw
+										className={`w-3 h-3 ${localInferenceProbing ? 'motion-safe:animate-spin' : ''}`}
+										aria-hidden="true"
+									/>
+									{localInferenceProbing ? 'Detecting Models...' : 'Test & Detect Models'}
+								</button>
+								<span className="text-2xs" style={{ color: theme.colors.textDim }}>
+									Loopback-only guard (127.0.0.1 / localhost / [::1])
+								</span>
+							</div>
+
+							{matchingProbe && (
+								<div
+									className="rounded border px-2.5 py-1.5 text-2xs"
+									style={{
+										backgroundColor: theme.colors.bgSidebar,
+										borderColor: matchingProbe.reachable ? successColor : errorColor,
+										color: matchingProbe.reachable ? successText : errorText,
+									}}
+									data-testid="crew-settings-local-probe-status"
+								>
 									{matchingProbe.reachable
 										? `Connected (${matchingProbe.protocol}) · ${matchingProbe.models.length} local model(s) · ${matchingProbe.latencyMs}ms`
 										: sanitizeBoardDisplayText(
 												matchingProbe.error ?? 'Local inference server unreachable'
 											)}
-								</span>
-							</div>
-						)}
+								</div>
+							)}
 
-						{localSaveError && (
-							<div
-								className="text-2xs"
-								style={{ color: errorText }}
-								role="alert"
-								data-testid="crew-settings-local-save-error"
-							>
-								{sanitizeBoardDisplayText(localSaveError)}
-							</div>
-						)}
-
-						{localInferenceError &&
-							(!localInferenceProbe ||
-								localInferenceProbe.reachable ||
-								localInferenceProbe.error !== localInferenceError) && (
+							{localSaveError && (
 								<div
 									className="text-2xs"
 									style={{ color: errorText }}
 									role="alert"
-									data-testid="crew-settings-local-inference-error"
+									data-testid="crew-settings-local-save-error"
 								>
-									{sanitizeBoardDisplayText(localInferenceError)}
+									{sanitizeBoardDisplayText(localSaveError)}
 								</div>
 							)}
-					</div>
-				) : (
-					<div
-						className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t"
-						style={{ borderColor: theme.colors.border }}
-					>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Zero-tool CLI provider (requires provider `noToolsArgs`; falls back to $0 templates)
-						</div>
-						<select
-							value={
-								settings?.spotlightProvider && settings.spotlightProvider !== 'local'
-									? settings.spotlightProvider
-									: 'auto'
-							}
-							onChange={(e) => void updateSettings({ spotlightProvider: e.target.value })}
-							className="px-2.5 py-1 rounded border text-xs focus-visible:outline-2 focus-visible:outline-offset-2"
-							style={{
-								backgroundColor: theme.colors.bgMain,
-								borderColor: theme.colors.border,
-								color: theme.colors.textMain,
-								outlineColor: theme.colors.accent,
-							}}
-							aria-label="Crew CLI synthesis provider"
-							data-testid="crew-settings-cli-provider-select"
-						>
-							<option value="auto">Auto (first zero-tool provider)</option>
-							<option value="claude-code">Claude Code</option>
-							<option value="antigravity">Antigravity</option>
-							<option value="pi">Pi</option>
-							<option value="omp">Oh My Pi</option>
-						</select>
-					</div>
-				)}
-			</div>
 
-			{/* Power User Mode - Guarded Crew Prompt Customization */}
-			<div
-				data-setting-id="encore-crew-power-user"
-				className="rounded border p-3 space-y-3"
-				style={{
-					backgroundColor: theme.colors.bgActivity,
-					borderColor: theme.colors.border,
-				}}
-				data-testid="crew-settings-power-user"
-			>
-				<div className="flex items-center justify-between gap-3">
-					<div className="min-w-0 flex-1">
+							{localInferenceError &&
+								(!localInferenceProbe ||
+									localInferenceProbe.reachable ||
+									localInferenceProbe.error !== localInferenceError) && (
+									<div
+										className="text-2xs"
+										style={{ color: errorText }}
+										role="alert"
+										data-testid="crew-settings-local-inference-error"
+									>
+										{sanitizeBoardDisplayText(localInferenceError)}
+									</div>
+								)}
+						</div>
+					) : (
 						<div
-							className="text-sm font-medium flex items-center gap-1.5"
-							style={{ color: theme.colors.textMain }}
+							className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t"
+							style={{ borderColor: theme.colors.border }}
 						>
-							<SlidersHorizontal
-								className="w-3.5 h-3.5"
-								style={{ color: theme.colors.accent }}
-								aria-hidden="true"
-							/>
-							Power User Mode (Crew Prompt Customization)
+							<div className="text-xs" style={{ color: theme.colors.textDim }}>
+								Zero-tool CLI provider (requires provider `noToolsArgs`; falls back to $0 templates)
+							</div>
+							<select
+								value={
+									settings?.spotlightProvider && settings.spotlightProvider !== 'local'
+										? settings.spotlightProvider
+										: 'auto'
+								}
+								onChange={(e) => void updateSettings({ spotlightProvider: e.target.value })}
+								className="px-2.5 py-1 rounded border text-xs focus-visible:outline-2 focus-visible:outline-offset-2"
+								style={inputStyleFor(theme)}
+								aria-label="Crew CLI synthesis provider"
+								data-testid="crew-settings-cli-provider-select"
+							>
+								<option value="auto">Auto (first zero-tool provider)</option>
+								<option value="claude-code">Claude Code</option>
+								<option value="antigravity">Antigravity</option>
+								<option value="pi">Pi</option>
+								<option value="omp">Oh My Pi</option>
+							</select>
 						</div>
-						<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
-							Crew attaches a lean lazy-loading directive seamlessly on send without pasting text
-							into your composer. Enable Power User Mode to customize that directive under strict
-							token-budget and lazy-loading guardrails.
-						</div>
-					</div>
-					<ToggleSwitch
+					)}
+				</div>
+			</SectionCard>
+
+			<SectionCard theme={theme} data-setting-id="encore-crew-power-user">
+				<div className="space-y-3" data-testid="crew-settings-power-user">
+					<ToggleSettingRow
+						theme={theme}
+						title={
+							<span className="inline-flex items-center gap-1.5 font-medium">
+								<SlidersHorizontal
+									className="w-3.5 h-3.5"
+									style={{ color: theme.colors.accent }}
+									aria-hidden="true"
+								/>
+								Power User Mode (Crew Prompt Customization)
+							</span>
+						}
+						description="Crew attaches a lean lazy-loading directive seamlessly on send without pasting text into your composer. Enable Power User Mode to customize that directive under strict token-budget and lazy-loading guardrails."
 						checked={settings?.powerUserMode ?? false}
 						onChange={(enabled) => void handleTogglePowerUserMode(enabled)}
-						theme={theme}
 						ariaLabel="Enable Crew Power User Mode for prompt customization"
 					/>
-				</div>
 
-				{settings?.powerUserMode && (
-					<div className="space-y-2.5 pt-2 border-t" style={{ borderColor: theme.colors.border }}>
-						<div className="flex flex-wrap items-center justify-between gap-2">
-							<label
-								htmlFor="crew-power-user-directive"
-								className="text-xs font-medium"
-								style={{ color: theme.colors.textMain }}
-							>
-								Crew Squad Directive Template
-							</label>
-							<span
-								className="text-2xs tabular-nums font-mono"
-								style={{
-									color: promptValidation.ok ? theme.colors.textDim : errorText,
-								}}
-								data-testid="crew-power-user-budget"
-							>
-								~{promptValidation.estimatedTokens}/{MAX_CREW_DIRECTIVE_TEMPLATE_TOKENS} est. tokens
-								· {promptValidation.charCount}/{MAX_CREW_DIRECTIVE_TEMPLATE_CHARS} chars ·{' '}
-								{promptValidation.lineCount}/{MAX_CREW_DIRECTIVE_TEMPLATE_LINES} lines
-							</span>
-						</div>
-
-						<textarea
-							id="crew-power-user-directive"
-							value={promptDraft}
-							onChange={(e) => {
-								setPromptDraft(e.target.value);
-								setPromptSaveNotice(null);
-								setPromptSaveError(null);
-							}}
-							rows={3}
-							className="w-full rounded border px-2.5 py-2 text-xs font-mono resize-y focus-visible:outline-2 focus-visible:outline-offset-2"
-							style={{
-								backgroundColor: theme.colors.bgMain,
-								borderColor: promptValidation.ok ? theme.colors.border : errorColor,
-								color: theme.colors.textMain,
-								outlineColor: theme.colors.accent,
-							}}
-							data-testid="crew-power-user-prompt-input"
-						/>
-
-						<div className="flex flex-wrap items-center gap-1.5 text-2xs">
-							<span style={{ color: theme.colors.textDim }}>Placeholders:</span>
-							{ALLOWED_CREW_DIRECTIVE_PLACEHOLDERS.map((key) => (
-								<code
-									key={key}
-									className="px-1.5 py-0.5 rounded border font-mono"
-									style={{
-										backgroundColor: theme.colors.bgMain,
-										borderColor: theme.colors.border,
-										color: key === 'personas' ? accentText : theme.colors.textMain,
-									}}
+					{settings?.powerUserMode && (
+						<div className="space-y-2.5 pt-2 border-t" style={{ borderColor: theme.colors.border }}>
+							<div className="flex flex-wrap items-center justify-between gap-2">
+								<label
+									htmlFor="crew-power-user-directive"
+									className="text-xs font-medium"
+									style={{ color: theme.colors.textMain }}
 								>
-									{`{{${key}}}`}
-								</code>
-							))}
-						</div>
+									Crew Squad Directive Template
+								</label>
+								<span
+									className="text-2xs tabular-nums font-mono"
+									style={{ color: promptValidation.ok ? theme.colors.textDim : errorText }}
+									data-testid="crew-power-user-budget"
+								>
+									~{promptValidation.estimatedTokens}/{MAX_CREW_DIRECTIVE_TEMPLATE_TOKENS} est.
+									tokens · {promptValidation.charCount}/{MAX_CREW_DIRECTIVE_TEMPLATE_CHARS} chars ·{' '}
+									{promptValidation.lineCount}/{MAX_CREW_DIRECTIVE_TEMPLATE_LINES} lines
+								</span>
+							</div>
 
-						{promptValidation.errors.length > 0 ? (
-							<div
-								className="rounded border px-2.5 py-1.5 space-y-1 text-2xs"
-								style={{
-									backgroundColor: theme.colors.bgMain,
-									borderColor: errorColor,
-									color: errorText,
+							<textarea
+								id="crew-power-user-directive"
+								value={promptDraft}
+								onChange={(e) => {
+									setPromptDraft(e.target.value);
+									setPromptSaveNotice(null);
+									setPromptSaveError(null);
 								}}
-								role="alert"
-								data-testid="crew-power-user-guardrail-errors"
-							>
-								{promptValidation.errors.map((err, idx) => (
-									<div key={idx}>{err}</div>
+								rows={3}
+								className={`${FOCUS_INPUT_CLS} px-2.5 py-2 font-mono resize-y`}
+								style={{
+									...inputStyleFor(theme),
+									borderColor: promptValidation.ok ? theme.colors.border : errorColor,
+								}}
+								data-testid="crew-power-user-prompt-input"
+							/>
+
+							<div className="flex flex-wrap items-center gap-1.5 text-2xs">
+								<span style={{ color: theme.colors.textDim }}>Placeholders:</span>
+								{ALLOWED_CREW_DIRECTIVE_PLACEHOLDERS.map((key) => (
+									<code
+										key={key}
+										className="px-1.5 py-0.5 rounded border font-mono"
+										style={{
+											backgroundColor: theme.colors.bgSidebar,
+											borderColor: theme.colors.border,
+											color: key === 'personas' ? accentText : theme.colors.textMain,
+										}}
+									>
+										{`{{${key}}}`}
+									</code>
 								))}
 							</div>
-						) : (
-							<div
-								className="rounded border px-2.5 py-1.5 text-2xs space-y-1"
-								style={{
-									backgroundColor: theme.colors.bgMain,
-									borderColor: theme.colors.border,
-								}}
-							>
-								<div className="font-medium" style={{ color: successText }}>
-									Guardrails passed - skills remain lazily loaded on demand.
-								</div>
-								<div className="font-mono break-words" style={{ color: theme.colors.textDim }}>
-									Preview: {promptPreview}
-								</div>
-							</div>
-						)}
 
-						<div className="flex flex-wrap items-center justify-between gap-2">
-							<div className="flex items-center gap-2">
-								<button
-									type="button"
-									disabled={!promptValidation.ok}
-									onClick={() => void handleSaveCustomDirective()}
-									className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium disabled:opacity-40"
+							{promptValidation.errors.length > 0 ? (
+								<div
+									className="rounded border px-2.5 py-1.5 space-y-1 text-2xs"
 									style={{
-										backgroundColor: theme.colors.accent,
-										color: theme.colors.accentForeground,
+										backgroundColor: theme.colors.bgSidebar,
+										borderColor: errorColor,
+										color: errorText,
 									}}
-									data-testid="crew-power-user-save-btn"
+									role="alert"
+									data-testid="crew-power-user-guardrail-errors"
 								>
-									Save Directive
-								</button>
-								<button
-									type="button"
-									onClick={() => void handleResetCustomDirective()}
-									className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs"
+									{promptValidation.errors.map((err, idx) => (
+										<div key={idx}>{err}</div>
+									))}
+								</div>
+							) : (
+								<div
+									className="rounded border px-2.5 py-1.5 text-2xs space-y-1"
 									style={{
 										backgroundColor: theme.colors.bgSidebar,
 										borderColor: theme.colors.border,
-										color: theme.colors.textMain,
 									}}
-									data-testid="crew-power-user-reset-btn"
 								>
-									<RotateCcw className="w-3 h-3" aria-hidden="true" />
-									Reset Default
-								</button>
-							</div>
-							{promptSaveNotice && (
-								<span className="text-2xs" style={{ color: successText }}>
-									{promptSaveNotice}
-								</span>
+									<div className="font-medium" style={{ color: successText }}>
+										Guardrails passed - skills remain lazily loaded on demand.
+									</div>
+									<div className="font-mono break-words" style={{ color: theme.colors.textDim }}>
+										Preview: {promptPreview}
+									</div>
+								</div>
 							)}
-							{promptSaveError && (
-								<span className="text-2xs" style={{ color: errorText }}>
-									{promptSaveError}
-								</span>
-							)}
-						</div>
-					</div>
-				)}
-			</div>
 
-			{/* CrewFlashMob Runtime Controls (turn-cap.json, auto-update.json, user-style.json) */}
-			<div
-				className="rounded border p-3 space-y-3"
-				style={{
-					backgroundColor: theme.colors.bgActivity,
-					borderColor: theme.colors.border,
-				}}
-				data-testid="crew-settings-flashmob-runtime"
-			>
-				<button
-					type="button"
-					onClick={() => setFlashMobExpanded((prev) => !prev)}
-					aria-expanded={flashMobExpanded}
-					className="w-full flex items-center justify-between gap-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 rounded"
-					style={{ outlineColor: theme.colors.accent }}
-					data-testid="crew-fm-runtime-toggle"
-				>
-					<div className="min-w-0 flex-1">
-						<div
-							className="text-sm font-medium flex flex-wrap items-center gap-1.5"
-							style={{ color: theme.colors.textMain }}
-						>
-							<Terminal
-								className="w-3.5 h-3.5 shrink-0"
-								style={{ color: theme.colors.accent }}
-								aria-hidden="true"
-							/>
-							<span>CrewFlashMob Runtime Controls</span>
-							{flashMobConfig?.enclaveBlockedAutoUpdate && (
-								<span
-									className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-medium"
-									style={{
-										backgroundColor: warningTint,
-										borderColor: warningColor,
-										color: warningText,
-									}}
-								>
-									Enclave Offline
-								</span>
-							)}
+							<div className="flex flex-wrap items-center justify-between gap-2">
+								<div className="flex items-center gap-2">
+									<button
+										type="button"
+										disabled={!promptValidation.ok}
+										onClick={() => void handleSaveCustomDirective()}
+										className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium disabled:opacity-40"
+										style={{
+											backgroundColor: theme.colors.accent,
+											color: theme.colors.accentForeground,
+										}}
+										data-testid="crew-power-user-save-btn"
+									>
+										Save Directive
+									</button>
+									<button
+										type="button"
+										onClick={() => void handleResetCustomDirective()}
+										className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs"
+										style={inputStyleFor(theme)}
+										data-testid="crew-power-user-reset-btn"
+									>
+										<RotateCcw className="w-3 h-3" aria-hidden="true" />
+										Reset Default
+									</button>
+								</div>
+								{promptSaveNotice && (
+									<span className="text-2xs" style={{ color: successText }}>
+										{promptSaveNotice}
+									</span>
+								)}
+								{promptSaveError && (
+									<span className="text-2xs" style={{ color: errorText }}>
+										{promptSaveError}
+									</span>
+								)}
+							</div>
 						</div>
-						<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
-							Configure turn-cap checkpoints, CLI/persona auto-update cadence, and zero-token style
-							directives under $CREW_CONFIG_DIR.
-						</div>
-					</div>
-					<span
-						className="inline-flex items-center gap-1 text-xs shrink-0"
-						style={{ color: theme.colors.textDim }}
+					)}
+				</div>
+			</SectionCard>
+
+			<SectionCard theme={theme}>
+				<div className="space-y-3" data-testid="crew-settings-flashmob-runtime">
+					<button
+						type="button"
+						onClick={() => setFlashMobExpanded((prev) => !prev)}
+						aria-expanded={flashMobExpanded}
+						className="w-full flex items-center justify-between gap-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 rounded"
+						style={{ outlineColor: theme.colors.accent }}
+						data-testid="crew-fm-runtime-toggle"
 					>
-						{flashMobLoading && <Spinner size={12} color={theme.colors.accent} />}
-						{flashMobExpanded ? (
-							<ChevronDown className="w-4 h-4" aria-hidden="true" />
-						) : (
-							<ChevronRight className="w-4 h-4" aria-hidden="true" />
-						)}
-					</span>
-				</button>
-
-				{flashMobExpanded && (
-					<div className="space-y-3 pt-2.5 border-t" style={{ borderColor: theme.colors.border }}>
-						{!flashMobBridgeAvailable && (
+						<div className="min-w-0 flex-1">
 							<div
-								className="rounded border px-2.5 py-2 text-2xs"
-								style={{
-									backgroundColor: theme.colors.bgMain,
-									borderColor: theme.colors.border,
-									color: theme.colors.textDim,
-								}}
-								data-testid="crew-fm-runtime-unavailable"
+								className="text-sm font-medium flex flex-wrap items-center gap-1.5"
+								style={{ color: theme.colors.textMain }}
 							>
-								CrewFlashMob runtime configuration bridge is unavailable in this environment.
+								<Terminal
+									className="w-3.5 h-3.5 shrink-0"
+									style={{ color: theme.colors.accent }}
+									aria-hidden="true"
+								/>
+								<span>CrewFlashMob Runtime Controls</span>
+								{flashMobConfig?.enclaveBlockedAutoUpdate && (
+									<span
+										className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-2xs font-medium"
+										style={{
+											backgroundColor: warningTint,
+											borderColor: warningColor,
+											color: warningText,
+										}}
+									>
+										Enclave Offline
+									</span>
+								)}
 							</div>
-						)}
-
-						{/* Subsection 1: Turn-Cap Policy (turn-cap.json) */}
-						<div
-							className="rounded border p-2.5 space-y-2.5"
-							style={{
-								backgroundColor: theme.colors.bgMain,
-								borderColor: theme.colors.border,
-							}}
+							<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
+								Configure turn-cap checkpoints, CLI/persona auto-update cadence, and zero-token
+								style directives under $CREW_CONFIG_DIR.
+							</div>
+						</div>
+						<span
+							className="inline-flex items-center gap-1 text-xs shrink-0"
+							style={{ color: theme.colors.textDim }}
 						>
-							<div className="flex items-center justify-between gap-2">
-								<div className="text-xs font-semibold" style={{ color: theme.colors.textMain }}>
-									Turn-Cap Policy
-								</div>
-								<span className="text-2xs font-mono" style={{ color: theme.colors.textDim }}>
-									turn-cap.json
-								</span>
-							</div>
+							{flashMobLoading && <Spinner size={12} color={theme.colors.accent} />}
+							{flashMobExpanded ? (
+								<ChevronDown className="w-4 h-4" aria-hidden="true" />
+							) : (
+								<ChevronRight className="w-4 h-4" aria-hidden="true" />
+							)}
+						</span>
+					</button>
 
-							<div className="flex items-center justify-between gap-3">
-								<div className="min-w-0 flex-1">
-									<div className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
-										Stop &amp; checkpoint on timeout (default_quit)
-									</div>
-									<div className="text-2xs" style={{ color: theme.colors.textDim }}>
-										When the turn-cap prompt expires, halt cleanly and write a checkpoint instead of
-										auto-raising.
-									</div>
+					{flashMobExpanded && (
+						<div className="space-y-3 pt-2.5 border-t" style={{ borderColor: theme.colors.border }}>
+							{!flashMobBridgeAvailable && (
+								<div
+									className="rounded border px-2.5 py-2 text-2xs"
+									style={{
+										backgroundColor: theme.colors.bgSidebar,
+										borderColor: theme.colors.border,
+										color: theme.colors.textDim,
+									}}
+									data-testid="crew-fm-runtime-unavailable"
+								>
+									CrewFlashMob runtime configuration bridge is unavailable in this environment.
 								</div>
-								<FlashMobToggle
+							)}
+
+							<FmSubsection theme={theme} title="Turn-Cap Policy" filename="turn-cap.json">
+								<FmToggleRow
+									theme={theme}
+									title="Stop & checkpoint on timeout (default_quit)"
+									description="When the turn-cap prompt expires, halt cleanly and write a checkpoint instead of auto-raising."
 									checked={flashMobDraft.defaultQuit}
 									onChange={(defaultQuit) =>
 										updateFlashMobDraft((prev) => ({ ...prev, defaultQuit }))
 									}
-									theme={theme}
 									ariaLabel="Stop and checkpoint on timeout (default_quit)"
 									testId="crew-fm-turncap-default-quit"
 									disabled={!flashMobBridgeAvailable}
 								/>
-							</div>
-
-							<div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-								<label className="space-y-1 text-2xs block">
-									<span className="font-medium" style={{ color: theme.colors.textMain }}>
-										Prompt timeout (s)
-									</span>
-									<input
-										type="number"
-										min={CREW_FLASHMOB_TURN_CAP_BOUNDS.minPromptTimeoutSeconds}
-										max={CREW_FLASHMOB_TURN_CAP_BOUNDS.maxPromptTimeoutSeconds}
-										value={flashMobDraft.promptTimeoutSeconds}
-										disabled={!flashMobBridgeAvailable}
-										onChange={(e) =>
-											updateFlashMobDraft((prev) => ({
-												...prev,
-												promptTimeoutSeconds: e.target.value,
-											}))
-										}
-										className="w-full px-2 py-1 rounded border text-xs font-mono tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
-										style={{
-											backgroundColor: theme.colors.bgSidebar,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-											outlineColor: theme.colors.accent,
-										}}
-										data-testid="crew-fm-turncap-timeout"
-									/>
-									<span className="block" style={{ color: theme.colors.textDim }}>
-										{CREW_FLASHMOB_TURN_CAP_BOUNDS.minPromptTimeoutSeconds}-
-										{CREW_FLASHMOB_TURN_CAP_BOUNDS.maxPromptTimeoutSeconds}s
-									</span>
-								</label>
-
-								<label className="space-y-1 text-2xs block">
-									<span className="font-medium" style={{ color: theme.colors.textMain }}>
-										Raise step (turns)
-									</span>
-									<input
-										type="number"
-										min={CREW_FLASHMOB_TURN_CAP_BOUNDS.minRaiseStepTurns}
-										max={CREW_FLASHMOB_TURN_CAP_BOUNDS.maxRaiseStepTurns}
-										value={flashMobDraft.raiseStepTurns}
-										disabled={!flashMobBridgeAvailable}
-										onChange={(e) =>
-											updateFlashMobDraft((prev) => ({
-												...prev,
-												raiseStepTurns: e.target.value,
-											}))
-										}
-										className="w-full px-2 py-1 rounded border text-xs font-mono tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
-										style={{
-											backgroundColor: theme.colors.bgSidebar,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-											outlineColor: theme.colors.accent,
-										}}
-										data-testid="crew-fm-turncap-raise-step"
-									/>
-									<span className="block" style={{ color: theme.colors.textDim }}>
-										{CREW_FLASHMOB_TURN_CAP_BOUNDS.minRaiseStepTurns}-
-										{CREW_FLASHMOB_TURN_CAP_BOUNDS.maxRaiseStepTurns} turns
-									</span>
-								</label>
-
-								<label className="space-y-1 text-2xs block">
-									<span className="font-medium" style={{ color: theme.colors.textMain }}>
-										Max turn cap
-									</span>
-									<input
-										type="number"
-										min={CREW_FLASHMOB_TURN_CAP_BOUNDS.minMaxCapTurns}
-										max={CREW_FLASHMOB_TURN_CAP_BOUNDS.maxMaxCapTurns}
-										value={flashMobDraft.maxCapTurns}
-										disabled={!flashMobBridgeAvailable}
-										onChange={(e) =>
-											updateFlashMobDraft((prev) => ({
-												...prev,
-												maxCapTurns: e.target.value,
-											}))
-										}
-										className="w-full px-2 py-1 rounded border text-xs font-mono tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
-										style={{
-											backgroundColor: theme.colors.bgSidebar,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-											outlineColor: theme.colors.accent,
-										}}
-										data-testid="crew-fm-turncap-max-cap"
-									/>
-									<span className="block" style={{ color: theme.colors.textDim }}>
-										{CREW_FLASHMOB_TURN_CAP_BOUNDS.minMaxCapTurns}-
-										{CREW_FLASHMOB_TURN_CAP_BOUNDS.maxMaxCapTurns} turns
-									</span>
-								</label>
-							</div>
-						</div>
-
-						{/* Subsection 2: CLI & Persona Auto-Update (auto-update.json) */}
-						<div
-							className="rounded border p-2.5 space-y-2.5"
-							style={{
-								backgroundColor: theme.colors.bgMain,
-								borderColor: theme.colors.border,
-							}}
-						>
-							<div className="flex items-center justify-between gap-2">
-								<div className="text-xs font-semibold" style={{ color: theme.colors.textMain }}>
-									CLI &amp; Persona Auto-Update
+								<div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+									{(['promptTimeoutSeconds', 'raiseStepTurns', 'maxCapTurns'] as const).map(
+										(field) => (
+											<FmNumberField
+												key={field}
+												theme={theme}
+												field={field}
+												value={flashMobDraft[field]}
+												onChange={(val) =>
+													updateFlashMobDraft((prev) => ({ ...prev, [field]: val }))
+												}
+												disabled={!flashMobBridgeAvailable}
+											/>
+										)
+									)}
 								</div>
-								<span className="text-2xs font-mono" style={{ color: theme.colors.textDim }}>
-									auto-update.json
-								</span>
-							</div>
+							</FmSubsection>
 
-							{flashMobConfig?.enclaveBlockedAutoUpdate && (
+							<FmSubsection
+								theme={theme}
+								title="CLI & Persona Auto-Update"
+								filename="auto-update.json"
+							>
+								{flashMobConfig?.enclaveBlockedAutoUpdate && (
+									<div
+										className="rounded border px-2.5 py-1.5 text-2xs flex items-center gap-1.5"
+										style={{
+											backgroundColor: warningTint,
+											borderColor: warningColor,
+											color: warningText,
+										}}
+										role="status"
+										data-testid="crew-fm-autoupdate-enclave-notice"
+									>
+										<AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+										<span className="font-medium">Blocked by CREW_ENCLAVE / offline policy</span>
+									</div>
+								)}
+								<FmToggleRow
+									theme={theme}
+									title="Enable 8-hour CLI auto-update"
+									checked={flashMobDraft.autoUpdateEnabled}
+									onChange={(autoUpdateEnabled) =>
+										updateFlashMobDraft((prev) => ({ ...prev, autoUpdateEnabled }))
+									}
+									ariaLabel="Enable 8-hour CLI auto-update"
+									testId="crew-fm-autoupdate-enabled"
+									disabled={!flashMobBridgeAvailable}
+								/>
+								<FmToggleRow
+									theme={theme}
+									title="Auto-update installed Crew personas"
+									checked={flashMobDraft.autoUpdatePersonas}
+									onChange={(autoUpdatePersonas) =>
+										updateFlashMobDraft((prev) => ({ ...prev, autoUpdatePersonas }))
+									}
+									ariaLabel="Auto-update installed Crew personas"
+									testId="crew-fm-autoupdate-personas"
+									disabled={!flashMobBridgeAvailable}
+								/>
+								<div className="flex flex-wrap items-center justify-between gap-2">
+									<FmNumberField
+										theme={theme}
+										inline
+										field="autoUpdateIntervalHours"
+										value={flashMobDraft.autoUpdateIntervalHours}
+										onChange={(autoUpdateIntervalHours) =>
+											updateFlashMobDraft((prev) => ({ ...prev, autoUpdateIntervalHours }))
+										}
+										disabled={!flashMobBridgeAvailable}
+									/>
+									{autoUpdateStatusParts.length > 0 && (
+										<div
+											className="text-2xs font-mono"
+											style={{ color: theme.colors.textDim }}
+											data-testid="crew-fm-autoupdate-status"
+										>
+											{autoUpdateStatusParts.join(' · ')}
+										</div>
+									)}
+								</div>
+							</FmSubsection>
+
+							<FmSubsection
+								theme={theme}
+								title="User Style & Thinking Profile"
+								filename="user-style.json"
+							>
+								<FmToggleRow
+									theme={theme}
+									title="Enable zero-token style directives"
+									description="Inject compact thinking and writing-voice hints into Crew prompts within a strict byte cap."
+									checked={flashMobDraft.styleEnabled}
+									onChange={(styleEnabled) =>
+										updateFlashMobDraft((prev) => ({ ...prev, styleEnabled }))
+									}
+									ariaLabel="Enable zero-token style directives"
+									testId="crew-fm-style-enabled"
+									disabled={!flashMobBridgeAvailable}
+								/>
+
+								<div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+									<FmScopeSelect<'all' | 'none'>
+										theme={theme}
+										label="Thinking scope"
+										value={flashMobDraft.thinkingScope}
+										options={['all', 'none'] as const}
+										onChange={(thinkingScope) =>
+											updateFlashMobDraft((prev) => ({ ...prev, thinkingScope }))
+										}
+										disabled={!flashMobBridgeAvailable}
+										testId="crew-fm-style-thinking-scope"
+										customNoteTestId="crew-fm-style-thinking-custom-note"
+									/>
+									<FmScopeSelect<'comms' | 'all' | 'none'>
+										theme={theme}
+										label="Voice scope"
+										value={flashMobDraft.voiceScope}
+										options={['comms', 'all', 'none'] as const}
+										onChange={(voiceScope) =>
+											updateFlashMobDraft((prev) => ({ ...prev, voiceScope }))
+										}
+										disabled={!flashMobBridgeAvailable}
+										testId="crew-fm-style-voice-scope"
+										customNoteTestId="crew-fm-style-voice-custom-note"
+									/>
+									{(
+										[
+											[
+												'Depth',
+												flashMobDraft.depth,
+												CREW_USER_STYLE_DEPTHS,
+												'depth',
+												'crew-fm-style-depth',
+											],
+											[
+												'Skepticism',
+												flashMobDraft.skepticism,
+												CREW_USER_STYLE_SKEPTICISM_LEVELS,
+												'skepticism',
+												'crew-fm-style-skepticism',
+											],
+										] as const
+									).map(([label, val, opts, key, testId]) => (
+										<label key={key} className="space-y-1 text-2xs block">
+											<span className="font-medium" style={{ color: theme.colors.textMain }}>
+												{label}
+											</span>
+											<select
+												value={val}
+												disabled={!flashMobBridgeAvailable}
+												onChange={(e) =>
+													updateFlashMobDraft((prev) => ({ ...prev, [key]: e.target.value }))
+												}
+												className={FOCUS_INPUT_CLS}
+												style={inputStyleFor(theme)}
+												data-testid={testId}
+											>
+												{opts.map((o) => (
+													<option key={o} value={o}>
+														{o}
+													</option>
+												))}
+											</select>
+										</label>
+									))}
+								</div>
+
+								<div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+									<FmNumberField
+										theme={theme}
+										field="maxDirectiveBytes"
+										value={flashMobDraft.maxDirectiveBytes}
+										onChange={(maxDirectiveBytes) =>
+											updateFlashMobDraft((prev) => ({ ...prev, maxDirectiveBytes }))
+										}
+										disabled={!flashMobBridgeAvailable}
+									/>
+									{(
+										[
+											[
+												'Tone',
+												'tone',
+												'e.g. crisp, direct, dry wit',
+												'crew-fm-style-tone',
+												CREW_FLASHMOB_USER_STYLE_BOUNDS.maxToneChars,
+											],
+											[
+												'Avoid phrases',
+												'avoidText',
+												'synergy, leverage, delve',
+												'crew-fm-style-avoid',
+												undefined,
+											],
+										] as const
+									).map(([label, key, placeholder, testId, maxLen]) => (
+										<label key={key} className="space-y-1 text-2xs block">
+											<span className="font-medium" style={{ color: theme.colors.textMain }}>
+												{label}
+											</span>
+											<input
+												type="text"
+												maxLength={maxLen}
+												value={flashMobDraft[key]}
+												disabled={!flashMobBridgeAvailable}
+												placeholder={placeholder}
+												onChange={(e) =>
+													updateFlashMobDraft((prev) => ({ ...prev, [key]: e.target.value }))
+												}
+												className={FOCUS_INPUT_CLS}
+												style={inputStyleFor(theme)}
+												data-testid={testId}
+											/>
+										</label>
+									))}
+								</div>
+
+								<div className="flex flex-wrap items-center gap-4 pt-1">
+									{(
+										[
+											[
+												'Contractions',
+												'useContractions',
+												'Use contractions',
+												'crew-fm-style-contractions',
+											],
+											['Bullets', 'useBullets', 'Use bullets', 'crew-fm-style-bullets'],
+											['Emoji', 'useEmoji', 'Use emoji', 'crew-fm-style-emoji'],
+										] as const
+									).map(([label, key, ariaLabel, testId]) => (
+										<div key={key} className="inline-flex items-center gap-2 text-2xs">
+											<span style={{ color: theme.colors.textMain }}>{label}</span>
+											<FlashMobToggle
+												checked={flashMobDraft[key]}
+												onChange={(val) => updateFlashMobDraft((prev) => ({ ...prev, [key]: val }))}
+												theme={theme}
+												ariaLabel={ariaLabel}
+												testId={testId}
+												disabled={!flashMobBridgeAvailable}
+											/>
+										</div>
+									))}
+								</div>
+							</FmSubsection>
+
+							{!flashMobValidation.ok && (
 								<div
-									className="rounded border px-2.5 py-1.5 text-2xs flex items-center gap-1.5"
+									className="rounded border px-2.5 py-1.5 space-y-0.5 text-2xs"
+									style={{
+										backgroundColor: theme.colors.bgSidebar,
+										borderColor: errorColor,
+										color: errorText,
+									}}
+									role="alert"
+									data-testid="crew-fm-runtime-validation-errors"
+								>
+									{flashMobValidation.errors.map((err, idx) => (
+										<div key={idx}>{err}</div>
+									))}
+								</div>
+							)}
+
+							{flashMobConfig && flashMobConfig.warnings.length > 0 && (
+								<div
+									className="rounded border px-2.5 py-1.5 space-y-0.5 text-2xs"
 									style={{
 										backgroundColor: warningTint,
 										borderColor: warningColor,
 										color: warningText,
 									}}
-									role="status"
-									data-testid="crew-fm-autoupdate-enclave-notice"
+									data-testid="crew-fm-runtime-warnings"
 								>
-									<AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-									<span className="font-medium">Blocked by CREW_ENCLAVE / offline policy</span>
+									{flashMobConfig.warnings.map((warn, idx) => (
+										<div key={idx}>{sanitizeBoardDisplayText(warn)}</div>
+									))}
 								</div>
 							)}
 
-							<div className="flex items-center justify-between gap-3">
-								<div className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
-									Enable 8-hour CLI auto-update
-								</div>
-								<FlashMobToggle
-									checked={flashMobDraft.autoUpdateEnabled}
-									onChange={(autoUpdateEnabled) =>
-										updateFlashMobDraft((prev) => ({ ...prev, autoUpdateEnabled }))
-									}
-									theme={theme}
-									ariaLabel="Enable 8-hour CLI auto-update"
-									testId="crew-fm-autoupdate-enabled"
-									disabled={!flashMobBridgeAvailable}
-								/>
-							</div>
-
-							<div className="flex items-center justify-between gap-3">
-								<div className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
-									Auto-update installed Crew personas
-								</div>
-								<FlashMobToggle
-									checked={flashMobDraft.autoUpdatePersonas}
-									onChange={(autoUpdatePersonas) =>
-										updateFlashMobDraft((prev) => ({ ...prev, autoUpdatePersonas }))
-									}
-									theme={theme}
-									ariaLabel="Auto-update installed Crew personas"
-									testId="crew-fm-autoupdate-personas"
-									disabled={!flashMobBridgeAvailable}
-								/>
-							</div>
-
 							<div className="flex flex-wrap items-center justify-between gap-2">
-								<label className="flex items-center gap-2 text-2xs">
-									<span className="font-medium" style={{ color: theme.colors.textMain }}>
-										Check interval (hours)
-									</span>
-									<input
-										type="number"
-										min={CREW_FLASHMOB_AUTO_UPDATE_BOUNDS.minIntervalHours}
-										max={CREW_FLASHMOB_AUTO_UPDATE_BOUNDS.maxIntervalHours}
-										value={flashMobDraft.autoUpdateIntervalHours}
-										disabled={!flashMobBridgeAvailable}
-										onChange={(e) =>
-											updateFlashMobDraft((prev) => ({
-												...prev,
-												autoUpdateIntervalHours: e.target.value,
-											}))
-										}
-										className="w-20 px-2 py-1 rounded border text-xs font-mono tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
-										style={{
-											backgroundColor: theme.colors.bgSidebar,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-											outlineColor: theme.colors.accent,
-										}}
-										data-testid="crew-fm-autoupdate-interval"
-									/>
-									<span style={{ color: theme.colors.textDim }}>
-										({CREW_FLASHMOB_AUTO_UPDATE_BOUNDS.minIntervalHours}-
-										{CREW_FLASHMOB_AUTO_UPDATE_BOUNDS.maxIntervalHours}h)
-									</span>
-								</label>
-
-								{autoUpdateStatusParts.length > 0 && (
-									<div
-										className="text-2xs font-mono"
-										style={{ color: theme.colors.textDim }}
-										data-testid="crew-fm-autoupdate-status"
-									>
-										{autoUpdateStatusParts.join(' · ')}
-									</div>
-								)}
-							</div>
-						</div>
-
-						{/* Subsection 3: User Style & Thinking Profile (user-style.json) */}
-						<div
-							className="rounded border p-2.5 space-y-2.5"
-							style={{
-								backgroundColor: theme.colors.bgMain,
-								borderColor: theme.colors.border,
-							}}
-						>
-							<div className="flex items-center justify-between gap-2">
-								<div className="text-xs font-semibold" style={{ color: theme.colors.textMain }}>
-									User Style &amp; Thinking Profile
-								</div>
-								<span className="text-2xs font-mono" style={{ color: theme.colors.textDim }}>
-									user-style.json
-								</span>
-							</div>
-
-							<div className="flex items-center justify-between gap-3">
-								<div className="min-w-0 flex-1">
-									<div className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
-										Enable zero-token style directives
-									</div>
-									<div className="text-2xs" style={{ color: theme.colors.textDim }}>
-										Inject compact thinking and writing-voice hints into Crew prompts within a
-										strict byte cap.
-									</div>
-								</div>
-								<FlashMobToggle
-									checked={flashMobDraft.styleEnabled}
-									onChange={(styleEnabled) =>
-										updateFlashMobDraft((prev) => ({ ...prev, styleEnabled }))
-									}
-									theme={theme}
-									ariaLabel="Enable zero-token style directives"
-									testId="crew-fm-style-enabled"
-									disabled={!flashMobBridgeAvailable}
-								/>
-							</div>
-
-							<div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-								<label className="space-y-1 text-2xs block">
-									<span className="font-medium" style={{ color: theme.colors.textMain }}>
-										Thinking scope
-									</span>
-									<select
-										value={
-											Array.isArray(flashMobDraft.thinkingScope)
-												? CUSTOM_SCOPE_SENTINEL
-												: flashMobDraft.thinkingScope
-										}
-										disabled={!flashMobBridgeAvailable}
-										onChange={(e) => {
-											const next = e.target.value;
-											if (next === 'all' || next === 'none') {
-												updateFlashMobDraft((prev) => ({ ...prev, thinkingScope: next }));
-											}
-										}}
-										className="w-full px-2 py-1 rounded border text-xs focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
-										style={{
-											backgroundColor: theme.colors.bgSidebar,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-											outlineColor: theme.colors.accent,
-										}}
-										data-testid="crew-fm-style-thinking-scope"
-									>
-										{Array.isArray(flashMobDraft.thinkingScope) && (
-											<option value={CUSTOM_SCOPE_SENTINEL}>
-												Custom personas (
-												{sanitizeBoardDisplayText(flashMobDraft.thinkingScope.join(', '))})
-											</option>
-										)}
-										<option value="all">all</option>
-										<option value="none">none</option>
-									</select>
-									{Array.isArray(flashMobDraft.thinkingScope) && (
-										<span
-											className="block font-mono"
-											style={{ color: theme.colors.textDim }}
-											data-testid="crew-fm-style-thinking-custom-note"
-										>
-											Preserving custom personas (read-only):{' '}
-											{sanitizeBoardDisplayText(flashMobDraft.thinkingScope.join(', '))}
-										</span>
-									)}
-								</label>
-
-								<label className="space-y-1 text-2xs block">
-									<span className="font-medium" style={{ color: theme.colors.textMain }}>
-										Voice scope
-									</span>
-									<select
-										value={
-											Array.isArray(flashMobDraft.voiceScope)
-												? CUSTOM_SCOPE_SENTINEL
-												: flashMobDraft.voiceScope
-										}
-										disabled={!flashMobBridgeAvailable}
-										onChange={(e) => {
-											const next = e.target.value;
-											if (next === 'comms' || next === 'all' || next === 'none') {
-												updateFlashMobDraft((prev) => ({ ...prev, voiceScope: next }));
-											}
-										}}
-										className="w-full px-2 py-1 rounded border text-xs focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
-										style={{
-											backgroundColor: theme.colors.bgSidebar,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-											outlineColor: theme.colors.accent,
-										}}
-										data-testid="crew-fm-style-voice-scope"
-									>
-										{Array.isArray(flashMobDraft.voiceScope) && (
-											<option value={CUSTOM_SCOPE_SENTINEL}>
-												Custom personas (
-												{sanitizeBoardDisplayText(flashMobDraft.voiceScope.join(', '))})
-											</option>
-										)}
-										<option value="comms">comms</option>
-										<option value="all">all</option>
-										<option value="none">none</option>
-									</select>
-									{Array.isArray(flashMobDraft.voiceScope) && (
-										<span
-											className="block font-mono"
-											style={{ color: theme.colors.textDim }}
-											data-testid="crew-fm-style-voice-custom-note"
-										>
-											Preserving custom personas (read-only):{' '}
-											{sanitizeBoardDisplayText(flashMobDraft.voiceScope.join(', '))}
-										</span>
-									)}
-								</label>
-
-								<label className="space-y-1 text-2xs block">
-									<span className="font-medium" style={{ color: theme.colors.textMain }}>
-										Depth
-									</span>
-									<select
-										value={flashMobDraft.depth}
-										disabled={!flashMobBridgeAvailable}
-										onChange={(e) =>
-											updateFlashMobDraft((prev) => ({
-												...prev,
-												depth: e.target.value as CrewUserStyleDepthValue,
-											}))
-										}
-										className="w-full px-2 py-1 rounded border text-xs focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
-										style={{
-											backgroundColor: theme.colors.bgSidebar,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-											outlineColor: theme.colors.accent,
-										}}
-										data-testid="crew-fm-style-depth"
-									>
-										{CREW_USER_STYLE_DEPTHS.map((d) => (
-											<option key={d} value={d}>
-												{d}
-											</option>
-										))}
-									</select>
-								</label>
-
-								<label className="space-y-1 text-2xs block">
-									<span className="font-medium" style={{ color: theme.colors.textMain }}>
-										Skepticism
-									</span>
-									<select
-										value={flashMobDraft.skepticism}
-										disabled={!flashMobBridgeAvailable}
-										onChange={(e) =>
-											updateFlashMobDraft((prev) => ({
-												...prev,
-												skepticism: e.target.value as CrewUserStyleSkepticismValue,
-											}))
-										}
-										className="w-full px-2 py-1 rounded border text-xs focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
-										style={{
-											backgroundColor: theme.colors.bgSidebar,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-											outlineColor: theme.colors.accent,
-										}}
-										data-testid="crew-fm-style-skepticism"
-									>
-										{CREW_USER_STYLE_SKEPTICISM_LEVELS.map((level) => (
-											<option key={level} value={level}>
-												{level}
-											</option>
-										))}
-									</select>
-								</label>
-							</div>
-
-							<div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-								<label className="space-y-1 text-2xs block">
-									<span className="font-medium" style={{ color: theme.colors.textMain }}>
-										Max directive bytes
-									</span>
-									<input
-										type="number"
-										min={CREW_FLASHMOB_USER_STYLE_BOUNDS.minDirectiveBytes}
-										max={CREW_FLASHMOB_USER_STYLE_BOUNDS.maxDirectiveBytes}
-										value={flashMobDraft.maxDirectiveBytes}
-										disabled={!flashMobBridgeAvailable}
-										onChange={(e) =>
-											updateFlashMobDraft((prev) => ({
-												...prev,
-												maxDirectiveBytes: e.target.value,
-											}))
-										}
-										className="w-full px-2 py-1 rounded border text-xs font-mono tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
-										style={{
-											backgroundColor: theme.colors.bgSidebar,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-											outlineColor: theme.colors.accent,
-										}}
-										data-testid="crew-fm-style-max-bytes"
-									/>
-									<span className="block" style={{ color: theme.colors.textDim }}>
-										{CREW_FLASHMOB_USER_STYLE_BOUNDS.minDirectiveBytes}-
-										{CREW_FLASHMOB_USER_STYLE_BOUNDS.maxDirectiveBytes} bytes
-									</span>
-								</label>
-
-								<label className="space-y-1 text-2xs block">
-									<span className="font-medium" style={{ color: theme.colors.textMain }}>
-										Tone
-									</span>
-									<input
-										type="text"
-										maxLength={CREW_FLASHMOB_USER_STYLE_BOUNDS.maxToneChars}
-										value={flashMobDraft.tone}
-										disabled={!flashMobBridgeAvailable}
-										placeholder="e.g. crisp, direct, dry wit"
-										onChange={(e) =>
-											updateFlashMobDraft((prev) => ({ ...prev, tone: e.target.value }))
-										}
-										className="w-full px-2 py-1 rounded border text-xs focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
-										style={{
-											backgroundColor: theme.colors.bgSidebar,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-											outlineColor: theme.colors.accent,
-										}}
-										data-testid="crew-fm-style-tone"
-									/>
-								</label>
-
-								<label className="space-y-1 text-2xs block">
-									<span className="font-medium" style={{ color: theme.colors.textMain }}>
-										Avoid phrases
-									</span>
-									<input
-										type="text"
-										value={flashMobDraft.avoidText}
-										disabled={!flashMobBridgeAvailable}
-										placeholder="synergy, leverage, delve"
-										onChange={(e) =>
-											updateFlashMobDraft((prev) => ({ ...prev, avoidText: e.target.value }))
-										}
-										className="w-full px-2 py-1 rounded border text-xs focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
-										style={{
-											backgroundColor: theme.colors.bgSidebar,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-											outlineColor: theme.colors.accent,
-										}}
-										data-testid="crew-fm-style-avoid"
-									/>
-								</label>
-							</div>
-
-							<div className="flex flex-wrap items-center gap-4 pt-1">
-								<div className="inline-flex items-center gap-2 text-2xs">
-									<span style={{ color: theme.colors.textMain }}>Contractions</span>
-									<FlashMobToggle
-										checked={flashMobDraft.useContractions}
-										onChange={(useContractions) =>
-											updateFlashMobDraft((prev) => ({ ...prev, useContractions }))
-										}
-										theme={theme}
-										ariaLabel="Use contractions"
-										testId="crew-fm-style-contractions"
-										disabled={!flashMobBridgeAvailable}
-									/>
-								</div>
-
-								<div className="inline-flex items-center gap-2 text-2xs">
-									<span style={{ color: theme.colors.textMain }}>Bullets</span>
-									<FlashMobToggle
-										checked={flashMobDraft.useBullets}
-										onChange={(useBullets) =>
-											updateFlashMobDraft((prev) => ({ ...prev, useBullets }))
-										}
-										theme={theme}
-										ariaLabel="Use bullets"
-										testId="crew-fm-style-bullets"
-										disabled={!flashMobBridgeAvailable}
-									/>
-								</div>
-
-								<div className="inline-flex items-center gap-2 text-2xs">
-									<span style={{ color: theme.colors.textMain }}>Emoji</span>
-									<FlashMobToggle
-										checked={flashMobDraft.useEmoji}
-										onChange={(useEmoji) => updateFlashMobDraft((prev) => ({ ...prev, useEmoji }))}
-										theme={theme}
-										ariaLabel="Use emoji"
-										testId="crew-fm-style-emoji"
-										disabled={!flashMobBridgeAvailable}
-									/>
+								<button
+									type="button"
+									disabled={!flashMobBridgeAvailable || flashMobSaving || !flashMobValidation.ok}
+									onClick={() => void handleSaveFlashMobConfig()}
+									className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium disabled:opacity-40"
+									style={{
+										backgroundColor: theme.colors.accent,
+										color: theme.colors.accentForeground,
+									}}
+									data-testid="crew-fm-runtime-save-btn"
+								>
+									{flashMobSaving && <Spinner size={12} color={theme.colors.accentForeground} />}
+									{flashMobSaving ? 'Saving...' : 'Save CrewFlashMob Config'}
+								</button>
+								<div
+									className="text-2xs"
+									style={{
+										color:
+											flashMobStatus?.kind === 'error'
+												? errorText
+												: flashMobStatus?.kind === 'saved'
+													? successText
+													: theme.colors.textDim,
+									}}
+									role={flashMobStatus?.kind === 'error' ? 'alert' : 'status'}
+									data-testid="crew-fm-runtime-status"
+								>
+									{flashMobSaving
+										? 'Saving CrewFlashMob config...'
+										: (flashMobStatus?.message ?? '')}
 								</div>
 							</div>
 						</div>
-
-						{!flashMobValidation.ok && (
-							<div
-								className="rounded border px-2.5 py-1.5 space-y-0.5 text-2xs"
-								style={{
-									backgroundColor: theme.colors.bgMain,
-									borderColor: errorColor,
-									color: errorText,
-								}}
-								role="alert"
-								data-testid="crew-fm-runtime-validation-errors"
-							>
-								{flashMobValidation.errors.map((err, idx) => (
-									<div key={idx}>{err}</div>
-								))}
-							</div>
-						)}
-
-						{flashMobConfig && flashMobConfig.warnings.length > 0 && (
-							<div
-								className="rounded border px-2.5 py-1.5 space-y-0.5 text-2xs"
-								style={{
-									backgroundColor: warningTint,
-									borderColor: warningColor,
-									color: warningText,
-								}}
-								data-testid="crew-fm-runtime-warnings"
-							>
-								{flashMobConfig.warnings.map((warn, idx) => (
-									<div key={idx}>{sanitizeBoardDisplayText(warn)}</div>
-								))}
-							</div>
-						)}
-
-						<div className="flex flex-wrap items-center justify-between gap-2">
-							<button
-								type="button"
-								disabled={!flashMobBridgeAvailable || flashMobSaving || !flashMobValidation.ok}
-								onClick={() => void handleSaveFlashMobConfig()}
-								className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium disabled:opacity-40"
-								style={{
-									backgroundColor: theme.colors.accent,
-									color: theme.colors.accentForeground,
-								}}
-								data-testid="crew-fm-runtime-save-btn"
-							>
-								{flashMobSaving && <Spinner size={12} color={theme.colors.accentForeground} />}
-								{flashMobSaving ? 'Saving...' : 'Save CrewFlashMob Config'}
-							</button>
-
-							<div
-								className="text-2xs"
-								style={{
-									color:
-										flashMobStatus?.kind === 'error'
-											? errorText
-											: flashMobStatus?.kind === 'saved'
-												? successText
-												: theme.colors.textDim,
-								}}
-								role={flashMobStatus?.kind === 'error' ? 'alert' : 'status'}
-								data-testid="crew-fm-runtime-status"
-							>
-								{flashMobSaving ? 'Saving CrewFlashMob config...' : (flashMobStatus?.message ?? '')}
-							</div>
-						</div>
-					</div>
-				)}
-			</div>
-
-			{/* Ambient Status-Bar Ticker Toggle */}
-			<div
-				data-setting-id="encore-crew-status-bar"
-				className="flex items-center justify-between gap-3 px-3 py-2.5 rounded border"
-				style={{
-					backgroundColor: theme.colors.bgActivity,
-					borderColor: theme.colors.border,
-				}}
-			>
-				<div className="min-w-0 flex-1">
-					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-						Ambient Crew Footer Trigger
-					</div>
-					<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
-						Show a compact live-status Crew pill in the Left Bar footer when Crew FlashMobs are
-						active.
-					</div>
+					)}
 				</div>
-				<ToggleSwitch
+			</SectionCard>
+
+			<SectionCard theme={theme} data-setting-id="encore-crew-status-bar">
+				<ToggleSettingRow
+					theme={theme}
+					title={<span className="font-medium">Ambient Crew Footer Trigger</span>}
+					description="Show a compact live-status Crew pill in the Left Bar footer when Crew FlashMobs are active."
 					checked={settings?.showLiveStatusBarChip ?? true}
 					onChange={(showLiveStatusBarChip) => void updateSettings({ showLiveStatusBarChip })}
-					theme={theme}
 					ariaLabel="Show ambient Crew footer trigger"
 				/>
-			</div>
+			</SectionCard>
 
-			{/* Chaos Drill Security Self-Test */}
-			<div
-				data-setting-id="encore-crew-chaos-drill"
-				className="rounded border p-3 space-y-2.5"
-				style={{
-					backgroundColor: theme.colors.bgActivity,
-					borderColor: theme.colors.border,
-				}}
-			>
+			<SectionCard theme={theme} data-setting-id="encore-crew-chaos-drill" className="space-y-2.5">
 				<div className="flex flex-wrap items-center justify-between gap-2">
 					<div className="min-w-0 flex-1">
 						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
@@ -2112,11 +1807,7 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 						onClick={() => void handleRunChaosDrill()}
 						disabled={runningDrill}
 						className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border text-xs font-medium disabled:opacity-50"
-						style={{
-							backgroundColor: theme.colors.bgSidebar,
-							borderColor: theme.colors.border,
-							color: theme.colors.textMain,
-						}}
+						style={inputStyleFor(theme)}
 						data-testid="crew-settings-chaos-drill-btn"
 					>
 						{runningDrill ? (
@@ -2132,7 +1823,7 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 					<div
 						className="rounded border p-2.5 space-y-1.5 text-xs"
 						style={{
-							backgroundColor: theme.colors.bgMain,
+							backgroundColor: theme.colors.bgSidebar,
 							borderColor: chaosDrillReport.passed ? successColor : errorColor,
 						}}
 						data-testid="crew-settings-chaos-receipt"
@@ -2159,7 +1850,7 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 						</p>
 					</div>
 				)}
-			</div>
+			</SectionCard>
 		</div>
 	);
 }

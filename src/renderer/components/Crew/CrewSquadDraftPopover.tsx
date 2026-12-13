@@ -28,8 +28,9 @@ import { useCrewStore } from '../../stores/crewStore';
 import { getModalActions } from '../../stores/modalStore';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
+import { useClickOutside } from '../../hooks/ui/useClickOutside';
 import { PhoneSheetOptionRow, PhoneSheetSection } from '../ui/PhoneSheetRows';
-import { computeCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
+import { resolveCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
 import { CrewAvatar, getCrewSemanticColor, getCrewSemanticTextColor } from './crewTheme';
 import type { CrewSquadDraftPickerProps } from './CrewSquadDraftPicker';
 
@@ -146,6 +147,7 @@ export function CrewSquadDraftPopover({
 	onDraftChange,
 	workspaceHash: explicitWorkspaceHashProp,
 	workspacePath,
+	isRemote = false,
 	workspaceScopeKey,
 	onPendingChange,
 	forceEnabled,
@@ -221,6 +223,8 @@ export function CrewSquadDraftPopover({
 
 	useEffect(() => {
 		return () => {
+			// Invalidate any in-flight draft request so it never updates parent state after unmount (I8).
+			pickerIntentRef.current += 1;
 			onPendingChangeRef.current?.(false);
 		};
 	}, []);
@@ -287,10 +291,16 @@ export function CrewSquadDraftPopover({
 			return explicitWorkspaceHash;
 		}
 		if (workspacePath) {
-			return computeCrewWorkspaceHash(workspacePath);
+			return resolveCrewWorkspaceHash(workspacePath, { isRemote });
 		}
 		return undefined;
-	}, [explicitWorkspaceHash, hasExplicitWorkspaceScope, storeWorkspaceHash, workspacePath]);
+	}, [
+		explicitWorkspaceHash,
+		hasExplicitWorkspaceScope,
+		isRemote,
+		storeWorkspaceHash,
+		workspacePath,
+	]);
 
 	useEffect(() => {
 		if (!enabled || roster.length > 0) return;
@@ -299,16 +309,11 @@ export function CrewSquadDraftPopover({
 		}
 	}, [enabled, open, roster.length, surface, loadSnapshot]);
 
-	useEffect(() => {
-		if (!open || (surface !== 'toolbar' && surface !== 'prompt-modal')) return;
-		const onMouseDown = (event: MouseEvent) => {
-			if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-				setOpen(false);
-			}
-		};
-		document.addEventListener('mousedown', onMouseDown);
-		return () => document.removeEventListener('mousedown', onMouseDown);
-	}, [open, surface]);
+	useClickOutside(
+		containerRef,
+		() => setOpen(false),
+		open && (surface === 'toolbar' || surface === 'prompt-modal')
+	);
 
 	const targetMode: 'composer' | 'autorun' = surface === 'batch-section' ? 'autorun' : 'composer';
 

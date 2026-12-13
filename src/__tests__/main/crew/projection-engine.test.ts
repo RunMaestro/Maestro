@@ -641,6 +641,108 @@ CHANGES REQUESTED: regression detected after wave 1.
 		expect(model.nodes.find((n) => n.id === 'coordinator')?.waveNumber).toBe(0);
 	});
 
+	it('CodeRabbit I4, I5, I28: clamps unfinished progress to <=99, preserves board pushback over older wave pass, and assigns unique Mermaid aliases', () => {
+		// I4: 199 verified weight-1 segments + 1 dispatched weight-1 segment -> 99.575% raw -> clamped to 99 (NOT 100)
+		const planSlices = Array.from({ length: 63 }, (_, i) => ({
+			sliceId: `w-${i}`,
+			personaId: 'neckbeard',
+			handle: `w-${i}`,
+			ownedPaths:
+				i === 0 ? ['src/a.ts'] : Array.from({ length: 5 }, (__, j) => `src/s${i}/${j}.ts`),
+			checkerHandle: null,
+		}));
+		const manyPosts = [
+			'<!-- crew-board:v1 flashmob=progress-clamp -->',
+			`<!-- post 1 from=coordinator to=all -->\nRoster: ${planSlices.map((s) => `@${s.handle} code`).join(' ')} @v1 verify\n<!-- /post -->`,
+			'<!-- post 2 from=coordinator to=w-0 -->\nYou own: src/a.ts\n<!-- /post -->',
+		];
+		let pNum = 3;
+		for (let i = 1; i < planSlices.length; i += 1) {
+			manyPosts.push(`<!-- post ${pNum++} from=v1 to=w-${i} -->\nAPPROVED\n<!-- /post -->`);
+		}
+		const clampModel = projectCrewTaskGraph(
+			{
+				taskId: 'progress-clamp',
+				board: parseBoardMarkdown(manyPosts.join('\n')),
+				plan: { slug: 'progress-clamp', title: 'Clamp', wavesCount: 1, slices: planSlices },
+			},
+			{ nowMs: 1_700_000_000_000 }
+		);
+		expect(clampModel.activePhaseLabel).not.toBe('Completed');
+		expect(clampModel.overallProgressPct).toBeLessThanOrEqual(99);
+
+		// I5: Board [CREW-PUSHBACK] at t=2000 must NOT be overwritten back to verified by older wave pass at t=1000,
+		// while preserving wave tokens/cost in usage totals.
+		const pushbackBoard = parseBoardMarkdown(
+			[
+				'<!-- crew-board:v1 flashmob=pushback-guard -->',
+				'<!-- post 1 from=coordinator to=all ts=1700000000500 -->',
+				'Roster: @worker-alpha code @edgelord verify',
+				'<!-- /post -->',
+				'<!-- post 2 from=edgelord to=worker-alpha ts=1700000002000 -->',
+				'[CREW-PUSHBACK id=PB-1 severity=critical] Missing boundary validation.',
+				'<!-- /post -->',
+			].join('\n')
+		);
+		const pushbackModel = projectCrewTaskGraph(
+			{
+				taskId: 'pushback-guard',
+				board: pushbackBoard,
+				waveTelemetry: [
+					{
+						flashmobSlug: 'pushback-guard',
+						waveNumber: 1,
+						recordedAtMs: 1_700_000_001_000,
+						sliceId: 'worker-alpha',
+						personaId: 'neckbeard',
+						lane: 'code',
+						checkerHandle: 'edgelord',
+						workerModelFamily: 'claude',
+						checkerModelFamily: 'openai',
+						latencyMs: 500,
+						retryCount: 0,
+						checkerVerdict: 'pass',
+						tokensInput: 2_000,
+						tokensOutput: 400,
+						tokensCacheRead: 100,
+						estimatedCostUsd: 0.08,
+						filesOwnedCount: 1,
+					},
+				],
+			},
+			{ nowMs: 1_700_000_005_000 }
+		);
+		const workerNode = pushbackModel.nodes.find((n) => n.id === 'worker-alpha');
+		expect(workerNode?.status).toBe('blocked');
+		expect(workerNode?.tokensTotal).toBe(2_500);
+		expect(workerNode?.costUsd).toBeCloseTo(0.08, 4);
+
+		// I28: Distinct IDs `worker-alpha` and `worker_alpha` receive distinct Mermaid aliases in both views
+		const collisionBoard = parseBoardMarkdown(
+			[
+				'<!-- crew-board:v1 flashmob=alias-collision -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @worker-alpha code @worker_alpha code',
+				'<!-- /post -->',
+				'<!-- post 2 from=worker-alpha to=worker_alpha -->',
+				'Handoff between hyphen and underscore workers.',
+				'<!-- /post -->',
+			].join('\n')
+		);
+		const collisionModel = projectCrewTaskGraph(
+			{ taskId: 'alias-collision', board: collisionBoard },
+			{ nowMs: 1_700_000_000_000 }
+		);
+		const mmdActivity = exportCrewGraphToMermaid(collisionModel, { view: 'activity' });
+		const mmdSequence = exportCrewGraphToMermaid(collisionModel, { view: 'sequence' });
+		expect(mmdActivity).toContain('n_worker_alpha[');
+		expect(mmdActivity).toContain('n_worker_alpha_2[');
+		expect(mmdActivity).toContain('n_worker_alpha -->|"handoff"| n_worker_alpha_2');
+		expect(mmdSequence).toContain('participant n_worker_alpha as');
+		expect(mmdSequence).toContain('participant n_worker_alpha_2 as');
+		expect(mmdSequence).toContain('n_worker_alpha->>n_worker_alpha_2:');
+	});
+
 	it('remains 100% Electron-free and dash-clean', () => {
 		const source = readFileSync(resolve('src/main/crew/projection-engine.ts'), 'utf8');
 		expect(source).not.toMatch(/\bfrom\s+['"]electron['"]/);

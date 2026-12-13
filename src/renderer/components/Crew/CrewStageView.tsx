@@ -51,7 +51,9 @@ import { useTabStore } from '../../stores/tabStore';
 import { useThoughtStreamStore } from '../../stores/thoughtStreamStore';
 import { useComposerInputStore } from '../../stores/composerInputStore';
 import { notifyToast } from '../../stores/notificationStore';
-import { useResolvedCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
+import { safeClipboardWrite } from '../../utils/clipboard';
+import { useCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
+import { isSessionRemote } from '../../utils/sessionHelpers';
 import { CrewProgressBar, diagnoseTaskFaults } from './CrewProgressBar';
 import { CrewLiveSessionsPanel, type CrewSessionSubTab } from './CrewLiveSessionsPanel';
 import { CrewSessionRosterTab } from './CrewSessionRosterTab';
@@ -154,8 +156,9 @@ export function CrewStageView({
 	}, [hasLocalSessions, selectedLiveSessionId, liveSessions]);
 	const isDrilledIntoSession = Boolean(drilledSession);
 
-	const { hash: drilledSessionWsHash } = useResolvedCrewWorkspaceHash({
+	const { hash: drilledSessionWsHash } = useCrewWorkspaceHash({
 		path: drilledSession ? drilledSession.cwd || drilledSession.projectRoot || null : null,
+		isRemote: isSessionRemote(drilledSession),
 		enabled: Boolean(drilledSession),
 	});
 
@@ -186,6 +189,11 @@ export function CrewStageView({
 	]);
 	const warningText = getCrewSemanticTextColor('warning', theme, colorBlindMode);
 	const [exportingPlaybook, setExportingPlaybook] = useState(false);
+	const [pendingFixOverwrite, setPendingFixOverwrite] = useState<{
+		sessionName: string;
+		prompt: string;
+		existingDraftPreview: string;
+	} | null>(null);
 
 	// Keep top-level default tab valid when live sessions appear/disappear or Sample Run toggles
 	useEffect(() => {
@@ -467,8 +475,8 @@ export function CrewStageView({
 		return tabs[0]?.id ?? null;
 	}, [targetFixSession, isViewingHostedPeer, sampleRunActive, activeTask?.maestroTabId]);
 
-	const handleStageFixPrompt = useCallback(
-		(prompt: string) => {
+	const stageFixPromptIntoTab = useCallback(
+		(prompt: string, allowOverwrite: boolean) => {
 			if (isViewingHostedPeer || sampleRunActive) return;
 			if (!targetFixSession) {
 				notifyToast({
@@ -504,6 +512,24 @@ export function CrewStageView({
 				});
 				return;
 			}
+			// Guard against silently overwriting unsent draft text in the target tab (I12).
+			if (!allowOverwrite) {
+				const targetTab = liveTabs.find((t) => t.id === candidateTabId);
+				const composerState = useComposerInputStore.getState();
+				const liveComposerText =
+					composerState.aiValueTabId === candidateTabId ? composerState.aiValue : '';
+				const existingDraft = (liveComposerText || targetTab?.inputValue || '').trim();
+				if (existingDraft.length > 0 && existingDraft !== prompt.trim()) {
+					setPendingFixOverwrite({
+						sessionName: liveSession.name,
+						prompt,
+						existingDraftPreview:
+							existingDraft.length > 100 ? `${existingDraft.slice(0, 100)}...` : existingDraft,
+					});
+					return;
+				}
+			}
+			setPendingFixOverwrite(null);
 			const previousActiveSessionId = sessionStore.activeSessionId;
 			sessionStore.setActiveSessionId(liveSession.id);
 			const selectedTab = useTabStore.getState().selectTab(candidateTabId);
@@ -550,19 +576,20 @@ export function CrewStageView({
 		]
 	);
 
+	const handleStageFixPrompt = useCallback(
+		(prompt: string) => stageFixPromptIntoTab(prompt, false),
+		[stageFixPromptIntoTab]
+	);
+
 	const handleCopyFixPrompt = useCallback(async (prompt: string) => {
-		try {
-			if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-				await navigator.clipboard.writeText(prompt);
-				notifyToast({
-					color: 'green',
-					title: 'Fix Prompt Copied',
-					message: 'Copied fault diagnostic & fix prompt to clipboard.',
-				});
-				return;
-			}
-		} catch {
-			// Fall through to info toast
+		const copied = await safeClipboardWrite(prompt);
+		if (copied) {
+			notifyToast({
+				color: 'green',
+				title: 'Fix Prompt Copied',
+				message: 'Copied fault diagnostic & fix prompt to clipboard.',
+			});
+			return;
 		}
 		notifyToast({
 			color: 'theme',
@@ -659,16 +686,14 @@ export function CrewStageView({
 				});
 				return;
 			}
-			try {
-				if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-					await navigator.clipboard.writeText(result.content);
-					notifyToast({
-						color: 'green',
-						title: 'Diagram Exported',
-						message: `Copied ${format.toUpperCase()} diagram${result.sanitized ? ' (sanitized)' : ''} to clipboard.`,
-					});
-				}
-			} catch {
+			const copied = await safeClipboardWrite(result.content);
+			if (copied) {
+				notifyToast({
+					color: 'green',
+					title: 'Diagram Exported',
+					message: `Copied ${format.toUpperCase()} diagram${result.sanitized ? ' (sanitized)' : ''} to clipboard.`,
+				});
+			} else {
 				notifyToast({
 					color: 'green',
 					title: 'Diagram Ready',
@@ -827,6 +852,74 @@ export function CrewStageView({
 			{/* Segmented Task Progress Bar + Actionable Fault Inspector + Save Draft Playbook */}
 			{activeTask && (
 				<div className="space-y-2">
+					{/* Unsent draft overwrite confirmation banner for Ask Agent to Fix (I12) */}
+					{pendingFixOverwrite && (
+						<div
+							className="rounded-lg border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+							style={{
+								backgroundColor: theme.colors.bgSidebar,
+								borderColor: getCrewSemanticColor('warning', theme, colorBlindMode),
+								color: theme.colors.textMain,
+							}}
+							role="alert"
+							data-testid="crew-stage-fix-overwrite-confirm"
+						>
+							<div className="min-w-0 flex-1 space-y-0.5">
+								<div className="font-semibold" style={{ color: warningText }}>
+									Replace unsent draft in{' '}
+									{sanitizeBoardDisplayText(pendingFixOverwrite.sessionName)}?
+								</div>
+								<div className="text-2xs truncate" style={{ color: theme.colors.textDim }}>
+									Existing draft: &ldquo;
+									{sanitizeBoardDisplayText(pendingFixOverwrite.existingDraftPreview)}&rdquo;
+								</div>
+							</div>
+							<div className="flex items-center gap-1.5 shrink-0">
+								<button
+									type="button"
+									onClick={() => stageFixPromptIntoTab(pendingFixOverwrite.prompt, true)}
+									className="px-2.5 py-1 rounded text-2xs font-semibold"
+									style={{
+										backgroundColor: theme.colors.accent,
+										color: theme.colors.accentForeground,
+									}}
+									data-testid="crew-stage-fix-overwrite-replace-btn"
+								>
+									Replace Draft
+								</button>
+								<button
+									type="button"
+									onClick={() => {
+										void handleCopyFixPrompt(pendingFixOverwrite.prompt);
+										setPendingFixOverwrite(null);
+									}}
+									className="px-2.5 py-1 rounded border text-2xs font-medium"
+									style={{
+										backgroundColor: theme.colors.bgActivity,
+										borderColor: theme.colors.border,
+										color: theme.colors.textMain,
+									}}
+									data-testid="crew-stage-fix-overwrite-copy-btn"
+								>
+									Copy Fix Prompt
+								</button>
+								<button
+									type="button"
+									onClick={() => setPendingFixOverwrite(null)}
+									className="px-2 py-1 rounded border text-2xs"
+									style={{
+										backgroundColor: theme.colors.bgMain,
+										borderColor: theme.colors.border,
+										color: theme.colors.textDim,
+									}}
+									data-testid="crew-stage-fix-overwrite-cancel-btn"
+								>
+									Cancel
+								</button>
+							</div>
+						</div>
+					)}
+
 					<div className="flex flex-wrap items-center justify-between gap-2">
 						<div className="flex-1 min-w-0">
 							<CrewProgressBar
@@ -1076,8 +1169,8 @@ export function CrewStageView({
 				</div>
 			)}
 
-			{/* Signal-only Pushback Decision Cards (Local host only; omitted in hosted read-only mirror) */}
-			{!isViewingHostedPeer && (
+			{/* Signal-only Pushback Decision Cards (Local host only; omitted in hosted mirror & Sample Run preview [O8]) */}
+			{!isViewingHostedPeer && !sampleRunActive && (
 				<CrewPushbackStrip
 					theme={theme}
 					colorBlindMode={colorBlindMode}
@@ -1098,8 +1191,8 @@ export function CrewStageView({
 				/>
 			)}
 
-			{/* Non-blocking [crew-meter] Watchdog pill (Local host only; hidden in read-only mirror) */}
-			{!isViewingHostedPeer && meterSnapshot && (
+			{/* Non-blocking [crew-meter] Watchdog pill (Local host only; hidden in read-only mirror & Sample Run) */}
+			{!isViewingHostedPeer && !sampleRunActive && meterSnapshot && (
 				<CrewWatchdogBadge
 					theme={theme}
 					colorBlindMode={colorBlindMode}

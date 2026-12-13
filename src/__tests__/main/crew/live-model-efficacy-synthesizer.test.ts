@@ -912,4 +912,143 @@ Roster: @worker-alpha implement @worker-beta implement
 		expect(underCapRuns[0].success).toBe(true);
 		expect(overCapRuns[0].success).toBe(true);
 	});
+
+	it('CodeRabbit I24: reserves best-matching session for boards already covered by authoritative SQLite rows so worse-matching boards never inherit cost/tokens', () => {
+		const sessionStart = Date.parse('2026-12-10T18:00:00.000Z');
+		const sessionEnd = Date.parse('2026-12-10T18:30:00.000Z');
+		const sharedSession: CrewRawSessionRecord = {
+			sessionKey: 'claude:auth-reserved-session',
+			harness: 'claude',
+			project: 'GattDamn',
+			workspaceHash: wsHash.slice(0, 16),
+			model: 'claude-sonnet-4-6',
+			turns: 16,
+			inputTokens: 120_000,
+			outputTokens: 25_000,
+			cacheReadTokens: 40_000,
+			costUsd: 3.75,
+			agentComputeMs: 140_000,
+			wallClockMs: 200_000,
+			startedAtMs: sessionStart,
+			endedAtMs: sessionEnd,
+			mtimeMs: sessionEnd,
+			personas: ['neckbeard'],
+		};
+
+		// Board A directly overlaps the session and ALREADY has an authoritative SQLite row
+		const boardAuth = parseBoardMarkdown(
+			[
+				'<!-- crew-board:v1 flashmob=auth-covered-board -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @worker-a implement @verifier-1 verify',
+				'<!-- /post -->',
+			].join('\n'),
+			{
+				fallbackSlug: 'auth-covered-board',
+				createdAtMs: sessionStart + 2 * 60 * 1000,
+				updatedAtMs: sessionEnd - 2 * 60 * 1000,
+			}
+		);
+		// Board B is 3 hours later (worse match) and lacks SQLite rows
+		const boardLater = parseBoardMarkdown(
+			[
+				'<!-- crew-board:v1 flashmob=later-unsynced-board -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @worker-b implement @verifier-1 verify',
+				'<!-- /post -->',
+			].join('\n'),
+			{
+				fallbackSlug: 'later-unsynced-board',
+				createdAtMs: sessionEnd + 3 * 60 * 60 * 1000,
+				updatedAtMs: sessionEnd + 3 * 60 * 60 * 1000 + 10 * 60 * 1000,
+			}
+		);
+
+		const existingAuthRow = normalizeModelRunRow(
+			{
+				run_id: `live-fm:${wsHash.slice(0, 16)}:auth-covered-board`,
+				recorded_at: '2026-12-10T18:30:00.000Z',
+				model_id: 'claude-sonnet-4-6',
+				harness: 'claude',
+				outcome: 'passed',
+				success: 1,
+				cost_usd: 3.75,
+				pricing_known: 1,
+				input_tokens: 120_000,
+				output_tokens: 25_000,
+				tokens_known: 1,
+				run_source: 'live_flashmob',
+				workspace_hash: wsHash.slice(0, 16),
+			},
+			true
+		)!;
+
+		const runs = synthesizeLiveModelRuns({
+			existingRuns: [existingAuthRow],
+			workspaces: [
+				{ workspaceHash: wsHash, workspaceLabel: 'GattDamn', boards: [boardAuth, boardLater] },
+			],
+			sessions: [sharedSession],
+			nowMs: sessionEnd + 4 * 60 * 60 * 1000,
+		});
+
+		expect(runs).toHaveLength(1);
+		expect(runs[0].runId).toContain(':later-unsynced-board:');
+		expect(runs[0].costUsd).toBe(0);
+		expect(runs[0].pricingKnown).toBe(false);
+		expect(runs[0].inputTokens).toBe(0);
+		expect(runs[0].tokensKnown).toBe(false);
+	});
+
+	it('CodeRabbit O4: preserves full >48-char canonical worker handles when joining verifier approvals and review rounds', () => {
+		const longWorkerHandle = 'worker-with-very-long-canonical-identifier-exceeding-48-chars';
+		expect(longWorkerHandle.length).toBeGreaterThan(48);
+		expect(longWorkerHandle.length).toBeLessThanOrEqual(64);
+
+		const longHandleBoard = parseBoardMarkdown(
+			[
+				'<!-- crew-board:v1 flashmob=long-handle-check -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				`Roster: @${longWorkerHandle} implement @verifier-1 verify`,
+				'<!-- /post -->',
+				`<!-- post 2 from=coordinator to=${longWorkerHandle} -->`,
+				'You are NeckBeard (implement) in flashmob long-handle-check.',
+				'You own: src/long-handle.ts',
+				'<!-- /post -->',
+				'<!-- post 3 from=coordinator to=verifier-1 -->',
+				`Check these workers: ${longWorkerHandle}`,
+				'<!-- /post -->',
+				`<!-- post 4 from=verifier-1 to=${longWorkerHandle} -->`,
+				'CHANGES REQUESTED: add bounds check.',
+				'<!-- /post -->',
+				`<!-- post 5 from=${longWorkerHandle} to=verifier-1 -->`,
+				'Fixed bounds check.',
+				'<!-- /post -->',
+				`<!-- post 6 from=verifier-1 to=${longWorkerHandle} -->`,
+				'APPROVED - all checks pass.',
+				'<!-- /post -->',
+			].join('\n'),
+			{
+				fallbackSlug: 'long-handle-check',
+				createdAtMs: Date.parse('2026-12-10T19:00:00.000Z'),
+				updatedAtMs: Date.parse('2026-12-10T19:15:00.000Z'),
+			}
+		);
+
+		const runs = synthesizeLiveModelRuns({
+			existingRuns: [],
+			workspaces: [
+				{ workspaceHash: wsHash, workspaceLabel: 'GattDamn', boards: [longHandleBoard] },
+			],
+			sessions: [gattDamnSession],
+			nowMs,
+		});
+
+		expect(runs).toHaveLength(1);
+		expect(runs[0].outcome).toBe('passed');
+		expect(runs[0].success).toBe(true);
+		expect(runs[0].retries).toBe(1);
+		expect(runs[0].rejections).toBe(1);
+		expect(runs[0].firstPass).toBe(false);
+	});
 });

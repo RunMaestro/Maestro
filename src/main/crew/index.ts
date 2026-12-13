@@ -10,6 +10,16 @@ export * from './banter-templates';
 export * from './chaos-drill';
 export * from './crew-cache-db';
 export * from './crew-cli-bridge';
+export {
+	filterLedgerForScope,
+	parseTimestampMs,
+	round2,
+	round4,
+	round6,
+	wilson95Pct,
+	type FilteredLedgerScopeResult,
+	type FilterLedgerForScopeOptions,
+} from './crew-math-utils';
 export * from './crew-service';
 export * from './crew-setup-service';
 export * from './crew-supervisor';

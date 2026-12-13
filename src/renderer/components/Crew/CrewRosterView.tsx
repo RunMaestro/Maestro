@@ -41,7 +41,7 @@ import { usePagination } from '../../hooks/ui/usePagination';
 import { useCrewStore } from '../../stores/crewStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { safeClipboardWrite } from '../../utils/clipboard';
-import { useResolvedCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
+import { useCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
 import { CrewDossierView } from './CrewDossierView';
 import { CrewEfficiencyQuadrant } from './CrewEfficiencyQuadrant';
 import { CrewChemistryMatrix } from './CrewChemistryMatrix';
@@ -169,7 +169,14 @@ export function CrewRosterView({
 		hash: resolvedWorkspaceHash,
 		pending: workspaceHashPending,
 		normalizedPath: activeWorkspacePath,
-	} = useResolvedCrewWorkspaceHash({ enabled: !isViewingHostedPeer });
+	} = useCrewWorkspaceHash({ enabled: !isViewingHostedPeer });
+	const activeWorkspacePathRef = useRef(activeWorkspacePath);
+	activeWorkspacePathRef.current = activeWorkspacePath;
+	const resolvedWorkspaceHashRef = useRef(resolvedWorkspaceHash);
+	resolvedWorkspaceHashRef.current = resolvedWorkspaceHash;
+	const workspaceHashPendingRef = useRef(workspaceHashPending);
+	workspaceHashPendingRef.current = workspaceHashPending;
+
 	const effectiveCurrentWorkspaceHash = activeWorkspacePath
 		? resolvedWorkspaceHash
 		: storeWorkspaceHash;
@@ -177,6 +184,14 @@ export function CrewRosterView({
 		analyticsScope === 'current' &&
 		Boolean(activeWorkspacePath) &&
 		(workspaceHashPending || !resolvedWorkspaceHash);
+	// In Current Workspace scope, hide stale dossiers and block exports until the active
+	// workspace's hash resolves and matches the store's workspaceHash (I10). Keep All Workspaces independent.
+	const dossierWorkspaceUnready =
+		storeWorkspaceScope === 'current' &&
+		Boolean(activeWorkspacePath) &&
+		(workspaceHashPending ||
+			!resolvedWorkspaceHash ||
+			storeWorkspaceHash !== resolvedWorkspaceHash);
 	const analyticsRequestKey =
 		analyticsScope === 'all'
 			? `all::all::${analyticsHorizon}::${sanitizedShareMode ? '1' : '0'}`
@@ -455,6 +470,8 @@ export function CrewRosterView({
 		isViewingHostedPeer,
 		storeWorkspaceScope,
 		storeWorkspaceHash,
+		activeWorkspacePath,
+		resolvedWorkspaceHash,
 		sanitizedShareMode,
 		dossierHorizon,
 		dossierWindowMode,
@@ -466,9 +483,21 @@ export function CrewRosterView({
 			const startState = useCrewStore.getState();
 			const reqScope = startState.workspaceScope;
 			const reqHash = startState.workspaceHash;
+			const reqPath = activeWorkspacePathRef.current;
+			const reqResolvedHash = resolvedWorkspaceHashRef.current;
 			const reqSanitized = startState.sanitizedShareMode;
 			const reqHorizon = startState.dossierHorizon;
 			const reqWindowMode = startState.dossierWindowMode;
+
+			// Gate Current Workspace exports until the active workspace path's hash has resolved (I10).
+			if (
+				reqScope === 'current' &&
+				reqPath &&
+				(workspaceHashPendingRef.current || !reqResolvedHash || reqHash !== reqResolvedHash)
+			) {
+				return null;
+			}
+
 			const isExportStillCurrent = (): boolean => {
 				if (!mountedRef.current || exportSeqRef.current !== reqSeq) return false;
 				const curr = useCrewStore.getState();
@@ -482,6 +511,17 @@ export function CrewRosterView({
 					curr.dossierWindowMode !== reqWindowMode
 				) {
 					return false;
+				}
+				if (reqScope === 'current') {
+					if (activeWorkspacePathRef.current !== reqPath) return false;
+					if (
+						reqPath &&
+						(workspaceHashPendingRef.current ||
+							resolvedWorkspaceHashRef.current !== reqResolvedHash ||
+							curr.workspaceHash !== resolvedWorkspaceHashRef.current)
+					) {
+						return false;
+					}
 				}
 				return true;
 			};
@@ -526,7 +566,9 @@ export function CrewRosterView({
 				theme={theme}
 				colorBlindMode={colorBlindMode}
 				dossier={
-					dossier?.profile.id === selectedPersonaId && dossier.sanitized === sanitizedShareMode
+					!dossierWorkspaceUnready &&
+					dossier?.profile.id === selectedPersonaId &&
+					dossier.sanitized === sanitizedShareMode
 						? dossier
 						: null
 				}
@@ -541,7 +583,12 @@ export function CrewRosterView({
 				onHorizonChange={setDossierHorizon}
 				windowMode={dossierWindowMode}
 				onWindowModeChange={setDossierWindowMode}
-				loading={dossierLoading}
+				loading={
+					dossierLoading ||
+					(storeWorkspaceScope === 'current' &&
+						Boolean(activeWorkspacePath) &&
+						workspaceHashPending)
+				}
 				error={dossierError}
 				onRetry={() => void loadDossier(selectedPersonaId)}
 				onBack={() => setSelectedPersonaId(null)}

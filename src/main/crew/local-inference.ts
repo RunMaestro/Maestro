@@ -27,6 +27,7 @@ import {
 	type GroomingProcessManager,
 } from '../utils/context-groomer';
 import { resolveSynopsisProvider } from '../utils/director-notes-provider';
+import { fetchWithBodyTimeout } from '../utils/fetchWithTimeout';
 import type { ZeroToolAgentDescriptor, ZeroToolSynthesizer } from './banter-engine';
 import type { StandupAiPolishDeps } from './standup-service';
 
@@ -198,8 +199,10 @@ async function readBoundedResponseText(response: Response, maxBytes: number): Pr
 				if (!value || value.byteLength === 0) continue;
 				totalBytes += value.byteLength;
 				if (totalBytes > maxBytes) {
+					// CodeRabbit I25: initiate stream cancellation without awaiting reader.cancel()
+					// indefinitely (a stalled loopback producer can block cancel() forever).
 					try {
-						await reader.cancel();
+						void Promise.resolve(reader.cancel()).catch(() => {});
 					} catch {
 						// Best-effort cancel
 					}
@@ -230,28 +233,67 @@ async function readBoundedResponseText(response: Response, maxBytes: number): Pr
 	return text;
 }
 
+async function consumeBoundedJsonResponse(
+	response: Response
+): Promise<{ ok: boolean; status: number; data: unknown; text: string }> {
+	const text = await readBoundedResponseText(response, MAX_LOCAL_RESPONSE_BYTES);
+	let data: unknown = null;
+	try {
+		data = text ? JSON.parse(text) : null;
+	} catch {
+		data = null;
+	}
+	return { ok: response.ok, status: response.status, data, text };
+}
+
 async function fetchJsonWithTimeout(
 	url: string,
 	init: RequestInit,
 	timeoutMs: number,
 	fetchImpl: LocalInferenceFetch = fetch
 ): Promise<{ ok: boolean; status: number; data: unknown; text: string }> {
+	const budgetMs = Math.max(1, Math.floor(timeoutMs));
+	const requestInit: RequestInit = {
+		...init,
+		redirect: 'error',
+	};
+
+	if (fetchImpl === fetch) {
+		return fetchWithBodyTimeout(url, consumeBoundedJsonResponse, requestInit, budgetMs);
+	}
+
+	// Custom injected fetchImpl (unit tests): apply the same shared deadline covering headers + body.
 	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	const timer = setTimeout(() => {
+		controller.abort(
+			new DOMException(`Request to ${url} timed out after ${budgetMs}ms`, 'TimeoutError')
+		);
+	}, budgetMs);
+	const signal = requestInit.signal
+		? AbortSignal.any([requestInit.signal, controller.signal])
+		: controller.signal;
 	try {
-		const response = await fetchImpl(url, {
-			...init,
-			redirect: 'error',
-			signal: controller.signal,
-		});
-		const text = await readBoundedResponseText(response, MAX_LOCAL_RESPONSE_BYTES);
-		let data: unknown = null;
-		try {
-			data = text ? JSON.parse(text) : null;
-		} catch {
-			data = null;
-		}
-		return { ok: response.ok, status: response.status, data, text };
+		const response = await fetchImpl(url, { ...requestInit, signal });
+		return await new Promise<{ ok: boolean; status: number; data: unknown; text: string }>(
+			(resolve, reject) => {
+				if (signal.aborted) {
+					reject(signal.reason);
+					return;
+				}
+				const onAbort = () => reject(signal.reason);
+				signal.addEventListener('abort', onAbort, { once: true });
+				consumeBoundedJsonResponse(response).then(
+					(value) => {
+						signal.removeEventListener('abort', onAbort);
+						resolve(value);
+					},
+					(err) => {
+						signal.removeEventListener('abort', onAbort);
+						reject(err);
+					}
+				);
+			}
+		);
 	} finally {
 		clearTimeout(timer);
 	}
@@ -341,15 +383,21 @@ export async function probeLoopbackLocalInference(
 			? ['ollama', 'openai_compatible']
 			: ['openai_compatible', 'ollama'];
 
+	const deadlineMs = startedAt + Math.max(1, timeoutMs);
 	let lastError = 'Local inference server is not reachable.';
 
 	for (const proto of tryOrder) {
+		const remainingMs = deadlineMs - Date.now();
+		if (remainingMs <= 0) {
+			lastError = `Local inference probe timed out after ${timeoutMs}ms.`;
+			break;
+		}
 		const pathSuffix = proto === 'ollama' ? '/api/tags' : '/v1/models';
 		try {
 			const res = await fetchJsonWithTimeout(
 				`${endpoint}${pathSuffix}`,
 				{ method: 'GET', headers: { Accept: 'application/json' } },
-				timeoutMs,
+				remainingMs,
 				fetchImpl
 			);
 			if (!res.ok) {
@@ -395,14 +443,23 @@ export async function invokeLoopbackLocalInference(
 	fetchImpl: LocalInferenceFetch = fetch
 ): Promise<{ text: string; modelId: string }> {
 	const endpoint = assertLoopbackInferenceEndpoint(config.endpoint);
+	// CodeRabbit I26: enforce ONE shared deadline across model discovery probes and completion.
+	const deadlineMs = Date.now() + Math.max(1, timeoutMs);
 	let model = config.model.trim();
 	let protocol: CrewLocalInferenceProtocol = config.protocol;
 
 	if (!model) {
+		const probeBudgetMs = Math.min(deadlineMs - Date.now(), PROBE_TIMEOUT_MS);
+		if (probeBudgetMs <= 0) {
+			throw new DOMException(
+				`Local inference request to ${endpoint} timed out after ${timeoutMs}ms`,
+				'TimeoutError'
+			);
+		}
 		const probe = await probeLoopbackLocalInference({
 			endpoint,
 			protocol,
-			timeoutMs: Math.min(timeoutMs, PROBE_TIMEOUT_MS),
+			timeoutMs: probeBudgetMs,
 			fetchImpl,
 		});
 		if (!probe.reachable || probe.models.length === 0) {
@@ -410,6 +467,14 @@ export async function invokeLoopbackLocalInference(
 		}
 		model = probe.models[0];
 		protocol = probe.protocol;
+	}
+
+	const remainingMs = deadlineMs - Date.now();
+	if (remainingMs <= 0) {
+		throw new DOMException(
+			`Local inference request to ${endpoint} timed out after ${timeoutMs}ms`,
+			'TimeoutError'
+		);
 	}
 
 	if (protocol === 'ollama') {
@@ -426,7 +491,7 @@ export async function invokeLoopbackLocalInference(
 					options: { temperature: 0.3 },
 				}),
 			},
-			timeoutMs,
+			remainingMs,
 			fetchImpl
 		);
 		if (!res.ok) {
@@ -460,7 +525,7 @@ export async function invokeLoopbackLocalInference(
 				temperature: 0.3,
 			}),
 		},
-		timeoutMs,
+		remainingMs,
 		fetchImpl
 	);
 	if (!res.ok) {

@@ -10,14 +10,11 @@
  * - NEVER creates, checkpoints, VACUUMs, or unlinks sidecars.
  */
 
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
 import * as path from 'path';
-import { SQLITE_BUSY_TIMEOUT_MS, SQLITE_MAX_QUERY_ROWS } from '../../../shared/crew/constants';
-import {
-	createSafeSqliteReadSnapshot,
-	isSqliteLockedOrBusy,
-	sanitizeUntrustedText,
-} from '../path-safety';
+import { SQLITE_MAX_QUERY_ROWS } from '../../../shared/crew/constants';
+import { sanitizeUntrustedText } from '../path-safety';
+import { withSafeReadOnlySqlite, withSafeReadOnlySqliteAsync } from '../sqlite-reader-helpers';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -175,6 +172,184 @@ function normalizeVerdict(value: unknown): CrewWaveTelemetryEvent['checkerVerdic
 // Main Reader
 // ---------------------------------------------------------------------------
 
+function queryWaveTelemetryEvents(
+	db: Database.Database,
+	options: ReadWaveTelemetryOptions
+): WaveTelemetrySnapshot {
+	const tables = new Set(
+		(
+			db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{
+				name: string;
+			}>
+		).map((r) => r.name)
+	);
+	if (!tables.has('wave_events')) {
+		return { status: 'ok', events: [] };
+	}
+
+	const cols = new Set(
+		(db.prepare('PRAGMA table_info(wave_events)').all() as Array<{ name: string }>).map(
+			(c) => c.name
+		)
+	);
+
+	const hasRecordedAt = cols.has('recorded_at');
+	const normalizedTsExpr = hasRecordedAt ? sqlNormalizedTimestampMs('recorded_at') : null;
+	const whereParts: string[] = [];
+	const params: unknown[] = [];
+	if (options.flashmobSlug) {
+		if (!cols.has('flashmob_slug')) {
+			return { status: 'ok', events: [] };
+		}
+		whereParts.push('flashmob_slug = ?');
+		params.push(options.flashmobSlug);
+	}
+	if (
+		typeof options.sinceMs === 'number' &&
+		Number.isFinite(options.sinceMs) &&
+		options.sinceMs > 0
+	) {
+		if (!normalizedTsExpr) {
+			return { status: 'ok', events: [] };
+		}
+		whereParts.push(`${normalizedTsExpr} >= ?`);
+		params.push(options.sinceMs);
+	}
+	const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
+	const limit = Math.max(
+		1,
+		Math.min(options.limit ?? SQLITE_MAX_QUERY_ROWS, SQLITE_MAX_QUERY_ROWS)
+	);
+	params.push(limit);
+
+	const sql = `SELECT
+		${hasRecordedAt ? sqlBoundedTimestamp('recorded_at') : '0 AS recorded_at'},
+		${cols.has('flashmob_slug') ? sqlBoundedText('flashmob_slug', MAX_WAVE_SLUG_CHARS, "''") : "'' AS flashmob_slug"},
+		${cols.has('flashmob_slug') ? sqlOversizedFlag('flashmob_slug', MAX_WAVE_SLUG_CHARS, 'oversized_slug') : '0 AS oversized_slug'},
+		${cols.has('wave_number') ? sqlBoundedNumber('wave_number', '1') : '1 AS wave_number'},
+		${cols.has('slice_id') ? sqlBoundedText('slice_id', MAX_WAVE_SLUG_CHARS, "''") : "'' AS slice_id"},
+		${cols.has('slice_id') ? sqlOversizedFlag('slice_id', MAX_WAVE_SLUG_CHARS, 'oversized_slice') : '0 AS oversized_slice'},
+		${cols.has('persona_id') ? sqlBoundedText('persona_id', MAX_WAVE_ID_CHARS, "''") : "'' AS persona_id"},
+		${cols.has('persona_id') ? sqlOversizedFlag('persona_id', MAX_WAVE_ID_CHARS, 'oversized_persona') : '0 AS oversized_persona'},
+		${cols.has('lane') ? sqlBoundedText('lane', MAX_WAVE_ID_CHARS, "''") : "'' AS lane"},
+		${cols.has('lane') ? sqlOversizedFlag('lane', MAX_WAVE_ID_CHARS, 'oversized_lane') : '0 AS oversized_lane'},
+		${cols.has('checker_handle') ? sqlBoundedText('checker_handle', MAX_WAVE_ID_CHARS, 'NULL') : 'NULL AS checker_handle'},
+		${cols.has('worker_model_family') ? sqlBoundedText('worker_model_family', MAX_WAVE_ID_CHARS, 'NULL') : 'NULL AS worker_model_family'},
+		${cols.has('checker_model_family') ? sqlBoundedText('checker_model_family', MAX_WAVE_ID_CHARS, 'NULL') : 'NULL AS checker_model_family'},
+		${cols.has('latency_ms') ? sqlBoundedNumber('latency_ms', '0') : '0 AS latency_ms'},
+		${cols.has('retry_count') ? sqlBoundedNumber('retry_count', '0') : '0 AS retry_count'},
+		${cols.has('checker_verdict') ? sqlBoundedText('checker_verdict', MAX_WAVE_VERDICT_CHARS, "'unknown'") : "'unknown' AS checker_verdict"},
+		${cols.has('input_tokens') ? sqlBoundedNumber('input_tokens', '0') : '0 AS input_tokens'},
+		${cols.has('output_tokens') ? sqlBoundedNumber('output_tokens', '0') : '0 AS output_tokens'},
+		${cols.has('cached_tokens') ? sqlBoundedNumber('cached_tokens', '0') : '0 AS cached_tokens'},
+		${cols.has('estimated_cost_usd') ? sqlBoundedNumber('estimated_cost_usd', 'NULL') : 'NULL AS estimated_cost_usd'},
+		${cols.has('files_owned_count') ? sqlBoundedNumber('files_owned_count', '0') : '0 AS files_owned_count'}
+	FROM wave_events
+	${whereSql}
+	ORDER BY ${normalizedTsExpr ? `${normalizedTsExpr} DESC, rowid DESC` : 'rowid DESC'}
+	LIMIT ?`;
+
+	const stmt = db.prepare(sql);
+	const events: CrewWaveTelemetryEvent[] = [];
+	let cumulativeBytes = 0;
+
+	for (const rawRow of stmt.iterate(...params)) {
+		const r = rawRow as Record<string, unknown>;
+		// Reject rows whose core identifiers exceed max length rather than merging truncated keys
+		if (
+			r.oversized_slug === 1 ||
+			r.oversized_slice === 1 ||
+			r.oversized_persona === 1 ||
+			r.oversized_lane === 1
+		) {
+			continue;
+		}
+		const recordedAtMs = parseRecordedAtMs(r.recorded_at);
+		if (
+			typeof options.sinceMs === 'number' &&
+			options.sinceMs > 0 &&
+			(recordedAtMs <= 0 || recordedAtMs < options.sinceMs)
+		) {
+			continue;
+		}
+		const rowBytes =
+			(typeof r.flashmob_slug === 'string' ? Buffer.byteLength(r.flashmob_slug, 'utf8') : 0) +
+			(typeof r.slice_id === 'string' ? Buffer.byteLength(r.slice_id, 'utf8') : 0) +
+			(typeof r.persona_id === 'string' ? Buffer.byteLength(r.persona_id, 'utf8') : 0) +
+			(typeof r.lane === 'string' ? Buffer.byteLength(r.lane, 'utf8') : 0) +
+			(typeof r.checker_handle === 'string' ? Buffer.byteLength(r.checker_handle, 'utf8') : 0) +
+			(typeof r.worker_model_family === 'string'
+				? Buffer.byteLength(r.worker_model_family, 'utf8')
+				: 0) +
+			(typeof r.checker_model_family === 'string'
+				? Buffer.byteLength(r.checker_model_family, 'utf8')
+				: 0) +
+			128;
+		if (cumulativeBytes + rowBytes > MAX_WAVE_TELEMETRY_TOTAL_BYTES) {
+			break;
+		}
+		cumulativeBytes += rowBytes;
+
+		events.push({
+			recordedAtMs,
+			flashmobSlug: sanitizeUntrustedText(
+				typeof r.flashmob_slug === 'string' ? r.flashmob_slug : '',
+				{
+					preserveNewlines: false,
+					maxChars: MAX_WAVE_SLUG_CHARS,
+				}
+			),
+			waveNumber: Math.max(0, Math.floor(toFiniteNumber(r.wave_number, 1))),
+			sliceId: sanitizeUntrustedText(typeof r.slice_id === 'string' ? r.slice_id : '', {
+				preserveNewlines: false,
+				maxChars: MAX_WAVE_SLUG_CHARS,
+			}),
+			personaId: sanitizeUntrustedText(
+				typeof r.persona_id === 'string' ? r.persona_id.toLowerCase() : '',
+				{
+					preserveNewlines: false,
+					maxChars: MAX_WAVE_ID_CHARS,
+				}
+			),
+			lane: sanitizeUntrustedText(typeof r.lane === 'string' ? r.lane : '', {
+				preserveNewlines: false,
+				maxChars: MAX_WAVE_ID_CHARS,
+			}),
+			checkerHandle:
+				typeof r.checker_handle !== 'string'
+					? null
+					: sanitizeUntrustedText(r.checker_handle, {
+							preserveNewlines: false,
+							maxChars: MAX_WAVE_ID_CHARS,
+						}) || null,
+			workerModelFamily:
+				typeof r.worker_model_family !== 'string'
+					? null
+					: sanitizeUntrustedText(r.worker_model_family, {
+							preserveNewlines: false,
+							maxChars: MAX_WAVE_ID_CHARS,
+						}) || null,
+			checkerModelFamily:
+				typeof r.checker_model_family !== 'string'
+					? null
+					: sanitizeUntrustedText(r.checker_model_family, {
+							preserveNewlines: false,
+							maxChars: MAX_WAVE_ID_CHARS,
+						}) || null,
+			latencyMs: Math.max(0, toFiniteNumber(r.latency_ms)),
+			retryCount: Math.max(0, Math.floor(toFiniteNumber(r.retry_count))),
+			checkerVerdict: normalizeVerdict(r.checker_verdict),
+			tokensInput: Math.max(0, Math.floor(toFiniteNumber(r.input_tokens))),
+			tokensOutput: Math.max(0, Math.floor(toFiniteNumber(r.output_tokens))),
+			tokensCacheRead: Math.max(0, Math.floor(toFiniteNumber(r.cached_tokens))),
+			estimatedCostUsd: toNullableNonNegNumber(r.estimated_cost_usd),
+			filesOwnedCount: Math.max(0, Math.floor(toFiniteNumber(r.files_owned_count))),
+		});
+	}
+
+	return { status: 'ok', events };
+}
+
 /**
  * Read `<workspaceRoot>/.local/wave-telemetry.sqlite` strictly read-only with immediate close.
  */
@@ -183,233 +358,39 @@ export function readWorkspaceWaveTelemetry(
 	options: ReadWaveTelemetryOptions = {}
 ): WaveTelemetrySnapshot {
 	const dbPath = path.join(workspaceRoot, '.local', 'wave-telemetry.sqlite');
-	const snapshot = createSafeSqliteReadSnapshot(dbPath, {
-		allowedRoot: workspaceRoot,
-		probeExclusiveLock: (targetPath) => {
-			const probe = new Database(targetPath, {
-				readonly: true,
-				fileMustExist: true,
-				timeout: SQLITE_BUSY_TIMEOUT_MS,
-			});
-			try {
-				probe.pragma('user_version', { simple: true });
-			} finally {
-				probe.close();
-			}
-		},
-	});
-	if (!snapshot.ok) {
+	const result = withSafeReadOnlySqlite(dbPath, { allowedRoot: workspaceRoot }, (db) =>
+		queryWaveTelemetryEvents(db, options)
+	);
+	if (!result.ok) {
 		return {
-			status:
-				snapshot.reason === 'missing'
-					? 'missing'
-					: snapshot.reason === 'busy'
-						? 'busy'
-						: 'unsafe_path',
-			errorDetail: snapshot.detail,
+			status: result.reason,
+			errorDetail:
+				result.reason === 'busy' ? 'wave-telemetry.sqlite is busy or locked' : result.detail,
 			events: [],
 		};
 	}
+	return result.value;
+}
 
-	let db: Database.Database | null = null;
-	try {
-		db = new Database(snapshot.snapshotDbPath, {
-			readonly: true,
-			fileMustExist: true,
-			timeout: SQLITE_BUSY_TIMEOUT_MS,
-		});
-		db.pragma('query_only = ON');
-		db.pragma('temp_store = MEMORY');
-
-		const tables = new Set(
-			(
-				db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{
-					name: string;
-				}>
-			).map((r) => r.name)
-		);
-		if (!tables.has('wave_events')) {
-			return { status: 'ok', events: [] };
-		}
-
-		const cols = new Set(
-			(db.prepare('PRAGMA table_info(wave_events)').all() as Array<{ name: string }>).map(
-				(c) => c.name
-			)
-		);
-
-		const hasRecordedAt = cols.has('recorded_at');
-		const normalizedTsExpr = hasRecordedAt ? sqlNormalizedTimestampMs('recorded_at') : null;
-		const whereParts: string[] = [];
-		const params: unknown[] = [];
-		if (options.flashmobSlug) {
-			if (!cols.has('flashmob_slug')) {
-				return { status: 'ok', events: [] };
-			}
-			whereParts.push('flashmob_slug = ?');
-			params.push(options.flashmobSlug);
-		}
-		if (
-			typeof options.sinceMs === 'number' &&
-			Number.isFinite(options.sinceMs) &&
-			options.sinceMs > 0
-		) {
-			if (!normalizedTsExpr) {
-				return { status: 'ok', events: [] };
-			}
-			whereParts.push(`${normalizedTsExpr} >= ?`);
-			params.push(options.sinceMs);
-		}
-		const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
-		const limit = Math.max(
-			1,
-			Math.min(options.limit ?? SQLITE_MAX_QUERY_ROWS, SQLITE_MAX_QUERY_ROWS)
-		);
-		params.push(limit);
-
-		const sql = `SELECT
-			${hasRecordedAt ? sqlBoundedTimestamp('recorded_at') : '0 AS recorded_at'},
-			${cols.has('flashmob_slug') ? sqlBoundedText('flashmob_slug', MAX_WAVE_SLUG_CHARS, "''") : "'' AS flashmob_slug"},
-			${cols.has('flashmob_slug') ? sqlOversizedFlag('flashmob_slug', MAX_WAVE_SLUG_CHARS, 'oversized_slug') : '0 AS oversized_slug'},
-			${cols.has('wave_number') ? sqlBoundedNumber('wave_number', '1') : '1 AS wave_number'},
-			${cols.has('slice_id') ? sqlBoundedText('slice_id', MAX_WAVE_SLUG_CHARS, "''") : "'' AS slice_id"},
-			${cols.has('slice_id') ? sqlOversizedFlag('slice_id', MAX_WAVE_SLUG_CHARS, 'oversized_slice') : '0 AS oversized_slice'},
-			${cols.has('persona_id') ? sqlBoundedText('persona_id', MAX_WAVE_ID_CHARS, "''") : "'' AS persona_id"},
-			${cols.has('persona_id') ? sqlOversizedFlag('persona_id', MAX_WAVE_ID_CHARS, 'oversized_persona') : '0 AS oversized_persona'},
-			${cols.has('lane') ? sqlBoundedText('lane', MAX_WAVE_ID_CHARS, "''") : "'' AS lane"},
-			${cols.has('lane') ? sqlOversizedFlag('lane', MAX_WAVE_ID_CHARS, 'oversized_lane') : '0 AS oversized_lane'},
-			${cols.has('checker_handle') ? sqlBoundedText('checker_handle', MAX_WAVE_ID_CHARS, 'NULL') : 'NULL AS checker_handle'},
-			${cols.has('worker_model_family') ? sqlBoundedText('worker_model_family', MAX_WAVE_ID_CHARS, 'NULL') : 'NULL AS worker_model_family'},
-			${cols.has('checker_model_family') ? sqlBoundedText('checker_model_family', MAX_WAVE_ID_CHARS, 'NULL') : 'NULL AS checker_model_family'},
-			${cols.has('latency_ms') ? sqlBoundedNumber('latency_ms', '0') : '0 AS latency_ms'},
-			${cols.has('retry_count') ? sqlBoundedNumber('retry_count', '0') : '0 AS retry_count'},
-			${cols.has('checker_verdict') ? sqlBoundedText('checker_verdict', MAX_WAVE_VERDICT_CHARS, "'unknown'") : "'unknown' AS checker_verdict"},
-			${cols.has('input_tokens') ? sqlBoundedNumber('input_tokens', '0') : '0 AS input_tokens'},
-			${cols.has('output_tokens') ? sqlBoundedNumber('output_tokens', '0') : '0 AS output_tokens'},
-			${cols.has('cached_tokens') ? sqlBoundedNumber('cached_tokens', '0') : '0 AS cached_tokens'},
-			${cols.has('estimated_cost_usd') ? sqlBoundedNumber('estimated_cost_usd', 'NULL') : 'NULL AS estimated_cost_usd'},
-			${cols.has('files_owned_count') ? sqlBoundedNumber('files_owned_count', '0') : '0 AS files_owned_count'}
-		FROM wave_events
-		${whereSql}
-		ORDER BY ${normalizedTsExpr ? `${normalizedTsExpr} DESC, rowid DESC` : 'rowid DESC'}
-		LIMIT ?`;
-
-		const stmt = db.prepare(sql);
-		const events: CrewWaveTelemetryEvent[] = [];
-		let cumulativeBytes = 0;
-
-		for (const rawRow of stmt.iterate(...params)) {
-			const r = rawRow as Record<string, unknown>;
-			// Reject rows whose core identifiers exceed max length rather than merging truncated keys
-			if (
-				r.oversized_slug === 1 ||
-				r.oversized_slice === 1 ||
-				r.oversized_persona === 1 ||
-				r.oversized_lane === 1
-			) {
-				continue;
-			}
-			const recordedAtMs = parseRecordedAtMs(r.recorded_at);
-			if (
-				typeof options.sinceMs === 'number' &&
-				options.sinceMs > 0 &&
-				(recordedAtMs <= 0 || recordedAtMs < options.sinceMs)
-			) {
-				continue;
-			}
-			const rowBytes =
-				(typeof r.flashmob_slug === 'string' ? Buffer.byteLength(r.flashmob_slug, 'utf8') : 0) +
-				(typeof r.slice_id === 'string' ? Buffer.byteLength(r.slice_id, 'utf8') : 0) +
-				(typeof r.persona_id === 'string' ? Buffer.byteLength(r.persona_id, 'utf8') : 0) +
-				(typeof r.lane === 'string' ? Buffer.byteLength(r.lane, 'utf8') : 0) +
-				(typeof r.checker_handle === 'string' ? Buffer.byteLength(r.checker_handle, 'utf8') : 0) +
-				(typeof r.worker_model_family === 'string'
-					? Buffer.byteLength(r.worker_model_family, 'utf8')
-					: 0) +
-				(typeof r.checker_model_family === 'string'
-					? Buffer.byteLength(r.checker_model_family, 'utf8')
-					: 0) +
-				128;
-			if (cumulativeBytes + rowBytes > MAX_WAVE_TELEMETRY_TOTAL_BYTES) {
-				break;
-			}
-			cumulativeBytes += rowBytes;
-
-			events.push({
-				recordedAtMs,
-				flashmobSlug: sanitizeUntrustedText(
-					typeof r.flashmob_slug === 'string' ? r.flashmob_slug : '',
-					{
-						preserveNewlines: false,
-						maxChars: MAX_WAVE_SLUG_CHARS,
-					}
-				),
-				waveNumber: Math.max(0, Math.floor(toFiniteNumber(r.wave_number, 1))),
-				sliceId: sanitizeUntrustedText(typeof r.slice_id === 'string' ? r.slice_id : '', {
-					preserveNewlines: false,
-					maxChars: MAX_WAVE_SLUG_CHARS,
-				}),
-				personaId: sanitizeUntrustedText(
-					typeof r.persona_id === 'string' ? r.persona_id.toLowerCase() : '',
-					{
-						preserveNewlines: false,
-						maxChars: MAX_WAVE_ID_CHARS,
-					}
-				),
-				lane: sanitizeUntrustedText(typeof r.lane === 'string' ? r.lane : '', {
-					preserveNewlines: false,
-					maxChars: MAX_WAVE_ID_CHARS,
-				}),
-				checkerHandle:
-					typeof r.checker_handle !== 'string'
-						? null
-						: sanitizeUntrustedText(r.checker_handle, {
-								preserveNewlines: false,
-								maxChars: MAX_WAVE_ID_CHARS,
-							}) || null,
-				workerModelFamily:
-					typeof r.worker_model_family !== 'string'
-						? null
-						: sanitizeUntrustedText(r.worker_model_family, {
-								preserveNewlines: false,
-								maxChars: MAX_WAVE_ID_CHARS,
-							}) || null,
-				checkerModelFamily:
-					typeof r.checker_model_family !== 'string'
-						? null
-						: sanitizeUntrustedText(r.checker_model_family, {
-								preserveNewlines: false,
-								maxChars: MAX_WAVE_ID_CHARS,
-							}) || null,
-				latencyMs: Math.max(0, toFiniteNumber(r.latency_ms)),
-				retryCount: Math.max(0, Math.floor(toFiniteNumber(r.retry_count))),
-				checkerVerdict: normalizeVerdict(r.checker_verdict),
-				tokensInput: Math.max(0, Math.floor(toFiniteNumber(r.input_tokens))),
-				tokensOutput: Math.max(0, Math.floor(toFiniteNumber(r.output_tokens))),
-				tokensCacheRead: Math.max(0, Math.floor(toFiniteNumber(r.cached_tokens))),
-				estimatedCostUsd: toNullableNonNegNumber(r.estimated_cost_usd),
-				filesOwnedCount: Math.max(0, Math.floor(toFiniteNumber(r.files_owned_count))),
-			});
-		}
-
-		return { status: 'ok', events };
-	} catch (err) {
-		if (isSqliteLockedOrBusy(err)) {
-			return { status: 'busy', errorDetail: 'wave-telemetry.sqlite is busy or locked', events: [] };
-		}
+/**
+ * Non-blocking async variant of {@link readWorkspaceWaveTelemetry} using off-main-thread
+ * snapshot copies (`withSafeReadOnlySqliteAsync`).
+ */
+export async function readWorkspaceWaveTelemetryAsync(
+	workspaceRoot: string,
+	options: ReadWaveTelemetryOptions = {}
+): Promise<WaveTelemetrySnapshot> {
+	const dbPath = path.join(workspaceRoot, '.local', 'wave-telemetry.sqlite');
+	const result = await withSafeReadOnlySqliteAsync(dbPath, { allowedRoot: workspaceRoot }, (db) =>
+		queryWaveTelemetryEvents(db, options)
+	);
+	if (!result.ok) {
 		return {
-			status: 'error',
-			errorDetail: err instanceof Error ? err.message : String(err),
+			status: result.reason,
+			errorDetail:
+				result.reason === 'busy' ? 'wave-telemetry.sqlite is busy or locked' : result.detail,
 			events: [],
 		};
-	} finally {
-		if (db) {
-			try {
-				db.close();
-			} catch {
-				// Best-effort immediate close
-			}
-		}
-		snapshot.cleanup();
 	}
+	return result.value;
 }

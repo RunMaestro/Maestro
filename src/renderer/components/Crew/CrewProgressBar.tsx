@@ -61,15 +61,79 @@ export interface CrewProgressBarProps {
 	canStageFixInAgent?: boolean;
 }
 
+const MAX_OWNERSHIP_SCAN_OWNERS = 64;
+const MAX_OWNERSHIP_SCAN_PATHS_PER_OWNER = 64;
+const MAX_OWNERSHIP_COLLISIONS = 3;
+
 function normalizePathPrefix(p: string): string {
 	return p.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '').toLowerCase();
 }
 
-function pathsOverlapSimple(a: string, b: string): boolean {
-	const na = normalizePathPrefix(a);
-	const nb = normalizePathPrefix(b);
-	if (!na || !nb) return false;
-	return na === nb || na.startsWith(`${nb}/`) || nb.startsWith(`${na}/`);
+/**
+ * Find up to `MAX_OWNERSHIP_COLLISIONS` ownership overlaps using a bounded
+ * `Map<string, CrewGraphNode[]>` prefix index instead of O(N^2 * M^2) nested loops (I9).
+ */
+function findBoundedOwnershipCollisions(
+	nodes: readonly CrewGraphNode[]
+): Array<{ a: CrewGraphNode; b: CrewGraphNode; path: string }> {
+	const claims: Array<{ owner: CrewGraphNode; norm: string; raw: string }> = [];
+	let scannedOwners = 0;
+	for (const node of nodes) {
+		if (node.ownedPaths.length === 0) continue;
+		if (scannedOwners >= MAX_OWNERSHIP_SCAN_OWNERS) break;
+		scannedOwners += 1;
+		const seenForOwner = new Set<string>();
+		let scannedPaths = 0;
+		for (const rawPath of node.ownedPaths) {
+			if (scannedPaths >= MAX_OWNERSHIP_SCAN_PATHS_PER_OWNER) break;
+			scannedPaths += 1;
+			const norm = normalizePathPrefix(rawPath);
+			if (!norm || seenForOwner.has(norm)) continue;
+			seenForOwner.add(norm);
+			claims.push({ owner: node, norm, raw: rawPath });
+		}
+	}
+
+	// Sort shortest path first so ancestor prefixes are always indexed before descendants.
+	claims.sort((a, b) => a.norm.length - b.norm.length);
+
+	const pathIndex = new Map<string, CrewGraphNode[]>();
+	const collisions: Array<{ a: CrewGraphNode; b: CrewGraphNode; path: string }> = [];
+	const seenPairs = new Set<string>();
+
+	for (const claim of claims) {
+		if (collisions.length >= MAX_OWNERSHIP_COLLISIONS) break;
+
+		// Walk exact path and every ancestor directory prefix against the index.
+		let cursor = claim.norm;
+		while (cursor && collisions.length < MAX_OWNERSHIP_COLLISIONS) {
+			const existingOwners = pathIndex.get(cursor);
+			if (existingOwners) {
+				for (const other of existingOwners) {
+					if (other.id === claim.owner.id) continue;
+					const pairKey =
+						other.id < claim.owner.id
+							? `${other.id}::${claim.owner.id}::${cursor}`
+							: `${claim.owner.id}::${other.id}::${cursor}`;
+					if (seenPairs.has(pairKey)) continue;
+					seenPairs.add(pairKey);
+					collisions.push({ a: other, b: claim.owner, path: claim.raw });
+					if (collisions.length >= MAX_OWNERSHIP_COLLISIONS) break;
+				}
+			}
+			const slashIdx = cursor.lastIndexOf('/');
+			cursor = slashIdx > 0 ? cursor.slice(0, slashIdx) : '';
+		}
+
+		const bucket = pathIndex.get(claim.norm);
+		if (bucket) {
+			if (bucket.length < MAX_OWNERSHIP_COLLISIONS + 1) bucket.push(claim.owner);
+		} else {
+			pathIndex.set(claim.norm, [claim.owner]);
+		}
+	}
+
+	return collisions;
 }
 
 /**
@@ -90,24 +154,11 @@ export function diagnoseTaskFaults(
 
 	// 1. Disjoint Ownership failure
 	if (gates.disjointOwnership === 'fail') {
-		const owners = nodes.filter((n) => n.ownedPaths.length > 0);
-		const collisions: Array<{ a: CrewGraphNode; b: CrewGraphNode; path: string }> = [];
-		for (let i = 0; i < owners.length; i += 1) {
-			for (let j = i + 1; j < owners.length; j += 1) {
-				for (const pa of owners[i].ownedPaths) {
-					for (const pb of owners[j].ownedPaths) {
-						if (pathsOverlapSimple(pa, pb)) {
-							collisions.push({ a: owners[i], b: owners[j], path: pa });
-						}
-					}
-				}
-			}
-		}
+		const collisions = findBoundedOwnershipCollisions(nodes);
 		const culpritIds = Array.from(new Set(collisions.flatMap((c) => [c.a.id, c.b.id])));
 		const detail =
 			collisions.length > 0
 				? collisions
-						.slice(0, 3)
 						.map((c) => `${c.a.displayName} & ${c.b.displayName} both claim "${c.path}"`)
 						.join('; ')
 				: `Two or more worker slices in ${boardPath} declare overlapping owned file paths.`;

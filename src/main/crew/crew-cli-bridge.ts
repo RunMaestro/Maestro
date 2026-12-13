@@ -19,10 +19,7 @@
  *   table inside `crew-cache.sqlite` v2.
  */
 
-import { spawn } from 'child_process';
-import * as crypto from 'crypto';
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import { generateUUID } from '../../shared/uuid';
 import {
@@ -53,11 +50,13 @@ import { createKeyedWriteQueue, type KeyedWriteQueue } from '../../shared/keyedW
 import type { CrewCacheDB, CrewDecisionJournalRow } from './crew-cache-db';
 import { redactCrewText } from './dlp-redactor';
 import { resolveCrewConfigDir } from './ingestors/crew-ledger-reader';
+import { withFileLock, writeFileAtomicNoFollow } from './lockfile';
 import {
 	assertPathContainedInRoot,
 	readBoundedJsonSync,
 	sanitizeUntrustedText,
 } from './path-safety';
+import { buildScrubbedSubprocessEnv, runBoundedSubprocess } from './subprocess-runner';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -187,33 +186,14 @@ export function buildScrubbedCrewCliEnv(
 	baseEnv: NodeJS.ProcessEnv = process.env,
 	platform: NodeJS.Platform = process.platform
 ): NodeJS.ProcessEnv {
-	const env: NodeJS.ProcessEnv = {
-		CREW_CONFIG_DIR: configDir,
-	};
-
-	const pathValue = baseEnv.PATH ?? baseEnv.Path;
-	if (typeof pathValue === 'string' && pathValue.length > 0) {
-		env.PATH = pathValue;
-	}
-
-	const homeValue =
-		platform === 'win32'
-			? (baseEnv.USERPROFILE ?? baseEnv.HOME ?? os.homedir())
-			: (baseEnv.HOME ?? os.homedir());
-	if (typeof homeValue === 'string' && homeValue.length > 0) {
-		env.HOME = homeValue;
-		if (platform === 'win32') {
-			env.USERPROFILE = homeValue;
-		}
-	}
-
-	if (platform === 'win32') {
-		if (baseEnv.SYSTEMROOT) env.SYSTEMROOT = baseEnv.SYSTEMROOT;
-		if (baseEnv.COMSPEC) env.COMSPEC = baseEnv.COMSPEC;
-		if (baseEnv.PATHEXT) env.PATHEXT = baseEnv.PATHEXT;
-	}
-
-	return env;
+	return buildScrubbedSubprocessEnv({
+		baseEnv,
+		platform,
+		allowedCommonKeys: ['PATH'],
+		allowedWin32Keys: ['SYSTEMROOT', 'COMSPEC', 'PATHEXT'],
+		ensureHome: true,
+		extraEnv: { CREW_CONFIG_DIR: configDir },
+	});
 }
 
 export interface BinaryValidationResult {
@@ -358,171 +338,62 @@ export function buildPushbackStatusArgv(pushbackId: string, workspaceId?: string
 }
 
 /**
- * Default child-process runner enforcing `shell: false`, strict buffer caps, and bounded
- * termination (`SIGTERM` -> grace -> `SIGKILL`) so a stalled child process on POSIX cannot
- * ignore `SIGTERM` and hang the serialized write queue indefinitely.
+ * Default child-process runner enforcing `shell: false`, strict buffer caps, and canonical
+ * Maestro `stopProcess()` termination (`SIGTERM` -> grace -> `SIGKILL` / Windows `taskkill /t /f`).
  */
-export const defaultCrewCliExecRunner: CrewCliExecRunner = (binaryPath, argv, options) => {
-	return new Promise<CrewCliExecResult>((resolve) => {
-		const clampedTimeout = Math.max(1, Math.min(options.timeoutMs, CREW_CLI_BRIDGE_TIMEOUT_MS));
-		const clampedMaxBuffer = Math.max(
-			1024,
-			Math.min(options.maxBuffer, CREW_CLI_BRIDGE_MAX_STDOUT_BYTES)
-		);
-		const killGraceMs = Math.min(1_000, Math.max(150, Math.floor(clampedTimeout / 4)));
+export const defaultCrewCliExecRunner: CrewCliExecRunner = async (binaryPath, argv, options) => {
+	const clampedTimeout = Math.max(1, Math.min(options.timeoutMs, CREW_CLI_BRIDGE_TIMEOUT_MS));
+	const clampedMaxBuffer = Math.max(
+		1024,
+		Math.min(options.maxBuffer, CREW_CLI_BRIDGE_MAX_STDOUT_BYTES)
+	);
+	const killGraceMs = Math.min(1_000, Math.max(150, Math.floor(clampedTimeout / 4)));
 
-		let settled = false;
-		let timedOut = false;
-		let stdoutBytes = 0;
-		let stderrBytes = 0;
-		let overflowed = false;
-		const stdoutChunks: Buffer[] = [];
-		const stderrChunks: Buffer[] = [];
-		let deadlineTimer: NodeJS.Timeout | null = null;
-		let killTimer: NodeJS.Timeout | null = null;
-		let forceSettleTimer: NodeJS.Timeout | null = null;
-
-		const clearTimers = (): void => {
-			if (deadlineTimer) clearTimeout(deadlineTimer);
-			if (killTimer) clearTimeout(killTimer);
-			if (forceSettleTimer) clearTimeout(forceSettleTimer);
-			deadlineTimer = null;
-			killTimer = null;
-			forceSettleTimer = null;
-		};
-
-		const finish = (result: CrewCliExecResult): void => {
-			if (settled) return;
-			settled = true;
-			clearTimers();
-			resolve(result);
-		};
-
-		let child: ReturnType<typeof spawn>;
-		try {
-			child = spawn(binaryPath, argv, {
-				cwd: options.cwd,
-				env: options.env,
-				shell: false,
-				windowsHide: true,
-				stdio: ['ignore', 'pipe', 'pipe'],
-			});
-		} catch (err) {
-			const e = err as NodeJS.ErrnoException;
-			finish({
-				exitCode: null,
-				stdout: '',
-				stderr: '',
-				timedOut: false,
-				notFound: e?.code === 'ENOENT',
-				errorMessage: e?.message ?? String(err),
-			});
-			return;
-		}
-
-		const appendChunk = (
-			chunk: Buffer | string,
-			target: Buffer[],
-			currentBytes: number
-		): number => {
-			const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
-			if (currentBytes + buf.byteLength > clampedMaxBuffer) {
-				const remaining = Math.max(0, clampedMaxBuffer - currentBytes);
-				if (remaining > 0) target.push(buf.subarray(0, remaining));
-				overflowed = true;
-				try {
-					child.kill('SIGTERM');
-				} catch {
-					// Ignore already exited
-				}
-				return clampedMaxBuffer;
-			}
-			target.push(buf);
-			return currentBytes + buf.byteLength;
-		};
-
-		child.stdout?.on('data', (chunk: Buffer | string) => {
-			stdoutBytes = appendChunk(chunk, stdoutChunks, stdoutBytes);
-		});
-		child.stderr?.on('data', (chunk: Buffer | string) => {
-			stderrBytes = appendChunk(chunk, stderrChunks, stderrBytes);
-		});
-
-		deadlineTimer = setTimeout(() => {
-			timedOut = true;
-			try {
-				child.kill('SIGTERM');
-			} catch {
-				// Best-effort graceful stop
-			}
-			killTimer = setTimeout(() => {
-				if (settled) return;
-				try {
-					child.kill('SIGKILL');
-				} catch {
-					// Best-effort hard kill
-				}
-				// Final bounded fallback if OS does not deliver close promptly after SIGKILL
-				forceSettleTimer = setTimeout(() => {
-					finish({
-						exitCode: null,
-						stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-						stderr: Buffer.concat(stderrChunks).toString('utf8'),
-						timedOut: true,
-						notFound: false,
-						errorMessage: `crew CLI did not exit within bounded termination deadline (${clampedTimeout}ms).`,
-					});
-				}, 500);
-			}, killGraceMs);
-		}, clampedTimeout);
-
-		child.on('error', (err: NodeJS.ErrnoException) => {
-			finish({
-				exitCode: null,
-				stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-				stderr: Buffer.concat(stderrChunks).toString('utf8'),
-				timedOut,
-				notFound: err.code === 'ENOENT',
-				errorMessage: err.message,
-			});
-		});
-
-		child.on('close', (code, signal) => {
-			const outText = Buffer.concat(stdoutChunks).toString('utf8');
-			const errText = Buffer.concat(stderrChunks).toString('utf8');
-			if (timedOut) {
-				finish({
-					exitCode: null,
-					stdout: outText,
-					stderr: errText,
-					timedOut: true,
-					notFound: false,
-					errorMessage: `crew CLI timed out after ${clampedTimeout}ms.`,
-				});
-				return;
-			}
-			if (overflowed) {
-				finish({
-					exitCode: code,
-					stdout: outText,
-					stderr: errText,
-					timedOut: false,
-					overflowed: true,
-					notFound: false,
-					errorMessage: `crew CLI output exceeded maxBuffer (${clampedMaxBuffer} bytes).`,
-				});
-				return;
-			}
-			finish({
-				exitCode: code,
-				stdout: outText,
-				stderr: errText,
-				timedOut: false,
-				notFound: false,
-				errorMessage: code === 0 ? undefined : signal ? `Terminated by ${signal}` : undefined,
-			});
-		});
+	const res = await runBoundedSubprocess({
+		command: binaryPath,
+		args: argv,
+		cwd: options.cwd,
+		env: options.env,
+		timeoutMs: clampedTimeout,
+		maxBufferBytes: clampedMaxBuffer,
+		killGraceMs,
+		forceSettleMs: 500,
+		label: 'crew-cli',
 	});
+
+	if (res.timedOut) {
+		return {
+			exitCode: null,
+			stdout: res.stdout,
+			stderr: res.stderr,
+			timedOut: true,
+			notFound: false,
+			errorMessage: res.terminationUnconfirmed
+				? `crew CLI did not exit within bounded termination deadline (${clampedTimeout}ms).`
+				: `crew CLI timed out after ${clampedTimeout}ms.`,
+		};
+	}
+	if (res.overflowed) {
+		return {
+			exitCode: res.exitCode,
+			stdout: res.stdout,
+			stderr: res.stderr,
+			timedOut: false,
+			overflowed: true,
+			notFound: false,
+			errorMessage: `crew CLI output exceeded maxBuffer (${clampedMaxBuffer} bytes).`,
+		};
+	}
+	return {
+		exitCode: res.exitCode,
+		stdout: res.stdout,
+		stderr: res.stderr,
+		timedOut: false,
+		notFound: res.notFound,
+		errorMessage:
+			res.errorMessage ??
+			(res.exitCode === 0 ? undefined : res.signal ? `Terminated by ${res.signal}` : undefined),
+	};
 };
 
 function canonicalizeConfigDirKey(configDir: string): string {
@@ -543,170 +414,6 @@ export const CREW_PENDING_AUDIT_FILENAME = 'crew-pending-audit.json';
 export const CREW_UNRESOLVED_TIMEOUTS_FILENAME = 'crew-unresolved-timeouts.json';
 const MAX_PENDING_AUDIT_FILE_BYTES = 256 * 1024;
 const MAX_WORKSPACE_ID_CHARS = 128;
-const TIMEOUT_RECOVERY_LOCK_TIMEOUT_MS = 5_000;
-const TIMEOUT_RECOVERY_STALE_LOCK_MS = 15_000;
-const TIMEOUT_RECOVERY_DEAD_PID_MIN_AGE_MS = 250;
-const timeoutLockSleepBuffer = new Int32Array(new SharedArrayBuffer(4));
-
-function sleepTimeoutLockSyncBounded(ms: number): void {
-	const clamped = Math.max(1, Math.min(200, Math.floor(ms)));
-	try {
-		Atomics.wait(timeoutLockSleepBuffer, 0, 0, clamped);
-	} catch {
-		const deadline = Date.now() + clamped;
-		while (Date.now() < deadline) {
-			// Fallback spin only if Atomics.wait is unavailable
-		}
-	}
-}
-
-function isDefinitelyDeadTimeoutLockPid(pid: unknown): boolean {
-	if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0 || pid === process.pid) {
-		return false;
-	}
-	try {
-		process.kill(pid, 0);
-		return false;
-	} catch (err) {
-		const code = (err as NodeJS.ErrnoException | null)?.code;
-		return code === 'ESRCH';
-	}
-}
-
-function readTimeoutLockTokenSafe(lockPath: string): { pid?: number; token?: string } | null {
-	try {
-		const stat = fs.lstatSync(lockPath);
-		if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 4096) return null;
-		const raw = fs.readFileSync(lockPath, 'utf8');
-		const parsed = JSON.parse(raw) as unknown;
-		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-		return parsed as { pid?: number; token?: string };
-	} catch {
-		return null;
-	}
-}
-
-function isTimeoutLockMetadataStale(
-	meta: { pid?: number; token?: string } | null,
-	ageMs: number
-): boolean {
-	if (meta !== null && typeof meta.pid === 'number' && Number.isInteger(meta.pid) && meta.pid > 0) {
-		// Never reclaim a lock solely due to age while its recorded owner PID is still alive.
-		return isDefinitelyDeadTimeoutLockPid(meta.pid);
-	}
-	return ageMs >= TIMEOUT_RECOVERY_STALE_LOCK_MS;
-}
-
-function tryReclaimStaleTimeoutLock(params: {
-	lockPath: string;
-	reclaimLockPath: string;
-	flags: number;
-	observedIno: number;
-	observedMtimeMs: number;
-	observedToken: string | undefined;
-}): boolean {
-	const reclaimToken = crypto.randomBytes(12).toString('hex');
-	let reclaimFd: number | null = null;
-	try {
-		reclaimFd = fs.openSync(params.reclaimLockPath, params.flags, 0o600);
-		const fstat = fs.fstatSync(reclaimFd);
-		if (!fstat.isFile()) {
-			throw new Error('Unsafe non-regular timeout recovery reclaim lock descriptor');
-		}
-		fs.writeSync(
-			reclaimFd,
-			JSON.stringify({ pid: process.pid, token: reclaimToken, acquiredAtMs: Date.now() }),
-			0,
-			'utf8'
-		);
-		fs.closeSync(reclaimFd);
-		reclaimFd = null;
-	} catch (err) {
-		if (reclaimFd !== null) {
-			try {
-				fs.closeSync(reclaimFd);
-			} catch {
-				// Ignore close error
-			}
-			try {
-				fs.unlinkSync(params.reclaimLockPath);
-			} catch {
-				// Best-effort cleanup of lock created by this attempt
-			}
-		}
-		const code = (err as NodeJS.ErrnoException | null)?.code;
-		if (code !== 'EEXIST') throw err;
-		try {
-			const reclaimStat = fs.lstatSync(params.reclaimLockPath);
-			if (reclaimStat.isSymbolicLink() || !reclaimStat.isFile()) {
-				throw new Error('Unsafe non-regular timeout recovery reclaim lock file');
-			}
-			const reclaimAgeMs = Date.now() - reclaimStat.mtimeMs;
-			const reclaimMeta =
-				reclaimAgeMs >= TIMEOUT_RECOVERY_DEAD_PID_MIN_AGE_MS
-					? readTimeoutLockTokenSafe(params.reclaimLockPath)
-					: null;
-			const reclaimIsStale =
-				reclaimAgeMs >= TIMEOUT_RECOVERY_DEAD_PID_MIN_AGE_MS &&
-				isTimeoutLockMetadataStale(reclaimMeta, reclaimAgeMs);
-			if (reclaimIsStale) {
-				try {
-					fs.unlinkSync(params.reclaimLockPath);
-				} catch (unlinkErr) {
-					const unlinkCode = (unlinkErr as NodeJS.ErrnoException | null)?.code;
-					if (unlinkCode !== 'ENOENT') throw unlinkErr;
-				}
-			}
-		} catch (statErr) {
-			const statCode = (statErr as NodeJS.ErrnoException | null)?.code;
-			if (statCode !== 'ENOENT') throw statErr;
-		}
-		return false;
-	}
-
-	try {
-		let currentStat: fs.Stats;
-		try {
-			currentStat = fs.lstatSync(params.lockPath);
-		} catch (statErr) {
-			const statCode = (statErr as NodeJS.ErrnoException | null)?.code;
-			if (statCode === 'ENOENT') return false;
-			throw statErr;
-		}
-		if (currentStat.isSymbolicLink() || !currentStat.isFile()) {
-			throw new Error('Unsafe non-regular timeout recovery lock file');
-		}
-		const currentMeta = readTimeoutLockTokenSafe(params.lockPath);
-		const currentAgeMs = Date.now() - currentStat.mtimeMs;
-		const stillStale = isTimeoutLockMetadataStale(currentMeta, currentAgeMs);
-		const sameIno =
-			params.observedIno !== 0 && currentStat.ino !== 0
-				? currentStat.ino === params.observedIno
-				: true;
-		const sameMtime = currentStat.mtimeMs === params.observedMtimeMs;
-		const sameToken = currentMeta?.token === params.observedToken;
-		if (!stillStale || !sameIno || !sameMtime || !sameToken) {
-			return false;
-		}
-		try {
-			fs.unlinkSync(params.lockPath);
-			return true;
-		} catch (unlinkErr) {
-			const unlinkCode = (unlinkErr as NodeJS.ErrnoException | null)?.code;
-			if (unlinkCode === 'ENOENT') return false;
-			throw unlinkErr;
-		}
-	} finally {
-		try {
-			const meta = readTimeoutLockTokenSafe(params.reclaimLockPath);
-			if (meta && meta.token === reclaimToken) {
-				fs.unlinkSync(params.reclaimLockPath);
-			}
-		} catch {
-			// Best-effort reclaim lock cleanup
-		}
-	}
-}
 
 function withTimeoutRecoveryFileLock<T>(
 	targetPath: string,
@@ -717,124 +424,16 @@ function withTimeoutRecoveryFileLock<T>(
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const realDir = fs.realpathSync(dir);
 	const baseName = path.basename(targetPath);
-	const lockContained = assertPathContainedInRoot(
-		path.join(realDir, `.${baseName}.lock`),
-		realDir,
+	return withFileLock(
 		{
-			allowMissing: true,
+			realDir,
+			lockFilename: `.${baseName}.lock`,
+			reclaimLockFilename: `.${baseName}.lock.reclaim`,
+			label: 'timeout recovery',
 			platform,
-		}
+		},
+		fn
 	);
-	if (!lockContained.ok) {
-		throw new Error(`Unsafe timeout recovery lock path: ${lockContained.detail}`);
-	}
-	const reclaimContained = assertPathContainedInRoot(
-		path.join(realDir, `.${baseName}.lock.reclaim`),
-		realDir,
-		{ allowMissing: true, platform }
-	);
-	if (!reclaimContained.ok) {
-		throw new Error(`Unsafe timeout recovery reclaim lock path: ${reclaimContained.detail}`);
-	}
-	const lockPath = lockContained.realPath;
-	const reclaimLockPath = reclaimContained.realPath;
-	const token = crypto.randomBytes(12).toString('hex');
-
-	let flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
-	if (typeof fs.constants.O_NOFOLLOW === 'number') {
-		flags |= fs.constants.O_NOFOLLOW;
-	}
-
-	const deadline = Date.now() + TIMEOUT_RECOVERY_LOCK_TIMEOUT_MS;
-	let backoffMs = 5;
-	let reclaimAttempts = 0;
-	let acquired = false;
-
-	while (!acquired) {
-		let fd: number | null = null;
-		try {
-			fd = fs.openSync(lockPath, flags, 0o600);
-			const fstat = fs.fstatSync(fd);
-			if (!fstat.isFile()) {
-				throw new Error('Timeout recovery lock descriptor is not a regular file');
-			}
-			fs.writeSync(
-				fd,
-				JSON.stringify({ pid: process.pid, token, acquiredAtMs: Date.now() }),
-				0,
-				'utf8'
-			);
-			fs.closeSync(fd);
-			fd = null;
-			acquired = true;
-		} catch (err) {
-			if (fd !== null) {
-				try {
-					fs.closeSync(fd);
-				} catch {
-					// Ignore close error
-				}
-				try {
-					fs.unlinkSync(lockPath);
-				} catch {
-					// Best-effort cleanup of lock created by this attempt
-				}
-			}
-			const code = (err as NodeJS.ErrnoException | null)?.code;
-			if (code !== 'EEXIST') throw err;
-
-			let reclaimedStale = false;
-			try {
-				const existingStat = fs.lstatSync(lockPath);
-				if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
-					throw new Error('Unsafe non-regular timeout recovery lock file');
-				}
-				const ageMs = Date.now() - existingStat.mtimeMs;
-				const meta =
-					ageMs >= TIMEOUT_RECOVERY_DEAD_PID_MIN_AGE_MS ? readTimeoutLockTokenSafe(lockPath) : null;
-				const isStale =
-					ageMs >= TIMEOUT_RECOVERY_DEAD_PID_MIN_AGE_MS && isTimeoutLockMetadataStale(meta, ageMs);
-				if (isStale) {
-					reclaimedStale = tryReclaimStaleTimeoutLock({
-						lockPath,
-						reclaimLockPath,
-						flags,
-						observedIno: existingStat.ino,
-						observedMtimeMs: existingStat.mtimeMs,
-						observedToken: meta?.token,
-					});
-					if (reclaimedStale) {
-						reclaimAttempts += 1;
-					}
-				}
-			} catch (statErr) {
-				const statCode = (statErr as NodeJS.ErrnoException | null)?.code;
-				if (statCode !== 'ENOENT') throw statErr;
-			}
-
-			const remainingMs = deadline - Date.now();
-			if (remainingMs <= 0) {
-				throw new Error('Timed out acquiring timeout recovery lock');
-			}
-			if (!reclaimedStale || reclaimAttempts > 1) {
-				sleepTimeoutLockSyncBounded(Math.min(backoffMs, remainingMs));
-				backoffMs = Math.min(40, backoffMs * 2);
-			}
-		}
-	}
-
-	try {
-		return fn();
-	} finally {
-		try {
-			const meta = readTimeoutLockTokenSafe(lockPath);
-			if (meta && meta.token === token) {
-				fs.unlinkSync(lockPath);
-			}
-		} catch {
-			// Best-effort lock cleanup
-		}
-	}
 }
 
 function pushbackStateKey(workspaceId: string, pushbackId: string): string {
@@ -1007,13 +606,6 @@ function writePendingAuditAtomicNoFollow(
 	payload: string,
 	platform: NodeJS.Platform
 ): void {
-	const buf = Buffer.from(payload, 'utf8');
-	if (buf.length > MAX_PENDING_AUDIT_FILE_BYTES) {
-		throw new Error(
-			`Serialized pending audit recovery payload exceeds ${MAX_PENDING_AUDIT_FILE_BYTES} bytes`
-		);
-	}
-
 	const dir = path.dirname(targetPath);
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const realDir = fs.realpathSync(dir);
@@ -1036,71 +628,15 @@ function writePendingAuditAtomicNoFollow(
 		if (code !== 'ENOENT') throw err;
 	}
 
-	const tmpName = `${path.basename(targetContained.realPath)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-	const tmpPath = path.join(realDir, tmpName);
-	const tmpContained = assertPathContainedInRoot(tmpPath, realDir, {
-		allowMissing: true,
+	writeFileAtomicNoFollow({
+		realDir,
+		targetPath: targetContained.realPath,
+		filename: path.basename(targetContained.realPath),
+		data: payload,
+		maxBytes: MAX_PENDING_AUDIT_FILE_BYTES,
 		platform,
+		prefixDot: false,
 	});
-	if (!tmpContained.ok) {
-		throw new Error(`Unsafe pending audit temp path: ${tmpContained.detail}`);
-	}
-
-	let flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
-	if (typeof fs.constants.O_NOFOLLOW === 'number') {
-		flags |= fs.constants.O_NOFOLLOW;
-	}
-
-	let fd: number | null = null;
-	try {
-		fd = fs.openSync(tmpContained.realPath, flags, 0o600);
-		const fstat = fs.fstatSync(fd);
-		if (!fstat.isFile()) {
-			throw new Error('Pending audit temp descriptor is not a regular file');
-		}
-		let written = 0;
-		while (written < buf.length) {
-			const n = fs.writeSync(fd, buf, written, buf.length - written);
-			if (n <= 0) break;
-			written += n;
-		}
-		fs.fsyncSync(fd);
-		fs.closeSync(fd);
-		fd = null;
-
-		try {
-			const targetStat = fs.lstatSync(targetContained.realPath);
-			if (targetStat.isSymbolicLink() || !targetStat.isFile()) {
-				throw new Error('Pending audit recovery target became unsafe prior to rename');
-			}
-		} catch (err) {
-			const code = (err as NodeJS.ErrnoException | null)?.code;
-			if (code !== 'ENOENT') throw err;
-		}
-
-		fs.renameSync(tmpContained.realPath, targetContained.realPath);
-		if (platform !== 'win32' && process.platform !== 'win32') {
-			try {
-				fs.chmodSync(targetContained.realPath, 0o600);
-			} catch {
-				// Best-effort permission hardening
-			}
-		}
-	} catch (err) {
-		if (fd !== null) {
-			try {
-				fs.closeSync(fd);
-			} catch {
-				// Ignore close error
-			}
-		}
-		try {
-			fs.unlinkSync(tmpContained.realPath);
-		} catch {
-			// Best-effort temp cleanup
-		}
-		throw err;
-	}
 }
 
 function removePendingAuditFileNoFollow(targetPath: string, platform: NodeJS.Platform): void {

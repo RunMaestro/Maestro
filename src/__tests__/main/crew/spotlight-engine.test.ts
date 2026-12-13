@@ -9,6 +9,7 @@ import {
 	CrewSpotlightEngine,
 	resolveHorizonWindow,
 	scoreContributionCandidate,
+	verifyStage2NumericFidelity,
 } from '../../../main/crew/spotlight-engine';
 import type {
 	UnifiedContributionCandidate,
@@ -601,6 +602,94 @@ describe('5-Horizon Monotonic CIS Contribution Spotlight Engine', () => {
 		expect(nullFallback.status).toBe('verified_highlight');
 		expect(nullFallback.narrativeSource).toBe('deterministic');
 		expect(nullFallback.candidateId).toBe('cand-a-older');
+	});
+
+	it('CodeRabbit O6: rejects swapped VV/cost metrics and ungrounded turns/tasks in Stage 2 AI polish and never caches rejected prose', async () => {
+		const cand = makeCandidate({
+			candidateId: 'cand-swap-test',
+			effectiveVv: 14.5,
+			costUsd: 1.25,
+			retryCount: 0,
+			tokensInput: 100_000,
+			tokensOutput: 20_000,
+			billableTokens: 120_000,
+			domainSignals: { vectorsBlocked: 3 },
+			timestampMs: nowMs - 10 * 60 * 1000,
+		});
+		const personaData = makePersonaResult([cand]);
+
+		const baseHighlight = await new CrewSpotlightEngine({ cacheDb }).computeHighlight(personaData, {
+			personaId: 'neckbeard',
+			horizon: 'day',
+			allowAiPolish: false,
+			nowMs,
+		});
+		const receipt = baseHighlight.receipt!;
+		const cis = baseHighlight.cisScore!;
+
+		// Valid paired metrics pass
+		expect(
+			verifyStage2NumericFidelity(
+				[
+					'Delivered 14.5 VV and blocked 3 attack vectors for $1.25 across 120K billable tokens with 0 retries.',
+				],
+				receipt,
+				cis
+			)
+		).toBe(true);
+
+		// Swapped VV and cost MUST be rejected
+		expect(
+			verifyStage2NumericFidelity(['Delivered 1.25 VV for $14.50 with 0 retries.'], receipt, cis)
+		).toBe(false);
+
+		// Swapped VV into retries or vectors MUST be rejected
+		expect(verifyStage2NumericFidelity(['Delivered 14.5 VV with 3 retries.'], receipt, cis)).toBe(
+			false
+		);
+		expect(
+			verifyStage2NumericFidelity(['Blocked 14.5 attack vectors and earned 3 VV.'], receipt, cis)
+		).toBe(false);
+
+		// Fabricated turns/tasks using receipt numbers MUST be rejected
+		expect(
+			verifyStage2NumericFidelity(['Completed in 1.25 turns across 14.5 tasks.'], receipt, cis)
+		).toBe(false);
+
+		// End-to-end Stage 2 AI polish returning swapped VV/cost MUST fall back to deterministic and NOT cache
+		const swappedEngine = new CrewSpotlightEngine({
+			cacheDb,
+			synthesizer: {
+				resolveAgent: () => ({ id: 'claude-code', noToolsArgs: ['--tools', ''] }),
+				groom: async () =>
+					JSON.stringify({
+						title: 'Delivered 1.25 VV on Maestro Crew Plugin',
+						summary: 'Shipped 1.25 VV for $14.50 on Maestro Crew Plugin.',
+						whyItMattered: 'High efficiency at $14.50 for 1.25 VV.',
+						citedReceiptIds: ['cand-swap-test'],
+					}),
+			},
+		});
+		const rejected = await swappedEngine.computeHighlight(personaData, {
+			personaId: 'neckbeard',
+			horizon: 'day',
+			allowAiPolish: true,
+			forceRefreshAi: true,
+			nowMs,
+		});
+		expect(rejected.narrativeSource).toBe('deterministic');
+		expect(rejected.summary).not.toContain('1.25 VV');
+		expect(rejected.summary).not.toContain('$14.50');
+
+		// Verify the rejected swapped narrative was NEVER cached
+		const cachedAfter = cacheDb.getHighlightCache({
+			personaId: 'neckbeard',
+			horizon: 'day',
+			windowMode: 'rolling',
+			workspaceScope: 'all',
+			windowKey: resolveHorizonWindow('day', 'rolling', nowMs).windowKey,
+		});
+		expect(cachedAfter?.aiNarrativeJson).toBeNull();
 	});
 
 	it('remains 100% Electron-free and dash-clean', () => {

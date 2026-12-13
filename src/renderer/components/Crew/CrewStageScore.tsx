@@ -27,6 +27,7 @@
  */
 
 import {
+	memo,
 	useCallback,
 	useMemo,
 	useState,
@@ -85,7 +86,7 @@ function resolveNoteheadShape(beat: CrewChoreographyBeat): NoteheadShape {
 	return 'circle';
 }
 
-export function CrewStageScore({
+export const CrewStageScore = memo(function CrewStageScore({
 	theme,
 	colorBlindMode,
 	model,
@@ -126,10 +127,19 @@ export function CrewStageScore({
 
 	const visibleBeats = useMemo(() => {
 		if (effectiveWindowMode === 'recent30' && allBeats.length > RECENT_WINDOW_SIZE) {
+			const replayCount = model.replayBeatCount;
+			if (typeof replayCount === 'number' && replayCount < allBeats.length) {
+				// Anchor the 30-beat window around the active replay cursor so early beats
+				// (such as beat 1 on a 60-beat run) remain visible during replay (I29).
+				const cursorIdx = Math.max(0, Math.min(allBeats.length - 1, replayCount - 1));
+				const half = Math.floor(RECENT_WINDOW_SIZE / 2);
+				const start = Math.max(0, Math.min(allBeats.length - RECENT_WINDOW_SIZE, cursorIdx - half));
+				return allBeats.slice(start, start + RECENT_WINDOW_SIZE);
+			}
 			return allBeats.slice(-RECENT_WINDOW_SIZE);
 		}
 		return allBeats;
-	}, [allBeats, effectiveWindowMode]);
+	}, [allBeats, effectiveWindowMode, model.replayBeatCount]);
 
 	// Order staves: active/executed participants first, collapsing standby > 8 into Tacet / Bench rail
 	const { visibleStaves, tacetParticipants } = useMemo(() => {
@@ -1023,4 +1033,4 @@ export function CrewStageScore({
 			</svg>
 		</div>
 	);
-}
+});

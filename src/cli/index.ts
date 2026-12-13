@@ -230,7 +230,7 @@ import {
 	dataviewIndexStatus,
 	dataviewQuery,
 } from './commands/dataview';
-import { registerCrewCommands } from './commands/crew';
+import { registerCrewCommands } from './commands/crew/register';
 import {
 	sqliteBlob,
 	sqliteCount,

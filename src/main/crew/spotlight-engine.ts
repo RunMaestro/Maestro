@@ -38,8 +38,10 @@ import type {
 	CrewContributionScoreBreakdown,
 	CrewWindowMode,
 } from '../../shared/crew/types';
+import { formatCost, formatTokensCompact } from '../../shared/formatters';
 import { startOfLocalDay, toLocalYmd } from '../../shared/localDay';
 import { percentileOfSorted } from '../../shared/percentiles';
+import { isRecord } from '../../shared/typeGuards';
 import {
 	fenceUntrustedEventData,
 	invokeFailClosedZeroToolSynthesis,
@@ -47,6 +49,7 @@ import {
 	type ZeroToolSynthesizer,
 } from './banter-engine';
 import type { CrewCacheDB } from './crew-cache-db';
+import { round2, round4 } from './crew-math-utils';
 import { redactCrewPayload } from './dlp-redactor';
 import type { UnifiedContributionCandidate, UnifiedPersonaResult } from './unifier';
 
@@ -185,14 +188,6 @@ export function resolveHorizonWindow(
 // ---------------------------------------------------------------------------
 // Monotonic Bounded CIS Scoring Math (Post #18)
 // ---------------------------------------------------------------------------
-
-function round2(n: number): number {
-	return Math.round(n * 100) / 100;
-}
-
-function round4(n: number): number {
-	return Math.round(n * 10_000) / 10_000;
-}
 
 function sat(x: number, k: number): number {
 	if (!Number.isFinite(x) || x <= 0 || k <= 0) return 0;
@@ -467,12 +462,6 @@ function buildReceipt(c: UnifiedContributionCandidate): CrewContributionReceipt 
 	};
 }
 
-function formatCompactTok(n: number): string {
-	if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-	if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
-	return String(Math.round(n));
-}
-
 function buildDeterministicCopy(scored: ScoredCandidate): {
 	title: string;
 	summary: string;
@@ -491,9 +480,9 @@ function buildDeterministicCopy(scored: ScoredCandidate): {
 
 	const tokenText =
 		c.billableTokens > 0
-			? `${formatCompactTok(c.billableTokens)} billable tokens`
+			? `${formatTokensCompact(c.billableTokens)} billable tokens`
 			: 'board-only receipt';
-	const costText = c.costUsd !== null ? ` ($${c.costUsd.toFixed(2)})` : '';
+	const costText = c.costUsd !== null ? ` (${formatCost(c.costUsd)})` : '';
 	const releasePart = c.releaseVersion ? ` via release ${c.releaseVersion}` : '';
 	const scopeTag = c.sliceId ? ` (${c.sliceId})` : c.milestoneId ? ` (${c.milestoneId})` : '';
 
@@ -566,9 +555,55 @@ function buildAllowedNumericSet(receipt: CrewContributionReceipt, cisScore: numb
 	return allowed;
 }
 
+function matchesExpectedNumeric(
+	observed: number,
+	expected: number | null | undefined,
+	tolerance = 0.05
+): boolean {
+	if (typeof expected !== 'number' || !Number.isFinite(expected)) return false;
+	const candidates = [
+		expected,
+		Math.round(expected),
+		round2(expected),
+		Number(expected.toFixed(1)),
+	];
+	return candidates.some((c) => Math.abs(c - observed) <= tolerance);
+}
+
+function matchesExpectedTokenCount(
+	observed: number,
+	unitSuffix: string | undefined,
+	candidates: ReadonlyArray<number>
+): boolean {
+	const suffix = (unitSuffix ?? '').toLowerCase();
+	for (const rawTok of candidates) {
+		if (!Number.isFinite(rawTok) || rawTok < 0) continue;
+		if (!suffix) {
+			if (Math.abs(rawTok - observed) <= 0.05) return true;
+			continue;
+		}
+		const divisor = suffix === 'k' ? 1_000 : suffix === 'm' ? 1_000_000 : 1_000_000_000;
+		const scaled = rawTok / divisor;
+		if (
+			Math.abs(scaled - observed) <= 0.05 ||
+			Math.abs(Math.round(scaled) - observed) <= 0.05 ||
+			Math.abs(Number(scaled.toFixed(1)) - observed) <= 0.05
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function parseFormattedNumberToken(raw: string): number {
+	return Number(raw.replace(/,/g, ''));
+}
+
 /**
- * Verify every numeric literal in AI prose matches a number grounded in the Stage 1 receipt.
- * Returns `false` if ANY number drifted or was hallucinated.
+ * Verify every numeric literal in AI prose matches a number grounded in the Stage 1 receipt,
+ * AND validate each metric-tagged claim (VV, `$`/USD cost, CIS, tokens, retries, turns/tasks,
+ * domain signals, post numbers) against its OWN receipt metric so swapped numbers like
+ * `1.25 VV` and `$14.5` when the receipt has `14.5 VV` and `$1.25` are rejected.
  */
 export function verifyStage2NumericFidelity(
 	aiTexts: readonly string[],
@@ -577,10 +612,161 @@ export function verifyStage2NumericFidelity(
 ): boolean {
 	const allowed = buildAllowedNumericSet(receipt, cisScore);
 	const allowedList = Array.from(allowed);
+	const numPat = '(\\d+(?:,\\d{3})*(?:\\.\\d+)?)';
+
+	const vvSuffixRe = new RegExp(`(?:[+-]\\s*)?${numPat}\\s*(?:vvu|vv)\\b`, 'gi');
+	const vvPrefixRe = new RegExp(`\\b(?:vvu|vv)\\s*[:=]?\\s*(?:[+-]\\s*)?${numPat}\\b`, 'gi');
+	const dollarRe = new RegExp(`\\$\\s*${numPat}(?:\\s*(?:usd|dollars?))?\\b`, 'gi');
+	const usdSuffixRe = new RegExp(`\\b${numPat}\\s*(?:usd|dollars?)\\b`, 'gi');
+	const costPrefixRe = new RegExp(`\\b(?:usd|cost)\\s*[:=]?\\s*\\$?\\s*${numPat}\\b`, 'gi');
+	const cisPrefixRe = new RegExp(`\\bcis(?:\\s+score)?(?:\\s+of)?\\s*[:=]?\\s*${numPat}\\b`, 'gi');
+	const cisSuffixRe = new RegExp(`\\b${numPat}\\s*cis\\b`, 'gi');
+	const tokenRe = new RegExp(
+		`\\b${numPat}\\s*([kKmMbB])?\\s*(billable|input|output|cache\\s+read|cache\\s+write|cached?)?\\s*(?:tokens?|toks?)\\b`,
+		'gi'
+	);
+	const retrySuffixRe = new RegExp(`\\b${numPat}\\s*retr(?:y|ies)\\b`, 'gi');
+	const retryPrefixRe = new RegExp(`\\bretr(?:y|ies)\\s*[:=]?\\s*${numPat}\\b`, 'gi');
+	const turnRe = new RegExp(`\\b${numPat}\\s*turns?\\b|\\bturn\\s*#?\\s*${numPat}\\b`, 'gi');
+	const taskRe = new RegExp(`\\b${numPat}\\s*(?:tasks?|runs?)\\b`, 'gi');
+	const postRe = new RegExp(`\\bpost\\s*#?\\s*${numPat}\\b`, 'gi');
+	const vectorsRe = new RegExp(`\\b${numPat}\\s*(?:attack\\s+)?vectors?\\b`, 'gi');
+	const slicesRe = new RegExp(`\\b${numPat}\\s*slices?\\b`, 'gi');
+	const invariantsRe = new RegExp(`\\b${numPat}\\s*invariants?\\b`, 'gi');
+	const rootCausesRe = new RegExp(`\\b${numPat}\\s*root\\s+causes?\\b`, 'gi');
+	const frictionRe = new RegExp(`\\b${numPat}\\s*(?:ux\\s+)?friction\\b`, 'gi');
+	const proofsRe = new RegExp(`\\b${numPat}\\s*(?:live\\s+glass\\s+)?proofs?\\b`, 'gi');
+	const bareNumberRe = /\b\d+(?:,\d{3})*(?:\.\d+)?\b/g;
+
+	const checkMoneyMatch = (
+		text: string,
+		rawVal: string,
+		matchIdx: number,
+		matchLen: number
+	): boolean => {
+		const val = parseFormattedNumberToken(rawVal);
+		if (!Number.isFinite(val)) return false;
+		const contextWindow = text
+			.slice(Math.max(0, matchIdx - 24), Math.min(text.length, matchIdx + matchLen + 24))
+			.toLowerCase();
+		if (/\bbloat\b/.test(contextWindow)) {
+			return matchesExpectedNumeric(val, receipt.domainSignals.bloatCutUsd);
+		}
+		if (
+			/\b(?:cut|saved?|savings?)\b/.test(contextWindow) &&
+			typeof receipt.domainSignals.bloatCutUsd === 'number' &&
+			receipt.domainSignals.bloatCutUsd > 0 &&
+			matchesExpectedNumeric(val, receipt.domainSignals.bloatCutUsd)
+		) {
+			return true;
+		}
+		return matchesExpectedNumeric(val, receipt.costUsd);
+	};
 
 	for (const text of aiTexts) {
-		for (const match of text.matchAll(/\b\d+(?:\.\d+)?\b/g)) {
-			const val = Number(match[0]);
+		// 1. VV claims must match receipt.vvAwarded
+		for (const re of [vvSuffixRe, vvPrefixRe]) {
+			re.lastIndex = 0;
+			for (const m of text.matchAll(re)) {
+				const val = parseFormattedNumberToken(m[1]);
+				if (!matchesExpectedNumeric(val, receipt.vvAwarded)) return false;
+			}
+		}
+
+		// 2. Cost / currency claims must match receipt.costUsd (or bloatCutUsd when explicitly bloat/savings)
+		for (const re of [dollarRe, usdSuffixRe, costPrefixRe]) {
+			re.lastIndex = 0;
+			for (const m of text.matchAll(re)) {
+				if (!checkMoneyMatch(text, m[1], m.index ?? 0, m[0].length)) return false;
+			}
+		}
+
+		// 3. CIS score claims must match cisScore
+		for (const re of [cisPrefixRe, cisSuffixRe]) {
+			re.lastIndex = 0;
+			for (const m of text.matchAll(re)) {
+				const val = parseFormattedNumberToken(m[1]);
+				if (!matchesExpectedNumeric(val, cisScore)) return false;
+			}
+		}
+
+		// 4. Token claims must match their corresponding token bucket
+		tokenRe.lastIndex = 0;
+		for (const m of text.matchAll(tokenRe)) {
+			const val = parseFormattedNumberToken(m[1]);
+			const unit = m[2];
+			const qualifier = (m[3] ?? '').trim().toLowerCase();
+			let bucketCandidates: number[];
+			if (qualifier === 'billable') {
+				bucketCandidates = [receipt.tokensUsed.billable];
+			} else if (qualifier === 'input') {
+				bucketCandidates = [receipt.tokensUsed.input];
+			} else if (qualifier === 'output') {
+				bucketCandidates = [receipt.tokensUsed.output];
+			} else if (qualifier === 'cache read') {
+				bucketCandidates = [receipt.tokensUsed.cacheRead];
+			} else if (qualifier === 'cache write') {
+				bucketCandidates = [receipt.tokensUsed.cacheWrite];
+			} else if (qualifier.startsWith('cache')) {
+				bucketCandidates = [receipt.tokensUsed.cacheRead, receipt.tokensUsed.cacheWrite];
+			} else {
+				bucketCandidates = [
+					receipt.tokensUsed.billable,
+					receipt.tokensUsed.input,
+					receipt.tokensUsed.output,
+					receipt.tokensUsed.cacheRead,
+					receipt.tokensUsed.cacheWrite,
+				];
+			}
+			if (!matchesExpectedTokenCount(val, unit, bucketCandidates)) return false;
+		}
+
+		// 5. Retry claims must match receipt.retryCount
+		for (const re of [retrySuffixRe, retryPrefixRe]) {
+			re.lastIndex = 0;
+			for (const m of text.matchAll(re)) {
+				const val = parseFormattedNumberToken(m[1]);
+				if (!matchesExpectedNumeric(val, receipt.retryCount)) return false;
+			}
+		}
+
+		// 6. Turns / tasks claims: receipt has no turn count and represents a single receipt (1 task/run)
+		turnRe.lastIndex = 0;
+		if (turnRe.test(text)) {
+			return false;
+		}
+		taskRe.lastIndex = 0;
+		for (const m of text.matchAll(taskRe)) {
+			const val = parseFormattedNumberToken(m[1]);
+			if (Math.abs(val - 1) > 0.001) return false;
+		}
+
+		// 7. Post number & domain signal claims must match their own fields
+		postRe.lastIndex = 0;
+		for (const m of text.matchAll(postRe)) {
+			const val = parseFormattedNumberToken(m[1]);
+			if (!matchesExpectedNumeric(val, receipt.postNumber)) return false;
+		}
+		const signalChecks: Array<[RegExp, number | undefined]> = [
+			[vectorsRe, receipt.domainSignals.vectorsBlocked],
+			[slicesRe, receipt.domainSignals.slicesVerified],
+			[invariantsRe, receipt.domainSignals.invariantsLocked],
+			[rootCausesRe, receipt.domainSignals.rootCausesResolved],
+			[frictionRe, receipt.domainSignals.frictionRemoved],
+			[proofsRe, receipt.domainSignals.liveGlassProofs],
+		];
+		for (const [re, expected] of signalChecks) {
+			re.lastIndex = 0;
+			for (const m of text.matchAll(re)) {
+				const val = parseFormattedNumberToken(m[1]);
+				if (!matchesExpectedNumeric(val, expected)) return false;
+			}
+		}
+
+		// 8. Global bare-number fidelity check (zero ungrounded numbers anywhere)
+		bareNumberRe.lastIndex = 0;
+		for (const match of text.matchAll(bareNumberRe)) {
+			const val = parseFormattedNumberToken(match[0]);
 			if (!Number.isFinite(val)) return false;
 			const matched = allowedList.some((a) => Math.abs(a - val) <= 0.05);
 			if (!matched) {
@@ -881,7 +1067,7 @@ export class CrewSpotlightEngine {
 		if (canUseCachedAi && cachedRow.aiNarrativeJson) {
 			try {
 				const rawParsed: unknown = JSON.parse(cachedRow.aiNarrativeJson);
-				if (rawParsed && typeof rawParsed === 'object' && !Array.isArray(rawParsed)) {
+				if (isRecord(rawParsed)) {
 					const parsed = rawParsed as {
 						title?: unknown;
 						summary?: unknown;
@@ -1060,10 +1246,10 @@ export class CrewSpotlightEngine {
 		try {
 			const jsonMatch = aiOut.text.match(/\{[\s\S]*\}/);
 			const rawParsed: unknown = JSON.parse(jsonMatch ? jsonMatch[0] : aiOut.text);
-			if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
+			if (!isRecord(rawParsed)) {
 				return { highlight: base, stale: isSelectionStale() };
 			}
-			parsed = rawParsed as Record<string, unknown>;
+			parsed = rawParsed;
 		} catch {
 			return { highlight: base, stale: isSelectionStale() };
 		}

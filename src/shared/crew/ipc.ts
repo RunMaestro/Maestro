@@ -90,6 +90,7 @@ export const CREW_IPC_CHANNELS = {
 	chaosDrill: 'crew:chaos-drill',
 	refresh: 'crew:refresh',
 	setVisibility: 'crew:set-visibility',
+	resolveWorkspaceHash: 'crew:resolve-workspace-hash',
 	setupStatus: 'crew:setup-status',
 	setupPreview: 'crew:setup-preview',
 	setupInstall: 'crew:setup-install',
@@ -255,6 +256,15 @@ export interface CrewSetVisibilityRequest {
 
 export interface CrewSetVisibilityResult {
 	paused: boolean;
+}
+
+export interface CrewResolveWorkspaceHashRequest {
+	workspacePath: string;
+	isRemote?: boolean;
+}
+
+export interface CrewResolveWorkspaceHashResult {
+	workspaceHash: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -495,6 +505,7 @@ export const CREW_WS_ACTIONS = [
 	'flashmobConfigSet',
 	'chaosDrill',
 	'refresh',
+	'resolveWorkspaceHash',
 	'setupStatus',
 	'setupPreview',
 	'setupInstall',

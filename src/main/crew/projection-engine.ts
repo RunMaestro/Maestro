@@ -47,6 +47,7 @@ import type {
 	CrewProgressSegment,
 	CrewSequenceStep,
 } from '../../shared/crew/types';
+import { escapeXml } from './crew-math-utils';
 import {
 	CREW_REDACTION_VERIFIED_STAMP,
 	getSanitizedProjectCodename,
@@ -203,26 +204,44 @@ function computeOverallProgressPct(segments: readonly CrewProgressSegment[]): nu
 	if (segments.length === 0) return 0;
 	let weightSum = 0;
 	let weightedProgress = 0;
+	let allCompleted = true;
 	for (const seg of segments) {
 		const w = Math.max(1, seg.weight);
+		const pct = Math.max(0, Math.min(100, seg.completionPct));
 		weightSum += w;
-		weightedProgress += w * Math.max(0, Math.min(100, seg.completionPct));
+		weightedProgress += w * pct;
+		if (seg.status !== 'verified' || pct < 100) {
+			allCompleted = false;
+		}
 	}
-	return weightSum > 0 ? Math.round(weightedProgress / weightSum) : 0;
-}
-
-function escapeXml(raw: string): string {
-	return raw
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&#39;');
+	if (weightSum <= 0) return 0;
+	const rounded = Math.round(weightedProgress / weightSum);
+	// Never round unfinished progress up to 100%; reserve 100 strictly for full completion.
+	return allCompleted ? rounded : Math.min(99, rounded);
 }
 
 function safeMermaidId(raw: string): string {
 	const cleaned = raw.replace(/[^A-Za-z0-9_]/g, '_').replace(/^_+/, '');
 	return cleaned ? `n_${cleaned}` : 'n_node';
+}
+
+function createMermaidAliasAllocator(): (rawId: string) => string {
+	const aliasById = new Map<string, string>();
+	const usedAliases = new Set<string>();
+	return (rawId: string): string => {
+		const existing = aliasById.get(rawId);
+		if (existing) return existing;
+		const base = safeMermaidId(rawId);
+		let candidate = base;
+		let suffix = 2;
+		while (usedAliases.has(candidate)) {
+			candidate = `${base}_${suffix}`;
+			suffix += 1;
+		}
+		usedAliases.add(candidate);
+		aliasById.set(rawId, candidate);
+		return candidate;
+	};
 }
 
 function safeMermaidLabel(raw: string, maxChars = 64): string {
@@ -793,12 +812,21 @@ export function projectCrewTaskGraph(
 				}
 			}
 		} else if (step.kind === 'pushback') {
+			const blockedNode = toNode && toNode.kind !== 'coordinator' ? toNode : fromNode;
 			if (toNode) {
 				toNode.status = 'blocked';
 				toNode.progressPct = STATUS_PROGRESS_PCT.blocked;
 			} else if (fromNode) {
 				fromNode.status = 'blocked';
 				fromNode.progressPct = STATUS_PROGRESS_PCT.blocked;
+			}
+			// Record the timestamped blocking decision so an older telemetry pass at live head
+			// cannot overwrite this board pushback back to `verified` (while preserving usage totals).
+			if (step.postNumber !== null && blockedNode && blockedNode.kind !== 'coordinator') {
+				latestBoardVerdictByNode.set(blockedNode.id, {
+					status: 'blocked',
+					timestampMs: step.timestampMs,
+				});
 			}
 		} else if (fromNode && fromNode.kind !== 'coordinator') {
 			if (
@@ -829,6 +857,12 @@ export function projectCrewTaskGraph(
 			} else if (step.verdict === 'blocked') {
 				fromNode.status = 'blocked';
 				fromNode.progressPct = STATUS_PROGRESS_PCT.blocked;
+				if (step.postNumber !== null) {
+					latestBoardVerdictByNode.set(fromNode.id, {
+						status: 'blocked',
+						timestampMs: step.timestampMs,
+					});
+				}
 			} else if (step.verdict === 'reject') {
 				fromNode.status = 'changes_requested';
 				fromNode.progressPct = STATUS_PROGRESS_PCT.changes_requested;
@@ -1107,23 +1141,27 @@ export function exportCrewGraphToMermaid(
 		lines.push(`%% Maestro Crew Diagram | ${safeMermaidLabel(projectLabel, 64)}`);
 	}
 
+	const getAlias = createMermaidAliasAllocator();
+
 	if (view === 'sequence') {
 		lines.push('sequenceDiagram');
 		const declared = new Set<string>();
 		for (const node of model.nodes) {
-			const id = safeMermaidId(node.id);
+			const id = getAlias(node.id);
 			if (!declared.has(id)) {
 				declared.add(id);
 				lines.push(`    participant ${id} as ${safeMermaidLabel(node.displayName, 40)}`);
 			}
 		}
-		if (model.sequenceSteps.some((s) => s.toNodeId === 'all') && !declared.has('n_all')) {
-			declared.add('n_all');
-			lines.push('    participant n_all as Board');
+		const hasBroadcastAll = model.sequenceSteps.some((s) => s.toNodeId === 'all');
+		const allAlias = hasBroadcastAll ? getAlias('all') : null;
+		if (allAlias && !declared.has(allAlias)) {
+			declared.add(allAlias);
+			lines.push(`    participant ${allAlias} as Board`);
 		}
 		for (const step of model.sequenceSteps) {
-			const from = safeMermaidId(step.fromNodeId);
-			const to = step.toNodeId === 'all' ? 'n_all' : safeMermaidId(step.toNodeId);
+			const from = getAlias(step.fromNodeId);
+			const to = step.toNodeId === 'all' && allAlias ? allAlias : getAlias(step.toNodeId);
 			if (!declared.has(from)) {
 				declared.add(from);
 				lines.push(`    participant ${from} as ${safeMermaidLabel(step.fromNodeId, 40)}`);
@@ -1143,19 +1181,19 @@ export function exportCrewGraphToMermaid(
 	// Activity / Swimlane DAG (`flowchart LR`)
 	lines.push('flowchart LR');
 	for (const node of model.nodes) {
-		const id = safeMermaidId(node.id);
+		const id = getAlias(node.id);
 		const bottleneck = node.reviewRounds >= 2 ? ` [rounds=${node.reviewRounds}]` : '';
 		const label = safeMermaidLabel(`${node.displayName} (${node.status})${bottleneck}`, 64);
 		lines.push(`    ${id}["${label}"]`);
 	}
 	for (const cluster of model.overflowClusters) {
-		const cid = safeMermaidId(cluster.clusterId);
+		const cid = getAlias(cluster.clusterId);
 		const label = safeMermaidLabel(cluster.label, 48);
 		lines.push(`    ${cid}["${label}"]`);
 	}
 	for (const edge of model.edges) {
-		const from = safeMermaidId(edge.fromNodeId);
-		const to = safeMermaidId(edge.toNodeId);
+		const from = getAlias(edge.fromNodeId);
+		const to = getAlias(edge.toNodeId);
 		const label = safeMermaidLabel(edge.label || edge.kind, 32);
 		const connector = edge.kind === 'review_reject' || edge.kind === 'pushback' ? '-.->' : '-->';
 		lines.push(`    ${from} ${connector}|"${label}"| ${to}`);

@@ -50,6 +50,8 @@ import {
 } from '../../stores/crewStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { safeClipboardWrite } from '../../utils/clipboard';
+import { useCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
+import { useCopiedFeedback } from '../../hooks/ui/useCopiedFeedback';
 import { AA_CONTRAST, readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { formatCost, formatCount } from '../../../shared/formatters';
 import { formatDurationHuman } from '../../../shared/duration';
@@ -388,11 +390,14 @@ export function CrewModelEfficacyView({
 	const storeDrawer = useCrewStore((s) => s.modelEfficacyDrawer);
 	const modelProfileSaving = useCrewStore((s) => s.modelProfileSaving);
 	const workspaceScope = useCrewStore((s) => s.workspaceScope);
-	const workspaceHash = useCrewStore((s) => s.workspaceHash);
+	const storeWorkspaceHash = useCrewStore((s) => s.workspaceHash);
 	const selectedPeerId = useCrewStore((s) => s.selectedPeerId);
 	const federationPeers = useCrewStore((s) => s.federationPeers);
 	const selectFederationPeer = useCrewStore((s) => s.selectFederationPeer);
 	const isViewingHostedPeer = Boolean(selectedPeerId);
+	const { hash: resolvedActiveWorkspaceHash, normalizedPath: activeWorkspacePath } =
+		useCrewWorkspaceHash({ enabled: !isViewingHostedPeer, syncToStore: true });
+	const workspaceHash = activeWorkspacePath ? resolvedActiveWorkspaceHash : storeWorkspaceHash;
 
 	const setLens = useCrewStore((s) => s.setModelEfficacyLens);
 	const setHorizon = useCrewStore((s) => s.setModelEfficacyHorizon);
@@ -407,7 +412,9 @@ export function CrewModelEfficacyView({
 	const [quickPickExpanded, setQuickPickExpanded] = useState(false);
 	const [goal, setGoal] = useState<CrewModelEfficacyGoal>('quality');
 	const [lastApplied, setLastApplied] = useState<AppliedPatchUndoState | null>(null);
-	const [copiedRecId, setCopiedRecId] = useState<string | null>(null);
+	const [copiedTargetId, setCopiedTargetId] = useState<string | null>(null);
+	const { copied: patchCopied, runCopy: runPatchCopy } = useCopiedFeedback();
+	const copiedRecId = patchCopied ? copiedTargetId : null;
 
 	// Clear stale report, evidence drawer, and undo state immediately when selected workspace/scope changes
 	const workspaceIdentity = `${selectedPeerId ?? 'local'}::${workspaceScope}::${
@@ -469,7 +476,7 @@ export function CrewModelEfficacyView({
 				staleReport: previousReport,
 			});
 			setLastApplied(null);
-			setCopiedRecId(null);
+			setCopiedTargetId(null);
 			setDrawer(null);
 			if (previousReport && useCrewStore.getState().modelEfficacy === previousReport) {
 				useCrewStore.setState({ modelEfficacy: null, modelEfficacyDrawer: null });
@@ -609,24 +616,27 @@ export function CrewModelEfficacyView({
 		}
 	}, [drawer, setDrawer]);
 
-	const handleCopyPatch = useCallback(async (rec: CrewModelTuningRecommendation) => {
-		const payload = JSON.stringify({ [rec.modelId]: rec.patch }, null, 2);
-		const copied = await safeClipboardWrite(payload);
-		if (copied) {
-			setCopiedRecId(rec.id);
-			notifyToast({
-				type: 'success',
-				title: 'Profile Patch Copied',
-				message: `Copied model-profiles.json patch for ${rec.modelId} to clipboard.`,
-			});
-		} else {
-			notifyToast({
-				type: 'warning',
-				title: 'Clipboard Unavailable',
-				message: `Could not write patch for ${rec.modelId} to clipboard.`,
-			});
-		}
-	}, []);
+	const handleCopyPatch = useCallback(
+		async (rec: CrewModelTuningRecommendation) => {
+			const payload = JSON.stringify({ [rec.modelId]: rec.patch }, null, 2);
+			const copied = await runPatchCopy(() => safeClipboardWrite(payload));
+			if (copied) {
+				setCopiedTargetId(rec.id);
+				notifyToast({
+					type: 'success',
+					title: 'Profile Patch Copied',
+					message: `Copied model-profiles.json patch for ${rec.modelId} to clipboard.`,
+				});
+			} else {
+				notifyToast({
+					type: 'warning',
+					title: 'Clipboard Unavailable',
+					message: `Could not write patch for ${rec.modelId} to clipboard.`,
+				});
+			}
+		},
+		[runPatchCopy]
+	);
 
 	const handleApplyPatch = useCallback(
 		async (rec: CrewModelTuningRecommendation) => {

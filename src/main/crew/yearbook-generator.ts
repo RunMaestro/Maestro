@@ -38,6 +38,7 @@ import {
 	YEARBOOK_REDACTION_WATERMARK,
 	YEARBOOK_WATERCOOLER_BADGE,
 } from '../../shared/crew/constants';
+import { stripMarkdownImagesAndDangerousLinksLinear } from '../../shared/crew/textSanitize';
 import type {
 	CrewAnalyticsScopeMeta,
 	CrewExecutiveReview,
@@ -53,18 +54,26 @@ import type {
 	CrewYearbookFormat,
 	CrewYearbookHorizon,
 } from '../../shared/crew/types';
+import { formatCost } from '../../shared/formatters';
+import { toLocalYmd } from '../../shared/localDay';
 import { percentilesFromSorted } from '../../shared/percentiles';
 import {
 	computeChemistryMatrix,
 	computeEfficiencyQuadrant,
 	isCompartmentAllowed,
-	isPoisonedMetric,
 	isPoisonedTimestamp,
 	normalizeModelFamily,
 	resolveAnalyticsWindow,
 	type AnalyticsWorkspaceInput,
 } from './analytics-engine';
 import type { CrewBanterHistoryRow, CrewLocalPersonaRunRow } from './crew-cache-db';
+import {
+	escapeXml,
+	filterLedgerForScope as filterSharedLedgerForScope,
+	round2,
+	round4,
+	wilson95Pct,
+} from './crew-math-utils';
 import { normalizePersonaToken } from './diff-attribution';
 import { getSanitizedProjectCodename, redactCrewPayload, redactCrewText } from './dlp-redactor';
 import type {
@@ -72,8 +81,9 @@ import type {
 	CrewLedgerPersonaStatRow,
 	CrewLedgerRunRow,
 	CrewLedgerSnapshot,
-	CrewLedgerTeamRow,
 } from './ingestors/crew-ledger-reader';
+
+export { escapeXml };
 import type { TierCStatsSnapshot } from './ingestors/maestro-session-tap';
 import { sanitizeUntrustedText } from './path-safety';
 import {
@@ -128,19 +138,9 @@ export interface GenerateYearbookCardInput extends GenerateYearbookBaseInput {
 // ---------------------------------------------------------------------------
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const WILSON_Z_95 = 1.959963984540054;
 const PERSONA_DISPLAY_MAP = new Map(
 	CREW_BUILTIN_PERSONA_CATALOG.map((p) => [p.id, { displayName: p.displayName, squad: p.squad }])
 );
-const MARKDOWN_IMAGE_RE = /!\[[^\]]*\]\([^)]*\)|!\[[^\]]*\]\[[^\]]*\]|<img\b[^>]*>/gi;
-
-function round2(n: number): number {
-	return Math.round(n * 100) / 100;
-}
-
-function round4(n: number): number {
-	return Math.round(n * 10_000) / 10_000;
-}
 
 function personaDisplayName(personaId: string): string {
 	return PERSONA_DISPLAY_MAP.get(personaId)?.displayName ?? personaId;
@@ -150,31 +150,12 @@ function personaSquad(personaId: string): string {
 	return PERSONA_DISPLAY_MAP.get(personaId)?.squad ?? 'specialist';
 }
 
-function wilson95Pct(successes: number, total: number): [number, number] | null {
-	if (total <= 0) return null;
-	const p = successes / total;
-	const z2 = WILSON_Z_95 * WILSON_Z_95;
-	const denom = 1 + z2 / total;
-	const center = (p + z2 / (2 * total)) / denom;
-	const margin = (WILSON_Z_95 * Math.sqrt((p * (1 - p) + z2 / (4 * total)) / total)) / denom;
-	return [
-		round2(Math.max(0, Math.min(100, (center - margin) * 100))),
-		round2(Math.max(0, Math.min(100, (center + margin) * 100))),
-	];
-}
-
-export function escapeXml(text: string): string {
-	return text
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&#39;');
-}
-
 function cleanPlainLine(raw: string, maxChars = 200): string {
-	const noImg = raw.replace(MARKDOWN_IMAGE_RE, '[image removed]');
-	const clean = sanitizeUntrustedText(noImg, { preserveNewlines: false, maxChars });
+	const noMdImg = stripMarkdownImagesAndDangerousLinksLinear(raw, { mode: 'display' }).text.replace(
+		/<img\b[^>]*>/gi,
+		'[image removed]'
+	);
+	const clean = sanitizeUntrustedText(noMdImg, { preserveNewlines: false, maxChars });
 	return redactCrewText(clean, { preserveNewlines: false }).text.trim();
 }
 
@@ -192,9 +173,9 @@ function formatHorizonLabel(
 			return `Q${q} ${year}`;
 		}
 		if (horizon === '1m') {
-			return `${year}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+			return toLocalYmd(dt).slice(0, 7);
 		}
-		return `Week of ${year}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+		return `Week of ${toLocalYmd(dt)}`;
 	}
 	switch (horizon) {
 		case '1w':
@@ -279,124 +260,26 @@ function filterLedgerForScope(
 	windowEndMs: number,
 	nowMs: number
 ): ScopedLedgerContext {
-	const effortsById = new Map<string, CrewLedgerEffortRow>();
-	const runsById = new Map<string, CrewLedgerRunRow>();
-	const statsInWindow: CrewLedgerPersonaStatRow[] = [];
-	const allAllowedStats: CrewLedgerPersonaStatRow[] = [];
-	const withheldWorkspaceHashes = new Set<string>();
-	const enclavePermittedWorkspaceHashes = new Set<string>();
-	let regulatedWithheldCount = input.ledger?.regulatedEffortsWithheldCount ?? 0;
-	let poisonedRejectedCount = 0;
-	let enclavePostureLabel: string | null = null;
-
-	for (const h of input.ledger?.withheldRegulatedWorkspaceHashes ?? []) {
-		if (typeof h === 'string' && h.trim().length > 0) {
-			withheldWorkspaceHashes.add(h.trim());
-		}
-	}
-
-	if (!input.ledger || input.ledger.ledgerStatus !== 'connected') {
-		return {
-			effortsById,
-			runsById,
-			statsInWindow,
-			allAllowedStats,
-			regulatedWithheldCount,
-			poisonedRejectedCount,
-			enclavePostureLabel,
-			withheldWorkspaceHashes,
-			enclavePermittedWorkspaceHashes,
-		};
-	}
-
-	const teamsById = new Map<string, CrewLedgerTeamRow>();
-	for (const t of input.ledger.teams) {
-		teamsById.set(t.teamId, t);
-	}
-
-	for (const effort of input.ledger.efforts) {
-		const team = effort.teamId ? teamsById.get(effort.teamId) : undefined;
-		const effectiveEnclave = effort.enclaveId ?? team?.enclaveId ?? null;
-		const effectivePosture = team?.compliancePosture ?? null;
-		const effortWsHash = effort.workspaceHash?.trim() ?? '';
-		if (
-			!isCompartmentAllowed(
-				{ enclaveId: effectiveEnclave, compliancePosture: effectivePosture },
-				enclaveId
-			)
-		) {
-			regulatedWithheldCount += 1;
-			if (effortWsHash) {
-				withheldWorkspaceHashes.add(effortWsHash);
-			}
-			continue;
-		}
-		if (enclaveId !== null && effortWsHash) {
-			enclavePermittedWorkspaceHashes.add(effortWsHash);
-		}
-		// Fail closed when Current Workspace scope has no workspaceHash.
-		if (workspaceScope === 'current') {
-			if (!workspaceHash || effortWsHash !== workspaceHash) {
-				continue;
-			}
-		}
-		if (enclaveId && effectivePosture && !enclavePostureLabel) {
-			enclavePostureLabel = effectivePosture;
-		}
-		effortsById.set(effort.effortId, effort);
-	}
-
-	for (const run of input.ledger.runs) {
-		if (!effortsById.has(run.effortId)) continue;
-		if (isPoisonedTimestamp(run.startedAtMs, nowMs)) {
-			poisonedRejectedCount += 1;
-			continue;
-		}
-		runsById.set(run.runId, run);
-	}
-
-	const seenStatIds = new Set<number>();
-	const seenIdemKeys = new Set<string>();
-
-	for (const stat of input.ledger.personaRunStats) {
-		if (!effortsById.has(stat.effortId)) continue;
-		if (
-			isPoisonedTimestamp(stat.createdAtMs, nowMs) ||
-			isPoisonedMetric(stat.tokensInput) ||
-			isPoisonedMetric(stat.tokensOutput) ||
-			isPoisonedMetric(stat.tokensCacheRead) ||
-			isPoisonedMetric(stat.tokensCacheWrite) ||
-			(stat.costUsd !== null && isPoisonedMetric(stat.costUsd)) ||
-			(stat.cacheSavingsUsd !== null && isPoisonedMetric(stat.cacheSavingsUsd)) ||
-			isPoisonedMetric(stat.effectiveVerifiedValueVv) ||
-			isPoisonedMetric(stat.rawVerifiedValueVv) ||
-			isPoisonedMetric(stat.bloatCutUsd) ||
-			isPoisonedMetric(stat.vectorsBlocked)
-		) {
-			poisonedRejectedCount += 1;
-			continue;
-		}
-		if (seenStatIds.has(stat.statId)) continue;
-		if (stat.idempotencyKey && seenIdemKeys.has(stat.idempotencyKey)) continue;
-		seenStatIds.add(stat.statId);
-		if (stat.idempotencyKey) seenIdemKeys.add(stat.idempotencyKey);
-
-		allAllowedStats.push(stat);
-		if (stat.createdAtMs >= windowStartMs && stat.createdAtMs <= windowEndMs) {
-			statsInWindow.push(stat);
-		}
-	}
-
+	const res = filterSharedLedgerForScope(input.ledger, {
+		workspaceScope,
+		workspaceHash,
+		enclaveId,
+		windowStartMs,
+		windowEndMs,
+		nowMs,
+		deduplicateStats: true,
+		checkSlicesVerified: false,
+	});
 	return {
-		effortsById,
-		runsById,
-		statsInWindow,
-		allAllowedStats,
-		regulatedWithheldCount,
-		poisonedRejectedCount,
-		enclavePostureLabel,
-		withheldWorkspaceHashes,
-		enclavePermittedWorkspaceHashes,
+		effortsById: res.effortsById,
+		runsById: res.runsById,
+		statsInWindow: res.stats,
+		allAllowedStats: res.allAllowedStats,
+		regulatedWithheldCount: res.regulatedWithheldCount,
+		poisonedRejectedCount: res.poisonedRejectedCount,
+		enclavePostureLabel: res.enclavePostureLabel,
+		withheldWorkspaceHashes: res.withheldWorkspaceHashes,
+		enclavePermittedWorkspaceHashes: res.enclavePermittedWorkspaceHashes,
 	};
 }
 
@@ -1646,7 +1529,7 @@ function renderExecutiveReviewMarkdown(
 		`- **First-Pass Gate Rate:** ${review.headline.firstPassGateRatePct !== null ? `${review.headline.firstPassGateRatePct}%` : 'N/A'}`
 	);
 	lines.push(
-		`- **Total Cost:** ${review.headline.totalCostUsd !== null ? `$${review.headline.totalCostUsd.toFixed(2)}` : 'Unpriced'}`
+		`- **Total Cost:** ${review.headline.totalCostUsd !== null ? formatCost(review.headline.totalCostUsd) : 'Unpriced'}`
 	);
 	lines.push(
 		`- **Efficiency:** ${review.headline.vvPerDollar !== null ? `${review.headline.vvPerDollar} VV/$` : 'N/A'} | ${review.headline.yieldVvPer1mBillableTokens !== null ? `${review.headline.yieldVvPer1mBillableTokens} VV / 1M billable tok` : 'N/A'}`
@@ -1715,7 +1598,7 @@ function renderYearbookMarkdown(card: Omit<CrewYearbookCard, 'renderedContent'>)
 	lines.push('## Audited Summary');
 	lines.push('');
 	lines.push(
-		`- **Verified Efforts:** ${card.headline.verifiedEfforts} | **Audited VV:** ${card.headline.auditedVv} | **First-Pass:** ${card.headline.firstPassGateRatePct !== null ? `${card.headline.firstPassGateRatePct}%` : 'N/A'} | **Cost:** ${card.headline.totalCostUsd !== null ? `$${card.headline.totalCostUsd.toFixed(2)}` : 'Unpriced'}`
+		`- **Verified Efforts:** ${card.headline.verifiedEfforts} | **Audited VV:** ${card.headline.auditedVv} | **First-Pass:** ${card.headline.firstPassGateRatePct !== null ? `${card.headline.firstPassGateRatePct}%` : 'N/A'} | **Cost:** ${card.headline.totalCostUsd !== null ? formatCost(card.headline.totalCostUsd) : 'Unpriced'}`
 	);
 	lines.push('');
 
@@ -1760,7 +1643,7 @@ function renderYearbookMarkdown(card: Omit<CrewYearbookCard, 'renderedContent'>)
  * Render a fixed `1200 x 675` single-page XML-escaped declarative SVG Yearbook share card.
  * Strictly zero `<script>`, zero `<foreignObject>`, zero external `<image href>`, zero `on*` handlers.
  */
-export function renderYearbookSvg(card: Omit<CrewYearbookCard, 'renderedContent'>): string {
+function renderYearbookSvg(card: Omit<CrewYearbookCard, 'renderedContent'>): string {
 	const isLight = card.svgThemePolarity === 'light';
 	const bg = isLight ? '#f8fafc' : '#0f172a';
 	const surface = isLight ? '#ffffff' : '#1e293b';
@@ -1775,7 +1658,7 @@ export function renderYearbookSvg(card: Omit<CrewYearbookCard, 'renderedContent'
 
 	const title = escapeXml(`MAESTRO CREW YEARBOOK - ${card.windowLabel}`);
 	const subline = escapeXml(
-		`${card.headline.verifiedEfforts} Verified Efforts | ${card.headline.auditedVv} Audited VV | First-Pass ${card.headline.firstPassGateRatePct !== null ? `${card.headline.firstPassGateRatePct}%` : 'N/A'} | Cost ${card.headline.totalCostUsd !== null ? `$${card.headline.totalCostUsd.toFixed(2)}` : 'Unpriced'}`
+		`${card.headline.verifiedEfforts} Verified Efforts | ${card.headline.auditedVv} Audited VV | First-Pass ${card.headline.firstPassGateRatePct !== null ? `${card.headline.firstPassGateRatePct}%` : 'N/A'} | Cost ${card.headline.totalCostUsd !== null ? formatCost(card.headline.totalCostUsd) : 'Unpriced'}`
 	);
 
 	const awardBoxes: string[] = [];

@@ -761,6 +761,8 @@ export interface CrewSetupReadiness {
 	repoInstalled: boolean;
 	installedPersonaIds: string[];
 	expectedPersonaCount: number;
+	savedPreset?: CrewSetupPreset;
+	expectedPersonaIds?: string[];
 	harnesses: CrewHarnessSyncStatus[];
 	antigravityDriftDetected: boolean;
 	ledgerDbPresent: boolean;

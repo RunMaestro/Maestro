@@ -17,7 +17,6 @@
  *   partial writes.
  */
 
-import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
@@ -37,6 +36,12 @@ import type {
 	CrewFlashMobUserStyleConfig,
 } from '../../../shared/crew/types';
 import {
+	assertTargetRegularOrMissing,
+	stageTempFileNoFollow,
+	withFileLock,
+	writeFileAtomicNoFollow,
+} from '../lockfile';
+import {
 	PROTO_POLLUTION_KEYS,
 	assertPathContainedInRoot,
 	parseSafeJson,
@@ -54,9 +59,6 @@ const USER_STYLE_FILENAME = 'user-style.json';
 
 const CONFIG_LOCK_FILENAME = '.flashmob-config.lock';
 const CONFIG_RECLAIM_LOCK_FILENAME = '.flashmob-config.lock.reclaim';
-const CONFIG_LOCK_TIMEOUT_MS = 5_000;
-const CONFIG_STALE_LOCK_MS = 15_000;
-const CONFIG_DEAD_PID_MIN_AGE_MS = 250;
 
 const ALLOWED_PATCH_TOP_KEYS: ReadonlySet<string> = new Set(['turnCap', 'autoUpdate', 'userStyle']);
 
@@ -128,8 +130,6 @@ const USER_STYLE_PRESERVED_VOICE_KEYS: readonly string[] = [
 
 const MAX_SCOPE_PERSONA_LIST = 32;
 const MAX_LIST_ITEM_CHARS = 80;
-
-const lockSleepBuffer = new Int32Array(new SharedArrayBuffer(4));
 
 // ---------------------------------------------------------------------------
 // Default Builders & Env Helpers
@@ -1032,68 +1032,17 @@ function serializeBoundedConfigJson(value: unknown, filename: string): string {
 }
 
 function stageJsonTempNoFollow(realDir: string, filename: string, buf: Buffer): string {
-	if (buf.length > CREW_FLASHMOB_CONFIG_MAX_BYTES) {
-		throw new Error(
-			`Serialized ${filename} exceeds maximum allowed size (${CREW_FLASHMOB_CONFIG_MAX_BYTES} bytes)`
-		);
-	}
-
-	const tmpName = `.${filename}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-	const tmpPath = path.join(realDir, tmpName);
-	const tmpContained = assertPathContainedInRoot(tmpPath, realDir, { allowMissing: true });
-	if (!tmpContained.ok) {
-		throw new Error(`Unsafe temp path for ${filename}: ${tmpContained.detail}`);
-	}
-
-	let flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
-	if (typeof fs.constants.O_NOFOLLOW === 'number') {
-		flags |= fs.constants.O_NOFOLLOW;
-	}
-
-	let fd: number | null = null;
-	try {
-		fd = fs.openSync(tmpContained.realPath, flags, 0o600);
-		const fstat = fs.fstatSync(fd);
-		if (!fstat.isFile()) {
-			throw new Error(`Temp file descriptor for ${filename} is not a regular file`);
-		}
-		let written = 0;
-		while (written < buf.length) {
-			const n = fs.writeSync(fd, buf, written, buf.length - written);
-			if (n <= 0) break;
-			written += n;
-		}
-		fs.fsyncSync(fd);
-		fs.closeSync(fd);
-		fd = null;
-		return tmpContained.realPath;
-	} catch (err) {
-		if (fd !== null) {
-			try {
-				fs.closeSync(fd);
-			} catch {
-				// Ignore close error
-			}
-		}
-		try {
-			fs.unlinkSync(tmpContained.realPath);
-		} catch {
-			// Best-effort cleanup
-		}
-		throw err;
-	}
+	return stageTempFileNoFollow({
+		realDir,
+		filename,
+		data: buf,
+		maxBytes: CREW_FLASHMOB_CONFIG_MAX_BYTES,
+		prefixDot: true,
+	});
 }
 
 function assertTargetStillSafePriorToRename(targetPath: string, filename: string): void {
-	try {
-		const targetStat = fs.lstatSync(targetPath);
-		if (targetStat.isSymbolicLink() || !targetStat.isFile()) {
-			throw new Error(`Target ${filename} became unsafe prior to rename`);
-		}
-	} catch (err) {
-		const code = (err as NodeJS.ErrnoException | null)?.code;
-		if (code !== 'ENOENT') throw err;
-	}
+	assertTargetRegularOrMissing(targetPath, filename);
 }
 
 function writeBufferAtomicNoFollow(
@@ -1102,25 +1051,14 @@ function writeBufferAtomicNoFollow(
 	filename: string,
 	buf: Buffer
 ): void {
-	const tmpPath = stageJsonTempNoFollow(realDir, filename, buf);
-	try {
-		assertTargetStillSafePriorToRename(targetPath, filename);
-		fs.renameSync(tmpPath, targetPath);
-		if (process.platform !== 'win32') {
-			try {
-				fs.chmodSync(targetPath, 0o600);
-			} catch {
-				// Best-effort permission hardening
-			}
-		}
-	} catch (err) {
-		try {
-			fs.unlinkSync(tmpPath);
-		} catch {
-			// Best-effort cleanup
-		}
-		throw err;
-	}
+	writeFileAtomicNoFollow({
+		realDir,
+		targetPath,
+		filename,
+		data: buf,
+		maxBytes: CREW_FLASHMOB_CONFIG_MAX_BYTES,
+		prefixDot: true,
+	});
 }
 
 function readExistingBytesForRollback(targetPath: string, filename: string): Buffer | null {
@@ -1144,290 +1082,16 @@ function readExistingBytesForRollback(targetPath: string, filename: string): Buf
 	}
 }
 
-function sleepSyncBounded(ms: number): void {
-	const clamped = Math.max(1, Math.min(200, Math.floor(ms)));
-	try {
-		Atomics.wait(lockSleepBuffer, 0, 0, clamped);
-	} catch {
-		const deadline = Date.now() + clamped;
-		while (Date.now() < deadline) {
-			// Fallback spin only if Atomics.wait is unavailable
-		}
-	}
-}
-
-function isDefinitelyDeadPid(pid: unknown): boolean {
-	if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0 || pid === process.pid) {
-		return false;
-	}
-	try {
-		process.kill(pid, 0);
-		return false;
-	} catch (err) {
-		const code = (err as NodeJS.ErrnoException | null)?.code;
-		return code === 'ESRCH';
-	}
-}
-
-function readLockTokenSafe(lockPath: string): { pid?: number; token?: string } | null {
-	try {
-		const stat = fs.lstatSync(lockPath);
-		if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 4096) return null;
-		const raw = fs.readFileSync(lockPath, 'utf8');
-		const parsed = JSON.parse(raw) as unknown;
-		if (!isPlainObject(parsed)) return null;
-		return parsed as { pid?: number; token?: string };
-	} catch {
-		return null;
-	}
-}
-
-function isConfigLockMetadataStale(
-	meta: { pid?: number; token?: string } | null,
-	ageMs: number
-): boolean {
-	if (meta !== null && typeof meta.pid === 'number' && Number.isInteger(meta.pid) && meta.pid > 0) {
-		// Never reclaim a lock solely due to age while its recorded owner PID is still alive.
-		return isDefinitelyDeadPid(meta.pid);
-	}
-	// Corrupt or unparseable lock metadata is only eligible for reclamation after stale grace.
-	return ageMs >= CONFIG_STALE_LOCK_MS;
-}
-
-function tryReclaimStaleConfigLock(params: {
-	lockPath: string;
-	reclaimLockPath: string;
-	flags: number;
-	observedIno: number;
-	observedMtimeMs: number;
-	observedToken: string | undefined;
-}): boolean {
-	const reclaimToken = crypto.randomBytes(12).toString('hex');
-	let reclaimFd: number | null = null;
-	try {
-		reclaimFd = fs.openSync(params.reclaimLockPath, params.flags, 0o600);
-		const fstat = fs.fstatSync(reclaimFd);
-		if (!fstat.isFile()) {
-			throw new Error('Unsafe non-regular FlashMob config reclaim lock descriptor');
-		}
-		const payload = JSON.stringify({
-			pid: process.pid,
-			token: reclaimToken,
-			acquiredAtMs: Date.now(),
-		});
-		fs.writeSync(reclaimFd, payload, 0, 'utf8');
-		fs.closeSync(reclaimFd);
-		reclaimFd = null;
-	} catch (err) {
-		if (reclaimFd !== null) {
-			try {
-				fs.closeSync(reclaimFd);
-			} catch {
-				// Ignore close error
-			}
-			try {
-				fs.unlinkSync(params.reclaimLockPath);
-			} catch {
-				// Best-effort cleanup of lock created by this attempt
-			}
-		}
-		const code = (err as NodeJS.ErrnoException | null)?.code;
-		if (code !== 'EEXIST') {
-			throw err;
-		}
-		try {
-			const reclaimStat = fs.lstatSync(params.reclaimLockPath);
-			if (reclaimStat.isSymbolicLink() || !reclaimStat.isFile()) {
-				throw new Error('Unsafe non-regular FlashMob config reclaim lock file');
-			}
-			const reclaimAgeMs = Date.now() - reclaimStat.mtimeMs;
-			const reclaimMeta =
-				reclaimAgeMs >= CONFIG_DEAD_PID_MIN_AGE_MS
-					? readLockTokenSafe(params.reclaimLockPath)
-					: null;
-			const reclaimIsStale =
-				reclaimAgeMs >= CONFIG_DEAD_PID_MIN_AGE_MS &&
-				isConfigLockMetadataStale(reclaimMeta, reclaimAgeMs);
-			if (reclaimIsStale) {
-				try {
-					fs.unlinkSync(params.reclaimLockPath);
-				} catch (unlinkErr) {
-					const unlinkCode = (unlinkErr as NodeJS.ErrnoException | null)?.code;
-					if (unlinkCode !== 'ENOENT') {
-						throw unlinkErr;
-					}
-				}
-			}
-		} catch (statErr) {
-			const statCode = (statErr as NodeJS.ErrnoException | null)?.code;
-			if (statCode !== 'ENOENT') {
-				throw statErr;
-			}
-		}
-		return false;
-	}
-
-	try {
-		let currentStat: fs.Stats;
-		try {
-			currentStat = fs.lstatSync(params.lockPath);
-		} catch (statErr) {
-			const statCode = (statErr as NodeJS.ErrnoException | null)?.code;
-			if (statCode === 'ENOENT') {
-				return false;
-			}
-			throw statErr;
-		}
-		if (currentStat.isSymbolicLink() || !currentStat.isFile()) {
-			throw new Error('Unsafe non-regular FlashMob config lock file');
-		}
-		const currentMeta = readLockTokenSafe(params.lockPath);
-		const currentAgeMs = Date.now() - currentStat.mtimeMs;
-		const stillStale = isConfigLockMetadataStale(currentMeta, currentAgeMs);
-		const sameIno =
-			params.observedIno !== 0 && currentStat.ino !== 0
-				? currentStat.ino === params.observedIno
-				: true;
-		const sameMtime = currentStat.mtimeMs === params.observedMtimeMs;
-		const sameToken = currentMeta?.token === params.observedToken;
-		if (!stillStale || !sameIno || !sameMtime || !sameToken) {
-			return false;
-		}
-		try {
-			fs.unlinkSync(params.lockPath);
-			return true;
-		} catch (unlinkErr) {
-			const unlinkCode = (unlinkErr as NodeJS.ErrnoException | null)?.code;
-			if (unlinkCode === 'ENOENT') {
-				return false;
-			}
-			throw unlinkErr;
-		}
-	} finally {
-		try {
-			const meta = readLockTokenSafe(params.reclaimLockPath);
-			if (meta && meta.token === reclaimToken) {
-				fs.unlinkSync(params.reclaimLockPath);
-			}
-		} catch {
-			// Best-effort reclaim lock cleanup
-		}
-	}
-}
-
 function withFlashMobConfigLock<T>(realDir: string, fn: () => T): T {
-	const lockCandidate = path.join(realDir, CONFIG_LOCK_FILENAME);
-	const lockContained = assertPathContainedInRoot(lockCandidate, realDir, { allowMissing: true });
-	if (!lockContained.ok) {
-		throw new Error(`Unsafe FlashMob config lock path: ${lockContained.detail}`);
-	}
-	const reclaimCandidate = path.join(realDir, CONFIG_RECLAIM_LOCK_FILENAME);
-	const reclaimContained = assertPathContainedInRoot(reclaimCandidate, realDir, {
-		allowMissing: true,
-	});
-	if (!reclaimContained.ok) {
-		throw new Error(`Unsafe FlashMob config reclaim lock path: ${reclaimContained.detail}`);
-	}
-	const lockPath = lockContained.realPath;
-	const reclaimLockPath = reclaimContained.realPath;
-	const token = crypto.randomBytes(12).toString('hex');
-
-	let flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
-	if (typeof fs.constants.O_NOFOLLOW === 'number') {
-		flags |= fs.constants.O_NOFOLLOW;
-	}
-
-	const deadline = Date.now() + CONFIG_LOCK_TIMEOUT_MS;
-	let backoffMs = 5;
-	let reclaimAttempts = 0;
-	let acquired = false;
-
-	while (!acquired) {
-		let fd: number | null = null;
-		try {
-			fd = fs.openSync(lockPath, flags, 0o600);
-			const fstat = fs.fstatSync(fd);
-			if (!fstat.isFile()) {
-				throw new Error('FlashMob config lock descriptor is not a regular file');
-			}
-			const payload = JSON.stringify({
-				pid: process.pid,
-				token,
-				acquiredAtMs: Date.now(),
-			});
-			fs.writeSync(fd, payload, 0, 'utf8');
-			fs.closeSync(fd);
-			fd = null;
-			acquired = true;
-		} catch (err) {
-			if (fd !== null) {
-				try {
-					fs.closeSync(fd);
-				} catch {
-					// Ignore close error
-				}
-				try {
-					fs.unlinkSync(lockPath);
-				} catch {
-					// Best-effort cleanup of lock created by this attempt
-				}
-			}
-			const code = (err as NodeJS.ErrnoException | null)?.code;
-			if (code !== 'EEXIST') throw err;
-
-			let reclaimedStale = false;
-			try {
-				const existingStat = fs.lstatSync(lockPath);
-				if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
-					throw new Error('Unsafe non-regular FlashMob config lock file');
-				}
-				const ageMs = Date.now() - existingStat.mtimeMs;
-				const meta = ageMs >= CONFIG_DEAD_PID_MIN_AGE_MS ? readLockTokenSafe(lockPath) : null;
-				const isStale =
-					ageMs >= CONFIG_DEAD_PID_MIN_AGE_MS && isConfigLockMetadataStale(meta, ageMs);
-				if (isStale) {
-					reclaimedStale = tryReclaimStaleConfigLock({
-						lockPath,
-						reclaimLockPath,
-						flags,
-						observedIno: existingStat.ino,
-						observedMtimeMs: existingStat.mtimeMs,
-						observedToken: meta?.token,
-					});
-					if (reclaimedStale) {
-						reclaimAttempts += 1;
-					}
-				}
-			} catch (statErr) {
-				const statCode = (statErr as NodeJS.ErrnoException | null)?.code;
-				if (statCode !== 'ENOENT') {
-					throw statErr;
-				}
-			}
-
-			const remainingMs = deadline - Date.now();
-			if (remainingMs <= 0) {
-				throw new Error('Timed out acquiring FlashMob config lock');
-			}
-			if (!reclaimedStale || reclaimAttempts > 1) {
-				sleepSyncBounded(Math.min(backoffMs, remainingMs));
-				backoffMs = Math.min(40, backoffMs * 2);
-			}
-		}
-	}
-
-	try {
-		return fn();
-	} finally {
-		try {
-			const meta = readLockTokenSafe(lockPath);
-			if (meta && meta.token === token) {
-				fs.unlinkSync(lockPath);
-			}
-		} catch {
-			// Best-effort lock cleanup
-		}
-	}
+	return withFileLock(
+		{
+			realDir,
+			lockFilename: CONFIG_LOCK_FILENAME,
+			reclaimLockFilename: CONFIG_RECLAIM_LOCK_FILENAME,
+			label: 'FlashMob config',
+		},
+		fn
+	);
 }
 
 // ---------------------------------------------------------------------------

@@ -22,13 +22,10 @@
  * - Fails cleanly (`not_installed` / `error`) when Crew repos are absent without failing the award.
  */
 
-import { spawn } from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import type { CrewRewardReinforcementReceipt } from '../../shared/crew/types';
-import { buildSpawnPath } from '../utils/spawnPath';
 import { validateSafeReposDir } from './crew-setup-service';
 import { redactCrewText } from './dlp-redactor';
 import { resolveCrewConfigDir } from './ingestors/crew-ledger-reader';
@@ -37,6 +34,7 @@ import {
 	readBoundedFileSync,
 	sanitizeUntrustedText,
 } from './path-safety';
+import { buildScrubbedSubprocessEnv, runBoundedSubprocess } from './subprocess-runner';
 
 export const REWARD_BRIDGE_TIMEOUT_MS = 4000;
 const REWARD_BRIDGE_MAX_BUFFER = 64 * 1024;
@@ -250,50 +248,15 @@ export function buildRewardBridgeChildEnv(
 	baseEnv: NodeJS.ProcessEnv = process.env,
 	platform: NodeJS.Platform = process.platform
 ): NodeJS.ProcessEnv {
-	const env: NodeJS.ProcessEnv = {
-		CREW_CONFIG_DIR: configDir,
-	};
-
-	const pathValue = baseEnv === process.env ? buildSpawnPath() : (baseEnv.PATH ?? baseEnv.Path);
-	if (typeof pathValue === 'string' && pathValue.length > 0) {
-		env.PATH = pathValue;
-	}
-
-	const homeValue =
-		platform === 'win32'
-			? (baseEnv.USERPROFILE ?? baseEnv.HOME ?? os.homedir())
-			: (baseEnv.HOME ?? os.homedir());
-	if (typeof homeValue === 'string' && homeValue.length > 0) {
-		env.HOME = homeValue;
-		if (platform === 'win32') {
-			env.USERPROFILE = homeValue;
-		}
-	}
-
-	for (const tmpKey of ['TMPDIR', 'TEMP', 'TMP'] as const) {
-		const val = baseEnv[tmpKey];
-		if (typeof val === 'string' && val.length > 0) {
-			env[tmpKey] = val;
-		}
-	}
-
-	if (platform === 'win32') {
-		for (const winKey of [
-			'SYSTEMROOT',
-			'COMSPEC',
-			'WINDIR',
-			'PATHEXT',
-			'APPDATA',
-			'LOCALAPPDATA',
-		] as const) {
-			const val = baseEnv[winKey];
-			if (typeof val === 'string' && val.length > 0) {
-				env[winKey] = val;
-			}
-		}
-	}
-
-	return env;
+	return buildScrubbedSubprocessEnv({
+		baseEnv,
+		platform,
+		allowedCommonKeys: ['PATH', 'TMPDIR', 'TEMP', 'TMP'],
+		allowedWin32Keys: ['SYSTEMROOT', 'COMSPEC', 'WINDIR', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA'],
+		expandSpawnPath: true,
+		ensureHome: true,
+		extraEnv: { CREW_CONFIG_DIR: configDir },
+	});
 }
 
 interface VerifiedMemoryModule {
@@ -374,192 +337,81 @@ function sanitizeTagPart(raw: string): string {
 		.slice(0, 24);
 }
 
-function redactBridgeOutput(raw: string, maxChars = 140): string {
-	const cleaned = sanitizeUntrustedText(raw, { preserveNewlines: false, maxChars: maxChars * 2 });
-	return redactCrewText(cleaned, { preserveNewlines: false }).text.trim().slice(0, maxChars);
+/**
+ * CodeRabbit I6: run DLP redaction (`redactCrewText`) on original source text WITH line
+ * boundaries intact BEFORE flattening newlines or clipping to `maxChars` so multi-line
+ * PEM/PGP blocks and secrets spanning past the clip boundary are fully scrubbed.
+ */
+function redactAndClipSingleLine(raw: string, maxChars: number): string {
+	if (!raw) return '';
+	const redacted = redactCrewText(raw, { preserveNewlines: true }).text;
+	return sanitizeUntrustedText(redacted, { preserveNewlines: false, maxChars }).trim();
 }
 
-function runAsyncNodeScript(input: {
+function redactBridgeOutput(raw: string, maxChars = 140): string {
+	return redactAndClipSingleLine(raw, maxChars);
+}
+
+async function runAsyncNodeScript(input: {
 	script: string;
 	stdinJson: string;
 	env: NodeJS.ProcessEnv;
 	timeoutMs: number;
 }): Promise<CrewRewardNodeScriptResult> {
-	return new Promise((resolvePromise) => {
-		const clampedTimeout = Math.max(50, Math.min(input.timeoutMs, REWARD_BRIDGE_TIMEOUT_MS));
-		const killGraceMs = Math.min(500, Math.max(50, Math.floor(clampedTimeout / 2)));
-		const forceSettleMs = 500;
+	const clampedTimeout = Math.max(50, Math.min(input.timeoutMs, REWARD_BRIDGE_TIMEOUT_MS));
+	const killGraceMs = Math.min(500, Math.max(50, Math.floor(clampedTimeout / 2)));
 
-		let settled = false;
-		let timedOut = false;
-		let overflowed = false;
-		const stdoutChunks: Buffer[] = [];
-		const stderrChunks: Buffer[] = [];
-		let stdoutBytes = 0;
-		let stderrBytes = 0;
-		let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
-		let killTimer: ReturnType<typeof setTimeout> | null = null;
-		let forceSettleTimer: ReturnType<typeof setTimeout> | null = null;
-
-		const clearTimers = (): void => {
-			if (deadlineTimer !== null) {
-				clearTimeout(deadlineTimer);
-				deadlineTimer = null;
-			}
-			if (killTimer !== null) {
-				clearTimeout(killTimer);
-				killTimer = null;
-			}
-			if (forceSettleTimer !== null) {
-				clearTimeout(forceSettleTimer);
-				forceSettleTimer = null;
-			}
-		};
-
-		const finish = (result: CrewRewardNodeScriptResult): void => {
-			if (settled) return;
-			settled = true;
-			clearTimers();
-			resolvePromise(result);
-		};
-
-		let child: ReturnType<typeof spawn>;
-		try {
-			child = spawn('node', ['-e', input.script], {
-				env: input.env,
-				shell: false,
-				windowsHide: true,
-				stdio: ['pipe', 'pipe', 'pipe'],
-			});
-		} catch (err) {
-			const e = err as NodeJS.ErrnoException;
-			finish({
-				exitCode: 1,
-				stdout: '',
-				stderr: e?.message ?? String(err),
-				timedOut: false,
-				unresolved: false,
-			});
-			return;
-		}
-
-		const terminateChild = (): void => {
-			if (settled) return;
-			try {
-				child.kill('SIGTERM');
-			} catch {
-				// Ignore if child already exited
-			}
-			if (killTimer !== null) return;
-			killTimer = setTimeout(() => {
-				if (settled) return;
-				try {
-					child.kill('SIGKILL');
-				} catch {
-					// Ignore if child already exited
-				}
-				forceSettleTimer = setTimeout(() => {
-					finish({
-						exitCode: 1,
-						stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-						stderr: timedOut
-							? `timed out after ${clampedTimeout}ms; child termination unconfirmed`
-							: `output exceeded maxBuffer (${REWARD_BRIDGE_MAX_BUFFER} bytes)`,
-						timedOut,
-						unresolved: timedOut,
-					});
-				}, forceSettleMs);
-			}, killGraceMs);
-		};
-
-		const appendChunk = (
-			chunk: Buffer | string,
-			target: Buffer[],
-			currentBytes: number
-		): number => {
-			const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
-			if (currentBytes + buf.byteLength > REWARD_BRIDGE_MAX_BUFFER) {
-				const remaining = Math.max(0, REWARD_BRIDGE_MAX_BUFFER - currentBytes);
-				if (remaining > 0) target.push(buf.subarray(0, remaining));
-				overflowed = true;
-				terminateChild();
-				return REWARD_BRIDGE_MAX_BUFFER;
-			}
-			target.push(buf);
-			return currentBytes + buf.byteLength;
-		};
-
-		child.stdout?.on('data', (chunk: Buffer | string) => {
-			stdoutBytes = appendChunk(chunk, stdoutChunks, stdoutBytes);
-		});
-		child.stderr?.on('data', (chunk: Buffer | string) => {
-			stderrBytes = appendChunk(chunk, stderrChunks, stderrBytes);
-		});
-
-		deadlineTimer = setTimeout(() => {
-			timedOut = true;
-			terminateChild();
-		}, clampedTimeout);
-
-		if (child.stdin) {
-			child.stdin.on('error', () => {
-				// Ignore EPIPE if child exits before consuming stdin
-			});
-			child.stdin.end(input.stdinJson, 'utf8');
-		}
-
-		child.on('error', (err: NodeJS.ErrnoException) => {
-			finish({
-				exitCode: 1,
-				stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-				stderr: Buffer.concat(stderrChunks).toString('utf8') || err.message,
-				timedOut,
-				unresolved: timedOut,
-			});
-		});
-
-		child.on('close', (code, signal) => {
-			const outStr = Buffer.concat(stdoutChunks).toString('utf8');
-			const errStr = Buffer.concat(stderrChunks).toString('utf8');
-			if (timedOut) {
-				finish({
-					exitCode: typeof code === 'number' && code !== 0 ? code : 1,
-					stdout: outStr,
-					stderr: `timed out after ${clampedTimeout}ms`,
-					timedOut: true,
-					unresolved: true,
-				});
-				return;
-			}
-			if (overflowed) {
-				finish({
-					exitCode: typeof code === 'number' && code !== 0 ? code : 1,
-					stdout: outStr,
-					stderr: errStr || `output exceeded maxBuffer (${REWARD_BRIDGE_MAX_BUFFER} bytes)`,
-					timedOut: false,
-					unresolved: false,
-				});
-				return;
-			}
-			if (code === 0) {
-				finish({
-					exitCode: 0,
-					stdout: outStr,
-					stderr: errStr,
-					timedOut: false,
-					unresolved: false,
-				});
-				return;
-			}
-			finish({
-				exitCode: typeof code === 'number' ? code : 1,
-				stdout: outStr,
-				stderr: errStr || (signal ? `terminated by ${signal}` : 'bridge exited non-zero'),
-				timedOut: false,
-				unresolved: false,
-			});
-		});
+	const res = await runBoundedSubprocess({
+		command: 'node',
+		args: ['-e', input.script],
+		env: input.env,
+		timeoutMs: clampedTimeout,
+		maxBufferBytes: REWARD_BRIDGE_MAX_BUFFER,
+		killGraceMs,
+		forceSettleMs: 500,
+		stdin: input.stdinJson,
+		label: 'crew-reward-bridge',
 	});
+
+	if (res.timedOut) {
+		return {
+			exitCode: typeof res.exitCode === 'number' && res.exitCode !== 0 ? res.exitCode : 1,
+			stdout: res.stdout,
+			stderr: res.terminationUnconfirmed
+				? `timed out after ${clampedTimeout}ms; child termination unconfirmed`
+				: `timed out after ${clampedTimeout}ms`,
+			timedOut: true,
+			unresolved: true,
+		};
+	}
+	if (res.overflowed) {
+		return {
+			exitCode: typeof res.exitCode === 'number' && res.exitCode !== 0 ? res.exitCode : 1,
+			stdout: res.stdout,
+			stderr: res.stderr || `output exceeded maxBuffer (${REWARD_BRIDGE_MAX_BUFFER} bytes)`,
+			timedOut: false,
+			unresolved: false,
+		};
+	}
+	if (res.exitCode === 0) {
+		return {
+			exitCode: 0,
+			stdout: res.stdout,
+			stderr: res.stderr,
+			timedOut: false,
+			unresolved: false,
+		};
+	}
+	return {
+		exitCode: typeof res.exitCode === 'number' ? res.exitCode : 1,
+		stdout: res.stdout,
+		stderr:
+			res.stderr ||
+			res.errorMessage ||
+			(res.signal ? `terminated by ${res.signal}` : 'bridge exited non-zero'),
+		timedOut: false,
+		unresolved: false,
+	};
 }
 
 /**
@@ -582,22 +434,9 @@ export async function dispatchAwardToCrewReinforcement(
 	}
 
 	const policy = resolveRewardSignalPolicy(input.stamp);
-	const cleanNote = redactCrewText(
-		sanitizeUntrustedText(input.note, { preserveNewlines: false, maxChars: 240 }),
-		{ preserveNewlines: false }
-	).text.trim();
-	const cleanTaskTitle = input.taskTitle
-		? redactCrewText(
-				sanitizeUntrustedText(input.taskTitle, { preserveNewlines: false, maxChars: 120 }),
-				{ preserveNewlines: false }
-			).text.trim()
-		: '';
-	const cleanWorkSummary = input.workSummary
-		? redactCrewText(
-				sanitizeUntrustedText(input.workSummary, { preserveNewlines: false, maxChars: 140 }),
-				{ preserveNewlines: false }
-			).text.trim()
-		: '';
+	const cleanNote = redactAndClipSingleLine(input.note, 240);
+	const cleanTaskTitle = input.taskTitle ? redactAndClipSingleLine(input.taskTitle, 120) : '';
+	const cleanWorkSummary = input.workSummary ? redactAndClipSingleLine(input.workSummary, 140) : '';
 
 	const labelPrefix = input.stamp ? `[Award: ${input.stamp}]` : '[Award: Kudos]';
 	const parts = [labelPrefix];

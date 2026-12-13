@@ -43,6 +43,7 @@ import {
 	type HostTokenUsageAnswer,
 } from './host-token-usage';
 import { createHostSleepGuard, type HostSleepGuard } from './host-sleep-guard';
+import { discoverCrewWorkspacesAndProviders } from './crew-discovery';
 
 /** The runtime refused the directory: another host, a desktop, a held lock, a corrupt store. */
 export class HostStartError extends Error {
@@ -268,26 +269,9 @@ function createHeadlessCrewMirror(
 			return { supported: false, error: 'Host is stopping.' };
 		}
 		const agents = agentsResult.ok ? agentsResult.value : [];
-		const seen = new Set<string>();
-		const nextWorkspaces: Array<{ workspaceId: string; workspaceRoot: string }> = [];
-		const providerSet = new Set<string>();
-		for (const agent of agents) {
-			if (typeof agent.toolType === 'string' && agent.toolType.trim().length > 0) {
-				providerSet.add(agent.toolType.trim());
-			}
-			const sshCfg = agent.sessionSshRemoteConfig as { enabled?: boolean } | undefined;
-			const legacySshCfg = agent.sshRemoteConfig as { enabled?: boolean } | undefined;
-			if (agent.liftedTo || sshCfg?.enabled || legacySshCfg?.enabled) continue;
-			if (typeof agent.id !== 'string' || typeof agent.cwd !== 'string' || !agent.cwd.trim()) {
-				continue;
-			}
-			const resolved = path.resolve(agent.cwd);
-			if (seen.has(resolved)) continue;
-			seen.add(resolved);
-			nextWorkspaces.push({ workspaceId: agent.id, workspaceRoot: resolved });
-		}
-		latestWorkspaces = nextWorkspaces;
-		latestProviders = Array.from(providerSet);
+		const discovered = discoverCrewWorkspacesAndProviders(agents);
+		latestWorkspaces = discovered.workspaces;
+		latestProviders = discovered.detectedProviders;
 
 		try {
 			if (!crewService) {

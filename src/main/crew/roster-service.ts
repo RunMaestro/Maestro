@@ -99,6 +99,18 @@ export interface MergeRosterOptions {
 // Helpers
 // ---------------------------------------------------------------------------
 
+function scrubRosterText(raw: string, maxChars: number): string {
+	// Run DLP redaction on original text WITH line boundaries intact BEFORE flattening and clipping
+	// so multi-line secrets (PEM keys) and secrets extending past `maxChars` are completely scrubbed.
+	const withLines = sanitizeUntrustedText(raw, { preserveNewlines: true });
+	const redacted = redactCrewText(withLines, { preserveNewlines: true }).text;
+	const flattened = sanitizeUntrustedText(redacted, {
+		preserveNewlines: false,
+		maxChars,
+	}).trim();
+	return flattened.slice(0, maxChars).trim();
+}
+
 function normalizeScopeKey(scopeKey?: string | null): string {
 	const cleaned = (scopeKey ?? '').trim();
 	return cleaned.length > 0 ? cleaned : GLOBAL_ROSTER_SCOPE;
@@ -296,15 +308,8 @@ export class CrewRosterService {
 
 		let cleanedNickname: string | null = null;
 		if (nickname !== null) {
-			const scrubbed = redactCrewText(
-				sanitizeUntrustedText(nickname, {
-					preserveNewlines: false,
-					maxChars: MAX_NICKNAME_CHARS,
-				}),
-				{ preserveNewlines: false }
-			).text.trim();
-			cleanedNickname =
-				scrubbed.length > 0 ? scrubbed.slice(0, MAX_NICKNAME_CHARS).trim() || null : null;
+			const scrubbed = scrubRosterText(nickname, MAX_NICKNAME_CHARS);
+			cleanedNickname = scrubbed.length > 0 ? scrubbed : null;
 		}
 
 		const snapshot: CrewRosterPrefRow = {
@@ -360,15 +365,7 @@ export class CrewRosterService {
 		const id = assertValidPersonaId(personaId);
 		const nowMs = options.nowMs ?? Date.now();
 
-		const cleanedNote = redactCrewText(
-			sanitizeUntrustedText(note, {
-				preserveNewlines: false,
-				maxChars: MAX_COMMENDATION_CHARS,
-			}),
-			{ preserveNewlines: false }
-		)
-			.text.trim()
-			.slice(0, MAX_COMMENDATION_CHARS);
+		const cleanedNote = scrubRosterText(note, MAX_COMMENDATION_CHARS);
 
 		if (!cleanedNote) {
 			throw new Error('Kudos note cannot be empty');
@@ -385,13 +382,7 @@ export class CrewRosterService {
 		}
 
 		const cleanedTaskTitle = options.taskTitle
-			? redactCrewText(
-					sanitizeUntrustedText(options.taskTitle, {
-						preserveNewlines: false,
-						maxChars: 140,
-					}),
-					{ preserveNewlines: false }
-				).text.trim() || null
+			? scrubRosterText(options.taskTitle, 140) || null
 			: null;
 
 		const commendationId = `kudos-${generateUUID()}`;

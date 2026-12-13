@@ -31,7 +31,7 @@ const METHODS: Record<string, string> = {
 	// stay desktop-only, host setup actions (`setup-install`, `setup-update`, `setup-preview`,
 	// `setup-cancel`) stay desktop + CLI-only, and harness profile / FlashMob config writes
 	// (`model-profile-update`, `model-profile-reset`, `flashmob-config-set`) stay desktop-only.
-	crew: 'analytics-chemistry analytics-quadrant banter banter-history diagram-export diff-attribution dossier dossier-export draft-squad export-playbook export-review export-yearbook highlights meter-get model-efficacy pack-opt-in pack-opt-out packs-list posture-get posture-set pushback-list pushback-resolve refresh refresh-highlight roster roster-action settings-get settings-set setup-status setup-validate standup-digest status task-graph tasks trophies validate-repo-file-path watchdog-ack',
+	crew: 'analytics-chemistry analytics-quadrant banter banter-history diagram-export diff-attribution dossier dossier-export draft-squad export-playbook export-review export-yearbook highlights meter-get model-efficacy pack-opt-in pack-opt-out packs-list posture-get posture-set pushback-list pushback-resolve refresh refresh-highlight resolve-workspace-hash roster roster-action settings-get settings-set setup-status setup-validate standup-digest status task-graph tasks trophies validate-repo-file-path watchdog-ack',
 	'cross-agent': 'cancel send',
 	'cue-stats': 'get-aggregation get-historical-conductor-credit',
 	// setActive is absent on purpose: it is one host-wide visibility flag, and a

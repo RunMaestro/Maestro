@@ -28,10 +28,7 @@ import { AA_CONTRAST, readableTextOn, transparentize } from '../../../shared/col
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useCrewStore } from '../../stores/crewStore';
 import { getModalActions } from '../../stores/modalStore';
-import {
-	useResolvedCrewWorkspaceHash,
-	useSyncCrewWorkspaceHash,
-} from '../../utils/crewWorkspaceHash';
+import { useCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { notifyToast } from '../../stores/notificationStore';
 import { Modal } from '../ui/Modal';
@@ -45,6 +42,12 @@ export interface CrewStandupCardProps {
 	workspaceHash?: string;
 	/** True while the active session's workspace hash is still resolving asynchronously. */
 	workspaceHashPending?: boolean;
+	/** Non-null when workspace hash resolution failed for an active path (I13). */
+	workspaceHashError?: string | null;
+	/** True when an active session workspace path exists (distinguishes unresolved failure from no-path default). */
+	hasActiveWorkspacePath?: boolean;
+	/** Retry callback when workspace hash resolution failed. */
+	onRetryWorkspaceHash?: () => void;
 	sanitized?: boolean;
 	/** Optional pre-fetched digest (useful in tests or SSR-like previews). */
 	initialDigest?: CrewStandupDigest | null;
@@ -62,6 +65,9 @@ export function CrewStandupCard({
 	workspaceScope,
 	workspaceHash,
 	workspaceHashPending = false,
+	workspaceHashError = null,
+	hasActiveWorkspacePath = false,
+	onRetryWorkspaceHash,
 	sanitized = false,
 	initialDigest = null,
 	sectionId,
@@ -71,8 +77,14 @@ export function CrewStandupCard({
 	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
 	// For 'current' workspace scope, wait until the active session's own workspace hash has
 	// resolved instead of sending stale or omitted workspaceHash (which falls back to workspace #1).
+	// If hash resolution fails for an active path, block requests/copy and show a retryable error (I13).
 	// Keep 'all' scope completely independent of hash readiness.
 	const waitingForWorkspaceHash = workspaceScope === 'current' && workspaceHashPending;
+	const workspaceHashFailed =
+		workspaceScope === 'current' &&
+		!initialDigest &&
+		(Boolean(workspaceHashError) ||
+			(hasActiveWorkspacePath && !workspaceHashPending && !workspaceHash));
 	const digestRequestKey = `${lookbackDays}::${workspaceScope ?? ''}::${workspaceHash ?? ''}::${sanitized ? '1' : '0'}`;
 	const [digestState, setDigestState] = useState<{
 		key: string;
@@ -80,19 +92,24 @@ export function CrewStandupCard({
 	} | null>(() => (initialDigest ? { key: digestRequestKey, digest: initialDigest } : null));
 	const digest = initialDigest
 		? initialDigest
-		: waitingForWorkspaceHash
+		: waitingForWorkspaceHash || workspaceHashFailed
 			? null
 			: digestState?.key === digestRequestKey
 				? digestState.digest
 				: null;
-	const [loading, setLoading] = useState(!initialDigest);
+	const [loading, setLoading] = useState(!initialDigest && !workspaceHashFailed);
 	const [polishing, setPolishing] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const reqIdRef = useRef(0);
-	const effectiveLoading = loading || waitingForWorkspaceHash;
+	const effectiveLoading = !workspaceHashFailed && (loading || waitingForWorkspaceHash);
 
 	const fetchDigest = useCallback(
 		async (aiPolish: boolean) => {
+			if (workspaceHashFailed) {
+				setLoading(false);
+				setPolishing(false);
+				return;
+			}
 			if (waitingForWorkspaceHash) {
 				setLoading(true);
 				setPolishing(false);
@@ -141,6 +158,7 @@ export function CrewStandupCard({
 			sanitized,
 			waitingForWorkspaceHash,
 			workspaceHash,
+			workspaceHashFailed,
 			workspaceScope,
 		]
 	);
@@ -151,6 +169,13 @@ export function CrewStandupCard({
 			setLoading(false);
 			return;
 		}
+		if (workspaceHashFailed) {
+			reqIdRef.current += 1;
+			setLoading(false);
+			setPolishing(false);
+			setError(null);
+			return;
+		}
 		if (waitingForWorkspaceHash) {
 			reqIdRef.current += 1;
 			setLoading(true);
@@ -159,10 +184,10 @@ export function CrewStandupCard({
 			return;
 		}
 		void fetchDigest(false);
-	}, [digestRequestKey, fetchDigest, initialDigest, waitingForWorkspaceHash]);
+	}, [digestRequestKey, fetchDigest, initialDigest, waitingForWorkspaceHash, workspaceHashFailed]);
 
 	const handleCopyMarkdown = useCallback(async () => {
-		if (!digest?.markdown) return;
+		if (workspaceHashFailed || waitingForWorkspaceHash || !digest?.markdown) return;
 		const ok = await safeClipboardWrite(digest.markdown);
 		if (ok) {
 			notifyToast({
@@ -171,7 +196,7 @@ export function CrewStandupCard({
 				message: 'Copied Shift Handoff Markdown to clipboard.',
 			});
 		}
-	}, [digest]);
+	}, [digest, waitingForWorkspaceHash, workspaceHashFailed]);
 
 	const successColor = colorBlindMode ? COLORBLIND_STATUS_COLORS.success : theme.colors.success;
 	const warningColor = colorBlindMode ? COLORBLIND_STATUS_COLORS.warning : theme.colors.warning;
@@ -206,14 +231,14 @@ export function CrewStandupCard({
 			<button
 				type="button"
 				onClick={() => void fetchDigest(true)}
-				disabled={effectiveLoading || polishing}
+				disabled={effectiveLoading || polishing || workspaceHashFailed}
 				title="Optional zero-tool isolated AI polish (requires provider noToolsArgs; falls back to $0 deterministic summary)"
 				className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-2xs font-medium"
 				style={{
 					backgroundColor: theme.colors.accentDim,
 					borderColor: theme.colors.accent,
 					color: accentText,
-					opacity: effectiveLoading || polishing ? 0.6 : 1,
+					opacity: effectiveLoading || polishing || workspaceHashFailed ? 0.6 : 1,
 				}}
 				data-testid="crew-standup-polish-ai-btn"
 			>
@@ -224,14 +249,14 @@ export function CrewStandupCard({
 			<button
 				type="button"
 				onClick={() => void handleCopyMarkdown()}
-				disabled={!digest?.markdown || waitingForWorkspaceHash}
+				disabled={!digest?.markdown || waitingForWorkspaceHash || workspaceHashFailed}
 				title="Copy Standup Markdown"
 				className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-2xs font-medium"
 				style={{
 					backgroundColor: theme.colors.bgActivity,
 					borderColor: theme.colors.border,
 					color: theme.colors.textMain,
-					opacity: digest?.markdown && !waitingForWorkspaceHash ? 1 : 0.5,
+					opacity: digest?.markdown && !waitingForWorkspaceHash && !workspaceHashFailed ? 1 : 0.5,
 				}}
 				data-testid="crew-standup-copy-btn"
 			>
@@ -241,7 +266,13 @@ export function CrewStandupCard({
 
 			<button
 				type="button"
-				onClick={() => void fetchDigest(false)}
+				onClick={() => {
+					if (workspaceHashFailed && onRetryWorkspaceHash) {
+						onRetryWorkspaceHash();
+						return;
+					}
+					void fetchDigest(false);
+				}}
 				disabled={effectiveLoading || polishing}
 				title="Refresh $0 deterministic standup"
 				aria-label="Refresh Crew standup"
@@ -270,7 +301,44 @@ export function CrewStandupCard({
 				</div>
 			)}
 
-			{error && (
+			{workspaceHashFailed && (
+				<div
+					className="text-xs px-3 py-2 rounded border flex flex-wrap items-center justify-between gap-2"
+					style={{
+						backgroundColor: theme.colors.bgActivity,
+						borderColor: errorColor,
+						color: errorText,
+					}}
+					role="alert"
+					data-testid="crew-standup-hash-error"
+				>
+					<span className="inline-flex items-center gap-2">
+						<AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+						<span>
+							{workspaceHashError
+								? `Could not resolve active workspace hash (${workspaceHashError}). Retry or switch to All Workspaces.`
+								: 'Could not resolve active workspace hash. Retry or switch to All Workspaces.'}
+						</span>
+					</span>
+					{onRetryWorkspaceHash && (
+						<button
+							type="button"
+							onClick={onRetryWorkspaceHash}
+							className="px-2 py-0.5 rounded border text-2xs font-medium shrink-0"
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								borderColor: errorColor,
+								color: errorText,
+							}}
+							data-testid="crew-standup-hash-retry-btn"
+						>
+							Retry
+						</button>
+					)}
+				</div>
+			)}
+
+			{!workspaceHashFailed && error && (
 				<div
 					className="text-xs px-3 py-2 rounded border flex items-center gap-2"
 					style={{
@@ -502,6 +570,9 @@ export interface CrewStandupModalProps {
 	workspaceScope?: CrewWorkspaceScope;
 	workspaceHash?: string;
 	workspaceHashPending?: boolean;
+	workspaceHashError?: string | null;
+	hasActiveWorkspacePath?: boolean;
+	onRetryWorkspaceHash?: () => void;
 	sanitized?: boolean;
 	initialDigest?: CrewStandupDigest | null;
 	onOpenCrewHq?: (pushbackId?: string) => void;
@@ -519,6 +590,9 @@ export function CrewStandupModal({
 	workspaceScope,
 	workspaceHash,
 	workspaceHashPending = false,
+	workspaceHashError = null,
+	hasActiveWorkspacePath = false,
+	onRetryWorkspaceHash,
 	sanitized = false,
 	initialDigest = null,
 	onOpenCrewHq,
@@ -544,6 +618,9 @@ export function CrewStandupModal({
 					workspaceScope={workspaceScope}
 					workspaceHash={workspaceHash}
 					workspaceHashPending={workspaceHashPending}
+					workspaceHashError={workspaceHashError}
+					hasActiveWorkspacePath={hasActiveWorkspacePath}
+					onRetryWorkspaceHash={onRetryWorkspaceHash}
 					sanitized={sanitized}
 					initialDigest={initialDigest}
 					onOpenCrewHq={onOpenCrewHq}
@@ -571,12 +648,14 @@ export function CrewDirectorNotesStandupSection({
 }: CrewDirectorNotesStandupSectionProps) {
 	const crewWorkspaceScope = useCrewStore((s) => s.workspaceScope);
 	const crewSanitizedShareMode = useCrewStore((s) => s.sanitizedShareMode);
-	const crewStoreWorkspaceHash = useSyncCrewWorkspaceHash({ enabled: true });
+	const crewStoreWorkspaceHash = useCrewStore((s) => s.workspaceHash);
 	const {
 		hash: activeSessionWorkspaceHash,
 		pending: activeSessionWorkspaceHashPending,
+		error: activeSessionWorkspaceHashError,
 		normalizedPath: activeSessionWorkspacePath,
-	} = useResolvedCrewWorkspaceHash({ enabled: true, resolveOnHost: true });
+		retry: retryActiveSessionWorkspaceHash,
+	} = useCrewWorkspaceHash({ enabled: true, syncToStore: true });
 	const crewWorkspaceHash = activeSessionWorkspacePath
 		? activeSessionWorkspaceHash
 		: crewStoreWorkspaceHash;
@@ -605,6 +684,9 @@ export function CrewDirectorNotesStandupSection({
 			workspaceScope={crewWorkspaceScope}
 			workspaceHash={crewWorkspaceHash}
 			workspaceHashPending={activeSessionWorkspaceHashPending}
+			workspaceHashError={activeSessionWorkspacePath ? activeSessionWorkspaceHashError : null}
+			hasActiveWorkspacePath={Boolean(activeSessionWorkspacePath)}
+			onRetryWorkspaceHash={retryActiveSessionWorkspaceHash}
 			sanitized={crewSanitizedShareMode}
 			onOpenCrewHq={handleOpenCrewHq}
 			sectionId={sectionId}

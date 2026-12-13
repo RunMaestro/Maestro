@@ -7,10 +7,11 @@
  */
 
 import * as crypto from 'crypto';
-import * as fs from 'fs';
+import fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { MAX_SIDECAR_BYTES } from '../../shared/crew/constants';
+import { normalizeRootRelativePath } from '../../shared/pathContainment';
 import { isSqliteBusyError } from '../../shared/sqliteErrors';
 import { foldPathCase, isPathWithin } from '../utils/real-path-containment';
 
@@ -297,16 +298,18 @@ function checkNoSymlinkSegmentsUnderRoot(
 	const rel = path.relative(resolvedRoot, resolvedTarget);
 	if (!rel) return null;
 
-	const segments = rel.split(path.sep).filter((seg) => seg.length > 0 && seg !== '.');
+	const normalizedRel = normalizeRootRelativePath(rel);
+	if (normalizedRel === null) {
+		return {
+			ok: false,
+			reason: 'outside_root',
+			detail: 'Target path contains parent traversal or invalid relative segments outside root',
+		};
+	}
+
+	const segments = normalizedRel.split('/').filter((seg) => seg.length > 0 && seg !== '.');
 	let cursor = resolvedRoot;
 	for (const segment of segments) {
-		if (segment === '..') {
-			return {
-				ok: false,
-				reason: 'outside_root',
-				detail: 'Target path contains parent traversal outside root',
-			};
-		}
 		cursor = path.join(cursor, segment);
 		const { stat, error } = safeLstat(cursor);
 		if (error) {
@@ -363,9 +366,20 @@ export function assertPathContainedInRoot(
 		};
 	}
 
-	const resolvedTarget = path.isAbsolute(targetPath)
-		? path.resolve(targetPath)
-		: path.resolve(realRoot, targetPath);
+	let resolvedTarget: string;
+	if (path.isAbsolute(targetPath)) {
+		resolvedTarget = path.resolve(targetPath);
+	} else {
+		const normalizedRel = normalizeRootRelativePath(targetPath);
+		if (normalizedRel === null) {
+			return {
+				ok: false,
+				reason: 'outside_root',
+				detail: 'Relative target path escapes allowed root',
+			};
+		}
+		resolvedTarget = path.resolve(realRoot, normalizedRel);
+	}
 
 	// Check lexical containment against both original allowedRoot and realRoot
 	// (on macOS /var -> /private/var, callers may pass either).
@@ -568,7 +582,13 @@ export function readBoundedFileSync(
 			const toRead = Math.min(READ_CHUNK_SIZE, remaining);
 			const chunk = Buffer.allocUnsafe(toRead);
 			const n = fs.readSync(fd, chunk, 0, toRead, position);
-			if (n <= 0) break;
+			if (n <= 0) {
+				return {
+					ok: false,
+					reason: 'io_error',
+					detail: `Unexpected premature EOF while reading bounded file (expected ${bytesToRead} bytes, read ${totalRead})`,
+				};
+			}
 			chunks.push(n === toRead ? chunk : chunk.subarray(0, n));
 			remaining -= n;
 			position += n;
@@ -838,6 +858,30 @@ export type SafeSqliteReadSnapshotResult =
 	| SafeSqliteReadSnapshotSuccess
 	| SafeSqliteReadSnapshotFailure;
 
+export interface SafeSqliteReadSnapshotAsyncOptions {
+	allowedRoot?: string;
+	maxBytes?: number;
+	platform?: NodeJS.Platform;
+	/**
+	 * Optional lock probe invoked ONLY for rollback-journal sources (and macOS `/dev/fd/<fd>`
+	 * devfs descriptors that never touch the source directory) so callers can surface
+	 * `SQLITE_BUSY` without recreating WAL sidecars in the source directory (CodeRabbit I2).
+	 */
+	probeExclusiveLock?: (targetPath: string) => void | Promise<void>;
+	/** Maximum non-blocking retry attempts on concurrent mutation or busy lock (default 3). */
+	maxRetries?: number;
+	/** Initial async backoff in ms between retries (default 15ms, doubles per attempt). */
+	retryBackoffMs?: number;
+}
+
+export interface SafeSqliteReadSnapshotAsyncSuccess extends SafeSqliteReadSnapshotSuccess {
+	cleanupAsync: () => Promise<void>;
+}
+
+export type SafeSqliteReadSnapshotAsyncResult =
+	| SafeSqliteReadSnapshotAsyncSuccess
+	| SafeSqliteReadSnapshotFailure;
+
 /**
  * Stat a validated SQLite database path and its optional `-wal` sidecar using `lstatSync`
  * (never opens SQLite or creates sidecar files). Returns `null` if the main DB is missing
@@ -1062,6 +1106,7 @@ export function createSafeSqliteReadSnapshot(
 	for (let attempt = 0; attempt < MAX_SQLITE_SNAPSHOT_RETRIES; attempt += 1) {
 		let mainFd: number | null = null;
 		let walFd: number | null = null;
+		let shmFd: number | null = null;
 		let journalFd: number | null = null;
 		let tempDir: string | null = null;
 
@@ -1077,7 +1122,7 @@ export function createSafeSqliteReadSnapshot(
 		};
 
 		const closeFds = (): void => {
-			for (const fd of [journalFd, walFd, mainFd]) {
+			for (const fd of [journalFd, shmFd, walFd, mainFd]) {
 				if (fd !== null) {
 					try {
 						fs.closeSync(fd);
@@ -1087,6 +1132,7 @@ export function createSafeSqliteReadSnapshot(
 				}
 			}
 			journalFd = null;
+			shmFd = null;
 			walFd = null;
 			mainFd = null;
 		};
@@ -1119,6 +1165,15 @@ export function createSafeSqliteReadSnapshot(
 				return walOpen;
 			}
 
+			// Open optional -shm sidecar via pinned FD (copied alongside -wal so readonly opens succeed)
+			const shmPath = `${resolvedPath}-shm`;
+			const shmOpen = openPinnedSqliteFile(shmPath, canonicalAllowedRoot, platform, maxBytes, true);
+			if (shmOpen.ok) {
+				shmFd = shmOpen.fd;
+			} else if (shmOpen.reason !== 'missing') {
+				return shmOpen;
+			}
+
 			// Open optional -journal sidecar via pinned FD
 			const journalPath = `${resolvedPath}-journal`;
 			const journalOpen = openPinnedSqliteFile(
@@ -1134,45 +1189,15 @@ export function createSafeSqliteReadSnapshot(
 				return journalOpen;
 			}
 
-			// Verify optional -shm sidecar is not a symlink or special file
-			const shmPath = `${resolvedPath}-shm`;
-			const shmCheck = safeLstat(shmPath);
-			if (shmCheck.error) {
-				return {
-					ok: false,
-					reason: 'sidecar_unsafe',
-					detail: `Failed to stat SQLite sidecar (-shm): ${shmCheck.error.code ?? shmCheck.error.message}`,
-				};
-			}
-			if (shmCheck.stat) {
-				if (shmCheck.stat.isSymbolicLink() || !shmCheck.stat.isFile()) {
-					return {
-						ok: false,
-						reason: 'sidecar_unsafe',
-						detail: 'SQLite sidecar (-shm) is not a regular file',
-					};
-				}
-				if (canonicalAllowedRoot) {
-					const shmContained = assertPathContainedInRoot(shmPath, canonicalAllowedRoot, {
-						platform,
-					});
-					if (!shmContained.ok) {
-						return { ok: false, reason: 'sidecar_unsafe', detail: shmContained.detail };
-					}
-				}
-			}
-
-			// Probe exclusive lock status without creating source-directory sidecars:
-			// - On macOS, `/dev/fd/<mainFd>` uses a devfs descriptor path that never creates sidecars
-			//   in the source directory and surfaces `SQLITE_BUSY` for both DELETE and WAL writers.
-			// - On Linux (`/proc/self/fd/<mainFd>` symlinks back to the source path, which SQLite
-			//   resolves via `readlink`) and Windows, probe only when DELETE mode or when both `-wal`
-			//   and `-shm` already exist so cleanly closed WAL databases never get new sidecar files.
+			// CodeRabbit I2: NEVER probe a source WAL database with SQLite based on earlier
+			// sidecar checks (if the producer closes between the check and the probe, opening
+			// the source path in SQLite recreates `-wal`/`-shm` sidecars in the source directory).
+			// Only probe rollback-journal sources (`!isWalMode && walFd === null`), or on macOS
+			// via `/dev/fd/<mainFd>` (a devfs descriptor decoupled from the source directory that
+			// cannot create sidecars in the source directory).
 			const canProbeLock =
 				options.probeExclusiveLock !== undefined &&
-				(platform === 'darwin' ||
-					(!isWalMode && walFd === null) ||
-					(walFd !== null && shmCheck.stat !== null));
+				((!isWalMode && walFd === null) || platform === 'darwin');
 			if (canProbeLock && options.probeExclusiveLock) {
 				const probeTarget =
 					platform === 'linux'
@@ -1206,6 +1231,9 @@ export function createSafeSqliteReadSnapshot(
 			copyPinnedFdToFileSync(mainFd, snapshotDbPath, maxBytes);
 			if (walFd !== null) {
 				copyPinnedFdToFileSync(walFd, `${snapshotDbPath}-wal`, maxBytes);
+			}
+			if (shmFd !== null) {
+				copyPinnedFdToFileSync(shmFd, `${snapshotDbPath}-shm`, maxBytes);
 			}
 			if (journalFd !== null) {
 				copyPinnedFdToFileSync(journalFd, `${snapshotDbPath}-journal`, maxBytes);
@@ -1288,6 +1316,438 @@ export function createSafeSqliteReadSnapshot(
 			};
 		} finally {
 			closeFds();
+		}
+	}
+
+	return {
+		ok: false,
+		reason: 'busy',
+		detail: 'SQLite database changed concurrently during read snapshot',
+	};
+}
+
+async function openPinnedSqliteFileAsync(
+	filePath: string,
+	allowedRoot: string | undefined,
+	platform: NodeJS.Platform,
+	maxBytes: number,
+	isSidecar: boolean
+): Promise<
+	| { ok: true; handle: fs.promises.FileHandle; stat: fs.Stats }
+	| { ok: false; reason: PathSafetyFailureReason; detail: string }
+> {
+	let preStat: fs.Stats | null = null;
+	try {
+		preStat = await fs.promises.lstat(filePath);
+	} catch (err) {
+		if (isMissingErrno(err)) {
+			return { ok: false, reason: 'missing', detail: 'SQLite file does not exist' };
+		}
+		return {
+			ok: false,
+			reason: isSidecar ? 'sidecar_unsafe' : isSymlinkErrno(err) ? 'symlink' : 'io_error',
+			detail: `Failed to stat SQLite file: ${(err as NodeJS.ErrnoException).code ?? String(err)}`,
+		};
+	}
+
+	if (preStat.isSymbolicLink()) {
+		return {
+			ok: false,
+			reason: isSidecar ? 'sidecar_unsafe' : 'symlink',
+			detail: isSidecar ? 'SQLite sidecar is a symbolic link' : 'SQLite database file is a symlink',
+		};
+	}
+	if (!preStat.isFile()) {
+		return {
+			ok: false,
+			reason: isSidecar ? 'sidecar_unsafe' : 'not_regular_file',
+			detail: isSidecar
+				? 'SQLite sidecar is not a regular file'
+				: 'SQLite database path is not a regular file',
+		};
+	}
+
+	if (allowedRoot) {
+		const contained = assertPathContainedInRoot(filePath, allowedRoot, { platform });
+		if (!contained.ok) {
+			if (contained.reason === 'missing') {
+				return contained;
+			}
+			return isSidecar
+				? { ok: false, reason: 'sidecar_unsafe', detail: contained.detail }
+				: contained;
+		}
+	}
+
+	let handle: fs.promises.FileHandle | null = null;
+	try {
+		handle = await fs.promises.open(filePath, buildSafeReadOpenFlags());
+		const fstat = await handle.stat();
+		if (!fstat.isFile()) {
+			await handle.close();
+			return {
+				ok: false,
+				reason: isSidecar ? 'sidecar_unsafe' : 'not_regular_file',
+				detail: 'Opened SQLite descriptor is not a regular file',
+			};
+		}
+		if (
+			preStat.ino !== 0 &&
+			fstat.ino !== 0 &&
+			(preStat.ino !== fstat.ino || preStat.dev !== fstat.dev)
+		) {
+			await handle.close();
+			return {
+				ok: false,
+				reason: isSidecar ? 'sidecar_unsafe' : 'symlink',
+				detail: 'SQLite file identity changed during open (TOCTOU rejected)',
+			};
+		}
+		if (fstat.size > maxBytes) {
+			await handle.close();
+			return {
+				ok: false,
+				reason: 'io_error',
+				detail: `SQLite file exceeds snapshot limit (${maxBytes} bytes)`,
+			};
+		}
+		return { ok: true, handle, stat: fstat };
+	} catch (err) {
+		if (handle !== null) {
+			try {
+				await handle.close();
+			} catch {
+				// Best-effort close
+			}
+		}
+		if (isMissingErrno(err)) {
+			return { ok: false, reason: 'missing', detail: 'SQLite file disappeared during open' };
+		}
+		return {
+			ok: false,
+			reason: isSidecar ? 'sidecar_unsafe' : isSymlinkErrno(err) ? 'symlink' : 'io_error',
+			detail: `Failed to open SQLite file: ${(err as NodeJS.ErrnoException).code ?? String(err)}`,
+		};
+	}
+}
+
+async function copyPinnedHandleToFileAsync(
+	srcHandle: fs.promises.FileHandle,
+	destPath: string,
+	maxBytes: number
+): Promise<void> {
+	const destHandle = await fs.promises.open(destPath, 'w', 0o600);
+	try {
+		const buf = Buffer.allocUnsafe(64 * 1024);
+		let offset = 0;
+		for (;;) {
+			const remaining = maxBytes - offset;
+			if (remaining < 0) {
+				throw new Error(`SQLite file grew past snapshot limit (${maxBytes} bytes)`);
+			}
+			const toRead = Math.min(buf.length, remaining + 1);
+			const { bytesRead } = await srcHandle.read(buf, 0, toRead, offset);
+			if (bytesRead <= 0) break;
+			if (offset + bytesRead > maxBytes) {
+				throw new Error(`SQLite file grew past snapshot limit (${maxBytes} bytes)`);
+			}
+			let written = 0;
+			while (written < bytesRead) {
+				const res = await destHandle.write(buf, written, bytesRead - written);
+				if (res.bytesWritten <= 0) {
+					throw new Error('Unexpected zero-byte write while copying SQLite snapshot');
+				}
+				written += res.bytesWritten;
+			}
+			offset += bytesRead;
+		}
+	} finally {
+		await destHandle.close();
+	}
+}
+
+function delayAsync(ms: number): Promise<void> {
+	return new Promise((resolve) => {
+		const timer = setTimeout(resolve, Math.max(1, ms));
+		if (typeof timer.unref === 'function') {
+			timer.unref();
+		}
+	});
+}
+
+/**
+ * Non-blocking async version of {@link createSafeSqliteReadSnapshot}.
+ *
+ * Performs chunked FD-pinned copies off the main event loop via `fs.promises` and uses
+ * non-blocking `setTimeout` backoff on retries so large (up to 256 MiB) SQLite snapshots
+ * never stall the Electron main thread. Copies `-wal`, `-shm`, and `-journal` alongside
+ * the main database and obeys CodeRabbit I2 (never probing source WAL DBs based on
+ * earlier sidecar checks).
+ */
+export async function createSafeSqliteReadSnapshotAsync(
+	dbPath: string,
+	options: SafeSqliteReadSnapshotAsyncOptions = {}
+): Promise<SafeSqliteReadSnapshotAsyncResult> {
+	const platform = options.platform ?? process.platform;
+	const maxBytes = options.maxBytes ?? MAX_SQLITE_SNAPSHOT_BYTES;
+	const maxRetries = Math.max(1, Math.min(options.maxRetries ?? MAX_SQLITE_SNAPSHOT_RETRIES, 6));
+	let backoffMs = Math.max(5, Math.min(options.retryBackoffMs ?? 15, 250));
+
+	const validation = validateSqliteDatabasePath(dbPath, {
+		allowedRoot: options.allowedRoot,
+		mustExist: true,
+		platform,
+	});
+	if (!validation.ok) {
+		return validation;
+	}
+	const resolvedPath = validation.resolvedPath;
+	let canonicalAllowedRoot: string | undefined;
+	if (options.allowedRoot) {
+		try {
+			canonicalAllowedRoot = await fs.promises.realpath(path.resolve(options.allowedRoot));
+		} catch (err) {
+			return {
+				ok: false,
+				reason: isMissingErrno(err) ? 'missing' : isSymlinkErrno(err) ? 'symlink' : 'io_error',
+				detail: `Failed to resolve allowed root realpath: ${(err as NodeJS.ErrnoException).code ?? 'error'}`,
+			};
+		}
+	}
+
+	for (let attempt = 0; attempt < maxRetries; attempt += 1) {
+		let mainHandle: fs.promises.FileHandle | null = null;
+		let walHandle: fs.promises.FileHandle | null = null;
+		let shmHandle: fs.promises.FileHandle | null = null;
+		let journalHandle: fs.promises.FileHandle | null = null;
+		let tempDir: string | null = null;
+
+		const cleanupTempAsync = async (): Promise<void> => {
+			if (!tempDir) return;
+			const dirToRemove = tempDir;
+			tempDir = null;
+			try {
+				await fs.promises.rm(dirToRemove, { recursive: true, force: true });
+			} catch {
+				// Best-effort cleanup
+			}
+		};
+
+		const closeHandlesAsync = async (): Promise<void> => {
+			for (const h of [journalHandle, shmHandle, walHandle, mainHandle]) {
+				if (h !== null) {
+					try {
+						await h.close();
+					} catch {
+						// Best-effort close
+					}
+				}
+			}
+			journalHandle = null;
+			shmHandle = null;
+			walHandle = null;
+			mainHandle = null;
+		};
+
+		try {
+			const mainOpen = await openPinnedSqliteFileAsync(
+				resolvedPath,
+				canonicalAllowedRoot,
+				platform,
+				maxBytes,
+				false
+			);
+			if (!mainOpen.ok) return mainOpen;
+			mainHandle = mainOpen.handle;
+			const mainStatBefore = mainOpen.stat;
+
+			// Read 32-byte SQLite header directly from the pinned FD to detect WAL mode
+			const header = Buffer.alloc(32);
+			const { bytesRead: headerBytes } = await mainHandle.read(header, 0, 32, 0);
+			const isWalMode = headerBytes >= 20 && (header[18] === 2 || header[19] === 2);
+
+			// Open optional -wal sidecar via pinned FD
+			let walStatBefore: fs.Stats | null = null;
+			const walPath = `${resolvedPath}-wal`;
+			const walOpen = await openPinnedSqliteFileAsync(
+				walPath,
+				canonicalAllowedRoot,
+				platform,
+				maxBytes,
+				true
+			);
+			if (walOpen.ok) {
+				walHandle = walOpen.handle;
+				walStatBefore = walOpen.stat;
+			} else if (walOpen.reason !== 'missing') {
+				return walOpen;
+			}
+
+			// Open optional -shm sidecar via pinned FD
+			const shmPath = `${resolvedPath}-shm`;
+			const shmOpen = await openPinnedSqliteFileAsync(
+				shmPath,
+				canonicalAllowedRoot,
+				platform,
+				maxBytes,
+				true
+			);
+			if (shmOpen.ok) {
+				shmHandle = shmOpen.handle;
+			} else if (shmOpen.reason !== 'missing') {
+				return shmOpen;
+			}
+
+			// Open optional -journal sidecar via pinned FD
+			const journalPath = `${resolvedPath}-journal`;
+			const journalOpen = await openPinnedSqliteFileAsync(
+				journalPath,
+				canonicalAllowedRoot,
+				platform,
+				maxBytes,
+				true
+			);
+			if (journalOpen.ok) {
+				journalHandle = journalOpen.handle;
+			} else if (journalOpen.reason !== 'missing') {
+				return journalOpen;
+			}
+
+			// CodeRabbit I2: never probe source WAL DBs based on earlier sidecar checks.
+			const canProbeLock =
+				options.probeExclusiveLock !== undefined &&
+				((!isWalMode && walHandle === null) || platform === 'darwin');
+			if (canProbeLock && options.probeExclusiveLock) {
+				const probeTarget =
+					platform === 'linux'
+						? `/proc/self/fd/${mainHandle.fd}`
+						: platform === 'darwin'
+							? `/dev/fd/${mainHandle.fd}`
+							: resolvedPath;
+				try {
+					await options.probeExclusiveLock(probeTarget);
+				} catch (err) {
+					if (isSqliteLockedOrBusy(err)) {
+						if (attempt + 1 < maxRetries) {
+							await delayAsync(backoffMs);
+							backoffMs = Math.min(200, backoffMs * 2);
+							continue;
+						}
+						return {
+							ok: false,
+							reason: 'busy',
+							detail: 'SQLite database is busy or exclusively locked',
+						};
+					}
+				}
+			}
+
+			tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'maestro-crew-sqlite-'));
+			try {
+				await fs.promises.chmod(tempDir, 0o700);
+			} catch {
+				// Best-effort on Windows
+			}
+			const snapshotDbPath = path.join(tempDir, 'snapshot.db');
+			await copyPinnedHandleToFileAsync(mainHandle, snapshotDbPath, maxBytes);
+			if (walHandle !== null) {
+				await copyPinnedHandleToFileAsync(walHandle, `${snapshotDbPath}-wal`, maxBytes);
+			}
+			if (shmHandle !== null) {
+				await copyPinnedHandleToFileAsync(shmHandle, `${snapshotDbPath}-shm`, maxBytes);
+			}
+			if (journalHandle !== null) {
+				await copyPinnedHandleToFileAsync(journalHandle, `${snapshotDbPath}-journal`, maxBytes);
+			}
+
+			const postValidation = validateSqliteDatabasePath(dbPath, {
+				allowedRoot: options.allowedRoot,
+				mustExist: true,
+				platform,
+			});
+			if (!postValidation.ok) {
+				await cleanupTempAsync();
+				return postValidation;
+			}
+
+			const mainStatAfter = await mainHandle.stat();
+			const pathStatAfter = safeLstat(resolvedPath).stat;
+			const walStatAfter = walHandle !== null ? await walHandle.stat() : null;
+			const walPathStatAfter = safeLstat(walPath).stat;
+
+			const mainChanged =
+				!pathStatAfter ||
+				pathStatAfter.isSymbolicLink() ||
+				mainStatAfter.size !== mainStatBefore.size ||
+				mainStatAfter.mtimeMs !== mainStatBefore.mtimeMs ||
+				mainStatAfter.ctimeMs !== mainStatBefore.ctimeMs ||
+				(mainStatBefore.ino !== 0 &&
+					pathStatAfter.ino !== 0 &&
+					(pathStatAfter.ino !== mainStatBefore.ino || pathStatAfter.dev !== mainStatBefore.dev));
+
+			const walChanged =
+				walStatBefore !== null
+					? !walStatAfter ||
+						!walPathStatAfter ||
+						walPathStatAfter.isSymbolicLink() ||
+						walStatAfter.size !== walStatBefore.size ||
+						walStatAfter.mtimeMs !== walStatBefore.mtimeMs ||
+						walStatAfter.ctimeMs !== walStatBefore.ctimeMs ||
+						(walStatBefore.ino !== 0 &&
+							walPathStatAfter.ino !== 0 &&
+							walPathStatAfter.ino !== walStatBefore.ino)
+					: walPathStatAfter !== null;
+
+			if (mainChanged || walChanged) {
+				await cleanupTempAsync();
+				if (attempt + 1 < maxRetries) {
+					await delayAsync(backoffMs);
+					backoffMs = Math.min(200, backoffMs * 2);
+				}
+				continue;
+			}
+
+			const finalizedDir = tempDir;
+			tempDir = null;
+			return {
+				ok: true,
+				snapshotDbPath,
+				sourceIdentity: {
+					path: resolvedPath,
+					dev: mainStatAfter.dev,
+					ino: mainStatAfter.ino,
+					size: mainStatAfter.size,
+					mtimeMs: mainStatAfter.mtimeMs,
+					ctimeMs: mainStatAfter.ctimeMs,
+					walSize: walStatAfter ? walStatAfter.size : null,
+					walMtimeMs: walStatAfter ? walStatAfter.mtimeMs : null,
+					walCtimeMs: walStatAfter ? walStatAfter.ctimeMs : null,
+					walIno: walStatAfter ? walStatAfter.ino : null,
+				},
+				cleanup: () => {
+					try {
+						fs.rmSync(finalizedDir, { recursive: true, force: true });
+					} catch {
+						// Best-effort cleanup
+					}
+				},
+				cleanupAsync: async () => {
+					try {
+						await fs.promises.rm(finalizedDir, { recursive: true, force: true });
+					} catch {
+						// Best-effort cleanup
+					}
+				},
+			};
+		} catch (err) {
+			await cleanupTempAsync();
+			return {
+				ok: false,
+				reason: isSqliteLockedOrBusy(err) ? 'busy' : 'io_error',
+				detail: err instanceof Error ? err.message : String(err),
+			};
+		} finally {
+			await closeHandlesAsync();
 		}
 	}
 

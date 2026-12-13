@@ -4,140 +4,145 @@
 
 import crypto from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import {
 	clearCrewWorkspaceHashCache,
-	computeCrewWorkspaceHash,
-	computeCrewWorkspaceHashSync,
+	getCachedCrewWorkspaceHash,
 	normalizeWorkspacePathForHash,
-	useResolvedCrewWorkspaceHash,
+	resolveCrewWorkspaceHash,
+	useCrewWorkspaceHash,
 } from '../../../renderer/utils/crewWorkspaceHash';
 
 describe('crewWorkspaceHash', () => {
 	const originalEncore = useSettingsStore.getState().encoreFeatures;
+	const origMaestro = (window as unknown as { maestro?: unknown }).maestro;
 
 	afterEach(() => {
 		useSettingsStore.setState({ encoreFeatures: originalEncore });
+		(window as unknown as { maestro?: unknown }).maestro = origMaestro;
 		clearCrewWorkspaceHashCache();
 	});
 
-	it('resolves identical 16-char SHA-256 workspace hashes on plain-HTTP LAN when crypto.subtle is unavailable', async () => {
-		const originalCryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
-		const testPaths = [
-			'/Users/demo/repos/maestro',
-			'/Users/demo/repos/' + 'a'.repeat(80),
-			'/Users/demo/repos/cafe-naif-日本語-🚀',
-			'C:\\Users\\Demo\\Projects\\Maestro\\',
-			'/',
-		];
+	it('resolves local vs SSH remote hashes via crew:resolve-workspace-hash IPC without mixing caches (I17/I22/I32)', async () => {
+		const resolveWorkspaceHash = vi.fn(
+			async (req: { workspacePath: string; isRemote?: boolean }) => ({
+				workspaceHash: req.isRemote ? 'remote0011223344' : 'local00aabbccdde',
+			})
+		);
 
-		try {
-			Object.defineProperty(globalThis, 'crypto', {
-				configurable: true,
-				value: {},
-			});
-			clearCrewWorkspaceHashCache();
+		useSettingsStore.setState({ encoreFeatures: { ...originalEncore, crew: true } });
+		(window as unknown as { maestro: unknown }).maestro = {
+			crew: { resolveWorkspaceHash },
+		};
 
-			for (const rawPath of testPaths) {
-				const normalized = normalizeWorkspacePathForHash(rawPath);
-				const expected = crypto
-					.createHash('sha256')
-					.update(normalized, 'utf8')
-					.digest('hex')
-					.slice(0, 16);
-				expect(computeCrewWorkspaceHashSync(rawPath)).toBe(expected);
-				clearCrewWorkspaceHashCache();
-				expect(await computeCrewWorkspaceHash(rawPath)).toBe(expected);
-			}
+		const localHook = renderHook(() =>
+			useCrewWorkspaceHash({
+				path: '/shared/symlink-path',
+				isRemote: false,
+				enabled: true,
+			})
+		);
+		await waitFor(() => {
+			expect(localHook.result.current.pending).toBe(false);
+			expect(localHook.result.current.error).toBeNull();
+			expect(localHook.result.current.hash).toBe('local00aabbccdde');
+		});
 
-			clearCrewWorkspaceHashCache();
-			const expectedLan = crypto
-				.createHash('sha256')
-				.update('/tmp/lan-plain-http-workspace', 'utf8')
-				.digest('hex')
-				.slice(0, 16);
-			const { result } = renderHook(() =>
-				useResolvedCrewWorkspaceHash({
-					path: '/tmp/lan-plain-http-workspace',
-					enabled: true,
-				})
-			);
-			await waitFor(() => {
-				expect(result.current.pending).toBe(false);
-				expect(result.current.failed).toBe(false);
-				expect(result.current.hash).toBe(expectedLan);
-			});
-		} finally {
-			if (originalCryptoDescriptor) {
-				Object.defineProperty(globalThis, 'crypto', originalCryptoDescriptor);
-			}
-			clearCrewWorkspaceHashCache();
-		}
+		// Same path over SSH remote MUST NOT inherit the local canonical hash
+		const remoteHook = renderHook(() =>
+			useCrewWorkspaceHash({
+				path: '/shared/symlink-path',
+				isRemote: true,
+				enabled: true,
+			})
+		);
+		await waitFor(() => {
+			expect(remoteHook.result.current.pending).toBe(false);
+			expect(remoteHook.result.current.error).toBeNull();
+			expect(remoteHook.result.current.hash).toBe('remote0011223344');
+		});
+
+		expect(resolveWorkspaceHash).toHaveBeenCalledTimes(2);
+		expect(resolveWorkspaceHash).toHaveBeenNthCalledWith(1, {
+			workspacePath: '/shared/symlink-path',
+			isRemote: false,
+		});
+		expect(resolveWorkspaceHash).toHaveBeenNthCalledWith(2, {
+			workspacePath: '/shared/symlink-path',
+			isRemote: true,
+		});
+		expect(getCachedCrewWorkspaceHash('/shared/symlink-path', { isRemote: false })).toBe(
+			'local00aabbccdde'
+		);
+		expect(getCachedCrewWorkspaceHash('/shared/symlink-path', { isRemote: true })).toBe(
+			'remote0011223344'
+		);
 	});
 
-	it('resolves canonical host workspace hash for local symlinks while skipping host probe for SSH remotes', async () => {
-		const origMaestro = (window as unknown as { maestro?: unknown }).maestro;
-		const getDiffAttribution = vi.fn(async () => ({
-			workspaceHash: 'cafebabe12345678',
-			workspaceLabel: 'real-repo',
-			ref: null,
-			headSha: null,
-			files: {},
-			totalFilesInspected: 0,
-			truncatedCount: 0,
-			generatedAtMs: Date.now(),
-		}));
+	it('never caches transient IPC bridge failures and recovers cleanly on retry (I18)', async () => {
+		const resolveWorkspaceHash = vi
+			.fn()
+			.mockRejectedValueOnce(new Error('IPC temporarily unavailable'))
+			.mockResolvedValueOnce({ workspaceHash: 'recovered1234567' });
 
-		try {
-			useSettingsStore.setState({
-				encoreFeatures: { ...originalEncore, crew: true },
-			});
-			(window as unknown as { maestro: unknown }).maestro = {
-				crew: { getDiffAttribution },
-			};
-			clearCrewWorkspaceHashCache();
+		useSettingsStore.setState({ encoreFeatures: { ...originalEncore, crew: true } });
+		(window as unknown as { maestro: unknown }).maestro = {
+			crew: { resolveWorkspaceHash },
+		};
 
-			const localHook = renderHook(() =>
-				useResolvedCrewWorkspaceHash({
-					path: '/tmp/symlink-checkout',
-					isRemote: false,
-					enabled: true,
-				})
-			);
-			await waitFor(() => {
-				expect(localHook.result.current.pending).toBe(false);
-				expect(localHook.result.current.failed).toBe(false);
-				expect(localHook.result.current.hash).toBe('cafebabe12345678');
-			});
-			expect(getDiffAttribution).toHaveBeenCalledTimes(1);
-			expect(getDiffAttribution).toHaveBeenCalledWith({
-				cwd: '/tmp/symlink-checkout',
-				files: [],
-			});
+		const { result } = renderHook(() =>
+			useCrewWorkspaceHash({
+				path: '/tmp/transient-failure-repo',
+				isRemote: false,
+				enabled: true,
+			})
+		);
 
-			// SSH remote path must NOT probe local host getDiffAttribution
-			getDiffAttribution.mockClear();
-			const expectedRemoteLexical = crypto
-				.createHash('sha256')
-				.update('/remote/same-path', 'utf8')
-				.digest('hex')
-				.slice(0, 16);
-			const remoteHook = renderHook(() =>
-				useResolvedCrewWorkspaceHash({
-					path: '/remote/same-path',
-					isRemote: true,
-					enabled: true,
-				})
-			);
-			await waitFor(() => {
-				expect(remoteHook.result.current.pending).toBe(false);
-				expect(remoteHook.result.current.hash).toBe(expectedRemoteLexical);
-			});
-			expect(getDiffAttribution).not.toHaveBeenCalled();
-		} finally {
-			(window as unknown as { maestro?: unknown }).maestro = origMaestro;
-			clearCrewWorkspaceHashCache();
-		}
+		await waitFor(() => {
+			expect(result.current.pending).toBe(false);
+			expect(result.current.failed).toBe(true);
+			expect(result.current.error).toContain('IPC temporarily unavailable');
+			expect(result.current.hash).toBeUndefined();
+		});
+
+		// Failure must NOT be cached
+		expect(
+			getCachedCrewWorkspaceHash('/tmp/transient-failure-repo', { isRemote: false })
+		).toBeUndefined();
+
+		act(() => {
+			result.current.retry();
+		});
+
+		await waitFor(() => {
+			expect(result.current.pending).toBe(false);
+			expect(result.current.failed).toBe(false);
+			expect(result.current.error).toBeNull();
+			expect(result.current.hash).toBe('recovered1234567');
+		});
+		expect(resolveWorkspaceHash).toHaveBeenCalledTimes(2);
+	});
+
+	it('distinguishes empty path from resolution failure and falls back to WebCrypto when preload is absent', async () => {
+		const emptyHook = renderHook(() =>
+			useCrewWorkspaceHash({
+				path: '',
+				enabled: true,
+			})
+		);
+		expect(emptyHook.result.current.hash).toBeUndefined();
+		expect(emptyHook.result.current.pending).toBe(false);
+		expect(emptyHook.result.current.error).toBeNull();
+		expect(emptyHook.result.current.failed).toBe(false);
+
+		const normalized = normalizeWorkspacePathForHash('C:\\Users\\Demo\\Projects\\Maestro\\');
+		expect(normalized).toBe('c:\\Users\\Demo\\Projects\\Maestro');
+		const expected = crypto
+			.createHash('sha256')
+			.update(normalized, 'utf8')
+			.digest('hex')
+			.slice(0, 16);
+		expect(await resolveCrewWorkspaceHash('C:\\Users\\Demo\\Projects\\Maestro\\')).toBe(expected);
 	});
 });

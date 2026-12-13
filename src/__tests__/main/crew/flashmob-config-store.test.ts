@@ -533,4 +533,80 @@ describe('CrewFlashMob v0.8.4-v0.8.11 Runtime Config Store', () => {
 		expect(fs.readFileSync(turnCapPath, 'utf8')).toBe(beforeTurnCapRaw);
 		expect(fs.readdirSync(configDir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
 	});
+
+	it('recovers from failed lock release via bounded retries and self-orphan token tracking without relaxing live-PID protection (CodeRabbit I23)', async () => {
+		const { withFileLock } = await import('../../../main/crew/lockfile');
+		const realDir = fs.realpathSync(configDir);
+		const lockPath = path.join(realDir, '.orphan-test.lock');
+
+		if (process.platform !== 'win32') {
+			// 1. Make directory read-only inside the critical section so ALL release unlink retries fail with EACCES,
+			//    leaving a real orphan lockfile owned by process.pid on disk.
+			try {
+				const first = withFileLock(
+					{
+						realDir,
+						lockFilename: '.orphan-test.lock',
+						label: 'orphan-test',
+						releaseRetryCount: 2,
+					},
+					() => {
+						fs.chmodSync(realDir, 0o500);
+						return 'first-done';
+					}
+				);
+				expect(first).toBe('first-done');
+				expect(fs.existsSync(lockPath)).toBe(true);
+			} finally {
+				fs.chmodSync(realDir, 0o700);
+			}
+
+			// 2. Restore directory permissions -> next acquire in this process proves it already released that exact token and reclaims it!
+			const second = withFileLock(
+				{
+					realDir,
+					lockFilename: '.orphan-test.lock',
+					label: 'orphan-test',
+					timeoutMs: 1_000,
+				},
+				() => 'second-done'
+			);
+			expect(second).toBe('second-done');
+			expect(fs.existsSync(lockPath)).toBe(false);
+		}
+
+		// 3. Untracked same-PID lock (e.g., an active critical section or unknown token) MUST NOT be reclaimed
+		try {
+			fs.writeFileSync(
+				lockPath,
+				JSON.stringify({
+					pid: process.pid,
+					token: 'untracked-active-token',
+					acquiredAtMs: Date.now(),
+				}),
+				'utf8'
+			);
+			const old = new Date(Date.now() - 60_000);
+			fs.utimesSync(lockPath, old, old);
+			expect(() =>
+				withFileLock(
+					{
+						realDir,
+						lockFilename: '.orphan-test.lock',
+						label: 'orphan-test',
+						timeoutMs: 120,
+						staleLockMs: 50,
+						deadPidMinAgeMs: 10,
+					},
+					() => 'should-not-run'
+				)
+			).toThrow(/Timed out acquiring orphan-test lock/);
+		} finally {
+			try {
+				fs.unlinkSync(lockPath);
+			} catch {
+				// Best-effort cleanup
+			}
+		}
+	});
 });

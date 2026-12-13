@@ -1,11 +1,13 @@
+import Database from 'better-sqlite3';
 import { execFileSync } from 'child_process';
-import * as fs from 'fs';
+import fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	assertPathContainedInRoot,
 	createSafeSqliteReadSnapshot,
+	createSafeSqliteReadSnapshotAsync,
 	parseSafeJson,
 	readBoundedFileSync,
 	readBoundedJsonSync,
@@ -13,6 +15,7 @@ import {
 	stripPrototypePollution,
 	validateSqliteDatabasePath,
 } from '../../../main/crew/path-safety';
+import { openReadOnlySqliteConnection } from '../../../main/crew/sqlite-reader-helpers';
 
 describe('Crew path-safety', () => {
 	let tempRoot: string;
@@ -270,6 +273,86 @@ describe('Crew path-safety', () => {
 		expect(unsafeSnap.ok).toBe(false);
 		if (!unsafeSnap.ok) {
 			expect(unsafeSnap.reason).toBe('sidecar_unsafe');
+		}
+	});
+
+	it('rejects premature EOF during bounded file reads instead of returning partial content (CodeRabbit I27)', () => {
+		const target = path.join(tempRoot, 'shrinking.txt');
+		fs.writeFileSync(target, 'A'.repeat(2048), 'utf8');
+		const readSpy = vi.spyOn(fs, 'readSync').mockReturnValueOnce(0);
+		try {
+			const res = readBoundedFileSync(target, { allowedRoot: tempRoot, maxBytes: 4096 });
+			expect(res.ok).toBe(false);
+			if (!res.ok) {
+				expect(res.reason).toBe('io_error');
+				expect(res.detail).toMatch(/premature EOF/i);
+			}
+		} finally {
+			readSpy.mockRestore();
+		}
+	});
+
+	it('never probes source WAL databases on Linux/Windows (CodeRabbit I2), copies -wal + -shm asynchronously, and sets PRAGMA trusted_schema = OFF', async () => {
+		const dbDir = path.join(tempRoot, 'wal-snap');
+		fs.mkdirSync(dbDir, { recursive: true });
+		const dbPath = path.join(dbDir, 'active.sqlite');
+		const writer = new Database(dbPath);
+		writer.pragma('journal_mode = WAL');
+		writer.pragma('wal_autocheckpoint = 0');
+		writer.exec('CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT);');
+		writer.prepare('INSERT INTO items VALUES (1, ?)').run('committed-in-wal');
+
+		try {
+			// On Linux/Windows, probeExclusiveLock MUST NOT run on WAL sources even if -wal and -shm exist
+			const probeSpy = vi.fn();
+			const linuxSnap = createSafeSqliteReadSnapshot(dbPath, {
+				allowedRoot: tempRoot,
+				platform: 'linux',
+				probeExclusiveLock: probeSpy,
+			});
+			expect(probeSpy).not.toHaveBeenCalled();
+			expect(linuxSnap.ok).toBe(true);
+			if (linuxSnap.ok) {
+				expect(fs.existsSync(`${linuxSnap.snapshotDbPath}-wal`)).toBe(true);
+				expect(fs.existsSync(`${linuxSnap.snapshotDbPath}-shm`)).toBe(true);
+				const ro = openReadOnlySqliteConnection(linuxSnap.snapshotDbPath, {
+					isPrivateSnapshot: true,
+				});
+				try {
+					expect(ro.readonly).toBe(true);
+					expect(ro.pragma('trusted_schema', { simple: true })).toBe(0);
+					expect(ro.pragma('query_only', { simple: true })).toBe(1);
+					const rows = ro.prepare('SELECT label FROM items').all() as Array<{ label: string }>;
+					expect(rows).toEqual([{ label: 'committed-in-wal' }]);
+				} finally {
+					ro.close();
+					linuxSnap.cleanup();
+				}
+			}
+
+			// Async snapshot copies off the main thread and preserves WAL data cleanly
+			const asyncSnap = await createSafeSqliteReadSnapshotAsync(dbPath, {
+				allowedRoot: tempRoot,
+				platform: 'linux',
+				probeExclusiveLock: probeSpy,
+			});
+			expect(probeSpy).not.toHaveBeenCalled();
+			expect(asyncSnap.ok).toBe(true);
+			if (asyncSnap.ok) {
+				const ro = openReadOnlySqliteConnection(asyncSnap.snapshotDbPath, {
+					isPrivateSnapshot: true,
+				});
+				try {
+					expect(ro.pragma('trusted_schema', { simple: true })).toBe(0);
+					const rows = ro.prepare('SELECT label FROM items').all() as Array<{ label: string }>;
+					expect(rows).toEqual([{ label: 'committed-in-wal' }]);
+				} finally {
+					ro.close();
+					await asyncSnap.cleanupAsync();
+				}
+			}
+		} finally {
+			writer.close();
 		}
 	});
 });

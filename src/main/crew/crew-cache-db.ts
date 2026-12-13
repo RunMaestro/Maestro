@@ -29,13 +29,15 @@ import type {
 } from '../../shared/crew/types';
 import { isSqliteCorruptionError } from '../../shared/sqliteErrors';
 import { resolveUserDataDir } from '../../shared/userDataDir';
+import { quarantineCorruptStore } from '../stores/corrupt-store-recovery';
+import { ensureSqliteColumns } from '../utils/sqlite-schema';
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
 export const CREW_CACHE_DB_FILENAME = 'crew-cache.sqlite';
-export const CREW_CACHE_SCHEMA_VERSION = 5;
+export const CREW_CACHE_SCHEMA_VERSION = 1;
 const CREW_CACHE_BUSY_TIMEOUT_MS = 3000;
 
 // ---------------------------------------------------------------------------
@@ -236,8 +238,9 @@ const CREW_CACHE_MIGRATIONS: readonly CrewMigration[] = [
 	{
 		version: 1,
 		description:
-			'Initial Crew cache schema: tasks, local persona runs, session attributions, 5-horizon highlights, roster prefs, and isolated INV-CREW-FUN-01 social tables',
-		sql: `
+			'Baseline Crew cache schema: tasks, enclave-isolated local persona runs, session attributions, 5-horizon highlights, roster prefs, isolated INV-CREW-FUN-01 social tables with reinforcement receipts, append-only decision journal, posture overrides, watchdog cooldowns, and Tier-0 persona pack opt-ins',
+		apply: (db: Database.Database) => {
+			db.exec(`
 CREATE TABLE IF NOT EXISTS _meta (
 	key TEXT PRIMARY KEY,
 	value TEXT NOT NULL
@@ -282,6 +285,7 @@ CREATE TABLE IF NOT EXISTS crew_persona_runs_local (
 	task_id TEXT,
 	idempotency_key TEXT,
 	persona_id TEXT NOT NULL,
+	enclave_id TEXT DEFAULT NULL,
 	workspace_hash TEXT NOT NULL,
 	workspace_label TEXT NOT NULL DEFAULT '',
 	effort_id TEXT,
@@ -365,8 +369,10 @@ CREATE TABLE IF NOT EXISTS crew_commendations (
 	persona_id TEXT NOT NULL,
 	workspace_hash TEXT,
 	task_id TEXT,
+	task_title TEXT,
 	note TEXT NOT NULL,
 	stamp_label TEXT,
+	reinforcement_json TEXT,
 	non_vv_badge INTEGER NOT NULL DEFAULT 1 CHECK (non_vv_badge = 1),
 	created_at_ms INTEGER NOT NULL
 );
@@ -385,13 +391,7 @@ CREATE TABLE IF NOT EXISTS crew_banter_history (
 	created_at_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_crew_banter_persona_time ON crew_banter_history(persona_id, created_at_ms DESC);
-`,
-	},
-	{
-		version: 2,
-		description:
-			'Phase 6 control loop schema: append-only crew_decision_journal, crew_posture_overrides, and crew_watchdog_cooldowns',
-		sql: `
+
 CREATE TABLE IF NOT EXISTS crew_decision_journal (
 	id TEXT PRIMARY KEY,
 	pushback_id TEXT NOT NULL,
@@ -405,6 +405,7 @@ CREATE TABLE IF NOT EXISTS crew_decision_journal (
 );
 CREATE INDEX IF NOT EXISTS idx_crew_decision_journal_pushback ON crew_decision_journal(pushback_id, created_at_ms DESC);
 CREATE INDEX IF NOT EXISTS idx_crew_decision_journal_workspace ON crew_decision_journal(workspace_id, created_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_crew_decision_journal_workspace_pushback ON crew_decision_journal(workspace_id, pushback_id, created_at_ms DESC);
 
 CREATE TRIGGER IF NOT EXISTS trg_crew_decision_journal_no_update
 BEFORE UPDATE ON crew_decision_journal
@@ -439,12 +440,7 @@ CREATE TABLE IF NOT EXISTS crew_watchdog_cooldowns (
 	acknowledged_run_key TEXT,
 	PRIMARY KEY (persona_id, workspace_id)
 );
-`,
-	},
-	{
-		version: 3,
-		description: 'Phase 9 Tier-0 crewPersonaPacks explicit per-pack opt-in state (Floor #8)',
-		sql: `
+
 CREATE TABLE IF NOT EXISTS crew_persona_pack_opt_ins (
 	pack_id TEXT PRIMARY KEY,
 	plugin_id TEXT NOT NULL,
@@ -453,44 +449,18 @@ CREATE TABLE IF NOT EXISTS crew_persona_pack_opt_ins (
 	updated_by TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_crew_persona_pack_opt_ins_plugin ON crew_persona_pack_opt_ins(plugin_id, updated_at_ms DESC);
-`,
-	},
-	{
-		version: 4,
-		description:
-			'Task-linked reward context & Crew reinforcement receipts on crew_commendations (INV-CREW-FUN-01 isolated)',
-		apply: (db: Database.Database) => {
-			const existingCols = new Set(
-				(db.prepare('PRAGMA table_info(crew_commendations)').all() as Array<{ name: string }>).map(
-					(col) => col.name
-				)
-			);
-			if (!existingCols.has('task_title')) {
-				db.exec('ALTER TABLE crew_commendations ADD COLUMN task_title TEXT;');
-			}
-			if (!existingCols.has('reinforcement_json')) {
-				db.exec('ALTER TABLE crew_commendations ADD COLUMN reinforcement_json TEXT;');
-			}
-		},
-	},
-	{
-		version: 5,
-		description:
-			'Enclave isolation column/index on crew_persona_runs_local and workspace-scoped pushback index on crew_decision_journal',
-		apply: (db: Database.Database) => {
-			const existingCols = new Set(
-				(
-					db.prepare('PRAGMA table_info(crew_persona_runs_local)').all() as Array<{ name: string }>
-				).map((col) => col.name)
-			);
-			if (!existingCols.has('enclave_id')) {
-				db.exec('ALTER TABLE crew_persona_runs_local ADD COLUMN enclave_id TEXT DEFAULT NULL;');
-			}
+`);
+
+			// Idempotently backfill columns on any pre-existing dev cache DB created before baseline squash.
+			ensureSqliteColumns(db, 'crew_commendations', [
+				{ name: 'task_title', definition: 'TEXT' },
+				{ name: 'reinforcement_json', definition: 'TEXT' },
+			]);
+			ensureSqliteColumns(db, 'crew_persona_runs_local', [
+				{ name: 'enclave_id', definition: 'TEXT DEFAULT NULL' },
+			]);
 			db.exec(
 				'CREATE INDEX IF NOT EXISTS idx_crew_local_runs_enclave_workspace ON crew_persona_runs_local(enclave_id, workspace_hash, created_at_ms DESC);'
-			);
-			db.exec(
-				'CREATE INDEX IF NOT EXISTS idx_crew_decision_journal_workspace_pushback ON crew_decision_journal(workspace_id, pushback_id, created_at_ms DESC);'
 			);
 		},
 	},
@@ -514,26 +484,18 @@ function applySecureFilePermissions(dbPath: string): void {
 }
 
 function quarantineCorruptCacheFile(dbPath: string): string | null {
-	const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-	const backupPath = `${dbPath}.corrupt-${stamp}`;
-	try {
-		if (fs.existsSync(dbPath)) {
-			fs.renameSync(dbPath, backupPath);
-		}
-		for (const suffix of ['-wal', '-shm', '-journal']) {
-			const sidecar = `${dbPath}${suffix}`;
-			if (fs.existsSync(sidecar)) {
-				try {
-					fs.unlinkSync(sidecar);
-				} catch {
-					// Ignore busy/missing sidecars on recovery
-				}
+	const backupPath = fs.existsSync(dbPath) ? quarantineCorruptStore(dbPath, '') : null;
+	for (const suffix of ['-wal', '-shm', '-journal']) {
+		const sidecar = `${dbPath}${suffix}`;
+		if (fs.existsSync(sidecar)) {
+			try {
+				fs.unlinkSync(sidecar);
+			} catch {
+				// Ignore busy/missing sidecars on recovery
 			}
 		}
-		return backupPath;
-	} catch {
-		return null;
 	}
+	return backupPath;
 }
 
 // ---------------------------------------------------------------------------

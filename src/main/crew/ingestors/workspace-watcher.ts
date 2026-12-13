@@ -24,6 +24,7 @@ import {
 	WATCHER_DEBOUNCE_MS,
 	WATCHER_MAX_DEPTH,
 } from '../../../shared/crew/constants';
+import { ignoreUnderRoot, SHALLOW_WATCH_OPTIONS } from '../../utils/watcher-ignore';
 import { resolveCrewConfigDir } from './crew-ledger-reader';
 import { hashWorkspacePath } from './maestro-session-tap';
 import { ROOT_PERSONA_SIDECAR_FILES } from './sidecar-reader';
@@ -214,14 +215,16 @@ export class CrewWorkspaceWatcher {
 	}
 
 	/**
-	 * Synchronously close EVERY watcher handle, clear EVERY debounce timer, and release state.
-	 * Guarantees `getActiveHandleCount() === 0` immediately on return (EdgeLord Floor #5).
+	 * Close EVERY watcher handle, clear EVERY debounce timer, and release state.
+	 * Releases tracked handle slots synchronously so `getActiveHandleCount() === 0`
+	 * immediately, and awaits every underlying `chokidar` watcher `close()`.
 	 */
-	stopAll(): void {
+	async stopAll(): Promise<void> {
 		this.stopped = true;
 		this.paused = false;
+		const closePromises: Array<Promise<void>> = [];
 		for (const id of Array.from(this.slots.keys())) {
-			this.closeSlot(id);
+			closePromises.push(this.closeSlot(id));
 		}
 		if (this.ledgerDebounceTimer !== null) {
 			clearTimeout(this.ledgerDebounceTimer);
@@ -232,13 +235,16 @@ export class CrewWorkspaceWatcher {
 			const watcher = this.ledgerWatcher;
 			this.ledgerWatcher = null;
 			try {
-				void watcher.close();
+				closePromises.push(Promise.resolve(watcher.close()));
 			} catch {
 				// Best-effort cleanup
 			}
 		}
 		this.queuedWhilePaused.clear();
 		this.omittedWorkspaceCount = 0;
+		if (closePromises.length > 0) {
+			await Promise.allSettled(closePromises);
+		}
 	}
 
 	private buildTargetedWatchPaths(target: WatchedWorkspaceTarget): string[] {
@@ -265,16 +271,19 @@ export class CrewWorkspaceWatcher {
 	private attachWorkspaceSlot(target: WatchedWorkspaceTarget): void {
 		const watchPaths = this.buildTargetedWatchPaths(target);
 		const watchPathsKey = watchPaths.join('\0');
-		// Use the Node fs.watch backend (`useFsEvents: false`) so non-persistent watches remain
-		// live on macOS (Chokidar's FSEvents handler skips live subscriptions when persistent=false).
 		const watcher = chokidar.watch(watchPaths, {
+			...SHALLOW_WATCH_OPTIONS,
 			ignoreInitial: true,
 			depth: WATCHER_MAX_DEPTH,
 			followSymlinks: false,
 			persistent: false,
-			useFsEvents: false,
 			awaitWriteFinish: false,
 			ignorePermissionErrors: true,
+			ignored: ignoreUnderRoot(target.workspaceRoot, {
+				skipDotfiles: false,
+				skipDirNames: ['node_modules', '.git', 'dist', 'build', 'target'],
+				skipCacheTaggedDirs: true,
+			}),
 		});
 
 		const slot: WorkspaceWatchSlot = {
@@ -331,15 +340,17 @@ export class CrewWorkspaceWatcher {
 		}
 
 		const targets = [path.join(configDir, 'ledger.db'), path.join(configDir, 'ledger.db-wal')];
-		// Use the Node fs.watch backend (`useFsEvents: false`) so non-persistent ledger watches
-		// stay live on macOS and survive atomic replace/unlink+recreate cycles.
 		const watcher = chokidar.watch(targets, {
+			...SHALLOW_WATCH_OPTIONS,
 			ignoreInitial: true,
 			depth: 0,
 			followSymlinks: false,
 			persistent: false,
-			useFsEvents: false,
 			ignorePermissionErrors: true,
+			ignored: ignoreUnderRoot(configDir, {
+				skipDotfiles: false,
+				skipDirNames: ['node_modules', '.git'],
+			}),
 		});
 
 		const onLedgerEvent = (changedPath: string): void => {
@@ -394,9 +405,9 @@ export class CrewWorkspaceWatcher {
 		this.onChange(event);
 	}
 
-	private closeSlot(workspaceId: string): void {
+	private closeSlot(workspaceId: string): Promise<void> {
 		const slot = this.slots.get(workspaceId);
-		if (!slot) return;
+		if (!slot) return Promise.resolve();
 		this.slots.delete(workspaceId);
 		this.queuedWhilePaused.delete(`ws:${workspaceId}`);
 		if (slot.debounceTimer !== null) {
@@ -405,9 +416,12 @@ export class CrewWorkspaceWatcher {
 		}
 		slot.pendingPaths.clear();
 		try {
-			void slot.watcher.close();
+			return Promise.resolve(slot.watcher.close()).catch(() => {
+				// Best-effort cleanup
+			});
 		} catch {
 			// Best-effort cleanup
+			return Promise.resolve();
 		}
 	}
 }

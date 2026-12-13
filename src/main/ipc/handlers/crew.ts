@@ -15,7 +15,10 @@
  * - `crew:set-visibility` pauses/resumes live watcher & coalesced broadcasts when parked/blurred.
  */
 
+import * as crypto from 'crypto';
+import * as path from 'path';
 import { ipcMain } from 'electron';
+import { realpathThroughAncestor } from '../../../shared/pathUtils';
 import { withErrorLogging, type CreateHandlerOptions } from '../../utils/ipcHandler';
 import { markDesktopOnlyChannel } from '../desktop-only-channels';
 import type { SafeSendFn } from '../../utils/safe-send';
@@ -47,6 +50,8 @@ import {
 	type CrewPostureSetRequest,
 	type CrewPushbackListRequest,
 	type CrewRefreshHighlightRequest,
+	type CrewResolveWorkspaceHashRequest,
+	type CrewResolveWorkspaceHashResult,
 	type CrewRosterFilter,
 	type CrewSetVisibilityRequest,
 	type CrewSetVisibilityResult,
@@ -97,6 +102,43 @@ const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 
 	context: LOG_CONTEXT,
 	operation,
 });
+
+function normalizeRemoteWorkspacePath(rawPath: string): string {
+	const winDriveMatch = /^([A-Za-z]:)([\\/].*)?$/.exec(rawPath);
+	if (winDriveMatch) {
+		const drive = winDriveMatch[1].toLowerCase();
+		const parts = (winDriveMatch[2] ?? '\\').split(/[\\/]+/);
+		const resolved: string[] = [];
+		for (const part of parts) {
+			if (!part || part === '.') continue;
+			if (part === '..') resolved.pop();
+			else resolved.push(part);
+		}
+		return resolved.length === 0 ? `${drive}\\` : `${drive}\\${resolved.join('\\')}`;
+	}
+	const normalized = path.posix.normalize(rawPath);
+	return normalized.length > 1 && normalized.endsWith('/') ? normalized.slice(0, -1) : normalized;
+}
+
+function resolveCrewWorkspaceHashOnHost(
+	req?: CrewResolveWorkspaceHashRequest
+): CrewResolveWorkspaceHashResult {
+	const raw = typeof req?.workspacePath === 'string' ? req.workspacePath.trim() : '';
+	if (!raw || raw.includes('\0')) {
+		return { workspaceHash: null };
+	}
+	const canonical = req?.isRemote
+		? normalizeRemoteWorkspacePath(raw)
+		: (() => {
+				const resolved = realpathThroughAncestor(path.resolve(raw));
+				return /^[A-Z]:[\\/]/.test(resolved)
+					? `${resolved[0].toLowerCase()}${resolved.slice(1)}`
+					: resolved;
+			})();
+	return {
+		workspaceHash: crypto.createHash('sha256').update(canonical, 'utf8').digest('hex').slice(0, 16),
+	};
+}
 
 interface CrewIpcDispatchOrigin {
 	actor: 'human-desktop' | 'human-web' | 'human-cli';
@@ -351,6 +393,11 @@ export function registerCrewHandlers(deps: CrewHandlerDependencies): () => void 
 	);
 	registerGated(CREW_IPC_CHANNELS.refresh, 'refresh', async () =>
 		(await requireService()).refresh()
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.resolveWorkspaceHash,
+		'resolveWorkspaceHash',
+		async (_origin, req?: CrewResolveWorkspaceHashRequest) => resolveCrewWorkspaceHashOnHost(req)
 	);
 	markDesktopOnlyChannel(CREW_IPC_CHANNELS.setVisibility);
 	{

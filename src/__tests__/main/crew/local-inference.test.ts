@@ -283,4 +283,74 @@ describe('Crew loopback local inference & zero-tool synthesizer', () => {
 		expect(src).not.toMatch(/\bfrom\s+['"]electron['"]/);
 		expect(src).not.toMatch(/[\u2013\u2014]/);
 	});
+
+	it('does not hang on oversized stream when reader.cancel() never resolves (CodeRabbit I25) and shares one deadline across probe + completion (CodeRabbit I26)', async () => {
+		// CodeRabbit I25: hung reader.cancel() must not block rejection on oversized response
+		let cancelRequested = false;
+		const hungCancelFetch = vi.fn(async () => {
+			const stream = new ReadableStream<Uint8Array>({
+				pull(controller) {
+					controller.enqueue(new Uint8Array(64 * 1024).fill(66));
+				},
+				cancel() {
+					cancelRequested = true;
+					return new Promise<void>(() => {
+						// Intentionally never resolves
+					});
+				},
+			});
+			return { ok: true, status: 200, body: stream } as unknown as Response;
+		}) as unknown as LocalInferenceFetch;
+
+		const startedAt = Date.now();
+		await expect(
+			invokeLoopbackLocalInference(
+				{
+					enabled: true,
+					protocol: 'ollama',
+					endpoint: 'http://127.0.0.1:11434',
+					model: 'qwen3.8:latest',
+				},
+				'hi',
+				5_000,
+				hungCancelFetch
+			)
+		).rejects.toThrow(/exceeded maximum size/i);
+		expect(cancelRequested).toBe(true);
+		expect(Date.now() - startedAt).toBeLessThan(1_000);
+
+		// CodeRabbit I26: shared deadline across probe and completion
+		const slowProbeFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = typeof input === 'string' ? input : input.toString();
+			if (url.endsWith('/api/tags')) {
+				await new Promise((r) => setTimeout(r, 80));
+				return {
+					ok: true,
+					status: 200,
+					text: async () => JSON.stringify({ models: [{ name: 'qwen3.8:latest' }] }),
+				} as unknown as Response;
+			}
+			// Completion waits for abort signal if remaining budget is tiny
+			return new Promise<Response>((_resolve, reject) => {
+				init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+			});
+		}) as unknown as LocalInferenceFetch;
+
+		const sharedStart = Date.now();
+		await expect(
+			invokeLoopbackLocalInference(
+				{
+					enabled: true,
+					protocol: 'ollama',
+					endpoint: 'http://127.0.0.1:11434',
+					model: '',
+				},
+				'hi',
+				120,
+				slowProbeFetch
+			)
+		).rejects.toThrow(/timed out/i);
+		// Must fail near the shared 120ms budget, NOT 120ms probe + another 120ms completion
+		expect(Date.now() - sharedStart).toBeLessThan(210);
+	});
 });

@@ -4,7 +4,10 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readWorkspaceSidecars } from '../../../main/crew/ingestors/sidecar-reader';
-import { readWorkspaceWaveTelemetry } from '../../../main/crew/ingestors/wave-telemetry-reader';
+import {
+	readWorkspaceWaveTelemetry,
+	readWorkspaceWaveTelemetryAsync,
+} from '../../../main/crew/ingestors/wave-telemetry-reader';
 import { CrewWorkspaceWatcher } from '../../../main/crew/ingestors/workspace-watcher';
 import { MAX_SIDECAR_BYTES, MAX_WATCHED_WORKSPACES } from '../../../shared/crew/constants';
 
@@ -495,5 +498,24 @@ describe('Source B workspace ingestors (wave-telemetry, sidecar-reader, workspac
 		} finally {
 			fs.rmSync(walWs, { recursive: true, force: true });
 		}
+	});
+
+	it('supports non-blocking async wave-telemetry snapshot reads and awaits watcher.close() in stopAll()', async () => {
+		const dbPath = path.join(tempRoot, '.local', 'wave-telemetry.sqlite');
+		createWaveTelemetryFixture(dbPath, 'WAL');
+		const asyncSnap = await readWorkspaceWaveTelemetryAsync(tempRoot);
+		expect(asyncSnap.status).toBe('ok');
+		expect(asyncSnap.events).toHaveLength(1);
+		expect(asyncSnap.events[0].personaId).toBe('neckbeard');
+
+		fs.mkdirSync(path.join(tempRoot, '.crew', 'flashmob'), { recursive: true });
+		const watcher = new CrewWorkspaceWatcher({
+			watchLedgerWal: false,
+			onChange: () => {},
+		});
+		watcher.setWorkspaces([{ workspaceId: 'ws-await', workspaceRoot: tempRoot }]);
+		expect(watcher.getActiveHandleCount()).toBe(1);
+		await watcher.stopAll();
+		expect(watcher.getActiveHandleCount()).toBe(0);
 	});
 });

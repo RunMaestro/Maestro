@@ -21,8 +21,6 @@
  *   `CrewSetupValidationReceipt`.
  */
 
-import { spawn } from 'child_process';
-import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -52,16 +50,17 @@ import type {
 	CrewSetupValidationReceipt,
 } from '../../shared/crew/types';
 import { foldPathCase, isPathWithin } from '../utils/real-path-containment';
-import { buildSpawnPath } from '../utils/spawnPath';
 import { validateNonSymlinkBinary } from './crew-cli-bridge';
 import { redactCrewText } from './dlp-redactor';
 import { resolveCrewConfigDir } from './ingestors/crew-ledger-reader';
 import { readCrewRegistry } from './ingestors/crew-registry-reader';
+import { writeFileAtomicNoFollow } from './lockfile';
 import {
 	assertPathContainedInRoot,
 	readBoundedJsonSync,
 	validateSqliteDatabasePath,
 } from './path-safety';
+import { buildScrubbedSubprocessEnv, runBoundedSubprocess } from './subprocess-runner';
 
 // ---------------------------------------------------------------------------
 // Constants & Hardcoded Allowlists
@@ -133,12 +132,35 @@ const FORBIDDEN_SYSTEM_PREFIXES_POSIX = [
 	'/boot',
 ];
 
-const FORBIDDEN_SYSTEM_PREFIXES_WIN = [
-	'c:\\windows',
-	'c:\\program files',
-	'c:\\program files (x86)',
-	'c:\\programdata',
-];
+/**
+ * Derive forbidden Windows system root prefixes from `process.env.SYSTEMROOT`
+ * (defaulting safely to `C:\Windows` only when unset) so non-C: Windows installs
+ * are protected identically without hardcoding `C:\`.
+ */
+function getForbiddenSystemPrefixesWin(env: NodeJS.ProcessEnv = process.env): string[] {
+	const rawSystemRoot = (env.SYSTEMROOT || env.SystemRoot || 'C:\\Windows')
+		.trim()
+		.replace(/[\\/]+$/, '');
+	const systemRoot = /^[a-zA-Z]:\\/.test(rawSystemRoot) ? rawSystemRoot : 'C:\\Windows';
+	const driveMatch = /^([a-zA-Z]:)/.exec(systemRoot);
+	const systemDrive = driveMatch ? driveMatch[1] : 'C:';
+
+	const normalizeWinDir = (raw: string | undefined, fallback: string): string => {
+		const trimmed = (raw ?? '').trim().replace(/[\\/]+$/, '');
+		return /^[a-zA-Z]:\\/.test(trimmed) ? trimmed : fallback;
+	};
+
+	const programFiles = normalizeWinDir(env.ProgramFiles, `${systemDrive}\\Program Files`);
+	const programFilesX86 = normalizeWinDir(
+		env['ProgramFiles(x86)'],
+		`${systemDrive}\\Program Files (x86)`
+	);
+	const programData = normalizeWinDir(env.ProgramData, `${systemDrive}\\ProgramData`);
+
+	return Array.from(
+		new Set([systemRoot, programFiles, programFilesX86, programData].map((p) => p.toLowerCase()))
+	);
+}
 
 /** Maps Maestro agent provider IDs to Crew harness identifiers. */
 const MAESTRO_PROVIDER_TO_HARNESS: Readonly<Record<string, string>> = {
@@ -331,34 +353,15 @@ export function buildScrubbedChildEnv(
 	extraEnv: Record<string, string> = {},
 	platform: NodeJS.Platform = process.platform
 ): NodeJS.ProcessEnv {
-	const allowedKeys = new Set<string>(
-		platform === 'win32'
-			? [...ALLOWED_CHILD_ENV_KEYS_COMMON, ...ALLOWED_CHILD_ENV_KEYS_WIN32]
-			: ALLOWED_CHILD_ENV_KEYS_COMMON
-	);
-	const clean: NodeJS.ProcessEnv = {};
-	for (const [key, value] of Object.entries(baseEnv)) {
-		if (typeof value !== 'string' || value.length === 0) continue;
-		const upper = key.toUpperCase();
-		if (!allowedKeys.has(upper)) continue;
-		// Normalize `Path` -> `PATH` so callers and child processes see a single canonical entry
-		const canonicalKey = upper === 'PATH' ? 'PATH' : upper;
-		if (canonicalKey === 'PATH' && clean.PATH !== undefined) continue;
-		clean[canonicalKey] = value;
-	}
-	// When inheriting the live Electron process env, expand PATH via Maestro's canonical
-	// spawn-path builder so GUI launches find Node/Git/shims (nvm, fnm, volta, Homebrew, etc.).
-	if (baseEnv === process.env && !('PATH' in extraEnv)) {
-		clean.PATH = buildSpawnPath();
-	}
-	for (const [key, value] of Object.entries(extraEnv)) {
-		clean[key] = value;
-	}
-	// Always pin git safety variables last so ambient or extra env cannot re-enable git hooks/prompts
-	clean.GIT_TERMINAL_PROMPT = '0';
-	clean.GIT_CONFIG_NOSYSTEM = '1';
-	clean.GIT_CONFIG_GLOBAL = platform === 'win32' ? 'NUL' : '/dev/null';
-	return clean;
+	return buildScrubbedSubprocessEnv({
+		baseEnv,
+		platform,
+		allowedCommonKeys: ALLOWED_CHILD_ENV_KEYS_COMMON,
+		allowedWin32Keys: ALLOWED_CHILD_ENV_KEYS_WIN32,
+		expandSpawnPath: true,
+		extraEnv,
+		pinGitSafety: true,
+	});
 }
 
 /**
@@ -397,7 +400,7 @@ function isInsideMacOsPerUserTmpDir(resolved: string, platform: NodeJS.Platform)
 function findForbiddenSystemPrefix(resolved: string, platform: NodeJS.Platform): string | null {
 	const lowered = resolved.toLowerCase();
 	if (platform === 'win32') {
-		for (const prefix of FORBIDDEN_SYSTEM_PREFIXES_WIN) {
+		for (const prefix of getForbiddenSystemPrefixesWin()) {
 			if (lowered === prefix || lowered.startsWith(`${prefix}\\`)) {
 				return prefix;
 			}
@@ -544,224 +547,75 @@ export function validateSafeReposDir(
 
 /**
  * Default safe host-owned command runner enforcing `shell: false`, `AbortSignal`,
- * independent deadline tracking, and bounded SIGTERM -> SIGKILL termination before settling.
+ * independent deadline tracking, and canonical Maestro `stopProcess()` termination.
  */
-export function runSafeExecFile(request: CrewExecFileRequest): Promise<CrewExecFileResult> {
-	return new Promise((resolvePromise) => {
-		if (request.signal?.aborted === true) {
-			resolvePromise({
-				exitCode: 1,
-				stdout: '',
-				stderr: 'Operation cancelled',
-				cancelled: true,
-				timedOut: false,
-			});
-			return;
-		}
+export async function runSafeExecFile(request: CrewExecFileRequest): Promise<CrewExecFileResult> {
+	const timeoutMs = Math.max(1, request.timeoutMs ?? 120_000);
+	const maxBuffer = MAX_SETUP_LOG_TAIL_BYTES * 2;
+	const killGraceMs = Math.min(2_000, Math.max(100, Math.floor(timeoutMs / 2)));
 
-		const timeoutMs = Math.max(1, request.timeoutMs ?? 120_000);
-		const maxBuffer = MAX_SETUP_LOG_TAIL_BYTES * 2;
-		const killGraceMs = Math.min(2_000, Math.max(100, Math.floor(timeoutMs / 2)));
-		const forceSettleMs = 500;
-
-		let settled = false;
-		let timedOut = false;
-		let cancelled = false;
-		let overflowed = false;
-		const stdoutChunks: Buffer[] = [];
-		const stderrChunks: Buffer[] = [];
-		let stdoutBytes = 0;
-		let stderrBytes = 0;
-		let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
-		let killTimer: ReturnType<typeof setTimeout> | null = null;
-		let forceSettleTimer: ReturnType<typeof setTimeout> | null = null;
-
-		const cleanup = (): void => {
-			if (deadlineTimer !== null) {
-				clearTimeout(deadlineTimer);
-				deadlineTimer = null;
-			}
-			if (killTimer !== null) {
-				clearTimeout(killTimer);
-				killTimer = null;
-			}
-			if (forceSettleTimer !== null) {
-				clearTimeout(forceSettleTimer);
-				forceSettleTimer = null;
-			}
-			request.signal?.removeEventListener('abort', onAbort);
-		};
-
-		const finish = (result: CrewExecFileResult): void => {
-			if (settled) return;
-			settled = true;
-			cleanup();
-			resolvePromise(result);
-		};
-
-		let child: ReturnType<typeof spawn>;
-		const onAbort = (): void => {
-			cancelled = true;
-			terminateChild();
-		};
-
-		const terminateChild = (): void => {
-			if (settled) return;
-			try {
-				child.kill('SIGTERM');
-			} catch {
-				// Ignore if child already exited
-			}
-			if (killTimer !== null) return;
-			killTimer = setTimeout(() => {
-				if (settled) return;
-				try {
-					child.kill('SIGKILL');
-				} catch {
-					// Ignore if child already exited
-				}
-				forceSettleTimer = setTimeout(() => {
-					const outStr = Buffer.concat(stdoutChunks).toString('utf8');
-					const errStr = Buffer.concat(stderrChunks).toString('utf8');
-					finish({
-						exitCode: 1,
-						stdout: outStr,
-						stderr: timedOut
-							? errStr || `Command timed out after ${timeoutMs}ms`
-							: cancelled
-								? errStr || 'Operation cancelled'
-								: errStr || `Command output exceeded maxBuffer (${maxBuffer} bytes)`,
-						cancelled: !timedOut && cancelled,
-						timedOut,
-					});
-				}, forceSettleMs);
-			}, killGraceMs);
-		};
-
-		try {
-			child = spawn(request.command, [...request.args], {
-				cwd: request.cwd,
-				env: request.env,
-				shell: false,
-				windowsHide: true,
-				stdio: [request.stdin !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-			});
-		} catch (err) {
-			const e = err as NodeJS.ErrnoException;
-			finish({
-				exitCode: 1,
-				stdout: '',
-				stderr: e?.message ?? String(err),
-				cancelled: Boolean(request.signal?.aborted),
-				timedOut: false,
-			});
-			return;
-		}
-
-		const appendChunk = (
-			chunk: Buffer | string,
-			target: Buffer[],
-			currentBytes: number
-		): number => {
-			const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
-			if (currentBytes + buf.byteLength > maxBuffer) {
-				const remaining = Math.max(0, maxBuffer - currentBytes);
-				if (remaining > 0) target.push(buf.subarray(0, remaining));
-				overflowed = true;
-				terminateChild();
-				return maxBuffer;
-			}
-			target.push(buf);
-			return currentBytes + buf.byteLength;
-		};
-
-		child.stdout?.on('data', (chunk: Buffer | string) => {
-			stdoutBytes = appendChunk(chunk, stdoutChunks, stdoutBytes);
-		});
-		child.stderr?.on('data', (chunk: Buffer | string) => {
-			stderrBytes = appendChunk(chunk, stderrChunks, stderrBytes);
-		});
-
-		request.signal?.addEventListener('abort', onAbort, { once: true });
-
-		deadlineTimer = setTimeout(() => {
-			timedOut = true;
-			terminateChild();
-		}, timeoutMs);
-
-		if (request.stdin !== undefined && child.stdin) {
-			child.stdin.on('error', () => {
-				// Ignore EPIPE if child exits before consuming stdin
-			});
-			child.stdin.end(request.stdin, 'utf8');
-		}
-
-		child.on('error', (err: NodeJS.ErrnoException) => {
-			const outStr = Buffer.concat(stdoutChunks).toString('utf8');
-			const errStr = Buffer.concat(stderrChunks).toString('utf8');
-			finish({
-				exitCode: 1,
-				stdout: outStr,
-				stderr: errStr || err.message,
-				cancelled: !timedOut && (cancelled || request.signal?.aborted === true),
-				timedOut,
-			});
-		});
-
-		child.on('close', (code, signal) => {
-			const outStr = Buffer.concat(stdoutChunks).toString('utf8');
-			const errStr = Buffer.concat(stderrChunks).toString('utf8');
-			if (timedOut) {
-				finish({
-					exitCode: typeof code === 'number' && code !== 0 ? code : 1,
-					stdout: outStr,
-					stderr: errStr || `Command timed out after ${timeoutMs}ms`,
-					cancelled: false,
-					timedOut: true,
-				});
-				return;
-			}
-			if (cancelled || request.signal?.aborted === true) {
-				finish({
-					exitCode: typeof code === 'number' && code !== 0 ? code : 1,
-					stdout: outStr,
-					stderr: errStr || 'Operation cancelled',
-					cancelled: true,
-					timedOut: false,
-				});
-				return;
-			}
-			if (overflowed) {
-				finish({
-					exitCode: typeof code === 'number' && code !== 0 ? code : 1,
-					stdout: outStr,
-					stderr: errStr || `Command output exceeded maxBuffer (${maxBuffer} bytes)`,
-					cancelled: false,
-					timedOut: false,
-				});
-				return;
-			}
-			if (code === 0) {
-				finish({
-					exitCode: 0,
-					stdout: outStr,
-					stderr: errStr,
-					cancelled: false,
-					timedOut: false,
-				});
-				return;
-			}
-			finish({
-				exitCode: typeof code === 'number' ? code : 1,
-				stdout: outStr,
-				stderr:
-					errStr ||
-					(signal ? `Process terminated by ${signal}` : `Process exited with code ${code ?? 1}`),
-				cancelled: false,
-				timedOut: false,
-			});
-		});
+	const res = await runBoundedSubprocess({
+		command: request.command,
+		args: request.args,
+		cwd: request.cwd,
+		env: request.env,
+		timeoutMs,
+		maxBufferBytes: maxBuffer,
+		killGraceMs,
+		forceSettleMs: 500,
+		signal: request.signal,
+		stdin: request.stdin,
+		label: `crew-setup:${request.command}`,
 	});
+
+	if (res.timedOut) {
+		return {
+			exitCode: typeof res.exitCode === 'number' && res.exitCode !== 0 ? res.exitCode : 1,
+			stdout: res.stdout,
+			stderr: res.stderr || `Command timed out after ${timeoutMs}ms`,
+			cancelled: false,
+			timedOut: true,
+		};
+	}
+	if (res.cancelled) {
+		return {
+			exitCode: typeof res.exitCode === 'number' && res.exitCode !== 0 ? res.exitCode : 1,
+			stdout: res.stdout,
+			stderr: res.stderr || 'Operation cancelled',
+			cancelled: true,
+			timedOut: false,
+		};
+	}
+	if (res.overflowed) {
+		return {
+			exitCode: typeof res.exitCode === 'number' && res.exitCode !== 0 ? res.exitCode : 1,
+			stdout: res.stdout,
+			stderr: res.stderr || `Command output exceeded maxBuffer (${maxBuffer} bytes)`,
+			cancelled: false,
+			timedOut: false,
+		};
+	}
+	if (res.exitCode === 0) {
+		return {
+			exitCode: 0,
+			stdout: res.stdout,
+			stderr: res.stderr,
+			cancelled: false,
+			timedOut: false,
+		};
+	}
+	return {
+		exitCode: typeof res.exitCode === 'number' ? res.exitCode : 1,
+		stdout: res.stdout,
+		stderr:
+			res.stderr ||
+			res.errorMessage ||
+			(res.signal
+				? `Process terminated by ${res.signal}`
+				: `Process exited with code ${res.exitCode ?? 1}`),
+		cancelled: false,
+		timedOut: false,
+	};
 }
 
 // ---------------------------------------------------------------------------
@@ -1243,52 +1097,17 @@ export class CrewSetupService {
 				reason: `Serialized setup state exceeds ${MAX_SETUP_STATE_FILE_BYTES} byte limit`,
 			};
 		}
-		const tmpPath = path.join(
-			realDir,
-			`${path.basename(targetContained.realPath)}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
-		);
-		let flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL;
-		if (typeof fs.constants.O_NOFOLLOW === 'number') {
-			flags |= fs.constants.O_NOFOLLOW;
-		}
-		let fd: number | null = null;
 		try {
-			fd = fs.openSync(tmpPath, flags, 0o600);
-			const fstat = fs.fstatSync(fd);
-			if (!fstat.isFile()) {
-				throw new Error('Setup state temp descriptor is not a regular file');
-			}
-			let written = 0;
-			while (written < payload.length) {
-				const n = fs.writeSync(fd, payload, written, payload.length - written);
-				if (n <= 0) break;
-				written += n;
-			}
-			fs.fsyncSync(fd);
-			fs.closeSync(fd);
-			fd = null;
-			fs.renameSync(tmpPath, targetContained.realPath);
-			if (process.platform !== 'win32') {
-				try {
-					fs.chmodSync(targetContained.realPath, 0o600);
-				} catch {
-					// Best-effort permission hardening
-				}
-			}
+			writeFileAtomicNoFollow({
+				realDir,
+				targetPath: targetContained.realPath,
+				filename: path.basename(targetContained.realPath),
+				data: payload,
+				maxBytes: MAX_SETUP_STATE_FILE_BYTES,
+				prefixDot: false,
+			});
 			return { status: 'saved' };
 		} catch (err) {
-			if (fd !== null) {
-				try {
-					fs.closeSync(fd);
-				} catch {
-					// Ignore close error
-				}
-			}
-			try {
-				fs.unlinkSync(tmpPath);
-			} catch {
-				// Best-effort temp cleanup
-			}
 			return {
 				status: 'failed',
 				reason: `Failed to persist setup state file: ${err instanceof Error ? err.message : String(err)}`,
@@ -1713,6 +1532,8 @@ export class CrewSetupService {
 			repoInstalled,
 			installedPersonaIds: registry.installedPersonaIds,
 			expectedPersonaCount: expectedPersonaIds.length,
+			...(persistedState?.preset ? { savedPreset: persistedState.preset } : {}),
+			expectedPersonaIds: [...expectedPersonaIds],
 			harnesses,
 			antigravityDriftDetected,
 			ledgerDbPresent,

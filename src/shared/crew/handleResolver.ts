@@ -354,16 +354,23 @@ export function resolveCrewHandleToPersonaId(
 		const cleaned = cleanCandidateLabel(raw);
 		if (!cleaned || CREW_SYSTEM_HANDLES.has(cleaned)) return null;
 
+		const compact = toCompactSlug(cleaned);
+		const hyphenated = toHyphenSlug(cleaned);
+
+		// Check exact canonical persona IDs BEFORE alias lookup so an opted-in pack whose
+		// display name collides with a built-in persona ID never hijacks canonical ID lookups.
+		if (ctx.knownIdSet.has(cleaned)) return cleaned;
+		if (compact && ctx.knownIdSet.has(compact)) return compact;
+		if (hyphenated && ctx.knownIdSet.has(hyphenated)) return hyphenated;
+
 		const direct = ctx.aliasToId.get(cleaned);
 		if (direct) return direct;
 
-		const compact = toCompactSlug(cleaned);
 		if (compact) {
 			const byCompact = ctx.aliasToId.get(compact);
 			if (byCompact) return byCompact;
 		}
 
-		const hyphenated = toHyphenSlug(cleaned);
 		if (hyphenated) {
 			const byHyphen = ctx.aliasToId.get(hyphenated);
 			if (byHyphen) return byHyphen;
@@ -372,6 +379,7 @@ export function resolveCrewHandleToPersonaId(
 				// Strip trailing slice/verifier suffixes (`neckbeard-s1`, `cipherpunk-verifier`)
 				const stripped = stripTrailingRoleOrSliceSuffixes(hyphenated);
 				if (stripped && stripped !== hyphenated) {
+					if (ctx.knownIdSet.has(stripped)) return stripped;
 					const byStripped = ctx.aliasToId.get(stripped);
 					if (byStripped) return byStripped;
 				}
@@ -519,16 +527,21 @@ export function classifyBoardPostForTelemetry(
 	if (fromKind === 'monitor') {
 		return { kind: 'skip' };
 	}
+	const toKind = !isCrewSystemHandle(toKey) ? kindMap.get(toKey) : undefined;
 	const fromIsVerifier = isBoardVerifierHandle(fromKey, board, kindMap);
 	const toIsVerifier = !isCrewSystemHandle(toKey) && isBoardVerifierHandle(toKey, board, kindMap);
 
-	// Explicit checksWorkers relationships settle direction unambiguously:
-	// - If `to` checks `from`, this post is ALWAYS a worker handoff to its verifier.
-	// - If `from` checks `to`, this post is ALWAYS a verifier review of that worker.
+	// Explicit checksWorkers relationships settle direction unambiguously when non-reciprocal:
+	// - If `to` checks `from` (only), this post is a worker handoff to its verifier.
+	// - If `from` checks `to` (only), this post is a verifier review of that worker.
+	// - When brief links between A and B are reciprocal, use roster roles to distinguish
+	//   verifier from worker so roster-confirmed verifier passes remain classified as
+	//   `verifier_review` while keeping worker-to-verifier direction as a handoff (`worker_post`).
 	const toChecksFrom =
 		!isCrewSystemHandle(toKey) && doesHandleExplicitlyCheck(board, toKey, fromKey);
 	const fromChecksTo =
 		!isCrewSystemHandle(toKey) && doesHandleExplicitlyCheck(board, fromKey, toKey);
+	const reciprocalChecks = fromChecksTo && toChecksFrom;
 
 	const resolveHandle = (handleKey: string): string | null => {
 		const brief = findBoardBriefCaseInsensitive(board.briefs, handleKey);
@@ -541,8 +554,9 @@ export function classifyBoardPostForTelemetry(
 	const isVerifierReviewPost =
 		!isCrewSystemHandle(toKey) &&
 		toKey !== fromKey &&
-		!toChecksFrom &&
-		(fromChecksTo || (!toIsVerifier && fromIsVerifier));
+		(reciprocalChecks
+			? fromKind === 'verifier' && toKind !== 'verifier' && toKind !== 'monitor'
+			: !toChecksFrom && (fromChecksTo || (!toIsVerifier && fromIsVerifier)));
 
 	if (isVerifierReviewPost) {
 		return {

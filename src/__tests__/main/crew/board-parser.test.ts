@@ -854,4 +854,120 @@ describe('CrewFlashMob board-parser (Source B1)', () => {
 		expect(bigParsed.sliceVerdicts['w1']?.lastVerdict).toBeNull();
 		expect(bigParsed.sliceVerdicts['w398']?.lastVerdict).toBe('pass');
 	});
+
+	it('CodeRabbit O2: reports disjointOwnership unknown when plan.json truncates >64 paths or >256 slices, while preserving fail on overlap', () => {
+		const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-o2-plan-cap-'));
+		try {
+			// Case 1: Worker with 65 disjoint paths -> truncated at 64 -> disjointOwnership = 'unknown'
+			const pathCapSlug = 'path-cap-disjoint';
+			const pathCapDir = path.join(tmpRoot, '.crew', 'flashmob', pathCapSlug);
+			fs.mkdirSync(pathCapDir, { recursive: true });
+			fs.writeFileSync(
+				path.join(pathCapDir, 'board.md'),
+				[
+					`<!-- crew-board:v1 flashmob=${pathCapSlug} -->`,
+					'<!-- post 1 from=coordinator to=all -->',
+					'Roster: @worker-a code @worker-b code @verifier-1 verify',
+					'<!-- /post -->',
+				].join('\n'),
+				'utf8'
+			);
+			fs.writeFileSync(
+				path.join(pathCapDir, 'plan.json'),
+				JSON.stringify({
+					slug: pathCapSlug,
+					slices: [
+						{
+							sliceId: 'worker-a',
+							handle: 'worker-a',
+							kind: 'worker',
+							ownedPaths: Array.from({ length: 65 }, (_, i) => `src/a/file-${i}.ts`),
+						},
+						{
+							sliceId: 'worker-b',
+							handle: 'worker-b',
+							kind: 'worker',
+							ownedPaths: ['src/b/file-0.ts'],
+						},
+					],
+				}),
+				'utf8'
+			);
+			const pathCapDisjoint = readFlashMobBoard(tmpRoot, pathCapSlug)!;
+			expect(pathCapDisjoint.plan?.incompletePlan).toBe(true);
+			expect(pathCapDisjoint.auditGates.disjointOwnership).toBe('unknown');
+
+			// Case 2: Worker with 65 paths AND an overlap in parsed paths -> stays 'fail'
+			const pathCapOverlapSlug = 'path-cap-overlap';
+			const pathCapOverlapDir = path.join(tmpRoot, '.crew', 'flashmob', pathCapOverlapSlug);
+			fs.mkdirSync(pathCapOverlapDir, { recursive: true });
+			fs.writeFileSync(
+				path.join(pathCapOverlapDir, 'board.md'),
+				[
+					`<!-- crew-board:v1 flashmob=${pathCapOverlapSlug} -->`,
+					'<!-- post 1 from=coordinator to=all -->',
+					'Roster: @worker-a code @worker-b code',
+					'<!-- /post -->',
+				].join('\n'),
+				'utf8'
+			);
+			fs.writeFileSync(
+				path.join(pathCapOverlapDir, 'plan.json'),
+				JSON.stringify({
+					slug: pathCapOverlapSlug,
+					slices: [
+						{
+							sliceId: 'worker-a',
+							handle: 'worker-a',
+							kind: 'worker',
+							ownedPaths: Array.from({ length: 65 }, (_, i) => `src/a/file-${i}.ts`),
+						},
+						{
+							sliceId: 'worker-b',
+							handle: 'worker-b',
+							kind: 'worker',
+							ownedPaths: ['src/a/file-0.ts'],
+						},
+					],
+				}),
+				'utf8'
+			);
+			const pathCapOverlap = readFlashMobBoard(tmpRoot, pathCapOverlapSlug)!;
+			expect(pathCapOverlap.plan?.incompletePlan).toBe(true);
+			expect(pathCapOverlap.auditGates.disjointOwnership).toBe('fail');
+
+			// Case 3: Plan with 257 disjoint slices -> truncated at 256 -> disjointOwnership = 'unknown'
+			const sliceCapSlug = 'slice-cap-disjoint';
+			const sliceCapDir = path.join(tmpRoot, '.crew', 'flashmob', sliceCapSlug);
+			fs.mkdirSync(sliceCapDir, { recursive: true });
+			fs.writeFileSync(
+				path.join(sliceCapDir, 'board.md'),
+				[
+					`<!-- crew-board:v1 flashmob=${sliceCapSlug} -->`,
+					'<!-- post 1 from=coordinator to=all -->',
+					'Roster: @w0 code',
+					'<!-- /post -->',
+				].join('\n'),
+				'utf8'
+			);
+			fs.writeFileSync(
+				path.join(sliceCapDir, 'plan.json'),
+				JSON.stringify({
+					slug: sliceCapSlug,
+					slices: Array.from({ length: 257 }, (_, i) => ({
+						sliceId: `w${i}`,
+						handle: `w${i}`,
+						kind: 'worker',
+						ownedPaths: [`src/mod-${i}/index.ts`],
+					})),
+				}),
+				'utf8'
+			);
+			const sliceCapDisjoint = readFlashMobBoard(tmpRoot, sliceCapSlug)!;
+			expect(sliceCapDisjoint.plan?.incompletePlan).toBe(true);
+			expect(sliceCapDisjoint.auditGates.disjointOwnership).toBe('unknown');
+		} finally {
+			fs.rmSync(tmpRoot, { recursive: true, force: true });
+		}
+	});
 });

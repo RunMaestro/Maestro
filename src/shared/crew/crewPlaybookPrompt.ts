@@ -41,7 +41,7 @@ The user selected **Crew-compatible Auto Run Playbook** mode. Structure the gene
      - \`CipherPunk\` for cryptography boundaries, key handling, and agile envelopes.
      - \`StoryTeller\` for documentation, guides, and user-facing copy.
    - **Enforce the CrewFlashMob v0.8.10 guardrail explicitly in the tasks:** non-developer lanes (\`RainMaker\`, \`PropellerHead\`, \`EdgeLord\`, \`TinFoil\`, \`MeasureUp\`, \`UserChamp\`) NEVER modify application source code; they emit plans, specs, audits, or review findings while engineering lanes own code changes.
-   - Instruct each implementation wave task to post a structured update (slice ID, owned files changed, verification command output) to \`.crew/flashmob/<slug>/board.md\` so Maestro Crew HQ Stage, Roster, and Model Efficacy track execution automatically.
+   - Instruct each implementation wave task to append a structured closed HTML post block (slice ID, owned files changed, verification command output) to \`.crew/flashmob/<slug>/board.md\` using the exact board protocol format below so Maestro Crew HQ Stage, Roster, and Model Efficacy parse execution automatically.
 
 3. **Validation & Adversarial Verification Phase (Final Phase)**
    - Include concrete \`- [ ]\` tasks invoking cross-persona Crew verification:
@@ -49,6 +49,15 @@ The user selected **Crew-compatible Auto Run Playbook** mode. Structure the gene
      - \`TinFoil\` for security review, path containment, secret redaction, and fail-closed checks.
      - \`MeasureUp\` (performance/benchmarks) and \`UserChamp\` (end-to-end UX/usability verification) where relevant to the task.
    - Include a final \`- [ ]\` gate task that runs \`crew-flashmob board audit\` (when the \`crew-flashmob\` CLI is available) plus the project's full automated test, typecheck, and lint suites, resolving any blocking findings before completion.
+
+### Required \`board.md\` Protocol Format (for Maestro Crew Parser)
+- Start \`.crew/flashmob/<slug>/board.md\` with the exact v1 header line:
+  \`<!-- crew-board:v1 flashmob=<slug> -->\`
+- Append every update as a strictly monotonically numbered, closed HTML post block (never reuse or skip backward on \`N\`, and always close with \`<!-- /post -->\`):
+  \`<!-- post N from=<handle> to=<target> -->\`
+  \`...post body...\`
+  \`<!-- /post -->\`
+- Use Post 1 (\`<!-- post 1 from=coordinator to=all -->\`) to declare the roster line (\`Roster: @<handle> <role> ...\`), and emit per-worker coordinator briefs (\`from=coordinator to=<handle>\`) declaring \`You are <Persona> ...\`, \`You own: <paths>\`, and for verifiers \`Check these workers: <handles>\`.
 
 ### Runtime & Telemetry Compatibility
 - Author tasks so they execute cleanly via either the \`crew-flashmob\` CLI or lazily loaded installed Crew persona skills (\`~/.claude/skills\`, \`~/.gemini/config/plugins\`, etc.) on demand without preloading all persona files.

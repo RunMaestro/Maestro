@@ -48,7 +48,8 @@ import { ToggleButtonGroup } from './ToggleButtonGroup';
 import { WorktreeRunSection } from './WorktreeRunSection';
 import { applyCrewDraftPreamble, CrewSquadDraftPicker } from './Crew/CrewSquadDraftPicker';
 import type { CrewSquadDraft } from '../../shared/crew/types';
-import { useResolvedCrewWorkspaceHash } from '../utils/crewWorkspaceHash';
+import { resolveCrewWorkspaceHash, useCrewWorkspaceHash } from '../utils/crewWorkspaceHash';
+import { isSessionRemote } from '../utils/sessionHelpers';
 import {
 	ScheduleRunSection,
 	fromDateTimeLocalValue,
@@ -307,6 +308,7 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 	// Crew squad draft scoped strictly to this Batch Runner modal (never reads or mutates
 	// the interactive composer's shared `crewStore.activeDraft`).
 	const [batchCrewDraft, setBatchCrewDraft] = useState<CrewSquadDraft | null>(null);
+	const [batchCrewDraftScopeKey, setBatchCrewDraftScopeKey] = useState<string | null>(null);
 	const [batchCrewDraftPending, setBatchCrewDraftPending] = useState(false);
 	const crewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
 	// Explicit workspace path for Crew squad drafting:
@@ -330,20 +332,57 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 					activeSession?.projectRoot ||
 					null
 				: worktreeTarget.worktreePath || null;
+	const batchTargetIsRemote = !worktreeTarget
+		? isSessionRemote(activeSession)
+		: worktreeTarget.mode === 'existing-open'
+			? isSessionRemote(discoverySession ?? activeSession)
+			: isSessionRemote(worktreeParentSession ?? activeSession);
 	const batchTargetScopeKey = !worktreeTarget
-		? `session:${sessionId}:${batchTargetWorkspacePath ?? ''}`
-		: `${worktreeTarget.mode}:${worktreeTarget.sessionId ?? ''}:${batchTargetWorkspacePath ?? ''}:${worktreeTarget.newBranchName ?? ''}`;
-	const { hash: resolvedBatchTargetHash } = useResolvedCrewWorkspaceHash({
+		? `session:${sessionId}:${batchTargetWorkspacePath ?? ''}:${batchTargetIsRemote ? 'remote' : 'local'}`
+		: `${worktreeTarget.mode}:${worktreeTarget.sessionId ?? ''}:${batchTargetWorkspacePath ?? ''}:${worktreeTarget.newBranchName ?? ''}:${batchTargetIsRemote ? 'remote' : 'local'}`;
+	const { hash: resolvedBatchTargetHash } = useCrewWorkspaceHash({
 		path: batchTargetWorkspacePath,
+		isRemote: batchTargetIsRemote,
 		enabled: crewEnabled && Boolean(batchTargetWorkspacePath),
 	});
 	const batchTargetWorkspaceHash = resolvedBatchTargetHash ?? null;
+	const handleBatchCrewDraftChange = useCallback(
+		(nextDraft: CrewSquadDraft | null) => {
+			setBatchCrewDraft(nextDraft);
+			setBatchCrewDraftScopeKey(nextDraft ? batchTargetScopeKey : null);
+		},
+		[batchTargetScopeKey]
+	);
 	useEffect(() => {
-		if (!batchTargetWorkspacePath) {
-			setBatchCrewDraft(null);
-			setBatchCrewDraftPending(false);
-		}
-	}, [batchTargetWorkspacePath]);
+		setBatchCrewDraft(null);
+		setBatchCrewDraftScopeKey(null);
+		setBatchCrewDraftPending(false);
+	}, [batchTargetWorkspacePath, batchTargetScopeKey]);
+
+	const resolveVerifiedBatchCrewPreamble = useCallback(async (): Promise<string | null> => {
+		if (useSettingsStore.getState().encoreFeatures.crew !== true) return null;
+		const preamble = batchCrewDraft?.preamble?.trim() || null;
+		if (!preamble) return null;
+		if (batchCrewDraftScopeKey !== batchTargetScopeKey) return null;
+		const draftHash = batchCrewDraft?.workspaceHash?.trim() || '';
+		if (!draftHash) return preamble;
+		const expectedHash =
+			batchTargetWorkspaceHash ??
+			(batchTargetWorkspacePath
+				? await resolveCrewWorkspaceHash(batchTargetWorkspacePath, {
+						isRemote: batchTargetIsRemote,
+					}).catch(() => undefined)
+				: undefined);
+		if (!expectedHash || expectedHash !== draftHash) return null;
+		return preamble;
+	}, [
+		batchCrewDraft,
+		batchCrewDraftScopeKey,
+		batchTargetIsRemote,
+		batchTargetScopeKey,
+		batchTargetWorkspaceHash,
+		batchTargetWorkspacePath,
+	]);
 
 	// Goal-Driven Auto Run: tab, goal, exit criteria, max iterations, and
 	// debounced persistence back onto the session.
@@ -637,10 +676,7 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 
 		onSave(prompt);
 
-		const crewDraftPreamble =
-			useSettingsStore.getState().encoreFeatures.crew === true
-				? batchCrewDraft?.preamble?.trim() || null
-				: null;
+		const crewDraftPreamble = await resolveVerifiedBatchCrewPreamble();
 		const effectiveScheduledPrompt = crewDraftPreamble
 			? applyCrewDraftPreamble(prompt, crewDraftPreamble)
 			: prompt;
@@ -724,10 +760,7 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 			maxAutoResumes: clampMaxAutoResumes(maxAutoResumes),
 		};
 
-		const crewDraftPreamble =
-			useSettingsStore.getState().encoreFeatures.crew === true
-				? batchCrewDraft?.preamble?.trim() || null
-				: null;
+		const crewDraftPreamble = await resolveVerifiedBatchCrewPreamble();
 		const effectiveBatchPrompt = crewDraftPreamble
 			? applyCrewDraftPreamble(prompt, crewDraftPreamble)
 			: prompt;
@@ -1155,9 +1188,10 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 							surface="batch-section"
 							isolated
 							draft={batchCrewDraft}
-							onDraftChange={setBatchCrewDraft}
+							onDraftChange={handleBatchCrewDraftChange}
 							workspaceHash={batchTargetWorkspaceHash}
 							workspacePath={batchTargetWorkspacePath}
+							isRemote={batchTargetIsRemote}
 							workspaceScopeKey={batchTargetScopeKey}
 							onPendingChange={setBatchCrewDraftPending}
 						/>

@@ -22,12 +22,7 @@
  * - Zero em/en dashes (ASCII `-` only); tabs for indentation.
  */
 
-import {
-	useId,
-	type CSSProperties,
-	type KeyboardEvent as ReactKeyboardEvent,
-	type MouseEvent as ReactMouseEvent,
-} from 'react';
+import { memo, useId, useMemo, type CSSProperties } from 'react';
 import {
 	AA_CONTRAST,
 	blendColors,
@@ -50,6 +45,7 @@ import {
 } from './CrewHeroCharacter';
 import type { CrewChoreographyParticipant, CrewChoreographySlice } from './crewChoreography';
 import type { CrewStageCanvasProps, CrewStageTooltipContent } from './CrewChoreographyStage';
+import { createStationHandlers, isStageParticipantDimmed } from './crewStageHelpers';
 import {
 	computeDioramaFloorPlan,
 	computeMosaicStackPositions,
@@ -135,7 +131,7 @@ interface DepthPropItem {
 	participant?: CrewChoreographyParticipant;
 }
 
-export function CrewStageDiorama({
+export const CrewStageDiorama = memo(function CrewStageDiorama({
 	theme,
 	colorBlindMode,
 	model,
@@ -195,42 +191,59 @@ export function CrewStageDiorama({
 	const planningAccent = theme.colors.accent;
 	const executionAccent = warnColor;
 
-	const isDimmed = (participantId: string | null): boolean => {
-		if (!participantId) return false;
-		if (selectedParticipantId && selectedParticipantId !== participantId) return true;
-		if (hoveredParticipantId && hoveredParticipantId !== participantId) return true;
-		return false;
+	const isDimmed = (participantId: string | null): boolean =>
+		isStageParticipantDimmed(participantId, selectedParticipantId, hoveredParticipantId);
+
+	const stationHandlerOpts = {
+		selectedParticipantId,
+		onSelectParticipant,
+		onHoverParticipant,
+		onShowTooltip,
 	};
+	const bindStationHandlers = (participantId: string | null, tip: CrewStageTooltipContent) =>
+		createStationHandlers(participantId, tip, stationHandlerOpts);
 
-	const bindStationHandlers = (participantId: string | null, tip: CrewStageTooltipContent) => ({
-		role: 'button' as const,
-		tabIndex: 0,
-		'aria-label': `${sanitizeBoardDisplayText(tip.title)}${tip.subtitle ? ` - ${sanitizeBoardDisplayText(tip.subtitle)}` : ''}`,
-		className: 'cursor-pointer crew-stage-focusable',
-		onClick: () => {
-			if (!participantId) return;
-			onSelectParticipant(selectedParticipantId === participantId ? null : participantId);
-		},
-		onKeyDown: (e: ReactKeyboardEvent<SVGGElement>) => {
-			if (!participantId) return;
-			if (e.key === 'Enter' || e.key === ' ') {
-				e.preventDefault();
-				onSelectParticipant(selectedParticipantId === participantId ? null : participantId);
+	// Stable canonical participant order and slice index maps memoized on model data
+	const {
+		stableParticipants,
+		sliceById,
+		sliceByOwnerId,
+		slicesByOwnerId,
+		subSlicesByParentId,
+		sliceOrderByOwnerId,
+	} = useMemo(() => {
+		const sorted = [...model.allParticipants].sort((a, b) => a.id.localeCompare(b.id));
+		const byId = new Map<string, CrewChoreographySlice>();
+		const byOwnerId = new Map<string, CrewChoreographySlice>();
+		const listByOwnerId = new Map<string, CrewChoreographySlice[]>();
+		const subsByParentId = new Map<string, CrewChoreographySlice[]>();
+		const orderByOwnerId = new Map<string, number>();
+		model.slices.forEach((sl, idx) => {
+			byId.set(sl.id, sl);
+			if (sl.ownerParticipantId) {
+				if (!byOwnerId.has(sl.ownerParticipantId)) {
+					byOwnerId.set(sl.ownerParticipantId, sl);
+					orderByOwnerId.set(sl.ownerParticipantId, idx);
+				}
+				const arr = listByOwnerId.get(sl.ownerParticipantId) ?? [];
+				arr.push(sl);
+				listByOwnerId.set(sl.ownerParticipantId, arr);
 			}
-		},
-		onMouseMove: (e: ReactMouseEvent<SVGGElement>) => {
-			if (participantId) onHoverParticipant(participantId);
-			onShowTooltip(tip, { clientX: e.clientX, clientY: e.clientY });
-		},
-		onMouseLeave: () => {
-			onHoverParticipant(null);
-			onShowTooltip(null);
-		},
-	});
-
-	// Stable canonical participant order (NEVER depends on per-beat dynamic `isActive` rank so
-	// every agent keeps their exact same assigned desk for the entire run and replay animation!)
-	const stableParticipants = [...model.allParticipants].sort((a, b) => a.id.localeCompare(b.id));
+			if (sl.parentSliceId) {
+				const children = subsByParentId.get(sl.parentSliceId) ?? [];
+				children.push(sl);
+				subsByParentId.set(sl.parentSliceId, children);
+			}
+		});
+		return {
+			stableParticipants: sorted,
+			sliceById: byId,
+			sliceByOwnerId: byOwnerId,
+			slicesByOwnerId: listByOwnerId,
+			subSlicesByParentId: subsByParentId,
+			sliceOrderByOwnerId: orderByOwnerId,
+		};
+	}, [model.allParticipants, model.slices]);
 
 	// Identify Coordinator, Verifier, and Desk Specialists deterministically (immutable across beats)
 	const coordinator =
@@ -242,30 +255,6 @@ export function CrewStageDiorama({
 		null;
 	const coordKey = coordinator?.personaId ?? coordinator?.id ?? 'headhoncho';
 	const coordTokens = getCrewPersonaTokens(coordKey, theme, colorBlindMode);
-
-	// Slice lookup, sub-slice provenance map, and permanent slice ordering by owner participant ID
-	const sliceById = new Map<string, CrewChoreographySlice>();
-	const sliceByOwnerId = new Map<string, CrewChoreographySlice>();
-	const slicesByOwnerId = new Map<string, CrewChoreographySlice[]>();
-	const subSlicesByParentId = new Map<string, CrewChoreographySlice[]>();
-	const sliceOrderByOwnerId = new Map<string, number>();
-	model.slices.forEach((sl, idx) => {
-		sliceById.set(sl.id, sl);
-		if (sl.ownerParticipantId) {
-			if (!sliceByOwnerId.has(sl.ownerParticipantId)) {
-				sliceByOwnerId.set(sl.ownerParticipantId, sl);
-				sliceOrderByOwnerId.set(sl.ownerParticipantId, idx);
-			}
-			const arr = slicesByOwnerId.get(sl.ownerParticipantId) ?? [];
-			arr.push(sl);
-			slicesByOwnerId.set(sl.ownerParticipantId, arr);
-		}
-		if (sl.parentSliceId) {
-			const children = subSlicesByParentId.get(sl.parentSliceId) ?? [];
-			children.push(sl);
-			subSlicesByParentId.set(sl.parentSliceId, children);
-		}
-	});
 
 	const verifier =
 		stableParticipants.find(
@@ -3076,4 +3065,4 @@ export function CrewStageDiorama({
 			</g>
 		</svg>
 	);
-}
+});

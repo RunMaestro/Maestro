@@ -250,6 +250,18 @@ export function CrewYearbookModal({
 							})
 						: review;
 					if (!data) return;
+					// Fail closed before writing any format when Sanitized Export is checked (I14).
+					if (sanitized && data.sanitized !== true) {
+						const msg =
+							'Sanitized export is unavailable for this unsanitized preloaded/offline report. Uncheck Sanitized Export to download the unsanitized version.';
+						setError(msg);
+						notifyToast({
+							type: 'warning',
+							title: 'Sanitized Export Unavailable',
+							message: msg,
+						});
+						return;
+					}
 					const content = fmt === 'json' ? JSON.stringify(data, null, 2) : data.renderedContent;
 					downloadTextFile(
 						`crew-executive-review-${horizon}.${fmt}`,
@@ -271,6 +283,18 @@ export function CrewYearbookModal({
 							? yearbook
 							: null;
 					if (!data) return;
+					// Fail closed before writing any format when Sanitized Export is checked (I14).
+					if (sanitized && data.sanitized !== true) {
+						const msg =
+							'Sanitized export is unavailable for this unsanitized preloaded/offline yearbook. Uncheck Sanitized Export to download the unsanitized version.';
+						setError(msg);
+						notifyToast({
+							type: 'warning',
+							title: 'Sanitized Export Unavailable',
+							message: msg,
+						});
+						return;
+					}
 					const content = format === 'json' ? JSON.stringify(data, null, 2) : data.renderedContent;
 					const mime =
 						format === 'svg'
@@ -795,6 +819,21 @@ export function CrewYearbookModal({
 				</div>
 
 				{/* Footer: Privacy toggles & Export Actions */}
+				{sanitized && activeReport && activeReport.sanitized !== true && (
+					<div
+						className="px-4 py-1.5 border-t text-2xs"
+						style={{
+							borderColor: theme.colors.border,
+							backgroundColor: theme.colors.bgActivity,
+							color: warningText,
+						}}
+						role="status"
+						data-testid="crew-yearbook-sanitized-unavailable"
+					>
+						Sanitized export is unavailable for this unsanitized preloaded/offline payload. Uncheck
+						Sanitized Export to download or copy the unsanitized version.
+					</div>
+				)}
 				<div
 					className="px-4 py-3 border-t flex flex-wrap items-center justify-between gap-3"
 					style={{

@@ -30,6 +30,8 @@ import type {
 	CrewBoardAuditGates,
 	CrewGateAuditState,
 } from '../../../shared/crew/types';
+import { isRecord } from '../../../shared/typeGuards';
+import { parseTimestampMs } from '../crew-math-utils';
 import { redactCrewText } from '../dlp-redactor';
 import { matchesOwnershipPath } from '../diff-attribution';
 import {
@@ -44,7 +46,7 @@ import {
 // ---------------------------------------------------------------------------
 
 export const MAX_BOARD_POSTS = 200;
-export const MAX_TURN_CAP_ALERTS = 12;
+const MAX_TURN_CAP_ALERTS = 12;
 const MAX_PLAN_SLICES = 256;
 const MAX_OWNERSHIP_AUDIT_CLAIMS = 200_000;
 const MAX_OWNERSHIP_WILDCARD_CHECKS = 4096;
@@ -155,6 +157,8 @@ export interface ParsedFlashMobPlan {
 	host?: string | null;
 	wavesCount: number;
 	recommendedMaxTurns?: number;
+	/** Set true when plan.json slice count (`> MAX_PLAN_SLICES`) or per-worker `ownedPaths` (`> 64`) was truncated. */
+	incompletePlan?: boolean;
 	slices: Array<{
 		sliceId: string;
 		personaId: string | null;
@@ -517,10 +521,7 @@ function evaluateDisjointOwnership(
 	return hasUnknown ? 'unknown' : 'pass';
 }
 
-export function classifyRosterKind(
-	handle: string,
-	role: string
-): 'worker' | 'verifier' | 'monitor' {
+function classifyRosterKind(handle: string, role: string): 'worker' | 'verifier' | 'monitor' {
 	const r = role.toLowerCase();
 	const h = handle.toLowerCase();
 	if (r === 'monitor' || h === 'monitor') return 'monitor';
@@ -811,14 +812,9 @@ export function parseBoardMarkdown(
 			const tsMatch = POST_ATTR_TS_RE.exec(m[4]);
 			if (tsMatch) {
 				const rawTs = tsMatch[1].replace(/^['"]|['"]$/g, '');
-				const asNum = Number(rawTs);
-				if (Number.isFinite(asNum) && asNum > 0) {
-					postTimestampMs = Math.round(asNum);
-				} else {
-					const parsedDate = Date.parse(rawTs);
-					if (Number.isFinite(parsedDate) && parsedDate > 0) {
-						postTimestampMs = Math.round(parsedDate);
-					}
+				const parsedTs = parseTimestampMs(rawTs);
+				if (parsedTs > 0) {
+					postTimestampMs = parsedTs;
 				}
 			}
 		}
@@ -1360,12 +1356,17 @@ function evaluateBoardAuditGates(input: {
 		([handle, ownedPaths]) => ({ handle, ownedPaths })
 	);
 	let disjointOwnership = evaluateDisjointOwnership(ownershipEntries);
+	const planClaimsTruncated = Boolean(input.plan?.incompletePlan);
 	const hasWorkerMissingClaims =
 		input.roleSets.workerHandles.size > 0 &&
 		Array.from(input.roleSets.workerHandles).some((w) => !ownershipByOwner.has(w));
 	if (
 		disjointOwnership === 'pass' &&
-		(input.truncated || input.liveTailOnly || input.planUnavailable || hasWorkerMissingClaims)
+		(input.truncated ||
+			input.liveTailOnly ||
+			input.planUnavailable ||
+			planClaimsTruncated ||
+			hasWorkerMissingClaims)
 	) {
 		disjointOwnership = 'unknown';
 	}
@@ -1461,12 +1462,9 @@ function parsePlanJsonObject(
 	if (rawSlices.length === 0 && Array.isArray(raw.waves)) {
 		const flattened: unknown[] = [];
 		for (const waveEntry of raw.waves) {
-			if (!waveEntry || typeof waveEntry !== 'object' || Array.isArray(waveEntry)) continue;
-			const wave = waveEntry as Record<string, unknown>;
-			const nestedPlan =
-				wave.plan && typeof wave.plan === 'object' && !Array.isArray(wave.plan)
-					? (wave.plan as Record<string, unknown>)
-					: null;
+			if (!isRecord(waveEntry)) continue;
+			const wave = waveEntry;
+			const nestedPlan = isRecord(wave.plan) ? wave.plan : null;
 			const waveEntries = Array.isArray(wave.members)
 				? wave.members
 				: Array.isArray(wave.slices)
@@ -1487,10 +1485,10 @@ function parsePlanJsonObject(
 
 	const slices: ParsedFlashMobPlan['slices'] = [];
 	const seenSliceKeys = new Set<string>();
+	let incompletePlan = false;
 	for (const entry of rawSlices) {
-		if (slices.length >= MAX_PLAN_SLICES) break;
-		if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-		const rec = entry as Record<string, unknown>;
+		if (!isRecord(entry)) continue;
+		const rec = entry;
 		const handle = typeof rec.handle === 'string' && rec.handle.trim() ? rec.handle.trim() : null;
 		const sliceId =
 			typeof rec.sliceId === 'string' && rec.sliceId.trim()
@@ -1506,6 +1504,10 @@ function parsePlanJsonObject(
 			: null;
 		const dedupKey = `${(cleanHandle ?? '').toLowerCase()}||${cleanSliceId.toLowerCase()}`;
 		if (seenSliceKeys.has(dedupKey)) continue;
+		if (slices.length >= MAX_PLAN_SLICES) {
+			incompletePlan = true;
+			break;
+		}
 		seenSliceKeys.add(dedupKey);
 
 		const personaId =
@@ -1525,7 +1527,11 @@ function parsePlanJsonObject(
 			: Array.isArray(rec.owns)
 				? rec.owns
 				: [];
-		const ownedPaths = rawOwned.filter((p): p is string => typeof p === 'string').slice(0, 64);
+		const stringOwnedPaths = rawOwned.filter((p): p is string => typeof p === 'string');
+		if (stringOwnedPaths.length > 64) {
+			incompletePlan = true;
+		}
+		const ownedPaths = stringOwnedPaths.slice(0, 64);
 		const checkerHandle =
 			typeof rec.checkerHandle === 'string'
 				? rec.checkerHandle
@@ -1569,6 +1575,7 @@ function parsePlanJsonObject(
 		host,
 		wavesCount,
 		...(recommendedMaxTurns !== undefined ? { recommendedMaxTurns } : {}),
+		...(incompletePlan ? { incompletePlan: true } : {}),
 		slices,
 	};
 }
@@ -1616,7 +1623,7 @@ export function readFlashMobBoard(
 		maxBytes: MAX_SIDECAR_BYTES,
 	});
 	if (planRead.ok) {
-		if (planRead.value && typeof planRead.value === 'object' && !Array.isArray(planRead.value)) {
+		if (isRecord(planRead.value)) {
 			plan = parsePlanJsonObject(planRead.value, slug);
 		} else {
 			planUnavailable = true;

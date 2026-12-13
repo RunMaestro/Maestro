@@ -27,6 +27,7 @@ vi.mock('../../cli/services/maestro-client', async () => {
 });
 
 import { CREW_AGENT_BLOCKED_WS_ACTIONS } from '../../shared/crew/ipc';
+import { hashWorkspacePath } from '../../main/crew/path-safety';
 import {
 	CALLER_AGENT_ID_ENV_VAR,
 	CALLER_AUTORUN_ID_ENV_VAR,
@@ -840,7 +841,25 @@ describe('CP-04-03: maestro-cli crew command tree & Encore hiding', () => {
 			persona: 'rainmaker',
 		});
 		expect(sendCommand).toHaveBeenCalledWith(
-			{ type: 'open_modal', surface: 'crew', tab: 'roster', persona: 'rainmaker' },
+			{ type: 'open_modal', surface: 'crew', tab: 'roster', params: { persona: 'rainmaker' } },
+			'open_modal_result'
+		);
+
+		// Verify `open crew --tab models` through UI_SURFACES
+		stdoutLines = [];
+		await openModal('crew', { tab: 'models', json: true });
+		const openModelsRes = JSON.parse(stdoutLines.join('\n')) as {
+			success: boolean;
+			surface: string;
+			tab: string;
+		};
+		expect(openModelsRes).toMatchObject({
+			success: true,
+			surface: 'crew',
+			tab: 'models',
+		});
+		expect(sendCommand).toHaveBeenCalledWith(
+			{ type: 'open_modal', surface: 'crew', tab: 'models' },
 			'open_modal_result'
 		);
 	});
@@ -1627,6 +1646,7 @@ describe('CP-04-03: maestro-cli crew command tree & Encore hiding', () => {
 							timed_out: 0,
 							work_domain: 'software-dev',
 							run_source: 'live_flashmob',
+							workspace_hash: hashWorkspacePath(workspaceDir),
 							notes: 'active live board run',
 						},
 						{
@@ -1661,6 +1681,7 @@ describe('CP-04-03: maestro-cli crew command tree & Encore hiding', () => {
 							timed_out: 0,
 							work_domain: 'software-dev',
 							run_source: 'live_flashmob',
+							workspace_hash: hashWorkspacePath(workspaceDir),
 							notes: 'second active live board run',
 						},
 					],
@@ -1755,6 +1776,138 @@ describe('CP-04-03: maestro-cli crew command tree & Encore hiding', () => {
 			} else {
 				process.env.CREW_CONFIG_DIR = origCrewConfigDir;
 			}
+		}
+	});
+
+	it('wires --data-dir uniformly across Crew subcommands and switches target data directory', async () => {
+		const altDataDir = path.join(tmpDir, 'alt-maestro-data');
+		const altWorkspace = path.join(tmpDir, 'repo-alt-datadir');
+		fs.mkdirSync(altDataDir, { recursive: true });
+		fs.mkdirSync(path.join(altWorkspace, '.crew', 'flashmob', 'alt-datadir-demo'), {
+			recursive: true,
+		});
+		fs.writeFileSync(
+			path.join(altDataDir, 'maestro-settings.json'),
+			JSON.stringify({ encoreFeatures: { crew: true } }, null, 2)
+		);
+		fs.writeFileSync(
+			path.join(altDataDir, 'maestro-sessions.json'),
+			JSON.stringify(
+				{
+					sessions: [
+						{
+							id: 'agent-alt',
+							name: 'Alt Agent',
+							toolType: 'claude-code',
+							cwd: altWorkspace,
+						},
+					],
+				},
+				null,
+				2
+			)
+		);
+		fs.writeFileSync(
+			path.join(altWorkspace, '.crew', 'flashmob', 'alt-datadir-demo', 'board.md'),
+			[
+				'<!-- crew-board:v1 flashmob=alt-datadir-demo -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @rainmaker-1 value',
+				'<!-- /post -->',
+				'<!-- /crew-board -->',
+			].join('\n')
+		);
+
+		// Verify every leaf subcommand in the Crew tree declares `--data-dir`
+		const probeProgram = new Command();
+		const crewRoot = registerCrewCommands(probeProgram, resolveEncoreFeatures({ crew: true }));
+		const collectLeaves = (cmd: Command): Command[] =>
+			cmd.commands.length === 0 ? [cmd] : cmd.commands.flatMap((child) => collectLeaves(child));
+		const leafCommands = collectLeaves(crewRoot);
+		expect(leafCommands.length).toBeGreaterThanOrEqual(45);
+		for (const leaf of leafCommands) {
+			const flags = leaf.options.map((o) => o.long);
+			expect(flags, `missing --data-dir on crew ${leaf.name()}`).toContain('--data-dir');
+		}
+
+		// Execute `crew tasks --data-dir <altDataDir> --json` and verify it reads from altDataDir
+		const altTasks = JSON.parse(
+			await runCli(['crew', 'tasks', '--data-dir', altDataDir, '--json'])
+		) as Array<{ flashmobSlug: string | null }>;
+		expect(altTasks.map((t) => t.flashmobSlug)).toContain('alt-datadir-demo');
+		expect(altTasks.map((t) => t.flashmobSlug)).not.toContain('cli-demo');
+	});
+
+	it('rejects invalid --mode on dossier export and guides autonomyLevel settings set to crew posture set', async () => {
+		const outPath = path.join(tmpDir, 'exports', 'invalid-mode.md');
+		await expect(
+			runCli([
+				'crew',
+				'dossier',
+				'export',
+				'rainmaker',
+				'--output',
+				outPath,
+				'--mode',
+				'bogus',
+				'--json',
+			])
+		).rejects.toThrow('process.exit(2)');
+		const modeErr = JSON.parse(stdoutLines.join('\n')) as { success: boolean; error: string };
+		expect(modeErr.success).toBe(false);
+		expect(modeErr.error).toContain('Invalid --mode "bogus"');
+		expect(fs.existsSync(outPath)).toBe(false);
+
+		// `crew settings set autonomyLevel` directs cleanly to `crew posture set --autonomy`
+		await expect(
+			runCli(['crew', 'settings', 'set', 'autonomyLevel', 'autopilot', '--json'])
+		).rejects.toThrow('process.exit(2)');
+		const autonomyErr = JSON.parse(stdoutLines.join('\n')) as { success: boolean; error: string };
+		expect(autonomyErr.success).toBe(false);
+		expect(autonomyErr.error).toContain('crew posture set --autonomy');
+		expect(autonomyErr.error).not.toContain('read-only in MVP');
+	});
+
+	it('passes terminal maxWidth when rendering `crew packs list` human table', async () => {
+		const sendCommand = vi.fn(async (msg: Record<string, unknown>) => {
+			if (msg.type === 'crew_command' && msg.action === 'packsList') {
+				return {
+					type: 'crew_result',
+					success: true,
+					data: [
+						{
+							packId: 'com.community.very-long-pack-identifier-for-width-check/retro-arcade',
+							label: 'Extremely Long Community Persona Pack Label That Should Wrap Or Truncate',
+							provenanceBadge: 'Community / Unverified',
+							optedIn: true,
+							active: true,
+							personaCount: 4,
+						},
+					],
+				};
+			}
+			throw new MaestroNotRunningError('unexpected');
+		});
+		withMaestroClientMock.mockImplementationOnce(async (fn: (c: unknown) => Promise<unknown>) =>
+			fn({ sendCommand })
+		);
+
+		const origIsTTY = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+		const origColumns = Object.getOwnPropertyDescriptor(process.stdout, 'columns');
+		Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+		Object.defineProperty(process.stdout, 'columns', { value: 60, configurable: true });
+		try {
+			const tableOut = await runCli(['crew', 'packs', 'list']);
+			const lines = tableOut.split('\n').filter((line) => line.length > 0);
+			expect(lines.length).toBeGreaterThanOrEqual(2);
+			for (const line of lines) {
+				expect(line.length).toBeLessThanOrEqual(60);
+			}
+		} finally {
+			if (origIsTTY) Object.defineProperty(process.stdout, 'isTTY', origIsTTY);
+			else delete (process.stdout as { isTTY?: boolean }).isTTY;
+			if (origColumns) Object.defineProperty(process.stdout, 'columns', origColumns);
+			else delete (process.stdout as { columns?: number }).columns;
 		}
 	});
 });

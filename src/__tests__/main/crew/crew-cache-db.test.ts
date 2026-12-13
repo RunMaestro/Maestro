@@ -207,19 +207,20 @@ describe('CrewCacheDB', () => {
 		expect(cache.getSchemaVersion()).toBe(CREW_CACHE_SCHEMA_VERSION);
 	});
 
-	it('closes handle cleanly on migration failure and handles pre-existing v4 columns via PRAGMA table_info', () => {
-		// Initialize normally, then simulate a concurrent Desktop+CLI migration race where v4 columns
-		// already exist on crew_commendations while _migrations only recorded up to v3.
+	it('closes handle cleanly on migration failure and idempotently backfills baseline columns via ensureSqliteColumns', () => {
+		// Initialize normally, then simulate a pre-squash DB missing task_title / reinforcement_json / enclave_id
+		// while _migrations has no v1 row yet.
 		cache.initialize();
-		cache.database.prepare('DELETE FROM _migrations WHERE version = 4').run();
+		cache.database.prepare('DELETE FROM _migrations WHERE version = 1').run();
 		cache.close();
 
 		const secondHandle = new CrewCacheDB(dbPath);
 		const info = secondHandle.initialize();
 		expect(info.schemaVersion).toBe(CREW_CACHE_SCHEMA_VERSION);
+		expect(CREW_CACHE_SCHEMA_VERSION).toBe(1);
 		expect(
-			secondHandle.database.prepare('SELECT version FROM _migrations WHERE version = 4').get()
-		).toEqual({ version: 4 });
+			secondHandle.database.prepare('SELECT version FROM _migrations WHERE version = 1').get()
+		).toEqual({ version: 1 });
 		expect(secondHandle.isOpen()).toBe(true);
 		secondHandle.close();
 
@@ -228,7 +229,7 @@ describe('CrewCacheDB', () => {
 		const setupDb = new CrewCacheDB(brokenPath);
 		setupDb.initialize();
 		setupDb.database.exec(
-			'DROP TABLE _migrations; CREATE VIEW _migrations AS SELECT 1 AS version;'
+			'DROP TABLE _migrations; CREATE VIEW _migrations AS SELECT 0 AS version;'
 		);
 		setupDb.close();
 

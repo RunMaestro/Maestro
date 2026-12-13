@@ -113,6 +113,56 @@ function inferInstalledPresetTarget(readiness: CrewSetupReadiness | null | undef
 	const installed = Array.from(
 		new Set(readiness.installedPersonaIds.map((id) => id.trim().toLowerCase()).filter(Boolean))
 	);
+	const expectedIds = Array.from(
+		new Set(
+			(readiness.expectedPersonaIds ?? []).map((id) => id.trim().toLowerCase()).filter(Boolean)
+		)
+	);
+	const isRepairingExistingInstall =
+		readiness.repoInstalled || readiness.cliInstalled || installed.length > 0;
+
+	// Prefer explicit savedPreset / expectedPersonaIds when repairing a partial install so
+	// "Install Missing Components" preserves the user's saved persona target (I11).
+	if (readiness.savedPreset && isRepairingExistingInstall) {
+		if (readiness.savedPreset === 'custom') {
+			return {
+				preset: 'custom',
+				personas:
+					expectedIds.length > 0
+						? expectedIds
+						: installed.length > 0
+							? installed
+							: [...DEFAULT_CUSTOM_PERSONAS],
+			};
+		}
+		const named = NAMED_PRESET_PERSONAS.find((c) => c.preset === readiness.savedPreset);
+		return {
+			preset: readiness.savedPreset,
+			personas:
+				expectedIds.length > 0
+					? expectedIds
+					: named
+						? [...named.ids]
+						: [...DEFAULT_CUSTOM_PERSONAS],
+		};
+	}
+
+	if (expectedIds.length > 0 && isRepairingExistingInstall) {
+		if (expectedIds.length >= CREW_PUBLIC_PERSONA_IDS.length) {
+			return { preset: 'all', personas: [...DEFAULT_CUSTOM_PERSONAS] };
+		}
+		const expectedSet = new Set(expectedIds);
+		for (const candidate of NAMED_PRESET_PERSONAS) {
+			if (
+				expectedIds.length === candidate.ids.length &&
+				candidate.ids.every((id) => expectedSet.has(id))
+			) {
+				return { preset: candidate.preset, personas: [...candidate.ids] };
+			}
+		}
+		return { preset: 'custom', personas: expectedIds };
+	}
+
 	const expectedCount = readiness.expectedPersonaCount;
 
 	if (installed.length === 0) {

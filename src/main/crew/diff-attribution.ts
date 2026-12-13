@@ -18,7 +18,6 @@
  *   `isPathWithin` (trailing separator safe), and per-segment `lstatSync` symlink rejection.
  */
 
-import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
@@ -30,6 +29,8 @@ import {
 	DIFF_ATTRIBUTION_MAX_TRAILERS_PER_COMMIT,
 	isValidCrewPersonaId,
 } from '../../shared/crew/constants';
+import { resolveCrewHandleToPersonaId } from '../../shared/crew/handleResolver';
+import { stripHtmlTagsLinear } from '../../shared/crew/textSanitize';
 import type {
 	CrewDiffAttributionMap,
 	CrewDiffUnattributedReason,
@@ -37,7 +38,9 @@ import type {
 	CrewFileAttribution,
 	CrewSafeRepoPathCheckResult,
 } from '../../shared/crew/types';
+import { gitRefArgProblem } from '../../shared/gitUtils';
 import { foldPathCase, isPathWithin } from '../utils/real-path-containment';
+import { execGitReadOnly } from '../utils/remote-git';
 import { redactCrewPayload, redactCrewText } from './dlp-redactor';
 import type { ParsedBoardBrief, ParsedFlashMobBoard } from './ingestors/board-parser';
 import type {
@@ -53,8 +56,8 @@ import { sanitizeUntrustedText } from './path-safety';
 // Constants & Patterns
 // ---------------------------------------------------------------------------
 
-/** Valid git ref pattern (rejects leading `-` to block git option injection). */
-const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/~^@+][A-Za-z0-9._/~^@+-]{0,127}$/;
+/** Valid git ref character allowlist (combined with canonical `gitRefArgProblem()`). */
+const SAFE_GIT_REF_CHARS_RE = /^[A-Za-z0-9._/~^@+-]{1,128}$/;
 
 /** URL schemes rejected before filesystem path resolution. */
 const URL_SCHEME_RE =
@@ -62,9 +65,6 @@ const URL_SCHEME_RE =
 
 /** Windows drive prefix (`C:\...`, `C:/...`, `C:foo`) or UNC path (`\\server\share`). */
 const WINDOWS_ABS_OR_DRIVE_RE = /^(?:[A-Za-z]:|\\\\)/;
-
-/** Raw HTML tag stripping pattern for untrusted trailer/subject text. */
-const RAW_HTML_TAG_RE = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[^<>]{0,512})?\/?>/g;
 
 /** Extracts canonical persona URL slug or leading persona token from a `Crew:` trailer value. */
 const CREW_TRAILER_URL_SLUG_RE = /https?:\/\/thecrewis\.here\/([a-z0-9][a-z0-9_-]{1,47})\b/i;
@@ -74,34 +74,6 @@ const CREW_TRAILER_PREFIX_RE = /^\s*crew\s*:\s*/i;
 
 /** Matches hex git commit SHA (7..40 chars) inside text fields. */
 const HEX_SHA_RE = /\b([0-9a-f]{7,40})\b/gi;
-
-/** Known display/alter-ego aliases mapped to canonical built-in persona IDs. */
-const KNOWN_PERSONA_ALIASES: Readonly<Record<string, string>> = {
-	headhoncho: 'headhoncho',
-	'head-honcho': 'headhoncho',
-	rainmaker: 'rainmaker',
-	'value-val': 'rainmaker',
-	propellerhead: 'propellerhead',
-	'decomp-danny': 'propellerhead',
-	neckbeard: 'neckbeard',
-	'ashy-larry': 'neckbeard',
-	hipster: 'hipster',
-	'slick-sammy': 'hipster',
-	edgelord: 'edgelord',
-	'ruckus-ronnie': 'edgelord',
-	tinfoil: 'tinfoil',
-	redline: 'redline',
-	infrasmith: 'infrasmith',
-	pacemaker: 'pacemaker',
-	userchamp: 'userchamp',
-	measureup: 'measureup',
-	'delta-dave': 'measureup',
-	'delta-dana': 'measureup',
-	storyteller: 'storyteller',
-	cloutchaser: 'cloutchaser',
-	dealmaker: 'dealmaker',
-	domaincraft: 'domaincraft',
-};
 
 // ---------------------------------------------------------------------------
 // Types
@@ -371,10 +343,10 @@ export function sanitizeTrailerText(
 	maxChars = DIFF_ATTRIBUTION_MAX_TRAILER_CHARS
 ): string {
 	if (typeof raw !== 'string' || !raw) return '';
-	// Slice raw input with small headroom BEFORE regexes to bound work on 50KB+ crafted inputs.
+	// Slice raw input with small headroom BEFORE linear HTML stripping to bound work on 50KB+ crafted inputs.
 	const bounded = raw.length > maxChars * 4 ? raw.slice(0, maxChars * 4) : raw;
 	let out = sanitizeUntrustedText(bounded, { preserveNewlines: false });
-	out = out.replace(RAW_HTML_TAG_RE, '');
+	out = stripHtmlTagsLinear(out).text;
 	out = out.replace(/[<>]/g, '');
 	out = redactCrewText(out, { preserveNewlines: false }).text;
 	out = out.replace(/\s+/g, ' ').trim();
@@ -385,7 +357,8 @@ export function sanitizeTrailerText(
 }
 
 /**
- * Normalize a persona handle, display name, or slug into a validated canonical persona ID.
+ * Normalize a persona handle, display name, or slug into a validated canonical persona ID
+ * via the canonical `handleResolver.ts` pipeline (never maintaining a parallel alias table).
  * Returns `null` when the token does not yield a safe canonical slug.
  */
 export function normalizePersonaToken(raw: string | null | undefined): string | null {
@@ -396,20 +369,29 @@ export function normalizePersonaToken(raw: string | null | undefined): string | 
 		.trim();
 	if (!cleaned) return null;
 
-	const firstWord = cleaned.split(/[\s,;:]+/)[0]?.toLowerCase() ?? '';
+	// Route through canonical handleResolver (covers built-in IDs, handles, display names, alter egos,
+	// and hyphenated/compact forms like "Value Val" -> "rainmaker" or "head-honcho" -> "headhoncho").
+	const resolvedFull = resolveCrewHandleToPersonaId(cleaned);
+	if (resolvedFull) return resolvedFull;
+
+	const spaceNorm = cleaned.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+	if (spaceNorm !== cleaned) {
+		const resolvedSpaced = resolveCrewHandleToPersonaId(spaceNorm);
+		if (resolvedSpaced) return resolvedSpaced;
+	}
+
+	const words = cleaned.split(/[\s,;:]+/).filter((w) => w.length > 0);
+	if (words.length >= 2) {
+		const twoWordResolved = resolveCrewHandleToPersonaId(`${words[0]} ${words[1]}`);
+		if (twoWordResolved) return twoWordResolved;
+	}
+
+	const firstWord = words[0]?.toLowerCase() ?? '';
 	if (!firstWord) return null;
 
-	const joinedHyphen = cleaned
-		.toLowerCase()
-		.replace(/[^a-z0-9_-]+/g, '-')
-		.replace(/^-+|-+$/g, '');
+	const resolvedFirst = resolveCrewHandleToPersonaId(firstWord);
+	if (resolvedFirst) return resolvedFirst;
 
-	if (KNOWN_PERSONA_ALIASES[joinedHyphen]) {
-		return KNOWN_PERSONA_ALIASES[joinedHyphen];
-	}
-	if (KNOWN_PERSONA_ALIASES[firstWord]) {
-		return KNOWN_PERSONA_ALIASES[firstWord];
-	}
 	if (isValidCrewPersonaId(firstWord)) {
 		return firstWord;
 	}
@@ -560,36 +542,28 @@ export function matchesOwnershipPath(relPath: string, rawPattern: string): boole
 // Bounded Read-Only Git Log Reader
 // ---------------------------------------------------------------------------
 
-const DEFAULT_GIT_RUNNER: DiffGitRunner = (args, cwd) =>
-	new Promise((resolve) => {
-		execFile(
-			'git',
-			args,
-			{
-				cwd,
-				timeout: DIFF_ATTRIBUTION_GIT_TIMEOUT_MS,
-				maxBuffer: DIFF_ATTRIBUTION_MAX_GIT_STDOUT_BYTES,
-				windowsHide: true,
-			},
-			(error, stdout) => {
-				if (error) {
-					const code =
-						typeof (error as { code?: unknown }).code === 'number'
-							? (error as { code: number }).code
-							: 1;
-					resolve({ stdout: typeof stdout === 'string' ? stdout : '', exitCode: code });
-					return;
-				}
-				resolve({ stdout: typeof stdout === 'string' ? stdout : '', exitCode: 0 });
-			}
-		);
-	});
+const DEFAULT_GIT_RUNNER: DiffGitRunner = async (args, cwd) => {
+	const result = await execGitReadOnly(args, cwd, null, undefined, DIFF_ATTRIBUTION_GIT_TIMEOUT_MS);
+	const stdout =
+		typeof result.stdout === 'string'
+			? result.stdout.length > DIFF_ATTRIBUTION_MAX_GIT_STDOUT_BYTES
+				? result.stdout.slice(0, DIFF_ATTRIBUTION_MAX_GIT_STDOUT_BYTES)
+				: result.stdout
+			: '';
+	return {
+		stdout,
+		exitCode: typeof result.exitCode === 'number' ? result.exitCode : 1,
+	};
+};
 
 /**
- * Validate a git ref string to block option injection (e.g., `--ref=-evil`).
+ * Validate a git ref string via canonical `gitRefArgProblem()` + safe character allowlist
+ * to block option injection (e.g., `--ref=-evil`).
  */
 export function isSafeGitRef(ref: string | null | undefined): ref is string {
-	return typeof ref === 'string' && SAFE_GIT_REF_RE.test(ref.trim());
+	if (typeof ref !== 'string') return false;
+	const trimmed = ref.trim();
+	return gitRefArgProblem(trimmed, 'ref') === null && SAFE_GIT_REF_CHARS_RE.test(trimmed);
 }
 
 /**

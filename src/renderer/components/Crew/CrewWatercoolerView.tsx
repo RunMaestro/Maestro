@@ -47,6 +47,7 @@ import { formatRelativeTime } from '../../../shared/formatters';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { useCrewStore } from '../../stores/crewStore';
 import { getModalActions } from '../../stores/modalStore';
+import { CrewKudosAwardForm, type CrewKudosTaskOption } from './CrewKudosAwardForm';
 import {
 	CrewAvatar,
 	getCrewSemanticColor,
@@ -183,15 +184,9 @@ export function CrewWatercoolerView({
 		overrideMessage?: string;
 		speakerOverrideId?: string;
 	} | null>(null);
-	const [kudosStamp, setKudosStamp] = useState<ManagerStampChoice>('MVP');
-	const [kudosNote, setKudosNote] = useState('');
-	const [kudosTaskId, setKudosTaskId] = useState<string>('');
 	const [latestCard, setLatestCard] = useState<CrewBanterEvent | null>(null);
 	const [localThreadExtras, setLocalThreadExtras] = useState<CrewBanterEvent[]>([]);
 	const [busyKind, setBusyKind] = useState<CrewBanterKind | null>(null);
-	const [kudosSubmitting, setKudosSubmitting] = useState(false);
-	const [kudosSavedMessage, setKudosSavedMessage] = useState<string | null>(null);
-	const [kudosErrorMessage, setKudosErrorMessage] = useState<string | null>(null);
 	const [showAllLoungeHistory, setShowAllLoungeHistory] = useState(false);
 	const chatEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -209,54 +204,37 @@ export function CrewWatercoolerView({
 			: null;
 
 	// Build task options for the active persona (persona's own runs first, then other recent tasks)
-	const awardTaskOptions = useMemo(() => {
+	const { awardTaskOptions, defaultKudosTaskId } = useMemo(() => {
 		const pid = activePersona?.id.toLowerCase() ?? '';
-		const owned: typeof storeTasks = [];
-		const other: typeof storeTasks = [];
+		const owned: CrewKudosTaskOption[] = [];
+		const other: CrewKudosTaskOption[] = [];
 		for (const t of storeTasks) {
-			if (pid && t.engagedPersonaIds.some((id) => id.toLowerCase() === pid)) {
-				owned.push(t);
-			} else {
-				other.push(t);
-			}
+			const participated =
+				Boolean(pid) && t.engagedPersonaIds.some((id) => id.toLowerCase() === pid);
+			const option: CrewKudosTaskOption = {
+				taskId: t.taskId,
+				title: t.title,
+				label: `${participated ? '' : '[Other] '}${sanitizeBoardDisplayText(t.title)} (${sanitizeBoardDisplayText(t.workspaceLabel)})`,
+				workspaceHash: t.workspaceHash,
+			};
+			if (participated) owned.push(option);
+			else other.push(option);
 		}
-		return [...owned, ...other];
+		return {
+			awardTaskOptions: [...owned, ...other],
+			defaultKudosTaskId: owned[0]?.taskId ?? '',
+		};
 	}, [activePersona?.id, storeTasks]);
 
-	// Reset kudos form inputs, confirmation/error receipt, and default task when switching personas.
+	// Reset chat error state when switching personas.
 	const prevActivePersonaIdRef = useRef<string | undefined>(activePersona?.id);
-	const activePersonaIdRef = useRef<string | undefined>(activePersona?.id);
-	activePersonaIdRef.current = activePersona?.id;
-	const kudosFormOwnerRef = useRef(0);
-	const kudosSubmitReqIdRef = useRef(0);
-
 	useEffect(() => {
-		const nextPersonaId = activePersona?.id;
-		const personaChanged = prevActivePersonaIdRef.current !== nextPersonaId;
-		if (personaChanged) {
-			prevActivePersonaIdRef.current = nextPersonaId;
-			kudosFormOwnerRef.current += 1;
-			setKudosNote('');
-			setKudosStamp('MVP');
-			setKudosSavedMessage(null);
-			setKudosErrorMessage(null);
-			setKudosSubmitting(false);
+		if (prevActivePersonaIdRef.current !== activePersona?.id) {
+			prevActivePersonaIdRef.current = activePersona?.id;
 			setChatError(null);
 			setFailedChatRetry(null);
-			const pid = nextPersonaId?.toLowerCase() ?? '';
-			const firstOwned = awardTaskOptions.find((t) =>
-				t.engagedPersonaIds.some((id) => id.toLowerCase() === pid)
-			);
-			setKudosTaskId(firstOwned?.taskId ?? '');
-			return;
 		}
-		if (kudosTaskId && awardTaskOptions.some((t) => t.taskId === kudosTaskId)) return;
-		const pid = nextPersonaId?.toLowerCase() ?? '';
-		const firstOwned = awardTaskOptions.find((t) =>
-			t.engagedPersonaIds.some((id) => id.toLowerCase() === pid)
-		);
-		setKudosTaskId(firstOwned?.taskId ?? '');
-	}, [activePersona?.id, awardTaskOptions, kudosTaskId]);
+	}, [activePersona?.id]);
 
 	const personaLookup = useMemo(
 		() => new Map(effectiveRoster.map((p) => [p.id, p])),
@@ -360,77 +338,6 @@ export function CrewWatercoolerView({
 			setFailedChatRetry({ overrideMessage, speakerOverrideId });
 		} finally {
 			setBusyKind(null);
-		}
-	};
-
-	const handleSubmitKudos = async () => {
-		if (isViewingHostedPeer) return;
-		const trimmed = kudosNote.trim().slice(0, MAX_COMMENDATION_CHARS);
-		if (!trimmed || !activePersona || kudosSubmitting) return;
-		const selectedTask = awardTaskOptions.find((t) => t.taskId === kudosTaskId) ?? null;
-		const ownerToken = kudosFormOwnerRef.current;
-		const reqId = ++kudosSubmitReqIdRef.current;
-		const submitPersonaId = activePersona.id;
-		const submitPersonaName = activePersona.displayName;
-		const submitStamp = kudosStamp;
-		const ownsCurrentForm = () =>
-			kudosFormOwnerRef.current === ownerToken &&
-			kudosSubmitReqIdRef.current === reqId &&
-			activePersonaIdRef.current === submitPersonaId;
-		const action: CrewRosterAction = {
-			action: 'kudos',
-			personaId: submitPersonaId,
-			note: trimmed,
-			stamp: submitStamp,
-			...(selectedTask
-				? {
-						taskId: selectedTask.taskId,
-						taskTitle: selectedTask.title,
-						workspaceHash: selectedTask.workspaceHash,
-					}
-				: {}),
-		};
-		setKudosSubmitting(true);
-		setKudosErrorMessage(null);
-		setKudosSavedMessage(null);
-		try {
-			let updatedProfile: CrewPersonaProfile | null | void = undefined;
-			if (onAwardKudos) {
-				const callbackRes = await onAwardKudos(action);
-				if (!ownsCurrentForm()) return;
-				if (callbackRes === null || callbackRes === false) {
-					setKudosErrorMessage('Could not save award. Please try again.');
-					return;
-				}
-				if (callbackRes && typeof callbackRes === 'object' && 'id' in callbackRes) {
-					updatedProfile = callbackRes as CrewPersonaProfile;
-				}
-			} else {
-				updatedProfile = await storeApplyRosterAction(action);
-				if (!ownsCurrentForm()) return;
-				if (!updatedProfile) {
-					const errMsg = useCrewStore.getState().error ?? 'Could not save award. Please try again.';
-					setKudosErrorMessage(`Award not saved: ${sanitizeBoardDisplayText(errMsg)}`);
-					return;
-				}
-			}
-			setKudosNote('');
-			const receipt = updatedProfile?.lastRewardReinforcement ?? null;
-			const taskSuffix = selectedTask
-				? ` for "${sanitizeBoardDisplayText(selectedTask.title)}"`
-				: '';
-			const learnSuffix = receipt ? ` - ${receipt.detail}` : '';
-			setKudosSavedMessage(
-				`Awarded "${submitStamp}" kudos (Non-VV) to ${submitPersonaName}${taskSuffix}${learnSuffix}.`
-			);
-		} catch (err) {
-			if (!ownsCurrentForm()) return;
-			const errMsg = err instanceof Error ? err.message : 'Could not save award. Please try again.';
-			setKudosErrorMessage(`Award not saved: ${sanitizeBoardDisplayText(errMsg)}`);
-		} finally {
-			if (ownsCurrentForm()) {
-				setKudosSubmitting(false);
-			}
 		}
 	};
 
@@ -1214,121 +1121,28 @@ export function CrewWatercoolerView({
 							</span>
 						</div>
 
-						<SegmentedControl<ManagerStampChoice>
-							value={kudosStamp}
-							onChange={setKudosStamp}
+						<CrewKudosAwardForm
 							theme={theme}
-							ariaLabel="Manager Stamp"
-							testId="crew-kudos-stamp"
-							options={[
-								{ value: 'MVP', label: 'MVP' },
-								{ value: 'Needs Coffee', label: 'Needs Coffee', shortLabel: 'Coffee' },
-								{ value: 'On Watch', label: 'On Watch', shortLabel: 'Watch' },
-								{ value: 'Promoted', label: 'Promoted' },
-							]}
-						/>
-
-						<div className="space-y-1">
-							<label
-								htmlFor="crew-kudos-task-select"
-								className="block text-2xs font-medium"
-								style={{ color: theme.colors.textDim }}
-							>
-								Task / Work Awarded For (Crew self-learning signal)
-							</label>
-							<select
-								id="crew-kudos-task-select"
-								value={kudosTaskId}
-								onChange={(e) => setKudosTaskId(e.target.value)}
-								aria-label="Task or work this award is for"
-								className="w-full rounded border px-2 py-1.5 text-xs"
-								style={{
-									backgroundColor: theme.colors.bgMain,
-									borderColor: theme.colors.border,
-									color: theme.colors.textMain,
-								}}
-								data-testid="crew-kudos-task-select"
-							>
-								<option value="">General feedback (no specific task)</option>
-								{awardTaskOptions.map((t) => {
-									const participated =
-										activePersona &&
-										t.engagedPersonaIds.some(
-											(id) => id.toLowerCase() === activePersona.id.toLowerCase()
-										);
-									return (
-										<option key={t.taskId} value={t.taskId}>
-											{`${participated ? '' : '[Other] '}${sanitizeBoardDisplayText(t.title)} (${sanitizeBoardDisplayText(t.workspaceLabel)})`}
-										</option>
-									);
-								})}
-							</select>
-							<p className="text-2xs" style={{ color: theme.colors.textDim }}>
-								Reinforces persona memory and reward learning (never alters Verified Value).
-							</p>
-						</div>
-
-						<textarea
-							rows={2}
-							value={kudosNote}
-							maxLength={MAX_COMMENDATION_CHARS}
-							onChange={(e) => setKudosNote(e.target.value)}
-							placeholder={
-								activePersona
-									? `Sticky note for ${activePersona.displayName} (never alters VV)...`
-									: 'Sticky note...'
+							personaId={activePersona?.id ?? null}
+							personaDisplayName={activePersona?.displayName ?? ''}
+							taskOptions={awardTaskOptions}
+							defaultTaskId={defaultKudosTaskId}
+							variant="panel"
+							disabled={isViewingHostedPeer}
+							errorColor={getCrewSemanticColor('error', theme, colorBlindMode)}
+							errorText={errorText}
+							successText={successText}
+							taskSelectHelpText="Reinforces persona memory and reward learning (never alters Verified Value)."
+							stampTestId="crew-kudos-stamp"
+							taskSelectTestId="crew-kudos-task-select"
+							noteInputTestId="crew-kudos-note-input"
+							submitTestId="crew-kudos-submit-btn"
+							errorTestId="crew-kudos-error"
+							savedTestId="crew-kudos-saved"
+							onSubmitAction={async (action) =>
+								onAwardKudos ? onAwardKudos(action) : storeApplyRosterAction(action)
 							}
-							aria-label="Manager kudos sticky note"
-							className="w-full rounded border px-2.5 py-1.5 text-xs resize-none"
-							style={{
-								backgroundColor: theme.colors.bgMain,
-								borderColor: theme.colors.border,
-								color: theme.colors.textMain,
-							}}
-							data-testid="crew-kudos-note-input"
 						/>
-
-						<div className="flex items-center justify-between gap-2">
-							<span className="text-2xs tabular-nums" style={{ color: theme.colors.textDim }}>
-								{kudosNote.length}/{MAX_COMMENDATION_CHARS}
-							</span>
-							<button
-								type="button"
-								onClick={() => void handleSubmitKudos()}
-								disabled={!kudosNote.trim() || kudosSubmitting}
-								className="inline-flex items-center gap-1 px-3 py-1.5 rounded text-xs font-medium disabled:opacity-40"
-								style={{
-									backgroundColor: theme.colors.accent,
-									color: theme.colors.accentForeground,
-								}}
-								data-testid="crew-kudos-submit-btn"
-							>
-								<Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-								{kudosSubmitting ? 'Saving...' : 'Award Stamp'}
-							</button>
-						</div>
-
-						{kudosErrorMessage && (
-							<div
-								className="text-2xs"
-								style={{ color: errorText }}
-								role="alert"
-								data-testid="crew-kudos-error"
-							>
-								{kudosErrorMessage}
-							</div>
-						)}
-
-						{kudosSavedMessage && (
-							<div
-								className="text-2xs"
-								style={{ color: successText }}
-								role="status"
-								data-testid="crew-kudos-saved"
-							>
-								{kudosSavedMessage}
-							</div>
-						)}
 					</section>
 
 					{/* Recent Crew Lounge Feed across all personas */}

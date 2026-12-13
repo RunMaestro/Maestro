@@ -25,13 +25,14 @@
  */
 
 import {
+	forwardRef,
 	useCallback,
 	useEffect,
+	useImperativeHandle,
 	useMemo,
 	useRef,
 	useState,
 	type ComponentType,
-	type MouseEvent as ReactMouseEvent,
 } from 'react';
 import {
 	AlertTriangle,
@@ -68,6 +69,7 @@ import { CrewStageAtelier } from './CrewStageAtelier';
 import { CrewStagePneumatic } from './CrewStagePneumatic';
 import { CrewStageScore } from './CrewStageScore';
 import { CrewStageDiorama } from './CrewStageDiorama';
+import { usePrefersReducedMotion } from './crewStageHelpers';
 import './crew.css';
 
 export interface CrewStageTooltipContent {
@@ -164,8 +166,9 @@ const TOOLTIP_ESTIMATED_WIDTH = 248;
 const TOOLTIP_ESTIMATED_HEIGHT = 76;
 
 /** Stage renderer registry populated by dedicated layout modules (TX-03-02, TX-03-03, TX-04-01). */
-const REGISTERED_STAGE_RENDERERS: Partial<
-	Record<CrewChoreographyLayout, ComponentType<CrewStageCanvasProps>>
+const REGISTERED_STAGE_RENDERERS: Record<
+	CrewChoreographyLayout,
+	ComponentType<CrewStageCanvasProps>
 > = {
 	atelier: CrewStageAtelier,
 	pneumatic: CrewStagePneumatic,
@@ -173,28 +176,49 @@ const REGISTERED_STAGE_RENDERERS: Partial<
 	diorama: CrewStageDiorama,
 };
 
-function usePrefersReducedMotion(): boolean {
-	const [reduced, setReduced] = useState(() => {
-		if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-			return false;
-		}
-		return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-	});
-
-	useEffect(() => {
-		if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-		const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-		setReduced(mq.matches);
-		const listener = (event: MediaQueryListEvent) => setReduced(event.matches);
-		if (typeof mq.addEventListener === 'function') {
-			mq.addEventListener('change', listener);
-			return () => mq.removeEventListener('change', listener);
-		}
-		return undefined;
-	}, []);
-
-	return reduced;
+interface CrewStageTooltipHandle {
+	setTooltip: (next: PositionedTooltip | null) => void;
 }
+
+/**
+ * Isolated opaque tooltip overlay driven imperatively via ref so 60-120 Hz
+ * SVG `onMouseMove` events never re-render `CrewChoreographyStage` or its SVG stage.
+ */
+const CrewStageTooltipOverlay = forwardRef<CrewStageTooltipHandle, { theme: Theme }>(
+	function CrewStageTooltipOverlay({ theme }, ref) {
+		const [tooltip, setTooltip] = useState<PositionedTooltip | null>(null);
+		useImperativeHandle(ref, () => ({ setTooltip }), []);
+		if (!tooltip) return null;
+		return (
+			<div
+				role="tooltip"
+				className="pointer-events-none absolute z-20 rounded-md px-2.5 py-1.5 text-2xs max-w-64 space-y-0.5"
+				style={{
+					...elevatedSurfaceStyle(theme),
+					left: tooltip.x,
+					top: tooltip.y,
+					borderLeftWidth: tooltip.accentColor ? 3 : 1,
+					borderLeftColor: tooltip.accentColor ?? undefined,
+				}}
+				data-testid="crew-stage-tooltip"
+			>
+				<div className="font-semibold truncate" style={{ color: theme.colors.textMain }}>
+					{sanitizeBoardDisplayText(tooltip.title)}
+				</div>
+				{tooltip.subtitle && (
+					<div className="truncate" style={{ color: theme.colors.textDim }}>
+						{sanitizeBoardDisplayText(tooltip.subtitle)}
+					</div>
+				)}
+				{tooltip.detail && (
+					<div className="font-mono break-words" style={{ color: theme.colors.textMain }}>
+						{sanitizeBoardDisplayText(tooltip.detail)}
+					</div>
+				)}
+			</div>
+		);
+	}
+);
 
 function getPhasePillMeta(
 	phase: CrewChoreographyPhase,
@@ -243,420 +267,6 @@ function getPlaybackDelayMs(beat: CrewChoreographyBeat | null): number {
 		default:
 			return 1650;
 	}
-}
-
-/**
- * Clean declarative SVG fallback stage used for any layout whose specialized renderer
- * has not yet been registered (for example `diorama` prior to TX-04-01).
- * Handles `solo`, `flashmob`, overflow Bench pills, click-to-filter, and hover tooltips.
- */
-function CrewStageFallbackCanvas({
-	theme,
-	colorBlindMode,
-	model,
-	animate,
-	selectedParticipantId,
-	hoveredParticipantId,
-	onSelectParticipant,
-	onHoverParticipant,
-	onShowTooltip,
-	layout,
-}: CrewStageCanvasProps & { layout: CrewChoreographyLayout }) {
-	const participants = model.participants;
-	const activeBeat = model.activeBeat;
-	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
-	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
-
-	const isDimmed = (participantId: string): boolean => {
-		if (selectedParticipantId && selectedParticipantId !== participantId) return true;
-		if (hoveredParticipantId && hoveredParticipantId !== participantId) return true;
-		return false;
-	};
-
-	const handleHover = (
-		event: ReactMouseEvent<SVGGElement>,
-		participantId: string,
-		content: CrewStageTooltipContent
-	) => {
-		onHoverParticipant(participantId);
-		onShowTooltip(content, { clientX: event.clientX, clientY: event.clientY });
-	};
-
-	const handleLeave = () => {
-		onHoverParticipant(null);
-		onShowTooltip(null);
-	};
-
-	const layoutLabel =
-		LAYOUT_OPTIONS.find((opt) => opt.value === layout)?.title ?? 'Choreography Stage';
-
-	if (model.mode === 'solo') {
-		const solo = participants[0];
-		const tokens = getCrewPersonaTokens(
-			solo?.personaId ?? solo?.id ?? 'shared',
-			theme,
-			colorBlindMode
-		);
-		const safeName = sanitizeBoardDisplayText(solo?.displayName ?? 'Session Agent');
-		const safeVerb = sanitizeBoardDisplayText(
-			activeBeat?.verb ?? solo?.latestVerb ?? 'Running session'
-		);
-		const safeMission = sanitizeBoardDisplayText(model.missionTitle);
-
-		return (
-			<svg
-				viewBox="0 0 1080 220"
-				role="img"
-				aria-label={`${layoutLabel} - Solo agent choreography`}
-				className="block w-full h-auto select-none"
-				data-testid={`crew-stage-svg-${layout}`}
-				data-stage-mode="solo"
-			>
-				<rect x={0} y={0} width={1080} height={220} fill={theme.colors.bgMain} />
-				<rect
-					x={16}
-					y={16}
-					width={1048}
-					height={188}
-					rx={10}
-					fill={theme.colors.bgSidebar}
-					stroke={theme.colors.border}
-					strokeWidth={1}
-				/>
-				<text
-					x={36}
-					y={42}
-					fill={theme.colors.textDim}
-					fontSize={10}
-					fontWeight={700}
-					fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-				>
-					{`SOLO SESSION RELAY · ${layout.toUpperCase()}`}
-				</text>
-
-				{/* Stage 1: Task */}
-				<g>
-					<rect
-						x={42}
-						y={74}
-						width={240}
-						height={86}
-						rx={8}
-						fill={theme.colors.bgMain}
-						stroke={theme.colors.border}
-						strokeWidth={1.2}
-					/>
-					<text
-						x={60}
-						y={100}
-						fill={theme.colors.textDim}
-						fontSize={9.5}
-						fontWeight={700}
-						fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-					>
-						TASK BRIEF
-					</text>
-					<text x={60} y={126} fill={theme.colors.textMain} fontSize={12} fontWeight={700}>
-						{safeMission.slice(0, 26)}
-					</text>
-				</g>
-
-				{/* Connector 1 -> 2 */}
-				<path
-					d="M 282 117 L 396 117"
-					fill="none"
-					stroke={tokens.solid}
-					strokeWidth={2.2}
-					className={animate ? 'crew-stage-dash' : undefined}
-				/>
-
-				{/* Stage 2: Solo Agent */}
-				<g
-					role="button"
-					tabIndex={0}
-					aria-label={`${safeName} station`}
-					className="cursor-pointer"
-					opacity={solo && isDimmed(solo.id) ? 0.35 : 1}
-					onClick={() =>
-						solo && onSelectParticipant(selectedParticipantId === solo.id ? null : solo.id)
-					}
-					onKeyDown={(e) => {
-						if ((e.key === 'Enter' || e.key === ' ') && solo) {
-							e.preventDefault();
-							onSelectParticipant(selectedParticipantId === solo.id ? null : solo.id);
-						}
-					}}
-					onMouseMove={(e) =>
-						solo &&
-						handleHover(e, solo.id, {
-							title: safeName,
-							subtitle: solo.statusLabel,
-							detail: `${solo.actionCount} action${solo.actionCount === 1 ? '' : 's'}`,
-							accentColor: tokens.solid,
-						})
-					}
-					onMouseLeave={handleLeave}
-					data-testid={`crew-stage-station-${solo?.id ?? 'solo'}`}
-				>
-					<rect
-						x={402}
-						y={68}
-						width={276}
-						height={98}
-						rx={10}
-						fill={tokens.tint}
-						stroke={tokens.solid}
-						strokeWidth={2}
-					/>
-					<rect x={402} y={68} width={6} height={98} rx={2} fill={tokens.solid} />
-					<circle
-						cx={436}
-						cy={117}
-						r={16}
-						fill={theme.colors.bgMain}
-						stroke={tokens.solid}
-						strokeWidth={1.6}
-					/>
-					<text
-						x={436}
-						y={121}
-						textAnchor="middle"
-						fill={tokens.text}
-						fontSize={10.5}
-						fontWeight={800}
-					>
-						{solo?.mono ?? 'AG'}
-					</text>
-					<text x={464} y={108} fill={theme.colors.textMain} fontSize={13} fontWeight={700}>
-						{colorBlindMode ? `${tokens.glyphSymbol} ${safeName}` : safeName}
-					</text>
-					<text x={464} y={128} fill={tokens.text} fontSize={10.5} fontWeight={600}>
-						{solo?.statusLabel ?? 'Active'}
-					</text>
-					<text
-						x={464}
-						y={146}
-						fill={theme.colors.textDim}
-						fontSize={9.5}
-						fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-					>
-						{`${model.totalActionCount} action${model.totalActionCount === 1 ? '' : 's'}`}
-					</text>
-				</g>
-
-				{/* Connector 2 -> 3 */}
-				<path
-					d="M 678 117 L 792 117"
-					fill="none"
-					stroke={model.currentPhase === 'verified' ? successColor : tokens.solid}
-					strokeWidth={2.2}
-					className={animate ? 'crew-stage-dash' : undefined}
-				/>
-
-				{/* Stage 3: Latest Live Tool */}
-				<g>
-					<rect
-						x={798}
-						y={74}
-						width={240}
-						height={86}
-						rx={8}
-						fill={theme.colors.bgMain}
-						stroke={activeBeat?.phase === 'pushback' ? errorColor : theme.colors.border}
-						strokeWidth={1.4}
-					/>
-					<text
-						x={816}
-						y={100}
-						fill={theme.colors.textDim}
-						fontSize={9.5}
-						fontWeight={700}
-						fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-					>
-						LIVE ACTION
-					</text>
-					<text x={816} y={126} fill={theme.colors.textMain} fontSize={12} fontWeight={700}>
-						{safeVerb.slice(0, 24)}
-					</text>
-					<text x={816} y={145} fill={theme.colors.textDim} fontSize={9.5}>
-						{activeBeat
-							? sanitizeBoardDisplayText(activeBeat.detail).slice(0, 30)
-							: 'Waiting for next tool action'}
-					</text>
-				</g>
-			</svg>
-		);
-	}
-
-	// FlashMob fallback grid across participants (with overflow Bench pill when > 9)
-	const cols = Math.min(3, Math.max(1, participants.length));
-	const rows = Math.ceil(participants.length / cols);
-	const cardW = 314;
-	const cardH = 74;
-	const gapX = 24;
-	const gapY = 16;
-	const startX = 44;
-	const startY = 58;
-	const svgHeight = Math.max(220, startY + rows * (cardH + gapY) + 34);
-
-	return (
-		<svg
-			viewBox={`0 0 1080 ${svgHeight}`}
-			role="img"
-			aria-label={`${layoutLabel} choreography stage`}
-			className="block w-full h-auto select-none"
-			data-testid={`crew-stage-svg-${layout}`}
-			data-stage-mode="flashmob"
-		>
-			<rect x={0} y={0} width={1080} height={svgHeight} fill={theme.colors.bgMain} />
-			<rect
-				x={14}
-				y={14}
-				width={1052}
-				height={svgHeight - 28}
-				rx={10}
-				fill={theme.colors.bgSidebar}
-				stroke={theme.colors.border}
-				strokeWidth={1}
-			/>
-			<text
-				x={34}
-				y={38}
-				fill={theme.colors.textDim}
-				fontSize={10}
-				fontWeight={700}
-				fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-			>
-				{`${layout.toUpperCase()} STAGE · ${participants.length} FOREGROUND STATIONS`}
-			</text>
-			{model.overflowCount > 0 && (
-				<g data-testid="crew-stage-overflow-bench-pill">
-					<rect
-						x={914}
-						y={22}
-						width={136}
-						height={22}
-						rx={11}
-						fill={theme.colors.bgActivity}
-						stroke={theme.colors.border}
-						strokeWidth={1}
-					/>
-					<text
-						x={982}
-						y={36.5}
-						textAnchor="middle"
-						fill={theme.colors.textMain}
-						fontSize={9.5}
-						fontWeight={700}
-						fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-					>
-						{`+${model.overflowCount} Bench`}
-					</text>
-				</g>
-			)}
-
-			{participants.map((p, idx) => {
-				const col = idx % cols;
-				const row = Math.floor(idx / cols);
-				const x = startX + col * (cardW + gapX);
-				const y = startY + row * (cardH + gapY);
-				const tokens = getCrewPersonaTokens(p.personaId ?? p.id, theme, colorBlindMode);
-				const isSpeaking =
-					activeBeat?.fromParticipantId === p.id || activeBeat?.toParticipantId === p.id;
-				const isPushback = activeBeat?.phase === 'pushback' && isSpeaking;
-				const safeName = sanitizeBoardDisplayText(p.displayName);
-				const safeVerb = sanitizeBoardDisplayText(p.latestVerb ?? p.statusLabel);
-
-				return (
-					<g
-						key={p.id}
-						role="button"
-						tabIndex={0}
-						aria-label={`${safeName} - ${p.statusLabel} (${p.actionCount} actions)`}
-						className="cursor-pointer"
-						opacity={isDimmed(p.id) ? 0.3 : 1}
-						onClick={() => onSelectParticipant(selectedParticipantId === p.id ? null : p.id)}
-						onKeyDown={(e) => {
-							if (e.key === 'Enter' || e.key === ' ') {
-								e.preventDefault();
-								onSelectParticipant(selectedParticipantId === p.id ? null : p.id);
-							}
-						}}
-						onMouseMove={(e) =>
-							handleHover(e, p.id, {
-								title: `${safeName} (${sanitizeBoardDisplayText(p.subtitle)})`,
-								subtitle: `${p.statusLabel} · ${p.actionCount} action${p.actionCount === 1 ? '' : 's'}`,
-								detail: p.latestVerb ? sanitizeBoardDisplayText(p.latestVerb) : undefined,
-								accentColor: isPushback ? errorColor : tokens.solid,
-							})
-						}
-						onMouseLeave={handleLeave}
-						data-testid={`crew-stage-station-${p.id}`}
-					>
-						<rect
-							x={x}
-							y={y}
-							width={cardW}
-							height={cardH}
-							rx={8}
-							fill={isSpeaking ? tokens.tint : theme.colors.bgMain}
-							stroke={isPushback ? errorColor : isSpeaking ? tokens.solid : tokens.border}
-							strokeWidth={isSpeaking || isPushback ? 2 : 1.2}
-						/>
-						<rect x={x} y={y} width={6} height={cardH} rx={2} fill={tokens.solid} />
-						<circle
-							cx={x + 28}
-							cy={y + 37}
-							r={14}
-							fill={tokens.tint}
-							stroke={tokens.solid}
-							strokeWidth={1.5}
-							className={animate && isSpeaking ? 'crew-stage-pulse' : undefined}
-						/>
-						<text
-							x={x + 28}
-							y={y + 40.5}
-							textAnchor="middle"
-							fill={tokens.text}
-							fontSize={9.5}
-							fontWeight={800}
-						>
-							{p.mono}
-						</text>
-						<text x={x + 52} y={y + 28} fill={theme.colors.textMain} fontSize={12} fontWeight={700}>
-							{colorBlindMode ? `${tokens.glyphSymbol} ${safeName}` : safeName}
-						</text>
-						<text x={x + 52} y={y + 46} fill={theme.colors.textDim} fontSize={10}>
-							{safeVerb.slice(0, 30)}
-						</text>
-						<text
-							x={x + cardW - 14}
-							y={y + 28}
-							textAnchor="end"
-							fill={
-								isPushback ? errorColor : p.statusKind === 'recent' ? successColor : tokens.text
-							}
-							fontSize={9.5}
-							fontWeight={700}
-							fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-						>
-							{p.statusLabel}
-						</text>
-						<text
-							x={x + cardW - 14}
-							y={y + 48}
-							textAnchor="end"
-							fill={theme.colors.textDim}
-							fontSize={9.5}
-							fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-						>
-							{`${p.actionCount} act`}
-						</text>
-					</g>
-				);
-			})}
-		</svg>
-	);
 }
 
 export function CrewChoreographyStage({
@@ -729,7 +339,7 @@ export function CrewChoreographyStage({
 	);
 
 	const [isPlaying, setIsPlaying] = useState(false);
-	const [tooltip, setTooltip] = useState<PositionedTooltip | null>(null);
+	const tooltipOverlayRef = useRef<CrewStageTooltipHandle>(null);
 	const stageViewportRef = useRef<HTMLDivElement>(null);
 
 	const reducedMotion = usePrefersReducedMotion();
@@ -861,7 +471,7 @@ export function CrewChoreographyStage({
 	const handleShowTooltip = useCallback(
 		(content: CrewStageTooltipContent | null, anchor?: { clientX: number; clientY: number }) => {
 			if (!content) {
-				setTooltip(null);
+				tooltipOverlayRef.current?.setTooltip(null);
 				return;
 			}
 			const rect = stageViewportRef.current?.getBoundingClientRect();
@@ -877,7 +487,7 @@ export function CrewChoreographyStage({
 			const maxY = Math.max(8, containerH - TOOLTIP_ESTIMATED_HEIGHT - 8);
 			const clampedX = Math.max(8, Math.min(maxX, rawX));
 			const clampedY = Math.max(8, Math.min(maxY, rawY));
-			setTooltip({
+			tooltipOverlayRef.current?.setTooltip({
 				...content,
 				x: clampedX,
 				y: clampedY,
@@ -1140,7 +750,8 @@ export function CrewChoreographyStage({
 		};
 	})();
 
-	const StageRenderer = stageRenderers?.[layout] ?? REGISTERED_STAGE_RENDERERS[layout];
+	const StageRenderer =
+		stageRenderers?.[layout] ?? REGISTERED_STAGE_RENDERERS[layout] ?? CrewStageDiorama;
 	const isLiveHead = replayBeatIndex === null;
 
 	return (
@@ -1358,81 +969,32 @@ export function CrewChoreographyStage({
 						ref={stageViewportRef}
 						className="relative w-full overflow-hidden"
 						style={{ backgroundColor: theme.colors.bgMain }}
-						onMouseLeave={() => setTooltip(null)}
+						onMouseLeave={() => tooltipOverlayRef.current?.setTooltip(null)}
 						data-testid="crew-stage-viewport"
 					>
 						<ChartErrorBoundary theme={theme} chartName="Crew Choreography Stage">
-							{StageRenderer ? (
-								<StageRenderer
-									theme={theme}
-									colorBlindMode={colorBlindMode}
-									model={activeModel}
-									fullModel={fullModel}
-									animate={animate}
-									paused={paused}
-									reducedMotion={reducedMotion}
-									selectedParticipantId={selectedParticipantId}
-									hoveredParticipantId={hoveredParticipantId}
-									hoveredBeatId={hoveredBeatId}
-									activeBeatId={activeBeatId}
-									onSelectParticipant={onSelectParticipant}
-									onHoverParticipant={onHoverParticipant}
-									onHoverBeat={onHoverBeat}
-									onSelectBeat={onSelectBeat}
-									onShowTooltip={handleShowTooltip}
-								/>
-							) : (
-								<CrewStageFallbackCanvas
-									theme={theme}
-									colorBlindMode={colorBlindMode}
-									model={activeModel}
-									fullModel={fullModel}
-									animate={animate}
-									paused={paused}
-									reducedMotion={reducedMotion}
-									selectedParticipantId={selectedParticipantId}
-									hoveredParticipantId={hoveredParticipantId}
-									hoveredBeatId={hoveredBeatId}
-									activeBeatId={activeBeatId}
-									onSelectParticipant={onSelectParticipant}
-									onHoverParticipant={onHoverParticipant}
-									onHoverBeat={onHoverBeat}
-									onSelectBeat={onSelectBeat}
-									onShowTooltip={handleShowTooltip}
-									layout={layout}
-								/>
-							)}
+							<StageRenderer
+								theme={theme}
+								colorBlindMode={colorBlindMode}
+								model={activeModel}
+								fullModel={fullModel}
+								animate={animate}
+								paused={paused}
+								reducedMotion={reducedMotion}
+								selectedParticipantId={selectedParticipantId}
+								hoveredParticipantId={hoveredParticipantId}
+								hoveredBeatId={hoveredBeatId}
+								activeBeatId={activeBeatId}
+								onSelectParticipant={onSelectParticipant}
+								onHoverParticipant={onHoverParticipant}
+								onHoverBeat={onHoverBeat}
+								onSelectBeat={onSelectBeat}
+								onShowTooltip={handleShowTooltip}
+							/>
 						</ChartErrorBoundary>
 
-						{/* Explicit Opaque Hover Tooltip (elevatedSurfaceStyle) */}
-						{tooltip && (
-							<div
-								role="tooltip"
-								className="pointer-events-none absolute z-20 rounded-md px-2.5 py-1.5 text-2xs max-w-64 space-y-0.5"
-								style={{
-									...elevatedSurfaceStyle(theme),
-									left: tooltip.x,
-									top: tooltip.y,
-									borderLeftWidth: tooltip.accentColor ? 3 : 1,
-									borderLeftColor: tooltip.accentColor ?? undefined,
-								}}
-								data-testid="crew-stage-tooltip"
-							>
-								<div className="font-semibold truncate" style={{ color: theme.colors.textMain }}>
-									{sanitizeBoardDisplayText(tooltip.title)}
-								</div>
-								{tooltip.subtitle && (
-									<div className="truncate" style={{ color: theme.colors.textDim }}>
-										{sanitizeBoardDisplayText(tooltip.subtitle)}
-									</div>
-								)}
-								{tooltip.detail && (
-									<div className="font-mono break-words" style={{ color: theme.colors.textMain }}>
-										{sanitizeBoardDisplayText(tooltip.detail)}
-									</div>
-								)}
-							</div>
-						)}
+						{/* Explicit Opaque Hover Tooltip (isolated overlay; zero stage re-renders on mouseMove) */}
+						<CrewStageTooltipOverlay ref={tooltipOverlayRef} theme={theme} />
 					</div>
 
 					{/* Dedicated Current Step Status Bar + Color-Coded Beat Scrubber Dots */}
@@ -1591,12 +1153,4 @@ export function CrewChoreographyStage({
 			)}
 		</section>
 	);
-}
-
-/** Register a dedicated visual stage component for one of the 4 layouts. */
-export function registerCrewStageRenderer(
-	layout: CrewChoreographyLayout,
-	component: ComponentType<CrewStageCanvasProps>
-): void {
-	REGISTERED_STAGE_RENDERERS[layout] = component;
 }

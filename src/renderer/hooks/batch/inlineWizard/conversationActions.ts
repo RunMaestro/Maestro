@@ -21,6 +21,7 @@ import {
 	updateWizardRun,
 } from '../../../services/wizardStats';
 import { logger } from '../../../utils/logger';
+import { useSettingsStore } from '../../../stores/settingsStore';
 import { hasCapabilityCached } from '../../agent/useAgentCapabilities';
 import {
 	fetchHistoryFilePath,
@@ -324,7 +325,9 @@ export function useInlineWizardConversationActions({
 						sessionClaudeTokenSource: currentState.sessionClaudeTokenSource,
 						conductorProfile: currentState.conductorProfile,
 						historyFilePath: currentState.historyFilePath,
-						crewCompatible: Boolean(currentState.crewCompatible),
+						crewCompatible:
+							useSettingsStore.getState().encoreFeatures?.crew === true &&
+							Boolean(currentState.crewCompatible),
 					});
 					conversationSessionsMap.current.set(tabId, session);
 					setTabState(tabId, (prev) => ({ ...prev, mode: 'new' }));
@@ -353,7 +356,11 @@ export function useInlineWizardConversationActions({
 			try {
 				const currentState = tabStatesRef.current.get(tabId);
 				const currentHistory = currentState?.conversationHistory || [];
-				applyCrewCompatibleToSession?.(session, Boolean(currentState?.crewCompatible));
+				applyCrewCompatibleToSession?.(
+					session,
+					useSettingsStore.getState().encoreFeatures?.crew === true &&
+						Boolean(currentState?.crewCompatible)
+				);
 
 				// Call the AI service. The agent's turn is wizard time in full; the
 				// finally below hands the clock back to the user however it ends.
@@ -545,7 +552,9 @@ export function useInlineWizardConversationActions({
 						sessionClaudeTokenSource: currentState.sessionClaudeTokenSource,
 						conductorProfile: currentState.conductorProfile,
 						historyFilePath: currentState.historyFilePath,
-						crewCompatible: Boolean(currentState.crewCompatible),
+						crewCompatible:
+							useSettingsStore.getState().encoreFeatures?.crew === true &&
+							Boolean(currentState.crewCompatible),
 					});
 
 					conversationSessionsMap.current.set(tabId, session);

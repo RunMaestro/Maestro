@@ -81,7 +81,9 @@ import { CrewChoreographyStage } from './CrewChoreographyStage';
 import { CrewWorkDistributionBar } from './CrewWorkDistributionBar';
 import { CrewTransactionsFeed } from './CrewTransactionsFeed';
 import { useCrewStore } from '../../stores/crewStore';
-import { useResolvedCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
+import { useCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
+import { isSessionRemote } from '../../utils/sessionHelpers';
+import { getInspectableTabs } from './crewStageHelpers';
 
 export type RosterMemberStatusKind =
 	| 'working'
@@ -175,25 +177,6 @@ export interface CrewSessionRosterTabProps {
 		onSelectBeat: (beatId: string) => void;
 		onActiveBeatIndexChange: (beatIndex: number | null) => void;
 	}) => ReactNode;
-}
-
-function getInspectableTabsForRoster(session: Session): AITab[] {
-	const result: AITab[] = [];
-	const seen = new Set<string>();
-	for (const tab of session.aiTabs ?? []) {
-		if (tab.hidden && tab.state !== 'busy') continue;
-		if (!seen.has(tab.id)) {
-			seen.add(tab.id);
-			result.push(tab);
-		}
-	}
-	for (const orphan of session.orphanedThinkingTabs ?? []) {
-		if (!seen.has(orphan.id)) {
-			seen.add(orphan.id);
-			result.push(orphan);
-		}
-	}
-	return result;
 }
 
 function formatDetectionSource(source: DetectedOperatingPersona['source'] | null): string | null {
@@ -346,7 +329,7 @@ export function buildSessionRosterMembers(args: {
 		);
 		const sessionGraph = sessionOwnsGraph ? effectiveGraph : null;
 		const buffer = thoughtBuffers[s.id];
-		const tabs = getInspectableTabsForRoster(s);
+		const tabs = getInspectableTabs(s);
 		const tabById = new Map(tabs.map((t) => [t.id, t]));
 		const operating = detectSessionOperatingPersonas(s, buffer, roster);
 
@@ -602,7 +585,7 @@ export function buildSessionRosterMembers(args: {
 	// creating a fake character named after the chat tab (e.g. "Analyze Crew Flashmob").
 	if (session) {
 		const buffer = thoughtBuffers[session.id];
-		const tabs = getInspectableTabsForRoster(session);
+		const tabs = getInspectableTabs(session);
 		const coordinatorMember =
 			(coordinatorMemberKey ? members.get(coordinatorMemberKey) : null) ??
 			members.get('headhoncho') ??
@@ -842,8 +825,9 @@ export function CrewSessionRosterTab({
 }: CrewSessionRosterTabProps) {
 	// Resolve the drilled-in session's workspace hash locally without overwriting
 	// Crew HQ's shared active-session workspaceHash in crewStore.
-	useResolvedCrewWorkspaceHash({
+	useCrewWorkspaceHash({
 		path: session?.cwd || session?.projectRoot || null,
+		isRemote: isSessionRemote(session),
 		enabled: Boolean(session),
 	});
 

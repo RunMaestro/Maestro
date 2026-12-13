@@ -40,10 +40,10 @@ import { sanitizeUntrustedText } from './path-safety';
 // Constants
 // ---------------------------------------------------------------------------
 
-export const DEFAULT_POKE_COOLDOWN_MS = 5_000;
-export const DEFAULT_AI_PERSONA_COOLDOWN_MS = 60_000;
-export const DEFAULT_AI_DAILY_CAP = 20;
-export const DEFAULT_PASSIVE_WATERCOOLER_COOLDOWN_MS = 10 * 60_000;
+const DEFAULT_POKE_COOLDOWN_MS = 5_000;
+const DEFAULT_AI_PERSONA_COOLDOWN_MS = 60_000;
+const DEFAULT_AI_DAILY_CAP = 20;
+const DEFAULT_PASSIVE_WATERCOOLER_COOLDOWN_MS = 10 * 60_000;
 
 const MAX_BANTER_INPUT_CHARS = 65_536;
 

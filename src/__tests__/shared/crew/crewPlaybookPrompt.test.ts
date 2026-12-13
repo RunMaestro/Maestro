@@ -69,6 +69,12 @@ describe('crewPlaybookPrompt', () => {
 			// CLI + skill compatibility
 			expect(addendum).toContain('~/.claude/skills');
 			expect(addendum).toContain('~/.gemini/config/plugins');
+
+			// CodeRabbit I19: Exact board.md header and numbered closed HTML post markers
+			expect(addendum).toContain('<!-- crew-board:v1 flashmob=<slug> -->');
+			expect(addendum).toContain('<!-- post N from=<handle> to=<target> -->');
+			expect(addendum).toContain('<!-- /post -->');
+			expect(addendum).toContain('Roster: @<handle> <role>');
 		});
 	});
 });

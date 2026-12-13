@@ -14,7 +14,7 @@
  *   leak into commercial rollups or exports.
  */
 
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -29,6 +29,7 @@ import type { CrewAcceptanceAuthority } from '../../../shared/crew/types';
 import { redactCrewText } from '../dlp-redactor';
 import {
 	createSafeSqliteReadSnapshot,
+	createSafeSqliteReadSnapshotAsync,
 	isSqliteLockedOrBusy,
 	sanitizeUntrustedText,
 	sqliteSourceIdentityEquals,
@@ -36,6 +37,7 @@ import {
 	type SqliteSourceFileIdentity,
 	validateSqliteDatabasePath,
 } from '../path-safety';
+import { openReadOnlySqliteConnection, probeRollbackExclusiveLock } from '../sqlite-reader-helpers';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -523,23 +525,14 @@ export class CrewLedgerReader {
 		return parts.length > 0 ? parts.join('|') : null;
 	}
 
-	/**
-	 * Read a bounded, schema-probed, enclave-isolated snapshot of `$CREW_CONFIG_DIR/ledger.db`.
-	 * Strictly read-only: never creates, checkpoints, VACUUMs, or unlinks sidecars.
-	 */
-	readSnapshot(options: CrewLedgerQueryOptions = {}): CrewLedgerSnapshot {
-		const queriedAtMs = Date.now();
-		const activeEnclaveId = options.enclaveId?.trim() || null;
-		const rowLimit = Math.max(
-			1,
-			Math.min(options.limit ?? this.defaultMaxRows, SQLITE_MAX_QUERY_ROWS)
-		);
-
-		const makeEmpty = (
-			ledgerStatus: CrewLedgerStatus,
-			userVersion: number | null = null,
-			errorDetail?: string
-		): CrewLedgerSnapshot => ({
+	private makeEmptySnapshot(
+		activeEnclaveId: string | null,
+		queriedAtMs: number,
+		ledgerStatus: CrewLedgerStatus,
+		userVersion: number | null = null,
+		errorDetail?: string
+	): CrewLedgerSnapshot {
+		return {
 			ledgerStatus,
 			userVersion,
 			errorDetail,
@@ -555,7 +548,26 @@ export class CrewLedgerReader {
 			effortReleases: [],
 			harnessSessionsCache: [],
 			queriedAtMs,
-		});
+		};
+	}
+
+	/**
+	 * Read a bounded, schema-probed, enclave-isolated snapshot of `$CREW_CONFIG_DIR/ledger.db`.
+	 * Strictly read-only: never creates, checkpoints, VACUUMs, or unlinks sidecars.
+	 */
+	readSnapshot(options: CrewLedgerQueryOptions = {}): CrewLedgerSnapshot {
+		const queriedAtMs = Date.now();
+		const activeEnclaveId = options.enclaveId?.trim() || null;
+		const rowLimit = Math.max(
+			1,
+			Math.min(options.limit ?? this.defaultMaxRows, SQLITE_MAX_QUERY_ROWS)
+		);
+		const makeEmpty = (
+			ledgerStatus: CrewLedgerStatus,
+			userVersion: number | null = null,
+			errorDetail?: string
+		): CrewLedgerSnapshot =>
+			this.makeEmptySnapshot(activeEnclaveId, queriedAtMs, ledgerStatus, userVersion, errorDetail);
 
 		const validation = validateSqliteDatabasePath(this.ledgerPath, {
 			allowedRoot: this.allowedRoot,
@@ -584,18 +596,7 @@ export class CrewLedgerReader {
 			if (!this.db || !this.db.open) {
 				const snap = createSafeSqliteReadSnapshot(this.ledgerPath, {
 					allowedRoot: this.allowedRoot,
-					probeExclusiveLock: (targetPath) => {
-						const probe = new Database(targetPath, {
-							readonly: true,
-							fileMustExist: true,
-							timeout: SQLITE_BUSY_TIMEOUT_MS,
-						});
-						try {
-							probe.pragma('user_version', { simple: true });
-						} finally {
-							probe.close();
-						}
-					},
+					probeExclusiveLock: probeRollbackExclusiveLock,
 				});
 				if (!snap.ok) {
 					this.close();
@@ -608,13 +609,10 @@ export class CrewLedgerReader {
 					return makeEmpty('unsafe-path', null, snap.detail);
 				}
 				try {
-					db = new Database(snap.snapshotDbPath, {
-						readonly: true,
-						fileMustExist: true,
-						timeout: SQLITE_BUSY_TIMEOUT_MS,
+					db = openReadOnlySqliteConnection(snap.snapshotDbPath, {
+						timeoutMs: SQLITE_BUSY_TIMEOUT_MS,
+						isPrivateSnapshot: true,
 					});
-					db.pragma('query_only = ON');
-					db.pragma('temp_store = MEMORY');
 				} catch (openErr) {
 					snap.cleanup();
 					throw openErr;
@@ -633,6 +631,106 @@ export class CrewLedgerReader {
 			}
 			return makeEmpty('error', null, err instanceof Error ? err.message : String(err));
 		}
+
+		return this.queryOpenSnapshot(db, options, activeEnclaveId, rowLimit, queriedAtMs);
+	}
+
+	/**
+	 * Non-blocking async variant of {@link readSnapshot}. Copies large `ledger.db` files
+	 * off the main event loop via `createSafeSqliteReadSnapshotAsync`.
+	 */
+	async readSnapshotAsync(options: CrewLedgerQueryOptions = {}): Promise<CrewLedgerSnapshot> {
+		const queriedAtMs = Date.now();
+		const activeEnclaveId = options.enclaveId?.trim() || null;
+		const rowLimit = Math.max(
+			1,
+			Math.min(options.limit ?? this.defaultMaxRows, SQLITE_MAX_QUERY_ROWS)
+		);
+		const makeEmpty = (
+			ledgerStatus: CrewLedgerStatus,
+			userVersion: number | null = null,
+			errorDetail?: string
+		): CrewLedgerSnapshot =>
+			this.makeEmptySnapshot(activeEnclaveId, queriedAtMs, ledgerStatus, userVersion, errorDetail);
+
+		const validation = validateSqliteDatabasePath(this.ledgerPath, {
+			allowedRoot: this.allowedRoot,
+			mustExist: true,
+		});
+		if (!validation.ok) {
+			this.close();
+			if (validation.reason === 'missing') {
+				return makeEmpty('not-installed', null, validation.detail);
+			}
+			return makeEmpty('unsafe-path', null, validation.detail);
+		}
+
+		let db: Database.Database;
+		try {
+			const currentIdentity = statSqliteSourceIdentity(validation.resolvedPath);
+			if (
+				this.db &&
+				this.db.open &&
+				(!currentIdentity || !sqliteSourceIdentityEquals(this.openedFileIdentity, currentIdentity))
+			) {
+				this.close();
+			}
+
+			if (!this.db || !this.db.open) {
+				const snap = await createSafeSqliteReadSnapshotAsync(this.ledgerPath, {
+					allowedRoot: this.allowedRoot,
+					probeExclusiveLock: probeRollbackExclusiveLock,
+				});
+				if (!snap.ok) {
+					this.close();
+					if (snap.reason === 'missing') {
+						return makeEmpty('not-installed', null, snap.detail);
+					}
+					if (snap.reason === 'busy') {
+						return makeEmpty('busy', null, 'Crew ledger.db is busy or locked');
+					}
+					return makeEmpty('unsafe-path', null, snap.detail);
+				}
+				try {
+					db = openReadOnlySqliteConnection(snap.snapshotDbPath, {
+						timeoutMs: SQLITE_BUSY_TIMEOUT_MS,
+						isPrivateSnapshot: true,
+					});
+				} catch (openErr) {
+					await snap.cleanupAsync();
+					throw openErr;
+				}
+				this.db = db;
+				this.snapshotCleanup = snap.cleanup;
+				this.openedFileIdentity = snap.sourceIdentity;
+			} else {
+				db = this.db;
+			}
+			this.scheduleIdleClose();
+		} catch (err) {
+			this.close();
+			if (isSqliteLockedOrBusy(err)) {
+				return makeEmpty('busy', null, 'Crew ledger.db is busy or locked');
+			}
+			return makeEmpty('error', null, err instanceof Error ? err.message : String(err));
+		}
+
+		return this.queryOpenSnapshot(db, options, activeEnclaveId, rowLimit, queriedAtMs);
+	}
+
+	private queryOpenSnapshot(
+		db: Database.Database,
+		options: CrewLedgerQueryOptions,
+		activeEnclaveId: string | null,
+		rowLimit: number,
+		queriedAtMs: number
+	): CrewLedgerSnapshot {
+		const makeEmpty = (
+			ledgerStatus: CrewLedgerStatus,
+			userVersion: number | null = null,
+			errorDetail?: string
+		): CrewLedgerSnapshot =>
+			this.makeEmptySnapshot(activeEnclaveId, queriedAtMs, ledgerStatus, userVersion, errorDetail);
 
 		let inReadTx = false;
 		try {

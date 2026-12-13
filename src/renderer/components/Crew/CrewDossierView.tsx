@@ -81,6 +81,7 @@ import {
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useTableSort } from '../../hooks/ui/useTableSort';
 import { CrewHighlightCard } from './CrewHighlightCard';
+import { CrewKudosAwardForm } from './CrewKudosAwardForm';
 import { CrewPostureControls } from './CrewPostureControls';
 import { CrewTrophyCase } from './CrewTrophyCase';
 import { CrewWatchdogBadge } from './CrewWatchdogBadge';
@@ -213,14 +214,10 @@ export function CrewDossierView({
 	const [nicknameDraft, setNicknameDraft] = useState('');
 	const [postureOpen, setPostureOpen] = useState(false);
 	const [kudosOpen, setKudosOpen] = useState(false);
-	const [kudosNote, setKudosNote] = useState('');
-	const [kudosTaskId, setKudosTaskId] = useState('');
-	const [kudosFeedback, setKudosFeedback] = useState<string | null>(null);
-	const [kudosFeedbackIsError, setKudosFeedbackIsError] = useState(false);
-	const [kudosSubmitting, setKudosSubmitting] = useState(false);
-	const [kudosStamp, setKudosStamp] = useState<'MVP' | 'Needs Coffee' | 'On Watch' | 'Promoted'>(
-		'MVP'
-	);
+	const [kudosFeedback, setKudosFeedback] = useState<{
+		message: string;
+		isError: boolean;
+	} | null>(null);
 	const [showAllEfforts, setShowAllEfforts] = useState(false);
 	const [showAllTeammates, setShowAllTeammates] = useState(false);
 	const [showAllCommendations, setShowAllCommendations] = useState(false);
@@ -241,22 +238,13 @@ export function CrewDossierView({
 	const [trophyLoading, setTrophyLoading] = useState(false);
 
 	const personaIdForTrophies = dossier?.profile.id ?? null;
-	const kudosFormInstanceRef = useRef(0);
-	const activeKudosPersonaRef = useRef<string | null>(personaIdForTrophies);
-	activeKudosPersonaRef.current = personaIdForTrophies;
 
 	// Reset persona-scoped kudos and nickname editor state whenever the active persona changes.
 	useEffect(() => {
-		kudosFormInstanceRef.current += 1;
 		setEditingNickname(false);
 		setNicknameDraft('');
 		setKudosOpen(false);
-		setKudosNote('');
-		setKudosTaskId('');
 		setKudosFeedback(null);
-		setKudosFeedbackIsError(false);
-		setKudosSubmitting(false);
-		setKudosStamp('MVP');
 		setShowAllEfforts(false);
 		setShowAllTeammates(false);
 		setShowAllCommendations(false);
@@ -669,74 +657,6 @@ export function CrewDossierView({
 		}
 		return options;
 	})();
-
-	const handleSubmitKudos = async () => {
-		const trimmed = kudosNote.trim();
-		if (!trimmed || kudosSubmitting || !onRosterAction) return;
-		const picked = dossierTaskOptions.find((o) => o.taskId === kudosTaskId) ?? null;
-		const submitInstance = kudosFormInstanceRef.current;
-		const submitPersonaId = profile.id;
-		const isCurrentForm = () =>
-			kudosFormInstanceRef.current === submitInstance &&
-			activeKudosPersonaRef.current === submitPersonaId;
-		setKudosSubmitting(true);
-		setKudosFeedback(null);
-		setKudosFeedbackIsError(false);
-		try {
-			const res = await onRosterAction({
-				action: 'kudos',
-				personaId: submitPersonaId,
-				note: trimmed,
-				stamp: kudosStamp,
-				...(picked
-					? {
-							taskId: picked.taskId,
-							taskTitle: picked.title,
-							workspaceHash: picked.workspaceHash,
-						}
-					: {}),
-			});
-			if (!isCurrentForm()) return;
-			const isExplicitFailure =
-				res === null ||
-				res === false ||
-				(typeof res === 'object' &&
-					res !== null &&
-					(('ok' in res && (res as { ok?: unknown }).ok === false) ||
-						('error' in res && Boolean((res as { error?: unknown }).error))));
-			if (isExplicitFailure) {
-				const errMsg =
-					res && typeof res === 'object' && 'error' in res && typeof res.error === 'string'
-						? res.error
-						: (useCrewStore.getState().error ?? 'Could not save award. Please try again.');
-				setKudosFeedbackIsError(true);
-				setKudosFeedback(`Award not saved: ${sanitizeBoardDisplayText(errMsg)}`);
-				return;
-			}
-			const receipt =
-				res && typeof res === 'object' && 'lastRewardReinforcement' in res
-					? (res as { lastRewardReinforcement?: { detail?: string } | null })
-							.lastRewardReinforcement
-					: null;
-			setKudosFeedbackIsError(false);
-			setKudosFeedback(
-				receipt?.detail
-					? `Award saved${picked ? ` for "${sanitizeBoardDisplayText(picked.title)}"` : ''} - ${receipt.detail}.`
-					: `Award saved${picked ? ` for "${sanitizeBoardDisplayText(picked.title)}"` : ''}.`
-			);
-			setKudosNote('');
-			setKudosOpen(false);
-		} catch (err) {
-			if (!isCurrentForm()) return;
-			const errMsg = err instanceof Error ? err.message : 'Could not save award. Please try again.';
-			setKudosFeedbackIsError(true);
-			setKudosFeedback(`Award not saved: ${sanitizeBoardDisplayText(errMsg)}`);
-		} finally {
-			if (isCurrentForm()) {
-				setKudosSubmitting(false);
-			}
-		}
-	};
 
 	return (
 		<div className="p-4 space-y-4 overflow-y-auto h-full" data-testid="crew-dossier-view">
@@ -1822,7 +1742,7 @@ export function CrewDossierView({
 					)}
 				</div>
 
-				{kudosOpen && (
+				{kudosOpen && onRosterAction && (
 					<div
 						className="rounded border p-2.5 space-y-2"
 						style={{
@@ -1830,77 +1750,21 @@ export function CrewDossierView({
 							borderColor: theme.colors.border,
 						}}
 					>
-						<div className="flex flex-wrap items-center gap-2">
-							<SegmentedControl<'MVP' | 'Needs Coffee' | 'On Watch' | 'Promoted'>
-								value={kudosStamp}
-								onChange={setKudosStamp}
-								theme={theme}
-								ariaLabel="Manager stamp"
-								options={[
-									{ value: 'MVP', label: 'MVP' },
-									{ value: 'Needs Coffee', label: 'Needs Coffee' },
-									{ value: 'On Watch', label: 'On Watch' },
-									{ value: 'Promoted', label: 'Promoted' },
-								]}
-							/>
-						</div>
-						<div className="space-y-1">
-							<label
-								htmlFor="crew-dossier-kudos-task-select"
-								className="block text-2xs"
-								style={{ color: theme.colors.textDim }}
-							>
-								Task / Work Awarded For (reinforces persona memory &amp; reward learning)
-							</label>
-							<select
-								id="crew-dossier-kudos-task-select"
-								value={kudosTaskId}
-								onChange={(e) => setKudosTaskId(e.target.value)}
-								aria-label="Task or work awarded for"
-								className="w-full px-2 py-1.5 rounded border text-xs"
-								style={{
-									backgroundColor: theme.colors.bgSidebar,
-									borderColor: theme.colors.border,
-									color: theme.colors.textMain,
-								}}
-								data-testid="crew-dossier-kudos-task-select"
-							>
-								<option value="">General feedback (no specific task)</option>
-								{dossierTaskOptions.map((opt) => (
-									<option key={opt.taskId} value={opt.taskId}>
-										{opt.label}
-									</option>
-								))}
-							</select>
-						</div>
-						<div className="flex items-center gap-2">
-							<input
-								type="text"
-								value={kudosNote}
-								onChange={(e) => setKudosNote(e.target.value)}
-								placeholder="Short non-VV appreciation note..."
-								aria-label="Manager kudos note"
-								className="flex-1 px-2.5 py-1.5 rounded border text-xs"
-								style={{
-									backgroundColor: theme.colors.bgSidebar,
-									borderColor: theme.colors.border,
-									color: theme.colors.textMain,
-								}}
-							/>
-							<button
-								type="button"
-								onClick={() => void handleSubmitKudos()}
-								disabled={!kudosNote.trim() || kudosSubmitting}
-								className="px-3 py-1.5 rounded text-xs font-medium disabled:opacity-40"
-								style={{
-									backgroundColor: theme.colors.accent,
-									color: theme.colors.accentForeground,
-								}}
-								data-testid="crew-dossier-kudos-submit-btn"
-							>
-								{kudosSubmitting ? 'Saving...' : 'Save Kudos'}
-							</button>
-						</div>
+						<CrewKudosAwardForm
+							theme={theme}
+							personaId={profile.id}
+							personaDisplayName={profile.displayName}
+							taskOptions={dossierTaskOptions}
+							variant="compact"
+							errorColor={errorColor}
+							errorText={errorText}
+							hideFeedback
+							onSubmitAction={async (action) => onRosterAction(action)}
+							onFeedbackChange={setKudosFeedback}
+							onSuccess={() => setKudosOpen(false)}
+							taskSelectTestId="crew-dossier-kudos-task-select"
+							submitTestId="crew-dossier-kudos-submit-btn"
+						/>
 					</div>
 				)}
 
@@ -1909,13 +1773,13 @@ export function CrewDossierView({
 						className="text-2xs px-2.5 py-1 rounded border"
 						style={{
 							backgroundColor: theme.colors.bgMain,
-							borderColor: kudosFeedbackIsError ? errorColor : theme.colors.border,
-							color: kudosFeedbackIsError ? errorText : theme.colors.textDim,
+							borderColor: kudosFeedback.isError ? errorColor : theme.colors.border,
+							color: kudosFeedback.isError ? errorText : theme.colors.textDim,
 						}}
-						role={kudosFeedbackIsError ? 'alert' : 'status'}
+						role={kudosFeedback.isError ? 'alert' : 'status'}
 						data-testid="crew-dossier-kudos-feedback"
 					>
-						{kudosFeedback}
+						{kudosFeedback.message}
 					</div>
 				)}
 
