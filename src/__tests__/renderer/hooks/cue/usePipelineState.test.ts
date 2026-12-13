@@ -60,9 +60,8 @@ const mockShowConfirmation = vi.fn((message: string, onConfirm: () => void) => {
 	onConfirm();
 });
 vi.mock('../../../../renderer/stores/modalStore', () => ({
-	getModalActions: () => ({
-		showConfirmation: mockShowConfirmation,
-	}),
+	openConfirmModal: (message: string, onConfirm: () => void) =>
+		mockShowConfirmation(message, onConfirm),
 }));
 
 const mockGetSettings = vi.fn().mockResolvedValue({

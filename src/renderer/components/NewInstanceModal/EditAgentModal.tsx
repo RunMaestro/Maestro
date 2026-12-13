@@ -28,6 +28,7 @@ import type {
 	AgentDiscoveryRequest,
 } from '../../../shared/types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import { pickDirectory, usePathPickerStore } from '../../services/pathPicker';
 import { validateEditSession } from '../../utils/sessionValidation';
 import { sharesHistoryInProject } from '../../../shared/historySharing';
@@ -886,9 +887,10 @@ export function EditAgentModal({
 	const isFormValid = baseFormValid && !(convertingProvider && migrationLoading);
 
 	// Handle keyboard shortcuts via window listener (Modal stops propagation on its backdrop)
-	useEffect(() => {
-		if (!isOpen) return;
-		const handler = (e: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			// The folder picker sits above this modal and owns the keyboard while it is open.
 			if (usePathPickerStore.getState().request) return;
 			if ((e.metaKey || e.ctrlKey) && (e.key === 'Enter' || e.key === 's') && !e.shiftKey) {
@@ -898,10 +900,9 @@ export function EditAgentModal({
 					handleSave();
 				}
 			}
-		};
-		window.addEventListener('keydown', handler, true);
-		return () => window.removeEventListener('keydown', handler, true);
-	}, [isOpen, isFormValid, handleSave]);
+		},
+		{ enabled: isOpen, capture: true }
+	);
 
 	if (!isOpen || !session) return null;
 

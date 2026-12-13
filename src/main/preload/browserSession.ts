@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron';
+import { bindInvoke, subscribeIpc } from './ipc-helpers';
 import type {
 	BrowserRelayTarget,
 	BrowserRelayViewport,
@@ -52,47 +53,35 @@ export interface BrowserSessionApi {
 	onPageEvent: (callback: (event: BrowserPageEvent) => void) => () => void;
 }
 
+const invoke = bindInvoke('browser');
+
 export function createBrowserSessionApi(): BrowserSessionApi {
 	return {
 		createTab: (sessionId, options = {}) =>
 			ipcRenderer.invoke('browser:createTab', sessionId, options),
-		onCreateTabRequest: (callback) => {
-			const listener = (_event: unknown, request: BrowserTabCreateRequest) => callback(request);
-			ipcRenderer.on('browser:createTabRequest', listener);
-			return () => ipcRenderer.removeListener('browser:createTabRequest', listener);
-		},
-		clearSessionData: (partition) => ipcRenderer.invoke('browser:clearSessionData', partition),
-		relayOpen: (target, viewport) => ipcRenderer.invoke('browser:relayOpen', target, viewport),
-		relayFrame: (leaseId, viewport) => ipcRenderer.invoke('browser:relayFrame', leaseId, viewport),
-		relayInput: (leaseId, input) => ipcRenderer.invoke('browser:relayInput', leaseId, input),
-		relayAction: (leaseId, action) => ipcRenderer.invoke('browser:relayAction', leaseId, action),
-		relayClose: (leaseId) => ipcRenderer.invoke('browser:relayClose', leaseId),
-		relayReady: (ready) => ipcRenderer.invoke('browser:relayReady', ready),
-		onRelayRequest: (callback) => {
-			const listener = (_event: unknown, request: BrowserRelayRequest) => callback(request);
-			ipcRenderer.on('browser:relayRequest', listener);
-			return () => ipcRenderer.removeListener('browser:relayRequest', listener);
-		},
+		onCreateTabRequest: (callback) => subscribeIpc('browser:createTabRequest', callback),
+		clearSessionData: invoke('clearSessionData'),
+		relayOpen: invoke('relayOpen'),
+		relayFrame: invoke('relayFrame'),
+		relayInput: invoke('relayInput'),
+		relayAction: invoke('relayAction'),
+		relayClose: invoke('relayClose'),
+		relayReady: invoke('relayReady'),
+		onRelayRequest: (callback) => subscribeIpc('browser:relayRequest', callback),
 		relayRespond: (requestId, result) =>
 			ipcRenderer.send('browser:relayResponse', requestId, result),
-		pageOpen: (target, viewId, viewport) =>
-			ipcRenderer.invoke('browser:pageOpen', target, viewId, viewport),
-		pageFrame: (target, viewId, viewport) =>
-			ipcRenderer.invoke('browser:pageFrame', target, viewId, viewport),
-		pageAction: (target, action) => ipcRenderer.invoke('browser:pageAction', target, action),
-		pageInput: (target, input) => ipcRenderer.invoke('browser:pageInput', target, input),
+		pageOpen: invoke('pageOpen'),
+		pageFrame: invoke('pageFrame'),
+		pageAction: invoke('pageAction'),
+		pageInput: invoke('pageInput'),
 		pageFind: (target, text, options) => {
 			const result = ipcRenderer.sendSync('browser:pageFind', target, text, options);
 			if (!result.ok) throw new Error(result.error);
 			return result.id;
 		},
-		pageSuspend: (target, viewId) => ipcRenderer.invoke('browser:pageSuspend', target, viewId),
-		pageRelease: (target, viewId) => ipcRenderer.invoke('browser:pageRelease', target, viewId),
-		pageClose: (target) => ipcRenderer.invoke('browser:pageClose', target),
-		onPageEvent: (callback) => {
-			const listener = (_event: unknown, event: BrowserPageEvent) => callback(event);
-			ipcRenderer.on('browser:pageEvent', listener);
-			return () => ipcRenderer.removeListener('browser:pageEvent', listener);
-		},
+		pageSuspend: invoke('pageSuspend'),
+		pageRelease: invoke('pageRelease'),
+		pageClose: invoke('pageClose'),
+		onPageEvent: (callback) => subscribeIpc('browser:pageEvent', callback),
 	};
 }

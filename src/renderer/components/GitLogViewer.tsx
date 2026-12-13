@@ -10,6 +10,7 @@ import { parseGitDiff } from '../utils/gitDiffParser';
 import { getBasename } from '../../shared/formatters';
 import { GitFilePathHeader } from './GitFilePathHeader';
 import { useListNavigation } from '../hooks/keyboard/useListNavigation';
+import { useEventListener } from '../hooks/utils/useEventListener';
 import { formatShortcutKeys } from '../utils/shortcutFormatter';
 import { safeStorageGet, safeStorageSet } from '../utils/safeLocalStorage';
 import { generateDiffViewStyles } from '../utils/markdownConfig';
@@ -401,56 +402,45 @@ export const GitLogViewer = memo(function GitLogViewer({
 	);
 
 	// Handle keyboard navigation via global listener
-	// Store handleKeyDown in a ref to avoid stale closure issues
-	// The ref is updated synchronously on every render, before any events can fire
-	const handleKeyDownRef = useRef(handleKeyDown);
-	handleKeyDownRef.current = handleKeyDown;
-	const handleGraphKeyDownRef = useRef(handleGraphKeyDown);
-	handleGraphKeyDownRef.current = handleGraphKeyDown;
+	useEventListener('keydown', (event) => {
+		const e = event as KeyboardEvent;
+		// Cmd/Ctrl+F puts the caret in the search box from anywhere in the
+		// viewer, including from inside the box itself, where it re-selects
+		// what is already typed so the next keystroke replaces the query.
+		if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
+			e.preventDefault();
+			searchInputRef.current?.focus();
+			searchInputRef.current?.select();
+			return;
+		}
 
-	useEffect(() => {
-		// Wrapper function that always calls the current handler from the ref
-		const handler = (e: KeyboardEvent) => {
-			// Cmd/Ctrl+F puts the caret in the search box from anywhere in the
-			// viewer, including from inside the box itself, where it re-selects
-			// what is already typed so the next keystroke replaces the query.
-			if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
-				e.preventDefault();
-				searchInputRef.current?.focus();
-				searchInputRef.current?.select();
-				return;
-			}
+		const step = viewModeStepFromKey(e);
+		if (step !== null) {
+			e.preventDefault();
+			setViewMode((prev) => {
+				const next = VIEW_MODES.indexOf(prev) + step;
+				return VIEW_MODES[Math.min(Math.max(next, 0), VIEW_MODES.length - 1)];
+			});
+			return;
+		}
 
-			const step = viewModeStepFromKey(e);
-			if (step !== null) {
-				e.preventDefault();
-				setViewMode((prev) => {
-					const next = VIEW_MODES.indexOf(prev) + step;
-					return VIEW_MODES[Math.min(Math.max(next, 0), VIEW_MODES.length - 1)];
-				});
-				return;
-			}
+		// With the caret in the search box the navigation keys belong to the
+		// TEXT, not the log: j/k are letters, Left/Right and Home/End move the
+		// caret. Only the keys a filter box has no use for keep navigating, so
+		// the user can narrow the list and step into the results without ever
+		// leaving the box.
+		if (isEditingTextTarget(e.target)) {
+			if (!NAV_KEYS_FROM_SEARCH.has(e.key)) return;
+		} else if (e.key === '/') {
+			// Bare `/` is the other way in, for hands already on the log.
+			e.preventDefault();
+			searchInputRef.current?.focus();
+			return;
+		}
 
-			// With the caret in the search box the navigation keys belong to the
-			// TEXT, not the log: j/k are letters, Left/Right and Home/End move the
-			// caret. Only the keys a filter box has no use for keep navigating, so
-			// the user can narrow the list and step into the results without ever
-			// leaving the box.
-			if (isEditingTextTarget(e.target)) {
-				if (!NAV_KEYS_FROM_SEARCH.has(e.key)) return;
-			} else if (e.key === '/') {
-				// Bare `/` is the other way in, for hands already on the log.
-				e.preventDefault();
-				searchInputRef.current?.focus();
-				return;
-			}
-
-			if (handleGraphKeyDownRef.current(e)) return;
-			handleKeyDownRef.current(e);
-		};
-		window.addEventListener('keydown', handler);
-		return () => window.removeEventListener('keydown', handler);
-	}, []); // Empty deps - handler wrapper never changes, but it reads current value from ref
+		if (handleGraphKeyDown(e)) return;
+		handleKeyDown(e);
+	});
 
 	// Format date for display - time for today, full date for older commits
 	const formatDate = (dateStr: string) => {

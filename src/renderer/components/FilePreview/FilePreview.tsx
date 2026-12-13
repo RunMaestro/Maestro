@@ -18,8 +18,6 @@ import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { getSyntaxStyle } from '../../utils/syntaxTheme';
 import {
 	FileCode,
-	ChevronUp,
-	ChevronDown,
 	AlertTriangle,
 	RefreshCw,
 	X,
@@ -32,6 +30,7 @@ import {
 	MessageSquarePlus,
 } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
+import { InlineFindBar } from '../ui/InlineFindBar';
 import { captureException } from '../../utils/sentry';
 import { safeClipboardWrite, safeClipboardWriteImage } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
@@ -234,6 +233,56 @@ function FilePreviewTruncationBanner({
 			>
 				Load full file
 			</button>
+		</div>
+	);
+}
+
+function FilePreviewStatusBanner({
+	theme,
+	toneColor,
+	icon,
+	message,
+	actionLabel,
+	onAction,
+	onDismiss,
+}: {
+	theme: Theme;
+	toneColor: string;
+	icon: React.ReactNode;
+	message: string;
+	actionLabel: string;
+	onAction: () => void;
+	onDismiss?: () => void;
+}) {
+	return (
+		<div
+			className="flex items-center gap-3 px-6 py-2 border-b shrink-0"
+			style={{
+				backgroundColor: toneColor + '15',
+				borderColor: toneColor + '40',
+			}}
+		>
+			{icon}
+			<span className="flex-1 text-xs" style={{ color: theme.colors.textMain }}>
+				{message}
+			</span>
+			<div className="flex items-center gap-2 shrink-0">
+				<button
+					onClick={onAction}
+					className="px-2 py-1 text-xs font-medium rounded hover:opacity-80 transition-opacity"
+					style={{
+						backgroundColor: toneColor,
+						color: theme.colors.accentForeground ?? '#000',
+					}}
+				>
+					{actionLabel}
+				</button>
+				{onDismiss && (
+					<GhostIconButton onClick={onDismiss} title="Dismiss">
+						<X className="w-3 h-3" style={{ color: theme.colors.textDim }} />
+					</GhostIconButton>
+				)}
+			</div>
 		</div>
 	);
 }
@@ -864,26 +913,25 @@ export const FilePreview = React.memo(
 		const effectiveBionifyReadingMode = bionifyReadingMode && !hasActiveSearch;
 
 		// Close jq help on outside click or Escape
-		useEffect(() => {
-			if (!showJqHelp) return;
-			const handleClick = (e: MouseEvent) => {
+		useEventListener(
+			'mousedown',
+			(e) => {
 				if (jqHelpRef.current && !jqHelpRef.current.contains(e.target as Node)) {
 					setShowJqHelp(false);
 				}
-			};
-			const handleKey = (e: KeyboardEvent) => {
-				if (e.key === 'Escape') {
+			},
+			{ target: document, enabled: showJqHelp }
+		);
+		useEventListener(
+			'keydown',
+			(e) => {
+				if ((e as KeyboardEvent).key === 'Escape') {
 					setShowJqHelp(false);
 					e.stopPropagation();
 				}
-			};
-			document.addEventListener('mousedown', handleClick);
-			document.addEventListener('keydown', handleKey, true);
-			return () => {
-				document.removeEventListener('mousedown', handleClick);
-				document.removeEventListener('keydown', handleKey, true);
-			};
-		}, [showJqHelp]);
+			},
+			{ target: document, enabled: showJqHelp, capture: true }
+		);
 
 		// Reset search mode when file changes
 		useEffect(() => {
@@ -1790,16 +1838,25 @@ export const FilePreview = React.memo(
 			setShowTocOverlay(false);
 		}, [file?.path]); // Run on mount and when navigating to a different file
 
+		// Close the find bar, reset jq state, and optionally hand focus back to the pane.
+		const closeFindBar = useCallback(
+			(refocus = true) => {
+				setSearchOpen(false);
+				setSearchQuery('');
+				setSearchMode('text');
+				setJqError(null);
+				if (refocus) containerRef.current?.focus();
+			},
+			[setSearchOpen, setSearchQuery]
+		);
+
 		// Data viewers (Parquet, SQLite) own their own filter boxes and do not use
 		// the text find bar. Close any open text search when switching into one so
 		// Escape reaches the viewer or overlay instead of closing a hidden bar.
 		useEffect(() => {
 			if (!isDataViewer || !searchOpen) return;
-			setSearchOpen(false);
-			setSearchQuery('');
-			setSearchMode('text');
-			setJqError(null);
-		}, [isDataViewer, searchOpen, setSearchOpen, setSearchQuery]);
+			closeFindBar(false);
+		}, [isDataViewer, searchOpen, closeFindBar]);
 
 		// Helper to handle escape key - shows confirmation modal if there are unsaved changes
 		// In tab mode: Escape only closes internal UI (search, TOC), not the tab itself
@@ -1811,12 +1868,7 @@ export const FilePreview = React.memo(
 				setShowTocOverlay(false);
 				containerRef.current?.focus();
 			} else if (searchOpen) {
-				setSearchOpen(false);
-				setSearchQuery('');
-				setSearchMode('text');
-				setJqError(null);
-				// Refocus container so keyboard navigation (arrow keys) still works
-				containerRef.current?.focus();
+				closeFindBar();
 			} else if (!isTabMode) {
 				// Only close the preview if NOT in tab mode (overlay behavior)
 				// Tabs should not close on Escape - use Cmd+W or close button
@@ -1828,7 +1880,15 @@ export const FilePreview = React.memo(
 				}
 			}
 			// In tab mode with no internal UI open, Escape does nothing
-		}, [closeReviewEditor, showTocOverlay, searchOpen, hasChanges, onClose, isTabMode]);
+		}, [
+			closeReviewEditor,
+			showTocOverlay,
+			searchOpen,
+			closeFindBar,
+			hasChanges,
+			onClose,
+			isTabMode,
+		]);
 
 		// Register layer on mount - only for overlay mode (not tab mode)
 		// Tab mode: File preview is part of the main panel content, not an overlay
@@ -1914,43 +1974,43 @@ export const FilePreview = React.memo(
 			[file, cwd, language]
 		);
 
-		const copyEditorSelection = async (text: string) => {
-			try {
-				const ok = await safeClipboardWrite(text);
-				if (ok) {
-					flashCopiedToClipboard(text, 'Selection Copied');
-				} else {
-					failClipboardToast('Failed to Copy Selection');
+		const copyWithFeedback = useCallback(
+			async (
+				write: () => Promise<boolean>,
+				successLabel: string,
+				errorTitle: string,
+				flashText?: string
+			) => {
+				try {
+					if (await write()) {
+						flashCopiedToClipboard(flashText, successLabel);
+					} else {
+						failClipboardToast(errorTitle);
+					}
+				} catch (err) {
+					captureException(err);
+					failClipboardToast(errorTitle);
 				}
-			} catch (err) {
-				captureException(err);
-				failClipboardToast('Failed to Copy Selection');
-			}
-		};
+			},
+			[]
+		);
 
-		// Close the find bar and hand focus back to the pane. Shared by the
-		// search field and the replace field, which both close on Escape.
-		const closeFindBar = () => {
-			setSearchOpen(false);
-			setSearchQuery('');
-			setSearchMode('text');
-			setJqError(null);
-			containerRef.current?.focus();
-		};
+		const copyEditorSelection = (text: string) =>
+			copyWithFeedback(
+				() => safeClipboardWrite(text),
+				'Selection Copied',
+				'Failed to Copy Selection',
+				text
+			);
 
 		const copyPathToClipboard = async () => {
 			if (!file) return;
-			try {
-				const ok = await safeClipboardWrite(file.path);
-				if (ok) {
-					flashCopiedToClipboard(file.path, 'File Path Copied');
-				} else {
-					failClipboardToast('Failed to Copy Path');
-				}
-			} catch (err) {
-				captureException(err);
-				failClipboardToast('Failed to Copy Path');
-			}
+			await copyWithFeedback(
+				() => safeClipboardWrite(file.path),
+				'File Path Copied',
+				'Failed to Copy Path',
+				file.path
+			);
 		};
 
 		// Copy a maestro:// deep link that points to the current file at a
@@ -1960,8 +2020,8 @@ export const FilePreview = React.memo(
 		const copyDeepLinkToLine = useCallback(
 			async (lineNumber: number) => {
 				if (!file) return;
-				const sessionId = useSessionStore.getState().activeSessionId;
-				if (!sessionId) {
+				const activeId = useSessionStore.getState().activeSessionId;
+				if (!activeId) {
 					notifyToast({
 						type: 'error',
 						title: 'No active agent',
@@ -1969,49 +2029,40 @@ export const FilePreview = React.memo(
 					});
 					return;
 				}
-				const url = buildFileDeepLink(sessionId, file.path, lineNumber);
-				try {
-					const ok = await safeClipboardWrite(url);
-					if (ok) {
-						flashCopiedToClipboard(url, `Deep Link Copied (L${lineNumber})`);
-					} else {
-						failClipboardToast('Failed to Copy Deep Link');
-					}
-				} catch (err) {
-					captureException(err);
-					failClipboardToast('Failed to Copy Deep Link');
-				}
+				const url = buildFileDeepLink(activeId, file.path, lineNumber);
+				await copyWithFeedback(
+					() => safeClipboardWrite(url),
+					`Deep Link Copied (L${lineNumber})`,
+					'Failed to Copy Deep Link',
+					url
+				);
 			},
-			[file]
+			[file, copyWithFeedback]
 		);
 
 		const copyContentToClipboard = async () => {
 			if (!file) return;
 			if (isImage) {
-				const ok = await safeClipboardWriteImage(file.content);
-				if (ok) {
-					flashCopiedToClipboard(undefined, 'Image Copied');
-				} else {
-					failClipboardToast('Failed to Copy Image');
-				}
+				await copyWithFeedback(
+					() => safeClipboardWriteImage(file.content),
+					'Image Copied',
+					'Failed to Copy Image'
+				);
 			} else if (isMedia || isDataViewer) {
 				// The "content" of a media tab is an internal stream URL and a
 				// parquet or SQLite tab's is a handoff marker. Neither is useful on the
-				// clipboard, so copy the file path instead. (Copying parquet ROWS
-				// is what the viewer's own Export does, with the filter applied.)
-				const ok = await safeClipboardWrite(file.path);
-				if (ok) {
-					flashCopiedToClipboard(undefined, 'Path Copied');
-				} else {
-					failClipboardToast('Failed to Copy Path');
-				}
+				// clipboard, so copy the file path instead.
+				await copyWithFeedback(
+					() => safeClipboardWrite(file.path),
+					'Path Copied',
+					'Failed to Copy Path'
+				);
 			} else {
-				const ok = await safeClipboardWrite(file.content);
-				if (ok) {
-					flashCopiedToClipboard(undefined, 'Content Copied');
-				} else {
-					failClipboardToast('Failed to Copy Content');
-				}
+				await copyWithFeedback(
+					() => safeClipboardWrite(file.content),
+					'Content Copied',
+					'Failed to Copy Content'
+				);
 			}
 		};
 
@@ -2052,11 +2103,7 @@ export const FilePreview = React.memo(
 				if (searchOpen) {
 					e.preventDefault();
 					e.stopPropagation();
-					setSearchOpen(false);
-					setSearchQuery('');
-					setSearchMode('text');
-					setJqError(null);
-					containerRef.current?.focus();
+					closeFindBar();
 					return;
 				}
 				// If not in tab mode and nothing is open, let the layer system handle it
@@ -2170,79 +2217,39 @@ export const FilePreview = React.memo(
 				if (e.key === '0') fontScaleControl.resetFontScale();
 				else if (e.key === '-' || e.key === '_') fontScaleControl.adjustFontScale(-1);
 				else fontScaleControl.adjustFontScale(1);
-			} else if (e.key === 'ArrowUp') {
-				// In edit mode, let the textarea handle arrow keys for cursor movement
-				// Only intercept when NOT in edit mode (preview/code view)
+			} else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+				// In edit mode, let the editor handle arrow keys for cursor movement.
 				if (isEditableText && markdownEditMode) return;
-
-				// Don't scroll the preview when logical focus is elsewhere (e.g. the
-				// file panel, where the same arrow keys navigate the file list). The
-				// FilePreview container keeps DOM focus across activeFocus changes
-				// because shortcuts like Cmd+Shift+F move logical focus only.
+				// Don't scroll when logical focus is elsewhere (e.g. file panel).
 				if (useUIStore.getState().activeFocus !== 'main') return;
-
 				e.preventDefault();
 				const container = resolvePreviewScroller(contentRef.current);
 				if (!container) return;
-
+				const isUp = e.key === 'ArrowUp';
 				if (e.metaKey || e.ctrlKey) {
-					// Cmd/Ctrl + Up: Jump to top
-					container.scrollTop = 0;
+					container.scrollTop = isUp ? 0 : container.scrollHeight;
 				} else if (e.altKey) {
-					// Alt + Up: Page up
-					container.scrollTop -= container.clientHeight;
+					container.scrollTop += (isUp ? -1 : 1) * container.clientHeight;
 				} else {
-					// Arrow Up: Scroll up
-					container.scrollTop -= 40;
+					container.scrollTop += (isUp ? -1 : 1) * 40;
 				}
-			} else if (e.key === 'ArrowDown') {
-				// In edit mode, let the textarea handle arrow keys for cursor movement
-				// Only intercept when NOT in edit mode (preview/code view)
-				if (isEditableText && markdownEditMode) return;
-
-				if (useUIStore.getState().activeFocus !== 'main') return;
-
-				e.preventDefault();
-				const container = resolvePreviewScroller(contentRef.current);
-				if (!container) return;
-
-				if (e.metaKey || e.ctrlKey) {
-					// Cmd/Ctrl + Down: Jump to bottom
-					container.scrollTop = container.scrollHeight;
-				} else if (e.altKey) {
-					// Alt + Down: Page down
-					container.scrollTop += container.clientHeight;
-				} else {
-					// Arrow Down: Scroll down
-					container.scrollTop += 40;
-				}
-			} else if (e.key === 'ArrowLeft' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
-				// Cmd+Left: walk back through this tab's breadcrumb history.
-				//
-				// Bail whenever the caret is in a text field, NOT merely when the
-				// markdown editor is open. On macOS Cmd+Left is beginning-of-line, so
-				// the find bar (Cmd+F), the fast/plain text editor, and any other input
-				// rendered inside the preview all need it to stay a caret move. The old
-				// guard tested `isEditableText && markdownEditMode`, and `isEditableText`
-				// is a FILE-TYPE property (`!isImage && !isBinary && !isDataViewer`), not a
-				// focus check - so typing in the find bar and reaching for Cmd+Left
-				// navigated to the previous file instead of jumping to the line start.
-				// Same rule the browser back/forward path already applies in
-				// useMainKeyboardHandler.
+			} else if (
+				(e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+				(e.metaKey || e.ctrlKey) &&
+				!e.altKey &&
+				!e.shiftKey
+			) {
+				// Cmd+Left / Cmd+Right: walk back/forward through breadcrumb history.
+				// Bail in any text input so beginning/end-of-line caret movement works.
 				if (isTextInputTarget(e.target)) return;
 				e.preventDefault();
 				e.stopPropagation();
-				if (canGoBack && onNavigateBack) {
-					onNavigateBack();
-					onShortcutUsed?.('filePreviewBack');
-				}
-			} else if (e.key === 'ArrowRight' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
-				// Cmd+Right: forward through the breadcrumb. Same caret rule as Cmd+Left
-				// above - end-of-line has to keep working inside any text field.
-				if (isTextInputTarget(e.target)) return;
-				e.preventDefault();
-				e.stopPropagation();
-				if (canGoForward && onNavigateForward) {
+				if (e.key === 'ArrowLeft') {
+					if (canGoBack && onNavigateBack) {
+						onNavigateBack();
+						onShortcutUsed?.('filePreviewBack');
+					}
+				} else if (canGoForward && onNavigateForward) {
 					onNavigateForward();
 					onShortcutUsed?.('filePreviewForward');
 				}
@@ -2348,68 +2355,38 @@ export const FilePreview = React.memo(
 
 				{/* File changed on disk banner */}
 				{fileChangedOnDisk && (
-					<div
-						className="flex items-center gap-3 px-6 py-2 border-b shrink-0"
-						style={{
-							backgroundColor: theme.colors.accent + '15',
-							borderColor: theme.colors.accent + '40',
-						}}
-					>
-						<RefreshCw className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.accent }} />
-						<span className="flex-1 text-xs" style={{ color: theme.colors.textMain }}>
-							{hasChanges
+					<FilePreviewStatusBanner
+						theme={theme}
+						toneColor={theme.colors.accent}
+						icon={
+							<RefreshCw className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.accent }} />
+						}
+						message={
+							hasChanges
 								? 'File changed on disk. You have unsaved edits - reloading will discard them.'
-								: 'File changed on disk.'}
-						</span>
-						<div className="flex items-center gap-2 shrink-0">
-							<button
-								onClick={handleReloadFile}
-								className="px-2 py-1 text-xs font-medium rounded hover:opacity-80 transition-opacity"
-								style={{
-									backgroundColor: theme.colors.accent,
-									color: theme.colors.accentForeground ?? '#000',
-								}}
-							>
-								Reload
-							</button>
-							<GhostIconButton onClick={() => setFileChangedOnDisk(false)} title="Dismiss">
-								<X className="w-3 h-3" style={{ color: theme.colors.textDim }} />
-							</GhostIconButton>
-						</div>
-					</div>
+								: 'File changed on disk.'
+						}
+						actionLabel="Reload"
+						onAction={handleReloadFile}
+						onDismiss={() => setFileChangedOnDisk(false)}
+					/>
 				)}
 
 				{/* File no longer on disk banner (deleted or moved/renamed elsewhere) */}
 				{fileMissingOnDisk && (
-					<div
-						className="flex items-center gap-3 px-6 py-2 border-b shrink-0"
-						style={{
-							backgroundColor: theme.colors.warning + '15',
-							borderColor: theme.colors.warning + '40',
-						}}
-					>
-						<AlertTriangle
-							className="w-3.5 h-3.5 shrink-0"
-							style={{ color: theme.colors.warning }}
-						/>
-						<span className="flex-1 text-xs" style={{ color: theme.colors.textMain }}>
-							This file no longer exists at its original location. It may have been deleted or
-							moved.
-							{hasChanges ? ' Saving will prompt you for a new location.' : ''}
-						</span>
-						<div className="flex items-center gap-2 shrink-0">
-							<button
-								onClick={() => setFileMissingOnDisk(false)}
-								className="px-2 py-1 text-xs font-medium rounded hover:opacity-80 transition-opacity"
-								style={{
-									backgroundColor: theme.colors.warning,
-									color: theme.colors.accentForeground ?? '#000',
-								}}
-							>
-								Dismiss
-							</button>
-						</div>
-					</div>
+					<FilePreviewStatusBanner
+						theme={theme}
+						toneColor={theme.colors.warning}
+						icon={
+							<AlertTriangle
+								className="w-3.5 h-3.5 shrink-0"
+								style={{ color: theme.colors.warning }}
+							/>
+						}
+						message={`This file no longer exists at its original location. It may have been deleted or moved.${hasChanges ? ' Saving will prompt you for a new location.' : ''}`}
+						actionLabel="Dismiss"
+						onAction={() => setFileMissingOnDisk(false)}
+					/>
 				)}
 
 				{/* Content - isolated scroll to prevent scroll chaining.
@@ -2485,10 +2462,47 @@ export const FilePreview = React.memo(
 					)}
 					{/* Floating Search */}
 					{searchOpen && !isDataViewer && (
-						<div className="sticky top-0 z-10 shrink-0 pb-4" ref={jqHelpRef}>
-							<div className="relative">
-								<div className="flex items-center gap-2">
-									{/* jq mode toggle for JSON/JSONL files */}
+						<InlineFindBar
+							theme={theme}
+							containerRef={jqHelpRef}
+							containerClassName="sticky top-0 z-10 shrink-0 pb-4"
+							inputRef={searchInputRef}
+							value={searchQuery}
+							onChange={setSearchQuery}
+							onEscape={() => (showJqHelp ? setShowJqHelp(false) : closeFindBar())}
+							onFocus={() => {
+								if (searchMode === 'jq' && !searchQuery) setShowJqHelp(true);
+							}}
+							placeholder={
+								searchMode === 'jq'
+									? 'jq filter - .field, select(.x == "y"), keys, contains("...")'
+									: searchKind === 'line'
+										? 'Go to line number...'
+										: searchKind === 'regex'
+											? 'Search by regex... (Enter: next, Shift+Enter: prev)'
+											: 'Search in file... (Enter: next, Shift+Enter: prev)'
+							}
+							borderColor={
+								searchMode === 'jq'
+									? jqError
+										? theme.colors.error + '80'
+										: searchQuery
+											? theme.colors.accent + '60'
+											: theme.colors.border
+									: regexError
+										? theme.colors.error + '80'
+										: theme.colors.accent
+							}
+							monospace={searchMode === 'jq'}
+							inputFontSize={searchMode === 'jq' ? '12px' : undefined}
+							spellCheck={searchMode === 'jq' ? false : undefined}
+							showMatchNavigation={searchMode === 'text' && searchKind !== 'line'}
+							currentMatchIndex={currentMatchIndex}
+							totalMatches={totalMatches}
+							onNextMatch={goToNextMatch}
+							onPrevMatch={goToPrevMatch}
+							leadingControls={
+								<>
 									{supportsJq && (
 										<button
 											onClick={() => {
@@ -2513,8 +2527,6 @@ export const FilePreview = React.memo(
 											jq
 										</button>
 									)}
-									{/* Search-kind chip: plain text → regex → line number.
-									    Only shown for line-numbered code/text views. */}
 									{searchMode !== 'jq' && viewHasLineNumbers && (
 										<button
 											onClick={() => {
@@ -2549,267 +2561,164 @@ export const FilePreview = React.memo(
 											{searchKind === 'text' ? 'Text' : searchKind === 'regex' ? 'Regex' : 'Line'}
 										</button>
 									)}
+								</>
+							}
+							trailingControls={
+								searchMode === 'jq' && (
+									<>
+										{searchQuery && (
+											<button
+												onClick={() => {
+													setSearchQuery('');
+													searchInputRef.current?.focus();
+												}}
+												className="p-1 rounded hover:bg-white/10 transition-colors"
+												style={{ color: theme.colors.textDim }}
+												title="Clear filter"
+											>
+												<X className="w-3.5 h-3.5" />
+											</button>
+										)}
+										<button
+											onClick={() => setShowJqHelp((p) => !p)}
+											className="flex items-center justify-center px-2 rounded border text-xs font-medium transition-colors self-stretch"
+											style={{
+												borderColor: showJqHelp ? theme.colors.accent : theme.colors.border,
+												backgroundColor: showJqHelp
+													? theme.colors.accent + '20'
+													: theme.colors.bgSidebar,
+												color: showJqHelp ? theme.colors.accent : theme.colors.textDim,
+											}}
+											title="Show syntax help"
+										>
+											?
+										</button>
+									</>
+								)
+							}
+						>
+							{/* Replace: code editor only, for text and regex search. */}
+							{canReplace && (
+								<div className="flex items-center gap-2 mt-2">
 									<input
-										ref={searchInputRef}
 										type="text"
-										value={searchQuery}
-										onChange={(e) => setSearchQuery(e.target.value)}
+										value={replaceText}
+										onChange={(e) => setReplaceText(e.target.value)}
 										onKeyDown={(e) => {
-											if (e.key === 'Escape' && !isImeComposing(e)) {
+											if (isImeComposing(e)) return;
+											if (e.key === 'Escape') {
 												e.preventDefault();
 												e.stopPropagation();
-												if (showJqHelp) {
-													setShowJqHelp(false);
-												} else {
-													closeFindBar();
-												}
-											} else if (searchMode === 'text' && searchKind !== 'line') {
-												if (e.key === 'Enter' && isImeComposing(e)) {
-													// Leave the key to the input method.
-												} else if (e.key === 'Enter' && !e.shiftKey) {
-													e.preventDefault();
-													goToNextMatch();
-												} else if (e.key === 'Enter' && e.shiftKey) {
-													e.preventDefault();
-													goToPrevMatch();
-												}
-											}
-										}}
-										onFocus={() => {
-											if (searchMode === 'jq' && !searchQuery) setShowJqHelp(true);
-										}}
-										placeholder={
-											searchMode === 'jq'
-												? 'jq filter - .field, select(.x == "y"), keys, contains("...")'
-												: searchKind === 'line'
-													? 'Go to line number…'
-													: searchKind === 'regex'
-														? 'Search by regex... (Enter: next, Shift+Enter: prev)'
-														: 'Search in file... (Enter: next, Shift+Enter: prev)'
-										}
-										className="flex-1 px-3 py-2 rounded border bg-transparent outline-none text-sm"
-										style={{
-											borderColor:
-												searchMode === 'jq'
-													? jqError
-														? theme.colors.error + '80'
-														: searchQuery
-															? theme.colors.accent + '60'
-															: theme.colors.border
-													: regexError
-														? theme.colors.error + '80'
-														: theme.colors.accent,
-											color: theme.colors.textMain,
-											backgroundColor: theme.colors.bgSidebar,
-											fontFamily:
-												searchMode === 'jq'
-													? 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
-													: undefined,
-											fontSize: searchMode === 'jq' ? '12px' : undefined,
-										}}
-										spellCheck={searchMode === 'jq' ? false : undefined}
-										autoFocus
-									/>
-									{/* Text / regex search: match count + prev/next navigation
-									    (line-number mode jumps live and shows no match chrome) */}
-									{searchMode === 'text' && searchKind !== 'line' && searchQuery.trim() && (
-										<>
-											<span
-												className="text-xs whitespace-nowrap"
-												style={{ color: theme.colors.textDim }}
-											>
-												{totalMatches > 0
-													? `${currentMatchIndex + 1}/${totalMatches}`
-													: 'No matches'}
-											</span>
-											<button
-												onClick={goToPrevMatch}
-												disabled={totalMatches === 0}
-												className="p-1.5 rounded hover:bg-white/10 transition-colors disabled:opacity-30"
-												style={{ color: theme.colors.textDim }}
-												title="Previous match (Shift+Enter)"
-											>
-												<ChevronUp className="w-4 h-4" />
-											</button>
-											<button
-												onClick={goToNextMatch}
-												disabled={totalMatches === 0}
-												className="p-1.5 rounded hover:bg-white/10 transition-colors disabled:opacity-30"
-												style={{ color: theme.colors.textDim }}
-												title="Next match (Enter)"
-											>
-												<ChevronDown className="w-4 h-4" />
-											</button>
-										</>
-									)}
-									{/* jq mode: clear button + help toggle */}
-									{searchMode === 'jq' && (
-										<>
-											{searchQuery && (
-												<button
-													onClick={() => {
-														setSearchQuery('');
-														searchInputRef.current?.focus();
-													}}
-													className="p-1 rounded hover:bg-white/10 transition-colors"
-													style={{ color: theme.colors.textDim }}
-													title="Clear filter"
-												>
-													<X className="w-3.5 h-3.5" />
-												</button>
-											)}
-											<button
-												onClick={() => setShowJqHelp((p) => !p)}
-												className="flex items-center justify-center px-2 rounded border text-xs font-medium transition-colors self-stretch"
-												style={{
-													borderColor: showJqHelp ? theme.colors.accent : theme.colors.border,
-													backgroundColor: showJqHelp
-														? theme.colors.accent + '20'
-														: theme.colors.bgSidebar,
-													color: showJqHelp ? theme.colors.accent : theme.colors.textDim,
-												}}
-												title="Show syntax help"
-											>
-												?
-											</button>
-										</>
-									)}
-								</div>
-								{/* Replace: code editor only, for text and regex search. Enter
-								    replaces the current match and moves to the next; Cmd/Ctrl+Enter
-								    replaces every match as one undoable edit. */}
-								{canReplace && (
-									<div className="flex items-center gap-2 mt-2">
-										<input
-											type="text"
-											value={replaceText}
-											onChange={(e) => setReplaceText(e.target.value)}
-											onKeyDown={(e) => {
-												if (e.key === 'Escape') {
-													e.preventDefault();
-													e.stopPropagation();
-													closeFindBar();
-												} else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-													e.preventDefault();
-													e.stopPropagation();
-													replaceAll(replaceText);
-													onShortcutUsed?.('editorReplaceAll');
-												} else if (e.key === 'Enter') {
-													e.preventDefault();
-													e.stopPropagation();
-													replaceCurrent(replaceText);
-												}
-											}}
-											placeholder={
-												searchKind === 'regex'
-													? `Replace with... ($1 for a group; Enter: replace, ${formatShortcutKeys(['Meta', 'Enter'])}: all)`
-													: `Replace with... (Enter: replace, ${formatShortcutKeys(['Meta', 'Enter'])}: all)`
-											}
-											aria-label="Replace with"
-											className="flex-1 px-3 py-2 rounded border bg-transparent outline-none text-sm"
-											style={{
-												borderColor: theme.colors.border,
-												color: theme.colors.textMain,
-												backgroundColor: theme.colors.bgSidebar,
-											}}
-										/>
-										<button
-											type="button"
-											onClick={() => replaceCurrent(replaceText)}
-											disabled={totalMatches === 0}
-											className="p-1.5 rounded hover:bg-white/10 transition-colors disabled:opacity-30"
-											style={{ color: theme.colors.textDim }}
-											title="Replace (Enter)"
-											aria-label="Replace"
-										>
-											<Replace className="w-4 h-4" />
-										</button>
-										<button
-											type="button"
-											onClick={() => {
+												closeFindBar();
+											} else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+												e.preventDefault();
+												e.stopPropagation();
 												replaceAll(replaceText);
 												onShortcutUsed?.('editorReplaceAll');
-											}}
-											disabled={totalMatches === 0}
-											className="p-1.5 rounded hover:bg-white/10 transition-colors disabled:opacity-30"
-											style={{ color: theme.colors.textDim }}
-											title={`Replace All (${formatShortcutKeys(['Meta', 'Enter'])})`}
-											aria-label="Replace All"
-										>
-											<ReplaceAll className="w-4 h-4" />
-										</button>
-									</div>
-								)}
-								{/* regex error */}
-								{searchMode !== 'jq' && searchKind === 'regex' && regexError && (
-									<div
-										className="mt-1 px-2 py-1 rounded text-xs"
-										style={{ color: theme.colors.error }}
-									>
-										{regexError}
-									</div>
-								)}
-								{/* jq error */}
-								{searchMode === 'jq' && jqError && (
-									<div
-										className="mt-1 px-2 py-1 rounded text-xs"
-										style={{ color: theme.colors.error }}
-									>
-										{jqError}
-									</div>
-								)}
-								{/* jq syntax help popup */}
-								{searchMode === 'jq' && showJqHelp && (
-									<div
-										className="absolute top-full left-0 right-0 mt-1 rounded-lg overflow-hidden z-50"
+											} else if (e.key === 'Enter') {
+												e.preventDefault();
+												e.stopPropagation();
+												replaceCurrent(replaceText);
+											}
+										}}
+										placeholder={
+											searchKind === 'regex'
+												? `Replace with... ($1 for a group; Enter: replace, ${formatShortcutKeys(['Meta', 'Enter'])}: all)`
+												: `Replace with... (Enter: replace, ${formatShortcutKeys(['Meta', 'Enter'])}: all)`
+										}
+										aria-label="Replace with"
+										className="flex-1 px-3 py-2 rounded border bg-transparent outline-none text-sm"
 										style={{
-											...elevatedSurfaceStyle(theme),
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+											backgroundColor: theme.colors.bgSidebar,
+										}}
+									/>
+									<button
+										type="button"
+										onClick={() => replaceCurrent(replaceText)}
+										disabled={totalMatches === 0}
+										className="p-1.5 rounded hover:bg-white/10 transition-colors disabled:opacity-30"
+										style={{ color: theme.colors.textDim }}
+										title="Replace (Enter)"
+										aria-label="Replace"
+									>
+										<Replace className="w-4 h-4" />
+									</button>
+									<button
+										type="button"
+										onClick={() => {
+											replaceAll(replaceText);
+											onShortcutUsed?.('editorReplaceAll');
+										}}
+										disabled={totalMatches === 0}
+										className="p-1.5 rounded hover:bg-white/10 transition-colors disabled:opacity-30"
+										style={{ color: theme.colors.textDim }}
+										title={`Replace All (${formatShortcutKeys(['Meta', 'Enter'])})`}
+										aria-label="Replace All"
+									>
+										<ReplaceAll className="w-4 h-4" />
+									</button>
+								</div>
+							)}
+							{/* regex or jq error */}
+							{((searchMode !== 'jq' && searchKind === 'regex' && regexError) ||
+								(searchMode === 'jq' && jqError)) && (
+								<div
+									className="mt-1 px-2 py-1 rounded text-xs"
+									style={{ color: theme.colors.error }}
+								>
+									{searchMode === 'jq' ? jqError : regexError}
+								</div>
+							)}
+							{/* jq syntax help popup */}
+							{searchMode === 'jq' && showJqHelp && (
+								<div
+									className="absolute top-full left-0 right-0 mt-1 rounded-lg overflow-hidden z-50"
+									style={{
+										...elevatedSurfaceStyle(theme),
+									}}
+								>
+									<div
+										className="px-3 py-2 text-xs font-medium"
+										style={{
+											color: theme.colors.textDim,
+											borderBottom: `1px solid ${theme.colors.border}`,
 										}}
 									>
-										<div
-											className="px-3 py-2 text-xs font-medium"
-											style={{
-												color: theme.colors.textDim,
-												borderBottom: `1px solid ${theme.colors.border}`,
-											}}
-										>
-											jq Filter Syntax
-										</div>
-										<div className="max-h-64 overflow-y-auto scrollbar-thin">
-											{SYNTAX_EXAMPLES.map(({ expr, desc }) => (
-												<button
-													key={expr}
-													className="w-full flex items-center gap-3 px-3 py-1.5 text-left hover:bg-white/5 transition-colors"
-													onClick={() => {
-														setSearchQuery(expr);
-														setShowJqHelp(false);
-														searchInputRef.current?.focus();
+										jq Filter Syntax
+									</div>
+									<div className="max-h-64 overflow-y-auto scrollbar-thin">
+										{SYNTAX_EXAMPLES.map(({ expr, desc }) => (
+											<button
+												key={expr}
+												className="w-full flex items-center gap-3 px-3 py-1.5 text-left hover:bg-white/5 transition-colors"
+												onClick={() => {
+													setSearchQuery(expr);
+													setShowJqHelp(false);
+													searchInputRef.current?.focus();
+												}}
+											>
+												<code
+													className="flex-shrink-0 px-1.5 py-0.5 rounded text-xs"
+													style={{
+														backgroundColor: theme.colors.accent + '20',
+														color: theme.colors.accent,
+														fontFamily:
+															'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
 													}}
 												>
-													<code
-														className="flex-shrink-0 px-1.5 py-0.5 rounded text-xs"
-														style={{
-															backgroundColor: theme.colors.accent + '20',
-															color: theme.colors.accent,
-															fontFamily:
-																'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-														}}
-													>
-														{expr}
-													</code>
-													<span
-														className="text-xs truncate"
-														style={{ color: theme.colors.textDim }}
-													>
-														{desc}
-													</span>
-												</button>
-											))}
-										</div>
+													{expr}
+												</code>
+												<span className="text-xs truncate" style={{ color: theme.colors.textDim }}>
+													{desc}
+												</span>
+											</button>
+										))}
 									</div>
-								)}
-							</div>
-						</div>
+								</div>
+							)}
+						</InlineFindBar>
 					)}
 					{isImage ? (
 						<ImageViewer src={file.content} alt={file.name} theme={theme} />
@@ -3064,14 +2973,14 @@ export const FilePreview = React.memo(
 								</ReactMarkdown>
 							</DataviewDocumentProvider>
 						</div>
-					) : isReadableText && previewTier === 'fast' && !markdownEditMode ? (
+					) : previewTier === 'fast' && !markdownEditMode && !isImage && !isBinary ? (
 						<Suspense
 							fallback={<FilePreviewLoaderFallback theme={theme} label="Loading fast preview…" />}
 						>
 							<TextPreviewFast
 								ref={textFastRef}
 								content={file.content}
-								language="text"
+								language={isReadableText ? 'text' : language}
 								theme={theme}
 								containerRef={markdownContainerRef}
 								filePath={file.path}
@@ -3107,21 +3016,6 @@ export const FilePreview = React.memo(
 								{displayContent}
 							</BionifyTextBlock>
 						</div>
-					) : previewTier === 'fast' && !markdownEditMode && !isImage && !isBinary ? (
-						<Suspense
-							fallback={<FilePreviewLoaderFallback theme={theme} label="Loading fast preview…" />}
-						>
-							<TextPreviewFast
-								ref={textFastRef}
-								content={file.content}
-								language={language}
-								theme={theme}
-								containerRef={markdownContainerRef}
-								filePath={file.path}
-								fontScale={fontScale}
-								baseFontPx={previewTypography.fontSize}
-							/>
-						</Suspense>
 					) : (
 						<div ref={codeContainerRef}>
 							{/* Large file truncation banner */}

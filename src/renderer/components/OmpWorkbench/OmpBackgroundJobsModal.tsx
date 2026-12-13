@@ -8,6 +8,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { formatElapsedTimeColon } from '../../../shared/formatters';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import type { OmpBackgroundJob, OmpSubagentPreview } from '../../../shared/ompWorkbench';
 
 interface OmpBackgroundJobsModalProps {
@@ -111,9 +112,10 @@ export function OmpBackgroundJobsModal({
 	const runningJobsCount = allJobs.filter((j) => j.status === 'running').length;
 	const runningSubsCount = allSubagents.filter((s) => s.status === 'running').length;
 
-	useEffect(() => {
-		if (!isOpen || activeTab !== 'jobs') return;
-		const onKeyDown = (e: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			const target = e.target as HTMLElement | null;
 			if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
 			if (e.key === 'ArrowDown' && allJobs.length > 0) {
@@ -134,10 +136,9 @@ export function OmpBackgroundJobsModal({
 					void stopActiveTurn(selectedJob.sessionId, selectedJob.tabId);
 				}
 			}
-		};
-		window.addEventListener('keydown', onKeyDown);
-		return () => window.removeEventListener('keydown', onKeyDown);
-	}, [isOpen, activeTab, allJobs, selectedJob, sessions, cancelJob, stopActiveTurn]);
+		},
+		{ enabled: isOpen && activeTab === 'jobs' }
+	);
 
 	useEffect(() => {
 		if (!isOpen || !selectedJob) return;

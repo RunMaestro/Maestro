@@ -32,6 +32,7 @@ import { useModalStore } from '../../../renderer/stores/modalStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import type { Session } from '../../../renderer/types';
 import { createMockFileTab, createMockAITab } from '../../helpers/mockTab';
+import { resetStores } from '../../helpers/resetStores';
 import {
 	AGENT_MODES,
 	createMockSessionWithTab,
@@ -49,7 +50,10 @@ import { captureException } from '../../../renderer/utils/sentry';
 import { createGroupFromTabRefs } from '../../../renderer/utils/panelLayout';
 import { notifyToast } from '../../../renderer/stores/notificationStore';
 
-vi.mock('../../../renderer/stores/notificationStore', () => ({ notifyToast: vi.fn() }));
+vi.mock('../../../renderer/stores/notificationStore', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/stores/notificationStore')>()),
+	notifyToast: vi.fn(),
+}));
 
 // ============================================================================
 // Test Helpers
@@ -95,24 +99,7 @@ beforeEach(() => {
 	vi.useFakeTimers();
 
 	// Reset stores
-	useSessionStore.setState({
-		sessions: [],
-		activeSessionId: '',
-		sessionsLoaded: false,
-		initialLoadComplete: false,
-		groups: [],
-		groupsLoaded: false,
-		sessionsReadOk: false,
-	});
-
-	useModalStore.setState({ modals: new Map() });
-
-	useUIStore.setState({
-		showUnreadOnly: false,
-		preFilterActiveTabId: null,
-	});
-
-	useGroupChatStore.setState({ activeGroupChatId: null });
+	resetStores(useSessionStore, useModalStore, useUIStore, useGroupChatStore);
 
 	vi.mocked(window.maestro.process.kill)
 		.mockReset()

@@ -35,7 +35,7 @@ import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { NowPlayingIndicator } from '../MediaPlayback/NowPlayingIndicator';
 import { useUIStore } from '../../stores/uiStore';
-import { getModalActions, useModalStore } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { useViewportBreakpoint, usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import {
 	useContextTimelineStore,
@@ -593,7 +593,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 			id: 'quick-actions',
 			label: 'Quick Actions',
 			icon: Command,
-			onSelect: () => getModalActions().setQuickActionOpen(true),
+			onSelect: () => useModalStore.getState().openModal('quickAction', { initialMode: 'main' }),
 		});
 	}
 	return (
@@ -1450,7 +1450,9 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 				    the "..." sheet so the 390px header stays calm and uncluttered. */}
 				{isNarrow && !(studio && isPhone) && (
 					<button
-						onClick={() => getModalActions().setQuickActionOpen(true)}
+						onClick={() =>
+							useModalStore.getState().openModal('quickAction', { initialMode: 'main' })
+						}
 						className="p-2 rounded hover:bg-white/5"
 						aria-label="Quick Actions"
 						title={`Quick Actions (${formatShortcutKeys(shortcuts.quickAction.keys)})`}

@@ -6,10 +6,12 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import {
 	useModalStore,
-	useModalActions,
 	selectModalOpen,
 	selectModalData,
-	getModalActions,
+	modalOpener,
+	modalCloser,
+	modalSetter,
+	openConfirmModal,
 	type ModalId,
 	type SettingsModalData,
 	type ConfirmModalData,
@@ -537,14 +539,21 @@ describe('modalStore', () => {
 			expect(getData('settings')?.tab).toBe('theme');
 		});
 
-		it('openSettings action works with specific tab', () => {
-			const actions = getModalActions();
+		it('modalOpener, modalCloser, and modalSetter return cached stable callbacks', () => {
+			expect(modalOpener('settings')).toBe(modalOpener('settings'));
+			expect(modalCloser('settings')).toBe(modalCloser('settings'));
+			expect(modalSetter('settings')).toBe(modalSetter('settings'));
 
-			actions.openSettings('shortcuts');
+			modalOpener('settings')();
 			expect(useModalStore.getState().isOpen('settings')).toBe(true);
-			expect(useModalStore.getState().getData('settings')?.tab).toBe('shortcuts');
 
-			actions.closeSettings();
+			modalCloser('settings')();
+			expect(useModalStore.getState().isOpen('settings')).toBe(false);
+
+			modalSetter('settings')(true);
+			expect(useModalStore.getState().isOpen('settings')).toBe(true);
+
+			modalSetter('settings')(false);
 			expect(useModalStore.getState().isOpen('settings')).toBe(false);
 		});
 	});
@@ -586,28 +595,14 @@ describe('modalStore', () => {
 			expect(isOpen('lightbox')).toBe(false);
 			expect(getData('lightbox')).toBeUndefined();
 		});
-
-		it('setLightboxImage action opens and closes lightbox', () => {
-			const actions = getModalActions();
-
-			// Open with image
-			actions.setLightboxImage('test.png');
-			expect(useModalStore.getState().isOpen('lightbox')).toBe(true);
-			expect(useModalStore.getState().getData('lightbox')?.image).toBe('test.png');
-
-			// Close with null
-			actions.setLightboxImage(null);
-			expect(useModalStore.getState().isOpen('lightbox')).toBe(false);
-		});
 	});
 
 	describe('integration: confirm dialog flow', () => {
-		it('shows confirmation → callback fires on trigger → modal closes', () => {
+		it('shows confirmation -> callback fires on trigger -> modal closes', () => {
 			const onConfirm = vi.fn();
-			const actions = getModalActions();
 
 			// Show confirmation dialog
-			actions.showConfirmation('Delete this session?', onConfirm);
+			openConfirmModal('Delete this session?', onConfirm);
 
 			expect(useModalStore.getState().isOpen('confirm')).toBe(true);
 			expect(useModalStore.getState().getData('confirm')?.message).toBe('Delete this session?');
@@ -621,23 +616,22 @@ describe('modalStore', () => {
 			expect(onConfirm).toHaveBeenCalledTimes(1);
 
 			// Close confirmation
-			actions.closeConfirmation();
+			useModalStore.getState().closeModal('confirm');
 			expect(useModalStore.getState().isOpen('confirm')).toBe(false);
 		});
 
 		it('chained confirmations work correctly', () => {
 			const firstConfirm = vi.fn();
 			const secondConfirm = vi.fn();
-			const actions = getModalActions();
 
 			// First confirmation
-			actions.showConfirmation('First action?', firstConfirm);
+			openConfirmModal('First action?', firstConfirm);
 			useModalStore.getState().getData('confirm')?.onConfirm();
 			expect(firstConfirm).toHaveBeenCalledTimes(1);
-			actions.closeConfirmation();
+			useModalStore.getState().closeModal('confirm');
 
 			// Second confirmation (different callback)
-			actions.showConfirmation('Second action?', secondConfirm);
+			openConfirmModal('Second action?', secondConfirm);
 			expect(useModalStore.getState().getData('confirm')?.message).toBe('Second action?');
 			useModalStore.getState().getData('confirm')?.onConfirm();
 			expect(secondConfirm).toHaveBeenCalledTimes(1);
@@ -738,15 +732,13 @@ describe('modalStore', () => {
 				agentType: 'claude-code',
 			} as unknown as Session;
 
-			const actions = getModalActions();
-
 			// Open create worktree modal with session
-			actions.setCreateWorktreeSession(mockSession);
+			useModalStore.getState().openModal('createWorktree', { session: mockSession });
 			expect(useModalStore.getState().isOpen('createWorktree')).toBe(true);
 			expect(useModalStore.getState().getData('createWorktree')?.session).toEqual(mockSession);
 
-			// Close by setting null
-			actions.setCreateWorktreeSession(null);
+			// Close modal
+			useModalStore.getState().closeModal('createWorktree');
 			expect(useModalStore.getState().isOpen('createWorktree')).toBe(false);
 		});
 	});
@@ -963,245 +955,50 @@ describe('modalStore', () => {
 		});
 	});
 
-	describe('compatibility layer: rename setters populate data before open', () => {
-		it('setRenameTabId + setRenameTabInitialName + setRenameTabModalOpen preserves data', () => {
-			const actions = getModalActions();
-
-			// This is the exact call sequence from useMainKeyboardHandler and App.tsx
-			actions.setRenameTabId('tab-123');
-			actions.setRenameTabInitialName('My Tab');
-			actions.setRenameTabModalOpen(true);
-
-			const state = useModalStore.getState();
-			expect(state.isOpen('renameTab')).toBe(true);
-			expect(state.getData('renameTab')?.tabId).toBe('tab-123');
-			expect(state.getData('renameTab')?.initialName).toBe('My Tab');
-		});
-
-		it('setRenameTabId with null is a no-op', () => {
-			const actions = getModalActions();
-			actions.setRenameTabId(null);
-			expect(useModalStore.getState().isOpen('renameTab')).toBe(false);
-		});
-
-		it('setRenameInstanceValue + setRenameInstanceSessionId + setRenameInstanceModalOpen preserves data', () => {
-			const actions = getModalActions();
-
-			// Call sequence from SessionList.tsx context menu
-			actions.setRenameInstanceValue('My Session');
-			actions.setRenameInstanceSessionId('sess-456');
-			actions.setRenameInstanceModalOpen(true);
-
-			const state = useModalStore.getState();
-			expect(state.isOpen('renameInstance')).toBe(true);
-			expect(state.getData('renameInstance')?.sessionId).toBe('sess-456');
-			expect(state.getData('renameInstance')?.value).toBe('My Session');
-		});
-
-		it('setRenameGroupId + setRenameGroupValue + setRenameGroupEmoji + setRenameGroupModalOpen preserves data', () => {
-			const actions = getModalActions();
-
-			// Call sequence from QuickActionsModal.tsx
-			actions.setRenameGroupId('group-789');
-			actions.setRenameGroupValue('Work Projects');
-			actions.setRenameGroupEmoji('💼');
-			actions.setRenameGroupModalOpen(true);
-
-			const state = useModalStore.getState();
-			expect(state.isOpen('renameGroup')).toBe(true);
-			expect(state.getData('renameGroup')?.groupId).toBe('group-789');
-			expect(state.getData('renameGroup')?.value).toBe('Work Projects');
-			expect(state.getData('renameGroup')?.emoji).toBe('💼');
-		});
-
-		it('close then reopen rename tab with new data works correctly', () => {
-			const actions = getModalActions();
-
-			// First open
-			actions.setRenameTabId('tab-1');
-			actions.setRenameTabInitialName('First Tab');
-			actions.setRenameTabModalOpen(true);
-
-			// Close
-			actions.setRenameTabModalOpen(false);
-			expect(useModalStore.getState().isOpen('renameTab')).toBe(false);
-
-			// Reopen with different data
-			actions.setRenameTabId('tab-2');
-			actions.setRenameTabInitialName('Second Tab');
-			actions.setRenameTabModalOpen(true);
-
-			const state = useModalStore.getState();
-			expect(state.getData('renameTab')?.tabId).toBe('tab-2');
-			expect(state.getData('renameTab')?.initialName).toBe('Second Tab');
-		});
-	});
-
-	describe('compatibility layer: getModalActions()', () => {
-		it('returns all expected action methods', () => {
-			const actions = getModalActions();
-
-			// Verify key action methods exist and are functions
-			expect(typeof actions.setSettingsModalOpen).toBe('function');
-			expect(typeof actions.openSettings).toBe('function');
-			expect(typeof actions.closeSettings).toBe('function');
-			expect(typeof actions.setLightboxImage).toBe('function');
-			expect(typeof actions.showConfirmation).toBe('function');
-			expect(typeof actions.closeConfirmation).toBe('function');
-			expect(typeof actions.setQuitConfirmModalOpen).toBe('function');
-		});
-
-		it('actions obtained before state changes still work after', () => {
-			// Get actions once, use them across multiple state changes
-			const actions = getModalActions();
-
-			actions.setSettingsModalOpen(true);
-			expect(useModalStore.getState().isOpen('settings')).toBe(true);
-
-			actions.setSettingsModalOpen(false);
-			expect(useModalStore.getState().isOpen('settings')).toBe(false);
-
-			actions.openSettings('theme');
-			expect(useModalStore.getState().getData('settings')?.tab).toBe('theme');
-
-			actions.closeSettings();
-			expect(useModalStore.getState().isOpen('settings')).toBe(false);
-		});
-
-		it('actions from separate getModalActions calls operate on same store', () => {
-			const actions1 = getModalActions();
-			const actions2 = getModalActions();
-
-			// Open via first reference
-			actions1.setSettingsModalOpen(true);
-			expect(useModalStore.getState().isOpen('settings')).toBe(true);
-
-			// Close via second reference - should affect same store
-			actions2.setSettingsModalOpen(false);
-			expect(useModalStore.getState().isOpen('settings')).toBe(false);
-		});
-	});
-
-	describe('compatibility layer: useModalActions()', () => {
-		it('provides reactive state that updates on modal open/close', () => {
-			const { result } = renderHook(() => useModalActions());
-
-			expect(result.current.settingsModalOpen).toBe(false);
-
-			act(() => {
-				useModalStore.getState().openModal('settings', { tab: 'general' });
-			});
-
-			expect(result.current.settingsModalOpen).toBe(true);
-			expect(result.current.settingsTab).toBe('general');
-
-			act(() => {
-				useModalStore.getState().closeModal('settings');
-			});
-
-			expect(result.current.settingsModalOpen).toBe(false);
-			// settingsTab is undefined when no explicit tab was requested -
-			// SettingsModal restores the last in-session tab and only falls
-			// back to 'general' on first open.
-			expect(result.current.settingsTab).toBeUndefined();
-		});
-
-		it('provides all action methods from getModalActions()', () => {
-			const { result } = renderHook(() => useModalActions());
-
-			// Verify action methods exist and are functions
-			expect(typeof result.current.setSettingsModalOpen).toBe('function');
-			expect(typeof result.current.openSettings).toBe('function');
-			expect(typeof result.current.closeSettings).toBe('function');
-			expect(typeof result.current.setLightboxImage).toBe('function');
-			expect(typeof result.current.showConfirmation).toBe('function');
-			expect(typeof result.current.closeConfirmation).toBe('function');
-			expect(typeof result.current.setQuitConfirmModalOpen).toBe('function');
-		});
-
-		it('actions invoked through useModalActions update reactive state', () => {
-			const { result } = renderHook(() => useModalActions());
-
-			act(() => {
-				result.current.openSettings('shortcuts');
-			});
-
-			expect(result.current.settingsModalOpen).toBe(true);
-			expect(result.current.settingsTab).toBe('shortcuts');
-
-			act(() => {
-				result.current.closeSettings();
-			});
-
-			expect(result.current.settingsModalOpen).toBe(false);
-		});
-
-		it('quit confirm modal actions work through compatibility layer', () => {
-			const { result } = renderHook(() => useModalActions());
-
-			expect(result.current.quitConfirmModalOpen).toBe(false);
-
-			act(() => {
-				result.current.setQuitConfirmModalOpen(true);
-			});
-
-			expect(result.current.quitConfirmModalOpen).toBe(true);
-
-			act(() => {
-				result.current.setQuitConfirmModalOpen(false);
-			});
-
-			expect(result.current.quitConfirmModalOpen).toBe(false);
-		});
-	});
-
 	describe('integration: cue YAML editor modal flow', () => {
-		it('openCueYamlEditor opens modal with session data', () => {
-			const actions = getModalActions();
+		it('openModal opens cueYamlEditor with session data and closeModal clears it', () => {
+			const { openModal, closeModal } = useModalStore.getState();
 
-			actions.openCueYamlEditor('sess-123', '/projects/my-app');
+			openModal('cueYamlEditor', { sessionId: 'sess-123', projectRoot: '/projects/my-app' });
 
-			const state = useModalStore.getState();
-			expect(state.isOpen('cueYamlEditor')).toBe(true);
-
-			const data = state.getData('cueYamlEditor') as CueYamlEditorData;
+			expect(useModalStore.getState().isOpen('cueYamlEditor')).toBe(true);
+			const data = useModalStore.getState().getData('cueYamlEditor') as CueYamlEditorData;
 			expect(data.sessionId).toBe('sess-123');
 			expect(data.projectRoot).toBe('/projects/my-app');
+
+			closeModal('cueYamlEditor');
+
+			expect(useModalStore.getState().isOpen('cueYamlEditor')).toBe(false);
+			expect(useModalStore.getState().getData('cueYamlEditor')).toBeUndefined();
 		});
 
-		it('closeCueYamlEditor closes modal and clears data', () => {
-			const actions = getModalActions();
+		it('selectors expose cueYamlEditor reactive state', () => {
+			const { result: openResult } = renderHook(() =>
+				useModalStore(selectModalOpen('cueYamlEditor'))
+			);
+			const { result: dataResult } = renderHook(() =>
+				useModalStore(selectModalData('cueYamlEditor'))
+			);
 
-			actions.openCueYamlEditor('sess-123', '/projects/my-app');
-			actions.closeCueYamlEditor();
-
-			const state = useModalStore.getState();
-			expect(state.isOpen('cueYamlEditor')).toBe(false);
-			expect(state.getData('cueYamlEditor')).toBeUndefined();
-		});
-
-		it('useModalActions exposes cueYamlEditor reactive state', () => {
-			const { result } = renderHook(() => useModalActions());
-
-			expect(result.current.cueYamlEditorOpen).toBe(false);
-			expect(result.current.cueYamlEditorSessionId).toBeNull();
-			expect(result.current.cueYamlEditorProjectRoot).toBeNull();
+			expect(openResult.current).toBe(false);
+			expect(dataResult.current).toBeUndefined();
 
 			act(() => {
-				result.current.openCueYamlEditor('sess-456', '/projects/other');
+				useModalStore
+					.getState()
+					.openModal('cueYamlEditor', { sessionId: 'sess-456', projectRoot: '/projects/other' });
 			});
 
-			expect(result.current.cueYamlEditorOpen).toBe(true);
-			expect(result.current.cueYamlEditorSessionId).toBe('sess-456');
-			expect(result.current.cueYamlEditorProjectRoot).toBe('/projects/other');
+			expect(openResult.current).toBe(true);
+			expect(dataResult.current?.sessionId).toBe('sess-456');
+			expect(dataResult.current?.projectRoot).toBe('/projects/other');
 
 			act(() => {
-				result.current.closeCueYamlEditor();
+				useModalStore.getState().closeModal('cueYamlEditor');
 			});
 
-			expect(result.current.cueYamlEditorOpen).toBe(false);
-			expect(result.current.cueYamlEditorSessionId).toBeNull();
-			expect(result.current.cueYamlEditorProjectRoot).toBeNull();
+			expect(openResult.current).toBe(false);
+			expect(dataResult.current).toBeUndefined();
 		});
 	});
 
@@ -1308,10 +1105,10 @@ describe('modalStore', () => {
 		it('the Computer History viewer is a destination', () => {
 			const store = useModalStore.getState();
 			store.openModal('directorNotes');
-			getModalActions().setComputerHistoryOpen(true);
+			store.openModal('computerHistory');
 			expect(useModalStore.getState().isOpen('computerHistory')).toBe(true);
 			expect(useModalStore.getState().isOpen('directorNotes')).toBe(false);
-			getModalActions().setComputerHistoryOpen(false);
+			store.closeModal('computerHistory');
 			expect(useModalStore.getState().isOpen('computerHistory')).toBe(false);
 		});
 

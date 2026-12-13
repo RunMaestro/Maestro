@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from '../ipc-helpers';
 import type {
 	DiffReviewCommandRequest,
 	DiffReviewCommandResult,
@@ -17,12 +18,7 @@ export function createDiffReviewRemoteApi() {
 		 */
 		onRemoteDiffReviewCommand: (
 			callback: (request: DiffReviewCommandRequest, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (_: unknown, request: DiffReviewCommandRequest, responseChannel: string) =>
-				callback(request, responseChannel);
-			ipcRenderer.on('remote:diffReviewCommand', handler);
-			return () => ipcRenderer.removeListener('remote:diffReviewCommand', handler);
-		},
+		): (() => void) => subscribeIpc('remote:diffReviewCommand', callback),
 
 		sendRemoteDiffReviewCommandResponse: (
 			responseChannel: string,

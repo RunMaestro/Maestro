@@ -90,6 +90,7 @@ import { settledDecisionPairs } from '../../../shared/pianola/transcript-mining'
 import { canonicalJson } from '../../../shared/canonicalJson';
 import { captureException } from '../../utils/sentry';
 import { readPianolaOwnerIdentity } from '../../../shared/pianola/owner-identity';
+import { isRecord } from '../../../shared/typeGuards';
 
 const LOG_CONTEXT = '[Pianola]';
 
@@ -104,10 +105,6 @@ export interface PianolaSupervisorSnapshot {
 		error?: string;
 		coverage?: PianolaScopeCoverage;
 	}>;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 const handlerOpts = createHandlerOpts(LOG_CONTEXT);

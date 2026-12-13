@@ -4,6 +4,7 @@ import type React from 'react';
 import type {
 	Theme,
 	Session,
+	SettingsTab,
 	Group,
 	GroupChat,
 	Shortcut,
@@ -20,10 +21,13 @@ import type { FlatFileItem } from '../FileSearchModal';
 
 // Modal & UI stores (for reading per-modal data and canonical setters)
 import {
-	getModalActions,
+	modalCloser,
+	modalSetter,
 	useModalStore,
 	selectModalData,
 	selectModalOpen,
+	type RenameGroupModalData,
+	type RenameInstanceModalData,
 } from '../../stores/modalStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -380,6 +384,57 @@ export interface AppUtilityModalsProps {
  * - GitDiffViewer: View git diffs
  * - GitLogViewer: View git log
  */
+// Stable modal-store adapters for QuickActionsModal command builders
+const RENAME_INSTANCE_DEFAULT: RenameInstanceModalData = { sessionId: '', value: '' };
+const RENAME_GROUP_DEFAULT: RenameGroupModalData = { groupId: '', value: '', emoji: '📂' };
+
+const setQuickActionOpen = (isOpen: boolean, mode?: 'main' | 'move-to-group' | 'agents') => {
+	const store = useModalStore.getState();
+	if (isOpen) store.openModal('quickAction', { initialMode: mode ?? 'main' });
+	else store.closeModal('quickAction');
+};
+const setSettingsModalOpen = (isOpen: boolean) => {
+	const store = useModalStore.getState();
+	if (isOpen) store.openModal('settings', { tab: undefined });
+	else store.closeModal('settings');
+};
+const setSettingsTab = (tab: SettingsTab) =>
+	useModalStore.getState().updateModalData('settings', { tab });
+const setAgentSessionsOpen = (isOpen: boolean) => {
+	const store = useModalStore.getState();
+	if (isOpen) store.openModal('agentSessions', { activeAgentSessionId: null });
+	else store.closeModal('agentSessions');
+};
+const setActiveAgentSessionId = (activeAgentSessionId: string | null) =>
+	useModalStore.getState().updateModalData('agentSessions', { activeAgentSessionId });
+const patchRenameInstance = (patch: Partial<RenameInstanceModalData>) => {
+	const store = useModalStore.getState();
+	if (store.getData('renameInstance')) store.updateModalData('renameInstance', patch);
+	else store.openModal('renameInstance', { ...RENAME_INSTANCE_DEFAULT, ...patch });
+};
+const setRenameInstanceValue = (value: string) => patchRenameInstance({ value });
+const setRenameInstanceModalOpen = (isOpen: boolean) => {
+	const store = useModalStore.getState();
+	if (!isOpen) store.closeModal('renameInstance');
+	else
+		store.openModal('renameInstance', store.getData('renameInstance') ?? RENAME_INSTANCE_DEFAULT);
+};
+const patchRenameGroup = (patch: Partial<RenameGroupModalData>) => {
+	const store = useModalStore.getState();
+	if (store.getData('renameGroup')) store.updateModalData('renameGroup', patch);
+	else store.openModal('renameGroup', { ...RENAME_GROUP_DEFAULT, ...patch });
+};
+const setRenameGroupId = (groupId: string) => patchRenameGroup({ groupId });
+const setRenameGroupValue = (value: string) => patchRenameGroup({ value });
+const setRenameGroupEmoji = (emoji: string) => patchRenameGroup({ emoji });
+const setRenameGroupIcon = (icon: string | undefined) => patchRenameGroup({ icon });
+const setRenameGroupColor = (color: string | undefined) => patchRenameGroup({ color });
+const setRenameGroupModalOpen = (isOpen: boolean) => {
+	const store = useModalStore.getState();
+	if (!isOpen) store.closeModal('renameGroup');
+	else store.openModal('renameGroup', store.getData('renameGroup') ?? RENAME_GROUP_DEFAULT);
+};
+
 export const AppUtilityModals = memo(function AppUtilityModals({
 	theme,
 	sessions,
@@ -563,7 +618,6 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	onNavForward,
 }: AppUtilityModalsProps) {
 	// Canonical store setters (stable references; avoids prop-drilling 27 setters through AppModals)
-	const modalActions = getModalActions();
 	const { setLeftSidebarOpen, setRightPanelOpen, setActiveRightTab } = useUIStore.getState();
 
 	// Live agents only: a dormant Pianola (flag off) is not offered as a prompt
@@ -596,19 +650,13 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 				: selectActiveSession(s)
 			: undefined
 	);
-	const closeAccountSwitcher = useCallback(
-		() => useModalStore.getState().closeModal('accountSwitcher'),
-		[]
-	);
+	const closeAccountSwitcher = modalCloser('accountSwitcher');
 	// Model & effort picker (Opt+Cmd+.) - same deal: it resolves the tab, agent,
 	// and option lists itself, so all it needs from here is the theme.
 	const modelEffortOpen = useModalStore(selectModalOpen('modelEffort'));
 	const modelEffortData = useModalStore(selectModalData('modelEffort'));
-	const closeModelEffort = useCallback(
-		() => useModalStore.getState().closeModal('modelEffort'),
-		[]
-	);
-	const closeSnoozeTab = useCallback(() => useModalStore.getState().closeModal('snoozeTab'), []);
+	const closeModelEffort = modalCloser('modelEffort');
+	const closeSnoozeTab = modalCloser('snoozeTab');
 	// Prompt Links window. Rendered only while its Encore Feature is on, so
 	// turning the feature off with the window open also closes it.
 	const promptLinksOpen = useModalStore(selectModalOpen('promptLinks'));
@@ -647,15 +695,9 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 		[]
 	);
 	const activeOmpTab = activeSession?.aiTabs?.find((t) => t.id === activeSession.activeTabId);
-	const closeRecall = useCallback(() => useModalStore.getState().closeModal('recall'), []);
-	const closePromptLinks = useCallback(
-		() => useModalStore.getState().closeModal('promptLinks'),
-		[]
-	);
-	const closeSnoozedTabs = useCallback(
-		() => useModalStore.getState().closeModal('snoozedTabs'),
-		[]
-	);
+	const closeRecall = modalCloser('recall');
+	const closePromptLinks = modalCloser('promptLinks');
+	const closeSnoozedTabs = modalCloser('snoozedTabs');
 
 	const handleSnoozeConfirm = useCallback(
 		(tabId: string, wakeAt: number, content: SnoozeContent) => {
@@ -700,37 +742,35 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 					setGroups={setGroups}
 					shortcuts={shortcuts}
 					initialMode={quickActionInitialMode}
-					setQuickActionOpen={modalActions.setQuickActionOpen}
+					setQuickActionOpen={setQuickActionOpen}
 					setActiveSessionId={setActiveSessionId}
 					addNewSession={addNewSession}
-					setRenameInstanceValue={modalActions.setRenameInstanceValue}
-					setRenameInstanceModalOpen={modalActions.setRenameInstanceModalOpen}
-					setRenameGroupId={modalActions.setRenameGroupId}
-					setRenameGroupValue={modalActions.setRenameGroupValue}
-					setRenameGroupEmoji={modalActions.setRenameGroupEmoji}
-					setRenameGroupIcon={modalActions.setRenameGroupIcon}
-					setRenameGroupColor={modalActions.setRenameGroupColor}
-					setRenameGroupModalOpen={modalActions.setRenameGroupModalOpen}
+					setRenameInstanceValue={setRenameInstanceValue}
+					setRenameInstanceModalOpen={setRenameInstanceModalOpen}
+					setRenameGroupId={setRenameGroupId}
+					setRenameGroupValue={setRenameGroupValue}
+					setRenameGroupEmoji={setRenameGroupEmoji}
+					setRenameGroupIcon={setRenameGroupIcon}
+					setRenameGroupColor={setRenameGroupColor}
+					setRenameGroupModalOpen={setRenameGroupModalOpen}
 					setCreateGroupModalOpen={setCreateGroupModalOpen}
 					setLeftSidebarOpen={setLeftSidebarOpen}
 					setRightPanelOpen={setRightPanelOpen}
 					toggleInputMode={toggleInputMode}
 					deleteSession={deleteSession}
-					setSettingsModalOpen={modalActions.setSettingsModalOpen}
-					setSettingsTab={modalActions.setSettingsTab}
-					setShortcutsHelpOpen={modalActions.setShortcutsHelpOpen}
-					setAboutModalOpen={modalActions.setAboutModalOpen}
-					setFeedbackModalOpen={modalActions.setFeedbackModalOpen}
-					setLogViewerOpen={modalActions.setLogViewerOpen}
-					setProcessMonitorOpen={modalActions.setProcessMonitorOpen}
-					setUsageDashboardOpen={usageStatsEnabled ? modalActions.setUsageDashboardOpen : undefined}
-					setAgentRunDashboardOpen={
-						pianolaEnabled ? modalActions.setAgentRunDashboardOpen : undefined
-					}
+					setSettingsModalOpen={setSettingsModalOpen}
+					setSettingsTab={setSettingsTab}
+					setShortcutsHelpOpen={modalSetter('shortcutsHelp')}
+					setAboutModalOpen={modalSetter('about')}
+					setFeedbackModalOpen={modalSetter('feedback')}
+					setLogViewerOpen={modalSetter('logViewer')}
+					setProcessMonitorOpen={modalSetter('processMonitor')}
+					setUsageDashboardOpen={usageStatsEnabled ? modalSetter('usageDashboard') : undefined}
+					setAgentRunDashboardOpen={pianolaEnabled ? modalSetter('agentRunDashboard') : undefined}
 					setActiveRightTab={setActiveRightTab}
-					setAgentSessionsOpen={modalActions.setAgentSessionsOpen}
-					setMemoryViewerOpen={modalActions.setMemoryViewerOpen}
-					setActiveAgentSessionId={modalActions.setActiveAgentSessionId}
+					setAgentSessionsOpen={setAgentSessionsOpen}
+					setMemoryViewerOpen={modalSetter('memoryViewer')}
+					setActiveAgentSessionId={setActiveAgentSessionId}
 					isAiMode={isAiMode}
 					tabShortcuts={tabShortcuts}
 					onRenameTab={onQuickActionsRenameTab}
@@ -743,18 +783,18 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 					onCloseTabsLeft={onCloseTabsLeft}
 					onCloseTabsRight={onCloseTabsRight}
 					onCloseTabGroup={onCloseTabGroup}
-					setPlaygroundOpen={modalActions.setPlaygroundOpen}
+					setPlaygroundOpen={modalSetter('playground')}
 					onRefreshGitFileState={onQuickActionsRefreshGitFileState}
 					onDebugReleaseQueuedItem={onQuickActionsDebugReleaseQueuedItem}
 					markdownEditMode={markdownEditMode}
 					onToggleMarkdownEditMode={onQuickActionsToggleMarkdownEditMode}
-					setUpdateCheckModalOpen={modalActions.setUpdateCheckModalOpen}
+					setUpdateCheckModalOpen={modalSetter('updateCheck')}
 					openWizard={openWizard}
 					wizardGoToStep={wizardGoToStep}
-					setDebugPackageModalOpen={modalActions.setDebugPackageModalOpen}
-					setDebugApplicationStatsOpen={modalActions.setDebugApplicationStatsOpen}
+					setDebugPackageModalOpen={modalSetter('debugPackage')}
+					setDebugApplicationStatsOpen={modalSetter('debugApplicationStats')}
 					startTour={startTour}
-					setFuzzyFileSearchOpen={modalActions.setFuzzyFileSearchOpen}
+					setFuzzyFileSearchOpen={modalSetter('fuzzyFileSearch')}
 					onEditAgent={onEditAgent}
 					groupChats={groupChats}
 					onNewGroupChat={onNewGroupChat}

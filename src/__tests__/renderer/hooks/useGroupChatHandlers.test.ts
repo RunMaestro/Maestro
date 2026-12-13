@@ -16,6 +16,7 @@ import {
 	registerGroupChatAutoRun,
 } from '../../../renderer/utils/groupChatAutoRunRegistry';
 import { createMockSession } from '../../helpers/mockSession';
+import { resetStores } from '../../helpers/resetStores';
 
 // Mock notifyToast (module-level export can't be spied - must vi.mock)
 vi.mock('../../../renderer/stores/notificationStore', async () => {
@@ -61,37 +62,12 @@ const mockGroupChat = {
 	onWorkflowRunChanged: vi.fn().mockReturnValue(() => {}),
 };
 
-// ---------------------------------------------------------------------------
-// Store reset helper
-// ---------------------------------------------------------------------------
-const initialGroupChatState = {
-	groupChats: [],
-	activeGroupChatId: null,
-	groupChatMessages: [],
-	groupChatState: 'idle' as const,
-	participantStates: new Map(),
-	moderatorUsage: null,
-	workflowRun: null,
-	groupChatStates: new Map(),
-	allGroupChatParticipantStates: new Map(),
-	unreadGroupChatIds: new Set<string>(),
-	groupChatQueues: {},
-	groupChatReadOnlyMode: false,
-	groupChatRightTab: 'participants' as const,
-	groupChatParticipantColors: {},
-	groupChatStagedImagesById: {},
-	participantLiveOutput: new Map(),
-	groupChatError: null,
-};
-
 beforeEach(() => {
 	vi.clearAllMocks();
 
 	// Reset stores
-	useGroupChatStore.setState(initialGroupChatState);
-	useModalStore.setState({ modals: new Map() });
-	useSessionStore.setState({ sessions: [], activeSessionId: null });
-	useUIStore.setState({ activeFocus: 'main' });
+	resetStores(useGroupChatStore, useModalStore, useSessionStore, useUIStore);
+	useSessionStore.setState({ activeSessionId: null as unknown as string });
 
 	// Attach groupChat mock
 	if (!(window.maestro as any).groupChat) {

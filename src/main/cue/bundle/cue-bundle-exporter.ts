@@ -32,7 +32,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
-import type ArchiverModule from 'archiver';
+import { writeZipArchive } from '../../utils/zip-archive';
 import { isRecord } from '../../../shared/typeGuards';
 import { errorText } from '../../../shared/serializeError';
 import * as yaml from 'js-yaml';
@@ -1115,27 +1115,19 @@ async function writeZip(
 	await fs.promises.mkdir(path.dirname(outputPath), { recursive: true });
 	const tmpPath = `${outputPath}.${process.pid}.tmp`;
 	try {
-		await new Promise<void>((resolve, reject) => {
-			const output = fs.createWriteStream(tmpPath);
-			const archiverMod = require('archiver') as typeof ArchiverModule & {
-				default?: typeof ArchiverModule;
-			};
-			const archiver = archiverMod.default ?? archiverMod;
-			const archive = archiver('zip', { zlib: { level: 9 } });
-			output.on('close', () => resolve());
-			output.on('error', reject);
-			archive.on('error', reject);
-			archive.on('warning', reject);
-			archive.pipe(output);
-			for (const name of [...files.keys()].sort()) {
-				archive.append(files.get(name)!, {
-					name,
-					date: CUE_BUNDLE_FIXED_MTIME,
-					mode: executables.has(name) ? 0o755 : 0o644,
-				});
-			}
-			void archive.finalize();
-		});
+		await writeZipArchive(
+			tmpPath,
+			(archive) => {
+				for (const name of [...files.keys()].sort()) {
+					archive.append(files.get(name)!, {
+						name,
+						date: CUE_BUNDLE_FIXED_MTIME,
+						mode: executables.has(name) ? 0o755 : 0o644,
+					});
+				}
+			},
+			{ level: 9, failOnWarning: true }
+		);
 		await fs.promises.rename(tmpPath, outputPath);
 	} catch (error) {
 		await fs.promises.rm(tmpPath, { force: true });

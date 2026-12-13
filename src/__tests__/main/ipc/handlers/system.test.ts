@@ -76,23 +76,14 @@ vi.mock('../../../../main/web-server/live-mode', () => ({
 }));
 
 // Mock fs
-vi.mock('fs', () => ({
-	default: {
+vi.mock('fs', async () =>
+	(await import('../../../helpers/mockFs')).createMockFsSync({
 		existsSync: vi.fn(),
-		mkdirSync: vi.fn(),
 		readFileSync: vi.fn(),
-		copyFileSync: vi.fn(),
-	},
-	existsSync: vi.fn(),
-	lstatSync: vi.fn(),
-	mkdirSync: vi.fn(),
-	readFileSync: vi.fn(),
-	copyFileSync: vi.fn(),
-	// The launch guard (openLocalPath) resolves the target and reads its mode.
-	// Default: the path is itself, a regular file with no executable bit.
-	realpathSync: vi.fn((target: string) => target),
-	statSync: vi.fn(() => ({ isFile: () => true, mode: 0o100644 })),
-}));
+		realpathSync: vi.fn((target: string) => target),
+		statSync: vi.fn(() => ({ isFile: () => true, mode: 0o100644 })),
+	})
+);
 
 // shell.openPath never settles on Linux (MAESTRO-QH), so the handlers branch on
 // the platform. Default to "not Linux" so the rest of the suite is platform-neutral

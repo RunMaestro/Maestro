@@ -36,17 +36,15 @@ vi.mock('electron', () => ({
 const mockFsExistsSync = vi.fn(() => true);
 const mockFsUnlinkSync = vi.fn();
 
-vi.mock('fs', () => ({
-	existsSync: (...args: unknown[]) => mockFsExistsSync(...args),
-	mkdirSync: vi.fn(),
-	copyFileSync: vi.fn(),
-	unlinkSync: (...args: unknown[]) => mockFsUnlinkSync(...args),
-	renameSync: vi.fn(),
-	statSync: vi.fn(() => ({ size: 1024 })),
-	readFileSync: vi.fn(() => String(Date.now())),
-	writeFileSync: vi.fn(),
-	readdirSync: vi.fn(() => [] as string[]),
-}));
+vi.mock('fs', async () =>
+	(await import('../../helpers/mockFs')).createMockFsSync({
+		existsSync: (...args: unknown[]) => mockFsExistsSync(...args),
+		unlinkSync: (...args: unknown[]) => mockFsUnlinkSync(...args),
+		statSync: vi.fn(() => ({ size: 1024 })),
+		readFileSync: vi.fn(() => String(Date.now())),
+		readdirSync: vi.fn(() => [] as string[]),
+	})
+);
 
 const mockCaptureException = vi.fn();
 vi.mock('../../../main/utils/sentry', () => ({

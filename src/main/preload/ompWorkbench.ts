@@ -1,4 +1,4 @@
-import { ipcRenderer } from 'electron';
+import { bindInvoke, subscribeIpc } from './ipc-helpers';
 import type {
 	DirectoryDeleteGuardVerdict,
 	OmpBranchPrInfo,
@@ -17,68 +17,61 @@ import type {
 } from '../../shared/ompWorkbench';
 import type { OmpWorkbenchSnapshot } from '../omp-workbench/OmpWorkbenchRuntime';
 
+const invoke = bindInvoke('ompWorkbench');
+
 export function createOmpWorkbenchApi() {
 	return {
-		getSnapshot: (): Promise<OmpWorkbenchSnapshot> =>
-			ipcRenderer.invoke('ompWorkbench:getSnapshot'),
-		preloadCommands: (request?: {
-			provider?: string;
-			cwd?: string;
-			force?: boolean;
-		}): Promise<OmpSlashCommand[]> => ipcRenderer.invoke('ompWorkbench:preloadCommands', request),
-		getConfig: (toolType?: string): Promise<OmpStackConfig | null> =>
-			ipcRenderer.invoke('ompWorkbench:getConfig', toolType),
-		getBranchPr: (request: { cwd: string; branch: string }): Promise<OmpBranchPrInfo | null> =>
-			ipcRenderer.invoke('ompWorkbench:getBranchPr', request),
-		listScratchpadFolders: (request?: {
-			currentCwd?: string;
-		}): Promise<OmpScratchpadFolderCandidate[]> =>
-			ipcRenderer.invoke('ompWorkbench:listScratchpadFolders', request),
-		listRecentSessions: (request?: OmpRecentSessionsRequest): Promise<OmpRecentSessionsResult> =>
-			ipcRenderer.invoke('ompWorkbench:listRecentSessions', request),
-		readRecentTranscript: (request: {
-			filePath: string;
-			limit?: number;
-		}): Promise<OmpRecentSessionTranscriptMessage[]> =>
-			ipcRenderer.invoke('ompWorkbench:readRecentTranscript', request),
-		getSessionSyncState: (request: OmpSessionSyncRequest): Promise<OmpSessionSyncState> =>
-			ipcRenderer.invoke('ompWorkbench:getSessionSyncState', request),
-		refreshExternalSession: (
-			request: OmpRefreshExternalSessionRequest
-		): Promise<OmpRefreshExternalSessionResult> =>
-			ipcRenderer.invoke('ompWorkbench:refreshExternalSession', request),
-		getSessionTree: (request: {
-			sessionId: string;
-			tabId?: string;
-			sessionFilePath?: string;
-		}): Promise<OmpSessionTreeResult> => ipcRenderer.invoke('ompWorkbench:getSessionTree', request),
-		cancelJob: (sessionId: string, jobId: string): Promise<boolean> =>
-			ipcRenderer.invoke('ompWorkbench:cancelJob', sessionId, jobId),
-		cancelSubagent: (sessionId: string, subagentId: string): Promise<boolean> =>
-			ipcRenderer.invoke('ompWorkbench:cancelSubagent', sessionId, subagentId),
-		sendRpc: (request: {
-			sessionId: string;
-			tabId?: string;
-			method: string;
-			params?: Record<string, unknown>;
-		}): Promise<unknown> => ipcRenderer.invoke('ompWorkbench:sendRpc', request),
-		closeWarmSession: (tabId?: string, agentId?: string): Promise<boolean> =>
-			ipcRenderer.invoke('ompWorkbench:closeWarmSession', tabId, agentId),
-		checkDeletePath: (request: {
-			targetPath: string;
-			sessionId?: string;
-			isWorktreeChild?: boolean;
-		}): Promise<DirectoryDeleteGuardVerdict> =>
-			ipcRenderer.invoke('ompWorkbench:checkDeletePath', request),
-		onEvent: (callback: (event: OmpWorkbenchRuntimeEvent) => void): (() => void) => {
-			const listener = (_event: Electron.IpcRendererEvent, payload: OmpWorkbenchRuntimeEvent) => {
-				callback(payload);
-			};
-			ipcRenderer.on('omp-workbench:event', listener);
-			return () => {
-				ipcRenderer.removeListener('omp-workbench:event', listener);
-			};
-		},
+		getSnapshot: invoke<[], OmpWorkbenchSnapshot>('getSnapshot'),
+		preloadCommands: invoke<
+			[request?: { provider?: string; cwd?: string; force?: boolean }],
+			OmpSlashCommand[]
+		>('preloadCommands'),
+		getConfig: invoke<[toolType?: string], OmpStackConfig | null>('getConfig'),
+		getBranchPr: invoke<[request: { cwd: string; branch: string }], OmpBranchPrInfo | null>(
+			'getBranchPr'
+		),
+		listScratchpadFolders: invoke<
+			[request?: { currentCwd?: string }],
+			OmpScratchpadFolderCandidate[]
+		>('listScratchpadFolders'),
+		listRecentSessions: invoke<[request?: OmpRecentSessionsRequest], OmpRecentSessionsResult>(
+			'listRecentSessions'
+		),
+		readRecentTranscript: invoke<
+			[request: { filePath: string; limit?: number }],
+			OmpRecentSessionTranscriptMessage[]
+		>('readRecentTranscript'),
+		getSessionSyncState: invoke<[request: OmpSessionSyncRequest], OmpSessionSyncState>(
+			'getSessionSyncState'
+		),
+		refreshExternalSession: invoke<
+			[request: OmpRefreshExternalSessionRequest],
+			OmpRefreshExternalSessionResult
+		>('refreshExternalSession'),
+		getSessionTree: invoke<
+			[request: { sessionId: string; tabId?: string; sessionFilePath?: string }],
+			OmpSessionTreeResult
+		>('getSessionTree'),
+		cancelJob: invoke<[sessionId: string, jobId: string], boolean>('cancelJob'),
+		cancelSubagent: invoke<[sessionId: string, subagentId: string], boolean>('cancelSubagent'),
+		sendRpc: invoke<
+			[
+				request: {
+					sessionId: string;
+					tabId?: string;
+					method: string;
+					params?: Record<string, unknown>;
+				},
+			],
+			unknown
+		>('sendRpc'),
+		closeWarmSession: invoke<[tabId?: string, agentId?: string], boolean>('closeWarmSession'),
+		checkDeletePath: invoke<
+			[request: { targetPath: string; sessionId?: string; isWorktreeChild?: boolean }],
+			DirectoryDeleteGuardVerdict
+		>('checkDeletePath'),
+		onEvent: (callback: (event: OmpWorkbenchRuntimeEvent) => void): (() => void) =>
+			subscribeIpc('omp-workbench:event', callback),
 	};
 }
 

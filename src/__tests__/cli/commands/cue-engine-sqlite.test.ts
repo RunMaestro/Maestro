@@ -6,7 +6,8 @@
  * building an engine.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, afterEach, type MockInstance } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -37,19 +38,12 @@ import { cueEngineStart } from '../../../cli/commands/cue-engine';
 
 let tmp: string;
 let savedUserData: string | undefined;
-let logSpy: MockInstance;
-let errorSpy: MockInstance;
 let stderrSpy: MockInstance;
 
-beforeEach(() => {
+const spies = useCliProcessSpies({ exitBehavior: '__exit__' }, () => {
 	tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cli-cue-sqlite-')));
 	savedUserData = process.env.MAESTRO_USER_DATA;
-	logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-	errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 	stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-	vi.spyOn(process, 'exit').mockImplementation(() => {
-		throw new Error('__exit__');
-	});
 });
 
 afterEach(() => {
@@ -63,15 +57,15 @@ describe('cue engine start with an unloadable better-sqlite3', () => {
 	it("prints the loader's message and exits 1", async () => {
 		await expect(cueEngineStart({ dataDir: tmp })).rejects.toThrow('__exit__');
 		expect(process.exit).toHaveBeenCalledWith(1);
-		expect(errorSpy).toHaveBeenCalledWith(`[Cue] ${UNAVAILABLE_MESSAGE}`);
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(`[Cue] ${UNAVAILABLE_MESSAGE}`);
 		expect(createStandaloneCueEngine).not.toHaveBeenCalled();
 		expect(fs.existsSync(path.join(tmp, 'cue.db'))).toBe(false);
 	});
 
 	it('reports sqlite_unavailable as the only stdout output under --json', async () => {
 		await expect(cueEngineStart({ dataDir: tmp, json: true })).rejects.toThrow('__exit__');
-		expect(logSpy).toHaveBeenCalledTimes(1);
-		expect(JSON.parse(String(logSpy.mock.calls[0][0]))).toEqual({
+		expect(spies.consoleSpy).toHaveBeenCalledTimes(1);
+		expect(spies.getJsonOutput()).toEqual({
 			error: 'sqlite_unavailable',
 			message: UNAVAILABLE_MESSAGE,
 		});
@@ -86,6 +80,6 @@ describe('cue engine start with an unloadable better-sqlite3', () => {
 		});
 		expect(lines.at(-1)).toMatchObject({ level: 'error' });
 		expect(lines.at(-1).message).toBe(UNAVAILABLE_MESSAGE);
-		expect(logSpy).not.toHaveBeenCalled();
+		expect(spies.consoleSpy).not.toHaveBeenCalled();
 	});
 });

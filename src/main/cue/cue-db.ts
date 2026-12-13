@@ -2604,12 +2604,6 @@ export function countTelemetryEvents(): number {
 	return row?.c ?? 0;
 }
 
-/** Truncate the outbox. Used by tests and the kill-switch reset path. */
-export function clearTelemetryOutbox(): void {
-	if (!db) return;
-	db.prepare(`DELETE FROM cue_telemetry_outbox`).run();
-}
-
 // ─── SusFactor blocks ────────────────────────────────────────────────────────
 
 export interface CueSusFactorBlock {

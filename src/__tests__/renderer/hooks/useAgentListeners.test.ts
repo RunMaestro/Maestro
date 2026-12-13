@@ -21,6 +21,7 @@ import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
 import type { Session, AITab, AgentError } from '../../../renderer/types';
 import { createMockAITab } from '../../helpers/mockTab';
 import { createMockSessionWithTab } from '../../helpers/mockSession';
+import { resetStores } from '../../helpers/resetStores';
 import { getInputBroadcastOriginId } from '../../../renderer/utils/ids';
 
 // ============================================================================
@@ -173,9 +174,8 @@ function createMockDeps(overrides: Partial<UseAgentListenersDeps> = {}): UseAgen
 
 beforeEach(() => {
 	vi.clearAllMocks();
-	// Auth outages are provider-scoped and deliberately deduplicate, so a
-	// leftover outage would stop the next test's prompt from opening.
-	useAuthOutageStore.setState({ outages: {} });
+	// Reset stores (auth outages are provider-scoped and deduplicate across tests)
+	resetStores(useAuthOutageStore, useSessionStore, useModalStore);
 
 	// Reset captured handlers
 	onDataHandler = undefined;
@@ -190,21 +190,8 @@ beforeEach(() => {
 	onSshRemoteHandler = undefined;
 	onToolExecutionHandler = undefined;
 
-	// Reset stores
-	useSessionStore.setState({
-		sessions: [],
-		groups: [],
-		activeSessionId: '',
-		initialLoadComplete: false,
-		removedWorktreePaths: new Set(),
-	});
-	useModalStore.getState().closeAll();
-
 	// Wire custom listener-capturing process mock onto global window.maestro
-	(window as any).maestro = {
-		...window.maestro,
-		process: mockProcess,
-	};
+	Object.assign(window.maestro.process, mockProcess);
 });
 
 afterEach(() => {

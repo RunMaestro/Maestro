@@ -27,13 +27,6 @@ export function nonEmptyString(value: unknown): string | undefined {
 	return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-/** Return `value.trim()` when `value` is a string with non-whitespace content, else `undefined`. */
-export function trimmedNonEmptyString(value: unknown): string | undefined {
-	if (typeof value !== 'string') return undefined;
-	const trimmed = value.trim();
-	return trimmed.length > 0 ? trimmed : undefined;
-}
-
 /** True when `value` is an array whose elements are all strings. */
 export function isStringArray(value: unknown): value is string[] {
 	return Array.isArray(value) && value.every((item) => typeof item === 'string');

@@ -15,7 +15,7 @@ import {
 } from '../../../renderer/utils/hostedTabLine';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { useMovementStore } from '../../../renderer/stores/movementStore';
-import { getModalActions, useModalStore } from '../../../renderer/stores/modalStore';
+import { useModalStore } from '../../../renderer/stores/modalStore';
 import { useConcertoCreationActivityStore } from '../../../renderer/stores/concertoCreationActivityStore';
 import type { MovementPayload } from '../../../shared/movement-types';
 import type { AgentDelegationNotice } from '../../../shared/agentDelegation';
@@ -662,7 +662,7 @@ describe('useRemoteIntegration', () => {
 		useSessionStore.setState({ sessions: [], initialLoadComplete: false, sessionsReadOk: false });
 		useNotificationStore.setState({ toasts: [] });
 		useMovementStore.setState({ items: [], dismissedItems: [] });
-		getModalActions().setConcertoStageOpen(false);
+		useModalStore.getState().closeModal('concertoStage');
 		useConcertoCreationActivityStore.setState({ tracks: [] });
 		clearConcertoDesignerFramesForTests();
 		clearDesktopAiTabSelections();
@@ -5574,7 +5574,7 @@ describe('useRemoteIntegration', () => {
 			act(() => {
 				onRemoteMovementHandler?.({ op: 'begin', id: 'mockup', title: 'Mockup' });
 			});
-			getModalActions().setConcertoStageOpen(false);
+			useModalStore.getState().closeModal('concertoStage');
 
 			act(() => {
 				onRequestMovementDesignerInspectionHandler?.('mockup', 21, 'inspection-response');
@@ -5592,7 +5592,7 @@ describe('useRemoteIntegration', () => {
 			act(() => {
 				onRemoteMovementHandler?.({ op: 'begin', id: 'mockup', title: 'Mockup' });
 				useMovementStore.getState().setItemMinimized('mockup', true);
-				getModalActions().setConcertoStageOpen(true);
+				useModalStore.getState().openModal('concertoStage');
 			});
 			const items = useMovementStore.getState().items;
 
@@ -5611,7 +5611,7 @@ describe('useRemoteIntegration', () => {
 
 		it('returns unavailable when the requested inspection panel does not exist', () => {
 			renderHook(() => useRemoteIntegration(createDeps()));
-			getModalActions().setConcertoStageOpen(true);
+			useModalStore.getState().openModal('concertoStage');
 
 			act(() => {
 				onRequestMovementDesignerInspectionHandler?.('missing', 21, 'inspection-response');
@@ -5651,7 +5651,7 @@ describe('useRemoteIntegration', () => {
 			} as MessageEvent);
 
 			try {
-				getModalActions().setConcertoStageOpen(true);
+				useModalStore.getState().openModal('concertoStage');
 				renderHook(() => useRemoteIntegration(createDeps()));
 				act(() => {
 					onRemoteMovementHandler?.({
@@ -5690,7 +5690,7 @@ describe('useRemoteIntegration', () => {
 					expect.objectContaining({ id: 'mockup', ready: true, revision: 21 })
 				);
 			} finally {
-				getModalActions().setConcertoStageOpen(false);
+				useModalStore.getState().closeModal('concertoStage');
 				rafSpy.mockRestore();
 				frame.remove();
 			}
