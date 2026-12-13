@@ -216,6 +216,32 @@ const OMP_WORKBENCH_BUILTIN_COMMANDS: SlashCommand[] = [
 	},
 ];
 
+/** Canonical Workbench command for this harness. Only exact commands run locally. */
+export function resolveWorkbenchCommand(text: string, toolType: ToolType) {
+	switch (text.toLowerCase()) {
+		case '/jobs':
+		case '/bgjobs':
+			return '/bgjobs';
+		case '/import':
+		case '/import-sessions':
+			return '/import-sessions';
+		case '/refresh-session':
+		case '/sync':
+			return '/sync';
+		case '/tree':
+			return getHarnessWorkbenchCapabilities(toolType).sessionTree ? '/tree' : null;
+		case '/roles':
+		case '/stack': {
+			const caps = getHarnessWorkbenchCapabilities(toolType);
+			return caps.stackConfig || caps.liveModes || caps.liveConfigOptions ? '/stack' : null;
+		}
+		case '/compact':
+			return toolType === 'omp' || toolType === 'pi' ? '/compact' : null;
+		default:
+			return null;
+	}
+}
+
 /** Existing completion order: Maestro, custom/bundled macros, then provider entries. */
 export function assembleSlashCommandCompletions({
 	toolType,
@@ -253,19 +279,9 @@ export function assembleSlashCommandCompletions({
 	];
 
 	if (toolType && ompWorkbenchCommands) {
-		const caps = getHarnessWorkbenchCapabilities(toolType);
 		const seen = new Set(candidates.map((c) => c.command.toLowerCase()));
 		for (const builtin of OMP_WORKBENCH_BUILTIN_COMMANDS) {
-			if (builtin.command === '/tree' && !caps.sessionTree) continue;
-			if (builtin.command === '/compact' && toolType !== 'omp' && toolType !== 'pi') continue;
-			if (
-				builtin.command === '/stack' &&
-				!caps.stackConfig &&
-				!caps.liveModes &&
-				!caps.liveConfigOptions
-			) {
-				continue;
-			}
+			if (!resolveWorkbenchCommand(builtin.command, toolType)) continue;
 			if (!seen.has(builtin.command.toLowerCase())) {
 				seen.add(builtin.command.toLowerCase());
 				candidates.push(builtin);

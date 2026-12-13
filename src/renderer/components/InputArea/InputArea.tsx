@@ -60,6 +60,10 @@ import { useAiCommandStore, selectAiCommandEntry, aiCommandKey } from '../../sto
 import { acceptAiCommand, dismissAiCommand } from '../../services/aiCommand';
 import { codifyTurnSettings } from '../../utils/providerTabSessions';
 import { hasStandardApprovalChannel, getAgentDisplayName } from '../../../shared/agentMetadata';
+import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
+import { resolveWorkbenchCommand } from '../../slashCommands';
+import { hostedTargetOf } from '../../services/hostedTurns';
+import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { updateAiTab } from '../../stores/sessionStore';
 import { Sparkles, X } from 'lucide-react';
 import { removeStagedDesignPick, setStagedDesignPickNote } from '../../services/stagedDesignPicks';
@@ -514,8 +518,23 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	// images), Send returns beside it, so typing ahead never stops the agent.
 	const sendStop = studio && !isTerminalMode && activeTab?.state === 'busy';
 	const sendVisible = !sendStop || phoneHandleHasDraft;
-	// Command mode and local slash commands can run immediately during a turn.
-	const queueMessage = sendStop && commandMode === 'off' && !inputValue.trimStart().startsWith('/');
+	// Provider commands and prompt macros queue like ordinary messages. Only
+	// commands handled before dispatch should keep the immediate Send action.
+	const busyDraft = sendStop && commandMode === 'off';
+	const slash = busyDraft && inputValue.trimStart().startsWith('/') ? inputValue.trim() : '';
+	const workbench =
+		slash && encoreFeatures.ompWorkbench && !hostedTargetOf(session)
+			? resolveWorkbenchCommand(slash, session.toolType)
+			: null;
+	const warmCompact = useOmpWorkbenchStore(
+		(s) =>
+			workbench === '/compact' &&
+			!!selectOmpRuntimeForTab(s.sessions, session.id, activeTab?.id)?.warm
+	);
+	const immediate =
+		(slash && parseMaestroBuiltinCommand(slash, session.toolType)) ||
+		(workbench === '/compact' ? warmCompact : workbench);
+	const queueMessage = busyDraft && !immediate;
 	const sendTitle = isShellInput
 		? 'Run command (Enter)'
 		: isAiCommandDraft
