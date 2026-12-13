@@ -43,7 +43,7 @@ import {
 	REMOTE_WORKTREE_POLL_MS,
 } from '../../../renderer/hooks/worktree/useWorktreeHandlers';
 import { AGENT_MODES, agentModeFields, createMockSession } from '../../helpers/mockSession';
-import { useModalStore, getModalActions } from '../../../renderer/stores/modalStore';
+import { useModalStore } from '../../../renderer/stores/modalStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { gitService } from '../../../renderer/services/git';
@@ -434,7 +434,7 @@ describe('Quick-access handlers', () => {
 describe('Close handlers', () => {
 	it('handleCloseWorktreeConfigModal closes worktreeConfig modal', () => {
 		// Open the modal first
-		getModalActions().setWorktreeConfigModalOpen(true);
+		useModalStore.getState().openModal('worktreeConfig');
 		expect(useModalStore.getState().isOpen('worktreeConfig')).toBe(true);
 
 		const { result } = renderHook(() => useWorktreeHandlers());
@@ -448,7 +448,7 @@ describe('Close handlers', () => {
 
 	it('handleCloseCreateWorktreeModal closes modal and clears session', () => {
 		// Open with session data
-		getModalActions().setCreateWorktreeSession(mockParentSession);
+		useModalStore.getState().openModal('createWorktree', { session: mockParentSession });
 		expect(useModalStore.getState().isOpen('createWorktree')).toBe(true);
 
 		const { result } = renderHook(() => useWorktreeHandlers());
@@ -463,7 +463,7 @@ describe('Close handlers', () => {
 
 	it('handleCloseDeleteWorktreeModal closes modal and clears session', () => {
 		// Open with session data
-		getModalActions().setDeleteWorktreeSession(mockParentSession);
+		useModalStore.getState().openModal('deleteWorktree', { session: mockParentSession });
 		expect(useModalStore.getState().isOpen('deleteWorktree')).toBe(true);
 
 		const { result } = renderHook(() => useWorktreeHandlers());
@@ -987,7 +987,7 @@ describe('handleCreateWorktree', () => {
 	it('reads session from modalStore data, creates worktree', async () => {
 		// Set up the createWorktree session in modal store
 		useSessionStore.setState({ sessions: [mockParentSession] });
-		getModalActions().setCreateWorktreeSession(mockParentSession);
+		useModalStore.getState().openModal('createWorktree', { session: mockParentSession });
 
 		const { result } = renderHook(() => useWorktreeHandlers());
 
@@ -1009,7 +1009,7 @@ describe('handleCreateWorktree', () => {
 
 	it('auto-focuses the new worktree session after creation', async () => {
 		useSessionStore.setState({ sessions: [mockParentSession] });
-		getModalActions().setCreateWorktreeSession(mockParentSession);
+		useModalStore.getState().openModal('createWorktree', { session: mockParentSession });
 
 		const { result } = renderHook(() => useWorktreeHandlers());
 
@@ -1026,7 +1026,7 @@ describe('handleCreateWorktree', () => {
 	it('uses default basePath (parent cwd + /worktrees) when no worktreeConfig', async () => {
 		const sessionNoConfig = makeParent({ worktreeConfig: undefined, cwd: '/projects/myapp' });
 		useSessionStore.setState({ sessions: [sessionNoConfig] });
-		getModalActions().setCreateWorktreeSession(sessionNoConfig);
+		useModalStore.getState().openModal('createWorktree', { session: sessionNoConfig });
 
 		const { result } = renderHook(() => useWorktreeHandlers());
 
@@ -1052,7 +1052,7 @@ describe('handleCreateWorktree', () => {
 		// decides whether to honor it (depending on whether the named branch
 		// already exists). Don't drop it on the floor in the renderer.
 		useSessionStore.setState({ sessions: [mockParentSession] });
-		getModalActions().setCreateWorktreeSession(mockParentSession);
+		useModalStore.getState().openModal('createWorktree', { session: mockParentSession });
 
 		const { result } = renderHook(() => useWorktreeHandlers());
 
@@ -1073,7 +1073,7 @@ describe('handleCreateWorktree', () => {
 		// Pre-feature callers that only pass branchName should still work and
 		// the IPC handler will fall back to the main repo's current HEAD.
 		useSessionStore.setState({ sessions: [mockParentSession] });
-		getModalActions().setCreateWorktreeSession(mockParentSession);
+		useModalStore.getState().openModal('createWorktree', { session: mockParentSession });
 
 		const { result } = renderHook(() => useWorktreeHandlers());
 
@@ -1103,7 +1103,7 @@ describe('handleCreateWorktree', () => {
 			activeSessionId: 'parent-no-config',
 		} as any);
 
-		getModalActions().setCreateWorktreeSession(sessionNoConfig);
+		useModalStore.getState().openModal('createWorktree', { session: sessionNoConfig });
 
 		const { result } = renderHook(() => useWorktreeHandlers());
 
@@ -1227,7 +1227,9 @@ describe('Grok worktree creation ownership', () => {
 	);
 
 	it('does not resurrect a deleted quick-create owner from stale modal data', async () => {
-		getModalActions().setCreateWorktreeSession({ ...mockParentSession, toolType: 'grok' });
+		useModalStore
+			.getState()
+			.openModal('createWorktree', { session: { ...mockParentSession, toolType: 'grok' } });
 		const { result } = renderHook(() => useWorktreeHandlers({ isLifecycleOwner: false }));
 		await act(async () => {
 			await result.current.handleCreateWorktree('deleted-owner');
@@ -1308,7 +1310,7 @@ describe('handleConfirmDeleteWorktree', () => {
 			activeSessionId: 'parent-1',
 		} as any);
 
-		getModalActions().setDeleteWorktreeSession(childSession);
+		useModalStore.getState().openModal('deleteWorktree', { session: childSession });
 
 		const { result } = renderHook(() => useWorktreeHandlers());
 
@@ -1347,7 +1349,7 @@ describe('handleConfirmAndDeleteWorktreeOnDisk', () => {
 			activeSessionId: 'parent-1',
 		} as any);
 
-		getModalActions().setDeleteWorktreeSession(childSession);
+		useModalStore.getState().openModal('deleteWorktree', { session: childSession });
 
 		const { result } = renderHook(() => useWorktreeHandlers());
 
@@ -1369,7 +1371,7 @@ describe('handleConfirmAndDeleteWorktreeOnDisk', () => {
 			activeSessionId: 'parent-1',
 		} as any);
 
-		getModalActions().setDeleteWorktreeSession(childSession);
+		useModalStore.getState().openModal('deleteWorktree', { session: childSession });
 		mockGit.removeWorktree.mockResolvedValueOnce({ success: false, error: 'permission denied' });
 
 		const { result } = renderHook(() => useWorktreeHandlers());

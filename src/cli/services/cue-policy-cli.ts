@@ -615,18 +615,6 @@ export async function callCuePolicyBackend<T>(
 	return { data, via: 'offline' };
 }
 
-/** Check whether any inline policy waiver flags were explicitly supplied on the command line. */
-export function hasInlinePolicyFlags(options: InlineCuePolicyOptions): boolean {
-	return (
-		(options.override?.length ?? 0) > 0 ||
-		(options.acknowledgeRisk?.length ?? 0) > 0 ||
-		options.scope !== undefined ||
-		options.ttl !== undefined ||
-		options.reason !== undefined ||
-		options.confirmPhrase !== undefined
-	);
-}
-
 const READONLY_EMPTY_RECEIPT_BACKEND: CuePolicyReceiptBackend = {
 	async anchorInfo() {
 		return {

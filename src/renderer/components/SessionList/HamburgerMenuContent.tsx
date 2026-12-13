@@ -37,7 +37,7 @@ import type { Theme } from '../../types';
 import { ShortcutHint } from '../ui/ShortcutHint';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { notifyToast } from '../../stores/notificationStore';
-import { getModalActions, useModalStore } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
 import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { buildMaestroUrl } from '../../utils/buildMaestroUrl';
@@ -86,23 +86,7 @@ export function HamburgerMenuContent({
 	// needs the Encore flag: with Web Login off there is no session to end.
 	const webLoginEnabled = useSettingsStore((s) => s.encoreFeatures.webLogin === true);
 	const webLoginUser = isWebDesktop() && webLoginEnabled ? currentWebLoginUser() : null;
-	const {
-		setShortcutsHelpOpen,
-		setSettingsModalOpen,
-		setLogViewerOpen,
-		setProcessMonitorOpen,
-		setUsageDashboardOpen,
-		setSymphonyModalOpen,
-		setDirectorNotesOpen,
-		setCueModalOpen,
-		openCueModalWithTab,
-		setPianolaModalOpen,
-		setComputerHistoryOpen,
-		setConcertoStageOpen,
-		setUpdateCheckModalOpen,
-		setAboutModalOpen,
-		setQuickActionOpen,
-	} = getModalActions();
+	const openModal = useModalStore.getState().openModal;
 
 	const [pendingCueEscalations, setPendingCueEscalations] = useState(0);
 	useEffect(() => {
@@ -207,7 +191,7 @@ export function HamburgerMenuContent({
 			)}
 			<button
 				onClick={() => {
-					setQuickActionOpen(true);
+					openModal('quickAction', { initialMode: 'main' });
 					setMenuOpen(false);
 				}}
 				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -283,7 +267,7 @@ export function HamburgerMenuContent({
 			{!phone && (
 				<button
 					onClick={() => {
-						setShortcutsHelpOpen(true);
+						openModal('shortcutsHelp');
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -330,7 +314,7 @@ export function HamburgerMenuContent({
 			)}
 			<button
 				onClick={() => {
-					setSettingsModalOpen(true);
+					openModal('settings');
 					setMenuOpen(false);
 				}}
 				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -348,7 +332,7 @@ export function HamburgerMenuContent({
 			</button>
 			<button
 				onClick={() => {
-					setLogViewerOpen(true);
+					openModal('logViewer');
 					setMenuOpen(false);
 				}}
 				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -366,7 +350,7 @@ export function HamburgerMenuContent({
 			</button>
 			<button
 				onClick={() => {
-					setProcessMonitorOpen(true);
+					openModal('processMonitor');
 					setMenuOpen(false);
 				}}
 				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -405,7 +389,7 @@ export function HamburgerMenuContent({
 			{canOpenComputerHistory(encoreFeatures) && (
 				<button
 					onClick={() => {
-						setComputerHistoryOpen(true);
+						openModal('computerHistory');
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -427,7 +411,7 @@ export function HamburgerMenuContent({
 			{encoreFeatures.concerto && (
 				<button
 					onClick={() => {
-						setConcertoStageOpen(true);
+						openModal('concertoStage');
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -449,7 +433,7 @@ export function HamburgerMenuContent({
 			{encoreFeatures.directorNotes && (
 				<button
 					onClick={() => {
-						setDirectorNotesOpen(true);
+						openModal('directorNotes');
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -471,7 +455,7 @@ export function HamburgerMenuContent({
 			{encoreFeatures.maestroCue && (
 				<button
 					onClick={() => {
-						setCueModalOpen(true);
+						openModal('cueModal');
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -501,7 +485,7 @@ export function HamburgerMenuContent({
 			{encoreFeatures.maestroCue && (
 				<button
 					onClick={() => {
-						openCueModalWithTab('safety');
+						openModal('cueModal', { initialTab: 'safety' });
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -523,7 +507,7 @@ export function HamburgerMenuContent({
 			{encoreFeatures.symphony && (
 				<button
 					onClick={() => {
-						setSymphonyModalOpen(true);
+						openModal('symphony');
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -543,7 +527,7 @@ export function HamburgerMenuContent({
 			{encoreFeatures.pianola && (
 				<button
 					onClick={() => {
-						setPianolaModalOpen(true);
+						openModal('pianolaModal');
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -729,7 +713,7 @@ export function HamburgerMenuContent({
 			{encoreFeatures.usageStats && (
 				<button
 					onClick={() => {
-						setUsageDashboardOpen(true);
+						openModal('usageDashboard');
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -789,7 +773,7 @@ export function HamburgerMenuContent({
 			{!isWebDesktop() && (
 				<button
 					onClick={() => {
-						setUpdateCheckModalOpen(true);
+						openModal('updateCheck');
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -807,7 +791,7 @@ export function HamburgerMenuContent({
 			)}
 			<button
 				onClick={() => {
-					setAboutModalOpen(true);
+					openModal('about');
 					setMenuOpen(false);
 				}}
 				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"

@@ -3,7 +3,8 @@
  * @description Tests for `maestro-cli browser-pick` (Design Mode by selector).
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies, mockMaestroClientReply } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
@@ -26,40 +27,15 @@ import { browserPick } from '../../../cli/commands/open-browser';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { readActiveAgentId } from '../../../cli/services/storage';
 
-type SentMessage = Record<string, unknown>;
-
 /** Stub the desktop: record what the CLI sent and answer with `reply`. */
-function stubDesktop(reply: Record<string, unknown>) {
-	const sent: Array<{ message: SentMessage; responseType: string; timeoutMs?: number }> = [];
-	vi.mocked(withMaestroClient).mockImplementation(async (fn) => {
-		const client = {
-			sendCommand: vi.fn(async (message: SentMessage, responseType: string, timeoutMs?: number) => {
-				sent.push({ message, responseType, timeoutMs });
-				return { type: responseType, ...reply };
-			}),
-		};
-		return fn(client as never);
-	});
-	return sent;
-}
+const stubDesktop = (reply: Record<string, unknown>) =>
+	mockMaestroClientReply(withMaestroClient, (_msg, responseType) => ({
+		type: responseType,
+		...reply,
+	})).calls;
 
 describe('browser-pick command', () => {
-	let logSpy: MockInstance;
-	let errorSpy: MockInstance;
-	let exitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
-	});
-
-	afterEach(() => {
-		logSpy.mockRestore();
-		errorSpy.mockRestore();
-		exitSpy.mockRestore();
-	});
+	const spies = useCliProcessSpies({ exitBehavior: 'noop' });
 
 	it('sends pick_browser_element with the selector, note, and placement', async () => {
 		const sent = stubDesktop({
@@ -91,14 +67,14 @@ describe('browser-pick command', () => {
 			background: true,
 		});
 		// The summary, the chip id, then the block the chip adds at send, in that order.
-		expect(logSpy.mock.calls.map((call) => call[0])).toEqual([
+		expect(spies.consoleSpy.mock.calls.map((call) => call[0])).toEqual([
 			'Added .hero h1 from browser:2 to the composer of tab ai-1 (background)',
 			'  Chip: pick-9',
 			'  Coworking id: browser:2',
 			'  Screenshot: attached',
 			'\nElement ...',
 		]);
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('defaults to the active agent and to focusing, like a click', async () => {
@@ -112,7 +88,7 @@ describe('browser-pick command', () => {
 		// A chip is the default: nothing on the wire asks for a queued message.
 		expect(sent[0].message).not.toHaveProperty('queue');
 		// No chip id and no block in the reply: no line for either.
-		expect(logSpy.mock.calls.map((call) => call[0])).toEqual([
+		expect(spies.consoleSpy.mock.calls.map((call) => call[0])).toEqual([
 			'Added button from tab-uuid to the composer of tab ai-1',
 			'  Screenshot: none',
 		]);
@@ -130,8 +106,8 @@ describe('browser-pick command', () => {
 
 		await browserPick('tab-uuid', { selector: 'button', json: true });
 
-		expect(logSpy).toHaveBeenCalledTimes(1);
-		const out = JSON.parse(String(logSpy.mock.calls[0][0]));
+		expect(spies.consoleSpy).toHaveBeenCalledTimes(1);
+		const out = spies.getJsonOutput();
 		expect(out).toMatchObject({
 			success: true,
 			sessionId: 'active-session',
@@ -150,7 +126,7 @@ describe('browser-pick command', () => {
 
 		await browserPick('tab-uuid', { selector: 'button', json: true });
 
-		expect(JSON.parse(String(logSpy.mock.calls[0][0]))).toMatchObject({
+		expect(spies.getJsonOutput()).toMatchObject({
 			pickId: null,
 			queueItemId: null,
 			text: '',
@@ -188,14 +164,14 @@ describe('browser-pick command', () => {
 				queue: true,
 			});
 			// The summary, the queue item id, then the same block a chip would carry.
-			expect(logSpy.mock.calls.map((call) => call[0])).toEqual([
+			expect(spies.consoleSpy.mock.calls.map((call) => call[0])).toEqual([
 				'Queued .hero h1 from browser:2 for tab ai-1 as its own message',
 				'  Queue item: queue-9',
 				'  Coworking id: browser:2',
 				'  Screenshot: attached',
 				'\nElement ...',
 			]);
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('says nothing about background: a queued pick never moves the view', async () => {
@@ -211,7 +187,7 @@ describe('browser-pick command', () => {
 			// The flag still travels (the desktop echoes it), but the summary does not
 			// promise a "(background)" the queue path has no use for.
 			expect(sent[0].message).toMatchObject({ background: true, queue: true });
-			expect(logSpy.mock.calls[0][0]).toBe(
+			expect(spies.consoleSpy.mock.calls[0][0]).toBe(
 				'Queued button from tab-uuid for tab ai-1 as its own message'
 			);
 		});
@@ -221,7 +197,7 @@ describe('browser-pick command', () => {
 
 			await browserPick('tab-uuid', { selector: 'button', queue: true });
 
-			expect(logSpy.mock.calls.map((call) => call[0])).toEqual([
+			expect(spies.consoleSpy.mock.calls.map((call) => call[0])).toEqual([
 				'Queued button from tab-uuid for tab ai-1 as its own message',
 				'  Screenshot: none',
 			]);
@@ -239,8 +215,8 @@ describe('browser-pick command', () => {
 
 			await browserPick('tab-uuid', { selector: 'button', queue: true, json: true });
 
-			expect(logSpy).toHaveBeenCalledTimes(1);
-			expect(JSON.parse(String(logSpy.mock.calls[0][0]))).toMatchObject({
+			expect(spies.consoleSpy).toHaveBeenCalledTimes(1);
+			expect(spies.getJsonOutput()).toMatchObject({
 				success: true,
 				sessionId: 'active-session',
 				aiTabId: 'ai-1',
@@ -259,11 +235,11 @@ describe('browser-pick command', () => {
 
 			await browserPick('tab-uuid', { selector: 'button', queue: true, json: true });
 
-			expect(JSON.parse(String(logSpy.mock.calls[0][0]))).toEqual({
+			expect(spies.getJsonOutput()).toEqual({
 				success: false,
 				error: 'This agent has no AI tab to queue the element into.',
 			});
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 
@@ -274,11 +250,11 @@ describe('browser-pick command', () => {
 		await browserPick('tab-uuid', {});
 
 		expect(withMaestroClient).not.toHaveBeenCalled();
-		expect(errorSpy.mock.calls.map((call) => call[0])).toEqual([
+		expect(spies.consoleErrorSpy.mock.calls.map((call) => call[0])).toEqual([
 			'Error: --selector or --rect is required',
 			'Error: --selector or --rect is required',
 		]);
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	describe('--rect', () => {
@@ -312,14 +288,14 @@ describe('browser-pick command', () => {
 				note: 'tighten this',
 				background: true,
 			});
-			expect(logSpy.mock.calls.map((call) => call[0])).toEqual([
+			expect(spies.consoleSpy.mock.calls.map((call) => call[0])).toEqual([
 				'Added region 0,120.5,1280,400 from browser:2 to the composer of tab ai-1 (background)',
 				'  Chip: pick-9',
 				'  Coworking id: browser:2',
 				'  Screenshot: attached',
 				'\nDesign Mode region ...',
 			]);
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('takes a negative origin: the page clips the box to its viewport', async () => {
@@ -342,8 +318,8 @@ describe('browser-pick command', () => {
 
 			await browserPick('tab-uuid', { rect: '10,20,640,220', json: true });
 
-			expect(logSpy).toHaveBeenCalledTimes(1);
-			expect(JSON.parse(String(logSpy.mock.calls[0][0]))).toMatchObject({
+			expect(spies.consoleSpy).toHaveBeenCalledTimes(1);
+			expect(spies.getJsonOutput()).toMatchObject({
 				success: true,
 				sessionId: 'active-session',
 				tabId: 'tab-uuid',
@@ -362,7 +338,7 @@ describe('browser-pick command', () => {
 
 			await browserPick('tab-uuid', { selector: 'button', json: true });
 
-			expect(JSON.parse(String(logSpy.mock.calls[0][0]))).toMatchObject({
+			expect(spies.getJsonOutput()).toMatchObject({
 				selector: 'button',
 				rect: null,
 			});
@@ -387,7 +363,7 @@ describe('browser-pick command', () => {
 				background: false,
 				queue: true,
 			});
-			expect(logSpy.mock.calls.map((call) => call[0])).toEqual([
+			expect(spies.consoleSpy.mock.calls.map((call) => call[0])).toEqual([
 				'Queued region 0,0,800,600 from browser:2 for tab ai-1 as its own message',
 				'  Queue item: queue-9',
 				'  Screenshot: attached',
@@ -406,14 +382,14 @@ describe('browser-pick command', () => {
 				'0,0,0,100',
 				'1e3,0,9,9',
 			]) {
-				errorSpy.mockClear();
+				spies.consoleErrorSpy.mockClear();
 				await browserPick('tab-uuid', { rect });
-				expect(errorSpy, rect).toHaveBeenCalledWith(
+				expect(spies.consoleErrorSpy, rect).toHaveBeenCalledWith(
 					`Error: --rect must be x,y,width,height in CSS px, with width and height at least 1 (got "${rect}")`
 				);
 			}
 			expect(withMaestroClient).not.toHaveBeenCalled();
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('refuses --selector and --rect together, even with one of them blank', async () => {
@@ -423,11 +399,11 @@ describe('browser-pick command', () => {
 			await browserPick('tab-uuid', { selector: '', rect: '0,0,10,10', json: true });
 
 			expect(withMaestroClient).not.toHaveBeenCalled();
-			expect(logSpy.mock.calls.map((call) => JSON.parse(String(call[0])))).toEqual([
+			expect(spies.consoleSpy.mock.calls.map((call) => JSON.parse(String(call[0])))).toEqual([
 				{ success: false, error: 'Pass --selector or --rect, not both' },
 				{ success: false, error: 'Pass --selector or --rect, not both' },
 			]);
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('reports the desktop error for a region off the page and exits 1', async () => {
@@ -437,8 +413,8 @@ describe('browser-pick command', () => {
 
 			await browserPick('tab-uuid', { rect: '5000,5000,100,100' });
 
-			expect(errorSpy).toHaveBeenCalledWith(`Error: ${miss}`);
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(`Error: ${miss}`);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 
@@ -447,11 +423,11 @@ describe('browser-pick command', () => {
 
 		await browserPick('tab-uuid', { selector: '.nope', json: true });
 
-		expect(JSON.parse(String(logSpy.mock.calls[0][0]))).toEqual({
+		expect(spies.getJsonOutput()).toEqual({
 			success: false,
 			error: 'No element matches selector: .nope',
 		});
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	describe('--ai-tab', () => {
@@ -461,7 +437,7 @@ describe('browser-pick command', () => {
 			await browserPick('browser:2', { selector: 'h1', aiTab: ' ai-full ' });
 
 			expect(sent[0].message.aiTabId).toBe('ai-full-id');
-			expect(logSpy.mock.calls[0][0]).toBe(
+			expect(spies.consoleSpy.mock.calls[0][0]).toBe(
 				'Added h1 from browser:2 to the composer of tab ai-full-id'
 			);
 		});
@@ -472,7 +448,7 @@ describe('browser-pick command', () => {
 			await browserPick('browser:2', { selector: 'h1', aiTab: 'new', queue: true, json: true });
 
 			expect(sent[0].message).toMatchObject({ aiTabId: 'new', queue: true });
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('refuses an ambiguous prefix without calling the desktop', async () => {
@@ -481,8 +457,10 @@ describe('browser-pick command', () => {
 			await browserPick('browser:2', { selector: 'h1', aiTab: 'ai' });
 
 			expect(sent).toHaveLength(0);
-			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Ambiguous tab identifier'));
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
+				expect.stringContaining('Ambiguous tab identifier')
+			);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('sends no AI tab when the flag is left out or blank', async () => {
@@ -505,7 +483,9 @@ describe('browser-pick command', () => {
 		const before = sent.length;
 		await browserPick('browser:2', { selector: 'h1' });
 		expect(sent.length).toBe(before);
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('No active agent recorded'));
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
+			expect.stringContaining('No active agent recorded')
+		);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 });

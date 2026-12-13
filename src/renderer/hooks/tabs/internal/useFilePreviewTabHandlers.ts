@@ -1,5 +1,6 @@
 import { useCallback, useRef } from 'react';
 import {
+	mapSessionTab,
 	selectActiveSession,
 	updateFileTab,
 	updateSessionWith,
@@ -126,23 +127,17 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 				const existingTab = s.filePreviewTabs.find((tab) => tab.path === file.path);
 				if (existingTab) {
 					if (activate && s.activeFileTabId !== existingTab.id) openedTabId = existingTab.id;
-					const updatedTabs = s.filePreviewTabs.map((tab) =>
-						tab.id === existingTab.id
-							? {
-									...tab,
-									content: file.content,
-									lastModified: file.lastModified ?? tab.lastModified,
-									isLoading: file.isLoading ?? false,
-									loadRequestId: file.isLoading ? file.loadRequestId : undefined,
-									pendingScrollToLine:
-										file.pendingScrollToLine !== undefined
-											? file.pendingScrollToLine
-											: tab.pendingScrollToLine,
-									// Re-opening the file already in this tab: leave playback
-									// alone rather than restarting something mid-listen.
-								}
-							: tab
-					);
+					const updatedTabs = mapSessionTab(s.filePreviewTabs, existingTab.id, (tab) => ({
+						...tab,
+						content: file.content,
+						lastModified: file.lastModified ?? tab.lastModified,
+						isLoading: file.isLoading ?? false,
+						loadRequestId: file.isLoading ? file.loadRequestId : undefined,
+						pendingScrollToLine:
+							file.pendingScrollToLine !== undefined
+								? file.pendingScrollToLine
+								: tab.pendingScrollToLine,
+					}));
 					// The file may already be open but tiled INSIDE a group (it lives only as
 					// a leaf in tabGroups[].layout, with no standalone chip). In that case,
 					// re-opening it must activate its group and focus that pane - not clear
@@ -193,9 +188,7 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 						(historyNavRequestRef.current.get(currentTabId) ?? 0) + 1
 					);
 
-					const updatedTabs = s.filePreviewTabs.map((tab) => {
-						if (tab.id !== currentTabId) return tab;
-
+					const updatedTabs = mapSessionTab(s.filePreviewTabs, currentTabId, (tab) => {
 						const finalHistory = buildReplacementNavigationHistory(
 							tab,
 							currentTab,

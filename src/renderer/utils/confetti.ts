@@ -177,11 +177,3 @@ export function triggerCelebration(disabled = false): void {
 		});
 	}, 300);
 }
-
-/**
- * Clears any active confetti animation immediately.
- * Useful for cleanup when navigating away or closing modals.
- */
-export function clearConfetti(): void {
-	confetti.reset();
-}

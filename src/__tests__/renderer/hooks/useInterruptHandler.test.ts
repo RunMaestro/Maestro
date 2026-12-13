@@ -18,6 +18,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { resetStore } from '../../helpers/resetStores';
 import { renderHook, act, cleanup } from '@testing-library/react';
 
 // ============================================================================
@@ -108,11 +109,7 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	window.confirm = originalConfirm;
 
-	useSessionStore.setState({
-		sessions: [],
-		groups: [],
-		activeSessionId: '',
-	});
+	resetStore(useSessionStore);
 });
 
 afterEach(() => {

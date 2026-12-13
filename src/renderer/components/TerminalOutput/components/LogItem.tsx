@@ -167,6 +167,40 @@ function LogCardRow({
 	);
 }
 
+function LogHoverActionButton({
+	onClick,
+	color,
+	title,
+	ariaLabel,
+	alwaysVisible = false,
+	ariaPressed,
+	testId,
+	children,
+}: {
+	onClick: () => void;
+	color: string;
+	title: string;
+	ariaLabel?: string;
+	alwaysVisible?: boolean;
+	ariaPressed?: boolean;
+	testId?: string;
+	children: React.ReactNode;
+}) {
+	return (
+		<button
+			onClick={onClick}
+			className={`p-1.5 rounded hover:!opacity-100 focus:!opacity-100 ${alwaysVisible ? 'opacity-100' : 'opacity-0 group-hover:opacity-50 group-focus-within:opacity-50'}`}
+			style={{ color }}
+			title={title}
+			aria-label={ariaLabel ?? title}
+			aria-pressed={ariaPressed}
+			data-testid={testId}
+		>
+			{children}
+		</button>
+	);
+}
+
 export const LogItem = memo(
 	({
 		log,
@@ -1275,70 +1309,61 @@ export const LogItem = memo(
 						{/* Markdown toggle button - available on both user and assistant
 						    messages in AI mode for consistent UX (#622). */}
 						{showHoverActions && isAIMode && (
-							<button
+							<LogHoverActionButton
 								onClick={onToggleMarkdownEditMode}
-								className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100"
-								style={{ color: markdownEditMode ? theme.colors.accent : theme.colors.textDim }}
+								color={markdownEditMode ? theme.colors.accent : theme.colors.textDim}
 								title={
 									markdownEditMode
 										? `Show formatted in all chats${shortcutSuffix(chatRawTextKeys)}`
 										: `Show plain text in all chats${shortcutSuffix(chatRawTextKeys)}`
 								}
-								aria-label={markdownEditMode ? 'Show formatted' : 'Show plain text'}
+								ariaLabel={markdownEditMode ? 'Show formatted' : 'Show plain text'}
 							>
 								{markdownEditMode ? <Eye className="w-4 h-4" /> : <FileText className="w-4 h-4" />}
-							</button>
+							</LogHoverActionButton>
 						)}
 						{/* Replay button for user messages in AI mode */}
 						{showHoverActions && isUserMessage && isAIMode && onReplayMessage && (
-							<button
+							<LogHoverActionButton
 								onClick={() => onReplayMessage(log.text, log.images)}
-								className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100"
-								style={{ color: theme.colors.textDim }}
+								color={theme.colors.textDim}
 								title="Replay message"
-								aria-label="Replay message"
 							>
 								<RotateCcw className="w-3.5 h-3.5" />
-							</button>
+							</LogHoverActionButton>
 						)}
 						{/* Copy to Clipboard Button */}
 						{showHoverActions && (
-							<button
+							<LogHoverActionButton
 								onClick={() => copyToClipboard(stripBlankLineEdges(log.text))}
-								className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100"
-								style={{ color: theme.colors.textDim }}
+								color={theme.colors.textDim}
 								title="Copy to clipboard"
-								aria-label="Copy to clipboard"
 							>
 								<Copy className="w-3.5 h-3.5" />
-							</button>
+							</LogHoverActionButton>
 						)}
 						{/* Save to File Button - only for AI responses */}
 						{showHoverActions && log.source !== 'user' && isAIMode && onSaveToFile && (
-							<button
+							<LogHoverActionButton
 								onClick={() => onSaveToFile(log.text)}
-								className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100"
-								style={{ color: theme.colors.textDim }}
+								color={theme.colors.textDim}
 								title="Save to file"
-								aria-label="Save to file"
 							>
 								<Save className="w-3.5 h-3.5" />
-							</button>
+							</LogHoverActionButton>
 						)}
 						{/* Fork conversation - user messages and AI responses (source='stdout' in AI mode, or 'ai' if ever set) */}
 						{showHoverActions &&
 							(log.source === 'user' || log.source === 'ai' || log.source === 'stdout') &&
 							isAIMode &&
 							onForkConversation && (
-								<button
+								<LogHoverActionButton
 									onClick={() => onForkConversation(log.id)}
-									className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100"
-									style={{ color: theme.colors.textDim }}
+									color={theme.colors.textDim}
 									title="Fork conversation from here"
-									aria-label="Fork conversation from here"
 								>
 									<GitFork className="w-3.5 h-3.5" />
-								</button>
+								</LogHoverActionButton>
 							)}
 						{/* Pin / unpin - user messages and agent replies. Stays visible while
 						    pinned, the way a published Gist's button does. */}
@@ -1346,21 +1371,16 @@ export const LogItem = memo(
 							(log.source === 'user' || log.source === 'stdout') &&
 							isAIMode &&
 							onTogglePin && (
-								<button
+								<LogHoverActionButton
 									onClick={() => onTogglePin(log)}
-									className={`p-1.5 rounded hover:!opacity-100 focus:!opacity-100 ${
-										isPinned
-											? 'opacity-100'
-											: 'opacity-0 group-hover:opacity-50 group-focus-within:opacity-50'
-									}`}
-									style={{ color: isPinned ? theme.colors.accent : theme.colors.textDim }}
+									color={isPinned ? theme.colors.accent : theme.colors.textDim}
+									alwaysVisible={isPinned}
 									title={isPinned ? 'Unpin message' : 'Pin message'}
-									aria-label={isPinned ? 'Unpin message' : 'Pin message'}
-									aria-pressed={isPinned}
-									data-testid="log-pin-toggle"
+									ariaPressed={isPinned}
+									testId="log-pin-toggle"
 								>
 									<Pin className="w-3.5 h-3.5" fill={isPinned ? 'currentColor' : 'none'} />
-								</button>
+								</LogHoverActionButton>
 							)}
 						{/* Publish to GitHub Gist - only for AI responses when gh CLI available */}
 						{(showHoverActions || publishedGistUrl) &&
@@ -1368,27 +1388,21 @@ export const LogItem = memo(
 							isAIMode &&
 							ghCliAvailable &&
 							onPublishGist && (
-								<button
+								<LogHoverActionButton
 									onClick={() => onPublishGist(log.text, log.id)}
-									className={`p-1.5 rounded hover:!opacity-100 focus:!opacity-100 ${
-										publishedGistUrl
-											? 'opacity-100'
-											: 'opacity-0 group-hover:opacity-50 group-focus-within:opacity-50'
-									}`}
-									style={{
-										color: publishedGistUrl ? theme.colors.accent : theme.colors.textDim,
-									}}
+									color={publishedGistUrl ? theme.colors.accent : theme.colors.textDim}
+									alwaysVisible={Boolean(publishedGistUrl)}
 									title={
 										publishedGistUrl
 											? `Published as Gist: ${publishedGistUrl}`
 											: 'Publish as GitHub Gist'
 									}
-									aria-label={
+									ariaLabel={
 										publishedGistUrl ? 'View published GitHub Gist' : 'Publish as GitHub Gist'
 									}
 								>
 									<Share2 className="w-3.5 h-3.5" />
-								</button>
+								</LogHoverActionButton>
 							)}
 						{/* Delete button for user messages (both AI and terminal modes) */}
 						{showHoverActions &&
@@ -1436,17 +1450,13 @@ export const LogItem = memo(
 									</button>
 								</div>
 							) : (
-								<button
+								<LogHoverActionButton
 									onClick={() => onSetDeleteConfirmLogId(log.id)}
-									className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100 transition-opacity"
-									style={{ color: theme.colors.textDim }}
+									color={theme.colors.textDim}
 									title={isAIMode ? 'Delete message and response' : 'Delete command and output'}
-									aria-label={
-										isAIMode ? 'Delete message and response' : 'Delete command and output'
-									}
 								>
 									<Trash2 className="w-3.5 h-3.5" />
-								</button>
+								</LogHoverActionButton>
 							))}
 						{/* Read-only mode indicator for messages sent in read-only/plan mode */}
 						{isUserMessage && isAIMode && log.readOnly && (

@@ -5,7 +5,8 @@
  * sign/validate round-trip uses the same hashing the host verifier does.
  */
 
-import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -23,9 +24,6 @@ import * as maestroClient from '../../../cli/services/maestro-client';
 import { validatePluginManifest } from '../../../shared/plugins/plugin-manifest';
 import { verifyPluginSignature } from '../../../main/plugins/plugin-signature';
 
-let consoleSpy: MockInstance;
-let errorSpy: MockInstance;
-let exitSpy: MockInstance;
 let tmpDirs: string[] = [];
 
 /** Make a fresh temp dir tracked for teardown. */
@@ -37,7 +35,7 @@ function makeTmpDir(): string {
 
 /** Parse the most recent JSON object emitted to console.log. */
 function lastJson(): Record<string, unknown> {
-	const calls = consoleSpy.mock.calls as unknown[][];
+	const calls = spies.consoleSpy.mock.calls as unknown[][];
 	for (let i = calls.length - 1; i >= 0; i--) {
 		const arg = calls[i][0];
 		if (typeof arg !== 'string') continue;
@@ -64,11 +62,8 @@ function signatureStatus(obj: Record<string, unknown>): unknown {
 	return sig && typeof sig === 'object' ? (sig as Record<string, unknown>).status : undefined;
 }
 
-beforeEach(() => {
+const spies = useCliProcessSpies({ exitBehavior: 'noop' }, () => {
 	tmpDirs = [];
-	consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-	errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
 });
 
 afterEach(() => {
@@ -80,7 +75,7 @@ describe('plugin init', () => {
 	it('writes a tier-1 manifest that passes validatePluginManifest', () => {
 		const dir = makeTmpDir();
 		pluginInit(dir, { tier: '1', id: 'com.example.demo', name: 'Demo Plugin', json: true });
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 
 		const parsed: unknown = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf-8'));
 		const { manifest, errors } = validatePluginManifest(parsed);
@@ -132,7 +127,7 @@ describe('plugin init', () => {
 	it('scaffolds a valid tier-0 (data-only) manifest with no entry', () => {
 		const dir = makeTmpDir();
 		pluginInit(dir, { tier: '0', id: 'data.only', json: true });
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 
 		const parsed: unknown = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf-8'));
 		const { manifest, errors } = validatePluginManifest(parsed);
@@ -146,7 +141,7 @@ describe('plugin init', () => {
 		const dir = makeTmpDir();
 		fs.writeFileSync(path.join(dir, 'existing.txt'), 'hi', 'utf-8');
 		pluginInit(dir, { tier: '1', id: 'busy.dir', json: true });
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		expect(lastJson().success).toBe(false);
 	});
 });
@@ -157,28 +152,28 @@ describe('plugin sign + validate', () => {
 		const keyOut = path.join(makeTmpDir(), 'signing-key.pem');
 
 		pluginInit(dir, { tier: '1', id: 'sign.me', name: 'Sign Me', json: true });
-		consoleSpy.mockClear();
+		spies.consoleSpy.mockClear();
 
 		pluginSign(dir, { genKey: true, keyOut, json: true });
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 		const signOut = lastJson();
 		const publicKey = asString(signOut, 'publicKey');
 		expect(fs.existsSync(path.join(dir, 'signature.json'))).toBe(true);
 		expect(fs.existsSync(keyOut)).toBe(true);
 
 		// Trusted: the signer public key is supplied as the trusted set.
-		consoleSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		pluginValidate(dir, { json: true, trustedKey: publicKey });
 		const trusted = lastJson();
 		expect(trusted.valid).toBe(true);
 		expect(signatureStatus(trusted)).toBe('trusted');
 
 		// Untrusted: valid signature but unknown publisher (no trusted keys).
-		consoleSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		pluginValidate(dir, { json: true });
 		expect(signatureStatus(lastJson())).toBe('untrusted');
 
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('reports invalid when a signed file is tampered after signing', () => {
@@ -188,7 +183,7 @@ describe('plugin sign + validate', () => {
 		pluginSign(dir, { genKey: true, keyOut, json: true });
 
 		fs.writeFileSync(path.join(dir, 'README.md'), 'tampered contents\n', 'utf-8');
-		consoleSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		pluginValidate(dir, { json: true });
 		expect(signatureStatus(lastJson())).toBe('invalid');
 	});
@@ -203,17 +198,17 @@ describe('plugin sign + validate', () => {
 		const seed = makeTmpDir();
 		pluginInit(seed, { tier: '0', id: 'seed.only', json: true });
 		pluginSign(seed, { genKey: true, keyOut, json: true });
-		consoleSpy.mockClear();
+		spies.consoleSpy.mockClear();
 
 		pluginInit(dir, { tier: '1', id: 'pem.me', json: true });
 		pluginSign(dir, { key: keyOut, json: true });
 		const signOut = lastJson();
 		const publicKey = asString(signOut, 'publicKey');
 
-		consoleSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		pluginValidate(dir, { json: true, trustedKey: publicKey });
 		expect(signatureStatus(lastJson())).toBe('trusted');
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 });
 
@@ -226,7 +221,7 @@ describe('plugin validate errors', () => {
 			'utf-8'
 		);
 		pluginValidate(dir, { json: true });
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		const out = lastJson();
 		expect(out.success).toBe(false);
 		expect(out.valid).toBe(false);
@@ -237,7 +232,7 @@ describe('plugin validate errors', () => {
 	it('fails when no plugin.json is present', () => {
 		const dir = makeTmpDir();
 		pluginValidate(dir, { json: true });
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		expect(lastJson().success).toBe(false);
 	});
 });
@@ -249,10 +244,10 @@ describe('plugin pack', () => {
 		// A stray private key in the dir must never be packed.
 		fs.writeFileSync(path.join(dir, 'secret.pem'), 'PRIVATE KEY\n', 'utf-8');
 		const outPath = path.join(makeTmpDir(), 'pack.tgz');
-		consoleSpy.mockClear();
+		spies.consoleSpy.mockClear();
 
 		await pluginPack(dir, { out: outPath, json: true });
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 		expect(fs.existsSync(outPath)).toBe(true);
 		expect(fs.statSync(outPath).size).toBeGreaterThan(0);
 
@@ -265,7 +260,7 @@ describe('plugin pack', () => {
 	it('defaults the archive name to <id>-<version>.tgz', async () => {
 		const dir = makeTmpDir();
 		pluginInit(dir, { tier: '0', id: 'named.pack', json: true });
-		consoleSpy.mockClear();
+		spies.consoleSpy.mockClear();
 
 		// Default name resolves relative to cwd; run from the temp dir so the
 		// archive lands there and gets cleaned up with it.
@@ -340,9 +335,9 @@ describe('plugin sign + pack + host verify agree on one file set', () => {
 		fs.writeFileSync(path.join(dir, 'node_modules', 'x.js'), 'module.exports = 1;\n', 'utf-8');
 		const keyOut = path.join(dir, 'signing-key.pem');
 
-		consoleSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		pluginSign(dir, { genKey: true, keyOut, json: true });
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 		const publicKey = asString(lastJson(), 'publicKey');
 		expect(fs.existsSync(keyOut)).toBe(true);
 
@@ -356,9 +351,9 @@ describe('plugin sign + pack + host verify agree on one file set', () => {
 
 		// PACK the dir and extract the REAL archive into a fresh install dir.
 		const outPath = path.join(makeTmpDir(), 'roundtrip.tgz');
-		consoleSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		await pluginPack(dir, { out: outPath, json: true });
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 
 		const installDir = makeTmpDir();
 		extractTgz(outPath, installDir);
@@ -410,6 +405,6 @@ describe('installed plugin operations', () => {
 		});
 		await pluginRuntime('update', './plugin-package', { json: true });
 		expect(lastJson()).toEqual({ success: false, error: 'PluginNotAuthorized' });
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 });

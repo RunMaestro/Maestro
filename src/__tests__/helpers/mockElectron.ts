@@ -8,6 +8,7 @@
  * `ipcMain.on` registrations into Maps and invoke them cleanly in tests.
  */
 
+import { EventEmitter } from 'events';
 import * as os from 'os';
 import { vi, type Mock } from 'vitest';
 
@@ -384,4 +385,66 @@ export function createMockElectron(overrides: MockElectronOverrides = {}) {
 		}
 	}
 	return result;
+}
+
+/**
+ * Create an EventEmitter-backed MockBrowserWindow class for window-controller tests
+ * (e.g. Quick Chat, Floating Widgets) that track bounds, visibility, and lifecycle events.
+ */
+export function createEventBrowserWindowClass(created?: unknown[]) {
+	return class MockEventBrowserWindow extends EventEmitter {
+		visible = false;
+		destroyed = false;
+		options: Record<string, unknown>;
+		bounds: { x: number; y: number; width: number; height: number };
+		minimumSize = [0, 0];
+		maximumSize = [0, 0];
+		webContents = Object.assign(new EventEmitter(), {
+			send: vi.fn(),
+			setWindowOpenHandler: vi.fn(),
+			getZoomFactor: vi.fn(() => 1),
+		});
+		show = vi.fn(() => {
+			this.visible = true;
+		});
+		showInactive = vi.fn(() => {
+			this.visible = true;
+		});
+		hide = vi.fn(() => {
+			this.visible = false;
+			this.emit('hide');
+		});
+		focus = vi.fn();
+		loadURL = vi.fn();
+		setAlwaysOnTop = vi.fn();
+		setVisibleOnAllWorkspaces = vi.fn();
+		setMinimumSize = vi.fn((w: number, h: number) => {
+			this.minimumSize = [w, h];
+		});
+		setMaximumSize = vi.fn((w: number, h: number) => {
+			this.maximumSize = [w, h];
+		});
+		setBounds = vi.fn((b: { x: number; y: number; width: number; height: number }) => {
+			this.bounds = { ...b };
+			this.emit('move');
+			this.emit('resize');
+		});
+		getBounds = () => ({ ...this.bounds });
+		isVisible = () => this.visible;
+		isFocused = () => this.visible;
+		isDestroyed = () => this.destroyed;
+		close = vi.fn(() => {
+			this.emit('close');
+			this.destroyed = true;
+			this.emit('closed');
+		});
+		constructor(
+			opts: Record<string, unknown> & { x: number; y: number; width: number; height: number }
+		) {
+			super();
+			this.options = opts;
+			this.bounds = { x: opts.x, y: opts.y, width: opts.width, height: opts.height };
+			created?.push(this);
+		}
+	};
 }

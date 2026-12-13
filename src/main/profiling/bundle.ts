@@ -5,9 +5,8 @@
  * memory, and zlib level 9 squeezes the (highly repetitive) trace JSON by ~90%.
  */
 
-import fs from 'fs';
-import type ArchiverModule from 'archiver';
 import { logger } from '../utils/logger';
+import { writeZipArchive } from '../utils/zip-archive';
 import type { ProfileMetadata } from './types';
 
 const LOG_CONTEXT = '[Profiling]';
@@ -77,30 +76,14 @@ function readme(meta: ProfileMetadata): string {
  *
  * @returns absolute path + compressed size of the written .zip.
  */
-export function writeProfileBundle(
+export async function writeProfileBundle(
 	tracePath: string,
 	meta: ProfileMetadata,
 	outputPath: string,
 	onProgress?: (percent: number, bytesProcessed: number, totalBytes: number) => void
 ): Promise<{ path: string; sizeBytes: number }> {
-	return new Promise((resolve, reject) => {
-		const output = fs.createWriteStream(outputPath);
-		const archiverMod = require('archiver') as typeof ArchiverModule & {
-			default?: typeof ArchiverModule;
-		};
-		const archiver = archiverMod.default ?? archiverMod;
-		const archive = archiver('zip', { zlib: { level: 9 } });
-
-		output.on('close', () => {
-			logger.info(`${LOG_CONTEXT} Bundle written: ${outputPath} (${archive.pointer()} bytes)`);
-			resolve({ path: outputPath, sizeBytes: archive.pointer() });
-		});
-		archive.on('error', (err) => reject(err));
-
+	const { sizeBytes } = await writeZipArchive(outputPath, (archive) => {
 		if (onProgress) {
-			// archiver reports cumulative bytes read from the source files. The
-			// trace is the overwhelming majority, so use the known trace size as the
-			// denominator and cap at 99 - the final 1% is the flush/close.
 			const total = meta.traceSizeBytes || 0;
 			archive.on('progress', (data) => {
 				const processed = data?.fs?.processedBytes ?? 0;
@@ -108,13 +91,10 @@ export function writeProfileBundle(
 				onProgress(percent, processed, total);
 			});
 		}
-
-		archive.pipe(output);
 		archive.append(JSON.stringify(meta, null, 2), { name: 'metadata.json' });
 		archive.append(readme(meta), { name: 'README.md' });
-		// Stream the trace from disk rather than buffering it.
 		archive.file(tracePath, { name: 'trace.json' });
-
-		archive.finalize();
 	});
+	logger.info(`${LOG_CONTEXT} Bundle written: ${outputPath} (${sizeBytes} bytes)`);
+	return { path: outputPath, sizeBytes };
 }

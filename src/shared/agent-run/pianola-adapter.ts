@@ -7,25 +7,6 @@ import type { AgentRunStatus } from './types';
 
 export const PIANOLA_PLANS_FILE = PIANOLA_PLANS_FILENAME;
 
-export const PIANOLA_AGENT_RUN_STATES: readonly PianolaAgentRunState[] = [
-	'idle',
-	'busy',
-	'waiting_input',
-	'connecting',
-	'error',
-	'unknown',
-	'completed',
-];
-
-export const PIANOLA_TASK_STATUSES: readonly PianolaTaskStatus[] = [
-	'pending',
-	'running',
-	'done',
-	'failed',
-	'blocked',
-	'skipped',
-];
-
 export type { PianolaAgentRunState, PianolaTaskStatus };
 export type PianolaTaskLike = PianolaPlan['tasks'][number];
 export type PianolaPlanLike = PianolaPlan;

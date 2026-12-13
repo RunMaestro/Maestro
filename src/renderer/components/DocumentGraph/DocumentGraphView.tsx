@@ -152,6 +152,255 @@ const formatDate = (date: Date): string => {
 	});
 };
 
+function convertGraphSlice(
+	rawNodes: Array<{ id: string; data: GraphNodeData }>,
+	rawEdges: Array<{ source: string; target: string; type?: string }>,
+	previewCharLimit: number
+) {
+	return convertToMindMapData(
+		rawNodes.map((n) => ({ id: n.id, data: n.data })),
+		rawEdges.map((e) => ({ source: e.source, target: e.target, type: e.type })),
+		previewCharLimit
+	);
+}
+
+function useDismissibleOverlayLayer(active: boolean, dismiss: () => void) {
+	const { registerLayer, unregisterLayer } = useLayerStack();
+	const dismissRef = useRef(dismiss);
+	dismissRef.current = dismiss;
+	useEffect(() => {
+		if (!active) return;
+		const id = registerLayer({
+			type: 'overlay',
+			priority: MODAL_PRIORITIES.DOCUMENT_GRAPH + 1,
+			blocksLowerLayers: false,
+			capturesFocus: false,
+			focusTrap: 'none',
+			allowClickOutside: true,
+			onEscape: () => dismissRef.current(),
+		});
+		return () => unregisterLayer(id);
+	}, [active, registerLayer, unregisterLayer]);
+}
+
+function ToolbarPillButton({
+	onClick,
+	theme,
+	active = false,
+	tone = 'accent',
+	inactiveColor,
+	size = 'sm',
+	title,
+	ariaLabel,
+	ariaPressed,
+	testId,
+	children,
+}: {
+	onClick: () => void;
+	theme: Theme;
+	active?: boolean;
+	tone?: 'accent' | 'warning';
+	inactiveColor?: string;
+	size?: 'sm' | 'xs';
+	title?: string;
+	ariaLabel?: string;
+	ariaPressed?: boolean;
+	testId?: string;
+	children: React.ReactNode;
+}) {
+	const base = tone === 'warning' ? theme.colors.warning : theme.colors.accent;
+	const restBg = `${base}${active ? '25' : '10'}`;
+	const color = active ? base : (inactiveColor ?? theme.colors.textDim);
+	return (
+		<button
+			onClick={onClick}
+			className={`flex items-center gap-1.5 rounded transition-colors whitespace-nowrap ${
+				size === 'xs' ? 'px-2 py-1 text-xs' : 'px-3 py-1.5 text-sm'
+			}`}
+			style={{ backgroundColor: restBg, color }}
+			onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = `${base}30`)}
+			onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = restBg)}
+			title={title}
+			aria-label={ariaLabel}
+			aria-pressed={ariaPressed}
+			data-testid={testId}
+		>
+			{children}
+		</button>
+	);
+}
+
+function ToolbarIconButton({
+	onClick,
+	theme,
+	title,
+	disabled,
+	children,
+}: {
+	onClick: () => void;
+	theme: Theme;
+	title: string;
+	disabled?: boolean;
+	children: React.ReactNode;
+}) {
+	return (
+		<button
+			onClick={onClick}
+			className="p-1.5 rounded transition-colors"
+			style={{ color: theme.colors.textDim }}
+			onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = `${theme.colors.accent}20`)}
+			onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
+			title={title}
+			disabled={disabled}
+		>
+			{children}
+		</button>
+	);
+}
+
+function SliderPopover({
+	theme,
+	label,
+	valueText,
+	min,
+	max,
+	step,
+	value,
+	onChange,
+	ticks,
+	description,
+	minWidth,
+}: {
+	theme: Theme;
+	label: string;
+	valueText: string;
+	min: number;
+	max: number;
+	step?: number;
+	value: number;
+	onChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+	ticks: string[];
+	description: string;
+	minWidth: number;
+}) {
+	return (
+		<div
+			className="absolute top-full right-0 mt-2 p-3 rounded-lg z-[60]"
+			style={{ ...elevatedSurfaceStyle(theme), minWidth }}
+		>
+			<div className="flex items-center justify-between mb-2">
+				<span className="text-xs" style={{ color: theme.colors.textDim }}>
+					{label}
+				</span>
+				<span className="text-xs font-mono" style={{ color: theme.colors.textMain }}>
+					{valueText}
+				</span>
+			</div>
+			<input
+				type="range"
+				min={min}
+				max={max}
+				step={step}
+				value={value}
+				onChange={onChange}
+				className="w-full"
+				style={{ accentColor: theme.colors.accent }}
+			/>
+			<div className="flex justify-between text-xs mt-1" style={{ color: theme.colors.textDim }}>
+				{ticks.map((tick) => (
+					<span key={tick}>{tick}</span>
+				))}
+			</div>
+			<p className="text-xs mt-2" style={{ color: theme.colors.textDim }}>
+				{description}
+			</p>
+		</div>
+	);
+}
+
+function GraphEmptyState({
+	theme,
+	heading,
+	subtext,
+}: {
+	theme: Theme;
+	heading: string;
+	subtext: string;
+}) {
+	return (
+		<div
+			className="h-full flex flex-col items-center justify-center gap-2"
+			style={{ color: theme.colors.textDim }}
+		>
+			<Network className="w-12 h-12 opacity-30" />
+			<p className="text-lg">{heading}</p>
+			<p className="text-sm opacity-70">{subtext}</p>
+		</div>
+	);
+}
+
+function FooterStatusBadge({
+	theme,
+	title,
+	children,
+}: {
+	theme: Theme;
+	title: string;
+	children: React.ReactNode;
+}) {
+	return (
+		<span
+			className="flex items-center gap-1.5 px-2 py-1 rounded text-xs"
+			style={{
+				backgroundColor: `${theme.colors.accent}15`,
+				color: theme.colors.textDim,
+			}}
+			title={title}
+		>
+			<Spinner size={12} color={theme.colors.accent} />
+			<span>{children}</span>
+		</span>
+	);
+}
+
+function ScreenshotActionButton({
+	buttonRef,
+	onClick,
+	theme,
+	icon,
+	title,
+	description,
+}: {
+	buttonRef?: React.Ref<HTMLButtonElement>;
+	onClick: () => void;
+	theme: Theme;
+	icon: React.ReactNode;
+	title: string;
+	description: string;
+}) {
+	return (
+		<button
+			ref={buttonRef}
+			onClick={onClick}
+			className="w-full flex items-center gap-3 px-3 py-2.5 rounded text-sm text-left transition-colors"
+			style={{
+				backgroundColor: `${theme.colors.accent}10`,
+				color: theme.colors.textMain,
+			}}
+			onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = `${theme.colors.accent}25`)}
+			onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = `${theme.colors.accent}10`)}
+		>
+			{icon}
+			<span>
+				{title}
+				<span className="block text-xs" style={{ color: theme.colors.textDim }}>
+					{description}
+				</span>
+			</span>
+		</button>
+	);
+}
+
 /**
  * Props for the DocumentGraphView component
  */
@@ -487,59 +736,10 @@ export function DocumentGraphView({
 		setShowCloseConfirmation(true);
 	}, [confirmOnClose]);
 
-	/**
-	 * Register depth slider dropdown with layer stack when open
-	 */
-	useEffect(() => {
-		if (showDepthSlider) {
-			const id = registerLayer({
-				type: 'overlay',
-				priority: MODAL_PRIORITIES.DOCUMENT_GRAPH + 1,
-				blocksLowerLayers: false,
-				capturesFocus: false,
-				focusTrap: 'none',
-				allowClickOutside: true,
-				onEscape: () => setShowDepthSlider(false),
-			});
-			return () => unregisterLayer(id);
-		}
-	}, [showDepthSlider, registerLayer, unregisterLayer]);
-
-	/**
-	 * Register layout dropdown with layer stack when open
-	 */
-	useEffect(() => {
-		if (showLayoutDropdown) {
-			const id = registerLayer({
-				type: 'overlay',
-				priority: MODAL_PRIORITIES.DOCUMENT_GRAPH + 1,
-				blocksLowerLayers: false,
-				capturesFocus: false,
-				focusTrap: 'none',
-				allowClickOutside: true,
-				onEscape: () => setShowLayoutDropdown(false),
-			});
-			return () => unregisterLayer(id);
-		}
-	}, [showLayoutDropdown, registerLayer, unregisterLayer]);
-
-	/**
-	 * Register legend with layer stack when expanded
-	 */
-	useEffect(() => {
-		if (legendExpanded) {
-			const id = registerLayer({
-				type: 'overlay',
-				priority: MODAL_PRIORITIES.DOCUMENT_GRAPH + 1,
-				blocksLowerLayers: false,
-				capturesFocus: false,
-				focusTrap: 'none',
-				allowClickOutside: true,
-				onEscape: () => setLegendExpanded(false),
-			});
-			return () => unregisterLayer(id);
-		}
-	}, [legendExpanded, registerLayer, unregisterLayer]);
+	// Register open dropdowns / legend with the layer stack so Escape dismisses them first.
+	useDismissibleOverlayLayer(showDepthSlider, () => setShowDepthSlider(false));
+	useDismissibleOverlayLayer(showLayoutDropdown, () => setShowLayoutDropdown(false));
+	useDismissibleOverlayLayer(legendExpanded, () => setLegendExpanded(false));
 
 	/**
 	 * Focus container on open
@@ -591,6 +791,18 @@ export function DocumentGraphView({
 		setProgress(progressData);
 	}, []);
 
+	const appendMindMapData = useCallback(
+		(newMindMapNodes: MindMapNode[], newMindMapLinks: MindMapLink[]) => {
+			setNodes((prev) => [...prev, ...newMindMapNodes]);
+			setLinks((prev) => [...prev, ...newMindMapLinks]);
+			setDocumentOnlyNodes((prev) => [...prev, ...newMindMapNodes]);
+			setDocumentOnlyLinks((prev) => [...prev, ...newMindMapLinks]);
+			setAllNodesWithExternal((prev) => [...prev, ...newMindMapNodes]);
+			setAllLinksWithExternal((prev) => [...prev, ...newMindMapLinks]);
+		},
+		[]
+	);
+
 	/**
 	 * Handle backlink updates from background scan
 	 */
@@ -599,20 +811,12 @@ export function DocumentGraphView({
 			setBacklinkProgress({ scanned: updateData.filesScanned, total: updateData.totalFiles });
 
 			if (updateData.newNodes.length > 0 || updateData.newEdges.length > 0) {
-				// Convert new nodes/edges to MindMap format and add them
-				const { nodes: newMindMapNodes, links: newMindMapLinks } = convertToMindMapData(
-					updateData.newNodes.map((n) => ({ id: n.id, data: n.data })),
-					updateData.newEdges.map((e) => ({ source: e.source, target: e.target, type: e.type })),
+				const { nodes: newMindMapNodes, links: newMindMapLinks } = convertGraphSlice(
+					updateData.newNodes,
+					updateData.newEdges,
 					previewCharLimit
 				);
-
-				// Add new nodes/links to all our cached states
-				setNodes((prev) => [...prev, ...newMindMapNodes]);
-				setLinks((prev) => [...prev, ...newMindMapLinks]);
-				setDocumentOnlyNodes((prev) => [...prev, ...newMindMapNodes]);
-				setDocumentOnlyLinks((prev) => [...prev, ...newMindMapLinks]);
-				setAllNodesWithExternal((prev) => [...prev, ...newMindMapNodes]);
-				setAllLinksWithExternal((prev) => [...prev, ...newMindMapLinks]);
+				appendMindMapData(newMindMapNodes, newMindMapLinks);
 				setLoadedDocuments((prev) => prev + updateData.newNodes.length);
 
 				logger.info('[DocumentGraph] Added backlinks:', undefined, {
@@ -622,7 +826,7 @@ export function DocumentGraphView({
 				});
 			}
 		},
-		[previewCharLimit]
+		[previewCharLimit, appendMindMapData]
 	);
 
 	/**
@@ -643,16 +847,13 @@ export function DocumentGraphView({
 	 */
 	const handlePartialUpdate = useCallback(
 		(update: PartialUpdate) => {
-			const { nodes: newMindMapNodes, links: newMindMapLinks } = convertToMindMapData(
-				update.newNodes.map((n) => ({ id: n.id, data: n.data })),
-				update.newEdges.map((e) => ({ source: e.source, target: e.target, type: e.type })),
+			const { nodes: newMindMapNodes, links: newMindMapLinks } = convertGraphSlice(
+				update.newNodes,
+				update.newEdges,
 				previewCharLimit
 			);
 
 			if (update.phase === 'focus') {
-				// First update - replace any stale state from a previous build with
-				// just the focus node, dismiss the spinner, and flag the BFS
-				// expansion as in-flight.
 				streamingActiveRef.current = true;
 				setNodes(newMindMapNodes);
 				setLinks(newMindMapLinks);
@@ -668,19 +869,11 @@ export function DocumentGraphView({
 				return;
 			}
 
-			// depth-complete: append to every list. We append in both the
-			// document-only and "with external" lists so the toggle stays in sync;
-			// external-domain nodes get folded in at the end of the build.
-			setNodes((prev) => [...prev, ...newMindMapNodes]);
-			setLinks((prev) => [...prev, ...newMindMapLinks]);
-			setDocumentOnlyNodes((prev) => [...prev, ...newMindMapNodes]);
-			setDocumentOnlyLinks((prev) => [...prev, ...newMindMapLinks]);
-			setAllNodesWithExternal((prev) => [...prev, ...newMindMapNodes]);
-			setAllLinksWithExternal((prev) => [...prev, ...newMindMapLinks]);
+			appendMindMapData(newMindMapNodes, newMindMapLinks);
 			setLoadedDocuments(update.loadedDocuments);
 			setExpandProgress({ depth: update.currentDepth, loaded: update.loadedDocuments });
 		},
-		[previewCharLimit]
+		[previewCharLimit, appendMindMapData]
 	);
 
 	/**
@@ -792,20 +985,18 @@ export function DocumentGraphView({
 				// Convert document-only nodes/links to mind map format (for toggling)
 				const docOnlyNodes = graphData.nodes.filter((n) => n.type === 'documentNode');
 				const docOnlyEdges = graphData.edges.filter((e) => e.type !== 'external');
-				const { nodes: docMindMapNodes, links: docMindMapLinks } = convertToMindMapData(
-					docOnlyNodes.map((n) => ({ id: n.id, data: n.data })),
-					docOnlyEdges.map((e) => ({ source: e.source, target: e.target, type: e.type })),
+				const { nodes: docMindMapNodes, links: docMindMapLinks } = convertGraphSlice(
+					docOnlyNodes,
+					docOnlyEdges,
 					previewCharLimit
 				);
 				setDocumentOnlyNodes(docMindMapNodes);
 				setDocumentOnlyLinks(docMindMapLinks);
 
 				// Convert ALL nodes/links (with external) to mind map format (for toggling)
-				const allNodes = [...docOnlyNodes, ...graphData.cachedExternalData.externalNodes];
-				const allEdges = [...docOnlyEdges, ...graphData.cachedExternalData.externalEdges];
-				const { nodes: allMindMapNodes, links: allMindMapLinks } = convertToMindMapData(
-					allNodes.map((n) => ({ id: n.id, data: n.data })),
-					allEdges.map((e) => ({ source: e.source, target: e.target, type: e.type })),
+				const { nodes: allMindMapNodes, links: allMindMapLinks } = convertGraphSlice(
+					[...docOnlyNodes, ...graphData.cachedExternalData.externalNodes],
+					[...docOnlyEdges, ...graphData.cachedExternalData.externalEdges],
 					previewCharLimit
 				);
 				setAllNodesWithExternal(allMindMapNodes);
@@ -1274,9 +1465,9 @@ export function DocumentGraphView({
 			setLoadedDocuments(graphData.loadedDocuments);
 			setHasMore(graphData.hasMore);
 
-			const { nodes: mindMapNodes, links: mindMapLinks } = convertToMindMapData(
-				graphData.nodes.map((n) => ({ id: n.id, data: n.data })),
-				graphData.edges.map((e) => ({ source: e.source, target: e.target, type: e.type })),
+			const { nodes: mindMapNodes, links: mindMapLinks } = convertGraphSlice(
+				graphData.nodes,
+				graphData.edges,
 				previewCharLimit
 			);
 
@@ -1298,18 +1489,6 @@ export function DocumentGraphView({
 		previewCharLimit,
 		sshRemoteId,
 	]);
-
-	/**
-	 * Handle context menu open
-	 */
-	const handleContextMenuOpen = useCallback(
-		(filePath: string) => {
-			if (onDocumentOpen) {
-				onDocumentOpen(filePath);
-			}
-		},
-		[onDocumentOpen]
-	);
 
 	/**
 	 * Handle context menu open external
@@ -1472,39 +1651,30 @@ export function DocumentGraphView({
 		handlePreviewClose();
 	}, [rootPath, sshRemoteId, handlePreviewClose]);
 
-	/**
-	 * Navigate back in preview history
-	 */
-	const handlePreviewBack = useCallback(() => {
-		if (previewHistoryIndex > 0) {
-			const newIndex = previewHistoryIndex - 1;
-			setPreviewHistoryIndex(newIndex);
-			setPreviewFile(previewHistory[newIndex]);
-			// Focus the content area for keyboard scrolling
-			requestAnimationFrame(() => {
-				previewContentRef.current?.focus();
-			});
-		}
-	}, [previewHistoryIndex, previewHistory]);
+	const clampedPreviewHistoryIndex = Math.min(previewHistoryIndex, previewHistory.length - 1);
 
-	/**
-	 * Navigate forward in preview history
-	 */
-	const handlePreviewForward = useCallback(() => {
-		if (previewHistoryIndex < previewHistory.length - 1) {
-			const newIndex = previewHistoryIndex + 1;
-			setPreviewHistoryIndex(newIndex);
-			setPreviewFile(previewHistory[newIndex]);
-			// Focus the content area for keyboard scrolling
+	const navigatePreviewHistory = useCallback(
+		(delta: -1 | 1) => {
+			const nextIndex = clampedPreviewHistoryIndex + delta;
+			if (nextIndex < 0 || nextIndex >= previewHistory.length) return;
+			setPreviewHistoryIndex(nextIndex);
+			setPreviewFile(previewHistory[nextIndex]);
 			requestAnimationFrame(() => {
 				previewContentRef.current?.focus();
 			});
-		}
-	}, [previewHistoryIndex, previewHistory]);
+		},
+		[clampedPreviewHistoryIndex, previewHistory]
+	);
+	const handlePreviewBack = useCallback(() => navigatePreviewHistory(-1), [navigatePreviewHistory]);
+	const handlePreviewForward = useCallback(
+		() => navigatePreviewHistory(1),
+		[navigatePreviewHistory]
+	);
 
 	// Can navigate back/forward?
-	const canGoBack = previewHistoryIndex > 0;
-	const canGoForward = previewHistoryIndex < previewHistory.length - 1;
+	const canGoBack = clampedPreviewHistoryIndex > 0;
+	const canGoForward =
+		clampedPreviewHistoryIndex >= 0 && clampedPreviewHistoryIndex < previewHistory.length - 1;
 
 	/**
 	 * Handle keyboard navigation in preview panel (left/right arrow keys)
@@ -1871,25 +2041,15 @@ export function DocumentGraphView({
 
 						{/* Layout Algorithm Selector */}
 						<div className="relative">
-							<button
+							<ToolbarPillButton
 								onClick={() => openDropdown('layout')}
-								className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm transition-colors"
-								style={{
-									backgroundColor: `${theme.colors.accent}10`,
-									color: theme.colors.textDim,
-								}}
-								onMouseEnter={(e) =>
-									(e.currentTarget.style.backgroundColor = `${theme.colors.accent}30`)
-								}
-								onMouseLeave={(e) =>
-									(e.currentTarget.style.backgroundColor = `${theme.colors.accent}10`)
-								}
+								theme={theme}
 								title={`Layout: ${LAYOUT_LABELS[layoutType].name} (L to cycle)`}
 							>
 								<Network className="w-4 h-4" />
 								{LAYOUT_LABELS[layoutType].name}
 								<ChevronDown className="w-3 h-3" />
-							</button>
+							</ToolbarPillButton>
 
 							{showLayoutDropdown && (
 								<div
@@ -1932,21 +2092,10 @@ export function DocumentGraphView({
 
 						{/* Neighbor Depth Slider */}
 						<div className="relative">
-							<button
+							<ToolbarPillButton
 								onClick={() => openDropdown('depth')}
-								className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm transition-colors"
-								style={{
-									backgroundColor:
-										neighborDepth > 0 ? `${theme.colors.accent}25` : `${theme.colors.accent}10`,
-									color: neighborDepth > 0 ? theme.colors.accent : theme.colors.textDim,
-								}}
-								onMouseEnter={(e) =>
-									(e.currentTarget.style.backgroundColor = `${theme.colors.accent}30`)
-								}
-								onMouseLeave={(e) =>
-									(e.currentTarget.style.backgroundColor =
-										neighborDepth > 0 ? `${theme.colors.accent}25` : `${theme.colors.accent}10`)
-								}
+								theme={theme}
+								active={neighborDepth > 0}
 								title={
 									neighborDepth > 0
 										? `Showing ${neighborDepth} level${neighborDepth > 1 ? 's' : ''} of neighbors (D to widen)`
@@ -1955,72 +2104,34 @@ export function DocumentGraphView({
 							>
 								<Sliders className="w-4 h-4" />
 								Depth: {formatNeighborDepth(neighborDepth)}
-							</button>
+							</ToolbarPillButton>
 
 							{showDepthSlider && (
-								<div
-									className="absolute top-full right-0 mt-2 p-3 rounded-lg z-[60]"
-									style={{
-										...elevatedSurfaceStyle(theme),
-										minWidth: 200,
-									}}
-								>
-									<div className="flex items-center justify-between mb-2">
-										<span className="text-xs" style={{ color: theme.colors.textDim }}>
-											Neighbor Depth
-										</span>
-										<span className="text-xs font-mono" style={{ color: theme.colors.textMain }}>
-											{formatNeighborDepth(neighborDepth)}
-										</span>
-									</div>
-									<input
-										type="range"
-										min={NEIGHBOR_DEPTH_ALL}
-										max={NEIGHBOR_DEPTH_MAX}
-										value={neighborDepth}
-										onChange={handleNeighborDepthChange}
-										className="w-full"
-										style={{ accentColor: theme.colors.accent }}
-									/>
-									<div
-										className="flex justify-between text-xs mt-1"
-										style={{ color: theme.colors.textDim }}
-									>
-										<span>All</span>
-										<span>1</span>
-										<span>2</span>
-										<span>3</span>
-										<span>4</span>
-										<span>5</span>
-									</div>
-									<p className="text-xs mt-2" style={{ color: theme.colors.textDim }}>
-										{neighborDepth === 0
+								<SliderPopover
+									theme={theme}
+									label="Neighbor Depth"
+									valueText={formatNeighborDepth(neighborDepth)}
+									min={NEIGHBOR_DEPTH_ALL}
+									max={NEIGHBOR_DEPTH_MAX}
+									value={neighborDepth}
+									onChange={handleNeighborDepthChange}
+									ticks={['All', '1', '2', '3', '4', '5']}
+									description={
+										neighborDepth === 0
 											? 'Showing all documents'
-											: `Showing documents within ${neighborDepth} link${neighborDepth > 1 ? 's' : ''} of focus`}
-									</p>
-								</div>
+											: `Showing documents within ${neighborDepth} link${neighborDepth > 1 ? 's' : ''} of focus`
+									}
+									minWidth={200}
+								/>
 							)}
 						</div>
 
 						{/* Preview Character Limit Slider */}
 						<div className="relative">
-							<button
+							<ToolbarPillButton
 								onClick={() => openDropdown('preview')}
-								className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm transition-colors"
-								style={{
-									backgroundColor: previewNonDefault
-										? `${theme.colors.accent}25`
-										: `${theme.colors.accent}10`,
-									color: previewNonDefault ? theme.colors.accent : theme.colors.textDim,
-								}}
-								onMouseEnter={(e) =>
-									(e.currentTarget.style.backgroundColor = `${theme.colors.accent}30`)
-								}
-								onMouseLeave={(e) =>
-									(e.currentTarget.style.backgroundColor = previewNonDefault
-										? `${theme.colors.accent}25`
-										: `${theme.colors.accent}10`)
-								}
+								theme={theme}
+								active={previewNonDefault}
 								title={
 									isPreviewOff(previewCharLimit)
 										? 'Previews off - nodes are filename pills (P to cycle)'
@@ -2029,180 +2140,100 @@ export function DocumentGraphView({
 							>
 								<Type className="w-4 h-4" />
 								Preview: {formatPreviewCharLimit(previewCharLimit)}
-							</button>
+							</ToolbarPillButton>
 
 							{showPreviewSlider && (
-								<div
-									className="absolute top-full right-0 mt-2 p-3 rounded-lg z-[60]"
-									style={{
-										...elevatedSurfaceStyle(theme),
-										minWidth: 220,
-									}}
-								>
-									<div className="flex items-center justify-between mb-2">
-										<span className="text-xs" style={{ color: theme.colors.textDim }}>
-											Preview Characters
-										</span>
-										<span className="text-xs font-mono" style={{ color: theme.colors.textMain }}>
-											{formatPreviewCharLimit(previewCharLimit)}
-										</span>
-									</div>
-									<input
-										type="range"
-										min={PREVIEW_CHAR_LIMIT_MIN}
-										max={PREVIEW_CHAR_LIMIT_MAX}
-										step={PREVIEW_CHAR_LIMIT_STEP}
-										value={previewCharLimit}
-										onChange={handlePreviewCharLimitChange}
-										className="w-full"
-										style={{ accentColor: theme.colors.accent }}
-									/>
-									<div
-										className="flex justify-between text-xs mt-1"
-										style={{ color: theme.colors.textDim }}
-									>
-										<span>Off</span>
-										<span>100</span>
-										<span>200</span>
-										<span>300</span>
-										<span>400</span>
-										<span>500</span>
-									</div>
-									<p className="text-xs mt-2" style={{ color: theme.colors.textDim }}>
-										{isPreviewOff(previewCharLimit)
+								<SliderPopover
+									theme={theme}
+									label="Preview Characters"
+									valueText={formatPreviewCharLimit(previewCharLimit)}
+									min={PREVIEW_CHAR_LIMIT_MIN}
+									max={PREVIEW_CHAR_LIMIT_MAX}
+									step={PREVIEW_CHAR_LIMIT_STEP}
+									value={previewCharLimit}
+									onChange={handlePreviewCharLimitChange}
+									ticks={['Off', '100', '200', '300', '400', '500']}
+									description={
+										isPreviewOff(previewCharLimit)
 											? 'Nodes render as filename pills, with no preview text'
-											: 'Characters shown in document previews'}
-									</p>
-								</div>
+											: 'Characters shown in document previews'
+									}
+									minWidth={220}
+								/>
 							)}
 						</div>
 
-						{/* Scroll mode indicator. Reads as ACTIVE in Pan, because Zoom
-						    is the shipped default and a permanently-lit pill stops
-						    meaning anything. The label names what the wheel does
-						    right now, not what clicking would change it to. */}
-						<button
+						{/* Scroll mode indicator */}
+						<ToolbarPillButton
 							onClick={toggleScrollMode}
-							className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm transition-colors"
-							style={{
-								backgroundColor:
-									scrollMode === 'pan' ? `${theme.colors.accent}25` : `${theme.colors.accent}10`,
-								color: scrollMode === 'pan' ? theme.colors.accent : theme.colors.textDim,
-							}}
-							onMouseEnter={(e) =>
-								(e.currentTarget.style.backgroundColor = `${theme.colors.accent}30`)
-							}
-							onMouseLeave={(e) =>
-								(e.currentTarget.style.backgroundColor =
-									scrollMode === 'pan' ? `${theme.colors.accent}25` : `${theme.colors.accent}10`)
-							}
+							theme={theme}
+							active={scrollMode === 'pan'}
 							title={`Scroll wheel: ${SCROLL_MODE_LABELS[scrollMode].wheelAction}. Shift+scroll: ${SCROLL_MODE_LABELS[scrollMode].modifierAction}. (S to switch)`}
-							aria-pressed={scrollMode === 'pan'}
-							data-testid="document-graph-scroll-mode-toggle"
+							ariaPressed={scrollMode === 'pan'}
+							testId="document-graph-scroll-mode-toggle"
 						>
 							{scrollMode === 'pan' ? <Move className="w-4 h-4" /> : <ZoomIn className="w-4 h-4" />}
 							Scroll: {SCROLL_MODE_LABELS[scrollMode].name}
-						</button>
+						</ToolbarPillButton>
 
 						{/* External Links Toggle */}
-						<button
+						<ToolbarPillButton
 							onClick={handleExternalLinksToggle}
-							className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm transition-colors"
-							style={{
-								backgroundColor: includeExternalLinks
-									? `${theme.colors.accent}25`
-									: `${theme.colors.accent}10`,
-								color: includeExternalLinks ? theme.colors.accent : theme.colors.textDim,
-							}}
-							onMouseEnter={(e) =>
-								(e.currentTarget.style.backgroundColor = `${theme.colors.accent}30`)
-							}
-							onMouseLeave={(e) =>
-								(e.currentTarget.style.backgroundColor = includeExternalLinks
-									? `${theme.colors.accent}25`
-									: `${theme.colors.accent}10`)
-							}
+							theme={theme}
+							active={includeExternalLinks}
 							title={includeExternalLinks ? 'Hide external links' : 'Show external links'}
 						>
 							<ExternalLink className="w-4 h-4" />
 							External
-						</button>
+						</ToolbarPillButton>
 
-						{/* Unlinked (orphan) toggle. Only scope mode can produce orphans,
-						    so the control stays hidden in focus mode rather than
-						    offering a toggle that can never change anything. */}
+						{/* Unlinked (orphan) toggle */}
 						{orphanFiles.length > 0 && (
-							<button
+							<ToolbarPillButton
 								onClick={() => setShowOrphans((v) => !v)}
-								className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm transition-colors"
-								style={{
-									backgroundColor: showOrphans
-										? `${theme.colors.warning}25`
-										: `${theme.colors.warning}10`,
-									color: showOrphans ? theme.colors.warning : theme.colors.textDim,
-								}}
+								theme={theme}
+								tone="warning"
+								active={showOrphans}
 								title={
 									showOrphans
 										? `Hide the ${orphanFiles.length} document${orphanFiles.length === 1 ? '' : 's'} nothing links to`
 										: `Show the ${orphanFiles.length} document${orphanFiles.length === 1 ? '' : 's'} nothing links to`
 								}
-								data-testid="document-graph-orphan-toggle"
+								testId="document-graph-orphan-toggle"
 							>
 								<Unlink className="w-4 h-4" />
 								Unlinked {orphanFiles.length}
-							</button>
+							</ToolbarPillButton>
 						)}
 
 						{/* Reset Layout Button - only show when positions have been modified */}
 						{nodePositions.size > 0 && (
-							<button
+							<ToolbarPillButton
 								onClick={handleResetLayout}
-								className="flex items-center gap-1.5 px-3 py-1.5 rounded text-sm transition-colors"
-								style={{
-									backgroundColor: `${theme.colors.warning}20`,
-									color: theme.colors.warning,
-								}}
-								onMouseEnter={(e) =>
-									(e.currentTarget.style.backgroundColor = `${theme.colors.warning}30`)
-								}
-								onMouseLeave={(e) =>
-									(e.currentTarget.style.backgroundColor = `${theme.colors.warning}20`)
-								}
+								theme={theme}
+								tone="warning"
+								active
 								title="Reset all node positions to algorithmic layout"
 							>
 								<RotateCcw className="w-4 h-4" />
 								Reset Layout
-							</button>
+							</ToolbarPillButton>
 						)}
 
 						{/* Refresh Button */}
-						<button
+						<ToolbarIconButton
 							onClick={() => loadGraphData()}
-							className="p-1.5 rounded transition-colors"
-							style={{ color: theme.colors.textDim }}
-							onMouseEnter={(e) =>
-								(e.currentTarget.style.backgroundColor = `${theme.colors.accent}20`)
-							}
-							onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
+							theme={theme}
 							title="Refresh graph"
 							disabled={loading}
 						>
 							<RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-						</button>
+						</ToolbarIconButton>
 
 						{/* Close Button */}
-						<button
-							onClick={handleEscapeRequest}
-							className="p-1.5 rounded transition-colors"
-							style={{ color: theme.colors.textDim }}
-							onMouseEnter={(e) =>
-								(e.currentTarget.style.backgroundColor = `${theme.colors.accent}20`)
-							}
-							onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
-							title="Close (Esc)"
-						>
+						<ToolbarIconButton onClick={handleEscapeRequest} theme={theme} title="Close (Esc)">
 							<X className="w-4 h-4" />
-						</button>
+						</ToolbarIconButton>
 					</div>
 				</div>
 
@@ -2320,14 +2351,11 @@ export function DocumentGraphView({
 							</button>
 						</div>
 					) : nodes.length === 0 ? (
-						<div
-							className="h-full flex flex-col items-center justify-center gap-2"
-							style={{ color: theme.colors.textDim }}
-						>
-							<Network className="w-12 h-12 opacity-30" />
-							<p className="text-lg">No markdown files found</p>
-							<p className="text-sm opacity-70">This directory doesn't contain any .md files</p>
-						</div>
+						<GraphEmptyState
+							theme={theme}
+							heading="No markdown files found"
+							subtext="This directory doesn't contain any .md files"
+						/>
 					) : activeFocusFile ? (
 						<MindMap
 							centerFilePath={activeFocusFile}
@@ -2361,14 +2389,11 @@ export function DocumentGraphView({
 							scrollMode={scrollMode}
 						/>
 					) : (
-						<div
-							className="h-full flex flex-col items-center justify-center gap-2"
-							style={{ color: theme.colors.textDim }}
-						>
-							<Network className="w-12 h-12 opacity-30" />
-							<p className="text-lg">No focus document selected</p>
-							<p className="text-sm opacity-70">Select a document to view its connections</p>
-						</div>
+						<GraphEmptyState
+							theme={theme}
+							heading="No focus document selected"
+							subtext="Select a document to view its connections"
+						/>
 					)}
 
 					{/* Help/Legend Side Panel */}
@@ -2390,7 +2415,7 @@ export function DocumentGraphView({
 							theme={theme}
 							nodeData={contextMenu.nodeData}
 							nodeId={contextMenu.nodeId}
-							onOpen={handleContextMenuOpen}
+							onOpen={handleOpenFile}
 							onOpenExternal={handleContextMenuOpenExternal}
 							onFocus={handleContextMenuFocus}
 							onDismiss={() => setContextMenu(null)}
@@ -2437,44 +2462,49 @@ export function DocumentGraphView({
 								<div className="flex items-center gap-2 min-w-0">
 									{/* Back/Forward navigation buttons */}
 									<div className="flex items-center gap-0.5">
-										<button
-											onClick={handlePreviewBack}
-											disabled={!canGoBack}
-											className="p-1 rounded transition-colors"
-											style={{
-												color: canGoBack ? theme.colors.textMain : theme.colors.textDim,
-												opacity: canGoBack ? 1 : 0.4,
-												cursor: canGoBack ? 'pointer' : 'default',
-											}}
-											onMouseEnter={(e) =>
-												canGoBack &&
-												(e.currentTarget.style.backgroundColor = `${theme.colors.accent}20`)
-											}
-											onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
-											title={canGoBack ? 'Go back (←)' : 'No previous document'}
-											aria-label="Go back"
-										>
-											<ChevronLeft className="w-4 h-4" />
-										</button>
-										<button
-											onClick={handlePreviewForward}
-											disabled={!canGoForward}
-											className="p-1 rounded transition-colors"
-											style={{
-												color: canGoForward ? theme.colors.textMain : theme.colors.textDim,
-												opacity: canGoForward ? 1 : 0.4,
-												cursor: canGoForward ? 'pointer' : 'default',
-											}}
-											onMouseEnter={(e) =>
-												canGoForward &&
-												(e.currentTarget.style.backgroundColor = `${theme.colors.accent}20`)
-											}
-											onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
-											title={canGoForward ? 'Go forward (→)' : 'No next document'}
-											aria-label="Go forward"
-										>
-											<ChevronRight className="w-4 h-4" />
-										</button>
+										{(
+											[
+												{
+													key: 'back',
+													enabled: canGoBack,
+													onClick: handlePreviewBack,
+													title: canGoBack ? 'Go back (←)' : 'No previous document',
+													ariaLabel: 'Go back',
+													Icon: ChevronLeft,
+												},
+												{
+													key: 'forward',
+													enabled: canGoForward,
+													onClick: handlePreviewForward,
+													title: canGoForward ? 'Go forward (→)' : 'No next document',
+													ariaLabel: 'Go forward',
+													Icon: ChevronRight,
+												},
+											] as const
+										).map(({ key, enabled, onClick, title: btnTitle, ariaLabel, Icon }) => (
+											<button
+												key={key}
+												onClick={onClick}
+												disabled={!enabled}
+												className="p-1 rounded transition-colors"
+												style={{
+													color: enabled ? theme.colors.textMain : theme.colors.textDim,
+													opacity: enabled ? 1 : 0.4,
+													cursor: enabled ? 'pointer' : 'default',
+												}}
+												onMouseEnter={(e) =>
+													enabled &&
+													(e.currentTarget.style.backgroundColor = `${theme.colors.accent}20`)
+												}
+												onMouseLeave={(e) =>
+													(e.currentTarget.style.backgroundColor = 'transparent')
+												}
+												title={btnTitle}
+												aria-label={ariaLabel}
+											>
+												<Icon className="w-4 h-4" />
+											</button>
+										))}
 									</div>
 									{/* Document title and path */}
 									<div className="min-w-0">
@@ -2567,28 +2597,17 @@ export function DocumentGraphView({
 				>
 					<div className="flex items-center gap-3 min-w-0">
 						{/* Help Button */}
-						<button
+						<ToolbarPillButton
 							onClick={() => setLegendExpanded(!legendExpanded)}
-							className="flex items-center gap-1.5 px-2 py-1 rounded text-xs transition-colors"
-							style={{
-								backgroundColor: legendExpanded
-									? `${theme.colors.accent}25`
-									: `${theme.colors.accent}10`,
-								color: legendExpanded ? theme.colors.accent : theme.colors.textMain,
-							}}
-							onMouseEnter={(e) =>
-								(e.currentTarget.style.backgroundColor = `${theme.colors.accent}30`)
-							}
-							onMouseLeave={(e) =>
-								(e.currentTarget.style.backgroundColor = legendExpanded
-									? `${theme.colors.accent}25`
-									: `${theme.colors.accent}10`)
-							}
+							theme={theme}
+							active={legendExpanded}
+							inactiveColor={theme.colors.textMain}
+							size="xs"
 							title={legendExpanded ? 'Close help panel' : 'Open help panel'}
 						>
 							<HelpCircle className="w-3.5 h-3.5" />
 							Help?
-						</button>
+						</ToolbarPillButton>
 						<span>
 							{searchQuery.trim() ? (
 								<>
@@ -2626,76 +2645,45 @@ export function DocumentGraphView({
 									: `Load more (${totalDocuments - loadedDocuments} remaining)`}
 							</button>
 						)}
-						{/* BFS expansion indicator - visible after the focus node has
-						    rendered while we're still walking outward */}
+						{/* BFS expansion indicator */}
 						{expandingGraph && (
-							<span
-								className="flex items-center gap-1.5 px-2 py-1 rounded text-xs"
-								style={{
-									backgroundColor: `${theme.colors.accent}15`,
-									color: theme.colors.textDim,
-								}}
-								title="Fanning out from the focus document"
-							>
-								<Spinner size={12} color={theme.colors.accent} />
-								<span>
-									Expanding graph
-									{expandProgress && expandProgress.depth > 0
-										? ` (depth ${expandProgress.depth}, ${expandProgress.loaded} docs)`
-										: ''}
-									...
-								</span>
-							</span>
+							<FooterStatusBadge theme={theme} title="Fanning out from the focus document">
+								Expanding graph
+								{expandProgress && expandProgress.depth > 0
+									? ` (depth ${expandProgress.depth}, ${expandProgress.loaded} docs)`
+									: ''}
+								...
+							</FooterStatusBadge>
 						)}
 						{/* Backlink loading indicator */}
 						{backlinksLoading && (
-							<span
-								className="flex items-center gap-1.5 px-2 py-1 rounded text-xs"
-								style={{
-									backgroundColor: `${theme.colors.accent}15`,
-									color: theme.colors.textDim,
-								}}
+							<FooterStatusBadge
+								theme={theme}
 								title="Scanning for documents that link to the current graph"
 							>
-								<Spinner size={12} color={theme.colors.accent} />
-								<span>
-									Scanning backlinks
-									{backlinkProgress && ` (${backlinkProgress.scanned}/${backlinkProgress.total})`}
-									...
-								</span>
-							</span>
+								Scanning backlinks
+								{backlinkProgress && ` (${backlinkProgress.scanned}/${backlinkProgress.total})`}
+								...
+							</FooterStatusBadge>
 						)}
 					</div>
 
-					{/* Center: Snapshot. The column always renders so the grid keeps
-					    its middle track; the button inside hides when the bridge
-					    cannot capture the page, so it never offers a shot it can't take. */}
+					{/* Center: Snapshot */}
 					<div className="flex items-center justify-center">
 						{!!window.maestro?.shell?.capturePage && (
-							<button
+							<ToolbarPillButton
 								onClick={() => setShowScreenshotModal(true)}
-								className="flex items-center gap-1.5 px-2 py-1 rounded text-xs transition-colors whitespace-nowrap"
-								style={{
-									backgroundColor: showScreenshotModal
-										? `${theme.colors.accent}25`
-										: `${theme.colors.accent}10`,
-									color: showScreenshotModal ? theme.colors.accent : theme.colors.textMain,
-								}}
-								onMouseEnter={(e) =>
-									(e.currentTarget.style.backgroundColor = `${theme.colors.accent}30`)
-								}
-								onMouseLeave={(e) =>
-									(e.currentTarget.style.backgroundColor = showScreenshotModal
-										? `${theme.colors.accent}25`
-										: `${theme.colors.accent}10`)
-								}
+								theme={theme}
+								active={showScreenshotModal}
+								inactiveColor={theme.colors.textMain}
+								size="xs"
 								title="Snapshot the graph view (C)"
-								aria-label="Snapshot the graph view"
-								data-testid="graph-screenshot-button"
+								ariaLabel="Snapshot the graph view"
+								testId="graph-screenshot-button"
 							>
 								<Camera className="w-3.5 h-3.5" />
 								Snapshot
-							</button>
+							</ToolbarPillButton>
 						)}
 					</div>
 
@@ -2739,20 +2727,12 @@ export function DocumentGraphView({
 					</div>
 				</div>
 				{/* Click outside dropdowns to close them */}
-				{showLayoutDropdown && (
+				{(showLayoutDropdown || showDepthSlider) && (
 					<div
 						className="fixed inset-0 z-40"
 						onClick={(e) => {
 							e.stopPropagation();
 							setShowLayoutDropdown(false);
-						}}
-					/>
-				)}
-				{showDepthSlider && (
-					<div
-						className="fixed inset-0 z-40"
-						onClick={(e) => {
-							e.stopPropagation();
 							setShowDepthSlider(false);
 						}}
 					/>
@@ -2776,51 +2756,23 @@ export function DocumentGraphView({
 							Captures the graph exactly as it is on screen, including the preview pane when it is
 							open.
 						</p>
-						<button
-							ref={screenshotCopyButtonRef}
+						<ScreenshotActionButton
+							buttonRef={screenshotCopyButtonRef}
 							onClick={handleScreenshotCopy}
-							className="w-full flex items-center gap-3 px-3 py-2.5 rounded text-sm text-left transition-colors"
-							style={{
-								backgroundColor: `${theme.colors.accent}10`,
-								color: theme.colors.textMain,
-							}}
-							onMouseEnter={(e) =>
-								(e.currentTarget.style.backgroundColor = `${theme.colors.accent}25`)
-							}
-							onMouseLeave={(e) =>
-								(e.currentTarget.style.backgroundColor = `${theme.colors.accent}10`)
-							}
-						>
-							<Copy className="w-4 h-4 shrink-0" style={{ color: theme.colors.accent }} />
-							<span>
-								Copy to Clipboard
-								<span className="block text-xs" style={{ color: theme.colors.textDim }}>
-									Paste the image straight into another app
-								</span>
-							</span>
-						</button>
-						<button
+							theme={theme}
+							icon={<Copy className="w-4 h-4 shrink-0" style={{ color: theme.colors.accent }} />}
+							title="Copy to Clipboard"
+							description="Paste the image straight into another app"
+						/>
+						<ScreenshotActionButton
 							onClick={handleScreenshotSave}
-							className="w-full flex items-center gap-3 px-3 py-2.5 rounded text-sm text-left transition-colors"
-							style={{
-								backgroundColor: `${theme.colors.accent}10`,
-								color: theme.colors.textMain,
-							}}
-							onMouseEnter={(e) =>
-								(e.currentTarget.style.backgroundColor = `${theme.colors.accent}25`)
+							theme={theme}
+							icon={
+								<Download className="w-4 h-4 shrink-0" style={{ color: theme.colors.accent }} />
 							}
-							onMouseLeave={(e) =>
-								(e.currentTarget.style.backgroundColor = `${theme.colors.accent}10`)
-							}
-						>
-							<Download className="w-4 h-4 shrink-0" style={{ color: theme.colors.accent }} />
-							<span>
-								Save to Disk
-								<span className="block text-xs" style={{ color: theme.colors.textDim }}>
-									Write a PNG wherever you choose
-								</span>
-							</span>
-						</button>
+							title="Save to Disk"
+							description="Write a PNG wherever you choose"
+						/>
 					</div>
 				</Modal>
 			)}

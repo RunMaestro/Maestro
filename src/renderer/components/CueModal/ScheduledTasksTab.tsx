@@ -17,7 +17,7 @@ import { EmptyStatePlaceholder } from '../ui/EmptyStatePlaceholder';
 import { FilterInput } from '../ui/FilterInput';
 import { SegmentedControl, type SegmentedOption } from '../ui/SegmentedControl';
 import { SortableTh } from '../ui/SortableTh';
-import { getModalActions } from '../../stores/modalStore';
+import { openConfirmModal } from '../../stores/modalStore';
 import { useScheduledTasks } from '../../hooks/cue/useScheduledTasks';
 import { useTableSort } from '../../hooks/ui/useTableSort';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
@@ -242,7 +242,7 @@ export function ScheduledTasksTab({
 	}, [tasks, filterQuery, kindFilter, sortKey, isDescending]);
 
 	function confirmCancel(task: ScheduledTask) {
-		getModalActions().showConfirmation(
+		openConfirmModal(
 			`Cancel scheduled task "${task.name}"?\n\nIt will be removed from ${task.agentName}'s cue.yaml. This cannot be undone.`,
 			() => void cancelTask(task)
 		);

@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
 import type { SymphonyIssue } from '../../../../shared/symphony-types';
+import { useEventListener } from '../../../hooks/utils/useEventListener';
 
 export interface UseDocumentCycleParams {
 	selectedIssue: SymphonyIssue | null;
@@ -23,31 +23,28 @@ export function useDocumentCycle({
 	onPreviewDocument,
 	onIndexChange,
 }: UseDocumentCycleParams): void {
-	useEffect(() => {
-		const handleKeyDown = (e: KeyboardEvent) => {
-			if (!selectedIssue || selectedIssue.documentPaths.length === 0) return;
+	useEventListener('keydown', (event) => {
+		const e = event as KeyboardEvent;
+		if (!selectedIssue || selectedIssue.documentPaths.length === 0) return;
 
-			if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === '[' || e.key === ']')) {
-				e.preventDefault();
+		if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === '[' || e.key === ']')) {
+			e.preventDefault();
 
-				const docCount = selectedIssue.documentPaths.length;
-				const currentIndex = Math.max(0, Math.min(docCount - 1, selectedDocIndex));
-				let newIndex: number;
+			const docCount = selectedIssue.documentPaths.length;
+			const currentIndex = Math.max(0, Math.min(docCount - 1, selectedDocIndex));
+			const newIndex =
+				e.key === '['
+					? currentIndex <= 0
+						? docCount - 1
+						: currentIndex - 1
+					: currentIndex >= docCount - 1
+						? 0
+						: currentIndex + 1;
 
-				if (e.key === '[') {
-					newIndex = currentIndex <= 0 ? docCount - 1 : currentIndex - 1;
-				} else {
-					newIndex = currentIndex >= docCount - 1 ? 0 : currentIndex + 1;
-				}
-
-				const doc = selectedIssue.documentPaths[newIndex];
-				if (!doc) return;
-				onIndexChange(newIndex);
-				onPreviewDocument(doc.path, doc.isExternal);
-			}
-		};
-
-		window.addEventListener('keydown', handleKeyDown);
-		return () => window.removeEventListener('keydown', handleKeyDown);
-	}, [selectedIssue, selectedDocIndex, onPreviewDocument, onIndexChange]);
+			const doc = selectedIssue.documentPaths[newIndex];
+			if (!doc) return;
+			onIndexChange(newIndex);
+			onPreviewDocument(doc.path, doc.isExternal);
+		}
+	});
 }

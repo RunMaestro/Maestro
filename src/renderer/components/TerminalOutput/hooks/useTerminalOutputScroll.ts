@@ -743,20 +743,14 @@ export function useTerminalOutputScroll({
 
 	// Release pointer-drag tracking on window pointerup/pointercancel so a drag
 	// that ends outside the scroll container never leaves the flag stuck.
-	useEffect(() => {
-		const clearPointerDrag = () => {
-			if (isPointerDraggingRef.current) {
-				isPointerDraggingRef.current = false;
-				lastUserInputAtRef.current = Date.now();
-			}
-		};
-		window.addEventListener('pointerup', clearPointerDrag);
-		window.addEventListener('pointercancel', clearPointerDrag);
-		return () => {
-			window.removeEventListener('pointerup', clearPointerDrag);
-			window.removeEventListener('pointercancel', clearPointerDrag);
-		};
+	const clearPointerDrag = useCallback(() => {
+		if (isPointerDraggingRef.current) {
+			isPointerDraggingRef.current = false;
+			lastUserInputAtRef.current = Date.now();
+		}
 	}, []);
+	useEventListener('pointerup', clearPointerDrag);
+	useEventListener('pointercancel', clearPointerDrag);
 
 	// Timestamp the user's own scroll input. Pointer events are included for the
 	// scrollbar itself, which drags without ever sending a wheel. Keys are

@@ -14,17 +14,11 @@ const mockApp = {
 };
 
 // Mock fs/promises module
-vi.mock('fs/promises', () => ({
-	default: {
-		mkdir: vi.fn(),
-		readFile: vi.fn(),
-		writeFile: vi.fn(),
-		unlink: vi.fn(),
-		readdir: vi.fn(),
-		realpath: vi.fn(async (filePath: string) => filePath),
+vi.mock('fs/promises', async () =>
+	(await import('../../../helpers/mockFs')).createMockFsPromises({
 		lstat: vi.fn(async () => null),
-	},
-}));
+	})
+);
 
 import { registerAttachmentsHandlers } from '../../../../main/ipc/handlers/attachments';
 import fs from 'fs/promises';

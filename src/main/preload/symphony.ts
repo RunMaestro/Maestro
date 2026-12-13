@@ -8,7 +8,7 @@
  */
 
 import { ipcRenderer } from 'electron';
-import { subscribeIpc } from './ipc-helpers';
+import { bindInvoke, subscribeIpc } from './ipc-helpers';
 import type {
 	RegisteredRepository as SymphonyRepository,
 	SymphonyRegistry,
@@ -96,176 +96,179 @@ export interface CreateDraftPRResponse {
 	error?: string;
 }
 
+const invoke = bindInvoke('symphony');
+
 /**
  * Creates the Symphony API object for preload exposure
  */
 export function createSymphonyApi() {
 	return {
 		// Registry operations
-		getRegistry: (forceRefresh?: boolean): Promise<GetRegistryResponse> =>
-			ipcRenderer.invoke('symphony:getRegistry', forceRefresh),
-
-		getIssues: (repoSlug: string, forceRefresh?: boolean): Promise<GetIssuesResponse> =>
-			ipcRenderer.invoke('symphony:getIssues', repoSlug, forceRefresh),
-
-		getIssueCounts: (
-			repoSlugs: string[],
-			forceRefresh?: boolean
-		): Promise<GetIssueCountsResponse> =>
-			ipcRenderer.invoke('symphony:getIssueCounts', repoSlugs, forceRefresh),
+		getRegistry: invoke<[forceRefresh?: boolean], GetRegistryResponse>('getRegistry'),
+		getIssues: invoke<[repoSlug: string, forceRefresh?: boolean], GetIssuesResponse>('getIssues'),
+		getIssueCounts: invoke<[repoSlugs: string[], forceRefresh?: boolean], GetIssueCountsResponse>(
+			'getIssueCounts'
+		),
 
 		// State operations
-		getState: (): Promise<GetStateResponse> => ipcRenderer.invoke('symphony:getState'),
-
-		getActive: (): Promise<{
-			success: boolean;
-			contributions?: ActiveContribution[];
-			error?: string;
-		}> => ipcRenderer.invoke('symphony:getActive'),
-
-		getCompleted: (
-			limit?: number
-		): Promise<{ success: boolean; contributions?: CompletedContribution[]; error?: string }> =>
-			ipcRenderer.invoke('symphony:getCompleted', limit),
-
-		getStats: (): Promise<{ success: boolean; stats?: ContributorStats; error?: string }> =>
-			ipcRenderer.invoke('symphony:getStats'),
+		getState: invoke<[], GetStateResponse>('getState'),
+		getActive: invoke<
+			[],
+			{ success: boolean; contributions?: ActiveContribution[]; error?: string }
+		>('getActive'),
+		getCompleted: invoke<
+			[limit?: number],
+			{ success: boolean; contributions?: CompletedContribution[]; error?: string }
+		>('getCompleted'),
+		getStats: invoke<[], { success: boolean; stats?: ContributorStats; error?: string }>(
+			'getStats'
+		),
 
 		// Contribution lifecycle
-		start: (params: StartContributionParams): Promise<StartContributionResponse> =>
-			ipcRenderer.invoke('symphony:start', params),
-
-		registerActive: (params: {
-			contributionId: string;
-			repoSlug: string;
-			repoName: string;
-			issueNumber: number;
-			issueTitle: string;
-			localPath: string;
-			branchName: string;
-			sessionId: string;
-			agentType: string;
-			totalDocuments: number;
-			draftPrNumber?: number;
-			draftPrUrl?: string;
-		}): Promise<{ success: boolean; error?: string }> =>
-			ipcRenderer.invoke('symphony:registerActive', params),
-
-		updateStatus: (params: {
-			contributionId: string;
-			status?: string;
-			progress?: Partial<ContributionProgress>;
-			tokenUsage?: Partial<ContributionTokenUsage>;
-			timeSpent?: number;
-			error?: string;
-			draftPrNumber?: number;
-			draftPrUrl?: string;
-		}): Promise<{ success: boolean; updated?: boolean; error?: string }> =>
-			ipcRenderer.invoke('symphony:updateStatus', params),
-
-		complete: (params: {
-			contributionId: string;
-			prBody?: string;
-			stats?: {
-				inputTokens: number;
-				outputTokens: number;
-				estimatedCost: number;
-				timeSpentMs: number;
-				documentsProcessed: number;
-				tasksCompleted: number;
-			};
-		}): Promise<CompleteContributionResponse> => ipcRenderer.invoke('symphony:complete', params),
-
-		cancel: (
-			contributionId: string,
-			cleanup?: boolean
-		): Promise<{ success: boolean; cancelled?: boolean; error?: string }> =>
-			ipcRenderer.invoke('symphony:cancel', contributionId, cleanup),
-
-		checkPRStatuses: (): Promise<{
-			success: boolean;
-			checked?: number;
-			merged?: number;
-			closed?: number;
-			errors?: string[];
-			error?: string;
-		}> => ipcRenderer.invoke('symphony:checkPRStatuses'),
-
-		syncContribution: (
-			contributionId: string
-		): Promise<{
-			success: boolean;
-			message?: string;
-			prCreated?: boolean;
-			prMerged?: boolean;
-			prClosed?: boolean;
-			error?: string;
-		}> => ipcRenderer.invoke('symphony:syncContribution', contributionId),
+		start: invoke<[params: StartContributionParams], StartContributionResponse>('start'),
+		registerActive: invoke<
+			[
+				params: {
+					contributionId: string;
+					repoSlug: string;
+					repoName: string;
+					issueNumber: number;
+					issueTitle: string;
+					localPath: string;
+					branchName: string;
+					sessionId: string;
+					agentType: string;
+					totalDocuments: number;
+					draftPrNumber?: number;
+					draftPrUrl?: string;
+				},
+			],
+			{ success: boolean; error?: string }
+		>('registerActive'),
+		updateStatus: invoke<
+			[
+				params: {
+					contributionId: string;
+					status?: string;
+					progress?: Partial<ContributionProgress>;
+					tokenUsage?: Partial<ContributionTokenUsage>;
+					timeSpent?: number;
+					error?: string;
+					draftPrNumber?: number;
+					draftPrUrl?: string;
+				},
+			],
+			{ success: boolean; updated?: boolean; error?: string }
+		>('updateStatus'),
+		complete: invoke<
+			[
+				params: {
+					contributionId: string;
+					prBody?: string;
+					stats?: {
+						inputTokens: number;
+						outputTokens: number;
+						estimatedCost: number;
+						timeSpentMs: number;
+						documentsProcessed: number;
+						tasksCompleted: number;
+					};
+				},
+			],
+			CompleteContributionResponse
+		>('complete'),
+		cancel: invoke<
+			[contributionId: string, cleanup?: boolean],
+			{ success: boolean; cancelled?: boolean; error?: string }
+		>('cancel'),
+		checkPRStatuses: invoke<
+			[],
+			{
+				success: boolean;
+				checked?: number;
+				merged?: number;
+				closed?: number;
+				errors?: string[];
+				error?: string;
+			}
+		>('checkPRStatuses'),
+		syncContribution: invoke<
+			[contributionId: string],
+			{
+				success: boolean;
+				message?: string;
+				prCreated?: boolean;
+				prMerged?: boolean;
+				prClosed?: boolean;
+				error?: string;
+			}
+		>('syncContribution'),
 
 		// Cache operations
-		clearCache: (): Promise<{ success: boolean; cleared?: boolean; error?: string }> =>
-			ipcRenderer.invoke('symphony:clearCache'),
+		clearCache: invoke<[], { success: boolean; cleared?: boolean; error?: string }>('clearCache'),
 
 		// Clone and contribution start helpers
-		cloneRepo: (params: {
-			repoUrl: string;
-			localPath: string;
-		}): Promise<{ success: boolean; error?: string }> =>
-			ipcRenderer.invoke('symphony:cloneRepo', params),
-
-		startContribution: (params: {
-			contributionId: string;
-			sessionId: string;
-			repoSlug: string;
-			issueNumber: number;
-			issueTitle: string;
-			localPath: string;
-			documentPaths: DocumentReference[];
-		}): Promise<{
-			success: boolean;
-			branchName?: string;
-			draftPrNumber?: number;
-			draftPrUrl?: string;
-			autoRunPath?: string;
-			error?: string;
-		}> => ipcRenderer.invoke('symphony:startContribution', params),
-
-		createDraftPR: (params: {
-			contributionId: string;
-			title: string;
-			body: string;
-		}): Promise<CreateDraftPRResponse> => ipcRenderer.invoke('symphony:createDraftPR', params),
-
+		cloneRepo: invoke<
+			[params: { repoUrl: string; localPath: string }],
+			{ success: boolean; error?: string }
+		>('cloneRepo'),
+		startContribution: invoke<
+			[
+				params: {
+					contributionId: string;
+					sessionId: string;
+					repoSlug: string;
+					issueNumber: number;
+					issueTitle: string;
+					localPath: string;
+					documentPaths: DocumentReference[];
+				},
+			],
+			{
+				success: boolean;
+				branchName?: string;
+				draftPrNumber?: number;
+				draftPrUrl?: string;
+				autoRunPath?: string;
+				error?: string;
+			}
+		>('startContribution'),
+		createDraftPR: invoke<
+			[params: { contributionId: string; title: string; body: string }],
+			CreateDraftPRResponse
+		>('createDraftPR'),
 		fetchDocumentContent: (
 			url: string
 		): Promise<{ success: boolean; content?: string; error?: string }> =>
 			ipcRenderer.invoke('symphony:fetchDocumentContent', { url }),
-
-		manualCredit: (params: {
-			repoSlug: string;
-			repoName: string;
-			issueNumber: number;
-			issueTitle: string;
-			prNumber: number;
-			prUrl: string;
-			startedAt?: string;
-			completedAt?: string;
-			wasMerged?: boolean;
-			mergedAt?: string;
-			tokenUsage?: {
-				inputTokens?: number;
-				outputTokens?: number;
-				totalCost?: number;
-			};
-			timeSpent?: number;
-			documentsProcessed?: number;
-			tasksCompleted?: number;
-		}): Promise<{ success: boolean; contributionId?: string; error?: string }> =>
-			ipcRenderer.invoke('symphony:manualCredit', params),
+		manualCredit: invoke<
+			[
+				params: {
+					repoSlug: string;
+					repoName: string;
+					issueNumber: number;
+					issueTitle: string;
+					prNumber: number;
+					prUrl: string;
+					startedAt?: string;
+					completedAt?: string;
+					wasMerged?: boolean;
+					mergedAt?: string;
+					tokenUsage?: {
+						inputTokens?: number;
+						outputTokens?: number;
+						totalCost?: number;
+					};
+					timeSpent?: number;
+					documentsProcessed?: number;
+					tasksCompleted?: number;
+				},
+			],
+			{ success: boolean; contributionId?: string; error?: string }
+		>('manualCredit'),
 
 		// Real-time updates
 		onUpdated: (callback: () => void) => subscribeIpc('symphony:updated', () => callback()),
-
 		onContributionStarted: (
 			callback: (data: {
 				contributionId: string;
@@ -274,7 +277,6 @@ export function createSymphonyApi() {
 				branchName: string;
 			}) => void
 		) => subscribeIpc('symphony:contributionStarted', callback),
-
 		onPRCreated: (
 			callback: (data: { contributionId: string; prNumber: number; prUrl: string }) => void
 		) => subscribeIpc('symphony:prCreated', callback),

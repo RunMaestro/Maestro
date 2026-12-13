@@ -8,9 +8,10 @@ import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { OverviewTab, type TabFocusHandle } from './OverviewTab';
 import { hasCachedSynopsis } from './AIOverviewTab';
 import { useSettings } from '../../hooks/settings/useSettings';
-import { useModalStore, selectModalData, getModalActions } from '../../stores/modalStore';
+import { useModalStore, selectModalData } from '../../stores/modalStore';
 import { daysToLookbackHours, formatLookbackSinceDate } from './lookback';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import { revealActiveProps, useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
 import type { UnifiedHistoryTabProps } from './UnifiedHistoryTab';
 
@@ -81,7 +82,7 @@ export function DirectorNotesModal({
 	const openSetting = useCallback(
 		(settingId: string) => {
 			onClose();
-			getModalActions().openSettings('encore', settingId);
+			useModalStore.getState().openModal('settings', { tab: 'encore', settingId });
 		},
 		[onClose]
 	);
@@ -200,20 +201,18 @@ export function DirectorNotesModal({
 	);
 
 	// Global keyboard handler for Cmd+Shift+[/]
-	useEffect(() => {
-		const handleKeyDown = (e: KeyboardEvent) => {
-			// Cmd+Shift+[ / Cmd+Shift+]
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			if (e.metaKey && e.shiftKey && (e.key === '[' || e.key === ']')) {
 				e.preventDefault();
 				e.stopPropagation();
 				navigateTab(e.key === '[' ? -1 : 1);
-				return;
 			}
-		};
-
-		window.addEventListener('keydown', handleKeyDown, true);
-		return () => window.removeEventListener('keydown', handleKeyDown, true);
-	}, [navigateTab]);
+		},
+		{ capture: true }
+	);
 	// Phone: the title drops its "Since <weekday month day>" tail (it wrapped to
 	// two lines; the activity graph's own axis already shows the window) and the
 	// tabs use their short labels.

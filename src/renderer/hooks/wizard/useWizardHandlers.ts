@@ -46,6 +46,7 @@ import {
 	selectActiveSession,
 	getActiveSession,
 	getSessionById,
+	mapSessionTab,
 	updateSessionWith,
 	updateAiTab,
 	updateActiveAiTab,
@@ -1283,26 +1284,20 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 			const shouldPointAutoRun = opts.startAutoRun && !!subfolderPath;
 			const firstDocBase = generatedDocs[0]?.filename.replace(/\.md$/i, '');
 
-			updateSessionWith(currentSession.id, (s) => {
-				const updatedTabs = s.aiTabs.map((tab) => {
-					if (tab.id !== activeTabId) return tab;
-					return {
-						...flattenWizardIntoTab(tab, { summary: summaryMessage }),
-						name: tabName,
-					};
-				});
-				return {
-					...s,
-					aiTabs: updatedTabs,
-					...(shouldPointAutoRun
-						? {
-								autoRunFolderPath: subfolderPath!,
-								autoRunSelectedFile: firstDocBase,
-								autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
-							}
-						: {}),
-				};
-			});
+			updateSessionWith(currentSession.id, (s) => ({
+				...s,
+				aiTabs: mapSessionTab(s.aiTabs, activeTabId, (tab) => ({
+					...flattenWizardIntoTab(tab, { summary: summaryMessage }),
+					name: tabName,
+				})),
+				...(shouldPointAutoRun
+					? {
+							autoRunFolderPath: subfolderPath!,
+							autoRunSelectedFile: firstDocBase,
+							autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
+						}
+					: {}),
+			}));
 
 			settleHostedWizardTab(currentSession.id, activeTabId);
 

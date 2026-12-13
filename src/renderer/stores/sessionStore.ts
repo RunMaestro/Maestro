@@ -89,10 +89,22 @@ export interface SessionStoreActions {
 	removeSession: (id: string) => void;
 
 	/**
-	 * Update a session by ID with a partial update.
-	 * More efficient than setSessions for single-session updates.
+	 * Update a session by ID with a partial update or updater function.
+	 * Skips state update if the session is not found or the updater returns the same reference.
 	 */
-	updateSession: (id: string, updates: Partial<Session>) => void;
+	updateSession: (id: string, updates: SessionUpdater) => void;
+
+	/**
+	 * Update a specific AI tab on a session by ID with a partial update or updater function.
+	 * Skips state update if the session/tab is not found or the updater returns the same reference.
+	 */
+	updateAiTab: (sessionId: string, tabId: string, updater: TabUpdater<AITab>) => void;
+
+	/**
+	 * Update the active AI tab of the active session with a partial update or updater function.
+	 * No-op if there is no active session or active AI tab.
+	 */
+	updateActiveAiTab: (updater: TabUpdater<AITab>) => void;
 
 	// === Active session ===
 
@@ -178,6 +190,9 @@ export interface SessionStoreActions {
 	) => void;
 }
 
+export type SessionUpdater = Partial<Session> | ((session: Session) => Session);
+export type TabUpdater<T> = Partial<T> | ((tab: T) => T);
+
 export type SessionStore = SessionStoreState & SessionStoreActions;
 
 // ============================================================================
@@ -189,6 +204,48 @@ export type SessionStore = SessionStoreState & SessionStoreActions;
  */
 function resolve<T>(valOrFn: T | ((prev: T) => T), prev: T): T {
 	return typeof valOrFn === 'function' ? (valOrFn as (prev: T) => T)(prev) : valOrFn;
+}
+
+function applyPatch<T>(item: T, updater: Partial<T> | ((item: T) => T)): T {
+	return typeof updater === 'function' ? updater(item) : { ...item, ...updater };
+}
+
+/**
+ * Pure helper to update a single session by ID inside a sessions array.
+ * Returns the original array reference when the session is not found or unchanged.
+ */
+export function mapSessionById(
+	sessions: Session[],
+	sessionId: string,
+	updater: SessionUpdater
+): Session[] {
+	let changed = false;
+	const next = sessions.map((session) => {
+		if (session.id !== sessionId) return session;
+		const updated = applyPatch(session, updater);
+		if (updated !== session) changed = true;
+		return updated;
+	});
+	return changed ? next : sessions;
+}
+
+/**
+ * Pure helper to update a single tab by ID inside a tab array.
+ * Returns the original array reference when the tab is not found or unchanged.
+ */
+export function mapSessionTab<T extends { id: string }>(
+	tabs: T[],
+	tabId: string,
+	updater: TabUpdater<T>
+): T[] {
+	let changed = false;
+	const nextTabs = tabs.map((tab) => {
+		if (tab.id !== tabId) return tab;
+		const updated = applyPatch(tab, updater);
+		if (updated !== tab) changed = true;
+		return updated;
+	});
+	return changed ? nextTabs : tabs;
 }
 
 // ============================================================================
@@ -248,20 +305,22 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
 			return { sessions: filtered };
 		}),
 
-	updateSession: (id, updates) =>
-		set((s) => {
-			let found = false;
-			const newSessions = s.sessions.map((session) => {
-				if (session.id === id) {
-					found = true;
-					return { ...session, ...updates };
-				}
-				return session;
-			});
-			// Skip if session not found
-			if (!found) return s;
-			return { sessions: newSessions };
+	updateSession: (id, updates) => get().setSessions((prev) => mapSessionById(prev, id, updates)),
+
+	updateAiTab: (sessionId, tabId, updater) =>
+		get().updateSession(sessionId, (session) => {
+			const tabs = session.aiTabs || [];
+			const nextTabs = mapSessionTab(tabs, tabId, updater);
+			return nextTabs === tabs ? session : { ...session, aiTabs: nextTabs };
 		}),
+
+	updateActiveAiTab: (updater) => {
+		const session = selectActiveSession(get());
+		if (!session) return;
+		const activeTab = getActiveTab(session);
+		if (!activeTab) return;
+		get().updateAiTab(session.id, activeTab.id, updater);
+	},
 
 	// Active session
 	setActiveSessionId: (id) => {
@@ -357,10 +416,9 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
 
 	// Bookmarks
 	toggleBookmark: (sessionId) =>
-		set((s) => ({
-			sessions: s.sessions.map((session) =>
-				session.id === sessionId ? { ...session, bookmarked: !session.bookmarked } : session
-			),
+		get().updateSession(sessionId, (session) => ({
+			...session,
+			bookmarked: !session.bookmarked,
 		})),
 
 	// Worktree tracking
@@ -381,47 +439,43 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
 	resetCyclePosition: () => set({ cyclePosition: -1 }),
 
 	// Log management
-	addLogToTab: (sessionId, logEntry, tabId?) =>
-		set((s) => {
-			const entry: LogEntry = {
-				id: logEntry.id || generateId(),
-				timestamp: logEntry.timestamp || Date.now(),
-				source: logEntry.source,
-				text: logEntry.text,
-				...(logEntry.images && { images: logEntry.images }),
-				...(logEntry.delivered !== undefined && { delivered: logEntry.delivered }),
-				...('aiCommand' in logEntry && logEntry.aiCommand && { aiCommand: logEntry.aiCommand }),
-				// A queued command's card is written here (see agentStore). Its
-				// stamps have to survive, or a failed dispatch cannot take the card
-				// back out and nothing can tell which queued item the card is.
-				...(logEntry.queuedItemId && { queuedItemId: logEntry.queuedItemId }),
-				...(logEntry.forceParallel && { forceParallel: true }),
+	addLogToTab: (sessionId, logEntry, tabId?) => {
+		const entry: LogEntry = {
+			id: logEntry.id || generateId(),
+			timestamp: logEntry.timestamp || Date.now(),
+			source: logEntry.source,
+			text: logEntry.text,
+			...(logEntry.images && { images: logEntry.images }),
+			...(logEntry.delivered !== undefined && { delivered: logEntry.delivered }),
+			...('aiCommand' in logEntry && logEntry.aiCommand && { aiCommand: logEntry.aiCommand }),
+			// A queued command's card is written here (see agentStore). Its
+			// stamps have to survive, or a failed dispatch cannot take the card
+			// back out and nothing can tell which queued item the card is.
+			...(logEntry.queuedItemId && { queuedItemId: logEntry.queuedItemId }),
+			...(logEntry.forceParallel && { forceParallel: true }),
+		};
+
+		get().updateSession(sessionId, (session) => {
+			const targetTab = tabId
+				? session.aiTabs.find((tab) => tab.id === tabId)
+				: getActiveTab(session);
+
+			if (!targetTab) {
+				logger.error(
+					'[addLogToTab] No target tab found - session has no aiTabs, this should not happen'
+				);
+				return session;
+			}
+
+			return {
+				...session,
+				aiTabs: mapSessionTab(session.aiTabs, targetTab.id, (tab) => ({
+					...tab,
+					logs: [...tab.logs, entry],
+				})),
 			};
-
-			const newSessions = s.sessions.map((session) => {
-				if (session.id !== sessionId) return session;
-
-				const targetTab = tabId
-					? session.aiTabs.find((tab) => tab.id === tabId)
-					: getActiveTab(session);
-
-				if (!targetTab) {
-					logger.error(
-						'[addLogToTab] No target tab found - session has no aiTabs, this should not happen'
-					);
-					return session;
-				}
-
-				return {
-					...session,
-					aiTabs: session.aiTabs.map((tab) =>
-						tab.id === targetTab.id ? { ...tab, logs: [...tab.logs, entry] } : tab
-					),
-				};
-			});
-
-			return { sessions: newSessions };
-		}),
+		});
+	},
 }));
 
 // ============================================================================
@@ -508,15 +562,15 @@ export function getSessionAiTab(
 }
 
 /**
- * Patch a session by ID with a shallow `Partial<Session>` update outside React.
+ * Patch a session by ID with a shallow `Partial<Session>` or updater outside React.
  */
-export function updateSession(sessionId: string, updates: Partial<Session>): void {
+export function updateSession(sessionId: string, updates: SessionUpdater): void {
 	useSessionStore.getState().updateSession(sessionId, updates);
 }
 
 /**
  * Update a session by ID using a mapper function.
- * Convenience helper for call sites that need a full session → session transform
+ * Convenience helper for call sites that need a full session -> session transform
  * rather than just a Partial<Session> update.
  *
  * Operates directly on the store outside of React - safe to call from callbacks.
@@ -525,9 +579,7 @@ export function updateSession(sessionId: string, updates: Partial<Session>): voi
  * updateSessionWith(activeSession.id, (s) => ({ ...s, batchRunnerPrompt: prompt }));
  */
 export function updateSessionWith(sessionId: string, updater: (session: Session) => Session): void {
-	useSessionStore
-		.getState()
-		.setSessions((prev: Session[]) => prev.map((s) => (s.id === sessionId ? updater(s) : s)));
+	useSessionStore.getState().updateSession(sessionId, updater);
 }
 
 type SessionTabListKey = 'aiTabs' | 'filePreviewTabs' | 'browserTabs';
@@ -536,83 +588,55 @@ function updateSessionTabList<K extends SessionTabListKey>(
 	sessionId: string,
 	key: K,
 	tabId: string,
-	updater: (tab: NonNullable<Session[K]>[number]) => NonNullable<Session[K]>[number]
+	updater: TabUpdater<NonNullable<Session[K]>[number]>
 ): void {
-	useSessionStore.getState().setSessions((prev: Session[]) =>
-		prev.map((s) => {
-			if (s.id !== sessionId) return s;
-			const tabs = (s[key] || []) as NonNullable<Session[K]>[number][];
-			let changed = false;
-			const nextTabs = tabs.map((t) => {
-				if (t.id !== tabId) return t;
-				const updated = updater(t);
-				if (updated !== t) changed = true;
-				return updated;
-			});
-			return changed ? { ...s, [key]: nextTabs } : s;
-		})
-	);
+	useSessionStore.getState().updateSession(sessionId, (s) => {
+		const tabs = (s[key] || []) as NonNullable<Session[K]>[number][];
+		const nextTabs = mapSessionTab(tabs, tabId, updater);
+		return nextTabs === tabs ? s : { ...s, [key]: nextTabs };
+	});
 }
 
 /**
- * Update a specific AI tab within a session using a mapper function.
- * Convenience helper for tab-level updates that need a full tab → tab transform.
- *
+ * Update a specific AI tab within a session using a partial update or mapper function.
  * Operates directly on the store outside of React - safe to call from callbacks.
  *
  * @example
+ * updateAiTab(sessionId, tabId, { autoSendOnActivate: false });
  * updateAiTab(sessionId, tabId, (tab) => ({ ...tab, autoSendOnActivate: false }));
  */
-export function updateAiTab(
-	sessionId: string,
-	tabId: string,
-	updater: (tab: AITab) => AITab
-): void {
-	updateSessionTabList(sessionId, 'aiTabs', tabId, updater);
+export function updateAiTab(sessionId: string, tabId: string, updater: TabUpdater<AITab>): void {
+	useSessionStore.getState().updateAiTab(sessionId, tabId, updater);
 }
 
 /**
- * Update the active AI tab of the active session using a mapper function.
+ * Update the active AI tab of the active session using a partial update or mapper function.
  * No-op if there is no active session or active AI tab.
  */
-export function updateActiveAiTab(updater: (tab: AITab) => AITab): void {
-	const session = getActiveSession();
-	if (!session) return;
-	const activeTab = getActiveTab(session);
-	if (!activeTab) return;
-	updateAiTab(session.id, activeTab.id, updater);
+export function updateActiveAiTab(updater: TabUpdater<AITab>): void {
+	useSessionStore.getState().updateActiveAiTab(updater);
 }
 
 /**
- * Update a specific file preview tab within a session using a mapper function.
+ * Update a specific file preview tab within a session using a partial update or mapper function.
  * The file-tab counterpart to {@link updateAiTab}.
- *
- * Operates directly on the store outside of React - safe to call from callbacks.
- *
- * @example
- * updateFileTab(sessionId, tabId, (tab) => ({ ...tab, scrollTop }));
  */
 export function updateFileTab(
 	sessionId: string,
 	tabId: string,
-	updater: (tab: FilePreviewTab) => FilePreviewTab
+	updater: TabUpdater<FilePreviewTab>
 ): void {
 	updateSessionTabList(sessionId, 'filePreviewTabs', tabId, updater);
 }
 
 /**
- * Update a specific browser tab within a session using a mapper function.
+ * Update a specific browser tab within a session using a partial update or mapper function.
  * The browser-tab counterpart to {@link updateAiTab}.
- *
- * Operates directly on the store outside of React - safe to call from callbacks.
- *
- * @example
- * updateBrowserTab(sessionId, tabId, (tab) => ({ ...tab, isLoading: false }));
  */
 export function updateBrowserTab(
 	sessionId: string,
 	tabId: string,
-	updater: (tab: BrowserTab) => BrowserTab
+	updater: TabUpdater<BrowserTab>
 ): void {
 	updateSessionTabList(sessionId, 'browserTabs', tabId, updater);
 }

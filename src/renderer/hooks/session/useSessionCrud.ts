@@ -137,8 +137,8 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 	// --- Store actions (stable via getState) ---
 	const { setSessions, setActiveSessionId, setGroups } = useSessionStore.getState();
 	const { setEditingSessionId, setDraggingSessionId, setActiveFocus } = useUIStore.getState();
-	// PERF: Do not call getModalActions() at render time for deleteSession deps -
-	// it returns fresh wrapper functions every call and would bust SessionList memo.
+	// PERF: Read modal actions inside callbacks via useModalStore.getState()
+	// rather than subscribing at render time so SessionList memo stays intact.
 
 	// Multi-window: claim a newly-created agent for the window that created it so
 	// it never momentarily surfaces in the primary's catch-all (spawn flicker).

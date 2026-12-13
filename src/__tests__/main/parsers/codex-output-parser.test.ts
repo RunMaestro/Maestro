@@ -7,7 +7,8 @@ const codexStorage = vi.hoisted(() => ({
 }));
 vi.mock('fs', async () => {
 	const { basename } = await import('node:path');
-	return {
+	const { createMockFsSync } = await import('../../helpers/mockFs');
+	return createMockFsSync({
 		existsSync: (file: unknown) => {
 			const name = basename(String(file));
 			codexStorage.probes.push(`existsSync:${name}`);
@@ -21,7 +22,7 @@ vi.mock('fs', async () => {
 			if (content === undefined) throw new Error('Missing synthetic parser fixture');
 			return content;
 		},
-	};
+	});
 });
 import { CodexOutputParser, unwrapShellCommand } from '../../../main/parsers/codex-output-parser';
 import {
@@ -38,6 +39,8 @@ beforeEach(() => {
 describe('CodexOutputParser', () => {
 	const parser = new CodexOutputParser();
 	const constructionStorageProbes = [...codexStorage.probes];
+	const parseLine = (raw: unknown, p = parser) => p.parseJsonLine(JSON.stringify(raw));
+	const detectLineError = (raw: unknown, p = parser) => p.detectErrorFromLine(JSON.stringify(raw));
 
 	describe('deferred configuration', () => {
 		it('does not probe storage on import, construction or invalid input', () => {
@@ -56,7 +59,7 @@ describe('CodexOutputParser', () => {
 
 		describe.each(['object', 'line'] as const)('%s entry point', (entry) => {
 			const parse = (p: CodexOutputParser, value: unknown) =>
-				entry === 'object' ? p.parseJsonObject(value) : p.parseJsonLine(JSON.stringify(value));
+				entry === 'object' ? p.parseJsonObject(value) : parseLine(value, p);
 			const completed = { type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 2 } };
 
 			it.each([
@@ -202,12 +205,10 @@ describe('CodexOutputParser', () => {
 
 		describe('thread.started events', () => {
 			it('should parse thread.started as init with thread_id as sessionId', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'thread.started',
 					thread_id: '019b29f7-ff2c-78f1-8bcb-ffb434a8e802',
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event).not.toBeNull();
 				expect(event?.type).toBe('init');
 				expect(event?.sessionId).toBe('019b29f7-ff2c-78f1-8bcb-ffb434a8e802');
@@ -216,11 +217,7 @@ describe('CodexOutputParser', () => {
 
 		describe('turn.started events', () => {
 			it('should parse turn.started as system event', () => {
-				const line = JSON.stringify({
-					type: 'turn.started',
-				});
-
-				const event = parser.parseJsonLine(line);
+				const event = parseLine({ type: 'turn.started' });
 				expect(event).not.toBeNull();
 				expect(event?.type).toBe('system');
 			});
@@ -239,9 +236,9 @@ describe('CodexOutputParser', () => {
 				const event = parser.parseJsonObject(raw);
 
 				expect(event).toEqual({ type: 'warning', text: `Codex warning: ${message}`, raw });
-				expect(parser.parseJsonLine(JSON.stringify(raw))).toEqual(event);
+				expect(parseLine(raw)).toEqual(event);
 				expect(parser.detectErrorFromParsed(raw)).toBeNull();
-				expect(parser.detectErrorFromLine(JSON.stringify(raw))).toBeNull();
+				expect(detectLineError(raw)).toBeNull();
 				expect(parser.isResultMessage(event!)).toBe(false);
 			});
 
@@ -275,7 +272,7 @@ describe('CodexOutputParser', () => {
 
 		describe('item.completed events - reasoning', () => {
 			it('should parse reasoning items as partial text', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'item.completed',
 					item: {
 						id: 'item_0',
@@ -283,8 +280,6 @@ describe('CodexOutputParser', () => {
 						text: '**Thinking about the task**\n\nI need to analyze...',
 					},
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event).not.toBeNull();
 				expect(event?.type).toBe('text');
 				// formatReasoningText adds \n\n before **section** markers for readability
@@ -298,33 +293,27 @@ describe('CodexOutputParser', () => {
 			// item that forgets the flag is therefore both invisible in the
 			// thinking panel and liable to be shown as the agent's response.
 			it('tags reasoning items with isReasoning', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'item.completed',
 					item: { id: 'item_0', type: 'reasoning', text: 'weighing the options' },
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.isReasoning).toBe(true);
 			});
 
 			it('tags reasoning items with isReasoning regardless of section markers', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'item.completed',
 					item: { type: 'reasoning', text: 'Plain thinking text' },
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.text).toBe('Plain thinking text');
 				expect(event?.isReasoning).toBe(true);
 			});
 
 			it('does not tag agent_message as reasoning', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'item.completed',
 					item: { type: 'agent_message', text: 'Here is the answer.' },
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.type).toBe('result');
 				expect(event?.isReasoning).toBeUndefined();
 			});
@@ -332,7 +321,7 @@ describe('CodexOutputParser', () => {
 
 		describe('item.completed events - agent_message', () => {
 			it('should parse agent_message items as result (final response)', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'item.completed',
 					item: {
 						id: 'item_1',
@@ -340,8 +329,6 @@ describe('CodexOutputParser', () => {
 						text: 'Hello! I understand you want me to help with...',
 					},
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event).not.toBeNull();
 				expect(event?.type).toBe('result');
 				expect(event?.text).toBe('Hello! I understand you want me to help with...');
@@ -351,7 +338,7 @@ describe('CodexOutputParser', () => {
 
 		describe('item.completed events - tool_call', () => {
 			it('should parse tool_call items as tool_use', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'item.completed',
 					item: {
 						id: 'item_2',
@@ -360,8 +347,6 @@ describe('CodexOutputParser', () => {
 						args: { command: ['ls', '-la'] },
 					},
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event).not.toBeNull();
 				expect(event?.type).toBe('tool_use');
 				expect(event?.toolName).toBe('shell');
@@ -374,7 +359,7 @@ describe('CodexOutputParser', () => {
 
 		describe('item.completed events - tool_result', () => {
 			it('should parse tool_result items with string output', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'item.completed',
 					item: {
 						id: 'item_3',
@@ -382,8 +367,6 @@ describe('CodexOutputParser', () => {
 						output: 'total 64\ndrwxr-xr-x  12 user...',
 					},
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event).not.toBeNull();
 				expect(event?.type).toBe('tool_use');
 				expect(event?.toolState).toEqual({
@@ -395,16 +378,10 @@ describe('CodexOutputParser', () => {
 			it('should decode tool_result byte array output', () => {
 				// Codex sometimes returns command output as byte arrays
 				const byteArray = [72, 101, 108, 108, 111]; // "Hello"
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'item.completed',
-					item: {
-						id: 'item_4',
-						type: 'tool_result',
-						output: byteArray,
-					},
+					item: { id: 'item_4', type: 'tool_result', output: byteArray },
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event).not.toBeNull();
 				expect(event?.type).toBe('tool_use');
 				expect(event?.toolState).toEqual({
@@ -416,16 +393,10 @@ describe('CodexOutputParser', () => {
 
 		describe('turn.completed events', () => {
 			it('should parse turn.completed as usage event with usage stats', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'turn.completed',
-					usage: {
-						input_tokens: 3492,
-						output_tokens: 15,
-						cached_input_tokens: 3072,
-					},
+					usage: { input_tokens: 3492, output_tokens: 15, cached_input_tokens: 3072 },
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event).not.toBeNull();
 				expect(event?.type).toBe('usage');
 				expect(event?.usage?.inputTokens).toBe(3492);
@@ -434,7 +405,7 @@ describe('CodexOutputParser', () => {
 			});
 
 			it('should include reasoning_output_tokens in output total', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'turn.completed',
 					usage: {
 						input_tokens: 1000,
@@ -442,17 +413,11 @@ describe('CodexOutputParser', () => {
 						reasoning_output_tokens: 50,
 					},
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.usage?.outputTokens).toBe(150); // 100 + 50
 			});
 
 			it('should handle turn.completed without usage stats', () => {
-				const line = JSON.stringify({
-					type: 'turn.completed',
-				});
-
-				const event = parser.parseJsonLine(line);
+				const event = parseLine({ type: 'turn.completed' });
 				expect(event).not.toBeNull();
 				expect(event?.type).toBe('usage');
 				expect(event?.usage).toBeUndefined();
@@ -461,35 +426,24 @@ describe('CodexOutputParser', () => {
 
 		describe('error events', () => {
 			it('should parse error type messages', () => {
-				const line = JSON.stringify({
-					type: 'error',
-					error: 'Rate limit exceeded',
-				});
-
-				const event = parser.parseJsonLine(line);
+				const event = parseLine({ type: 'error', error: 'Rate limit exceeded' });
 				expect(event).not.toBeNull();
 				expect(event?.type).toBe('error');
 				expect(event?.text).toBe('Rate limit exceeded');
 			});
 
 			it('should parse messages with error field', () => {
-				const line = JSON.stringify({
-					error: 'Connection failed',
-				});
-
-				const event = parser.parseJsonLine(line);
+				const event = parseLine({ error: 'Connection failed' });
 				expect(event).not.toBeNull();
 				expect(event?.type).toBe('error');
 				expect(event?.text).toBe('Connection failed');
 			});
 
 			it('should parse error messages with object error field', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'error',
 					error: { message: 'Model not found', type: 'invalid_request_error' },
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event).not.toBeNull();
 				expect(event?.type).toBe('error');
 				expect(event?.text).toBe('Model not found');
@@ -500,12 +454,10 @@ describe('CodexOutputParser', () => {
 				// {"type":"error","message":"..."} with no `error` field. It used to
 				// parse as "Unknown error", and the CLI keeps the first error text of
 				// a turn, so that is what a failed task reported.
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'error',
 					message: '{"error":{"message":"Unsupported value","param":"reasoning.effort"}}',
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.type).toBe('error');
 				expect(event?.text).toBe(
 					'{"error":{"message":"Unsupported value","param":"reasoning.effort"}}'
@@ -515,38 +467,27 @@ describe('CodexOutputParser', () => {
 
 		describe('turn.failed events', () => {
 			it('should parse turn.failed with nested error message', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'turn.failed',
 					error: {
 						message:
 							'stream disconnected before completion: The model gpt-5.3-codex does not exist or you do not have access to it.',
 					},
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event).not.toBeNull();
 				expect(event?.type).toBe('error');
 				expect(event?.text).toContain('gpt-5.3-codex does not exist');
 			});
 
 			it('should parse turn.failed with string error', () => {
-				const line = JSON.stringify({
-					type: 'turn.failed',
-					error: 'API connection lost',
-				});
-
-				const event = parser.parseJsonLine(line);
+				const event = parseLine({ type: 'turn.failed', error: 'API connection lost' });
 				expect(event).not.toBeNull();
 				expect(event?.type).toBe('error');
 				expect(event?.text).toBe('API connection lost');
 			});
 
 			it('should parse turn.failed with no error details', () => {
-				const line = JSON.stringify({
-					type: 'turn.failed',
-				});
-
-				const event = parser.parseJsonLine(line);
+				const event = parseLine({ type: 'turn.failed' });
 				expect(event).not.toBeNull();
 				expect(event?.type).toBe('error');
 				expect(event?.text).toBe('Turn failed');
@@ -565,9 +506,7 @@ describe('CodexOutputParser', () => {
 				type: 'thread.started',
 				thread_id: 'test-123',
 			};
-			const line = JSON.stringify(original);
-
-			const event = parser.parseJsonLine(line);
+			const event = parseLine(original);
 			expect(event?.raw).toEqual(original);
 		});
 	});
@@ -575,63 +514,49 @@ describe('CodexOutputParser', () => {
 	describe('isResultMessage', () => {
 		it('should return true for agent_message events with text', () => {
 			// agent_message items contain the actual response text and are marked as 'result'
-			const event = parser.parseJsonLine(
-				JSON.stringify({
-					type: 'item.completed',
-					item: { type: 'agent_message', text: 'hi' },
-				})
-			);
+			const event = parseLine({
+				type: 'item.completed',
+				item: { type: 'agent_message', text: 'hi' },
+			});
 			expect(event).not.toBeNull();
 			expect(parser.isResultMessage(event!)).toBe(true);
 		});
 
 		it('should return false for non-result events', () => {
-			const initEvent = parser.parseJsonLine(
-				JSON.stringify({ type: 'thread.started', thread_id: 'test-123' })
-			);
+			const initEvent = parseLine({ type: 'thread.started', thread_id: 'test-123' });
 			expect(parser.isResultMessage(initEvent!)).toBe(false);
 
 			// turn.completed is a usage event, not a result
-			const usageEvent = parser.parseJsonLine(JSON.stringify({ type: 'turn.completed' }));
+			const usageEvent = parseLine({ type: 'turn.completed' });
 			expect(parser.isResultMessage(usageEvent!)).toBe(false);
 
 			// reasoning is partial text, not a final result
-			const reasoningEvent = parser.parseJsonLine(
-				JSON.stringify({
-					type: 'item.completed',
-					item: { type: 'reasoning', text: 'thinking...' },
-				})
-			);
+			const reasoningEvent = parseLine({
+				type: 'item.completed',
+				item: { type: 'reasoning', text: 'thinking...' },
+			});
 			expect(parser.isResultMessage(reasoningEvent!)).toBe(false);
 		});
 	});
 
 	describe('extractSessionId', () => {
 		it('should extract session ID from thread.started message', () => {
-			const event = parser.parseJsonLine(
-				JSON.stringify({ type: 'thread.started', thread_id: 'codex-xyz' })
-			);
+			const event = parseLine({ type: 'thread.started', thread_id: 'codex-xyz' });
 			expect(parser.extractSessionId(event!)).toBe('codex-xyz');
 		});
 
 		it('should return null when no session ID', () => {
-			const event = parser.parseJsonLine(JSON.stringify({ type: 'turn.started' }));
+			const event = parseLine({ type: 'turn.started' });
 			expect(parser.extractSessionId(event!)).toBeNull();
 		});
 	});
 
 	describe('extractUsage', () => {
 		it('should extract usage from turn.completed message', () => {
-			const event = parser.parseJsonLine(
-				JSON.stringify({
-					type: 'turn.completed',
-					usage: {
-						input_tokens: 100,
-						output_tokens: 50,
-						cached_input_tokens: 20,
-					},
-				})
-			);
+			const event = parseLine({
+				type: 'turn.completed',
+				usage: { input_tokens: 100, output_tokens: 50, cached_input_tokens: 20 },
+			});
 
 			const usage = parser.extractUsage(event!);
 			expect(usage).not.toBeNull();
@@ -642,22 +567,15 @@ describe('CodexOutputParser', () => {
 		});
 
 		it('should return null when no usage stats', () => {
-			const event = parser.parseJsonLine(
-				JSON.stringify({ type: 'thread.started', thread_id: 'test-123' })
-			);
+			const event = parseLine({ type: 'thread.started', thread_id: 'test-123' });
 			expect(parser.extractUsage(event!)).toBeNull();
 		});
 
 		it('should handle zero tokens', () => {
-			const event = parser.parseJsonLine(
-				JSON.stringify({
-					type: 'turn.completed',
-					usage: {
-						input_tokens: 0,
-						output_tokens: 0,
-					},
-				})
-			);
+			const event = parseLine({
+				type: 'turn.completed',
+				usage: { input_tokens: 0, output_tokens: 0 },
+			});
 
 			const usage = parser.extractUsage(event!);
 			expect(usage?.inputTokens).toBe(0);
@@ -667,44 +585,35 @@ describe('CodexOutputParser', () => {
 
 	describe('extractSlashCommands', () => {
 		it('should return null - Codex does not support slash commands', () => {
-			const event = parser.parseJsonLine(
-				JSON.stringify({ type: 'thread.started', thread_id: 'test-123' })
-			);
+			const event = parseLine({ type: 'thread.started', thread_id: 'test-123' });
 			expect(parser.extractSlashCommands(event!)).toBeNull();
 		});
 	});
 
 	describe('edge cases', () => {
 		it('should handle item.completed without item.type', () => {
-			const event = parser.parseJsonLine(JSON.stringify({ type: 'item.completed', item: {} }));
+			const event = parseLine({ type: 'item.completed', item: {} });
 			expect(event?.type).toBe('system');
 		});
 
 		it('should handle item.completed without item', () => {
-			const event = parser.parseJsonLine(JSON.stringify({ type: 'item.completed' }));
+			const event = parseLine({ type: 'item.completed' });
 			// Should be caught by transformMessage default case
 			expect(event?.type).toBe('system');
 		});
 
 		it('should handle missing text in agent_message', () => {
-			const event = parser.parseJsonLine(
-				JSON.stringify({
-					type: 'item.completed',
-					item: { type: 'agent_message' },
-				})
-			);
+			const event = parseLine({ type: 'item.completed', item: { type: 'agent_message' } });
 			// agent_message is now a result type
 			expect(event?.type).toBe('result');
 			expect(event?.text).toBe('');
 		});
 
 		it('should handle missing args in tool_call', () => {
-			const event = parser.parseJsonLine(
-				JSON.stringify({
-					type: 'item.completed',
-					item: { type: 'tool_call', tool: 'shell' },
-				})
-			);
+			const event = parseLine({
+				type: 'item.completed',
+				item: { type: 'tool_call', tool: 'shell' },
+			});
 			expect(event?.type).toBe('tool_use');
 			expect(event?.toolName).toBe('shell');
 			expect(event?.toolState).toEqual({
@@ -714,12 +623,7 @@ describe('CodexOutputParser', () => {
 		});
 
 		it('should handle missing output in tool_result', () => {
-			const event = parser.parseJsonLine(
-				JSON.stringify({
-					type: 'item.completed',
-					item: { type: 'tool_result' },
-				})
-			);
+			const event = parseLine({ type: 'item.completed', item: { type: 'tool_result' } });
 			expect(event?.type).toBe('tool_use');
 			expect(event?.toolState).toEqual({
 				status: 'completed',
@@ -728,14 +632,12 @@ describe('CodexOutputParser', () => {
 		});
 
 		it('should handle unknown message types as system', () => {
-			const event = parser.parseJsonLine(
-				JSON.stringify({ type: 'unknown.type', data: 'something' })
-			);
+			const event = parseLine({ type: 'unknown.type', data: 'something' });
 			expect(event?.type).toBe('system');
 		});
 
 		it('should handle messages without type', () => {
-			const event = parser.parseJsonLine(JSON.stringify({ data: 'some data' }));
+			const event = parseLine({ data: 'some data' });
 			expect(event?.type).toBe('system');
 		});
 	});
@@ -763,23 +665,14 @@ describe('CodexOutputParser', () => {
 		it('should reset lastToolName after tool_result consumption', () => {
 			const p = new CodexOutputParser();
 			// tool_call → tool_result (consumes name) → another tool_result (no name)
-			p.parseJsonLine(
-				JSON.stringify({
-					type: 'item.completed',
-					item: { type: 'tool_call', tool: 'shell', args: {} },
-				})
+			parseLine(
+				{ type: 'item.completed', item: { type: 'tool_call', tool: 'shell', args: {} } },
+				p
 			);
-			p.parseJsonLine(
-				JSON.stringify({
-					type: 'item.completed',
-					item: { type: 'tool_result', output: 'ok' },
-				})
-			);
-			const orphan = p.parseJsonLine(
-				JSON.stringify({
-					type: 'item.completed',
-					item: { type: 'tool_result', output: 'orphan' },
-				})
+			parseLine({ type: 'item.completed', item: { type: 'tool_result', output: 'ok' } }, p);
+			const orphan = parseLine(
+				{ type: 'item.completed', item: { type: 'tool_result', output: 'orphan' } },
+				p
 			);
 			expect(orphan?.toolName).toBeUndefined();
 		});
@@ -829,17 +722,16 @@ describe('CodexOutputParser', () => {
 			// Legacy/id-less payloads keep the lastToolName fallback.
 			const p = new CodexOutputParser();
 
-			p.parseJsonLine(
-				JSON.stringify({
+			parseLine(
+				{
 					type: 'response_item',
 					payload: { type: 'function_call', name: 'shell', arguments: '{}' },
-				})
+				},
+				p
 			);
-			const output = p.parseJsonLine(
-				JSON.stringify({
-					type: 'response_item',
-					payload: { type: 'function_call_output', output: 'done' },
-				})
+			const output = parseLine(
+				{ type: 'response_item', payload: { type: 'function_call_output', output: 'done' } },
+				p
 			);
 
 			expect(output?.toolName).toBe('shell');
@@ -851,14 +743,15 @@ describe('CodexOutputParser', () => {
 			// thing telling two parallel commands apart.
 			const p = new CodexOutputParser();
 
-			const started = p.parseJsonLine(
-				JSON.stringify({
+			const started = parseLine(
+				{
 					type: 'item.started',
 					item: { id: 'item_1', type: 'command_execution', command: 'npm test' },
-				})
+				},
+				p
 			);
-			const completed = p.parseJsonLine(
-				JSON.stringify({
+			const completed = parseLine(
+				{
 					type: 'item.completed',
 					item: {
 						id: 'item_1',
@@ -868,7 +761,8 @@ describe('CodexOutputParser', () => {
 						aggregated_output: 'ok',
 						exit_code: 0,
 					},
-				})
+				},
+				p
 			);
 
 			expect(started?.toolCallId).toBe('item_1');
@@ -880,11 +774,10 @@ describe('CodexOutputParser', () => {
 		it('should truncate tool output exceeding 10000 chars', () => {
 			const p = new CodexOutputParser();
 			const longOutput = 'x'.repeat(15000);
-			const line = JSON.stringify({
-				type: 'item.completed',
-				item: { type: 'tool_result', output: longOutput },
-			});
-			const event = p.parseJsonLine(line);
+			const event = parseLine(
+				{ type: 'item.completed', item: { type: 'tool_result', output: longOutput } },
+				p
+			);
 			expect(event?.toolState?.output).toContain('... [output truncated, 15000 chars total]');
 			// The truncated output should start with 10000 'x' chars
 			expect(event?.toolState?.output?.startsWith('x'.repeat(10000))).toBe(true);
@@ -893,11 +786,10 @@ describe('CodexOutputParser', () => {
 		it('should not truncate tool output within limit', () => {
 			const p = new CodexOutputParser();
 			const shortOutput = 'x'.repeat(5000);
-			const line = JSON.stringify({
-				type: 'item.completed',
-				item: { type: 'tool_result', output: shortOutput },
-			});
-			const event = p.parseJsonLine(line);
+			const event = parseLine(
+				{ type: 'item.completed', item: { type: 'tool_result', output: shortOutput } },
+				p
+			);
 			expect(event?.toolState?.output).toBe(shortOutput);
 		});
 	});
@@ -909,8 +801,7 @@ describe('CodexOutputParser', () => {
 		});
 
 		it('should detect authentication errors from JSON', () => {
-			const line = JSON.stringify({ type: 'error', error: 'invalid api key' });
-			const error = parser.detectErrorFromLine(line);
+			const error = detectLineError({ type: 'error', error: 'invalid api key' });
 			expect(error).not.toBeNull();
 			expect(error?.type).toBe('auth_expired');
 			expect(error?.agentId).toBe('codex');
@@ -920,7 +811,7 @@ describe('CodexOutputParser', () => {
 		// the fallback emitted `recoverable: true` and the retry scheduler read
 		// "try again" out of the message and probed forever.
 		it('marks a hard client error non-recoverable', () => {
-			const line = JSON.stringify({
+			const error = detectLineError({
 				type: 'error',
 				status: 400,
 				error: {
@@ -929,19 +820,17 @@ describe('CodexOutputParser', () => {
 						"The 'gpt-6-astra' model requires a newer version of Codex. Please upgrade to the latest app or CLI and try again.",
 				},
 			});
-			const error = parser.detectErrorFromLine(line);
 			expect(error).not.toBeNull();
 			expect(error?.recoverable).toBe(false);
 			expect(error?.message).toContain('gpt-6-astra');
 		});
 
 		it('leaves a 429 recoverable', () => {
-			const line = JSON.stringify({
+			const error = detectLineError({
 				type: 'error',
 				status: 429,
 				error: { type: 'rate_limit_error', message: 'usage limit reached' },
 			});
-			const error = parser.detectErrorFromLine(line);
 			expect(error).not.toBeNull();
 			expect(error?.recoverable).toBe(true);
 		});
@@ -964,7 +853,7 @@ describe('CodexOutputParser', () => {
 			});
 
 			it('surfaces as progress text kept out of the final answer', () => {
-				const event = parser.parseJsonLine(JSON.stringify({ type: 'error', message: notices[0] }));
+				const event = parseLine({ type: 'error', message: notices[0] });
 				expect(event?.type).toBe('text');
 				expect(event?.text).toBe(notices[0]);
 				expect(event?.isPartial).toBe(true);
@@ -989,39 +878,35 @@ describe('CodexOutputParser', () => {
 			});
 
 			it('does not retry a permanent failure behind the same prefix', () => {
-				const line = JSON.stringify({
+				const error = detectLineError({
 					type: 'error',
 					message: 'stream disconnected before completion: The model gpt-x does not exist',
 				});
-				const error = parser.detectErrorFromLine(line);
 				expect(error?.type).not.toBe('network_error');
 				expect(error ? classifyRetryableError(error) : null).toBeNull();
 			});
 		});
 
 		it('should detect rate limit errors from JSON', () => {
-			const line = JSON.stringify({ error: 'rate limit exceeded' });
-			const error = parser.detectErrorFromLine(line);
+			const error = detectLineError({ error: 'rate limit exceeded' });
 			expect(error).not.toBeNull();
 			expect(error?.type).toBe('rate_limited');
 		});
 
 		it('should detect token exhaustion errors from JSON', () => {
-			const line = JSON.stringify({ type: 'error', error: 'maximum tokens exceeded' });
-			const error = parser.detectErrorFromLine(line);
+			const error = detectLineError({ type: 'error', error: 'maximum tokens exceeded' });
 			expect(error).not.toBeNull();
 			expect(error?.type).toBe('token_exhaustion');
 		});
 
 		it('should detect errors from turn.failed JSON with object error', () => {
-			const line = JSON.stringify({
+			const error = detectLineError({
 				type: 'turn.failed',
 				error: {
 					message:
 						'stream disconnected before completion: The model gpt-5.3-codex does not exist or you do not have access to it.',
 				},
 			});
-			const error = parser.detectErrorFromLine(line);
 			expect(error).not.toBeNull();
 			expect(error?.type).toBe('unknown');
 			expect(error?.agentId).toBe('codex');
@@ -1030,11 +915,7 @@ describe('CodexOutputParser', () => {
 		});
 
 		it('should detect errors from turn.failed JSON with string error', () => {
-			const line = JSON.stringify({
-				type: 'turn.failed',
-				error: 'rate limit exceeded',
-			});
-			const error = parser.detectErrorFromLine(line);
+			const error = detectLineError({ type: 'turn.failed', error: 'rate limit exceeded' });
 			expect(error).not.toBeNull();
 			expect(error?.type).toBe('rate_limited');
 			expect(error?.agentId).toBe('codex');
@@ -1052,8 +933,7 @@ describe('CodexOutputParser', () => {
 		});
 
 		it('should include parsedJson on matched pattern errors', () => {
-			const line = JSON.stringify({ type: 'error', error: 'rate limit exceeded' });
-			const error = parser.detectErrorFromLine(line);
+			const error = detectLineError({ type: 'error', error: 'rate limit exceeded' });
 			expect(error?.parsedJson).toBeDefined();
 		});
 	});
@@ -1138,7 +1018,7 @@ describe('CodexOutputParser', () => {
 
 	describe('session_meta events', () => {
 		it('should parse session_meta as init with payload.id as sessionId', () => {
-			const line = JSON.stringify({
+			const event = parseLine({
 				type: 'session_meta',
 				timestamp: '2026-03-08T03:10:29.069Z',
 				payload: {
@@ -1148,24 +1028,20 @@ describe('CodexOutputParser', () => {
 					model_provider: 'openai',
 				},
 			});
-
-			const event = parser.parseJsonLine(line);
 			expect(event).not.toBeNull();
 			expect(event?.type).toBe('init');
 			expect(event?.sessionId).toBe('019ccb6c-c0fd-7b70-92b7-558f514099c6');
 		});
 
 		it('should handle session_meta without payload', () => {
-			const line = JSON.stringify({ type: 'session_meta' });
-			const event = parser.parseJsonLine(line);
+			const event = parseLine({ type: 'session_meta' });
 			// Without payload, falls through to default case
 			expect(event).not.toBeNull();
 			expect(event?.type).toBe('system');
 		});
 
 		it('should handle session_meta with empty payload', () => {
-			const line = JSON.stringify({ type: 'session_meta', payload: {} });
-			const event = parser.parseJsonLine(line);
+			const event = parseLine({ type: 'session_meta', payload: {} });
 			expect(event?.type).toBe('init');
 			expect(event?.sessionId).toBeUndefined();
 		});
@@ -1173,7 +1049,7 @@ describe('CodexOutputParser', () => {
 
 	describe('turn_context events', () => {
 		it('should parse turn_context as system event', () => {
-			const line = JSON.stringify({
+			const event = parseLine({
 				type: 'turn_context',
 				payload: {
 					model: 'gpt-5.2-codex-max',
@@ -1181,8 +1057,6 @@ describe('CodexOutputParser', () => {
 					turn_id: 'turn-123',
 				},
 			});
-
-			const event = parser.parseJsonLine(line);
 			expect(event).not.toBeNull();
 			expect(event?.type).toBe('system');
 		});
@@ -1191,22 +1065,15 @@ describe('CodexOutputParser', () => {
 			const p = new CodexOutputParser();
 
 			// Parse a turn_context that sets model info
-			p.parseJsonLine(
-				JSON.stringify({
-					type: 'turn_context',
-					payload: {
-						model: 'o3',
-						model_context_window: 200000,
-					},
-				})
+			parseLine(
+				{ type: 'turn_context', payload: { model: 'o3', model_context_window: 200000 } },
+				p
 			);
 
 			// Verify the context window is used in subsequent usage events
-			const usageEvent = p.parseJsonLine(
-				JSON.stringify({
-					type: 'turn.completed',
-					usage: { input_tokens: 100, output_tokens: 50 },
-				})
+			const usageEvent = parseLine(
+				{ type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 50 } },
+				p
 			);
 			expect(usageEvent?.usage?.contextWindow).toBe(200000);
 			// The window came from Codex's own turn_context, so it is authoritative
@@ -1219,11 +1086,9 @@ describe('CodexOutputParser', () => {
 
 			// No turn_context and no model_context_window anywhere: the window can
 			// only be the first parse's config / lookup-table seed.
-			const usageEvent = p.parseJsonLine(
-				JSON.stringify({
-					type: 'turn.completed',
-					usage: { input_tokens: 100, output_tokens: 50 },
-				})
+			const usageEvent = parseLine(
+				{ type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 50 } },
+				p
 			);
 			expect(usageEvent?.usage?.contextWindow).toBeGreaterThan(0);
 			expect(usageEvent?.usage?.contextWindowReported).toBe(false);
@@ -1240,8 +1105,8 @@ describe('CodexOutputParser', () => {
 			const p = new CodexOutputParser();
 
 			// No turn_context at all - the window arrives only on token_count.
-			const tokenCountEvent = p.parseJsonLine(
-				JSON.stringify({
+			const tokenCountEvent = parseLine(
+				{
 					type: 'event_msg',
 					payload: {
 						type: 'token_count',
@@ -1250,26 +1115,24 @@ describe('CodexOutputParser', () => {
 							total_token_usage: { input_tokens: 100, output_tokens: 50 },
 						},
 					},
-				})
+				},
+				p
 			);
 			expect(tokenCountEvent?.usage?.contextWindow).toBe(272000);
 			expect(tokenCountEvent?.usage?.contextWindowReported).toBe(true);
 
 			// The very next event of the same turn must agree. Before the fix this
 			// returned the seed with contextWindowReported false.
-			const completedEvent = p.parseJsonLine(
-				JSON.stringify({
-					type: 'turn.completed',
-					usage: { input_tokens: 100, output_tokens: 50 },
-				})
+			const completedEvent = parseLine(
+				{ type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 50 } },
+				p
 			);
 			expect(completedEvent?.usage?.contextWindow).toBe(272000);
 			expect(completedEvent?.usage?.contextWindowReported).toBe(true);
 		});
 
 		it('should handle turn_context without payload', () => {
-			const line = JSON.stringify({ type: 'turn_context' });
-			const event = parser.parseJsonLine(line);
+			const event = parseLine({ type: 'turn_context' });
 			expect(event?.type).toBe('system');
 		});
 	});
@@ -1277,7 +1140,7 @@ describe('CodexOutputParser', () => {
 	describe('event_msg events', () => {
 		describe('agent_message type', () => {
 			it('should parse commentary phase as partial text', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'event_msg',
 					payload: {
 						type: 'agent_message',
@@ -1285,8 +1148,6 @@ describe('CodexOutputParser', () => {
 						phase: 'commentary',
 					},
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event).not.toBeNull();
 				expect(event?.type).toBe('text');
 				expect(event?.text).toBe('Looking at the code now...');
@@ -1294,7 +1155,7 @@ describe('CodexOutputParser', () => {
 			});
 
 			it('should parse non-commentary agent_message as result', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'event_msg',
 					payload: {
 						type: 'agent_message',
@@ -1302,45 +1163,32 @@ describe('CodexOutputParser', () => {
 						phase: 'final',
 					},
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.type).toBe('result');
 				expect(event?.text).toBe('Here is the final answer.');
 				expect(event?.isPartial).toBe(false);
 			});
 
 			it('should parse agent_message without phase as result', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'event_msg',
-					payload: {
-						type: 'agent_message',
-						message: 'Done.',
-					},
+					payload: { type: 'agent_message', message: 'Done.' },
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.type).toBe('result');
 				expect(event?.text).toBe('Done.');
 			});
 
 			it('should handle agent_message with empty message', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'event_msg',
-					payload: {
-						type: 'agent_message',
-						message: '',
-					},
+					payload: { type: 'agent_message', message: '' },
 				});
-
-				// Empty message falls through to system event
-				const event = parser.parseJsonLine(line);
 				expect(event?.type).toBe('system');
 			});
 		});
 
 		describe('token_count type', () => {
 			it('should parse token_count as usage event', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'event_msg',
 					payload: {
 						type: 'token_count',
@@ -1356,8 +1204,6 @@ describe('CodexOutputParser', () => {
 						},
 					},
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event).not.toBeNull();
 				expect(event?.type).toBe('usage');
 				expect(event?.usage?.inputTokens).toBe(5000);
@@ -1372,8 +1218,8 @@ describe('CodexOutputParser', () => {
 			it('should use cached context window when model_context_window not in payload', () => {
 				const p = new CodexOutputParser();
 
-				const event = p.parseJsonLine(
-					JSON.stringify({
+				const event = parseLine(
+					{
 						type: 'event_msg',
 						payload: {
 							type: 'token_count',
@@ -1384,7 +1230,8 @@ describe('CodexOutputParser', () => {
 								},
 							},
 						},
-					})
+					},
+					p
 				);
 
 				// Should fall back to cached context window (default model)
@@ -1394,7 +1241,7 @@ describe('CodexOutputParser', () => {
 			});
 
 			it('should handle token_count with zero values', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'event_msg',
 					payload: {
 						type: 'token_count',
@@ -1408,57 +1255,35 @@ describe('CodexOutputParser', () => {
 						},
 					},
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.usage?.inputTokens).toBe(0);
 				expect(event?.usage?.outputTokens).toBe(0);
 			});
 
 			it('should handle token_count without total_token_usage', () => {
-				const line = JSON.stringify({
-					type: 'event_msg',
-					payload: {
-						type: 'token_count',
-						info: {},
-					},
-				});
-
-				// No total_token_usage means it falls through to default system event
-				const event = parser.parseJsonLine(line);
+				const event = parseLine({ type: 'event_msg', payload: { type: 'token_count', info: {} } });
 				expect(event?.type).toBe('system');
 			});
 		});
 
 		describe('other event_msg types', () => {
 			it('should parse task_started as system event', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'event_msg',
-					payload: {
-						type: 'task_started',
-						message: 'Starting task...',
-					},
+					payload: { type: 'task_started', message: 'Starting task...' },
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.type).toBe('system');
 			});
 
 			it('should parse user_message as system event', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'event_msg',
-					payload: {
-						type: 'user_message',
-						message: 'User sent a message',
-					},
+					payload: { type: 'user_message', message: 'User sent a message' },
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.type).toBe('system');
 			});
 
 			it('should handle event_msg without payload', () => {
-				const line = JSON.stringify({ type: 'event_msg' });
-				const event = parser.parseJsonLine(line);
+				const event = parseLine({ type: 'event_msg' });
 				expect(event?.type).toBe('system');
 			});
 		});
@@ -1467,7 +1292,7 @@ describe('CodexOutputParser', () => {
 	describe('response_item events', () => {
 		describe('message type', () => {
 			it('should parse assistant message with output_text content', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'response_item',
 					payload: {
 						type: 'message',
@@ -1475,15 +1300,13 @@ describe('CodexOutputParser', () => {
 						content: [{ type: 'output_text', text: 'Hello world' }],
 					},
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.type).toBe('result');
 				expect(event?.text).toBe('Hello world');
 				expect(event?.isPartial).toBe(false);
 			});
 
 			it('should parse assistant commentary as partial text', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'response_item',
 					payload: {
 						type: 'message',
@@ -1492,15 +1315,13 @@ describe('CodexOutputParser', () => {
 						content: [{ type: 'output_text', text: 'Analyzing...' }],
 					},
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.type).toBe('text');
 				expect(event?.text).toBe('Analyzing...');
 				expect(event?.isPartial).toBe(true);
 			});
 
 			it('should parse user message as system event', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'response_item',
 					payload: {
 						type: 'message',
@@ -1508,13 +1329,11 @@ describe('CodexOutputParser', () => {
 						content: [{ type: 'input_text', text: 'Fix the bug' }],
 					},
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.type).toBe('system');
 			});
 
 			it('should handle message with multiple content parts', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'response_item',
 					payload: {
 						type: 'message',
@@ -1525,41 +1344,28 @@ describe('CodexOutputParser', () => {
 						],
 					},
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.text).toBe('Part one. Part two.');
 			});
 
 			it('should handle message with empty content array', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'response_item',
-					payload: {
-						type: 'message',
-						role: 'assistant',
-						content: [],
-					},
+					payload: { type: 'message', role: 'assistant', content: [] },
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.type).toBe('result');
 				expect(event?.text).toBe('');
 			});
 
 			it('should handle message without content', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'response_item',
-					payload: {
-						type: 'message',
-						role: 'assistant',
-					},
+					payload: { type: 'message', role: 'assistant' },
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.text).toBe('');
 			});
 
 			it('should filter non-text content types', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'response_item',
 					payload: {
 						type: 'message',
@@ -1570,13 +1376,11 @@ describe('CodexOutputParser', () => {
 						],
 					},
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.text).toBe('Visible text');
 			});
 
 			it('should handle input_text and text content types', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'response_item',
 					payload: {
 						type: 'message',
@@ -1588,15 +1392,13 @@ describe('CodexOutputParser', () => {
 						],
 					},
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.text).toBe('Input content Plain text Output content');
 			});
 		});
 
 		describe('function_call type', () => {
 			it('should parse function_call as tool_use with running status', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'response_item',
 					payload: {
 						type: 'function_call',
@@ -1605,8 +1407,6 @@ describe('CodexOutputParser', () => {
 						call_id: 'call_abc123',
 					},
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.type).toBe('tool_use');
 				expect(event?.toolName).toBe('shell_command');
 				expect(event?.toolState).toEqual({
@@ -1616,7 +1416,7 @@ describe('CodexOutputParser', () => {
 			});
 
 			it('should handle function_call with invalid JSON arguments', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'response_item',
 					payload: {
 						type: 'function_call',
@@ -1625,8 +1425,6 @@ describe('CodexOutputParser', () => {
 						call_id: 'call_bad',
 					},
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.type).toBe('tool_use');
 				expect(event?.toolName).toBe('shell_command');
 				// Invalid JSON falls back to the raw string
@@ -1634,38 +1432,26 @@ describe('CodexOutputParser', () => {
 			});
 
 			it('should handle function_call with empty arguments', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'response_item',
-					payload: {
-						type: 'function_call',
-						name: 'some_tool',
-						call_id: 'call_empty',
-					},
+					payload: { type: 'function_call', name: 'some_tool', call_id: 'call_empty' },
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.type).toBe('tool_use');
 				expect((event?.toolState as { input: unknown }).input).toEqual({});
 			});
 
 			it('should handle function_call without name', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'response_item',
-					payload: {
-						type: 'function_call',
-						arguments: '{}',
-						call_id: 'call_noname',
-					},
+					payload: { type: 'function_call', arguments: '{}', call_id: 'call_noname' },
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.toolName).toBe('unknown');
 			});
 		});
 
 		describe('custom_tool_call type', () => {
 			it('should parse custom_tool_call as tool_use', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'response_item',
 					payload: {
 						type: 'custom_tool_call',
@@ -1674,8 +1460,6 @@ describe('CodexOutputParser', () => {
 						call_id: 'call_custom1',
 					},
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.type).toBe('tool_use');
 				expect(event?.toolName).toBe('apply_patch');
 			});
@@ -1686,8 +1470,8 @@ describe('CodexOutputParser', () => {
 				const p = new CodexOutputParser();
 
 				// First emit a function_call to set the tool name
-				p.parseJsonLine(
-					JSON.stringify({
+				parseLine(
+					{
 						type: 'response_item',
 						payload: {
 							type: 'function_call',
@@ -1695,18 +1479,20 @@ describe('CodexOutputParser', () => {
 							arguments: '{}',
 							call_id: 'call_out1',
 						},
-					})
+					},
+					p
 				);
 
-				const event = p.parseJsonLine(
-					JSON.stringify({
+				const event = parseLine(
+					{
 						type: 'response_item',
 						payload: {
 							type: 'function_call_output',
 							call_id: 'call_out1',
 							output: 'Command output here',
 						},
-					})
+					},
+					p
 				);
 
 				expect(event?.type).toBe('tool_use');
@@ -1720,25 +1506,28 @@ describe('CodexOutputParser', () => {
 			it('should clear tool name after function_call_output', () => {
 				const p = new CodexOutputParser();
 
-				p.parseJsonLine(
-					JSON.stringify({
+				parseLine(
+					{
 						type: 'response_item',
 						payload: { type: 'function_call', name: 'tool_a', arguments: '{}', call_id: 'c1' },
-					})
+					},
+					p
 				);
-				p.parseJsonLine(
-					JSON.stringify({
+				parseLine(
+					{
 						type: 'response_item',
 						payload: { type: 'function_call_output', call_id: 'c1', output: 'ok' },
-					})
+					},
+					p
 				);
 
 				// Next output should not carry over the tool name
-				const orphan = p.parseJsonLine(
-					JSON.stringify({
+				const orphan = parseLine(
+					{
 						type: 'response_item',
 						payload: { type: 'function_call_output', call_id: 'c2', output: 'orphan' },
-					})
+					},
+					p
 				);
 				expect(orphan?.toolName).toBeUndefined();
 			});
@@ -1751,14 +1540,15 @@ describe('CodexOutputParser', () => {
 				// arrived either mislabeled with the other tool or with no name at all.
 				const p = new CodexOutputParser();
 
-				p.parseJsonLine(
-					JSON.stringify({
+				parseLine(
+					{
 						type: 'response_item',
 						payload: { type: 'function_call', name: 'legacy_tool', arguments: '{}' },
-					})
+					},
+					p
 				);
-				p.parseJsonLine(
-					JSON.stringify({
+				parseLine(
+					{
 						type: 'response_item',
 						payload: {
 							type: 'function_call',
@@ -1766,20 +1556,23 @@ describe('CodexOutputParser', () => {
 							arguments: '{}',
 							call_id: 'c9',
 						},
-					})
+					},
+					p
 				);
-				p.parseJsonLine(
-					JSON.stringify({
+				parseLine(
+					{
 						type: 'response_item',
 						payload: { type: 'function_call_output', call_id: 'c9', output: 'done' },
-					})
+					},
+					p
 				);
 
-				const idless = p.parseJsonLine(
-					JSON.stringify({
+				const idless = parseLine(
+					{
 						type: 'response_item',
 						payload: { type: 'function_call_output', output: 'legacy output' },
-					})
+					},
+					p
 				);
 
 				expect(idless?.toolName).toBe('legacy_tool');
@@ -1787,11 +1580,9 @@ describe('CodexOutputParser', () => {
 
 			it('should handle function_call_output with undefined output', () => {
 				const p = new CodexOutputParser();
-				const event = p.parseJsonLine(
-					JSON.stringify({
-						type: 'response_item',
-						payload: { type: 'function_call_output', call_id: 'c_none' },
-					})
+				const event = parseLine(
+					{ type: 'response_item', payload: { type: 'function_call_output', call_id: 'c_none' } },
+					p
 				);
 				expect(event?.toolState).toEqual({
 					status: 'completed',
@@ -1804,8 +1595,8 @@ describe('CodexOutputParser', () => {
 			it('should parse custom_tool_call_output as completed tool_use', () => {
 				const p = new CodexOutputParser();
 
-				p.parseJsonLine(
-					JSON.stringify({
+				parseLine(
+					{
 						type: 'response_item',
 						payload: {
 							type: 'custom_tool_call',
@@ -1813,18 +1604,20 @@ describe('CodexOutputParser', () => {
 							arguments: '{}',
 							call_id: 'call_custom_out',
 						},
-					})
+					},
+					p
 				);
 
-				const event = p.parseJsonLine(
-					JSON.stringify({
+				const event = parseLine(
+					{
 						type: 'response_item',
 						payload: {
 							type: 'custom_tool_call_output',
 							call_id: 'call_custom_out',
 							output: 'Patch applied',
 						},
-					})
+					},
+					p
 				);
 
 				expect(event?.type).toBe('tool_use');
@@ -1838,7 +1631,7 @@ describe('CodexOutputParser', () => {
 
 		describe('reasoning type', () => {
 			it('should parse string[] summary as partial text with isReasoning', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'response_item',
 					payload: {
 						type: 'reasoning',
@@ -1846,8 +1639,6 @@ describe('CodexOutputParser', () => {
 						encrypted_content: 'base64data...',
 					},
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.type).toBe('text');
 				expect(event?.isPartial).toBe(true);
 				expect(event?.isReasoning).toBe(true);
@@ -1855,7 +1646,7 @@ describe('CodexOutputParser', () => {
 			});
 
 			it('should parse summary_text object array (Responses API shape) as partial text', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'response_item',
 					payload: {
 						type: 'reasoning',
@@ -1865,8 +1656,6 @@ describe('CodexOutputParser', () => {
 						],
 					},
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.type).toBe('text');
 				expect(event?.isPartial).toBe(true);
 				expect(event?.isReasoning).toBe(true);
@@ -1875,51 +1664,35 @@ describe('CodexOutputParser', () => {
 			});
 
 			it('should fall back to system event when only encrypted_content is present', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'response_item',
-					payload: {
-						type: 'reasoning',
-						encrypted_content: 'base64data...',
-					},
+					payload: { type: 'reasoning', encrypted_content: 'base64data...' },
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.type).toBe('system');
 			});
 
 			it('should fall back to system event when summary contains only blank strings', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'response_item',
-					payload: {
-						type: 'reasoning',
-						summary: ['   ', ''],
-					},
+					payload: { type: 'reasoning', summary: [' ', ''] },
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.type).toBe('system');
 			});
 		});
 
 		describe('unknown response_item type', () => {
 			it('should parse unknown payload type as system event', () => {
-				const line = JSON.stringify({
+				const event = parseLine({
 					type: 'response_item',
-					payload: {
-						type: 'unknown_new_type',
-						data: 'something',
-					},
+					payload: { type: 'unknown_new_type', data: 'something' },
 				});
-
-				const event = parser.parseJsonLine(line);
 				expect(event?.type).toBe('system');
 			});
 		});
 
 		describe('response_item without payload', () => {
 			it('should fall through to default system event', () => {
-				const line = JSON.stringify({ type: 'response_item' });
-				const event = parser.parseJsonLine(line);
+				const event = parseLine({ type: 'response_item' });
 				expect(event?.type).toBe('system');
 			});
 		});
@@ -1927,16 +1700,10 @@ describe('CodexOutputParser', () => {
 
 	describe('item.started events', () => {
 		it('should parse command_execution as running tool_use', () => {
-			const line = JSON.stringify({
+			const event = parseLine({
 				type: 'item.started',
-				item: {
-					type: 'command_execution',
-					command: 'npm test',
-					status: 'in_progress',
-				},
+				item: { type: 'command_execution', command: 'npm test', status: 'in_progress' },
 			});
-
-			const event = parser.parseJsonLine(line);
 			expect(event?.type).toBe('tool_use');
 			expect(event?.toolName).toBe('shell');
 			expect(event?.toolState).toEqual({
@@ -1946,20 +1713,12 @@ describe('CodexOutputParser', () => {
 		});
 
 		it('should parse unknown item.started type as system event', () => {
-			const line = JSON.stringify({
-				type: 'item.started',
-				item: {
-					type: 'unknown_type',
-				},
-			});
-
-			const event = parser.parseJsonLine(line);
+			const event = parseLine({ type: 'item.started', item: { type: 'unknown_type' } });
 			expect(event?.type).toBe('system');
 		});
 
 		it('should handle item.started without item', () => {
-			const line = JSON.stringify({ type: 'item.started' });
-			const event = parser.parseJsonLine(line);
+			const event = parseLine({ type: 'item.started' });
 			// Falls through to default handler (no item field)
 			expect(event?.type).toBe('system');
 		});
@@ -1967,7 +1726,7 @@ describe('CodexOutputParser', () => {
 
 	describe('item.completed - command_execution events', () => {
 		it('should parse completed command_execution with output', () => {
-			const line = JSON.stringify({
+			const event = parseLine({
 				type: 'item.completed',
 				item: {
 					type: 'command_execution',
@@ -1977,8 +1736,6 @@ describe('CodexOutputParser', () => {
 					status: 'completed',
 				},
 			});
-
-			const event = parser.parseJsonLine(line);
 			expect(event?.type).toBe('tool_use');
 			expect(event?.toolName).toBe('shell');
 			expect(event?.toolState).toEqual({
@@ -1990,7 +1747,7 @@ describe('CodexOutputParser', () => {
 		});
 
 		it('should parse failed command_execution', () => {
-			const line = JSON.stringify({
+			const event = parseLine({
 				type: 'item.completed',
 				item: {
 					type: 'command_execution',
@@ -2000,8 +1757,6 @@ describe('CodexOutputParser', () => {
 					status: 'failed',
 				},
 			});
-
-			const event = parser.parseJsonLine(line);
 			expect(event?.type).toBe('tool_use');
 			const state = event?.toolState as { status: string; exitCode: number };
 			// A failed command must not draw a check mark in the chat badge.
@@ -2010,7 +1765,7 @@ describe('CodexOutputParser', () => {
 		});
 
 		it('should parse in-progress command_execution', () => {
-			const line = JSON.stringify({
+			const event = parseLine({
 				type: 'item.completed',
 				item: {
 					type: 'command_execution',
@@ -2018,14 +1773,12 @@ describe('CodexOutputParser', () => {
 					status: 'in_progress',
 				},
 			});
-
-			const event = parser.parseJsonLine(line);
 			const state = event?.toolState as { status: string };
 			expect(state.status).toBe('running');
 		});
 
 		it('should handle command_execution with null exit_code', () => {
-			const line = JSON.stringify({
+			const event = parseLine({
 				type: 'item.completed',
 				item: {
 					type: 'command_execution',
@@ -2034,8 +1787,6 @@ describe('CodexOutputParser', () => {
 					status: 'completed',
 				},
 			});
-
-			const event = parser.parseJsonLine(line);
 			const state = event?.toolState as { exitCode: number | null };
 			expect(state.exitCode).toBeNull();
 		});
@@ -2078,19 +1829,17 @@ describe('CodexOutputParser', () => {
 		});
 
 		it('treats a non-zero exit as failed even when Codex says completed', () => {
-			const event = parser.parseJsonLine(
-				JSON.stringify({
-					type: 'item.completed',
-					item: {
-						id: 'item_9',
-						type: 'command_execution',
-						command: 'npm test',
-						aggregated_output: '\u001b[31m1 failing\u001b[0m\r\n',
-						exit_code: 1,
-						status: 'completed',
-					},
-				})
-			);
+			const event = parseLine({
+				type: 'item.completed',
+				item: {
+					id: 'item_9',
+					type: 'command_execution',
+					command: 'npm test',
+					aggregated_output: '\u001b[31m1 failing\u001b[0m\r\n',
+					exit_code: 1,
+					status: 'completed',
+				},
+			});
 			const state = event?.toolState as { status: string; output: string };
 			expect(state.status).toBe('failed');
 			// ANSI and CRLF would print literally in the badge.
@@ -2119,20 +1868,18 @@ describe('CodexOutputParser', () => {
 		});
 
 		it('renders mcp_tool_call with the mcp__server__tool name, arguments, and result text', () => {
-			const event = parser.parseJsonLine(
-				JSON.stringify({
-					type: 'item.completed',
-					item: {
-						id: 'item_2',
-						type: 'mcp_tool_call',
-						server: 'docs',
-						tool: 'search',
-						arguments: { query: 'auth' },
-						result: { content: [{ type: 'text', text: 'found 3 pages' }] },
-						status: 'completed',
-					},
-				})
-			);
+			const event = parseLine({
+				type: 'item.completed',
+				item: {
+					id: 'item_2',
+					type: 'mcp_tool_call',
+					server: 'docs',
+					tool: 'search',
+					arguments: { query: 'auth' },
+					result: { content: [{ type: 'text', text: 'found 3 pages' }] },
+					status: 'completed',
+				},
+			});
 			expect(event?.toolName).toBe('mcp__docs__search');
 			expect(event?.toolState).toEqual({
 				status: 'completed',
@@ -2140,20 +1887,18 @@ describe('CodexOutputParser', () => {
 				output: 'found 3 pages',
 			});
 
-			const failed = parser.parseJsonLine(
-				JSON.stringify({
-					type: 'item.completed',
-					item: {
-						id: 'item_3',
-						type: 'mcp_tool_call',
-						server: 'docs',
-						tool: 'search',
-						arguments: {},
-						error: { message: 'server not running' },
-						status: 'failed',
-					},
-				})
-			);
+			const failed = parseLine({
+				type: 'item.completed',
+				item: {
+					id: 'item_3',
+					type: 'mcp_tool_call',
+					server: 'docs',
+					tool: 'search',
+					arguments: {},
+					error: { message: 'server not running' },
+					status: 'failed',
+				},
+			});
 			expect(failed?.toolState).toMatchObject({ status: 'failed', output: 'server not running' });
 		});
 
@@ -2210,7 +1955,7 @@ describe('CodexOutputParser', () => {
 			};
 
 			const fromObject = parser.parseJsonObject(obj);
-			const fromLine = parser.parseJsonLine(JSON.stringify(obj));
+			const fromLine = parseLine(obj);
 
 			expect(fromObject?.type).toBe(fromLine?.type);
 			expect(fromObject?.sessionId).toBe(fromLine?.sessionId);
@@ -2341,8 +2086,8 @@ describe('CodexOutputParser', () => {
 		it('should carry tool name from function_call to function_call_output', () => {
 			const p = new CodexOutputParser();
 
-			p.parseJsonLine(
-				JSON.stringify({
+			parseLine(
+				{
 					type: 'response_item',
 					payload: {
 						type: 'function_call',
@@ -2350,18 +2095,20 @@ describe('CodexOutputParser', () => {
 						arguments: '{"path":"main.ts"}',
 						call_id: 'call_rf1',
 					},
-				})
+				},
+				p
 			);
 
-			const result = p.parseJsonLine(
-				JSON.stringify({
+			const result = parseLine(
+				{
 					type: 'response_item',
 					payload: {
 						type: 'function_call_output',
 						call_id: 'call_rf1',
 						output: 'file contents...',
 					},
-				})
+				},
+				p
 			);
 
 			expect(result?.toolName).toBe('read_file');
@@ -2370,8 +2117,8 @@ describe('CodexOutputParser', () => {
 		it('should carry tool name from custom_tool_call to custom_tool_call_output', () => {
 			const p = new CodexOutputParser();
 
-			p.parseJsonLine(
-				JSON.stringify({
+			parseLine(
+				{
 					type: 'response_item',
 					payload: {
 						type: 'custom_tool_call',
@@ -2379,18 +2126,20 @@ describe('CodexOutputParser', () => {
 						arguments: '{}',
 						call_id: 'call_ct1',
 					},
-				})
+				},
+				p
 			);
 
-			const result = p.parseJsonLine(
-				JSON.stringify({
+			const result = parseLine(
+				{
 					type: 'response_item',
 					payload: {
 						type: 'custom_tool_call_output',
 						call_id: 'call_ct1',
 						output: 'Patch applied',
 					},
-				})
+				},
+				p
 			);
 
 			expect(result?.toolName).toBe('apply_patch');
@@ -2399,38 +2148,29 @@ describe('CodexOutputParser', () => {
 
 	describe('formatReasoningText edge cases', () => {
 		it('should add line breaks before bold markdown sections', () => {
-			const event = parser.parseJsonLine(
-				JSON.stringify({
-					type: 'item.completed',
-					item: {
-						type: 'reasoning',
-						text: 'Starting **Phase 1** then **Phase 2** done',
-					},
-				})
-			);
+			const event = parseLine({
+				type: 'item.completed',
+				item: {
+					type: 'reasoning',
+					text: 'Starting **Phase 1** then **Phase 2** done',
+				},
+			});
 
 			expect(event?.text).toContain('\n\n**Phase 1**');
 			expect(event?.text).toContain('\n\n**Phase 2**');
 		});
 
 		it('should handle empty text in reasoning', () => {
-			const event = parser.parseJsonLine(
-				JSON.stringify({
-					type: 'item.completed',
-					item: { type: 'reasoning', text: '' },
-				})
-			);
+			const event = parseLine({ type: 'item.completed', item: { type: 'reasoning', text: '' } });
 
 			expect(event?.text).toBe('');
 		});
 
 		it('should handle text without bold markers', () => {
-			const event = parser.parseJsonLine(
-				JSON.stringify({
-					type: 'item.completed',
-					item: { type: 'reasoning', text: 'Plain thinking text' },
-				})
-			);
+			const event = parseLine({
+				type: 'item.completed',
+				item: { type: 'reasoning', text: 'Plain thinking text' },
+			});
 
 			expect(event?.text).toBe('Plain thinking text');
 		});
@@ -2441,12 +2181,10 @@ describe('CodexOutputParser', () => {
 		// without a result message. Retry diagnostics must never land there.
 		it('marks a retrying stream_error as reasoning', () => {
 			const parser = new CodexOutputParser();
-			const event = parser.parseJsonLine(
-				JSON.stringify({
-					type: 'event_msg',
-					payload: { type: 'stream_error', message: 'stream error: reset; retrying 1/5' },
-				})
-			);
+			const event = parseLine({
+				type: 'event_msg',
+				payload: { type: 'stream_error', message: 'stream error: reset; retrying 1/5' },
+			});
 
 			expect(event?.type).toBe('text');
 			expect(event?.isPartial).toBe(true);
@@ -2455,12 +2193,10 @@ describe('CodexOutputParser', () => {
 
 		it('still treats a real error payload as an error', () => {
 			const parser = new CodexOutputParser();
-			const event = parser.parseJsonLine(
-				JSON.stringify({
-					type: 'event_msg',
-					payload: { type: 'error', message: 'Error running remote compact task' },
-				})
-			);
+			const event = parseLine({
+				type: 'event_msg',
+				payload: { type: 'error', message: 'Error running remote compact task' },
+			});
 
 			expect(event?.type).toBe('error');
 		});

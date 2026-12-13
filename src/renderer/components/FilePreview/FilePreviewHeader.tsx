@@ -109,6 +109,101 @@ interface FilePreviewHeaderProps {
 	onClose?: () => void;
 }
 
+interface HistoryNavButtonProps {
+	direction: 'back' | 'forward';
+	enabled: boolean;
+	history?: { name: string; path: string }[];
+	currentHistoryIndex?: number;
+	onNavigate?: () => void;
+	onNavigateToIndex?: (index: number) => void;
+	theme: any;
+}
+
+function HistoryNavButton({
+	direction,
+	enabled,
+	history,
+	currentHistoryIndex,
+	onNavigate,
+	onNavigateToIndex,
+	theme,
+}: HistoryNavButtonProps) {
+	const [showPopup, setShowPopup] = useState(false);
+	const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+	useEffect(
+		() => () => {
+			if (timeoutRef.current) clearTimeout(timeoutRef.current);
+		},
+		[]
+	);
+
+	const isBack = direction === 'back';
+	const Icon = isBack ? ChevronLeft : ChevronRight;
+	const entries =
+		showPopup && history && history.length > 0
+			? isBack
+				? history.slice().reverse()
+				: history
+			: [];
+
+	return (
+		<div
+			className="relative"
+			onMouseEnter={() => {
+				if (timeoutRef.current) {
+					clearTimeout(timeoutRef.current);
+					timeoutRef.current = null;
+				}
+				if (enabled) setShowPopup(true);
+			}}
+			onMouseLeave={() => {
+				timeoutRef.current = setTimeout(() => setShowPopup(false), 150);
+			}}
+		>
+			<button
+				onClick={onNavigate}
+				disabled={!enabled}
+				className="p-1 rounded hover:bg-white/10 transition-colors disabled:opacity-30 disabled:cursor-default"
+				style={{ color: enabled ? theme.colors.textMain : theme.colors.textDim }}
+				title={
+					isBack
+						? `Go back (${formatShortcutKeys(['Meta', 'ArrowLeft'])})`
+						: `Go forward (${formatShortcutKeys(['Meta', 'ArrowRight'])})`
+				}
+			>
+				<Icon className="w-4 h-4" />
+			</button>
+			{showPopup && entries.length > 0 && (
+				<div
+					className="absolute right-0 top-full py-1 rounded z-50 min-w-[200px] max-w-[300px] max-h-[300px] overflow-y-auto"
+					style={{ ...elevatedSurfaceStyle(theme) }}
+				>
+					{entries.map((item, idx) => {
+						const actualIndex = isBack
+							? entries.length - 1 - idx
+							: (currentHistoryIndex ?? 0) + 1 + idx;
+						return (
+							<button
+								key={`${direction}-${actualIndex}`}
+								className="w-full px-3 py-1.5 text-left text-xs hover:bg-white/10 truncate flex items-center gap-2"
+								style={{ color: theme.colors.textMain }}
+								onClick={() => {
+									onNavigateToIndex?.(actualIndex);
+									setShowPopup(false);
+								}}
+							>
+								<span className="opacity-50 shrink-0">{actualIndex + 1}.</span>
+								<span className="truncate">{item.name}</span>
+							</button>
+						);
+					})}
+				</div>
+			)}
+		</div>
+	);
+}
+
 export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 	file,
 	theme,
@@ -163,25 +258,12 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 	onRevealDetails,
 	onClose,
 }: FilePreviewHeaderProps) {
-	const [showBackPopup, setShowBackPopup] = useState(false);
-	const [showForwardPopup, setShowForwardPopup] = useState(false);
-	const backPopupTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-	const forwardPopupTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
 	// Line count for plain-text files (not images/binaries). Cheap O(n) newline
 	// scan, memoized on content so it doesn't re-run on every header re-render.
 	const lineCount = useMemo(
 		() => (isEditableText ? countLines(file.content) : null),
 		[isEditableText, file.content]
 	);
-
-	// Clear pending popup timeouts on unmount
-	useEffect(() => {
-		return () => {
-			if (backPopupTimeoutRef.current) clearTimeout(backPopupTimeoutRef.current);
-			if (forwardPopupTimeoutRef.current) clearTimeout(forwardPopupTimeoutRef.current);
-		};
-	}, []);
 
 	/** A bound shortcut's keys, drawn as caps by the overlay; none when unbound. */
 	const shortcutKeysFor = (shortcutId: string): string[] | undefined => shortcuts[shortcutId]?.keys;
@@ -608,115 +690,23 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 					{/* Navigation buttons - show when either direction is available, disabled in edit mode */}
 					{(canGoBack || canGoForward) && !markdownEditMode && (
 						<div className="flex items-center gap-1">
-							{/* Back button with popup */}
-							<div
-								className="relative"
-								onMouseEnter={() => {
-									if (backPopupTimeoutRef.current) {
-										clearTimeout(backPopupTimeoutRef.current);
-										backPopupTimeoutRef.current = null;
-									}
-									if (canGoBack) setShowBackPopup(true);
-								}}
-								onMouseLeave={() => {
-									backPopupTimeoutRef.current = setTimeout(() => {
-										setShowBackPopup(false);
-									}, 150);
-								}}
-							>
-								<button
-									onClick={onNavigateBack}
-									disabled={!canGoBack}
-									className="p-1 rounded hover:bg-white/10 transition-colors disabled:opacity-30 disabled:cursor-default"
-									style={{ color: canGoBack ? theme.colors.textMain : theme.colors.textDim }}
-									title={`Go back (${formatShortcutKeys(['Meta', 'ArrowLeft'])})`}
-								>
-									<ChevronLeft className="w-4 h-4" />
-								</button>
-								{/* Back history popup */}
-								{showBackPopup && backHistory && backHistory.length > 0 && (
-									<div
-										className="absolute right-0 top-full py-1 rounded z-50 min-w-[200px] max-w-[300px] max-h-[300px] overflow-y-auto"
-										style={{
-											...elevatedSurfaceStyle(theme),
-										}}
-									>
-										{backHistory
-											.slice()
-											.reverse()
-											.map((item, idx) => {
-												const actualIndex = backHistory.length - 1 - idx;
-												return (
-													<button
-														key={`back-${actualIndex}`}
-														className="w-full px-3 py-1.5 text-left text-xs hover:bg-white/10 truncate flex items-center gap-2"
-														style={{ color: theme.colors.textMain }}
-														onClick={() => {
-															onNavigateToIndex?.(actualIndex);
-															setShowBackPopup(false);
-														}}
-													>
-														<span className="opacity-50 shrink-0">{actualIndex + 1}.</span>
-														<span className="truncate">{item.name}</span>
-													</button>
-												);
-											})}
-									</div>
-								)}
-							</div>
-							{/* Forward button with popup */}
-							<div
-								className="relative"
-								onMouseEnter={() => {
-									if (forwardPopupTimeoutRef.current) {
-										clearTimeout(forwardPopupTimeoutRef.current);
-										forwardPopupTimeoutRef.current = null;
-									}
-									if (canGoForward) setShowForwardPopup(true);
-								}}
-								onMouseLeave={() => {
-									forwardPopupTimeoutRef.current = setTimeout(() => {
-										setShowForwardPopup(false);
-									}, 150);
-								}}
-							>
-								<button
-									onClick={onNavigateForward}
-									disabled={!canGoForward}
-									className="p-1 rounded hover:bg-white/10 transition-colors disabled:opacity-30 disabled:cursor-default"
-									style={{ color: canGoForward ? theme.colors.textMain : theme.colors.textDim }}
-									title={`Go forward (${formatShortcutKeys(['Meta', 'ArrowRight'])})`}
-								>
-									<ChevronRight className="w-4 h-4" />
-								</button>
-								{/* Forward history popup */}
-								{showForwardPopup && forwardHistory && forwardHistory.length > 0 && (
-									<div
-										className="absolute right-0 top-full py-1 rounded z-50 min-w-[200px] max-w-[300px] max-h-[300px] overflow-y-auto"
-										style={{
-											...elevatedSurfaceStyle(theme),
-										}}
-									>
-										{forwardHistory.map((item, idx) => {
-											const actualIndex = (currentHistoryIndex ?? 0) + 1 + idx;
-											return (
-												<button
-													key={`forward-${actualIndex}`}
-													className="w-full px-3 py-1.5 text-left text-xs hover:bg-white/10 truncate flex items-center gap-2"
-													style={{ color: theme.colors.textMain }}
-													onClick={() => {
-														onNavigateToIndex?.(actualIndex);
-														setShowForwardPopup(false);
-													}}
-												>
-													<span className="opacity-50 shrink-0">{actualIndex + 1}.</span>
-													<span className="truncate">{item.name}</span>
-												</button>
-											);
-										})}
-									</div>
-								)}
-							</div>
+							<HistoryNavButton
+								direction="back"
+								enabled={!!canGoBack}
+								history={backHistory}
+								onNavigate={onNavigateBack}
+								onNavigateToIndex={onNavigateToIndex}
+								theme={theme}
+							/>
+							<HistoryNavButton
+								direction="forward"
+								enabled={!!canGoForward}
+								history={forwardHistory}
+								currentHistoryIndex={currentHistoryIndex}
+								onNavigate={onNavigateForward}
+								onNavigateToIndex={onNavigateToIndex}
+								theme={theme}
+							/>
 						</div>
 					)}
 				</div>

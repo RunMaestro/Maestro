@@ -31,7 +31,12 @@ import { logger } from '../../utils/logger';
 import { useFileExplorerStore } from '../../stores/fileExplorerStore';
 import { useUIStore } from '../../stores/uiStore';
 import { isWebDesktop } from '../../utils/runtimeContext';
-import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
+import {
+	useSessionStore,
+	selectActiveSession,
+	mapSessionById,
+	type SessionUpdater,
+} from '../../stores/sessionStore';
 import { resolveFileTreeRoot } from '../../../shared/fileTreeRoot';
 import { ALWAYS_VISIBLE_MAX_ENTRIES } from '../../../shared/globUtils';
 import { CLEARED_FILE_TREE_STATE } from '../../utils/fileTreeRoot';
@@ -422,6 +427,40 @@ export function useFileTreeManagement(
 		[]
 	);
 
+	const patchSession = useCallback(
+		(sessionId: string, updater: SessionUpdater) => {
+			setSessions((prev) => mapSessionById(prev, sessionId, updater));
+		},
+		[setSessions]
+	);
+
+	const patchSessionWithEviction = useCallback(
+		(sessionId: string, updater: (session: Session) => Session) => {
+			setSessions((prev) => {
+				const evictIds = touchAndCollectEvictedFileTrees(prev, sessionId);
+				return prev.map((s) => {
+					if (s.id === sessionId) return updater(s);
+					if (evictIds.has(s.id) && s.fileTree && s.fileTree.length > 0 && !s.fileTreeLoading) {
+						return { ...s, ...unloadedFileTreeState() };
+					}
+					return s;
+				});
+			});
+		},
+		[setSessions, touchAndCollectEvictedFileTrees]
+	);
+
+	const applyStatsIfChanged = useCallback(
+		(sessionId: string, stats: FileTreeStats) => {
+			patchSession(sessionId, (s) =>
+				sameFileTreeStats(s.fileTreeStats, stats)
+					? s
+					: { ...s, fileTreeStats: toFileTreeStats(stats) }
+			);
+		},
+		[patchSession]
+	);
+
 	// Fall back to the canonical defaults from settingsStore when deps omit these values
 	// (e.g. in tests that don't wire the full settings state through).
 	const effectiveMaxDepth = fileExplorerMaxDepth ?? 5;
@@ -529,20 +568,13 @@ export function useFileTreeManagement(
 			loadSeqMapRef.current.set(sessionId, (loadSeqMapRef.current.get(sessionId) || 0) + 1);
 			// Clear the loading UI immediately so the user sees the cancel take effect
 			// even if the in-flight readDir hasn't resolved yet.
-			setSessions((prev) =>
-				prev.map((s) =>
-					s.id === sessionId
-						? {
-								...s,
-								fileTreeLoading: false,
-								fileTreeLoadStopped: true,
-								fileTreeLoadingProgress: undefined,
-							}
-						: s
-				)
-			);
+			patchSession(sessionId, {
+				fileTreeLoading: false,
+				fileTreeLoadStopped: true,
+				fileTreeLoadingProgress: undefined,
+			});
 		},
-		[setSessions]
+		[patchSession]
 	);
 
 	// WEB-DESKTOP ONLY. A browser client can restore one active session and then
@@ -727,15 +759,7 @@ export function useFileTreeManagement(
 					)
 						.then((stats) => {
 							if (isStale(sessionId, seq)) return;
-							setSessions((prev) =>
-								prev.map((s) => {
-									if (s.id !== sessionId) return s;
-									if (sameFileTreeStats(s.fileTreeStats, stats)) {
-										return s; // unchanged - preserve identity, skip re-render (#1180)
-									}
-									return { ...s, fileTreeStats: toFileTreeStats(stats) };
-								})
-							);
+							applyStatsIfChanged(sessionId, stats);
 						})
 						.catch((err) => {
 							if (isExpectedBridgeError(err)) return;
@@ -767,47 +791,30 @@ export function useFileTreeManagement(
 						: undefined;
 
 				const treeUnchanged = changes.totalChanges === 0;
-				setSessions((prev) => {
-					const evictIds = touchAndCollectEvictedFileTrees(prev, sessionId);
-					return prev.map((s) => {
-						if (s.id !== sessionId) {
-							if (evictIds.has(s.id) && s.fileTree && s.fileTree.length > 0 && !s.fileTreeLoading) {
-								return { ...s, ...unloadedFileTreeState() };
-							}
-							return s;
-						}
-						// Preserve the existing fileTree reference when the structure is
-						// unchanged so buildFileTreeIndices, the remark plugin array, and
-						// every message's markdown memo stay valid - otherwise each idle
-						// auto-refresh re-parses the whole transcript and freezes typing (#1180).
-						const nextTree = treeUnchanged ? (s.fileTree ?? loadResult.tree) : loadResult.tree;
-						if (
-							nextTree === s.fileTree &&
-							s.fileTreeError === undefined &&
-							s.fileTreeTruncated === loadResult.truncated &&
-							s.fileTreeLoadedCap === maxEntriesForRefresh &&
-							s.fileTreeMaestroTruncatedCap === maestroTruncatedCap &&
-							!s.fileTreeLoading &&
-							s.fileTreeLoadingProgress === undefined
-						) {
-							return s; // nothing changed - skip the write entirely
-						}
-						return {
-							...s,
-							fileTree: nextTree,
-							fileTreeError: undefined,
-							fileTreeLoadStopped: undefined,
-							fileTreeTruncated: loadResult.truncated,
-							fileTreeLoadedCap: maxEntriesForRefresh,
-							fileTreeMaestroTruncatedCap: maestroTruncatedCap,
-							// A refresh bumps the load sequence, which orphans any
-							// initial load still in flight. That load owns the
-							// spinner, so without this the panel keeps spinning over
-							// a tree that is already on screen and complete.
-							fileTreeLoading: false,
-							fileTreeLoadingProgress: undefined,
-						};
-					});
+				patchSessionWithEviction(sessionId, (s) => {
+					const nextTree = treeUnchanged ? (s.fileTree ?? loadResult.tree) : loadResult.tree;
+					if (
+						nextTree === s.fileTree &&
+						s.fileTreeError === undefined &&
+						s.fileTreeTruncated === loadResult.truncated &&
+						s.fileTreeLoadedCap === maxEntriesForRefresh &&
+						s.fileTreeMaestroTruncatedCap === maestroTruncatedCap &&
+						!s.fileTreeLoading &&
+						s.fileTreeLoadingProgress === undefined
+					) {
+						return s; // nothing changed - skip the write entirely
+					}
+					return {
+						...s,
+						fileTree: nextTree,
+						fileTreeError: undefined,
+						fileTreeLoadStopped: undefined,
+						fileTreeTruncated: loadResult.truncated,
+						fileTreeLoadedCap: maxEntriesForRefresh,
+						fileTreeMaestroTruncatedCap: maestroTruncatedCap,
+						fileTreeLoading: false,
+						fileTreeLoadingProgress: undefined,
+					};
 				});
 
 				return changes;
@@ -819,27 +826,15 @@ export function useFileTreeManagement(
 					}
 					return undefined;
 				}
-				// Refresh failed - log it but preserve the existing file tree.
-				// A transient SSH failure shouldn't wipe out a working tree.
 				const errorMsg = (error as Error)?.message || 'Unknown error';
 				logger.error('File tree refresh error', 'FileTreeManagement', { error: errorMsg });
-				// Surface the current failure instead of leaving whatever stale
-				// error message was sitting in state (which may be from an
-				// outdated code path and mislead the user about the real cause).
 				const sessionNow = sessionsRef.current.find((s) => s.id === sessionId);
 				const hasUsableTree = !!sessionNow?.fileTree?.length;
-				setSessions((prev) =>
-					prev.map((s) =>
-						s.id === sessionId
-							? {
-									...s,
-									fileTreeError: hasUsableTree
-										? undefined
-										: `Cannot access directory: ${treeRoot}\n${errorMsg}`,
-								}
-							: s
-					)
-				);
+				patchSession(sessionId, {
+					fileTreeError: hasUsableTree
+						? undefined
+						: `Cannot access directory: ${treeRoot}\n${errorMsg}`,
+				});
 				return undefined;
 			} finally {
 				if (inFlightRefreshes.current.get(sessionId) === seq) {
@@ -853,7 +848,9 @@ export function useFileTreeManagement(
 		[
 			queueTransportRefresh,
 			sessionsRef,
-			setSessions,
+			patchSession,
+			patchSessionWithEviction,
+			applyStatsIfChanged,
 			sshContextOptions,
 			localOptions,
 			nextSeq,
@@ -913,15 +910,7 @@ export function useFileTreeManagement(
 					)
 					.then((stats) => {
 						if (isStale(sessionId, seq)) return;
-						setSessions((prev) =>
-							prev.map((s) => {
-								if (s.id !== sessionId) return s;
-								if (sameFileTreeStats(s.fileTreeStats, stats)) {
-									return s; // unchanged - preserve identity (#1180)
-								}
-								return { ...s, fileTreeStats: toFileTreeStats(stats) };
-							})
-						);
+						applyStatsIfChanged(sessionId, stats);
 					})
 					.catch((err) => {
 						if (isExpectedBridgeError(err)) return;
@@ -966,42 +955,29 @@ export function useFileTreeManagement(
 				const treeUnchanged =
 					compareFileTrees(session.fileTree || [], loadResult.tree).totalChanges === 0;
 				failedInitialLoads.current.delete(sessionId);
-				setSessions((prev) => {
-					const evictIds = touchAndCollectEvictedFileTrees(prev, sessionId);
-					return prev.map((s) => {
-						if (s.id === sessionId) {
-							return {
-								...s,
-								// Preserve fileTree identity on no-change so a git refresh
-								// doesn't force a full markdown re-parse of the transcript (#1180).
-								fileTree: treeUnchanged ? (s.fileTree ?? loadResult.tree) : loadResult.tree,
-								fileTreeError: undefined,
-								fileTreeLoadStopped: undefined,
-								fileTreeTruncated: loadResult.truncated,
-								fileTreeLoadedCap: maxEntriesForRefresh,
-								fileTreeMaestroTruncatedCap: loadResult.alwaysVisibleTruncatedOnly
-									? ALWAYS_VISIBLE_MAX_ENTRIES
-									: undefined,
-								isGitRepo,
-								gitBranches,
-								gitTags,
-								gitRefsCacheTime,
-							};
-						}
-						if (evictIds.has(s.id) && s.fileTree && s.fileTree.length > 0 && !s.fileTreeLoading) {
-							return { ...s, ...unloadedFileTreeState() };
-						}
-						return s;
-					});
-				});
+				patchSessionWithEviction(sessionId, (s) => ({
+					...s,
+					// Preserve fileTree identity on no-change so a git refresh
+					// doesn't force a full markdown re-parse of the transcript (#1180).
+					fileTree: treeUnchanged ? (s.fileTree ?? loadResult.tree) : loadResult.tree,
+					fileTreeError: undefined,
+					fileTreeLoadStopped: undefined,
+					fileTreeTruncated: loadResult.truncated,
+					fileTreeLoadedCap: maxEntriesForRefresh,
+					fileTreeMaestroTruncatedCap: loadResult.alwaysVisibleTruncatedOnly
+						? ALWAYS_VISIBLE_MAX_ENTRIES
+						: undefined,
+					isGitRepo,
+					gitBranches,
+					gitTags,
+					gitRefsCacheTime,
+				}));
 
 				// Also refresh history panel (reload from disk first to bypass electron-store cache)
 				await window.maestro.history.reload();
 				rightPanelRef.current?.refreshHistoryPanel();
 			} catch (error) {
 				if (isExpectedBridgeError(error)) return;
-				// Refresh failed - log it but preserve the existing file tree.
-				// A transient SSH failure shouldn't wipe out a working tree.
 				logger.error('Git/file state refresh error', 'FileTreeManagement', {
 					error: (error as Error)?.message || 'Unknown error',
 				});
@@ -1015,7 +991,8 @@ export function useFileTreeManagement(
 		},
 		[
 			sessionsRef,
-			setSessions,
+			patchSessionWithEviction,
+			applyStatsIfChanged,
 			rightPanelRef,
 			sshContextOptions,
 			localOptions,
@@ -1078,9 +1055,7 @@ export function useFileTreeManagement(
 					const timerId = setTimeout(() => {
 						retryTimersRef.current.delete(session.id);
 						// Clear the retry time to allow the effect to trigger reload
-						setSessions((prev) =>
-							prev.map((s) => (s.id === session.id ? { ...s, fileTreeRetryAt: undefined } : s))
-						);
+						patchSession(session.id, { fileTreeRetryAt: undefined });
 					}, delay);
 					retryTimersRef.current.set(session.id, timerId);
 				}
@@ -1097,60 +1072,35 @@ export function useFileTreeManagement(
 			// no longer lives in, so every write below checks the root still holds.
 			const stillAtRoot = (s: Session) => resolveFileTreeRoot(s) === treeRoot;
 
-			// Capture session.id for use in async callbacks to avoid stale closure.
-			// activeSessionId may change if the user switches sessions while loading,
-			// but session.id is stable and always refers to the session we started loading for.
 			const sessionId = session.id;
+			const patchIfStillAtRoot = (patch: Partial<Session>, guard?: (s: Session) => boolean) =>
+				patchSession(sessionId, (s) =>
+					stillAtRoot(s) && (!guard || guard(s)) ? { ...s, ...patch } : s
+				);
 
 			// Mark as loading before starting
-			setSessions((prev) =>
-				prev.map((s) =>
-					s.id === sessionId
-						? {
-								...s,
-								fileTreeLoading: true,
-								fileTreeLoadingProgress: undefined,
-							}
-						: s
-				)
-			);
+			patchSession(sessionId, {
+				fileTreeLoading: true,
+				fileTreeLoadingProgress: undefined,
+			});
 
-			// Increment per-session load sequence so every callback below can reject
-			// work from an older load for the same session.
 			const seq = nextSeq(sessionId);
 
-			// Progress callback for streaming updates during SSH load
 			const onProgress = (progress: FileTreeProgress) => {
 				if (isStale(sessionId, seq)) return;
-				setSessions((prev) =>
-					prev.map((s) =>
-						s.id === sessionId && stillAtRoot(s)
-							? {
-									...s,
-									fileTreeLoadingProgress: {
-										directoriesScanned: progress.directoriesScanned,
-										filesFound: progress.filesFound,
-										currentDirectory: progress.currentDirectory,
-									},
-								}
-							: s
-					)
-				);
+				patchIfStillAtRoot({
+					fileTreeLoadingProgress: {
+						directoriesScanned: progress.directoriesScanned,
+						filesFound: progress.filesFound,
+						currentDirectory: progress.currentDirectory,
+					},
+				});
 			};
 
-			// Begin a fresh abort-controlled load (cancels any prior in-flight load).
 			const abortSignal = beginAbortableLoad(sessionId);
 
-			// For SSH sessions, fire a shallow load (depth 1) first so the root-level
-			// tree renders almost instantly (single round-trip). The phased batched
-			// loader below then loads `.maestro` deeply (drives Cue, playbooks),
-			// then the rest of the tree - each phase repaints as it completes.
-			// Local sessions skip the shallow pass since local readdir is fast
-			// enough that the overhead isn't worth it.
 			let shallowTree: FileTreeNode[] | undefined;
 			if (sshContext) {
-				// Shallow pass ignores the entry cap - the whole point is to render
-				// the top-level dir fast. The full pass below honors the cap.
 				loadFileTree(
 					treeRoot,
 					1,
@@ -1164,17 +1114,13 @@ export function useFileTreeManagement(
 					.then((shallowResult) => {
 						if (isStale(sessionId, seq)) return;
 						shallowTree = shallowResult.tree;
-						setSessions((prev) =>
-							prev.map((s) =>
-								s.id === sessionId && s.fileTreeLoading && stillAtRoot(s)
-									? {
-											...s,
-											fileTree: shallowResult.tree,
-											fileTreeError: undefined,
-											fileTreeRetryAt: undefined,
-										}
-									: s
-							)
+						patchIfStillAtRoot(
+							{
+								fileTree: shallowResult.tree,
+								fileTreeError: undefined,
+								fileTreeRetryAt: undefined,
+							},
+							(s) => Boolean(s.fileTreeLoading)
 						);
 						signalInitialFileTreeReady();
 					})
@@ -1185,39 +1131,25 @@ export function useFileTreeManagement(
 
 			const maxEntriesForLoad = resolveMaxEntries(!!sshContext, effectiveMaxEntries);
 
-			// Full tree load. SSH uses the batched `find`-based loader (1-2 SSH
-			// round-trips total instead of N-per-directory). Local uses the
-			// recursive readdir walk - fast enough on a local filesystem that
-			// we don't need the spawn overhead of `find`.
 			const treePromise = loadFullTree(treeRoot, sshContext, maxEntriesForLoad, {
 				expandedPaths: session.fileExplorerExpanded,
 				signal: abortSignal,
 				onProgress,
 				onPhase: (phase, partial) => {
-					// Repaint progressively as phases complete so the user sees
-					// `.maestro` content show up before the rest of the tree.
 					if (isStale(sessionId, seq)) return;
 					const merged = spliceMaestroIntoTree(partial.rest ?? shallowTree ?? [], partial.maestro);
-					setSessions((prev) =>
-						prev.map((s) =>
-							s.id === sessionId && s.fileTreeLoading && stillAtRoot(s)
-								? {
-										...s,
-										fileTree: merged,
-										fileTreeError: undefined,
-										fileTreeRetryAt: undefined,
-									}
-								: s
-						)
+					patchIfStillAtRoot(
+						{
+							fileTree: merged,
+							fileTreeError: undefined,
+							fileTreeRetryAt: undefined,
+						},
+						(s) => Boolean(s.fileTreeLoading)
 					);
-					// Once .maestro has landed, we can safely signal initial ready.
 					if (phase === 'maestro') signalInitialFileTreeReady();
 				},
 			});
 
-			// Fetch stats independently - a directorySize failure (e.g., `du` timeout
-			// on large repos over SSH) should not prevent the file tree from loading.
-			// Stats update the UI asynchronously after the tree is already displayed.
 			fetchDirectorySizeCached(
 				treeRoot,
 				sshContext?.sshRemoteId,
@@ -1226,16 +1158,7 @@ export function useFileTreeManagement(
 			)
 				.then((stats) => {
 					if (isStale(sessionId, seq)) return;
-					setSessions((prev) =>
-						prev.map((s) =>
-							s.id === sessionId && stillAtRoot(s)
-								? {
-										...s,
-										fileTreeStats: toFileTreeStats(stats),
-									}
-								: s
-						)
-					);
+					patchIfStillAtRoot({ fileTreeStats: toFileTreeStats(stats) });
 				})
 				.catch((err) => {
 					if (isExpectedBridgeError(err)) return;
@@ -1246,19 +1169,12 @@ export function useFileTreeManagement(
 
 			treePromise
 				.then((loadResult) => {
-					// Discard if a newer load started for this session while we were awaiting
 					if (isStale(sessionId, seq)) return;
 					failedInitialLoads.current.delete(sessionId);
 
-					setSessions((prev) => {
-						// Track LRU order of resident file trees and evict oldest inactive ones
-						// beyond MAX_RESIDENT_FILE_TREES so switching across dozens of large
-						// repos does not retain millions of FileNode objects in renderer heap.
-						const evictIds = touchAndCollectEvictedFileTrees(prev, sessionId);
-
-						return prev.map((s) => {
-							if (s.id === sessionId && stillAtRoot(s)) {
-								return {
+					patchSessionWithEviction(sessionId, (s) =>
+						stillAtRoot(s)
+							? {
 									...s,
 									fileTree: loadResult.tree,
 									fileTreeTruncated: loadResult.truncated,
@@ -1271,27 +1187,15 @@ export function useFileTreeManagement(
 									fileTreeRetryAt: undefined,
 									fileTreeLoading: false,
 									fileTreeLoadingProgress: undefined,
-								};
-							}
-							if (evictIds.has(s.id) && s.fileTree && s.fileTree.length > 0 && !s.fileTreeLoading) {
-								return {
-									...s,
-									...unloadedFileTreeState(),
-								};
-							}
-							return s;
-						});
-					});
+								}
+							: s
+					);
 
 					signalInitialFileTreeReady();
 				})
 				.catch((error) => {
-					// Ignore errors from stale loads - a newer load is in progress
 					if (isStale(sessionId, seq)) return;
 
-					// User cancelled - clear loading state but don't surface an error.
-					// cancelFileTreeLoad already cleared loading UI; this just guards against
-					// the race where the load completes before the cancel state-write lands.
 					const expectedBridgeError = isExpectedBridgeError(error);
 					if (error instanceof FileTreeAbortError || expectedBridgeError) {
 						const transportReady = isBridgeTransportReady();
@@ -1299,20 +1203,13 @@ export function useFileTreeManagement(
 							failedInitialLoads.current.add(sessionId);
 							if (!transportReady) queueTransportRefresh(sessionId, undefined, true);
 						}
-						setSessions((prev) =>
-							prev.map((s) =>
-								s.id === sessionId
-									? {
-											...s,
-											fileTreeLoading: false,
-											fileTreeLoadingProgress: undefined,
-											...(expectedBridgeError && transportReady
-												? { fileTreeRetryAt: Date.now() + FILE_TREE_RETRY_DELAY_MS }
-												: {}),
-										}
-									: s
-							)
-						);
+						patchSession(sessionId, {
+							fileTreeLoading: false,
+							fileTreeLoadingProgress: undefined,
+							...(expectedBridgeError && transportReady
+								? { fileTreeRetryAt: Date.now() + FILE_TREE_RETRY_DELAY_MS }
+								: {}),
+						});
 						signalInitialFileTreeReady();
 						return;
 					}
@@ -1321,23 +1218,14 @@ export function useFileTreeManagement(
 						error: error?.message || 'Unknown error',
 					});
 					const errorMsg = error?.message || 'Unknown error';
-					// A failure on the old root must not schedule a retry against the
-					// new one: fileTreeRetryAt would hold the fresh scan for 20 seconds.
-					setSessions((prev) =>
-						prev.map((s) =>
-							s.id === sessionId && stillAtRoot(s)
-								? {
-										...s,
-										fileTree: EMPTY_FILE_TREE,
-										fileTreeError: `Cannot access directory: ${treeRoot}\n${errorMsg}`,
-										fileTreeRetryAt: Date.now() + FILE_TREE_RETRY_DELAY_MS,
-										fileTreeLoading: false,
-										fileTreeLoadingProgress: undefined,
-										fileTreeStats: undefined,
-									}
-								: s
-						)
-					);
+					patchIfStillAtRoot({
+						fileTree: EMPTY_FILE_TREE,
+						fileTreeError: `Cannot access directory: ${treeRoot}\n${errorMsg}`,
+						fileTreeRetryAt: Date.now() + FILE_TREE_RETRY_DELAY_MS,
+						fileTreeLoading: false,
+						fileTreeLoadingProgress: undefined,
+						fileTreeStats: undefined,
+					});
 
 					signalInitialFileTreeReady();
 				})
@@ -1353,7 +1241,8 @@ export function useFileTreeManagement(
 		needsInitialLoad,
 		queueTransportRefresh,
 		activeSession,
-		setSessions,
+		patchSession,
+		patchSessionWithEviction,
 		sshContextOptions,
 		localOptions,
 		nextSeq,
@@ -1402,10 +1291,8 @@ export function useFileTreeManagement(
 		if (previous === undefined || previous === activeTreeRoot) return;
 		const holdsOldTree = (session.fileTree?.length ?? 0) > 0 || session.fileTreeStats !== undefined;
 		if (!holdsOldTree) return;
-		setSessions((prev) =>
-			prev.map((s) => (s.id === session.id ? { ...s, ...CLEARED_FILE_TREE_STATE } : s))
-		);
-	}, [activeSession, activeTreeRoot, setSessions]);
+		patchSession(session.id, CLEARED_FILE_TREE_STATE);
+	}, [activeSession, activeTreeRoot, patchSession]);
 
 	// Cleanup retry timers on unmount
 	useEffect(() => {
@@ -1473,15 +1360,8 @@ export function useFileTreeManagement(
 			.then((stats) => {
 				if (statsMigrationKeyRef.current !== requestKey) return;
 				if (loadSeqMapRef.current.get(sessionId) !== seqAtStart) return;
-				setSessions((prev) =>
-					prev.map((s) =>
-						s.id === sessionId && s.fileTree && s.fileTree.length > 0
-							? {
-									...s,
-									fileTreeStats: toFileTreeStats(stats),
-								}
-							: s
-					)
+				patchSession(sessionId, (s) =>
+					s.fileTree && s.fileTree.length > 0 ? { ...s, fileTreeStats: toFileTreeStats(stats) } : s
 				);
 			})
 			.catch((error) => {
@@ -1492,7 +1372,7 @@ export function useFileTreeManagement(
 					sessionId,
 				});
 			});
-	}, [activeSession, setSessions, sshContextOptions, localOptions, webFileTreeNeeded]);
+	}, [activeSession, patchSession, sshContextOptions, localOptions, webFileTreeNeeded]);
 
 	/**
 	 * Filter file tree based on search query.

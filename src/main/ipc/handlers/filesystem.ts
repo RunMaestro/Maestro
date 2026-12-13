@@ -25,10 +25,11 @@ import path from 'path';
 import os from 'os';
 import { createHash } from 'crypto';
 import fs from 'fs/promises';
-import { existsSync, createWriteStream } from 'fs';
+import { existsSync } from 'fs';
 import * as chokidar from 'chokidar';
 
 import { logger } from '../../utils/logger';
+import { writeZipArchive } from '../../utils/zip-archive';
 import { fetchWithTimeout } from '../../utils/fetchWithTimeout';
 import { parseGitignoreContent, LOCAL_IGNORE_DEFAULTS } from '../../../shared/globUtils';
 import { isMediaFile } from '../../../shared/mediaTypes';
@@ -1492,18 +1493,10 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 						async (candidate) => existsSync(candidate)
 					);
 
-					const { default: archiver } = await import('archiver');
-					await new Promise<void>((resolve, reject) => {
-						const output = createWriteStream(destPath);
-						const archive = archiver('zip', { zlib: { level: 9 } });
-						output.on('close', () => resolve());
-						output.on('error', reject);
-						archive.on('error', reject);
-						archive.pipe(output);
+					await writeZipArchive(destPath, (archive) => {
 						// Nest everything under the folder's own name so unzipping produces a
 						// single folder rather than spraying its contents into the cwd.
 						archive.directory(folderPath, folderName);
-						void archive.finalize();
 					});
 
 					return { success: true, path: destPath, name: path.basename(destPath) };
