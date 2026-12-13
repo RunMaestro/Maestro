@@ -380,7 +380,7 @@ export function CuePolicyConsentModal({
 				theme={theme}
 				label={tierBadgeLabel}
 				bordered
-				className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-xs-plus font-semibold uppercase tracking-wide"
+				className="inline-flex shrink-0 items-center gap-1 px-2 py-0.5 rounded border text-xs-plus font-semibold uppercase tracking-wide whitespace-nowrap"
 				testId={`${testIdPrefix}-tier-badge`}
 			/>
 			{!isCritical && (
