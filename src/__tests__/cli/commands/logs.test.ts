@@ -3,7 +3,8 @@
  * @description Tests for the logs CLI command (the CLI side of the System Log Viewer).
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 const sendCommand = vi.fn();
 vi.mock('../../../cli/services/maestro-client', () => ({
@@ -16,17 +17,16 @@ import { logs } from '../../../cli/commands/logs';
 const entry = { timestamp: 0, level: 'error', message: 'stats db failed', context: 'Stats' };
 
 describe('logs', () => {
-	let log: MockInstance;
-	let exit: MockInstance;
-
-	beforeEach(() => {
-		sendCommand.mockReset();
-		log = vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		exit = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
-			throw new Error(`exit ${code}`);
-		}) as never);
-	});
+	const spies = useCliProcessSpies(
+		{
+			exitBehavior: (code) => {
+				throw new Error(`exit ${code}`);
+			},
+		},
+		() => {
+			sendCommand.mockReset();
+		}
+	);
 
 	afterEach(() => {
 		vi.restoreAllMocks();
@@ -41,7 +41,10 @@ describe('logs', () => {
 			{ type: 'system_logs_read', level: 'error', context: 'Stats', limit: 5 },
 			'system_logs_read_result'
 		);
-		expect(JSON.parse(log.mock.calls[0][0])).toEqual({ success: true, entries: [entry] });
+		expect(JSON.parse(spies.consoleSpy.mock.calls[0][0])).toEqual({
+			success: true,
+			entries: [entry],
+		});
 	});
 
 	it('turns --since into an instant before asking', async () => {
@@ -60,7 +63,7 @@ describe('logs', () => {
 
 		await logs({});
 
-		const line = log.mock.calls[0][0] as string;
+		const line = spies.consoleSpy.mock.calls[0][0] as string;
 		expect(line).toContain('1970-01-01T00:00:00.000Z');
 		expect(line).toContain('ERROR');
 		expect(line).toContain('[Stats] stats db failed');
@@ -75,8 +78,8 @@ describe('logs', () => {
 		sendCommand.mockResolvedValue({ success: false, error: 'Unknown log level: loud' });
 
 		await expect(logs({ level: 'loud', json: true })).rejects.toThrow('exit 1');
-		expect(exit).toHaveBeenCalledWith(1);
-		expect(JSON.parse(log.mock.calls[0][0])).toEqual({
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
+		expect(JSON.parse(spies.consoleSpy.mock.calls[0][0])).toEqual({
 			success: false,
 			error: 'Unknown log level: loud',
 		});
@@ -91,6 +94,6 @@ describe('logs', () => {
 			{ type: 'system_logs_clear' },
 			'system_logs_clear_result'
 		);
-		expect(JSON.parse(log.mock.calls[0][0])).toEqual({ success: true });
+		expect(JSON.parse(spies.consoleSpy.mock.calls[0][0])).toEqual({ success: true });
 	});
 });

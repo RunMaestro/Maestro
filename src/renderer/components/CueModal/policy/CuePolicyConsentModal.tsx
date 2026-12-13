@@ -16,7 +16,6 @@ import {
 	Check,
 	ChevronDown,
 	ChevronRight,
-	Copy,
 	Lock,
 	ShieldAlert,
 	ShieldCheck,
@@ -33,7 +32,8 @@ import { isWebDesktop } from '../../../utils/runtimeContext';
 import { isImeComposing } from '../../../utils/ime';
 import { isCoarsePointer } from '../../../utils/touch';
 import { CueBlastRadiusCard, type CueBlastRadiusSusFactorInfo } from './CueBlastRadiusCard';
-import { buildScopeChoices, copyCliRemediation, type ScopeChoice } from './policyUiHelpers';
+import { buildScopeChoices, type ScopeChoice } from './policyUiHelpers';
+import { CopyCliButton, CuePolicyTierBadge, CueStatusBanner } from '../shared';
 
 export interface CuePolicyModalContext {
 	projectRoot?: string;
@@ -175,7 +175,6 @@ export function CuePolicyConsentModal({
 	const [submitting, setSubmitting] = useState(false);
 	const [applyingSafeFix, setApplyingSafeFix] = useState(false);
 	const [errorMessage, setErrorMessage] = useState<string | null>(null);
-	const [copiedCli, setCopiedCli] = useState(false);
 	const [expandedBatchIndex, setExpandedBatchIndex] = useState<number>(0);
 
 	const requiredPhraseEntries = useMemo(() => {
@@ -340,15 +339,6 @@ export function CuePolicyConsentModal({
 		}
 	};
 
-	const handleCopyCli = async () => {
-		if (!combinedCliCommand) return;
-		const ok = await copyCliRemediation(combinedCliCommand);
-		if (ok) {
-			setCopiedCli(true);
-			setTimeout(() => setCopiedCli(false), 2000);
-		}
-	};
-
 	const handleSafeAlternative = async () => {
 		if (!onApplySaferAlternative || isPending || pendingRef.current) return;
 		pendingRef.current = true;
@@ -385,18 +375,14 @@ export function CuePolicyConsentModal({
 
 	const headerActions = (
 		<div className="flex items-center gap-2">
-			<span
+			<CuePolicyTierBadge
+				tier={tier}
+				theme={theme}
+				label={tierBadgeLabel}
+				bordered
 				className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-xs-plus font-semibold uppercase tracking-wide"
-				style={{
-					backgroundColor: `${accentColor}15`,
-					borderColor: `${accentColor}60`,
-					color: accentColor,
-				}}
-				data-testid={`${testIdPrefix}-tier-badge`}
-			>
-				<TierIcon className="w-3 h-3 shrink-0" />
-				{tierBadgeLabel}
-			</span>
+				testId={`${testIdPrefix}-tier-badge`}
+			/>
 			{!isCritical && (
 				<span
 					className="hidden sm:inline-block font-mono text-xs-plus px-1.5 py-0.5 rounded border truncate max-w-[180px]"
@@ -425,32 +411,15 @@ export function CuePolicyConsentModal({
 		<div className="w-full flex flex-wrap items-center justify-between gap-2">
 			<div className="flex items-center gap-2">
 				{combinedCliCommand && (
-					<button
-						type="button"
-						onClick={handleCopyCli}
-						className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded border text-xs font-medium transition-colors cursor-pointer ${touchClass}`}
-						style={
-							webDesktop
-								? {
-										backgroundColor: `${theme.colors.accent}20`,
-										borderColor: theme.colors.accent,
-										color: theme.colors.accent,
-									}
-								: {
-										backgroundColor: theme.colors.bgActivity,
-										borderColor: theme.colors.border,
-										color: theme.colors.textMain,
-									}
-						}
-						data-testid={`${testIdPrefix}-copy-cli`}
-					>
-						{copiedCli ? (
-							<Check className="w-3.5 h-3.5 shrink-0" />
-						) : (
-							<Copy className="w-3.5 h-3.5 shrink-0" />
-						)}
-						{copiedCli ? 'Copied CLI' : 'Copy CLI'}
-					</button>
+					<CopyCliButton
+						command={combinedCliCommand}
+						theme={theme}
+						copiedLabel="Copied CLI"
+						variant={webDesktop ? 'accent' : 'default'}
+						size="sm"
+						className={touchClass}
+						testId={`${testIdPrefix}-copy-cli`}
+					/>
 				)}
 			</div>
 
@@ -499,27 +468,22 @@ export function CuePolicyConsentModal({
 		: Boolean(primary.safeFix || onApplySaferAlternative);
 
 	const enterpriseLockBanner = anyEnterpriseLocked && (
-		<div
-			className={`flex items-start gap-2.5 rounded-lg border ${isCritical ? 'p-3.5' : 'p-3'} text-xs`}
-			style={{
-				backgroundColor: `${theme.colors.error}15`,
-				borderColor: `${theme.colors.error}60`,
-				color: theme.colors.error,
-			}}
+		<CueStatusBanner
+			theme={theme}
+			tone="error"
 			role="alert"
-			data-testid={`${testIdPrefix}-enterprise-locked`}
+			icon={<Lock className="w-4 h-4" />}
+			className={`rounded-lg ${isCritical ? 'p-3.5' : 'p-3'}`}
+			testId={`${testIdPrefix}-enterprise-locked`}
 		>
-			<Lock className="w-4 h-4 shrink-0 mt-0.5" />
-			<div>
-				<div className="font-semibold">Blocked by organization policy</div>
-				<div className="mt-0.5">
-					{enterpriseReason ??
-						(isCritical
-							? 'Your managed organization policy prohibits granting a Tier 3 critical override for this rule.'
-							: 'Your managed organization policy prohibits granting a local override for this rule.')}
-				</div>
+			<div className="font-semibold">Blocked by organization policy</div>
+			<div className="mt-0.5">
+				{enterpriseReason ??
+					(isCritical
+						? 'Your managed organization policy prohibits granting a Tier 3 critical override for this rule.'
+						: 'Your managed organization policy prohibits granting a local override for this rule.')}
 			</div>
-		</div>
+		</CueStatusBanner>
 	);
 
 	return (
@@ -593,31 +557,24 @@ export function CuePolicyConsentModal({
 
 				{/* Web-desktop remote restriction banner */}
 				{webDesktop && !anyEnterpriseLocked && (
-					<div
-						className="flex items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-xs"
-						style={{
-							backgroundColor: `${theme.colors.warning}15`,
-							borderColor: `${theme.colors.warning}60`,
-							color: theme.colors.warning,
-						}}
-						data-testid={`${testIdPrefix}-web-desktop-banner`}
+					<CueStatusBanner
+						theme={theme}
+						tone="warning"
+						className="rounded-lg px-3.5 py-2.5"
+						testId={`${testIdPrefix}-web-desktop-banner`}
+						action={
+							combinedCliCommand ? (
+								<CopyCliButton
+									command={combinedCliCommand}
+									theme={theme}
+									variant="warning"
+									className="text-xs-plus font-semibold"
+								/>
+							) : undefined
+						}
 					>
 						<span className="font-medium">Grant on Desktop or via local maestro-cli</span>
-						{combinedCliCommand && (
-							<button
-								type="button"
-								onClick={handleCopyCli}
-								className="inline-flex items-center gap-1 px-2 py-1 rounded border text-xs-plus font-semibold shrink-0 cursor-pointer"
-								style={{
-									borderColor: theme.colors.warning,
-									color: theme.colors.warning,
-								}}
-							>
-								<Copy className="w-3 h-3" />
-								Copy CLI
-							</button>
-						)}
-					</div>
+					</CueStatusBanner>
 				)}
 
 				{/* Single Blast-Radius Card OR Multi-Item Batched Accordion */}
@@ -725,50 +682,44 @@ export function CuePolicyConsentModal({
 
 				{/* Safer Alternative Banner */}
 				{showSaferAlternative && (
-					<div
-						className="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5"
-						style={{
-							backgroundColor: `${theme.colors.success}15`,
-							borderColor: `${theme.colors.success}50`,
-						}}
-						data-testid={`${testIdPrefix}-safer-alternative`}
+					<CueStatusBanner
+						theme={theme}
+						tone="success"
+						textColor={theme.colors.textMain}
+						icon={<ShieldCheck className="w-4 h-4" style={{ color: theme.colors.success }} />}
+						className="rounded-lg px-3.5 py-2.5 gap-3"
+						testId={`${testIdPrefix}-safer-alternative`}
+						action={
+							onApplySaferAlternative ? (
+								<button
+									type="button"
+									onClick={handleSafeAlternative}
+									disabled={applyingSafeFix || submitting}
+									className={`px-3 py-1.5 rounded border text-xs font-semibold shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${touchClass}`}
+									style={{
+										backgroundColor: theme.colors.bgMain,
+										borderColor: theme.colors.success,
+										color: theme.colors.success,
+									}}
+									data-testid={`${testIdPrefix}-safer-alternative-btn`}
+								>
+									{applyingSafeFix
+										? 'Applying...'
+										: (primary.safeFix?.label ??
+											(isCritical ? 'Keep Safe Mode' : 'Use Safer Option'))}
+								</button>
+							) : undefined
+						}
 					>
-						<div className="flex items-start gap-2 min-w-0 flex-1">
-							<ShieldCheck
-								className="w-4 h-4 shrink-0 mt-0.5"
-								style={{ color: theme.colors.success }}
-							/>
-							<div className="text-xs">
-								<div className="font-semibold" style={{ color: theme.colors.success }}>
-									{isCritical ? 'Safer Alternative' : 'Safer Alternative Available'}
-								</div>
-								<div className="mt-0.5" style={{ color: theme.colors.textMain }}>
-									{isCritical
-										? (primary.safeFix?.label ?? 'Keep standard permission prompts enabled.')
-										: (primary.safeFix?.label ?? primary.remediation.summary)}
-								</div>
-							</div>
+						<div className="font-semibold" style={{ color: theme.colors.success }}>
+							{isCritical ? 'Safer Alternative' : 'Safer Alternative Available'}
 						</div>
-						{onApplySaferAlternative && (
-							<button
-								type="button"
-								onClick={handleSafeAlternative}
-								disabled={applyingSafeFix || submitting}
-								className={`px-3 py-1.5 rounded border text-xs font-semibold shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${touchClass}`}
-								style={{
-									backgroundColor: theme.colors.bgMain,
-									borderColor: theme.colors.success,
-									color: theme.colors.success,
-								}}
-								data-testid={`${testIdPrefix}-safer-alternative-btn`}
-							>
-								{applyingSafeFix
-									? 'Applying...'
-									: (primary.safeFix?.label ??
-										(isCritical ? 'Keep Safe Mode' : 'Use Safer Option'))}
-							</button>
-						)}
-					</div>
+						<div className="mt-0.5">
+							{isCritical
+								? (primary.safeFix?.label ?? 'Keep standard permission prompts enabled.')
+								: (primary.safeFix?.label ?? primary.remediation.summary)}
+						</div>
+					</CueStatusBanner>
 				)}
 
 				{/* Enterprise Lock Card (Tier 3 renders below blast radius & safer alternative) */}
@@ -776,18 +727,15 @@ export function CuePolicyConsentModal({
 
 				{/* Inline IPC / action error banner */}
 				{errorMessage && (
-					<div
+					<CueStatusBanner
+						theme={theme}
+						tone="error"
 						role="alert"
-						className="rounded-lg border px-3 py-2 text-xs"
-						style={{
-							backgroundColor: `${theme.colors.error}15`,
-							borderColor: `${theme.colors.error}60`,
-							color: theme.colors.error,
-						}}
-						data-testid={`${testIdPrefix}-error`}
+						className="rounded-lg"
+						testId={`${testIdPrefix}-error`}
 					>
 						{errorMessage}
-					</div>
+					</CueStatusBanner>
 				)}
 			</div>
 

@@ -36,6 +36,7 @@ import React, {
 import { ChevronRight, CornerDownLeft, Search, X } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
 import { SkeletonBox } from '../ui/SkeletonBox';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import type { Theme } from '../../types';
 import {
 	findSearchableSetting,
@@ -135,10 +136,10 @@ export function useSettingsSearch({
 		});
 	}, []);
 
-	useEffect(() => {
-		if (!isOpen) return;
-
-		const handleKeyDown = (e: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			if ((e.metaKey || e.ctrlKey) && e.key === 'f') {
 				e.preventDefault();
 				e.stopPropagation();
@@ -180,11 +181,9 @@ export function useSettingsSearch({
 				consume();
 				inputRef.current?.focus();
 			}
-		};
-
-		window.addEventListener('keydown', handleKeyDown, true);
-		return () => window.removeEventListener('keydown', handleKeyDown, true);
-	}, [isOpen, query, groups, navigate]);
+		},
+		{ enabled: isOpen, capture: true }
+	);
 
 	const clear = useCallback(() => {
 		setQuery('');

@@ -26,7 +26,7 @@
  */
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, Minus, Plus, Search } from 'lucide-react';
+import { Activity } from 'lucide-react';
 import type { Session, Theme } from '../../types';
 import type { StatsAggregation } from '../../hooks/stats/useStats';
 import { stripLeadingEmojis } from '../../../shared/emojiUtils';
@@ -35,8 +35,6 @@ import { fuzzyMatchWithScore } from '../../utils/search';
 import { visibleAiTabs } from '../../utils/tabHelpers';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
-import { EscCloseButton } from '../ui/EscCloseButton';
-import { SegmentedControl } from '../ui/SegmentedControl';
 import { ThemedSelect, type ThemedSelectOption } from '../shared/ThemedSelect';
 import { UNGROUPED_ID, UNGROUPED_NAME, type GroupLike } from '../../../shared/statsGroupRollup';
 import { isAgentActiveInRange } from '../../../shared/statsActiveAgents';
@@ -64,7 +62,7 @@ import { useScalePreference } from '../../hooks/ui/useScalePreference';
 import { useScaleShortcuts } from '../../hooks/ui/useScaleShortcuts';
 import { useIsTopLayer } from '../../hooks/ui/useIsTopLayer';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
-import { ScaleControl } from '../ui/ScaleControl';
+import { EntityOverviewToolbar } from './EntityOverviewToolbar';
 import {
 	AGENT_TILE_MIN_WIDTH,
 	AGENT_TILE_SCALE_KEY,
@@ -474,77 +472,51 @@ export const AgentOverviewCards = memo(function AgentOverviewCards({
 
 	return (
 		<div className="flex flex-col gap-3">
-			<div className="flex items-center justify-between gap-3 flex-wrap">
-				{/* On a phone the four controls pack and wrap: at their desktop
-				    widths they add up to ~780px, so they used to run off the right
-				    edge of a 390px screen and take the whole tab into a horizontal
-				    scroll. Desktop keeps the fixed widths and the single row - a
-				    shrinkable basis there rearranges a toolbar that already fit. */}
-				<div className={`flex items-center gap-2 min-w-0 ${phone ? 'flex-wrap' : ''}`}>
-					{hasGroupChoice && (
-						<ThemedSelect
-							value={groupFilter}
-							options={groupOptions}
-							onChange={setGroupFilter}
-							theme={theme}
-							style={phone ? { flex: '1 1 160px', minWidth: 0, maxWidth: 200 } : { width: 200 }}
-							aria-label="Filter agents by group"
-							// Long group lists are the normal case for anyone using
-							// groups per client, so the menu carries its own search.
-							filterable={groupOptions.length > 8}
-							filterPlaceholder="Filter groups…"
-						/>
-					)}
-					{hasProfileChoice && (
-						<ThemedSelect
-							value={profileFilter}
-							options={profileOptions}
-							onChange={setProfileFilter}
-							theme={theme}
-							style={phone ? { flex: '1 1 160px', minWidth: 0, maxWidth: 210 } : { width: 210 }}
-							aria-label="Filter agents by provider account"
-							filterable={profileOptions.length > 8}
-							filterPlaceholder="Filter providers…"
-						/>
-					)}
-					<div
-						className="relative flex items-center"
-						style={
-							phone
-								? { flex: '1 1 180px', minWidth: 0, maxWidth: 260 }
-								: { width: 260, maxWidth: '100%' }
-						}
-					>
-						<Search
-							className="absolute left-2 w-3.5 h-3.5 pointer-events-none"
-							style={{ color: filterQuery ? theme.colors.accent : theme.colors.textDim }}
-							aria-hidden="true"
-						/>
-						<input
-							ref={filterInputRef}
-							type="text"
-							value={filterQuery}
-							onChange={(e) => setFilterQuery(e.target.value)}
-							placeholder="Filter agents..."
-							className="w-full rounded border bg-transparent outline-none text-xs py-1 pl-7"
-							style={{
-								borderColor: filterQuery ? theme.colors.accent : theme.colors.border,
-								color: theme.colors.textMain,
-								paddingRight: filterQuery ? 52 : 8,
-							}}
-							aria-label="Filter agents"
-							data-testid="agent-overview-filter-input"
-						/>
-						{filterQuery && (
-							<EscCloseButton
+			<EntityOverviewToolbar
+				theme={theme}
+				filterValue={filterQuery}
+				onFilterChange={setFilterQuery}
+				onFilterClear={clearFilter}
+				filterPlaceholder="Filter agents..."
+				filterAriaLabel="Filter agents"
+				filterResultLabel={
+					filterQuery ? `${filteredSessions.length} of ${activeSessions.length}` : undefined
+				}
+				filterWidth={phone ? undefined : 260}
+				filterClassName={phone ? 'flex-1 min-w-[180px] max-w-[260px]' : undefined}
+				filterInputRef={filterInputRef}
+				wrapLeftControls={phone}
+				leadingControls={
+					<>
+						{hasGroupChoice && (
+							<ThemedSelect
+								value={groupFilter}
+								options={groupOptions}
+								onChange={setGroupFilter}
 								theme={theme}
-								variant="adornment"
-								label="Clear filter (Esc)"
-								onClose={clearFilter}
-								testId="agent-overview-filter-clear"
+								style={phone ? { flex: '1 1 160px', minWidth: 0, maxWidth: 200 } : { width: 200 }}
+								aria-label="Filter agents by group"
+								// Long group lists are the normal case for anyone using
+								// groups per client, so the menu carries its own search.
+								filterable={groupOptions.length > 8}
+								filterPlaceholder="Filter groups..."
 							/>
 						)}
-					</div>
+						{hasProfileChoice && (
+							<ThemedSelect
+								value={profileFilter}
+								options={profileOptions}
+								onChange={setProfileFilter}
+								theme={theme}
+								style={phone ? { flex: '1 1 160px', minWidth: 0, maxWidth: 210 } : { width: 210 }}
+								aria-label="Filter agents by provider account"
+								filterable={profileOptions.length > 8}
+								filterPlaceholder="Filter providers..."
+							/>
+						)}
+					</>
+				}
+				trailingControls={
 					<button
 						type="button"
 						role="switch"
@@ -562,46 +534,15 @@ export const AgentOverviewCards = memo(function AgentOverviewCards({
 						<Activity className="w-3 h-3" aria-hidden="true" />
 						Active only
 					</button>
-					{filterQuery && (
-						<span
-							className="text-xs tabular-nums whitespace-nowrap"
-							style={{ color: theme.colors.textDim }}
-							data-testid="agent-overview-filter-count"
-						>
-							{filteredSessions.length} of {activeSessions.length}
-						</span>
-					)}
-				</div>
-				{/* Centered in the free space between the filters and the sort pills
-				    rather than crowding either: the control belongs to the grid, not
-				    to the filtering or the ordering. */}
-				<div className="flex-1 flex justify-center">
-					<ScaleControl
-						theme={theme}
-						control={tileScale}
-						decreaseIcon={Minus}
-						increaseIcon={Plus}
-						subject="tile size"
-						shortcutHint={{ decrease: '-', increase: '+', reset: '0' }}
-						size="sm"
-						showReset={false}
-						testId="agent-overview-tile-zoom"
-					/>
-				</div>
-				<div className="flex items-center gap-2 min-w-0">
-					<span className="text-xs shrink-0" style={{ color: theme.colors.textDim }}>
-						Sort by:
-					</span>
-					<SegmentedControl
-						value={sortMode}
-						onChange={setSortMode}
-						options={AGENT_OVERVIEW_SORT_OPTIONS}
-						theme={theme}
-						ariaLabel="Sort agents"
-						testId="agent-overview-sort"
-					/>
-				</div>
-			</div>
+				}
+				tileScale={tileScale}
+				scaleTestId="agent-overview-tile-zoom"
+				sortMode={sortMode}
+				onSortChange={setSortMode}
+				sortOptions={AGENT_OVERVIEW_SORT_OPTIONS}
+				sortAriaLabel="Sort agents"
+				sortTestId="agent-overview-sort"
+			/>
 			{activeSessions.length === 0 ? (
 				<div
 					className="py-8 text-center text-sm"

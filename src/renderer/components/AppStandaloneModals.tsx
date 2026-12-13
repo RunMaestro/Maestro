@@ -2,7 +2,8 @@ import { NotificationCenterHost } from './NotificationCenter';
 import { useSettingsStore } from '../stores/settingsStore';
 import { lazy, memo, Suspense, useMemo } from 'react';
 import {
-	useModalActions,
+	modalCloser,
+	modalOpener,
 	useModalStore,
 	selectModalOpen,
 	selectModalData,
@@ -275,50 +276,29 @@ function AppStandaloneModalsInner({
 	// runs with the command palette closed.
 	useProfilingAutoStop();
 
-	// Self-source modal open states from stores
-	const {
-		debugPackageModalOpen,
-		windowsWarningModalOpen,
-		setWindowsWarningModalOpen,
-		openSettings,
-		setDebugPackageModalOpen,
-		debugApplicationStatsOpen,
-		setDebugApplicationStatsOpen,
-		debugAgentProbeOpen,
-		setDebugAgentProbeOpen,
-		profilingCaptureOpen,
-		setProfilingCaptureOpen,
-		playgroundOpen,
-		setPlaygroundOpen,
-		marketplaceModalOpen,
-		setMarketplaceModalOpen,
-		symphonyModalOpen,
-		setSymphonyModalOpen,
-		directorNotesOpen,
-		setDirectorNotesOpen,
-		cueModalOpen,
-		setCueModalOpen,
-		pianolaModalOpen,
-		setPianolaModalOpen,
-		computerHistoryOpen,
-		setComputerHistoryOpen,
-		cueYamlEditorOpen,
-		cueYamlEditorSessionId,
-		cueYamlEditorProjectRoot,
-		closeCueYamlEditor,
-		deleteAgentModalOpen,
-		deleteAgentSession,
-		settingsModalOpen,
-		settingsTab,
-		settingsPromptId,
-		settingsSettingId,
-		settingsNavigationRequest,
-		wizardResumeModalOpen,
-		wizardResumeState,
-		tourOpen,
-		setTourOpen,
-		tourFromWizard,
-	} = useModalActions();
+	// Self-source modal open states from stores (granular per-modal subscriptions)
+	const debugPackageModalOpen = useModalStore(selectModalOpen('debugPackage'));
+	const windowsWarningModalOpen = useModalStore(selectModalOpen('windowsWarning'));
+	const debugApplicationStatsOpen = useModalStore(selectModalOpen('debugApplicationStats'));
+	const debugAgentProbeOpen = useModalStore(selectModalOpen('debugAgentProbe'));
+	const profilingCaptureOpen = useModalStore(selectModalOpen('profilingCapture'));
+	const playgroundOpen = useModalStore(selectModalOpen('playground'));
+	const marketplaceModalOpen = useModalStore(selectModalOpen('marketplace'));
+	const symphonyModalOpen = useModalStore(selectModalOpen('symphony'));
+	const directorNotesOpen = useModalStore(selectModalOpen('directorNotes'));
+	const cueModalOpen = useModalStore(selectModalOpen('cueModal'));
+	const pianolaModalOpen = useModalStore(selectModalOpen('pianolaModal'));
+	const computerHistoryOpen = useModalStore(selectModalOpen('computerHistory'));
+	const cueYamlEditorOpen = useModalStore(selectModalOpen('cueYamlEditor'));
+	const cueYamlEditorData = useModalStore(selectModalData('cueYamlEditor'));
+	const deleteAgentModalOpen = useModalStore(selectModalOpen('deleteAgent'));
+	const deleteAgentSession = useModalStore(selectModalData('deleteAgent'))?.session ?? null;
+	const settingsModalOpen = useModalStore(selectModalOpen('settings'));
+	const settingsData = useModalStore(selectModalData('settings'));
+	const wizardResumeModalOpen = useModalStore(selectModalOpen('wizardResume'));
+	const wizardResumeState = useModalStore(selectModalData('wizardResume'))?.state ?? null;
+	const tourOpen = useModalStore(selectModalOpen('tour'));
+	const tourFromWizard = useModalStore(selectModalData('tour'))?.fromWizard ?? false;
 	const didYouKnowOpen = useModalStore(selectModalOpen('didYouKnow'));
 	const didYouKnowData = useModalStore(selectModalData('didYouKnow'));
 
@@ -379,9 +359,9 @@ function AppStandaloneModalsInner({
 					<WindowsWarningModal
 						theme={theme}
 						isOpen={windowsWarningModalOpen}
-						onClose={() => setWindowsWarningModalOpen(false)}
+						onClose={modalCloser('windowsWarning')}
 						onSuppressFuture={setSuppressWindowsWarning}
-						onOpenDebugPackage={() => setDebugPackageModalOpen(true)}
+						onOpenDebugPackage={modalOpener('debugPackage')}
 						useBetaChannel={enableBetaUpdates}
 						onSetUseBetaChannel={setEnableBetaUpdates}
 					/>
@@ -395,7 +375,7 @@ function AppStandaloneModalsInner({
 						theme={theme}
 						isOpen={didYouKnowOpen}
 						startTipId={didYouKnowData?.startTipId}
-						onClose={() => useModalStore.getState().closeModal('didYouKnow')}
+						onClose={modalCloser('didYouKnow')}
 					/>
 				</Suspense>
 			)}
@@ -406,7 +386,7 @@ function AppStandaloneModalsInner({
 				theme={theme}
 				themes={mergedThemes}
 				isReturningUser={hasAnySession}
-				onOpenSettings={(tab) => openSettings(tab)}
+				onOpenSettings={(tab) => useModalStore.getState().openModal('settings', { tab })}
 				hasActiveAgent={Boolean(activeSession)}
 			/>
 
@@ -427,7 +407,7 @@ function AppStandaloneModalsInner({
 					<PlaygroundPanel
 						theme={theme}
 						themeMode={theme.mode}
-						onClose={() => setPlaygroundOpen(false)}
+						onClose={modalCloser('playground')}
 					/>
 				</Suspense>
 			)}
@@ -440,7 +420,7 @@ function AppStandaloneModalsInner({
 				<Suspense fallback={null}>
 					<DebugApplicationStatsModal
 						theme={theme}
-						onClose={() => setDebugApplicationStatsOpen(false)}
+						onClose={modalCloser('debugApplicationStats')}
 					/>
 				</Suspense>
 			)}
@@ -448,7 +428,7 @@ function AppStandaloneModalsInner({
 			{/* --- DEBUG: RE-PROBE AGENTS --- */}
 			{debugAgentProbeOpen && (
 				<Suspense fallback={null}>
-					<DebugAgentProbeModal theme={theme} onClose={() => setDebugAgentProbeOpen(false)} />
+					<DebugAgentProbeModal theme={theme} onClose={modalCloser('debugAgentProbe')} />
 				</Suspense>
 			)}
 
@@ -458,7 +438,7 @@ function AppStandaloneModalsInner({
 			{/* --- PERFORMANCE PROFILING: STOP + BUNDLE PROGRESS --- */}
 			{profilingCaptureOpen && (
 				<Suspense fallback={null}>
-					<ProfilingCaptureModal theme={theme} onClose={() => setProfilingCaptureOpen(false)} />
+					<ProfilingCaptureModal theme={theme} onClose={modalCloser('profilingCapture')} />
 				</Suspense>
 			)}
 
@@ -468,7 +448,7 @@ function AppStandaloneModalsInner({
 					<MarketplaceModal
 						theme={theme}
 						isOpen={marketplaceModalOpen}
-						onClose={() => setMarketplaceModalOpen(false)}
+						onClose={modalCloser('marketplace')}
 						autoRunFolderPath={activeSession.autoRunFolderPath}
 						sessionId={activeSession.id}
 						sshRemoteId={pathPickerRemoteId(activeSession)}
@@ -483,10 +463,10 @@ function AppStandaloneModalsInner({
 					<SymphonyModal
 						theme={theme}
 						isOpen={symphonyModalOpen}
-						onClose={() => setSymphonyModalOpen(false)}
+						onClose={modalCloser('symphony')}
 						onSelectSession={(sessionId) => {
 							setActiveSessionId(sessionId);
-							setSymphonyModalOpen(false);
+							useModalStore.getState().closeModal('symphony');
 						}}
 						onStartContribution={onStartContribution}
 					/>
@@ -504,7 +484,7 @@ function AppStandaloneModalsInner({
 				<Suspense fallback={null}>
 					<DirectorNotesModal
 						theme={theme}
-						onClose={() => setDirectorNotesOpen(false)}
+						onClose={modalCloser('directorNotes')}
 						onResumeSession={onDirectorNotesResumeSession}
 						fileTree={activeSession?.fileTree}
 						cwd={activeSession?.cwd}
@@ -528,7 +508,7 @@ function AppStandaloneModalsInner({
 				<Suspense fallback={null}>
 					<CueModal
 						theme={theme}
-						onClose={() => setCueModalOpen(false)}
+						onClose={modalCloser('cueModal')}
 						cueShortcutKeys={shortcuts.openCue?.keys}
 					/>
 				</Suspense>
@@ -537,29 +517,29 @@ function AppStandaloneModalsInner({
 			{/* --- PIANOLA MODAL (lazy-loaded, Encore Feature) --- */}
 			{encoreFeatures.pianola && pianolaModalOpen && (
 				<Suspense fallback={null}>
-					<PianolaModal theme={theme} onClose={() => setPianolaModalOpen(false)} />
+					<PianolaModal theme={theme} onClose={modalCloser('pianolaModal')} />
 				</Suspense>
 			)}
 
 			{/* --- COMPUTER HISTORY VIEWER (lazy-loaded, Encore Feature, desktop only) --- */}
 			{canOpenComputerHistory(encoreFeatures) && computerHistoryOpen && (
 				<Suspense fallback={null}>
-					<ComputerHistoryViewer theme={theme} onClose={() => setComputerHistoryOpen(false)} />
+					<ComputerHistoryViewer theme={theme} onClose={modalCloser('computerHistory')} />
 				</Suspense>
 			)}
 
 			{/* --- MAESTRO CUE YAML EDITOR (standalone, lazy-loaded) --- */}
 			{encoreFeatures.maestroCue &&
 				cueYamlEditorOpen &&
-				cueYamlEditorSessionId &&
-				cueYamlEditorProjectRoot && (
+				cueYamlEditorData?.sessionId &&
+				cueYamlEditorData?.projectRoot && (
 					<Suspense fallback={null}>
 						<CueYamlEditor
-							key={cueYamlEditorSessionId}
+							key={cueYamlEditorData.sessionId}
 							isOpen={true}
-							onClose={closeCueYamlEditor}
-							projectRoot={cueYamlEditorProjectRoot}
-							sessionId={cueYamlEditorSessionId}
+							onClose={modalCloser('cueYamlEditor')}
+							projectRoot={cueYamlEditorData.projectRoot}
+							sessionId={cueYamlEditorData.sessionId}
 							theme={theme}
 						/>
 					</Suspense>
@@ -764,10 +744,10 @@ function AppStandaloneModalsInner({
 						onClose={onCloseSettings}
 						theme={theme}
 						themes={mergedThemes}
-						initialTab={settingsTab}
-						initialSelectedPromptId={settingsPromptId}
-						initialSettingId={settingsSettingId}
-						initialNavigationRequest={settingsNavigationRequest}
+						initialTab={settingsData?.tab}
+						initialSelectedPromptId={settingsData?.promptId}
+						initialSettingId={settingsData?.settingId}
+						initialNavigationRequest={settingsData}
 						hasNoAgents={hasNoAgents}
 						onThemeImportError={(msg) => setFlashNotification(msg)}
 						onThemeImportSuccess={(msg) => setFlashNotification(msg)}
@@ -813,7 +793,7 @@ function AppStandaloneModalsInner({
 						fromWizard={tourFromWizard}
 						shortcuts={{ ...shortcuts, ...tabShortcuts }}
 						onClose={() => {
-							setTourOpen(false);
+							useModalStore.getState().closeModal('tour');
 							setTourCompleted(true);
 						}}
 						onTourStart={recordTourStart}

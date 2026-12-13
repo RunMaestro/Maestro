@@ -42,16 +42,6 @@ vi.mock('../../../../main/web-server/auth/web-login-policy', () => ({
 		!auth.required || auth.cli || auth.user !== undefined,
 }));
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 /**
  * Mock Fastify instance with route registration tracking
  */

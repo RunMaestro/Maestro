@@ -12,12 +12,6 @@ vi.mock('electron', async () =>
 	(await import('../../../helpers/mockElectron')).createMockElectron()
 );
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
-vi.mock('../../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
-
 const groomContext = vi.fn();
 vi.mock('../../../../main/utils/context-groomer', () => ({
 	groomContext: (...args: unknown[]) => groomContext(...args),

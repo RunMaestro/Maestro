@@ -10,10 +10,6 @@ vi.mock('electron', () => ({
 	app: { getVersion: () => '9.9.9', getAppPath: () => '/repo', getPath: () => '/tmp' },
 }));
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 vi.mock('../../../../main/plugins/plugin-manager-singleton', () => ({
 	getPluginManager: () => null,
 }));

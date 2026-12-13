@@ -4,14 +4,6 @@ import { logger } from '../../../../../renderer/utils/logger';
 import { captureException } from '../../../../../renderer/utils/sentry';
 import { useAutoRefresh } from '../../../../../renderer/components/FileExplorerPanel/hooks/useAutoRefresh';
 
-vi.mock('../../../../../renderer/utils/logger', () => ({
-	logger: { error: vi.fn() },
-}));
-
-vi.mock('../../../../../renderer/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 const defaultArgs = {
 	sessionId: 'sess-1',
 	autoRefreshInterval: 0,

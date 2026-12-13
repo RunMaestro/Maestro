@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { Activity, Download, Sparkles } from 'lucide-react';
+import { Download, Sparkles } from 'lucide-react';
 import type { Theme } from '../../types';
 import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -24,66 +24,14 @@ export const OmpStudioSidebarDock = memo(function OmpStudioSidebarDock({
 	const scratchpadShortcut = useSettingsStore((s) => s.shortcuts.newScratchpadThread);
 	const isPhone = usePhoneLayout();
 
-	// Select only primitive running counts so unrelated streaming/state updates never re-render the sidebar.
-	const runningJobsCount = useOmpWorkbenchStore((s) => {
-		let count = 0;
-		for (const session of Object.values(s.sessions)) {
-			for (const job of session.jobs) {
-				if (job.status === 'running') count += 1;
-			}
-		}
-		return count;
-	});
-	const runningSubagentsCount = useOmpWorkbenchStore((s) => {
-		let count = 0;
-		for (const session of Object.values(s.sessions)) {
-			for (const sub of session.subagents) {
-				if (sub.status === 'running') count += 1;
-			}
-		}
-		return count;
-	});
-
 	if (!ompWorkbenchEnabled) return null;
 
-	const activeWorkCount = runningJobsCount + runningSubagentsCount;
 	const scratchpadHint = scratchpadShortcut?.keys?.length
 		? formatShortcutKeys(scratchpadShortcut.keys)
 		: '';
 
 	return (
 		<div data-studio-sidebar-dock className="mx-3 pt-2.5 pb-1 flex flex-col gap-0.5 shrink-0">
-			{activeWorkCount > 0 && (
-				<button
-					type="button"
-					data-studio-sidebar-dock-item
-					onClick={() =>
-						useOmpWorkbenchStore
-							.getState()
-							.setBgJobsOpen(true, runningSubagentsCount > 0 ? 'subagents' : 'jobs')
-					}
-					className="w-full px-2.5 py-1.5 rounded-md flex items-center gap-2 text-xs text-left transition-colors group"
-					style={{ color: theme.colors.textMain }}
-					title="Inspect running background jobs and subagents"
-				>
-					<Activity
-						className="w-3.5 h-3.5 shrink-0 animate-pulse"
-						style={{ color: theme.colors.warning }}
-					/>
-					<span className="flex-1 truncate">
-						{runningSubagentsCount > 0 && runningJobsCount > 0
-							? `${runningSubagentsCount} workers · ${runningJobsCount} jobs`
-							: runningSubagentsCount > 0
-								? `${runningSubagentsCount} active worker${runningSubagentsCount === 1 ? '' : 's'}`
-								: `${runningJobsCount} running job${runningJobsCount === 1 ? '' : 's'}`}
-					</span>
-					<span
-						className="w-1.5 h-1.5 rounded-full shrink-0"
-						style={{ backgroundColor: theme.colors.warning }}
-					/>
-				</button>
-			)}
-
 			<div className={isPhone ? 'grid grid-cols-2 gap-1.5' : 'flex flex-col gap-0.5'}>
 				<button
 					type="button"
@@ -105,7 +53,9 @@ export const OmpStudioSidebarDock = memo(function OmpStudioSidebarDock({
 					title="Import recent external CLI sessions as Studio threads"
 				>
 					<Download className="w-3.5 h-3.5 shrink-0 opacity-80 group-hover:opacity-100" />
-					<span className="truncate">{isPhone ? 'Import' : 'Import sessions'}</span>
+					<span className="truncate">
+						Import{!isPhone && <span data-dock-detail> sessions</span>}
+					</span>
 				</button>
 
 				<button

@@ -39,25 +39,15 @@ vi.mock('electron', () => ({
 }));
 
 const mockRenameSync = vi.fn();
-vi.mock('fs', () => ({
-	existsSync: vi.fn(() => true),
-	mkdirSync: vi.fn(),
-	copyFileSync: vi.fn(),
-	unlinkSync: vi.fn(),
-	renameSync: (...args: unknown[]) => mockRenameSync(...args),
-	statSync: vi.fn(() => ({ size: 1024 })),
-	readFileSync: vi.fn(() => String(Date.now())),
-	writeFileSync: vi.fn(),
-	readdirSync: vi.fn(() => [] as string[]),
-}));
-
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
+vi.mock('fs', async () =>
+	(await import('../../helpers/mockFs')).createMockFsSync({
+		existsSync: vi.fn(() => true),
+		renameSync: (...args: unknown[]) => mockRenameSync(...args),
+		statSync: vi.fn(() => ({ size: 1024 })),
+		readFileSync: vi.fn(() => String(Date.now())),
+		readdirSync: vi.fn(() => [] as string[]),
+	})
+);
 
 vi.mock('../../../main/stats/migrations', () => ({
 	runMigrations: vi.fn(),

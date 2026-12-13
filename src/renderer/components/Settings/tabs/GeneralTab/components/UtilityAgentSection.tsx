@@ -1,16 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Bot } from 'lucide-react';
-import type { Theme } from '../../../../../types';
+import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
-
-interface UtilityAgentSectionProps {
-	theme: Theme;
-	isOpen: boolean;
-	utilityAgentId: string | null;
-	setUtilityAgentId: (value: string | null) => void;
-	utilityModelId: string | null;
-	setUtilityModelId: (value: string | null) => void;
-}
+import type { SettingsSectionProps } from '../../../settingsSections';
 
 /**
  * Utility Agent settings.
@@ -20,14 +12,9 @@ interface UtilityAgentSectionProps {
  * optional model override. When the agent is left as "Default", behavior is
  * unchanged and the session agent is used (fully backward compatible).
  */
-export function UtilityAgentSection({
-	theme,
-	isOpen,
-	utilityAgentId,
-	setUtilityAgentId,
-	utilityModelId,
-	setUtilityModelId,
-}: UtilityAgentSectionProps) {
+export function UtilityAgentSection({ theme, isOpen }: SettingsSectionProps) {
+	const { utilityAgentId, setUtilityAgentId, utilityModelId, setUtilityModelId } =
+		useSettingsValues();
 	const [availableAgents, setAvailableAgents] = useState<{ id: string; name: string }[]>([]);
 	const [agentsLoaded, setAgentsLoaded] = useState(false);
 	const [detectionFailed, setDetectionFailed] = useState(false);

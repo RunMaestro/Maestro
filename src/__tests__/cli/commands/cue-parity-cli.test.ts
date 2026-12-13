@@ -9,7 +9,8 @@
  * - WebSocket `handleCueParityMessage` dispatcher
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, afterEach, type MockInstance } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -42,13 +43,10 @@ let dataDir: string;
 let projectA: string;
 let projectB: string;
 let savedUserData: string | undefined;
-let logSpy: MockInstance;
-let errorSpy: MockInstance;
 let stdoutWriteSpy: MockInstance;
-let exitSpy: MockInstance;
 
 function stdoutText(): string {
-	const logOut = logSpy.mock.calls.map((c) => String(c[0])).join('\n');
+	const logOut = spies.consoleSpy.mock.calls.map((c) => String(c[0])).join('\n');
 	const writeOut = stdoutWriteSpy.mock.calls.map((c) => String(c[0])).join('');
 	return [logOut, writeOut].filter(Boolean).join('\n');
 }
@@ -58,19 +56,19 @@ function stdoutJson<T = Record<string, unknown>>(): T {
 }
 
 function stderrText(): string {
-	return errorSpy.mock.calls.map((c) => String(c[0])).join('\n');
+	return spies.consoleErrorSpy.mock.calls.map((c) => String(c[0])).join('\n');
 }
 
 async function expectExitCode(fn: () => Promise<void>, expected: ExitCode): Promise<void> {
 	await expect(fn()).rejects.toThrow('__exit__');
-	expect(exitSpy).toHaveBeenCalledWith(expected);
+	expect(spies.processExitSpy).toHaveBeenCalledWith(expected);
 }
 
 function clearOutput(): void {
-	logSpy.mockClear();
-	errorSpy.mockClear();
+	spies.consoleSpy.mockClear();
+	spies.consoleErrorSpy.mockClear();
 	stdoutWriteSpy.mockClear();
-	exitSpy.mockClear();
+	spies.processExitSpy.mockClear();
 }
 
 async function seedTwoProjectSessions(): Promise<void> {
@@ -104,7 +102,7 @@ function writeProjectCueYaml(projectRoot: string, content: string): string {
 	return filePath;
 }
 
-beforeEach(() => {
+const spies = useCliProcessSpies({ exitBehavior: '__exit__' }, () => {
 	tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cli-cue-parity-')));
 	dataDir = path.join(tmpDir, 'data');
 	projectA = path.join(tmpDir, 'project-a');
@@ -112,16 +110,9 @@ beforeEach(() => {
 	fs.mkdirSync(dataDir, { recursive: true });
 	fs.mkdirSync(projectA, { recursive: true });
 	fs.mkdirSync(projectB, { recursive: true });
-
 	savedUserData = process.env.MAESTRO_USER_DATA;
 	process.env.MAESTRO_USER_DATA = dataDir;
-
-	logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-	errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 	stdoutWriteSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-	exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-		throw new Error('__exit__');
-	});
 });
 
 afterEach(() => {

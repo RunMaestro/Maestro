@@ -10,15 +10,6 @@ vi.mock('electron', async () =>
 	(await import('../../../helpers/mockElectron')).createMockElectron()
 );
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 import { registerContextTimelineHandlers } from '../../../../main/ipc/handlers/context-timeline';
 import {
 	appendUsageCapture,

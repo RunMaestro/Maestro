@@ -10,6 +10,7 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import type {
 	MirroredPeerAddress,
 	MirrorPeerSummary,
@@ -144,14 +145,8 @@ export function createFederationApi() {
 		lastComeHomeReport: (): Promise<ComeHomeReport | null> =>
 			ipcRenderer.invoke('federation:lastComeHomeReport'),
 		/** Fires with each come-home report, in every window. Returns the unsubscribe. */
-		onComeHomeReport: (handler: (report: ComeHomeReport) => void): (() => void) => {
-			const wrapped = (_event: Electron.IpcRendererEvent, report: ComeHomeReport) =>
-				handler(report);
-			ipcRenderer.on('federation:comeHomeReport', wrapped);
-			return () => {
-				ipcRenderer.removeListener('federation:comeHomeReport', wrapped);
-			};
-		},
+		onComeHomeReport: (handler: (report: ComeHomeReport) => void): (() => void) =>
+			subscribeIpc('federation:comeHomeReport', handler),
 		/**
 		 * Answer main's Federation questions for the CLI: the hosted agents' settings conflicts
 		 * (`maestro-cli federation conflicts|resolve`) and the host agents the Left Bar shows or adds
@@ -162,24 +157,23 @@ export function createFederationApi() {
 			handler: (
 				request: FederationWindowRequest
 			) => FederationWindowReply | Promise<FederationWindowReply>
-		): (() => void) => {
-			const listener = async (
-				_event: Electron.IpcRendererEvent,
-				request: FederationWindowRequest,
-				responseChannel: string
-			) => {
-				if (!responseChannel.startsWith(`${FEDERATION_WINDOW_REQUEST_CHANNEL}:response:`)) return;
-				let reply: FederationWindowReply;
-				try {
-					reply = await handler(request);
-				} catch (error) {
-					reply = { success: false, error: error instanceof Error ? error.message : String(error) };
+		): (() => void) =>
+			subscribeIpc(
+				FEDERATION_WINDOW_REQUEST_CHANNEL,
+				async (request: FederationWindowRequest, responseChannel: string) => {
+					if (!responseChannel.startsWith(`${FEDERATION_WINDOW_REQUEST_CHANNEL}:response:`)) return;
+					let reply: FederationWindowReply;
+					try {
+						reply = await handler(request);
+					} catch (error) {
+						reply = {
+							success: false,
+							error: error instanceof Error ? error.message : String(error),
+						};
+					}
+					ipcRenderer.send(responseChannel, reply);
 				}
-				ipcRenderer.send(responseChannel, reply);
-			};
-			ipcRenderer.on(FEDERATION_WINDOW_REQUEST_CHANNEL, listener);
-			return () => ipcRenderer.removeListener(FEDERATION_WINDOW_REQUEST_CHANNEL, listener);
-		},
+			),
 		/**
 		 * Install this app's maestro-cli on an SSH remote (or upgrade an older one), start the host
 		 * there, and reload the peer: Move to Host's setup step and Start Host. Takes minutes on a first install.
@@ -210,30 +204,14 @@ export function createFederationApi() {
 		/** Run an automatic Federation pass now and answer what it left behind. */
 		autoRun: (): Promise<AutoFederationSnapshot> => ipcRenderer.invoke('federation:autoRun'),
 		/** Fires with a new snapshot whenever automatic Federation changes something. */
-		onAuto: (handler: (snapshot: AutoFederationSnapshot) => void): (() => void) => {
-			const wrapped = (_event: Electron.IpcRendererEvent, snapshot: AutoFederationSnapshot) =>
-				handler(snapshot);
-			ipcRenderer.on('federation:auto', wrapped);
-			return () => {
-				ipcRenderer.removeListener('federation:auto', wrapped);
-			};
-		},
+		onAuto: (handler: (snapshot: AutoFederationSnapshot) => void): (() => void) =>
+			subscribeIpc('federation:auto', handler),
 		/** Fires on every change to a mirrored peer. */
-		onEvent: (handler: (payload: MirrorPush) => void): (() => void) => {
-			const wrapped = (_event: Electron.IpcRendererEvent, payload: MirrorPush) => handler(payload);
-			ipcRenderer.on('federation:event', wrapped);
-			return () => {
-				ipcRenderer.removeListener('federation:event', wrapped);
-			};
-		},
+		onEvent: (handler: (payload: MirrorPush) => void): (() => void) =>
+			subscribeIpc('federation:event', handler),
 		/** Fires when the feature turns off: drop everything mirrored. */
-		onReset: (handler: () => void): (() => void) => {
-			const wrapped = () => handler();
-			ipcRenderer.on('federation:reset', wrapped);
-			return () => {
-				ipcRenderer.removeListener('federation:reset', wrapped);
-			};
-		},
+		onReset: (handler: () => void): (() => void) =>
+			subscribeIpc('federation:reset', () => handler()),
 	};
 }
 

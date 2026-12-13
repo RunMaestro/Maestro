@@ -3,10 +3,6 @@ import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
 import { WebUserStore, WEB_SESSION_TTL_MS } from '../../../../main/web-server/auth/web-user-store';
 
 let dir: string;

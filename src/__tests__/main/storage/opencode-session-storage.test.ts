@@ -41,11 +41,6 @@ vi.mock('better-sqlite3', async () => {
 	return nodeSqliteBetterSqlite3Mock();
 });
 
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
-}));
-
 vi.mock('../../../shared/platformDetection', async () => {
 	const actual = await vi.importActual<typeof import('../../../shared/platformDetection')>(
 		'../../../shared/platformDetection'

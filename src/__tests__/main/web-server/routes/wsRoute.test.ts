@@ -26,16 +26,6 @@ import { CLI_SECRET_HEADER } from '../../../../shared/webLogin';
 import { WEB_LOGIN_COOKIE, WEB_LOGIN_WS_CLOSE_CODE } from '../../../../shared/webLogin';
 import { CALLER_RUN_PROOF_HEADER } from '../../../../shared/agentDelegation';
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 // Web Login. The REAL policy runs (the CLI secret and the cookie rule are
 // exactly what the gate tests below are about); only its two data sources are
 // stubbed, because both reach for Electron's userData path.

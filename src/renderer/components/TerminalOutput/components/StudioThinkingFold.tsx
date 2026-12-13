@@ -13,6 +13,7 @@ interface StudioThinkingFoldProps {
 	isStreaming?: boolean;
 	/** Optional elapsed thinking time in ms (shown as "Thought for 14s"). */
 	durationMs?: number;
+	inline?: boolean;
 	/** The full thinking block, used untouched when Studio is off. */
 	children: ReactNode;
 }
@@ -86,6 +87,7 @@ export const StudioThinkingFold = memo(function StudioThinkingFold({
 	text,
 	isStreaming = false,
 	durationMs,
+	inline,
 	children,
 }: StudioThinkingFoldProps) {
 	const studio = useSettingsStore(selectStudioEnabled);
@@ -96,18 +98,50 @@ export const StudioThinkingFold = memo(function StudioThinkingFold({
 
 	if (!studio) return <>{children}</>;
 
-	const open = manualOpen !== null ? manualOpen : isStreaming;
-	const preview = pickPreviewLine(text, isStreaming);
-	const durationLabel =
-		!isStreaming && durationMs !== undefined && durationMs >= 1000
-			? `Thought for ${formatCompactDuration(durationMs)}`
-			: 'Thought';
 	const visibleBlocks =
 		showAll || blocks.length <= THINKING_CLAMP_BLOCKS
 			? blocks
 			: blocks.slice(0, THINKING_CLAMP_BLOCKS);
 	const isClamped = !showAll && blocks.length > THINKING_CLAMP_BLOCKS;
 
+	const body = (
+		<div className="mt-0.5 mb-1.5 pl-3 border-l relative" data-thinking-body>
+			<div
+				className={`space-y-1.5 text-xs-plus leading-relaxed ${isClamped ? 'relative overflow-hidden' : ''}`}
+			>
+				{visibleBlocks.map((block, idx) =>
+					block.kind === 'heading' ? (
+						<div key={idx} className="font-medium" data-thinking-step>
+							{block.text}
+						</div>
+					) : (
+						<p key={idx} className="m-0 whitespace-pre-wrap break-words" data-thinking-para>
+							{block.text}
+						</p>
+					)
+				)}
+				{isClamped && <div className="pointer-events-none" data-studio-clamp-fade />}
+			</div>
+			{blocks.length > THINKING_CLAMP_BLOCKS && (
+				<button
+					type="button"
+					onClick={() => setShowAll((v) => !v)}
+					className="mt-1 text-3xs font-medium cursor-pointer hover:underline"
+					style={{ color: theme.colors.textDim }}
+				>
+					{showAll ? 'Show less' : `Show all ${blocks.length} thoughts`}
+				</button>
+			)}
+		</div>
+	);
+	if (inline) return body;
+
+	const open = manualOpen !== null ? manualOpen : isStreaming;
+	const preview = open ? '' : pickPreviewLine(text, isStreaming);
+	const durationLabel =
+		!isStreaming && durationMs !== undefined && durationMs >= 1000
+			? `Thought for ${formatCompactDuration(durationMs)}`
+			: 'Thought';
 	return (
 		<details
 			open={open}
@@ -130,13 +164,7 @@ export const StudioThinkingFold = memo(function StudioThinkingFold({
 				<span className={`shrink-0 ${isStreaming ? 'studio-shimmer font-medium' : ''}`}>
 					{isStreaming ? 'Thinking' : durationLabel}
 				</span>
-				{!open && preview && (
-					<>
-						<span aria-hidden="true">·</span>
-						<span className="truncate flex-1 min-w-0">{preview}</span>
-					</>
-				)}
-				{open && isStreaming && preview && (
+				{preview && (
 					<>
 						<span aria-hidden="true">·</span>
 						<span className="truncate flex-1 min-w-0">{preview}</span>
@@ -151,34 +179,7 @@ export const StudioThinkingFold = memo(function StudioThinkingFold({
 					}}
 				/>
 			</summary>
-			<div className="mt-0.5 mb-1.5 pl-3 border-l relative" data-thinking-body>
-				<div
-					className={`space-y-1.5 text-xs-plus leading-relaxed ${isClamped ? 'relative overflow-hidden' : ''}`}
-				>
-					{visibleBlocks.map((block, idx) =>
-						block.kind === 'heading' ? (
-							<div key={idx} className="font-medium" data-thinking-step>
-								{block.text}
-							</div>
-						) : (
-							<p key={idx} className="m-0 whitespace-pre-wrap break-words" data-thinking-para>
-								{block.text}
-							</p>
-						)
-					)}
-					{isClamped && <div className="pointer-events-none" data-studio-clamp-fade />}
-				</div>
-				{blocks.length > THINKING_CLAMP_BLOCKS && (
-					<button
-						type="button"
-						onClick={() => setShowAll((v) => !v)}
-						className="mt-1 text-3xs font-medium cursor-pointer hover:underline"
-						style={{ color: theme.colors.textDim }}
-					>
-						{showAll ? 'Show less' : `Show all ${blocks.length} thoughts`}
-					</button>
-				)}
-			</div>
+			{body}
 		</details>
 	);
 });

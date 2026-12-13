@@ -46,13 +46,14 @@ import {
 	selectActiveSession,
 	getActiveSession,
 	getSessionById,
+	mapSessionTab,
 	updateSessionWith,
 	updateAiTab,
 	updateActiveAiTab,
 } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
-import { getModalActions, useModalStore } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { notifyHistoryEntryAdded } from '../../services/historyEntryToast';
 import { getActiveTab, createTab, flattenWizardIntoTab } from '../../utils/tabHelpers';
@@ -296,9 +297,6 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 	// --- Store actions (stable) ---
 	const { setSessions, setActiveSessionId } = useMemo(() => useSessionStore.getState(), []);
 	const { setActiveRightTab, setActiveFocus } = useUIStore.getState();
-
-	// --- Modal actions ---
-	const { setTourOpen, setTourFromWizard } = getModalActions();
 
 	// --- Inline wizard context ---
 	const {
@@ -1286,26 +1284,20 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 			const shouldPointAutoRun = opts.startAutoRun && !!subfolderPath;
 			const firstDocBase = generatedDocs[0]?.filename.replace(/\.md$/i, '');
 
-			updateSessionWith(currentSession.id, (s) => {
-				const updatedTabs = s.aiTabs.map((tab) => {
-					if (tab.id !== activeTabId) return tab;
-					return {
-						...flattenWizardIntoTab(tab, { summary: summaryMessage }),
-						name: tabName,
-					};
-				});
-				return {
-					...s,
-					aiTabs: updatedTabs,
-					...(shouldPointAutoRun
-						? {
-								autoRunFolderPath: subfolderPath!,
-								autoRunSelectedFile: firstDocBase,
-								autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
-							}
-						: {}),
-				};
-			});
+			updateSessionWith(currentSession.id, (s) => ({
+				...s,
+				aiTabs: mapSessionTab(s.aiTabs, activeTabId, (tab) => ({
+					...flattenWizardIntoTab(tab, { summary: summaryMessage }),
+					name: tabName,
+				})),
+				...(shouldPointAutoRun
+					? {
+							autoRunFolderPath: subfolderPath!,
+							autoRunSelectedFile: firstDocBase,
+							autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
+						}
+					: {}),
+			}));
 
 			settleHostedWizardTab(currentSession.id, activeTabId);
 
@@ -1324,7 +1316,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 				// reads activeSession.autoRunFolderPath.
 				const presetDocuments = generatedDocs.map((d) => d.filename.replace(/\.md$/i, ''));
 				setTimeout(() => {
-					getModalActions().openBatchRunnerWithPresets(presetDocuments);
+					useModalStore.getState().openModal('batchRunner', { presetDocuments });
 				}, 0);
 			}
 		},
@@ -1544,8 +1536,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 
 			if (wantsTour) {
 				setTimeout(() => {
-					setTourFromWizard(true);
-					setTourOpen(true);
+					useModalStore.getState().openModal('tour', { fromWizard: true });
 				}, 300);
 			}
 
@@ -1583,8 +1574,6 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 			clearResumeState,
 			completeWizard,
 			setActiveRightTab,
-			setTourOpen,
-			setTourFromWizard,
 			setActiveFocus,
 			startBatchRun,
 			inputRef,
@@ -1597,12 +1586,11 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 
 	const handleWizardResume = useCallback(
 		(options?: { directoryInvalid?: boolean; agentInvalid?: boolean }) => {
-			const { setWizardResumeModalOpen, setWizardResumeState } = getModalActions();
 			const wizardResumeState = useModalStore.getState().getData('wizardResume')?.state ?? null;
 			if (!wizardResumeState) return;
 
-			// Close the resume modal
-			setWizardResumeModalOpen(false);
+			// Close the resume modal (also clears resume state data)
+			useModalStore.getState().closeModal('wizardResume');
 
 			const { directoryInvalid = false, agentInvalid = false } = options || {};
 
@@ -1632,16 +1620,12 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 
 			// Open the wizard at the restored step
 			wizardContext.openWizard();
-			// Clear the resume state holder
-			setWizardResumeState(null);
 		},
 		[wizardContext]
 	);
 
 	const handleWizardStartFresh = useCallback(async () => {
-		const { setWizardResumeModalOpen, setWizardResumeState } = getModalActions();
-		// Close the resume modal
-		setWizardResumeModalOpen(false);
+		useModalStore.getState().closeModal('wizardResume');
 		// Clear any saved resume state
 		await wizardContext.clearResumeState();
 		// Drop the in-memory progress too: closing the wizard keeps its state, so
@@ -1649,15 +1633,10 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		wizardContext.resetWizard();
 		// Open a fresh wizard
 		wizardContext.openWizard();
-		// Clear the resume state holder
-		setWizardResumeState(null);
 	}, [wizardContext]);
 
 	const handleWizardResumeClose = useCallback(() => {
-		const { setWizardResumeModalOpen, setWizardResumeState } = getModalActions();
-		// Just close the modal without doing anything
-		setWizardResumeModalOpen(false);
-		setWizardResumeState(null);
+		useModalStore.getState().closeModal('wizardResume');
 	}, []);
 
 	return {

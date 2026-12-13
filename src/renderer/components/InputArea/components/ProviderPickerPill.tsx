@@ -7,6 +7,7 @@ import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { useEventListener } from '../../../hooks/utils/useEventListener';
 import { useAnchoredMenuPosition } from '../../../hooks/ui/useAnchoredMenuPosition';
+import { revealActiveProps, useRevealActiveItem } from '../../../hooks/ui/useRevealActiveItem';
 import { useSessionProviderOptions } from './useSessionProviderOptions';
 
 function ProviderMenuPortal({
@@ -163,6 +164,8 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 		[open, isDisabled, session, onMenuOpen, providerChoices, highlightedIndex, handleSelect]
 	);
 
+	const revealProvider = useRevealActiveItem<HTMLDivElement>(open ? highlightedIndex : null);
+
 	if (!visible || !session) return null;
 
 	const currentLabel = getAgentDisplayName(session.toolType);
@@ -225,7 +228,7 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 						<span>CLI provider</span>
 						{!agentsDetected && <span className="opacity-70">Scanning…</span>}
 					</div>
-					<div className="max-h-60 overflow-y-auto scrollbar-thin py-0.5">
+					<div ref={revealProvider} className="min-h-0 overflow-y-auto scrollbar-thin py-0.5">
 						{providerChoices.map((providerId, index) => {
 							const isCurrent = providerId === session.toolType;
 							const isDefault = providerId === effectiveDefaultCli;
@@ -236,6 +239,7 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 									key={providerId}
 									data-provider-row={providerId}
 									data-highlighted={isHighlighted || undefined}
+									{...revealActiveProps(isHighlighted)}
 									onMouseEnter={() => setHighlightedIndex(index)}
 									className="group mx-1 rounded-md flex items-center transition-colors"
 								>

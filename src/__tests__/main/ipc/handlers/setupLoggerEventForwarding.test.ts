@@ -43,7 +43,6 @@ vi.mock('../../../../main/web-server', () => ({ WebServer: class {} }));
 vi.mock('../../../../main/power-manager', () => ({
 	powerManager: { keepAwake: vi.fn(), allowSleep: vi.fn() },
 }));
-vi.mock('../../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import { setupLoggerEventForwarding } from '../../../../main/ipc/handlers/system';
 import { logger } from '../../../../main/utils/logger';

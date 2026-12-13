@@ -988,100 +988,57 @@ export const TerminalOutput = memo(
 						setActiveFocus('main');
 						return;
 					}
-					// Shift+Arrow: jump message-by-message. Skip when the user is typing in
-					// an input/textarea inside the region - those handle their own
-					// arrow-key cursor movement.
-					if (
-						(e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
-						e.shiftKey &&
-						!e.metaKey &&
-						!e.ctrlKey &&
-						!e.altKey &&
-						!isTextInputTarget(e.target)
-					) {
-						const container = scrollContainerRef.current;
-						if (container) {
+					// ArrowUp / ArrowDown scroll navigation (plain, Shift, Alt/Option, Cmd/Ctrl).
+					if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+						const isUp = e.key === 'ArrowUp';
+						const dir = isUp ? -1 : 1;
+						const hasCmdOrCtrl = e.metaKey || e.ctrlKey;
+						if (e.shiftKey && !hasCmdOrCtrl && !e.altKey && !isTextInputTarget(e.target)) {
+							const container = scrollContainerRef.current;
+							if (container) {
+								e.preventDefault();
+								noteUserScrollInput(e);
+								if (isUp && logStartIndexRef.current > 0 && container.scrollTop < 200) {
+									expandLogWindow();
+								}
+								jumpToMessageEdge(container, '[data-log-index]', isUp ? 'up' : 'down');
+							}
+							return;
+						}
+						if (!e.shiftKey && !hasCmdOrCtrl && !e.altKey && !isTextInputTarget(e.target)) {
 							e.preventDefault();
 							noteUserScrollInput(e);
-							if (
-								e.key === 'ArrowUp' &&
-								logStartIndexRef.current > 0 &&
-								container.scrollTop < 200
-							) {
-								expandLogWindow();
+							scrollContainerRef.current?.scrollBy({ top: dir * 100 });
+							return;
+						}
+						if (e.altKey && !hasCmdOrCtrl) {
+							e.preventDefault();
+							noteUserScrollInput(e);
+							const height = terminalOutputRef.current?.clientHeight || 400;
+							scrollContainerRef.current?.scrollBy({ top: dir * height });
+							return;
+						}
+						if (hasCmdOrCtrl && !e.altKey) {
+							e.preventDefault();
+							noteUserScrollInput(e);
+							if (isUp) {
+								if (logStartIndexRef.current > 0) {
+									revealLogIndex(0);
+									setExpandOnScrolledUp(true);
+									requestAnimationFrame(() => {
+										scrollContainerRef.current?.scrollTo({ top: 0 });
+									});
+								} else {
+									scrollContainerRef.current?.scrollTo({ top: 0 });
+								}
+							} else {
+								const container = scrollContainerRef.current;
+								if (container) {
+									container.scrollTo({ top: container.scrollHeight });
+								}
 							}
-							jumpToMessageEdge(container, '[data-log-index]', e.key === 'ArrowUp' ? 'up' : 'down');
+							return;
 						}
-						return;
-					}
-					// Plain Arrow keys: nudge scroll by ~100px (instant, no smooth behavior).
-					if (
-						e.key === 'ArrowUp' &&
-						!e.shiftKey &&
-						!e.metaKey &&
-						!e.ctrlKey &&
-						!e.altKey &&
-						!isTextInputTarget(e.target)
-					) {
-						e.preventDefault();
-						noteUserScrollInput(e);
-						scrollContainerRef.current?.scrollBy({ top: -100 });
-						return;
-					}
-					if (
-						e.key === 'ArrowDown' &&
-						!e.shiftKey &&
-						!e.metaKey &&
-						!e.ctrlKey &&
-						!e.altKey &&
-						!isTextInputTarget(e.target)
-					) {
-						e.preventDefault();
-						noteUserScrollInput(e);
-						scrollContainerRef.current?.scrollBy({ top: 100 });
-						return;
-					}
-					// Option/Alt+Up: page up
-					if (e.key === 'ArrowUp' && e.altKey && !e.metaKey && !e.ctrlKey) {
-						e.preventDefault();
-						noteUserScrollInput(e);
-						const height = terminalOutputRef.current?.clientHeight || 400;
-						scrollContainerRef.current?.scrollBy({ top: -height });
-						return;
-					}
-					// Option/Alt+Down: page down
-					if (e.key === 'ArrowDown' && e.altKey && !e.metaKey && !e.ctrlKey) {
-						e.preventDefault();
-						noteUserScrollInput(e);
-						const height = terminalOutputRef.current?.clientHeight || 400;
-						scrollContainerRef.current?.scrollBy({ top: height });
-						return;
-					}
-					// Cmd+Up to jump to top: reveal full local slice first so it reaches
-					// the real top rather than stopping at the progressive slice boundary.
-					if (e.key === 'ArrowUp' && (e.metaKey || e.ctrlKey) && !e.altKey) {
-						e.preventDefault();
-						noteUserScrollInput(e);
-						if (logStartIndexRef.current > 0) {
-							revealLogIndex(0);
-							setExpandOnScrolledUp(true);
-							requestAnimationFrame(() => {
-								scrollContainerRef.current?.scrollTo({ top: 0 });
-							});
-						} else {
-							scrollContainerRef.current?.scrollTo({ top: 0 });
-						}
-						return;
-					}
-					// Cmd+Down to jump to bottom
-					if (e.key === 'ArrowDown' && (e.metaKey || e.ctrlKey) && !e.altKey) {
-						e.preventDefault();
-						noteUserScrollInput(e);
-						const container = scrollContainerRef.current;
-						if (container) {
-							container.scrollTo({ top: container.scrollHeight });
-						}
-						return;
 					}
 				}}
 			>
@@ -1250,12 +1207,13 @@ export const TerminalOutput = memo(
 						)}
 						{/* Log entries - keyed by conversation so switching agents/tabs detaches
 						    the whole subtree in a single removeChild instead of N sibling removals. */}
-						<div key={`${session.id}-${activeTabId ?? ''}`}>
+						<div data-transcript-rows key={`${session.id}-${activeTabId ?? ''}`}>
 							{(() => {
 								const renderLogItem = (
 									log: LogEntry,
 									visibleIndex: number,
-									thinkingDurationMs?: number
+									thinkingDurationMs?: number,
+									inlineThinking = false
 								) => {
 									// Absolute index into filteredLogs - sibling lookups (echo stripping)
 									// and jump-to-message targeting must not see the window offset.
@@ -1339,6 +1297,7 @@ export const TerminalOutput = memo(
 												visibleIndex === visibleLogs.length - 1
 											}
 											thinkingDurationMs={thinkingDurationMs}
+											inlineThinking={inlineThinking}
 										/>
 									);
 								};
@@ -1348,16 +1307,25 @@ export const TerminalOutput = memo(
 										if (block.kind === 'single') {
 											return renderLogItem(block.log, block.visibleIndex, block.thinkingDurationMs);
 										}
+										const logs = block.items.map((item) => item.log);
+										// With tools hidden the group is already a Thought disclosure.
+										// Keep individual log anchors, not a second set of disclosures.
+										const inlineThinking = logs.every((log) => log.source === 'thinking');
 										return (
 											<StudioTurnActivityFold
 												key={block.key}
 												theme={theme}
-												logs={block.items.map((item) => item.log)}
+												logs={logs}
 												isRunning={block.isRunning}
 												durationMs={block.durationMs}
 											>
 												{block.items.map((item) =>
-													renderLogItem(item.log, item.visibleIndex, item.thinkingDurationMs)
+													renderLogItem(
+														item.log,
+														item.visibleIndex,
+														item.thinkingDurationMs,
+														inlineThinking
+													)
 												)}
 											</StudioTurnActivityFold>
 										);

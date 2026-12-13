@@ -29,7 +29,7 @@ import { Check, Palette } from 'lucide-react';
 import type { Theme, ThemeId } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Modal } from './ui/Modal';
-import { ModalBackButton } from './ui/ModalBackButton';
+import { OnboardingStepFooter } from './ui/OnboardingStepFooter';
 import { logger } from '../utils/logger';
 
 export interface ThemeChoiceModalProps {
@@ -223,34 +223,16 @@ export function ThemeChoiceModal({
 			initialFocusRef={confirmRef}
 			testId="theme-choice-modal"
 			footer={
-				<div className="flex items-center gap-3 w-full">
-					{onBack && (
-						<ModalBackButton theme={theme} onBack={handleBack} testId="theme-choice-back" />
-					)}
-					<button
-						type="button"
-						onClick={handleOpenSettings}
-						className="text-xs underline underline-offset-2 hover:opacity-80 transition-opacity"
-						style={{ color: theme.colors.textDim }}
-					>
-						Customize in Settings
-					</button>
-					<div className="ml-auto flex items-center gap-2">
-						<button
-							ref={confirmRef}
-							type="button"
-							onClick={handleConfirm}
-							data-testid="theme-choice-confirm"
-							className="px-3 py-1.5 rounded text-xs font-bold"
-							style={{
-								backgroundColor: theme.colors.accent,
-								color: theme.colors.accentForeground,
-							}}
-						>
-							{confirmVerb} {activeName}
-						</button>
-					</div>
-				</div>
+				<OnboardingStepFooter
+					theme={theme}
+					onBack={onBack ? handleBack : undefined}
+					backTestId="theme-choice-back"
+					secondaryAction={{ label: 'Customize in Settings', onClick: handleOpenSettings }}
+					confirmLabel={`${confirmVerb} ${activeName}`}
+					onConfirm={handleConfirm}
+					confirmRef={confirmRef}
+					confirmTestId="theme-choice-confirm"
+				/>
 			}
 		>
 			<div className="space-y-4">

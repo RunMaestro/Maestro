@@ -606,7 +606,6 @@ export function createMarkdownComponents(options: MarkdownComponentsOptions): Pa
  * Scoped prose styles for inline wizard preview surfaces.
  * Keeps rendering style definitions centralized for:
  * - InlineWizard/DocumentGenerationView
- * - InlineWizard/StreamingDocumentPreview
  */
 export function generateInlineWizardPreviewProseStyles(
 	theme: Theme,

@@ -20,12 +20,14 @@ interface StopTurnButtonProps {
 	onClick: () => void;
 	/** Tooltip text. Name what stops, not which provider is running. */
 	title?: string;
+	label?: string;
 }
 
 export function StopTurnButton({
 	theme,
 	onClick,
 	title = 'Stop this turn (Ctrl+C)',
+	label = 'Stop',
 }: StopTurnButtonProps): JSX.Element {
 	return (
 		<button
@@ -40,7 +42,7 @@ export function StopTurnButton({
 			<svg className="w-3 h-3" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
 				<rect x="6" y="6" width="12" height="12" rx="1" />
 			</svg>
-			Stop
+			{label}
 		</button>
 	);
 }

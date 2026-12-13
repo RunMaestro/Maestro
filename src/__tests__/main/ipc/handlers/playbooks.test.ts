@@ -26,14 +26,9 @@ vi.mock('electron', async () =>
 );
 
 // Mock fs/promises
-vi.mock('fs/promises', () => ({
-	default: {
-		readFile: vi.fn(),
-		writeFile: vi.fn(),
-		mkdir: vi.fn(),
-		unlink: vi.fn(),
-	},
-}));
+vi.mock('fs/promises', async () =>
+	(await import('../../../helpers/mockFs')).createMockFsPromises()
+);
 
 // Mock fs for createWriteStream
 vi.mock('fs', () => {
@@ -62,16 +57,6 @@ vi.mock('../../../../main/utils/zip-archive', () => ({
 vi.mock('crypto', () => ({
 	default: {
 		randomUUID: vi.fn(),
-	},
-}));
-
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
 	},
 }));
 

@@ -123,26 +123,3 @@ export function columnTypeBadge(column: ParquetColumnInfo): string {
  * (`quoteFilterColumnName()`); this name stays for the parquet call sites.
  */
 export const quoteColumnName = quoteFilterColumnName;
-
-/**
- * Build the filter clause the user gets when they click a cell's "filter to
- * this value" affordance.
- *
- * Values are quoted whenever they contain anything the tokenizer would treat
- * as structure, and timestamps become the ISO instant the filter language
- * parses back to the same moment.
- */
-export function buildEqualityClause(column: ParquetColumnInfo, value: ParquetCellValue): string {
-	const name = quoteColumnName(column.name);
-	if (value === null) return `${name} is null`;
-	if (column.kind === 'timestamp' && typeof value === 'number') {
-		return `${name} = "${new Date(value).toISOString()}"`;
-	}
-	if (column.kind === 'date' && typeof value === 'number')
-		return `${name} = ${formatDateOnly(value)}`;
-	if (typeof value === 'boolean') return `${name} = ${value}`;
-	const text = String(value);
-	return /^[^\s()=,!<>~^$&|'"`[\]]+$/.test(text)
-		? `${name} = ${text}`
-		: `${name} = "${text.replace(/"/g, '\\"')}"`;
-}

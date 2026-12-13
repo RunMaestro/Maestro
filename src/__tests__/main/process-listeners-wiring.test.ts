@@ -52,9 +52,6 @@ vi.mock('../../main/constants', () => ({
 	REGEX_SYNOPSIS_SESSION: /^(.+)-synopsis-\d+$/,
 	debugLog: vi.fn(),
 }));
-vi.mock('../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
 vi.mock('../../main/agents/capability-snapshot', () => ({
 	capabilitySnapshots: { get: vi.fn() },
 }));

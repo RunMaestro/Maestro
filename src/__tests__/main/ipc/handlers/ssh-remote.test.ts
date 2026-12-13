@@ -17,16 +17,6 @@ import { registerSshRemoteHandlers } from '../../../../main/ipc/handlers/ssh-rem
 import { SshRemoteConfig } from '../../../../shared/types';
 import * as sshRemoteManagerModule from '../../../../main/ssh-remote-manager';
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Mock electron's ipcMain
 vi.mock('electron', async () =>
 	(await import('../../../helpers/mockElectron')).createMockElectron()

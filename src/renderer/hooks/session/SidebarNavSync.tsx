@@ -40,6 +40,12 @@ function SidebarNavSyncInner() {
 	// Studio's Pinned group never collapses, so there its bookmark rows stay jump
 	// targets whatever Classic saved.
 	const studio = useSettingsStore(selectStudioEnabled);
+	// Secondary windows, plugin groups and the compact rail have no project
+	// expanders. A collapse saved in the main list must not hide their targets.
+	const drawsProjects = useSidebarNavStore(
+		(s) => s.navigationSections?.some((section) => section.id === 'studioThreads') ?? true
+	);
+	const groupThreads = studio && drawsProjects && (!windowCtx || windowCtx.isMainWindow);
 	const savedBookmarksCollapsed = useUIStore((s) => s.bookmarksCollapsed);
 	const bookmarksCollapsed = isPinnedSectionCollapsed(savedBookmarksCollapsed, studio);
 	const showUnreadAgentsOnly = useUIStore((s) => s.showUnreadAgentsOnly);
@@ -91,7 +97,7 @@ function SidebarNavSyncInner() {
 				stuckOutageSessionIds: stuckOutageSignature ? stuckOutageSignature.split(',') : [],
 				headlessCounts,
 				showHiddenGroups,
-				studio,
+				studio: groupThreads,
 				studioProjectFolders,
 				studioCollapsedProjects,
 			})
@@ -107,7 +113,7 @@ function SidebarNavSyncInner() {
 		stuckOutageSignature,
 		headlessCounts,
 		showHiddenGroups,
-		studio,
+		groupThreads,
 		studioProjectFolders,
 		studioCollapsedProjects,
 		setSortedProjection,

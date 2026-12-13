@@ -7,7 +7,7 @@
  * the same order, as a click does.
  *
  * Two scopes:
- * - Agent (no `tabId`): what the Stop pill does. Every busy tab, every live
+ * - Agent (no `tabId`): Classic Stop and the interrupt shortcut. Every busy tab, every live
  *   `{id}-ai-*` process (forced-parallel siblings and a turn the store records
  *   idle included), the agent's consults, retries and compactions, its pending
  *   synopsis, and a terminal-mode command.
@@ -90,7 +90,7 @@ export function registerTurnInterruptDeps(deps: TurnInterruptDeps | null): void 
 // ============================================================================
 
 export interface InterruptTurnOptions {
-	/** One AI tab (or orphan) to stop. Omitted: the whole agent, as the Stop pill does. */
+	/** One AI tab (or orphan) to stop. Omitted: the whole agent. */
 	tabId?: string;
 	/**
 	 * Desktop only: asked when the signal itself fails. True escalates to a
@@ -101,9 +101,17 @@ export interface InterruptTurnOptions {
 }
 
 /** The question the desktop asks before it force-kills a turn that ignored Stop. */
-export const FORCE_KILL_PROMPT =
+const FORCE_KILL_PROMPT =
 	'Failed to interrupt the process gracefully. Would you like to force kill it?\n\n' +
 	'Warning: This may cause data loss or leave the process in an inconsistent state.';
+
+/** UI stops ask before escalating, whether the target is an agent or a single tab. */
+export function interruptTurnFromUI(
+	sessionId: string,
+	tabId?: string
+): Promise<InterruptTurnResult> {
+	return interruptTurn(sessionId, { tabId, confirmForceKill: () => confirm(FORCE_KILL_PROMPT) });
+}
 
 /** What the tab says when Stop could not reach the host because the bridge is reconnecting. */
 export const STOP_NOT_SENT_NOTE =

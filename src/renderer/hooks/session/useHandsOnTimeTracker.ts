@@ -76,24 +76,18 @@ export function useHandsOnTimeTracker(addTotalActiveTimeMs: (delta: number) => v
 	}, []);
 
 	// Handle visibility changes - persist and pause when hidden
-	useEffect(() => {
-		const handleVisibilityChange = () => {
+	useEventListener(
+		'visibilitychange',
+		() => {
 			if (document.hidden) {
-				// Persist accumulated time when user switches away
 				persistAccumulatedTime();
 				stopInterval();
 			} else if (isActiveRef.current) {
-				// Restart if user was active
 				startInterval();
 			}
-		};
-
-		document.addEventListener('visibilitychange', handleVisibilityChange);
-
-		return () => {
-			document.removeEventListener('visibilitychange', handleVisibilityChange);
-		};
-	}, [startInterval, stopInterval, persistAccumulatedTime]);
+		},
+		{ target: document }
+	);
 
 	// Listen to global activity events via shared activity bus
 	// (Consolidates keydown/mousedown/wheel/touchstart/click into a single set of passive listeners

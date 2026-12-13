@@ -1,4 +1,5 @@
 import { isFiniteNumber, isNonEmptyString, isRecord as isPlainObject } from '../typeGuards';
+import { readOptionalFields, type OptionalFieldValidator } from '../objectValidation';
 import {
 	AGENT_RUN_CHECK_STATUSES,
 	AGENT_RUN_MERGE_STATUSES,
@@ -11,7 +12,6 @@ import {
 	type AgentRunEvent,
 	type AgentRunFile,
 	type AgentRunMergeOutcome,
-	type AgentRunMetadata,
 	type AgentRunPullRequest,
 	type AgentRunReviewFinding,
 	type AgentRunSummary,
@@ -25,56 +25,81 @@ const AGENT_RUN_REVIEW_SEVERITY_SET: ReadonlySet<string> = new Set(AGENT_RUN_REV
 const AGENT_RUN_REVIEW_STATUS_SET: ReadonlySet<string> = new Set(AGENT_RUN_REVIEW_STATUSES);
 const AGENT_RUN_MERGE_STATUS_SET: ReadonlySet<string> = new Set(AGENT_RUN_MERGE_STATUSES);
 
-function readOptionalString(raw: Record<string, unknown>, key: string): string | undefined {
-	const value = raw[key];
-	return typeof value === 'string' ? value : undefined;
-}
+const ARTIFACT_OPTIONAL_FIELDS: Partial<Record<keyof AgentRunArtifact, OptionalFieldValidator>> = {
+	name: 'string',
+	path: 'string',
+	url: 'string',
+	kind: 'string',
+	metadata: 'record',
+};
 
-function readOptionalFiniteNumber(raw: Record<string, unknown>, key: string): number | undefined {
-	const value = raw[key];
-	return isFiniteNumber(value) ? value : undefined;
-}
+const CHECK_OPTIONAL_FIELDS: Partial<Record<keyof AgentRunCheck, OptionalFieldValidator>> = {
+	command: 'string',
+	startedAt: 'number',
+	completedAt: 'number',
+	url: 'string',
+	summary: 'string',
+	metadata: 'record',
+};
 
-function readOptionalMetadata(
-	raw: Record<string, unknown>,
-	key: string
-): AgentRunMetadata | undefined {
-	const value = raw[key];
-	return isPlainObject(value) ? { ...value } : undefined;
-}
+const REVIEW_FINDING_OPTIONAL_FIELDS: Partial<
+	Record<keyof AgentRunReviewFinding, OptionalFieldValidator>
+> = {
+	file: 'string',
+	line: 'number',
+	confidence: 'number',
+	suggestedFix: 'string',
+	metadata: 'record',
+};
 
-function hasInvalidOptionalStrings(raw: Record<string, unknown>, keys: string[]): boolean {
-	return keys.some((key) => raw[key] !== undefined && typeof raw[key] !== 'string');
-}
+const PULL_REQUEST_OPTIONAL_FIELDS: Partial<
+	Record<keyof AgentRunPullRequest, OptionalFieldValidator>
+> = {
+	number: 'number',
+	url: 'string',
+	state: 'string',
+	mergeable: 'boolean',
+	headBranch: 'string',
+	baseBranch: 'string',
+	metadata: 'record',
+};
 
-function hasInvalidOptionalNumbers(raw: Record<string, unknown>, keys: string[]): boolean {
-	return keys.some((key) => raw[key] !== undefined && !isFiniteNumber(raw[key]));
-}
+const MERGE_OUTCOME_OPTIONAL_FIELDS: Partial<
+	Record<keyof AgentRunMergeOutcome, OptionalFieldValidator>
+> = {
+	commit: 'string',
+	error: 'string',
+	metadata: 'record',
+};
 
-function hasInvalidOptionalMetadata(raw: Record<string, unknown>, keys: string[]): boolean {
-	return keys.some((key) => raw[key] !== undefined && !isPlainObject(raw[key]));
-}
+const AGENT_RUN_OPTIONAL_FIELDS: Partial<Record<keyof AgentRun, OptionalFieldValidator>> = {
+	model: 'string',
+	agentId: 'string',
+	agentName: 'string',
+	sessionId: 'string',
+	tabId: 'string',
+	cwd: 'string',
+	repo: 'string',
+	worktreePath: 'string',
+	branch: 'string',
+	baseBranch: 'string',
+	prompt: 'string',
+	permissions: 'record',
+	policy: 'record',
+	usage: 'record',
+	nextAction: 'string',
+	source: 'string',
+	metadata: 'record',
+};
 
-function hasInvalidOptionalBooleans(raw: Record<string, unknown>, keys: string[]): boolean {
-	return keys.some((key) => raw[key] !== undefined && typeof raw[key] !== 'boolean');
-}
-
-function hasInvalidOptionalFields(
-	raw: Record<string, unknown>,
-	options: {
-		strings?: string[];
-		numbers?: string[];
-		metadata?: string[];
-		booleans?: string[];
-	}
-): boolean {
-	return (
-		hasInvalidOptionalStrings(raw, options.strings ?? []) ||
-		hasInvalidOptionalNumbers(raw, options.numbers ?? []) ||
-		hasInvalidOptionalMetadata(raw, options.metadata ?? []) ||
-		hasInvalidOptionalBooleans(raw, options.booleans ?? [])
-	);
-}
+const AGENT_RUN_EVENT_OPTIONAL_FIELDS: Partial<
+	Record<keyof AgentRunEvent, OptionalFieldValidator>
+> = {
+	message: 'string',
+	seq: 'number',
+	data: 'record',
+	metadata: 'record',
+};
 
 function isAgentRunStatus(value: unknown): value is AgentRunStatus {
 	return typeof value === 'string' && AGENT_RUN_STATUS_SET.has(value);
@@ -85,66 +110,29 @@ function validateArtifact(
 	options: { strictOptional: boolean }
 ): AgentRunArtifact | null {
 	if (!isPlainObject(raw)) return null;
-	if (
-		options.strictOptional &&
-		hasInvalidOptionalFields(raw, {
-			strings: ['name', 'path', 'url', 'kind'],
-			metadata: ['metadata'],
-		})
-	) {
-		return null;
-	}
-
-	const artifact: AgentRunArtifact = {};
-	const name = readOptionalString(raw, 'name');
-	const path = readOptionalString(raw, 'path');
-	const url = readOptionalString(raw, 'url');
-	const kind = readOptionalString(raw, 'kind');
-	const metadata = readOptionalMetadata(raw, 'metadata');
-
-	if (name !== undefined) artifact.name = name;
-	if (path !== undefined) artifact.path = path;
-	if (url !== undefined) artifact.url = url;
-	if (kind !== undefined) artifact.kind = kind;
-	if (metadata !== undefined) artifact.metadata = metadata;
-
-	return artifact;
+	const optional = readOptionalFields<AgentRunArtifact>(
+		raw,
+		ARTIFACT_OPTIONAL_FIELDS,
+		options.strictOptional
+	);
+	return optional ? { ...optional } : null;
 }
 
 function validateCheck(raw: unknown, options: { strictOptional: boolean }): AgentRunCheck | null {
 	if (!isPlainObject(raw)) return null;
 	if (!isNonEmptyString(raw.name)) return null;
 	if (typeof raw.status !== 'string' || !AGENT_RUN_CHECK_STATUS_SET.has(raw.status)) return null;
-	if (
-		options.strictOptional &&
-		hasInvalidOptionalFields(raw, {
-			strings: ['command', 'url', 'summary'],
-			numbers: ['startedAt', 'completedAt'],
-			metadata: ['metadata'],
-		})
-	) {
-		return null;
-	}
-
-	const check: AgentRunCheck = {
+	const optional = readOptionalFields<AgentRunCheck>(
+		raw,
+		CHECK_OPTIONAL_FIELDS,
+		options.strictOptional
+	);
+	if (!optional) return null;
+	return {
 		name: raw.name,
 		status: raw.status as AgentRunCheck['status'],
+		...optional,
 	};
-	const command = readOptionalString(raw, 'command');
-	const startedAt = readOptionalFiniteNumber(raw, 'startedAt');
-	const completedAt = readOptionalFiniteNumber(raw, 'completedAt');
-	const url = readOptionalString(raw, 'url');
-	const summary = readOptionalString(raw, 'summary');
-	const metadata = readOptionalMetadata(raw, 'metadata');
-
-	if (command !== undefined) check.command = command;
-	if (startedAt !== undefined) check.startedAt = startedAt;
-	if (completedAt !== undefined) check.completedAt = completedAt;
-	if (url !== undefined) check.url = url;
-	if (summary !== undefined) check.summary = summary;
-	if (metadata !== undefined) check.metadata = metadata;
-
-	return check;
 }
 
 function validateReviewFinding(
@@ -157,36 +145,19 @@ function validateReviewFinding(
 	if (!isNonEmptyString(raw.category)) return null;
 	if (!isNonEmptyString(raw.message)) return null;
 	if (typeof raw.status !== 'string' || !AGENT_RUN_REVIEW_STATUS_SET.has(raw.status)) return null;
-	if (
-		options.strictOptional &&
-		hasInvalidOptionalFields(raw, {
-			strings: ['file', 'suggestedFix'],
-			numbers: ['line', 'confidence'],
-			metadata: ['metadata'],
-		})
-	) {
-		return null;
-	}
-
-	const finding: AgentRunReviewFinding = {
+	const optional = readOptionalFields<AgentRunReviewFinding>(
+		raw,
+		REVIEW_FINDING_OPTIONAL_FIELDS,
+		options.strictOptional
+	);
+	if (!optional) return null;
+	return {
 		severity: raw.severity as AgentRunReviewFinding['severity'],
 		category: raw.category,
 		message: raw.message,
 		status: raw.status as AgentRunReviewFinding['status'],
+		...optional,
 	};
-	const file = readOptionalString(raw, 'file');
-	const line = readOptionalFiniteNumber(raw, 'line');
-	const confidence = readOptionalFiniteNumber(raw, 'confidence');
-	const suggestedFix = readOptionalString(raw, 'suggestedFix');
-	const metadata = readOptionalMetadata(raw, 'metadata');
-
-	if (file !== undefined) finding.file = file;
-	if (line !== undefined) finding.line = line;
-	if (confidence !== undefined) finding.confidence = confidence;
-	if (suggestedFix !== undefined) finding.suggestedFix = suggestedFix;
-	if (metadata !== undefined) finding.metadata = metadata;
-
-	return finding;
 }
 
 function validatePullRequest(
@@ -194,36 +165,12 @@ function validatePullRequest(
 	options: { strictOptional: boolean }
 ): AgentRunPullRequest | undefined {
 	if (!isPlainObject(raw)) return undefined;
-	if (
-		options.strictOptional &&
-		hasInvalidOptionalFields(raw, {
-			strings: ['url', 'state', 'headBranch', 'baseBranch'],
-			numbers: ['number'],
-			booleans: ['mergeable'],
-			metadata: ['metadata'],
-		})
-	) {
-		return undefined;
-	}
-
-	const pullRequest: AgentRunPullRequest = {};
-	const number = readOptionalFiniteNumber(raw, 'number');
-	const url = readOptionalString(raw, 'url');
-	const state = readOptionalString(raw, 'state');
-	const mergeable = typeof raw.mergeable === 'boolean' ? raw.mergeable : undefined;
-	const headBranch = readOptionalString(raw, 'headBranch');
-	const baseBranch = readOptionalString(raw, 'baseBranch');
-	const metadata = readOptionalMetadata(raw, 'metadata');
-
-	if (number !== undefined) pullRequest.number = number;
-	if (url !== undefined) pullRequest.url = url;
-	if (state !== undefined) pullRequest.state = state;
-	if (mergeable !== undefined) pullRequest.mergeable = mergeable;
-	if (headBranch !== undefined) pullRequest.headBranch = headBranch;
-	if (baseBranch !== undefined) pullRequest.baseBranch = baseBranch;
-	if (metadata !== undefined) pullRequest.metadata = metadata;
-
-	return pullRequest;
+	const optional = readOptionalFields<AgentRunPullRequest>(
+		raw,
+		PULL_REQUEST_OPTIONAL_FIELDS,
+		options.strictOptional
+	);
+	return optional ? { ...optional } : undefined;
 }
 
 function validateMergeOutcome(
@@ -233,28 +180,16 @@ function validateMergeOutcome(
 	if (!isPlainObject(raw)) return undefined;
 	if (typeof raw.status !== 'string' || !AGENT_RUN_MERGE_STATUS_SET.has(raw.status))
 		return undefined;
-	if (
-		options.strictOptional &&
-		hasInvalidOptionalFields(raw, {
-			strings: ['commit', 'error'],
-			metadata: ['metadata'],
-		})
-	) {
-		return undefined;
-	}
-
-	const merge: AgentRunMergeOutcome = {
+	const optional = readOptionalFields<AgentRunMergeOutcome>(
+		raw,
+		MERGE_OUTCOME_OPTIONAL_FIELDS,
+		options.strictOptional
+	);
+	if (!optional) return undefined;
+	return {
 		status: raw.status as AgentRunMergeOutcome['status'],
+		...optional,
 	};
-	const commit = readOptionalString(raw, 'commit');
-	const error = readOptionalString(raw, 'error');
-	const metadata = readOptionalMetadata(raw, 'metadata');
-
-	if (commit !== undefined) merge.commit = commit;
-	if (error !== undefined) merge.error = error;
-	if (metadata !== undefined) merge.metadata = metadata;
-
-	return merge;
 }
 
 function validateRequiredArray(raw: Record<string, unknown>, key: string): unknown[] | null {
@@ -302,31 +237,19 @@ function validateAgentRunWithOptions(
 	) {
 		return null;
 	}
-	if (
-		options.strictChildren &&
-		hasInvalidOptionalFields(raw, {
-			strings: [
-				'model',
-				'agentId',
-				'agentName',
-				'sessionId',
-				'tabId',
-				'cwd',
-				'repo',
-				'worktreePath',
-				'branch',
-				'baseBranch',
-				'prompt',
-				'nextAction',
-				'source',
-			],
-			metadata: ['permissions', 'policy', 'usage', 'metadata'],
-		})
-	) {
-		return null;
-	}
 
-	const run: AgentRun = {
+	const optional = readOptionalFields<AgentRun>(
+		raw,
+		{
+			...AGENT_RUN_OPTIONAL_FIELDS,
+			pullRequest: (value) => validatePullRequest(value, childOptions),
+			merge: (value) => validateMergeOutcome(value, childOptions),
+		},
+		options.strictChildren
+	);
+	if (!optional) return null;
+
+	return {
 		id: raw.id,
 		createdAt: raw.createdAt,
 		updatedAt: raw.updatedAt,
@@ -336,56 +259,8 @@ function validateAgentRunWithOptions(
 		touchedFiles,
 		checks,
 		reviews,
+		...optional,
 	};
-
-	const model = readOptionalString(raw, 'model');
-	const agentId = readOptionalString(raw, 'agentId');
-	const agentName = readOptionalString(raw, 'agentName');
-	const sessionId = readOptionalString(raw, 'sessionId');
-	const tabId = readOptionalString(raw, 'tabId');
-	const cwd = readOptionalString(raw, 'cwd');
-	const repo = readOptionalString(raw, 'repo');
-	const worktreePath = readOptionalString(raw, 'worktreePath');
-	const branch = readOptionalString(raw, 'branch');
-	const baseBranch = readOptionalString(raw, 'baseBranch');
-	const prompt = readOptionalString(raw, 'prompt');
-	const permissions = readOptionalMetadata(raw, 'permissions');
-	const policy = readOptionalMetadata(raw, 'policy');
-	const usage = readOptionalMetadata(raw, 'usage');
-	const pullRequest = validatePullRequest(raw.pullRequest, childOptions);
-	const merge = validateMergeOutcome(raw.merge, childOptions);
-	const nextAction = readOptionalString(raw, 'nextAction');
-	const source = readOptionalString(raw, 'source');
-	const metadata = readOptionalMetadata(raw, 'metadata');
-	if (
-		options.strictChildren &&
-		((raw.pullRequest !== undefined && pullRequest === undefined) ||
-			(raw.merge !== undefined && merge === undefined))
-	) {
-		return null;
-	}
-
-	if (model !== undefined) run.model = model;
-	if (agentId !== undefined) run.agentId = agentId;
-	if (agentName !== undefined) run.agentName = agentName;
-	if (sessionId !== undefined) run.sessionId = sessionId;
-	if (tabId !== undefined) run.tabId = tabId;
-	if (cwd !== undefined) run.cwd = cwd;
-	if (repo !== undefined) run.repo = repo;
-	if (worktreePath !== undefined) run.worktreePath = worktreePath;
-	if (branch !== undefined) run.branch = branch;
-	if (baseBranch !== undefined) run.baseBranch = baseBranch;
-	if (prompt !== undefined) run.prompt = prompt;
-	if (permissions !== undefined) run.permissions = permissions;
-	if (policy !== undefined) run.policy = policy;
-	if (usage !== undefined) run.usage = usage;
-	if (pullRequest !== undefined) run.pullRequest = pullRequest;
-	if (merge !== undefined) run.merge = merge;
-	if (nextAction !== undefined) run.nextAction = nextAction;
-	if (source !== undefined) run.source = source;
-	if (metadata !== undefined) run.metadata = metadata;
-
-	return run;
 }
 
 export function validateAgentRun(raw: unknown): AgentRun | null {
@@ -395,6 +270,7 @@ export function validateAgentRun(raw: unknown): AgentRun | null {
 export function validateAgentRunStrict(raw: unknown): AgentRun | null {
 	return validateAgentRunWithOptions(raw, { strictChildren: true });
 }
+
 function validateAgentRunEventWithOptions(
 	raw: unknown,
 	options: { strictOptional: boolean }
@@ -405,35 +281,22 @@ function validateAgentRunEventWithOptions(
 	if (!isFiniteNumber(raw.timestamp)) return null;
 	if (!isNonEmptyString(raw.type)) return null;
 	if (raw.status !== undefined && !isAgentRunStatus(raw.status)) return null;
-	if (
-		options.strictOptional &&
-		hasInvalidOptionalFields(raw, {
-			strings: ['message'],
-			numbers: ['seq'],
-			metadata: ['data', 'metadata'],
-		})
-	) {
-		return null;
-	}
 
-	const event: AgentRunEvent = {
+	const optional = readOptionalFields<AgentRunEvent>(
+		raw,
+		AGENT_RUN_EVENT_OPTIONAL_FIELDS,
+		options.strictOptional
+	);
+	if (!optional) return null;
+
+	return {
 		id: raw.id,
 		runId: raw.runId,
 		timestamp: raw.timestamp,
 		type: raw.type,
+		...(raw.status !== undefined ? { status: raw.status } : {}),
+		...optional,
 	};
-	const message = readOptionalString(raw, 'message');
-	const seq = readOptionalFiniteNumber(raw, 'seq');
-	const data = readOptionalMetadata(raw, 'data');
-	const metadata = readOptionalMetadata(raw, 'metadata');
-
-	if (message !== undefined) event.message = message;
-	if (seq !== undefined) event.seq = seq;
-	if (raw.status !== undefined) event.status = raw.status;
-	if (data !== undefined) event.data = data;
-	if (metadata !== undefined) event.metadata = metadata;
-
-	return event;
 }
 
 export function validateAgentRunEvent(raw: unknown): AgentRunEvent | null {
@@ -473,20 +336,10 @@ export function validateAgentRunEvents(rawLines: string[]): AgentRunEvent[] {
 }
 
 export function summarizeAgentRun(run: AgentRun): AgentRunSummary {
-	const pendingCheckCount = run.checks.filter((check) => check.status === 'pending').length;
-	const runningCheckCount = run.checks.filter((check) => check.status === 'running').length;
-	const passedCheckCount = run.checks.filter((check) => check.status === 'passed').length;
-	const failedCheckCount = run.checks.filter((check) => check.status === 'failed').length;
-	const skippedCheckCount = run.checks.filter((check) => check.status === 'skipped').length;
-	const openReviewFindingCount = run.reviews.filter((review) => review.status === 'open').length;
-	const fixedReviewFindingCount = run.reviews.filter((review) => review.status === 'fixed').length;
-	const dismissedReviewFindingCount = run.reviews.filter(
-		(review) => review.status === 'dismissed'
-	).length;
-	const criticalReviewFindingCount = run.reviews.filter(
-		(review) => review.severity === 'critical'
-	).length;
-	const highReviewFindingCount = run.reviews.filter((review) => review.severity === 'high').length;
+	const countChecks = (status: AgentRunCheck['status']): number =>
+		run.checks.filter((check) => check.status === status).length;
+	const countReviews = (predicate: (review: AgentRunReviewFinding) => boolean): number =>
+		run.reviews.filter(predicate).length;
 
 	const summary: AgentRunSummary = {
 		id: run.id,
@@ -497,17 +350,17 @@ export function summarizeAgentRun(run: AgentRun): AgentRunSummary {
 		touchedFileCount: run.touchedFiles.length,
 		artifactCount: run.artifacts.length,
 		checkCount: run.checks.length,
-		pendingCheckCount,
-		runningCheckCount,
-		passedCheckCount,
-		failedCheckCount,
-		skippedCheckCount,
+		pendingCheckCount: countChecks('pending'),
+		runningCheckCount: countChecks('running'),
+		passedCheckCount: countChecks('passed'),
+		failedCheckCount: countChecks('failed'),
+		skippedCheckCount: countChecks('skipped'),
 		reviewFindingCount: run.reviews.length,
-		openReviewFindingCount,
-		fixedReviewFindingCount,
-		dismissedReviewFindingCount,
-		criticalReviewFindingCount,
-		highReviewFindingCount,
+		openReviewFindingCount: countReviews((r) => r.status === 'open'),
+		fixedReviewFindingCount: countReviews((r) => r.status === 'fixed'),
+		dismissedReviewFindingCount: countReviews((r) => r.status === 'dismissed'),
+		criticalReviewFindingCount: countReviews((r) => r.severity === 'critical'),
+		highReviewFindingCount: countReviews((r) => r.severity === 'high'),
 	};
 
 	if (run.model !== undefined) summary.model = run.model;

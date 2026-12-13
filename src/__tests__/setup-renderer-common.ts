@@ -1,5 +1,6 @@
 import { vi } from 'vitest';
 import { CALLER_AUTORUN_ID_ENV_VAR } from '../shared/agentDelegation';
+import { toLoggableData } from '../shared/serializeError';
 
 // A suite run from inside an Auto Run task inherits that task's run id, which
 // changes what `maestro-cli dispatch` does (a new tab by default, tracked by the
@@ -15,6 +16,51 @@ vi.mock('@sentry/electron/renderer', () => ({
 	init: vi.fn(),
 	setTag: vi.fn(),
 	setUser: vi.fn(),
+}));
+
+// Default renderer Sentry wrapper mock so renderer suites do not duplicate
+// silent captureException/captureMessage stubs. Suites testing the real wrapper
+// or filtering against @sentry/electron/renderer call `vi.unmock('.../renderer/utils/sentry')`.
+vi.mock('../renderer/utils/sentry', () => ({
+	captureException: vi.fn(),
+	captureMessage: vi.fn(),
+}));
+
+// Default renderer logger mock so renderer suites do not duplicate logger stubs.
+// Each level is a vi.fn() that also forwards to window.maestro?.logger?.log when
+// present, preserving assertions on both `logger.*` and `window.maestro.logger.log`.
+vi.mock('../renderer/utils/logger', () => ({
+	logger: {
+		debug: vi.fn((message: string, context?: string, data?: unknown) => {
+			if (typeof window !== 'undefined') {
+				window.maestro?.logger?.log?.('debug', message, context, toLoggableData(data));
+			}
+		}),
+		info: vi.fn((message: string, context?: string, data?: unknown) => {
+			if (typeof window !== 'undefined') {
+				window.maestro?.logger?.log?.('info', message, context, toLoggableData(data));
+			}
+		}),
+		warn: vi.fn((message: string, context?: string, data?: unknown) => {
+			if (typeof window !== 'undefined') {
+				window.maestro?.logger?.log?.('warn', message, context, toLoggableData(data));
+			}
+		}),
+		error: vi.fn((message: string, context?: string, data?: unknown) => {
+			if (typeof window !== 'undefined') {
+				window.maestro?.logger?.log?.('error', message, context, toLoggableData(data));
+			}
+		}),
+	},
+	getRendererPerfMetrics: vi.fn(() => ({
+		start: vi.fn(() => 0),
+		end: vi.fn(() => 0),
+		measure: vi.fn((_name: string, fn: () => unknown) => fn()),
+		measureAsync: vi.fn((_name: string, fn: () => Promise<unknown>) => fn()),
+		recordMetric: vi.fn(),
+		getSummary: vi.fn(() => ({})),
+		clear: vi.fn(),
+	})),
 }));
 
 // Global mock for shortcutFormatter to ensure platform-independent test output.

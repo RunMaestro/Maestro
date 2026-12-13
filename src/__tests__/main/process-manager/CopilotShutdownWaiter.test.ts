@@ -5,15 +5,6 @@ import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		debug: vi.fn(),
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 vi.mock('../../../main/utils/remote-fs', () => ({
 	readFileRemote: vi.fn(),
 	readFileTailRemote: vi.fn(),

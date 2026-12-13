@@ -123,18 +123,6 @@ export async function detectAgentsForSshRemote(sshRemoteId: string): Promise<Age
 }
 
 /**
- * Return the SSH host's detected CLIs when `session` runs over SSH, or `null`
- * for local/hosted sessions (which use the local store list).
- */
-export async function detectProvidersForSession(
-	session: Pick<Session, 'sshRemoteId' | 'sessionSshRemoteConfig' | 'liftedTo'> | null | undefined
-): Promise<AgentConfig[] | null> {
-	const key = providerExecutionLocationKey(session);
-	if (!key.startsWith('ssh:')) return null;
-	return detectAgentsForSshRemote(key.slice('ssh:'.length));
-}
-
-/**
  * Return a human-readable reason when inline CLI switching is unavailable for
  * `session`, or `null` when switching is allowed.
  *

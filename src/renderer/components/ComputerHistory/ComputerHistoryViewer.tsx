@@ -42,7 +42,7 @@ import { useComputerHistoryStatus } from '../../hooks/computerHistory/useCompute
 import { usePersistedChoice } from '../../hooks/ui/usePersistedChoice';
 import { useDebouncedValue } from '../../hooks/utils/useThrottle';
 import { useElementWidth } from '../../hooks/ui/useElementWidth';
-import { getModalActions } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { generateParticipantColor } from '../../utils/participantColors';
 import { viewportModalSize } from '../../utils/modalSizing';
@@ -293,7 +293,9 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 
 	const openSettings = useCallback(() => {
 		onClose();
-		getModalActions().openSettings('encore', 'encore-computer-history');
+		useModalStore
+			.getState()
+			.openModal('settings', { tab: 'encore', settingId: 'encore-computer-history' });
 	}, [onClose]);
 
 	const togglePause = useCallback(async () => {

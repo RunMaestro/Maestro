@@ -26,9 +26,7 @@ vi.mock('fs', async (importOriginal) => {
 	return { ...actual, renameSync: vi.fn(actual.renameSync) };
 });
 
-vi.mock('electron', () => ({
-	app: { getPath: () => os.tmpdir() },
-}));
+vi.mock('electron', async () => (await import('../../helpers/mockElectron')).createMockElectron());
 
 import { PluginManager, type PluginSandboxLifecycle } from '../../../main/plugins/plugin-manager';
 import {

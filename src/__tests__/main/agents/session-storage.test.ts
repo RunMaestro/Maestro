@@ -53,11 +53,6 @@ afterAll(async () => {
 	await fs.rm(fixtureRoot, { recursive: true, force: true });
 });
 
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
-}));
-
 // Keep real remote-fs parsing/escaping, but never probe or launch an SSH binary.
 vi.mock('../../../main/ssh-remote-manager', () => ({
 	holdRemoteAccess: vi.fn().mockResolvedValue(null),

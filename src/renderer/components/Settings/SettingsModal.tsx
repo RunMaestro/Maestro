@@ -18,6 +18,7 @@ import type { Theme } from '../../types';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { useViewportBreakpoint } from '../../hooks/ui/useViewportBreakpoint';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import { revealActiveProps, useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { ResizeHandles } from '../ui/ResizeHandles';
@@ -457,10 +458,10 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 	);
 
 	// Tab navigation with Cmd+Shift+[ and ]
-	useEffect(() => {
-		if (!isOpen) return;
-
-		const handleTabNavigation = (e: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			const tabs = tabItems.map((t) => t.id);
 			const currentIndex = tabs.indexOf(activeTab);
 
@@ -473,11 +474,9 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 				const nextIndex = (currentIndex + 1) % tabs.length;
 				selectTab(tabs[nextIndex]);
 			}
-		};
-
-		window.addEventListener('keydown', handleTabNavigation);
-		return () => window.removeEventListener('keydown', handleTabNavigation);
-	}, [isOpen, activeTab, tabItems, selectTab]);
+		},
+		{ enabled: isOpen }
+	);
 
 	useEffect(() => {
 		if (

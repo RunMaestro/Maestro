@@ -200,7 +200,6 @@ vi.mock('../../../main/sqlite/sqlite-statement-log', async (importOriginal) => (
 		statementLog.records.push({ path, record });
 	},
 }));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import { cancelSqliteQuery, runSqliteQuery } from '../../../main/sqlite/sqlite-query';
 import {

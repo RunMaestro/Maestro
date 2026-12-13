@@ -17,7 +17,7 @@ import {
 	wantsDispatchCallback,
 } from './dispatchCallbacks';
 import { noteDispatchDelegation } from './agentDelegation';
-import { LOG_CONTEXT } from './shared';
+import { invokeCallbackReply, LOG_CONTEXT, type MessageHandlerFn } from './shared';
 import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
 import type {
 	WebClient,
@@ -425,53 +425,37 @@ export function handleListQueue(
 	message: WebClientMessage
 ): void {
 	const sessionId = typeof message.sessionId === 'string' ? message.sessionId : undefined;
-	if (!ctx.callbacks.listQueue) {
-		ctx.send(client, {
-			type: 'list_queue_result',
-			success: false,
-			queues: [],
-			error: 'List queue not configured',
-			requestId: message.requestId,
-		});
-		return;
-	}
-	// Each queue says the seq of the last changes frame sent for it (M28), so a client that reads
-	// changes applies the next one over this answer. Taken before the queues are read (M29): a
-	// frame sent while the read is out may change a list older than it, so the answer names the
-	// seq it is sure the list is at, and a later change that does not fit reads the queue again.
+	// Capture queue seqs BEFORE reading so a client applying incremental queue
+	// changes knows the exact baseline seq this snapshot reflects.
 	const seqsAtRead = queueChangesSeqs();
-	ctx.callbacks
-		.listQueue(sessionId)
-		.then(async (result) => {
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'listQueue',
+		notConfigured: 'List queue not configured',
+		replyType: 'list_queue_result',
+		invoke: async (cb) => {
+			const result = await cb(sessionId);
 			const queues = (await withQueueImages(result.queues, message.inlineImages === true)).map(
 				(queue) => ({ ...queue, queueSeq: seqsAtRead.get(queue.sessionId) ?? 0 })
 			);
-			ctx.send(client, {
-				type: 'list_queue_result',
-				success: result.success,
-				queues,
-				...(result.error ? { error: result.error } : {}),
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			captureException(error instanceof Error ? error : new Error(String(error)), {
-				extra: { area: 'web-server', handler: 'list_queue', sessionId },
-			});
-			ctx.send(client, {
-				type: 'list_queue_result',
-				success: false,
-				queues: [],
-				error: `Failed to list queue: ${error.message}`,
-				requestId: message.requestId,
-			});
-		});
+			return { ...result, queues };
+		},
+		formatReply: (result) => ({
+			success: result.success,
+			queues: result.queues,
+			...(result.error ? { error: result.error } : {}),
+		}),
+		errorMode: 'typed',
+		captureRejection: true,
+		handlerName: 'list_queue',
+		errorExtra: { sessionId },
+		typedFailureExtra: { queues: [] },
+		errorPrefix: 'Failed to list queue',
+	});
 }
 
-/**
- * Handle remove_queue_item message - drop a queued item by id from the
- * renderer's execution queue. Used by `maestro-cli queue remove`.
- */
 export function handleRemoveQueueItem(
 	ctx: MessageHandlerContext,
 	client: WebClient,
@@ -489,46 +473,28 @@ export function handleRemoveQueueItem(
 		});
 		return;
 	}
-	if (!ctx.callbacks.removeQueueItem) {
-		ctx.send(client, {
-			type: 'remove_queue_item_result',
-			success: false,
-			removed: false,
-			error: 'Remove queue item not configured',
-			requestId: message.requestId,
-		});
-		return;
-	}
-	ctx.callbacks
-		.removeQueueItem(sessionId, itemId)
-		.then((result) => {
-			ctx.send(client, {
-				type: 'remove_queue_item_result',
-				success: result.success,
-				removed: result.removed,
-				...(result.error ? { error: result.error } : {}),
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			captureException(error instanceof Error ? error : new Error(String(error)), {
-				extra: { area: 'web-server', handler: 'remove_queue_item', sessionId, itemId },
-			});
-			ctx.send(client, {
-				type: 'remove_queue_item_result',
-				success: false,
-				removed: false,
-				error: `Failed to remove queue item: ${error.message}`,
-				requestId: message.requestId,
-			});
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'removeQueueItem',
+		notConfigured: 'Remove queue item not configured',
+		replyType: 'remove_queue_item_result',
+		invoke: (cb) => cb(sessionId, itemId),
+		formatReply: (result) => ({
+			success: result.success,
+			removed: result.removed,
+			...(result.error ? { error: result.error } : {}),
+		}),
+		errorMode: 'typed',
+		captureRejection: true,
+		handlerName: 'remove_queue_item',
+		errorExtra: { sessionId, itemId },
+		typedFailureExtra: { removed: false },
+		errorPrefix: 'Failed to remove queue item',
+	});
 }
 
-/**
- * Handle steer_queue_item message - steer a queued message into the turn running
- * on its tab, through the SAME renderer path the Steer button uses (the renderer
- * owns the queue removal and the later re-queue). Used by `maestro-cli queue steer`.
- */
 export function handleSteerQueueItem(
 	ctx: MessageHandlerContext,
 	client: WebClient,
@@ -545,44 +511,28 @@ export function handleSteerQueueItem(
 		});
 		return;
 	}
-	if (!ctx.callbacks.steerQueueItem) {
-		ctx.send(client, {
-			type: 'steer_queue_item_result',
-			success: false,
-			error: 'Steer queue item not configured',
-			requestId: message.requestId,
-		});
-		return;
-	}
-	ctx.callbacks
-		.steerQueueItem(sessionId, itemId)
-		.then((result) => {
-			ctx.send(client, {
-				type: 'steer_queue_item_result',
-				success: result.success,
-				...(result.result ? { result: result.result } : {}),
-				...(result.error ? { error: result.error } : {}),
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			captureException(error instanceof Error ? error : new Error(String(error)), {
-				extra: { area: 'web-server', handler: 'steer_queue_item', sessionId, itemId },
-			});
-			ctx.send(client, {
-				type: 'steer_queue_item_result',
-				success: false,
-				error: `Failed to steer queue item: ${error.message}`,
-				requestId: message.requestId,
-			});
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'steerQueueItem',
+		notConfigured: 'Steer queue item not configured',
+		replyType: 'steer_queue_item_result',
+		invoke: (cb) => cb(sessionId, itemId),
+		formatReply: (result) => ({
+			success: result.success,
+			...(result.result ? { result: result.result } : {}),
+			...(result.error ? { error: result.error } : {}),
+		}),
+		errorMode: 'typed',
+		captureRejection: true,
+		handlerName: 'steer_queue_item',
+		errorExtra: { sessionId, itemId },
+		typedFailureExtra: {},
+		errorPrefix: 'Failed to steer queue item',
+	});
 }
 
-/**
- * Handle set_queue_item_paused message - hold or resume a queued item, the same
- * flag the queued card's Hold / Resume button flips. Used by
- * `maestro-cli queue hold` and `queue resume`.
- */
 export function handleSetQueueItemPaused(
 	ctx: MessageHandlerContext,
 	client: WebClient,
@@ -590,48 +540,40 @@ export function handleSetQueueItemPaused(
 ): void {
 	const sessionId = typeof message.sessionId === 'string' ? message.sessionId : '';
 	const itemId = typeof message.itemId === 'string' ? message.itemId : '';
-	const reply = (result: { success: boolean; found: boolean; paused?: boolean; error?: string }) =>
+	if (!sessionId || !itemId || typeof message.paused !== 'boolean') {
 		ctx.send(client, {
 			type: 'set_queue_item_paused_result',
-			...result,
+			success: false,
+			found: false,
+			error: 'Missing sessionId, itemId, or paused',
 			requestId: message.requestId,
 		});
-	if (!sessionId || !itemId || typeof message.paused !== 'boolean') {
-		reply({ success: false, found: false, error: 'Missing sessionId, itemId, or paused' });
-		return;
-	}
-	if (!ctx.callbacks.setQueueItemPaused) {
-		reply({ success: false, found: false, error: 'Set queue item paused not configured' });
 		return;
 	}
 	const paused = message.paused;
-	ctx.callbacks
-		.setQueueItemPaused(sessionId, itemId, paused)
-		.then((result) =>
-			reply({
-				success: result.success,
-				found: result.found,
-				...(result.paused !== undefined ? { paused: result.paused } : {}),
-				...(result.error ? { error: result.error } : {}),
-			})
-		)
-		.catch((error) => {
-			captureException(error instanceof Error ? error : new Error(String(error)), {
-				extra: { area: 'web-server', handler: 'set_queue_item_paused', sessionId, itemId },
-			});
-			reply({
-				success: false,
-				found: false,
-				error: `Failed to set queue item paused: ${error.message}`,
-			});
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'setQueueItemPaused',
+		notConfigured: 'Set queue item paused not configured',
+		replyType: 'set_queue_item_paused_result',
+		invoke: (cb) => cb(sessionId, itemId, paused),
+		formatReply: (result) => ({
+			success: result.success,
+			found: result.found,
+			...(result.paused !== undefined ? { paused: result.paused } : {}),
+			...(result.error ? { error: result.error } : {}),
+		}),
+		errorMode: 'typed',
+		captureRejection: true,
+		handlerName: 'set_queue_item_paused',
+		errorExtra: { sessionId, itemId },
+		typedFailureExtra: { found: false },
+		errorPrefix: 'Failed to set queue item paused',
+	});
 }
 
-/**
- * Handle merge_queue_item message - fold a queued message into the message above
- * it on the same tab, the same thing the queued card's Merge button does. Used
- * by `maestro-cli queue merge`.
- */
 export function handleMergeQueueItem(
 	ctx: MessageHandlerContext,
 	client: WebClient,
@@ -639,52 +581,39 @@ export function handleMergeQueueItem(
 ): void {
 	const sessionId = typeof message.sessionId === 'string' ? message.sessionId : '';
 	const itemId = typeof message.itemId === 'string' ? message.itemId : '';
-	const reply = (result: {
-		success: boolean;
-		merged: boolean;
-		mergedIntoId?: string;
-		error?: string;
-	}) =>
+	if (!sessionId || !itemId) {
 		ctx.send(client, {
 			type: 'merge_queue_item_result',
-			...result,
+			success: false,
+			merged: false,
+			error: 'Missing sessionId or itemId',
 			requestId: message.requestId,
 		});
-	if (!sessionId || !itemId) {
-		reply({ success: false, merged: false, error: 'Missing sessionId or itemId' });
 		return;
 	}
-	if (!ctx.callbacks.mergeQueueItem) {
-		reply({ success: false, merged: false, error: 'Merge queue item not configured' });
-		return;
-	}
-	ctx.callbacks
-		.mergeQueueItem(sessionId, itemId)
-		.then((result) =>
-			reply({
-				success: result.success,
-				merged: result.merged,
-				...(result.mergedIntoId ? { mergedIntoId: result.mergedIntoId } : {}),
-				...(result.error ? { error: result.error } : {}),
-			})
-		)
-		.catch((error) => {
-			captureException(error instanceof Error ? error : new Error(String(error)), {
-				extra: { area: 'web-server', handler: 'merge_queue_item', sessionId, itemId },
-			});
-			reply({
-				success: false,
-				merged: false,
-				error: `Failed to merge queue item: ${error.message}`,
-			});
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'mergeQueueItem',
+		notConfigured: 'Merge queue item not configured',
+		replyType: 'merge_queue_item_result',
+		invoke: (cb) => cb(sessionId, itemId),
+		formatReply: (result) => ({
+			success: result.success,
+			merged: result.merged,
+			...(result.mergedIntoId ? { mergedIntoId: result.mergedIntoId } : {}),
+			...(result.error ? { error: result.error } : {}),
+		}),
+		errorMode: 'typed',
+		captureRejection: true,
+		handlerName: 'merge_queue_item',
+		errorExtra: { sessionId, itemId },
+		typedFailureExtra: { merged: false },
+		errorPrefix: 'Failed to merge queue item',
+	});
 }
 
-/**
- * Handle edit_queue_item message - rewrite a queued message in place, the same
- * thing the queued card's Edit does. Used by `maestro-cli queue edit` and by a
- * client's hosted queued card.
- */
 export function handleEditQueueItem(
 	ctx: MessageHandlerContext,
 	client: WebClient,
@@ -692,41 +621,45 @@ export function handleEditQueueItem(
 ): void {
 	const sessionId = typeof message.sessionId === 'string' ? message.sessionId : '';
 	const itemId = typeof message.itemId === 'string' ? message.itemId : '';
-	const reply = (result: { success: boolean; found: boolean; error?: string }) =>
-		ctx.send(client, { type: 'edit_queue_item_result', ...result, requestId: message.requestId });
 	if (!sessionId || !itemId) {
-		reply({ success: false, found: false, error: 'Missing sessionId or itemId' });
+		ctx.send(client, {
+			type: 'edit_queue_item_result',
+			success: false,
+			found: false,
+			error: 'Missing sessionId or itemId',
+			requestId: message.requestId,
+		});
 		return;
 	}
 	const parsed = parseQueuedTurnEdit(message);
 	if ('error' in parsed) {
-		reply({ success: false, found: false, error: parsed.error });
-		return;
-	}
-	if (!ctx.callbacks.editQueueItem) {
-		reply({ success: false, found: false, error: 'Edit queue item not configured' });
-		return;
-	}
-	ctx.callbacks
-		.editQueueItem(sessionId, itemId, parsed.edit)
-		.then(reply)
-		.catch((error) => {
-			captureException(error instanceof Error ? error : new Error(String(error)), {
-				extra: { area: 'web-server', handler: 'edit_queue_item', sessionId, itemId },
-			});
-			reply({
-				success: false,
-				found: false,
-				error: `Failed to edit queue item: ${error.message}`,
-			});
+		ctx.send(client, {
+			type: 'edit_queue_item_result',
+			success: false,
+			found: false,
+			error: parsed.error,
+			requestId: message.requestId,
 		});
+		return;
+	}
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'editQueueItem',
+		notConfigured: 'Edit queue item not configured',
+		replyType: 'edit_queue_item_result',
+		invoke: (cb) => cb(sessionId, itemId, parsed.edit),
+		formatReply: (result) => ({ ...result }),
+		errorMode: 'typed',
+		captureRejection: true,
+		handlerName: 'edit_queue_item',
+		errorExtra: { sessionId, itemId },
+		typedFailureExtra: { found: false },
+		errorPrefix: 'Failed to edit queue item',
+	});
 }
 
-/**
- * Handle move_queue_item message - move a queued item to another place, the same
- * thing the queued card's drag does. Used by `maestro-cli queue move` and by a
- * client's hosted queued card. With `tabId`, `toIndex` counts that tab's items only.
- */
 export function handleMoveQueueItem(
 	ctx: MessageHandlerContext,
 	client: WebClient,
@@ -736,40 +669,44 @@ export function handleMoveQueueItem(
 	const itemId = typeof message.itemId === 'string' ? message.itemId : '';
 	const tabId = typeof message.tabId === 'string' && message.tabId ? message.tabId : undefined;
 	const toIndex = message.toIndex;
-	const reply = (result: { success: boolean; moved: boolean; error?: string }) =>
-		ctx.send(client, { type: 'move_queue_item_result', ...result, requestId: message.requestId });
 	if (!sessionId || !itemId) {
-		reply({ success: false, moved: false, error: 'Missing sessionId or itemId' });
+		ctx.send(client, {
+			type: 'move_queue_item_result',
+			success: false,
+			moved: false,
+			error: 'Missing sessionId or itemId',
+			requestId: message.requestId,
+		});
 		return;
 	}
 	if (typeof toIndex !== 'number' || !Number.isInteger(toIndex) || toIndex < 0) {
-		reply({ success: false, moved: false, error: 'toIndex must be a whole number, 0 or more' });
-		return;
-	}
-	if (!ctx.callbacks.moveQueueItem) {
-		reply({ success: false, moved: false, error: 'Move queue item not configured' });
-		return;
-	}
-	ctx.callbacks
-		.moveQueueItem(sessionId, itemId, toIndex, tabId)
-		.then(reply)
-		.catch((error) => {
-			captureException(error instanceof Error ? error : new Error(String(error)), {
-				extra: { area: 'web-server', handler: 'move_queue_item', sessionId, itemId },
-			});
-			reply({
-				success: false,
-				moved: false,
-				error: `Failed to move queue item: ${error.message}`,
-			});
+		ctx.send(client, {
+			type: 'move_queue_item_result',
+			success: false,
+			moved: false,
+			error: 'toIndex must be a whole number, 0 or more',
+			requestId: message.requestId,
 		});
+		return;
+	}
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'moveQueueItem',
+		notConfigured: 'Move queue item not configured',
+		replyType: 'move_queue_item_result',
+		invoke: (cb) => cb(sessionId, itemId, toIndex, tabId),
+		formatReply: (result) => ({ ...result }),
+		errorMode: 'typed',
+		captureRejection: true,
+		handlerName: 'move_queue_item',
+		errorExtra: { sessionId, itemId },
+		typedFailureExtra: { moved: false },
+		errorPrefix: 'Failed to move queue item',
+	});
 }
 
-/**
- * Handle send_queue_item_now message - run a queued item now instead of in its
- * turn, the same thing the queued card's Force Send does. Used by
- * `maestro-cli queue send-now` and by a client's hosted queued card.
- */
 export function handleSendQueueItemNow(
 	ctx: MessageHandlerContext,
 	client: WebClient,
@@ -777,34 +714,45 @@ export function handleSendQueueItemNow(
 ): void {
 	const sessionId = typeof message.sessionId === 'string' ? message.sessionId : '';
 	const itemId = typeof message.itemId === 'string' ? message.itemId : '';
-	const reply = (result: { success: boolean; sent: boolean; error?: string }) =>
+	if (!sessionId || !itemId) {
 		ctx.send(client, {
 			type: 'send_queue_item_now_result',
-			...result,
+			success: false,
+			sent: false,
+			error: 'Missing sessionId or itemId',
 			requestId: message.requestId,
 		});
-	if (!sessionId || !itemId) {
-		reply({ success: false, sent: false, error: 'Missing sessionId or itemId' });
 		return;
 	}
-	if (!ctx.callbacks.sendQueueItemNow) {
-		reply({ success: false, sent: false, error: 'Send queue item now not configured' });
-		return;
-	}
-	ctx.callbacks
-		.sendQueueItemNow(sessionId, itemId)
-		.then(reply)
-		.catch((error) => {
-			captureException(error instanceof Error ? error : new Error(String(error)), {
-				extra: { area: 'web-server', handler: 'send_queue_item_now', sessionId, itemId },
-			});
-			reply({
-				success: false,
-				sent: false,
-				error: `Failed to send queue item now: ${error.message}`,
-			});
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'sendQueueItemNow',
+		notConfigured: 'Send queue item now not configured',
+		replyType: 'send_queue_item_now_result',
+		invoke: (cb) => cb(sessionId, itemId),
+		formatReply: (result) => ({ ...result }),
+		errorMode: 'typed',
+		captureRejection: true,
+		handlerName: 'send_queue_item_now',
+		errorExtra: { sessionId, itemId },
+		typedFailureExtra: { sent: false },
+		errorPrefix: 'Failed to send queue item now',
+	});
 }
+
+export const QUEUE_HANDLERS: Record<string, MessageHandlerFn> = {
+	enqueue_command: handleEnqueueCommand,
+	list_queue: handleListQueue,
+	remove_queue_item: handleRemoveQueueItem,
+	steer_queue_item: handleSteerQueueItem,
+	set_queue_item_paused: handleSetQueueItemPaused,
+	merge_queue_item: handleMergeQueueItem,
+	edit_queue_item: handleEditQueueItem,
+	move_queue_item: handleMoveQueueItem,
+	send_queue_item_now: handleSendQueueItemNow,
+};
 
 /**
  * Whether this desktop's tab holds the user message `entry` that already ran: its turn answered or

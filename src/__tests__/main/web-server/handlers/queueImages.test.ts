@@ -9,9 +9,6 @@ import * as os from 'os';
 import * as path from 'path';
 
 vi.mock('electron', () => ({ app: { getPath: () => os.tmpdir() } }));
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
 
 import { withQueueImages } from '../../../../main/web-server/handlers/messageHandlers/queue';
 import {

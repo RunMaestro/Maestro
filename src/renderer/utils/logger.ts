@@ -4,7 +4,7 @@
  */
 
 import { type BaseLogLevel } from '../../shared/logger-types';
-import { PerformanceMetrics, type PerformanceMetric } from '../../shared/performance-metrics';
+import { PerformanceMetrics } from '../../shared/performance-metrics';
 import { toLoggableData } from '../../shared/serializeError';
 
 // Re-export for backwards compatibility
@@ -43,9 +43,6 @@ export const logger = new RendererLogger();
  */
 const rendererPerfInstances = new Map<string, PerformanceMetrics>();
 
-/** Global flag to enable/disable renderer performance metrics */
-let rendererPerfEnabled = false;
-
 /**
  * Get or create a performance metrics instance for a renderer component.
  *
@@ -55,52 +52,8 @@ let rendererPerfEnabled = false;
 export function getRendererPerfMetrics(context: string): PerformanceMetrics {
 	let instance = rendererPerfInstances.get(context);
 	if (!instance) {
-		instance = new PerformanceMetrics(
-			context,
-			(message, ctx) => logger.debug(message, ctx),
-			rendererPerfEnabled
-		);
+		instance = new PerformanceMetrics(context, (message, ctx) => logger.debug(message, ctx), false);
 		rendererPerfInstances.set(context, instance);
 	}
 	return instance;
-}
-
-/**
- * Enable or disable performance metrics logging for all renderer components.
- *
- * @param enabled - Whether to enable performance metrics
- */
-export function setRendererPerfEnabled(enabled: boolean): void {
-	rendererPerfEnabled = enabled;
-	for (const instance of rendererPerfInstances.values()) {
-		instance.setEnabled(enabled);
-	}
-	logger.info(`Renderer performance metrics ${enabled ? 'enabled' : 'disabled'}`, '[RendererPerf]');
-}
-
-/**
- * Check if renderer performance metrics are enabled.
- */
-export function isRendererPerfEnabled(): boolean {
-	return rendererPerfEnabled;
-}
-
-/**
- * Get all collected performance metrics from all renderer components.
- */
-export function getAllRendererPerfMetrics(): PerformanceMetric[] {
-	const allMetrics: PerformanceMetric[] = [];
-	for (const instance of rendererPerfInstances.values()) {
-		allMetrics.push(...instance.getMetrics());
-	}
-	return allMetrics.sort((a, b) => a.timestamp - b.timestamp);
-}
-
-/**
- * Clear all renderer performance metrics.
- */
-export function clearAllRendererPerfMetrics(): void {
-	for (const instance of rendererPerfInstances.values()) {
-		instance.clearMetrics();
-	}
 }

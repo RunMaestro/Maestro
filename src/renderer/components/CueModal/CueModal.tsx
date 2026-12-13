@@ -18,6 +18,7 @@ import { hostVisibleProjectRoot } from '../../../shared/hostVisibleProjectRoot';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useLayerStack } from '../../contexts/LayerStackContext';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useCue } from '../../hooks/useCue';
 import type { CueSessionStatus } from '../../hooks/useCue';
@@ -30,7 +31,7 @@ import { pipelinesForSession } from '../CuePipelineEditor/utils/pipelineMembersh
 import { generateId } from '../../utils/ids';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useLiveSessions } from '../../hooks/session/useLiveSessions';
-import { getModalActions, useModalStore, selectModalData } from '../../stores/modalStore';
+import { openConfirmModal, useModalStore, selectModalData } from '../../stores/modalStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { captureException } from '../../utils/sentry';
 import { cueService } from '../../services/cue';
@@ -194,9 +195,8 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		// being able to close mid-save.
 		const cueDirtyState = useCueDirtyStore.getState();
 		if (cueDirtyState.pipelineDirty && !cueDirtyState.pipelineSaving) {
-			getModalActions().showConfirmation(
-				'You have unsaved changes in the pipeline editor. Discard and close?',
-				() => onCloseRef.current()
+			openConfirmModal('You have unsaved changes in the pipeline editor. Discard and close?', () =>
+				onCloseRef.current()
 			);
 			return;
 		}
@@ -271,7 +271,10 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 	}, []);
 
 	const handleEditYaml = useCallback((session: CueSessionStatus) => {
-		getModalActions().openCueYamlEditor(session.sessionId, session.projectRoot);
+		useModalStore.getState().openModal('cueYamlEditor', {
+			sessionId: session.sessionId,
+			projectRoot: session.projectRoot,
+		});
 	}, []);
 
 	const [pendingGraphTarget, setPendingGraphTarget] = useState<CueGraphTarget | null>(null);
@@ -316,7 +319,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 
 	const handleRemoveCue = useCallback(
 		(session: CueSessionStatus) => {
-			getModalActions().showConfirmation(
+			openConfirmModal(
 				`Remove Cue configuration for "${session.sessionName}"?\n\nThis will delete the cue.yaml file from this project. This cannot be undone.`,
 				async () => {
 					try {
@@ -365,9 +368,8 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 	const handleCloseWithConfirm = useCallback(() => {
 		const cueDirtyState = useCueDirtyStore.getState();
 		if (cueDirtyState.pipelineDirty && !cueDirtyState.pipelineSaving) {
-			getModalActions().showConfirmation(
-				'You have unsaved changes in the pipeline editor. Discard and close?',
-				() => onClose()
+			openConfirmModal('You have unsaved changes in the pipeline editor. Discard and close?', () =>
+				onClose()
 			);
 			return;
 		}
@@ -397,23 +399,20 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		'backup',
 		'safety',
 	]);
-	useEffect(() => {
-		const handleTabCycle = (e: KeyboardEvent) => {
-			if (showHelpRef.current || escalationDrawerOpenRef.current) return;
-			const topLayer = layerStackRef.current.getTopLayer?.();
-			if (topLayer && topLayer.priority > MODAL_PRIORITIES.CUE_MODAL) return;
-			if (!(e.metaKey || e.ctrlKey) || !e.shiftKey) return;
-			if (e.key !== '[' && e.key !== ']') return;
-			e.preventDefault();
-			const tabs = tabsRef.current;
-			const currentIndex = tabs.indexOf(activeTab);
-			const delta = e.key === '[' ? -1 : 1;
-			const newIndex = (currentIndex + delta + tabs.length) % tabs.length;
-			handleSetActiveTab(tabs[newIndex]);
-		};
-		window.addEventListener('keydown', handleTabCycle);
-		return () => window.removeEventListener('keydown', handleTabCycle);
-	}, [activeTab, handleSetActiveTab]);
+	useEventListener('keydown', (event) => {
+		const e = event as KeyboardEvent;
+		if (showHelpRef.current || escalationDrawerOpenRef.current) return;
+		const topLayer = layerStackRef.current.getTopLayer?.();
+		if (topLayer && topLayer.priority > MODAL_PRIORITIES.CUE_MODAL) return;
+		if (!(e.metaKey || e.ctrlKey) || !e.shiftKey) return;
+		if (e.key !== '[' && e.key !== ']') return;
+		e.preventDefault();
+		const tabs = tabsRef.current;
+		const currentIndex = tabs.indexOf(activeTab);
+		const delta = e.key === '[' ? -1 : 1;
+		const newIndex = (currentIndex + delta + tabs.length) % tabs.length;
+		handleSetActiveTab(tabs[newIndex]);
+	});
 
 	const handleOpenHelp = useCallback(() => setShowHelp(true), []);
 	const handleCloseHelp = useCallback(() => setShowHelp(false), []);

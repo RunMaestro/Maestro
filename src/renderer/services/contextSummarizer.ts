@@ -37,11 +37,7 @@ import {
 } from '../utils/contextExtractor';
 import { logger } from '../utils/logger';
 
-import { getPrompt, loadPromptIds } from './promptCache';
-
-export async function loadContextSummarizerPrompts(force = false): Promise<void> {
-	await loadPromptIds(['context-summarize'], force);
-}
+import { getPrompt } from './promptCache';
 
 function getContextSummarizePrompt(): string {
 	return getPrompt('context-summarize');

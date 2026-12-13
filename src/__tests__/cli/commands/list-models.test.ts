@@ -4,13 +4,13 @@
  * pickers' list and their Refresh button.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({ withMaestroClient: vi.fn() }));
-vi.mock('../../../cli/output/formatter', () => ({
-	formatError: vi.fn((msg) => `Error: ${msg}`),
-	formatSuccess: vi.fn((msg) => `Success: ${msg}`),
-}));
+vi.mock('../../../cli/output/formatter', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliFormatter()
+);
 
 import { listModels } from '../../../cli/commands/list-models';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
@@ -31,18 +31,7 @@ function mockSend(result: Record<string, unknown>) {
 }
 
 describe('list models command', () => {
-	let logSpy: MockInstance;
-	let errorSpy: MockInstance;
-	let exitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
-	});
+	const spies = useCliProcessSpies({ exitBehavior: '__exit__' });
 
 	it('asks the desktop for a cached read by default and prints one model per line', async () => {
 		const sent = mockSend({
@@ -59,7 +48,7 @@ describe('list models command', () => {
 			responseType: 'list_agent_models_result',
 		});
 		// The '' agent-default sentinel is not a model and is not printed.
-		expect(logSpy.mock.calls.map((c) => c[0])).toEqual([
+		expect(spies.consoleSpy.mock.calls.map((c) => c[0])).toEqual([
 			'ollama/qwen3:8b',
 			'ollama/deepseek-v4.1-flash:cloud',
 		]);
@@ -81,7 +70,7 @@ describe('list models command', () => {
 			refresh: true,
 			sshRemoteId: 'remote-1',
 		});
-		expect(JSON.parse(logSpy.mock.calls[0][0] as string)).toEqual({
+		expect(spies.getJsonOutput()).toEqual({
 			success: true,
 			provider: 'opencode',
 			sshRemoteId: 'remote-1',
@@ -95,8 +84,8 @@ describe('list models command', () => {
 
 		await listModels('claude-code', {});
 
-		expect(logSpy).toHaveBeenCalledWith('No models discovered for claude-code.');
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.consoleSpy).toHaveBeenCalledWith('No models discovered for claude-code.');
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('exits non-zero with the desktop error', async () => {
@@ -104,8 +93,8 @@ describe('list models command', () => {
 
 		await expect(listModels('nope', {})).rejects.toThrow('__exit__');
 
-		expect(errorSpy).toHaveBeenCalledWith('Error: Unknown provider "nope".');
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: Unknown provider "nope".');
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('reports a failure to reach the desktop as JSON when asked', async () => {
@@ -113,7 +102,7 @@ describe('list models command', () => {
 
 		await expect(listModels('opencode', { json: true })).rejects.toThrow('__exit__');
 
-		expect(JSON.parse(logSpy.mock.calls[0][0] as string)).toEqual({
+		expect(spies.getJsonOutput()).toEqual({
 			success: false,
 			error: 'Maestro is not running',
 		});

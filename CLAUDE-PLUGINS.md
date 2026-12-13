@@ -59,7 +59,7 @@ Other subsystems in `src/main/plugins/` (one line each):
 - `plugin-manager-singleton.ts` exposes the one process-wide `PluginManager`.
 - MCP exposure of `tools` contributions: `src/shared/plugins/mcp-agent-config.ts` + `mcp-protocol.ts`.
 
-IPC at `src/main/ipc/handlers/plugins.ts`; preloads `src/main/preload/{plugins,plugin-panel,consent}.ts`. Renderer: `src/renderer/components/plugins/{PluginPanelFrame,PluginPanelSlot,PluginUiItemsSlot}.tsx`, the Extensions UI in `src/renderer/components/Settings/Extensions/*` (`ExtensionsView`, `ExtensionDetails`, `useExtensions`, `AgentDispatchAllowlist`; mounted from `Settings/tabs/EncoreTab/EncoreTab.tsx`), `Settings/PluginActivityView.tsx`, `Settings/PluginPanelHost.tsx`, and `src/renderer/hooks/usePluginContributions.ts`. `Settings/PluginsPanel.tsx` is orphaned (only its test imports it); there is no `PluginConsentDialog` - consent is a host-owned window.
+IPC at `src/main/ipc/handlers/plugins.ts`; preloads `src/main/preload/{plugins,plugin-panel,consent}.ts`. Renderer: `src/renderer/components/plugins/{PluginPanelFrame,PluginPanelSlot,PluginUiItemsSlot}.tsx`, the Extensions UI in `src/renderer/components/Settings/Extensions/*` (`ExtensionsView`, `ExtensionDetails`, `useExtensions`, `AgentDispatchAllowlist`; mounted from `Settings/tabs/EncoreTab/EncoreTab.tsx`), `Settings/PluginPanelHost.tsx`, and `src/renderer/hooks/usePluginContributions.ts`. There is no `PluginConsentDialog` - consent is a host-owned window.
 
 ## Tiers
 

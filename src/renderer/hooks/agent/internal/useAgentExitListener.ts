@@ -21,6 +21,7 @@
 import { useEffect, useRef } from 'react';
 import { getClaudeTokenSourceFields } from '../../../../shared/claudeTokenMode';
 import {
+	mapSessionTab,
 	settleInFlightProviderHandoff,
 	updateAiTab,
 	updateSessionWith,
@@ -63,7 +64,14 @@ import { drainTurnUsage, turnUsageStatsFields } from '../../../../shared/turnUsa
 import { getPrompt } from '../../../services/promptCache';
 import { releaseMentionHandoff } from '../../../services/crossAgentHandoff';
 import { useOwnedSessionGate, useOwnedSideEffectGate } from './useOwnedSessionGate';
-import type { LogEntry, QueuedItem, Session, SessionState, UsageStats } from '../../../types';
+import type {
+	AITab,
+	LogEntry,
+	QueuedItem,
+	Session,
+	SessionState,
+	UsageStats,
+} from '../../../types';
 import type { UseAgentListenersDeps, ToolProgressState } from './types';
 
 export interface UseAgentExitListenerDeps {
@@ -538,15 +546,13 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						if (target) {
 							return {
 								...s,
-								aiTabs: s.aiTabs.map((tab) =>
-									tab.id === target.tabId ? markTabRunningQueuedItem(tab, nextRunnable, s) : tab
+								aiTabs: mapSessionTab(s.aiTabs, target.tabId, (tab) =>
+									markTabRunningQueuedItem(tab, nextRunnable, s)
 								),
 								orphanedThinkingTabs:
 									orphansWithoutExited.length > 0
-										? orphansWithoutExited.map((tab) =>
-												tab.id === target.tabId
-													? markTabRunningQueuedItem(tab, nextRunnable, s)
-													: tab
+										? mapSessionTab(orphansWithoutExited, target.tabId, (tab) =>
+												markTabRunningQueuedItem(tab, nextRunnable, s)
 											)
 										: undefined,
 								executionQueue: remainingAfterNext,
@@ -577,42 +583,25 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 				}
 
 				if (isFromAi) {
-					if (s.state === 'error' && s.agentError) {
-						const updatedAiTabs =
-							s.aiTabs?.length > 0
-								? s.aiTabs.map((tab) => {
-										if (tabIdFromSession) {
-											return tab.id === tabIdFromSession
-												? {
-														...tab,
-														logs: cleanupExitedTabLogs(tab.logs, tab.id, tab),
-														state: 'idle' as const,
-														thinkingStartTime: undefined,
-														// Preserve agentSessionId - stale IDs are cleared
-														// by onAgentError when session_not_found is detected.
-														// Blanket-clearing here breaks tab identity for
-														// recoverable errors (rate limits, API errors, etc.)
-													}
-												: tab;
-										} else {
-											return tab.state === 'busy'
-												? {
-														...tab,
-														logs: cleanupExitedTabLogs(tab.logs, tab.id, tab),
-														state: 'idle' as const,
-														thinkingStartTime: undefined,
-													}
-												: tab;
-										}
-									})
-								: s.aiTabs;
+					const idleTab = (tab: AITab): AITab => ({
+						...tab,
+						logs: cleanupExitedTabLogs(tab.logs, tab.id, tab),
+						state: 'idle' as const,
+						thinkingStartTime: undefined,
+					});
+					const idleExitedTabs = (tabs: AITab[] | undefined): AITab[] => {
+						if (!tabs?.length) return tabs ?? [];
+						if (tabIdFromSession) return mapSessionTab(tabs, tabIdFromSession, idleTab);
+						return tabs.map((tab) => (tab.state === 'busy' ? idleTab(tab) : tab));
+					};
 
+					if (s.state === 'error' && s.agentError) {
 						return {
 							...s,
 							state: 'error' as SessionState,
 							busySource: undefined,
 							thinkingStartTime: undefined,
-							aiTabs: updatedAiTabs,
+							aiTabs: s.aiTabs?.length > 0 ? idleExitedTabs(s.aiTabs) : s.aiTabs,
 						};
 					}
 
@@ -628,24 +617,14 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						const otherTabsBusy = s.aiTabs?.some(
 							(tab) => tab.id !== tabIdFromSession && tab.state === 'busy'
 						);
-						// Retry holds were applied by the walk above (exitHeld), exactly as
-						// chooseNextQueuedItem applied them, so the reducer stays in step and
-						// no tab is marked busy for a spawn that never happens.
 						if (
 							!ownsSideEffects ||
 							(!nextItem.forceParallel && !nextItem.readOnlyMode && otherTabsBusy)
 						) {
 							// Don't dequeue - mark the exiting tab idle and keep session busy
-							const updatedAiTabs = s.aiTabs.map((tab) =>
-								tabIdFromSession && tab.id === tabIdFromSession
-									? {
-											...tab,
-											logs: cleanupExitedTabLogs(tab.logs, tab.id, tab),
-											state: 'idle' as const,
-											thinkingStartTime: undefined,
-										}
-									: tab
-							);
+							const updatedAiTabs = tabIdFromSession
+								? mapSessionTab(s.aiTabs, tabIdFromSession, idleTab)
+								: s.aiTabs;
 							const anyTabStillBusy = updatedAiTabs.some((tab) => tab.state === 'busy');
 							return {
 								...s,
@@ -670,12 +649,6 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 							};
 						}
 
-						// Route the dequeued item to its target tab. When that tab is an
-						// orphan (the user closed it while this message was still queued),
-						// it lives in orphanedThinkingTabs - keep the send fire-and-forget
-						// and route busy-state + the user log THERE, never onto the
-						// active tab. The aiTabs map then only marks the just-exited tab
-						// idle (its target branch never matches a live aiTab in that case).
 						const updatedAiTabs = s.aiTabs.map((tab) => {
 							if (tab.id === target.tabId) {
 								return markTabRunningQueuedItem(tab, nextItem, s);
@@ -692,8 +665,8 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 
 						const updatedOrphans =
 							target.location === 'orphan' && s.orphanedThinkingTabs
-								? s.orphanedThinkingTabs.map((tab) =>
-										tab.id === target.tabId ? markTabRunningQueuedItem(tab, nextItem, s) : tab
+								? mapSessionTab(s.orphanedThinkingTabs, target.tabId, (tab) =>
+										markTabRunningQueuedItem(tab, nextItem, s)
 									)
 								: s.orphanedThinkingTabs;
 
@@ -712,33 +685,7 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						};
 					}
 
-					const updatedAiTabs =
-						s.aiTabs?.length > 0
-							? s.aiTabs.map((tab) => {
-									if (tabIdFromSession) {
-										return tab.id === tabIdFromSession
-											? {
-													...tab,
-													logs: cleanupExitedTabLogs(tab.logs, tab.id, tab),
-													state: 'idle' as const,
-													thinkingStartTime: undefined,
-													// Preserve agentSessionId for session resume -
-													// stale IDs are cleared by onAgentError when
-													// session_not_found is detected
-												}
-											: tab;
-									} else {
-										return tab.state === 'busy'
-											? {
-													...tab,
-													logs: cleanupExitedTabLogs(tab.logs, tab.id, tab),
-													state: 'idle' as const,
-													thinkingStartTime: undefined,
-												}
-											: tab;
-									}
-								})
-							: s.aiTabs;
+					const updatedAiTabs = s.aiTabs?.length > 0 ? idleExitedTabs(s.aiTabs) : s.aiTabs;
 
 					const anyTabStillBusy = updatedAiTabs.some((tab) => tab.state === 'busy');
 					const newState =

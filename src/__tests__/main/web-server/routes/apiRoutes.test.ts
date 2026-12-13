@@ -21,16 +21,6 @@ import {
 } from '../../../../main/web-server/routes/apiRoutes';
 import { interruptTurnFailure, type InterruptTurnResult } from '../../../../shared/turnInterrupt';
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 /**
  * Create mock callbacks with all methods as vi.fn()
  */

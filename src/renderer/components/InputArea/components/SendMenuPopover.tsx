@@ -19,7 +19,7 @@ import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import { useActiveSession } from '../../../hooks/session/useActiveSession';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { useComposerInputStore, selectAiComposerValue } from '../../../stores/composerInputStore';
-import { getModalActions } from '../../../stores/modalStore';
+import { useModalStore } from '../../../stores/modalStore';
 import { FORCED_PARALLEL_SEND_EVENT, HOLD_SEND_EVENT } from '../../../hooks/input/useInputKeyDown';
 import { requestSteerSend } from '../../../services/chatSteering';
 import { hostedTargetOf } from '../../../services/hostedTurns';
@@ -139,7 +139,9 @@ export const SendMenuPopover = memo(function SendMenuPopover({
 		if (!row.enabled) {
 			if (row.opensSetting) {
 				onClose();
-				getModalActions().openSettings('general', FORCED_PARALLEL_SETTING_ID);
+				useModalStore
+					.getState()
+					.openModal('settings', { tab: 'general', settingId: FORCED_PARALLEL_SETTING_ID });
 			}
 			return;
 		}

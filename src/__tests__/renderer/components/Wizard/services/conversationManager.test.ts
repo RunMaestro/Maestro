@@ -10,27 +10,9 @@ import { resolve } from 'path';
 import type { ConversationConfig } from '../../../../../renderer/components/Wizard/services/conversationManager';
 import type { WizardMessage } from '../../../../../renderer/components/Wizard/WizardContext';
 
-// Mock window.maestro
-const mockMaestro = {
-	agents: {
-		get: vi.fn(),
-	},
-	process: {
-		spawn: vi.fn(),
-		onData: vi.fn(() => vi.fn()),
-		onExit: vi.fn(() => vi.fn()),
-		onAgentError: vi.fn(() => vi.fn()),
-		onStderr: vi.fn(() => vi.fn()),
-		onThinkingChunk: vi.fn(() => vi.fn()),
-		onToolExecution: vi.fn(() => vi.fn()),
-		kill: vi.fn().mockResolvedValue(undefined),
-	},
-	autorun: {
-		listDocuments: vi.fn().mockResolvedValue([]),
-	},
-};
-
-vi.stubGlobal('window', { maestro: mockMaestro });
+// Use global window.maestro from setup-maestro-mock
+const mockMaestro = window.maestro as any;
+mockMaestro.autorun.listDocuments = vi.fn().mockResolvedValue([]);
 
 // Import after mocking
 import { conversationManager } from '../../../../../renderer/components/Wizard/services/conversationManager';

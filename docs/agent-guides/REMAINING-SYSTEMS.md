@@ -190,39 +190,9 @@ export interface FileNode {
 
 ---
 
-## 3. Web Utilities (`src/web/utils/`, ~300 lines)
+## 3. Web Utilities (`src/web/utils/`, ~350 lines)
 
-Utilities that once served the legacy `src/web/` browser subsystem. After the Phase 06 mobile retirement, only `serviceWorker.ts` (and its `logger.ts` dependency) is still load-bearing - it registers the PWA service worker from `src/web-desktop/bootstrap.ts`. The rest (`config.ts`, `cssCustomProperties.ts`, `viewState.ts`) is orphaned dead code documented here for reference; the browser interface is now the web-desktop bundle, which reuses the renderer's own utilities. See [WEB-MOBILE.md](WEB-MOBILE.md).
-
-### config.ts (152 lines)
-
-Configuration management for the web interface. Reads server-injected `window.__MAESTRO_CONFIG__` containing security token, session ID, and API base paths.
-
-**Key exports:**
-
-- `getMaestroConfig()` - Returns `MaestroConfig` (security token, session/tab IDs, API/WS base paths). Falls back to URL extraction in dev mode.
-- `isDashboardMode()` / `isSessionMode()` - View mode checks
-- `getCurrentSessionId()` / `getCurrentTabId()` - Current navigation state
-- `buildApiUrl(endpoint)` - Constructs full API URLs with token prefix
-- `buildWebSocketUrl(sessionId?)` - Constructs WebSocket URLs (ws:/wss:)
-- `getDashboardUrl()` / `getSessionUrl(sessionId, tabId?)` - Navigation URLs
-- `updateUrlForSessionTab(sessionId, tabId?)` - Updates URL bar without page reload via `history.replaceState`
-
-### cssCustomProperties.ts (275 lines)
-
-Converts Maestro theme colors to CSS custom properties for dynamic theming in the web interface. Maps camelCase color keys to `--maestro-*` CSS variables.
-
-**Key exports:**
-
-- `generateCSSProperties(theme)` - Returns `Record<ThemeCSSProperty, string>` mapping
-- `generateCSSString(theme, selector?)` - Returns full CSS rule string
-- `injectCSSProperties(theme)` - Creates/updates a `<style>` element in `<head>` (SSR-safe)
-- `removeCSSProperties()` - Removes injected style element
-- `setElementCSSProperties(element, theme)` - Applies to specific DOM element (scoped theming)
-- `removeElementCSSProperties(element)` - Cleans up element styles
-- `getCSSProperty(property, element?)` - Reads computed value
-- `cssVar(property, fallback?)` - Returns `var(--maestro-*, fallback)` string for inline styles
-- `THEME_CSS_PROPERTIES` - Array of all 13 CSS variable names
+Two files remain from the legacy `src/web/` browser subsystem: `serviceWorker.ts` registers the PWA service worker from `src/web-desktop/bootstrap.ts`, and `logger.ts` is its dependency. The rest of the folder (`config.ts`, `cssCustomProperties.ts`, `viewState.ts`, the barrel `index.ts`) was dead after the Phase 06 mobile retirement and is deleted. The browser interface is now the web-desktop bundle, which reuses the renderer's own utilities. See [WEB-MOBILE.md](WEB-MOBILE.md).
 
 ### logger.ts (170 lines)
 
@@ -244,23 +214,6 @@ Service worker lifecycle management for offline PWA capability.
 - `isOffline()` - Checks `navigator.onLine`
 - `skipWaiting()` - Activates waiting worker (for user-confirmed updates)
 - `pingServiceWorker()` - Health check with 1-second timeout
-
-### viewState.ts (198 lines)
-
-Persists web UI state to `localStorage` across page refreshes. Two storage keys: `maestro-web-view-state` (view state) and `maestro-web-scroll-state` (scroll positions).
-
-**State persisted:** `ViewState` includes active overlays, session/tab selection, input mode, history panel filter/search, plus `savedAt` timestamp. State older than 5 minutes is considered stale and discarded.
-
-**Key exports:**
-
-- `saveViewState(partial)` / `loadViewState()` / `clearViewState()`
-- `saveScrollPosition(view, position)` / `loadScrollState()`
-- `debouncedSaveViewState(partial, delay=300)` - 300ms debounce
-- `debouncedSaveScrollPosition(view, position, delay=500)` - 500ms debounce (scroll events fire frequently)
-
-### index.ts (26 lines)
-
-Barrel file re-exporting from `cssCustomProperties` and `serviceWorker`. Does NOT re-export `config`, `logger`, or `viewState` - those are imported directly by consumers.
 
 ---
 

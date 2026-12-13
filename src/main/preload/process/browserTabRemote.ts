@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron';
+import { subscribeIpc, subscribeIpcSyncFallback } from '../ipc-helpers';
 import type { MentionRouting } from '../../../shared/crossAgentContext';
 
 export function createBrowserTabRemoteApi() {
@@ -16,24 +17,22 @@ export function createBrowserTabRemoteApi() {
 				responseChannel: string,
 				options: { background?: boolean }
 			) => void
-		): (() => void) => {
-			const handler = (
-				_: unknown,
-				sessionId: string,
-				url: string,
-				responseChannel: string,
-				options?: { background?: boolean }
-			) => {
+		): (() => void) =>
+			subscribeIpc<
+				[
+					sessionId: string,
+					url: string,
+					responseChannel: string,
+					options?: { background?: boolean },
+				]
+			>('remote:openBrowserTab', (sessionId, url, responseChannel, options) => {
 				try {
 					callback(sessionId, url, responseChannel, options ?? {});
 				} catch (error) {
 					ipcRenderer.send(responseChannel, { success: false });
 					throw error;
 				}
-			};
-			ipcRenderer.on('remote:openBrowserTab', handler);
-			return () => ipcRenderer.removeListener('remote:openBrowserTab', handler);
-		},
+			}),
 
 		/**
 		 * Send response for remote open browser tab. The tab id lets the caller
@@ -53,22 +52,9 @@ export function createBrowserTabRemoteApi() {
 		 */
 		onRemoteCloseBrowserTab: (
 			callback: (tabId: string, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (_: unknown, tabId: string, responseChannel: string) => {
-				try {
-					callback(tabId, responseChannel);
-				} catch (error) {
-					ipcRenderer.send(responseChannel, false);
-					throw error;
-				}
-			};
-			ipcRenderer.on('remote:closeBrowserTab', handler);
-			return () => ipcRenderer.removeListener('remote:closeBrowserTab', handler);
-		},
+		): (() => void) => subscribeIpcSyncFallback('remote:closeBrowserTab', false, callback),
 
-		/**
-		 * Send response for remote close browser tab
-		 */
+		/** Send response for remote close browser tab */
 		sendRemoteCloseBrowserTabResponse: (responseChannel: string, success: boolean): void => {
 			ipcRenderer.send(responseChannel, success);
 		},
@@ -86,14 +72,15 @@ export function createBrowserTabRemoteApi() {
 				responseChannel: string,
 				options: { background?: boolean }
 			) => void
-		): (() => void) => {
-			const handler = (
-				_: unknown,
-				sessionId: string,
-				config: { cwd?: string; shell?: string; name?: string | null; command?: string },
-				responseChannel: string,
-				options?: { background?: boolean }
-			) => {
+		): (() => void) =>
+			subscribeIpc<
+				[
+					sessionId: string,
+					config: { cwd?: string; shell?: string; name?: string | null; command?: string },
+					responseChannel: string,
+					options?: { background?: boolean },
+				]
+			>('remote:openTerminalTab', (sessionId, config, responseChannel, options) => {
 				try {
 					callback(sessionId, config, responseChannel, {
 						background: options?.background === true,
@@ -102,14 +89,9 @@ export function createBrowserTabRemoteApi() {
 					ipcRenderer.send(responseChannel, false);
 					throw error;
 				}
-			};
-			ipcRenderer.on('remote:openTerminalTab', handler);
-			return () => ipcRenderer.removeListener('remote:openTerminalTab', handler);
-		},
+			}),
 
-		/**
-		 * Send response for remote open terminal tab
-		 */
+		/** Send response for remote open terminal tab */
 		sendRemoteOpenTerminalTabResponse: (
 			responseChannel: string,
 			success: boolean,
@@ -128,23 +110,12 @@ export function createBrowserTabRemoteApi() {
 				payload: { tabRef?: string; data: string },
 				responseChannel: string
 			) => void
-		): (() => void) => {
-			const handler = (
-				_: unknown,
-				sessionId: string,
-				payload: { tabRef?: string; data: string },
-				responseChannel: string
-			) => {
-				try {
-					callback(sessionId, payload, responseChannel);
-				} catch (error) {
-					ipcRenderer.send(responseChannel, { success: false, error: 'Renderer error' });
-					throw error;
-				}
-			};
-			ipcRenderer.on('remote:writeTerminalTab', handler);
-			return () => ipcRenderer.removeListener('remote:writeTerminalTab', handler);
-		},
+		): (() => void) =>
+			subscribeIpcSyncFallback(
+				'remote:writeTerminalTab',
+				{ success: false, error: 'Renderer error' },
+				callback
+			),
 
 		/**
 		 * Send response for a remote terminal write. The resolved tab is echoed
@@ -158,27 +129,12 @@ export function createBrowserTabRemoteApi() {
 			ipcRenderer.send(responseChannel, { success, ...result });
 		},
 
-		/**
-		 * Subscribe to remote terminal tab listing from CLI/web interface.
-		 */
+		/** Subscribe to remote terminal tab listing from CLI/web interface. */
 		onRemoteListTerminalTabs: (
 			callback: (sessionId: string | undefined, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (_: unknown, sessionId: string | undefined, responseChannel: string) => {
-				try {
-					callback(sessionId, responseChannel);
-				} catch (error) {
-					ipcRenderer.send(responseChannel, []);
-					throw error;
-				}
-			};
-			ipcRenderer.on('remote:listTerminalTabs', handler);
-			return () => ipcRenderer.removeListener('remote:listTerminalTabs', handler);
-		},
+		): (() => void) => subscribeIpcSyncFallback('remote:listTerminalTabs', [], callback),
 
-		/**
-		 * Send response for a remote terminal tab listing.
-		 */
+		/** Send response for a remote terminal tab listing. */
 		sendRemoteListTerminalTabsResponse: (responseChannel: string, tabs: unknown[]): void => {
 			ipcRenderer.send(responseChannel, tabs);
 		},
@@ -193,23 +149,12 @@ export function createBrowserTabRemoteApi() {
 				payload: { tabRef?: string; tail?: number },
 				responseChannel: string
 			) => void
-		): (() => void) => {
-			const handler = (
-				_: unknown,
-				sessionId: string,
-				payload: { tabRef?: string; tail?: number },
-				responseChannel: string
-			) => {
-				try {
-					callback(sessionId, payload, responseChannel);
-				} catch (error) {
-					ipcRenderer.send(responseChannel, { success: false, error: 'Renderer error' });
-					throw error;
-				}
-			};
-			ipcRenderer.on('remote:readTerminalTab', handler);
-			return () => ipcRenderer.removeListener('remote:readTerminalTab', handler);
-		},
+		): (() => void) =>
+			subscribeIpcSyncFallback(
+				'remote:readTerminalTab',
+				{ success: false, error: 'Renderer error' },
+				callback
+			),
 
 		/**
 		 * Send response for a remote terminal scrollback read. The resolved tab is
@@ -248,41 +193,36 @@ export function createBrowserTabRemoteApi() {
 				control?: import('../../../shared/pianola/pianola-dispatch').PianolaNewTabControl,
 				quietCompletion?: boolean
 			) => void
-		): (() => void) => {
-			/**
-			 * Forward the new-tab IPC request including admission control to the renderer callback. A
-			 * synchronous callback failure sends a negative response and rethrows the error.
-			 */
-			const handler = (
-				_: unknown,
-				sessionId: string,
-				prompt: string,
-				responseChannel: string,
-				background?: boolean,
-				hidden?: boolean,
-				mentionRouting?: MentionRouting,
-				control?: import('../../../shared/pianola/pianola-dispatch').PianolaNewTabControl,
-				quietCompletion?: boolean
-			) => {
-				try {
-					callback(
-						sessionId,
-						prompt,
-						responseChannel,
-						background,
-						hidden,
-						mentionRouting,
-						control,
-						quietCompletion
-					);
-				} catch (error) {
-					ipcRenderer.send(responseChannel, false);
-					throw error;
+		): (() => void) =>
+			subscribeIpc<Parameters<typeof callback>>(
+				'remote:newAITabWithPrompt',
+				(
+					sessionId,
+					prompt,
+					responseChannel,
+					background,
+					hidden,
+					mentionRouting,
+					control,
+					quietCompletion
+				) => {
+					try {
+						callback(
+							sessionId,
+							prompt,
+							responseChannel,
+							background,
+							hidden,
+							mentionRouting,
+							control,
+							quietCompletion
+						);
+					} catch (error) {
+						ipcRenderer.send(responseChannel, false);
+						throw error;
+					}
 				}
-			};
-			ipcRenderer.on('remote:newAITabWithPrompt', handler);
-			return () => ipcRenderer.removeListener('remote:newAITabWithPrompt', handler);
-		},
+			),
 
 		/**
 		 * Send response for remote "new AI tab with prompt".

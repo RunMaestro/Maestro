@@ -73,6 +73,16 @@ export function failPlain(message: string, json?: boolean): never {
 	return process.exit(1);
 }
 
+/** Print `<message>` without an `Error:` prefix (or `{ success: false, error }` in JSON) and exit 1. */
+export function failBare(message: string, json?: boolean): never {
+	if (json) {
+		console.log(JSON.stringify({ success: false, error: message }));
+	} else {
+		console.error(message);
+	}
+	return process.exit(1);
+}
+
 export interface CodedErrorOptions {
 	/**
 	 * Emit JSON (`{ success: false, error, code, ...extra }`). Defaults to `true`

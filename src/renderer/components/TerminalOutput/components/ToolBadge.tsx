@@ -117,6 +117,7 @@ export const ToolBadge = React.memo(
 							type="button"
 							onClick={() => setManualExpanded(!expanded)}
 							aria-expanded={expanded}
+							aria-label={desc.target ? `${desc.verb} ${desc.target}` : desc.verb}
 							data-studio-tool-toggle
 							className="group/row flex items-center gap-2 w-full min-w-0 py-1 px-1.5 -mx-1.5 rounded-md text-left transition-colors cursor-pointer"
 						>
@@ -126,18 +127,30 @@ export const ToolBadge = React.memo(
 								data-studio-tool-verb
 								style={isFailed ? { color: theme.colors.error } : undefined}
 							>
-								{desc.verb}
+								{desc.archetype !== 'bash'
+									? desc.verb
+									: isFailed
+										? expanded
+											? 'Command failed'
+											: 'Failed'
+										: expanded
+											? isRunning
+												? 'Running command'
+												: 'Command output'
+											: desc.verb}
 							</span>
-							{desc.target && (
+							{desc.target && !(expanded && desc.archetype === 'bash') && (
 								<span
 									className="flex-1 min-w-0 truncate text-xs font-mono"
 									data-studio-tool-preview
 									title={desc.target}
 								>
-									{desc.target}
+									<bdi dir="ltr">{desc.target}</bdi>
 								</span>
 							)}
-							{!desc.target && <span className="flex-1" />}
+							{(!desc.target || (expanded && desc.archetype === 'bash')) && (
+								<span className="flex-1" />
+							)}
 							{desc.diffCounts && (
 								<span className="flex items-center gap-1 text-2xs font-mono tabular-nums shrink-0">
 									{desc.diffCounts.added > 0 && (

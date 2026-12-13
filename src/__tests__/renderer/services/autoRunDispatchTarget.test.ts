@@ -18,10 +18,6 @@ vi.mock('../../../renderer/utils/worktreeSpawn', () => ({
 	spawnWorktreeAgentAndDispatch: vi.fn(),
 }));
 vi.mock('../../../renderer/stores/notificationStore', () => ({ notifyToast: vi.fn() }));
-vi.mock('../../../renderer/utils/sentry', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
-}));
 
 import { resolveAutoRunDispatchTarget } from '../../../renderer/services/autoRunDispatchTarget';
 import { spawnWorktreeAgentAndDispatch } from '../../../renderer/utils/worktreeSpawn';

@@ -1,19 +1,17 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense } from 'react';
-import { createPortal } from 'react-dom';
 import { X, History, Sparkles, Clapperboard, HelpCircle, AlertTriangle } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
+import { Modal } from '../ui/Modal';
 import { Spinner } from '../ui/Spinner';
 import type { Theme } from '../../types';
-import { useModalLayer } from '../../hooks/ui/useModalLayer';
-import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { OverviewTab, type TabFocusHandle } from './OverviewTab';
 import { hasCachedSynopsis } from './AIOverviewTab';
 import { useSettings } from '../../hooks/settings/useSettings';
-import { useModalStore, selectModalData, getModalActions } from '../../stores/modalStore';
+import { useModalStore, selectModalData } from '../../stores/modalStore';
 import { daysToLookbackHours, formatLookbackSinceDate } from './lookback';
-import { ResizeHandles } from '../ui/ResizeHandles';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import { revealActiveProps, useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
 import type { UnifiedHistoryTabProps } from './UnifiedHistoryTab';
 
@@ -84,7 +82,7 @@ export function DirectorNotesModal({
 	const openSetting = useCallback(
 		(settingId: string) => {
 			onClose();
-			getModalActions().openSettings('encore', settingId);
+			useModalStore.getState().openModal('settings', { tab: 'encore', settingId });
 		},
 		[onClose]
 	);
@@ -129,25 +127,19 @@ export function DirectorNotesModal({
 	const activeTabRef = useRef(activeTab);
 	activeTabRef.current = activeTab;
 
-	// Register modal layer
-	useModalLayer(
-		MODAL_PRIORITIES.DIRECTOR_NOTES,
-		undefined,
-		() => {
-			// Delegate Escape to the active tab first (e.g. to close search)
-			const tabRef =
-				activeTabRef.current === 'history'
-					? historyTabRef
-					: activeTabRef.current === 'overview'
-						? overviewTabRef
-						: activeTabRef.current === 'ai-overview'
-							? aiOverviewTabRef
-							: null;
-			if (tabRef?.current?.onEscape?.()) return;
-			onCloseRef.current();
-		},
-		{ focusTrap: 'lenient' }
-	);
+	const handleDirectorEscape = useCallback(() => {
+		// Delegate Escape to the active tab first (e.g. to close search)
+		const tabRef =
+			activeTabRef.current === 'history'
+				? historyTabRef
+				: activeTabRef.current === 'overview'
+					? overviewTabRef
+					: activeTabRef.current === 'ai-overview'
+						? aiOverviewTabRef
+						: null;
+		if (tabRef?.current?.onEscape?.()) return;
+		onCloseRef.current();
+	}, []);
 
 	// Focus the active tab content when tab changes (including initial mount)
 	useEffect(() => {
@@ -209,27 +201,18 @@ export function DirectorNotesModal({
 	);
 
 	// Global keyboard handler for Cmd+Shift+[/]
-	useEffect(() => {
-		const handleKeyDown = (e: KeyboardEvent) => {
-			// Cmd+Shift+[ / Cmd+Shift+]
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			if (e.metaKey && e.shiftKey && (e.key === '[' || e.key === ']')) {
 				e.preventDefault();
 				e.stopPropagation();
 				navigateTab(e.key === '[' ? -1 : 1);
-				return;
 			}
-		};
-
-		window.addEventListener('keydown', handleKeyDown, true);
-		return () => window.removeEventListener('keydown', handleKeyDown, true);
-	}, [navigateTab]);
-	const resizableModal = useResizableModal({
-		resizeKey: 'director-notes',
-		defaultSize: { width: 1200, height: 820 },
-		minSize: { width: 720, height: 480 },
-		externalRef: modalRef,
-	});
-
+		},
+		{ capture: true }
+	);
 	// Phone: the title drops its "Since <weekday month day>" tail (it wrapped to
 	// two lines; the activity graph's own axis already shows the window) and the
 	// tabs use their short labels.
@@ -237,39 +220,27 @@ export function DirectorNotesModal({
 	// The tab strip scrolls on a narrow window; keep the active tab in it.
 	const tabStripRef = useRevealActiveItem<HTMLDivElement>(activeTab);
 
-	return createPortal(
-		<div
-			className="fixed inset-0 modal-overlay flex items-center justify-center p-8 z-[9999] animate-in fade-in duration-100"
-			style={{ backgroundColor: 'rgba(0, 0, 0, 0.5)' }}
-			onClick={(e) => {
-				if (e.target === e.currentTarget) onClose();
-			}}
-		>
-			{/* Modal */}
-			<div
-				ref={modalRef}
-				role="dialog"
-				aria-modal="true"
-				aria-labelledby="director-notes-title"
-				tabIndex={-1}
-				className="relative rounded-xl shadow-2xl border overflow-hidden flex flex-col outline-none select-none"
-				style={{
-					...resizableModal.style,
-					backgroundColor: theme.colors.bgActivity,
-					borderColor: theme.colors.border,
-				}}
-				data-modal-resize-key="director-notes"
-			>
-				<ResizeHandles
-					onResizeStart={resizableModal.onResizeStart}
-					accentColor={theme.colors.accent}
-					onResetSize={resizableModal.onResetSize}
-					canReset={resizableModal.canReset}
-				/>
-
-				{/* Header */}
+	return (
+		<Modal
+			theme={theme}
+			title="Director's Notes"
+			priority={MODAL_PRIORITIES.DIRECTOR_NOTES}
+			onClose={onClose}
+			onEscape={handleDirectorEscape}
+			closeOnBackdropClick
+			portal
+			surfaceColor="bgActivity"
+			resizeKey="director-notes"
+			defaultSize={{ width: 1200, height: 820 }}
+			minSize={{ width: 720, height: 480 }}
+			layerOptions={{ focusTrap: 'lenient' }}
+			ariaLabelledBy="director-notes-title"
+			cardRef={modalRef}
+			cardClassName="rounded-xl select-none outline-none"
+			contentClassName="flex-1 flex flex-col min-h-0 overflow-hidden"
+			customHeader={
 				<div
-					className="flex items-center justify-between px-4 py-3 border-b"
+					className="flex items-center justify-between px-4 py-3 border-b shrink-0"
 					style={{ borderColor: theme.colors.border }}
 				>
 					<div className="flex items-center gap-2 min-w-0">
@@ -288,102 +259,101 @@ export function DirectorNotesModal({
 						<X className="w-4 h-4" style={{ color: theme.colors.textDim }} />
 					</GhostIconButton>
 				</div>
+			}
+		>
+			{/* Tab navigation */}
+			<div
+				ref={tabStripRef}
+				className="flex items-center gap-1 px-4 py-2 border-b overflow-x-auto no-scrollbar"
+				style={{ borderColor: theme.colors.border }}
+			>
+				{TABS.map((tab) => {
+					const Icon = tab.icon;
+					const isActive = activeTab === tab.id;
+					const isDisabled = !isTabEnabled(tab.id);
+					const showGenerating = tab.id === 'ai-overview' && overviewGenerating;
+					const failure = tab.id === 'ai-overview' && !overviewGenerating ? overviewError : null;
 
-				{/* Tab navigation */}
-				<div
-					ref={tabStripRef}
-					className="flex items-center gap-1 px-4 py-2 border-b overflow-x-auto no-scrollbar"
-					style={{ borderColor: theme.colors.border }}
-				>
-					{TABS.map((tab) => {
-						const Icon = tab.icon;
-						const isActive = activeTab === tab.id;
-						const isDisabled = !isTabEnabled(tab.id);
-						const showGenerating = tab.id === 'ai-overview' && overviewGenerating;
-						const failure = tab.id === 'ai-overview' && !overviewGenerating ? overviewError : null;
-
-						return (
-							<button
-								key={tab.id}
-								{...revealActiveProps(isActive)}
-								onClick={() => !isDisabled && setActiveTab(tab.id)}
-								disabled={isDisabled}
-								className={`px-3 py-1.5 rounded text-sm flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${isActive ? 'font-semibold' : ''}`}
-								style={{
-									backgroundColor: isActive ? theme.colors.accent + '20' : 'transparent',
-									color: isActive ? theme.colors.accent : theme.colors.textDim,
-									opacity: isDisabled ? 0.5 : 1,
-									cursor: isDisabled ? 'default' : 'pointer',
-								}}
-								title={failure ?? tab.label}
-							>
-								{showGenerating ? (
-									<Spinner size={16} />
-								) : failure ? (
-									<AlertTriangle className="w-4 h-4" style={{ color: theme.colors.error }} />
-								) : (
-									<Icon className="w-4 h-4" />
-								)}
-								{phone ? tab.shortLabel : tab.label}
-								{showGenerating && <span className="text-2xs font-normal">generating…</span>}
-								{failure && (
-									<span className="text-2xs font-normal" style={{ color: theme.colors.error }}>
-										failed
-									</span>
-								)}
-							</button>
-						);
-					})}
-				</div>
-
-				{/* Tab content */}
-				<div
-					className="flex-1 overflow-hidden min-h-0 flex flex-col select-text"
-					style={{ backgroundColor: theme.colors.bgMain }}
-				>
-					<Suspense
-						fallback={
-							<div className="flex items-center justify-center h-full">
-								<Spinner size={32} color={theme.colors.textDim} />
-							</div>
-						}
-					>
-						<div className={`h-full ${activeTab === 'overview' ? '' : 'hidden'}`}>
-							<OverviewTab
-								ref={overviewTabRef}
-								theme={theme}
-								shortcuts={shortcuts}
-								idealEndState={directorNotesSettings.idealEndState}
-								onOpenSetting={openSetting}
-							/>
-						</div>
-						<div className={`h-full ${activeTab === 'history' ? '' : 'hidden'}`}>
-							<UnifiedHistoryTab
-								ref={historyTabRef}
-								theme={theme}
-								onResumeSession={onResumeSession}
-								isActive={activeTab === 'history'}
-								fileTree={fileTree}
-								cwd={cwd}
-								projectRoot={projectRoot}
-								onFileClick={onFileClick}
-								lookbackHours={lookbackHours}
-								onLookbackChange={setLookbackHours}
-							/>
-						</div>
-						<div className={`h-full ${activeTab === 'ai-overview' ? '' : 'hidden'}`}>
-							<AIOverviewTab
-								ref={aiOverviewTabRef}
-								theme={theme}
-								onSynopsisReady={handleSynopsisReady}
-								onSynopsisStart={handleSynopsisStart}
-								onSynopsisError={handleSynopsisError}
-							/>
-						</div>
-					</Suspense>
-				</div>
+					return (
+						<button
+							key={tab.id}
+							{...revealActiveProps(isActive)}
+							onClick={() => !isDisabled && setActiveTab(tab.id)}
+							disabled={isDisabled}
+							className={`px-3 py-1.5 rounded text-sm flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${isActive ? 'font-semibold' : ''}`}
+							style={{
+								backgroundColor: isActive ? theme.colors.accent + '20' : 'transparent',
+								color: isActive ? theme.colors.accent : theme.colors.textDim,
+								opacity: isDisabled ? 0.5 : 1,
+								cursor: isDisabled ? 'default' : 'pointer',
+							}}
+							title={failure ?? tab.label}
+						>
+							{showGenerating ? (
+								<Spinner size={16} />
+							) : failure ? (
+								<AlertTriangle className="w-4 h-4" style={{ color: theme.colors.error }} />
+							) : (
+								<Icon className="w-4 h-4" />
+							)}
+							{phone ? tab.shortLabel : tab.label}
+							{showGenerating && <span className="text-2xs font-normal">generating…</span>}
+							{failure && (
+								<span className="text-2xs font-normal" style={{ color: theme.colors.error }}>
+									failed
+								</span>
+							)}
+						</button>
+					);
+				})}
 			</div>
-		</div>,
-		document.body
+
+			{/* Tab content */}
+			<div
+				className="flex-1 overflow-hidden min-h-0 flex flex-col select-text"
+				style={{ backgroundColor: theme.colors.bgMain }}
+			>
+				<Suspense
+					fallback={
+						<div className="flex items-center justify-center h-full">
+							<Spinner size={32} color={theme.colors.textDim} />
+						</div>
+					}
+				>
+					<div className={`h-full ${activeTab === 'overview' ? '' : 'hidden'}`}>
+						<OverviewTab
+							ref={overviewTabRef}
+							theme={theme}
+							shortcuts={shortcuts}
+							idealEndState={directorNotesSettings.idealEndState}
+							onOpenSetting={openSetting}
+						/>
+					</div>
+					<div className={`h-full ${activeTab === 'history' ? '' : 'hidden'}`}>
+						<UnifiedHistoryTab
+							ref={historyTabRef}
+							theme={theme}
+							onResumeSession={onResumeSession}
+							isActive={activeTab === 'history'}
+							fileTree={fileTree}
+							cwd={cwd}
+							projectRoot={projectRoot}
+							onFileClick={onFileClick}
+							lookbackHours={lookbackHours}
+							onLookbackChange={setLookbackHours}
+						/>
+					</div>
+					<div className={`h-full ${activeTab === 'ai-overview' ? '' : 'hidden'}`}>
+						<AIOverviewTab
+							ref={aiOverviewTabRef}
+							theme={theme}
+							onSynopsisReady={handleSynopsisReady}
+							onSynopsisStart={handleSynopsisStart}
+							onSynopsisError={handleSynopsisError}
+						/>
+					</div>
+				</Suspense>
+			</div>
+		</Modal>
 	);
 }

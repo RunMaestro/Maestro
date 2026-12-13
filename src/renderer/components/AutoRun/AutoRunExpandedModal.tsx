@@ -19,6 +19,7 @@ import { useIsTopLayer } from '../../hooks/ui/useIsTopLayer';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { useAutoRunErrorPaused } from '../../hooks/batch/useAutoRunPause';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { AutoRun } from './AutoRun';
 import type { AutoRunHandle } from './types';
@@ -256,8 +257,10 @@ export function AutoRunExpandedModal({
 	// A window-capture listener runs before any React handler, and only while
 	// this modal is mounted, so the topmost surface wins by construction rather
 	// than by whoever happens to hold focus.
-	useEffect(() => {
-		const handleKeyDown = (e: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			const metaPressed = e.metaKey || e.ctrlKey;
 			if (!metaPressed || e.altKey) return;
 			const key = e.key.toLowerCase();
@@ -282,10 +285,9 @@ export function AutoRunExpandedModal({
 					setModeRef.current(localModeRef.current === 'edit' ? 'preview' : 'edit');
 				}
 			}
-		};
-		window.addEventListener('keydown', handleKeyDown, { capture: true });
-		return () => window.removeEventListener('keydown', handleKeyDown, { capture: true });
-	}, [handleSave, isEditLocked]);
+		},
+		{ capture: true }
+	);
 
 	// Use the AutoRun's switchMode for scroll sync, falling back to local mode change
 	const setMode = useCallback(

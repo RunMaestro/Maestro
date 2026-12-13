@@ -4,10 +4,11 @@ import {
 	THROUGHPUT_GAUGE_SETTING_CONTROLS,
 	type ThroughputGaugeSettings,
 } from '../../../../../../shared/throughputGauge';
+import { useSettingsStore } from '../../../../../stores/settingsStore';
 import { useThroughputGaugeStore } from '../../../../../stores/throughputGaugeStore';
-import type { Theme } from '../../../../../types';
 import { ToggleButtonGroup } from '../../../../ToggleButtonGroup';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
+import type { SettingsSectionProps } from '../../../settingsSections';
 import { ActionButton } from './ActionButton';
 
 /** What each setting means, shown under its heading. The choices come from the shared lists. */
@@ -38,22 +39,14 @@ const FIELD_COPY: Record<keyof ThroughputGaugeSettings, { icon: LucideIcon; desc
 		},
 	};
 
-interface ThroughputGaugeSectionProps {
-	theme: Theme;
-	throughputGaugeSettings: ThroughputGaugeSettings;
-	setThroughputGaugeSettings: (settings: ThroughputGaugeSettings) => void;
-}
-
 /**
  * Throughput Gauge's settings, shown in its Extensions tile: the same five
  * choices as the gear popover on the gauge, plus a way to bring a closed gauge
  * back.
  */
-export function ThroughputGaugeSection({
-	theme,
-	throughputGaugeSettings,
-	setThroughputGaugeSettings,
-}: ThroughputGaugeSectionProps) {
+export function ThroughputGaugeSection({ theme }: SettingsSectionProps) {
+	const throughputGaugeSettings = useSettingsStore((s) => s.throughputGaugeSettings);
+	const setThroughputGaugeSettings = useSettingsStore((s) => s.setThroughputGaugeSettings);
 	const show = useThroughputGaugeStore((s) => s.show);
 
 	const update = (field: keyof ThroughputGaugeSettings, value: string | number) => {

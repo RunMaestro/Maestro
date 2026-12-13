@@ -13,10 +13,6 @@ import { STEERING_SOCKET_ENV_VAR } from '../../../../../shared/chatSteering';
 import type { ClaudeSpawnContext } from '../../../../../main/ipc/handlers/process/resolve-claude-spawn-context';
 import type { SpawnProcessConfig } from '../../../../../main/ipc/handlers/process/spawn-types';
 
-vi.mock('../../../../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), error: vi.fn(), debug: vi.fn(), info: vi.fn() },
-}));
-
 const built = vi.hoisted(() => ({ env: [] as Array<Record<string, string> | undefined> }));
 vi.mock('../../../../../main/utils/ssh-command-builder', () => ({
 	buildSshCommandWithStdin: vi.fn(

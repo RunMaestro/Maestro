@@ -28,10 +28,6 @@ vi.mock('../../../main/stores/getters', () => ({
 	getLiveSessions: () => flags.sessions,
 	getGroupsStore: () => ({ get: () => [] }),
 }));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
-}));
 const directories: string[] = [];
 let previousDataDir: string | undefined;
 afterEach(() => {

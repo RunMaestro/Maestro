@@ -274,7 +274,7 @@ export const AITab = memo(function AITab({
 			)}
 
 			{hasDraft && (
-				<span title="Has draft message">
+				<span data-tab-draft title="Has draft message">
 					<Pencil className="w-3 h-3 shrink-0" style={{ color: theme.colors.warning }} />
 				</span>
 			)}
@@ -346,6 +346,7 @@ export const AITab = memo(function AITab({
 
 			<span
 				data-tab-label
+				title={displayName}
 				className="text-xs font-medium whitespace-nowrap"
 				style={{ color: isActive ? theme.colors.textMain : theme.colors.textDim }}
 			>

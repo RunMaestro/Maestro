@@ -1,10 +1,10 @@
 import {
 	useCallback,
-	useEffect,
 	type MutableRefObject,
 	type RefObject,
 	type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
+import { useEventListener } from '../../../../hooks/utils/useEventListener';
 import type { UsageDashboardViewMode as ViewMode } from '../../../../types';
 import type { SectionId } from '../sections';
 import type { UsageDashboardTab } from '../types';
@@ -32,10 +32,10 @@ export function useUsageDashboardKeyboard({
 	sectionRefs,
 	setFocusedSection,
 }: UseUsageDashboardKeyboardOptions) {
-	useEffect(() => {
-		if (!isOpen) return;
-
-		const handleKeyDown = (e: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			// Cmd on macOS, Ctrl elsewhere: the same either-modifier match the app's
 			// shortcut matcher (`shortcutMatch.ts`) and `useBracketTabCycle` use.
 			if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === '[' || e.key === ']')) {
@@ -52,11 +52,9 @@ export function useUsageDashboardKeyboard({
 					switchViewMode(viewModeTabs[nextIndex].value);
 				}
 			}
-		};
-
-		window.addEventListener('keydown', handleKeyDown, true);
-		return () => window.removeEventListener('keydown', handleKeyDown, true);
-	}, [isOpen, switchViewMode, viewModeTabs, viewModeRef]);
+		},
+		{ enabled: isOpen, capture: true }
+	);
 
 	/**
 	 * The current tab's sections that are actually on screen, in order. A

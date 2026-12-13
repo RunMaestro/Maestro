@@ -177,8 +177,8 @@ export function registerBrowserTabCallbacks(
 	const { getMainWindow, getWindowForSession } = deps;
 	const mainBridge = createRendererBridge(getMainWindow);
 
-	server.setOpenBrowserTabCallback(
-		(sessionId: string, url: string, options?: { background?: boolean }) =>
+	server.registerCallbacks({
+		openBrowserTab: (sessionId: string, url: string, options?: { background?: boolean }) =>
 			mainBridge.request<{ success: boolean; tabId?: string }>(
 				'openBrowserTab',
 				'remote:openBrowserTab',
@@ -192,38 +192,34 @@ export function registerBrowserTabCallbacks(
 							background: options?.background === true,
 						}),
 				}
-			)
-	);
+			),
 
-	server.setCloseBrowserTabCallback((tabId: string) =>
-		mainBridge.request<boolean>('closeBrowserTab', 'remote:closeBrowserTab', {
-			args: [tabId],
-			fallback: false,
-			parse: (r) => r === true,
-			timeoutMs: 5000,
-			timeoutLogDetail: `for tab ${tabId}`,
-		})
-	);
+		closeBrowserTab: (tabId: string) =>
+			mainBridge.request<boolean>('closeBrowserTab', 'remote:closeBrowserTab', {
+				args: [tabId],
+				fallback: false,
+				parse: (r) => r === true,
+				timeoutMs: 5000,
+				timeoutLogDetail: `for tab ${tabId}`,
+			}),
 
-	server.setPickBrowserElementCallback((request) => pickBrowserElement(request));
+		pickBrowserElement: (request) => pickBrowserElement(request),
 
-	server.setBrowserViewportCallback((request) => browserViewport(request));
+		browserViewport: (request) => browserViewport(request),
 
-	// Design Mode chip verbs go to the window that owns the agent, whose composer draws them.
-	server.setDesignPickCommandCallback((request: DesignPickCommandRequest) =>
-		createRendererBridge(
-			() => getWindowForSession?.(request.sessionId) ?? getMainWindow()
-		).request<DesignPickCommandResult>('designPickCommand', 'remote:designPickCommand', {
-			args: [request],
-			fallback: { success: false, error: 'Maestro did not answer the Design Mode chip request' },
-			unavailableFallback: { success: false, error: 'Maestro window is not available' },
-			parse: normalizeDesignPickCommandResult,
-			timeoutMs: 3000,
-		})
-	);
+		// Design Mode chip verbs go to the window that owns the agent, whose composer draws them.
+		designPickCommand: (request: DesignPickCommandRequest) =>
+			createRendererBridge(
+				() => getWindowForSession?.(request.sessionId) ?? getMainWindow()
+			).request<DesignPickCommandResult>('designPickCommand', 'remote:designPickCommand', {
+				args: [request],
+				fallback: { success: false, error: 'Maestro did not answer the Design Mode chip request' },
+				unavailableFallback: { success: false, error: 'Maestro window is not available' },
+				parse: normalizeDesignPickCommandResult,
+				timeoutMs: 3000,
+			}),
 
-	server.setOpenTerminalTabCallback(
-		(
+		openTerminalTab: (
 			sessionId: string,
 			config: {
 				cwd?: string;
@@ -247,11 +243,9 @@ export function registerBrowserTabCallbacks(
 							background: options?.background === true,
 						}),
 				}
-			)
-	);
+			),
 
-	server.setWriteTerminalTabCallback(
-		(sessionId: string, payload: { tabRef?: string; data: string }) =>
+		writeTerminalTab: (sessionId: string, payload: { tabRef?: string; data: string }) =>
 			mainBridge.request<{
 				success: boolean;
 				error?: string;
@@ -283,11 +277,9 @@ export function registerBrowserTabCallbacks(
 					}
 					return { success: result === true };
 				},
-			})
-	);
+			}),
 
-	server.setReadTerminalTabCallback(
-		(sessionId: string, payload: { tabRef?: string; tail?: number }) =>
+		readTerminalTab: (sessionId: string, payload: { tabRef?: string; tail?: number }) =>
 			mainBridge.request<ReadTerminalTabResult>('readTerminalTab', 'remote:readTerminalTab', {
 				args: [sessionId, payload],
 				fallback: { success: false, error: 'Malformed response from the desktop app' },
@@ -311,22 +303,19 @@ export function registerBrowserTabCallbacks(
 					}
 					return { success: false, error: 'Malformed response from the desktop app' };
 				},
-			})
-	);
+			}),
 
-	server.setListTerminalTabsCallback((sessionId?: string) =>
-		mainBridge.request<TerminalTabInfo[]>('listTerminalTabs', 'remote:listTerminalTabs', {
-			args: [sessionId],
-			fallback: [],
-			parse: (result) => (Array.isArray(result) ? (result as TerminalTabInfo[]) : []),
-			timeoutMs: 5000,
-		})
-	);
+		listTerminalTabs: (sessionId?: string) =>
+			mainBridge.request<TerminalTabInfo[]>('listTerminalTabs', 'remote:listTerminalTabs', {
+				args: [sessionId],
+				fallback: [],
+				parse: (result) => (Array.isArray(result) ? (result as TerminalTabInfo[]) : []),
+				timeoutMs: 5000,
+			}),
 
-	// One implementation, shared with a fired Prompt Link: see
-	// utils/new-ai-tab-request.ts.
-	server.setNewAITabWithPromptCallback(
-		async (
+		// One implementation, shared with a fired Prompt Link: see
+		// utils/new-ai-tab-request.ts.
+		newAITabWithPrompt: async (
 			sessionId: string,
 			prompt: string,
 			background?: boolean,
@@ -340,6 +329,6 @@ export function registerBrowserTabCallbacks(
 				mentionRouting,
 				control,
 				quietCompletion,
-			})
-	);
+			}),
+	});
 }

@@ -25,7 +25,7 @@ import type {
 } from '../../main/federation/setup-host';
 import { FEDERATION_NOT_RUNNING_MESSAGE } from '../../shared/federationCommands';
 import { federationFieldFor, isFederationRemote } from '../../shared/federationRemote';
-import { getModalActions, useModalStore } from '../stores/modalStore';
+import { openConfirmModal, useModalStore } from '../stores/modalStore';
 import { notifyToast } from '../stores/notificationStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { ipcCache } from './ipcWrapper';
@@ -238,14 +238,13 @@ export function requestMoveBackFromHost(
 	agentName: string,
 	peerName: string
 ): void {
-	const { showConfirmation } = getModalActions();
-	showConfirmation(
+	openConfirmModal(
 		`Move "${agentName}" back from ${peerName}? It becomes an SSH agent again: its conversations on ${peerName} come back as tabs here, its copy on ${peerName} is removed, and automatic moves leave it here.`,
 		() => {
 			void (async () => {
 				const answer = await callUnlift(sessionId, { offline: false });
 				if (!answer.ok && answer.code === 'PEER_NOT_CONNECTED') {
-					showConfirmation(
+					openConfirmModal(
 						`${peerName} cannot be reached. Move "${agentName}" back anyway, with only this machine's copy? Conversations started on ${peerName} after the move stay there, and its copy there is not removed.`,
 						() => {
 							void callUnlift(sessionId, { offline: true }).then(reportUnlift);

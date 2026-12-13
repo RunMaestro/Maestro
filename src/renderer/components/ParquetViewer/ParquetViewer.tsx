@@ -51,6 +51,10 @@ import {
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useDebouncedValue } from '../../hooks/utils/useThrottle';
 import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
+import {
+	usePagedConvergingQuery,
+	DEFAULT_MAX_AUTO_COUNT_PASSES,
+} from '../../hooks/data/usePagedConvergingQuery';
 import { notifyToast } from '../../stores/notificationStore';
 import { ProgressBar } from '../ui/ProgressBar';
 import { RecordDetailModal, type RecordDetailField } from '../ui/RecordDetailModal';
@@ -71,7 +75,7 @@ const PAGE_SIZE = 300;
 const AUTO_COUNT_ROW_LIMIT = 5_000_000;
 
 /** Safety valve on the background counting loop. */
-const MAX_COUNT_PASSES = 40;
+const MAX_COUNT_PASSES = DEFAULT_MAX_AUTO_COUNT_PASSES;
 
 /**
  * Imperative handle for the file preview around this viewer.
@@ -111,7 +115,6 @@ export const ParquetViewer = forwardRef<ParquetViewerHandle, ParquetViewerProps>
 		const [hiddenColumns, setHiddenColumns] = useState<Set<string>>(() => new Set());
 		const [data, setData] = useState<ViewerData>(EMPTY_DATA);
 		const [result, setResult] = useState<ParquetQueryResult | null>(null);
-		const [busy, setBusy] = useState(false);
 		const [detailRow, setDetailRow] = useState<number | null>(null);
 		const [countingRequested, setCountingRequested] = useState(false);
 		/**
@@ -124,14 +127,6 @@ export const ParquetViewer = forwardRef<ParquetViewerHandle, ParquetViewerProps>
 		// Typing a filter must not fire a scan per keystroke. 250ms is long enough
 		// to swallow a burst and short enough that the grid feels reactive.
 		const appliedFilter = useDebouncedValue(filterText, 250);
-
-		/**
-		 * Bumped whenever the query identity changes (file, filter, sort, or
-		 * projection). Every async response checks it before writing state, so a
-		 * slow scan for an abandoned filter cannot overwrite a newer result.
-		 */
-		const generation = useRef(0);
-		const loadingRef = useRef(false);
 
 		const visibleColumns = useMemo(
 			() => (info ? info.columns.filter((column) => !hiddenColumns.has(column.name)) : []),
@@ -193,120 +188,85 @@ export const ParquetViewer = forwardRef<ParquetViewerHandle, ParquetViewerProps>
 			};
 		}, [handle]);
 
-		// -- Fetch pages ----------------------------------------------------------
-
-		const fetchPage = useCallback(
-			async (offset: number, mode: 'replace' | 'append') => {
-				if (!handle || loadingRef.current) return;
-				const token = generation.current;
-				loadingRef.current = true;
-				setBusy(true);
-				try {
-					const page = await window.maestro.parquet.query({
-						handle,
-						filter: appliedFilter,
-						columns: projection,
-						sort,
-						offset,
-						limit: PAGE_SIZE,
-					});
-					if (token !== generation.current) return;
-					setResult(page);
-					setData((previous) =>
-						mode === 'replace'
-							? { rows: page.rows, rowIndexes: page.rowIndexes, columns: page.columns }
-							: {
-									rows: [...previous.rows, ...page.rows],
-									rowIndexes: [...previous.rowIndexes, ...page.rowIndexes],
-									columns: page.columns,
-								}
-					);
-				} catch (error) {
-					if (token === generation.current) {
-						notifyToast({
-							color: 'red',
-							title: 'Parquet query failed',
-							message: error instanceof Error ? error.message : String(error),
-						});
-					}
-				} finally {
-					loadingRef.current = false;
-					setBusy(false);
-				}
-			},
-			[handle, appliedFilter, projection, sort]
-		);
-
-		// Any change to what is being asked invalidates the loaded window.
-		useEffect(() => {
-			if (!handle) return;
-			generation.current++;
-			setData(EMPTY_DATA);
-			setDetailRow(null);
-			setCountingRequested(false);
-			void fetchPage(0, 'replace');
-			// `fetchPage` closes over exactly these, so listing them keeps the reset
-			// and the fetch on the same trigger.
-		}, [handle, appliedFilter, sort, projectionKey, fetchPage]);
-
-		const handleReachEnd = useCallback(() => {
-			if (!result || loadingRef.current) return;
-			const loaded = data.rows.length;
-			// More rows exist when the scan is unfinished, or when it finished with
-			// more matches than have been paged in.
-			if (!result.complete || loaded < result.matchedRows) void fetchPage(loaded, 'append');
-		}, [result, data.rows.length, fetchPage]);
-
-		// -- Background exact count -----------------------------------------------
+		// -- Fetch pages & background exact count ---------------------------------
 
 		const shouldAutoCount = Boolean(info && info.totalRows <= AUTO_COUNT_ROW_LIMIT);
 		const countingActive =
 			(shouldAutoCount || countingRequested) && result !== null && !result.complete;
+		const queryKey = `${handle ?? ''}\0${appliedFilter}\0${sort ? `${sort.column}:${sort.direction}` : ''}\0${projectionKey}`;
+		const countKey = `${handle ?? ''}\0${appliedFilter}\0${countingActive ? '1' : '0'}`;
 
-		useEffect(() => {
-			if (!handle || !countingActive) return;
-			const token = generation.current;
-			let cancelled = false;
-			let passes = 0;
+		const { busy, loadPage, isFetchingRef } = usePagedConvergingQuery<ParquetQueryResult>({
+			enabled: Boolean(handle),
+			queryKey,
+			fetchPage: (offset) =>
+				window.maestro.parquet.query({
+					handle: handle!,
+					filter: appliedFilter,
+					columns: projection,
+					sort,
+					offset,
+					limit: PAGE_SIZE,
+				}),
+			onReset: () => {
+				setData(EMPTY_DATA);
+				setDetailRow(null);
+				setCountingRequested(false);
+			},
+			onPage: (page, _offset, mode) => {
+				setResult(page);
+				setData((previous) =>
+					mode === 'replace'
+						? { rows: page.rows, rowIndexes: page.rowIndexes, columns: page.columns }
+						: {
+								rows: [...previous.rows, ...page.rows],
+								rowIndexes: [...previous.rowIndexes, ...page.rowIndexes],
+								columns: page.columns,
+							}
+				);
+			},
+			onError: (error) => {
+				notifyToast({
+					color: 'red',
+					title: 'Parquet query failed',
+					message: error instanceof Error ? error.message : String(error),
+				});
+			},
+			countEnabled: countingActive,
+			countKey,
+			maxAutoPasses: MAX_COUNT_PASSES,
+			stepCount: async ({ isStale }) => {
+				const counted = await window.maestro.parquet.query({
+					handle: handle!,
+					filter: appliedFilter,
+					columns: [],
+					sort: null,
+					offset: 0,
+					limit: 0,
+					countAll: true,
+				});
+				if (isStale()) return true;
+				setResult((previous) =>
+					previous
+						? {
+								...previous,
+								matchedRows: counted.matchedRows,
+								complete: counted.complete,
+								truncated: counted.truncated,
+							}
+						: previous
+				);
+				return counted.complete;
+			},
+		});
 
-			const step = async () => {
-				while (!cancelled && token === generation.current && passes++ < MAX_COUNT_PASSES) {
-					// Never race a page fetch: both drive the same scan session, and
-					// the engine serializes them anyway, so waiting keeps the grid
-					// responsive instead of queueing behind a counting pass.
-					if (loadingRef.current) {
-						await new Promise((resolve) => window.setTimeout(resolve, 120));
-						continue;
-					}
-					const counted = await window.maestro.parquet.query({
-						handle,
-						filter: appliedFilter,
-						columns: [],
-						sort: null,
-						offset: 0,
-						limit: 0,
-						countAll: true,
-					});
-					if (cancelled || token !== generation.current) return;
-					setResult((previous) =>
-						previous
-							? {
-									...previous,
-									matchedRows: counted.matchedRows,
-									complete: counted.complete,
-									truncated: counted.truncated,
-								}
-							: previous
-					);
-					if (counted.complete) return;
-				}
-			};
-
-			void step();
-			return () => {
-				cancelled = true;
-			};
-		}, [handle, countingActive, appliedFilter]);
+		const handleReachEnd = useCallback(() => {
+			if (!result || isFetchingRef.current) return;
+			const loaded = data.rows.length;
+			// More rows exist when the scan is unfinished, or when it finished with
+			// more matches than have been paged in.
+			if (!result.complete || loaded < result.matchedRows) void loadPage(loaded, 'append');
+		}, [result, data.rows.length, loadPage, isFetchingRef]);
 
 		// -- Actions --------------------------------------------------------------
 

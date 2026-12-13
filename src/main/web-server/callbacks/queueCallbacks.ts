@@ -59,10 +59,10 @@ export function registerQueueCallbacks(
 	const sessionBridge = (sessionId: string) =>
 		createRendererBridge(() => getWindowForSession?.(sessionId) ?? getMainWindow());
 
-	// Round-trip the CLI's `dispatch --queue` into the renderer, which owns the
-	// authoritative execution queue.
-	server.setEnqueueCommandCallback(
-		(
+	server.registerCallbacks({
+		// Round-trip the CLI's `dispatch --queue` into the renderer, which owns the
+		// authoritative execution queue.
+		enqueueCommand: (
 			sessionId: string,
 			command: string,
 			inputMode?: 'ai' | 'terminal',
@@ -123,193 +123,187 @@ export function registerQueueCallbacks(
 							...(entryId ? [entryId] : [])
 						),
 				}
-			)
-	);
+			),
 
-	// Round-trip `maestro-cli queue list` into the renderer.
-	server.setListQueueCallback((sessionId?: string) =>
-		mainBridge.request<{ success: boolean; queues: QueueSessionSnapshot[]; error?: string }>(
-			'listQueue',
-			'remote:listQueue',
-			{
-				args: [sessionId],
-				fallback: { success: false, queues: [] },
-				unavailableFallback: { success: false, queues: [], error: 'Desktop window unavailable' },
-				timeoutFallback: { success: false, queues: [], error: 'Renderer did not respond' },
-				timeoutMs: 5000,
-				parse: (result) => {
-					if (typeof result !== 'object' || result === null) return { success: false, queues: [] };
-					const r = result as Record<string, unknown>;
-					// IPC boundary: the renderer builds QueueSessionSnapshot[]; trust the shape.
-					const queues = (Array.isArray(r.queues) ? r.queues : []) as QueueSessionSnapshot[];
-					return {
-						success: r.success === true,
-						queues,
-						error: typeof r.error === 'string' ? r.error : undefined,
-					};
-				},
-			}
-		)
-	);
+		// Round-trip `maestro-cli queue list` into the renderer.
+		listQueue: (sessionId?: string) =>
+			mainBridge.request<{ success: boolean; queues: QueueSessionSnapshot[]; error?: string }>(
+				'listQueue',
+				'remote:listQueue',
+				{
+					args: [sessionId],
+					fallback: { success: false, queues: [] },
+					unavailableFallback: { success: false, queues: [], error: 'Desktop window unavailable' },
+					timeoutFallback: { success: false, queues: [], error: 'Renderer did not respond' },
+					timeoutMs: 5000,
+					parse: (result) => {
+						if (typeof result !== 'object' || result === null)
+							return { success: false, queues: [] };
+						const r = result as Record<string, unknown>;
+						const queues = (Array.isArray(r.queues) ? r.queues : []) as QueueSessionSnapshot[];
+						return {
+							success: r.success === true,
+							queues,
+							error: typeof r.error === 'string' ? r.error : undefined,
+						};
+					},
+				}
+			),
 
-	// Round-trip `maestro-cli queue remove <itemId>` into the renderer.
-	server.setRemoveQueueItemCallback((sessionId: string, itemId: string) =>
-		sessionBridge(sessionId).request<{ success: boolean; removed: boolean; error?: string }>(
-			'removeQueueItem',
-			'remote:removeQueueItem',
-			{
-				args: [sessionId, itemId],
-				fallback: { success: false, removed: false },
-				unavailableFallback: {
-					success: false,
-					removed: false,
-					error: 'Desktop window unavailable',
-				},
-				timeoutFallback: { success: false, removed: false, error: 'Renderer did not respond' },
+		// Round-trip `maestro-cli queue remove <itemId>` into the renderer.
+		removeQueueItem: (sessionId: string, itemId: string) =>
+			sessionBridge(sessionId).request<{ success: boolean; removed: boolean; error?: string }>(
+				'removeQueueItem',
+				'remote:removeQueueItem',
+				{
+					args: [sessionId, itemId],
+					fallback: { success: false, removed: false },
+					unavailableFallback: {
+						success: false,
+						removed: false,
+						error: 'Desktop window unavailable',
+					},
+					timeoutFallback: { success: false, removed: false, error: 'Renderer did not respond' },
+					timeoutMs: 5000,
+					parse: (result) => {
+						if (typeof result !== 'object' || result === null)
+							return { success: false, removed: false };
+						const r = result as Record<string, unknown>;
+						return {
+							success: r.success === true,
+							removed: r.removed === true,
+							error: typeof r.error === 'string' ? r.error : undefined,
+						};
+					},
+				}
+			),
+
+		// Round-trip `maestro-cli queue hold|resume <itemId>` into the renderer.
+		setQueueItemPaused: (sessionId: string, itemId: string, paused: boolean) =>
+			sessionBridge(sessionId).request<{
+				success: boolean;
+				found: boolean;
+				paused?: boolean;
+				error?: string;
+			}>('setQueueItemPaused', 'remote:setQueueItemPaused', {
+				args: [sessionId, itemId, paused],
+				fallback: { success: false, found: false },
+				unavailableFallback: { success: false, found: false, error: 'Desktop window unavailable' },
+				timeoutFallback: { success: false, found: false, error: 'Renderer did not respond' },
 				timeoutMs: 5000,
 				parse: (result) => {
 					if (typeof result !== 'object' || result === null)
-						return { success: false, removed: false };
+						return { success: false, found: false };
 					const r = result as Record<string, unknown>;
 					return {
 						success: r.success === true,
-						removed: r.removed === true,
+						found: r.found === true,
+						paused: typeof r.paused === 'boolean' ? r.paused : undefined,
 						error: typeof r.error === 'string' ? r.error : undefined,
 					};
 				},
-			}
-		)
-	);
+			}),
 
-	// Round-trip `maestro-cli queue hold|resume <itemId>` into the renderer.
-	server.setSetQueueItemPausedCallback((sessionId: string, itemId: string, paused: boolean) =>
-		sessionBridge(sessionId).request<{
-			success: boolean;
-			found: boolean;
-			paused?: boolean;
-			error?: string;
-		}>('setQueueItemPaused', 'remote:setQueueItemPaused', {
-			args: [sessionId, itemId, paused],
-			fallback: { success: false, found: false },
-			unavailableFallback: { success: false, found: false, error: 'Desktop window unavailable' },
-			timeoutFallback: { success: false, found: false, error: 'Renderer did not respond' },
-			timeoutMs: 5000,
-			parse: (result) => {
-				if (typeof result !== 'object' || result === null) return { success: false, found: false };
-				const r = result as Record<string, unknown>;
-				return {
-					success: r.success === true,
-					found: r.found === true,
-					paused: typeof r.paused === 'boolean' ? r.paused : undefined,
-					error: typeof r.error === 'string' ? r.error : undefined,
-				};
-			},
-		})
-	);
+		// Round-trip `maestro-cli queue edit <itemId>` into the renderer.
+		editQueueItem: (sessionId, itemId, edit) =>
+			sessionBridge(sessionId).request('editQueueItem', 'remote:editQueueItem', {
+				args: [sessionId, itemId, edit],
+				fallback: { success: false, found: false, error: 'Renderer did not respond' },
+				unavailableFallback: { success: false, found: false, error: 'Desktop window unavailable' },
+				timeoutMs: 5000,
+				parse: (raw) => {
+					const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+					return {
+						success: r.success === true,
+						found: r.found === true,
+						...(typeof r.error === 'string' ? { error: r.error } : {}),
+					};
+				},
+			}),
 
-	// Round-trip `maestro-cli queue edit <itemId>` into the renderer.
-	server.setEditQueueItemCallback((sessionId, itemId, edit) =>
-		sessionBridge(sessionId).request('editQueueItem', 'remote:editQueueItem', {
-			args: [sessionId, itemId, edit],
-			fallback: { success: false, found: false, error: 'Renderer did not respond' },
-			unavailableFallback: { success: false, found: false, error: 'Desktop window unavailable' },
-			timeoutMs: 5000,
-			parse: (raw) => {
-				const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-				return {
-					success: r.success === true,
-					found: r.found === true,
-					...(typeof r.error === 'string' ? { error: r.error } : {}),
-				};
-			},
-		})
-	);
+		// Round-trip `maestro-cli queue move <itemId>` into the renderer.
+		moveQueueItem: (sessionId, itemId, toIndex, tabId) =>
+			sessionBridge(sessionId).request('moveQueueItem', 'remote:moveQueueItem', {
+				args: [sessionId, itemId, toIndex, tabId ?? null],
+				fallback: { success: false, moved: false, error: 'Renderer did not respond' },
+				unavailableFallback: { success: false, moved: false, error: 'Desktop window unavailable' },
+				timeoutMs: 5000,
+				parse: (raw) => {
+					const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+					return {
+						success: r.success === true,
+						moved: r.moved === true,
+						...(typeof r.error === 'string' ? { error: r.error } : {}),
+					};
+				},
+			}),
 
-	// Round-trip `maestro-cli queue move <itemId>` into the renderer.
-	server.setMoveQueueItemCallback((sessionId, itemId, toIndex, tabId) =>
-		sessionBridge(sessionId).request('moveQueueItem', 'remote:moveQueueItem', {
-			args: [sessionId, itemId, toIndex, tabId ?? null],
-			fallback: { success: false, moved: false, error: 'Renderer did not respond' },
-			unavailableFallback: { success: false, moved: false, error: 'Desktop window unavailable' },
-			timeoutMs: 5000,
-			parse: (raw) => {
-				const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-				return {
-					success: r.success === true,
-					moved: r.moved === true,
-					...(typeof r.error === 'string' ? { error: r.error } : {}),
-				};
-			},
-		})
-	);
+		// Round-trip `maestro-cli queue send-now <itemId>` into the renderer.
+		sendQueueItemNow: (sessionId, itemId) =>
+			sessionBridge(sessionId).request('sendQueueItemNow', 'remote:sendQueueItemNow', {
+				args: [sessionId, itemId],
+				fallback: { success: false, sent: false, error: 'Renderer did not respond' },
+				unavailableFallback: { success: false, sent: false, error: 'Desktop window unavailable' },
+				timeoutMs: 5000,
+				parse: (raw) => {
+					const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+					return {
+						success: r.success === true,
+						sent: r.sent === true,
+						...(typeof r.error === 'string' ? { error: r.error } : {}),
+					};
+				},
+			}),
 
-	// Round-trip `maestro-cli queue send-now <itemId>` into the renderer.
-	server.setSendQueueItemNowCallback((sessionId, itemId) =>
-		sessionBridge(sessionId).request('sendQueueItemNow', 'remote:sendQueueItemNow', {
-			args: [sessionId, itemId],
-			fallback: { success: false, sent: false, error: 'Renderer did not respond' },
-			unavailableFallback: { success: false, sent: false, error: 'Desktop window unavailable' },
-			timeoutMs: 5000,
-			parse: (raw) => {
-				const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-				return {
-					success: r.success === true,
-					sent: r.sent === true,
-					...(typeof r.error === 'string' ? { error: r.error } : {}),
-				};
-			},
-		})
-	);
+		// Round-trip `maestro-cli queue merge <itemId>` into the renderer.
+		mergeQueueItem: (sessionId: string, itemId: string) =>
+			sessionBridge(sessionId).request<{
+				success: boolean;
+				merged: boolean;
+				mergedIntoId?: string;
+				error?: string;
+			}>('mergeQueueItem', 'remote:mergeQueueItem', {
+				args: [sessionId, itemId],
+				fallback: { success: false, merged: false },
+				unavailableFallback: { success: false, merged: false, error: 'Desktop window unavailable' },
+				timeoutFallback: { success: false, merged: false, error: 'Renderer did not respond' },
+				timeoutMs: 5000,
+				parse: (result) => {
+					if (typeof result !== 'object' || result === null)
+						return { success: false, merged: false };
+					const r = result as Record<string, unknown>;
+					return {
+						success: r.success === true,
+						merged: r.merged === true,
+						mergedIntoId: typeof r.mergedIntoId === 'string' ? r.mergedIntoId : undefined,
+						error: typeof r.error === 'string' ? r.error : undefined,
+					};
+				},
+			}),
 
-	// Round-trip `maestro-cli queue merge <itemId>` into the renderer.
-	server.setMergeQueueItemCallback((sessionId: string, itemId: string) =>
-		sessionBridge(sessionId).request<{
-			success: boolean;
-			merged: boolean;
-			mergedIntoId?: string;
-			error?: string;
-		}>('mergeQueueItem', 'remote:mergeQueueItem', {
-			args: [sessionId, itemId],
-			fallback: { success: false, merged: false },
-			unavailableFallback: { success: false, merged: false, error: 'Desktop window unavailable' },
-			timeoutFallback: { success: false, merged: false, error: 'Renderer did not respond' },
-			timeoutMs: 5000,
-			parse: (result) => {
-				if (typeof result !== 'object' || result === null) return { success: false, merged: false };
-				const r = result as Record<string, unknown>;
-				return {
-					success: r.success === true,
-					merged: r.merged === true,
-					mergedIntoId: typeof r.mergedIntoId === 'string' ? r.mergedIntoId : undefined,
-					error: typeof r.error === 'string' ? r.error : undefined,
-				};
-			},
-		})
-	);
-
-	// Round-trip `maestro-cli queue steer <itemId>` into the renderer. Waits
-	// longer than remove because the renderer waits on maestro-p's socket.
-	server.setSteerQueueItemCallback((sessionId: string, itemId: string) =>
-		sessionBridge(sessionId).request<{
-			success: boolean;
-			result?: QueueSteerResult;
-			error?: string;
-		}>('steerQueueItem', 'remote:steerQueueItem', {
-			args: [sessionId, itemId],
-			fallback: { success: false, error: 'Renderer did not respond' },
-			unavailableFallback: { success: false, error: 'Desktop window unavailable' },
-			timeoutMs: QUEUE_STEER_RENDERER_TIMEOUT_MS,
-			parse: (raw) => {
-				const r = (raw ?? {}) as Record<string, unknown>;
-				const result = parseQueueSteerResult(r.result);
-				if (r.success === true && result) {
-					return { success: true, result };
-				}
-				return {
-					success: false,
-					error: typeof r.error === 'string' ? r.error : 'Renderer returned no steer result',
-				};
-			},
-		})
-	);
+		// Round-trip `maestro-cli queue steer <itemId>` into the renderer. Waits
+		// longer than remove because the renderer waits on maestro-p's socket.
+		steerQueueItem: (sessionId: string, itemId: string) =>
+			sessionBridge(sessionId).request<{
+				success: boolean;
+				result?: QueueSteerResult;
+				error?: string;
+			}>('steerQueueItem', 'remote:steerQueueItem', {
+				args: [sessionId, itemId],
+				fallback: { success: false, error: 'Renderer did not respond' },
+				unavailableFallback: { success: false, error: 'Desktop window unavailable' },
+				timeoutMs: QUEUE_STEER_RENDERER_TIMEOUT_MS,
+				parse: (raw) => {
+					const r = (raw ?? {}) as Record<string, unknown>;
+					const result = parseQueueSteerResult(r.result);
+					if (r.success === true && result) {
+						return { success: true, result };
+					}
+					return {
+						success: false,
+						error: typeof r.error === 'string' ? r.error : 'Renderer returned no steer result',
+					};
+				},
+			}),
+	});
 }

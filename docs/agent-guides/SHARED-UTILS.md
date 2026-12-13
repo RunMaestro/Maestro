@@ -868,8 +868,6 @@ Singleton `logger` instance (class `RendererLogger`):
 Renderer performance integration in `src/renderer/utils/logger.ts`:
 
 - `getRendererPerfMetrics(context)` - Get/create per-component metrics instance
-- `setRendererPerfEnabled(enabled)` - Enable/disable all renderer metrics
-- `getAllRendererPerfMetrics()` - Collect metrics from all renderer components
 
 ---
 

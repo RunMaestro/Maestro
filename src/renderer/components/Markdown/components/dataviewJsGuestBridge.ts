@@ -11,26 +11,36 @@
  *   `readInRoot`, which checks the path again (realpath containment, trust).
  * - {@link useDataviewJsSnapshot}: the index snapshot of the note, fetched while the host holds a guest slot and
  *   again (debounced) on every `dataview:changed` event for its root.
+ * - {@link useDataviewJsGuestLifecycle}: the shared webview readiness, `did-fail-load`, `ipc-message` parsing,
+ *   request queue, `index.ready` gating, and run settlement lifecycle.
  *
- * Each host still renders its own `<webview>` tag and arms its own watchdog, so the security guard
- * (`src/__tests__/main/dataview/sandbox-security.test.ts`) can read both from each host's source.
+ * Each host still renders its own `<webview>` tag, listens to `render-process-gone`, and arms its own watchdog,
+ * so the security guard (`src/__tests__/main/dataview/sandbox-security.test.ts`) can read them from each host's
+ * source.
  */
 
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import {
 	DATAVIEW_JS_RUN_TIMEOUT_MS,
 	SANDBOX_TO_GUEST_CHANNEL,
+	SANDBOX_TO_HOST_CHANNEL,
+	parseSandboxMessage,
 	type DataviewQueryResponse,
+	type SandboxGuestMessage,
 	type SandboxHostMessage,
 	type SandboxIoLoadMessage,
 	type SandboxSnapshotPayload,
 	type SandboxQueryDqlMessage,
 } from '../../../../shared/dataview';
+import type { IdleWatchdog } from '../../../../shared/maestro-lib/control/idle-watchdog';
 import { joinPath } from '../../../../shared/formatters';
+import { useEventListener } from '../../../hooks/utils/useEventListener';
 import { useDebouncedCallback } from '../../../hooks/utils/useThrottle';
 import { DATAVIEW_REFRESH_DEBOUNCE_MS } from '../../../hooks/file/useLiveDataviewResult';
 import { isDataviewChangeFor, subscribeDataviewChanges } from '../../../services/dataviewChanges';
+import { claimDataviewJsGuestSlot } from '../../../services/dataviewJsGuestSlots';
 import { ipcErrorMessage } from '../../../utils/ipcErrorMessage';
+import { logger } from '../../../utils/logger';
 import { isDetachedWebviewError } from '../../../utils/webviewErrors';
 import { captureException } from '../../../utils/sentry';
 import type { DataviewDocumentScope } from './DataviewDocumentContext';
@@ -260,4 +270,182 @@ export function useDataviewJsSnapshot(
 	);
 
 	return { snapshot, error, snapshotRef };
+}
+
+/** Shared run metadata tracked by every DataviewJS guest host. */
+export interface GuestRunBase {
+	runId: string;
+	guest: GuestWebviewElement;
+	settled: boolean;
+	indexed: boolean;
+	watchdog: IdleWatchdog | null;
+}
+
+/**
+ * Shared guest `<webview>` lifecycle for DataviewJS hosts: slot claiming, snapshot subscription,
+ * `guestKey`, webview readiness (`dom-ready`), request queue, and run settlement on snapshot loss/unmount.
+ */
+export function useDataviewJsGuestLifecycle<TRun extends GuestRunBase>(options: {
+	doc: DataviewDocumentScope;
+	active?: boolean;
+	containerRef?: MutableRefObject<HTMLElement | null>;
+	rootMargin?: string;
+	onSettleRun?: (run: TRun) => void;
+}) {
+	const { doc, active = true, containerRef, rootMargin, onSettleRun } = options;
+	const [hasSlot, setHasSlot] = useState(false);
+
+	useEffect(() => {
+		if (!active) return;
+		const claim = claimDataviewJsGuestSlot({
+			onGrant: () => setHasSlot(true),
+			onEvict: () => setHasSlot(false),
+		});
+		const element = containerRef?.current;
+		let observer: IntersectionObserver | null = null;
+		if (!containerRef || !element || typeof IntersectionObserver === 'undefined') {
+			claim.setNear(true);
+		} else {
+			observer = new IntersectionObserver(
+				(entries) => claim.setNear(entries.some((entry) => entry.isIntersecting)),
+				{ rootMargin }
+			);
+			observer.observe(element);
+		}
+		return () => {
+			observer?.disconnect();
+			claim.release();
+			setHasSlot(false);
+		};
+	}, [active, containerRef, rootMargin]);
+
+	const { snapshot, error: snapshotError, snapshotRef } = useDataviewJsSnapshot(doc, hasSlot);
+	const [guestKey, setGuestKey] = useState(0);
+	const [webview, setWebview] = useState<GuestWebviewElement | null>(null);
+	const [readyGuest, setReadyGuest] = useState<GuestWebviewElement | null>(null);
+	const runRef = useRef<TRun | null>(null);
+	const [requests] = useState(createGuestRequestQueue);
+	const onSettleRunRef = useRef(onSettleRun);
+	onSettleRunRef.current = onSettleRun;
+
+	const attachWebview = useCallback((element: HTMLElement | null) => {
+		setWebview(element as GuestWebviewElement | null);
+	}, []);
+
+	/** End a run: stop its watchdog and refuse what it still has waiting in line. Safe to call twice. */
+	const settleRun = useCallback(
+		(run: TRun) => {
+			if (run.settled) return;
+			run.settled = true;
+			run.watchdog?.disarm();
+			requests.dropRun(run.runId);
+			onSettleRunRef.current?.(run);
+		},
+		[requests]
+	);
+
+	// No snapshot means no guest: end the run it was rendering, so its watchdog cannot fire on nothing.
+	useEffect(() => {
+		if (snapshot) return;
+		const run = runRef.current;
+		if (run) settleRun(run);
+		runRef.current = null;
+	}, [snapshot, settleRun]);
+
+	// The watchdog's timer must not outlive the host.
+	useEffect(
+		() => () => {
+			const run = runRef.current;
+			if (run) settleRun(run);
+		},
+		[settleRun]
+	);
+
+	useEventListener(
+		'dom-ready',
+		() => {
+			if (webview) setReadyGuest(webview);
+		},
+		{ target: webview }
+	);
+
+	return {
+		hasSlot,
+		snapshot,
+		snapshotError,
+		snapshotRef,
+		guestKey,
+		setGuestKey,
+		webview,
+		attachWebview,
+		setReadyGuest,
+		ready: webview !== null && readyGuest === webview,
+		runRef,
+		settleRun,
+		requests,
+	};
+}
+
+/**
+ * Attaches the shared `did-fail-load` and `ipc-message` listeners to a DataviewJS guest `<webview>`,
+ * validating every message, queuing `query.dql`/`io.load`, gating single-shot `index.ready`, and
+ * forwarding host-specific messages to `onMessage`.
+ */
+export function useDataviewJsGuestEvents<TRun extends GuestRunBase>(
+	lifecycle: ReturnType<typeof useDataviewJsGuestLifecycle<TRun>>,
+	options: {
+		doc: DataviewDocumentScope;
+		logContext: string;
+		onLoadFailed: () => void;
+		onIndexReady: (run: TRun) => void;
+		onMessage: (guest: GuestWebviewElement, message: SandboxGuestMessage, run: TRun | null) => void;
+	}
+): void {
+	const { webview, runRef, settleRun, requests, snapshotRef } = lifecycle;
+	const optionsRef = useRef(options);
+	optionsRef.current = options;
+
+	useEventListener(
+		'did-fail-load',
+		(event) => {
+			const { errorCode, isMainFrame } = event as GuestLoadFailEvent;
+			if (isMainFrame === false || errorCode === ERR_ABORTED) return;
+			const run = runRef.current;
+			if (run) settleRun(run);
+			runRef.current = null;
+			optionsRef.current.onLoadFailed();
+		},
+		{ target: webview }
+	);
+
+	useEventListener(
+		'ipc-message',
+		(event) => {
+			const { channel, args } = event as GuestIpcMessageEvent;
+			if (channel !== SANDBOX_TO_HOST_CHANNEL || !webview) return;
+			const { doc, logContext, onIndexReady, onMessage } = optionsRef.current;
+			const parsed = parseSandboxMessage(args?.[0], 'guest');
+			if (!parsed.ok) {
+				logger.warn(`Dropped a DataviewJS guest message: ${parsed.reason}`, logContext);
+				return;
+			}
+			const message = parsed.message;
+			const run = runRef.current;
+			if (message.type === 'query.dql' || message.type === 'io.load') {
+				requests.enqueue(run && !run.settled ? run.runId : null, webview, message.requestId, () =>
+					answerGuestRequest(doc, snapshotRef.current, message)
+				);
+				return;
+			}
+			if (message.type === 'index.ready') {
+				if (!run || run.settled || run.indexed || run.guest !== webview) return;
+				if (message.runId !== run.runId) return;
+				run.indexed = true;
+				onIndexReady(run);
+				return;
+			}
+			onMessage(webview, message, run);
+		},
+		{ target: webview }
+	);
 }

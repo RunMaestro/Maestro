@@ -3,10 +3,6 @@ import os from 'os';
 import path from 'path';
 import { promises as fs } from 'fs';
 
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 import { OmpSessionStorage } from '../../../main/storage/omp-session-storage';
 import type { SshRemoteConfig } from '../../../shared/types';
 import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';
