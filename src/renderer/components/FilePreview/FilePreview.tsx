@@ -78,6 +78,7 @@ import { isSqlitePreviewMarker } from '../../../shared/sqlite/preview';
 import { ParquetViewer, type ParquetViewerHandle } from '../ParquetViewer';
 import { SqliteViewer, type SqliteViewerHandle } from '../SqliteViewer';
 import { getOpenedMediaKind } from '../../utils/mediaItems';
+import type { Theme } from '../../types';
 import type { FilePreviewProps, FilePreviewHandle, FileStats, TocEntry } from './types';
 import {
 	getLanguageFromFilename,
@@ -152,6 +153,7 @@ import { logger } from '../../utils/logger';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { HEADING_PALETTE_EVENT } from '../../services/headingPalette';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { ContextMenu, ContextMenuItem } from '../ui/ContextMenu';
 
 /**
  * How long to keep re-applying a restored scroll offset while the document
@@ -183,6 +185,58 @@ const FONT_SCALE_STORAGE_KEY = 'filePreview.fontScale';
 
 // Unzoomed font size of the syntax-highlighted code view, in CSS pixels.
 const CODE_BASE_FONT_PX = 13;
+
+function FilePreviewLoaderFallback({ theme, label }: { theme: Theme; label: string }) {
+	return (
+		<div
+			style={{
+				padding: '24px',
+				color: theme.colors.textDim,
+				fontSize: '0.8125rem',
+			}}
+		>
+			{label}
+		</div>
+	);
+}
+
+function FilePreviewTruncationBanner({
+	theme,
+	totalLength,
+	onLoadFull,
+}: {
+	theme: Theme;
+	totalLength: number;
+	onLoadFull: () => void;
+}) {
+	return (
+		<div
+			className="px-4 py-2 flex items-center gap-2 text-sm"
+			style={{
+				backgroundColor: theme.colors.warning + '20',
+				borderBottom: `1px solid ${theme.colors.warning}40`,
+				color: theme.colors.warning,
+			}}
+		>
+			<AlertTriangle className="w-4 h-4 flex-shrink-0" />
+			<span>
+				Large file preview truncated. Showing first {formatSize(LARGE_FILE_PREVIEW_LIMIT)} of{' '}
+				{formatSize(totalLength)}.
+			</span>
+			<button
+				className="px-2 py-0.5 rounded text-xs font-medium hover:brightness-125 transition-all"
+				style={{
+					backgroundColor: theme.colors.warning + '30',
+					border: `1px solid ${theme.colors.warning}60`,
+					color: theme.colors.warning,
+				}}
+				onClick={onLoadFull}
+			>
+				Load full file
+			</button>
+		</div>
+	);
+}
 
 export const FilePreview = React.memo(
 	forwardRef<FilePreviewHandle, FilePreviewProps>(function FilePreview(
@@ -2928,17 +2982,7 @@ export const FilePreview = React.memo(
 						/>
 					) : previewTier === 'giant' && !markdownEditMode && !isImage && !isBinary ? (
 						<Suspense
-							fallback={
-								<div
-									style={{
-										padding: '24px',
-										color: theme.colors.textDim,
-										fontSize: '0.8125rem',
-									}}
-								>
-									Loading giant preview…
-								</div>
-							}
+							fallback={<FilePreviewLoaderFallback theme={theme} label="Loading giant preview…" />}
 						>
 							<GiantPreview
 								ref={giantRef}
@@ -2954,17 +2998,7 @@ export const FilePreview = React.memo(
 						</Suspense>
 					) : isMarkdown && previewTier === 'fast' && !markdownEditMode ? (
 						<Suspense
-							fallback={
-								<div
-									style={{
-										padding: '24px',
-										color: theme.colors.textDim,
-										fontSize: '0.8125rem',
-									}}
-								>
-									Loading fast preview…
-								</div>
-							}
+							fallback={<FilePreviewLoaderFallback theme={theme} label="Loading fast preview…" />}
 						>
 							<DataviewDocumentProvider value={dataviewScope}>
 								<MarkdownPreviewFast
@@ -3032,17 +3066,7 @@ export const FilePreview = React.memo(
 						</div>
 					) : isReadableText && previewTier === 'fast' && !markdownEditMode ? (
 						<Suspense
-							fallback={
-								<div
-									style={{
-										padding: '24px',
-										color: theme.colors.textDim,
-										fontSize: '0.8125rem',
-									}}
-								>
-									Loading fast preview…
-								</div>
-							}
+							fallback={<FilePreviewLoaderFallback theme={theme} label="Loading fast preview…" />}
 						>
 							<TextPreviewFast
 								ref={textFastRef}
@@ -3059,31 +3083,11 @@ export const FilePreview = React.memo(
 						<div>
 							{/* Large file truncation banner (readable text) */}
 							{isContentTruncated && (
-								<div
-									className="px-4 py-2 flex items-center gap-2 text-sm"
-									style={{
-										backgroundColor: theme.colors.warning + '20',
-										borderBottom: `1px solid ${theme.colors.warning}40`,
-										color: theme.colors.warning,
-									}}
-								>
-									<AlertTriangle className="w-4 h-4 flex-shrink-0" />
-									<span>
-										Large file preview truncated. Showing first{' '}
-										{formatSize(LARGE_FILE_PREVIEW_LIMIT)} of {formatSize(file.content.length)}.
-									</span>
-									<button
-										className="px-2 py-0.5 rounded text-xs font-medium hover:brightness-125 transition-all"
-										style={{
-											backgroundColor: theme.colors.warning + '30',
-											border: `1px solid ${theme.colors.warning}60`,
-											color: theme.colors.warning,
-										}}
-										onClick={() => setShowFullContent(true)}
-									>
-										Load full file
-									</button>
-								</div>
+								<FilePreviewTruncationBanner
+									theme={theme}
+									totalLength={file.content.length}
+									onLoadFull={() => setShowFullContent(true)}
+								/>
 							)}
 							<BionifyTextBlock
 								ref={markdownContainerRef}
@@ -3105,17 +3109,7 @@ export const FilePreview = React.memo(
 						</div>
 					) : previewTier === 'fast' && !markdownEditMode && !isImage && !isBinary ? (
 						<Suspense
-							fallback={
-								<div
-									style={{
-										padding: '24px',
-										color: theme.colors.textDim,
-										fontSize: '0.8125rem',
-									}}
-								>
-									Loading fast preview…
-								</div>
-							}
+							fallback={<FilePreviewLoaderFallback theme={theme} label="Loading fast preview…" />}
 						>
 							<TextPreviewFast
 								ref={textFastRef}
@@ -3132,31 +3126,11 @@ export const FilePreview = React.memo(
 						<div ref={codeContainerRef}>
 							{/* Large file truncation banner */}
 							{isContentTruncated && (
-								<div
-									className="px-4 py-2 flex items-center gap-2 text-sm"
-									style={{
-										backgroundColor: theme.colors.warning + '20',
-										borderBottom: `1px solid ${theme.colors.warning}40`,
-										color: theme.colors.warning,
-									}}
-								>
-									<AlertTriangle className="w-4 h-4 flex-shrink-0" />
-									<span>
-										Large file preview truncated. Showing first{' '}
-										{formatSize(LARGE_FILE_PREVIEW_LIMIT)} of {formatSize(file.content.length)}.
-									</span>
-									<button
-										className="px-2 py-0.5 rounded text-xs font-medium hover:brightness-125 transition-all"
-										style={{
-											backgroundColor: theme.colors.warning + '30',
-											border: `1px solid ${theme.colors.warning}60`,
-											color: theme.colors.warning,
-										}}
-										onClick={() => setShowFullContent(true)}
-									>
-										Load full file
-									</button>
-								</div>
+								<FilePreviewTruncationBanner
+									theme={theme}
+									totalLength={file.content.length}
+									onLoadFull={() => setShowFullContent(true)}
+								/>
 							)}
 							<SyntaxHighlighter
 								language={language}
@@ -3298,52 +3272,36 @@ export const FilePreview = React.memo(
 					/>
 				)}
 				{lineCtxMenu && (
-					<>
-						<div
-							className="fixed inset-0 z-40"
-							onClick={() => setLineCtxMenu(null)}
-							onContextMenu={(e) => {
-								e.preventDefault();
+					<ContextMenu
+						x={lineCtxMenu.x}
+						y={lineCtxMenu.y}
+						theme={theme}
+						onDismiss={() => setLineCtxMenu(null)}
+						backdrop
+						zIndex={50}
+						minWidth="14rem"
+					>
+						{review.enabled && (
+							<ContextMenuItem
+								theme={theme}
+								icon={<MessageSquarePlus className="w-3.5 h-3.5" />}
+								label={formatCommentOnLinesLabel(lineCtxMenu.lineNumber, lineCtxMenu.endLine)}
+								onClick={() => {
+									review.commentOnLines(lineCtxMenu.lineNumber, lineCtxMenu.endLine);
+									setLineCtxMenu(null);
+								}}
+								testId="file-preview-comment-on-line"
+							/>
+						)}
+						<ContextMenuItem
+							theme={theme}
+							label={`Copy deep link to line ${lineCtxMenu.lineNumber}`}
+							onClick={() => {
+								copyDeepLinkToLine(lineCtxMenu.lineNumber);
 								setLineCtxMenu(null);
 							}}
 						/>
-						<div
-							className="fixed z-50 py-1 rounded-md whitespace-nowrap"
-							style={{
-								left: lineCtxMenu.x,
-								top: lineCtxMenu.y,
-								...elevatedSurfaceStyle(theme),
-								minWidth: '14rem',
-							}}
-						>
-							{review.enabled && (
-								<button
-									type="button"
-									onClick={() => {
-										review.commentOnLines(lineCtxMenu.lineNumber, lineCtxMenu.endLine);
-										setLineCtxMenu(null);
-									}}
-									className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
-									style={{ color: theme.colors.textMain }}
-									data-testid="file-preview-comment-on-line"
-								>
-									<MessageSquarePlus className="w-3.5 h-3.5" />
-									{formatCommentOnLinesLabel(lineCtxMenu.lineNumber, lineCtxMenu.endLine)}
-								</button>
-							)}
-							<button
-								type="button"
-								onClick={() => {
-									copyDeepLinkToLine(lineCtxMenu.lineNumber);
-									setLineCtxMenu(null);
-								}}
-								className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors"
-								style={{ color: theme.colors.textMain }}
-							>
-								Copy deep link to line {lineCtxMenu.lineNumber}
-							</button>
-						</div>
-					</>
+					</ContextMenu>
 				)}
 			</div>
 		);

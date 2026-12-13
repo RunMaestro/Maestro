@@ -20,7 +20,7 @@
 
 import { useEffect } from 'react';
 import { registerCommand, runCommandById } from '../stores/pluginCommandRegistry';
-import { getModalActions } from '../stores/modalStore';
+import { useModalStore } from '../stores/modalStore';
 import { useSettingsStore } from '../stores/settingsStore';
 
 /**
@@ -28,17 +28,17 @@ import { useSettingsStore } from '../stores/settingsStore';
  * (plugins invoke them by id via `ui.runCommand`) - keep them stable.
  */
 function registerGlobalCommands(): () => void {
-	const actions = getModalActions();
+	const openModal = useModalStore.getState().openModal;
 	const unregisters = [
 		registerCommand({
 			id: 'maestro.commandPalette.open',
 			title: 'Open Command Palette',
-			run: () => actions.setQuickActionOpen(true),
+			run: () => openModal('quickAction', { initialMode: 'main' }),
 		}),
 		registerCommand({
 			id: 'maestro.settings.open',
 			title: 'Open Settings',
-			run: () => actions.openSettings(),
+			run: () => openModal('settings', { tab: undefined, settingId: undefined }),
 		}),
 		registerCommand({
 			id: 'maestro.usageDashboard.open',
@@ -47,19 +47,19 @@ function registerGlobalCommands(): () => void {
 			// user has switched off.
 			run: () => {
 				if (useSettingsStore.getState().encoreFeatures.usageStats) {
-					actions.setUsageDashboardOpen(true);
+					openModal('usageDashboard');
 				}
 			},
 		}),
 		registerCommand({
 			id: 'maestro.shortcutsHelp.open',
 			title: 'Open Keyboard Shortcuts',
-			run: () => actions.setShortcutsHelpOpen(true),
+			run: () => openModal('shortcutsHelp'),
 		}),
 		registerCommand({
 			id: 'maestro.about.open',
 			title: 'About Maestro',
-			run: () => actions.setAboutModalOpen(true),
+			run: () => openModal('about'),
 		}),
 	];
 	return () => {

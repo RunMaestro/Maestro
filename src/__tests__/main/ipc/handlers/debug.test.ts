@@ -63,16 +63,6 @@ vi.mock('fs', () => {
 	return { default: { promises: { unlink } }, promises: { unlink } };
 });
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 describe('debug IPC handlers', () => {
 	const ipc = createIpcMainHarness(ipcMain);
 	const handlers = ipc.handlers;

@@ -51,9 +51,8 @@ beforeEach(() => {
 		removedWorktreePaths: new Set(),
 	});
 	(window as any).maestro = {
-		...((window as any).maestro || {}),
+		...window.maestro,
 		process: mockProcess,
-		agentError: { clearError: vi.fn().mockResolvedValue(undefined) },
 	};
 });
 

@@ -18,8 +18,9 @@ import { renderHook, act, waitFor, cleanup } from '@testing-library/react';
 import { captureException } from '@sentry/electron/renderer';
 import { BridgeTransportError } from '../../../shared/bridgeError';
 import type { Session } from '../../../renderer/types';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { createMockSessionWithTab } from '../../helpers/mockSession';
 
+vi.unmock('../../../renderer/utils/sentry');
 vi.mock('@sentry/electron/renderer', () => ({ captureException: vi.fn() }));
 
 // ============================================================================
@@ -37,21 +38,10 @@ import { useBatchStore } from '../../../renderer/stores/batchStore';
 // Thin wrapper: pre-populates an AI tab so the auto run doc loader has a
 // tab to hydrate.
 function createMockSession(overrides: Partial<Session> = {}): Session {
-	return baseCreateMockSession({
-		name: 'Test Agent',
-		aiTabs: [
-			{
-				id: 'tab-1',
-				label: 'AI',
-				type: 'ai',
-				logs: [],
-				state: 'idle',
-			},
-		] as any,
-		activeTabId: 'tab-1',
-		createdAt: Date.now(),
-		...overrides,
-	});
+	return createMockSessionWithTab({ name: 'Test Agent', createdAt: Date.now(), ...overrides }, {
+		label: 'AI',
+		type: 'ai',
+	} as any);
 }
 
 // ============================================================================

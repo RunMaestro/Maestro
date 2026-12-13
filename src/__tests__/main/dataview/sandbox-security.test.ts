@@ -53,14 +53,11 @@ const { fromPartition, guestSessions } = vi.hoisted(() => {
 	return { fromPartition, guestSessions };
 });
 
-vi.mock('electron', () => ({
-	app: { getPath: () => os.tmpdir() },
-	session: { fromPartition },
-	Menu: { buildFromTemplate: vi.fn() },
-	shell: { openExternal: vi.fn() },
-	clipboard: { writeText: vi.fn() },
-}));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
+vi.mock('electron', async () =>
+	(await import('../../helpers/mockElectron')).createMockElectron({
+		session: { fromPartition },
+	})
+);
 vi.mock('../../../main/stores/getters', () => ({
 	getSshRemoteById: vi.fn(() => undefined),
 	getSettingsStore: () => ({ get: () => undefined, set: vi.fn() }),

@@ -35,8 +35,6 @@ vi.mock('../../../shared/maestro-lib/launch/path-prober', async (original) => ({
 	checkBinaryExists: async () => ({ exists: true, path: '/fixture/provider' }),
 }));
 
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
-
 describe('original audio through the production spawner and supervisor', () => {
 	let root: string;
 	let child: ChildProcess;

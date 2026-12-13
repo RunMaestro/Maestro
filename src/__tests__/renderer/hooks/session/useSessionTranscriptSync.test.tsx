@@ -21,8 +21,6 @@ import { BridgeTransportError } from '../../../../shared/bridgeError';
 import { captureException } from '../../../../renderer/utils/sentry';
 import { registerBatchedOutputFlush } from '../../../../renderer/services/sessionPersistenceFlush';
 
-vi.mock('../../../../renderer/utils/sentry', () => ({ captureException: vi.fn() }));
-
 let web = false;
 vi.mock('../../../../renderer/utils/runtimeContext', () => ({ isWebDesktop: () => web }));
 const ready = async () => {};

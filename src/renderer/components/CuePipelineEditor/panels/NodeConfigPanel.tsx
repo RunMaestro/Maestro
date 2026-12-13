@@ -24,6 +24,7 @@ import { EVENT_ICONS, EVENT_LABELS } from '../cueEventConstants';
 import { TriggerConfig } from './triggers';
 import { AgentConfigPanel } from './AgentConfigPanel';
 import { CommandConfigPanel } from './CommandConfigPanel';
+import { BottomConfigPanel } from './BottomConfigPanel';
 
 export type { IncomingTriggerEdgeInfo } from '../../../../shared/cue-pipeline-types';
 
@@ -133,45 +134,14 @@ function NodeConfigPanelInner({
 	})();
 
 	return (
-		<div
-			style={{
-				position: 'absolute',
-				bottom: 0,
-				left: triggerDrawerOpen ? 220 : 0,
-				right: agentDrawerOpen ? 240 : 0,
-				height: expanded ? '80%' : collapsedHeight,
-				backgroundColor: theme.colors.bgMain,
-				borderTop: `1px solid ${theme.colors.border}`,
-				borderLeft: `1px solid ${theme.colors.border}`,
-				borderRight: `1px solid ${theme.colors.border}`,
-				borderRadius: '8px 8px 0 0',
-				boxShadow: '0 -4px 16px rgba(0,0,0,0.3)',
-				display: 'flex',
-				flexDirection: 'column',
-				zIndex: 10,
-				animation: 'slideUp 0.15s ease-out',
-				transition: isTrigger ? undefined : 'height 0.2s ease-out',
-			}}
-		>
-			<style>{`
-				@keyframes slideUp {
-					from { transform: translateY(100%); }
-					to { transform: translateY(0); }
-				}
-			`}</style>
-
-			{/* Header */}
-			<div
-				style={{
-					display: 'flex',
-					alignItems: 'center',
-					justifyContent: 'space-between',
-					padding: '8px 16px',
-					borderBottom: `1px solid ${theme.colors.bgActivity}`,
-					flexShrink: 0,
-				}}
-			>
-				<div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+		<BottomConfigPanel
+			theme={theme}
+			left={triggerDrawerOpen ? 220 : 0}
+			right={agentDrawerOpen ? 240 : 0}
+			height={expanded ? '80%' : collapsedHeight}
+			transition={isTrigger ? undefined : 'height 0.2s ease-out'}
+			headerLeft={
+				<>
 					{isTrigger && Icon && (
 						<>
 							<Icon size={14} style={{ color: theme.colors.warning }} />
@@ -214,12 +184,6 @@ function NodeConfigPanelInner({
 							<span style={{ color: theme.colors.textMain, fontSize: 13, fontWeight: 600 }}>
 								{agentData.sessionName}
 								{(() => {
-									// Mirror the canvas's "(N)" suffix that AgentNode shows
-									// when multiple visual instances share a sessionId
-									// within the owning pipeline (see pipelineGraph.ts:254-257).
-									// Without this, the panel header shows just "Pedsidian"
-									// while the canvas node shows "Pedsidian (5)" - making
-									// it ambiguous which instance the user is editing.
 									const owningPipeline = pipelines.find((p) =>
 										p.nodes.some((n) => n.id === selectedNode.id)
 									);
@@ -247,8 +211,10 @@ function NodeConfigPanelInner({
 							</span>
 						</>
 					)}
-				</div>
-				<div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+				</>
+			}
+			headerActions={
+				<>
 					{isTrigger && isSaved && onTriggerPipeline && pipelineName && (
 						<button
 							onClick={() => !isRunning && onTriggerPipeline(pipelineName)}
@@ -332,55 +298,45 @@ function NodeConfigPanelInner({
 					>
 						<Trash2 size={14} />
 					</button>
-				</div>
-			</div>
-
-			{/* Content - scrollable for both triggers and agents. Agents need
-			 *  `overflow: auto` so upstream-sources and fan-in cards below the
-			 *  prompts row are reachable even when the panel is collapsed. */}
-			<div
-				style={{
-					flex: isTrigger ? undefined : 1,
-					overflow: 'auto',
-					padding: '12px 16px',
-					display: 'flex',
-					flexDirection: 'column',
-					minHeight: 0,
-				}}
-			>
-				{isTrigger && (
-					<TriggerConfig node={selectedNode} theme={theme} onUpdateNode={onUpdateNode} />
-				)}
-				{isCommand && (
-					<CommandConfigPanel
-						key={selectedNode.id}
-						node={selectedNode}
-						theme={theme}
-						sessions={sessions}
-						onUpdateNode={onUpdateNode}
-						onSwitchToAgent={onSwitchToAgent}
-					/>
-				)}
-				{isAgent && (
-					<AgentConfigPanel
-						key={selectedNode.id}
-						node={selectedNode}
-						theme={theme}
-						pipelines={pipelines}
-						hasOutgoingEdge={hasOutgoingEdge}
-						hasIncomingAgentEdges={hasIncomingAgentEdges}
-						incomingAgentEdgeCount={incomingAgentEdgeCount}
-						incomingAgentEdges={incomingAgentEdges}
-						incomingTriggerEdges={incomingTriggerEdges}
-						onUpdateNode={onUpdateNode}
-						onUpdateEdge={onUpdateEdge}
-						onUpdateEdgePrompt={onUpdateEdgePrompt}
-						onSwitchToAgent={onSwitchToAgent}
-						expanded={expanded}
-					/>
-				)}
-			</div>
-		</div>
+				</>
+			}
+			contentStyle={{
+				flex: isTrigger ? undefined : 1,
+				display: 'flex',
+				flexDirection: 'column',
+				minHeight: 0,
+			}}
+		>
+			{isTrigger && <TriggerConfig node={selectedNode} theme={theme} onUpdateNode={onUpdateNode} />}
+			{isCommand && (
+				<CommandConfigPanel
+					key={selectedNode.id}
+					node={selectedNode}
+					theme={theme}
+					sessions={sessions}
+					onUpdateNode={onUpdateNode}
+					onSwitchToAgent={onSwitchToAgent}
+				/>
+			)}
+			{isAgent && (
+				<AgentConfigPanel
+					key={selectedNode.id}
+					node={selectedNode}
+					theme={theme}
+					pipelines={pipelines}
+					hasOutgoingEdge={hasOutgoingEdge}
+					hasIncomingAgentEdges={hasIncomingAgentEdges}
+					incomingAgentEdgeCount={incomingAgentEdgeCount}
+					incomingAgentEdges={incomingAgentEdges}
+					incomingTriggerEdges={incomingTriggerEdges}
+					onUpdateNode={onUpdateNode}
+					onUpdateEdge={onUpdateEdge}
+					onUpdateEdgePrompt={onUpdateEdgePrompt}
+					onSwitchToAgent={onSwitchToAgent}
+					expanded={expanded}
+				/>
+			)}
+		</BottomConfigPanel>
 	);
 }
 

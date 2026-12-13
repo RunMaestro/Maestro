@@ -915,228 +915,257 @@ export const selectModalData =
 		state.modals.get(id)?.data as ModalDataFor<T> | undefined;
 
 // ============================================================================
-// ModalContext Compatibility Layer
+// Stable Action Helpers
 // ============================================================================
-// These exports mirror the ModalContext API exactly, making migration seamless.
-// App.tsx can change `useModalContext()` to `useModalActions()` with minimal changes.
+
+const stableOpeners = new Map<ModalId, () => void>();
+const stableClosers = new Map<ModalId, () => void>();
 
 /**
- * Get all modal actions (stable references, no re-renders).
- * Use this for event handlers and callbacks.
+ * Return a referentially stable callback that opens the given modal.
+ * Preferred over inline `useCallback(() => useModalStore.getState().openModal(id), [])`.
+ */
+export function modalOpener(id: ModalId): () => void {
+	let fn = stableOpeners.get(id);
+	if (!fn) {
+		fn = () => useModalStore.getState().openModal(id);
+		stableOpeners.set(id, fn);
+	}
+	return fn;
+}
+
+/**
+ * Return a referentially stable callback that closes the given modal.
+ * Preferred over inline `useCallback(() => useModalStore.getState().closeModal(id), [])`.
+ */
+export function modalCloser(id: ModalId): () => void {
+	let fn = stableClosers.get(id);
+	if (!fn) {
+		fn = () => useModalStore.getState().closeModal(id);
+		stableClosers.set(id, fn);
+	}
+	return fn;
+}
+
+/** Open the standard confirmation dialog with a message and confirm callback. */
+export function openConfirmModal(message: string, onConfirm: () => void): void {
+	useModalStore.getState().openModal('confirm', { message, onConfirm });
+}
+
+// ============================================================================
+// ModalContext Compatibility Layer (shrunk factory over modalStore primitives)
+// ============================================================================
+
+const OPEN_STATE_FIELDS = {
+	settingsModalOpen: 'settings',
+	newInstanceModalOpen: 'newInstance',
+	editAgentModalOpen: 'editAgent',
+	deleteAgentModalOpen: 'deleteAgent',
+	shortcutsHelpOpen: 'shortcutsHelp',
+	quickActionOpen: 'quickAction',
+	aboutModalOpen: 'about',
+	feedbackModalOpen: 'feedback',
+	updateCheckModalOpen: 'updateCheck',
+	leaderboardRegistrationOpen: 'leaderboard',
+	logViewerOpen: 'logViewer',
+	processMonitorOpen: 'processMonitor',
+	usageDashboardOpen: 'usageDashboard',
+	agentRunDashboardOpen: 'agentRunDashboard',
+	playgroundOpen: 'playground',
+	debugPackageModalOpen: 'debugPackage',
+	debugApplicationStatsOpen: 'debugApplicationStats',
+	debugAgentProbeOpen: 'debugAgentProbe',
+	profilingCaptureOpen: 'profilingCapture',
+	confirmModalOpen: 'confirm',
+	quitConfirmModalOpen: 'quitConfirm',
+	renameInstanceModalOpen: 'renameInstance',
+	renameTabModalOpen: 'renameTab',
+	renameGroupModalOpen: 'renameGroup',
+	agentSessionsOpen: 'agentSessions',
+	memoryViewerOpen: 'memoryViewer',
+	queueBrowserOpen: 'queueBrowser',
+	batchRunnerModalOpen: 'batchRunner',
+	autoRunSetupModalOpen: 'autoRunSetup',
+	marketplaceModalOpen: 'marketplace',
+	wizardResumeModalOpen: 'wizardResume',
+	worktreeConfigModalOpen: 'worktreeConfig',
+	createWorktreeModalOpen: 'createWorktree',
+	createPRModalOpen: 'createPR',
+	deleteWorktreeModalOpen: 'deleteWorktree',
+	tabSwitcherOpen: 'tabSwitcher',
+	crossTabSearchOpen: 'crossTabSearch',
+	fuzzyFileSearchOpen: 'fuzzyFileSearch',
+	promptComposerOpen: 'promptComposer',
+	mergeSessionModalOpen: 'mergeSession',
+	sendToAgentModalOpen: 'sendToAgent',
+	showNewGroupChatModal: 'newGroupChat',
+	showGroupChatInfo: 'groupChatInfo',
+	gitLogOpen: 'gitLog',
+	tourOpen: 'tour',
+	symphonyModalOpen: 'symphony',
+	windowsWarningModalOpen: 'windowsWarning',
+	typographyChoiceModalOpen: 'typographyChoice',
+	directorNotesOpen: 'directorNotes',
+	cueModalOpen: 'cueModal',
+	cueYamlEditorOpen: 'cueYamlEditor',
+	pianolaModalOpen: 'pianolaModal',
+	computerHistoryOpen: 'computerHistory',
+	concertoStageOpen: 'concertoStage',
+} as const satisfies Record<string, ModalId>;
+
+type OpenStateFields = Record<keyof typeof OPEN_STATE_FIELDS, boolean>;
+type GeneratedBoolSetters = {
+	[K in keyof typeof OPEN_STATE_FIELDS as `set${Capitalize<K>}`]: (open: boolean) => void;
+};
+
+function setNullableSession(
+	id:
+		| 'editAgent'
+		| 'deleteAgent'
+		| 'worktreeConfig'
+		| 'createWorktree'
+		| 'createPR'
+		| 'deleteWorktree',
+	session: Session | null
+) {
+	const store = useModalStore.getState();
+	if (session) store.openModal(id, { session });
+	else store.closeModal(id);
+}
+
+function setNullableGroupChatId(
+	id: 'deleteGroupChat' | 'renameGroupChat' | 'editGroupChat',
+	groupChatId: string | null
+) {
+	const store = useModalStore.getState();
+	if (groupChatId) store.openModal(id, { groupChatId });
+	else store.closeModal(id);
+}
+
+function patchOrOpen<T extends 'renameInstance' | 'renameTab' | 'renameGroup'>(
+	id: T,
+	patch: Partial<ModalDataFor<T>>,
+	defaults: ModalDataFor<T>
+) {
+	const store = useModalStore.getState();
+	if (store.getData(id)) store.updateModalData(id, patch);
+	else store.openModal(id, { ...defaults, ...patch });
+}
+
+function openWithFallback<T extends 'renameInstance' | 'renameTab' | 'renameGroup'>(
+	id: T,
+	open: boolean,
+	defaults: ModalDataFor<T>
+) {
+	const store = useModalStore.getState();
+	if (!open) store.closeModal(id);
+	else store.openModal(id, store.getData(id) ?? defaults);
+}
+
+const RENAME_INSTANCE_DEFAULT: RenameInstanceModalData = { sessionId: '', value: '' };
+const RENAME_TAB_DEFAULT: RenameTabModalData = { tabId: '', initialName: '' };
+const RENAME_GROUP_DEFAULT: RenameGroupModalData = { groupId: '', value: '', emoji: '📂' };
+
+const simpleBoolActions = Object.fromEntries(
+	Object.entries(OPEN_STATE_FIELDS).map(([field, id]) => [
+		`set${field[0].toUpperCase()}${field.slice(1)}`,
+		(open: boolean) => {
+			const store = useModalStore.getState();
+			if (open) store.openModal(id);
+			else store.closeModal(id);
+		},
+	])
+) as GeneratedBoolSetters;
+
+/**
+ * Legacy compatibility shim over `useModalStore.getState()`.
+ * Prefer calling `useModalStore.getState().openModal(...)` / `closeModal(...)` directly in new code.
  */
 export function getModalActions() {
-	const { openModal, closeModal, toggleModal, updateModalData } = useModalStore.getState();
+	const open = <T extends ModalId>(id: T, data?: ModalDataFor<T>) =>
+		useModalStore.getState().openModal(id, data);
+	const close = (id: ModalId) => useModalStore.getState().closeModal(id);
+	const update = <T extends ModalId>(id: T, data: Partial<ModalDataFor<T>>) =>
+		useModalStore.getState().updateModalData(id, data);
 
 	return {
-		// Settings Modal
-		// Pass `tab: undefined` (not a default of 'general') when no tab is
-		// requested - the modal restores the last tab the user viewed in this
-		// session and falls back to General internally.
-		setSettingsModalOpen: (open: boolean) =>
-			open ? openModal('settings', { tab: undefined }) : closeModal('settings'),
-		setSettingsTab: (tab: SettingsTab) => updateModalData('settings', { tab }),
-		openSettings: (tab?: SettingsTab, settingId?: string) =>
-			openModal('settings', { tab, settingId }),
-		closeSettings: () => closeModal('settings'),
-
-		// New Instance Modal
-		setNewInstanceModalOpen: (open: boolean) =>
-			open ? openModal('newInstance', { duplicatingSessionId: null }) : closeModal('newInstance'),
-		setDuplicatingSessionId: (id: string | null) =>
-			updateModalData('newInstance', { duplicatingSessionId: id }),
-
-		// Edit Agent Modal
-		setEditAgentModalOpen: (open: boolean) =>
-			open ? openModal('editAgent') : closeModal('editAgent'),
-		setEditAgentSession: (session: Session | null) =>
-			session ? openModal('editAgent', { session }) : closeModal('editAgent'),
-
-		// Delete Agent Modal
-		setDeleteAgentModalOpen: (open: boolean) =>
-			open ? openModal('deleteAgent') : closeModal('deleteAgent'),
-		setDeleteAgentSession: (session: Session | null) =>
-			session ? openModal('deleteAgent', { session }) : closeModal('deleteAgent'),
-
-		// Shortcuts Help Modal
-		setShortcutsHelpOpen: (open: boolean) =>
-			open ? openModal('shortcutsHelp') : closeModal('shortcutsHelp'),
+		...simpleBoolActions,
+		setSettingsModalOpen: (isOpen: boolean) =>
+			isOpen ? open('settings', { tab: undefined }) : close('settings'),
+		setSettingsTab: (tab: SettingsTab) => update('settings', { tab }),
+		openSettings: (tab?: SettingsTab, settingId?: string) => open('settings', { tab, settingId }),
+		closeSettings: () => close('settings'),
+		setNewInstanceModalOpen: (isOpen: boolean) =>
+			isOpen ? open('newInstance', { duplicatingSessionId: null }) : close('newInstance'),
+		setDuplicatingSessionId: (duplicatingSessionId: string | null) =>
+			update('newInstance', { duplicatingSessionId }),
+		setEditAgentSession: (session: Session | null) => setNullableSession('editAgent', session),
+		setDeleteAgentSession: (session: Session | null) => setNullableSession('deleteAgent', session),
 		setShortcutsSearchQuery: (_query: string) => {
 			/* no-op, query is local state */
 		},
-
-		// Quick Actions Modal
-		setQuickActionOpen: (open: boolean, mode?: 'main' | 'move-to-group' | 'agents') =>
-			open ? openModal('quickAction', { initialMode: mode ?? 'main' }) : closeModal('quickAction'),
-		setQuickActionInitialMode: (mode: 'main' | 'move-to-group' | 'agents') =>
-			updateModalData('quickAction', { initialMode: mode }),
-
-		// Lightbox Modal
+		setQuickActionOpen: (isOpen: boolean, mode?: 'main' | 'move-to-group' | 'agents') =>
+			isOpen ? open('quickAction', { initialMode: mode ?? 'main' }) : close('quickAction'),
+		setQuickActionInitialMode: (initialMode: 'main' | 'move-to-group' | 'agents') =>
+			update('quickAction', { initialMode }),
 		setLightboxImage: (image: string | null) => {
-			if (image) {
-				const current = useModalStore.getState().getData('lightbox');
-				openModal('lightbox', {
-					image,
-					images: current?.images ?? [],
-					source: current?.source ?? 'history',
-					isGroupChat: current?.isGroupChat ?? false,
-					allowDelete: current?.allowDelete ?? false,
-				});
-			} else {
-				closeModal('lightbox');
-			}
-		},
-		setLightboxImages: (images: string[]) => {
-			const current = useModalStore.getState().getData('lightbox');
-			if (current) {
-				updateModalData('lightbox', { images });
-			}
-		},
-		setLightboxSource: (source: 'staged' | 'history') => {
-			const current = useModalStore.getState().getData('lightbox');
-			if (current) {
-				updateModalData('lightbox', { source });
-			}
-		},
-
-		// About Modal
-		setAboutModalOpen: (open: boolean) => (open ? openModal('about') : closeModal('about')),
-
-		// Feedback Modal
-		setFeedbackModalOpen: (open: boolean) =>
-			open ? openModal('feedback') : closeModal('feedback'),
-
-		// Update Check Modal
-		setUpdateCheckModalOpen: (open: boolean) =>
-			open ? openModal('updateCheck') : closeModal('updateCheck'),
-
-		// Leaderboard Registration Modal
-		setLeaderboardRegistrationOpen: (open: boolean) =>
-			open ? openModal('leaderboard') : closeModal('leaderboard'),
-
-		// Standing Ovation Overlay
-		setStandingOvationData: (data: StandingOvationData | null) =>
-			data ? openModal('standingOvation', data) : closeModal('standingOvation'),
-
-		// First Run Celebration
-		setFirstRunCelebrationData: (data: FirstRunCelebrationData | null) =>
-			data ? openModal('firstRunCelebration', data) : closeModal('firstRunCelebration'),
-
-		// Log Viewer
-		setLogViewerOpen: (open: boolean) => (open ? openModal('logViewer') : closeModal('logViewer')),
-
-		// Process Monitor
-		setProcessMonitorOpen: (open: boolean) =>
-			open ? openModal('processMonitor') : closeModal('processMonitor'),
-
-		// Usage Dashboard
-		setUsageDashboardOpen: (open: boolean) =>
-			open ? openModal('usageDashboard') : closeModal('usageDashboard'),
-
-		// AgentRun Dashboard
-		setAgentRunDashboardOpen: (open: boolean) =>
-			open ? openModal('agentRunDashboard') : closeModal('agentRunDashboard'),
-
-		// Keyboard Mastery Celebration
-		setPendingKeyboardMasteryLevel: (level: number | null) =>
-			level !== null ? openModal('keyboardMastery', { level }) : closeModal('keyboardMastery'),
-
-		// Playground Panel
-		setPlaygroundOpen: (open: boolean) =>
-			open ? openModal('playground') : closeModal('playground'),
-
-		// Debug Package Modal
-		setDebugPackageModalOpen: (open: boolean) =>
-			open ? openModal('debugPackage') : closeModal('debugPackage'),
-
-		// Debug Application Stats Modal
-		setDebugApplicationStatsOpen: (open: boolean) =>
-			open ? openModal('debugApplicationStats') : closeModal('debugApplicationStats'),
-
-		// Debug Agent Probe Modal
-		setDebugAgentProbeOpen: (open: boolean) =>
-			open ? openModal('debugAgentProbe') : closeModal('debugAgentProbe'),
-
-		// Profiling Capture (stop + bundle progress) Modal
-		setProfilingCaptureOpen: (open: boolean) =>
-			open ? openModal('profilingCapture') : closeModal('profilingCapture'),
-
-		// Confirmation Modal
-		setConfirmModalOpen: (open: boolean) => (open ? openModal('confirm') : closeModal('confirm')),
-		setConfirmModalMessage: (message: string) => updateModalData('confirm', { message }),
-		setConfirmModalOnConfirm: (fn: (() => void) | null) =>
-			fn ? updateModalData('confirm', { onConfirm: fn }) : null,
-		showConfirmation: (message: string, onConfirm: () => void) =>
-			openModal('confirm', { message, onConfirm }),
-		closeConfirmation: () => closeModal('confirm'),
-
-		// Quit Confirmation Modal
-		setQuitConfirmModalOpen: (open: boolean, data?: QuitConfirmModalData) =>
-			open ? openModal('quitConfirm', data) : closeModal('quitConfirm'),
-
-		// Rename Instance Modal
-		setRenameInstanceModalOpen: (open: boolean) => {
-			if (!open) {
-				closeModal('renameInstance');
+			if (!image) {
+				close('lightbox');
 				return;
 			}
-			const current = useModalStore.getState().getData('renameInstance');
-			openModal('renameInstance', current ?? { sessionId: '', value: '' });
+			const current = useModalStore.getState().getData('lightbox');
+			open('lightbox', {
+				image,
+				images: current?.images ?? [],
+				source: current?.source ?? 'history',
+				isGroupChat: current?.isGroupChat ?? false,
+				allowDelete: current?.allowDelete ?? false,
+			});
 		},
-		setRenameInstanceValue: (value: string) => {
-			const current = useModalStore.getState().getData('renameInstance');
-			if (current) {
-				updateModalData('renameInstance', { value });
-			} else {
-				openModal('renameInstance', { sessionId: '', value });
-			}
-		},
+		setLightboxImages: (images: string[]) => update('lightbox', { images }),
+		setLightboxSource: (source: 'staged' | 'history') => update('lightbox', { source }),
+		setLightboxIsGroupChat: (isGroupChat: boolean) => update('lightbox', { isGroupChat }),
+		setLightboxAllowDelete: (allowDelete: boolean) => update('lightbox', { allowDelete }),
+		setStandingOvationData: (data: StandingOvationData | null) =>
+			data ? open('standingOvation', data) : close('standingOvation'),
+		setFirstRunCelebrationData: (data: FirstRunCelebrationData | null) =>
+			data ? open('firstRunCelebration', data) : close('firstRunCelebration'),
+		setPendingKeyboardMasteryLevel: (level: number | null) =>
+			level !== null ? open('keyboardMastery', { level }) : close('keyboardMastery'),
+		setConfirmModalMessage: (message: string) => update('confirm', { message }),
+		setConfirmModalOnConfirm: (fn: (() => void) | null) =>
+			fn ? update('confirm', { onConfirm: fn }) : null,
+		showConfirmation: openConfirmModal,
+		closeConfirmation: () => close('confirm'),
+		setQuitConfirmModalOpen: (isOpen: boolean, data?: QuitConfirmModalData) =>
+			isOpen ? open('quitConfirm', data) : close('quitConfirm'),
+		setRenameInstanceModalOpen: (isOpen: boolean) =>
+			openWithFallback('renameInstance', isOpen, RENAME_INSTANCE_DEFAULT),
+		setRenameInstanceValue: (value: string) =>
+			patchOrOpen('renameInstance', { value }, RENAME_INSTANCE_DEFAULT),
 		setRenameInstanceSessionId: (sessionId: string | null) => {
 			if (!sessionId) return;
 			const current = useModalStore.getState().getData('renameInstance');
-			openModal('renameInstance', { sessionId, value: current?.value ?? '' });
+			open('renameInstance', { sessionId, value: current?.value ?? '' });
 		},
-
-		// Rename Tab Modal
-		setRenameTabModalOpen: (open: boolean) => {
-			if (!open) {
-				closeModal('renameTab');
-				return;
-			}
-			const current = useModalStore.getState().getData('renameTab');
-			openModal('renameTab', current ?? { tabId: '', initialName: '' });
-		},
+		setRenameTabModalOpen: (isOpen: boolean) =>
+			openWithFallback('renameTab', isOpen, RENAME_TAB_DEFAULT),
 		setRenameTabId: (tabId: string | null) => {
 			if (!tabId) return;
 			const current = useModalStore.getState().getData('renameTab');
-			openModal('renameTab', { tabId, initialName: current?.initialName ?? '' });
+			open('renameTab', { tabId, initialName: current?.initialName ?? '' });
 		},
-		setRenameTabInitialName: (initialName: string) => {
-			const current = useModalStore.getState().getData('renameTab');
-			if (current) {
-				updateModalData('renameTab', { initialName });
-			} else {
-				openModal('renameTab', { tabId: '', initialName });
-			}
-		},
-
-		// Terminal Tab Startup Command Modal
+		setRenameTabInitialName: (initialName: string) =>
+			patchOrOpen('renameTab', { initialName }, RENAME_TAB_DEFAULT),
 		openTerminalStartupCommandModal: (data: TerminalStartupCommandModalData) =>
-			openModal('terminalStartupCommand', data),
-		closeTerminalStartupCommandModal: () => closeModal('terminalStartupCommand'),
-
-		// Rename Group Modal
-		setRenameGroupModalOpen: (open: boolean) => {
-			if (!open) {
-				closeModal('renameGroup');
-				return;
-			}
-			const current = useModalStore.getState().getData('renameGroup');
-			openModal('renameGroup', current ?? { groupId: '', value: '', emoji: '📂' });
-		},
+			open('terminalStartupCommand', data),
+		closeTerminalStartupCommandModal: () => close('terminalStartupCommand'),
+		setRenameGroupModalOpen: (isOpen: boolean) =>
+			openWithFallback('renameGroup', isOpen, RENAME_GROUP_DEFAULT),
 		setRenameGroupId: (groupId: string | null) => {
 			if (!groupId) return;
 			const current = useModalStore.getState().getData('renameGroup');
-			openModal('renameGroup', {
+			open('renameGroup', {
 				groupId,
 				value: current?.value ?? '',
 				emoji: current?.emoji ?? '📂',
@@ -1144,538 +1173,139 @@ export function getModalActions() {
 				color: current?.color,
 			});
 		},
-		setRenameGroupValue: (value: string) => {
-			const current = useModalStore.getState().getData('renameGroup');
-			if (current) {
-				updateModalData('renameGroup', { value });
-			} else {
-				openModal('renameGroup', { groupId: '', value, emoji: '📂' });
-			}
-		},
-		setRenameGroupEmoji: (emoji: string) => {
-			const current = useModalStore.getState().getData('renameGroup');
-			if (current) {
-				updateModalData('renameGroup', { emoji });
-			} else {
-				openModal('renameGroup', { groupId: '', value: '', emoji });
-			}
-		},
-		setRenameGroupIcon: (icon: string | undefined) => {
-			const current = useModalStore.getState().getData('renameGroup');
-			if (current) {
-				updateModalData('renameGroup', { icon });
-			} else {
-				openModal('renameGroup', { groupId: '', value: '', emoji: '📂', icon });
-			}
-		},
-		setRenameGroupColor: (color: string | undefined) => {
-			const current = useModalStore.getState().getData('renameGroup');
-			if (current) {
-				updateModalData('renameGroup', { color });
-			} else {
-				openModal('renameGroup', { groupId: '', value: '', emoji: '📂', color });
-			}
-		},
-
-		// Agent Sessions Browser
-		setAgentSessionsOpen: (open: boolean) =>
-			open
-				? openModal('agentSessions', { activeAgentSessionId: null })
-				: closeModal('agentSessions'),
+		setRenameGroupValue: (value: string) =>
+			patchOrOpen('renameGroup', { value }, RENAME_GROUP_DEFAULT),
+		setRenameGroupEmoji: (emoji: string) =>
+			patchOrOpen('renameGroup', { emoji }, RENAME_GROUP_DEFAULT),
+		setRenameGroupIcon: (icon: string | undefined) =>
+			patchOrOpen('renameGroup', { icon }, RENAME_GROUP_DEFAULT),
+		setRenameGroupColor: (color: string | undefined) =>
+			patchOrOpen('renameGroup', { color }, RENAME_GROUP_DEFAULT),
+		setAgentSessionsOpen: (isOpen: boolean) =>
+			isOpen ? open('agentSessions', { activeAgentSessionId: null }) : close('agentSessions'),
 		setActiveAgentSessionId: (activeAgentSessionId: string | null) =>
-			updateModalData('agentSessions', { activeAgentSessionId }),
-
-		// Memory Viewer (Claude Code per-project memory)
-		setMemoryViewerOpen: (open: boolean) =>
-			open ? openModal('memoryViewer') : closeModal('memoryViewer'),
-
-		// Execution Queue Browser Modal
-		setQueueBrowserOpen: (open: boolean) =>
-			open ? openModal('queueBrowser') : closeModal('queueBrowser'),
-
-		// Batch Runner Modal
-		setBatchRunnerModalOpen: (open: boolean) =>
-			open ? openModal('batchRunner', {}) : closeModal('batchRunner'),
+			update('agentSessions', { activeAgentSessionId }),
+		setBatchRunnerModalOpen: (isOpen: boolean) =>
+			isOpen ? open('batchRunner', {}) : close('batchRunner'),
 		openBatchRunnerWithPresets: (presetDocuments: string[]) =>
-			openModal('batchRunner', { presetDocuments }),
-
-		// Auto Run Setup Modal
-		setAutoRunSetupModalOpen: (open: boolean) =>
-			open ? openModal('autoRunSetup') : closeModal('autoRunSetup'),
-
-		// Marketplace Modal
-		setMarketplaceModalOpen: (open: boolean) =>
-			open ? openModal('marketplace') : closeModal('marketplace'),
-
-		// Wizard Resume Modal
-		setWizardResumeModalOpen: (open: boolean) =>
-			open ? openModal('wizardResume') : closeModal('wizardResume'),
+			open('batchRunner', { presetDocuments }),
 		setWizardResumeState: (state: SerializableWizardState | null) =>
-			state ? openModal('wizardResume', { state }) : closeModal('wizardResume'),
-
-		// Agent Error Modal
+			state ? open('wizardResume', { state }) : close('wizardResume'),
 		setAgentErrorModalSessionId: (sessionId: string | null) =>
-			sessionId ? openModal('agentError', { sessionId }) : closeModal('agentError'),
+			sessionId ? open('agentError', { sessionId }) : close('agentError'),
 		showHistoricalAgentError: (sessionId: string, error: AgentError) =>
-			openModal('agentError', { sessionId, historicalError: error }),
-
-		// Provider Re-authentication Modal
-		openReauthModal: (data: ReauthModalData) => openModal('reauth', data),
-		closeReauthModal: () => closeModal('reauth'),
-
-		// Provider CLI Install Modal
-		openProviderInstallModal: (data: ProviderInstallModalData) =>
-			openModal('providerInstall', data),
-		closeProviderInstallModal: () => closeModal('providerInstall'),
-
-		// Worktree Modals
-		// Opened WITHOUT a target (header pill, Settings): follows the active agent.
-		setWorktreeConfigModalOpen: (open: boolean) =>
-			open ? openModal('worktreeConfig') : closeModal('worktreeConfig'),
-		// Opened WITH a target (Left Bar right-click): configures that agent
-		// wherever the selection happens to be. This used to be done by
-		// force-activating the right-clicked agent first, which silently moved
-		// the user's selection as a side effect of opening a dialog.
+			open('agentError', { sessionId, historicalError: error }),
+		openReauthModal: (data: ReauthModalData) => open('reauth', data),
+		closeReauthModal: () => close('reauth'),
+		openProviderInstallModal: (data: ProviderInstallModalData) => open('providerInstall', data),
+		closeProviderInstallModal: () => close('providerInstall'),
 		setWorktreeConfigSession: (session: Session | null) =>
-			session ? openModal('worktreeConfig', { session }) : closeModal('worktreeConfig'),
-		setCreateWorktreeModalOpen: (open: boolean) =>
-			open ? openModal('createWorktree') : closeModal('createWorktree'),
+			setNullableSession('worktreeConfig', session),
 		setCreateWorktreeSession: (session: Session | null) =>
-			session ? openModal('createWorktree', { session }) : closeModal('createWorktree'),
-		setCreatePRModalOpen: (open: boolean) =>
-			open ? openModal('createPR') : closeModal('createPR'),
-		setCreatePRSession: (session: Session | null) =>
-			session ? openModal('createPR', { session }) : closeModal('createPR'),
-		setDeleteWorktreeModalOpen: (open: boolean) =>
-			open ? openModal('deleteWorktree') : closeModal('deleteWorktree'),
+			setNullableSession('createWorktree', session),
+		setCreatePRSession: (session: Session | null) => setNullableSession('createPR', session),
 		setDeleteWorktreeSession: (session: Session | null) =>
-			session ? openModal('deleteWorktree', { session }) : closeModal('deleteWorktree'),
-
-		// Tab Switcher Modal
-		setTabSwitcherOpen: (open: boolean) =>
-			open ? openModal('tabSwitcher') : closeModal('tabSwitcher'),
-
-		// Cross-Tab Message Search Modal
-		setCrossTabSearchOpen: (open: boolean) =>
-			open ? openModal('crossTabSearch') : closeModal('crossTabSearch'),
-
-		// Fuzzy File Search Modal
-		setFuzzyFileSearchOpen: (open: boolean) =>
-			open ? openModal('fuzzyFileSearch') : closeModal('fuzzyFileSearch'),
-
-		// Prompt Composer Modal
-		setPromptComposerOpen: (open: boolean) =>
-			open ? openModal('promptComposer') : closeModal('promptComposer'),
-
-		// Merge Session Modal
-		setMergeSessionModalOpen: (open: boolean) =>
-			open ? openModal('mergeSession') : closeModal('mergeSession'),
-
-		// Send to Agent Modal
-		setSendToAgentModalOpen: (open: boolean) =>
-			open ? openModal('sendToAgent') : closeModal('sendToAgent'),
-
-		// Group Chat Modals
-		setShowNewGroupChatModal: (open: boolean) =>
-			open ? openModal('newGroupChat') : closeModal('newGroupChat'),
+			setNullableSession('deleteWorktree', session),
 		setShowDeleteGroupChatModal: (id: string | null) =>
-			id ? openModal('deleteGroupChat', { groupChatId: id }) : closeModal('deleteGroupChat'),
+			setNullableGroupChatId('deleteGroupChat', id),
 		setShowRenameGroupChatModal: (id: string | null) =>
-			id ? openModal('renameGroupChat', { groupChatId: id }) : closeModal('renameGroupChat'),
-		setShowEditGroupChatModal: (id: string | null) =>
-			id ? openModal('editGroupChat', { groupChatId: id }) : closeModal('editGroupChat'),
-		setShowGroupChatInfo: (open: boolean) =>
-			open ? openModal('groupChatInfo') : closeModal('groupChatInfo'),
-
-		// Git Diff Viewer
+			setNullableGroupChatId('renameGroupChat', id),
+		setShowEditGroupChatModal: (id: string | null) => setNullableGroupChatId('editGroupChat', id),
 		setGitDiffPreview: (diff: string | null, target?: GitDiffTarget) =>
-			diff ? openModal('gitDiff', { diff, ...target }) : closeModal('gitDiff'),
-
-		// Git Log Viewer
-		setGitLogOpen: (open: boolean) => (open ? openModal('gitLog') : closeModal('gitLog')),
-
-		// Git command runner (streaming pull/push/fetch console)
-		openGitCommandRunner: (data: GitCommandRunnerData) => openModal('gitCommandRunner', data),
-		closeGitCommandRunner: () => closeModal('gitCommandRunner'),
-
-		// Branch switcher (fuzzy branch picker)
-		openBranchSwitcher: (data: BranchSwitcherModalData) => openModal('branchSwitcher', data),
-		closeBranchSwitcher: () => closeModal('branchSwitcher'),
-
-		// Tour Overlay
-		setTourOpen: (open: boolean) =>
-			open ? openModal('tour', { fromWizard: false }) : closeModal('tour'),
-		setTourFromWizard: (fromWizard: boolean) => updateModalData('tour', { fromWizard }),
-
-		// Symphony Modal
-		setSymphonyModalOpen: (open: boolean) =>
-			open ? openModal('symphony') : closeModal('symphony'),
-
-		// Windows Warning Modal
-		setWindowsWarningModalOpen: (open: boolean) =>
-			open ? openModal('windowsWarning') : closeModal('windowsWarning'),
-
-		// Typography Choice Modal (first run / first launch after the update)
-		setTypographyChoiceModalOpen: (open: boolean) =>
-			open ? openModal('typographyChoice') : closeModal('typographyChoice'),
-
-		// Director's Notes Modal
-		setDirectorNotesOpen: (open: boolean) =>
-			open ? openModal('directorNotes') : closeModal('directorNotes'),
-
-		// Maestro Cue Modal
-		setCueModalOpen: (open: boolean) => (open ? openModal('cueModal') : closeModal('cueModal')),
+			diff ? open('gitDiff', { diff, ...target }) : close('gitDiff'),
+		openGitCommandRunner: (data: GitCommandRunnerData) => open('gitCommandRunner', data),
+		closeGitCommandRunner: () => close('gitCommandRunner'),
+		openBranchSwitcher: (data: BranchSwitcherModalData) => open('branchSwitcher', data),
+		closeBranchSwitcher: () => close('branchSwitcher'),
+		setTourOpen: (isOpen: boolean) =>
+			isOpen ? open('tour', { fromWizard: false }) : close('tour'),
+		setTourFromWizard: (fromWizard: boolean) => update('tour', { fromWizard }),
 		openCueModalWithTab: (
 			tab: NonNullable<CueModalData['initialTab']>,
 			focusSessionId?: string,
 			escalationId?: string
-		) => openModal('cueModal', { initialTab: tab, focusSessionId, escalationId }),
-
-		// Maestro Cue YAML Editor (standalone, bypasses CueModal dashboard)
+		) => open('cueModal', { initialTab: tab, focusSessionId, escalationId }),
 		openCueYamlEditor: (sessionId: string, projectRoot: string) =>
-			openModal('cueYamlEditor', { sessionId, projectRoot }),
-		closeCueYamlEditor: () => closeModal('cueYamlEditor'),
-
-		// Pianola Modal (autonomous manager: rules + decision log)
-		setPianolaModalOpen: (open: boolean) =>
-			open ? openModal('pianolaModal') : closeModal('pianolaModal'),
-
-		// Computer History viewer (Encore: computerHistory, desktop only)
-		setComputerHistoryOpen: (open: boolean) =>
-			open ? openModal('computerHistory') : closeModal('computerHistory'),
-
-		// Concerto stage. This one flag is the whole truth about whether the stage
-		// is up: the movement store reads it back rather than keeping its own
-		// `hidden` copy, so the hotkey, the palette, the CLI and an agent adding a
-		// panel cannot disagree about it.
-		setConcertoStageOpen: (open: boolean) =>
-			open ? openModal('concertoStage') : closeModal('concertoStage'),
-		toggleConcertoStage: () => toggleModal('concertoStage'),
-
-		// Lightbox refs replacement - use updateModalData instead
-		setLightboxIsGroupChat: (isGroupChat: boolean) => updateModalData('lightbox', { isGroupChat }),
-		setLightboxAllowDelete: (allowDelete: boolean) => updateModalData('lightbox', { allowDelete }),
+			open('cueYamlEditor', { sessionId, projectRoot }),
+		closeCueYamlEditor: () => close('cueYamlEditor'),
+		toggleConcertoStage: () => useModalStore.getState().toggleModal('concertoStage'),
 	};
 }
 
 /**
- * Hook that provides ModalContext-compatible API.
- * This is the main migration path from useModalContext().
- *
- * DESIGN NOTE: This hook subscribes to ~40 selectors to provide the same
- * reactive API shape as the old ModalContext. Each selector returns a primitive
- * (boolean) so Zustand's Object.is equality prevents re-renders unless the
- * specific value changes. However, the component calling this hook (App.tsx)
- * will re-evaluate all selectors on any modal state change - the same behavior
- * as the old Context. This is intentionally transitional: as components migrate
- * to direct useModalStore(selectModalOpen('xyz')) calls, they decouple from
- * App.tsx's prop-drilling and get truly granular subscriptions.
- *
- * Usage: Replace `useModalContext()` with `useModalActions()` in App.tsx
+ * Legacy compatibility hook exposing modal open flags, modal data, and actions.
+ * New code should subscribe via `useModalStore(selectModalOpen('...'))` directly.
  */
 export function useModalActions() {
-	// Get reactive state via selectors
-	const settingsModalOpen = useModalStore(selectModalOpen('settings'));
-	const settingsData = useModalStore(selectModalData('settings'));
-	const newInstanceModalOpen = useModalStore(selectModalOpen('newInstance'));
-	const newInstanceData = useModalStore(selectModalData('newInstance'));
-	const editAgentModalOpen = useModalStore(selectModalOpen('editAgent'));
-	const editAgentData = useModalStore(selectModalData('editAgent'));
-	const deleteAgentModalOpen = useModalStore(selectModalOpen('deleteAgent'));
-	const deleteAgentData = useModalStore(selectModalData('deleteAgent'));
-	const shortcutsHelpOpen = useModalStore(selectModalOpen('shortcutsHelp'));
-	const quickActionOpen = useModalStore(selectModalOpen('quickAction'));
-	const quickActionData = useModalStore(selectModalData('quickAction'));
-	const lightboxData = useModalStore(selectModalData('lightbox'));
-	const aboutModalOpen = useModalStore(selectModalOpen('about'));
-	const feedbackModalOpen = useModalStore(selectModalOpen('feedback'));
-	const updateCheckModalOpen = useModalStore(selectModalOpen('updateCheck'));
-	const leaderboardRegistrationOpen = useModalStore(selectModalOpen('leaderboard'));
-	const standingOvationData = useModalStore(selectModalData('standingOvation'));
-	const firstRunCelebrationData = useModalStore(selectModalData('firstRunCelebration'));
-	const logViewerOpen = useModalStore(selectModalOpen('logViewer'));
-	const processMonitorOpen = useModalStore(selectModalOpen('processMonitor'));
-	const usageDashboardOpen = useModalStore(selectModalOpen('usageDashboard'));
-	const agentRunDashboardOpen = useModalStore(selectModalOpen('agentRunDashboard'));
-	const keyboardMasteryData = useModalStore(selectModalData('keyboardMastery'));
-	const playgroundOpen = useModalStore(selectModalOpen('playground'));
-	const debugPackageModalOpen = useModalStore(selectModalOpen('debugPackage'));
-	const debugApplicationStatsOpen = useModalStore(selectModalOpen('debugApplicationStats'));
-	const debugAgentProbeOpen = useModalStore(selectModalOpen('debugAgentProbe'));
-	const profilingCaptureOpen = useModalStore(selectModalOpen('profilingCapture'));
-	const confirmModalOpen = useModalStore(selectModalOpen('confirm'));
-	const confirmData = useModalStore(selectModalData('confirm'));
-	const quitConfirmModalOpen = useModalStore(selectModalOpen('quitConfirm'));
-	const quitConfirmData = useModalStore(selectModalData('quitConfirm'));
-	const renameInstanceModalOpen = useModalStore(selectModalOpen('renameInstance'));
-	const renameInstanceData = useModalStore(selectModalData('renameInstance'));
-	const renameTabModalOpen = useModalStore(selectModalOpen('renameTab'));
-	const renameTabData = useModalStore(selectModalData('renameTab'));
-	const renameGroupModalOpen = useModalStore(selectModalOpen('renameGroup'));
-	const renameGroupData = useModalStore(selectModalData('renameGroup'));
-	const agentSessionsOpen = useModalStore(selectModalOpen('agentSessions'));
-	const agentSessionsData = useModalStore(selectModalData('agentSessions'));
-	const memoryViewerOpen = useModalStore(selectModalOpen('memoryViewer'));
-	const queueBrowserOpen = useModalStore(selectModalOpen('queueBrowser'));
-	const batchRunnerModalOpen = useModalStore(selectModalOpen('batchRunner'));
-	const autoRunSetupModalOpen = useModalStore(selectModalOpen('autoRunSetup'));
-	const marketplaceModalOpen = useModalStore(selectModalOpen('marketplace'));
-	const wizardResumeModalOpen = useModalStore(selectModalOpen('wizardResume'));
-	const wizardResumeData = useModalStore(selectModalData('wizardResume'));
-	const agentErrorData = useModalStore(selectModalData('agentError'));
-	const reauthData = useModalStore(selectModalData('reauth'));
-	const worktreeConfigModalOpen = useModalStore(selectModalOpen('worktreeConfig'));
-	const createWorktreeModalOpen = useModalStore(selectModalOpen('createWorktree'));
-	const createWorktreeData = useModalStore(selectModalData('createWorktree'));
-	const createPRModalOpen = useModalStore(selectModalOpen('createPR'));
-	const createPRData = useModalStore(selectModalData('createPR'));
-	const deleteWorktreeModalOpen = useModalStore(selectModalOpen('deleteWorktree'));
-	const deleteWorktreeData = useModalStore(selectModalData('deleteWorktree'));
-	const tabSwitcherOpen = useModalStore(selectModalOpen('tabSwitcher'));
-	const crossTabSearchOpen = useModalStore(selectModalOpen('crossTabSearch'));
-	const fuzzyFileSearchOpen = useModalStore(selectModalOpen('fuzzyFileSearch'));
-	const promptComposerOpen = useModalStore(selectModalOpen('promptComposer'));
-	const mergeSessionModalOpen = useModalStore(selectModalOpen('mergeSession'));
-	const sendToAgentModalOpen = useModalStore(selectModalOpen('sendToAgent'));
-	const newGroupChatModalOpen = useModalStore(selectModalOpen('newGroupChat'));
-	const deleteGroupChatData = useModalStore(selectModalData('deleteGroupChat'));
-	const renameGroupChatData = useModalStore(selectModalData('renameGroupChat'));
-	const editGroupChatData = useModalStore(selectModalData('editGroupChat'));
-	const groupChatInfoOpen = useModalStore(selectModalOpen('groupChatInfo'));
-	const gitDiffData = useModalStore(selectModalData('gitDiff'));
-	const gitLogOpen = useModalStore(selectModalOpen('gitLog'));
-	const gitLogData = useModalStore(selectModalData('gitLog'));
-	const tourOpen = useModalStore(selectModalOpen('tour'));
-	const tourData = useModalStore(selectModalData('tour'));
-	const symphonyModalOpen = useModalStore(selectModalOpen('symphony'));
-	const windowsWarningModalOpen = useModalStore(selectModalOpen('windowsWarning'));
-	const typographyChoiceModalOpen = useModalStore(selectModalOpen('typographyChoice'));
-	const directorNotesOpen = useModalStore(selectModalOpen('directorNotes'));
-	const cueModalOpen = useModalStore(selectModalOpen('cueModal'));
-	const cueYamlEditorOpen = useModalStore(selectModalOpen('cueYamlEditor'));
-	const cueYamlEditorData = useModalStore(selectModalData('cueYamlEditor'));
-	const pianolaModalOpen = useModalStore(selectModalOpen('pianolaModal'));
-	const computerHistoryOpen = useModalStore(selectModalOpen('computerHistory'));
+	const modals = useModalStore((s) => s.modals);
+	const data = <T extends ModalId>(id: T) => modals.get(id)?.data as ModalDataFor<T> | undefined;
 
-	// Get stable actions
-	const actions = getModalActions();
+	const openStates = Object.fromEntries(
+		Object.entries(OPEN_STATE_FIELDS).map(([field, id]) => [field, modals.get(id)?.open ?? false])
+	) as OpenStateFields;
+
+	const settingsData = data('settings');
+	const newInstanceData = data('newInstance');
+	const lightboxData = data('lightbox');
+	const confirmData = data('confirm');
+	const renameInstanceData = data('renameInstance');
+	const renameTabData = data('renameTab');
+	const renameGroupData = data('renameGroup');
+	const createPRData = data('createPR');
+	const gitDiffData = data('gitDiff');
+	const cueYamlEditorData = data('cueYamlEditor');
 
 	return {
-		// Settings Modal
-		settingsModalOpen,
-		// `undefined` means "no explicit tab requested" - SettingsModal restores
-		// the last in-session tab, falling back to 'general' on first open.
+		...getModalActions(),
+		...openStates,
 		settingsTab: settingsData?.tab,
 		settingsPromptId: settingsData?.promptId,
 		settingsSettingId: settingsData?.settingId,
 		settingsNavigationRequest: settingsData,
-		...actions,
-
-		// New Instance Modal
-		newInstanceModalOpen,
 		duplicatingSessionId: newInstanceData?.duplicatingSessionId ?? null,
 		newInstancePresetGroupId: newInstanceData?.presetGroupId ?? null,
 		newInstancePresetWorkingDir: newInstanceData?.presetWorkingDir ?? null,
 		newInstancePresetSshRemoteId: newInstanceData?.presetSshRemoteId ?? null,
-
-		// Edit Agent Modal
-		editAgentModalOpen,
-		editAgentSession: editAgentData?.session ?? null,
-
-		// Delete Agent Modal
-		deleteAgentModalOpen,
-		deleteAgentSession: deleteAgentData?.session ?? null,
-
-		// Shortcuts Help Modal
-		shortcutsHelpOpen,
-
-		// Quick Actions Modal
-		quickActionOpen,
-		quickActionInitialMode: quickActionData?.initialMode ?? 'main',
-
-		// Lightbox Modal
+		editAgentSession: data('editAgent')?.session ?? null,
+		deleteAgentSession: data('deleteAgent')?.session ?? null,
+		quickActionInitialMode: data('quickAction')?.initialMode ?? 'main',
 		lightboxImage: lightboxData?.image ?? null,
 		lightboxImages: lightboxData?.images ?? [],
-
-		// About Modal
-		aboutModalOpen,
-		feedbackModalOpen,
-
-		// Update Check Modal
-		updateCheckModalOpen,
-
-		// Leaderboard Registration Modal
-		leaderboardRegistrationOpen,
-
-		// Standing Ovation Overlay
-		standingOvationData: standingOvationData ?? null,
-
-		// First Run Celebration
-		firstRunCelebrationData: firstRunCelebrationData ?? null,
-
-		// Log Viewer
-		logViewerOpen,
-
-		// Process Monitor
-		processMonitorOpen,
-
-		// Usage Dashboard
-		usageDashboardOpen,
-
-		// AgentRun Dashboard
-		agentRunDashboardOpen,
-
-		// Keyboard Mastery Celebration
-		pendingKeyboardMasteryLevel: keyboardMasteryData?.level ?? null,
-
-		// Playground Panel
-		playgroundOpen,
-
-		// Debug Package Modal
-		debugPackageModalOpen,
-
-		// Debug Application Stats Modal
-		debugApplicationStatsOpen,
-
-		// Debug Agent Probe Modal
-		debugAgentProbeOpen,
-
-		// Profiling Capture Modal
-		profilingCaptureOpen,
-
-		// Confirmation Modal
-		confirmModalOpen,
+		lightboxIsGroupChat: lightboxData?.isGroupChat ?? false,
+		lightboxAllowDelete: lightboxData?.allowDelete ?? false,
+		standingOvationData: data('standingOvation') ?? null,
+		firstRunCelebrationData: data('firstRunCelebration') ?? null,
+		pendingKeyboardMasteryLevel: data('keyboardMastery')?.level ?? null,
 		confirmModalMessage: confirmData?.message ?? '',
 		confirmModalOnConfirm: confirmData?.onConfirm ?? null,
 		confirmModalTitle: confirmData?.title,
 		confirmModalDestructive: confirmData?.destructive,
-
-		// Quit Confirmation Modal
-		quitConfirmModalOpen,
-		activeTerminalTasks: (quitConfirmData?.activeTerminalTasks as string[]) ?? [],
-
-		// Rename Instance Modal
-		renameInstanceModalOpen,
+		activeTerminalTasks: (data('quitConfirm')?.activeTerminalTasks as string[]) ?? [],
 		renameInstanceValue: renameInstanceData?.value ?? '',
 		renameInstanceSessionId: renameInstanceData?.sessionId ?? null,
-
-		// Rename Tab Modal
-		renameTabModalOpen,
 		renameTabId: renameTabData?.tabId ?? null,
 		renameTabInitialName: renameTabData?.initialName ?? '',
-
-		// Rename Group Modal
-		renameGroupModalOpen,
 		renameGroupId: renameGroupData?.groupId ?? null,
 		renameGroupValue: renameGroupData?.value ?? '',
 		renameGroupEmoji: renameGroupData?.emoji ?? '📂',
 		renameGroupIcon: renameGroupData?.icon,
 		renameGroupColor: renameGroupData?.color,
-
-		// Agent Sessions Browser
-		agentSessionsOpen,
-		activeAgentSessionId: agentSessionsData?.activeAgentSessionId ?? null,
-
-		// Memory Viewer (Claude Code per-project memory)
-		memoryViewerOpen,
-
-		// Execution Queue Browser Modal
-		queueBrowserOpen,
-
-		// Batch Runner Modal
-		batchRunnerModalOpen,
-
-		// Auto Run Setup Modal
-		autoRunSetupModalOpen,
-
-		// Marketplace Modal
-		marketplaceModalOpen,
-
-		// Wizard Resume Modal
-		wizardResumeModalOpen,
-		wizardResumeState: wizardResumeData?.state ?? null,
-
-		// Agent Error Modal
-		agentErrorModalSessionId: agentErrorData?.sessionId ?? null,
-
-		// Provider Re-authentication Modal
-		reauthModalData: reauthData ?? null,
-
-		// Worktree Modals
-		worktreeConfigModalOpen,
-		createWorktreeModalOpen,
-		createWorktreeSession: createWorktreeData?.session ?? null,
-		createPRModalOpen,
+		activeAgentSessionId: data('agentSessions')?.activeAgentSessionId ?? null,
+		wizardResumeState: data('wizardResume')?.state ?? null,
+		agentErrorModalSessionId: data('agentError')?.sessionId ?? null,
+		reauthModalData: data('reauth') ?? null,
+		createWorktreeSession: data('createWorktree')?.session ?? null,
 		createPRSession: createPRData?.session ?? null,
 		createPRSourceBranch: createPRData?.sourceBranch,
-		deleteWorktreeModalOpen,
-		deleteWorktreeSession: deleteWorktreeData?.session ?? null,
-
-		// Tab Switcher Modal
-		tabSwitcherOpen,
-
-		// Cross-Tab Message Search Modal
-		crossTabSearchOpen,
-
-		// Fuzzy File Search Modal
-		fuzzyFileSearchOpen,
-
-		// Prompt Composer Modal
-		promptComposerOpen,
-
-		// Merge Session Modal
-		mergeSessionModalOpen,
-
-		// Send to Agent Modal
-		sendToAgentModalOpen,
-
-		// Group Chat Modals
-		showNewGroupChatModal: newGroupChatModalOpen,
-		showDeleteGroupChatModal: deleteGroupChatData?.groupChatId ?? null,
-		showRenameGroupChatModal: renameGroupChatData?.groupChatId ?? null,
-		showEditGroupChatModal: editGroupChatData?.groupChatId ?? null,
-		showGroupChatInfo: groupChatInfoOpen,
-
-		// Git Diff Viewer. `gitDiffCwd` is set only when the diff was taken for a
-		// specific agent (Left Bar menu); otherwise the viewer follows the active one.
+		deleteWorktreeSession: data('deleteWorktree')?.session ?? null,
+		showDeleteGroupChatModal: data('deleteGroupChat')?.groupChatId ?? null,
+		showRenameGroupChatModal: data('renameGroupChat')?.groupChatId ?? null,
+		showEditGroupChatModal: data('editGroupChat')?.groupChatId ?? null,
 		gitDiffPreview: gitDiffData?.diff ?? null,
 		gitDiffCwd: gitDiffData?.cwd ?? null,
-
-		// Git Log Viewer. The target is set only when the log was opened for a
-		// specific agent (Left Bar menu); otherwise the viewer follows the active one.
-		gitLogOpen,
-		gitLogTarget: gitLogData ?? null,
-
-		// Tour Overlay
-		tourOpen,
-		tourFromWizard: tourData?.fromWizard ?? false,
-
-		// Symphony Modal
-		symphonyModalOpen,
-
-		// Windows Warning Modal
-		windowsWarningModalOpen,
-
-		// Typography Choice Modal
-		typographyChoiceModalOpen,
-
-		// Director's Notes Modal
-		directorNotesOpen,
-
-		// Maestro Cue Modal
-		cueModalOpen,
-
-		// Maestro Cue YAML Editor (standalone)
-		cueYamlEditorOpen,
+		gitLogTarget: data('gitLog') ?? null,
+		tourFromWizard: data('tour')?.fromWizard ?? false,
 		cueYamlEditorSessionId: cueYamlEditorData?.sessionId ?? null,
 		cueYamlEditorProjectRoot: cueYamlEditorData?.projectRoot ?? null,
-
-		// Pianola Modal (autonomous manager)
-		pianolaModalOpen,
-		computerHistoryOpen,
-
-		// Lightbox ref replacements (now stored as data)
-		lightboxIsGroupChat: lightboxData?.isGroupChat ?? false,
-		lightboxAllowDelete: lightboxData?.allowDelete ?? false,
 	};
 }

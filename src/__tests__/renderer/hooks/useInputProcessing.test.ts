@@ -111,7 +111,7 @@ import { createMockAITab, createMockDesignPick } from '../../helpers/mockTab';
 import {
 	AGENT_MODES,
 	createModeSession,
-	createMockSession as baseCreateMockSession,
+	createMockSessionWithTab,
 	type AgentMode,
 } from '../../helpers/mockSession';
 
@@ -125,16 +125,8 @@ const createMockTab = (overrides: Partial<AITab> = {}): AITab =>
 
 // Thin wrapper: pre-populates an AI tab so input processing has a tab
 // to route messages to.
-const createMockSession = (overrides: Partial<Session> = {}): Session => {
-	const baseTab = createMockTab();
-	return baseCreateMockSession({
-		aiPid: 1234,
-		terminalPid: 5678,
-		aiTabs: [baseTab],
-		activeTabId: baseTab.id,
-		...overrides,
-	});
-};
+const createMockSession = (overrides: Partial<Session> = {}): Session =>
+	createMockSessionWithTab({ aiPid: 1234, terminalPid: 5678, ...overrides }, createMockTab());
 
 // Default batch state (not running)
 const defaultBatchState: BatchRunState = {

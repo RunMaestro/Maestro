@@ -77,10 +77,8 @@ beforeEach(() => {
 		removedWorktreePaths: new Set(),
 	});
 	(window as any).maestro = {
-		...((window as any).maestro || {}),
+		...window.maestro,
 		process: mockProcess,
-		stats: { recordQuery: vi.fn().mockResolvedValue(undefined) },
-		logger: { log: vi.fn() },
 	};
 });
 

@@ -27,6 +27,7 @@ import { compareMemoryCandidateSimilarity, shortlistMemoryCandidates } from './m
 import { memoryQueryContentTerms } from './memory-query-terms';
 import { memoryEvidenceDurability } from '../../shared/pianola/memory-attribution';
 import { MemoryTransport } from './memory-transport';
+import { ensureSqliteColumns } from '../utils/sqlite-schema';
 export const MEMORY_SPACE =
 	'Xenova/multilingual-e5-small@761b726dd34fb83930e26aab4e9ac3899aa1fa78:q8:mean:normalized:384:prefix-v1';
 /** Bump when the evidence classification rules change, so stored verdicts are re-derived. */
@@ -62,27 +63,17 @@ export class MemoryDatabase {
 		this.db.exec(
 			'CREATE TABLE IF NOT EXISTS quarantined_extractions(id TEXT PRIMARY KEY,source_id TEXT NOT NULL,data TEXT NOT NULL)'
 		);
-		if (
-			!(this.db.pragma('table_info(ingestion_queue)') as { name: string }[]).some(
-				(column) => column.name === 'error'
-			)
-		)
-			this.db.exec('ALTER TABLE ingestion_queue ADD COLUMN error TEXT');
+		ensureSqliteColumns(this.db, 'ingestion_queue', [{ name: 'error', definition: 'TEXT' }]);
 		for (const table of ['sources', 'memories'])
-			if (
-				!(this.db.pragma('table_info(' + table + ')') as { name: string }[]).some(
-					(c) => c.name === 'excluded'
-				)
-			)
-				this.db.exec('ALTER TABLE ' + table + ' ADD COLUMN excluded INTEGER NOT NULL DEFAULT 0');
+			ensureSqliteColumns(this.db, table, [
+				{ name: 'excluded', definition: 'INTEGER NOT NULL DEFAULT 0' },
+			]);
 		// The project path is queried on every policy rebuild. Reading it out of the
 		// JSON payload meant a full table scan with a JSON parse per row.
 		if (
-			!(this.db.pragma('table_info(memories)') as { name: string }[]).some(
-				(column) => column.name === 'project_path'
-			)
+			ensureSqliteColumns(this.db, 'memories', [{ name: 'project_path', definition: 'TEXT' }])
+				.length > 0
 		) {
-			this.db.exec('ALTER TABLE memories ADD COLUMN project_path TEXT');
 			this.db.exec(
 				"UPDATE memories SET project_path=json_extract(data,'$.projectPath') WHERE json_extract(data,'$.projectPath') IS NOT NULL"
 			);
@@ -102,14 +93,11 @@ export class MemoryDatabase {
 		// Eligibility is a pure function of the stored evidence, so it is derived once and
 		// indexed. Calling the JS classifier per row made every candidate scan pay a
 		// per-row callback; the derived columns answer the same question in SQL.
-		if (
-			!(this.db.pragma('table_info(evidence)') as { name: string }[]).some(
-				(column) => column.name === 'derived_usable'
-			)
-		)
-			this.db.exec(
-				'ALTER TABLE evidence ADD COLUMN derived_usable INTEGER; ALTER TABLE evidence ADD COLUMN derived_session INTEGER; ALTER TABLE evidence ADD COLUMN derived_timebound INTEGER'
-			);
+		ensureSqliteColumns(this.db, 'evidence', [
+			{ name: 'derived_usable', definition: 'INTEGER' },
+			{ name: 'derived_session', definition: 'INTEGER' },
+			{ name: 'derived_timebound', definition: 'INTEGER' },
+		]);
 		this.db.exec(
 			'CREATE INDEX IF NOT EXISTS evidence_derived ON evidence(derived_usable, derived_session, derived_timebound)'
 		);

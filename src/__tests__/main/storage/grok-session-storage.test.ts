@@ -4,11 +4,6 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite
 // Mocks (must be declared before imports)
 // ============================================================================
 
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
-}));
-
 vi.mock('../../../main/utils/remote-fs', () => ({
 	readFileRemote: vi.fn(),
 	readDirRemote: vi.fn(),

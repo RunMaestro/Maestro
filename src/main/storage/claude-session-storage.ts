@@ -407,16 +407,7 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 		session: AgentSessionInfo,
 		projectOrigins: Record<string, StoredOriginData>
 	): AgentSessionInfo {
-		const originData = projectOrigins[session.sessionId];
-		const origin = typeof originData === 'string' ? originData : originData?.origin;
-		const sessionName = typeof originData === 'object' ? originData?.sessionName : undefined;
-		const starred = typeof originData === 'object' ? originData?.starred : undefined;
-		return {
-			...session,
-			origin: origin as AgentSessionOrigin | undefined,
-			sessionName,
-			starred,
-		};
+		return BaseSessionStorage.attachOriginInfo(session, projectOrigins[session.sessionId]);
 	}
 
 	/**
@@ -661,9 +652,9 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 			}
 		);
 
-		const validSessions = sessions
-			.filter((s): s is NonNullable<typeof s> => s !== null)
-			.sort((a, b) => new Date(b.modifiedAt).getTime() - new Date(a.modifiedAt).getTime());
+		const validSessions = BaseSessionStorage.sortSessionsByModifiedDesc(
+			sessions.filter((s): s is NonNullable<typeof s> => s !== null)
+		);
 
 		const projectOrigins = this.getProjectOrigins(projectPath);
 		const sessionsWithOrigins = validSessions.map((session) =>

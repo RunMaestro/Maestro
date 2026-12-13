@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback, useEffect, useLayoutEffect } from 'react';
 import { useClickOutside } from '../ui/useClickOutside';
+import { useEventListener } from '../utils/useEventListener';
 import { installPointerTypeTracking, isTouchEmulatedMouseEvent } from '../../utils/touch';
 
 /** Gap kept between a tab's action menu and every edge of the viewport. */
@@ -103,19 +104,15 @@ export function useTabHoverOverlay(options?: UseTabHoverOverlayOptions): UseTabH
 	// over the still-open menu lands the drop on a target that never preventDefaults
 	// dragover, so the browser cancels it and no tile commits. Closing on dragstart
 	// clears the menu and its pending open timer for every tab type at once.
-	useEffect(() => {
-		const dismissOnDragStart = () => {
-			if (hoverTimeoutRef.current) {
-				clearTimeout(hoverTimeoutRef.current);
-				hoverTimeoutRef.current = null;
-			}
-			isOverOverlayRef.current = false;
-			setOverlayOpen(false);
-			setIsHovered(false);
-		};
-		window.addEventListener('dragstart', dismissOnDragStart);
-		return () => window.removeEventListener('dragstart', dismissOnDragStart);
-	}, []);
+	useEventListener('dragstart', () => {
+		if (hoverTimeoutRef.current) {
+			clearTimeout(hoverTimeoutRef.current);
+			hoverTimeoutRef.current = null;
+		}
+		isOverOverlayRef.current = false;
+		setOverlayOpen(false);
+		setIsHovered(false);
+	});
 
 	// Position the overlay against the tab and open it now. Shared by the hover
 	// timeout (below) and the touch tap path (openOverlay).

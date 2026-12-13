@@ -8,6 +8,7 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import type {
 	QueryEvent,
 	AutoRunSession,
@@ -53,12 +54,13 @@ export type SessionCreatedEvent = Pick<
 export function createStatsApi() {
 	return {
 		// Record a query event (interactive conversation turn)
-		recordQuery: (event: QueryEvent): Promise<string> =>
+		recordQuery: (event: Omit<QueryEvent, 'id'>): Promise<string> =>
 			ipcRenderer.invoke('stats:record-query', event),
 
 		// Start an Auto Run session (returns session ID)
-		startAutoRun: (session: AutoRunSession): Promise<string> =>
-			ipcRenderer.invoke('stats:start-autorun', session),
+		startAutoRun: (
+			session: Omit<AutoRunSession, 'id' | 'duration' | 'tasksCompleted'>
+		): Promise<string> => ipcRenderer.invoke('stats:start-autorun', session),
 
 		// End an Auto Run session (update duration and completed count). The
 		// optional `tasksTotal` is the run's best checkbox total (a looping run
@@ -72,56 +74,31 @@ export function createStatsApi() {
 			ipcRenderer.invoke('stats:end-autorun', id, duration, tasksCompleted, tasksTotal),
 
 		// Record an Auto Run task completion
-		recordAutoTask: (task: AutoRunTask): Promise<string> =>
+		recordAutoTask: (task: Omit<AutoRunTask, 'id'>): Promise<string> =>
 			ipcRenderer.invoke('stats:record-task', task),
 
 		// Get query events with time range and optional filters
 		getStats: (
-			range: 'day' | 'week' | 'month' | 'quarter' | 'year' | 'all',
+			range: StatsTimeRange,
 			filters?: {
 				agentType?: string;
 				source?: 'user' | 'auto';
 				projectPath?: string;
 				sessionId?: string;
 			}
-		): Promise<
-			Array<{
-				id: string;
-				sessionId: string;
-				agentType: string;
-				source: 'user' | 'auto';
-				startTime: number;
-				duration: number;
-				projectPath?: string;
-				tabId?: string;
-			}>
-		> => ipcRenderer.invoke('stats:get-stats', range, filters),
+		): Promise<QueryEvent[]> => ipcRenderer.invoke('stats:get-stats', range, filters),
 
 		// Get Auto Run sessions within a time range
-		getAutoRunSessions: (
-			range: 'day' | 'week' | 'month' | 'quarter' | 'year' | 'all'
-		): Promise<
-			Array<{
-				id: string;
-				sessionId: string;
-				agentType: string;
-				documentPath?: string;
-				startTime: number;
-				duration: number;
-				tasksTotal?: number;
-				tasksCompleted?: number;
-				projectPath?: string;
-			}>
-		> => ipcRenderer.invoke('stats:get-autorun-sessions', range),
+		getAutoRunSessions: (range: StatsTimeRange): Promise<AutoRunSession[]> =>
+			ipcRenderer.invoke('stats:get-autorun-sessions', range),
 
 		// Auto Run agent turns per local hour of day (24 entries, zero-filled)
 		getAutoRunTurnsByHour: (range: StatsTimeRange): Promise<AutoRunTurnsByHour[]> =>
 			ipcRenderer.invoke('stats:get-autorun-turns-by-hour', range),
 
 		// Get aggregated stats for dashboard display
-		getAggregation: (
-			range: 'day' | 'week' | 'month' | 'quarter' | 'year' | 'all'
-		): Promise<StatsAggregation> => ipcRenderer.invoke('stats:get-aggregation', range),
+		getAggregation: (range: StatsTimeRange): Promise<StatsAggregation> =>
+			ipcRenderer.invoke('stats:get-aggregation', range),
 
 		// Interactive vs autonomous (Auto Run + Cue) totals. Merges the stats DB
 		// and the Cue DB in the main process; defaults to all retained history,
@@ -157,21 +134,14 @@ export function createStatsApi() {
 		// subscription follows it.
 		getIndexingState: (): Promise<StatsIndexingState> =>
 			ipcRenderer.invoke('stats:get-indexing-state'),
-		onIndexingUpdate: (callback: (state: StatsIndexingState) => void) => {
-			const handler = (_event: Electron.IpcRendererEvent, state: StatsIndexingState) =>
-				callback(state);
-			ipcRenderer.on('stats:indexingUpdate', handler);
-			return () => ipcRenderer.removeListener('stats:indexingUpdate', handler);
-		},
+		onIndexingUpdate: (callback: (state: StatsIndexingState) => void) =>
+			subscribeIpc('stats:indexingUpdate', callback),
 
 		// Subscribe to stats updates (for real-time dashboard refresh)
 		// The event names the table that changed (undefined when unknown), so a
 		// panel can skip refetches for tables it does not read.
-		onStatsUpdate: (callback: (table?: StatsTable) => void) => {
-			const handler = (_event: Electron.IpcRendererEvent, table?: StatsTable) => callback(table);
-			ipcRenderer.on('stats:updated', handler);
-			return () => ipcRenderer.removeListener('stats:updated', handler);
-		},
+		onStatsUpdate: (callback: (table?: StatsTable) => void) =>
+			subscribeIpc('stats:updated', callback),
 
 		// Get database size in bytes
 		getDatabaseSize: (): Promise<number> => ipcRenderer.invoke('stats:get-database-size'),
@@ -223,20 +193,8 @@ export function createStatsApi() {
 			ipcRenderer.invoke('stats:record-session-closed', sessionId, closedAt),
 
 		// Get session lifecycle events within a time range
-		getSessionLifecycle: (
-			range: 'day' | 'week' | 'month' | 'quarter' | 'year' | 'all'
-		): Promise<
-			Array<{
-				id: string;
-				sessionId: string;
-				agentType: string;
-				projectPath?: string;
-				createdAt: number;
-				closedAt?: number;
-				duration?: number;
-				isRemote?: boolean;
-			}>
-		> => ipcRenderer.invoke('stats:get-session-lifecycle', range),
+		getSessionLifecycle: (range: StatsTimeRange): Promise<SessionLifecycleEvent[]> =>
+			ipcRenderer.invoke('stats:get-session-lifecycle', range),
 
 		// Get initialization result (for showing database reset notification).
 		// Non-null only when opening the database had to replace a damaged file.

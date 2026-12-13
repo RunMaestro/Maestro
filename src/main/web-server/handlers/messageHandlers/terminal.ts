@@ -4,6 +4,7 @@
  * Extracted from WebSocketMessageHandler.ts. Handles: terminal_write, terminal_resize.
  */
 
+import type { MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 /**
@@ -82,3 +83,8 @@ export function handleTerminalResize(
 	const success = ctx.callbacks.resizeTerminal(sessionId, cols, rows);
 	ctx.send(client, { type: 'terminal_resize_result', success, sessionId });
 }
+
+export const TERMINAL_HANDLERS: Record<string, MessageHandlerFn> = {
+	terminal_write: handleTerminalWrite,
+	terminal_resize: handleTerminalResize,
+};

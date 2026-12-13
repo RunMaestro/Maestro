@@ -10,8 +10,7 @@ import { Moon, Sun, SunMoon, Sparkles, Check, Lightbulb } from 'lucide-react';
 import { useSettings } from '../../../hooks/settings/useSettings';
 import { CustomThemeBuilder } from '../../CustomThemeBuilder';
 import { SettingsSectionHeading } from '../SettingsSectionHeading';
-import { SectionCard } from './DisplayTab/components/SectionCard';
-import { ToggleSettingRow } from './DisplayTab/components/ToggleSettingRow';
+import { SectionCard, ToggleSettingRow } from '../primitives';
 import { Slider } from '../../widgets';
 import {
 	GLOSS_LEVELS,

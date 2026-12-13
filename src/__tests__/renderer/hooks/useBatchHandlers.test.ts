@@ -14,7 +14,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import type { Session, BatchRunState, AgentError } from '../../../renderer/types';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { createMockSessionWithTab } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
 
 // ============================================================================
@@ -117,22 +117,10 @@ function createDefaultBatchState(overrides: Partial<BatchRunState> = {}): BatchR
 // Thin wrapper: pre-populates an AI tab so batch handlers have something
 // to operate on. Delegates to the shared factory for baseline fields.
 function createMockSession(overrides: Partial<Session> = {}): Session {
-	return baseCreateMockSession({
-		id: 'session-1',
-		name: 'Test Agent',
-		aiTabs: [
-			{
-				id: 'tab-1',
-				label: 'AI',
-				type: 'ai',
-				logs: [],
-				state: 'idle',
-			},
-		] as any,
-		activeTabId: 'tab-1',
-		createdAt: Date.now(),
-		...overrides,
-	});
+	return createMockSessionWithTab(
+		{ id: 'session-1', name: 'Test Agent', createdAt: Date.now(), ...overrides },
+		{ label: 'AI', type: 'ai' } as any
+	);
 }
 
 const mockSpawnAgentForSession = vi.fn().mockResolvedValue({ success: true });

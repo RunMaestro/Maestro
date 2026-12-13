@@ -26,7 +26,7 @@ import type {
 } from '../../types';
 import { useSessionStore, selectActiveSession, updateSessionWith } from '../../stores/sessionStore';
 import { useSettingsStore, selectIsLeaderboardRegistered } from '../../stores/settingsStore';
-import { useModalStore, getModalActions } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { collectActiveOperations } from '../../utils/collectActiveOperations';
 import { useFeedbackDraftStore } from '../../stores/feedbackDraftStore';
 import { notifyToast } from '../../stores/notificationStore';
@@ -264,7 +264,6 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 			// Record achievement and check for badge unlocks
 			if (info.elapsedTimeMs > 0) {
 				const { newBadgeLevel, isNewRecord } = doRecordAutoRunComplete(info.elapsedTimeMs);
-				const { setFirstRunCelebrationData, setStandingOvationData } = getModalActions();
 
 				// Check for first Auto Run celebration (takes priority over standing ovation)
 				if (!firstAutoRunCompleted) {
@@ -272,7 +271,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 					setFirstAutoRunCompleted(true);
 					// Small delay to let the toast appear first
 					setTimeout(() => {
-						setFirstRunCelebrationData({
+						useModalStore.getState().openModal('firstRunCelebration', {
 							elapsedTimeMs: info.elapsedTimeMs,
 							completedTasks: info.completedTasks,
 							totalTasks: info.totalTasks,
@@ -289,7 +288,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 					if (badge) {
 						// Small delay to let the toast appear first
 						setTimeout(() => {
-							setStandingOvationData({
+							useModalStore.getState().openModal('standingOvation', {
 								badge,
 								isNewRecord,
 								recordTimeMs: isNewRecord ? info.elapsedTimeMs : currentAutoRunStats.longestRunMs,
@@ -881,7 +880,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 				// timeout - otherwise the app force-quits after a few seconds while
 				// the user is still deciding.
 				window.maestro.app.quitConfirmationPending?.();
-				getModalActions().setQuitConfirmModalOpen(true, {
+				useModalStore.getState().openModal('quitConfirm', {
 					activeTerminalTasks: ops.activeTerminalTasks,
 					activeCueRunCount: ops.activeCueRunCount,
 					activeGroupChatCount: ops.activeGroupChatCount,

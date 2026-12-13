@@ -7,10 +7,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { AutoRunDelegationEvent } from '../../../../shared/autoRunDelegation';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 import {
 	armDispatchCallback,
 	readAutoRunCallbackRequest,

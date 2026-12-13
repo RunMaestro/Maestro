@@ -8,10 +8,6 @@ import type { ProcessManager } from '../../../main/process-manager';
 import { isRemoteEventAllowed } from '../../../main/web-server/handlers/bridgeDenyList';
 import type { ToolType } from '../../../shared/types';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
 const cases: Array<{ provider: ToolType; model: string; event: Record<string, unknown> }> = [
 	{
 		provider: 'claude-code',

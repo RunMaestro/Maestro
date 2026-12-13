@@ -13,6 +13,7 @@ import type {
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import type {
 	AgentCapabilities,
 	AgentConfig,
@@ -68,7 +69,17 @@ export type { CodexUsageSnapshot } from '../stores/codexUsageStore';
  */
 export interface AgentRefreshResult {
 	agents: AgentConfig[];
-	debugInfo: unknown;
+	debugInfo: {
+		agentId: string;
+		available: boolean;
+		path: string | null;
+		binaryName: string;
+		envPath: string;
+		homeDir: string;
+		platform: string;
+		whichCommand: string;
+		error: string | null;
+	} | null;
 }
 
 /**
@@ -178,25 +189,25 @@ export function createAgentsApi() {
 		/**
 		 * Get an agent's full configuration
 		 */
-		getConfig: (agentId: string): Promise<Record<string, unknown>> =>
+		getConfig: (agentId: string): Promise<Record<string, any>> =>
 			ipcRenderer.invoke('agents:getConfig', agentId),
 
 		/**
 		 * Set an agent's configuration
 		 */
-		setConfig: (agentId: string, config: Record<string, unknown>): Promise<boolean> =>
+		setConfig: (agentId: string, config: Record<string, any>): Promise<boolean> =>
 			ipcRenderer.invoke('agents:setConfig', agentId, config),
 
 		/**
 		 * Get a specific configuration value for an agent
 		 */
-		getConfigValue: (agentId: string, key: string): Promise<unknown> =>
+		getConfigValue: (agentId: string, key: string): Promise<any> =>
 			ipcRenderer.invoke('agents:getConfigValue', agentId, key),
 
 		/**
 		 * Set a specific configuration value for an agent
 		 */
-		setConfigValue: (agentId: string, key: string, value: unknown): Promise<boolean> =>
+		setConfigValue: (agentId: string, key: string, value: any): Promise<boolean> =>
 			ipcRenderer.invoke('agents:setConfigValue', agentId, key, value),
 
 		/**
@@ -280,11 +291,8 @@ export function createAgentsApi() {
 		 * picker's refresh button, `maestro-cli models --refresh`). The payload
 		 * carries the fresh list. Returns an unsubscribe fn.
 		 */
-		onModelsRefreshed: (callback: (payload: ModelsRefreshedPayload) => void): (() => void) => {
-			const handler = (_: unknown, payload: ModelsRefreshedPayload) => callback(payload);
-			ipcRenderer.on(MODELS_REFRESHED_CHANNEL, handler);
-			return () => ipcRenderer.removeListener(MODELS_REFRESHED_CHANNEL, handler);
-		},
+		onModelsRefreshed: (callback: (payload: ModelsRefreshedPayload) => void): (() => void) =>
+			subscribeIpc(MODELS_REFRESHED_CHANNEL, callback),
 
 		/**
 		 * Discover available values for a dynamic select config option
@@ -329,11 +337,8 @@ export function createAgentsApi() {
 		 * The renderer mirror calls this once at startup and updates state
 		 * in place - no polling needed.
 		 */
-		onSnapshotUpdated: (callback: (payload: SnapshotUpdatedPayload) => void): (() => void) => {
-			const handler = (_: unknown, payload: SnapshotUpdatedPayload) => callback(payload);
-			ipcRenderer.on(SNAPSHOT_UPDATED_CHANNEL, handler);
-			return () => ipcRenderer.removeListener(SNAPSHOT_UPDATED_CHANNEL, handler);
-		},
+		onSnapshotUpdated: (callback: (payload: SnapshotUpdatedPayload) => void): (() => void) =>
+			subscribeIpc(SNAPSHOT_UPDATED_CHANNEL, callback),
 
 		/**
 		 * Resolve the auto-detected maestro-p binary path bundled with the app.

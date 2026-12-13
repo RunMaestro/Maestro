@@ -17,8 +17,7 @@ import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 import { notifyToast } from '../../stores/notificationStore';
 import { formatRelativeTime } from '../../../shared/formatters';
 import { SettingsSectionHeading } from './SettingsSectionHeading';
-import { SectionCard } from './tabs/DisplayTab/components/SectionCard';
-import { ToggleSettingRow } from './tabs/DisplayTab/components/ToggleSettingRow';
+import { SectionCard, ToggleSettingRow } from './primitives';
 import { Spinner } from '../ui/Spinner';
 
 const REMOTE_STATE_LABEL: Record<AutoFederationRemoteStatus['state'], string> = {

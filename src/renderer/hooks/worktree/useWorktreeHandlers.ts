@@ -21,7 +21,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import type { Session, SessionWorktreeConfig } from '../../types';
 import type { PRDetails } from '../../components/CreatePRModal';
 import type { RightPanelHandle } from '../../components/RightPanel';
-import { getModalActions, useModalStore } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import {
 	useSessionStore,
 	updateSessionWith,
@@ -631,11 +631,11 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 	}, []);
 
 	const handleOpenWorktreeConfig = useCallback(() => {
-		getModalActions().setWorktreeConfigModalOpen(true);
+		useModalStore.getState().openModal('worktreeConfig');
 	}, []);
 
 	const handleQuickCreateWorktree = useCallback((session: Session) => {
-		getModalActions().setCreateWorktreeSession(session);
+		useModalStore.getState().openModal('createWorktree', { session });
 	}, []);
 
 	const handleOpenWorktreeConfigSession = useCallback((session: Session) => {
@@ -643,11 +643,11 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 		// Opening a config dialog must not change which agent is selected: the
 		// activation was a side effect the user never asked for, and it silently
 		// retargeted every other surface bound to the active agent.
-		getModalActions().setWorktreeConfigSession(session);
+		useModalStore.getState().openModal('worktreeConfig', { session });
 	}, []);
 
 	const handleDeleteWorktreeSession = useCallback((session: Session) => {
-		getModalActions().setDeleteWorktreeSession(session);
+		useModalStore.getState().openModal('deleteWorktree', { session });
 	}, []);
 
 	const handleToggleWorktreeExpanded = useCallback((sessionId: string) => {
@@ -662,7 +662,7 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 	// ---------------------------------------------------------------------------
 
 	const handleCloseWorktreeConfigModal = useCallback(() => {
-		getModalActions().setWorktreeConfigModalOpen(false);
+		useModalStore.getState().closeModal('worktreeConfig');
 	}, []);
 
 	const handleSaveWorktreeConfig = useCallback(async (config: SessionWorktreeConfig) => {
@@ -981,8 +981,7 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 	);
 
 	const handleCloseCreateWorktreeModal = useCallback(() => {
-		getModalActions().setCreateWorktreeModalOpen(false);
-		getModalActions().setCreateWorktreeSession(null);
+		useModalStore.getState().closeModal('createWorktree');
 	}, []);
 
 	const handleCreateWorktree = useCallback(async (branchName: string, baseBranch?: string) => {
@@ -1110,8 +1109,7 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 	}, []);
 
 	const handleCloseDeleteWorktreeModal = useCallback(() => {
-		getModalActions().setDeleteWorktreeModalOpen(false);
-		getModalActions().setDeleteWorktreeSession(null);
+		useModalStore.getState().closeModal('deleteWorktree');
 	}, []);
 
 	const handleConfirmDeleteWorktree = useCallback(() => {
@@ -1187,7 +1185,7 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 				});
 				rightPanelRef.current?.refreshHistoryPanel();
 			}
-			getModalActions().setCreatePRSession(null);
+			useModalStore.getState().closeModal('createPR');
 		},
 		[rightPanelRef]
 	);

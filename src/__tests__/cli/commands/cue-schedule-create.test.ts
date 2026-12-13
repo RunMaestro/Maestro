@@ -12,6 +12,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { installCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -82,9 +83,11 @@ describe('cue schedule (create)', () => {
 		userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-schedule-userdata-'));
 		prevUserData = process.env.MAESTRO_USER_DATA;
 		process.env.MAESTRO_USER_DATA = userDataDir;
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		({
+			consoleSpy: consoleSpy,
+			consoleErrorSpy: consoleErrorSpy,
+			processExitSpy: processExitSpy,
+		} = installCliProcessSpies({ exitBehavior: 'noop' }));
 	});
 
 	afterEach(() => {
@@ -522,11 +525,7 @@ describe('cue schedule (create)', () => {
 			]);
 
 			await expect(
-				cueSchedule({
-					in: '2h',
-					agent: 'Alpha',
-					autoRun: [path.join(projectRoot, 'missing.md')],
-				})
+				cueSchedule({ in: '2h', agent: 'Alpha', autoRun: [path.join(projectRoot, 'missing.md')] })
 			).rejects.toThrow('process.exit');
 
 			expect(consoleErrorSpy.mock.calls[0]?.[0] as string).toMatch(/does not exist/);

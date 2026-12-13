@@ -11,10 +11,8 @@ import type { CueRunResult } from '../../shared/cue/contracts';
 import { ExitCode } from '../exit-codes';
 import { formatTextTable } from '../output/formatter';
 import { applyDataDirOption, requireDataDirOrExit } from '../services/data-dir-option';
-import { withMaestroClient } from '../services/maestro-client';
+import { callCueBridge } from '../services/cue-policy-cli';
 import { exitIfMaestroNotRunning, failCommand } from '../services/session-command';
-
-const WS_TIMEOUT_MS = 15_000;
 
 export interface CueRunCommandOptions {
 	dataDir?: string;
@@ -31,18 +29,9 @@ async function sendRunCommand<T>(
 		requireDataDirOrExit({ json: options.json });
 	}
 	try {
-		const response = await withMaestroClient((client) =>
-			client.sendCommand<{
-				type: string;
-				ok: boolean;
-				data?: T;
-				error?: string;
-			}>({ type: action, ...payload }, `${action}_result`, WS_TIMEOUT_MS)
-		);
-		if (!response.ok) {
-			failCommand(response.error || `Cue run command "${action}" failed`, options.json);
-		}
-		return response.data as T;
+		return await callCueBridge<T>(action, payload, {
+			fallbackError: `Cue run command "${action}" failed`,
+		});
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: options.json });
 		failCommand(error instanceof Error ? error.message : String(error), options.json);

@@ -19,15 +19,6 @@ vi.mock('../../../cli/services/agent-run-store', () => ({
 	appendAgentRunEvent: vi.fn(),
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		error: vi.fn(),
-		warn: vi.fn(),
-		info: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 describe('settlementFromAgentResult', () => {
 	it('settles interrupted outcome as cancelled with SIGINT exit code', () => {
 		const settlement = settlementFromAgentResult({

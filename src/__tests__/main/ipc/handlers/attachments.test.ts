@@ -26,16 +26,6 @@ vi.mock('fs/promises', () => ({
 	},
 }));
 
-// Mock logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		warn: vi.fn(),
-		error: vi.fn(),
-		info: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 import { registerAttachmentsHandlers } from '../../../../main/ipc/handlers/attachments';
 import fs from 'fs/promises';
 

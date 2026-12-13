@@ -655,6 +655,32 @@ function sshConfigOrThrow(sshRemoteId: string): SshRemoteConfig {
 	return sshConfig;
 }
 
+function unwrapRemoteFsResult<T>(
+	result: { success: boolean; data?: T; error?: string },
+	fallbackError: string
+): T {
+	if (!result.success) throw new Error(result.error || fallbackError);
+	return result.data as T;
+}
+
+async function runLocalOrRemoteFs<T>(
+	sshRemoteId: string | undefined,
+	ops: {
+		remote: (sshConfig: SshRemoteConfig) => Promise<T>;
+		local: () => Promise<T>;
+		wrapErrorPrefix?: string;
+	}
+): Promise<T> {
+	try {
+		return sshRemoteId ? await ops.remote(sshConfigOrThrow(sshRemoteId)) : await ops.local();
+	} catch (error) {
+		if (ops.wrapErrorPrefix) {
+			throw new Error(`${ops.wrapErrorPrefix}: ${error}`);
+		}
+		throw error;
+	}
+}
+
 /**
  * The write-back for remote copies opened in another app (`fs:watchRemoteCopy`).
  * Its watchers do not keep the app alive, and each watches one file.
@@ -751,72 +777,69 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 	ipcMain.handle('fs:directoryInfo', (_event, input?: string) => getHostDirectoryInfo(input));
 
 	// Read directory contents (supports SSH remote)
-	ipcMain.handle('fs:readDir', async (_, dirPath: string, sshRemoteId?: string) => {
-		// SSH remote: dispatch to remote fs operations
-		if (sshRemoteId) {
-			const sshConfig = getSshRemoteById(sshRemoteId);
-			if (!sshConfig) {
-				throw new Error(`SSH remote not found: ${sshRemoteId}`);
-			}
-			const result = await readDirRemote(dirPath, sshConfig);
-			if (!result.success) {
-				throw new Error(result.error || 'Failed to read remote directory');
-			}
-			// Map remote entries to match local format.
-			// For symlinks, resolve target type via remote stat so directory/file links remain visible.
-			// Include full path for recursive directory scanning (e.g., document graph).
-			return await Promise.all(
-				result.data!.map(async (entry) => {
-					const fullPath = dirPath.endsWith('/')
-						? `${dirPath}${entry.name}`
-						: `${dirPath}/${entry.name}`;
-					let isDirectory = entry.isDirectory;
-					let isFile = !entry.isDirectory && !entry.isSymlink;
-					if (entry.isSymlink) {
-						const statResult = await statRemote(fullPath, sshConfig);
-						if (statResult.success && statResult.data) {
-							isDirectory = statResult.data.isDirectory;
-							isFile = !statResult.data.isDirectory;
-						} else {
-							// Broken symlink or inaccessible target: keep entry visible as symlink
-							isDirectory = false;
-							isFile = false;
+	ipcMain.handle('fs:readDir', async (_, dirPath: string, sshRemoteId?: string) =>
+		runLocalOrRemoteFs(sshRemoteId, {
+			remote: async (sshConfig) => {
+				const entries = unwrapRemoteFsResult(
+					await readDirRemote(dirPath, sshConfig),
+					'Failed to read remote directory'
+				);
+				// Map remote entries to match local format.
+				// For symlinks, resolve target type via remote stat so directory/file links remain visible.
+				// Include full path for recursive directory scanning (e.g., document graph).
+				return Promise.all(
+					entries.map(async (entry) => {
+						const fullPath = dirPath.endsWith('/')
+							? `${dirPath}${entry.name}`
+							: `${dirPath}/${entry.name}`;
+						let isDirectory = entry.isDirectory;
+						let isFile = !entry.isDirectory && !entry.isSymlink;
+						if (entry.isSymlink) {
+							const statResult = await statRemote(fullPath, sshConfig);
+							if (statResult.success && statResult.data) {
+								isDirectory = statResult.data.isDirectory;
+								isFile = !statResult.data.isDirectory;
+							} else {
+								// Broken symlink or inaccessible target: keep entry visible as symlink
+								isDirectory = false;
+								isFile = false;
+							}
 						}
-					}
-					return {
-						name: entry.name.normalize('NFC'),
-						isDirectory,
-						isFile,
-						...(entry.isSymlink ? { isSymlink: true } : {}),
-						// Preserve raw filesystem name in path for correct remote operations
-						path: fullPath,
-					};
-				})
-			);
-		}
-
-		// Local: use standard fs operations
-		const entries = await fs.readdir(dirPath, { withFileTypes: true });
-		// Convert Dirent objects to plain objects for IPC serialization.
-		// Resolve symlinks via resolveDirentType so linked directories/files are not dropped.
-		// Broken symlinks are shown as files so they still appear in the browser.
-		// Include full path for recursive directory scanning (e.g., document graph).
-		return Promise.all(
-			entries.map(async (entry) => {
-				const fullPath = path.join(dirPath, entry.name);
-				const resolved = await resolveDirentType(entry, fullPath);
-				const isSymlink = entry.isSymbolicLink?.() === true;
-				return {
-					name: entry.name.normalize('NFC'),
-					isDirectory: resolved.isDirectory,
-					isFile: resolved.isFile || resolved.isBrokenSymlink,
-					...(isSymlink ? { isSymlink: true } : {}),
-					// Preserve raw filesystem name in path for correct local operations
-					path: fullPath,
-				};
-			})
-		);
-	});
+						return {
+							name: entry.name.normalize('NFC'),
+							isDirectory,
+							isFile,
+							...(entry.isSymlink ? { isSymlink: true } : {}),
+							// Preserve raw filesystem name in path for correct remote operations
+							path: fullPath,
+						};
+					})
+				);
+			},
+			local: async () => {
+				const entries = await fs.readdir(dirPath, { withFileTypes: true });
+				// Convert Dirent objects to plain objects for IPC serialization.
+				// Resolve symlinks via resolveDirentType so linked directories/files are not dropped.
+				// Broken symlinks are shown as files so they still appear in the browser.
+				// Include full path for recursive directory scanning (e.g., document graph).
+				return Promise.all(
+					entries.map(async (entry) => {
+						const fullPath = path.join(dirPath, entry.name);
+						const resolved = await resolveDirentType(entry, fullPath);
+						const isSymlink = entry.isSymbolicLink?.() === true;
+						return {
+							name: entry.name.normalize('NFC'),
+							isDirectory: resolved.isDirectory,
+							isFile: resolved.isFile || resolved.isBrokenSymlink,
+							...(isSymlink ? { isSymlink: true } : {}),
+							// Preserve raw filesystem name in path for correct local operations
+							path: fullPath,
+						};
+					})
+				);
+			},
+		})
+	);
 
 	// Walk a local directory tree in one round-trip.
 	//
@@ -864,10 +887,7 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 
 				// SSH remote: dispatch to remote fs operations
 				if (sshRemoteId) {
-					const sshConfig = getSshRemoteById(sshRemoteId);
-					if (!sshConfig) {
-						throw new Error(`SSH remote not found: ${sshRemoteId}`);
-					}
+					const sshConfig = sshConfigOrThrow(sshRemoteId);
 
 					// Images must be read as base64 ON THE REMOTE: a `cat`-over-SSH read
 					// returns stdout decoded as text, which mangles binary bytes beyond
@@ -984,20 +1004,16 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 	ipcMain.handle(
 		'fs:listTreeRemote',
 		async (_, rootPath: string, sshRemoteId: string, options: ListTreeOptions) => {
-			const sshConfig = getSshRemoteById(sshRemoteId);
-			if (!sshConfig) {
-				throw new Error(`SSH remote not found: ${sshRemoteId}`);
-			}
-			const result = await listTreeRemote(rootPath, options, sshConfig);
-			if (!result.success) {
-				throw new Error(result.error || 'Failed to list remote tree');
-			}
+			const data = unwrapRemoteFsResult(
+				await listTreeRemote(rootPath, options, sshConfigOrThrow(sshRemoteId)),
+				'Failed to list remote tree'
+			);
 			// Normalize names to NFC to match the readDir handler's behavior
 			// (paths may contain composed/decomposed unicode on macOS remotes).
 			return {
-				directories: result.data!.directories.map((p) => p.normalize('NFC')),
-				files: result.data!.files.map((p) => p.normalize('NFC')),
-				truncated: result.data!.truncated,
+				directories: data.directories.map((p) => p.normalize('NFC')),
+				files: data.files.map((p) => p.normalize('NFC')),
+				truncated: data.truncated,
 			};
 		}
 	);
@@ -1023,10 +1039,7 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 	ipcMain.handle(
 		'fs:downloadRemoteFile',
 		async (_, remotePath: string, sshRemoteId: string, localDestPath?: string) => {
-			const sshConfig = getSshRemoteById(sshRemoteId);
-			if (!sshConfig) {
-				throw new Error(`SSH remote not found: ${sshRemoteId}`);
-			}
+			const sshConfig = sshConfigOrThrow(sshRemoteId);
 
 			if (localDestPath) {
 				await downloadRemoteFileTo(remotePath, localDestPath, sshConfig);
@@ -1077,10 +1090,7 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 	// panel's Option-drag out to Finder). Same temp layout as a single file.
 	// Returns the local folder path and how many files it holds.
 	ipcMain.handle('fs:downloadRemoteFolder', async (_, remotePath: string, sshRemoteId: string) => {
-		const sshConfig = getSshRemoteById(sshRemoteId);
-		if (!sshConfig) {
-			throw new Error(`SSH remote not found: ${sshRemoteId}`);
-		}
+		const sshConfig = sshConfigOrThrow(sshRemoteId);
 		const destPath = remoteDownloadTempPath(sshRemoteId, remotePath.replace(/\/+$/, ''));
 		const fileCount = await remoteFolderDownloads.enqueue(destPath, () =>
 			downloadRemoteDirToLocal(remotePath, destPath, sshConfig)
@@ -1091,43 +1101,40 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 	// Get file/directory statistics (supports SSH remote)
 	ipcMain.handle('fs:stat', async (_, filePath: string, sshRemoteId?: string) => {
 		try {
-			// SSH remote: dispatch to remote fs operations
-			if (sshRemoteId) {
-				const sshConfig = getSshRemoteById(sshRemoteId);
-				if (!sshConfig) {
-					throw new Error(`SSH remote not found: ${sshRemoteId}`);
-				}
-				const result = await statRemote(filePath, sshConfig);
-				if (!result.success) {
-					// Missing remote paths return null instead of throwing (mirrors the
-					// local ENOENT handling below and fs:readFile) so callers can handle
-					// absence without an unhandled IPC rejection. (MAESTRO-MH/ME)
-					if (result.error?.startsWith('Path not found:')) {
-						return null;
+			return await runLocalOrRemoteFs(sshRemoteId, {
+				remote: async (sshConfig) => {
+					const result = await statRemote(filePath, sshConfig);
+					if (!result.success) {
+						// Missing remote paths return null instead of throwing (mirrors the
+						// local ENOENT handling below and fs:readFile) so callers can handle
+						// absence without an unhandled IPC rejection. (MAESTRO-MH/ME)
+						if (result.error?.startsWith('Path not found:')) {
+							return null;
+						}
+						throw new Error(result.error || 'Failed to get remote file stats');
 					}
-					throw new Error(result.error || 'Failed to get remote file stats');
-				}
-				// Map remote stat result to match local format
-				// Note: remote stat doesn't provide createdAt (birthtime), use mtime as fallback
-				const mtimeDate = new Date(result.data!.mtime);
-				return {
-					size: result.data!.size,
-					createdAt: mtimeDate.toISOString(), // Fallback: use mtime for createdAt
-					modifiedAt: mtimeDate.toISOString(),
-					isDirectory: result.data!.isDirectory,
-					isFile: !result.data!.isDirectory,
-				};
-			}
-
-			// Local: use standard fs operations
-			const stats = await fs.stat(filePath);
-			return {
-				size: stats.size,
-				createdAt: stats.birthtime.toISOString(),
-				modifiedAt: stats.mtime.toISOString(),
-				isDirectory: stats.isDirectory(),
-				isFile: stats.isFile(),
-			};
+					// Map remote stat result to match local format
+					// Note: remote stat doesn't provide createdAt (birthtime), use mtime as fallback
+					const mtimeDate = new Date(result.data!.mtime);
+					return {
+						size: result.data!.size,
+						createdAt: mtimeDate.toISOString(), // Fallback: use mtime for createdAt
+						modifiedAt: mtimeDate.toISOString(),
+						isDirectory: result.data!.isDirectory,
+						isFile: !result.data!.isDirectory,
+					};
+				},
+				local: async () => {
+					const stats = await fs.stat(filePath);
+					return {
+						size: stats.size,
+						createdAt: stats.birthtime.toISOString(),
+						modifiedAt: stats.mtime.toISOString(),
+						isDirectory: stats.isDirectory(),
+						isFile: stats.isFile(),
+					};
+				},
+			});
 		} catch (error: any) {
 			// Return null for missing files/paths instead of throwing, matching the
 			// fs:readFile handler's ENOENT contract. Callers stat phantom targets
@@ -1170,10 +1177,7 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 		) => {
 			// SSH remote: the same walk rule (patterns, .gitignore, depth) over SSH, so
 			// one tree gives the same counts and size wherever the agent runs.
-			const sshConfig = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
-			if (sshRemoteId && !sshConfig) {
-				throw new Error(`SSH remote not found: ${sshRemoteId}`);
-			}
+			const sshConfig = sshRemoteId ? sshConfigOrThrow(sshRemoteId) : undefined;
 
 			// Local: the reader owns the walk, on a worker thread, and what it
 			// remembers. The handler's part is the patterns (same logic as loadFileTree).
@@ -1252,28 +1256,21 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 	// Write content to file (supports SSH remote)
 	ipcMain.handle(
 		'fs:writeFile',
-		async (_, filePath: string, content: string, sshRemoteId?: string) => {
-			try {
-				// SSH remote: dispatch to remote fs operations
-				if (sshRemoteId) {
-					const sshConfig = getSshRemoteById(sshRemoteId);
-					if (!sshConfig) {
-						throw new Error(`SSH remote not found: ${sshRemoteId}`);
-					}
-					const result = await writeFileRemote(filePath, content, sshConfig);
-					if (!result.success) {
-						throw new Error(result.error || 'Failed to write remote file');
-					}
+		async (_, filePath: string, content: string, sshRemoteId?: string) =>
+			runLocalOrRemoteFs(sshRemoteId, {
+				wrapErrorPrefix: 'Failed to write file',
+				remote: async (sshConfig) => {
+					unwrapRemoteFsResult(
+						await writeFileRemote(filePath, content, sshConfig),
+						'Failed to write remote file'
+					);
 					return { success: true };
-				}
-
-				// Local: use standard fs operations
-				await fs.writeFile(filePath, content, 'utf-8');
-				return { success: true };
-			} catch (error) {
-				throw new Error(`Failed to write file: ${error}`);
-			}
-		}
+				},
+				local: async () => {
+					await fs.writeFile(filePath, content, 'utf-8');
+					return { success: true };
+				},
+			})
 	);
 
 	// Write a base64 data URL to disk as binary (supports SSH remote). Used by
@@ -1284,82 +1281,67 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 	ipcMain.handle(
 		'fs:writeImageFile',
 		async (_, filePath: string, dataUrl: string, sshRemoteId?: string) => {
-			try {
+			const decodeImageBuffer = (): Buffer => {
 				const commaIndex = dataUrl.indexOf(',');
 				const base64 =
 					commaIndex >= 0 && dataUrl.startsWith('data:') ? dataUrl.slice(commaIndex + 1) : dataUrl;
-				const buffer = Buffer.from(base64, 'base64');
-
-				// SSH remote: writeFileRemote accepts a Buffer and base64-encodes it
-				// for safe transfer, decoding on the remote side.
-				if (sshRemoteId) {
-					const sshConfig = getSshRemoteById(sshRemoteId);
-					if (!sshConfig) {
-						throw new Error(`SSH remote not found: ${sshRemoteId}`);
-					}
-					const result = await writeFileRemote(filePath, buffer, sshConfig);
-					if (!result.success) {
-						throw new Error(result.error || 'Failed to write remote file');
-					}
+				return Buffer.from(base64, 'base64');
+			};
+			return runLocalOrRemoteFs(sshRemoteId, {
+				wrapErrorPrefix: 'Failed to write image file',
+				remote: async (sshConfig) => {
+					const buffer = decodeImageBuffer();
+					unwrapRemoteFsResult(
+						await writeFileRemote(filePath, buffer, sshConfig),
+						'Failed to write remote file'
+					);
 					return { success: true };
-				}
-
-				await fs.writeFile(filePath, buffer);
-				return { success: true };
-			} catch (error) {
-				throw new Error(`Failed to write image file: ${error}`);
-			}
+				},
+				local: async () => {
+					const buffer = decodeImageBuffer();
+					await fs.writeFile(filePath, buffer);
+					return { success: true };
+				},
+			});
 		}
 	);
 
 	// Create a directory (supports SSH remote). Recursive so intermediate
 	// parents are created as needed.
-	ipcMain.handle('fs:mkdir', async (_, dirPath: string, sshRemoteId?: string) => {
-		try {
-			// SSH remote: dispatch to remote fs operations
-			if (sshRemoteId) {
-				const sshConfig = getSshRemoteById(sshRemoteId);
-				if (!sshConfig) {
-					throw new Error(`SSH remote not found: ${sshRemoteId}`);
-				}
-				const result = await mkdirRemote(dirPath, sshConfig, true);
-				if (!result.success) {
-					throw new Error(result.error || 'Failed to create remote directory');
-				}
+	ipcMain.handle('fs:mkdir', async (_, dirPath: string, sshRemoteId?: string) =>
+		runLocalOrRemoteFs(sshRemoteId, {
+			wrapErrorPrefix: 'Failed to create directory',
+			remote: async (sshConfig) => {
+				unwrapRemoteFsResult(
+					await mkdirRemote(dirPath, sshConfig, true),
+					'Failed to create remote directory'
+				);
 				return { success: true };
-			}
-
-			// Local: standard fs mkdir
-			await fs.mkdir(dirPath, { recursive: true });
-			return { success: true };
-		} catch (error) {
-			throw new Error(`Failed to create directory: ${error}`);
-		}
-	});
+			},
+			local: async () => {
+				await fs.mkdir(dirPath, { recursive: true });
+				return { success: true };
+			},
+		})
+	);
 
 	// Rename a file or folder (supports SSH remote)
-	ipcMain.handle('fs:rename', async (_, oldPath: string, newPath: string, sshRemoteId?: string) => {
-		try {
-			// SSH remote: dispatch to remote fs operations
-			if (sshRemoteId) {
-				const sshConfig = getSshRemoteById(sshRemoteId);
-				if (!sshConfig) {
-					throw new Error(`SSH remote not found: ${sshRemoteId}`);
-				}
-				const result = await renameRemote(oldPath, newPath, sshConfig);
-				if (!result.success) {
-					throw new Error(result.error || 'Failed to rename remote file');
-				}
+	ipcMain.handle('fs:rename', async (_, oldPath: string, newPath: string, sshRemoteId?: string) =>
+		runLocalOrRemoteFs(sshRemoteId, {
+			wrapErrorPrefix: 'Failed to rename',
+			remote: async (sshConfig) => {
+				unwrapRemoteFsResult(
+					await renameRemote(oldPath, newPath, sshConfig),
+					'Failed to rename remote file'
+				);
 				return { success: true };
-			}
-
-			// Local: standard fs rename
-			await fs.rename(oldPath, newPath);
-			return { success: true };
-		} catch (error) {
-			throw new Error(`Failed to rename: ${error}`);
-		}
-	});
+			},
+			local: async () => {
+				await fs.rename(oldPath, newPath);
+				return { success: true };
+			},
+		})
+	);
 
 	// Copy a file or folder from an arbitrary source path into a destination path.
 	// Used by drag-and-drop import of OS files/folders into the file tree. The
@@ -1374,31 +1356,24 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 			destPath: string,
 			options?: { overwrite?: boolean; sshRemoteId?: string }
 		) => {
-			try {
-				const overwrite = options?.overwrite ?? false;
-				const sshRemoteId = options?.sshRemoteId;
-
-				// SSH remote: dest lives on the remote host - upload the local source.
-				if (sshRemoteId) {
-					const sshConfig = getSshRemoteById(sshRemoteId);
-					if (!sshConfig) {
-						throw new Error(`SSH remote not found: ${sshRemoteId}`);
-					}
+			const overwrite = options?.overwrite ?? false;
+			return runLocalOrRemoteFs(options?.sshRemoteId, {
+				wrapErrorPrefix: 'Failed to copy',
+				remote: async (sshConfig) => {
 					await uploadLocalPathToRemote(sourcePath, destPath, sshConfig, overwrite);
 					return { success: true };
-				}
-
-				// `recursive: true` copies folders wholesale; for plain files it is a no-op.
-				// `force`/`errorOnExist` encode the conflict decision the renderer already made.
-				await fs.cp(sourcePath, destPath, {
-					recursive: true,
-					force: overwrite,
-					errorOnExist: !overwrite,
-				});
-				return { success: true };
-			} catch (error) {
-				throw new Error(`Failed to copy: ${error}`);
-			}
+				},
+				local: async () => {
+					// `recursive: true` copies folders wholesale; for plain files it is a no-op.
+					// `force`/`errorOnExist` encode the conflict decision the renderer already made.
+					await fs.cp(sourcePath, destPath, {
+						recursive: true,
+						force: overwrite,
+						errorOnExist: !overwrite,
+					});
+					return { success: true };
+				},
+			});
 		}
 	);
 
@@ -1406,27 +1381,21 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 	ipcMain.handle(
 		'fs:delete',
 		async (_, targetPath: string, options?: { recursive?: boolean; sshRemoteId?: string }) => {
-			try {
-				const sshRemoteId = options?.sshRemoteId;
-
-				// SSH remote: dispatch to remote fs operations
-				if (sshRemoteId) {
-					const sshConfig = getSshRemoteById(sshRemoteId);
-					if (!sshConfig) {
-						throw new Error(`SSH remote not found: ${sshRemoteId}`);
-					}
-					const result = await deleteRemote(targetPath, sshConfig, options?.recursive ?? true);
-					if (!result.success) {
-						throw new Error(result.error || 'Failed to delete remote file');
-					}
+			const recursive = options?.recursive ?? true;
+			return runLocalOrRemoteFs(options?.sshRemoteId, {
+				wrapErrorPrefix: 'Failed to delete',
+				remote: async (sshConfig) => {
+					unwrapRemoteFsResult(
+						await deleteRemote(targetPath, sshConfig, recursive),
+						'Failed to delete remote file'
+					);
 					return { success: true };
-				}
-
-				await deleteLocalPath(targetPath, options?.recursive ?? true);
-				return { success: true };
-			} catch (error) {
-				throw new Error(`Failed to delete: ${error}`);
-			}
+				},
+				local: async () => {
+					await deleteLocalPath(targetPath, recursive);
+					return { success: true };
+				},
+			});
 		}
 	);
 
@@ -1454,46 +1423,38 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 			}
 
 			const recursive = options?.recursive ?? true;
-			const sshRemoteId = options?.sshRemoteId;
-
-			// SSH remote: one `rm` for the whole batch rather than one per path.
-			if (sshRemoteId) {
-				const sshConfig = getSshRemoteById(sshRemoteId);
-				if (!sshConfig) {
-					// An unresolvable remote is a configuration failure, not a
-					// per-path one - fail the call rather than reporting 125
-					// identical path errors.
-					throw new Error(`SSH remote not found: ${sshRemoteId}`);
-				}
-				const remoteResults = await deleteManyRemote(targetPaths, sshConfig, recursive);
-				return {
-					results: remoteResults.map((result, index) => ({
-						path: targetPaths[index],
-						success: result.success,
-						...(result.success ? {} : { error: result.error || 'Failed to delete remote file' }),
-					})),
-				};
-			}
-
-			// Local: overlap the deletes so per-file latency stops being additive.
-			const results = await mapWithConcurrency(
-				targetPaths,
-				LOCAL_FILE_DELETE_CONCURRENCY,
-				async (targetPath): Promise<BulkDeleteResult> => {
-					try {
-						await deleteLocalPath(targetPath, recursive);
-						return { path: targetPath, success: true };
-					} catch (error) {
-						return {
-							path: targetPath,
-							success: false,
-							error: error instanceof Error ? error.message : String(error),
-						};
-					}
-				}
-			);
-
-			return { results };
+			return runLocalOrRemoteFs(options?.sshRemoteId, {
+				remote: async (sshConfig) => {
+					const remoteResults = await deleteManyRemote(targetPaths, sshConfig, recursive);
+					return {
+						results: remoteResults.map((result, index) => ({
+							path: targetPaths[index],
+							success: result.success,
+							...(result.success ? {} : { error: result.error || 'Failed to delete remote file' }),
+						})),
+					};
+				},
+				local: async () => {
+					// Local: overlap the deletes so per-file latency stops being additive.
+					const results = await mapWithConcurrency(
+						targetPaths,
+						LOCAL_FILE_DELETE_CONCURRENCY,
+						async (targetPath): Promise<BulkDeleteResult> => {
+							try {
+								await deleteLocalPath(targetPath, recursive);
+								return { path: targetPath, success: true };
+							} catch (error) {
+								return {
+									path: targetPath,
+									success: false,
+									error: error instanceof Error ? error.message : String(error),
+								};
+							}
+						}
+					);
+					return { results };
+				},
+			});
 		}
 	);
 
@@ -1504,98 +1465,88 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 	ipcMain.handle(
 		'fs:compressFolder',
 		async (_, folderPath: string, options?: { sshRemoteId?: string }) => {
-			const sshRemoteId = options?.sshRemoteId;
 			const folderName = path.basename(folderPath.replace(/[\\/]+$/, ''));
 			const parentDir = path.dirname(folderPath.replace(/[\\/]+$/, ''));
 
-			if (sshRemoteId) {
-				const sshConfig = getSshRemoteById(sshRemoteId);
-				if (!sshConfig) {
-					throw new Error(`SSH remote not found: ${sshRemoteId}`);
-				}
-				// Remote paths are POSIX regardless of what the desktop runs on, so
-				// join with '/' rather than path.join (which uses '\\' on Windows).
-				const destPath = await resolveUniqueZipPath(
-					`${parentDir.replace(/\\/g, '/')}/${folderName}`,
-					async (candidate) => {
-						const result = await existsRemote(candidate, sshConfig);
-						if (!result.success) {
-							throw new Error(result.error || 'Failed to check remote path');
-						}
-						return result.data === true;
-					}
-				);
-				const result = await compressFolderRemote(folderPath, destPath, sshConfig);
-				if (!result.success) {
-					throw new Error(result.error || 'Failed to compress remote folder');
-				}
-				return { success: true, path: destPath, name: path.posix.basename(destPath) };
-			}
+			return runLocalOrRemoteFs(options?.sshRemoteId, {
+				remote: async (sshConfig) => {
+					// Remote paths are POSIX regardless of what the desktop runs on, so
+					// join with '/' rather than path.join (which uses '\\' on Windows).
+					const destPath = await resolveUniqueZipPath(
+						`${parentDir.replace(/\\/g, '/')}/${folderName}`,
+						async (candidate) =>
+							unwrapRemoteFsResult(
+								await existsRemote(candidate, sshConfig),
+								'Failed to check remote path'
+							) === true
+					);
+					unwrapRemoteFsResult(
+						await compressFolderRemote(folderPath, destPath, sshConfig),
+						'Failed to compress remote folder'
+					);
+					return { success: true, path: destPath, name: path.posix.basename(destPath) };
+				},
+				local: async () => {
+					const destPath = await resolveUniqueZipPath(
+						path.join(parentDir, folderName),
+						async (candidate) => existsSync(candidate)
+					);
 
-			const destPath = await resolveUniqueZipPath(
-				path.join(parentDir, folderName),
-				async (candidate) => existsSync(candidate)
-			);
+					const { default: archiver } = await import('archiver');
+					await new Promise<void>((resolve, reject) => {
+						const output = createWriteStream(destPath);
+						const archive = archiver('zip', { zlib: { level: 9 } });
+						output.on('close', () => resolve());
+						output.on('error', reject);
+						archive.on('error', reject);
+						archive.pipe(output);
+						// Nest everything under the folder's own name so unzipping produces a
+						// single folder rather than spraying its contents into the cwd.
+						archive.directory(folderPath, folderName);
+						void archive.finalize();
+					});
 
-			const { default: archiver } = await import('archiver');
-			await new Promise<void>((resolve, reject) => {
-				const output = createWriteStream(destPath);
-				const archive = archiver('zip', { zlib: { level: 9 } });
-				output.on('close', () => resolve());
-				output.on('error', reject);
-				archive.on('error', reject);
-				archive.pipe(output);
-				// Nest everything under the folder's own name so unzipping produces a
-				// single folder rather than spraying its contents into the cwd.
-				archive.directory(folderPath, folderName);
-				void archive.finalize();
+					return { success: true, path: destPath, name: path.basename(destPath) };
+				},
 			});
-
-			return { success: true, path: destPath, name: path.basename(destPath) };
 		}
 	);
 
 	// Count items in a directory (for delete confirmation, supports SSH remote)
-	ipcMain.handle('fs:countItems', async (_, dirPath: string, sshRemoteId?: string) => {
-		try {
-			// SSH remote: dispatch to remote fs operations
-			if (sshRemoteId) {
-				const sshConfig = getSshRemoteById(sshRemoteId);
-				if (!sshConfig) {
-					throw new Error(`SSH remote not found: ${sshRemoteId}`);
-				}
+	ipcMain.handle('fs:countItems', async (_, dirPath: string, sshRemoteId?: string) =>
+		runLocalOrRemoteFs(sshRemoteId, {
+			wrapErrorPrefix: 'Failed to count items',
+			remote: async (sshConfig) => {
 				const result = await countItemsRemote(dirPath, sshConfig);
 				if (!result.success || !result.data) {
 					throw new Error(result.error || 'Failed to count remote items');
 				}
 				return result.data;
-			}
+			},
+			local: async () => {
+				let fileCount = 0;
+				let folderCount = 0;
 
-			// Local: standard fs count
-			let fileCount = 0;
-			let folderCount = 0;
-
-			const countRecursive = async (dir: string) => {
-				const entries = await fs.readdir(dir, { withFileTypes: true });
-				for (const entry of entries) {
-					const fullPath = path.join(dir, entry.name);
-					const resolved = await resolveDirentType(entry, fullPath);
-					if (resolved.isDirectory) {
-						folderCount++;
-						await countRecursive(fullPath);
-					} else {
-						// Files, symlinks-to-files, and broken symlinks all count as files
-						fileCount++;
+				const countRecursive = async (dir: string) => {
+					const entries = await fs.readdir(dir, { withFileTypes: true });
+					for (const entry of entries) {
+						const fullPath = path.join(dir, entry.name);
+						const resolved = await resolveDirentType(entry, fullPath);
+						if (resolved.isDirectory) {
+							folderCount++;
+							await countRecursive(fullPath);
+						} else {
+							// Files, symlinks-to-files, and broken symlinks all count as files
+							fileCount++;
+						}
 					}
-				}
-			};
+				};
 
-			await countRecursive(dirPath);
-			return { fileCount, folderCount };
-		} catch (error) {
-			throw new Error(`Failed to count items: ${error}`);
-		}
-	});
+				await countRecursive(dirPath);
+				return { fileCount, folderCount };
+			},
+		})
+	);
 
 	// Fetch image from URL and return as base64 data URL (avoids CORS issues)
 	// Only allows http/https and blocks requests to private/internal networks (SSRF protection)

@@ -758,31 +758,6 @@ async function scoreSusFactorDetailed(
 	}
 }
 
-/**
- * Score `text` and return the max-over-chunks verdict, or `null` when the check
- * could not run (no token, timeout, upstream error).
- *
- * Every completed scoring is logged, including passes, so the threshold can be
- * retuned against real traffic rather than a synthetic corpus.
- */
-export async function scoreSusFactor(
-	text: string,
-	threshold: number,
-	onLog: Logger,
-	context: string,
-	maxChars: number = MAX_SCORED_CHARS
-): Promise<SusFactorVerdict | null> {
-	const result = await scoreSusFactorDetailed(text, threshold, onLog, context, maxChars);
-	if (result.ok) return result.verdict;
-	if (result.reason !== 'empty-scorable-text') {
-		onLog(
-			'warn',
-			`[CUE] SusFactor check unavailable for ${context} (${result.reason}): ${result.detail ?? 'unknown error'}`
-		);
-	}
-	return null;
-}
-
 function noteFailOpen(detail: string): void {
 	failOpenStreak += 1;
 	lastFailOpenDetail = detail;

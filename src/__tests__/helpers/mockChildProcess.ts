@@ -62,3 +62,37 @@ export function makeFakePty(overrides: Partial<FakePty> = {}): FakePty {
 		...overrides,
 	};
 }
+
+/**
+ * Create a hoisting-safe mock module shape for `child_process` / `node:child_process`.
+ * Exposes both named exports and `default` referencing the same mock functions.
+ */
+export function createMockChildProcessModule(overrides: Record<string, any> = {}) {
+	const api: Record<string, any> = {
+		spawn: vi.fn(),
+		exec: vi.fn(),
+		execFile: vi.fn(),
+		execSync: vi.fn(),
+		execFileSync: vi.fn(),
+		fork: vi.fn(),
+		spawnSync: vi.fn(),
+		...overrides,
+	};
+	return {
+		...api,
+		default: api,
+	};
+}
+
+/**
+ * Merge child_process overrides onto the real module from `importOriginal`,
+ * mirroring the overrides onto both named exports and `default`.
+ */
+export async function createPartialChildProcessMock(
+	importOriginal: () => Promise<Record<string, any>>,
+	overrides: Record<string, any>
+) {
+	const actual = await importOriginal();
+	const merged = { ...actual, ...overrides };
+	return { ...merged, default: merged };
+}

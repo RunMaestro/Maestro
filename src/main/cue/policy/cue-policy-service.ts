@@ -1455,368 +1455,340 @@ export class CuePolicyService {
 		const settings = parsedConfig.settings ?? {};
 		const allSubNames = parsedConfig.subscriptions.map((s) => s.name).filter(Boolean);
 
+		interface BoundedNumericSoftBranch {
+			when: (value: number) => boolean;
+			severity: 'warn' | 'escalate';
+			message: (value: number) => string;
+			limitValue: number;
+			safeFix?: CuePolicySafeFix;
+			blastRadiusSummary?: (value: number) => string;
+			remediationSummary: string;
+		}
+
+		interface BoundedNumericRuleSpec {
+			policyId: string;
+			value: number | undefined;
+			fieldPath: string;
+			subjectPrefix?: string;
+			line?: number;
+			subscriptionName?: string;
+			pipelineName?: string;
+			nodeKey?: string;
+			sessionId?: string;
+			affectedAgents?: string[];
+			affectedSubscriptions: string[];
+			composedBounds?: { defaultMin: number; defaultMax: number };
+			staticBounds?: { minAllowed: number; maxAllowed: number };
+			hardLimitKind?: 'min' | 'max';
+			hardSafeFix?: (minAllowed: number, maxAllowed: number) => CuePolicySafeFix;
+			hardBlastRadiusSummary?: (value: number) => string;
+			blastRadiusExtra?: (value: number) => Partial<CueBlastRadiusPreview>;
+			hardRemediationRange?: (minAllowed: number, maxAllowed: number) => string;
+			softBranches?: BoundedNumericSoftBranch[];
+		}
+
+		const evaluateBoundedNumericRule = async (spec: BoundedNumericRuleSpec): Promise<void> => {
+			if (spec.value === undefined) return;
+			const value = spec.value;
+			const prefix = spec.subjectPrefix ?? '';
+			const common = {
+				policyId: spec.policyId,
+				currentValue: value,
+				line: spec.line,
+				...(spec.subscriptionName !== undefined ? { subscriptionName: spec.subscriptionName } : {}),
+				...(spec.pipelineName !== undefined ? { pipelineName: spec.pipelineName } : {}),
+				...(spec.nodeKey !== undefined ? { nodeKey: spec.nodeKey } : {}),
+				...(spec.sessionId !== undefined ? { sessionId: spec.sessionId } : {}),
+			};
+			const extraBlast = spec.blastRadiusExtra ? spec.blastRadiusExtra(value) : {};
+			const buildBlast = (summary: string): CueBlastRadiusPreview => ({
+				summary,
+				affectedAgents: spec.affectedAgents ?? [],
+				affectedSubscriptions: spec.affectedSubscriptions,
+				...extraBlast,
+			});
+
+			if (spec.composedBounds || spec.staticBounds) {
+				const composed = spec.composedBounds ? composeRule(spec.policyId) : undefined;
+				const minAllowed = spec.composedBounds
+					? (composed?.bounds?.minAllowed ?? spec.composedBounds.defaultMin)
+					: spec.staticBounds!.minAllowed;
+				const maxAllowed = spec.composedBounds
+					? (composed?.bounds?.maxAllowed ?? spec.composedBounds.defaultMax)
+					: spec.staticBounds!.maxAllowed;
+				const unsatisfiable = composed?.boundsUnsatisfiable === true;
+
+				if (unsatisfiable || value < minAllowed || value > maxAllowed) {
+					const hardRange = spec.hardRemediationRange
+						? spec.hardRemediationRange(minAllowed, maxAllowed)
+						: `between ${minAllowed} and ${maxAllowed}`;
+					await evaluateCandidate({
+						...common,
+						severity: 'block',
+						...(composed
+							? {
+									code: composed.enterpriseLocked
+										? 'CUE_MANAGED_CEILING_EXCEEDED'
+										: 'CUE_POLICY_BLOCKED',
+								}
+							: {}),
+						message: unsatisfiable
+							? `${prefix}${spec.fieldPath} (${value}) cannot satisfy contradictory managed bounds (${minAllowed}..${maxAllowed}).`
+							: `${prefix}${spec.fieldPath} (${value}) is outside allowed bounds (${minAllowed}..${maxAllowed}).`,
+						limitValue: spec.hardLimitKind === 'min' ? minAllowed : maxAllowed,
+						...(!unsatisfiable && spec.hardSafeFix
+							? { safeFix: spec.hardSafeFix(minAllowed, maxAllowed) }
+							: {}),
+						blastRadius: buildBlast(
+							spec.hardBlastRadiusSummary
+								? spec.hardBlastRadiusSummary(value)
+								: `${spec.fieldPath} set to ${value}.`
+						),
+						remediationSummary: unsatisfiable
+							? `Contradictory managed policy bounds forbid all values for ${spec.fieldPath}.`
+							: `Keep ${spec.fieldPath} ${hardRange}.`,
+						forceUnoverridable: true,
+					});
+					return;
+				}
+			}
+
+			for (const branch of spec.softBranches ?? []) {
+				if (branch.when(value)) {
+					await evaluateCandidate({
+						...common,
+						severity: branch.severity,
+						message: branch.message(value),
+						limitValue: branch.limitValue,
+						...(branch.safeFix ? { safeFix: branch.safeFix } : {}),
+						blastRadius: buildBlast(
+							branch.blastRadiusSummary
+								? branch.blastRadiusSummary(value)
+								: spec.hardBlastRadiusSummary
+									? spec.hardBlastRadiusSummary(value)
+									: `${spec.fieldPath} set to ${value}.`
+						),
+						remediationSummary: branch.remediationSummary,
+					});
+					return;
+				}
+			}
+		};
+
 		// ---------------------------------------------------------------------
 		// Settings-level checks (Tier 1 / Tier 2 / Tier 3)
 		// ---------------------------------------------------------------------
-		const maxConcurrent =
-			typeof settings.max_concurrent === 'number' ? settings.max_concurrent : undefined;
-		if (maxConcurrent !== undefined) {
-			const rule = composeRule('cue.guard.max-concurrent');
-			const minAllowed = rule.bounds?.minAllowed ?? 1;
-			const maxAllowed = rule.bounds?.maxAllowed ?? 16;
-			if (rule.boundsUnsatisfiable || maxConcurrent < minAllowed || maxConcurrent > maxAllowed) {
-				await evaluateCandidate({
-					policyId: 'cue.guard.max-concurrent',
-					severity: 'block',
-					code: rule.enterpriseLocked ? 'CUE_MANAGED_CEILING_EXCEEDED' : 'CUE_POLICY_BLOCKED',
-					message: rule.boundsUnsatisfiable
-						? `settings.max_concurrent (${maxConcurrent}) cannot satisfy contradictory managed bounds (${minAllowed}..${maxAllowed}).`
-						: `settings.max_concurrent (${maxConcurrent}) is outside allowed bounds (${minAllowed}..${maxAllowed}).`,
-					currentValue: maxConcurrent,
-					limitValue: maxAllowed,
-					line: lineIndex.settingsLines.get('max_concurrent'),
-					...(rule.boundsUnsatisfiable
-						? {}
-						: {
-								safeFix: {
-									label: `Set max_concurrent to ${Math.max(minAllowed, Math.min(presetConfig.max_concurrent, maxAllowed))}`,
-									patch: {
-										settings: {
-											max_concurrent: Math.max(
-												minAllowed,
-												Math.min(presetConfig.max_concurrent, maxAllowed)
-											),
-										},
-									},
-								},
-							}),
-					blastRadius: {
-						summary: `Allows up to ${maxConcurrent} concurrent Cue runs per agent.`,
-						affectedAgents: [],
-						affectedSubscriptions: allSubNames,
-						estimatedMaxParallelRuns: maxConcurrent,
-					},
-					remediationSummary: rule.boundsUnsatisfiable
-						? 'Contradictory managed policy bounds forbid all values for settings.max_concurrent.'
-						: `Keep settings.max_concurrent within ${minAllowed}..${maxAllowed}.`,
-					forceUnoverridable: true,
-				});
-			} else if (maxConcurrent > presetConfig.max_concurrent) {
-				const isSoftOnly =
-					presetConfig.max_concurrent_soft_warn !== undefined &&
-					maxConcurrent <= presetConfig.max_concurrent_soft_warn;
-				await evaluateCandidate({
-					policyId: 'cue.guard.max-concurrent',
-					severity: isSoftOnly ? 'warn' : 'escalate',
-					message: `settings.max_concurrent (${maxConcurrent}) exceeds ${presetState.preset} preset default (${presetConfig.max_concurrent}).`,
-					currentValue: maxConcurrent,
-					limitValue: presetConfig.max_concurrent,
-					line: lineIndex.settingsLines.get('max_concurrent'),
-					safeFix: {
-						label: `Use preset default (${presetConfig.max_concurrent})`,
-						patch: { settings: { max_concurrent: presetConfig.max_concurrent } },
-					},
-					blastRadius: {
-						summary: `Allows up to ${maxConcurrent} parallel runs per session.`,
-						affectedAgents: [],
-						affectedSubscriptions: allSubNames,
-						estimatedMaxParallelRuns: maxConcurrent,
-					},
-					remediationSummary: `Lower settings.max_concurrent to ${presetConfig.max_concurrent} or grant a Tier 1 waiver.`,
-				});
-			}
-		}
+		const settingsSafeFix = (
+			key: string,
+			value: number | string,
+			label = `Set ${key} to ${value}`
+		): CuePolicySafeFix => ({
+			label,
+			patch: { settings: { [key]: value } },
+		});
+		const settingsNum = (key: keyof typeof settings): number | undefined =>
+			typeof settings[key] === 'number' ? (settings[key] as number) : undefined;
+		const settingsRule = (
+			key: keyof typeof settings & string,
+			spec: Omit<BoundedNumericRuleSpec, 'value' | 'fieldPath' | 'line' | 'affectedSubscriptions'>
+		): BoundedNumericRuleSpec => ({
+			...spec,
+			value: settingsNum(key),
+			fieldPath: `settings.${key}`,
+			line: lineIndex.settingsLines.get(key),
+			affectedSubscriptions: allSubNames,
+		});
+		const maxConcurrent = settingsNum('max_concurrent');
 
-		const maxGlobalConcurrent =
-			typeof settings.max_global_concurrent === 'number'
-				? settings.max_global_concurrent
-				: undefined;
-		if (maxGlobalConcurrent !== undefined) {
-			if (
-				maxGlobalConcurrent < CUE_GLOBAL_CONCURRENCY_BOUNDS.minAllowed ||
-				maxGlobalConcurrent > CUE_GLOBAL_CONCURRENCY_BOUNDS.maxAllowed
-			) {
-				await evaluateCandidate({
-					policyId: 'cue.guard.max-concurrent',
-					severity: 'block',
-					message: `settings.max_global_concurrent (${maxGlobalConcurrent}) is outside allowed bounds (${CUE_GLOBAL_CONCURRENCY_BOUNDS.minAllowed}..${CUE_GLOBAL_CONCURRENCY_BOUNDS.maxAllowed}).`,
-					currentValue: maxGlobalConcurrent,
-					limitValue: CUE_GLOBAL_CONCURRENCY_BOUNDS.maxAllowed,
-					line: lineIndex.settingsLines.get('max_global_concurrent'),
-					safeFix: {
-						label: `Set max_global_concurrent to ${presetConfig.max_global_concurrent}`,
-						patch: { settings: { max_global_concurrent: presetConfig.max_global_concurrent } },
+		const settingsBoundedNumericRules: BoundedNumericRuleSpec[] = [
+			settingsRule('max_concurrent', {
+				policyId: 'cue.guard.max-concurrent',
+				composedBounds: { defaultMin: 1, defaultMax: 16 },
+				hardSafeFix: (minAllowed, maxAllowed) =>
+					settingsSafeFix(
+						'max_concurrent',
+						Math.max(minAllowed, Math.min(presetConfig.max_concurrent, maxAllowed))
+					),
+				hardBlastRadiusSummary: (v) => `Allows up to ${v} concurrent Cue runs per agent.`,
+				blastRadiusExtra: (v) => ({ estimatedMaxParallelRuns: v }),
+				hardRemediationRange: (minAllowed, maxAllowed) => `within ${minAllowed}..${maxAllowed}`,
+				softBranches: [
+					{
+						when: (v) => v > presetConfig.max_concurrent,
+						severity:
+							presetConfig.max_concurrent_soft_warn !== undefined &&
+							(maxConcurrent ?? 0) <= presetConfig.max_concurrent_soft_warn
+								? 'warn'
+								: 'escalate',
+						message: (v) =>
+							`settings.max_concurrent (${v}) exceeds ${presetState.preset} preset default (${presetConfig.max_concurrent}).`,
+						limitValue: presetConfig.max_concurrent,
+						safeFix: settingsSafeFix(
+							'max_concurrent',
+							presetConfig.max_concurrent,
+							`Use preset default (${presetConfig.max_concurrent})`
+						),
+						blastRadiusSummary: (v) => `Allows up to ${v} parallel runs per session.`,
+						remediationSummary: `Lower settings.max_concurrent to ${presetConfig.max_concurrent} or grant a Tier 1 waiver.`,
 					},
-					blastRadius: {
-						summary: `Allows up to ${maxGlobalConcurrent} concurrent Cue runs globally.`,
-						affectedAgents: [],
-						affectedSubscriptions: allSubNames,
-						estimatedMaxParallelRuns: maxGlobalConcurrent,
+				],
+			}),
+			settingsRule('max_global_concurrent', {
+				policyId: 'cue.guard.max-concurrent',
+				staticBounds: CUE_GLOBAL_CONCURRENCY_BOUNDS,
+				hardSafeFix: () =>
+					settingsSafeFix('max_global_concurrent', presetConfig.max_global_concurrent),
+				hardBlastRadiusSummary: (v) => `Allows up to ${v} concurrent Cue runs globally.`,
+				blastRadiusExtra: (v) => ({ estimatedMaxParallelRuns: v }),
+				hardRemediationRange: (_minAllowed, maxAllowed) => `within 1..${maxAllowed}`,
+				softBranches: [
+					{
+						when: (v) => v > presetConfig.max_global_concurrent,
+						severity: 'escalate',
+						message: (v) =>
+							`settings.max_global_concurrent (${v}) exceeds ${presetState.preset} preset default (${presetConfig.max_global_concurrent}).`,
+						limitValue: presetConfig.max_global_concurrent,
+						safeFix: settingsSafeFix('max_global_concurrent', presetConfig.max_global_concurrent),
+						blastRadiusSummary: (v) => `Allows up to ${v} concurrent runs across all agents.`,
+						remediationSummary: `Lower settings.max_global_concurrent to ${presetConfig.max_global_concurrent} or grant a Tier 1 waiver.`,
 					},
-					remediationSummary: `Keep settings.max_global_concurrent within 1..${CUE_GLOBAL_CONCURRENCY_BOUNDS.maxAllowed}.`,
-					forceUnoverridable: true,
-				});
-			} else if (maxGlobalConcurrent > presetConfig.max_global_concurrent) {
-				await evaluateCandidate({
-					policyId: 'cue.guard.max-concurrent',
-					severity: 'escalate',
-					message: `settings.max_global_concurrent (${maxGlobalConcurrent}) exceeds ${presetState.preset} preset default (${presetConfig.max_global_concurrent}).`,
-					currentValue: maxGlobalConcurrent,
-					limitValue: presetConfig.max_global_concurrent,
-					line: lineIndex.settingsLines.get('max_global_concurrent'),
-					safeFix: {
-						label: `Set max_global_concurrent to ${presetConfig.max_global_concurrent}`,
-						patch: { settings: { max_global_concurrent: presetConfig.max_global_concurrent } },
+				],
+			}),
+			settingsRule('queue_size', {
+				policyId: 'cue.guard.queue-size',
+				composedBounds: { defaultMin: 0, defaultMax: 5_000 },
+				hardSafeFix: () => settingsSafeFix('queue_size', 512, 'Reset queue_size to 512'),
+				hardBlastRadiusSummary: (v) => `Persisted queue size ${v}.`,
+				softBranches: [
+					{
+						when: (v) => v === 0 || v > 1_000,
+						severity: 'warn',
+						message: (v) =>
+							v === 0
+								? 'settings.queue_size is 0; incoming events while busy will be dropped immediately.'
+								: `settings.queue_size (${v}) exceeds recommended soft limit (1000).`,
+						limitValue: 1_000,
+						safeFix: settingsSafeFix('queue_size', 512),
+						blastRadiusSummary: (v) => `Queue buffer set to ${v} entries.`,
+						remediationSummary:
+							'Use settings.queue_size between 1 and 1000 or waive cue.guard.queue-size.',
 					},
-					blastRadius: {
-						summary: `Allows up to ${maxGlobalConcurrent} concurrent runs across all agents.`,
-						affectedAgents: [],
-						affectedSubscriptions: allSubNames,
-						estimatedMaxParallelRuns: maxGlobalConcurrent,
+				],
+			}),
+			settingsRule('max_chain_depth', {
+				policyId: 'cue.guard.chain-depth',
+				composedBounds: { defaultMin: 1, defaultMax: 15 },
+				hardSafeFix: () => settingsSafeFix('max_chain_depth', presetConfig.max_chain_depth),
+				hardBlastRadiusSummary: (v) => `Allows chain depth up to ${v} hops.`,
+				softBranches: [
+					{
+						when: (v) => v > presetConfig.max_chain_depth,
+						severity: 'escalate',
+						message: (v) =>
+							`settings.max_chain_depth (${v}) exceeds ${presetState.preset} preset default (${presetConfig.max_chain_depth}).`,
+						limitValue: presetConfig.max_chain_depth,
+						safeFix: settingsSafeFix('max_chain_depth', presetConfig.max_chain_depth),
+						remediationSummary: `Lower settings.max_chain_depth to ${presetConfig.max_chain_depth} or grant a Tier 1 waiver.`,
 					},
-					remediationSummary: `Lower settings.max_global_concurrent to ${presetConfig.max_global_concurrent} or grant a Tier 1 waiver.`,
-				});
-			}
-		}
-
-		const queueSize = typeof settings.queue_size === 'number' ? settings.queue_size : undefined;
-		if (queueSize !== undefined) {
-			const rule = composeRule('cue.guard.queue-size');
-			const minAllowed = rule.bounds?.minAllowed ?? 0;
-			const maxAllowed = rule.bounds?.maxAllowed ?? 5_000;
-			if (rule.boundsUnsatisfiable || queueSize < minAllowed || queueSize > maxAllowed) {
-				await evaluateCandidate({
-					policyId: 'cue.guard.queue-size',
-					severity: 'block',
-					code: rule.enterpriseLocked ? 'CUE_MANAGED_CEILING_EXCEEDED' : 'CUE_POLICY_BLOCKED',
-					message: rule.boundsUnsatisfiable
-						? `settings.queue_size (${queueSize}) cannot satisfy contradictory managed bounds (${minAllowed}..${maxAllowed}).`
-						: `settings.queue_size (${queueSize}) is outside allowed bounds (${minAllowed}..${maxAllowed}).`,
-					currentValue: queueSize,
-					limitValue: maxAllowed,
-					line: lineIndex.settingsLines.get('queue_size'),
-					...(rule.boundsUnsatisfiable
-						? {}
-						: {
-								safeFix: {
-									label: 'Reset queue_size to 512',
-									patch: { settings: { queue_size: 512 } },
-								},
-							}),
-					blastRadius: {
-						summary: `Persisted queue size ${queueSize}.`,
-						affectedAgents: [],
-						affectedSubscriptions: allSubNames,
+					{
+						when: (v) => v > 4,
+						severity: 'warn',
+						message: (v) => `settings.max_chain_depth (${v}) exceeds soft recommendation (4).`,
+						limitValue: 4,
+						remediationSummary: 'Keep max_chain_depth <= 4 for low amplification risk.',
 					},
-					remediationSummary: rule.boundsUnsatisfiable
-						? 'Contradictory managed policy bounds forbid all values for settings.queue_size.'
-						: `Keep settings.queue_size between ${minAllowed} and ${maxAllowed}.`,
-					forceUnoverridable: true,
-				});
-			} else if (queueSize === 0 || queueSize > 1_000) {
-				await evaluateCandidate({
-					policyId: 'cue.guard.queue-size',
-					severity: 'warn',
-					message:
-						queueSize === 0
-							? 'settings.queue_size is 0; incoming events while busy will be dropped immediately.'
-							: `settings.queue_size (${queueSize}) exceeds recommended soft limit (1000).`,
-					currentValue: queueSize,
-					limitValue: 1_000,
-					line: lineIndex.settingsLines.get('queue_size'),
-					safeFix: {
-						label: 'Set queue_size to 512',
-						patch: { settings: { queue_size: 512 } },
+				],
+			}),
+			settingsRule('max_chain_runs', {
+				policyId: 'cue.risk.high-fanout-amplification',
+				staticBounds: CUE_CHAIN_RUNS_BOUNDS,
+				hardSafeFix: () => settingsSafeFix('max_chain_runs', presetConfig.max_chain_runs),
+				hardBlastRadiusSummary: (v) => `Allows up to ${v} total runs per trigger chain tree.`,
+				blastRadiusExtra: (v) => ({ estimatedMaxChainRuns: v }),
+				softBranches: [
+					{
+						when: (v) => v > presetConfig.max_chain_runs,
+						severity: 'escalate',
+						message: (v) =>
+							`settings.max_chain_runs (${v}) exceeds ${presetState.preset} preset limit (${presetConfig.max_chain_runs}).`,
+						limitValue: presetConfig.max_chain_runs,
+						safeFix: settingsSafeFix('max_chain_runs', presetConfig.max_chain_runs),
+						blastRadiusSummary: (v) => `Allows up to ${v} total runs per chain tree.`,
+						remediationSummary: `Lower settings.max_chain_runs to ${presetConfig.max_chain_runs} or grant a Tier 2 waiver.`,
 					},
-					blastRadius: {
-						summary: `Queue buffer set to ${queueSize} entries.`,
-						affectedAgents: [],
-						affectedSubscriptions: allSubNames,
+				],
+			}),
+			settingsRule('timeout_minutes', {
+				policyId: 'cue.guard.timeout-minutes',
+				composedBounds: { defaultMin: 1, defaultMax: 480 },
+				hardSafeFix: () => settingsSafeFix('timeout_minutes', 30),
+				hardBlastRadiusSummary: (v) => `Per-run timeout set to ${v} minutes.`,
+				softBranches: [
+					{
+						when: (v) => v > 120,
+						severity: 'warn',
+						message: (v) => `settings.timeout_minutes (${v}m) exceeds recommended 120m soft limit.`,
+						limitValue: 120,
+						safeFix: settingsSafeFix('timeout_minutes', 120),
+						blastRadiusSummary: (v) => `Runs may hold concurrency slots up to ${v} minutes.`,
+						remediationSummary:
+							'Keep settings.timeout_minutes <= 120 or waive cue.guard.timeout-minutes.',
 					},
-					remediationSummary:
-						'Use settings.queue_size between 1 and 1000 or waive cue.guard.queue-size.',
-				});
-			}
-		}
-
-		const maxChainDepth =
-			typeof settings.max_chain_depth === 'number' ? settings.max_chain_depth : undefined;
-		if (maxChainDepth !== undefined) {
-			const rule = composeRule('cue.guard.chain-depth');
-			const minAllowed = rule.bounds?.minAllowed ?? 1;
-			const maxAllowed = rule.bounds?.maxAllowed ?? 15;
-			if (rule.boundsUnsatisfiable || maxChainDepth < minAllowed || maxChainDepth > maxAllowed) {
-				await evaluateCandidate({
-					policyId: 'cue.guard.chain-depth',
-					severity: 'block',
-					code: rule.enterpriseLocked ? 'CUE_MANAGED_CEILING_EXCEEDED' : 'CUE_POLICY_BLOCKED',
-					message: rule.boundsUnsatisfiable
-						? `settings.max_chain_depth (${maxChainDepth}) cannot satisfy contradictory managed bounds (${minAllowed}..${maxAllowed}).`
-						: `settings.max_chain_depth (${maxChainDepth}) is outside allowed bounds (${minAllowed}..${maxAllowed}).`,
-					currentValue: maxChainDepth,
-					limitValue: maxAllowed,
-					line: lineIndex.settingsLines.get('max_chain_depth'),
-					...(rule.boundsUnsatisfiable
-						? {}
-						: {
-								safeFix: {
-									label: `Set max_chain_depth to ${presetConfig.max_chain_depth}`,
-									patch: { settings: { max_chain_depth: presetConfig.max_chain_depth } },
-								},
-							}),
-					blastRadius: {
-						summary: `Allows chain depth up to ${maxChainDepth} hops.`,
-						affectedAgents: [],
-						affectedSubscriptions: allSubNames,
+				],
+			}),
+			settingsRule('max_runs_per_hour', {
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				softBranches: [
+					{
+						when: (v) => v > presetConfig.max_runs_per_hour,
+						severity: 'escalate',
+						message: (v) =>
+							`settings.max_runs_per_hour (${v}) exceeds ${presetState.preset} preset cap (${presetConfig.max_runs_per_hour}).`,
+						limitValue: presetConfig.max_runs_per_hour,
+						safeFix: settingsSafeFix('max_runs_per_hour', presetConfig.max_runs_per_hour),
+						blastRadiusSummary: (v) => `Permits up to ${v} runs per hour.`,
+						remediationSummary: `Keep max_runs_per_hour <= ${presetConfig.max_runs_per_hour} or grant a Tier 2 waiver.`,
 					},
-					remediationSummary: rule.boundsUnsatisfiable
-						? 'Contradictory managed policy bounds forbid all values for settings.max_chain_depth.'
-						: `Keep settings.max_chain_depth between ${minAllowed} and ${maxAllowed}.`,
-					forceUnoverridable: true,
-				});
-			} else if (maxChainDepth > presetConfig.max_chain_depth) {
-				await evaluateCandidate({
-					policyId: 'cue.guard.chain-depth',
-					severity: 'escalate',
-					message: `settings.max_chain_depth (${maxChainDepth}) exceeds ${presetState.preset} preset default (${presetConfig.max_chain_depth}).`,
-					currentValue: maxChainDepth,
-					limitValue: presetConfig.max_chain_depth,
-					line: lineIndex.settingsLines.get('max_chain_depth'),
-					safeFix: {
-						label: `Set max_chain_depth to ${presetConfig.max_chain_depth}`,
-						patch: { settings: { max_chain_depth: presetConfig.max_chain_depth } },
+				],
+			}),
+			settingsRule('max_tokens_per_day', {
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				blastRadiusExtra: (v) => ({ estimatedMaxDailyTokens: v }),
+				softBranches: [
+					{
+						when: (v) => v > presetConfig.max_tokens_per_day,
+						severity: 'escalate',
+						message: (v) =>
+							`settings.max_tokens_per_day (${v}) exceeds ${presetState.preset} preset cap (${presetConfig.max_tokens_per_day}).`,
+						limitValue: presetConfig.max_tokens_per_day,
+						safeFix: settingsSafeFix('max_tokens_per_day', presetConfig.max_tokens_per_day),
+						blastRadiusSummary: (v) => `Raises rolling 24h token cap to ${v}.`,
+						remediationSummary: `Keep max_tokens_per_day <= ${presetConfig.max_tokens_per_day} or grant a Tier 2 waiver.`,
 					},
-					blastRadius: {
-						summary: `Allows chain depth up to ${maxChainDepth} hops.`,
-						affectedAgents: [],
-						affectedSubscriptions: allSubNames,
+				],
+			}),
+			settingsRule('circuit_breaker_failures', {
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				softBranches: [
+					{
+						when: (v) => v > presetConfig.circuit_breaker_failures,
+						severity: 'escalate',
+						message: (v) =>
+							`settings.circuit_breaker_failures (${v}) exceeds ${presetState.preset} preset threshold (${presetConfig.circuit_breaker_failures}).`,
+						limitValue: presetConfig.circuit_breaker_failures,
+						safeFix: settingsSafeFix(
+							'circuit_breaker_failures',
+							presetConfig.circuit_breaker_failures
+						),
+						blastRadiusSummary: (v) =>
+							`Allows ${v} consecutive failures before circuit breaker trips.`,
+						remediationSummary: `Keep circuit_breaker_failures <= ${presetConfig.circuit_breaker_failures} or grant a Tier 2 waiver.`,
 					},
-					remediationSummary: `Lower settings.max_chain_depth to ${presetConfig.max_chain_depth} or grant a Tier 1 waiver.`,
-				});
-			} else if (maxChainDepth > 4) {
-				await evaluateCandidate({
-					policyId: 'cue.guard.chain-depth',
-					severity: 'warn',
-					message: `settings.max_chain_depth (${maxChainDepth}) exceeds soft recommendation (4).`,
-					currentValue: maxChainDepth,
-					limitValue: 4,
-					line: lineIndex.settingsLines.get('max_chain_depth'),
-					blastRadius: {
-						summary: `Allows chain depth up to ${maxChainDepth} hops.`,
-						affectedAgents: [],
-						affectedSubscriptions: allSubNames,
-					},
-					remediationSummary: 'Keep max_chain_depth <= 4 for low amplification risk.',
-				});
-			}
-		}
-
-		const maxChainRuns =
-			typeof settings.max_chain_runs === 'number' ? settings.max_chain_runs : undefined;
-		if (maxChainRuns !== undefined) {
-			if (
-				maxChainRuns < CUE_CHAIN_RUNS_BOUNDS.minAllowed ||
-				maxChainRuns > CUE_CHAIN_RUNS_BOUNDS.maxAllowed
-			) {
-				await evaluateCandidate({
-					policyId: 'cue.risk.high-fanout-amplification',
-					severity: 'block',
-					message: `settings.max_chain_runs (${maxChainRuns}) is outside allowed bounds (1..${CUE_CHAIN_RUNS_BOUNDS.maxAllowed}).`,
-					currentValue: maxChainRuns,
-					limitValue: CUE_CHAIN_RUNS_BOUNDS.maxAllowed,
-					line: lineIndex.settingsLines.get('max_chain_runs'),
-					safeFix: {
-						label: `Set max_chain_runs to ${presetConfig.max_chain_runs}`,
-						patch: { settings: { max_chain_runs: presetConfig.max_chain_runs } },
-					},
-					blastRadius: {
-						summary: `Allows up to ${maxChainRuns} total runs per trigger chain tree.`,
-						affectedAgents: [],
-						affectedSubscriptions: allSubNames,
-						estimatedMaxChainRuns: maxChainRuns,
-					},
-					remediationSummary: `Keep settings.max_chain_runs between 1 and ${CUE_CHAIN_RUNS_BOUNDS.maxAllowed}.`,
-					forceUnoverridable: true,
-				});
-			} else if (maxChainRuns > presetConfig.max_chain_runs) {
-				await evaluateCandidate({
-					policyId: 'cue.risk.high-fanout-amplification',
-					severity: 'escalate',
-					message: `settings.max_chain_runs (${maxChainRuns}) exceeds ${presetState.preset} preset limit (${presetConfig.max_chain_runs}).`,
-					currentValue: maxChainRuns,
-					limitValue: presetConfig.max_chain_runs,
-					line: lineIndex.settingsLines.get('max_chain_runs'),
-					safeFix: {
-						label: `Set max_chain_runs to ${presetConfig.max_chain_runs}`,
-						patch: { settings: { max_chain_runs: presetConfig.max_chain_runs } },
-					},
-					blastRadius: {
-						summary: `Allows up to ${maxChainRuns} total runs per chain tree.`,
-						affectedAgents: [],
-						affectedSubscriptions: allSubNames,
-						estimatedMaxChainRuns: maxChainRuns,
-					},
-					remediationSummary: `Lower settings.max_chain_runs to ${presetConfig.max_chain_runs} or grant a Tier 2 waiver.`,
-				});
-			}
-		}
-
-		const timeoutMinutes =
-			typeof settings.timeout_minutes === 'number' ? settings.timeout_minutes : undefined;
-		if (timeoutMinutes !== undefined) {
-			const rule = composeRule('cue.guard.timeout-minutes');
-			const minAllowed = rule.bounds?.minAllowed ?? 1;
-			const maxAllowed = rule.bounds?.maxAllowed ?? 480;
-			if (rule.boundsUnsatisfiable || timeoutMinutes < minAllowed || timeoutMinutes > maxAllowed) {
-				await evaluateCandidate({
-					policyId: 'cue.guard.timeout-minutes',
-					severity: 'block',
-					code: rule.enterpriseLocked ? 'CUE_MANAGED_CEILING_EXCEEDED' : 'CUE_POLICY_BLOCKED',
-					message: rule.boundsUnsatisfiable
-						? `settings.timeout_minutes (${timeoutMinutes}) cannot satisfy contradictory managed bounds (${minAllowed}..${maxAllowed}).`
-						: `settings.timeout_minutes (${timeoutMinutes}) is outside allowed bounds (${minAllowed}..${maxAllowed}).`,
-					currentValue: timeoutMinutes,
-					limitValue: maxAllowed,
-					line: lineIndex.settingsLines.get('timeout_minutes'),
-					...(rule.boundsUnsatisfiable
-						? {}
-						: {
-								safeFix: {
-									label: 'Set timeout_minutes to 30',
-									patch: { settings: { timeout_minutes: 30 } },
-								},
-							}),
-					blastRadius: {
-						summary: `Per-run timeout set to ${timeoutMinutes} minutes.`,
-						affectedAgents: [],
-						affectedSubscriptions: allSubNames,
-					},
-					remediationSummary: rule.boundsUnsatisfiable
-						? 'Contradictory managed policy bounds forbid all values for settings.timeout_minutes.'
-						: `Keep settings.timeout_minutes between ${minAllowed} and ${maxAllowed}.`,
-					forceUnoverridable: true,
-				});
-			} else if (timeoutMinutes > 120) {
-				await evaluateCandidate({
-					policyId: 'cue.guard.timeout-minutes',
-					severity: 'warn',
-					message: `settings.timeout_minutes (${timeoutMinutes}m) exceeds recommended 120m soft limit.`,
-					currentValue: timeoutMinutes,
-					limitValue: 120,
-					line: lineIndex.settingsLines.get('timeout_minutes'),
-					safeFix: {
-						label: 'Set timeout_minutes to 120',
-						patch: { settings: { timeout_minutes: 120 } },
-					},
-					blastRadius: {
-						summary: `Runs may hold concurrency slots up to ${timeoutMinutes} minutes.`,
-						affectedAgents: [],
-						affectedSubscriptions: allSubNames,
-					},
-					remediationSummary:
-						'Keep settings.timeout_minutes <= 120 or waive cue.guard.timeout-minutes.',
-				});
-			}
+				],
+			}),
+		];
+		for (const spec of settingsBoundedNumericRules) {
+			await evaluateBoundedNumericRule(spec);
 		}
 
 		// Rate, budget, and SusFactor settings checks.
@@ -1828,30 +1800,6 @@ export class CuePolicyService {
 				settings.max_cost_usd_per_day > presetConfig.max_cost_usd_per_day) ||
 			(typeof settings.max_tokens_per_day === 'number' &&
 				settings.max_tokens_per_day > presetConfig.max_tokens_per_day);
-
-		if (
-			typeof settings.max_runs_per_hour === 'number' &&
-			settings.max_runs_per_hour > presetConfig.max_runs_per_hour
-		) {
-			await evaluateCandidate({
-				policyId: 'cue.risk.cost-or-rate-cap-bypass',
-				severity: 'escalate',
-				message: `settings.max_runs_per_hour (${settings.max_runs_per_hour}) exceeds ${presetState.preset} preset cap (${presetConfig.max_runs_per_hour}).`,
-				currentValue: settings.max_runs_per_hour,
-				limitValue: presetConfig.max_runs_per_hour,
-				line: lineIndex.settingsLines.get('max_runs_per_hour'),
-				safeFix: {
-					label: `Set max_runs_per_hour to ${presetConfig.max_runs_per_hour}`,
-					patch: { settings: { max_runs_per_hour: presetConfig.max_runs_per_hour } },
-				},
-				blastRadius: {
-					summary: `Permits up to ${settings.max_runs_per_hour} runs per hour.`,
-					affectedAgents: [],
-					affectedSubscriptions: allSubNames,
-				},
-				remediationSummary: `Keep max_runs_per_hour <= ${presetConfig.max_runs_per_hour} or grant a Tier 2 waiver.`,
-			});
-		}
 
 		if (
 			settings.max_cost_usd_per_day === null ||
@@ -1884,57 +1832,6 @@ export class CuePolicyService {
 						: {}),
 				},
 				remediationSummary: `Keep max_cost_usd_per_day <= $${presetConfig.max_cost_usd_per_day} or grant a Tier 2 waiver.`,
-			});
-		}
-
-		if (
-			typeof settings.max_tokens_per_day === 'number' &&
-			settings.max_tokens_per_day > presetConfig.max_tokens_per_day
-		) {
-			await evaluateCandidate({
-				policyId: 'cue.risk.cost-or-rate-cap-bypass',
-				severity: 'escalate',
-				message: `settings.max_tokens_per_day (${settings.max_tokens_per_day}) exceeds ${presetState.preset} preset cap (${presetConfig.max_tokens_per_day}).`,
-				currentValue: settings.max_tokens_per_day,
-				limitValue: presetConfig.max_tokens_per_day,
-				line: lineIndex.settingsLines.get('max_tokens_per_day'),
-				safeFix: {
-					label: `Set max_tokens_per_day to ${presetConfig.max_tokens_per_day}`,
-					patch: { settings: { max_tokens_per_day: presetConfig.max_tokens_per_day } },
-				},
-				blastRadius: {
-					summary: `Raises rolling 24h token cap to ${settings.max_tokens_per_day}.`,
-					affectedAgents: [],
-					affectedSubscriptions: allSubNames,
-					estimatedMaxDailyTokens: settings.max_tokens_per_day,
-				},
-				remediationSummary: `Keep max_tokens_per_day <= ${presetConfig.max_tokens_per_day} or grant a Tier 2 waiver.`,
-			});
-		}
-
-		if (
-			typeof settings.circuit_breaker_failures === 'number' &&
-			settings.circuit_breaker_failures > presetConfig.circuit_breaker_failures
-		) {
-			await evaluateCandidate({
-				policyId: 'cue.risk.cost-or-rate-cap-bypass',
-				severity: 'escalate',
-				message: `settings.circuit_breaker_failures (${settings.circuit_breaker_failures}) exceeds ${presetState.preset} preset threshold (${presetConfig.circuit_breaker_failures}).`,
-				currentValue: settings.circuit_breaker_failures,
-				limitValue: presetConfig.circuit_breaker_failures,
-				line: lineIndex.settingsLines.get('circuit_breaker_failures'),
-				safeFix: {
-					label: `Set circuit_breaker_failures to ${presetConfig.circuit_breaker_failures}`,
-					patch: {
-						settings: { circuit_breaker_failures: presetConfig.circuit_breaker_failures },
-					},
-				},
-				blastRadius: {
-					summary: `Allows ${settings.circuit_breaker_failures} consecutive failures before circuit breaker trips.`,
-					affectedAgents: [],
-					affectedSubscriptions: allSubNames,
-				},
-				remediationSummary: `Keep circuit_breaker_failures <= ${presetConfig.circuit_breaker_failures} or grant a Tier 2 waiver.`,
 			});
 		}
 
@@ -2016,15 +1913,32 @@ export class CuePolicyService {
 		for (const sub of parsedConfig.subscriptions) {
 			const subName = sub.name ?? '';
 			const subSessionId = isNonEmptyTarget(sub.agent_id) ? sub.agent_id : undefined;
-			const evaluateSubCandidate = (
-				candidate: Omit<Parameters<typeof evaluateCandidate>[0], 'sessionId'>
-			) => evaluateCandidate({ ...candidate, sessionId: subSessionId });
 			const nodeKey = sub.target_node_key ?? subName;
 			const external = isExternalTriggerEvent(sub.event ?? '');
 			const affectedAgents = [
 				...(sub.agent_id ? [sub.agent_id] : []),
 				...(Array.isArray(sub.fan_out) ? sub.fan_out : []),
 			];
+			const evaluateSubCandidate = (
+				candidate: Omit<
+					Parameters<typeof evaluateCandidate>[0],
+					'sessionId' | 'subscriptionName' | 'pipelineName' | 'nodeKey' | 'blastRadius'
+				> & {
+					blastRadius: Omit<CueBlastRadiusPreview, 'affectedAgents' | 'affectedSubscriptions'>;
+				}
+			) =>
+				evaluateCandidate({
+					...candidate,
+					subscriptionName: subName,
+					pipelineName: sub.pipeline_name,
+					nodeKey,
+					sessionId: subSessionId,
+					blastRadius: {
+						affectedAgents,
+						affectedSubscriptions: [subName],
+						...candidate.blastRadius,
+					},
+				});
 
 			// Tier 0: sub-name-identity
 			if (subName && !SUB_NAME_SAFE_REGEX.test(subName)) {
@@ -2033,21 +1947,13 @@ export class CuePolicyService {
 				await evaluateSubCandidate({
 					policyId: 'cue.floor.sub-name-identity',
 					severity: 'block',
-					subscriptionName: subName,
-					pipelineName: sub.pipeline_name,
 					line: lookupSubLine(lineIndex, subName, 'name'),
-					nodeKey,
 					message: `Subscription name "${subName}" violates identity floor (must not contain colons or control characters and must be <= 128 chars).`,
 					currentValue: subName,
-					safeFix: {
-						label: `Rename subscription to "${sanitized}"`,
-						patch: { name: sanitized },
-					},
+					safeFix: { label: `Rename subscription to "${sanitized}"`, patch: { name: sanitized } },
 					blastRadius: {
 						summary:
 							'Colons and control characters collide with internal fan-in and output phase keys.',
-						affectedAgents,
-						affectedSubscriptions: [subName],
 					},
 					remediationSummary: `Rename subscription to remove ':' and control characters (e.g. "${sanitized}").`,
 				});
@@ -2058,21 +1964,14 @@ export class CuePolicyService {
 				await evaluateSubCandidate({
 					policyId: 'cue.floor.path-containment',
 					severity: 'block',
-					subscriptionName: subName,
-					pipelineName: sub.pipeline_name,
 					line: lookupSubLine(lineIndex, subName, 'watch'),
-					nodeKey,
 					message: `Subscription "${subName}" watch glob "${sub.watch}" escapes projectRoot.`,
 					currentValue: sub.watch,
 					safeFix: {
 						label: 'Scope watch glob to project-relative "src/**/*"',
 						patch: { watch: 'src/**/*' },
 					},
-					blastRadius: {
-						summary: 'File watcher pattern escapes projectRoot.',
-						affectedAgents,
-						affectedSubscriptions: [subName],
-					},
+					blastRadius: { summary: 'File watcher pattern escapes projectRoot.' },
 					remediationSummary:
 						'Use a project-relative watch glob with no ".." segments or leading drive/root.',
 				});
@@ -2116,16 +2015,11 @@ export class CuePolicyService {
 					await evaluateSubCandidate({
 						policyId: 'cue.floor.path-containment',
 						severity: 'block',
-						subscriptionName: subName,
-						pipelineName: sub.pipeline_name,
 						line: lookupSubLine(lineIndex, subName, ref.field.split('.')[0]),
-						nodeKey,
 						message: `Subscription "${subName}" ${ref.field} "${ref.filePath}" escapes projectRoot containment.`,
 						currentValue: ref.filePath,
 						blastRadius: {
 							summary: 'Prompt file reference points outside projectRoot / .maestro.',
-							affectedAgents,
-							affectedSubscriptions: [subName],
 						},
 						remediationSummary: `Place ${ref.field} inside projectRoot or .maestro/prompts/ without symlinks escaping the project.`,
 					});
@@ -2142,19 +2036,14 @@ export class CuePolicyService {
 				await evaluateSubCandidate({
 					policyId: 'cue.floor.secret-redaction',
 					severity: 'block',
-					subscriptionName: subName,
-					pipelineName: sub.pipeline_name,
 					line:
 						lookupSubLine(lineIndex, subName, 'secret') ??
 						lookupSubLine(lineIndex, subName, 'webhook'),
-					nodeKey,
 					message: `Subscription "${subName}" webhook.secret must be at least ${MIN_WEBHOOK_SECRET_LENGTH} characters (got ${sub.webhook.secret.length}).`,
 					currentValue: sub.webhook.secret.length,
 					limitValue: MIN_WEBHOOK_SECRET_LENGTH,
 					blastRadius: {
 						summary: 'Weak webhook secret allows brute-forcing inbound webhook authentication.',
-						affectedAgents,
-						affectedSubscriptions: [subName],
 					},
 					remediationSummary: `Set webhook.secret to a high-entropy string of at least ${MIN_WEBHOOK_SECRET_LENGTH} characters.`,
 				});
@@ -2171,24 +2060,16 @@ export class CuePolicyService {
 				await evaluateSubCandidate({
 					policyId: 'cue.floor.shell-arg-safety',
 					severity: 'block',
-					subscriptionName: subName,
-					pipelineName: sub.pipeline_name,
 					line:
 						lookupSubLine(lineIndex, subName, 'shell_arg_mode') ??
 						lookupSubLine(lineIndex, subName, 'command'),
-					nodeKey,
 					message: `Subscription "${subName}" uses shell_arg_mode: 'posix-quoted', which is forbidden on Windows cmd.exe.`,
 					currentValue: 'posix-quoted',
 					limitValue: 'env-only',
-					safeFix: {
-						label: 'Switch to env-only ($CUE_*)',
-						patch: { shell_arg_mode: 'env-only' },
-					},
+					safeFix: { label: 'Switch to env-only ($CUE_*)', patch: { shell_arg_mode: 'env-only' } },
 					blastRadius: {
 						summary:
 							'POSIX single-quoting does not escape Windows cmd.exe metacharacters (^, %VAR%, &, |).',
-						affectedAgents,
-						affectedSubscriptions: [subName],
 						shellCommands: sub.command?.mode === 'shell' ? [sub.command.shell] : undefined,
 					},
 					remediationSummary:
@@ -2201,26 +2082,18 @@ export class CuePolicyService {
 				await evaluateSubCandidate({
 					policyId: 'cue.risk.shell-untrusted-payload',
 					severity: 'escalate',
-					subscriptionName: subName,
-					pipelineName: sub.pipeline_name,
 					line:
 						lookupSubLine(lineIndex, subName, 'shell_arg_mode') ??
 						lookupSubLine(lineIndex, subName, 'command'),
-					nodeKey,
 					message:
 						effectiveShellArgMode === 'raw-legacy'
 							? `Subscription "${subName}" uses shell_arg_mode: 'raw-legacy', which interpolates template values directly into shell syntax.`
 							: `Subscription "${subName}" runs a shell command on external trigger "${sub.event}".`,
 					currentValue: effectiveShellArgMode,
 					limitValue: 'env-only',
-					safeFix: {
-						label: 'Switch to env-only ($CUE_*)',
-						patch: { shell_arg_mode: 'env-only' },
-					},
+					safeFix: { label: 'Switch to env-only ($CUE_*)', patch: { shell_arg_mode: 'env-only' } },
 					blastRadius: {
 						summary: `Executes shell command in projectRoot on ${sub.event} (mode: ${effectiveShellArgMode}).`,
-						affectedAgents,
-						affectedSubscriptions: [subName],
 						triggerSource: sub.event,
 						shellCommands: shellText ? [shellText] : undefined,
 					},
@@ -2229,218 +2102,134 @@ export class CuePolicyService {
 				});
 			}
 
-			// Tier 1: heartbeat-interval
+			// Tier 1: heartbeat-interval, poll-interval, payload/debounce limits
+			const subRuleContext = {
+				subjectPrefix: `Subscription "${subName}" `,
+				subscriptionName: subName,
+				pipelineName: sub.pipeline_name,
+				nodeKey,
+				sessionId: subSessionId,
+				affectedAgents,
+				affectedSubscriptions: [subName],
+			};
+
 			if (sub.event === 'time.heartbeat' && typeof sub.interval_minutes === 'number') {
-				const rule = composeRule('cue.guard.heartbeat-interval');
-				const minAllowed = rule.bounds?.minAllowed ?? 0.25;
-				const maxAllowed = rule.bounds?.maxAllowed ?? 10_080;
-				if (
-					rule.boundsUnsatisfiable ||
-					sub.interval_minutes < minAllowed ||
-					sub.interval_minutes > maxAllowed
-				) {
-					await evaluateSubCandidate({
-						policyId: 'cue.guard.heartbeat-interval',
-						severity: 'block',
-						code: rule.enterpriseLocked ? 'CUE_MANAGED_CEILING_EXCEEDED' : 'CUE_POLICY_BLOCKED',
-						subscriptionName: subName,
-						pipelineName: sub.pipeline_name,
-						line: lookupSubLine(lineIndex, subName, 'interval_minutes'),
-						nodeKey,
-						message: rule.boundsUnsatisfiable
-							? `Subscription "${subName}" interval_minutes (${sub.interval_minutes}) cannot satisfy contradictory managed bounds (${minAllowed}..${maxAllowed}).`
-							: `Subscription "${subName}" interval_minutes (${sub.interval_minutes}) is outside allowed bounds (${minAllowed}..${maxAllowed}).`,
-						currentValue: sub.interval_minutes,
-						limitValue: minAllowed,
-						...(rule.boundsUnsatisfiable
-							? {}
-							: {
-									safeFix: { label: 'Set interval_minutes to 5', patch: { interval_minutes: 5 } },
-								}),
-						blastRadius: {
-							summary: `Heartbeat fires every ${sub.interval_minutes} minutes.`,
-							affectedAgents,
-							affectedSubscriptions: [subName],
+				await evaluateBoundedNumericRule({
+					...subRuleContext,
+					policyId: 'cue.guard.heartbeat-interval',
+					value: sub.interval_minutes,
+					fieldPath: 'interval_minutes',
+					line: lookupSubLine(lineIndex, subName, 'interval_minutes'),
+					composedBounds: { defaultMin: 0.25, defaultMax: 10_080 },
+					hardLimitKind: 'min',
+					hardSafeFix: () => ({
+						label: 'Set interval_minutes to 5',
+						patch: { interval_minutes: 5 },
+					}),
+					hardBlastRadiusSummary: (v) => `Heartbeat fires every ${v} minutes.`,
+					hardRemediationRange: (minAllowed, maxAllowed) => `within ${minAllowed}..${maxAllowed}`,
+					softBranches: [
+						{
+							when: (v) => v < 1 || !Number.isInteger(v),
+							severity: 'escalate',
+							message: (v) =>
+								`Subscription "${subName}" uses sub-minute/fractional interval_minutes (${v}); integer >= 1m is required by default.`,
+							limitValue: 1,
+							safeFix: { label: 'Set interval_minutes to 1', patch: { interval_minutes: 1 } },
+							blastRadiusSummary: (v) =>
+								`High-frequency heartbeat (${v}m) can generate rapid recurring runs.`,
+							remediationSummary:
+								'Use integer interval_minutes >= 1 (recommended >= 5) or grant a Tier 1 waiver.',
 						},
-						remediationSummary: rule.boundsUnsatisfiable
-							? 'Contradictory managed policy bounds forbid all values for interval_minutes.'
-							: `Keep interval_minutes within ${minAllowed}..${maxAllowed}.`,
-						forceUnoverridable: true,
-					});
-				} else if (sub.interval_minutes < 1 || !Number.isInteger(sub.interval_minutes)) {
-					await evaluateSubCandidate({
-						policyId: 'cue.guard.heartbeat-interval',
-						severity: 'escalate',
-						subscriptionName: subName,
-						pipelineName: sub.pipeline_name,
-						line: lookupSubLine(lineIndex, subName, 'interval_minutes'),
-						nodeKey,
-						message: `Subscription "${subName}" uses sub-minute/fractional interval_minutes (${sub.interval_minutes}); integer >= 1m is required by default.`,
-						currentValue: sub.interval_minutes,
-						limitValue: 1,
-						safeFix: { label: 'Set interval_minutes to 1', patch: { interval_minutes: 1 } },
-						blastRadius: {
-							summary: `High-frequency heartbeat (${sub.interval_minutes}m) can generate rapid recurring runs.`,
-							affectedAgents,
-							affectedSubscriptions: [subName],
+						{
+							when: (v) => v < 5,
+							severity: 'warn',
+							message: (v) =>
+								`Subscription "${subName}" interval_minutes (${v}m) is below the 5m recommendation.`,
+							limitValue: 5,
+							safeFix: { label: 'Set interval_minutes to 5', patch: { interval_minutes: 5 } },
+							blastRadiusSummary: (v) => `Fires ${Math.round(60 / v)} times per hour.`,
+							remediationSummary:
+								'Consider interval_minutes >= 5 or waive cue.guard.heartbeat-interval.',
 						},
-						remediationSummary:
-							'Use integer interval_minutes >= 1 (recommended >= 5) or grant a Tier 1 waiver.',
-					});
-				} else if (sub.interval_minutes < 5) {
-					await evaluateSubCandidate({
-						policyId: 'cue.guard.heartbeat-interval',
-						severity: 'warn',
-						subscriptionName: subName,
-						pipelineName: sub.pipeline_name,
-						line: lookupSubLine(lineIndex, subName, 'interval_minutes'),
-						nodeKey,
-						message: `Subscription "${subName}" interval_minutes (${sub.interval_minutes}m) is below the 5m recommendation.`,
-						currentValue: sub.interval_minutes,
-						limitValue: 5,
-						safeFix: { label: 'Set interval_minutes to 5', patch: { interval_minutes: 5 } },
-						blastRadius: {
-							summary: `Fires ${Math.round(60 / sub.interval_minutes)} times per hour.`,
-							affectedAgents,
-							affectedSubscriptions: [subName],
-						},
-						remediationSummary:
-							'Consider interval_minutes >= 5 or waive cue.guard.heartbeat-interval.',
-					});
-				}
+					],
+				});
 			}
 
-			// Tier 1: poll-interval
 			if (sub.event?.startsWith('github.') && typeof sub.poll_minutes === 'number') {
-				const rule = composeRule('cue.guard.poll-interval');
-				const minAllowed = rule.bounds?.minAllowed ?? 1;
-				const maxAllowed = rule.bounds?.maxAllowed ?? 1_440;
-				if (
-					rule.boundsUnsatisfiable ||
-					sub.poll_minutes < minAllowed ||
-					sub.poll_minutes > maxAllowed
-				) {
-					await evaluateSubCandidate({
-						policyId: 'cue.guard.poll-interval',
-						severity: 'block',
-						code: rule.enterpriseLocked ? 'CUE_MANAGED_CEILING_EXCEEDED' : 'CUE_POLICY_BLOCKED',
-						subscriptionName: subName,
-						pipelineName: sub.pipeline_name,
-						line: lookupSubLine(lineIndex, subName, 'poll_minutes'),
-						nodeKey,
-						message: rule.boundsUnsatisfiable
-							? `Subscription "${subName}" poll_minutes (${sub.poll_minutes}) cannot satisfy contradictory managed bounds (${minAllowed}..${maxAllowed}).`
-							: `Subscription "${subName}" poll_minutes (${sub.poll_minutes}) is outside allowed bounds (${minAllowed}..${maxAllowed}).`,
-						currentValue: sub.poll_minutes,
-						limitValue: minAllowed,
-						...(rule.boundsUnsatisfiable
-							? {}
-							: { safeFix: { label: 'Set poll_minutes to 5', patch: { poll_minutes: 5 } } }),
-						blastRadius: {
-							summary: `Polls GitHub API every ${sub.poll_minutes} minutes.`,
-							affectedAgents,
-							affectedSubscriptions: [subName],
+				await evaluateBoundedNumericRule({
+					...subRuleContext,
+					policyId: 'cue.guard.poll-interval',
+					value: sub.poll_minutes,
+					fieldPath: 'poll_minutes',
+					line: lookupSubLine(lineIndex, subName, 'poll_minutes'),
+					composedBounds: { defaultMin: 1, defaultMax: 1_440 },
+					hardLimitKind: 'min',
+					hardSafeFix: () => ({ label: 'Set poll_minutes to 5', patch: { poll_minutes: 5 } }),
+					hardBlastRadiusSummary: (v) => `Polls GitHub API every ${v} minutes.`,
+					hardRemediationRange: (minAllowed, maxAllowed) => `within ${minAllowed}..${maxAllowed}`,
+					softBranches: [
+						{
+							when: (v) => v < 5,
+							severity: 'warn',
+							message: (v) =>
+								`Subscription "${subName}" poll_minutes (${v}m) is below the 5m recommendation.`,
+							limitValue: 5,
+							safeFix: { label: 'Set poll_minutes to 5', patch: { poll_minutes: 5 } },
+							blastRadiusSummary: (v) => `Polls GitHub every ${v}m.`,
+							remediationSummary: 'Use poll_minutes >= 5 or waive cue.guard.poll-interval.',
 						},
-						remediationSummary: rule.boundsUnsatisfiable
-							? 'Contradictory managed policy bounds forbid all values for poll_minutes.'
-							: `Keep poll_minutes within ${minAllowed}..${maxAllowed}.`,
-						forceUnoverridable: true,
-					});
-				} else if (sub.poll_minutes < 5) {
-					await evaluateSubCandidate({
-						policyId: 'cue.guard.poll-interval',
-						severity: 'warn',
-						subscriptionName: subName,
-						pipelineName: sub.pipeline_name,
-						line: lookupSubLine(lineIndex, subName, 'poll_minutes'),
-						nodeKey,
-						message: `Subscription "${subName}" poll_minutes (${sub.poll_minutes}m) is below the 5m recommendation.`,
-						currentValue: sub.poll_minutes,
-						limitValue: 5,
-						safeFix: { label: 'Set poll_minutes to 5', patch: { poll_minutes: 5 } },
-						blastRadius: {
-							summary: `Polls GitHub every ${sub.poll_minutes}m.`,
-							affectedAgents,
-							affectedSubscriptions: [subName],
-						},
-						remediationSummary: 'Use poll_minutes >= 5 or waive cue.guard.poll-interval.',
-					});
-				}
+					],
+				});
 			}
 
 			// Tier 1: payload-and-debounce-limits
-			const checkSubLimit = async (
-				field: keyof typeof CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS,
-				value: number | undefined,
-				yamlKey: string
-			) => {
-				if (value === undefined) return;
+			const subLimitChecks: Array<
+				[keyof typeof CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS, number | undefined, string]
+			> = [
+				[
+					'source_output_max_chars',
+					sub.source_output_max_chars ?? sub.max_output_chars,
+					sub.source_output_max_chars !== undefined
+						? 'source_output_max_chars'
+						: 'max_output_chars',
+				],
+				['webhook_body_max_chars', sub.webhook_body_max_chars, 'webhook_body_max_chars'],
+				['cli_send_timeout_ms', sub.cli_send_timeout_ms, 'cli_send_timeout_ms'],
+				[
+					'file_debounce_ms',
+					sub.file_debounce_ms ?? sub.debounce_ms,
+					sub.file_debounce_ms !== undefined ? 'file_debounce_ms' : 'debounce_ms',
+				],
+				['fan_in_timeout_minutes', sub.fan_in_timeout_minutes, 'fan_in_timeout_minutes'],
+			];
+			for (const [field, value, yamlKey] of subLimitChecks) {
 				const bounds = CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS[field];
-				if (value < bounds.minAllowed || value > bounds.maxAllowed) {
-					await evaluateSubCandidate({
-						policyId: 'cue.guard.payload-and-debounce-limits',
-						severity: 'block',
-						subscriptionName: subName,
-						pipelineName: sub.pipeline_name,
-						line: lookupSubLine(lineIndex, subName, yamlKey),
-						nodeKey,
-						message: `Subscription "${subName}" ${yamlKey} (${value}) is outside allowed bounds (${bounds.minAllowed}..${bounds.maxAllowed}).`,
-						currentValue: value,
-						limitValue: bounds.maxAllowed,
-						safeFix: {
-							label: `Reset ${yamlKey} to ${bounds.defaultValue}`,
-							patch: { [yamlKey]: bounds.defaultValue },
+				await evaluateBoundedNumericRule({
+					...subRuleContext,
+					policyId: 'cue.guard.payload-and-debounce-limits',
+					value,
+					fieldPath: yamlKey,
+					line: lookupSubLine(lineIndex, subName, yamlKey),
+					staticBounds: bounds,
+					hardSafeFix: () => ({
+						label: `Reset ${yamlKey} to ${bounds.defaultValue}`,
+						patch: { [yamlKey]: bounds.defaultValue },
+					}),
+					hardBlastRadiusSummary: (v) => `${yamlKey} set to ${v} ${bounds.unit}.`,
+					softBranches: [
+						{
+							when: (v) => v > bounds.defaultValue,
+							severity: 'warn',
+							message: (v) =>
+								`Subscription "${subName}" ${yamlKey} (${v}) exceeds default (${bounds.defaultValue}).`,
+							limitValue: bounds.defaultValue,
+							blastRadiusSummary: (v) => `${yamlKey} raised to ${v} ${bounds.unit}.`,
+							remediationSummary: `Use default ${yamlKey}=${bounds.defaultValue} or waive cue.guard.payload-and-debounce-limits.`,
 						},
-						blastRadius: {
-							summary: `${yamlKey} set to ${value} ${bounds.unit}.`,
-							affectedAgents,
-							affectedSubscriptions: [subName],
-						},
-						remediationSummary: `Keep ${yamlKey} between ${bounds.minAllowed} and ${bounds.maxAllowed}.`,
-						forceUnoverridable: true,
-					});
-				} else if (value > bounds.defaultValue) {
-					await evaluateSubCandidate({
-						policyId: 'cue.guard.payload-and-debounce-limits',
-						severity: 'warn',
-						subscriptionName: subName,
-						pipelineName: sub.pipeline_name,
-						line: lookupSubLine(lineIndex, subName, yamlKey),
-						nodeKey,
-						message: `Subscription "${subName}" ${yamlKey} (${value}) exceeds default (${bounds.defaultValue}).`,
-						currentValue: value,
-						limitValue: bounds.defaultValue,
-						blastRadius: {
-							summary: `${yamlKey} raised to ${value} ${bounds.unit}.`,
-							affectedAgents,
-							affectedSubscriptions: [subName],
-						},
-						remediationSummary: `Use default ${yamlKey}=${bounds.defaultValue} or waive cue.guard.payload-and-debounce-limits.`,
-					});
-				}
-			};
-
-			await checkSubLimit(
-				'source_output_max_chars',
-				sub.source_output_max_chars ?? sub.max_output_chars,
-				sub.source_output_max_chars !== undefined ? 'source_output_max_chars' : 'max_output_chars'
-			);
-			await checkSubLimit(
-				'webhook_body_max_chars',
-				sub.webhook_body_max_chars,
-				'webhook_body_max_chars'
-			);
-			await checkSubLimit('cli_send_timeout_ms', sub.cli_send_timeout_ms, 'cli_send_timeout_ms');
-			await checkSubLimit(
-				'file_debounce_ms',
-				sub.file_debounce_ms ?? sub.debounce_ms,
-				sub.file_debounce_ms !== undefined ? 'file_debounce_ms' : 'debounce_ms'
-			);
-			await checkSubLimit(
-				'fan_in_timeout_minutes',
-				sub.fan_in_timeout_minutes,
-				'fan_in_timeout_minutes'
-			);
+					],
+				});
+			}
 
 			// Tier 2: high-fanout-amplification (fan_out > 5)
 			if (Array.isArray(sub.fan_out) && sub.fan_out.length > 5) {
@@ -2453,17 +2242,12 @@ export class CuePolicyService {
 					...(exceedsHard && rule.enterpriseLocked
 						? { code: 'CUE_MANAGED_CEILING_EXCEEDED' as const }
 						: {}),
-					subscriptionName: subName,
-					pipelineName: sub.pipeline_name,
 					line: lookupSubLine(lineIndex, subName, 'fan_out'),
-					nodeKey,
 					message: `Subscription "${subName}" fans out to ${sub.fan_out.length} agents (default cap 5, max ${maxAllowed}).`,
 					currentValue: sub.fan_out.length,
 					limitValue: 5,
 					blastRadius: {
 						summary: `Each trigger spawns ${sub.fan_out.length} parallel runs.`,
-						affectedAgents,
-						affectedSubscriptions: [subName],
 						estimatedMaxParallelRuns: sub.fan_out.length,
 					},
 					remediationSummary: `Reduce fan_out to <= 5 targets or grant a Tier 2 waiver (up to ${maxAllowed}).`,
@@ -2475,83 +2259,53 @@ export class CuePolicyService {
 			if (sub.max_notifications === 0) {
 				const combinedTier3 =
 					rateOrBudgetRaised || (maxConcurrent !== undefined && maxConcurrent >= 8);
-				if (combinedTier3) {
-					await evaluateSubCandidate({
-						policyId: 'cue.critical.disable-all-rate-limits',
-						severity: 'escalate',
-						subscriptionName: subName,
-						pipelineName: sub.pipeline_name,
-						targetLabel: subName || 'cue',
-						line: lookupSubLine(lineIndex, subName, 'max_notifications'),
-						nodeKey,
-						message: `Subscription "${subName}" combines max_notifications: 0 with elevated concurrency/rate/budget limits.`,
-						currentValue: 0,
-						limitValue: 1,
-						safeFix: {
-							label: 'Set max_notifications to 10',
-							patch: { max_notifications: 10 },
-						},
-						blastRadius: {
-							summary:
-								'Unbounded notifications combined with lifted rate/budget caps or high concurrency.',
-							affectedAgents,
-							affectedSubscriptions: [subName],
-						},
-						remediationSummary:
-							'Set a finite max_notifications cap or grant a Tier 3 waiver with reason (>= 8 chars) and confirmation phrase.',
-					});
-				} else {
-					await evaluateSubCandidate({
-						policyId: 'cue.risk.cost-or-rate-cap-bypass',
-						severity: 'escalate',
-						subscriptionName: subName,
-						pipelineName: sub.pipeline_name,
-						line: lookupSubLine(lineIndex, subName, 'max_notifications'),
-						nodeKey,
-						message: `Subscription "${subName}" sets max_notifications: 0 (unlimited fires).`,
-						currentValue: 0,
-						limitValue: 1,
-						safeFix: {
-							label: 'Set max_notifications to 10',
-							patch: { max_notifications: 10 },
-						},
-						blastRadius: {
-							summary: 'Removes the per-subscription total fire cap.',
-							affectedAgents,
-							affectedSubscriptions: [subName],
-						},
-						remediationSummary: 'Set a positive max_notifications limit or grant a Tier 2 waiver.',
-					});
-				}
+				await evaluateSubCandidate({
+					policyId: combinedTier3
+						? 'cue.critical.disable-all-rate-limits'
+						: 'cue.risk.cost-or-rate-cap-bypass',
+					severity: 'escalate',
+					...(combinedTier3 ? { targetLabel: subName || 'cue' } : {}),
+					line: lookupSubLine(lineIndex, subName, 'max_notifications'),
+					message: combinedTier3
+						? `Subscription "${subName}" combines max_notifications: 0 with elevated concurrency/rate/budget limits.`
+						: `Subscription "${subName}" sets max_notifications: 0 (unlimited fires).`,
+					currentValue: 0,
+					limitValue: 1,
+					safeFix: { label: 'Set max_notifications to 10', patch: { max_notifications: 10 } },
+					blastRadius: {
+						summary: combinedTier3
+							? 'Unbounded notifications combined with lifted rate/budget caps or high concurrency.'
+							: 'Removes the per-subscription total fire cap.',
+					},
+					remediationSummary: combinedTier3
+						? 'Set a finite max_notifications cap or grant a Tier 3 waiver with reason (>= 8 chars) and confirmation phrase.'
+						: 'Set a positive max_notifications limit or grant a Tier 2 waiver.',
+				});
 			}
 
 			// Tier 2: per-subscription max_runs_per_hour
-			if (
-				typeof sub.max_runs_per_hour === 'number' &&
-				sub.max_runs_per_hour > presetConfig.max_runs_per_hour
-			) {
-				await evaluateSubCandidate({
-					policyId: 'cue.risk.cost-or-rate-cap-bypass',
-					severity: 'escalate',
-					subscriptionName: subName,
-					pipelineName: sub.pipeline_name,
-					line: lookupSubLine(lineIndex, subName, 'max_runs_per_hour'),
-					nodeKey,
-					message: `Subscription "${subName}" max_runs_per_hour (${sub.max_runs_per_hour}) exceeds ${presetState.preset} preset cap (${presetConfig.max_runs_per_hour}).`,
-					currentValue: sub.max_runs_per_hour,
-					limitValue: presetConfig.max_runs_per_hour,
-					safeFix: {
-						label: `Set max_runs_per_hour to ${presetConfig.max_runs_per_hour}`,
-						patch: { max_runs_per_hour: presetConfig.max_runs_per_hour },
+			await evaluateBoundedNumericRule({
+				...subRuleContext,
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				value: typeof sub.max_runs_per_hour === 'number' ? sub.max_runs_per_hour : undefined,
+				fieldPath: 'max_runs_per_hour',
+				line: lookupSubLine(lineIndex, subName, 'max_runs_per_hour'),
+				softBranches: [
+					{
+						when: (v) => v > presetConfig.max_runs_per_hour,
+						severity: 'escalate',
+						message: (v) =>
+							`Subscription "${subName}" max_runs_per_hour (${v}) exceeds ${presetState.preset} preset cap (${presetConfig.max_runs_per_hour}).`,
+						limitValue: presetConfig.max_runs_per_hour,
+						safeFix: {
+							label: `Set max_runs_per_hour to ${presetConfig.max_runs_per_hour}`,
+							patch: { max_runs_per_hour: presetConfig.max_runs_per_hour },
+						},
+						blastRadiusSummary: (v) => `Allows up to ${v} runs per hour for "${subName}".`,
+						remediationSummary: `Keep max_runs_per_hour <= ${presetConfig.max_runs_per_hour} or grant a Tier 2 waiver.`,
 					},
-					blastRadius: {
-						summary: `Allows up to ${sub.max_runs_per_hour} runs per hour for "${subName}".`,
-						affectedAgents,
-						affectedSubscriptions: [subName],
-					},
-					remediationSummary: `Keep max_runs_per_hour <= ${presetConfig.max_runs_per_hour} or grant a Tier 2 waiver.`,
-				});
-			}
+				],
+			});
 
 			// Tier 2: autorun-external-doc
 			if (sub.action === 'autorun' && Array.isArray(sub.auto_run?.documents)) {
@@ -2559,7 +2313,6 @@ export class CuePolicyService {
 				if (input.projectRoot) allowedRoots.push(input.projectRoot);
 				if (input.autoRunFolderPath) allowedRoots.push(input.autoRunFolderPath);
 				if (allowedRoots.length > 0) {
-					// Match the exact root used when hashing and executing relative Auto Run docs.
 					const docBaseDir = input.autoRunFolderPath ?? input.projectRoot!;
 					const externalDocs: string[] = [];
 					for (const docPath of sub.auto_run.documents) {
@@ -2574,24 +2327,17 @@ export class CuePolicyService {
 										foldPathCase(realpathThroughAncestor(root), platform)
 									)
 								);
-						if (!inside) {
-							externalDocs.push(docPath);
-						}
+						if (!inside) externalDocs.push(docPath);
 					}
 					if (externalDocs.length > 0) {
 						await evaluateSubCandidate({
 							policyId: 'cue.risk.autorun-external-doc',
 							severity: 'escalate',
-							subscriptionName: subName,
-							pipelineName: sub.pipeline_name,
 							line: lookupSubLine(lineIndex, subName, 'auto_run'),
-							nodeKey,
 							message: `Subscription "${subName}" references Auto Run document(s) outside projectRoot/autoRunFolderPath: ${externalDocs.join(', ')}.`,
 							currentValue: externalDocs,
 							blastRadius: {
 								summary: `Executes ${externalDocs.length} external Auto Run playbook document(s).`,
-								affectedAgents,
-								affectedSubscriptions: [subName],
 							},
 							remediationSummary:
 								'Move documents inside projectRoot or the agent Auto Run folder, or grant a Tier 2 waiver pinned to document content hash.',
@@ -2614,13 +2360,10 @@ export class CuePolicyService {
 					await evaluateSubCandidate({
 						policyId: 'cue.risk.file-watcher-broad-glob',
 						severity: 'escalate',
-						subscriptionName: subName,
-						pipelineName: sub.pipeline_name,
 						line:
 							lookupSubLine(lineIndex, subName, 'allow_self_retrigger') ??
 							lookupSubLine(lineIndex, subName, 'self_edit_cooldown_ms') ??
 							lookupSubLine(lineIndex, subName, 'watch'),
-						nodeKey,
 						message:
 							sub.allow_self_retrigger === true
 								? `Subscription "${subName}" enables allow_self_retrigger on file.changed, risking infinite edit loops.`
@@ -2634,8 +2377,6 @@ export class CuePolicyService {
 						},
 						blastRadius: {
 							summary: 'Agent file writes can re-trigger the file.changed watcher continuously.',
-							affectedAgents,
-							affectedSubscriptions: [subName],
 							triggerSource: 'file.changed',
 						},
 						remediationSummary:
@@ -2653,11 +2394,8 @@ export class CuePolicyService {
 						policyId: 'cue.critical.unattended-full-access',
 						severity: 'block',
 						code: 'CUE_MANAGED_CEILING_EXCEEDED',
-						subscriptionName: subName,
-						pipelineName: sub.pipeline_name,
 						targetLabel: subName || 'cue',
 						line: lookupSubLine(lineIndex, subName, 'permission_mode'),
-						nodeKey,
 						message: `Managed policy caps external-trigger permission_mode at '${clampedMode.effectiveMode}' (subscription "${subName}" requested '${requestedPermission}').`,
 						currentValue: requestedPermission,
 						limitValue: clampedMode.effectiveMode,
@@ -2667,8 +2405,6 @@ export class CuePolicyService {
 						},
 						blastRadius: {
 							summary: `External trigger "${sub.event}" requested permission_mode=${requestedPermission} above managed ceiling.`,
-							affectedAgents,
-							affectedSubscriptions: [subName],
 							triggerSource: sub.event,
 							permissionMode: requestedPermission,
 						},
@@ -2679,11 +2415,8 @@ export class CuePolicyService {
 					await evaluateSubCandidate({
 						policyId: 'cue.critical.unattended-full-access',
 						severity: 'escalate',
-						subscriptionName: subName,
-						pipelineName: sub.pipeline_name,
 						targetLabel: subName || 'cue',
 						line: lookupSubLine(lineIndex, subName, 'permission_mode'),
-						nodeKey,
 						message: `External trigger "${sub.event}" on subscription "${subName}" requests permission_mode: 'full' (unattended full access).`,
 						currentValue: 'full',
 						limitValue: presetConfig.external_trigger_permission_mode,
@@ -2693,8 +2426,6 @@ export class CuePolicyService {
 						},
 						blastRadius: {
 							summary: `Unattended ${sub.event} trigger with permission_mode=full on ${affectedAgents.join(', ') || subName}.`,
-							affectedAgents,
-							affectedSubscriptions: [subName],
 							triggerSource: sub.event,
 							permissionMode: 'full',
 						},
@@ -2707,11 +2438,8 @@ export class CuePolicyService {
 				await evaluateSubCandidate({
 					policyId: 'cue.critical.unattended-full-access',
 					severity: 'escalate',
-					subscriptionName: subName,
-					pipelineName: sub.pipeline_name,
 					targetLabel: subName || 'cue',
 					line: lookupSubLine(lineIndex, subName, 'auto_run'),
-					nodeKey,
 					message: `External trigger "${sub.event}" on subscription "${subName}" enables unattended auto_run.worktree.create_pr: true.`,
 					currentValue: true,
 					limitValue: false,
@@ -2721,8 +2449,6 @@ export class CuePolicyService {
 					},
 					blastRadius: {
 						summary: `Allows unattended external trigger "${sub.event}" to push branches and open pull requests.`,
-						affectedAgents,
-						affectedSubscriptions: [subName],
 						triggerSource: sub.event,
 					},
 					remediationSummary:
@@ -2765,6 +2491,26 @@ export class CuePolicyService {
 		const enterprise = this.getEnterpriseCeiling();
 		const presetState = this.getPreset();
 		const baseRule = getCuePolicyRule(request.policyId);
+		const makeDecision = (
+			outcome: CuePolicyActionOutcome,
+			violations: CuePolicyViolation[],
+			appliedWaivers: CueAppliedWaiverSummary[] = [],
+			policyReceiptId?: string
+		): CueBoundaryDecision => ({
+			allowed: outcome === 'allow',
+			outcome,
+			...(policyReceiptId !== undefined ? { policyReceiptId } : {}),
+			evaluation: {
+				ok: outcome === 'allow',
+				outcome,
+				chokePoint: request.chokePoint,
+				preset: presetState.preset,
+				managedPolicyRevision: enterprise.policyRevision,
+				violations,
+				appliedWaivers,
+				evaluatedAt,
+			},
+		});
 
 		if (!baseRule) {
 			const fallbackRule = composeCuePolicyCeiling(
@@ -2785,17 +2531,7 @@ export class CuePolicyService {
 				remediationSummary: 'Use a registered canonical policy ID from policy-registry.ts.',
 				forceUnoverridable: true,
 			});
-			const evaluation: CuePolicyEvaluation = {
-				ok: false,
-				outcome: 'block',
-				chokePoint: request.chokePoint,
-				preset: presetState.preset,
-				managedPolicyRevision: enterprise.policyRevision,
-				violations: [violation],
-				appliedWaivers: [],
-				evaluatedAt,
-			};
-			return { allowed: false, outcome: 'block', evaluation };
+			return makeDecision('block', [violation]);
 		}
 
 		const composed = composeCuePolicyCeiling(baseRule, enterprise.ceiling);
@@ -2807,26 +2543,29 @@ export class CuePolicyService {
 				(request.subscriptionName ? [request.subscriptionName] : []),
 			...request.blastRadius,
 		};
+		const sharedViolationFields = {
+			composed,
+			targetLabel: request.targetLabel,
+			currentValue: request.currentValue,
+			limitValue: request.limitValue,
+			safeFix: request.safeFix,
+			configHash: request.configHash,
+			subscriptionHash: request.subscriptionHash,
+			bundleHash: request.bundleHash,
+			contentHash: request.contentHash,
+			projectRoot: request.projectRoot,
+			sessionId: request.sessionId,
+			subscriptionName: request.subscriptionName,
+			blastRadius,
+		};
 
 		// Tier 0 floors NEVER check waivers and ALWAYS fail closed (INV-CUE-POL-02).
 		if (composed.tier === 0) {
 			const violation = this.buildViolation({
-				composed,
+				...sharedViolationFields,
 				outcome: 'block',
 				code: 'CUE_SAFETY_FLOOR_VIOLATION',
 				message: request.message ?? `${composed.title} is an immutable Tier 0 safety floor.`,
-				targetLabel: request.targetLabel,
-				currentValue: request.currentValue,
-				limitValue: request.limitValue,
-				safeFix: request.safeFix,
-				configHash: request.configHash,
-				subscriptionHash: request.subscriptionHash,
-				bundleHash: request.bundleHash,
-				contentHash: request.contentHash,
-				projectRoot: request.projectRoot,
-				sessionId: request.sessionId,
-				subscriptionName: request.subscriptionName,
-				blastRadius,
 				remediationSummary: `Resolve the Tier 0 floor violation (${composed.policyId}); safety floors cannot be waived.`,
 				forceUnoverridable: true,
 			});
@@ -2840,21 +2579,9 @@ export class CuePolicyService {
 				sessionId: request.sessionId,
 				subscriptionName: request.subscriptionName,
 				managedPolicyRevision: enterprise.policyRevision,
-				details: {
-					message: violation.message.slice(0, 256),
-				},
+				details: { message: violation.message.slice(0, 256) },
 			});
-			const evaluation: CuePolicyEvaluation = {
-				ok: false,
-				outcome: 'block',
-				chokePoint: request.chokePoint,
-				preset: presetState.preset,
-				managedPolicyRevision: enterprise.policyRevision,
-				violations: [violation],
-				appliedWaivers: [],
-				evaluatedAt,
-			};
-			return { allowed: false, outcome: 'block', evaluation };
+			return makeDecision('block', [violation]);
 		}
 
 		// Check enterprise hard prohibition before looking up waivers (using override-kind-aware bounds).
@@ -2913,14 +2640,10 @@ export class CuePolicyService {
 							},
 						});
 					}
-					const evaluation: CuePolicyEvaluation = {
-						ok: true,
-						outcome: 'allow',
-						chokePoint: request.chokePoint,
-						preset: presetState.preset,
-						managedPolicyRevision: enterprise.policyRevision,
-						violations: [],
-						appliedWaivers: [
+					return makeDecision(
+						'allow',
+						[],
+						[
 							{
 								waiverId: effectiveWaiver.waiverId,
 								policyId: effectiveWaiver.policyId,
@@ -2929,14 +2652,8 @@ export class CuePolicyService {
 								expiresAt: effectiveWaiver.expiresAt,
 							},
 						],
-						evaluatedAt,
-					};
-					return {
-						allowed: true,
-						outcome: 'allow',
-						policyReceiptId: effectiveWaiver.receiptId,
-						evaluation,
-					};
+						effectiveWaiver.receiptId
+					);
 				}
 				if (check.driftReason && check.waiver) {
 					await this.recordDriftOnce(
@@ -2963,7 +2680,7 @@ export class CuePolicyService {
 			: 'CUE_POLICY_BLOCKED';
 
 		const violation = this.buildViolation({
-			composed,
+			...sharedViolationFields,
 			outcome,
 			code,
 			message:
@@ -2971,18 +2688,6 @@ export class CuePolicyService {
 				(isEnterpriseBlocked && enterprise.failClosedForNewElevatedWaivers
 					? `Managed host is not online-ready; new Tier ${composed.tier} overrides for ${composed.policyId} fail closed.`
 					: `${composed.title} requires an active Tier ${composed.tier} waiver.`),
-			targetLabel: request.targetLabel,
-			currentValue: request.currentValue,
-			limitValue: request.limitValue,
-			safeFix: request.safeFix,
-			configHash: request.configHash,
-			subscriptionHash: request.subscriptionHash,
-			bundleHash: request.bundleHash,
-			contentHash: request.contentHash,
-			projectRoot: request.projectRoot,
-			sessionId: request.sessionId,
-			subscriptionName: request.subscriptionName,
-			blastRadius,
 			remediationSummary: isEnterpriseBlocked
 				? 'Blocked by active managed enterprise policy ceiling.'
 				: `Grant a scoped Tier ${composed.tier} waiver for ${composed.policyId}.`,
@@ -3000,25 +2705,11 @@ export class CuePolicyService {
 				sessionId: request.sessionId,
 				subscriptionName: request.subscriptionName,
 				managedPolicyRevision: enterprise.policyRevision,
-				details: {
-					code,
-					enterpriseLocked: violation.enterpriseLocked,
-				},
+				details: { code, enterpriseLocked: violation.enterpriseLocked },
 			});
 		}
 
-		const evaluation: CuePolicyEvaluation = {
-			ok: false,
-			outcome,
-			chokePoint: request.chokePoint,
-			preset: presetState.preset,
-			managedPolicyRevision: enterprise.policyRevision,
-			violations: [violation],
-			appliedWaivers: [],
-			evaluatedAt,
-		};
-
-		return { allowed: false, outcome, evaluation };
+		return makeDecision(outcome, [violation]);
 	}
 
 	/** Validate a waiver grant request and return the prepared `CueWaiverRecord` without mutating state. */

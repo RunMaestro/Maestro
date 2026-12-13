@@ -1,17 +1,15 @@
 import { ChevronDown } from 'lucide-react';
-import type { Theme } from '../../../../../types';
-import type { CueSettingsState } from '../types';
-
-interface CueSettingsSectionProps {
-	theme: Theme;
-	cueState: CueSettingsState;
-}
+import { useSettingsStore } from '../../../../../stores/settingsStore';
+import type { SettingsSectionProps } from '../../../settingsSections';
+import { useCueSettingsState } from '../hooks';
 
 /**
  * Maestro Cue config BODY (extension detail pane, Settings tab). Chromeless:
  * the detail-pane header carries the title/beta badge/state/enable toggle.
  */
-export function CueSettingsSection({ theme, cueState }: CueSettingsSectionProps) {
+export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
+	const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures.maestroCue);
+	const cueState = useCueSettingsState({ isOpen, maestroCueEnabled });
 	return (
 		<div data-setting-id="encore-cue" className="space-y-4">
 			<div className="flex items-center justify-between pt-3">

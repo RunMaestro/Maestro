@@ -25,10 +25,6 @@ vi.mock('../../../renderer/stores/centerFlashStore', () => ({
 	notifyCenterFlash: vi.fn(),
 }));
 
-vi.mock('../../../renderer/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 vi.mock('../../../renderer/services/userJourney', () => ({
 	recordJourney: vi.fn(),
 }));

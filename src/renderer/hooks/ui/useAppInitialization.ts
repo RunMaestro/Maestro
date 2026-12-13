@@ -24,7 +24,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SpecKitCommand, OpenSpecCommand, BmadCommand } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { getModalActions, useModalStore } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { useWizard } from '../../components/Wizard/WizardContext';
 import { useTabStore } from '../../stores/tabStore';
 import { useNotificationStore, notifyToast } from '../../stores/notificationStore';
@@ -223,7 +223,11 @@ export function useAppInitialization(): AppInitializationReturn {
 	const windowsWarningShownRef = useRef(false);
 	useEffect(() => {
 		if (isWebDesktop()) return;
-		const { setWindowsWarningModalOpen } = getModalActions();
+		const setWindowsWarningModalOpen = (open: boolean) => {
+			const store = useModalStore.getState();
+			if (open) store.openModal('windowsWarning');
+			else store.closeModal('windowsWarning');
+		};
 		exposeWindowsWarningModalDebug(setWindowsWarningModalOpen);
 
 		if (!settingsLoaded) return;
@@ -390,7 +394,7 @@ export function useAppInitialization(): AppInitializationReturn {
 					if (autoTag) {
 						if (isLifecycleOwner) await downloadUpdateForAutoInstall(autoTag);
 					} else {
-						getModalActions().setUpdateCheckModalOpen(true);
+						useModalStore.getState().openModal('updateCheck');
 					}
 				}
 			} catch (error) {
@@ -578,7 +582,7 @@ export function useAppInitialization(): AppInitializationReturn {
 	// --- Playground debug function ---
 	useEffect(() => {
 		(window as unknown as { playground: () => void }).playground = () => {
-			getModalActions().setPlaygroundOpen(true);
+			useModalStore.getState().openModal('playground');
 		};
 		return () => {
 			delete (window as unknown as { playground?: () => void }).playground;

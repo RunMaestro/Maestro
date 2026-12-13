@@ -41,7 +41,7 @@ import type {
 } from '../agents';
 import type { ToolType, SshRemoteConfig } from '../../shared/types';
 import { stripEmbeddedSystemPrompt } from '../../shared/embeddedSystemPrompt';
-import { BaseSessionStorage, type SearchableMessage } from './base-session-storage';
+import { BaseSessionStorage } from './base-session-storage';
 import { fileFingerprint, getSessionInfoCache, type SessionFileRef } from './session-info-cache';
 import {
 	ANTIGRAVITY_CONVERSATION_ID,
@@ -586,9 +586,7 @@ export class AntigravitySessionStorage extends BaseSessionStorage {
 			{ prune: true }
 		);
 
-		return [...sessions].sort(
-			(a, b) => new Date(b.modifiedAt).getTime() - new Date(a.modifiedAt).getTime()
-		);
+		return BaseSessionStorage.sortSessionsByModifiedDesc([...sessions]);
 	}
 
 	async readSessionMessages(
@@ -609,25 +607,6 @@ export class AntigravitySessionStorage extends BaseSessionStorage {
 		const parsed = readConversation(sessionId);
 		if (!parsed) return { messages: [], total: 0, hasMore: false };
 		return BaseSessionStorage.applyMessagePagination(parsed.messages, options);
-	}
-
-	protected async getSearchableMessages(
-		sessionId: string,
-		projectPath: string,
-		sshConfig?: SshRemoteConfig
-	): Promise<SearchableMessage[]> {
-		const { messages } = await this.readSessionMessages(
-			projectPath,
-			sessionId,
-			undefined,
-			sshConfig
-		);
-		return messages
-			.filter((message) => message.content.trim())
-			.map((message) => ({
-				role: message.role as 'user' | 'assistant',
-				textContent: message.content,
-			}));
 	}
 
 	/**

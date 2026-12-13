@@ -1,0 +1,85 @@
+/**
+ * ComposerPopoverFrame - Shared floating overlay frame and selectable row
+ * primitive for InputArea composer popovers (`AtMentionPopover`,
+ * `TabCompletionPopover`, `CommandHistoryPopover`, `SlashCommandPopover`).
+ */
+
+import React, { type ReactNode } from 'react';
+import type { Theme } from '../../../types';
+import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
+
+export interface ComposerPopoverFrameProps {
+	theme: Theme;
+	/** Positioning / sizing classes appended to `absolute bottom-full rounded-lg overflow-hidden`. */
+	className?: string;
+	/** Scroll container classes. Defaults to `'overflow-y-auto max-h-56 scrollbar-thin'`. */
+	listClassName?: string;
+	/** Optional inline styles for the scroll container (e.g. `overscrollBehavior: 'contain'`). */
+	listStyle?: React.CSSProperties;
+	/** Optional header rendered above the scrollable list (tabs, title, filter input). */
+	header?: ReactNode;
+	children: ReactNode;
+}
+
+export function ComposerPopoverFrame({
+	theme,
+	className = 'left-0 right-0 mb-2 max-h-64',
+	listClassName = 'overflow-y-auto max-h-56 scrollbar-thin',
+	listStyle,
+	header,
+	children,
+}: ComposerPopoverFrameProps) {
+	return (
+		<div
+			className={`absolute bottom-full rounded-lg overflow-hidden ${className}`}
+			style={elevatedSurfaceStyle(theme)}
+		>
+			{header}
+			<div className={listClassName} style={listStyle}>
+				{children}
+			</div>
+		</div>
+	);
+}
+
+export interface ComposerPopoverRowProps {
+	theme: Theme;
+	isSelected: boolean;
+	buttonRef?: React.Ref<HTMLButtonElement>;
+	onClick: () => void;
+	onMouseEnter?: () => void;
+	className?: string;
+	style?: React.CSSProperties;
+	children: ReactNode;
+}
+
+export function ComposerPopoverRow({
+	theme,
+	isSelected,
+	buttonRef,
+	onClick,
+	onMouseEnter,
+	className = 'px-3 py-2 text-sm font-mono flex items-center gap-2',
+	style,
+	children,
+}: ComposerPopoverRowProps) {
+	return (
+		<button
+			type="button"
+			ref={buttonRef}
+			className={`w-full text-left ${className} ${isSelected ? 'ring-1 ring-inset' : ''}`}
+			style={
+				{
+					backgroundColor: isSelected ? theme.colors.bgActivity : 'transparent',
+					'--tw-ring-color': theme.colors.accent,
+					color: theme.colors.textMain,
+					...style,
+				} as React.CSSProperties
+			}
+			onClick={onClick}
+			onMouseEnter={onMouseEnter}
+		>
+			{children}
+		</button>
+	);
+}

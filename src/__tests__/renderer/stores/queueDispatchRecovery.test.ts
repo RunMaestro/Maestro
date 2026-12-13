@@ -71,9 +71,6 @@ vi.mock('../../../renderer/services/crossAgentMentions', () => ({
 	withMentionTurnNotes: (prompt: string) => prompt,
 	planCrossAgentMentions: vi.fn(() => null),
 }));
-vi.mock('../../../renderer/utils/logger', () => ({
-	logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
-}));
 
 const AGENT: AgentConfig = {
 	id: 'claude-code',

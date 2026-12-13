@@ -14,19 +14,13 @@ import type { Theme } from '../../types';
 import type { OmpRecentSessionCandidate } from '../../../shared/ompWorkbench';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
-import {
-	formatUserFacingBridgeError,
-	isBridgeRecoverableReadError,
-	isBridgeTransportReady,
-	WEB_BRIDGE_STATE_EVENT,
-	withBridgeReadRecovery,
-} from '../../../shared/bridgeError';
 import { formatRelativeTime, truncatePath } from '../../../shared/formatters';
 import { Modal } from '../ui/Modal';
 import { Spinner } from '../ui/Spinner';
 import { isImeComposing } from '../../utils/ime';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useSessionStore } from '../../stores/sessionStore';
+import { useBridgeRecoverableQuery } from './useBridgeRecoverableQuery';
 import {
 	findExistingThreadForCandidate,
 	focusExistingImportedThread,
@@ -75,41 +69,33 @@ export function OmpImportSessionsModal({ theme, isOpen, onClose }: OmpImportSess
 
 	const [sinceHours, setSinceHours] = useState<number>(24);
 	const [customHoursInput, setCustomHoursInput] = useState<string>('24');
-	const [candidates, setCandidates] = useState<OmpRecentSessionCandidate[]>([]);
-	const [loading, setLoading] = useState(false);
 	const [importing, setImporting] = useState(false);
-	const [error, setError] = useState<string | null>(null);
-	const [waitingForReconnect, setWaitingForReconnect] = useState(false);
 	const [query, setQuery] = useState('');
 	const [providerFilter, setProviderFilter] = useState<string>('all');
 	const [hideImported, setHideImported] = useState(false);
 	const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
 
 	const searchInputRef = useRef<HTMLInputElement>(null);
-	const requestCounterRef = useRef(0);
-	const fetchAbortRef = useRef<AbortController | null>(null);
 
-	const fetchSessions = useCallback(async (hours: number) => {
-		fetchAbortRef.current?.abort();
-		const controller = new AbortController();
-		fetchAbortRef.current = controller;
-		const reqId = ++requestCounterRef.current;
-		setLoading(true);
-		setWaitingForReconnect(false);
-		setError(null);
-		try {
-			const res = await withBridgeReadRecovery(
-				() =>
-					window.maestro?.ompWorkbench?.listRecentSessions({
-						sinceHours: hours,
-						limit: 250,
-					}) ?? Promise.resolve(undefined),
-				{ signal: controller.signal }
-			);
-			if (requestCounterRef.current !== reqId) return;
-			const list = res?.sessions ?? [];
-			setCandidates(list);
-			setWaitingForReconnect(false);
+	const {
+		data: candidates,
+		loading,
+		error,
+		setError,
+		refetch,
+	} = useBridgeRecoverableQuery<OmpRecentSessionCandidate[]>({
+		enabled: isOpen,
+		queryKey: String(sinceHours),
+		initialData: [],
+		errorFallback: 'Failed to scan recent sessions.',
+		fetcher: async () => {
+			const res = await window.maestro?.ompWorkbench?.listRecentSessions({
+				sinceHours,
+				limit: 250,
+			});
+			return res?.sessions ?? [];
+		},
+		onSuccess: (list) => {
 			// Drop any selected keys no longer in the result set
 			const availableKeys = new Set(list.map(candidateKey));
 			setSelectedKeys((prev) => {
@@ -120,52 +106,19 @@ export function OmpImportSessionsModal({ theme, isOpen, onClose }: OmpImportSess
 				}
 				return next;
 			});
-		} catch (err) {
-			if (requestCounterRef.current !== reqId) return;
-			setCandidates([]);
-			setWaitingForReconnect(isBridgeRecoverableReadError(err));
-			setError(formatUserFacingBridgeError(err, 'Failed to scan recent sessions.'));
-		} finally {
-			if (requestCounterRef.current === reqId) {
-				setLoading(false);
-			}
-		}
-	}, []);
+		},
+	});
+
+	const fetchSessions = useCallback((_hours?: number) => refetch(), [refetch]);
 
 	// Reset filters/selection ONLY when the modal opens fresh, never when the user
 	// widens or narrows the lookback window (`sinceHours`).
 	useEffect(() => {
-		if (!isOpen) {
-			fetchAbortRef.current?.abort();
-			return;
-		}
+		if (!isOpen) return;
 		setQuery('');
 		setProviderFilter('all');
 		setSelectedKeys(new Set());
 	}, [isOpen]);
-
-	useEffect(() => {
-		if (!isOpen) return;
-		void fetchSessions(sinceHours);
-		return () => {
-			fetchAbortRef.current?.abort();
-		};
-	}, [isOpen, sinceHours, fetchSessions]);
-
-	useEffect(() => {
-		if (!isOpen || !waitingForReconnect) return;
-		if (isBridgeTransportReady()) {
-			void fetchSessions(sinceHours);
-			return;
-		}
-		const onBridgeState = () => {
-			if (isBridgeTransportReady()) {
-				void fetchSessions(sinceHours);
-			}
-		};
-		window.addEventListener(WEB_BRIDGE_STATE_EVENT, onBridgeState);
-		return () => window.removeEventListener(WEB_BRIDGE_STATE_EVENT, onBridgeState);
-	}, [isOpen, waitingForReconnect, sinceHours, fetchSessions]);
 
 	const existingMatchByKey = useMemo(() => {
 		const map = new Map<string, ReturnType<typeof findExistingThreadForCandidate>>();

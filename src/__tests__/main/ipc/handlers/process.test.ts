@@ -118,15 +118,6 @@ vi.mock('../../../../main/ssh-reachability', () => ({
 	noteSshExit: (...args: unknown[]) => mockNoteSshExit(...args),
 }));
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 vi.mock('../../../../shared/maestro-lib/launch/path-prober', () => ({
 	checkCustomPath: vi.fn(async (customPath: string) => ({ exists: true, path: customPath })),
 }));
@@ -345,10 +336,6 @@ vi.mock('fs/promises', () => ({
 
 // Mock sentry - captureException is asserted on by the new cleanup-error
 // tests; addBreadcrumb is a no-op stub so existing tests don't hit real Sentry.
-vi.mock('../../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-	addBreadcrumb: vi.fn(),
-}));
 
 // Mock the transcript sanitizer so the API-resume gate can be asserted without
 // touching a real Claude Code transcript on disk.

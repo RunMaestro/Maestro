@@ -14,7 +14,7 @@ import { useAgentStore } from '../../../renderer/stores/agentStore';
 import type { ProcessQueuedItemDeps } from '../../../renderer/stores/agentStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import type { Session, AgentConfig, QueuedItem } from '../../../renderer/types';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { createMockSessionWithTab } from '../../helpers/mockSession';
 import { dispatchCrossAgentMentionsForMessage } from '../../../renderer/services/crossAgentMentions';
 import { agentModeFields, resetStores } from '../../helpers';
 import { useSessionTranscriptSync } from '../../../renderer/hooks/session/useSessionTranscriptSync';
@@ -37,26 +37,10 @@ import { substituteTemplateVariables } from '../../../renderer/utils/templateVar
 // Note: uses cwd '/test' (not '/test/project') because agentStore spawn
 // assertions check against this literal value.
 function createMockSession(overrides: Partial<Session> = {}): Session {
-	const defaultTab = {
-		id: 'default-tab',
-		agentSessionId: null,
-		name: null,
-		starred: false,
-		logs: [],
-		inputValue: '',
-		stagedImages: [],
-		createdAt: Date.now(),
-		state: 'idle' as const,
-	};
-	return baseCreateMockSession({
-		cwd: '/test',
-		fullPath: '/test',
-		projectRoot: '/test',
-		aiTabs: [defaultTab],
-		activeTabId: defaultTab.id,
-		unifiedTabOrder: [{ type: 'ai' as const, id: defaultTab.id }],
-		...overrides,
-	} as Partial<Session>);
+	return createMockSessionWithTab(
+		{ cwd: '/test', fullPath: '/test', projectRoot: '/test', ...overrides },
+		{ id: 'default-tab', createdAt: Date.now() }
+	);
 }
 
 function createMockAgentConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {

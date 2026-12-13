@@ -10,6 +10,7 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import type {
 	GitCommandOutputChunk,
 	GitRunCommandResult,
@@ -170,13 +171,22 @@ export function createGitApi() {
 		/**
 		 * Get git status for a repository
 		 */
-		status: (cwd: string, sshRemoteId?: string, remoteCwd?: string): Promise<string> =>
+		status: (
+			cwd: string,
+			sshRemoteId?: string,
+			remoteCwd?: string
+		): Promise<{ stdout: string; stderr: string; timedOut?: boolean }> =>
 			ipcRenderer.invoke('git:status', cwd, sshRemoteId, remoteCwd),
 
 		/**
 		 * Get git diff for a repository or specific file
 		 */
-		diff: (cwd: string, file?: string, sshRemoteId?: string, remoteCwd?: string): Promise<string> =>
+		diff: (
+			cwd: string,
+			file?: string,
+			sshRemoteId?: string,
+			remoteCwd?: string
+		): Promise<{ stdout: string; stderr: string }> =>
 			ipcRenderer.invoke('git:diff', cwd, file, sshRemoteId, remoteCwd),
 
 		/**
@@ -269,7 +279,7 @@ export function createGitApi() {
 			cwd: string,
 			sshRemoteId?: string,
 			remoteCwd?: string
-		): Promise<{ stdout: string; stderr: string }> =>
+		): Promise<{ branches: string[]; stderr?: string }> =>
 			ipcRenderer.invoke('git:branches', cwd, sshRemoteId, remoteCwd),
 
 		/**
@@ -279,7 +289,7 @@ export function createGitApi() {
 			cwd: string,
 			sshRemoteId?: string,
 			remoteCwd?: string
-		): Promise<{ stdout: string; stderr: string }> =>
+		): Promise<{ tags: string[]; stderr?: string }> =>
 			ipcRenderer.invoke('git:tags', cwd, sshRemoteId, remoteCwd),
 
 		/**
@@ -368,12 +378,8 @@ export function createGitApi() {
 		/**
 		 * Subscribe to streamed output from `runCommand`. Returns an unsubscribe.
 		 */
-		onCommandOutput: (callback: (data: GitCommandOutputChunk) => void): (() => void) => {
-			const handler = (_event: Electron.IpcRendererEvent, data: GitCommandOutputChunk) =>
-				callback(data);
-			ipcRenderer.on('git:commandOutput', handler);
-			return () => ipcRenderer.removeListener('git:commandOutput', handler);
-		},
+		onCommandOutput: (callback: (data: GitCommandOutputChunk) => void): (() => void) =>
+			subscribeIpc('git:commandOutput', callback),
 
 		/**
 		 * Check out a branch in the session's working tree.
@@ -617,19 +623,11 @@ export function createGitApi() {
 		/**
 		 * Subscribe to discovered worktrees
 		 */
-		onWorktreeDiscovered: (callback: (data: WorktreeDiscoveredData) => void): (() => void) => {
-			const handler = (_event: Electron.IpcRendererEvent, data: WorktreeDiscoveredData) =>
-				callback(data);
-			ipcRenderer.on('worktree:discovered', handler);
-			return () => ipcRenderer.removeListener('worktree:discovered', handler);
-		},
+		onWorktreeDiscovered: (callback: (data: WorktreeDiscoveredData) => void): (() => void) =>
+			subscribeIpc('worktree:discovered', callback),
 
-		onWorktreeRemoved: (callback: (data: WorktreeRemovedData) => void): (() => void) => {
-			const handler = (_event: Electron.IpcRendererEvent, data: WorktreeRemovedData) =>
-				callback(data);
-			ipcRenderer.on('worktree:removed', handler);
-			return () => ipcRenderer.removeListener('worktree:removed', handler);
-		},
+		onWorktreeRemoved: (callback: (data: WorktreeRemovedData) => void): (() => void) =>
+			subscribeIpc('worktree:removed', callback),
 	};
 }
 

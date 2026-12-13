@@ -12,19 +12,6 @@ vi.mock('electron', () => ({
 	},
 }));
 
-vi.mock('../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
-vi.mock('../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 // An in-memory file system: enough of fs/promises for append, read, the
 // atomic temp-file-then-rename rewrite, and unlink.
 const { files, enoent } = vi.hoisted(() => {

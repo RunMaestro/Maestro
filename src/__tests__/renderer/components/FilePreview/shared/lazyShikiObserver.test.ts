@@ -136,6 +136,25 @@ describe('createLazyShikiObserver', () => {
 		expect(observer.disconnected).toBe(true);
 	});
 
+	it('observe() filters out already-highlighted elements on subsequent calls', () => {
+		const root = makeRoot(
+			'<pre><code class="language-ts">x</code></pre><pre><code class="language-python">y</code></pre>'
+		);
+		const handle = createLazyShikiObserver({
+			theme: mockTheme,
+			componentName: 'test/x',
+		});
+		handle.observe(root);
+		const observer = FakeIntersectionObserver.instances[0];
+		expect(observer.observed.length).toBe(2);
+
+		root.querySelectorAll<HTMLElement>('code')[0].setAttribute(HIGHLIGHTED_ATTR, 'true');
+		observer.observed = [];
+		handle.observe(root);
+		expect(observer.observed.length).toBe(1);
+		expect(observer.observed[0].getAttribute('class')).toBe('language-python');
+	});
+
 	it('no-ops gracefully when IntersectionObserver is unavailable', () => {
 		const originalIO = (
 			globalThis as typeof globalThis & { IntersectionObserver: typeof IntersectionObserver }

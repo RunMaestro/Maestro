@@ -10,8 +10,11 @@
  * waits for the user to ask. After a quick check, a full check (indexes
  * against their tables) is one click away.
  *
- * Renders as items of the strip's wrapping flex row; a failed check's problem
- * list takes a line of its own below them.
+ * Renders as items of the strip's wrapping flex row. The integrity flag comes
+ * first and the header facts last: they are the least urgent, so they take only
+ * the room that is left, and a fact that does not fit is dropped whole rather
+ * than given a second row. A failed check's problem list takes a line of its
+ * own below them.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -116,28 +119,6 @@ export function SqliteDatabaseFacts({ handle, fileBytes, theme }: SqliteDatabase
 
 	return (
 		<>
-			{summary &&
-				sqliteSummaryFacts(summary).map((fact) => (
-					<span
-						key={fact.key}
-						className="text-xs-plus"
-						title={fact.title}
-						data-testid={`sqlite-fact-${fact.key}`}
-					>
-						<span style={{ color: theme.colors.textDim }}>{fact.label} </span>
-						<span style={{ color: theme.colors.textMain }}>{fact.value}</span>
-					</span>
-				))}
-			{summaryError && (
-				<span
-					className="text-xs-plus"
-					style={{ color: theme.colors.warning }}
-					data-testid="sqlite-summary-error"
-				>
-					{summaryError}
-				</span>
-			)}
-
 			<span
 				className="text-xs-plus flex items-center gap-1.5"
 				style={{ color: theme.colors.textDim }}
@@ -204,6 +185,38 @@ export function SqliteDatabaseFacts({ handle, fileBytes, theme }: SqliteDatabase
 					</>
 				)}
 			</span>
+
+			{/* One line tall with wrapping on: a fact that does not fit wraps out of
+			    sight. The `before` item, empty but a line tall, lets even the first
+			    fact wrap. Basis 0 and the negative margin (the strip's gap, given
+			    back as each fact's own margin) keep the box off a row of its own. */}
+			{summary && (
+				<div
+					className="flex flex-wrap flex-1 min-w-0 h-5 -ml-3 overflow-hidden before:h-5 before:content-['']"
+					data-testid="sqlite-facts"
+				>
+					{sqliteSummaryFacts(summary).map((fact) => (
+						<span
+							key={fact.key}
+							className="ml-3 text-xs-plus leading-5 whitespace-nowrap"
+							title={fact.title}
+							data-testid={`sqlite-fact-${fact.key}`}
+						>
+							<span style={{ color: theme.colors.textDim }}>{fact.label} </span>
+							<span style={{ color: theme.colors.textMain }}>{fact.value}</span>
+						</span>
+					))}
+				</div>
+			)}
+			{summaryError && (
+				<span
+					className="text-xs-plus"
+					style={{ color: theme.colors.warning }}
+					data-testid="sqlite-summary-error"
+				>
+					{summaryError}
+				</span>
+			)}
 
 			{integrity.status === 'done' && !integrity.result.ok && showProblems && (
 				<ul

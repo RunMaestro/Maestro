@@ -9,10 +9,6 @@ import {
 } from '../../../../../renderer/services/fileActions';
 import { AGENT_MODES, createModeSession } from '../../../../helpers';
 
-vi.mock('../../../../../renderer/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 vi.mock('../../../../../renderer/utils/runtimeContext', () => ({
 	isWebDesktop: vi.fn(() => false),
 }));

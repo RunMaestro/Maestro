@@ -15,9 +15,6 @@ vi.mock('../../../../../main/utils/remote-git', () => ({
 	isGitTimeout: () => false,
 }));
 vi.mock('../../../../../main/utils/branch-switch-guard', () => ({ branchSwitchBlocker: vi.fn() }));
-vi.mock('../../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
 
 const ok = { exitCode: 0, stdout: '', stderr: '' };
 const ipc = createIpcMainHarness(ipcMain);

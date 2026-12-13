@@ -15,10 +15,6 @@ vi.mock('electron', async () =>
 	(await import('../../../helpers/mockElectron')).createMockElectron()
 );
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() },
-}));
-
 const store = {
 	listUsers: vi.fn(),
 	createUser: vi.fn(),

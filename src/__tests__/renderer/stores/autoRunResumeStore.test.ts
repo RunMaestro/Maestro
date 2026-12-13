@@ -32,10 +32,6 @@ import {
 	useAutoRunResumeStore,
 } from '../../../renderer/stores/autoRunResumeStore';
 
-vi.mock('../../../renderer/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 const POLICY = { delayMs: 5 * 60_000, maxAttempts: 5 };
 
 function agentError(

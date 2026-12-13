@@ -100,14 +100,6 @@ vi.mock('../../../../main/stores/getters', async (importOriginal) => ({
 	getSessionsStore: () => ({ get: () => sessionsMock.sessions }),
 	getLiveSessions: () => sessionsMock.sessions,
 }));
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-vi.mock('../../../../main/utils/sentry', () => ({
-	captureException: vi.fn(async () => undefined),
-	captureMessage: vi.fn(async () => undefined),
-	addBreadcrumb: vi.fn(async () => undefined),
-}));
 vi.mock('../../../../main/cot-export/verify', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../../main/cot-export/verify')>()),
 	// The real walk, unless a test stands in for an agent that writes during it.
