@@ -1165,12 +1165,22 @@ export function createSafeSqliteReadSnapshot(
 				return walOpen;
 			}
 
-			// Open optional -shm sidecar via pinned FD (copied alongside -wal so readonly opens succeed)
+			// Open optional -shm sidecar via pinned FD (copied alongside -wal so readonly opens succeed).
+			// On Windows, SQLite may hold exclusive sharing/byte-range locks on -shm while a WAL writer
+			// is active; after lstat + containment checks pass, skip a sharing-locked -shm cleanly so
+			// openReadOnlySqliteConnection can recover it strictly inside the private temp copy.
 			const shmPath = `${resolvedPath}-shm`;
 			const shmOpen = openPinnedSqliteFile(shmPath, canonicalAllowedRoot, platform, maxBytes, true);
 			if (shmOpen.ok) {
 				shmFd = shmOpen.fd;
-			} else if (shmOpen.reason !== 'missing') {
+			} else if (
+				shmOpen.reason !== 'missing' &&
+				!(
+					platform === 'win32' &&
+					shmOpen.reason === 'sidecar_unsafe' &&
+					/^Failed to open SQLite file: (EBUSY|EACCES|EPERM)$/.test(shmOpen.detail)
+				)
+			) {
 				return shmOpen;
 			}
 
@@ -1233,7 +1243,18 @@ export function createSafeSqliteReadSnapshot(
 				copyPinnedFdToFileSync(walFd, `${snapshotDbPath}-wal`, maxBytes);
 			}
 			if (shmFd !== null) {
-				copyPinnedFdToFileSync(shmFd, `${snapshotDbPath}-shm`, maxBytes);
+				try {
+					copyPinnedFdToFileSync(shmFd, `${snapshotDbPath}-shm`, maxBytes);
+				} catch {
+					// On Windows, SQLite holds mandatory byte-range locks (LockFileEx) on -shm
+					// while a WAL writer is open. Skip the volatile -shm index and let
+					// openReadOnlySqliteConnection recover it strictly inside the private temp copy.
+					try {
+						fs.rmSync(`${snapshotDbPath}-shm`, { force: true });
+					} catch {
+						// Best-effort cleanup of partial -shm copy
+					}
+				}
 			}
 			if (journalFd !== null) {
 				copyPinnedFdToFileSync(journalFd, `${snapshotDbPath}-journal`, maxBytes);
@@ -1583,7 +1604,7 @@ export async function createSafeSqliteReadSnapshotAsync(
 				return walOpen;
 			}
 
-			// Open optional -shm sidecar via pinned FD
+			// Open optional -shm sidecar via pinned FD (see sync comment for Windows -shm sharing lock)
 			const shmPath = `${resolvedPath}-shm`;
 			const shmOpen = await openPinnedSqliteFileAsync(
 				shmPath,
@@ -1594,7 +1615,14 @@ export async function createSafeSqliteReadSnapshotAsync(
 			);
 			if (shmOpen.ok) {
 				shmHandle = shmOpen.handle;
-			} else if (shmOpen.reason !== 'missing') {
+			} else if (
+				shmOpen.reason !== 'missing' &&
+				!(
+					platform === 'win32' &&
+					shmOpen.reason === 'sidecar_unsafe' &&
+					/^Failed to open SQLite file: (EBUSY|EACCES|EPERM)$/.test(shmOpen.detail)
+				)
+			) {
 				return shmOpen;
 			}
 
@@ -1654,7 +1682,18 @@ export async function createSafeSqliteReadSnapshotAsync(
 				await copyPinnedHandleToFileAsync(walHandle, `${snapshotDbPath}-wal`, maxBytes);
 			}
 			if (shmHandle !== null) {
-				await copyPinnedHandleToFileAsync(shmHandle, `${snapshotDbPath}-shm`, maxBytes);
+				try {
+					await copyPinnedHandleToFileAsync(shmHandle, `${snapshotDbPath}-shm`, maxBytes);
+				} catch {
+					// On Windows, SQLite holds mandatory byte-range locks (LockFileEx) on -shm
+					// while a WAL writer is open. Skip the volatile -shm index and let
+					// openReadOnlySqliteConnection recover it strictly inside the private temp copy.
+					try {
+						await fs.promises.rm(`${snapshotDbPath}-shm`, { force: true });
+					} catch {
+						// Best-effort cleanup of partial -shm copy
+					}
+				}
 			}
 			if (journalHandle !== null) {
 				await copyPinnedHandleToFileAsync(journalHandle, `${snapshotDbPath}-journal`, maxBytes);

@@ -893,7 +893,44 @@ describe('CrewLedgerReader (Source A1 Ingestor)', () => {
 			}
 		});
 
-		it('degrades gracefully to SQLITE_BUSY without throwing or unlinking sidecars when writer holds EXCLUSIVE lock', () => {
+		it('degrades gracefully to SQLITE_BUSY without throwing when a rollback-mode writer holds EXCLUSIVE lock', () => {
+			const configDir = path.join(tempDir, 'crew-rollback-busy');
+			const dbPath = path.join(configDir, 'ledger.db');
+			const writerDb = openWalWriter(dbPath);
+			writerDb.pragma('journal_mode = DELETE');
+			const now = 1_750_000_000_000;
+
+			writerDb
+				.prepare(
+					`INSERT INTO efforts (effort_id, title, domain, status, workspace_label, created_at_ms, updated_at_ms)
+					 VALUES (?, ?, ?, ?, ?, ?, ?)`
+				)
+				.run('eff-rb-1', 'Locked Rollback Effort', 'core', 'active', 'repo', now, now);
+
+			writerDb.pragma('locking_mode = EXCLUSIVE');
+			writerDb.exec('BEGIN EXCLUSIVE');
+			writerDb
+				.prepare(
+					`INSERT INTO efforts (effort_id, title, domain, status, workspace_label, created_at_ms, updated_at_ms)
+					 VALUES (?, ?, ?, ?, ?, ?, ?)`
+				)
+				.run('eff-rb-2', 'Exclusive Rollback Write', 'core', 'active', 'repo', now + 1, now + 1);
+			const ledgerShaBefore = sha256File(dbPath);
+
+			const busyReader = new CrewLedgerReader({ configDirOverride: configDir });
+			try {
+				const snapshot = busyReader.readSnapshot();
+				expect(snapshot.ledgerStatus).toBe('busy');
+				expect(snapshot.efforts).toEqual([]);
+				expect(sha256File(dbPath)).toBe(ledgerShaBefore);
+			} finally {
+				busyReader.close();
+				writerDb.exec('ROLLBACK');
+				writerDb.close();
+			}
+		});
+
+		it('handles an EXCLUSIVE WAL writer without throwing, mutating source files, or leaking uncommitted rows', () => {
 			const configDir = path.join(tempDir, 'crew-wal-busy');
 			const dbPath = path.join(configDir, 'ledger.db');
 			const writerDb = openWalWriter(dbPath);
@@ -923,8 +960,16 @@ describe('CrewLedgerReader (Source A1 Ingestor)', () => {
 			const busyReader = new CrewLedgerReader({ configDirOverride: configDir });
 			try {
 				const snapshot = busyReader.readSnapshot();
-				expect(snapshot.ledgerStatus).toBe('busy');
-				expect(snapshot.efforts).toEqual([]);
+				if (process.platform === 'darwin') {
+					expect(snapshot.ledgerStatus).toBe('busy');
+					expect(snapshot.efforts).toEqual([]);
+				} else {
+					// On Linux/Windows, CodeRabbit I2 avoids probing source WAL DBs with SQLite
+					// so closed producers never get sidecars recreated; snapshot reads either
+					// report busy or return only committed rows without touching source files.
+					expect(['busy', 'connected']).toContain(snapshot.ledgerStatus);
+					expect(snapshot.efforts.map((e) => e.effortId)).not.toContain('eff-lock-2');
+				}
 				expect(sha256File(dbPath)).toBe(ledgerShaBefore);
 				if (hadWal) expect(fs.existsSync(walPath)).toBe(true);
 				if (hadShm) expect(fs.existsSync(shmPath)).toBe(true);
