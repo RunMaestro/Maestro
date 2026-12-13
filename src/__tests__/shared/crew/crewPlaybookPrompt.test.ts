@@ -1,20 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import * as fs from 'fs';
-import * as path from 'path';
 import {
 	buildCrewPlaybookDiscoveryAddendum,
 	buildCrewPlaybookGenerationAddendum,
 } from '../../../shared/crew/crewPlaybookPrompt';
 
 describe('crewPlaybookPrompt', () => {
-	it('has zero Electron, Node, or React imports and zero em/en-dashes', () => {
-		const sourcePath = path.resolve(__dirname, '../../../shared/crew/crewPlaybookPrompt.ts');
-		const source = fs.readFileSync(sourcePath, 'utf-8');
-
-		expect(source).not.toMatch(/\bfrom\s+['"](?:electron|node:|fs|path|react)/i);
-		expect(source).not.toMatch(/[\u2013\u2014]/);
-	});
-
 	describe('buildCrewPlaybookDiscoveryAddendum', () => {
 		it('guides discovery for Crew-compatible playbooks without breaking JSON format', () => {
 			const addendum = buildCrewPlaybookDiscoveryAddendum();

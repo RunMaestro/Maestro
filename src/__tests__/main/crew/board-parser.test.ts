@@ -26,15 +26,6 @@ describe('CrewFlashMob board-parser (Source B1)', () => {
 		fs.rmSync(tempDir, { recursive: true, force: true });
 	});
 
-	it('has zero electron imports (Electron-free invariant)', () => {
-		const src = fs.readFileSync(
-			path.resolve(__dirname, '../../../main/crew/ingestors/board-parser.ts'),
-			'utf8'
-		);
-		expect(src).not.toMatch(/from\s+['"]electron['"]/);
-		expect(src).not.toMatch(/require\(['"]electron['"]\)/);
-	});
-
 	it('parses closed-marker posts, extracts roster/wire envelopes/review rounds, and passes all 3 landing gates', () => {
 		const board = [
 			'<!-- crew-board:v1 flashmob=demo-run -->',

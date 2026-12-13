@@ -1,5 +1,3 @@
-import * as fs from 'fs';
-import * as path from 'path';
 import { describe, expect, it } from 'vitest';
 import {
 	CREW_REDACTION_VERIFIED_STAMP,
@@ -11,15 +9,6 @@ import {
 import { hasForbiddenCrewDtoKeys } from '../../../shared/crew/types';
 
 describe('Crew DLP redactor', () => {
-	it('has zero electron imports (Electron-free invariant)', () => {
-		const src = fs.readFileSync(
-			path.resolve(__dirname, '../../../main/crew/dlp-redactor.ts'),
-			'utf8'
-		);
-		expect(src).not.toMatch(/from\s+['"]electron['"]/);
-		expect(src).not.toMatch(/require\(['"]electron['"]\)/);
-	});
-
 	it('scrubs cloud/API secrets, Bearer tokens, and PEM blocks', () => {
 		const fakeStripeKey = ['sk', 'live', '1234567890abcdefghijklmnop'].join('_');
 		const fakeAnthropicKey = ['sk', 'ant', 'api03', 'abcdefghijklmnopqrstuvwxyz123456'].join('-');

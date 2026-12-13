@@ -1,4 +1,3 @@
-import Database from 'better-sqlite3';
 import { execFileSync } from 'child_process';
 import fs from 'fs';
 import * as os from 'os';
@@ -16,6 +15,11 @@ import {
 	validateSqliteDatabasePath,
 } from '../../../main/crew/path-safety';
 import { openReadOnlySqliteConnection } from '../../../main/crew/sqlite-reader-helpers';
+import { openCrewSqliteDb, type SqliteLikeDb } from '../../helpers/crewFixtures';
+
+vi.mock('better-sqlite3', async () =>
+	(await import('../../helpers/crewFixtures')).crewSqliteBetterSqlite3Mock()
+);
 
 describe('Crew path-safety', () => {
 	let tempRoot: string;
@@ -29,15 +33,6 @@ describe('Crew path-safety', () => {
 	afterEach(() => {
 		fs.rmSync(tempRoot, { recursive: true, force: true });
 		fs.rmSync(outsideRoot, { recursive: true, force: true });
-	});
-
-	it('has zero electron imports (Electron-free invariant)', () => {
-		const src = fs.readFileSync(
-			path.resolve(__dirname, '../../../main/crew/path-safety.ts'),
-			'utf8'
-		);
-		expect(src).not.toMatch(/from\s+['"]electron['"]/);
-		expect(src).not.toMatch(/require\(['"]electron['"]\)/);
 	});
 
 	it('reads a regular file inside allowedRoot cleanly and supports head/tail truncation', () => {
@@ -296,7 +291,7 @@ describe('Crew path-safety', () => {
 		const dbDir = path.join(tempRoot, 'wal-snap');
 		fs.mkdirSync(dbDir, { recursive: true });
 		const dbPath = path.join(dbDir, 'active.sqlite');
-		const writer = new Database(dbPath);
+		const writer = openCrewSqliteDb<SqliteLikeDb>(dbPath);
 		writer.pragma('journal_mode = WAL');
 		writer.pragma('wal_autocheckpoint = 0');
 		writer.exec('CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT);');

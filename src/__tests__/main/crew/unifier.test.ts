@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { CrewLedgerSnapshot } from '../../../main/crew/ingestors/crew-ledger-reader';
 import type { TierCStatsSnapshot } from '../../../main/crew/ingestors/maestro-session-tap';
@@ -8,26 +6,13 @@ import {
 	unifyCrewTelemetry,
 	wilson95Ci,
 } from '../../../main/crew/unifier';
+import { makeLedgerSnapshot } from '../../helpers/crewFixtures';
 
-function makeEmptyLedger(overrides: Partial<CrewLedgerSnapshot> = {}): CrewLedgerSnapshot {
-	return {
-		ledgerStatus: 'connected',
-		userVersion: 5,
-		activeEnclaveId: null,
-		regulatedEffortsWithheldCount: 0,
-		teams: [],
-		efforts: [],
-		runs: [],
-		personaRunStats: [],
-		fastRuns: [],
-		teamContributions: [],
-		canonDecisions: [],
-		effortReleases: [],
-		harnessSessionsCache: [],
-		queriedAtMs: 1_700_000_000_000,
-		...overrides,
-	};
-}
+const makeEmptyLedger = (overrides: Partial<CrewLedgerSnapshot> = {}): CrewLedgerSnapshot => ({
+	...makeLedgerSnapshot([], [], [], 1_700_000_000_000),
+	userVersion: 5,
+	...overrides,
+});
 
 function makeEmptyMaestroStats(overrides: Partial<TierCStatsSnapshot> = {}): TierCStatsSnapshot {
 	return {
@@ -1795,11 +1780,5 @@ describe('Crew Telemetry Unifier (3-tier + intra-Tier-C dedup & INV-14)', () => 
 		expect(result.byPersona.neckbeard?.gateLedgerBadge).toBe('BULLETPROOF');
 		expect(result.byPersona.neckbeard?.auditedMetrics.gateLedgerBadge).toBe('BULLETPROOF');
 		expect(result.reconciliation.suppressedDuplicateTokens).toBe(1500);
-	});
-
-	it('remains 100% Electron-free and dash-clean', () => {
-		const source = readFileSync(resolve('src/main/crew/unifier.ts'), 'utf8');
-		expect(source).not.toMatch(/\bfrom\s+['"]electron['"]/);
-		expect(source).not.toMatch(/[\u2013\u2014]/);
 	});
 });

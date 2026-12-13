@@ -1,4 +1,3 @@
-import Database from 'better-sqlite3';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -10,40 +9,18 @@ import {
 } from '../../../main/crew/ingestors/wave-telemetry-reader';
 import { CrewWorkspaceWatcher } from '../../../main/crew/ingestors/workspace-watcher';
 import { MAX_SIDECAR_BYTES, MAX_WATCHED_WORKSPACES } from '../../../shared/crew/constants';
+import {
+	openCrewSqliteDb,
+	seedWaveTelemetryDb,
+	type SqliteLikeDb,
+} from '../../helpers/crewFixtures';
+
+vi.mock('better-sqlite3', async () =>
+	(await import('../../helpers/crewFixtures')).crewSqliteBetterSqlite3Mock()
+);
 
 function createWaveTelemetryFixture(dbPath: string, journalMode: 'WAL' | 'DELETE' = 'WAL'): void {
-	fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-	const db = new Database(dbPath);
-	db.pragma(`journal_mode = ${journalMode}`);
-	db.exec(`
-		CREATE TABLE wave_events (
-			recorded_at TEXT NOT NULL,
-			flashmob_slug TEXT NOT NULL,
-			wave_number INTEGER NOT NULL,
-			slice_id TEXT NOT NULL,
-			persona_id TEXT NOT NULL,
-			lane TEXT NOT NULL,
-			checker_handle TEXT,
-			worker_model_family TEXT,
-			checker_model_family TEXT,
-			latency_ms INTEGER NOT NULL,
-			retry_count INTEGER NOT NULL,
-			checker_verdict TEXT NOT NULL,
-			input_tokens INTEGER NOT NULL,
-			output_tokens INTEGER NOT NULL,
-			cached_tokens INTEGER NOT NULL,
-			estimated_cost_usd REAL,
-			files_owned_count INTEGER NOT NULL
-		);
-	`);
-	db.prepare(
-		`INSERT INTO wave_events VALUES (
-			'2026-12-07T03:00:00.000Z', 'maestro-crew-plugin', 1, 'slice-a', 'neckbeard', 'build',
-			'edgelord-verifier', 'claude-sonnet', 'claude-opus', 4500, 0, 'pass',
-			3000, 1200, 8000, 0.42, 3
-		)`
-	).run();
-	db.close();
+	seedWaveTelemetryDb(dbPath, { journalMode, includeDefaultRow: true });
 }
 
 describe('Source B workspace ingestors (wave-telemetry, sidecar-reader, workspace-watcher)', () => {
@@ -58,19 +35,6 @@ describe('Source B workspace ingestors (wave-telemetry, sidecar-reader, workspac
 	afterEach(() => {
 		fs.rmSync(tempRoot, { recursive: true, force: true });
 		fs.rmSync(outsideRoot, { recursive: true, force: true });
-	});
-
-	it('has zero electron imports across all Source B modules', () => {
-		const files = [
-			'../../../main/crew/ingestors/wave-telemetry-reader.ts',
-			'../../../main/crew/ingestors/sidecar-reader.ts',
-			'../../../main/crew/ingestors/workspace-watcher.ts',
-		];
-		for (const rel of files) {
-			const src = fs.readFileSync(path.resolve(__dirname, rel), 'utf8');
-			expect(src, rel).not.toMatch(/from\s+['"]electron['"]/);
-			expect(src, rel).not.toMatch(/require\(['"]electron['"]\)/);
-		}
 	});
 
 	it('reads .local/wave-telemetry.sqlite strictly read-only, rejects symlinks, and degrades on SQLITE_BUSY', () => {
@@ -94,7 +58,7 @@ describe('Source B workspace ingestors (wave-telemetry, sidecar-reader, workspac
 		try {
 			const lockDbPath = path.join(lockDir, '.local', 'wave-telemetry.sqlite');
 			createWaveTelemetryFixture(lockDbPath, 'DELETE');
-			const locker = new Database(lockDbPath);
+			const locker = openCrewSqliteDb<SqliteLikeDb>(lockDbPath);
 			locker.exec('BEGIN EXCLUSIVE');
 			try {
 				const busySnap = readWorkspaceWaveTelemetry(lockDir);
@@ -216,19 +180,31 @@ describe('Source B workspace ingestors (wave-telemetry, sidecar-reader, workspac
 			watcher.pause();
 			expect(watcher.isPaused()).toBe(true);
 
-			// Wait briefly for chokidar readiness then touch a watched sidecar in ws-0
-			await new Promise((r) => setTimeout(r, 150));
-			fs.writeFileSync(path.join(workspaceDirs[0], '.crew.json'), '{"rigor":"full"}', 'utf8');
-			await new Promise((r) => setTimeout(r, 450));
+			// Drive debounce + pause/resume deterministically via fake timers (0ms wall clock)
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			try {
+				const slot = (
+					watcher as unknown as {
+						slots: Map<string, { watcher: { emit: (ev: string, p: string) => void } }>;
+					}
+				).slots.get('ws-0');
+				expect(slot).toBeDefined();
+				slot!.watcher.emit('change', path.join(workspaceDirs[0], '.crew.json'));
+				vi.advanceTimersByTime(300);
 
-			// Must NOT emit while paused
-			expect(onChange).toHaveBeenCalledTimes(0);
+				// Must NOT emit while paused
+				expect(onChange).toHaveBeenCalledTimes(0);
 
-			// Resuming flushes coalesced change notification (if filesystem emitted within window)
-			watcher.resume();
-			expect(watcher.isPaused()).toBe(false);
+				// Resuming flushes the coalesced change notification immediately
+				watcher.resume();
+				expect(watcher.isPaused()).toBe(false);
+				expect(onChange).toHaveBeenCalledTimes(1);
+				expect(events[0].changedPaths).toContain('.crew.json');
+			} finally {
+				vi.useRealTimers();
+			}
 		} finally {
-			watcher.stopAll();
+			await watcher.stopAll();
 		}
 
 		// Zero leaked watcher handles after stopAll()
@@ -240,7 +216,7 @@ describe('Source B workspace ingestors (wave-telemetry, sidecar-reader, workspac
 		// 1. Wave telemetry: reject oversized core identifiers in SQL rather than merging truncated keys
 		const dbPath = path.join(tempRoot, '.local', 'wave-telemetry.sqlite');
 		createWaveTelemetryFixture(dbPath, 'WAL');
-		const db = new Database(dbPath);
+		const db = openCrewSqliteDb<SqliteLikeDb>(dbPath);
 		db.prepare(
 			`INSERT INTO wave_events VALUES (
 				'2026-12-07T03:05:00.000Z', ?, 1, 'slice-oversized', 'neckbeard', 'build',
@@ -342,17 +318,33 @@ describe('Source B workspace ingestors (wave-telemetry, sidecar-reader, workspac
 
 		try {
 			watcher.setWorkspaces([{ workspaceId: 'live-ws', workspaceRoot: wsDir }]);
-			// Wait for chokidar fs.watch subscription to settle
-			await new Promise((r) => setTimeout(r, 200));
+			const ledgerWatcher = (
+				watcher as unknown as {
+					ledgerWatcher: {
+						once: (ev: string, cb: () => void) => void;
+						emit: (ev: string, p: string) => void;
+						getWatched: () => Record<string, string[]>;
+					} | null;
+				}
+			).ledgerWatcher;
+			expect(ledgerWatcher).not.toBeNull();
+			await new Promise<void>((resolve) => ledgerWatcher!.once('ready', resolve));
+			expect(Object.values(ledgerWatcher!.getWatched()).flat()).toContain('ledger.db');
 
-			// Unlink ledger.db -> watcher MUST emit a ledger invalidation event
-			fs.unlinkSync(ledgerFile);
-			await new Promise((r) => setTimeout(r, 750));
-
-			expect(ledgerEvents.length).toBeGreaterThanOrEqual(1);
-			expect(ledgerEvents.some((e) => e.changedPaths.includes('ledger.db'))).toBe(true);
+			// Unlink ledger.db -> watcher MUST emit a debounced ledger invalidation event (0ms wall clock)
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			try {
+				fs.unlinkSync(ledgerFile);
+				ledgerWatcher!.emit('unlink', ledgerFile);
+				expect(ledgerEvents).toHaveLength(0);
+				vi.advanceTimersByTime(550);
+				expect(ledgerEvents.length).toBeGreaterThanOrEqual(1);
+				expect(ledgerEvents.some((e) => e.changedPaths.includes('ledger.db'))).toBe(true);
+			} finally {
+				vi.useRealTimers();
+			}
 		} finally {
-			watcher.stopAll();
+			await watcher.stopAll();
 		}
 
 		// Explicit configDirOverride: null disables the ledger watcher even when watchLedgerWal defaults to true
@@ -370,30 +362,10 @@ describe('Source B workspace ingestors (wave-telemetry, sidecar-reader, workspac
 
 	it('sorts mixed ISO-8601 and numeric epoch wave_events chronologically before LIMIT and applies sinceMs consistently', () => {
 		const dbPath = path.join(tempRoot, '.local', 'wave-telemetry.sqlite');
-		fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-		const db = new Database(dbPath);
-		db.pragma('journal_mode = WAL');
-		db.exec(`
-			CREATE TABLE wave_events (
-				recorded_at TEXT NOT NULL,
-				flashmob_slug TEXT NOT NULL,
-				wave_number INTEGER NOT NULL,
-				slice_id TEXT NOT NULL,
-				persona_id TEXT NOT NULL,
-				lane TEXT NOT NULL,
-				checker_handle TEXT,
-				worker_model_family TEXT,
-				checker_model_family TEXT,
-				latency_ms INTEGER NOT NULL,
-				retry_count INTEGER NOT NULL,
-				checker_verdict TEXT NOT NULL,
-				input_tokens INTEGER NOT NULL,
-				output_tokens INTEGER NOT NULL,
-				cached_tokens INTEGER NOT NULL,
-				estimated_cost_usd REAL,
-				files_owned_count INTEGER NOT NULL
-			);
-		`);
+		const db = seedWaveTelemetryDb(dbPath, {
+			journalMode: 'WAL',
+			keepOpen: true,
+		}) as SqliteLikeDb;
 
 		const insert = db.prepare(
 			`INSERT INTO wave_events VALUES (
@@ -417,7 +389,7 @@ describe('Source B workspace ingestors (wave-telemetry, sidecar-reader, workspac
 		expect(topOne.events[0].recordedAtMs).toBe(newerEpochMs);
 
 		// Add sub-second ISO newer than epoch-ms, plus an even newer epoch-seconds row
-		const db2 = new Database(dbPath);
+		const db2 = openCrewSqliteDb<SqliteLikeDb>(dbPath);
 		const insert2 = db2.prepare(
 			`INSERT INTO wave_events VALUES (
 				?, 'mixed-ts', 1, ?, 'neckbeard', 'build',

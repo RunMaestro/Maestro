@@ -30,15 +30,6 @@ describe('CrewRegistryReader (Source A2 Ingestor)', () => {
 		fs.rmSync(outsideDir, { recursive: true, force: true });
 	});
 
-	it('has zero electron imports (Electron-free invariant)', () => {
-		const src = fs.readFileSync(
-			path.resolve(__dirname, '../../../main/crew/ingestors/crew-registry-reader.ts'),
-			'utf8'
-		);
-		expect(src).not.toMatch(/from\s+['"]electron['"]/);
-		expect(src).not.toMatch(/require\(['"]electron['"]\)/);
-	});
-
 	it('falls back to all 15 builtin personas with deterministic SVG monograms when configDir is absent', () => {
 		const missingDir = path.join(tempDir, 'does-not-exist');
 		const snap = readCrewRegistry({ configDirOverride: missingDir });

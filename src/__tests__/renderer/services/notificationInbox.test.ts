@@ -7,6 +7,7 @@ import {
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { createMockSession } from '../../helpers/mockSession';
 import { installLocalStorageMock } from '../../helpers/mockLocalStorage';
+import { resetStore } from '../../helpers/resetStores';
 import { isWebDesktop } from '../../../renderer/utils/runtimeContext';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useCrewStore } from '../../../renderer/stores/crewStore';
@@ -30,7 +31,8 @@ describe('notification inbox operations', () => {
 		vi.mocked(isWebDesktop).mockReturnValue(false);
 		delete (window.maestro.notification as Partial<typeof window.maestro.notification>)
 			.navigateToSource;
-		useSessionStore.setState(useSessionStore.getInitialState(), true);
+		resetStore(useSessionStore);
+		resetStore(useCrewStore);
 		useSettingsStore.setState({
 			notificationCenterDetails: false,
 			notificationCenterEnabled: true,

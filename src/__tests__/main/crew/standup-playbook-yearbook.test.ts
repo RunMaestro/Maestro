@@ -45,6 +45,7 @@ import {
 	PLAYBOOK_UNTRUSTED_HEADER,
 	YEARBOOK_WATERCOOLER_BADGE,
 } from '../../../shared/crew/constants';
+import { makeLedgerEffort, makeLedgerStat } from '../../helpers/crewFixtures';
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -168,43 +169,31 @@ function makePassingGraph(overrides: Partial<CrewGraphModel> = {}): CrewGraphMod
 	};
 }
 
-function makeStat(
-	id: number,
-	overrides: Partial<CrewLedgerPersonaStatRow> = {}
-): CrewLedgerPersonaStatRow {
-	return {
-		statId: id,
-		idempotencyKey: `idem-${id}`,
-		effortId: 'effort-commercial',
-		runId: `run-${id}`,
-		personaId: 'neckbeard',
-		harnessType: 'claude-code',
-		milestoneId: null,
-		currentFocus: 'Implement slice',
-		sliceId: `slice-${id}`,
-		workflowMode: 'standard',
-		tokensInput: 10_000,
-		tokensOutput: 5_000,
-		tokensCacheRead: 2_000,
-		tokensCacheWrite: 1_000,
-		costUsd: 0.5,
-		cacheSavingsUsd: 0.1,
-		durationMs: 12_000,
-		latencyP95Ms: 1200,
-		rawVerifiedValueVv: 10,
-		effectiveVerifiedValueVv: 10,
-		acceptedBy: 'executive',
-		gatePassed: true,
-		isRetryChurn: false,
-		bloatCutUsd: 0,
-		slicesVerified: 1,
-		frictionRemoved: 0,
-		vectorsBlocked: 0,
-		openCriticalRisks: 0,
-		createdAtMs: NOW_MS - 5 * DAY_MS,
-		...overrides,
-	};
-}
+const makeStat = (id: number, overrides: Partial<CrewLedgerPersonaStatRow> = {}) =>
+	makeLedgerStat(
+		{
+			statId: id,
+			idempotencyKey: `idem-${id}`,
+			effortId: 'effort-commercial',
+			runId: `run-${id}`,
+			personaId: 'neckbeard',
+			harnessType: 'claude-code',
+			currentFocus: 'Implement slice',
+			sliceId: `slice-${id}`,
+			tokensCacheRead: 2_000,
+			tokensCacheWrite: 1_000,
+			costUsd: 0.5,
+			cacheSavingsUsd: 0.1,
+			durationMs: 12_000,
+			latencyP95Ms: 1200,
+			rawVerifiedValueVv: 10,
+			effectiveVerifiedValueVv: 10,
+			slicesVerified: 1,
+			createdAtMs: NOW_MS - 5 * DAY_MS,
+			...overrides,
+		},
+		NOW_MS
+	);
 
 function makeRun(id: number, overrides: Partial<CrewLedgerRunRow> = {}): CrewLedgerRunRow {
 	return {
@@ -223,33 +212,34 @@ function makeRun(id: number, overrides: Partial<CrewLedgerRunRow> = {}): CrewLed
 	};
 }
 
-function makeEffort(overrides: Partial<CrewLedgerEffortRow> = {}): CrewLedgerEffortRow {
-	return {
-		effortId: 'effort-commercial',
-		title: 'Secret Acme Checkout Rewrite',
-		domain: 'commerce',
-		status: 'shipped_verified',
-		northStar: 'Ship safe checkout',
-		workspaceLabel: 'secret-acme-repo',
-		workspaceHash: 'ws-alpha',
-		budgetCapUsd: null,
-		spentUsd: 2.5,
-		tokensInput: 50_000,
-		tokensOutput: 25_000,
-		tokensCacheRead: 5_000,
-		cacheSavingsUsd: 0.2,
-		verifiedValueVv: 50,
-		activePersona: null,
-		activeHarness: null,
-		latestReleaseVersion: '1.0.0',
-		latestReleaseVerdict: 'verified',
-		teamId: 'team-comm',
-		enclaveId: null,
-		createdAtMs: NOW_MS - 120 * DAY_MS,
-		updatedAtMs: NOW_MS - 2 * DAY_MS,
-		...overrides,
-	};
-}
+const makeEffort = (overrides: Partial<CrewLedgerEffortRow> = {}) =>
+	makeLedgerEffort(
+		{
+			effortId: 'effort-commercial',
+			title: 'Secret Acme Checkout Rewrite',
+			domain: 'commerce',
+			status: 'shipped_verified',
+			northStar: 'Ship safe checkout',
+			workspaceLabel: 'secret-acme-repo',
+			workspaceHash: 'ws-alpha',
+			budgetCapUsd: null,
+			spentUsd: 2.5,
+			tokensInput: 50_000,
+			tokensOutput: 25_000,
+			tokensCacheRead: 5_000,
+			cacheSavingsUsd: 0.2,
+			verifiedValueVv: 50,
+			activePersona: null,
+			activeHarness: null,
+			latestReleaseVersion: '1.0.0',
+			latestReleaseVerdict: 'verified',
+			teamId: 'team-comm',
+			createdAtMs: NOW_MS - 120 * DAY_MS,
+			updatedAtMs: NOW_MS - 2 * DAY_MS,
+			...overrides,
+		},
+		NOW_MS
+	);
 
 function makeTeam(overrides: Partial<CrewLedgerTeamRow> = {}): CrewLedgerTeamRow {
 	return {
@@ -327,12 +317,13 @@ describe('Phase 8A: Playbook Exporter & Path Containment (Floor #9)', () => {
 		expect(isStrictlyContainedPath(path.join(siblingEvilDir, 'x.md'), repoDir)).toBe(false);
 		expect(isStrictlyContainedPath(path.join(repoDir, '01-wave-1.md'), repoDir)).toBe(true);
 
-		// Traversal segments rejected by resolveSafePlaybookPath
+		// Traversal and sibling-prefix segments rejected by resolveSafePlaybookPath
 		const trav = resolveSafePlaybookPath(repoDir, ['..', '..', 'outside', '01-wave-1.md']);
 		expect(trav.ok).toBe(false);
 		if (!trav.ok) {
 			expect(trav.errorCode).toBe('PATH_TRAVERSAL');
 		}
+		expect(resolveSafePlaybookPath(repoDir, ['../repo-evil/pwn.md']).ok).toBe(false);
 
 		// Lexical playbook store helpers also reject traversal
 		expect(() => resolvePlaybooksJsonPathLexical(tmpRoot, '../../evil')).toThrow();
@@ -583,9 +574,20 @@ describe('Phase 8A: Playbook Exporter & Path Containment (Floor #9)', () => {
 		}
 
 		// 4. Concurrent Crew + desktop saves on same session are serialized and never clobber each other
-		const [desktopRec, crewRec] = await Promise.all([
-			mutatePlaybooksForSession(userDataDir, 'sess-concurrent', async (existing) => {
-				await new Promise((r) => setTimeout(r, 15));
+		let releaseConcurrent!: () => void;
+		const concurrentBarrier = new Promise<void>((r) => {
+			releaseConcurrent = r;
+		});
+		let desktopEntered!: () => void;
+		const desktopReady = new Promise<void>((r) => {
+			desktopEntered = r;
+		});
+		const desktopSave = mutatePlaybooksForSession(
+			userDataDir,
+			'sess-concurrent',
+			async (existing) => {
+				desktopEntered();
+				await concurrentBarrier;
 				const added = {
 					id: 'desktop-1',
 					name: 'Desktop Playbook',
@@ -598,21 +600,24 @@ describe('Phase 8A: Playbook Exporter & Path Containment (Floor #9)', () => {
 					taskSelectionMode: 'task' as const,
 				};
 				return { next: [...existing, added], result: added };
-			}),
-			createPlaybookRecordAsync(
-				userDataDir,
-				'sess-concurrent',
-				{
-					name: 'Crew Draft',
-					documents: [{ filename: 'wave/01-wave-1', resetOnCompletion: false }],
-					loopEnabled: false,
-					maxLoops: null,
-					prompt: '',
-					taskSelectionMode: 'task',
-				},
-				NOW_MS + 1
-			),
-		]);
+			}
+		);
+		await desktopReady;
+		const crewSave = createPlaybookRecordAsync(
+			userDataDir,
+			'sess-concurrent',
+			{
+				name: 'Crew Draft',
+				documents: [{ filename: 'wave/01-wave-1', resetOnCompletion: false }],
+				loopEnabled: false,
+				maxLoops: null,
+				prompt: '',
+				taskSelectionMode: 'task',
+			},
+			NOW_MS + 1
+		);
+		releaseConcurrent();
+		const [desktopRec, crewRec] = await Promise.all([desktopSave, crewSave]);
 		expect(desktopRec.id).toBe('desktop-1');
 		expect(crewRec.id).toBeTruthy();
 		const finalList = readPlaybooksForSession(userDataDir, 'sess-concurrent');
@@ -1074,8 +1079,8 @@ describe('Phase 8A: Playbook Exporter & Path Containment (Floor #9)', () => {
 			return res;
 		});
 
-		// Yield microtasks: Crew async registration must wait for the session metadata lock.
-		await new Promise((r) => setTimeout(r, 15));
+		// Yield event-loop turn: Crew async registration must wait for the session metadata lock.
+		await new Promise<void>((r) => setImmediate(r));
 		expect(crewFinishedBeforeBarrier).toBe(false);
 
 		releaseBarrier();
@@ -1149,8 +1154,8 @@ describe('Phase 8A: Playbook Exporter & Path Containment (Floor #9)', () => {
 		releaseHold();
 		const [, expRes] = await Promise.all([holder, queuedExport, queuedDeleteAll]);
 		expect(expRes.ok).toBe(true);
-		// Flush microtasks/timers to verify no duplicate post-lock append runs after deleteAll
-		await new Promise((r) => setTimeout(r, 20));
+		// Flush microtasks/turn to verify no duplicate post-lock append runs after deleteAll
+		await new Promise<void>((r) => setImmediate(r));
 		expect(readPlaybooksForSession(userDataDir, 'sess-delete-race')).toEqual([]);
 	});
 });
@@ -2380,7 +2385,7 @@ describe('Phase 8A: Executive Impact Review & Crew Yearbook Generator', () => {
 					secondStarted = true;
 					return { next: existing, result: 'op2' };
 				});
-				await new Promise((r) => setTimeout(r, 15));
+				await new Promise<void>((r) => setImmediate(r));
 				expect(secondStarted).toBe(false);
 				releaseCaseLock();
 				await Promise.all([op1, op2]);

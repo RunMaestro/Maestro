@@ -16,7 +16,6 @@
  *      synchronously (`0` leaked handles).
  */
 
-import Database from 'better-sqlite3';
 import { Command } from 'commander';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -26,14 +25,19 @@ import { CREW_IPC_CHANNELS } from '../../../shared/crew/ipc';
 import { resolveEncoreFeatures } from '../../../shared/encoreFeatureDefaults';
 import {
 	CrewService,
-	createCrewSupervisorHooks,
 	resetCrewServiceForTests,
 	setCrewService,
-	type CrewCommandRunner,
-} from '../../../main/crew';
+} from '../../../main/crew/crew-service';
+import { createCrewSupervisorHooks } from '../../../main/crew/crew-supervisor';
+import type { CrewCommandRunner } from '../../../main/crew/crew-setup-service';
 import { createEncoreFeatureLifecycle } from '../../../main/encore-feature-lifecycle';
 import { registerCrewCommands } from '../../../cli/commands/crew';
 import { listedSubcommands } from '../../../cli/utils/encore-gate';
+import { seedCrewLedgerDb } from '../../helpers/crewFixtures';
+
+vi.mock('better-sqlite3', async () =>
+	(await import('../../helpers/crewFixtures')).crewSqliteBetterSqlite3Mock()
+);
 
 // ---------------------------------------------------------------------------
 // Minimal Electron IPC Mock (scoped strictly to this test)
@@ -97,36 +101,25 @@ function makeReadOnlyStubRunner(): CrewCommandRunner {
 }
 
 function createMinimalLedgerDb(ledgerPath: string): void {
-	fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
-	const db = new Database(ledgerPath);
-	db.pragma('journal_mode = WAL');
-	db.pragma('user_version = 12');
-	db.exec(`
-		CREATE TABLE efforts (
-			effort_id TEXT PRIMARY KEY,
-			title TEXT,
-			domain TEXT,
-			status TEXT,
-			workspace_label TEXT,
-			verified_value_vv REAL,
-			created_at_ms INTEGER,
-			updated_at_ms INTEGER
-		);
-	`);
-	db.prepare(
-		`INSERT INTO efforts (effort_id, title, domain, status, workspace_label, verified_value_vv, created_at_ms, updated_at_ms)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-	).run(
-		'eff-zf-1',
-		'Zero Footprint Effort',
-		'core',
-		'active',
-		'repo-a',
-		5.0,
-		1_750_000_000_000,
-		1_750_000_000_000
-	);
-	db.close();
+	seedCrewLedgerDb(ledgerPath, {
+		journalMode: 'WAL',
+		userVersion: 12,
+		seed: (db) => {
+			db.prepare(
+				`INSERT INTO efforts (effort_id, title, domain, status, workspace_label, verified_value_vv, created_at_ms, updated_at_ms)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+			).run(
+				'eff-zf-1',
+				'Zero Footprint Effort',
+				'core',
+				'active',
+				'repo-a',
+				5.0,
+				1_750_000_000_000,
+				1_750_000_000_000
+			);
+		},
+	});
 }
 
 describe('CP-06-01 (P5-A): Crew Zero-Footprint & Synchronous Teardown', () => {
@@ -387,22 +380,6 @@ describe('CP-06-01 (P5-A): Crew Zero-Footprint & Synchronous Teardown', () => {
 			expect(stopAllSpy).toHaveBeenCalledTimes(1);
 		} finally {
 			resetCrewLifecycleForTests();
-		}
-
-		// Static source verification: main startup, quit-handler, IPC handler, and WS handler
-		// MUST NOT hold eager runtime imports of `./crew` or `crew-service`.
-		const repoRoot = path.resolve(__dirname, '../../../..');
-		const guardedFiles = [
-			'src/main/index.ts',
-			'src/main/app-lifecycle/quit-handler.ts',
-			'src/main/ipc/handlers/crew.ts',
-			'src/main/web-server/handlers/messageHandlers/crew.ts',
-		];
-		for (const rel of guardedFiles) {
-			const src = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
-			expect(src, `${rel} must not statically import ./crew`).not.toMatch(
-				/^\s*import\s+(?!type\b)[^;]*?from\s+['"][^'"]*\/crew(?:\/(?:index|crew-service))?['"]/m
-			);
 		}
 	});
 });

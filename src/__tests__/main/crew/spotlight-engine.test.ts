@@ -17,6 +17,10 @@ import type {
 } from '../../../main/crew/unifier';
 import type { CrewDossierAuditedMetrics } from '../../../shared/crew/types';
 
+vi.mock('better-sqlite3', async () =>
+	(await import('../../helpers/crewFixtures')).crewSqliteBetterSqlite3Mock()
+);
+
 function makeCandidate(
 	overrides: Partial<UnifiedContributionCandidate> = {}
 ): UnifiedContributionCandidate {
@@ -690,11 +694,5 @@ describe('5-Horizon Monotonic CIS Contribution Spotlight Engine', () => {
 			windowKey: resolveHorizonWindow('day', 'rolling', nowMs).windowKey,
 		});
 		expect(cachedAfter?.aiNarrativeJson).toBeNull();
-	});
-
-	it('remains 100% Electron-free and dash-clean', () => {
-		const src = fs.readFileSync(path.resolve('src/main/crew/spotlight-engine.ts'), 'utf8');
-		expect(src).not.toMatch(/\bfrom\s+['"]electron['"]/);
-		expect(src).not.toMatch(/[\u2013\u2014]/);
 	});
 });

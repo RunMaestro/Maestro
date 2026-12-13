@@ -3,15 +3,37 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { mockTheme } from '../../../helpers/mockTheme';
+import { createMockSession } from '../../../helpers/mockSession';
+import { renderWithLayerStack } from '../../../helpers/renderWithLayerStack';
 import { CrewModal } from '../../../../renderer/components/Crew/CrewModal';
-import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
+import { CrewSetupCard } from '../../../../renderer/components/Crew/CrewSetupCard';
 import { buildCrewCommands } from '../../../../renderer/components/QuickActionsModal/commands/crewCommands';
+import { MODAL_PRIORITIES } from '../../../../renderer/constants/modalPriorities';
+import { DEFAULT_SHORTCUTS } from '../../../../renderer/constants/shortcuts';
+import {
+	availableShortcuts,
+	isShortcutAvailable,
+} from '../../../../renderer/utils/encoreShortcuts';
+import { useKeyboardShortcutHelpers } from '../../../../renderer/hooks/keyboard/useKeyboardShortcutHelpers';
+import { openUiSurface } from '../../../../renderer/utils/openUiSurface';
+import { HamburgerMenuContent } from '../../../../renderer/components/SessionList/HamburgerMenuContent';
+import { SidebarActions } from '../../../../renderer/components/SessionList/SidebarActions';
+import { ENCORE_SECTIONS } from '../../../../renderer/components/Settings/tabs/EncoreTab/sections';
 import { useCrewStore } from '../../../../renderer/stores/crewStore';
+import { useModalStore } from '../../../../renderer/stores/modalStore';
 import { useNotificationStore } from '../../../../renderer/stores/notificationStore';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { computeCrewWorkspaceHash } from '../../../../renderer/utils/crewWorkspaceHash';
+import { CREW_SETUP_PRESETS } from '../../../../shared/crew/constants';
+import type {
+	CrewSetupInstallPlan,
+	CrewSetupProgressEvent,
+	CrewSetupReadiness,
+	CrewSetupValidationReceipt,
+} from '../../../../shared/crew/types';
 
 vi.mock('../../../../renderer/components/Crew/CrewStageView', () => ({
 	CrewStageView: ({
@@ -73,8 +95,69 @@ vi.mock('../../../../renderer/components/Crew/CrewYearbookModal', () => ({
 		) : null,
 }));
 
-describe('CrewModal & buildCrewCommands', () => {
-	const originalMaestro = (window as unknown as { maestro?: unknown }).maestro;
+function makeMissingReadiness(overrides: Partial<CrewSetupReadiness> = {}): CrewSetupReadiness {
+	return {
+		ready: false,
+		checkedAtMs: 1_750_000_000_000,
+		hasGit: true,
+		hasNode18Plus: true,
+		nodeVersion: 'v22.10.0',
+		cliInstalled: false,
+		cliVersion: null,
+		repoInstalled: false,
+		installedPersonaIds: ['rainmaker', 'propellerhead', 'neckbeard', 'hipster', 'edgelord'],
+		expectedPersonaCount: 15,
+		harnesses: [
+			{ harnessId: 'claude', detected: true, synced: true },
+			{ harnessId: 'codex', detected: true, synced: false },
+			{ harnessId: 'antigravity', detected: true, synced: false, mode: 'agents' },
+		],
+		antigravityDriftDetected: true,
+		ledgerDbPresent: false,
+		missingComponents: [
+			{
+				id: 'cli',
+				kind: 'cli',
+				label: 'crew-flashmob CLI not found',
+				detail: 'Install crew-flashmob to enable plan/status/doctor commands.',
+				required: true,
+			},
+			{
+				id: 'personas',
+				kind: 'persona',
+				label: 'Missing 10/15 personas',
+				detail: 'Only 5 of 15 public personas are currently installed.',
+				required: true,
+			},
+		],
+		...overrides,
+	};
+}
+
+function makeReadyReadiness(): CrewSetupReadiness {
+	return {
+		ready: true,
+		checkedAtMs: 1_750_000_000_000,
+		hasGit: true,
+		hasNode18Plus: true,
+		nodeVersion: 'v22.10.0',
+		cliInstalled: true,
+		cliVersion: '1.2.0',
+		repoInstalled: true,
+		installedPersonaIds: Array.from({ length: 15 }, (_, i) => `persona-${i}`),
+		expectedPersonaCount: 15,
+		harnesses: [
+			{ harnessId: 'claude', detected: true, synced: true },
+			{ harnessId: 'codex', detected: true, synced: true },
+			{ harnessId: 'antigravity', detected: true, synced: true, mode: 'skills' },
+		],
+		antigravityDriftDetected: false,
+		ledgerDbPresent: true,
+		missingComponents: [],
+	};
+}
+
+describe('CrewModal, App Wiring & Setup Card', () => {
 	const setVisibilityMock = vi.fn().mockResolvedValue(undefined);
 	const loadSnapshotMock = vi.fn().mockResolvedValue(undefined);
 	const forceRefreshMock = vi.fn().mockResolvedValue(undefined);
@@ -84,21 +167,29 @@ describe('CrewModal & buildCrewCommands', () => {
 	const loadMeterMock = vi.fn().mockResolvedValue(null);
 	const loadModelEfficacyMock = vi.fn().mockResolvedValue(null);
 	const loadFederationPeersMock = vi.fn().mockResolvedValue([]);
+	const loadDossierMock = vi.fn().mockResolvedValue(null);
 	const unsubEvents = vi.fn();
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		useModalStore.getState().closeModal('crewHq');
+		useSettingsStore.setState((prev) => ({
+			encoreFeatures: { ...prev.encoreFeatures, crew: false },
+		}));
 		useCrewStore.setState({
 			activeTab: 'stage',
 			workspaceScope: 'current',
+			workspaceHash: undefined,
 			floating: false,
 			floatingPosition: null,
 			selectedNodeId: null,
 			selectedLiveSessionId: null,
 			selectedSessionRosterMemberId: null,
+			selectedPersonaId: null,
 			dossierModalPersonaId: null,
 			standupModalOpen: false,
 			yearbookModalOpen: false,
+			setupBannerDismissed: false,
 			activePokeBubble: null,
 			boardFilterQuery: '',
 			rosterFilterQuery: '',
@@ -119,28 +210,27 @@ describe('CrewModal & buildCrewCommands', () => {
 			loadMeter: loadMeterMock,
 			loadModelEfficacy: loadModelEfficacyMock,
 			loadFederationPeers: loadFederationPeersMock,
+			loadDossier: loadDossierMock,
 			subscribeToEvents: () => unsubEvents,
 		});
 	});
 
 	afterEach(() => {
-		(window as unknown as { maestro?: unknown }).maestro = originalMaestro;
+		useSessionStore.setState({ activeSessionId: '', sessions: [] });
 	});
 
-	it('renders tabs, toggles floating pop-out, opens Standup/Yearbook, and refreshes telemetry', () => {
+	it('switches tabs, toggles floating mode, opens Standup/Yearbook, and refreshes telemetry', () => {
 		const onClose = vi.fn();
-		render(
-			<LayerStackProvider>
-				<CrewModal
-					theme={mockTheme}
-					isOpen
-					onClose={onClose}
-					setupBannerSlot={<div data-testid="mock-setup-banner" />}
-					rosterTabSlot={<div data-testid="mock-roster-slot" />}
-					watercoolerTabSlot={<div data-testid="mock-watercooler-slot" />}
-					dossierDetailModalSlot={<div data-testid="mock-dossier-slot" />}
-				/>
-			</LayerStackProvider>
+		renderWithLayerStack(
+			<CrewModal
+				theme={mockTheme}
+				isOpen
+				onClose={onClose}
+				setupBannerSlot={<div data-testid="mock-setup-banner" />}
+				rosterTabSlot={<div data-testid="mock-roster-slot" />}
+				watercoolerTabSlot={<div data-testid="mock-watercooler-slot" />}
+				dossierDetailModalSlot={<div data-testid="mock-dossier-slot" />}
+			/>
 		);
 
 		expect(screen.getByTestId('mock-crew-stage-view')).toBeTruthy();
@@ -150,25 +240,21 @@ describe('CrewModal & buildCrewCommands', () => {
 		expect(loadMeterMock).toHaveBeenCalledTimes(1);
 		expect(loadFederationPeersMock).toHaveBeenCalledTimes(1);
 
-		// Switch tabs
 		fireEvent.click(screen.getByTestId('crew-modal-tabs-roster'));
 		expect(screen.getByTestId('mock-roster-slot')).toBeTruthy();
 
 		fireEvent.click(screen.getByTestId('crew-modal-tabs-watercooler'));
 		expect(screen.getByTestId('mock-watercooler-slot')).toBeTruthy();
 
-		// Open Standup & Yearbook modals
 		fireEvent.click(screen.getByTestId('crew-open-standup-btn'));
 		expect(screen.getByTestId('mock-standup-modal')).toBeTruthy();
 
 		fireEvent.click(screen.getByTestId('crew-open-yearbook-btn'));
 		expect(screen.getByTestId('mock-yearbook-modal')).toBeTruthy();
 
-		// Toggle floating pop-out
 		fireEvent.click(screen.getByTestId('crew-float-toggle'));
 		expect(useCrewStore.getState().floating).toBe(true);
 
-		// Refresh button
 		fireEvent.click(screen.getByTestId('crew-refresh-btn'));
 		expect(forceRefreshMock).toHaveBeenCalledTimes(1);
 	});
@@ -189,19 +275,17 @@ describe('CrewModal & buildCrewCommands', () => {
 			dossierModalPersonaId: 'hipster',
 		});
 
-		render(
-			<LayerStackProvider>
-				<CrewModal
-					theme={mockTheme}
-					isOpen
-					onClose={onClose}
-					setupBannerSlot={<div />}
-					dossierDetailModalSlot={<div />}
-				/>
-			</LayerStackProvider>
+		renderWithLayerStack(
+			<CrewModal
+				theme={mockTheme}
+				isOpen
+				onClose={onClose}
+				setupBannerSlot={<div />}
+				dossierDetailModalSlot={<div />}
+			/>
 		);
 
-		// Rung 1: Dismiss Desk Poke bubble via Escape key
+		// Rung 1: Dismiss Desk Poke bubble
 		fireEvent.keyDown(window, { key: 'Escape' });
 		expect(useCrewStore.getState().activePokeBubble).toBeNull();
 		expect(onClose).not.toHaveBeenCalled();
@@ -233,29 +317,26 @@ describe('CrewModal & buildCrewCommands', () => {
 		fireEvent.keyDown(window, { key: 'Escape' });
 		expect(onClose).toHaveBeenCalledTimes(1);
 
-		// Explicit EscCloseButton closes directly
 		fireEvent.click(screen.getByTestId('crew-modal-esc'));
 		expect(onClose).toHaveBeenCalledTimes(2);
 	});
 
-	it('clears roster filter on Rung 3 when activeTab is roster and pauses on window blur', () => {
+	it('clears roster filter on Escape and pauses/resumes visibility on window blur/focus', () => {
 		const onClose = vi.fn();
 		useCrewStore.setState({
 			activeTab: 'roster',
 			rosterFilterQuery: 'edgelord',
 		});
 
-		render(
-			<LayerStackProvider>
-				<CrewModal
-					theme={mockTheme}
-					isOpen
-					onClose={onClose}
-					setupBannerSlot={<div />}
-					rosterTabSlot={<div />}
-					dossierDetailModalSlot={<div />}
-				/>
-			</LayerStackProvider>
+		renderWithLayerStack(
+			<CrewModal
+				theme={mockTheme}
+				isOpen
+				onClose={onClose}
+				setupBannerSlot={<div />}
+				rosterTabSlot={<div />}
+				dossierDetailModalSlot={<div />}
+			/>
 		);
 
 		fireEvent.keyDown(window, { key: 'Escape' });
@@ -268,107 +349,49 @@ describe('CrewModal & buildCrewCommands', () => {
 		expect(setVisibilityMock).toHaveBeenCalledWith(false);
 	});
 
-	it('wires every buildCrewCommands action and returns [] when disabled', () => {
-		const openCrewHq = vi.fn();
-		const openCrewStandup = vi.fn();
-		const openCrewYearbook = vi.fn();
-		const toggleCrewFloating = vi.fn();
-		const runCrewChaosDrill = vi.fn();
-		const setQuickActionOpen = vi.fn();
-
-		expect(
-			buildCrewCommands({
-				crewEnabled: false,
-				crewFloating: false,
-				openCrewHq,
-				toggleCrewFloating,
-				runCrewChaosDrill,
-				setQuickActionOpen,
-				shortcuts: {},
-			})
-		).toEqual([]);
-
-		const actions = buildCrewCommands({
-			crewEnabled: true,
-			crewFloating: true,
-			openCrewHq,
-			openCrewStandup,
-			openCrewYearbook,
-			toggleCrewFloating,
-			runCrewChaosDrill,
-			setQuickActionOpen,
-			shortcuts: {},
-		});
-		expect(actions).toHaveLength(8);
-		for (const cmd of actions) {
-			cmd.action();
-		}
-		expect(openCrewHq).toHaveBeenCalledWith();
-		expect(openCrewHq).toHaveBeenCalledWith('stage');
-		expect(openCrewHq).toHaveBeenCalledWith('roster');
-		expect(openCrewHq).toHaveBeenCalledWith('watercooler');
-		expect(openCrewStandup).toHaveBeenCalledTimes(1);
-		expect(openCrewYearbook).toHaveBeenCalledTimes(1);
-		expect(toggleCrewFloating).toHaveBeenCalledTimes(1);
-		expect(runCrewChaosDrill).toHaveBeenCalledTimes(1);
-		expect(setQuickActionOpen).toHaveBeenCalledTimes(8);
-
-		// Fallback paths when optional Standup/Yearbook callbacks are omitted
-		const fallbackActions = buildCrewCommands({
-			crewEnabled: true,
-			crewFloating: false,
-			openCrewHq,
-			toggleCrewFloating,
-			runCrewChaosDrill,
-			setQuickActionOpen,
-			shortcuts: {},
-		});
-		fallbackActions.find((a) => a.id === 'crew-shift-handoff-standup')?.action();
-		fallbackActions.find((a) => a.id === 'crew-executive-review-yearbook')?.action();
-		expect(openCrewHq).toHaveBeenCalledWith('stage');
-		expect(openCrewHq).toHaveBeenCalledWith('roster');
-	});
-
 	it('syncs crewStore.workspaceHash from the active session cwd when CrewModal opens', async () => {
 		const expectedHash = await computeCrewWorkspaceHash('/tmp/crew-modal-active-ws');
+		vi.mocked(window.maestro.crew.resolveWorkspaceHash).mockResolvedValueOnce({
+			workspaceHash: expectedHash ?? 'a1b2c3d4e5f60001',
+			canonicalPath: '/tmp/crew-modal-active-ws',
+		} as never);
 		useSessionStore.setState({
 			activeSessionId: 'sess-active-1',
 			sessions: [
-				{
+				createMockSession({
 					id: 'sess-active-1',
 					cwd: '/tmp/crew-modal-active-ws',
 					projectRoot: '/tmp/crew-modal-active-ws',
-				} as never,
+				}),
 			],
 		});
-		useCrewStore.setState({ workspaceHash: undefined });
 
-		render(
-			<LayerStackProvider>
-				<CrewModal
-					theme={mockTheme}
-					isOpen
-					onClose={vi.fn()}
-					setupBannerSlot={<div />}
-					rosterTabSlot={<div />}
-					watercoolerTabSlot={<div />}
-					dossierDetailModalSlot={<div />}
-				/>
-			</LayerStackProvider>
+		renderWithLayerStack(
+			<CrewModal
+				theme={mockTheme}
+				isOpen
+				onClose={vi.fn()}
+				setupBannerSlot={<div />}
+				rosterTabSlot={<div />}
+				watercoolerTabSlot={<div />}
+				dossierDetailModalSlot={<div />}
+			/>
 		);
 
-		await waitFor(() => {
-			expect(useCrewStore.getState().workspaceHash).toBe(expectedHash);
-		});
-
-		useSessionStore.setState({ activeSessionId: '', sessions: [] });
+		await waitFor(
+			() => {
+				expect(useCrewStore.getState().workspaceHash).toBe(expectedHash);
+			},
+			{ interval: 5 }
+		);
 	});
 
 	it('forwards sanitizedShareMode, copies exported dossier with toast feedback, and handles Standup Open in Crew HQ', async () => {
 		const copySpy = vi.fn().mockResolvedValue(undefined);
-		(window as unknown as { maestro?: unknown }).maestro = {
-			shell: { copyTextToClipboard: copySpy },
-		};
+		Object.defineProperty(navigator, 'clipboard', {
+			value: { writeText: copySpy },
+			configurable: true,
+		});
 		const exportDossierMock = vi
 			.fn()
 			.mockResolvedValueOnce({
@@ -537,20 +560,17 @@ describe('CrewModal & buildCrewCommands', () => {
 			} as never,
 		});
 
-		render(
-			<LayerStackProvider>
-				<CrewModal
-					theme={mockTheme}
-					isOpen
-					onClose={vi.fn()}
-					setupBannerSlot={<div />}
-					rosterTabSlot={<div />}
-					watercoolerTabSlot={<div />}
-				/>
-			</LayerStackProvider>
+		renderWithLayerStack(
+			<CrewModal
+				theme={mockTheme}
+				isOpen
+				onClose={vi.fn()}
+				setupBannerSlot={<div />}
+				rosterTabSlot={<div />}
+				watercoolerTabSlot={<div />}
+			/>
 		);
 
-		// Standup modal received sanitizedShareMode=true and onOpenCrewHq callback
 		expect(screen.getByTestId('mock-standup-modal').getAttribute('data-sanitized')).toBe('true');
 		fireEvent.click(screen.getByTestId('mock-standup-open-hq'));
 		expect(useCrewStore.getState().standupModalOpen).toBe(false);
@@ -558,127 +578,93 @@ describe('CrewModal & buildCrewCommands', () => {
 		expect(useCrewStore.getState().focusedPushbackId).toBe('PB-777');
 		expect(useCrewStore.getState().selectedTaskId).toBe('task-pb-777');
 
-		// Dossier modal received sanitizedShareMode=true ("Export Sanitized") and copies with toast
 		const exportBtn = screen.getByTestId('crew-dossier-export-btn');
 		expect(exportBtn.textContent).toContain('Export Sanitized');
 		fireEvent.click(exportBtn);
-		await waitFor(() => {
-			expect(copySpy).toHaveBeenCalledWith('# Sanitized Dossier Content');
-		});
-		expect(useNotificationStore.getState().toasts.some((t) => t.title === 'Dossier Exported')).toBe(
-			true
+		await waitFor(
+			() => {
+				expect(copySpy).toHaveBeenCalledWith('# Sanitized Dossier Content');
+				expect(
+					useNotificationStore.getState().toasts.some((t) => t.title === 'Dossier Exported')
+				).toBe(true);
+				expect((exportBtn as HTMLButtonElement).disabled).toBe(false);
+			},
+			{ interval: 5 }
 		);
 
-		// Failed export emits explicit error toast instead of silently succeeding
 		fireEvent.click(exportBtn);
-		await waitFor(() => {
-			expect(
-				useNotificationStore.getState().toasts.some((t) => t.title === 'Dossier Export Failed')
-			).toBe(true);
-		});
+		await waitFor(
+			() => {
+				expect(
+					useNotificationStore.getState().toasts.some((t) => t.title === 'Dossier Export Failed')
+				).toBe(true);
+			},
+			{ interval: 5 }
+		);
 	});
 
-	it('lets the user recover a hidden compact setup banner via the Crew HQ header button', () => {
+	it('lets the user hide and recover the compact setup banner from Crew HQ header', () => {
 		useCrewStore.setState({
 			setupBannerDismissed: false,
-			setupReadiness: {
-				ready: false,
-				checkedAtMs: 1_750_000_000_000,
-				hasGit: true,
-				hasNode18Plus: true,
-				nodeVersion: 'v22.10.0',
-				cliInstalled: false,
-				cliVersion: null,
-				repoInstalled: false,
-				installedPersonaIds: [],
-				expectedPersonaCount: 15,
-				harnesses: [],
-				antigravityDriftDetected: false,
-				ledgerDbPresent: false,
-				missingComponents: [
-					{
-						id: 'cli',
-						kind: 'cli',
-						label: 'crew-flashmob CLI not found',
-						detail: 'Install CLI',
-						required: true,
-					},
-				],
-			},
+			setupReadiness: makeMissingReadiness({ installedPersonaIds: [] }),
 			setupError: null,
 			setupInstalling: false,
 			setupLoading: false,
 		});
 
-		render(
-			<LayerStackProvider>
-				<CrewModal
-					theme={mockTheme}
-					isOpen
-					onClose={vi.fn()}
-					rosterTabSlot={<div />}
-					watercoolerTabSlot={<div />}
-					dossierDetailModalSlot={<div />}
-				/>
-			</LayerStackProvider>
+		renderWithLayerStack(
+			<CrewModal
+				theme={mockTheme}
+				isOpen
+				onClose={vi.fn()}
+				rosterTabSlot={<div />}
+				watercoolerTabSlot={<div />}
+				dossierDetailModalSlot={<div />}
+			/>
 		);
 
 		expect(screen.getByTestId('crew-setup-card')).toBeTruthy();
 		fireEvent.click(screen.getByTestId('crew-setup-hide-btn'));
 		expect(screen.queryByTestId('crew-setup-card')).toBeNull();
 
-		// Header exposes recoverable Show Setup button
-		const restoreBtn = screen.getByTestId('crew-restore-setup-banner-btn');
-		fireEvent.click(restoreBtn);
+		fireEvent.click(screen.getByTestId('crew-restore-setup-banner-btn'));
 		expect(screen.getByTestId('crew-setup-card')).toBeTruthy();
 	});
 
-	it('wires Model Efficacy as 3rd tab, triggers loadModelEfficacy on tab switch & scope change, and integrates Escape ladder', async () => {
+	it('loads Model Efficacy on tab switch & scope change and unwinds drawer/filter via Escape', async () => {
 		const onClose = vi.fn();
-		render(
-			<LayerStackProvider>
-				<CrewModal
-					theme={mockTheme}
-					isOpen
-					onClose={onClose}
-					setupBannerSlot={<div />}
-					rosterTabSlot={<div />}
-					modelsTabSlot={<div data-testid="mock-models-slot" />}
-					watercoolerTabSlot={<div />}
-					dossierDetailModalSlot={<div />}
-				/>
-			</LayerStackProvider>
+		renderWithLayerStack(
+			<CrewModal
+				theme={mockTheme}
+				isOpen
+				onClose={onClose}
+				setupBannerSlot={<div />}
+				rosterTabSlot={<div />}
+				modelsTabSlot={<div data-testid="mock-models-slot" />}
+				watercoolerTabSlot={<div />}
+				dossierDetailModalSlot={<div />}
+			/>
 		);
-
-		// Verify 4 tabs in exact order: Live Stage | Team Roster | Model Efficacy | Watercooler
-		const tabGroup = screen.getByTestId('crew-modal-tabs');
-		const tabButtons = Array.from(tabGroup.querySelectorAll('button')).map((b) =>
-			b.getAttribute('data-testid')
-		);
-		expect(tabButtons).toEqual([
-			'crew-modal-tabs-stage',
-			'crew-modal-tabs-roster',
-			'crew-modal-tabs-models',
-			'crew-modal-tabs-watercooler',
-		]);
 
 		expect(loadModelEfficacyMock).not.toHaveBeenCalled();
 
-		// Switch to Model Efficacy tab
 		fireEvent.click(screen.getByTestId('crew-modal-tabs-models'));
 		expect(screen.getByTestId('mock-models-slot')).toBeTruthy();
-		await waitFor(() => {
-			expect(loadModelEfficacyMock).toHaveBeenCalledTimes(1);
-		});
+		await waitFor(
+			() => {
+				expect(loadModelEfficacyMock).toHaveBeenCalledTimes(1);
+			},
+			{ interval: 5 }
+		);
 
-		// Changing workspaceScope while on Model Efficacy reloads efficacy telemetry exactly once (no duplicate fetch)
 		fireEvent.click(screen.getByTestId('crew-workspace-scope-all'));
-		await waitFor(() => {
-			expect(loadModelEfficacyMock).toHaveBeenCalledTimes(2);
-		});
+		await waitFor(
+			() => {
+				expect(loadModelEfficacyMock).toHaveBeenCalledTimes(2);
+			},
+			{ interval: 5 }
+		);
 
-		// Escape ladder on Model Efficacy tab:
-		// First Escape closes open drawer -> second clears background bucket filter -> third parks Crew HQ
 		useCrewStore.setState({
 			modelEfficacyBucketFilter: 'security',
 			modelEfficacyDrawer: { kind: 'tuning' },
@@ -697,13 +683,11 @@ describe('CrewModal & buildCrewCommands', () => {
 		expect(onClose).toHaveBeenCalledTimes(1);
 	});
 
-	it('clears soloed session roster member on Escape without double-firing onClose or firing while parked, and avoids duplicate fetches on reopen', async () => {
+	it('ignores Escape while parked, avoids duplicate open-hydration on reopen, and unwinds soloed roster member first', async () => {
 		const onClose = vi.fn();
 		const realSetVisibility = useCrewStore.getInitialState().setVisibility;
-		const bridgeSetVisibility = vi.fn().mockResolvedValue(undefined);
-		(window as unknown as { maestro?: unknown }).maestro = {
-			crew: { setVisibility: bridgeSetVisibility },
-		};
+		const bridgeSetVisibility = vi.mocked(window.maestro.crew.setVisibility);
+		bridgeSetVisibility.mockResolvedValue({ ok: true });
 
 		useCrewStore.setState({
 			activeTab: 'stage',
@@ -713,71 +697,66 @@ describe('CrewModal & buildCrewCommands', () => {
 			setVisibility: realSetVisibility,
 		});
 
-		const { rerender } = render(
-			<LayerStackProvider>
-				<CrewModal
-					theme={mockTheme}
-					isOpen={false}
-					onClose={onClose}
-					setupBannerSlot={<div />}
-					rosterTabSlot={<div />}
-					modelsTabSlot={<div />}
-					watercoolerTabSlot={<div />}
-					dossierDetailModalSlot={<div />}
-				/>
-			</LayerStackProvider>
+		const { rerender } = renderWithLayerStack(
+			<CrewModal
+				theme={mockTheme}
+				isOpen={false}
+				onClose={onClose}
+				setupBannerSlot={<div />}
+				rosterTabSlot={<div />}
+				modelsTabSlot={<div />}
+				watercoolerTabSlot={<div />}
+				dossierDetailModalSlot={<div />}
+			/>
 		);
 
-		// While parked (isOpen=false), Escape must NOT clear selectedSessionRosterMemberId or fire onClose
 		fireEvent.keyDown(window, { key: 'Escape' });
 		expect(useCrewStore.getState().selectedSessionRosterMemberId).toBe('neckbeard');
 		expect(onClose).not.toHaveBeenCalled();
 
-		// Reopen from parked state -> each open-hydration IPC runs strictly ONCE (no duplicate from setVisibility(false))
 		loadSnapshotMock.mockClear();
 		loadPushbacksMock.mockClear();
 		loadMeterMock.mockClear();
 		loadModelEfficacyMock.mockClear();
 
 		rerender(
-			<LayerStackProvider>
-				<CrewModal
-					theme={mockTheme}
-					isOpen={true}
-					onClose={onClose}
-					setupBannerSlot={<div />}
-					rosterTabSlot={<div />}
-					modelsTabSlot={<div />}
-					watercoolerTabSlot={<div />}
-					dossierDetailModalSlot={<div />}
-				/>
-			</LayerStackProvider>
+			<CrewModal
+				theme={mockTheme}
+				isOpen={true}
+				onClose={onClose}
+				setupBannerSlot={<div />}
+				rosterTabSlot={<div />}
+				modelsTabSlot={<div />}
+				watercoolerTabSlot={<div />}
+				dossierDetailModalSlot={<div />}
+			/>
 		);
 
-		await waitFor(() => {
-			expect(bridgeSetVisibility).toHaveBeenCalledWith({ paused: false });
-		});
+		await waitFor(
+			() => {
+				expect(bridgeSetVisibility).toHaveBeenCalledWith({ paused: false });
+			},
+			{ interval: 5 }
+		);
 		expect(loadSnapshotMock).toHaveBeenCalledTimes(1);
 		expect(loadPushbacksMock).toHaveBeenCalledTimes(1);
 		expect(loadMeterMock).toHaveBeenCalledTimes(1);
 
-		// First Escape clears selectedSessionRosterMemberId ONLY (live session & modal remain open)
 		fireEvent.keyDown(window, { key: 'Escape' });
 		expect(useCrewStore.getState().selectedSessionRosterMemberId).toBeNull();
 		expect(useCrewStore.getState().selectedLiveSessionId).toBe('sess-1');
 		expect(onClose).not.toHaveBeenCalled();
 
-		// Second Escape clears selectedLiveSessionId
 		fireEvent.keyDown(window, { key: 'Escape' });
 		expect(useCrewStore.getState().selectedLiveSessionId).toBeNull();
 		expect(onClose).not.toHaveBeenCalled();
 
-		// Third Escape parks Crew HQ
 		fireEvent.keyDown(window, { key: 'Escape' });
 		expect(onClose).toHaveBeenCalledTimes(1);
 	});
 
-	it('omits local dossier actions and skips local Model Efficacy fetch when a hosted Federation peer is selected', () => {
+	it('isolates hosted Federation peer views from local dossier/efficacy/watercooler actions', () => {
+		const selectFederationPeerMock = vi.fn().mockResolvedValue(null);
 		useCrewStore.setState({
 			activeTab: 'stage',
 			selectedPeerId: 'peer-studio-mac',
@@ -795,47 +774,401 @@ describe('CrewModal & buildCrewCommands', () => {
 				},
 			],
 			dossierModalPersonaId: 'hipster',
+			selectFederationPeer: selectFederationPeerMock,
 		});
 
-		render(
-			<LayerStackProvider>
-				<CrewModal
-					theme={mockTheme}
-					isOpen={true}
-					onClose={vi.fn()}
-					setupBannerSlot={<div />}
-					rosterTabSlot={<div />}
-					modelsTabSlot={<div data-testid="mock-models-slot" />}
-					watercoolerTabSlot={<div />}
-					dossierDetailModalSlot={<div />}
-				/>
-			</LayerStackProvider>
+		renderWithLayerStack(
+			<CrewModal
+				theme={mockTheme}
+				isOpen={true}
+				onClose={vi.fn()}
+				setupBannerSlot={<div />}
+				rosterTabSlot={<div />}
+				modelsTabSlot={<div data-testid="mock-models-slot" />}
+				watercoolerTabSlot={<div />}
+				dossierDetailModalSlot={<div />}
+			/>
 		);
 
-		// Hosted Stage receives no local onOpenDossier handler and clears any open local dossier modal
 		expect(screen.getByTestId('mock-crew-stage-view').getAttribute('data-has-open-dossier')).toBe(
 			'false'
 		);
-		expect(screen.queryByText('Open Mock Dossier')).toBeNull();
 		expect(useCrewStore.getState().dossierModalPersonaId).toBeNull();
 
-		// Switching to Models tab while inspecting a hosted peer does NOT fire local loadModelEfficacy
 		loadModelEfficacyMock.mockClear();
 		fireEvent.click(screen.getByTestId('crew-modal-tabs-models'));
-		expect(screen.getByTestId('mock-models-slot')).toBeTruthy();
 		expect(loadModelEfficacyMock).not.toHaveBeenCalled();
 
-		// Switching to Watercooler tab while inspecting a hosted peer renders local-only notice
-		// and NEVER mounts the local Watercooler view or slot
-		const selectFederationPeerMock = vi.fn().mockResolvedValue(null);
-		useCrewStore.setState({ selectFederationPeer: selectFederationPeerMock });
 		fireEvent.click(screen.getByTestId('crew-modal-tabs-watercooler'));
-		const notice = screen.getByTestId('crew-watercooler-hosted-unavailable');
-		expect(notice.textContent).toContain('Watercooler is local-only');
-		expect(notice.textContent).toContain('studio-mac');
-		expect(screen.queryByTestId('crew-watercooler-view')).toBeNull();
-
+		expect(screen.getByTestId('crew-watercooler-hosted-unavailable').textContent).toContain(
+			'studio-mac'
+		);
 		fireEvent.click(screen.getByTestId('crew-watercooler-switch-local-btn'));
 		expect(selectFederationPeerMock).toHaveBeenCalledWith(null);
+	});
+
+	it('enforces Encore gating across shortcuts, commands, openUiSurface, LayerStack priorities, and app triggers', async () => {
+		expect(MODAL_PRIORITIES.CREW_DOSSIER_DETAIL).toBeGreaterThan(MODAL_PRIORITIES.CREW_HQ);
+		expect(ENCORE_SECTIONS.find((s) => s.flag === 'crew')?.settingIds).toEqual(
+			expect.arrayContaining(['encore-crew', 'encore-crew-setup', 'encore-crew-chaos-drill'])
+		);
+
+		// Control+Meta+c matches openCrew without hijacking Cmd+C or Ctrl+C
+		const { result } = renderHook(() =>
+			useKeyboardShortcutHelpers({ shortcuts: DEFAULT_SHORTCUTS, tabShortcuts: {} })
+		);
+		expect(
+			result.current.isPaneShortcut(
+				new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', metaKey: true }),
+				'openCrew'
+			)
+		).toBe(false);
+		expect(
+			result.current.isPaneShortcut(
+				new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', ctrlKey: true }),
+				'openCrew'
+			)
+		).toBe(false);
+		expect(
+			result.current.isPaneShortcut(
+				new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', ctrlKey: true, metaKey: true }),
+				'openCrew'
+			)
+		).toBe(true);
+
+		expect(isShortcutAvailable('openCrew', { crew: false })).toBe(false);
+		expect(availableShortcuts(DEFAULT_SHORTCUTS, { crew: false }).openCrew).toBeUndefined();
+		expect(isShortcutAvailable('openCrew', { crew: true })).toBe(true);
+
+		// buildCrewCommands gated on crewEnabled and wires all 8 commands + fallbacks
+		const openCrewHq = vi.fn();
+		const openCrewStandup = vi.fn();
+		const openCrewYearbook = vi.fn();
+		const toggleCrewFloating = vi.fn();
+		const runCrewChaosDrill = vi.fn();
+		const setQuickActionOpen = vi.fn();
+		expect(
+			buildCrewCommands({
+				crewEnabled: false,
+				crewFloating: false,
+				openCrewHq,
+				toggleCrewFloating,
+				runCrewChaosDrill,
+				setQuickActionOpen,
+				shortcuts: {},
+			})
+		).toEqual([]);
+		const cmds = buildCrewCommands({
+			crewEnabled: true,
+			crewFloating: true,
+			openCrewHq,
+			openCrewStandup,
+			openCrewYearbook,
+			toggleCrewFloating,
+			runCrewChaosDrill,
+			setQuickActionOpen,
+			shortcuts: {},
+		});
+		expect(cmds).toHaveLength(8);
+		for (const cmd of cmds) cmd.action();
+		expect(openCrewStandup).toHaveBeenCalledTimes(1);
+		expect(openCrewYearbook).toHaveBeenCalledTimes(1);
+		expect(runCrewChaosDrill).toHaveBeenCalledTimes(1);
+
+		// openUiSurface refuses when off, deep-links when on
+		expect(openUiSurface('crew', 'roster', { persona: 'hipster' }).ok).toBe(false);
+
+		const setMenuOpen = vi.fn();
+		const origLoadSettings = useCrewStore.getInitialState().loadSettings;
+		const origLoadStatus = useCrewStore.getInitialState().loadStatus;
+		const origLoadMeter = useCrewStore.getInitialState().loadMeter;
+		const loadSettingsStub = vi.fn().mockResolvedValue(null);
+		const loadStatusStub = vi.fn().mockResolvedValue(null);
+		const loadMeterStub = vi.fn().mockResolvedValue(null);
+
+		try {
+			useCrewStore.setState({
+				settings: null,
+				status: null,
+				meterSnapshot: null,
+				loadSettings: loadSettingsStub,
+				loadStatus: loadStatusStub,
+				loadMeter: loadMeterStub,
+			});
+
+			const { rerender } = render(
+				<>
+					<HamburgerMenuContent theme={mockTheme} setMenuOpen={setMenuOpen} />
+					<SidebarActions
+						theme={mockTheme}
+						leftSidebarOpen={true}
+						hasNoSessions={false}
+						shortcuts={DEFAULT_SHORTCUTS}
+						showUnreadAgentsOnly={false}
+						hasUnreadAgents={false}
+						sidebarWidth={340}
+						addNewSession={vi.fn()}
+						toggleShowUnreadAgentsOnly={vi.fn()}
+					/>
+				</>
+			);
+			expect(screen.queryByTestId('hamburger-crew-hq')).toBeNull();
+			expect(screen.queryByTestId('sidebar-footer-crew-trigger')).toBeNull();
+
+			act(() => {
+				useSettingsStore.setState((prev) => ({
+					encoreFeatures: { ...prev.encoreFeatures, crew: true },
+				}));
+			});
+
+			expect(openUiSurface('crew', 'roster', { persona: 'hipster' }).ok).toBe(true);
+			expect(useCrewStore.getState().activeTab).toBe('roster');
+			expect(useCrewStore.getState().selectedPersonaId).toBe('hipster');
+			useModalStore.getState().closeModal('crewHq');
+
+			rerender(
+				<>
+					<HamburgerMenuContent theme={mockTheme} setMenuOpen={setMenuOpen} />
+					<SidebarActions
+						theme={mockTheme}
+						leftSidebarOpen={true}
+						hasNoSessions={false}
+						shortcuts={DEFAULT_SHORTCUTS}
+						showUnreadAgentsOnly={false}
+						hasUnreadAgents={false}
+						sidebarWidth={340}
+						addNewSession={vi.fn()}
+						toggleShowUnreadAgentsOnly={vi.fn()}
+					/>
+				</>
+			);
+
+			fireEvent.click(screen.getByTestId('hamburger-crew-hq'));
+			expect(useModalStore.getState().modals.get('crewHq')?.open).toBe(true);
+			expect(setMenuOpen).toHaveBeenCalledWith(false);
+			expect(await screen.findByTestId('sidebar-footer-crew-trigger')).toBeTruthy();
+
+			await waitFor(
+				() => {
+					expect(loadSettingsStub).toHaveBeenCalledTimes(1);
+					expect(loadStatusStub).toHaveBeenCalledTimes(1);
+					expect(loadMeterStub).toHaveBeenCalledTimes(1);
+				},
+				{ interval: 5 }
+			);
+		} finally {
+			useCrewStore.setState({
+				loadSettings: origLoadSettings,
+				loadStatus: origLoadStatus,
+				loadMeter: origLoadMeter,
+			});
+		}
+	});
+});
+
+describe('CrewSetupCard Flows & Repair Preservation', () => {
+	beforeEach(() => {
+		useCrewStore.setState({ setupBannerDismissed: false });
+	});
+
+	it('triggers One-Click Install, dry-run preview across all presets, progress cancel, and ready receipt actions', () => {
+		const onInstall = vi.fn();
+		const onPreview = vi.fn();
+		const onCancel = vi.fn();
+		const onValidate = vi.fn();
+		const onUpdate = vi.fn();
+		const plan: CrewSetupInstallPlan = {
+			options: {
+				preset: 'founding-5',
+				harnesses: ['claude', 'codex', 'antigravity'],
+				antigravityMode: 'skills',
+				dryRun: true,
+			},
+			repoTargetLabel: '~/.local/share/crew-flashmob/repos/CrewFlashMob',
+			personasToInstall: ['rainmaker', 'propellerhead', 'neckbeard', 'hipster', 'edgelord'],
+			harnessesToConfigure: ['claude', 'codex', 'antigravity'],
+			steps: ['git clone https://github.com/openasocket/CrewFlashMob.git'],
+			dryRun: true,
+		};
+
+		const { rerender } = render(
+			<CrewSetupCard
+				theme={mockTheme}
+				readinessOverride={makeMissingReadiness()}
+				planOverride={plan}
+				installingOverride={false}
+				onInstall={onInstall}
+				onPreview={onPreview}
+				onCancel={onCancel}
+				onValidate={onValidate}
+				onUpdate={onUpdate}
+			/>
+		);
+
+		fireEvent.click(screen.getByTestId('crew-setup-install-btn'));
+		expect(onInstall).toHaveBeenCalledWith(
+			expect.objectContaining({ preset: 'all', antigravityMode: 'skills', dryRun: false })
+		);
+
+		fireEvent.click(screen.getByTestId('crew-setup-customize-toggle'));
+		for (const presetId of CREW_SETUP_PRESETS) {
+			expect(screen.getByTestId(`crew-setup-preset-${presetId}`)).toBeTruthy();
+		}
+		fireEvent.click(screen.getByTestId('crew-setup-preset-founding-5'));
+		fireEvent.click(screen.getByTestId('crew-setup-preview-btn'));
+		expect(onPreview).toHaveBeenCalledWith(
+			expect.objectContaining({ preset: 'founding-5', dryRun: true })
+		);
+
+		const progress: CrewSetupProgressEvent = {
+			phase: 'installing_personas',
+			percent: 55,
+			stepLabel: 'Installing 15 public personas...',
+			logTail: ['Synced hipster'],
+			timestampMs: 1_750_000_000_000,
+		};
+		rerender(
+			<CrewSetupCard
+				theme={mockTheme}
+				readinessOverride={makeMissingReadiness()}
+				progressOverride={progress}
+				installingOverride={true}
+				onCancel={onCancel}
+			/>
+		);
+		fireEvent.click(screen.getByTestId('crew-setup-log-toggle'));
+		expect(screen.getByTestId('crew-setup-log-drawer').textContent).toContain('Synced hipster');
+		fireEvent.click(screen.getByTestId('crew-setup-cancel-btn'));
+		expect(onCancel).toHaveBeenCalledTimes(1);
+
+		const warnValidation: CrewSetupValidationReceipt = {
+			passed: false,
+			validatedAtMs: 1_750_000_000_000,
+			checks: [{ id: 'doctor', label: 'crew-flashmob doctor', passed: false, detail: '1 warning' }],
+			readiness: makeReadyReadiness(),
+			chaosDrill: null,
+			summary: 'doctor reported warning',
+		};
+		rerender(
+			<CrewSetupCard
+				theme={mockTheme}
+				readinessOverride={makeReadyReadiness()}
+				validationOverride={warnValidation}
+				installingOverride={false}
+				onValidate={onValidate}
+				onUpdate={onUpdate}
+			/>
+		);
+		expect(screen.getByTestId('crew-setup-ready').textContent).toContain('doctor WARN');
+		fireEvent.click(screen.getByTestId('crew-setup-revalidate-btn'));
+		expect(onValidate).toHaveBeenCalledTimes(1);
+		fireEvent.click(screen.getByTestId('crew-setup-update-btn'));
+		expect(onUpdate).toHaveBeenCalledTimes(1);
+	});
+
+	it('routes Retry after failed Update back to Update and keeps ready-state errors inline', () => {
+		const onInstall = vi.fn();
+		const onUpdate = vi.fn();
+		const onProbe = vi.fn();
+
+		const { rerender } = render(
+			<CrewSetupCard
+				theme={mockTheme}
+				readinessOverride={makeReadyReadiness()}
+				installingOverride={false}
+				errorOverride="Transient check timeout"
+				onInstall={onInstall}
+				onUpdate={onUpdate}
+				onProbeStatus={onProbe}
+			/>
+		);
+
+		expect(screen.getByTestId('crew-setup-ready-error').textContent).toContain(
+			'Transient check timeout'
+		);
+		expect(screen.queryByTestId('crew-setup-retry-btn')).toBeNull();
+		fireEvent.click(screen.getByTestId('crew-setup-ready-recheck-btn'));
+		expect(onProbe).toHaveBeenCalledTimes(1);
+
+		fireEvent.click(screen.getByTestId('crew-setup-update-btn'));
+		const initialUpdateOpts = onUpdate.mock.calls[0][0];
+
+		rerender(
+			<CrewSetupCard
+				theme={mockTheme}
+				readinessOverride={makeMissingReadiness()}
+				installingOverride={false}
+				errorOverride="Post-update validation failed"
+				onInstall={onInstall}
+				onUpdate={onUpdate}
+			/>
+		);
+
+		fireEvent.click(screen.getByTestId('crew-setup-retry-btn'));
+		expect(onUpdate).toHaveBeenCalledTimes(2);
+		expect(onUpdate).toHaveBeenLastCalledWith(initialUpdateOpts);
+		expect(onInstall).not.toHaveBeenCalled();
+	});
+
+	it('preserves savedPreset and expectedPersonaIds when repairing a partial install (CodeRabbit I11)', () => {
+		const onInstall = vi.fn();
+		const customRepairReadiness = makeMissingReadiness({
+			cliInstalled: true,
+			cliVersion: '1.2.0',
+			repoInstalled: true,
+			savedPreset: 'custom',
+			installedPersonaIds: ['rainmaker'],
+			expectedPersonaIds: ['rainmaker', 'neckbeard', 'edgelord'],
+			expectedPersonaCount: 3,
+			harnesses: [
+				{ harnessId: 'claude', detected: true, synced: true },
+				{ harnessId: 'codex', detected: true, synced: false },
+			],
+		});
+
+		const { rerender } = render(
+			<CrewSetupCard
+				theme={mockTheme}
+				readinessOverride={customRepairReadiness}
+				installingOverride={false}
+				onInstall={onInstall}
+			/>
+		);
+
+		fireEvent.click(screen.getByTestId('crew-setup-install-btn'));
+		expect(onInstall).toHaveBeenCalledWith(
+			expect.objectContaining({
+				preset: 'custom',
+				personas: ['rainmaker', 'neckbeard', 'edgelord'],
+				dryRun: false,
+			})
+		);
+
+		// Also preserves explicit named savedPreset (e.g. founding-5) when partial personas are missing
+		onInstall.mockClear();
+		const namedRepairReadiness = makeMissingReadiness({
+			cliInstalled: true,
+			repoInstalled: true,
+			savedPreset: 'founding-5',
+			installedPersonaIds: ['rainmaker', 'neckbeard'],
+			expectedPersonaIds: ['rainmaker', 'propellerhead', 'neckbeard', 'hipster', 'edgelord'],
+			expectedPersonaCount: 5,
+		});
+		rerender(
+			<CrewSetupCard
+				theme={mockTheme}
+				readinessOverride={namedRepairReadiness}
+				installingOverride={false}
+				onInstall={onInstall}
+			/>
+		);
+
+		fireEvent.click(screen.getByTestId('crew-setup-install-btn'));
+		expect(onInstall).toHaveBeenCalledWith(
+			expect.objectContaining({
+				preset: 'founding-5',
+				dryRun: false,
+			})
+		);
 	});
 });

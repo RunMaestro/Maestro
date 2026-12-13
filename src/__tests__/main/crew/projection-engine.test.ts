@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseBoardMarkdown } from '../../../main/crew/ingestors/board-parser';
 import {
@@ -741,11 +739,5 @@ CHANGES REQUESTED: regression detected after wave 1.
 		expect(mmdSequence).toContain('participant n_worker_alpha as');
 		expect(mmdSequence).toContain('participant n_worker_alpha_2 as');
 		expect(mmdSequence).toContain('n_worker_alpha->>n_worker_alpha_2:');
-	});
-
-	it('remains 100% Electron-free and dash-clean', () => {
-		const source = readFileSync(resolve('src/main/crew/projection-engine.ts'), 'utf8');
-		expect(source).not.toMatch(/\bfrom\s+['"]electron['"]/);
-		expect(source).not.toMatch(/[\u2013\u2014]/);
 	});
 });

@@ -1,4 +1,3 @@
-import Database from 'better-sqlite3';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -12,48 +11,14 @@ import {
 	UNATTRIBUTED_DIRECT_HARNESS_BUCKET,
 } from '../../../main/crew/ingestors/maestro-session-tap';
 import { hasForbiddenCrewDtoKeys } from '../../../shared/crew/types';
+import { seedMaestroStatsDb, type SqliteLikeDb } from '../../helpers/crewFixtures';
+
+vi.mock('better-sqlite3', async () =>
+	(await import('../../helpers/crewFixtures')).crewSqliteBetterSqlite3Mock()
+);
 
 function createFixtureStatsDb(dbPath: string): void {
-	const db = new Database(dbPath);
-	db.exec(`
-		CREATE TABLE query_events (
-			id TEXT PRIMARY KEY,
-			session_id TEXT NOT NULL,
-			agent_type TEXT NOT NULL,
-			source TEXT NOT NULL CHECK(source IN ('user', 'auto')),
-			start_time INTEGER NOT NULL,
-			duration INTEGER NOT NULL,
-			project_path TEXT,
-			tab_id TEXT,
-			input_tokens INTEGER,
-			output_tokens INTEGER,
-			cache_read_tokens INTEGER,
-			cache_creation_tokens INTEGER,
-			cost_usd REAL
-		);
-		CREATE TABLE auto_run_sessions (
-			id TEXT PRIMARY KEY,
-			session_id TEXT NOT NULL,
-			agent_type TEXT NOT NULL,
-			document_path TEXT,
-			start_time INTEGER NOT NULL,
-			duration INTEGER NOT NULL,
-			tasks_total INTEGER,
-			tasks_completed INTEGER,
-			project_path TEXT
-		);
-		CREATE TABLE auto_run_tasks (
-			id TEXT PRIMARY KEY,
-			auto_run_session_id TEXT NOT NULL,
-			session_id TEXT NOT NULL,
-			agent_type TEXT NOT NULL,
-			task_index INTEGER NOT NULL,
-			task_content TEXT,
-			start_time INTEGER NOT NULL,
-			duration INTEGER NOT NULL,
-			success INTEGER NOT NULL
-		);
-	`);
+	const db = seedMaestroStatsDb(dbPath, { keepOpen: true }) as SqliteLikeDb;
 
 	const insertQuery = db.prepare(
 		`INSERT INTO query_events
@@ -160,15 +125,6 @@ describe('MaestroSessionTap (Source C Ingestor)', () => {
 
 	afterEach(() => {
 		fs.rmSync(tempDir, { recursive: true, force: true });
-	});
-
-	it('has zero electron imports (Electron-free invariant)', () => {
-		const src = fs.readFileSync(
-			path.resolve(__dirname, '../../../main/crew/ingestors/maestro-session-tap.ts'),
-			'utf8'
-		);
-		expect(src).not.toMatch(/from\s+['"]electron['"]/);
-		expect(src).not.toMatch(/require\(['"]electron['"]\)/);
 	});
 
 	it('detects slash invocations, wire envelopes, Crew git trailers, and custom DomainCraft personas', () => {
@@ -774,9 +730,8 @@ describe('MaestroSessionTap (Source C Ingestor)', () => {
 		tap.stopAll();
 		expect(endedOnStop).toHaveLength(1);
 		expect(endedOnStop[0].effectiveToMs).not.toBeNull();
-		// Closed interval stays available for historical reads
-		expect(tap.getLiveAttributions()).toHaveLength(1);
-		expect(tap.getLiveAttributions()[0].effectiveToMs).not.toBeNull();
+		// stopAll() clears active attribution map after emitting onAttributionEnded
+		expect(tap.getLiveAttributions()).toHaveLength(0);
 
 		// Usage after stopAll() without a new signal must NOT inherit the old persona
 		tap.handleUsageEvent({

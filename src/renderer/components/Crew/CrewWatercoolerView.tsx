@@ -26,7 +26,6 @@ import {
 	Send,
 	ShieldCheck,
 	ShieldOff,
-	Sparkles,
 	Users,
 } from 'lucide-react';
 import type { Theme } from '../../types';
@@ -40,7 +39,6 @@ import type {
 import {
 	CREW_BUILTIN_PERSONA_CATALOG,
 	MAX_BANTER_CHARS,
-	MAX_COMMENDATION_CHARS,
 	MAX_WATERCOOLER_CHAT_CHARS,
 } from '../../../shared/crew/constants';
 import { formatRelativeTime } from '../../../shared/formatters';
@@ -74,8 +72,6 @@ export interface CrewWatercoolerViewProps {
 	) => Promise<CrewBanterEvent | null> | void;
 	onAwardKudos?: (action: CrewRosterAction) => Promise<unknown> | void;
 }
-
-type ManagerStampChoice = 'MVP' | 'Needs Coffee' | 'On Watch' | 'Promoted';
 
 const CONVERSATION_STARTERS: ReadonlyArray<{ label: string; prompt: string }> = [
 	{

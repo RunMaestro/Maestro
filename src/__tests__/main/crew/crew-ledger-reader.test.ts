@@ -6,129 +6,21 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CrewLedgerReader } from '../../../main/crew/ingestors/crew-ledger-reader';
 import { unifyCrewTelemetry } from '../../../main/crew/unifier';
 import { hasForbiddenCrewDtoKeys } from '../../../shared/crew/types';
+import {
+	CREW_LEDGER_V6_DDL,
+	seedCrewLedgerDb,
+	sha256File,
+	tryCreateSymlink,
+} from '../../helpers/crewFixtures';
 
 function createFixtureLedgerDb(dbPath: string, journalMode: 'WAL' | 'DELETE' = 'WAL'): void {
-	const db = new Database(dbPath);
-	db.pragma(`journal_mode = ${journalMode}`);
-	db.pragma('user_version = 6');
-	db.exec(`
-		CREATE TABLE teams (
-			team_id TEXT PRIMARY KEY,
-			display_name TEXT NOT NULL,
-			compliance_posture TEXT NOT NULL,
-			member_persona_ids_json TEXT NOT NULL,
-			enclave_id TEXT
-		);
-		CREATE TABLE efforts (
-			effort_id TEXT PRIMARY KEY,
-			title TEXT NOT NULL,
-			domain TEXT NOT NULL,
-			status TEXT NOT NULL,
-			north_star TEXT NOT NULL,
-			workspace_root_canonical TEXT NOT NULL,
-			workspace_label TEXT NOT NULL,
-			budget_cap_usd REAL,
-			spent_usd REAL,
-			tokens_input INTEGER,
-			tokens_output INTEGER,
-			tokens_cache_read INTEGER,
-			cache_savings_usd REAL,
-			verified_value_vv REAL,
-			active_persona TEXT,
-			active_harness TEXT,
-			latest_release_version TEXT,
-			latest_release_verdict TEXT,
-			team_id TEXT,
-			created_at_ms INTEGER,
-			updated_at_ms INTEGER
-		);
-		CREATE TABLE runs (
-			run_id TEXT PRIMARY KEY,
-			effort_id TEXT NOT NULL,
-			persona_id TEXT NOT NULL,
-			harness_type TEXT NOT NULL,
-			harness_session_ref TEXT,
-			slice_id TEXT,
-			status TEXT NOT NULL,
-			started_at_ms INTEGER NOT NULL,
-			ended_at_ms INTEGER,
-			exit_code INTEGER,
-			workflow_mode TEXT
-		);
-		CREATE TABLE persona_run_stats (
-			stat_id INTEGER PRIMARY KEY,
-			idempotency_key TEXT,
-			effort_id TEXT NOT NULL,
-			run_id TEXT,
-			persona_id TEXT NOT NULL,
-			harness_type TEXT NOT NULL,
-			milestone_id TEXT,
-			current_focus TEXT,
-			tokens_input INTEGER,
-			tokens_output INTEGER,
-			tokens_cache_read INTEGER,
-			cost_usd REAL,
-			cache_savings_usd REAL,
-			duration_ms INTEGER,
-			latency_p95_ms REAL,
-			verified_value_vv REAL,
-			accepted_by TEXT,
-			gate_passed INTEGER,
-			is_retry_churn INTEGER,
-			bloat_cut_usd REAL,
-			slices_verified INTEGER,
-			friction_removed INTEGER,
-			vectors_blocked INTEGER,
-			open_critical_risks INTEGER,
-			created_at_ms INTEGER
-		);
-		CREATE TABLE team_contributions (
-			contrib_id TEXT PRIMARY KEY,
-			from_team_slug TEXT NOT NULL,
-			to_project_slug TEXT NOT NULL,
-			to_effort_id TEXT,
-			canon_or_deliverable TEXT NOT NULL,
-			kind TEXT NOT NULL,
-			vv_contributed REAL NOT NULL,
-			est_hours_saved REAL NOT NULL,
-			est_budget_saved_usd REAL NOT NULL,
-			tokens_used INTEGER NOT NULL,
-			status TEXT NOT NULL,
-			created_at INTEGER NOT NULL
-		);
-		CREATE TABLE canon_decisions (
-			canon_id TEXT PRIMARY KEY,
-			title TEXT NOT NULL,
-			owner_slug TEXT NOT NULL,
-			summary TEXT NOT NULL,
-			status TEXT NOT NULL,
-			updated_at INTEGER NOT NULL
-		);
-		CREATE TABLE effort_releases (
-			release_id TEXT PRIMARY KEY,
-			effort_id TEXT NOT NULL,
-			version_label TEXT NOT NULL,
-			target_surface TEXT NOT NULL,
-			verdict TEXT NOT NULL,
-			vibes_seal_verified INTEGER NOT NULL,
-			vv_shipped REAL NOT NULL,
-			notes TEXT NOT NULL,
-			created_at_ms INTEGER NOT NULL
-		);
-		CREATE TABLE harness_sessions_cache (
-			session_key TEXT PRIMARY KEY,
-			harness_type TEXT NOT NULL,
-			workspace_root_canonical TEXT NOT NULL,
-			workspace_label TEXT NOT NULL,
-			attributed_personas_json TEXT NOT NULL,
-			tokens_input INTEGER NOT NULL,
-			tokens_output INTEGER NOT NULL,
-			tokens_cache_read INTEGER NOT NULL,
-			tokens_cache_write INTEGER NOT NULL,
-			cost_usd REAL,
-			updated_at_ms INTEGER NOT NULL
-		);
-	`);
+	const db = seedCrewLedgerDb(dbPath, {
+		journalMode,
+		userVersion: 6,
+		ddl: CREW_LEDGER_V6_DDL,
+		keepOpen: true,
+		openDb: (p) => new Database(p),
+	}) as Database.Database;
 
 	// Teams: one commercial, one CMMC regulated enclave
 	db.prepare(
@@ -251,17 +143,6 @@ describe('CrewLedgerReader (Source A1 Ingestor)', () => {
 	afterEach(() => {
 		reader?.close();
 		fs.rmSync(tempDir, { recursive: true, force: true });
-	});
-
-	it('has zero electron imports and never references workspace_root_canonical in executable SQL/code', () => {
-		const src = fs.readFileSync(
-			path.resolve(__dirname, '../../../main/crew/ingestors/crew-ledger-reader.ts'),
-			'utf8'
-		);
-		const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
-		expect(codeOnly).not.toMatch(/from\s+['"]electron['"]/);
-		expect(codeOnly).not.toMatch(/require\(['"]electron['"]\)/);
-		expect(codeOnly).not.toContain('workspace_root_canonical');
 	});
 
 	it('degrades cleanly to not-installed when ledger.db is absent and NEVER creates it', () => {
@@ -616,85 +497,99 @@ describe('CrewLedgerReader (Source A1 Ingestor)', () => {
 	});
 
 	it('classifies regulated workspaces independently of rowLimit and uses exact unmodified effort IDs for child authorization', () => {
-		const db = new Database(ledgerPath);
-		try {
-			db.pragma('user_version = 12');
-			db.exec(`
-				CREATE TABLE teams (
-					team_id TEXT PRIMARY KEY,
-					display_name TEXT,
-					compliance_posture TEXT,
-					member_persona_ids_json TEXT,
-					enclave_id TEXT,
-					workspace_hash TEXT
+		const sharedPrefix = 'e'.repeat(128);
+		const longCommId = `${sharedPrefix}A`;
+		const longRegId = `${sharedPrefix}B`;
+		seedCrewLedgerDb(ledgerPath, {
+			userVersion: 12,
+			openDb: (p) => new Database(p),
+			seed: (db) => {
+				db.prepare(
+					`INSERT INTO teams (team_id, display_name, compliance_posture, member_persona_ids_json, enclave_id, workspace_hash) VALUES ('team-comm', 'Commercial', 'commercial', '[]', NULL, 'ws-comm-0001')`
+				).run();
+				db.prepare(
+					`INSERT INTO teams (team_id, display_name, compliance_posture, member_persona_ids_json, enclave_id, workspace_hash) VALUES ('team-reg', 'Regulated', 'cmmc', '[]', 'enclave-old-01', 'ws-old-reg-0001')`
+				).run();
+				const insEffort = db.prepare(
+					`INSERT INTO efforts (effort_id, title, domain, status, north_star, workspace_label, workspace_hash, team_id, enclave_id, compliance_posture, created_at_ms, updated_at_ms)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 				);
-				CREATE TABLE efforts (
-					effort_id TEXT PRIMARY KEY,
-					title TEXT,
-					domain TEXT,
-					status TEXT,
-					north_star TEXT,
-					workspace_label TEXT,
-					workspace_hash TEXT,
-					team_id TEXT,
-					enclave_id TEXT,
-					compliance_posture TEXT,
-					created_at_ms INTEGER,
-					updated_at_ms INTEGER
+				insEffort.run(
+					'eff-old-reg',
+					'Old Regulated Effort',
+					'defense',
+					'done',
+					'Secret',
+					'OldRegRepo',
+					'ws-old-reg-0001',
+					'team-reg',
+					'enclave-old-01',
+					'cmmc',
+					1700000000001,
+					1700000000001
 				);
-				CREATE TABLE persona_run_stats (
-					stat_id INTEGER PRIMARY KEY,
-					effort_id TEXT,
-					persona_id TEXT,
-					harness_type TEXT,
-					current_focus TEXT,
-					workflow_mode TEXT,
-					tokens_input INTEGER,
-					tokens_output INTEGER,
-					verified_value_vv REAL,
-					accepted_by TEXT,
-					gate_passed INTEGER,
-					is_retry_churn INTEGER,
-					created_at_ms INTEGER
+				insEffort.run(
+					'eff-new-1',
+					'New Comm 1',
+					'core',
+					'active',
+					'Ship',
+					'CommRepo',
+					'ws-comm-0001',
+					'team-comm',
+					null,
+					'commercial',
+					1700000001000,
+					1700000001000
 				);
-			`);
-
-			db.prepare(
-				`INSERT INTO teams VALUES ('team-comm', 'Commercial', 'commercial', '[]', NULL, 'ws-comm-0001')`
-			).run();
-			db.prepare(
-				`INSERT INTO teams VALUES ('team-reg', 'Regulated', 'cmmc', '[]', 'enclave-old-01', 'ws-old-reg-0001')`
-			).run();
-
-			// Old regulated effort falls OUTSIDE limit=2 newest display rows, yet its workspace MUST be withheld
-			db.prepare(
-				`INSERT INTO efforts VALUES ('eff-old-reg', 'Old Regulated Effort', 'defense', 'done', 'Secret', 'OldRegRepo', 'ws-old-reg-0001', 'team-reg', 'enclave-old-01', 'cmmc', 1700000000001, 1700000000001)`
-			).run();
-
-			// Two newer commercial efforts occupy the entire limit=2 window
-			db.prepare(
-				`INSERT INTO efforts VALUES ('eff-new-1', 'New Comm 1', 'core', 'active', 'Ship', 'CommRepo', 'ws-comm-0001', 'team-comm', NULL, 'commercial', 1700000001000, 1700000001000)`
-			).run();
-			db.prepare(
-				`INSERT INTO efforts VALUES ('eff-new-2', 'New Comm 2', 'core', 'active', 'Ship', 'CommRepo', 'ws-comm-0001', 'team-comm', NULL, 'commercial', 1700000002000, 1700000002000)`
-			).run();
-
-			// Two 129-char effort IDs sharing the exact same 128-char prefix: commercial vs regulated
-			const sharedPrefix = 'e'.repeat(128);
-			const longCommId = `${sharedPrefix}A`;
-			const longRegId = `${sharedPrefix}B`;
-			db.prepare(
-				`INSERT INTO efforts VALUES (?, 'Long Comm Effort', 'core', 'active', 'Ship', 'CommRepo', 'ws-comm-0001', 'team-comm', NULL, 'commercial', 1700000003000, 1700000003000)`
-			).run(longCommId);
-			db.prepare(
-				`INSERT INTO efforts VALUES (?, 'Long Reg Effort', 'defense', 'active', 'Secret', 'RegRepo', 'ws-long-reg-0001', 'team-reg', 'enclave-old-01', 'cmmc', 1700000004000, 1700000004000)`
-			).run(longRegId);
-			db.prepare(
-				`INSERT INTO persona_run_stats VALUES (1, ?, 'edgelord', 'claude', 'CLASSIFIED-PREFIX-COLLISION-FOCUS', 'standard', 100, 50, 3.0, 'rainmaker', 1, 0, 1700000005000)`
-			).run(longRegId);
-		} finally {
-			db.close();
-		}
+				insEffort.run(
+					'eff-new-2',
+					'New Comm 2',
+					'core',
+					'active',
+					'Ship',
+					'CommRepo',
+					'ws-comm-0001',
+					'team-comm',
+					null,
+					'commercial',
+					1700000002000,
+					1700000002000
+				);
+				insEffort.run(
+					longCommId,
+					'Long Comm Effort',
+					'core',
+					'active',
+					'Ship',
+					'CommRepo',
+					'ws-comm-0001',
+					'team-comm',
+					null,
+					'commercial',
+					1700000003000,
+					1700000003000
+				);
+				insEffort.run(
+					longRegId,
+					'Long Reg Effort',
+					'defense',
+					'active',
+					'Secret',
+					'RegRepo',
+					'ws-long-reg-0001',
+					'team-reg',
+					'enclave-old-01',
+					'cmmc',
+					1700000004000,
+					1700000004000
+				);
+				db.prepare(
+					`INSERT INTO persona_run_stats (stat_id, effort_id, persona_id, harness_type, current_focus, workflow_mode, tokens_input, tokens_output, verified_value_vv, accepted_by, gate_passed, is_retry_churn, created_at_ms)
+					 VALUES (1, ?, 'edgelord', 'claude', 'CLASSIFIED-PREFIX-COLLISION-FOCUS', 'standard', 100, 50, 3.0, 'rainmaker', 1, 0, 1700000005000)`
+				).run(longRegId);
+			},
+		});
 
 		reader = new CrewLedgerReader({ configDirOverride: tempDir, idleCloseMs: 60_000 });
 
@@ -814,46 +709,11 @@ describe('CrewLedgerReader (Source A1 Ingestor)', () => {
 	});
 
 	it('enforces raw enclave authorization, filters withheld workspaces from harness_sessions_cache without regulated teams, and applies effort limit after compartment filtering', () => {
-		const db = new Database(ledgerPath);
-		try {
-			db.pragma('user_version = 5');
-			db.exec(`
-				CREATE TABLE teams (
-					team_id TEXT PRIMARY KEY,
-					display_name TEXT,
-					compliance_posture TEXT,
-					member_persona_ids_json TEXT,
-					enclave_id TEXT,
-					workspace_hash TEXT
-				);
-				CREATE TABLE efforts (
-					effort_id TEXT PRIMARY KEY,
-					title TEXT,
-					domain TEXT,
-					status TEXT,
-					north_star TEXT,
-					workspace_label TEXT,
-					workspace_hash TEXT,
-					team_id TEXT,
-					enclave_id TEXT,
-					compliance_posture TEXT,
-					created_at_ms INTEGER,
-					updated_at_ms INTEGER
-				);
-				CREATE TABLE persona_run_stats (
-					stat_id INTEGER PRIMARY KEY,
-					effort_id TEXT,
-					run_id TEXT,
-					persona_id TEXT,
-					harness_type TEXT,
-					current_focus TEXT,
-					tokens_input INTEGER,
-					tokens_output INTEGER,
-					verified_value_vv REAL,
-					accepted_by TEXT,
-					gate_passed INTEGER,
-					created_at_ms INTEGER
-				);
+		seedCrewLedgerDb(ledgerPath, {
+			userVersion: 5,
+			openDb: (p) => new Database(p),
+			extraDdl: `
+				DROP TABLE harness_sessions_cache;
 				CREATE TABLE harness_sessions_cache (
 					session_key TEXT PRIMARY KEY,
 					harness_type TEXT,
@@ -866,41 +726,66 @@ describe('CrewLedgerReader (Source A1 Ingestor)', () => {
 					effort_id TEXT,
 					updated_at_ms INTEGER
 				);
-			`);
-
-			// Only a commercial team exists (no regulated teams in teams table)
-			db.prepare(
-				`INSERT INTO teams VALUES ('team-comm', 'Commercial', 'commercial', '["neckbeard"]', NULL, 'ws-comm-00000001')`
-			).run();
-
-			// Newer regulated unteamed effort whose enclave_id is control-character-only ('\u0007') with commercial posture
-			db.prepare(
-				`INSERT INTO efforts VALUES ('eff-ctrl-enc', 'Hidden Ctrl Enclave', 'sec', 'active', 'Classified', 'SecretWs', 'ws-reg-000000002', NULL, ?, 'commercial', 1700000020000, 1700000020000)`
-			).run('\u0007');
-
-			// Older commercial effort (must still be returned when limit: 1!)
-			db.prepare(
-				`INSERT INTO efforts VALUES ('eff-comm-old', 'Older Commercial Effort', 'core', 'active', 'Ship', 'OpenWs', 'ws-comm-00000001', 'team-comm', NULL, 'commercial', 1700000010000, 1700000010000)`
-			).run();
-
-			db.prepare(
-				`INSERT INTO persona_run_stats VALUES (1, 'eff-ctrl-enc', NULL, 'edgelord', 'claude', 'Secret stat', 5000, 500, 9.0, 'rainmaker', 1, 1700000021000)`
-			).run();
-			db.prepare(
-				`INSERT INTO persona_run_stats VALUES (2, 'eff-comm-old', NULL, 'neckbeard', 'claude', 'Commercial stat', 1000, 200, 4.0, 'rainmaker', 1, 1700000011000)`
-			).run();
-
-			// Untagged cached session tied ONLY by workspace_hash to the regulated effort's workspace
-			db.prepare(
-				`INSERT INTO harness_sessions_cache VALUES ('sess-reg-ws', 'claude', 'SecretWs', 'ws-reg-000000002', '["edgelord"]', 9999, 1111, 1.5, NULL, 1700000022000)`
-			).run();
-			// Commercial cached session on commercial workspace
-			db.prepare(
-				`INSERT INTO harness_sessions_cache VALUES ('sess-comm-ws', 'claude', 'OpenWs', 'ws-comm-00000001', '["neckbeard"]', 1200, 300, 0.2, NULL, 1700000012000)`
-			).run();
-		} finally {
-			db.close();
-		}
+			`,
+			seed: (db) => {
+				db.prepare(
+					`INSERT INTO teams (team_id, display_name, compliance_posture, member_persona_ids_json, enclave_id, workspace_hash) VALUES ('team-comm', 'Commercial', 'commercial', '["neckbeard"]', NULL, 'ws-comm-00000001')`
+				).run();
+				const insEffort = db.prepare(
+					`INSERT INTO efforts (effort_id, title, domain, status, north_star, workspace_label, workspace_hash, team_id, enclave_id, compliance_posture, created_at_ms, updated_at_ms)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+				);
+				insEffort.run(
+					'eff-ctrl-enc',
+					'Hidden Ctrl Enclave',
+					'sec',
+					'active',
+					'Classified',
+					'SecretWs',
+					'ws-reg-000000002',
+					null,
+					'\u0007',
+					'commercial',
+					1700000020000,
+					1700000020000
+				);
+				insEffort.run(
+					'eff-comm-old',
+					'Older Commercial Effort',
+					'core',
+					'active',
+					'Ship',
+					'OpenWs',
+					'ws-comm-00000001',
+					'team-comm',
+					null,
+					'commercial',
+					1700000010000,
+					1700000010000
+				);
+				const insStat = db.prepare(
+					`INSERT INTO persona_run_stats (stat_id, effort_id, run_id, persona_id, harness_type, current_focus, tokens_input, tokens_output, verified_value_vv, accepted_by, gate_passed, created_at_ms)
+					 VALUES (?, ?, NULL, ?, 'claude', ?, ?, ?, ?, 'rainmaker', 1, ?)`
+				);
+				insStat.run(1, 'eff-ctrl-enc', 'edgelord', 'Secret stat', 5000, 500, 9.0, 1700000021000);
+				insStat.run(
+					2,
+					'eff-comm-old',
+					'neckbeard',
+					'Commercial stat',
+					1000,
+					200,
+					4.0,
+					1700000011000
+				);
+				db.prepare(
+					`INSERT INTO harness_sessions_cache VALUES ('sess-reg-ws', 'claude', 'SecretWs', 'ws-reg-000000002', '["edgelord"]', 9999, 1111, 1.5, NULL, 1700000022000)`
+				).run();
+				db.prepare(
+					`INSERT INTO harness_sessions_cache VALUES ('sess-comm-ws', 'claude', 'OpenWs', 'ws-comm-00000001', '["neckbeard"]', 1200, 300, 0.2, NULL, 1700000012000)`
+				).run();
+			},
+		});
 
 		reader = new CrewLedgerReader({ configDirOverride: tempDir });
 		const snap = reader.readSnapshot({ limit: 1 });
@@ -913,5 +798,165 @@ describe('CrewLedgerReader (Source A1 Ingestor)', () => {
 		expect(snap.personaRunStats.map((s) => s.statId)).toEqual([2]);
 		// Cached session on regulated workspace is excluded even with zero regulated teams
 		expect(snap.harnessSessionsCache.map((s) => s.sessionKey)).toEqual(['sess-comm-ws']);
+	});
+
+	describe('WAL contention, EXCLUSIVE lock degradation, and symlinked sidecar rejection', () => {
+		function openWalWriter(dbPath: string): Database.Database {
+			const db = seedCrewLedgerDb(dbPath, {
+				journalMode: 'WAL',
+				userVersion: 6,
+				keepOpen: true,
+				openDb: (p) => new Database(p),
+			}) as Database.Database;
+			db.pragma('wal_autocheckpoint = 0');
+			return db;
+		}
+
+		it('reads committed WAL state concurrently during an active writer transaction with zero mutations or sidecar unlinks', () => {
+			const configDir = path.join(tempDir, 'crew-wal-concurrent');
+			const dbPath = path.join(configDir, 'ledger.db');
+			const writerDb = openWalWriter(dbPath);
+			const now = 1_750_000_000_000;
+
+			writerDb
+				.prepare(
+					`INSERT INTO efforts (
+						effort_id, title, domain, status, north_star, workspace_label,
+						workspace_root_canonical, verified_value_vv, created_at_ms, updated_at_ms
+					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+				)
+				.run(
+					'eff-wal-1',
+					'Committed Effort',
+					'platform',
+					'active',
+					'Zero data loss',
+					'maestro-app',
+					'/Users/secret/maestro-app',
+					22.5,
+					now - 10_000,
+					now - 5_000
+				);
+
+			writerDb.exec('BEGIN IMMEDIATE');
+			writerDb
+				.prepare(
+					`INSERT INTO efforts (
+						effort_id, title, domain, status, north_star, workspace_label,
+						workspace_root_canonical, verified_value_vv, created_at_ms, updated_at_ms
+					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+				)
+				.run(
+					'eff-wal-uncommitted',
+					'Uncommitted Writer Row',
+					'platform',
+					'active',
+					'In flight',
+					'maestro-app',
+					'/Users/secret/maestro-app',
+					99.0,
+					now,
+					now
+				);
+
+			const walPath = `${dbPath}-wal`;
+			const shmPath = `${dbPath}-shm`;
+			expect(fs.existsSync(walPath)).toBe(true);
+			expect(fs.existsSync(shmPath)).toBe(true);
+			const ledgerShaBefore = sha256File(dbPath);
+			const walSizeBefore = fs.statSync(walPath).size;
+
+			const concurrentReader = new CrewLedgerReader({ configDirOverride: configDir });
+			try {
+				const snapshot = concurrentReader.readSnapshot();
+				expect(snapshot.ledgerStatus).toBe('connected');
+				expect(snapshot.efforts.map((e) => e.effortId)).toEqual(['eff-wal-1']);
+
+				const internalDb = (concurrentReader as unknown as { db: Database.Database | null }).db;
+				expect(internalDb).not.toBeNull();
+				expect(internalDb!.readonly).toBe(true);
+				expect(internalDb!.pragma('query_only', { simple: true })).toBe(1);
+				expect(() =>
+					internalDb!.exec(
+						"INSERT INTO efforts (effort_id, title) VALUES ('illegal-write', 'Must fail')"
+					)
+				).toThrow();
+
+				expect(sha256File(dbPath)).toBe(ledgerShaBefore);
+				expect(fs.existsSync(walPath)).toBe(true);
+				expect(fs.existsSync(shmPath)).toBe(true);
+				expect(fs.statSync(walPath).size).toBe(walSizeBefore);
+			} finally {
+				concurrentReader.close();
+				writerDb.exec('ROLLBACK');
+				writerDb.close();
+			}
+		});
+
+		it('degrades gracefully to SQLITE_BUSY without throwing or unlinking sidecars when writer holds EXCLUSIVE lock', () => {
+			const configDir = path.join(tempDir, 'crew-wal-busy');
+			const dbPath = path.join(configDir, 'ledger.db');
+			const writerDb = openWalWriter(dbPath);
+			const now = 1_750_000_000_000;
+
+			writerDb
+				.prepare(
+					`INSERT INTO efforts (effort_id, title, domain, status, workspace_label, created_at_ms, updated_at_ms)
+					 VALUES (?, ?, ?, ?, ?, ?, ?)`
+				)
+				.run('eff-lock-1', 'Locked Effort', 'core', 'active', 'repo', now, now);
+
+			writerDb.pragma('locking_mode = EXCLUSIVE');
+			writerDb.exec('BEGIN EXCLUSIVE');
+			writerDb
+				.prepare(
+					`INSERT INTO efforts (effort_id, title, domain, status, workspace_label, created_at_ms, updated_at_ms)
+					 VALUES (?, ?, ?, ?, ?, ?, ?)`
+				)
+				.run('eff-lock-2', 'Exclusive WAL Write', 'core', 'active', 'repo', now + 1, now + 1);
+			const walPath = `${dbPath}-wal`;
+			const shmPath = `${dbPath}-shm`;
+			const hadWal = fs.existsSync(walPath);
+			const hadShm = fs.existsSync(shmPath);
+			const ledgerShaBefore = sha256File(dbPath);
+
+			const busyReader = new CrewLedgerReader({ configDirOverride: configDir });
+			try {
+				const snapshot = busyReader.readSnapshot();
+				expect(snapshot.ledgerStatus).toBe('busy');
+				expect(snapshot.efforts).toEqual([]);
+				expect(sha256File(dbPath)).toBe(ledgerShaBefore);
+				if (hadWal) expect(fs.existsSync(walPath)).toBe(true);
+				if (hadShm) expect(fs.existsSync(shmPath)).toBe(true);
+			} finally {
+				busyReader.close();
+				writerDb.exec('ROLLBACK');
+				writerDb.close();
+			}
+		});
+
+		it('rejects symlinked -wal sidecars before opening SQLite', () => {
+			const configDir = path.join(tempDir, 'crew-wal-symlink');
+			const dbPath = path.join(configDir, 'ledger.db');
+			const secretTarget = path.join(tempDir, 'outside-secret.txt');
+			fs.writeFileSync(secretTarget, 'TOP_SECRET_OUTSIDE_FILE');
+
+			const db = openWalWriter(dbPath);
+			db.close();
+
+			const walPath = `${dbPath}-wal`;
+			if (fs.existsSync(walPath)) fs.unlinkSync(walPath);
+			if (!tryCreateSymlink(secretTarget, walPath)) return;
+
+			const symReader = new CrewLedgerReader({ configDirOverride: configDir });
+			try {
+				const snapshot = symReader.readSnapshot();
+				expect(snapshot.ledgerStatus).toBe('unsafe-path');
+				expect(symReader.isOpen()).toBe(false);
+				expect(fs.readFileSync(secretTarget, 'utf8')).toBe('TOP_SECRET_OUTSIDE_FILE');
+			} finally {
+				symReader.close();
+			}
+		});
 	});
 });

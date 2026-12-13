@@ -10,13 +10,16 @@ import {
 	CHEMISTRY_MAX_CELLS,
 	CHEMISTRY_MAX_PERSONAS,
 	CHEMISTRY_UI_DEFAULT_CAP,
+	CREW_CANONICAL_TROPHY_IDS,
 	QUADRANT_MAX_POINTS,
+	TROPHY_MAX_PROOF_IDS,
 } from '../../../shared/crew/constants';
 import {
 	computeChemistryMatrix,
 	computeEfficiencyQuadrant,
 } from '../../../main/crew/analytics-engine';
 import { redactCrewText } from '../../../main/crew/dlp-redactor';
+import { evaluatePersonaTrophyCase } from '../../../main/crew/trophy-evaluator';
 import type {
 	CrewLedgerEffortRow,
 	CrewLedgerPersonaStatRow,
@@ -24,94 +27,54 @@ import type {
 	CrewLedgerTeamRow,
 } from '../../../main/crew/ingestors/crew-ledger-reader';
 import type { CrewWaveTelemetryEvent } from '../../../main/crew/ingestors/wave-telemetry-reader';
+import { makeLedgerEffort, makeLedgerSnapshot, makeLedgerStat } from '../../helpers/crewFixtures';
 
 const NOW_MS = 1_750_000_000_000;
 
-function makeEffort(overrides: Partial<CrewLedgerEffortRow> = {}): CrewLedgerEffortRow {
-	return {
-		effortId: 'eff-1',
-		title: 'Commercial Effort',
-		domain: 'eng',
-		status: 'active',
-		northStar: 'Ship clean',
-		workspaceLabel: 'maestro-repo',
-		workspaceHash: 'ws-1',
-		budgetCapUsd: 500,
-		spentUsd: 50,
-		tokensInput: 100_000,
-		tokensOutput: 20_000,
-		tokensCacheRead: 0,
-		cacheSavingsUsd: 0,
-		verifiedValueVv: 100,
-		activePersona: 'neckbeard',
-		activeHarness: 'claude',
-		latestReleaseVersion: null,
-		latestReleaseVerdict: null,
-		teamId: null,
-		enclaveId: null,
-		createdAtMs: NOW_MS - 10_000,
-		updatedAtMs: NOW_MS - 1_000,
-		...overrides,
-	};
-}
+const makeEffort = (overrides: Partial<CrewLedgerEffortRow> = {}) =>
+	makeLedgerEffort(
+		{
+			title: 'Commercial Effort',
+			northStar: 'Ship clean',
+			workspaceLabel: 'maestro-repo',
+			budgetCapUsd: 500,
+			spentUsd: 50,
+			tokensCacheRead: 0,
+			cacheSavingsUsd: 0,
+			verifiedValueVv: 100,
+			activePersona: 'neckbeard',
+			createdAtMs: NOW_MS - 10_000,
+			updatedAtMs: NOW_MS - 1_000,
+			...overrides,
+		},
+		NOW_MS
+	);
 
-function makeStat(overrides: Partial<CrewLedgerPersonaStatRow> = {}): CrewLedgerPersonaStatRow {
-	return {
-		statId: 1,
-		idempotencyKey: null,
-		effortId: 'eff-1',
-		runId: null,
-		personaId: 'neckbeard',
-		harnessType: 'claude-sonnet',
-		milestoneId: null,
-		currentFocus: 'Build slice',
-		sliceId: 'slice-1',
-		workflowMode: 'standard',
-		tokensInput: 8_000,
-		tokensOutput: 2_000,
-		tokensCacheRead: 4_000,
-		tokensCacheWrite: 0,
-		costUsd: 1.0,
-		cacheSavingsUsd: 0.2,
-		durationMs: 10_000,
-		latencyP95Ms: null,
-		rawVerifiedValueVv: 10,
-		effectiveVerifiedValueVv: 10,
-		acceptedBy: 'executive',
-		gatePassed: true,
-		isRetryChurn: false,
-		bloatCutUsd: 0,
-		slicesVerified: 0,
-		frictionRemoved: 0,
-		vectorsBlocked: 0,
-		openCriticalRisks: 0,
-		createdAtMs: NOW_MS - 5_000,
-		...overrides,
-	};
-}
+const makeStat = (overrides: Partial<CrewLedgerPersonaStatRow> = {}) =>
+	makeLedgerStat(
+		{
+			personaId: 'neckbeard',
+			harnessType: 'claude-sonnet',
+			currentFocus: 'Build slice',
+			tokensInput: 8_000,
+			tokensOutput: 2_000,
+			tokensCacheRead: 4_000,
+			costUsd: 1.0,
+			cacheSavingsUsd: 0.2,
+			durationMs: 10_000,
+			rawVerifiedValueVv: 10,
+			effectiveVerifiedValueVv: 10,
+			createdAtMs: NOW_MS - 5_000,
+			...overrides,
+		},
+		NOW_MS
+	);
 
-function makeLedger(
+const makeLedger = (
 	stats: CrewLedgerPersonaStatRow[],
 	efforts: CrewLedgerEffortRow[] = [makeEffort()],
 	teams: CrewLedgerTeamRow[] = []
-): CrewLedgerSnapshot {
-	return {
-		ledgerStatus: 'connected',
-		userVersion: 12,
-		activeEnclaveId: null,
-		regulatedEffortsWithheldCount: 0,
-		teams,
-		efforts,
-		runs: [],
-		personaRunStats: stats,
-		fastRuns: [],
-		teamContributions: [],
-		canonDecisions: [],
-		effortReleases: [],
-		harnessSessionsCache: [],
-		queriedAtMs: NOW_MS,
-	};
-}
+): CrewLedgerSnapshot => makeLedgerSnapshot(stats, efforts, teams, NOW_MS);
 
 function makeWaveEvent(overrides: Partial<CrewWaveTelemetryEvent> = {}): CrewWaveTelemetryEvent {
 	return {
@@ -1393,6 +1356,228 @@ describe('analytics-engine.ts (CP-08-02)', () => {
 			);
 			expect(cleanCell?.rubberStampStatus).toBe('low_friction_check_rigor');
 			expect(cleanCell?.downstreamDefectCanonicalIds).toEqual([]);
+		});
+	});
+
+	describe('Evidence-Grounded Trophy Case Evaluator (trophy-evaluator.ts)', () => {
+		const makeTrophyStat = (overrides: Partial<CrewLedgerPersonaStatRow> = {}) =>
+			makeLedgerStat(
+				{
+					personaId: 'edgelord',
+					tokensInput: 10_000,
+					tokensOutput: 5_000,
+					tokensCacheRead: 90_000,
+					costUsd: 1.25,
+					cacheSavingsUsd: 1.5,
+					...overrides,
+				},
+				NOW_MS
+			);
+
+		it('evaluates the 5 canonical receipt-backed trophies and caps proofIds <= 25', () => {
+			const stats = Array.from({ length: 30 }, (_, i) =>
+				makeTrophyStat({
+					statId: i + 1,
+					sliceId: `clean-${i + 1}`,
+					costUsd: 1.5,
+					vectorsBlocked: 1,
+					bloatCutUsd: 500,
+					effectiveVerifiedValueVv: i === 17 ? 25 : 8,
+					rawVerifiedValueVv: i === 17 ? 25 : 8,
+					createdAtMs: NOW_MS - (30 - i) * 1_000,
+				})
+			);
+			const tc = evaluatePersonaTrophyCase({
+				personaId: 'edgelord',
+				ledger: makeLedger(stats),
+				workspaceHash: 'ws-1',
+				nowMs: NOW_MS,
+			});
+
+			expect(tc.totalCount).toBe(5);
+			expect(tc.trophies.map((t) => t.trophyId)).toEqual([...CREW_CANONICAL_TROPHY_IDS]);
+			expect(tc.unlockedCount).toBe(5);
+			for (const trophy of tc.trophies) {
+				expect(trophy.unlocked).toBe(true);
+				expect(trophy.proofIds.length).toBeLessThanOrEqual(TROPHY_MAX_PROOF_IDS);
+				expect(trophy.proofHash).not.toBeNull();
+			}
+			expect(tc.trophies.find((t) => t.trophyId === 'clean_sweep_streak')?.currentValue).toBe(30);
+			expect(tc.trophies.find((t) => t.trophyId === 'clean_sweep_streak')?.proofIds).toHaveLength(
+				25
+			);
+			expect(tc.trophies.find((t) => t.trophyId === 'cache_whisperer')?.currentValue).toBe(90);
+			expect(tc.trophies.find((t) => t.trophyId === 'shield_wall')?.currentValue).toBe(30);
+			expect(tc.trophies.find((t) => t.trophyId === 'bloat_slayer')?.currentValue).toBe(15_000);
+			expect(
+				tc.trophies.find((t) => t.trophyId === 'personal_best_yield')?.winningCanonicalId
+			).toBe('ledger:stat:18');
+		});
+
+		it('breaks streaks on retry churn, excludes Go Fast runs, and blocks cache/yield anti-gaming & regulated enclaves', () => {
+			// Streak break + Go Fast exclusion
+			const streakStats: CrewLedgerPersonaStatRow[] = [
+				...Array.from({ length: 6 }, (_, i) =>
+					makeTrophyStat({
+						statId: i + 1,
+						sliceId: `s-${i + 1}`,
+						createdAtMs: NOW_MS - 30_000 + i * 1000,
+					})
+				),
+				makeTrophyStat({
+					statId: 7,
+					sliceId: 's-churn',
+					isRetryChurn: true,
+					gatePassed: false,
+					acceptedBy: null,
+					effectiveVerifiedValueVv: 0,
+					createdAtMs: NOW_MS - 23_000,
+				}),
+				...Array.from({ length: 6 }, (_, i) =>
+					makeTrophyStat({
+						statId: 8 + i,
+						sliceId: `s2-${i + 1}`,
+						createdAtMs: NOW_MS - 20_000 + i * 1000,
+					})
+				),
+				...Array.from({ length: 12 }, (_, i) =>
+					makeTrophyStat({
+						statId: 100 + i,
+						sliceId: `fast-${i + 1}`,
+						workflowMode: 'fast',
+						vectorsBlocked: 5,
+						bloatCutUsd: 5_000,
+						effectiveVerifiedValueVv: 50,
+						createdAtMs: NOW_MS - 5_000 + i * 100,
+					})
+				),
+			];
+			const tcStreak = evaluatePersonaTrophyCase({
+				personaId: 'edgelord',
+				ledger: makeLedger(streakStats),
+				workspaceHash: 'ws-1',
+				nowMs: NOW_MS,
+			});
+			expect(tcStreak.trophies.find((t) => t.trophyId === 'clean_sweep_streak')?.unlocked).toBe(
+				false
+			);
+			expect(tcStreak.trophies.find((t) => t.trophyId === 'clean_sweep_streak')?.currentValue).toBe(
+				6
+			);
+			expect(tcStreak.trophies.find((t) => t.trophyId === 'shield_wall')?.unlocked).toBe(false);
+			expect(tcStreak.trophies.find((t) => t.trophyId === 'bloat_slayer')?.unlocked).toBe(false);
+
+			// Zero-cost, unaccepted, and self-certified runs excluded from cache_whisperer
+			const selfCertified = Array.from({ length: 25 }, (_, i) =>
+				makeTrophyStat({
+					statId: 200 + i,
+					sliceId: `self-${i}`,
+					costUsd: 2.0,
+					cacheSavingsUsd: 5.0,
+				})
+			);
+			const tcCache = evaluatePersonaTrophyCase({
+				personaId: 'edgelord',
+				ledger: makeLedger([
+					...Array.from({ length: 25 }, (_, i) =>
+						makeTrophyStat({
+							statId: i + 1,
+							sliceId: `zero-${i}`,
+							costUsd: 0,
+							cacheSavingsUsd: 5.0,
+						})
+					),
+					...Array.from({ length: 25 }, (_, i) =>
+						makeTrophyStat({
+							statId: 100 + i,
+							sliceId: `unacc-${i}`,
+							acceptedBy: null,
+							costUsd: 2.0,
+						})
+					),
+					...selfCertified,
+				]),
+				workspaces: [
+					{
+						workspaceHash: 'ws-1',
+						workspaceLabel: 'maestro-app',
+						waveTelemetry: selfCertified.map((s) =>
+							makeWaveEvent({
+								recordedAtMs: s.createdAtMs,
+								flashmobSlug: 'fm-self',
+								sliceId: s.sliceId!,
+								personaId: 'edgelord',
+								checkerHandle: 'edgelord',
+								tokensInput: 10_000,
+								tokensOutput: 5_000,
+								tokensCacheRead: 90_000,
+								estimatedCostUsd: 2.0,
+							})
+						),
+					},
+				],
+				workspaceHash: 'ws-1',
+				nowMs: NOW_MS,
+			});
+			expect(
+				tcCache.trophies.find((t) => t.trophyId === 'cache_whisperer')?.totalQualifyingReceipts
+			).toBe(0);
+
+			// Micro-slices (< 5 VV), tiny-token spikes (< 1000), poisoned rows, and regulated enclaves
+			const regTeam: CrewLedgerTeamRow = {
+				teamId: 'team-hipaa',
+				displayName: 'Clinical PHI',
+				compliancePosture: 'hipaa',
+				enclaveId: 'enclave-phi',
+				isRegulated: true,
+				memberPersonaIds: ['edgelord'],
+			};
+			const tcGuard = evaluatePersonaTrophyCase({
+				personaId: 'edgelord',
+				ledger: makeLedger(
+					[
+						makeTrophyStat({
+							statId: 1,
+							effectiveVerifiedValueVv: 4.9,
+							tokensInput: 2_000,
+							tokensOutput: 500,
+						}),
+						makeTrophyStat({
+							statId: 2,
+							effectiveVerifiedValueVv: 50,
+							tokensInput: 100,
+							tokensOutput: 50,
+						}),
+						makeTrophyStat({ statId: 3, effectiveVerifiedValueVv: Number.POSITIVE_INFINITY }),
+						makeTrophyStat({
+							statId: 4,
+							effectiveVerifiedValueVv: 50,
+							createdAtMs: 253_402_300_799_000,
+						}),
+						makeTrophyStat({
+							statId: 5,
+							effortId: 'eff-phi',
+							effectiveVerifiedValueVv: 80,
+							vectorsBlocked: 20,
+						}),
+					],
+					[
+						makeEffort(),
+						makeEffort({
+							effortId: 'eff-phi',
+							workspaceHash: 'ws-phi',
+							teamId: 'team-hipaa',
+							enclaveId: 'enclave-phi',
+						}),
+					],
+					[regTeam]
+				),
+				allWorkspaces: true,
+				nowMs: NOW_MS,
+			});
+			expect(tcGuard.scope.poisonedRowsRejectedCount).toBe(2);
+			expect(tcGuard.scope.regulatedRowsWithheldCount).toBeGreaterThanOrEqual(1);
+			expect(tcGuard.unlockedCount).toBe(0);
 		});
 	});
 });

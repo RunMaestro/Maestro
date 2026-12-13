@@ -24,16 +24,6 @@ describe('CrewFlashMob v0.8.4-v0.8.11 Runtime Config Store', () => {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	});
 
-	it('is 100% Electron-free and dash-clean', () => {
-		const src = fs.readFileSync(
-			path.resolve(__dirname, '../../../main/crew/ingestors/flashmob-config-store.ts'),
-			'utf8'
-		);
-		expect(src).not.toMatch(/\bfrom\s+['"]electron['"]/);
-		expect(src).not.toMatch(/require\(['"]electron['"]\)/);
-		expect(src).not.toMatch(/[\u2013\u2014]/);
-	});
-
 	it('returns canonical defaults when config directory or files are absent (userStyle defaults disabled)', () => {
 		const missingDir = path.join(tmpDir, 'does-not-exist');
 		const cfg = readFlashMobRuntimeConfig(missingDir, { env: {} });

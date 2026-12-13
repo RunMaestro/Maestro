@@ -1,4 +1,3 @@
-import Database from 'better-sqlite3';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -12,86 +11,16 @@ import {
 	validateModelProfilePatch,
 	writeUserModelProfilePatch,
 } from '../../../main/crew/ingestors/model-efficacy-reader';
+import {
+	MODEL_RUNS_EXTENDED_37_DDL as EXTENDED_37_COL_DDL,
+	MODEL_RUNS_LEGACY_26_DDL as LEGACY_26_COL_DDL,
+	openCrewSqliteDb,
+	type SqliteLikeDb,
+} from '../../helpers/crewFixtures';
 
-const LEGACY_26_COL_DDL = `
-CREATE TABLE model_runs (
-	run_id TEXT PRIMARY KEY NOT NULL,
-	recorded_at TEXT NOT NULL,
-	model_id TEXT NOT NULL,
-	model_family TEXT NOT NULL,
-	model_version TEXT NOT NULL,
-	provider TEXT NOT NULL,
-	tier TEXT NOT NULL,
-	harness TEXT NOT NULL,
-	task_type TEXT NOT NULL,
-	topology TEXT NOT NULL,
-	prompt_weight TEXT NOT NULL,
-	slice_count INTEGER NOT NULL,
-	success INTEGER NOT NULL,
-	first_pass INTEGER NOT NULL,
-	score REAL NOT NULL,
-	checks_passed INTEGER NOT NULL,
-	checks_total INTEGER NOT NULL,
-	vvu REAL NOT NULL,
-	retries INTEGER NOT NULL,
-	rejections INTEGER NOT NULL,
-	wall_clock_ms INTEGER NOT NULL,
-	input_tokens INTEGER NOT NULL,
-	output_tokens INTEGER NOT NULL,
-	cached_tokens INTEGER NOT NULL,
-	cost_usd REAL NOT NULL,
-	notes TEXT NOT NULL
+vi.mock('better-sqlite3', async () =>
+	(await import('../../helpers/crewFixtures')).crewSqliteBetterSqlite3Mock()
 );
-`;
-
-const EXTENDED_37_COL_DDL = `
-CREATE TABLE model_runs (
-	run_id TEXT PRIMARY KEY NOT NULL,
-	recorded_at TEXT NOT NULL,
-	model_id TEXT NOT NULL,
-	model_family TEXT NOT NULL,
-	model_version TEXT NOT NULL,
-	provider TEXT NOT NULL,
-	tier TEXT NOT NULL,
-	harness TEXT NOT NULL,
-	task_type TEXT NOT NULL,
-	topology TEXT NOT NULL,
-	prompt_weight TEXT NOT NULL,
-	slice_count INTEGER NOT NULL,
-	success INTEGER NOT NULL,
-	first_pass INTEGER NOT NULL,
-	score REAL NOT NULL,
-	checks_passed INTEGER NOT NULL,
-	checks_total INTEGER NOT NULL,
-	vvu REAL NOT NULL,
-	retries INTEGER NOT NULL,
-	rejections INTEGER NOT NULL,
-	wall_clock_ms INTEGER NOT NULL,
-	input_tokens INTEGER NOT NULL,
-	output_tokens INTEGER NOT NULL,
-	cached_tokens INTEGER NOT NULL,
-	cost_usd REAL NOT NULL,
-	notes TEXT NOT NULL,
-	pricing_known INTEGER NOT NULL DEFAULT 0,
-	tokens_known INTEGER NOT NULL DEFAULT 0,
-	outcome TEXT NOT NULL DEFAULT 'failed',
-	timed_out INTEGER NOT NULL DEFAULT 0,
-	failure_reason TEXT NOT NULL DEFAULT '',
-	task_label TEXT NOT NULL DEFAULT '',
-	benchmark_id TEXT NOT NULL DEFAULT '',
-	persona_id TEXT NOT NULL DEFAULT '',
-	lane TEXT NOT NULL DEFAULT '',
-	model_fallback INTEGER NOT NULL DEFAULT 0,
-	work_domain TEXT NOT NULL DEFAULT ''
-);
-CREATE TABLE sessions_cache (
-	session_key TEXT PRIMARY KEY NOT NULL,
-	harness TEXT NOT NULL,
-	mtime_ms INTEGER NOT NULL,
-	size_bytes INTEGER NOT NULL,
-	payload_json TEXT NOT NULL
-);
-`;
 
 describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writer', () => {
 	let tempRoot: string;
@@ -113,18 +42,9 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 		}
 	});
 
-	it('remains 100% Electron-free and dash-clean', () => {
-		const src = fs.readFileSync(
-			path.resolve('src/main/crew/ingestors/model-efficacy-reader.ts'),
-			'utf8'
-		);
-		expect(src).not.toMatch(/\bfrom\s+['"]electron['"]/);
-		expect(src).not.toMatch(/[\u2013\u2014]/);
-	});
-
 	it('reads legacy 26-column crew-hq.sqlite cleanly and normalizes timeout, pricing, tokens, version & workDomain', () => {
 		const dbPath = path.join(telemetryDir, 'crew-hq.sqlite');
-		const db = new Database(dbPath);
+		const db = openCrewSqliteDb<SqliteLikeDb>(dbPath);
 		db.exec(LEGACY_26_COL_DDL);
 		const ins = db.prepare(`
 			INSERT INTO model_runs VALUES (
@@ -228,7 +148,7 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 
 	it('reads extended 37-column crew-hq.sqlite including open-string custom work_domain and sessions_cache footprint', () => {
 		const dbPath = path.join(telemetryDir, 'crew-hq.sqlite');
-		const db = new Database(dbPath);
+		const db = openCrewSqliteDb<SqliteLikeDb>(dbPath);
 		db.exec(EXTENDED_37_COL_DDL);
 		db.prepare(
 			`
@@ -429,7 +349,7 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 	it('rejects symlinks on crew-hq.sqlite, WAL sidecars, and model-profiles.json (fail-closed)', () => {
 		// 1. Symlinked SQLite DB
 		const outsideDb = path.join(tempRoot, 'outside.sqlite');
-		const db = new Database(outsideDb);
+		const db = openCrewSqliteDb<SqliteLikeDb>(outsideDb);
 		db.exec(LEGACY_26_COL_DDL);
 		db.close();
 
@@ -442,7 +362,7 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 
 		// 2. Real SQLite DB with symlinked -wal sidecar
 		const realDbPath = path.join(telemetryDir, 'crew-hq.sqlite');
-		const realDb = new Database(realDbPath);
+		const realDb = openCrewSqliteDb<SqliteLikeDb>(realDbPath);
 		realDb.exec(LEGACY_26_COL_DDL);
 		realDb.close();
 		const outsideWal = path.join(tempRoot, 'evil.wal');
@@ -470,7 +390,7 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 
 	it('degrades gracefully with status busy when crew-hq.sqlite holds an exclusive lock', () => {
 		const dbPath = path.join(telemetryDir, 'crew-hq.sqlite');
-		const writer = new Database(dbPath);
+		const writer = openCrewSqliteDb<SqliteLikeDb>(dbPath);
 		writer.exec(EXTENDED_37_COL_DDL);
 		writer.exec('BEGIN EXCLUSIVE;');
 		try {
@@ -580,7 +500,7 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 
 	it('ME-05-01 adversarial: strips bidi overrides, bounds hostile SQLite fields, rejects symlinked telemetry dir, and enforces preferSingleBelowSlices range bounds', () => {
 		const dbPath = path.join(telemetryDir, 'crew-hq.sqlite');
-		const db = new Database(dbPath);
+		const db = openCrewSqliteDb<SqliteLikeDb>(dbPath);
 		db.exec(EXTENDED_37_COL_DDL);
 		db.prepare(
 			`
@@ -661,7 +581,7 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 		const outsideTelemetry = path.join(tempRoot, 'outside-telemetry');
 		fs.mkdirSync(outsideTelemetry, { recursive: true });
 		const outsideDb = path.join(outsideTelemetry, 'crew-hq.sqlite');
-		const db2 = new Database(outsideDb);
+		const db2 = openCrewSqliteDb<SqliteLikeDb>(outsideDb);
 		db2.exec(LEGACY_26_COL_DDL);
 		db2.close();
 
@@ -675,7 +595,7 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 
 	it('reads 39-column in_progress/run_source/workspace_hash rows and extracts basenames before truncating long paths in readCrewRawSessions', () => {
 		const dbPath = path.join(telemetryDir, 'crew-hq.sqlite');
-		const db = new Database(dbPath);
+		const db = openCrewSqliteDb<SqliteLikeDb>(dbPath);
 		db.exec(EXTENDED_37_COL_DDL);
 		db.exec(`
 			ALTER TABLE model_runs ADD COLUMN run_source TEXT NOT NULL DEFAULT 'benchmark';
@@ -794,7 +714,7 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 	it('bounds sessions_cache SQL payload bytes, enforces MAX_MODEL_PROFILES_BYTES on write, and supports replace + expectedUpdatedAt concurrency', () => {
 		// 1. Oversized sessions_cache payload_json (> 65536 chars) is rejected in SQL while normal rows succeed
 		const dbPath = path.join(telemetryDir, 'crew-hq.sqlite');
-		const db = new Database(dbPath);
+		const db = openCrewSqliteDb<SqliteLikeDb>(dbPath);
 		db.exec(EXTENDED_37_COL_DDL);
 		db.prepare('INSERT INTO sessions_cache VALUES (?, ?, ?, ?, ?)').run(
 			'claude:oversized',

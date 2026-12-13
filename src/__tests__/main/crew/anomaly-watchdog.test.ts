@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	computeLiveCrewMeter,
 	computeWatchdogBaseline,
@@ -10,6 +10,10 @@ import {
 	type WatchdogBaselineSample,
 } from '../../../main/crew/anomaly-watchdog';
 import { CrewCacheDB } from '../../../main/crew/crew-cache-db';
+
+vi.mock('better-sqlite3', async () =>
+	(await import('../../helpers/crewFixtures')).crewSqliteBetterSqlite3Mock()
+);
 import {
 	WATCHDOG_COOLDOWN_MS,
 	WATCHDOG_IQR_ABSOLUTE_FLOOR_TOKENS,
@@ -388,6 +392,7 @@ describe('CP-07-02: CrewAnomalyWatchdog & Live [crew-meter]', () => {
 	});
 
 	it('triggers active-slice stall alert without waiting for another turn and cancels when slice progresses or ends', async () => {
+		vi.useFakeTimers();
 		let fakeNow = NOW_MS;
 		const emittedAlerts: string[] = [];
 		const watchdog = new CrewAnomalyWatchdog({
@@ -458,9 +463,9 @@ describe('CP-07-02: CrewAnomalyWatchdog & Live [crew-meter]', () => {
 				})
 			).toBe(1);
 
-			// Advance clock past threshold and wait for unref'd timer to fire without any new turn
+			// Advance clock past threshold via fake timers (0ms wall clock)
 			fakeNow += 50;
-			await new Promise((resolve) => setTimeout(resolve, 60));
+			await vi.advanceTimersByTimeAsync(60);
 
 			expect(emittedAlerts).toEqual(['slice-silent-a']);
 			const alerts = watchdog.getAlerts({ workspaceId: 'ws-stall' });
@@ -469,6 +474,7 @@ describe('CP-07-02: CrewAnomalyWatchdog & Live [crew-meter]', () => {
 			expect(alerts[0].triggeredRules).toContain('inv_llm_07_slice_stall');
 		} finally {
 			watchdog.dispose();
+			vi.useRealTimers();
 		}
 	});
 

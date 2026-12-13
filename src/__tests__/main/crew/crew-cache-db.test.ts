@@ -1,8 +1,12 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CREW_CACHE_SCHEMA_VERSION, CrewCacheDB } from '../../../main/crew/crew-cache-db';
+
+vi.mock('better-sqlite3', async () =>
+	(await import('../../helpers/crewFixtures')).crewSqliteBetterSqlite3Mock()
+);
 
 describe('CrewCacheDB', () => {
 	let tempDir: string;
@@ -18,15 +22,6 @@ describe('CrewCacheDB', () => {
 	afterEach(() => {
 		cache.close();
 		fs.rmSync(tempDir, { recursive: true, force: true });
-	});
-
-	it('has zero electron imports (Electron-free invariant)', () => {
-		const src = fs.readFileSync(
-			path.resolve(__dirname, '../../../main/crew/crew-cache-db.ts'),
-			'utf8'
-		);
-		expect(src).not.toMatch(/from\s+['"]electron['"]/);
-		expect(src).not.toMatch(/require\(['"]electron['"]\)/);
 	});
 
 	it('initializes RW WAL database with migrations, 0o600 POSIX permissions, and zero workspace_root_canonical columns', () => {

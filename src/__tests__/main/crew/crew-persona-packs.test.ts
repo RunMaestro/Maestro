@@ -14,6 +14,10 @@ import { readCrewRegistry } from '../../../main/crew/ingestors/crew-registry-rea
 import { PluginManager } from '../../../main/plugins/plugin-manager';
 import { registerCrewCommands } from '../../../cli/commands/crew';
 
+vi.mock('better-sqlite3', async () =>
+	(await import('../../helpers/crewFixtures')).crewSqliteBetterSqlite3Mock()
+);
+
 const VALID_PACK_MANIFEST: PluginManifest = {
 	id: 'com.community.arcade',
 	name: 'Arcade Flavor Pack',
@@ -78,9 +82,7 @@ describe('Tier-0 crewPersonaPacks opt-in gate, provenance, built-in precedence &
 		fs.rmSync(tempDir, { recursive: true, force: true });
 	});
 
-	it('blocks unsigned/untrusted Tier-0 plugins with crewPersonaPacks from auto-enabling in PluginManager', async () => {
-		// Install one unsigned Tier-0 theme plugin (should still auto-enable) and one unsigned
-		// Tier-0 crewPersonaPacks plugin (Floor #8: must NOT auto-enable).
+	it('discovers Tier-0 crewPersonaPacks uniformly in PluginManager while enforcing explicit opt-in in readCrewRegistry / CrewService', async () => {
 		const themeDir = path.join(pluginsDir, 'com.community.theme');
 		fs.mkdirSync(themeDir, { recursive: true });
 		fs.writeFileSync(
@@ -115,11 +117,29 @@ describe('Tier-0 crewPersonaPacks opt-in gate, provenance, built-in precedence &
 		const themeRec = registry.records.find((r) => r.id === 'com.community.theme');
 		const packRec = registry.records.find((r) => r.id === VALID_PACK_MANIFEST.id);
 
+		// PluginManager discovers Tier-0 plugins uniformly; Crew enforces explicit opt-in.
 		expect(themeRec?.enabled).toBe(true);
 		expect(packRec?.loadStatus).toBe('ok');
 		expect(packRec?.signature?.status).not.toBe('trusted');
-		expect(packRec?.enabled).toBe(false);
-		expect(pm.getContributions().crewPersonaPacks).toEqual([]);
+		expect(packRec?.enabled).toBe(true);
+		const discoveredPacks = pm.getContributions().crewPersonaPacks;
+		expect(discoveredPacks).toHaveLength(1);
+
+		// Without explicit opt-in, readCrewRegistry excludes the discovered unsigned pack.
+		const unoptedSnap = readCrewRegistry({
+			configDirOverride: path.join(tempDir, 'absent-reg'),
+			pluginPersonaPacks: discoveredPacks.flatMap((pack) =>
+				pack.personas.map((persona) => ({
+					id: persona.id,
+					displayName: persona.displayName,
+					pluginId: pack.pluginId,
+					packId: `${pack.pluginId}/${pack.id}`,
+					trustStatus: 'unsigned' as const,
+					optedIn: false,
+				}))
+			),
+		});
+		expect(unoptedSnap.personas.some((p) => p.id === 'pixel_ranger')).toBe(false);
 	});
 
 	it('persists explicit per-pack opt-in in crew-cache.sqlite v3 and keeps unsigned packs out of Composer/roster until opted in', async () => {

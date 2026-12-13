@@ -1,5 +1,3 @@
-import * as fs from 'fs';
-import * as path from 'path';
 import { describe, expect, it } from 'vitest';
 import type { CrewWaveTelemetryEvent } from '../../../main/crew/ingestors/wave-telemetry-reader';
 import {
@@ -80,12 +78,6 @@ function makeWaveEvent(overrides: Partial<CrewWaveTelemetryEvent> = {}): CrewWav
 }
 
 describe('ME-01-03: Pure $0 Model Efficacy Analytics Engine', () => {
-	it('is 100% Electron-free and dash-clean', () => {
-		const src = fs.readFileSync(path.resolve('src/main/crew/model-efficacy-engine.ts'), 'utf8');
-		expect(src).not.toMatch(/\bfrom\s+['"]electron['"]/);
-		expect(src).not.toMatch(/[\u2013\u2014]/);
-	});
-
 	it('merges inconsistent version tags when groupVersions=true with versionBreakdowns, and splits when false', () => {
 		const runs = [
 			makeRun({

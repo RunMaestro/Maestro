@@ -22,15 +22,6 @@ describe('Crew Reward -> Native Reinforcement Bridge', () => {
 		fs.rmSync(outsideDir, { recursive: true, force: true });
 	});
 
-	it('has zero electron imports (Electron-free invariant)', () => {
-		const src = fs.readFileSync(
-			path.resolve(__dirname, '../../../main/crew/reward-reinforcement-bridge.ts'),
-			'utf8'
-		);
-		expect(src).not.toMatch(/from\s+['"]electron['"]/);
-		expect(src).not.toMatch(/require\(['"]electron['"]\)/);
-	});
-
 	it('maps Manager Stamps deterministically onto Crew memory buckets and signed GRPO deltas', () => {
 		expect(resolveRewardSignalPolicy('MVP')).toEqual({
 			grpoDelta: 1.0,

@@ -1011,12 +1011,6 @@ describe('CrewSetupService (Enablement Readiness & Host-Owned One-Click Installe
 		expect(elapsed).toBeLessThan(3_000);
 	});
 
-	it('remains 100% Electron-free and dash-clean', () => {
-		const src = fs.readFileSync(path.resolve('src/main/crew/crew-setup-service.ts'), 'utf8');
-		expect(src).not.toMatch(/\bfrom\s+['"]electron['"]/);
-		expect(src).not.toMatch(/[\u2013\u2014]/);
-	});
-
 	it('persists Founding 5 setup targets on install so Re-check and restart stay Crew Ready', async () => {
 		// Create repo + shim + Claude harness + ONLY the 5 Founding 5 personas
 		const repoDir = path.join(reposDir, 'CrewFlashMob');

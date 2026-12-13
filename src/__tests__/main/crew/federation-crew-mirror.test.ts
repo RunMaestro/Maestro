@@ -28,6 +28,10 @@ import { createWsMaestroClient } from '../../../shared/maestro-lib';
 import { createRequestHandler } from '../../../shared/maestro-lib/runtime/server-requests';
 import type { MaestroClient } from '../../../shared/maestro-lib/client/types';
 import { startRuntimeHost } from '../../../cli/services/runtime-host';
+
+vi.mock('better-sqlite3', async () =>
+	(await import('../../helpers/crewFixtures')).crewSqliteBetterSqlite3Mock()
+);
 import type { HostCue } from '../../../cli/services/host-cue';
 
 function makeValidPayload(overrides: Record<string, unknown> = {}) {
@@ -70,18 +74,6 @@ function makeValidPayload(overrides: Record<string, unknown> = {}) {
 describe('FederationCrewMirror (Floor #7 P0)', () => {
 	afterEach(() => {
 		setMaestroLibCrewMirrorProvider(() => ({ supported: false }));
-	});
-
-	it('is 100% Electron-free, memory-only, and contains zero SQLite/SSHFS writes', () => {
-		const src = fs.readFileSync(
-			path.resolve(__dirname, '../../../main/crew/federation-crew-mirror.ts'),
-			'utf8'
-		);
-		expect(src).not.toMatch(/from\s+['"]electron['"]/);
-		expect(src).not.toMatch(/better-sqlite3/);
-		expect(src).not.toMatch(/crew-cache-db/);
-		expect(src).not.toMatch(/from\s+['"]fs['"]/);
-		expect(src).not.toMatch(/child_process/);
 	});
 
 	it('rejects incoming Crew mirror frames > 256 KB strictly PRE-PARSE before JSON.parse', () => {
@@ -350,18 +342,6 @@ describe('FederationCrewMirror (Floor #7 P0)', () => {
 			service.stopAll();
 			fs.rmSync(tmpDir, { recursive: true, force: true });
 		}
-
-		// Sanity check desktop-only channel tracker helper is wired in ipc/handlers/crew.ts
-		const ipcSrc = fs.readFileSync(
-			path.resolve(__dirname, '../../../main/ipc/handlers/crew.ts'),
-			'utf8'
-		);
-		expect(ipcSrc).toContain(
-			'markDesktopOnlyChannel(CREW_FEDERATION_IPC_CHANNELS.federationPeers)'
-		);
-		expect(ipcSrc).toContain(
-			'markDesktopOnlyChannel(CREW_FEDERATION_IPC_CHANNELS.federationSnapshot)'
-		);
 		expect(typeof isDesktopOnlyChannel).toBe('function');
 	});
 

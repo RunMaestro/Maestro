@@ -20,6 +20,10 @@ import {
 import type { CrewPushbackItem } from '../../../shared/crew/types';
 import { CREW_FIRST_PARTY_PLUGIN } from '../../../shared/plugins/first-party';
 
+vi.mock('better-sqlite3', async () =>
+	(await import('../../helpers/crewFixtures')).crewSqliteBetterSqlite3Mock()
+);
+
 function makeExecutableFile(filePath: string): void {
 	if (process.platform === 'win32') {
 		fs.writeFileSync(filePath, 'MZ', 'utf8');

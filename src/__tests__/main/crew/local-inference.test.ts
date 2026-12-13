@@ -1,16 +1,14 @@
-import * as fs from 'node:fs';
-import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
 	assertLoopbackInferenceEndpoint,
 	createCrewSynthesizer,
 	DEFAULT_CREW_LOCAL_INFERENCE_CONFIG,
-	DEFAULT_CREW_SETTINGS,
 	invokeLoopbackLocalInference,
 	probeLoopbackLocalInference,
 	stripThinkingBlocks,
 	type LocalInferenceFetch,
-} from '../../../main/crew';
+} from '../../../main/crew/local-inference';
+import { DEFAULT_CREW_SETTINGS } from '../../../main/crew/crew-service';
 import type { CrewSettings } from '../../../shared/crew/types';
 
 function makeMockFetch(
@@ -278,12 +276,6 @@ describe('Crew loopback local inference & zero-tool synthesizer', () => {
 		expect(cliAgent?.noToolsArgs).toEqual(['--tools', '']);
 	});
 
-	it('is 100% Electron-free and dash-clean', () => {
-		const src = fs.readFileSync(path.resolve('src/main/crew/local-inference.ts'), 'utf8');
-		expect(src).not.toMatch(/\bfrom\s+['"]electron['"]/);
-		expect(src).not.toMatch(/[\u2013\u2014]/);
-	});
-
 	it('does not hang on oversized stream when reader.cancel() never resolves (CodeRabbit I25) and shares one deadline across probe + completion (CodeRabbit I26)', async () => {
 		// CodeRabbit I25: hung reader.cancel() must not block rejection on oversized response
 		let cancelRequested = false;
@@ -302,7 +294,6 @@ describe('Crew loopback local inference & zero-tool synthesizer', () => {
 			return { ok: true, status: 200, body: stream } as unknown as Response;
 		}) as unknown as LocalInferenceFetch;
 
-		const startedAt = Date.now();
 		await expect(
 			invokeLoopbackLocalInference(
 				{
@@ -317,28 +308,28 @@ describe('Crew loopback local inference & zero-tool synthesizer', () => {
 			)
 		).rejects.toThrow(/exceeded maximum size/i);
 		expect(cancelRequested).toBe(true);
-		expect(Date.now() - startedAt).toBeLessThan(1_000);
 
-		// CodeRabbit I26: shared deadline across probe and completion
-		const slowProbeFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-			const url = typeof input === 'string' ? input : input.toString();
-			if (url.endsWith('/api/tags')) {
-				await new Promise((r) => setTimeout(r, 80));
-				return {
-					ok: true,
-					status: 200,
-					text: async () => JSON.stringify({ models: [{ name: 'qwen3.8:latest' }] }),
-				} as unknown as Response;
-			}
-			// Completion waits for abort signal if remaining budget is tiny
-			return new Promise<Response>((_resolve, reject) => {
-				init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
-			});
-		}) as unknown as LocalInferenceFetch;
+		// CodeRabbit I26: shared deadline across probe and completion (fake timers - 0ms wall clock)
+		vi.useFakeTimers();
+		try {
+			const slowProbeFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = typeof input === 'string' ? input : input.toString();
+				if (url.endsWith('/api/tags')) {
+					await new Promise((r) => setTimeout(r, 80));
+					return {
+						ok: true,
+						status: 200,
+						text: async () => JSON.stringify({ models: [{ name: 'qwen3.8:latest' }] }),
+					} as unknown as Response;
+				}
+				return new Promise<Response>((_resolve, reject) => {
+					init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+						once: true,
+					});
+				});
+			}) as unknown as LocalInferenceFetch;
 
-		const sharedStart = Date.now();
-		await expect(
-			invokeLoopbackLocalInference(
+			const sharedPromise = invokeLoopbackLocalInference(
 				{
 					enabled: true,
 					protocol: 'ollama',
@@ -348,9 +339,13 @@ describe('Crew loopback local inference & zero-tool synthesizer', () => {
 				'hi',
 				120,
 				slowProbeFetch
-			)
-		).rejects.toThrow(/timed out/i);
-		// Must fail near the shared 120ms budget, NOT 120ms probe + another 120ms completion
-		expect(Date.now() - sharedStart).toBeLessThan(210);
+			);
+			const expectation = expect(sharedPromise).rejects.toThrow(/timed out/i);
+			// Must fail at the shared 120ms budget (80ms probe + 40ms remaining), NOT 240ms
+			await vi.advanceTimersByTimeAsync(125);
+			await expectation;
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

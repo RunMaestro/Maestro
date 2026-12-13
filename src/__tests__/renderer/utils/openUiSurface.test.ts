@@ -6,6 +6,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { resetStore } from '../../helpers/resetStores';
 import { openUiSurface } from '../../../renderer/utils/openUiSurface';
 import { selectModalOpen, useModalStore } from '../../../renderer/stores/modalStore';
 import { useFeedbackDraftStore } from '../../../renderer/stores/feedbackDraftStore';
@@ -139,24 +140,15 @@ describe('openUiSurface - discovery', () => {
 
 describe('openUiSurface - crew dossier deep links', () => {
 	const initialEncore = useSettingsStore.getState().encoreFeatures;
-	const originalLoadDossier = useCrewStore.getState().loadDossier;
 
 	beforeEach(() => {
 		useSettingsStore.setState({ encoreFeatures: { ...initialEncore, crew: true } });
 		useModalStore.getState().closeModal('crewHq');
-		useCrewStore.setState({
-			activeTab: 'stage',
-			selectedPersonaId: null,
-			dossierModalPersonaId: null,
-			selectedPeerId: null,
-			federationSnapshot: null,
-			federationLoading: false,
-			loadDossier: originalLoadDossier,
-		});
+		resetStore(useCrewStore);
 	});
 
 	afterEach(() => {
-		useCrewStore.setState({ loadDossier: originalLoadDossier });
+		resetStore(useCrewStore);
 		vi.restoreAllMocks();
 		useSettingsStore.setState({ encoreFeatures: initialEncore });
 		useModalStore.getState().closeModal('crewHq');
