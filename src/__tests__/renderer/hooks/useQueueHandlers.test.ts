@@ -11,6 +11,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { resetStore } from '../../helpers/resetStores';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import type { Session, QueuedItem } from '../../../renderer/types';
 
@@ -76,11 +77,7 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	processQueuedItem.mockResolvedValue();
 
-	useSessionStore.setState({
-		sessions: [],
-		groups: [],
-		activeSessionId: '',
-	});
+	resetStore(useSessionStore);
 });
 
 afterEach(() => {

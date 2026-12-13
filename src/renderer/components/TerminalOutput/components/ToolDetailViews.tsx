@@ -560,12 +560,6 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 						</pre>
 					</ClampableLines>
 				)}
-
-				{outputLines.length === 0 && isRunning && (
-					<div className="px-3 pb-2 text-xs" style={{ color: theme.colors.textDim }}>
-						Running...
-					</div>
-				)}
 			</div>
 		);
 	}

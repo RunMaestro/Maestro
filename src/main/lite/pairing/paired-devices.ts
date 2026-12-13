@@ -1,9 +1,9 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { assertSerializedJsonIsSafe, parseJsonWithBom } from '../../../shared/jsonUtils';
 import { displayName, connectionOrigin } from '../discovery/types';
-import { atomicWriteFile, createKeyedWriteQueue } from '../../utils/atomic-json-store';
+import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
+import { createPrivateJsonStore, type PrivateJsonStore } from '../private-json-store';
+import { isValidDeviceCredential } from './protocol';
 
 export interface PairedDevice {
 	id: string;
@@ -15,17 +15,21 @@ export interface PairedDevice {
 interface DeviceRecord extends PairedDevice {
 	verifier: string;
 }
-const validCredential = (value: unknown): value is string =>
-	typeof value === 'string' && /^[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/.test(value);
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 /** Host-only registry. Disk contains high-entropy credential verifiers, never client secrets. */
 export class PairedDevices {
 	private records = new Map<string, DeviceRecord>();
 	private loaded?: Promise<void>;
 	private writes = createKeyedWriteQueue();
-	private file?: string;
+	private store?: PrivateJsonStore;
 	constructor(directory?: string) {
-		if (directory) this.file = path.join(directory, 'lite-paired-devices.json');
+		if (directory) {
+			this.store = createPrivateJsonStore(path.join(directory, 'lite-paired-devices.json'), {
+				maxLength: 128 * 1024,
+				tooLargeMessage: 'Paired device registry is invalid. Access remains closed.',
+				bom: true,
+			});
+		}
 	}
 	load(): Promise<void> {
 		if (!this.loaded) {
@@ -38,17 +42,9 @@ export class PairedDevices {
 		return this.loaded;
 	}
 	private async read(): Promise<void> {
-		if (!this.file) return;
-		let text: string;
-		try {
-			text = await readFile(this.file, 'utf8');
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-			throw error;
-		}
-		if (text.length > 128 * 1024)
-			throw new Error('Paired device registry is invalid. Access remains closed.');
-		const rows = parseJsonWithBom<unknown>(text);
+		if (!this.store) return;
+		const rows = await this.store.readJson();
+		if (rows === undefined) return;
 		if (!Array.isArray(rows) || rows.length > 128)
 			throw new Error('Paired device registry is invalid.');
 		const records = new Map<string, DeviceRecord>();
@@ -80,9 +76,10 @@ export class PairedDevices {
 			.map(({ verifier: _verifier, ...record }) => record);
 	}
 	async add(credential: string, name: string, instanceId: string, origin: string): Promise<void> {
-		await this.writes.enqueue(this.file ?? 'devices', async () => {
+		await this.writes.enqueue(this.store?.file ?? 'devices', async () => {
 			await this.load();
-			if (!validCredential(credential) || !instanceId) throw new Error('invalid-device-credential');
+			if (!isValidDeviceCredential(credential) || !instanceId)
+				throw new Error('invalid-device-credential');
 			if (this.records.size >= 128) throw new Error('paired-device-limit');
 			const id = credential.split('.')[0];
 			if (this.records.has(id)) throw new Error('device-already-paired');
@@ -103,7 +100,7 @@ export class PairedDevices {
 		});
 	}
 	resolve(credential: unknown, instanceId: string, origin: string): PairedDevice | undefined {
-		if (!validCredential(credential)) return;
+		if (!isValidDeviceCredential(credential)) return;
 		const row = this.records.get(credential.split('.')[0]);
 		if (
 			!row ||
@@ -118,17 +115,14 @@ export class PairedDevices {
 	async revoke(id: string): Promise<void> {
 		// Close live authorization immediately, including while another disk write is pending.
 		this.records.delete(id);
-		await this.writes.enqueue(this.file ?? 'devices', async () => {
+		await this.writes.enqueue(this.store?.file ?? 'devices', async () => {
 			await this.load();
 			this.records.delete(id);
 			await this.persist();
 		});
 	}
 	private async persist(): Promise<void> {
-		if (!this.file) return;
-		const text = JSON.stringify([...this.records.values()]);
-		assertSerializedJsonIsSafe(text, this.file);
-		await mkdir(path.dirname(this.file), { recursive: true });
-		await atomicWriteFile(this.file, text, { mode: 0o600, durable: true });
+		if (!this.store) return;
+		await this.store.writeJson([...this.records.values()]);
 	}
 }

@@ -17,20 +17,9 @@ vi.mock('electron', async () =>
 	})
 );
 
-vi.mock('fs/promises', () => {
-	const mock = {
-		readFile: vi.fn(),
-		writeFile: vi.fn(),
-		unlink: vi.fn(),
-		mkdir: vi.fn(),
-		rename: vi.fn(),
-		access: vi.fn(),
-		readdir: vi.fn(),
-	};
-	// Provide both default (feedback.ts) and named (atomic-json-store) shapes,
-	// sharing the same vi.fn instances so assertions see every write.
-	return { ...mock, default: mock };
-});
+vi.mock('fs/promises', async () =>
+	(await import('../../../helpers/mockFs')).createMockFsPromises()
+);
 
 vi.mock('../../../../main/utils/logger', () => ({
 	logger: {

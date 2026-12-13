@@ -1,11 +1,14 @@
-import { ipcMain } from 'electron';
 import { execFileNoThrow } from '../../../utils/execFile';
 import { execGit, execGitReadOnly } from '../../../utils/remote-git';
-import { getSshRemoteById } from '../../../stores';
-import { withIpcErrorLogging, createIpcHandler } from '../../../utils/ipcHandler';
 import { gitRefArgProblem, parseGitBranches, parseGitTags } from '../../../../shared/gitUtils';
 import { branchSwitchBlocker } from '../../../utils/branch-switch-guard';
-import { handlerOpts, readOnlyGitReply, type GitHandlerDependencies } from './shared';
+import {
+	readOnlyGitReply,
+	registerGitHandler,
+	requireSshRemote,
+	resolveGitContext,
+	type GitHandlerDependencies,
+} from './shared';
 import { commitGitAll, getGitReviewDiff, runGitPathAction } from '../../../services/gitActions';
 
 /**
@@ -14,63 +17,45 @@ import { commitGitAll, getGitReviewDiff, runGitPathAction } from '../../../servi
  */
 export function registerBranchHandlers(deps: GitHandlerDependencies): void {
 	for (const action of ['stage', 'unstage', 'revert'] as const) {
-		ipcMain.handle(
-			`git:${action}`,
-			withIpcErrorLogging(
-				handlerOpts(action),
-				async (cwd: string, paths: string[], sshRemoteId?: string, remoteCwd?: string) => {
-					const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
-					if (sshRemoteId && !sshRemote) {
-						return { success: false, error: `SSH remote not found: ${sshRemoteId}` };
-					}
-					return runGitPathAction({ cwd, sshRemote, remoteCwd }, action, paths);
-				}
-			)
+		registerGitHandler(
+			action,
+			async (cwd: string, paths: string[], sshRemoteId?: string, remoteCwd?: string) => {
+				const { sshRemote, missingRemoteError } = resolveGitContext(cwd, sshRemoteId, remoteCwd);
+				if (missingRemoteError) return { success: false, error: missingRemoteError };
+				return runGitPathAction({ cwd, sshRemote, remoteCwd }, action, paths);
+			}
 		);
 	}
-	ipcMain.handle(
-		'git:reviewDiff',
-		withIpcErrorLogging(
-			handlerOpts('reviewDiff'),
-			async (cwd: string, sshRemoteId?: string, remoteCwd?: string) => {
-				const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
-				if (sshRemoteId && !sshRemote) {
-					return { stdout: '', error: `SSH remote not found: ${sshRemoteId}` };
-				}
-				return getGitReviewDiff({ cwd, sshRemote, remoteCwd });
-			}
-		)
+	registerGitHandler(
+		'reviewDiff',
+		async (cwd: string, sshRemoteId?: string, remoteCwd?: string) => {
+			const { sshRemote, missingRemoteError } = resolveGitContext(cwd, sshRemoteId, remoteCwd);
+			if (missingRemoteError) return { stdout: '', error: missingRemoteError };
+			return getGitReviewDiff({ cwd, sshRemote, remoteCwd });
+		}
 	);
 
 	// Initialize a new git repository at the given directory.
 	// Returns { success, error? }. Used by the agent-create UI to offer
 	// `git init` when a chosen working directory isn't already a repo.
-	ipcMain.handle(
-		'git:init',
-		withIpcErrorLogging(
-			handlerOpts('init'),
-			async (cwd: string, sshRemoteId?: string, remoteCwd?: string) => {
-				const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
-				// Fail fast if an SSH remote was requested but can't be resolved -
-				// otherwise we'd silently `git init` the wrong (local) directory.
-				if (sshRemoteId && !sshRemote) {
-					return {
-						success: false,
-						error: `SSH remote not found: ${sshRemoteId}`,
-					};
-				}
-				const effectiveRemoteCwd = sshRemote ? remoteCwd || cwd : undefined;
-				const result = await execGit(['init'], cwd, sshRemote, effectiveRemoteCwd);
-				if (result.exitCode !== 0) {
-					return {
-						success: false,
-						error: result.stderr?.trim() || 'git init failed',
-					};
-				}
-				return { success: true };
-			}
-		)
-	);
+	registerGitHandler('init', async (cwd: string, sshRemoteId?: string, remoteCwd?: string) => {
+		const { sshRemote, effectiveRemoteCwd, missingRemoteError } = resolveGitContext(
+			cwd,
+			sshRemoteId,
+			remoteCwd
+		);
+		// Fail fast if an SSH remote was requested but can't be resolved -
+		// otherwise we'd silently `git init` the wrong (local) directory.
+		if (missingRemoteError) return { success: false, error: missingRemoteError };
+		const result = await execGit(['init'], cwd, sshRemote, effectiveRemoteCwd);
+		if (result.exitCode !== 0) {
+			return {
+				success: false,
+				error: result.stderr?.trim() || 'git init failed',
+			};
+		}
+		return { success: true };
+	});
 
 	// Stage every change (new, modified, deleted) and commit it in one shot.
 	// Used by Auto Run to checkpoint each iteration. Returns
@@ -78,162 +63,121 @@ export function registerBranchHandlers(deps: GitHandlerDependencies): void {
 	// it resolves { success: true, committed: false } so callers can no-op
 	// quietly. Commit failures (e.g. missing git identity, failing hooks) surface
 	// as { success: false } so the caller can log without aborting its run.
-	ipcMain.handle(
-		'git:commitAll',
-		withIpcErrorLogging(
-			handlerOpts('commitAll'),
-			async (cwd: string, message: string, sshRemoteId?: string, remoteCwd?: string) => {
-				const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
-				// Fail fast if an SSH remote was requested but can't be resolved -
-				// otherwise we'd silently commit in the wrong (local) directory.
-				if (sshRemoteId && !sshRemote) {
-					return {
-						success: false,
-						committed: false,
-						error: `SSH remote not found: ${sshRemoteId}`,
-					};
-				}
-				return commitGitAll({ cwd, sshRemote, remoteCwd }, message);
+	registerGitHandler(
+		'commitAll',
+		async (cwd: string, message: string, sshRemoteId?: string, remoteCwd?: string) => {
+			const { sshRemote, missingRemoteError } = resolveGitContext(cwd, sshRemoteId, remoteCwd);
+			// Fail fast if an SSH remote was requested but can't be resolved -
+			// otherwise we'd silently commit in the wrong (local) directory.
+			if (missingRemoteError) {
+				return { success: false, committed: false, error: missingRemoteError };
 			}
-		)
+			return commitGitAll({ cwd, sshRemote, remoteCwd }, message);
+		}
 	);
 
-	ipcMain.handle(
-		'git:branch',
-		withIpcErrorLogging(
-			handlerOpts('branch'),
-			async (cwd: string, sshRemoteId?: string, remoteCwd?: string) => {
-				const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
-				const effectiveRemoteCwd = sshRemote ? remoteCwd || cwd : undefined;
-				const result = await execGitReadOnly(
-					['rev-parse', '--abbrev-ref', 'HEAD'],
-					cwd,
-					sshRemote,
-					effectiveRemoteCwd
-				);
-				return readOnlyGitReply(result, { trim: true });
-			}
-		)
-	);
+	registerGitHandler('branch', async (cwd: string, sshRemoteId?: string, remoteCwd?: string) => {
+		const { sshRemote, effectiveRemoteCwd } = resolveGitContext(cwd, sshRemoteId, remoteCwd);
+		const result = await execGitReadOnly(
+			['rev-parse', '--abbrev-ref', 'HEAD'],
+			cwd,
+			sshRemote,
+			effectiveRemoteCwd
+		);
+		return readOnlyGitReply(result, { trim: true });
+	});
 
-	ipcMain.handle(
-		'git:branches',
-		withIpcErrorLogging(
-			handlerOpts('branches'),
-			async (cwd: string, sshRemoteId?: string, remoteCwd?: string) => {
-				const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
-				const effectiveRemoteCwd = sshRemote ? remoteCwd || cwd : undefined;
-				const result = await execGit(
-					['branch', '-a', '--format=%(refname:short)'],
-					cwd,
-					sshRemote,
-					effectiveRemoteCwd
-				);
-				if (result.exitCode !== 0) {
-					return { branches: [], stderr: result.stderr };
-				}
-				// Use shared parsing function
-				const branches = parseGitBranches(result.stdout);
-				return { branches };
-			}
-		)
-	);
+	registerGitHandler('branches', async (cwd: string, sshRemoteId?: string, remoteCwd?: string) => {
+		const { sshRemote, effectiveRemoteCwd } = resolveGitContext(cwd, sshRemoteId, remoteCwd);
+		const result = await execGit(
+			['branch', '-a', '--format=%(refname:short)'],
+			cwd,
+			sshRemote,
+			effectiveRemoteCwd
+		);
+		if (result.exitCode !== 0) {
+			return { branches: [], stderr: result.stderr };
+		}
+		return { branches: parseGitBranches(result.stdout) };
+	});
 
-	ipcMain.handle(
-		'git:tags',
-		withIpcErrorLogging(
-			handlerOpts('tags'),
-			async (cwd: string, sshRemoteId?: string, remoteCwd?: string) => {
-				const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
-				const effectiveRemoteCwd = sshRemote ? remoteCwd || cwd : undefined;
-				const result = await execGit(['tag', '--list'], cwd, sshRemote, effectiveRemoteCwd);
-				if (result.exitCode !== 0) {
-					return { tags: [], stderr: result.stderr };
-				}
-				// Use shared parsing function
-				const tags = parseGitTags(result.stdout);
-				return { tags };
-			}
-		)
-	);
+	registerGitHandler('tags', async (cwd: string, sshRemoteId?: string, remoteCwd?: string) => {
+		const { sshRemote, effectiveRemoteCwd } = resolveGitContext(cwd, sshRemoteId, remoteCwd);
+		const result = await execGit(['tag', '--list'], cwd, sshRemote, effectiveRemoteCwd);
+		if (result.exitCode !== 0) {
+			return { tags: [], stderr: result.stderr };
+		}
+		return { tags: parseGitTags(result.stdout) };
+	});
 
 	// Switch to an existing branch in the current working tree.
 	// Returns success=false with stderr text on failure (e.g., dirty working tree).
-	ipcMain.handle(
-		'git:switch',
-		withIpcErrorLogging(
-			handlerOpts('switch'),
-			async (cwd: string, branchName: string, sshRemoteId?: string, remoteCwd?: string) => {
-				// Reject flag-like names so a caller can't pass e.g. "-c new-branch" or "-C"
-				// and have git interpret it as a switch flag. execFile blocks shell
-				// injection but not flag injection.
-				const refProblem = gitRefArgProblem(branchName, 'branch name');
-				if (refProblem) {
-					return { success: false, stdout: '', stderr: refProblem };
-				}
-				const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
-				const effectiveRemoteCwd = sshRemote ? remoteCwd || cwd : undefined;
-				const result = await execGit(['switch', branchName], cwd, sshRemote, effectiveRemoteCwd);
-				return {
-					success: result.exitCode === 0,
-					stdout: result.stdout,
-					stderr: result.stderr,
-				};
+	registerGitHandler(
+		'switch',
+		async (cwd: string, branchName: string, sshRemoteId?: string, remoteCwd?: string) => {
+			// Reject flag-like names so a caller can't pass e.g. "-c new-branch" or "-C"
+			// and have git interpret it as a switch flag. execFile blocks shell
+			// injection but not flag injection.
+			const refProblem = gitRefArgProblem(branchName, 'branch name');
+			if (refProblem) {
+				return { success: false, stdout: '', stderr: refProblem };
 			}
-		)
+			const { sshRemote, effectiveRemoteCwd } = resolveGitContext(cwd, sshRemoteId, remoteCwd);
+			const result = await execGit(['switch', branchName], cwd, sshRemote, effectiveRemoteCwd);
+			return {
+				success: result.exitCode === 0,
+				stdout: result.stdout,
+				stderr: result.stderr,
+			};
+		}
 	);
 
 	// Switch the working tree to another branch. `createTracking` checks out a
 	// remote-only branch (`git checkout -b <name> --track origin/<name>`), which
 	// is what the branch switcher needs for branches that exist only on origin.
-	ipcMain.handle(
-		'git:checkoutBranch',
-		withIpcErrorLogging(
-			handlerOpts('checkoutBranch'),
-			async (
-				cwd: string,
-				branch: string,
-				createTracking?: boolean,
-				sshRemoteId?: string,
-				remoteCwd?: string
-			) => {
-				// Same rule as git:switch: a branch of `-f` would be `git checkout -f`,
-				// which throws away local changes.
-				const refProblem = gitRefArgProblem(branch, 'branch name');
-				if (refProblem) return { success: false, error: refProblem };
-				const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
-				// The user opted into SSH; silently checking out the local repo
-				// instead would switch the wrong working tree.
-				if (sshRemoteId && !sshRemote) {
-					return { success: false, error: `SSH remote not found: ${sshRemoteId}` };
-				}
-				const effectiveRemoteCwd = sshRemote ? remoteCwd || cwd : undefined;
-				const blocker = await branchSwitchBlocker(deps, cwd, sshRemote, effectiveRemoteCwd);
-				if (blocker) return { success: false, error: blocker };
-				const args = createTracking
-					? ['checkout', '-b', branch, '--track', `origin/${branch}`]
-					: ['checkout', branch];
-				const result = await execGit(args, cwd, sshRemote, effectiveRemoteCwd);
-				if (result.exitCode !== 0) {
-					return {
-						success: false,
-						error: result.stderr?.trim() || result.stdout?.trim() || 'git checkout failed',
-					};
-				}
-				// git checkout reports "Switched to branch 'x'" on stderr.
-				return { success: true, output: (result.stderr || result.stdout).trim() };
+	registerGitHandler(
+		'checkoutBranch',
+		async (
+			cwd: string,
+			branch: string,
+			createTracking?: boolean,
+			sshRemoteId?: string,
+			remoteCwd?: string
+		) => {
+			// Same rule as git:switch: a branch of `-f` would be `git checkout -f`,
+			// which throws away local changes.
+			const refProblem = gitRefArgProblem(branch, 'branch name');
+			if (refProblem) return { success: false, error: refProblem };
+			const { sshRemote, effectiveRemoteCwd, missingRemoteError } = resolveGitContext(
+				cwd,
+				sshRemoteId,
+				remoteCwd
+			);
+			// The user opted into SSH; silently checking out the local repo
+			// instead would switch the wrong working tree.
+			if (missingRemoteError) return { success: false, error: missingRemoteError };
+			const blocker = await branchSwitchBlocker(deps, cwd, sshRemote, effectiveRemoteCwd);
+			if (blocker) return { success: false, error: blocker };
+			const args = createTracking
+				? ['checkout', '-b', branch, '--track', `origin/${branch}`]
+				: ['checkout', branch];
+			const result = await execGit(args, cwd, sshRemote, effectiveRemoteCwd);
+			if (result.exitCode !== 0) {
+				return {
+					success: false,
+					error: result.stderr?.trim() || result.stdout?.trim() || 'git checkout failed',
+				};
 			}
-		)
+			// git checkout reports "Switched to branch 'x'" on stderr.
+			return { success: true, output: (result.stderr || result.stdout).trim() };
+		}
 	);
 
 	// Get the default branch name (main or master)
-	ipcMain.handle(
-		'git:getDefaultBranch',
-		createIpcHandler(handlerOpts('getDefaultBranch'), async (cwd: string, sshRemoteId?: string) => {
-			const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
-			if (sshRemoteId && !sshRemote) {
-				throw new Error(`SSH remote not found: ${sshRemoteId}`);
-			}
+	registerGitHandler(
+		'getDefaultBranch',
+		async (cwd: string, sshRemoteId?: string) => {
+			const sshRemote = sshRemoteId ? requireSshRemote(sshRemoteId) : undefined;
 			const git = (args: string[]) =>
 				sshRemote ? execGit(args, cwd, sshRemote, cwd) : execFileNoThrow('git', args, cwd);
 
@@ -259,6 +203,7 @@ export function registerBranchHandlers(deps: GitHandlerDependencies): void {
 			}
 
 			throw new Error('Could not determine default branch');
-		})
+		},
+		'ipc'
 	);
 }

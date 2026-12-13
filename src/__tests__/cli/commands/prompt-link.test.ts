@@ -7,7 +7,8 @@
  *  - list hides inactive links unless --all.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -52,23 +53,14 @@ const LINK = {
 };
 
 describe('maestro-cli prompt-link', () => {
-	let exitSpy: MockInstance;
-	let logSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
+	const spies = useCliProcessSpies({ exitBehavior: 'process.exit' }, () => {
 		sent = [];
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('process.exit');
-		});
 		stubDesktop(() => ({ success: true, link: LINK, url: 'maestro://run/TOKEN', links: [] }));
 	});
 
 	async function expectExit(run: Promise<void>): Promise<void> {
 		await expect(run).rejects.toThrow('process.exit');
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	}
 
 	it('create sends a one-shot background link and prints only the URL on stdout', async () => {
@@ -85,7 +77,7 @@ describe('maestro-cli prompt-link', () => {
 				},
 			},
 		]);
-		expect(logSpy.mock.calls).toEqual([['maestro://run/TOKEN']]);
+		expect(spies.consoleSpy.mock.calls).toEqual([['maestro://run/TOKEN']]);
 	});
 
 	it('create passes uses, expiry, label, and open mode through', async () => {
@@ -129,7 +121,7 @@ describe('maestro-cli prompt-link', () => {
 
 	it('create --json carries the URL and the link', async () => {
 		await promptLinkCreate('alpha', 'p', { json: true });
-		const out = JSON.parse(String(logSpy.mock.calls[0][0]));
+		const out = spies.getJsonOutput();
 		expect(out).toMatchObject({ success: true, url: 'maestro://run/TOKEN', link: { id: LINK.id } });
 	});
 
@@ -139,17 +131,17 @@ describe('maestro-cli prompt-link', () => {
 			links: [LINK, { ...LINK, id: 'bbbb', useCount: 1, label: 'spent one' }],
 		}));
 		await promptLinkList({ json: true });
-		expect(JSON.parse(String(logSpy.mock.calls[0][0])).links).toHaveLength(1);
+		expect(spies.getJsonOutput().links).toHaveLength(1);
 
-		logSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		await promptLinkList({ json: true, all: true });
-		expect(JSON.parse(String(logSpy.mock.calls[0][0])).links).toHaveLength(2);
+		expect(spies.getJsonOutput().links).toHaveLength(2);
 	});
 
 	it('list never prints a URL', async () => {
 		stubDesktop(() => ({ success: true, links: [LINK] }));
 		await promptLinkList({});
-		expect(logSpy.mock.calls.flat().join('\n')).not.toContain('maestro://run/');
+		expect(spies.consoleSpy.mock.calls.flat().join('\n')).not.toContain('maestro://run/');
 	});
 
 	it('revoke sends the id it was given', async () => {

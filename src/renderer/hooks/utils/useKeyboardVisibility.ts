@@ -24,7 +24,8 @@
  * ```
  */
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback } from 'react';
+import { useEventListener } from './useEventListener';
 
 /** Minimum offset (in pixels) to consider the keyboard visible. */
 const KEYBOARD_VISIBILITY_THRESHOLD = 50;
@@ -51,26 +52,19 @@ export function useKeyboardVisibility(): UseKeyboardVisibilityReturn {
 	const [keyboardOffset, setKeyboardOffset] = useState(0);
 	const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
 
-	// Track isKeyboardVisible in a ref so the scroll handler avoids a stale closure.
-	const isKeyboardVisibleRef = useRef(isKeyboardVisible);
-	isKeyboardVisibleRef.current = isKeyboardVisible;
+	const viewport = typeof window !== 'undefined' ? (window.visualViewport ?? null) : null;
 
-	/** Recompute the keyboard offset from the current viewport dimensions. */
 	const calculateOffset = useCallback(() => {
 		if (typeof window === 'undefined') return;
-		const viewport = window.visualViewport;
-		if (!viewport) return;
+		const currentViewport = window.visualViewport;
+		if (!currentViewport) return;
 
 		// Measure height consumed by the on-screen keyboard directly from
 		// innerHeight - visualViewport.height (without subtracting offsetTop,
 		// because iOS pans visualViewport.offsetTop on input focus while the
 		// keyboard is still open, which otherwise drops offset below threshold).
-		const windowHeight = window.innerHeight;
-		const viewportHeight = viewport.height;
-		const offset = Math.max(0, windowHeight - viewportHeight);
+		const offset = Math.max(0, window.innerHeight - currentViewport.height);
 
-		// Only flag as visible past the threshold so small viewport jitters
-		// (URL-bar collapse, etc.) don't read as a keyboard.
 		if (offset > KEYBOARD_VISIBILITY_THRESHOLD) {
 			setKeyboardOffset(offset);
 			setIsKeyboardVisible(true);
@@ -81,32 +75,17 @@ export function useKeyboardVisibility(): UseKeyboardVisibilityReturn {
 	}, []);
 
 	useEffect(() => {
-		if (typeof window === 'undefined') return;
-		const viewport = window.visualViewport;
-		if (!viewport) return;
-
-		const handleResize = () => {
-			calculateOffset();
-		};
-
-		const handleScroll = () => {
-			// Re-adjust on scroll to keep elements in view while the keyboard is up.
-			if (isKeyboardVisibleRef.current) {
-				calculateOffset();
-			}
-		};
-
-		viewport.addEventListener('resize', handleResize);
-		viewport.addEventListener('scroll', handleScroll);
-
-		// Initial check.
 		calculateOffset();
-
-		return () => {
-			viewport.removeEventListener('resize', handleResize);
-			viewport.removeEventListener('scroll', handleScroll);
-		};
 	}, [calculateOffset]);
+
+	useEventListener('resize', calculateOffset, { target: viewport });
+	useEventListener(
+		'scroll',
+		() => {
+			if (isKeyboardVisible) calculateOffset();
+		},
+		{ target: viewport }
+	);
 
 	return {
 		keyboardOffset,

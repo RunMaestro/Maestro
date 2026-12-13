@@ -17,6 +17,8 @@ import type { OmpWorkbenchSnapshot } from '../../main/omp-workbench/OmpWorkbench
 import { notifyToast } from './notificationStore';
 import { useSessionStore } from './sessionStore';
 import { flushSessionPersistenceNow } from '../services/sessionPersistenceFlush';
+import { interruptTurnFromUI } from '../services/turnInterrupt';
+import { parseSessionId } from '../utils/sessionIdParser';
 
 export interface OmpSessionRuntimeState {
 	sessionId: string;
@@ -178,10 +180,15 @@ export const useOmpWorkbenchStore = create<OmpWorkbenchStoreState>((set, get) =>
 	hydrated: false,
 
 	setBgJobsOpen: (open, initialTab) =>
-		set((state) => ({
-			bgJobsOpen: open,
-			bgJobsInitialTab: initialTab ?? (open ? state.bgJobsInitialTab : 'jobs'),
-		})),
+		set((state) => {
+			if (!open) return { bgJobsOpen: false, bgJobsInitialTab: 'jobs' };
+			if (initialTab) return { bgJobsOpen: true, bgJobsInitialTab: initialTab };
+			const sessions = Object.values(state.sessions);
+			const workersOnly =
+				sessions.some((s) => s.subagents.some((worker) => worker.status === 'running')) &&
+				!sessions.some((s) => s.jobs.some((job) => job.status === 'running'));
+			return { bgJobsOpen: true, bgJobsInitialTab: workersOnly ? 'subagents' : 'jobs' };
+		}),
 	setTreeModalOpen: (open) => set({ treeModalOpen: open }),
 	setScratchpadLauncherOpen: (open) => set({ scratchpadLauncherOpen: open }),
 	setImportSessionsOpen: (open) => set({ importSessionsOpen: open }),
@@ -489,12 +496,12 @@ export const useOmpWorkbenchStore = create<OmpWorkbenchStoreState>((set, get) =>
 
 	stopActiveTurn: async (sessionId, tabId) => {
 		try {
-			await window.maestro?.ompWorkbench?.sendRpc({
-				sessionId,
-				tabId,
-				method: 'abort',
-			});
-			return true;
+			const owner = parseSessionId(sessionId);
+			const target = tabId ?? owner.tabId;
+			if (!target) throw new Error('This job has no associated tab.');
+			const result = await interruptTurnFromUI(owner.actualSessionId, target);
+			if (!result.success) throw new Error(result.error);
+			return result.interrupted;
 		} catch (error) {
 			notifyToast({
 				type: 'warning',
@@ -884,6 +891,17 @@ export const useOmpWorkbenchStore = create<OmpWorkbenchStoreState>((set, get) =>
 			externalSyncByTab: {},
 		}),
 }));
+
+/** The Studio indicator counts the same cross-agent work as Background Jobs. */
+export function selectRunningWorkCount(state: OmpWorkbenchStoreState): number {
+	let count = 0;
+	for (const key in state.sessions) {
+		const session = state.sessions[key];
+		for (const job of session.jobs) if (job.status === 'running') count++;
+		for (const worker of session.subagents) if (worker.status === 'running') count++;
+	}
+	return count;
+}
 
 /** Find runtime state matching either a process key (`agent-ai-tab`) or tabId. */
 export function selectOmpRuntimeForTab(

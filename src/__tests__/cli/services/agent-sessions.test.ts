@@ -13,12 +13,7 @@ import { listClaudeSessions } from '../../../cli/services/agent-sessions';
 import { readClaudeSubagentTranscriptsSync } from '../../../shared/claudeSessionUsage';
 
 // Mock fs
-vi.mock('fs', () => ({
-	existsSync: vi.fn(),
-	readdirSync: vi.fn(),
-	readFileSync: vi.fn(),
-	statSync: vi.fn(),
-}));
+vi.mock('fs', async () => (await import('../../helpers/mockFs')).createMockFsSync());
 
 // The fs mock above answers every readdirSync with the session listing, which
 // would hand the session files back as their own "subagents". Subagent reads are

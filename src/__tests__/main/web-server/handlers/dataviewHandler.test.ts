@@ -7,10 +7,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { WebSocket } from 'ws';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 vi.mock('../../../../main/plugins/plugin-manager-singleton', () => ({
 	getPluginManager: () => null,
 	getActivePluginManager: () => null,

@@ -22,11 +22,7 @@ import { OPENCODE_AUTO_APPROVE_CONFIG_CONTENT } from '../../../shared/opencodePe
 import { logger } from '../../../main/utils/logger';
 
 // Mock fs
-vi.mock('fs', () => ({
-	promises: {
-		readFile: vi.fn(),
-	},
-}));
+vi.mock('fs', async () => (await import('../../helpers/mockFs')).createMockFsSync());
 
 // Mock platformDetection
 vi.mock('../../../shared/platformDetection', () => ({

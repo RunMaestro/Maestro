@@ -7,25 +7,11 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// Mock window.maestro
-const mockMaestro = {
-	agents: {
-		get: vi.fn(),
-	},
-	process: {
-		spawn: vi.fn(),
-		onData: vi.fn(() => vi.fn()),
-		onExit: vi.fn(() => vi.fn()),
-	},
-	autorun: {
-		watchFolder: vi.fn().mockResolvedValue({ success: true }),
-		unwatchFolder: vi.fn().mockResolvedValue({ success: true }),
-		onFileChanged: vi.fn(() => vi.fn()),
-		listDocs: vi.fn().mockResolvedValue({ success: true, tree: [] }),
-	},
-};
-
-vi.stubGlobal('window', { maestro: mockMaestro });
+// Use global window.maestro from setup-maestro-mock
+const mockMaestro = window.maestro as any;
+mockMaestro.autorun.watchFolder.mockResolvedValue({ success: true });
+mockMaestro.autorun.unwatchFolder.mockResolvedValue({ success: true });
+mockMaestro.autorun.listDocs.mockResolvedValue({ success: true, tree: [] });
 
 // Import after mocking
 import { generateInlineDocuments } from '../../../renderer/services/inlineWizardDocumentGeneration';

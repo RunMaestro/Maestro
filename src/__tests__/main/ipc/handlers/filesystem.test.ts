@@ -115,16 +115,6 @@ vi.mock('fs/promises', () => ({
 	},
 }));
 
-// Mock logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		warn: vi.fn(),
-		error: vi.fn(),
-		info: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Mock remote-fs utilities
 vi.mock('../../../../main/utils/remote-fs', () => ({
 	readDirRemote: vi.fn(),

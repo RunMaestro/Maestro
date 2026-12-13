@@ -44,7 +44,6 @@ vi.mock('electron', () => ({
 	clipboard: { writeText: vi.fn() },
 }));
 vi.mock('../../../main/utils/logger', () => ({ logger }));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import {
 	attachGuestWebviewSecurity,

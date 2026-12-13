@@ -45,7 +45,7 @@ import * as fs from 'fs/promises';
 import * as fsSync from 'fs';
 import * as path from 'path';
 import { getSessionStorage } from '../agents/session-storage';
-import { createKeyedWriteQueue } from '../utils/atomic-json-store';
+import { atomicWriteJsonSync, createKeyedWriteQueue } from '../utils/atomic-json-store';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 
@@ -510,9 +510,7 @@ export function flushTranscriptMirrorsSync(sessions: Array<Record<string, unknow
 
 		if (dirty) {
 			fsSync.mkdirSync(path.dirname(indexPath), { recursive: true });
-			const tmp = `${indexPath}.tmp`;
-			fsSync.writeFileSync(tmp, JSON.stringify(index, null, 2), 'utf-8');
-			fsSync.renameSync(tmp, indexPath);
+			atomicWriteJsonSync(indexPath, index);
 		}
 	} catch (err) {
 		logger.error(`Error flushing transcript mirrors on quit: ${err}`, LOG_CONTEXT);

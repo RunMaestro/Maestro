@@ -3,8 +3,6 @@ import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
-
 const userData = vi.hoisted(() => ({ dir: '' }));
 vi.mock('../../../main/utils/app-user-data', () => ({ getAppUserDataDir: () => userData.dir }));
 

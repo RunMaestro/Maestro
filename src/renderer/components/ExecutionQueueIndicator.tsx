@@ -164,7 +164,7 @@ export function ExecutionQueueIndicator({
 
 				<span className="text-left whitespace-nowrap">
 					<span className="font-semibold">{queue.length}</span>{' '}
-					{queue.length === 1 ? 'item' : 'items'} queued
+					<span data-queue-unit>{queue.length === 1 ? 'item' : 'items'} </span>queued
 				</span>
 
 				{/* Item type breakdown */}

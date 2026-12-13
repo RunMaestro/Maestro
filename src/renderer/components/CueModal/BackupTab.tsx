@@ -27,7 +27,7 @@ import type { Theme } from '../../types';
 import type { CueBackupDiffStatusMap, CueBackupSummary } from '../../../shared/cue-backup-types';
 import { cueBackupStatusKey } from '../../../shared/cue-backup-types';
 import { cueBackupService } from '../../services/cueBackup';
-import { getModalActions } from '../../stores/modalStore';
+import { openConfirmModal } from '../../stores/modalStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { captureException } from '../../utils/sentry';
 import { formatSize, formatTimestamp, getBasename } from '../../../shared/formatters';
@@ -36,6 +36,7 @@ import { Spinner } from '../ui/Spinner';
 import { GitDiffViewer } from '../GitDiffViewer';
 import { buildSyntheticGitDiff } from '../../utils/gitDiffParser';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
+import { useExpandableSet } from './shared';
 
 interface BackupTabProps {
 	theme: Theme;
@@ -51,7 +52,7 @@ export function BackupTab({ theme }: BackupTabProps) {
 	const [backups, setBackups] = useState<CueBackupSummary[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [creating, setCreating] = useState(false);
-	const [expanded, setExpanded] = useState<Set<string>>(new Set());
+	const { expanded, toggle: toggleExpandedId } = useExpandableSet();
 	const [diffViewer, setDiffViewer] = useState<DiffViewerState | null>(null);
 	/**
 	 * Per-backup diff status (workspaceId::relativePath -> 'unchanged' |
@@ -133,27 +134,24 @@ export function BackupTab({ theme }: BackupTabProps) {
 
 	const handleDelete = useCallback(
 		(backup: CueBackupSummary) => {
-			getModalActions().showConfirmation(
-				`Delete backup "${backup.fileName}"? This cannot be undone.`,
-				async () => {
-					try {
-						await cueBackupService.delete(backup.filePath);
-						notifyToast({
-							title: 'Backup deleted',
-							message: backup.fileName,
-							color: 'green',
-						});
-						await loadBackups();
-					} catch (err) {
-						captureException(err, { extra: { context: 'BackupTab.handleDelete' } });
-						notifyToast({
-							title: 'Delete failed',
-							message: err instanceof Error ? err.message : 'Could not delete backup.',
-							color: 'red',
-						});
-					}
+			openConfirmModal(`Delete backup "${backup.fileName}"? This cannot be undone.`, async () => {
+				try {
+					await cueBackupService.delete(backup.filePath);
+					notifyToast({
+						title: 'Backup deleted',
+						message: backup.fileName,
+						color: 'green',
+					});
+					await loadBackups();
+				} catch (err) {
+					captureException(err, { extra: { context: 'BackupTab.handleDelete' } });
+					notifyToast({
+						title: 'Delete failed',
+						message: err instanceof Error ? err.message : 'Could not delete backup.',
+						color: 'red',
+					});
 				}
-			);
+			});
 		},
 		[loadBackups]
 	);
@@ -162,7 +160,7 @@ export function BackupTab({ theme }: BackupTabProps) {
 		(backup: CueBackupSummary) => {
 			const wsCount = backup.manifest.workspaces.length;
 			const fileCount = backup.manifest.workspaces.reduce((acc, w) => acc + w.files.length, 0);
-			getModalActions().showConfirmation(
+			openConfirmModal(
 				`Restore everything from "${backup.fileName}"?\n\n` +
 					`This will overwrite ${fileCount} file${fileCount === 1 ? '' : 's'} ` +
 					`across ${wsCount} workspace${wsCount === 1 ? '' : 's'} with the contents of the backup. ` +
@@ -198,7 +196,7 @@ export function BackupTab({ theme }: BackupTabProps) {
 		(backup: CueBackupSummary, workspaceCwd: string, relativePath: string) => {
 			const workspace = backup.manifest.workspaces.find((w) => w.cwd === workspaceCwd);
 			if (!workspace) return;
-			getModalActions().showConfirmation(
+			openConfirmModal(
 				`Restore "${relativePath}" in ${workspaceCwd}?\n\n` +
 					`This overwrites the live file with the contents from the backup.`,
 				async () => {
@@ -267,20 +265,12 @@ export function BackupTab({ theme }: BackupTabProps) {
 
 	const toggleExpanded = useCallback(
 		(filePath: string) => {
-			setExpanded((prev) => {
-				const next = new Set(prev);
-				if (next.has(filePath)) {
-					next.delete(filePath);
-				} else {
-					next.add(filePath);
-				}
-				return next;
-			});
+			toggleExpandedId(filePath);
 			if (!expanded.has(filePath) && diffStatus[filePath] === undefined) {
 				void fetchDiffStatus(filePath);
 			}
 		},
-		[expanded, diffStatus, fetchDiffStatus]
+		[expanded, toggleExpandedId, diffStatus, fetchDiffStatus]
 	);
 
 	const totalBackups = backups.length;

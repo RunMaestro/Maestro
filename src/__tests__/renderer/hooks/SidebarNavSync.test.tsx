@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect, beforeEach } from 'vitest';
-import { render } from '@testing-library/react';
+import { act, render } from '@testing-library/react';
 import { SidebarNavSync } from '../../../renderer/hooks/session/SidebarNavSync';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
@@ -43,6 +43,42 @@ describe('SidebarNavSync', () => {
 		// The bookmark row in the Pinned group, then the same agent's own row.
 		expect(jumpTargetIds()).toEqual(['a', 'a']);
 		expect(useUIStore.getState().bookmarksCollapsed).toBe(true);
+	});
+
+	it('keeps a thread and its worktrees in the project above agents, including after collapse', () => {
+		useSettingsStore.setState({
+			encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, studio: true },
+		});
+		const thread = createMockSession({
+			id: 'thread',
+			name: 'Review the layout',
+			sessionKind: 'conversation',
+			projectRoot: '/repo/studio',
+		});
+		const branch = createMockSession({ id: 'branch', parentSessionId: thread.id });
+		const agent = createMockSession({ id: 'agent', name: 'Build' });
+		useSessionStore.setState({ sessions: [agent, thread, branch], groups: [] });
+		useStudioThreadsStore.setState({ projectFolders: [], collapsedProjects: {} });
+
+		render(<SidebarNavSync />);
+		const navIds = () => useSidebarNavStore.getState().navSessions.map((s) => s.id);
+		expect(navIds()).toEqual(['thread', 'branch', 'agent']);
+		expect(jumpTargetIds()).toEqual(['thread', 'agent']);
+
+		act(() => {
+			useSessionStore.setState({
+				sessions: [agent, { ...thread, worktreesExpanded: false }, branch],
+			});
+		});
+		expect(navIds()).toEqual(['thread', 'agent']);
+
+		act(() => {
+			useStudioThreadsStore.setState({
+				collapsedProjects: { [projectFolderKey('/repo/studio')]: true },
+			});
+		});
+		expect(navIds()).toEqual(['agent']);
+		expect(jumpTargetIds()).toEqual(['agent']);
 	});
 
 	it('orders Studio standalone threads by project group recency and skips collapsed projects', () => {

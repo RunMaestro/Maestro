@@ -12,6 +12,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, CornerDownLeft, Minus, Regex, ScanSearch, CaseSensitive } from 'lucide-react';
 import type { Theme } from '../../types';
 import { Modal } from '../ui/Modal';
+import { HighlightSnippet } from '../ui/HighlightSnippet';
 import { MiniBadge } from '../ui/MiniBadge';
 import { PanelResizeHandle } from '../ui/PanelResizeHandle';
 import { Markdown } from '../Markdown';
@@ -80,25 +81,6 @@ const FACET_PREVIEW_COUNT = 8;
 const PREVIEW_MAX_MARKS = 200;
 /** `::highlight()` name for the preview's matches. Recall's own, so the find bar under the modal keeps its marks. */
 const PREVIEW_HIGHLIGHT = 'recall-preview-match';
-
-/** Render a snippet with its matched span marked. */
-const Snippet = memo(function Snippet({ hit, theme }: { hit: RecallHit; theme: Theme }) {
-	const [start, end] = hit.range;
-	return (
-		<span className="text-xs leading-relaxed" style={{ color: theme.colors.textDim }}>
-			{hit.truncatedStart && '…'}
-			{hit.snippet.slice(0, start)}
-			<mark
-				className="rounded px-0.5"
-				style={{ backgroundColor: theme.colors.accentDim, color: theme.colors.textMain }}
-			>
-				{hit.snippet.slice(start, end)}
-			</mark>
-			{hit.snippet.slice(end)}
-			{hit.truncatedEnd && '…'}
-		</span>
-	);
-});
 
 /**
  * The full message, rendered as the chat renders it. Every match is painted with
@@ -703,7 +685,13 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 											{RECALL_SPEAKER_LABELS[hit.speaker]} · {formatRelativeTime(hit.timestamp)}
 										</span>
 									</div>
-									<Snippet hit={hit} theme={theme} />
+									<HighlightSnippet
+										snippet={hit.snippet}
+										range={hit.range}
+										truncatedStart={hit.truncatedStart}
+										truncatedEnd={hit.truncatedEnd}
+										theme={theme}
+									/>
 								</button>
 							);
 						})}

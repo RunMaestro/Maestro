@@ -7,7 +7,8 @@
  * with the desktop's own error text.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
@@ -56,25 +57,14 @@ function stubDesktop(reply: Record<string, unknown> = { success: true, status: S
 }
 
 describe('maestro-cli throughput-gauge', () => {
-	let exitSpy: MockInstance;
-	let logSpy: MockInstance;
-	let errorSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
+	const spies = useCliProcessSpies({ exitBehavior: 'process.exit' }, () => {
 		sent = [];
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		// `failCommand` never returns in production; throw so control flow matches.
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('process.exit');
-		});
 		stubDesktop();
 	});
 
 	async function expectExit(run: Promise<void>): Promise<void> {
 		await expect(run).rejects.toThrow('process.exit');
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	}
 
 	it.each([
@@ -96,7 +86,7 @@ describe('maestro-cli throughput-gauge', () => {
 
 	it('prints a compact human summary', async () => {
 		await throughputGaugeStatus({});
-		expect(logSpy).toHaveBeenCalledWith(
+		expect(spies.consoleSpy).toHaveBeenCalledWith(
 			'Visible, Combined over 10s, all agents: 182 tok/s (peak 640)'
 		);
 	});
@@ -107,14 +97,14 @@ describe('maestro-cli throughput-gauge', () => {
 			status: { ...STATUS, window: { x: 100, y: 120, width: 360, height: 180 } },
 		});
 		await throughputGaugeStatus({});
-		expect(logSpy).toHaveBeenCalledWith(
+		expect(spies.consoleSpy).toHaveBeenCalledWith(
 			'Visible, Combined over 10s, all agents: 182 tok/s (peak 640). Window 360x180 at 100,120'
 		);
 	});
 
 	it('--json prints the status itself', async () => {
 		await throughputGaugeShow({ json: true });
-		expect(JSON.parse(logSpy.mock.calls[0][0] as string)).toEqual(STATUS);
+		expect(spies.getJsonOutput()).toEqual(STATUS);
 	});
 
 	it('status reports the enable hint when the feature is off', () => {
@@ -126,13 +116,13 @@ describe('maestro-cli throughput-gauge', () => {
 	it('exits non-zero with the desktop error text', async () => {
 		stubDesktop({ success: false, error: THROUGHPUT_GAUGE_DISABLED_ERROR });
 		await expectExit(throughputGaugeShow({}));
-		expect(errorSpy.mock.calls[0][0]).toContain(THROUGHPUT_GAUGE_DISABLED_ERROR);
+		expect(spies.consoleErrorSpy.mock.calls[0][0]).toContain(THROUGHPUT_GAUGE_DISABLED_ERROR);
 	});
 
 	it('exits non-zero with JSON when --json is set', async () => {
 		stubDesktop({ success: false, error: 'Maestro window is not available' });
 		await expectExit(throughputGaugeHide({ json: true }));
-		expect(JSON.parse(logSpy.mock.calls[0][0] as string)).toEqual({
+		expect(spies.getJsonOutput()).toEqual({
 			success: false,
 			error: 'Maestro window is not available',
 		});
@@ -152,13 +142,13 @@ describe('maestro-cli throughput-gauge', () => {
 		it('refuses a window that is not offered, without a round trip', async () => {
 			await expectExit(throughputGaugeSet({ window: '7' }));
 			expect(sent).toHaveLength(0);
-			expect(errorSpy.mock.calls[0][0]).toContain('5, 10, 30, 60 (seconds)');
+			expect(spies.consoleErrorSpy.mock.calls[0][0]).toContain('5, 10, 30, 60 (seconds)');
 		});
 
 		it('refuses an invalid value through the shared validator', async () => {
 			await expectExit(throughputGaugeSet({ style: 'neon' }));
 			expect(sent).toHaveLength(0);
-			expect(errorSpy.mock.calls[0][0]).toContain('dial, vu, lcd, sparkline');
+			expect(spies.consoleErrorSpy.mock.calls[0][0]).toContain('dial, vu, lcd, sparkline');
 		});
 
 		it('refuses a set with no flags', async () => {

@@ -695,25 +695,14 @@ export function useGitStatusPolling(
 	});
 
 	// Handle visibility changes
-	useEffect(() => {
-		const handleVisibilityChange = () => {
-			if (document.hidden) {
-				stopPolling();
-			} else if (isActiveRef.current) {
-				startPolling();
-			}
-		};
-
-		if (pauseWhenHidden) {
-			document.addEventListener('visibilitychange', handleVisibilityChange);
-		}
-
-		return () => {
-			if (pauseWhenHidden) {
-				document.removeEventListener('visibilitychange', handleVisibilityChange);
-			}
-		};
-	}, [pauseWhenHidden, startPolling, stopPolling]);
+	useEventListener(
+		'visibilitychange',
+		() => {
+			if (document.hidden) stopPolling();
+			else if (isActiveRef.current) startPolling();
+		},
+		{ target: document, enabled: pauseWhenHidden }
+	);
 
 	// Debounce timer ref for activity handler
 	const activityDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);

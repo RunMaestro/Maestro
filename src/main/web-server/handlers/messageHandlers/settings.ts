@@ -5,6 +5,7 @@
  */
 
 import type { SettingValue } from '../../types';
+import { invokeCallbackReply, type MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 import { isRemoteSettingWritable } from '../bridgeDenyList';
 
@@ -83,22 +84,20 @@ export function handleSetSetting(
 		return;
 	}
 
-	if (!ctx.callbacks.setSetting) {
-		ctx.sendError(client, 'Setting modification not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.setSetting(key, value)
-		.then((success) => {
-			ctx.send(client, {
-				type: 'set_setting_result',
-				success,
-				key,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to set setting: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'setSetting',
+		notConfigured: 'Setting modification not configured',
+		replyType: 'set_setting_result',
+		invoke: (cb) => cb(key, value),
+		formatReply: (success) => ({ success, key }),
+		errorPrefix: 'Failed to set setting',
+	});
 }
+
+export const SETTINGS_HANDLERS: Record<string, MessageHandlerFn> = {
+	get_settings: handleGetSettings,
+	set_setting: handleSetSetting,
+};

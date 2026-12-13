@@ -7,10 +7,8 @@
 
 import type Database from 'better-sqlite3';
 import type { StatsTimeRange } from '../../shared/stats-types';
-import { generateId, getTimeRangeStart, LOG_CONTEXT, StatementCache } from './utils';
+import { generateId, getTimeRangeStart, LOG_CONTEXT, getStmt } from './utils';
 import { logger } from '../utils/logger';
-
-const stmtCache = new StatementCache();
 
 const INSERT_SQL = `
   INSERT INTO image_annotations (id, created_at)
@@ -28,7 +26,7 @@ const COUNT_SQL = `
  */
 export function insertImageAnnotation(db: Database.Database, createdAt: number): string {
 	const id = generateId();
-	const stmt = stmtCache.get(db, INSERT_SQL);
+	const stmt = getStmt(db, INSERT_SQL);
 	stmt.run(id, createdAt);
 	logger.debug(`Inserted image annotation ${id}`, LOG_CONTEXT);
 	return id;
@@ -38,10 +36,7 @@ export function insertImageAnnotation(db: Database.Database, createdAt: number):
  * Count image annotations recorded inside a time range.
  */
 export function countImageAnnotations(db: Database.Database, range: StatsTimeRange): number {
-	const startTime = getTimeRangeStart(range);
-	const stmt = stmtCache.get(db, COUNT_SQL);
-	const row = stmt.get(startTime) as { count: number } | undefined;
-	return row?.count ?? 0;
+	return countImageAnnotationsSince(db, getTimeRangeStart(range));
 }
 
 /**
@@ -49,14 +44,7 @@ export function countImageAnnotations(db: Database.Database, range: StatsTimeRan
  * aggregation orchestrator, which already resolved its own start time.
  */
 export function countImageAnnotationsSince(db: Database.Database, startTime: number): number {
-	const stmt = stmtCache.get(db, COUNT_SQL);
+	const stmt = getStmt(db, COUNT_SQL);
 	const row = stmt.get(startTime) as { count: number } | undefined;
 	return row?.count ?? 0;
-}
-
-/**
- * Clear the statement cache (call when database is closed).
- */
-export function clearImageAnnotationCache(): void {
-	stmtCache.clear();
 }

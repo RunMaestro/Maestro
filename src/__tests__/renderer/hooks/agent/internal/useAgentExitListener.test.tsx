@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { resetStore } from '../../../../helpers/resetStores';
 import { renderHook, act } from '@testing-library/react';
 import { useAgentExitListener } from '../../../../../renderer/hooks/agent/internal/useAgentExitListener';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
@@ -69,18 +70,10 @@ beforeEach(() => {
 	handler = undefined;
 	mockIsWebDesktop = false;
 	useRetryStore.setState({ retries: {}, outages: {} } as any);
-	useSessionStore.setState({
-		sessions: [],
-		groups: [],
-		activeSessionId: '',
-		initialLoadComplete: false,
-		removedWorktreePaths: new Set(),
-	});
+	resetStore(useSessionStore);
 	(window as any).maestro = {
-		...((window as any).maestro || {}),
+		...window.maestro,
 		process: mockProcess,
-		stats: { recordQuery: vi.fn().mockResolvedValue(undefined) },
-		logger: { log: vi.fn() },
 	};
 });
 

@@ -29,16 +29,9 @@ vi.mock('electron', () => ({
 }));
 
 // Mock electron-store to return no custom path (use userData)
-vi.mock('electron-store', () => {
-	return {
-		default: class MockStore {
-			get() {
-				return undefined;
-			} // No custom sync path
-			set() {}
-		},
-	};
-});
+vi.mock('electron-store', async () =>
+	(await import('../../helpers/mockElectronStore')).createElectronStoreMock()
+);
 
 // Mock wrapSpawnWithSsh so we can verify it's called for SSH sessions
 const mockWrapSpawnWithSsh = vi.fn();
@@ -244,194 +237,110 @@ describe('group-chat-router', () => {
 		return chat;
 	}
 
+	const makeParticipants = (...names: string[]): GroupChatParticipant[] =>
+		names.map((name, i) => ({
+			name,
+			agentId: 'claude-code',
+			sessionId: String(i + 1),
+			addedAt: 0,
+		}));
+
+	const routeUser = (chatId: string, content: string, readOnly?: boolean) =>
+		routeUserMessage(chatId, content, mockProcessManager, mockAgentDetector, readOnly);
+
+	const routeMod = (chatId: string, content: string, readOnly?: boolean) =>
+		routeModeratorResponse(chatId, content, mockProcessManager, mockAgentDetector, readOnly);
+
 	// ===========================================================================
 	// Test 5.1: extractMentions finds @mentions
 	// ===========================================================================
 	describe('extractMentions', () => {
-		it('extracts @mentions from text', () => {
-			const participants: GroupChatParticipant[] = [
-				{ name: 'Client', agentId: 'claude-code', sessionId: '1', addedAt: 0 },
-				{ name: 'Server', agentId: 'claude-code', sessionId: '2', addedAt: 0 },
-			];
-
-			const mentions = extractMentions('Hey @Client and @Server, please coordinate', participants);
-			expect(mentions).toEqual(['Client', 'Server']);
-		});
-
-		it('returns mentions in order of appearance', () => {
-			const participants: GroupChatParticipant[] = [
-				{ name: 'Alpha', agentId: 'claude-code', sessionId: '1', addedAt: 0 },
-				{ name: 'Beta', agentId: 'claude-code', sessionId: '2', addedAt: 0 },
-				{ name: 'Gamma', agentId: 'claude-code', sessionId: '3', addedAt: 0 },
-			];
-
-			const mentions = extractMentions('@Gamma first, then @Alpha, finally @Beta', participants);
-			expect(mentions).toEqual(['Gamma', 'Alpha', 'Beta']);
-		});
-
-		it('handles single mention', () => {
-			const participants: GroupChatParticipant[] = [
-				{ name: 'Client', agentId: 'claude-code', sessionId: '1', addedAt: 0 },
-			];
-
-			const mentions = extractMentions('@Client: Please implement this', participants);
-			expect(mentions).toEqual(['Client']);
-		});
-
-		it('returns empty array for no mentions', () => {
-			const participants: GroupChatParticipant[] = [
-				{ name: 'Client', agentId: 'claude-code', sessionId: '1', addedAt: 0 },
-			];
-
-			const mentions = extractMentions('No mentions here', participants);
-			expect(mentions).toEqual([]);
-		});
-
-		it('handles empty text', () => {
-			const participants: GroupChatParticipant[] = [
-				{ name: 'Client', agentId: 'claude-code', sessionId: '1', addedAt: 0 },
-			];
-
-			const mentions = extractMentions('', participants);
-			expect(mentions).toEqual([]);
-		});
-
-		it('handles empty participants list', () => {
-			const mentions = extractMentions('@Client and @Server', []);
-			expect(mentions).toEqual([]);
-		});
-
-		it('does not duplicate mentions', () => {
-			const participants: GroupChatParticipant[] = [
-				{ name: 'Client', agentId: 'claude-code', sessionId: '1', addedAt: 0 },
-			];
-
-			const mentions = extractMentions('@Client and then @Client again', participants);
-			expect(mentions).toEqual(['Client']);
-		});
-
-		it('handles mentions with underscores', () => {
-			const participants: GroupChatParticipant[] = [
-				{ name: 'Backend_Dev', agentId: 'claude-code', sessionId: '1', addedAt: 0 },
-			];
-
-			const mentions = extractMentions('@Backend_Dev: Please help', participants);
-			expect(mentions).toEqual(['Backend_Dev']);
-		});
-
-		it('handles mentions with numbers', () => {
-			const participants: GroupChatParticipant[] = [
-				{ name: 'Agent1', agentId: 'claude-code', sessionId: '1', addedAt: 0 },
-				{ name: 'Agent2', agentId: 'claude-code', sessionId: '2', addedAt: 0 },
-			];
-
-			const mentions = extractMentions('@Agent1 and @Agent2', participants);
-			expect(mentions).toEqual(['Agent1', 'Agent2']);
-		});
-
-		it('handles mentions with emojis', () => {
-			const participants: GroupChatParticipant[] = [
-				{ name: '✅-autorun-wizard', agentId: 'claude-code', sessionId: '1', addedAt: 0 },
-				{ name: '🚀-launcher', agentId: 'claude-code', sessionId: '2', addedAt: 0 },
-			];
-
-			const mentions = extractMentions(
+		it.each([
+			[
+				'extracts @mentions from text',
+				'Hey @Client and @Server, please coordinate',
+				['Client', 'Server'],
+				['Client', 'Server'],
+			],
+			[
+				'returns mentions in order of appearance',
+				'@Gamma first, then @Alpha, finally @Beta',
+				['Alpha', 'Beta', 'Gamma'],
+				['Gamma', 'Alpha', 'Beta'],
+			],
+			['handles single mention', '@Client: Please implement this', ['Client'], ['Client']],
+			['returns empty array for no mentions', 'No mentions here', ['Client'], []],
+			['handles empty text', '', ['Client'], []],
+			['handles empty participants list', '@Client and @Server', [], []],
+			['does not duplicate mentions', '@Client and then @Client again', ['Client'], ['Client']],
+			[
+				'handles mentions with underscores',
+				'@Backend_Dev: Please help',
+				['Backend_Dev'],
+				['Backend_Dev'],
+			],
+			[
+				'handles mentions with numbers',
+				'@Agent1 and @Agent2',
+				['Agent1', 'Agent2'],
+				['Agent1', 'Agent2'],
+			],
+			[
+				'handles mentions with emojis',
 				'@✅-autorun-wizard and @🚀-launcher please help',
-				participants
-			);
-			expect(mentions).toEqual(['✅-autorun-wizard', '🚀-launcher']);
-		});
-
-		it('handles mentions with mixed unicode characters', () => {
-			const participants: GroupChatParticipant[] = [
-				{ name: '日本語-agent', agentId: 'claude-code', sessionId: '1', addedAt: 0 },
-				{ name: 'émoji-✨-test', agentId: 'claude-code', sessionId: '2', addedAt: 0 },
-			];
-
-			const mentions = extractMentions('@日本語-agent and @émoji-✨-test', participants);
-			expect(mentions).toEqual(['日本語-agent', 'émoji-✨-test']);
-		});
-
-		it('handles mention-safe aliases for participants with parentheses', () => {
-			const participants: GroupChatParticipant[] = [
-				{
-					name: 'CIA Agent (Super Cool)',
-					agentId: 'claude-code',
-					sessionId: '1',
-					addedAt: 0,
-				},
-			];
-
-			const mentions = extractMentions('@CIA-Agent-Super-Cool please investigate', participants);
-			expect(mentions).toEqual(['CIA Agent (Super Cool)']);
-		});
-
-		it('handles legacy normalized mentions that include parentheses', () => {
-			const participants: GroupChatParticipant[] = [
-				{
-					name: 'CIA Agent (Super Cool)',
-					agentId: 'claude-code',
-					sessionId: '1',
-					addedAt: 0,
-				},
-			];
-
-			const mentions = extractMentions('@CIA-Agent-(Super-Cool): please investigate', participants);
-			expect(mentions).toEqual(['CIA Agent (Super Cool)']);
-		});
-
-		it('uses legacy aliases to disambiguate normalized-name collisions', () => {
-			const participants: GroupChatParticipant[] = [
-				{ name: 'CIA Agent Super Cool', agentId: 'claude-code', sessionId: '1', addedAt: 0 },
-				{ name: 'CIA Agent (Super Cool)', agentId: 'claude-code', sessionId: '2', addedAt: 0 },
-			];
-
-			const mentions = extractMentions('@CIA-Agent-(Super-Cool): please investigate', participants);
-			expect(mentions).toEqual(['CIA Agent (Super Cool)']);
-		});
-
-		it('handles legacy aliases that include square brackets', () => {
-			const participants: GroupChatParticipant[] = [
-				{ name: 'Review Bot [Linux]', agentId: 'claude-code', sessionId: '1', addedAt: 0 },
-			];
-
-			const mentions = extractMentions('@Review-Bot-[Linux]: please investigate', participants);
-			expect(mentions).toEqual(['Review Bot [Linux]']);
-		});
-
-		it('does not pick an arbitrary participant for ambiguous safe aliases', () => {
-			const participants: GroupChatParticipant[] = [
-				{ name: 'Review Bot [Linux]', agentId: 'claude-code', sessionId: '1', addedAt: 0 },
-				{ name: 'Review Bot (Linux)', agentId: 'claude-code', sessionId: '2', addedAt: 0 },
-			];
-
-			const mentions = extractMentions('@Review-Bot-Linux: please investigate', participants);
-			expect(mentions).toEqual([]);
-		});
-
-		it('handles plain mentions wrapped in closing punctuation', () => {
-			const participants: GroupChatParticipant[] = [
-				{ name: 'Client', agentId: 'claude-code', sessionId: '1', addedAt: 0 },
-				{ name: 'Server', agentId: 'claude-code', sessionId: '2', addedAt: 0 },
-			];
-
-			const mentions = extractMentions(
+				['✅-autorun-wizard', '🚀-launcher'],
+				['✅-autorun-wizard', '🚀-launcher'],
+			],
+			[
+				'handles mentions with mixed unicode characters',
+				'@日本語-agent and @émoji-✨-test',
+				['日本語-agent', 'émoji-✨-test'],
+				['日本語-agent', 'émoji-✨-test'],
+			],
+			[
+				'handles mention-safe aliases for participants with parentheses',
+				'@CIA-Agent-Super-Cool please investigate',
+				['CIA Agent (Super Cool)'],
+				['CIA Agent (Super Cool)'],
+			],
+			[
+				'handles legacy normalized mentions that include parentheses',
+				'@CIA-Agent-(Super-Cool): please investigate',
+				['CIA Agent (Super Cool)'],
+				['CIA Agent (Super Cool)'],
+			],
+			[
+				'uses legacy aliases to disambiguate normalized-name collisions',
+				'@CIA-Agent-(Super-Cool): please investigate',
+				['CIA Agent Super Cool', 'CIA Agent (Super Cool)'],
+				['CIA Agent (Super Cool)'],
+			],
+			[
+				'handles legacy aliases that include square brackets',
+				'@Review-Bot-[Linux]: please investigate',
+				['Review Bot [Linux]'],
+				['Review Bot [Linux]'],
+			],
+			[
+				'does not pick an arbitrary participant for ambiguous safe aliases',
+				'@Review-Bot-Linux: please investigate',
+				['Review Bot [Linux]', 'Review Bot (Linux)'],
+				[],
+			],
+			[
+				'handles plain mentions wrapped in closing punctuation',
 				'Please coordinate with (@Client) and @Server)',
-				participants
-			);
-			expect(mentions).toEqual(['Client', 'Server']);
-		});
-
-		it('resolves a mention used as Markdown link text', () => {
-			const participants: GroupChatParticipant[] = [
-				{ name: 'Client', agentId: 'claude-code', sessionId: '1', addedAt: 0 },
-			];
-
-			const mentions = extractMentions(
+				['Client', 'Server'],
+				['Client', 'Server'],
+			],
+			[
+				'resolves a mention used as Markdown link text',
 				'See [@Client](https://example.com/path) for details',
-				participants
-			);
-			expect(mentions).toEqual(['Client']);
+				['Client'],
+				['Client'],
+			],
+		] as const)('%s', (_label, text, names, expected) => {
+			expect(extractMentions(text, makeParticipants(...names))).toEqual(expected);
 		});
 	});
 
@@ -439,42 +348,18 @@ describe('group-chat-router', () => {
 	// Test 5.2: extractMentions ignores unknown mentions
 	// ===========================================================================
 	describe('extractMentions - unknown mentions', () => {
-		it('ignores mentions not in participants', () => {
-			const participants: GroupChatParticipant[] = [
-				{ name: 'Client', agentId: 'claude-code', sessionId: '1', addedAt: 0 },
-			];
-
-			const mentions = extractMentions('Hey @Client and @Unknown', participants);
-			expect(mentions).toEqual(['Client']);
-		});
-
-		it('returns empty when all mentions are unknown', () => {
-			const participants: GroupChatParticipant[] = [
-				{ name: 'Client', agentId: 'claude-code', sessionId: '1', addedAt: 0 },
-			];
-
-			const mentions = extractMentions('@Unknown1 and @Unknown2', participants);
-			expect(mentions).toEqual([]);
-		});
-
-		it('case sensitive - ignores wrong case', () => {
-			const participants: GroupChatParticipant[] = [
-				{ name: 'Client', agentId: 'claude-code', sessionId: '1', addedAt: 0 },
-			];
-
-			const mentions = extractMentions('@client @CLIENT @Client', participants);
-			expect(mentions).toEqual(['Client']); // Only exact match
-		});
-
-		it('only matches valid participant names', () => {
-			const participants: GroupChatParticipant[] = [
-				{ name: 'Client', agentId: 'claude-code', sessionId: '1', addedAt: 0 },
-				{ name: 'Server', agentId: 'claude-code', sessionId: '2', addedAt: 0 },
-			];
-
-			// @Cli shouldn't match Client, @ServerX shouldn't match Server
-			const mentions = extractMentions('@Cli and @ServerX and @Client', participants);
-			expect(mentions).toEqual(['Client']);
+		it.each([
+			['ignores mentions not in participants', 'Hey @Client and @Unknown', ['Client'], ['Client']],
+			['returns empty when all mentions are unknown', '@Unknown1 and @Unknown2', ['Client'], []],
+			['case sensitive - ignores wrong case', '@client @CLIENT @Client', ['Client'], ['Client']],
+			[
+				'only matches valid participant names',
+				'@Cli and @ServerX and @Client',
+				['Client', 'Server'],
+				['Client'],
+			],
+		] as const)('%s', (_label, text, names, expected) => {
+			expect(extractMentions(text, makeParticipants(...names))).toEqual(expected);
 		});
 	});
 
@@ -483,54 +368,30 @@ describe('group-chat-router', () => {
 	// AI moderators often wrap mentions in bold/italic/code markdown.
 	// ===========================================================================
 	describe('extractMentions - markdown formatting', () => {
-		const participants: GroupChatParticipant[] = [
-			{ name: 'controlplane', agentId: 'claude-code', sessionId: '1', addedAt: 0 },
-			{ name: 'dataplane', agentId: 'claude-code', sessionId: '2', addedAt: 0 },
-			{ name: 'Client', agentId: 'claude-code', sessionId: '3', addedAt: 0 },
-		];
+		const participants = makeParticipants('controlplane', 'dataplane', 'Client');
 
-		it('handles bold markdown **@name**', () => {
-			const mentions = extractMentions(
+		it.each([
+			[
+				'handles bold markdown **@name**',
 				'**@controlplane** - Please execute your plan.',
-				participants
-			);
-			expect(mentions).toEqual(['controlplane']);
-		});
-
-		it('handles italic markdown _@name_', () => {
-			const mentions = extractMentions('_@Client_ should review this', participants);
-			expect(mentions).toEqual(['Client']);
-		});
-
-		it('handles bold+italic markdown ***@name***', () => {
-			const mentions = extractMentions('***@dataplane*** is ready', participants);
-			expect(mentions).toEqual(['dataplane']);
-		});
-
-		it('handles backtick markdown `@name`', () => {
-			const mentions = extractMentions('`@controlplane` run the task', participants);
-			expect(mentions).toEqual(['controlplane']);
-		});
-
-		it('handles strikethrough markdown ~~@name~~', () => {
-			const mentions = extractMentions('~~@Client~~ was reassigned', participants);
-			expect(mentions).toEqual(['Client']);
-		});
-
-		it('handles multiple markdown-formatted mentions in one message', () => {
-			const mentions = extractMentions(
+				['controlplane'],
+			],
+			['handles italic markdown _@name_', '_@Client_ should review this', ['Client']],
+			['handles bold+italic markdown ***@name***', '***@dataplane*** is ready', ['dataplane']],
+			['handles backtick markdown `@name`', '`@controlplane` run the task', ['controlplane']],
+			['handles strikethrough markdown ~~@name~~', '~~@Client~~ was reassigned', ['Client']],
+			[
+				'handles multiple markdown-formatted mentions in one message',
 				'- **@controlplane** - execute plan\n- **@dataplane** - verify results',
-				participants
-			);
-			expect(mentions).toEqual(['controlplane', 'dataplane']);
-		});
-
-		it('handles mixed formatted and plain mentions', () => {
-			const mentions = extractMentions(
+				['controlplane', 'dataplane'],
+			],
+			[
+				'handles mixed formatted and plain mentions',
 				'**@controlplane** and @dataplane should coordinate',
-				participants
-			);
-			expect(mentions).toEqual(['controlplane', 'dataplane']);
+				['controlplane', 'dataplane'],
+			],
+		] as const)('%s', (_label, text, expected) => {
+			expect(extractMentions(text, participants)).toEqual(expected);
 		});
 	});
 
@@ -538,41 +399,36 @@ describe('group-chat-router', () => {
 	// Test 5.2c: extractAllMentions with markdown formatting
 	// ===========================================================================
 	describe('extractAllMentions - markdown formatting', () => {
-		it('strips markdown from extracted mention names', () => {
-			const mentions = extractAllMentions('**@controlplane** and _@dataplane_');
-			expect(mentions).toEqual(['controlplane', 'dataplane']);
-		});
-
-		it('handles backtick-wrapped mentions', () => {
-			const mentions = extractAllMentions('`@myAgent` should handle this');
-			expect(mentions).toEqual(['myAgent']);
-		});
-
-		it('does not produce empty mentions from bare @**', () => {
-			const mentions = extractAllMentions('@** is not a real mention');
-			expect(mentions).toEqual([]);
-		});
-
-		it('keeps mention-safe aliases for names with parentheses', () => {
-			const mentions = extractAllMentions('@CIA-Agent-Super-Cool should handle this');
-			expect(mentions).toEqual(['CIA-Agent-Super-Cool']);
-		});
-
-		it('keeps legacy parenthesized aliases intact for matching', () => {
-			const mentions = extractAllMentions('@CIA-Agent-(Super-Cool) should handle this');
-			expect(mentions).toEqual(['CIA-Agent-(Super-Cool)']);
-		});
-
-		it('strips unmatched closing punctuation from plain mentions', () => {
-			const mentions = extractAllMentions('Please ask (@Client) and @Server)');
-			expect(mentions).toEqual(['Client', 'Server']);
-		});
-
-		it('drops the markdown link tail from mention names', () => {
-			const mentions = extractAllMentions(
-				'See [@Client](https://example.com) and [@Server](/relative/path)'
-			);
-			expect(mentions).toEqual(['Client', 'Server']);
+		it.each([
+			[
+				'strips markdown from extracted mention names',
+				'**@controlplane** and _@dataplane_',
+				['controlplane', 'dataplane'],
+			],
+			['handles backtick-wrapped mentions', '`@myAgent` should handle this', ['myAgent']],
+			['does not produce empty mentions from bare @**', '@** is not a real mention', []],
+			[
+				'keeps mention-safe aliases for names with parentheses',
+				'@CIA-Agent-Super-Cool should handle this',
+				['CIA-Agent-Super-Cool'],
+			],
+			[
+				'keeps legacy parenthesized aliases intact for matching',
+				'@CIA-Agent-(Super-Cool) should handle this',
+				['CIA-Agent-(Super-Cool)'],
+			],
+			[
+				'strips unmatched closing punctuation from plain mentions',
+				'Please ask (@Client) and @Server)',
+				['Client', 'Server'],
+			],
+			[
+				'drops the markdown link tail from mention names',
+				'See [@Client](https://example.com) and [@Server](/relative/path)',
+				['Client', 'Server'],
+			],
+		] as const)('%s', (_label, text, expected) => {
+			expect(extractAllMentions(text)).toEqual(expected);
 		});
 	});
 
@@ -585,38 +441,40 @@ describe('group-chat-router', () => {
 			expect(result.autoRunParticipants).toEqual(['controlplane']);
 		});
 
-		it('handles autorun with filename and markdown', () => {
-			const result = extractAutoRunDirectives('!autorun @*controlplane*:plan.md');
-			expect(result.autoRunDirectives).toEqual([
-				{ participantName: 'controlplane', filename: 'plan.md' },
-			]);
-		});
-
-		it('handles autorun mention-safe aliases with filenames', () => {
-			const result = extractAutoRunDirectives('!autorun @CIA-Agent-Super-Cool:plan.md');
-			expect(result.autoRunDirectives).toEqual([
-				{ participantName: 'CIA-Agent-Super-Cool', filename: 'plan.md' },
-			]);
-		});
-
-		it('handles autorun legacy parenthesized aliases with filenames', () => {
-			const result = extractAutoRunDirectives('!autorun @CIA-Agent-(Super-Cool):plan.md');
-			expect(result.autoRunDirectives).toEqual([
-				{ participantName: 'CIA-Agent-(Super-Cool)', filename: 'plan.md' },
-			]);
-		});
-
-		it('handles autorun target filenames that contain parentheses', () => {
-			const result = extractAutoRunDirectives('!autorun @CIA-Agent-Super-Cool:Phase-01-(Setup).md');
-			expect(result.autoRunDirectives).toEqual([
-				{ participantName: 'CIA-Agent-Super-Cool', filename: 'Phase-01-(Setup).md' },
-			]);
-		});
-
-		it('trims unmatched trailing closers from a parenthesized directive filename', () => {
-			const result = extractAutoRunDirectives('(!autorun @CIA-Agent-Super-Cool:plan.md)');
-			expect(result.autoRunDirectives).toEqual([
-				{ participantName: 'CIA-Agent-Super-Cool', filename: 'plan.md' },
+		it.each([
+			[
+				'handles autorun with filename and markdown',
+				'!autorun @*controlplane*:plan.md',
+				'controlplane',
+				'plan.md',
+			],
+			[
+				'handles autorun mention-safe aliases with filenames',
+				'!autorun @CIA-Agent-Super-Cool:plan.md',
+				'CIA-Agent-Super-Cool',
+				'plan.md',
+			],
+			[
+				'handles autorun legacy parenthesized aliases with filenames',
+				'!autorun @CIA-Agent-(Super-Cool):plan.md',
+				'CIA-Agent-(Super-Cool)',
+				'plan.md',
+			],
+			[
+				'handles autorun target filenames that contain parentheses',
+				'!autorun @CIA-Agent-Super-Cool:Phase-01-(Setup).md',
+				'CIA-Agent-Super-Cool',
+				'Phase-01-(Setup).md',
+			],
+			[
+				'trims unmatched trailing closers from a parenthesized directive filename',
+				'(!autorun @CIA-Agent-Super-Cool:plan.md)',
+				'CIA-Agent-Super-Cool',
+				'plan.md',
+			],
+		] as const)('%s', (_label, text, participantName, filename) => {
+			expect(extractAutoRunDirectives(text).autoRunDirectives).toEqual([
+				{ participantName, filename },
 			]);
 		});
 	});
@@ -1566,55 +1424,35 @@ describe('group-chat-router', () => {
 	// Test 5.4b: moderator history entries are classified by what the turn did
 	// ===========================================================================
 	describe('moderator history entry classification', () => {
-		it('classifies a turn that forwards work to participants as delegation', async () => {
-			const chat = await createTestChatWithModerator('Delegation Classify Test');
-			await addParticipant(chat.id, 'Client', 'claude-code', mockProcessManager);
-
-			await routeModeratorResponse(
-				chat.id,
+		it.each([
+			[
+				'classifies a turn that forwards work to participants as delegation',
+				false,
 				'@Client: Please implement the login form',
-				mockProcessManager,
-				mockAgentDetector
-			);
-
-			const history = await getGroupChatHistory(chat.id);
-			const moderatorEntry = history.find((e) => e.participantName === 'Moderator');
-			expect(moderatorEntry?.type).toBe('delegation');
-		});
-
-		it('classifies a plain moderator turn with no mentions as response', async () => {
-			const chat = await createTestChatWithModerator('Response Classify Test');
-			await addParticipant(chat.id, 'Client', 'claude-code', mockProcessManager);
-
-			await routeModeratorResponse(
-				chat.id,
+				'delegation',
+			],
+			[
+				'classifies a plain moderator turn with no mentions as response',
+				false,
 				'Here is the final summary for the user.',
-				mockProcessManager,
-				mockAgentDetector
-			);
-
-			const history = await getGroupChatHistory(chat.id);
-			const moderatorEntry = history.find((e) => e.participantName === 'Moderator');
-			expect(moderatorEntry?.type).toBe('response');
-		});
-
-		it('classifies the post-round summary turn as synthesis', async () => {
-			const chat = await createTestChatWithModerator('Synthesis Classify Test');
-			await addParticipant(chat.id, 'Client', 'claude-code', mockProcessManager);
-
-			// Spawning synthesis marks the next moderator turn as a synthesis round.
-			await spawnModeratorSynthesis(chat.id, mockProcessManager, mockAgentDetector);
-
-			await routeModeratorResponse(
-				chat.id,
+				'response',
+			],
+			[
+				'classifies the post-round summary turn as synthesis',
+				true,
 				'Synthesizing: the participants agreed on the approach.',
-				mockProcessManager,
-				mockAgentDetector
-			);
+				'synthesis',
+			],
+		] as const)('%s', async (_label, isSynthesis, message, expectedType) => {
+			const chat = await createTestChatWithModerator('Classify Test');
+			await addParticipant(chat.id, 'Client', 'claude-code', mockProcessManager);
+			if (isSynthesis)
+				await spawnModeratorSynthesis(chat.id, mockProcessManager, mockAgentDetector);
+
+			await routeMod(chat.id, message);
 
 			const history = await getGroupChatHistory(chat.id);
-			const moderatorEntry = history.find((e) => e.participantName === 'Moderator');
-			expect(moderatorEntry?.type).toBe('synthesis');
+			expect(history.find((e) => e.participantName === 'Moderator')?.type).toBe(expectedType);
 		});
 
 		it('injects the executable @mention contract into synthesis prompts', async () => {
@@ -1829,58 +1667,28 @@ describe('group-chat-router', () => {
 			expect(spawnCall?.[0].prompt).not.toContain('READ-ONLY MODE is active.');
 		});
 
-		it('readOnly participants spawn with the provider read-only args', async () => {
+		it.each([
+			['readOnly participants spawn with the provider read-only args', true],
+			['participants spawn without read-only args when readOnly is not set', undefined],
+		] as const)('%s', async (_label, readOnly) => {
 			const chat = await createTestChatWithModerator('Participant ReadOnly Test');
 			await addParticipant(chat.id, 'Client', 'claude-code', mockProcessManager);
-
-			// Clear spawn mock to only capture the participant batch spawn
 			mockProcessManager.spawn.mockClear();
 
-			// This should trigger participant batch process with readOnly propagated
-			await routeModeratorResponse(
-				chat.id,
-				'@Client: Please analyze this code',
-				mockProcessManager,
-				mockAgentDetector,
-				true // readOnly flag
-			);
+			await routeMod(chat.id, '@Client: Please handle this task', readOnly);
 
-			// A readOnly participant carries the provider readOnlyArgs in the composed args
-			const participantSpawnCall = mockProcessManager.spawn.mock.calls.find((call) =>
-				call[0].sessionId?.includes('participant')
+			const call = mockProcessManager.spawn.mock.calls.find((c) =>
+				c[0].sessionId?.includes('participant')
 			);
-			expect(participantSpawnCall).toBeDefined();
-			expect(participantSpawnCall?.[0].readOnlyMode).toBe(true);
-			expect(participantSpawnCall?.[0].args).toEqual(
-				expect.arrayContaining(['--permission-mode', 'plan'])
-			);
-			expect(participantSpawnCall?.[0].args).not.toContain('--dangerously-skip-permissions');
-		});
-
-		it('participants spawn without read-only args when readOnly is not set', async () => {
-			const chat = await createTestChatWithModerator('Participant No ReadOnly Test');
-			await addParticipant(chat.id, 'Client', 'claude-code', mockProcessManager);
-
-			// Clear spawn mock to only capture the participant batch spawn
-			mockProcessManager.spawn.mockClear();
-
-			// This should trigger participant batch process without readOnly
-			await routeModeratorResponse(
-				chat.id,
-				'@Client: Please implement this feature',
-				mockProcessManager,
-				mockAgentDetector
-				// no readOnly flag = false
-			);
-
-			// Participant should be spawned with readOnlyMode: false and full-access args
-			const participantSpawnCall = mockProcessManager.spawn.mock.calls.find((call) =>
-				call[0].sessionId?.includes('participant')
-			);
-			expect(participantSpawnCall).toBeDefined();
-			expect(participantSpawnCall?.[0].readOnlyMode).toBe(false);
-			expect(participantSpawnCall?.[0].args).toContain('--dangerously-skip-permissions');
-			expect(participantSpawnCall?.[0].args).not.toContain('plan');
+			expect(call).toBeDefined();
+			expect(call?.[0].readOnlyMode).toBe(Boolean(readOnly));
+			if (readOnly) {
+				expect(call?.[0].args).toEqual(expect.arrayContaining(['--permission-mode', 'plan']));
+				expect(call?.[0].args).not.toContain('--dangerously-skip-permissions');
+			} else {
+				expect(call?.[0].args).toContain('--dangerously-skip-permissions');
+				expect(call?.[0].args).not.toContain('plan');
+			}
 		});
 
 		it('respawnParticipantWithRecovery propagates full-access and read-only permission args', async () => {
@@ -2173,57 +1981,34 @@ describe('group-chat-router', () => {
 			}
 		});
 
-		it('delegates to a busy agent when the chat opted out', async () => {
-			const chat = await createTestChatWithModerator('Busy Override Test');
-			await updateGroupChat(chat.id, { requireIdleParticipants: false });
+		it.each([
+			['delegates to a busy agent when the chat opted out', true, () => [busyClientSession], true],
+			[
+				'delegates to an idle agent with the default setting on',
+				false,
+				() => [{ ...busyClientSession, isBusy: false }],
+				false,
+			],
+			[
+				'still delegates when the agent has no matching Maestro agent to probe',
+				false,
+				() => [],
+				false,
+			],
+		] as const)('%s', async (_label, optOut, getSessions, checkNoSystemLog) => {
+			const chat = await createTestChatWithModerator('Immediate Delegation Test');
+			if (optOut) await updateGroupChat(chat.id, { requireIdleParticipants: false });
 			await addParticipant(chat.id, 'Client', 'claude-code', mockProcessManager);
-			setGetSessionsCallback(() => [busyClientSession]);
+			setGetSessionsCallback(getSessions);
 			mockProcessManager.spawn.mockClear();
 
-			await routeModeratorResponse(
-				chat.id,
-				'@Client: Please implement this feature',
-				mockProcessManager,
-				mockAgentDetector
-			);
+			await routeMod(chat.id, '@Client: Please implement this feature');
 
 			expect(participantSpawnsFor(chat.id)).toHaveLength(1);
-			const messages = await readLog(chat.logPath);
-			expect(messages.some((m) => m.from === 'system')).toBe(false);
-		});
-
-		it('delegates to an idle agent with the default setting on', async () => {
-			const chat = await createTestChatWithModerator('Idle Delegation Test');
-			await addParticipant(chat.id, 'Client', 'claude-code', mockProcessManager);
-			setGetSessionsCallback(() => [{ ...busyClientSession, isBusy: false }]);
-			mockProcessManager.spawn.mockClear();
-
-			await routeModeratorResponse(
-				chat.id,
-				'@Client: Please implement this feature',
-				mockProcessManager,
-				mockAgentDetector
-			);
-
-			expect(participantSpawnsFor(chat.id)).toHaveLength(1);
-		});
-
-		it('still delegates when the agent has no matching Maestro agent to probe', async () => {
-			// Unknown must not read as busy - a participant whose agent was renamed
-			// would otherwise become permanently unreachable.
-			const chat = await createTestChatWithModerator('Unknown Agent Test');
-			await addParticipant(chat.id, 'Client', 'claude-code', mockProcessManager);
-			setGetSessionsCallback(() => []);
-			mockProcessManager.spawn.mockClear();
-
-			await routeModeratorResponse(
-				chat.id,
-				'@Client: Please implement this feature',
-				mockProcessManager,
-				mockAgentDetector
-			);
-
-			expect(participantSpawnsFor(chat.id)).toHaveLength(1);
+			if (checkNoSystemLog) {
+				const messages = await readLog(chat.logPath);
+				expect(messages.some((m) => m.from === 'system')).toBe(false);
+			}
 		});
 
 		it('holds Auto Run for a busy agent and triggers it once free', async () => {
@@ -2503,25 +2288,26 @@ describe('group-chat-router', () => {
 			);
 		});
 
-		it('moderator-mention participant spawn applies SSH wrapping', async () => {
-			const chat = await createTestChatWithModerator('SSH Moderator Mention Test');
-
-			// Set up session with SSH config
+		async function setupSshParticipant(
+			chatTitle: string,
+			name: string,
+			extra: Partial<GroupChatSessionInfo> = {}
+		) {
+			const chat = await createTestChatWithModerator(chatTitle);
 			const sshSession: GroupChatSessionInfo = {
-				id: 'ses-ssh-2',
-				name: 'SSHWorker',
+				id: `ses-${name}`,
+				name,
 				toolType: 'claude-code',
 				cwd: '/home/user/project',
 				sshRemoteName: 'PedTome',
 				sshRemoteConfig,
+				...extra,
 			};
 			setGetSessionsCallback(() => [sshSession]);
 			setSshStore(mockSshStore);
-
-			// Add the participant (this triggers SSH wrapping during spawn)
 			await addParticipant(
 				chat.id,
-				'SSHWorker',
+				name,
 				'claude-code',
 				mockProcessManager,
 				'/home/user/project',
@@ -2531,16 +2317,14 @@ describe('group-chat-router', () => {
 				{ sshRemoteName: 'PedTome', sshRemoteConfig },
 				mockSshStore
 			);
+			return chat;
+		}
 
+		it('moderator-mention participant spawn applies SSH wrapping', async () => {
+			const chat = await setupSshParticipant('SSH Moderator Mention Test', 'SSHWorker');
 			mockWrapSpawnWithSsh.mockClear();
 
-			// Moderator mentions the SSH participant - batch spawn should use SSH wrapping
-			await routeModeratorResponse(
-				chat.id,
-				'@SSHWorker: implement the feature',
-				mockProcessManager,
-				mockAgentDetector
-			);
+			await routeMod(chat.id, '@SSHWorker: implement the feature');
 
 			expect(mockWrapSpawnWithSsh).toHaveBeenCalledTimes(1);
 			const [wrapConfig, wrapSsh, wrapStore] = mockWrapSpawnWithSsh.mock.calls[0];
@@ -2554,7 +2338,6 @@ describe('group-chat-router', () => {
 		it('does not apply SSH wrapping for non-SSH sessions', async () => {
 			const chat = await createTestChatWithModerator('No SSH Test');
 
-			// Session without SSH config
 			const localSession: GroupChatSessionInfo = {
 				id: 'ses-local-1',
 				name: 'LocalAgent',
@@ -2564,14 +2347,8 @@ describe('group-chat-router', () => {
 			setGetSessionsCallback(() => [localSession]);
 			setSshStore(mockSshStore);
 
-			await routeUserMessage(
-				chat.id,
-				'@LocalAgent: help please',
-				mockProcessManager,
-				mockAgentDetector
-			);
+			await routeUser(chat.id, '@LocalAgent: help please');
 
-			// SSH wrapper should NOT be called for local sessions
 			expect(mockWrapSpawnWithSsh).not.toHaveBeenCalled();
 		});
 
@@ -2588,38 +2365,11 @@ describe('group-chat-router', () => {
 			} as never);
 
 		it('spawns an SSH participant whose provider is not installed locally', async () => {
-			const chat = await createTestChatWithModerator('SSH Not Local Participant');
-			const sshSession: GroupChatSessionInfo = {
-				id: 'ses-ssh-3',
-				name: 'RemoteOnly',
-				toolType: 'claude-code',
-				cwd: '/home/user/project',
-				sshRemoteName: 'PedTome',
-				sshRemoteConfig,
-			};
-			setGetSessionsCallback(() => [sshSession]);
-			setSshStore(mockSshStore);
-			await addParticipant(
-				chat.id,
-				'RemoteOnly',
-				'claude-code',
-				mockProcessManager,
-				'/home/user/project',
-				mockAgentDetector,
-				{},
-				undefined,
-				{ sshRemoteName: 'PedTome', sshRemoteConfig },
-				mockSshStore
-			);
+			const chat = await setupSshParticipant('SSH Not Local Participant', 'RemoteOnly');
 			notInstalledLocally();
 			mockWrapSpawnWithSsh.mockClear();
 
-			await routeModeratorResponse(
-				chat.id,
-				'@RemoteOnly: implement the feature',
-				mockProcessManager,
-				mockAgentDetector
-			);
+			await routeMod(chat.id, '@RemoteOnly: implement the feature');
 
 			expect(mockWrapSpawnWithSsh).toHaveBeenCalledWith(
 				expect.objectContaining({ agentBinaryName: 'claude' }),
@@ -2642,7 +2392,7 @@ describe('group-chat-router', () => {
 			notInstalledLocally();
 			mockWrapSpawnWithSsh.mockClear();
 
-			await routeUserMessage(chat.id, 'hello', mockProcessManager, mockAgentDetector);
+			await routeUser(chat.id, 'hello');
 
 			expect(mockWrapSpawnWithSsh).toHaveBeenCalledWith(
 				expect.objectContaining({ cwd }),
@@ -2653,41 +2403,14 @@ describe('group-chat-router', () => {
 		});
 
 		it("runs an SSH participant on its agent's own remote binary", async () => {
-			const chat = await createTestChatWithModerator('SSH Custom Binary Test');
-			const sshSession: GroupChatSessionInfo = {
-				id: 'ses-ssh-3',
-				name: 'PinnedRemote',
-				toolType: 'claude-code',
-				cwd: '/home/user/project',
+			const chat = await setupSshParticipant('SSH Custom Binary Test', 'PinnedRemote', {
 				customPath: '/opt/remote/claude',
-				sshRemoteName: 'PedTome',
-				sshRemoteConfig,
-			};
-			setGetSessionsCallback(() => [sshSession]);
-			setSshStore(mockSshStore);
-			await addParticipant(
-				chat.id,
-				'PinnedRemote',
-				'claude-code',
-				mockProcessManager,
-				'/home/user/project',
-				mockAgentDetector,
-				{},
-				undefined,
-				{ sshRemoteName: 'PedTome', sshRemoteConfig },
-				mockSshStore
-			);
+			});
 			mockWrapSpawnWithSsh.mockClear();
 
-			await routeModeratorResponse(
-				chat.id,
-				'@PinnedRemote: implement the feature',
-				mockProcessManager,
-				mockAgentDetector
-			);
+			await routeMod(chat.id, '@PinnedRemote: implement the feature');
 
 			expect(mockWrapSpawnWithSsh).toHaveBeenCalledTimes(1);
-			// The agent's path names a file on the remote, so it is the remote binary.
 			expect(mockWrapSpawnWithSsh.mock.calls[0][0]).toEqual(
 				expect.objectContaining({ agentBinaryName: '/opt/remote/claude' })
 			);
@@ -2721,55 +2444,36 @@ describe('group-chat-router', () => {
 				call[0]?.sessionId?.includes(`group-chat-${chatId}-participant-${name}-`)
 			)?.[0];
 
-		it('runs the binary its agent names, as its tab would', async () => {
-			// The router used to spawn `agent.path || agent.command` for every
-			// participant, so an agent pinned to its own binary ran the provider's.
-			const chat = await createTestChatWithModerator('Participant Custom Binary Test');
+		it.each([
+			[
+				'runs the binary its agent names, as its tab would',
+				'Pinned',
+				process.execPath,
+				process.execPath,
+			],
+			[
+				"falls back to the provider's binary when the agent's own path is not executable",
+				'Missing',
+				'/definitely/not/a/claude-binary',
+				'/usr/local/bin/claude',
+			],
+		] as const)('%s', async (_label, name, customPath, expectedCommand) => {
+			const chat = await createTestChatWithModerator(`Participant Binary ${name}`);
 			setGetSessionsCallback(() => [
 				{
-					id: 'ses-pinned',
-					name: 'Pinned',
+					id: `ses-${name}`,
+					name,
 					toolType: 'claude-code',
 					cwd: '/tmp/project',
-					// Any file that exists and is executable on the test machine.
-					customPath: process.execPath,
+					customPath,
 				},
 			]);
-			await addParticipant(chat.id, 'Pinned', 'claude-code', mockProcessManager, '/tmp/project');
+			await addParticipant(chat.id, name, 'claude-code', mockProcessManager, '/tmp/project');
 			mockProcessManager.spawn.mockClear();
 
-			await routeModeratorResponse(
-				chat.id,
-				'@Pinned: implement the feature',
-				mockProcessManager,
-				mockAgentDetector
-			);
+			await routeMod(chat.id, `@${name}: implement the feature`);
 
-			expect(participantSpawnFor(chat.id, 'Pinned')?.command).toBe(process.execPath);
-		});
-
-		it("falls back to the provider's binary when the agent's own path is not executable", async () => {
-			const chat = await createTestChatWithModerator('Participant Missing Binary Test');
-			setGetSessionsCallback(() => [
-				{
-					id: 'ses-missing',
-					name: 'Missing',
-					toolType: 'claude-code',
-					cwd: '/tmp/project',
-					customPath: '/definitely/not/a/claude-binary',
-				},
-			]);
-			await addParticipant(chat.id, 'Missing', 'claude-code', mockProcessManager, '/tmp/project');
-			mockProcessManager.spawn.mockClear();
-
-			await routeModeratorResponse(
-				chat.id,
-				'@Missing: implement the feature',
-				mockProcessManager,
-				mockAgentDetector
-			);
-
-			expect(participantSpawnFor(chat.id, 'Missing')?.command).toBe('/usr/local/bin/claude');
+			expect(participantSpawnFor(chat.id, name)?.command).toBe(expectedCommand);
 		});
 	});
 

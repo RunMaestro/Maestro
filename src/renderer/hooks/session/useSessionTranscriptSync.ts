@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { generateUUID } from '../../../shared/uuid';
 import type { AITab, LogEntry, Session } from '../../types';
-import { updateSessionWith, useSessionStore } from '../../stores/sessionStore';
+import { mapSessionTab, updateSessionWith, useSessionStore } from '../../stores/sessionStore';
 import { useOwnedSideEffectGate } from '../agent/internal/useOwnedSessionGate';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { writeCachedTabTail } from '../../services/webTranscriptCache';
@@ -119,8 +119,7 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 					if (patch.tabId) {
 						return {
 							...session,
-							aiTabs: session.aiTabs.map((tab) => {
-								if (tab.id !== patch.tabId) return tab;
+							aiTabs: mapSessionTab(session.aiTabs, patch.tabId, (tab) => {
 								const logs =
 									patch.orderIds.length ||
 									patch.upserts.length ||

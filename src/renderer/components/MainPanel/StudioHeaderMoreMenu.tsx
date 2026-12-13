@@ -4,6 +4,7 @@ import type { Theme } from '../../types';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { AnchoredMenuPopover } from '../ui/AnchoredMenuPopover';
 import { PhoneBottomSheet } from '../ui/PhoneBottomSheet';
+import { ShortcutKeys } from '../ui/ShortcutHint';
 
 /** One header tool listed in the menu, named in words instead of by icon alone. */
 export interface StudioHeaderMoreItem {
@@ -12,8 +13,7 @@ export interface StudioHeaderMoreItem {
 	/** Optional short subtitle shown on phone bottom sheet rows. */
 	description?: string;
 	icon: LucideIcon;
-	/** Formatted shortcut, shown at the row's right edge. */
-	hint?: string;
+	hint?: string[];
 	onSelect: () => void;
 }
 
@@ -132,14 +132,7 @@ export const StudioHeaderMoreMenu = memo(function StudioHeaderMoreMenu({
 							>
 								<Icon className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.textDim }} />
 								<span className="flex-1 whitespace-nowrap">{label}</span>
-								{hint && (
-									<span
-										className="text-2xs whitespace-nowrap"
-										style={{ color: theme.colors.textDim }}
-									>
-										{hint}
-									</span>
-								)}
+								{hint && <ShortcutKeys theme={theme} keys={hint} />}
 							</button>
 						))}
 					</AnchoredMenuPopover>

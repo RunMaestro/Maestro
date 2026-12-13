@@ -15,36 +15,38 @@ export function registerSettingsCallbacks(
 	const { settingsStore, getMainWindow, groupsStore, sessionsStore } = deps;
 	const bridge = createRendererBridge(getMainWindow);
 
-	// Share the exact field mapping the broadcast path uses below, so the two
-	// can't silently drift out of sync.
-	server.setGetSettingsCallback(() => buildWebSettingsSnapshot(settingsStore));
+	server.registerCallbacks({
+		// Share the exact field mapping the broadcast path uses below, so the two
+		// can't silently drift out of sync.
+		getSettings: () => buildWebSettingsSnapshot(settingsStore),
 
-	// Forward setting changes to the renderer; on success, re-read settings and
-	// broadcast the update to all web clients.
-	server.setSetSettingCallback(async (key: string, value: unknown) => {
-		const success = await bridge.request<boolean>('setSetting', 'remote:setSetting', {
-			args: [key, value],
-			fallback: false,
-			parse: (r) => (r ?? false) as boolean,
-			timeoutMs: 5000,
-			timeoutLogDetail: `for key ${key}`,
-		});
-		if (success) {
-			server.broadcastSettingsChanged(buildWebSettingsSnapshot(settingsStore));
-		}
-		return success;
-	});
+		// Forward setting changes to the renderer; on success, re-read settings and
+		// broadcast the update to all web clients.
+		setSetting: async (key: string, value: unknown) => {
+			const success = await bridge.request<boolean>('setSetting', 'remote:setSetting', {
+				args: [key, value],
+				fallback: false,
+				parse: (r) => (r ?? false) as boolean,
+				timeoutMs: 5000,
+				timeoutLogDetail: `for key ${key}`,
+			});
+			if (success) {
+				server.broadcastSettingsChanged(buildWebSettingsSnapshot(settingsStore));
+			}
+			return success;
+		},
 
-	// Direct read from groupsStore, derive sessionIds from sessions
-	server.setGetGroupsCallback(() => {
-		const groups = groupsStore.get<Group[]>('groups', []);
-		const sessions = sessionsStore.get<StoredSession[]>('sessions', []);
-		return groups.map((g) => ({
-			id: g.id,
-			name: g.name,
-			emoji: g.emoji || null,
-			parentGroupId: g.parentGroupId,
-			sessionIds: sessions.filter((s) => s.groupId === g.id).map((s) => s.id),
-		}));
+		// Direct read from groupsStore, derive sessionIds from sessions
+		getGroups: () => {
+			const groups = groupsStore.get<Group[]>('groups', []);
+			const sessions = sessionsStore.get<StoredSession[]>('sessions', []);
+			return groups.map((g) => ({
+				id: g.id,
+				name: g.name,
+				emoji: g.emoji || null,
+				parentGroupId: g.parentGroupId,
+				sessionIds: sessions.filter((s) => s.groupId === g.id).map((s) => s.id),
+			}));
+		},
 	});
 }

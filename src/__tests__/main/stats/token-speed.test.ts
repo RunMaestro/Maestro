@@ -10,10 +10,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type Database from 'better-sqlite3';
 import { canLoadNodeSqlite, openNodeSqliteDb } from '../../helpers/nodeSqlite';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 import { runMigrations } from '../../../main/stats/migrations';
 import {
 	recordTokenSpeedSample,

@@ -21,7 +21,12 @@ import {
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { Session, SessionState, ToolType, LogEntry } from '../../types';
 import { isLimitError } from '../../../shared/types';
-import { updateSessionWith, useSessionStore } from '../../stores/sessionStore';
+import {
+	mapSessionTab,
+	updateSession,
+	updateSessionWith,
+	useSessionStore,
+} from '../../stores/sessionStore';
 import { useModalStore } from '../../stores/modalStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
@@ -252,17 +257,10 @@ export function useSessionRestoration(): SessionRestorationReturn {
 				const agent = await window.maestro.agents.get(toolType, sshRemoteId);
 				if (!agent) {
 					logger.error(`[validateAgentInBackground] Agent not found for toolType: ${toolType}`);
-					setSessions((prev) =>
-						prev.map((s) =>
-							s.id === sessionId
-								? {
-										...s,
-										aiPid: -1,
-										state: 'error' as SessionState,
-									}
-								: s
-						)
-					);
+					updateSession(sessionId, {
+						aiPid: -1,
+						state: 'error' as SessionState,
+					});
 				}
 			} catch (err) {
 				if (isExpectedBridgeError(err)) return;
@@ -375,6 +373,49 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			}
 		}
 	}, []);
+	const applyDeferredTranscriptSnapshots = (
+		current: Session,
+		updated: Session,
+		baselineSession: Session,
+		snapshots: Parameters<typeof applyRuntime>[1][] | undefined,
+		hydratedTabId: string | null,
+		hydratedCommands: boolean
+	): Session => {
+		let next = updated;
+		for (const patch of snapshots ?? []) {
+			if (patch.sessionId !== baselineSession.id) continue;
+			if (patch.tabId) {
+				const baseline = baselineSession.aiTabs.find((tab) => tab.id === patch.tabId);
+				if (!baseline) continue;
+				next = {
+					...next,
+					aiTabs: mapSessionTab(next.aiTabs, patch.tabId, (tab) =>
+						applyRuntime(tab, patch, baseline)
+					),
+				};
+			} else {
+				next = applyRuntime(next, patch, baselineSession);
+				next.unifiedTabOrder = getRepairedUnifiedTabOrder(next);
+			}
+		}
+		if (next !== current) {
+			window.dispatchEvent(
+				new CustomEvent<SessionPersistenceBaselineSwapDetail>(
+					SESSION_PERSISTENCE_BASELINE_SWAP_EVENT,
+					{
+						detail: {
+							mode: 'hydrate',
+							candidates: new Map([[current, next]]),
+							hydratedTabId,
+							hydratedCommands,
+						},
+					}
+				)
+			);
+		}
+		return next;
+	};
+
 	const loadActiveDeferredContent = useCallback(async (recovering = false): Promise<boolean> => {
 		if (!recovering && (authoritativeRecoverySignal.current || !isBridgeTransportReady()))
 			return false;
@@ -440,14 +481,10 @@ export function useSessionRestoration(): SessionRestorationReturn {
 						const logs = content.logs;
 						const tab = current.aiTabs.find((item) => item.id === tabId);
 						if (tab) {
-							aiTabs = current.aiTabs.map((item) =>
-								item.id === tabId
-									? {
-											...item,
-											logs: recovering ? logs : mergeDeferredLogs(logs, item.logs),
-										}
-									: item
-							);
+							aiTabs = mapSessionTab(current.aiTabs, tabId, (item) => ({
+								...item,
+								logs: recovering ? logs : mergeDeferredLogs(logs, item.logs),
+							}));
 							tabIds = pending.tabIds.filter((id) => id !== tabId);
 						}
 					}
@@ -457,7 +494,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 						content.shellLogs &&
 						content.agentCommands &&
 						content.aiCommandHistory;
-					let updated: Session = {
+					const updated: Session = {
 						...current,
 						aiTabs,
 						...(commandsLoaded
@@ -486,38 +523,14 @@ export function useSessionRestoration(): SessionRestorationReturn {
 									}
 								: undefined,
 					};
-					for (const patch of content.transcriptSnapshots ?? []) {
-						if (patch.sessionId !== session.id) continue;
-						if (patch.tabId) {
-							const baseline = session.aiTabs.find((tab) => tab.id === patch.tabId);
-							if (!baseline) continue;
-							updated = {
-								...updated,
-								aiTabs: updated.aiTabs.map((tab) =>
-									tab.id === patch.tabId ? applyRuntime(tab, patch, baseline) : tab
-								),
-							};
-						} else {
-							updated = applyRuntime(updated, patch, session);
-							updated.unifiedTabOrder = getRepairedUnifiedTabOrder(updated);
-						}
-					}
-					if (updated !== current) {
-						window.dispatchEvent(
-							new CustomEvent<SessionPersistenceBaselineSwapDetail>(
-								SESSION_PERSISTENCE_BASELINE_SWAP_EVENT,
-								{
-									detail: {
-										mode: 'hydrate',
-										candidates: new Map([[current, updated]]),
-										hydratedTabId: tabId,
-										hydratedCommands: Boolean(commandsLoaded),
-									},
-								}
-							)
-						);
-					}
-					return updated;
+					return applyDeferredTranscriptSnapshots(
+						current,
+						updated,
+						session,
+						content.transcriptSnapshots,
+						tabId,
+						Boolean(commandsLoaded)
+					);
 				});
 				deferredLoadRetries.current.delete(key);
 				return true;
@@ -687,13 +700,12 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					if (!pending || !pending.tabIds.includes(tabId)) return current;
 					const tab = current.aiTabs.find((item) => item.id === tabId);
 					if (!tab) return current;
-					const aiTabs = current.aiTabs.map((item) =>
-						item.id === tabId
-							? { ...item, logs: mergeDeferredLogs(content.logs!, item.logs) }
-							: item
-					);
+					const aiTabs = mapSessionTab(current.aiTabs, tabId, (item) => ({
+						...item,
+						logs: mergeDeferredLogs(content.logs!, item.logs),
+					}));
 					const tabIds = pending.tabIds.filter((id) => id !== tabId);
-					let updated: Session = {
+					const updated: Session = {
 						...current,
 						aiTabs,
 						deferredContent:
@@ -704,38 +716,14 @@ export function useSessionRestoration(): SessionRestorationReturn {
 									}
 								: undefined,
 					};
-					for (const patch of content.transcriptSnapshots ?? []) {
-						if (patch.sessionId !== session.id) continue;
-						if (patch.tabId) {
-							const baseline = session.aiTabs.find((item) => item.id === patch.tabId);
-							if (!baseline) continue;
-							updated = {
-								...updated,
-								aiTabs: updated.aiTabs.map((item) =>
-									item.id === patch.tabId ? applyRuntime(item, patch, baseline) : item
-								),
-							};
-						} else {
-							updated = applyRuntime(updated, patch, session);
-							updated.unifiedTabOrder = getRepairedUnifiedTabOrder(updated);
-						}
-					}
-					if (updated !== current) {
-						window.dispatchEvent(
-							new CustomEvent<SessionPersistenceBaselineSwapDetail>(
-								SESSION_PERSISTENCE_BASELINE_SWAP_EVENT,
-								{
-									detail: {
-										mode: 'hydrate',
-										candidates: new Map([[current, updated]]),
-										hydratedTabId: tabId,
-										hydratedCommands: false,
-									},
-								}
-							)
-						);
-					}
-					return updated;
+					return applyDeferredTranscriptSnapshots(
+						current,
+						updated,
+						session,
+						content.transcriptSnapshots,
+						tabId,
+						false
+					);
 				});
 				// Keep the prefetched session in the hot LRU (up to MAX_HYDRATED_WEB_SESSIONS)
 				// and immediately dehydrate any overflow so repeated prefetches never grow RAM unbounded.
@@ -887,19 +875,17 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					gitRefsCacheTime = Date.now();
 				}
 
-				setSessions((prev) =>
-					prev.map((s) =>
-						s.id === sessionId && matchesGitTarget(s, expectedCwd, expectedSshRemoteId)
-							? {
-									...s,
-									isGitRepo,
-									gitBranches,
-									gitTags,
-									gitRefsCacheTime,
-									...(sshRemoteId ? { sshConnectionFailed: false } : {}),
-								}
-							: s
-					)
+				updateSessionWith(sessionId, (s) =>
+					matchesGitTarget(s, expectedCwd, expectedSshRemoteId)
+						? {
+								...s,
+								isGitRepo,
+								gitBranches,
+								gitTags,
+								gitRefsCacheTime,
+								...(sshRemoteId ? { sshConnectionFailed: false } : {}),
+							}
+						: s
 				);
 			} catch (error) {
 				if (isExpectedBridgeError(error)) return;
@@ -909,12 +895,10 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					error
 				);
 				if (sshRemoteId) {
-					setSessions((prev) =>
-						prev.map((s) =>
-							s.id === sessionId && matchesGitTarget(s, expectedCwd, expectedSshRemoteId)
-								? { ...s, sshConnectionFailed: true }
-								: s
-						)
+					updateSessionWith(sessionId, (s) =>
+						matchesGitTarget(s, expectedCwd, expectedSshRemoteId)
+							? { ...s, sshConnectionFailed: true }
+							: s
 					);
 				}
 			}

@@ -1,20 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { CornerDownRight, GitFork, Network, RefreshCw, Sparkles, User } from 'lucide-react';
 import type { AITab, Session, Theme } from '../../types';
 import type { OmpSessionTreeNode, OmpSessionTreeResult } from '../../../shared/ompWorkbench';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
-import {
-	formatUserFacingBridgeError,
-	isBridgeRecoverableReadError,
-	isBridgeTransportReady,
-	WEB_BRIDGE_STATE_EVENT,
-	withBridgeReadRecovery,
-} from '../../../shared/bridgeError';
 import { Modal } from '../ui/Modal';
 import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
+import { useBridgeRecoverableQuery } from './useBridgeRecoverableQuery';
 
 interface OmpSessionTreeModalProps {
 	theme: Theme;
@@ -107,15 +101,10 @@ export function OmpSessionTreeModal({
 	const isPhone = usePhoneLayout();
 	const isRemoteSession = Boolean(session?.sshRemoteId || session?.sessionSshRemoteConfig?.enabled);
 
-	const [tree, setTree] = useState<OmpSessionTreeResult | null>(null);
-	const [loading, setLoading] = useState(false);
-	const [error, setError] = useState<string | null>(null);
-	const [waitingForReconnect, setWaitingForReconnect] = useState(false);
 	const [filter, setFilter] = useState('');
 	const [showMetadata, setShowMetadata] = useState(false);
 	const [busyNodeId, setBusyNodeId] = useState<string | null>(null);
 	const filterRef = useRef<HTMLInputElement>(null);
-	const loadAbortRef = useRef<AbortController | null>(null);
 
 	const runtime = selectOmpRuntimeForTab(sessionsMap, session?.id, activeTab?.id);
 	const processKey = session
@@ -125,62 +114,26 @@ export function OmpSessionTreeModal({
 		: undefined;
 	const sessionFilePath = runtime?.liveState?.sessionFile ?? activeTab?.agentSessionId ?? undefined;
 
-	const loadTree = useCallback(async () => {
-		if (!processKey) return;
-		loadAbortRef.current?.abort();
-		const controller = new AbortController();
-		loadAbortRef.current = controller;
-		setLoading(true);
-		setWaitingForReconnect(false);
-		setError(null);
-		try {
-			const res = await withBridgeReadRecovery(
-				() =>
-					window.maestro?.ompWorkbench?.getSessionTree({
-						sessionId: processKey,
-						tabId: activeTab?.id,
-						sessionFilePath,
-					}) ?? Promise.resolve(undefined),
-				{ signal: controller.signal }
-			);
-			if (controller.signal.aborted) return;
-			setTree(res ?? null);
-			setWaitingForReconnect(false);
-		} catch (err) {
-			if (controller.signal.aborted) return;
-			setTree(null);
-			setWaitingForReconnect(isBridgeRecoverableReadError(err));
-			setError(formatUserFacingBridgeError(err, 'Failed to load session tree.'));
-		} finally {
-			if (!controller.signal.aborted) setLoading(false);
-		}
-	}, [processKey, activeTab?.id, sessionFilePath]);
-
-	useEffect(() => {
-		if (!isOpen) {
-			loadAbortRef.current?.abort();
-			return;
-		}
-		void loadTree();
-		return () => {
-			loadAbortRef.current?.abort();
-		};
-	}, [isOpen, loadTree]);
-
-	useEffect(() => {
-		if (!isOpen || !waitingForReconnect) return;
-		if (isBridgeTransportReady()) {
-			void loadTree();
-			return;
-		}
-		const onBridgeState = () => {
-			if (isBridgeTransportReady()) {
-				void loadTree();
-			}
-		};
-		window.addEventListener(WEB_BRIDGE_STATE_EVENT, onBridgeState);
-		return () => window.removeEventListener(WEB_BRIDGE_STATE_EVENT, onBridgeState);
-	}, [isOpen, waitingForReconnect, loadTree]);
+	const {
+		data: tree,
+		loading,
+		error,
+		refetch: loadTree,
+	} = useBridgeRecoverableQuery<OmpSessionTreeResult | null>({
+		enabled: isOpen && Boolean(processKey),
+		queryKey: `${processKey ?? ''}\0${activeTab?.id ?? ''}\0${sessionFilePath ?? ''}`,
+		initialData: null,
+		errorFallback: 'Failed to load session tree.',
+		fetcher: async () => {
+			if (!processKey) return null;
+			const res = await window.maestro?.ompWorkbench?.getSessionTree({
+				sessionId: processKey,
+				tabId: activeTab?.id,
+				sessionFilePath,
+			});
+			return res ?? null;
+		},
+	});
 
 	const activePathIds = useMemo(() => {
 		const path = new Set<string>();

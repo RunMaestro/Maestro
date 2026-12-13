@@ -32,9 +32,10 @@ import { useModalStore } from '../../../renderer/stores/modalStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import type { Session } from '../../../renderer/types';
 import { createMockFileTab, createMockAITab } from '../../helpers/mockTab';
+import { resetStores } from '../../helpers/resetStores';
 import {
 	AGENT_MODES,
-	createMockSession as baseCreateMockSession,
+	createMockSessionWithTab,
 	createModeSession,
 } from '../../helpers/mockSession';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
@@ -49,10 +50,9 @@ import { captureException } from '../../../renderer/utils/sentry';
 import { createGroupFromTabRefs } from '../../../renderer/utils/panelLayout';
 import { notifyToast } from '../../../renderer/stores/notificationStore';
 
-vi.mock('../../../renderer/stores/notificationStore', () => ({ notifyToast: vi.fn() }));
-vi.mock('../../../renderer/utils/sentry', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
+vi.mock('../../../renderer/stores/notificationStore', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/stores/notificationStore')>()),
+	notifyToast: vi.fn(),
 }));
 
 // ============================================================================
@@ -62,14 +62,12 @@ vi.mock('../../../renderer/utils/sentry', () => ({
 // Thin wrapper: lifecycle tests need a session with a pre-populated AI tab
 // and a group membership so deletion/rename code paths execute.
 function createMockSession(overrides: Partial<Session> = {}): Session {
-	return baseCreateMockSession({
+	return createMockSessionWithTab({
 		name: 'Test Agent',
 		cwd: '/projects/myapp',
 		fullPath: '/projects/myapp',
 		projectRoot: '/projects/myapp',
 		groupId: 'group-1',
-		aiTabs: [createMockAITab()],
-		activeTabId: 'tab-1',
 		port: 3000,
 		...overrides,
 	});
@@ -101,24 +99,7 @@ beforeEach(() => {
 	vi.useFakeTimers();
 
 	// Reset stores
-	useSessionStore.setState({
-		sessions: [],
-		activeSessionId: '',
-		sessionsLoaded: false,
-		initialLoadComplete: false,
-		groups: [],
-		groupsLoaded: false,
-		sessionsReadOk: false,
-	});
-
-	useModalStore.setState({ modals: new Map() });
-
-	useUIStore.setState({
-		showUnreadOnly: false,
-		preFilterActiveTabId: null,
-	});
-
-	useGroupChatStore.setState({ activeGroupChatId: null });
+	resetStores(useSessionStore, useModalStore, useUIStore, useGroupChatStore);
 
 	vi.mocked(window.maestro.process.kill)
 		.mockReset()

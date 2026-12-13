@@ -1,5 +1,5 @@
 import { AlertTriangle, Keyboard } from 'lucide-react';
-import type { Theme } from '../../../../../types';
+import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
 import {
 	formatEnterToSend,
 	formatMetaKey,
@@ -8,38 +8,32 @@ import {
 import { ForcedParallelWarningModal } from '../../../../ForcedParallelWarningModal';
 import { ToggleButtonGroup } from '../../../../ToggleButtonGroup';
 import { ToggleSwitch } from '../../../../ui/ToggleSwitch';
-import type { ForcedParallelWarningState, GeneralTabSettings } from '../types';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
+import type { SettingsSectionProps } from '../../../settingsSections';
+import { useForcedParallelWarningState } from '../hooks';
 
-interface InputBehaviorSectionProps {
-	theme: Theme;
-	enterToSendAI: boolean;
-	setEnterToSendAI: (enabled: boolean) => void;
-	enterToSendAIExpanded: boolean;
-	setEnterToSendAIExpanded: (enabled: boolean) => void;
-	forcedParallelExecution: boolean;
-	forcedParallelAlways: boolean;
-	setForcedParallelAlways: (enabled: boolean) => void;
-	sendButtonMenu: boolean;
-	setSendButtonMenu: (enabled: boolean) => void;
-	shortcuts: GeneralTabSettings['shortcuts'];
-	forcedParallelWarning: ForcedParallelWarningState;
-}
-
-export function InputBehaviorSection({
-	theme,
-	enterToSendAI,
-	setEnterToSendAI,
-	enterToSendAIExpanded,
-	setEnterToSendAIExpanded,
-	forcedParallelExecution,
-	forcedParallelAlways,
-	setForcedParallelAlways,
-	sendButtonMenu,
-	setSendButtonMenu,
-	shortcuts,
-	forcedParallelWarning,
-}: InputBehaviorSectionProps) {
+export function InputBehaviorSection({ theme }: SettingsSectionProps) {
+	const {
+		enterToSendAI,
+		setEnterToSendAI,
+		enterToSendAIExpanded,
+		setEnterToSendAIExpanded,
+		forcedParallelExecution,
+		forcedParallelAcknowledged,
+		setForcedParallelExecution,
+		setForcedParallelAcknowledged,
+		forcedParallelAlways,
+		setForcedParallelAlways,
+		sendButtonMenu,
+		setSendButtonMenu,
+		shortcuts,
+	} = useSettingsValues();
+	const forcedParallelWarning = useForcedParallelWarningState({
+		forcedParallelExecution,
+		forcedParallelAcknowledged,
+		setForcedParallelExecution,
+		setForcedParallelAcknowledged,
+	});
 	const forcedParallelShortcut = shortcuts?.forcedParallelSend
 		? formatShortcutKeys(shortcuts.forcedParallelSend.keys)
 		: formatShortcutKeys(['Meta', 'Shift', 'Enter']);

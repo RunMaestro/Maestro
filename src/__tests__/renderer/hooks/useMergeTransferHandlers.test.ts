@@ -19,8 +19,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import type { Session } from '../../../renderer/types';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
-import { AGENT_MODES, agentModeFields } from '../../helpers/mockSession';
+import { AGENT_MODES, agentModeFields, createMockSessionWithTab } from '../../helpers/mockSession';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
 import {
 	createMirroredPeer,
@@ -97,10 +96,18 @@ const mockSetMergeSessionModalOpen = vi.fn();
 const mockSetSendToAgentModalOpen = vi.fn();
 
 vi.mock('../../../renderer/stores/modalStore', () => ({
-	getModalActions: () => ({
-		setMergeSessionModalOpen: mockSetMergeSessionModalOpen,
-		setSendToAgentModalOpen: mockSetSendToAgentModalOpen,
-	}),
+	useModalStore: {
+		getState: () => ({
+			openModal: (id: string) => {
+				if (id === 'mergeSession') mockSetMergeSessionModalOpen(true);
+				if (id === 'sendToAgent') mockSetSendToAgentModalOpen(true);
+			},
+			closeModal: (id: string) => {
+				if (id === 'mergeSession') mockSetMergeSessionModalOpen(false);
+				if (id === 'sendToAgent') mockSetSendToAgentModalOpen(false);
+			},
+		}),
+	},
 }));
 
 // Mock notificationStore
@@ -149,31 +156,26 @@ import { useSendToAgentWithSessions } from '../../../renderer/hooks/agent/useSen
 // Thin wrapper: pre-populates an AI tab with chat logs so merge/transfer
 // handlers have content to merge.
 function createMockSession(overrides: Partial<Session> = {}): Session {
-	return baseCreateMockSession({
-		name: 'Test Agent',
-		cwd: '/test',
-		fullPath: '/test',
-		projectRoot: '/test/project',
-		aiTabs: [
-			{
-				id: 'tab-1',
-				name: 'Tab 1',
-				inputValue: '',
-				data: [],
-				logs: [
-					{ id: 'log-1', timestamp: Date.now(), source: 'user', text: 'Hello' },
-					{ id: 'log-2', timestamp: Date.now(), source: 'ai', text: 'Hi there' },
-				],
-				stagedImages: [],
-				agentSessionId: 'agent-1',
-				starred: false,
-				createdAt: Date.now(),
-			},
-		] as any,
-		activeTabId: 'tab-1',
-		shellCwd: '/test',
-		...overrides,
-	});
+	return createMockSessionWithTab(
+		{
+			name: 'Test Agent',
+			cwd: '/test',
+			fullPath: '/test',
+			projectRoot: '/test/project',
+			shellCwd: '/test',
+			...overrides,
+		},
+		{
+			name: 'Tab 1',
+			data: [],
+			logs: [
+				{ id: 'log-1', timestamp: Date.now(), source: 'user', text: 'Hello' },
+				{ id: 'log-2', timestamp: Date.now(), source: 'ai', text: 'Hi there' },
+			],
+			agentSessionId: 'agent-1',
+			createdAt: Date.now(),
+		} as any
+	);
 }
 
 // Create stable deps to avoid reference changes

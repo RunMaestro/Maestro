@@ -4,7 +4,7 @@ import type { RefObject } from 'react';
 import { useAgentSessionManagement } from '../../../renderer/hooks/agent/useAgentSessionManagement';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import type { Session, AITab, LogEntry } from '../../../renderer/types';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { createMockSessionWithTab } from '../../helpers/mockSession';
 import type { RightPanelHandle } from '../../../renderer/components/RightPanel';
 import { createMockAITab } from '../../helpers/mockTab';
 import { resetStore } from '../../helpers/resetStores';
@@ -19,15 +19,8 @@ const createMockTab = (overrides: Partial<AITab> = {}): AITab =>
 
 // Thin wrapper: pre-populates an AI tab so the hook has session state to
 // write history entries against.
-const createMockSession = (overrides: Partial<Session> = {}): Session => {
-	const baseTab = createMockTab();
-	return baseCreateMockSession({
-		isGitRepo: true,
-		aiTabs: [baseTab],
-		activeTabId: baseTab.id,
-		...overrides,
-	});
-};
+const createMockSession = (overrides: Partial<Session> = {}): Session =>
+	createMockSessionWithTab({ isGitRepo: true, ...overrides });
 
 function seedActiveSession(session: Session | null) {
 	if (session) {

@@ -4,14 +4,6 @@ import { useDragToMove } from '../../../../../renderer/components/FileExplorerPa
 import type { FileNode } from '../../../../../renderer/types/fileTree';
 import { captureException } from '../../../../../renderer/utils/sentry';
 
-vi.mock('../../../../../renderer/utils/logger', () => ({
-	logger: { warn: vi.fn() },
-}));
-
-vi.mock('../../../../../renderer/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 const destFolder: FileNode = {
 	name: 'dest',
 	type: 'folder',

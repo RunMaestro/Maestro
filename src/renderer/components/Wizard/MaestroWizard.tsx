@@ -16,8 +16,9 @@ import {
 } from './WizardContext';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
-import { WizardExitConfirmModal } from './WizardExitConfirmModal';
+import { WizardExitConfirmModal } from './shared/WizardExitConfirmModal';
 import { ScreenReaderAnnouncement } from './ScreenReaderAnnouncement';
 import type { Theme } from '../../types';
 import { ResizeHandles } from '../ui/ResizeHandles';
@@ -324,48 +325,36 @@ export function MaestroWizard({
 		return () => modal.removeEventListener('keydown', handleBubbleKeyDown, false);
 	}, [state.isOpen]);
 
-	// Focus trap - keep Tab navigation within the modal
-	useEffect(() => {
-		if (!state.isOpen || showExitConfirm) return;
+	// Focus trap - keep Tab navigation within the modal (capture phase)
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
+			const modal = modalRef.current;
+			if (!modal || e.key !== 'Tab') return;
 
-		const modal = modalRef.current;
-		if (!modal) return;
-
-		const handleFocusTrap = (e: KeyboardEvent) => {
-			if (e.key !== 'Tab') return;
-
-			// Get all focusable elements within the modal
-			const focusableElements = modal.querySelectorAll(FOCUSABLE_SELECTOR);
-			const focusableArray = Array.from(focusableElements) as HTMLElement[];
-
+			const focusableArray = Array.from(
+				modal.querySelectorAll(FOCUSABLE_SELECTOR)
+			) as HTMLElement[];
 			if (focusableArray.length === 0) return;
 
 			const firstElement = focusableArray[0];
 			const lastElement = focusableArray[focusableArray.length - 1];
 			const activeElement = document.activeElement;
-
-			// Check if focus is within the modal
 			const focusIsInModal = modal.contains(activeElement);
 
 			if (e.shiftKey) {
-				// Shift+Tab: going backwards
 				if (!focusIsInModal || activeElement === firstElement) {
 					e.preventDefault();
 					lastElement.focus();
 				}
-			} else {
-				// Tab: going forwards
-				if (!focusIsInModal || activeElement === lastElement) {
-					e.preventDefault();
-					firstElement.focus();
-				}
+			} else if (!focusIsInModal || activeElement === lastElement) {
+				e.preventDefault();
+				firstElement.focus();
 			}
-		};
-
-		// Use capture phase to intercept Tab before it reaches other handlers
-		document.addEventListener('keydown', handleFocusTrap, { capture: true });
-		return () => document.removeEventListener('keydown', handleFocusTrap, { capture: true });
-	}, [state.isOpen, showExitConfirm]);
+		},
+		{ target: document, enabled: state.isOpen && !showExitConfirm, capture: true }
+	);
 
 	// Focus the modal when it opens to ensure focus is trapped
 	useEffect(() => {

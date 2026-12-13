@@ -39,26 +39,12 @@ vi.mock('fs', async (importOriginal) => {
 	return { ...actual, writeFileSync: vi.fn() };
 });
 
-vi.mock('child_process', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('child_process')>();
-	return {
-		...actual,
-		spawn: (...args: unknown[]) => mockSpawn(...args),
-		default: {
-			...actual,
-			spawn: (...args: unknown[]) => mockSpawn(...args),
-		},
-	};
-});
-
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
+vi.mock('child_process', async (importOriginal) =>
+	(await import('../../../helpers/mockChildProcess')).createPartialChildProcessMock(
+		importOriginal,
+		{ spawn: (...args: unknown[]) => mockSpawn(...args) }
+	)
+);
 
 vi.mock('../../../../main/parsers', () => ({
 	createOutputParser: vi.fn(() => ({
@@ -206,6 +192,24 @@ function createTestContext() {
 	return { processes, emitter, bufferManager, spawner };
 }
 
+const CLAUDE_DEFAULT_ARGS = [
+	'--print',
+	'--verbose',
+	'--output-format',
+	'stream-json',
+	'--dangerously-skip-permissions',
+];
+
+const SSH_STDIN_ARGS = [
+	'-o',
+	'BatchMode=yes',
+	'user@host',
+	'/bin/bash',
+	'--norc',
+	'--noprofile',
+	'-s',
+];
+
 function createBaseConfig(overrides: Partial<ProcessConfig> = {}): ProcessConfig {
 	return {
 		sessionId: 'test-session',
@@ -214,6 +218,40 @@ function createBaseConfig(overrides: Partial<ProcessConfig> = {}): ProcessConfig
 		command: 'claude',
 		args: ['--print'],
 		...overrides,
+	};
+}
+
+function makeDurableRecord(overrides: Record<string, unknown> = {}) {
+	return {
+		sessionId: 'agent-1-ai-tab-1',
+		toolType: 'claude-code',
+		cwd: '/tmp/test',
+		sshCommand: '/usr/bin/ssh',
+		sshArgs: SSH_STDIN_ARGS,
+		dir: '/tmp/maestro-turn-0b5c6a52-4bb4-4f6f-8f0e-1f2a3b4c5d6e',
+		pidFile: '/tmp/maestro-agent-0b5c6a52-4bb4-4f6f-8f0e-1f2a3b4c5d6e.pid',
+		outOffset: 0,
+		errOffset: 0,
+		isStreamJsonMode: true,
+		isBatchMode: true,
+		startTime: 1,
+		...overrides,
+	};
+}
+
+function spawnWith(overrides: Partial<ProcessConfig> = {}) {
+	const ctx = createTestContext();
+	const config = createBaseConfig(overrides);
+	const result = ctx.spawner.spawn(config);
+	const call = mockSpawn.mock.calls.at(-1);
+	return {
+		...ctx,
+		config,
+		result,
+		proc: ctx.processes.get(config.sessionId),
+		spawnCommand: call?.[0] as string,
+		spawnArgs: call?.[1] as string[],
+		spawnOptions: call?.[2] as { shell?: boolean | string },
 	};
 }
 
@@ -259,20 +297,13 @@ describe('ChildProcessSpawner', () => {
 
 		it('never reclaims a durable SSH turn restored at launch: a second writer is refused until it settles', () => {
 			vi.mocked(isPidAlive).mockReturnValue(false);
-			durableRecords.set('test-session', {
-				sessionId: 'test-session',
-				toolType: 'claude-code',
-				cwd: '/tmp/test',
-				sshCommand: '/usr/bin/ssh',
-				sshArgs: ['me@host', '/bin/bash', '--norc', '--noprofile', '-s'],
-				dir: '/tmp/maestro-turn-0b5c6a52-4bb4-4f6f-8f0e-1f2a3b4c5d6e',
-				pidFile: '/tmp/maestro-agent-0b5c6a52-4bb4-4f6f-8f0e-1f2a3b4c5d6e.pid',
-				outOffset: 0,
-				errOffset: 0,
-				isStreamJsonMode: true,
-				isBatchMode: true,
-				startTime: 1,
-			});
+			durableRecords.set(
+				'test-session',
+				makeDurableRecord({
+					sessionId: 'test-session',
+					sshArgs: ['me@host', '/bin/bash', '--norc', '--noprofile', '-s'],
+				})
+			);
 			try {
 				const manager = new ProcessManager();
 				expect(manager.restoreRecordedDurableTurns()).toBe(1);
@@ -406,198 +437,110 @@ describe('ChildProcessSpawner', () => {
 	});
 
 	describe('isStreamJsonMode detection', () => {
-		it('should enable stream-json mode when args contain "stream-json"', () => {
-			const { processes, spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({
-					args: ['--output-format', 'stream-json'],
-				})
-			);
-
-			const proc = processes.get('test-session');
-			expect(proc?.isStreamJsonMode).toBe(true);
-		});
-
-		it('should enable stream-json mode when args contain "--json"', () => {
-			const { processes, spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({
-					args: ['--json'],
-				})
-			);
-
-			const proc = processes.get('test-session');
-			expect(proc?.isStreamJsonMode).toBe(true);
-		});
-
-		it('should enable stream-json mode when args contain "--format" and "json"', () => {
-			const { processes, spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({
-					args: ['--format', 'json'],
-				})
-			);
-
-			const proc = processes.get('test-session');
-			expect(proc?.isStreamJsonMode).toBe(true);
-		});
-
-		it('should enable stream-json mode when args contain "--output-format" and "json"', () => {
-			const { processes, spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({
+		it.each<{
+			label: string;
+			overrides: Partial<ProcessConfig>;
+			noParser?: boolean;
+			expectedStreamJson: boolean;
+			expectedBatch?: boolean;
+		}>([
+			{
+				label: 'should enable stream-json mode when args contain "stream-json"',
+				overrides: { args: ['--output-format', 'stream-json'] },
+				expectedStreamJson: true,
+			},
+			{
+				label: 'should enable stream-json mode when args contain "--json"',
+				overrides: { args: ['--json'] },
+				expectedStreamJson: true,
+			},
+			{
+				label: 'should enable stream-json mode when args contain "--format" and "json"',
+				overrides: { args: ['--format', 'json'] },
+				expectedStreamJson: true,
+			},
+			{
+				label: 'should enable stream-json mode when args contain "--output-format" and "json"',
+				overrides: {
 					toolType: 'copilot-cli',
 					command: 'copilot',
 					args: ['--output-format', 'json'],
 					prompt: 'test prompt',
-				})
-			);
-
-			const proc = processes.get('test-session');
-			expect(proc?.isStreamJsonMode).toBe(true);
-			expect(proc?.isBatchMode).toBe(true);
+				},
+				expectedStreamJson: true,
+				expectedBatch: true,
+			},
+			{
+				label: 'should enable stream-json mode when sendPromptViaStdin is true',
+				overrides: { args: ['--print'], sendPromptViaStdin: true, prompt: 'test prompt' },
+				expectedStreamJson: true,
+			},
+			{
+				label: 'should NOT enable stream-json mode when sendPromptViaStdinRaw is true (no parser)',
+				overrides: {
+					toolType: 'terminal',
+					command: 'bash',
+					args: [],
+					sendPromptViaStdinRaw: true,
+					prompt: 'test prompt',
+				},
+				noParser: true,
+				expectedStreamJson: false,
+			},
+			{
+				label: 'should enable stream-json mode when sshStdinScript is provided',
+				overrides: {
+					args: ['-o', 'BatchMode=yes', 'user@host', '/bin/bash'],
+					sshStdinScript: 'export PATH="$HOME/.local/bin:$PATH"\ncd /project\nexec claude --print',
+				},
+				expectedStreamJson: true,
+			},
+			{
+				label: 'should NOT enable stream-json mode for plain args without JSON flags (no parser)',
+				overrides: { toolType: 'terminal', command: 'bash', args: ['-l'] },
+				noParser: true,
+				expectedStreamJson: false,
+			},
+			{
+				label: 'should enable stream-json mode when images are provided with prompt',
+				overrides: {
+					args: ['--print'],
+					images: ['data:image/png;base64,abc123'],
+					prompt: 'describe this image',
+				},
+				expectedStreamJson: true,
+			},
+		])('$label', ({ overrides, noParser, expectedStreamJson, expectedBatch }) => {
+			if (noParser) vi.mocked(createOutputParser).mockReturnValueOnce(null);
+			const { proc } = spawnWith(overrides);
+			expect(proc?.isStreamJsonMode).toBe(expectedStreamJson);
+			if (expectedBatch !== undefined) expect(proc?.isBatchMode).toBe(expectedBatch);
 		});
 
 		it('treats --resume=<id> as a resumed session when building env', () => {
-			const { spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({
-					toolType: 'copilot-cli',
-					command: 'copilot',
-					args: ['--output-format', 'json', '--resume=session-123'],
-					prompt: 'continue',
-				})
-			);
+			spawnWith({
+				toolType: 'copilot-cli',
+				command: 'copilot',
+				args: ['--output-format', 'json', '--resume=session-123'],
+				prompt: 'continue',
+			});
 
 			expect(buildChildProcessEnv).toHaveBeenCalledWith(
 				undefined,
 				true,
 				undefined,
 				undefined,
-				// querySource, threaded through so downstream tooling can tell an
-				// interactive turn from an automated one. Unset on this config.
 				undefined
 			);
-		});
-
-		it('should enable stream-json mode when sendPromptViaStdin is true', () => {
-			const { processes, spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({
-					args: ['--print'],
-					sendPromptViaStdin: true,
-					prompt: 'test prompt',
-				})
-			);
-
-			const proc = processes.get('test-session');
-			expect(proc?.isStreamJsonMode).toBe(true);
-		});
-
-		it('should NOT enable stream-json mode when sendPromptViaStdinRaw is true (no parser)', () => {
-			const { processes, spawner } = createTestContext();
-
-			// sendPromptViaStdinRaw sends RAW text via stdin, not JSON
-			// So it should NOT set isStreamJsonMode (which is for JSON streaming).
-			// Override the parser mock to simulate an agent without a parser.
-			vi.mocked(createOutputParser).mockReturnValueOnce(null);
-
-			spawner.spawn(
-				createBaseConfig({
-					toolType: 'terminal',
-					command: 'bash',
-					args: [],
-					sendPromptViaStdinRaw: true,
-					prompt: 'test prompt',
-				})
-			);
-
-			const proc = processes.get('test-session');
-			expect(proc?.isStreamJsonMode).toBe(false);
-		});
-
-		it('should enable stream-json mode when sshStdinScript is provided', () => {
-			const { processes, spawner } = createTestContext();
-
-			// SSH sessions pass a script via stdin - this should trigger stream-json mode
-			// even though the args (SSH args) don't contain 'stream-json'
-			spawner.spawn(
-				createBaseConfig({
-					args: ['-o', 'BatchMode=yes', 'user@host', '/bin/bash'],
-					sshStdinScript: 'export PATH="$HOME/.local/bin:$PATH"\ncd /project\nexec claude --print',
-				})
-			);
-
-			const proc = processes.get('test-session');
-			expect(proc?.isStreamJsonMode).toBe(true);
-		});
-
-		it('should NOT enable stream-json mode for plain args without JSON flags (no parser)', () => {
-			const { processes, spawner } = createTestContext();
-
-			// An agent with a parser (e.g. claude-code) now enables stream-json mode
-			// by parser presence alone. Override the mock to simulate no parser.
-			vi.mocked(createOutputParser).mockReturnValueOnce(null);
-
-			spawner.spawn(
-				createBaseConfig({
-					toolType: 'terminal',
-					command: 'bash',
-					args: ['-l'],
-				})
-			);
-
-			const proc = processes.get('test-session');
-			expect(proc?.isStreamJsonMode).toBe(false);
-		});
-
-		it('should enable stream-json mode when images are provided with prompt', () => {
-			const { processes, spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({
-					args: ['--print'],
-					images: ['data:image/png;base64,abc123'],
-					prompt: 'describe this image',
-				})
-			);
-
-			const proc = processes.get('test-session');
-			expect(proc?.isStreamJsonMode).toBe(true);
 		});
 	});
 
 	describe('isBatchMode detection', () => {
-		it('should enable batch mode when prompt is provided', () => {
-			const { processes, spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({
-					prompt: 'test prompt',
-				})
-			);
-
-			const proc = processes.get('test-session');
-			expect(proc?.isBatchMode).toBe(true);
-		});
-
-		it('should NOT enable batch mode when no prompt is provided', () => {
-			const { processes, spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({
-					prompt: undefined,
-				})
-			);
-
-			const proc = processes.get('test-session');
-			expect(proc?.isBatchMode).toBe(false);
+		it.each([
+			['should enable batch mode when prompt is provided', 'test prompt', true],
+			['should NOT enable batch mode when no prompt is provided', undefined, false],
+		])('%s', (_label, prompt, expected) => {
+			expect(spawnWith({ prompt }).proc?.isBatchMode).toBe(expected);
 		});
 	});
 
@@ -605,65 +548,55 @@ describe('ChildProcessSpawner', () => {
 	// ("The argument 'args[4]' must be a string without null bytes").
 	describe('NUL bytes in arguments', () => {
 		it('drops them from the prompt and every other argument before spawning', () => {
-			const { spawner } = createTestContext();
-
-			const result = spawner.spawn(
-				createBaseConfig({
-					args: ['--print', '--append-system-prompt', 'sys\0tem'],
-					prompt: 'Conductor\0 Profile\0',
-				})
-			);
+			const { result, spawnArgs } = spawnWith({
+				args: ['--print', '--append-system-prompt', 'sys\0tem'],
+				prompt: 'Conductor\0 Profile\0',
+			});
 
 			expect(result.success).toBe(true);
-			const spawnedArgs = mockSpawn.mock.calls[0][1] as string[];
-			expect(spawnedArgs.some((arg) => arg.includes('\0'))).toBe(false);
-			expect(spawnedArgs).toContain('system');
-			expect(spawnedArgs).toContain('Conductor Profile');
+			expect(spawnArgs.some((arg) => arg.includes('\0'))).toBe(false);
+			expect(spawnArgs).toContain('system');
+			expect(spawnArgs).toContain('Conductor Profile');
 		});
 
 		it('leaves arguments without NUL bytes untouched', () => {
-			const { spawner } = createTestContext();
-
-			spawner.spawn(createBaseConfig({ args: ['--print'], prompt: 'plain' }));
-
-			expect(mockSpawn.mock.calls[0][1]).toEqual(['--print', '--', 'plain']);
+			expect(spawnWith({ args: ['--print'], prompt: 'plain' }).spawnArgs).toEqual([
+				'--print',
+				'--',
+				'plain',
+			]);
 		});
 	});
 
 	describe('prompt too long for argv on Linux/macOS (MAESTRO-VR)', () => {
 		const longPrompt = 'x'.repeat(POSIX_PROMPT_ARGV_MAX_BYTES + 1);
 		const stdinCapable = { supportsStreamJsonInput: false, supportsPromptViaStdin: true } as any;
+		const spawnAgy = (prompt: string) => {
+			const agy = getAgentDefinition('antigravity')!;
+			vi.mocked(getAgentCapabilities).mockReturnValueOnce(getRealAgentCapabilities('antigravity'));
+			return spawnWith({
+				toolType: 'antigravity',
+				command: 'agy',
+				args: [...agy.jsonOutputArgs!],
+				promptArgs: agy.promptArgs,
+				prompt,
+			});
+		};
 
 		it('sends a prompt past the limit over stdin instead of argv', () => {
 			vi.mocked(getAgentCapabilities).mockReturnValueOnce(stdinCapable);
-			const { spawner } = createTestContext();
-
-			const result = spawner.spawn(createBaseConfig({ prompt: longPrompt }));
+			const { result, spawnArgs } = spawnWith({ prompt: longPrompt });
 
 			expect(result.success).toBe(true);
-			const spawnedArgs = mockSpawn.mock.calls[0][1] as string[];
-			expect(spawnedArgs).toEqual(['--print']);
-			// The run layer writes stdin with a completion callback.
+			expect(spawnArgs).toEqual(['--print']);
 			expect(mockChildProcess.stdin.write).toHaveBeenCalledWith(longPrompt, expect.any(Function));
 			expect(mockChildProcess.stdin.end).toHaveBeenCalled();
 		});
 
 		it('sends an over-long Antigravity prompt as its stream-json stdin line', () => {
-			const agy = getAgentDefinition('antigravity')!;
-			vi.mocked(getAgentCapabilities).mockReturnValueOnce(getRealAgentCapabilities('antigravity'));
-			const { spawner } = createTestContext();
+			const { spawnArgs } = spawnAgy(longPrompt);
 
-			spawner.spawn(
-				createBaseConfig({
-					toolType: 'antigravity',
-					command: 'agy',
-					args: [...agy.jsonOutputArgs!],
-					promptArgs: agy.promptArgs,
-					prompt: longPrompt,
-				})
-			);
-
-			expect(mockSpawn.mock.calls[0][1]).toEqual([
+			expect(spawnArgs).toEqual([
 				'--output-format',
 				'stream-json',
 				'--input-format',
@@ -676,56 +609,42 @@ describe('ChildProcessSpawner', () => {
 		});
 
 		it('keeps a short Antigravity prompt on `-p`', () => {
-			const agy = getAgentDefinition('antigravity')!;
-			vi.mocked(getAgentCapabilities).mockReturnValueOnce(getRealAgentCapabilities('antigravity'));
-			const { spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({
-					toolType: 'antigravity',
-					command: 'agy',
-					args: [...agy.jsonOutputArgs!],
-					promptArgs: agy.promptArgs,
-					prompt: 'short',
-				})
-			);
-
-			expect(mockSpawn.mock.calls[0][1]).toEqual(['--output-format', 'stream-json', '-p', 'short']);
+			expect(spawnAgy('short').spawnArgs).toEqual([
+				'--output-format',
+				'stream-json',
+				'-p',
+				'short',
+			]);
 			expect(mockChildProcess.stdin.write).not.toHaveBeenCalled();
 		});
 
-		it('keeps a prompt under the limit in argv', () => {
-			vi.mocked(getAgentCapabilities).mockReturnValueOnce(stdinCapable);
-			const { spawner } = createTestContext();
-
-			spawner.spawn(createBaseConfig({ prompt: 'short' }));
-
-			expect(mockSpawn.mock.calls[0][1]).toEqual(['--print', '--', 'short']);
-			expect(mockChildProcess.stdin.write).not.toHaveBeenCalled();
-		});
-
-		it('keeps the prompt in argv for an agent that does not read stdin', () => {
-			vi.mocked(getAgentCapabilities).mockReturnValueOnce({
-				supportsStreamJsonInput: false,
-				supportsPromptViaStdin: false,
-			} as any);
-			const { spawner } = createTestContext();
-
-			spawner.spawn(createBaseConfig({ toolType: 'omp', command: 'omp', prompt: longPrompt }));
-
-			expect(mockSpawn.mock.calls[0][1]).toEqual(['--print', '--', longPrompt]);
-			expect(mockChildProcess.stdin.write).not.toHaveBeenCalled();
-		});
-
-		it('leaves an SSH spawn alone', () => {
-			vi.mocked(getAgentCapabilities).mockReturnValueOnce(stdinCapable);
-			const { spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({ command: 'ssh', prompt: longPrompt, sshRemoteId: 'remote-1' })
-			);
-
-			expect(mockSpawn.mock.calls[0][1]).toEqual(['--print', '--', longPrompt]);
+		it.each<{
+			label: string;
+			caps: any;
+			overrides: Partial<ProcessConfig>;
+			expectedPrompt: string;
+		}>([
+			{
+				label: 'keeps a prompt under the limit in argv',
+				caps: stdinCapable,
+				overrides: { prompt: 'short' },
+				expectedPrompt: 'short',
+			},
+			{
+				label: 'keeps the prompt in argv for an agent that does not read stdin',
+				caps: { supportsStreamJsonInput: false, supportsPromptViaStdin: false },
+				overrides: { toolType: 'omp', command: 'omp', prompt: longPrompt },
+				expectedPrompt: longPrompt,
+			},
+			{
+				label: 'leaves an SSH spawn alone',
+				caps: stdinCapable,
+				overrides: { command: 'ssh', prompt: longPrompt, sshRemoteId: 'remote-1' },
+				expectedPrompt: longPrompt,
+			},
+		])('$label', ({ caps, overrides, expectedPrompt }) => {
+			vi.mocked(getAgentCapabilities).mockReturnValueOnce(caps);
+			expect(spawnWith(overrides).spawnArgs).toEqual(['--print', '--', expectedPrompt]);
 			expect(mockChildProcess.stdin.write).not.toHaveBeenCalled();
 		});
 
@@ -733,10 +652,7 @@ describe('ChildProcessSpawner', () => {
 			vi.mocked(isWindows).mockReturnValue(true);
 			try {
 				vi.mocked(getAgentCapabilities).mockReturnValueOnce(stdinCapable);
-				const { spawner } = createTestContext();
-
-				spawner.spawn(createBaseConfig({ command: 'claude.exe', prompt: longPrompt }));
-
+				spawnWith({ command: 'claude.exe', prompt: longPrompt });
 				expect(mockChildProcess.stdin.write).not.toHaveBeenCalled();
 			} finally {
 				vi.mocked(isWindows).mockReturnValue(false);
@@ -746,17 +662,12 @@ describe('ChildProcessSpawner', () => {
 
 	describe('SSH remote context', () => {
 		it('should store sshRemoteId on managed process', () => {
-			const { processes, spawner } = createTestContext();
+			const { proc } = spawnWith({
+				sshRemoteId: 'my-remote-server',
+				sshRemoteHost: 'dev.example.com',
+				sshStdinScript: 'exec claude',
+			});
 
-			spawner.spawn(
-				createBaseConfig({
-					sshRemoteId: 'my-remote-server',
-					sshRemoteHost: 'dev.example.com',
-					sshStdinScript: 'exec claude',
-				})
-			);
-
-			const proc = processes.get('test-session');
 			expect(proc?.sshRemoteId).toBe('my-remote-server');
 			expect(proc?.sshRemoteHost).toBe('dev.example.com');
 		});
@@ -764,17 +675,13 @@ describe('ChildProcessSpawner', () => {
 		// Stop over SSH used to signal only the local ssh client, leaving the remote
 		// agent running. The launch script records the remote pid so Stop can reach it.
 		it('records the remote agent pid ahead of a stdin launch script', () => {
-			const { processes, spawner } = createTestContext();
+			const { proc } = spawnWith({
+				command: '/usr/bin/ssh',
+				args: SSH_STDIN_ARGS,
+				sshStdinScript: 'cd /project\nexec claude --print\n',
+			});
 
-			spawner.spawn(
-				createBaseConfig({
-					command: '/usr/bin/ssh',
-					args: ['-o', 'BatchMode=yes', 'user@host', '/bin/bash', '--norc', '--noprofile', '-s'],
-					sshStdinScript: 'cd /project\nexec claude --print\n',
-				})
-			);
-
-			const pidFile = processes.get('test-session')?.sshRemotePidFile;
+			const pidFile = proc?.sshRemotePidFile;
 			expect(pidFile).toMatch(/^\/tmp\/maestro-agent-[0-9a-f-]+\.pid$/);
 			const written = mockChildProcess.stdin.write.mock.calls[0][0] as string;
 			expect(written).toContain(`printf '%s %s\\n' "$$"`);
@@ -783,16 +690,12 @@ describe('ChildProcessSpawner', () => {
 		});
 
 		it('records nothing when the args are not a stdin-script ssh invocation', () => {
-			const { processes, spawner } = createTestContext();
+			const { proc } = spawnWith({
+				args: ['-o', 'BatchMode=yes', 'user@host', '/bin/bash'],
+				sshStdinScript: 'exec claude',
+			});
 
-			spawner.spawn(
-				createBaseConfig({
-					args: ['-o', 'BatchMode=yes', 'user@host', '/bin/bash'],
-					sshStdinScript: 'exec claude',
-				})
-			);
-
-			expect(processes.get('test-session')?.sshRemotePidFile).toBeUndefined();
+			expect(proc?.sshRemotePidFile).toBeUndefined();
 			expect(mockChildProcess.stdin.write.mock.calls[0][0]).toBe('exec claude');
 		});
 
@@ -933,7 +836,7 @@ describe('ChildProcessSpawner', () => {
 			const sshConfig = () =>
 				createBaseConfig({
 					command: '/usr/bin/ssh',
-					args: ['-o', 'BatchMode=yes', 'user@host', '/bin/bash', '--norc', '--noprofile', '-s'],
+					args: SSH_STDIN_ARGS,
 					sshStdinScript: 'exec codex exec --json\n',
 				});
 
@@ -996,26 +899,17 @@ describe('ChildProcessSpawner', () => {
 				expect(third).not.toContain(orphanPidFile);
 			});
 
-			it('leaves the remote alone after a clean exit', async () => {
-				const { spawner, emitter } = createTestContext();
-				const onExit = vi.fn();
-				emitter.on('exit', onExit);
-				spawner.spawn(sshConfig());
-
-				closeWith(0);
-
-				await vi.waitFor(() => expect(onExit).toHaveBeenCalled());
-				expect(mockSpawn).toHaveBeenCalledTimes(1);
-			});
-
-			it('leaves the remote to the Stop path when the user interrupted', async () => {
+			it.each([
+				['leaves the remote alone after a clean exit', 0, false],
+				['leaves the remote to the Stop path when the user interrupted', 130, true],
+			])('%s', async (_label, exitCode, interrupted) => {
 				const { processes, spawner, emitter } = createTestContext();
 				const onExit = vi.fn();
 				emitter.on('exit', onExit);
 				spawner.spawn(sshConfig());
-				processes.get('test-session')!.interrupted = true;
+				if (interrupted) processes.get('test-session')!.interrupted = true;
 
-				closeWith(130);
+				closeWith(exitCode);
 
 				await vi.waitFor(() => expect(onExit).toHaveBeenCalled());
 				expect(mockSpawn).toHaveBeenCalledTimes(1);
@@ -1024,15 +918,7 @@ describe('ChildProcessSpawner', () => {
 	});
 
 	describe('durable SSH turns (keepTurnsOnDisconnect)', () => {
-		const SSH_ARGS = [
-			'-o',
-			'BatchMode=yes',
-			'user@host',
-			'/bin/bash',
-			'--norc',
-			'--noprofile',
-			'-s',
-		];
+		const SSH_ARGS = SSH_STDIN_ARGS;
 		const SCRIPT = 'cd /project\nexec claude --print\n';
 		const sshConfig = (keep?: boolean) =>
 			createBaseConfig({
@@ -1047,6 +933,21 @@ describe('ChildProcessSpawner', () => {
 
 		function closeWith(child: any, code: number | null, signal: string | null = null) {
 			childHandlers(child).get('close')?.(code, signal);
+		}
+
+		function stagePendingOrphan(digit: string) {
+			const id = `${digit.repeat(8)}-${digit.repeat(4)}-4${digit.repeat(3)}-8${digit.repeat(3)}-${digit.repeat(12)}`;
+			const orphan = {
+				sshCommand: '/usr/bin/ssh',
+				sshArgs: SSH_ARGS,
+				pidFile: `/tmp/maestro-agent-${id}.pid`,
+				sessionId: 'test-session',
+				turnDir: `/tmp/maestro-turn-${id}`,
+			};
+			reapRemoteAgent(orphan, [60_000]);
+			childHandlers(mockSpawn.mock.results[0].value).get('exit')?.(255);
+			mockSpawn.mockClear();
+			return orphan;
 		}
 
 		afterEach(() => {
@@ -1163,17 +1064,7 @@ describe('ChildProcessSpawner', () => {
 			const { processes, spawner, emitter } = createTestContext();
 			const onExit = vi.fn();
 			emitter.on('exit', onExit);
-			const orphan = {
-				sshCommand: '/usr/bin/ssh',
-				sshArgs: SSH_ARGS,
-				pidFile: '/tmp/maestro-agent-22222222-2222-4222-8222-222222222222.pid',
-				sessionId: 'test-session',
-				turnDir: '/tmp/maestro-turn-22222222-2222-4222-8222-222222222222',
-			};
-			// An unreachable host keeps the orphan's reap pending, on its retry timer.
-			reapRemoteAgent(orphan, [60_000]);
-			childHandlers(mockSpawn.mock.results[0].value).get('exit')?.(255);
-			mockSpawn.mockClear();
+			const orphan = stagePendingOrphan('2');
 			spawner.spawn(sshConfig(true));
 			const written = mockChildProcess.stdin.write.mock.calls[0][0] as string;
 			// The reap comes first, outside the envelope: a staging failure cannot skip it.
@@ -1196,22 +1087,12 @@ describe('ChildProcessSpawner', () => {
 			const { spawner, emitter } = createTestContext();
 			const onExit = vi.fn();
 			emitter.on('exit', onExit);
-			const orphan = {
-				sshCommand: '/usr/bin/ssh',
-				sshArgs: SSH_ARGS,
-				pidFile: '/tmp/maestro-agent-33333333-3333-4333-8333-333333333333.pid',
-				sessionId: 'test-session',
-				turnDir: '/tmp/maestro-turn-33333333-3333-4333-8333-333333333333',
-			};
-			reapRemoteAgent(orphan, [60_000]);
-			childHandlers(mockSpawn.mock.results[0].value).get('exit')?.(255);
-			mockSpawn.mockClear();
+			const orphan = stagePendingOrphan('3');
 			// Switch off: today's launch, which still carries the earlier durable turn's reap.
 			spawner.spawn(sshConfig(false));
 			const written = mockChildProcess.stdin.write.mock.calls[0][0] as string;
 			expect(written).toContain(`exit ${PRE_LAUNCH_REAP_REFUSED_EXIT_CODE}`);
 			expect(written.indexOf(orphan.turnDir)).toBeLessThan(written.indexOf('exec claude'));
-			// Still visible to a successor launch until this one confirms it ran.
 			expect(takePendingRemoteReaps('test-session', '/usr/bin/ssh', SSH_ARGS)).toEqual([
 				expect.objectContaining({ pidFile: orphan.pidFile }),
 			]);
@@ -1231,18 +1112,8 @@ describe('ChildProcessSpawner', () => {
 				const { spawner, emitter } = createTestContext();
 				const onExit = vi.fn();
 				emitter.on('exit', onExit);
-				const orphan = {
-					sshCommand: '/usr/bin/ssh',
-					sshArgs: SSH_ARGS,
-					pidFile: '/tmp/maestro-agent-44444444-4444-4444-8444-444444444444.pid',
-					sessionId: 'test-session',
-					turnDir: '/tmp/maestro-turn-44444444-4444-4444-8444-444444444444',
-				};
-				reapRemoteAgent(orphan, [60_000]);
-				childHandlers(mockSpawn.mock.results[0].value).get('exit')?.(255);
-				mockSpawn.mockClear();
+				const orphan = stagePendingOrphan('4');
 				spawner.spawn(sshConfig(false));
-				// Still visible to a successor launch until this one confirms it ran.
 				expect(takePendingRemoteReaps('test-session', '/usr/bin/ssh', SSH_ARGS)).toEqual([
 					expect.objectContaining({ pidFile: orphan.pidFile }),
 				]);
@@ -1256,16 +1127,7 @@ describe('ChildProcessSpawner', () => {
 
 		it('a successor launched before a stopped launch settles still carries the earlier reap', () => {
 			const { processes, spawner } = createTestContext();
-			const orphan = {
-				sshCommand: '/usr/bin/ssh',
-				sshArgs: SSH_ARGS,
-				pidFile: '/tmp/maestro-agent-55555555-5555-4555-8555-555555555555.pid',
-				sessionId: 'test-session',
-				turnDir: '/tmp/maestro-turn-55555555-5555-4555-8555-555555555555',
-			};
-			reapRemoteAgent(orphan, [60_000]);
-			childHandlers(mockSpawn.mock.results[0].value).get('exit')?.(255);
-			mockSpawn.mockClear();
+			const orphan = stagePendingOrphan('5');
 			spawner.spawn(sshConfig(false));
 			const first = mockChildProcess.stdin.write.mock.calls[0][0] as string;
 			expect(first).toContain(orphan.turnDir);
@@ -1355,23 +1217,9 @@ describe('ChildProcessSpawner', () => {
 
 			it('the next launch shows the turn busy at once, reattaches from its offsets, and settles with the agent', async () => {
 				const { processes, spawner, emitter } = createTestContext();
-				const dir = '/tmp/maestro-turn-0b5c6a52-4bb4-4f6f-8f0e-1f2a3b4c5d6e';
-				const pidFile = '/tmp/maestro-agent-0b5c6a52-4bb4-4f6f-8f0e-1f2a3b4c5d6e.pid';
-				durableRecords.set('agent-1-ai-tab-1', {
-					sessionId: 'agent-1-ai-tab-1',
-					toolType: 'claude-code',
-					cwd: '/tmp/test',
-					sshCommand: '/usr/bin/ssh',
-					sshArgs: SSH_ARGS,
-					dir,
-					pidFile,
-					outOffset: 120,
-					errOffset: 4,
-					isStreamJsonMode: true,
-					isBatchMode: true,
-					tabId: 'tab-1',
-					startTime: 1,
-				});
+				const record = makeDurableRecord({ outOffset: 120, errOffset: 4, tabId: 'tab-1' });
+				const { dir, pidFile } = record;
+				durableRecords.set('agent-1-ai-tab-1', record);
 				const onExit = vi.fn();
 				const onData = vi.fn();
 				emitter.on('exit', onExit);
@@ -1418,20 +1266,8 @@ describe('ChildProcessSpawner', () => {
 				expect(reapSpawns()[0]).toContain('rm -rf -- "$d"');
 			});
 
-			const restoredRecord = (dir = '/tmp/maestro-turn-0b5c6a52-4bb4-4f6f-8f0e-1f2a3b4c5d6e') => ({
-				sessionId: 'agent-1-ai-tab-1',
-				toolType: 'claude-code',
-				cwd: '/tmp/test',
-				sshCommand: '/usr/bin/ssh',
-				sshArgs: SSH_ARGS,
-				dir,
-				pidFile: '/tmp/maestro-agent-0b5c6a52-4bb4-4f6f-8f0e-1f2a3b4c5d6e.pid',
-				outOffset: 0,
-				errOffset: 0,
-				isStreamJsonMode: true,
-				isBatchMode: true,
-				startTime: 1,
-			});
+			const restoredRecord = (dir = '/tmp/maestro-turn-0b5c6a52-4bb4-4f6f-8f0e-1f2a3b4c5d6e') =>
+				makeDurableRecord({ dir });
 
 			it('a restored turn closed before a renderer asked is forgotten and reaped at once, never reattached', async () => {
 				const { processes, spawner } = createTestContext();
@@ -1695,237 +1531,123 @@ describe('ChildProcessSpawner', () => {
 	});
 
 	describe('image input-format flag (regression: commit 2d227ed0)', () => {
-		// Claude Code's default args always include --output-format stream-json.
-		// A prior fix for Windows (2d227ed0) made promptViaStdin true whenever
-		// ANY arg contained "stream-json", which prevented --input-format stream-json
-		// from being added when sending images. Without that flag, Claude Code treats
-		// the JSON+base64 stdin blob as a plain text prompt, blowing the token limit.
+		it.each([
+			['when images are present with default Claude Code args', {}],
+			['even when sendPromptViaStdin is true', { sendPromptViaStdin: true }],
+		])('should add --input-format stream-json %s', (_label, extra) => {
+			const { spawnArgs } = spawnWith({
+				args: CLAUDE_DEFAULT_ARGS,
+				images: ['data:image/png;base64,abc123'],
+				prompt: 'describe this image',
+				...extra,
+			});
 
-		const CLAUDE_DEFAULT_ARGS = [
-			'--print',
-			'--verbose',
-			'--output-format',
-			'stream-json',
-			'--dangerously-skip-permissions',
-		];
-
-		it('should add --input-format stream-json when images are present with default Claude Code args', () => {
-			const { spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({
-					args: CLAUDE_DEFAULT_ARGS,
-					images: ['data:image/png;base64,abc123'],
-					prompt: 'describe this image',
-				})
-			);
-
-			// Verify --input-format stream-json was added to spawn args
-			const spawnArgs = mockSpawn.mock.calls[0][1] as string[];
 			expect(spawnArgs).toContain('--input-format');
-			const inputFormatIdx = spawnArgs.indexOf('--input-format');
-			expect(spawnArgs[inputFormatIdx + 1]).toBe('stream-json');
-		});
-
-		it('should add --input-format stream-json even when sendPromptViaStdin is true', () => {
-			const { spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({
-					args: CLAUDE_DEFAULT_ARGS,
-					images: ['data:image/png;base64,abc123'],
-					prompt: 'describe this image',
-					sendPromptViaStdin: true,
-				})
-			);
-
-			const spawnArgs = mockSpawn.mock.calls[0][1] as string[];
-			expect(spawnArgs).toContain('--input-format');
-			const inputFormatIdx = spawnArgs.indexOf('--input-format');
-			expect(spawnArgs[inputFormatIdx + 1]).toBe('stream-json');
+			expect(spawnArgs[spawnArgs.indexOf('--input-format') + 1]).toBe('stream-json');
 		});
 
 		it('should not duplicate --input-format when it is already in args', () => {
-			const { spawner } = createTestContext();
+			const { spawnArgs } = spawnWith({
+				args: [...CLAUDE_DEFAULT_ARGS, '--input-format', 'stream-json'],
+				images: ['data:image/png;base64,abc123'],
+				prompt: 'describe this image',
+			});
 
-			spawner.spawn(
-				createBaseConfig({
-					args: [...CLAUDE_DEFAULT_ARGS, '--input-format', 'stream-json'],
-					images: ['data:image/png;base64,abc123'],
-					prompt: 'describe this image',
-				})
-			);
-
-			const spawnArgs = mockSpawn.mock.calls[0][1] as string[];
-			const inputFormatCount = spawnArgs.filter((arg: string) => arg === '--input-format').length;
-			expect(inputFormatCount).toBe(1);
+			expect(spawnArgs.filter((arg) => arg === '--input-format')).toHaveLength(1);
 		});
 
-		it('should send stream-json message via stdin when images are present', () => {
-			const { spawner } = createTestContext();
+		it.each([
+			['when images are present', ['data:image/png;base64,abc123'], 'describe this image'],
+			[
+				'with multiple images',
+				[
+					'data:image/png;base64,abc123',
+					'data:image/jpeg;base64,def456',
+					'data:image/webp;base64,ghi789',
+				],
+				'compare these images',
+			],
+		])('should send stream-json message via stdin %s', (_label, images, prompt) => {
+			const { spawnArgs } = spawnWith({ args: CLAUDE_DEFAULT_ARGS, images, prompt });
 
-			spawner.spawn(
-				createBaseConfig({
-					args: CLAUDE_DEFAULT_ARGS,
-					images: ['data:image/png;base64,abc123'],
-					prompt: 'describe this image',
-				})
-			);
-
-			// buildStreamJsonMessage should have been called with prompt and images
-			expect(buildStreamJsonMessage).toHaveBeenCalledWith('describe this image', [
-				'data:image/png;base64,abc123',
-			]);
-
-			// The message should be written to stdin
+			expect(spawnArgs).toContain('--input-format');
+			expect(buildStreamJsonMessage).toHaveBeenCalledWith(prompt, images);
 			expect(mockChildProcess.stdin.write).toHaveBeenCalled();
 			expect(mockChildProcess.stdin.end).toHaveBeenCalled();
-		});
-
-		it('should send stream-json message via stdin with multiple images', () => {
-			const { spawner } = createTestContext();
-
-			const images = [
-				'data:image/png;base64,abc123',
-				'data:image/jpeg;base64,def456',
-				'data:image/webp;base64,ghi789',
-			];
-
-			spawner.spawn(
-				createBaseConfig({
-					args: CLAUDE_DEFAULT_ARGS,
-					images,
-					prompt: 'compare these images',
-				})
-			);
-
-			const spawnArgs = mockSpawn.mock.calls[0][1] as string[];
-			expect(spawnArgs).toContain('--input-format');
-			expect(buildStreamJsonMessage).toHaveBeenCalledWith('compare these images', images);
-			expect(mockChildProcess.stdin.write).toHaveBeenCalled();
 		});
 	});
 
 	describe('promptViaStdin detection', () => {
-		// Ensures --output-format stream-json (present in Claude Code default args)
-		// does NOT trigger promptViaStdin, while --input-format stream-json does.
-
-		const CLAUDE_DEFAULT_ARGS = [
-			'--print',
-			'--verbose',
-			'--output-format',
-			'stream-json',
-			'--dangerously-skip-permissions',
-		];
-
-		it('should NOT treat --output-format stream-json as promptViaStdin', () => {
-			const { spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({
-					args: CLAUDE_DEFAULT_ARGS,
-					prompt: 'hello',
-				})
-			);
-
-			// When promptViaStdin is false, prompt should be appended to args (with --)
-			const spawnArgs = mockSpawn.mock.calls[0][1] as string[];
-			expect(spawnArgs).toContain('--');
-			expect(spawnArgs).toContain('hello');
-		});
-
-		it('should treat --input-format stream-json as promptViaStdin', () => {
-			const { spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({
+		it.each<{
+			label: string;
+			overrides: Partial<ProcessConfig>;
+			expectPromptInArgs: boolean;
+		}>([
+			{
+				label: 'should NOT treat --output-format stream-json as promptViaStdin',
+				overrides: { args: CLAUDE_DEFAULT_ARGS, prompt: 'hello' },
+				expectPromptInArgs: true,
+			},
+			{
+				label: 'should treat --input-format stream-json as promptViaStdin',
+				overrides: {
 					args: [...CLAUDE_DEFAULT_ARGS, '--input-format', 'stream-json'],
 					prompt: 'hello',
-				})
-			);
-
-			// When promptViaStdin is true, prompt should NOT be appended to args
-			const spawnArgs = mockSpawn.mock.calls[0][1] as string[];
-			expect(spawnArgs).not.toContain('--');
-			expect(spawnArgs).not.toContain('hello');
-		});
-
-		it('should treat sendPromptViaStdin as promptViaStdin', () => {
-			const { spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({
-					args: CLAUDE_DEFAULT_ARGS,
-					prompt: 'hello',
-					sendPromptViaStdin: true,
-				})
-			);
-
-			const spawnArgs = mockSpawn.mock.calls[0][1] as string[];
-			expect(spawnArgs).not.toContain('hello');
-		});
-
-		it('should treat sendPromptViaStdinRaw as promptViaStdin', () => {
-			const { spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({
-					args: CLAUDE_DEFAULT_ARGS,
-					prompt: 'hello',
-					sendPromptViaStdinRaw: true,
-				})
-			);
-
-			const spawnArgs = mockSpawn.mock.calls[0][1] as string[];
-			expect(spawnArgs).not.toContain('hello');
+				},
+				expectPromptInArgs: false,
+			},
+			{
+				label: 'should treat sendPromptViaStdin as promptViaStdin',
+				overrides: { args: CLAUDE_DEFAULT_ARGS, prompt: 'hello', sendPromptViaStdin: true },
+				expectPromptInArgs: false,
+			},
+			{
+				label: 'should treat sendPromptViaStdinRaw as promptViaStdin',
+				overrides: { args: CLAUDE_DEFAULT_ARGS, prompt: 'hello', sendPromptViaStdinRaw: true },
+				expectPromptInArgs: false,
+			},
+		])('$label', ({ overrides, expectPromptInArgs }) => {
+			const { spawnArgs } = spawnWith(overrides);
+			if (expectPromptInArgs) {
+				expect(spawnArgs).toContain('--');
+				expect(spawnArgs).toContain('hello');
+			} else {
+				expect(spawnArgs).not.toContain('--');
+				expect(spawnArgs).not.toContain('hello');
+			}
 		});
 	});
 
 	describe('stdin write guard for non-stream-json-input agents', () => {
 		it('should NOT write stream-json to stdin when prompt is already in CLI args (Codex --json)', () => {
-			// Codex uses --json for JSON *output*, not input. The prompt goes as a CLI arg.
-			// Without the promptViaStdin guard, isStreamJsonMode (true from --json) would
-			// cause the prompt to be double-sent: once in CLI args and once via stdin.
 			vi.mocked(getAgentCapabilities).mockReturnValueOnce({
 				supportsStreamJsonInput: false,
 			} as any);
 
-			const { spawner } = createTestContext();
+			const { spawnArgs } = spawnWith({
+				toolType: 'codex',
+				command: 'codex',
+				args: ['exec', '--json', '--dangerously-bypass-approvals-and-sandbox'],
+				prompt: 'test prompt',
+			});
 
-			spawner.spawn(
-				createBaseConfig({
-					toolType: 'codex',
-					command: 'codex',
-					args: ['exec', '--json', '--dangerously-bypass-approvals-and-sandbox'],
-					prompt: 'test prompt',
-				})
-			);
-
-			// Prompt should be in CLI args
-			const spawnArgs = mockSpawn.mock.calls[0][1] as string[];
 			expect(spawnArgs).toContain('--');
 			expect(spawnArgs).toContain('test prompt');
-
-			// stdin should NOT have received the prompt as stream-json
-			// buildStreamJsonMessage should NOT have been called
 			expect(buildStreamJsonMessage).not.toHaveBeenCalled();
-			// stdin.write should only be called for actual stdin delivery, not here
-			// stdin.end should be called (to close stdin for batch mode)
 			expect(mockChildProcess.stdin.end).toHaveBeenCalled();
 		});
 	});
 
 	describe('child process event handling', () => {
-		it('should listen on "close" event (not "exit") to ensure all stdio data is drained', () => {
-			const { spawner } = createTestContext();
-
-			spawner.spawn(createBaseConfig({ prompt: 'test' }));
-
-			// Verify 'close' is registered (ensures all stdout/stderr data is consumed
-			// before exit handler runs - fixes data loss for short-lived processes)
-			const onCalls = mockChildProcess.on.mock.calls as [string, Function][];
-			const eventNames = onCalls.map(([event]) => event);
-			expect(eventNames).toContain('close');
+		it.each([
+			['should listen on "close" event (not "exit") to ensure all stdio data is drained', 'close'],
+			['should listen for "error" events on the child process', 'error'],
+		])('%s', (_label, eventName) => {
+			spawnWith({ prompt: 'test' });
+			const eventNames = (mockChildProcess.on.mock.calls as [string, Function][]).map(
+				([event]) => event
+			);
+			expect(eventNames).toContain(eventName);
 		});
 
 		it('does not settle the turn on "exit" alone (that listener only arms the stdio watchdog)', async () => {
@@ -1959,16 +1681,6 @@ describe('ChildProcessSpawner', () => {
 			handlers.get('close')?.(130);
 			await vi.waitFor(() => expect(onExit).toHaveBeenCalledWith(config.sessionId, 130));
 			expect(processes.has(config.sessionId)).toBe(false);
-		});
-
-		it('should listen for "error" events on the child process', () => {
-			const { spawner } = createTestContext();
-
-			spawner.spawn(createBaseConfig({ prompt: 'test' }));
-
-			const onCalls = mockChildProcess.on.mock.calls as [string, Function][];
-			const eventNames = onCalls.map(([event]) => event);
-			expect(eventNames).toContain('error');
 		});
 	});
 
@@ -2193,30 +1905,30 @@ describe('ChildProcessSpawner', () => {
 	});
 
 	describe('resume mode with prompt-embed image handling', () => {
-		it('should embed image paths in prompt when resuming with imageResumeMode=prompt-embed', () => {
+		function spawnWithImages(
+			imageResumeMode: 'prompt-embed' | undefined,
+			savedPaths: string[],
+			overrides: Partial<ProcessConfig>
+		) {
 			vi.mocked(getAgentCapabilities).mockReturnValueOnce({
 				supportsStreamJsonInput: false,
-				imageResumeMode: 'prompt-embed',
+				imageResumeMode,
 			} as any);
-			vi.mocked(saveImageToTempFile).mockReturnValueOnce('/tmp/maestro-image-0.png');
+			for (const p of savedPaths) vi.mocked(saveImageToTempFile).mockReturnValueOnce(p);
+			return spawnWith({
+				toolType: 'codex',
+				command: 'codex',
+				args: ['exec', 'resume', 'thread-123', '--json'],
+				images: ['data:image/png;base64,abc123'],
+				prompt: 'describe this image',
+				imageArgs: (path: string) => ['-i', path],
+				...overrides,
+			});
+		}
 
-			const { spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({
-					toolType: 'codex',
-					command: 'codex',
-					args: ['exec', 'resume', 'thread-123', '--json'],
-					images: ['data:image/png;base64,abc123'],
-					prompt: 'describe this image',
-					imageArgs: (path: string) => ['-i', path],
-				})
-			);
-
-			const spawnArgs = mockSpawn.mock.calls[0][1] as string[];
-			// Should NOT have -i flag (resume mode skips it)
+		it('should embed image paths in prompt when resuming with imageResumeMode=prompt-embed', () => {
+			const { spawnArgs } = spawnWithImages('prompt-embed', ['/tmp/maestro-image-0.png'], {});
 			expect(spawnArgs).not.toContain('-i');
-			// Should have the modified prompt with image paths embedded
 			expect(spawnArgs).toContain('--');
 			const promptArg = spawnArgs[spawnArgs.indexOf('--') + 1];
 			expect(promptArg).toContain('[Attached images:');
@@ -2225,60 +1937,19 @@ describe('ChildProcessSpawner', () => {
 		});
 
 		it('should use -i flag for initial spawn even when imageResumeMode=prompt-embed', () => {
-			vi.mocked(getAgentCapabilities).mockReturnValueOnce({
-				supportsStreamJsonInput: false,
-				imageResumeMode: 'prompt-embed',
-			} as any);
-			vi.mocked(saveImageToTempFile).mockReturnValueOnce('/tmp/maestro-image-0.png');
-
-			const { spawner } = createTestContext();
-
-			// Args do NOT contain 'resume' - this is an initial spawn
-			spawner.spawn(
-				createBaseConfig({
-					toolType: 'codex',
-					command: 'codex',
-					args: ['exec', '--json'],
-					images: ['data:image/png;base64,abc123'],
-					prompt: 'describe this image',
-					imageArgs: (path: string) => ['-i', path],
-				})
-			);
-
-			const spawnArgs = mockSpawn.mock.calls[0][1] as string[];
-			// Should have -i flag (initial spawn uses it)
+			const { spawnArgs } = spawnWithImages('prompt-embed', ['/tmp/maestro-image-0.png'], {
+				args: ['exec', '--json'],
+			});
 			expect(spawnArgs).toContain('-i');
 			expect(spawnArgs).toContain('/tmp/maestro-image-0.png');
 		});
 
 		it('should send modified prompt via stdin in resume mode when promptViaStdin is true', () => {
-			vi.mocked(getAgentCapabilities).mockReturnValueOnce({
-				supportsStreamJsonInput: false,
-				imageResumeMode: 'prompt-embed',
-			} as any);
-			vi.mocked(saveImageToTempFile).mockReturnValueOnce('/tmp/maestro-image-0.png');
-
-			const { spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({
-					toolType: 'codex',
-					command: 'codex',
-					args: ['exec', 'resume', 'thread-123', '--json'],
-					images: ['data:image/png;base64,abc123'],
-					prompt: 'describe this image',
-					imageArgs: (path: string) => ['-i', path],
-					sendPromptViaStdinRaw: true,
-				})
-			);
-
-			const spawnArgs = mockSpawn.mock.calls[0][1] as string[];
-			// Should NOT have -i flag
+			const { spawnArgs } = spawnWithImages('prompt-embed', ['/tmp/maestro-image-0.png'], {
+				sendPromptViaStdinRaw: true,
+			});
 			expect(spawnArgs).not.toContain('-i');
-			// Prompt should NOT be in args (sent via stdin instead)
 			expect(spawnArgs).not.toContain('--');
-
-			// The modified prompt with image prefix should be sent via stdin
 			const writtenData = mockChildProcess.stdin.write.mock.calls[0][0];
 			expect(writtenData).toContain('[Attached images:');
 			expect(writtenData).toContain('/tmp/maestro-image-0.png');
@@ -2286,28 +1957,14 @@ describe('ChildProcessSpawner', () => {
 		});
 
 		it('should handle multiple images in resume mode', () => {
-			vi.mocked(getAgentCapabilities).mockReturnValueOnce({
-				supportsStreamJsonInput: false,
-				imageResumeMode: 'prompt-embed',
-			} as any);
-			vi.mocked(saveImageToTempFile)
-				.mockReturnValueOnce('/tmp/maestro-image-0.png')
-				.mockReturnValueOnce('/tmp/maestro-image-1.jpg');
-
-			const { spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({
-					toolType: 'codex',
-					command: 'codex',
-					args: ['exec', 'resume', 'thread-123', '--json'],
+			const { spawnArgs } = spawnWithImages(
+				'prompt-embed',
+				['/tmp/maestro-image-0.png', '/tmp/maestro-image-1.jpg'],
+				{
 					images: ['data:image/png;base64,abc123', 'data:image/jpeg;base64,def456'],
 					prompt: 'compare these images',
-					imageArgs: (path: string) => ['-i', path],
-				})
+				}
 			);
-
-			const spawnArgs = mockSpawn.mock.calls[0][1] as string[];
 			expect(spawnArgs).not.toContain('-i');
 			const promptArg = spawnArgs[spawnArgs.indexOf('--') + 1];
 			expect(promptArg).toContain('/tmp/maestro-image-0.png');
@@ -2316,28 +1973,12 @@ describe('ChildProcessSpawner', () => {
 		});
 
 		it('should NOT use prompt-embed when imageResumeMode is undefined', () => {
-			vi.mocked(getAgentCapabilities).mockReturnValueOnce({
-				supportsStreamJsonInput: false,
-				imageResumeMode: undefined,
-			} as any);
-			vi.mocked(saveImageToTempFile).mockReturnValueOnce('/tmp/maestro-image-0.png');
-
-			const { spawner } = createTestContext();
-
-			// Even with 'resume' in args, if imageResumeMode is undefined, use -i flag
-			spawner.spawn(
-				createBaseConfig({
-					toolType: 'opencode',
-					command: 'opencode',
-					args: ['run', '--session', 'sess-123', '--format', 'json'],
-					images: ['data:image/png;base64,abc123'],
-					prompt: 'describe this image',
-					imageArgs: (path: string) => ['-f', path],
-				})
-			);
-
-			const spawnArgs = mockSpawn.mock.calls[0][1] as string[];
-			// Should have -f flag (uses default file-based args)
+			const { spawnArgs } = spawnWithImages(undefined, ['/tmp/maestro-image-0.png'], {
+				toolType: 'opencode',
+				command: 'opencode',
+				args: ['run', '--session', 'sess-123', '--format', 'json'],
+				imageArgs: (path: string) => ['-f', path],
+			});
 			expect(spawnArgs).toContain('-f');
 			expect(spawnArgs).toContain('/tmp/maestro-image-0.png');
 		});
@@ -2710,99 +2351,73 @@ describe('ChildProcessSpawner', () => {
 				expect(JSON.stringify(vi.mocked(logger[level]).mock.calls)).not.toContain(secret);
 			}
 		});
-		it('auto-enables shell for a .cmd command on Windows', () => {
-			const { spawner } = createTestContext();
-
-			spawner.spawn(createBaseConfig({ command: 'claude.cmd' }));
-
-			const options = mockSpawn.mock.calls[0][2] as { shell?: boolean | string };
-			expect(options.shell).toBe(true);
-		});
-
-		it('auto-enables shell for a .bat command on Windows', () => {
-			const { spawner } = createTestContext();
-
-			spawner.spawn(createBaseConfig({ command: 'agent.bat' }));
-
-			const options = mockSpawn.mock.calls[0][2] as { shell?: boolean | string };
-			expect(options.shell).toBe(true);
-		});
-
-		it('quotes a batch-file command path that contains spaces', () => {
-			const { spawner } = createTestContext();
-			const cmdPath = 'C:\\Users\\First Last\\AppData\\Roaming\\npm\\claude.cmd';
-
-			spawner.spawn(createBaseConfig({ command: cmdPath }));
-
-			const spawnCommand = mockSpawn.mock.calls[0][0] as string;
-			const options = mockSpawn.mock.calls[0][2] as { shell?: boolean | string };
-			expect(options.shell).toBe(true);
-			expect(spawnCommand).toBe(`"${cmdPath}"`);
-		});
-
-		it('does not quote a batch-file command path without spaces', () => {
-			const { spawner } = createTestContext();
-			const cmdPath = 'C:\\npm\\claude.cmd';
-
-			spawner.spawn(createBaseConfig({ command: cmdPath }));
-
-			const spawnCommand = mockSpawn.mock.calls[0][0] as string;
-			const options = mockSpawn.mock.calls[0][2] as { shell?: boolean | string };
-			expect(options.shell).toBe(true);
-			expect(spawnCommand).toBe(cmdPath);
-		});
-
-		it('does not auto-enable shell for a .cmd command off Windows', () => {
-			vi.mocked(isWindows).mockReturnValue(false);
-			const { spawner } = createTestContext();
-
-			spawner.spawn(createBaseConfig({ command: 'claude.cmd' }));
-
-			const options = mockSpawn.mock.calls[0][2] as { shell?: boolean | string };
-			expect(options.shell).toBe(false);
+		it.each([
+			{
+				label: 'auto-enables shell for a .cmd command on Windows',
+				windows: true,
+				command: 'claude.cmd',
+				expectedShell: true,
+				expectedCommand: 'claude.cmd',
+			},
+			{
+				label: 'auto-enables shell for a .bat command on Windows',
+				windows: true,
+				command: 'agent.bat',
+				expectedShell: true,
+				expectedCommand: 'agent.bat',
+			},
+			{
+				label: 'quotes a batch-file command path that contains spaces',
+				windows: true,
+				command: 'C:\\Users\\First Last\\AppData\\Roaming\\npm\\claude.cmd',
+				expectedShell: true,
+				expectedCommand: '"C:\\Users\\First Last\\AppData\\Roaming\\npm\\claude.cmd"',
+			},
+			{
+				label: 'does not quote a batch-file command path without spaces',
+				windows: true,
+				command: 'C:\\npm\\claude.cmd',
+				expectedShell: true,
+				expectedCommand: 'C:\\npm\\claude.cmd',
+			},
+			{
+				label: 'does not auto-enable shell for a .cmd command off Windows',
+				windows: false,
+				command: 'claude.cmd',
+				expectedShell: false,
+				expectedCommand: 'claude.cmd',
+			},
+		])('$label', ({ windows, command, expectedShell, expectedCommand }) => {
+			vi.mocked(isWindows).mockReturnValue(windows);
+			const { spawnCommand, spawnOptions } = spawnWith({ command });
+			expect(spawnOptions.shell).toBe(expectedShell);
+			expect(spawnCommand).toBe(expectedCommand);
 		});
 	});
 
 	describe('agentSessionId seeding (for resumed sessions)', () => {
-		// Regression: Copilot CLI emits `session.resume` (no sessionId) instead of
-		// `session.start` when resuming a session, so StdoutHandler.emitSessionIdIfNeeded
-		// can never populate managedProcess.agentSessionId from the stream. Without the
-		// config-time seed, ExitHandler.awaitCopilotShutdown bails at its
-		// `if (!agentSessionId) return` guard, the disk-derived final answer and the
-		// context window snapshot never reach the renderer, and the UI surfaces the
-		// streamed commentary deltas instead of the authoritative task_complete.summary.
-		it('seeds managedProcess.agentSessionId from config when provided (Copilot resume)', () => {
-			const { processes, spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({
-					toolType: 'copilot-cli',
-					command: 'copilot',
-					args: ['--output-format', 'json', '--resume=cp-resumed-1'],
-					prompt: 'follow-up question',
-					agentSessionId: 'cp-resumed-1',
-				})
-			);
-
-			const proc = processes.get('test-session');
-			expect(proc?.agentSessionId).toBe('cp-resumed-1');
-		});
-
-		it('leaves managedProcess.agentSessionId undefined for fresh sessions (will be set from stdout later)', () => {
-			const { processes, spawner } = createTestContext();
-
-			spawner.spawn(
-				createBaseConfig({
-					toolType: 'copilot-cli',
-					command: 'copilot',
-					args: ['--output-format', 'json'],
-					prompt: 'first message',
-					// No agentSessionId - fresh session, sessionId will arrive via session.start
-				})
-			);
-
-			const proc = processes.get('test-session');
-			expect(proc?.agentSessionId).toBeUndefined();
+		it.each([
+			[
+				'seeds managedProcess.agentSessionId from config when provided (Copilot resume)',
+				['--output-format', 'json', '--resume=cp-resumed-1'],
+				'follow-up question',
+				'cp-resumed-1',
+			],
+			[
+				'leaves managedProcess.agentSessionId undefined for fresh sessions (will be set from stdout later)',
+				['--output-format', 'json'],
+				'first message',
+				undefined,
+			],
+		])('%s', (_label, args, prompt, agentSessionId) => {
+			const { proc } = spawnWith({
+				toolType: 'copilot-cli',
+				command: 'copilot',
+				args,
+				prompt,
+				agentSessionId,
+			});
+			expect(proc?.agentSessionId).toBe(agentSessionId);
 		});
 	});
 

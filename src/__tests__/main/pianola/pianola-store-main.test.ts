@@ -12,9 +12,7 @@ import * as path from 'path';
 import { spawn } from 'child_process';
 import { once } from 'events';
 
-vi.mock('electron', () => ({
-	app: { getPath: () => os.tmpdir() },
-}));
+vi.mock('electron', async () => (await import('../../helpers/mockElectron')).createMockElectron());
 
 import {
 	readRules,

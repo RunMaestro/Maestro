@@ -24,6 +24,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { installCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -138,11 +139,9 @@ describe('sqlite tables', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
+		({ consoleSpy: logSpy, consoleErrorSpy: errorSpy } = installCliProcessSpies({
+			exitBehavior: '__exit__',
+		}));
 	});
 
 	it('sends the resolved path on sqlite_list_objects', async () => {
@@ -252,11 +251,9 @@ describe('sqlite schema', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
+		({ consoleSpy: logSpy, consoleErrorSpy: errorSpy } = installCliProcessSpies({
+			exitBehavior: '__exit__',
+		}));
 	});
 
 	it('sends the resolved path, the name, and a kind only when given', async () => {
@@ -395,11 +392,9 @@ describe('sqlite rows', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
+		({ consoleSpy: logSpy, consoleErrorSpy: errorSpy } = installCliProcessSpies({
+			exitBehavior: '__exit__',
+		}));
 	});
 
 	it('sends the resolved path, the window, and no sort or filter by default', async () => {
@@ -465,12 +460,7 @@ describe('sqlite rows', () => {
 			'__exit__'
 		);
 		const json = JSON.parse(String(logSpy.mock.calls[0][0]));
-		expect(json).toEqual({
-			success: false,
-			error: 'Unterminated string',
-			path: DB,
-			filterProblem,
-		});
+		expect(json).toEqual({ success: false, error: 'Unterminated string', path: DB, filterProblem });
 	});
 
 	it('prints the window as a table with NULL, BLOB sizes, and exact big integers', async () => {
@@ -552,11 +542,9 @@ describe('sqlite count', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
+		({ consoleSpy: logSpy, consoleErrorSpy: errorSpy } = installCliProcessSpies({
+			exitBehavior: '__exit__',
+		}));
 	});
 
 	it('sends the resolved path and no filter by default', async () => {
@@ -643,11 +631,9 @@ describe('sqlite blob', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
+		({ consoleSpy: logSpy, consoleErrorSpy: errorSpy } = installCliProcessSpies({
+			exitBehavior: '__exit__',
+		}));
 	});
 
 	it('sends the resolved paths and the rowid, and says what it wrote', async () => {
@@ -756,11 +742,9 @@ describe('sqlite info', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
+		({ consoleSpy: logSpy, consoleErrorSpy: errorSpy } = installCliProcessSpies({
+			exitBehavior: '__exit__',
+		}));
 	});
 
 	it('sends the resolved path on sqlite_read_summary, with no check by default', async () => {
@@ -874,11 +858,9 @@ describe('sqlite query', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
+		({ consoleSpy: logSpy, consoleErrorSpy: errorSpy } = installCliProcessSpies({
+			exitBehavior: '__exit__',
+		}));
 	});
 
 	it('sends the resolved path, the statement as written, and the first 50 rows', async () => {
@@ -1291,11 +1273,9 @@ describe('sqlite query --output', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
+		({ consoleSpy: logSpy, consoleErrorSpy: errorSpy } = installCliProcessSpies({
+			exitBehavior: '__exit__',
+		}));
 	});
 
 	it('asks the app to write every row to the resolved path, format from its name', async () => {
@@ -1406,11 +1386,9 @@ describe('sqlite history', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
+		({ consoleSpy: logSpy, consoleErrorSpy: errorSpy } = installCliProcessSpies({
+			exitBehavior: '__exit__',
+		}));
 	});
 
 	it('lists the statements newest first, with ids, outcomes, values, and errors', async () => {
@@ -1534,11 +1512,9 @@ describe('sqlite log', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
+		({ consoleSpy: logSpy, consoleErrorSpy: errorSpy } = installCliProcessSpies({
+			exitBehavior: '__exit__',
+		}));
 	});
 
 	it('lists every write newest first: what it did, where it stands, its statement', async () => {
@@ -1690,11 +1666,9 @@ describe('sqlite set', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
+		({ consoleSpy: logSpy, consoleErrorSpy: errorSpy } = installCliProcessSpies({
+			exitBehavior: '__exit__',
+		}));
 	});
 
 	it('sends the row, the value, and the per-call unlock, and says what changed', async () => {
@@ -1831,11 +1805,9 @@ describe('sqlite insert and delete', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
+		({ consoleSpy: logSpy, consoleErrorSpy: errorSpy } = installCliProcessSpies({
+			exitBehavior: '__exit__',
+		}));
 	});
 
 	it('sends the values and the per-call unlock, and prints the row as stored', async () => {
@@ -2035,11 +2007,9 @@ describe('sqlite undo', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
+		({ consoleSpy: logSpy, consoleErrorSpy: errorSpy } = installCliProcessSpies({
+			exitBehavior: '__exit__',
+		}));
 	});
 
 	it('sends the step and the per-call unlock, and says what it undid', async () => {
@@ -2219,11 +2189,9 @@ describe('sqlite transaction', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
+		({ consoleSpy: logSpy, consoleErrorSpy: errorSpy } = installCliProcessSpies({
+			exitBehavior: '__exit__',
+		}));
 	});
 
 	it('sends the statements, the end, and the per-call unlock, and prints each outcome', async () => {

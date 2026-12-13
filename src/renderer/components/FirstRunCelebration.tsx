@@ -8,7 +8,7 @@
  * Special "Standing Ovation" variation appears if the first Auto Run exceeds 15 minutes.
  */
 
-import { useEffect, useRef, useCallback, useState } from 'react';
+import { useCallback } from 'react';
 import {
 	PartyPopper,
 	Rocket,
@@ -19,28 +19,18 @@ import {
 	ArrowRight,
 	Sparkles,
 } from 'lucide-react';
-import confetti from 'canvas-confetti';
 import type { Theme } from '../types';
-import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { formatShortcutKeys } from '../utils/shortcutFormatter';
 import { formatDurationVerbose as formatDuration } from '../../shared/formatters';
-import { Z_LAYERS } from '../constants/zLayers';
+import {
+	CelebrationOverlay,
+	CELEBRATION_CONFETTI_COLORS,
+	type ConfettiLauncher,
+} from './ui/CelebrationOverlay';
 
 // 15 minutes in milliseconds - threshold for "Standing Ovation" variation
 const STANDING_OVATION_THRESHOLD_MS = 15 * 60 * 1000;
-
-// Confetti colors - celebratory palette (defined outside component to avoid recreating on each render)
-const CONFETTI_COLORS = [
-	'#FFD700', // Gold
-	'#FF6B6B', // Red
-	'#4ECDC4', // Teal
-	'#45B7D1', // Blue
-	'#FFA726', // Orange
-	'#BA68C8', // Purple
-	'#F48FB1', // Pink
-	'#FFEAA7', // Yellow
-];
 
 interface FirstRunCelebrationProps {
 	theme: Theme;
@@ -73,12 +63,6 @@ export function FirstRunCelebration({
 	isLeaderboardRegistered,
 	disableConfetti = false,
 }: FirstRunCelebrationProps): JSX.Element {
-	const containerRef = useRef<HTMLDivElement>(null);
-	const onCloseRef = useRef(onClose);
-	onCloseRef.current = onClose;
-
-	const [isClosing, setIsClosing] = useState(false);
-
 	// Determine if this qualifies for "Standing Ovation" variation
 	const isStandingOvation = elapsedTimeMs >= STANDING_OVATION_THRESHOLD_MS;
 
@@ -86,146 +70,58 @@ export function FirstRunCelebration({
 	const goldColor = '#FFD700';
 	const purpleAccent = theme.colors.accent;
 
-	// Fire confetti burst
-	const fireConfetti = useCallback(() => {
-		// Skip if disabled by user preference
-		if (disableConfetti) return;
+	const handleFireConfetti = useCallback(
+		(launch: ConfettiLauncher) => {
+			const defaults = {
+				particleCount: isStandingOvation ? 600 : 400,
+				angle: 90,
+				spread: 100,
+				startVelocity: isStandingOvation ? 80 : 60,
+				gravity: 0.8,
+				decay: 0.9,
+				drift: 1.5,
+				scalar: 1.2,
+				ticks: 300,
+				flat: false,
+				shapes: ['circle', 'star', 'square'] as ('circle' | 'star' | 'square')[],
+				colors: CELEBRATION_CONFETTI_COLORS,
+			};
 
-		// Check for reduced motion preference
-		const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-		if (prefersReducedMotion) return;
+			launch({ ...defaults, origin: { x: 0.5, y: 1 } });
+			launch({ ...defaults, particleCount: defaults.particleCount / 2, origin: { x: 0.1, y: 1 } });
+			launch({ ...defaults, particleCount: defaults.particleCount / 2, origin: { x: 0.9, y: 1 } });
 
-		const defaults = {
-			particleCount: isStandingOvation ? 600 : 400,
-			angle: 90,
-			spread: 100,
-			startVelocity: isStandingOvation ? 80 : 60,
-			gravity: 0.8,
-			decay: 0.9,
-			drift: 1.5,
-			scalar: 1.2,
-			ticks: 300,
-			flat: false,
-			shapes: ['circle', 'star', 'square'] as ('circle' | 'star' | 'square')[],
-			colors: CONFETTI_COLORS,
-			zIndex: Z_LAYERS.CONFETTI,
-			disableForReducedMotion: true,
-		};
-
-		// Center burst
-		confetti({
-			...defaults,
-			origin: { x: 0.5, y: 1 },
-		});
-
-		// Left burst
-		confetti({
-			...defaults,
-			particleCount: defaults.particleCount / 2,
-			origin: { x: 0.1, y: 1 },
-		});
-
-		// Right burst
-		confetti({
-			...defaults,
-			particleCount: defaults.particleCount / 2,
-			origin: { x: 0.9, y: 1 },
-		});
-
-		// Extra star burst for standing ovation
-		if (isStandingOvation) {
-			setTimeout(() => {
-				confetti({
-					...defaults,
-					particleCount: 100,
-					shapes: ['star'] as 'star'[],
-					colors: [goldColor, '#FFA500', '#FFD700'],
-					origin: { x: 0.5, y: 0.3 },
-					startVelocity: 40,
-					spread: 360,
-				});
-			}, 500);
-		}
-	}, [isStandingOvation, goldColor, disableConfetti]);
-
-	// Fire confetti on mount
-	useEffect(() => {
-		fireConfetti();
-	}, []);
-
-	// Handle close with confetti
-	const handleClose = useCallback(() => {
-		if (isClosing) return;
-		setIsClosing(true);
-
-		// Fire closing confetti
-		fireConfetti();
-
-		// Wait then close
-		setTimeout(() => {
-			onCloseRef.current();
-		}, 1000);
-	}, [isClosing, fireConfetti]);
-
-	// Handle keyboard events
-	useEffect(() => {
-		const handleKeyDown = (e: KeyboardEvent) => {
-			if (e.key === 'Enter' || e.key === 'Escape') {
-				e.preventDefault();
-				handleClose();
+			if (isStandingOvation) {
+				launch(
+					{
+						...defaults,
+						particleCount: 100,
+						shapes: ['star'] as 'star'[],
+						colors: [goldColor, '#FFA500', '#FFD700'],
+						origin: { x: 0.5, y: 0.3 },
+						startVelocity: 40,
+						spread: 360,
+					},
+					500
+				);
 			}
-		};
-
-		window.addEventListener('keydown', handleKeyDown);
-		return () => window.removeEventListener('keydown', handleKeyDown);
-	}, [handleClose]);
-
-	// Register with layer stack
-	useModalLayer(
-		MODAL_PRIORITIES.STANDING_OVATION, // Use same high priority as standing ovation
-		'First Auto Run Celebration',
-		handleClose
+		},
+		[isStandingOvation, goldColor]
 	);
 
-	// Focus container on mount
-	useEffect(() => {
-		containerRef.current?.focus();
-	}, []);
-
 	return (
-		<>
-			{/* Dark backdrop */}
-			<div
-				className="fixed inset-0 z-[99997] animate-in fade-in duration-500"
-				onClick={handleClose}
-				style={{
-					backgroundColor: 'rgba(0, 0, 0, 0.85)',
-				}}
-			/>
-
-			{/* Confetti renders at Z_LAYERS.CONFETTI */}
-
-			{/* Modal container */}
-			<div
-				ref={containerRef}
-				className="fixed inset-0 flex items-center justify-center z-[99999] pointer-events-none p-4"
-				role="dialog"
-				aria-modal="true"
-				aria-label="First Auto Run Celebration"
-				tabIndex={-1}
-			>
-				{/* Main content card */}
-				<div
-					className={`relative max-w-lg w-full rounded-2xl shadow-2xl overflow-hidden transition-all duration-500 pointer-events-auto ${
-						isClosing ? 'opacity-0 scale-95' : 'animate-in zoom-in-95'
-					}`}
-					onClick={(e) => e.stopPropagation()}
-					style={{
-						backgroundColor: theme.colors.bgSidebar,
-						border: `2px solid ${isStandingOvation ? goldColor : purpleAccent}`,
-						boxShadow: `0 0 40px ${isStandingOvation ? goldColor : purpleAccent}40`,
-					}}
-				>
+		<CelebrationOverlay
+			theme={theme}
+			priority={MODAL_PRIORITIES.STANDING_OVATION}
+			layerName="First Auto Run Celebration"
+			borderColor={isStandingOvation ? goldColor : purpleAccent}
+			closeDelayMs={1000}
+			disableConfetti={disableConfetti}
+			onFireConfetti={handleFireConfetti}
+			onClose={onClose}
+		>
+			{({ isClosing, handleClose }) => (
+				<>
 					{/* Header with glow */}
 					<div
 						className="relative px-8 pt-8 pb-4 text-center"
@@ -442,9 +338,9 @@ export function FirstRunCelebration({
 							Press Enter or Escape to dismiss
 						</p>
 					</div>
-				</div>
-			</div>
-		</>
+				</>
+			)}
+		</CelebrationOverlay>
 	);
 }
 

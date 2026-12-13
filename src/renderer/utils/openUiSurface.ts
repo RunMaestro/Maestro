@@ -3,7 +3,7 @@
  * `shared/uiSurfaces.ts`). This is the renderer end of `maestro-cli open`,
  * and the single place that knows how a surface id becomes a modal-store call.
  *
- * Everything routes through `getModalActions()`, so a surface opened from the
+ * Everything routes through `useModalStore`, so a surface opened from the
  * CLI lands in exactly the state a hotkey or command-palette entry would
  * produce - including the modal layer stack and Escape handling.
  */
@@ -11,7 +11,7 @@
 import { useHostedAgentSettingsStore } from '../stores/hostedAgentSettingsStore';
 import { openRandomDidYouKnowTip } from '../services/didYouKnow';
 import type { CueModalData, ModalId } from '../stores/modalStore';
-import { getModalActions, useModalStore } from '../stores/modalStore';
+import { useModalStore } from '../stores/modalStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useUIStore } from '../stores/uiStore';
 import { useFeedbackDraftStore } from '../stores/feedbackDraftStore';
@@ -49,7 +49,7 @@ export function openUiSurface(surfaceId: string, tabId?: string): OpenUiSurfaceR
 	const refusal = uiSurfaceRefusal(surface, tab, useSettingsStore.getState().encoreFeatures);
 	if (refusal) return { ok: false, error: refusal };
 
-	const actions = getModalActions();
+	const { openModal } = useModalStore.getState();
 
 	switch (surface.id) {
 		case 'did-you-know':
@@ -68,11 +68,12 @@ export function openUiSurface(surfaceId: string, tabId?: string): OpenUiSurfaceR
 			return { ok: true };
 		}
 		case 'settings':
-			actions.openSettings(tab ? (tab.id as SettingsTab) : undefined);
+			openModal('settings', { tab: tab ? (tab.id as SettingsTab) : undefined });
 			return { ok: true };
 		case 'cue':
-			if (tab) actions.openCueModalWithTab(tab.id as NonNullable<CueModalData['initialTab']>);
-			else actions.setCueModalOpen(true);
+			if (tab)
+				openModal('cueModal', { initialTab: tab.id as NonNullable<CueModalData['initialTab']> });
+			else openModal('cueModal');
 			return { ok: true };
 		case 'usage-dashboard':
 			// The dashboard reads its initial tab from the UI store on mount, so
@@ -80,7 +81,7 @@ export function openUiSurface(surfaceId: string, tabId?: string): OpenUiSurfaceR
 			if (tab) {
 				useUIStore.getState().setUsageDashboardViewMode(tab.id as UsageDashboardViewMode);
 			}
-			actions.setUsageDashboardOpen(true);
+			openModal('usageDashboard');
 			return { ok: true };
 		case 'quick-chat': {
 			// A separate window owned by the main process, and only the Electron
@@ -121,7 +122,7 @@ export function openUiSurface(surfaceId: string, tabId?: string): OpenUiSurfaceR
 			openPromptLinks();
 			return { ok: true };
 		case 'quick-actions':
-			actions.setQuickActionOpen(true, 'main');
+			openModal('quickAction', { initialMode: 'main' });
 			return { ok: true };
 		case 'feedback': {
 			// Same as the Feedback button: a parked draft is restored, not replaced

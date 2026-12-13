@@ -13,13 +13,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
 
-vi.mock('electron', () => ({
-	shell: {
-		openPath: vi.fn(),
-		openExternal: vi.fn(),
-		showItemInFolder: vi.fn(),
-	},
-}));
+vi.mock('electron', async () => (await import('../../helpers/mockElectron')).createMockElectron());
 
 // shell.openPath never settles on Linux (MAESTRO-QH). Default to "not Linux" so
 // every CI leg awaits it; the Linux case flips it.

@@ -14,6 +14,7 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import type { Theme } from '../../types';
 import { useSwipeGestures } from '../../hooks/utils/useSwipeGestures';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 
 /**
  * How long after the sheet opens a tap on its scrim is ignored. A sheet opened
@@ -89,17 +90,17 @@ export function PhoneBottomSheet({
 		if (open) openedAtRef.current = Date.now();
 	}, [open]);
 
-	useEffect(() => {
-		if (!open) return;
-		const onKeyDown = (e: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			if (e.key === 'Escape') {
 				e.preventDefault();
 				onClose();
 			}
-		};
-		window.addEventListener('keydown', onKeyDown);
-		return () => window.removeEventListener('keydown', onKeyDown);
-	}, [open, onClose]);
+		},
+		{ enabled: open }
+	);
 
 	const closeFromScrim = useCallback(() => {
 		if (Date.now() - openedAtRef.current < scrimArmMs) return;

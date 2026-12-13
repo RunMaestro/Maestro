@@ -19,12 +19,11 @@ const METHODS: Record<string, string> = {
 	browser: 'clearSessionData createTab relayAction relayClose relayFrame relayInput relayOpen',
 	campaign: 'list record show',
 	claude:
-		'deleteMessagePair getAllNamedSessions getCommands getGlobalStats getProjectStats getSessionOrigins getSessionTimestamps getSkills listSessions listSessionsPaginated readSessionMessages registerSessionOrigin searchSessions updateSessionContextUsage updateSessionName updateSessionStarred usage:refresh-all',
+		'getCommands getProjectStats getSessionOrigins getSkills registerSessionOrigin updateSessionContextUsage updateSessionName updateSessionStarred usage:refresh-all',
 	cli: 'getActivity',
 	codex: 'usage:refresh-all',
 	'concerto-html': 'release restore',
-	context:
-		'cancelGrooming cleanupGroomingSession createGroomingSession getStoredSession groomContext sendGroomingPrompt',
+	context: 'cancelGrooming getStoredSession groomContext',
 	contextTimeline: 'clearCaptures getCaptures',
 	coworking: 'getInstallStatus removeSession',
 	'cross-agent': 'cancel send',
@@ -61,7 +60,6 @@ const METHODS: Record<string, string> = {
 	// The browser records what its user opens and browses, and reads it back for the prompt.
 	journey: 'append path read',
 	leaderboard: 'get getInstallationId getLongestRuns',
-	live: 'getLiveSessions getStatus',
 	logger: 'getLogLevel log',
 	// Read-only: a browser-spawned agent needs it to build the same system prompt.
 	maestroRun: 'readyPath',
@@ -113,7 +111,7 @@ const EVENTS: Record<string, string> = {
 	agents: 'snapshot-updated',
 	app: 'systemResume',
 	autorun: 'delegation fileChanged statusChanged',
-	claude: 'globalStatsUpdate projectStatsUpdate',
+	claude: 'projectStatsUpdate',
 	cli: 'activityChange',
 	'cross-agent': 'chunk',
 	cue: 'activityUpdate',

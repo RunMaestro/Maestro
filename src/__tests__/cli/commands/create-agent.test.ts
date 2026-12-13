@@ -4,6 +4,11 @@
  */
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import {
+	installCliProcessSpies,
+	type CliProcessSpies,
+	mockMaestroClientWith,
+} from '../helpers/cliCommandHarness';
 
 // Mock maestro-client
 vi.mock('../../../cli/services/maestro-client', () => ({
@@ -31,15 +36,15 @@ import {
 } from '../../../shared/agentConstants';
 
 describe('create-agent command', () => {
-	let consoleSpy: MockInstance;
-	let consoleErrorSpy: MockInstance;
-	let processExitSpy: MockInstance;
+	let spies: CliProcessSpies;
+	let consoleSpy: CliProcessSpies['consoleSpy'];
+	let consoleErrorSpy: CliProcessSpies['consoleErrorSpy'];
+	let processExitSpy: CliProcessSpies['processExitSpy'];
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		spies = installCliProcessSpies({ exitBehavior: 'noop' });
+		({ consoleSpy, consoleErrorSpy, processExitSpy } = spies);
 	});
 
 	describe('successful creation', () => {
@@ -53,9 +58,7 @@ describe('create-agent command', () => {
 				success: true,
 				sessionId: 'new-id-123',
 			});
-			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-				action({ sendCommand } as never)
-			);
+			mockMaestroClientWith(withMaestroClient, sendCommand);
 
 			await createAgent('My Agent', { cwd: '/tmp/project', type: 'claude-code' });
 
@@ -348,8 +351,7 @@ describe('create-agent command', () => {
 
 			await createAgent('JSON Agent', { cwd: '/tmp', type: 'claude-code', json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.success).toBe(true);
 			expect(parsed.agentId).toBe('json-id');
 			expect(parsed.name).toBe('JSON Agent');
@@ -367,8 +369,7 @@ describe('create-agent command', () => {
 		it('should reject invalid agent type in JSON mode', async () => {
 			await createAgent('Bad Agent', { cwd: '/tmp', type: 'invalid-type', json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.success).toBe(false);
 			expect(parsed.error).toContain('Invalid agent type');
 		});
@@ -421,8 +422,7 @@ describe('create-agent command', () => {
 
 			await createAgent('No App', { cwd: '/tmp', type: 'claude-code', json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.success).toBe(false);
 			expect(parsed.error).toBe('Connection refused');
 		});
@@ -545,9 +545,9 @@ describe('create-agent --codex-transport', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		({ consoleSpy, consoleErrorSpy, processExitSpy } = installCliProcessSpies({
+			exitBehavior: 'noop',
+		}));
 	});
 
 	it.each([

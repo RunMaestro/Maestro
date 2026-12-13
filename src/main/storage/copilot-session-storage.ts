@@ -20,7 +20,6 @@ import type {
 } from '../agents';
 import type { ToolType, SshRemoteConfig } from '../../shared/types';
 import { BaseSessionStorage } from './base-session-storage';
-import type { SearchableMessage } from './base-session-storage';
 import { isExpectedRemoteError } from './remote-error-utils';
 import { ModelUsageAccumulator } from '../../shared/modelUsage';
 import type { ModelTokenUsage } from '../../shared/tokenUsage';
@@ -431,9 +430,9 @@ export class CopilotSessionStorage extends BaseSessionStorage {
 			)
 		);
 
-		return sessions
-			.filter((session): session is AgentSessionInfo => session !== null)
-			.sort((a, b) => new Date(b.modifiedAt).getTime() - new Date(a.modifiedAt).getTime());
+		return BaseSessionStorage.sortSessionsByModifiedDesc(
+			sessions.filter((session): session is AgentSessionInfo => session !== null)
+		);
 	}
 
 	/**
@@ -479,9 +478,9 @@ export class CopilotSessionStorage extends BaseSessionStorage {
 				this.loadSessionInfo(projectPath, sessionId, sshConfig, eventsStats.get(sessionId)?.size)
 		);
 
-		return sessions
-			.filter((session): session is AgentSessionInfo => session !== null)
-			.sort((a, b) => new Date(b.modifiedAt).getTime() - new Date(a.modifiedAt).getTime());
+		return BaseSessionStorage.sortSessionsByModifiedDesc(
+			sessions.filter((session): session is AgentSessionInfo => session !== null)
+		);
 	}
 
 	/**
@@ -705,31 +704,6 @@ export class CopilotSessionStorage extends BaseSessionStorage {
 
 		const { messages } = parseEvents(eventsContent);
 		return BaseSessionStorage.applyMessagePagination(messages, options);
-	}
-
-	/** Get searchable user/assistant messages for session search. */
-	protected async getSearchableMessages(
-		sessionId: string,
-		_projectPath: string,
-		sshConfig?: SshRemoteConfig
-	): Promise<SearchableMessage[]> {
-		// Guard: verify session belongs to the requested project before returning content
-		if (!(await this.sessionMatchesProject(sessionId, _projectPath, sshConfig))) {
-			return [];
-		}
-
-		const eventsContent = await this.readEventsFile(sessionId, sshConfig);
-		if (!eventsContent) {
-			return [];
-		}
-
-		return parseEvents(eventsContent)
-			.messages.filter((message) => message.role === 'user' || message.role === 'assistant')
-			.map((message) => ({
-				role: message.role as 'user' | 'assistant',
-				textContent: message.content,
-			}))
-			.filter((message) => message.textContent.trim().length > 0);
 	}
 
 	/** Get the filesystem path to a session's events.jsonl file. */

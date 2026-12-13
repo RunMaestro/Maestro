@@ -13,6 +13,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { ensurePianolaEnabled } from './pianola';
+import { failBare } from '../services/session-command';
 import {
 	parseClaudeTranscriptLine,
 	parseCodexTranscriptLine,
@@ -161,10 +162,7 @@ export function pianolaLearn(options: PianolaLearnOptions): void {
 		if (known && !agents.includes(known)) agents.push(known);
 	}
 	if (agents.length === 0) {
-		const message = '--agent must include claude-code, codex and/or grok';
-		if (options.json) console.log(JSON.stringify({ success: false, error: message }));
-		else console.error(message);
-		process.exit(1);
+		failBare('--agent must include claude-code, codex and/or grok', options.json);
 	}
 
 	const sessionLimit = options.limit
@@ -176,10 +174,7 @@ export function pianolaLearn(options: PianolaLearnOptions): void {
 	if (options.since) {
 		const parsed = Date.parse(options.since);
 		if (isNaN(parsed)) {
-			const message = `--since must be a date (e.g. 2026-06-01), got "${options.since}"`;
-			if (options.json) console.log(JSON.stringify({ success: false, error: message }));
-			else console.error(message);
-			process.exit(1);
+			failBare(`--since must be a date (e.g. 2026-06-01), got "${options.since}"`, options.json);
 		}
 		sinceMs = parsed;
 	}

@@ -14,8 +14,7 @@ src/renderer/components/Wizard/
 ├── WizardContext.tsx           # Provider + hook; re-exports the constants below
 ├── WizardContext/              # reducer.ts, types.ts, constants.ts (WIZARD_TOTAL_STEPS, STEP_INDEX), persistence.ts, navigation.ts, messageIds.ts
 ├── WizardResumeModal.tsx       # Resume incomplete wizard dialog
-├── WizardExitConfirmModal.tsx  # Exit confirmation dialog
-├── ExistingDocsModal.tsx       # Existing playbook choice (ExistingAutoRunDocsModal.tsx beside it)
+├── ExistingDocsModal.tsx       # Existing playbook choice
 ├── ScreenReaderAnnouncement.tsx # Accessibility announcements
 ├── screens/                    # One folder per step: <Name>Screen.tsx + components/, hooks/, utils/, types.ts
 │   ├── AgentSelectionScreen/       # Step 1: Choose AI agent
@@ -23,7 +22,7 @@ src/renderer/components/Wizard/
 │   ├── ConversationScreen/         # Step 3: AI project discovery
 │   ├── PreparingPlanScreen/        # Step 4: Document generation (hooks/usePreparingPlanGeneration.ts)
 │   └── PhaseReviewScreen/          # Step 5: Review generated plan (DocumentReview.tsx)
-├── shared/                     # PlannerModelBar.tsx + usePlannerModel.ts, projectIdentity.ts, wizardHelpers.ts, DocumentEditor/, DocumentSelector.tsx, WizardMarkdown.tsx, TypingIndicator.tsx
+├── shared/                     # PlannerModelBar.tsx + usePlannerModel.ts, projectIdentity.ts, wizardHelpers.ts, DocumentEditor/, DocumentSelector.tsx, WizardMarkdown.tsx, TypingIndicator.tsx; also the parts both wizards share: WizardExitConfirmModal.tsx, WizardConfidenceIndicator.tsx, WizardMessageBubble.tsx, AustinFactTypewriter.tsx
 ├── services/                   # Business logic
 │   ├── wizardPrompts.ts           # System prompts, response parser
 │   ├── conversationManager.ts     # AI conversation handling
@@ -280,8 +279,8 @@ tab in EVERY agent - the per-tab sync effect only ever looks at the active tab,
 so relying on it left background wizard tabs showing a dead wizard until clicked.
 
 Closing the wizard TAB is the deliberate exception: it warns the user first and
-passes `skipHistory`, and the tab is going away regardless. `WizardExitConfirmDialog`
-takes a `willCloseTab` prop for exactly this reason - it must not promise the
+passes `skipHistory`, and the tab is going away regardless. `WizardExitConfirmModal`
+(`Wizard/shared/`) takes a `willCloseTab` prop in its inline variant for exactly this reason - it must not promise the
 user their progress is lost when the in-place path keeps it.
 
 ### Which wizard is running: one source of truth
@@ -314,11 +313,9 @@ Two rules follow:
 
 ```
 src/renderer/components/InlineWizard/
-├── WizardConversationView.tsx  # Conversation phase UI (WizardMessageBubble, WizardConfidenceGauge, WizardModePrompt, WizardPill)
-├── WizardInputPanel.tsx        # Input with confidence gauge
-├── WizardExitConfirmDialog.tsx # Exit confirmation (takes willCloseTab)
-├── DocumentGenerationView/     # Generation phase: DocumentGenerationView.tsx + components/, hooks/, utils/
-├── AustinFactsDisplay.tsx      # Austin Facts shown while generating; StreamingDocumentPreview, GenerationCompleteOverlay beside it
+├── WizardConversationView.tsx  # Conversation phase UI (WizardMessageBubble from Wizard/shared/, WizardModePrompt, WizardPill)
+├── WizardInputPanel.tsx        # Input with WizardConfidenceIndicator + WizardExitConfirmModal (Wizard/shared/)
+├── DocumentGenerationView/     # Generation phase: DocumentGenerationView.tsx + components/, utils/ (Austin Facts via Wizard/shared/AustinFactTypewriter.tsx)
 └── index.ts
 
 src/renderer/hooks/batch/useInlineWizard.ts    # Thin composer over hooks/batch/inlineWizard/
@@ -333,4 +330,4 @@ src/renderer/utils/wizardActivity.ts           # Live per-tab activity + agent r
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Modify inline wizard prompts | `src/prompts/wizard-*.md`                                                                                                                                    |
 | Change confidence threshold  | `READY_CONFIDENCE_THRESHOLD` in `src/renderer/services/inlineWizardConversation.ts` (a duplicate copy sits in `WizardConversationView.tsx`; keep them equal) |
-| Modify generation UI         | `DocumentGenerationView/`, `AustinFactsDisplay.tsx`                                                                                                          |
+| Modify generation UI         | `DocumentGenerationView/`, `Wizard/shared/AustinFactTypewriter.tsx`                                                                                          |

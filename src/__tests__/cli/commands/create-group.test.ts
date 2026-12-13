@@ -3,7 +3,8 @@
  * @description Tests for the create-group CLI command
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies, mockMaestroClientReply } from '../helpers/cliCommandHarness';
 import type { Group } from '../../../shared/types';
 
 // Mock maestro-client
@@ -19,10 +20,9 @@ vi.mock('../../../cli/services/storage', () => ({
 }));
 
 // Mock formatter
-vi.mock('../../../cli/output/formatter', () => ({
-	formatError: vi.fn((msg) => `Error: ${msg}`),
-	formatSuccess: vi.fn((msg) => `Success: ${msg}`),
-}));
+vi.mock('../../../cli/output/formatter', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliFormatter()
+);
 
 import { createGroup } from '../../../cli/commands/create-group';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
@@ -30,18 +30,8 @@ import { readGroups, resolveGroupId } from '../../../cli/services/storage';
 import { formatError, formatSuccess } from '../../../cli/output/formatter';
 
 /** Capture the payload the command sends, and reply with `result`. */
-function mockSend(result: Record<string, unknown>) {
-	let captured: Record<string, unknown> = {};
-	vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-		action({
-			sendCommand: vi.fn().mockImplementation((payload: Record<string, unknown>) => {
-				captured = payload;
-				return Promise.resolve(result);
-			}),
-		} as never)
-	);
-	return () => captured;
-}
+const mockSend = (result: Record<string, unknown>) =>
+	mockMaestroClientReply(withMaestroClient, result).getLastPayload;
 
 /** Pretend the desktop persisted this group, so the readback check passes. */
 function persisted(group: Partial<Group> & { id: string }): void {
@@ -51,16 +41,9 @@ function persisted(group: Partial<Group> & { id: string }): void {
 }
 
 describe('create-group command', () => {
-	let consoleSpy: MockInstance;
-	let processExitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
+	const spies = useCliProcessSpies({ exitBehavior: 'noop' }, () => {
 		vi.mocked(resolveGroupId).mockImplementation((id: string) => id);
 		vi.mocked(readGroups).mockReturnValue([]);
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
 	});
 
 	describe('successful creation', () => {
@@ -79,8 +62,8 @@ describe('create-group command', () => {
 			expect(payload().emoji).toBeUndefined();
 			expect(payload()).not.toHaveProperty('parentGroupId');
 			expect(formatSuccess).toHaveBeenCalledWith('Created group "My Group"');
-			expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('group-id-123'));
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.consoleSpy).toHaveBeenCalledWith(expect.stringContaining('group-id-123'));
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('should send emoji when provided', async () => {
@@ -90,7 +73,7 @@ describe('create-group command', () => {
 			await createGroup('Team', { emoji: '🚀' });
 
 			expect(payload().emoji).toBe('🚀');
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('should send a built-in icon and normalize its case', async () => {
@@ -100,7 +83,7 @@ describe('create-group command', () => {
 			await createGroup('Team', { icon: 'Rocket' });
 
 			expect(payload().icon).toBe('rocket');
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('should uppercase a hex color before sending it', async () => {
@@ -110,7 +93,7 @@ describe('create-group command', () => {
 			await createGroup('Team', { color: '#ef4444' });
 
 			expect(payload().color).toBe('#EF4444');
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('should accept a plugin-namespaced icon id', async () => {
@@ -120,7 +103,7 @@ describe('create-group command', () => {
 			await createGroup('Team', { icon: 'my-plugin/my-pack/my-icon' });
 
 			expect(payload().icon).toBe('my-plugin/my-pack/my-icon');
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('should combine an icon with a color', async () => {
@@ -131,7 +114,7 @@ describe('create-group command', () => {
 
 			expect(payload().icon).toBe('shield');
 			expect(payload().color).toBe('#22C55E');
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('should resolve a partial parent group ID', async () => {
@@ -143,7 +126,7 @@ describe('create-group command', () => {
 
 			expect(resolveGroupId).toHaveBeenCalledWith('company');
 			expect(payload().parentGroupId).toBe('group-company-full');
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('should output the persisted group when --json is set', async () => {
@@ -152,7 +135,7 @@ describe('create-group command', () => {
 
 			await createGroup('JSON Group', { json: true, icon: 'star', color: '#3b82f6' });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.success).toBe(true);
 			expect(parsed.groupId).toBe('json-id');
 			expect(parsed.group).toMatchObject({ icon: 'star', color: '#3B82F6' });
@@ -164,13 +147,13 @@ describe('create-group command', () => {
 			await createGroup('   ', {});
 
 			expect(formatError).toHaveBeenCalledWith('Group name must not be empty');
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('should reject an empty name in JSON mode', async () => {
 			await createGroup('', { json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.success).toBe(false);
 			expect(parsed.error).toContain('must not be empty');
 		});
@@ -179,7 +162,7 @@ describe('create-group command', () => {
 			await createGroup('Team', { emoji: '🚀', icon: 'rocket' });
 
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('not both'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
 
@@ -187,7 +170,7 @@ describe('create-group command', () => {
 			await createGroup('Team', { icon: 'not-an-icon' });
 
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('Unknown icon'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
 
@@ -195,7 +178,7 @@ describe('create-group command', () => {
 			await createGroup('Team', { color: 'reddish' });
 
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('Invalid color'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
 
@@ -207,7 +190,7 @@ describe('create-group command', () => {
 			await createGroup('Project', { parent: 'nope' });
 
 			expect(formatError).toHaveBeenCalledWith('Group not found: nope');
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
 	});
@@ -222,7 +205,7 @@ describe('create-group command', () => {
 
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('not stored as requested'));
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('older than this CLI'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('should fail when the group is missing entirely after the write', async () => {
@@ -234,7 +217,7 @@ describe('create-group command', () => {
 			expect(formatError).toHaveBeenCalledWith(
 				expect.stringContaining('was not found after the write')
 			);
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 
@@ -249,7 +232,7 @@ describe('create-group command', () => {
 			await createGroup('Nope', {});
 
 			expect(formatError).toHaveBeenCalledWith('Group creation not configured');
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('should handle connection error', async () => {
@@ -258,7 +241,7 @@ describe('create-group command', () => {
 			await createGroup('No App', {});
 
 			expect(formatError).toHaveBeenCalledWith('App not running');
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('should handle connection error in JSON mode', async () => {
@@ -266,7 +249,7 @@ describe('create-group command', () => {
 
 			await createGroup('No App', { json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.success).toBe(false);
 			expect(parsed.error).toBe('Connection refused');
 		});

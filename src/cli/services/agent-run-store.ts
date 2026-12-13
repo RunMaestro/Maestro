@@ -513,11 +513,6 @@ export function readAgentRuns(): AgentRun[] {
 	return [...live, ...archived.filter((run) => !seen.has(run.id))];
 }
 
-export function writeAgentRuns(runs: AgentRun[]): void {
-	const validated = runs.map(assertAgentRun);
-	withStoreLock(() => writeRunsSnapshot(validated));
-}
-
 export function upsertAgentRun(run: AgentRun): AgentRun {
 	const validated = assertAgentRun(run);
 	return withStoreLock(() => {
@@ -746,7 +741,7 @@ export function readAgentRunEvents(runId?: string): AgentRunEvent[] {
  * Returns true when a rotation happened. Only the most recent archive is kept;
  * an older archive is overwritten.
  */
-export function rotateEventLogIfNeeded(): boolean {
+function rotateEventLogIfNeeded(): boolean {
 	const log = readEventLog();
 	if (!log) {
 		return false;
@@ -779,11 +774,6 @@ export function readCampaigns(): Campaign[] {
 	const nativeIds = new Set(nativeCampaigns.map((campaign) => campaign.id));
 	const pianolaCampaigns = readPianolaCampaigns().filter((campaign) => !nativeIds.has(campaign.id));
 	return [...nativeCampaigns, ...pianolaCampaigns];
-}
-
-export function writeCampaigns(campaigns: Campaign[]): void {
-	const validated = campaigns.map(assertCampaign);
-	withStoreLock(() => atomicWriteJson(CAMPAIGNS_FILE, { campaigns: validated }));
 }
 
 export function upsertCampaign(campaign: Campaign): Campaign {

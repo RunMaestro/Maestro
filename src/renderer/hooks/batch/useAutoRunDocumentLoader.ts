@@ -11,7 +11,7 @@
  */
 
 import { useEffect, useCallback, useRef } from 'react';
-import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
+import { useSessionStore, selectActiveSession, updateSessionWith } from '../../stores/sessionStore';
 import { useBatchStore } from '../../stores/batchStore';
 import { useUIStore } from '../../stores/uiStore';
 import { isWebDesktop } from '../../utils/runtimeContext';
@@ -119,7 +119,6 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 	});
 
 	// --- Store actions (stable via getState) ---
-	const { setSessions } = useSessionStore.getState();
 	const {
 		setDocumentList: setAutoRunDocumentList,
 		setDocumentTree: setAutoRunDocumentTree,
@@ -137,25 +136,17 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 	);
 
 	// Helper: update a session's autoRunContent if it actually changed.
-	const applySelectedContent = useCallback(
-		(sessionId: string, nextContent: string) => {
-			setSessions((prev) => {
-				const target = prev.find((s) => s.id === sessionId);
-				if (!target) return prev;
-				if (target.autoRunContent === nextContent) return prev;
-				return prev.map((s) =>
-					s.id === sessionId
-						? {
-								...s,
-								autoRunContent: nextContent,
-								autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
-							}
-						: s
-				);
-			});
-		},
-		[setSessions]
-	);
+	const applySelectedContent = useCallback((sessionId: string, nextContent: string) => {
+		updateSessionWith(sessionId, (s) =>
+			s.autoRunContent === nextContent
+				? s
+				: {
+						...s,
+						autoRunContent: nextContent,
+						autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
+					}
+		);
+	}, []);
 
 	const autoRunPanelActive = useUIStore(
 		(s) => !isWebDesktop() || (s.rightPanelOpen && s.activeRightTab === 'autorun')
@@ -227,17 +218,11 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 								if (currentLoadSequence !== loadSequenceRef.current) return;
 								content = contentResult.success ? contentResult.content || '' : '';
 							}
-							setSessions((prev) =>
-								prev.map((s) =>
-									s.id === sessionId
-										? {
-												...s,
-												autoRunContent: content,
-												autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
-											}
-										: s
-								)
-							);
+							updateSessionWith(sessionId, (s) => ({
+								...s,
+								autoRunContent: content,
+								autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
+							}));
 						}
 					}
 				} finally {
@@ -254,17 +239,11 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 				);
 				if (currentLoadSequence !== loadSequenceRef.current) return;
 				const newContent = contentResult.success ? contentResult.content || '' : '';
-				setSessions((prev) =>
-					prev.map((s) =>
-						s.id === sessionId
-							? {
-									...s,
-									autoRunContent: newContent,
-									autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
-								}
-							: s
-					)
-				);
+				updateSessionWith(sessionId, (s) => ({
+					...s,
+					autoRunContent: newContent,
+					autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
+				}));
 			}
 		};
 

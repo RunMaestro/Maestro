@@ -1,4 +1,4 @@
-import type { Session } from '../../renderer/types';
+import type { AITab, Session } from '../../renderer/types';
 import type { SessionInfo } from '../../shared/types';
 
 /**
@@ -58,6 +58,40 @@ export function createMockSession(overrides: Partial<Session> = {}): Session {
 		activeGroupId: null,
 		...overrides,
 	} as Session;
+}
+
+/**
+ * Shared test factory for a `Session` pre-populated with a single AI tab.
+ *
+ * Avoids repeating the 15-30 line `createMockSession` + default `AITab` wiring
+ * in renderer suites that require an active AI tab.
+ */
+export function createMockSessionWithTab(
+	overrides: Partial<Session> = {},
+	tabOverrides: Partial<AITab> = {}
+): Session {
+	const tab: AITab = {
+		id: 'tab-1',
+		agentSessionId: null,
+		name: null,
+		starred: false,
+		logs: [],
+		inputValue: '',
+		stagedImages: [],
+		createdAt: 0,
+		state: 'idle',
+		...tabOverrides,
+	} as AITab;
+	const aiTabs = overrides.aiTabs ?? [tab];
+	const activeTabId = overrides.activeTabId ?? aiTabs[0]?.id ?? tab.id;
+	const unifiedTabOrder =
+		overrides.unifiedTabOrder ?? aiTabs.map((t) => ({ type: 'ai' as const, id: t.id }));
+	return createMockSession({
+		aiTabs,
+		activeTabId,
+		unifiedTabOrder,
+		...overrides,
+	});
 }
 
 /** The three agent modes a parity test renders a surface in. */

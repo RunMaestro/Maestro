@@ -17,9 +17,9 @@
  * Settings must not use it.
  */
 
-import { getModalActions } from '../stores/modalStore';
+import { useModalStore } from '../stores/modalStore';
 
 export function launchFromSettings(open: () => void): void {
-	getModalActions().closeSettings();
+	useModalStore.getState().closeModal('settings');
 	open();
 }

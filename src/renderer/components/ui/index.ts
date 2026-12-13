@@ -111,3 +111,36 @@ export type { StartTruncatedTextProps } from './StartTruncatedText';
 
 export { ShortcutHint, shortcutSuffix } from './ShortcutHint';
 export type { ShortcutHintProps } from './ShortcutHint';
+
+export { CelebrationOverlay, CELEBRATION_CONFETTI_COLORS } from './CelebrationOverlay';
+export type {
+	CelebrationOverlayProps,
+	CelebrationOverlayRenderProps,
+	ConfettiLauncher,
+} from './CelebrationOverlay';
+
+export { CatalogBrowserModal } from './CatalogBrowserModal';
+export type { CatalogBrowserModalProps } from './CatalogBrowserModal';
+
+export {
+	ContextMenu,
+	ContextMenuItem,
+	ContextMenuDivider,
+	ContextMenuFlyout,
+	useFlyoutSubmenu,
+} from './ContextMenu';
+export type {
+	ContextMenuProps,
+	ContextMenuItemProps,
+	ContextMenuDividerProps,
+	ContextMenuFlyoutProps,
+} from './ContextMenu';
+
+export { SearchPaletteModal } from './SearchPaletteModal';
+export type { SearchPaletteModalProps } from './SearchPaletteModal';
+
+export { HighlightSnippet } from './HighlightSnippet';
+export type { HighlightSnippetProps } from './HighlightSnippet';
+
+export { OnboardingStepFooter } from './OnboardingStepFooter';
+export type { OnboardingStepFooterProps } from './OnboardingStepFooter';

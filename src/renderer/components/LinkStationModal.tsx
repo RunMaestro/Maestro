@@ -4,7 +4,7 @@ import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useSshRemotes } from '../hooks/remote/useSshRemotes';
 import { useStationPeers } from '../hooks/federation/useStationSidebar';
-import { getModalActions, selectModalOpen, useModalStore } from '../stores/modalStore';
+import { openConfirmModal, selectModalOpen, useModalStore } from '../stores/modalStore';
 import { notifyToast } from '../stores/notificationStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import {
@@ -106,7 +106,7 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 }
 
 export function requestUnlinkStation(remoteId: string, name: string): void {
-	getModalActions().showConfirmation(
+	openConfirmModal(
 		`Unlink "${name}" and remove the agent rows added by this station from your Left Bar?`,
 		() => {
 			if (!unlinkFederationStation(remoteId)) {

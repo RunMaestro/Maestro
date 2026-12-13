@@ -4,7 +4,8 @@
  * `cue schedule`, and `cue trigger`.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -47,13 +48,10 @@ let tmpDir: string;
 let dataDir: string;
 let projectRoot: string;
 let keyFilePath: string;
-let logSpy: MockInstance;
-let errorSpy: MockInstance;
-let exitSpy: MockInstance;
 let savedUserData: string | undefined;
 
 function stdoutText(): string {
-	return logSpy.mock.calls.map((c) => String(c[0])).join('\n');
+	return spies.consoleSpy.mock.calls.map((c) => String(c[0])).join('\n');
 }
 
 function stdoutJson<T = Record<string, unknown>>(): T {
@@ -62,29 +60,19 @@ function stdoutJson<T = Record<string, unknown>>(): T {
 
 async function expectExitCode(fn: () => Promise<void>, expected: ExitCode): Promise<void> {
 	await expect(fn()).rejects.toThrow('__exit__');
-	expect(exitSpy).toHaveBeenCalledWith(expected);
+	expect(spies.processExitSpy).toHaveBeenCalledWith(expected);
 }
 
-beforeEach(() => {
+const spies = useCliProcessSpies({ exitBehavior: '__exit__' }, () => {
 	tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cli-cue-policy-')));
 	dataDir = path.join(tmpDir, 'data');
 	projectRoot = path.join(tmpDir, 'project');
 	fs.mkdirSync(dataDir, { recursive: true });
 	fs.mkdirSync(projectRoot, { recursive: true });
-
-	// Explicit 0o600 policy key file so headless Tier 3 tests pass INV-CUE-POL-06
-	// deterministically on CI machines without an OS keyring.
 	keyFilePath = path.join(tmpDir, 'tier3-policy.key');
 	fs.writeFileSync(keyFilePath, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
-
 	savedUserData = process.env.MAESTRO_USER_DATA;
 	process.env.MAESTRO_USER_DATA = dataDir;
-
-	logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-	errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-		throw new Error('__exit__');
-	});
 });
 
 afterEach(() => {
@@ -132,7 +120,7 @@ describe('maestro-cli cue policy commands', () => {
 		expect(all.ok).toBe(true);
 		expect(all.count).toBeGreaterThanOrEqual(28);
 
-		logSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		await cuePolicyList({ dataDir, tier: '0', json: true });
 		const tier0 = stdoutJson<{
 			ok: boolean;
@@ -147,11 +135,11 @@ describe('maestro-cli cue policy commands', () => {
 		await cuePolicyPreset('get', undefined, { dataDir, json: true });
 		expect(stdoutJson<{ preset: string }>().preset).toBe('balanced');
 
-		logSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		await cuePolicyPreset('set', 'strict', { dataDir, json: true });
 		expect(stdoutJson<{ preset: string }>().preset).toBe('strict');
 
-		logSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		await cuePolicyPreset(undefined, undefined, { dataDir, json: true });
 		expect(stdoutJson<{ preset: string }>().preset).toBe('strict');
 	});
@@ -177,14 +165,14 @@ describe('maestro-cli cue policy commands', () => {
 		expect(granted.waiver.receiptId).toMatch(/^wr_/);
 
 		// Active waivers list includes it
-		logSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		await cuePolicyWaivers({ active: true, dataDir, json: true });
 		const active = stdoutJson<{ count: number; waivers: Array<{ waiverId: string }> }>();
 		expect(active.count).toBe(1);
 		expect(active.waivers[0].waiverId).toBe(granted.waiver.waiverId);
 
 		// Revoke by ID
-		logSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		await cuePolicyRevoke(granted.waiver.waiverId, {
 			reason: 'Batch finished',
 			dataDir,
@@ -193,23 +181,23 @@ describe('maestro-cli cue policy commands', () => {
 		expect(stdoutJson<{ ok: boolean }>().ok).toBe(true);
 
 		// Active list is now empty, --all still shows the revoked waiver
-		logSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		await cuePolicyWaivers({ active: true, dataDir, json: true });
 		expect(stdoutJson<{ count: number }>().count).toBe(0);
 
-		logSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		await cuePolicyWaivers({ all: true, dataDir, json: true });
 		expect(stdoutJson<{ count: number }>().count).toBe(1);
 
 		// Grant two Tier 2 waivers and revoke --all
-		logSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		await cuePolicyWaive('cue.risk.shell-untrusted-payload', {
 			scope: 'once',
 			subscription: 'sub-a',
 			dataDir,
 			json: true,
 		});
-		logSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		await cuePolicyWaive('cue.risk.cost-or-rate-cap-bypass', {
 			scope: 'duration',
 			ttl: '1h',
@@ -218,12 +206,12 @@ describe('maestro-cli cue policy commands', () => {
 			json: true,
 		});
 
-		logSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		await cuePolicyRevoke(undefined, { all: true, reason: 'Lockdown', dataDir, json: true });
 		expect(stdoutJson<{ ok: boolean; count: number }>().count).toBe(2);
 
 		// Audit log recorded waiver grants and revocations
-		logSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		await cuePolicyAudit({ limit: '20', dataDir, json: true });
 		const audit = stdoutJson<{ ok: boolean; events: Array<{ kind: string }> }>();
 		expect(audit.ok).toBe(true);
@@ -260,8 +248,8 @@ describe('maestro-cli cue policy commands', () => {
 		});
 
 		// Tier 3 without confirmation phrase fails closed with expectedConfirmPhrase
-		logSpy.mockClear();
-		exitSpy.mockClear();
+		spies.consoleSpy.mockClear();
+		spies.processExitSpy.mockClear();
 		await expectExitCode(
 			() =>
 				cuePolicyWaive('cue.critical.unattended-full-access', {
@@ -287,8 +275,8 @@ describe('maestro-cli cue policy commands', () => {
 		expect(tier3Fail.expectedConfirmPhrase).toBe('ALLOW FULL ACCESS pr-triage');
 
 		// Providing exact confirmation phrase + >=8 char reason + explicit key file succeeds
-		logSpy.mockClear();
-		exitSpy.mockClear();
+		spies.consoleSpy.mockClear();
+		spies.processExitSpy.mockClear();
 		await cuePolicyWaive('cue.critical.unattended-full-access', {
 			scope: 'duration',
 			ttl: '1h',
@@ -365,7 +353,7 @@ describe('maestro-cli cue policy commands', () => {
 		expect(listed.count).toBe(1);
 		expect(listed.escalations[0].escalationId).toBe('esc-42');
 
-		logSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		await cuePolicyResolve('esc-42', {
 			approve: true,
 			token: 'tok-xyz',
@@ -389,7 +377,7 @@ describe('maestro-cli cue policy commands', () => {
 			'wr_test123'
 		);
 
-		logSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		await cuePolicyResolve('esc-42', {
 			abort: true,
 			token: 'tok-xyz',
@@ -434,7 +422,7 @@ describe('maestro-cli cue susfactor commands', () => {
 		expect(listed.count).toBe(1);
 		expect(listed.blocks[0].contentHash).toBe('deadbeef12345678');
 
-		logSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		await cueSusFactorAllow('sub-pr', 'deadbeef12345678', {
 			reason: 'False positive in code snippet',
 			dataDir,
@@ -444,7 +432,7 @@ describe('maestro-cli cue susfactor commands', () => {
 		expect(allowed.ok).toBe(true);
 		expect(allowed.policyReceiptId).toMatch(/^wr_/);
 
-		logSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		await cueSusFactorDismiss('sub-pr', 'deadbeef12345678', { dataDir, json: true });
 		expect(stdoutJson<{ ok: boolean }>().ok).toBe(true);
 	});
@@ -504,8 +492,8 @@ describe('Inline policy flags and --force non-bypass contract', () => {
 		expect(blocked.remediation.summary).toBeTruthy();
 
 		// Now pass explicit --acknowledge-risk + --confirm-phrase + --reason + key file -> succeeds!
-		logSpy.mockClear();
-		exitSpy.mockClear();
+		spies.consoleSpy.mockClear();
+		spies.processExitSpy.mockClear();
 		await bundleImport('0.18.6-RC', riskyBundle, {
 			workspace: [`proj=${importProj}`],
 			dataDir: importDataDir,
@@ -516,7 +504,7 @@ describe('Inline policy flags and --force non-bypass contract', () => {
 			policyKeyFile: keyFilePath,
 			json: true,
 		});
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 		expect(stdoutJson<{ success: boolean; applied: boolean }>().applied).toBe(true);
 	});
 
@@ -554,8 +542,8 @@ describe('Inline policy flags and --force non-bypass contract', () => {
 		);
 
 		// Explicit --acknowledge-risk grants the Tier 2 waiver and writes the task
-		logSpy.mockClear();
-		exitSpy.mockClear();
+		spies.consoleSpy.mockClear();
+		spies.processExitSpy.mockClear();
 		await cueSchedule({
 			in: '1h',
 			agent: 'Builder',
@@ -565,7 +553,7 @@ describe('Inline policy flags and --force non-bypass contract', () => {
 			dataDir,
 			json: true,
 		});
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 		expect(stdoutJson<{ ok: boolean }>().ok).toBe(true);
 	});
 
@@ -667,7 +655,7 @@ describe('Inline policy flags and --force non-bypass contract', () => {
 		// Here we use an auto-generated name (no --name) with both --prompt and --notify,
 		// and a 1-minute heartbeat under strict preset (or verify exact persisted names).
 		await cuePolicyPreset('set', 'strict', { dataDir, json: true });
-		logSpy.mockClear();
+		spies.consoleSpy.mockClear();
 
 		await cueSchedule({
 			agent: 'agent-sched',
@@ -744,7 +732,7 @@ describe('Inline policy flags and --force non-bypass contract', () => {
 		expect(stdoutJson<{ policyId: string }>().policyId).toBe('cue.critical.unattended-full-access');
 
 		// Trigger by pipeline_name fallback: also caught by CLI policy gate!
-		logSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		await expectExitCode(
 			() => cueTrigger('RiskyPipeline', { dataDir, json: true }),
 			ExitCode.PolicyBlocked
@@ -790,7 +778,7 @@ describe('Inline policy flags and --force non-bypass contract', () => {
 		expect(granted.grantedWaivers[0].pipelineName).toBe('PipelineA');
 
 		// PipelineB in the same project MUST still be blocked!
-		logSpy.mockClear();
+		spies.consoleSpy.mockClear();
 		await expectExitCode(
 			() =>
 				enforceConfigPolicyWithInlineFlags(
@@ -863,7 +851,7 @@ describe('Inline policy flags and --force non-bypass contract', () => {
 
 			// 2. Timeout MUST NOT have replayed the grant offline!
 			runningSpy.mockReturnValue(false);
-			logSpy.mockClear();
+			spies.consoleSpy.mockClear();
 			await cuePolicyWaivers({ all: true, dataDir, json: true });
 			expect(stdoutJson<{ count: number }>().count).toBe(0);
 		} finally {

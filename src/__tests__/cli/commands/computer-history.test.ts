@@ -5,7 +5,8 @@
  * fenced as untrusted in text output and flagged in JSON.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -46,9 +47,6 @@ import {
 } from '../../../shared/computer-history/status';
 import { segmentRelativePath } from '../../../shared/computer-history/paths';
 
-let logSpy: MockInstance;
-let errSpy: MockInstance;
-
 function store(...parts: string[]) {
 	return path.join(h.configDir, 'computer-history', ...parts);
 }
@@ -61,22 +59,16 @@ function writeEvents(startMs: number, events: Record<string, unknown>[]) {
 }
 
 function output(): string {
-	return logSpy.mock.calls.map((c) => String(c[0])).join('\n');
+	return spies.consoleSpy.mock.calls.map((c) => String(c[0])).join('\n');
 }
 
 function lastJson(): Record<string, unknown> {
-	return JSON.parse(String(logSpy.mock.calls[logSpy.mock.calls.length - 1][0]));
+	return JSON.parse(String(spies.consoleSpy.mock.calls[spies.consoleSpy.mock.calls.length - 1][0]));
 }
 
-beforeEach(() => {
-	vi.clearAllMocks();
+const spies = useCliProcessSpies({ exitBehavior: '__exit__' }, () => {
 	h.configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-cli-'));
 	h.flags = { computerHistory: true };
-	logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-	errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-	vi.spyOn(process, 'exit').mockImplementation(() => {
-		throw new Error('__exit__');
-	});
 	const now = Date.now();
 	writeEvents(now - 60_000, [
 		{
@@ -411,7 +403,7 @@ describe('writes (over WS)', () => {
 		await computerHistoryRulesAdd({ app: 'NoSuchApp', json: true });
 		expect(lastJson()).toMatchObject({ matchesNothingSeen: true, matches: [] });
 		await computerHistoryRulesAdd({ app: 'NoSuchApp' });
-		expect(errSpy.mock.calls.map((c) => String(c[0])).join('\n')).toMatch(
+		expect(spies.consoleErrorSpy.mock.calls.map((c) => String(c[0])).join('\n')).toMatch(
 			/matches no app seen recently/
 		);
 	});

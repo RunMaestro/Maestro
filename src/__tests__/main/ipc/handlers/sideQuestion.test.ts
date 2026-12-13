@@ -18,10 +18,6 @@ import { groomContext } from '../../../../main/utils/context-groomer';
 import type { ProcessManager } from '../../../../main/process-manager';
 import type { AgentDetector } from '../../../../main/agents';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 vi.mock('electron', async () =>
 	(await import('../../../helpers/mockElectron')).createMockElectron()
 );

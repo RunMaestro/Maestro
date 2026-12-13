@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
 import type { Theme, ToolType } from '../../../../../types';
 import type { CreatedFileInfo } from '../types';
 import { countCreatedFileTasks } from '../utils/createdFiles';
 import { PlannerModelBar } from '../../../shared/PlannerModelBar';
 import { DocumentGenerationProgress } from '../../../shared/DocumentGenerationProgress';
-import { AustinFactTypewriter } from './AustinFactTypewriter';
-import { CreatedFilesList } from './CreatedFilesList';
+import { AustinFactTypewriter } from '../../../shared/AustinFactTypewriter';
+import { CreatedFilesList } from '../../../shared/CreatedFilesList';
+import { useElapsedGenerationTime } from '../../../shared/useElapsedGenerationTime';
 
 export function LoadingIndicator({
 	message,
@@ -24,18 +24,7 @@ export function LoadingIndicator({
 	effectiveModel: string | null;
 }): JSX.Element {
 	const totalTasks = countCreatedFileTasks(createdFiles);
-	const [elapsedMs, setElapsedMs] = useState(0);
-
-	useEffect(() => {
-		if (!startTime) return;
-
-		setElapsedMs(Date.now() - startTime);
-		const interval = setInterval(() => {
-			setElapsedMs(Date.now() - startTime);
-		}, 1000);
-
-		return () => clearInterval(interval);
-	}, [startTime]);
+	const elapsedMs = useElapsedGenerationTime(Boolean(startTime), startTime, false);
 
 	return (
 		<div className="flex-1 flex flex-col p-6 items-center justify-center">

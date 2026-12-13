@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
 import type { Theme } from '../../types';
 import { useContextMenuPosition } from '../../hooks/ui/useContextMenuPosition';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import {
 	LOOKBACK_OPTIONS,
@@ -92,12 +93,10 @@ export const ActivityBarGraph: React.FC<ActivityBarGraphProps> = ({
 		setContextMenu({ x: e.clientX, y: e.clientY });
 	};
 
-	useEffect(() => {
-		if (!contextMenu) return;
-		const handleClick = () => setContextMenu(null);
-		document.addEventListener('click', handleClick);
-		return () => document.removeEventListener('click', handleClick);
-	}, [contextMenu]);
+	useEventListener('click', () => setContextMenu(null), {
+		target: document,
+		enabled: Boolean(contextMenu),
+	});
 
 	const viewportIndicatorPercent = useMemo(() => {
 		if (!viewportRange) return null;

@@ -7,7 +7,8 @@
  * the app compares roots.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as path from 'path';
 import { DateTime } from 'luxon';
 
@@ -91,20 +92,11 @@ const STATUS: DataviewIndexStatus = {
 };
 
 describe('dataview command', () => {
-	let exitSpy: MockInstance;
-	let logSpy: MockInstance;
-	let errorSpy: MockInstance;
-	const logged = () => logSpy.mock.calls.map((call) => call.join(' ')).join('\n');
-	const errors = () => errorSpy.mock.calls.map((call) => call.join(' ')).join('\n');
-	const json = () => JSON.parse(String(logSpy.mock.calls[0][0]));
+	const logged = () => spies.getLogOutput();
+	const errors = () => spies.getErrorOutput();
+	const json = () => spies.getJsonOutput();
 
-	beforeEach(() => {
-		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
+	const spies = useCliProcessSpies({ exitBehavior: '__exit__' }, () => {
 		vi.mocked(resolveOwningAgent).mockReturnValue({
 			agent: { id: 'agent-1', name: 'Vault' } as never,
 			others: [],
@@ -137,7 +129,7 @@ describe('dataview command', () => {
 			expect(out).toContain('[[People/Rami Example.md|Rami Example]]');
 			expect(out).toContain('Example Co');
 			expect(out).toContain('September 01, 2026');
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('passes --block and --agent through', async () => {
@@ -180,7 +172,7 @@ describe('dataview command', () => {
 			expect(errors()).toContain(DATAVIEWJS_DESKTOP_ONLY);
 			expect(logged()).toContain('DataviewJS block (line 9)');
 			expect(logged()).toContain('Block 1 (line 3)');
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.InvalidUsage);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.InvalidUsage);
 		});
 
 		it('marks the dataviewjs block in --json and exits 2', async () => {
@@ -192,7 +184,7 @@ describe('dataview command', () => {
 				error: DATAVIEWJS_DESKTOP_ONLY,
 				blocks: [{ language: 'dataviewjs', error: DATAVIEWJS_DESKTOP_ONLY }],
 			});
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.InvalidUsage);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.InvalidUsage);
 		});
 
 		it('prints a query error with its line and exits 1', async () => {
@@ -207,7 +199,7 @@ describe('dataview command', () => {
 			await expect(dataviewQuery(NOTE, {})).rejects.toThrow('__exit__');
 
 			expect(errors()).toContain('Error: Dataview: Error parsing query (line 2)');
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
 		});
 
 		it('prints LIST items, TASK trees, and the CALENDAR notice', async () => {
@@ -264,7 +256,7 @@ describe('dataview command', () => {
 			);
 			expect(out).toContain('CALENDAR queries are not supported in Maestro.');
 			expect(errors()).toContain('Warning: 1 row skipped');
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('says so when the note has no dataview blocks', async () => {
@@ -277,14 +269,14 @@ describe('dataview command', () => {
 			respond(blocks([], 2));
 			await expect(dataviewQuery(NOTE, { block: '3' })).rejects.toThrow('__exit__');
 			expect(errors()).toContain(`${NOTE} has 2 dataview blocks; there is no block 3`);
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.InvalidUsage);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.InvalidUsage);
 		});
 
 		it('exits 2 for a bad --block without reaching the app', async () => {
 			const sent = respond(blocks([]));
 			await expect(dataviewQuery(NOTE, { block: '0' })).rejects.toThrow('__exit__');
 			expect(errors()).toContain('--block expects a whole number from 1, got "0"');
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.InvalidUsage);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.InvalidUsage);
 			expect(sent).toHaveLength(0);
 		});
 
@@ -292,14 +284,14 @@ describe('dataview command', () => {
 			vi.mocked(resolveOwningAgent).mockReturnValue(null);
 			await expect(dataviewQuery(NOTE, {})).rejects.toThrow('__exit__');
 			expect(errors()).toContain('Pick an agent with --agent <id>');
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.InvalidUsage);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.InvalidUsage);
 		});
 
 		it('exits 1 with the error of a note outside its root or a failed reply', async () => {
 			respond({ kind: 'error', message: 'Dataview: /x.md is outside the vault root /vault' });
 			await expect(dataviewQuery(NOTE, {})).rejects.toThrow('__exit__');
 			expect(errors()).toContain('outside the vault root');
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
 
 			mockReply({
 				type: 'dataview_result',
@@ -307,7 +299,7 @@ describe('dataview command', () => {
 				error: 'Dataview: no agent with id "x"',
 			});
 			await expect(dataviewQuery(NOTE, { json: true })).rejects.toThrow('__exit__');
-			expect(JSON.parse(String(logSpy.mock.calls.at(-1)?.[0]))).toEqual({
+			expect(JSON.parse(String(spies.consoleSpy.mock.calls.at(-1)?.[0]))).toEqual({
 				success: false,
 				error: 'Dataview: no agent with id "x"',
 			});
@@ -318,10 +310,10 @@ describe('dataview command', () => {
 			mockReply({ type: 'dataview_result', success: false, error: off });
 			await expect(dataviewQuery(NOTE, {})).rejects.toThrow('__exit__');
 			expect(errors()).toContain(off);
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
 
 			await expect(dataviewQuery(NOTE, { json: true })).rejects.toThrow('__exit__');
-			expect(JSON.parse(String(logSpy.mock.calls.at(-1)?.[0]))).toEqual({
+			expect(JSON.parse(String(spies.consoleSpy.mock.calls.at(-1)?.[0]))).toEqual({
 				success: false,
 				error: off,
 				code: 'DATAVIEW_DISABLED',
@@ -358,10 +350,10 @@ describe('dataview command', () => {
 		it('exits 1 on an error result and 2 on empty input', async () => {
 			respond({ kind: 'error', message: 'Dataview: bad' });
 			await expect(dataviewEval(NOTE, 'LIST FROM', {})).rejects.toThrow('__exit__');
-			expect(exitSpy).toHaveBeenLastCalledWith(ExitCode.GeneralError);
+			expect(spies.processExitSpy).toHaveBeenLastCalledWith(ExitCode.GeneralError);
 
 			await expect(dataviewEval(NOTE, '   ', {})).rejects.toThrow('__exit__');
-			expect(exitSpy).toHaveBeenLastCalledWith(ExitCode.InvalidUsage);
+			expect(spies.processExitSpy).toHaveBeenLastCalledWith(ExitCode.InvalidUsage);
 		});
 	});
 
@@ -406,7 +398,7 @@ describe('dataview command', () => {
 			expect(sent[0]).toMatchObject({ action: 'rebuild', root: path.resolve('/vault') });
 			expect(logged()).toBe('Rebuilt /vault: 12 pages in 35 ms.');
 
-			logSpy.mockClear();
+			spies.consoleSpy.mockClear();
 			respondStatus(STATUS);
 			await dataviewIndexRebuild('/vault', { json: true });
 			expect(json()).toEqual({ success: true, index: STATUS });
@@ -437,7 +429,7 @@ describe('dataview command', () => {
 			});
 			expect(logged()).toBe(`Trusted ${VAULT}. Its DataviewJS blocks run without asking.`);
 
-			logSpy.mockClear();
+			spies.consoleSpy.mockClear();
 			respondTrust({ root: VAULT, trusted: true, changed: false, roots: [VAULT] });
 			await dataviewTrust('/vault', {});
 			expect(logged()).toBe(`${VAULT} is already trusted.`);
@@ -459,7 +451,7 @@ describe('dataview command', () => {
 				`Stopped trusting ${VAULT}. Its DataviewJS blocks ask before they run.`
 			);
 
-			logSpy.mockClear();
+			spies.consoleSpy.mockClear();
 			respondTrust({ root: VAULT, trusted: false, changed: false, roots: [] });
 			await dataviewUntrust('/vault', { json: true });
 			expect(json()).toEqual({
@@ -481,12 +473,12 @@ describe('dataview command', () => {
 			});
 			expect(logged()).toBe('/vault\n/notes');
 
-			logSpy.mockClear();
+			spies.consoleSpy.mockClear();
 			respondTrust([]);
 			await dataviewTrusted({});
 			expect(logged()).toBe('No vault is trusted. DataviewJS blocks ask before they run.');
 
-			logSpy.mockClear();
+			spies.consoleSpy.mockClear();
 			respondTrust(['/vault']);
 			await dataviewTrusted({ json: true });
 			expect(json()).toEqual({ success: true, roots: ['/vault'] });
@@ -500,7 +492,7 @@ describe('dataview command', () => {
 			});
 			await expect(dataviewTrust('/vault', {})).rejects.toThrow('__exit__');
 			expect(errors()).toContain('Dataview: root must be an absolute path');
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
 		});
 
 		it('carries the disabled code when the app reads the feature as off', async () => {
