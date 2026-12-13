@@ -11,8 +11,10 @@
  */
 
 import { useEffect, useCallback, useRef } from 'react';
-import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
+import { useSessionStore, selectActiveSession, updateSessionWith } from '../../stores/sessionStore';
 import { useBatchStore } from '../../stores/batchStore';
+import { useUIStore } from '../../stores/uiStore';
+import { isWebDesktop } from '../../utils/runtimeContext';
 import { captureException } from '../../utils/sentry';
 import { isExpectedBridgeError } from '../../../shared/bridgeError';
 import { countMarkdownTasks } from './batchUtils';
@@ -117,7 +119,6 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 	});
 
 	// --- Store actions (stable via getState) ---
-	const { setSessions } = useSessionStore.getState();
 	const {
 		setDocumentList: setAutoRunDocumentList,
 		setDocumentTree: setAutoRunDocumentTree,
@@ -135,32 +136,32 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 	);
 
 	// Helper: update a session's autoRunContent if it actually changed.
-	const applySelectedContent = useCallback(
-		(sessionId: string, nextContent: string) => {
-			setSessions((prev) => {
-				const target = prev.find((s) => s.id === sessionId);
-				if (!target) return prev;
-				if (target.autoRunContent === nextContent) return prev;
-				return prev.map((s) =>
-					s.id === sessionId
-						? {
-								...s,
-								autoRunContent: nextContent,
-								autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
-							}
-						: s
-				);
-			});
-		},
-		[setSessions]
+	const applySelectedContent = useCallback((sessionId: string, nextContent: string) => {
+		updateSessionWith(sessionId, (s) =>
+			s.autoRunContent === nextContent
+				? s
+				: {
+						...s,
+						autoRunContent: nextContent,
+						autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
+					}
+		);
+	}, []);
+
+	const autoRunPanelActive = useUIStore(
+		(s) => !isWebDesktop() || (s.rightPanelOpen && s.activeRightTab === 'autorun')
 	);
+	const hasActiveBatchForSession = useBatchStore((s) =>
+		Boolean(activeSessionId && s.batchRunStates[activeSessionId]?.isRunning)
+	);
+	const shouldLoadAutoRunDocs = autoRunPanelActive || hasActiveBatchForSession;
 
 	// Loader effect: full reload on session/folder/sshRemoteId change,
 	// targeted single-file content fetch when only selectedFile changes.
 	useEffect(() => {
 		const currentLoadSequence = ++loadSequenceRef.current;
 
-		if (!autoRunFolderPath || !activeSessionId) {
+		if (!autoRunFolderPath || !activeSessionId || !shouldLoadAutoRunDocs) {
 			loadedStructureKeyRef.current = null;
 			setAutoRunDocumentList([]);
 			setAutoRunDocumentTree([]);
@@ -217,17 +218,11 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 								if (currentLoadSequence !== loadSequenceRef.current) return;
 								content = contentResult.success ? contentResult.content || '' : '';
 							}
-							setSessions((prev) =>
-								prev.map((s) =>
-									s.id === sessionId
-										? {
-												...s,
-												autoRunContent: content,
-												autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
-											}
-										: s
-								)
-							);
+							updateSessionWith(sessionId, (s) => ({
+								...s,
+								autoRunContent: content,
+								autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
+							}));
 						}
 					}
 				} finally {
@@ -244,17 +239,11 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 				);
 				if (currentLoadSequence !== loadSequenceRef.current) return;
 				const newContent = contentResult.success ? contentResult.content || '' : '';
-				setSessions((prev) =>
-					prev.map((s) =>
-						s.id === sessionId
-							? {
-									...s,
-									autoRunContent: newContent,
-									autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
-								}
-							: s
-					)
-				);
+				updateSessionWith(sessionId, (s) => ({
+					...s,
+					autoRunContent: newContent,
+					autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
+				}));
 			}
 		};
 
@@ -266,7 +255,13 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 			});
 		});
 		// Note: Use primitive values (remoteId) not object refs (sessionSshRemoteConfig) to avoid infinite re-render loops
-	}, [activeSessionId, autoRunFolderPath, autoRunSelectedFile, autoRunSshRemoteId]);
+	}, [
+		activeSessionId,
+		autoRunFolderPath,
+		autoRunSelectedFile,
+		autoRunSshRemoteId,
+		shouldLoadAutoRunDocs,
+	]);
 
 	// File watching for Auto Run - watch whenever a folder is configured
 	// Updates reflect immediately whether from batch runs, terminal commands, or external editors
@@ -277,8 +272,8 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 		const folderPath = autoRunFolderPath;
 		const sshRemoteId = autoRunSshRemoteId;
 
-		// Only watch if folder is set
-		if (!folderPath || !sessionId) return;
+		// Only watch if folder is set and Auto Run is active (avoiding 40+ doc reads per switch on web/mobile)
+		if (!folderPath || !sessionId || !shouldLoadAutoRunDocs) return;
 
 		let disposed = false;
 		let unsubscribe = () => {};
@@ -476,7 +471,13 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 		// the latest selected file from the store at refresh time, so changing
 		// the selected doc shouldn't tear down and re-establish the watcher.
 		// Note: Use primitive values (remoteId) not object refs (sessionSshRemoteConfig) to avoid infinite re-render loops
-	}, [activeSessionId, autoRunFolderPath, autoRunSshRemoteId, applySelectedContent]);
+	}, [
+		activeSessionId,
+		autoRunFolderPath,
+		autoRunSshRemoteId,
+		shouldLoadAutoRunDocs,
+		applySelectedContent,
+	]);
 
 	return { loadTaskCounts };
 }

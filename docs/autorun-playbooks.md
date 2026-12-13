@@ -339,6 +339,7 @@ A few rules keep this predictable:
 - **A goal is not complete while its delegates still work.** If an iteration reports 100% while work it handed off is still running, the run waits for that work and runs one more iteration to judge the result.
 - **Nothing is lost at the end.** Results that arrive after the last task or iteration are written to the run's History.
 - **Each delegation has a time limit.** The default is one hour; the agent can pass `--callback-timeout <seconds>` (up to 24 hours). A delegation that runs out reports `timed out` to the next turn.
+- **A callback to the run's own agent goes to the run.** A task that adds `--notify-on-complete` with its own agent (and no `--callback-tab`) is tracked like a plain dispatch; no new tab opens for the result.
 - **`maestro-cli ask` is the blocking alternative.** It returns another agent's answer inside the same turn, and a long consult does not trip the run's inactivity timeout.
 
 `maestro-cli auto-run-status -a <agent>` lists what a run is waiting on. Delegation tracking needs the Maestro desktop app: a run started headless from the CLI does not wait for delegated work.

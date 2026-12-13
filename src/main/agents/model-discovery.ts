@@ -8,6 +8,9 @@
  * every picker already on screen in step with the Refresh button that ran it.
  */
 
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { AGENT_DEFINITIONS } from './definitions';
 import {
 	parseOpenCodeConfig,
@@ -27,7 +30,7 @@ import {
 	execSshCommand,
 	RemoteCommandOptions,
 } from '../utils/ssh-command-builder';
-import { stripAnsi } from '../utils/stripAnsi';
+import { stripAnsiCodes as stripAnsi } from '../../shared/stringUtils';
 import type { SshRemoteConfig } from '../../shared/types';
 import { parseJsonWithBom } from '../../shared/jsonUtils';
 import { parseAntigravityModelList } from '../../shared/antigravityModels';
@@ -129,6 +132,73 @@ async function readRemoteTextFiles(
 	} finally {
 		if (timer) clearTimeout(timer);
 	}
+}
+
+export interface OmpModelEntry {
+	id?: string;
+	selector?: string;
+	contextWindow?: number;
+}
+
+export interface CodexCachedModel {
+	slug?: string;
+	visibility?: string;
+	supported_reasoning_levels?: Array<{ effort?: string }>;
+}
+
+/**
+ * Execute an SSH command with a bounded timeout, cleaning up the timer on settlement.
+ */
+export async function execSshWithTimeout(
+	sshRemote: SshRemoteConfig,
+	sshCommand: Awaited<ReturnType<typeof buildSshCommand>>,
+	timeoutMs: number,
+	timeoutMessage: string,
+	execOptions?: Parameters<typeof execSshCommand>[2]
+): ReturnType<typeof execSshCommand> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeoutPromise = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
+	});
+	try {
+		return await Promise.race([execSshCommand(sshRemote, sshCommand, execOptions), timeoutPromise]);
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
+}
+
+/**
+ * Parse `omp models --json` output into its raw entries and deduplicated model selectors.
+ */
+export function parseOmpModelsJson(rawStdout: string): {
+	entries: OmpModelEntry[];
+	models: string[];
+} {
+	const parsed = parseJsonWithBom<{ models?: OmpModelEntry[] }>(rawStdout);
+	const entries = parsed.models ?? [];
+	const seen = new Set<string>();
+	const models: string[] = [];
+	for (const entry of entries) {
+		const modelId = entry.selector || entry.id;
+		if (modelId && !seen.has(modelId)) {
+			seen.add(modelId);
+			models.push(modelId);
+		}
+	}
+	return { entries, models };
+}
+
+/**
+ * Read and parse Codex's `models_cache.json`, returning only visible model entries.
+ * Returns null if the cache is absent, unreadable, or lacks a `models` array.
+ */
+export function readCodexModelsCacheFile(codexHome?: string): CodexCachedModel[] | null {
+	const home = codexHome || process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+	const cachePath = path.join(home, 'models_cache.json');
+	const cacheContent = fs.readFileSync(cachePath, 'utf8');
+	const cache = parseJsonWithBom<{ models?: CodexCachedModel[] }>(cacheContent);
+	if (!Array.isArray(cache.models)) return null;
+	return cache.models.filter((m) => m.visibility !== 'hide');
 }
 
 /**
@@ -400,20 +470,12 @@ export async function discoverModelsRemote(
 		);
 
 		// Execute with timeout matching detectAgentsRemote pattern
-		const resultPromise = execSshCommand(sshRemote, sshCommand);
-		const timeoutPromise = new Promise<{ exitCode: number; stdout: string; stderr: string }>(
-			(_, reject) => {
-				setTimeout(
-					() =>
-						reject(
-							new Error(`SSH model discovery timed out after ${SSH_MODEL_TIMEOUT_MS / 1000}s`)
-						),
-					SSH_MODEL_TIMEOUT_MS
-				);
-			}
+		const result = await execSshWithTimeout(
+			sshRemote,
+			sshCommand,
+			SSH_MODEL_TIMEOUT_MS,
+			`SSH model discovery timed out after ${SSH_MODEL_TIMEOUT_MS / 1000}s`
 		);
-
-		const result = await Promise.race([resultPromise, timeoutPromise]);
 
 		// Pi prints its table to stderr and Droid its help to both streams, so
 		// both are parsed, and a listing counts even when the CLI exits non-zero.
@@ -455,12 +517,8 @@ export async function discoverModelsRemote(
 			// provider-qualified selector, mirroring the local discovery path so the
 			// remote picker is not filled with table headings/box rows.
 			try {
-				const parsed = parseJsonWithBom<{ models?: Array<{ id?: string; selector?: string }> }>(
-					sanitizedStdout
-				);
-				for (const entry of parsed.models ?? []) {
-					const modelId = entry.selector || entry.id;
-					if (modelId && !seen.has(modelId)) {
+				for (const modelId of parseOmpModelsJson(sanitizedStdout).models) {
+					if (!seen.has(modelId)) {
 						seen.add(modelId);
 						models.push(modelId);
 					}

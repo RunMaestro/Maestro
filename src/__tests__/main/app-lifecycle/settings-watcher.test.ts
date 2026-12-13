@@ -29,20 +29,13 @@ const mockWatch = vi.fn((...args: unknown[]) => {
 	} as unknown as FSWatcher;
 });
 
-vi.mock('fs', () => ({
-	default: {
+vi.mock('fs', async () =>
+	(await import('../../helpers/mockFs')).createMockFsSync({
 		existsSync: (...args: unknown[]) => mockExistsSync(...args),
 		mkdirSync: (...args: unknown[]) => mockMkdirSync(...args),
 		watch: (...args: unknown[]) => mockWatch(...args),
-	},
-	existsSync: (...args: unknown[]) => mockExistsSync(...args),
-	mkdirSync: (...args: unknown[]) => mockMkdirSync(...args),
-	watch: (...args: unknown[]) => mockWatch(...args),
-}));
-
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { error: vi.fn(), info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
-}));
+	})
+);
 
 describe('app-lifecycle/settings-watcher', () => {
 	let send: ReturnType<typeof vi.fn>;

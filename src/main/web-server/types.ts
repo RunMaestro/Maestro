@@ -99,6 +99,7 @@ import type {
 	CueInjectionScreenSetting,
 	CueInjectionScreenWriteResult,
 } from '../../shared/cue/injection-screen';
+import type { SynopsisResult } from '../../shared/directorNotesTypes';
 import type { DebugPackageDependencies } from '../debug-package';
 
 // Re-export Theme for convenience
@@ -395,7 +396,7 @@ export interface WebClientMessage {
 /**
  * Callback type for fetching sessions data.
  */
-export type GetSessionsCallback = () => SessionData[];
+export type GetSessionsCallback = (hostRoster?: boolean) => SessionData[];
 
 /**
  * Callback type for fetching single session details.
@@ -1465,18 +1466,6 @@ export interface GitDiffResult {
 }
 
 /**
- * Notification preferences configuration.
- */
-export interface NotificationPreferences {
-	agentComplete: boolean;
-	agentError: boolean;
-	autoRunComplete: boolean;
-	autoRunTaskComplete: boolean;
-	contextWarning: boolean;
-	soundEnabled: boolean;
-}
-
-/**
  * Notification broadcast payload.
  */
 export interface NotificationEvent {
@@ -1584,6 +1573,8 @@ export interface CreateSessionConfig {
 	codexTransport?: CodexTransport;
 	/** Optional native protocol mode. Absent means current. */
 	harnessControlMode?: HarnessControlMode;
+	/** Studio Left Bar kind: omitted or `'agent'` = long-lasting agent; `'conversation'` = lightweight thread. */
+	sessionKind?: 'agent' | 'conversation';
 }
 
 export type CreateSessionCallback = (
@@ -1607,7 +1598,12 @@ export type CreateWorktreeSessionCallback = (
 	},
 	background?: boolean
 ) => Promise<{ success: boolean; sessionId?: string; error?: string }>;
-export type DeleteSessionCallback = (sessionId: string) => Promise<boolean>;
+export interface DeleteSessionResult {
+	success: boolean;
+	error?: string;
+}
+
+export type DeleteSessionCallback = (sessionId: string) => Promise<DeleteSessionResult>;
 export type RenameSessionCallback = (sessionId: string, newName: string) => Promise<boolean>;
 export type UpdateSessionCwdCallback = (
 	sessionId: string,
@@ -1676,11 +1672,6 @@ export type UpdatePlaybookCallback = (
 	}>
 ) => Promise<WebPlaybook | null>;
 export type DeletePlaybookCallback = (sessionId: string, playbookId: string) => Promise<boolean>;
-export type GetFileTreeCallback = (sessionId: string, subPath?: string) => Promise<FileTreeNode[]>;
-export type GetFileContentCallback = (
-	sessionId: string,
-	filePath: string
-) => Promise<FileContentResult>;
 export type GetGitStatusCallback = (sessionId: string) => Promise<GitStatusResult>;
 export type GetGitDiffCallback = (sessionId: string, filePath?: string) => Promise<GitDiffResult>;
 
@@ -1953,17 +1944,7 @@ export type GetAchievementsCallback = () => Promise<AchievementData[]>;
 // Director's Notes Callback Types
 // =============================================================================
 
-export interface DirectorNotesSynopsisResult {
-	success: boolean;
-	synopsis: string;
-	generatedAt?: number;
-	stats?: {
-		agentCount: number;
-		entryCount: number;
-		durationMs: number;
-	};
-	error?: string;
-}
+export type DirectorNotesSynopsisResult = SynopsisResult;
 
 export type GenerateDirectorNotesSynopsisCallback = (
 	lookbackDays: number,

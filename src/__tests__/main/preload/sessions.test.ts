@@ -2,8 +2,7 @@
  * Tests for sessions preload API
  *
  * Coverage:
- * - createClaudeApi (deprecated): listSessions, listSessionsPaginated, getProjectStats,
- *   readSessionMessages, searchSessions, deleteMessagePair
+ * - createClaudeApi (deprecated): getProjectStats
  * - createAgentSessionsApi: list, listPaginated, read, search, getPath, deleteMessagePair,
  *   hasStorage, getAvailableStorages, getGlobalStats, getAllNamedSessions, onGlobalStatsUpdate,
  *   registerSessionOrigin, updateSessionName, getOrigins, setSessionName, setSessionStarred
@@ -56,83 +55,15 @@ describe('Sessions Preload API', () => {
 			expect(mockInvoke).toHaveBeenCalledWith('claude:getCommands', '/project', '/accounts/work');
 		});
 
-		describe('listSessions', () => {
-			it('should invoke claude:listSessions and log deprecation warning', async () => {
-				mockInvoke.mockResolvedValue([]);
-
-				await api.listSessions('/project');
-
-				expect(mockInvoke).toHaveBeenCalledWith('claude:listSessions', '/project');
-				expect(mockConsoleWarn).toHaveBeenCalledWith(expect.stringContaining('deprecated'));
-			});
-		});
-
-		describe('listSessionsPaginated', () => {
-			it('should invoke claude:listSessionsPaginated', async () => {
-				mockInvoke.mockResolvedValue({ sessions: [], cursor: null });
-
-				await api.listSessionsPaginated('/project', { limit: 10 });
-
-				expect(mockInvoke).toHaveBeenCalledWith('claude:listSessionsPaginated', '/project', {
-					limit: 10,
-				});
-			});
-		});
-
 		describe('getProjectStats', () => {
-			it('should invoke claude:getProjectStats', async () => {
+			it('should invoke claude:getProjectStats and log deprecation warning', async () => {
 				mockInvoke.mockResolvedValue({ totalSessions: 5 });
 
 				await api.getProjectStats('/project', 'agent-7');
 
 				// The owner decides which Claude account's pool is totalled.
 				expect(mockInvoke).toHaveBeenCalledWith('claude:getProjectStats', '/project', 'agent-7');
-			});
-		});
-
-		describe('readSessionMessages', () => {
-			it('should invoke claude:readSessionMessages', async () => {
-				mockInvoke.mockResolvedValue({ messages: [] });
-
-				await api.readSessionMessages('/project', 'session-123', { limit: 50 });
-
-				expect(mockInvoke).toHaveBeenCalledWith(
-					'claude:readSessionMessages',
-					'/project',
-					'session-123',
-					{ limit: 50 }
-				);
-			});
-		});
-
-		describe('searchSessions', () => {
-			it('should invoke claude:searchSessions', async () => {
-				mockInvoke.mockResolvedValue([]);
-
-				await api.searchSessions('/project', 'query', 'all');
-
-				expect(mockInvoke).toHaveBeenCalledWith(
-					'claude:searchSessions',
-					'/project',
-					'query',
-					'all'
-				);
-			});
-		});
-
-		describe('deleteMessagePair', () => {
-			it('should invoke claude:deleteMessagePair', async () => {
-				mockInvoke.mockResolvedValue({ success: true });
-
-				await api.deleteMessagePair('/project', 'session-123', 'uuid-456', 'fallback');
-
-				expect(mockInvoke).toHaveBeenCalledWith(
-					'claude:deleteMessagePair',
-					'/project',
-					'session-123',
-					'uuid-456',
-					'fallback'
-				);
+				expect(mockConsoleWarn).toHaveBeenCalledWith(expect.stringContaining('deprecated'));
 			});
 		});
 	});

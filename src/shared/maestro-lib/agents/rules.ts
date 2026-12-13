@@ -1489,6 +1489,7 @@ export function buildAgentRecord(
 		autoRunFolderPath: input.autoRunFolderPath?.trim() || `${cwd}/${PLAYBOOKS_DIR}`,
 	};
 	if (input.groupId) agent.groupId = input.groupId;
+	if (input.sessionKind === 'conversation') agent.sessionKind = 'conversation';
 	if (input.nudgeMessage) agent.nudgeMessage = input.nudgeMessage;
 	if (input.newSessionMessage) agent.newSessionMessage = input.newSessionMessage;
 	if (input.customPath) agent.customPath = input.customPath;
@@ -1625,6 +1626,7 @@ export const AGENT_EDITABLE_KEYS: ReadonlySet<string> = new Set([
 	'peerAgents',
 	...PEER_GRANT_FIELDS,
 	'peerDescription',
+	'sessionKind',
 ]);
 
 /** The record-keyed form of an `AgentPatch`'s config fields, and the `AgentPatchField`s it carries. */
@@ -1676,6 +1678,7 @@ export function buildAgentConfigPatch(patch: AgentPatch): {
 	if (patch.peerDescription !== undefined) {
 		put('peerDescription', 'peerDescription', patch.peerDescription);
 	}
+	if (patch.sessionKind !== undefined) put('sessionKind', 'sessionKind', patch.sessionKind);
 	return { fields, patch: out };
 }
 
@@ -1724,6 +1727,15 @@ export function applyAgentConfigPatch(
 	) {
 		return invalid("Invalid value for field 'peerDescription'");
 	}
+	const sessionKind = patch.sessionKind;
+	if (
+		sessionKind !== undefined &&
+		sessionKind !== null &&
+		sessionKind !== 'agent' &&
+		sessionKind !== 'conversation'
+	) {
+		return invalid("Invalid value for field 'sessionKind'");
+	}
 	const next: AgentRecord = { ...agent };
 	let touched = 0;
 	for (const key of Object.keys(patch)) {
@@ -1733,6 +1745,7 @@ export function applyAgentConfigPatch(
 		if (key === 'peerDescription' && typeof value === 'string') value = value.trim() || null;
 		if (key === 'customEffort' && typeof value === 'string') value = value.trim() || null;
 		if (key === 'harnessControlMode' && value === 'current') value = null;
+		if (key === 'sessionKind' && value === 'agent') value = null;
 		if (value === null) delete next[key];
 		else next[key] = value;
 	}

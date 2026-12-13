@@ -3,13 +3,6 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import React from 'react';
 import { ErrorBoundary } from '../../../renderer/components/ErrorBoundary';
 
-// Mock the logger module
-vi.mock('../../../renderer/utils/logger', () => ({
-	logger: {
-		error: vi.fn(),
-	},
-}));
-
 // Get the mocked logger for assertions
 import { logger } from '../../../renderer/utils/logger';
 

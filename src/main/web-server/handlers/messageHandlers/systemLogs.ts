@@ -12,7 +12,7 @@
 import { clearSystemLogs, readSystemLogs } from '../../../system-logs';
 import { logger } from '../../../utils/logger';
 import { parseSystemLogsQuery } from '../../../../shared/logSources';
-import { LOG_CONTEXT } from './shared';
+import { LOG_CONTEXT, type MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 function refuseNonCli(
@@ -81,3 +81,8 @@ export function handleSystemLogsClear(
 		requestId: message.requestId,
 	});
 }
+
+export const SYSTEM_LOGS_HANDLERS: Record<string, MessageHandlerFn> = {
+	system_logs: handleSystemLogs,
+	system_logs_clear: handleSystemLogsClear,
+};

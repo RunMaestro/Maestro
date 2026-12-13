@@ -6,6 +6,7 @@ import type { Session, AITab, FilePreviewTab, TerminalTab } from '../../../rende
 import {
 	createMockAITab as createBaseMockAITab,
 	createMockFileTab as createBaseMockFileTab,
+	setupSessionWithTabs,
 } from '../../helpers/mockTab';
 import { createMockSession } from '../../helpers/mockSession';
 
@@ -31,43 +32,6 @@ function createMockFileTab(overrides: Partial<FilePreviewTab> = {}): FilePreview
 		name: overrides.name ?? id,
 		...overrides,
 	});
-}
-
-// createMockSession imported from shared helper
-
-/**
- * Set up sessionStore with an active session that has tabs.
- * Returns the session ID for assertions.
- */
-function setupSessionWithTabs(
-	tabs: AITab[],
-	fileTabs: FilePreviewTab[] = [],
-	activeTabId?: string,
-	activeFileTabId?: string | null
-): string {
-	const sessionId = 'test-session';
-	const unifiedTabOrder = [
-		...tabs.map((t) => ({ type: 'ai' as const, id: t.id })),
-		...fileTabs.map((t) => ({ type: 'file' as const, id: t.id })),
-	];
-
-	const session = createMockSession({
-		id: sessionId,
-		aiTabs: tabs,
-		activeTabId: activeTabId ?? tabs[0]?.id ?? '',
-		filePreviewTabs: fileTabs,
-		activeFileTabId: activeFileTabId ?? null,
-		unifiedTabOrder,
-		closedTabHistory: [],
-		unifiedClosedTabHistory: [],
-	});
-
-	useSessionStore.setState({
-		sessions: [session],
-		activeSessionId: sessionId,
-	});
-
-	return sessionId;
 }
 
 // ============================================================================

@@ -3,10 +3,6 @@ import { renderHook } from '@testing-library/react';
 import { useFileTreeFlatten } from '../../../../../renderer/components/FileExplorerPanel/hooks/useFileTreeFlatten';
 import type { FileNode } from '../../../../../renderer/types/fileTree';
 
-vi.mock('../../../../../renderer/utils/logger', () => ({
-	logger: { warn: vi.fn(), error: vi.fn() },
-}));
-
 vi.mock('../../../../../../shared/maestro-paths', () => ({
 	MAESTRO_DIR: '.maestro',
 }));

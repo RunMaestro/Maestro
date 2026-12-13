@@ -65,7 +65,9 @@ export interface DispatchCallbackServiceDeps {
 	) => Promise<{ success: boolean; error?: string; reason?: string }>;
 	/**
 	 * Open a new background AI tab in the caller agent with the prompt as its
-	 * first turn. Used when the callback has no tab of its own to return to.
+	 * first turn. Used when the callback has no tab of its own to return to. The
+	 * tab is hidden and quiet (no chip, no unread mark, no completion toast):
+	 * nobody is watching that work, and a chip per result was clutter.
 	 */
 	openTab: (agentId: string, prompt: string) => Promise<{ success: boolean; error?: string }>;
 	/**
@@ -235,7 +237,9 @@ async function deliverCallback(
 	// result arrived mid-thread in an unrelated conversation that then had to make
 	// sense of a plan it never made. Two cases have no tab: the dispatch came from
 	// a run with no tab at all (a Cue or bot run, which has exited by now), or the
-	// `--callback-tab` was closed while the dispatch ran.
+	// `--callback-tab` was closed while the dispatch ran. The fresh tab is hidden
+	// (see `openTab`); its turn still lands in History and the Notification Center.
+	// An Auto Run task's callback goes to the run (above) unless the run could not take it.
 	const openTab = () => deps.openTab(entry.callerAgentId, prompt);
 	try {
 		let result: { success: boolean; error?: string; reason?: string };

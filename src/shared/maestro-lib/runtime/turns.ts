@@ -57,10 +57,9 @@ import {
 } from '../agents/rules';
 import { liftedSendRefusal } from '../agents/lift-pointer';
 import { parseMaestroBuiltinCommand, runsOutsideComposer } from '../../maestroBuiltinCommands';
+import { errorText } from '../../serializeError';
 import type { EventBus } from '../client/event-bus';
 import type {
-	ClientError,
-	ClientErrorCode,
 	ClientMethod,
 	ClientResult,
 	QueuedTurn,
@@ -80,6 +79,7 @@ import {
 	readTurnEntryId,
 } from '../client/types';
 import { logger } from '../host';
+import { fail, ok } from './result';
 import { admitTurnImages, turnImageBoundsError } from '../launch/image-delivery';
 import { inlineImageList, withInlineEntryImages } from '../launch/image-refs';
 import type { SessionImageStore } from '../store/session-images';
@@ -288,21 +288,6 @@ function toQueuedTurn(item: TurnItem, handOver: HandOver | undefined): QueuedTur
 function inlineQueuedImages(images: readonly string[]): { images?: string[] } {
 	const { inline } = inlineImageList(images);
 	return inline.length > 0 ? { images: inline } : {};
-}
-
-const ok = <T>(value: T): ClientResult<T> => ({ ok: true, value });
-
-function fail<T = never>(
-	method: ClientMethod,
-	code: ClientErrorCode,
-	message: string
-): ClientResult<T> {
-	const error: ClientError = { code, message, method };
-	return { ok: false, error };
-}
-
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 /** The stored Codex transport of an agent record, which carries it only as an untyped field. */

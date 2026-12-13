@@ -40,7 +40,8 @@ import { applyDefaultAgentTokenProxy } from '../../services/agentGateway';
 import { generateId } from '../../utils/ids';
 import { useOperationStore, selectIsAnyMerging } from '../../stores/operationStore';
 import type { MergeState, TabMergeState } from '../../stores/operationStore';
-import { useSessionStore } from '../../stores/sessionStore';
+import { getSessionById } from '../../stores/sessionStore';
+import { getSessionDisplayName, recordAgentCreated } from '../../utils/sessionHelpers';
 import { estimateTokensFromLogs } from '../../../shared/formatters';
 import { logger } from '../../utils/logger';
 
@@ -190,13 +191,6 @@ const INITIAL_PROGRESS: GroomingProgress = {
 	progress: 0,
 	message: 'Preparing to merge contexts...',
 };
-
-/**
- * Get the display name for a session
- */
-function getSessionDisplayName(session: Session): string {
-	return session.name || session.projectRoot.split('/').pop() || 'Unnamed Session';
-}
 
 /**
  * Generate a name for the merged session
@@ -718,9 +712,7 @@ export function useMergeSessionWithSessions(
 		): Promise<MergeResult> => {
 			// PERF: Resolve sessions at event time so App need not subscribe to the
 			// full array (streaming rebuilds would otherwise wake the console shell).
-			const targetSession = useSessionStore
-				.getState()
-				.sessions.find((s) => s.id === targetSessionId);
+			const targetSession = getSessionById(targetSessionId);
 			if (!targetSession) {
 				return {
 					success: false,
@@ -787,14 +779,7 @@ export function useMergeSessionWithSessions(
 						await applyDefaultAgentTokenProxy(newSession.id);
 						// A new agent in the Left Bar: record it like every other creation path,
 						// so the Usage Dashboard's agent count includes it after it is deleted.
-						void window.maestro.stats.recordSessionCreated({
-							sessionId: newSession.id,
-							agentType: newSession.toolType,
-							projectPath: newSession.projectRoot,
-							createdAt: newSession.createdAt || Date.now(),
-							isRemote: Boolean(newSession.sessionSshRemoteConfig?.enabled),
-							isWorktree: false,
-						});
+						recordAgentCreated(newSession);
 
 						// Log merge operation to history
 						const sourceNames = [

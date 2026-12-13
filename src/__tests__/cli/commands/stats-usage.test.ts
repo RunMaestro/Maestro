@@ -7,7 +7,8 @@
  */
 
 import path from 'path';
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
@@ -36,26 +37,9 @@ function replyWith(reply: Record<string, unknown>) {
 const slice = (count: number, durationMs: number) => ({ count, durationMs });
 
 describe('stats usage verbs', () => {
-	let log: MockInstance;
-	let error: MockInstance;
-	let exit: MockInstance;
+	const spies = useCliProcessSpies({ exitBehavior: 'exit' });
 
-	beforeEach(() => {
-		vi.clearAllMocks();
-		log = vi.spyOn(console, 'log').mockImplementation(() => {});
-		error = vi.spyOn(console, 'error').mockImplementation(() => {});
-		exit = vi.spyOn(process, 'exit').mockImplementation((() => {
-			throw new Error('exit');
-		}) as never);
-	});
-
-	afterEach(() => {
-		log.mockRestore();
-		error.mockRestore();
-		exit.mockRestore();
-	});
-
-	const output = () => log.mock.calls.map((call) => String(call[0])).join('\n');
+	const output = () => spies.consoleSpy.mock.calls.map((call) => String(call[0])).join('\n');
 
 	describe('stats', () => {
 		it('labels distinct agents as active agents and prints the window and streak', async () => {

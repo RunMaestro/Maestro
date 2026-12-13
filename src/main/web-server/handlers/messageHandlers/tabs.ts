@@ -36,9 +36,18 @@ import { parseConsultChain } from '../../../../shared/consultBudget';
 import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
 import fs from 'fs/promises';
 import { logger } from '../../../utils/logger';
-import { validateCallbackRequest, armDispatchCallback } from './dispatchCallbacks';
+import {
+	validateCallbackRequest,
+	armDispatchCallback,
+	dispatchCallbackAckFields,
+} from './dispatchCallbacks';
 import { noteDispatchDelegation } from './agentDelegation';
-import { LOG_CONTEXT } from './shared';
+import {
+	createDomainCommandHandler,
+	invokeCallbackReply,
+	LOG_CONTEXT,
+	type MessageHandlerFn,
+} from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 import {
 	UI_SURFACES,
@@ -52,7 +61,7 @@ import {
 	BROWSER_VIEWPORT_PRESETS,
 	parseBrowserViewportPreset,
 } from '../../../../shared/browserViewport';
-import { normalizeRenameTabResult, type BrowserViewportResult } from '../../types';
+import { normalizeRenameTabResult } from '../../types';
 import { currentEncoreFeatures } from '../bridgePathGuard';
 
 /** Refuse retired quick-switch requests from older clients without changing session data. */
@@ -169,36 +178,23 @@ export function handleSelectTab(
 	const sessionId = message.sessionId as string;
 	const tabId = message.tabId as string;
 	logger.info(`[Web] Received select_tab message: session=${sessionId}, tab=${tabId}`, LOG_CONTEXT);
-
 	if (!sessionId || !tabId) {
 		ctx.sendError(client, 'Missing sessionId or tabId');
 		return;
 	}
-
-	if (!ctx.callbacks.selectTab) {
-		ctx.sendError(client, 'Tab selection not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.selectTab(sessionId, tabId)
-		.then((success) => {
-			ctx.send(client, {
-				type: 'select_tab_result',
-				success,
-				sessionId,
-				tabId,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to select tab: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'selectTab',
+		notConfigured: 'Tab selection not configured',
+		replyType: 'select_tab_result',
+		invoke: (cb) => cb(sessionId, tabId),
+		formatReply: (success) => ({ success, sessionId, tabId }),
+		errorPrefix: 'Failed to select tab',
+	});
 }
 
-/**
- * Handle new_tab message - create a new tab within a session
- */
 export function handleNewTab(
 	ctx: MessageHandlerContext,
 	client: WebClient,
@@ -210,41 +206,25 @@ export function handleNewTab(
 		`[Web] Received new_tab message: session=${sessionId}, background=${background}`,
 		LOG_CONTEXT
 	);
-
 	if (!sessionId) {
 		ctx.sendError(client, 'Missing sessionId');
 		return;
 	}
-
-	if (!ctx.callbacks.newTab) {
-		ctx.sendError(client, 'Tab creation not configured');
-		return;
-	}
-
-	// A Federation client's id for the tab it already drew (R15), when it sent one.
 	const requestedTabId = readRequestedTabId(message.tabId);
-	(requestedTabId
-		? ctx.callbacks.newTab(sessionId, background, requestedTabId)
-		: ctx.callbacks.newTab(sessionId, background)
-	)
-		.then((result) => {
-			ctx.send(client, {
-				type: 'new_tab_result',
-				success: !!result,
-				sessionId,
-				tabId: result?.tabId,
-				background,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to create tab: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'newTab',
+		notConfigured: 'Tab creation not configured',
+		replyType: 'new_tab_result',
+		invoke: (cb) =>
+			requestedTabId ? cb(sessionId, background, requestedTabId) : cb(sessionId, background),
+		formatReply: (result) => ({ success: !!result, sessionId, tabId: result?.tabId, background }),
+		errorPrefix: 'Failed to create tab',
+	});
 }
 
-/**
- * Handle close_tab message - close a tab within a session
- */
 export function handleCloseTab(
 	ctx: MessageHandlerContext,
 	client: WebClient,
@@ -253,31 +233,21 @@ export function handleCloseTab(
 	const sessionId = message.sessionId as string;
 	const tabId = message.tabId as string;
 	logger.info(`[Web] Received close_tab message: session=${sessionId}, tab=${tabId}`, LOG_CONTEXT);
-
 	if (!sessionId || !tabId) {
 		ctx.sendError(client, 'Missing sessionId or tabId');
 		return;
 	}
-
-	if (!ctx.callbacks.closeTab) {
-		ctx.sendError(client, 'Tab closing not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.closeTab(sessionId, tabId)
-		.then((success) => {
-			ctx.send(client, {
-				type: 'close_tab_result',
-				success,
-				sessionId,
-				tabId,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to close tab: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'closeTab',
+		notConfigured: 'Tab closing not configured',
+		replyType: 'close_tab_result',
+		invoke: (cb) => cb(sessionId, tabId),
+		formatReply: (success) => ({ success, sessionId, tabId }),
+		errorPrefix: 'Failed to close tab',
+	});
 }
 
 /**
@@ -350,37 +320,23 @@ export function handleStarTab(
 		`[Web] Received star_tab message: session=${sessionId}, tab=${tabId}, starred=${starred}`,
 		LOG_CONTEXT
 	);
-
 	if (!sessionId || !tabId) {
 		ctx.sendError(client, 'Missing sessionId or tabId');
 		return;
 	}
-
-	if (!ctx.callbacks.starTab) {
-		ctx.sendError(client, 'Tab starring not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.starTab(sessionId, tabId, !!starred)
-		.then((success) => {
-			ctx.send(client, {
-				type: 'star_tab_result',
-				success,
-				sessionId,
-				tabId,
-				starred,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to star tab: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'starTab',
+		notConfigured: 'Tab starring not configured',
+		replyType: 'star_tab_result',
+		invoke: (cb) => cb(sessionId, tabId, !!starred),
+		formatReply: (success) => ({ success, sessionId, tabId, starred }),
+		errorPrefix: 'Failed to star tab',
+	});
 }
 
-/**
- * Handle reorder_tab message - move a tab to a new position within a session
- */
 export function handleReorderTab(
 	ctx: MessageHandlerContext,
 	client: WebClient,
@@ -393,37 +349,23 @@ export function handleReorderTab(
 		`[Web] Received reorder_tab message: session=${sessionId}, from=${fromIndex}, to=${toIndex}`,
 		LOG_CONTEXT
 	);
-
 	if (!sessionId || fromIndex == null || toIndex == null) {
 		ctx.sendError(client, 'Missing sessionId, fromIndex, or toIndex');
 		return;
 	}
-
-	if (!ctx.callbacks.reorderTab) {
-		ctx.sendError(client, 'Tab reordering not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.reorderTab(sessionId, fromIndex, toIndex)
-		.then((success) => {
-			ctx.send(client, {
-				type: 'reorder_tab_result',
-				success,
-				sessionId,
-				fromIndex,
-				toIndex,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to reorder tab: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'reorderTab',
+		notConfigured: 'Tab reordering not configured',
+		replyType: 'reorder_tab_result',
+		invoke: (cb) => cb(sessionId, fromIndex, toIndex),
+		formatReply: (success) => ({ success, sessionId, fromIndex, toIndex }),
+		errorPrefix: 'Failed to reorder tab',
+	});
 }
 
-/**
- * Handle toggle_bookmark message - toggle bookmark state on a session
- */
 export function handleToggleBookmark(
 	ctx: MessageHandlerContext,
 	client: WebClient,
@@ -431,30 +373,21 @@ export function handleToggleBookmark(
 ): void {
 	const sessionId = message.sessionId as string;
 	logger.info(`[Web] Received toggle_bookmark message: session=${sessionId}`, LOG_CONTEXT);
-
 	if (!sessionId) {
 		ctx.sendError(client, 'Missing sessionId');
 		return;
 	}
-
-	if (!ctx.callbacks.toggleBookmark) {
-		ctx.sendError(client, 'Bookmark toggling not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.toggleBookmark(sessionId)
-		.then((success) => {
-			ctx.send(client, {
-				type: 'toggle_bookmark_result',
-				success,
-				sessionId,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to toggle bookmark: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'toggleBookmark',
+		notConfigured: 'Bookmark toggling not configured',
+		replyType: 'toggle_bookmark_result',
+		invoke: (cb) => cb(sessionId),
+		formatReply: (success) => ({ success, sessionId }),
+		errorPrefix: 'Failed to toggle bookmark',
+	});
 }
 
 /**
@@ -517,28 +450,26 @@ export function handleOpenFileTab(
 	const remoteMedia = isRemoteMediaUrl(filePath);
 	const resolved = remoteMedia ? filePath : path.resolve(path.resolve(session.cwd), filePath);
 
-	if (!ctx.callbacks.openFileTab) {
-		sendErrorResult('File tab opening not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.openFileTab(sessionId, resolved, { background, switchToAgent, mediaMode })
-		.then((success) => {
-			ctx.send(client, {
-				type: 'open_file_tab_result',
-				success,
-				sessionId,
-				filePath,
-				background,
-				switchToAgent,
-				mediaMode,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			sendErrorResult(`Failed to open file tab: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'openFileTab',
+		notConfigured: 'File tab opening not configured',
+		replyType: 'open_file_tab_result',
+		invoke: (cb) => cb(sessionId, resolved, { background, switchToAgent, mediaMode }),
+		formatReply: (success) => ({
+			success,
+			sessionId,
+			filePath,
+			background,
+			switchToAgent,
+			mediaMode,
+		}),
+		errorMode: 'typed',
+		typedFailureExtra: { sessionId },
+		errorPrefix: 'Failed to open file tab',
+	});
 }
 
 /**
@@ -603,38 +534,28 @@ export function handleOpenBrowserTab(
 		return;
 	}
 
-	if (!ctx.callbacks.openBrowserTab) {
-		sendErrorResult('Browser tab opening not configured');
-		return;
-	}
-
-	// Background tabs are created without moving the user: the active agent
-	// is left alone and the new tab does not become the visible one.
 	const background = message.background === true;
-
-	ctx.callbacks
-		.openBrowserTab(sessionId, parsed.toString(), { background })
-		.then((result) => {
-			ctx.send(client, {
-				type: 'open_browser_tab_result',
-				success: result.success,
-				tabId: result.tabId,
-				background,
-				sessionId,
-				url: parsed.toString(),
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			sendErrorResult(`Failed to open browser tab: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'openBrowserTab',
+		notConfigured: 'Browser tab opening not configured',
+		replyType: 'open_browser_tab_result',
+		invoke: (cb) => cb(sessionId, parsed.toString(), { background }),
+		formatReply: (result) => ({
+			success: result.success,
+			tabId: result.tabId,
+			background,
+			sessionId,
+			url: parsed.toString(),
+		}),
+		errorMode: 'typed',
+		typedFailureExtra: { sessionId },
+		errorPrefix: 'Failed to open browser tab',
+	});
 }
 
-/**
- * Handle close_browser_tab message - close a browser tab by id. The owning
- * agent is resolved in the renderer, so callers only need the tab id handed
- * back by open_browser_tab.
- */
 export function handleCloseBrowserTab(
 	ctx: MessageHandlerContext,
 	client: WebClient,
@@ -642,41 +563,33 @@ export function handleCloseBrowserTab(
 ): void {
 	const tabId = typeof message.tabId === 'string' ? message.tabId : '';
 	logger.info(`[Web] Received close_browser_tab message: tab=${tabId}`, LOG_CONTEXT);
-
-	const sendErrorResult = (error: string) => {
+	if (!tabId) {
 		ctx.send(client, {
 			type: 'close_browser_tab_result',
 			success: false,
-			error,
+			error: 'Missing tabId',
 			tabId,
 			requestId: message.requestId,
 		});
-	};
-
-	if (!tabId) {
-		sendErrorResult('Missing tabId');
 		return;
 	}
-
-	if (!ctx.callbacks.closeBrowserTab) {
-		sendErrorResult('Browser tab closing not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.closeBrowserTab(tabId)
-		.then((success) => {
-			ctx.send(client, {
-				type: 'close_browser_tab_result',
-				success,
-				error: success ? undefined : `Browser tab not found: ${tabId}`,
-				tabId,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			sendErrorResult(`Failed to close browser tab: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'closeBrowserTab',
+		notConfigured: 'Browser tab closing not configured',
+		replyType: 'close_browser_tab_result',
+		invoke: (cb) => cb(tabId),
+		formatReply: (success) => ({
+			success,
+			error: success ? undefined : `Browser tab not found: ${tabId}`,
+			tabId,
+		}),
+		errorMode: 'typed',
+		typedFailureExtra: { tabId },
+		errorPrefix: 'Failed to close browser tab',
+	});
 }
 
 /**
@@ -741,37 +654,35 @@ export function handlePickBrowserElement(
 		reply({ success: false, error: target.error });
 		return;
 	}
-	if (!ctx.callbacks.pickBrowserElement) {
-		reply({ success: false, error: 'Browser Design Mode not configured' });
-		return;
-	}
-
-	ctx.callbacks
-		.pickBrowserElement({
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'pickBrowserElement',
+		notConfigured: 'Browser Design Mode not configured',
+		replyType: 'pick_browser_element_result',
+		invoke: (cb) =>
+			cb({
+				sessionId,
+				tab,
+				...target.target,
+				note,
+				background,
+				...(queue ? { queue } : {}),
+				...(aiTabId ? { aiTabId } : {}),
+			}),
+		formatReply: (result) => ({
+			...result,
+			screenshot: result.screenshot === true,
 			sessionId,
-			tab,
-			...target.target,
-			note,
 			background,
-			...(queue ? { queue } : {}),
-			...(aiTabId ? { aiTabId } : {}),
-		})
-		.then((result) => reply(result))
-		.catch((error) => {
-			reply({
-				success: false,
-				error: `Failed to pick element: ${error instanceof Error ? error.message : String(error)}`,
-			});
-		});
+		}),
+		errorMode: 'typed',
+		typedFailureExtra: { screenshot: false, sessionId, background },
+		errorPrefix: 'Failed to pick element',
+	});
 }
 
-/**
- * Handle browser_viewport message - set or read a browser tab's viewport preset
- * (`maestro-cli browser-viewport`). `tab` is the tab id `open-browser` returned
- * or the tab's Coworking id (`browser:N`). A `preset` (one of
- * BROWSER_VIEWPORT_PRESETS) sets it; leaving it out only reads. Either way the
- * reply names the preset the tab shows now and the one it showed before.
- */
 export function handleBrowserViewport(
 	ctx: MessageHandlerContext,
 	client: WebClient,
@@ -779,101 +690,57 @@ export function handleBrowserViewport(
 ): void {
 	const sessionId = typeof message.sessionId === 'string' ? message.sessionId : '';
 	const tab = typeof message.tab === 'string' ? message.tab.trim() : '';
-	// A preset that is present but not one of the five is refused, never read as
-	// "no preset": a script that typos `phone` must not get a quiet read back.
 	const presetSent = message.preset !== undefined && message.preset !== null;
 	const preset = presetSent ? parseBrowserViewportPreset(message.preset) : null;
 	logger.info(
 		`[Web] Received browser_viewport message: session=${sessionId}, tab=${tab}, set=${presetSent}`,
 		LOG_CONTEXT
 	);
-
-	const reply = (result: BrowserViewportResult) => {
+	if (!sessionId || !tab) {
 		ctx.send(client, {
 			type: 'browser_viewport_result',
-			...result,
+			success: false,
+			error: 'Missing sessionId or tab',
 			sessionId,
 			requestId: message.requestId,
 		});
-	};
-
-	if (!sessionId || !tab) {
-		reply({ success: false, error: 'Missing sessionId or tab' });
 		return;
 	}
 	if (presetSent && !preset) {
-		reply({
+		ctx.send(client, {
+			type: 'browser_viewport_result',
 			success: false,
 			error: `Unknown viewport preset. Use one of: ${BROWSER_VIEWPORT_PRESETS.join(', ')}`,
-		});
-		return;
-	}
-	if (!ctx.callbacks.browserViewport) {
-		reply({ success: false, error: 'Browser viewport not configured' });
-		return;
-	}
-
-	ctx.callbacks
-		.browserViewport({ sessionId, tab, ...(preset ? { preset } : {}) })
-		.then((result) => reply(result))
-		.catch((error) => {
-			reply({
-				success: false,
-				error: `Failed to ${preset ? 'set' : 'read'} the viewport: ${
-					error instanceof Error ? error.message : String(error)
-				}`,
-			});
-		});
-}
-
-/**
- * Handle design_pick_command message - the Design Mode chips staged in an
- * agent's composer (`maestro-cli browser-picks`): list them, edit one's note, or
- * remove one by id. Nothing is decided here: the chips live in the renderer's
- * session store, so this validates the request and forwards it. Every outcome
- * is answered with the request id, because the CLI blocks on it.
- */
-export function handleDesignPickCommand(
-	ctx: MessageHandlerContext,
-	client: WebClient,
-	message: WebClientMessage
-): void {
-	const sendResult = (payload: Record<string, unknown>) => {
-		ctx.send(client, {
-			type: 'design_pick_command_result',
-			...payload,
+			sessionId,
 			requestId: message.requestId,
 		});
-	};
-
-	const parsed = parseDesignPickCommandRequest(message as Record<string, unknown>);
-	if (!parsed.ok) {
-		sendResult({ success: false, error: parsed.error });
 		return;
 	}
-	const request = parsed.request;
-	logger.info(
-		`[Web] Received design_pick_command: action=${request.action}, session=${request.sessionId}`,
-		LOG_CONTEXT
-	);
-
-	if (!ctx.callbacks.getSessionDetail?.(request.sessionId)) {
-		sendResult({ success: false, error: `Session not found: ${request.sessionId}` });
-		return;
-	}
-	if (!ctx.callbacks.designPickCommand) {
-		sendResult({ success: false, error: 'Browser Design Mode not configured' });
-		return;
-	}
-
-	ctx.callbacks
-		.designPickCommand(request)
-		.then((result) => sendResult({ ...result }))
-		.catch((error) => {
-			const detail = error instanceof Error ? error.message : String(error);
-			sendResult({ success: false, error: `Design Mode chip ${request.action} failed: ${detail}` });
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'browserViewport',
+		notConfigured: 'Browser viewport not configured',
+		replyType: 'browser_viewport_result',
+		invoke: (cb) => cb({ sessionId, tab, ...(preset ? { preset } : {}) }),
+		formatReply: (result) => ({ ...result, sessionId }),
+		errorMode: 'typed',
+		typedFailureExtra: { sessionId },
+		errorPrefix: `Failed to ${preset ? 'set' : 'read'} the viewport`,
+	});
 }
+
+export const handleDesignPickCommand = createDomainCommandHandler({
+	resultType: 'design_pick_command_result',
+	parse: parseDesignPickCommandRequest,
+	callbackKey: 'designPickCommand',
+	notConfiguredError: 'Browser Design Mode not configured',
+	errorLabel: 'Design Mode chip',
+	getSessionId: (request) => request.sessionId,
+	logLine: (request) =>
+		`[Web] Received design_pick_command: action=${request.action}, session=${request.sessionId}`,
+});
 
 /**
  * Handle open_terminal_tab message - open a new terminal tab
@@ -978,36 +845,35 @@ export async function handleOpenTerminalTab(
 		resolvedCwd = resolved;
 	}
 
-	if (!ctx.callbacks.openTerminalTab) {
-		sendErrorResult('Terminal tab opening not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.openTerminalTab(
-			sessionId,
-			{
-				cwd: resolvedCwd,
-				shell,
-				name,
-				command,
-				...(rawInputRequired === true && { inputRequired: true }),
-			},
-			{ background }
-		)
-		.then((result) => {
-			ctx.send(client, {
-				type: 'open_terminal_tab_result',
-				success: result.success,
-				tabId: result.tabId,
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'openTerminalTab',
+		notConfigured: 'Terminal tab opening not configured',
+		replyType: 'open_terminal_tab_result',
+		invoke: (cb) =>
+			cb(
 				sessionId,
-				background,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			sendErrorResult(`Failed to open terminal tab: ${error.message}`);
-		});
+				{
+					cwd: resolvedCwd,
+					shell,
+					name,
+					command,
+					...(rawInputRequired === true && { inputRequired: true }),
+				},
+				{ background }
+			),
+		formatReply: (result) => ({
+			success: result.success,
+			tabId: result.tabId,
+			sessionId,
+			background,
+		}),
+		errorMode: 'typed',
+		typedFailureExtra: { sessionId },
+		errorPrefix: 'Failed to open terminal tab',
+	});
 }
 
 /**
@@ -1135,7 +1001,7 @@ export function handleNewAITabWithPrompt(
 					dispatchId,
 					admission: receipt,
 					...(receipt.outcome === 'unknown' ? { unknown: true } : {}),
-					...(callbackId ? { callbackId } : {}),
+					...dispatchCallbackAckFields(callbackId),
 					requestId: message.requestId,
 				});
 				if (receipt.outcome === 'accepted')
@@ -1208,7 +1074,7 @@ export function handleNewAITabWithPrompt(
 				// Carry the renderer's own reason for a refusal. Without it the CLI
 				// can only see a missing tab id and has to guess why.
 				...(result.error ? { error: result.error } : {}),
-				...(callbackId ? { callbackId } : {}),
+				...dispatchCallbackAckFields(callbackId),
 				requestId: message.requestId,
 			});
 			if (result.success && result.tabId) {
@@ -1277,30 +1143,29 @@ export async function handleWriteTerminalTab(
 		return;
 	}
 
-	if (!ctx.callbacks.writeTerminalTab) {
-		sendErrorResult('Terminal writes not configured');
-		return;
-	}
-
-	try {
-		const result = await ctx.callbacks.writeTerminalTab(sessionId, {
-			tabRef: typeof rawTabRef === 'string' ? rawTabRef : undefined,
-			data: rawData,
-		});
-		ctx.send(client, {
-			type: 'write_terminal_tab_result',
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'writeTerminalTab',
+		notConfigured: 'Terminal writes not configured',
+		replyType: 'write_terminal_tab_result',
+		invoke: (cb) =>
+			cb(sessionId, {
+				tabRef: typeof rawTabRef === 'string' ? rawTabRef : undefined,
+				data: rawData,
+			}),
+		formatReply: (result) => ({
 			success: result.success,
 			error: result.error,
 			tabId: result.tabId,
 			tabName: result.tabName,
 			sessionId,
-			requestId: message.requestId,
-		});
-	} catch (error) {
-		sendErrorResult(
-			`Failed to write to terminal tab: ${error instanceof Error ? error.message : String(error)}`
-		);
-	}
+		}),
+		errorMode: 'typed',
+		typedFailureExtra: { sessionId },
+		errorPrefix: 'Failed to write to terminal tab',
+	});
 }
 
 /**
@@ -1352,18 +1217,19 @@ export async function handleReadTerminalTab(
 		return;
 	}
 
-	if (!ctx.callbacks.readTerminalTab) {
-		sendErrorResult('Terminal reads not configured');
-		return;
-	}
-
-	try {
-		const result = await ctx.callbacks.readTerminalTab(sessionId, {
-			tabRef: typeof rawTabRef === 'string' ? rawTabRef : undefined,
-			tail: typeof rawTail === 'number' ? Math.floor(rawTail) : undefined,
-		});
-		ctx.send(client, {
-			type: 'read_terminal_tab_result',
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'readTerminalTab',
+		notConfigured: 'Terminal reads not configured',
+		replyType: 'read_terminal_tab_result',
+		invoke: (cb) =>
+			cb(sessionId, {
+				tabRef: typeof rawTabRef === 'string' ? rawTabRef : undefined,
+				tail: typeof rawTail === 'number' ? Math.floor(rawTail) : undefined,
+			}),
+		formatReply: (result) => ({
 			success: result.success,
 			error: result.error,
 			tabId: result.tabId,
@@ -1373,24 +1239,18 @@ export async function handleReadTerminalTab(
 			content: result.content,
 			totalLines: result.totalLines,
 			sessionId,
-			requestId: message.requestId,
-		});
-	} catch (error) {
-		sendErrorResult(
-			`Failed to read terminal tab: ${error instanceof Error ? error.message : String(error)}`
-		);
-	}
+		}),
+		errorMode: 'typed',
+		typedFailureExtra: { sessionId },
+		errorPrefix: 'Failed to read terminal tab',
+	});
 }
 
-/**
- * Handle list_terminal_tabs message - enumerate open desktop terminal tabs,
- * optionally scoped to one agent.
- */
-export async function handleListTerminalTabs(
+export function handleListTerminalTabs(
 	ctx: MessageHandlerContext,
 	client: WebClient,
 	message: WebClientMessage
-): Promise<void> {
+): void {
 	const rawSessionId = message.sessionId;
 	if (rawSessionId !== undefined && typeof rawSessionId !== 'string') {
 		ctx.send(client, {
@@ -1403,34 +1263,18 @@ export async function handleListTerminalTabs(
 	}
 	const sessionId = typeof rawSessionId === 'string' && rawSessionId ? rawSessionId : undefined;
 
-	if (!ctx.callbacks.listTerminalTabs) {
-		ctx.send(client, {
-			type: 'list_terminal_tabs_result',
-			success: false,
-			error: 'Terminal tab listing not configured',
-			requestId: message.requestId,
-		});
-		return;
-	}
-
-	try {
-		const tabs = await ctx.callbacks.listTerminalTabs(sessionId);
-		ctx.send(client, {
-			type: 'list_terminal_tabs_result',
-			success: true,
-			tabs,
-			requestId: message.requestId,
-		});
-	} catch (error) {
-		ctx.send(client, {
-			type: 'list_terminal_tabs_result',
-			success: false,
-			error: `Failed to list terminal tabs: ${
-				error instanceof Error ? error.message : String(error)
-			}`,
-			requestId: message.requestId,
-		});
-	}
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'listTerminalTabs',
+		notConfigured: 'Terminal tab listing not configured',
+		replyType: 'list_terminal_tabs_result',
+		invoke: (cb) => cb(sessionId),
+		formatReply: (tabs) => ({ success: true, tabs }),
+		errorMode: 'typed',
+		errorPrefix: 'Failed to list terminal tabs',
+	});
 }
 
 /**
@@ -1492,24 +1336,19 @@ export function handleOpenDocumentGraph(
 		LOG_CONTEXT
 	);
 
-	if (!ctx.callbacks.openDocumentGraph) {
-		sendErrorResult('Document graph opening not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.openDocumentGraph({ sessionId, files, directory, focusPath })
-		.then((success) => {
-			ctx.send(client, {
-				type: 'open_document_graph_result',
-				success,
-				sessionId,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			sendErrorResult(`Failed to open document graph: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'openDocumentGraph',
+		notConfigured: 'Document graph opening not configured',
+		replyType: 'open_document_graph_result',
+		invoke: (cb) => cb({ sessionId, files, directory, focusPath }),
+		formatReply: (success) => ({ success, sessionId }),
+		errorMode: 'typed',
+		typedFailureExtra: { sessionId },
+		errorPrefix: 'Failed to open document graph',
+	});
 }
 
 /**
@@ -1611,19 +1450,50 @@ export function handleOpenModal(
 		LOG_CONTEXT
 	);
 
-	if (!ctx.callbacks.openModal) {
-		sendResult(false, 'Opening modals is not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.openModal({
-			surface: surface.id,
-			tab: tabId,
-			subTab: subTabId,
-			group: target.group,
-			agent: target.agent,
-		})
-		.then((success) => sendResult(success, success ? undefined : 'Maestro window is not available'))
-		.catch((error) => sendResult(false, `Failed to open ${surface.label}: ${error.message}`));
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'openModal',
+		notConfigured: 'Opening modals is not configured',
+		replyType: 'open_modal_result',
+		invoke: (cb) =>
+			cb({
+				surface: surface.id,
+				tab: tabId,
+				subTab: subTabId,
+				group: target.group,
+				agent: target.agent,
+			}),
+		formatReply: (success) => ({
+			success,
+			error: success ? undefined : 'Maestro window is not available',
+		}),
+		errorMode: 'typed',
+		errorPrefix: `Failed to open ${surface.label}`,
+	});
 }
+
+export const TABS_HANDLERS: Record<string, MessageHandlerFn> = {
+	select_tab: handleSelectTab,
+	tab_provider: handleTabProvider,
+	new_tab: handleNewTab,
+	close_tab: handleCloseTab,
+	rename_tab: handleRenameTab,
+	star_tab: handleStarTab,
+	reorder_tab: handleReorderTab,
+	toggle_bookmark: handleToggleBookmark,
+	open_file_tab: handleOpenFileTab,
+	open_document_graph: handleOpenDocumentGraph,
+	open_browser_tab: handleOpenBrowserTab,
+	close_browser_tab: handleCloseBrowserTab,
+	pick_browser_element: handlePickBrowserElement,
+	browser_viewport: handleBrowserViewport,
+	design_pick_command: handleDesignPickCommand,
+	open_terminal_tab: handleOpenTerminalTab,
+	write_terminal_tab: handleWriteTerminalTab,
+	read_terminal_tab: handleReadTerminalTab,
+	list_terminal_tabs: handleListTerminalTabs,
+	open_modal: handleOpenModal,
+	new_ai_tab_with_prompt: handleNewAITabWithPrompt,
+};

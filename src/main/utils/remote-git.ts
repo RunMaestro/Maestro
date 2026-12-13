@@ -104,6 +104,49 @@ export async function execGitRemote(
  * @param remoteCwd Remote working directory (required for remote execution)
  * @returns Execution result
  */
+/**
+ * Git repository-location environment variables exported to hooks and child
+ * processes that would override `cwd` repository discovery and redirect git
+ * commands to a different repository.
+ */
+const GIT_REPO_LOCATION_ENV_VARS = [
+	'GIT_DIR',
+	'GIT_WORK_TREE',
+	'GIT_COMMON_DIR',
+	'GIT_INDEX_FILE',
+	'GIT_OBJECT_DIRECTORY',
+	'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+	'GIT_IMPLICIT_WORK_TREE',
+	'GIT_GRAFT_FILE',
+	'GIT_SHALLOW_FILE',
+	'GIT_PREFIX',
+	'GIT_SUPER_PREFIX',
+	'GIT_NAMESPACE',
+	'GIT_QUARANTINE_PATH',
+] as const;
+
+const GIT_REPO_LOCATION_ENV_SET: ReadonlySet<string> = new Set(GIT_REPO_LOCATION_ENV_VARS);
+
+/**
+ * Copy `baseEnv` with inherited Git repository-location variables removed so
+ * local `git` commands always discover the repository from their explicit `cwd`.
+ */
+export function scrubGitRepoEnv(
+	baseEnv: NodeJS.ProcessEnv = process.env,
+	extraEnv?: Record<string, string>
+): NodeJS.ProcessEnv {
+	const cleaned: NodeJS.ProcessEnv = {};
+	for (const [key, value] of Object.entries(baseEnv)) {
+		if (!GIT_REPO_LOCATION_ENV_SET.has(key.toUpperCase())) {
+			cleaned[key] = value;
+		}
+	}
+	if (extraEnv) {
+		Object.assign(cleaned, extraEnv);
+	}
+	return cleaned;
+}
+
 export async function execGit(
 	args: string[],
 	localCwd: string,
@@ -121,12 +164,15 @@ export async function execGit(
 		});
 	}
 
-	// Local execution. `env` replaces the child's environment wholesale, so
-	// extra variables are layered over this process's own.
-	if (!timeout && !env) return execFileNoThrow('git', args, localCwd);
+	// Local execution. Strip inherited repository-location variables (such as
+	// GIT_DIR / GIT_WORK_TREE from a git hook) so git always resolves `localCwd`.
+	const hasInheritedRepoEnv = Object.keys(process.env).some((key) =>
+		GIT_REPO_LOCATION_ENV_SET.has(key.toUpperCase())
+	);
+	if (!timeout && !env && !hasInheritedRepoEnv) return execFileNoThrow('git', args, localCwd);
 	return execFileNoThrow('git', args, localCwd, {
 		...(timeout ? { timeout } : {}),
-		...(env ? { env: { ...process.env, ...env } } : {}),
+		...(env || hasInheritedRepoEnv ? { env: scrubGitRepoEnv(process.env, env) } : {}),
 	});
 }
 

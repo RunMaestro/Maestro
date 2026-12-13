@@ -147,6 +147,12 @@ function peerRefusals(options: UpdateAgentOptions): string[] {
 	if (options.maestroPPath !== undefined) {
 		refused.push('--maestro-p-path (a path on this machine)');
 	}
+	if (options.kind !== undefined) {
+		refused.push('--kind (Studio Left Bar presentation belongs to each machine)');
+	}
+	if (options.archive || options.unarchive) {
+		refused.push('--archive / --unarchive (Studio thread archiving belongs to each machine)');
+	}
 	const conversion: Array<[boolean, string]> = [
 		[options.convert === true, '--convert'],
 		[options.force === true, '--force'],
@@ -353,6 +359,7 @@ function printConfigLines(config: Record<string, unknown>): void {
 		maestroPMode: 'Token mode',
 		maestroPPath: 'maestro-p path',
 		codexTransport: 'Codex transport',
+		archived: 'Archived',
 		retryOnAvailabilityErrors: 'Retry on availability errors',
 		retryOnTokenExhaustion: 'Retry on token exhaustion',
 		codexAutoResetOnExhaustion: 'Codex auto reset',

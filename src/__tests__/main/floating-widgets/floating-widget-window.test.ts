@@ -26,57 +26,10 @@ const { created, WORK_AREA } = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', async () => {
-	// vi.mock is hoisted above the file's imports, so the factory imports its own.
-	const { EventEmitter } = await import('events');
-	class MockBrowserWindow extends EventEmitter {
-		visible = false;
-		destroyed = false;
-		options: Record<string, unknown>;
-		bounds: { x: number; y: number; width: number; height: number };
-		webContents = Object.assign(new EventEmitter(), {
-			send: vi.fn(),
-			setWindowOpenHandler: vi.fn(),
-		});
-		show = vi.fn(() => {
-			this.visible = true;
-		});
-		showInactive = vi.fn(() => {
-			this.visible = true;
-		});
-		hide = vi.fn(() => {
-			this.visible = false;
-			this.emit('hide');
-		});
-		focus = vi.fn();
-		loadURL = vi.fn();
-		setAlwaysOnTop = vi.fn();
-		setVisibleOnAllWorkspaces = vi.fn();
-		setMinimumSize = vi.fn();
-		// Like Electron, a programmatic setBounds fires move and resize.
-		setBounds = vi.fn((b) => {
-			this.bounds = { ...b };
-			this.emit('move');
-			this.emit('resize');
-		});
-		getBounds = () => ({ ...this.bounds });
-		isVisible = () => this.visible;
-		isDestroyed = () => this.destroyed;
-		close = vi.fn(() => {
-			this.emit('close');
-			this.destroyed = true;
-			this.emit('closed');
-		});
-		constructor(
-			opts: Record<string, unknown> & { x: number; y: number; width: number; height: number }
-		) {
-			super();
-			this.options = opts;
-			this.bounds = { x: opts.x, y: opts.y, width: opts.width, height: opts.height };
-			created.push(this);
-		}
-	}
-	return {
-		BrowserWindow: MockBrowserWindow,
+	const { createMockElectron, createEventBrowserWindowClass } =
+		await import('../../helpers/mockElectron');
+	return createMockElectron({
+		BrowserWindow: createEventBrowserWindowClass(created),
 		systemPreferences: {
 			subscribeWorkspaceNotification: vi.fn(() => 1),
 			unsubscribeWorkspaceNotification: vi.fn(),
@@ -87,12 +40,8 @@ vi.mock('electron', async () => {
 			getDisplayMatching: () => ({ workArea: WORK_AREA }),
 			getPrimaryDisplay: () => ({ workArea: WORK_AREA }),
 		},
-	};
+	});
 });
-
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
 
 vi.mock('../../../shared/platformDetection', () => ({
 	isMacOS: () => true,

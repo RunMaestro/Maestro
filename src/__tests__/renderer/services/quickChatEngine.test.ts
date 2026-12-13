@@ -61,7 +61,6 @@ import { requestTabAutoName } from '../../../renderer/services/tabAutoNaming';
 import { SessionResumeRefusedError } from '../../../renderer/services/resumableSession';
 import type { NativeSessionBinding } from '../../../shared/maestro-lib/agents/providerSwap';
 
-vi.mock('../../../renderer/utils/sentry', () => ({ captureException: vi.fn() }));
 import { captureException } from '../../../renderer/utils/sentry';
 
 // jsdom cannot draw: a preview is the image's name, so a test can tell them apart.

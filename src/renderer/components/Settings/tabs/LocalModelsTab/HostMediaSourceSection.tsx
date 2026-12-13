@@ -12,7 +12,7 @@ import { useSettingsStore } from '../../../../stores/settingsStore';
 import type { Theme } from '../../../../types';
 import { FormInput } from '../../../ui/FormInput';
 import { SettingsSectionHeading } from '../../SettingsSectionHeading';
-import { SectionCard } from '../DisplayTab/components/SectionCard';
+import { SectionCard } from '../../primitives';
 import { CardButton } from './CardButton';
 import { CardWarning } from './CardParts';
 

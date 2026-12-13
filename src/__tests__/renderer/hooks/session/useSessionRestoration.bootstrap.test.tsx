@@ -3,6 +3,7 @@ import { useSessionTranscriptSync } from '../../../../renderer/hooks/session/use
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetStores } from '../../../helpers/resetStores';
 import { BrowserWindow, ipcMain } from 'electron';
 import {
 	registerPersistenceHandlers,
@@ -36,9 +37,9 @@ vi.mock('../../../../main/plugins/plugin-media-tools', () => ({
 vi.mock('../../../../main/utils/logger', () => ({
 	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
-vi.mock('../../../../main/web-server/handlers/bridgeHandlers', () => ({
+vi.mock('../../../../main/web-server/handlers/bridgeHandlers', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../main/web-server/handlers/bridgeHandlers')>()),
 	broadcastBridgeEvent: vi.fn(),
-	isBridgeInvokeEvent: (event: { type?: unknown } | null | undefined) => event?.type === 'bridge',
 }));
 const runtime = vi.hoisted(() => ({ web: true }));
 vi.mock('../../../../renderer/utils/runtimeContext', () => ({
@@ -134,15 +135,7 @@ beforeEach(() => {
 	vi.mocked(broadcastBridgeEvent).mockImplementation((channel, args) => {
 		if (channel === 'sessions:transcriptSync') receive?.(args[0] as SessionTranscriptPatch);
 	});
-	useSessionStore.setState({
-		sessions: [],
-		activeSessionId: '',
-		sessionsLoaded: false,
-		initialLoadComplete: false,
-		sessionsReadOk: false,
-		groupsLoaded: false,
-	});
-	useGroupChatStore.setState({ groupChats: [] });
+	resetStores(useSessionStore, useGroupChatStore);
 	window.maestro.sessions = {
 		...window.maestro.sessions,
 		getBootstrap: vi.fn(async () => {

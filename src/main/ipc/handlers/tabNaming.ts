@@ -13,12 +13,14 @@ import { ipcMain } from 'electron';
 import Store from 'electron-store';
 import type { AgentConfigsData } from '../../stores/types';
 import { generateUUID as uuidv4 } from '../../../shared/uuid';
-import { logger } from '../../utils/logger';
+import { isEncoreFeatureEnabled } from '../../../shared/encoreFeatureDefaults';
 import {
-	withIpcErrorLogging,
-	requireDependency,
-	CreateHandlerOptions,
-} from '../../utils/ipcHandler';
+	isWorkbenchNativeHarness,
+	OMP_WORKBENCH_SETTINGS_KEY,
+	resolveOmpWorkbenchSettings,
+} from '../../../shared/ompWorkbench';
+import { logger } from '../../utils/logger';
+import { withIpcErrorLogging, requireDependency, createHandlerOpts } from '../../utils/ipcHandler';
 import { buildAgentArgs, applyAgentConfigOverrides } from '../../utils/agent-args';
 import { createOutputParser } from '../../parsers/parser-factory';
 import {
@@ -64,15 +66,7 @@ const LOG_CONTEXT = '[TabNaming]';
 /**
  * Helper to create handler options with consistent context
  */
-const handlerOpts = (
-	operation: string,
-	extra?: Partial<CreateHandlerOptions>
-): Pick<CreateHandlerOptions, 'context' | 'operation' | 'logSuccess'> => ({
-	context: LOG_CONTEXT,
-	operation,
-	logSuccess: false,
-	...extra,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT, false);
 
 // AgentConfigsData imported from stores/types
 
@@ -196,6 +190,28 @@ export async function generateTabName(
 		if (assigned.handled) return assigned.name;
 	}
 
+	// Workbench lean wrapper: derive a crisp 2-4 word title locally in <1ms
+	// for Workbench native RPC/ACP harnesses instead of booting a full model turn.
+	if (
+		isEncoreFeatureEnabled(settingsStore, 'ompWorkbench') &&
+		resolveOmpWorkbenchSettings(settingsStore.get(OMP_WORKBENCH_SETTINGS_KEY))
+			.leanInteractiveWrapper &&
+		isWorkbenchNativeHarness(config.agentType)
+	) {
+		const cleaned = config.userMessage
+			.replace(/```[\s\S]*?```/g, ' ')
+			.replace(/`[^`]*`/g, ' ')
+			.replace(/https?:\/\/\S+/g, ' ')
+			.replace(/[^a-zA-Z0-9\s/_-]/g, ' ')
+			.trim();
+		const words = cleaned
+			.split(/\s+/)
+			.filter((w) => w.length > 0)
+			.slice(0, 4);
+		if (words.length > 0) {
+			return words.join(' ').slice(0, 42);
+		}
+	}
 	const processManager = requireDependency(getProcessManager, 'Process manager');
 	const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
 

@@ -5,17 +5,8 @@
  */
 
 import { memo, type ReactNode } from 'react';
-import {
-	ChevronDown,
-	Clock,
-	Eye,
-	EyeOff,
-	KeyRound,
-	Link2,
-	Loader2,
-	RefreshCw,
-	Users,
-} from 'lucide-react';
+import { ChevronDown, Clock, Eye, EyeOff, KeyRound, Link2, RefreshCw, Users } from 'lucide-react';
+import { Spinner } from '../../ui/Spinner';
 import type { Theme } from '../../../types';
 import { formatFutureTime, formatTimestamp } from '../../../../shared/formatters';
 import {
@@ -501,7 +492,7 @@ export const QuotaRefreshControls = memo(function QuotaRefreshControls({
 							}}
 							aria-hidden="true"
 						/>
-						<Loader2 className="w-3.5 h-3.5 animate-spin relative" aria-hidden="true" />
+						<Spinner size={14} className="relative" decorative />
 						<span className="relative">Sampling...</span>
 					</>
 				) : (

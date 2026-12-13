@@ -113,18 +113,20 @@ beforeEach(() => {
 	// exporting useNotificationStore, which resetStores imports.
 	useSessionStore.setState(useSessionStore.getInitialState(), true);
 
-	(window as any).maestro = {
-		agents: {
-			get: vi.fn().mockResolvedValue({
-				command: 'claude',
-				args: ['--flag'],
-				path: '/usr/bin/claude',
-				capabilities: { supportsStreamJsonInput: false },
-			}),
-		},
-		process: { spawn: vi.fn().mockResolvedValue(undefined) },
-		prompts: { get: vi.fn().mockResolvedValue({ success: true, content: '' }) },
-	};
+	vi.mocked(window.maestro.agents.get)
+		.mockReset()
+		.mockResolvedValue({
+			command: 'claude',
+			args: ['--flag'],
+			path: '/usr/bin/claude',
+			capabilities: { supportsStreamJsonInput: false },
+		} as never);
+	vi.mocked(window.maestro.process.spawn)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.prompts.get)
+		.mockReset()
+		.mockResolvedValue({ success: true, content: '' } as never);
 });
 
 afterEach(() => {

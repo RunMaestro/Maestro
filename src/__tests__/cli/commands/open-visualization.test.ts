@@ -5,7 +5,8 @@
  * writes, and a page that was written but not opened still exits non-zero.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies, mockMaestroClientReply } from '../helpers/cliCommandHarness';
 import * as path from 'path';
 
 vi.mock('../../../cli/services/maestro-client', async (importOriginal) => ({
@@ -23,29 +24,16 @@ import { ExitCode } from '../../../cli/exit-codes';
 
 function mockSend(result: Record<string, unknown>) {
 	const captured: { payload?: Record<string, unknown>; responseType?: string } = {};
-	vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-		action({
-			sendCommand: vi.fn().mockImplementation((payload: Record<string, unknown>, rt: string) => {
-				captured.payload = payload;
-				captured.responseType = rt;
-				return Promise.resolve(result);
-			}),
-		} as never)
-	);
+	mockMaestroClientReply(withMaestroClient, (payload, responseType) => {
+		captured.payload = payload;
+		captured.responseType = responseType;
+		return result;
+	});
 	return captured;
 }
 
 describe('open-visualization command', () => {
-	let exitSpy: MockInstance;
-	let logSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
+	const spies = useCliProcessSpies({ exitBehavior: '__exit__' }, () => {
 		vi.mocked(resolveTargetAgent).mockReturnValue({
 			agent: { id: 'agent-7', name: 'Bench Lab' },
 			others: [],
@@ -63,7 +51,7 @@ describe('open-visualization command', () => {
 		});
 		expect(cap.payload?.outputPath).toBeUndefined();
 		expect(cap.responseType).toBe('codex_visualization_open_result');
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('passes --no-open and an absolute --output through', async () => {
@@ -73,12 +61,12 @@ describe('open-visualization command', () => {
 			open: false,
 			outputPath: path.resolve(process.cwd(), 'out.html'),
 		});
-		expect(JSON.parse(String(logSpy.mock.calls[0][0]))).toEqual({
+		expect(spies.getJsonOutput()).toEqual({
 			success: true,
 			path: '/tmp/out.html',
 			opened: false,
 		});
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('falls back to the default Codex home when no agent owns the path', async () => {
@@ -98,18 +86,18 @@ describe('open-visualization command', () => {
 	it('exits non-zero when the app cannot build the page', async () => {
 		mockSend({ ok: false, reason: 'no-runtime', message: 'no plugin' });
 		await expect(openVisualization('/a/chart.html', {})).rejects.toThrow('__exit__');
-		expect(exitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
 	});
 
 	it('reports the written page but exits non-zero when the browser did not open', async () => {
 		mockSend({ ok: true, path: '/tmp/page.html', opened: false, openError: 'no handler' });
 		await expect(openVisualization('/a/chart.html', { json: true })).rejects.toThrow('__exit__');
-		expect(JSON.parse(String(logSpy.mock.calls[0][0]))).toEqual({
+		expect(spies.getJsonOutput()).toEqual({
 			success: false,
 			path: '/tmp/page.html',
 			opened: false,
 			openError: 'no handler',
 		});
-		expect(exitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
 	});
 });

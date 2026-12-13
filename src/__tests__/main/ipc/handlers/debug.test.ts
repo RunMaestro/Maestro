@@ -6,6 +6,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain, dialog, BrowserWindow } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import Store from 'electron-store';
 import path from 'path';
 import {
@@ -21,19 +22,11 @@ import { ProcessManager } from '../../../../main/process-manager';
 import { WebServer } from '../../../../main/web-server';
 
 // Mock electron's ipcMain and dialog
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	dialog: {
-		showSaveDialog: vi.fn(),
-	},
-	app: {
-		getPath: vi.fn().mockReturnValue('/Users/test/Desktop'),
-	},
-	BrowserWindow: vi.fn(),
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		app: { getPath: vi.fn().mockReturnValue('/Users/test/Desktop') },
+	})
+);
 
 // Mock path module
 vi.mock('path', () => ({
@@ -77,18 +70,9 @@ vi.mock('fs', () => {
 	return { default: { promises: { unlink } }, promises: { unlink } };
 });
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 describe('debug IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockMainWindow: BrowserWindow;
 	let mockAgentDetector: AgentDetector;
 	let mockProcessManager: ProcessManager;
@@ -102,11 +86,7 @@ describe('debug IPC handlers', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Setup mock main window
 		mockMainWindow = {} as BrowserWindow;

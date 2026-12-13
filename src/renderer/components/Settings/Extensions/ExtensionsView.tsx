@@ -5,7 +5,7 @@
  * Mounted in EncoreTab in place of the old plugins-only section.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Search, FolderPlus, Puzzle, ChevronLeft } from 'lucide-react';
 import type { EncoreFeatureFlags, Theme } from '../../../types';
 import type { ReactNode } from 'react';
@@ -18,6 +18,7 @@ import { useExtensions } from './useExtensions';
 import { ExtensionsGrid, ACTIVE_EXTENSION_TILE_SELECTOR } from './ExtensionsGrid';
 import { ExtensionDetails } from './ExtensionDetails';
 import { SegmentedControl } from '../../ui/SegmentedControl';
+import { ToggleSwitchTrack } from '../../ui/ToggleSwitch';
 import { FirstPartyEnableModal } from './FirstPartyEnableModal';
 import type { EncoreTileRequest } from '../tabs/EncoreTab/types';
 import {
@@ -145,8 +146,18 @@ export function ExtensionsView({ theme, settingsBodies, tileRequest }: Extension
 		focusTrap: 'none',
 	});
 
+	const rootRef = useRef<HTMLDivElement>(null);
+
+	useEffect(() => {
+		if (!selected) return;
+		const scrollParent = rootRef.current?.closest('.overflow-y-auto, [data-settings-scroll]');
+		if (scrollParent instanceof HTMLElement) {
+			scrollParent.scrollTop = 0;
+		}
+	}, [selected]);
+
 	return (
-		<div data-testid="extensions-view" data-setting-id="encore-plugins">
+		<div ref={rootRef} data-testid="extensions-view" data-setting-id="encore-plugins">
 			{/* Settings-search anchor: Pianola is managed as a marketplace tile in
 			    this view; the registry/DOM parity contract needs the literal
 			    attribute present where the search should scroll to. */}
@@ -155,6 +166,8 @@ export function ExtensionsView({ theme, settingsBodies, tileRequest }: Extension
 			<span data-setting-id="encore-groups-plus" aria-hidden="true" />
 			<span data-setting-id="encore-a-cappella" aria-hidden="true" />
 			<span data-setting-id="encore-web-login" aria-hidden="true" />
+			<span data-setting-id="encore-studio" aria-hidden="true" />
+			<span data-setting-id="encore-omp-workbench" aria-hidden="true" />
 			<div className="flex items-center justify-between gap-3 mb-1">
 				<h3 className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
 					Plugins
@@ -314,17 +327,12 @@ export function ExtensionsView({ theme, settingsBodies, tileRequest }: Extension
 								backgroundColor: onlyInstalled ? `${theme.colors.accent}10` : 'transparent',
 							}}
 						>
-							<span
-								className="relative w-8 h-4 rounded-full transition-colors flex-shrink-0"
-								style={{
-									backgroundColor: onlyInstalled ? theme.colors.accent : theme.colors.border,
-								}}
-							>
-								<span
-									className="absolute left-0 top-0.5 w-3 h-3 rounded-full bg-white transition-transform"
-									style={{ transform: onlyInstalled ? 'translateX(18px)' : 'translateX(2px)' }}
-								/>
-							</span>
+							<ToggleSwitchTrack
+								checked={onlyInstalled}
+								theme={theme}
+								size="sm"
+								inactiveColor={theme.colors.border}
+							/>
 							Only installed
 						</button>
 					</div>

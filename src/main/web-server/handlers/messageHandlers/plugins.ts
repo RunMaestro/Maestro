@@ -29,7 +29,7 @@ import {
 } from '../../../local-models/proxy/retrieve-tool';
 import { captureException } from '../../../utils/sentry';
 import { parseConsultChain } from '../../../../shared/consultBudget';
-import { LOG_CONTEXT } from './shared';
+import { LOG_CONTEXT, type MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 /**
@@ -400,3 +400,9 @@ export async function handlePluginsCallTool(
 		});
 	}
 }
+
+export const PLUGINS_HANDLERS: Record<string, MessageHandlerFn> = {
+	plugins_list_tools: handlePluginsListTools,
+	plugins_send_agent: handlePluginsSendAgent,
+	plugins_call_tool: handlePluginsCallTool,
+};

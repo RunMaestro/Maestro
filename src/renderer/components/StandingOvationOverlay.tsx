@@ -1,12 +1,15 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { useState, useCallback } from 'react';
 import { ExternalLink, Trophy, Clock, Star, Share2, Copy, Download, Check } from 'lucide-react';
-import confetti from 'canvas-confetti';
 import type { Theme, ThemeMode } from '../types';
 import type { ConductorBadge } from '../constants/conductorBadges';
-import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { AnimatedMaestro } from './MaestroSilhouette';
 import { EscCloseButton } from './ui/EscCloseButton';
+import {
+	CelebrationOverlay,
+	CELEBRATION_CONFETTI_COLORS,
+	type ConfettiLauncher,
+} from './ui/CelebrationOverlay';
 import {
 	formatCumulativeTime,
 	formatTimeRemaining,
@@ -15,7 +18,6 @@ import {
 import { safeClipboardWriteBlob } from '../utils/clipboard';
 import { openUrl } from '../utils/openUrl';
 import { logger } from '../utils/logger';
-import { Z_LAYERS } from '../constants/zLayers';
 
 interface StandingOvationOverlayProps {
 	theme: Theme;
@@ -50,45 +52,18 @@ export function StandingOvationOverlay({
 	isLeaderboardRegistered,
 	disableConfetti = false,
 }: StandingOvationOverlayProps) {
-	const containerRef = useRef<HTMLDivElement>(null);
-	const onCloseRef = useRef(onClose);
-	onCloseRef.current = onClose;
-
-	// Ref for the close handler that includes confetti animation
-	const handleCloseRef = useRef<() => void>(() => {});
-
 	// State
 	const nextBadge = getNextBadge(badge);
 	const isDark = themeMode === 'dark';
 	const maestroVariant = isDark ? 'light' : 'dark';
 	const [shareMenuOpen, setShareMenuOpen] = useState(false);
 	const [copySuccess, setCopySuccess] = useState(false);
-	const [isClosing, setIsClosing] = useState(false);
 
 	// Accent colors
 	const goldColor = '#FFD700';
 	const purpleAccent = theme.colors.accent;
 
-	// Confetti colors from playground
-	const confettiColors = React.useMemo(
-		() => [
-			'#FFD700', // Gold
-			'#FF6B6B', // Red
-			'#4ECDC4', // Teal
-			'#45B7D1', // Blue
-			'#FFA726', // Orange
-			'#BA68C8', // Purple
-			'#F48FB1', // Pink
-			'#FFEAA7', // Yellow
-		],
-		[]
-	);
-
-	// Fire confetti from multiple origins with playground settings
-	const fireConfetti = useCallback(() => {
-		// Skip if disabled by user preference
-		if (disableConfetti) return;
-
+	const handleFireConfetti = useCallback((launch: ConfettiLauncher) => {
 		const defaults = {
 			particleCount: 500,
 			angle: 90,
@@ -101,63 +76,13 @@ export function StandingOvationOverlay({
 			ticks: 355,
 			flat: false,
 			shapes: ['circle', 'star', 'square'] as ('circle' | 'star' | 'square')[],
-			colors: confettiColors,
-			zIndex: Z_LAYERS.CONFETTI,
-			disableForReducedMotion: true,
+			colors: CELEBRATION_CONFETTI_COLORS,
 		};
 
-		// Center burst
-		confetti({
-			...defaults,
-			origin: { x: 0.5, y: 1 },
-		});
-
-		// Left burst
-		confetti({
-			...defaults,
-			origin: { x: 0, y: 1 },
-		});
-
-		// Right burst
-		confetti({
-			...defaults,
-			origin: { x: 1, y: 1 },
-		});
-	}, [confettiColors, disableConfetti]);
-
-	// Fire confetti on mount only - empty deps to run once
-	useEffect(() => {
-		fireConfetti();
+		launch({ ...defaults, origin: { x: 0.5, y: 1 } });
+		launch({ ...defaults, origin: { x: 0, y: 1 } });
+		launch({ ...defaults, origin: { x: 1, y: 1 } });
 	}, []);
-
-	// Handle graceful close with confetti
-	const handleTakeABow = useCallback(() => {
-		if (isClosing) return;
-		setIsClosing(true);
-
-		// Fire closing confetti burst
-		fireConfetti();
-
-		// Wait for confetti animation then close
-		setTimeout(() => {
-			onClose();
-		}, 1500);
-	}, [isClosing, onClose, fireConfetti]);
-
-	// Register with layer stack
-	useModalLayer(MODAL_PRIORITIES.STANDING_OVATION, 'Standing Ovation Achievement', () =>
-		handleCloseRef.current()
-	);
-
-	// Focus container on mount
-	useEffect(() => {
-		containerRef.current?.focus();
-	}, []);
-
-	// Update close handler ref when handleTakeABow changes
-	useEffect(() => {
-		handleCloseRef.current = handleTakeABow;
-	}, [handleTakeABow]);
 
 	// Generate shareable achievement card as canvas using theme colors
 	const generateShareImage = useCallback(async (): Promise<HTMLCanvasElement> => {
@@ -348,42 +273,22 @@ export function StandingOvationOverlay({
 	}, [generateShareImage, badge.level]);
 
 	return (
-		<>
-			{/* Dark backdrop - lowest layer (z-index 99997) */}
-			<div
-				className="fixed inset-0 z-[99997] animate-in fade-in duration-500"
-				onClick={handleTakeABow}
-				style={{
-					backgroundColor: 'rgba(0, 0, 0, 0.85)',
-				}}
-			/>
-
-			{/* Confetti renders at Z_LAYERS.CONFETTI (set in fireConfetti) */}
-
-			{/* Modal container - highest layer (z-index 99999) */}
-			<div
-				ref={containerRef}
-				className="fixed inset-0 flex items-center justify-center z-[99999] pointer-events-none p-4"
-				role="dialog"
-				aria-modal="true"
-				aria-label="Standing Ovation Achievement"
-				tabIndex={-1}
-			>
-				{/* Main content card. A column, not one scroll box: the body scrolls and
-				    the actions stay pinned, so the way out is on screen at any window
-				    height or font zoom. */}
-				<div
-					className={`relative max-w-lg w-full flex flex-col rounded-2xl shadow-2xl overflow-hidden transition-all duration-500 pointer-events-auto ${
-						isClosing ? 'opacity-0 scale-95' : 'animate-in zoom-in-95'
-					}`}
-					onClick={(e) => e.stopPropagation()}
-					style={{
-						backgroundColor: theme.colors.bgSidebar,
-						border: `2px solid ${goldColor}`,
-						boxShadow: `0 0 40px rgba(0, 0, 0, 0.5)`,
-						maxHeight: 'calc(100vh - 2rem)',
-					}}
-				>
+		<CelebrationOverlay
+			theme={theme}
+			priority={MODAL_PRIORITIES.STANDING_OVATION}
+			layerName="Standing Ovation Achievement"
+			borderColor={goldColor}
+			boxShadow="0 0 40px rgba(0, 0, 0, 0.5)"
+			cardClassName="flex flex-col"
+			cardStyle={{ maxHeight: 'calc(100vh - 2rem)' }}
+			closeDelayMs={1500}
+			closeOnEnter={false}
+			disableConfetti={disableConfetti}
+			onFireConfetti={handleFireConfetti}
+			onClose={onClose}
+		>
+			{({ isClosing, handleClose: handleTakeABow }) => (
+				<>
 					<EscCloseButton
 						theme={theme}
 						onClose={handleTakeABow}
@@ -649,9 +554,9 @@ export function StandingOvationOverlay({
 							)}
 						</div>
 					</div>
-				</div>
-			</div>
-		</>
+				</>
+			)}
+		</CelebrationOverlay>
 	);
 }
 

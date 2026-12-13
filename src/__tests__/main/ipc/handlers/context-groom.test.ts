@@ -6,17 +6,11 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
-vi.mock('electron', () => ({
-	ipcMain: { handle: vi.fn(), removeHandler: vi.fn() },
-	BrowserWindow: class {},
-}));
-
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
-vi.mock('../../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 const groomContext = vi.fn();
 vi.mock('../../../../main/utils/context-groomer', () => ({
@@ -37,6 +31,8 @@ import { auditContextFootprint } from '../../../../shared/contextFootprint';
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
 
+const ipc = createIpcMainHarness(ipcMain);
+
 function register(
 	settings: Record<string, unknown> = {},
 	channel = 'context:groomContext'
@@ -48,14 +44,12 @@ function register(
 		agentConfigsStore: { get: () => ({}) } as never,
 		settingsStore: { get: (key: string, fallback: unknown) => settings[key] ?? fallback } as never,
 	});
-	const call = vi
-		.mocked(ipcMain.handle)
-		.mock.calls.find(([registeredChannel]) => registeredChannel === channel);
-	return call![1] as Handler;
+	return ipc.get(channel) as Handler;
 }
 
 beforeEach(() => {
 	vi.mocked(ipcMain.handle).mockClear();
+	ipc.clear();
 	vi.mocked(getSessionStorage).mockReset();
 	groomContext
 		.mockReset()

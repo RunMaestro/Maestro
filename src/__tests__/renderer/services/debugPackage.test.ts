@@ -18,10 +18,6 @@ import {
 } from '../../../renderer/services/debugPackage';
 import { captureException } from '../../../renderer/utils/sentry';
 
-vi.mock('../../../renderer/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 const createBatchRunState = (overrides: Partial<BatchRunState> = {}): BatchRunState => ({
 	isRunning: false,
 	isStopping: false,

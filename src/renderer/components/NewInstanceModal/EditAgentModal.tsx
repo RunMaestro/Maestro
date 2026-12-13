@@ -45,6 +45,7 @@ import type {
 	AgentDiscoveryRequest,
 } from '../../../shared/types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import { pickDirectory, usePathPickerStore } from '../../services/pathPicker';
 import { validateEditSession } from '../../utils/sessionValidation';
 import { sharesHistoryInProject } from '../../../shared/historySharing';
@@ -106,6 +107,7 @@ import { RemotePathStatus } from './RemotePathStatus';
 import { SUPPORTED_AGENTS, type EditAgentModalProps } from './types';
 import { logger } from '../../utils/logger';
 import { isAbsolutePath } from '../../../shared/formatters';
+import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { workingDirectoryChangeBlocker } from '../../utils/agentWorkingDirectory';
 import { isSameDirectory } from '../../../shared/sameDirectory';
 import { isImeComposing } from '../../utils/ime';
@@ -743,6 +745,7 @@ export function EditAgentModal({
 			selectedToolTypeRef.current = undefined;
 		};
 	}, [grokDiscoveryContext, isOpen, selectedToolType]);
+	const stationOwned = isStationPointer(session?.liftedTo);
 	const workingDirBlocker = session ? workingDirectoryChangeBlocker(session) : null;
 	// A local path is typed as well as picked, so it is checked for shape here
 	// and for existence below. A remote path may start with `~`, which only the
@@ -1268,9 +1271,10 @@ export function EditAgentModal({
 	}, [errorFields, instanceName, newWorkingDirUnverified, setActiveTab, tabIds]);
 
 	// Handle keyboard shortcuts via window listener (Modal stops propagation on its backdrop)
-	useEffect(() => {
-		if (!isOpen) return;
-		const handler = (e: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			// The folder picker sits above this modal and owns the keyboard while it is open.
 			if (usePathPickerStore.getState().request) return;
 			if ((e.metaKey || e.ctrlKey) && (e.key === 'Enter' || e.key === 's') && !e.shiftKey) {
@@ -1282,10 +1286,9 @@ export function EditAgentModal({
 					showFirstBlockingField();
 				}
 			}
-		};
-		window.addEventListener('keydown', handler, true);
-		return () => window.removeEventListener('keydown', handler, true);
-	}, [isOpen, isFormValid, handleSave, showFirstBlockingField]);
+		},
+		{ enabled: isOpen, capture: true }
+	);
 
 	// The live agent's gateway after the proxy mode control stored one.
 	const handleProxyGatewayUrl = useCallback((next: string) => {
@@ -1937,28 +1940,33 @@ export function EditAgentModal({
 						/>
 					)}
 
-					{activeTab === 'ssh' && (
-						// Always rendered (not gated on sshRemotes.length) because the
-						// "remote-controlled" toggle inside is meaningful even when no
-						// local remotes exist - it lets a Maestro SSH'd into this
-						// machine see mirrored history for this agent.
-						<FederatedSetting field="ssh">
-							<SshTab
-								theme={theme}
-								idPrefix="edit-agent"
-								sshRemotes={sshRemotes}
-								sshRemoteConfig={sshRemoteConfig}
-								onSshRemoteConfigChange={setSshRemoteConfig}
-							>
-								<HostedAgentSection
+					{activeTab === 'ssh' &&
+						(stationOwned ? (
+							<p className="text-sm" style={{ color: theme.colors.textDim }}>
+								This agent runs on its Federation station. Change its SSH settings there.
+							</p>
+						) : (
+							// Always rendered (not gated on sshRemotes.length) because the
+							// "remote-controlled" toggle inside is meaningful even when no
+							// local remotes exist - it lets a Maestro SSH'd into this
+							// machine see mirrored history for this agent.
+							<FederatedSetting field="ssh">
+								<SshTab
 									theme={theme}
-									session={session}
+									idPrefix="edit-agent"
 									sshRemotes={sshRemotes}
-									draftRemoteId={sshRemoteConfig?.enabled ? sshRemoteConfig.remoteId : null}
-								/>
-							</SshTab>
-						</FederatedSetting>
-					)}
+									sshRemoteConfig={sshRemoteConfig}
+									onSshRemoteConfigChange={setSshRemoteConfig}
+								>
+									<HostedAgentSection
+										theme={theme}
+										session={session}
+										sshRemotes={sshRemotes}
+										draftRemoteId={sshRemoteConfig?.enabled ? sshRemoteConfig.remoteId : null}
+									/>
+								</SshTab>
+							</FederatedSetting>
+						))}
 
 					{activeTab === AUDIT_LOG_TAB_ID && (
 						// The tab saves its own changes the moment they are made, into the

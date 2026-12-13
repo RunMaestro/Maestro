@@ -18,7 +18,7 @@ import type { ProcessSpawnAttempt } from '../../../../main/preload/process/core'
 import type { NativeSessionLaunch } from '../../../../main/process-manager/types';
 import type { NativeSessionBinding } from '../../../../shared/maestro-lib/agents/providerSwap';
 import { matchesNativeSessionBinding } from '../../../services/resumableSession';
-import { updateSessionWith, useSessionStore } from '../../../stores/sessionStore';
+import { mapSessionTab, updateSessionWith, useSessionStore } from '../../../stores/sessionStore';
 import { notifyToast } from '../../../stores/notificationStore';
 import { parseSessionId, isBatchSession } from '../../../utils/sessionIdParser';
 import { getActiveTab } from '../../../utils/tabHelpers';
@@ -309,15 +309,11 @@ export function useAgentSessionIdListener(deps: UseAgentSessionIdListenerDeps): 
 										agentErrorPaused: true,
 										state: 'error' as const,
 									}),
-									aiTabs: s.aiTabs.map((tab) =>
-										tab.id === targetTab.id
-											? {
-													...tab,
-													...(!isStaleProvider && { awaitingSessionId: false, agentError: error }),
-													logs: [...tab.logs, log],
-												}
-											: tab
-									),
+									aiTabs: mapSessionTab(s.aiTabs, targetTab.id, (tab) => ({
+										...tab,
+										...(!isStaleProvider && { awaitingSessionId: false, agentError: error }),
+										logs: [...tab.logs, log],
+									})),
 								};
 							}
 							// An ID-only legacy slot or unknown receipt is not ownership.
@@ -337,20 +333,16 @@ export function useAgentSessionIdListener(deps: UseAgentSessionIdListenerDeps): 
 							capture.expectedBinding = binding;
 							return {
 								...s,
-								aiTabs: s.aiTabs.map((tab) =>
-									tab.id === targetTab.id
-										? {
-												...updateProviderSlot(tab, s, owningProvider, {
-													agentSessionId,
-													nativeSessionBinding: binding,
-												}),
-												...(!isStaleProvider && {
-													awaitingSessionId: false,
-													name: tab.name && tab.name !== 'New Session' ? tab.name : null,
-												}),
-											}
-										: tab
-								),
+								aiTabs: mapSessionTab(s.aiTabs, targetTab.id, (tab) => ({
+									...updateProviderSlot(tab, s, owningProvider, {
+										agentSessionId,
+										nativeSessionBinding: binding,
+									}),
+									...(!isStaleProvider && {
+										awaitingSessionId: false,
+										name: tab.name && tab.name !== 'New Session' ? tab.name : null,
+									}),
+								})),
 							};
 						}
 						if (!s.aiTabs.some((tab) => tab.id === targetTab.id)) {
@@ -380,22 +372,20 @@ export function useAgentSessionIdListener(deps: UseAgentSessionIdListenerDeps): 
 									agentSessionId: agentSessionId.substring(0, 8),
 								}
 							);
-							const updatedAiTabs = s.aiTabs.map((tab) =>
-								tab.id === targetTab.id
-									? updateProviderSlot(tab, s, owningProvider, { agentSessionId })
-									: tab
-							);
 							// The session-level field tracks the CURRENT provider, so it is left
 							// alone here for the same reason.
-							return { ...s, aiTabs: updatedAiTabs };
+							return {
+								...s,
+								aiTabs: mapSessionTab(s.aiTabs, targetTab.id, (tab) =>
+									updateProviderSlot(tab, s, owningProvider, { agentSessionId })
+								),
+							};
 						}
 
 						if (targetTab.agentSessionId && targetTab.agentSessionId !== agentSessionId) {
 							// The one claude id change that IS a conversation: maestro-p followed
 							// the copy claude made of this tab's session when the agent's account
-							// changed (the account-switch dialog on resume). The copy has a
-							// transcript and holds the turn just run; keeping the old id would
-							// replay the dialog, and drop this turn, on every later turn.
+							// changed (the account-switch dialog on resume).
 							if (isClaudeCode && copiedFromSessionId === targetTab.agentSessionId) {
 								logger.info(
 									'[onSessionId] Claude copied the session to the agent account',
@@ -408,19 +398,17 @@ export function useAgentSessionIdListener(deps: UseAgentSessionIdListenerDeps): 
 								);
 								return {
 									...s,
-									aiTabs: s.aiTabs.map((tab) =>
-										tab.id === targetTab.id
-											? { ...tab, agentSessionId, awaitingSessionId: false }
-											: tab
-									),
+									aiTabs: mapSessionTab(s.aiTabs, targetTab.id, {
+										agentSessionId,
+										awaitingSessionId: false,
+									}),
 								};
 							}
 							if (isClaudeCode) {
-								const updatedAiTabs = s.aiTabs.map((tab) => {
-									if (tab.id !== targetTab.id) return tab;
-									return { ...tab, awaitingSessionId: false };
-								});
-								return { ...s, aiTabs: updatedAiTabs };
+								return {
+									...s,
+									aiTabs: mapSessionTab(s.aiTabs, targetTab.id, { awaitingSessionId: false }),
+								};
 							}
 
 							logger.warn(
@@ -443,35 +431,26 @@ export function useAgentSessionIdListener(deps: UseAgentSessionIdListenerDeps): 
 								text: '⚠️ Session resume failed - agent started a new session. Previous context was lost.',
 							};
 
-							const updatedAiTabs = s.aiTabs.map((tab) => {
-								if (tab.id !== targetTab.id) return tab;
-								return {
+							return {
+								...s,
+								aiTabs: mapSessionTab(s.aiTabs, targetTab.id, (tab) => ({
 									...tab,
 									agentSessionId,
 									awaitingSessionId: false,
 									usageStats: undefined,
 									logs: [...tab.logs, resumeFailLog],
-								};
-							});
-
-							return {
-								...s,
-								aiTabs: updatedAiTabs,
+								})),
 								...(owningProvider === s.toolType ? { agentSessionId } : {}),
 							};
 						}
 
-						const updatedAiTabs = s.aiTabs.map((tab) => {
-							if (tab.id !== targetTab.id) return tab;
-							const newName = tab.name && tab.name !== 'New Session' ? tab.name : null;
-							return {
-								...tab,
-								agentSessionId,
-								turnSessionId: agentSessionId,
-								awaitingSessionId: false,
-								name: newName,
-							};
-						});
+						const updatedAiTabs = mapSessionTab(s.aiTabs, targetTab.id, (tab) => ({
+							...tab,
+							agentSessionId,
+							turnSessionId: agentSessionId,
+							awaitingSessionId: false,
+							name: tab.name && tab.name !== 'New Session' ? tab.name : null,
+						}));
 
 						return isClaudeCode || owningProvider !== s.toolType
 							? { ...s, aiTabs: updatedAiTabs }

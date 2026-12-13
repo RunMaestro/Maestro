@@ -2,12 +2,11 @@ import { DiscoveryManager } from './manager';
 import type { DiscoveryConfig } from './types';
 import type { Candidate } from '../../../shared/lite-discovery';
 import { PairingClient } from '../pairing/client';
-import { pairingTransport } from '../pairing/transport';
+import { pairingTransport, resolvePrivateRoute } from '../pairing/transport';
 import type { LiteProfile } from '../../../shared/lite-control';
 import type { DeviceCredentials } from '../device-credentials';
 import type { DiscoveryPairingState } from '../../../shared/lite-discovery';
-import { tailnetDestination, invalidateTailnetCache } from '../tailnet';
-import { lanDestination } from '../lan';
+import { invalidateTailnetCache } from '../tailnet';
 import { hostname } from 'node:os';
 
 const TRANSIENT_POLL_ERRORS = new Set([
@@ -132,14 +131,10 @@ export class DiscoveryController {
 				throw new Error(
 					'Saved host identity differs from discovered host. Verify its identity before pairing.'
 				);
-			if (row.endpoint.startsWith('http:')) {
-				if (row.source === 'lan') await lanDestination(row.endpoint, AbortSignal.timeout(5000));
-				else {
-					const target = await tailnetDestination(row.endpoint, AbortSignal.timeout(5000));
-					if (target.peerId !== row.peerId)
-						throw new Error('Tailscale node identity changed. Refresh and verify this host.');
-				}
-			}
+			await resolvePrivateRoute(row, {
+				signal: AbortSignal.timeout(5000),
+				peerMismatchError: 'Tailscale node identity changed. Refresh and verify this host.',
+			});
 			const credential = await this.credentials.get(row.id, row.endpoint, row.peerId);
 			if (revision !== this.revision) return;
 			if (credential) {

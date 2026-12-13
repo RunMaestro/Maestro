@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import {
 	AppWindow,
 	Edit3,
@@ -15,10 +15,8 @@ import {
 } from 'lucide-react';
 import type { Group, Theme } from '../../types';
 import { isWorktreeGroup } from '../../../shared/types';
-import { useClickOutside } from '../../hooks/ui/useClickOutside';
-import { useContextMenuPosition } from '../../hooks/ui/useContextMenuPosition';
 import type { WindowMoveTarget } from '../../utils/windowTargets';
-import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { ContextMenu, ContextMenuDivider, ContextMenuItem } from '../ui/ContextMenu';
 import { ContextMenuHeader, contextMenuIconStyle } from '../ui/ContextMenuHeader';
 
 interface GroupContextMenuProps {
@@ -83,179 +81,106 @@ export function GroupContextMenu({
 }: GroupContextMenuProps) {
 	const [moveSubmenuOpen, setMoveSubmenuOpen] = useState(false);
 	const [windowSubmenuOpen, setWindowSubmenuOpen] = useState(false);
-	// Same gate as the agent menu: a mover and at least one enumerated window.
-	// Not gated on `memberCount`, which counts only the agents THIS window shows:
-	// a group whose agents all live in another window must still be movable back.
-	// An empty group yields no targets, so it hides the entry on its own.
 	const showMoveToWindow = !!onMoveToNewWindow && !!onMoveToWindow && windowTargets.length > 0;
-	const menuRef = useRef<HTMLDivElement>(null);
-	const onDismissRef = useRef(onDismiss);
-	onDismissRef.current = onDismiss;
 
-	useClickOutside(menuRef, onDismiss);
-
-	useEffect(() => {
-		const handleKeyDown = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') {
-				onDismissRef.current();
-			}
-		};
-		document.addEventListener('keydown', handleKeyDown);
-		return () => document.removeEventListener('keydown', handleKeyDown);
-	}, []);
-
-	const { left, top, maxHeight, ready } = useContextMenuPosition(
-		menuRef,
-		x,
-		y,
-		8,
-		moveSubmenuOpen || windowSubmenuOpen
-	);
+	const runAndDismiss = (action: () => void) => () => {
+		action();
+		onDismiss();
+	};
 
 	// Every row reads the same: label in the main text color, icon in the
 	// accent. Only Delete Group breaks the pattern, in the error color.
 	const iconStyle = contextMenuIconStyle(theme);
 
 	return (
-		<div
-			ref={menuRef}
-			className="fixed z-50 pb-1 rounded-md whitespace-nowrap"
-			style={{
-				left,
-				top,
-				opacity: ready ? 1 : 0,
-				...elevatedSurfaceStyle(theme),
-				minWidth: '10rem',
-				// The measured budget, not `100vh`: this menu can be pushed DOWN as
-				// well as up, and a viewport-sized cap on a menu anchored low still
-				// runs off the bottom edge with nothing to scroll it.
-				maxHeight,
-				overflowY: 'auto',
-			}}
+		<ContextMenu
+			x={x}
+			y={y}
+			theme={theme}
+			onDismiss={onDismiss}
+			zIndex={50}
+			contentKey={moveSubmenuOpen || windowSubmenuOpen}
+			className="pb-1 rounded-md whitespace-nowrap"
 		>
 			<ContextMenuHeader theme={theme} label={group.name} emoji={group.emoji} />
 
 			{/* First on purpose: adding an agent is the most common reason to open this menu. */}
-			<button
-				type="button"
-				onClick={() => {
-					onNewAgent();
-					onDismiss();
-				}}
-				className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
-				style={{ color: theme.colors.textMain }}
-			>
-				<Plus className="w-3.5 h-3.5" style={iconStyle} />
-				New Agent in Group...
-			</button>
+			<ContextMenuItem
+				theme={theme}
+				icon={<Plus className="w-3.5 h-3.5" style={iconStyle} />}
+				label="New Agent in Group..."
+				onClick={runAndDismiss(onNewAgent)}
+			/>
 
-			{/* Right under New Agent: the other way an agent arrives in a group. */}
 			{onImportAgent && (
-				<button
-					type="button"
-					onClick={() => {
-						onImportAgent();
-						onDismiss();
-					}}
-					className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
-					style={{ color: theme.colors.textMain }}
-				>
-					<PackagePlus className="w-3.5 h-3.5" style={iconStyle} />
-					Import Agent...
-				</button>
+				<ContextMenuItem
+					theme={theme}
+					icon={<PackagePlus className="w-3.5 h-3.5" style={iconStyle} />}
+					label="Import Agent..."
+					onClick={runAndDismiss(onImportAgent)}
+				/>
 			)}
 
-			<button
-				type="button"
-				onClick={() => {
-					onRename();
-					onDismiss();
-				}}
-				className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
-				style={{ color: theme.colors.textMain }}
-			>
-				<Edit3 className="w-3.5 h-3.5" style={iconStyle} />
-				Rename Group...
-			</button>
+			<ContextMenuItem
+				theme={theme}
+				icon={<Edit3 className="w-3.5 h-3.5" style={iconStyle} />}
+				label="Rename Group..."
+				onClick={runAndDismiss(onRename)}
+			/>
 
 			{/* A worktree group is made by Maestro, and its agents are made by
 			    create-worktree, which copies the parent agent and never opens the
 			    create form. Defaults for that form would do nothing there. */}
 			{onGroupSettings && !isWorktreeGroup(group) && (
-				<button
-					type="button"
-					onClick={() => {
-						onGroupSettings();
-						onDismiss();
-					}}
-					className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
-					style={{ color: theme.colors.textMain }}
-				>
-					<Settings className="w-3.5 h-3.5" style={iconStyle} />
-					Group Settings...
-				</button>
+				<ContextMenuItem
+					theme={theme}
+					icon={<Settings className="w-3.5 h-3.5" style={iconStyle} />}
+					label="Group Settings..."
+					onClick={runAndDismiss(onGroupSettings)}
+				/>
 			)}
 
 			{/* Offered on a worktree group too: its agents hold peer grants like
 			    any others, so its graph is as real as a hand-made group's. */}
 			{onOpenDelegationGraph && (
-				<button
-					type="button"
-					onClick={() => {
-						onOpenDelegationGraph();
-						onDismiss();
-					}}
-					className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
-					style={{ color: theme.colors.textMain }}
-				>
-					<Waypoints className="w-3.5 h-3.5" style={iconStyle} />
-					Delegation Graph
-				</button>
+				<ContextMenuItem
+					theme={theme}
+					icon={<Waypoints className="w-3.5 h-3.5" style={iconStyle} />}
+					label="Delegation Graph"
+					onClick={runAndDismiss(onOpenDelegationGraph)}
+				/>
 			)}
 
 			{showMoveToWindow && (
 				<div>
-					<button
-						type="button"
-						aria-expanded={windowSubmenuOpen}
-						aria-haspopup="menu"
+					<ContextMenuItem
+						theme={theme}
+						ariaExpanded={windowSubmenuOpen}
+						ariaHasPopup="menu"
+						icon={<AppWindow className="w-3.5 h-3.5" style={iconStyle} />}
+						label="Move Group to Window..."
 						onClick={() => setWindowSubmenuOpen((open) => !open)}
-						className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
-						style={{ color: theme.colors.textMain }}
-					>
-						<AppWindow className="w-3.5 h-3.5" style={iconStyle} />
-						Move Group to Window...
-					</button>
+					/>
 					{windowSubmenuOpen && (
 						<>
-							<button
-								type="button"
-								onClick={() => {
-									onMoveToNewWindow?.();
-									onDismiss();
-								}}
-								className="w-full text-left pl-8 pr-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
-								style={{ color: theme.colors.textMain }}
-							>
-								<Plus className="w-3.5 h-3.5" style={iconStyle} />
-								New Window
-							</button>
+							<ContextMenuItem
+								theme={theme}
+								indent
+								icon={<Plus className="w-3.5 h-3.5" style={iconStyle} />}
+								label="New Window"
+								onClick={runAndDismiss(() => onMoveToNewWindow?.())}
+							/>
 							{windowTargets.map((target) => (
-								<button
+								<ContextMenuItem
 									key={target.windowId}
-									type="button"
+									theme={theme}
+									indent
 									disabled={target.isCurrentOwner}
 									title={target.isCurrentOwner ? 'The whole group is already here' : undefined}
-									onClick={() => {
-										onMoveToWindow?.(target.windowId);
-										onDismiss();
-									}}
-									className="w-full text-left pl-8 pr-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2 disabled:opacity-40 disabled:cursor-default disabled:hover:bg-transparent"
-									style={{ color: theme.colors.textMain }}
-								>
-									<AppWindow className="w-3.5 h-3.5 shrink-0" style={iconStyle} />
-									<span className="truncate">{target.label}</span>
-								</button>
+									icon={<AppWindow className="w-3.5 h-3.5 shrink-0" style={iconStyle} />}
+									label={<span className="truncate">{target.label}</span>}
+									onClick={runAndDismiss(() => onMoveToWindow?.(target.windowId))}
+								/>
 							))}
 						</>
 					)}
@@ -264,102 +189,73 @@ export function GroupContextMenu({
 
 			{groupsPlusEnabled && eligibleParentGroups.length > 0 && onMoveInto && (
 				<div>
-					<button
-						type="button"
-						aria-expanded={moveSubmenuOpen}
-						aria-haspopup="menu"
+					<ContextMenuItem
+						theme={theme}
+						ariaExpanded={moveSubmenuOpen}
+						ariaHasPopup="menu"
+						icon={<FolderInput className="w-3.5 h-3.5" style={iconStyle} />}
+						label="Move into..."
 						onClick={() => setMoveSubmenuOpen((open) => !open)}
-						className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
-						style={{ color: theme.colors.textMain }}
-					>
-						<FolderInput className="w-3.5 h-3.5" style={iconStyle} />
-						Move into...
-					</button>
+					/>
 					{moveSubmenuOpen &&
 						eligibleParentGroups.map((parentGroup) => (
-							<button
+							<ContextMenuItem
 								key={parentGroup.id}
-								type="button"
-								onClick={() => {
-									onMoveInto(parentGroup.id);
-									onDismiss();
-								}}
-								className="w-full text-left pl-8 pr-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
-								style={{ color: theme.colors.textMain }}
-							>
-								<span>{parentGroup.emoji}</span>
-								<span className="truncate">{parentGroup.name}</span>
-							</button>
+								theme={theme}
+								indent
+								icon={<span>{parentGroup.emoji}</span>}
+								label={<span className="truncate">{parentGroup.name}</span>}
+								onClick={runAndDismiss(() => onMoveInto(parentGroup.id))}
+							/>
 						))}
 				</div>
 			)}
 
 			{groupsPlusEnabled && group.parentGroupId && onMoveToTopLevel && (
-				<button
-					type="button"
-					onClick={() => {
-						onMoveToTopLevel();
-						onDismiss();
-					}}
-					className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
-					style={{ color: theme.colors.textMain }}
-				>
-					<FolderUp className="w-3.5 h-3.5" style={iconStyle} />
-					Move to top level
-				</button>
+				<ContextMenuItem
+					theme={theme}
+					icon={<FolderUp className="w-3.5 h-3.5" style={iconStyle} />}
+					label="Move to top level"
+					onClick={runAndDismiss(onMoveToTopLevel)}
+				/>
 			)}
 
 			{groupsPlusEnabled && !group.parentGroupId && onNewGroupInside && (
-				<button
-					type="button"
-					onClick={() => {
-						onNewGroupInside();
-						onDismiss();
-					}}
-					className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
-					style={{ color: theme.colors.textMain }}
-				>
-					<FolderPlus className="w-3.5 h-3.5" style={iconStyle} />
-					New group inside...
-				</button>
+				<ContextMenuItem
+					theme={theme}
+					icon={<FolderPlus className="w-3.5 h-3.5" style={iconStyle} />}
+					label="New group inside..."
+					onClick={runAndDismiss(onNewGroupInside)}
+				/>
 			)}
 
 			{onToggleHidden && (
-				<button
-					type="button"
-					onClick={() => {
-						onToggleHidden();
-						onDismiss();
-					}}
-					className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
-					style={{ color: theme.colors.textMain }}
-				>
-					{group.hidden ? (
-						<Eye className="w-3.5 h-3.5" style={iconStyle} />
-					) : (
-						<EyeOff className="w-3.5 h-3.5" style={iconStyle} />
-					)}
-					{group.hidden ? 'Unhide Group' : 'Hide Group'}
-				</button>
+				<ContextMenuItem
+					theme={theme}
+					icon={
+						group.hidden ? (
+							<Eye className="w-3.5 h-3.5" style={iconStyle} />
+						) : (
+							<EyeOff className="w-3.5 h-3.5" style={iconStyle} />
+						)
+					}
+					label={group.hidden ? 'Unhide Group' : 'Hide Group'}
+					onClick={runAndDismiss(onToggleHidden)}
+				/>
 			)}
 
 			{onDelete && (
 				<>
-					<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
-					<button
-						type="button"
-						onClick={() => {
-							onDelete();
-							onDismiss();
-						}}
-						className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
-						style={{ color: theme.colors.error }}
-					>
-						<Trash2 className="w-3.5 h-3.5" />
-						{deleteLabel ?? (memberCount > 0 ? 'Remove Group and Agents' : 'Delete Group')}
-					</button>
+					<ContextMenuDivider theme={theme} />
+					<ContextMenuItem
+						theme={theme}
+						tone="danger"
+						icon={<Trash2 className="w-3.5 h-3.5" />}
+						label={deleteLabel ?? (memberCount > 0 ? 'Remove Group and Agents' : 'Delete Group')}
+						onClick={runAndDismiss(onDelete)}
+					/>
 				</>
 			)}
-		</div>
+		</ContextMenu>
 	);
 }

@@ -1,6 +1,12 @@
 import { useCallback } from 'react';
 import type { Session } from '../../types';
-import { useSessionStore, selectActiveSession, selectSessionById } from '../../stores/sessionStore';
+import {
+	mapSessionById,
+	mapSessionTab,
+	useSessionStore,
+	selectActiveSession,
+	selectSessionById,
+} from '../../stores/sessionStore';
 import { getActiveTab } from '../../utils/tabHelpers';
 import { useComposerInputStore } from '../../stores/composerInputStore';
 import { useEventListener } from '../utils/useEventListener';
@@ -141,9 +147,7 @@ export function useInputSync(deps: UseInputSyncDeps): UseInputSyncReturn {
 						return s;
 					return {
 						...s,
-						aiTabs: s.aiTabs.map((t) =>
-							t.id === tabId ? { ...t, inputValue: value, commandMode } : t
-						),
+						aiTabs: mapSessionTab(s.aiTabs, tabId, { inputValue: value, commandMode }),
 					};
 				})
 			);
@@ -197,9 +201,7 @@ export function useInputSync(deps: UseInputSyncDeps): UseInputSyncReturn {
 			const activeSession = selectActiveSession(useSessionStore.getState());
 			const targetSessionId = sessionId || activeSession?.id;
 			if (!targetSessionId) return;
-			setSessions((prev) =>
-				prev.map((s) => (s.id === targetSessionId ? { ...s, terminalDraftInput: value } : s))
-			);
+			setSessions((prev) => mapSessionById(prev, targetSessionId, { terminalDraftInput: value }));
 		},
 		[setSessions]
 	);

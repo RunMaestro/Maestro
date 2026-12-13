@@ -9,12 +9,48 @@
  */
 
 import type { FastifyInstance } from 'fastify';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { constants as zlibConstants, createBrotliCompress, createGzip } from 'node:zlib';
 
 const MIN_COMPRESS_BYTES = 1024;
+const MAX_UNCOMPRESSED_CACHEABLE_BYTES = 12 * 1024 * 1024;
+const MAX_CACHEABLE_ASSET_BYTES = 4 * 1024 * 1024;
+const MAX_CACHE_ENTRIES = 64;
+const MAX_CACHE_BYTES = 16 * 1024 * 1024;
 const COMPRESSIBLE_CONTENT_TYPE =
 	/^(?:text\/|application\/(?:javascript|ecmascript|json|wasm|xml)|image\/svg\+xml)/i;
+const CONTENT_HASHED_ASSET = /-[A-Za-z0-9_-]{8}\.(?:js|css)$/i;
+
+// Shared bounded LRU cache across web-desktop and Maestro Lite static asset
+// scopes so identical immutable hashed assets are compressed once per process.
+const sharedCompressedCache = new Map<string, Buffer>();
+let sharedCachedBytes = 0;
+
+function putSharedCompressedCache(key: string, buf: Buffer): void {
+	if (buf.length > MAX_CACHEABLE_ASSET_BYTES) return;
+	const existing = sharedCompressedCache.get(key);
+	if (existing) {
+		sharedCachedBytes -= existing.length;
+		sharedCompressedCache.delete(key);
+	}
+	while (
+		sharedCompressedCache.size >= MAX_CACHE_ENTRIES ||
+		(sharedCachedBytes + buf.length > MAX_CACHE_BYTES && sharedCompressedCache.size > 0)
+	) {
+		const oldestKey = sharedCompressedCache.keys().next().value;
+		if (!oldestKey) break;
+		const oldestBuf = sharedCompressedCache.get(oldestKey);
+		if (oldestBuf) sharedCachedBytes -= oldestBuf.length;
+		sharedCompressedCache.delete(oldestKey);
+	}
+	sharedCompressedCache.set(key, buf);
+	sharedCachedBytes += buf.length;
+}
+
+function assetPathname(url: string): string {
+	const queryIdx = url.indexOf('?');
+	return queryIdx >= 0 ? url.slice(0, queryIdx) : url;
+}
 
 type SupportedEncoding = 'br' | 'gzip';
 
@@ -91,6 +127,30 @@ export function registerAssetCompression(scope: FastifyInstance): void {
 		const encoding = negotiateAssetEncoding(request.headers['accept-encoding']);
 		if (!encoding) return payload;
 
+		const rawEtag = reply.getHeader('etag');
+		const pathname = assetPathname(request.url);
+		const cacheable =
+			CONTENT_HASHED_ASSET.test(pathname) &&
+			(contentLength === undefined || contentLength <= MAX_UNCOMPRESSED_CACHEABLE_BYTES);
+		const cacheKey = cacheable ? `${encoding}:${String(rawEtag ?? '')}:${pathname}` : null;
+		if (cacheKey) {
+			const hit = sharedCompressedCache.get(cacheKey);
+			if (hit) {
+				// Refresh LRU order
+				sharedCompressedCache.delete(cacheKey);
+				sharedCompressedCache.set(cacheKey, hit);
+				if (payload instanceof Readable && !payload.destroyed) {
+					payload.destroy();
+				}
+				reply.header('Content-Encoding', encoding);
+				reply.header('Content-Length', hit.length);
+				if (typeof rawEtag === 'string' && !rawEtag.startsWith('W/')) {
+					reply.header('ETag', `W/${rawEtag}`);
+				}
+				return hit;
+			}
+		}
+
 		let source: Readable;
 		if (payload instanceof Readable) {
 			source = payload;
@@ -117,9 +177,8 @@ export function registerAssetCompression(scope: FastifyInstance): void {
 		reply.removeHeader('content-length');
 		// Convert a strong ETag to a weak ETag per RFC 9110 when transforming representation coding,
 		// keeping conditional If-None-Match checks compatible with @fastify/static's weak comparison.
-		const etag = reply.getHeader('etag');
-		if (typeof etag === 'string' && !etag.startsWith('W/')) {
-			reply.header('ETag', `W/${etag}`);
+		if (typeof rawEtag === 'string' && !rawEtag.startsWith('W/')) {
+			reply.header('ETag', `W/${rawEtag}`);
 		}
 
 		source.on('error', (err) => {
@@ -132,6 +191,44 @@ export function registerAssetCompression(scope: FastifyInstance): void {
 		compressor.on('close', () => {
 			if (!source.destroyed) source.destroy();
 		});
-		return source.pipe(compressor);
+		const stream = source.pipe(compressor);
+		if (!cacheKey) return stream;
+
+		// Tee compressed chunks into the LRU cache as they stream out without buffering TTFB.
+		// Destroy the upstream compressor & release chunks immediately if the client aborts.
+		const tee = new PassThrough();
+		const chunks: Buffer[] = [];
+		let total = 0;
+		let aborted = false;
+		tee.on('close', () => {
+			if (!stream.readableEnded) {
+				aborted = true;
+				chunks.length = 0;
+				if (!compressor.destroyed) compressor.destroy();
+			}
+		});
+		stream.on('data', (chunk: Buffer) => {
+			if (!aborted) {
+				total += chunk.length;
+				if (total <= MAX_CACHEABLE_ASSET_BYTES) {
+					chunks.push(chunk);
+				} else {
+					aborted = true;
+					chunks.length = 0;
+				}
+			}
+		});
+		stream.on('end', () => {
+			if (!aborted && chunks.length > 0) {
+				putSharedCompressedCache(cacheKey, Buffer.concat(chunks, total));
+			}
+			chunks.length = 0;
+		});
+		stream.on('error', (err) => {
+			aborted = true;
+			chunks.length = 0;
+			if (!tee.destroyed) tee.destroy(err);
+		});
+		return stream.pipe(tee);
 	});
 }

@@ -16,6 +16,7 @@ import type { CueTurnSettings } from '../../shared/cue/turn-settings';
 import type { CueDispatchPolicyContext } from './cue-queue-persistence';
 import type { CuePolicyService } from './policy/cue-policy-service';
 import type { SessionInfo } from '../../shared/types';
+import { isStationPointer, liftedSendRefusal } from '../../shared/maestro-lib/agents/lift-pointer';
 import { substituteTemplateVariables, type TemplateContext } from '../../shared/templateVariables';
 import type { CueTurnLaunch } from '../../shared/cue/turn-settings';
 import { prependNewSessionMessage } from '../../shared/newSessionMessage';
@@ -238,6 +239,10 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 	if (config.launchRefusal) {
 		onLog('error', config.launchRefusal);
 		return failedResult(config.launchRefusal);
+	}
+
+	if (isStationPointer(session.liftedTo)) {
+		return failedResult(liftedSendRefusal(session) ?? 'Run Cue on the linked Federation station.');
 	}
 
 	// 1. Validate prompt content

@@ -6,17 +6,16 @@ import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { getBmadCommands, getBmadMetadata, getBmadCommand } from '../../../renderer/services/bmad';
 
 const mockBmad = {
-	getPrompts: vi.fn(),
-	getMetadata: vi.fn(),
-	getCommand: vi.fn(),
+	getPrompts: vi.mocked(window.maestro.bmad.getPrompts),
+	getMetadata: vi.mocked(window.maestro.bmad.getMetadata),
+	getCommand: vi.mocked(window.maestro.bmad.getCommand),
 };
 
 beforeEach(() => {
 	vi.clearAllMocks();
-	(window as any).maestro = {
-		...(window as any).maestro,
-		bmad: mockBmad,
-	};
+	mockBmad.getPrompts.mockReset();
+	mockBmad.getMetadata.mockReset();
+	mockBmad.getCommand.mockReset();
 	vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 

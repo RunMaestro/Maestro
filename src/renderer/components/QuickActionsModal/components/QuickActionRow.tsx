@@ -86,7 +86,11 @@ export const QuickActionRow = memo(function QuickActionRow({
 						isSelected={isSelected}
 					/>
 				) : (
-					action.subtext && <span className="text-2xs opacity-50">{action.subtext}</span>
+					action.subtext && (
+						<span className={`text-2xs ${isSelected ? 'opacity-85' : 'opacity-60'}`}>
+							{action.subtext}
+						</span>
+					)
 				)}
 			</div>
 			{/* Length check, not just presence: an action can ship UNBOUND and still

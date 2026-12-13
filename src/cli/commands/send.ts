@@ -11,7 +11,8 @@ import {
 	readHarnessTierDefaults,
 	readStoredAiTabs,
 } from '../services/storage';
-import { listDesktopTabs } from '../services/session-command';
+import { emitCodedError, listDesktopTabs } from '../services/session-command';
+import { errorText } from '../../shared/serializeError';
 import { prepareMaestroSystemPromptCli } from '../services/system-prompt';
 import { requestCliSynopsis } from '../services/synopsis';
 import { admitCliConsult } from '../services/consult-budget-guard';
@@ -196,8 +197,7 @@ async function recordSendHistory(
 						fullResponse = synopsis.fullSynopsis;
 					}
 				} catch (error) {
-					const msg = error instanceof Error ? error.message : String(error);
-					console.error(`Warning: Could not generate history synopsis: ${msg}`);
+					console.error(`Warning: Could not generate history synopsis: ${errorText(error)}`);
 				}
 			}
 		}
@@ -222,8 +222,7 @@ async function recordSendHistory(
 		};
 		addHistoryEntry(entry);
 	} catch (error) {
-		const msg = error instanceof Error ? error.message : String(error);
-		console.error(`Warning: Could not write history entry: ${msg}`);
+		console.error(`Warning: Could not write history entry: ${errorText(error)}`);
 	}
 }
 
@@ -262,10 +261,6 @@ interface DesktopSendAgentReply {
 }
 
 type SendAgentResult = AgentResult & { toolReceipts?: PluginToolReceipt[]; auto?: AutoTurnReport };
-
-function emitErrorJson(error: string, code: string): void {
-	console.log(JSON.stringify({ success: false, error, code }, null, 2));
-}
 
 function buildResponse(
 	agentId: string,
@@ -372,50 +367,53 @@ export async function send(
 	try {
 		agentId = resolveAgentId(agentIdArg);
 	} catch (error) {
-		const msg = error instanceof Error ? error.message : 'Unknown error';
-		emitErrorJson(msg, 'AGENT_NOT_FOUND');
-		exitWith(ExitCode.GeneralError);
+		return emitCodedError(
+			error instanceof Error ? error.message : 'Unknown error',
+			'AGENT_NOT_FOUND'
+		);
 	}
 
 	const agent = getSessionById(agentId);
 	if (!agent) {
-		emitErrorJson(`Agent not found: ${agentIdArg}`, 'AGENT_NOT_FOUND');
-		exitWith(ExitCode.GeneralError);
+		return emitCodedError(`Agent not found: ${agentIdArg}`, 'AGENT_NOT_FOUND');
 	}
 
 	// A hosted agent's turns run on its host: the message goes there, as a desktop send does. A
 	// local turn would resume the session the host owns.
-	const hostRoute = liftedPeerTarget(agent);
+	let hostRoute: PeerTarget | undefined;
+	try {
+		hostRoute = liftedPeerTarget(agent);
+	} catch (error) {
+		if (!(error instanceof PeerResolveError)) throw error;
+		return emitCodedError(error.message, peerErrorCode(error.code), { exitCode: error.exitCode });
+	}
 	if (hostRoute) return sendToPeer(hostRoute, message, options);
 
 	// Past this point the turn runs from this machine. `--model` applies to this one turn here
 	// too; `--effort` applies to one turn only on a host (a `peer:agent` target, or a hosted
 	// agent's own id above). For a local agent, set the effort with update-agent.
 	if (options.effort !== undefined) {
-		emitErrorJson(
+		return emitCodedError(
 			"--effort is for an agent that runs on a host (peer:agent, or a hosted agent's own id), where it applies to this one turn. For a local agent, set the effort with update-agent.",
-			'INVALID_OPTION'
+			'INVALID_OPTION',
+			{ exitCode: ExitCode.InvalidUsage }
 		);
-		process.exit(ExitCode.InvalidUsage);
-		return;
 	}
 
 	// Validate agent type is supported for CLI spawning
 	const def = getAgentDefinition(agent.toolType);
 	if (!def) {
-		emitErrorJson(
+		return emitCodedError(
 			`Agent type "${agent.toolType}" is not supported for send mode.`,
 			'AGENT_UNSUPPORTED'
 		);
-		exitWith(ExitCode.GeneralError);
 	}
 
 	// Verify agent CLI is available
 	const detection = await detectAgent(agent.toolType);
 	if (!detection.available) {
 		const errorCode = `${agent.toolType.toUpperCase().replace(/-/g, '_')}_NOT_FOUND`;
-		emitErrorJson(`${def.name} CLI not found. Please install ${def.name}.`, errorCode);
-		exitWith(ExitCode.GeneralError);
+		return emitCodedError(`${def.name} CLI not found. Please install ${def.name}.`, errorCode);
 	}
 
 	// `--model`: this one turn's model. Checked before anything is started: a
@@ -424,20 +422,16 @@ export async function send(
 	const turnModel = options.model;
 	if (turnModel !== undefined) {
 		if (!isTurnModelName(turnModel)) {
-			emitErrorJson(
+			return emitCodedError(
 				'--model takes a model name, or "auto" to let the model router decide.',
 				'INVALID_MODEL'
 			);
-			exitWith(ExitCode.GeneralError);
-			return;
 		}
 		const autoProblem = isAutoModel(turnModel)
 			? autoModelProblem(agent, readHarnessTierDefaults())
 			: null;
 		if (autoProblem) {
-			emitErrorJson(`--model auto: ${autoProblem}`, 'AUTO_MODEL_UNAVAILABLE');
-			exitWith(ExitCode.GeneralError);
-			return;
+			return emitCodedError(`--model auto: ${autoProblem}`, 'AUTO_MODEL_UNAVAILABLE');
 		}
 	}
 	// What the turn runs on when nothing routes it: `--model`, else the agent's own.
@@ -449,9 +443,7 @@ export async function send(
 	const agentSessionId = options.session;
 	const requiredToolId = options.requireToolReceipt?.trim();
 	if (options.requireToolReceipt !== undefined && !requiredToolId) {
-		emitErrorJson('A required plugin tool ID must be provided', 'INVALID_PLUGIN_TOOL_ID');
-		exitWith(ExitCode.GeneralError);
-		return;
+		return emitCodedError('A required plugin tool ID must be provided', 'INVALID_PLUGIN_TOOL_ID');
 	}
 	const requirePluginHost = options.requirePluginTools || !!requiredToolId;
 	if (
@@ -460,20 +452,17 @@ export async function send(
 			!MCP_CONFIG_BY_AGENT[agent.toolType]?.verified ||
 			(agent.toolType === 'claude-code' && getClaudeTokenMode(agent) !== 'api'))
 	) {
-		emitErrorJson(
+		return emitCodedError(
 			'Verified local plugin tools are unavailable for this agent',
 			'PLUGIN_TOOLS_UNAVAILABLE'
 		);
-		exitWith(ExitCode.GeneralError);
-		return;
 	}
 	if (agentSessionId) {
 		const refusal = await sessionResumeRefusal(agentId, agentSessionId);
 		if (refusal) {
-			emitErrorJson(refusal.error, refusal.code);
-			console.error(`maestro-cli send refused: ${refusal.error}`);
-			process.exit(1);
-			return;
+			return emitCodedError(refusal.error, refusal.code, {
+				stderrNote: `maestro-cli send refused: ${refusal.error}`,
+			});
 		}
 	}
 
@@ -507,12 +496,10 @@ export async function send(
 			(agentSessionId !== undefined && !/^[^\x00-\x1f\x7f]{1,256}$/.test(agentSessionId)))
 	) {
 		desktop?.disconnect();
-		emitErrorJson(
+		return emitCodedError(
 			'A desktop-backed plugin-tool run is unavailable for this request',
 			'PLUGIN_TOOLS_UNAVAILABLE'
 		);
-		exitWith(ExitCode.GeneralError);
-		return;
 	}
 
 	// The consult budget, checked last so a send that was never going to start
@@ -526,9 +513,7 @@ export async function send(
 	const admission = admitCliConsult();
 	if (!admission.allowed) {
 		desktop?.disconnect();
-		emitErrorJson(admission.message, admission.code);
-		exitWith(ExitCode.GeneralError);
-		return;
+		return emitCodedError(admission.message, admission.code);
 	}
 	const consultChain = admission.chain;
 
@@ -586,7 +571,7 @@ export async function send(
 							// desktop started work. Never spawn a duplicate local run.
 							return {
 								success: false,
-								error: error instanceof Error ? error.message : String(error),
+								error: errorText(error),
 							};
 						}
 					}
@@ -854,12 +839,11 @@ async function sendToPeer(
 ): Promise<void> {
 	const unsupported = peerUnsupportedSendFlag(options);
 	if (unsupported) {
-		emitErrorJson(
+		return emitCodedError(
 			`${unsupported} is not available for a peer's agent: the host on peer "${target.peer}" runs and records the turn itself. Send without it.`,
-			'PEER_UNSUPPORTED_OPTION'
+			'PEER_UNSUPPORTED_OPTION',
+			{ exitCode: ExitCode.InvalidUsage }
 		);
-		process.exit(ExitCode.InvalidUsage);
-		return;
 	}
 
 	const overrides = peerTurnOverrides(options);
@@ -993,33 +977,18 @@ async function sendToPeer(
 		});
 	} catch (error) {
 		if (error instanceof PeerSendFailure) {
-			console.log(
-				JSON.stringify(
-					{ success: false, error: error.message, code: error.code, ...error.extra },
-					null,
-					2
-				)
-			);
-			console.error(`maestro-cli send failed: ${error.message}`);
-			process.exit(error.exitCode);
-			return;
+			return emitCodedError(error.message, error.code, {
+				extra: error.extra,
+				stderrNote: `maestro-cli send failed: ${error.message}`,
+				exitCode: error.exitCode,
+			});
 		}
 		if (error instanceof PeerResolveError) {
-			console.log(
-				JSON.stringify(
-					{
-						success: false,
-						error: error.message,
-						code: peerErrorCode(error.code),
-						...(error.peer ? { peer: error.peer } : {}),
-					},
-					null,
-					2
-				)
-			);
-			console.error(`maestro-cli send failed: ${error.message}`);
-			process.exit(error.exitCode);
-			return;
+			return emitCodedError(error.message, peerErrorCode(error.code), {
+				...(error.peer ? { extra: { peer: error.peer } } : {}),
+				stderrNote: `maestro-cli send failed: ${error.message}`,
+				exitCode: error.exitCode,
+			});
 		}
 		throw error;
 	}

@@ -21,7 +21,7 @@ import { isWebDesktop } from './runtimeContext';
  * rewritten as a chain of `isMacOSPlatform()` tests.
  */
 export function getPlatform(): string {
-	return (window as any).maestro?.platform ?? '';
+	return typeof window !== 'undefined' ? ((window as any).maestro?.platform ?? '') : '';
 }
 
 /**

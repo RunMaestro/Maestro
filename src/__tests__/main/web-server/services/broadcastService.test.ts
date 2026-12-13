@@ -31,16 +31,6 @@ import type { Theme } from '../../../../shared/theme-types';
 import { createMockTheme } from '../../../helpers/mockTheme';
 import { WEB_CLIENT_MAX_BUFFERED_BYTES } from '../../../../main/web-server/services/socket-send';
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 /**
  * Create a mock WebSocket client
  */
@@ -605,6 +595,19 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 		expect(replay?.map((f) => JSON.parse(f).type)).toEqual(['b', 'c']);
 		// Nothing missed is still a resume, just an empty one.
 		expect(service.resumeBridgeClient(service.bridgeEpoch, 3)).toEqual([]);
+	});
+
+	it('keeps browser-only frames out of the CLI live stream and its replay', () => {
+		const browser = createMockClient('browser');
+		const cli = { ...createMockClient('cli'), cliAuthenticated: true };
+		clients.set('browser', browser);
+		clients.set('cli', cli);
+		service.broadcastToBrowsers({ type: 'browser-session' });
+
+		expect(browser.socket.send).toHaveBeenCalledTimes(1);
+		expect(cli.socket.send).not.toHaveBeenCalled();
+		expect(service.resumeBridgeClient(service.bridgeEpoch, 0)).toHaveLength(1);
+		expect(service.resumeBridgeClient(service.bridgeEpoch, 0, undefined, true)).toEqual([]);
 	});
 
 	it('replays only what the reconnecting client would have received live', () => {

@@ -3,7 +3,8 @@
  * @description Tests for the group-chat CLI commands (start, send, steer, status, list, stop)
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies, mockMaestroClientByType } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -37,7 +38,6 @@ import {
 } from '../../../cli/commands/group-chat';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import type { RemoteGroupChatState } from '../../../shared/groupChatRemote';
-import { formatError } from '../../../cli/output/formatter';
 import { QUEUE_STEER_ROUND_TRIP_TIMEOUT_MS } from '../../../shared/chatSteering';
 
 function chat(id: string, topic: string, extra: Partial<RemoteGroupChatState> = {}) {
@@ -53,35 +53,11 @@ function chat(id: string, topic: string, extra: Partial<RemoteGroupChatState> = 
 }
 
 /** Route each bridge request type to a canned reply and record what was sent. */
-function mockBridge(replies: Record<string, unknown>) {
-	const sent: Array<Record<string, unknown>> = [];
-	const timeouts: Array<number | undefined> = [];
-	vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-		const client = {
-			sendCommand: vi.fn(async (payload: Record<string, unknown>, _type: string, t?: number) => {
-				sent.push(payload);
-				timeouts.push(t);
-				return replies[payload.type as string];
-			}),
-		};
-		return action(client as never);
-	});
-	return { sent, timeouts };
-}
+const mockBridge = (replies: Record<string, unknown>) =>
+	mockMaestroClientByType(withMaestroClient, replies);
 
 describe('group-chat commands', () => {
-	let logSpy: MockInstance;
-	let errorSpy: MockInstance;
-	let exitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('process.exit');
-		});
-	});
+	const spies = useCliProcessSpies({ exitBehavior: 'process.exit' });
 
 	describe('resolveChatRef', () => {
 		const chats = [
@@ -125,7 +101,7 @@ describe('group-chat commands', () => {
 				message: 'cut it',
 			});
 			expect(timeouts[0]).toBeGreaterThan(60_000);
-			expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('chat-9'));
+			expect(spies.consoleSpy).toHaveBeenCalledWith(expect.stringContaining('chat-9'));
 		});
 
 		it('resolves --moderator-ssh-remote and sends it with the request (#1895)', async () => {
@@ -153,7 +129,9 @@ describe('group-chat commands', () => {
 
 		it('requires at least one participant', async () => {
 			await expect(groupChatStart('R', { participant: [] })).rejects.toThrow('process.exit');
-			expect(errorSpy).toHaveBeenCalledWith(formatError('At least one --participant is required'));
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
+				'Error: At least one --participant is required'
+			);
 			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
 
@@ -161,7 +139,7 @@ describe('group-chat commands', () => {
 			await expect(groupChatStart('R', { participant: ['missing'] })).rejects.toThrow(
 				'process.exit'
 			);
-			expect(errorSpy).toHaveBeenCalledWith(formatError('Agent not found: missing'));
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: Agent not found: missing');
 			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
 
@@ -178,12 +156,12 @@ describe('group-chat commands', () => {
 			await expect(groupChatStart('R', { participant: ['rc'], json: true })).rejects.toThrow(
 				'process.exit'
 			);
-			expect(JSON.parse(logSpy.mock.calls[0][0])).toEqual({
+			expect(spies.getJsonOutput()).toEqual({
 				success: false,
 				error: 'Chat created, but the opening message failed: x',
 				chatId: 'chat-3',
 			});
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('refuses --moderator grok with the storage text before the desktop is contacted', async () => {
@@ -195,12 +173,10 @@ describe('group-chat commands', () => {
 				groupChatStart('R', { participant: ['rc'], moderator: 'grok', message: 'go' })
 			).rejects.toThrow('process.exit');
 
-			expect(errorSpy).toHaveBeenCalledWith(
-				formatError(
-					'Invalid moderator agent ID: grok. Agent does not support group chat moderation.'
-				)
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
+				'Error: Invalid moderator agent ID: grok. Agent does not support group chat moderation.'
 			);
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 			// The chat is created and its agents spawned only through the bridge.
 			expect(withMaestroClient).not.toHaveBeenCalled();
 			expect(sent).toEqual([]);
@@ -213,11 +189,11 @@ describe('group-chat commands', () => {
 				groupChatStart('R', { participant: ['rc'], moderator: 'grok', json: true })
 			).rejects.toThrow('process.exit');
 
-			expect(JSON.parse(logSpy.mock.calls[0][0])).toEqual({
+			expect(spies.getJsonOutput()).toEqual({
 				success: false,
 				error: 'Invalid moderator agent ID: grok. Agent does not support group chat moderation.',
 			});
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
 
@@ -235,7 +211,7 @@ describe('group-chat commands', () => {
 			mockBridge({ start_group_chat: { type: 'error', message: 'At least 1 participant' } });
 
 			await expect(groupChatStart('R', { participant: ['rc'] })).rejects.toThrow('process.exit');
-			expect(errorSpy).toHaveBeenCalledWith(formatError('At least 1 participant'));
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: At least 1 participant');
 		});
 	});
 
@@ -262,7 +238,7 @@ describe('group-chat commands', () => {
 			});
 
 			await expect(groupChatSend('abc', 'go on', {})).rejects.toThrow('process.exit');
-			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('busy'));
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('busy'));
 		});
 
 		it('rejects an empty message', async () => {
@@ -294,8 +270,8 @@ describe('group-chat commands', () => {
 				message: 'also check the docs',
 			});
 			expect(timeouts[1]).toBe(QUEUE_STEER_ROUND_TRIP_TIMEOUT_MS);
-			expect(logSpy).toHaveBeenCalledWith('Steered into abc123: Alice');
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.consoleSpy).toHaveBeenCalledWith('Steered into abc123: Alice');
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('steers a queued item by id', async () => {
@@ -323,8 +299,8 @@ describe('group-chat commands', () => {
 			await expect(
 				groupChatSteer('abc123', undefined, { item: 'item-1', readOnly: true })
 			).rejects.toThrow('process.exit');
-			expect(errorSpy).toHaveBeenCalledWith(
-				formatError('--read-only applies to new text; a queued item keeps its own setting')
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
+				'Error: --read-only applies to new text; a queued item keeps its own setting'
 			);
 			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
@@ -334,7 +310,7 @@ describe('group-chat commands', () => {
 
 			await groupChatSteer('abc123', 'go', { json: true });
 
-			expect(JSON.parse(logSpy.mock.calls[0][0])).toEqual({
+			expect(spies.getJsonOutput()).toEqual({
 				success: true,
 				chatId: 'abc123',
 				outcome: 'delivered',
@@ -359,10 +335,10 @@ describe('group-chat commands', () => {
 			});
 
 			await expect(groupChatSteer('abc123', 'go', {})).rejects.toThrow('process.exit');
-			expect(errorSpy).toHaveBeenCalledWith(
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
 				'Error: not-steerable: Nothing is running in this room'
 			);
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('surfaces a bridge validation error', async () => {
@@ -372,7 +348,7 @@ describe('group-chat commands', () => {
 			});
 
 			await expect(groupChatSteer('abc123', 'go', {})).rejects.toThrow('process.exit');
-			expect(errorSpy).toHaveBeenCalledWith(formatError('Missing chatId'));
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: Missing chatId');
 		});
 
 		it('requires exactly one of a message and --item, before contacting the app', async () => {
@@ -409,8 +385,8 @@ describe('group-chat commands', () => {
 				itemId: 'item-1',
 				message: 'new text',
 			});
-			expect(logSpy).toHaveBeenCalledWith('Edited queued message item-1 in abc123');
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.consoleSpy).toHaveBeenCalledWith('Edited queued message item-1 in abc123');
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('reports a refusal in words and exits non-zero', async () => {
@@ -422,7 +398,7 @@ describe('group-chat commands', () => {
 			await expect(groupChatEdit('abc123', 'x', { item: 'item-1', json: true })).rejects.toThrow(
 				'process.exit'
 			);
-			expect(JSON.parse(logSpy.mock.calls[0][0])).toMatchObject({
+			expect(spies.getJsonOutput()).toMatchObject({
 				success: false,
 				outcome: 'sending',
 				error: expect.stringMatching(/on its way/),
@@ -442,8 +418,8 @@ describe('group-chat commands', () => {
 			await expect(groupChatEdit('abc123', 'x', { item: 'item-1' })).rejects.toThrow(
 				'process.exit'
 			);
-			expect(errorSpy).toHaveBeenCalledWith(
-				expect.stringContaining('Error: This host cannot edit a queued group chat message')
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
+				'Error: This host cannot edit a queued group chat message'
 			);
 		});
 
@@ -476,7 +452,7 @@ describe('group-chat commands', () => {
 
 			await groupChatStatus('abc123', { tail: '1', json: true });
 
-			const out = JSON.parse(logSpy.mock.calls[0][0]);
+			const out = spies.getJsonOutput();
 			expect(out.chat.state).toBe('agent-working');
 			expect(out.chat.messages.map((m: { content: string }) => m.content)).toEqual(['msg 3']);
 		});
@@ -499,7 +475,7 @@ describe('group-chat commands', () => {
 
 			await groupChatStatus('abc123', {});
 
-			const lines = logSpy.mock.calls.map((c) => c[0]);
+			const lines = spies.consoleSpy.mock.calls.map((c) => c[0]);
 			expect(lines).toContain('  Queued: 2 (paused)');
 			expect(lines).toContain('    q1  first message');
 			expect(lines).toContain('    q2  second  [failed, images]');
@@ -516,7 +492,7 @@ describe('group-chat commands', () => {
 
 			await groupChatStatus('abc123', {});
 
-			expect(logSpy.mock.calls.some((c) => String(c[0]).includes('Queued'))).toBe(false);
+			expect(spies.consoleSpy.mock.calls.some((c) => String(c[0]).includes('Queued'))).toBe(false);
 		});
 
 		it('rejects a non-numeric --tail', async () => {
@@ -534,12 +510,10 @@ describe('group-chat commands', () => {
 			});
 
 			await groupChatList({ json: true });
-			expect(JSON.parse(logSpy.mock.calls[0][0]).chats.map((c: { id: string }) => c.id)).toEqual([
-				'a',
-			]);
+			expect(spies.getJsonOutput().chats.map((c: { id: string }) => c.id)).toEqual(['a']);
 
 			await groupChatList({ json: true, all: true });
-			expect(JSON.parse(logSpy.mock.calls[1][0]).chats).toHaveLength(2);
+			expect(JSON.parse(spies.consoleSpy.mock.calls[1][0]).chats).toHaveLength(2);
 		});
 
 		it('tags an unread chat in the text listing', async () => {
@@ -551,8 +525,8 @@ describe('group-chat commands', () => {
 			});
 
 			await groupChatList({});
-			expect(logSpy.mock.calls[0][0]).toContain('[unread]');
-			expect(logSpy.mock.calls[1][0]).not.toContain('[unread]');
+			expect(spies.consoleSpy.mock.calls[0][0]).toContain('[unread]');
+			expect(spies.consoleSpy.mock.calls[1][0]).not.toContain('[unread]');
 		});
 	});
 
@@ -566,7 +540,7 @@ describe('group-chat commands', () => {
 			await groupChatStop('Release', {});
 
 			expect(sent[1]).toEqual({ type: 'stop_group_chat', chatId: 'abc123' });
-			expect(logSpy).toHaveBeenCalledWith('Stopped group chat abc123');
+			expect(spies.consoleSpy).toHaveBeenCalledWith('Stopped group chat abc123');
 		});
 	});
 
@@ -603,7 +577,7 @@ describe('group-chat commands', () => {
 			await groupChatWorkflow('Release', {});
 
 			expect(sent[1]).toEqual({ type: 'group_chat_workflow', chatId: 'abc123', action: 'show' });
-			expect(logSpy).toHaveBeenCalledWith(formatWorkflowRun(run as never));
+			expect(spies.consoleSpy).toHaveBeenCalledWith(formatWorkflowRun(run as never));
 		});
 
 		it('approves with --approve and prints JSON', async () => {
@@ -615,7 +589,7 @@ describe('group-chat commands', () => {
 			await groupChatWorkflow('abc123', { approve: true, json: true });
 
 			expect(sent[1]).toMatchObject({ action: 'approve' });
-			expect(JSON.parse(logSpy.mock.calls[0][0])).toMatchObject({
+			expect(spies.getJsonOutput()).toMatchObject({
 				success: true,
 				action: 'approve',
 				run: { status: 'running' },
@@ -634,7 +608,7 @@ describe('group-chat commands', () => {
 			});
 
 			await expect(groupChatWorkflow('Release', { cancel: true })).rejects.toThrow('process.exit');
-			expect(errorSpy).toHaveBeenCalledWith(
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
 				'Error: This chat has no workflow running or waiting for approval.'
 			);
 		});
@@ -644,6 +618,8 @@ describe('group-chat commands', () => {
 				'process.exit'
 			);
 			expect(withMaestroClient).not.toHaveBeenCalled();
+			// Two flags that cannot go together are a usage error, not a failure.
+			expect(spies.processExitSpy).toHaveBeenCalledWith(2);
 		});
 
 		it('formats each stage with its status and assignees', () => {
@@ -669,7 +645,7 @@ describe('group-chat commands', () => {
 			await groupChatArchive('Release', {});
 
 			expect(sent[1]).toEqual({ type: 'archive_group_chat', chatId: 'abc123', archived: true });
-			expect(logSpy).toHaveBeenCalledWith('Archived group chat abc123');
+			expect(spies.consoleSpy).toHaveBeenCalledWith('Archived group chat abc123');
 		});
 
 		it('restores an archived chat by ID with --restore', async () => {
@@ -684,7 +660,7 @@ describe('group-chat commands', () => {
 			await groupChatArchive('abc123', { restore: true, json: true });
 
 			expect(sent[1]).toEqual({ type: 'archive_group_chat', chatId: 'abc123', archived: false });
-			expect(JSON.parse(logSpy.mock.calls[0][0])).toEqual({
+			expect(spies.getJsonOutput()).toEqual({
 				success: true,
 				chatId: 'abc123',
 				archived: false,
@@ -698,15 +674,15 @@ describe('group-chat commands', () => {
 			});
 
 			await expect(groupChatArchive('Release', {})).rejects.toThrow('process.exit');
-			expect(errorSpy).toHaveBeenCalledWith(formatError('Failed to archive group chat'));
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: Failed to archive group chat');
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('reports bridge failures through the shared command error handler', async () => {
 			vi.mocked(withMaestroClient).mockRejectedValue(new Error('Desktop unavailable'));
 			await expect(groupChatArchive('Release', {})).rejects.toThrow('process.exit');
-			expect(errorSpy).toHaveBeenCalledWith(formatError('Desktop unavailable'));
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: Desktop unavailable');
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 
@@ -720,7 +696,7 @@ describe('group-chat commands', () => {
 			await groupChatUnread('Release', true, {});
 
 			expect(sent[1]).toEqual({ type: 'set_group_chat_unread', chatId: 'abc123', unread: true });
-			expect(logSpy).toHaveBeenCalledWith('Marked group chat abc123 as unread');
+			expect(spies.consoleSpy).toHaveBeenCalledWith('Marked group chat abc123 as unread');
 		});
 
 		it('marks a chat read with JSON output', async () => {
@@ -732,7 +708,7 @@ describe('group-chat commands', () => {
 			await groupChatUnread('abc', false, { json: true });
 
 			expect(sent[1]).toEqual({ type: 'set_group_chat_unread', chatId: 'abc123', unread: false });
-			expect(JSON.parse(logSpy.mock.calls[0][0])).toEqual({
+			expect(spies.getJsonOutput()).toEqual({
 				success: true,
 				chatId: 'abc123',
 				unread: false,
@@ -746,8 +722,8 @@ describe('group-chat commands', () => {
 			});
 
 			await expect(groupChatUnread('Release', true, {})).rejects.toThrow('process.exit');
-			expect(errorSpy).toHaveBeenCalledWith('Error: Failed to mark group chat unread');
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: Failed to mark group chat unread');
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 
@@ -769,7 +745,9 @@ describe('group-chat commands', () => {
 				chatId: 'abc123',
 				agentId: 'id-isabelle',
 			});
-			expect(logSpy).toHaveBeenCalledWith('Added Isabelle (id-isabelle) to group chat abc123');
+			expect(spies.consoleSpy).toHaveBeenCalledWith(
+				'Added Isabelle (id-isabelle) to group chat abc123'
+			);
 		});
 
 		it('reports an agent that is already a participant', async () => {
@@ -785,7 +763,7 @@ describe('group-chat commands', () => {
 
 			await groupChatAdd('abc123', 'isabelle', { json: true });
 
-			expect(JSON.parse(logSpy.mock.calls[0][0])).toEqual({
+			expect(spies.getJsonOutput()).toEqual({
 				success: true,
 				chatId: 'abc123',
 				agentId: 'id-isabelle',
@@ -805,7 +783,7 @@ describe('group-chat commands', () => {
 			});
 
 			await expect(groupChatAdd('Release', 'isabelle', {})).rejects.toThrow('process.exit');
-			expect(errorSpy).toHaveBeenCalledWith(
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
 				'Error: Moderator must be active before adding participants'
 			);
 		});
@@ -814,7 +792,7 @@ describe('group-chat commands', () => {
 			const { sent } = mockBridge({});
 
 			await expect(groupChatAdd('Release', 'missing', {})).rejects.toThrow('process.exit');
-			expect(errorSpy).toHaveBeenCalledWith(formatError('Agent not found: missing'));
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: Agent not found: missing');
 			expect(sent).toEqual([]);
 		});
 	});

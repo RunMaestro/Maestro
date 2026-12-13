@@ -85,6 +85,7 @@ import {
 	wireEmptySecondaryWindowAutoClose,
 	setupLoggerEventForwarding,
 } from '../handlers';
+import { registerOmpWorkbenchHandlers } from '../handlers/ompWorkbench';
 import { wireMultiWindowTelemetry } from '../../stats';
 import { saveWindowState } from '../../window-state-persistence';
 import { getQuickChatController } from '../../quick-chat';
@@ -364,6 +365,7 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		getMainWindow: deps.getMainWindow,
 		app: deps.app,
 		settingsStore: deps.settingsStore,
+		sessionsStore: deps.sessionsStore,
 		bootstrapStore: deps.bootstrapStore, // For iCloud/sync settings
 	});
 
@@ -559,10 +561,9 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	if (isEncoreFeatureEnabled(deps.settingsStore, 'coworking')) {
 		void startCoworkingService(deps.getProcessManager);
 	}
-	// Register multi-window handlers (windows:* channel surface). Registered here
-	// because the running app wires handlers through setupIpcHandlers(), not
-	// registerAllHandlers(). The registry and window manager are module-scope
-	// instances; lazy getters resolve the live instance at call time.
+	// Register multi-window handlers (windows:* channel surface). The registry
+	// and window manager are module-scope instances; lazy getters resolve the
+	// live instance at call time.
 	registerWindowsHandlers({
 		getWindowRegistry: () => deps.windowRegistry,
 		getWindowManager: () => deps.windowManager,
@@ -679,12 +680,8 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Register filesystem handlers (extracted to handlers/filesystem.ts)
 	registerFilesystemHandlers({ safeSend: deps.safeSend });
 
-	// Parquet preview handlers. Registered HERE, not only in registerAllHandlers()
-	// - that function is dead code, so a registration that lives solely there
-	// never runs and every Parquet preview fails with no handler.
+	// Parquet and SQLite preview handlers
 	registerParquetHandlers();
-
-	// SQLite preview handlers, registered here for the same reason as parquet.
 	registerSqliteHandlers();
 
 	// Codex `visualize` content references rendered inline in the transcript.
@@ -761,5 +758,12 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		debugPackageDeps: deps.debugPackageDeps,
 		// Lets the feedback conversation prompt say whether maestro-cli is installed.
 		getMaestroCliManager: () => deps.maestroCliManager,
+	});
+
+	// Register OMP Workbench handlers (first-party experimental Encore plugin)
+	registerOmpWorkbenchHandlers({
+		settingsStore: deps.settingsStore,
+		sessionsStore: deps.sessionsStore,
+		getAgentDetector: deps.getAgentDetector,
 	});
 }

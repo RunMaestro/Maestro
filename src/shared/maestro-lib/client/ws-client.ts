@@ -3,6 +3,7 @@ import type {
 	GroupChatWorkflowRun,
 } from '../../group-chat-workflow-types';
 import { generateUUID } from '../../uuid';
+import { isRecord as isObject } from '../../typeGuards';
 import type { PianolaDispatchReceipt } from '../../pianola/pianola-dispatch';
 /**
  * `createWsMaestroClient`: the `MaestroClient` interface over the running
@@ -62,7 +63,7 @@ import { parseWireAskerKey } from '../../crossAgentTypes';
 import { parseWireClosedTabs } from '../../closedTabHistory';
 import { INTERRUPT_TURN_REPLY_TIMEOUT_MS, parseStoppedItemIds } from '../../turnInterrupt';
 import { QUEUE_CHANGES_QUERY_PARAM } from '../../queueSnapshot';
-import type { ClosedTabSummary } from '../../closedTabCommands';
+import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands';
 import type { AgentError, HistoryEntry, SshRemoteConfig } from '../../types';
 import {
 	parseQueueSteerResult,
@@ -196,10 +197,6 @@ const IMPORT_TIMEOUT_MS = 60_000;
 type Reply = Record<string, unknown>;
 
 const ok = <T>(value: T): ClientResult<T> => ({ ok: true, value });
-
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function asString(value: unknown): string | undefined {
 	return typeof value === 'string' ? value : undefined;
@@ -341,6 +338,7 @@ function agentWireFields(
 		['customContextWindow', input.contextWindow],
 		['sessionSshRemoteConfig', input.ssh],
 		['autoRunFolderPath', input.autoRunFolderPath],
+		['sessionKind', input.sessionKind],
 	];
 	for (const [key, value] of optional) if (value !== undefined && value !== '') fields[key] = value;
 	if (input.contextWindow !== undefined) fields.contextWindowSource = 'user-edited';
@@ -545,8 +543,7 @@ class WsMaestroClient implements MaestroClient {
 		rename: (agentId: string, tabId: string, name: string) => this.tabsRename(agentId, tabId, name),
 		close: (agentId: string, tabId: string) => this.tabsClose(agentId, tabId),
 		closed: (agentId: string) => this.tabsClosed(agentId),
-		reopen: (agentId: string, target: { index?: number; tabId?: string }) =>
-			this.tabsReopen(agentId, target),
+		reopen: (agentId: string, target: ClosedTabTarget) => this.tabsReopen(agentId, target),
 		star: (agentId: string, tabId: string, starred: boolean) =>
 			this.tabsStar(agentId, tabId, starred),
 		update: (agentId: string, tabId: string, patch: TabPatch) =>
@@ -832,6 +829,40 @@ class WsMaestroClient implements MaestroClient {
 			stateRefusal: options.stateRefusal,
 		});
 		return this.fail(method, code, text ?? `The desktop refused ${method}.`);
+	}
+
+	/** Send a typed message, verify `reply.success === true`, and map the reply. */
+	private async sendChecked<T = Reply>(
+		method: ClientMethod,
+		message: Record<string, unknown>,
+		replyType: string,
+		map?: (reply: Reply) => ClientResult<T>,
+		options: { matchByType?: boolean; timeoutMs?: number; stateRefusal?: boolean } = {}
+	): Promise<ClientResult<T>> {
+		const { stateRefusal, ...sendOptions } = options;
+		const sent = await this.send(method, message, replyType, sendOptions);
+		if (!sent.ok) return sent;
+		const checked = this.checkResult(
+			method,
+			sent.value,
+			stateRefusal ? { stateRefusal: true } : {}
+		);
+		if (!checked.ok) return checked;
+		return map ? map(checked.value) : (checked as ClientResult<T>);
+	}
+
+	/** Send a typed message, verify `reply.success === true`, run optional `onSuccess`, and return void. */
+	private async sendCheckedVoid(
+		method: ClientMethod,
+		message: Record<string, unknown>,
+		replyType: string,
+		onSuccess?: (reply: Reply) => void | Promise<void>,
+		options: { matchByType?: boolean; timeoutMs?: number; stateRefusal?: boolean } = {}
+	): Promise<ClientResult<void>> {
+		const checked = await this.sendChecked(method, message, replyType, undefined, options);
+		if (!checked.ok) return checked;
+		if (onSuccess) await onSuccess(checked.value);
+		return ok(undefined);
 	}
 
 	// =======================================================================
@@ -1674,19 +1705,21 @@ class WsMaestroClient implements MaestroClient {
 		const inputCheck = checkAgentCreateInput(input);
 		if (!inputCheck.ok) return this.fail('agents.create', inputCheck.code, inputCheck.message);
 
-		const message: Record<string, unknown> = {
-			type: 'create_session',
-			...agentWireFields(input, inputCheck.value.name),
-			background: true,
-		};
-		const sent = await this.send('agents.create', message, 'create_session_result');
-		if (!sent.ok) return sent;
-		const checked = this.checkResult('agents.create', sent.value);
-		if (!checked.ok) return checked;
-		const agentId = asString(sent.value.sessionId);
-		if (!agentId)
-			return this.fail('agents.create', 'failed', 'The desktop did not report the new agent.');
-		return ok({ agentId });
+		return this.sendChecked(
+			'agents.create',
+			{
+				type: 'create_session',
+				...agentWireFields(input, inputCheck.value.name),
+				background: true,
+			},
+			'create_session_result',
+			(reply) => {
+				const agentId = asString(reply.sessionId);
+				return agentId
+					? ok({ agentId })
+					: this.fail('agents.create', 'failed', 'The desktop did not report the new agent.');
+			}
+		);
 	}
 
 	private async agentsImport(input: AgentImportInput): Promise<ClientResult<AgentImportReceipt>> {
@@ -1703,24 +1736,30 @@ class WsMaestroClient implements MaestroClient {
 			...(input.liftedFromAgentId ? { liftedFromAgentId: input.liftedFromAgentId } : {}),
 		};
 		// A long transcript is a large frame: give it the time a large frame takes.
-		const sent = await this.send('agents.import', message, 'import_agent_result', {
-			timeoutMs: Math.max(this.requestTimeoutMs, IMPORT_TIMEOUT_MS),
-		});
-		if (!sent.ok) return sent;
-		const checked = this.checkResult('agents.import', sent.value);
-		if (!checked.ok) return checked;
-		const agentId = asString(sent.value.sessionId);
-		if (!agentId) {
-			return this.fail('agents.import', 'failed', 'The host did not report the imported agent.');
-		}
-		const notices = Array.isArray(sent.value.notices)
-			? sent.value.notices.filter((notice): notice is string => typeof notice === 'string')
-			: [];
-		return ok({
-			agentId,
-			queued: typeof sent.value.queued === 'number' ? sent.value.queued : 0,
-			...(notices.length > 0 ? { notices } : {}),
-		});
+		return this.sendChecked(
+			'agents.import',
+			message,
+			'import_agent_result',
+			(reply) => {
+				const agentId = asString(reply.sessionId);
+				if (!agentId) {
+					return this.fail(
+						'agents.import',
+						'failed',
+						'The host did not report the imported agent.'
+					);
+				}
+				const notices = Array.isArray(reply.notices)
+					? reply.notices.filter((notice): notice is string => typeof notice === 'string')
+					: [];
+				return ok({
+					agentId,
+					queued: typeof reply.queued === 'number' ? reply.queued : 0,
+					...(notices.length > 0 ? { notices } : {}),
+				});
+			},
+			{ timeoutMs: Math.max(this.requestTimeoutMs, IMPORT_TIMEOUT_MS) }
+		);
 	}
 
 	private async agentsRename(agentId: string, name: string): Promise<ClientResult<void>> {
@@ -1733,16 +1772,12 @@ class WsMaestroClient implements MaestroClient {
 				`The name must be ${MAX_AGENT_NAME_LENGTH} characters or fewer.`
 			);
 		}
-		const sent = await this.send(
+		return this.sendCheckedVoid(
 			'agents.rename',
 			{ type: 'rename_session', sessionId: agentId, newName: trimmed },
-			'rename_session_result'
+			'rename_session_result',
+			() => this.emitAll(this.mirror.patchAgent(agentId, { name: trimmed }))
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult('agents.rename', sent.value);
-		if (!checked.ok) return checked;
-		this.emitAll(this.mirror.patchAgent(agentId, { name: trimmed }));
-		return ok(undefined);
 	}
 
 	private async agentsRemove(agentId: string): Promise<ClientResult<void>> {
@@ -1756,14 +1791,11 @@ class WsMaestroClient implements MaestroClient {
 				await this.invoke('agents.remove', 'process:kill', [`${agentId}-ai-${tab.id}`]);
 			}
 		}
-		const sent = await this.send(
+		return this.sendCheckedVoid(
 			'agents.remove',
 			{ type: 'delete_session', sessionId: agentId },
 			'delete_session_result'
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult('agents.remove', sent.value);
-		return checked.ok ? ok(undefined) : checked;
 	}
 
 	private async agentsUpdate(
@@ -1799,117 +1831,103 @@ class WsMaestroClient implements MaestroClient {
 		}
 
 		const applied: AgentPatchField[] = [];
-		const stop = (failure: {
-			ok: false;
-			error: ClientError;
-		}): ClientResult<AgentUpdateReceipt> => ({
-			ok: false,
-			error: { ...failure.error, ...(applied.length > 0 ? { appliedFields: [...applied] } : {}) },
-		});
-
-		// cwd first: the field the host refuses most (a live process, an
-		// unvalidated SSH path), so a refusal stops the update before any change.
+		const config = buildAgentConfigPatch(patch);
+		// cwd first: the field the host refuses most (a live process, an unvalidated SSH path).
+		// Provider swap runs before config fields so a model/path lands on the new provider's slot.
+		const steps: Array<{
+			message: Record<string, unknown>;
+			replyType: string;
+			fields: AgentPatchField[];
+			stateRefusal?: boolean;
+			captureNotices?: boolean;
+		}> = [];
 		if (patch.cwd !== undefined) {
-			const sent = await this.send(
-				method,
-				{ type: 'update_session_cwd', sessionId: agentId, newCwd: patch.cwd },
-				'update_session_cwd_result'
-			);
-			if (!sent.ok) return stop(sent);
-			const checked = this.checkResult(method, sent.value, { stateRefusal: true });
-			if (!checked.ok) return stop(checked);
-			applied.push('cwd');
+			steps.push({
+				message: { type: 'update_session_cwd', sessionId: agentId, newCwd: patch.cwd },
+				replyType: 'update_session_cwd_result',
+				fields: ['cwd'],
+				stateRefusal: true,
+			});
 		}
-
 		if (patch.ssh !== undefined) {
-			const sent = await this.send(
-				method,
-				{ type: 'update_session_ssh', sessionId: agentId, sshPatch: patch.ssh },
-				'update_session_ssh_result'
-			);
-			if (!sent.ok) return stop(sent);
-			const checked = this.checkResult(method, sent.value, { stateRefusal: true });
-			if (!checked.ok) return stop(checked);
-			applied.push('ssh');
+			steps.push({
+				message: { type: 'update_session_ssh', sessionId: agentId, sshPatch: patch.ssh },
+				replyType: 'update_session_ssh_result',
+				fields: ['ssh'],
+				stateRefusal: true,
+			});
 		}
-
-		// The host swaps on a `toolType` key alone and ignores the rest of that
-		// patch, so the swap is its own message, sent before the config fields: a
-		// model or path in the same update then lands on the new provider's slot.
-		// Naming the provider the agent is already on sends nothing (the host
-		// would read it as an empty config patch).
-		let notices: string[] | undefined;
 		if (
 			patch.provider !== undefined &&
 			patch.provider !== this.mirror.getAgent(agentId)?.toolType
 		) {
-			const sent = await this.send(
-				method,
-				{
+			steps.push({
+				message: {
 					type: 'update_session_config',
 					sessionId: agentId,
 					configPatch: { toolType: patch.provider },
 				},
-				'update_session_config_result'
+				replyType: 'update_session_config_result',
+				fields: ['provider'],
+				captureNotices: true,
+			});
+		}
+		if (config.fields.length > 0) {
+			steps.push({
+				message: { type: 'update_session_config', sessionId: agentId, configPatch: config.patch },
+				replyType: 'update_session_config_result',
+				fields: config.fields,
+			});
+		}
+		if (patch.name !== undefined) {
+			steps.push({
+				message: { type: 'rename_session', sessionId: agentId, newName: patch.name.trim() },
+				replyType: 'rename_session_result',
+				fields: ['name'],
+			});
+		}
+		if (patch.groupId !== undefined) {
+			steps.push({
+				message: { type: 'move_session_to_group', sessionId: agentId, groupId: patch.groupId },
+				replyType: 'move_session_to_group_result',
+				fields: ['groupId'],
+			});
+		}
+		if (patch.autoRunFolderPath !== undefined) {
+			steps.push({
+				message: {
+					type: 'set_auto_run_folder',
+					sessionId: agentId,
+					folderPath: patch.autoRunFolderPath,
+				},
+				replyType: 'set_auto_run_folder_result',
+				fields: ['autoRunFolderPath'],
+			});
+		}
+
+		let notices: string[] | undefined;
+		for (const step of steps) {
+			const res = await this.sendChecked(
+				method,
+				step.message,
+				step.replyType,
+				undefined,
+				step.stateRefusal ? { stateRefusal: true } : {}
 			);
-			if (!sent.ok) return stop(sent);
-			const checked = this.checkResult(method, sent.value);
-			if (!checked.ok) return stop(checked);
-			applied.push('provider');
-			const reported = sent.value.notices;
-			if (Array.isArray(reported)) {
-				const lines = reported.filter((line): line is string => typeof line === 'string');
+			if (!res.ok) {
+				return {
+					ok: false,
+					error: {
+						...res.error,
+						...(applied.length > 0 ? { appliedFields: [...applied] } : {}),
+					},
+				};
+			}
+			applied.push(...step.fields);
+			if (step.captureNotices && Array.isArray(res.value.notices)) {
+				const lines = res.value.notices.filter((line): line is string => typeof line === 'string');
 				if (lines.length > 0) notices = lines;
 			}
-		}
-
-		const config = buildAgentConfigPatch(patch);
-		if (config.fields.length > 0) {
-			const sent = await this.send(
-				method,
-				{ type: 'update_session_config', sessionId: agentId, configPatch: config.patch },
-				'update_session_config_result'
-			);
-			if (!sent.ok) return stop(sent);
-			const checked = this.checkResult(method, sent.value);
-			if (!checked.ok) return stop(checked);
-			applied.push(...config.fields);
-		}
-
-		if (patch.name !== undefined) {
-			const sent = await this.send(
-				method,
-				{ type: 'rename_session', sessionId: agentId, newName: patch.name.trim() },
-				'rename_session_result'
-			);
-			if (!sent.ok) return stop(sent);
-			const checked = this.checkResult(method, sent.value);
-			if (!checked.ok) return stop(checked);
-			applied.push('name');
-		}
-
-		if (patch.groupId !== undefined) {
-			const sent = await this.send(
-				method,
-				{ type: 'move_session_to_group', sessionId: agentId, groupId: patch.groupId },
-				'move_session_to_group_result'
-			);
-			if (!sent.ok) return stop(sent);
-			const checked = this.checkResult(method, sent.value);
-			if (!checked.ok) return stop(checked);
-			applied.push('groupId');
-		}
-
-		if (patch.autoRunFolderPath !== undefined) {
-			const sent = await this.send(
-				method,
-				{ type: 'set_auto_run_folder', sessionId: agentId, folderPath: patch.autoRunFolderPath },
-				'set_auto_run_folder_result'
-			);
-			if (!sent.ok) return stop(sent);
-			const checked = this.checkResult(method, sent.value);
-			if (!checked.ok) return stop(checked);
-			applied.push('autoRunFolderPath');
 		}
 
 		// Config fields are in no push (G2): one full read refreshes the mirror.
@@ -1930,11 +1948,9 @@ class WsMaestroClient implements MaestroClient {
 		if (appearance.value.emoji) message.emoji = appearance.value.emoji;
 		if (input.parentGroupId) message.parentGroupId = input.parentGroupId;
 
-		const sent = await this.send('groups.create', message, 'create_group_result');
-		if (!sent.ok) return sent;
-		const checked = this.checkResult('groups.create', sent.value);
+		const checked = await this.sendChecked('groups.create', message, 'create_group_result');
 		if (!checked.ok) return checked;
-		const groupId = asString(sent.value.groupId);
+		const groupId = asString(checked.value.groupId);
 		if (!groupId)
 			return this.fail('groups.create', 'failed', 'The desktop did not report the new group.');
 		await this.refreshGroups();
@@ -1944,52 +1960,40 @@ class WsMaestroClient implements MaestroClient {
 	private async groupsRename(groupId: string, name: string): Promise<ClientResult<void>> {
 		const trimmed = name?.trim();
 		if (!trimmed) return this.fail('groups.rename', 'invalid', 'The name cannot be empty.');
-		const sent = await this.send(
+		return this.sendCheckedVoid(
 			'groups.rename',
 			{ type: 'rename_group', groupId, name: trimmed },
-			'rename_group_result'
+			'rename_group_result',
+			() => this.refreshGroups()
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult('groups.rename', sent.value);
-		if (!checked.ok) return checked;
-		await this.refreshGroups();
-		return ok(undefined);
 	}
 
-	private async groupsRemove(groupId: string): Promise<ClientResult<void>> {
-		const sent = await this.send(
+	private groupsRemove(groupId: string): Promise<ClientResult<void>> {
+		return this.sendCheckedVoid(
 			'groups.remove',
 			{ type: 'delete_group', groupId },
-			'delete_group_result'
+			'delete_group_result',
+			async () => {
+				await this.refreshGroups();
+				await this.refreshAgents();
+			}
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult('groups.remove', sent.value);
-		if (!checked.ok) return checked;
-		await this.refreshGroups();
-		await this.refreshAgents();
-		return ok(undefined);
 	}
 
-	private async groupsMoveAgent(
-		agentId: string,
-		groupId: string | null
-	): Promise<ClientResult<void>> {
-		const sent = await this.send(
+	private groupsMoveAgent(agentId: string, groupId: string | null): Promise<ClientResult<void>> {
+		return this.sendCheckedVoid(
 			'groups.moveAgent',
 			{ type: 'move_session_to_group', sessionId: agentId, groupId },
-			'move_session_to_group_result'
+			'move_session_to_group_result',
+			() => {
+				const agent = this.mirror.getAgent(agentId);
+				if (!agent) return;
+				const next = { ...agent } as AgentRecord;
+				if (groupId === null) delete next.groupId;
+				else next.groupId = groupId;
+				this.emitAll(this.mirror.upsert(next));
+			}
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult('groups.moveAgent', sent.value);
-		if (!checked.ok) return checked;
-		const agent = this.mirror.getAgent(agentId);
-		if (agent) {
-			const next = { ...agent } as AgentRecord;
-			if (groupId === null) delete next.groupId;
-			else next.groupId = groupId;
-			this.emitAll(this.mirror.upsert(next));
-		}
-		return ok(undefined);
 	}
 
 	// =======================================================================
@@ -2001,7 +2005,7 @@ class WsMaestroClient implements MaestroClient {
 		opts?: { tabId?: string }
 	): Promise<ClientResult<{ tabId: string }>> {
 		const requested = readRequestedTabId(opts?.tabId);
-		const sent = await this.send(
+		const checked = await this.sendChecked(
 			'tabs.create',
 			{
 				type: 'new_tab',
@@ -2011,10 +2015,8 @@ class WsMaestroClient implements MaestroClient {
 			},
 			'new_tab_result'
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult('tabs.create', sent.value);
 		if (!checked.ok) return checked;
-		const tabId = asString(sent.value.tabId);
+		const tabId = asString(checked.value.tabId);
 		if (!tabId)
 			return this.fail('tabs.create', 'failed', 'The desktop did not report the new tab.');
 		// The reply names the tab but carries no record: one read fetches it.
@@ -2022,52 +2024,32 @@ class WsMaestroClient implements MaestroClient {
 		return ok({ tabId });
 	}
 
-	private async tabsRename(
-		agentId: string,
-		tabId: string,
-		name: string
-	): Promise<ClientResult<void>> {
-		const sent = await this.send(
+	private tabsRename(agentId: string, tabId: string, name: string): Promise<ClientResult<void>> {
+		// Silence (the renderer did not confirm in time) reads as `timeout`; the rename may still land.
+		return this.sendCheckedVoid(
 			'tabs.rename',
 			{ type: 'rename_tab', sessionId: agentId, tabId, newName: name },
-			'rename_tab_result'
+			'rename_tab_result',
+			() => this.emitAll(this.mirror.patchTab(agentId, tabId, { name: name === '' ? null : name }))
 		);
-		// Silence (the renderer did not confirm in time) reads as `timeout`; the rename may still land.
-		if (!sent.ok) return sent;
-		const checked = this.checkResult('tabs.rename', sent.value);
-		if (!checked.ok) return checked;
-		this.emitAll(this.mirror.patchTab(agentId, tabId, { name: name === '' ? null : name }));
-		return ok(undefined);
 	}
 
-	private async tabsClose(agentId: string, tabId: string): Promise<ClientResult<void>> {
-		const sent = await this.send(
+	private tabsClose(agentId: string, tabId: string): Promise<ClientResult<void>> {
+		return this.sendCheckedVoid(
 			'tabs.close',
 			{ type: 'close_tab', sessionId: agentId, tabId },
-			'close_tab_result'
+			'close_tab_result',
+			() => this.emitAll(this.mirror.dropTab(agentId, tabId))
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult('tabs.close', sent.value);
-		if (!checked.ok) return checked;
-		this.emitAll(this.mirror.dropTab(agentId, tabId));
-		return ok(undefined);
 	}
 
-	private async tabsStar(
-		agentId: string,
-		tabId: string,
-		starred: boolean
-	): Promise<ClientResult<void>> {
-		const sent = await this.send(
+	private tabsStar(agentId: string, tabId: string, starred: boolean): Promise<ClientResult<void>> {
+		return this.sendCheckedVoid(
 			'tabs.star',
 			{ type: 'star_tab', sessionId: agentId, tabId, starred },
-			'star_tab_result'
+			'star_tab_result',
+			() => this.emitAll(this.mirror.patchTab(agentId, tabId, { starred }))
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult('tabs.star', sent.value);
-		if (!checked.ok) return checked;
-		this.emitAll(this.mirror.patchTab(agentId, tabId, { starred }));
-		return ok(undefined);
 	}
 
 	private async tabsUpdate(
@@ -2078,23 +2060,17 @@ class WsMaestroClient implements MaestroClient {
 		const tabPatch = buildTabConfigPatch(patch);
 		if (Object.keys(tabPatch).length === 0) return ok(undefined);
 
-		const sent = await this.send(
+		return this.sendCheckedVoid(
 			'tabs.update',
-			{
-				type: 'update_session_config',
-				sessionId: agentId,
-				configPatch: { tabId, ...tabPatch },
-			},
-			'update_session_config_result'
+			{ type: 'update_session_config', sessionId: agentId, configPatch: { tabId, ...tabPatch } },
+			'update_session_config_result',
+			() => {
+				const record: Record<string, unknown> = {};
+				for (const [key, value] of Object.entries(tabPatch))
+					record[key] = value === null ? undefined : value;
+				this.emitAll(this.mirror.patchTab(agentId, tabId, record as Partial<AITabRecord>));
+			}
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult('tabs.update', sent.value);
-		if (!checked.ok) return checked;
-		const record: Record<string, unknown> = {};
-		for (const [key, value] of Object.entries(tabPatch))
-			record[key] = value === null ? undefined : value;
-		this.emitAll(this.mirror.patchTab(agentId, tabId, record as Partial<AITabRecord>));
-		return ok(undefined);
 	}
 
 	private async tabsTranscript(
@@ -2403,44 +2379,40 @@ class WsMaestroClient implements MaestroClient {
 
 	private async queueList(agentId: string): Promise<ClientResult<QueuedTurn[]>> {
 		const generation = this.queueGenerations.get(agentId) ?? 0;
-		const sent = await this.send(
+		return this.sendChecked(
 			'turns.queue.list',
 			// The images ride along as data URLs, so a hosted card draws them as a local one does.
 			{ type: 'list_queue', sessionId: agentId, inlineImages: true },
-			'list_queue_result'
-		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult('turns.queue.list', sent.value);
-		if (!checked.ok) return checked;
-		const queues = Array.isArray(sent.value.queues) ? sent.value.queues : [];
-		const mine = queues.find((queue) => isObject(queue) && queue.sessionId === agentId);
-		const items = parseQueuedTurns(isObject(mine) ? mine.items : undefined);
-		// A desktop host's answer says which changes frame it is at (M28): the next change applies
-		// over it. A list a newer frame already gave is kept.
-		const queueSeq = isObject(mine) ? mine.queueSeq : undefined;
-		const current = (this.queueGenerations.get(agentId) ?? 0) === generation;
-		if (current && Number.isSafeInteger(queueSeq) && (queueSeq as number) >= 0) {
-			const held = this.heldQueues.get(agentId);
-			if (!held || held.seq <= (queueSeq as number)) {
-				this.heldQueues.set(agentId, { seq: queueSeq as number, items });
+			'list_queue_result',
+			(reply) => {
+				const queues = Array.isArray(reply.queues) ? reply.queues : [];
+				const mine = queues.find((queue) => isObject(queue) && queue.sessionId === agentId);
+				const items = parseQueuedTurns(isObject(mine) ? mine.items : undefined);
+				// A desktop host's answer says which changes frame it is at (M28): the next change applies
+				// over it. A list a newer frame already gave is kept.
+				const queueSeq = isObject(mine) ? mine.queueSeq : undefined;
+				const current = (this.queueGenerations.get(agentId) ?? 0) === generation;
+				if (current && Number.isSafeInteger(queueSeq) && (queueSeq as number) >= 0) {
+					const held = this.heldQueues.get(agentId);
+					if (!held || held.seq <= (queueSeq as number)) {
+						this.heldQueues.set(agentId, { seq: queueSeq as number, items });
+					}
+				}
+				return ok(items);
 			}
-		}
-		return ok(items);
+		);
 	}
 
-	private async queueRemove(
+	private queueRemove(
 		agentId: string,
 		itemId: string
 	): Promise<ClientResult<{ removed: boolean }>> {
-		const sent = await this.send(
+		return this.sendChecked(
 			'turns.queue.remove',
 			{ type: 'remove_queue_item', sessionId: agentId, itemId },
-			'remove_queue_item_result'
+			'remove_queue_item_result',
+			(reply) => ok({ removed: reply.removed === true })
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult('turns.queue.remove', sent.value);
-		if (!checked.ok) return checked;
-		return ok({ removed: sent.value.removed === true });
 	}
 
 	/**
@@ -2463,15 +2435,12 @@ class WsMaestroClient implements MaestroClient {
 			]);
 			return removed.ok ? ok({ removed: removed.value === true }) : removed;
 		}
-		const sent = await this.send(
+		return this.sendChecked(
 			'history.remove',
 			{ type: 'delete_history_entry', sessionId: agentId, entryId },
-			'delete_history_entry_result'
+			'delete_history_entry_result',
+			(reply) => ok({ removed: reply.removed === true })
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult('history.remove', sent.value);
-		if (!checked.ok) return checked;
-		return ok({ removed: sent.value.removed === true });
 	}
 
 	private async historyUpdate(
@@ -2488,7 +2457,7 @@ class WsMaestroClient implements MaestroClient {
 			]);
 			return updated.ok ? ok({ updated: updated.value === true }) : updated;
 		}
-		const sent = await this.send(
+		return this.sendChecked(
 			'history.update',
 			{
 				type: 'update_history_entry',
@@ -2496,12 +2465,9 @@ class WsMaestroClient implements MaestroClient {
 				entryId,
 				...(updates.validated !== undefined ? { validated: updates.validated } : {}),
 			},
-			'update_history_entry_result'
+			'update_history_entry_result',
+			(reply) => ok({ updated: reply.updated === true })
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult('history.update', sent.value);
-		if (!checked.ok) return checked;
-		return ok({ updated: sent.value.updated === true });
 	}
 
 	private async historyList(
@@ -2521,84 +2487,76 @@ class WsMaestroClient implements MaestroClient {
 			const entries = historyEntriesFrom(read.value);
 			return ok(options.limit !== undefined ? entries.slice(0, options.limit) : entries);
 		}
-		const sent = await this.send(
+		return this.sendChecked(
 			'history.list',
 			{
 				type: 'get_history',
 				sessionId: agentId,
 				...(options.limit !== undefined ? { limit: options.limit } : {}),
 			},
-			'get_history_result'
+			'get_history_result',
+			(reply) => ok(historyEntriesFrom(reply.entries))
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult('history.list', sent.value);
-		if (!checked.ok) return checked;
-		return ok(historyEntriesFrom(sent.value.entries));
 	}
 
 	/**
 	 * Both host kinds answer it (a desktop and a headless host); an older host echoes it, which
 	 * reads as `unsupported`. The numbers are parsed as untrusted input.
 	 */
-	private async usageProjectTokens(
+	private usageProjectTokens(
 		projects: readonly ProjectTokenUsageProject[],
 		options: { timeoutMs?: number } = {}
 	): Promise<ClientResult<ProjectTokenUsage>> {
 		const request = projectTokenUsageRequest(projects);
-		const sent = await this.send(
+		return this.sendChecked(
 			'usage.projectTokens',
 			{ ...request },
 			PROJECT_TOKEN_USAGE_REPLY,
+			(reply) => {
+				const usage = parseProjectTokenUsageReply(reply, request.projects);
+				return usage
+					? ok(usage)
+					: this.fail('usage.projectTokens', 'failed', 'The host answered no token usage.');
+			},
 			options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult('usage.projectTokens', sent.value);
-		if (!checked.ok) return checked;
-		const usage = parseProjectTokenUsageReply(sent.value, request.projects);
-		if (!usage) {
-			return this.fail('usage.projectTokens', 'failed', 'The host answered no token usage.');
-		}
-		return ok(usage);
 	}
 
 	/** The message `maestro-cli queue hold` sends a desktop, which a headless host answers too. */
-	private async queueSetPaused(
+	private queueSetPaused(
 		agentId: string,
 		itemId: string,
 		paused: boolean
 	): Promise<ClientResult<{ found: boolean; paused: boolean }>> {
-		const sent = await this.send(
+		return this.sendChecked(
 			'turns.queue.setPaused',
 			{ type: 'set_queue_item_paused', sessionId: agentId, itemId, paused },
-			'set_queue_item_paused_result'
+			'set_queue_item_paused_result',
+			(reply) =>
+				ok({
+					found: reply.found === true,
+					paused: typeof reply.paused === 'boolean' ? reply.paused : paused,
+				})
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult('turns.queue.setPaused', sent.value);
-		if (!checked.ok) return checked;
-		return ok({
-			found: sent.value.found === true,
-			paused: typeof sent.value.paused === 'boolean' ? sent.value.paused : paused,
-		});
 	}
 
 	/** The message `maestro-cli queue merge` sends a desktop, which a headless host answers too. */
-	private async queueMerge(
+	private queueMerge(
 		agentId: string,
 		itemId: string
 	): Promise<ClientResult<{ merged: boolean; mergedIntoId?: string }>> {
-		const sent = await this.send(
+		return this.sendChecked(
 			'turns.queue.merge',
 			{ type: 'merge_queue_item', sessionId: agentId, itemId },
-			'merge_queue_item_result'
-		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult('turns.queue.merge', sent.value);
-		if (!checked.ok) return checked;
-		const mergedIntoId = sent.value.mergedIntoId;
-		return ok(
-			sent.value.merged === true && typeof mergedIntoId === 'string' && mergedIntoId
-				? { merged: true, mergedIntoId }
-				: { merged: false }
+			'merge_queue_item_result',
+			(reply) => {
+				const mergedIntoId = reply.mergedIntoId;
+				return ok(
+					reply.merged === true && typeof mergedIntoId === 'string' && mergedIntoId
+						? { merged: true, mergedIntoId }
+						: { merged: false }
+				);
+			}
 		);
 	}
 
@@ -2606,35 +2564,30 @@ class WsMaestroClient implements MaestroClient {
 	 * The message `maestro-cli queue steer` sends a desktop: its renderer runs the steer and answers
 	 * with the outcome. Waits as long as the CLI does, because the host waits on the agent's socket.
 	 */
-	private async queueSteer(
-		agentId: string,
-		itemId: string
-	): Promise<ClientResult<QueueSteerResult>> {
+	private queueSteer(agentId: string, itemId: string): Promise<ClientResult<QueueSteerResult>> {
 		const method: ClientMethod = 'turns.queue.steer';
-		const sent = await this.send(
+		return this.sendChecked(
 			method,
 			{ type: 'steer_queue_item', sessionId: agentId, itemId },
 			'steer_queue_item_result',
+			(reply) => {
+				const result = parseQueueSteerResult(reply.result);
+				return result
+					? ok(result)
+					: this.fail(method, 'invalid', 'The host answered the steer with no outcome.');
+			},
 			{ timeoutMs: QUEUE_STEER_ROUND_TRIP_TIMEOUT_MS }
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult(method, sent.value);
-		if (!checked.ok) return checked;
-		const result = parseQueueSteerResult(sent.value.result);
-		return result
-			? ok(result)
-			: this.fail(method, 'invalid', 'The host answered the steer with no outcome.');
 	}
 
 	/** The message `maestro-cli queue edit` sends a desktop, which a headless host answers too. */
-	private async queueEdit(
+	private queueEdit(
 		agentId: string,
 		itemId: string,
 		edit: QueuedTurnEdit
 	): Promise<ClientResult<{ found: boolean }>> {
-		const method: ClientMethod = 'turns.queue.edit';
-		const sent = await this.send(
-			method,
+		return this.sendChecked(
+			'turns.queue.edit',
 			{
 				type: 'edit_queue_item',
 				sessionId: agentId,
@@ -2643,24 +2596,20 @@ class WsMaestroClient implements MaestroClient {
 				...(edit.turnSettings ? { turnSettings: edit.turnSettings } : {}),
 				...(edit.images ? { images: edit.images } : {}),
 			},
-			'edit_queue_item_result'
+			'edit_queue_item_result',
+			(reply) => ok({ found: reply.found === true })
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult(method, sent.value);
-		if (!checked.ok) return checked;
-		return ok({ found: sent.value.found === true });
 	}
 
 	/** The message `maestro-cli queue move` sends a desktop, which a headless host answers too. */
-	private async queueMove(
+	private queueMove(
 		agentId: string,
 		itemId: string,
 		toIndex: number,
 		tabId?: string
 	): Promise<ClientResult<{ moved: boolean }>> {
-		const method: ClientMethod = 'turns.queue.move';
-		const sent = await this.send(
-			method,
+		return this.sendChecked(
+			'turns.queue.move',
 			{
 				type: 'move_queue_item',
 				sessionId: agentId,
@@ -2668,29 +2617,19 @@ class WsMaestroClient implements MaestroClient {
 				toIndex,
 				...(tabId ? { tabId } : {}),
 			},
-			'move_queue_item_result'
+			'move_queue_item_result',
+			(reply) => ok({ moved: reply.moved === true })
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult(method, sent.value);
-		if (!checked.ok) return checked;
-		return ok({ moved: sent.value.moved === true });
 	}
 
 	/** The message `maestro-cli queue send-now` sends a desktop, which a headless host answers too. */
-	private async queueSendNow(
-		agentId: string,
-		itemId: string
-	): Promise<ClientResult<{ sent: boolean }>> {
-		const method: ClientMethod = 'turns.queue.sendNow';
-		const sent = await this.send(
-			method,
+	private queueSendNow(agentId: string, itemId: string): Promise<ClientResult<{ sent: boolean }>> {
+		return this.sendChecked(
+			'turns.queue.sendNow',
 			{ type: 'send_queue_item_now', sessionId: agentId, itemId },
-			'send_queue_item_now_result'
+			'send_queue_item_now_result',
+			(reply) => ok({ sent: reply.sent === true })
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult(method, sent.value);
-		if (!checked.ok) return checked;
-		return ok({ sent: sent.value.sent === true });
 	}
 
 	// =======================================================================
@@ -2717,7 +2656,7 @@ class WsMaestroClient implements MaestroClient {
 		if (!checked.ok) return this.fail(method, 'invalid', checked.reason);
 		const { documents, loop, maxLoops, model, effort, prompt, ignoreModelHints, runOn } =
 			checked.value;
-		const sent = await this.send(
+		return this.sendCheckedVoid(
 			method,
 			{
 				type: 'configure_auto_run',
@@ -2737,11 +2676,10 @@ class WsMaestroClient implements MaestroClient {
 				...(ignoreModelHints ? { ignoreModelHints: true } : {}),
 				...(runOn ? { runOn } : {}),
 			},
-			'configure_auto_run_result'
+			'configure_auto_run_result',
+			undefined,
+			{ stateRefusal: true }
 		);
-		if (!sent.ok) return sent;
-		const result = this.checkResult(method, sent.value, { stateRefusal: true });
-		return result.ok ? ok(undefined) : result;
 	}
 
 	private async autoRunLaunchGoal(
@@ -2754,7 +2692,7 @@ class WsMaestroClient implements MaestroClient {
 		const checked = validateGoalRunLaunch(input);
 		if (!checked.ok) return this.fail(method, 'invalid', checked.reason);
 		const { goal, exitCriteria, maxIterations, model, effort, runOn } = checked.value;
-		const sent = await this.send(
+		return this.sendChecked(
 			method,
 			{
 				type: 'launch_goal_run',
@@ -2766,28 +2704,25 @@ class WsMaestroClient implements MaestroClient {
 				...(effort ? { effort } : {}),
 				...(runOn ? { runOn } : {}),
 			},
-			'launch_goal_run_result'
+			'launch_goal_run_result',
+			(reply) => {
+				const tabId = asString(reply.tabId);
+				return ok(tabId ? { tabId } : {});
+			},
+			{ stateRefusal: true }
 		);
-		if (!sent.ok) return sent;
-		const result = this.checkResult(method, sent.value, { stateRefusal: true });
-		if (!result.ok) return result;
-		const tabId = asString(result.value.tabId);
-		return ok(tabId ? { tabId } : {});
 	}
 
 	/** Stop, resume, skip, and abort differ only in the message: each answers on delivery (G7). */
-	private async autoRunControl(
+	private autoRunControl(
 		method: ClientMethod,
 		agentId: string,
 		type: string,
 		replyType: string
 	): Promise<ClientResult<void>> {
-		const gate = this.requireConnected(method);
-		if (gate) return gate;
-		const sent = await this.send(method, { type, sessionId: agentId }, replyType);
-		if (!sent.ok) return sent;
-		const result = this.checkResult(method, sent.value, { stateRefusal: true });
-		return result.ok ? ok(undefined) : result;
+		return this.sendCheckedVoid(method, { type, sessionId: agentId }, replyType, undefined, {
+			stateRefusal: true,
+		});
 	}
 
 	/**
@@ -2866,7 +2801,8 @@ class WsMaestroClient implements MaestroClient {
 		if (input.moderatorAgentId && !moderator) {
 			return this.fail(method, 'not-found', `No agent ${input.moderatorAgentId}`);
 		}
-		const sent = await this.send(
+		// The chat can exist when only its opening message failed; the host's text says so.
+		return this.sendChecked(
 			method,
 			{
 				type: 'start_group_chat',
@@ -2875,18 +2811,14 @@ class WsMaestroClient implements MaestroClient {
 				...(moderator?.toolType ? { moderatorAgentId: moderator.toolType } : {}),
 				...(message ? { message } : {}),
 			},
-			'start_group_chat_result'
+			'start_group_chat_result',
+			(reply) => {
+				const chatId = asString(reply.chatId);
+				if (!chatId) return this.fail(method, 'failed', 'The desktop did not report the new chat.');
+				this.knownGroupChats.add(chatId);
+				return ok({ chatId });
+			}
 		);
-		if (!sent.ok) return sent;
-		const result = this.checkResult(method, sent.value);
-		if (!result.ok) {
-			// The chat can exist when only its opening message failed; the host's text says so.
-			return result;
-		}
-		const chatId = asString(result.value.chatId);
-		if (!chatId) return this.fail(method, 'failed', 'The desktop did not report the new chat.');
-		this.knownGroupChats.add(chatId);
-		return ok({ chatId });
 	}
 
 	private async groupChatsSend(chatId: string, message: string): Promise<ClientResult<void>> {
@@ -2936,16 +2868,12 @@ class WsMaestroClient implements MaestroClient {
 		);
 	}
 
-	private async groupChatsStop(chatId: string): Promise<ClientResult<void>> {
-		const method: ClientMethod = 'groupChats.stop';
-		const sent = await this.send(
-			method,
+	private groupChatsStop(chatId: string): Promise<ClientResult<void>> {
+		return this.sendCheckedVoid(
+			'groupChats.stop',
 			{ type: 'stop_group_chat', chatId },
 			'stop_group_chat_result'
 		);
-		if (!sent.ok) return sent;
-		const result = this.checkResult(method, sent.value);
-		return result.ok ? ok(undefined) : result;
 	}
 
 	private async groupChatsWorkflow(
@@ -3037,43 +2965,57 @@ class WsMaestroClient implements MaestroClient {
 	}
 
 	/** The agent's closed-tab stack on the host (`closed_tab_command` list), bounded. */
-	private async tabsClosed(agentId: string): Promise<ClientResult<ClosedTabSummary[]>> {
-		const method: ClientMethod = 'tabs.closed';
-		const sent = await this.send(
-			method,
+	private tabsClosed(agentId: string): Promise<ClientResult<ClosedTabSummary[]>> {
+		return this.sendChecked(
+			'tabs.closed',
 			{ type: 'closed_tab_command', action: 'list', sessionId: agentId },
-			'closed_tab_command_result'
+			'closed_tab_command_result',
+			(reply) => ok(parseWireClosedTabs(reply.closedTabs))
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult(method, sent.value);
-		return checked.ok ? ok(parseWireClosedTabs(checked.value.closedTabs)) : checked;
 	}
 
 	/** Reopen a closed AI tab on the host in the background (`closed_tab_command` reopen). */
 	private async tabsReopen(
 		agentId: string,
-		target: { index?: number; tabId?: string }
+		target: ClosedTabTarget
 	): Promise<ClientResult<{ tabId: string; wasDuplicate?: boolean }>> {
 		const method: ClientMethod = 'tabs.reopen';
-		const sent = await this.send(
+		if (target.expectedNativeSessionBinding !== undefined) {
+			const pending = this.hostCapabilities(method);
+			const capabilities = await pending;
+			if (
+				!capabilities.ok ||
+				pending !== this.capabilitySupport ||
+				!capabilities.value.includes('scoped-tab-reopen')
+			) {
+				return this.fail(
+					method,
+					'unsupported',
+					'This host has not confirmed support for scoped History reopen.'
+				);
+			}
+		}
+		return this.sendChecked(
 			method,
 			{
 				type: 'closed_tab_command',
 				action: 'reopen',
 				sessionId: agentId,
 				...(target.tabId ? { tabId: target.tabId } : { index: target.index ?? 0 }),
+				...(target.expectedNativeSessionBinding !== undefined
+					? { expectedNativeSessionBinding: target.expectedNativeSessionBinding }
+					: {}),
 				background: true,
 			},
-			'closed_tab_command_result'
+			'closed_tab_command_result',
+			(reply) => {
+				const tabId = asString(reply.tabId);
+				if (!tabId || (reply.tabType !== undefined && reply.tabType !== 'ai')) {
+					return this.fail(method, 'rejected', 'The host did not reopen an AI tab.');
+				}
+				return ok({ tabId, ...(reply.wasDuplicate === true ? { wasDuplicate: true } : {}) });
+			}
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult(method, sent.value);
-		if (!checked.ok) return checked;
-		const tabId = asString(checked.value.tabId);
-		if (!tabId || (checked.value.tabType !== undefined && checked.value.tabType !== 'ai')) {
-			return this.fail(method, 'rejected', 'The host did not reopen an AI tab.');
-		}
-		return ok({ tabId, ...(checked.value.wasDuplicate === true ? { wasDuplicate: true } : {}) });
 	}
 
 	/** Stop one remote asker's consults on the host (`cross_agent_cancel`). */
@@ -3083,17 +3025,16 @@ class WsMaestroClient implements MaestroClient {
 		const method: ClientMethod = 'consults.cancel';
 		const askerKey = parseWireAskerKey(input.askerKey);
 		if (!askerKey) return this.fail(method, 'invalid', 'The asker key is not valid.');
-		const sent = await this.send(
+		return this.sendChecked(
 			method,
 			{ type: 'cross_agent_cancel', askerKey },
 			'cross_agent_cancel_result',
+			(reply) =>
+				ok({
+					canceled: typeof reply.canceled === 'number' && reply.canceled > 0 ? reply.canceled : 0,
+				}),
 			{ timeoutMs: CONSULT_CANCEL_TIMEOUT_MS }
 		);
-		if (!sent.ok) return sent;
-		const checked = this.checkResult(method, sent.value);
-		if (!checked.ok) return checked;
-		const canceled = checked.value.canceled;
-		return ok({ canceled: typeof canceled === 'number' && canceled > 0 ? canceled : 0 });
 	}
 
 	// =======================================================================

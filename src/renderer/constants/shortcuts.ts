@@ -353,6 +353,26 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Recall: Search All Agents',
 		keys: ['Alt', 'Meta', 'Shift', 'a'],
 	},
+	ompBackgroundJobs: {
+		id: 'ompBackgroundJobs',
+		label: 'Background Jobs & Workers',
+		keys: ['Alt', 'Meta', 'Shift', 'j'],
+	},
+	ompStackSwitcher: {
+		id: 'ompStackSwitcher',
+		label: 'Roles, Modes & Agents',
+		keys: ['Alt', 'Meta', 'Shift', 'm'],
+	},
+	ompSessionTree: {
+		id: 'ompSessionTree',
+		label: 'Session Tree',
+		keys: ['Alt', 'Meta', 'Shift', 'b'],
+	},
+	newScratchpadThread: {
+		id: 'newScratchpadThread',
+		label: 'New Scratchpad Thread',
+		keys: ['Alt', 'Meta', 'n'],
+	},
 	editClipboardImage: {
 		id: 'editClipboardImage',
 		label: 'Edit Image from Clipboard',
@@ -524,6 +544,7 @@ export const DEFAULT_SHORTCUTS = {
 		keys: [],
 	},
 	didYouKnow: { id: 'didYouKnow', label: 'Did You Know?', keys: [] },
+	linkFederationStation: { id: 'linkFederationStation', label: 'Link Station', keys: [] },
 	clearAllNotifications: {
 		id: 'clearAllNotifications',
 		label: 'Clear All Notifications',

@@ -8,6 +8,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { installCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -133,11 +134,7 @@ describe('pianolaOrchestrate - iteration error resilience', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
+		({ consoleErrorSpy: errorSpy } = installCliProcessSpies({ exitBehavior: '__exit__' }));
 		connectMock.mockResolvedValue(undefined);
 		disconnectMock.mockReturnValue(undefined);
 		vi.mocked(readSettingValue).mockReturnValue({ pianola: true });
@@ -1605,11 +1602,9 @@ describe('pianolaOrchestrate with Grok tasks', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
+		({ consoleSpy: logSpy, consoleErrorSpy: errorSpy } = installCliProcessSpies({
+			exitBehavior: '__exit__',
+		}));
 		connectMock.mockResolvedValue(undefined);
 		disconnectMock.mockReturnValue(undefined);
 		vi.mocked(readSettingValue).mockReturnValue({ pianola: true });

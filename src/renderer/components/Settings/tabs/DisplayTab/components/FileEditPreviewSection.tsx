@@ -1,42 +1,25 @@
 import { FileText } from 'lucide-react';
-import type { Theme } from '../../../../../types';
-import {
-	FILE_PREVIEW_TOOLBAR_BUTTON_KEYS,
-	type FilePreviewToolbarButton,
-	type FilePreviewToolbarVisibility,
-} from '../../../../../stores/settingsStore';
-import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
+import { FILE_PREVIEW_TOOLBAR_BUTTON_KEYS } from '../../../../../stores/settingsStore';
+import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
 import { getRevealLabel } from '../../../../../utils/platformUtils';
+import { ToggleSwitch } from '../../../../ui/ToggleSwitch';
+import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
+import { SectionCard, ToggleSettingRow } from '../../../primitives';
+import type { SettingsSectionProps } from '../../../settingsSections';
 import { TOOLBAR_BUTTON_LABELS } from '../utils';
-import { SectionCard } from './SectionCard';
-import { ToggleSettingRow } from './ToggleSettingRow';
 
-interface FileEditPreviewSectionProps {
-	theme: Theme;
-	fileEditShowLineNumbers: boolean;
-	setFileEditShowLineNumbers: (enabled: boolean) => void;
-	fileEditWordWrap: boolean;
-	setFileEditWordWrap: (enabled: boolean) => void;
-	fileEditVimMode: boolean;
-	setFileEditVimMode: (enabled: boolean) => void;
-	filePreviewToolbarVisibility: FilePreviewToolbarVisibility;
-	setFilePreviewToolbarButtonVisibility: (
-		button: FilePreviewToolbarButton,
-		visible: boolean
-	) => void;
-}
+export function FileEditPreviewSection({ theme }: SettingsSectionProps) {
+	const {
+		fileEditShowLineNumbers,
+		setFileEditShowLineNumbers,
+		fileEditWordWrap,
+		setFileEditWordWrap,
+		fileEditVimMode,
+		setFileEditVimMode,
+		filePreviewToolbarVisibility,
+		setFilePreviewToolbarButtonVisibility,
+	} = useSettingsValues();
 
-export function FileEditPreviewSection({
-	theme,
-	fileEditShowLineNumbers,
-	setFileEditShowLineNumbers,
-	fileEditWordWrap,
-	setFileEditWordWrap,
-	fileEditVimMode,
-	setFileEditVimMode,
-	filePreviewToolbarVisibility,
-	setFilePreviewToolbarButtonVisibility,
-}: FileEditPreviewSectionProps) {
 	return (
 		<div data-setting-id="display-file-edit-preview">
 			<SettingsSectionHeading icon={FileText}>File Edit &amp; Preview</SettingsSectionHeading>
@@ -91,24 +74,13 @@ export function FileEditPreviewSection({
 									<span className="text-xs" style={{ color: theme.colors.textMain }}>
 										{label}
 									</span>
-									<button
-										type="button"
-										onClick={() => setFilePreviewToolbarButtonVisibility(key, !enabled)}
-										className="relative w-8 h-4 rounded-full transition-colors flex-shrink-0 outline-none"
-										tabIndex={0}
-										style={{
-											backgroundColor: enabled ? theme.colors.accent : theme.colors.bgActivity,
-										}}
-										role="switch"
-										aria-checked={enabled}
-										aria-label={`Show ${label} button`}
-									>
-										<span
-											className={`absolute left-0 top-0.5 w-3 h-3 rounded-full bg-white transition-transform ${
-												enabled ? 'translate-x-4' : 'translate-x-0.5'
-											}`}
-										/>
-									</button>
+									<ToggleSwitch
+										size="sm"
+										checked={enabled}
+										onChange={(next) => setFilePreviewToolbarButtonVisibility(key, next)}
+										theme={theme}
+										ariaLabel={`Show ${label} button`}
+									/>
 								</label>
 							);
 						})}

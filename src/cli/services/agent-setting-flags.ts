@@ -6,7 +6,7 @@
  *   --clear-env, --gateway-url, --proxy-mode, --proxy-retrieval, --tier,
  *   --background-requests,
  *   --system-one, --model, --effort, --context-window, --token-source,
- *   --maestro-p-path, --codex-transport, --bookmark,
+ *   --maestro-p-path, --codex-transport, --bookmark, --kind, --archive, --unarchive,
  *   --retry-on-availability, --retry-on-token-exhaustion, --codex-auto-reset,
  *   --additional-dir, --clear-additional-dirs, --env-park, --env-unpark
  *   --ssh-remote, --ssh-cwd, --sync-history-to-remote,
@@ -29,7 +29,7 @@ import { parseBackgroundRequestsSpec } from '../../shared/local-models/backgroun
 import { asTokenProxyMode, TOKEN_PROXY_MODES } from '../../shared/local-models/token-proxy';
 import { parseTierAssignment, type TierTarget } from '../../shared/modelTiers';
 import { parseAdditionalDirFlag, type EnvParkEdits } from '../../shared/agentConfigExtras';
-import { isInheritValue, parseCliBool } from '../utils/parse';
+import { isInheritValue, parseCliBool, parseCliEnvVars } from '../utils/parse';
 import { resolveSshRemoteId } from './storage';
 
 /** The commander options the setting flags populate. */
@@ -54,6 +54,9 @@ export interface AgentSettingFlagOptions {
 	maestroPPath?: string;
 	codexTransport?: string;
 	bookmark?: string;
+	kind?: string;
+	archive?: boolean;
+	unarchive?: boolean;
 	retryOnAvailability?: string;
 	retryOnTokenExhaustion?: string;
 	codexAutoReset?: string;
@@ -118,21 +121,6 @@ export function buildSshPatch(options: SshFlagOptions): Record<string, unknown> 
 	return sshPatch;
 }
 
-// Parse repeatable `--env KEY=VALUE` flags into a map. The provided set REPLACES
-// the agent's customEnvVars (matching create-agent semantics); use --clear-env to
-// empty it. Throws on a malformed entry.
-export function parseEnvVars(entries: string[]): Record<string, string> {
-	const out: Record<string, string> = {};
-	for (const entry of entries) {
-		const eq = entry.indexOf('=');
-		if (eq <= 0) {
-			throw new Error(`Invalid --env "${entry}". Use KEY=VALUE (e.g. FOO=bar).`);
-		}
-		out[entry.slice(0, eq).trim()] = entry.slice(eq + 1);
-	}
-	return out;
-}
-
 // Build the per-session config patch from the editable flags. Only keys the
 // caller touched are included. A `null` value clears the field on the renderer
 // side; for string fields an empty value (e.g. `--nudge ""`) maps to null.
@@ -161,10 +149,29 @@ export function buildConfigPatch(
 		patch.bookmarked = parseCliBool(options.bookmark, '--bookmark');
 	}
 
+	if (options.kind !== undefined) {
+		const kind = options.kind.trim().toLowerCase();
+		if (kind !== 'agent' && kind !== 'conversation') {
+			throw new Error(`--kind expects agent or conversation, got "${options.kind}"`);
+		}
+		patch.sessionKind = kind === 'conversation' ? 'conversation' : null;
+	}
+
+	if (options.archive && options.unarchive) {
+		throw new Error('Cannot pass both --archive and --unarchive');
+	}
+	if (options.archive) {
+		patch.archived = true;
+	} else if (options.unarchive) {
+		patch.archived = false;
+	}
+
+	// The provided set REPLACES the agent's customEnvVars (matching create-agent
+	// semantics); use --clear-env to empty it. Throws on a malformed entry.
 	if (options.clearEnv) {
 		patch.customEnvVars = {};
 	} else if (options.env && options.env.length > 0) {
-		patch.customEnvVars = parseEnvVars(options.env);
+		patch.customEnvVars = parseCliEnvVars(options.env);
 	}
 
 	// `--gateway-url <url|none>`. Only the clear is decided here; a URL is

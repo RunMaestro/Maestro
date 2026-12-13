@@ -132,6 +132,7 @@ export function agentPatchFromConfig(config: Record<string, unknown>): AgentPatc
 	take('peerAgents', 'peerAgents');
 	for (const field of PEER_GRANT_FIELDS) take(field, field);
 	take('peerDescription', 'peerDescription');
+	take('sessionKind', 'sessionKind');
 	return patch as AgentPatch;
 }
 
@@ -388,6 +389,9 @@ function agentInputFromMessage(message: Request): Omit<AgentCreateInput, 'ssh'> 
 		...(str(message.nudgeMessage) ? { nudgeMessage: str(message.nudgeMessage) } : {}),
 		...(str(message.newSessionMessage)
 			? { newSessionMessage: str(message.newSessionMessage) }
+			: {}),
+		...(message.sessionKind === 'agent' || message.sessionKind === 'conversation'
+			? { sessionKind: message.sessionKind }
 			: {}),
 	};
 }
@@ -1190,6 +1194,9 @@ export function createRequestHandler(
 					'closed_tab_command_result',
 					await client.tabs.reopen(request.sessionId, {
 						...(request.tabId ? { tabId: request.tabId } : { index: request.index ?? 0 }),
+						...(request.expectedNativeSessionBinding
+							? { expectedNativeSessionBinding: request.expectedNativeSessionBinding }
+							: {}),
 					}),
 					(reopened) => ({
 						tabId: reopened.tabId,

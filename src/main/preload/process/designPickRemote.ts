@@ -1,4 +1,6 @@
 import { ipcRenderer } from 'electron';
+import { errorText } from '../../../shared/serializeError';
+import { subscribeIpcSyncFallback } from '../ipc-helpers';
 import type {
 	DesignPickCommandRequest,
 	DesignPickCommandResult,
@@ -19,20 +21,13 @@ export function createDesignPickRemoteApi() {
 		 */
 		onRemoteDesignPickCommand: (
 			callback: (request: DesignPickCommandRequest) => DesignPickCommandResult
-		): (() => void) => {
-			const handler = (_: unknown, request: DesignPickCommandRequest, responseChannel: string) => {
-				try {
+		): (() => void) =>
+			subscribeIpcSyncFallback<[DesignPickCommandRequest, string]>(
+				'remote:designPickCommand',
+				(error) => ({ success: false, error: errorText(error) }),
+				(request, responseChannel) => {
 					ipcRenderer.send(responseChannel, callback(request));
-				} catch (error) {
-					ipcRenderer.send(responseChannel, {
-						success: false,
-						error: error instanceof Error ? error.message : String(error),
-					});
-					throw error;
 				}
-			};
-			ipcRenderer.on('remote:designPickCommand', handler);
-			return () => ipcRenderer.removeListener('remote:designPickCommand', handler);
-		},
+			),
 	};
 }

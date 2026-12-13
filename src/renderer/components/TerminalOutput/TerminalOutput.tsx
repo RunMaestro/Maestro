@@ -37,13 +37,19 @@ import { useComposerInputStore } from '../../stores/composerInputStore';
 import { generateTerminalProseStyles } from '../../utils/markdownConfig';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { useMessageGistStore } from '../../stores/messageGistStore';
 import { getClaudeTokenMode } from '../../../shared/claudeTokenMode';
 import { collapseAiResponseLogs, isHiddenProgressEntry } from './utils/collapseAiResponseLogs';
 import { computeTurnDurations } from './utils/turnDurations';
 import { groupSubagentToolLogs } from './utils/groupSubagentToolLogs';
 import { buildRenderedIdMap } from './utils/renderedLogIds';
+import { isWebDesktop } from '../../utils/runtimeContext';
+import {
+	deleteCachedTabTail,
+	readCachedTabTail,
+	readCachedTabTailSync,
+} from '../../services/webTranscriptCache';
 
 const DEFAULT_FILTER_MODE = { mode: 'include' as const, regex: false };
 
@@ -127,11 +133,16 @@ import { ScrollToBottomButton } from './components/ScrollToBottomButton';
 import { MessagePinsPanel } from './components/MessagePinsPanel';
 import { toggleMessagePin } from '../../services/messagePins';
 import { resolvePinnedRows } from '../../../shared/messagePins';
+import { StudioEmptyState } from './components/StudioEmptyState';
+import { isConversationSession } from '../../utils/studioThreads';
+import { StudioTurnActivityFold } from './components/StudioTurnActivityFold';
+import { StudioWorkingLine } from './components/StudioWorkingLine';
 import { useLogItemUiState } from './hooks/useLogItemUiState';
 import { useTerminalOutputSearch } from './hooks/useTerminalOutputSearch';
 import { useTerminalOutputScroll } from './hooks/useTerminalOutputScroll';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
 import { pathPickerRemoteId } from '../../services/pathPicker';
+import { externalSyncTabKey, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 
 /**
  * Frames a cross-tab search jump keeps re-asserting its scroll position.
@@ -322,22 +333,89 @@ export const TerminalOutput = memo(
 		const activeLogs = useMemo((): LogEntry[] => activeTab?.logs ?? [], [activeTab?.logs]);
 		const transcriptDeferred =
 			!!activeTab && !!session.deferredContent?.tabIds.includes(activeTab.id);
+		const activeTabIdForCache = activeTab?.id ?? '';
+		const cacheKey = `${session.id}::${activeTabIdForCache}`;
+		const [cachedPreview, setCachedPreview] = useState<{
+			key: string;
+			logs: LogEntry[];
+		} | null>(() => {
+			if (!isWebDesktop() || !transcriptDeferred || activeLogs.length > 0 || !activeTabIdForCache) {
+				return null;
+			}
+			const syncLogs = readCachedTabTailSync(session.id, activeTabIdForCache);
+			return syncLogs && syncLogs.length > 0 ? { key: cacheKey, logs: syncLogs } : null;
+		});
+		useEffect(() => {
+			if (!isWebDesktop() || !transcriptDeferred || activeLogs.length > 0 || !activeTabIdForCache) {
+				setCachedPreview((prev) => (prev === null ? prev : null));
+				// When an authoritative non-deferred tab arrives empty, evict any stale
+				// preview from L1/IndexedDB so cleared/reset tabs never flash old logs.
+				if (
+					isWebDesktop() &&
+					!transcriptDeferred &&
+					activeLogs.length === 0 &&
+					activeTabIdForCache
+				) {
+					deleteCachedTabTail(session.id, activeTabIdForCache);
+				}
+				return;
+			}
+			const syncLogs = readCachedTabTailSync(session.id, activeTabIdForCache);
+			if (syncLogs && syncLogs.length > 0) {
+				setCachedPreview((prev) =>
+					prev?.key === cacheKey ? prev : { key: cacheKey, logs: syncLogs }
+				);
+				return;
+			}
+			let cancelled = false;
+			void readCachedTabTail(session.id, activeTabIdForCache).then((logs) => {
+				if (cancelled) return;
+				if (logs && logs.length > 0) {
+					setCachedPreview({ key: cacheKey, logs });
+				}
+			});
+			return () => {
+				cancelled = true;
+			};
+		}, [session.id, activeTabIdForCache, cacheKey, transcriptDeferred, activeLogs.length]);
+		const syncPreviewLogs =
+			isWebDesktop() && transcriptDeferred && activeLogs.length === 0 && activeTabIdForCache
+				? readCachedTabTailSync(session.id, activeTabIdForCache)
+				: null;
+		const previewLogs =
+			transcriptDeferred && activeLogs.length === 0
+				? (syncPreviewLogs ?? (cachedPreview?.key === cacheKey ? cachedPreview.logs : null))
+				: null;
+		const effectiveLogs = activeLogs.length > 0 ? activeLogs : (previewLogs ?? activeLogs);
+		const isShowingPreview =
+			activeLogs.length === 0 && Boolean(previewLogs && previewLogs.length > 0);
+		const syncTabKey = activeTab ? externalSyncTabKey(session.id, activeTab.id) : null;
+		const externalSyncRefreshing = useOmpWorkbenchStore((s) =>
+			syncTabKey ? Boolean(s.externalSyncByTab[syncTabKey]?.refreshing) : false
+		);
+		const isConversationLoading =
+			(transcriptDeferred && effectiveLogs.length === 0) ||
+			(externalSyncRefreshing && effectiveLogs.length === 0);
 		// Collapse FIRST so tool logs still act as response boundaries
 		// (collapseAiResponseLogs treats source:'tool' as a boundary between
 		// assistant segments); only THEN hide them. Tool visibility is a pure render
 		// concern: tool events are always recorded (useAgentToolExecutionListener),
 		// so hiding here keeps toggling from mutating log storage (the flicker bug)
 		// and preserves running->completed correlation.
-		const collapsedAll = useMemo(() => collapseAiResponseLogs(activeLogs), [activeLogs]);
+		const collapsedAll = useMemo(() => collapseAiResponseLogs(effectiveLogs), [effectiveLogs]);
 		// Per-turn elapsed time for the badge under each reply's clock. Derived from
 		// the RAW logs (not the collapsed ones) because the tool and thinking entries
 		// that mark when the agent stopped working can be filtered out below.
-		const responseDurationByLogId = useMemo(() => computeTurnDurations(activeLogs), [activeLogs]);
+		const responseDurationByLogId = useMemo(
+			() => computeTurnDurations(effectiveLogs),
+			[effectiveLogs]
+		);
 		// Tool visibility is independent of the Thinking toggle. Reading the
 		// reasoning chain and watching tool activity are separate appetites: a tab
 		// can show thinking with a clean, tool-free transcript, or show tools with
 		// no reasoning at all. One switch, one meaning.
 		const toolsVisible = useSettingsStore((s) => s.showToolCalls);
+		const studio = useSettingsStore(selectStudioEnabled);
 		const showProviderModePill = useSettingsStore((s) => s.showProviderModePill);
 		const collapsedLogs = useMemo(
 			() => (toolsVisible ? collapsedAll : collapsedAll.filter((l) => l.source !== 'tool')),
@@ -435,10 +513,12 @@ export const TerminalOutput = memo(
 			key: string;
 			tailCount: number | null;
 			initialCount: number | null;
+			awaitingRestoreLogs: boolean;
 		}>({
 			key: '',
 			tailCount: null,
 			initialCount: null,
+			awaitingRestoreLogs: false,
 		});
 		if (restoreWindowTargetRef.current.key !== conversationKey) {
 			const hasSavedScrollPosition =
@@ -452,20 +532,25 @@ export const TerminalOutput = memo(
 				initialCount: hasSavedScrollPosition
 					? savedTailCount !== undefined
 						? Math.max(INITIAL_VISIBLE_LOG_COUNT, savedTailCount)
-						: filteredLogs.length > 0
+						: !isShowingPreview && filteredLogs.length > 0
 							? Math.max(INITIAL_VISIBLE_LOG_COUNT, filteredLogs.length)
 							: null
 					: null,
+				awaitingRestoreLogs:
+					hasSavedScrollPosition &&
+					savedTailCount === undefined &&
+					(isShowingPreview || filteredLogs.length === 0),
 			};
 		} else if (
-			initialIsAtBottom === false &&
-			initialScrollTop !== undefined &&
-			initialScrollTop >= 0 &&
-			restoreWindowTargetRef.current.initialCount === null &&
+			restoreWindowTargetRef.current.awaitingRestoreLogs &&
+			!isShowingPreview &&
 			filteredLogs.length > 0
 		) {
-			// Logs arrived after an empty first render for this conversation: latch the
-			// restore count once so subsequent history prepends still flow through absorbPrepend.
+			// Logs arrived after an empty first render for a conversation that opened
+			// scrolled up: latch the restore count once so subsequent history prepends
+			// still flow through absorbPrepend. Never trigger on a live scroll-up from
+			// the bottom, which must expand via onBeforeExpand + useLayoutEffect anchor.
+			restoreWindowTargetRef.current.awaitingRestoreLogs = false;
 			restoreWindowTargetRef.current.initialCount = Math.max(
 				INITIAL_VISIBLE_LOG_COUNT,
 				restoreWindowTargetRef.current.tailCount ?? filteredLogs.length
@@ -487,12 +572,18 @@ export const TerminalOutput = memo(
 		const initialRenderCount =
 			restoreWindowTargetRef.current.initialCount ?? INITIAL_VISIBLE_LOG_COUNT;
 
+		// Include preview/live phase in the progressive render window key so the
+		// transition from the 60-entry IndexedDB preview to full authoritative host
+		// logs snaps cleanly to the newest slice instead of mounting 200+ entries
+		// synchronously in one frame.
+		const renderWindowKey = `${conversationKey}:${isShowingPreview ? 'preview' : 'live'}`;
+
 		const {
 			startIndex: logStartIndex,
 			expand: expandLogWindow,
 			revealTo: revealLogIndex,
 			absorbPrepend: absorbLogPrepend,
-		} = useProgressiveRenderWindow(filteredLogs.length, conversationKey, {
+		} = useProgressiveRenderWindow(filteredLogs.length, renderWindowKey, {
 			initial: initialRenderCount,
 			chunk: 12,
 			// Keep only the newest slice mounted on switch (~2.5 viewports of rich
@@ -558,12 +649,91 @@ export const TerminalOutput = memo(
 				);
 				onScrollPositionChangeRef.current?.(nextScrollTop);
 			}
-		}, [logStartIndex, conversationKey]);
+		}, [
+			logStartIndex,
+			conversationKey,
+			historyBackfill.isLoading,
+			historyBackfill.reachedStart,
+			historyBackfill.error,
+		]);
 
 		const visibleLogs = useMemo(
 			() => (logStartIndex > 0 ? filteredLogs.slice(logStartIndex) : filteredLogs),
 			[filteredLogs, logStartIndex]
 		);
+
+		// Studio: group consecutive activity rows (thinking + tool calls) into unified
+		// turn-level activity blocks. Blocks with 2+ steps fold behind one clean header
+		// ("Worked for 18s · Read 2 files · Edited calc.js"), open while live and
+		// auto-collapsed once finished (unless a step failed). Single-step blocks render
+		// directly without redundant double-wrapping.
+		const studioRenderBlocks = useMemo(() => {
+			if (!studio) return null;
+			type Block =
+				| { kind: 'single'; log: LogEntry; visibleIndex: number; thinkingDurationMs?: number }
+				| {
+						kind: 'activity';
+						key: string;
+						items: Array<{ log: LogEntry; visibleIndex: number; thinkingDurationMs?: number }>;
+						isRunning: boolean;
+						durationMs?: number;
+				  };
+			const blocks: Block[] = [];
+			let i = 0;
+			while (i < visibleLogs.length) {
+				const log = visibleLogs[i];
+				if (log.source !== 'tool' && log.source !== 'thinking') {
+					blocks.push({ kind: 'single', log, visibleIndex: i });
+					i++;
+					continue;
+				}
+				const runStartIdx = i;
+				const items: Array<{ log: LogEntry; visibleIndex: number; thinkingDurationMs?: number }> =
+					[];
+				while (
+					i < visibleLogs.length &&
+					(visibleLogs[i].source === 'tool' || visibleLogs[i].source === 'thinking')
+				) {
+					const entry = visibleLogs[i];
+					const nextEntry = visibleLogs[i + 1];
+					const thinkingDurationMs =
+						entry.source === 'thinking' && nextEntry && nextEntry.timestamp > entry.timestamp
+							? nextEntry.timestamp - entry.timestamp
+							: undefined;
+					items.push({ log: entry, visibleIndex: i, thinkingDurationMs });
+					i++;
+				}
+				const trailingLog = visibleLogs[i]; // first non-activity log after the run (e.g. stdout reply)
+				const isTailRun = i === visibleLogs.length;
+				const isRunning =
+					(isTailRun && activeTab?.state === 'busy') ||
+					items.some((item) => item.log.metadata?.toolState?.status === 'running');
+				const firstTs = items[0]?.log.timestamp;
+				const endTs = trailingLog?.timestamp ?? items[items.length - 1]?.log.timestamp;
+				const computedDuration = firstTs && endTs && endTs > firstTs ? endTs - firstTs : undefined;
+				const durationMs =
+					(trailingLog ? responseDurationByLogId.get(trailingLog.id) : undefined) ??
+					computedDuration;
+
+				if (items.length === 1) {
+					blocks.push({
+						kind: 'single',
+						log: items[0].log,
+						visibleIndex: runStartIdx,
+						thinkingDurationMs: items[0].thinkingDurationMs ?? durationMs,
+					});
+				} else {
+					blocks.push({
+						kind: 'activity',
+						key: `activity:${items[0].log.id}`,
+						items,
+						isRunning,
+						durationMs,
+					});
+				}
+			}
+			return blocks;
+		}, [studio, visibleLogs, activeTab?.state, responseDurationByLogId]);
 
 		// ============================================================================
 		// Cross-tab search jump (Opt+Cmd+F -> pick a hit in another tab)
@@ -626,10 +796,19 @@ export const TerminalOutput = memo(
 				expandLogWindow();
 				return;
 			}
-			if (!readOnly) {
+			if (!readOnly && !transcriptDeferred && !isShowingPreview) {
+				handleBeforeBackfill();
 				historyBackfill.loadEarlier();
 			}
-		}, [logStartIndex, expandLogWindow, readOnly, historyBackfill.loadEarlier]);
+		}, [
+			logStartIndex,
+			expandLogWindow,
+			readOnly,
+			transcriptDeferred,
+			isShowingPreview,
+			handleBeforeBackfill,
+			historyBackfill.loadEarlier,
+		]);
 
 		const handleScrollPositionChangeWithWindow = useCallback(
 			(scrollTop: number) => {
@@ -671,7 +850,6 @@ export const TerminalOutput = memo(
 			isAtBottom,
 			hasNewMessages,
 			newMessageCount,
-			autoScrollPaused,
 			isAutoScrollActive,
 			handleScroll,
 			noteUserScrollInput,
@@ -686,6 +864,7 @@ export const TerminalOutput = memo(
 			sessionId: session.id,
 			activeTabId,
 			filteredLogsLength: filteredLogs.length,
+			lastLogId: filteredLogs[filteredLogs.length - 1]?.id,
 			onScrollPositionChange: handleScrollPositionChangeWithWindow,
 			onAtBottomChange: handleAtBottomChangeWithWindow,
 			onNearTop: handleNearTop,
@@ -720,10 +899,23 @@ export const TerminalOutput = memo(
 				jumpInFlightRef.current = false;
 			};
 			const cancel = jumpToElement(
-				() =>
-					Array.from(
+				() => {
+					const target = Array.from(
 						scrollContainerRef.current?.querySelectorAll<HTMLElement>('[data-log-id]') ?? []
-					).find((el) => el.getAttribute('data-log-id') === renderedId),
+					).find((el) => el.getAttribute('data-log-id') === renderedId);
+					if (target) {
+						// Expand any folded Studio turn activity or thinking <details>
+						// so the jumped-to log row is painted and scrollable.
+						let parent: HTMLElement | null = target.parentElement;
+						while (parent) {
+							if (parent instanceof HTMLDetailsElement && !parent.open) {
+								parent.open = true;
+							}
+							parent = parent.parentElement;
+						}
+					}
+					return target;
+				},
 				{
 					color: theme.colors.accent,
 					// Instant rather than smooth: an animated scroll is still running
@@ -836,118 +1028,77 @@ export const TerminalOutput = memo(
 						setActiveFocus('main');
 						return;
 					}
-					// Shift+Arrow: jump message-by-message. Skip when the user is typing in
-					// an input/textarea inside the region - those handle their own
-					// arrow-key cursor movement.
-					if (
-						(e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
-						e.shiftKey &&
-						!e.metaKey &&
-						!e.ctrlKey &&
-						!e.altKey &&
-						!isTextInputTarget(e.target)
-					) {
-						const container = scrollContainerRef.current;
-						if (container) {
+					// ArrowUp / ArrowDown scroll navigation (plain, Shift, Alt/Option, Cmd/Ctrl).
+					if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+						const isUp = e.key === 'ArrowUp';
+						const dir = isUp ? -1 : 1;
+						const hasCmdOrCtrl = e.metaKey || e.ctrlKey;
+						if (e.shiftKey && !hasCmdOrCtrl && !e.altKey && !isTextInputTarget(e.target)) {
+							const container = scrollContainerRef.current;
+							if (container) {
+								e.preventDefault();
+								noteUserScrollInput(e);
+								if (isUp && logStartIndexRef.current > 0 && container.scrollTop < 200) {
+									expandLogWindow();
+								}
+								jumpToMessageEdge(container, '[data-log-index]', isUp ? 'up' : 'down');
+							}
+							return;
+						}
+						if (!e.shiftKey && !hasCmdOrCtrl && !e.altKey && !isTextInputTarget(e.target)) {
 							e.preventDefault();
 							noteUserScrollInput(e);
-							if (
-								e.key === 'ArrowUp' &&
-								logStartIndexRef.current > 0 &&
-								container.scrollTop < 200
-							) {
-								expandLogWindow();
+							scrollContainerRef.current?.scrollBy({ top: dir * 100 });
+							return;
+						}
+						if (e.altKey && !hasCmdOrCtrl) {
+							e.preventDefault();
+							noteUserScrollInput(e);
+							const height = terminalOutputRef.current?.clientHeight || 400;
+							scrollContainerRef.current?.scrollBy({ top: dir * height });
+							return;
+						}
+						if (hasCmdOrCtrl && !e.altKey) {
+							e.preventDefault();
+							noteUserScrollInput(e);
+							if (isUp) {
+								if (logStartIndexRef.current > 0) {
+									revealLogIndex(0);
+									setExpandOnScrolledUp(true);
+									requestAnimationFrame(() => {
+										scrollContainerRef.current?.scrollTo({ top: 0 });
+									});
+								} else {
+									scrollContainerRef.current?.scrollTo({ top: 0 });
+								}
+							} else {
+								const container = scrollContainerRef.current;
+								if (container) {
+									container.scrollTo({ top: container.scrollHeight });
+								}
 							}
-							jumpToMessageEdge(container, '[data-log-index]', e.key === 'ArrowUp' ? 'up' : 'down');
+							return;
 						}
-						return;
-					}
-					// Plain Arrow keys: nudge scroll by ~100px (instant, no smooth behavior).
-					if (
-						e.key === 'ArrowUp' &&
-						!e.shiftKey &&
-						!e.metaKey &&
-						!e.ctrlKey &&
-						!e.altKey &&
-						!isTextInputTarget(e.target)
-					) {
-						e.preventDefault();
-						noteUserScrollInput(e);
-						scrollContainerRef.current?.scrollBy({ top: -100 });
-						return;
-					}
-					if (
-						e.key === 'ArrowDown' &&
-						!e.shiftKey &&
-						!e.metaKey &&
-						!e.ctrlKey &&
-						!e.altKey &&
-						!isTextInputTarget(e.target)
-					) {
-						e.preventDefault();
-						noteUserScrollInput(e);
-						scrollContainerRef.current?.scrollBy({ top: 100 });
-						return;
-					}
-					// Option/Alt+Up: page up
-					if (e.key === 'ArrowUp' && e.altKey && !e.metaKey && !e.ctrlKey) {
-						e.preventDefault();
-						noteUserScrollInput(e);
-						const height = terminalOutputRef.current?.clientHeight || 400;
-						scrollContainerRef.current?.scrollBy({ top: -height });
-						return;
-					}
-					// Option/Alt+Down: page down
-					if (e.key === 'ArrowDown' && e.altKey && !e.metaKey && !e.ctrlKey) {
-						e.preventDefault();
-						noteUserScrollInput(e);
-						const height = terminalOutputRef.current?.clientHeight || 400;
-						scrollContainerRef.current?.scrollBy({ top: height });
-						return;
-					}
-					// Cmd+Up to jump to top: reveal full local slice first so it reaches
-					// the real top rather than stopping at the progressive slice boundary.
-					if (e.key === 'ArrowUp' && (e.metaKey || e.ctrlKey) && !e.altKey) {
-						e.preventDefault();
-						noteUserScrollInput(e);
-						if (logStartIndexRef.current > 0) {
-							revealLogIndex(0);
-							setExpandOnScrolledUp(true);
-							requestAnimationFrame(() => {
-								scrollContainerRef.current?.scrollTo({ top: 0 });
-							});
-						} else {
-							scrollContainerRef.current?.scrollTo({ top: 0 });
-						}
-						return;
-					}
-					// Cmd+Down to jump to bottom
-					if (e.key === 'ArrowDown' && (e.metaKey || e.ctrlKey) && !e.altKey) {
-						e.preventDefault();
-						noteUserScrollInput(e);
-						const container = scrollContainerRef.current;
-						if (container) {
-							container.scrollTo({ top: container.scrollHeight });
-						}
-						return;
 					}
 				}}
 			>
-				{transcriptDeferred && (
+				{isConversationLoading && (
 					<div
 						className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 px-4 text-sm"
 						style={{ backgroundColor: theme.colors.bgMain, color: theme.colors.textDim }}
 					>
 						<Spinner size={24} ariaLabel="Loading conversation" />
 						<span>Loading conversation...</span>
-						<button
-							type="button"
-							className="rounded-lg px-3 py-2"
-							style={{ color: theme.colors.accent }}
-							onClick={requestWebBridgeReconcile}
-						>
-							Retry
-						</button>
+						{transcriptDeferred && (
+							<button
+								type="button"
+								className="rounded-lg px-3 py-2"
+								style={{ color: theme.colors.accent }}
+								onClick={requestWebBridgeReconcile}
+							>
+								Retry
+							</button>
+						)}
 					</div>
 				)}
 				{/* Output Search */}
@@ -980,14 +1131,17 @@ export const TerminalOutput = memo(
 						shortcut={messagePinsShortcut}
 					/>
 				)}
-				{/* Native scroll log list */}
-				{/* overflow-anchor: disabled in AI mode when auto-scroll is off to prevent
-				    browser from automatically keeping viewport pinned to bottom on new content */}
+				{/* Native scroll log list.
+				    Keep CSS overflow-anchor at its default ('auto') even when auto-scroll is
+				    paused: CSS scroll anchoring anchors on the topmost visible element so
+				    appending new content below never pulls a scrolled-up user down, while
+				    older rows above the viewport realizing their true height out of
+				    content-visibility: auto (and top backfill notices) compensate scrollTop
+				    without jolting reading position. */}
 				<div
 					ref={scrollContainerRef}
 					className="flex-1 overflow-y-auto scrollbar-thin"
 					style={{
-						overflowAnchor: session.inputMode === 'ai' && autoScrollPaused ? 'none' : undefined,
 						// The AI Chat surface's own size. Set here and inherited by every
 						// log row rather than threaded as a prop: the transcript is DOM,
 						// so the CSS variable reaches the whole subtree - including the
@@ -1009,10 +1163,14 @@ export const TerminalOutput = memo(
 				>
 					{/* Content wrapper: unstyled block so its height tracks the scrollable
 					    content exactly, giving the scroll hook's ResizeObserver something
-					    that grows when late content settles. */}
-					<div ref={contentRef}>
+					    that grows when late content settles. `data-transcript` is a styling
+					    hook only: Studio (studio.css) narrows it to a centered column. */}
+					<div ref={contentRef} data-transcript>
 						{logStartIndex > 0 && (
-							<div className="flex items-center justify-center py-2">
+							<div
+								className="flex items-center justify-center py-2"
+								style={{ overflowAnchor: 'none' }}
+							>
 								<button
 									type="button"
 									onClick={expandLogWindow}
@@ -1033,7 +1191,7 @@ export const TerminalOutput = memo(
 						    conversation" would be a lie. Nothing renders until the user has
 						    actually scrolled up far enough to trigger a read. */}
 						{logStartIndex === 0 && filteredLogs.length > 0 && (
-							<>
+							<div style={{ overflowAnchor: 'none' }}>
 								{historyBackfill.isLoading && (
 									<div
 										className="flex items-center justify-center gap-2 py-3 text-xs"
@@ -1043,21 +1201,38 @@ export const TerminalOutput = memo(
 										Loading earlier messages...
 									</div>
 								)}
-								{!historyBackfill.isLoading && historyBackfill.error && (
-									<div
-										className="flex items-center justify-center gap-2 py-3 text-xs"
-										style={{ color: theme.colors.textDim }}
-									>
-										{historyBackfill.error}
-										<button
-											onClick={historyBackfill.loadEarlier}
-											className="underline hover:opacity-80 transition-opacity"
-											style={{ color: theme.colors.textMain }}
+								{!historyBackfill.isLoading &&
+									historyBackfill.error &&
+									(studio ? (
+										// Studio: one quiet link that tries again, with the failure
+										// itself in the tooltip, instead of an error line opening
+										// every conversation.
+										<div className="pb-2" data-history-notice>
+											<button
+												type="button"
+												onClick={historyBackfill.loadEarlier}
+												title={historyBackfill.error}
+												className="text-2xs hover:underline"
+												style={{ color: theme.colors.textDim }}
+											>
+												Load earlier messages
+											</button>
+										</div>
+									) : (
+										<div
+											className="flex items-center justify-center gap-2 py-3 text-xs"
+											style={{ color: theme.colors.textDim }}
 										>
-											Retry
-										</button>
-									</div>
-								)}
+											{historyBackfill.error}
+											<button
+												onClick={historyBackfill.loadEarlier}
+												className="underline hover:opacity-80 transition-opacity"
+												style={{ color: theme.colors.textMain }}
+											>
+												Retry
+											</button>
+										</div>
+									))}
 								{!historyBackfill.isLoading &&
 									!historyBackfill.error &&
 									historyBackfill.reachedStart && (
@@ -1068,93 +1243,172 @@ export const TerminalOutput = memo(
 											Beginning of conversation
 										</div>
 									)}
-							</>
+							</div>
 						)}
 						{/* Log entries - keyed by conversation so switching agents/tabs detaches
 						    the whole subtree in a single removeChild instead of N sibling removals. */}
-						<div key={`${session.id}-${activeTabId ?? ''}`}>
-							{visibleLogs.map((log, visibleIndex) => {
-								// Absolute index into filteredLogs - sibling lookups (echo stripping)
-								// and jump-to-message targeting must not see the window offset.
-								const index = logStartIndex + visibleIndex;
-								return (
-									<LogItem
-										key={log.rowKey ?? log.id}
-										log={log}
-										index={index}
-										isTerminal={isTerminal}
-										isAIMode={isAIMode}
-										theme={theme}
-										fontFamily={fontFamily}
-										maxOutputLines={maxOutputLines}
-										lastUserCommand={
-											isTerminal && log.source !== 'user' ? getLastUserCommand(index) : undefined
+						<div data-transcript-rows key={`${session.id}-${activeTabId ?? ''}`}>
+							{(() => {
+								const renderLogItem = (
+									log: LogEntry,
+									visibleIndex: number,
+									thinkingDurationMs?: number,
+									inlineThinking = false
+								) => {
+									// Absolute index into filteredLogs - sibling lookups (echo stripping)
+									// and jump-to-message targeting must not see the window offset.
+									const index = logStartIndex + visibleIndex;
+									return (
+										<LogItem
+											key={log.rowKey ?? log.id}
+											log={log}
+											index={index}
+											isTerminal={isTerminal}
+											isAIMode={isAIMode}
+											theme={theme}
+											fontFamily={fontFamily}
+											maxOutputLines={maxOutputLines}
+											lastUserCommand={
+												isTerminal && log.source !== 'user' ? getLastUserCommand(index) : undefined
+											}
+											isExpanded={expandedLogs.has(log.id)}
+											onToggleExpanded={toggleExpanded}
+											subagentLogs={childrenByParentId.get(log.id)}
+											localFilterQuery={localFilters.get(log.id) || ''}
+											filterMode={filterModes.get(log.id) || DEFAULT_FILTER_MODE}
+											activeLocalFilter={activeLocalFilter}
+											onToggleLocalFilter={toggleLocalFilter}
+											onSetLocalFilterQuery={setLocalFilterQuery}
+											onSetFilterMode={setFilterModeForLog}
+											onClearLocalFilter={clearLocalFilter}
+											deleteConfirmLogId={deleteConfirmLogId}
+											onDeleteLog={onDeleteLog}
+											onSetDeleteConfirmLogId={setDeleteConfirmLogId}
+											scrollContainerRef={scrollContainerRef}
+											setLightboxImage={setLightboxImage}
+											copyToClipboard={copyToClipboard}
+											ansiConverter={ansiConverter}
+											markdownEditMode={markdownEditMode}
+											onToggleMarkdownEditMode={toggleMarkdownEditMode}
+											onReplayMessage={onReplayMessage}
+											onForkConversation={onForkConversation}
+											isPinned={pinnedRowIds?.has(log.id) ?? false}
+											onTogglePin={readOnly ? undefined : handleTogglePin}
+											onShowPins={handleShowPins}
+											sessionId={session.id}
+											onSessionRecover={onSessionRecover}
+											isRecoveringSession={isRecoveringSession}
+											sessionRecoveryError={sessionRecoveryError}
+											fileTree={fileTree}
+											cwd={cwd}
+											projectRoot={projectRoot}
+											onFileClick={onFileClick}
+											sshRemoteId={
+												session.sessionSshRemoteConfig?.enabled
+													? (session.sessionSshRemoteConfig?.remoteId ?? undefined)
+													: undefined
+											}
+											onShowErrorDetails={onShowErrorDetails}
+											onSaveToFile={readOnly ? undefined : handleSaveToFile}
+											ghCliAvailable={ghCliAvailable}
+											onPublishGist={onPublishMessageGist}
+											publishedGistUrl={publishedGists[log.id]?.gistUrl}
+											bionifyReadingMode={globalBionifyReadingMode}
+											bionifyIntensity={globalBionifyIntensity}
+											bionifyAlgorithm={globalBionifyAlgorithm}
+											userMessageAlignment={userMessageAlignment}
+											responseDurationMs={responseDurationByLogId.get(log.id)}
+											showTurnProvider={providerPillLogIds.has(log.id)}
+											steerRunContinues={steerJoinsRunningTurn(visibleLogs[visibleIndex + 1])}
+											// Codex's assistant directives are Codex's own emitting
+											// convention, so the same string from another provider is a
+											// message about the format. The tab comes from the resolved
+											// `activeTab` rather than `session.activeTabId`, which can
+											// still name a hidden consult tab - the transcript below is
+											// drawing `activeTab`'s logs, so that is the conversation a
+											// chip in them belongs to.
+											codexDirectives={log.turnProvider === 'codex'}
+											codexFollowupTabId={activeTab?.id}
+											isClaudeCode={log.turnProvider === 'claude-code'}
+											isAdaptiveMode={claudeTokenMode === 'dynamic'}
+											showProviderModePill={showProviderModePill}
+											isStreamingThinking={
+												log.source === 'thinking' &&
+												activeTab?.state === 'busy' &&
+												visibleIndex === visibleLogs.length - 1
+											}
+											thinkingDurationMs={thinkingDurationMs}
+											inlineThinking={inlineThinking}
+										/>
+									);
+								};
+
+								if (studioRenderBlocks) {
+									return studioRenderBlocks.map((block) => {
+										if (block.kind === 'single') {
+											return renderLogItem(block.log, block.visibleIndex, block.thinkingDurationMs);
 										}
-										isExpanded={expandedLogs.has(log.id)}
-										onToggleExpanded={toggleExpanded}
-										subagentLogs={childrenByParentId.get(log.id)}
-										localFilterQuery={localFilters.get(log.id) || ''}
-										filterMode={filterModes.get(log.id) || DEFAULT_FILTER_MODE}
-										activeLocalFilter={activeLocalFilter}
-										onToggleLocalFilter={toggleLocalFilter}
-										onSetLocalFilterQuery={setLocalFilterQuery}
-										onSetFilterMode={setFilterModeForLog}
-										onClearLocalFilter={clearLocalFilter}
-										deleteConfirmLogId={deleteConfirmLogId}
-										onDeleteLog={onDeleteLog}
-										onSetDeleteConfirmLogId={setDeleteConfirmLogId}
-										scrollContainerRef={scrollContainerRef}
-										setLightboxImage={setLightboxImage}
-										copyToClipboard={copyToClipboard}
-										ansiConverter={ansiConverter}
-										markdownEditMode={markdownEditMode}
-										onToggleMarkdownEditMode={toggleMarkdownEditMode}
-										onReplayMessage={onReplayMessage}
-										onForkConversation={onForkConversation}
-										isPinned={pinnedRowIds?.has(log.id) ?? false}
-										onTogglePin={readOnly ? undefined : handleTogglePin}
-										onShowPins={handleShowPins}
-										sessionId={session.id}
-										onSessionRecover={onSessionRecover}
-										isRecoveringSession={isRecoveringSession}
-										sessionRecoveryError={sessionRecoveryError}
-										fileTree={fileTree}
-										cwd={cwd}
-										projectRoot={projectRoot}
-										onFileClick={onFileClick}
-										sshRemoteId={
-											session.sessionSshRemoteConfig?.enabled
-												? (session.sessionSshRemoteConfig?.remoteId ?? undefined)
-												: undefined
-										}
-										onShowErrorDetails={onShowErrorDetails}
-										onSaveToFile={readOnly ? undefined : handleSaveToFile}
-										ghCliAvailable={ghCliAvailable}
-										onPublishGist={onPublishMessageGist}
-										publishedGistUrl={publishedGists[log.id]?.gistUrl}
-										bionifyReadingMode={globalBionifyReadingMode}
-										bionifyIntensity={globalBionifyIntensity}
-										bionifyAlgorithm={globalBionifyAlgorithm}
-										userMessageAlignment={userMessageAlignment}
-										responseDurationMs={responseDurationByLogId.get(log.id)}
-										showTurnProvider={providerPillLogIds.has(log.id)}
-										steerRunContinues={steerJoinsRunningTurn(visibleLogs[visibleIndex + 1])}
-										// Codex's assistant directives are Codex's own emitting
-										// convention, so the same string from another provider is a
-										// message about the format. The tab comes from the resolved
-										// `activeTab` rather than `session.activeTabId`, which can
-										// still name a hidden consult tab - the transcript below is
-										// drawing `activeTab`'s logs, so that is the conversation a
-										// chip in them belongs to.
-										codexDirectives={log.turnProvider === 'codex'}
-										codexFollowupTabId={activeTab?.id}
-										isClaudeCode={log.turnProvider === 'claude-code'}
-										isAdaptiveMode={claudeTokenMode === 'dynamic'}
-										showProviderModePill={showProviderModePill}
-									/>
-								);
-							})}
+										const logs = block.items.map((item) => item.log);
+										// With tools hidden the group is already a Thought disclosure.
+										// Keep individual log anchors, not a second set of disclosures.
+										const inlineThinking = logs.every((log) => log.source === 'thinking');
+										return (
+											<StudioTurnActivityFold
+												key={block.key}
+												theme={theme}
+												logs={logs}
+												isRunning={block.isRunning}
+												durationMs={block.durationMs}
+											>
+												{block.items.map((item) =>
+													renderLogItem(
+														item.log,
+														item.visibleIndex,
+														item.thinkingDurationMs,
+														inlineThinking
+													)
+												)}
+											</StudioTurnActivityFold>
+										);
+									});
+								}
+
+								return visibleLogs.map((log, visibleIndex) => renderLogItem(log, visibleIndex));
+							})()}
 						</div>
+
+						{/* Studio: a fresh AI tab greets instead of showing an empty pane. */}
+						{studio &&
+							session.inputMode === 'ai' &&
+							!isConversationLoading &&
+							filteredLogs.length === 0 &&
+							!session.executionQueue?.length && (
+								<StudioEmptyState
+									theme={theme}
+									sessionId={session.id}
+									sshRemoteId={pathPickerRemoteId(session)}
+									isConversation={isConversationSession(session)}
+									canChangeFolder={
+										isConversationSession(session) &&
+										activeLogs.length === 0 &&
+										!activeTab?.agentSessionId
+									}
+									agentName={session.name ?? ''}
+									toolType={session.toolType}
+									cwd={session.cwd}
+								/>
+							)}
+
+						{/* Studio: the active tab's progress, inline at the end of the
+						    transcript (the busy tab above the composer then only shows
+						    work elsewhere). */}
+						{studio && session.inputMode === 'ai' && activeTab?.state === 'busy' && (
+							<StudioWorkingLine
+								theme={theme}
+								label={session.busySource === 'terminal' ? 'Running command' : 'Working'}
+								startTime={activeTab.thinkingStartTime || session.thinkingStartTime}
+							/>
+						)}
 
 						{/* Queued items section - filtered to active tab */}
 						{session.executionQueue && session.executionQueue.length > 0 && (
@@ -1181,6 +1435,7 @@ export const TerminalOutput = memo(
 								onOpenLightbox={setLightboxImage}
 								waitingNote={queueWaitNote}
 								onReviewTranslation={handleReviewTranslation}
+								hideInStudio
 							/>
 						)}
 					</div>

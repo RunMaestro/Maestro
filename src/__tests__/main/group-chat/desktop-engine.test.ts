@@ -11,14 +11,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('electron', () => ({ app: { getPath: vi.fn(() => '/tmp/maestro-test') } }));
-vi.mock('electron-store', () => ({
-	default: class MockStore {
-		get() {
-			return undefined;
-		}
-		set() {}
-	},
-}));
+vi.mock('electron-store', async () =>
+	(await import('../../helpers/mockElectronStore')).createElectronStoreMock()
+);
 vi.mock('../../../main/prompt-manager', () => ({ getPrompt: vi.fn(() => '') }));
 
 const mockSpawnGroupChatAgent = vi.fn();

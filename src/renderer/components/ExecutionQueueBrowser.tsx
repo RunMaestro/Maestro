@@ -15,8 +15,6 @@ import {
 	Hammer,
 	Merge,
 } from 'lucide-react';
-import { useModalLayer } from '../hooks/ui/useModalLayer';
-import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { useEventListener } from '../hooks/utils/useEventListener';
 import { useFocusOnMount, useFocusOnClose } from '../hooks/utils/useFocusAfterRender';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
@@ -35,6 +33,7 @@ import {
 } from '../utils/executionQueue';
 import { Modal, ModalFooter } from './ui/Modal';
 import { QueuedItemEditModal } from './QueuedItemEditModal';
+import { DataviewSourceProvider } from './Markdown/components/DataviewSourceContext';
 import { QueuedMergeConfirmModal } from './QueuedMergeConfirmModal';
 import { ForcedParallelRequiredModal } from './ForcedParallelRequiredModal';
 import { TurnSettingPills } from './ui/TurnSettingPills';
@@ -50,7 +49,6 @@ import {
 	QueueDragShimmer,
 	queueDragCardStyle,
 } from './queue/queueDrag';
-import { ResizeHandles } from './ui/ResizeHandles';
 
 interface ExecutionQueueBrowserProps {
 	isOpen: boolean;
@@ -119,24 +117,7 @@ export function ExecutionQueueBrowser({
 	// The group key is the sessionId so each session's queue reorders independently.
 	const { dragState, dropIndicator, isAnyDragging, startDrag, overDrag, endDrag, cancelDrag } =
 		useQueueReorder(onReorderItems);
-	const onCloseRef = useRef(onClose);
 	const modalRef = useRef<HTMLDivElement>(null);
-	onCloseRef.current = onClose;
-
-	useModalLayer(
-		MODAL_PRIORITIES.EXECUTION_QUEUE_BROWSER || 50,
-		undefined,
-		() => onCloseRef.current(),
-		{ enabled: isOpen && !editing }
-	);
-
-	const resizableModal = useResizableModal({
-		resizeKey: 'execution-queue',
-		defaultSize: { width: 672, height: 640 },
-		minSize: { width: 520, height: 360 },
-		enabled: isOpen,
-		externalRef: modalRef,
-	});
 
 	// Sessions with queued items, and the subset this view mode draws.
 	const sessionsWithQueues = useMemo(
@@ -379,59 +360,49 @@ export function ExecutionQueueBrowser({
 	}
 
 	return (
-		<div className="fixed inset-0 z-50 flex items-center justify-center" onClick={onClose}>
-			{/* Backdrop */}
-			<div className="absolute inset-0 bg-black/60" style={{ backdropFilter: 'blur(2px)' }} />
-
-			{/* Modal */}
-			<div
-				ref={modalRef}
-				tabIndex={-1}
+		<>
+			<Modal
+				theme={theme}
+				title="Execution Queue"
+				priority={MODAL_PRIORITIES.EXECUTION_QUEUE_BROWSER || 50}
+				onClose={onClose}
+				closeOnBackdropClick
+				zIndex={50}
+				surfaceColor="bgMain"
+				resizeKey="execution-queue"
+				defaultSize={{ width: 672, height: 640 }}
+				minSize={{ width: 520, height: 360 }}
+				layerOptions={{ enabled: isOpen && !editing }}
+				cardRef={modalRef}
+				cardClassName="select-none outline-none"
+				contentClassName="flex-1 flex flex-col min-h-0 overflow-hidden"
 				onKeyDown={handleCardKeyDown}
-				className="relative rounded-lg border shadow-2xl flex flex-col select-none outline-none"
-				style={{
-					...resizableModal.style,
-					backgroundColor: theme.colors.bgMain,
-					borderColor: theme.colors.border,
-				}}
-				data-modal-resize-key="execution-queue"
-				onClick={(e) => e.stopPropagation()}
-				role="dialog"
-				aria-modal="true"
-				aria-label="Execution Queue"
-			>
-				<ResizeHandles
-					onResizeStart={resizableModal.onResizeStart}
-					accentColor={theme.colors.accent}
-					onResetSize={resizableModal.onResetSize}
-					canReset={resizableModal.canReset}
-				/>
-
-				{/* Header */}
-				<div
-					className="flex items-center justify-between px-4 py-3 border-b"
-					style={{ borderColor: theme.colors.border }}
-				>
-					<div className="flex items-center gap-3">
-						<h2 className="text-lg font-semibold" style={{ color: theme.colors.textMain }}>
-							Execution Queue
-						</h2>
-						<span
-							className="text-xs px-2 py-0.5 rounded"
-							style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
-						>
-							{totalQueuedItems} total
-						</span>
-					</div>
-					<button
-						onClick={onClose}
-						className="p-1.5 rounded-md hover:opacity-80 transition-opacity"
-						style={{ color: theme.colors.textDim }}
+				customHeader={
+					<div
+						className="flex items-center justify-between px-4 py-3 border-b shrink-0"
+						style={{ borderColor: theme.colors.border }}
 					>
-						<X className="w-5 h-5" />
-					</button>
-				</div>
-
+						<div className="flex items-center gap-3">
+							<h2 className="text-lg font-semibold" style={{ color: theme.colors.textMain }}>
+								Execution Queue
+							</h2>
+							<span
+								className="text-xs px-2 py-0.5 rounded"
+								style={{ backgroundColor: theme.colors.bgActivity, color: theme.colors.textDim }}
+							>
+								{totalQueuedItems} total
+							</span>
+						</div>
+						<button
+							onClick={onClose}
+							className="p-1.5 rounded-md hover:opacity-80 transition-opacity"
+							style={{ color: theme.colors.textDim }}
+						>
+							<X className="w-5 h-5" />
+						</button>
+					</div>
+				}
+			>
 				{/* View Toggle */}
 				<div
 					className="px-4 py-2 border-b flex items-center gap-2"
@@ -577,14 +548,14 @@ export function ExecutionQueueBrowser({
 
 				{/* Footer */}
 				<div
-					className="px-4 py-3 border-t text-xs"
+					className="px-4 py-3 border-t text-xs shrink-0"
 					style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
 				>
 					Up/Down selects a message, Enter opens its actions. Drag and drop to reorder, or Send Now
 					to run one out of turn. Items are otherwise processed sequentially per agent to prevent
 					file conflicts.
 				</div>
-			</div>
+			</Modal>
 
 			{/* Force Send confirmation - only reached when the item would run
 			    alongside another tab's in-flight turn. Sits at CONFIRM priority
@@ -648,16 +619,18 @@ export function ExecutionQueueBrowser({
 			    priority puts it above this browser for Escape. */}
 			{mergeConfirm && mergeLower && mergeUpper && onMergeItem && (
 				<div onClick={(e) => e.stopPropagation()}>
-					<QueuedMergeConfirmModal
-						theme={theme}
-						upper={mergeUpper}
-						lower={mergeLower}
-						onConfirm={() => {
-							onMergeItem(mergeConfirm.sessionId, mergeConfirm.itemId);
-							setMergeConfirm(null);
-						}}
-						onCancel={() => setMergeConfirm(null)}
-					/>
+					<DataviewSourceProvider agentId={mergeConfirm.sessionId}>
+						<QueuedMergeConfirmModal
+							theme={theme}
+							upper={mergeUpper}
+							lower={mergeLower}
+							onConfirm={() => {
+								onMergeItem(mergeConfirm.sessionId, mergeConfirm.itemId);
+								setMergeConfirm(null);
+							}}
+							onCancel={() => setMergeConfirm(null)}
+						/>
+					</DataviewSourceProvider>
 				</div>
 			)}
 
@@ -702,7 +675,7 @@ export function ExecutionQueueBrowser({
 					/>
 				</div>
 			)}
-		</div>
+		</>
 	);
 }
 

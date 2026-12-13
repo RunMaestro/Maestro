@@ -21,6 +21,7 @@
 
 import fs from 'fs';
 import * as path from 'path';
+import archiver from 'archiver';
 import { unzipSync, type UnzipFileInfo } from 'fflate';
 
 export type { UnzipFileInfo };
@@ -324,4 +325,55 @@ export function extractZipTo(
 		}
 		fs.writeFileSync(dest, entry.getData());
 	}
+}
+
+export interface WriteZipArchiveOptions {
+	/** Compression level 0-9. Defaults to 9. */
+	level?: number;
+	/** Flags passed to `fs.createWriteStream` (e.g. `'wx'`). */
+	flags?: string;
+	/** Treat archiver warnings as fatal errors. */
+	failOnWarning?: boolean;
+}
+
+/**
+ * Write a zip archive to `outputPath`, letting `populate` add entries to the
+ * `archiver.Archiver` instance. Handles CJS/ESM `archiver` loading, stream and
+ * archive error wiring, and settles with `{ sizeBytes }` once the output stream
+ * closes.
+ */
+export function writeZipArchive(
+	outputPath: string,
+	populate: (archive: archiver.Archiver) => void | Promise<void>,
+	options?: WriteZipArchiveOptions
+): Promise<{ sizeBytes: number }> {
+	return new Promise((resolve, reject) => {
+		let settled = false;
+		const output = fs.createWriteStream(
+			outputPath,
+			options?.flags ? { flags: options.flags } : undefined
+		);
+		const archive = archiver('zip', { zlib: { level: options?.level ?? 9 } });
+		const fail = (err: unknown) => {
+			if (settled) return;
+			settled = true;
+			archive.abort?.();
+			output.destroy?.();
+			reject(err);
+		};
+		output.on('close', () => {
+			if (!settled) {
+				settled = true;
+				resolve({ sizeBytes: archive.pointer?.() ?? 0 });
+			}
+		});
+		output.on('error', fail);
+		archive.on('error', fail);
+		if (options?.failOnWarning) archive.on('warning', fail);
+		archive.pipe(output);
+
+		Promise.resolve(populate(archive))
+			.then(() => archive.finalize())
+			.catch(fail);
+	});
 }

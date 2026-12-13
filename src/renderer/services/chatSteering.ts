@@ -36,7 +36,7 @@ import { notifyCenterFlash } from '../stores/centerFlashStore';
 import { resolveTurnProvider } from '../utils/providerTabSessions';
 import { resolveQueuedItemTarget } from '../utils/tabHelpers';
 import { generateId } from '../utils/ids';
-import { hostedTargetOf } from './hostedTurns';
+import { hostedTargetOf, type HostedTarget } from './hostedTurns';
 import { steerMirrorQueuedItem } from './peerMirror';
 import {
 	describeSteerBlocked,
@@ -476,7 +476,7 @@ async function steerHostQueuedItem(
 /** One steer on the host, reported with the toasts a local steer shows. */
 async function runHostSteer(
 	session: Session,
-	host: { peerId: string; agentId: string },
+	host: HostedTarget,
 	tabId: string,
 	itemId: string,
 	flightKey: string
@@ -484,7 +484,7 @@ async function runHostSteer(
 	steersInFlight.add(flightKey);
 	let result: QueueSteerResult | null;
 	try {
-		result = await steerMirrorQueuedItem(host.peerId, host.agentId, itemId);
+		result = await steerMirrorQueuedItem(host.address ?? host.peerId, host.agentId, itemId);
 	} finally {
 		steersInFlight.delete(flightKey);
 	}

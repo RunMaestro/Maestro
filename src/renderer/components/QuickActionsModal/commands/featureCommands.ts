@@ -5,7 +5,7 @@ import { requestEditLastQueuedMessage } from '../../../services/editQueuedMessag
 import { requestSteerSend } from '../../../services/chatSteering';
 import { requestHoldSend } from '../../../hooks/input/useInputKeyDown';
 import { useGroupChatStore } from '../../../stores/groupChatStore';
-import { getModalActions, useModalStore } from '../../../stores/modalStore';
+import { openConfirmModal, useModalStore } from '../../../stores/modalStore';
 import { notifyToast } from '../../../stores/notificationStore';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 import { getProviderProfileConfig } from '../../../../shared/providerProfiles';
@@ -472,7 +472,7 @@ export function buildFeatureCommands({
 			shortcut: shortcuts.openCueSafety,
 			subtext: 'Inspect boundary presets, active waivers, and pending escalations',
 			action: () => {
-				getModalActions().openCueModalWithTab('safety');
+				useModalStore.getState().openModal('cueModal', { initialTab: 'safety' });
 				setQuickActionOpen(false);
 			},
 		});
@@ -483,7 +483,7 @@ export function buildFeatureCommands({
 				subtext: 'Revoke all active policy waivers and return Cue to safe defaults',
 				action: () => {
 					setQuickActionOpen(false);
-					getModalActions().showConfirmation(
+					openConfirmModal(
 						'Revoke all active Maestro Cue policy waivers and revert to safe defaults?',
 						async () => {
 							try {

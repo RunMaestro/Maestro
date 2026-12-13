@@ -3,7 +3,7 @@
  * `shared/uiSurfaces.ts`). This is the renderer end of `maestro-cli open`,
  * and the single place that knows how a surface id becomes a modal-store call.
  *
- * Everything routes through `getModalActions()`, so a surface opened from the
+ * Everything routes through `useModalStore`, so a surface opened from the
  * CLI lands in exactly the state a hotkey or command-palette entry would
  * produce - including the modal layer stack and Escape handling.
  */
@@ -11,12 +11,13 @@
 import { useHostedAgentSettingsStore } from '../stores/hostedAgentSettingsStore';
 import { openRandomDidYouKnowTip } from '../services/didYouKnow';
 import type { CueModalData, ModalId } from '../stores/modalStore';
-import { getModalActions, useModalStore } from '../stores/modalStore';
+import { useModalStore } from '../stores/modalStore';
 import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useUIStore } from '../stores/uiStore';
 import { useFeedbackDraftStore } from '../stores/feedbackDraftStore';
 import { useThroughputGaugeStore } from '../stores/throughputGaugeStore';
+import { useOmpWorkbenchStore } from '../stores/ompWorkbenchStore';
 import { notifyToast, useNotificationStore } from '../stores/notificationStore';
 import { openAgentSettings } from '../services/agentNavigation';
 import {
@@ -64,7 +65,7 @@ export function openUiSurface(request: OpenUiSurfaceRequest): OpenUiSurfaceResul
 	);
 	if (refusal) return { ok: false, error: refusal };
 
-	const actions = getModalActions();
+	const { openModal } = useModalStore.getState();
 
 	switch (surface.id) {
 		case 'did-you-know':
@@ -83,11 +84,15 @@ export function openUiSurface(request: OpenUiSurfaceRequest): OpenUiSurfaceResul
 			return { ok: true };
 		}
 		case 'settings':
-			actions.openSettings(tab ? (tab.id as SettingsTab) : undefined, undefined, subTab?.id);
+			openModal('settings', {
+				tab: tab ? (tab.id as SettingsTab) : undefined,
+				subTab: subTab?.id,
+			});
 			return { ok: true };
 		case 'cue':
-			if (tab) actions.openCueModalWithTab(tab.id as NonNullable<CueModalData['initialTab']>);
-			else actions.setCueModalOpen(true);
+			if (tab)
+				openModal('cueModal', { initialTab: tab.id as NonNullable<CueModalData['initialTab']> });
+			else openModal('cueModal');
 			return { ok: true };
 		case 'usage-dashboard':
 			// The dashboard reads its initial tab from the UI store on mount, so
@@ -95,7 +100,7 @@ export function openUiSurface(request: OpenUiSurfaceRequest): OpenUiSurfaceResul
 			if (tab) {
 				useUIStore.getState().setUsageDashboardViewMode(tab.id as UsageDashboardViewMode);
 			}
-			actions.setUsageDashboardOpen(true);
+			openModal('usageDashboard');
 			return { ok: true };
 		case 'quick-chat': {
 			// A separate window owned by the main process, and only the Electron
@@ -116,6 +121,18 @@ export function openUiSurface(request: OpenUiSurfaceRequest): OpenUiSurfaceResul
 				.getState()
 				.openModal('newInstance', { duplicatingSessionId: null, presetSource: 'host' });
 			return { ok: true };
+		case 'omp-background-jobs':
+			useOmpWorkbenchStore.getState().setBgJobsOpen(true);
+			return { ok: true };
+		case 'omp-stack-switcher':
+			useOmpWorkbenchStore.getState().setStackPopoverOpen(true);
+			return { ok: true };
+		case 'omp-session-tree':
+			useOmpWorkbenchStore.getState().setTreeModalOpen(true);
+			return { ok: true };
+		case 'omp-scratchpad-launcher':
+			useOmpWorkbenchStore.getState().setScratchpadLauncherOpen(true);
+			return { ok: true };
 		case 'federation-conflicts':
 			// Not a modalStore modal: the conflicts live with the settings sync's own store.
 			useHostedAgentSettingsStore.getState().setConflictsOpen(true);
@@ -129,7 +146,7 @@ export function openUiSurface(request: OpenUiSurfaceRequest): OpenUiSurfaceResul
 			openPromptLinks();
 			return { ok: true };
 		case 'quick-actions':
-			actions.setQuickActionOpen(true, 'main');
+			openModal('quickAction', { initialMode: 'main' });
 			return { ok: true };
 		case 'feedback': {
 			// Same as the Feedback button: a parked draft is restored, not replaced
@@ -142,7 +159,7 @@ export function openUiSurface(request: OpenUiSurfaceRequest): OpenUiSurfaceResul
 		case 'group-settings':
 			// The registry refuses this surface without a group, so one is here.
 			if (!target.group) return { ok: false, error: `${surface.label} opens on one group.` };
-			actions.openGroupSettings(target.group);
+			openModal('groupSettings', { groupId: target.group });
 			return { ok: true };
 		case 'agent-settings': {
 			// The registry refuses this surface without an agent, so one is here.
@@ -155,13 +172,16 @@ export function openUiSurface(request: OpenUiSurfaceRequest): OpenUiSurfaceResul
 			return { ok: true };
 		}
 		case 'logs':
-			actions.openLogViewer(tab && isLogSourceId(tab.id) ? { source: tab.id } : undefined);
+			openModal('logViewer', tab && isLogSourceId(tab.id) ? { source: tab.id } : {});
 			return { ok: true };
 		case 'delegation-graph':
 			// A group that is gone by now is not refused here: the graph falls
 			// back to every agent, the same as a scope whose group is deleted
 			// while it is open.
-			actions.openDelegationGraph(target.group);
+			openModal(
+				'delegationGraph',
+				target.group ? { scope: { kind: 'group', groupId: target.group } } : undefined
+			);
 			return { ok: true };
 		default:
 			// Surfaces with no data payload open generically - one line here beats

@@ -15,6 +15,7 @@ import { DEFAULT_SPOKEN_NOTICE_MODE } from '../../shared/spokenNotices';
 import { DEFAULT_QUICK_CHAT_SETTINGS } from '../../shared/quickChat';
 import { DEFAULT_MAX_CONSULTATIONS_PER_TURN } from '../../shared/consultBudget';
 import { DEFAULT_THROUGHPUT_GAUGE_SETTINGS } from '../../shared/throughputGauge';
+import { DEFAULT_OMP_WORKBENCH_SETTINGS } from '../../shared/ompWorkbench';
 
 import type {
 	MaestroSettings,
@@ -173,6 +174,8 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	throughputGaugeSettings: { ...DEFAULT_THROUGHPUT_GAUGE_SETTINGS },
 	// Model Map; null reads the old Utility source into the Housekeeping slot (readModelMap)
 	modelMap: null,
+	// OMP Workbench: experimental warm RPC, lean wrapper, power status, editable todos, safety guards
+	ompWorkbenchSettings: { ...DEFAULT_OMP_WORKBENCH_SETTINGS },
 	// Primary Agent (#2050): null until the user picks one (or the seed migration does)
 	primaryAgentId: null,
 	// Coworking: agent ids allowed to use browser interaction tools (empty = all off)

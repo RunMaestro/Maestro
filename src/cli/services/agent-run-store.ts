@@ -22,6 +22,7 @@ import {
 import { TERMINAL_AGENT_RUN_STATUSES } from '../../shared/agent-run/lifecycle';
 import { atomicWriteJsonSync } from '../../shared/atomicJsonSync';
 import { serializeWithMemoizedArray } from '../../shared/memoizedJsonSerialize';
+import { isRecord } from '../../shared/typeGuards';
 import { getConfigDirectory } from './storage';
 import { withStoreLock } from './agent-run-lock';
 
@@ -304,10 +305,6 @@ function readSnapshot<T>(
 	return readWrapped(parsed);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function assertAgentRun(run: AgentRun): AgentRun {
 	const validated = validateAgentRunStrict(run);
 	if (!validated) {
@@ -514,11 +511,6 @@ export function readAgentRuns(): AgentRun[] {
 	// reopened (failed -> running) has a fresher copy in the live file.
 	const seen = new Set(live.map((run) => run.id));
 	return [...live, ...archived.filter((run) => !seen.has(run.id))];
-}
-
-export function writeAgentRuns(runs: AgentRun[]): void {
-	const validated = runs.map(assertAgentRun);
-	withStoreLock(() => writeRunsSnapshot(validated));
 }
 
 export function upsertAgentRun(run: AgentRun): AgentRun {
@@ -749,7 +741,7 @@ export function readAgentRunEvents(runId?: string): AgentRunEvent[] {
  * Returns true when a rotation happened. Only the most recent archive is kept;
  * an older archive is overwritten.
  */
-export function rotateEventLogIfNeeded(): boolean {
+function rotateEventLogIfNeeded(): boolean {
 	const log = readEventLog();
 	if (!log) {
 		return false;
@@ -782,11 +774,6 @@ export function readCampaigns(): Campaign[] {
 	const nativeIds = new Set(nativeCampaigns.map((campaign) => campaign.id));
 	const pianolaCampaigns = readPianolaCampaigns().filter((campaign) => !nativeIds.has(campaign.id));
 	return [...nativeCampaigns, ...pianolaCampaigns];
-}
-
-export function writeCampaigns(campaigns: Campaign[]): void {
-	const validated = campaigns.map(assertCampaign);
-	withStoreLock(() => atomicWriteJson(CAMPAIGNS_FILE, { campaigns: validated }));
 }
 
 export function upsertCampaign(campaign: Campaign): Campaign {

@@ -29,6 +29,7 @@ import { Spinner } from '../ui/Spinner';
 import { EmptyStatePlaceholder } from '../ui/EmptyStatePlaceholder';
 import { generateProseStyles } from '../../utils/markdownConfig';
 import { highlightMatches } from '../../utils/highlightMatches';
+import { ipcErrorMessage } from '../../../shared/serializeError';
 import { formatDurationCompact } from '../../../shared/duration';
 import type { ActivityBucket, DigestWithBody } from '../../../shared/computer-history/reader';
 import { splitDigestBody, splitDigestSummary } from '../../../shared/computer-history/digestBody';
@@ -105,10 +106,6 @@ function mergeDigests(
 	return next;
 }
 
-function errorText(err: unknown): string {
-	return err instanceof Error ? err.message : String(err);
-}
-
 export function StoryPanel({
 	theme,
 	buckets,
@@ -145,7 +142,7 @@ export function StoryPanel({
 				if (!cancelled) setConfig({ enabled: c.digests.enabled, rollup: c.digests.rollup });
 			})
 			.catch((err) => {
-				if (!cancelled) setError(errorText(err));
+				if (!cancelled) setError(ipcErrorMessage(err));
 			});
 		return () => {
 			cancelled = true;
@@ -186,7 +183,7 @@ export function StoryPanel({
 				);
 			})
 			.catch((err) => {
-				if (!cancelled) setError(errorText(err));
+				if (!cancelled) setError(ipcErrorMessage(err));
 			});
 		return () => {
 			cancelled = true;
@@ -247,7 +244,7 @@ export function StoryPanel({
 					};
 				});
 			})
-			.catch((err) => setError(errorText(err)))
+			.catch((err) => setError(ipcErrorMessage(err)))
 			.finally(() => {
 				if (windowsInFlight.current === request) windowsInFlight.current = null;
 			});
@@ -785,7 +782,7 @@ function WindowPlacesList({
 				if (!cancelled) setPlaces(summarizeWindowPlaces(result.events));
 			})
 			.catch((err) => {
-				if (!cancelled) setError(errorText(err));
+				if (!cancelled) setError(ipcErrorMessage(err));
 			});
 		return () => {
 			cancelled = true;

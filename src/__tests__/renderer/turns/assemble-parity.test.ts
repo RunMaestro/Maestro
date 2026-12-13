@@ -36,14 +36,11 @@ const mocks = vi.hoisted(() => ({
 	userData: '',
 }));
 
-vi.mock('electron', () => ({
-	app: {
-		isPackaged: false,
-		getPath: () => mocks.userData,
-	},
-	BrowserWindow: class {},
-	ipcMain: { handle: vi.fn(), on: vi.fn(), removeHandler: vi.fn() },
-}));
+vi.mock('electron', async () =>
+	(await import('../../helpers/mockElectron')).createMockElectron({
+		app: { getPath: () => mocks.userData },
+	})
+);
 vi.mock('../../../main/utils/logger', () => ({
 	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));

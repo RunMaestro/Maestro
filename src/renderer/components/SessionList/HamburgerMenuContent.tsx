@@ -26,15 +26,20 @@ import {
 	MessageCircle,
 	Gauge,
 	Link2,
+	Network,
 	ScanSearch,
 	MonitorSmartphone,
+	Sparkles,
+	Terminal,
+	Layers,
 } from 'lucide-react';
 import type { Theme } from '../../types';
 import { ShortcutHint } from '../ui/ShortcutHint';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { notifyToast } from '../../stores/notificationStore';
-import { getModalActions, useModalStore } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
+import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { buildMaestroUrl } from '../../utils/buildMaestroUrl';
 import { openUiSurface } from '../../utils/openUiSurface';
 import { openUrl } from '../../utils/openUrl';
@@ -43,6 +48,7 @@ import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability'
 import { currentWebLoginUser, signOutWebLogin } from '../../services/webLoginSession';
 import { openPromptLinks, promptLinksAvailable } from '../../services/promptLinks';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
+import { useAddableHostedAgentCount } from '../../hooks/federation/useAgentLift';
 
 /** Stable fallback so the selector never hands React a fresh array. */
 const NO_QUICK_CHAT_HOTKEY: string[] = [];
@@ -72,29 +78,15 @@ export function HamburgerMenuContent({
 	// (The chord badges beside every other row are hidden by CSS via
 	// data-shortcut-hint.)
 	const phone = usePhoneLayout();
+	const hostedAgentsOn = useSettingsStore((s) => s.federationHostedAgents === true);
+	const addableHostedAgentCount = useAddableHostedAgentCount();
 	// Only a browser that actually signed in has somewhere to sign out to. On
 	// the desktop there is no session and no login page, so the row is absent
 	// rather than disabled. The cookie outlives the feature, so the row also
 	// needs the Encore flag: with Web Login off there is no session to end.
 	const webLoginEnabled = useSettingsStore((s) => s.encoreFeatures.webLogin === true);
 	const webLoginUser = isWebDesktop() && webLoginEnabled ? currentWebLoginUser() : null;
-	const {
-		setShortcutsHelpOpen,
-		setSettingsModalOpen,
-		setLogViewerOpen,
-		setProcessMonitorOpen,
-		setUsageDashboardOpen,
-		setSymphonyModalOpen,
-		setDirectorNotesOpen,
-		setCueModalOpen,
-		openCueModalWithTab,
-		setPianolaModalOpen,
-		setComputerHistoryOpen,
-		setConcertoStageOpen,
-		setUpdateCheckModalOpen,
-		setAboutModalOpen,
-		setQuickActionOpen,
-	} = getModalActions();
+	const openModal = useModalStore.getState().openModal;
 
 	const [pendingCueEscalations, setPendingCueEscalations] = useState(0);
 	useEffect(() => {
@@ -121,7 +113,7 @@ export function HamburgerMenuContent({
 	}, [encoreFeatures.maestroCue]);
 
 	return (
-		<div className="p-1">
+		<div className="p-1 max-h-[calc(100vh-72px)] overflow-y-auto scrollbar-thin">
 			{onNewAgentSession && (
 				<button
 					onClick={() => {
@@ -162,9 +154,46 @@ export function HamburgerMenuContent({
 					<ShortcutHint theme={theme} keys={shortcuts.openWizard?.keys ?? []} />
 				</button>
 			)}
+			{hostedAgentsOn && !isWebDesktop() && (
+				<button
+					type="button"
+					onClick={() => {
+						useModalStore.getState().openModal('linkStation');
+						setMenuOpen(false);
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<Network className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Link Station...
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							Show a host’s agents in your Left Bar
+						</div>
+					</div>
+				</button>
+			)}
+			{addableHostedAgentCount > 0 && (
+				<button
+					type="button"
+					onClick={() => {
+						useModalStore
+							.getState()
+							.openModal('newInstance', { duplicatingSessionId: null, presetSource: 'host' });
+						setMenuOpen(false);
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<Plus className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+						Add Hosted Agent...
+					</div>
+				</button>
+			)}
 			<button
 				onClick={() => {
-					setQuickActionOpen(true);
+					openModal('quickAction', { initialMode: 'main' });
 					setMenuOpen(false);
 				}}
 				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -240,7 +269,7 @@ export function HamburgerMenuContent({
 			{!phone && (
 				<button
 					onClick={() => {
-						setShortcutsHelpOpen(true);
+						openModal('shortcutsHelp');
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -287,7 +316,7 @@ export function HamburgerMenuContent({
 			)}
 			<button
 				onClick={() => {
-					setSettingsModalOpen(true);
+					openModal('settings');
 					setMenuOpen(false);
 				}}
 				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -305,7 +334,7 @@ export function HamburgerMenuContent({
 			</button>
 			<button
 				onClick={() => {
-					setLogViewerOpen(true);
+					openModal('logViewer');
 					setMenuOpen(false);
 				}}
 				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -323,7 +352,7 @@ export function HamburgerMenuContent({
 			</button>
 			<button
 				onClick={() => {
-					setProcessMonitorOpen(true);
+					openModal('processMonitor');
 					setMenuOpen(false);
 				}}
 				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -362,7 +391,7 @@ export function HamburgerMenuContent({
 			{canOpenComputerHistory(encoreFeatures) && (
 				<button
 					onClick={() => {
-						setComputerHistoryOpen(true);
+						openModal('computerHistory');
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -384,7 +413,7 @@ export function HamburgerMenuContent({
 			{encoreFeatures.concerto && (
 				<button
 					onClick={() => {
-						setConcertoStageOpen(true);
+						openModal('concertoStage');
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -406,7 +435,7 @@ export function HamburgerMenuContent({
 			{encoreFeatures.directorNotes && (
 				<button
 					onClick={() => {
-						setDirectorNotesOpen(true);
+						openModal('directorNotes');
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -428,7 +457,7 @@ export function HamburgerMenuContent({
 			{encoreFeatures.maestroCue && (
 				<button
 					onClick={() => {
-						setCueModalOpen(true);
+						openModal('cueModal');
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -458,7 +487,7 @@ export function HamburgerMenuContent({
 			{encoreFeatures.maestroCue && (
 				<button
 					onClick={() => {
-						openCueModalWithTab('safety');
+						openModal('cueModal', { initialTab: 'safety' });
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -480,7 +509,7 @@ export function HamburgerMenuContent({
 			{encoreFeatures.symphony && (
 				<button
 					onClick={() => {
-						setSymphonyModalOpen(true);
+						openModal('symphony');
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -500,7 +529,7 @@ export function HamburgerMenuContent({
 			{encoreFeatures.pianola && (
 				<button
 					onClick={() => {
-						setPianolaModalOpen(true);
+						openModal('pianolaModal');
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -577,6 +606,90 @@ export function HamburgerMenuContent({
 					{shortcuts.recall && <ShortcutHint theme={theme} keys={shortcuts.recall.keys} />}
 				</button>
 			)}
+			{encoreFeatures.ompWorkbench && (
+				<>
+					<button
+						onClick={() => {
+							useOmpWorkbenchStore.getState().setBgJobsOpen(true);
+							setMenuOpen(false);
+						}}
+						className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+					>
+						<Terminal className="w-5 h-5" style={{ color: theme.colors.accent }} />
+						<div className="flex-1">
+							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+								Background Jobs &amp; Workers
+							</div>
+							<div className="text-xs" style={{ color: theme.colors.textDim }}>
+								Inspect running jobs and delegated subagents
+							</div>
+						</div>
+						{shortcuts.ompBackgroundJobs && (
+							<ShortcutHint theme={theme} keys={shortcuts.ompBackgroundJobs.keys} />
+						)}
+					</button>
+					<button
+						onClick={() => {
+							useOmpWorkbenchStore.getState().setStackPopoverOpen(true);
+							setMenuOpen(false);
+						}}
+						className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+					>
+						<Layers className="w-5 h-5" style={{ color: theme.colors.accent }} />
+						<div className="flex-1">
+							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+								Roles, Modes &amp; Agents
+							</div>
+							<div className="text-xs" style={{ color: theme.colors.textDim }}>
+								Switch roles, effort, or launch custom specialist agents
+							</div>
+						</div>
+						{shortcuts.ompStackSwitcher && (
+							<ShortcutHint theme={theme} keys={shortcuts.ompStackSwitcher.keys} />
+						)}
+					</button>
+					<button
+						onClick={() => {
+							useOmpWorkbenchStore.getState().setTreeModalOpen(true);
+							setMenuOpen(false);
+						}}
+						className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+					>
+						<Network className="w-5 h-5" style={{ color: theme.colors.accent }} />
+						<div className="flex-1">
+							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+								Session Tree
+							</div>
+							<div className="text-xs" style={{ color: theme.colors.textDim }}>
+								Navigate branches or fork a warm session
+							</div>
+						</div>
+						{shortcuts.ompSessionTree && (
+							<ShortcutHint theme={theme} keys={shortcuts.ompSessionTree.keys} />
+						)}
+					</button>
+					<button
+						onClick={() => {
+							useOmpWorkbenchStore.getState().setScratchpadLauncherOpen(true);
+							setMenuOpen(false);
+						}}
+						className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+					>
+						<Sparkles className="w-5 h-5" style={{ color: theme.colors.accent }} />
+						<div className="flex-1">
+							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+								New Scratchpad Thread
+							</div>
+							<div className="text-xs" style={{ color: theme.colors.textDim }}>
+								Fuzzy folder picker for an ad-hoc thread
+							</div>
+						</div>
+						{shortcuts.newScratchpadThread && (
+							<ShortcutHint theme={theme} keys={shortcuts.newScratchpadThread.keys} />
+						)}
+					</button>
+				</>
+			)}
 			{encoreFeatures.throughputGauge && (
 				<button
 					onClick={() => {
@@ -602,7 +715,7 @@ export function HamburgerMenuContent({
 			{encoreFeatures.usageStats && (
 				<button
 					onClick={() => {
-						setUsageDashboardOpen(true);
+						openModal('usageDashboard');
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -662,7 +775,7 @@ export function HamburgerMenuContent({
 			{!isWebDesktop() && (
 				<button
 					onClick={() => {
-						setUpdateCheckModalOpen(true);
+						openModal('updateCheck');
 						setMenuOpen(false);
 					}}
 					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
@@ -680,7 +793,7 @@ export function HamburgerMenuContent({
 			)}
 			<button
 				onClick={() => {
-					setAboutModalOpen(true);
+					openModal('about');
 					setMenuOpen(false);
 				}}
 				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"

@@ -36,6 +36,54 @@ import type { PeerGrants } from '../../../shared/peerAgents';
 import type { GroupDefaultsCreateExtras } from '../../../shared/groupAgentDefaults';
 import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
 
+/** Shared callback signature for creating a new agent session. */
+export type CreateSessionHandler = (
+	agentId: string,
+	workingDir: string,
+	name: string,
+	nudgeMessage?: string,
+	newSessionMessage?: string,
+	customPath?: string,
+	customArgs?: string,
+	customEnvVars?: Record<string, string>,
+	customModel?: string,
+	customContextWindow?: number,
+	customProviderPath?: string,
+	sessionSshRemoteConfig?: {
+		enabled: boolean;
+		remoteId: string | null;
+		workingDirOverride?: string;
+	},
+	customEffort?: string,
+	groupId?: string,
+	enableMaestroP?: boolean,
+	maestroPPath?: string,
+	maestroPMode?: 'interactive' | 'dynamic',
+	retryOnAvailabilityErrors?: boolean,
+	retryOnTokenExhaustion?: boolean,
+	additionalDirectories?: AdditionalDirectory[],
+	/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
+	codexAutoResetOnExhaustion?: boolean,
+	/** Codex only: which transport chat turns use. `undefined` means `exec`. */
+	codexTransport?: CodexTransport,
+	/** Local Models gateway URL, already validated; `undefined` sets none. */
+	gatewayUrl?: string,
+	/** model source, already validated; `undefined` means the provider's model. */
+	runOn?: RunOnSourceTarget,
+	/** Peer Agents: the explicit rows and the two grants. An absent field means that source is off. */
+	peerGrants?: PeerGrants,
+	/** Group defaults the create form has no control for; stamped onto the new agent. */
+	seedExtras?: GroupDefaultsCreateExtras,
+	harnessControlMode?: HarnessControlMode
+) => void;
+
+/** Shared callback signature for saving edits to an existing agent session. */
+export type SaveEditAgentHandler =
+	import('../NewInstanceModal/types').EditAgentModalProps['onSave'];
+
+/** Shared callback signature for saving a renamed tab. */
+export type RenameTabHandler = (newName: string) => Promise<ModalSaveOutcome>;
+
 /**
  * Props for the AppSessionModals component
  */
@@ -48,45 +96,7 @@ export interface AppSessionModalsProps {
 	// NewInstanceModal
 	newInstanceModalOpen: boolean;
 	onCloseNewInstanceModal: () => void;
-	onCreateSession: (
-		agentId: string,
-		workingDir: string,
-		name: string,
-		nudgeMessage?: string,
-		newSessionMessage?: string,
-		customPath?: string,
-		customArgs?: string,
-		customEnvVars?: Record<string, string>,
-		customModel?: string,
-		customContextWindow?: number,
-		customProviderPath?: string,
-		sessionSshRemoteConfig?: {
-			enabled: boolean;
-			remoteId: string | null;
-			workingDirOverride?: string;
-		},
-		customEffort?: string,
-		groupId?: string,
-		enableMaestroP?: boolean,
-		maestroPPath?: string,
-		maestroPMode?: 'interactive' | 'dynamic',
-		retryOnAvailabilityErrors?: boolean,
-		retryOnTokenExhaustion?: boolean,
-		additionalDirectories?: AdditionalDirectory[],
-		/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
-		codexAutoResetOnExhaustion?: boolean,
-		/** Codex only: which transport chat turns use. `undefined` means `exec`. */
-		codexTransport?: CodexTransport,
-		/** Local Models gateway URL, already validated; `undefined` sets none. */
-		gatewayUrl?: string,
-		/** model source, already validated; `undefined` means the provider's model. */
-		runOn?: RunOnSourceTarget,
-		/** Peer Agents: the explicit rows and the two grants. An absent field means that source is off. */
-		peerGrants?: PeerGrants,
-		/** Group defaults the create form has no control for; stamped onto the new agent. */
-		seedExtras?: GroupDefaultsCreateExtras,
-		harnessControlMode?: HarnessControlMode
-	) => void;
+	onCreateSession: CreateSessionHandler;
 	existingSessions: Session[];
 	sourceSession?: Session; // For agent duplication
 	newInstancePresetGroupId?: string | null; // Group to place the new agent in
@@ -96,7 +106,7 @@ export interface AppSessionModalsProps {
 	// EditAgentModal
 	editAgentModalOpen: boolean;
 	onCloseEditAgentModal: () => void;
-	onSaveEditAgent: import('../NewInstanceModal/types').EditAgentModalProps['onSave'];
+	onSaveEditAgent: SaveEditAgentHandler;
 	editAgentSession: Session | null;
 
 	// RenameSessionModal
@@ -113,7 +123,7 @@ export interface AppSessionModalsProps {
 	renameTabId: string | null;
 	renameTabInitialName: string;
 	onCloseRenameTabModal: () => void;
-	onRenameTab: (newName: string) => Promise<ModalSaveOutcome>;
+	onRenameTab: RenameTabHandler;
 	onAutoNameTab: () => void;
 
 	// NewAgentChoiceModal

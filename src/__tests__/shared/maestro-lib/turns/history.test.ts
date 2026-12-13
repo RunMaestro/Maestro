@@ -13,10 +13,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 let userData = '';
 
 vi.mock('electron', () => ({ app: { getPath: vi.fn(() => userData) } }));
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-vi.mock('../../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import { HistoryManager } from '../../../../main/history-manager';
 import { createHistoryWriter } from '../../../../shared/maestro-lib/turns/history';

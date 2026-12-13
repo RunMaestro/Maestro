@@ -76,7 +76,7 @@ export interface WsRouteCallbacks {
 	 * URL from driving the server. Missing callback = refuse.
 	 */
 	isOriginAllowed: (origin: string | string[] | undefined, host: string | undefined) => boolean;
-	getSessions: () => SessionData[];
+	getSessions: (hostRoster?: boolean) => SessionData[];
 	getTheme: () => Theme | null;
 	getBionifyReadingMode: () => boolean;
 	getCustomCommands: () => CustomAICommand[];
@@ -190,7 +190,8 @@ export class WsRoute {
 			// Extract sessionId from query string if provided (for session-specific subscriptions)
 			const url = new URL(request.url || '', `http://${request.headers.host || 'localhost'}`);
 			const isBridgeClient = url.searchParams.get('bridgeChunks') === '1';
-			const sparseLifecycle = isBridgeClient && url.searchParams.get('sparseLifecycle') === '1';
+			const sparseLifecycle =
+				isBridgeClient && !auth.cli && url.searchParams.get('sparseLifecycle') === '1';
 			if (isBridgeClient) enableWebSocketChunks(socket);
 			const sessionId = url.searchParams.get('sessionId') || undefined;
 
@@ -252,6 +253,10 @@ export class WsRoute {
 					const currentAuth = resolveWebRequestAuth(request, context);
 					if (!isWebRequestAuthorized(currentAuth)) {
 						socket.close(WEB_LOGIN_WS_CLOSE_CODE, 'Login required');
+						const fallback = setTimeout(() => {
+							if (socket.readyState !== WebSocket.CLOSED) socket.terminate();
+						}, 1000);
+						fallback.unref?.();
 						return false;
 					}
 					client.user = currentAuth.user;
@@ -334,7 +339,7 @@ export class WsRoute {
 			if (!isBridgeClient) {
 				// Send initial sessions list (all sessions, not just "live" ones)
 				if (this.callbacks.getSessions) {
-					const allSessions = this.callbacks.getSessions();
+					const allSessions = this.callbacks.getSessions(auth.cli === true);
 					const sessionsWithLiveInfo = allSessions.map((s) => {
 						const liveInfo = this.callbacks.getLiveSessionInfo?.(s.id);
 						return {

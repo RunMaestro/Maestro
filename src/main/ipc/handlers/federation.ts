@@ -17,7 +17,10 @@
 import { app, ipcMain } from 'electron';
 import { hostStatusFromDesktop, type DesktopHostStatusAnswer } from '../../federation/host-status';
 import { FEDERATION_NOT_RUNNING_MESSAGE } from '../../../shared/federationCommands';
-import type { MirrorPeerSummary } from '../../../shared/maestro-lib/client/peer-mirror';
+import type {
+	MirroredPeerAddress,
+	MirrorPeerSummary,
+} from '../../../shared/maestro-lib/client/peer-mirror';
 import type { LogEntryRecord } from '../../../shared/maestro-lib/store/transcript';
 import {
 	FEDERATION_AUTO_CHANNEL,
@@ -71,7 +74,7 @@ import {
 	type DesktopLiftOptions,
 	type DesktopLiftRuntime,
 } from '../../federation/lift';
-import { withIpcErrorLogging } from '../../utils/ipcHandler';
+import { createHandlerOpts, requireDependency, withIpcErrorLogging } from '../../utils/ipcHandler';
 import { setFederationWindow } from '../../federation/federation-window';
 import {
 	historyLookbackCutoff,
@@ -160,19 +163,21 @@ async function inlineImageList(list: unknown[]): Promise<unknown[]> {
 	return images;
 }
 
-function opts(operation: string) {
-	return { context: LOG_CONTEXT, operation };
-}
+const opts = createHandlerOpts(LOG_CONTEXT);
 
-function requireService(): PeerMirrorService {
-	const service = getPeerMirrorService();
-	if (!service) throw new Error(FEDERATION_NOT_RUNNING_MESSAGE);
-	return service;
-}
+const requireService = (): PeerMirrorService =>
+	requireDependency(getPeerMirrorService, 'Federation', FEDERATION_NOT_RUNNING_MESSAGE);
 
 function requireId(value: unknown, label: string): string {
 	if (typeof value !== 'string' || !value.trim()) throw new Error(`Missing ${label}`);
 	return value;
+}
+
+function readPeerAddress(value: unknown): MirroredPeerAddress {
+	if (value && typeof value === 'object' && 'remoteId' in value) {
+		return { remoteId: requireId(value.remoteId, 'SSH remote id') };
+	}
+	return requireId(value, 'peer id');
 }
 
 function readTail(options: unknown): TranscriptReadOptions {
@@ -271,7 +276,7 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 				options?: unknown
 			): Promise<LogEntryRecord[]> =>
 				requireService().transcript(
-					requireId(peerId, 'peer id'),
+					readPeerAddress(peerId),
 					requireId(agentId, 'agent id'),
 					requireId(tabId, 'tab id'),
 					readTail(options)
@@ -286,7 +291,7 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 		lookbackHours: number | null | undefined,
 		groupCue?: boolean
 	): Promise<HistoryEntry[]> => {
-		const peer = requireId(peerId, 'peer id');
+		const peer = readPeerAddress(peerId);
 		const agent = requireId(agentId, 'agent id');
 		const entries = await requireService().history(peer, agent);
 		const records = arrayOfRecords(deps.readSessions());
@@ -294,7 +299,7 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 		return withHostedCueRuns(
 			entries,
 			{ entries: deps.getCueHistoryEntries, groups: deps.getCueHistoryGroups },
-			hostedCueScopeAgents(records, peer, agent),
+			typeof peer === 'string' ? hostedCueScopeAgents(records, peer, agent) : [],
 			{ groupCue, since: cutoff > 0 ? cutoff : undefined }
 		);
 	};
@@ -358,7 +363,7 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 			opts('historyDelete'),
 			async (peerId: unknown, agentId: unknown, entryId: unknown): Promise<boolean> =>
 				requireService().historyRemove(
-					requireId(peerId, 'peer id'),
+					readPeerAddress(peerId),
 					requireId(agentId, 'agent id'),
 					requireId(entryId, 'entry id')
 				)
@@ -380,7 +385,7 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 						: undefined;
 				if (typeof validated !== 'boolean') throw new Error('validated must be a boolean');
 				return requireService().historyUpdate(
-					requireId(peerId, 'peer id'),
+					readPeerAddress(peerId),
 					requireId(agentId, 'agent id'),
 					requireId(entryId, 'entry id'),
 					{ validated }
@@ -405,9 +410,13 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 			opts('act'),
 			async (peerId: unknown, agentId: unknown, action: unknown): Promise<PeerActionAnswer> => {
 				const service = getPeerMirrorService();
+				const station = peerId !== null && typeof peerId === 'object' && 'remoteId' in peerId;
+				if (station && (!service || !deps.hosting.isOn())) {
+					return { ok: false, notSent: true, error: FEDERATION_NOT_RUNNING_MESSAGE };
+				}
 				if (!service) return { ok: false, error: FEDERATION_NOT_RUNNING_MESSAGE };
 				return service.act(
-					requireId(peerId, 'peer id'),
+					readPeerAddress(peerId),
 					requireId(agentId, 'agent id'),
 					parsePeerAgentAction(await inlineSendImageRefs(action))
 				);
@@ -540,7 +549,12 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 		feedHostedTurnToDispatchCallbacks(
 			push,
 			() => arrayOfRecords(deps.readSessions()) as Array<{ id: string; liftedTo?: unknown }>,
-			getDispatchCallbackRegistry()
+			getDispatchCallbackRegistry(),
+			push.event.type === 'turn'
+				? getPeerMirrorService()
+						?.peers()
+						.find((peer) => peer.peerId === push.peerId)?.remoteId
+				: undefined
 		)
 	);
 	deps.watchSessions?.(() => auto?.nudge());

@@ -9,10 +9,6 @@ import { PassThrough } from 'stream';
 import { spawnSync, type ChildProcess, type SpawnOptions } from 'child_process';
 vi.mock('fs', async (importOriginal) => ({ ...(await importOriginal<typeof import('fs')>()) }));
 vi.mock('electron', () => ({ app: { getPath: () => process.env.MAESTRO_USER_DATA } }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 vi.mock('../../../main/cue/cue-cli-executor', () => ({
 	resolveMaestroCliScriptPath: () => '/fixture/cli.js',
 }));

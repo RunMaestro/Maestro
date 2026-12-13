@@ -2,40 +2,35 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { usePipelineCrud } from '../../../../renderer/hooks/cue/usePipelineCrud';
 import type { CuePipelineState, CuePipeline } from '../../../../shared/cue-pipeline-types';
+import {
+	createCuePipeline,
+	createPipelineStateHarness,
+	createPipelineTriggerNode,
+} from '../../../helpers/cuePipelineFixtures';
 
 const mockShowConfirmation = vi.fn();
 
 vi.mock('../../../../renderer/stores/modalStore', () => ({
-	getModalActions: () => ({ showConfirmation: mockShowConfirmation }),
+	openConfirmModal: (...args: unknown[]) => mockShowConfirmation(...args),
 }));
 
 function makePipeline(id: string, name: string, color = '#06b6d4', nodeCount = 0): CuePipeline {
-	return {
+	return createCuePipeline({
 		id,
 		name,
 		color,
-		nodes: Array.from({ length: nodeCount }, (_, i) => ({
-			id: `${id}-n${i}`,
-			type: 'trigger',
-			position: { x: 0, y: 0 },
-			data: { eventType: 'app.startup', label: 'T', config: {} },
-		})),
-		edges: [],
-	};
+		nodes: Array.from({ length: nodeCount }, (_, i) =>
+			createPipelineTriggerNode(`${id}-n${i}`, { label: 'T' })
+		),
+	});
 }
 
 type Hooks = ReturnType<typeof setup>;
 
 function setup(initialState?: Partial<CuePipelineState>) {
-	let pipelineState: CuePipelineState = {
+	const harness = createPipelineStateHarness({
 		pipelines: initialState?.pipelines ?? [],
 		selectedPipelineId: initialState?.selectedPipelineId ?? null,
-	};
-	const setPipelineState = vi.fn((updater: React.SetStateAction<CuePipelineState>) => {
-		pipelineState =
-			typeof updater === 'function'
-				? (updater as (prev: CuePipelineState) => CuePipelineState)(pipelineState)
-				: updater;
 	});
 	const persistLayout = vi.fn();
 	const setTriggerDrawerOpen = vi.fn();
@@ -45,18 +40,18 @@ function setup(initialState?: Partial<CuePipelineState>) {
 		({ state }) =>
 			usePipelineCrud({
 				state: { pipelineState: state },
-				setters: { setPipelineState },
+				setters: { setPipelineState: harness.setPipelineState },
 				actions: { persistLayout },
 				drawers: { setTriggerDrawerOpen, setAgentDrawerOpen },
 			}),
-		{ initialProps: { state: pipelineState } }
+		{ initialProps: { state: harness.getState() } }
 	);
 
 	return {
 		result,
-		rerender: () => rerender({ state: pipelineState }),
-		getState: () => pipelineState,
-		setPipelineState,
+		rerender: () => rerender({ state: harness.getState() }),
+		getState: harness.getState,
+		setPipelineState: harness.setPipelineState,
 		persistLayout,
 		setTriggerDrawerOpen,
 		setAgentDrawerOpen,
@@ -79,9 +74,7 @@ describe('usePipelineCrud', () => {
 		});
 
 		it('assigns next unused color when existing pipelines use earlier colors', () => {
-			const h: Hooks = setup({
-				pipelines: [makePipeline('p1', 'Pipeline 1', '#06b6d4')],
-			});
+			const h: Hooks = setup({ pipelines: [makePipeline('p1', 'Pipeline 1', '#06b6d4')] });
 			act(() => h.result.current.createPipeline());
 			const state = h.getState();
 			expect(state.pipelines).toHaveLength(2);
@@ -179,9 +172,7 @@ describe('usePipelineCrud', () => {
 
 	describe('renamePipeline', () => {
 		it('updates name but leaves nodes/edges/color intact', () => {
-			const h: Hooks = setup({
-				pipelines: [makePipeline('p1', 'Old', '#abc', 2)],
-			});
+			const h: Hooks = setup({ pipelines: [makePipeline('p1', 'Old', '#abc', 2)] });
 			act(() => h.result.current.renamePipeline('p1', 'New'));
 			const p = h.getState().pipelines[0];
 			expect(p.name).toBe('New');
@@ -192,10 +183,7 @@ describe('usePipelineCrud', () => {
 
 	describe('selectPipeline', () => {
 		it('sets selectedPipelineId to given id and calls persistLayout', () => {
-			const h: Hooks = setup({
-				pipelines: [makePipeline('p1', 'A')],
-				selectedPipelineId: null,
-			});
+			const h: Hooks = setup({ pipelines: [makePipeline('p1', 'A')], selectedPipelineId: null });
 			act(() => h.result.current.selectPipeline('p1'));
 			expect(h.getState().selectedPipelineId).toBe('p1');
 			expect(h.persistLayout).toHaveBeenCalledTimes(1);
@@ -205,10 +193,7 @@ describe('usePipelineCrud', () => {
 		});
 
 		it('selectPipeline(null) closes both drawers and calls persistLayout', () => {
-			const h: Hooks = setup({
-				pipelines: [makePipeline('p1', 'A')],
-				selectedPipelineId: 'p1',
-			});
+			const h: Hooks = setup({ pipelines: [makePipeline('p1', 'A')], selectedPipelineId: 'p1' });
 			act(() => h.result.current.selectPipeline(null));
 			expect(h.getState().selectedPipelineId).toBeNull();
 			expect(h.setTriggerDrawerOpen).toHaveBeenCalledWith(false);
@@ -219,9 +204,7 @@ describe('usePipelineCrud', () => {
 
 	describe('changePipelineColor', () => {
 		it('updates color, leaves other fields intact', () => {
-			const h: Hooks = setup({
-				pipelines: [makePipeline('p1', 'A', '#abc', 2)],
-			});
+			const h: Hooks = setup({ pipelines: [makePipeline('p1', 'A', '#abc', 2)] });
 			act(() => h.result.current.changePipelineColor('p1', '#xyz'));
 			const p = h.getState().pipelines[0];
 			expect(p.color).toBe('#xyz');

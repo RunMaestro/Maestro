@@ -6,7 +6,7 @@ import { isMediaFile } from '../../../../shared/mediaTypes';
 import { useClickOutside } from '../../../hooks/ui/useClickOutside';
 import { useContextMenuPosition } from '../../../hooks/ui/useContextMenuPosition';
 import { useEventListener } from '../../../hooks/utils/useEventListener';
-import { getModalActions, useModalStore } from '../../../stores/modalStore';
+import { useModalStore } from '../../../stores/modalStore';
 import { useBatchStore } from '../../../stores/batchStore';
 import { useFileExplorerStore } from '../../../stores/fileExplorerStore';
 import { notifyToast } from '../../../stores/notificationStore';
@@ -407,7 +407,7 @@ export function useFileContextMenu({
 		const docs = autoRunStagedDocs;
 		setContextMenu(null);
 		if (docs.length === 0) return;
-		getModalActions().openBatchRunnerWithPresets(docs);
+		useModalStore.getState().openModal('batchRunner', { presetDocuments: docs });
 	}, [autoRunStagedDocs]);
 
 	const handlePreviewMulti = useCallback(async () => {

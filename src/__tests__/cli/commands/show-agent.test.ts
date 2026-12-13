@@ -11,6 +11,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { installCliProcessSpies, type CliProcessSpies } from '../helpers/cliCommandHarness';
 import type { SessionInfo, Group, HistoryEntry } from '../../../shared/types';
 
 // Mock the storage service
@@ -70,9 +71,10 @@ import { formatAgentDetail, formatError } from '../../../cli/output/formatter';
 import { readAgentFederation } from '../../../cli/services/federation-fields';
 
 describe('show-agent command', () => {
-	let consoleSpy: ReturnType<typeof vi.spyOn>;
-	let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
-	let processExitSpy: ReturnType<typeof vi.spyOn>;
+	let spies: CliProcessSpies;
+	let consoleSpy: CliProcessSpies['consoleSpy'];
+	let consoleErrorSpy: CliProcessSpies['consoleErrorSpy'];
+	let processExitSpy: CliProcessSpies['processExitSpy'];
 
 	const mockSession = (overrides: Partial<SessionInfo> = {}): SessionInfo => ({
 		id: 'agent-123',
@@ -106,19 +108,12 @@ describe('show-agent command', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi
-			.spyOn(process, 'exit')
-			.mockImplementation((code?: string | number | null | undefined) => {
-				throw new Error(`process.exit(${code})`);
-			});
+		spies = installCliProcessSpies();
+		({ consoleSpy, consoleErrorSpy, processExitSpy: processExitSpy } = spies);
 	});
 
 	afterEach(() => {
-		consoleSpy.mockRestore();
-		consoleErrorSpy.mockRestore();
-		processExitSpy.mockRestore();
+		spies.restore();
 	});
 
 	describe('basic display', () => {
@@ -174,10 +169,7 @@ describe('show-agent command', () => {
 			showAgent('agent-123', {});
 
 			expect(formatAgentDetail).toHaveBeenCalledWith(
-				expect.objectContaining({
-					groupId: 'group-1',
-					groupName: 'Frontend',
-				})
+				expect.objectContaining({ groupId: 'group-1', groupName: 'Frontend' })
 			);
 		});
 
@@ -192,10 +184,7 @@ describe('show-agent command', () => {
 
 			vi.mocked(getSessionById).mockReturnValue(mockSession({ groupId: 'child' }));
 			showAgent('agent-123', { json: true });
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
-				groupName: 'Old',
-				groupHidden: true,
-			});
+			expect(spies.getJsonOutput()).toMatchObject({ groupName: 'Old', groupHidden: true });
 
 			vi.mocked(getSessionById).mockReturnValue(mockSession({ groupId: 'live' }));
 			showAgent('agent-123', { json: true });
@@ -213,10 +202,7 @@ describe('show-agent command', () => {
 			showAgent('agent-123', {});
 
 			expect(formatAgentDetail).toHaveBeenCalledWith(
-				expect.objectContaining({
-					groupId: undefined,
-					groupName: undefined,
-				})
+				expect.objectContaining({ groupId: undefined, groupName: undefined })
 			);
 		});
 	});
@@ -250,8 +236,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.stats.totalInputTokens).toBe(250);
 			expect(parsed.stats.totalOutputTokens).toBe(500);
@@ -273,8 +258,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.stats.successCount).toBe(2);
 			expect(parsed.stats.failureCount).toBe(1);
@@ -293,8 +277,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.stats.totalElapsedMs).toBe(6000);
 		});
@@ -319,8 +302,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.stats.totalInputTokens).toBe(100);
 			expect(parsed.stats.totalOutputTokens).toBe(200);
@@ -338,8 +320,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.stats.totalElapsedMs).toBe(1000);
 		});
@@ -356,8 +337,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.stats.successCount).toBe(1);
 			expect(parsed.stats.failureCount).toBe(0);
@@ -376,8 +356,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.recentHistory).toHaveLength(10);
 			// Should be sorted by timestamp descending (most recent first)
@@ -396,8 +375,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.recentHistory[0].cost).toBe(0.05);
 		});
@@ -411,8 +389,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.recentHistory[0].cost).toBeUndefined();
 		});
@@ -429,7 +406,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.recentHistory[0]).toMatchObject({ id: 'remote', hostname: 'laptop.local' });
 			expect(parsed.recentHistory[1]).not.toHaveProperty('hostname');
 		});
@@ -461,8 +438,7 @@ describe('show-agent command', () => {
 			expect(formatAgentDetail).not.toHaveBeenCalled();
 			expect(consoleSpy).toHaveBeenCalledTimes(1);
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.id).toBe('agent-123');
 			expect(parsed.name).toBe('Test Agent');
@@ -489,8 +465,7 @@ describe('show-agent command', () => {
 
 			showAgent('full-agent', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.id).toBe('full-agent');
 			expect(parsed.name).toBe('Full Agent');
@@ -859,7 +834,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.codexTransport).toBe('app-server');
 			expect(parsed.codexTransportStored).toBe('app-server');
 		});
@@ -871,7 +846,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.codexTransport).toBe('app-server');
 			expect(parsed.codexTransportStored).toBeNull();
 		});
@@ -883,7 +858,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.codexTransport).toBeNull();
 		});
 
@@ -894,7 +869,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.worktreeBasePath).toBeNull();
 		});
 	});
@@ -954,8 +929,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.stats.historyEntries).toBe(0);
 			expect(parsed.stats.successCount).toBe(0);
@@ -981,8 +955,7 @@ describe('show-agent command', () => {
 
 			showAgent('agent-123', { json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed.groupId).toBe('missing-group');
 			expect(parsed.groupName).toBeUndefined();

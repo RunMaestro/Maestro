@@ -1,6 +1,6 @@
-import { useEffect } from 'react';
 import type { ModalTab } from '../types';
 import { SYMPHONY_TABS } from '../types';
+import { useEventListener } from '../../../hooks/utils/useEventListener';
 
 export interface UseSymphonyTabCycleParams {
 	isOpen: boolean;
@@ -20,13 +20,14 @@ export function useSymphonyTabCycle({
 	activeTab,
 	onTabChange,
 }: UseSymphonyTabCycleParams): void {
-	useEffect(() => {
-		if (!isOpen) return;
-		const tabs = SYMPHONY_TABS;
-		const handle = (e: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === '[' || e.key === ']')) {
 				e.preventDefault();
 				e.stopPropagation();
+				const tabs = SYMPHONY_TABS;
 				const currentIndex = tabs.indexOf(activeTab);
 				const newIndex =
 					e.key === '['
@@ -38,8 +39,7 @@ export function useSymphonyTabCycle({
 							: currentIndex + 1;
 				onTabChange(tabs[newIndex]);
 			}
-		};
-		window.addEventListener('keydown', handle);
-		return () => window.removeEventListener('keydown', handle);
-	}, [isOpen, activeTab, onTabChange]);
+		},
+		{ enabled: isOpen }
+	);
 }

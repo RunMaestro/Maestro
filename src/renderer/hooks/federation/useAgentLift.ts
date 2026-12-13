@@ -13,7 +13,7 @@ import { buildHostedAgentListings } from '../../services/hostedAgents';
 import { reconnectPeer } from '../../services/peerMirror';
 import type { PeerMirrorConnection } from '../../../shared/maestro-lib/client/peer-mirror';
 import type { HostedAgentListing } from '../../../shared/federationCommands';
-import { readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
+import { isStationPointer, readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
 import {
 	agentFederationStatus,
 	sameFederationStatus,
@@ -34,7 +34,7 @@ export function useAgentFederationStatus(
 ): AgentFederationStatus {
 	// Hosted agents switched off: a hosted agent stands as the SSH agent it was.
 	const hostingOn = useSettingsStore((s) => s.federationHostedAgents === true);
-	const liftedTo = hostingOn ? agent?.liftedTo : undefined;
+	const liftedTo = hostingOn || isStationPointer(agent?.liftedTo) ? agent?.liftedTo : undefined;
 	const ssh = agent?.sessionSshRemoteConfig;
 	const sshEnabled = ssh?.enabled === true;
 	const remoteId = ssh?.remoteId ?? null;
@@ -62,7 +62,7 @@ export function useMoveBackTarget(
 ): { peerId: string; peerName: string } | undefined {
 	const peers = usePeerMirrorStore((s) => s.peers);
 	const pointer = readLiftedTo(agent?.liftedTo);
-	const peerId = pointer?.peer;
+	const peerId = pointer?.stationRemoteId ? undefined : pointer?.peer;
 	return useMemo(
 		() => (peerId ? { peerId, peerName: peers[peerId]?.name ?? peerId } : undefined),
 		[peerId, peers]

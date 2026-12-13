@@ -30,7 +30,6 @@ import * as ts from 'typescript';
 import { RELAY_PLUGIN_ID } from '../../../shared/plugins/relay-identity';
 import { getProviderProfileConfig } from '../../../shared/providerProfiles';
 
-vi.mock('../../../main/utils/logger', () => ({ logger: { warn: vi.fn() } }));
 import { PluginAuthorityError } from '../../../main/plugins/plugin-authority';
 import { PluginBackgroundSupervisor } from '../../../main/plugins/plugin-background-supervisor';
 

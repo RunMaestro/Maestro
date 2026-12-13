@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { ClaudeOutputParser } from '../../../main/parsers/claude-output-parser';
+import { ClaudeOutputParser } from '../../../shared/maestro-lib/parsers/claude-output-parser';
 import { clearRememberedClaudeSessionCosts } from '../../../shared/claudeCostTracker';
 import { classifyRetryableError } from '../../../shared/retryClassification';
 

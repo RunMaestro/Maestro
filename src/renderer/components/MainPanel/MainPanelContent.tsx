@@ -325,6 +325,7 @@ export interface MainPanelContentProps {
 	currentEffort?: string;
 	availableModels?: string[];
 	availableEfforts?: string[];
+	loadingModelOptions?: boolean;
 	onModelChange?: (model: string) => void;
 	onEffortChange?: (effort: string) => void;
 	onRefreshModels?: () => void;
@@ -495,6 +496,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		currentEffort,
 		availableModels,
 		availableEfforts,
+		loadingModelOptions,
 		onModelChange,
 		onEffortChange,
 		onRefreshModels,
@@ -1104,7 +1106,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 			    input's own opaque chrome, stacked above, hides that transient bleed. Stays
 			    below the z-30 tiling drop overlay so drags still hit-test on top. */}
 			{shouldShowInputArea && (
-				<div data-tour="input-area" ref={inputAreaAvoidRef} className="relative z-[3] shrink-0">
+				<div data-tour="input-area" ref={inputAreaAvoidRef} className="relative z-[25] shrink-0">
 					<InputArea
 						session={activeSession}
 						theme={theme}
@@ -1209,6 +1211,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 						currentEffort={currentEffort}
 						availableModels={availableModels}
 						availableEfforts={availableEfforts}
+						loadingModelOptions={loadingModelOptions}
 						onModelChange={onModelChange}
 						onEffortChange={onEffortChange}
 						onRefreshModels={onRefreshModels}

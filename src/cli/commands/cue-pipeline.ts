@@ -13,15 +13,11 @@ import {
 	renamePipelineOnDisk,
 	type RenamePipelineResult,
 } from '../../main/cue/cue-pipeline-rename';
-import {
-	MaestroNotRunningError,
-	withMaestroClient,
-	type MaestroClient,
-} from '../services/maestro-client';
+import { withMaestroClient, type MaestroClient } from '../services/maestro-client';
 import { diskFallbackPeer, exitIfMaestroNotRunning } from '../services/session-command';
 import { applyDataDirOption, requireDataDirOrExit } from '../services/data-dir-option';
 import { readSessions } from '../services/storage';
-import { resolvePolicyDataDir, shouldUseDesktopPolicyBridge } from '../services/cue-policy-cli';
+import { callCueBridgeOrOffline, resolvePolicyDataDir } from '../services/cue-policy-cli';
 
 interface CommonOptions {
 	json?: boolean;
@@ -192,14 +188,16 @@ export async function cuePipelineExport(name: string, options: CommonOptions): P
 	return cuePipelineGet(name, options);
 }
 
-export async function cuePipelineAdd(name: string, options: AddOptions): Promise<void> {
+async function cuePipelineWrite(
+	name: string,
+	options: { from: string; json?: boolean },
+	policy: 'add' | 'replace'
+): Promise<void> {
 	try {
 		if (!options.from) {
 			reportError('--from <file> is required', options);
 		}
 		const pipeline = readPipelineFile(options.from);
-
-		const policy: 'add' | 'replace' = options.force ? 'replace' : 'add';
 		const result = await withMaestroClient((client) => setPipeline(client, name, pipeline, policy));
 
 		if (result.ok) {
@@ -216,28 +214,12 @@ export async function cuePipelineAdd(name: string, options: AddOptions): Promise
 	}
 }
 
-export async function cuePipelineReplace(name: string, options: ReplaceOptions): Promise<void> {
-	try {
-		if (!options.from) {
-			reportError('--from <file> is required', options);
-		}
-		const pipeline = readPipelineFile(options.from);
-		const result = await withMaestroClient((client) =>
-			setPipeline(client, name, pipeline, 'replace')
-		);
+export function cuePipelineAdd(name: string, options: AddOptions): Promise<void> {
+	return cuePipelineWrite(name, options, options.force ? 'replace' : 'add');
+}
 
-		if (result.ok) {
-			if (options.json) {
-				console.log(JSON.stringify({ ok: true, identifier: name, policy: 'replace' }));
-			} else {
-				console.log(`Pipeline "${name}" replaced.`);
-			}
-			return;
-		}
-		reportError(`${result.message} (${result.code})`, options);
-	} catch (error) {
-		reportBridgeError(error, options);
-	}
+export function cuePipelineReplace(name: string, options: ReplaceOptions): Promise<void> {
+	return cuePipelineWrite(name, options, 'replace');
 }
 
 export async function cuePipelineRemove(name: string, options: RemoveOptions): Promise<void> {
@@ -293,34 +275,14 @@ export async function cuePipelineRename(
 	};
 
 	let result: RenamePipelineResult;
-	let via: 'app' | 'offline' = 'offline';
+	let via: 'app' | 'offline';
 	try {
-		if (shouldUseDesktopPolicyBridge({ dataDir: options.dataDir, json: options.json })) {
-			try {
-				const response = await withMaestroClient((client) =>
-					client.sendCommand<{
-						type: string;
-						ok: boolean;
-						data?: RenamePipelineResult;
-						error?: string;
-					}>(
-						{ type: 'cue_pipeline_rename', oldName, newName },
-						'cue_pipeline_rename_result',
-						15_000
-					)
-				);
-				if (!response.ok) {
-					throw new Error(response.error || 'Failed to rename pipeline');
-				}
-				result = response.data!;
-				via = 'app';
-			} catch (error) {
-				if (!(error instanceof MaestroNotRunningError)) throw error;
-				result = await runOffline();
-			}
-		} else {
-			result = await runOffline();
-		}
+		({ data: result, via } = await callCueBridgeOrOffline<RenamePipelineResult>(
+			'cue_pipeline_rename',
+			{ oldName, newName },
+			runOffline,
+			{ dataDir: options.dataDir, json: options.json, fallbackError: 'Failed to rename pipeline' }
+		));
 	} catch (error) {
 		reportError(error instanceof Error ? error.message : String(error), options);
 	}

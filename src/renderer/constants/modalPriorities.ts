@@ -89,6 +89,9 @@ export const MODAL_PRIORITIES = {
 	/** Gist publish confirmation modal - high priority */
 	GIST_PUBLISH: 980,
 
+	/** Commit message entry sits above the diff and below destructive confirmation. */
+	GIT_COMMIT: 970,
+
 	/** Playbook delete confirmation - high priority, appears on top of BatchRunner */
 	PLAYBOOK_DELETE_CONFIRM: 950,
 
@@ -156,6 +159,9 @@ export const MODAL_PRIORITIES = {
 
 	/** Federation settings conflicts: fields a hosted agent's host and this machine both changed */
 	FEDERATION_SETTINGS_CONFLICTS: 827,
+
+	/** Link a Federation host as a station in the Left Bar. */
+	LINK_STATION: 825,
 
 	/** Create new group modal */
 	CREATE_GROUP: 800,
@@ -228,6 +234,21 @@ export const MODAL_PRIORITIES = {
 
 	/** Recall's actions menu (Cmd+Enter or right-click on a result) */
 	RECALL_ACTIONS: 716,
+
+	/** OMP Workbench Background Jobs & Workers drawer (Alt+Meta+Shift+J) */
+	OMP_BACKGROUND_JOBS: 717,
+
+	/** OMP Workbench Stack Switcher (model roles, thinking, specialist agents) */
+	OMP_STACK_SWITCHER: 718,
+
+	/** OMP Workbench Session Tree & Branch Switcher (/tree) */
+	OMP_SESSION_TREE: 719,
+
+	/** OMP Workbench Fuzzy Scratchpad Folder Launcher (Alt+Meta+N) */
+	OMP_SCRATCHPAD_LAUNCHER: 721,
+
+	/** OMP Workbench Import Recent External Sessions modal */
+	OMP_IMPORT_SESSIONS: 722,
 
 	/** Tab context menu (right-click on tab) */
 	TAB_CONTEXT_MENU: 708,

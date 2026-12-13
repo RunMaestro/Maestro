@@ -1,8 +1,7 @@
 import { LITE_MIN_SETUP_REVISION, type Candidate } from '../../../shared/lite-discovery';
 import { request } from 'node:https';
 import { request as httpRequest } from 'node:http';
-import { tailnetDestination } from '../tailnet';
-import { lanDestination } from '../lan';
+import { resolvePrivateRoute } from '../pairing/transport';
 import { candidate, DISCOVERY_PATH, DISCOVERY_PROTOCOL, DISCOVERY_VERSION } from './types';
 import { PROTOCOL, SCOPE, CONNECT_PATH, CONNECTION_CAPABILITIES } from '../pairing/protocol';
 
@@ -111,15 +110,13 @@ export async function probeService(
 	const direct = row.endpoint.startsWith('http:');
 	let bound = {};
 	try {
-		if (direct && row.source !== 'tailscale' && row.source !== 'lan')
-			throw new Error('Not a private network host');
 		if (direct) {
-			if (row.source === 'lan') bound = await lanDestination(row.endpoint, signal);
-			else {
-				const route = await tailnetDestination(row.endpoint, signal);
-				if (route.peerId !== row.peerId) throw new Error('Tailscale node changed');
-				bound = route;
-			}
+			bound =
+				(await resolvePrivateRoute(row, {
+					signal,
+					nonPrivateError: 'Not a private network host',
+					peerMismatchError: 'Tailscale node changed',
+				})) ?? {};
 		}
 	} catch {
 		return {

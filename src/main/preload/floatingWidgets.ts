@@ -12,11 +12,14 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { bindInvoke, subscribeIpc } from './ipc-helpers';
 import type {
 	FloatingWidgetBounds,
 	FloatingWidgetId,
 	FloatingWidgetOverflow,
 } from '../../shared/floatingWidgets';
+
+const invoke = bindInvoke('floatingWidgets');
 
 /**
  * Listen on a channel whose first argument is a widget id, calling back only
@@ -27,11 +30,9 @@ function subscribeForWidget<T>(
 	id: FloatingWidgetId,
 	callback: (payload: T) => void
 ): () => void {
-	const handler = (_event: Electron.IpcRendererEvent, widgetId: FloatingWidgetId, payload: T) => {
+	return subscribeIpc<[FloatingWidgetId, T]>(channel, (widgetId, payload) => {
 		if (widgetId === id) callback(payload);
-	};
-	ipcRenderer.on(channel, handler);
-	return () => ipcRenderer.removeListener(channel, handler);
+	});
 }
 
 export function createFloatingWidgetsApi() {
@@ -39,50 +40,44 @@ export function createFloatingWidgetsApi() {
 		// --- The widget's window ---
 
 		/** Show the widget's window without taking focus. Resolves with whether it is visible. */
-		show: (id: FloatingWidgetId): Promise<boolean> =>
-			ipcRenderer.invoke('floatingWidgets:show', id),
+		show: invoke<[id: FloatingWidgetId], boolean>('show'),
 
 		/** Hide the widget's window (it is kept, not closed). Resolves with whether it is visible. */
-		hide: (id: FloatingWidgetId): Promise<boolean> =>
-			ipcRenderer.invoke('floatingWidgets:hide', id),
+		hide: invoke<[id: FloatingWidgetId], boolean>('hide'),
 
 		/** Show the window when hidden, hide it when shown. Resolves with whether it is visible. */
-		toggle: (id: FloatingWidgetId): Promise<boolean> =>
-			ipcRenderer.invoke('floatingWidgets:toggle', id),
+		toggle: invoke<[id: FloatingWidgetId], boolean>('toggle'),
 
 		/** Whether the widget's window is on screen or about to be. */
-		isVisible: (id: FloatingWidgetId): Promise<boolean> =>
-			ipcRenderer.invoke('floatingWidgets:isVisible', id),
+		isVisible: invoke<[id: FloatingWidgetId], boolean>('isVisible'),
 
 		/** Where the widget's window is, or null when it was never created. */
-		getBounds: (id: FloatingWidgetId): Promise<Electron.Rectangle | null> =>
-			ipcRenderer.invoke('floatingWidgets:getBounds', id),
+		getBounds: invoke<[id: FloatingWidgetId], Electron.Rectangle | null>('getBounds'),
 
 		/** Move or resize the widget's window (saved). Resolves with where it ended up. */
-		setBounds: (
-			id: FloatingWidgetId,
-			bounds: FloatingWidgetBounds
-		): Promise<Electron.Rectangle | null> =>
-			ipcRenderer.invoke('floatingWidgets:setBounds', id, bounds),
+		setBounds: invoke<
+			[id: FloatingWidgetId, bounds: FloatingWidgetBounds],
+			Electron.Rectangle | null
+		>('setBounds'),
 
 		/**
 		 * Keep the widget's window at least `width` px wide (not saved): the OS
 		 * window refuses a narrower drag and a narrower window is widened. 0 puts
 		 * the widget's own minimum back. Resolves with where the window ended up.
 		 */
-		setMinWidth: (id: FloatingWidgetId, width: number): Promise<Electron.Rectangle | null> =>
-			ipcRenderer.invoke('floatingWidgets:setMinWidth', id, width),
+		setMinWidth: invoke<[id: FloatingWidgetId, width: number], Electron.Rectangle | null>(
+			'setMinWidth'
+		),
 
 		/**
 		 * Borrow room past the widget's card for content taller than it (not
 		 * saved). `need` is how far each side would have to grow; resolves with
 		 * what the window granted. A zero need gives the room back.
 		 */
-		setOverflow: (
-			id: FloatingWidgetId,
-			need: FloatingWidgetOverflow
-		): Promise<FloatingWidgetOverflow> =>
-			ipcRenderer.invoke('floatingWidgets:setOverflow', id, need),
+		setOverflow: invoke<
+			[id: FloatingWidgetId, need: FloatingWidgetOverflow],
+			FloatingWidgetOverflow
+		>('setOverflow'),
 
 		// --- State: published by the authority, mirrored everywhere else ---
 

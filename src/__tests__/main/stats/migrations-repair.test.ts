@@ -30,15 +30,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import type Database from 'better-sqlite3';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 import { runMigrations, getCurrentVersion } from '../../../main/stats/migrations';
 import { ADD_QUERY_EVENT_TOKEN_COLUMNS } from '../../../main/stats/schema';
 import { INSERT_QUERY_EVENT_SQL } from '../../../main/stats/query-event-insert';

@@ -82,13 +82,15 @@ export function samePersistedValue(a: unknown, b: unknown): boolean {
 
 const same = (a: unknown, b: unknown): boolean => deepEqualJson(a, b);
 
-/**
- * Returns true if `incoming` differs from `baseline` on any host-persisted field that
- * `mergeRecord(..., preserveClient=true)` would actually consider (ignoring `deferredContent`,
- * `admissionRelease`, and `clientFields`). Used by web-desktop clients to avoid echoing
- * no-op `sessions:setMany` writes when only client-local or ephemeral UI fields changed.
- */
-export function hasRemotePersistedDiff(
+const TAB_COLLECTION_KEYS = new Set([
+	'aiTabs',
+	'terminalTabs',
+	'filePreviewTabs',
+	'browserTabs',
+	'snoozedTabs',
+]);
+
+function recordHasRemotePersistedDiff(
 	incoming: RecordData,
 	baseline: RecordData | undefined
 ): boolean {
@@ -97,19 +99,71 @@ export function hasRemotePersistedDiff(
 	const seen = new Set<string>();
 	for (const field of Object.keys(incoming)) {
 		seen.add(field);
-		if (field === 'deferredContent' || field === 'admissionRelease' || clientFields[field]) {
+		if (
+			field === 'deferredContent' ||
+			field === 'admissionRelease' ||
+			clientFields[field] ||
+			liveFields[field]
+		) {
+			continue;
+		}
+		if (TAB_COLLECTION_KEYS.has(field)) {
+			if (tabArrayHasRemotePersistedDiff(incoming[field], baseline[field])) return true;
 			continue;
 		}
 		if (!deepEqualJson(incoming[field], baseline[field])) return true;
 	}
 	for (const field of Object.keys(baseline)) {
 		if (seen.has(field)) continue;
-		if (field === 'deferredContent' || field === 'admissionRelease' || clientFields[field]) {
+		if (
+			field === 'deferredContent' ||
+			field === 'admissionRelease' ||
+			clientFields[field] ||
+			liveFields[field]
+		) {
+			continue;
+		}
+		if (TAB_COLLECTION_KEYS.has(field)) {
+			if (tabArrayHasRemotePersistedDiff(incoming[field], baseline[field])) return true;
 			continue;
 		}
 		if (!deepEqualJson(incoming[field], baseline[field])) return true;
 	}
 	return false;
+}
+
+function tabArrayHasRemotePersistedDiff(incoming: unknown, baseline: unknown): boolean {
+	if (incoming === baseline) return false;
+	if (!Array.isArray(incoming) || !Array.isArray(baseline)) {
+		return !deepEqualJson(incoming, baseline);
+	}
+	if (incoming.length !== baseline.length) return true;
+	for (let i = 0; i < incoming.length; i++) {
+		const a = incoming[i];
+		const b = baseline[i];
+		const aIsObj = typeof a === 'object' && a !== null && !Array.isArray(a);
+		const bIsObj = typeof b === 'object' && b !== null && !Array.isArray(b);
+		if (aIsObj && bIsObj) {
+			if (recordHasRemotePersistedDiff(a as RecordData, b as RecordData)) return true;
+		} else if (!deepEqualJson(a, b)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * Returns true if `incoming` differs from `baseline` on any host-persisted field that
+ * `mergeRecord(..., preserveClient=true, preserveLive=true)` would actually consider
+ * (ignoring `deferredContent`, `admissionRelease`, `clientFields`, and `liveFields`
+ * recursively across tab arrays). Used by web-desktop clients to avoid echoing no-op
+ * `sessions:setMany` writes when only client-local or ephemeral UI fields changed.
+ */
+export function hasRemotePersistedDiff(
+	incoming: RecordData,
+	baseline: RecordData | undefined
+): boolean {
+	return recordHasRemotePersistedDiff(incoming, baseline);
 }
 
 /**
@@ -158,6 +212,14 @@ const clientFields: Record<string, true> = {
 	stagedImages: true,
 	terminalDraftInput: true,
 	ptyInitialized: true,
+	scrollTop: true,
+	isAtBottom: true,
+	hasUnread: true,
+	fileExplorerScrollPos: true,
+	fileExplorerExpanded: true,
+	autoRunEditScrollPos: true,
+	autoRunPreviewScrollPos: true,
+	autoRunCursorPosition: true,
 };
 const liveFields: Record<string, true> = {
 	state: true,

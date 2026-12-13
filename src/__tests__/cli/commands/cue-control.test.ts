@@ -9,7 +9,8 @@
  * beside a headless host that cannot answer for Cue.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies, mockMaestroClientByType } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../cli/services/maestro-client')>()),
@@ -82,18 +83,8 @@ const subs = [
 	},
 ];
 
-function mockBridge(responses: Record<string, unknown>) {
-	const sent: Record<string, unknown>[] = [];
-	vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-		action({
-			sendCommand: vi.fn().mockImplementation((payload: Record<string, unknown>) => {
-				sent.push(payload);
-				return Promise.resolve(responses[payload.type as string]);
-			}),
-		} as never)
-	);
-	return sent;
-}
+const mockBridge = (responses: Record<string, unknown>) =>
+	mockMaestroClientByType(withMaestroClient, responses).sent;
 
 describe('resolveSubscription', () => {
 	it('matches a full id, a unique name, or a name narrowed by agent', () => {
@@ -109,16 +100,7 @@ describe('resolveSubscription', () => {
 });
 
 describe('cue enable/disable/activity', () => {
-	let exitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
-	});
+	const spies = useCliProcessSpies({ exitBehavior: '__exit__' });
 
 	it('enable sends the resolved id with enabled:true', async () => {
 		const sent = mockBridge({
@@ -139,7 +121,7 @@ describe('cue enable/disable/activity', () => {
 			toggle_cue_subscription: { type: 'toggle_cue_subscription_result', success: false },
 		});
 		await expect(cueDisable('on-pr', {})).rejects.toThrow('__exit__');
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('activity passes agent and limit, and fails on an error frame', async () => {
@@ -283,16 +265,12 @@ describe('cue enable/disable/activity', () => {
 				status: 'failed',
 				duration: 1000,
 			});
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('prints the same lines as the app, with a note on stderr', async () => {
 			appNotRunning();
-			vi.mocked(readRecentCueEventsReadOnly).mockReturnValue({
-				ok: true,
-				records,
-				source: 'live',
-			});
+			vi.mocked(readRecentCueEventsReadOnly).mockReturnValue({ ok: true, records, source: 'live' });
 
 			await cueActivity({});
 
@@ -390,7 +368,7 @@ describe('cue enable/disable/activity', () => {
 			});
 
 			await expect(cueActivity({ json: true })).rejects.toThrow('__exit__');
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 			expect(JSON.parse(printed())).toEqual({
 				success: false,
 				error:
@@ -405,7 +383,7 @@ describe('cue enable/disable/activity', () => {
 			});
 
 			await expect(cueActivity({})).rejects.toThrow('__exit__');
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 			expect(console.error).toHaveBeenCalledWith(
 				expect.stringContaining('better-sqlite3 cannot load here')
 			);
@@ -540,20 +518,13 @@ describe('cue enable/disable/activity', () => {
 			expect(console.error).toHaveBeenCalledWith(
 				'Read from cue.db: the headless host (`maestro-cli host`) is not running Cue here, or is an older build that cannot answer, so run output is not included.'
 			);
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('keeps a run in flight as running when another engine holds the Cue lock (host Cue `held`)', async () => {
 			hostBridge(['get_cue_activity']);
-			vi.mocked(readCueEngineLock).mockReturnValueOnce({
-				pid: 4242,
-				mode: 'standalone',
-			} as never);
-			vi.mocked(readRecentCueEventsReadOnly).mockReturnValue({
-				ok: true,
-				records,
-				source: 'live',
-			});
+			vi.mocked(readCueEngineLock).mockReturnValueOnce({ pid: 4242, mode: 'standalone' } as never);
+			vi.mocked(readRecentCueEventsReadOnly).mockReturnValue({ ok: true, records, source: 'live' });
 
 			await cueActivity({ json: true });
 
@@ -586,7 +557,7 @@ describe('cue enable/disable/activity', () => {
 
 			await expect(cueActivity({})).rejects.toThrow('__exit__');
 
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.Unsupported);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.Unsupported);
 			expect(console.error).toHaveBeenCalledWith(expect.stringContaining('rebuild and restart'));
 			expect(readRecentCueEventsReadOnly).not.toHaveBeenCalled();
 		});
@@ -596,7 +567,7 @@ describe('cue enable/disable/activity', () => {
 
 			await expect(cueActivity({ json: true })).rejects.toThrow('__exit__');
 
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.Timeout);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.Timeout);
 			expect(readRecentCueEventsReadOnly).not.toHaveBeenCalled();
 		});
 
@@ -615,7 +586,7 @@ describe('cue enable/disable/activity', () => {
 				subscriptionId: 'a1::p::on-pr',
 				enabled: true,
 			});
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 			expect(JSON.parse(printed())).toEqual({ success: false, error: refusal });
 		});
 
@@ -633,7 +604,7 @@ describe('cue enable/disable/activity', () => {
 				enabled: false,
 			});
 			expect(readCueSubscriptionsFromDisk).not.toHaveBeenCalled();
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('enable does not resolve from disk when an old desktop build echoes the list', async () => {
@@ -641,7 +612,7 @@ describe('cue enable/disable/activity', () => {
 
 			await expect(cueEnable('on-pr', {})).rejects.toThrow('__exit__');
 
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.Unsupported);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.Unsupported);
 			expect(readCueSubscriptionsFromDisk).not.toHaveBeenCalled();
 		});
 	});

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef } from 'react';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { useComposerVimMode } from '../../hooks/input/useComposerVimMode';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import {
 	useComposerInputStore,
 	selectAiComposerValue,
@@ -20,6 +21,7 @@ import { useImageAnnotatorStore } from '../ImageAnnotator/imageAnnotatorStore';
 import { useAgentCapabilities } from '../../hooks/agent/useAgentCapabilities';
 import { useScrollIntoView } from '../../hooks/ui/useScrollIntoView';
 import { useComposerVoice } from '../../hooks/voice/useComposerVoice';
+import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useThinkingItems } from '../../hooks/session/useThinkingItems';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { filterSlashCommands } from '../../utils/search';
@@ -48,6 +50,7 @@ import { TabCompletionPopover } from './overlays/TabCompletionPopover';
 import type { InputAreaProps } from './types';
 import { filterCommandHistory, getCurrentCommandHistory } from './utils/commandHistory';
 import { resolveCommandCwd } from '../../services/shellCommand';
+import { interruptTurnFromUI } from '../../services/turnInterrupt';
 import { CommandModeBar } from './components/CommandModeBar';
 import { MentionRoutingBar } from './components/MentionRoutingBar';
 import { useMentionRouting } from './hooks/useMentionRouting';
@@ -63,8 +66,13 @@ import {
 } from '../../services/aiCommand';
 import { codifyTurnSettings, projectTabProvider } from '../../utils/providerTabSessions';
 import { useComposerModelChoices } from './hooks/useComposerModelChoices';
-import { hasStandardApprovalChannel } from '../../../shared/agentMetadata';
+import { hasStandardApprovalChannel, getAgentDisplayName } from '../../../shared/agentMetadata';
 import { getSessionSshRemoteId } from '../../utils/sessionHelpers';
+import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
+import { resolveWorkbenchCommand } from '../../slashCommands';
+import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
+import { updateAiTab } from '../../stores/sessionStore';
+import { Sparkles, X } from 'lucide-react';
 import { removeStagedDesignPick, setStagedDesignPickNote } from '../../services/stagedDesignPicks';
 import type { StagedDesignPick } from '../../types';
 
@@ -173,6 +181,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		currentEffort,
 		availableModels = NO_OPTIONS,
 		availableEfforts = NO_OPTIONS,
+		loadingModelOptions,
 		onModelChange,
 		onEffortChange,
 		onRefreshModels,
@@ -183,6 +192,24 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	// are not re-rendered on every streaming log flush.
 	const ownsSession = useWindowContextOptional()?.ownsSession;
 	const thinkingItems = useThinkingItems(ownsSession);
+	// Studio shows the active tab's own progress inline in the transcript
+	// (StudioWorkingLine), so the busy pill above the composer keeps only work
+	// elsewhere: other tabs, other agents. On phone layouts ComposerSendColumn
+	// is omitted and Stop lives in the thinking pill, so keep the active tab's
+	// thinking item there.
+	const studio = useSettingsStore(selectStudioEnabled);
+	const phone = usePhoneLayout();
+	const pillItems = useMemo(
+		() =>
+			studio && !phone
+				? thinkingItems.filter(
+						(item) =>
+							item.session.id !== session.id ||
+							(item.tab !== null && item.tab.id !== session.activeTabId)
+					)
+				: thinkingItems,
+		[studio, phone, thinkingItems, session.id, session.activeTabId]
+	);
 
 	const spellCheckEnabled = useSettingsStore((state) => state.spellCheck);
 	const encoreFeatures = useSettingsStore((state) => state.encoreFeatures);
@@ -433,6 +460,14 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		[currentCommandHistory, commandHistoryFilter]
 	);
 
+	const handleComposerKeyDown = useComposerVimMode({
+		inputRef,
+		inputValue,
+		setInputValue,
+		isPopoverOpen: slashCommandOpen || commandHistoryOpen || tabCompletionOpen || atMentionOpen,
+		fallbackOnKeyDown: handleInputKeyDown,
+	});
+
 	// PERF: shared handoff flag so the keystroke path and the autosize effect don't
 	// both reflow the textarea on the same keystroke. onChange sets it and schedules
 	// a single deferred (rAF) resize; the effect, which fires synchronously in the
@@ -525,12 +560,44 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		[voice.voiceSupported, voice.isListening, handleToggleVoiceInput, voice.usesACappella]
 	);
 
-	const phoneHandleBusy = thinkingItems.length > 0 || !!autoRunState?.isRunning;
+	const phoneHandleBusy = studio
+		? !isShellInput &&
+			!isAiCommandDraft &&
+			(activeTab?.state === 'busy' || (!!autoRunState?.isRunning && !tabReadOnlyMode))
+		: thinkingItems.length > 0 || !!autoRunState?.isRunning;
 	// Chips are an AI draft, like staged images (which read empty in terminal mode).
 	const phoneHandleHasDraft =
 		inputValue.trim().length > 0 ||
 		stagedImages.length > 0 ||
 		(!isTerminalMode && stagedDesignPicks.length > 0);
+
+	// Studio: while the active tab works, Stop sits in the composer corner. With
+	// nothing to send it takes the Send slot; once there is a draft (or staged
+	// images), Send returns beside it, so typing ahead never stops the agent.
+	const sendStop = studio && !isTerminalMode && activeTab?.state === 'busy';
+	const sendVisible = !sendStop || phoneHandleHasDraft;
+	// Provider commands and prompt macros queue like ordinary messages. Only
+	// commands handled before dispatch should keep the immediate Send action.
+	const busyDraft = sendStop && commandMode === 'off';
+	const slash = busyDraft && inputValue.trimStart().startsWith('/') ? inputValue.trim() : '';
+	const workbench =
+		slash && encoreFeatures.ompWorkbench ? resolveWorkbenchCommand(slash, session) : null;
+	const warmCompact = useOmpWorkbenchStore(
+		(s) =>
+			workbench === '/compact' &&
+			!!selectOmpRuntimeForTab(s.sessions, session.id, activeTab?.id)?.warm
+	);
+	const immediate =
+		(slash && parseMaestroBuiltinCommand(slash, session.toolType)) ||
+		(workbench === '/compact' ? warmCompact : workbench);
+	const queueMessage = busyDraft && !immediate;
+	const sendTitle = isShellInput
+		? 'Run command (Enter)'
+		: isAiCommandDraft
+			? 'Generate command'
+			: queueMessage
+				? 'Queue a message'
+				: 'Send message';
 
 	const sendMenu = useAiSendMenu(theme, isTerminalMode, processInput);
 
@@ -541,6 +608,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		terminalCwd: isTerminalMode ? formatTerminalCwd(session) : undefined,
 		// The active tab's provider, so the permission pill reads in its words.
 		agentId: composerProvider.agent.toolType,
+		session,
 		hasStandardCapability,
 		permissionMode: toolbarBinding.permissionMode,
 		onPermissionModeChange: toolbarBinding.onPermissionModeChange,
@@ -554,8 +622,10 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		modelSources: modelChoices.modelSources,
 		autoModelTitle: modelChoices.autoModelTitle,
 		currentEffort,
+		lastReportedModel: activeTab?.lastReportedModel,
 		availableModels: modelChoices.modelOptions,
 		availableEfforts,
+		loadingModelOptions,
 		onModelChange,
 		onEffortChange,
 		onRefreshModels,
@@ -642,6 +712,12 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 			isBusy={phoneHandleBusy}
 			hasDraft={phoneHandleHasDraft}
 			warningBorder={showQueueingBorder}
+			sendStop={sendStop}
+			queueMessage={queueMessage}
+			onInterrupt={
+				sendStop ? () => void interruptTurnFromUI(session.id, activeTab.id) : handleInterrupt
+			}
+			sendVisible={sendVisible}
 			// MainPanelContent registers the toast avoid zone around all of InputArea.
 			avoidToasts={false}
 			raised
@@ -655,15 +731,15 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 							sourceSessionId={session.id}
 							sourceTabId={getActiveTab(session)?.id}
 							onSessionClick={onSessionClick}
-							// A message that LEADS with a mention is answered only by the consulted
-							// agents, so this agent never goes busy and the thinking pill (the usual
-							// home of Stop) never appears - leaving the user with nothing to press
-							// while other agents work on their behalf. Carry Stop here in exactly
-							// that case, and stay out of the way when the thinking pill is already
-							// offering it: both buttons run the same agent-level interrupt, so two
-							// of them on screen is just a second copy of one control.
+							// An unrelated running turn does not cover a mention-only consult.
 							onInterrupt={
-								thinkingItems.length > 0 || autoRunState?.isRunning ? undefined : handleInterrupt
+								studio
+									? sendStop || !activeTab
+										? undefined
+										: () => void interruptTurnFromUI(session.id, activeTab.id)
+									: thinkingItems.length > 0 || autoRunState?.isRunning
+										? undefined
+										: handleInterrupt
 							}
 						/>
 					)}
@@ -682,7 +758,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 					    watches Auto Runs on OTHER agents, which only it subscribes to. */}
 					{session.inputMode === 'ai' && (
 						<ThinkingStatusPill
-							thinkingItems={thinkingItems}
+							thinkingItems={pillItems}
 							theme={theme}
 							onSessionClick={onSessionClick}
 							namedSessions={namedSessions}
@@ -706,7 +782,58 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 
 					{/* AgentTaskListBar - the agent's current checklist, pinned above the
 					    composer so it doesn't scroll away with the conversation. */}
-					{session.inputMode === 'ai' && <AgentTaskListBar theme={theme} logs={activeTab?.logs} />}
+					{session.inputMode === 'ai' && (
+						<AgentTaskListBar
+							theme={theme}
+							logs={activeTab?.logs}
+							tabKey={`${session.id}:${activeTab?.id ?? 'default'}`}
+							onSteerTodoEdits={(note) => {
+								setInputValue(inputValue.trim() ? `${inputValue.trim()}\n\n${note}` : note);
+								inputRef.current?.focus();
+							}}
+						/>
+					)}
+
+					{/* Mid-thread CLI handoff notice - docked cleanly above the composer until sent or cleared. */}
+					{session.inputMode === 'ai' &&
+						activeTab?.pendingProviderHandoff?.toProvider === session.toolType && (
+							<div className="flex items-center">
+								<div
+									data-studio-handoff-strip
+									className="inline-flex items-center gap-2 text-xs px-3 py-1 rounded-t-lg border border-b-0 ml-5 -mb-px relative z-[1]"
+									style={{
+										borderColor: theme.colors.border,
+										backgroundColor: theme.colors.bgSidebar,
+										color: theme.colors.textDim,
+									}}
+								>
+									<Sparkles className="w-3 h-3 shrink-0" style={{ color: theme.colors.accent }} />
+									<span>
+										Continuing in{' '}
+										<strong style={{ color: theme.colors.textMain }}>
+											{getAgentDisplayName(session.toolType)}
+										</strong>{' '}
+										with prior thread context
+									</span>
+									<button
+										type="button"
+										data-studio-handoff-clear
+										onClick={() =>
+											updateAiTab(session.id, activeTab.id, (t) => ({
+												...t,
+												pendingProviderHandoff: undefined,
+											}))
+										}
+										title="Start fresh without prior thread context"
+										aria-label="Clear pending CLI handoff context"
+										className="p-0.5 rounded transition-colors"
+										style={{ color: theme.colors.textDim }}
+									>
+										<X className="w-3 h-3" />
+									</button>
+								</div>
+							</div>
+						)}
 				</>
 			}
 			overlays={
@@ -843,7 +970,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 					onInputFocus={onInputFocus}
 					onInputBlur={onInputBlur}
 					onChange={handleTextChange}
-					handleInputKeyDown={handleInputKeyDown}
+					handleInputKeyDown={handleComposerKeyDown}
 					handlePaste={handlePaste}
 					handleDrop={handleDrop}
 				/>
@@ -890,7 +1017,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 			showFlashNotification={showFlashNotification}
 			toolbarProps={toolbarProps}
 			onSend={processInput}
-			columnSendTitle={isTerminalMode ? 'Run command (Enter)' : 'Send message'}
+			sendTitle={sendTitle}
 			sendMenu={sendMenu}
 			// Only when A Cappella owns the microphone. With it off, the button stays
 			// the Web Speech dictation one in the toolbar row, which is touch-only -

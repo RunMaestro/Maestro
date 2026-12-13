@@ -37,7 +37,7 @@ import type {
 	MigrationRecord,
 	StatsInitializationResult,
 } from './types';
-import { LOG_CONTEXT } from './utils';
+import { LOG_CONTEXT, clearDatabaseStatements } from './utils';
 import { CREATE_META_TABLE_SQL } from './schema';
 import {
 	runMigrations,
@@ -46,7 +46,7 @@ import {
 	getTargetVersion,
 	hasPendingMigrations,
 } from './migrations';
-import { insertQueryEvent, getQueryEvents, clearQueryEventCache } from './query-events';
+import { insertQueryEvent, getQueryEvents } from './query-events';
 import { flushQueryEventsSync } from './query-events-buffer';
 import {
 	insertAutoRunSession,
@@ -56,16 +56,14 @@ import {
 	insertAutoRunTask,
 	getAutoRunTasks,
 	getAutoRunTurnsByHour,
-	clearAutoRunCache,
 } from './auto-run';
 import {
 	recordSessionCreated,
 	recordSessionClosed,
 	getSessionLifecycleEvents,
-	clearSessionLifecycleCache,
 } from './session-lifecycle';
-import { recordResilienceEvent, getResilienceEvents, clearResilienceCache } from './resilience';
-import { recordWizardRun, getWizardRuns, clearWizardRunsCache } from './wizard-runs';
+import { recordResilienceEvent, getResilienceEvents } from './resilience';
+import { recordWizardRun, getWizardRuns } from './wizard-runs';
 import {
 	recordLocalModelRun,
 	getLocalModelRuns,
@@ -99,25 +97,16 @@ import {
 	type QuerySourceTotals,
 	type QuerySourceDay,
 } from './delegation';
-import {
-	insertImageAnnotation,
-	clearImageAnnotationCache,
-	countImageAnnotations,
-} from './image-annotations';
+import { insertImageAnnotation, countImageAnnotations } from './image-annotations';
 import {
 	incrementShortcutUsage,
 	getShortcutUsageByDay,
 	getShortcutUsageTotal,
 	getShortcutUsageByShortcut,
-	clearShortcutUsageCache,
 } from './shortcut-usage';
 import { recordTokenSpeedSample, getTokenSpeedSources, clearTokenSpeedCache } from './token-speed';
 import type { TokenSpeedSample, TokenSpeedSource } from '../../shared/tokenSpeed';
-import {
-	recordWindowOpened,
-	getMultiWindowUsage,
-	clearMultiWindowUsageCache,
-} from './multi-window-usage';
+import { recordWindowOpened, getMultiWindowUsage } from './multi-window-usage';
 import type {
 	ShortcutUsageDay,
 	ShortcutUsageByShortcut,
@@ -257,34 +246,29 @@ export class StatsDB {
 			this.vacuumIfNeededWeekly();
 		} catch (error) {
 			// Close directly without flushing: the schema may be missing or half-migrated.
-			if (this.db) {
+			const closing = this.db;
+			if (closing) {
 				try {
-					this.db.close();
+					closing.close();
 				} catch {
 					// Ignore close errors so the original initialization failure propagates
 				}
 				this.db = null;
 			}
 			this.initialized = false;
-			this.clearStatementCaches();
+			this.clearStatementCaches(closing);
 			logger.error(`Failed to initialize stats database: ${error}`, LOG_CONTEXT);
 			throw error;
 		}
 	}
 
-	private clearStatementCaches(): void {
-		clearQueryEventCache();
-		clearAutoRunCache();
-		clearSessionLifecycleCache();
-		clearResilienceCache();
-		clearWizardRunsCache();
+	private clearStatementCaches(db?: Database.Database | null): void {
+		clearDatabaseStatements(db);
+		// These keep their own statement caches rather than the per-database one.
 		clearLocalModelRunsCache();
 		clearProxyRequestsCache();
 		clearSystemOneDecisionsCache();
-		clearImageAnnotationCache();
-		clearShortcutUsageCache();
 		clearTokenSpeedCache();
-		clearMultiWindowUsageCache();
 		clearAggregationCache();
 	}
 
@@ -307,11 +291,12 @@ export class StatsDB {
 		if (this.db) {
 			flushQueryEventsSync();
 
-			this.db.close();
+			const closing = this.db;
+			closing.close();
 			this.db = null;
 			this.initialized = false;
 
-			this.clearStatementCaches();
+			this.clearStatementCaches(closing);
 
 			logger.info('Stats database closed', LOG_CONTEXT);
 		}

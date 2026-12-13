@@ -35,6 +35,7 @@ import {
 import { parseCueAutoRunWorktree } from '../../../shared/cue/autorun-worktree';
 import { asTierLevel } from '../../../shared/modelTiers';
 import { parseRunOnTarget } from '../../../shared/local-models/run-on';
+import { isRecord } from '../../../shared/typeGuards';
 
 export interface PromptSpec {
 	inline?: string;
@@ -145,12 +146,12 @@ function normalizeGhLabels(value: unknown): string[] | undefined {
 function normalizeFilter(
 	filterValue: unknown
 ): Record<string, string | number | boolean> | undefined {
-	if (!filterValue || typeof filterValue !== 'object' || Array.isArray(filterValue)) {
+	if (!isRecord(filterValue)) {
 		return undefined;
 	}
 
 	const filterObj: Record<string, string | number | boolean> = {};
-	for (const [key, value] of Object.entries(filterValue as Record<string, unknown>)) {
+	for (const [key, value] of Object.entries(filterValue)) {
 		if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
 			filterObj[key] = value;
 			continue;
@@ -170,10 +171,10 @@ function normalizeFilter(
  * guarantees the shape, never the semantics.
  */
 function normalizeWebhook(webhookValue: unknown): CueWebhookConfig | undefined {
-	if (!webhookValue || typeof webhookValue !== 'object' || Array.isArray(webhookValue)) {
+	if (!isRecord(webhookValue)) {
 		return undefined;
 	}
-	const raw = webhookValue as Record<string, unknown>;
+	const raw = webhookValue;
 	const readString = (key: string): string | undefined => {
 		const value = raw[key];
 		return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
@@ -251,10 +252,10 @@ function normalizeCommand(
 	rawCommand: unknown,
 	subscriptionShellArgMode?: CueShellArgMode
 ): CueCommand | undefined {
-	if (!rawCommand || typeof rawCommand !== 'object' || Array.isArray(rawCommand)) {
+	if (!isRecord(rawCommand)) {
 		return undefined;
 	}
-	const cmd = rawCommand as Record<string, unknown>;
+	const cmd = rawCommand;
 	if (cmd.mode === 'shell' && typeof cmd.shell === 'string' && cmd.shell.trim().length > 0) {
 		// Reject empty/whitespace-only shell strings here to match the
 		// validator. Without this, a normalized `{ mode: 'shell', shell: '' }`
@@ -267,8 +268,8 @@ function normalizeCommand(
 			...(shellArgMode ? { shell_arg_mode: shellArgMode } : {}),
 		};
 	}
-	if (cmd.mode === 'cli' && cmd.cli && typeof cmd.cli === 'object' && !Array.isArray(cmd.cli)) {
-		const cli = cmd.cli as Record<string, unknown>;
+	if (cmd.mode === 'cli' && isRecord(cmd.cli)) {
+		const cli = cmd.cli;
 		if (cli.command === 'send' && typeof cli.target === 'string') {
 			return {
 				mode: 'cli',
@@ -286,10 +287,10 @@ function normalizeCommand(
 }
 
 function normalizeNotify(rawNotify: unknown): CueNotifyConfig | undefined {
-	if (!rawNotify || typeof rawNotify !== 'object' || Array.isArray(rawNotify)) {
+	if (!isRecord(rawNotify)) {
 		return undefined;
 	}
-	const raw = rawNotify as Record<string, unknown>;
+	const raw = rawNotify;
 	const result: CueNotifyConfig = {};
 	if (typeof raw.message === 'string') {
 		result.message = raw.message;
@@ -301,10 +302,10 @@ function normalizeNotify(rawNotify: unknown): CueNotifyConfig | undefined {
 }
 
 function normalizeAutoRun(rawAutoRun: unknown): CueAutoRunConfig | undefined {
-	if (!rawAutoRun || typeof rawAutoRun !== 'object' || Array.isArray(rawAutoRun)) {
+	if (!isRecord(rawAutoRun)) {
 		return undefined;
 	}
-	const raw = rawAutoRun as Record<string, unknown>;
+	const raw = rawAutoRun;
 	const documents =
 		Array.isArray(raw.documents) &&
 		raw.documents.every((value: unknown) => typeof value === 'string')

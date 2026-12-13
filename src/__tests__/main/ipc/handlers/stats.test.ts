@@ -8,6 +8,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerStatsHandlers } from '../../../../main/ipc/handlers/stats';
 import * as statsDbModule from '../../../../main/stats';
 import type { StatsDB } from '../../../../main/stats';
@@ -19,20 +20,17 @@ import { noteTurnActor, resetTurnActors } from '../../../../main/web-server/auth
 const openWindows = vi.hoisted(() => ({ all: [] as unknown[] }));
 
 // Mock electron's ipcMain, BrowserWindow, and app
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	BrowserWindow: { getAllWindows: vi.fn(() => openWindows.all) },
-	app: {
-		// Stats handler now registers a before-quit hook to flush the
-		// query-events buffer; tests don't exercise the hook so a noop is fine.
-		on: vi.fn(),
-		getPath: vi.fn().mockReturnValue('/mock/user/data'),
-		getVersion: vi.fn().mockReturnValue('0.0.0-test'),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		BrowserWindow: { getAllWindows: vi.fn(() => openWindows.all) },
+		app: {
+			// Stats handler now registers a before-quit hook to flush the
+			// query-events buffer; tests don't exercise the hook so a noop is fine.
+			getPath: vi.fn().mockReturnValue('/mock/user/data'),
+			getVersion: vi.fn().mockReturnValue('0.0.0-test'),
+		},
+	})
+);
 
 // The export handler delegates to exportUsageData (covered in
 // usage-export.test.ts); the token accessor would otherwise read real agent
@@ -84,16 +82,6 @@ function flushBuffer(count = 1): void {
 	bufferFlush.listener?.(count);
 }
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Mock the web-desktop bridge fanout. stats:updated now routes through
 // safeSend, which always broadcasts to bridge clients regardless of the
 // desktop renderer's liveness. Mocking it lets us assert web clients receive
@@ -104,7 +92,8 @@ vi.mock('../../../../main/web-server/handlers/bridgeHandlers', () => ({
 import { broadcastBridgeEvent } from '../../../../main/web-server/handlers/bridgeHandlers';
 
 describe('stats IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockStatsDB: Partial<StatsDB>;
 	let mockMainWindow: {
 		webContents: { send: ReturnType<typeof vi.fn>; isDestroyed: ReturnType<typeof vi.fn> };
@@ -182,18 +171,14 @@ describe('stats IPC handlers', () => {
 		getMainWindow = () => mockMainWindow;
 		openWindows.all = [mockMainWindow];
 
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Register handlers with our mock getMainWindow
 		registerStatsHandlers({});
 	});
 
 	afterEach(() => {
-		handlers.clear();
+		ipc.clear();
 	});
 
 	describe('registration', () => {

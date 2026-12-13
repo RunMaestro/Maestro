@@ -1,5 +1,8 @@
+import { useMemo } from 'react';
 import { getAgentDisplayName } from '../../../../../shared/agentMetadata';
 import { resolveCueHistoryRetentionDays } from '../../../../../shared/cue/retention';
+import { withLifetimeCueTime } from '../../../../../shared/delegation';
+import { useSettingsStore } from '../../../../stores/settingsStore';
 import { AgentComparisonChart } from '../../AgentComparisonChart';
 import { ChartErrorBoundary } from '../../ChartErrorBoundary';
 import { DelegationScoreCard } from '../../DelegationScoreCard';
@@ -13,9 +16,6 @@ import { OverviewTokenSpeed } from '../../TokenSpeedCards';
 import { YearInPixelsStrip } from '../../YearInPixelsStrip';
 import { DashboardSection } from '../components';
 import { DashboardTabPanel } from './DashboardTabPanel';
-import { useMemo } from 'react';
-import { useSettingsStore } from '../../../../stores/settingsStore';
-import { withLifetimeCueTime } from '../../../../../shared/delegation';
 import type { OverviewViewProps } from './types';
 
 export function OverviewView({
@@ -29,9 +29,6 @@ export function OverviewView({
 	cueSourceTotals,
 	delegationTotals,
 	lifetimeDelegation,
-	focusedSection,
-	setSectionRef,
-	handleSectionKeyDown,
 }: OverviewViewProps) {
 	// The milestone high-water mark is read here rather than threaded down from
 	// the modal: the score card is the only consumer, and the store is already
@@ -72,142 +69,105 @@ export function OverviewView({
 	const showLocation = (data.byLocation?.remote ?? 0) > 0;
 
 	const sourceChart = (
-		<ChartErrorBoundary theme={theme} chartName="Query Source">
-			<SourceDistributionChart
-				data={data}
-				theme={theme}
-				colorBlindMode={colorBlindMode}
-				delegation={delegationTotals}
-				includeCue={cueEnabled}
-				cueTokens={cueSourceTotals?.tokens ?? null}
-				cueRetentionDays={cueRetentionDays}
-			/>
-		</ChartErrorBoundary>
+		<SourceDistributionChart
+			data={data}
+			theme={theme}
+			colorBlindMode={colorBlindMode}
+			delegation={delegationTotals}
+			includeCue={cueEnabled}
+			cueTokens={cueSourceTotals?.tokens ?? null}
+			cueRetentionDays={cueRetentionDays}
+		/>
 	);
 
 	return (
 		<DashboardTabPanel viewMode="overview">
 			<DashboardSection
 				sectionId="year-in-pixels"
-				focusedSection={focusedSection}
-				setSectionRef={setSectionRef}
-				handleSectionKeyDown={handleSectionKeyDown}
-				theme={theme}
+				chartName="Year In Pixels"
 				style={{ animationDelay: '0ms' }}
 			>
-				<ChartErrorBoundary theme={theme} chartName="Year In Pixels">
-					<YearInPixelsStrip
-						data={data}
-						theme={theme}
-						colorBlindMode={colorBlindMode}
-						timeRange={timeRange}
-					/>
-				</ChartErrorBoundary>
+				<YearInPixelsStrip
+					data={data}
+					theme={theme}
+					colorBlindMode={colorBlindMode}
+					timeRange={timeRange}
+				/>
 			</DashboardSection>
 
 			<DashboardSection
 				sectionId="summary-cards"
-				focusedSection={focusedSection}
-				setSectionRef={setSectionRef}
-				handleSectionKeyDown={handleSectionKeyDown}
-				theme={theme}
+				chartName="Summary Cards"
 				style={{ animationDelay: '0ms' }}
 			>
-				<ChartErrorBoundary theme={theme} chartName="Summary Cards">
-					<SummaryCards
-						data={data}
-						theme={theme}
-						columns={layout.summaryCardsCols}
-						sessions={sessions}
-						groups={groups}
-						delegation={delegationTotals}
-						cueRetentionDays={cueRetentionDays}
-						colorBlindMode={colorBlindMode}
-					/>
-				</ChartErrorBoundary>
+				<SummaryCards
+					data={data}
+					theme={theme}
+					columns={layout.summaryCardsCols}
+					sessions={sessions}
+					groups={groups}
+					delegation={delegationTotals}
+					cueRetentionDays={cueRetentionDays}
+					colorBlindMode={colorBlindMode}
+				/>
 			</DashboardSection>
 
 			<DashboardSection
 				sectionId="token-speed"
-				focusedSection={focusedSection}
-				setSectionRef={setSectionRef}
-				handleSectionKeyDown={handleSectionKeyDown}
-				theme={theme}
+				chartName="Tokens per Second"
 				style={{ animationDelay: '0ms' }}
 			>
-				<ChartErrorBoundary theme={theme} chartName="Tokens per Second">
-					<OverviewTokenSpeed timeRange={timeRange} theme={theme} />
-				</ChartErrorBoundary>
+				<OverviewTokenSpeed timeRange={timeRange} theme={theme} />
 			</DashboardSection>
 
 			<DashboardSection
 				sectionId="delegation-score"
-				focusedSection={focusedSection}
-				setSectionRef={setSectionRef}
-				handleSectionKeyDown={handleSectionKeyDown}
-				theme={theme}
+				chartName="Delegation Score"
 				style={{ animationDelay: '25ms' }}
 			>
-				<ChartErrorBoundary theme={theme} chartName="Delegation Score">
-					<DelegationScoreCard
-						totals={lifetimeTotals}
-						theme={theme}
-						colorBlindMode={colorBlindMode}
-						unlockedMilestone={delegationMilestone}
-						onUnlockMilestone={unlockDelegationMilestone}
-					/>
-				</ChartErrorBoundary>
+				<DelegationScoreCard
+					totals={lifetimeTotals}
+					theme={theme}
+					colorBlindMode={colorBlindMode}
+					unlockedMilestone={delegationMilestone}
+					onUnlockMilestone={unlockDelegationMilestone}
+				/>
 			</DashboardSection>
 
 			<DashboardSection
 				sectionId="query-percentiles"
-				focusedSection={focusedSection}
-				setSectionRef={setSectionRef}
-				handleSectionKeyDown={handleSectionKeyDown}
-				theme={theme}
+				chartName="Query Duration Percentiles"
 				style={{ animationDelay: '50ms' }}
 			>
-				<ChartErrorBoundary theme={theme} chartName="Query Duration Percentiles">
-					<PercentilesCard
-						theme={theme}
-						title="Query Duration Percentiles"
-						unitLabel="queries"
-						breakdownLabel="By Provider"
-						distribution={data.queryDurationPercentiles}
-						breakdown={percentileBreakdown}
-					/>
-				</ChartErrorBoundary>
+				<PercentilesCard
+					theme={theme}
+					title="Query Duration Percentiles"
+					unitLabel="queries"
+					breakdownLabel="By Provider"
+					distribution={data.queryDurationPercentiles}
+					breakdown={percentileBreakdown}
+				/>
 			</DashboardSection>
 
 			<DashboardSection
 				sectionId="agent-comparison"
-				focusedSection={focusedSection}
-				setSectionRef={setSectionRef}
-				handleSectionKeyDown={handleSectionKeyDown}
-				theme={theme}
+				chartName="Provider Comparison"
 				style={{ minHeight: '180px', animationDelay: '100ms' }}
 			>
-				<ChartErrorBoundary theme={theme} chartName="Provider Comparison">
-					<AgentComparisonChart data={data} theme={theme} colorBlindMode={colorBlindMode} />
-				</ChartErrorBoundary>
+				<AgentComparisonChart data={data} theme={theme} colorBlindMode={colorBlindMode} />
 			</DashboardSection>
 
 			<DashboardSection
 				sectionId="provider-trends"
-				focusedSection={focusedSection}
-				setSectionRef={setSectionRef}
-				handleSectionKeyDown={handleSectionKeyDown}
-				theme={theme}
+				chartName="Provider Trends"
 				style={{ minHeight: '260px', animationDelay: '125ms' }}
 			>
-				<ChartErrorBoundary theme={theme} chartName="Provider Trends">
-					<ProviderTrendsChart
-						data={data}
-						timeRange={timeRange}
-						theme={theme}
-						colorBlindMode={colorBlindMode}
-					/>
-				</ChartErrorBoundary>
+				<ProviderTrendsChart
+					data={data}
+					timeRange={timeRange}
+					theme={theme}
+					colorBlindMode={colorBlindMode}
+				/>
 			</DashboardSection>
 
 			{showLocation ? (
@@ -220,10 +180,7 @@ export function OverviewView({
 				>
 					<DashboardSection
 						sectionId="source-distribution"
-						focusedSection={focusedSection}
-						setSectionRef={setSectionRef}
-						handleSectionKeyDown={handleSectionKeyDown}
-						theme={theme}
+						chartName="Query Source"
 						className="outline-none rounded-lg transition-shadow"
 						style={{ minHeight: '240px' }}
 					>
@@ -232,29 +189,17 @@ export function OverviewView({
 
 					<DashboardSection
 						sectionId="location-distribution"
-						focusedSection={focusedSection}
-						setSectionRef={setSectionRef}
-						handleSectionKeyDown={handleSectionKeyDown}
-						theme={theme}
+						chartName="Query Location"
 						className="outline-none rounded-lg transition-shadow"
 						style={{ minHeight: '240px' }}
 					>
-						<ChartErrorBoundary theme={theme} chartName="Query Location">
-							<LocationDistributionChart
-								data={data}
-								theme={theme}
-								colorBlindMode={colorBlindMode}
-							/>
-						</ChartErrorBoundary>
+						<LocationDistributionChart data={data} theme={theme} colorBlindMode={colorBlindMode} />
 					</DashboardSection>
 				</div>
 			) : (
 				<DashboardSection
 					sectionId="source-distribution"
-					focusedSection={focusedSection}
-					setSectionRef={setSectionRef}
-					handleSectionKeyDown={handleSectionKeyDown}
-					theme={theme}
+					chartName="Query Source"
 					style={{ minHeight: '240px', animationDelay: '150ms' }}
 				>
 					{sourceChart}
@@ -263,10 +208,6 @@ export function OverviewView({
 
 			<DashboardSection
 				sectionId="radial-activity"
-				focusedSection={focusedSection}
-				setSectionRef={setSectionRef}
-				handleSectionKeyDown={handleSectionKeyDown}
-				theme={theme}
 				style={{ minHeight: '320px', animationDelay: '175ms' }}
 			>
 				<div

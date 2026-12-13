@@ -390,6 +390,7 @@ export function QueuedItemEditModal({
 								isVisible={showTurnSettings && nativeAgent?.toolType !== 'grok'}
 								theme={theme}
 								menuAlign="end"
+								provider={session?.toolType}
 								currentModel={turnSettings.model ?? providerOptions.defaultModel}
 								currentEffort={turnSettings.effort ?? providerOptions.defaultEffort}
 								availableModels={modelOptions}

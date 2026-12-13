@@ -141,7 +141,7 @@ const { data, loading, error } = useDashboardResource(
 **Colorblind-Friendly Palettes:**
 
 ```typescript
-import { COLORBLIND_AGENT_PALETTE, getColorBlindAgentColor } from '../constants/colorblindPalettes';
+import { COLORBLIND_AGENT_PALETTE } from '../constants/colorblindPalettes';
 // Wong-based palette with high contrast for accessibility
 ```
 
@@ -173,7 +173,7 @@ The Document Graph (`src/renderer/components/DocumentGraph/`) visualizes markdow
 
 It renders to a **single HTML canvas**, not to React Flow. `MindMap.tsx` owns one `<canvas>` and its zoom, pan, and pointer handling; `mindMapCanvas.ts` paints the node cards, pills, icons, and links into it by hand so the painted glyph and the click hit test cannot drift. That is why the graph can hold hundreds of documents without the DOM node count becoming the bottleneck, and it is also the constraint behind most of the patterns below: nothing here is a React component that can be styled or queried, so hit testing, layout, and text truncation are all arithmetic the module has to do itself.
 
-**Two node components in this directory are unused.** `DocumentNode.tsx` and `ExternalLinkNode.tsx` belong to the former React Flow renderer. `layoutAlgorithms.ts` still supplies the Delegation Graph's React Flow editor; it does not drive the Document Graph canvas.
+**One file in this directory is not part of the Document Graph canvas.** `layoutAlgorithms.ts` supplies the Delegation Graph's React Flow editor (`DelegationGraph/delegationLayouts.ts`); it does not drive the Document Graph canvas.
 
 ### Architecture
 
@@ -194,10 +194,6 @@ src/renderer/components/DocumentGraph/
 ├── GraphMiniMap.tsx             # Bottom-left overview, click/drag to jump
 ├── GraphLegend.tsx              # Help panel: node/edge types, shortcuts, scroll mode toggle
 ├── NodeContextMenu.tsx          # Right-click context menu
-├── NodeBreadcrumb.tsx           # Path breadcrumb for selected node
-│
-├── DocumentNode.tsx             # UNUSED - React Flow leftover
-├── ExternalLinkNode.tsx         # UNUSED - React Flow leftover
 └── layoutAlgorithms.ts          # Shared React Flow layouts used by the delegation editor
 
 src/renderer/utils/

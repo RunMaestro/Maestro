@@ -12,6 +12,7 @@
 
 import * as os from 'os';
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { installCliProcessSpies } from '../helpers/cliCommandHarness';
 import type * as PeerResolverModule from '../../../cli/services/peer-resolver';
 
 vi.mock('../../../cli/services/peer-resolver', async (importOriginal) => {
@@ -205,11 +206,11 @@ describe('peer:agent targets', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation((code) => {
-			throw new Error(`process.exit(${code})`);
-		});
+		({
+			consoleSpy: logSpy,
+			consoleErrorSpy: errorSpy,
+			processExitSpy: exitSpy,
+		} = installCliProcessSpies());
 	});
 
 	afterEach(() => {

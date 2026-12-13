@@ -69,6 +69,7 @@ Built-in features work with the community plugin subsystem switched off - that i
 | [A Cappella](./voice-mode)                      | UI         | `Opt+Cmd+V` / `Win+Alt+V`              | Voice interface (Beta): speak a request, have it routed to an agent, and hear the reply read back                                     |
 | [Dataview](./dataview)                          | Data       | -                                      | Renders Obsidian Dataview queries as live tables, lists, and task lists in File Preview and the Auto Run preview                      |
 | [Web Login](./remote-control#requiring-a-login) | UI         | -                                      | Requires a username and password on the web interface, and attributes every turn to the person who sent it                            |
+| [Studio](./studio)                              | UI         | -                                      | A calmer, conversation-first main window: a quiet Left Bar, a centered transcript, and a floating composer                            |
 
 Features without a shortcut are not opened from the keyboard: they change how something you already use behaves, rather than putting a new surface on screen.
 

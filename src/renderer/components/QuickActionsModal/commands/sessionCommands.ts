@@ -1,7 +1,7 @@
 import type React from 'react';
 import { getAgentDisplayName, getAgentLoginCommand } from '../../../../shared/agentMetadata';
 import { startManualReauth } from '../../../stores/authOutageStore';
-import { getModalActions, useModalStore } from '../../../stores/modalStore';
+import { useModalStore } from '../../../stores/modalStore';
 import { canExportAgent } from '../../../utils/agentBundles';
 import type { Session } from '../../../types';
 import { sessionJumpShortcut } from '../../../utils/sessionJumpSlots';
@@ -181,7 +181,7 @@ export function buildSessionManagementCommands({
 			action: () => {
 				const { providerKey } = startManualReauth(activeSession.id);
 				setQuickActionOpen(false);
-				if (providerKey) getModalActions().openReauthModal({ providerKey });
+				if (providerKey) useModalStore.getState().openModal('reauth', { providerKey });
 			},
 		});
 	}

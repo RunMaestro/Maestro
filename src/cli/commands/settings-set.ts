@@ -13,41 +13,11 @@ import {
 } from '../../shared/settingsMetadata';
 import { resolveMediaModelDirectory } from '../../main/plugins/plugin-media-tools';
 import { failCommand } from '../services/session-command';
+import { parseCliCoercedValue } from '../utils/parse';
 
 interface SettingsSetOptions {
 	json?: boolean;
 	raw?: string;
-}
-
-/**
- * Parse a CLI value string into the appropriate JS type.
- * - "true"/"false" → boolean
- * - numeric strings → number
- * - "null" → null
- * - JSON arrays/objects → parsed
- * - everything else → string
- */
-function parseValue(input: string): unknown {
-	if (input === 'true') return true;
-	if (input === 'false') return false;
-	if (input === 'null') return null;
-
-	// Try number (but not empty string or strings with leading zeros like "007")
-	if (input !== '' && !/^0\d/.test(input)) {
-		const num = Number(input);
-		if (!isNaN(num) && isFinite(num)) return num;
-	}
-
-	// Try JSON for arrays/objects
-	if (input.startsWith('[') || input.startsWith('{')) {
-		try {
-			return JSON.parse(input);
-		} catch {
-			// Fall through to string
-		}
-	}
-
-	return input;
 }
 
 export async function settingsSet(
@@ -66,16 +36,7 @@ export async function settingsSet(
 		}
 
 		// Parse the value
-		let parsedValue: unknown;
-		if (options.raw !== undefined) {
-			try {
-				parsedValue = JSON.parse(options.raw);
-			} catch (e) {
-				throw new Error(`Invalid JSON in --raw: ${e instanceof Error ? e.message : String(e)}`);
-			}
-		} else {
-			parsedValue = parseValue(value);
-		}
+		let parsedValue = parseCliCoercedValue(value, options.raw);
 
 		// A setting that is one object with a field table (the A Cappella blob)
 		// is checked against it: its readers sanitise, so a bad value would be

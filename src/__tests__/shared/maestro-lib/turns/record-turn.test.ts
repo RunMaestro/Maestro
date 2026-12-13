@@ -17,10 +17,6 @@ vi.mock('fs/promises', async (importOriginal) => ({
 }));
 
 vi.mock('electron', () => ({ app: { getPath: vi.fn(() => userData) } }));
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-vi.mock('../../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import { HistoryManager } from '../../../../main/history-manager';
 import { createAgentRepository } from '../../../../shared/maestro-lib/agents/repository';
@@ -888,9 +884,9 @@ describe('turn records', () => {
 
 		it.each([
 			['sticky', ['user', 'thinking', 'tool', 'stdout']],
-			['on', ['user', 'stdout']],
-			['off', ['user', 'stdout']],
-			[undefined, ['user', 'stdout']],
+			['on', ['user', 'tool', 'stdout']],
+			['off', ['user', 'tool', 'stdout']],
+			[undefined, ['user', 'tool', 'stdout']],
 		])(
 			'writes what a %s tab keeps of the streamed thinking and tool cards (P7)',
 			(mode, sources) => {

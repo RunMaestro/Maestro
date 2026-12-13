@@ -16,20 +16,7 @@ vi.mock('electron', () => ({
 	},
 }));
 
-// Mock logger
-vi.mock('../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Mock Sentry so we can assert which failures are (and are not) reported.
-vi.mock('../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
 
 // Mock fs module. PR-C 1.6 - history-manager now uses fs/promises, but the
 // existing assertions are written against the sync mocks. We bridge the
@@ -37,17 +24,7 @@ vi.mock('../../main/utils/sentry', () => ({
 // existing setup (mockExistsSync.mockImplementation(...), etc.) keeps
 // driving behavior, and assertions on mockReadFileSync / mockWriteFileSync /
 // mockMkdirSync / mockUnlinkSync / mockReaddirSync continue to fire.
-vi.mock('fs', () => ({
-	existsSync: vi.fn(),
-	mkdirSync: vi.fn(),
-	readFileSync: vi.fn(),
-	writeFileSync: vi.fn(),
-	appendFileSync: vi.fn(),
-	readdirSync: vi.fn(),
-	unlinkSync: vi.fn(),
-	watch: vi.fn(),
-	constants: { F_OK: 0 },
-}));
+vi.mock('fs', async () => (await import('../helpers/mockFs')).createMockFsSync());
 
 // Bridge fs/promises to the sync mocks above so test setup like
 // `mockReadFileSync.mockReturnValue(...)` still drives the async code path

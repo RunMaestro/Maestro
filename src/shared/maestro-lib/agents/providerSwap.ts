@@ -35,6 +35,7 @@ import { isValidAgentId } from '../../agentIds';
 import type { RunOnTarget } from '../../local-models/run-on';
 import { OFF_TOKEN_PROXY_FIELDS } from '../../local-models/token-proxy';
 import { canonicalJson } from '../../canonicalJson';
+import type { HarnessControlMode } from '../providers/native-control';
 import type { ToolType, UsageStats } from '../../types';
 import { mapAgentAiTabs, switchTabProvider } from '../translation/session';
 import type { AiTabContainers } from '../translation/session';
@@ -77,6 +78,45 @@ export type NativeSessionBinding =
 			/** Canonical cwd on that host, never expanded using another host's home. */
 			readonly cwd: string;
 	  };
+
+/** Keep only the canonical ownership fields; malformed supplied scope stays explicitly unknown. */
+export function parseNativeSessionBinding(raw: unknown): NativeSessionBinding | undefined {
+	if (raw === undefined) return undefined;
+	const unknown: NativeSessionBinding = { version: 1, state: 'unknown', reason: 'unobserved' };
+	if (!raw || typeof raw !== 'object') return unknown;
+	const r = raw as Record<string, unknown>;
+	if (r.version !== 1) return unknown;
+	if (r.state === 'unknown')
+		return { ...unknown, reason: r.reason === 'legacy' ? 'legacy' : 'unobserved' };
+	const host = r.host && typeof r.host === 'object' ? (r.host as Record<string, unknown>) : {};
+	const nativeSessionId = typeof r.nativeSessionId === 'string' ? r.nativeSessionId : undefined;
+	const accountRef = typeof r.accountRef === 'string' ? r.accountRef : undefined;
+	const cwd = typeof r.cwd === 'string' ? r.cwd : undefined;
+	const identity = typeof host.identity === 'string' ? host.identity : undefined;
+	if (
+		r.state !== 'bound' ||
+		typeof r.provider !== 'string' ||
+		!isValidAgentId(r.provider) ||
+		(host.kind !== 'local' && host.kind !== 'ssh') ||
+		!nativeSessionId ||
+		!accountRef ||
+		!cwd ||
+		!identity ||
+		[nativeSessionId, accountRef, cwd, identity].some(
+			(value) => !value.trim() || value.includes('\0')
+		)
+	)
+		return unknown;
+	return {
+		version: 1,
+		state: 'bound',
+		provider: r.provider,
+		nativeSessionId,
+		accountRef,
+		cwd,
+		host: { kind: host.kind, identity },
+	};
+}
 
 /** Compare observed ownership, including account/endpoint, rather than a native ID alone. */
 export function matchesNativeSessionBinding(
@@ -123,6 +163,11 @@ export interface ProviderTabSession {
 	customModel?: string;
 	customEffort?: string;
 	runOn?: RunOnTarget;
+	lastReportedModel?: string;
+	/** Stable id of the last tab log entry already seen by this provider session when parked. */
+	parkedAtLogId?: string;
+	/** Timestamp of that last seen log entry (fallback if log trimming drops parkedAtLogId). */
+	parkedAtTimestamp?: number;
 }
 
 /** The AI tab fields a provider switch reads and writes. */
@@ -165,6 +210,8 @@ export interface ProviderAgentOverrides {
 	enableMaestroP?: boolean;
 	maestroPMode?: 'interactive' | 'dynamic';
 	maestroPPath?: string;
+	/** Native vs current transport mode is provider-specific and must never leak across swaps (e.g. OMP -> Claude). */
+	harnessControlMode?: HarnessControlMode;
 }
 
 // Keyed by every field of ProviderAgentOverrides, so a field added there fails
@@ -183,6 +230,7 @@ const OVERRIDE_KEY_SET: Record<keyof ProviderAgentOverrides, true> = {
 	enableMaestroP: true,
 	maestroPMode: true,
 	maestroPPath: true,
+	harnessControlMode: true,
 };
 
 /** Every agent-level field a provider switch parks and restores. */

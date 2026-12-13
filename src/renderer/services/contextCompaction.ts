@@ -19,12 +19,12 @@ import {
 	type ContextCompactionBlocker,
 } from '../../shared/contextCompaction';
 import { getClaudeTokenSourceFields } from '../../shared/claudeTokenMode';
-import { selectSessionById, updateAiTab, useSessionStore } from '../stores/sessionStore';
+import { getSessionAiTab, getSessionById, updateAiTab } from '../stores/sessionStore';
 import { captureQueuedTurnSettings, projectTabProvider } from '../utils/providerTabSessions';
 import { hostedTargetOf } from './hostedTurns';
 import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
-import type { AITab, LogEntry, Session, ToolType } from '../types';
+import type { LogEntry, Session, ToolType } from '../types';
 
 type CompactionRecord = NonNullable<LogEntry['contextCompaction']>;
 
@@ -83,10 +83,6 @@ export function registerContextCompactionSpawner(fn: HiddenTurnSpawner | null): 
 	hiddenTurnSpawner = fn;
 }
 
-function findTab(session: Session | undefined, tabId: string): AITab | undefined {
-	return session?.aiTabs?.find((tab) => tab.id === tabId);
-}
-
 /**
  * Whether this tab's provider session can be compacted right now: the provider
  * has a compaction command, the tab has a session to resume, and a spawner is
@@ -98,13 +94,13 @@ export function canCompactTabContext(
 	provider?: ToolType
 ): boolean {
 	if (!hiddenTurnSpawner) return false;
-	const session = selectSessionById(sessionId)(useSessionStore.getState());
+	const session = getSessionById(sessionId);
 	if (!session) return false;
 	// A hosted agent's provider session lives on its host, and the hidden compaction turn spawns
 	// here, where a hosted agent's launch is refused: no compaction, so the message is held with
 	// its error (never dropped by a compaction that cannot land; bot review on #2171).
 	if (hostedTargetOf(session)) return false;
-	const projected = projectTabProvider(session, findTab(session, tabId), provider);
+	const projected = projectTabProvider(session, getSessionAiTab(sessionId, tabId), provider);
 	return !!getContextCompactCommand(projected.agent.toolType) && !!projected.tab?.agentSessionId;
 }
 
@@ -117,8 +113,8 @@ export function getTabContextCompactionBlocker(
 	sessionId: string,
 	tabId: string
 ): ContextCompactionBlocker | null {
-	const session = selectSessionById(sessionId)(useSessionStore.getState());
-	if (!session || !findTab(session, tabId)) return null;
+	const session = getSessionById(sessionId);
+	if (!session || !getSessionAiTab(sessionId, tabId)) return null;
 	return getContextCompactionBlocker(session.toolType) ?? null;
 }
 
@@ -135,11 +131,11 @@ export async function compactTabContext(
 	tabId: string,
 	provider?: ToolType
 ): Promise<ContextCompactionResult> {
-	const savedSession = selectSessionById(sessionId)(useSessionStore.getState());
+	const savedSession = getSessionById(sessionId);
 	if (!savedSession) return { success: false, error: 'This conversation cannot be compacted.' };
 	const { agent: session, tab } = projectTabProvider(
 		savedSession,
-		findTab(savedSession, tabId),
+		getSessionAiTab(sessionId, tabId),
 		provider
 	);
 	const command = getContextCompactCommand(session?.toolType);
@@ -198,8 +194,7 @@ export function recordContextCompaction(
 	sessionId: string,
 	tabId: string
 ): ContextCompactionRef | null {
-	const session = selectSessionById(sessionId)(useSessionStore.getState());
-	if (!findTab(session, tabId)) return null;
+	if (!getSessionAiTab(sessionId, tabId)) return null;
 
 	const entry = buildContextCompactionLogEntry('pending');
 	updateAiTab(sessionId, tabId, (tab) => ({ ...tab, logs: [...tab.logs, entry] }));

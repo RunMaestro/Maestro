@@ -144,7 +144,31 @@ describe('Process BrowserTabRemote Preload API', () => {
 				false,
 				undefined,
 				undefined,
-				control
+				control,
+				undefined
+			);
+		});
+
+		it('forwards the quiet-completion placement of a main-opened tab', () => {
+			const api = createBrowserTabRemoteApi();
+			const callback = vi.fn();
+			api.onRemoteNewAITabWithPrompt(callback);
+			const handler = mockOn.mock.calls.find(
+				([channel]) => channel === 'remote:newAITabWithPrompt'
+			)![1];
+			// sessionId, prompt, responseChannel, background, hidden, consultChain,
+			// mentionRouting, control, quietCompletion.
+			handler(null, 'caller', 'result', 'reply', true, true, undefined, undefined, undefined, true);
+			expect(callback).toHaveBeenCalledWith(
+				'caller',
+				'result',
+				'reply',
+				true,
+				true,
+				undefined,
+				undefined,
+				undefined,
+				true
 			);
 		});
 	});

@@ -70,7 +70,8 @@ export type UiSurfaceEncoreFlag =
 	| 'quickChat'
 	| 'throughputGauge'
 	| 'promptLinks'
-	| 'recall';
+	| 'recall'
+	| 'ompWorkbench';
 
 export interface UiSurface {
 	/** CLI name (kebab-case), and the wire value on the `open_modal` message. */
@@ -322,6 +323,55 @@ export const UI_SURFACES: UiSurface[] = [
 		encore: 'recall',
 	},
 	{
+		id: 'omp-background-jobs',
+		label: 'Background Jobs & Workers',
+		aliases: ['bgjobs', 'jobs', 'workers'],
+		modal: 'ompBackgroundJobs',
+		description:
+			'Browse running and recent background jobs and delegated subagents across warm sessions, inspect live output tails, and cancel jobs or stop active turns.',
+		shortcutId: 'ompBackgroundJobs',
+		commandPalette: 'Background Jobs & Workers',
+		click:
+			'the hamburger menu > Background Jobs & Workers, or the jobs counter in the Native Workbench status bar',
+		encore: 'ompWorkbench',
+	},
+	{
+		id: 'omp-stack-switcher',
+		label: 'Roles, Modes & Agents',
+		aliases: ['omp-stack', 'omp-roles', 'omp-agents', 'stack'],
+		modal: 'ompStackSwitcher',
+		description:
+			'Switch warm sessions across configured model roles, modes, effort/thinking levels, and custom specialist agents.',
+		shortcutId: 'ompStackSwitcher',
+		commandPalette: 'Roles, Modes & Agents',
+		click: 'the model pill in the Native Workbench status bar, or /stack in a supported tab',
+		encore: 'ompWorkbench',
+	},
+	{
+		id: 'omp-session-tree',
+		label: 'Session Tree',
+		aliases: ['omp-tree', 'tree', 'branches'],
+		modal: 'ompSessionTree',
+		description:
+			'Inspect the live session branch tree, navigate to earlier nodes, or fork a branch in place.',
+		shortcutId: 'ompSessionTree',
+		commandPalette: 'Session Tree',
+		click: 'the tree button in the Native Workbench status bar, or /tree in a supported tab',
+		encore: 'ompWorkbench',
+	},
+	{
+		id: 'omp-scratchpad-launcher',
+		label: 'New Scratchpad Thread',
+		aliases: ['scratchpad', 'scratchpad-launcher'],
+		modal: 'ompScratchpadLauncher',
+		description:
+			'Pick a folder with zero typing (current folder, ~/Software repos, recent folders, ~, or /tmp) to open an isolated scratchpad thread.',
+		shortcutId: 'newScratchpadThread',
+		commandPalette: 'New Scratchpad Thread',
+		click: 'the hamburger menu > New Scratchpad Thread',
+		encore: 'ompWorkbench',
+	},
+	{
 		id: 'symphony',
 		label: 'Maestro Symphony',
 		modal: 'symphony',
@@ -535,6 +585,15 @@ export const UI_SURFACES: UiSurface[] = [
 		commandPalette: 'Add Hosted Agent...',
 		click:
 			'Add Hosted Agent in the Left Bar hamburger menu, or a host in the "Runs on" menu of New Agent',
+	},
+	{
+		id: 'link-station',
+		label: 'Link Station',
+		modal: 'linkStation',
+		description: "Show a reachable Federation host's agents together in the Left Bar.",
+		shortcutId: 'linkFederationStation',
+		commandPalette: 'Link Station...',
+		click: 'Link Station in the Left Bar hamburger menu',
 	},
 ];
 

@@ -22,7 +22,8 @@ import type { Session } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
 import { useUIStore } from '../../stores/uiStore';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
+import { isPinnedSectionCollapsed } from '../../utils/pinnedGroup';
 import { compareNamesIgnoringEmojis } from './useSortedSessions';
 import { sessionMatchesFilter } from '../../utils/sidebarMembership';
 import { orderGroupChatsForDisplay } from '../../utils/groupChatOrdering';
@@ -121,7 +122,6 @@ export function cycleSession(dir: 'next' | 'prev', deps: CycleSessionDeps): void
 	const { groupChats, activeGroupChatId, setActiveGroupChatId } = useGroupChatStore.getState();
 	const {
 		leftSidebarOpen,
-		bookmarksCollapsed,
 		showUnreadAgentsOnly,
 		showArchivedGroupChats,
 		// The sidebar's search box. It moved into uiStore precisely so the cycle
@@ -133,13 +133,20 @@ export function cycleSession(dir: 'next' | 'prev', deps: CycleSessionDeps): void
 		setSidebarExtraSelection,
 		setSelectedSidebarIndex,
 	} = useUIStore.getState();
-	const {
-		ungroupedCollapsed,
-		groupChatsExpanded,
-		starredSessionsCollapsed,
-		groupChatSortAlphabetical,
-		encoreFeatures,
-	} = useSettingsStore.getState();
+	const settings = useSettingsStore.getState();
+	const { ungroupedCollapsed, groupChatsExpanded, groupChatSortAlphabetical, encoreFeatures } =
+		settings;
+	// Studio's Pinned group has no collapse, so the cycle walks its starred and
+	// bookmark rows whatever the Classic collapse flags say.
+	const studio = selectStudioEnabled(settings);
+	const starredSessionsCollapsed = isPinnedSectionCollapsed(
+		settings.starredSessionsCollapsed,
+		studio
+	);
+	const bookmarksCollapsed = isPinnedSectionCollapsed(
+		useUIStore.getState().bookmarksCollapsed,
+		studio
+	);
 
 	// Agents the Left Bar does not render. Pianola stays in the session store
 	// after its Encore flag is switched off (so re-enabling restores the same
@@ -170,10 +177,10 @@ export function cycleSession(dir: 'next' | 'prev', deps: CycleSessionDeps): void
 
 	const visualOrder: VisualOrderItem[] = [];
 
-	// The rows the expanded Left Bar is drawing right now. When present they ARE
+	// The rows the Left Bar or compact rail is drawing right now. When present they ARE
 	// the visual order: the filters below were already applied by the render path,
 	// and re-deriving them here is how the cycle used to drift from the list.
-	const publishedRows = leftSidebarOpen ? nav.visibleRows : null;
+	const publishedRows = nav.visibleRows;
 
 	// Helper to get worktree children for a session.
 	// Sort by `name` to match the agent name shown in the Left Bar (SessionItem

@@ -7,6 +7,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain, BrowserWindow } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { rm } from 'fs/promises';
 import {
 	registerGroupChatHandlers,
@@ -31,13 +32,9 @@ import type { GroupChatHistoryEntry } from '../../../../shared/group-chat-types'
 import { MODERATOR_CANNOT_READ_IMAGES_REASON } from '../../../../shared/maestro-lib/groupchat/image-gate';
 
 // Mock electron's ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	BrowserWindow: vi.fn(),
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock group-chat-storage
 vi.mock('../../../../main/group-chat/group-chat-storage', () => ({
@@ -120,16 +117,6 @@ vi.mock('../../../../main/agent-detector', () => ({
 	AgentDetector: vi.fn(),
 }));
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Mock the web-desktop bridge fan-out so we can assert push events reach web
 // clients through safeSend, independently of the Electron renderer's liveness.
 vi.mock('../../../../main/web-server/handlers/bridgeHandlers', () => ({
@@ -165,7 +152,8 @@ import { runLocalTask } from '../../../../main/local-models/task-router';
 import { resetLocalTaskNotices } from '../../../../main/local-models/task-notices';
 
 describe('groupChat IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockMainWindow: BrowserWindow;
 	let mockProcessManager: {
 		spawn: ReturnType<typeof vi.fn>;
@@ -178,12 +166,7 @@ describe('groupChat IPC handlers', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mockSettingsValues.clear();
-
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Setup mock main window
 		mockMainWindow = {

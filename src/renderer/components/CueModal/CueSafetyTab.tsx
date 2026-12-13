@@ -20,7 +20,6 @@ import {
 	AlertTriangle,
 	ChevronDown,
 	ChevronRight,
-	Copy,
 	Hash,
 	Loader2,
 	Lock,
@@ -29,7 +28,6 @@ import {
 	Shield,
 	ShieldAlert,
 	ShieldCheck,
-	SlidersHorizontal,
 	Trash2,
 } from 'lucide-react';
 import type {
@@ -61,12 +59,8 @@ import { ConfirmModal } from '../ConfirmModal';
 import { usePagination } from '../../hooks/ui/usePagination';
 import { useTableSort } from '../../hooks/ui/useTableSort';
 import { CuePolicyRiskModal } from './policy/CuePolicyRiskModal';
-import {
-	copyCliRemediation,
-	formatRemainingTtl,
-	formatSusFactorScore,
-	shortHash,
-} from './policy/policyUiHelpers';
+import { formatRemainingTtl, formatSusFactorScore, shortHash } from './policy/policyUiHelpers';
+import { CopyCliButton, CuePolicyTierBadge, CueStatusBanner, useExpandableSet } from './shared';
 
 const AUDIT_PAGE_SIZE = 15;
 
@@ -142,28 +136,6 @@ function auditKindBadge(
 		case 'susfactor_dismissed':
 			return { label: 'SF DISMISSED', color: theme.colors.textDim };
 	}
-}
-
-function tierBadgeStyle(tier: 1 | 2 | 3, theme: Theme) {
-	if (tier === 3) {
-		return {
-			label: 'CRITICAL',
-			color: theme.colors.error,
-			Icon: AlertOctagon,
-		};
-	}
-	if (tier === 2) {
-		return {
-			label: 'HIGH RISK',
-			color: theme.colors.warning,
-			Icon: ShieldAlert,
-		};
-	}
-	return {
-		label: 'GUARDRAIL',
-		color: theme.colors.accent,
-		Icon: SlidersHorizontal,
-	};
 }
 
 function extractSusFactorSnippet(block: CueSusFactorBlock): string {
@@ -285,8 +257,8 @@ function CueSafetyTabInner({
 	const setAuditSearch = setControlledAuditSearch ?? setLocalAuditSearch;
 
 	const [auditKindFilter, setAuditKindFilter] = useState<AuditFilterCategory>('all');
-	const [expandedAuditIds, setExpandedAuditIds] = useState<Set<string>>(new Set());
-	const [expandedBlockKeys, setExpandedBlockKeys] = useState<Set<string>>(new Set());
+	const { expanded: expandedAuditIds, toggle: toggleAuditRow } = useExpandableSet();
+	const { expanded: expandedBlockKeys, toggle: toggleBlockRow } = useExpandableSet();
 	const [reviewingBlock, setReviewingBlock] = useState<CueSusFactorBlock | null>(null);
 	const [confirmRevertAll, setConfirmRevertAll] = useState(false);
 	const [strictRevokePrompt, setStrictRevokePrompt] = useState(false);
@@ -335,6 +307,21 @@ function CueSafetyTabInner({
 		});
 	}, [enterpriseMaxPreset, hasEnterpriseCeiling]);
 
+	const runMutation = useCallback(
+		async (key: string, action: () => Promise<void>, fallbackError: string) => {
+			setBusyKey(key);
+			setMutationError(null);
+			try {
+				await action();
+			} catch (err) {
+				setMutationError(err instanceof Error ? err.message : fallbackError);
+			} finally {
+				setBusyKey(null);
+			}
+		},
+		[]
+	);
+
 	const handleSelectPreset = useCallback(
 		async (nextPreset: CueBoundaryPreset) => {
 			if (webDesktop) return;
@@ -348,71 +335,66 @@ function CueSafetyTabInner({
 				);
 				return;
 			}
-			setBusyKey(`preset:${nextPreset}`);
-			setMutationError(null);
-			try {
-				await onSetPreset(nextPreset);
-				if (nextPreset === 'strict' && activeWaivers.length > 0) {
-					setStrictRevokePrompt(true);
-				} else {
-					setStrictRevokePrompt(false);
-				}
-			} catch (err) {
-				setMutationError(err instanceof Error ? err.message : 'Failed to change safety preset');
-			} finally {
-				setBusyKey(null);
-			}
+			await runMutation(
+				`preset:${nextPreset}`,
+				async () => {
+					await onSetPreset(nextPreset);
+					setStrictRevokePrompt(nextPreset === 'strict' && activeWaivers.length > 0);
+				},
+				'Failed to change safety preset'
+			);
 		},
-		[webDesktop, hasEnterpriseCeiling, enterpriseMaxPreset, onSetPreset, activeWaivers.length]
+		[
+			webDesktop,
+			hasEnterpriseCeiling,
+			enterpriseMaxPreset,
+			runMutation,
+			onSetPreset,
+			activeWaivers.length,
+		]
 	);
 
 	const handleRevokeOne = useCallback(
 		async (waiverId: string) => {
-			setBusyKey(`revoke:${waiverId}`);
-			setMutationError(null);
-			try {
-				await onRevokeWaiver(waiverId, 'Revoked from Cue Safety tab');
-			} catch (err) {
-				setMutationError(err instanceof Error ? err.message : 'Failed to revoke waiver');
-			} finally {
-				setBusyKey(null);
-			}
+			await runMutation(
+				`revoke:${waiverId}`,
+				async () => {
+					await onRevokeWaiver(waiverId, 'Revoked from Cue Safety tab');
+				},
+				'Failed to revoke waiver'
+			);
 		},
-		[onRevokeWaiver]
+		[runMutation, onRevokeWaiver]
 	);
 
 	const handleRevokeAll = useCallback(async () => {
 		if (webDesktop) return;
-		setBusyKey('revoke-all');
-		setMutationError(null);
-		try {
-			await onRevokeAllWaivers({ reason: 'Reverted all overrides from Cue Safety tab' });
-			setStrictRevokePrompt(false);
-		} catch (err) {
-			setMutationError(err instanceof Error ? err.message : 'Failed to revoke overrides');
-		} finally {
-			setBusyKey(null);
-		}
-	}, [webDesktop, onRevokeAllWaivers]);
+		await runMutation(
+			'revoke-all',
+			async () => {
+				await onRevokeAllWaivers({ reason: 'Reverted all overrides from Cue Safety tab' });
+				setStrictRevokePrompt(false);
+			},
+			'Failed to revoke overrides'
+		);
+	}, [webDesktop, runMutation, onRevokeAllWaivers]);
 
 	const handleDismissSusFactor = useCallback(
 		async (block: CueSusFactorBlock) => {
 			if (webDesktop) return;
-			setBusyKey(`sf-dismiss:${block.subscriptionId}:${block.contentHash}`);
-			setMutationError(null);
-			try {
-				await onDismissSusFactorBlock({
-					subscriptionId: block.subscriptionId,
-					contentHash: block.contentHash,
-					reason: 'Dismissed from Cue Safety Quarantine',
-				});
-			} catch (err) {
-				setMutationError(err instanceof Error ? err.message : 'Failed to dismiss SusFactor block');
-			} finally {
-				setBusyKey(null);
-			}
+			await runMutation(
+				`sf-dismiss:${block.subscriptionId}:${block.contentHash}`,
+				async () => {
+					await onDismissSusFactorBlock({
+						subscriptionId: block.subscriptionId,
+						contentHash: block.contentHash,
+						reason: 'Dismissed from Cue Safety Quarantine',
+					});
+				},
+				'Failed to dismiss SusFactor block'
+			);
 		},
-		[webDesktop, onDismissSusFactorBlock]
+		[webDesktop, runMutation, onDismissSusFactorBlock]
 	);
 
 	// Audit trail filtering, sorting, and pagination
@@ -463,24 +445,6 @@ function CueSafetyTabInner({
 		`${auditSearch}:${auditKindFilter}:${auditSort.sortKey}:${auditSort.direction}`
 	);
 
-	const toggleAuditRow = (eventId: string) => {
-		setExpandedAuditIds((prev) => {
-			const next = new Set(prev);
-			if (next.has(eventId)) next.delete(eventId);
-			else next.add(eventId);
-			return next;
-		});
-	};
-
-	const toggleBlockRow = (key: string) => {
-		setExpandedBlockKeys((prev) => {
-			const next = new Set(prev);
-			if (next.has(key)) next.delete(key);
-			else next.add(key);
-			return next;
-		});
-	};
-
 	const btnClass = coarse ? 'min-h-[44px] px-3 py-2 text-xs' : 'px-2.5 py-1 text-xs';
 
 	// Loading state (fixed-height skeletons -> zero CLS)
@@ -510,44 +474,72 @@ function CueSafetyTabInner({
 	if (error) {
 		return (
 			<div className="flex-1 min-h-0 overflow-y-auto px-5 py-4" data-testid="cue-safety-error">
-				<div
+				<CueStatusBanner
+					theme={theme}
+					tone="error"
 					role="alert"
-					className="rounded-lg border p-4 flex flex-wrap items-center justify-between gap-3"
-					style={{
-						backgroundColor: `${theme.colors.error}15`,
-						borderColor: `${theme.colors.error}60`,
-					}}
+					icon={<AlertOctagon className="w-4 h-4" style={{ color: theme.colors.error }} />}
+					className="rounded-lg p-4 gap-3"
+					action={
+						<button
+							type="button"
+							onClick={() => void onRefresh()}
+							className={`${btnClass} inline-flex items-center gap-1.5 rounded border font-medium cursor-pointer`}
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								borderColor: theme.colors.border,
+								color: theme.colors.textMain,
+							}}
+							data-testid="cue-safety-retry-btn"
+						>
+							<RefreshCw className="w-3.5 h-3.5" />
+							Retry
+						</button>
+					}
 				>
-					<div className="flex items-start gap-2.5 min-w-0">
-						<AlertOctagon
-							className="w-4 h-4 shrink-0 mt-0.5"
-							style={{ color: theme.colors.error }}
-						/>
-						<div className="text-xs space-y-1">
-							<div className="font-semibold" style={{ color: theme.colors.error }}>
-								Could not read Cue safety policy ledger
-							</div>
-							<div style={{ color: theme.colors.textMain }}>{error}</div>
+					<div className="space-y-1">
+						<div className="font-semibold" style={{ color: theme.colors.error }}>
+							Could not read Cue safety policy ledger
 						</div>
+						<div style={{ color: theme.colors.textMain }}>{error}</div>
 					</div>
-					<button
-						type="button"
-						onClick={() => void onRefresh()}
-						className={`${btnClass} inline-flex items-center gap-1.5 rounded border font-medium cursor-pointer`}
-						style={{
-							backgroundColor: theme.colors.bgMain,
-							borderColor: theme.colors.border,
-							color: theme.colors.textMain,
-						}}
-						data-testid="cue-safety-retry-btn"
-					>
-						<RefreshCw className="w-3.5 h-3.5" />
-						Retry
-					</button>
-				</div>
+				</CueStatusBanner>
 			</div>
 		);
 	}
+
+	const limitSummaryCards: Array<{
+		label: string;
+		value: string;
+		sublabel: string;
+		valueClassName?: string;
+		valueColor?: string;
+		sublabelClassName?: string;
+	}> = [
+		{
+			label: 'Concurrency',
+			value: `${presetConfig.max_concurrent} per-agent / ${presetConfig.max_global_concurrent} global`,
+			sublabel: `Circuit breaker: ${presetConfig.circuit_breaker_failures} fails`,
+		},
+		{
+			label: 'Chain Cap',
+			value: `${presetConfig.max_chain_runs} runs · depth ${presetConfig.max_chain_depth}`,
+			sublabel: 'Per root event tree',
+		},
+		{
+			label: 'Rate / Spend Cap',
+			value: `${presetConfig.max_runs_per_hour}/hr · $${presetConfig.max_cost_usd_per_day}/day`,
+			sublabel: `${presetConfig.max_global_runs_per_hour}/hr global`,
+			sublabelClassName: 'tabular-nums',
+		},
+		{
+			label: 'SusFactor & External',
+			value: `No verdict: ${presetConfig.susfactor_fail_mode_desktop} (desktop)`,
+			sublabel: `External default: ${presetConfig.external_trigger_permission_mode}`,
+			valueClassName: 'capitalize',
+			valueColor: susFactorFailOpen ? theme.colors.error : theme.colors.textMain,
+		},
+	];
 
 	return (
 		<div
@@ -555,57 +547,35 @@ function CueSafetyTabInner({
 			data-testid="cue-safety-tab"
 		>
 			{mutationError && (
-				<div
+				<CueStatusBanner
+					theme={theme}
+					tone="error"
 					role="alert"
-					className="rounded-md border px-3 py-2 text-xs flex items-center justify-between gap-2"
-					style={{
-						backgroundColor: `${theme.colors.error}15`,
-						borderColor: `${theme.colors.error}60`,
-						color: theme.colors.error,
-					}}
+					action={
+						<button
+							type="button"
+							onClick={() => setMutationError(null)}
+							className="underline cursor-pointer"
+						>
+							Dismiss
+						</button>
+					}
 				>
-					<span>{mutationError}</span>
-					<button
-						type="button"
-						onClick={() => setMutationError(null)}
-						className="underline cursor-pointer"
-					>
-						Dismiss
-					</button>
-				</div>
+					{mutationError}
+				</CueStatusBanner>
 			)}
 
 			{webDesktop && (
-				<div
-					className="rounded-md border px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2"
-					style={{
-						backgroundColor: `${theme.colors.warning}15`,
-						borderColor: `${theme.colors.warning}60`,
-						color: theme.colors.warning,
-					}}
-					data-testid="cue-safety-web-desktop-banner"
+				<CueStatusBanner
+					theme={theme}
+					tone="warning"
+					icon={<Lock className="w-3.5 h-3.5" />}
+					testId="cue-safety-web-desktop-banner"
+					action={<CopyCliButton command="maestro-cli cue policy list --json" theme={theme} />}
 				>
-					<div className="flex items-center gap-2">
-						<Lock className="w-3.5 h-3.5 shrink-0" />
-						<span>
-							Remote browser session: Grant on Desktop or via local maestro-cli for preset changes,
-							SusFactor approvals, and bulk revocations.
-						</span>
-					</div>
-					<button
-						type="button"
-						onClick={() => void copyCliRemediation('maestro-cli cue policy list --json')}
-						className="inline-flex items-center gap-1 px-2 py-1 rounded border font-medium cursor-pointer"
-						style={{
-							backgroundColor: theme.colors.bgMain,
-							borderColor: theme.colors.border,
-							color: theme.colors.textMain,
-						}}
-					>
-						<Copy className="w-3 h-3" />
-						Copy CLI
-					</button>
-				</div>
+					Remote browser session: Grant on Desktop or via local maestro-cli for preset changes,
+					SusFactor approvals, and bulk revocations.
+				</CueStatusBanner>
 			)}
 
 			{/* Section 1: Safety Posture & Presets */}
@@ -655,21 +625,14 @@ function CueSafetyTabInner({
 						{activeWaivers.length > 0 && (
 							<>
 								{webDesktop ? (
-									<button
-										type="button"
-										onClick={() => void copyCliRemediation('maestro-cli cue policy revoke --all')}
-										className={`${btnClass} inline-flex items-center gap-1.5 rounded border font-medium cursor-pointer`}
-										style={{
-											backgroundColor: theme.colors.bgActivity,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-										}}
+									<CopyCliButton
+										command="maestro-cli cue policy revoke --all"
+										theme={theme}
+										label="Copy CLI (Revert All)"
 										title="Grant on Desktop or via local maestro-cli"
-										data-testid="copy-revoke-all-cli-btn"
-									>
-										<Copy className="w-3.5 h-3.5" />
-										Copy CLI (Revert All)
-									</button>
+										className={btnClass}
+										testId="copy-revoke-all-cli-btn"
+									/>
 								) : null}
 								<button
 									type="button"
@@ -724,214 +687,122 @@ function CueSafetyTabInner({
 						</div>
 					</div>
 					{webDesktop && (
-						<button
-							type="button"
-							onClick={() =>
-								void copyCliRemediation(`maestro-cli cue policy preset set ${effectivePreset}`)
-							}
-							className="inline-flex items-center gap-1 px-2 py-1 rounded border text-xs cursor-pointer"
-							style={{
-								backgroundColor: theme.colors.bgMain,
-								borderColor: theme.colors.border,
-								color: theme.colors.textMain,
-							}}
-						>
-							<Copy className="w-3 h-3" />
-							Copy CLI
-						</button>
+						<CopyCliButton
+							command={`maestro-cli cue policy preset set ${effectivePreset}`}
+							theme={theme}
+						/>
 					)}
 				</div>
 
 				{/* Enterprise managed ceiling notice */}
 				{hasEnterpriseCeiling && (
-					<div
-						className="rounded-md border px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2"
-						style={{
-							backgroundColor: `${theme.colors.accent}12`,
-							borderColor: `${theme.colors.accent}45`,
-							color: theme.colors.textMain,
-						}}
-						data-testid="cue-safety-enterprise-ceiling"
+					<CueStatusBanner
+						theme={theme}
+						tone="accent"
+						textColor={theme.colors.textMain}
+						icon={<Lock className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />}
+						testId="cue-safety-enterprise-ceiling"
 					>
-						<div className="flex items-center gap-2">
-							<Lock className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.accent }} />
-							<span>
-								Managed organization ceiling active (rev {presetState?.managedPolicyRevision}): max
-								preset capped at <span className="font-semibold">{enterpriseMaxPreset}</span>
-								{presetState?.clamped
-									? ` (requested "${presetState.requestedPreset}" was clamped)`
-									: ''}
-								.
-							</span>
-						</div>
-					</div>
+						Managed organization ceiling active (rev {presetState?.managedPolicyRevision}): max
+						preset capped at <span className="font-semibold">{enterpriseMaxPreset}</span>
+						{presetState?.clamped
+							? ` (requested "${presetState.requestedPreset}" was clamped)`
+							: ''}
+						.
+					</CueStatusBanner>
 				)}
 
 				{/* Switching down to Strict prompt */}
 				{strictRevokePrompt && activeWaivers.length > 0 && !webDesktop && (
-					<div
-						className="rounded-md border px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2"
-						style={{
-							backgroundColor: `${theme.colors.warning}15`,
-							borderColor: `${theme.colors.warning}60`,
-						}}
-						data-testid="strict-also-revoke-banner"
+					<CueStatusBanner
+						theme={theme}
+						tone="warning"
+						textColor={theme.colors.textMain}
+						testId="strict-also-revoke-banner"
+						action={
+							<button
+								type="button"
+								onClick={() => void handleRevokeAll()}
+								className="px-2.5 py-1 rounded border text-xs font-medium cursor-pointer"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: `${theme.colors.warning}60`,
+									color: theme.colors.warning,
+								}}
+							>
+								Also Revoke {activeWaivers.length} Active{' '}
+								{activeWaivers.length === 1 ? 'Override' : 'Overrides'}
+							</button>
+						}
 					>
-						<span style={{ color: theme.colors.textMain }}>
-							Switched to Strict preset, but {activeWaivers.length} active{' '}
-							{activeWaivers.length === 1 ? 'override remains' : 'overrides remain'}.
-						</span>
-						<button
-							type="button"
-							onClick={() => void handleRevokeAll()}
-							className="px-2.5 py-1 rounded border text-xs font-medium cursor-pointer"
-							style={{
-								backgroundColor: theme.colors.bgMain,
-								borderColor: `${theme.colors.warning}60`,
-								color: theme.colors.warning,
-							}}
-						>
-							Also Revoke {activeWaivers.length} Active{' '}
-							{activeWaivers.length === 1 ? 'Override' : 'Overrides'}
-						</button>
-					</div>
+						Switched to Strict preset, but {activeWaivers.length} active{' '}
+						{activeWaivers.length === 1 ? 'override remains' : 'overrides remain'}.
+					</CueStatusBanner>
 				)}
 
 				{/* Loud SusFactor fail-open warning */}
 				{susFactorFailOpen && (
-					<div
+					<CueStatusBanner
+						theme={theme}
+						tone="error"
 						role="alert"
-						className="rounded-md border px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2"
-						style={{
-							backgroundColor: `${theme.colors.error}15`,
-							borderColor: `${theme.colors.error}60`,
-						}}
-						data-testid="cue-safety-failopen-card"
+						textColor={theme.colors.textMain}
+						icon={<AlertTriangle className="w-4 h-4" style={{ color: theme.colors.error }} />}
+						testId="cue-safety-failopen-card"
+						action={
+							!webDesktop ? (
+								<button
+									type="button"
+									disabled={busyKey !== null}
+									onClick={() => void handleSelectPreset('balanced')}
+									className="px-2.5 py-1 rounded border text-xs font-medium cursor-pointer"
+									style={{
+										backgroundColor: theme.colors.bgMain,
+										borderColor: `${theme.colors.error}60`,
+										color: theme.colors.error,
+									}}
+								>
+									Switch to Balanced (Escalate)
+								</button>
+							) : undefined
+						}
 					>
-						<div className="flex items-center gap-2">
-							<AlertTriangle className="w-4 h-4 shrink-0" style={{ color: theme.colors.error }} />
-							<span style={{ color: theme.colors.textMain }}>
-								<strong style={{ color: theme.colors.error }}>SusFactor fail-open active:</strong>{' '}
-								External triggers will run unscreened if the detector is offline.
-							</span>
-						</div>
-						{!webDesktop && (
-							<button
-								type="button"
-								disabled={busyKey !== null}
-								onClick={() => void handleSelectPreset('balanced')}
-								className="px-2.5 py-1 rounded border text-xs font-medium cursor-pointer"
-								style={{
-									backgroundColor: theme.colors.bgMain,
-									borderColor: `${theme.colors.error}60`,
-									color: theme.colors.error,
-								}}
-							>
-								Switch to Balanced (Escalate)
-							</button>
-						)}
-					</div>
+						<strong style={{ color: theme.colors.error }}>SusFactor fail-open active:</strong>{' '}
+						External triggers will run unscreened if the detector is offline.
+					</CueStatusBanner>
 				)}
 
 				{/* 4-card Limit Summary */}
 				<div className="grid grid-cols-2 lg:grid-cols-4 gap-3" data-testid="cue-safety-limit-cards">
-					<div
-						className="rounded-lg border p-3"
-						style={{
-							backgroundColor: theme.colors.bgActivity,
-							borderColor: theme.colors.border,
-						}}
-					>
+					{limitSummaryCards.map((card) => (
 						<div
-							className="text-2xs uppercase tracking-wider"
-							style={{ color: theme.colors.textDim }}
-						>
-							Concurrency
-						</div>
-						<div
-							className="text-sm font-semibold mt-1 tabular-nums"
-							style={{ color: theme.colors.textMain }}
-						>
-							{presetConfig.max_concurrent} per-agent / {presetConfig.max_global_concurrent} global
-						</div>
-						<div className="text-2xs mt-0.5" style={{ color: theme.colors.textDim }}>
-							Circuit breaker: {presetConfig.circuit_breaker_failures} fails
-						</div>
-					</div>
-
-					<div
-						className="rounded-lg border p-3"
-						style={{
-							backgroundColor: theme.colors.bgActivity,
-							borderColor: theme.colors.border,
-						}}
-					>
-						<div
-							className="text-2xs uppercase tracking-wider"
-							style={{ color: theme.colors.textDim }}
-						>
-							Chain Cap
-						</div>
-						<div
-							className="text-sm font-semibold mt-1 tabular-nums"
-							style={{ color: theme.colors.textMain }}
-						>
-							{presetConfig.max_chain_runs} runs · depth {presetConfig.max_chain_depth}
-						</div>
-						<div className="text-2xs mt-0.5" style={{ color: theme.colors.textDim }}>
-							Per root event tree
-						</div>
-					</div>
-
-					<div
-						className="rounded-lg border p-3"
-						style={{
-							backgroundColor: theme.colors.bgActivity,
-							borderColor: theme.colors.border,
-						}}
-					>
-						<div
-							className="text-2xs uppercase tracking-wider"
-							style={{ color: theme.colors.textDim }}
-						>
-							Rate / Spend Cap
-						</div>
-						<div
-							className="text-sm font-semibold mt-1 tabular-nums"
-							style={{ color: theme.colors.textMain }}
-						>
-							{presetConfig.max_runs_per_hour}/hr · ${presetConfig.max_cost_usd_per_day}/day
-						</div>
-						<div className="text-2xs mt-0.5 tabular-nums" style={{ color: theme.colors.textDim }}>
-							{presetConfig.max_global_runs_per_hour}/hr global
-						</div>
-					</div>
-
-					<div
-						className="rounded-lg border p-3"
-						style={{
-							backgroundColor: theme.colors.bgActivity,
-							borderColor: theme.colors.border,
-						}}
-					>
-						<div
-							className="text-2xs uppercase tracking-wider"
-							style={{ color: theme.colors.textDim }}
-						>
-							SusFactor &amp; External
-						</div>
-						<div
-							className="text-sm font-semibold mt-1 capitalize"
+							key={card.label}
+							className="rounded-lg border p-3"
 							style={{
-								color: susFactorFailOpen ? theme.colors.error : theme.colors.textMain,
+								backgroundColor: theme.colors.bgActivity,
+								borderColor: theme.colors.border,
 							}}
 						>
-							{presetConfig.susfactor_fail_mode_desktop} (desktop)
+							<div
+								className="text-2xs uppercase tracking-wider"
+								style={{ color: theme.colors.textDim }}
+							>
+								{card.label}
+							</div>
+							<div
+								className={`text-sm font-semibold mt-1 ${card.valueClassName ?? 'tabular-nums'}`}
+								style={{ color: card.valueColor ?? theme.colors.textMain }}
+							>
+								{card.value}
+							</div>
+							<div
+								className={`text-2xs mt-0.5${card.sublabelClassName ? ` ${card.sublabelClassName}` : ''}`}
+								style={{ color: theme.colors.textDim }}
+							>
+								{card.sublabel}
+							</div>
 						</div>
-						<div className="text-2xs mt-0.5" style={{ color: theme.colors.textDim }}>
-							External default: {presetConfig.external_trigger_permission_mode}
-						</div>
-					</div>
+					))}
 				</div>
 			</section>
 
@@ -968,8 +839,6 @@ function CueSafetyTabInner({
 				) : (
 					<div className="space-y-2" data-testid="cue-safety-waivers-list">
 						{activeWaivers.map((waiver) => {
-							const meta = tierBadgeStyle(waiver.tier, theme);
-							const TierIcon = meta.Icon;
 							const pinHash = shortHash(
 								waiver.subscriptionHash ??
 									waiver.configHash ??
@@ -996,16 +865,7 @@ function CueSafetyTabInner({
 								>
 									<div className="flex flex-wrap items-center justify-between gap-2">
 										<div className="flex flex-wrap items-center gap-1.5 min-w-0">
-											<span
-												className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-bold"
-												style={{
-													backgroundColor: `${meta.color}18`,
-													color: meta.color,
-												}}
-											>
-												<TierIcon className="w-3 h-3" aria-hidden="true" />
-												{meta.label}
-											</span>
+											<CuePolicyTierBadge tier={waiver.tier} theme={theme} tier1Color="accent" />
 											<span
 												className="font-mono font-medium"
 												style={{ color: theme.colors.textMain }}
@@ -1019,20 +879,13 @@ function CueSafetyTabInner({
 										</div>
 
 										<div className="flex items-center gap-1.5 shrink-0">
-											<button
-												type="button"
-												onClick={() => void copyCliRemediation(revokeCli)}
-												className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium cursor-pointer"
-												style={{
-													backgroundColor: theme.colors.bgMain,
-													borderColor: theme.colors.border,
-													color: theme.colors.textDim,
-												}}
+											<CopyCliButton
+												command={revokeCli}
+												theme={theme}
+												variant="subtle"
+												size="2xs"
 												title={revokeCli}
-											>
-												<Copy className="w-3 h-3" />
-												Copy CLI
-											</button>
+											/>
 											<button
 												type="button"
 												disabled={busyKey !== null}
@@ -1118,9 +971,14 @@ function CueSafetyTabInner({
 							color: susFactorFailOpen ? theme.colors.error : theme.colors.success,
 						}}
 					>
-						Mode: {presetConfig.susfactor_fail_mode_desktop}
+						No verdict: {presetConfig.susfactor_fail_mode_desktop}
 					</span>
 				</div>
+				<p className="text-2xs" style={{ color: theme.colors.textDim }}>
+					Applies when SusFactor is connected but returns no usable score. While it is not connected
+					(no token, access refused, or unreachable), events run unscreened unless a managed policy
+					requires the scan.
+				</p>
 
 				{activeSusFactorBlocks.length === 0 ? (
 					<div
@@ -1182,21 +1040,7 @@ function CueSafetyTabInner({
 										</div>
 
 										<div className="flex flex-wrap items-center gap-1.5 shrink-0">
-											{webDesktop && (
-												<button
-													type="button"
-													onClick={() => void copyCliRemediation(cliCmd)}
-													className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium cursor-pointer"
-													style={{
-														backgroundColor: theme.colors.bgMain,
-														borderColor: theme.colors.border,
-														color: theme.colors.textMain,
-													}}
-												>
-													<Copy className="w-3 h-3" />
-													Copy CLI
-												</button>
-											)}
+											{webDesktop && <CopyCliButton command={cliCmd} theme={theme} size="2xs" />}
 											<button
 												type="button"
 												disabled={webDesktop || busyKey !== null}

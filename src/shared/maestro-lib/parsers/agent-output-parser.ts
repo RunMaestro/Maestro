@@ -142,6 +142,9 @@ export interface ParsedEvent {
 	 */
 	sessionId?: string;
 
+	/** Model named by this provider event, never a configuration fallback. */
+	reportedModel?: string;
+
 	/**
 	 * The model the provider says this turn runs on, read from its own payload
 	 * (Claude Code's `init`, the Codex thread). Never a configured or requested

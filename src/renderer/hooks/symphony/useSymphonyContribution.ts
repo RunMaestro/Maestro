@@ -20,7 +20,7 @@ import type { SymphonyContributionData } from '../../components/SymphonyModal';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { applyDefaultAgentTokenProxy } from '../../services/agentGateway';
-import { getModalActions } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { useUIStore } from '../../stores/uiStore';
 import { generateId } from '../../utils/ids';
 import { validateNewSession } from '../../utils/sessionValidation';
@@ -62,7 +62,6 @@ export function useSymphonyContribution(
 
 	// --- Store actions (stable via getState) ---
 	const { setSessions, setActiveSessionId } = useSessionStore.getState();
-	const { setSymphonyModalOpen } = getModalActions();
 	const { setActiveFocus, setActiveRightTab } = useUIStore.getState();
 
 	// --- Settings ---
@@ -210,7 +209,7 @@ export function useSymphonyContribution(
 			setSessions((prev) => [...prev, newSession]);
 			await applyDefaultAgentTokenProxy(newId);
 			setActiveSessionId(newId);
-			setSymphonyModalOpen(false);
+			useModalStore.getState().closeModal('symphony');
 
 			// Register active contribution in Symphony persistent state
 			// This makes it show up in the Active tab of the Symphony modal

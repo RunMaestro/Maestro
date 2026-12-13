@@ -67,6 +67,27 @@ export async function handleFederationCommand(
 			return;
 		}
 
+		// Station links live in the desktop profile and can be listed or removed while
+		// hosting is off. The window also validates whether a host is reachable before linking.
+		if (action === 'stations') {
+			reply(await requestFederationWindow({ action }));
+			return;
+		}
+		if (
+			action === 'link-station' ||
+			action === 'unlink-station' ||
+			action === 'collapse-station' ||
+			action === 'expand-station'
+		) {
+			const remoteId = (message as Record<string, unknown>).remoteId;
+			if (typeof remoteId !== 'string' || !remoteId.trim()) {
+				reply({ success: false, error: 'Name the station by its SSH remote ID' });
+				return;
+			}
+			reply(await requestFederationWindow({ action, remoteId: remoteId.trim() }));
+			return;
+		}
+
 		const service = getPeerMirrorService();
 		if (!service) {
 			reply({ success: false, error: FEDERATION_NOT_RUNNING_MESSAGE });

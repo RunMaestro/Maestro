@@ -19,7 +19,13 @@ import {
 	DEFAULT_CAPABILITIES,
 	type AgentCapabilities,
 } from '../agent/useAgentCapabilities';
-import { useSessionStore, updateAiTab, updateSessionWith } from '../../stores/sessionStore';
+import {
+	useSessionStore,
+	updateAiTab,
+	updateSessionWith,
+	takePendingProviderHandoff,
+	restorePendingProviderHandoff,
+} from '../../stores/sessionStore';
 import { useUIStore } from '../../stores/uiStore';
 import {
 	getActiveTab,
@@ -157,7 +163,6 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			.map((sess) => `${sess.name}|${sess.sessionSshRemoteConfig!.remoteId}`)
 			.join('\n')
 	);
-	const setSessions = useMemo(() => useSessionStore.getState().setSessions, []);
 	const addLogToTab = useMemo(() => useSessionStore.getState().addLogToTab, []);
 	const setSuccessFlashNotification = useMemo(
 		() => useUIStore.getState().setSuccessFlashNotification,
@@ -310,28 +315,23 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				logger.info('[Remote] Terminal mode - using runCommand for clean output');
 
 				// Add user message to shell logs and set state to busy
-				setSessions((prev) =>
-					prev.map((s) => {
-						if (s.id !== sessionId) return s;
-						return {
-							...s,
-							state: 'busy' as SessionState,
-							busySource: 'terminal',
-							// TODO: Remove shellLogs once terminal tabs migration is complete
-							...(!s.terminalTabs?.length && {
-								shellLogs: [
-									...s.shellLogs,
-									{
-										id: generateId(),
-										timestamp: Date.now(),
-										source: 'user',
-										text: command,
-									},
-								],
-							}),
-						};
-					})
-				);
+				updateSessionWith(sessionId, (s) => ({
+					...s,
+					state: 'busy' as SessionState,
+					busySource: 'terminal',
+					// TODO: Remove shellLogs once terminal tabs migration is complete
+					...(!s.terminalTabs?.length && {
+						shellLogs: [
+							...s.shellLogs,
+							{
+								id: generateId(),
+								timestamp: Date.now(),
+								source: 'user',
+								text: command,
+							},
+						],
+					}),
+				}));
 
 				// The command is committed to the shell path from here on, so ack
 				// delivery before awaiting the run - the receipt reports handover,
@@ -362,26 +362,21 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						},
 					});
 					const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-					setSessions((prev) =>
-						prev.map((s) => {
-							if (s.id !== sessionId) return s;
-							return {
-								...settleAgentStateFromTabs(s),
-								// TODO: Remove shellLogs once terminal tabs migration is complete
-								...(!s.terminalTabs?.length && {
-									shellLogs: [
-										...s.shellLogs,
-										{
-											id: generateId(),
-											timestamp: Date.now(),
-											source: 'system',
-											text: `Error: Failed to run command - ${errorMessage}`,
-										},
-									],
-								}),
-							};
-						})
-					);
+					updateSessionWith(sessionId, (s) => ({
+						...settleAgentStateFromTabs(s),
+						// TODO: Remove shellLogs once terminal tabs migration is complete
+						...(!s.terminalTabs?.length && {
+							shellLogs: [
+								...s.shellLogs,
+								{
+									id: generateId(),
+									timestamp: Date.now(),
+									source: 'system',
+									text: `Error: Failed to run command - ${errorMessage}`,
+								},
+							],
+						}),
+					}));
 				}
 				return;
 			}
@@ -622,18 +617,12 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						reportDelivery(false, 'command-target-unavailable');
 						return;
 					}
-					setSessions((prev) =>
-						prev.map((s) =>
-							s.id === sessionId
-								? {
-										...s,
-										aiCommandHistory: Array.from(
-											new Set([...(s.aiCommandHistory || []), commandText])
-										).slice(-50),
-									}
-								: s
-						)
-					);
+					updateSessionWith(sessionId, (s) => ({
+						...s,
+						aiCommandHistory: Array.from(
+							new Set([...(s.aiCommandHistory || []), commandText])
+						).slice(-50),
+					}));
 					// Delivery is accepted by the queue, not proof of provider execution.
 					reportDelivery(true);
 					if (force) sendQueuedItemNow(sessionId, queued.id);
@@ -784,6 +773,9 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			let busyOwner: { tabId: string; boundaryId: string; startedAt: number } | undefined;
 			let pendingStartId: string | undefined;
 			let targetSessionId: string | undefined;
+			let claimedProviderHandoff:
+				| NonNullable<Session['aiTabs'][number]['pendingProviderHandoff']>
+				| undefined;
 			try {
 				// Managed sends read the same host prompt as the spawn guard. Resolve it
 				// after routing so a customized default remains literal image prompt text.
@@ -849,7 +841,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				// A dispatch that opens the tab's first turn starts a new provider
 				// session, so it carries the New Session Message like a typed message
 				// does. Agent-only: the user bubble below keeps the plain `promptToSend`.
-				const agentPrompt = prependNewSessionMessageOnFirstTurn(
+				let agentPrompt = prependNewSessionMessageOnFirstTurn(
 					promptToSend,
 					session.newSessionMessage,
 					tabAgentSessionId
@@ -940,6 +932,15 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					reportDelivery(false, refusal);
 					return;
 				}
+
+				const handoffResult = takePendingProviderHandoff(
+					sessionId,
+					dispatchTabId,
+					session.toolType,
+					agentPrompt
+				);
+				agentPrompt = handoffResult.prompt;
+				claimedProviderHandoff = handoffResult.claimed;
 
 				logger.info('[Remote] Spawning agent:', undefined, {
 					maestroSessionId: sessionId,
@@ -1055,6 +1056,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					});
 				}
 			} catch (error: unknown) {
+				restorePendingProviderHandoff(sessionId, dispatchTabId, claimedProviderHandoff);
 				// A remote command that lands while the agent is mid-turn is refused
 				// by ProcessManager, on purpose - the session already owns a live
 				// process. That is an ordinary race, not a fault: the caller gets an

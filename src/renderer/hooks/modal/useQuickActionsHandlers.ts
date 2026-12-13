@@ -23,8 +23,13 @@ import {
 } from '../../utils/tabHelpers';
 import { cycleTabThinkingMode } from '../../services/tabThinkingMode';
 import { logger } from '../../utils/logger';
-import type { Session } from '../../types';
-import { useSessionStore, selectActiveSession, updateAiTab } from '../../stores/sessionStore';
+import {
+	mapSessionTab,
+	useSessionStore,
+	selectActiveSession,
+	updateAiTab,
+	updateSessionWith,
+} from '../../stores/sessionStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -129,7 +134,6 @@ export function useQuickActionsHandlers(
 	const markdownEditMode = useSettingsStore((s) => s.markdownEditMode);
 
 	// --- Store actions (stable via getState) ---
-	const { setSessions } = useSessionStore.getState();
 	const { setMarkdownEditMode } = useSettingsStore.getState();
 	const { setSuccessFlashNotification } = useUIStore.getState();
 
@@ -206,50 +210,44 @@ export function useQuickActionsHandlers(
 		// Update state to remove item from queue and surface the user log entry
 		// for message items (mirrors what useAgentListeners onExit / useInterruptHandler
 		// do for their dequeue paths). processQueuedItem itself does not add the log.
-		setSessions((prev) =>
-			prev.map((s) => {
-				if (s.id !== activeSessionId) return s;
-				if (nextItem.type !== 'message' || !nextItem.text) {
-					return { ...s, executionQueue: remainingQueue };
-				}
-				// Route the user log to the item's target tab orphan-aware: a message
-				// queued on a since-closed tab lives in orphanedThinkingTabs, so append
-				// the log there rather than leaking it onto the active tab.
-				const target = resolveQueuedItemTarget(s, nextItem);
-				const logEntry = {
-					id: generateId(),
-					timestamp: Date.now(),
-					source: 'user' as const,
-					text: nextItem.text!,
-					images: nextItem.images,
-					...(nextItem.forceParallel && { forceParallel: true }),
-					...(nextItem.readOnlyMode && { readOnly: true }),
+		updateSessionWith(activeSessionId, (s) => {
+			if (nextItem.type !== 'message' || !nextItem.text) {
+				return { ...s, executionQueue: remainingQueue };
+			}
+			const target = resolveQueuedItemTarget(s, nextItem);
+			const logEntry = {
+				id: generateId(),
+				timestamp: Date.now(),
+				source: 'user' as const,
+				text: nextItem.text!,
+				images: nextItem.images,
+				...(nextItem.forceParallel && { forceParallel: true }),
+				...(nextItem.readOnlyMode && { readOnly: true }),
+			};
+			if (target?.location === 'orphan' && s.orphanedThinkingTabs) {
+				return {
+					...s,
+					executionQueue: remainingQueue,
+					orphanedThinkingTabs: mapSessionTab(s.orphanedThinkingTabs, target.tabId, (tab) => ({
+						...tab,
+						logs: [...tab.logs, logEntry],
+					})),
 				};
-				if (target?.location === 'orphan' && s.orphanedThinkingTabs) {
-					return {
-						...s,
-						executionQueue: remainingQueue,
-						orphanedThinkingTabs: s.orphanedThinkingTabs.map((tab) =>
-							tab.id === target.tabId ? { ...tab, logs: [...tab.logs, logEntry] } : tab
-						),
-					};
-				}
-				const targetTabId = target?.tabId ?? s.activeTabId;
-				const updatedAiTabs = s.aiTabs.map((tab) =>
-					tab.id === targetTabId ? { ...tab, logs: [...tab.logs, logEntry] } : tab
-				);
-				return { ...s, executionQueue: remainingQueue, aiTabs: updatedAiTabs };
-			})
-		);
-		// Process the item. `processQueuedItem` rejects on a dispatch failure (see
-		// agentStore), so the rejection needs an owner - unhandled, it would surface
-		// as a crash report rather than a logged failure. Putting the prompt back is
-		// agentStore's job, not this hook's: it is the only caller-independent place
-		// that can tell a transient spawn collision from a real failure.
+			}
+			const targetTabId = target?.tabId ?? s.activeTabId;
+			return {
+				...s,
+				executionQueue: remainingQueue,
+				aiTabs: mapSessionTab(s.aiTabs, targetTabId, (tab) => ({
+					...tab,
+					logs: [...tab.logs, logEntry],
+				})),
+			};
+		});
 		processQueuedItem(activeSessionId, nextItem).catch((err) => {
 			logger.error('[QuickActions] Dispatch failed, item returned to queue', undefined, err);
 		});
-	}, [processQueuedItem, setSessions]);
+	}, [processQueuedItem]);
 
 	const handleQuickActionsToggleMarkdownEditMode = useCallback(() => {
 		// Toggle the appropriate mode based on context:
@@ -294,11 +292,9 @@ export function useQuickActionsHandlers(
 	// disagree about where the tab lands (supports AI, file, browser, and terminal
 	// tabs, since it operates on unifiedTabOrder).
 	const moveActiveTabToEdge = useCallback((edge: 'start' | 'end') => {
-		const { setSessions, activeSessionId } = useSessionStore.getState();
+		const { activeSessionId } = useSessionStore.getState();
 		if (!activeSessionId) return;
-		setSessions((prev: Session[]) =>
-			prev.map((s) => (s.id === activeSessionId ? moveActiveUnifiedTabToEdge(s, edge) : s))
-		);
+		updateSessionWith(activeSessionId, (s) => moveActiveUnifiedTabToEdge(s, edge));
 	}, []);
 
 	const handleQuickActionsMoveTabToFirst = useCallback(

@@ -16,6 +16,7 @@
 import { FastifyInstance } from 'fastify';
 import { HistoryEntry } from '../../../shared/types';
 import { logger } from '../../utils/logger';
+import { enrichSessionWithLiveInfo } from '../handlers/messageHandlers/shared';
 import type { InterruptTurnResult } from '../../../shared/turnInterrupt';
 import type { Theme, SessionData, SessionDetail, LiveSessionInfo, RateLimitConfig } from '../types';
 
@@ -100,15 +101,13 @@ export class ApiRoutes {
 				const sessions = this.callbacks.getSessions ? this.callbacks.getSessions() : [];
 
 				// Enrich all sessions with live info if available
-				const sessionData = sessions.map((s) => {
-					const liveInfo = this.callbacks.getLiveSessionInfo?.(s.id);
-					return {
-						...s,
-						agentSessionId: liveInfo?.agentSessionId || s.agentSessionId,
-						liveEnabledAt: liveInfo?.enabledAt,
-						isLive: this.callbacks.isSessionLive?.(s.id) || false,
-					};
-				});
+				const sessionData = sessions.map((s) =>
+					enrichSessionWithLiveInfo(
+						s,
+						this.callbacks.getLiveSessionInfo,
+						this.callbacks.isSessionLive
+					)
+				);
 
 				return {
 					sessions: sessionData,
@@ -151,14 +150,12 @@ export class ApiRoutes {
 					});
 				}
 
-				const liveInfo = this.callbacks.getLiveSessionInfo?.(id);
 				return {
-					session: {
-						...session,
-						agentSessionId: liveInfo?.agentSessionId || session.agentSessionId,
-						liveEnabledAt: liveInfo?.enabledAt,
-						isLive: this.callbacks.isSessionLive?.(id) || false,
-					},
+					session: enrichSessionWithLiveInfo(
+						session,
+						this.callbacks.getLiveSessionInfo,
+						this.callbacks.isSessionLive
+					),
 					timestamp: Date.now(),
 				};
 			}

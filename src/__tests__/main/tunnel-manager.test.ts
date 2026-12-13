@@ -26,17 +26,11 @@ const mocks = vi.hoisted(() => ({
 }));
 
 // Mock child_process using dynamic import for the original
-vi.mock('child_process', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('child_process')>();
-	return {
-		...actual,
-		default: {
-			...actual,
-			spawn: mocks.mockSpawn,
-		},
+vi.mock('child_process', async (importOriginal) =>
+	(await import('../helpers/mockChildProcess')).createPartialChildProcessMock(importOriginal, {
 		spawn: mocks.mockSpawn,
-	};
-});
+	})
+);
 
 // Mock logger
 vi.mock('../../main/utils/logger', () => ({

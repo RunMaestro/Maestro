@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { resetStore } from '../../../../helpers/resetStores';
 import { renderHook, waitFor } from '@testing-library/react';
 import { useAgentErrorListener } from '../../../../../renderer/hooks/agent/internal/useAgentErrorListener';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
@@ -68,13 +69,7 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	handler = undefined;
 	authExpiredHandler = undefined;
-	useSessionStore.setState({
-		sessions: [],
-		groups: [],
-		activeSessionId: '',
-		initialLoadComplete: false,
-		removedWorktreePaths: new Set(),
-	});
+	resetStore(useSessionStore);
 	useModalStore.getState().closeAll();
 	useAuthOutageStore.setState({ outages: {} });
 	useRetryStore.setState({ retries: {}, outages: {} });

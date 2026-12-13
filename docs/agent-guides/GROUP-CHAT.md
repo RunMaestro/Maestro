@@ -729,7 +729,7 @@ Group chat uses four prompt templates from `src/prompts/`:
 | `src/main/group-chat/output-buffer.ts`                        | Streaming output buffering                                                     |
 | `src/main/group-chat/output-parser.ts`                        | Agent JSON/JSONL text extraction                                               |
 | `src/main/group-chat/session-parser.ts`                       | Session ID parsing                                                             |
-| `src/main/group-chat/session-recovery.ts`                     | Session-not-found recovery                                                     |
+| `src/shared/maestro-lib/groupchat/session-recovery.ts`        | Session-not-found recovery                                                     |
 | `src/shared/maestro-lib/groupchat/workflow/controller.ts`     | The run inside a round: plans, approval, stages, nudges, handoffs, persistence |
 | `src/shared/maestro-lib/groupchat/workflow/actions.ts`        | Show, approve, and cancel, shared by every host and surface                    |
 | `src/shared/maestro-lib/groupchat/workflow/plan.ts`           | Workflow plan and control-directive parsing and validation                     |

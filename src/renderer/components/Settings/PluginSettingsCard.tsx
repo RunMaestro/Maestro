@@ -9,7 +9,7 @@ import type { Theme } from '../../types';
 import { useModalStore } from '../../stores/modalStore';
 import { PluginPanelFrame } from '../plugins/PluginPanelFrame';
 import { SettingsSectionHeading } from './SettingsSectionHeading';
-import { SectionCard } from './tabs/DisplayTab/components/SectionCard';
+import { SectionCard } from './primitives';
 
 /** Executable content remains in the existing isolated guest; links belong to the host. */
 export function PluginSettingsCard({ panel, theme }: { panel: PanelContribution; theme: Theme }) {

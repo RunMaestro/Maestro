@@ -5,11 +5,10 @@ import type { ToolType } from '../../types';
 import type {
 	Theme,
 	Session,
+	SettingsTab,
 	Group,
 	GroupChat,
 	Shortcut,
-	RightPanelTab,
-	SettingsTab,
 	BatchRunConfig,
 	SnoozeContent,
 	ThinkingMode,
@@ -21,8 +20,17 @@ import type { MainPanelHandle } from '../MainPanel/types';
 import type { WizardStep } from '../Wizard/WizardContext';
 import type { FlatFileItem } from '../FileSearchModal';
 
-// Modal store (for reading per-modal data passed by callers)
-import { useModalStore, selectModalData, selectModalOpen } from '../../stores/modalStore';
+// Modal & UI stores (for reading per-modal data and canonical setters)
+import {
+	modalCloser,
+	modalSetter,
+	useModalStore,
+	selectModalData,
+	selectModalOpen,
+	type RenameGroupModalData,
+	type RenameInstanceModalData,
+} from '../../stores/modalStore';
+import { useUIStore } from '../../stores/uiStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { VoiceSetupModal } from '../Settings/ACappella/VoiceSetupModal';
 import { filterLiveAgents } from '../../../shared/agentVisibility';
@@ -35,6 +43,28 @@ import { useSessionStore, selectActiveSession } from '../../stores/sessionStore'
 const AccountSwitcherModal = lazy(() =>
 	import('../AccountSwitcherModal').then((m) => ({ default: m.AccountSwitcherModal }))
 );
+const OmpBackgroundJobsModal = lazy(() =>
+	import('../OmpWorkbench/OmpBackgroundJobsModal').then((m) => ({
+		default: m.OmpBackgroundJobsModal,
+	}))
+);
+const OmpStackModal = lazy(() =>
+	import('../OmpWorkbench/OmpStackModal').then((m) => ({ default: m.OmpStackModal }))
+);
+const OmpSessionTreeModal = lazy(() =>
+	import('../OmpWorkbench/OmpSessionTreeModal').then((m) => ({ default: m.OmpSessionTreeModal }))
+);
+const OmpScratchpadLauncherModal = lazy(() =>
+	import('../OmpWorkbench/OmpScratchpadLauncherModal').then((m) => ({
+		default: m.OmpScratchpadLauncherModal,
+	}))
+);
+const OmpImportSessionsModal = lazy(() =>
+	import('../OmpWorkbench/OmpImportSessionsModal').then((m) => ({
+		default: m.OmpImportSessionsModal,
+	}))
+);
+import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { promptLinksAvailable } from '../../services/promptLinks';
 import { snoozeTabWithMirror } from '../../services/snoozeActions';
 import { canReceiveReview } from '../../services/reviewDelivery';
@@ -93,12 +123,46 @@ const GitLogViewer = lazy(() =>
 	import('../GitLogViewer').then((m) => ({ default: m.GitLogViewer }))
 );
 
+export type ActiveSessionCapability =
+	| 'supportsSessionStorage'
+	| 'supportsSlashCommands'
+	| 'supportsContextMerge'
+	| 'supportsThinkingDisplay'
+	| 'supportsProjectMemory';
+
+export type NamedSessionSelectHandler = (
+	agentSessionId: string,
+	projectPath: string,
+	sessionName: string,
+	starred?: boolean,
+	provider?: ToolType
+) => void;
+
+export type PromptOpenLightboxHandler = (
+	image: string,
+	contextImages?: string[],
+	source?: 'staged' | 'history'
+) => void;
+
+export type EditQueueItemHandler = (
+	sessionId: string,
+	itemId: string,
+	patch: QueuedItemEditPatch
+) => Promise<ModalSaveOutcome>;
+
+export interface AutoRunDocumentTreeNode {
+	name: string;
+	type: 'file' | 'folder';
+	path: string;
+	children?: unknown[];
+}
+
 /**
  * Props for the AppUtilityModals component
  *
- * NOTE: This is a large props interface because it wraps 10 different modals,
- * each with their own prop requirements. The complexity is intentional to
- * consolidate all utility modals in one place.
+ * NOTE: Canonical modal/UI store setters are read directly from `modalStore` and
+ * `uiStore` inside this component rather than prop-drilled through `App.tsx` and
+ * `AppModals.tsx`.
  */
 export interface AppUtilityModalsProps {
 	theme: Theme;
@@ -116,59 +180,30 @@ export interface AppUtilityModalsProps {
 	// QuickActionsModal
 	quickActionOpen: boolean;
 	quickActionInitialMode: 'main' | 'move-to-group' | 'agents';
-	setQuickActionOpen: (open: boolean) => void;
 	setActiveSessionId: (id: string) => void;
 	addNewSession: () => void;
-	setRenameInstanceValue: (value: string) => void;
-	setRenameInstanceModalOpen: (open: boolean) => void;
-	setRenameGroupId: (id: string) => void;
-	setRenameGroupValue: (value: string) => void;
-	setRenameGroupEmoji: (emoji: string) => void;
-	setRenameGroupIcon: (icon: string | undefined) => void;
-	setRenameGroupColor: (color: string | undefined) => void;
-	setRenameGroupModalOpen: (open: boolean) => void;
 	setCreateGroupModalOpen: (open: boolean) => void;
-	setLeftSidebarOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
-	setRightPanelOpen: (open: boolean | ((prev: boolean) => boolean)) => void;
 	toggleInputMode: () => void;
 	deleteSession: (id: string) => void;
-	setSettingsModalOpen: (open: boolean) => void;
-	setSettingsTab: (tab: SettingsTab) => void;
-	setShortcutsHelpOpen: (open: boolean) => void;
-	setAboutModalOpen: (open: boolean) => void;
-	setFeedbackModalOpen: (open: boolean) => void;
-	setLogViewerOpen: (open: boolean) => void;
-	setProcessMonitorOpen: (open: boolean) => void;
-	setUsageDashboardOpen?: (open: boolean) => void;
-	setAgentRunDashboardOpen?: (open: boolean) => void;
-	setActiveRightTab: (tab: RightPanelTab) => void;
-	setAgentSessionsOpen: (open: boolean) => void;
-	setMemoryViewerOpen?: (open: boolean) => void;
-	setActiveAgentSessionId: (id: string | null) => void;
 	isAiMode: boolean;
-	onRenameTab: () => void;
-	onToggleReadOnlyMode: () => void;
-	onToggleTabShowThinking: () => void;
-	onToggleTabEnterToSend: () => void;
-	onOpenTabSwitcher: () => void;
+	onQuickActionsRenameTab: () => void;
+	onQuickActionsToggleReadOnlyMode: () => void;
+	onQuickActionsToggleTabShowThinking: () => void;
+	onQuickActionsToggleTabEnterToSend: () => void;
+	onQuickActionsOpenTabSwitcher: () => void;
 	// Bulk tab close operations
 	onCloseAllTabs?: () => void;
 	onCloseOtherTabs?: (pivotTabId?: string) => void;
 	onCloseTabsLeft?: (pivotTabId?: string) => void;
 	onCloseTabsRight?: (pivotTabId?: string) => void;
 	onCloseTabGroup?: (groupId: string) => void;
-	setPlaygroundOpen?: (open: boolean) => void;
-	onRefreshGitFileState: () => Promise<void>;
-	onDebugReleaseQueuedItem: () => void;
+	onQuickActionsRefreshGitFileState: () => Promise<void>;
+	onQuickActionsDebugReleaseQueuedItem: () => void;
 	markdownEditMode: boolean;
-	onToggleMarkdownEditMode: () => void;
-	setUpdateCheckModalOpen?: (open: boolean) => void;
+	onQuickActionsToggleMarkdownEditMode: () => void;
 	openWizard: () => void;
 	wizardGoToStep: (step: WizardStep) => void;
-	setDebugPackageModalOpen?: (open: boolean) => void;
-	setDebugApplicationStatsOpen?: (open: boolean) => void;
 	startTour: () => void;
-	setFuzzyFileSearchOpen: (open: boolean) => void;
 	onEditAgent: (session: Session) => void;
 	groupChats: GroupChat[];
 	onNewGroupChat: () => void;
@@ -176,14 +211,7 @@ export interface AppUtilityModalsProps {
 	onCloseGroupChat: () => void;
 	onDeleteGroupChat: (id: string) => void;
 	activeGroupChatId: string | null;
-	hasActiveSessionCapability: (
-		capability:
-			| 'supportsSessionStorage'
-			| 'supportsSlashCommands'
-			| 'supportsContextMerge'
-			| 'supportsThinkingDisplay'
-			| 'supportsProjectMemory'
-	) => boolean;
+	hasActiveSessionCapability: (capability: ActiveSessionCapability) => boolean;
 	onOpenMergeSession: () => void;
 	onOpenSendToAgent: () => void;
 	onQuickCreateWorktree: (session: Session) => void;
@@ -244,10 +272,14 @@ export interface AppUtilityModalsProps {
 
 	// GitDiffViewer
 	gitDiffPreview: string | null;
-	/** Repo the diff came from, when taken for a non-active agent. */
+	/** Repo the diff came from, pinned when the diff was fetched. */
 	gitDiffCwd?: string | null;
-	/** Agent the diff was taken for, so the viewer can name it. */
+	/** Agent the diff was taken for, so the viewer can name it and send reviews to it. */
 	gitDiffSessionId?: string | null;
+	/** Pinned SSH remote identity captured when the diff was fetched. */
+	gitDiffSshRemoteId?: string | null;
+	/** True when the modal captured an explicit repository target (local or SSH). */
+	gitDiffPinned?: boolean;
 	gitViewerCwd: string;
 	onCloseGitDiff: () => void;
 
@@ -272,12 +304,7 @@ export interface AppUtilityModalsProps {
 	onSaveBatchPrompt: (prompt: string) => void;
 	showConfirmation: (message: string, onConfirm: () => void) => void;
 	autoRunDocumentList: string[];
-	autoRunDocumentTree?: Array<{
-		name: string;
-		type: 'file' | 'folder';
-		path: string;
-		children?: unknown[];
-	}>;
+	autoRunDocumentTree?: AutoRunDocumentTreeNode[];
 	getDocumentTaskCount: (filename: string) => Promise<number>;
 	onAutoRunRefresh: () => Promise<void>;
 	onOpenMarketplace?: () => void;
@@ -289,13 +316,7 @@ export interface AppUtilityModalsProps {
 	onFileTabSelect?: (tabId: string) => void;
 	onTerminalTabSelect?: (tabId: string) => void;
 	onBrowserTabSelect?: (tabId: string) => void;
-	onNamedSessionSelect: (
-		agentSessionId: string,
-		projectPath: string,
-		sessionName: string,
-		starred?: boolean,
-		provider?: ToolType
-	) => void;
+	onNamedSessionSelect: NamedSessionSelectHandler;
 	/** Whether colorblind-friendly colors should be used for extension badges */
 	colorBlindMode?: boolean;
 
@@ -320,11 +341,7 @@ export interface AppUtilityModalsProps {
 	promptComposerStagedImages: string[];
 	setPromptComposerStagedImages?: React.Dispatch<React.SetStateAction<string[]>>;
 	onPromptImageAttachBlocked?: () => void;
-	onPromptOpenLightbox: (
-		image: string,
-		contextImages?: string[],
-		source?: 'staged' | 'history'
-	) => void;
+	onPromptOpenLightbox: PromptOpenLightboxHandler;
 	promptTabSaveToHistory: boolean;
 	onPromptToggleTabSaveToHistory?: () => void;
 	promptTabReadOnlyMode: boolean;
@@ -344,11 +361,7 @@ export interface AppUtilityModalsProps {
 	onSwitchQueueSession: (sessionId: string, tabId?: string) => void;
 	onReorderQueueItems: (sessionId: string, fromIndex: number, toIndex: number) => void;
 	onTogglePauseQueueItem: (sessionId: string, itemId: string) => void;
-	onEditQueueItem: (
-		sessionId: string,
-		itemId: string,
-		patch: QueuedItemEditPatch
-	) => Promise<ModalSaveOutcome>;
+	onEditQueueItem: EditQueueItemHandler;
 	onForceSendQueueItem: (sessionId: string, itemId: string) => void;
 	onMergeQueueItem: (sessionId: string, itemId: string) => void;
 	// New tab creation (for QuickActionsModal)
@@ -380,6 +393,57 @@ export interface AppUtilityModalsProps {
  * - GitDiffViewer: View git diffs
  * - GitLogViewer: View git log
  */
+// Stable modal-store adapters for QuickActionsModal command builders
+const RENAME_INSTANCE_DEFAULT: RenameInstanceModalData = { sessionId: '', value: '' };
+const RENAME_GROUP_DEFAULT: RenameGroupModalData = { groupId: '', value: '', emoji: '📂' };
+
+const setQuickActionOpen = (isOpen: boolean, mode?: 'main' | 'move-to-group' | 'agents') => {
+	const store = useModalStore.getState();
+	if (isOpen) store.openModal('quickAction', { initialMode: mode ?? 'main' });
+	else store.closeModal('quickAction');
+};
+const setSettingsModalOpen = (isOpen: boolean) => {
+	const store = useModalStore.getState();
+	if (isOpen) store.openModal('settings', { tab: undefined });
+	else store.closeModal('settings');
+};
+const setSettingsTab = (tab: SettingsTab) =>
+	useModalStore.getState().updateModalData('settings', { tab });
+const setAgentSessionsOpen = (isOpen: boolean) => {
+	const store = useModalStore.getState();
+	if (isOpen) store.openModal('agentSessions', { activeAgentSessionId: null });
+	else store.closeModal('agentSessions');
+};
+const setActiveAgentSessionId = (activeAgentSessionId: string | null) =>
+	useModalStore.getState().updateModalData('agentSessions', { activeAgentSessionId });
+const patchRenameInstance = (patch: Partial<RenameInstanceModalData>) => {
+	const store = useModalStore.getState();
+	if (store.getData('renameInstance')) store.updateModalData('renameInstance', patch);
+	else store.openModal('renameInstance', { ...RENAME_INSTANCE_DEFAULT, ...patch });
+};
+const setRenameInstanceValue = (value: string) => patchRenameInstance({ value });
+const setRenameInstanceModalOpen = (isOpen: boolean) => {
+	const store = useModalStore.getState();
+	if (!isOpen) store.closeModal('renameInstance');
+	else
+		store.openModal('renameInstance', store.getData('renameInstance') ?? RENAME_INSTANCE_DEFAULT);
+};
+const patchRenameGroup = (patch: Partial<RenameGroupModalData>) => {
+	const store = useModalStore.getState();
+	if (store.getData('renameGroup')) store.updateModalData('renameGroup', patch);
+	else store.openModal('renameGroup', { ...RENAME_GROUP_DEFAULT, ...patch });
+};
+const setRenameGroupId = (groupId: string) => patchRenameGroup({ groupId });
+const setRenameGroupValue = (value: string) => patchRenameGroup({ value });
+const setRenameGroupEmoji = (emoji: string) => patchRenameGroup({ emoji });
+const setRenameGroupIcon = (icon: string | undefined) => patchRenameGroup({ icon });
+const setRenameGroupColor = (color: string | undefined) => patchRenameGroup({ color });
+const setRenameGroupModalOpen = (isOpen: boolean) => {
+	const store = useModalStore.getState();
+	if (!isOpen) store.closeModal('renameGroup');
+	else store.openModal('renameGroup', store.getData('renameGroup') ?? RENAME_GROUP_DEFAULT);
+};
+
 export const AppUtilityModals = memo(function AppUtilityModals({
 	theme,
 	sessions,
@@ -394,59 +458,30 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	// QuickActionsModal
 	quickActionOpen,
 	quickActionInitialMode,
-	setQuickActionOpen,
 	setActiveSessionId,
 	addNewSession,
-	setRenameInstanceValue,
-	setRenameInstanceModalOpen,
-	setRenameGroupId,
-	setRenameGroupValue,
-	setRenameGroupEmoji,
-	setRenameGroupIcon,
-	setRenameGroupColor,
-	setRenameGroupModalOpen,
 	setCreateGroupModalOpen,
-	setLeftSidebarOpen,
-	setRightPanelOpen,
 	toggleInputMode,
 	deleteSession,
-	setSettingsModalOpen,
-	setSettingsTab,
-	setShortcutsHelpOpen,
-	setAboutModalOpen,
-	setFeedbackModalOpen,
-	setLogViewerOpen,
-	setProcessMonitorOpen,
-	setUsageDashboardOpen,
-	setAgentRunDashboardOpen,
-	setActiveRightTab,
-	setAgentSessionsOpen,
-	setMemoryViewerOpen,
-	setActiveAgentSessionId,
 	isAiMode,
-	onRenameTab,
-	onToggleReadOnlyMode,
-	onToggleTabShowThinking,
-	onToggleTabEnterToSend,
-	onOpenTabSwitcher,
+	onQuickActionsRenameTab,
+	onQuickActionsToggleReadOnlyMode,
+	onQuickActionsToggleTabShowThinking,
+	onQuickActionsToggleTabEnterToSend,
+	onQuickActionsOpenTabSwitcher,
 	// Bulk tab close operations
 	onCloseAllTabs,
 	onCloseOtherTabs,
 	onCloseTabsLeft,
 	onCloseTabsRight,
 	onCloseTabGroup,
-	setPlaygroundOpen,
-	onRefreshGitFileState,
-	onDebugReleaseQueuedItem,
+	onQuickActionsRefreshGitFileState,
+	onQuickActionsDebugReleaseQueuedItem,
 	markdownEditMode,
-	onToggleMarkdownEditMode,
-	setUpdateCheckModalOpen,
+	onQuickActionsToggleMarkdownEditMode,
 	openWizard,
 	wizardGoToStep,
-	setDebugPackageModalOpen,
-	setDebugApplicationStatsOpen,
 	startTour,
-	setFuzzyFileSearchOpen,
 	onEditAgent,
 	groupChats,
 	onNewGroupChat,
@@ -508,6 +543,8 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	gitDiffPreview,
 	gitDiffCwd,
 	gitDiffSessionId,
+	gitDiffSshRemoteId,
+	gitDiffPinned,
 	gitViewerCwd,
 	onCloseGitDiff,
 	// GitLogViewer
@@ -589,9 +626,13 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	onNavBack,
 	onNavForward,
 }: AppUtilityModalsProps) {
+	// Canonical store setters (stable references; avoids prop-drilling 27 setters through AppModals)
+	const { setLeftSidebarOpen, setRightPanelOpen, setActiveRightTab } = useUIStore.getState();
+
 	// Live agents only: a dormant Pianola (flag off) is not offered as a prompt
 	// target and its queue is not browsed.
 	const pianolaEnabled = useSettingsStore((s) => s.encoreFeatures.pianola);
+	const usageStatsEnabled = useSettingsStore((s) => s.encoreFeatures.usageStats);
 	const liveSessions = useMemo(
 		() => filterLiveAgents(sessions, { pianola: pianolaEnabled }),
 		[sessions, pianolaEnabled]
@@ -621,10 +662,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 				: selectActiveSession(s)
 			: undefined
 	);
-	const closeAccountSwitcher = useCallback(
-		() => useModalStore.getState().closeModal('accountSwitcher'),
-		[]
-	);
+	const closeAccountSwitcher = modalCloser('accountSwitcher');
 	// Model & effort picker (Opt+Cmd+.) - same deal: it resolves the tab, agent,
 	// and option lists itself, so all it needs from here is the theme.
 	// Voice Setup walkthrough. Same deal: it reads the model catalog itself, so
@@ -641,19 +679,13 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	const aCappellaEnabled = useSettingsStore((state) => state.encoreFeatures.aCappella === true);
 	const modelEffortOpen = useModalStore(selectModalOpen('modelEffort'));
 	const modelEffortData = useModalStore(selectModalData('modelEffort'));
-	const closeModelEffort = useCallback(
-		() => useModalStore.getState().closeModal('modelEffort'),
-		[]
-	);
+	const closeModelEffort = modalCloser('modelEffort');
 	// Continuity preview: it reads the tab it was opened for and draws it, so it
 	// needs only the theme and the target the opener put in the store.
 	const continuityPreviewOpen = useModalStore(selectModalOpen('continuityPreview'));
 	const continuityPreviewData = useModalStore(selectModalData('continuityPreview'));
-	const closeContinuityPreview = useCallback(
-		() => useModalStore.getState().closeModal('continuityPreview'),
-		[]
-	);
-	const closeSnoozeTab = useCallback(() => useModalStore.getState().closeModal('snoozeTab'), []);
+	const closeContinuityPreview = modalCloser('continuityPreview');
+	const closeSnoozeTab = modalCloser('snoozeTab');
 	// Prompt Links window. Rendered only while its Encore Feature is on, so
 	// turning the feature off with the window open also closes it.
 	const promptLinksOpen = useModalStore(selectModalOpen('promptLinks'));
@@ -665,15 +697,36 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	// Zero footprint while the Encore Feature is off: nothing renders, even if
 	// the modal id was left open when the flag flipped.
 	const recallEnabled = useSettingsStore((s) => s.encoreFeatures.recall === true);
-	const closeRecall = useCallback(() => useModalStore.getState().closeModal('recall'), []);
-	const closePromptLinks = useCallback(
-		() => useModalStore.getState().closeModal('promptLinks'),
+	const ompWorkbenchEnabled = useSettingsStore((s) => s.encoreFeatures.ompWorkbench === true);
+	const ompBgJobsOpen = useOmpWorkbenchStore((s) => s.bgJobsOpen);
+	const ompStackOpen = useOmpWorkbenchStore((s) => s.stackPopoverOpen);
+	const ompTreeOpen = useOmpWorkbenchStore((s) => s.treeModalOpen);
+	const ompScratchpadOpen = useOmpWorkbenchStore((s) => s.scratchpadLauncherOpen);
+	const ompImportSessionsOpen = useOmpWorkbenchStore((s) => s.importSessionsOpen);
+	const closeOmpBgJobs = useCallback(
+		() => useOmpWorkbenchStore.getState().setBgJobsOpen(false),
 		[]
 	);
-	const closeSnoozedTabs = useCallback(
-		() => useModalStore.getState().closeModal('snoozedTabs'),
+	const closeOmpStack = useCallback(
+		() => useOmpWorkbenchStore.getState().setStackPopoverOpen(false),
 		[]
 	);
+	const closeOmpTree = useCallback(
+		() => useOmpWorkbenchStore.getState().setTreeModalOpen(false),
+		[]
+	);
+	const closeOmpScratchpad = useCallback(
+		() => useOmpWorkbenchStore.getState().setScratchpadLauncherOpen(false),
+		[]
+	);
+	const closeOmpImportSessions = useCallback(
+		() => useOmpWorkbenchStore.getState().setImportSessionsOpen(false),
+		[]
+	);
+	const activeOmpTab = activeSession?.aiTabs?.find((t) => t.id === activeSession.activeTabId);
+	const closeRecall = modalCloser('recall');
+	const closePromptLinks = modalCloser('promptLinks');
+	const closeSnoozedTabs = modalCloser('snoozedTabs');
 
 	const handleSnoozeConfirm = useCallback(
 		(tabId: string, wakeAt: number, content: SnoozeContent) => {
@@ -736,41 +789,41 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 					deleteSession={deleteSession}
 					setSettingsModalOpen={setSettingsModalOpen}
 					setSettingsTab={setSettingsTab}
-					setShortcutsHelpOpen={setShortcutsHelpOpen}
-					setAboutModalOpen={setAboutModalOpen}
-					setFeedbackModalOpen={setFeedbackModalOpen}
-					setLogViewerOpen={setLogViewerOpen}
-					setProcessMonitorOpen={setProcessMonitorOpen}
-					setUsageDashboardOpen={setUsageDashboardOpen}
-					setAgentRunDashboardOpen={setAgentRunDashboardOpen}
+					setShortcutsHelpOpen={modalSetter('shortcutsHelp')}
+					setAboutModalOpen={modalSetter('about')}
+					setFeedbackModalOpen={modalSetter('feedback')}
+					setLogViewerOpen={modalSetter('logViewer')}
+					setProcessMonitorOpen={modalSetter('processMonitor')}
+					setUsageDashboardOpen={usageStatsEnabled ? modalSetter('usageDashboard') : undefined}
+					setAgentRunDashboardOpen={pianolaEnabled ? modalSetter('agentRunDashboard') : undefined}
 					setActiveRightTab={setActiveRightTab}
 					setAgentSessionsOpen={setAgentSessionsOpen}
-					setMemoryViewerOpen={setMemoryViewerOpen}
+					setMemoryViewerOpen={modalSetter('memoryViewer')}
 					setActiveAgentSessionId={setActiveAgentSessionId}
 					isAiMode={isAiMode}
 					tabShortcuts={tabShortcuts}
-					onRenameTab={onRenameTab}
-					onToggleReadOnlyMode={onToggleReadOnlyMode}
-					onToggleTabShowThinking={onToggleTabShowThinking}
-					onToggleTabEnterToSend={onToggleTabEnterToSend}
-					onOpenTabSwitcher={onOpenTabSwitcher}
+					onRenameTab={onQuickActionsRenameTab}
+					onToggleReadOnlyMode={onQuickActionsToggleReadOnlyMode}
+					onToggleTabShowThinking={onQuickActionsToggleTabShowThinking}
+					onToggleTabEnterToSend={onQuickActionsToggleTabEnterToSend}
+					onOpenTabSwitcher={onQuickActionsOpenTabSwitcher}
 					onCloseAllTabs={onCloseAllTabs}
 					onCloseOtherTabs={onCloseOtherTabs}
 					onCloseTabsLeft={onCloseTabsLeft}
 					onCloseTabsRight={onCloseTabsRight}
 					onCloseTabGroup={onCloseTabGroup}
-					setPlaygroundOpen={setPlaygroundOpen}
-					onRefreshGitFileState={onRefreshGitFileState}
-					onDebugReleaseQueuedItem={onDebugReleaseQueuedItem}
+					setPlaygroundOpen={modalSetter('playground')}
+					onRefreshGitFileState={onQuickActionsRefreshGitFileState}
+					onDebugReleaseQueuedItem={onQuickActionsDebugReleaseQueuedItem}
 					markdownEditMode={markdownEditMode}
-					onToggleMarkdownEditMode={onToggleMarkdownEditMode}
-					setUpdateCheckModalOpen={setUpdateCheckModalOpen}
+					onToggleMarkdownEditMode={onQuickActionsToggleMarkdownEditMode}
+					setUpdateCheckModalOpen={modalSetter('updateCheck')}
 					openWizard={openWizard}
 					wizardGoToStep={wizardGoToStep}
-					setDebugPackageModalOpen={setDebugPackageModalOpen}
-					setDebugApplicationStatsOpen={setDebugApplicationStatsOpen}
+					setDebugPackageModalOpen={modalSetter('debugPackage')}
+					setDebugApplicationStatsOpen={modalSetter('debugApplicationStats')}
 					startTour={startTour}
-					setFuzzyFileSearchOpen={setFuzzyFileSearchOpen}
+					setFuzzyFileSearchOpen={modalSetter('fuzzyFileSearch')}
 					onEditAgent={onEditAgent}
 					groupChats={groupChats}
 					onNewGroupChat={onNewGroupChat}
@@ -841,16 +894,18 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 			)}
 
 			{/* --- GIT DIFF VIEWER (lazy-loaded) ---
-			    `gitDiffCwd` is set when the diff was taken for a specific agent
-			    (Left Bar right-click); otherwise it follows the active agent. */}
+			    `gitDiffCwd` / `gitDiffSessionId` / `gitDiffSshRemoteId` pin the repo
+			    captured when the diff was fetched so switching the active agent
+			    while the viewer is open cannot retarget Stage/Revert/Commit. */}
 			{gitDiffPreview && (gitDiffCwd || activeSession) && (
 				<LazyBoundary>
 					<GitDiffViewer
 						diffText={gitDiffPreview}
+						workingTree
 						cwd={gitDiffCwd ?? gitViewerCwd}
-						// Falls back to the active agent, matching the cwd fallback
-						// above: the header names whichever agent's repo is on screen.
+						// Falls back to the active agent only when opened without a pinned target.
 						sessionId={gitDiffSessionId ?? activeSession?.id}
+						pinnedSshRemoteId={gitDiffPinned ? (gitDiffSshRemoteId ?? null) : undefined}
 						// Line comments go back to that same agent as one review.
 						enableReview={canReceiveReview(
 							gitDiffSessionId ? sessions.find((s) => s.id === gitDiffSessionId) : activeSession
@@ -1050,6 +1105,58 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 			{recallOpen && recallEnabled && (
 				<LazyBoundary>
 					<RecallModal theme={theme} onClose={closeRecall} />
+				</LazyBoundary>
+			)}
+			{ompBgJobsOpen && ompWorkbenchEnabled && (
+				<LazyBoundary>
+					<OmpBackgroundJobsModal
+						theme={theme}
+						isOpen={ompBgJobsOpen}
+						activeSessionId={activeSession?.id}
+						onClose={closeOmpBgJobs}
+					/>
+				</LazyBoundary>
+			)}
+			{ompStackOpen && ompWorkbenchEnabled && (
+				<LazyBoundary>
+					<OmpStackModal
+						theme={theme}
+						isOpen={ompStackOpen}
+						session={activeSession ?? undefined}
+						activeTab={activeOmpTab}
+						onClose={closeOmpStack}
+					/>
+				</LazyBoundary>
+			)}
+			{ompTreeOpen && ompWorkbenchEnabled && (
+				<LazyBoundary>
+					<OmpSessionTreeModal
+						theme={theme}
+						isOpen={ompTreeOpen}
+						session={activeSession ?? undefined}
+						activeTab={activeOmpTab}
+						onClose={closeOmpTree}
+					/>
+				</LazyBoundary>
+			)}
+			{ompScratchpadOpen && ompWorkbenchEnabled && (
+				<LazyBoundary>
+					<OmpScratchpadLauncherModal
+						theme={theme}
+						isOpen={ompScratchpadOpen}
+						currentCwd={activeSession?.cwd}
+						defaultToolType={activeSession?.toolType}
+						onClose={closeOmpScratchpad}
+					/>
+				</LazyBoundary>
+			)}
+			{ompImportSessionsOpen && ompWorkbenchEnabled && (
+				<LazyBoundary>
+					<OmpImportSessionsModal
+						theme={theme}
+						isOpen={ompImportSessionsOpen}
+						onClose={closeOmpImportSessions}
+					/>
 				</LazyBoundary>
 			)}
 			{promptLinksOpen && promptLinksEnabled && (

@@ -11,11 +11,12 @@
  * Positioning is handled by useContextMenuPosition so it opens at the pointer.
  */
 
-import { useEffect, useRef, useCallback } from 'react';
+import { useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Copy, Download, FolderOpen, Maximize2 } from 'lucide-react';
 import type { Theme } from '../types';
 import { useContextMenuPosition } from '../hooks/ui/useContextMenuPosition';
+import { useEventListener } from '../hooks/utils/useEventListener';
 import {
 	copyImageElementToClipboard,
 	saveImageElementToDisk,
@@ -51,29 +52,27 @@ export function ImageContextMenu({
 	onSaveToProject,
 }: ImageContextMenuProps) {
 	const menuRef = useRef<HTMLDivElement>(null);
-	const onDismissRef = useRef(onDismiss);
-	onDismissRef.current = onDismiss;
 
 	const { left, top, maxHeight, ready } = useContextMenuPosition(menuRef, menu.x, menu.y);
 
 	// Dismiss on click outside or Escape. The menu is portaled to document.body,
 	// so a click inside it doesn't reach this listener via the React tree - guard
 	// with an explicit contains() check instead of relying on stopPropagation.
-	useEffect(() => {
-		const handleMouseDown = (e: MouseEvent) => {
+	useEventListener(
+		'mousedown',
+		(e) => {
 			if (menuRef.current?.contains(e.target as Node)) return;
-			onDismissRef.current();
-		};
-		const handleKey = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') onDismissRef.current();
-		};
-		document.addEventListener('mousedown', handleMouseDown);
-		document.addEventListener('keydown', handleKey);
-		return () => {
-			document.removeEventListener('mousedown', handleMouseDown);
-			document.removeEventListener('keydown', handleKey);
-		};
-	}, []);
+			onDismiss();
+		},
+		{ target: document }
+	);
+	useEventListener(
+		'keydown',
+		(e) => {
+			if ((e as KeyboardEvent).key === 'Escape') onDismiss();
+		},
+		{ target: document }
+	);
 
 	const handleCopy = useCallback(async () => {
 		onDismiss();

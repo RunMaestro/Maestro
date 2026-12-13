@@ -12,7 +12,7 @@
  */
 
 import { useCallback, useEffect, useRef } from 'react';
-import { getModalActions, selectModalOpen, useModalStore } from '../../../stores/modalStore';
+import { selectModalOpen, useModalStore } from '../../../stores/modalStore';
 import type { ReauthHost } from '../../../stores/modalStore';
 import { getLiveSessionsSnapshot } from '../../../hooks/session/useLiveSessions';
 import { startAccountReauth } from '../../../stores/authOutageStore';
@@ -110,7 +110,7 @@ export function useQuotaAccountLogin(
 				);
 				const { providerKey } = startAccountReauth(toolType, host);
 				pendingRef.current = true;
-				getModalActions().openReauthModal({ providerKey, host });
+				useModalStore.getState().openModal('reauth', { providerKey, host });
 			};
 			const cached = getHomeDir();
 			if (cached) {

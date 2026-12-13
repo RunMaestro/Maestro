@@ -11,22 +11,17 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+	installCliProcessSpies,
+	type CliProcessSpies,
+	createMockCliSession,
+} from '../helpers/cliCommandHarness';
 import type { SessionInfo, Group } from '../../../shared/types';
 
 // Mock the storage service
-vi.mock('../../../cli/services/storage', () => {
-	const readSessions = vi.fn();
-	return {
-		readSessions,
-		// The live list is the stored list here: no fixture holds a dormant agent.
-		readLiveSessions: (...args: unknown[]) => readSessions(...args),
-		readGroups: vi.fn(),
-		getSessionsByGroup: vi.fn(),
-		resolveGroupId: vi.fn((id: string) => id),
-		resolveAgentId: vi.fn((ref: string) => ref),
-		readPrimaryAgentId: vi.fn(() => null),
-	};
-});
+vi.mock('../../../cli/services/storage', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage()
+);
 
 // Mock the formatter
 vi.mock('../../../cli/output/formatter', () => ({
@@ -78,37 +73,22 @@ import {
 import { formatAgents, formatError } from '../../../cli/output/formatter';
 
 describe('list-agents command', () => {
-	let consoleSpy: ReturnType<typeof vi.spyOn>;
-	let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
-	let processExitSpy: ReturnType<typeof vi.spyOn>;
+	let spies: CliProcessSpies;
+	let consoleSpy: CliProcessSpies['consoleSpy'];
+	let consoleErrorSpy: CliProcessSpies['consoleErrorSpy'];
+	let processExitSpy: CliProcessSpies['processExitSpy'];
 
-	const mockSession = (overrides: Partial<SessionInfo> = {}): SessionInfo => ({
-		id: 'sess-1',
-		name: 'Test Agent',
-		toolType: 'claude-code',
-		cwd: '/path/to/project',
-		groupId: undefined,
-		autoRunFolderPath: undefined,
-		...overrides,
-	});
+	const mockSession = createMockCliSession;
 
 	beforeEach(() => {
 		vi.clearAllMocks();
 		vi.mocked(readGroups).mockReturnValue([]);
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi
-			.spyOn(process, 'exit')
-			.mockImplementation((code?: string | number | null | undefined) => {
-				throw new Error(`process.exit(${code})`);
-			});
-		vi.mocked(readGroups).mockReturnValue([]);
+		spies = installCliProcessSpies();
+		({ consoleSpy, consoleErrorSpy, processExitSpy: processExitSpy } = spies);
 	});
 
 	afterEach(() => {
-		consoleSpy.mockRestore();
-		consoleErrorSpy.mockRestore();
-		processExitSpy.mockRestore();
+		spies.restore();
 	});
 
 	describe('human-readable output', () => {
@@ -190,10 +170,7 @@ describe('list-agents command', () => {
 	describe('lifted agents (human-readable)', () => {
 		it('passes the peer:agentId pointer to the formatter for a lifted agent only', () => {
 			vi.mocked(readSessions).mockReturnValue([
-				mockSession({
-					id: 'lifted',
-					liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
-				}),
+				mockSession({ id: 'lifted', liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 } }),
 				mockSession({ id: 'local' }),
 			]);
 
@@ -222,8 +199,7 @@ describe('list-agents command', () => {
 			expect(formatAgents).not.toHaveBeenCalled();
 			expect(consoleSpy).toHaveBeenCalledTimes(1);
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed).toHaveLength(1);
 			expect(parsed[0]).toEqual(
@@ -245,7 +221,7 @@ describe('list-agents command', () => {
 
 			listAgents({ json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.map((r: { id: string; primary: boolean }) => [r.id, r.primary])).toEqual([
 				['a', false],
 				['b', true],
@@ -265,7 +241,7 @@ describe('list-agents command', () => {
 
 			listAgents({ json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed[0].worktreeBasePath).toBe('/home/user/Project-WorkTrees');
 			expect(parsed[1].worktreeBasePath).toBeNull();
 		});
@@ -286,7 +262,7 @@ describe('list-agents command', () => {
 
 			listAgents({ json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed[0].liftedTo).toEqual({
 				peer: 'build-box',
 				agentId: 'host-1',
@@ -301,8 +277,7 @@ describe('list-agents command', () => {
 
 			listAgents({ json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed).toEqual([]);
 		});
@@ -317,8 +292,7 @@ describe('list-agents command', () => {
 
 			listAgents({ json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed).toHaveLength(3);
 			expect(parsed[0].id).toBe('a1');
@@ -341,8 +315,7 @@ describe('list-agents command', () => {
 
 			listAgents({ json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed[0]).toHaveProperty('id', 'complete');
 			expect(parsed[0]).toHaveProperty('name', 'Complete Agent');
@@ -424,8 +397,7 @@ describe('list-agents command', () => {
 			expect(getSessionsByGroup).toHaveBeenCalledWith('test-group');
 			expect(formatAgents).not.toHaveBeenCalled();
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 			expect(parsed).toHaveLength(1);
 			expect(parsed[0].id).toBe('g1');
 		});
@@ -517,8 +489,7 @@ describe('list-agents command', () => {
 
 			listAgents({ json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed[0].groupId).toBeUndefined();
 			expect(parsed[0].autoRunFolderPath).toBeUndefined();
@@ -537,8 +508,7 @@ describe('list-agents command', () => {
 
 			listAgents({ json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed[0].cwd).toBe('/Users/dev/My Projects/Test "App"');
 			expect(parsed[0].autoRunFolderPath).toBe("/path with 'quotes'");
@@ -553,8 +523,7 @@ describe('list-agents command', () => {
 
 			listAgents({ json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed).toHaveLength(5);
 			toolTypes.forEach((type, i) => {
@@ -572,8 +541,7 @@ describe('list-agents command', () => {
 
 			listAgents({ json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 
 			expect(parsed[0].id).toBe('z-last');
 			expect(parsed[1].id).toBe('a-first');
@@ -604,7 +572,7 @@ describe('list-agents command', () => {
 		it('adds groupName and groupHidden to every JSON row', () => {
 			listAgents({ json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			const byId = Object.fromEntries(parsed.map((row: any) => [row.id, row]));
 			expect(byId['a-vis']).toMatchObject({ groupName: 'Active', groupHidden: false });
 			expect(byId['a-hid']).toMatchObject({ groupName: 'Retired', groupHidden: true });
@@ -629,14 +597,14 @@ describe('list-agents command', () => {
 		it('--visible-only keeps ungrouped agents and agents in visible groups', () => {
 			listAgents({ json: true, visibleOnly: true });
 
-			const ids = JSON.parse(consoleSpy.mock.calls[0][0]).map((row: any) => row.id);
+			const ids = spies.getJsonOutput().map((row: any) => row.id);
 			expect(ids).toEqual(['a-vis', 'a-none', 'a-gone']);
 		});
 
 		it('--hidden-only keeps agents in a hidden group or under a hidden parent', () => {
 			listAgents({ json: true, hiddenOnly: true });
 
-			const ids = JSON.parse(consoleSpy.mock.calls[0][0]).map((row: any) => row.id);
+			const ids = spies.getJsonOutput().map((row: any) => row.id);
 			expect(ids).toEqual(['a-hid', 'a-child']);
 		});
 
@@ -676,7 +644,7 @@ describe('list-agents command', () => {
 
 			await listAgents({ peer: 'build-box', json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed[0]).toMatchObject({ groupName: 'Parked', groupHidden: true });
 			expect(parsed[1]).toMatchObject({ groupName: null, groupHidden: false });
 		});
@@ -688,10 +656,7 @@ describe('list-agents command', () => {
 			vi.mocked(listHostAgents).mockResolvedValue([hostAgent('h1', 'Remote One')] as never);
 
 			await listAgents({ peer: 'build-box', json: true });
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])[0]).toMatchObject({
-				groupName: null,
-				groupHidden: null,
-			});
+			expect(spies.getJsonOutput()[0]).toMatchObject({ groupName: null, groupHidden: null });
 
 			await listAgents({ peer: 'build-box', json: true, visibleOnly: true });
 			expect(JSON.parse(consoleSpy.mock.calls[1][0])).toEqual([]);
@@ -707,7 +672,7 @@ describe('list-agents command', () => {
 			expect(connectPeer).toHaveBeenCalledWith('build-box');
 			expect(conn.release).toHaveBeenCalledTimes(1);
 			expect(readSessions).not.toHaveBeenCalled();
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed).toEqual([
 				{
 					id: 'h1',
@@ -800,7 +765,7 @@ describe('list-agents command', () => {
 			await listAgents({ allPeers: true, json: true });
 
 			expect(maxInFlight).toBe(1);
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.map((row: { id: string; peer: string | null }) => [row.id, row.peer])).toEqual([
 				['local-1', null],
 				['alpha-1', 'alpha'],
@@ -850,7 +815,7 @@ describe('list-agents command', () => {
 			listAgents({ json: true });
 
 			expect(listFederationPeers).not.toHaveBeenCalled();
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])[0]).not.toHaveProperty('peer');
+			expect(spies.getJsonOutput()[0]).not.toHaveProperty('peer');
 		});
 	});
 

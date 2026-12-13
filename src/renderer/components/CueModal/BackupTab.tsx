@@ -17,7 +17,6 @@ import {
 	ChevronDown,
 	ChevronRight,
 	FileText,
-	Loader2,
 	Plus,
 	RotateCcw,
 	Trash2,
@@ -28,13 +27,16 @@ import type { Theme } from '../../types';
 import type { CueBackupDiffStatusMap, CueBackupSummary } from '../../../shared/cue-backup-types';
 import { cueBackupStatusKey } from '../../../shared/cue-backup-types';
 import { cueBackupService } from '../../services/cueBackup';
-import { getModalActions } from '../../stores/modalStore';
+import { openConfirmModal } from '../../stores/modalStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { captureException } from '../../utils/sentry';
-import { formatSize } from '../../../shared/formatters';
+import { formatSize, formatTimestamp, getBasename } from '../../../shared/formatters';
+import { GhostIconButton } from '../ui/GhostIconButton';
+import { Spinner } from '../ui/Spinner';
 import { GitDiffViewer } from '../GitDiffViewer';
 import { buildSyntheticGitDiff } from '../../utils/gitDiffParser';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
+import { useExpandableSet } from './shared';
 
 interface BackupTabProps {
 	theme: Theme;
@@ -46,29 +48,11 @@ interface DiffViewerState {
 	diffText: string;
 }
 
-function formatTimestamp(iso: string): string {
-	try {
-		const d = new Date(iso);
-		const pad = (n: number) => String(n).padStart(2, '0');
-		return (
-			`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
-			`${pad(d.getHours())}:${pad(d.getMinutes())}`
-		);
-	} catch {
-		return iso;
-	}
-}
-
-function workspaceLabel(cwd: string): string {
-	const parts = cwd.split(/[/\\]/).filter(Boolean);
-	return parts.length > 0 ? parts[parts.length - 1] : cwd;
-}
-
 export function BackupTab({ theme }: BackupTabProps) {
 	const [backups, setBackups] = useState<CueBackupSummary[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [creating, setCreating] = useState(false);
-	const [expanded, setExpanded] = useState<Set<string>>(new Set());
+	const { expanded, toggle: toggleExpandedId } = useExpandableSet();
 	const [diffViewer, setDiffViewer] = useState<DiffViewerState | null>(null);
 	/**
 	 * Per-backup diff status (workspaceId::relativePath -> 'unchanged' |
@@ -150,27 +134,24 @@ export function BackupTab({ theme }: BackupTabProps) {
 
 	const handleDelete = useCallback(
 		(backup: CueBackupSummary) => {
-			getModalActions().showConfirmation(
-				`Delete backup "${backup.fileName}"? This cannot be undone.`,
-				async () => {
-					try {
-						await cueBackupService.delete(backup.filePath);
-						notifyToast({
-							title: 'Backup deleted',
-							message: backup.fileName,
-							color: 'green',
-						});
-						await loadBackups();
-					} catch (err) {
-						captureException(err, { extra: { context: 'BackupTab.handleDelete' } });
-						notifyToast({
-							title: 'Delete failed',
-							message: err instanceof Error ? err.message : 'Could not delete backup.',
-							color: 'red',
-						});
-					}
+			openConfirmModal(`Delete backup "${backup.fileName}"? This cannot be undone.`, async () => {
+				try {
+					await cueBackupService.delete(backup.filePath);
+					notifyToast({
+						title: 'Backup deleted',
+						message: backup.fileName,
+						color: 'green',
+					});
+					await loadBackups();
+				} catch (err) {
+					captureException(err, { extra: { context: 'BackupTab.handleDelete' } });
+					notifyToast({
+						title: 'Delete failed',
+						message: err instanceof Error ? err.message : 'Could not delete backup.',
+						color: 'red',
+					});
 				}
-			);
+			});
 		},
 		[loadBackups]
 	);
@@ -179,7 +160,7 @@ export function BackupTab({ theme }: BackupTabProps) {
 		(backup: CueBackupSummary) => {
 			const wsCount = backup.manifest.workspaces.length;
 			const fileCount = backup.manifest.workspaces.reduce((acc, w) => acc + w.files.length, 0);
-			getModalActions().showConfirmation(
+			openConfirmModal(
 				`Restore everything from "${backup.fileName}"?\n\n` +
 					`This will overwrite ${fileCount} file${fileCount === 1 ? '' : 's'} ` +
 					`across ${wsCount} workspace${wsCount === 1 ? '' : 's'} with the contents of the backup. ` +
@@ -215,7 +196,7 @@ export function BackupTab({ theme }: BackupTabProps) {
 		(backup: CueBackupSummary, workspaceCwd: string, relativePath: string) => {
 			const workspace = backup.manifest.workspaces.find((w) => w.cwd === workspaceCwd);
 			if (!workspace) return;
-			getModalActions().showConfirmation(
+			openConfirmModal(
 				`Restore "${relativePath}" in ${workspaceCwd}?\n\n` +
 					`This overwrites the live file with the contents from the backup.`,
 				async () => {
@@ -284,20 +265,12 @@ export function BackupTab({ theme }: BackupTabProps) {
 
 	const toggleExpanded = useCallback(
 		(filePath: string) => {
-			setExpanded((prev) => {
-				const next = new Set(prev);
-				if (next.has(filePath)) {
-					next.delete(filePath);
-				} else {
-					next.add(filePath);
-				}
-				return next;
-			});
+			toggleExpandedId(filePath);
 			if (!expanded.has(filePath) && diffStatus[filePath] === undefined) {
 				void fetchDiffStatus(filePath);
 			}
 		},
-		[expanded, diffStatus, fetchDiffStatus]
+		[expanded, toggleExpandedId, diffStatus, fetchDiffStatus]
 	);
 
 	const totalBackups = backups.length;
@@ -317,7 +290,7 @@ export function BackupTab({ theme }: BackupTabProps) {
 							color: theme.colors.bgMain,
 						}}
 					>
-						{creating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+						{creating ? <Spinner size={16} decorative /> : <Plus className="w-4 h-4" />}
 						{creating ? 'Creating…' : 'Create Backup'}
 					</button>
 				</div>
@@ -334,7 +307,7 @@ export function BackupTab({ theme }: BackupTabProps) {
 					className="flex items-center justify-center py-12 text-sm"
 					style={{ color: theme.colors.textDim }}
 				>
-					<Loader2 className="w-4 h-4 animate-spin mr-2" />
+					<Spinner size={16} className="mr-2" decorative />
 					Loading backups…
 				</div>
 			) : totalBackups === 0 ? (
@@ -371,18 +344,17 @@ export function BackupTab({ theme }: BackupTabProps) {
 							>
 								{/* Backup row */}
 								<div className="flex items-center gap-3 px-3 py-2.5">
-									<button
+									<GhostIconButton
 										onClick={() => toggleExpanded(backup.filePath)}
-										className="p-1 rounded hover:bg-white/10 transition-colors"
-										aria-label={isExpanded ? 'Collapse' : 'Expand'}
-										style={{ color: theme.colors.textDim }}
+										ariaLabel={isExpanded ? 'Collapse' : 'Expand'}
+										color={theme.colors.textDim}
 									>
 										{isExpanded ? (
 											<ChevronDown className="w-4 h-4" />
 										) : (
 											<ChevronRight className="w-4 h-4" />
 										)}
-									</button>
+									</GhostIconButton>
 									<Archive className="w-4 h-4 shrink-0" style={{ color: theme.colors.accent }} />
 									<div className="flex-1 min-w-0">
 										<div
@@ -395,7 +367,7 @@ export function BackupTab({ theme }: BackupTabProps) {
 											className="text-xs flex items-center gap-3"
 											style={{ color: theme.colors.textDim }}
 										>
-											<span>{formatTimestamp(backup.manifest.createdAt)}</span>
+											<span>{formatTimestamp(backup.manifest.createdAt, 'datetime')}</span>
 											<span>{formatSize(backup.size)}</span>
 											<span>
 												{wsCount} workspace{wsCount === 1 ? '' : 's'}
@@ -469,7 +441,7 @@ export function BackupTab({ theme }: BackupTabProps) {
 																className="text-xs font-semibold"
 																style={{ color: theme.colors.textMain }}
 															>
-																{workspaceLabel(ws.cwd)}
+																{getBasename(ws.cwd)}
 															</span>
 															<span
 																className="text-xs-plus font-mono truncate"

@@ -9,8 +9,6 @@ import type {
 } from '../../../shared/liveMode';
 
 describe('useLiveMode', () => {
-	const originalMaestro = (window as any).maestro;
-
 	/** Main's Live state, as `live:getState` / `live:set` see it. */
 	let mainState: LiveModeStatus;
 	/** URL the next successful `set(true)` answers with. */
@@ -19,12 +17,12 @@ describe('useLiveMode', () => {
 	const status = (): LiveModeStatus => ({ ...mainState });
 
 	const mockLive = {
-		getState: vi.fn(),
-		set: vi.fn(),
-		startServer: vi.fn(),
-		stopServer: vi.fn(),
-		onUrlChanged: vi.fn(),
-		onStateChanged: vi.fn(),
+		getState: vi.mocked(window.maestro.live.getState),
+		set: vi.mocked(window.maestro.live.set),
+		startServer: vi.mocked(window.maestro.live.startServer),
+		stopServer: vi.mocked(window.maestro.live.stopServer),
+		onUrlChanged: vi.mocked(window.maestro.live.onUrlChanged),
+		onStateChanged: vi.mocked(window.maestro.live.onStateChanged),
 	};
 
 	/** Captures the handler the hook registers so tests can fire a network change. */
@@ -70,15 +68,9 @@ describe('useLiveMode', () => {
 			emitStateChanged = handler;
 			return unsubscribeStateChanged;
 		});
-
-		(window as any).maestro = {
-			...originalMaestro,
-			live: mockLive,
-		};
 	});
 
 	afterEach(() => {
-		(window as any).maestro = originalMaestro;
 		vi.restoreAllMocks();
 	});
 

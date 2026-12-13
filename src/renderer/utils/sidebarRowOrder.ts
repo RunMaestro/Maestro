@@ -25,6 +25,17 @@ export type SidebarRow =
 	| { type: 'starred'; id: string; starredKey: string }
 	| { type: 'groupChat'; id: string };
 
+export interface SidebarNavigationSection {
+	id: string;
+	/** Collapsing this section's parent hides the section and its rows. */
+	parentSectionId?: string;
+	rows: SidebarRow[];
+	/** DOM ids of header controls reachable with arrow keys, outside agent cycling. */
+	controlIds?: string[];
+	collapsed: boolean;
+	setCollapsed?: (collapsed: boolean) => boolean;
+}
+
 /** The render context a session row is drawn in; it decides the row's navKey. */
 export type SidebarRowVariant = 'bookmark' | 'group' | 'flat' | 'ungrouped';
 
@@ -94,6 +105,7 @@ export interface GroupSectionLayoutContext {
 	childrenByParentId: ReadonlyMap<string, Group[]>;
 	groupsPlusEnabled: boolean;
 	showUnreadAgentsOnly: boolean;
+	alwaysShowGroupIds?: ReadonlyMap<string, unknown>;
 }
 
 /**
@@ -120,7 +132,13 @@ export function layoutGroupSections(
 			(child) => (ctx.sessionsByGroupId.get(child.id) ?? []).length > 0
 		);
 		// Keep a parent visible for a matching child while filtering by unread agents.
-		if (ctx.showUnreadAgentsOnly && sessions.length === 0 && !hasVisibleChild) continue;
+		if (
+			ctx.showUnreadAgentsOnly &&
+			sessions.length === 0 &&
+			!hasVisibleChild &&
+			!ctx.alwaysShowGroupIds?.has(group.id)
+		)
+			continue;
 		layouts.push({
 			group,
 			sessions,
@@ -175,9 +193,21 @@ export function layoutVirtualGroupSections<G extends VirtualGroupNode>(
 }
 
 /** A run of parent agent rows drawn in one render context. */
-export interface SidebarSessionSection {
-	variant: SidebarRowVariant;
+export interface SidebarNavGroup {
 	groupId?: string;
+	/** Plugin groups keep the row's saved group as its navigation key. */
+	useSavedGroup?: boolean;
+}
+
+export function sidebarNavGroupId(
+	session: Pick<Session, 'groupId'>,
+	group: SidebarNavGroup
+): string | undefined {
+	return group.useSavedGroup ? session.groupId : group.groupId;
+}
+
+export interface SidebarSessionSection extends SidebarNavGroup {
+	variant: SidebarRowVariant;
 	sessions: readonly Session[];
 }
 
@@ -202,16 +232,17 @@ export function buildSidebarRowOrder(input: SidebarRowOrderInput): SidebarRow[] 
 	for (const section of input.sections) {
 		for (const session of section.sessions) {
 			if (session.parentSessionId) continue;
+			const groupId = sidebarNavGroupId(session, section);
 			rows.push({
 				type: 'session',
 				id: session.id,
-				navKey: sidebarNavKey(section.variant, session.id, section.groupId),
+				navKey: sidebarNavKey(section.variant, session.id, groupId),
 			});
 			for (const child of input.drawnWorktreeChildren(session)) {
 				rows.push({
 					type: 'session',
 					id: child.id,
-					navKey: sidebarChildNavKey(section.variant, child.id, section.groupId),
+					navKey: sidebarChildNavKey(section.variant, child.id, groupId),
 				});
 			}
 		}

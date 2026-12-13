@@ -122,7 +122,7 @@ import { SQLITE_QUERY_WRITE_UNDO_MESSAGE, sqliteUndoOutcome } from '../../../sha
 import type { Theme } from '../../types';
 import { isTextEntryTarget } from '../../utils/messageScrollNavigation';
 import { usePersistedChoice } from '../../hooks/ui/usePersistedChoice';
-import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
+import { ipcErrorMessage } from '../../../shared/serializeError';
 import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
 import { MiniBadge } from '../ui/MiniBadge';
 import { SegmentedControl } from '../ui/SegmentedControl';
@@ -172,10 +172,6 @@ const VIEWER_MODE_OPTIONS = [
 /** Key for an object's remembered filter text: a trigger may share a table's name. */
 function filterKey(object: Pick<SqliteObjectSummary, 'kind' | 'name'>): string {
 	return `${object.kind}:${object.name}`;
-}
-
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 /** The object selected when a database opens: its first user table, if any. */
@@ -296,7 +292,7 @@ export const SqliteViewer = forwardRef<SqliteViewerHandle, SqliteViewerProps>(fu
 				setSelectedName(defaultSelection(objects.objects));
 			})
 			.catch((error: unknown) => {
-				if (!cancelled) setOpenError(errorText(error));
+				if (!cancelled) setOpenError(ipcErrorMessage(error));
 			});
 
 		return () => {
@@ -509,7 +505,7 @@ export const SqliteViewer = forwardRef<SqliteViewerHandle, SqliteViewerProps>(fu
 			}
 		};
 		measure().catch((error: unknown) => {
-			if (!cancelled) setStatsError(errorText(error));
+			if (!cancelled) setStatsError(ipcErrorMessage(error));
 		});
 
 		return () => {
@@ -620,81 +616,85 @@ export const SqliteViewer = forwardRef<SqliteViewerHandle, SqliteViewerProps>(fu
 			onKeyDown={handleViewerKeyDown}
 			data-testid="sqlite-viewer"
 		>
-			{/* Database summary */}
+			{/* Database summary: one row, the mode controls pinned right. Only the
+			    left side wraps, so they never move under it. */}
 			<div
-				className="shrink-0 flex items-center gap-3 px-3 py-2 flex-wrap"
+				className="shrink-0 flex items-start gap-3 px-3 py-1.5"
 				style={{ borderBottom: `1px solid ${theme.colors.border}` }}
+				data-testid="sqlite-summary-strip"
 			>
-				<Database className="w-4 h-4 shrink-0" style={{ color: theme.colors.accent }} />
-				<span className="text-xs" style={{ color: theme.colors.textMain }}>
-					{kindCounts.length > 0
-						? kindCounts
-								.map(
-									({ kind, count }) =>
-										`${formatCount(count)} ${SQLITE_OBJECT_KIND_LABELS[kind].toLowerCase()}`
-								)
-								.join(', ')
-						: 'Empty database'}
-				</span>
-				<span className="text-xs-plus" style={{ color: theme.colors.textDim }}>
-					{formatSize(info.fileBytes)}
-				</span>
-				<SqliteEditingSwitch
-					enabled={editGrant !== null}
-					busy={editingBusy}
-					error={editingError}
-					onEnable={enableEditing}
-					onDisable={disableEditing}
-					theme={theme}
-				/>
-				{transaction.state && viewerMode.value !== 'query' && (
-					<button
-						type="button"
-						onClick={() => viewerMode.setValue('query')}
-						className="text-xs-plus px-1.5 py-0.5 rounded select-none"
-						style={{ color: theme.colors.warning, border: `1px solid ${theme.colors.warning}` }}
-						title="A transaction is open in Query mode and holds this file's write lock: edits here are refused until it is committed or rolled back. Go to Query mode."
-						data-testid="sqlite-transaction-pill"
-					>
-						Transaction open
-					</button>
-				)}
-				{editGrant && (
-					<SqliteUndoControl
-						lastWrite={lastWrite}
-						undoing={undoing}
-						status={undoStatus}
-						onUndo={undoLastWrite}
+				<div className="flex-1 min-w-0 min-h-7 flex flex-wrap items-center content-center gap-x-3 gap-y-1">
+					<Database className="w-4 h-4 shrink-0" style={{ color: theme.colors.accent }} />
+					<span className="text-xs" style={{ color: theme.colors.textMain }}>
+						{kindCounts.length > 0
+							? kindCounts
+									.map(
+										({ kind, count }) =>
+											`${formatCount(count)} ${SQLITE_OBJECT_KIND_LABELS[kind].toLowerCase()}`
+									)
+									.join(', ')
+							: 'Empty database'}
+					</span>
+					<span className="text-xs-plus" style={{ color: theme.colors.textDim }}>
+						{formatSize(info.fileBytes)}
+					</span>
+					<SqliteEditingSwitch
+						enabled={editGrant !== null}
+						busy={editingBusy}
+						error={editingError}
+						onEnable={enableEditing}
+						onDisable={disableEditing}
 						theme={theme}
 					/>
-				)}
-				<SqliteDatabaseFacts
-					// One mount per open database, so the auto-check rule and the
-					// verdict never carry over from another file.
-					key={info.handle}
-					handle={info.handle}
-					fileBytes={info.fileBytes}
-					theme={theme}
-				/>
-				{listError && (
-					<span
-						className="text-xs-plus"
-						style={{ color: theme.colors.warning }}
-						data-testid="sqlite-list-error"
-					>
-						The schema changed, but the object list could not be read again: {listError}
-					</span>
-				)}
-				{statsError && (
-					<span
-						className="text-xs-plus"
-						style={{ color: theme.colors.warning }}
-						data-testid="sqlite-stats-error"
-					>
-						Counting stopped: {statsError}
-					</span>
-				)}
-				<div className="ml-auto flex items-center gap-2 select-none">
+					{transaction.state && viewerMode.value !== 'query' && (
+						<button
+							type="button"
+							onClick={() => viewerMode.setValue('query')}
+							className="text-xs-plus px-1.5 py-0.5 rounded select-none"
+							style={{ color: theme.colors.warning, border: `1px solid ${theme.colors.warning}` }}
+							title="A transaction is open in Query mode and holds this file's write lock: edits here are refused until it is committed or rolled back. Go to Query mode."
+							data-testid="sqlite-transaction-pill"
+						>
+							Transaction open
+						</button>
+					)}
+					{editGrant && (
+						<SqliteUndoControl
+							lastWrite={lastWrite}
+							undoing={undoing}
+							status={undoStatus}
+							onUndo={undoLastWrite}
+							theme={theme}
+						/>
+					)}
+					<SqliteDatabaseFacts
+						// One mount per open database, so the auto-check rule and the
+						// verdict never carry over from another file.
+						key={info.handle}
+						handle={info.handle}
+						fileBytes={info.fileBytes}
+						theme={theme}
+					/>
+					{listError && (
+						<span
+							className="text-xs-plus"
+							style={{ color: theme.colors.warning }}
+							data-testid="sqlite-list-error"
+						>
+							The schema changed, but the object list could not be read again: {listError}
+						</span>
+					)}
+					{statsError && (
+						<span
+							className="text-xs-plus"
+							style={{ color: theme.colors.warning }}
+							data-testid="sqlite-stats-error"
+						>
+							Counting stopped: {statsError}
+						</span>
+					)}
+				</div>
+				<div className="shrink-0 min-h-7 flex items-center gap-2 select-none">
 					<button
 						type="button"
 						onClick={showLog.toggle}

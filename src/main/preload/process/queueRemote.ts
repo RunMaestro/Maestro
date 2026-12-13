@@ -1,5 +1,6 @@
 import type { PianolaQueueControl } from '../../../shared/pianola/pianola-dispatch';
 import { ipcRenderer } from 'electron';
+import { subscribeIpc, subscribeIpcSyncFallback } from '../ipc-helpers';
 import type { QueueSteerResult } from '../../../shared/chatSteering';
 import type { ConsultChain } from '../../../shared/consultBudget';
 import type { MentionRouting } from '../../../shared/crossAgentContext';
@@ -40,58 +41,53 @@ export function createQueueRemoteApi() {
 				/** Sent over the client protocol: a hosted agent's turn (`MAESTRO_HOSTED_TURN`). */
 				hostedTurn?: boolean
 			) => void
-		): (() => void) => {
-			/**
-			 * Forward queue IPC arguments including held state and admission control. On synchronous
-			 * callback failure, send an explicit unsuccessful response and propagate the error.
-			 */
-			const handler = (
-				_: unknown,
-				sessionId: string,
-				command: string,
-				responseChannel: string,
-				inputMode?: 'ai' | 'terminal',
-				tabId?: string,
-				images?: string[],
-				background?: boolean,
-				held?: boolean,
-				consultChain?: ConsultChain,
-				mentionRouting?: MentionRouting,
-				dispatchCallback?: boolean,
-				control?: PianolaQueueControl,
-				turnOverrides?: TurnOverrides,
-				agentText?: TurnAgentText,
-				entryId?: string,
-				hostedTurn?: boolean
-			) => {
-				try {
-					const args: Parameters<typeof callback> = [
-						sessionId,
-						command,
-						responseChannel,
-						inputMode,
-						tabId,
-						images,
-						background,
-						held,
-						consultChain,
-						mentionRouting,
-						dispatchCallback,
-						control,
-					];
-					if (turnOverrides || agentText || entryId || hostedTurn) args.push(turnOverrides);
-					if (agentText || entryId || hostedTurn) args.push(agentText);
-					if (entryId || hostedTurn) args.push(entryId);
-					if (hostedTurn) args.push(true);
-					callback(...args);
-				} catch (error) {
-					ipcRenderer.send(responseChannel, { success: false });
-					throw error;
+		): (() => void) =>
+			subscribeIpc<Parameters<typeof callback>>(
+				'remote:enqueueCommand',
+				(
+					sessionId,
+					command,
+					responseChannel,
+					inputMode,
+					tabId,
+					images,
+					background,
+					held,
+					consultChain,
+					mentionRouting,
+					dispatchCallback,
+					control,
+					turnOverrides,
+					agentText,
+					entryId,
+					hostedTurn
+				) => {
+					try {
+						const args: Parameters<typeof callback> = [
+							sessionId,
+							command,
+							responseChannel,
+							inputMode,
+							tabId,
+							images,
+							background,
+							held,
+							consultChain,
+							mentionRouting,
+							dispatchCallback,
+							control,
+						];
+						if (turnOverrides || agentText || entryId || hostedTurn) args.push(turnOverrides);
+						if (agentText || entryId || hostedTurn) args.push(agentText);
+						if (entryId || hostedTurn) args.push(entryId);
+						if (hostedTurn) args.push(true);
+						callback(...args);
+					} catch (error) {
+						ipcRenderer.send(responseChannel, { success: false });
+						throw error;
+					}
 				}
-			};
-			ipcRenderer.on('remote:enqueueCommand', handler);
-			return () => ipcRenderer.removeListener('remote:enqueueCommand', handler);
-		},
+			),
 
 		/**
 		 * Send response for remote "enqueue command". Carries the queue outcome
@@ -115,24 +111,11 @@ export function createQueueRemoteApi() {
 			ipcRenderer.send(responseChannel, result);
 		},
 
-		/**
-		 * Subscribe to remote "list queue" from the CLI (`queue list`). Renderer
-		 * replies via sendRemoteListQueueResponse.
-		 */
+		/** Subscribe to remote "list queue" from the CLI (`queue list`). */
 		onRemoteListQueue: (
 			callback: (sessionId: string | undefined, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (_: unknown, sessionId: string | undefined, responseChannel: string) => {
-				try {
-					callback(sessionId, responseChannel);
-				} catch (error) {
-					ipcRenderer.send(responseChannel, { success: false, queues: [] });
-					throw error;
-				}
-			};
-			ipcRenderer.on('remote:listQueue', handler);
-			return () => ipcRenderer.removeListener('remote:listQueue', handler);
-		},
+		): (() => void) =>
+			subscribeIpcSyncFallback('remote:listQueue', { success: false, queues: [] }, callback),
 
 		sendRemoteListQueueResponse: (
 			responseChannel: string,
@@ -141,24 +124,15 @@ export function createQueueRemoteApi() {
 			ipcRenderer.send(responseChannel, result);
 		},
 
-		/**
-		 * Subscribe to remote "remove queue item" from the CLI (`queue remove`).
-		 * Renderer replies via sendRemoteRemoveQueueItemResponse.
-		 */
+		/** Subscribe to remote "remove queue item" from the CLI (`queue remove`). */
 		onRemoteRemoveQueueItem: (
 			callback: (sessionId: string, itemId: string, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (_: unknown, sessionId: string, itemId: string, responseChannel: string) => {
-				try {
-					callback(sessionId, itemId, responseChannel);
-				} catch (error) {
-					ipcRenderer.send(responseChannel, { success: false, removed: false });
-					throw error;
-				}
-			};
-			ipcRenderer.on('remote:removeQueueItem', handler);
-			return () => ipcRenderer.removeListener('remote:removeQueueItem', handler);
-		},
+		): (() => void) =>
+			subscribeIpcSyncFallback(
+				'remote:removeQueueItem',
+				{ success: false, removed: false },
+				callback
+			),
 
 		sendRemoteRemoveQueueItemResponse: (
 			responseChannel: string,
@@ -167,10 +141,7 @@ export function createQueueRemoteApi() {
 			ipcRenderer.send(responseChannel, result);
 		},
 
-		/**
-		 * Subscribe to remote "set queue item paused" from the CLI (`queue hold`
-		 * and `queue resume`). Renderer replies via sendRemoteSetQueueItemPausedResponse.
-		 */
+		/** Subscribe to remote "set queue item paused" from the CLI (`queue hold` and `queue resume`). */
 		onRemoteSetQueueItemPaused: (
 			callback: (
 				sessionId: string,
@@ -178,24 +149,12 @@ export function createQueueRemoteApi() {
 				paused: boolean,
 				responseChannel: string
 			) => void
-		): (() => void) => {
-			const handler = (
-				_: unknown,
-				sessionId: string,
-				itemId: string,
-				paused: boolean,
-				responseChannel: string
-			) => {
-				try {
-					callback(sessionId, itemId, paused, responseChannel);
-				} catch (error) {
-					ipcRenderer.send(responseChannel, { success: false, found: false });
-					throw error;
-				}
-			};
-			ipcRenderer.on('remote:setQueueItemPaused', handler);
-			return () => ipcRenderer.removeListener('remote:setQueueItemPaused', handler);
-		},
+		): (() => void) =>
+			subscribeIpcSyncFallback(
+				'remote:setQueueItemPaused',
+				{ success: false, found: false },
+				callback
+			),
 
 		sendRemoteSetQueueItemPausedResponse: (
 			responseChannel: string,
@@ -204,24 +163,15 @@ export function createQueueRemoteApi() {
 			ipcRenderer.send(responseChannel, result);
 		},
 
-		/**
-		 * Subscribe to remote "merge queue item" from the CLI (`queue merge`).
-		 * Renderer replies via sendRemoteMergeQueueItemResponse.
-		 */
+		/** Subscribe to remote "merge queue item" from the CLI (`queue merge`). */
 		onRemoteMergeQueueItem: (
 			callback: (sessionId: string, itemId: string, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (_: unknown, sessionId: string, itemId: string, responseChannel: string) => {
-				try {
-					callback(sessionId, itemId, responseChannel);
-				} catch (error) {
-					ipcRenderer.send(responseChannel, { success: false, merged: false });
-					throw error;
-				}
-			};
-			ipcRenderer.on('remote:mergeQueueItem', handler);
-			return () => ipcRenderer.removeListener('remote:mergeQueueItem', handler);
-		},
+		): (() => void) =>
+			subscribeIpcSyncFallback(
+				'remote:mergeQueueItem',
+				{ success: false, merged: false },
+				callback
+			),
 
 		sendRemoteMergeQueueItemResponse: (
 			responseChannel: string,
@@ -230,10 +180,7 @@ export function createQueueRemoteApi() {
 			ipcRenderer.send(responseChannel, result);
 		},
 
-		/**
-		 * Subscribe to remote "edit queue item" from the CLI (`queue edit`) or a
-		 * client's hosted queued card. Renderer replies via sendRemoteEditQueueItemResponse.
-		 */
+		/** Subscribe to remote "edit queue item" from the CLI (`queue edit`) or a client's hosted queued card. */
 		onRemoteEditQueueItem: (
 			callback: (
 				sessionId: string,
@@ -241,24 +188,8 @@ export function createQueueRemoteApi() {
 				edit: QueuedTurnEdit,
 				responseChannel: string
 			) => void
-		): (() => void) => {
-			const handler = (
-				_: unknown,
-				sessionId: string,
-				itemId: string,
-				edit: QueuedTurnEdit,
-				responseChannel: string
-			) => {
-				try {
-					callback(sessionId, itemId, edit, responseChannel);
-				} catch (error) {
-					ipcRenderer.send(responseChannel, { success: false, found: false });
-					throw error;
-				}
-			};
-			ipcRenderer.on('remote:editQueueItem', handler);
-			return () => ipcRenderer.removeListener('remote:editQueueItem', handler);
-		},
+		): (() => void) =>
+			subscribeIpcSyncFallback('remote:editQueueItem', { success: false, found: false }, callback),
 
 		sendRemoteEditQueueItemResponse: (
 			responseChannel: string,
@@ -269,8 +200,7 @@ export function createQueueRemoteApi() {
 
 		/**
 		 * Subscribe to remote "move queue item" from the CLI (`queue move`) or a
-		 * client's hosted queued card's drag. `tabId` is null for a whole-queue
-		 * move. Renderer replies via sendRemoteMoveQueueItemResponse.
+		 * client's hosted queued card's drag. `tabId` is null for a whole-queue move.
 		 */
 		onRemoteMoveQueueItem: (
 			callback: (
@@ -280,25 +210,8 @@ export function createQueueRemoteApi() {
 				tabId: string | null,
 				responseChannel: string
 			) => void
-		): (() => void) => {
-			const handler = (
-				_: unknown,
-				sessionId: string,
-				itemId: string,
-				toIndex: number,
-				tabId: string | null,
-				responseChannel: string
-			) => {
-				try {
-					callback(sessionId, itemId, toIndex, tabId, responseChannel);
-				} catch (error) {
-					ipcRenderer.send(responseChannel, { success: false, moved: false });
-					throw error;
-				}
-			};
-			ipcRenderer.on('remote:moveQueueItem', handler);
-			return () => ipcRenderer.removeListener('remote:moveQueueItem', handler);
-		},
+		): (() => void) =>
+			subscribeIpcSyncFallback('remote:moveQueueItem', { success: false, moved: false }, callback),
 
 		sendRemoteMoveQueueItemResponse: (
 			responseChannel: string,
@@ -307,25 +220,15 @@ export function createQueueRemoteApi() {
 			ipcRenderer.send(responseChannel, result);
 		},
 
-		/**
-		 * Subscribe to remote "send queue item now" from the CLI (`queue send-now`)
-		 * or a client's hosted queued card's Force Send. Renderer replies via
-		 * sendRemoteSendQueueItemNowResponse.
-		 */
+		/** Subscribe to remote "send queue item now" from the CLI (`queue send-now`) or a client's hosted queued card's Force Send. */
 		onRemoteSendQueueItemNow: (
 			callback: (sessionId: string, itemId: string, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (_: unknown, sessionId: string, itemId: string, responseChannel: string) => {
-				try {
-					callback(sessionId, itemId, responseChannel);
-				} catch (error) {
-					ipcRenderer.send(responseChannel, { success: false, sent: false });
-					throw error;
-				}
-			};
-			ipcRenderer.on('remote:sendQueueItemNow', handler);
-			return () => ipcRenderer.removeListener('remote:sendQueueItemNow', handler);
-		},
+		): (() => void) =>
+			subscribeIpcSyncFallback(
+				'remote:sendQueueItemNow',
+				{ success: false, sent: false },
+				callback
+			),
 
 		sendRemoteSendQueueItemNowResponse: (
 			responseChannel: string,
@@ -334,24 +237,11 @@ export function createQueueRemoteApi() {
 			ipcRenderer.send(responseChannel, result);
 		},
 
-		/**
-		 * Subscribe to remote "steer queue item" from the CLI (`queue steer`).
-		 * Renderer replies via sendRemoteSteerQueueItemResponse.
-		 */
+		/** Subscribe to remote "steer queue item" from the CLI (`queue steer`). */
 		onRemoteSteerQueueItem: (
 			callback: (sessionId: string, itemId: string, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (_: unknown, sessionId: string, itemId: string, responseChannel: string) => {
-				try {
-					callback(sessionId, itemId, responseChannel);
-				} catch (error) {
-					ipcRenderer.send(responseChannel, { success: false });
-					throw error;
-				}
-			};
-			ipcRenderer.on('remote:steerQueueItem', handler);
-			return () => ipcRenderer.removeListener('remote:steerQueueItem', handler);
-		},
+		): (() => void) =>
+			subscribeIpcSyncFallback('remote:steerQueueItem', { success: false }, callback),
 
 		sendRemoteSteerQueueItemResponse: (
 			responseChannel: string,

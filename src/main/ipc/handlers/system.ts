@@ -33,13 +33,14 @@ import { setAllowPrerelease } from '../../auto-updater';
 import { getLiveModeController } from '../../web-server/live-mode';
 import { powerManager } from '../../power-manager';
 import { setMenuShortcutKeys } from '../../app-menu';
-import { MaestroSettings } from './persistence';
+import { MaestroSettings, SessionsData } from './persistence';
 import { captureException } from '../../utils/sentry';
 import { createSafeSend } from '../../utils/safe-send';
 import type { BootstrapSettings } from '../../stores/types';
 import { INSTALL_DIR_SYNC_PATH_ERROR, isInsideInstallDir } from '../../../shared/syncPath';
 import { isMacOS } from '../../../shared/platformDetection';
 import { openLocalPath } from '../../utils/open-local-path';
+import { evaluateHostDeletePathSafety } from './ompWorkbench';
 
 /** Answered while startup has not registered the Live mode controller yet. */
 const LIVE_MODE_NOT_READY = 'Live mode is not available yet. Try again in a moment.';
@@ -51,6 +52,7 @@ export interface SystemHandlerDependencies {
 	getMainWindow: () => BrowserWindow | null;
 	app: App;
 	settingsStore: Store<MaestroSettings>;
+	sessionsStore?: Store<SessionsData>;
 	bootstrapStore?: Store<BootstrapSettings>;
 }
 
@@ -97,7 +99,7 @@ function decodeClipboardImage(dataUrl: string): Electron.NativeImage {
  * Register all system-related IPC handlers.
  */
 export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
-	const { getMainWindow, app, settingsStore } = deps;
+	const { getMainWindow, app, settingsStore, sessionsStore } = deps;
 
 	// ============ Dialog Handlers ============
 
@@ -340,6 +342,16 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 		}
 		// Resolve to absolute path and verify it exists
 		const absolutePath = path.resolve(itemPath);
+		// OMP Workbench safety guard: enforce full host verdict (protected roots,
+		// shared agent directories, non-worktree agent roots, and nested git repos)
+		// even if a caller bypasses DeleteAgentConfirmModal.
+		const verdict = evaluateHostDeletePathSafety(settingsStore, sessionsStore, {
+			targetPath: absolutePath,
+			inferFromSessions: true,
+		});
+		if (!verdict.allowed) {
+			throw new Error(verdict.reason ?? `Refused to trash protected path: ${absolutePath}`);
+		}
 		// Path missing → user's intent (delete) is already satisfied; no-op gracefully
 		// rather than rejecting the IPC promise, which surfaces as an unhandled
 		// rejection in the renderer. Fixes MAESTRO-JD/JC.

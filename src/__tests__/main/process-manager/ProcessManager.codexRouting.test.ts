@@ -96,15 +96,6 @@ vi.mock('../../../main/process-manager/spawners/CodexAppServerSpawner', () => ({
 	},
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		debug: vi.fn(),
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 import { ProcessManager } from '../../../main/process-manager';
 import type { ManagedProcess } from '../../../main/process-manager/types';
 import type { CodexAppServerProcessHandle } from '../../../main/codex-app-server/protocol';

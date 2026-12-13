@@ -37,7 +37,7 @@ export interface AgentTaskList {
 }
 
 /** Keys whose array value may hold a checklist, in priority order. */
-const TASK_ARRAY_KEYS = ['todos', 'plan', 'tasks'] as const;
+const TASK_ARRAY_KEYS = ['todos', 'plan', 'tasks', 'items'] as const;
 
 /** Keys that may hold an individual task's label, in priority order. */
 const CONTENT_KEYS = ['content', 'step', 'title', 'task', 'description', 'text'] as const;
@@ -107,7 +107,53 @@ export function extractAgentTaskList(input: unknown): AgentTaskList | null {
 		const list = normalizeTaskArray(record[key]);
 		if (list) return list;
 	}
+	// OMP `todo_write` / `todo` phase-grouped shape: `{ phases: [{ name, tasks: [...] }] }`
+	if (Array.isArray(record.phases)) {
+		const flattened: unknown[] = [];
+		for (const phase of record.phases) {
+			if (
+				phase &&
+				typeof phase === 'object' &&
+				Array.isArray((phase as { tasks?: unknown }).tasks)
+			) {
+				flattened.push(...(phase as { tasks: unknown[] }).tasks);
+			}
+		}
+		const list = normalizeTaskArray(flattened);
+		if (list) return list;
+	}
 	return null;
+}
+
+/**
+ * Parse markdown checklist lines emitted by OMP `todo_write` / `eval` output
+ * (e.g. `- [x] Done`, `- [-] Working`, `- [ ] Pending`).
+ */
+export function extractAgentTaskListFromText(output: unknown): AgentTaskList | null {
+	const text =
+		typeof output === 'string'
+			? output
+			: output &&
+				  typeof output === 'object' &&
+				  typeof (output as { text?: unknown }).text === 'string'
+				? (output as { text: string }).text
+				: '';
+	if (!text) return null;
+	const tasks: AgentTask[] = [];
+	for (const line of text.split(/\r?\n/)) {
+		const match = /^\s*[-*]\s+\[([ xX\-~])\]\s+(.+?)\s*$/.exec(line);
+		if (!match) continue;
+		const mark = match[1].toLowerCase();
+		const status: AgentTaskStatus =
+			mark === 'x' ? 'completed' : mark === '-' || mark === '~' ? 'in_progress' : 'pending';
+		tasks.push({ content: match[2].trim(), status });
+	}
+	if (tasks.length === 0) return null;
+	return {
+		tasks,
+		completed: tasks.filter((t) => t.status === 'completed').length,
+		inProgress: tasks.find((t) => t.status === 'in_progress') ?? null,
+	};
 }
 
 /**
@@ -174,8 +220,13 @@ export function findLatestAgentTaskList(
 		const entry = logs[i];
 		if (entry.metadata?.parentToolUseId) continue;
 		const toolState = entry.metadata?.toolState;
-		if (!toolState || toolState.input === undefined) continue;
-		const list = extractAgentTaskList(toolState.input);
+		if (!toolState) continue;
+		const toolLabel = (entry.metadata?.hiddenProgress?.toolName ?? entry.text ?? '').toLowerCase();
+		const list =
+			(toolState.input !== undefined ? extractAgentTaskList(toolState.input) : null) ??
+			(toolLabel === 'todo' || toolLabel === 'todo_write' || toolLabel === 'eval'
+				? extractAgentTaskListFromText(toolState.output)
+				: null);
 		if (list) return { entryId: entry.id, list };
 		// A snapshot plan (Grok ACP) replaces the whole list, and an empty snapshot is the
 		// agent clearing it: an older checklist further back is not the current plan.

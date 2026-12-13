@@ -8,7 +8,7 @@
 
 import { ipcMain } from 'electron';
 import { logger } from '../../utils/logger';
-import { withIpcErrorLogging, CreateHandlerOptions } from '../../utils/ipcHandler';
+import { withIpcErrorLogging, createHandlerOpts } from '../../utils/ipcHandler';
 import type { DebugPackageDependencies } from '../../debug-package';
 import type { MaestroCliManager } from '../../maestro-cli-manager';
 import {
@@ -34,14 +34,7 @@ const LOG_CONTEXT = '[Feedback]';
 /**
  * Helper to create handler options with consistent context
  */
-const handlerOpts = (
-	operation: string,
-	extra?: Partial<CreateHandlerOptions>
-): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context: LOG_CONTEXT,
-	operation,
-	...extra,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 /**
  * Dependencies required for feedback handler registration

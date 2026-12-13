@@ -3,6 +3,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+vi.unmock('../../../main/utils/logger');
+
 const { mockIsWindows } = vi.hoisted(() => ({
 	mockIsWindows: vi.fn().mockReturnValue(false),
 }));

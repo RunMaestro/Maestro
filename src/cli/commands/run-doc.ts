@@ -8,16 +8,16 @@
 
 import { getSessionById, resolveAgentId } from '../services/storage';
 import { runPlaybook as executePlaybook } from '../services/batch-processor';
-import { detectAgent } from '../services/agent-spawner';
-import { getAgentDefinition } from '../../shared/maestro-lib/providers/definitions';
-import { emitError, type CompleteEvent } from '../output/jsonl';
-import { formatRunEvent, formatError, formatInfo, RunEvent } from '../output/formatter';
-import { checkAgentBusy, waitForAgentAvailable } from '../services/agent-busy';
-import { installInterruptHandler } from '../utils/interrupt';
+import { formatInfo } from '../output/formatter';
+import {
+	failJsonl,
+	printRunOverrideInfo,
+	requireRunnableAgent,
+	streamHeadlessRun,
+} from '../services/headless-run';
 import type { Playbook } from '../../shared/types';
 import * as fs from 'fs';
 import * as path from 'path';
-import { ExitCode, exitWith } from '../exit-codes';
 
 interface RunDocOptions {
 	agent: string; // required via commander
@@ -106,10 +106,7 @@ export async function runDoc(docs: string[], options: RunDocOptions): Promise<vo
 
 	try {
 		if (!docs || docs.length === 0) {
-			const message = 'At least one document path is required';
-			if (useJson) emitError(message, 'NO_DOCUMENTS');
-			else console.error(formatError(message));
-			exitWith(ExitCode.GeneralError);
+			failJsonl('At least one document path is required', 'NO_DOCUMENTS', useJson);
 		}
 
 		// Resolve the target agent (accepts an ID or a display name)
@@ -118,43 +115,11 @@ export async function runDoc(docs: string[], options: RunDocOptions): Promise<vo
 			agentId = resolveAgentId(options.agent);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : 'Unknown error';
-			if (useJson) emitError(message, 'AGENT_NOT_FOUND');
-			else console.error(formatError(message));
-			exitWith(ExitCode.GeneralError);
+			failJsonl(message, 'AGENT_NOT_FOUND', useJson);
 		}
 
 		const agent = getSessionById(agentId)!;
-
-		// Check if agent CLI is available
-		const def = getAgentDefinition(agent.toolType);
-		if (!def) {
-			const message = `Agent type "${agent.toolType}" is not supported in CLI batch mode yet.`;
-			if (useJson) emitError(message, 'AGENT_UNSUPPORTED');
-			else console.error(formatError(message));
-			exitWith(ExitCode.GeneralError);
-		}
-
-		const detection = await detectAgent(agent.toolType);
-		if (!detection.available) {
-			const errorCode = `${agent.toolType.toUpperCase().replace(/-/g, '_')}_NOT_FOUND`;
-			const message = `${def.name} CLI not found. Please install ${def.name}.`;
-			if (useJson) emitError(message, errorCode);
-			else console.error(formatError(message));
-			exitWith(ExitCode.GeneralError);
-		}
-
-		// Check if agent is busy (either from desktop or another CLI instance)
-		const busyCheck = checkAgentBusy(agent.id);
-		if (busyCheck.busy) {
-			if (options.wait) {
-				await waitForAgentAvailable(agent, busyCheck, { useJson });
-			} else {
-				const message = `Agent "${agent.name}" is busy: ${busyCheck.reason}. Use --wait to wait for availability.`;
-				if (useJson) emitError(message, 'AGENT_BUSY');
-				else console.error(formatError(message));
-				exitWith(ExitCode.GeneralError);
-			}
-		}
+		await requireRunnableAgent(agent, { wait: options.wait, useJson, busyWaitHint: true });
 
 		// Resolve the documents into a folder + relative filenames
 		let folderPath: string;
@@ -163,9 +128,7 @@ export async function runDoc(docs: string[], options: RunDocOptions): Promise<vo
 			({ folderPath, filenames } = resolveDocs(docs, agent.autoRunFolderPath));
 		} catch (error) {
 			const message = error instanceof Error ? error.message : 'Unknown error';
-			if (useJson) emitError(message, 'DOCUMENT_RESOLUTION_FAILED');
-			else console.error(formatError(message));
-			exitWith(ExitCode.GeneralError);
+			failJsonl(message, 'DOCUMENT_RESOLUTION_FAILED', useJson);
 		}
 
 		// Loop configuration
@@ -177,10 +140,7 @@ export async function runDoc(docs: string[], options: RunDocOptions): Promise<vo
 					: NaN
 				: undefined;
 		if (maxLoops !== undefined && (isNaN(maxLoops) || maxLoops < 1)) {
-			const message = '--max-loops must be a positive integer';
-			if (useJson) emitError(message, 'INVALID_MAX_LOOPS');
-			else console.error(formatError(message));
-			exitWith(ExitCode.GeneralError);
+			failJsonl('--max-loops must be a positive integer', 'INVALID_MAX_LOOPS', useJson);
 		}
 
 		// Build an ephemeral playbook. An empty prompt makes batch-processor fall
@@ -211,64 +171,27 @@ export async function runDoc(docs: string[], options: RunDocOptions): Promise<vo
 				const loopInfo = maxLoops ? `max ${maxLoops}` : '∞';
 				console.log(formatInfo(`Loop: enabled (${loopInfo})`));
 			}
-			const runModel = options.model?.trim();
-			const runEffort = options.effort?.trim();
-			if (runModel) console.log(formatInfo(`Model: ${runModel} (this run only)`));
-			if (runEffort) console.log(formatInfo(`Effort: ${runEffort} (this run only)`));
-			if (options.ignoreModelHints) {
-				console.log(formatInfo('Model hints in documents: ignored (this run only)'));
-			}
-			if (options.dryRun) {
-				console.log(formatInfo('Dry run mode - no changes will be made'));
-			}
+			printRunOverrideInfo(options);
 			console.log('');
 		}
 
-		// First Ctrl+C stops the run gracefully (the agent turn is aborted and the
-		// run records "stopped"); a second one exits immediately.
-		const interrupt = installInterruptHandler({
-			onFirst: () => {
-				if (!useJson) {
-					console.log(formatInfo('Stopping... press Ctrl+C again to quit immediately.'));
-				}
-			},
-		});
-
-		// Execute and stream events
-		const generator = executePlaybook(agent, playbook, folderPath, {
-			signal: interrupt.signal,
-			dryRun: options.dryRun,
-			writeHistory: options.history !== false,
-			debug: options.debug,
-			verbose: options.verbose,
-			skipSynopsis: options.synopsis === false,
-			model: options.model?.trim() || undefined,
-			effort: options.effort?.trim() || undefined,
-			ignoreModelHints: options.ignoreModelHints || undefined,
-		});
-
-		try {
-			for await (const event of generator) {
-				if (useJson) {
-					console.log(JSON.stringify(event));
-				} else {
-					console.log(formatRunEvent(event as RunEvent, { debug: options.debug }));
-				}
-				// A stopped run is not a success; report it the way a shell reports SIGINT.
-				if (event.type === 'complete' && (event as CompleteEvent).stopped) {
-					process.exitCode = ExitCode.Interrupted;
-				}
-			}
-		} finally {
-			interrupt.dispose();
-		}
+		await streamHeadlessRun(
+			(signal) =>
+				executePlaybook(agent, playbook, folderPath, {
+					signal,
+					dryRun: options.dryRun,
+					writeHistory: options.history !== false,
+					debug: options.debug,
+					verbose: options.verbose,
+					skipSynopsis: options.synopsis === false,
+					model: options.model?.trim() || undefined,
+					effort: options.effort?.trim() || undefined,
+					ignoreModelHints: options.ignoreModelHints || undefined,
+				}),
+			{ useJson, debug: options.debug, exitOnStoppedComplete: true }
+		);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : 'Unknown error';
-		if (useJson) {
-			emitError(`Failed to run document: ${message}`, 'EXECUTION_ERROR');
-		} else {
-			console.error(formatError(`Failed to run document: ${message}`));
-		}
-		exitWith(ExitCode.GeneralError);
+		failJsonl(`Failed to run document: ${message}`, 'EXECUTION_ERROR', useJson);
 	}
 }

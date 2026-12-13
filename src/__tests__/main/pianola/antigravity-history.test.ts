@@ -17,9 +17,6 @@ import { canLoadNodeSqlite, nodeSqliteBetterSqlite3Mock } from '../../helpers/no
 
 vi.mock('better-sqlite3', () => nodeSqliteBetterSqlite3Mock());
 vi.mock('electron', () => ({ app: { getPath: () => '/nonexistent-user-data' } }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
 
 import {
 	HistoryExclusions,

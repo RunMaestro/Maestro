@@ -6,15 +6,17 @@
  * time the user is READING, not typing. So on the phone layout the whole
  * composer collapses behind this slim bar; a tap or an upward swipe brings it
  * back, a tap or a downward swipe on the expanded bar folds it again.
- *
- * The bar carries the two things a collapsed composer must not hide: a pulsing
- * dot while the agent (or Auto Run) is working, since Stop lives in the folded
- * thinking pill, and a pencil when unsent text or staged images are waiting.
  */
 
-import { ChevronDown, ChevronUp, Pencil } from 'lucide-react';
+import { ChevronDown, ChevronUp, Pencil, SlidersHorizontal } from 'lucide-react';
 import type { Theme } from '../../../types';
+import { getPermissionModeLabel } from '../../../../shared/agentMetadata';
 import { useSwipeGestures } from '../../../hooks/utils/useSwipeGestures';
+import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
+import { selectActiveSession, useSessionStore } from '../../../stores/sessionStore';
+import { useGroupChatStore } from '../../../stores/groupChatStore';
+import { selectRunningWorkCount, useOmpWorkbenchStore } from '../../../stores/ompWorkbenchStore';
+import { getActiveTab } from '../../../utils/tabHelpers';
 
 export interface PhoneComposerHandleProps {
 	theme: Theme;
@@ -25,6 +27,7 @@ export interface PhoneComposerHandleProps {
 	busy?: boolean;
 	/** Unsent text or staged images are waiting behind the fold. */
 	hasDraft?: boolean;
+	draftText?: string;
 }
 
 export function PhoneComposerHandle({
@@ -33,13 +36,184 @@ export function PhoneComposerHandle({
 	onToggle,
 	busy = false,
 	hasDraft = false,
+	draftText = '',
 }: PhoneComposerHandleProps) {
 	// Swipe in the direction the composer would move: up to reveal, down to fold.
 	const swipe = useSwipeGestures({
 		onSwipeUp: collapsed ? onToggle : undefined,
 		onSwipeDown: collapsed ? undefined : onToggle,
 	});
+	const studio = useSettingsStore(selectStudioEnabled);
+	const ompWorkbenchEnabled = useSettingsStore((s) => Boolean(s.encoreFeatures.ompWorkbench));
+	const activeSession = useSessionStore(selectActiveSession);
+	const activeGroupChatName = useGroupChatStore((s) =>
+		s.activeGroupChatId
+			? (s.groupChats.find((gc) => gc.id === s.activeGroupChatId)?.name ?? null)
+			: null
+	);
+	const activeTab = activeSession ? getActiveTab(activeSession) : null;
+	const runningCount = useOmpWorkbenchStore((s) =>
+		collapsed && studio && ompWorkbenchEnabled ? selectRunningWorkCount(s) : 0
+	);
+	const outOfSync = useOmpWorkbenchStore(
+		(s) =>
+			collapsed &&
+			studio &&
+			ompWorkbenchEnabled &&
+			Object.values(s.externalSyncByTab).some((sync) => sync.outOfSync)
+	);
 	const Chevron = collapsed ? ChevronUp : ChevronDown;
+
+	const handleExpandAndFocus = () => {
+		onToggle();
+		requestAnimationFrame(() => {
+			requestAnimationFrame(() => {
+				const textarea = document.querySelector<HTMLTextAreaElement>(
+					'[data-tour="input-area"] textarea, textarea[data-testid="chat-composer-textarea"]'
+				);
+				textarea?.focus();
+			});
+		});
+	};
+
+	if (collapsed && studio) {
+		const isGroupChat = Boolean(activeGroupChatName);
+		const isTerminal = !isGroupChat && activeSession?.inputMode === 'terminal';
+		const permMode: 'full' | 'standard' | 'readonly' = activeTab?.readOnlyMode
+			? 'readonly'
+			: activeTab?.permissionMode === 'standard'
+				? 'standard'
+				: 'full';
+		const permLabel =
+			!isGroupChat && !isTerminal && activeSession && activeSession.toolType !== 'terminal'
+				? getPermissionModeLabel(permMode, activeSession.toolType)
+				: null;
+
+		return (
+			<div
+				data-studio-mobile-composer-dock
+				className="w-full px-3 pt-1.5 shrink-0 select-none"
+				style={{
+					backgroundColor: theme.colors.bgMain,
+					paddingBottom: '0.625rem',
+				}}
+			>
+				<div
+					data-studio-mobile-composer-pill
+					className="w-full min-h-[48px] pl-1.5 pr-2 py-1.5 rounded-2xl border flex items-center gap-1.5 transition-colors"
+					style={{
+						backgroundColor: theme.colors.bgSidebar,
+						borderColor: theme.colors.border,
+					}}
+				>
+					{ompWorkbenchEnabled && (
+						<button
+							type="button"
+							onClick={() => useOmpWorkbenchStore.getState().setMobileToolsSheetOpen(true)}
+							aria-label="Studio tools"
+							title="Studio tools"
+							data-testid="studio-mobile-tools-trigger"
+							className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors active:bg-[var(--studio-active,var(--bg-hover-wash))] outline-none"
+							style={{ color: theme.colors.textDim }}
+						>
+							<SlidersHorizontal size={19} aria-hidden="true" />
+							{runningCount > 0 ? (
+								<span data-studio-work-count={runningCount}>{runningCount}</span>
+							) : (
+								outOfSync && (
+									<span
+										className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full"
+										style={{ backgroundColor: theme.colors.warning }}
+									/>
+								)
+							)}
+						</button>
+					)}
+
+					<button
+						type="button"
+						onClick={handleExpandAndFocus}
+						{...swipe.handlers}
+						aria-expanded={false}
+						aria-label="Show composer"
+						data-testid="phone-composer-handle"
+						className="flex-1 min-h-[36px] min-w-0 px-1.5 flex items-center gap-2 text-left outline-none active:opacity-80"
+						style={{ color: theme.colors.textDim }}
+					>
+						<span
+							data-studio-draft-preview
+							className="flex-1 text-base truncate"
+							style={{
+								color: hasDraft ? theme.colors.textMain : theme.colors.textDim,
+								opacity: 1,
+							}}
+						>
+							{hasDraft
+								? draftText.trim().replace(/\s+/g, ' ') || 'Continue draft'
+								: isTerminal
+									? 'Enter a command'
+									: busy
+										? 'Queue a message'
+										: 'Write a message'}
+						</span>
+						{permLabel && permMode === 'readonly' && (
+							<span
+								data-studio-readonly
+								className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-2xs font-medium shrink-0 border"
+								style={{
+									backgroundColor: 'transparent',
+									borderColor: `${theme.colors.accent}44`,
+									color: theme.colors.accent,
+								}}
+								title={`Permission mode: ${permLabel}`}
+							>
+								<span>{permLabel}</span>
+							</span>
+						)}
+						{hasDraft && (
+							<span
+								className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-medium shrink-0 border"
+								style={{
+									backgroundColor: 'var(--studio-active)',
+									borderColor: 'var(--studio-line)',
+									color: theme.colors.textMain,
+								}}
+								data-testid="phone-composer-handle-draft"
+							>
+								<Pencil className="w-3 h-3 shrink-0" aria-hidden="true" />
+								<span>Draft</span>
+							</span>
+						)}
+					</button>
+				</div>
+			</div>
+		);
+	}
+
+	if (!collapsed && studio) {
+		return (
+			<button
+				type="button"
+				onClick={onToggle}
+				{...swipe.handlers}
+				aria-expanded={true}
+				aria-label="Hide composer"
+				data-testid="phone-composer-handle"
+				data-studio-composer-collapse-handle
+				className="w-full min-h-[20px] flex items-center justify-center gap-2 py-1.5 select-none outline-none"
+				style={{
+					backgroundColor: 'transparent',
+					color: theme.colors.textDim,
+				}}
+			>
+				<span
+					className="h-1 w-9 rounded-full shrink-0 opacity-60"
+					style={{ backgroundColor: theme.colors.border }}
+					aria-hidden="true"
+				/>
+			</button>
+		);
+	}
 
 	return (
 		<button

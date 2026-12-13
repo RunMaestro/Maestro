@@ -23,6 +23,7 @@ import type { Session, SessionState, UsageStats, LogEntry } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
 import { canAppendToLogEntry } from '../../utils/logEntries';
 import { isAiTabHidden } from '../../utils/unifiedTabOrderUtils';
+import { generateId } from '../../utils/ids';
 import { STREAM_FLUSH_INTERVAL_MS } from '../../../shared/streamFlushInterval';
 
 // Default flush interval in milliseconds: the one cadence every streaming reply is drawn at, a
@@ -151,11 +152,6 @@ export interface UseBatchedSessionUpdatesReturn extends BatchedUpdater {
 }
 
 /**
- * Generate a unique ID for log entries
- */
-const generateId = (): string => `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-
-/**
  * Hook that batches session updates to reduce React re-renders.
  *
  * Uses sessionStore.setSessions() directly instead of requiring a React setState
@@ -282,12 +278,13 @@ export function useBatchedSessionUpdates(
 							const hasStdout = logChannels.some((log) => !log.isStderr);
 
 							// ThinkingMode contract - inline clear point.
-							// When new assistant text arrives, drop transient thinking/tool entries
-							// from prior reasoning so the final answer replaces them. The matching
-							// exit-time clear lives in useAgentListeners → cleanupExitedTabLogs.
-							// Sticky mode opts out of BOTH clear points.
+							// When new assistant text arrives, drop transient thinking entries
+							// from prior reasoning unless sticky mode is on. Tool entries stay
+							// retained independently so Show Tool Calls works regardless of
+							// ThinkingMode. The matching exit-time clear lives in
+							// useAgentListeners -> cleanupExitedTabLogs.
 							const updatedLogs = tab.logs.filter((log) => {
-								if (hasStdout && (log.source === 'thinking' || log.source === 'tool')) {
+								if (hasStdout && log.source === 'thinking') {
 									return tab.showThinking === 'sticky';
 								}
 								return true;

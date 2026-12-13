@@ -3,8 +3,12 @@
 
 import { readSessions, readHistory, readSettings } from '../services/storage';
 import { isAgentDormant } from '../../shared/agentVisibility';
-import { resolveEncoreFeatures } from '../../shared/encoreFeatureDefaults';
-import { encoreDisabledMessage } from '../utils/encore-gate';
+import {
+	assertDirectorNotesEnabled,
+	getDefaultDirectorNotesLookbackDays,
+	resolveDirectorNotesFormat,
+	type DirectorNotesOutputFormat,
+} from '../utils/director-notes-common';
 import { formatDirectorNotesHistory } from '../output/formatter';
 import type { HistoryEntry, HistoryEntryType } from '../../shared/types';
 import {
@@ -15,11 +19,9 @@ import {
 import { formatDurationDecimal } from '../../shared/duration';
 import { failCommand } from '../services/session-command';
 
-type OutputFormat = 'json' | 'markdown' | 'text';
-
 interface DirectorNotesHistoryOptions {
 	days?: string;
-	format?: OutputFormat;
+	format?: DirectorNotesOutputFormat;
 	filter?: string;
 	limit?: string;
 	search?: string;
@@ -31,31 +33,14 @@ interface UnifiedHistoryEntry extends HistoryEntry {
 	sourceSessionId: string;
 }
 
-function resolveFormat(options: DirectorNotesHistoryOptions): OutputFormat {
-	if (options.json) return 'json';
-	return options.format || 'text';
-}
-
-function getDefaultLookbackDays(): number {
-	const settings = readSettings();
-	const dnSettings = settings.directorNotesSettings as { defaultLookbackDays?: number } | undefined;
-	return dnSettings?.defaultLookbackDays ?? 7;
-}
-
-// Resolved against the shipped defaults: Director's Notes ships on, so an
-// install that never saved the flag has it on, not off.
-function checkEncoreFeatureEnabled(): void {
-	if (!resolveEncoreFeatures(readSettings().encoreFeatures).directorNotes) {
-		throw new Error(encoreDisabledMessage('directorNotes'));
-	}
-}
-
 export function directorNotesHistory(options: DirectorNotesHistoryOptions): void {
 	try {
-		checkEncoreFeatureEnabled();
+		assertDirectorNotesEnabled();
 
-		const format = resolveFormat(options);
-		const lookbackDays = options.days ? parseInt(options.days, 10) : getDefaultLookbackDays();
+		const format = resolveDirectorNotesFormat(options);
+		const lookbackDays = options.days
+			? parseInt(options.days, 10)
+			: getDefaultDirectorNotesLookbackDays();
 		const limit = options.limit ? parseInt(options.limit, 10) : 100;
 		const typeFilter = options.filter?.toUpperCase() as HistoryEntryType | undefined;
 		const matchesSearch = createHistorySearchMatcher(options.search);
@@ -215,6 +200,6 @@ export function directorNotesHistory(options: DirectorNotesHistoryOptions): void
 		}
 	} catch (error) {
 		const message = error instanceof Error ? error.message : 'Unknown error';
-		failCommand(message, resolveFormat(options) === 'json');
+		failCommand(message, resolveDirectorNotesFormat(options) === 'json');
 	}
 }

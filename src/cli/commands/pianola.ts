@@ -24,9 +24,16 @@ import { MaestroClient } from '../services/maestro-client';
 import { requestPianolaMemory } from './pianola-memory';
 import type { MemoryPacket } from '../../shared/pianola/memory';
 import { runDispatch } from './dispatch';
-import { sendSimpleCommand, reportResult, failCommand } from '../services/session-command';
+import {
+	exitIfMaestroNotRunning,
+	failBare,
+	failCommand,
+	reportResult,
+	sendSimpleCommand,
+} from '../services/session-command';
 import { readCallerIdentity, callerMessageFields } from '../../shared/agentDelegation';
 import { generateUUID } from '../../shared/uuid';
+import { ExitCode, exitWith } from '../exit-codes';
 import {
 	runWatchIteration,
 	initialWatchState,
@@ -59,8 +66,6 @@ import type {
 	PianolaRisk,
 	PianolaSignalKind,
 } from '../../shared/pianola/types';
-import { ExitCode, exitWith } from '../exit-codes';
-import { exitIfMaestroNotRunning } from '../services/session-command';
 
 const DEFAULT_INTERVAL_SECONDS = 5;
 const POLL_TAIL = 40;
@@ -496,14 +501,7 @@ function parseCsv(raw?: string): string[] | undefined {
 export function pianolaAddRule(options: PianolaAddRuleOptions): void {
 	ensurePianolaEnabled(options.json);
 
-	const fail = (message: string): never => {
-		if (options.json) {
-			console.log(JSON.stringify({ success: false, error: message }));
-		} else {
-			console.error(message);
-		}
-		exitWith(ExitCode.GeneralError);
-	};
+	const fail = (message: string): never => failBare(message, options.json);
 
 	const scope = (options.scope ?? 'global') as PianolaRuleScope;
 	if (!RULE_SCOPES.includes(scope)) {

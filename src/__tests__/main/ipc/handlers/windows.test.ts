@@ -17,24 +17,11 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ipcMain, BrowserWindow } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-	},
-	BrowserWindow: {
-		fromWebContents: vi.fn(),
-	},
-}));
-
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 vi.mock('../../../../main/utils/ipcHandler', () => ({
 	withIpcErrorLogging:
@@ -101,7 +88,8 @@ function makeBridgeEvent() {
 
 describe('Windows IPC Handlers', () => {
 	let registry: WindowRegistry;
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let createSecondaryWindow: ReturnType<typeof vi.fn>;
 
 	function register(opts: { withRegistry?: boolean; withManager?: boolean } = {}) {
@@ -115,12 +103,8 @@ describe('Windows IPC Handlers', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		registry = new WindowRegistry();
-		handlers = new Map();
+		ipc.clear();
 		createSecondaryWindow = vi.fn();
-
-		vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: Function) => {
-			handlers.set(channel, handler);
-		});
 
 		register();
 	});

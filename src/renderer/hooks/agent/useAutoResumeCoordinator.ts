@@ -31,7 +31,7 @@ import { isLimitError } from '../../../shared/types';
 import { classifyRetryableError } from '../../../shared/retryClassification';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { useSessionStore, updateSessionWith } from '../../stores/sessionStore';
+import { mapSessionTab, useSessionStore, updateSessionWith } from '../../stores/sessionStore';
 import { getLiveSessionsSnapshot } from '../session/useLiveSessions';
 import { useBatchStore } from '../../stores/batchStore';
 import { useAgentStore } from '../../stores/agentStore';
@@ -342,16 +342,12 @@ function enqueueCapturedPrompt(
 				},
 				...s.executionQueue,
 			],
-			aiTabs: s.aiTabs.map((tab) =>
-				tab.id === captured.tabId
-					? {
-							...tab,
-							logs: tab.logs.map((log) =>
-								log.id === captured.logId ? { ...log, recoveryAction: undefined } : log
-							),
-						}
-					: tab
-			),
+			aiTabs: mapSessionTab(s.aiTabs, captured.tabId, (tab) => ({
+				...tab,
+				logs: tab.logs.map((log) =>
+					log.id === captured.logId ? { ...log, recoveryAction: undefined } : log
+				),
+			})),
 		};
 	});
 }

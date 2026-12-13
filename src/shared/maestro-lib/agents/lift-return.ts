@@ -35,8 +35,11 @@
  */
 
 import type { ClientError, MaestroClient } from '../client/types';
+import { peerIdFor } from '../client/peer-connection';
 import type { AITabRecord, AgentRecord } from '../store/records';
-import { peerAgentRef, readLiftedTo, type LiftedToPointer } from './lift-pointer';
+import { errorText } from '../../serializeError';
+import type { SshRemoteConfig } from '../../types';
+import { isStationPointer, peerAgentRef, readLiftedTo, type LiftedToPointer } from './lift-pointer';
 import { LiftRunError } from './lift-run';
 import {
 	HOST_COPY_RETRY_MS,
@@ -101,6 +104,7 @@ export interface ReturnHostConnection {
 
 export interface ReturnRunDeps {
 	readAgents(): AgentRecord[];
+	readRemotes(): SshRemoteConfig[];
 	/** The agent id `ref` names. Throws when it names none. Default: `ref` is the id. */
 	resolveAgentId?(ref: string): string;
 	/** Reach the host that runs on SSH remote `remoteId`. Throws when it cannot. */
@@ -146,6 +150,16 @@ function sshRemoteIdOf(agent: AgentRecord): string | undefined {
 		: undefined;
 }
 
+/** The owner a return can dial. Legacy pointers need a unique configured peer label. */
+export function returnHostRemoteId(
+	pointer: LiftedToPointer,
+	remotes: readonly SshRemoteConfig[]
+): string | undefined {
+	if (pointer.hostRemoteId) return pointer.hostRemoteId;
+	const matches = remotes.filter((remote) => peerIdFor(remote, remotes) === pointer.peer);
+	return matches.length === 1 ? matches[0].id : undefined;
+}
+
 /**
  * Every step of moving a hosted agent back. Throws `LiftRunError` (`RETURN_*` codes), or whatever
  * `connect` / `hostCallError` throw.
@@ -166,6 +180,12 @@ export async function runReturnFromHost(
 	}
 	const agent = deps.readAgents().find((record) => record.id === agentId);
 	if (!agent) throw new LiftRunError('AGENT_NOT_FOUND', `Agent not found: ${agentRef}`);
+	if (isStationPointer(agent.liftedTo)) {
+		throw new LiftRunError(
+			'RETURN_NOT_HOSTED',
+			`"${agent.name}" belongs to a linked station and cannot be moved back.`
+		);
+	}
 	// Home already, with a host copy an earlier return did not get to remove: finish that return.
 	const left: HostCopyLeft | undefined = readLiftedTo(agent.liftedTo)
 		? undefined
@@ -180,18 +200,18 @@ export async function runReturnFromHost(
 	const from = peerAgentRef(pointer.peer, pointer.agentId);
 	const summary = { id: agent.id, name: agent.name };
 	const now = deps.now ?? Date.now;
+	const remoteId = returnHostRemoteId(pointer, deps.readRemotes());
 	/** The copy on the host as `leftOnHost` records it (a plain pointer, also when finishing). */
 	const leftOnHost: LiftedToPointer = {
 		peer: pointer.peer,
 		agentId: pointer.agentId,
 		at: pointer.at,
+		...(remoteId ? { hostRemoteId: remoteId } : {}),
 	};
 	const copyLeft = (fetched: boolean, carried: readonly string[] = []): HostCopyLeft => {
 		const all = [...new Set([...(left?.carried ?? []), ...carried])];
 		return {
-			peer: pointer.peer,
-			agentId: pointer.agentId,
-			at: pointer.at,
+			...leftOnHost,
 			fetched: fetched || left?.fetched === true,
 			returnedAt: left?.returnedAt ?? now(),
 			...(all.length > 0 ? { carried: all } : {}),
@@ -228,11 +248,16 @@ export async function runReturnFromHost(
 	}
 
 	// Only the offline return above may run without an SSH remote: the host is reached through it.
-	const remoteId = sshRemoteIdOf(agent);
-	if (!remoteId) {
+	if (!sshRemoteIdOf(agent)) {
 		throw new LiftRunError(
 			'RETURN_NO_SSH',
 			`"${agent.name}" has no SSH remote to reach its host through. Move it back offline, or set one in Edit Agent first.`
+		);
+	}
+	if (!remoteId) {
+		throw new LiftRunError(
+			'RETURN_NO_SSH',
+			`The Federation peer "${pointer.peer}" does not identify a configured SSH remote. Move the agent back offline.`
 		);
 	}
 	const connection = await deps.connect(remoteId, pointer.peer);
@@ -287,7 +312,7 @@ export async function runReturnFromHost(
 			try {
 				await restoreOrThrow(deps, agent, {
 					tabs: [],
-					hostCopyLeft: { ...marker, carried: stuck },
+					hostCopyLeft: { ...marker, ...leftOnHost, carried: stuck },
 					// The kept copy is still there: a later Move to Host replaces it (#2199).
 					leftOnHost,
 				});
@@ -636,10 +661,6 @@ export async function runReturnFromHost(
 	} finally {
 		if (!released) await connection.release();
 	}
-}
-
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 /**

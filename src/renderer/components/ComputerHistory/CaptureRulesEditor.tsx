@@ -35,6 +35,7 @@ import { ToggleSwitch } from '../ui/ToggleSwitch';
 import { MiniBadge } from '../ui/MiniBadge';
 import { GhostIconButton } from '../ui/GhostIconButton';
 import { notifyToast } from '../../stores/notificationStore';
+import { ipcErrorMessage } from '../../../shared/serializeError';
 import { formatDurationCompact } from '../../../shared/duration';
 import { isImeComposing } from '../../utils/ime';
 import { appRuleMatches } from '../../../shared/computer-history/rules';
@@ -76,10 +77,6 @@ interface AppRow {
 	activity: AppActivity | null;
 	ignoreRules: CaptureRule[];
 	recordRules: CaptureRule[];
-}
-
-function errorText(err: unknown): string {
-	return err instanceof Error ? err.message : String(err);
 }
 
 /** Whether `row` is recorded under `mode`. */
@@ -169,7 +166,7 @@ export function CaptureRulesEditor({
 			try {
 				await action();
 			} catch (err) {
-				notifyToast({ color: 'red', title: failureTitle, message: errorText(err) });
+				notifyToast({ color: 'red', title: failureTitle, message: ipcErrorMessage(err) });
 			} finally {
 				setBusyIds((prev) => {
 					const next = new Set(prev);
@@ -266,7 +263,7 @@ export function CaptureRulesEditor({
 				const cfg = await reload();
 				if (cfg) onConfigChange?.(cfg);
 			} catch (err) {
-				setDomainError(errorText(err));
+				setDomainError(ipcErrorMessage(err));
 			}
 		})();
 	};

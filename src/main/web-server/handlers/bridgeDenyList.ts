@@ -19,15 +19,14 @@ const METHODS: Record<string, string> = {
 	browser: 'clearSessionData createTab relayAction relayClose relayFrame relayInput relayOpen',
 	campaign: 'list record show',
 	claude:
-		'deleteMessagePair getAllNamedSessions getCommands getGlobalStats getProjectStats getSessionOrigins getSessionTimestamps getSkills listSessions listSessionsPaginated readSessionMessages registerSessionOrigin searchSessions updateSessionContextUsage updateSessionName updateSessionStarred usage:refresh-all',
+		'getCommands getProjectStats getSessionOrigins getSkills registerSessionOrigin updateSessionContextUsage updateSessionName updateSessionStarred usage:refresh-all',
 	cli: 'getActivity',
 	codex: 'usage:refresh-all',
 	// Builds the sandboxed Concerto document for a Codex `visualize` reference;
 	// the browser loads it from the web server's Concerto route.
 	codexVisualization: 'load',
 	'concerto-html': 'release restore',
-	context:
-		'cancelGrooming cleanupGroomingSession createGroomingSession getFootprint getStoredSession groomContext sendGroomingPrompt',
+	context: 'cancelGrooming getFootprint getStoredSession groomContext',
 	contextTimeline: 'clearCaptures getCaptures',
 	coworking: 'getInstallStatus removeSession',
 	'cross-agent': 'cancel consultBudget send',
@@ -53,7 +52,7 @@ const METHODS: Record<string, string> = {
 		'check-gh-auth compose-prompt drafts:delete drafts:list drafts:save get-conversation-prompt gh-login-command issues:delete issues:list issues:refresh-states list-accounts remember-account search-issues submit submit-conversation subscribe-issue',
 	fonts: 'detect',
 	fs: 'cancelReadFile compressFolder copyPath countItems delete deleteMany directoryInfo directorySize downloadRemoteFile fetchImageAsBase64 homeDir listTreeRemote mkdir readDir readDirTree readFile rename stat writeFile writeImageFile',
-	git: 'branch branches cancelCommand checkGhCli checkoutBranch commitAll commitCount createGist createPR diff getDefaultBranch getRepoRoot graph info init isRepo listWorktrees log numstat remote removeWorktree runCommand scanWorktreeDirectory show showFile status switch tags unwatchWorktreeDirectory watchWorktreeDirectory worktreeCheckout worktreeInfo worktreeRunSetup worktreeSetup',
+	git: 'branch branches cancelCommand checkGhCli checkoutBranch commitAll commitCount createGist createPR diff getDefaultBranch getRepoRoot graph info init isRepo listWorktrees log numstat remote removeWorktree revert reviewDiff runCommand scanWorktreeDirectory show showFile stage status switch tags unstage unwatchWorktreeDirectory watchWorktreeDirectory worktreeCheckout worktreeInfo worktreeRunSetup worktreeSetup',
 	groupChat:
 		'addHistoryEntry addParticipant appendMessage archive clearHistory create delete deleteHistoryEntry getHistory getHistoryFilePath getImages getMessages getModeratorSessionId getQueue list load queueAdd queueEdit queueRemove queueReorder queueResume queueSteer removeParticipant rename reportAutoRunComplete resetParticipantContext saveImage sendToModerator sendToParticipant startModerator steerNew stopAll stopModerator submitMessage update',
 	groups: 'getAll setAll',
@@ -64,7 +63,6 @@ const METHODS: Record<string, string> = {
 	// The browser records what its user opens and browses, and reads it back for the prompt.
 	journey: 'append path read',
 	leaderboard: 'get getInstallationId getLongestRuns',
-	live: 'getLiveSessions getStatus',
 	// The Models settings tab, the tasks it assigns, and the surfaces that run them.
 	// Dictation records in the BROWSER and sends the clip (`dictation:transcribe`);
 	// `dictation:start` / `stop` would open the host's microphone and stay
@@ -80,6 +78,8 @@ const METHODS: Record<string, string> = {
 	memory: 'create delete getPath list orphans read search write',
 	// Main owns the inbox; a browser marks read or clears through the same delta.
 	notification: 'changeHistory',
+	ompWorkbench:
+		'cancelJob cancelSubagent checkDeletePath closeWarmSession getBranchPr getConfig getSessionSyncState getSessionTree getSnapshot listRecentSessions listScratchpadFolders preloadCommands readRecentTranscript refreshExternalSession sendRpc',
 	openspec: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
 	parquet: 'close export open query',
 	permission: 'respond',
@@ -122,7 +122,7 @@ const EVENTS: Record<string, string> = {
 	agents: 'snapshot-updated',
 	app: 'systemResume',
 	autorun: 'delegation fileChanged statusChanged',
-	claude: 'globalStatsUpdate projectStatsUpdate',
+	claude: 'projectStatsUpdate',
 	cli: 'activityChange',
 	'cross-agent': 'chunk',
 	cue: 'activityUpdate',
@@ -139,10 +139,11 @@ const EVENTS: Record<string, string> = {
 		'progress runtimes:progress semanticIndex:progress server:changed server:progress systemOne:changed userModels:changed',
 	marketplace: 'manifestChanged',
 	notification: 'commandCompleted historyChanged',
+	'omp-workbench': 'event',
 	parquet: 'fetchProgress',
 	plugins: 'changed groupings-changed',
 	process:
-		'call-usage claude-mode-resolved command-exit data exit harness-interaction-request harness-interaction-settled headlessActivity permission-request served-model session-id slash-commands ssh-remote stderr thinking-chunk tool-execution usage user-input',
+		'call-usage claude-mode-resolved command-exit data exit harness-interaction-request harness-interaction-settled headlessActivity model-reported permission-request served-model session-id slash-commands ssh-remote stderr thinking-chunk tool-execution usage user-input',
 	// Display-only remote pushes, not owner command/reply listeners. Movement
 	// is mirrored intentionally so host-created Concerto panels remain visible.
 	remote:

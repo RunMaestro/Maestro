@@ -17,6 +17,7 @@ import type { SpokenNoticeMode } from '../../shared/spokenNotices';
 import type { QuickChatSettings, QuickChatWindowBounds } from '../../shared/quickChat';
 import type { FloatingWidgetBounds, FloatingWidgetId } from '../../shared/floatingWidgets';
 import type { ThroughputGaugeSettings } from '../../shared/throughputGauge';
+import type { OmpWorkbenchSettings } from '../../shared/ompWorkbench';
 import type { MessagePin } from '../../shared/messagePins';
 
 // ============================================================================
@@ -181,6 +182,9 @@ export interface MaestroSettings {
 	// `utilitySource` / `utilityAgentId` / `utilityModelId` keys, which nothing
 	// writes any more.
 	modelMap: ModelMap | null;
+	// OMP Workbench (Encore Feature): granular toggles for warm OMP RPC, lean wrapper,
+	// power status bar, editable todos, delete path guards, and large transcript streaming.
+	ompWorkbenchSettings: OmpWorkbenchSettings;
 	// The Primary Agent (#2050): default receiver of the user's input when a
 	// feature has no agent of its own. Null = none. See src/shared/primaryAgent.ts.
 	primaryAgentId: string | null;

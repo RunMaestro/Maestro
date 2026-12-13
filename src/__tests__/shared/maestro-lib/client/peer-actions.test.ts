@@ -521,6 +521,30 @@ describe('runPeerAgentAction', () => {
 		if (!read.ok) expect(read.error.code).toBe('unsupported');
 	});
 
+	it('forwards a scoped reopen binding through the same tab action as other conductors', async () => {
+		const { client, asClient } = fakeClient();
+		const tabs = client.tabs as unknown as Record<string, unknown>;
+		tabs.reopen = vi.fn(async () => ok({ tabId: 'new-id' }));
+		const expectedNativeSessionBinding = {
+			version: 1,
+			state: 'bound',
+			provider: 'grok',
+			nativeSessionId: 'native',
+			accountRef: 'account',
+			host: { kind: 'ssh', identity: 'fixture-host' },
+			cwd: '/host/work',
+		} as const;
+		const request = { kind: 'reopen-tab', tabId: 'archive-id', expectedNativeSessionBinding };
+		expect(await runPeerAgentAction(asClient, agent, parsePeerAgentAction(request))).toEqual(
+			ok({ kind: 'reopen-tab', tabId: 'new-id' })
+		);
+		expect(tabs.reopen).toHaveBeenCalledWith('a1', {
+			tabId: 'archive-id',
+			expectedNativeSessionBinding,
+		});
+		expect(() => parsePeerAgentAction({ ...request, tabId: undefined, index: 0 })).toThrow();
+	});
+
 	it('edits a waiting message on the host', async () => {
 		const { client, asClient } = fakeClient();
 		const edit = { text: 'new', turnSettings: { model: 'm' } };

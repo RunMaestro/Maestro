@@ -4,7 +4,8 @@
  * browser tab shows its page at).
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, type MockInstance } from 'vitest';
+import { useCliProcessSpies, mockMaestroClientReply } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
@@ -21,22 +22,15 @@ import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { readActiveAgentId, resolveAgentId } from '../../../cli/services/storage';
 import { BROWSER_VIEWPORT_PRESETS } from '../../../shared/browserViewport';
 
-type SentMessage = Record<string, unknown>;
-
 /** Stub the desktop: record what the CLI sent and answer with `reply`. */
-function stubDesktop(reply: Record<string, unknown>) {
-	const sent: Array<{ message: SentMessage; responseType: string }> = [];
-	vi.mocked(withMaestroClient).mockImplementation(async (fn) => {
-		const client = {
-			sendCommand: vi.fn(async (message: SentMessage, responseType: string) => {
-				sent.push({ message, responseType });
-				return { type: responseType, ...reply };
-			}),
-		};
-		return fn(client as never);
+const stubDesktop = (reply: Record<string, unknown>) => {
+	const sent: Array<{ message: Record<string, unknown>; responseType: string }> = [];
+	mockMaestroClientReply(withMaestroClient, (message, responseType) => {
+		sent.push({ message, responseType: responseType! });
+		return { type: responseType, ...reply };
 	});
 	return sent;
-}
+};
 
 /** Everything written to stdout, in order, as one string per call. */
 function printed(spy: MockInstance): string[] {
@@ -44,22 +38,7 @@ function printed(spy: MockInstance): string[] {
 }
 
 describe('browser-viewport command', () => {
-	let logSpy: MockInstance;
-	let errorSpy: MockInstance;
-	let exitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
-	});
-
-	afterEach(() => {
-		logSpy.mockRestore();
-		errorSpy.mockRestore();
-		exitSpy.mockRestore();
-	});
+	const spies = useCliProcessSpies({ exitBehavior: 'noop' });
 
 	describe('set', () => {
 		it('sends browser_viewport with the tab and preset, and says what changed', async () => {
@@ -84,11 +63,11 @@ describe('browser-viewport command', () => {
 					responseType: 'browser_viewport_result',
 				},
 			]);
-			expect(printed(logSpy)).toEqual([
+			expect(printed(spies.consoleSpy)).toEqual([
 				'Set the viewport of browser:2 to Phone (390 px wide)',
 				"  Was: Fit (the tab's width)",
 			]);
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('says so when the tab already shows that preset', async () => {
@@ -96,7 +75,9 @@ describe('browser-viewport command', () => {
 
 			await browserViewport('tab-uuid', 'tablet', {});
 
-			expect(printed(logSpy)).toEqual(['The viewport of tab-uuid is already Tablet (768 px wide)']);
+			expect(printed(spies.consoleSpy)).toEqual([
+				'The viewport of tab-uuid is already Tablet (768 px wide)',
+			]);
 		});
 
 		it('reads the preset case-insensitively and sends it normalized', async () => {
@@ -105,7 +86,9 @@ describe('browser-viewport command', () => {
 			await browserViewport('tab-uuid', '  LAPTOP ', {});
 
 			expect(sent[0].message.preset).toBe('laptop');
-			expect(printed(logSpy)[0]).toBe('Set the viewport of tab-uuid to Laptop (1280 px wide)');
+			expect(printed(spies.consoleSpy)[0]).toBe(
+				'Set the viewport of tab-uuid to Laptop (1280 px wide)'
+			);
 		});
 
 		it.each(BROWSER_VIEWPORT_PRESETS)('accepts the %s preset', async (preset) => {
@@ -114,7 +97,7 @@ describe('browser-viewport command', () => {
 			await browserViewport('tab-uuid', preset, {});
 
 			expect(sent[0].message.preset).toBe(preset);
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('puts a tab back to Fit', async () => {
@@ -122,7 +105,7 @@ describe('browser-viewport command', () => {
 
 			await browserViewport('tab-uuid', 'fit', {});
 
-			expect(printed(logSpy)).toEqual([
+			expect(printed(spies.consoleSpy)).toEqual([
 				"Set the viewport of tab-uuid to Fit (the tab's width)",
 				'  Was: Phone (390 px wide)',
 			]);
@@ -140,7 +123,9 @@ describe('browser-viewport command', () => {
 				sessionId: 'active-session',
 				tab: 'tab-uuid',
 			});
-			expect(printed(logSpy)).toEqual(['The viewport of tab-uuid is Desktop (1440 px wide)']);
+			expect(printed(spies.consoleSpy)).toEqual([
+				'The viewport of tab-uuid is Desktop (1440 px wide)',
+			]);
 		});
 
 		it('reports Fit as the tab width', async () => {
@@ -148,7 +133,9 @@ describe('browser-viewport command', () => {
 
 			await browserViewport('tab-uuid', undefined, {});
 
-			expect(printed(logSpy)).toEqual(["The viewport of tab-uuid is Fit (the tab's width)"]);
+			expect(printed(spies.consoleSpy)).toEqual([
+				"The viewport of tab-uuid is Fit (the tab's width)",
+			]);
 		});
 	});
 
@@ -164,8 +151,8 @@ describe('browser-viewport command', () => {
 
 			await browserViewport('browser:2', 'phone', { json: true });
 
-			expect(logSpy).toHaveBeenCalledTimes(1);
-			expect(JSON.parse(printed(logSpy)[0])).toEqual({
+			expect(spies.consoleSpy).toHaveBeenCalledTimes(1);
+			expect(JSON.parse(printed(spies.consoleSpy)[0])).toEqual({
 				success: true,
 				sessionId: 'active-session',
 				tabId: 'tab-uuid',
@@ -182,7 +169,7 @@ describe('browser-viewport command', () => {
 
 			await browserViewport('tab-uuid', undefined, { json: true });
 
-			expect(JSON.parse(printed(logSpy)[0])).toEqual({
+			expect(JSON.parse(printed(spies.consoleSpy)[0])).toEqual({
 				success: true,
 				sessionId: 'active-session',
 				tabId: 'tab-uuid',
@@ -212,12 +199,12 @@ describe('browser-viewport command', () => {
 			await browserViewport('tab-uuid', 'phone', {});
 
 			expect(withMaestroClient).not.toHaveBeenCalled();
-			expect(errorSpy).toHaveBeenCalledWith(
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
 				expect.stringContaining(
 					'No active agent recorded. Pass --agent <id> to say whose tab you mean.'
 				)
 			);
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('reports an agent --agent cannot resolve', async () => {
@@ -229,8 +216,10 @@ describe('browser-viewport command', () => {
 			await browserViewport('tab-uuid', undefined, { agent: 'ghost' });
 
 			expect(withMaestroClient).not.toHaveBeenCalled();
-			expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Agent not found: ghost'));
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
+				expect.stringContaining('Agent not found: ghost')
+			);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 
@@ -243,11 +232,11 @@ describe('browser-viewport command', () => {
 				await browserViewport('tab-uuid', preset, { json: true });
 
 				expect(withMaestroClient).not.toHaveBeenCalled();
-				expect(JSON.parse(printed(logSpy)[0])).toEqual({
+				expect(JSON.parse(printed(spies.consoleSpy)[0])).toEqual({
 					success: false,
 					error: `Unknown viewport preset "${preset}". Use one of: fit, desktop, laptop, tablet, phone`,
 				});
-				expect(exitSpy).toHaveBeenCalledWith(1);
+				expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 			}
 		);
 
@@ -257,21 +246,21 @@ describe('browser-viewport command', () => {
 			await browserViewport('   ', 'phone', { json: true });
 
 			expect(withMaestroClient).not.toHaveBeenCalled();
-			expect(JSON.parse(printed(logSpy)[0])).toEqual({
+			expect(JSON.parse(printed(spies.consoleSpy)[0])).toEqual({
 				success: false,
 				error: 'Tab cannot be empty',
 			});
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('prints a refused preset as a plain error without --json', async () => {
 			await browserViewport('tab-uuid', 'wide', {});
 
-			expect(logSpy).not.toHaveBeenCalled();
-			expect(errorSpy).toHaveBeenCalledWith(
+			expect(spies.consoleSpy).not.toHaveBeenCalled();
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
 				expect.stringContaining('Unknown viewport preset "wide"')
 			);
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 
@@ -284,11 +273,11 @@ describe('browser-viewport command', () => {
 
 			await browserViewport('tab-uuid', 'phone', {});
 
-			expect(errorSpy).toHaveBeenCalledWith(
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
 				expect.stringContaining('Browser tab not found in your session')
 			);
-			expect(logSpy).not.toHaveBeenCalled();
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.consoleSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('prints the desktop error as JSON with --json', async () => {
@@ -296,11 +285,11 @@ describe('browser-viewport command', () => {
 
 			await browserViewport('browser:9', undefined, { json: true });
 
-			expect(JSON.parse(printed(logSpy)[0])).toEqual({
+			expect(JSON.parse(printed(spies.consoleSpy)[0])).toEqual({
 				success: false,
 				error: 'No browser tab browser:9 in this agent.',
 			});
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('falls back to a generic message when the desktop gives none', async () => {
@@ -308,8 +297,10 @@ describe('browser-viewport command', () => {
 
 			await browserViewport('tab-uuid', 'phone', { json: true });
 
-			expect(JSON.parse(printed(logSpy)[0]).error).toBe('Failed to set or read the viewport');
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(JSON.parse(printed(spies.consoleSpy)[0]).error).toBe(
+				'Failed to set or read the viewport'
+			);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('refuses a reply that does not name the preset the tab shows', async () => {
@@ -317,11 +308,11 @@ describe('browser-viewport command', () => {
 
 			await browserViewport('tab-uuid', 'phone', { json: true });
 
-			expect(JSON.parse(printed(logSpy)[0])).toEqual({
+			expect(JSON.parse(printed(spies.consoleSpy)[0])).toEqual({
 				success: false,
 				error: "Maestro did not report the tab's viewport",
 			});
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('reports the app being unreachable', async () => {
@@ -329,11 +320,11 @@ describe('browser-viewport command', () => {
 
 			await browserViewport('tab-uuid', undefined, { json: true });
 
-			expect(JSON.parse(printed(logSpy)[0])).toEqual({
+			expect(JSON.parse(printed(spies.consoleSpy)[0])).toEqual({
 				success: false,
 				error: 'Maestro is not running',
 			});
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 });

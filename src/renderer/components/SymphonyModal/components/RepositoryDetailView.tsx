@@ -22,6 +22,7 @@ import {
 import { generateProseStyles } from '../../../utils/markdownConfig';
 import { Markdown } from '../../Markdown';
 import { openUrl } from '../../../utils/openUrl';
+import { useEventListener } from '../../../hooks/utils/useEventListener';
 import { STATUS_COLORS } from '../helpers/statusInfo';
 import { useDocumentCycle } from '../hooks/useDocumentCycle';
 import { IssueCard } from './IssueCard';
@@ -79,15 +80,15 @@ export function RepositoryDetailView({
 		[theme]
 	);
 
-	useEffect(() => {
-		const handleClickOutside = (e: MouseEvent) => {
+	useEventListener(
+		'mousedown',
+		(e) => {
 			if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
 				setShowDocDropdown(false);
 			}
-		};
-		document.addEventListener('mousedown', handleClickOutside);
-		return () => document.removeEventListener('mousedown', handleClickOutside);
-	}, []);
+		},
+		{ target: document }
+	);
 
 	useEffect(() => {
 		if (selectedIssue && selectedIssue.documentPaths.length > 0) {

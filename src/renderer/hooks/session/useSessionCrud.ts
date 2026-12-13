@@ -22,6 +22,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useModalStore } from '../../stores/modalStore';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
+import { refuseStationAgentRemoval } from '../../services/localAgentRemoval';
 import { notifyToast } from '../../stores/notificationStore';
 import { generateId } from '../../utils/ids';
 import { validateNewSession } from '../../utils/sessionValidation';
@@ -46,6 +47,8 @@ import { removeGroupAndPromoteChildren } from '../../../shared/groupHierarchy';
 import { withAgentInGroup } from '../../../shared/maestro-lib/agents/rules';
 import { getAgentDisplayName, getPermissionModeLabel } from '../../../shared/agentMetadata';
 import { permissionModeFields } from '../../utils/tabHelpers/focusFields';
+import { isArchivedConversation, isConversationSession } from '../../utils/studioThreads';
+import { archiveConversation, deleteConversationRecord } from '../../services/studioProviderSwitch';
 
 // ============================================================================
 // Dependencies interface
@@ -153,8 +156,8 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 	// --- Store actions (stable via getState) ---
 	const { setSessions, setActiveSessionId, setGroups } = useSessionStore.getState();
 	const { setEditingSessionId, setDraggingSessionId, setActiveFocus } = useUIStore.getState();
-	// PERF: Do not call getModalActions() at render time for deleteSession deps -
-	// it returns fresh wrapper functions every call and would bust SessionList memo.
+	// PERF: Read modal actions inside callbacks via useModalStore.getState()
+	// rather than subscribing at render time so SessionList memo stays intact.
 
 	// Multi-window: claim a newly-created agent for the window that created it so
 	// it never momentarily surfaces in the primary's catch-all (spawn flicker).
@@ -397,14 +400,34 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 	);
 
 	// ========================================================================
-	// deleteSession - opens the delete agent confirmation modal
+	// deleteSession - archives threads or opens the delete agent confirmation modal
 	// ========================================================================
-	const deleteSession = useCallback((id: string) => {
-		const session = selectSessionById(id)(useSessionStore.getState());
-		if (!session) return;
-		// Event-time modal open - stable callback identity for SessionList memo.
-		useModalStore.getState().openModal('deleteAgent', { session });
-	}, []);
+	const deleteSession = useCallback(
+		(id: string) => {
+			const session = selectSessionById(id)(useSessionStore.getState());
+			if (!session || refuseStationAgentRemoval(session)) return;
+			// Studio threads are lightweight conversations, not long-lasting agents
+			// whose working directories should ever be offered for deletion. Archive
+			// active threads in one click; only offer permanent thread-record removal
+			// once a thread is already archived.
+			if (isConversationSession(session)) {
+				if (!isArchivedConversation(session)) {
+					void archiveConversation(session.id);
+					return;
+				}
+				showConfirmation(
+					`Permanently delete archived thread "${session.name}"? Your project folder and files will not be touched. This action cannot be undone.`,
+					() => {
+						void deleteConversationRecord(session.id);
+					}
+				);
+				return;
+			}
+			// Event-time modal open - stable callback identity for SessionList memo.
+			useModalStore.getState().openModal('deleteAgent', { session });
+		},
+		[showConfirmation]
+	);
 
 	// ========================================================================
 	// deleteWorktreeGroup - removes group + all agents

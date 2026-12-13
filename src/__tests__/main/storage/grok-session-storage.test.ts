@@ -4,15 +4,6 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite
 // Mocks (must be declared before imports)
 // ============================================================================
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
-}));
-
 vi.mock('../../../main/utils/remote-fs', () => ({
 	readFileRemote: vi.fn(),
 	readDirRemote: vi.fn(),
@@ -178,6 +169,36 @@ function neverPromptedJsonl(): string {
 		.join('\n');
 }
 
+const UNAVAILABLE_NOT_FOUND = {
+	messages: [],
+	total: 0,
+	hasMore: false,
+	source: { provider: 'grok', status: 'unavailable', reason: 'session-not-found' },
+} as const;
+
+function sessionFilePath(
+	cwd: string,
+	sessionId: string,
+	file: string,
+	sessionsDir = SESSIONS_DIR,
+	join = path.join
+): string {
+	return join(sessionsDir, encodeURIComponent(cwd), sessionId, file);
+}
+
+function expectNoFsMutations(includeRm = false): void {
+	const mutations = includeRm
+		? [fs.writeFile, fs.appendFile, fs.rename, fs.unlink, fs.rm, fs.mkdir]
+		: [fs.writeFile, fs.appendFile, fs.rename, fs.unlink, fs.mkdir];
+	for (const mutation of mutations) expect(mutation).not.toHaveBeenCalled();
+}
+
+function expectNoFsAccess(): void {
+	for (const operation of Object.values(fs)) {
+		if (vi.isMockFunction(operation)) expect(operation).not.toHaveBeenCalled();
+	}
+}
+
 /** Build the two on-disk files for one session under its percent-encoded cwd folder. */
 function sessionFiles(
 	cwd: string,
@@ -187,10 +208,9 @@ function sessionFiles(
 	sessionsDir = SESSIONS_DIR,
 	join = path.join
 ): Record<string, string> {
-	const dir = join(sessionsDir, encodeURIComponent(cwd), sessionId);
 	return {
-		[join(dir, 'summary.json')]: summary,
-		[join(dir, 'chat_history.jsonl')]: chatHistory,
+		[sessionFilePath(cwd, sessionId, 'summary.json', sessionsDir, join)]: summary,
+		[sessionFilePath(cwd, sessionId, 'chat_history.jsonl', sessionsDir, join)]: chatHistory,
 	};
 }
 
@@ -359,11 +379,11 @@ describe('GrokSessionStorage - selected account scope', () => {
 			if (hostRoot !== undefined) process.env.GROK_HOME = hostRoot;
 			const storage = new GrokSessionStorage(boundRoot);
 			const sessionsDir = path.join(accounts[label], 'sessions');
-			const transcriptPath = path.join(
-				sessionsDir,
-				encodeURIComponent(PROJECT),
+			const transcriptPath = sessionFilePath(
+				PROJECT,
 				SESSION_ID,
-				'chat_history.jsonl'
+				'chat_history.jsonl',
+				sessionsDir
 			);
 
 			const sessions = await storage.listSessions(PROJECT, undefined, selectedRoot);
@@ -473,12 +493,7 @@ describe('GrokSessionStorage - selected account scope', () => {
 			});
 			expect(
 				await storage.readSessionMessages(PROJECT, SESSION_ID, { configDir: selectedRoot })
-			).toMatchObject({
-				messages: [],
-				total: 0,
-				hasMore: false,
-				source: { provider: 'grok', status: 'unavailable', reason: 'session-not-found' },
-			});
+			).toMatchObject(UNAVAILABLE_NOT_FOUND);
 			expect(
 				await storage.searchSessions(PROJECT, 'account title', 'title', undefined, selectedRoot)
 			).toEqual([]);
@@ -487,12 +502,11 @@ describe('GrokSessionStorage - selected account scope', () => {
 			).toEqual([]);
 			// Path lookup is a synchronous guess, not proof that this account exists.
 			expect(storage.getSessionPath(PROJECT, SESSION_ID, undefined, selectedRoot)).toBe(
-				path.join(
-					missingRoot,
-					'sessions',
-					encodeURIComponent(PROJECT),
+				sessionFilePath(
+					PROJECT,
 					SESSION_ID,
-					'chat_history.jsonl'
+					'chat_history.jsonl',
+					path.join(missingRoot, 'sessions')
 				)
 			);
 			expect(fs.readdir).toHaveBeenCalled();
@@ -564,9 +578,7 @@ describe('GrokSessionStorage - native local source ownership', () => {
 
 	beforeEach(() => vi.clearAllMocks());
 	afterEach(() => {
-		for (const mutation of [fs.writeFile, fs.appendFile, fs.rename, fs.unlink, fs.mkdir]) {
-			expect(mutation).not.toHaveBeenCalled();
-		}
+		expectNoFsMutations();
 		expect(execFileNoThrow).not.toHaveBeenCalled();
 		expect(remoteFs.readFileRemote).not.toHaveBeenCalled();
 		expect(remoteFs.observePathRemote).not.toHaveBeenCalled();
@@ -1002,7 +1014,6 @@ describe('GrokSessionStorage - local listing', () => {
 	});
 
 	it('reads session tokens and cost from usage.json (grok 1.x)', async () => {
-		const dir = path.join(SESSIONS_DIR, encodeURIComponent(PROJECT), SESSION_ID);
 		// Trimmed from a real 1.0.41 session after two turns. On disk inputTokens
 		// INCLUDES cached reads (93742 = 19374 uncached + 74368 cached).
 		const usageJson = JSON.stringify({
@@ -1027,7 +1038,7 @@ describe('GrokSessionStorage - local listing', () => {
 		});
 		mockLocalFs({
 			...sessionFiles(PROJECT, SESSION_ID, summaryJson(SESSION_ID, PROJECT), chatHistoryJsonl()),
-			[path.join(dir, 'usage.json')]: usageJson,
+			[sessionFilePath(PROJECT, SESSION_ID, 'usage.json')]: usageJson,
 		});
 
 		const [session] = await new GrokSessionStorage().listSessions(PROJECT);
@@ -1060,7 +1071,6 @@ describe('GrokSessionStorage - local listing', () => {
 	});
 
 	it('reads a cost-less usage.json (custom grok-compatible binary) as tokens with an unknown cost', async () => {
-		const dir = path.join(SESSIONS_DIR, encodeURIComponent(PROJECT), SESSION_ID);
 		// A grok-compatible custom binary that reports tokens but no cost writes this.
 		const usageJson = JSON.stringify({
 			sessionId: SESSION_ID,
@@ -1074,7 +1084,7 @@ describe('GrokSessionStorage - local listing', () => {
 		});
 		mockLocalFs({
 			...sessionFiles(PROJECT, SESSION_ID, summaryJson(SESSION_ID, PROJECT), chatHistoryJsonl()),
-			[path.join(dir, 'usage.json')]: usageJson,
+			[sessionFilePath(PROJECT, SESSION_ID, 'usage.json')]: usageJson,
 		});
 
 		const [session] = await new GrokSessionStorage().listSessions(PROJECT);
@@ -1295,12 +1305,7 @@ describe('GrokSessionStorage - reading messages', () => {
 		const storage = new GrokSessionStorage();
 		const result = await storage.readSessionMessages(PROJECT, SESSION_ID);
 
-		expect(result).toMatchObject({
-			messages: [],
-			total: 0,
-			hasMore: false,
-			source: { provider: 'grok', status: 'unavailable', reason: 'session-not-found' },
-		});
+		expect(result).toMatchObject(UNAVAILABLE_NOT_FOUND);
 	});
 
 	it('paginates from the end of the transcript', async () => {
@@ -1334,12 +1339,9 @@ describe('GrokSessionStorage - SSH remote', () => {
 		expect(fs.open).not.toHaveBeenCalled();
 		expect(fs.readFile).not.toHaveBeenCalled();
 		expect(fs.stat).not.toHaveBeenCalled();
-		for (const mutation of [fs.writeFile, fs.appendFile, fs.rename, fs.unlink, fs.mkdir])
-			expect(mutation).not.toHaveBeenCalled();
+		expectNoFsMutations();
 		expect(execFileNoThrow).not.toHaveBeenCalled();
 	});
-
-	const encodedProject = encodeURIComponent(PROJECT);
 
 	/** Exact fake remote paths: unknown accounts/files cannot borrow fixture content. */
 	function mockRemoteSession({ accountDir = '~/.grok', cwd = PROJECT, ids = [SESSION_ID] } = {}) {
@@ -2118,12 +2120,9 @@ describe('GrokSessionStorage - SSH remote', () => {
 		mockRemoteSession();
 		const storage = new GrokSessionStorage('~/missing account');
 		expect(await storage.listSessions(PROJECT, sshConfig)).toEqual([]);
-		expect(await storage.readSessionMessages(PROJECT, SESSION_ID, undefined, sshConfig)).toEqual({
-			messages: [],
-			total: 0,
-			hasMore: false,
-			source: { provider: 'grok', status: 'unavailable', reason: 'session-not-found' },
-		});
+		expect(await storage.readSessionMessages(PROJECT, SESSION_ID, undefined, sshConfig)).toEqual(
+			UNAVAILABLE_NOT_FOUND
+		);
 		expect(await storage.searchSessions(PROJECT, 'Created', 'all', sshConfig)).toEqual([]);
 		expect(remoteFs.readFileRemote).not.toHaveBeenCalled();
 		expect(remoteFs.statRemote).not.toHaveBeenCalled();
@@ -2447,27 +2446,7 @@ describe('GrokSessionStorage - SSH remote', () => {
 	});
 
 	it('reports unexpected remote stat failures to Sentry when reading messages', async () => {
-		vi.mocked(remoteFs.readDirRemote).mockImplementation(async (dirPath: string) => {
-			if (dirPath === '~/.grok/sessions') {
-				return {
-					success: true,
-					data: [{ name: encodedProject, isDirectory: true, isSymlink: false }],
-				};
-			}
-			if (dirPath === `~/.grok/sessions/${encodedProject}`) {
-				return {
-					success: true,
-					data: [{ name: SESSION_ID, isDirectory: true, isSymlink: false }],
-				};
-			}
-			return { success: false, error: 'Directory not found or not accessible' };
-		});
-		vi.mocked(remoteFs.readFileRemote).mockImplementation(async (filePath: string) => {
-			if (filePath.endsWith('/summary.json')) {
-				return { success: true, data: summaryJson(SESSION_ID, PROJECT) };
-			}
-			return { success: false, error: 'No such file' };
-		});
+		mockRemoteSession();
 		vi.mocked(remoteFs.statRemote).mockResolvedValue({
 			success: false,
 			error: 'ssh connection reset by peer',
@@ -2496,8 +2475,7 @@ describe('GrokSessionStorage - misc contract', () => {
 
 	describe('native history mutation refusal', () => {
 		afterEach(() => {
-			for (const mutation of [fs.writeFile, fs.appendFile, fs.rename, fs.unlink, fs.rm, fs.mkdir])
-				expect(mutation).not.toHaveBeenCalled();
+			expectNoFsMutations(true);
 			for (const operation of Object.values(remoteFs)) expect(operation).not.toHaveBeenCalled();
 			expect(execFileNoThrow).not.toHaveBeenCalled();
 			vi.restoreAllMocks();
@@ -2525,8 +2503,7 @@ describe('GrokSessionStorage - misc contract', () => {
 					expect(result.error).toContain('verified native transaction');
 					expect(result.error).toContain('History is unchanged');
 				}
-				for (const operation of Object.values(fs))
-					if (vi.isMockFunction(operation)) expect(operation).not.toHaveBeenCalled();
+				expectNoFsAccess();
 			}
 		);
 
@@ -2542,8 +2519,7 @@ describe('GrokSessionStorage - misc contract', () => {
 					sshConfig
 				);
 				expect(result).toEqual({ success: false, error: expect.stringContaining('not supported') });
-				for (const operation of Object.values(fs))
-					if (vi.isMockFunction(operation)) expect(operation).not.toHaveBeenCalled();
+				expectNoFsAccess();
 			}
 		);
 
@@ -2574,12 +2550,11 @@ describe('GrokSessionStorage - misc contract', () => {
 			vi.clearAllMocks();
 			const pending = storage.deleteMessagePair(PROJECT, SESSION_ID, before.messages[0].uuid!);
 			// The native writer replaces its transcript before the caller observes refusal.
-			const transcript = path.join(
-				roots[0],
-				'sessions',
-				encodeURIComponent(PROJECT),
+			const transcript = sessionFilePath(
+				PROJECT,
 				SESSION_ID,
-				'chat_history.jsonl'
+				'chat_history.jsonl',
+				path.join(roots[0], 'sessions')
 			);
 			files[transcript] += '\n{"type":"user","content":"writer successor"}';
 			fixture.identities.get(transcript)!.ino++;
@@ -2588,8 +2563,7 @@ describe('GrokSessionStorage - misc contract', () => {
 				success: false,
 				error: expect.stringContaining('unchanged'),
 			});
-			for (const operation of Object.values(fs))
-				if (vi.isMockFunction(operation)) expect(operation).not.toHaveBeenCalled();
+			expectNoFsAccess();
 			const reloaded = new GrokSessionStorage(roots[0]);
 			const after = await reloaded.readSessionMessages(PROJECT, SESSION_ID);
 			expect(after.messages.slice(0, -1)).toEqual(before.messages);
@@ -2603,10 +2577,8 @@ describe('GrokSessionStorage - misc contract', () => {
 
 	it('getSessionPath returns the encoded-cwd transcript path guess', async () => {
 		const storage = new GrokSessionStorage();
-		const sessionPath = storage.getSessionPath(PROJECT, SESSION_ID);
-
-		expect(sessionPath).toBe(
-			path.join(SESSIONS_DIR, encodeURIComponent(PROJECT), SESSION_ID, 'chat_history.jsonl')
+		expect(storage.getSessionPath(PROJECT, SESSION_ID)).toBe(
+			sessionFilePath(PROJECT, SESSION_ID, 'chat_history.jsonl')
 		);
 	});
 
@@ -2624,41 +2596,19 @@ describe('GrokSessionStorage - misc contract', () => {
 		it('expands macOS /var|/tmp|/etc to the /private realpath form Grok records', () => {
 			setPlatform('darwin');
 			const storage = new GrokSessionStorage();
-
-			expect(storage.getSessionPath('/tmp/grok-test', SESSION_ID)).toBe(
-				path.join(
-					SESSIONS_DIR,
-					encodeURIComponent('/private/tmp/grok-test'),
-					SESSION_ID,
-					'chat_history.jsonl'
-				)
-			);
-			expect(storage.getSessionPath('/var/folders/x/T', SESSION_ID)).toBe(
-				path.join(
-					SESSIONS_DIR,
-					encodeURIComponent('/private/var/folders/x/T'),
-					SESSION_ID,
-					'chat_history.jsonl'
-				)
-			);
-			// Already-realpath'd input passes through unchanged.
-			expect(storage.getSessionPath('/private/tmp/grok-test', SESSION_ID)).toBe(
-				path.join(
-					SESSIONS_DIR,
-					encodeURIComponent('/private/tmp/grok-test'),
-					SESSION_ID,
-					'chat_history.jsonl'
-				)
-			);
-			// Trailing slashes are stripped before encoding.
-			expect(storage.getSessionPath('/tmp/grok-test/', SESSION_ID)).toBe(
-				path.join(
-					SESSIONS_DIR,
-					encodeURIComponent('/private/tmp/grok-test'),
-					SESSION_ID,
-					'chat_history.jsonl'
-				)
-			);
+			const cases: Array<[string, string]> = [
+				['/tmp/grok-test', '/private/tmp/grok-test'],
+				['/var/folders/x/T', '/private/var/folders/x/T'],
+				// Already-realpath'd input passes through unchanged.
+				['/private/tmp/grok-test', '/private/tmp/grok-test'],
+				// Trailing slashes are stripped before encoding.
+				['/tmp/grok-test/', '/private/tmp/grok-test'],
+			];
+			for (const [input, expectedCwd] of cases) {
+				expect(storage.getSessionPath(input, SESSION_ID)).toBe(
+					sessionFilePath(expectedCwd, SESSION_ID, 'chat_history.jsonl')
+				);
+			}
 		});
 
 		it('leaves /var paths untouched on Linux, where /var is a real directory', () => {
@@ -2666,12 +2616,7 @@ describe('GrokSessionStorage - misc contract', () => {
 			const storage = new GrokSessionStorage();
 
 			expect(storage.getSessionPath('/var/www/app', SESSION_ID)).toBe(
-				path.join(
-					SESSIONS_DIR,
-					encodeURIComponent('/var/www/app'),
-					SESSION_ID,
-					'chat_history.jsonl'
-				)
+				sessionFilePath('/var/www/app', SESSION_ID, 'chat_history.jsonl')
 			);
 		});
 
@@ -2680,11 +2625,12 @@ describe('GrokSessionStorage - misc contract', () => {
 			const storage = new GrokSessionStorage();
 
 			expect(storage.getSessionPath('/tmp/remote-proj', SESSION_ID, sshConfig)).toBe(
-				path.posix.join(
-					'~/.grok/sessions',
-					encodeURIComponent('/tmp/remote-proj'),
+				sessionFilePath(
+					'/tmp/remote-proj',
 					SESSION_ID,
-					'chat_history.jsonl'
+					'chat_history.jsonl',
+					'~/.grok/sessions',
+					path.posix.join
 				)
 			);
 		});
@@ -2696,12 +2642,9 @@ describe('GrokSessionStorage - misc contract', () => {
 			const storage = new GrokSessionStorage();
 			for (const config of [undefined, sshConfig]) {
 				expect(storage.getSessionPath(PROJECT, id, config)).toBeNull();
-				expect(await storage.readSessionMessages(PROJECT, id, undefined, config)).toEqual({
-					messages: [],
-					total: 0,
-					hasMore: false,
-					source: { provider: 'grok', status: 'unavailable', reason: 'session-not-found' },
-				});
+				expect(await storage.readSessionMessages(PROJECT, id, undefined, config)).toEqual(
+					UNAVAILABLE_NOT_FOUND
+				);
 			}
 			for (const operation of [
 				fs.readdir,
@@ -2730,13 +2673,7 @@ describe('GrokSessionStorage - misc contract', () => {
 		process.env.GROK_HOME = accountDir;
 		const storage = new GrokSessionStorage();
 		expect(storage.getSessionPath(PROJECT, SESSION_ID)).toBe(
-			path.join(
-				accountDir,
-				'sessions',
-				encodeURIComponent(PROJECT),
-				SESSION_ID,
-				'chat_history.jsonl'
-			)
+			sessionFilePath(PROJECT, SESSION_ID, 'chat_history.jsonl', path.join(accountDir, 'sessions'))
 		);
 	});
 });
@@ -3396,10 +3333,7 @@ describe('GrokSessionStorage - native normalization regressions', () => {
 		'reads a usable transcript with summary %j and keeps dates unknown',
 		async (summary) => {
 			const files = sessionFiles(PROJECT, SESSION_ID, summary ?? '', chatHistoryJsonl());
-			if (summary === undefined)
-				delete files[
-					path.join(SESSIONS_DIR, encodeURIComponent(PROJECT), SESSION_ID, 'summary.json')
-				];
+			if (summary === undefined) delete files[sessionFilePath(PROJECT, SESSION_ID, 'summary.json')];
 			mockLocalFs(files);
 			const [session] = await new GrokSessionStorage().listSessions(PROJECT);
 			expect(session).toMatchObject({
@@ -3848,7 +3782,7 @@ describe('GrokSessionStorage - native normalization regressions', () => {
 			],
 		}).replace(/"costUsdTicks":"(\d+)"/g, '"costUsdTicks":$1');
 		const files = sessionFiles(PROJECT, SESSION_ID, '{}', chatHistoryJsonl());
-		files[path.join(SESSIONS_DIR, encodeURIComponent(PROJECT), SESSION_ID, 'usage.json')] = usage;
+		files[sessionFilePath(PROJECT, SESSION_ID, 'usage.json')] = usage;
 		mockLocalFs(files);
 		const [actual] = await new GrokSessionStorage().listSessions(PROJECT);
 		expect(actual).toMatchObject({
@@ -3959,9 +3893,7 @@ describe('GrokSessionStorage - native normalization regressions', () => {
 	])('keeps absent or malformed usage %j unknown without hiding history', async (content) => {
 		expect(parseGrokUsageFile(content ?? null)).toBeNull();
 		const files = sessionFiles(PROJECT, SESSION_ID, '{}', chatHistoryJsonl());
-		if (content !== undefined)
-			files[path.join(SESSIONS_DIR, encodeURIComponent(PROJECT), SESSION_ID, 'usage.json')] =
-				content;
+		if (content !== undefined) files[sessionFilePath(PROJECT, SESSION_ID, 'usage.json')] = content;
 		mockLocalFs(files);
 		const [session] = await new GrokSessionStorage().listSessions(PROJECT);
 		expect(session).toMatchObject({
@@ -4151,7 +4083,7 @@ describe('GrokSessionStorage - native normalization regressions', () => {
 		expect(
 			await storage.readSessionMessages(PROJECT, SESSION_ID, { limit: 2, offset: 2 })
 		).toMatchObject({ hasMore: false, messages: [{ uuid: 'grok-line-1' }] });
-		files[path.join(SESSIONS_DIR, encodeURIComponent(PROJECT), SESSION_ID, 'chat_history.jsonl')] +=
+		files[sessionFilePath(PROJECT, SESSION_ID, 'chat_history.jsonl')] +=
 			'\n{"type":"assistant","content":"fourth"}';
 		expect(
 			await storage.readSessionMessages(PROJECT, SESSION_ID, { limit: 2, offset: 1 })
@@ -4186,12 +4118,7 @@ describe('GrokSessionStorage - native normalization regressions', () => {
 		'reports rejected %s transcripts explicitly instead of complete empty history',
 		async (reason, content, size) => {
 			const files = sessionFiles(PROJECT, SESSION_ID, '{}', content);
-			const transcript = path.join(
-				SESSIONS_DIR,
-				encodeURIComponent(PROJECT),
-				SESSION_ID,
-				'chat_history.jsonl'
-			);
+			const transcript = sessionFilePath(PROJECT, SESSION_ID, 'chat_history.jsonl');
 			mockLocalFs(files, {
 				sizeOverrides: size === undefined ? undefined : { [transcript]: size },
 			});
@@ -4221,7 +4148,21 @@ describe('GrokSessionStorage - prompt_context.json native memory', () => {
 	let fixture = '';
 
 	const promptContextPath = (sessionId: string) =>
-		path.join(SESSIONS_DIR, encodeURIComponent(PROJECT), sessionId, 'prompt_context.json');
+		sessionFilePath(PROJECT, sessionId, 'prompt_context.json');
+	const expectValidPromptContextSource = (
+		session: Awaited<ReturnType<GrokSessionStorage['listSessions']>>[number]
+	) => {
+		// Parsed, so never invalid-prompt-context; it carries the same snapshot
+		// reason as every other member, none of which binds to the transcript.
+		expect(session.nativeMetadata?.sources?.['prompt_context.json']).toMatchObject({
+			provider: 'grok',
+			status: 'partial',
+			reason: session.nativeMetadata?.sources?.['summary.json']?.reason,
+		});
+		expect(session.nativeMetadata?.sources?.['prompt_context.json']?.reason).not.toBe(
+			'invalid-prompt-context'
+		);
+	};
 	// The placeholders sit inside JSON strings, so splice the JSON-escaped
 	// path: a raw Windows path (backslashes) is not valid JSON string text.
 	const jsonStringText = (value: string) => JSON.stringify(value).slice(1, -1);
@@ -4273,16 +4214,7 @@ describe('GrokSessionStorage - prompt_context.json native memory', () => {
 			nonInteractive: false,
 			droppedPaths: 0,
 		});
-		// Parsed, so never invalid-prompt-context; it carries the same snapshot
-		// reason as every other member, none of which binds to the transcript.
-		expect(session.nativeMetadata?.sources?.['prompt_context.json']).toMatchObject({
-			provider: 'grok',
-			status: 'partial',
-			reason: session.nativeMetadata?.sources?.['summary.json']?.reason,
-		});
-		expect(session.nativeMetadata?.sources?.['prompt_context.json']?.reason).not.toBe(
-			'invalid-prompt-context'
-		);
+		expectValidPromptContextSource(session);
 		// Facts only: none of the paths the file names is ever opened.
 		const opened = vi.mocked(fs.open).mock.calls.map(([file]) => String(file));
 		expect(opened.some((file) => file.includes('memory-v2'))).toBe(false);
@@ -4385,16 +4317,7 @@ describe('GrokSessionStorage - prompt_context.json native memory', () => {
 			nonInteractive: false,
 			droppedPaths: 5,
 		});
-		// Parsed, so never invalid-prompt-context; it carries the same snapshot
-		// reason as every other member, none of which binds to the transcript.
-		expect(session.nativeMetadata?.sources?.['prompt_context.json']).toMatchObject({
-			provider: 'grok',
-			status: 'partial',
-			reason: session.nativeMetadata?.sources?.['summary.json']?.reason,
-		});
-		expect(session.nativeMetadata?.sources?.['prompt_context.json']?.reason).not.toBe(
-			'invalid-prompt-context'
-		);
+		expectValidPromptContextSource(session);
 	});
 
 	it('drops memory paths under a remote ~ account root rather than guessing them', () => {

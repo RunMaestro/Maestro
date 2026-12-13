@@ -24,7 +24,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SpecKitCommand, OpenSpecCommand, BmadCommand } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { getModalActions, useModalStore } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { useWizard } from '../../components/Wizard/WizardContext';
 import { useTabStore } from '../../stores/tabStore';
 import { useNotificationStore, notifyToast } from '../../stores/notificationStore';
@@ -66,6 +66,59 @@ export interface AppInitializationReturn {
 	bmadCommands: BmadCommand[];
 	/** Save a gist URL for a file path (persisted to settings) */
 	saveFileGistUrl: (filePath: string, gistInfo: GistInfo) => void;
+}
+
+// ============================================================================
+// Helpers
+// ============================================================================
+
+/**
+ * Load a bundled methodology command set once settings have hydrated and the
+ * bundle is enabled. On web-desktop, defer these 670KB+ prompt bundles off the
+ * critical boot path so the active thread renders first without competing on
+ * the shared WebSocket.
+ */
+function useDeferredSpecCommands<T>(
+	settingsLoaded: boolean,
+	enabled: boolean,
+	loader: () => Promise<T[]>,
+	onError: (error: unknown) => void
+): T[] {
+	const [commands, setCommands] = useState<T[]>([]);
+	const loaderRef = useRef(loader);
+	const onErrorRef = useRef(onError);
+	loaderRef.current = loader;
+	onErrorRef.current = onError;
+
+	useEffect(() => {
+		if (!settingsLoaded) return;
+		if (!enabled) {
+			setCommands([]);
+			return;
+		}
+		let cancelled = false;
+		const load = async () => {
+			try {
+				const loaded = await loaderRef.current();
+				if (!cancelled) setCommands(loaded);
+			} catch (error) {
+				onErrorRef.current(error);
+			}
+		};
+		if (isWebDesktop()) {
+			const timer = setTimeout(() => void load(), 12_000);
+			return () => {
+				cancelled = true;
+				clearTimeout(timer);
+			};
+		}
+		void load();
+		return () => {
+			cancelled = true;
+		};
+	}, [settingsLoaded, enabled]);
+
+	return commands;
 }
 
 // ============================================================================
@@ -112,9 +165,6 @@ export function useAppInitialization(): AppInitializationReturn {
 	// --- Local state ---
 	const [ghCliAvailable, setGhCliAvailable] = useState(false);
 	const [sshRemoteConfigs, setSshRemoteConfigs] = useState<Array<{ id: string; name: string }>>([]);
-	const [speckitCommands, setSpeckitCommands] = useState<SpecKitCommand[]>([]);
-	const [openspecCommands, setOpenspecCommands] = useState<OpenSpecCommand[]>([]);
-	const [bmadCommands, setBmadCommands] = useState<BmadCommand[]>([]);
 
 	// --- Splash screen coordination ---
 	// Dismiss as soon as settings and sessions are hydrated and React paints the
@@ -173,7 +223,11 @@ export function useAppInitialization(): AppInitializationReturn {
 	const windowsWarningShownRef = useRef(false);
 	useEffect(() => {
 		if (isWebDesktop()) return;
-		const { setWindowsWarningModalOpen } = getModalActions();
+		const setWindowsWarningModalOpen = (open: boolean) => {
+			const store = useModalStore.getState();
+			if (open) store.openModal('windowsWarning');
+			else store.closeModal('windowsWarning');
+		};
 		exposeWindowsWarningModalDebug(setWindowsWarningModalOpen);
 
 		if (!settingsLoaded) return;
@@ -340,7 +394,7 @@ export function useAppInitialization(): AppInitializationReturn {
 					if (autoTag) {
 						if (isLifecycleOwner) await downloadUpdateForAutoInstall(autoTag);
 					} else {
-						getModalActions().setUpdateCheckModalOpen(true);
+						useModalStore.getState().openModal('updateCheck');
 					}
 				}
 			} catch (error) {
@@ -426,63 +480,25 @@ export function useAppInitialization(): AppInitializationReturn {
 		return () => clearTimeout(timer);
 	}, [settingsLoaded, leaderboardAuthToken, isLifecycleOwner]);
 
-	// --- SpecKit commands loading ---
-	// Wait for settings so we know whether the user has disabled this bundle.
-	// When disabled, skip the IPC fetch and clear any previously loaded commands
-	// so they disappear from slash-command autocomplete immediately.
-	useEffect(() => {
-		if (!settingsLoaded) return;
-		if (!speckitEnabled) {
-			setSpeckitCommands([]);
-			return;
-		}
-		(async () => {
-			try {
-				const commands = await getSpeckitCommands();
-				setSpeckitCommands(commands);
-			} catch (error) {
-				logger.error('[SpecKit] Failed to load commands:', undefined, error);
-			}
-		})();
-	}, [settingsLoaded, speckitEnabled]);
-
-	// --- OpenSpec commands loading ---
-	useEffect(() => {
-		if (!settingsLoaded) return;
-		if (!openspecEnabled) {
-			setOpenspecCommands([]);
-			return;
-		}
-		(async () => {
-			try {
-				const commands = await getOpenSpecCommands();
-				setOpenspecCommands(commands);
-			} catch (error) {
-				logger.error('[OpenSpec] Failed to load commands:', undefined, error);
-			}
-		})();
-	}, [settingsLoaded, openspecEnabled]);
-
-	// --- BMAD commands loading ---
-	useEffect(() => {
-		if (!settingsLoaded) return;
-		if (!bmadEnabled) {
-			setBmadCommands([]);
-			return;
-		}
-		(async () => {
-			try {
-				const commands = await getBmadCommands();
-				setBmadCommands(commands);
-			} catch (error) {
-				captureException(error, {
-					extra: {
-						context: 'useAppInitialization - BMAD load',
-					},
-				});
-			}
-		})();
-	}, [settingsLoaded, bmadEnabled]);
+	// --- SpecKit / OpenSpec / BMAD commands loading ---
+	const speckitCommands = useDeferredSpecCommands(
+		settingsLoaded,
+		speckitEnabled,
+		getSpeckitCommands,
+		(error) => logger.error('[SpecKit] Failed to load commands:', undefined, error)
+	);
+	const openspecCommands = useDeferredSpecCommands(
+		settingsLoaded,
+		openspecEnabled,
+		getOpenSpecCommands,
+		(error) => logger.error('[OpenSpec] Failed to load commands:', undefined, error)
+	);
+	const bmadCommands = useDeferredSpecCommands(
+		settingsLoaded,
+		bmadEnabled,
+		getBmadCommands,
+		(error) => captureException(error, { extra: { context: 'useAppInitialization - BMAD load' } })
+	);
 
 	// --- SSH remote configs loading (deferred off critical cold-start path) ---
 	// Non-critical: SSH may not be configured. Failures are logged but not
@@ -566,7 +582,7 @@ export function useAppInitialization(): AppInitializationReturn {
 	// --- Playground debug function ---
 	useEffect(() => {
 		(window as unknown as { playground: () => void }).playground = () => {
-			getModalActions().setPlaygroundOpen(true);
+			useModalStore.getState().openModal('playground');
 		};
 		return () => {
 			delete (window as unknown as { playground?: () => void }).playground;

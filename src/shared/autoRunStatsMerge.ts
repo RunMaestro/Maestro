@@ -21,6 +21,8 @@
  * Import-free so the main process and the renderer share it.
  */
 
+import { isRecord } from './typeGuards';
+
 export interface BadgeUnlock {
 	level: number;
 	unlockedAt: number;
@@ -44,10 +46,6 @@ function toCount(value: unknown): number {
 	const n = typeof value === 'number' ? value : Number(value);
 	if (!Number.isFinite(n) || n < 0) return 0;
 	return n;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** Union by level, keeping the EARLIEST unlock of each level, in level order. */

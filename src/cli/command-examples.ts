@@ -77,6 +77,12 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli federation add <peer>:<agent>',
 		'maestro-cli federation add <peer>:<agent> --group <group> --background --json',
 	],
+	// Federation stations, introduced by RC.
+	'federation station list': ['maestro-cli federation station list --json'],
+	'federation station link': ['maestro-cli federation station link <remote-id>'],
+	'federation station unlink': ['maestro-cli federation station unlink <remote-id>'],
+	'federation station collapse': ['maestro-cli federation station collapse <remote-id>'],
+	'federation station expand': ['maestro-cli federation station expand <remote-id> --json'],
 	// Prompt Links and the Claude TUI canary, also introduced by RC.
 	'prompt-link create': [
 		'maestro-cli prompt-link create <agent-id> "Summarize what changed today"',

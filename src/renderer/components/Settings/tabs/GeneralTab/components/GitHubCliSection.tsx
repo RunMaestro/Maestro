@@ -1,21 +1,15 @@
 import { Terminal } from 'lucide-react';
-import type { Theme } from '../../../../../types';
+import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
+import { SectionCard } from '../../../primitives';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
+import type { SettingsSectionProps } from '../../../settingsSections';
 
-interface GitHubCliSectionProps {
-	theme: Theme;
-	ghPath: string;
-	setGhPath: (path: string) => void;
-}
-
-export function GitHubCliSection({ theme, ghPath, setGhPath }: GitHubCliSectionProps) {
+export function GitHubCliSection({ theme }: SettingsSectionProps) {
+	const { ghPath, setGhPath } = useSettingsValues();
 	return (
 		<div data-setting-id="general-gh-path">
 			<SettingsSectionHeading icon={Terminal}>GitHub CLI (gh) Path</SettingsSectionHeading>
-			<div
-				className="p-3 rounded border"
-				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
-			>
+			<SectionCard theme={theme} className="">
 				<div className="block text-xs opacity-70 mb-1">Custom Path (optional)</div>
 				<div className="flex gap-2">
 					<input
@@ -47,9 +41,9 @@ export function GitHubCliSection({ theme, ghPath, setGhPath }: GitHubCliSectionP
 					>
 						gh
 					</code>{' '}
-					binary if it's not in your PATH. Used for Auto Run worktree features.
+					binary if it&apos;s not in your PATH. Used for Auto Run worktree features.
 				</p>
-			</div>
+			</SectionCard>
 		</div>
 	);
 }

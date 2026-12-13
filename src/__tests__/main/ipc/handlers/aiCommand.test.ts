@@ -8,8 +8,9 @@
  * over SSH.
  */
 
-import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import {
 	registerAiCommandHandlers,
 	type AiCommandSuggestRequest,
@@ -24,18 +25,9 @@ import { AI_COMMAND_LOCAL_HISTORY_LIMIT } from '../../../../shared/aiCommand';
 import type { ProcessManager } from '../../../../main/process-manager';
 import type { AgentDetector } from '../../../../main/agents';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
-vi.mock('electron', () => ({
-	ipcMain: { handle: vi.fn() },
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 vi.mock('../../../../main/prompt-manager', () => ({
 	getPrompt: vi.fn(
@@ -68,17 +60,12 @@ const mockRunLocalTask = runLocalTask as unknown as Mock;
 const LOCAL_SOURCE = { type: 'local', modelId: QWEN3_1_7B_ID } as const;
 const ENDPOINT_SOURCE = { type: 'endpoint', endpointId: 'ep-1', model: 'qwen3:latest' } as const;
 
+const ipc = createIpcMainHarness(ipcMain);
+
 /** Invoke the registered `aiCommand:suggest` handler the way ipcMain would. */
 function invokeSuggest(config: Partial<AiCommandSuggestRequest>): Promise<AiCommandSuggestResult> {
-	const registered = (ipcMain.handle as Mock).mock.calls.find(
-		([channel]) => channel === 'aiCommand:suggest'
-	);
-	expect(registered).toBeDefined();
-	const handler = registered![1] as (
-		event: unknown,
-		config: AiCommandSuggestRequest
-	) => Promise<AiCommandSuggestResult>;
-	return handler({}, {
+	expect(ipc.has('aiCommand:suggest')).toBe(true);
+	return ipc.invoke<AiCommandSuggestResult>('aiCommand:suggest', {
 		request: 'find the biggest files here',
 		agentType: 'claude-code',
 		cwd: '/repo',
@@ -92,6 +79,7 @@ describe('aiCommand IPC handler', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		ipc.clear();
 		settingsValues = {};
 		mockGroomContext.mockResolvedValue({ response: 'du -sh *' });
 		mockRunLocalTask.mockResolvedValue({ status: 'use-provider' });

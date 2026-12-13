@@ -8,6 +8,7 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import type { MainLogLevel, SystemLogEntry } from '../../shared/logger-types';
 import type { LogSourceId, LogSourceRead, LogSourceReadOptions } from '../../shared/logSources';
 
@@ -24,7 +25,7 @@ export function createLoggerApi() {
 
 		clearLogs: () => ipcRenderer.invoke('logger:clearLogs'),
 
-		setLogLevel: (level: MainLogLevel) => ipcRenderer.invoke('logger:setLogLevel', level),
+		setLogLevel: (level: string) => ipcRenderer.invoke('logger:setLogLevel', level),
 
 		getLogLevel: () => ipcRenderer.invoke('logger:getLogLevel'),
 
@@ -43,13 +44,10 @@ export function createLoggerApi() {
 		// Subscribe to new log entries in real-time.
 		// Main forwards entries in batches via `logger:newLogBatch` to amortize
 		// IPC overhead - we fan them out here so consumers keep a per-entry API.
-		onNewLog: (callback: (log: SystemLogEntry) => void) => {
-			const batchHandler = (_: Electron.IpcRendererEvent, batch: SystemLogEntry[]) => {
+		onNewLog: (callback: (log: SystemLogEntry) => void) =>
+			subscribeIpc('logger:newLogBatch', (batch: SystemLogEntry[]) => {
 				for (const log of batch) callback(log);
-			};
-			ipcRenderer.on('logger:newLogBatch', batchHandler);
-			return () => ipcRenderer.removeListener('logger:newLogBatch', batchHandler);
-		},
+			}),
 
 		// The newest part of a file-backed log source (the model server's log).
 		readLogSource: (source: LogSourceId, options?: LogSourceReadOptions): Promise<LogSourceRead> =>

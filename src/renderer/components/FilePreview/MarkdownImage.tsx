@@ -12,6 +12,7 @@ import {
 	resolveEmbedCandidates,
 	type FileTreeIndices,
 } from '../../utils/fileLinks';
+import { formatUserFacingBridgeError, withBridgeReadRecovery } from '../../../shared/bridgeError';
 
 interface MarkdownImageProps {
 	src?: string;
@@ -153,12 +154,18 @@ function EmbeddedImage({
 
 		// Local files load via IPC (supports SSH remote). readFile returns null for
 		// a missing file, so the walk moves on to the next reading of the path.
-		let cancelled = false;
+		const controller = new AbortController();
 		const missingLabel = safeDecodeURIComponent(src);
 		setLoading(true);
-		findFirstExistingPath(candidatePaths, (path) => window.maestro.fs.readFile(path, sshRemoteId))
+		withBridgeReadRecovery(
+			() =>
+				findFirstExistingPath(candidatePaths, (path) =>
+					window.maestro.fs.readFile(path, sshRemoteId)
+				),
+			{ signal: controller.signal }
+		)
 			.then((hit) => {
-				if (cancelled) return;
+				if (controller.signal.aborted) return;
 				if (hit?.value.startsWith('data:')) {
 					setDataUrl(hit.value);
 					imageCache.set(cacheKey, { dataUrl: hit.value, loadedAt: Date.now() });
@@ -168,12 +175,12 @@ function EmbeddedImage({
 				setLoading(false);
 			})
 			.catch((err) => {
-				if (cancelled) return;
-				setError(`Failed to load image: ${err.message || 'Unknown error'}`);
+				if (controller.signal.aborted) return;
+				setError(`Failed to load image: ${formatUserFacingBridgeError(err, 'Unknown error')}`);
 				setLoading(false);
 			});
 		return () => {
-			cancelled = true;
+			controller.abort();
 		};
 	}, [src, cacheKey, candidatePaths, showRemoteImages, isRemoteUrl, sshRemoteId]);
 

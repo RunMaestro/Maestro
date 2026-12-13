@@ -11,7 +11,7 @@ import { sessionImageRefSha256 } from '../../sessionImageRefs';
 import { collapseWhitespace } from '../../stringUtils';
 import type { QueuedTurn } from '../client/types';
 import type { AITabRecord } from '../store/records';
-import { readLiftedTo, type LiftedToPointer } from './lift-pointer';
+import { isStationPointer, readLiftedTo, type LiftedToPointer } from './lift-pointer';
 
 /** A message that waited in the host's queue, to wait in the local queue once the agent is back. */
 export type ReturnedQueuedMessage = Pick<
@@ -783,6 +783,7 @@ export function returnRestoreRefusal(record: {
 	liftedTo?: unknown;
 	hostCopyLeft?: unknown;
 }): string | undefined {
+	if (isStationPointer(record.liftedTo)) return 'A linked station row cannot be moved back.';
 	return readLiftedTo(record.liftedTo) || readHostCopyLeft(record.hostCopyLeft)
 		? undefined
 		: 'Agent is not hosted';

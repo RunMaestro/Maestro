@@ -3,7 +3,8 @@
  * @description Tests for the `profiling start|stop|status` CLI commands.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import path from 'path';
 import os from 'os';
 
@@ -32,16 +33,7 @@ function mockSend(result: Record<string, unknown>) {
 }
 
 describe('profiling commands', () => {
-	let processExitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
-	});
+	const spies = useCliProcessSpies({ exitBehavior: '__exit__' });
 
 	describe('start', () => {
 		it('sends profiling_start and expects profiling_start_result', async () => {
@@ -54,7 +46,7 @@ describe('profiling commands', () => {
 		it('exits non-zero when the app reports failure', async () => {
 			mockSend({ success: false, error: 'boom' });
 			await expect(profilingStart({})).rejects.toThrow('__exit__');
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 
@@ -62,7 +54,7 @@ describe('profiling commands', () => {
 		it('requires --output and exits before connecting when missing', async () => {
 			await expect(profilingStop({})).rejects.toThrow('__exit__');
 			expect(withMaestroClient).not.toHaveBeenCalled();
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('resolves a relative output path to absolute and sends a long timeout', async () => {
@@ -87,7 +79,7 @@ describe('profiling commands', () => {
 		it('exits non-zero when the app reports failure', async () => {
 			mockSend({ success: false, error: 'no active recording' });
 			await expect(profilingStop({ output: '/tmp/p.zip' })).rejects.toThrow('__exit__');
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 

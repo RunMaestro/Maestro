@@ -81,6 +81,7 @@ import { HostAgentPicker } from './HostAgentPicker';
 import { Spinner } from '../ui/Spinner';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { isImeComposing } from '../../utils/ime';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import type { AgentDebugInfo, AgentSeed, NewInstanceModalProps } from './types';
 import { SUPPORTED_AGENTS } from './types';
 import { useRemotePathValidation } from '../../hooks/agent/useRemotePathValidation';
@@ -1772,9 +1773,10 @@ export function NewInstanceModal({
 	);
 
 	// Handle keyboard shortcuts via window listener (Modal stops propagation on its backdrop)
-	useEffect(() => {
-		if (!isOpen) return;
-		const handler = (e: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			// The folder picker sits above this modal and owns the keyboard while it is open.
 			if (usePathPickerStore.getState().request) return;
 			// Handle Cmd+O for folder picker
@@ -1793,10 +1795,9 @@ export function NewInstanceModal({
 					attemptCreate();
 				}
 			}
-		};
-		window.addEventListener('keydown', handler, true);
-		return () => window.removeEventListener('keydown', handler, true);
-	}, [isOpen, handleSelectFolder, attemptCreate, pullingFromHost, hostAgentRef, addHostAgent]);
+		},
+		{ enabled: isOpen, capture: true }
+	);
 
 	// Track initial load to avoid re-running on first mount
 	const initialLoadDoneRef = useRef(false);

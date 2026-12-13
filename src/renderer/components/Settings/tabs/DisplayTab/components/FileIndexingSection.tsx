@@ -1,41 +1,13 @@
 import { FolderSearch } from 'lucide-react';
-import type { Theme } from '../../../../../types';
 import { DEFAULT_LOCAL_IGNORE_PATTERNS } from '../../../../../stores/settingsStore';
+import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
 import { FilePanelSettingsSection } from '../../../FilePanelSettingsSection';
 import { IgnorePatternsSection } from '../../../IgnorePatternsSection';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
+import type { SettingsSectionProps } from '../../../settingsSections';
 
-interface FileIndexingSectionProps {
-	theme: Theme;
-	localIgnorePatterns: string[];
-	setLocalIgnorePatterns: (patterns: string[]) => void;
-	localHonorGitignore: boolean;
-	setLocalHonorGitignore: (enabled: boolean) => void;
-	fileExplorerMaxDepth: number;
-	setFileExplorerMaxDepth: (value: number) => void;
-	fileExplorerMaxEntries: number;
-	setFileExplorerMaxEntries: (value: number) => void;
-	sshReduceEntryCapEnabled: boolean;
-	setSshReduceEntryCapEnabled: (enabled: boolean) => void;
-	sshReduceEntryCapFraction: number;
-	setSshReduceEntryCapFraction: (value: number) => void;
-}
-
-export function FileIndexingSection({
-	theme,
-	localIgnorePatterns,
-	setLocalIgnorePatterns,
-	localHonorGitignore,
-	setLocalHonorGitignore,
-	fileExplorerMaxDepth,
-	setFileExplorerMaxDepth,
-	fileExplorerMaxEntries,
-	setFileExplorerMaxEntries,
-	sshReduceEntryCapEnabled,
-	setSshReduceEntryCapEnabled,
-	sshReduceEntryCapFraction,
-	setSshReduceEntryCapFraction,
-}: FileIndexingSectionProps) {
+export function FileIndexingSection({ theme }: SettingsSectionProps) {
+	const s = useSettingsValues();
 	return (
 		<div data-setting-id="display-file-indexing">
 			<SettingsSectionHeading icon={FolderSearch}>File Indexing</SettingsSectionHeading>
@@ -44,25 +16,25 @@ export function FileIndexingSection({
 					theme={theme}
 					title="Local Ignore Patterns"
 					description="Configure glob patterns for folders to exclude when indexing local files in the file explorer. Excluding large directories (like .git) reduces memory usage and speeds up file tree loading."
-					ignorePatterns={localIgnorePatterns}
-					onIgnorePatternsChange={setLocalIgnorePatterns}
+					ignorePatterns={s.localIgnorePatterns}
+					onIgnorePatternsChange={s.setLocalIgnorePatterns}
 					defaultPatterns={DEFAULT_LOCAL_IGNORE_PATTERNS}
 					showHonorGitignore
-					honorGitignore={localHonorGitignore}
-					onHonorGitignoreChange={setLocalHonorGitignore}
-					onReset={() => setLocalHonorGitignore(true)}
+					honorGitignore={s.localHonorGitignore}
+					onHonorGitignoreChange={s.setLocalHonorGitignore}
+					onReset={() => s.setLocalHonorGitignore(true)}
 					hideEyebrow
 				/>
 				<FilePanelSettingsSection
 					theme={theme}
-					maxDepth={fileExplorerMaxDepth}
-					onMaxDepthChange={setFileExplorerMaxDepth}
-					maxEntries={fileExplorerMaxEntries}
-					onMaxEntriesChange={setFileExplorerMaxEntries}
-					sshReduceEntryCapEnabled={sshReduceEntryCapEnabled}
-					onSshReduceEntryCapEnabledChange={setSshReduceEntryCapEnabled}
-					sshReduceEntryCapFraction={sshReduceEntryCapFraction}
-					onSshReduceEntryCapFractionChange={setSshReduceEntryCapFraction}
+					maxDepth={s.fileExplorerMaxDepth}
+					onMaxDepthChange={s.setFileExplorerMaxDepth}
+					maxEntries={s.fileExplorerMaxEntries}
+					onMaxEntriesChange={s.setFileExplorerMaxEntries}
+					sshReduceEntryCapEnabled={s.sshReduceEntryCapEnabled}
+					onSshReduceEntryCapEnabledChange={s.setSshReduceEntryCapEnabled}
+					sshReduceEntryCapFraction={s.sshReduceEntryCapFraction}
+					onSshReduceEntryCapFractionChange={s.setSshReduceEntryCapFraction}
 				/>
 			</div>
 		</div>

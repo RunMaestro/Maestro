@@ -1,4 +1,3 @@
-import { useModalStore } from '../stores/modalStore';
 /**
  * toastClickActions - the single place that turns a toast's data-driven
  * `clickAction` into navigation.
@@ -18,7 +17,7 @@ import { useModalStore } from '../stores/modalStore';
 import type { ToastClickAction } from '../../shared/toastClickAction';
 import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
 import { useFileExplorerStore } from '../stores/fileExplorerStore';
-import { getModalActions } from '../stores/modalStore';
+import { useModalStore } from '../stores/modalStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { notifyToast, type Toast } from '../stores/notificationStore';
 import { resolveTerminalTab } from '../utils/terminalTabHelpers';
@@ -190,11 +189,14 @@ export function dispatchToastClickAction(
 				if (useSettingsStore.getState().encoreFeatures?.maestroCue !== true) {
 					return false;
 				}
-				const actions = getModalActions();
+				const { openModal } = useModalStore.getState();
 				if (action.tab || action.escalationId) {
-					actions.openCueModalWithTab(action.tab ?? 'safety', undefined, action.escalationId);
+					openModal('cueModal', {
+						initialTab: action.tab ?? 'safety',
+						escalationId: action.escalationId,
+					});
 				} else {
-					actions.setCueModalOpen(true);
+					openModal('cueModal');
 				}
 				return true;
 			}

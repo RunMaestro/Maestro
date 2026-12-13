@@ -8,6 +8,7 @@ import {
 import { canonicalJson } from '../../../shared/canonicalJson';
 import { queuedItemRunsReadOnly } from '../../../shared/queuedTurnSettings';
 import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
+import { prependProviderHandoff } from '../../../shared/maestro-lib/turns/prompt';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { getPrompt } from '../../prompt-manager';
 import { getPendingPermissionSnapshot } from '../../permission-relay/registry';
@@ -28,7 +29,7 @@ import { isWebContentsAvailable } from '../../utils/safe-send';
 import {
 	withIpcErrorLogging,
 	requireProcessManager,
-	CreateHandlerOptions,
+	createHandlerOpts,
 } from '../../utils/ipcHandler';
 import { getSshRemoteConfig, createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
 import { shellEscape, shellEscapeRemotePath } from '../../utils/shell-escape';
@@ -43,6 +44,7 @@ import { handleProcessSpawn, cancelPendingDesktopSpawns } from './process/handle
 import type { SpawnProcessConfig } from './process/spawn-types';
 import {
 	HOSTED_AGENTS_SETTING,
+	isStationPointer,
 	liftedOwnerOfProcess,
 	liftedSendRefusal,
 } from '../../../shared/maestro-lib/agents/lift-pointer';
@@ -70,14 +72,7 @@ const LOG_CONTEXT = '[ProcessManager]';
 /**
  * Helper to create handler options with consistent context
  */
-const handlerOpts = (
-	operation: string,
-	extra?: Partial<CreateHandlerOptions>
-): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context: LOG_CONTEXT,
-	operation,
-	...extra,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 /** Extract a fail-closed owner from either an Electron or bridge invocation event. */
 function harnessControlOwner(event: { sender?: { id: number }; clientId?: unknown }): {
@@ -299,7 +294,8 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 			const lifted = liftedOwnerOfProcess(deps.sessionsStore.get('sessions', []), config.sessionId);
 			const refusal =
 				lifted &&
-				!statelessHelperOfProcess(config.sessionId, lifted.id) &&
+				(isStationPointer(lifted.liftedTo) ||
+					!statelessHelperOfProcess(config.sessionId, lifted.id)) &&
 				(liftedSendRefusal(lifted, readHostingSwitches(settingsStore)[HOSTED_AGENTS_SETTING]) ??
 					movedAgentWaitRefusal(lifted));
 			if (refusal) throw new Error(refusal);
@@ -373,10 +369,14 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					command: hostQueueAgent.path || hostQueueAgent.binaryName,
 					args: [...(hostQueueAgent.apiModeArgs ?? hostQueueAgent.args)],
 					agentSessionId: tab.agentSessionId ?? undefined,
-					prompt: prependNewSessionMessageOnFirstTurn(
-						expected,
-						agent.newSessionMessage,
-						tab.agentSessionId
+					prompt: prependProviderHandoff(
+						prependNewSessionMessageOnFirstTurn(
+							expected,
+							agent.newSessionMessage,
+							tab.agentSessionId
+						),
+						tab.pendingProviderHandoff,
+						agent.toolType
 					),
 					images: item.images,
 					sessionCustomModel: settings ? settings.model : (tab.customModel ?? agent.customModel),
@@ -407,10 +407,14 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				config.cwd !== agent.cwd ||
 				config.agentSessionId !== (tab.agentSessionId ?? undefined) ||
 				config.prompt !==
-					prependNewSessionMessageOnFirstTurn(
-						expected,
-						agent.newSessionMessage,
-						tab.agentSessionId
+					prependProviderHandoff(
+						prependNewSessionMessageOnFirstTurn(
+							expected,
+							agent.newSessionMessage,
+							tab.agentSessionId
+						),
+						tab.pendingProviderHandoff,
+						agent.toolType
 					) ||
 				config.sessionCustomModel !==
 					(settings ? settings.model : (tab.customModel ?? agent.customModel)) ||

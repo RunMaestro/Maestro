@@ -69,6 +69,7 @@ export type CodifiedTurn = Pick<
 	| 'turnRunOnTarget'
 	| 'turnRouting'
 	| 'turnSessionId'
+	| 'lastReportedModel'
 >;
 
 /**
@@ -209,6 +210,7 @@ function codifyAutoTurn(
 		...codifiedAutoTurn(route ? turn : { ...turn, stamp: pendingAutoTurnStamp(hold) }, session),
 		turnSessionId: tab?.agentSessionId || undefined,
 		turnRouting: routing ?? tierRoutingOf(session),
+		lastReportedModel: undefined,
 	};
 }
 
@@ -444,6 +446,7 @@ export function codifyQueuedTurnSettings(
 		turnSessionId: tab?.agentSessionId || undefined,
 		turnModel: model,
 		turnEffort: effort,
+		lastReportedModel: undefined,
 		...codifiedRunOn(session),
 		turnRunOnTarget: session.runOn ?? { type: 'provider' },
 		turnRouting: undefined,

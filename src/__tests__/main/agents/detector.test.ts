@@ -21,15 +21,6 @@ vi.mock('../../../shared/maestro-lib/launch/exec-file', () => ({
 	execFileNoThrow: vi.fn(),
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 vi.mock('../../../main/agents/opencode-config', async () => {
 	const actual = await vi.importActual<typeof import('../../../main/agents/opencode-config')>(
 		'../../../main/agents/opencode-config'
@@ -146,6 +137,71 @@ describe('agent-detector', () => {
 		Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
 	});
 
+	const ok = (stdout: string) => ({ stdout, stderr: '', exitCode: 0 });
+	const notFound = (stderr = 'not found') => ({ stdout: '', stderr, exitCode: 1 });
+
+	const mockBinaries = (
+		bins: Record<string, string>,
+		extra?: (
+			cmd: string,
+			args: string[]
+		) => { stdout: string; stderr: string; exitCode: number } | undefined
+	) => {
+		mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
+			const extraRes = extra?.(cmd, args);
+			if (extraRes) return extraRes;
+			const found = bins[args[0]];
+			return found ? ok(`${found}\n`) : notFound();
+		});
+	};
+
+	const withPlatform = async <T>(platform: string, fn: () => Promise<T>): Promise<T> => {
+		const prev = process.platform;
+		Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+		try {
+			return await fn();
+		} finally {
+			Object.defineProperty(process, 'platform', { value: prev, configurable: true });
+		}
+	};
+
+	const withEnv = async <T>(
+		key: string,
+		value: string | undefined,
+		fn: () => Promise<T>
+	): Promise<T> => {
+		const prev = process.env[key];
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+		try {
+			return await fn();
+		} finally {
+			if (prev === undefined) delete process.env[key];
+			else process.env[key] = prev;
+		}
+	};
+
+	const makeCapabilities = (
+		value: boolean,
+		overrides: Partial<AgentCapabilities> = {}
+	): AgentCapabilities => ({
+		supportsResume: value,
+		supportsReadOnlyMode: value,
+		supportsJsonOutput: value,
+		supportsSessionId: value,
+		supportsImageInput: value,
+		supportsImageInputOnResume: value,
+		supportsSlashCommands: value,
+		supportsSessionStorage: value,
+		supportsCostTracking: value,
+		supportsUsageStats: value,
+		supportsBatchMode: value,
+		supportsStreaming: value,
+		supportsResultMessages: value,
+		supportsModelSelection: value,
+		...overrides,
+	});
+
 	describe('Type exports', () => {
 		it('should export AgentConfigOption interface', () => {
 			const option: AgentConfigOption = {
@@ -168,21 +224,7 @@ describe('agent-detector', () => {
 				args: ['--flag'],
 				available: true,
 				path: '/usr/bin/test',
-				capabilities: {
-					supportsResume: false,
-					supportsReadOnlyMode: false,
-					supportsJsonOutput: false,
-					supportsSessionId: false,
-					supportsImageInput: false,
-					supportsImageInputOnResume: false,
-					supportsSlashCommands: false,
-					supportsSessionStorage: false,
-					supportsCostTracking: false,
-					supportsUsageStats: false,
-					supportsBatchMode: false,
-					supportsStreaming: false,
-					supportsResultMessages: false,
-				},
+				capabilities: makeCapabilities(false),
 			};
 			expect(config.id).toBe('test-agent');
 			expect(config.available).toBe(true);
@@ -202,22 +244,12 @@ describe('agent-detector', () => {
 				configOptions: [{ key: 'k', type: 'text', label: 'L', description: 'D', default: '' }],
 				hidden: true,
 				defaultEnvVars: { TEST_VAR: 'test-value' },
-				capabilities: {
+				capabilities: makeCapabilities(false, {
 					supportsResume: true,
-					supportsReadOnlyMode: false,
 					supportsJsonOutput: true,
 					supportsSessionId: true,
-					supportsImageInput: false,
-					supportsImageInputOnResume: false,
-					supportsSlashCommands: false,
-					supportsSessionStorage: false,
-					supportsCostTracking: false,
-					supportsUsageStats: false,
-					supportsBatchMode: false,
 					supportsStreaming: true,
-					supportsResultMessages: false,
-					supportsModelSelection: false,
-				},
+				}),
 			};
 			expect(config.customPath).toBe('/custom/path');
 			expect(config.requiresPty).toBe(true);
@@ -227,22 +259,7 @@ describe('agent-detector', () => {
 		});
 
 		it('should export AgentCapabilities interface', () => {
-			const capabilities: AgentCapabilities = {
-				supportsResume: true,
-				supportsReadOnlyMode: true,
-				supportsJsonOutput: true,
-				supportsSessionId: true,
-				supportsImageInput: true,
-				supportsImageInputOnResume: true,
-				supportsSlashCommands: true,
-				supportsSessionStorage: true,
-				supportsCostTracking: true,
-				supportsUsageStats: true,
-				supportsBatchMode: true,
-				supportsStreaming: true,
-				supportsResultMessages: true,
-				supportsModelSelection: true,
-			};
+			const capabilities = makeCapabilities(true);
 			expect(capabilities.supportsResume).toBe(true);
 			expect(capabilities.supportsModelSelection).toBe(true);
 			expect(capabilities.supportsImageInput).toBe(true);
@@ -275,30 +292,21 @@ describe('agent-detector', () => {
 		});
 
 		it('should support model config option with argBuilder for OpenCode', () => {
-			// Model config option that only adds args when value is non-empty
 			const option: AgentConfigOption = {
 				key: 'model',
 				type: 'text',
 				label: 'Model',
 				description: 'Model to use',
 				default: '',
-				argBuilder: (value: string) => {
-					if (value && value.trim()) {
-						return ['--model', value.trim()];
-					}
-					return [];
-				},
+				argBuilder: (value: string) => (value && value.trim() ? ['--model', value.trim()] : []),
 			};
-			// When model is empty, no args should be added
 			expect(option.argBuilder!('')).toEqual([]);
 			expect(option.argBuilder!('  ')).toEqual([]);
-			// When model is specified, add --model arg
 			expect(option.argBuilder!('ollama/qwen3:8b')).toEqual(['--model', 'ollama/qwen3:8b']);
 			expect(option.argBuilder!('anthropic/claude-sonnet-4-20250514')).toEqual([
 				'--model',
 				'anthropic/claude-sonnet-4-20250514',
 			]);
-			// Trim whitespace from value
 			expect(option.argBuilder!('  ollama/qwen3:8b  ')).toEqual(['--model', 'ollama/qwen3:8b']);
 		});
 	});
@@ -316,15 +324,10 @@ describe('agent-detector', () => {
 		});
 
 		it('should clear cache when paths are set', async () => {
-			// First detection - cache the result
-			mockExecFileNoThrow.mockResolvedValue({ stdout: '/usr/bin/bash\n', stderr: '', exitCode: 0 });
+			mockExecFileNoThrow.mockResolvedValue(ok('/usr/bin/bash\n'));
 			await detector.detectAgents();
 			const initialCallCount = mockExecFileNoThrow.mock.calls.length;
-
-			// Set custom paths - should clear cache
 			detector.setCustomPaths({ 'claude-code': '/custom/claude' });
-
-			// Detect again - should re-detect since cache was cleared
 			await detector.detectAgents();
 			expect(mockExecFileNoThrow.mock.calls.length).toBeGreaterThan(initialCallCount);
 		});
@@ -340,7 +343,7 @@ describe('agent-detector', () => {
 			const paths1 = detector.getCustomPaths();
 			const paths2 = detector.getCustomPaths();
 			expect(paths1).toEqual(paths2);
-			expect(paths1).not.toBe(paths2); // Different object references
+			expect(paths1).not.toBe(paths2);
 		});
 
 		it('should not be affected by modifications to returned object', () => {
@@ -353,77 +356,56 @@ describe('agent-detector', () => {
 
 	describe('detectAgents', () => {
 		it('should return cached agents on subsequent calls', async () => {
-			mockExecFileNoThrow.mockResolvedValue({ stdout: '/usr/bin/bash\n', stderr: '', exitCode: 0 });
-
+			mockExecFileNoThrow.mockResolvedValue(ok('/usr/bin/bash\n'));
 			const result1 = await detector.detectAgents();
 			const callCount = mockExecFileNoThrow.mock.calls.length;
-
 			const result2 = await detector.detectAgents();
-			expect(result2).toBe(result1); // Same reference
-			expect(mockExecFileNoThrow.mock.calls.length).toBe(callCount); // No additional calls
+			expect(result2).toBe(result1);
+			expect(mockExecFileNoThrow.mock.calls.length).toBe(callCount);
 		});
 
 		it('should detect all defined agent types', async () => {
-			mockExecFileNoThrow.mockResolvedValue({
-				stdout: '/usr/bin/found\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
+			mockExecFileNoThrow.mockResolvedValue(ok('/usr/bin/found\n'));
 			const agents = await detector.detectAgents();
-
 			expect(agents.length).toBe(getAgentIds().length);
-
-			const agentIds = agents.map((a) => a.id);
-			expect(agentIds).toContain('terminal');
-			expect(agentIds).toContain('claude-code');
-			expect(agentIds).toContain('codex');
-			expect(agentIds).toContain('gemini-cli');
-			expect(agentIds).toContain('antigravity');
-			expect(agentIds).toContain('qwen3-coder');
-			expect(agentIds).toContain('hermes');
-			expect(agentIds).toContain('pi');
-			expect(agentIds).toContain('opencode');
-			expect(agentIds).toContain('factory-droid');
-			expect(agentIds).toContain('copilot-cli');
+			expect(agents.map((a) => a.id)).toEqual(
+				expect.arrayContaining([
+					'terminal',
+					'claude-code',
+					'codex',
+					'gemini-cli',
+					'antigravity',
+					'qwen3-coder',
+					'hermes',
+					'pi',
+					'opencode',
+					'factory-droid',
+					'copilot-cli',
+				])
+			);
 		});
 
 		it('should mark agents as available when binary is found', async () => {
-			mockExecFileNoThrow.mockResolvedValue({
-				stdout: '/usr/bin/claude\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const agents = await detector.detectAgents();
-			const claudeAgent = agents.find((a) => a.id === 'claude-code');
-
-			expect(claudeAgent?.available).toBe(true);
-			expect(claudeAgent?.path).toBe('/usr/bin/claude');
+			mockExecFileNoThrow.mockResolvedValue(ok('/usr/bin/claude\n'));
+			const claude = (await detector.detectAgents()).find((a) => a.id === 'claude-code');
+			expect(claude).toMatchObject({ available: true, path: '/usr/bin/claude' });
 		});
 
 		it('should mark agents as unavailable when binary is not found', async () => {
-			mockExecFileNoThrow.mockResolvedValue({ stdout: '', stderr: 'not found', exitCode: 1 });
-
-			const agents = await detector.detectAgents();
-			const codexAgent = agents.find((a) => a.id === 'codex');
-
-			expect(codexAgent?.available).toBe(false);
-			expect(codexAgent?.path).toBeUndefined();
+			mockExecFileNoThrow.mockResolvedValue(notFound());
+			const codex = (await detector.detectAgents()).find((a) => a.id === 'codex');
+			expect(codex?.available).toBe(false);
+			expect(codex?.path).toBeUndefined();
 		});
 
 		it('should handle mixed availability', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				const terminalBinary = process.platform === 'win32' ? 'powershell.exe' : 'bash';
-				if (binaryName === terminalBinary || binaryName === 'claude' || binaryName === 'hermes') {
-					return { stdout: `/usr/bin/${binaryName}\n`, stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
+			const terminalBinary = process.platform === 'win32' ? 'powershell.exe' : 'bash';
+			mockBinaries({
+				[terminalBinary]: `/usr/bin/${terminalBinary}`,
+				claude: '/usr/bin/claude',
+				hermes: '/usr/bin/hermes',
 			});
-
 			const agents = await detector.detectAgents();
-
 			expect(agents.find((a) => a.id === 'terminal')?.available).toBe(true);
 			expect(agents.find((a) => a.id === 'claude-code')?.available).toBe(true);
 			expect(agents.find((a) => a.id === 'hermes')?.available).toBe(true);
@@ -432,167 +414,86 @@ describe('agent-detector', () => {
 		});
 
 		it('warms the default-identity omp catalog when omp detection succeeds', async () => {
-			// When omp is detected, the detector fires a non-blocking prime of the
-			// default-identity context-window catalog so a user's first prompt
-			// already has the real per-turn window (killing the cold-start race
-			// against the spawn-time prime cap). It must run with the expanded env
-			// and the binary's own dir first on PATH (so a bun-based omp resolves
-			// its co-located runtime), under the default-identity key.
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				if (args[0] === 'omp') {
-					return { stdout: '/usr/bin/omp\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
-
+			mockBinaries({ omp: '/usr/bin/omp' });
 			await detector.detectAgents();
-
 			expect(primeOmpModelCatalog).toHaveBeenCalledTimes(1);
 			const [command, env, key] = vi.mocked(primeOmpModelCatalog).mock.calls[0];
-			// Primed against the resolved omp binary...
 			expect(command).toBe('/usr/bin/omp');
-			// ...under the default identity (env overrides undefined)...
 			expect(key).toBe(computeOmpCatalogKey('/usr/bin/omp', undefined));
-			// ...with the binary's own dir first on PATH (co-located runtime),
-			// not a raw process.env.
 			const pathEntries = (env?.PATH ?? '').split(path.delimiter);
 			expect(pathEntries[0]).toBe(path.dirname('/usr/bin/omp'));
 			expect(pathEntries.length).toBeGreaterThan(1);
 		});
 
 		it('does not warm the omp catalog when omp is not installed', async () => {
-			// Default mock: no binaries found. omp detection fails, so no prime fires.
-			mockExecFileNoThrow.mockResolvedValue({ stdout: '', stderr: 'not found', exitCode: 1 });
-
+			mockExecFileNoThrow.mockResolvedValue(notFound());
 			await detector.detectAgents();
-
 			expect(primeOmpModelCatalog).not.toHaveBeenCalled();
 		});
 
-		it('should detect Hermes using the shared CLI metadata', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'hermes') {
-					return { stdout: '/usr/local/bin/hermes\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
-
-			const agents = await detector.detectAgents();
-			const hermesAgent = agents.find((a) => a.id === 'hermes');
-
-			expect(hermesAgent?.available).toBe(true);
-			expect(hermesAgent?.path).toBe('/usr/local/bin/hermes');
-			expect(hermesAgent?.name).toBe('Hermes');
-			expect(hermesAgent?.binaryName).toBe('hermes');
-		});
-
-		it('should keep Pi unavailable when its binary is missing', async () => {
-			mockExecFileNoThrow.mockResolvedValue({ stdout: '', stderr: 'not found', exitCode: 1 });
-
-			const agents = await detector.detectAgents();
-			const piAgent = agents.find((a) => a.id === 'pi');
-
-			expect(piAgent?.available).toBe(false);
-			expect(piAgent?.path).toBeUndefined();
-			expect(piAgent?.name).toBe('Pi');
-			expect(piAgent?.binaryName).toBe('pi');
-		});
-
-		it('should detect Pi using the shared CLI metadata', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				if (args[0] === 'pi') {
-					return { stdout: '/usr/local/bin/pi\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
-
-			const agents = await detector.detectAgents();
-			const piAgent = agents.find((a) => a.id === 'pi');
-
-			expect(piAgent?.available).toBe(true);
-			expect(piAgent?.path).toBe('/usr/local/bin/pi');
-			expect(piAgent?.name).toBe('Pi');
-			expect(piAgent?.binaryName).toBe('pi');
-		});
+		it.each([
+			['Hermes', 'hermes', 'hermes', '/usr/local/bin/hermes', true],
+			['Pi', 'pi', 'pi', undefined, false],
+			['Pi', 'pi', 'pi', '/usr/local/bin/pi', true],
+		])(
+			'should detect %s metadata (available=%s)',
+			async (name, id, binaryName, binPath, available) => {
+				if (binPath) mockBinaries({ [binaryName]: binPath });
+				else mockExecFileNoThrow.mockResolvedValue(notFound());
+				const agent = (await detector.detectAgents()).find((a) => a.id === id);
+				expect(agent).toMatchObject({ available, path: binPath, name, binaryName });
+			}
+		);
 
 		it('should use deduplication for parallel calls', async () => {
-			let callCount = 0;
 			mockExecFileNoThrow.mockImplementation(async () => {
-				callCount++;
-				// Simulate slow detection
 				await new Promise((resolve) => setTimeout(resolve, 50));
-				return { stdout: '/usr/bin/found\n', stderr: '', exitCode: 0 };
+				return ok('/usr/bin/found\n');
 			});
-
-			// Start multiple detections simultaneously
-			const promises = [detector.detectAgents(), detector.detectAgents(), detector.detectAgents()];
-
-			const results = await Promise.all(promises);
-
-			// All should return the same result (same reference)
+			const results = await Promise.all([
+				detector.detectAgents(),
+				detector.detectAgents(),
+				detector.detectAgents(),
+			]);
 			expect(results[0]).toBe(results[1]);
 			expect(results[1]).toBe(results[2]);
 		});
 
 		it('should include agent metadata', async () => {
-			mockExecFileNoThrow.mockResolvedValue({
-				stdout: '/usr/bin/claude\n',
-				stderr: '',
-				exitCode: 0,
+			mockExecFileNoThrow.mockResolvedValue(ok('/usr/bin/claude\n'));
+			const claude = (await detector.detectAgents()).find((a) => a.id === 'claude-code');
+			expect(claude).toMatchObject({
+				name: 'Claude Code',
+				binaryName: 'claude',
+				command: 'claude',
+				args: expect.arrayContaining(['--print', '--verbose']),
+				fullAccessArgs: expect.arrayContaining(['--dangerously-skip-permissions']),
 			});
-
-			const agents = await detector.detectAgents();
-			const claudeAgent = agents.find((a) => a.id === 'claude-code');
-
-			expect(claudeAgent?.name).toBe('Claude Code');
-			expect(claudeAgent?.binaryName).toBe('claude');
-			expect(claudeAgent?.command).toBe('claude');
-			expect(claudeAgent?.args).toContain('--print');
-			expect(claudeAgent?.args).toContain('--verbose');
-			expect(claudeAgent?.fullAccessArgs).toContain('--dangerously-skip-permissions');
 		});
 
 		it('should include terminal as hidden agent', async () => {
-			mockExecFileNoThrow.mockResolvedValue({ stdout: '/bin/bash\n', stderr: '', exitCode: 0 });
-
-			const agents = await detector.detectAgents();
-			const terminal = agents.find((a) => a.id === 'terminal');
-
+			mockExecFileNoThrow.mockResolvedValue(ok('/bin/bash\n'));
+			const terminal = (await detector.detectAgents()).find((a) => a.id === 'terminal');
 			expect(terminal?.hidden).toBe(true);
 			expect(terminal?.requiresPty).toBe(true);
 		});
 
 		it('should log agent detection progress', async () => {
-			mockExecFileNoThrow.mockResolvedValue({
-				stdout: '/usr/bin/claude\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
+			mockExecFileNoThrow.mockResolvedValue(ok('/usr/bin/claude\n'));
 			await detector.detectAgents();
-
 			expect(logger.info).toHaveBeenCalledWith(
 				expect.stringContaining('Agent detection starting'),
 				'AgentDetector'
 			);
-			const calls = logger.info.mock.calls;
-			const completeCall = calls.find((call) => call[0].includes('Agent detection complete'));
-			expect(completeCall).toBeDefined();
-			expect(completeCall[1]).toBe('AgentDetector');
+			const completeCall = logger.info.mock.calls.find((call) =>
+				call[0].includes('Agent detection complete')
+			);
+			expect(completeCall?.[1]).toBe('AgentDetector');
 		});
 
 		it('should log when agents are found', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'claude') {
-					return { stdout: '/usr/bin/claude\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 1 };
-			});
-
+			mockBinaries({ claude: '/usr/bin/claude' });
 			await detector.detectAgents();
-
 			expect(logger.info).toHaveBeenCalledWith(
 				expect.stringContaining('Claude Code'),
 				'AgentDetector'
@@ -600,17 +501,12 @@ describe('agent-detector', () => {
 		});
 
 		it('should log warnings for missing agents (except bash)', async () => {
-			mockExecFileNoThrow.mockResolvedValue({ stdout: '', stderr: '', exitCode: 1 });
-
+			mockExecFileNoThrow.mockResolvedValue(notFound(''));
 			await detector.detectAgents();
-
-			// Should warn about missing agents
 			expect(logger.warn).toHaveBeenCalledWith(
 				expect.stringContaining('Claude Code'),
 				'AgentDetector'
 			);
-
-			// But not about bash (it's always present)
 			const bashWarning = (logger.warn as any).mock.calls.find(
 				(call: any[]) => call[0].includes('Terminal') && call[0].includes('bash')
 			);
@@ -620,147 +516,88 @@ describe('agent-detector', () => {
 
 	describe('custom path detection', () => {
 		beforeEach(() => {
-			vi.spyOn(fs.promises, 'stat').mockImplementation(async () => {
-				throw new Error('ENOENT');
-			});
-			vi.spyOn(fs.promises, 'access').mockImplementation(async () => undefined);
+			vi.spyOn(fs.promises, 'stat').mockRejectedValue(new Error('ENOENT'));
+			vi.spyOn(fs.promises, 'access').mockResolvedValue(undefined);
 		});
 
 		it('should check custom path when set', async () => {
-			const statMock = vi.spyOn(fs.promises, 'stat').mockResolvedValue({
-				isFile: () => true,
-			} as fs.Stats);
-
+			const statMock = vi
+				.spyOn(fs.promises, 'stat')
+				.mockResolvedValue({ isFile: () => true } as fs.Stats);
 			detector.setCustomPaths({ 'claude-code': '/custom/claude' });
 			await detector.detectAgents();
-
 			expect(statMock).toHaveBeenCalledWith('/custom/claude');
 		});
 
 		it('should use custom path when valid', async () => {
-			vi.spyOn(fs.promises, 'stat').mockResolvedValue({
-				isFile: () => true,
-			} as fs.Stats);
-
+			vi.spyOn(fs.promises, 'stat').mockResolvedValue({ isFile: () => true } as fs.Stats);
 			detector.setCustomPaths({ 'claude-code': '/custom/claude' });
-			const agents = await detector.detectAgents();
-
-			const claude = agents.find((a) => a.id === 'claude-code');
-			expect(claude?.available).toBe(true);
-			expect(claude?.path).toBe('/custom/claude');
-			expect(claude?.customPath).toBe('/custom/claude');
+			const claude = (await detector.detectAgents()).find((a) => a.id === 'claude-code');
+			expect(claude).toMatchObject({
+				available: true,
+				path: '/custom/claude',
+				customPath: '/custom/claude',
+			});
 		});
 
 		it('should reject non-file custom paths', async () => {
-			vi.spyOn(fs.promises, 'stat').mockResolvedValue({
-				isFile: () => false, // Directory
-			} as fs.Stats);
-			// Ensure access mock is still active for path probing fallback
+			vi.spyOn(fs.promises, 'stat').mockResolvedValue({ isFile: () => false } as fs.Stats);
 			vi.spyOn(fs.promises, 'access').mockRejectedValue(new Error('ENOENT'));
-
 			detector.setCustomPaths({ 'claude-code': '/custom/claude-dir' });
-			const agents = await detector.detectAgents();
-
-			const claude = agents.find((a) => a.id === 'claude-code');
+			const claude = (await detector.detectAgents()).find((a) => a.id === 'claude-code');
 			expect(claude?.available).toBe(false);
 		});
 
 		it('should reject non-executable custom paths on Unix', async () => {
-			const originalPlatform = process.platform;
-			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
-
-			try {
-				vi.spyOn(fs.promises, 'stat').mockResolvedValue({
-					isFile: () => true,
-				} as fs.Stats);
+			await withPlatform('darwin', async () => {
+				vi.spyOn(fs.promises, 'stat').mockResolvedValue({ isFile: () => true } as fs.Stats);
 				vi.spyOn(fs.promises, 'access').mockRejectedValue(new Error('EACCES'));
-
-				// Create a fresh detector to pick up the platform change
 				const unixDetector = new AgentDetector();
 				unixDetector.setCustomPaths({ 'claude-code': '/custom/claude' });
-				const agents = await unixDetector.detectAgents();
-
-				const claude = agents.find((a) => a.id === 'claude-code');
+				const claude = (await unixDetector.detectAgents()).find((a) => a.id === 'claude-code');
 				expect(claude?.available).toBe(false);
-
 				expect(logger.warn).toHaveBeenCalledWith(
 					expect.stringContaining('not executable'),
 					'PathProber'
 				);
-			} finally {
-				Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
-			}
+			});
 		});
 
 		it('should skip X_OK permission check on Windows for custom paths', async () => {
-			const originalPlatform = process.platform;
-			Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-
-			try {
-				// Mock fs.promises.access to reject (so probeWindowsPaths returns null for unknown paths)
+			await withPlatform('win32', async () => {
 				const accessMock = vi.spyOn(fs.promises, 'access').mockRejectedValue(new Error('ENOENT'));
-				vi.spyOn(fs.promises, 'stat').mockResolvedValue({
-					isFile: () => true,
-				} as fs.Stats);
-
-				// Create a fresh detector to pick up the platform change
+				vi.spyOn(fs.promises, 'stat').mockResolvedValue({ isFile: () => true } as fs.Stats);
 				const winDetector = new AgentDetector();
 				winDetector.setCustomPaths({ 'claude-code': 'C:\\custom\\claude.exe' });
-				const agents = await winDetector.detectAgents();
-
-				const claude = agents.find((a) => a.id === 'claude-code');
+				const claude = (await winDetector.detectAgents()).find((a) => a.id === 'claude-code');
 				expect(claude?.available).toBe(true);
-				// On Windows, access should not be called with X_OK flag for custom paths
-				// Note: probeWindowsPaths may call access with F_OK for other agents,
-				// but the key is that the executable check (X_OK) is skipped for custom paths
-				const xokCalls = accessMock.mock.calls.filter((call) => call[1] === fs.constants.X_OK);
-				expect(xokCalls).toHaveLength(0);
-			} finally {
-				Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
-			}
+				expect(accessMock.mock.calls.filter((call) => call[1] === fs.constants.X_OK)).toHaveLength(
+					0
+				);
+			});
 		});
 
 		it('should fall back to PATH when custom path is invalid', async () => {
-			// Ensure we're in Unix mode for this test
-			const originalPlatform = process.platform;
-			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
-
-			vi.spyOn(fs.promises, 'stat').mockRejectedValue(new Error('ENOENT'));
-			// Ensure access mock is active for path probing fallback to use 'which' instead of finding real binary
-			vi.spyOn(fs.promises, 'access').mockRejectedValue(new Error('ENOENT'));
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				if (args[0] === 'claude') {
-					return { stdout: '/usr/bin/claude\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 1 };
+			await withPlatform('darwin', async () => {
+				vi.spyOn(fs.promises, 'stat').mockRejectedValue(new Error('ENOENT'));
+				vi.spyOn(fs.promises, 'access').mockRejectedValue(new Error('ENOENT'));
+				mockBinaries({ claude: '/usr/bin/claude' });
+				const unixDetector = new AgentDetector();
+				unixDetector.setCustomPaths({ 'claude-code': '/invalid/path' });
+				const claude = (await unixDetector.detectAgents()).find((a) => a.id === 'claude-code');
+				expect(claude).toMatchObject({ available: true, path: '/usr/bin/claude' });
+				expect(claude?.customPath).toBeUndefined();
+				expect(logger.warn).toHaveBeenCalledWith(
+					expect.stringContaining('custom path not valid'),
+					'AgentDetector'
+				);
 			});
-
-			// Create a new detector to pick up the platform
-			const unixDetector = new AgentDetector();
-			unixDetector.setCustomPaths({ 'claude-code': '/invalid/path' });
-			const agents = await unixDetector.detectAgents();
-
-			const claude = agents.find((a) => a.id === 'claude-code');
-			expect(claude?.available).toBe(true);
-			expect(claude?.path).toBe('/usr/bin/claude');
-			expect(claude?.customPath).toBeUndefined();
-
-			expect(logger.warn).toHaveBeenCalledWith(
-				expect.stringContaining('custom path not valid'),
-				'AgentDetector'
-			);
-
-			Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
 		});
 
 		it('should log when found at custom path', async () => {
-			vi.spyOn(fs.promises, 'stat').mockResolvedValue({
-				isFile: () => true,
-			} as fs.Stats);
-
+			vi.spyOn(fs.promises, 'stat').mockResolvedValue({ isFile: () => true } as fs.Stats);
 			detector.setCustomPaths({ 'claude-code': '/custom/claude' });
 			await detector.detectAgents();
-
 			expect(logger.info).toHaveBeenCalledWith(
 				expect.stringContaining('custom path'),
 				'AgentDetector'
@@ -771,16 +608,9 @@ describe('agent-detector', () => {
 			vi.spyOn(fs.promises, 'stat').mockRejectedValue(
 				Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
 			);
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				if (args[0] === 'claude') {
-					return { stdout: '/usr/bin/claude\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 1 };
-			});
-
+			mockBinaries({ claude: '/usr/bin/claude' });
 			detector.setCustomPaths({ 'claude-code': '/invalid/path' });
 			await detector.detectAgents();
-
 			expect(logger.info).toHaveBeenCalledWith(
 				expect.stringContaining('found in PATH'),
 				'AgentDetector'
@@ -789,270 +619,125 @@ describe('agent-detector', () => {
 	});
 
 	describe('binary detection', () => {
-		it('should use which command on Unix', async () => {
-			const originalPlatform = process.platform;
-			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
-
-			try {
-				// Create a new detector to pick up the platform change
-				const unixDetector = new AgentDetector();
-				mockExecFileNoThrow.mockResolvedValue({
-					stdout: '/usr/bin/claude\n',
-					stderr: '',
-					exitCode: 0,
-				});
-
-				await unixDetector.detectAgents();
-
-				expect(mockExecFileNoThrow).toHaveBeenCalledWith(
-					'which',
-					expect.any(Array),
-					undefined,
-					expect.any(Object)
-				);
-			} finally {
-				Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
-			}
-		});
-
-		it('should use where command on Windows', async () => {
-			const originalPlatform = process.platform;
-			Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-
-			try {
-				// Mock fs.promises.access to reject so probeWindowsPaths doesn't find anything
-				// This forces fallback to 'where' command
+		it.each([
+			['darwin', 'which', '/usr/bin/claude\n'],
+			['win32', 'where', 'C:\\claude.exe\n'],
+		])('should use %s command on %s', async (platform, expectedCmd, stdout) => {
+			await withPlatform(platform, async () => {
 				vi.spyOn(fs.promises, 'access').mockRejectedValue(new Error('ENOENT'));
-
-				const winDetector = new AgentDetector();
-				mockExecFileNoThrow.mockResolvedValue({
-					stdout: 'C:\\claude.exe\n',
-					stderr: '',
-					exitCode: 0,
-				});
-
-				await winDetector.detectAgents();
-
+				mockExecFileNoThrow.mockResolvedValue(ok(stdout));
+				await new AgentDetector().detectAgents();
 				expect(mockExecFileNoThrow).toHaveBeenCalledWith(
-					'where',
+					expectedCmd,
 					expect.any(Array),
 					undefined,
 					expect.any(Object)
 				);
-			} finally {
-				Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
-			}
+			});
 		});
 
 		it('should take first match when multiple paths returned', async () => {
-			mockExecFileNoThrow.mockResolvedValue({
-				stdout: '/usr/local/bin/claude\n/usr/bin/claude\n/home/user/bin/claude\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const agents = await detector.detectAgents();
-			const claude = agents.find((a) => a.id === 'claude-code');
-
+			mockExecFileNoThrow.mockResolvedValue(
+				ok('/usr/local/bin/claude\n/usr/bin/claude\n/home/user/bin/claude\n')
+			);
+			const claude = (await detector.detectAgents()).find((a) => a.id === 'claude-code');
 			expect(claude?.path).toBe('/usr/local/bin/claude');
 		});
 
 		it('should handle exceptions in binary detection', async () => {
 			mockExecFileNoThrow.mockRejectedValue(new Error('spawn failed'));
-
 			const agents = await detector.detectAgents();
-
-			// All agents should be marked as unavailable
 			expect(agents.every((a) => !a.available)).toBe(true);
 		});
 	});
 
 	describe('expanded environment', () => {
-		it('should expand PATH with common directories', async () => {
-			// Can't mock os.homedir in ESM, but we can verify the static paths are added
-			await detector.detectAgents();
+		const expectExpandedPathContains = (...snippets: string[]) => {
+			for (const snippet of snippets) {
+				expect(mockExecFileNoThrow).toHaveBeenCalledWith(
+					expect.any(String),
+					expect.any(Array),
+					undefined,
+					expect.objectContaining({ PATH: expect.stringContaining(snippet) })
+				);
+			}
+		};
 
-			// Check that execFileNoThrow was called with expanded env
-			const expectedPath =
+		it('should expand PATH with common directories', async () => {
+			await detector.detectAgents();
+			const expected1 =
 				process.platform === 'win32'
 					? path.join(os.homedir(), '.local', 'bin')
 					: '/opt/homebrew/bin';
-
-			expect(mockExecFileNoThrow).toHaveBeenCalledWith(
-				expect.any(String),
-				expect.any(Array),
-				undefined,
-				expect.objectContaining({
-					PATH: expect.stringContaining(expectedPath),
-				})
-			);
-
-			const expectedPath2 =
+			const expected2 =
 				process.platform === 'win32' ? path.join(os.homedir(), 'scoop', 'shims') : '/usr/local/bin';
-
-			expect(mockExecFileNoThrow).toHaveBeenCalledWith(
-				expect.any(String),
-				expect.any(Array),
-				undefined,
-				expect.objectContaining({
-					PATH: expect.stringContaining(expectedPath2),
-				})
-			);
+			expectExpandedPathContains(expected1, expected2);
 		});
 
 		it('should include user-specific paths based on actual homedir', async () => {
-			// Ensure we're in Unix mode for this test
-			const originalPlatform = process.platform;
-			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
-
-			// Since we can't mock os.homedir in ESM, verify paths include actual home directory
-			const actualHome = os.homedir();
-
-			// Create a new detector to pick up the platform
-			const unixDetector = new AgentDetector();
-			await unixDetector.detectAgents();
-
-			expect(mockExecFileNoThrow).toHaveBeenCalledWith(
-				expect.any(String),
-				expect.any(Array),
-				undefined,
-				expect.objectContaining({
-					PATH: expect.stringContaining(`${actualHome}/.local/bin`),
-				})
-			);
-
-			expect(mockExecFileNoThrow).toHaveBeenCalledWith(
-				expect.any(String),
-				expect.any(Array),
-				undefined,
-				expect.objectContaining({
-					PATH: expect.stringContaining(`${actualHome}/.claude/local`),
-				})
-			);
-
-			Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+			await withPlatform('darwin', async () => {
+				const actualHome = os.homedir();
+				await new AgentDetector().detectAgents();
+				expectExpandedPathContains(`${actualHome}/.local/bin`, `${actualHome}/.claude/local`);
+			});
 		});
 
 		it('should preserve existing PATH', async () => {
-			const originalPath = process.env.PATH;
-			process.env.PATH = '/existing/path:/another/path';
-
-			const newDetector = new AgentDetector();
-			await newDetector.detectAgents();
-
-			expect(mockExecFileNoThrow).toHaveBeenCalledWith(
-				expect.any(String),
-				expect.any(Array),
-				undefined,
-				expect.objectContaining({
-					PATH: expect.stringContaining('/existing/path'),
-				})
-			);
-
-			process.env.PATH = originalPath;
+			await withEnv('PATH', '/existing/path:/another/path', async () => {
+				await new AgentDetector().detectAgents();
+				expectExpandedPathContains('/existing/path');
+			});
 		});
 
 		it('should not duplicate paths already in PATH', async () => {
-			const originalPath = process.env.PATH;
 			const testPath =
 				process.platform === 'win32'
 					? path.join(os.homedir(), '.local', 'bin')
 					: '/opt/homebrew/bin';
 			const delimiter = process.platform === 'win32' ? ';' : ':';
-			process.env.PATH = `${testPath}${delimiter}/usr/bin`;
-
-			const newDetector = new AgentDetector();
-			await newDetector.detectAgents();
-
-			const call = mockExecFileNoThrow.mock.calls[0];
-			const env = call[3] as NodeJS.ProcessEnv;
-			const pathParts = (env.PATH || '').split(delimiter);
-
-			// Should only appear once
-			const testPathCount = pathParts.filter((p) => p === testPath).length;
-			expect(testPathCount).toBe(1);
-
-			process.env.PATH = originalPath;
+			await withEnv('PATH', `${testPath}${delimiter}/usr/bin`, async () => {
+				await new AgentDetector().detectAgents();
+				const env = mockExecFileNoThrow.mock.calls[0][3] as NodeJS.ProcessEnv;
+				expect((env.PATH || '').split(delimiter).filter((p) => p === testPath)).toHaveLength(1);
+			});
 		});
 
 		it('should handle empty PATH', async () => {
-			// Ensure we're in Unix mode for this test
-			const originalPlatform = process.platform;
-			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
-
-			const originalPath = process.env.PATH;
-			process.env.PATH = '';
-
-			const newDetector = new AgentDetector();
-			await newDetector.detectAgents();
-
-			expect(mockExecFileNoThrow).toHaveBeenCalledWith(
-				expect.any(String),
-				expect.any(Array),
-				undefined,
-				expect.objectContaining({
-					PATH: expect.stringContaining('/opt/homebrew/bin'),
+			await withPlatform('darwin', () =>
+				withEnv('PATH', '', async () => {
+					await new AgentDetector().detectAgents();
+					expectExpandedPathContains('/opt/homebrew/bin');
 				})
 			);
-
-			process.env.PATH = originalPath;
-			Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
 		});
 	});
 
 	describe('getAgent', () => {
 		it('should return agent by ID', async () => {
-			mockExecFileNoThrow.mockResolvedValue({
-				stdout: '/usr/bin/claude\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
+			mockExecFileNoThrow.mockResolvedValue(ok('/usr/bin/claude\n'));
 			const agent = await detector.getAgent('claude-code');
-
-			expect(agent).not.toBeNull();
-			expect(agent?.id).toBe('claude-code');
-			expect(agent?.name).toBe('Claude Code');
+			expect(agent).toMatchObject({ id: 'claude-code', name: 'Claude Code' });
 		});
 
 		it('should return null for unknown ID', async () => {
-			mockExecFileNoThrow.mockResolvedValue({ stdout: '', stderr: '', exitCode: 1 });
-
-			const agent = await detector.getAgent('unknown-agent');
-
-			expect(agent).toBeNull();
+			mockExecFileNoThrow.mockResolvedValue(notFound(''));
+			expect(await detector.getAgent('unknown-agent')).toBeNull();
 		});
 
 		it('should trigger detection if not cached', async () => {
-			mockExecFileNoThrow.mockResolvedValue({
-				stdout: '/usr/bin/claude\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
+			mockExecFileNoThrow.mockResolvedValue(ok('/usr/bin/claude\n'));
 			await detector.getAgent('claude-code');
-
 			expect(mockExecFileNoThrow).toHaveBeenCalled();
 		});
 
 		it('should use cache for subsequent calls', async () => {
-			mockExecFileNoThrow.mockResolvedValue({
-				stdout: '/usr/bin/claude\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
+			mockExecFileNoThrow.mockResolvedValue(ok('/usr/bin/claude\n'));
 			await detector.getAgent('claude-code');
 			const singleCallCount = mockExecFileNoThrow.mock.calls.length;
-
-			// Per-agent cache serves repeated lookups for the same agent without re-probing.
 			await detector.getAgent('claude-code');
 			expect(mockExecFileNoThrow.mock.calls.length).toBe(singleCallCount);
-
-			// Full detection populates the cache for all agents.
 			await detector.detectAgents();
 			const fullCallCount = mockExecFileNoThrow.mock.calls.length;
-
 			await detector.getAgent('terminal');
 			expect(mockExecFileNoThrow.mock.calls.length).toBe(fullCallCount);
 		});
@@ -1060,117 +745,67 @@ describe('agent-detector', () => {
 
 	describe('clearCache', () => {
 		it('should clear cached agents', async () => {
-			mockExecFileNoThrow.mockResolvedValue({
-				stdout: '/usr/bin/claude\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
+			mockExecFileNoThrow.mockResolvedValue(ok('/usr/bin/claude\n'));
 			await detector.detectAgents();
 			const initialCallCount = mockExecFileNoThrow.mock.calls.length;
-
 			detector.clearCache();
 			await detector.detectAgents();
-
 			expect(mockExecFileNoThrow.mock.calls.length).toBeGreaterThan(initialCallCount);
 		});
 
 		it('should allow re-detection with different results', async () => {
-			// First detection: claude available
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				if (args[0] === 'claude') {
-					return { stdout: '/usr/bin/claude\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 1 };
-			});
-
-			const agents1 = await detector.detectAgents();
-			expect(agents1.find((a) => a.id === 'claude-code')?.available).toBe(true);
-
+			mockBinaries({ claude: '/usr/bin/claude' });
+			expect((await detector.detectAgents()).find((a) => a.id === 'claude-code')?.available).toBe(
+				true
+			);
 			detector.clearCache();
-
-			// Second detection: claude unavailable
-			mockExecFileNoThrow.mockResolvedValue({ stdout: '', stderr: '', exitCode: 1 });
-
-			const agents2 = await detector.detectAgents();
-			expect(agents2.find((a) => a.id === 'claude-code')?.available).toBe(false);
+			mockExecFileNoThrow.mockResolvedValue(notFound(''));
+			expect((await detector.detectAgents()).find((a) => a.id === 'claude-code')?.available).toBe(
+				false
+			);
 		});
 	});
 
 	describe('edge cases', () => {
 		it('should handle whitespace-only stdout from which', async () => {
-			mockExecFileNoThrow.mockResolvedValue({ stdout: '   \n\t\n', stderr: '', exitCode: 0 });
-
+			mockExecFileNoThrow.mockResolvedValue(ok('   \n\t\n'));
 			const agents = await detector.detectAgents();
-
-			// Empty stdout should mean not found
 			expect(agents.every((a) => !a.available || a.id === 'terminal')).toBe(true);
 		});
 
 		it('should handle concurrent detectAgents and clearCache', async () => {
 			mockExecFileNoThrow.mockImplementation(async () => {
 				await new Promise((resolve) => setTimeout(resolve, 50));
-				return { stdout: '/usr/bin/found\n', stderr: '', exitCode: 0 };
+				return ok('/usr/bin/found\n');
 			});
-
 			const detectPromise = detector.detectAgents();
-			detector.clearCache(); // Clear during detection
-
+			detector.clearCache();
 			const result = await detectPromise;
-			expect(result).toBeDefined();
-			// Should stay aligned with the live agent catalog, even as new agents are added.
-			expect(result.length).toBe(getAgentIds().length);
+			expect(result?.length).toBe(getAgentIds().length);
 		});
 
 		it('should handle very long PATH', async () => {
-			const originalPath = process.env.PATH;
-			// Create a very long PATH
-			const longPath = Array(1000).fill('/some/path').join(':');
-			process.env.PATH = longPath;
-
-			const newDetector = new AgentDetector();
-			await newDetector.detectAgents();
-
-			// Should still work
-			expect(mockExecFileNoThrow).toHaveBeenCalled();
-
-			process.env.PATH = originalPath;
+			await withEnv('PATH', Array(1000).fill('/some/path').join(':'), async () => {
+				await new AgentDetector().detectAgents();
+				expect(mockExecFileNoThrow).toHaveBeenCalled();
+			});
 		});
 
 		it('should include all system paths in expanded environment', async () => {
-			// Ensure we're in Unix mode for this test
-			const originalPlatform = process.platform;
-			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
-
-			// Create a new detector to pick up the platform
-			const unixDetector = new AgentDetector();
-
-			// Test that system paths are properly included
-			await unixDetector.detectAgents();
-
-			const call = mockExecFileNoThrow.mock.calls[0];
-			const env = call[3] as NodeJS.ProcessEnv;
-			const path = env.PATH || '';
-
-			// Check critical system paths
-			expect(path).toContain('/usr/bin');
-			expect(path).toContain('/bin');
-			expect(path).toContain('/usr/local/bin');
-			expect(path).toContain('/opt/homebrew/bin');
-
-			Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+			await withPlatform('darwin', async () => {
+				await new AgentDetector().detectAgents();
+				const pathEnv = (mockExecFileNoThrow.mock.calls[0][3] as NodeJS.ProcessEnv).PATH || '';
+				for (const dir of ['/usr/bin', '/bin', '/usr/local/bin', '/opt/homebrew/bin']) {
+					expect(pathEnv).toContain(dir);
+				}
+			});
 		});
 
 		it('should handle undefined PATH', async () => {
-			const originalPath = process.env.PATH;
-			delete process.env.PATH;
-
-			const newDetector = new AgentDetector();
-			await newDetector.detectAgents();
-
-			expect(mockExecFileNoThrow).toHaveBeenCalled();
-
-			process.env.PATH = originalPath;
+			await withEnv('PATH', undefined, async () => {
+				await new AgentDetector().detectAgents();
+				expect(mockExecFileNoThrow).toHaveBeenCalled();
+			});
 		});
 	});
 
@@ -1752,66 +1387,36 @@ describe('agent-detector', () => {
 	});
 
 	describe('discoverModels', () => {
-		beforeEach(async () => {
-			// Setup: opencode is available
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'opencode') {
-					return { stdout: '/usr/bin/opencode\n', stderr: '', exitCode: 0 };
-				}
-				if (binaryName === 'bash') {
-					return { stdout: '/bin/bash\n', stderr: '', exitCode: 0 };
-				}
-				// For model discovery command
-				if (cmd === '/usr/bin/opencode' && args[0] === 'models') {
-					return {
-						stdout: 'opencode/gpt-5-nano\nopencode/grok-code\nollama/qwen3:8b\n',
-						stderr: '',
-						exitCode: 0,
-					};
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
+		const mockOpenCodeWithModels = (
+			modelsResult: { stdout: string; stderr: string; exitCode: number } = ok(
+				'opencode/gpt-5-nano\nopencode/grok-code\nollama/qwen3:8b\n'
+			)
+		) =>
+			mockBinaries({ opencode: '/usr/bin/opencode', bash: '/bin/bash' }, (cmd, args) =>
+				cmd === '/usr/bin/opencode' && args[0] === 'models' ? modelsResult : undefined
+			);
 
-			// Pre-detect agents so they're cached
+		beforeEach(async () => {
+			mockOpenCodeWithModels();
 			await detector.detectAgents();
 		});
 
-		/** Make claude-code resolve so discoverModels() reaches the discovery branch. */
-		const mockClaudeAvailable = () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'claude') {
-					return { stdout: '/usr/bin/claude\n', stderr: '', exitCode: 0 };
-				}
-				if (binaryName === 'bash') {
-					return { stdout: '/bin/bash\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
+		const detectClaude = async () => {
+			mockBinaries({ claude: '/usr/bin/claude', bash: '/bin/bash' });
+			detector.clearCache();
+			await detector.detectAgents();
 		};
 
-		/**
-		 * Catalog shape A: one file holding every surface, keyed by name under
-		 * `document.surfaces`, each surface carrying an ARRAY of selector configs.
-		 * Observed on Claude Code 2.1.257 as `published-<hash>.json`.
-		 */
 		const catalogShapeA = (...ids: string[]) =>
 			JSON.stringify({
 				document: {
 					surfaces: {
-						// Other surfaces carry different model lists; only `cc` is Claude Code.
 						chat: { model_selector_config: [{ models: [{ id: 'chat-only-model' }] }] },
 						cc: { model_selector_config: [{ models: ids.map((id) => ({ id })) }] },
 					},
 				},
 			});
 
-		/**
-		 * Catalog shape B: one file PER surface, the surface named in a field
-		 * instead of a key, and a single selector config object instead of an
-		 * array. Observed on Claude Code 2.1.294 as `<uuid>-<hash>-<surface>.json`.
-		 */
 		const catalogShapeB = (surface: string, ...ids: string[]) =>
 			JSON.stringify({
 				version: 2,
@@ -1827,22 +1432,25 @@ describe('agent-detector', () => {
 				},
 			});
 
-		it('should discover models from the Claude Code model catalog (shape A)', async () => {
-			mockClaudeAvailable();
-
-			_readdirSync.mockReturnValue(['published-floor.json', 'published-abc123.json']);
+		const mockReadFiles = (rules: Array<[string, string]>) => {
 			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
-				if (typeof filePath === 'string' && filePath.includes('published-abc123.json')) {
-					return catalogShapeA('claude-opus-5-5', 'claude-sonnet-5-5');
+				if (typeof filePath === 'string') {
+					for (const [match, content] of rules) {
+						if (filePath.includes(match)) return content;
+					}
 				}
 				throw new Error('ENOENT');
 			});
+		};
 
-			detector.clearCache();
-			await detector.detectAgents();
+		it('should discover models from the Claude Code model catalog (shape A)', async () => {
+			_readdirSync.mockReturnValue(['published-floor.json', 'published-abc123.json']);
+			mockReadFiles([
+				['published-abc123.json', catalogShapeA('claude-opus-5-5', 'claude-sonnet-5-5')],
+			]);
+			await detectClaude();
 
 			const models = await detector.discoverModels('claude-code');
-			// Aliases stay at the head of the list, full IDs follow.
 			expect(models.slice(0, 6)).toEqual([
 				'fable',
 				'sonnet',
@@ -1851,46 +1459,29 @@ describe('agent-detector', () => {
 				'opus[1m]',
 				'sonnet[1m]',
 			]);
-			expect(models).toContain('claude-opus-5-5');
-			expect(models).toContain('claude-sonnet-5-5');
-			// published-floor.json is an index, not a catalog.
+			expect(models).toEqual(expect.arrayContaining(['claude-opus-5-5', 'claude-sonnet-5-5']));
 			expect(_readFileSync).not.toHaveBeenCalledWith(
 				expect.stringContaining('published-floor.json'),
 				expect.anything()
 			);
-			// Another surface's models must not leak into the Claude Code list.
 			expect(models).not.toContain('chat-only-model');
 		});
 
 		it('should discover models from the per-surface catalog layout (shape B)', async () => {
-			mockClaudeAvailable();
-
-			// Newer CLI builds write one file per surface and drop the `published-`
-			// prefix entirely, so the reader must not key off the file name.
 			_readdirSync.mockReturnValue([
 				'published-floor.json',
 				'0f2b-9a1c-cc.json',
 				'0f2b-9a1c-chat.json',
 				'not-a-catalog.txt',
 			]);
-			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
-				if (typeof filePath !== 'string') throw new Error('ENOENT');
-				if (filePath.includes('0f2b-9a1c-cc.json')) {
-					return catalogShapeB('cc', 'claude-opus-5-5', 'claude-haiku-5-5');
-				}
-				if (filePath.includes('0f2b-9a1c-chat.json')) {
-					return catalogShapeB('chat', 'chat-only-model');
-				}
-				throw new Error('ENOENT');
-			});
-
-			detector.clearCache();
-			await detector.detectAgents();
+			mockReadFiles([
+				['0f2b-9a1c-cc.json', catalogShapeB('cc', 'claude-opus-5-5', 'claude-haiku-5-5')],
+				['0f2b-9a1c-chat.json', catalogShapeB('chat', 'chat-only-model')],
+			]);
+			await detectClaude();
 
 			const models = await detector.discoverModels('claude-code');
-			expect(models).toContain('claude-opus-5-5');
-			expect(models).toContain('claude-haiku-5-5');
-			// The surface lives in a field now, so only the field can exclude `chat`.
+			expect(models).toEqual(expect.arrayContaining(['claude-opus-5-5', 'claude-haiku-5-5']));
 			expect(models).not.toContain('chat-only-model');
 			expect(_readFileSync).not.toHaveBeenCalledWith(
 				expect.stringContaining('published-floor.json'),
@@ -1903,52 +1494,32 @@ describe('agent-detector', () => {
 		});
 
 		it('should read both catalog shapes side by side', async () => {
-			mockClaudeAvailable();
-
-			// A machine that upgraded mid-cycle keeps the old file next to the new one.
 			_readdirSync.mockReturnValue(['published-abc123.json', '0f2b-9a1c-cc.json']);
-			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
-				if (typeof filePath !== 'string') throw new Error('ENOENT');
-				if (filePath.includes('published-abc123.json')) return catalogShapeA('claude-opus-5');
-				if (filePath.includes('0f2b-9a1c-cc.json')) return catalogShapeB('cc', 'claude-opus-5-5');
-				throw new Error('ENOENT');
-			});
-
-			detector.clearCache();
-			await detector.detectAgents();
+			mockReadFiles([
+				['published-abc123.json', catalogShapeA('claude-opus-5')],
+				['0f2b-9a1c-cc.json', catalogShapeB('cc', 'claude-opus-5-5')],
+			]);
+			await detectClaude();
 
 			const models = await detector.discoverModels('claude-code');
-			expect(models).toContain('claude-opus-5');
-			expect(models).toContain('claude-opus-5-5');
+			expect(models).toEqual(expect.arrayContaining(['claude-opus-5', 'claude-opus-5-5']));
 		});
 
 		it('should surface models the user has run that the catalog does not list', async () => {
-			mockClaudeAvailable();
-
-			// The catalog carries only published models; a limited-access model is
-			// reachable solely because this user has already run it.
 			_readdirSync.mockReturnValue(['published-abc123.json']);
-			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
-				if (typeof filePath !== 'string') {
-					throw new Error('ENOENT');
-				}
-				if (filePath.includes('published-abc123.json')) {
-					return catalogShapeA('claude-opus-5-5');
-				}
-				if (filePath.endsWith('.claude.json')) {
-					return JSON.stringify({
+			mockReadFiles([
+				['published-abc123.json', catalogShapeA('claude-opus-5-5')],
+				[
+					'.claude.json',
+					JSON.stringify({
 						projects: {
 							'/home/dev/a': { lastModelUsage: { 'claude-preview-9': { inputTokens: 1 } } },
-							// Already in the catalog - must not be duplicated.
 							'/home/dev/b': { lastModelUsage: { 'claude-opus-5-5': { inputTokens: 2 } } },
 						},
-					});
-				}
-				throw new Error('ENOENT');
-			});
-
-			detector.clearCache();
-			await detector.detectAgents();
+					}),
+				],
+			]);
+			await detectClaude();
 
 			const models = await detector.discoverModels('claude-code');
 			expect(models).toContain('claude-preview-9');
@@ -1956,130 +1527,83 @@ describe('agent-detector', () => {
 		});
 
 		it('should surface used models when there is no catalog at all', async () => {
-			mockClaudeAvailable();
-
-			// Each source must stand on its own: no catalog directory, valid usage.
 			_readdirSync.mockImplementation(() => {
 				throw new Error('ENOENT');
 			});
-			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
-				if (typeof filePath === 'string' && filePath.endsWith('.claude.json')) {
-					return JSON.stringify({
+			mockReadFiles([
+				[
+					'.claude.json',
+					JSON.stringify({
 						projects: { '/home/dev/a': { lastModelUsage: { 'claude-preview-9': {} } } },
-					});
-				}
-				throw new Error('ENOENT');
-			});
-
-			detector.clearCache();
-			await detector.detectAgents();
-
+					}),
+				],
+			]);
+			await detectClaude();
 			expect(await detector.discoverModels('claude-code')).toContain('claude-preview-9');
 		});
 
 		it('should keep catalog models when .claude.json is corrupt', async () => {
-			mockClaudeAvailable();
-
-			// The mirror of the case above: a good catalog must survive a bad
-			// usage file, so neither source can quietly come to depend on the other.
 			_readdirSync.mockReturnValue(['published-abc123.json']);
-			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
-				if (typeof filePath !== 'string') throw new Error('ENOENT');
-				if (filePath.includes('published-abc123.json')) return catalogShapeA('claude-opus-5-5');
-				if (filePath.endsWith('.claude.json')) return '{ not json';
-				throw new Error('ENOENT');
-			});
-
-			detector.clearCache();
-			await detector.detectAgents();
-
+			mockReadFiles([
+				['published-abc123.json', catalogShapeA('claude-opus-5-5')],
+				['.claude.json', '{ not json'],
+			]);
+			await detectClaude();
 			expect(await detector.discoverModels('claude-code')).toContain('claude-opus-5-5');
 		});
 
 		it('should still read the legacy stats cache when a machine has one', async () => {
-			mockClaudeAvailable();
-
-			// Current CLI builds no longer write this file here, but a machine that
-			// ran an older build keeps its history in it.
-			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
-				if (typeof filePath === 'string' && filePath.endsWith('stats-cache.json')) {
-					return JSON.stringify({ modelUsage: { 'claude-opus-4-1-20250805': { cost: 1 } } });
-				}
-				throw new Error('ENOENT');
-			});
-
-			detector.clearCache();
-			await detector.detectAgents();
-
+			mockReadFiles([
+				[
+					'stats-cache.json',
+					JSON.stringify({ modelUsage: { 'claude-opus-4-1-20250805': { cost: 1 } } }),
+				],
+			]);
+			await detectClaude();
 			expect(await detector.discoverModels('claude-code')).toContain('claude-opus-4-1-20250805');
 		});
 
 		it('should read every source from CLAUDE_CONFIG_DIR when it is set', async () => {
-			mockClaudeAvailable();
-
-			// path.resolve, not path.join: the detector resolves CLAUDE_CONFIG_DIR, which
-			// prefixes a drive letter on Windows, so a bare rooted path never matches.
 			const configDir = path.resolve(path.sep, 'tmp', 'maestro-test-claude-account-b');
-			const previous = process.env.CLAUDE_CONFIG_DIR;
-			process.env.CLAUDE_CONFIG_DIR = configDir;
-
-			try {
+			await withEnv('CLAUDE_CONFIG_DIR', configDir, async () => {
 				_readdirSync.mockImplementation((dir: fs.PathLike) => {
 					if (String(dir) === path.join(configDir, 'cache', 'model-catalog')) {
 						return ['published-abc123.json'] as unknown as fs.Dirent[];
 					}
 					throw new Error('ENOENT');
 				});
+				const exactFiles: Record<string, string> = {
+					[path.join(configDir, 'cache', 'model-catalog', 'published-abc123.json')]:
+						catalogShapeA('claude-account-b-model'),
+					[path.join(configDir, '.claude.json')]: JSON.stringify({
+						projects: { '/w': { lastModelUsage: { 'claude-account-b-preview': {} } } },
+					}),
+					[path.join(configDir, 'stats-cache.json')]: JSON.stringify({
+						modelUsage: { 'claude-account-b-legacy': {} },
+					}),
+				};
 				_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
-					if (typeof filePath !== 'string') throw new Error('ENOENT');
-					if (
-						filePath === path.join(configDir, 'cache', 'model-catalog', 'published-abc123.json')
-					) {
-						return catalogShapeA('claude-account-b-model');
-					}
-					if (filePath === path.join(configDir, '.claude.json')) {
-						return JSON.stringify({
-							projects: { '/w': { lastModelUsage: { 'claude-account-b-preview': {} } } },
-						});
-					}
-					if (filePath === path.join(configDir, 'stats-cache.json')) {
-						return JSON.stringify({ modelUsage: { 'claude-account-b-legacy': {} } });
-					}
-					// Anything under the default account is the bug this guards against.
+					if (typeof filePath === 'string' && filePath in exactFiles) return exactFiles[filePath];
 					throw new Error('ENOENT');
 				});
-
-				detector.clearCache();
-				await detector.detectAgents();
-
+				await detectClaude();
 				const models = await detector.discoverModels('claude-code');
-				expect(models).toContain('claude-account-b-model');
-				expect(models).toContain('claude-account-b-preview');
-				expect(models).toContain('claude-account-b-legacy');
-				// The default account's `~/.claude.json` must not be consulted: with
-				// CLAUDE_CONFIG_DIR set, the CLI writes inside the config dir instead.
+				expect(models).toEqual(
+					expect.arrayContaining([
+						'claude-account-b-model',
+						'claude-account-b-preview',
+						'claude-account-b-legacy',
+					])
+				);
 				expect(_readFileSync).not.toHaveBeenCalledWith(
 					path.join(os.homedir(), '.claude.json'),
 					expect.anything()
 				);
-			} finally {
-				if (previous === undefined) {
-					delete process.env.CLAUDE_CONFIG_DIR;
-				} else {
-					process.env.CLAUDE_CONFIG_DIR = previous;
-				}
-			}
+			});
 		});
 
 		it('should treat a blank CLAUDE_CONFIG_DIR as unset', async () => {
-			mockClaudeAvailable();
-
-			// A blank value resolves to the process cwd if passed through verbatim,
-			// which would point discovery at a directory that is nobody's account.
-			const previous = process.env.CLAUDE_CONFIG_DIR;
-			process.env.CLAUDE_CONFIG_DIR = '  ';
-
-			try {
+			await withEnv('CLAUDE_CONFIG_DIR', '  ', async () => {
 				_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
 					if (filePath === path.join(os.homedir(), '.claude.json')) {
 						return JSON.stringify({
@@ -2088,91 +1612,57 @@ describe('agent-detector', () => {
 					}
 					throw new Error('ENOENT');
 				});
-
-				detector.clearCache();
-				await detector.detectAgents();
-
+				await detectClaude();
 				expect(await detector.discoverModels('claude-code')).toContain('claude-default-account');
-			} finally {
-				if (previous === undefined) {
-					delete process.env.CLAUDE_CONFIG_DIR;
-				} else {
-					process.env.CLAUDE_CONFIG_DIR = previous;
-				}
-			}
+			});
 		});
 
 		it('should skip a corrupt catalog file without losing the others', async () => {
-			mockClaudeAvailable();
-
 			_readdirSync.mockReturnValue(['published-broken.json', 'published-good.json']);
-			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
-				if (typeof filePath === 'string' && filePath.includes('published-broken.json')) {
-					return '{ not json';
-				}
-				if (typeof filePath === 'string' && filePath.includes('published-good.json')) {
-					return catalogShapeA('claude-opus-5-5');
-				}
-				throw new Error('ENOENT');
-			});
-
-			detector.clearCache();
-			await detector.detectAgents();
-
-			const models = await detector.discoverModels('claude-code');
-			expect(models).toContain('claude-opus-5-5');
+			mockReadFiles([
+				['published-broken.json', '{ not json'],
+				['published-good.json', catalogShapeA('claude-opus-5-5')],
+			]);
+			await detectClaude();
+			expect(await detector.discoverModels('claude-code')).toContain('claude-opus-5-5');
 		});
 
 		it('should return aliases when no Claude Code state is on disk', async () => {
-			mockClaudeAvailable();
-
 			_readFileSync.mockImplementation(() => {
 				throw new Error('ENOENT');
 			});
-
-			detector.clearCache();
-			await detector.detectAgents();
-
-			const models = await detector.discoverModels('claude-code');
-			expect(models).toEqual(['fable', 'sonnet', 'opus', 'haiku', 'opus[1m]', 'sonnet[1m]']);
+			await detectClaude();
+			expect(await detector.discoverModels('claude-code')).toEqual([
+				'fable',
+				'sonnet',
+				'opus',
+				'haiku',
+				'opus[1m]',
+				'sonnet[1m]',
+			]);
 		});
 
 		it('should discover models for Codex from models_cache.json', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'codex') {
-					return { stdout: '/usr/bin/codex\n', stderr: '', exitCode: 0 };
-				}
-				if (binaryName === 'bash') {
-					return { stdout: '/bin/bash\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
-
-			const cacheData = JSON.stringify({
-				models: [
-					{ slug: 'gpt-5.4', visibility: 'list' },
-					{ slug: 'gpt-5.3-codex', visibility: 'list' },
-					{ slug: 'gpt-5.1-codex', visibility: 'hide' },
-					{ slug: 'o4-mini', visibility: 'list' },
+			mockBinaries({ codex: '/usr/bin/codex', bash: '/bin/bash' });
+			mockReadFiles([
+				[
+					'models_cache.json',
+					JSON.stringify({
+						models: [
+							{ slug: 'gpt-5.4', visibility: 'list' },
+							{ slug: 'gpt-5.3-codex', visibility: 'list' },
+							{ slug: 'gpt-5.1-codex', visibility: 'hide' },
+							{ slug: 'o4-mini', visibility: 'list' },
+						],
+					}),
 				],
-			});
-			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
-				if (typeof filePath === 'string' && filePath.includes('models_cache.json')) {
-					return cacheData;
-				}
-				throw new Error('ENOENT');
-			});
-
+			]);
 			detector.clearCache();
 			await detector.detectAgents();
 
 			const models = await detector.discoverModels('codex');
-			// Should include visible models, exclude hidden ones
-			expect(models).toContain('gpt-5.4');
-			expect(models).toContain('gpt-5.3-codex');
-			expect(models).toContain('o4-mini');
-			expect(models).not.toContain('gpt-5.1-codex'); // hidden
+			expect(models).toEqual(expect.arrayContaining(['gpt-5.4', 'gpt-5.3-codex', 'o4-mini']));
+			expect(models).not.toContain('gpt-5.1-codex');
 			expect(logger.info).toHaveBeenCalledWith(
 				expect.stringContaining('Discovered 3 models'),
 				'AgentDetector',
@@ -2181,26 +1671,13 @@ describe('agent-detector', () => {
 		});
 
 		it('should return empty array when Codex models_cache.json is missing', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'codex') {
-					return { stdout: '/usr/bin/codex\n', stderr: '', exitCode: 0 };
-				}
-				if (binaryName === 'bash') {
-					return { stdout: '/bin/bash\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
-
+			mockBinaries({ codex: '/usr/bin/codex', bash: '/bin/bash' });
 			_readFileSync.mockImplementation(() => {
 				throw new Error('ENOENT');
 			});
-
 			detector.clearCache();
 			await detector.detectAgents();
-
-			const models = await detector.discoverModels('codex');
-			expect(models).toEqual([]);
+			expect(await detector.discoverModels('codex')).toEqual([]);
 		});
 
 		it('should answer the Codex catalogue with the description and priority it states', async () => {
@@ -2411,8 +1888,7 @@ describe('agent-detector', () => {
 		});
 
 		it('should return empty array for unavailable agents', async () => {
-			const models = await detector.discoverModels('openai-codex');
-			expect(models).toEqual([]);
+			expect(await detector.discoverModels('openai-codex')).toEqual([]);
 			expect(logger.warn).toHaveBeenCalledWith(
 				expect.stringContaining('not available'),
 				'AgentDetector'
@@ -2420,13 +1896,15 @@ describe('agent-detector', () => {
 		});
 
 		it('should return empty array for unknown agents', async () => {
-			const models = await detector.discoverModels('unknown-agent');
-			expect(models).toEqual([]);
+			expect(await detector.discoverModels('unknown-agent')).toEqual([]);
 		});
 
 		it('should discover models for OpenCode', async () => {
-			const models = await detector.discoverModels('opencode');
-			expect(models).toEqual(['opencode/gpt-5-nano', 'opencode/grok-code', 'ollama/qwen3:8b']);
+			expect(await detector.discoverModels('opencode')).toEqual([
+				'opencode/gpt-5-nano',
+				'opencode/grok-code',
+				'ollama/qwen3:8b',
+			]);
 			expect(logger.info).toHaveBeenCalledWith(
 				expect.stringContaining('Discovered 3 models'),
 				'AgentDetector',
@@ -2435,17 +1913,9 @@ describe('agent-detector', () => {
 		});
 
 		it('should cache model discovery results', async () => {
-			// First call
 			const models1 = await detector.discoverModels('opencode');
-
-			// Clear mocks to track new calls
 			mockExecFileNoThrow.mockClear();
-
-			// Second call should use cache
-			const models2 = await detector.discoverModels('opencode');
-
-			expect(models1).toEqual(models2);
-			// No new model discovery calls should have been made
+			expect(await detector.discoverModels('opencode')).toEqual(models1);
 			expect(mockExecFileNoThrow).not.toHaveBeenCalledWith(
 				'/usr/bin/opencode',
 				['models'],
@@ -2459,27 +1929,10 @@ describe('agent-detector', () => {
 		});
 
 		it('should bypass cache when forceRefresh is true', async () => {
-			// First call to populate cache
 			await detector.discoverModels('opencode');
-
-			// Clear mocks
 			mockExecFileNoThrow.mockClear();
-
-			// Force refresh
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				if (cmd === '/usr/bin/opencode' && args[0] === 'models') {
-					return {
-						stdout: 'new-model/fresh\n',
-						stderr: '',
-						exitCode: 0,
-					};
-				}
-				return { stdout: '', stderr: '', exitCode: 1 };
-			});
-
-			const models = await detector.discoverModels('opencode', true);
-
-			expect(models).toEqual(['new-model/fresh']);
+			mockOpenCodeWithModels(ok('new-model/fresh\n'));
+			expect(await detector.discoverModels('opencode', true)).toEqual(['new-model/fresh']);
 			expect(mockExecFileNoThrow).toHaveBeenCalledWith(
 				'/usr/bin/opencode',
 				['models'],
@@ -2488,239 +1941,116 @@ describe('agent-detector', () => {
 			);
 		});
 
-		it('should handle model discovery command failure', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				if (cmd === '/usr/bin/opencode' && args[0] === 'models') {
-					return { stdout: '', stderr: 'command failed', exitCode: 1 };
-				}
-				if (args[0] === 'opencode') {
-					return { stdout: '/usr/bin/opencode\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 1 };
-			});
-
+		it.each([
+			['model discovery command failure', notFound('command failed'), [], true],
+			['empty model list', ok(''), [], false],
+			[
+				'empty lines in model output',
+				ok('\n  \nmodel1\n\nmodel2\n  \n'),
+				['model1', 'model2'],
+				false,
+			],
+		])('should handle %s', async (_label, modelsResult, expected, expectWarn) => {
+			mockOpenCodeWithModels(modelsResult);
 			detector.clearCache();
 			detector.clearModelCache();
 			await detector.detectAgents();
-
-			const models = await detector.discoverModels('opencode');
-
-			expect(models).toEqual([]);
-			expect(logger.warn).toHaveBeenCalledWith(
-				expect.stringContaining('CLI model discovery failed'),
-				'AgentDetector',
-				expect.any(Object)
-			);
-		});
-
-		it('should handle empty model list', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				if (cmd === '/usr/bin/opencode' && args[0] === 'models') {
-					return { stdout: '', stderr: '', exitCode: 0 };
-				}
-				if (args[0] === 'opencode') {
-					return { stdout: '/usr/bin/opencode\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 1 };
-			});
-
-			detector.clearCache();
-			detector.clearModelCache();
-			await detector.detectAgents();
-
-			const models = await detector.discoverModels('opencode');
-
-			expect(models).toEqual([]);
-		});
-
-		it('should filter out empty lines from model output', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				if (cmd === '/usr/bin/opencode' && args[0] === 'models') {
-					return {
-						stdout: '\n  \nmodel1\n\nmodel2\n  \n',
-						stderr: '',
-						exitCode: 0,
-					};
-				}
-				if (args[0] === 'opencode') {
-					return { stdout: '/usr/bin/opencode\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 1 };
-			});
-
-			detector.clearCache();
-			detector.clearModelCache();
-			await detector.detectAgents();
-
-			const models = await detector.discoverModels('opencode');
-
-			expect(models).toEqual(['model1', 'model2']);
+			expect(await detector.discoverModels('opencode')).toEqual(expected);
+			if (expectWarn) {
+				expect(logger.warn).toHaveBeenCalledWith(
+					expect.stringContaining('CLI model discovery failed'),
+					'AgentDetector',
+					expect.any(Object)
+				);
+			}
 		});
 
 		it('should discover models for Oh My Pi from omp models --json', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				if (cmd === '/usr/bin/omp' && args[0] === 'models' && args[1] === '--json') {
-					return {
-						stdout: JSON.stringify({
-							models: [
-								{ id: 'claude-opus-4-8', selector: 'anthropic/claude-opus-4-8' },
-								{ id: 'gpt-5.2', selector: 'openai-codex/gpt-5.2' },
-								{ id: 'gpt-5.2', selector: 'openai-codex/gpt-5.2' },
-							],
-						}),
-						stderr: '',
-						exitCode: 0,
-					};
-				}
-				if (args[0] === 'omp') {
-					return { stdout: '/usr/bin/omp\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 1 };
-			});
-
+			mockBinaries({ omp: '/usr/bin/omp' }, (cmd, args) =>
+				cmd === '/usr/bin/omp' && args[0] === 'models' && args[1] === '--json'
+					? ok(
+							JSON.stringify({
+								models: [
+									{ id: 'claude-opus-4-8', selector: 'anthropic/claude-opus-4-8' },
+									{ id: 'gpt-5.2', selector: 'openai-codex/gpt-5.2' },
+									{ id: 'gpt-5.2', selector: 'openai-codex/gpt-5.2' },
+								],
+							})
+						)
+					: undefined
+			);
 			detector.clearCache();
 			detector.clearModelCache();
 			await detector.detectAgents();
-
-			const models = await detector.discoverModels('omp');
-
-			// Prefers the provider-qualified selector and de-duplicates entries
-			expect(models).toEqual(['anthropic/claude-opus-4-8', 'openai-codex/gpt-5.2']);
+			expect(await detector.discoverModels('omp')).toEqual([
+				'anthropic/claude-opus-4-8',
+				'openai-codex/gpt-5.2',
+			]);
 		});
 
 		it('runs omp model discovery with the prime env, not the shared expanded env', async () => {
-			// The `omp models --json` that feeds setOmpModelCatalog must run with the
-			// same env as the two prime sites (detection warm-up and spawn), i.e.
-			// buildOmpPrimeEnv: the binary's own dir first (co-located bun runtime)
-			// plus ~/.bun/bin. getExpandedEnv() omits ~/.bun/bin, so discovery could
-			// fail where the primes succeed and the catalogs would drift apart.
-			Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-			// Pin the inherited PATH so a dev machine that already has ~/.bun/bin
-			// exported cannot make the assertion below pass spuriously.
-			const originalPath = process.env.PATH;
-			process.env.PATH = '/inherited/only';
-
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				if (cmd === '/usr/bin/omp' && args[0] === 'models' && args[1] === '--json') {
-					return {
-						stdout: JSON.stringify({ models: [{ selector: 'anthropic/claude-opus-4-8' }] }),
-						stderr: '',
-						exitCode: 0,
-					};
-				}
-				if (args[0] === 'omp') {
-					return { stdout: '/usr/bin/omp\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 1 };
-			});
-
-			let discoveryEnv: NodeJS.ProcessEnv | undefined;
-			try {
-				detector.clearCache();
-				detector.clearModelCache();
-				await detector.detectAgents();
-				await detector.discoverModels('omp');
-
-				const discoveryCall = mockExecFileNoThrow.mock.calls.find(
-					(call) => call[0] === '/usr/bin/omp' && call[1][0] === 'models' && call[1][1] === '--json'
-				);
-				expect(discoveryCall).toBeDefined();
-				discoveryEnv = discoveryCall![3] as NodeJS.ProcessEnv | undefined;
-			} finally {
-				process.env.PATH = originalPath;
-			}
-
-			const pathEntries = (discoveryEnv?.PATH ?? '').split(path.delimiter);
-			// Binary's own dir first, so a co-located runtime resolves...
-			expect(pathEntries[0]).toBe(path.dirname('/usr/bin/omp'));
-			// ...and the bun install dir is on PATH (getExpandedEnv would not have it).
-			expect(pathEntries).toContain(`${os.homedir()}/.bun/bin`);
+			await withPlatform('linux', () =>
+				withEnv('PATH', '/inherited/only', async () => {
+					mockBinaries({ omp: '/usr/bin/omp' }, (cmd, args) =>
+						cmd === '/usr/bin/omp' && args[0] === 'models' && args[1] === '--json'
+							? ok(JSON.stringify({ models: [{ selector: 'anthropic/claude-opus-4-8' }] }))
+							: undefined
+					);
+					detector.clearCache();
+					detector.clearModelCache();
+					await detector.detectAgents();
+					await detector.discoverModels('omp');
+					const discoveryCall = mockExecFileNoThrow.mock.calls.find(
+						(call) =>
+							call[0] === '/usr/bin/omp' && call[1][0] === 'models' && call[1][1] === '--json'
+					);
+					expect(discoveryCall).toBeDefined();
+					const pathEntries = ((discoveryCall![3] as NodeJS.ProcessEnv)?.PATH ?? '').split(
+						path.delimiter
+					);
+					expect(pathEntries[0]).toBe(path.dirname('/usr/bin/omp'));
+					expect(pathEntries).toContain(`${os.homedir()}/.bun/bin`);
+				})
+			);
 		});
 
 		it('does not cache a transient empty omp discovery failure', async () => {
 			let attempt = 0;
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
+			mockBinaries({ omp: '/usr/bin/omp' }, (cmd, args) => {
 				if (cmd === '/usr/bin/omp' && args[0] === 'models' && args[1] === '--json') {
 					attempt += 1;
-					if (attempt === 1) {
-						return { stdout: '', stderr: 'transient failure', exitCode: 1 };
-					}
-					return {
-						stdout: JSON.stringify({ models: [{ selector: 'anthropic/claude-opus-4-8' }] }),
-						stderr: '',
-						exitCode: 0,
-					};
+					return attempt === 1
+						? notFound('transient failure')
+						: ok(JSON.stringify({ models: [{ selector: 'anthropic/claude-opus-4-8' }] }));
 				}
-				if (args[0] === 'omp') {
-					return { stdout: '/usr/bin/omp\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 1 };
+				return undefined;
 			});
-
 			detector.clearCache();
 			detector.clearModelCache();
 			await detector.detectAgents();
-
-			const first = await detector.discoverModels('omp');
-			expect(first).toEqual([]);
-
-			// The empty failure must NOT be cached: a second call (no forceRefresh)
-			// re-runs discovery and now succeeds.
-			const second = await detector.discoverModels('omp');
-			expect(second).toEqual(['anthropic/claude-opus-4-8']);
+			expect(await detector.discoverModels('omp')).toEqual([]);
+			expect(await detector.discoverModels('omp')).toEqual(['anthropic/claude-opus-4-8']);
 		});
 	});
 
 	describe('OpenCode batch mode configuration', () => {
+		beforeEach(() => {
+			mockBinaries({ opencode: '/usr/bin/opencode' });
+		});
+
 		it('should use batchModePrefix with run subcommand for batch mode (YOLO mode)', async () => {
-			// OpenCode uses 'run' subcommand for batch mode which auto-approves all permissions
-			// The -p flag is for TUI mode only and doesn't work with --format json
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				if (args[0] === 'opencode') {
-					return { stdout: '/usr/bin/opencode\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 1 };
-			});
-
-			const agents = await detector.detectAgents();
-			const opencode = agents.find((a) => a.id === 'opencode');
-
-			expect(opencode).toBeDefined();
-
-			// OpenCode uses batchModePrefix: ['run'] for batch mode
+			const opencode = (await detector.detectAgents()).find((a) => a.id === 'opencode');
 			expect(opencode?.batchModePrefix).toEqual(['run']);
-
-			// promptArgs should NOT be defined - prompt is passed as positional arg
 			expect(opencode?.promptArgs).toBeUndefined();
 		});
 
 		it('should not have noPromptSeparator so -- separator prevents prompt misparse (#527)', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				if (args[0] === 'opencode') {
-					return { stdout: '/usr/bin/opencode\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 1 };
-			});
-
-			const agents = await detector.detectAgents();
-			const opencode = agents.find((a) => a.id === 'opencode');
-
-			// noPromptSeparator removed: '--' separator prevents yargs from
-			// misinterpreting leading '---' in prompts as flags
+			const opencode = (await detector.detectAgents()).find((a) => a.id === 'opencode');
 			expect(opencode?.noPromptSeparator).toBeUndefined();
 		});
 
 		it('should have correct jsonOutputArgs for JSON streaming', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				if (args[0] === 'opencode') {
-					return { stdout: '/usr/bin/opencode\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 1 };
-			});
-
-			const agents = await detector.detectAgents();
-			const opencode = agents.find((a) => a.id === 'opencode');
-
+			const opencode = (await detector.detectAgents()).find((a) => a.id === 'opencode');
 			expect(opencode?.jsonOutputArgs).toEqual(['--format', 'json', '--thinking']);
 		});
 	});
@@ -2728,149 +2058,71 @@ describe('agent-detector', () => {
 	describe('model cache TTL', () => {
 		it('should invalidate model cache after TTL expires', async () => {
 			vi.useFakeTimers();
+			try {
+				mockBinaries({ opencode: '/usr/bin/opencode' }, (cmd, args) =>
+					cmd === '/usr/bin/opencode' && args[0] === 'models' ? ok('initial-model\n') : undefined
+				);
+				const shortTtlDetector = new AgentDetector(100);
+				await shortTtlDetector.detectAgents();
 
-			// Setup: opencode is available
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'opencode') {
-					return { stdout: '/usr/bin/opencode\n', stderr: '', exitCode: 0 };
-				}
-				if (cmd === '/usr/bin/opencode' && args[0] === 'models') {
-					return {
-						stdout: 'initial-model\n',
-						stderr: '',
-						exitCode: 0,
-					};
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
+				expect(await shortTtlDetector.discoverModels('opencode')).toEqual(['initial-model']);
+				mockExecFileNoThrow.mockClear();
+				expect(await shortTtlDetector.discoverModels('opencode')).toEqual(['initial-model']);
+				expect(mockExecFileNoThrow).not.toHaveBeenCalledWith(
+					'/usr/bin/opencode',
+					['models'],
+					undefined,
+					expect.any(Object)
+				);
 
-			// Create detector with short TTL for testing (100ms)
-			const shortTtlDetector = new AgentDetector(100);
-			await shortTtlDetector.detectAgents();
-
-			// First call - should fetch
-			const models1 = await shortTtlDetector.discoverModels('opencode');
-			expect(models1).toEqual(['initial-model']);
-
-			// Clear mocks to track new calls
-			mockExecFileNoThrow.mockClear();
-
-			// Second call immediately - should use cache
-			const models2 = await shortTtlDetector.discoverModels('opencode');
-			expect(models2).toEqual(['initial-model']);
-			expect(mockExecFileNoThrow).not.toHaveBeenCalledWith(
-				'/usr/bin/opencode',
-				['models'],
-				undefined,
-				expect.any(Object)
-			);
-
-			// Advance time past TTL
-			vi.advanceTimersByTime(150);
-
-			// Setup new response for after cache expires
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				if (cmd === '/usr/bin/opencode' && args[0] === 'models') {
-					return {
-						stdout: 'new-model-after-ttl\n',
-						stderr: '',
-						exitCode: 0,
-					};
-				}
-				return { stdout: '', stderr: '', exitCode: 1 };
-			});
-
-			// Third call after TTL - should re-fetch
-			const models3 = await shortTtlDetector.discoverModels('opencode');
-			expect(models3).toEqual(['new-model-after-ttl']);
-			expect(mockExecFileNoThrow).toHaveBeenCalledWith(
-				'/usr/bin/opencode',
-				['models'],
-				undefined,
-				expect.any(Object)
-			);
-
-			vi.useRealTimers();
+				vi.advanceTimersByTime(150);
+				mockBinaries({}, (cmd, args) =>
+					cmd === '/usr/bin/opencode' && args[0] === 'models'
+						? ok('new-model-after-ttl\n')
+						: undefined
+				);
+				expect(await shortTtlDetector.discoverModels('opencode')).toEqual(['new-model-after-ttl']);
+				expect(mockExecFileNoThrow).toHaveBeenCalledWith(
+					'/usr/bin/opencode',
+					['models'],
+					undefined,
+					expect.any(Object)
+				);
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it('should accept custom cache TTL in constructor', () => {
-			const customTtlDetector = new AgentDetector(60000); // 1 minute
-			expect(customTtlDetector).toBeDefined();
+			expect(new AgentDetector(60000)).toBeDefined();
 		});
 	});
 
 	describe('clearModelCache', () => {
 		beforeEach(async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'opencode') {
-					return { stdout: '/usr/bin/opencode\n', stderr: '', exitCode: 0 };
-				}
-				if (cmd === '/usr/bin/opencode' && args[0] === 'models') {
-					return {
-						stdout: 'model1\nmodel2\n',
-						stderr: '',
-						exitCode: 0,
-					};
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
-
+			mockBinaries({ opencode: '/usr/bin/opencode' }, (cmd, args) =>
+				cmd === '/usr/bin/opencode' && args[0] === 'models' ? ok('model1\nmodel2\n') : undefined
+			);
 			await detector.detectAgents();
 		});
 
-		it('should clear cache for a specific agent', async () => {
-			// Populate cache
+		it.each([
+			['cache for a specific agent', 'opencode', 'new-model'],
+			['all model caches when called without agentId', undefined, 'refreshed-model'],
+		])('should clear %s', async (_label, agentId, refreshedModel) => {
 			await detector.discoverModels('opencode');
-
-			// Clear cache for opencode
-			detector.clearModelCache('opencode');
-
-			// Clear mocks to track new calls
+			detector.clearModelCache(agentId);
 			mockExecFileNoThrow.mockClear();
-
-			// Next call should re-fetch
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				if (cmd === '/usr/bin/opencode' && args[0] === 'models') {
-					return { stdout: 'new-model\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 1 };
-			});
-
-			const models = await detector.discoverModels('opencode');
-
-			expect(models).toEqual(['new-model']);
+			mockBinaries({}, (cmd, args) =>
+				cmd === '/usr/bin/opencode' && args[0] === 'models' ? ok(`${refreshedModel}\n`) : undefined
+			);
+			expect(await detector.discoverModels('opencode')).toEqual([refreshedModel]);
 			expect(mockExecFileNoThrow).toHaveBeenCalledWith(
 				'/usr/bin/opencode',
 				['models'],
 				undefined,
 				expect.any(Object)
 			);
-		});
-
-		it('should clear all model caches when called without agentId', async () => {
-			// Populate cache
-			await detector.discoverModels('opencode');
-
-			// Clear all caches
-			detector.clearModelCache();
-
-			// Clear mocks
-			mockExecFileNoThrow.mockClear();
-
-			// Verify cache is empty (next call should re-fetch)
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				if (cmd === '/usr/bin/opencode' && args[0] === 'models') {
-					return { stdout: 'refreshed-model\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: '', exitCode: 1 };
-			});
-
-			const models = await detector.discoverModels('opencode');
-
-			expect(models).toEqual(['refreshed-model']);
-			expect(mockExecFileNoThrow).toHaveBeenCalled();
 		});
 	});
 
@@ -3090,165 +2342,61 @@ describe('agent-detector', () => {
 	});
 
 	describe('discoverConfigOptions', () => {
-		it('should discover effort levels for Claude Code from --help output', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'claude') {
-					return { stdout: '/usr/bin/claude\n', stderr: '', exitCode: 0 };
-				}
-				if (binaryName === 'bash') {
-					return { stdout: '/bin/bash\n', stderr: '', exitCode: 0 };
-				}
-				// Claude --help output
-				if (cmd === '/usr/bin/claude' && args[0] === '--help') {
-					return {
-						stdout:
-							'  --effort <level>                                  Effort level for the current session (low, medium, high, max)\n',
-						stderr: '',
-						exitCode: 0,
-					};
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
-
-			detector.clearCache();
-			await detector.detectAgents();
-
-			const options = await detector.discoverConfigOptions('claude-code', 'effort');
-			expect(options).toEqual(['', 'low', 'medium', 'high', 'max']);
-		});
-
-		it('should discover Claude effort levels from the validation probe when --help drops the parenthetical', async () => {
-			// Newer Claude CLI builds print `--effort <level>  Effort level for the current session`
-			// with no inline `(low, medium, ...)` list, so the --help regex no longer matches and
-			// the effort dropdown renders empty. Fall back to probing the flag's validation error.
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'claude') {
-					return { stdout: '/usr/bin/claude\n', stderr: '', exitCode: 0 };
-				}
-				if (binaryName === 'bash') {
-					return { stdout: '/bin/bash\n', stderr: '', exitCode: 0 };
-				}
-				if (cmd === '/usr/bin/claude' && args[0] === '--help') {
-					return {
-						stdout:
-							'  --effort <level>                                  Effort level for the current session\n',
-						stderr: '',
-						exitCode: 0,
-					};
-				}
-				if (cmd === '/usr/bin/claude' && args[0] === '--effort') {
-					return {
-						stdout: '',
-						stderr:
-							"error: option '--effort <level>' argument '__maestro_probe__' is invalid. It must be one of: low, medium, high, xhigh, max\n",
-						exitCode: 1,
-					};
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
-
-			detector.clearCache();
-			await detector.detectAgents();
-
-			const options = await detector.discoverConfigOptions('claude-code', 'effort');
-			expect(options).toEqual(['', 'low', 'medium', 'high', 'xhigh', 'max']);
-		});
-
-		it('should discover Claude effort levels from the probe warning (exit 0, no parenthetical in --help)', async () => {
-			// Regression guard: a later Claude CLI build no longer rejects an invalid
-			// --effort value. It prints a soft warning on stderr, exits 0, and still runs
-			// --version. The warning names the valid set as `Valid values: ...` (not the
-			// commander `It must be one of: ...`). Both --help and the old probe regex miss
-			// this, so the effort dropdown/pill silently vanishes unless we parse it. See
-			// the discoverConfigOptions probe fallback in detector.ts.
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'claude') {
-					return { stdout: '/usr/bin/claude\n', stderr: '', exitCode: 0 };
-				}
-				if (binaryName === 'bash') {
-					return { stdout: '/bin/bash\n', stderr: '', exitCode: 0 };
-				}
-				if (cmd === '/usr/bin/claude' && args[0] === '--help') {
-					return {
-						stdout:
-							'  --effort <level>                                  Effort level for the current session\n',
-						stderr: '',
-						exitCode: 0,
-					};
-				}
-				if (cmd === '/usr/bin/claude' && args[0] === '--effort') {
-					return {
-						stdout: 'claude-code/2.0.0\n',
-						stderr:
-							"Warning: Unknown --effort value '__maestro_probe__' - ignoring it and using the default effort. Valid values: low, medium, high, xhigh, max.\n",
-						exitCode: 0,
-					};
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
-
-			detector.clearCache();
-			await detector.detectAgents();
-
-			const options = await detector.discoverConfigOptions('claude-code', 'effort');
-			expect(options).toEqual(['', 'low', 'medium', 'high', 'xhigh', 'max']);
-		});
-
-		it('falls back to static Claude effort levels when every discovery path fails', async () => {
-			// Durability guard: the CLI scraping is inherently fragile (Anthropic has
-			// reworded --help and the validation message more than once). If a future
-			// build defeats both the --help regex AND the probe regex, discovery must
-			// still return the static list from definitions.ts so the effort pill and
-			// dropdown never silently vanish - not [].
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'claude') {
-					return { stdout: '/usr/bin/claude\n', stderr: '', exitCode: 0 };
-				}
-				if (binaryName === 'bash') {
-					return { stdout: '/bin/bash\n', stderr: '', exitCode: 0 };
-				}
-				if (cmd === '/usr/bin/claude' && args[0] === '--help') {
-					// No parenthetical, and reworded so the --effort regex misses entirely.
-					return {
-						stdout: '  --effort <level>   Set the reasoning budget for this run\n',
-						stderr: '',
-						exitCode: 0,
-					};
-				}
-				if (cmd === '/usr/bin/claude' && args[0] === '--effort') {
-					// Probe output the regex can't parse (hypothetical future phrasing).
-					return {
-						stdout: 'claude-code/3.0.0\n',
-						stderr: "Ignoring unrecognized --effort '__maestro_probe__'.\n",
-						exitCode: 0,
-					};
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
-
-			detector.clearCache();
-			await detector.detectAgents();
-
-			const options = await detector.discoverConfigOptions('claude-code', 'effort');
-			expect(options).toEqual(['', 'low', 'medium', 'high', 'xhigh', 'max']);
-		});
+		it.each([
+			[
+				'from --help output',
+				'  --effort <level>                                  Effort level for the current session (low, medium, high, max)\n',
+				undefined,
+				['', 'low', 'medium', 'high', 'max'],
+			],
+			[
+				'from the validation probe when --help drops the parenthetical',
+				'  --effort <level>                                  Effort level for the current session\n',
+				{
+					stdout: '',
+					stderr:
+						"error: option '--effort <level>' argument '__maestro_probe__' is invalid. It must be one of: low, medium, high, xhigh, max\n",
+					exitCode: 1,
+				},
+				['', 'low', 'medium', 'high', 'xhigh', 'max'],
+			],
+			[
+				'from the probe warning (exit 0, no parenthetical in --help)',
+				'  --effort <level>                                  Effort level for the current session\n',
+				{
+					stdout: 'claude-code/2.0.0\n',
+					stderr:
+						"Warning: Unknown --effort value '__maestro_probe__' - ignoring it and using the default effort. Valid values: low, medium, high, xhigh, max.\n",
+					exitCode: 0,
+				},
+				['', 'low', 'medium', 'high', 'xhigh', 'max'],
+			],
+			[
+				'via static fallback when every discovery path fails',
+				'  --effort <level>   Set the reasoning budget for this run\n',
+				{
+					stdout: 'claude-code/3.0.0\n',
+					stderr: "Ignoring unrecognized --effort '__maestro_probe__'.\n",
+					exitCode: 0,
+				},
+				['', 'low', 'medium', 'high', 'xhigh', 'max'],
+			],
+		])(
+			'should discover Claude effort levels %s',
+			async (_label, helpStdout, effortRes, expected) => {
+				mockBinaries({ claude: '/usr/bin/claude', bash: '/bin/bash' }, (cmd, args) => {
+					if (cmd === '/usr/bin/claude' && args[0] === '--help') return ok(helpStdout);
+					if (cmd === '/usr/bin/claude' && args[0] === '--effort' && effortRes) return effortRes;
+					return undefined;
+				});
+				detector.clearCache();
+				await detector.detectAgents();
+				expect(await detector.discoverConfigOptions('claude-code', 'effort')).toEqual(expected);
+			}
+		);
 
 		it('should discover reasoning levels for Codex from models_cache.json', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'codex') {
-					return { stdout: '/usr/bin/codex\n', stderr: '', exitCode: 0 };
-				}
-				if (binaryName === 'bash') {
-					return { stdout: '/bin/bash\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
-
+			mockBinaries({ codex: '/usr/bin/codex', bash: '/bin/bash' });
 			const cacheData = JSON.stringify({
 				models: [
 					{
@@ -3278,45 +2426,38 @@ describe('agent-detector', () => {
 				],
 			});
 			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
-				if (typeof filePath === 'string' && filePath.includes('models_cache.json')) {
+				if (typeof filePath === 'string' && filePath.includes('models_cache.json'))
 					return cacheData;
-				}
 				throw new Error('ENOENT');
 			});
-
 			detector.clearCache();
 			await detector.detectAgents();
-
-			const options = await detector.discoverConfigOptions('codex', 'reasoningEffort');
-			// Should include union of visible models' reasoning levels, sorted by severity
-			expect(options).toEqual(['', 'minimal', 'low', 'medium', 'high', 'xhigh']);
-			// Hidden model's levels should not be excluded (they share the same platform levels)
+			expect(await detector.discoverConfigOptions('codex', 'reasoningEffort')).toEqual([
+				'',
+				'minimal',
+				'low',
+				'medium',
+				'high',
+				'xhigh',
+			]);
 		});
 
 		it('falls back to static Codex reasoning levels when models_cache.json is missing', async () => {
-			mockExecFileNoThrow.mockImplementation(async (_cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'codex') {
-					return { stdout: '/usr/bin/codex\n', stderr: '', exitCode: 0 };
-				}
-				if (binaryName === 'bash') {
-					return { stdout: '/bin/bash\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
+			mockBinaries({ codex: '/usr/bin/codex', bash: '/bin/bash' });
 			_readFileSync.mockImplementation(() => {
-				const error = new Error('ENOENT: no such file or directory') as NodeJS.ErrnoException;
-				error.code = 'ENOENT';
-				throw error;
+				throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' });
 			});
-
 			detector.clearCache();
 			await detector.detectAgents();
-
-			const options = await detector.discoverConfigOptions('codex', 'reasoningEffort');
-			// No `minimal`: every current Codex model refuses it with a 400, so the
-			// fallback must not offer a setting that fails every turn.
-			expect(options).toEqual(['', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+			expect(await detector.discoverConfigOptions('codex', 'reasoningEffort')).toEqual([
+				'',
+				'low',
+				'medium',
+				'high',
+				'xhigh',
+				'max',
+				'ultra',
+			]);
 			expect(logger.debug).toHaveBeenCalledWith(
 				'Could not read Codex models_cache.json for config option discovery',
 				'AgentDetector'
@@ -3324,80 +2465,42 @@ describe('agent-detector', () => {
 		});
 
 		it('should fall back to static options for select config options without dynamic discovery', async () => {
-			// Copilot-CLI's reasoningEffort is declared with a static `options` array
-			// and no dynamic discovery branch. Without the static fallback the
-			// effort dropdown in the UI would stay empty and hidden.
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'copilot') {
-					return { stdout: '/usr/bin/copilot\n', stderr: '', exitCode: 0 };
-				}
-				if (binaryName === 'bash') {
-					return { stdout: '/bin/bash\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
-
+			mockBinaries({ copilot: '/usr/bin/copilot', bash: '/bin/bash' });
 			detector.clearCache();
 			await detector.detectAgents();
-
-			const options = await detector.discoverConfigOptions('copilot-cli', 'reasoningEffort');
-			expect(options).toEqual(['', 'low', 'medium', 'high', 'xhigh']);
+			expect(await detector.discoverConfigOptions('copilot-cli', 'reasoningEffort')).toEqual([
+				'',
+				'low',
+				'medium',
+				'high',
+				'xhigh',
+			]);
 		});
 
 		it('should return empty array for unsupported option keys', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'claude') {
-					return { stdout: '/usr/bin/claude\n', stderr: '', exitCode: 0 };
-				}
-				if (binaryName === 'bash') {
-					return { stdout: '/bin/bash\n', stderr: '', exitCode: 0 };
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
-
+			mockBinaries({ claude: '/usr/bin/claude', bash: '/bin/bash' });
 			detector.clearCache();
 			await detector.detectAgents();
-
-			const options = await detector.discoverConfigOptions('claude-code', 'nonexistent');
-			expect(options).toEqual([]);
+			expect(await detector.discoverConfigOptions('claude-code', 'nonexistent')).toEqual([]);
 		});
 
 		it('should return empty for unavailable agents', async () => {
-			const options = await detector.discoverConfigOptions('nonexistent-agent', 'effort');
-			expect(options).toEqual([]);
+			expect(await detector.discoverConfigOptions('nonexistent-agent', 'effort')).toEqual([]);
 		});
 
 		it('should cache config option results', async () => {
-			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
-				const binaryName = args[0];
-				if (binaryName === 'claude') {
-					return { stdout: '/usr/bin/claude\n', stderr: '', exitCode: 0 };
-				}
-				if (binaryName === 'bash') {
-					return { stdout: '/bin/bash\n', stderr: '', exitCode: 0 };
-				}
-				if (cmd === '/usr/bin/claude' && args[0] === '--help') {
-					return {
-						stdout:
-							'  --effort <level>                                  Effort level for the current session (low, medium, high, max)\n',
-						stderr: '',
-						exitCode: 0,
-					};
-				}
-				return { stdout: '', stderr: 'not found', exitCode: 1 };
-			});
-
+			mockBinaries({ claude: '/usr/bin/claude', bash: '/bin/bash' }, (cmd, args) =>
+				cmd === '/usr/bin/claude' && args[0] === '--help'
+					? ok(
+							'  --effort <level>                                  Effort level for the current session (low, medium, high, max)\n'
+						)
+					: undefined
+			);
 			detector.clearCache();
 			await detector.detectAgents();
-
 			const options1 = await detector.discoverConfigOptions('claude-code', 'effort');
 			mockExecFileNoThrow.mockClear();
-
-			const options2 = await detector.discoverConfigOptions('claude-code', 'effort');
-			expect(options1).toEqual(options2);
-			// Should not have called --help again (cached)
+			expect(await detector.discoverConfigOptions('claude-code', 'effort')).toEqual(options1);
 			expect(mockExecFileNoThrow).not.toHaveBeenCalledWith(
 				'/usr/bin/claude',
 				['--help'],

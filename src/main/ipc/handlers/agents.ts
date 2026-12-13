@@ -44,18 +44,13 @@ import {
 } from '../../agents/claude-slash-command-probe';
 import { logger } from '../../utils/logger';
 import { getWhichCommand } from '../../../shared/platformDetection';
-import {
-	withIpcErrorLogging,
-	requireDependency,
-	CreateHandlerOptions,
-} from '../../utils/ipcHandler';
+import { withIpcErrorLogging, requireDependency, createHandlerOpts } from '../../utils/ipcHandler';
 import {
 	agentEnvOverRemote,
 	buildSshCommand,
-	execSshCommand,
 	RemoteCommandOptions,
 } from '../../utils/ssh-command-builder';
-import { stripAnsi } from '../../utils/stripAnsi';
+import { stripAnsiCodes as stripAnsi } from '../../../shared/stringUtils';
 import { readDirRemote, readFileRemote } from '../../utils/remote-fs';
 import { createTtlPromiseCache } from '../../utils/ttl-promise-cache';
 import { shellEscapeRemotePath } from '../../utils/shell-escape';
@@ -63,6 +58,7 @@ import {
 	discoverAgentModels,
 	discoverModelsRemote,
 	readRemoteGrokModelsCache,
+	execSshWithTimeout,
 	SSH_MODEL_TIMEOUT_MS,
 } from '../../agents/model-discovery';
 import { SshRemoteConfig } from '../../../shared/types';
@@ -139,14 +135,8 @@ import { customPathsFromAgentConfigs } from '../../agents/agent-config-lookup';
 const LOG_CONTEXT = '[AgentDetector]';
 const CONFIG_LOG_CONTEXT = '[AgentConfig]';
 
-// Helper to create handler options with consistent context
-const handlerOpts = (
-	operation: string,
-	context = LOG_CONTEXT
-): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context,
-	operation,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
+const configHandlerOpts = createHandlerOpts(CONFIG_LOG_CONTEXT);
 
 /** Canonical key for a configured auth path, or `null` when the value names no path. */
 type AuthPathResolver = (env: NodeJS.ProcessEnv) => string | null;
@@ -772,15 +762,10 @@ async function detectAllBinaryPathsRemote(
 			command: 'type',
 			args: ['-a', '-p', binaryName],
 		});
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const timeout = new Promise<never>((_, reject) => {
-			timer = setTimeout(() => reject(new Error('timed out')), TIMEOUT_MS);
-		});
 		// The exec timeout ends ssh itself; the race only bounds the wait.
-		const result = await Promise.race([
-			execSshCommand(sshRemote, sshCommand, { timeout: TIMEOUT_MS }),
-			timeout,
-		]).finally(() => clearTimeout(timer));
+		const result = await execSshWithTimeout(sshRemote, sshCommand, TIMEOUT_MS, 'timed out', {
+			timeout: TIMEOUT_MS,
+		});
 		if (result.exitCode !== 0) return undefined;
 		const found = stripAnsi(result.stdout)
 			.split('\n')
@@ -794,6 +779,166 @@ async function detectAllBinaryPathsRemote(
 	}
 }
 
+const SSH_CONNECTION_ERROR_PATTERNS = [
+	'Connection refused',
+	'Connection timed out',
+	'No route to host',
+	'Could not resolve hostname',
+	'Permission denied',
+] as const;
+
+interface SingleAgentRemoteDetectionResult {
+	agent: Record<string, unknown>;
+	connectionSucceeded: boolean;
+	connectionError?: string;
+}
+
+/**
+ * Detect a single agent binary on a remote SSH host using POSIX `command -v`.
+ * Shared by `detectAgentsRemote` (full scan) and `agents:get` (single lookup).
+ */
+async function detectSingleAgentRemote(
+	sshRemote: SshRemoteConfig,
+	agentDef: (typeof AGENT_DEFINITIONS)[number],
+	options: {
+		detailed?: boolean;
+		priorConnectionError?: string;
+	} = {}
+): Promise<SingleAgentRemoteDetectionResult> {
+	const SSH_TIMEOUT_MS = 10000;
+	// Build SSH command to check for the binary using POSIX 'command -v'.
+	// Preferred over 'which' because it's a shell builtin (no PATH lookup needed),
+	// avoids /usr/bin/which on hosts without it, and behaves consistently across
+	// bash/dash/zsh. The command runs inside /bin/bash via buildSshCommand().
+	const remoteOptions: RemoteCommandOptions = {
+		command: 'command',
+		args: ['-v', agentDef.binaryName],
+	};
+
+	let connectionError = options.priorConnectionError;
+	let connectionSucceeded = false;
+
+	try {
+		const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
+		if (options.detailed) {
+			// The last argument is the remote command line, and `buildSshCommand()` merges this
+			// remote's `remoteEnv` into it as `NAME='value'`. Log the connection arguments and the
+			// bare invocation instead (`remoteCommandLine` carries no env).
+			logger.info(`Executing SSH detection command for '${agentDef.binaryName}'`, LOG_CONTEXT, {
+				command: sshCommand.command,
+				args: sshCommand.args.slice(0, -1),
+				remoteCommandLine: sshCommand.remoteCommandLine,
+			});
+		}
+
+		const result = await execSshWithTimeout(
+			sshRemote,
+			sshCommand,
+			SSH_TIMEOUT_MS,
+			`SSH connection timed out after ${SSH_TIMEOUT_MS / 1000}s`
+		);
+
+		// When `command -v` exits non-zero with empty stderr, Node's `execFile`
+		// fallback message echoes the full SSH argv (including `remoteEnv`).
+		// Never log or surface that argv echo.
+		const safeStderr = /^Command failed:/i.test(result.stderr)
+			? `SSH detection exited with code ${result.exitCode}`
+			: result.stderr;
+		if (options.detailed) {
+			logger.info(`SSH command result for '${agentDef.binaryName}'`, LOG_CONTEXT, {
+				exitCode: result.exitCode,
+				stdout: result.stdout,
+				stderr: safeStderr,
+			});
+		}
+
+		if (
+			safeStderr &&
+			SSH_CONNECTION_ERROR_PATTERNS.some((pattern) => safeStderr.includes(pattern))
+		) {
+			connectionError = safeStderr.trim().split('\n')[0];
+			logger.warn(`SSH connection error for ${sshRemote.host}: ${connectionError}`, LOG_CONTEXT);
+		} else if (result.exitCode === 0 || result.exitCode === 1) {
+			// Exit code 0 = found, 1 = not found (both indicate successful connection)
+			connectionSucceeded = true;
+		}
+
+		// Strip ANSI/OSC escape sequences from output (shell integration sequences from interactive shells)
+		const cleanedOutput = stripAnsi(result.stdout);
+		const available = result.exitCode === 0 && cleanedOutput.trim().length > 0;
+		const resolvedPath = available ? cleanedOutput.trim().split('\n')[0] : undefined;
+
+		if (available) {
+			logger.info(`Agent "${agentDef.name}" found on remote at: ${resolvedPath}`, LOG_CONTEXT);
+		} else {
+			logger.debug(`Agent "${agentDef.name}" not found on remote`, LOG_CONTEXT);
+		}
+
+		// Mirror remote detection into the snapshot store, keyed by the
+		// stable SSH remote UUID so each host has its own readiness pill.
+		if (agentDef.id !== 'terminal') {
+			const existing = capabilitySnapshots.get(agentDef.id, sshRemote.id);
+			if (available) {
+				if (existing?.status === 'auth_required') {
+					// no-op: reactive auth_required state stays intact
+				} else if (
+					options.detailed ||
+					existing?.status !== 'ok' ||
+					existing.path !== resolvedPath
+				) {
+					capabilitySnapshots.markOk(agentDef.id, { path: resolvedPath }, sshRemote.id);
+				}
+				if (options.detailed && agentDef.id === 'grok') {
+					await probeRemoteGrokContextWindows(sshRemote);
+				}
+			} else if (!connectionError) {
+				if (options.detailed || existing?.status !== 'not_installed') {
+					capabilitySnapshots.markNotInstalled(agentDef.id, sshRemote.id);
+				}
+			} else if (!options.detailed && existing?.status !== 'failed') {
+				capabilitySnapshots.markFailed(agentDef.id, connectionError, sshRemote.id);
+			}
+		}
+
+		// Every installation on the remote, so the Edit Agent chooser shows
+		// for a remote agent exactly when it shows for a local one. Looked up
+		// after the snapshot write, so that write follows its own observation.
+		const allPaths =
+			options.detailed && available
+				? await detectAllBinaryPathsRemote(sshRemote, agentDef.binaryName, resolvedPath)
+				: undefined;
+
+		return {
+			agent: {
+				...agentDef,
+				available,
+				path: resolvedPath,
+				...(options.detailed ? { allPaths } : {}),
+				capabilities: getAgentCapabilities(agentDef.id),
+				error: connectionError,
+			},
+			connectionSucceeded,
+			connectionError,
+		};
+	} catch (error) {
+		const errorMessage = error instanceof Error ? error.message : String(error);
+		logger.warn(`Failed to check agent "${agentDef.name}" on remote: ${errorMessage}`, LOG_CONTEXT);
+		if (agentDef.id !== 'terminal') {
+			capabilitySnapshots.markFailed(agentDef.id, errorMessage, sshRemote.id);
+		}
+		return {
+			agent: {
+				...agentDef,
+				available: false,
+				capabilities: getAgentCapabilities(agentDef.id),
+				error: `Failed to connect: ${errorMessage}`,
+			},
+			connectionSucceeded: false,
+			connectionError: errorMessage,
+		};
+	}
+}
+
 /**
  * Detect agents on a remote SSH host.
  * Uses POSIX 'command -v' over SSH to check for agent binaries.
@@ -801,113 +946,18 @@ async function detectAllBinaryPathsRemote(
  */
 async function detectAgentsRemote(sshRemote: SshRemoteConfig): Promise<any[]> {
 	const agents = [];
-	const SSH_TIMEOUT_MS = 10000; // 10 second timeout per agent check
 
 	// Track if we've had any successful connection to detect unreachable hosts
 	let connectionSucceeded = false;
 	let connectionError: string | undefined;
 
 	for (const agentDef of AGENT_DEFINITIONS) {
-		// Build SSH command to check for the binary using POSIX 'command -v'.
-		// Preferred over 'which' because it's a shell builtin (no PATH lookup needed),
-		// avoids /usr/bin/which on hosts without it, and behaves consistently across
-		// bash/dash/zsh. The command runs inside /bin/bash via buildSshCommand().
-		const remoteOptions: RemoteCommandOptions = {
-			command: 'command',
-			args: ['-v', agentDef.binaryName],
-		};
-
-		try {
-			const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
-
-			// Execute with timeout
-			const resultPromise = execSshCommand(sshRemote, sshCommand);
-			const timeoutPromise = new Promise<{ exitCode: number; stdout: string; stderr: string }>(
-				(_, reject) => {
-					setTimeout(
-						() => reject(new Error(`SSH connection timed out after ${SSH_TIMEOUT_MS / 1000}s`)),
-						SSH_TIMEOUT_MS
-					);
-				}
-			);
-
-			const result = await Promise.race([resultPromise, timeoutPromise]);
-
-			// Check for SSH connection errors in stderr
-			if (
-				result.stderr &&
-				(result.stderr.includes('Connection refused') ||
-					result.stderr.includes('Connection timed out') ||
-					result.stderr.includes('No route to host') ||
-					result.stderr.includes('Could not resolve hostname') ||
-					result.stderr.includes('Permission denied'))
-			) {
-				connectionError = result.stderr.trim().split('\n')[0];
-				logger.warn(`SSH connection error for ${sshRemote.host}: ${connectionError}`, LOG_CONTEXT);
-			} else if (result.exitCode === 0 || result.exitCode === 1) {
-				// Exit code 0 = found, 1 = not found (both indicate successful connection)
-				connectionSucceeded = true;
-			}
-
-			// Strip ANSI/OSC escape sequences from output (shell integration sequences from interactive shells)
-			const cleanedOutput = stripAnsi(result.stdout);
-			const available = result.exitCode === 0 && cleanedOutput.trim().length > 0;
-			const path = available ? cleanedOutput.trim().split('\n')[0] : undefined;
-
-			if (available) {
-				logger.info(`Agent "${agentDef.name}" found on remote at: ${path}`, LOG_CONTEXT);
-			} else {
-				logger.debug(`Agent "${agentDef.name}" not found on remote`, LOG_CONTEXT);
-			}
-
-			agents.push({
-				...agentDef,
-				available,
-				path,
-				capabilities: getAgentCapabilities(agentDef.id),
-				error: connectionError,
-			});
-
-			// Mirror remote detection into the snapshot store, keyed by the
-			// stable SSH remote UUID so each host has its own readiness pill.
-			// Skip when the observed state matches the existing snapshot -
-			// otherwise an `agents:reprobe` for a single agent would emit
-			// snapshot-updated broadcasts for every other agent on the host.
-			if (agentDef.id !== 'terminal') {
-				const existing = capabilitySnapshots.get(agentDef.id, sshRemote.id);
-				if (available) {
-					if (existing?.status === 'auth_required') {
-						// no-op: reactive auth_required state stays intact
-					} else if (existing?.status !== 'ok' || existing.path !== path) {
-						capabilitySnapshots.markOk(agentDef.id, { path }, sshRemote.id);
-					}
-				} else if (!connectionError && existing?.status !== 'not_installed') {
-					capabilitySnapshots.markNotInstalled(agentDef.id, sshRemote.id);
-				} else if (connectionError && existing?.status !== 'failed') {
-					// In-band SSH connection failure: stderr matched a connection
-					// error without throwing, so the catch below never runs. Resolve
-					// a pending `probing` snapshot (from an `agents:reprobe`) to
-					// `failed` instead of leaving the status pill spinning forever.
-					capabilitySnapshots.markFailed(agentDef.id, connectionError, sshRemote.id);
-				}
-			}
-		} catch (error) {
-			const errorMessage = error instanceof Error ? error.message : String(error);
-			connectionError = errorMessage;
-			logger.warn(
-				`Failed to check agent "${agentDef.name}" on remote: ${errorMessage}`,
-				LOG_CONTEXT
-			);
-			agents.push({
-				...agentDef,
-				available: false,
-				capabilities: getAgentCapabilities(agentDef.id),
-				error: `Failed to connect: ${errorMessage}`,
-			});
-			if (agentDef.id !== 'terminal') {
-				capabilitySnapshots.markFailed(agentDef.id, errorMessage, sshRemote.id);
-			}
-		}
+		const detection = await detectSingleAgentRemote(sshRemote, agentDef, {
+			priorConnectionError: connectionError,
+		});
+		if (detection.connectionSucceeded) connectionSucceeded = true;
+		if (detection.connectionError) connectionError = detection.connectionError;
+		agents.push(detection.agent);
 	}
 
 	// If no connection succeeded and we have an error, log a summary
@@ -998,17 +1048,12 @@ async function discoverOpenCodeSlashCommandsRemote(
 
 	try {
 		const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
-		const resultPromise = execSshCommand(sshRemote, sshCommand);
-		const timeoutPromise = new Promise<{ exitCode: number; stdout: string; stderr: string }>(
-			(_, reject) => {
-				setTimeout(
-					() => reject(new Error('SSH slash command discovery timed out')),
-					SSH_MODEL_TIMEOUT_MS
-				);
-			}
+		const result = await execSshWithTimeout(
+			sshRemote,
+			sshCommand,
+			SSH_MODEL_TIMEOUT_MS,
+			'SSH slash command discovery timed out'
 		);
-
-		const result = await Promise.race([resultPromise, timeoutPromise]);
 		if (result.exitCode !== 0 && !result.stdout) {
 			logger.warn(`Remote slash command discovery failed on ${sshRemote.host}`, LOG_CONTEXT, {
 				exitCode: result.exitCode,
@@ -1102,19 +1147,16 @@ export async function readRemoteDebugFacts(sshRemote: SshRemoteConfig): Promise<
 		args: ['-c', 'uname -s; printf "%s\\n" "$HOME"; printf "%s\\n" "$PATH"'],
 		env: sshRemote.remoteEnv,
 	};
-	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
-		const result = await Promise.race([
-			// The subprocess has the same bound as the race, so a hung probe never outlives it.
-			execSshCommand(sshRemote, sshCommand, { timeout: SSH_MODEL_TIMEOUT_MS }),
-			new Promise<never>((_, reject) => {
-				timer = setTimeout(
-					() => reject(new Error('SSH debug facts timed out')),
-					SSH_MODEL_TIMEOUT_MS
-				);
-			}),
-		]);
+		// The subprocess has the same bound as the race, so a hung probe never outlives it.
+		const result = await execSshWithTimeout(
+			sshRemote,
+			sshCommand,
+			SSH_MODEL_TIMEOUT_MS,
+			'SSH debug facts timed out',
+			{ timeout: SSH_MODEL_TIMEOUT_MS }
+		);
 		if (result.exitCode !== 0) return REMOTE_FACTS_UNKNOWN;
 		const [platform = '', homeDir = '', envPath = ''] = stripAnsi(result.stdout)
 			.split('\n')
@@ -1125,8 +1167,6 @@ export async function readRemoteDebugFacts(sshRemote: SshRemoteConfig): Promise<
 			error: error instanceof Error ? error.message : String(error),
 		});
 		return REMOTE_FACTS_UNKNOWN;
-	} finally {
-		if (timer) clearTimeout(timer);
 	}
 }
 
@@ -1333,128 +1373,8 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 					throw new Error(`Unknown agent: ${agentId}`);
 				}
 
-				// Build SSH command to check for the binary using POSIX 'command -v'.
-				// See detectAgentsRemote() for rationale.
-				const remoteOptions: RemoteCommandOptions = {
-					command: 'command',
-					args: ['-v', agentDef.binaryName],
-				};
-
-				try {
-					const sshCommand = await buildSshCommand(sshConfig, remoteOptions);
-					// The last argument is the remote command line, and `buildSshCommand()` merges this
-					// remote's `remoteEnv` into it as `NAME='value'`. Log the connection arguments and the
-					// bare invocation instead (`remoteCommandLine` carries no env).
-					logger.info(`Executing SSH detection command for '${agentDef.binaryName}'`, LOG_CONTEXT, {
-						command: sshCommand.command,
-						args: sshCommand.args.slice(0, -1),
-						remoteCommandLine: sshCommand.remoteCommandLine,
-					});
-
-					// Execute with timeout
-					const SSH_TIMEOUT_MS = 10000;
-					const resultPromise = execSshCommand(sshConfig, sshCommand);
-					const timeoutPromise = new Promise<{ exitCode: number; stdout: string; stderr: string }>(
-						(_, reject) => {
-							setTimeout(
-								() => reject(new Error(`SSH connection timed out after ${SSH_TIMEOUT_MS / 1000}s`)),
-								SSH_TIMEOUT_MS
-							);
-						}
-					);
-
-					const result = await Promise.race([resultPromise, timeoutPromise]);
-
-					// When `command -v` exits non-zero with empty stderr, Node's `execFile`
-					// fallback message echoes the full SSH argv (including `remoteEnv`).
-					// Never log that argv echo.
-					const safeStderr = /^Command failed:/i.test(result.stderr)
-						? `SSH detection exited with code ${result.exitCode}`
-						: result.stderr;
-					logger.info(`SSH command result for '${agentDef.binaryName}'`, LOG_CONTEXT, {
-						exitCode: result.exitCode,
-						stdout: result.stdout,
-						stderr: safeStderr,
-					});
-
-					// Check for SSH connection errors using sanitized stderr so Node's
-					// `Command failed: <argv>` fallback cannot leak remoteEnv secrets.
-					let connectionError: string | undefined;
-					if (
-						safeStderr &&
-						(safeStderr.includes('Connection refused') ||
-							safeStderr.includes('Connection timed out') ||
-							safeStderr.includes('No route to host') ||
-							safeStderr.includes('Could not resolve hostname') ||
-							safeStderr.includes('Permission denied'))
-					) {
-						connectionError = safeStderr.trim().split('\n')[0];
-						logger.warn(
-							`SSH connection error for ${sshConfig.host}: ${connectionError}`,
-							LOG_CONTEXT
-						);
-					}
-
-					// Strip ANSI/OSC escape sequences from output
-					const cleanedOutput = stripAnsi(result.stdout);
-					const available = result.exitCode === 0 && cleanedOutput.trim().length > 0;
-					const path = available ? cleanedOutput.trim().split('\n')[0] : undefined;
-
-					if (available) {
-						logger.info(`Agent "${agentDef.name}" found on remote at: ${path}`, LOG_CONTEXT);
-					} else {
-						logger.debug(`Agent "${agentDef.name}" not found on remote`, LOG_CONTEXT);
-					}
-
-					if (agentDef.id !== 'terminal') {
-						if (available) {
-							const existing = capabilitySnapshots.get(agentDef.id, sshConfig.id);
-							if (existing?.status !== 'auth_required') {
-								capabilitySnapshots.markOk(agentDef.id, { path }, sshConfig.id);
-							}
-							if (agentDef.id === 'grok') await probeRemoteGrokContextWindows(sshConfig);
-						} else if (!connectionError) {
-							capabilitySnapshots.markNotInstalled(agentDef.id, sshConfig.id);
-						}
-					}
-
-					// Every installation on the remote, so the Edit Agent chooser shows
-					// for a remote agent exactly when it shows for a local one. Looked up
-					// after the snapshot write, so that write follows its own observation.
-					const allPaths = available
-						? await detectAllBinaryPathsRemote(sshConfig, agentDef.binaryName, path)
-						: undefined;
-
-					return stripAgentFunctions(
-						{
-							...agentDef,
-							available,
-							path,
-							allPaths,
-							capabilities: getAgentCapabilities(agentDef.id),
-							error: connectionError,
-						},
-						sshConfig.id
-					);
-				} catch (error) {
-					const errorMessage = error instanceof Error ? error.message : String(error);
-					logger.warn(
-						`Failed to check agent "${agentDef.name}" on remote: ${errorMessage}`,
-						LOG_CONTEXT
-					);
-					if (agentDef.id !== 'terminal') {
-						capabilitySnapshots.markFailed(agentDef.id, errorMessage, sshConfig.id);
-					}
-					return stripAgentFunctions(
-						{
-							...agentDef,
-							available: false,
-							capabilities: getAgentCapabilities(agentDef.id),
-							error: `Failed to connect: ${errorMessage}`,
-						},
-						sshConfig.id
-					);
-				}
+				const { agent } = await detectSingleAgentRemote(sshConfig, agentDef, { detailed: true });
+				return stripAgentFunctions(agent, sshConfig.id);
 			}
 
 			// Local detection
@@ -1509,7 +1429,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	// Merges stored config with defaults from agent's configOptions
 	ipcMain.handle(
 		'agents:getConfig',
-		withIpcErrorLogging(handlerOpts('getConfig', CONFIG_LOG_CONTEXT), async (agentId: string) => {
+		withIpcErrorLogging(configHandlerOpts('getConfig'), async (agentId: string) => {
 			const allConfigs = agentConfigsStore.get('configs', {});
 			const storedConfig = allConfigs[agentId] || {};
 
@@ -1533,7 +1453,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	ipcMain.handle(
 		'agents:setConfig',
 		withIpcErrorLogging(
-			handlerOpts('setConfig', CONFIG_LOG_CONTEXT),
+			configHandlerOpts('setConfig'),
 			async (agentId: string, config: Record<string, unknown>) => {
 				const allConfigs = agentConfigsStore.get('configs', {});
 				allConfigs[agentId] = config;
@@ -1555,7 +1475,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	ipcMain.handle(
 		'agents:getConfigValue',
 		withIpcErrorLogging(
-			handlerOpts('getConfigValue', CONFIG_LOG_CONTEXT),
+			configHandlerOpts('getConfigValue'),
 			async (agentId: string, key: string) => {
 				const allConfigs = agentConfigsStore.get('configs', {});
 				const agentConfig = allConfigs[agentId] || {};
@@ -1577,7 +1497,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	ipcMain.handle(
 		'agents:setConfigValue',
 		withIpcErrorLogging(
-			handlerOpts('setConfigValue', CONFIG_LOG_CONTEXT),
+			configHandlerOpts('setConfigValue'),
 			async (agentId: string, key: string, value: unknown) => {
 				const allConfigs = agentConfigsStore.get('configs', {});
 				if (!allConfigs[agentId]) {
@@ -1594,207 +1514,155 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 		)
 	);
 
-	// Set custom path for an agent - used when agent is not in standard PATH locations
-	ipcMain.handle(
-		'agents:setCustomPath',
-		withIpcErrorLogging(
-			handlerOpts('setCustomPath', CONFIG_LOG_CONTEXT),
-			async (agentId: string, customPath: string | null) => {
-				const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
+	const registerAgentConfigFieldHandlers = <T>(options: {
+		field: string;
+		suffix: string;
+		pluralSuffix: string;
+		label: string;
+		normalize?: (value: T | null) => T | null;
+		logSet?: (agentId: string, value: T) => void;
+		afterSet?: (allConfigs: Record<string, Record<string, unknown>>) => void;
+		beforeSet?: () => void;
+		readAll?: (allConfigs: Record<string, Record<string, unknown>>) => Record<string, T>;
+	}) => {
+		const setName = `set${options.suffix}`;
+		const getName = `get${options.suffix}`;
+		const getAllName = `getAll${options.pluralSuffix}`;
 
+		ipcMain.handle(
+			`agents:${setName}`,
+			withIpcErrorLogging(
+				configHandlerOpts(setName),
+				async (agentId: string, rawValue: T | null) => {
+					options.beforeSet?.();
+					const allConfigs = agentConfigsStore.get('configs', {});
+					if (!allConfigs[agentId]) {
+						allConfigs[agentId] = {};
+					}
+					const value = options.normalize ? options.normalize(rawValue) : rawValue;
+					if (value !== null && value !== undefined && value !== '') {
+						allConfigs[agentId][options.field] = value;
+						if (options.logSet) {
+							options.logSet(agentId, value);
+						} else {
+							logger.info(
+								`Set ${options.label} for agent ${agentId}: ${String(value)}`,
+								CONFIG_LOG_CONTEXT
+							);
+						}
+					} else {
+						delete allConfigs[agentId][options.field];
+						logger.info(`Cleared ${options.label} for agent ${agentId}`, CONFIG_LOG_CONTEXT);
+					}
+					agentConfigsStore.set('configs', allConfigs);
+					options.afterSet?.(allConfigs);
+					return true;
+				}
+			)
+		);
+
+		ipcMain.handle(
+			`agents:${getName}`,
+			withIpcErrorLogging(configHandlerOpts(getName), async (agentId: string) => {
 				const allConfigs = agentConfigsStore.get('configs', {});
-				if (!allConfigs[agentId]) {
-					allConfigs[agentId] = {};
-				}
+				return (allConfigs[agentId]?.[options.field] as T | undefined) || null;
+			})
+		);
 
-				if (customPath) {
-					allConfigs[agentId].customPath = customPath;
-					logger.info(`Set custom path for agent ${agentId}: ${customPath}`, CONFIG_LOG_CONTEXT);
-				} else {
-					delete allConfigs[agentId].customPath;
-					logger.info(`Cleared custom path for agent ${agentId}`, CONFIG_LOG_CONTEXT);
-				}
-
-				agentConfigsStore.set('configs', allConfigs);
-
-				// Update agent detector with all custom paths
-				agentDetector.setCustomPaths(customPathsFromAgentConfigs(allConfigs));
-
-				return true;
-			}
-		)
-	);
-
-	// Get custom path for an agent
-	ipcMain.handle(
-		'agents:getCustomPath',
-		withIpcErrorLogging(
-			handlerOpts('getCustomPath', CONFIG_LOG_CONTEXT),
-			async (agentId: string) => {
+		ipcMain.handle(
+			`agents:${getAllName}`,
+			withIpcErrorLogging(configHandlerOpts(getAllName), async () => {
 				const allConfigs = agentConfigsStore.get('configs', {});
-				return allConfigs[agentId]?.customPath || null;
-			}
-		)
-	);
-
-	// Get all custom paths for agents
-	ipcMain.handle(
-		'agents:getAllCustomPaths',
-		withIpcErrorLogging(handlerOpts('getAllCustomPaths', CONFIG_LOG_CONTEXT), async () => {
-			return customPathsFromAgentConfigs(agentConfigsStore.get('configs', {}));
-		})
-	);
-
-	// Set custom CLI arguments for an agent - arbitrary args appended to all agent invocations
-	ipcMain.handle(
-		'agents:setCustomArgs',
-		withIpcErrorLogging(
-			handlerOpts('setCustomArgs', CONFIG_LOG_CONTEXT),
-			async (agentId: string, customArgs: string | null) => {
-				const allConfigs = agentConfigsStore.get('configs', {});
-				if (!allConfigs[agentId]) {
-					allConfigs[agentId] = {};
+				if (options.readAll) return options.readAll(allConfigs);
+				const values: Record<string, T> = {};
+				for (const [agentId, config] of Object.entries(allConfigs)) {
+					if (
+						config &&
+						typeof config === 'object' &&
+						options.field in config &&
+						config[options.field]
+					) {
+						values[agentId] = config[options.field] as T;
+					}
 				}
+				return values;
+			})
+		);
+	};
 
-				if (customArgs && customArgs.trim()) {
-					allConfigs[agentId].customArgs = customArgs.trim();
-					logger.info(`Set custom args for agent ${agentId}: ${customArgs}`, CONFIG_LOG_CONTEXT);
-				} else {
-					delete allConfigs[agentId].customArgs;
-					logger.info(`Cleared custom args for agent ${agentId}`, CONFIG_LOG_CONTEXT);
-				}
+	// Custom path, CLI args, and environment variables per agent
+	registerAgentConfigFieldHandlers<string>({
+		field: 'customPath',
+		suffix: 'CustomPath',
+		pluralSuffix: 'CustomPaths',
+		label: 'custom path',
+		beforeSet: () => {
+			requireDependency(getAgentDetector, 'Agent detector');
+		},
+		afterSet: (allConfigs) => {
+			const agentDetector = requireDependency(getAgentDetector, 'Agent detector');
+			agentDetector.setCustomPaths(customPathsFromAgentConfigs(allConfigs));
+		},
+		readAll: customPathsFromAgentConfigs,
+	});
 
-				agentConfigsStore.set('configs', allConfigs);
-				return true;
-			}
-		)
-	);
+	registerAgentConfigFieldHandlers<string>({
+		field: 'customArgs',
+		suffix: 'CustomArgs',
+		pluralSuffix: 'CustomArgs',
+		label: 'custom args',
+		normalize: (value) => (value && value.trim() ? value.trim() : null),
+	});
 
-	// Get custom CLI arguments for an agent
-	ipcMain.handle(
-		'agents:getCustomArgs',
-		withIpcErrorLogging(
-			handlerOpts('getCustomArgs', CONFIG_LOG_CONTEXT),
-			async (agentId: string) => {
-				const allConfigs = agentConfigsStore.get('configs', {});
-				return allConfigs[agentId]?.customArgs || null;
-			}
-		)
-	);
-
-	// Get all custom CLI arguments for agents
-	ipcMain.handle(
-		'agents:getAllCustomArgs',
-		withIpcErrorLogging(handlerOpts('getAllCustomArgs', CONFIG_LOG_CONTEXT), async () => {
-			const allConfigs = agentConfigsStore.get('configs', {});
-			const customArgs: Record<string, string> = {};
-			for (const [agentId, config] of Object.entries(allConfigs)) {
-				if (config && typeof config === 'object' && 'customArgs' in config && config.customArgs) {
-					customArgs[agentId] = config.customArgs as string;
-				}
-			}
-			return customArgs;
-		})
-	);
-
-	// Set custom environment variables for an agent - passed to all agent invocations
-	ipcMain.handle(
-		'agents:setCustomEnvVars',
-		withIpcErrorLogging(
-			handlerOpts('setCustomEnvVars', CONFIG_LOG_CONTEXT),
-			async (agentId: string, customEnvVars: Record<string, string> | null) => {
-				const allConfigs = agentConfigsStore.get('configs', {});
-				if (!allConfigs[agentId]) {
-					allConfigs[agentId] = {};
-				}
-
-				if (customEnvVars && Object.keys(customEnvVars).length > 0) {
-					allConfigs[agentId].customEnvVars = customEnvVars;
-					logger.info(`Set custom env vars for agent ${agentId}`, CONFIG_LOG_CONTEXT, {
-						keys: Object.keys(customEnvVars),
-					});
-				} else {
-					delete allConfigs[agentId].customEnvVars;
-					logger.info(`Cleared custom env vars for agent ${agentId}`, CONFIG_LOG_CONTEXT);
-				}
-
-				agentConfigsStore.set('configs', allConfigs);
-				return true;
-			}
-		)
-	);
-
-	// Get custom environment variables for an agent
-	ipcMain.handle(
-		'agents:getCustomEnvVars',
-		withIpcErrorLogging(
-			handlerOpts('getCustomEnvVars', CONFIG_LOG_CONTEXT),
-			async (agentId: string) => {
-				const allConfigs = agentConfigsStore.get('configs', {});
-				return allConfigs[agentId]?.customEnvVars || null;
-			}
-		)
-	);
-
-	// Get all custom environment variables for agents
-	ipcMain.handle(
-		'agents:getAllCustomEnvVars',
-		withIpcErrorLogging(handlerOpts('getAllCustomEnvVars', CONFIG_LOG_CONTEXT), async () => {
-			const allConfigs = agentConfigsStore.get('configs', {});
-			const customEnvVars: Record<string, Record<string, string>> = {};
-			for (const [agentId, config] of Object.entries(allConfigs)) {
-				if (
-					config &&
-					typeof config === 'object' &&
-					'customEnvVars' in config &&
-					config.customEnvVars
-				) {
-					customEnvVars[agentId] = config.customEnvVars as Record<string, string>;
-				}
-			}
-			return customEnvVars;
-		})
-	);
+	registerAgentConfigFieldHandlers<Record<string, string>>({
+		field: 'customEnvVars',
+		suffix: 'CustomEnvVars',
+		pluralSuffix: 'CustomEnvVars',
+		label: 'custom env vars',
+		normalize: (value) => (value && Object.keys(value).length > 0 ? value : null),
+		logSet: (agentId, value) => {
+			logger.info(`Set custom env vars for agent ${agentId}`, CONFIG_LOG_CONTEXT, {
+				keys: Object.keys(value),
+			});
+		},
+	});
 
 	// Return only account paths explicitly configured on local sessions or
 	// agent settings. This deliberately does not inspect the filesystem: stale
 	// config directories can trigger provider OAuth flows when sampled.
 	ipcMain.handle(
 		'agents:getKnownAuthDirs',
-		withIpcErrorLogging(
-			handlerOpts('getKnownAuthDirs', CONFIG_LOG_CONTEXT),
-			async (): Promise<KnownAuthDirs> => {
-				const allConfigs = agentConfigsStore.get('configs', {});
-				// Live agents only: a dormant Pianola (flag off) contributes nothing.
-				const sessions = filterLiveAgents(
-					sessionsStore?.get('sessions', []) ?? [],
-					settingsStore?.get('encoreFeatures')
-				);
-				return {
-					claudeConfigDirs: collectKnownAuthPaths(
-						getCustomEnvVars(allConfigs['claude-code']),
-						sessions,
-						'claude-code',
-						'CLAUDE_CONFIG_DIR',
-						resolveConfigDirKey
-					),
-					codexHomes: collectKnownAuthPaths(
-						getCustomEnvVars(allConfigs.codex),
-						sessions,
-						'codex',
-						'CODEX_HOME',
-						resolveCodexHomeKey
-					),
-					grokHomes: collectKnownAuthPaths(
-						getCustomEnvVars(allConfigs.grok),
-						sessions,
-						'grok',
-						'GROK_HOME',
-						resolveGrokHomeKey
-					),
-				};
-			}
-		)
+		withIpcErrorLogging(configHandlerOpts('getKnownAuthDirs'), async (): Promise<KnownAuthDirs> => {
+			const allConfigs = agentConfigsStore.get('configs', {});
+			// Live agents only: a dormant Pianola (flag off) contributes nothing.
+			const sessions = filterLiveAgents(
+				sessionsStore?.get('sessions', []) ?? [],
+				settingsStore?.get('encoreFeatures')
+			);
+			return {
+				claudeConfigDirs: collectKnownAuthPaths(
+					getCustomEnvVars(allConfigs['claude-code']),
+					sessions,
+					'claude-code',
+					'CLAUDE_CONFIG_DIR',
+					resolveConfigDirKey
+				),
+				codexHomes: collectKnownAuthPaths(
+					getCustomEnvVars(allConfigs.codex),
+					sessions,
+					'codex',
+					'CODEX_HOME',
+					resolveCodexHomeKey
+				),
+				grokHomes: collectKnownAuthPaths(
+					getCustomEnvVars(allConfigs.grok),
+					sessions,
+					'grok',
+					'GROK_HOME',
+					resolveGrokHomeKey
+				),
+			};
+		})
 	);
 
 	// Names the user has already set, so the env-var editors can offer them back
@@ -1804,7 +1672,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	ipcMain.handle(
 		'agents:getKnownEnvVarKeys',
 		withIpcErrorLogging(
-			handlerOpts('getKnownEnvVarKeys', CONFIG_LOG_CONTEXT),
+			configHandlerOpts('getKnownEnvVarKeys'),
 			async (): Promise<KnownEnvVarKeys> => {
 				const allConfigs = agentConfigsStore.get('configs', {});
 				// Live agents only: a dormant Pianola (flag off) contributes nothing.
@@ -2561,49 +2429,66 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 		)
 	);
 
+	const registerUsageRefreshHandler = (options: {
+		channel: string;
+		operation: string;
+		providerLabel: string;
+		requireSettingsStore?: boolean;
+		sample: (agentDetector: NonNullable<ReturnType<typeof getAgentDetector>>) => Promise<void>;
+		countSnapshots: () => number;
+	}) => {
+		ipcMain.handle(
+			options.channel,
+			withIpcErrorLogging(
+				handlerOpts(options.operation),
+				async (): Promise<{ refreshed: number }> => {
+					const agentDetector = getAgentDetector();
+					if (
+						!agentDetector ||
+						!sessionsStore ||
+						(options.requireSettingsStore && !settingsStore)
+					) {
+						logger.warn(
+							`Skipping ${options.channel} - agents handler missing required deps`,
+							LOG_CONTEXT,
+							{
+								hasDetector: !!agentDetector,
+								hasSessionsStore: !!sessionsStore,
+								...(options.requireSettingsStore ? { hasSettingsStore: !!settingsStore } : {}),
+							}
+						);
+						return { refreshed: 0 };
+					}
+
+					await options.sample(agentDetector);
+					const refreshed = options.countSnapshots();
+					logger.info(`Refreshed ${options.providerLabel} usage snapshots`, LOG_CONTEXT, {
+						refreshed,
+					});
+					return { refreshed };
+				}
+			)
+		);
+	};
+
 	// On-demand re-sampler. Delegates to the same `runStartupUsageSampling()`
 	// the boot path calls, so the dashboard / settings refresh button takes the
-	// exact same code path that populated the store on launch. Returns a count
-	// of how many account snapshots are now in the store after sampling - the
-	// renderer surfaces this in the optimistic spinner state.
-	//
-	// Reports `{ refreshed: 0 }` (rather than throwing) when a required dep is
-	// missing on this boot path - keeps the renderer's optimistic refresh flow
-	// from blowing up in dev/test contexts where the agents handler was wired
-	// without the full main dependency set.
-	ipcMain.handle(
-		'claude:usage:refresh-all',
-		withIpcErrorLogging(
-			handlerOpts('refreshClaudeUsage'),
-			async (): Promise<{ refreshed: number }> => {
-				const agentDetector = getAgentDetector();
-				if (!agentDetector || !sessionsStore || !settingsStore) {
-					logger.warn(
-						'Skipping claude:usage:refresh-all - agents handler missing required deps',
-						LOG_CONTEXT,
-						{
-							hasDetector: !!agentDetector,
-							hasSessionsStore: !!sessionsStore,
-							hasSettingsStore: !!settingsStore,
-						}
-					);
-					return { refreshed: 0 };
-				}
-
-				await runStartupUsageSampling({
-					sessionsStore,
-					agentConfigsStore,
-					settingsStore: settingsStore as unknown as Store<MaestroSettings>,
-					agentDetector,
-					mode: 'manual',
-				});
-
-				const refreshed = Object.keys(getAllClaudeUsageSnapshots()).length;
-				logger.info(`Refreshed Claude usage snapshots`, LOG_CONTEXT, { refreshed });
-				return { refreshed };
-			}
-		)
-	);
+	// exact same code path that populated the store on launch.
+	registerUsageRefreshHandler({
+		channel: 'claude:usage:refresh-all',
+		operation: 'refreshClaudeUsage',
+		providerLabel: 'Claude',
+		requireSettingsStore: true,
+		sample: (agentDetector) =>
+			runStartupUsageSampling({
+				sessionsStore: sessionsStore!,
+				agentConfigsStore,
+				settingsStore: settingsStore as unknown as Store<MaestroSettings>,
+				agentDetector,
+				mode: 'manual',
+			}),
+		countSnapshots: () => Object.keys(getAllClaudeUsageSnapshots()).length,
+	});
 
 	// Snapshot mirror for the renderer: returns every RETAINED Codex quota usage
 	// snapshot keyed by canonical CODEX_HOME (expired included, same reasoning as
@@ -2785,35 +2670,17 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 		)
 	);
 
-	ipcMain.handle(
-		'codex:usage:refresh-all',
-		withIpcErrorLogging(
-			handlerOpts('refreshCodexUsage'),
-			async (): Promise<{ refreshed: number }> => {
-				const agentDetector = getAgentDetector();
-				if (!agentDetector || !sessionsStore) {
-					logger.warn(
-						'Skipping codex:usage:refresh-all - agents handler missing required deps',
-						LOG_CONTEXT,
-						{
-							hasDetector: !!agentDetector,
-							hasSessionsStore: !!sessionsStore,
-						}
-					);
-					return { refreshed: 0 };
-				}
-
-				await runCodexUsageSampling({
-					sessionsStore,
-					agentConfigsStore,
-					agentDetector,
-					settingsStore,
-				});
-
-				const refreshed = Object.keys(getAllCodexUsageSnapshots()).length;
-				logger.info(`Refreshed Codex usage snapshots`, LOG_CONTEXT, { refreshed });
-				return { refreshed };
-			}
-		)
-	);
+	registerUsageRefreshHandler({
+		channel: 'codex:usage:refresh-all',
+		operation: 'refreshCodexUsage',
+		providerLabel: 'Codex',
+		sample: (agentDetector) =>
+			runCodexUsageSampling({
+				sessionsStore: sessionsStore!,
+				agentConfigsStore,
+				agentDetector,
+				settingsStore,
+			}),
+		countSnapshots: () => Object.keys(getAllCodexUsageSnapshots()).length,
+	});
 }

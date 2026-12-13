@@ -10,7 +10,7 @@
  * Lives in `shared/` because main answers it and the CLI prints it.
  */
 
-import type { MirrorPeerSummary } from './maestro-lib/client/peer-mirror';
+import type { MirrorPeerSummary, PeerMirrorConnection } from './maestro-lib/client/peer-mirror';
 import type { AutoFederationSnapshot } from './federationAuto';
 import type {
 	FederationFieldStatus,
@@ -41,7 +41,8 @@ export const FEDERATION_COMMAND_RESULT = 'federation_command_result';
  * Conflicts modal); `resolve-conflict` settles one the way its buttons do. `settings-fields`
  * answers where each setting of one hosted agent lives and what waits on it (the badges Edit
  * Agent draws), for `show agent --json`. `hosted-agents` lists every agent the peers' hosts run
- * and which of them the Left Bar shows; `add-agent` adds one (New Agent's host list).
+ * and which of them the Left Bar shows; `add-agent` adds one (New Agent's host list). Station
+ * actions manage this desktop's links and group collapse state.
  */
 export type FederationCommandAction =
 	| 'peers'
@@ -52,7 +53,15 @@ export type FederationCommandAction =
 	| 'resolve-conflict'
 	| 'settings-fields'
 	| 'hosted-agents'
-	| 'add-agent';
+	| 'add-agent'
+	| FederationStationAction;
+
+export type FederationStationAction =
+	| 'stations'
+	| 'link-station'
+	| 'unlink-station'
+	| 'collapse-station'
+	| 'expand-station';
 
 export const FEDERATION_COMMAND_ACTIONS: readonly FederationCommandAction[] = [
 	'peers',
@@ -64,6 +73,11 @@ export const FEDERATION_COMMAND_ACTIONS: readonly FederationCommandAction[] = [
 	'settings-fields',
 	'hosted-agents',
 	'add-agent',
+	'stations',
+	'link-station',
+	'unlink-station',
+	'collapse-station',
+	'expand-station',
 ];
 
 /**
@@ -106,9 +120,30 @@ export interface AddedHostedAgent {
 	groupId?: string;
 }
 
+export interface FederationStationSummary {
+	remoteId: string;
+	name: string;
+	peerId?: string;
+	connection: PeerMirrorConnection | 'federation-off' | 'offline';
+	collapsed: boolean;
+}
+
+interface ListFederationStationsRequest {
+	action: 'stations';
+}
+
+interface UpdateFederationStationRequest {
+	action: Exclude<FederationStationAction, 'stations'>;
+	remoteId: string;
+}
+
+export type FederationStationRequest =
+	| ListFederationStationsRequest
+	| UpdateFederationStationRequest;
+
 /** The conflicts of one hosted agent, as the modal lists them. */
 export interface HostedSettingsConflictSummary {
-	/** `peer:agentId`, the address `resolve-conflict` takes. */
+	/** The target key `resolve-conflict` takes. Linked stations use a stable SSH identity. */
 	agent: string;
 	peerId: string;
 	agentId: string;
@@ -127,7 +162,8 @@ export type FederationWindowRequest =
 	/** `agent` is `peer:agentId` of the host agent. */
 	| { action: 'fields'; agent: string }
 	| { action: 'hosted-agents' }
-	| ({ action: 'add-agent' } & AddHostedAgentRequest);
+	| ({ action: 'add-agent' } & AddHostedAgentRequest)
+	| FederationStationRequest;
 
 export interface FederationWindowReply {
 	success: boolean;
@@ -137,6 +173,7 @@ export interface FederationWindowReply {
 	fields?: FederationFieldStatus[];
 	hostedAgents?: HostedAgentListing[];
 	added?: AddedHostedAgent;
+	stations?: FederationStationSummary[];
 }
 
 /** The renderer channel main asks on (`requestFromRenderer`). */
@@ -147,6 +184,8 @@ export interface FederationCommandRequest {
 	action: FederationCommandAction;
 	/** `reconnect` only: a peer id, remote name, or remote id (prefix), as `findMirrorPeer()` reads it. */
 	peer?: string;
+	/** Station writes: the exact SSH configuration ID. */
+	remoteId?: string;
 	/** `resolve-conflict` and `settings-fields`: the hosted agent (`peer:agentId`). */
 	agent?: string;
 	/** `resolve-conflict` only: the field id the conflict list names. */
@@ -178,4 +217,5 @@ export interface FederationCommandResult {
 	hostedAgents?: HostedAgentListing[];
 	/** `add-agent`: the Left Bar row it made. */
 	added?: AddedHostedAgent;
+	stations?: FederationStationSummary[];
 }

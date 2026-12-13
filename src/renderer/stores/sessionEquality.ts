@@ -56,11 +56,13 @@ function modeFieldsEqual(
 	a: Pick<Session, 'liftedTo' | 'sshRemoteId' | 'sessionSshRemoteConfig' | 'sshConnectionFailed'>,
 	b: Pick<Session, 'liftedTo' | 'sshRemoteId' | 'sessionSshRemoteConfig' | 'sshConnectionFailed'>
 ): boolean {
-	const pa = a.liftedTo as { peer?: unknown; agentId?: unknown } | undefined;
-	const pb = b.liftedTo as { peer?: unknown; agentId?: unknown } | undefined;
+	const pa = a.liftedTo;
+	const pb = b.liftedTo;
 	return (
 		pa?.peer === pb?.peer &&
 		pa?.agentId === pb?.agentId &&
+		pa?.stationRemoteId === pb?.stationRemoteId &&
+		pa?.hostRemoteId === pb?.hostRemoteId &&
 		a.sshRemoteId === b.sshRemoteId &&
 		a.sessionSshRemoteConfig?.enabled === b.sessionSshRemoteConfig?.enabled &&
 		a.sessionSshRemoteConfig?.remoteId === b.sessionSshRemoteConfig?.remoteId &&
@@ -90,6 +92,10 @@ export function sidebarSessionEquality(a: Session[], b: Session[]): boolean {
 		if (
 			x.id !== y.id ||
 			x.name !== y.name ||
+			x.sessionKind !== y.sessionKind ||
+			x.archivedAt !== y.archivedAt ||
+			x.cwd !== y.cwd ||
+			x.projectRoot !== y.projectRoot ||
 			x.state !== y.state ||
 			x.toolType !== y.toolType ||
 			x.bookmarked !== y.bookmarked ||
@@ -231,6 +237,7 @@ function aiTabChromeEqual(a: AITab, b: AITab): boolean {
 		a.runOn === b.runOn &&
 		a.turnProvider === b.turnProvider &&
 		!!a.pendingMergedContext === !!b.pendingMergedContext &&
+		a.pendingProviderHandoff?.toProvider === b.pendingProviderHandoff?.toProvider &&
 		a.agentError?.timestamp === b.agentError?.timestamp &&
 		a.agentError?.message === b.agentError?.message
 	);
@@ -258,6 +265,8 @@ export function activeSessionChromeEquality(a: Session | null, b: Session | null
 	if (
 		a.id !== b.id ||
 		a.name !== b.name ||
+		a.sessionKind !== b.sessionKind ||
+		a.archivedAt !== b.archivedAt ||
 		a.groupId !== b.groupId ||
 		a.toolType !== b.toolType ||
 		a.inputMode !== b.inputMode ||

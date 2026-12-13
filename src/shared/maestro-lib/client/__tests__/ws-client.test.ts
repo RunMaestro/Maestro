@@ -14,6 +14,15 @@ import { CLI_SECRET, FakeBridge, TOKEN, agentRecord, tabProcessId, type Frame } 
 const A1 = 'a1';
 const A1_TAB = 'a1-t1';
 const PID = tabProcessId(A1, A1_TAB);
+const reopenBinding = {
+	version: 1,
+	state: 'bound',
+	provider: 'grok',
+	nativeSessionId: 'native',
+	accountRef: 'account-a',
+	host: { kind: 'local', identity: 'test-host' },
+	cwd: '/host/work',
+} as const;
 
 /** Message types that would move the desktop's view (CO-4) or narrow the client's stream. */
 const NEVER_SENT = [
@@ -46,6 +55,10 @@ describe('createWsMaestroClient', () => {
 	const turnEvents = (): TurnEvent[] =>
 		events.flatMap((event) => (event.type === 'turn' ? [event.event] : []));
 	const turnKinds = () => turnEvents().map((event) => event.kind);
+	const setReply = (reqType: string, fields: Frame = {}, resType = `${reqType}_result`) =>
+		bridge.typed.set(reqType, reply(resType, fields));
+	const setFail = (reqType: string, fields: Frame = {}, resType = `${reqType}_result`) =>
+		bridge.typed.set(reqType, () => ({ type: resType, success: false, ...fields }));
 
 	// The explicit-endpoint path is covered in src/__tests__/shared/maestro-lib/client/ws-client-endpoint.test.ts.
 	function makeClient(options: WsMaestroClientTransportOptions = {}) {
@@ -84,6 +97,62 @@ describe('createWsMaestroClient', () => {
 	});
 
 	// -----------------------------------------------------------------------
+
+	describe('scoped tab reopen', () => {
+		it.each([
+			{ capabilities: undefined },
+			{ capabilities: ['turn-agent-text'] },
+			{ capabilities: 'malformed' },
+		])(
+			'never dispatches scoped reopen on an unproven host (%j) and keeps legacy reopen',
+			async ({ capabilities }) => {
+				if (capabilities !== undefined) setReply('host_capabilities', { capabilities });
+				setReply('closed_tab_command', { tabId: 'old', tabType: 'ai' });
+				await connect();
+				expect(await client.tabs.reopen?.(A1, { tabId: 'old' })).toMatchObject({ ok: true });
+				expect(bridge.sent('host_capabilities')).toHaveLength(0);
+				bridge.clearReceived();
+				expect(
+					await client.tabs.reopen?.(A1, {
+						tabId: 'old',
+						expectedNativeSessionBinding: reopenBinding,
+					})
+				).toMatchObject({ ok: false, error: { code: 'unsupported', method: 'tabs.reopen' } });
+				expect(bridge.sent('closed_tab_command')).toHaveLength(0);
+			}
+		);
+
+		it('sends an exact retained tab ID with the binding and preserves a host refusal', async () => {
+			setReply('host_capabilities', { capabilities: ['scoped-tab-reopen'] });
+			bridge.typed.set('closed_tab_command', (request) =>
+				request.tabId === 'evicted'
+					? {
+							type: 'closed_tab_command_result',
+							success: false,
+							error: 'No closed tab with id evicted',
+						}
+					: { type: 'closed_tab_command_result', success: true, tabId: 'old', tabType: 'ai' }
+			);
+			await connect();
+			const target = { expectedNativeSessionBinding: reopenBinding };
+			expect(await client.tabs.reopen?.(A1, { ...target, tabId: 'old' })).toMatchObject({
+				ok: true,
+			});
+			expect(await client.tabs.reopen?.(A1, { ...target, tabId: 'evicted' })).toMatchObject({
+				ok: false,
+				error: { message: 'No closed tab with id evicted' },
+			});
+			expect(bridge.sent('host_capabilities')).toHaveLength(1);
+			expect(bridge.sent('closed_tab_command')).toEqual(
+				['old', 'evicted'].map((tabId) =>
+					expect.objectContaining({ tabId, ...target, background: true })
+				)
+			);
+			for (const request of bridge.sent('closed_tab_command')) {
+				expect(request).not.toHaveProperty('index');
+			}
+		});
+	});
 
 	describe('connection', () => {
 		it('discovers a live host without opening a socket', async () => {
@@ -156,25 +225,36 @@ describe('createWsMaestroClient', () => {
 			expect(bridge.connections).toHaveLength(1);
 		});
 
-		it('refuses a host that predates bridge.invoke (version floor)', async () => {
-			bridge.supportsInvoke = false;
+		it.each([
+			[
+				'refuses a host that predates bridge.invoke (version floor)',
+				() => {
+					bridge.supportsInvoke = false;
+				},
+				'unsupported',
+				/too old/,
+			],
+			[
+				'refuses a host without the snapshot channels (version floor)',
+				() => {
+					bridge.invokes.delete('sessions:getBootstrap');
+				},
+				'unsupported',
+				null,
+			],
+			[
+				'reports unauthorized when the host closes with the Web Login code',
+				() => {
+					bridge.closeWith = 4401;
+				},
+				'unauthorized',
+				null,
+			],
+		] as const)('%s', async (_label, configure, code, messageRe) => {
+			configure();
 			const result = await client.connection.connect();
-			expect(result).toMatchObject({ ok: false, error: { code: 'unsupported' } });
-			expect(!result.ok && result.error.message).toMatch(/too old/);
-			expect(client.connection.state()).toBe('idle');
-		});
-
-		it('refuses a host without the snapshot channels (version floor)', async () => {
-			bridge.invokes.delete('sessions:getBootstrap');
-			const result = await client.connection.connect();
-			expect(result).toMatchObject({ ok: false, error: { code: 'unsupported' } });
-			expect(client.connection.state()).toBe('idle');
-		});
-
-		it('reports unauthorized when the host closes with the Web Login code', async () => {
-			bridge.closeWith = 4401;
-			const result = await client.connection.connect();
-			expect(result).toMatchObject({ ok: false, error: { code: 'unauthorized' } });
+			expect(result).toMatchObject({ ok: false, error: { code } });
+			if (messageRe) expect(!result.ok && result.error.message).toMatch(messageRe);
 			expect(client.connection.state()).toBe('idle');
 		});
 
@@ -623,11 +703,7 @@ describe('createWsMaestroClient', () => {
 			});
 
 			it('reports a refused swap with nothing applied', async () => {
-				bridge.typed.set('update_session_config', () => ({
-					type: 'update_session_config_result',
-					success: false,
-					error: "Unknown provider 'codex'",
-				}));
+				setFail('update_session_config', { error: "Unknown provider 'codex'" });
 				const result = await client.agents.update(A1, { provider: 'codex', name: 'X' });
 				expect(result).toMatchObject({ ok: false });
 				expect(!result.ok && result.error.appliedFields).toBeUndefined();
@@ -635,11 +711,7 @@ describe('createWsMaestroClient', () => {
 			});
 
 			it('stops at a cwd refusal as rejected, with nothing else applied', async () => {
-				bridge.typed.set('update_session_cwd', () => ({
-					type: 'update_session_cwd_result',
-					success: false,
-					error: 'The agent has a live process.',
-				}));
+				setFail('update_session_cwd', { error: 'The agent has a live process.' });
 				const result = await client.agents.update(A1, { cwd: '/new', name: 'X' });
 				expect(result).toMatchObject({
 					ok: false,
@@ -650,11 +722,7 @@ describe('createWsMaestroClient', () => {
 			});
 
 			it('reports the fields applied before a later failure', async () => {
-				bridge.typed.set('rename_session', () => ({
-					type: 'rename_session_result',
-					success: false,
-					error: 'boom',
-				}));
+				setFail('rename_session', { error: 'boom' });
 				const result = await client.agents.update(A1, { cwd: '/new', model: 'm', name: 'X' });
 				expect(result).toMatchObject({
 					ok: false,
@@ -906,10 +974,7 @@ describe('createWsMaestroClient', () => {
 		beforeEach(connect);
 
 		it('sends through enqueue_command, in the background, and reports started', async () => {
-			bridge.typed.set(
-				'enqueue_command',
-				reply('enqueue_command_result', { tabId: A1_TAB, queued: false })
-			);
+			setReply('enqueue_command', { tabId: A1_TAB, queued: false });
 			const result = await client.turns.send(A1, A1_TAB, {
 				text: 'hello',
 				images: ['data:image/png;base64,AA=='],
@@ -926,41 +991,33 @@ describe('createWsMaestroClient', () => {
 			expect(turnKinds()).toEqual(['started']);
 		});
 
-		it('reports ran, and begins no turn, when the host ran one of its own commands', async () => {
-			bridge.typed.set(
-				'enqueue_command',
-				reply('enqueue_command_result', { tabId: A1_TAB, queued: false, ran: true })
-			);
-			const result = await client.turns.send(A1, A1_TAB, { text: '/history' });
-			expect(result).toEqual({ ok: true, value: { status: 'ran' } });
-			expect(bridge.sent('enqueue_command')[0]).toMatchObject({ command: '/history' });
-			expect(turnKinds()).toEqual([]);
-		});
-
-		it('reports answered, and begins no turn, when the host had already answered the message it names (R19)', async () => {
-			bridge.typed.set(
-				'enqueue_command',
-				reply('enqueue_command_result', { tabId: A1_TAB, queued: false, answered: true })
-			);
-			const result = await client.turns.send(A1, A1_TAB, { text: 'hello', entryId: 'u1' });
-			expect(result).toEqual({ ok: true, value: { status: 'answered' } });
-			expect(bridge.sent('enqueue_command')[0]).toMatchObject({ entryId: 'u1' });
-			expect(turnKinds()).toEqual([]);
-		});
-
-		it("reports retrying, and begins no turn, when the host's own retry holds the message it names (R41)", async () => {
-			bridge.typed.set(
-				'enqueue_command',
-				// `answered` as well: what a client too old to know `retrying` reads.
-				reply('enqueue_command_result', {
-					tabId: A1_TAB,
-					queued: false,
-					answered: true,
-					retrying: true,
-				})
-			);
-			const result = await client.turns.send(A1, A1_TAB, { text: 'hello', entryId: 'u1' });
-			expect(result).toEqual({ ok: true, value: { status: 'retrying' } });
+		it.each([
+			[
+				'reports ran, and begins no turn, when the host ran one of its own commands',
+				{ ran: true },
+				{ text: '/history' },
+				'ran',
+				{ command: '/history' },
+			],
+			[
+				'reports answered, and begins no turn, when the host had already answered the message it names (R19)',
+				{ answered: true },
+				{ text: 'hello', entryId: 'u1' },
+				'answered',
+				{ entryId: 'u1' },
+			],
+			[
+				"reports retrying, and begins no turn, when the host's own retry holds the message it names (R41)",
+				{ answered: true, retrying: true },
+				{ text: 'hello', entryId: 'u1' },
+				'retrying',
+				{ entryId: 'u1' },
+			],
+		] as const)('%s', async (_label, replyFields, sendInput, status, expectedFrame) => {
+			setReply('enqueue_command', { tabId: A1_TAB, queued: false, ...replyFields });
+			const result = await client.turns.send(A1, A1_TAB, sendInput);
+			expect(result).toEqual({ ok: true, value: { status } });
+			expect(bridge.sent('enqueue_command')[0]).toMatchObject(expectedFrame);
 			expect(turnKinds()).toEqual([]);
 		});
 
@@ -986,10 +1043,7 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('sends the origin host on enqueue_command, trimmed, and leaves out one that is not a hostname', async () => {
-			bridge.typed.set(
-				'enqueue_command',
-				reply('enqueue_command_result', { tabId: A1_TAB, queued: false })
-			);
+			setReply('enqueue_command', { tabId: A1_TAB, queued: false });
 			await client.turns.send(A1, A1_TAB, { text: 'one', originHost: '  laptop.local ' });
 			await client.turns.send(A1, A1_TAB, { text: 'two', originHost: 'bad\nhost' });
 			await client.turns.send(A1, A1_TAB, { text: 'three' });
@@ -1009,10 +1063,7 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('sends the entry a message already is (entryId), and leaves out an id the host cannot take (R13)', async () => {
-			bridge.typed.set(
-				'enqueue_command',
-				reply('enqueue_command_result', { tabId: A1_TAB, queued: false })
-			);
+			setReply('enqueue_command', { tabId: A1_TAB, queued: false });
 			await client.turns.send(A1, A1_TAB, { text: 'one', entryId: 'u1' });
 			await client.turns.send(A1, A1_TAB, { text: 'two', entryId: 'not an id' });
 			const sent = bridge.sent('enqueue_command');
@@ -1021,10 +1072,7 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it("sends the sender's own tab choices as turnOverrides, cleaned, and only when there are some", async () => {
-			bridge.typed.set(
-				'enqueue_command',
-				reply('enqueue_command_result', { tabId: A1_TAB, queued: false })
-			);
+			setReply('enqueue_command', { tabId: A1_TAB, queued: false });
 			await client.turns.send(A1, A1_TAB, {
 				text: 'one',
 				overrides: { model: ' opus ', effort: 'high', readOnly: true, saveToHistory: false },
@@ -1044,14 +1092,8 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('gives a host that applies agent-only text the two fields, asking once per connection (M16)', async () => {
-			bridge.typed.set(
-				'host_capabilities',
-				reply('host_capabilities_result', { capabilities: ['turn-agent-text', 'later-thing'] })
-			);
-			bridge.typed.set(
-				'enqueue_command',
-				reply('enqueue_command_result', { tabId: A1_TAB, queued: false })
-			);
+			setReply('host_capabilities', { capabilities: ['turn-agent-text', 'later-thing'] });
+			setReply('enqueue_command', { tabId: A1_TAB, queued: false });
 			await client.turns.send(A1, A1_TAB, { text: 'plain' });
 			expect(bridge.sent('host_capabilities')).toHaveLength(0);
 			await client.turns.send(A1, A1_TAB, {
@@ -1070,10 +1112,7 @@ describe('createWsMaestroClient', () => {
 
 		// Parity R57: what the host does beyond the base protocol, for a lift to ask before it plans.
 		it('answers the host capabilities it knows, asking once per connection (R57)', async () => {
-			bridge.typed.set(
-				'host_capabilities',
-				reply('host_capabilities_result', { capabilities: ['import-held', 'later-thing'] })
-			);
+			setReply('host_capabilities', { capabilities: ['import-held', 'later-thing'] });
 			expect(await client.connection.capabilities?.()).toEqual({
 				ok: true,
 				value: ['import-held'],
@@ -1087,11 +1126,7 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('gives a host too old to know the fields the text in the message, never a turn without it (M16)', async () => {
-			// No responder: the host echoes `host_capabilities`, as a build before it does.
-			bridge.typed.set(
-				'enqueue_command',
-				reply('enqueue_command_result', { tabId: A1_TAB, queued: false })
-			);
+			setReply('enqueue_command', { tabId: A1_TAB, queued: false });
 			const result = await client.turns.send(A1, A1_TAB, {
 				text: 'Finish your answer.',
 				agentContext: 'Replies:\nBackend: fine.',
@@ -1107,10 +1142,7 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('sends Queue Held as held: true, and leaves the field off a plain send', async () => {
-			bridge.typed.set(
-				'enqueue_command',
-				reply('enqueue_command_result', { tabId: A1_TAB, queued: true })
-			);
+			setReply('enqueue_command', { tabId: A1_TAB, queued: true });
 			await client.turns.send(A1, A1_TAB, { text: 'later', held: true });
 			await client.turns.send(A1, A1_TAB, { text: 'now' });
 			const sent = bridge.sent('enqueue_command');
@@ -1121,13 +1153,7 @@ describe('createWsMaestroClient', () => {
 		it('preserves managed unknown queue receipts and never emits a native start', async () => {
 			const dispatchId = '22222222-2222-4222-8222-222222222222';
 			const admission = { dispatchId, outcome: 'unknown' };
-			bridge.typed.set('enqueue_command', () => ({
-				type: 'enqueue_command_result',
-				success: false,
-				unknown: true,
-				dispatchId,
-				admission,
-			}));
+			setFail('enqueue_command', { unknown: true, dispatchId, admission });
 			expect(await client.turns.send(A1, A1_TAB, { text: 'task', dispatchId })).toMatchObject({
 				ok: false,
 				error: { unknown: true, dispatchId, admission },
@@ -1140,18 +1166,15 @@ describe('createWsMaestroClient', () => {
 		it('propagates a durable managed queue outcome without claiming a native start', async () => {
 			const dispatchId = '22222222-2222-4222-8222-222222222222';
 			const admission = { dispatchId, outcome: 'queued', supervision: 'unavailable' };
-			bridge.typed.set(
-				'enqueue_command',
-				reply('enqueue_command_result', {
-					queued: true,
-					queuedAccepted: true,
-					durable: true,
-					unknown: false,
-					itemId: dispatchId,
-					dispatchId,
-					admission,
-				})
-			);
+			setReply('enqueue_command', {
+				queued: true,
+				queuedAccepted: true,
+				durable: true,
+				unknown: false,
+				itemId: dispatchId,
+				dispatchId,
+				admission,
+			});
 			expect(await client.turns.send(A1, A1_TAB, { text: 'task', dispatchId })).toMatchObject({
 				ok: true,
 				value: { status: 'queued', dispatchId, admission, durable: true, itemId: dispatchId },
@@ -1161,15 +1184,12 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('reports a queued message with its place in line', async () => {
-			bridge.typed.set(
-				'enqueue_command',
-				reply('enqueue_command_result', {
-					queued: true,
-					itemId: 'q1',
-					queuePosition: 2,
-					queueLength: 3,
-				})
-			);
+			setReply('enqueue_command', {
+				queued: true,
+				itemId: 'q1',
+				queuePosition: 2,
+				queueLength: 3,
+			});
 			expect(await client.turns.send(A1, A1_TAB, { text: 'later' })).toEqual({
 				ok: true,
 				value: { status: 'queued', itemId: 'q1', position: 2, queueLength: 3 },
@@ -1178,11 +1198,7 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('maps a missing agent or tab to not-found, and refuses an empty message', async () => {
-			bridge.typed.set('enqueue_command', () => ({
-				type: 'enqueue_command_result',
-				success: false,
-				error: 'Tab not found: zzz',
-			}));
+			setFail('enqueue_command', { error: 'Tab not found: zzz' });
 			expect(await client.turns.send(A1, 'zzz', { text: 'x' })).toMatchObject({
 				ok: false,
 				error: { code: 'not-found' },
@@ -1566,14 +1582,20 @@ describe('createWsMaestroClient', () => {
 			]);
 		});
 
-		it('reports a refused set_queue_item_paused as a failure', async () => {
-			bridge.typed.set('set_queue_item_paused', () => ({
-				type: 'set_queue_item_paused_result',
-				success: false,
-				error: 'Missing sessionId, itemId, or paused',
-			}));
-			const result = await client.turns.queue.setPaused(A1, 'q1', true);
-			expect(result.ok).toBe(false);
+		it.each([
+			[
+				'set_queue_item_paused',
+				'Missing sessionId, itemId, or paused',
+				() => client.turns.queue.setPaused(A1, 'q1', true),
+			],
+			[
+				'merge_queue_item',
+				'Merge queue item not configured',
+				() => client.turns.queue.merge(A1, 'q2'),
+			],
+		] as const)('reports a refused %s as a failure', async (reqType, error, invoke) => {
+			setFail(reqType, { error });
+			expect((await invoke()).ok).toBe(false);
 		});
 
 		it('merges a queued item into the one above it with merge_queue_item', async () => {
@@ -1725,9 +1747,7 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it("asks for a queued item's images and keeps only the data URLs", async () => {
-			bridge.typed.set('list_queue', () => ({
-				type: 'list_queue_result',
-				success: true,
+			setReply('list_queue', {
 				queues: [
 					{
 						sessionId: A1,
@@ -1744,22 +1764,13 @@ describe('createWsMaestroClient', () => {
 						],
 					},
 				],
-			}));
+			});
 			const listed = await client.turns.queue.list(A1);
 			expect(bridge.sent('list_queue')[0]).toMatchObject({ sessionId: A1, inlineImages: true });
 			expect(listed.ok && listed.value.map((item) => item.images)).toEqual([
 				['data:image/png;base64,AAAA'],
 				undefined,
 			]);
-		});
-
-		it('reports a refused merge_queue_item as a failure', async () => {
-			bridge.typed.set('merge_queue_item', () => ({
-				type: 'merge_queue_item_result',
-				success: false,
-				error: 'Merge queue item not configured',
-			}));
-			expect((await client.turns.queue.merge(A1, 'q2')).ok).toBe(false);
 		});
 
 		it("reads a headless host's queue_changed into queue.changed, and drops one it cannot read", async () => {
@@ -2529,9 +2540,10 @@ describe('createWsMaestroClient', () => {
 			events.flatMap((event) => (event.type === 'autorun' ? [event.event] : []));
 		const batchId = `${A1}-batch-1712345678`;
 
+		beforeEach(connect);
+
 		it('launches a spec-driven run over absolute paths, in order, with the per-run overrides', async () => {
-			await connect();
-			bridge.typed.set('configure_auto_run', reply('configure_auto_run_result'));
+			setReply('configure_auto_run');
 			const result = await client.autoRun.launch(A1, {
 				documents: [
 					{ file: '/work/a1/.maestro/playbooks/sub/second.md', resetOnCompletion: true },
@@ -2560,8 +2572,7 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('always launches, and never asks a host to save a playbook or run in a worktree (M8: the desktop does those itself)', async () => {
-			await connect();
-			bridge.typed.set('configure_auto_run', reply('configure_auto_run_result'));
+			setReply('configure_auto_run');
 			await client.autoRun.launch(A1, {
 				documents: [{ file: '/work/a1/.maestro/playbooks/first.md' }],
 				saveAsPlaybook: 'Mine',
@@ -2569,30 +2580,29 @@ describe('createWsMaestroClient', () => {
 			} as never);
 			const message = bridge.sent('configure_auto_run')[0];
 			expect(message).toMatchObject({ launch: true });
-			// The refusals a headless host keeps for these (`server-requests.ts` `configure_auto_run`)
-			// are never reached from a hosted agent's panel: it saves a playbook and makes a
-			// worktree child on this machine (`resolveAutoRunDispatchTarget()`), then launches.
 			expect(message).not.toHaveProperty('saveAsPlaybook');
 			expect(message).not.toHaveProperty('worktree');
 			expect(message).not.toHaveProperty('worktreeTarget');
 		});
 
 		it('sends only what was chosen', async () => {
-			await connect();
-			bridge.typed.set('configure_auto_run', reply('configure_auto_run_result'));
+			setReply('configure_auto_run');
 			await client.autoRun.launch(A1, { documents: [{ file: '/p/a.md' }] });
 			const message = bridge.sent('configure_auto_run')[0];
-			expect(message).not.toHaveProperty('loopEnabled');
-			expect(message).not.toHaveProperty('maxLoops');
-			expect(message).not.toHaveProperty('model');
-			expect(message).not.toHaveProperty('effort');
-			expect(message).not.toHaveProperty('prompt');
-			expect(message).not.toHaveProperty('ignoreModelHints');
+			for (const field of [
+				'loopEnabled',
+				'maxLoops',
+				'model',
+				'effort',
+				'prompt',
+				'ignoreModelHints',
+			]) {
+				expect(message).not.toHaveProperty(field);
+			}
 		});
 
 		it("sends the run's own prompt and the skip-model-hints choice", async () => {
-			await connect();
-			bridge.typed.set('configure_auto_run', reply('configure_auto_run_result'));
+			setReply('configure_auto_run');
 			await client.autoRun.launch(A1, {
 				documents: [{ file: '/p/a.md' }],
 				prompt: 'Do one task.\n  Then stop.',
@@ -2600,7 +2610,6 @@ describe('createWsMaestroClient', () => {
 			});
 			expect(bridge.sent('configure_auto_run')).toEqual([
 				expect.objectContaining({
-					// As written: a prompt's line breaks and indentation are part of it.
 					prompt: 'Do one task.\n  Then stop.',
 					ignoreModelHints: true,
 				}),
@@ -2608,7 +2617,6 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('refuses a bad launch before sending, and an unknown agent', async () => {
-			await connect();
 			expect(await client.autoRun.launch(A1, { documents: [] })).toMatchObject({
 				ok: false,
 				error: { code: 'invalid', method: 'autoRun.launch' },
@@ -2625,12 +2633,7 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('reports a refusal on state as rejected, with the desktop words', async () => {
-			await connect();
-			bridge.typed.set('configure_auto_run', () => ({
-				type: 'configure_auto_run_result',
-				success: false,
-				error: 'No Auto Run folder configured for this session',
-			}));
+			setFail('configure_auto_run', { error: 'No Auto Run folder configured for this session' });
 			expect(await client.autoRun.launch(A1, { documents: [{ file: '/p/a.md' }] })).toMatchObject({
 				ok: false,
 				error: { code: 'rejected', message: 'No Auto Run folder configured for this session' },
@@ -2638,12 +2641,7 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('launches a goal run, keeping a null iteration cap and returning the tab', async () => {
-			await connect();
-			bridge.typed.set('launch_goal_run', () => ({
-				type: 'launch_goal_run_result',
-				success: true,
-				tabId: A1_TAB,
-			}));
+			setReply('launch_goal_run', { tabId: A1_TAB });
 			const result = await client.autoRun.launchGoal(A1, {
 				goal: ' Make the build green ',
 				exitCriteria: 'CI passes',
@@ -2663,13 +2661,10 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('says a busy agent is rejected', async () => {
-			await connect();
-			bridge.typed.set('launch_goal_run', () => ({
-				type: 'launch_goal_run_result',
-				success: false,
+			setFail('launch_goal_run', {
 				code: 'AGENT_BUSY',
 				error: 'Agent "Alpha" already has an Auto Run in progress',
-			}));
+			});
 			expect(await client.autoRun.launchGoal(A1, { goal: 'g' })).toMatchObject({
 				ok: false,
 				error: { code: 'rejected', message: expect.stringContaining('already has an Auto Run') },
@@ -2682,12 +2677,11 @@ describe('createWsMaestroClient', () => {
 			['skip', 'skip_auto_run_document'],
 			['abort', 'abort_auto_run_error'],
 		] as const)('%s asks the desktop with %s and answers on delivery', async (verb, type) => {
-			await connect();
-			bridge.typed.set(type, reply(`${type}_result`));
+			setReply(type);
 			expect(await client.autoRun[verb](A1)).toEqual({ ok: true, value: undefined });
 			expect(bridge.sent(type)).toEqual([expect.objectContaining({ sessionId: A1 })]);
 
-			bridge.typed.set(type, () => ({ type: `${type}_result`, success: false }));
+			setFail(type);
 			expect(await client.autoRun[verb](A1)).toMatchObject({
 				ok: false,
 				error: { code: 'rejected', method: `autoRun.${verb}` },
@@ -2695,13 +2689,8 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it("steers the host's run with the desktop's own message, and reads a refusal as its answer", async () => {
-			await connect();
 			const type = 'auto_run_steering_command';
-			bridge.typed.set(type, () => ({
-				type: `${type}_result`,
-				success: true,
-				note: { id: 'n1', text: 'Prefer the fixtures', timestamp: 5 },
-			}));
+			setReply(type, { note: { id: 'n1', text: 'Prefer the fixtures', timestamp: 5 } });
 			expect(
 				await client.autoRun.steer(A1, { action: 'send', text: 'Prefer the fixtures' })
 			).toEqual({
@@ -2712,11 +2701,7 @@ describe('createWsMaestroClient', () => {
 				expect.objectContaining({ sessionId: A1, action: 'send', text: 'Prefer the fixtures' }),
 			]);
 
-			bridge.typed.set(type, () => ({
-				type: `${type}_result`,
-				success: false,
-				error: 'No Auto Run is active on this agent',
-			}));
+			setFail(type, { error: 'No Auto Run is active on this agent' });
 			expect(await client.autoRun.steer(A1, { action: 'list' })).toEqual({
 				ok: true,
 				value: { success: false, error: 'No Auto Run is active on this agent' },
@@ -2724,7 +2709,6 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('turns the host state frames into autorun events, with the null that clears them', async () => {
-			await connect();
 			bridge.push({
 				type: 'autorun_state',
 				sessionId: A1,
@@ -2762,7 +2746,6 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it("reads a headless host's autorun_ended into how the run ended, and drops one it cannot read", async () => {
-			await connect();
 			bridge.push({
 				type: 'autorun_ended',
 				sessionId: A1,
@@ -2791,7 +2774,6 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('turns the run process stream into output, tool calls, usage, and reasoning, and none of it into a turn', async () => {
-			await connect();
 			bridge.pushBridgeEvent('process:data', batchId, '\u001b[1mTask one done\u001b[0m');
 			bridge.pushBridgeEvent('process:tool-execution', batchId, {
 				toolName: 'Read',
@@ -2830,7 +2812,6 @@ describe('createWsMaestroClient', () => {
 		it('filters autorun events by agent', async () => {
 			const forA2: MaestroEvent[] = [];
 			client.events.subscribe((event) => forA2.push(event), { types: ['autorun'], agentId: 'a2' });
-			await connect();
 			bridge.push({ type: 'autorun_state', sessionId: A1, state: null });
 			bridge.push({ type: 'autorun_state', sessionId: 'a2', state: null });
 			await vi.waitFor(() => expect(forA2).toHaveLength(1));
@@ -3115,11 +3096,7 @@ describe('createWsMaestroClient', () => {
 		it('creates a chat with the moderator agent read down to its provider', async () => {
 			agents = [agentRecord(A1), agentRecord('a2', { toolType: 'codex' })];
 			await connect();
-			bridge.typed.set('start_group_chat', () => ({
-				type: 'start_group_chat_result',
-				success: true,
-				chatId: CHAT,
-			}));
+			setReply('start_group_chat', { chatId: CHAT });
 			const result = await client.groupChats.create({
 				name: '  Release review  ',
 				moderatorAgentId: 'a2',
@@ -3139,48 +3116,32 @@ describe('createWsMaestroClient', () => {
 
 		it('sends only what was chosen, and refuses a bad create before sending', async () => {
 			await connect();
-			bridge.typed.set('start_group_chat', () => ({
-				type: 'start_group_chat_result',
-				success: true,
-				chatId: CHAT,
-			}));
+			setReply('start_group_chat', { chatId: CHAT });
 			await client.groupChats.create({ name: 'Plain', participantIds: [A1] });
 			const message = bridge.sent('start_group_chat')[0];
 			expect(message).not.toHaveProperty('moderatorAgentId');
 			expect(message).not.toHaveProperty('message');
 
 			bridge.clearReceived();
-			expect(await client.groupChats.create({ name: ' ', participantIds: [A1] })).toMatchObject({
-				ok: false,
-				error: { code: 'invalid', method: 'groupChats.create' },
-			});
-			expect(await client.groupChats.create({ name: 'x', participantIds: [] })).toMatchObject({
-				ok: false,
-				error: { code: 'invalid' },
-			});
-			expect(
-				await client.groupChats.create({ name: 'x', participantIds: ['nobody'] })
-			).toMatchObject({
-				ok: false,
-				error: { code: 'not-found' },
-			});
-			expect(
-				await client.groupChats.create({
-					name: 'x',
-					participantIds: [A1],
-					moderatorAgentId: 'nobody',
-				})
-			).toMatchObject({ ok: false, error: { code: 'not-found' } });
+			for (const [input, code] of [
+				[{ name: ' ', participantIds: [A1] }, 'invalid'],
+				[{ name: 'x', participantIds: [] }, 'invalid'],
+				[{ name: 'x', participantIds: ['nobody'] }, 'not-found'],
+				[{ name: 'x', participantIds: [A1], moderatorAgentId: 'nobody' }, 'not-found'],
+			] as const) {
+				expect(await client.groupChats.create(input as never)).toMatchObject({
+					ok: false,
+					error: { code },
+				});
+			}
 			expect(bridge.sent('start_group_chat')).toEqual([]);
 		});
 
 		it('reports the desktop words when it refuses a create', async () => {
 			await connect();
-			bridge.typed.set('start_group_chat', () => ({
-				type: 'start_group_chat_result',
-				success: false,
+			setFail('start_group_chat', {
 				error: '2 agents answer to @Alpha; rename one so the mention is unambiguous',
-			}));
+			});
 			expect(await client.groupChats.create({ name: 'x', participantIds: [A1] })).toMatchObject({
 				ok: false,
 				error: { message: expect.stringContaining('2 agents answer to @Alpha') },
@@ -3189,16 +3150,13 @@ describe('createWsMaestroClient', () => {
 
 		it('sends a message, and reads a bare false as the chat being busy or gone', async () => {
 			await connect();
-			bridge.typed.set('send_group_chat_message', reply('send_group_chat_message_result'));
+			setReply('send_group_chat_message');
 			expect(await client.groupChats.send(CHAT, 'hello')).toEqual({ ok: true, value: undefined });
 			expect(bridge.sent('send_group_chat_message')).toEqual([
 				expect.objectContaining({ chatId: CHAT, message: 'hello' }),
 			]);
 
-			bridge.typed.set('send_group_chat_message', () => ({
-				type: 'send_group_chat_message_result',
-				success: false,
-			}));
+			setFail('send_group_chat_message');
 			expect(await client.groupChats.send(CHAT, 'again')).toMatchObject({
 				ok: false,
 				error: { code: 'rejected', method: 'groupChats.send' },
@@ -3212,7 +3170,7 @@ describe('createWsMaestroClient', () => {
 		it('steers new text or a queued item, and reads a host refusal as rejected', async () => {
 			await connect();
 			const result = { outcome: 'delivered', verdict: 'delivered', targets: ['Moderator'] };
-			bridge.typed.set('steer_group_chat', reply('steer_group_chat_result', { result }));
+			setReply('steer_group_chat', { result });
 			expect(await client.groupChats.steer(CHAT, { message: 'use tabs', readOnly: true })).toEqual({
 				ok: true,
 				value: result,
@@ -3223,11 +3181,7 @@ describe('createWsMaestroClient', () => {
 				expect.objectContaining({ chatId: CHAT, itemId: 'q-1' }),
 			]);
 
-			bridge.typed.set('steer_group_chat', () => ({
-				type: 'steer_group_chat_result',
-				success: false,
-				error: 'The chat is gone.',
-			}));
+			setFail('steer_group_chat', { error: 'The chat is gone.' });
 			expect(await client.groupChats.steer(CHAT, { message: 'x' })).toMatchObject({
 				ok: false,
 				error: { code: 'rejected', method: 'groupChats.steer', message: 'The chat is gone.' },
@@ -3236,7 +3190,7 @@ describe('createWsMaestroClient', () => {
 
 		it('stops a chat', async () => {
 			await connect();
-			bridge.typed.set('stop_group_chat', reply('stop_group_chat_result'));
+			setReply('stop_group_chat');
 			expect(await client.groupChats.stop(CHAT)).toEqual({ ok: true, value: undefined });
 			expect(bridge.sent('stop_group_chat')).toEqual([expect.objectContaining({ chatId: CHAT })]);
 		});
@@ -3244,15 +3198,12 @@ describe('createWsMaestroClient', () => {
 		it('reads, approves, and cancels a workflow run, and answers a refusal as rejected', async () => {
 			await connect();
 			const run = { status: 'running' };
-			bridge.typed.set('group_chat_workflow', reply('group_chat_workflow_result', { run }));
+			setReply('group_chat_workflow', { run });
 			expect(await client.groupChats.workflow(CHAT, 'approve')).toEqual({ ok: true, value: run });
 			expect(bridge.sent('group_chat_workflow')).toEqual([
 				expect.objectContaining({ chatId: CHAT, action: 'approve' }),
 			]);
-			bridge.typed.set(
-				'group_chat_workflow',
-				reply('group_chat_workflow_result', { success: false, error: 'Nothing to cancel.' })
-			);
+			setFail('group_chat_workflow', { error: 'Nothing to cancel.' });
 			expect(await client.groupChats.workflow(CHAT, 'cancel')).toMatchObject({
 				ok: false,
 				error: { code: 'rejected', message: 'Nothing to cancel.' },
@@ -3329,12 +3280,10 @@ describe('createWsMaestroClient', () => {
 	// -----------------------------------------------------------------------
 
 	describe('consults (XM-1 to XM-3)', () => {
+		beforeEach(connect);
+
 		it('asks through cross_agent_ask, attributed to the asker, and returns the answer', async () => {
-			await connect();
-			bridge.typed.set(
-				'cross_agent_ask',
-				reply('cross_agent_ask_result', { answer: 'Use main.', targetAgentName: 'Beta' })
-			);
+			setReply('cross_agent_ask', { answer: 'Use main.', targetAgentName: 'Beta' });
 			expect(
 				await client.consults.ask({
 					targetAgentId: 'a2',
@@ -3358,8 +3307,7 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it("asks a /btw side question of the host's tab on the same message", async () => {
-			await connect();
-			bridge.typed.set('cross_agent_ask', reply('cross_agent_ask_result', { answer: 'teal' }));
+			setReply('cross_agent_ask', { answer: 'teal' });
 			expect(
 				await client.consults.ask({
 					targetAgentId: 'a2',
@@ -3374,15 +3322,13 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('keeps the consult read-only and out of the desktop: no tab, no turn, no focus message', async () => {
-			await connect();
-			bridge.typed.set('cross_agent_ask', reply('cross_agent_ask_result', { answer: 'ok' }));
+			setReply('cross_agent_ask', { answer: 'ok' });
 			await client.consults.ask({ targetAgentId: 'a2', question: 'q' });
 			expect(bridge.received.map((frame) => frame.type)).toEqual(['cross_agent_ask']);
 		});
 
 		it('clamps the wait to the host bounds', async () => {
-			await connect();
-			bridge.typed.set('cross_agent_ask', reply('cross_agent_ask_result', { answer: 'late' }));
+			setReply('cross_agent_ask', { answer: 'late' });
 			await client.consults.ask({ targetAgentId: 'a2', question: 'q', timeoutMs: 1 });
 			await client.consults.ask({ targetAgentId: 'a2', question: 'q', timeoutMs: 9e9 });
 			expect(bridge.sent('cross_agent_ask').map((frame) => frame.timeoutMs)).toEqual([
@@ -3391,23 +3337,13 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('reports the host reason when the agent is gone, did not answer, or was stopped', async () => {
-			await connect();
-			bridge.typed.set('cross_agent_ask', () => ({
-				type: 'cross_agent_ask_result',
-				success: false,
-				error: 'Agent not found',
-			}));
+			setFail('cross_agent_ask', { error: 'Agent not found' });
 			expect(await client.consults.ask({ targetAgentId: 'zz', question: 'q' })).toMatchObject({
 				ok: false,
 				error: { code: 'not-found', method: 'consults.ask' },
 			});
 
-			bridge.typed.set('cross_agent_ask', () => ({
-				type: 'cross_agent_ask_result',
-				success: false,
-				canceled: true,
-				targetAgentName: 'Beta',
-			}));
+			setFail('cross_agent_ask', { canceled: true, targetAgentName: 'Beta' });
 			expect(await client.consults.ask({ targetAgentId: 'a2', question: 'q' })).toMatchObject({
 				ok: false,
 				error: { code: 'rejected', message: 'The consult with Beta was stopped.' },
@@ -3415,7 +3351,6 @@ describe('createWsMaestroClient', () => {
 		});
 
 		it('refuses an empty question and a self-consult without a call, and needs a host', async () => {
-			await connect();
 			expect(await client.consults.ask({ targetAgentId: 'a2', question: '  ' })).toMatchObject({
 				ok: false,
 				error: { code: 'invalid' },

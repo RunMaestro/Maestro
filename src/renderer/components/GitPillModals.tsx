@@ -2,9 +2,8 @@
  * GitPillModals - host for the modals launched from the header git pill menu.
  *
  * Mounted once from AppStandaloneModals. It subscribes to just its two modal
- * IDs (rather than joining the broad useModalActions bundle) so unrelated modal
- * traffic doesn't re-render it, and it keeps the pill's launch path free of
- * prop drilling through MainPanel.
+ * IDs so unrelated modal traffic doesn't re-render it, and it keeps the pill's
+ * launch path free of prop drilling through MainPanel.
  */
 
 import { memo } from 'react';

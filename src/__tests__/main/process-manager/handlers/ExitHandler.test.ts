@@ -12,15 +12,6 @@ import { EventEmitter } from 'events';
 
 // ── Mocks ──────────────────────────────────────────────────────────────────
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 vi.mock('../../../../shared/maestro-lib/parsers/error-patterns', () => ({
 	getErrorPatterns: vi.fn(() => ({})),
 	matchErrorPattern: vi.fn(() => null),
@@ -42,10 +33,6 @@ vi.mock('../../../../shared/maestro-lib/parsers/usage-aggregator', () => ({
 
 vi.mock('../../../../main/process-manager/utils/imageUtils', () => ({
 	cleanupTempFiles: vi.fn(),
-}));
-
-vi.mock('../../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
 }));
 
 // SSH config resolution: real getters require initialized stores, which don't
@@ -80,7 +67,7 @@ vi.mock('../../../../main/utils/remote-fs', () => ({
 
 import { ExitHandler } from '../../../../main/process-manager/handlers/ExitHandler';
 import { StdoutHandler } from '../../../../main/process-manager/handlers/StdoutHandler';
-import { ClaudeOutputParser } from '../../../../main/parsers/claude-output-parser';
+import { ClaudeOutputParser } from '../../../../shared/maestro-lib/parsers/claude-output-parser';
 import { CodexOutputParser } from '../../../../main/parsers/codex-output-parser';
 import {
 	nextSpawnGeneration,

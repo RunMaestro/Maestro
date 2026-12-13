@@ -12,7 +12,6 @@
 // of the modal's "Publish anyway".
 
 import { resolveAgentId } from '../services/storage';
-import { withMaestroClient } from '../services/maestro-client';
 import {
 	isSecretScreenRefusal,
 	secretScreenReportLines,
@@ -20,8 +19,13 @@ import {
 	type SecretFinding,
 } from '../../shared/secretScan';
 import type { CreateGistResult } from '../../shared/gitUtils';
-import { ExitCode, exitWith, exitCodeForError } from '../exit-codes';
-import { exitIfMaestroNotRunning } from '../services/session-command';
+import { exitCodeForError } from '../exit-codes';
+import {
+	emitCodedError,
+	exitIfMaestroNotRunning,
+	sendSimpleCommand,
+} from '../services/session-command';
+import { errorText } from '../../shared/serializeError';
 
 interface GistCreateOptions {
 	description?: string;
@@ -42,19 +46,14 @@ interface GistCreateResponse {
 	secretScreenNote?: string;
 }
 
-function emitErrorJson(error: string, code: string, extra?: Partial<GistCreateResponse>): void {
-	const payload: GistCreateResponse = { success: false, error, code, ...extra };
-	console.log(JSON.stringify(payload, null, 2));
-}
-
 export async function gistCreate(agentIdArg: string, options: GistCreateOptions): Promise<void> {
 	let agentId: string;
 	try {
 		agentId = resolveAgentId(agentIdArg);
 	} catch (error) {
-		const msg = error instanceof Error ? error.message : 'Unknown error';
-		emitErrorJson(msg, 'AGENT_NOT_FOUND');
-		exitWith(exitCodeForError(error));
+		return emitCodedError(errorText(error), 'AGENT_NOT_FOUND', {
+			exitCode: exitCodeForError(error),
+		});
 	}
 
 	const description = options.description ?? '';
@@ -65,39 +64,36 @@ export async function gistCreate(agentIdArg: string, options: GistCreateOptions)
 	// caller named, and a gist is readable by anyone with the URL.
 	const agentSessionId = options.session?.trim();
 	if (options.session !== undefined && !agentSessionId) {
-		emitErrorJson('--session requires a non-empty session id', 'INVALID_SESSION');
-		exitWith(ExitCode.GeneralError);
+		return emitCodedError('--session requires a non-empty session id', 'INVALID_SESSION');
 	}
 
 	try {
-		const result = await withMaestroClient((client) =>
-			client.sendCommand<CreateGistResult>(
-				{
-					type: 'create_gist',
-					sessionId: agentId,
-					description,
-					isPublic,
-					...(agentSessionId ? { agentSessionId } : {}),
-					...(options.allowSecrets === true ? { allowSecrets: true } : {}),
-				},
-				'create_gist_result',
-				60000
-			)
+		const result = await sendSimpleCommand<CreateGistResult>(
+			{
+				type: 'create_gist',
+				sessionId: agentId,
+				description,
+				isPublic,
+				...(agentSessionId ? { agentSessionId } : {}),
+				...(options.allowSecrets === true ? { allowSecrets: true } : {}),
+			},
+			'create_gist_result',
+			60000
 		);
 
 		if (isSecretScreenRefusal(result)) {
 			// stdout stays one JSON document; the readable list goes to stderr.
-			emitErrorJson(result.error ?? 'Possible secrets found', SECRETS_FOUND_CODE, {
-				secretFindings: result.secretFindings,
-				...(result.secretScreenNote ? { secretScreenNote: result.secretScreenNote } : {}),
+			return emitCodedError(result.error ?? 'Possible secrets found', SECRETS_FOUND_CODE, {
+				extra: {
+					secretFindings: result.secretFindings,
+					...(result.secretScreenNote ? { secretScreenNote: result.secretScreenNote } : {}),
+				},
+				stderrNote: secretScreenReportLines(result).join('\n'),
 			});
-			for (const line of secretScreenReportLines(result)) console.error(line);
-			exitWith(ExitCode.GeneralError);
 		}
 
 		if (!result.success || !result.gistUrl) {
-			emitErrorJson(result.error ?? 'Failed to create gist', 'GIST_CREATE_FAILED');
-			exitWith(ExitCode.GeneralError);
+			return emitCodedError(result.error ?? 'Failed to create gist', 'GIST_CREATE_FAILED');
 		}
 
 		const response: GistCreateResponse = {
@@ -109,8 +105,8 @@ export async function gistCreate(agentIdArg: string, options: GistCreateOptions)
 		console.log(JSON.stringify(response, null, 2));
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: true, indent: 2 });
-		const msg = error instanceof Error ? error.message : String(error);
-		emitErrorJson(`Gist creation failed: ${msg}`, 'GIST_CREATE_FAILED');
-		exitWith(exitCodeForError(error));
+		return emitCodedError(`Gist creation failed: ${errorText(error)}`, 'GIST_CREATE_FAILED', {
+			exitCode: exitCodeForError(error),
+		});
 	}
 }

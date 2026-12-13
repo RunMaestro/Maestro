@@ -74,10 +74,6 @@ vi.mock('../../../main/maestro-run', () => ({
 	),
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 /** What the System One service answers for the agent asked about. Off unless a test sets it. */
 const systemOne = vi.hoisted(() => ({
 	getSystemOneAgentAccess: vi.fn(),

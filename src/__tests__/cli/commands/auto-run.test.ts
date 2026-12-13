@@ -12,6 +12,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { installCliProcessSpies } from '../helpers/cliCommandHarness';
 
 // Mock fs
 vi.mock('fs', () => ({
@@ -63,9 +64,11 @@ describe('auto-run command', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		({
+			consoleSpy: consoleSpy,
+			consoleErrorSpy: consoleErrorSpy,
+			processExitSpy: processExitSpy,
+		} = installCliProcessSpies({ exitBehavior: 'noop' }));
 	});
 
 	it('should configure auto-run with valid document paths', async () => {
@@ -73,10 +76,9 @@ describe('auto-run command', () => {
 		vi.mocked(resolveTargetSessionId).mockReturnValue('agent-123');
 		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
 			const mockClient = {
-				sendCommand: vi.fn().mockResolvedValue({
-					type: 'configure_auto_run_result',
-					success: true,
-				}),
+				sendCommand: vi
+					.fn()
+					.mockResolvedValue({ type: 'configure_auto_run_result', success: true }),
 			};
 			return action(mockClient as never);
 		});
@@ -280,10 +282,9 @@ describe('auto-run command', () => {
 		vi.mocked(resolveTargetSessionId).mockReturnValue('full-agent-uuid-123');
 		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
 			const mockClient = {
-				sendCommand: vi.fn().mockResolvedValue({
-					type: 'configure_auto_run_result',
-					success: true,
-				}),
+				sendCommand: vi
+					.fn()
+					.mockResolvedValue({ type: 'configure_auto_run_result', success: true }),
 			};
 			return action(mockClient as never);
 		});
@@ -391,10 +392,7 @@ describe('auto-run command', () => {
 		const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
 		await expect(
-			autoRun(['/path/to/doc.md'], {
-				agent: 'agent-123',
-				baseBranch: 'rc',
-			})
+			autoRun(['/path/to/doc.md'], { agent: 'agent-123', baseBranch: 'rc' })
 		).rejects.toThrow('process.exit');
 
 		expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('--base-branch'));

@@ -12,24 +12,15 @@
 import { describe, it, expect } from 'vitest';
 import { mapThemeToXterm, evaluateCustomKeyEvent } from '../../../renderer/components/XTerminal';
 import type { Theme } from '../../../shared/theme-types';
+import { createMockTheme } from '../../helpers/mockTheme';
 
 function makeTheme(overrides: Partial<Theme['colors']> = {}, mode: Theme['mode'] = 'dark'): Theme {
-	return {
+	return createMockTheme({
 		id: 'test',
 		name: 'Test',
 		mode,
-		colors: {
-			bgMain: '#1e1e1e',
-			bgPanel: '#252526',
-			bgInput: '#3c3c3c',
-			textMain: '#d4d4d4',
-			textMuted: '#858585',
-			accent: '#569cd6',
-			accentDim: '#264f78',
-			border: '#3e3e42',
-			...overrides,
-		},
-	} as unknown as Theme;
+		colors: overrides,
+	});
 }
 
 describe('mapThemeToXterm', () => {

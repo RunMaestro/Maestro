@@ -60,6 +60,7 @@ import type {
 	RenameTabResult,
 	SnoozeCommandCallback,
 	ClosedTabCommandCallback,
+	DeleteSessionCallback,
 	RecallCommandCallback,
 	MessagePinCommandCallback,
 	TabContextOpCallback,
@@ -267,7 +268,8 @@ export interface MessageHandlerCallbacks {
 		hidden?: boolean,
 		consultChain?: ConsultChain,
 		mentionRouting?: MentionRouting,
-		control?: import('../../../../shared/pianola/pianola-dispatch').PianolaNewTabControl
+		control?: import('../../../../shared/pianola/pianola-dispatch').PianolaNewTabControl,
+		quietCompletion?: boolean
 	) => Promise<import('../../types').NewAITabWithPromptResult>;
 	/** Stop a running turn, the agent's or one tab's (`maestro-cli interrupt`). */
 	interruptSession: InterruptSessionCallback;
@@ -384,7 +386,7 @@ export interface MessageHandlerCallbacks {
 		sessionId: string,
 		folderPath: string
 	) => Promise<{ success: boolean; error?: string }>;
-	getSessions: () => Array<{
+	getSessions: (hostRoster?: boolean) => Array<{
 		id: string;
 		name: string;
 		toolType: string;
@@ -459,7 +461,7 @@ export interface MessageHandlerCallbacks {
 		},
 		background?: boolean
 	) => Promise<{ success: boolean; sessionId?: string; error?: string }>;
-	deleteSession: (sessionId: string) => Promise<boolean>;
+	deleteSession: DeleteSessionCallback;
 	renameSession: (sessionId: string, newName: string) => Promise<boolean>;
 	updateSessionCwd: (
 		sessionId: string,

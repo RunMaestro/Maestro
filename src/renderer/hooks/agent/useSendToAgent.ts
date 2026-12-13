@@ -35,6 +35,7 @@ import { resolveTabNativeProvider } from '../../utils/providerTabSessions';
 import { extractTabContext } from '../../utils/contextExtractor';
 import { createMergedSession } from '../../utils/tabHelpers';
 import { applyDefaultAgentTokenProxy } from '../../services/agentGateway';
+import { getSessionDisplayName, recordAgentCreated } from '../../utils/sessionHelpers';
 import { classifyTransferError } from '../../components/TransferErrorModal';
 import { generateId } from '../../utils/ids';
 import { useOperationStore } from '../../stores/operationStore';
@@ -101,13 +102,6 @@ const INITIAL_PROGRESS: GroomingProgress = {
 	progress: 0,
 	message: 'Preparing to transfer context...',
 };
-
-/**
- * Get the display name for a session
- */
-function getSessionDisplayName(session: Session): string {
-	return session.name || session.projectRoot.split('/').pop() || 'Unnamed Session';
-}
 
 /**
  * Generate a name for the transferred session
@@ -672,14 +666,7 @@ Please confirm you've reviewed this context and let me know you're ready to cont
 				await applyDefaultAgentTokenProxy(newSession.id);
 				// A new agent in the Left Bar: record it like every other creation path,
 				// so the Usage Dashboard's agent count includes it after it is deleted.
-				void window.maestro.stats.recordSessionCreated({
-					sessionId: newSession.id,
-					agentType: newSession.toolType,
-					projectPath: newSession.projectRoot,
-					createdAt: newSession.createdAt || Date.now(),
-					isRemote: Boolean(newSession.sessionSshRemoteConfig?.enabled),
-					isWorktree: false,
-				});
+				recordAgentCreated(newSession);
 
 				// Log transfer operation to history
 				const targetAgentName = getAgentDisplayName(targetAgent);

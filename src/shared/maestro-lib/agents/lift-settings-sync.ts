@@ -492,6 +492,10 @@ export const AGENT_PATCH_FEDERATION: Readonly<Record<AgentPatchField, Federation
 		why: "The host's turns reach every other agent on the host.",
 	},
 	peerDescription: { scope: 'shared', why: 'Every agent that reaches this one reads it.' },
+	sessionKind: {
+		scope: 'machine',
+		why: 'Studio Left Bar organization (quick thread vs long-lasting agent) belongs to each machine.',
+	},
 };
 
 /**

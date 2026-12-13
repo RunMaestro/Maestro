@@ -30,9 +30,6 @@ afterEach(() => {
 });
 
 // Keep Sentry inert; constructing a WebServer should never reach it.
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
 
 // The LAN address probe touches the real network; pin it. The address watcher
 // still needs the module's other exports.
@@ -443,5 +440,28 @@ describe('WebServer origin policy', () => {
 			origin: 'https://abc-def.trycloudflare.com',
 		});
 		expect(res.statusCode).toBe(200);
+	});
+});
+
+describe('WebServer.newAITabWithPromptFromMain', () => {
+	it('hands hidden and quietCompletion to the callback in their own slots', async () => {
+		const newAITabWithPrompt = vi.fn().mockResolvedValue({ success: true });
+		const server = new WebServer(0);
+		server.registerCallbacks({ newAITabWithPrompt });
+		await server.newAITabWithPromptFromMain('agent-1', 'result', {
+			hidden: true,
+			quietCompletion: true,
+		});
+		// sessionId, prompt, background, hidden, consultChain, mentionRouting, control, quietCompletion
+		expect(newAITabWithPrompt).toHaveBeenCalledWith(
+			'agent-1',
+			'result',
+			true,
+			true,
+			undefined,
+			undefined,
+			undefined,
+			true
+		);
 	});
 });

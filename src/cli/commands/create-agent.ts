@@ -10,8 +10,8 @@
 // dialog's own rules live (`services/groupSeededCreate.ts`).
 
 import * as path from 'path';
-import { withMaestroClient } from '../services/maestro-client';
 import { formatError, formatSuccess } from '../output/formatter';
+import { ExitCode, exitWith } from '../exit-codes';
 import { AGENT_IDS } from '../../shared/agentIds';
 import { AGENT_CREATION_CLI_TIMEOUT_MS } from '../../shared/agentConstants';
 import {
@@ -19,7 +19,7 @@ import {
 	isCodexTransport,
 	type CodexTransport,
 } from '../../shared/codexTransport';
-import { parseCliBool, resolveAgentCwdArg } from '../utils/parse';
+import { parseCliBool, parseCliEnvVars, resolveAgentCwdArg } from '../utils/parse';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import { parseGatewayUrlEdit } from '../../shared/local-models/gateway';
 import {
@@ -44,10 +44,14 @@ import {
 	type ToolType,
 } from '../../shared/types';
 import type { GroupSeededCreateReport } from '../../shared/groupAgentDefaults';
-import { ExitCode, exitWith } from '../exit-codes';
-import { failCommand, failFromError } from '../services/session-command';
-import { exitIfMaestroNotRunning } from '../services/session-command';
+import {
+	exitIfMaestroNotRunning,
+	failCommand,
+	failFromError,
+	sendSimpleCommand,
+} from '../services/session-command';
 import { resolveSshRemoteId } from '../services/storage';
+import { errorText } from '../../shared/serializeError';
 
 /**
  * Every provider ID `create-agent --type` accepts, in registry order. The
@@ -68,6 +72,7 @@ interface CreateAgentOptions {
 	 * stand in for it. Absent means the type was typed.
 	 */
 	typeExplicit?: boolean;
+	kind?: string;
 	group?: string;
 	/** `--no-group-defaults` sets this to `false`. */
 	groupDefaults?: boolean;
@@ -102,20 +107,14 @@ export async function sendCreateSession(
 ): Promise<
 	{ success: boolean; sessionId?: string; error?: string } & Partial<GroupSeededCreateReport>
 > {
-	return withMaestroClient((client) =>
-		client.sendCommand<
-			{
-				type: string;
-				success: boolean;
-				sessionId?: string;
-				error?: string;
-			} & Partial<GroupSeededCreateReport>
-		>(
-			{ ...payload, type: 'create_session' },
-			'create_session_result',
-			AGENT_CREATION_CLI_TIMEOUT_MS
-		)
-	);
+	return sendSimpleCommand<
+		{
+			type: string;
+			success: boolean;
+			sessionId?: string;
+			error?: string;
+		} & Partial<GroupSeededCreateReport>
+	>({ ...payload, type: 'create_session' }, 'create_session_result', AGENT_CREATION_CLI_TIMEOUT_MS);
 }
 
 /** The peer flags join the create options: the New Agent dialog has a Peers tab. */
@@ -168,6 +167,18 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 		return;
 	}
 
+	let sessionKind: 'agent' | 'conversation' | undefined;
+	if (options.kind !== undefined) {
+		const normalizedKind = options.kind.trim().toLowerCase();
+		if (normalizedKind !== 'agent' && normalizedKind !== 'conversation') {
+			return failCommand(
+				`Invalid --kind "${options.kind}". Must be one of: agent, conversation`,
+				options.json
+			);
+		}
+		sessionKind = normalizedKind;
+	}
+
 	// `--cwd` is required unless `--ssh-cwd` (over SSH) or the group names a
 	// working directory. Over SSH the working directory is a path on the REMOTE,
 	// and the New Agent dialog stores it as both the agent's cwd and its
@@ -197,19 +208,10 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 	// Parse --env KEY=VALUE pairs into a Record
 	let customEnvVars: Record<string, string> | undefined;
 	if (options.env && options.env.length > 0) {
-		customEnvVars = {};
-		for (const entry of options.env) {
-			const eqIndex = entry.indexOf('=');
-			if (eqIndex === -1) {
-				const msg = `Invalid --env format "${entry}". Expected KEY=VALUE`;
-				if (options.json) {
-					console.log(JSON.stringify({ success: false, error: msg }));
-				} else {
-					console.error(formatError(msg));
-				}
-				exitWith(ExitCode.GeneralError);
-			}
-			customEnvVars[entry.slice(0, eqIndex)] = entry.slice(eqIndex + 1);
+		try {
+			customEnvVars = parseCliEnvVars(options.env);
+		} catch (error) {
+			return failCommand(errorText(error), options.json);
 		}
 	}
 
@@ -218,13 +220,7 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 	if (options.contextWindow !== undefined) {
 		customContextWindow = parseInt(options.contextWindow, 10);
 		if (isNaN(customContextWindow) || customContextWindow < 1) {
-			const msg = '--context-window must be a positive integer';
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: msg }));
-			} else {
-				console.error(formatError(msg));
-			}
-			exitWith(ExitCode.GeneralError);
+			return failCommand('--context-window must be a positive integer', options.json);
 		}
 	}
 
@@ -232,25 +228,17 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 	let codexTransport: CodexTransport | undefined;
 	if (options.codexTransport !== undefined) {
 		if (options.type !== 'codex') {
-			const msg = `--codex-transport only applies to Codex agents; "${name}" is a ${options.type} agent.`;
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: msg }));
-			} else {
-				console.error(formatError(msg));
-			}
-			process.exit(1);
-			return;
+			return failCommand(
+				`--codex-transport only applies to Codex agents; "${name}" is a ${options.type} agent.`,
+				options.json
+			);
 		}
 		const normalized = options.codexTransport.trim().toLowerCase();
 		if (!isCodexTransport(normalized)) {
-			const msg = `--codex-transport expects ${CODEX_TRANSPORTS.join(' or ')}, got "${options.codexTransport}"`;
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: msg }));
-			} else {
-				console.error(formatError(msg));
-			}
-			process.exit(1);
-			return;
+			return failCommand(
+				`--codex-transport expects ${CODEX_TRANSPORTS.join(' or ')}, got "${options.codexTransport}"`,
+				options.json
+			);
 		}
 		codexTransport = normalized;
 	}
@@ -262,13 +250,7 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 		try {
 			syncHistory = parseCliBool(options.syncHistoryToRemote, '--sync-history-to-remote');
 		} catch (error) {
-			const msg = error instanceof Error ? error.message : String(error);
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: msg }));
-			} else {
-				console.error(formatError(msg));
-			}
-			exitWith(ExitCode.GeneralError);
+			return failCommand(errorText(error), options.json);
 		}
 	}
 
@@ -285,13 +267,7 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 		try {
 			remoteId = resolveSshRemoteId(options.sshRemote);
 		} catch (error) {
-			const msg = error instanceof Error ? error.message : String(error);
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: msg }));
-			} else {
-				console.error(formatError(msg));
-			}
-			process.exit(1);
+			return failCommand(errorText(error), options.json);
 		}
 		sessionSshRemoteConfig = {
 			enabled: true,
@@ -309,12 +285,7 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 		};
 	} else if (syncHistory !== undefined) {
 		const msg = '--sync-history-to-remote requires --ssh-remote';
-		if (options.json) {
-			console.log(JSON.stringify({ success: false, error: msg }));
-		} else {
-			console.error(formatError(msg));
-		}
-		exitWith(ExitCode.GeneralError);
+		failCommand(msg, options.json);
 	}
 
 	// `--gateway-url <url|none>`: the New Agent Models tab's gateway. Checked
@@ -325,12 +296,7 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 		const edit = parseGatewayUrlEdit(type, options.gatewayUrl);
 		if (!edit.ok) {
 			const msg = `--gateway-url: ${edit.error}`;
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: msg }));
-			} else {
-				console.error(formatError(msg));
-			}
-			exitWith(ExitCode.GeneralError);
+			failCommand(msg, options.json);
 		}
 		gatewayUrl = edit.gatewayUrl ?? undefined;
 	}
@@ -346,12 +312,7 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 		await reportedRunOnFlagContext(options)
 	);
 	if (runOnEdit.kind === 'refused') {
-		if (options.json) {
-			console.log(JSON.stringify({ success: false, error: runOnEdit.error }));
-		} else {
-			console.error(formatError(runOnEdit.error));
-		}
-		exitWith(ExitCode.GeneralError);
+		failCommand(runOnEdit.error, options.json);
 	}
 	if (runOnEdit.kind === 'set') runOn = runOnEdit.target;
 
@@ -360,12 +321,7 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 	const gatewayProblem = runOnGatewayEditProblem(runOn, { gatewayUrl });
 	if (gatewayProblem) {
 		const msg = `--gateway-url: ${gatewayProblem}`;
-		if (options.json) {
-			console.log(JSON.stringify({ success: false, error: msg }));
-		} else {
-			console.error(formatError(msg));
-		}
-		exitWith(ExitCode.GeneralError);
+		failCommand(msg, options.json);
 	}
 
 	// `--model auto`: the Auto choice of the New Agent model picker, stored as
@@ -379,12 +335,7 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 		);
 		if (problem) {
 			const msg = `--model auto: ${problem}`;
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: msg }));
-			} else {
-				console.error(formatError(msg));
-			}
-			exitWith(ExitCode.GeneralError);
+			failCommand(msg, options.json);
 		}
 		customModel = AUTO_MODEL;
 	}
@@ -436,6 +387,7 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 	}
 	if (options.providerPath) payload.customProviderPath = options.providerPath;
 	if (codexTransport) payload.codexTransport = codexTransport;
+	if (sessionKind) payload.sessionKind = sessionKind;
 	if (sessionSshRemoteConfig) payload.sessionSshRemoteConfig = sessionSshRemoteConfig;
 	if (options.autoRunFolder) payload.autoRunFolderPath = path.resolve(options.autoRunFolder);
 	if (gatewayUrl) payload.gatewayUrl = gatewayUrl;
@@ -449,15 +401,13 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 		let peerError: string | undefined;
 		if (result.success && result.sessionId && peerPatch) {
 			try {
-				const peers = await withMaestroClient((client) =>
-					client.sendCommand<{ success: boolean; error?: string }>(
-						{ type: 'update_session_config', sessionId: result.sessionId, configPatch: peerPatch },
-						'update_session_config_result'
-					)
+				const peers = await sendSimpleCommand<{ success: boolean; error?: string }>(
+					{ type: 'update_session_config', sessionId: result.sessionId, configPatch: peerPatch },
+					'update_session_config_result'
 				);
 				if (!peers.success) peerError = peers.error || 'The peers could not be saved';
 			} catch (error) {
-				peerError = error instanceof Error ? error.message : String(error);
+				peerError = errorText(error);
 			}
 			if (peerError) {
 				const msg = `Created agent "${name}" (${result.sessionId}), but its peers were not saved: ${peerError}. Set them with update-agent --peer.`;
@@ -481,6 +431,7 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 						agentId: result.sessionId,
 						name,
 						type,
+						...(sessionKind ? { sessionKind } : {}),
 						background,
 						seededFromGroup: result.seededFromGroup ?? null,
 						...(result.skipped?.length ? { seedSkipped: result.skipped } : {}),
@@ -510,22 +461,10 @@ export async function createAgent(name: string, options: CreateAgentFlags): Prom
 				if (peerPatch) console.log('  Peers: saved (read them with show agent)');
 			}
 		} else {
-			const msg = result.error || 'Failed to create agent';
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: msg }));
-			} else {
-				console.error(formatError(msg));
-			}
-			exitWith(ExitCode.GeneralError);
+			return failCommand(result.error || 'Failed to create agent', options.json);
 		}
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: options.json });
-		const msg = error instanceof Error ? error.message : String(error);
-		if (options.json) {
-			console.log(JSON.stringify({ success: false, error: msg }));
-		} else {
-			console.error(formatError(msg));
-		}
-		exitWith(ExitCode.GeneralError);
+		return failCommand(errorText(error), options.json);
 	}
 }

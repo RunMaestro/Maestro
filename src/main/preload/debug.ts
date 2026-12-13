@@ -7,6 +7,7 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import {
 	AUTO_RUN_SNAPSHOT_REQUEST_CHANNEL,
 	type AutoRunSnapshotReply,
@@ -188,24 +189,16 @@ export function createDebugApi() {
 
 		// Subscribe to capture progress (stopping -> compressing -> done). Returns
 		// an unsubscribe function. Mirrors the documentGraph:filesChanged pattern.
-		onProfilingProgress: (handler: (event: ProfilingProgressEvent) => void) => {
-			const wrapped = (_event: Electron.IpcRendererEvent, data: ProfilingProgressEvent) =>
-				handler(data);
-			ipcRenderer.on('debug:profilingProgress', wrapped);
-			return () => ipcRenderer.removeListener('debug:profilingProgress', wrapped);
-		},
+		onProfilingProgress: (handler: (event: ProfilingProgressEvent) => void) =>
+			subscribeIpc('debug:profilingProgress', handler),
 
 		/**
 		 * Answer main's request for this window's Auto Run snapshots, made when a
 		 * package is built with no renderer in the loop (`maestro-cli
 		 * support-package`, Feedback's support package). Returns the unsubscribe.
 		 */
-		onAutoRunSnapshotRequest: (callback: (responseChannel: string) => void): (() => void) => {
-			const handler = (_event: Electron.IpcRendererEvent, responseChannel: string) =>
-				callback(responseChannel);
-			ipcRenderer.on(AUTO_RUN_SNAPSHOT_REQUEST_CHANNEL, handler);
-			return () => ipcRenderer.removeListener(AUTO_RUN_SNAPSHOT_REQUEST_CHANNEL, handler);
-		},
+		onAutoRunSnapshotRequest: (callback: (responseChannel: string) => void): (() => void) =>
+			subscribeIpc(AUTO_RUN_SNAPSHOT_REQUEST_CHANNEL, callback),
 
 		sendAutoRunSnapshotResponse: (responseChannel: string, reply: AutoRunSnapshotReply): void => {
 			ipcRenderer.send(responseChannel, reply);
@@ -215,12 +208,8 @@ export function createDebugApi() {
 		 * Subscribe to the buffer watchdog ending a recording. Returns an
 		 * unsubscribe function.
 		 */
-		onProfilingAutoStopped: (handler: (event: ProfilingAutoStoppedEvent) => void) => {
-			const wrapped = (_event: Electron.IpcRendererEvent, data: ProfilingAutoStoppedEvent) =>
-				handler(data);
-			ipcRenderer.on('debug:profilingAutoStopped', wrapped);
-			return () => ipcRenderer.removeListener('debug:profilingAutoStopped', wrapped);
-		},
+		onProfilingAutoStopped: (handler: (event: ProfilingAutoStoppedEvent) => void) =>
+			subscribeIpc('debug:profilingAutoStopped', handler),
 	};
 }
 
@@ -236,14 +225,7 @@ export function createDocumentGraphApi() {
 
 		onFilesChanged: (
 			handler: (data: { rootPath: string; changes: DocumentGraphChange[] }) => void
-		) => {
-			const wrappedHandler = (
-				_event: Electron.IpcRendererEvent,
-				data: { rootPath: string; changes: DocumentGraphChange[] }
-			) => handler(data);
-			ipcRenderer.on('documentGraph:filesChanged', wrappedHandler);
-			return () => ipcRenderer.removeListener('documentGraph:filesChanged', wrappedHandler);
-		},
+		) => subscribeIpc('documentGraph:filesChanged', handler),
 	};
 }
 

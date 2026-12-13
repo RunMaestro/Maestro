@@ -6,7 +6,8 @@
  */
 
 import * as path from 'path';
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 const { sessions } = vi.hoisted(() => ({
 	sessions: [] as Array<Record<string, unknown>>,
@@ -56,8 +57,6 @@ const source = {
 };
 
 describe('duplicate-agent command', () => {
-	let logSpy: MockInstance;
-	let errorSpy: MockInstance;
 	let sent: Record<string, unknown> | undefined;
 
 	function bridgeReplies(reply: Record<string, unknown>) {
@@ -72,21 +71,22 @@ describe('duplicate-agent command', () => {
 	}
 
 	function jsonOutput(): Record<string, unknown> {
-		return JSON.parse(String(logSpy.mock.calls.at(-1)?.[0]));
+		return JSON.parse(String(spies.consoleSpy.mock.calls.at(-1)?.[0]));
 	}
 
-	beforeEach(() => {
-		vi.clearAllMocks();
-		sent = undefined;
-		sessions.length = 0;
-		sessions.push({ ...source });
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation((code) => {
-			throw new Error(`exit ${code}`);
-		});
-		bridgeReplies({ success: true, sessionId: 'new-1' });
-	});
+	const spies = useCliProcessSpies(
+		{
+			exitBehavior: (code) => {
+				throw new Error(`exit ${code}`);
+			},
+		},
+		() => {
+			sent = undefined;
+			sessions.length = 0;
+			sessions.push({ ...source });
+			bridgeReplies({ success: true, sessionId: 'new-1' });
+		}
+	);
 
 	it('creates "<name> (Copy)" through create_session with the carried settings', async () => {
 		await duplicateAgent('agent-1', {});
@@ -111,9 +111,11 @@ describe('duplicate-agent command', () => {
 			sessionSshRemoteConfig: { enabled: false, remoteId: null },
 			additionalDirectories: [{ path: '/shared/docs', read: true, write: false }],
 		});
-		expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('new-1'));
+		expect(spies.consoleSpy).toHaveBeenCalledWith(expect.stringContaining('new-1'));
 		// A copy shares its source's directory, which the modal also warns about.
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('already used by "Alpha"'));
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
+			expect.stringContaining('already used by "Alpha"')
+		);
 	});
 
 	it('takes --name', async () => {
@@ -144,7 +146,7 @@ describe('duplicate-agent command', () => {
 	it('resolves a local --cwd against the shell directory', async () => {
 		await duplicateAgent('agent-1', { cwd: 'sub/dir' });
 		expect(sent?.cwd).toBe(path.resolve(process.cwd(), 'sub/dir'));
-		expect(errorSpy).not.toHaveBeenCalled();
+		expect(spies.consoleErrorSpy).not.toHaveBeenCalled();
 	});
 
 	it('takes an SSH agent --cwd verbatim and makes it the copy override', async () => {

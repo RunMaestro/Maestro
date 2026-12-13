@@ -1,8 +1,9 @@
 import { useRef } from 'react';
 import { ListPlus, Type } from 'lucide-react';
-import type { Theme } from '../../../../../types';
+import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
-import { SectionCard } from './SectionCard';
+import { SectionCard } from '../../../primitives';
+import type { SettingsSectionProps } from '../../../settingsSections';
 import { CustomFontsRow } from './CustomFontsRow';
 import { FontConfigurationPanel } from '../../../../FontConfigurationPanel';
 import { FontSizeStepper } from '../../../../ui/FontSizeStepper';
@@ -14,53 +15,21 @@ import {
 	inheritOptionsForSurface,
 	type TypographySurface,
 } from '../../../../../../shared/typography';
-import type { FontConfigurationState } from '../types';
-
-interface FontsSectionProps {
-	theme: Theme;
-	/** Every font/size value and setter, read through useSettings. */
-	settings: Record<string, unknown>;
-	fontConfiguration: FontConfigurationState;
-	setSurfaceFontFamily: (surface: TypographySurface, value: string) => void;
-	setSurfaceFontSize: (surface: TypographySurface, value: number) => void;
-}
+import { useFontConfigurationState } from '../hooks';
 
 /**
  * Width below which the dependent surfaces stack into one column.
- *
- * Two columns need roughly 280px each: the font dropdown carries long option
- * labels ("Bundled with Maestro (always available)") and the size stepper is a
- * fixed row of controls that cannot shrink. The Settings content pane is 684px
- * at the modal's default width but only 424px at its minimum, so the grid has
- * to collapse rather than assume the space is there.
  */
 export const TWO_COLUMN_MIN_WIDTH = 560;
 
 /**
  * Every font control in one card.
- *
- * Previously five sibling sections, each rendering its own copy of the global
- * custom-font manager. That put five identical inputs on screen for one shared
- * list and made the section read as far more settings than it holds.
- *
- * The structure now states the model instead of repeating it:
- *
- *   - The custom-font list is global, so it is its own section above this one
- *     rather than a control repeated inside every picker.
- *   - Interface and Terminal lead the grid as the two ROOTS - the proportional
- *     reading face and the fixed-width working face - and the four surfaces
- *     that may follow them come after, so reading order matches inheritance
- *     order.
- *   - Six surfaces at two across is three even rows, which is why the grid
- *     does not need a full-width exception for the roots.
  */
-export function FontsSection({
-	theme,
-	settings,
-	fontConfiguration,
-	setSurfaceFontFamily,
-	setSurfaceFontSize,
-}: FontsSectionProps) {
+export function FontsSection({ theme }: SettingsSectionProps) {
+	const store = useSettingsValues();
+	const settings = store as unknown as Record<string, unknown>;
+	const { setSurfaceFontFamily, setSurfaceFontSize } = store;
+	const fontConfiguration = useFontConfigurationState();
 	const gridRef = useRef<HTMLDivElement>(null);
 	const gridWidth = useElementWidth(gridRef);
 	// Falls back to two columns until the first measurement lands: at the

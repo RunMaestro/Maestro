@@ -279,6 +279,52 @@ Close Maestro Lite only; host work continues
 maestro-cli lite close --yes
 ```
 
+## `maestro-cli git`
+
+Review and change an agent repository (local or SSH)
+
+## `maestro-cli git stage <agent> <paths>`
+
+Stage repository-relative paths
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli git unstage <agent> <paths>`
+
+Unstage repository-relative paths
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli git revert <agent> <paths>`
+
+Discard selected changes and delete selected new files (requires --yes)
+
+| Option   | Description                                       | Default |
+| -------- | ------------------------------------------------- | ------- |
+| `--json` | Output as JSON (for scripting)                    | -       |
+| `--yes`  | Confirm discarding changes and deleting new files | -       |
+
+## `maestro-cli git commit <agent>`
+
+Stage and commit all pending changes, including new files
+
+| Option                    | Description                    | Default |
+| ------------------------- | ------------------------------ | ------- |
+| `-m, --message <message>` | Commit message                 | -       |
+| `--json`                  | Output as JSON (for scripting) | -       |
+
+## `maestro-cli git status <agent>`
+
+Read staged, working-tree, and untracked file status
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
 ## `maestro-cli agent-run`
 
 Record and inspect agent runs
@@ -2648,6 +2694,50 @@ List the peers the desktop mirrors, with connection state and agent count
 maestro-cli federation peers --json
 ```
 
+## `maestro-cli federation station`
+
+Manage the desktop's linked station groups
+
+## `maestro-cli federation station list`
+
+List linked stations with their SSH remote IDs and connection and collapse state
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli federation station link <remote-id>`
+
+Show a reachable host's agents in a station group
+
+| Option   | Description                                    | Default |
+| -------- | ---------------------------------------------- | ------- |
+| `--json` | Output linked stations as JSON (for scripting) | -       |
+
+## `maestro-cli federation station unlink <remote-id>`
+
+Remove a station group and its automatically added rows from this desktop
+
+| Option   | Description                                    | Default |
+| -------- | ---------------------------------------------- | ------- |
+| `--json` | Output linked stations as JSON (for scripting) | -       |
+
+## `maestro-cli federation station collapse <remote-id>`
+
+Collapse a station's group in the Left Bar
+
+| Option   | Description                                    | Default |
+| -------- | ---------------------------------------------- | ------- |
+| `--json` | Output linked stations as JSON (for scripting) | -       |
+
+## `maestro-cli federation station expand <remote-id>`
+
+Expand a station's group in the Left Bar
+
+| Option   | Description                                    | Default |
+| -------- | ---------------------------------------------- | ------- |
+| `--json` | Output linked stations as JSON (for scripting) | -       |
+
 ## `maestro-cli federation auto`
 
 Show what automatic Federation did, waits on, or needs from you, per SSH remote and SSH agent (exit 1 when something needs you)
@@ -2674,7 +2764,7 @@ maestro-cli federation auto run --json
 
 ## `maestro-cli federation agents`
 
-List every agent the mirrored hosts run, and which ones the Left Bar shows (a host agent shows only once added)
+List every agent the mirrored hosts run, and which ones the Left Bar shows
 
 | Option          | Description                                    | Default |
 | --------------- | ---------------------------------------------- | ------- |
@@ -2779,6 +2869,7 @@ Create a new agent in the Maestro desktop app. With --group, the agent starts fr
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------- |
 | `-d, --cwd <path>`                 | Working directory for the agent (required, unless --group names a group whose defaults set one)                                                                                                                                            | -               |
 | `-t, --type <type>`                | Agent type (antigravity, claude-code, codex, copilot-cli, factory-droid, grok, hermes, kilo, omp, opencode, pi, qwen3-coder)                                                                                                               | `"claude-code"` |
+| `--kind <kind>`                    | Session kind: agent (default) \| conversation (Studio quick thread)                                                                                                                                                                        | -               |
 | `-g, --group <id>`                 | Group to assign the agent to. The agent starts from the group's defaults (provider, model, environment variables, peers, ...), and every flag below overrides one                                                                          | -               |
 | `--no-group-defaults`              | Create a bare agent in --group, ignoring the group's defaults (no effect without --group)                                                                                                                                                  | -               |
 | `--nudge <message>`                | Nudge message appended to every user message                                                                                                                                                                                               | -               |
@@ -3077,6 +3168,9 @@ Update an existing agent's group, working directory, and per-agent settings
 | `--maestro-p-path <path>`               | Override the maestro-p binary path (empty string clears)                                                                                                                                                                                                                                                                                                    | -       |
 | `--codex-transport <transport>`         | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                                                                                                                                                                                                                                          | -       |
 | `--bookmark <bool>`                     | Bookmark the agent in the Left Bar (true/false)                                                                                                                                                                                                                                                                                                             | -       |
+| `--kind <kind>`                         | Session kind: agent \| conversation (use "agent" to promote a thread to a long-lasting agent)                                                                                                                                                                                                                                                               | -       |
+| `--archive`                             | Archive a Studio thread (stops running work, keeps history restorable)                                                                                                                                                                                                                                                                                      | -       |
+| `--unarchive`                           | Restore an archived Studio thread                                                                                                                                                                                                                                                                                                                           | -       |
 | `--retry-on-availability <bool>`        | Agent Resilience: resend a turn the provider refused as overloaded (true/false; "default" drops the choice, which is on)                                                                                                                                                                                                                                    | -       |
 | `--retry-on-token-exhaustion <bool>`    | Agent Resilience: resend a turn refused for a spent quota once it resets (true/false; "default" drops the choice, which is on)                                                                                                                                                                                                                              | -       |
 | `--codex-auto-reset <bool>`             | Spend a Codex rate-limit reset credit when the quota is exhausted (true/false; "default" drops the choice; Codex only)                                                                                                                                                                                                                                      | -       |

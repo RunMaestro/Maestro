@@ -16,6 +16,13 @@ export interface TranslationTab extends ProviderSwitchTab {
 	id: string;
 	/** Preserve unknown entries from newer clients, as the runtime store does. */
 	logs?: unknown[];
+	pendingProviderHandoff?: {
+		fromProvider: ToolType;
+		toProvider: ToolType;
+		context: string;
+		previousParkedAtLogId?: string;
+		previousParkedAtTimestamp?: number;
+	};
 }
 
 /** Shared parking invariant: live ID belongs to the active provider; its slot is removed. */
@@ -33,6 +40,7 @@ export function switchTabProvider<T extends Omit<TranslationTab, 'id' | 'tabProv
 		customModel: tab.customModel,
 		customEffort: tab.customEffort,
 		runOn: tab.runOn,
+		lastReportedModel: tab.lastReportedModel,
 	};
 	const restored = parked[toProvider];
 	delete parked[toProvider];
@@ -44,7 +52,9 @@ export function switchTabProvider<T extends Omit<TranslationTab, 'id' | 'tabProv
 		customModel: restored?.customModel,
 		customEffort: restored?.customEffort,
 		runOn: restored?.runOn,
+		lastReportedModel: restored?.lastReportedModel,
 		awaitingSessionId: false,
+		...(tab.pendingProviderHandoff ? { pendingProviderHandoff: undefined } : {}),
 		providerSessions: parked,
 	};
 }

@@ -47,12 +47,11 @@ vi.mock('../../../cli/output/jsonl', () => ({
 	}),
 }));
 
-vi.mock('../../../cli/output/formatter', () => ({
-	formatRunEvent: vi.fn((event: any) => `[${event.type}] ${event.message || ''}`),
-	formatError: vi.fn((msg) => `Error: ${msg}`),
-	formatInfo: vi.fn((msg) => `Info: ${msg}`),
-	formatWarning: vi.fn((msg) => `Warning: ${msg}`),
-}));
+vi.mock('../../../cli/output/formatter', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliFormatter({
+		formatRunEvent: vi.fn((event: any) => `[${event.type}] ${event.message || ''}`),
+	})
+);
 
 vi.mock('../../../shared/cli-activity', () => ({
 	isSessionBusyWithCli: vi.fn(),

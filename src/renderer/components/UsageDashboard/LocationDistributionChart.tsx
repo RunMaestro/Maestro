@@ -16,6 +16,7 @@ import { formatNumber } from '../../../shared/formatters';
 import { DistributionDonut, type DonutSliceDatum } from './DistributionDonut';
 import { accentBrightness } from './delegationColors';
 import { AGENT_MODE_LABELS } from '../../utils/agentModeLabels';
+import { ChartCard } from './primitives';
 
 interface LocationDistributionChartProps {
 	/** Aggregated stats data from the API */
@@ -58,35 +59,25 @@ export const LocationDistributionChart = memo(function LocationDistributionChart
 	const total = slices.reduce((sum, slice) => sum + slice.value, 0);
 
 	return (
-		<div
-			className="p-4 rounded-lg"
-			style={{ backgroundColor: theme.colors.bgMain }}
+		<ChartCard
+			theme={theme}
+			title="Query Location"
+			headerClassName="flex items-center justify-between mb-4"
+			empty={total === 0}
+			emptyMessage="No queries in this range"
+			emptyHeight={160}
 			role="figure"
-			aria-label="Query location chart showing queries run by Local and Remote agents."
+			ariaLabel="Query location chart showing queries run by Local and Remote agents."
 		>
-			<div className="flex items-center justify-between mb-4">
-				<h3 className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-					Query Location
-				</h3>
-			</div>
-			{total === 0 ? (
-				<div
-					className="flex items-center justify-center h-40 text-sm"
-					style={{ color: theme.colors.textDim }}
-				>
-					No queries in this range
-				</div>
-			) : (
-				<DistributionDonut
-					slices={slices}
-					theme={theme}
-					formatValue={formatNumber}
-					centerCaption="queries"
-					ariaLabel="Query location"
-					testId="location-donut"
-				/>
-			)}
-		</div>
+			<DistributionDonut
+				slices={slices}
+				theme={theme}
+				formatValue={formatNumber}
+				centerCaption="queries"
+				ariaLabel="Query location"
+				testId="location-donut"
+			/>
+		</ChartCard>
 	);
 });
 

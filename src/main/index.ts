@@ -553,7 +553,7 @@ if (disableGpuAcceleration) {
 // Generate installation ID on first run (one-time generation)
 // This creates a unique identifier per Maestro installation for telemetry differentiation
 const store = getSettingsStore();
-nativeCurrentTurns.setEnabled(resolveEncoreFeatures(store.get('encoreFeatures')).pianola);
+nativeCurrentTurns.setEnabled(isEncoreFeatureEnabled(store, 'pianola'));
 let installationId = store.get('installationId');
 // An installationId already on disk means this settings store existed before
 // this boot, i.e. the app has launched before. Record that once, permanently -
@@ -796,11 +796,16 @@ setModelsRefreshedBroadcaster(safeSend);
  * Whether an agent on this machine runs on the Maestro host behind `peerId` (a hosted agent, with
  * hosted agents on). The one predicate the host outage and the mirror's redial pace both read.
  */
-const hostsAgentsOn = (peerId: string): boolean => {
+const hostsAgentsOn = (peerId: string, remoteId: string): boolean => {
 	// The Federation gate's own rule: on only with the default-off migration's marker written.
 	if (!hostingSettingOf(store).isOn()) return false;
 	const sessions = sessionsStore.get('sessions', []) as Array<{ liftedTo?: unknown }>;
-	return sessions.some((session) => readLiftedTo(session?.liftedTo)?.peer === peerId);
+	return sessions.some((session) => {
+		const pointer = readLiftedTo(session?.liftedTo);
+		return pointer?.stationRemoteId
+			? pointer.stationRemoteId === remoteId
+			: pointer?.peer === peerId;
+	});
 };
 
 // One dialog per unreachable SSH remote, in every window and web client, fed by
@@ -1007,11 +1012,11 @@ store.onDidChange('encoreFeatures', (encoreFeatures) => {
 		ensurePianolaLifecycle?.();
 	}
 	pianolaMemoryHost?.reconcile();
-	if (!resolveEncoreFeatures(encoreFeatures).concerto) closeCadenzaHudWindow();
+	if (!resolvedEncore.concerto) closeCadenzaHudWindow();
 	// Switching A Cappella off releases the microphone immediately rather than at
 	// quit: a hidden window holding an open capture device is exactly the thing a
 	// user turning the feature off is asking to be rid of.
-	if (resolveEncoreFeatures(encoreFeatures).aCappella) {
+	if (resolvedEncore.aCappella) {
 		getACappellaTransport()?.syncFeatureEnabled();
 	} else {
 		floatingWidgetControllers['acappella-voice'].close();
@@ -1022,12 +1027,8 @@ store.onDidChange('encoreFeatures', (encoreFeatures) => {
 		// counting frames from a device nobody owns any more.
 		void shutdownACappellaForDisable().finally(() => closeAcappellaAudioHostWindow());
 	}
-	if (!resolveEncoreFeatures(encoreFeatures).plugins) {
-		pluginSandboxHost?.stopAll();
-		pluginGroupingRegistry?.clearAll();
-	}
 	// A switched-off Throughput Gauge leaves no widget window behind.
-	if (!resolveEncoreFeatures(encoreFeatures).throughputGauge) {
+	if (!resolvedEncore.throughputGauge) {
 		floatingWidgetControllers['throughput-gauge'].close();
 	}
 	// Feature changes also invalidate cached settings guests, including changes
@@ -1082,13 +1083,6 @@ const debugPackageDeps: DebugPackageDependencies = {
 		}),
 };
 
-// The app window that owns an agent, falling back to the primary window.
-function resolveWindowForSession(sessionId: string): BrowserWindow | null {
-	const ownerId = windowRegistry.getWindowForSession(sessionId);
-	const owner = ownerId ? windowRegistry.get(ownerId) : windowRegistry.getPrimary();
-	return owner?.browserWindow ?? mainWindow;
-}
-
 // Quick Chat: the hotkey-summoned floating chat window. Its IPC handlers and
 // hotkey register at app-ready (see quickChatController.init below).
 const quickChatController = createQuickChatController({
@@ -1109,7 +1103,7 @@ const quickChatController = createQuickChatController({
 		onHidden: (windowId) => void stopVoiceSessionForWindow(windowId, 'hidden'),
 	},
 	getMainWindow: () => mainWindow,
-	getWindowForSession: resolveWindowForSession,
+	getWindowForSession,
 });
 
 // Floating widgets: always-on-top desktop windows for the throughput gauge and
@@ -1138,9 +1132,9 @@ const floatingWidgetControllers = Object.fromEntries(
 			// The gauge is an Encore Feature: while it is off, its window never exists.
 			isEnabled:
 				id === 'throughput-gauge'
-					? () => resolveEncoreFeatures(store.get('encoreFeatures')).throughputGauge
+					? () => isEncoreFeatureEnabled(store, 'throughputGauge')
 					: id === 'acappella-voice'
-						? () => resolveEncoreFeatures(store.get('encoreFeatures')).aCappella
+						? () => isEncoreFeatureEnabled(store, 'aCappella')
 						: undefined,
 		}),
 	])
@@ -1214,7 +1208,7 @@ const webServerFactoryDeps: WebServerFactoryDependencies = {
 	groupsStore,
 	getDebugPackageDeps: () => debugPackageDeps,
 	getMainWindow: () => mainWindow,
-	getWindowForSession: resolveWindowForSession,
+	getWindowForSession,
 	deliverCadenza,
 	getProcessManager: () => processManager,
 	getCueEngine: () => getOrCreateCueEngine(),
@@ -1705,7 +1699,13 @@ app
 			openTab: async (agentId, prompt) => {
 				const server = webServer;
 				if (!server) return { success: false, error: 'Desktop web server unavailable' };
-				const result = await server.newAITabWithPromptFromMain(agentId, prompt);
+				// Hidden and quiet: a callback with no tab to return to is background
+				// work. No chip, no unread mark, no completion toast; the turn still
+				// writes History and an error still raises the agent error.
+				const result = await server.newAITabWithPromptFromMain(agentId, prompt, {
+					hidden: true,
+					quietCompletion: true,
+				});
 				return result.success
 					? { success: true }
 					: { success: false, error: 'Could not open a new tab in the caller agent' };
@@ -1966,20 +1966,13 @@ app
 					},
 				});
 			},
-			onAutoRun: (params) => {
-				const autoRunLog = (level: string, message: string) => {
-					if (level === 'error') logger.error(message, 'Cue');
-					else if (level === 'warn') logger.warn(message, 'Cue');
-					else if (level === 'debug') logger.debug(message, 'Cue');
-					else logger.cue(message, 'Cue');
-				};
-				return executeCueAutoRun({
+			onAutoRun: (params) =>
+				executeCueAutoRun({
 					...params,
 					autoRun: params.autoRun!,
 					launch: (launchParams) => launchCueAutoRun(mainWindow, launchParams),
-					onLog: autoRunLog,
-				});
-			},
+					onLog: cueRunLog,
+				}),
 			getAppendSystemPrompt: async (sessionId) => {
 				const { buildMaestroSystemPromptForSession } =
 					await import('./utils/maestro-system-prompt');
@@ -2173,7 +2166,7 @@ app
 				// Surface Cue run lifecycle (`cue.runStarted` / `cue.runFinished`) to
 				// subscribed plugins (events:subscribe). Metadata-only; null-safe.
 				emitPluginEvent: (event) => pluginEventBus?.emit(event),
-				getUsageStatsEnabled: () => resolveEncoreFeatures(store.get('encoreFeatures')).usageStats,
+				getUsageStatsEnabled: () => isEncoreFeatureEnabled(store, 'usageStats'),
 				// A subscription's `gate` is answered by the `cue-gate` Local Models
 				// task. Passed in rather than imported by the engine, so the
 				// standalone runner never loads the model stack.
@@ -2238,7 +2231,7 @@ app
 			pianolaMemoryHost = pianolaLifecycle.memoryHost;
 		};
 		// Resume a configured durable queue at boot without waiting for the Memory UI.
-		if (resolveEncoreFeatures(store.get('encoreFeatures')).pianola) {
+		if (isEncoreFeatureEnabled(store, 'pianola')) {
 			ensurePianolaLifecycle();
 			void pianolaMemoryHost
 				?.request({ action: 'status' })
@@ -2251,11 +2244,7 @@ app
 		createComputerHistoryForApp({
 			settingsStore: store as unknown as { get: (key: string) => unknown },
 			safeSend,
-			getWindowForSession: (sessionId: string) => {
-				const ownerId = windowRegistry.getWindowForSession(sessionId);
-				const owner = ownerId ? windowRegistry.get(ownerId) : windowRegistry.getPrimary();
-				return owner?.browserWindow ?? mainWindow;
-			},
+			getWindowForSession,
 		});
 
 		// MaestroRun: construct the one service (IPC, the CLI's WS verbs, and the
@@ -3371,7 +3360,7 @@ app
 		// relay-conversations directory already exists on disk; run non-blocking so
 		// it never delays creating the main BrowserWindow.
 		const relayBaseDir = path.join(app.getPath('userData'), 'relay-conversations');
-		if (resolveEncoreFeatures(store.get('encoreFeatures')).plugins || existsSync(relayBaseDir)) {
+		if (isEncoreFeatureEnabled(store, 'plugins') || existsSync(relayBaseDir)) {
 			void relayConversations
 				.reconcileInterrupted()
 				.catch(() =>
@@ -3384,7 +3373,7 @@ app
 		setHeadlessAgentRunner(runHeadlessAgent);
 		const primitiveIdentityFor = (id: string, allowStopped = false) => {
 			if (
-				!resolveEncoreFeatures(store.get('encoreFeatures')).plugins ||
+				!isEncoreFeatureEnabled(store, 'plugins') ||
 				(!allowStopped && !pluginSandboxHost?.isAcceptingServiceCalls(id))
 			)
 				throw new PluginAuthorityError('PLUGIN_DENIED');
@@ -3852,10 +3841,7 @@ app
 					throw new PluginAuthorityError('PLUGIN_DENIED');
 			},
 			serviceAvailable: (id, requirement) => serviceAvailable?.(id, requirement) === true,
-			isEnabled: () => {
-				const ef = store.get('encoreFeatures', {}) as Record<string, boolean>;
-				return ef.plugins === true;
-			},
+			isEnabled: () => isEncoreFeatureEnabled(store, 'plugins'),
 			trustedKeys: trustedKeysFor,
 			sandbox: sandboxHost,
 			// Gate capability-scoped contributions by the SAME live grant source the
@@ -4008,8 +3994,7 @@ app
 		// Open the consent window. Only the trusted main renderer may ask.
 		ipcMain.handle('plugins:request-consent', async (event, pluginId: unknown) => {
 			if (event.sender !== mainWindow?.webContents) throw new Error('UntrustedConsentRequester');
-			const ef = store.get('encoreFeatures', {}) as Record<string, boolean>;
-			if (ef.plugins !== true) throw new Error('PluginsDisabled');
+			requireEncoreFeature(store, 'plugins', 'PluginsDisabled');
 			if (typeof pluginId !== 'string' || !PLUGIN_ID_PATTERN.test(pluginId)) {
 				throw new Error('InvalidPluginId');
 			}
@@ -4096,8 +4081,7 @@ app
 				if (event.sender !== mainWindow?.webContents) {
 					throw new Error('UntrustedAllowlistRequester');
 				}
-				const ef = store.get('encoreFeatures', {}) as Record<string, boolean>;
-				if (ef.plugins !== true) throw new Error('PluginsDisabled');
+				requireEncoreFeature(store, 'plugins', 'PluginsDisabled');
 				if (typeof pluginId !== 'string' || !PLUGIN_ID_PATTERN.test(pluginId)) {
 					throw new Error('InvalidPluginId');
 				}
@@ -4163,15 +4147,9 @@ app
 		// Expose the live manager + plugins-flag predicate to the web-server
 		// message handlers (the MCP tool bridge) without threading it through
 		// their constructor; mirrors the StatsDB singleton.
-		setActivePluginManager(pluginManager, () => {
-			const ef = store.get('encoreFeatures', {}) as Record<string, boolean>;
-			return ef.plugins === true;
-		});
+		setActivePluginManager(pluginManager, () => isEncoreFeatureEnabled(store, 'plugins'));
 		pluginScheduler = new PluginSchedulerHost({
-			isEnabled: () => {
-				const ef = store.get('encoreFeatures', {}) as Record<string, boolean>;
-				return ef.plugins === true;
-			},
+			isEnabled: () => isEncoreFeatureEnabled(store, 'plugins'),
 			getTriggers: () => schedulerManager.getContributions().cueTriggers,
 			notify: (trigger) => logger.toast(trigger.payload, `Plugin: ${trigger.pluginId}`),
 			// FC3: the auto-dispatch sink. Only reached when evaluateDispatch judged

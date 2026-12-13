@@ -1,11 +1,13 @@
-import { useState, useEffect, useMemo, useRef, type ReactNode, type RefObject } from 'react';
-import { createPortal } from 'react-dom';
+import { useState, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { isImeComposing } from '../../utils/ime';
 import {
+	Archive,
+	ArchiveRestore,
 	ArrowDown,
 	ArrowDownToLine,
 	ArrowUp,
 	ArrowUpFromLine,
+	ArrowUpRight,
 	Bot,
 	ChevronRight,
 	Settings,
@@ -34,9 +36,7 @@ import {
 	Undo2,
 } from 'lucide-react';
 import type { Group, Session, Theme } from '../../types';
-import { useAnchoredMenuPosition } from '../../hooks/ui/useAnchoredMenuPosition';
-import { useClickOutside } from '../../hooks/ui/useClickOutside';
-import { useContextMenuPosition } from '../../hooks/ui/useContextMenuPosition';
+import { ContextMenu, ContextMenuFlyout, useFlyoutSubmenu } from '../ui/ContextMenu';
 import { compareNamesIgnoringEmojis } from '../../../shared/emojiUtils';
 import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
 import { useVoiceAgentActions } from '../../hooks/voice/useVoiceAgentActions';
@@ -51,10 +51,10 @@ import type { WindowMoveTarget } from '../../utils/windowTargets';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { useDelegationGraphModel } from '../DelegationGraph/useDelegationGraphModel';
 import { useModalStore } from '../../stores/modalStore';
-import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { useAgentFederationStatus, useMoveBackTarget } from '../../hooks/federation/useAgentLift';
 import { canMoveToHost } from '../../utils/peerMirrorView';
 import { requestMoveBackFromHost, requestMoveToHost } from '../../services/agentLift';
+import { isArchivedConversation, isConversationSession } from '../../utils/studioThreads';
 
 interface SessionContextMenuProps {
 	x: number;
@@ -71,6 +71,10 @@ interface SessionContextMenuProps {
 	onToggleBookmark: () => void;
 	onMoveToGroup: (groupId: string) => void;
 	onDelete: () => void;
+	/** Studio thread actions: archive/restore/promote instead of agent deletion. */
+	onArchive?: () => void;
+	onRestore?: () => void;
+	onPromoteToAgent?: () => void;
 	onDismiss: () => void;
 	onCreatePR?: () => void;
 	onQuickCreateWorktree?: () => void;
@@ -97,128 +101,6 @@ interface SessionContextMenuProps {
 	 * Window submenu. Omitted in a single-window app.
 	 */
 	onRenameWindow?: (windowId: string, name: string) => void;
-}
-
-/** Grace period before a flyout closes, so the pointer can cross the gap. */
-const FLYOUT_CLOSE_DELAY_MS = 300;
-
-/**
- * Hover/focus open state for a nested context-menu submenu, with a grace timeout
- * so the pointer can travel from the parent row into the flyout. Shared by the
- * movement and action categories so none reimplements it.
- * Placement lives in `ContextMenuFlyout` below.
- * The return type is inferred so `anchorRef` stays exactly `useRef`'s type
- * (directly ref-assignable, avoiding a null-variance mismatch on the JSX ref).
- */
-function useFlyoutSubmenu() {
-	const anchorRef = useRef<HTMLDivElement>(null);
-	// The flyout is portaled out of the menu, so the menu's click-outside check
-	// needs this ref too or selecting an item would dismiss before the click lands.
-	const flyoutRef = useRef<HTMLDivElement>(null);
-	const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-	const [show, setShow] = useState(false);
-
-	useEffect(() => {
-		return () => {
-			if (timeoutRef.current) {
-				clearTimeout(timeoutRef.current);
-				timeoutRef.current = null;
-			}
-		};
-	}, []);
-
-	const open = () => {
-		if (timeoutRef.current) {
-			clearTimeout(timeoutRef.current);
-			timeoutRef.current = null;
-		}
-		setShow(true);
-	};
-
-	const scheduleClose = () => {
-		if (timeoutRef.current) clearTimeout(timeoutRef.current);
-		timeoutRef.current = setTimeout(() => {
-			setShow(false);
-			timeoutRef.current = null;
-		}, FLYOUT_CLOSE_DELAY_MS);
-	};
-
-	const close = () => {
-		if (timeoutRef.current) {
-			clearTimeout(timeoutRef.current);
-			timeoutRef.current = null;
-		}
-		setShow(false);
-	};
-
-	return { anchorRef, flyoutRef, show, open, scheduleClose, close };
-}
-
-interface ContextMenuFlyoutProps {
-	/** The menu row the flyout hangs off. */
-	anchorRef: RefObject<HTMLDivElement>;
-	/** The flyout panel itself; the parent menu excludes it from click-outside. */
-	flyoutRef: RefObject<HTMLDivElement>;
-	theme: Theme;
-	/** Keep the flyout open while the pointer or focus is inside it. */
-	onKeepOpen: () => void;
-	/** Start the close timer when the pointer or focus leaves it. */
-	onScheduleClose: () => void;
-	children: ReactNode;
-}
-
-/**
- * A nested submenu panel, portaled to `<body>` and positioned beside its row.
- *
- * It cannot be an `absolute; left: 100%` child of the menu: the menu carries
- * `overflow-y: auto` so a long one scrolls, and CSS computes `overflow-x` to
- * `auto` the moment the other axis is not `visible` - which clipped the whole
- * flyout out of view, so hovering "Move to Group" or "Move to Window" appeared
- * to do nothing at all.
- *
- * Portaling breaks the DOM containment the hover logic relied on (the pointer
- * entering the flyout used to be "still inside the row"), so the panel repeats
- * the row's enter/leave handlers to hold itself open.
- */
-function ContextMenuFlyout({
-	anchorRef,
-	flyoutRef,
-	theme,
-	onKeepOpen,
-	onScheduleClose,
-	children,
-}: ContextMenuFlyoutProps) {
-	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(flyoutRef, anchorRef, {
-		gap: 4,
-		placement: 'right',
-		flip: true,
-	});
-
-	return createPortal(
-		<div
-			ref={flyoutRef}
-			data-testid="session-context-flyout"
-			// Above the z-50 context menu it hangs off: portaled to body, it no
-			// longer inherits that menu's stacking position.
-			className="fixed z-[60] py-1 rounded-md whitespace-nowrap"
-			style={{
-				left,
-				top,
-				maxHeight,
-				overflowY: 'auto',
-				opacity: ready ? 1 : 0,
-				...elevatedSurfaceStyle(theme),
-				minWidth: '8.75rem',
-			}}
-			onMouseEnter={onKeepOpen}
-			onMouseLeave={onScheduleClose}
-			onFocus={onKeepOpen}
-			onBlur={onScheduleClose}
-		>
-			{children}
-		</div>,
-		document.body
-	);
 }
 
 /** Category rows reuse the same portaled flyout and hover grace as Move to Group. */
@@ -317,6 +199,9 @@ export function SessionContextMenu({
 	onToggleBookmark,
 	onMoveToGroup,
 	onDelete,
+	onArchive,
+	onRestore,
+	onPromoteToAgent,
 	onDismiss,
 	onCreatePR,
 	onQuickCreateWorktree,
@@ -330,7 +215,6 @@ export function SessionContextMenu({
 	onMoveToWindow,
 	onRenameWindow,
 }: SessionContextMenuProps) {
-	const menuRef = useRef<HTMLDivElement>(null);
 	const delegationGraph = useDelegationGraphModel({ kind: 'agent', sessionId: session.id });
 	// Federation (FED-SSH-06): Move to Host for an SSH agent whose remote takes part (it sets a host
 	// up first when there is none), and its reverse, Move Back from Host, for a hosted agent. Those
@@ -353,40 +237,11 @@ export function SessionContextMenu({
 		[groups]
 	);
 
-	const onDismissRef = useRef(onDismiss);
-	onDismissRef.current = onDismiss;
-
 	// One shared flyout behavior for placement and hover grace across all categories.
 	const moveToGroup = useFlyoutSubmenu();
 	const moveToWindow = useFlyoutSubmenu();
 	const repository = useFlyoutSubmenu();
 	const agentTools = useFlyoutSubmenu();
-
-	// The flyouts are portaled to <body>, so they are outside `menuRef` in the
-	// DOM: without listing them here, mousedown on a submenu item would dismiss
-	// the menu before the click ever landed on the item.
-	useClickOutside(
-		[
-			menuRef,
-			moveToGroup.flyoutRef,
-			moveToWindow.flyoutRef,
-			repository.flyoutRef,
-			agentTools.flyoutRef,
-		],
-		onDismiss
-	);
-
-	useEffect(() => {
-		const handleKeyDown = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') {
-				onDismissRef.current();
-			}
-		};
-		document.addEventListener('keydown', handleKeyDown);
-		return () => document.removeEventListener('keydown', handleKeyDown);
-	}, []);
-
-	const { left, top, maxHeight, ready } = useContextMenuPosition(menuRef, x, y);
 
 	// "Move to Window" appears only in a multi-window-capable app: a mover handler
 	// plus at least one enumerated window (empty before the registry hydrates).
@@ -438,22 +293,22 @@ export function SessionContextMenu({
 	const iconStyle = contextMenuIconStyle(theme);
 
 	return (
-		<div
-			ref={menuRef}
-			data-testid="session-context-menu"
-			className="fixed z-50 pb-1 rounded-md whitespace-nowrap"
-			style={{
-				left,
-				top,
-				// A menu taller than the viewport pins to the top edge and runs off
-				// the bottom; the container is overflow-hidden, so those items are
-				// simply unreachable. Scroll instead of clipping.
-				maxHeight,
-				overflowY: 'auto',
-				opacity: ready ? 1 : 0,
-				...elevatedSurfaceStyle(theme),
-				minWidth: '10rem',
-			}}
+		<ContextMenu
+			x={x}
+			y={y}
+			theme={theme}
+			onDismiss={onDismiss}
+			// The flyouts are portaled to <body>, outside the menu: listed so a
+			// mousedown on a submenu item does not dismiss the menu first.
+			excludeRefs={[
+				moveToGroup.flyoutRef,
+				moveToWindow.flyoutRef,
+				repository.flyoutRef,
+				agentTools.flyoutRef,
+			]}
+			zIndex={50}
+			testId="session-context-menu"
+			className="pb-1 rounded-md whitespace-nowrap"
 		>
 			{/* Names the agent this menu acts on. Right-clicking a row in a long
 			    Left Bar pops the menu away from that row, so without it the
@@ -1197,20 +1052,90 @@ export function SessionContextMenu({
 			{!session.parentSessionId && !session.isPianola && (
 				<>
 					<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
-					<button
-						type="button"
-						onClick={() => {
-							onDelete();
-							onDismiss();
-						}}
-						className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
-						style={{ color: theme.colors.error }}
-					>
-						<Trash2 className="w-3.5 h-3.5" />
-						Remove Agent
-					</button>
+					{isConversationSession(session) ? (
+						<>
+							{onPromoteToAgent && (
+								<button
+									type="button"
+									onClick={() => {
+										onPromoteToAgent();
+										onDismiss();
+									}}
+									className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
+									style={{ color: theme.colors.textMain }}
+								>
+									<ArrowUpRight className="w-3.5 h-3.5" style={iconStyle} />
+									Promote to Agent
+								</button>
+							)}
+							{isArchivedConversation(session) ? (
+								<>
+									{onRestore && (
+										<button
+											type="button"
+											onClick={() => {
+												onRestore();
+												onDismiss();
+											}}
+											className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
+											style={{ color: theme.colors.textMain }}
+										>
+											<ArchiveRestore className="w-3.5 h-3.5" style={iconStyle} />
+											Restore Thread
+										</button>
+									)}
+									<button
+										type="button"
+										onClick={() => {
+											onDelete();
+											onDismiss();
+										}}
+										className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
+										style={{ color: theme.colors.error }}
+									>
+										<Trash2 className="w-3.5 h-3.5" />
+										Delete Thread Permanently
+									</button>
+								</>
+							) : (
+								<button
+									type="button"
+									disabled={hasWorktreeChildren}
+									title={
+										hasWorktreeChildren
+											? 'Remove worktree children before archiving this thread'
+											: undefined
+									}
+									onClick={() => {
+										if (hasWorktreeChildren) return;
+										if (onArchive) onArchive();
+										else onDelete();
+										onDismiss();
+									}}
+									className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+									style={{ color: theme.colors.textMain }}
+								>
+									<Archive className="w-3.5 h-3.5" style={iconStyle} />
+									Archive Thread
+								</button>
+							)}
+						</>
+					) : (
+						<button
+							type="button"
+							onClick={() => {
+								onDelete();
+								onDismiss();
+							}}
+							className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
+							style={{ color: theme.colors.error }}
+						>
+							<Trash2 className="w-3.5 h-3.5" />
+							Remove Agent
+						</button>
+					)}
 				</>
 			)}
-		</div>
+		</ContextMenu>
 	);
 }

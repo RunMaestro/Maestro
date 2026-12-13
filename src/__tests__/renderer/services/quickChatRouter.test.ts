@@ -28,7 +28,6 @@ import type { AITab, LogEntry, Session } from '../../../renderer/types';
 import type { NativeSessionBinding } from '../../../shared/maestro-lib/agents/providerSwap';
 import { SessionResumeRefusedError } from '../../../renderer/services/resumableSession';
 
-vi.mock('../../../renderer/utils/sentry', () => ({ captureException: vi.fn() }));
 import { captureException } from '../../../renderer/utils/sentry';
 
 const getAllPaginated = vi.fn();

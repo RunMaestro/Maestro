@@ -14,12 +14,8 @@ import { useEffect, useRef } from 'react';
 export interface UseEventListenerOptions {
 	/**
 	 * The EventTarget to attach the listener to. Defaults to `window`.
-	 * Pass `document` for click-outside / global keyboard handlers, or an
-	 * `HTMLElement` (typically from a ref) for element-scoped listeners.
-	 * Any other EventTarget works too: `navigator.mediaDevices` fires
-	 * `devicechange` and is not a DOM node.
-	 * Pass `null` to skip subscription (useful for ref-based targets that
-	 * may be initially null).
+	 * Pass `document`, an `HTMLElement`, `window.visualViewport`, `MediaQueryList`,
+	 * or any `EventTarget`. Pass `null` to skip subscription.
 	 */
 	target?: EventTarget | null;
 	/**

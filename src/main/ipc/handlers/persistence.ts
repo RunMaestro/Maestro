@@ -23,6 +23,7 @@ import { isWebContentsAvailable } from '../../utils/safe-send';
 import {
 	broadcastBridgeEvent,
 	isBridgeInvokeEvent,
+	isCliBridgeInvokeEvent,
 } from '../../web-server/handlers/bridgeHandlers';
 import { forgetAgentActors } from '../../web-server/auth/turn-attribution';
 import { deleteJourney } from '../../user-journey-manager';
@@ -73,6 +74,7 @@ import type {
 } from '../../stores/queue-item-receipt';
 import { mergeGroupPersistenceChanges } from '../../../shared/groupHierarchy';
 import { withFederationHostingDefaultOff } from '../../../shared/federationAuto';
+import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { isHostingSwitchKey, readHostingSwitches } from '../../federation/hosting-gate';
 import { migrateFederationHostingDefaultOff } from '../../stores/migrations/federation-hosting-default-off';
 
@@ -292,7 +294,7 @@ export function broadcastSessionLifecycle(
 	if (projectedAdded.length === 0 && payload.removedIds.length === 0 && !projectedUpdated?.length) {
 		return;
 	}
-	const fullPayload = {
+	const fullPayload: SessionLifecycleSyncPayload = {
 		added: projectedAdded,
 		removedIds: payload.removedIds,
 		...(projectedUpdated?.length && {
@@ -308,11 +310,37 @@ export function broadcastSessionLifecycle(
 				...(sparseBaselines && { baselines: sparseBaselines }),
 			}
 		: undefined;
-	broadcastBridgeEvent(
-		SESSION_LIFECYCLE_SYNC_CHANNEL,
-		[fullPayload],
-		sparsePayload ? [sparsePayload] : undefined
-	);
+	const sparseArgs = sparsePayload ? [sparsePayload] : undefined;
+	const hostedHere = (session: StoredSession) => !isStationPointer(session.liftedTo);
+	const added = fullPayload.added.filter(hostedHere);
+	const updated = fullPayload.updated?.filter(hostedHere);
+	if (added.length === projectedAdded.length && updated?.length === projectedUpdated?.length) {
+		broadcastBridgeEvent(SESSION_LIFECYCLE_SYNC_CHANNEL, [fullPayload], sparseArgs);
+		return;
+	}
+
+	// Browsers mirror the local desktop. Federation peers follow the CLI host roster.
+	broadcastBridgeEvent(SESSION_LIFECYCLE_SYNC_CHANNEL, [fullPayload], sparseArgs, 'browser');
+	if (added.length || updated?.length || payload.removedIds.length) {
+		const visibleIds = new Set(updated?.map((session) => session.id));
+		broadcastBridgeEvent(
+			SESSION_LIFECYCLE_SYNC_CHANNEL,
+			[
+				{
+					added,
+					removedIds: payload.removedIds,
+					...(updated?.length && {
+						updated,
+						...(projectedBaselines && {
+							baselines: projectedBaselines.filter((session) => visibleIds.has(session.id)),
+						}),
+					}),
+				},
+			],
+			undefined,
+			'cli'
+		);
+	}
 }
 
 /**
@@ -1043,7 +1071,10 @@ export function registerPersistenceHandlers(
 		}
 	);
 	ipcMain.handle('sessions:getBootstrap', async (event) => {
-		const sessions = (await loadStoredSessions()).map(projectWebSession);
+		const stored = await loadStoredSessions();
+		const sessions = (
+			isCliBridgeInvokeEvent(event) ? stored.filter((s) => !isStationPointer(s.liftedTo)) : stored
+		).map(projectWebSession);
 		if (!isBridgeInvokeEvent(event)) return sessions;
 		return Promise.all(
 			sessions.map(async (session) => {

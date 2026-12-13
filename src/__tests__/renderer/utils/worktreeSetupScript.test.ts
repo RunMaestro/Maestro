@@ -8,6 +8,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { Session } from '../../../renderer/types';
+import { createMockSession } from '../../helpers/mockSession';
 
 const notifyToast = vi.fn();
 vi.mock('../../../renderer/stores/notificationStore', () => ({
@@ -23,14 +24,15 @@ import { runWorktreeSetupScript } from '../../../renderer/utils/worktreeSetupScr
 
 const worktreeRunSetup = vi.fn();
 
-function makeSession(overrides: Partial<Session>): Session {
-	return {
+const makeSession = (overrides: Partial<Session>): Session =>
+	createMockSession({
 		id: 'parent-1',
 		cwd: '/repos/app',
+		fullPath: '/repos/app',
+		projectRoot: '/repos/app',
 		worktreeConfig: { basePath: '/repos/worktrees', watchEnabled: true },
 		...overrides,
-	} as Session;
-}
+	});
 
 const ARGS = {
 	mainRepoPath: '/repos/app',

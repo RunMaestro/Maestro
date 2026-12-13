@@ -262,12 +262,12 @@ export function createWebServerFactory(deps: WebServerFactoryDependencies) {
 
 		registerMarketplaceCallbacks(server, deps);
 
-		if (deps.getDebugPackageDeps) {
-			server.setGetDebugPackageDepsCallback(deps.getDebugPackageDeps);
-		}
-		if (deps.addGroupChatParticipant) {
-			server.setAddGroupChatParticipantCallback(deps.addGroupChatParticipant);
-		}
+		server.registerCallbacks({
+			...(deps.getDebugPackageDeps ? { getDebugPackageDeps: deps.getDebugPackageDeps } : {}),
+			...(deps.addGroupChatParticipant
+				? { addGroupChatParticipant: deps.addGroupChatParticipant }
+				: {}),
+		});
 
 		return server;
 	};

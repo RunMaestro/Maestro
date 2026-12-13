@@ -5,21 +5,19 @@
  * back to the working directory.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies, mockMaestroClientReply } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
 	resolveTargetSessionId: vi.fn((id?: string) => id ?? 'active-agent'),
 }));
-vi.mock('../../../cli/services/storage', () => ({
-	getSessionById: vi.fn(),
-	resolveAgentId: vi.fn((id: string) => id),
-	readActiveAgentId: vi.fn(),
-}));
-vi.mock('../../../cli/output/formatter', () => ({
-	formatError: vi.fn((msg) => `Error: ${msg}`),
-	formatSuccess: vi.fn((msg) => `Success: ${msg}`),
-}));
+vi.mock('../../../cli/services/storage', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage()
+);
+vi.mock('../../../cli/output/formatter', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliFormatter()
+);
 
 import { filesRoot } from '../../../cli/commands/files-root';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
@@ -37,31 +35,12 @@ const agent = {
 	],
 };
 
-function mockClient(result: Record<string, unknown>) {
-	let captured: Record<string, unknown> | undefined;
-	vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-		action({
-			sendCommand: vi.fn().mockImplementation((payload: Record<string, unknown>) => {
-				captured = payload;
-				return Promise.resolve(result);
-			}),
-		} as never)
-	);
-	return () => captured;
-}
+const mockClient = (result: Record<string, unknown>) =>
+	mockMaestroClientReply(withMaestroClient, result).getLastPayload;
 
 describe('files-root command', () => {
-	let logSpy: MockInstance;
-	let errorSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
+	const spies = useCliProcessSpies({ exitBehavior: '__exit__' }, () => {
 		vi.mocked(getSessionById).mockReturnValue(agent as never);
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
 	});
 
 	it('reads the current root and every option as JSON without contacting the desktop', async () => {
@@ -69,7 +48,7 @@ describe('files-root command', () => {
 		await filesRoot(undefined, { agent: 'agent-1', json: true });
 
 		expect(withMaestroClient).not.toHaveBeenCalled();
-		const out = JSON.parse(logSpy.mock.calls[0][0] as string);
+		const out = spies.getJsonOutput();
 		expect(out).toMatchObject({
 			success: true,
 			agentId: 'agent-1',
@@ -85,7 +64,7 @@ describe('files-root command', () => {
 	it('says there is nothing to switch to when the agent has no additional directories', async () => {
 		vi.mocked(getSessionById).mockReturnValue({ ...agent, additionalDirectories: [] } as never);
 		await filesRoot(undefined, { agent: 'agent-1' });
-		expect(logSpy.mock.calls.map((c) => c[0]).join('\n')).toContain('nothing to switch to');
+		expect(spies.getLogOutput()).toContain('nothing to switch to');
 	});
 
 	it('sends the stored additional directory path for a matching directory', async () => {
@@ -97,7 +76,7 @@ describe('files-root command', () => {
 			sessionId: 'agent-1',
 			configPatch: { fileTreeRoot: '/work/shared' },
 		});
-		expect(JSON.parse(logSpy.mock.calls[0][0] as string)).toEqual({
+		expect(spies.getJsonOutput()).toEqual({
 			success: true,
 			agentId: 'agent-1',
 			root: '/work/shared',
@@ -118,19 +97,21 @@ describe('files-root command', () => {
 		await expect(filesRoot('/work/parked', { agent: 'agent-1' })).rejects.toThrow('__exit__');
 
 		expect(withMaestroClient).not.toHaveBeenCalled();
-		expect(errorSpy.mock.calls[0][0]).toContain("not one of this agent's Additional Directories");
+		expect(spies.consoleErrorSpy.mock.calls[0][0]).toContain(
+			"not one of this agent's Additional Directories"
+		);
 	});
 
 	it('refuses a directory together with --main', async () => {
 		await expect(filesRoot('/work/shared', { agent: 'agent-1', main: true })).rejects.toThrow(
 			'__exit__'
 		);
-		expect(errorSpy.mock.calls[0][0]).toContain('not both');
+		expect(spies.consoleErrorSpy.mock.calls[0][0]).toContain('not both');
 	});
 
 	it('reports a desktop rejection as a failure', async () => {
 		mockClient({ success: false, error: 'Agent not found' });
 		await expect(filesRoot('/work/shared', { agent: 'agent-1' })).rejects.toThrow('__exit__');
-		expect(errorSpy.mock.calls[0][0]).toContain('Agent not found');
+		expect(spies.consoleErrorSpy.mock.calls[0][0]).toContain('Agent not found');
 	});
 });

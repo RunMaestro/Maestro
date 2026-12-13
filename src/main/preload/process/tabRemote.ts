@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from '../ipc-helpers';
 import type { AITabData } from '../../web-server/types';
 import type { MediaOpenMode } from '../../../shared/mediaTypes';
 import type { OpenUiSurfaceRequest } from '../../../shared/uiSurfaces';
@@ -28,12 +29,7 @@ export function createTabRemoteApi() {
 		 */
 		onRemoteSelectTab: (
 			callback: (sessionId: string, tabId: string, aiTabs?: AITabData[]) => void
-		): (() => void) => {
-			const handler = (_: unknown, sessionId: string, tabId: string, aiTabs?: AITabData[]) =>
-				callback(sessionId, tabId, aiTabs);
-			ipcRenderer.on('remote:selectTab', handler);
-			return () => ipcRenderer.removeListener('remote:selectTab', handler);
-		},
+		): (() => void) => subscribeIpc('remote:selectTab', callback),
 
 		/**
 		 * Subscribe to remote new tab from web interface
@@ -45,20 +41,14 @@ export function createTabRemoteApi() {
 				background?: boolean,
 				tabId?: string
 			) => void
-		): (() => void) => {
-			const handler = (
-				_: unknown,
-				sessionId: string,
-				responseChannel: string,
-				background?: boolean,
-				tabId?: string
-			) =>
-				typeof tabId === 'string'
-					? callback(sessionId, responseChannel, background === true, tabId)
-					: callback(sessionId, responseChannel, background === true);
-			ipcRenderer.on('remote:newTab', handler);
-			return () => ipcRenderer.removeListener('remote:newTab', handler);
-		},
+		): (() => void) =>
+			subscribeIpc(
+				'remote:newTab',
+				(sessionId: string, responseChannel: string, background?: boolean, tabId?: string) =>
+					typeof tabId === 'string'
+						? callback(sessionId, responseChannel, background === true, tabId)
+						: callback(sessionId, responseChannel, background === true)
+			),
 
 		/**
 		 * Send response for remote new tab
@@ -104,12 +94,7 @@ export function createTabRemoteApi() {
 		 */
 		onRemoteCloseTab: (
 			callback: (sessionId: string, tabId: string, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (_: unknown, sessionId: string, tabId: string, responseChannel: string) =>
-				callback(sessionId, tabId, responseChannel);
-			ipcRenderer.on('remote:closeTab', handler);
-			return () => ipcRenderer.removeListener('remote:closeTab', handler);
-		},
+		): (() => void) => subscribeIpc('remote:closeTab', callback),
 		/** Reply after the owner has applied (or declined) a close. */
 		sendRemoteCloseTabResponse: (responseChannel: string, closed: boolean): void => {
 			ipcRenderer.send(responseChannel, closed);
@@ -117,12 +102,7 @@ export function createTabRemoteApi() {
 		/** Subscribe to a restore of a specific closed AI conversation. */
 		onRemoteReopenTab: (
 			callback: (sessionId: string, tabId: string, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (_: unknown, sessionId: string, tabId: string, responseChannel: string) =>
-				callback(sessionId, tabId, responseChannel);
-			ipcRenderer.on('remote:reopenTab', handler);
-			return () => ipcRenderer.removeListener('remote:reopenTab', handler);
-		},
+		): (() => void) => subscribeIpc('remote:reopenTab', callback),
 		/** Reply with the restored tab's canonical id, or null if it could not be restored. */
 		sendRemoteReopenTabResponse: (
 			responseChannel: string,
@@ -136,17 +116,7 @@ export function createTabRemoteApi() {
 		 */
 		onRemoteRenameTab: (
 			callback: (sessionId: string, tabId: string, newName: string, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (
-				_: unknown,
-				sessionId: string,
-				tabId: string,
-				newName: string,
-				responseChannel: string
-			) => callback(sessionId, tabId, newName, responseChannel);
-			ipcRenderer.on('remote:renameTab', handler);
-			return () => ipcRenderer.removeListener('remote:renameTab', handler);
-		},
+		): (() => void) => subscribeIpc('remote:renameTab', callback),
 
 		sendRemoteRenameTabResponse: (
 			responseChannel: string,
@@ -160,12 +130,7 @@ export function createTabRemoteApi() {
 		 */
 		onRemoteStarTab: (
 			callback: (sessionId: string, tabId: string, starred: boolean) => void
-		): (() => void) => {
-			const handler = (_: unknown, sessionId: string, tabId: string, starred: boolean) =>
-				callback(sessionId, tabId, starred);
-			ipcRenderer.on('remote:starTab', handler);
-			return () => ipcRenderer.removeListener('remote:starTab', handler);
-		},
+		): (() => void) => subscribeIpc('remote:starTab', callback),
 
 		/**
 		 * Subscribe to a remote snooze verb (`maestro-cli snooze`).
@@ -176,12 +141,7 @@ export function createTabRemoteApi() {
 		 */
 		onRemoteSnoozeCommand: (
 			callback: (request: SnoozeCommandRequest, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (_: unknown, request: SnoozeCommandRequest, responseChannel: string) =>
-				callback(request, responseChannel);
-			ipcRenderer.on('remote:snoozeCommand', handler);
-			return () => ipcRenderer.removeListener('remote:snoozeCommand', handler);
-		},
+		): (() => void) => subscribeIpc('remote:snoozeCommand', callback),
 
 		/**
 		 * Subscribe to a remote account command (`maestro-cli account`). Same
@@ -189,12 +149,7 @@ export function createTabRemoteApi() {
 		 */
 		onRemoteAccountCommand: (
 			callback: (request: AccountCommandRequest, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (_: unknown, request: AccountCommandRequest, responseChannel: string) =>
-				callback(request, responseChannel);
-			ipcRenderer.on('remote:accountCommand', handler);
-			return () => ipcRenderer.removeListener('remote:accountCommand', handler);
-		},
+		): (() => void) => subscribeIpc('remote:accountCommand', callback),
 
 		sendRemoteAccountCommandResponse: (
 			responseChannel: string,
@@ -217,12 +172,7 @@ export function createTabRemoteApi() {
 		 */
 		onRemoteClosedTabCommand: (
 			callback: (request: ClosedTabCommandRequest, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (_: unknown, request: ClosedTabCommandRequest, responseChannel: string) =>
-				callback(request, responseChannel);
-			ipcRenderer.on('remote:closedTabCommand', handler);
-			return () => ipcRenderer.removeListener('remote:closedTabCommand', handler);
-		},
+		): (() => void) => subscribeIpc('remote:closedTabCommand', callback),
 
 		sendRemoteClosedTabCommandResponse: (
 			responseChannel: string,
@@ -238,12 +188,7 @@ export function createTabRemoteApi() {
 		 */
 		onRemoteRecallCommand: (
 			callback: (request: RecallCommandRequest, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (_: unknown, request: RecallCommandRequest, responseChannel: string) =>
-				callback(request, responseChannel);
-			ipcRenderer.on('remote:recallCommand', handler);
-			return () => ipcRenderer.removeListener('remote:recallCommand', handler);
-		},
+		): (() => void) => subscribeIpc('remote:recallCommand', callback),
 
 		sendRemoteRecallCommandResponse: (
 			responseChannel: string,
@@ -258,12 +203,7 @@ export function createTabRemoteApi() {
 		 */
 		onRemoteMessagePinCommand: (
 			callback: (request: MessagePinCommandRequest, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (_: unknown, request: MessagePinCommandRequest, responseChannel: string) =>
-				callback(request, responseChannel);
-			ipcRenderer.on('remote:messagePinCommand', handler);
-			return () => ipcRenderer.removeListener('remote:messagePinCommand', handler);
-		},
+		): (() => void) => subscribeIpc('remote:messagePinCommand', callback),
 
 		sendRemoteMessagePinCommandResponse: (
 			responseChannel: string,
@@ -280,15 +220,7 @@ export function createTabRemoteApi() {
 		 */
 		onRemoteThroughputGaugeCommand: (
 			callback: (request: ThroughputGaugeCommandRequest, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (
-				_: unknown,
-				request: ThroughputGaugeCommandRequest,
-				responseChannel: string
-			) => callback(request, responseChannel);
-			ipcRenderer.on('remote:throughputGaugeCommand', handler);
-			return () => ipcRenderer.removeListener('remote:throughputGaugeCommand', handler);
-		},
+		): (() => void) => subscribeIpc('remote:throughputGaugeCommand', callback),
 
 		sendRemoteThroughputGaugeCommandResponse: (
 			responseChannel: string,
@@ -302,21 +234,13 @@ export function createTabRemoteApi() {
 		 */
 		onRemoteReorderTab: (
 			callback: (sessionId: string, fromIndex: number, toIndex: number) => void
-		): (() => void) => {
-			const handler = (_: unknown, sessionId: string, fromIndex: number, toIndex: number) =>
-				callback(sessionId, fromIndex, toIndex);
-			ipcRenderer.on('remote:reorderTab', handler);
-			return () => ipcRenderer.removeListener('remote:reorderTab', handler);
-		},
+		): (() => void) => subscribeIpc('remote:reorderTab', callback),
 
 		/**
 		 * Subscribe to remote bookmark toggle from web interface
 		 */
-		onRemoteToggleBookmark: (callback: (sessionId: string) => void): (() => void) => {
-			const handler = (_: unknown, sessionId: string) => callback(sessionId);
-			ipcRenderer.on('remote:toggleBookmark', handler);
-			return () => ipcRenderer.removeListener('remote:toggleBookmark', handler);
-		},
+		onRemoteToggleBookmark: (callback: (sessionId: string) => void): (() => void) =>
+			subscribeIpc('remote:toggleBookmark', callback),
 
 		/**
 		 * Subscribe to remote open file tab from web interface.
@@ -333,21 +257,20 @@ export function createTabRemoteApi() {
 				filePath: string,
 				options: { background: boolean; switchToAgent: boolean; mediaMode: MediaOpenMode }
 			) => void
-		): (() => void) => {
-			const handler = (
-				_: unknown,
-				sessionId: string,
-				filePath: string,
-				options?: { background?: boolean; switchToAgent?: boolean; mediaMode?: MediaOpenMode }
-			) =>
-				callback(sessionId, filePath, {
-					background: options?.background === true,
-					switchToAgent: options?.switchToAgent !== false,
-					mediaMode: options?.mediaMode === 'queue' ? 'queue' : 'play',
-				});
-			ipcRenderer.on('remote:openFileTab', handler);
-			return () => ipcRenderer.removeListener('remote:openFileTab', handler);
-		},
+		): (() => void) =>
+			subscribeIpc(
+				'remote:openFileTab',
+				(
+					sessionId: string,
+					filePath: string,
+					options?: { background?: boolean; switchToAgent?: boolean; mediaMode?: MediaOpenMode }
+				) =>
+					callback(sessionId, filePath, {
+						background: options?.background === true,
+						switchToAgent: options?.switchToAgent !== false,
+						mediaMode: options?.mediaMode === 'queue' ? 'queue' : 'play',
+					})
+			),
 
 		/**
 		 * Subscribe to a remote request to render the Document Graph over an
@@ -362,23 +285,13 @@ export function createTabRemoteApi() {
 				directory?: string;
 				focusPath?: string;
 			}) => void
-		): (() => void) => {
-			const handler = (
-				_: unknown,
-				params: { sessionId: string; files?: string[]; directory?: string; focusPath?: string }
-			) => callback(params);
-			ipcRenderer.on('remote:openDocumentGraph', handler);
-			return () => ipcRenderer.removeListener('remote:openDocumentGraph', handler);
-		},
+		): (() => void) => subscribeIpc('remote:openDocumentGraph', callback),
 
 		/**
 		 * Subscribe to remote refresh file tree from web interface
 		 */
-		onRemoteRefreshFileTree: (callback: (sessionId: string) => void): (() => void) => {
-			const handler = (_: unknown, sessionId: string) => callback(sessionId);
-			ipcRenderer.on('remote:refreshFileTree', handler);
-			return () => ipcRenderer.removeListener('remote:refreshFileTree', handler);
-		},
+		onRemoteRefreshFileTree: (callback: (sessionId: string) => void): (() => void) =>
+			subscribeIpc('remote:refreshFileTree', callback),
 
 		/**
 		 * Subscribe to a remote request to open one of the app's modals /
@@ -386,10 +299,7 @@ export function createTabRemoteApi() {
 		 * and `tab` (when present) has already been validated against it in
 		 * the main process.
 		 */
-		onRemoteOpenModal: (callback: (params: OpenUiSurfaceRequest) => void): (() => void) => {
-			const handler = (_: unknown, params: OpenUiSurfaceRequest) => callback(params);
-			ipcRenderer.on('remote:openModal', handler);
-			return () => ipcRenderer.removeListener('remote:openModal', handler);
-		},
+		onRemoteOpenModal: (callback: (params: OpenUiSurfaceRequest) => void): (() => void) =>
+			subscribeIpc('remote:openModal', callback),
 	};
 }

@@ -17,10 +17,6 @@ import {
 	registerCodexVisualizationDocument,
 } from '../../../../main/concerto-html';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
 const CONCERTO_TOKEN = 'concerto-token-abc';
 const ROUTE = `/${CONCERTO_TOKEN}/concerto/render`;
 

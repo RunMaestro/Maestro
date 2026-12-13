@@ -40,6 +40,8 @@ evidence, never the agent's transport preference. The renderer clears saved
 `AITab.turnCodexTransport` before restoring active processes and on exit; live
 transport and exit events take precedence over an older snapshot.
 
+`process.onModelReported(callback)` receives `(processSessionId, modelId)` from `process:model-reported`. This display-only push carries provider-reported model metadata from init, assistant, or usage events, including events with no token metrics. It is separate from `process:usage` so a model report cannot create token spend or a Context Timeline point. The normal safe-send broadcast and browser event allowlist carry it to desktop and web-desktop clients.
+
 ## Agent & Provider Sessions
 
 - `agents` - Detect, get, config, refresh, custom paths, getCapabilities

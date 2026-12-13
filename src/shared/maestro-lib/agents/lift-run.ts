@@ -226,17 +226,22 @@ interface StaleHostCopy {
 async function readStaleHostCopy(
 	agent: AgentRecord,
 	connection: LiftHostConnection,
+	remoteId: string,
 	hostError: (peer: string, error: Pick<ClientError, 'code' | 'message'>) => Error
 ): Promise<StaleHostCopy | undefined> {
 	const pointer = readLeftOnHost(agent);
-	if (!pointer || pointer.peer !== connection.peer) return undefined;
+	if (
+		!pointer ||
+		(pointer.hostRemoteId ? pointer.hostRemoteId !== remoteId : pointer.peer !== connection.peer)
+	)
+		return undefined;
 	const { client } = connection;
 	const hostCopy = await client.agents.get(pointer.agentId);
 	if (!hostCopy.ok) {
 		if (hostCopy.error.code === 'not-found') return undefined;
 		throw hostError(connection.peer, hostCopy.error);
 	}
-	const ref = peerAgentRef(pointer.peer, pointer.agentId);
+	const ref = peerAgentRef(connection.peer, pointer.agentId);
 	// The host checks this too (`planAgentImport()`); asking first names the exact command.
 	const mismatch = staleCopyMismatch(hostCopy.value, {
 		name: agent.name,
@@ -554,7 +559,7 @@ export async function runLift(
 	const connection = await deps.connect(remote, peer);
 	try {
 		const hostError = deps.hostCallError ?? defaultHostCallError;
-		const stale = await readStaleHostCopy(agent, connection, hostError);
+		const stale = await readStaleHostCopy(agent, connection, remote.id, hostError);
 		// The record the plan is built from: a stale host copy's tabs merged in can carry a held
 		// message this machine's record does not (R63 c).
 		const planned = stale ? stale.merged : agent;

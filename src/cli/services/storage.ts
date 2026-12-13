@@ -13,10 +13,7 @@ import {
 	parseHistoryJsonl,
 	serializeHistoryEntryLine,
 	HistoryFileData,
-	PaginationOptions,
-	PaginatedResult,
 	sanitizeSessionId,
-	paginateEntries,
 	sortEntriesByTimestamp,
 	normalizeHistoryEntries,
 } from '../../shared/history';
@@ -390,21 +387,6 @@ export function readHistory(projectPath?: string, sessionId?: string): HistoryEn
 	}
 
 	return entries;
-}
-
-/**
- * Read history entries from storage with pagination support
- * Supports both legacy single-file and new per-session format.
- * Optionally filter by project path or session ID.
- */
-export function readHistoryPaginated(options?: {
-	projectPath?: string;
-	sessionId?: string;
-	pagination?: PaginationOptions;
-}): PaginatedResult<HistoryEntry> {
-	const { projectPath, sessionId, pagination } = options || {};
-	const entries = readHistory(projectPath, sessionId);
-	return paginateEntries(entries, pagination);
 }
 
 // ============================================================================

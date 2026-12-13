@@ -25,6 +25,7 @@ import {
 } from '../../../shared/maestro-lib/store/tab-display';
 import { generateId } from '../ids';
 import { readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
+import { matchesNativeSessionBinding } from '../../../shared/maestro-lib/agents/providerSwap';
 import { MAX_CLOSED_TAB_HISTORY } from '../../../shared/closedTabHistory';
 import { DEFAULT_TAB_DEFAULTS, turnEntryIdFor } from '../../../shared/maestro-lib/agents/rules';
 import type { MessagePin } from '../../../shared/messagePins';
@@ -59,6 +60,7 @@ import {
 	fileTabFocusFields,
 	browserTabFocusFields,
 	terminalTabFocusFields,
+	focusFieldsForTabRef,
 	toggleReadOnlyModeFields,
 	permissionModeFields,
 	nextPermissionMode,
@@ -88,6 +90,7 @@ export {
 	fileTabFocusFields,
 	browserTabFocusFields,
 	terminalTabFocusFields,
+	focusFieldsForTabRef,
 	toggleReadOnlyModeFields,
 	permissionModeFields,
 	nextPermissionMode,
@@ -937,7 +940,7 @@ export function resolveQueuedItemTarget(
 }
 
 /**
- * True while hosting is off and the agent still points at a Federation host (`liftedTo`). Its
+ * True while hosting is off and a legacy lifted agent waits to come home. Its
  * local queue holds: a turn spawned here would resume the provider session the host owns. The
  * come-home job (`src/main/federation/come-home.ts`) clears the pointer, and the queue drains then.
  * With hosting on, nothing is held: sends go to the host (`hostedTargetOf()`) as before. Same
@@ -950,12 +953,20 @@ export function isAwaitingComeHome(
 	hostingOn: boolean = useSettingsStore.getState().federationHostedAgents === true
 ): boolean {
 	if (hostingOn) return false;
-	return readLiftedTo(session.liftedTo) !== undefined;
+	const pointer = readLiftedTo(session.liftedTo);
+	return pointer !== undefined && !pointer.stationRemoteId;
+}
+
+/** Hold local queue items until the agent comes home or Federation is available again. */
+export function isQueueHeldByHosting(session: Pick<Session, 'liftedTo'>): boolean {
+	return (
+		useSettingsStore.getState().federationHostedAgents !== true &&
+		readLiftedTo(session.liftedTo) !== undefined
+	);
 }
 
 /**
- * True when the tab a queued item would run on is already mid-turn, or the agent is still moved
- * onto a host ({@link isAwaitingComeHome}).
+ * True when the tab a queued item would run on is already mid-turn or hosting holds its queue.
  *
  * The agent process is keyed per tab (`${sessionId}-ai-${tabId}`), so an agent can
  * read idle - or a parallel `-batch-` Auto Run task can exit - while that exact tab
@@ -970,7 +981,7 @@ export function isAwaitingComeHome(
  * item must not overtake it (U1).
  */
 export function isQueuedItemTargetBusy(session: Session, item: Pick<QueuedItem, 'tabId'>): boolean {
-	if (isAwaitingComeHome(session)) return true;
+	if (isQueueHeldByHosting(session)) return true;
 	const target = resolveQueuedItemTarget(session, item);
 	if (!target) return false;
 	if (hostedTabHoldsLine(session.id, target.tabId)) return true;
@@ -1256,6 +1267,9 @@ export interface CreateTabOptions {
 	 *  tab is never activated: focusing a tab the strip does not draw strands the
 	 *  user on it, so this overrides `activate`. Default false. */
 	hidden?: boolean;
+	/** With `hidden`: the tab's turns end without a completion toast (see
+	 *  `AITab.quietCompletion`). Ignored on a visible tab. Default false. */
+	quietCompletion?: boolean;
 	/** Adopt an id minted elsewhere instead of generating one. Callers are
 	 *  the host admission adapter reserving an exact empty tab, and a web-desktop
 	 *  client drawing the tab the DESKTOP just created for it
@@ -1316,6 +1330,7 @@ export function createTab(
 		showThinking = DEFAULT_TAB_DEFAULTS.showThinking,
 		activate: activateOption = true,
 		hidden = false,
+		quietCompletion = false,
 		id,
 	} = options;
 	const activate = activateOption && !hidden;
@@ -1348,6 +1363,7 @@ export function createTab(
 			runOn: sourceSlot?.runOn,
 			usageStats: usageStats ?? sourceSlot?.usageStats,
 		}),
+		...(hidden && quietCompletion ? { quietCompletion: true } : {}),
 		...(pinnedMessages && pinnedMessages.length > 0 ? { pinnedMessages } : {}),
 	};
 
@@ -1604,65 +1620,16 @@ export function closeTab(
 	// same tab as before.
 	const survivingActiveTabId = visibleUpdatedTabs.length === 0 ? '' : session.activeTabId;
 
-	// Create updated session.
-	// When the fallback is a non-AI tab (terminal or file), we must update the corresponding
-	// active ID and inputMode so the UI switches to the correct view.
-	const updatedSession: Session =
-		fallbackRef?.type === 'terminal'
-			? {
-					...session,
-					aiTabs: updatedTabs,
-					// Keep activeTabId unless no AI tab survives; the terminal tab is now active
-					activeTabId: survivingActiveTabId,
-					activeTerminalTabId: fallbackRef.id,
-					activeFileTabId: null,
-					inputMode: 'terminal',
-					closedTabHistory: updatedHistory,
-					unifiedTabOrder: finalUnifiedTabOrder,
-				}
-			: fallbackRef?.type === 'file'
-				? {
-						...session,
-						aiTabs: updatedTabs,
-						activeTabId: survivingActiveTabId,
-						activeFileTabId: fallbackRef.id,
-						activeBrowserTabId: null,
-						activeTerminalTabId: null,
-						inputMode: 'ai',
-						closedTabHistory: updatedHistory,
-						unifiedTabOrder: finalUnifiedTabOrder,
-					}
-				: fallbackRef?.type === 'browser'
-					? {
-							...session,
-							aiTabs: updatedTabs,
-							activeTabId: survivingActiveTabId,
-							activeFileTabId: null,
-							activeBrowserTabId: fallbackRef.id,
-							activeTerminalTabId: null,
-							inputMode: 'ai',
-							closedTabHistory: updatedHistory,
-							unifiedTabOrder: finalUnifiedTabOrder,
-						}
-					: fallbackRef?.type === 'ai'
-						? {
-								...session,
-								aiTabs: updatedTabs,
-								activeTabId: fallbackRef.id,
-								activeFileTabId: null,
-								activeBrowserTabId: null,
-								activeTerminalTabId: null,
-								inputMode: 'ai',
-								closedTabHistory: updatedHistory,
-								unifiedTabOrder: finalUnifiedTabOrder,
-							}
-						: {
-								...session,
-								aiTabs: updatedTabs,
-								activeTabId: newActiveTabId,
-								closedTabHistory: updatedHistory,
-								unifiedTabOrder: finalUnifiedTabOrder,
-							};
+	const baseSession: Session = {
+		...session,
+		aiTabs: updatedTabs,
+		activeTabId: fallbackRef ? survivingActiveTabId : newActiveTabId,
+		closedTabHistory: updatedHistory,
+		unifiedTabOrder: finalUnifiedTabOrder,
+	};
+	const updatedSession: Session = fallbackRef
+		? { ...baseSession, ...focusFieldsForTabRef(fallbackRef) }
+		: baseSession;
 
 	// Keep tracking the closed tab in orphanedThinkingTabs when it still has work
 	// in flight, so the thinking pill stays visible and the tab survives as a
@@ -1907,142 +1874,93 @@ export interface CloseFileTabResult {
  *   logger.info(`Closed file tab at unified index ${closedTabEntry.unifiedIndex}`);
  * }
  */
-export function closeFileTab(session: Session, tabId: string): CloseFileTabResult | null {
-	if (!session || !session.filePreviewTabs || session.filePreviewTabs.length === 0) {
-		return null;
-	}
+function closeUnifiedNonAiTab(
+	session: Session,
+	tabId: string,
+	kind: 'file' | 'browser'
+): CloseFileTabResult | null {
+	const tabs = kind === 'file' ? session?.filePreviewTabs : session?.browserTabs;
+	if (!session || !tabs || tabs.length === 0) return null;
 
-	// Find the tab to close
-	const tabToClose = session.filePreviewTabs.find((tab) => tab.id === tabId);
-	if (!tabToClose) {
-		return null;
-	}
+	const tabToClose = tabs.find((tab) => tab.id === tabId);
+	if (!tabToClose) return null;
 
-	// Use repaired order to skip stale/duplicate refs (same as rendering)
 	const repairedOrder = getRepairedUnifiedTabOrder(session);
+	const unifiedIndex = repairedOrder.findIndex((ref) => ref.type === kind && ref.id === tabId);
+	const closedTabEntry: ClosedTabEntry =
+		kind === 'file'
+			? {
+					type: 'file',
+					tab: { ...(tabToClose as FilePreviewTab) },
+					unifiedIndex: unifiedIndex !== -1 ? unifiedIndex : repairedOrder.length,
+					closedAt: Date.now(),
+				}
+			: {
+					type: 'browser',
+					tab: { ...(tabToClose as BrowserTab) },
+					unifiedIndex: unifiedIndex !== -1 ? unifiedIndex : repairedOrder.length,
+					closedAt: Date.now(),
+				};
 
-	// Find the position in the repaired unifiedTabOrder
-	const unifiedIndex = repairedOrder.findIndex((ref) => ref.type === 'file' && ref.id === tabId);
-
-	// Create closed tab entry
-	const closedTabEntry: ClosedTabEntry = {
-		type: 'file',
-		tab: { ...tabToClose },
-		unifiedIndex: unifiedIndex !== -1 ? unifiedIndex : repairedOrder.length,
-		closedAt: Date.now(),
-	};
-
-	// Remove from filePreviewTabs
-	const updatedFilePreviewTabs = session.filePreviewTabs.filter((tab) => tab.id !== tabId);
-
-	// Remove from unifiedTabOrder (filter from repaired order to persist the fix)
 	const updatedUnifiedTabOrder = repairedOrder.filter(
-		(ref) => !(ref.type === 'file' && ref.id === tabId)
+		(ref) => !(ref.type === kind && ref.id === tabId)
 	);
+	const isActive =
+		kind === 'file' ? session.activeFileTabId === tabId : session.activeBrowserTabId === tabId;
 
-	// Two coordinate spaces on purpose: `unifiedIndex` above is a position in the
-	// PERSISTED order, which is what a reopen restores the tab into, while picking
-	// the neighbor to activate walks the NAVIGABLE order - refs the strip never
-	// renders are not tabs the user can be handed after a close.
-	const navigableRemaining = getNavigableUnifiedTabOrder(session, updatedUnifiedTabOrder);
-	const navigableIndex = getNavigableUnifiedTabOrder(session, repairedOrder).findIndex(
-		(ref) => ref.type === 'file' && ref.id === tabId
-	);
+	let focusPatch: Partial<Session> = {};
+	if (isActive) {
+		// Neighbor selection walks the NAVIGABLE order (what the strip renders), while
+		// closedTabEntry.unifiedIndex above stays in persisted-order coordinates so a
+		// reopen lands back in the same slot.
+		const navigableRemaining = getNavigableUnifiedTabOrder(session, updatedUnifiedTabOrder);
+		const navigableIndex = getNavigableUnifiedTabOrder(session, repairedOrder).findIndex(
+			(ref) => ref.type === kind && ref.id === tabId
+		);
+		const fallbackRef =
+			navigableRemaining.length > 0 && navigableIndex !== -1
+				? navigableRemaining[Math.max(0, navigableIndex - 1)]
+				: (navigableRemaining[0] ?? null);
 
-	// Determine new active tab if we closed the active file tab
-	let newActiveFileTabId = session.activeFileTabId;
-	let newActiveBrowserTabId = session.activeBrowserTabId;
-	let newActiveTerminalTabId = session.activeTerminalTabId;
-	let newActiveTabId = session.activeTabId;
-	let newInputMode = session.inputMode;
-
-	if (session.activeFileTabId === tabId) {
-		// This was the active tab - select the tab to the left in unifiedTabOrder
-		// If closing the first tab, select the new first tab
-		if (navigableRemaining.length > 0 && navigableIndex !== -1) {
-			// Select the tab to the left (previous tab), or first tab if we were at position 0
-			const newIndex = Math.max(0, navigableIndex - 1);
-			const nextTabRef = navigableRemaining[newIndex];
-
-			if (nextTabRef.type === 'file') {
-				// Previous tab is a file tab
-				newActiveFileTabId = nextTabRef.id;
-				newActiveBrowserTabId = null;
-				newActiveTerminalTabId = null;
-				newInputMode = 'ai';
-			} else if (nextTabRef.type === 'browser') {
-				newActiveFileTabId = null;
-				newActiveBrowserTabId = nextTabRef.id;
-				newActiveTerminalTabId = null;
-				newInputMode = 'ai';
-			} else if (nextTabRef.type === 'terminal') {
-				newActiveFileTabId = null;
-				newActiveBrowserTabId = null;
-				newActiveTerminalTabId = nextTabRef.id;
-				newInputMode = 'terminal';
-			} else {
-				// Previous tab is an AI tab - switch to it
-				newActiveTabId = nextTabRef.id;
-				newActiveFileTabId = null;
-				newActiveBrowserTabId = null;
-				newActiveTerminalTabId = null;
-				newInputMode = 'ai';
-			}
-		} else if (navigableRemaining.length > 0) {
-			// Fallback: just select the first available tab
-			const firstTabRef = navigableRemaining[0];
-			if (firstTabRef.type === 'file') {
-				newActiveFileTabId = firstTabRef.id;
-				newActiveBrowserTabId = null;
-				newActiveTerminalTabId = null;
-				newInputMode = 'ai';
-			} else if (firstTabRef.type === 'browser') {
-				newActiveFileTabId = null;
-				newActiveBrowserTabId = firstTabRef.id;
-				newActiveTerminalTabId = null;
-				newInputMode = 'ai';
-			} else if (firstTabRef.type === 'terminal') {
-				newActiveFileTabId = null;
-				newActiveBrowserTabId = null;
-				newActiveTerminalTabId = firstTabRef.id;
-				newInputMode = 'terminal';
-			} else {
-				newActiveTabId = firstTabRef.id;
-				newActiveFileTabId = null;
-				newActiveBrowserTabId = null;
-				newActiveTerminalTabId = null;
-				newInputMode = 'ai';
-			}
+		const noFallbackFocus: Partial<Session> = {
+			activeFileTabId: null,
+			activeBrowserTabId: null,
+			activeTerminalTabId: null,
+			inputMode: 'ai',
+		};
+		if (!fallbackRef) {
+			focusPatch = noFallbackFocus;
+		} else if (fallbackRef.type === 'group') {
+			const group = session.tabGroups?.find((g) => g.id === fallbackRef.id);
+			focusPatch = group ? groupFocusFields(group) : noFallbackFocus;
 		} else {
-			// Nothing left in the strip: ensureAgentHasVisibleTab below mints the
-			// blank AI chat and focuses it.
-			newActiveFileTabId = null;
-			newActiveBrowserTabId = null;
-			newActiveTerminalTabId = null;
-			newInputMode = 'ai';
+			focusPatch = focusFieldsForTabRef(fallbackRef);
 		}
 	}
 
-	// Add to unified closed tab history
 	const updatedUnifiedHistory = [closedTabEntry, ...(session.unifiedClosedTabHistory || [])].slice(
 		0,
 		MAX_CLOSED_TAB_HISTORY
 	);
+	const tabsPatch =
+		kind === 'file'
+			? { filePreviewTabs: (tabs as FilePreviewTab[]).filter((tab) => tab.id !== tabId) }
+			: { browserTabs: (tabs as BrowserTab[]).filter((tab) => tab.id !== tabId) };
 
 	return {
 		closedTabEntry,
 		session: ensureAgentHasVisibleTab({
 			...session,
-			filePreviewTabs: updatedFilePreviewTabs,
+			...tabsPatch,
 			unifiedTabOrder: updatedUnifiedTabOrder,
-			activeFileTabId: newActiveFileTabId,
-			activeBrowserTabId: newActiveBrowserTabId,
-			activeTerminalTabId: newActiveTerminalTabId,
-			activeTabId: newActiveTabId,
-			inputMode: newInputMode,
+			...focusPatch,
 			unifiedClosedTabHistory: updatedUnifiedHistory,
 		}),
 	};
+}
+
+export function closeFileTab(session: Session, tabId: string): CloseFileTabResult | null {
+	return closeUnifiedNonAiTab(session, tabId, 'file');
 }
 
 export interface CloseBrowserTabResult {
@@ -2051,89 +1969,7 @@ export interface CloseBrowserTabResult {
 }
 
 export function closeBrowserTab(session: Session, tabId: string): CloseBrowserTabResult | null {
-	if (!session || !session.browserTabs || session.browserTabs.length === 0) {
-		return null;
-	}
-
-	const tabToClose = session.browserTabs.find((tab) => tab.id === tabId);
-	if (!tabToClose) {
-		return null;
-	}
-
-	const repairedOrder = getRepairedUnifiedTabOrder(session);
-	const unifiedIndex = repairedOrder.findIndex((ref) => ref.type === 'browser' && ref.id === tabId);
-	const closedTabEntry: ClosedTabEntry = {
-		type: 'browser',
-		tab: { ...tabToClose },
-		unifiedIndex: unifiedIndex !== -1 ? unifiedIndex : repairedOrder.length,
-		closedAt: Date.now(),
-	};
-
-	const updatedBrowserTabs = session.browserTabs.filter((tab) => tab.id !== tabId);
-	const updatedUnifiedTabOrder = repairedOrder.filter(
-		(ref) => !(ref.type === 'browser' && ref.id === tabId)
-	);
-
-	let nextActiveTabId = session.activeTabId;
-	let nextActiveFileTabId = session.activeFileTabId;
-	let nextActiveBrowserTabId = session.activeBrowserTabId;
-	let nextActiveTerminalTabId = session.activeTerminalTabId;
-	let nextInputMode = session.inputMode;
-
-	if (session.activeBrowserTabId === tabId) {
-		// Neighbor selection walks the NAVIGABLE order (what the strip renders), while
-		// closedTabEntry.unifiedIndex above stays in persisted-order coordinates so a
-		// reopen lands back in the same slot.
-		const navigableRemaining = getNavigableUnifiedTabOrder(session, updatedUnifiedTabOrder);
-		const navigableIndex = getNavigableUnifiedTabOrder(session, repairedOrder).findIndex(
-			(ref) => ref.type === 'browser' && ref.id === tabId
-		);
-		const fallbackRef =
-			navigableRemaining.length > 0 && navigableIndex !== -1
-				? navigableRemaining[Math.max(0, navigableIndex - 1)]
-				: (navigableRemaining[0] ?? null);
-
-		nextActiveBrowserTabId = null;
-		if (fallbackRef?.type === 'ai') {
-			nextActiveTabId = fallbackRef.id;
-			nextActiveFileTabId = null;
-			nextActiveTerminalTabId = null;
-			nextInputMode = 'ai';
-		} else if (fallbackRef?.type === 'file') {
-			nextActiveFileTabId = fallbackRef.id;
-			nextActiveTerminalTabId = null;
-			nextInputMode = 'ai';
-		} else if (fallbackRef?.type === 'browser') {
-			nextActiveBrowserTabId = fallbackRef.id;
-			nextActiveFileTabId = null;
-			nextActiveTerminalTabId = null;
-			nextInputMode = 'ai';
-		} else if (fallbackRef?.type === 'terminal') {
-			nextActiveTerminalTabId = fallbackRef.id;
-			nextActiveFileTabId = null;
-			nextInputMode = 'terminal';
-		}
-	}
-
-	const updatedUnifiedHistory = [closedTabEntry, ...(session.unifiedClosedTabHistory || [])].slice(
-		0,
-		MAX_CLOSED_TAB_HISTORY
-	);
-
-	return {
-		closedTabEntry,
-		session: ensureAgentHasVisibleTab({
-			...session,
-			browserTabs: updatedBrowserTabs,
-			unifiedTabOrder: updatedUnifiedTabOrder,
-			activeTabId: nextActiveTabId,
-			activeFileTabId: nextActiveFileTabId,
-			activeBrowserTabId: nextActiveBrowserTabId,
-			activeTerminalTabId: nextActiveTerminalTabId,
-			inputMode: nextInputMode,
-			unifiedClosedTabHistory: updatedUnifiedHistory,
-		}),
-	};
+	return closeUnifiedNonAiTab(session, tabId, 'browser');
 }
 
 /**
@@ -2231,12 +2067,16 @@ function restoreClosedAiTab(
 	unifiedIndex: number,
 	restoredTabId?: string
 ): ReopenUnifiedClosedTabResult {
+	const ownershipMatches = (tab: AITab) =>
+		(tab.nativeSessionBinding === undefined && tabToRestore.nativeSessionBinding === undefined) ||
+		matchesNativeSessionBinding(tab.nativeSessionBinding, tabToRestore.nativeSessionBinding);
 	// If this closed tab is still tracked as an orphan, restore the orphan
 	// (preserving its original ID so the still-running agent re-attaches)
 	// instead of creating a duplicate tab with a fresh ID.
 	const matchingOrphan = session.orphanedThinkingTabs?.find(
 		(t) =>
 			(!restoredTabId || t.id === restoredTabId) &&
+			ownershipMatches(t) &&
 			(t.id === tabToRestore.id ||
 				(!!t.agentSessionId &&
 					t.agentSessionId === tabToRestore.agentSessionId &&
@@ -2254,13 +2094,14 @@ function restoreClosedAiTab(
 		}
 	}
 
-	// Check for duplicate: does a tab with the same agentSessionId already exist?
+	// A native ID may be shared by conversations from different accounts, hosts or providers.
 	if (restoredTabId || tabToRestore.agentSessionId) {
 		const existingTab = session.aiTabs.find((tab) =>
 			restoredTabId
 				? tab.id === restoredTabId
 				: tab.agentSessionId === tabToRestore.agentSessionId &&
-					resolveTabProvider(tab, session) === resolveTabProvider(tabToRestore, session)
+					resolveTabProvider(tab, session) === resolveTabProvider(tabToRestore, session) &&
+					ownershipMatches(tab)
 		);
 
 		if (existingTab) {
@@ -2827,113 +2668,39 @@ export function getRunningJumpTab(session: Session): AITab | undefined {
  *   setSessions(prev => prev.map(s => s.id === session.id ? result.session : s));
  * }
  */
+function navigateTabByDelta(
+	session: Session,
+	delta: 1 | -1,
+	showUnreadOnly = false
+): SetActiveTabResult | null {
+	if (!session || !session.aiTabs || session.aiTabs.length < 2) return null;
+	const navigableTabs = getNavigableTabs(session, showUnreadOnly);
+	if (navigableTabs.length === 0) return null;
+
+	const currentIndex = navigableTabs.findIndex((tab) => tab.id === session.activeTabId);
+	if (currentIndex === -1) {
+		const fallbackTab = delta > 0 ? navigableTabs[0] : navigableTabs[navigableTabs.length - 1];
+		return { tab: fallbackTab, session: { ...session, activeTabId: fallbackTab.id } };
+	}
+	if (navigableTabs.length < 2) return null;
+
+	const nextIndex = (currentIndex + delta + navigableTabs.length) % navigableTabs.length;
+	const nextTab = navigableTabs[nextIndex];
+	return { tab: nextTab, session: { ...session, activeTabId: nextTab.id } };
+}
+
 export function navigateToNextTab(
 	session: Session,
 	showUnreadOnly = false
 ): SetActiveTabResult | null {
-	if (!session || !session.aiTabs || session.aiTabs.length < 2) {
-		return null;
-	}
-
-	const navigableTabs = getNavigableTabs(session, showUnreadOnly);
-
-	if (navigableTabs.length === 0) {
-		return null;
-	}
-
-	// Find current position in navigable tabs
-	const currentIndex = navigableTabs.findIndex((tab) => tab.id === session.activeTabId);
-
-	// If current tab is not in navigable list, go to first navigable tab
-	if (currentIndex === -1) {
-		const firstTab = navigableTabs[0];
-		return {
-			tab: firstTab,
-			session: {
-				...session,
-				activeTabId: firstTab.id,
-			},
-		};
-	}
-
-	// If only one navigable tab, stay on it
-	if (navigableTabs.length < 2) {
-		return null;
-	}
-
-	// Wrap around to first tab if at the end
-	const nextIndex = (currentIndex + 1) % navigableTabs.length;
-	const nextTab = navigableTabs[nextIndex];
-
-	return {
-		tab: nextTab,
-		session: {
-			...session,
-			activeTabId: nextTab.id,
-		},
-	};
+	return navigateTabByDelta(session, 1, showUnreadOnly);
 }
 
-/**
- * Navigate to the previous tab in the session's tab list.
- * Wraps around to the last tab if currently on the first tab.
- * When showUnreadOnly is true, only cycles through unread tabs and tabs with drafts.
- *
- * @param session - The Maestro session
- * @param showUnreadOnly - If true, only navigate through unread tabs and tabs with drafts
- * @returns Object containing the new active tab and updated session, or null if less than 2 tabs
- *
- * @example
- * const result = navigateToPrevTab(session);
- * if (result) {
- *   setSessions(prev => prev.map(s => s.id === session.id ? result.session : s));
- * }
- */
 export function navigateToPrevTab(
 	session: Session,
 	showUnreadOnly = false
 ): SetActiveTabResult | null {
-	if (!session || !session.aiTabs || session.aiTabs.length < 2) {
-		return null;
-	}
-
-	const navigableTabs = getNavigableTabs(session, showUnreadOnly);
-
-	if (navigableTabs.length === 0) {
-		return null;
-	}
-
-	// Find current position in navigable tabs
-	const currentIndex = navigableTabs.findIndex((tab) => tab.id === session.activeTabId);
-
-	// If current tab is not in navigable list, go to last navigable tab
-	if (currentIndex === -1) {
-		const lastTab = navigableTabs[navigableTabs.length - 1];
-		return {
-			tab: lastTab,
-			session: {
-				...session,
-				activeTabId: lastTab.id,
-			},
-		};
-	}
-
-	// If only one navigable tab, stay on it
-	if (navigableTabs.length < 2) {
-		return null;
-	}
-
-	// Wrap around to last tab if at the beginning
-	const prevIndex = (currentIndex - 1 + navigableTabs.length) % navigableTabs.length;
-	const prevTab = navigableTabs[prevIndex];
-
-	return {
-		tab: prevTab,
-		session: {
-			...session,
-			activeTabId: prevTab.id,
-		},
-	};
+	return navigateTabByDelta(session, -1, showUnreadOnly);
 }
 
 /**
@@ -3047,212 +2814,95 @@ export interface NavigateToUnifiedTabResult {
  *   setSessions(prev => prev.map(s => s.id === session.id ? result.session : s));
  * }
  */
+function isUnifiedTabRefFocused(session: Session, ref: UnifiedTabRef): boolean {
+	switch (ref.type) {
+		case 'ai':
+			return (
+				session.activeTabId === ref.id &&
+				session.activeFileTabId === null &&
+				session.activeBrowserTabId === null &&
+				session.activeTerminalTabId === null &&
+				session.activeGroupId == null &&
+				session.inputMode === 'ai'
+			);
+		case 'file':
+			return (
+				session.activeFileTabId === ref.id &&
+				session.activeBrowserTabId === null &&
+				session.activeTerminalTabId === null &&
+				session.activeGroupId == null &&
+				session.inputMode === 'ai'
+			);
+		case 'browser':
+			return (
+				session.activeBrowserTabId === ref.id &&
+				session.activeFileTabId === null &&
+				session.activeTerminalTabId === null &&
+				session.activeGroupId == null &&
+				session.inputMode === 'ai'
+			);
+		case 'group':
+			return (
+				session.activeGroupId === ref.id &&
+				session.activeFileTabId === null &&
+				session.activeBrowserTabId === null &&
+				session.activeTerminalTabId === null &&
+				session.inputMode === 'ai'
+			);
+		case 'terminal':
+			return session.activeTerminalTabId === ref.id && session.activeGroupId == null;
+	}
+}
+
 export function navigateToUnifiedTabByIndex(
 	session: Session,
 	index: number,
 	showUnreadOnly = false
 ): NavigateToUnifiedTabResult | null {
-	// Use repaired order that includes any orphaned tabs (keeps navigation
-	// consistent with what buildUnifiedTabs renders in the tab bar), then drop the
-	// refs the strip never renders - the index must count chips, not stored refs.
 	const repairedOrder = getRepairedUnifiedTabOrder(session);
 	const navigableOrder = getNavigableUnifiedTabOrder(session, repairedOrder);
-	if (!session || navigableOrder.length === 0) {
-		return null;
-	}
+	if (!session || navigableOrder.length === 0) return null;
 
-	// When the unread filter is active, index into the filtered order so Cmd+N matches
-	// the Nth tab the user actually sees in the tab bar.
 	const effectiveOrder = showUnreadOnly
 		? filterUnifiedTabOrderForUnread(session, navigableOrder)
 		: navigableOrder;
-
-	// Check if index is within bounds
-	if (index < 0 || index >= effectiveOrder.length) {
-		return null;
-	}
+	if (index < 0 || index >= effectiveOrder.length) return null;
 
 	const targetTabRef = effectiveOrder[index];
-	// If orphans were repaired, persist the fix in the returned session
 	const repairedSession =
 		repairedOrder !== session.unifiedTabOrder
 			? { ...session, unifiedTabOrder: repairedOrder }
 			: session;
 
+	// Verify the referenced tab or group still exists before switching focus.
+	let group: TabGroup | undefined;
 	if (targetTabRef.type === 'ai') {
-		// Navigate to AI tab - verify it exists
-		const aiTab = session.aiTabs.find((tab) => tab.id === targetTabRef.id);
-		if (!aiTab) return null;
-
-		// If already active, no file/terminal/browser tab selected, and in AI mode, return current state.
-		// The other-ID checks are critical: without them, a stale browser/file/terminal selection
-		// causes the early return to fire and skip the clearing update below, leaving
-		// findActiveUnifiedTabIndex pointing at the wrong tab - the higher-priority ID wins
-		// visually and the user-perceived "current tab" never changes (Cmd+Shift+[ no-ops).
-		if (
-			session.activeTabId === targetTabRef.id &&
-			session.activeFileTabId === null &&
-			session.activeBrowserTabId === null &&
-			session.activeTerminalTabId === null &&
-			session.activeGroupId == null &&
-			session.inputMode === 'ai'
-		) {
-			return {
-				type: 'ai',
-				id: targetTabRef.id,
-				session: repairedSession,
-			};
-		}
-
-		// Set the AI tab as active, clear terminal/file selection, and ensure inputMode is 'ai'.
-		// inputMode must be explicitly set because navigating from a terminal tab leaves inputMode
-		// as 'terminal' in the spread - without this, MainPanel would continue rendering the
-		// terminal view even though an AI tab is now active. activeGroupId is cleared so an
-		// active tiled group stops taking over the panel when navigating to a standalone tab.
-		return {
-			type: 'ai',
-			id: targetTabRef.id,
-			session: {
-				...repairedSession,
-				activeTabId: targetTabRef.id,
-				activeFileTabId: null,
-				activeBrowserTabId: null,
-				activeTerminalTabId: null,
-				activeGroupId: null,
-				inputMode: 'ai',
-			},
-		};
+		if (!session.aiTabs.some((t) => t.id === targetTabRef.id)) return null;
 	} else if (targetTabRef.type === 'file') {
-		// Navigate to file tab - verify it exists
-		const fileTab = session.filePreviewTabs.find((tab) => tab.id === targetTabRef.id);
-		if (!fileTab) return null;
-
-		// If already active, no browser/terminal tab selected, and in AI mode, return current state.
-		// The other-ID checks prevent a stale browser/terminal selection from masking this no-op:
-		// without them, findActiveUnifiedTabIndex would prioritize the stale higher-priority ID
-		// and the user-perceived "current tab" would never change.
-		if (
-			session.activeFileTabId === targetTabRef.id &&
-			session.activeBrowserTabId === null &&
-			session.activeTerminalTabId === null &&
-			session.activeGroupId == null &&
-			session.inputMode === 'ai'
-		) {
-			return {
-				type: 'file',
-				id: targetTabRef.id,
-				session: repairedSession,
-			};
-		}
-
-		// Set the file tab as active and ensure inputMode is 'ai' (file preview is shown in
-		// non-terminal mode; without this, navigating from a terminal tab would leave the
-		// terminal visible instead of showing the file preview). activeGroupId is cleared so
-		// an active tiled group stops taking over the panel.
-		return {
-			type: 'file',
-			id: targetTabRef.id,
-			session: {
-				...repairedSession,
-				activeFileTabId: targetTabRef.id,
-				activeBrowserTabId: null,
-				activeTerminalTabId: null,
-				activeGroupId: null,
-				inputMode: 'ai',
-			},
-		};
+		if (!session.filePreviewTabs.some((t) => t.id === targetTabRef.id)) return null;
 	} else if (targetTabRef.type === 'browser') {
-		const browserTab = (session.browserTabs || []).find((tab) => tab.id === targetTabRef.id);
-		if (!browserTab) return null;
-
-		// If already active, no file/terminal tab selected, and in AI mode, return current state.
-		// The other-ID checks prevent a stale file/terminal selection from masking this no-op:
-		// without them, findActiveUnifiedTabIndex would prioritize the stale higher-priority ID
-		// and the user-perceived "current tab" would never change.
-		if (
-			session.activeBrowserTabId === targetTabRef.id &&
-			session.activeFileTabId === null &&
-			session.activeTerminalTabId === null &&
-			session.activeGroupId == null &&
-			session.inputMode === 'ai'
-		) {
-			return {
-				type: 'browser',
-				id: targetTabRef.id,
-				session: repairedSession,
-			};
-		}
-
-		return {
-			type: 'browser',
-			id: targetTabRef.id,
-			session: {
-				...repairedSession,
-				activeFileTabId: null,
-				activeBrowserTabId: targetTabRef.id,
-				activeTerminalTabId: null,
-				activeGroupId: null,
-				inputMode: 'ai',
-			},
-		};
+		if (!(session.browserTabs || []).some((t) => t.id === targetTabRef.id)) return null;
 	} else if (targetTabRef.type === 'group') {
-		// Navigate to a tiled group - it is a single unified tab. Verify it exists,
-		// then set activeGroupId so the group takes over the panel, clear the standalone
-		// active ids, and sync activeTabId to the group's focused AI pane (if any) so the
-		// shared input targets it. inputMode 'ai' so the group (not a terminal) renders.
-		const group = (session.tabGroups || []).find((g) => g.id === targetTabRef.id);
+		group = (session.tabGroups || []).find((g) => g.id === targetTabRef.id);
 		if (!group) return null;
-
-		if (
-			session.activeGroupId === targetTabRef.id &&
-			session.activeFileTabId === null &&
-			session.activeBrowserTabId === null &&
-			session.activeTerminalTabId === null &&
-			session.inputMode === 'ai'
-		) {
-			return {
-				type: 'group',
-				id: targetTabRef.id,
-				session: repairedSession,
-			};
-		}
-
-		return {
-			type: 'group',
-			id: targetTabRef.id,
-			session: {
-				...repairedSession,
-				...groupFocusFields(group),
-			},
-		};
 	} else {
-		// Terminal tab - verify it exists and activate it
-		const terminalTab = (session.terminalTabs || []).find((tab) => tab.id === targetTabRef.id);
-		if (!terminalTab) return null;
-
-		// If already active, return current state (with repair if needed)
-		if (session.activeTerminalTabId === targetTabRef.id && session.activeGroupId == null) {
-			return {
-				type: 'terminal',
-				id: targetTabRef.id,
-				session: repairedSession,
-			};
-		}
-
-		// activeGroupId is cleared so an active tiled group stops taking over the panel.
-		return {
-			type: 'terminal',
-			id: targetTabRef.id,
-			session: {
-				...repairedSession,
-				activeTerminalTabId: targetTabRef.id,
-				activeFileTabId: null,
-				activeBrowserTabId: null,
-				activeGroupId: null,
-				inputMode: 'terminal',
-			},
-		};
+		if (!(session.terminalTabs || []).some((t) => t.id === targetTabRef.id)) return null;
 	}
+
+	if (isUnifiedTabRefFocused(session, targetTabRef)) {
+		return { type: targetTabRef.type, id: targetTabRef.id, session: repairedSession };
+	}
+
+	const focusPatch =
+		targetTabRef.type === 'group'
+			? groupFocusFields(group!)
+			: focusFieldsForTabRef(targetTabRef, { clearGroup: true });
+
+	return {
+		type: targetTabRef.type,
+		id: targetTabRef.id,
+		session: { ...repairedSession, ...focusPatch },
+	};
 }
 
 /**
@@ -3338,87 +2988,45 @@ function getCurrentUnifiedTabIndex(session: Session, effectiveOrder?: UnifiedTab
  * @param showUnreadOnly - If true, cycle only through tabs visible under the unread filter
  * @returns Object with the tab type, id, and updated session, or null if no navigation possible
  */
-export function navigateToNextUnifiedTab(
+function navigateUnifiedTabByDelta(
 	session: Session,
+	delta: 1 | -1,
 	showUnreadOnly = false
 ): NavigateToUnifiedTabResult | null {
-	// Use repaired order so orphaned tabs are included, minus the refs the strip
-	// never renders - cycling must stop only on chips the user can see.
 	const navigableOrder = getNavigableUnifiedTabOrder(session, getRepairedUnifiedTabOrder(session));
-	if (!session || navigableOrder.length < 2) {
-		return null;
-	}
+	if (!session || navigableOrder.length < 2) return null;
 
-	// When the unread filter is on, walk within the exact list TabBar renders - the shared
-	// filter is the single source of truth so navigation and display can never drift.
 	const effectiveOrder = showUnreadOnly
 		? filterUnifiedTabOrderForUnread(session, navigableOrder)
 		: navigableOrder;
-	if (effectiveOrder.length < 2) {
-		return null;
-	}
+	const length = effectiveOrder.length;
+	if (length < 2) return null;
 
 	const currentIndex = getCurrentUnifiedTabIndex(session, effectiveOrder);
-	const length = effectiveOrder.length;
-
-	// If current tab isn't in the visible list, land on the first visible tab
 	if (currentIndex === -1) {
-		return navigateToUnifiedTabByIndex(session, 0, showUnreadOnly);
+		return navigateToUnifiedTabByIndex(session, delta > 0 ? 0 : length - 1, showUnreadOnly);
 	}
 
 	for (let offset = 1; offset < length; offset++) {
-		const nextIndex = (currentIndex + offset) % length;
-		const result = navigateToUnifiedTabByIndex(session, nextIndex, showUnreadOnly);
+		const targetIndex = (currentIndex + delta * offset + length) % length;
+		const result = navigateToUnifiedTabByIndex(session, targetIndex, showUnreadOnly);
 		if (result) return result;
 	}
 	return null;
 }
 
-/**
- * Navigate to the previous tab in the unified tab order.
- * Cycles through AI, file, terminal, and browser tabs in their visual order with wrap-around.
- *
- * When showUnreadOnly is true, walks within the same filtered list TabBar renders
- * (via filterUnifiedTabOrderForUnread) so keyboard navigation and display never diverge.
- *
- * @param session - The Maestro session
- * @param showUnreadOnly - If true, cycle only through tabs visible under the unread filter
- * @returns Object with the tab type, id, and updated session, or null if no navigation possible
- */
+export function navigateToNextUnifiedTab(
+	session: Session,
+	showUnreadOnly = false
+): NavigateToUnifiedTabResult | null {
+	return navigateUnifiedTabByDelta(session, 1, showUnreadOnly);
+}
+
 export function navigateToPrevUnifiedTab(
 	session: Session,
 	showUnreadOnly = false
 ): NavigateToUnifiedTabResult | null {
-	// Use repaired order so orphaned tabs are included, minus the refs the strip
-	// never renders - cycling must stop only on chips the user can see.
-	const navigableOrder = getNavigableUnifiedTabOrder(session, getRepairedUnifiedTabOrder(session));
-	if (!session || navigableOrder.length < 2) {
-		return null;
-	}
-
-	// When the unread filter is on, walk within the exact list TabBar renders - the shared
-	// filter is the single source of truth so navigation and display can never drift.
-	const effectiveOrder = showUnreadOnly
-		? filterUnifiedTabOrderForUnread(session, navigableOrder)
-		: navigableOrder;
-	if (effectiveOrder.length < 2) {
-		return null;
-	}
-
-	const currentIndex = getCurrentUnifiedTabIndex(session, effectiveOrder);
-	const length = effectiveOrder.length;
-
-	// If current tab isn't in the visible list, land on the last visible tab
-	if (currentIndex === -1) {
-		return navigateToUnifiedTabByIndex(session, length - 1, showUnreadOnly);
-	}
-
-	for (let offset = 1; offset < length; offset++) {
-		const prevIndex = (currentIndex - offset + length) % length;
-		const result = navigateToUnifiedTabByIndex(session, prevIndex, showUnreadOnly);
-		if (result) return result;
-	}
-	return null;
+	return navigateUnifiedTabByDelta(session, -1, showUnreadOnly);
 }
 
 /**

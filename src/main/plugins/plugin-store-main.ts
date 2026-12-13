@@ -12,6 +12,7 @@
 import { app } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
+import { atomicWriteJsonSync } from '../utils/atomic-json-store';
 import {
 	PLUGIN_STATE_FILENAME,
 	PLUGIN_GRANTS_FILENAME,
@@ -95,10 +96,7 @@ export function writePluginState(state: unknown): PluginStateFile {
 	const validated = validatePluginStateFile(state);
 	const dir = dataDir();
 	if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-	const target = statePath();
-	const tmp = `${target}.tmp`;
-	fs.writeFileSync(tmp, JSON.stringify(validated, null, '\t'), 'utf-8');
-	fs.renameSync(tmp, target);
+	atomicWriteJsonSync(statePath(), validated);
 	return validated;
 }
 
@@ -182,10 +180,7 @@ export function writeGrantsFile(file: unknown): PluginGrantsFile {
 	const validated = validatePluginGrantsFile(file);
 	const dir = dataDir();
 	if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-	const target = grantsPath();
-	const tmp = `${target}.tmp`;
-	fs.writeFileSync(tmp, JSON.stringify(validated, null, '\t'), 'utf-8');
-	fs.renameSync(tmp, target);
+	atomicWriteJsonSync(grantsPath(), validated);
 	return validated;
 }
 

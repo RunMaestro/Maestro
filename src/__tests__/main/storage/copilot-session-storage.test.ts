@@ -4,15 +4,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // Mocks (must be declared before imports)
 // ============================================================================
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
-}));
-
 vi.mock('../../../main/utils/remote-fs', () => ({
 	readFileRemote: vi.fn(),
 	readDirRemote: vi.fn(),
@@ -20,13 +11,7 @@ vi.mock('../../../main/utils/remote-fs', () => ({
 	bulkStatFileInSubdirsRemote: vi.fn(),
 }));
 
-vi.mock('fs/promises', () => ({
-	default: {
-		readFile: vi.fn(),
-		readdir: vi.fn(),
-		stat: vi.fn(),
-	},
-}));
+vi.mock('fs/promises', async () => (await import('../../helpers/mockFs')).createMockFsPromises());
 
 // ============================================================================
 // Imports (after mocks)

@@ -45,7 +45,7 @@ import { verifyAgentChain } from '../../cot-export/verify';
 import { createCotWriter } from '../../cot-export/writer';
 import type { CotWriter } from '../../cot-export/writer';
 import type { ParsedEvent } from '../../parsers/agent-output-parser';
-import { ClaudeOutputParser } from '../../parsers/claude-output-parser';
+import { ClaudeOutputParser } from '../../../shared/maestro-lib/parsers/claude-output-parser';
 import type { ProcessManager } from '../../process-manager';
 import type { ProcessConfig } from '../../process-manager/types';
 import type { SealProvider } from '../../utils/safe-storage-seal';

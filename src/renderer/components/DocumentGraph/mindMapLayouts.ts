@@ -272,7 +272,9 @@ export function calculateNodeHeight(
 /**
  * Build an adjacency map from links for efficient neighbor lookups.
  */
-export function buildAdjacencyMap(links: MindMapLink[]): Map<string, Set<string>> {
+export function buildAdjacencyMap(
+	links: readonly Pick<MindMapLink, 'source' | 'target'>[]
+): Map<string, Set<string>> {
 	const adjacency = new Map<string, Set<string>>();
 	for (const link of links) {
 		if (!adjacency.has(link.source)) adjacency.set(link.source, new Set());
@@ -299,6 +301,7 @@ interface LayoutInput {
 	centerWidth: number;
 	centerHeight: number;
 	allLinks: MindMapLink[];
+	adjacency: Map<string, Set<string>>;
 	/**
 	 * Document nodes the center cannot reach. Empty unless `showOrphans` is on.
 	 *
@@ -455,6 +458,7 @@ function prepareLayoutInput(
 		centerWidth,
 		centerHeight,
 		allLinks,
+		adjacency,
 		showExternalLinks,
 		previewCharLimit,
 		maxDepth,
@@ -531,28 +535,14 @@ function filterLinks(
 	return usedLinks;
 }
 
-// ============================================================================
-// Mind Map Layout (Deterministic columns)
-// ============================================================================
-
 /**
- * Calculate the mind map layout with center node and branching left/right columns.
- * This is the original layout algorithm - deterministic, alphabetized.
+ * Wrap a layout body with the shared preamble (`prepareLayoutInput` + empty-graph fallback).
+ * `clusterAllNodes` reaches the body for the layouts that place orphans with the rest.
  */
-export const calculateMindMapLayout: LayoutFunction = (
-	allNodes,
-	allLinks,
-	adjacency,
-	centerFilePath,
-	maxDepth,
-	canvasWidth,
-	canvasHeight,
-	showExternalLinks,
-	previewCharLimit,
-	spacingScale,
-	showOrphans
-) => {
-	const input = prepareLayoutInput(
+function defineLayout(
+	compute: (input: LayoutInput, scale: number, clusterAllNodes: boolean) => LayoutResult
+): LayoutFunction {
+	return (
 		allNodes,
 		allLinks,
 		adjacency,
@@ -562,49 +552,70 @@ export const calculateMindMapLayout: LayoutFunction = (
 		canvasHeight,
 		showExternalLinks,
 		previewCharLimit,
-		showOrphans
-	);
+		spacingScale,
+		showOrphans,
+		clusterAllNodes
+	) => {
+		const input = prepareLayoutInput(
+			allNodes,
+			allLinks,
+			adjacency,
+			centerFilePath,
+			maxDepth,
+			canvasWidth,
+			canvasHeight,
+			showExternalLinks,
+			previewCharLimit,
+			showOrphans
+		);
+		if (!input) {
+			return {
+				nodes: [],
+				links: [],
+				bounds: { minX: 0, maxX: canvasWidth, minY: 0, maxY: canvasHeight },
+			};
+		}
+		return compute(input, spacingScale ?? 1, clusterAllNodes ?? false);
+	};
+}
 
-	if (!input) {
-		return {
-			nodes: [],
-			links: [],
-			bounds: { minX: 0, maxX: canvasWidth, minY: 0, maxY: canvasHeight },
-		};
-	}
+/** One node measured for layout placement. */
+interface MeasuredNode {
+	node: MindMapNode;
+	width: number;
+	height: number;
+}
 
-	const {
-		centerNode,
-		actualCenterNodeId,
-		visited,
-		visibleDocumentNodes,
-		externalNodes,
-		orphanNodes,
-		centerX,
-		centerY,
-		centerWidth,
-		centerHeight,
-	} = input;
+function measureNode(node: MindMapNode, previewCharLimit: number): MeasuredNode {
+	return {
+		node,
+		width: calculateNodeWidth(node.label, previewCharLimit),
+		height: calculateNodeHeight(node.description || node.contentPreview, previewCharLimit),
+	};
+}
 
-	const scale = spacingScale ?? 1;
-	const horizontalSpacing = HORIZONTAL_SPACING * scale;
-	const verticalGap = VERTICAL_GAP * scale;
-
-	const positionedNodes: MindMapNode[] = [];
-
-	// Add center node
-	positionedNodes.push({
-		...centerNode,
-		x: centerX,
-		y: centerY,
-		width: centerWidth,
-		height: centerHeight,
+function createCenterNode(input: LayoutInput): MindMapNode {
+	return {
+		...input.centerNode,
+		x: input.centerX,
+		y: input.centerY,
+		width: input.centerWidth,
+		height: input.centerHeight,
 		depth: 0,
 		side: 'center',
 		isFocused: true,
-	});
+	};
+}
 
-	// Group nodes by depth
+function sideFromX(x: number, centerX: number): 'left' | 'right' {
+	return x < centerX - 10 ? 'left' : 'right';
+}
+
+function groupNodesByDepth(
+	visibleDocumentNodes: MindMapNode[],
+	actualCenterNodeId: string,
+	visited: Map<string, number>
+): Map<number, MindMapNode[]> {
 	const nodesByDepth = new Map<number, MindMapNode[]>();
 	visibleDocumentNodes.forEach((node) => {
 		if (node.id === actualCenterNodeId) return;
@@ -612,93 +623,148 @@ export const calculateMindMapLayout: LayoutFunction = (
 		if (!nodesByDepth.has(depth)) nodesByDepth.set(depth, []);
 		nodesByDepth.get(depth)!.push(node);
 	});
+	return nodesByDepth;
+}
 
-	// Process each depth level
+function buildSimulationLinks(allLinks: MindMapLink[], nodeIds: Set<string>): ForceLinkDatum[] {
+	const simLinks: ForceLinkDatum[] = [];
+	const seen = new Set<string>();
+	allLinks.forEach((link) => {
+		if (link.type === 'external') return;
+		if (!nodeIds.has(link.source) || !nodeIds.has(link.target)) return;
+		const key = [link.source, link.target].sort().join('|');
+		if (seen.has(key)) return;
+		seen.add(key);
+		simLinks.push({ id: key, source: link.source, target: link.target });
+	});
+	return simLinks;
+}
+
+function positionExternalNodesRing(
+	externalNodes: MindMapNode[],
+	positionedNodes: MindMapNode[],
+	cx: number,
+	cy: number,
+	radius: number
+): void {
+	externalNodes.sort((a, b) => (a.domain || '').localeCompare(b.domain || ''));
+	const angleStep = (2 * Math.PI) / externalNodes.length;
+	const startAngle = -Math.PI / 2;
+	externalNodes.forEach((node, index) => {
+		const angle = startAngle + index * angleStep;
+		positionedNodes.push({
+			...node,
+			x: cx + radius * Math.cos(angle),
+			y: cy + radius * Math.sin(angle),
+			width: EXTERNAL_NODE_WIDTH,
+			height: EXTERNAL_NODE_HEIGHT,
+			depth: 1,
+			side: 'external',
+		});
+	});
+}
+
+function positionExternalNodesRow(
+	externalNodes: MindMapNode[],
+	positionedNodes: MindMapNode[],
+	centerX: number,
+	y: number
+): void {
+	externalNodes.sort((a, b) => (a.domain || '').localeCompare(b.domain || ''));
+	const stride = EXTERNAL_NODE_WIDTH + 20;
+	const rowWidth = Math.max(0, externalNodes.length - 1) * stride;
+	const startX = centerX - rowWidth / 2;
+	externalNodes.forEach((node, index) => {
+		positionedNodes.push({
+			...node,
+			x: startX + index * stride,
+			y,
+			width: EXTERNAL_NODE_WIDTH,
+			height: EXTERNAL_NODE_HEIGHT,
+			depth: 1,
+			side: 'external',
+		});
+	});
+}
+
+// ============================================================================
+// Mind Map Layout (Deterministic columns)
+// ============================================================================
+
+/**
+ * Calculate the mind map layout with center node and branching left/right columns.
+ * This is the original layout algorithm - deterministic, alphabetized.
+ */
+export const calculateMindMapLayout: LayoutFunction = defineLayout((input, scale) => {
+	const {
+		actualCenterNodeId,
+		visited,
+		visibleDocumentNodes,
+		externalNodes,
+		orphanNodes,
+		centerX,
+		centerY,
+		allLinks,
+		showExternalLinks,
+		previewCharLimit,
+		maxDepth,
+	} = input;
+
+	const horizontalSpacing = HORIZONTAL_SPACING * scale;
+	const verticalGap = VERTICAL_GAP * scale;
+	const positionedNodes: MindMapNode[] = [createCenterNode(input)];
+	const nodesByDepth = groupNodesByDepth(visibleDocumentNodes, actualCenterNodeId, visited);
+
+	const placeColumn = (nodes: MindMapNode[], x: number, depth: number, side: 'left' | 'right') => {
+		const measured = nodes.map((node) => measureNode(node, previewCharLimit));
+		const totalHeight =
+			measured.reduce((sum, item) => sum + item.height, 0) +
+			Math.max(0, measured.length - 1) * verticalGap;
+		let currentY = centerY - totalHeight / 2;
+		measured.forEach(({ node, width, height }) => {
+			positionedNodes.push({
+				...node,
+				x,
+				y: currentY + height / 2,
+				width,
+				height,
+				depth,
+				side,
+			});
+			currentY += height + verticalGap;
+		});
+	};
+
 	for (let depth = 1; depth <= maxDepth; depth++) {
 		const nodesAtDepth = nodesByDepth.get(depth) || [];
 		if (nodesAtDepth.length === 0) continue;
 
 		nodesAtDepth.sort((a, b) => a.label.localeCompare(b.label));
-
 		const midpoint = Math.ceil(nodesAtDepth.length / 2);
-		const leftNodes = nodesAtDepth.slice(0, midpoint);
-		const rightNodes = nodesAtDepth.slice(midpoint);
-
-		// Left column
-		const leftX = centerX - horizontalSpacing * depth;
-		const leftNodeHeights = leftNodes.map((node) => {
-			const previewText = node.description || node.contentPreview;
-			return calculateNodeHeight(previewText, previewCharLimit);
-		});
-		const leftTotalHeight =
-			leftNodeHeights.reduce((sum, h) => sum + h, 0) +
-			Math.max(0, leftNodes.length - 1) * verticalGap;
-		let leftCurrentY = centerY - leftTotalHeight / 2;
-
-		leftNodes.forEach((node, index) => {
-			const height = leftNodeHeights[index];
-			const nodeY = leftCurrentY + height / 2;
-			positionedNodes.push({
-				...node,
-				x: leftX,
-				y: nodeY,
-				width: calculateNodeWidth(node.label, previewCharLimit),
-				height,
-				depth,
-				side: 'left',
-			});
-			leftCurrentY += height + verticalGap;
-		});
-
-		// Right column
-		const rightX = centerX + horizontalSpacing * depth;
-		const rightNodeHeights = rightNodes.map((node) => {
-			const previewText = node.description || node.contentPreview;
-			return calculateNodeHeight(previewText, previewCharLimit);
-		});
-		const rightTotalHeight =
-			rightNodeHeights.reduce((sum, h) => sum + h, 0) +
-			Math.max(0, rightNodes.length - 1) * verticalGap;
-		let rightCurrentY = centerY - rightTotalHeight / 2;
-
-		rightNodes.forEach((node, index) => {
-			const height = rightNodeHeights[index];
-			const nodeY = rightCurrentY + height / 2;
-			positionedNodes.push({
-				...node,
-				x: rightX,
-				y: nodeY,
-				width: calculateNodeWidth(node.label, previewCharLimit),
-				height,
-				depth,
-				side: 'right',
-			});
-			rightCurrentY += height + verticalGap;
-		});
+		placeColumn(
+			nodesAtDepth.slice(0, midpoint),
+			centerX - horizontalSpacing * depth,
+			depth,
+			'left'
+		);
+		placeColumn(nodesAtDepth.slice(midpoint), centerX + horizontalSpacing * depth, depth, 'right');
 	}
 
-	// Position external nodes at the bottom
 	if (showExternalLinks && externalNodes.length > 0) {
 		positionExternalNodesBottom(externalNodes, positionedNodes, centerX, centerY);
 	}
-
 	positionOrphanNodesBottom(orphanNodes, positionedNodes, centerX, centerY, previewCharLimit);
 
-	const usedLinks = filterLinks(allLinks, positionedNodes, true);
-	const bounds = calculateBounds(positionedNodes);
-	return { nodes: positionedNodes, links: usedLinks, bounds };
-};
+	return {
+		nodes: positionedNodes,
+		links: filterLinks(allLinks, positionedNodes, true),
+		bounds: calculateBounds(positionedNodes),
+	};
+});
 
 // ============================================================================
 // Radial Layout (Concentric rings)
 // ============================================================================
-
-/** One node measured for band packing. */
-interface MeasuredNode {
-	node: MindMapNode;
-	width: number;
-	height: number;
-}
 
 /** One node placed on a band, at angle `t` around the ring. */
 interface BandPlacement {
@@ -848,42 +914,8 @@ function chordAngle(chord: number, radius: number): number {
  * Nodes at each depth level are distributed evenly around a ring.
  * Deterministic - no physics, pure trigonometry.
  */
-export const calculateRadialLayout: LayoutFunction = (
-	allNodes,
-	allLinks,
-	adjacency,
-	centerFilePath,
-	maxDepth,
-	canvasWidth,
-	canvasHeight,
-	showExternalLinks,
-	previewCharLimit,
-	spacingScale,
-	showOrphans
-) => {
-	const input = prepareLayoutInput(
-		allNodes,
-		allLinks,
-		adjacency,
-		centerFilePath,
-		maxDepth,
-		canvasWidth,
-		canvasHeight,
-		showExternalLinks,
-		previewCharLimit,
-		showOrphans
-	);
-
-	if (!input) {
-		return {
-			nodes: [],
-			links: [],
-			bounds: { minX: 0, maxX: canvasWidth, minY: 0, maxY: canvasHeight },
-		};
-	}
-
+export const calculateRadialLayout: LayoutFunction = defineLayout((input, scale) => {
 	const {
-		centerNode,
 		actualCenterNodeId,
 		visited,
 		visibleDocumentNodes,
@@ -891,61 +923,29 @@ export const calculateRadialLayout: LayoutFunction = (
 		orphanNodes,
 		centerX,
 		centerY,
-		centerWidth,
-		centerHeight,
+		allLinks,
+		showExternalLinks,
+		previewCharLimit,
+		maxDepth,
 	} = input;
 
-	const scale = spacingScale ?? 1;
 	const pillMode = isPreviewOff(previewCharLimit);
 	const radialBaseRadius = (pillMode ? RADIAL_PILL_BASE_RADIUS : RADIAL_BASE_RADIUS) * scale;
 	const radialRingSpacing = (pillMode ? RADIAL_PILL_RING_SPACING : RADIAL_RING_SPACING) * scale;
 	const arcGap = (pillMode ? RADIAL_PILL_ARC_GAP : RADIAL_ARC_GAP) * scale;
 	const bandGap = (pillMode ? RADIAL_PILL_BAND_GAP : RADIAL_BAND_GAP) * scale;
 
-	const positionedNodes: MindMapNode[] = [];
+	const positionedNodes: MindMapNode[] = [createCenterNode(input)];
+	const nodesByDepth = groupNodesByDepth(visibleDocumentNodes, actualCenterNodeId, visited);
 
-	// Center node
-	positionedNodes.push({
-		...centerNode,
-		x: centerX,
-		y: centerY,
-		width: centerWidth,
-		height: centerHeight,
-		depth: 0,
-		side: 'center',
-		isFocused: true,
-	});
-
-	// Group by depth
-	const nodesByDepth = new Map<number, MindMapNode[]>();
-	visibleDocumentNodes.forEach((node) => {
-		if (node.id === actualCenterNodeId) return;
-		const depth = visited.get(node.id) || 1;
-		if (!nodesByDepth.has(depth)) nodesByDepth.set(depth, []);
-		nodesByDepth.get(depth)!.push(node);
-	});
-
-	// Position nodes on concentric rings. A depth with more siblings than its
-	// ring can hold spills into further sub-bands rather than inflating one
-	// ring: radius grew LINEARLY in sibling count before this, so a few dozen
-	// siblings produced a multi-thousand-pixel circle that was empty in the
-	// middle and could not be framed on screen. Banding makes it grow with the
-	// square root instead.
 	let maxRadius = 0;
 	let depthStartRadius = radialBaseRadius;
 	for (let depth = 1; depth <= maxDepth; depth++) {
 		const nodesAtDepth = nodesByDepth.get(depth) || [];
 		if (nodesAtDepth.length === 0) continue;
 
-		// Sort alphabetically for deterministic positioning
 		nodesAtDepth.sort((a, b) => a.label.localeCompare(b.label));
-
-		const measured: MeasuredNode[] = nodesAtDepth.map((node) => ({
-			node,
-			width: calculateNodeWidth(node.label, previewCharLimit),
-			height: calculateNodeHeight(node.description || node.contentPreview, previewCharLimit),
-		}));
-
+		const measured = nodesAtDepth.map((node) => measureNode(node, previewCharLimit));
 		const bands = layoutRingBands(measured, depthStartRadius, arcGap, bandGap);
 
 		bands.forEach((band) => {
@@ -953,9 +953,6 @@ export const calculateRadialLayout: LayoutFunction = (
 			band.placements.forEach(({ item, t }) => {
 				const x = centerX + band.radius * Math.cos(t);
 				const y = centerY + band.radius * Math.sin(t);
-				const side: MindMapNode['side'] =
-					x < centerX - 10 ? 'left' : x > centerX + 10 ? 'right' : 'right';
-
 				positionedNodes.push({
 					...item.node,
 					x,
@@ -963,46 +960,28 @@ export const calculateRadialLayout: LayoutFunction = (
 					width: item.width,
 					height: item.height,
 					depth,
-					side,
+					side: sideFromX(x, centerX),
 				});
 			});
 		});
 
-		// The next depth starts clear of the last band this depth used.
 		const lastBand = bands[bands.length - 1];
 		depthStartRadius = (lastBand?.radius ?? depthStartRadius) + radialRingSpacing;
 	}
 
-	// Position external nodes on an outer ring
 	if (showExternalLinks && externalNodes.length > 0) {
-		externalNodes.sort((a, b) => (a.domain || '').localeCompare(b.domain || ''));
-
 		const externalRadius = Math.max(maxRadius, radialBaseRadius) + RADIAL_EXTERNAL_OFFSET;
-		const count = externalNodes.length;
-		const angleStep = (2 * Math.PI) / count;
-		const startAngle = -Math.PI / 2;
-
-		externalNodes.forEach((node, index) => {
-			const angle = startAngle + index * angleStep;
-			positionedNodes.push({
-				...node,
-				x: centerX + externalRadius * Math.cos(angle),
-				y: centerY + externalRadius * Math.sin(angle),
-				width: EXTERNAL_NODE_WIDTH,
-				height: EXTERNAL_NODE_HEIGHT,
-				depth: 1,
-				side: 'external',
-			});
-		});
+		positionExternalNodesRing(externalNodes, positionedNodes, centerX, centerY, externalRadius);
 	}
 
-	// Radial uses adjacent-depth link filtering like mind map
 	positionOrphanNodesBottom(orphanNodes, positionedNodes, centerX, centerY, previewCharLimit);
 
-	const usedLinks = filterLinks(allLinks, positionedNodes, true);
-	const bounds = calculateBounds(positionedNodes);
-	return { nodes: positionedNodes, links: usedLinks, bounds };
-};
+	return {
+		nodes: positionedNodes,
+		links: filterLinks(allLinks, positionedNodes, true),
+		bounds: calculateBounds(positionedNodes),
+	};
+});
 
 // ============================================================================
 // Hierarchical Layout (Top-Down Tree)
@@ -1014,42 +993,8 @@ export const calculateRadialLayout: LayoutFunction = (
  * a row are alphabetized and evenly spaced. External link nodes (when shown)
  * are placed in a final row below the deepest document row.
  */
-export const calculateHierarchicalLayout: LayoutFunction = (
-	allNodes,
-	allLinks,
-	adjacency,
-	centerFilePath,
-	maxDepth,
-	canvasWidth,
-	canvasHeight,
-	showExternalLinks,
-	previewCharLimit,
-	spacingScale,
-	showOrphans
-) => {
-	const input = prepareLayoutInput(
-		allNodes,
-		allLinks,
-		adjacency,
-		centerFilePath,
-		maxDepth,
-		canvasWidth,
-		canvasHeight,
-		showExternalLinks,
-		previewCharLimit,
-		showOrphans
-	);
-
-	if (!input) {
-		return {
-			nodes: [],
-			links: [],
-			bounds: { minX: 0, maxX: canvasWidth, minY: 0, maxY: canvasHeight },
-		};
-	}
-
+export const calculateHierarchicalLayout: LayoutFunction = defineLayout((input, scale) => {
 	const {
-		centerNode,
 		actualCenterNodeId,
 		visited,
 		visibleDocumentNodes,
@@ -1057,36 +1002,16 @@ export const calculateHierarchicalLayout: LayoutFunction = (
 		orphanNodes,
 		centerX,
 		centerY,
-		centerWidth,
-		centerHeight,
+		allLinks,
+		showExternalLinks,
+		previewCharLimit,
+		maxDepth,
 	} = input;
 
-	const scale = spacingScale ?? 1;
 	const levelHeight = HIERARCHICAL_LEVEL_HEIGHT * scale;
 	const nodeSpacing = HIERARCHICAL_NODE_SPACING * scale;
-
-	const positionedNodes: MindMapNode[] = [];
-
-	// Center node anchors the top of the tree.
-	positionedNodes.push({
-		...centerNode,
-		x: centerX,
-		y: centerY,
-		width: centerWidth,
-		height: centerHeight,
-		depth: 0,
-		side: 'center',
-		isFocused: true,
-	});
-
-	// Bucket non-center nodes by BFS depth.
-	const nodesByDepth = new Map<number, MindMapNode[]>();
-	visibleDocumentNodes.forEach((node) => {
-		if (node.id === actualCenterNodeId) return;
-		const depth = visited.get(node.id) || 1;
-		if (!nodesByDepth.has(depth)) nodesByDepth.set(depth, []);
-		nodesByDepth.get(depth)!.push(node);
-	});
+	const positionedNodes: MindMapNode[] = [createCenterNode(input)];
+	const nodesByDepth = groupNodesByDepth(visibleDocumentNodes, actualCenterNodeId, visited);
 
 	let lastDocRowY = centerY;
 	for (let depth = 1; depth <= maxDepth; depth++) {
@@ -1094,65 +1019,46 @@ export const calculateHierarchicalLayout: LayoutFunction = (
 		if (nodesAtDepth.length === 0) continue;
 
 		nodesAtDepth.sort((a, b) => a.label.localeCompare(b.label));
-
+		const measured = nodesAtDepth.map((node) => measureNode(node, previewCharLimit));
 		const rowY = centerY + depth * levelHeight;
-		// Stride off the widest node actually in this row. A row of filename
-		// pills is a fraction of a card wide, and reserving the card width
-		// spreads the row across screens of empty canvas.
-		const widestInRow = nodesAtDepth.reduce(
-			(max, node) => Math.max(max, calculateNodeWidth(node.label, previewCharLimit)),
-			0
-		);
+		const widestInRow = measured.reduce((max, item) => Math.max(max, item.width), 0);
 		const stride = widestInRow + nodeSpacing;
-		const rowWidth = Math.max(0, nodesAtDepth.length - 1) * stride;
+		const rowWidth = Math.max(0, measured.length - 1) * stride;
 		const startX = centerX - rowWidth / 2;
 
-		nodesAtDepth.forEach((node, index) => {
-			const previewText = node.description || node.contentPreview;
-			const height = calculateNodeHeight(previewText, previewCharLimit);
+		measured.forEach(({ node, width, height }, index) => {
 			const x = startX + index * stride;
-			const side: MindMapNode['side'] =
-				x < centerX - 10 ? 'left' : x > centerX + 10 ? 'right' : 'right';
 			positionedNodes.push({
 				...node,
 				x,
 				y: rowY,
-				width: calculateNodeWidth(node.label, previewCharLimit),
+				width,
 				height,
 				depth,
-				side,
+				side: sideFromX(x, centerX),
 			});
 		});
 
 		lastDocRowY = rowY;
 	}
 
-	// External nodes go in a final row below the deepest document row.
 	if (showExternalLinks && externalNodes.length > 0) {
-		externalNodes.sort((a, b) => (a.domain || '').localeCompare(b.domain || ''));
-		const externalY = lastDocRowY + HIERARCHICAL_EXTERNAL_GAP * scale;
-		const stride = EXTERNAL_NODE_WIDTH + 20;
-		const rowWidth = Math.max(0, externalNodes.length - 1) * stride;
-		const startX = centerX - rowWidth / 2;
-		externalNodes.forEach((node, index) => {
-			positionedNodes.push({
-				...node,
-				x: startX + index * stride,
-				y: externalY,
-				width: EXTERNAL_NODE_WIDTH,
-				height: EXTERNAL_NODE_HEIGHT,
-				depth: 1,
-				side: 'external',
-			});
-		});
+		positionExternalNodesRow(
+			externalNodes,
+			positionedNodes,
+			centerX,
+			lastDocRowY + HIERARCHICAL_EXTERNAL_GAP * scale
+		);
 	}
 
 	positionOrphanNodesBottom(orphanNodes, positionedNodes, centerX, centerY, previewCharLimit);
 
-	const usedLinks = filterLinks(allLinks, positionedNodes, true);
-	const bounds = calculateBounds(positionedNodes);
-	return { nodes: positionedNodes, links: usedLinks, bounds };
-};
+	return {
+		nodes: positionedNodes,
+		links: filterLinks(allLinks, positionedNodes, true),
+		bounds: calculateBounds(positionedNodes),
+	};
+});
 
 // ============================================================================
 // Force-Directed Layout (d3-force)
@@ -1175,43 +1081,8 @@ interface ForceLinkDatum extends SimulationLinkDatum<ForceNode> {
  * The center node is pinned; other nodes settle via physics simulation.
  * Initial positions are seeded deterministically to avoid jitter on re-renders.
  */
-export const calculateForceLayout: LayoutFunction = (
-	allNodes,
-	allLinks,
-	adjacency,
-	centerFilePath,
-	maxDepth,
-	canvasWidth,
-	canvasHeight,
-	showExternalLinks,
-	previewCharLimit,
-	spacingScale,
-	showOrphans
-) => {
-	const forceLinkDistance = FORCE_LINK_DISTANCE * (spacingScale ?? 1);
-	const input = prepareLayoutInput(
-		allNodes,
-		allLinks,
-		adjacency,
-		centerFilePath,
-		maxDepth,
-		canvasWidth,
-		canvasHeight,
-		showExternalLinks,
-		previewCharLimit,
-		showOrphans
-	);
-
-	if (!input) {
-		return {
-			nodes: [],
-			links: [],
-			bounds: { minX: 0, maxX: canvasWidth, minY: 0, maxY: canvasHeight },
-		};
-	}
-
+export const calculateForceLayout: LayoutFunction = defineLayout((input, scale) => {
 	const {
-		centerNode,
 		actualCenterNodeId,
 		visited,
 		visibleDocumentNodes,
@@ -1221,27 +1092,27 @@ export const calculateForceLayout: LayoutFunction = (
 		centerY,
 		centerWidth,
 		centerHeight,
+		allLinks,
+		showExternalLinks,
+		previewCharLimit,
 	} = input;
 
-	// Build simulation nodes - seed positions deterministically from index
+	const forceLinkDistance = FORCE_LINK_DISTANCE * scale;
 	const docNodesForSim = visibleDocumentNodes.filter((n) => n.id !== actualCenterNodeId);
-	const simNodes: ForceNode[] = docNodesForSim.map((node, i) => {
-		const previewText = node.description || node.contentPreview;
-		const height = calculateNodeHeight(previewText, previewCharLimit);
-		// Deterministic initial position: spread in a circle around center
-		const angle = (2 * Math.PI * i) / Math.max(docNodesForSim.length, 1);
+	const measuredDocs = docNodesForSim.map((node) => measureNode(node, previewCharLimit));
+	const simNodes: ForceNode[] = measuredDocs.map(({ node, width, height }, i) => {
+		const angle = (2 * Math.PI * i) / Math.max(measuredDocs.length, 1);
 		const initRadius = 200 + (visited.get(node.id) || 1) * 100;
 		return {
 			id: node.id,
 			x: centerX + initRadius * Math.cos(angle),
 			y: centerY + initRadius * Math.sin(angle),
-			width: calculateNodeWidth(node.label, previewCharLimit),
+			width,
 			height,
 		};
 	});
 
-	// Add center node (pinned)
-	const centerSimNode: ForceNode = {
+	simNodes.unshift({
 		id: actualCenterNodeId,
 		x: centerX,
 		y: centerY,
@@ -1249,25 +1120,11 @@ export const calculateForceLayout: LayoutFunction = (
 		fy: centerY,
 		width: centerWidth,
 		height: centerHeight,
-	};
-	simNodes.unshift(centerSimNode);
-
-	// Build simulation links from internal links between visible nodes
-	const simNodeIds = new Set(simNodes.map((n) => n.id));
-	const simLinks: ForceLinkDatum[] = [];
-	const linkIdSet = new Set<string>();
-
-	allLinks.forEach((link) => {
-		if (link.type === 'external') return;
-		if (!simNodeIds.has(link.source) || !simNodeIds.has(link.target)) return;
-		const key = [link.source, link.target].sort().join('|');
-		if (linkIdSet.has(key)) return;
-		linkIdSet.add(key);
-		simLinks.push({ id: key, source: link.source, target: link.target });
 	});
 
-	// Run simulation synchronously
-	const simulation = forceSimulation<ForceNode>(simNodes)
+	const simLinks = buildSimulationLinks(allLinks, new Set(simNodes.map((n) => n.id)));
+
+	forceSimulation<ForceNode>(simNodes)
 		.force(
 			'link',
 			forceLink<ForceNode, ForceLinkDatum>(simLinks)
@@ -1286,95 +1143,55 @@ export const calculateForceLayout: LayoutFunction = (
 		.force('center', forceCenter(centerX, centerY))
 		.force('x', forceX<ForceNode>(centerX).strength(0.05))
 		.force('y', forceY<ForceNode>(centerY).strength(0.05))
-		.stop();
+		.stop()
+		.tick(FORCE_TICK_COUNT);
 
-	simulation.tick(FORCE_TICK_COUNT);
-
-	// Build position map from simulation
 	const positionMap = new Map(simNodes.map((n) => [n.id, { x: n.x ?? 0, y: n.y ?? 0 }]));
+	const positionedNodes: MindMapNode[] = [createCenterNode(input)];
 
-	// Build positioned nodes
-	const positionedNodes: MindMapNode[] = [];
-
-	// Center node
-	positionedNodes.push({
-		...centerNode,
-		x: centerX,
-		y: centerY,
-		width: centerWidth,
-		height: centerHeight,
-		depth: 0,
-		side: 'center',
-		isFocused: true,
-	});
-
-	// Document nodes
-	docNodesForSim.forEach((node) => {
+	measuredDocs.forEach(({ node, width, height }) => {
 		const pos = positionMap.get(node.id);
 		if (!pos) return;
-		const previewText = node.description || node.contentPreview;
-		const height = calculateNodeHeight(previewText, previewCharLimit);
-		const depth = visited.get(node.id) || 1;
-		const side: MindMapNode['side'] = pos.x < centerX - 10 ? 'left' : 'right';
-
 		positionedNodes.push({
 			...node,
 			x: pos.x,
 			y: pos.y,
-			width: calculateNodeWidth(node.label, previewCharLimit),
+			width,
 			height,
-			depth,
-			side,
+			depth: visited.get(node.id) || 1,
+			side: sideFromX(pos.x, centerX),
 		});
 	});
 
-	// External nodes: ring around the bounding box
 	if (showExternalLinks && externalNodes.length > 0) {
-		externalNodes.sort((a, b) => (a.domain || '').localeCompare(b.domain || ''));
-
-		// Find bounding box of document nodes
-		let minX = Infinity,
-			maxX = -Infinity,
-			minY = Infinity,
-			maxY = -Infinity;
+		let minX = Infinity;
+		let maxX = -Infinity;
+		let minY = Infinity;
+		let maxY = -Infinity;
 		for (const n of positionedNodes) {
 			minX = Math.min(minX, n.x - n.width / 2);
 			maxX = Math.max(maxX, n.x + n.width / 2);
 			minY = Math.min(minY, n.y - n.height / 2);
 			maxY = Math.max(maxY, n.y + n.height / 2);
 		}
-
-		const bbCenterX = (minX + maxX) / 2;
-		const bbCenterY = (minY + maxY) / 2;
-		const bbWidth = maxX - minX;
-		const bbHeight = maxY - minY;
-		const ringRadius = Math.max(bbWidth, bbHeight) / 2 + FORCE_EXTERNAL_RING_PADDING;
-
-		const count = externalNodes.length;
-		const angleStep = (2 * Math.PI) / count;
-		const startAngle = -Math.PI / 2;
-
-		externalNodes.forEach((node, index) => {
-			const angle = startAngle + index * angleStep;
-			positionedNodes.push({
-				...node,
-				x: bbCenterX + ringRadius * Math.cos(angle),
-				y: bbCenterY + ringRadius * Math.sin(angle),
-				width: EXTERNAL_NODE_WIDTH,
-				height: EXTERNAL_NODE_HEIGHT,
-				depth: 1,
-				side: 'external',
-			});
-		});
+		const ringRadius = Math.max(maxX - minX, maxY - minY) / 2 + FORCE_EXTERNAL_RING_PADDING;
+		positionExternalNodesRing(
+			externalNodes,
+			positionedNodes,
+			(minX + maxX) / 2,
+			(minY + maxY) / 2,
+			ringRadius
+		);
 	}
 
-	// Force layout shows all links between visible nodes (no depth filtering)
 	positionOrphanNodesBottom(orphanNodes, positionedNodes, centerX, centerY, previewCharLimit);
 
-	const usedLinks = filterLinks(allLinks, positionedNodes, false);
-	const bounds = calculateBounds(positionedNodes);
-	return { nodes: positionedNodes, links: usedLinks, bounds };
-};
+	return {
+		nodes: positionedNodes,
+		links: filterLinks(allLinks, positionedNodes, false),
+		bounds: calculateBounds(positionedNodes),
+	};
+});
 
 // ============================================================================
 // Lobes Layout (Clustered by link community)
@@ -1564,345 +1381,299 @@ function detectCommunities(
  * clusters together?" - a question BFS depth rings throw away entirely on a
  * hub-and-spoke corpus, where almost everything lands one hop from the hub.
  */
-export const calculateLobesLayout: LayoutFunction = (
-	allNodes,
-	allLinks,
-	adjacency,
-	centerFilePath,
-	maxDepth,
-	canvasWidth,
-	canvasHeight,
-	showExternalLinks,
-	previewCharLimit,
-	spacingScale,
-	showOrphans,
-	clusterAllNodes
-) => {
-	const input = prepareLayoutInput(
-		allNodes,
-		allLinks,
-		adjacency,
-		centerFilePath,
-		maxDepth,
-		canvasWidth,
-		canvasHeight,
-		showExternalLinks,
-		previewCharLimit,
-		showOrphans
-	);
+export const calculateLobesLayout: LayoutFunction = defineLayout(
+	(input, scale, clusterAllNodes) => {
+		const {
+			actualCenterNodeId,
+			visited,
+			visibleDocumentNodes,
+			externalNodes,
+			orphanNodes,
+			centerX,
+			centerY,
+			centerWidth,
+			centerHeight,
+			allLinks,
+			adjacency,
+			showExternalLinks,
+			previewCharLimit,
+		} = input;
 
-	if (!input) {
-		return {
-			nodes: [],
-			links: [],
-			bounds: { minX: 0, maxX: canvasWidth, minY: 0, maxY: canvasHeight },
-		};
-	}
+		const pillMode = isPreviewOff(previewCharLimit);
+		const linkDistance = (pillMode ? LOBE_PILL_LINK_DISTANCE : LOBE_LINK_DISTANCE) * scale;
+		const lobeGap = LOBE_GAP * scale;
 
-	const {
-		centerNode,
-		actualCenterNodeId,
-		visited,
-		visibleDocumentNodes,
-		externalNodes,
-		orphanNodes,
-		centerX,
-		centerY,
-		centerWidth,
-		centerHeight,
-	} = input;
+		const docNodes = clusterAllNodes
+			? [...visibleDocumentNodes, ...orphanNodes]
+			: visibleDocumentNodes;
+		const docIds = docNodes.map((n) => n.id);
+		const communities = detectCommunities(docIds, adjacency);
 
-	const scale = spacingScale ?? 1;
-	const pillMode = isPreviewOff(previewCharLimit);
-	const linkDistance = (pillMode ? LOBE_PILL_LINK_DISTANCE : LOBE_LINK_DISTANCE) * scale;
-	const lobeGap = LOBE_GAP * scale;
+		// Group nodes by community label, then sort the groups largest-first so the
+		// packing ring starts with the blobs that dominate the picture.
+		const groups = new Map<string, MindMapNode[]>();
+		docNodes.forEach((node) => {
+			const label = communities.get(node.id) ?? node.id;
+			if (!groups.has(label)) groups.set(label, []);
+			groups.get(label)!.push(node);
+		});
 
-	const docNodes = clusterAllNodes
-		? [...visibleDocumentNodes, ...orphanNodes]
-		: visibleDocumentNodes;
-	const docIds = docNodes.map((n) => n.id);
-	const communities = detectCommunities(docIds, adjacency);
-
-	// Group nodes by community label, then sort the groups largest-first so the
-	// packing ring starts with the blobs that dominate the picture.
-	const groups = new Map<string, MindMapNode[]>();
-	docNodes.forEach((node) => {
-		const label = communities.get(node.id) ?? node.id;
-		if (!groups.has(label)) groups.set(label, []);
-		groups.get(label)!.push(node);
-	});
-
-	// Documents that link to nothing else in view are their own community of
-	// one. Given a ring slot each they scatter into a halo of loose nodes that
-	// reads as noise and drowns out the real groups - a corpus of 89 documents
-	// produced four true communities and twenty-four singletons. Gathering them
-	// into ONE lobe is both the honest grouping ("these belong to nothing") and
-	// what makes the real lobes legible.
-	const centerCommunity = communities.get(actualCenterNodeId);
-	const singletons: MindMapNode[] = [];
-	for (const [label, members] of [...groups.entries()]) {
-		// Never fold the center's own community away, even when the center is
-		// the only visible node: it is the anchor the rest of the UI expects at
-		// the middle of the canvas.
-		if (members.length === 1 && label !== centerCommunity) {
-			singletons.push(...members);
-			groups.delete(label);
+		// Documents that link to nothing else in view are their own community of
+		// one. Given a ring slot each they scatter into a halo of loose nodes that
+		// reads as noise and drowns out the real groups - a corpus of 89 documents
+		// produced four true communities and twenty-four singletons. Gathering them
+		// into ONE lobe is both the honest grouping ("these belong to nothing") and
+		// what makes the real lobes legible.
+		const centerCommunity = communities.get(actualCenterNodeId);
+		const singletons: MindMapNode[] = [];
+		for (const [label, members] of [...groups.entries()]) {
+			// Never fold the center's own community away, even when the center is
+			// the only visible node: it is the anchor the rest of the UI expects at
+			// the middle of the canvas.
+			if (members.length === 1 && label !== centerCommunity) {
+				singletons.push(...members);
+				groups.delete(label);
+			}
 		}
-	}
-	if (singletons.length > 0) {
-		groups.set(UNGROUPED_LOBE_ID, singletons);
-	}
-	const lobes = [...groups.entries()]
-		.map(([label, members]) => ({
-			label,
-			members: [...members].sort((a, b) => a.label.localeCompare(b.label)),
-		}))
-		.sort((a, b) => {
-			// The center's own lobe is placed at the middle of the canvas, so it
-			// is pulled out of the ring ordering entirely.
-			if (a.label === centerCommunity) return -1;
-			if (b.label === centerCommunity) return 1;
-			// The ungrouped pile always sorts last, whatever its size. It is the
-			// leftovers, and leading with it would suggest it is the finding.
-			if (a.label === UNGROUPED_LOBE_ID) return 1;
-			if (b.label === UNGROUPED_LOBE_ID) return -1;
-			if (b.members.length !== a.members.length) return b.members.length - a.members.length;
-			return a.label.localeCompare(b.label);
-		});
-
-	/** Relax one community into a blob centred on the origin. */
-	const relaxLobe = (
-		members: MindMapNode[]
-	): {
-		placed: Array<{ node: MindMapNode; x: number; y: number; width: number; height: number }>;
-		radius: number;
-	} => {
-		const measured = members.map((node, index) => {
-			const width = calculateNodeWidth(node.label, previewCharLimit);
-			const height = calculateNodeHeight(node.description || node.contentPreview, previewCharLimit);
-			// Deterministic seed: a phyllotaxis spiral, so the simulation starts
-			// from an evenly spread disc rather than a random cloud.
-			const angle = index * 2.399963229728653;
-			const seedRadius = Math.sqrt(index) * linkDistance * 0.7;
-			return {
-				id: node.id,
-				node,
-				width,
-				height,
-				x: seedRadius * Math.cos(angle),
-				y: seedRadius * Math.sin(angle),
-			};
-		});
-
-		if (measured.length === 1) {
-			const only = measured[0];
-			return {
-				placed: [{ node: only.node, x: 0, y: 0, width: only.width, height: only.height }],
-				radius: Math.max(only.width, only.height) / 2,
-			};
+		if (singletons.length > 0) {
+			groups.set(UNGROUPED_LOBE_ID, singletons);
 		}
-
-		const simNodes: ForceNode[] = measured.map((m) => ({
-			id: m.id,
-			x: m.x,
-			y: m.y,
-			width: m.width,
-			height: m.height,
-		}));
-		const idSet = new Set(simNodes.map((n) => n.id));
-		const simLinks: ForceLinkDatum[] = [];
-		const seenLinks = new Set<string>();
-		allLinks.forEach((link) => {
-			if (link.type === 'external') return;
-			if (!idSet.has(link.source) || !idSet.has(link.target)) return;
-			const key = [link.source, link.target].sort().join('|');
-			if (seenLinks.has(key)) return;
-			seenLinks.add(key);
-			simLinks.push({ id: key, source: link.source, target: link.target });
-		});
-
-		forceSimulation<ForceNode>(simNodes)
-			.force(
-				'link',
-				forceLink<ForceNode, ForceLinkDatum>(simLinks)
-					.id((d) => d.id)
-					.distance(linkDistance)
-					.strength(0.7)
-			)
-			.force('charge', forceManyBody<ForceNode>().strength(LOBE_CHARGE_STRENGTH).distanceMax(600))
-			.force(
-				'collide',
-				forceCollide<ForceNode>()
-					.radius((d) => Math.max(d.width, d.height) / 2 + LOBE_COLLIDE_PADDING)
-					.strength(1)
-					.iterations(3)
-			)
-			.force('x', forceX<ForceNode>(0).strength(LOBE_GRAVITY))
-			.force('y', forceY<ForceNode>(0).strength(LOBE_GRAVITY))
-			.stop()
-			.tick(LOBE_TICK_COUNT);
-
-		// Recentre the blob on its own centroid so packing can treat it as a
-		// disc at the origin.
-		const meanX = simNodes.reduce((sum, n) => sum + (n.x ?? 0), 0) / simNodes.length;
-		const meanY = simNodes.reduce((sum, n) => sum + (n.y ?? 0), 0) / simNodes.length;
-
-		let radius = 0;
-		const placed = simNodes.map((sim, index) => {
-			const m = measured[index];
-			const x = (sim.x ?? 0) - meanX;
-			const y = (sim.y ?? 0) - meanY;
-			radius = Math.max(radius, Math.hypot(x, y) + Math.max(m.width, m.height) / 2);
-			return { node: m.node, x, y, width: m.width, height: m.height };
-		});
-
-		return { placed, radius };
-	};
-
-	const relaxed = lobes.map((lobe) => ({ ...lobe, ...relaxLobe(lobe.members) }));
-
-	const positionedNodes: MindMapNode[] = [];
-	const centralLobe = relaxed.find((lobe) => lobe.label === centerCommunity);
-	const outerLobes = relaxed.filter((lobe) => lobe !== centralLobe);
-
-	// Each outer lobe sits at its OWN distance - just far enough that its edge
-	// clears the central lobe's edge. Putting them all on one ring sized for
-	// the biggest lobe pushes every small lobe out to match it, and on a real
-	// corpus that made the layout 70% wider than Force for the same nodes.
-	const centralRadius = centralLobe?.radius ?? Math.max(centerWidth, centerHeight) / 2;
-	const lobeDistance = (lobeRadius: number) => centralRadius + lobeRadius + lobeGap;
-
-	// Angular width a lobe needs at its own distance, so a big lobe close in
-	// claims more of the circle than a small one further out.
-	const angularWidth = (lobeRadius: number) => {
-		const distance = lobeDistance(lobeRadius);
-		const ratio = (lobeRadius + lobeGap / 2) / distance;
-		return ratio >= 1 ? Math.PI : 2 * Math.asin(ratio);
-	};
-
-	// If the lobes cannot all fit around the circle at their natural distances,
-	// push them all out by one factor rather than dropping any - the alternative
-	// is overlapping blobs, which destroys the only thing this layout says.
-	const totalAngle = outerLobes.reduce((sum, lobe) => sum + angularWidth(lobe.radius), 0);
-	const crowding = totalAngle > 2 * Math.PI ? totalAngle / (2 * Math.PI) : 1;
-
-	const clusters: LayoutCluster[] = [];
-
-	const placeLobe = (
-		lobe: {
-			label: string;
-			placed: Array<{ node: MindMapNode; x: number; y: number; width: number; height: number }>;
-		},
-		offsetX: number,
-		offsetY: number
-	) => {
-		// Corners rather than centers: a hull through node centers cuts every
-		// boundary node in half, which reads as a clipping bug.
-		const corners: Array<{ x: number; y: number }> = [];
-
-		lobe.placed.forEach((item) => {
-			const x = offsetX + item.x;
-			const y = offsetY + item.y;
-			const isCenterNode = item.node.id === actualCenterNodeId;
-			const width = isCenterNode ? item.width * CENTER_NODE_SCALE : item.width;
-			const height = isCenterNode ? item.height * CENTER_NODE_SCALE : item.height;
-
-			corners.push(
-				{ x: x - width / 2, y: y - height / 2 },
-				{ x: x + width / 2, y: y - height / 2 },
-				{ x: x + width / 2, y: y + height / 2 },
-				{ x: x - width / 2, y: y + height / 2 }
-			);
-
-			positionedNodes.push({
-				...item.node,
-				x,
-				y,
-				width,
-				height,
-				depth: visited.get(item.node.id) ?? 1,
-				side: x < centerX - 10 ? 'left' : 'right',
-				isFocused: isCenterNode,
-				// Stamped onto the node so the renderer can tint it to match its
-				// own lobe without re-deriving the partition.
-				clusterId: lobe.label,
-				clusterIndex: clusters.length,
+		const lobes = [...groups.entries()]
+			.map(([label, members]) => ({
+				label,
+				members: [...members].sort((a, b) => a.label.localeCompare(b.label)),
+			}))
+			.sort((a, b) => {
+				// The center's own lobe is placed at the middle of the canvas, so it
+				// is pulled out of the ring ordering entirely.
+				if (a.label === centerCommunity) return -1;
+				if (b.label === centerCommunity) return 1;
+				// The ungrouped pile always sorts last, whatever its size. It is the
+				// leftovers, and leading with it would suggest it is the finding.
+				if (a.label === UNGROUPED_LOBE_ID) return 1;
+				if (b.label === UNGROUPED_LOBE_ID) return -1;
+				if (b.members.length !== a.members.length) return b.members.length - a.members.length;
+				return a.label.localeCompare(b.label);
 			});
-		});
 
-		const hull = inflateHull(convexHull(corners), LOBE_HULL_PADDING);
-		const top = hull.reduce((min, point) => Math.min(min, point.y), Infinity);
-		clusters.push({
-			id: lobe.label,
-			index: clusters.length,
-			hull,
-			labelX: offsetX,
-			labelY: top - LOBE_LABEL_GAP,
-			label:
-				lobe.label === UNGROUPED_LOBE_ID
-					? `Ungrouped (${lobe.placed.length})`
-					: `${lobe.placed.length} document${lobe.placed.length === 1 ? '' : 's'}`,
-			size: lobe.placed.length,
-		});
-	};
+		/** Relax one community into a blob centred on the origin. */
+		const relaxLobe = (
+			members: MindMapNode[]
+		): {
+			placed: Array<{ node: MindMapNode; x: number; y: number; width: number; height: number }>;
+			radius: number;
+		} => {
+			const measured = members.map((node, index) => {
+				const width = calculateNodeWidth(node.label, previewCharLimit);
+				const height = calculateNodeHeight(
+					node.description || node.contentPreview,
+					previewCharLimit
+				);
+				// Deterministic seed: a phyllotaxis spiral, so the simulation starts
+				// from an evenly spread disc rather than a random cloud.
+				const angle = index * 2.399963229728653;
+				const seedRadius = Math.sqrt(index) * linkDistance * 0.7;
+				return {
+					id: node.id,
+					node,
+					width,
+					height,
+					x: seedRadius * Math.cos(angle),
+					y: seedRadius * Math.sin(angle),
+				};
+			});
 
-	if (centralLobe) {
-		placeLobe(centralLobe, centerX, centerY);
-	} else {
-		// The center document has no lobe of its own only when it is not in the
-		// visible set at all; draw it alone at the middle so the graph still has
-		// the anchor the rest of the UI expects.
-		positionedNodes.push({
-			...centerNode,
-			x: centerX,
-			y: centerY,
-			width: centerWidth,
-			height: centerHeight,
-			depth: 0,
-			side: 'center',
-			isFocused: true,
+			if (measured.length === 1) {
+				const only = measured[0];
+				return {
+					placed: [{ node: only.node, x: 0, y: 0, width: only.width, height: only.height }],
+					radius: Math.max(only.width, only.height) / 2,
+				};
+			}
+
+			const simNodes: ForceNode[] = measured.map((m) => ({
+				id: m.id,
+				x: m.x,
+				y: m.y,
+				width: m.width,
+				height: m.height,
+			}));
+			const simLinks = buildSimulationLinks(allLinks, new Set(simNodes.map((n) => n.id)));
+
+			forceSimulation<ForceNode>(simNodes)
+				.force(
+					'link',
+					forceLink<ForceNode, ForceLinkDatum>(simLinks)
+						.id((d) => d.id)
+						.distance(linkDistance)
+						.strength(0.7)
+				)
+				.force('charge', forceManyBody<ForceNode>().strength(LOBE_CHARGE_STRENGTH).distanceMax(600))
+				.force(
+					'collide',
+					forceCollide<ForceNode>()
+						.radius((d) => Math.max(d.width, d.height) / 2 + LOBE_COLLIDE_PADDING)
+						.strength(1)
+						.iterations(3)
+				)
+				.force('x', forceX<ForceNode>(0).strength(LOBE_GRAVITY))
+				.force('y', forceY<ForceNode>(0).strength(LOBE_GRAVITY))
+				.stop()
+				.tick(LOBE_TICK_COUNT);
+
+			// Recentre the blob on its own centroid so packing can treat it as a
+			// disc at the origin.
+			const meanX = simNodes.reduce((sum, n) => sum + (n.x ?? 0), 0) / simNodes.length;
+			const meanY = simNodes.reduce((sum, n) => sum + (n.y ?? 0), 0) / simNodes.length;
+
+			let radius = 0;
+			const placed = simNodes.map((sim, index) => {
+				const m = measured[index];
+				const x = (sim.x ?? 0) - meanX;
+				const y = (sim.y ?? 0) - meanY;
+				radius = Math.max(radius, Math.hypot(x, y) + Math.max(m.width, m.height) / 2);
+				return { node: m.node, x, y, width: m.width, height: m.height };
+			});
+
+			return { placed, radius };
+		};
+
+		const relaxed = lobes.map((lobe) => ({ ...lobe, ...relaxLobe(lobe.members) }));
+
+		const positionedNodes: MindMapNode[] = [];
+		const centralLobe = relaxed.find((lobe) => lobe.label === centerCommunity);
+		const outerLobes = relaxed.filter((lobe) => lobe !== centralLobe);
+
+		// Each outer lobe sits at its OWN distance - just far enough that its edge
+		// clears the central lobe's edge. Putting them all on one ring sized for
+		// the biggest lobe pushes every small lobe out to match it, and on a real
+		// corpus that made the layout 70% wider than Force for the same nodes.
+		const centralRadius = centralLobe?.radius ?? Math.max(centerWidth, centerHeight) / 2;
+		const lobeDistance = (lobeRadius: number) => centralRadius + lobeRadius + lobeGap;
+
+		// Angular width a lobe needs at its own distance, so a big lobe close in
+		// claims more of the circle than a small one further out.
+		const angularWidth = (lobeRadius: number) => {
+			const distance = lobeDistance(lobeRadius);
+			const ratio = (lobeRadius + lobeGap / 2) / distance;
+			return ratio >= 1 ? Math.PI : 2 * Math.asin(ratio);
+		};
+
+		// If the lobes cannot all fit around the circle at their natural distances,
+		// push them all out by one factor rather than dropping any - the alternative
+		// is overlapping blobs, which destroys the only thing this layout says.
+		const totalAngle = outerLobes.reduce((sum, lobe) => sum + angularWidth(lobe.radius), 0);
+		const crowding = totalAngle > 2 * Math.PI ? totalAngle / (2 * Math.PI) : 1;
+
+		const clusters: LayoutCluster[] = [];
+
+		const placeLobe = (
+			lobe: {
+				label: string;
+				placed: Array<{ node: MindMapNode; x: number; y: number; width: number; height: number }>;
+			},
+			offsetX: number,
+			offsetY: number
+		) => {
+			// Corners rather than centers: a hull through node centers cuts every
+			// boundary node in half, which reads as a clipping bug.
+			const corners: Array<{ x: number; y: number }> = [];
+
+			lobe.placed.forEach((item) => {
+				const x = offsetX + item.x;
+				const y = offsetY + item.y;
+				const isCenterNode = item.node.id === actualCenterNodeId;
+				const width = isCenterNode ? item.width * CENTER_NODE_SCALE : item.width;
+				const height = isCenterNode ? item.height * CENTER_NODE_SCALE : item.height;
+
+				corners.push(
+					{ x: x - width / 2, y: y - height / 2 },
+					{ x: x + width / 2, y: y - height / 2 },
+					{ x: x + width / 2, y: y + height / 2 },
+					{ x: x - width / 2, y: y + height / 2 }
+				);
+
+				positionedNodes.push({
+					...item.node,
+					x,
+					y,
+					width,
+					height,
+					depth: visited.get(item.node.id) ?? 1,
+					side: x < centerX - 10 ? 'left' : 'right',
+					isFocused: isCenterNode,
+					// Stamped onto the node so the renderer can tint it to match its
+					// own lobe without re-deriving the partition.
+					clusterId: lobe.label,
+					clusterIndex: clusters.length,
+				});
+			});
+
+			const hull = inflateHull(convexHull(corners), LOBE_HULL_PADDING);
+			const top = hull.reduce((min, point) => Math.min(min, point.y), Infinity);
+			clusters.push({
+				id: lobe.label,
+				index: clusters.length,
+				hull,
+				labelX: offsetX,
+				labelY: top - LOBE_LABEL_GAP,
+				label:
+					lobe.label === UNGROUPED_LOBE_ID
+						? `Ungrouped (${lobe.placed.length})`
+						: `${lobe.placed.length} document${lobe.placed.length === 1 ? '' : 's'}`,
+				size: lobe.placed.length,
+			});
+		};
+
+		if (centralLobe) {
+			placeLobe(centralLobe, centerX, centerY);
+		} else {
+			// The center document has no lobe of its own only when it is not in the
+			// visible set at all; draw it alone at the middle so the graph still has
+			// the anchor the rest of the UI expects.
+			positionedNodes.push(createCenterNode(input));
+		}
+
+		if (outerLobes.length > 0) {
+			// Walk the circle giving each lobe the angle it actually needs, and place
+			// it at its own distance rather than on a shared ring.
+			let cursor = -Math.PI / 2;
+			outerLobes.forEach((lobe) => {
+				const share = (angularWidth(lobe.radius) / totalAngle) * 2 * Math.PI;
+				const angle = cursor + share / 2;
+				cursor += share;
+				const distance = lobeDistance(lobe.radius) * crowding;
+				placeLobe(lobe, centerX + distance * Math.cos(angle), centerY + distance * Math.sin(angle));
+			});
+		}
+
+		if (showExternalLinks && externalNodes.length > 0) {
+			positionExternalNodesBottom(externalNodes, positionedNodes, centerX, centerY);
+		}
+
+		if (!clusterAllNodes) {
+			positionOrphanNodesBottom(orphanNodes, positionedNodes, centerX, centerY, previewCharLimit);
+		}
+
+		// Lobes are ABOUT the links, so every link between two placed nodes is drawn
+		// rather than only adjacent-depth ones. A depth filter here would hide the
+		// cross-cluster edges that are the whole reason to look at this layout.
+		const usedLinks = filterLinks(allLinks, positionedNodes, false);
+		const bounds = calculateBounds(positionedNodes);
+		// Widen the bounds so zoom-to-fit frames the hulls and their captions too,
+		// not just the nodes inside them.
+		clusters.forEach((cluster) => {
+			cluster.hull.forEach((point) => {
+				bounds.minX = Math.min(bounds.minX, point.x - CANVAS_PADDING);
+				bounds.maxX = Math.max(bounds.maxX, point.x + CANVAS_PADDING);
+				bounds.minY = Math.min(bounds.minY, point.y - CANVAS_PADDING);
+				bounds.maxY = Math.max(bounds.maxY, point.y + CANVAS_PADDING);
+			});
+			bounds.minY = Math.min(bounds.minY, cluster.labelY - CANVAS_PADDING);
 		});
+		return { nodes: positionedNodes, links: usedLinks, bounds, clusters };
 	}
-
-	if (outerLobes.length > 0) {
-		// Walk the circle giving each lobe the angle it actually needs, and place
-		// it at its own distance rather than on a shared ring.
-		let cursor = -Math.PI / 2;
-		outerLobes.forEach((lobe) => {
-			const share = (angularWidth(lobe.radius) / totalAngle) * 2 * Math.PI;
-			const angle = cursor + share / 2;
-			cursor += share;
-			const distance = lobeDistance(lobe.radius) * crowding;
-			placeLobe(lobe, centerX + distance * Math.cos(angle), centerY + distance * Math.sin(angle));
-		});
-	}
-
-	if (showExternalLinks && externalNodes.length > 0) {
-		positionExternalNodesBottom(externalNodes, positionedNodes, centerX, centerY);
-	}
-
-	if (!clusterAllNodes) {
-		positionOrphanNodesBottom(orphanNodes, positionedNodes, centerX, centerY, previewCharLimit);
-	}
-
-	// Lobes are ABOUT the links, so every link between two placed nodes is drawn
-	// rather than only adjacent-depth ones. A depth filter here would hide the
-	// cross-cluster edges that are the whole reason to look at this layout.
-	const usedLinks = filterLinks(allLinks, positionedNodes, false);
-	const bounds = calculateBounds(positionedNodes);
-	// Widen the bounds so zoom-to-fit frames the hulls and their captions too,
-	// not just the nodes inside them.
-	clusters.forEach((cluster) => {
-		cluster.hull.forEach((point) => {
-			bounds.minX = Math.min(bounds.minX, point.x - CANVAS_PADDING);
-			bounds.maxX = Math.max(bounds.maxX, point.x + CANVAS_PADDING);
-			bounds.minY = Math.min(bounds.minY, point.y - CANVAS_PADDING);
-			bounds.maxY = Math.max(bounds.maxY, point.y + CANVAS_PADDING);
-		});
-		bounds.minY = Math.min(bounds.minY, cluster.labelY - CANVAS_PADDING);
-	});
-	return { nodes: positionedNodes, links: usedLinks, bounds, clusters };
-};
+);
 
 // ============================================================================
 // Timeline Layout (Columns by last modified)
@@ -1926,50 +1697,8 @@ function timelineColumnLabel(dayStart: number | null): string {
 /**
  * Calculate a timeline layout: one column per day that has documents, oldest on
  * the left, documents stacked inside their column.
- *
- * Columns are evenly spaced by rank rather than by real elapsed time. A true
- * time axis on a corpus written in bursts is mostly empty canvas between two
- * dense clumps, and the question this layout answers - "what did I learn, and
- * in what order?" - only needs the ordering.
- *
- * Documents whose mtime never made it through (an SSH stat that reported no
- * modified time) collect in a leading "Undated" column instead of silently
- * bucketing at the epoch, which would date them to 1970 and put them first.
  */
-export const calculateTimelineLayout: LayoutFunction = (
-	allNodes,
-	allLinks,
-	adjacency,
-	centerFilePath,
-	maxDepth,
-	canvasWidth,
-	canvasHeight,
-	showExternalLinks,
-	previewCharLimit,
-	spacingScale,
-	showOrphans
-) => {
-	const input = prepareLayoutInput(
-		allNodes,
-		allLinks,
-		adjacency,
-		centerFilePath,
-		maxDepth,
-		canvasWidth,
-		canvasHeight,
-		showExternalLinks,
-		previewCharLimit,
-		showOrphans
-	);
-
-	if (!input) {
-		return {
-			nodes: [],
-			links: [],
-			bounds: { minX: 0, maxX: canvasWidth, minY: 0, maxY: canvasHeight },
-		};
-	}
-
+export const calculateTimelineLayout: LayoutFunction = defineLayout((input, scale) => {
 	const {
 		actualCenterNodeId,
 		visited,
@@ -1978,9 +1707,11 @@ export const calculateTimelineLayout: LayoutFunction = (
 		orphanNodes,
 		centerX,
 		centerY,
+		allLinks,
+		showExternalLinks,
+		previewCharLimit,
 	} = input;
 
-	const scale = spacingScale ?? 1;
 	const columnGap = TIMELINE_COLUMN_GAP * scale;
 	const rowGap = TIMELINE_ROW_GAP * scale;
 
@@ -2086,7 +1817,7 @@ export const calculateTimelineLayout: LayoutFunction = (
 	// Widen the bounds upward so zoom-to-fit frames the date captions too.
 	bounds.minY = Math.min(bounds.minY, columnTop - TIMELINE_AXIS_HEIGHT - CANVAS_PADDING);
 	return { nodes: positionedNodes, links: usedLinks, bounds, axisLabels };
-};
+});
 
 // ============================================================================
 // Shared External Node Positioning (Mind Map)
@@ -2161,28 +1892,17 @@ function positionExternalNodesBottom(
 	centerX: number,
 	centerY: number
 ): void {
-	externalNodes.sort((a, b) => (a.domain || '').localeCompare(b.domain || ''));
-
 	const maxYDistance = positionedNodes.reduce((max, n) => {
 		if (n.side === 'external') return max;
 		const dist = Math.abs(n.y - centerY);
 		return dist > max ? dist : max;
 	}, 0);
-	const externalY = centerY + maxYDistance + EXTERNAL_CLUSTER_OFFSET;
-	const totalExternalWidth = externalNodes.length * (EXTERNAL_NODE_WIDTH + 20);
-	const externalStartX = centerX - totalExternalWidth / 2 + EXTERNAL_NODE_WIDTH / 2;
-
-	externalNodes.forEach((node, index) => {
-		positionedNodes.push({
-			...node,
-			x: externalStartX + index * (EXTERNAL_NODE_WIDTH + 20),
-			y: externalY,
-			width: EXTERNAL_NODE_WIDTH,
-			height: EXTERNAL_NODE_HEIGHT,
-			depth: 1,
-			side: 'external',
-		});
-	});
+	positionExternalNodesRow(
+		externalNodes,
+		positionedNodes,
+		centerX,
+		centerY + maxYDistance + EXTERNAL_CLUSTER_OFFSET
+	);
 }
 
 // ============================================================================

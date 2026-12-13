@@ -19,6 +19,11 @@ export function setupUsageListener(
 ): void {
 	const { safeSend, groupChatEngine } = deps;
 
+	// Model metadata also arrives on init, when there is no usage to count.
+	processManager.on('model-reported', (sessionId: string, model: string) => {
+		safeSend('process:model-reported', sessionId, model);
+	});
+
 	// Handle usage statistics from AI responses
 	processManager.on('usage', (sessionId: string, usageStats: UsageStats) => {
 		// Group chat usage belongs to the engine: it folds the event into the turn's ledger and updates

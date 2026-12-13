@@ -38,13 +38,6 @@ import type {
 } from '../types';
 import { FIXED_SHORTCUTS } from '../constants/shortcuts';
 import {
-	TYPOGRAPHY_SURFACE_LIST,
-	canInherit,
-	clampFontZoom,
-	clampSurfaceFontSize,
-} from '../../shared/typography';
-import { parseTypographySnapshot } from '../../shared/typographySnapshot';
-import {
 	DEFAULT_DOWNLOAD_BASE,
 	resolveDownloadBase,
 } from '../../shared/local-models/download-base';
@@ -79,6 +72,11 @@ import {
 	resolveThroughputGaugeSettings,
 	type ThroughputGaugeSettings,
 } from '../../shared/throughputGauge';
+import {
+	OMP_WORKBENCH_SETTINGS_KEY,
+	resolveOmpWorkbenchSettings,
+	type OmpWorkbenchSettings,
+} from '../../shared/ompWorkbench';
 import {
 	DEFAULT_CUE_HISTORY_RETENTION_DAYS,
 	resolveCueHistoryRetentionDays,
@@ -166,12 +164,26 @@ import {
 	normalizeAutoUpdateMaxWaitHours,
 } from '../../shared/autoUpdatePolicy';
 
+import { getPrompt, hasPrompt, setPrompt } from '../services/promptCache';
+import {
+	asArray,
+	asBoolean,
+	asEnum,
+	asFiniteNumber,
+	asNumberInRange,
+	asTrimmedStringArray,
+	createPersistedSettings,
+	isTrue,
+	mergeDefaults,
+	persistedSetting,
+	type PersistedActions,
+	type PersistedState,
+} from './persistedSettings';
+
 // ============================================================================
 // Prompt cache (loaded via IPC at startup)
 // ============================================================================
 
-let cachedCommitCommandPrompt: string = '';
-let settingsStorePromptsLoaded = false;
 let legacyCommitMigrationChecked = false;
 
 type CommitPromptResult = {
@@ -185,13 +197,13 @@ export async function loadSettingsStorePrompts(
 	force = false,
 	prefetchedResult?: CommitPromptResult
 ): Promise<void> {
-	if (settingsStorePromptsLoaded && !force && !prefetchedResult) return;
+	if (hasPrompt('commit-command') && !force && !prefetchedResult) return;
 
 	const result = prefetchedResult ?? (await window.maestro.prompts.get('commit-command'));
 	if (!result.success) {
 		throw new Error(`Failed to load commit-command prompt: ${result.error}`);
 	}
-	cachedCommitCommandPrompt = result.content!;
+	let commitPrompt = result.content!;
 
 	// Migrate legacy AI Commands override before finalizing the prompt value.
 	// Only check legacy migration once saved settings are loaded into the store
@@ -201,20 +213,20 @@ export async function loadSettingsStorePrompts(
 	const canMigrateLegacy = !force && !legacyCommitMigrationChecked && !result.isModified;
 	const currentCommands = useSettingsStore.getState().customAICommands;
 	const commitCmd = currentCommands.find((c) => c.id === 'commit');
-	if (commitCmd && commitCmd.prompt !== cachedCommitCommandPrompt) {
+	if (commitCmd && commitCmd.prompt !== commitPrompt) {
 		if (commitCmd.prompt && canMigrateLegacy) {
 			// User has a non-empty custom prompt from AI Commands (old way) and no
 			// newer commit-command customization exists yet - migrate it.
 			const saveResult = await window.maestro.prompts.save('commit-command', commitCmd.prompt);
 			if (saveResult.success) {
-				cachedCommitCommandPrompt = commitCmd.prompt;
+				commitPrompt = commitCmd.prompt;
 			}
 		} else if (!commitCmd.prompt || force || result.isModified) {
 			// First load (empty), explicit prompt customization, or Settings refresh/reset -
 			// sync store (and persist on explicit Settings reset/refresh so a legacy
 			// customAICommands /commit entry cannot re-migrate over a reset on restart).
 			const updatedCommands = currentCommands.map((c) =>
-				c.id === 'commit' ? { ...c, prompt: cachedCommitCommandPrompt } : c
+				c.id === 'commit' ? { ...c, prompt: commitPrompt } : c
 			);
 			useSettingsStore.setState({ customAICommands: updatedCommands });
 			if (force) {
@@ -226,21 +238,22 @@ export async function loadSettingsStorePrompts(
 		legacyCommitMigrationChecked = true;
 	}
 
+	setPrompt('commit-command', commitPrompt);
+
 	// Finalize after migration so DEFAULT_AI_COMMANDS reflects the final prompt value
 	DEFAULT_AI_COMMANDS = [
 		{
 			id: 'commit',
 			command: '/commit',
 			description: 'Commit outstanding changes and push up',
-			prompt: cachedCommitCommandPrompt,
+			prompt: commitPrompt,
 			isBuiltIn: true,
 		},
 	];
-	settingsStorePromptsLoaded = true;
 }
 
 function getCommitCommandPrompt(): string {
-	return cachedCommitCommandPrompt;
+	return getPrompt('commit-command');
 }
 
 // ============================================================================
@@ -397,441 +410,6 @@ function getBadgeLevelForTime(cumulativeTimeMs: number): number {
 }
 
 // ============================================================================
-// Store Types
-// ============================================================================
-
-export interface SettingsStoreState
-	extends
-		AnnotatorState,
-		WakatimeState,
-		DelegationGraphState,
-		FileExplorerState,
-		NotificationsState,
-		LeftPanelDisplayState,
-		BrowserTabsState,
-		ShortcutsState,
-		ThemeState {
-	settingsLoaded: boolean;
-	conductorProfile: string;
-	globalShowHotkey: string[];
-	defaultShell: string;
-	customShellPath: string;
-	shellArgs: string;
-	shellEnvVars: Record<string, string>;
-	/**
-	 * Variables the user switched OFF in the environment editor. Same shape as
-	 * `shellEnvVars`, but nothing reads it except the editor: parking a variable
-	 * here is what keeps it out of every spawned process while preserving its
-	 * value for later. Never merge this into a spawn env.
-	 */
-	shellEnvVarsDisabled: Record<string, string>;
-	/**
-	 * Local Models endpoints the user runs (Ollama, LM Studio, OpenAI-compatible).
-	 * API keys are referenced by env-var name and resolved from `shellEnvVars`
-	 * at call time; see shared/local-models/endpoints.ts.
-	 */
-	localModelEndpoints: LocalModelEndpoint[];
-	/** Copied to new eligible agents unless their creation supplies explicit routing. */
-	defaultTokenProxyMode: TokenProxyMode;
-	/**
-	 * Which source each Local Models task runs on. Sparse: a task with no entry
-	 * uses its registry default; read through `resolveLocalModelAssignment()`.
-	 * See shared/local-models/tasks.ts.
-	 */
-	localModelAssignments: LocalModelAssignments;
-	/**
-	 * Where each harness launches a model tier for an agent that does not set
-	 * the tier itself. Sparse: an absent tier uses the built-in table. Read
-	 * through `resolveTierTarget()`; see shared/modelTiers.ts.
-	 */
-	harnessTierDefaults: HarnessTierDefaults;
-	/**
-	 * Where model files are downloaded from: Hugging Face, or a mirror of it for
-	 * networks that block it. Always a valid base (the default when unset); see
-	 * shared/local-models/download-base.ts.
-	 */
-	localModelsDownloadBase: string;
-	/**
-	 * Include Cue runs in the semantic index. Off by default: Cue runs are most
-	 * of History by volume and mostly repeat. Read by the main-process indexer.
-	 */
-	semanticIndexCue: boolean;
-	ghPath: string;
-	mediaModelDirectory: string;
-	/** Playback speed for audio/video in the file preview. Sticky across files. */
-	/**
-	 * True when the main process found an installation id already on disk (i.e.
-	 * this is not the app's very first launch ever). Read-only from the
-	 * renderer's side; the main process is the sole writer. Lets the first-run
-	 * series tell a returning user who deleted every agent from a genuinely new
-	 * install.
-	 */
-	hasPriorInstallation: boolean;
-	/** Playback speed for audio/video in the file preview. Sticky across files. */
-	mediaPlaybackRate: number;
-	enterToSendAI: boolean;
-	enterToSendAIExpanded: boolean;
-	forcedParallelExecution: boolean;
-	forcedParallelAcknowledged: boolean;
-	/** When forced parallel is on, treat EVERY send as a force-send (no modifier needed). */
-	forcedParallelAlways: boolean;
-	/** When true, clicking Send while the agent works opens the send-mode menu (Queue, Force Send, Queue Held, Steer). */
-	sendButtonMenu: boolean;
-	/** When true, agents consulted via @-mention may write; when false (default), consults are read-only. */
-	crossAgentMentionsWritable: boolean;
-	/** Peer consults and delegations one user message may spend, whole chain. See shared/consultBudget.ts. */
-	maxConsultationsPerTurn: number;
-	crossAgentHandoffsWritable: boolean;
-	relayArchiveHours: number;
-	defaultSaveToHistory: boolean;
-	synopsisDebounceSeconds: number;
-	defaultShowThinking: ThinkingMode;
-	showToolCalls: boolean;
-	leftSidebarWidth: number;
-	rightPanelWidth: number;
-	modalSizes: ModalSizes;
-	/** Concerto stage presentation: true = popped out into a floating window. */
-	concertoStageFloating: boolean;
-	/** Where the popped-out Concerto stage was last dragged to, or null. */
-	concertoStagePosition: ModalPosition | null;
-	textareaHeights: TextareaHeights;
-	markdownEditMode: boolean;
-	chatRawTextMode: boolean;
-	groupChatAutoScroll: boolean;
-	bionifyReadingMode: boolean;
-	bionifyIntensity: number;
-	bionifyAlgorithm: string;
-	terminalWidth: number;
-	logLevel: string;
-	maxLogBuffer: number;
-	maxOutputLines: number;
-	checkForUpdatesOnStartup: boolean;
-	autoInstallUpdates: boolean;
-	autoInstallUpdatesMaxWaitHours: number;
-	autoResumeOnLimit: boolean;
-	autoResumeCheckIntervalHours: number;
-	autoResumeGiveUpDays: number;
-	enableBetaUpdates: boolean;
-	/** Download signed Claude Code dialog fixes (harness rules) from runmaestro.ai. */
-	harnessRuleUpdates: boolean;
-	crashReportingEnabled: boolean;
-	logViewerSelectedLevels: string[];
-	customAICommands: CustomAICommand[];
-	totalActiveTimeMs: number;
-	/**
-	 * Highest delegation milestone ever unlocked (0 | 25 | 50 | 75 | 100).
-	 *
-	 * A high-water mark, not the live score: the delegation percentage is a
-	 * ratio over retained history and can fall when you do a stretch of
-	 * interactive work, and a bar that un-fills would read as losing something
-	 * you earned. The live number rides a separate marker on the same track.
-	 */
-	delegationMilestone: number;
-	autoRunStats: AutoRunStats;
-	usageStats: MaestroUsageStats;
-	ungroupedCollapsed: boolean;
-	showHiddenGroups: boolean;
-	groupChatsExpanded: boolean;
-	groupChatSortAlphabetical: boolean;
-	starredSessionsCollapsed: boolean;
-	tourCompleted: boolean;
-	didYouKnowEnabled: boolean;
-	didYouKnowSeenTipIds: string[];
-	didYouKnowSeed: number;
-	firstAutoRunCompleted: boolean;
-	onboardingStats: OnboardingStats;
-	leaderboardRegistration: LeaderboardRegistration | null;
-	persistentWebLink: boolean;
-	webInterfaceAutoStart: boolean;
-	webInterfaceUseCustomPort: boolean;
-	webInterfaceCustomPort: number;
-	contextManagementSettings: ContextManagementSettings;
-	keyboardMasteryStats: KeyboardMasteryStats;
-	showStarredInUnreadFilter: boolean;
-	showFilePreviewsInUnreadFilter: boolean;
-	showTerminalTabsInUnreadFilter: boolean;
-	showBrowserTabsInUnreadFilter: boolean;
-	useCmd0AsLastTab: boolean;
-	documentGraphShowExternalLinks: boolean;
-	documentGraphConfirmClose: boolean;
-	documentGraphMaxNodes: number;
-	documentGraphPreviewCharLimit: number;
-	documentGraphLayoutType: DocumentGraphLayoutType;
-	statsCollectionEnabled: boolean;
-	defaultStatsTimeRange: 'day' | 'week' | 'month' | 'quarter' | 'year' | 'all';
-	preventSleepEnabled: boolean;
-	preventDisplaySleepEnabled: boolean;
-	disableGpuAcceleration: boolean;
-	disableConfetti: boolean;
-	suppressWindowsWarning: boolean;
-	userMessageAlignment: 'left' | 'right';
-	modelMap: ModelMap;
-	primaryAgentId: string | null;
-	encoreFeatures: EncoreFeatureFlags;
-	symphonyRegistryUrls: string[];
-	coworkingBrowserInteraction: string[];
-	coworkingBrowserInteractionConfirm: Record<string, BrowserConfirmPolicy>;
-	coworkingBrowserTypingWithoutConfirmation: string[];
-	coworkingBackgroundBrowsers: boolean;
-	coworkingBackgroundBrowsersLimit: number;
-	dataviewJsEnabled: boolean;
-	dataviewJsTrustedRoots: string[];
-	directorNotesSettings: DirectorNotesSettings;
-	quickChatSettings: QuickChatSettings;
-	throughputGaugeSettings: ThroughputGaugeSettings;
-	cueHistoryRetentionDays: number;
-	groupCueEntries: boolean;
-	useNativeTitleBar: boolean;
-	autoHideMenuBar: boolean;
-	/** Show the agent's current checklist docked above the composer. */
-	showAgentTaskListBar: boolean;
-	/** Open that docked checklist in full whenever the agent writes a new one. */
-	autoExpandAgentTaskListBar: boolean;
-	// File Edit & Preview
-	fileEditWordWrap: boolean;
-	fileEditShowLineNumbers: boolean;
-	/** Vim keybindings in the File Preview code editor. Off by default. */
-	fileEditVimMode: boolean;
-	filePreviewToolbarVisibility: FilePreviewToolbarVisibility;
-	moderatorStandingInstructions: string;
-	autoRunDisabled: boolean;
-	dotfilesToggleHidden: boolean;
-	autoRunInactivityTimeoutMin: number;
-	autoRunMaxTaskDurationMin: number;
-	speckitEnabled: boolean;
-	openspecEnabled: boolean;
-	bmadEnabled: boolean;
-	lastSelectedPromptId: string | null;
-	spellCheck: boolean;
-	userJourneyEnabled: boolean;
-	pianolaAutoWatchNewAgents: boolean;
-	pianolaAutoFixEnabled: boolean;
-}
-
-export interface SettingsStoreActions
-	extends
-		AnnotatorActions,
-		WakatimeActions,
-		DelegationGraphActions,
-		FileExplorerActions,
-		NotificationsActions,
-		LeftPanelDisplayActions,
-		BrowserTabsActions,
-		ShortcutsActions,
-		ThemeActions {
-	// Simple setters
-	setConductorProfile: (value: string) => void;
-	setGlobalShowHotkey: (value: string[]) => void;
-	setDefaultShell: (value: string) => void;
-	setCustomShellPath: (value: string) => void;
-	setShellArgs: (value: string) => void;
-	setShellEnvVars: (value: Record<string, string>) => void;
-	setShellEnvVarsDisabled: (value: Record<string, string>) => void;
-	setDefaultTokenProxyMode: (value: TokenProxyMode) => Promise<void>;
-	setLocalModelEndpoints: (value: LocalModelEndpoint[]) => void;
-	setLocalModelAssignments: (value: LocalModelAssignments) => void;
-	setHarnessTierDefaults: (value: HarnessTierDefaults) => void;
-	setLocalModelsDownloadBase: (value: string) => void;
-	setSemanticIndexCue: (value: boolean) => void;
-	setGhPath: (value: string) => void;
-	setMediaModelDirectory: (value: string) => Promise<boolean>;
-	setMediaPlaybackRate: (value: number) => void;
-	setEnterToSendAI: (value: boolean) => void;
-	setEnterToSendAIExpanded: (value: boolean) => void;
-	setForcedParallelExecution: (value: boolean) => void;
-	setForcedParallelAcknowledged: (value: boolean) => void;
-	setForcedParallelAlways: (value: boolean) => void;
-	setSendButtonMenu: (value: boolean) => void;
-	setCrossAgentMentionsWritable: (value: boolean) => void;
-	setMaxConsultationsPerTurn: (value: number) => void;
-	setCrossAgentHandoffsWritable: (value: boolean) => void;
-	setRelayArchiveHours: (value: number) => void;
-	setDefaultSaveToHistory: (value: boolean) => void;
-	setSynopsisDebounceSeconds: (value: number) => void;
-	setDefaultShowThinking: (value: ThinkingMode) => void;
-	setShowToolCalls: (value: boolean) => void;
-	setLeftSidebarWidth: (value: number) => void;
-	setRightPanelWidth: (value: number) => void;
-	setModalSize: (key: ModalResizeKey, value: ModalSize) => void;
-	/** Forget ONE modal's remembered size, so it reopens at its declared default. */
-	resetModalSize: (key: ModalResizeKey) => void;
-	resetModalSizes: () => void;
-	setConcertoStageFloating: (value: boolean) => void;
-	setConcertoStagePosition: (value: ModalPosition | null) => void;
-	/** Remember the height a user dragged a resizable textarea to. */
-	setTextareaHeight: (key: TextareaSizeKey, value: number) => void;
-	setMarkdownEditMode: (value: boolean) => void;
-	setChatRawTextMode: (value: boolean) => void;
-	setGroupChatAutoScroll: (value: boolean) => void;
-	setBionifyReadingMode: (value: boolean) => void;
-	setBionifyIntensity: (value: number) => void;
-	setBionifyAlgorithm: (value: string) => void;
-	setTerminalWidth: (value: number) => void;
-	setMaxOutputLines: (value: number) => void;
-	setCheckForUpdatesOnStartup: (value: boolean) => void;
-	setAutoInstallUpdates: (value: boolean) => void;
-	setAutoInstallUpdatesMaxWaitHours: (value: number) => void;
-	setAutoResumeOnLimit: (value: boolean) => void;
-	setAutoResumeCheckIntervalHours: (value: number) => void;
-	setAutoResumeGiveUpDays: (value: number) => void;
-	setEnableBetaUpdates: (value: boolean) => void;
-	setHarnessRuleUpdates: (value: boolean) => void;
-	setCrashReportingEnabled: (value: boolean) => void;
-	setLogViewerSelectedLevels: (value: string[]) => void;
-	setCustomAICommands: (value: CustomAICommand[]) => void;
-	setUngroupedCollapsed: (value: boolean) => void;
-	setShowHiddenGroups: (value: boolean) => void;
-	setGroupChatsExpanded: (value: boolean) => void;
-	setGroupChatSortAlphabetical: (value: boolean) => void;
-	setStarredSessionsCollapsed: (value: boolean) => void;
-	setTourCompleted: (value: boolean) => void;
-	setDidYouKnowEnabled: (value: boolean) => void;
-	setDidYouKnowSeenTipIds: (value: string[]) => void;
-	markDidYouKnowTipSeen: (id: string) => void;
-	setDidYouKnowSeed: (value: number) => void;
-	setFirstAutoRunCompleted: (value: boolean) => void;
-	setLeaderboardRegistration: (value: LeaderboardRegistration | null) => void;
-	setPersistentWebLink: (value: boolean) => Promise<void>;
-	setWebInterfaceAutoStart: (value: boolean) => void;
-	setWebInterfaceUseCustomPort: (value: boolean) => void;
-	setWebInterfaceCustomPort: (value: number) => void;
-	setShowStarredInUnreadFilter: (value: boolean) => void;
-	setShowFilePreviewsInUnreadFilter: (value: boolean) => void;
-	setShowTerminalTabsInUnreadFilter: (value: boolean) => void;
-	setShowBrowserTabsInUnreadFilter: (value: boolean) => void;
-	setUseCmd0AsLastTab: (value: boolean) => void;
-	setDocumentGraphShowExternalLinks: (value: boolean) => void;
-	setDocumentGraphConfirmClose: (value: boolean) => void;
-	setDocumentGraphMaxNodes: (value: number) => void;
-	setDocumentGraphPreviewCharLimit: (value: number) => void;
-	setDocumentGraphLayoutType: (value: DocumentGraphLayoutType) => void;
-	setStatsCollectionEnabled: (value: boolean) => void;
-	setDefaultStatsTimeRange: (value: 'day' | 'week' | 'month' | 'quarter' | 'year' | 'all') => void;
-	setDisableGpuAcceleration: (value: boolean) => void;
-	setDisableConfetti: (value: boolean) => void;
-	setSuppressWindowsWarning: (value: boolean) => void;
-	setUserMessageAlignment: (value: 'left' | 'right') => void;
-	setModelMap: (value: ModelMap) => void;
-	setPrimaryAgentId: (value: string | null) => void;
-	setEncoreFeatures: (value: EncoreFeatureFlags) => void;
-	setSymphonyRegistryUrls: (value: string[]) => void;
-	setCoworkingBrowserInteraction: (value: string[]) => void;
-	setCoworkingBrowserInteractionConfirm: (value: Record<string, BrowserConfirmPolicy>) => void;
-	setCoworkingBrowserTypingWithoutConfirmation: (value: string[]) => void;
-	setCoworkingBackgroundBrowsers: (value: boolean) => void;
-	setCoworkingBackgroundBrowsersLimit: (value: number) => void;
-	setDataviewJsEnabled: (value: boolean) => void;
-	setDataviewJsTrustedRoots: (value: string[]) => void;
-	setDirectorNotesSettings: (value: DirectorNotesSettings) => void;
-	setQuickChatSettings: (value: QuickChatSettings) => void;
-	/** Resolves once the write lands on disk (`false` when it failed), for `maestro-cli throughput-gauge set`. */
-	setThroughputGaugeSettings: (value: ThroughputGaugeSettings) => Promise<boolean>;
-	setCueHistoryRetentionDays: (value: number) => void;
-	setGroupCueEntries: (value: boolean) => void;
-	setUseNativeTitleBar: (value: boolean) => void;
-	setAutoHideMenuBar: (value: boolean) => void;
-	setShowAgentTaskListBar: (value: boolean) => void;
-	setAutoExpandAgentTaskListBar: (value: boolean) => void;
-	setFileEditWordWrap: (value: boolean) => void;
-	setFileEditShowLineNumbers: (value: boolean) => void;
-	setFileEditVimMode: (value: boolean) => void;
-	setFilePreviewToolbarButtonVisibility: (button: FilePreviewToolbarButton, value: boolean) => void;
-	setModeratorStandingInstructions: (value: string) => void;
-	setAutoRunDisabled: (value: boolean) => void;
-	setDotfilesToggleHidden: (value: boolean) => void;
-	setAutoRunInactivityTimeoutMin: (value: number) => void;
-	setAutoRunMaxTaskDurationMin: (value: number) => void;
-	setSpeckitEnabled: (value: boolean) => void;
-	setOpenspecEnabled: (value: boolean) => void;
-	setBmadEnabled: (value: boolean) => void;
-	setLastSelectedPromptId: (value: string | null) => void;
-	setSpellCheck: (value: boolean) => void;
-	setUserJourneyEnabled: (value: boolean) => void;
-	setPianolaAutoFixEnabled: (value: boolean) => Promise<void>;
-	setPianolaAutoWatchNewAgents: (value: boolean) => Promise<void>;
-
-	// Async setters
-	setLogLevel: (value: string) => Promise<void>;
-	setMaxLogBuffer: (value: number) => Promise<void>;
-	setPreventSleepEnabled: (value: boolean) => Promise<void>;
-	setPreventDisplaySleepEnabled: (value: boolean) => Promise<void>;
-
-	// Standalone active time
-	setTotalActiveTimeMs: (value: number) => void;
-	addTotalActiveTimeMs: (delta: number) => void;
-
-	// Delegation milestone high-water mark
-	unlockDelegationMilestone: (milestone: number) => void;
-
-	// Usage stats
-	setUsageStats: (value: MaestroUsageStats) => void;
-	updateUsageStats: (currentValues: Partial<MaestroUsageStats>) => void;
-
-	// Auto-run stats
-	setAutoRunStats: (value: AutoRunStats) => void;
-	recordAutoRunComplete: (elapsedTimeMs: number) => {
-		newBadgeLevel: number | null;
-		isNewRecord: boolean;
-	};
-	/**
-	 * Credit a block of autonomous time toward the Conductor level. `source`
-	 * defaults to 'autoRun'; pass 'cue' so the block also lands in the Cue
-	 * subtotal shown on the About card.
-	 */
-	updateAutoRunProgress: (
-		deltaMs: number,
-		source?: AchievementTimeSource
-	) => {
-		newBadgeLevel: number | null;
-		isNewRecord: boolean;
-	};
-	acknowledgeBadge: (level: number) => void;
-	getUnacknowledgedBadgeLevel: () => number | null;
-
-	// Onboarding stats
-	setOnboardingStats: (value: OnboardingStats) => void;
-	recordWizardStart: () => void;
-	recordWizardComplete: (
-		durationMs: number,
-		conversationExchanges: number,
-		phasesGenerated: number,
-		tasksGenerated: number
-	) => void;
-	recordWizardAbandon: () => void;
-	recordWizardResume: () => void;
-	recordTourStart: () => void;
-	recordTourComplete: (stepsViewed: number) => void;
-	recordTourSkip: (stepsViewed: number) => void;
-	getOnboardingAnalytics: () => {
-		wizardCompletionRate: number;
-		tourCompletionRate: number;
-		averageConversationExchanges: number;
-		averagePhasesPerWizard: number;
-	};
-
-	// Context management
-	setContextManagementSettings: (value: ContextManagementSettings) => void;
-	updateContextManagementSettings: (partial: Partial<ContextManagementSettings>) => void;
-
-	// Keyboard mastery
-	setKeyboardMasteryStats: (value: KeyboardMasteryStats) => void;
-	recordShortcutUsage: (shortcutId: string) => { newLevel: number | null };
-	acknowledgeKeyboardMasteryLevel: (level: number) => void;
-	getUnacknowledgedKeyboardMasteryLevel: () => number | null;
-}
-
-export type SettingsStore = SettingsStoreState & SettingsStoreActions;
-
-/** Shared renderer selector for every Groups+ surface. */
-export const selectGroupsPlusEnabled = (state: SettingsStore) =>
-	state.encoreFeatures.groupsPlus === true;
-
-/** Shared renderer selector for every A Cappella surface (HUD, dev harness,
- * Voice Setup). One owner so the voice gate cannot drift between them. */
-export const selectACappellaEnabled = (state: SettingsStore) =>
-	state.encoreFeatures.aCappella === true;
-
-// ============================================================================
 // Auto Run watchdog helpers
 // ============================================================================
 
@@ -860,6 +438,459 @@ export function sanitizeLoadedAutoRunMaxTaskDurationMin(raw: unknown): number {
 		return DEFAULT_AUTORUN_MAX_TASK_DURATION_MIN;
 	return clampAutoRunMaxTaskDurationMin(raw);
 }
+
+// ============================================================================
+// Persisted Core Settings Spec
+// ============================================================================
+
+const VALID_STATS_TIME_RANGES = ['day', 'week', 'month', 'quarter', 'year', 'all'] as const;
+type StatsTimeRange = (typeof VALID_STATS_TIME_RANGES)[number];
+
+function sanitizeCoworkingBrowserConfirm(
+	raw: unknown
+): Record<string, BrowserConfirmPolicy> | undefined {
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+	const out: Record<string, BrowserConfirmPolicy> = {};
+	for (const [agentId, policy] of Object.entries(raw)) {
+		if (policy === 'off' || policy === 'dangerous' || policy === 'all') {
+			out[agentId] = policy;
+		}
+	}
+	return out;
+}
+
+const corePersistedSettings = createPersistedSettings({
+	conductorProfile: persistedSetting('', {
+		sanitize: (value) => value.slice(0, 5000),
+	}),
+	globalShowHotkey: persistedSetting<string[]>([], { hydrate: asArray<string> }),
+	defaultShell: isWindowsPlatform() ? 'powershell' : 'zsh',
+	customShellPath: '',
+	shellArgs: '',
+	shellEnvVars: persistedSetting<Record<string, string>>({}),
+	/** Variables switched off in the editor: kept for later, never spawned with. */
+	shellEnvVarsDisabled: persistedSetting<Record<string, string>>({}),
+	/**
+	 * Local Models endpoints the user runs (Ollama, LM Studio, OpenAI-compatible).
+	 * API keys are referenced by env-var name and resolved from `shellEnvVars`
+	 * at call time; see shared/local-models/endpoints.ts.
+	 */
+	localModelEndpoints: persistedSetting<LocalModelEndpoint[]>([], {
+		hydrate: parseLocalModelEndpoints,
+	}),
+	/**
+	 * Which source each Local Models task runs on. Sparse: a task with no entry
+	 * uses its registry default; read through `resolveLocalModelAssignment()`.
+	 * See shared/local-models/tasks.ts.
+	 */
+	localModelAssignments: persistedSetting<LocalModelAssignments>(
+		{},
+		{ hydrate: parseLocalModelAssignments }
+	),
+	/**
+	 * Where each harness launches a model tier for an agent that does not set
+	 * the tier itself. Sparse: an absent tier uses the built-in table. Read
+	 * through `resolveTierTarget()`; see shared/modelTiers.ts. Stored in the one
+	 * form every reader parses, so a harness left with no tier set is dropped
+	 * and the record stays sparse.
+	 */
+	harnessTierDefaults: persistedSetting<HarnessTierDefaults>(
+		{},
+		{ sanitize: parseHarnessTierDefaults, hydrate: parseHarnessTierDefaults }
+	),
+	/**
+	 * Where model files are downloaded from: Hugging Face, or a mirror of it for
+	 * networks that block it. Always a valid base (the default when unset); see
+	 * shared/local-models/download-base.ts.
+	 */
+	localModelsDownloadBase: persistedSetting(DEFAULT_DOWNLOAD_BASE, {
+		sanitize: resolveDownloadBase,
+		hydrate: resolveDownloadBase,
+	}),
+	/**
+	 * Include Cue runs in the semantic index. Off by default: Cue runs are most
+	 * of History by volume and mostly repeat. Read by the main-process indexer.
+	 */
+	semanticIndexCue: persistedSetting(false, { hydrate: (raw) => raw === true }),
+	ghPath: '',
+	/** Playback speed for audio/video in the file preview. Sticky across files. */
+	mediaPlaybackRate: persistedSetting(1, {
+		sanitize: normalizePlaybackRate,
+		hydrate: normalizePlaybackRate,
+	}),
+	enterToSendAI: true,
+	enterToSendAIExpanded: false,
+	forcedParallelExecution: false,
+	forcedParallelAcknowledged: false,
+	forcedParallelAlways: false,
+	sendButtonMenu: true,
+	crossAgentMentionsWritable: false,
+	/**
+	 * Peer consults and delegations one user message may spend, whole chain. See
+	 * shared/consultBudget.ts. 0 is a real value (peer consults off), so it is
+	 * normalized rather than `|| default`.
+	 */
+	maxConsultationsPerTurn: persistedSetting(DEFAULT_MAX_CONSULTATIONS_PER_TURN, {
+		key: MAX_CONSULTATIONS_PER_TURN_SETTING,
+		sanitize: normalizeMaxConsultationsPerTurn,
+		hydrate: normalizeMaxConsultationsPerTurn,
+	}),
+	crossAgentHandoffsWritable: true,
+	relayArchiveHours: persistedSetting(24, {
+		sanitize: (value) => (Number.isFinite(value) ? Math.max(0, Math.min(8760, value)) : 24),
+		hydrate: asFiniteNumber((n) => Math.max(0, Math.min(8760, n))),
+	}),
+	defaultSaveToHistory: true,
+	synopsisDebounceSeconds: persistedSetting(0, {
+		sanitize: (value) => Math.max(0, Math.round(value)),
+	}),
+	defaultShowThinking: persistedSetting<ThinkingMode>('off', {
+		// Support legacy boolean values (true -> 'on', false -> 'off')
+		hydrate: (raw) => (typeof raw === 'boolean' ? (raw ? 'on' : 'off') : (raw as ThinkingMode)),
+	}),
+	showToolCalls: false,
+	leftSidebarWidth: persistedSetting(256, {
+		sanitize: (value) => Math.max(256, Math.min(600, value)),
+		hydrate: (raw) => Math.max(256, Math.min(600, raw as number)),
+	}),
+	rightPanelWidth: persistedSetting(384, {
+		sanitize: (value) => Math.max(RIGHT_PANEL_MIN_WIDTH, Math.min(RIGHT_PANEL_MAX_WIDTH, value)),
+		hydrate: (raw) =>
+			Math.max(RIGHT_PANEL_MIN_WIDTH, Math.min(RIGHT_PANEL_MAX_WIDTH, raw as number)),
+	}),
+	concertoStageFloating: persistedSetting(false, { hydrate: isTrue }),
+	concertoStagePosition: persistedSetting<ModalPosition | null>(null, {
+		sanitize: (value) => (value ? normalizeModalPosition(value) : null),
+		hydrate: normalizeModalPosition,
+	}),
+	markdownEditMode: false,
+	chatRawTextMode: false,
+	groupChatAutoScroll: true,
+	bionifyReadingMode: false,
+	bionifyIntensity: persistedSetting(1, {
+		sanitize: (value) => {
+			const numericValue = Number(value);
+			return Number.isFinite(numericValue) ? Math.max(0.6, Math.min(1.5, numericValue)) : 1;
+		},
+		hydrate: asFiniteNumber((n) => Math.max(0.6, Math.min(1.5, n))),
+	}),
+	bionifyAlgorithm: '- 0 1 1 2 0.4',
+	terminalWidth: 100,
+	maxOutputLines: persistedSetting<number>(Infinity, {
+		// Infinity is serialized as null in JSON
+		hydrate: (raw) => (raw === null ? Infinity : (raw as number)),
+	}),
+	checkForUpdatesOnStartup: true,
+	autoInstallUpdates: false,
+	autoInstallUpdatesMaxWaitHours: persistedSetting(AUTO_UPDATE_DEFAULT_MAX_WAIT_HOURS, {
+		sanitize: normalizeAutoUpdateMaxWaitHours,
+		hydrate: normalizeAutoUpdateMaxWaitHours,
+	}),
+	autoResumeOnLimit: true,
+	autoResumeCheckIntervalHours: persistedSetting(2, {
+		sanitize: (value) => (Number.isFinite(value) ? Math.max(1, Math.floor(value)) : 2),
+		hydrate: asFiniteNumber((n) => Math.max(1, Math.floor(n))),
+	}),
+	autoResumeGiveUpDays: persistedSetting(7, {
+		sanitize: (value) => (Number.isFinite(value) ? Math.max(1, Math.floor(value)) : 7),
+		hydrate: asFiniteNumber((n) => Math.max(1, Math.floor(n))),
+	}),
+	enableBetaUpdates: false,
+	harnessRuleUpdates: persistedSetting(HARNESS_RULE_UPDATES_DEFAULT, {
+		key: HARNESS_RULE_UPDATES_SETTING,
+	}),
+	crashReportingEnabled: true,
+	logViewerSelectedLevels: persistedSetting<string[]>(['debug', 'info', 'warn', 'error', 'toast']),
+	autoRunStats: persistedSetting<AutoRunStats>(DEFAULT_AUTO_RUN_STATS, {
+		hydrate: mergeDefaults(DEFAULT_AUTO_RUN_STATS),
+	}),
+	ungroupedCollapsed: false,
+	showHiddenGroups: false,
+	groupChatsExpanded: true,
+	groupChatSortAlphabetical: false,
+	starredSessionsCollapsed: false,
+	tourCompleted: false,
+	didYouKnowEnabled: true,
+	didYouKnowSeed: persistedSetting(0, {
+		hydrate: (raw) => {
+			const seed = Number(raw);
+			return Number.isFinite(seed) ? seed : 0;
+		},
+	}),
+	firstAutoRunCompleted: false,
+	onboardingStats: persistedSetting<OnboardingStats>(DEFAULT_ONBOARDING_STATS, {
+		hydrate: mergeDefaults(DEFAULT_ONBOARDING_STATS),
+	}),
+	leaderboardRegistration: persistedSetting<LeaderboardRegistration | null>(null),
+	webInterfaceAutoStart: persistedSetting(false, { hydrate: asBoolean }),
+	webInterfaceUseCustomPort: false,
+	webInterfaceCustomPort: persistedSetting(8080, {
+		// Store the value as-is during typing; only persist valid port values
+		shouldPersist: (value) => value >= 1024 && value <= 65535,
+	}),
+	contextManagementSettings: persistedSetting<ContextManagementSettings>(
+		DEFAULT_CONTEXT_MANAGEMENT_SETTINGS,
+		{ hydrate: mergeDefaults(DEFAULT_CONTEXT_MANAGEMENT_SETTINGS) }
+	),
+	keyboardMasteryStats: persistedSetting<KeyboardMasteryStats>(DEFAULT_KEYBOARD_MASTERY_STATS, {
+		hydrate: mergeDefaults(DEFAULT_KEYBOARD_MASTERY_STATS),
+	}),
+	showStarredInUnreadFilter: false,
+	showFilePreviewsInUnreadFilter: false,
+	showTerminalTabsInUnreadFilter: false,
+	showBrowserTabsInUnreadFilter: false,
+	useCmd0AsLastTab: true,
+	documentGraphShowExternalLinks: false,
+	documentGraphConfirmClose: true,
+	documentGraphMaxNodes: persistedSetting(50, {
+		sanitize: (value) => Math.max(50, Math.min(1000, value)),
+		hydrate: asNumberInRange(50, 1000),
+	}),
+	documentGraphPreviewCharLimit: persistedSetting(100, {
+		// 0 means "previews off" (filename pills)
+		sanitize: (value) => Math.max(0, Math.min(500, value)),
+		hydrate: asNumberInRange(0, 500),
+	}),
+	documentGraphLayoutType: persistedSetting<DocumentGraphLayoutType>('hierarchical', {
+		sanitize: (value) => (isMindMapLayoutType(value) ? value : 'hierarchical'),
+		hydrate: (raw) => (typeof raw === 'string' && isMindMapLayoutType(raw) ? raw : undefined),
+	}),
+	statsCollectionEnabled: true,
+	defaultStatsTimeRange: persistedSetting<StatsTimeRange>('week', {
+		hydrate: asEnum(VALID_STATS_TIME_RANGES),
+	}),
+	disableGpuAcceleration: false,
+	disableConfetti: false,
+	suppressWindowsWarning: false,
+	userMessageAlignment: persistedSetting<'left' | 'right'>('right'),
+	/** Model Map: the Agent and Housekeeping models System Two tasks point at. */
+	modelMap: persistedSetting<ModelMap>(DEFAULT_MODEL_MAP, {
+		sanitize: (value) => parseModelMap(value) ?? DEFAULT_MODEL_MAP,
+	}),
+	primaryAgentId: persistedSetting<string | null>(null),
+	encoreFeatures: persistedSetting<EncoreFeatureFlags>(DEFAULT_ENCORE_FEATURES, {
+		hydrate: resolveEncoreFeatures,
+	}),
+	symphonyRegistryUrls: persistedSetting<string[]>([], { hydrate: asTrimmedStringArray }),
+	coworkingBrowserInteraction: persistedSetting<string[]>([], { hydrate: asTrimmedStringArray }),
+	coworkingBrowserInteractionConfirm: persistedSetting<Record<string, BrowserConfirmPolicy>>(
+		{},
+		{ hydrate: sanitizeCoworkingBrowserConfirm }
+	),
+	coworkingBrowserTypingWithoutConfirmation: persistedSetting<string[]>([], {
+		hydrateWhenMissing: true,
+		hydrate: (raw) =>
+			Array.isArray(raw) ? raw.filter((id): id is string => typeof id === 'string') : [],
+	}),
+	coworkingBackgroundBrowsers: persistedSetting(false, { hydrate: asBoolean }),
+	coworkingBackgroundBrowsersLimit: persistedSetting(2, {
+		sanitize: (value) => Math.min(10, Math.max(1, Math.floor(value) || 1)),
+		hydrate: asFiniteNumber((n) => Math.min(10, Math.max(1, Math.floor(n) || 1))),
+	}),
+	dataviewJsEnabled: persistedSetting(false, { hydrate: asBoolean }),
+	dataviewJsTrustedRoots: persistedSetting<string[]>([], { hydrate: asTrimmedStringArray }),
+	directorNotesSettings: persistedSetting<DirectorNotesSettings>(DEFAULT_DIRECTOR_NOTES_SETTINGS, {
+		hydrate: mergeDefaults(DEFAULT_DIRECTOR_NOTES_SETTINGS),
+	}),
+	quickChatSettings: persistedSetting<QuickChatSettings>(resolveQuickChatSettings(undefined), {
+		key: QUICK_CHAT_SETTINGS_KEY,
+		hydrate: resolveQuickChatSettings,
+	}),
+	cueHistoryRetentionDays: persistedSetting(DEFAULT_CUE_HISTORY_RETENTION_DAYS, {
+		hydrate: resolveCueHistoryRetentionDays,
+	}),
+	groupCueEntries: true,
+	useNativeTitleBar: isWindowsPlatform(),
+	autoHideMenuBar: false,
+	showAgentTaskListBar: false,
+	autoExpandAgentTaskListBar: false,
+	fileEditWordWrap: true,
+	fileEditShowLineNumbers: true,
+	fileEditVimMode: false,
+	moderatorStandingInstructions: persistedSetting('', {
+		sanitize: (value) => value.slice(0, 2000),
+	}),
+	autoRunDisabled: false,
+	dotfilesToggleHidden: false,
+	autoRunInactivityTimeoutMin: persistedSetting(240, {
+		sanitize: (value) => {
+			const rounded = Math.round(value);
+			return rounded <= 0 ? 0 : Math.max(1, Math.min(1440, rounded));
+		},
+	}),
+	autoRunMaxTaskDurationMin: persistedSetting(DEFAULT_AUTORUN_MAX_TASK_DURATION_MIN, {
+		sanitize: clampAutoRunMaxTaskDurationMin,
+		hydrate: sanitizeLoadedAutoRunMaxTaskDurationMin,
+	}),
+	speckitEnabled: true,
+	openspecEnabled: true,
+	bmadEnabled: true,
+	lastSelectedPromptId: persistedSetting<string | null>(null),
+	spellCheck: false,
+	userJourneyEnabled: persistedSetting(true, {
+		// On unless explicitly switched off.
+		hydrateWhenMissing: true,
+		hydrate: (raw) => raw !== false,
+	}),
+});
+
+// ============================================================================
+// Store Types
+// ============================================================================
+
+export interface SettingsStoreState
+	extends
+		AnnotatorState,
+		WakatimeState,
+		DelegationGraphState,
+		FileExplorerState,
+		NotificationsState,
+		LeftPanelDisplayState,
+		BrowserTabsState,
+		ShortcutsState,
+		ThemeState,
+		PersistedState<typeof corePersistedSettings.specs> {
+	settingsLoaded: boolean;
+	/** Copied to new eligible agents unless their creation supplies explicit routing. */
+	defaultTokenProxyMode: TokenProxyMode;
+	mediaModelDirectory: string;
+	/** True when main found an installation id already on disk. Read-only from renderer. */
+	hasPriorInstallation: boolean;
+	modalSizes: ModalSizes;
+	textareaHeights: TextareaHeights;
+	logLevel: string;
+	maxLogBuffer: number;
+	customAICommands: CustomAICommand[];
+	totalActiveTimeMs: number;
+	/** Highest delegation milestone ever unlocked (0 | 25 | 50 | 75 | 100). */
+	delegationMilestone: number;
+	usageStats: MaestroUsageStats;
+	didYouKnowSeenTipIds: string[];
+	persistentWebLink: boolean;
+	preventSleepEnabled: boolean;
+	preventDisplaySleepEnabled: boolean;
+	throughputGaugeSettings: ThroughputGaugeSettings;
+	ompWorkbenchSettings: OmpWorkbenchSettings;
+	filePreviewToolbarVisibility: FilePreviewToolbarVisibility;
+	pianolaAutoWatchNewAgents: boolean;
+	pianolaAutoFixEnabled: boolean;
+}
+
+export interface SettingsStoreActions
+	extends
+		AnnotatorActions,
+		WakatimeActions,
+		DelegationGraphActions,
+		FileExplorerActions,
+		NotificationsActions,
+		LeftPanelDisplayActions,
+		BrowserTabsActions,
+		ShortcutsActions,
+		ThemeActions,
+		PersistedActions<typeof corePersistedSettings.specs> {
+	setDefaultTokenProxyMode: (value: TokenProxyMode) => Promise<void>;
+	setMediaModelDirectory: (value: string) => Promise<boolean>;
+	setModalSize: (key: ModalResizeKey, value: ModalSize) => void;
+	/** Forget ONE modal's remembered size, so it reopens at its declared default. */
+	resetModalSize: (key: ModalResizeKey) => void;
+	resetModalSizes: () => void;
+	/** Remember the height a user dragged a resizable textarea to. */
+	setTextareaHeight: (key: TextareaSizeKey, value: number) => void;
+	setCustomAICommands: (value: CustomAICommand[]) => void;
+	setDidYouKnowSeenTipIds: (value: string[]) => void;
+	markDidYouKnowTipSeen: (id: string) => void;
+	setPersistentWebLink: (value: boolean) => Promise<void>;
+	/** Resolves once the write lands on disk (`false` when it failed), for `maestro-cli throughput-gauge set`. */
+	setThroughputGaugeSettings: (value: ThroughputGaugeSettings) => Promise<boolean>;
+	setOmpWorkbenchSettings: (value: OmpWorkbenchSettings) => Promise<boolean>;
+	setFilePreviewToolbarButtonVisibility: (button: FilePreviewToolbarButton, value: boolean) => void;
+	setPianolaAutoFixEnabled: (value: boolean) => Promise<void>;
+	setPianolaAutoWatchNewAgents: (value: boolean) => Promise<void>;
+
+	// Async setters
+	setLogLevel: (value: string) => Promise<void>;
+	setMaxLogBuffer: (value: number) => Promise<void>;
+	setPreventSleepEnabled: (value: boolean) => Promise<void>;
+	setPreventDisplaySleepEnabled: (value: boolean) => Promise<void>;
+
+	// Standalone active time
+	setTotalActiveTimeMs: (value: number) => void;
+	addTotalActiveTimeMs: (delta: number) => void;
+
+	// Delegation milestone high-water mark
+	unlockDelegationMilestone: (milestone: number) => void;
+
+	// Usage stats
+	setUsageStats: (value: MaestroUsageStats) => void;
+	updateUsageStats: (currentValues: Partial<MaestroUsageStats>) => void;
+
+	// Auto-run stats
+	recordAutoRunComplete: (elapsedTimeMs: number) => {
+		newBadgeLevel: number | null;
+		isNewRecord: boolean;
+	};
+	/**
+	 * Credit a block of autonomous time toward the Conductor level. `source`
+	 * defaults to 'autoRun'; pass 'cue' so the block also lands in the Cue
+	 * subtotal shown on the About card.
+	 */
+	updateAutoRunProgress: (
+		deltaMs: number,
+		source?: AchievementTimeSource
+	) => {
+		newBadgeLevel: number | null;
+		isNewRecord: boolean;
+	};
+	acknowledgeBadge: (level: number) => void;
+	getUnacknowledgedBadgeLevel: () => number | null;
+
+	// Onboarding stats
+	recordWizardStart: () => void;
+	recordWizardComplete: (
+		durationMs: number,
+		conversationExchanges: number,
+		phasesGenerated: number,
+		tasksGenerated: number
+	) => void;
+	recordWizardAbandon: () => void;
+	recordWizardResume: () => void;
+	recordTourStart: () => void;
+	recordTourComplete: (stepsViewed: number) => void;
+	recordTourSkip: (stepsViewed: number) => void;
+	getOnboardingAnalytics: () => {
+		wizardCompletionRate: number;
+		tourCompletionRate: number;
+		averageConversationExchanges: number;
+		averagePhasesPerWizard: number;
+	};
+
+	// Context management
+	updateContextManagementSettings: (partial: Partial<ContextManagementSettings>) => void;
+
+	// Keyboard mastery
+	recordShortcutUsage: (shortcutId: string) => { newLevel: number | null };
+	acknowledgeKeyboardMasteryLevel: (level: number) => void;
+	getUnacknowledgedKeyboardMasteryLevel: () => number | null;
+}
+
+export type SettingsStore = SettingsStoreState & SettingsStoreActions;
+
+/** Shared renderer selector for every Groups+ surface. */
+export const selectGroupsPlusEnabled = (state: SettingsStore) =>
+	state.encoreFeatures.groupsPlus === true;
+
+/** Shared renderer selector for every A Cappella surface (HUD, dev harness,
+ * Voice Setup). One owner so the voice gate cannot drift between them. */
+export const selectACappellaEnabled = (state: SettingsStore) =>
+	state.encoreFeatures.aCappella === true;
+
+/**
+ * The one gate for every Studio surface that CSS alone cannot express (the
+ * empty-session greeting, pill labels, the narrow-window panel rule). The
+ * stylesheet keys off `<html data-studio>`, which `useThemeStyles` derives
+ * from this same flag.
+ */
+export const selectStudioEnabled = (state: SettingsStore) => state.encoreFeatures.studio === true;
 
 // ============================================================================
 // Store Implementation
@@ -898,146 +929,10 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 
 	return {
 		// ============================================================================
-		// State (defaults)
+		// Persisted State & Setters (generated + domain slices)
 		// ============================================================================
 
-		settingsLoaded: false,
-		conductorProfile: '',
-		globalShowHotkey: [],
-		defaultShell: isWindowsPlatform() ? 'powershell' : 'zsh',
-		customShellPath: '',
-		shellArgs: '',
-		shellEnvVars: {},
-		shellEnvVarsDisabled: {},
-		localModelEndpoints: [],
-		defaultTokenProxyMode: 'off',
-		localModelAssignments: {},
-		harnessTierDefaults: {},
-		localModelsDownloadBase: DEFAULT_DOWNLOAD_BASE,
-		semanticIndexCue: false,
-		ghPath: '',
-		mediaModelDirectory: '',
-		hasPriorInstallation: false,
-		mediaPlaybackRate: 1,
-		enterToSendAI: true,
-		enterToSendAIExpanded: false,
-		forcedParallelExecution: false,
-		forcedParallelAcknowledged: false,
-		forcedParallelAlways: false,
-		sendButtonMenu: true,
-		crossAgentMentionsWritable: false,
-		maxConsultationsPerTurn: DEFAULT_MAX_CONSULTATIONS_PER_TURN,
-		crossAgentHandoffsWritable: true,
-		relayArchiveHours: 24,
-		defaultSaveToHistory: true,
-		synopsisDebounceSeconds: 0,
-		defaultShowThinking: 'off',
-		showToolCalls: false,
-		leftSidebarWidth: 256,
-		rightPanelWidth: 384,
-		modalSizes: {},
-		concertoStageFloating: false,
-		concertoStagePosition: null,
-		textareaHeights: {},
-		markdownEditMode: false,
-		chatRawTextMode: false,
-		groupChatAutoScroll: true,
-		bionifyReadingMode: false,
-		bionifyIntensity: 1,
-		bionifyAlgorithm: '- 0 1 1 2 0.4',
-		terminalWidth: 100,
-		logLevel: 'info',
-		maxLogBuffer: MAX_ENTRIES_PER_SESSION,
-		maxOutputLines: Infinity,
-		checkForUpdatesOnStartup: true,
-		autoInstallUpdates: false,
-		autoInstallUpdatesMaxWaitHours: AUTO_UPDATE_DEFAULT_MAX_WAIT_HOURS,
-		autoResumeOnLimit: true,
-		autoResumeCheckIntervalHours: 2,
-		autoResumeGiveUpDays: 7,
-		enableBetaUpdates: false,
-		harnessRuleUpdates: HARNESS_RULE_UPDATES_DEFAULT,
-		crashReportingEnabled: true,
-		logViewerSelectedLevels: ['debug', 'info', 'warn', 'error', 'toast'],
-		customAICommands: DEFAULT_AI_COMMANDS,
-		totalActiveTimeMs: 0,
-		delegationMilestone: 0,
-		autoRunStats: DEFAULT_AUTO_RUN_STATS,
-		usageStats: DEFAULT_USAGE_STATS,
-		ungroupedCollapsed: false,
-		showHiddenGroups: false,
-		groupChatsExpanded: true,
-		groupChatSortAlphabetical: false,
-		starredSessionsCollapsed: false,
-		tourCompleted: false,
-		didYouKnowEnabled: true,
-		didYouKnowSeenTipIds: [],
-		didYouKnowSeed: 0,
-		firstAutoRunCompleted: false,
-		onboardingStats: DEFAULT_ONBOARDING_STATS,
-		leaderboardRegistration: null,
-		persistentWebLink: false,
-		webInterfaceAutoStart: false,
-		webInterfaceUseCustomPort: false,
-		webInterfaceCustomPort: 8080,
-		contextManagementSettings: DEFAULT_CONTEXT_MANAGEMENT_SETTINGS,
-		keyboardMasteryStats: DEFAULT_KEYBOARD_MASTERY_STATS,
-		showStarredInUnreadFilter: false,
-		showFilePreviewsInUnreadFilter: false,
-		showTerminalTabsInUnreadFilter: false,
-		showBrowserTabsInUnreadFilter: false,
-		useCmd0AsLastTab: true,
-		documentGraphShowExternalLinks: false,
-		documentGraphConfirmClose: true,
-		documentGraphMaxNodes: 50,
-		documentGraphPreviewCharLimit: 100,
-		documentGraphLayoutType: 'hierarchical',
-		statsCollectionEnabled: true,
-		defaultStatsTimeRange: 'week',
-		preventSleepEnabled: false,
-		preventDisplaySleepEnabled: false,
-		disableGpuAcceleration: false,
-		disableConfetti: false,
-		suppressWindowsWarning: false,
-		userMessageAlignment: 'right',
-		modelMap: DEFAULT_MODEL_MAP,
-		primaryAgentId: null,
-		encoreFeatures: DEFAULT_ENCORE_FEATURES,
-		symphonyRegistryUrls: [],
-		coworkingBrowserInteraction: [],
-		coworkingBrowserInteractionConfirm: {},
-		coworkingBrowserTypingWithoutConfirmation: [],
-		coworkingBackgroundBrowsers: false,
-		coworkingBackgroundBrowsersLimit: 2,
-		dataviewJsEnabled: false,
-		dataviewJsTrustedRoots: [],
-		directorNotesSettings: DEFAULT_DIRECTOR_NOTES_SETTINGS,
-		quickChatSettings: resolveQuickChatSettings(undefined),
-		throughputGaugeSettings: resolveThroughputGaugeSettings(undefined),
-		cueHistoryRetentionDays: DEFAULT_CUE_HISTORY_RETENTION_DAYS,
-		groupCueEntries: true,
-		useNativeTitleBar: isWindowsPlatform(),
-		autoHideMenuBar: false,
-		showAgentTaskListBar: false,
-		autoExpandAgentTaskListBar: false,
-		fileEditWordWrap: true,
-		fileEditShowLineNumbers: true,
-		fileEditVimMode: false,
-		filePreviewToolbarVisibility: { ...DEFAULT_FILE_PREVIEW_TOOLBAR_VISIBILITY },
-		moderatorStandingInstructions: '',
-		autoRunDisabled: false,
-		dotfilesToggleHidden: false,
-		autoRunInactivityTimeoutMin: 240,
-		autoRunMaxTaskDurationMin: DEFAULT_AUTORUN_MAX_TASK_DURATION_MIN,
-		speckitEnabled: true,
-		openspecEnabled: true,
-		bmadEnabled: true,
-		lastSelectedPromptId: null,
-		spellCheck: false,
-		userJourneyEnabled: true,
-		pianolaAutoWatchNewAgents: false,
-		pianolaAutoFixEnabled: false,
-
+		...corePersistedSettings.buildSlice(set),
 		...createAnnotatorSlice(set, get, api),
 		...createWakatimeSlice(set, get, api),
 		...createDelegationGraphSlice(set, get, api),
@@ -1049,49 +944,34 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		...createThemeSlice(set, get, api),
 
 		// ============================================================================
-		// Simple Setters
+		// Custom / Non-Standard State Defaults
 		// ============================================================================
 
-		setConductorProfile: (value) => {
-			const trimmed = value.slice(0, 5000);
-			set({ conductorProfile: trimmed });
-			window.maestro.settings.set('conductorProfile', trimmed);
-		},
+		settingsLoaded: false,
+		defaultTokenProxyMode: 'off',
+		mediaModelDirectory: '',
+		hasPriorInstallation: false,
+		modalSizes: {},
+		textareaHeights: {},
+		logLevel: 'info',
+		maxLogBuffer: MAX_ENTRIES_PER_SESSION,
+		customAICommands: DEFAULT_AI_COMMANDS,
+		totalActiveTimeMs: 0,
+		delegationMilestone: 0,
+		usageStats: DEFAULT_USAGE_STATS,
+		didYouKnowSeenTipIds: [],
+		persistentWebLink: false,
+		preventSleepEnabled: false,
+		preventDisplaySleepEnabled: false,
+		throughputGaugeSettings: resolveThroughputGaugeSettings(undefined),
+		ompWorkbenchSettings: resolveOmpWorkbenchSettings(undefined),
+		filePreviewToolbarVisibility: { ...DEFAULT_FILE_PREVIEW_TOOLBAR_VISIBILITY },
+		pianolaAutoWatchNewAgents: false,
+		pianolaAutoFixEnabled: false,
 
-		setGlobalShowHotkey: (value) => {
-			set({ globalShowHotkey: value });
-			window.maestro.settings.set('globalShowHotkey', value);
-		},
-
-		setDefaultShell: (value) => {
-			set({ defaultShell: value });
-			window.maestro.settings.set('defaultShell', value);
-		},
-
-		setCustomShellPath: (value) => {
-			set({ customShellPath: value });
-			window.maestro.settings.set('customShellPath', value);
-		},
-
-		setShellArgs: (value) => {
-			set({ shellArgs: value });
-			window.maestro.settings.set('shellArgs', value);
-		},
-
-		setShellEnvVars: (value) => {
-			set({ shellEnvVars: value });
-			window.maestro.settings.set('shellEnvVars', value);
-		},
-
-		setShellEnvVarsDisabled: (value) => {
-			set({ shellEnvVarsDisabled: value });
-			window.maestro.settings.set('shellEnvVarsDisabled', value);
-		},
-
-		setLocalModelEndpoints: (value) => {
-			set({ localModelEndpoints: value });
-			window.maestro.settings.set('localModelEndpoints', value);
-		},
+		// ============================================================================
+		// Custom Setters
+		// ============================================================================
 
 		setDefaultTokenProxyMode: async (value) => {
 			const mode = asTokenProxyMode(value) ?? 'off';
@@ -1099,131 +979,11 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 			set({ defaultTokenProxyMode: mode });
 		},
 
-		setLocalModelAssignments: (value) => {
-			set({ localModelAssignments: value });
-			window.maestro.settings.set('localModelAssignments', value);
-		},
-
-		setHarnessTierDefaults: (value) => {
-			// Stored in the one form every reader parses, so a harness left with no
-			// tier set is dropped and the record stays sparse.
-			const defaults = parseHarnessTierDefaults(value);
-			set({ harnessTierDefaults: defaults });
-			window.maestro.settings.set('harnessTierDefaults', defaults);
-		},
-
-		setLocalModelsDownloadBase: (value) => {
-			const base = resolveDownloadBase(value);
-			set({ localModelsDownloadBase: base });
-			window.maestro.settings.set('localModelsDownloadBase', base);
-		},
-
-		setSemanticIndexCue: (value) => {
-			set({ semanticIndexCue: value });
-			window.maestro.settings.set('semanticIndexCue', value);
-		},
-
-		setGhPath: (value) => {
-			set({ ghPath: value });
-			window.maestro.settings.set('ghPath', value);
-		},
-
 		setMediaModelDirectory: async (value) => {
 			if (!(await window.maestro.settings.set('mediaModelDirectory', value))) return false;
 			const persisted = await window.maestro.settings.get('mediaModelDirectory');
 			set({ mediaModelDirectory: typeof persisted === 'string' ? persisted : '' });
 			return true;
-		},
-
-		setMediaPlaybackRate: (value) => {
-			const rate = normalizePlaybackRate(value);
-			set({ mediaPlaybackRate: rate });
-			window.maestro.settings.set('mediaPlaybackRate', rate);
-		},
-
-		setEnterToSendAI: (value) => {
-			set({ enterToSendAI: value });
-			window.maestro.settings.set('enterToSendAI', value);
-		},
-
-		setEnterToSendAIExpanded: (value) => {
-			set({ enterToSendAIExpanded: value });
-			window.maestro.settings.set('enterToSendAIExpanded', value);
-		},
-
-		setForcedParallelExecution: (value) => {
-			set({ forcedParallelExecution: value });
-			window.maestro.settings.set('forcedParallelExecution', value);
-		},
-
-		setForcedParallelAcknowledged: (value) => {
-			set({ forcedParallelAcknowledged: value });
-			window.maestro.settings.set('forcedParallelAcknowledged', value);
-		},
-
-		setForcedParallelAlways: (value) => {
-			set({ forcedParallelAlways: value });
-			window.maestro.settings.set('forcedParallelAlways', value);
-		},
-
-		setSendButtonMenu: (value) => {
-			set({ sendButtonMenu: value });
-			window.maestro.settings.set('sendButtonMenu', value);
-		},
-
-		setCrossAgentMentionsWritable: (value) => {
-			set({ crossAgentMentionsWritable: value });
-			window.maestro.settings.set('crossAgentMentionsWritable', value);
-		},
-
-		setMaxConsultationsPerTurn: (value) => {
-			// 0 is a real value (peer consults off), so normalize rather than `|| default`.
-			const normalized = normalizeMaxConsultationsPerTurn(value);
-			set({ maxConsultationsPerTurn: normalized });
-			window.maestro.settings.set(MAX_CONSULTATIONS_PER_TURN_SETTING, normalized);
-		},
-
-		setCrossAgentHandoffsWritable: (value) => {
-			set({ crossAgentHandoffsWritable: value });
-			window.maestro.settings.set('crossAgentHandoffsWritable', value);
-		},
-
-		setRelayArchiveHours: (value) => {
-			const hours = Number.isFinite(value) ? Math.max(0, Math.min(8760, value)) : 24;
-			set({ relayArchiveHours: hours });
-			window.maestro.settings.set('relayArchiveHours', hours);
-		},
-		setDefaultSaveToHistory: (value) => {
-			set({ defaultSaveToHistory: value });
-			window.maestro.settings.set('defaultSaveToHistory', value);
-		},
-
-		setSynopsisDebounceSeconds: (value) => {
-			const clamped = Math.max(0, Math.round(value));
-			set({ synopsisDebounceSeconds: clamped });
-			window.maestro.settings.set('synopsisDebounceSeconds', clamped);
-		},
-
-		setDefaultShowThinking: (value) => {
-			set({ defaultShowThinking: value });
-			window.maestro.settings.set('defaultShowThinking', value);
-		},
-
-		setShowToolCalls: (value) => {
-			set({ showToolCalls: value });
-			window.maestro.settings.set('showToolCalls', value);
-		},
-
-		setLeftSidebarWidth: (value) => {
-			const clamped = Math.max(256, Math.min(600, value));
-			set({ leftSidebarWidth: clamped });
-			window.maestro.settings.set('leftSidebarWidth', clamped);
-		},
-
-		setRightPanelWidth: (value) => {
-			const clamped = Math.max(RIGHT_PANEL_MIN_WIDTH, Math.min(RIGHT_PANEL_MAX_WIDTH, value));
-			set({ rightPanelWidth: clamped });
-			window.maestro.settings.set('rightPanelWidth', clamped);
 		},
 
 		setModalSize: (key, value) => {
@@ -1254,17 +1014,6 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 			window.maestro.settings.set('modalSizes', {});
 		},
 
-		setConcertoStageFloating: (value) => {
-			set({ concertoStageFloating: value });
-			window.maestro.settings.set('concertoStageFloating', value);
-		},
-
-		setConcertoStagePosition: (value) => {
-			const normalized = value ? normalizeModalPosition(value) : null;
-			set({ concertoStagePosition: normalized });
-			window.maestro.settings.set('concertoStagePosition', normalized);
-		},
-
 		setTextareaHeight: (key, value) => {
 			const normalized = sanitizeTextareaHeights({ [key]: value })[key];
 			if (!normalized) return;
@@ -1277,144 +1026,9 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 			window.maestro.settings.set('textareaHeights', next);
 		},
 
-		setMarkdownEditMode: (value) => {
-			set({ markdownEditMode: value });
-			window.maestro.settings.set('markdownEditMode', value);
-		},
-
-		setChatRawTextMode: (value) => {
-			set({ chatRawTextMode: value });
-			window.maestro.settings.set('chatRawTextMode', value);
-		},
-		setGroupChatAutoScroll: (value) => {
-			set({ groupChatAutoScroll: value });
-			window.maestro.settings.set('groupChatAutoScroll', value);
-		},
-
-		setBionifyReadingMode: (value) => {
-			set({ bionifyReadingMode: value });
-			window.maestro.settings.set('bionifyReadingMode', value);
-		},
-
-		setBionifyIntensity: (value) => {
-			const numericValue = Number(value);
-			const clamped = Number.isFinite(numericValue)
-				? Math.max(0.6, Math.min(1.5, numericValue))
-				: 1;
-			set({ bionifyIntensity: clamped });
-			window.maestro.settings.set('bionifyIntensity', clamped);
-		},
-
-		setBionifyAlgorithm: (value) => {
-			set({ bionifyAlgorithm: value });
-			window.maestro.settings.set('bionifyAlgorithm', value);
-		},
-
-		setTerminalWidth: (value) => {
-			set({ terminalWidth: value });
-			window.maestro.settings.set('terminalWidth', value);
-		},
-
-		setMaxOutputLines: (value) => {
-			set({ maxOutputLines: value });
-			window.maestro.settings.set('maxOutputLines', value);
-		},
-
-		setCheckForUpdatesOnStartup: (value) => {
-			set({ checkForUpdatesOnStartup: value });
-			window.maestro.settings.set('checkForUpdatesOnStartup', value);
-		},
-
-		setAutoResumeOnLimit: (value) => {
-			set({ autoResumeOnLimit: value });
-			window.maestro.settings.set('autoResumeOnLimit', value);
-		},
-
-		setAutoResumeCheckIntervalHours: (value) => {
-			// Guard against 0/negative/non-finite values (CLI or manual store edits)
-			// that would destabilize the coordinator cadence.
-			const normalized = Number.isFinite(value) ? Math.max(1, Math.floor(value)) : 2;
-			set({ autoResumeCheckIntervalHours: normalized });
-			window.maestro.settings.set('autoResumeCheckIntervalHours', normalized);
-		},
-
-		setAutoResumeGiveUpDays: (value) => {
-			// Guard against 0/negative/non-finite values that would cause immediate
-			// give-up behavior.
-			const normalized = Number.isFinite(value) ? Math.max(1, Math.floor(value)) : 7;
-			set({ autoResumeGiveUpDays: normalized });
-			window.maestro.settings.set('autoResumeGiveUpDays', normalized);
-		},
-
-		setAutoInstallUpdates: (value) => {
-			set({ autoInstallUpdates: value });
-			window.maestro.settings.set('autoInstallUpdates', value);
-		},
-
-		setAutoInstallUpdatesMaxWaitHours: (value) => {
-			const normalized = normalizeAutoUpdateMaxWaitHours(value);
-			set({ autoInstallUpdatesMaxWaitHours: normalized });
-			window.maestro.settings.set('autoInstallUpdatesMaxWaitHours', normalized);
-		},
-
-		setEnableBetaUpdates: (value) => {
-			set({ enableBetaUpdates: value });
-			window.maestro.settings.set('enableBetaUpdates', value);
-		},
-
-		setHarnessRuleUpdates: (value) => {
-			set({ harnessRuleUpdates: value });
-			window.maestro.settings.set(HARNESS_RULE_UPDATES_SETTING, value);
-		},
-
-		setCrashReportingEnabled: (value) => {
-			set({ crashReportingEnabled: value });
-			window.maestro.settings.set('crashReportingEnabled', value);
-		},
-
-		setLogViewerSelectedLevels: (value) => {
-			set({ logViewerSelectedLevels: value });
-			window.maestro.settings.set('logViewerSelectedLevels', value);
-		},
-
 		setCustomAICommands: (value) => {
 			set({ customAICommands: value });
 			window.maestro.settings.set('customAICommands', value);
-		},
-
-		setUngroupedCollapsed: (value) => {
-			set({ ungroupedCollapsed: value });
-			window.maestro.settings.set('ungroupedCollapsed', value);
-		},
-
-		setShowHiddenGroups: (value) => {
-			set({ showHiddenGroups: value });
-			window.maestro.settings.set('showHiddenGroups', value);
-		},
-
-		setGroupChatsExpanded: (value) => {
-			set({ groupChatsExpanded: value });
-			window.maestro.settings.set('groupChatsExpanded', value);
-		},
-
-		setGroupChatSortAlphabetical: (value) => {
-			set({ groupChatSortAlphabetical: value });
-			window.maestro.settings.set('groupChatSortAlphabetical', value);
-		},
-
-		setStarredSessionsCollapsed: (value) => {
-			set({ starredSessionsCollapsed: value });
-			window.maestro.settings.set('starredSessionsCollapsed', value);
-		},
-
-		setTourCompleted: (value) => {
-			set({ tourCompleted: value });
-			window.maestro.settings.set('tourCompleted', value);
-		},
-
-		setDidYouKnowEnabled: (value) => {
-			set({ didYouKnowEnabled: value });
-			window.maestro.settings.set('didYouKnowEnabled', value);
 		},
 
 		setDidYouKnowSeenTipIds: (value) => {
@@ -1453,21 +1067,6 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 						logger.error('Failed to record discovery tip', undefined, error);
 					});
 			}
-		},
-
-		setDidYouKnowSeed: (value) => {
-			set({ didYouKnowSeed: value });
-			window.maestro.settings.set('didYouKnowSeed', value);
-		},
-
-		setFirstAutoRunCompleted: (value) => {
-			set({ firstAutoRunCompleted: value });
-			window.maestro.settings.set('firstAutoRunCompleted', value);
-		},
-
-		setLeaderboardRegistration: (value) => {
-			set({ leaderboardRegistration: value });
-			window.maestro.settings.set('leaderboardRegistration', value);
 		},
 
 		setPersistentWebLink: async (value) => {
@@ -1541,224 +1140,14 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 			}
 		},
 
-		setWebInterfaceAutoStart: (value) => {
-			set({ webInterfaceAutoStart: value });
-			window.maestro.settings.set('webInterfaceAutoStart', value);
-		},
-
-		setWebInterfaceUseCustomPort: (value) => {
-			set({ webInterfaceUseCustomPort: value });
-			window.maestro.settings.set('webInterfaceUseCustomPort', value);
-		},
-
-		setWebInterfaceCustomPort: (value) => {
-			// Store the value as-is during typing; validation happens on blur/submit
-			set({ webInterfaceCustomPort: value });
-			// Only persist valid port values
-			if (value >= 1024 && value <= 65535) {
-				window.maestro.settings.set('webInterfaceCustomPort', value);
-			}
-		},
-
-		setShowStarredInUnreadFilter: (value) => {
-			set({ showStarredInUnreadFilter: value });
-			window.maestro.settings.set('showStarredInUnreadFilter', value);
-		},
-
-		setShowFilePreviewsInUnreadFilter: (value) => {
-			set({ showFilePreviewsInUnreadFilter: value });
-			window.maestro.settings.set('showFilePreviewsInUnreadFilter', value);
-		},
-
-		setShowTerminalTabsInUnreadFilter: (value) => {
-			set({ showTerminalTabsInUnreadFilter: value });
-			window.maestro.settings.set('showTerminalTabsInUnreadFilter', value);
-		},
-
-		setShowBrowserTabsInUnreadFilter: (value) => {
-			set({ showBrowserTabsInUnreadFilter: value });
-			window.maestro.settings.set('showBrowserTabsInUnreadFilter', value);
-		},
-
-		setUseCmd0AsLastTab: (value) => {
-			set({ useCmd0AsLastTab: value });
-			window.maestro.settings.set('useCmd0AsLastTab', value);
-		},
-
-		setDocumentGraphShowExternalLinks: (value) => {
-			set({ documentGraphShowExternalLinks: value });
-			window.maestro.settings.set('documentGraphShowExternalLinks', value);
-		},
-
-		setDocumentGraphConfirmClose: (value) => {
-			set({ documentGraphConfirmClose: value });
-			window.maestro.settings.set('documentGraphConfirmClose', value);
-		},
-
-		setDocumentGraphMaxNodes: (value) => {
-			const clamped = Math.max(50, Math.min(1000, value));
-			set({ documentGraphMaxNodes: clamped });
-			window.maestro.settings.set('documentGraphMaxNodes', clamped);
-		},
-
-		setDocumentGraphPreviewCharLimit: (value) => {
-			// 0 is a real value, not a floor to clamp away: it means "previews off",
-			// which draws each node as a filename pill.
-			const clamped = Math.max(0, Math.min(500, value));
-			set({ documentGraphPreviewCharLimit: clamped });
-			window.maestro.settings.set('documentGraphPreviewCharLimit', clamped);
-		},
-
-		setDocumentGraphLayoutType: (value) => {
-			const layoutType = isMindMapLayoutType(value) ? value : 'hierarchical';
-			set({ documentGraphLayoutType: layoutType });
-			window.maestro.settings.set('documentGraphLayoutType', layoutType);
-		},
-
-		setStatsCollectionEnabled: (value) => {
-			set({ statsCollectionEnabled: value });
-			window.maestro.settings.set('statsCollectionEnabled', value);
-		},
-
-		setDefaultStatsTimeRange: (value) => {
-			set({ defaultStatsTimeRange: value });
-			window.maestro.settings.set('defaultStatsTimeRange', value);
-		},
-
-		setDisableGpuAcceleration: (value) => {
-			set({ disableGpuAcceleration: value });
-			window.maestro.settings.set('disableGpuAcceleration', value);
-		},
-
-		setDisableConfetti: (value) => {
-			set({ disableConfetti: value });
-			window.maestro.settings.set('disableConfetti', value);
-		},
-
-		setSuppressWindowsWarning: (value) => {
-			set({ suppressWindowsWarning: value });
-			window.maestro.settings.set('suppressWindowsWarning', value);
-		},
-
-		setUserMessageAlignment: (value) => {
-			set({ userMessageAlignment: value });
-			window.maestro.settings.set('userMessageAlignment', value);
-		},
-
-		setPrimaryAgentId: (value) => {
-			set({ primaryAgentId: value });
-			window.maestro.settings.set('primaryAgentId', value);
-		},
-
-		setModelMap: (value) => {
-			const modelMap = parseModelMap(value) ?? DEFAULT_MODEL_MAP;
-			set({ modelMap });
-			window.maestro.settings.set('modelMap', modelMap);
-		},
-
-		setEncoreFeatures: (value) => {
-			set({ encoreFeatures: value });
-			window.maestro.settings.set('encoreFeatures', value);
-		},
-
-		setSymphonyRegistryUrls: (value) => {
-			set({ symphonyRegistryUrls: value });
-			window.maestro.settings.set('symphonyRegistryUrls', value);
-		},
-
-		setCoworkingBrowserInteraction: (value) => {
-			set({ coworkingBrowserInteraction: value });
-			window.maestro.settings.set('coworkingBrowserInteraction', value);
-		},
-
-		setCoworkingBrowserInteractionConfirm: (value) => {
-			set({ coworkingBrowserInteractionConfirm: value });
-			window.maestro.settings.set('coworkingBrowserInteractionConfirm', value);
-		},
-
-		setCoworkingBrowserTypingWithoutConfirmation: (value) => {
-			set({ coworkingBrowserTypingWithoutConfirmation: value });
-			window.maestro.settings.set('coworkingBrowserTypingWithoutConfirmation', value);
-		},
-
-		setCoworkingBackgroundBrowsers: (value) => {
-			set({ coworkingBackgroundBrowsers: value });
-			window.maestro.settings.set('coworkingBackgroundBrowsers', value);
-		},
-
-		setDataviewJsEnabled: (value) => {
-			set({ dataviewJsEnabled: value });
-			window.maestro.settings.set('dataviewJsEnabled', value);
-		},
-
-		setDataviewJsTrustedRoots: (value) => {
-			set({ dataviewJsTrustedRoots: value });
-			window.maestro.settings.set('dataviewJsTrustedRoots', value);
-		},
-		setCoworkingBackgroundBrowsersLimit: (value) => {
-			const clamped = Math.min(10, Math.max(1, Math.floor(value) || 1));
-			set({ coworkingBackgroundBrowsersLimit: clamped });
-			window.maestro.settings.set('coworkingBackgroundBrowsersLimit', clamped);
-		},
-
-		setDirectorNotesSettings: (value) => {
-			set({ directorNotesSettings: value });
-			window.maestro.settings.set('directorNotesSettings', value);
-		},
-
-		setQuickChatSettings: (value) => {
-			set({ quickChatSettings: value });
-			window.maestro.settings.set(QUICK_CHAT_SETTINGS_KEY, value);
-		},
-
 		setThroughputGaugeSettings: (value) => {
 			set({ throughputGaugeSettings: value });
 			return window.maestro.settings.set(THROUGHPUT_GAUGE_SETTINGS_KEY, value);
 		},
 
-		setCueHistoryRetentionDays: (value) => {
-			set({ cueHistoryRetentionDays: value });
-			window.maestro.settings.set('cueHistoryRetentionDays', value);
-		},
-
-		setGroupCueEntries: (value) => {
-			set({ groupCueEntries: value });
-			window.maestro.settings.set('groupCueEntries', value);
-		},
-
-		setUseNativeTitleBar: (value) => {
-			set({ useNativeTitleBar: value });
-			window.maestro.settings.set('useNativeTitleBar', value);
-		},
-
-		setAutoHideMenuBar: (value) => {
-			set({ autoHideMenuBar: value });
-			window.maestro.settings.set('autoHideMenuBar', value);
-		},
-
-		setShowAgentTaskListBar: (value) => {
-			set({ showAgentTaskListBar: value });
-			window.maestro.settings.set('showAgentTaskListBar', value);
-		},
-
-		setAutoExpandAgentTaskListBar: (value) => {
-			set({ autoExpandAgentTaskListBar: value });
-			window.maestro.settings.set('autoExpandAgentTaskListBar', value);
-		},
-
-		setFileEditWordWrap: (value) => {
-			set({ fileEditWordWrap: value });
-			window.maestro.settings.set('fileEditWordWrap', value);
-		},
-
-		setFileEditShowLineNumbers: (value) => {
-			set({ fileEditShowLineNumbers: value });
-			window.maestro.settings.set('fileEditShowLineNumbers', value);
-		},
-
-		setFileEditVimMode: (value) => {
-			set({ fileEditVimMode: value });
-			window.maestro.settings.set('fileEditVimMode', value);
+		setOmpWorkbenchSettings: (value) => {
+			set({ ompWorkbenchSettings: value });
+			return window.maestro.settings.set(OMP_WORKBENCH_SETTINGS_KEY, value);
 		},
 
 		setFilePreviewToolbarButtonVisibility: (button, value) => {
@@ -1768,67 +1157,6 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 			};
 			set({ filePreviewToolbarVisibility: next });
 			window.maestro.settings.set('filePreviewToolbarVisibility', next);
-		},
-
-		setModeratorStandingInstructions: (value) => {
-			const trimmed = value.slice(0, 2000);
-			set({ moderatorStandingInstructions: trimmed });
-			window.maestro.settings.set('moderatorStandingInstructions', trimmed);
-		},
-
-		setAutoRunDisabled: (value) => {
-			set({ autoRunDisabled: value });
-			window.maestro.settings.set('autoRunDisabled', value);
-		},
-
-		setDotfilesToggleHidden: (value) => {
-			set({ dotfilesToggleHidden: value });
-			window.maestro.settings.set('dotfilesToggleHidden', value);
-		},
-
-		setSpeckitEnabled: (value) => {
-			set({ speckitEnabled: value });
-			window.maestro.settings.set('speckitEnabled', value);
-		},
-
-		setOpenspecEnabled: (value) => {
-			set({ openspecEnabled: value });
-			window.maestro.settings.set('openspecEnabled', value);
-		},
-
-		setBmadEnabled: (value) => {
-			set({ bmadEnabled: value });
-			window.maestro.settings.set('bmadEnabled', value);
-		},
-
-		setAutoRunInactivityTimeoutMin: (value) => {
-			// 0 is a sentinel for "unlimited" (no watchdog). Any positive value is clamped to a sane range.
-			const rounded = Math.round(value);
-			const clamped = rounded <= 0 ? 0 : Math.max(1, Math.min(1440, rounded));
-			set({ autoRunInactivityTimeoutMin: clamped });
-			window.maestro.settings.set('autoRunInactivityTimeoutMin', clamped);
-		},
-
-		setAutoRunMaxTaskDurationMin: (value) => {
-			// 0 is a sentinel for "unlimited" (no absolute cap). Any positive value is clamped to a sane range.
-			const clamped = clampAutoRunMaxTaskDurationMin(value);
-			set({ autoRunMaxTaskDurationMin: clamped });
-			window.maestro.settings.set('autoRunMaxTaskDurationMin', clamped);
-		},
-
-		setLastSelectedPromptId: (value) => {
-			set({ lastSelectedPromptId: value });
-			window.maestro.settings.set('lastSelectedPromptId', value);
-		},
-
-		setSpellCheck: (value) => {
-			set({ spellCheck: value });
-			window.maestro.settings.set('spellCheck', value);
-		},
-
-		setUserJourneyEnabled: (value) => {
-			set({ userJourneyEnabled: value });
-			window.maestro.settings.set('userJourneyEnabled', value);
 		},
 
 		setPianolaAutoFixEnabled: async (value) => {
@@ -1979,11 +1307,6 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		// Auto-run Stats Actions
 		// ============================================================================
 
-		setAutoRunStats: (value) => {
-			set({ autoRunStats: value });
-			window.maestro.settings.set('autoRunStats', value);
-		},
-
 		recordAutoRunComplete: (elapsedTimeMs) => {
 			const prev = get().autoRunStats;
 
@@ -2094,11 +1417,6 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		// ============================================================================
 		// Onboarding Stats Actions
 		// ============================================================================
-
-		setOnboardingStats: (value) => {
-			set({ onboardingStats: value });
-			window.maestro.settings.set('onboardingStats', value);
-		},
 
 		recordWizardStart: () => {
 			const prev = get().onboardingStats;
@@ -2232,11 +1550,6 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		// Context Management Actions
 		// ============================================================================
 
-		setContextManagementSettings: (value) => {
-			set({ contextManagementSettings: value });
-			window.maestro.settings.set('contextManagementSettings', value);
-		},
-
 		updateContextManagementSettings: (partial) => {
 			const prev = get().contextManagementSettings;
 			const updated = { ...prev, ...partial };
@@ -2247,11 +1560,6 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		// ============================================================================
 		// Keyboard Mastery Actions
 		// ============================================================================
-
-		setKeyboardMasteryStats: (value) => {
-			set({ keyboardMasteryStats: value });
-			window.maestro.settings.set('keyboardMasteryStats', value);
-		},
 
 		recordShortcutUsage: (shortcutId) => {
 			const currentStats = get().keyboardMasteryStats;
@@ -2357,237 +1665,42 @@ export async function loadAllSettings(): Promise<void> {
 		// Build a single patch to apply to the store
 		const patch: Partial<SettingsStoreState> = {};
 
-		// --- Simple scalar settings ---
+		// Hydrate all declarative core settings and domain slices
+		corePersistedSettings.hydrate(allSettings, patch);
+		hydrateThemeSettings(allSettings, patch);
+		hydrateFileExplorerSettings(allSettings, patch);
+		hydrateNotificationsSettings(allSettings, patch);
+		hydrateShortcutsSettings(allSettings, patch);
+		hydrateBrowserTabsSettings(allSettings, patch);
+		hydrateWakatimeSettings(allSettings, patch);
+		hydrateDelegationGraphSettings(allSettings, patch);
+		hydrateLeftPanelDisplaySettings(allSettings, patch);
+		hydrateAnnotatorSettings(allSettings, patch);
 
-		if (allSettings['conductorProfile'] !== undefined)
-			patch.conductorProfile = allSettings['conductorProfile'] as string;
+		// --- Custom / non-standard fields ---
 
-		if (Array.isArray(allSettings['globalShowHotkey']))
-			patch.globalShowHotkey = allSettings['globalShowHotkey'] as string[];
+		patch.defaultTokenProxyMode = asTokenProxyMode(allSettings['defaultTokenProxyMode']) ?? 'off';
 
-		if (allSettings['defaultShell'] !== undefined)
-			patch.defaultShell = allSettings['defaultShell'] as string;
+		// Reads the old Utility source into the Housekeeping slot until a map is saved.
+		patch.modelMap = readModelMap((key) => allSettings[key]);
 
 		patch.mediaModelDirectory =
 			typeof allSettings['mediaModelDirectory'] === 'string'
 				? allSettings['mediaModelDirectory']
 				: '';
-		if (allSettings['customShellPath'] !== undefined)
-			patch.customShellPath = allSettings['customShellPath'] as string;
-
-		if (allSettings['shellArgs'] !== undefined)
-			patch.shellArgs = allSettings['shellArgs'] as string;
-
-		if (allSettings['shellEnvVars'] !== undefined)
-			patch.shellEnvVars = allSettings['shellEnvVars'] as Record<string, string>;
-
-		if (allSettings['shellEnvVarsDisabled'] !== undefined)
-			patch.shellEnvVarsDisabled = allSettings['shellEnvVarsDisabled'] as Record<string, string>;
-
-		if (allSettings['localModelEndpoints'] !== undefined)
-			patch.localModelEndpoints = parseLocalModelEndpoints(allSettings['localModelEndpoints']);
-
-		patch.defaultTokenProxyMode = asTokenProxyMode(allSettings['defaultTokenProxyMode']) ?? 'off';
-
-		if (allSettings['localModelAssignments'] !== undefined)
-			patch.localModelAssignments = parseLocalModelAssignments(
-				allSettings['localModelAssignments']
-			);
-
-		if (allSettings['harnessTierDefaults'] !== undefined)
-			patch.harnessTierDefaults = parseHarnessTierDefaults(allSettings['harnessTierDefaults']);
-
-		if (allSettings['localModelsDownloadBase'] !== undefined)
-			patch.localModelsDownloadBase = resolveDownloadBase(allSettings['localModelsDownloadBase']);
-
-		if (allSettings['semanticIndexCue'] !== undefined)
-			patch.semanticIndexCue = allSettings['semanticIndexCue'] === true;
-
-		if (allSettings['ghPath'] !== undefined) patch.ghPath = allSettings['ghPath'] as string;
-
-		hydrateThemeSettings(allSettings, patch);
-
-		for (const spec of TYPOGRAPHY_SURFACE_LIST) {
-			if (!canInherit(spec)) continue;
-			const raw = allSettings[spec.sizeKey];
-			if (raw !== undefined) {
-				(patch as Record<string, unknown>)[spec.sizeKey] = clampSurfaceFontSize(Number(raw));
-			}
-		}
-
-		if (allSettings['fontZoom'] !== undefined)
-			patch.fontZoom = clampFontZoom(Number(allSettings['fontZoom']));
-
-		if (allSettings['typographySnapshot'] !== undefined)
-			patch.typographySnapshot = parseTypographySnapshot(allSettings['typographySnapshot']);
-
-		if (allSettings['typographyPromptSeen'] !== undefined)
-			patch.typographyPromptSeen = Boolean(allSettings['typographyPromptSeen']);
-
-		if (allSettings['themePromptSeen'] !== undefined)
-			patch.themePromptSeen = Boolean(allSettings['themePromptSeen']);
-
-		if (allSettings['updatesPromptSeen'] !== undefined)
-			patch.updatesPromptSeen = Boolean(allSettings['updatesPromptSeen']);
-
-		if (allSettings['agentPowersPromptSeen'] !== undefined)
-			patch.agentPowersPromptSeen = Boolean(allSettings['agentPowersPromptSeen']);
 
 		if (allSettings['hasPriorInstallation'] !== undefined)
 			patch.hasPriorInstallation = Boolean(allSettings['hasPriorInstallation']);
 
-		if (allSettings['mediaPlaybackRate'] !== undefined)
-			patch.mediaPlaybackRate = normalizePlaybackRate(allSettings['mediaPlaybackRate']);
-
-		if (allSettings['enterToSendAI'] !== undefined)
-			patch.enterToSendAI = allSettings['enterToSendAI'] as boolean;
-
-		if (allSettings['enterToSendAIExpanded'] !== undefined)
-			patch.enterToSendAIExpanded = allSettings['enterToSendAIExpanded'] as boolean;
-
-		if (allSettings['forcedParallelExecution'] !== undefined)
-			patch.forcedParallelExecution = allSettings['forcedParallelExecution'] as boolean;
-		if (allSettings['forcedParallelAcknowledged'] !== undefined)
-			patch.forcedParallelAcknowledged = allSettings['forcedParallelAcknowledged'] as boolean;
-		if (allSettings['forcedParallelAlways'] !== undefined)
-			patch.forcedParallelAlways = allSettings['forcedParallelAlways'] as boolean;
-		if (allSettings['sendButtonMenu'] !== undefined)
-			patch.sendButtonMenu = allSettings['sendButtonMenu'] as boolean;
-
-		if (allSettings['crossAgentMentionsWritable'] !== undefined)
-			patch.crossAgentMentionsWritable = allSettings['crossAgentMentionsWritable'] as boolean;
-		if (allSettings['crossAgentHandoffsWritable'] !== undefined)
-			patch.crossAgentHandoffsWritable = allSettings['crossAgentHandoffsWritable'] as boolean;
-
-		if (allSettings[MAX_CONSULTATIONS_PER_TURN_SETTING] !== undefined)
-			patch.maxConsultationsPerTurn = normalizeMaxConsultationsPerTurn(
-				allSettings[MAX_CONSULTATIONS_PER_TURN_SETTING]
-			);
-
-		if (
-			typeof allSettings['relayArchiveHours'] === 'number' &&
-			Number.isFinite(allSettings['relayArchiveHours'])
-		)
-			patch.relayArchiveHours = Math.max(0, Math.min(8760, allSettings['relayArchiveHours']));
-		if (allSettings['defaultSaveToHistory'] !== undefined)
-			patch.defaultSaveToHistory = allSettings['defaultSaveToHistory'] as boolean;
-
-		if (allSettings['synopsisDebounceSeconds'] !== undefined)
-			patch.synopsisDebounceSeconds = allSettings['synopsisDebounceSeconds'] as number;
-
-		// ThinkingMode: support legacy boolean values (true -> 'on', false -> 'off')
-		if (allSettings['defaultShowThinking'] !== undefined) {
-			const raw = allSettings['defaultShowThinking'];
-			patch.defaultShowThinking =
-				typeof raw === 'boolean' ? (raw ? 'on' : 'off') : (raw as ThinkingMode);
-		}
-
-		if (allSettings['showToolCalls'] !== undefined)
-			patch.showToolCalls = allSettings['showToolCalls'] as boolean;
-
-		// leftSidebarWidth: clamp on load
-		if (allSettings['leftSidebarWidth'] !== undefined)
-			patch.leftSidebarWidth = Math.max(
-				256,
-				Math.min(600, allSettings['leftSidebarWidth'] as number)
-			);
-
-		if (allSettings['rightPanelWidth'] !== undefined)
-			patch.rightPanelWidth = Math.max(
-				RIGHT_PANEL_MIN_WIDTH,
-				Math.min(RIGHT_PANEL_MAX_WIDTH, allSettings['rightPanelWidth'] as number)
-			);
-
 		if (allSettings['modalSizes'] !== undefined)
 			patch.modalSizes = sanitizeModalSizes(allSettings['modalSizes']);
-
-		if (allSettings['concertoStageFloating'] !== undefined)
-			patch.concertoStageFloating = allSettings['concertoStageFloating'] === true;
-
-		if (allSettings['concertoStagePosition'] !== undefined)
-			patch.concertoStagePosition = normalizeModalPosition(allSettings['concertoStagePosition']);
 
 		if (allSettings['textareaHeights'] !== undefined)
 			patch.textareaHeights = sanitizeTextareaHeights(allSettings['textareaHeights']);
 
-		if (allSettings['markdownEditMode'] !== undefined)
-			patch.markdownEditMode = allSettings['markdownEditMode'] as boolean;
-
-		if (allSettings['chatRawTextMode'] !== undefined)
-			patch.chatRawTextMode = allSettings['chatRawTextMode'] as boolean;
-		if (allSettings['groupChatAutoScroll'] !== undefined)
-			patch.groupChatAutoScroll = allSettings['groupChatAutoScroll'] as boolean;
-
-		if (allSettings['bionifyReadingMode'] !== undefined)
-			patch.bionifyReadingMode = allSettings['bionifyReadingMode'] as boolean;
-
-		if (allSettings['bionifyIntensity'] !== undefined) {
-			const savedIntensity = allSettings['bionifyIntensity'];
-			if (typeof savedIntensity === 'number' && Number.isFinite(savedIntensity)) {
-				patch.bionifyIntensity = Math.max(0.6, Math.min(1.5, savedIntensity));
-			}
-		}
-
-		if (allSettings['bionifyAlgorithm'] !== undefined)
-			patch.bionifyAlgorithm = allSettings['bionifyAlgorithm'] as string;
-
-		hydrateFileExplorerSettings(allSettings, patch);
-
-		hydrateNotificationsSettings(allSettings, patch);
-
-		if (allSettings['terminalWidth'] !== undefined)
-			patch.terminalWidth = allSettings['terminalWidth'] as number;
-
 		// Logger settings
 		if (savedLogLevel !== undefined) patch.logLevel = savedLogLevel;
 		if (savedMaxLogBuffer !== undefined) patch.maxLogBuffer = savedMaxLogBuffer;
-
-		// maxOutputLines: Infinity is serialized as null in JSON
-		if (allSettings['maxOutputLines'] !== undefined) {
-			patch.maxOutputLines =
-				allSettings['maxOutputLines'] === null
-					? Infinity
-					: (allSettings['maxOutputLines'] as number);
-		}
-
-		if (allSettings['checkForUpdatesOnStartup'] !== undefined)
-			patch.checkForUpdatesOnStartup = allSettings['checkForUpdatesOnStartup'] as boolean;
-
-		if (allSettings['autoResumeOnLimit'] !== undefined)
-			patch.autoResumeOnLimit = allSettings['autoResumeOnLimit'] as boolean;
-
-		if (allSettings['autoResumeCheckIntervalHours'] !== undefined) {
-			const raw = allSettings['autoResumeCheckIntervalHours'];
-			if (typeof raw === 'number' && Number.isFinite(raw))
-				patch.autoResumeCheckIntervalHours = Math.max(1, Math.floor(raw));
-		}
-
-		if (allSettings['autoResumeGiveUpDays'] !== undefined) {
-			const raw = allSettings['autoResumeGiveUpDays'];
-			if (typeof raw === 'number' && Number.isFinite(raw))
-				patch.autoResumeGiveUpDays = Math.max(1, Math.floor(raw));
-		}
-
-		if (allSettings['autoInstallUpdates'] !== undefined)
-			patch.autoInstallUpdates = allSettings['autoInstallUpdates'] as boolean;
-		if (allSettings['autoInstallUpdatesMaxWaitHours'] !== undefined)
-			patch.autoInstallUpdatesMaxWaitHours = normalizeAutoUpdateMaxWaitHours(
-				allSettings['autoInstallUpdatesMaxWaitHours']
-			);
-
-		if (allSettings['enableBetaUpdates'] !== undefined)
-			patch.enableBetaUpdates = allSettings['enableBetaUpdates'] as boolean;
-
-		if (allSettings[HARNESS_RULE_UPDATES_SETTING] !== undefined)
-			patch.harnessRuleUpdates = allSettings[HARNESS_RULE_UPDATES_SETTING] as boolean;
-
-		if (allSettings['crashReportingEnabled'] !== undefined)
-			patch.crashReportingEnabled = allSettings['crashReportingEnabled'] as boolean;
-
-		if (allSettings['logViewerSelectedLevels'] !== undefined)
-			patch.logViewerSelectedLevels = allSettings['logViewerSelectedLevels'] as string[];
-
-		hydrateShortcutsSettings(allSettings, patch);
 
 		// --- Custom AI Commands (merge with defaults, skip /synopsis migration) ---
 
@@ -2658,24 +1771,6 @@ export async function loadAllSettings(): Promise<void> {
 			patch.delegationMilestone = normalizeUnlockedMilestone(allSettings['delegationMilestone']);
 		}
 
-		if (allSettings['autoRunStats'] !== undefined) {
-			// NOTE: a `concurrentAutoRunTimeMigrationApplied` migration used to add
-			// 3 hours to `cumulativeTimeMs` here. It was removed because it grew the
-			// local total without submitting a delta, which is exactly what
-			// `services/leaderboard.ts` forbids: the 3 hours never reached the
-			// leaderboard, pushed the local total above the server's, and (before the
-			// drift branch in useAppInitialization) latched the startup sync off for
-			// good. It was also keyed per install, so a multi-machine user collected
-			// it once per machine, and it fired for installs that never saw the
-			// concurrent-tallying bug at all (the flag is only written by the
-			// migration, so a brand new install qualified after its first run).
-			// Installs that already took the 3 hours keep them; nothing claws back.
-			patch.autoRunStats = {
-				...DEFAULT_AUTO_RUN_STATS,
-				...(allSettings['autoRunStats'] as Partial<AutoRunStats>),
-			};
-		}
-
 		if (allSettings['usageStats'] !== undefined) {
 			// Merge rather than replace: this also runs on reload (system resume,
 			// a peer window's write), and a peak read back from disk must never
@@ -2686,44 +1781,6 @@ export async function loadAllSettings(): Promise<void> {
 				allSettings['usageStats'] as Partial<MaestroUsageStats>
 			);
 		}
-
-		if (allSettings['onboardingStats'] !== undefined) {
-			patch.onboardingStats = {
-				...DEFAULT_ONBOARDING_STATS,
-				...(allSettings['onboardingStats'] as Partial<OnboardingStats>),
-			};
-		}
-
-		if (allSettings['contextManagementSettings'] !== undefined) {
-			patch.contextManagementSettings = {
-				...DEFAULT_CONTEXT_MANAGEMENT_SETTINGS,
-				...(allSettings['contextManagementSettings'] as Partial<ContextManagementSettings>),
-			};
-		}
-
-		if (allSettings['keyboardMasteryStats'] !== undefined) {
-			patch.keyboardMasteryStats = {
-				...DEFAULT_KEYBOARD_MASTERY_STATS,
-				...(allSettings['keyboardMasteryStats'] as Partial<KeyboardMasteryStats>),
-			};
-		}
-
-		// --- Simple boolean/scalar settings ---
-
-		if (allSettings['ungroupedCollapsed'] !== undefined)
-			patch.ungroupedCollapsed = allSettings['ungroupedCollapsed'] as boolean;
-
-		if (allSettings['showHiddenGroups'] !== undefined)
-			patch.showHiddenGroups = allSettings['showHiddenGroups'] as boolean;
-
-		if (allSettings['groupChatsExpanded'] !== undefined)
-			patch.groupChatsExpanded = allSettings['groupChatsExpanded'] as boolean;
-
-		if (allSettings['groupChatSortAlphabetical'] !== undefined)
-			patch.groupChatSortAlphabetical = allSettings['groupChatSortAlphabetical'] as boolean;
-
-		if (allSettings['starredSessionsCollapsed'] !== undefined)
-			patch.starredSessionsCollapsed = allSettings['starredSessionsCollapsed'] as boolean;
 
 		// Bookmarks collapse lives in uiStore (it's transiently toggled by filter
 		// mode at runtime), so its persisted value is hydrated directly into that
@@ -2842,108 +1899,11 @@ export async function loadAllSettings(): Promise<void> {
 			}
 		}
 
-		if (allSettings['tourCompleted'] !== undefined)
-			patch.tourCompleted = allSettings['tourCompleted'] as boolean;
-
-		if (allSettings['didYouKnowEnabled'] !== undefined)
-			patch.didYouKnowEnabled = allSettings['didYouKnowEnabled'] as boolean;
-
 		if (Array.isArray(allSettings['didYouKnowSeenTipIds']))
 			patch.didYouKnowSeenTipIds = allSettings['didYouKnowSeenTipIds'] as string[];
 
-		if (allSettings['didYouKnowSeed'] !== undefined) {
-			const seed = Number(allSettings['didYouKnowSeed']);
-			patch.didYouKnowSeed = Number.isFinite(seed) ? seed : 0;
-		}
-
-		if (allSettings['firstAutoRunCompleted'] !== undefined)
-			patch.firstAutoRunCompleted = allSettings['firstAutoRunCompleted'] as boolean;
-
-		if (allSettings['leaderboardRegistration'] !== undefined)
-			patch.leaderboardRegistration = allSettings[
-				'leaderboardRegistration'
-			] as LeaderboardRegistration | null;
-
 		if (allSettings['persistentWebLink'] !== undefined)
 			patch.persistentWebLink = allSettings['persistentWebLink'] as boolean;
-
-		if (typeof allSettings['webInterfaceAutoStart'] === 'boolean')
-			patch.webInterfaceAutoStart = allSettings['webInterfaceAutoStart'];
-
-		if (allSettings['webInterfaceUseCustomPort'] !== undefined)
-			patch.webInterfaceUseCustomPort = allSettings['webInterfaceUseCustomPort'] as boolean;
-
-		if (allSettings['webInterfaceCustomPort'] !== undefined)
-			patch.webInterfaceCustomPort = allSettings['webInterfaceCustomPort'] as number;
-
-		if (allSettings['showStarredInUnreadFilter'] !== undefined)
-			patch.showStarredInUnreadFilter = allSettings['showStarredInUnreadFilter'] as boolean;
-
-		if (allSettings['showFilePreviewsInUnreadFilter'] !== undefined)
-			patch.showFilePreviewsInUnreadFilter = allSettings[
-				'showFilePreviewsInUnreadFilter'
-			] as boolean;
-
-		if (allSettings['showTerminalTabsInUnreadFilter'] !== undefined)
-			patch.showTerminalTabsInUnreadFilter = allSettings[
-				'showTerminalTabsInUnreadFilter'
-			] as boolean;
-
-		if (allSettings['showBrowserTabsInUnreadFilter'] !== undefined)
-			patch.showBrowserTabsInUnreadFilter = allSettings['showBrowserTabsInUnreadFilter'] as boolean;
-
-		if (allSettings['useCmd0AsLastTab'] !== undefined)
-			patch.useCmd0AsLastTab = allSettings['useCmd0AsLastTab'] as boolean;
-
-		// Document Graph settings (with validation)
-		if (allSettings['documentGraphShowExternalLinks'] !== undefined)
-			patch.documentGraphShowExternalLinks = allSettings[
-				'documentGraphShowExternalLinks'
-			] as boolean;
-
-		if (allSettings['documentGraphConfirmClose'] !== undefined)
-			patch.documentGraphConfirmClose = allSettings['documentGraphConfirmClose'] as boolean;
-
-		if (allSettings['documentGraphMaxNodes'] !== undefined) {
-			const maxNodes = allSettings['documentGraphMaxNodes'] as number;
-			if (typeof maxNodes === 'number' && maxNodes >= 50 && maxNodes <= 1000) {
-				patch.documentGraphMaxNodes = maxNodes;
-			}
-		}
-
-		if (allSettings['documentGraphPreviewCharLimit'] !== undefined) {
-			const charLimit = allSettings['documentGraphPreviewCharLimit'] as number;
-			// 0 means "previews off" (filename pills), so the floor is 0, not 50 -
-			// a stricter floor here would silently discard the user's saved choice
-			// on every launch and snap the graph back to full cards.
-			if (typeof charLimit === 'number' && charLimit >= 0 && charLimit <= 500) {
-				patch.documentGraphPreviewCharLimit = charLimit;
-			}
-		}
-
-		if (allSettings['documentGraphLayoutType'] !== undefined) {
-			const lt = allSettings['documentGraphLayoutType'] as string;
-			if (isMindMapLayoutType(lt)) {
-				patch.documentGraphLayoutType = lt;
-			}
-		}
-
-		// Stats settings (with time range validation)
-		if (allSettings['statsCollectionEnabled'] !== undefined)
-			patch.statsCollectionEnabled = allSettings['statsCollectionEnabled'] as boolean;
-
-		if (allSettings['defaultStatsTimeRange'] !== undefined) {
-			const validTimeRanges = ['day', 'week', 'month', 'quarter', 'year', 'all'];
-			if (validTimeRanges.includes(allSettings['defaultStatsTimeRange'] as string)) {
-				patch.defaultStatsTimeRange = allSettings['defaultStatsTimeRange'] as
-					| 'day'
-					| 'week'
-					| 'month'
-					| 'quarter'
-					| 'year'
-					| 'all';
-			}
-		}
 
 		if (allSettings['preventSleepEnabled'] !== undefined)
 			patch.preventSleepEnabled = allSettings['preventSleepEnabled'] as boolean;
@@ -2951,144 +1911,19 @@ export async function loadAllSettings(): Promise<void> {
 		if (allSettings['preventDisplaySleepEnabled'] !== undefined)
 			patch.preventDisplaySleepEnabled = allSettings['preventDisplaySleepEnabled'] as boolean;
 
-		if (allSettings['disableGpuAcceleration'] !== undefined)
-			patch.disableGpuAcceleration = allSettings['disableGpuAcceleration'] as boolean;
-
-		if (allSettings['disableConfetti'] !== undefined)
-			patch.disableConfetti = allSettings['disableConfetti'] as boolean;
-
-		hydrateBrowserTabsSettings(allSettings, patch);
-
-		if (allSettings['suppressWindowsWarning'] !== undefined)
-			patch.suppressWindowsWarning = allSettings['suppressWindowsWarning'] as boolean;
-
-		if (allSettings['userMessageAlignment'] !== undefined)
-			patch.userMessageAlignment = allSettings['userMessageAlignment'] as 'left' | 'right';
-
-		// Reads the old Utility source into the Housekeeping slot until a map is saved.
-		patch.modelMap = readModelMap((key) => allSettings[key]);
-
-		if (allSettings['primaryAgentId'] !== undefined)
-			patch.primaryAgentId = allSettings['primaryAgentId'] as string | null;
-
-		// Encore Features (merge with defaults so a flag the stored object predates
-		// keeps its default instead of reading as off)
-		if (allSettings['encoreFeatures'] !== undefined) {
-			patch.encoreFeatures = resolveEncoreFeatures(allSettings['encoreFeatures']);
-		}
-
-		// Symphony registry URLs (additional user-configured registries)
-		if (Array.isArray(allSettings['symphonyRegistryUrls'])) {
-			patch.symphonyRegistryUrls = (allSettings['symphonyRegistryUrls'] as unknown[])
-				.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-				.map((v) => v.trim());
-		}
-
-		// Coworking browser interaction (agent ids allowed to use browser tools)
-		if (Array.isArray(allSettings['coworkingBrowserInteraction'])) {
-			patch.coworkingBrowserInteraction = (allSettings['coworkingBrowserInteraction'] as unknown[])
-				.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-				.map((v) => v.trim());
-		}
-
-		// Coworking browser interaction per-call confirm policy (per agent id).
-		const rawConfirm = allSettings['coworkingBrowserInteractionConfirm'];
-		if (rawConfirm && typeof rawConfirm === 'object' && !Array.isArray(rawConfirm)) {
-			const out: Record<string, BrowserConfirmPolicy> = {};
-			for (const [agentId, policy] of Object.entries(rawConfirm)) {
-				if (policy === 'off' || policy === 'dangerous' || policy === 'all') {
-					out[agentId] = policy;
-				}
-			}
-			patch.coworkingBrowserInteractionConfirm = out;
-		}
-
-		const rawTyping = allSettings['coworkingBrowserTypingWithoutConfirmation'];
-		patch.coworkingBrowserTypingWithoutConfirmation = Array.isArray(rawTyping)
-			? rawTyping.filter((id): id is string => typeof id === 'string')
-			: [];
-
-		if (typeof allSettings['coworkingBackgroundBrowsers'] === 'boolean') {
-			patch.coworkingBackgroundBrowsers = allSettings['coworkingBackgroundBrowsers'];
-		}
-
-		// Dataview: DataviewJS switch and the vault roots whose scripts run unasked.
-		if (typeof allSettings['dataviewJsEnabled'] === 'boolean') {
-			patch.dataviewJsEnabled = allSettings['dataviewJsEnabled'];
-		}
-		if (Array.isArray(allSettings['dataviewJsTrustedRoots'])) {
-			patch.dataviewJsTrustedRoots = (allSettings['dataviewJsTrustedRoots'] as unknown[])
-				.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-				.map((v) => v.trim());
-		}
-		if (
-			typeof allSettings['coworkingBackgroundBrowsersLimit'] === 'number' &&
-			Number.isFinite(allSettings['coworkingBackgroundBrowsersLimit'])
-		) {
-			patch.coworkingBackgroundBrowsersLimit = Math.min(
-				10,
-				Math.max(1, Math.floor(allSettings['coworkingBackgroundBrowsersLimit']) || 1)
-			);
-		}
-
-		// Director's Notes settings (merge with defaults to preserve new fields)
-		if (allSettings['directorNotesSettings'] !== undefined) {
-			patch.directorNotesSettings = {
-				...DEFAULT_DIRECTOR_NOTES_SETTINGS,
-				...(allSettings['directorNotesSettings'] as Partial<DirectorNotesSettings>),
-			};
-		}
-
-		// Quick Chat settings (field-by-field merge so a partial object keeps defaults)
-		if (allSettings[QUICK_CHAT_SETTINGS_KEY] !== undefined) {
-			patch.quickChatSettings = resolveQuickChatSettings(allSettings[QUICK_CHAT_SETTINGS_KEY]);
-		}
-
-		// Throughput Gauge settings (each field validated on its own, see resolveThroughputGaugeSettings)
+		// Throughput Gauge settings (each field validated on its own)
 		if (allSettings[THROUGHPUT_GAUGE_SETTINGS_KEY] !== undefined) {
 			patch.throughputGaugeSettings = resolveThroughputGaugeSettings(
 				allSettings[THROUGHPUT_GAUGE_SETTINGS_KEY]
 			);
 		}
 
-		hydrateWakatimeSettings(allSettings, patch);
-		hydrateDelegationGraphSettings(allSettings, patch);
-		// Cue history retention. A stored value that isn't a usable day count
-		// falls back to the default rather than being shown as-is: the number in
-		// the UI is a promise about what the prune keeps, so it must never read
-		// back as NaN or 0. Shared with the engine's prune so the window shown
-		// and the window deleted by can't disagree.
-		if (allSettings['cueHistoryRetentionDays'] !== undefined) {
-			patch.cueHistoryRetentionDays = resolveCueHistoryRetentionDays(
-				allSettings['cueHistoryRetentionDays']
+		// OMP Workbench settings
+		if (allSettings[OMP_WORKBENCH_SETTINGS_KEY] !== undefined) {
+			patch.ompWorkbenchSettings = resolveOmpWorkbenchSettings(
+				allSettings[OMP_WORKBENCH_SETTINGS_KEY]
 			);
 		}
-
-		if (allSettings['groupCueEntries'] !== undefined)
-			patch.groupCueEntries = allSettings['groupCueEntries'] as boolean;
-
-		if (allSettings['useNativeTitleBar'] !== undefined)
-			patch.useNativeTitleBar = allSettings['useNativeTitleBar'] as boolean;
-
-		if (allSettings['autoHideMenuBar'] !== undefined)
-			patch.autoHideMenuBar = allSettings['autoHideMenuBar'] as boolean;
-
-		hydrateLeftPanelDisplaySettings(allSettings, patch);
-
-		if (allSettings['showAgentTaskListBar'] !== undefined)
-			patch.showAgentTaskListBar = allSettings['showAgentTaskListBar'] as boolean;
-
-		if (allSettings['autoExpandAgentTaskListBar'] !== undefined)
-			patch.autoExpandAgentTaskListBar = allSettings['autoExpandAgentTaskListBar'] as boolean;
-
-		if (allSettings['fileEditWordWrap'] !== undefined)
-			patch.fileEditWordWrap = allSettings['fileEditWordWrap'] as boolean;
-
-		if (allSettings['fileEditShowLineNumbers'] !== undefined)
-			patch.fileEditShowLineNumbers = allSettings['fileEditShowLineNumbers'] as boolean;
-
-		if (allSettings['fileEditVimMode'] !== undefined)
-			patch.fileEditVimMode = allSettings['fileEditVimMode'] as boolean;
 
 		// Toolbar visibility merges with defaults so new buttons added in a
 		// future release default to visible even for users with persisted state.
@@ -3099,61 +1934,19 @@ export async function loadAllSettings(): Promise<void> {
 			};
 		}
 
-		if (allSettings['moderatorStandingInstructions'] !== undefined)
-			patch.moderatorStandingInstructions = allSettings['moderatorStandingInstructions'] as string;
-
-		if (allSettings['autoRunDisabled'] !== undefined)
-			patch.autoRunDisabled = allSettings['autoRunDisabled'] as boolean;
-
-		if (allSettings['dotfilesToggleHidden'] !== undefined)
-			patch.dotfilesToggleHidden = allSettings['dotfilesToggleHidden'] as boolean;
-
-		if (allSettings['autoRunInactivityTimeoutMin'] !== undefined)
-			patch.autoRunInactivityTimeoutMin = allSettings['autoRunInactivityTimeoutMin'] as number;
-
-		if (allSettings['autoRunMaxTaskDurationMin'] !== undefined) {
-			// Sanitize on load so a corrupt persisted value can't silently disable the
-			// absolute cap (which would let a chatty-but-stuck task hang the run).
-			patch.autoRunMaxTaskDurationMin = sanitizeLoadedAutoRunMaxTaskDurationMin(
-				allSettings['autoRunMaxTaskDurationMin']
-			);
-		} else if (allSettings['autoRunInactivityTimeoutMin'] === 0) {
-			// Migration for installs that chose "Unlimited" inactivity (0) and never
-			// touched the new absolute cap: they had NO Auto Run watchdog, so the
-			// 480-min default would silently start killing their long tasks. Preserve
-			// their unlimited intent by defaulting the new cap to 0 (also unlimited).
-			//
-			// PERSIST it immediately so the migration is one-shot: without writing the
-			// key back, this branch would re-run on every load (the key stays absent),
-			// and a user who set the cap to a real value only in-memory this session
-			// would have it silently reset to 0 on the next restart. Writing the key
-			// makes the sanitize branch above own it from here on.
+		if (
+			allSettings['autoRunMaxTaskDurationMin'] === undefined &&
+			allSettings['autoRunInactivityTimeoutMin'] === 0
+		) {
+			// One-shot migration for installs that chose "Unlimited" inactivity (0)
+			// and never persisted the absolute cap: preserve unlimited intent and
+			// write the key so this branch does not re-run on future loads.
 			patch.autoRunMaxTaskDurationMin = 0;
 			window.maestro.settings.set('autoRunMaxTaskDurationMin', 0);
 		}
 
-		if (allSettings['speckitEnabled'] !== undefined)
-			patch.speckitEnabled = allSettings['speckitEnabled'] as boolean;
-
-		if (allSettings['openspecEnabled'] !== undefined)
-			patch.openspecEnabled = allSettings['openspecEnabled'] as boolean;
-
-		if (allSettings['bmadEnabled'] !== undefined)
-			patch.bmadEnabled = allSettings['bmadEnabled'] as boolean;
-
-		if (allSettings['lastSelectedPromptId'] !== undefined)
-			patch.lastSelectedPromptId = allSettings['lastSelectedPromptId'] as string | null;
-
-		if (allSettings['spellCheck'] !== undefined)
-			patch.spellCheck = allSettings['spellCheck'] as boolean;
-
-		// On unless explicitly switched off.
-		patch.userJourneyEnabled = allSettings['userJourneyEnabled'] !== false;
-
 		patch.pianolaAutoFixEnabled = allSettings['pianolaAutoFixEnabled'] === true;
 		patch.pianolaAutoWatchNewAgents = allSettings['pianolaAutoWatchNewAgents'] === true;
-
-		hydrateAnnotatorSettings(allSettings, patch);
 
 		// On a RELOAD (system resume, another window's write), drop any key the user
 		// changed while the reads above were in flight. This load is several IPC
@@ -3256,209 +2049,4 @@ async function backfillCueTimeIfNeeded(alreadyApplied: boolean): Promise<void> {
 		// available. Leave the flag unset so a later launch can retry.
 		logger.warn('[Settings] Cue time backfill skipped', undefined, error);
 	}
-}
-
-// ============================================================================
-// Non-React Access
-// ============================================================================
-
-export function getSettingsState(): SettingsStoreState {
-	return useSettingsStore.getState();
-}
-
-export function getSettingsActions() {
-	const state = useSettingsStore.getState();
-	return {
-		setConductorProfile: state.setConductorProfile,
-		setGlobalShowHotkey: state.setGlobalShowHotkey,
-		setDefaultShell: state.setDefaultShell,
-		setCustomShellPath: state.setCustomShellPath,
-		setShellArgs: state.setShellArgs,
-		setShellEnvVars: state.setShellEnvVars,
-		setShellEnvVarsDisabled: state.setShellEnvVarsDisabled,
-		setDefaultTokenProxyMode: state.setDefaultTokenProxyMode,
-		setLocalModelEndpoints: state.setLocalModelEndpoints,
-		setGhPath: state.setGhPath,
-		setFontFamily: state.setFontFamily,
-		setTerminalFontFamily: state.setTerminalFontFamily,
-		setChatFontFamily: state.setChatFontFamily,
-		setFilePreviewFontFamily: state.setFilePreviewFontFamily,
-		setFileEditorFontFamily: state.setFileEditorFontFamily,
-		setSurfaceFontFamily: state.setSurfaceFontFamily,
-		setSurfaceFontSize: state.setSurfaceFontSize,
-		setFontZoom: state.setFontZoom,
-		setHeadingFontFamily: state.setHeadingFontFamily,
-		setHeadingFontSize: state.setHeadingFontSize,
-		resetHeadingTypography: state.resetHeadingTypography,
-		resetTypography: state.resetTypography,
-		setTypographyPromptSeen: state.setTypographyPromptSeen,
-		setThemePromptSeen: state.setThemePromptSeen,
-		setUpdatesPromptSeen: state.setUpdatesPromptSeen,
-		setAgentPowersPromptSeen: state.setAgentPowersPromptSeen,
-		applyTypographyPreset: state.applyTypographyPreset,
-		setFontSize: state.setFontSize,
-		setMediaPlaybackRate: state.setMediaPlaybackRate,
-		setActiveThemeId: state.setActiveThemeId,
-		setCustomThemeColors: state.setCustomThemeColors,
-		setCustomThemeBaseId: state.setCustomThemeBaseId,
-		setEnterToSendAI: state.setEnterToSendAI,
-		setMaxConsultationsPerTurn: state.setMaxConsultationsPerTurn,
-		setDefaultSaveToHistory: state.setDefaultSaveToHistory,
-		setSynopsisDebounceSeconds: state.setSynopsisDebounceSeconds,
-		setDefaultShowThinking: state.setDefaultShowThinking,
-		setShowToolCalls: state.setShowToolCalls,
-		setLeftSidebarWidth: state.setLeftSidebarWidth,
-		setRightPanelWidth: state.setRightPanelWidth,
-		setModalSize: state.setModalSize,
-		resetModalSize: state.resetModalSize,
-		resetModalSizes: state.resetModalSizes,
-		setConcertoStageFloating: state.setConcertoStageFloating,
-		setConcertoStagePosition: state.setConcertoStagePosition,
-		setTextareaHeight: state.setTextareaHeight,
-		setMarkdownEditMode: state.setMarkdownEditMode,
-		setChatRawTextMode: state.setChatRawTextMode,
-		setGroupChatAutoScroll: state.setGroupChatAutoScroll,
-		setBionifyReadingMode: state.setBionifyReadingMode,
-		setBionifyIntensity: state.setBionifyIntensity,
-		setBionifyAlgorithm: state.setBionifyAlgorithm,
-		setShowHiddenFiles: state.setShowHiddenFiles,
-		setFileExplorerIconTheme: state.setFileExplorerIconTheme,
-		setToastWidth: state.setToastWidth,
-		setToastPosition: state.setToastPosition,
-		setTerminalWidth: state.setTerminalWidth,
-		setLogLevel: state.setLogLevel,
-		setMaxLogBuffer: state.setMaxLogBuffer,
-		setMaxOutputLines: state.setMaxOutputLines,
-		setOsNotificationsEnabled: state.setOsNotificationsEnabled,
-		setAudioFeedbackEnabled: state.setAudioFeedbackEnabled,
-		setAudioFeedbackCommand: state.setAudioFeedbackCommand,
-		setToastDuration: state.setToastDuration,
-		setToastsEnabled: state.setToastsEnabled,
-		setCheckForUpdatesOnStartup: state.setCheckForUpdatesOnStartup,
-		setAutoResumeOnLimit: state.setAutoResumeOnLimit,
-		setAutoResumeCheckIntervalHours: state.setAutoResumeCheckIntervalHours,
-		setAutoResumeGiveUpDays: state.setAutoResumeGiveUpDays,
-		setAutoInstallUpdates: state.setAutoInstallUpdates,
-		setAutoInstallUpdatesMaxWaitHours: state.setAutoInstallUpdatesMaxWaitHours,
-		setEnableBetaUpdates: state.setEnableBetaUpdates,
-		setHarnessRuleUpdates: state.setHarnessRuleUpdates,
-		setCrashReportingEnabled: state.setCrashReportingEnabled,
-		setLogViewerSelectedLevels: state.setLogViewerSelectedLevels,
-		setShortcuts: state.setShortcuts,
-		setTabShortcuts: state.setTabShortcuts,
-		setCustomAICommands: state.setCustomAICommands,
-		setTotalActiveTimeMs: state.setTotalActiveTimeMs,
-		addTotalActiveTimeMs: state.addTotalActiveTimeMs,
-		unlockDelegationMilestone: state.unlockDelegationMilestone,
-		setAutoRunStats: state.setAutoRunStats,
-		recordAutoRunComplete: state.recordAutoRunComplete,
-		updateAutoRunProgress: state.updateAutoRunProgress,
-		acknowledgeBadge: state.acknowledgeBadge,
-		getUnacknowledgedBadgeLevel: state.getUnacknowledgedBadgeLevel,
-		setUsageStats: state.setUsageStats,
-		updateUsageStats: state.updateUsageStats,
-		setUngroupedCollapsed: state.setUngroupedCollapsed,
-		setShowHiddenGroups: state.setShowHiddenGroups,
-		setGroupChatsExpanded: state.setGroupChatsExpanded,
-		setGroupChatSortAlphabetical: state.setGroupChatSortAlphabetical,
-		setStarredSessionsCollapsed: state.setStarredSessionsCollapsed,
-		setTourCompleted: state.setTourCompleted,
-		setFirstAutoRunCompleted: state.setFirstAutoRunCompleted,
-		setOnboardingStats: state.setOnboardingStats,
-		recordWizardStart: state.recordWizardStart,
-		recordWizardComplete: state.recordWizardComplete,
-		recordWizardAbandon: state.recordWizardAbandon,
-		recordWizardResume: state.recordWizardResume,
-		recordTourStart: state.recordTourStart,
-		recordTourComplete: state.recordTourComplete,
-		recordTourSkip: state.recordTourSkip,
-		getOnboardingAnalytics: state.getOnboardingAnalytics,
-		setLeaderboardRegistration: state.setLeaderboardRegistration,
-		setPersistentWebLink: state.setPersistentWebLink,
-		setWebInterfaceAutoStart: state.setWebInterfaceAutoStart,
-		setWebInterfaceUseCustomPort: state.setWebInterfaceUseCustomPort,
-		setWebInterfaceCustomPort: state.setWebInterfaceCustomPort,
-		setContextManagementSettings: state.setContextManagementSettings,
-		updateContextManagementSettings: state.updateContextManagementSettings,
-		setKeyboardMasteryStats: state.setKeyboardMasteryStats,
-		recordShortcutUsage: state.recordShortcutUsage,
-		acknowledgeKeyboardMasteryLevel: state.acknowledgeKeyboardMasteryLevel,
-		getUnacknowledgedKeyboardMasteryLevel: state.getUnacknowledgedKeyboardMasteryLevel,
-		setColorBlindMode: state.setColorBlindMode,
-		setThemeGloss: state.setThemeGloss,
-		setDocumentGraphShowExternalLinks: state.setDocumentGraphShowExternalLinks,
-		setDocumentGraphConfirmClose: state.setDocumentGraphConfirmClose,
-		setDocumentGraphMaxNodes: state.setDocumentGraphMaxNodes,
-		setDocumentGraphPreviewCharLimit: state.setDocumentGraphPreviewCharLimit,
-		setDocumentGraphLayoutType: state.setDocumentGraphLayoutType,
-		setStatsCollectionEnabled: state.setStatsCollectionEnabled,
-		setDefaultStatsTimeRange: state.setDefaultStatsTimeRange,
-		setPreventSleepEnabled: state.setPreventSleepEnabled,
-		setPreventDisplaySleepEnabled: state.setPreventDisplaySleepEnabled,
-		setDisableGpuAcceleration: state.setDisableGpuAcceleration,
-		setDisableConfetti: state.setDisableConfetti,
-		setLocalIgnorePatterns: state.setLocalIgnorePatterns,
-		setLocalHonorGitignore: state.setLocalHonorGitignore,
-		setSshRemoteIgnorePatterns: state.setSshRemoteIgnorePatterns,
-		setSshRemoteHonorGitignore: state.setSshRemoteHonorGitignore,
-		setAutomaticTabNamingEnabled: state.setAutomaticTabNamingEnabled,
-		setShortenLongTabNames: state.setShortenLongTabNames,
-		setNewTabPlacement: state.setNewTabPlacement,
-		setNewBrowserTabPlacement: state.setNewBrowserTabPlacement,
-		setNewTerminalPlacement: state.setNewTerminalPlacement,
-		setOpenedFilePlacement: state.setOpenedFilePlacement,
-		setFileTabAutoRefreshEnabled: state.setFileTabAutoRefreshEnabled,
-		setSuppressWindowsWarning: state.setSuppressWindowsWarning,
-		setModelMap: state.setModelMap,
-		setPrimaryAgentId: state.setPrimaryAgentId,
-		setEncoreFeatures: state.setEncoreFeatures,
-		setDirectorNotesSettings: state.setDirectorNotesSettings,
-		setQuickChatSettings: state.setQuickChatSettings,
-		setThroughputGaugeSettings: state.setThroughputGaugeSettings,
-		setWakatimeApiKey: state.setWakatimeApiKey,
-		setWakatimeEnabled: state.setWakatimeEnabled,
-		setWakatimeDetailedTracking: state.setWakatimeDetailedTracking,
-		setDelegationScopeLayout: state.setDelegationScopeLayout,
-		resetDelegationScopeLayout: state.resetDelegationScopeLayout,
-		setUseNativeTitleBar: state.setUseNativeTitleBar,
-		setAutoHideMenuBar: state.setAutoHideMenuBar,
-		setShowAgentName: state.setShowAgentName,
-		setShowSessionIdPill: state.setShowSessionIdPill,
-		setShowSessionCostPill: state.setShowSessionCostPill,
-		setShowProviderModePill: state.setShowProviderModePill,
-		setShowWorktreePill: state.setShowWorktreePill,
-		setShowWorktreeBranchName: state.setShowWorktreeBranchName,
-		setShowLeftPanelGroupMemberCount: state.setShowLeftPanelGroupMemberCount,
-		setShowLeftPanelCollapsedInitials: state.setShowLeftPanelCollapsedInitials,
-		showStarredSessionsSection: state.showStarredSessionsSection,
-		setShowStarredSessionsSection: state.setShowStarredSessionsSection,
-		setLeftPanelCollapsedPillsPerRow: state.setLeftPanelCollapsedPillsPerRow,
-		setShowLeftPanelLocationPills: state.setShowLeftPanelLocationPills,
-		setShowLeftPanelGitIndicator: state.setShowLeftPanelGitIndicator,
-		setShowLeftPanelCueIndicator: state.setShowLeftPanelCueIndicator,
-		setShowLeftPanelStartupCommandIndicator: state.setShowLeftPanelStartupCommandIndicator,
-		setShowAgentTaskListBar: state.setShowAgentTaskListBar,
-		setAutoExpandAgentTaskListBar: state.setAutoExpandAgentTaskListBar,
-		setFileEditWordWrap: state.setFileEditWordWrap,
-		setFileEditShowLineNumbers: state.setFileEditShowLineNumbers,
-		setFileEditVimMode: state.setFileEditVimMode,
-		setFilePreviewToolbarButtonVisibility: state.setFilePreviewToolbarButtonVisibility,
-		setModeratorStandingInstructions: state.setModeratorStandingInstructions,
-		setSpellCheck: state.setSpellCheck,
-		setUserJourneyEnabled: state.setUserJourneyEnabled,
-		setPianolaAutoWatchNewAgents: state.setPianolaAutoWatchNewAgents,
-		setPianolaAutoFixEnabled: state.setPianolaAutoFixEnabled,
-		setAutoRunDisabled: state.setAutoRunDisabled,
-		setDotfilesToggleHidden: state.setDotfilesToggleHidden,
-		setAutoRunInactivityTimeoutMin: state.setAutoRunInactivityTimeoutMin,
-		setAutoRunMaxTaskDurationMin: state.setAutoRunMaxTaskDurationMin,
-		setLastSelectedPromptId: state.setLastSelectedPromptId,
-		setAnnotatorPenColor: state.setAnnotatorPenColor,
-		setAnnotatorPenSize: state.setAnnotatorPenSize,
-		setAnnotatorThinning: state.setAnnotatorThinning,
-		setAnnotatorSmoothing: state.setAnnotatorSmoothing,
-		setAnnotatorStreamline: state.setAnnotatorStreamline,
-		setAnnotatorTaperStart: state.setAnnotatorTaperStart,
-		setAnnotatorTaperEnd: state.setAnnotatorTaperEnd,
-	};
 }

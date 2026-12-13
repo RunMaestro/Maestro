@@ -38,6 +38,7 @@ Remote worktree aliases: `resolveWorktreeAliasesRemote(paths, sshRemote)` in `sr
 | `COMBINED_CONTEXT_AGENTS` | `src/shared/agentConstants.ts`      | `ReadonlySet<AgentId>`                                                    | Both     | Agents with combined input+output context windows (currently: codex).                                                                                                                                                                                      |
 | `getModelFamily`          | `src/renderer/utils/modelFamily.ts` | `(modelId: string) => string`                                             | Renderer | Vendor label for a model id ('Claude', 'OpenAI', 'Gemini', ... else 'Other'). Reads the last segment of a provider-qualified id. Display aid only.                                                                                                         |
 | `groupModelsByFamily`     | `src/renderer/utils/modelFamily.ts` | `(models: string[]) => Array<{family: string \| null; models: string[]}>` | Renderer | Group a model catalog by vendor for a picker. Returns one unlabelled group when everything shares a family, so no lone header appears.                                                                                                                     |
+| `formatModelDisplayName`  | `src/renderer/utils/modelFamily.ts` | `(modelId: string) => string`                                             | Renderer | Shortens recognized Claude IDs for display; unknown IDs remain verbatim.                                                                                                                                                                                   |
 
 ---
 
@@ -293,11 +294,9 @@ because that cost is paid on the main thread on every store write (~40ms on the
 | `highlightMatches(text, query, accentColor)` | `(string, string, string) => ReactNode` | Wrap every case-insensitive occurrence of `query` in an accent-colored `<mark>`. Used by the CSV table and its row detail modal.                                                               |
 | `searchMatchRanges(text, query)`             | `(string, string) => { from, to }[]`    | The same hits as byte ranges, for `MarkdownEditorHandle.setSearchMatches`. Use it rather than re-deriving offsets, or a pane's rendered half and its source half disagree about what is a hit. |
 
-### Main Process (`src/main/utils/stripAnsi.ts`)
+### ANSI Stripping (`src/shared/stringUtils.ts`)
 
-| Function         | Signature            | Purpose                                                                            |
-| ---------------- | -------------------- | ---------------------------------------------------------------------------------- |
-| `stripAnsi(str)` | `(string) => string` | Similar ANSI stripping with regex constants. Used for SSH command output cleaning. |
+Use `stripAnsiCodes(str)` from `src/shared/stringUtils.ts` in both main and renderer processes.
 
 ---
 
@@ -905,8 +904,6 @@ Singleton `logger` instance (class `RendererLogger`):
 Renderer performance integration in `src/renderer/utils/logger.ts`:
 
 - `getRendererPerfMetrics(context)` - Get/create per-component metrics instance
-- `setRendererPerfEnabled(enabled)` - Enable/disable all renderer metrics
-- `getAllRendererPerfMetrics()` - Collect metrics from all renderer components
 
 ---
 

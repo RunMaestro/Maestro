@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { resetStore } from '../../../../helpers/resetStores';
 import { renderHook, act } from '@testing-library/react';
 import { useAgentExitListener } from '../../../../../renderer/hooks/agent/internal/useAgentExitListener';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
@@ -74,18 +75,10 @@ beforeEach(() => {
 	handler = undefined;
 	mockIsWebDesktop = false;
 	useRetryStore.setState({ retries: {}, outages: {} } as any);
-	useSessionStore.setState({
-		sessions: [],
-		groups: [],
-		activeSessionId: '',
-		initialLoadComplete: false,
-		removedWorktreePaths: new Set(),
-	});
+	resetStore(useSessionStore);
 	(window as any).maestro = {
-		...((window as any).maestro || {}),
+		...window.maestro,
 		process: mockProcess,
-		stats: { recordQuery: vi.fn().mockResolvedValue(undefined) },
-		logger: { log: vi.fn() },
 	};
 });
 
@@ -191,6 +184,23 @@ describe('useAgentExitListener', () => {
 			// would say it a second time.
 			mockIsWebDesktop = true;
 			finishedTurn();
+			await exit();
+
+			expect(mockAnnounceAgentFinished).not.toHaveBeenCalled();
+		});
+
+		it('is not reported for a quiet tab main opened hidden for a dispatch callback', async () => {
+			finishedTurn();
+			const session = useSessionStore.getState().sessions[0];
+			useSessionStore.setState({
+				sessions: [
+					{
+						...session,
+						aiTabs: session.aiTabs.map((t) => ({ ...t, hidden: true, quietCompletion: true })),
+					},
+				],
+				activeSessionId: 'sess-1',
+			} as any);
 			await exit();
 
 			expect(mockAnnounceAgentFinished).not.toHaveBeenCalled();
@@ -1042,6 +1052,40 @@ describe('useAgentExitListener', () => {
 			expect(useNotificationStore.getState().history).toHaveLength(1);
 			expect(useNotificationStore.getState().toasts).toHaveLength(viewing ? 0 : 1);
 			expect(speak).toHaveBeenCalledTimes(1);
+		}
+	);
+
+	it.each([
+		['a hidden quiet tab (a callback main opened)', { hidden: true, quietCompletion: true }, 0, 0],
+		['a quiet tab the user revealed', { hidden: false, quietCompletion: true }, 1, 1],
+		['an ordinary hidden dispatch tab', { hidden: true }, 1, 1],
+	])(
+		'finishing in %s records the completion, with %i popups and %i cues',
+		async (_label, fields, popups, cues) => {
+			const tab = createMockAITab({
+				id: 'tab-1',
+				state: 'busy',
+				thinkingStartTime: Date.now() - 100,
+				logs: [],
+				...fields,
+			});
+			useSessionStore.setState({
+				sessions: [
+					createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1', state: 'busy' }),
+				],
+				activeSessionId: '',
+			});
+			const speak = vi.fn().mockResolvedValue(undefined);
+			window.maestro.notification.speak = speak;
+			useNotificationStore.getState().setAudioFeedback(true, 'say');
+			renderHook(() => useAgentExitListener(makeDeps()));
+			await act(async () => {
+				await handler!('sess-1-ai-tab-1', 0);
+				await new Promise((resolve) => setTimeout(resolve, 0));
+			});
+			expect(useNotificationStore.getState().history).toHaveLength(1);
+			expect(useNotificationStore.getState().toasts).toHaveLength(popups);
+			expect(speak).toHaveBeenCalledTimes(cues);
 		}
 	);
 

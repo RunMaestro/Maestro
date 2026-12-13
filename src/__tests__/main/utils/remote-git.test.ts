@@ -20,15 +20,6 @@ vi.mock('../../../main/utils/ssh-command-builder', async (importOriginal) => ({
 	buildSshCommand: vi.fn(),
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		debug: vi.fn(),
-		warn: vi.fn(),
-		info: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 // Import mocked modules
 import { execFileNoThrow } from '../../../main/utils/execFile';
 import { buildSshCommand } from '../../../main/utils/ssh-command-builder';

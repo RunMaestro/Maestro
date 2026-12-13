@@ -156,6 +156,8 @@ describe('first-party plugin registry', () => {
 			['dataview', 'com.maestro.dataview'],
 			['promptLinks', 'com.maestro.prompt-links'],
 			['recall', 'com.maestro.recall'],
+			['studio', 'com.maestro.studio'],
+			['ompWorkbench', 'com.maestro.omp-workbench'],
 		]);
 	});
 

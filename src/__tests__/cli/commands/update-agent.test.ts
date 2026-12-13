@@ -4,6 +4,11 @@
  */
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import {
+	installCliProcessSpies,
+	type CliProcessSpies,
+	mockMaestroClientWith,
+} from '../helpers/cliCommandHarness';
 import path from 'path';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
@@ -54,14 +59,14 @@ import {
 import { formatError, formatSuccess } from '../../../cli/output/formatter';
 
 describe('update-agent command', () => {
-	let consoleSpy: MockInstance;
-	let processExitSpy: MockInstance;
+	let spies: CliProcessSpies;
+	let consoleSpy: CliProcessSpies['consoleSpy'];
+	let processExitSpy: CliProcessSpies['processExitSpy'];
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		spies = installCliProcessSpies({ exitBehavior: 'noop' });
+		({ consoleSpy, processExitSpy } = spies);
 	});
 
 	it('errors when no mutable field is provided', async () => {
@@ -76,13 +81,10 @@ describe('update-agent command', () => {
 	it('sends move_session_to_group when --group is provided', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
 		vi.mocked(resolveGroupId).mockReturnValue('full-group-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'move_session_to_group_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'move_session_to_group_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { group: 'grp' });
 
@@ -101,13 +103,10 @@ describe('update-agent command', () => {
 
 	it('treats --group none as ungroup (null) without calling resolveGroupId', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'move_session_to_group_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'move_session_to_group_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { group: 'none' });
 
@@ -120,13 +119,10 @@ describe('update-agent command', () => {
 
 	it('sends update_session_cwd with absolute resolved path', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'update_session_cwd_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_cwd_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { cwd: 'some/path' });
 
@@ -145,13 +141,10 @@ describe('update-agent command', () => {
 		Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
 		try {
 			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-			const sendCommand = vi.fn().mockResolvedValue({
-				type: 'update_session_cwd_result',
-				success: true,
-			});
-			vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-				return action({ sendCommand } as never);
-			});
+			const sendCommand = vi
+				.fn()
+				.mockResolvedValue({ type: 'update_session_cwd_result', success: true });
+			mockMaestroClientWith(withMaestroClient, sendCommand);
 
 			await updateAgent('agent-1', { cwd: '/home/me/b' });
 
@@ -166,13 +159,10 @@ describe('update-agent command', () => {
 
 	it('sends update_session_ssh enabling a remote with --ssh-remote and --ssh-cwd', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'update_session_ssh_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_ssh_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { sshRemote: 'remote-7', sshCwd: '/srv/app' });
 
@@ -189,13 +179,10 @@ describe('update-agent command', () => {
 	it('stores the resolved remote ID when --ssh-remote names the remote', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
 		vi.mocked(resolveSshRemoteId).mockReturnValueOnce('remote-uuid-1');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'update_session_ssh_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_ssh_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { sshRemote: 'durable' });
 
@@ -218,9 +205,7 @@ describe('update-agent command', () => {
 			throw new Error('exit');
 		});
 		const sendCommand = vi.fn();
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await expect(updateAgent('agent-1', { sshRemote: 'nope' })).rejects.toThrow('exit');
 
@@ -231,13 +216,10 @@ describe('update-agent command', () => {
 
 	it('treats --ssh-remote none as reverting to local (enabled:false, remoteId:null)', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'update_session_ssh_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_ssh_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { sshRemote: 'none' });
 
@@ -252,34 +234,25 @@ describe('update-agent command', () => {
 
 	it('maps --sync-history-to-remote to a syncHistory-only patch', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'update_session_ssh_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_ssh_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { syncHistoryToRemote: 'true' });
 
 		expect(sendCommand).toHaveBeenCalledWith(
-			expect.objectContaining({
-				type: 'update_session_ssh',
-				sshPatch: { syncHistory: true },
-			}),
+			expect.objectContaining({ type: 'update_session_ssh', sshPatch: { syncHistory: true } }),
 			'update_session_ssh_result'
 		);
 	});
 
 	it('sends update_session_config for editable settings (nudge, model, env)', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'update_session_config_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_config_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', {
 			nudge: 'stay focused',
@@ -303,13 +276,10 @@ describe('update-agent command', () => {
 
 	it('maps an empty-string text field to a null clear in the config patch', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'update_session_config_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_config_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { nudge: '' });
 
@@ -324,13 +294,10 @@ describe('update-agent command', () => {
 
 	it('encodes --token-source tui as the enableMaestroP/maestroPMode pair', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'update_session_config_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_config_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { tokenSource: 'tui' });
 
@@ -345,34 +312,25 @@ describe('update-agent command', () => {
 
 	it('sends bookmarked in the config patch for --bookmark', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'update_session_config_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_config_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { bookmark: 'true' });
 
 		expect(sendCommand).toHaveBeenCalledWith(
-			expect.objectContaining({
-				type: 'update_session_config',
-				configPatch: { bookmarked: true },
-			}),
+			expect.objectContaining({ type: 'update_session_config', configPatch: { bookmarked: true } }),
 			'update_session_config_result'
 		);
 	});
 
 	it('sends bookmarked:false for --bookmark false rather than dropping the key', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'update_session_config_result',
-			success: true,
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'update_session_config_result', success: true });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { bookmark: 'no' });
 
@@ -385,9 +343,7 @@ describe('update-agent command', () => {
 	it('rejects a non-boolean --bookmark value before contacting the app', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
 		const sendCommand = vi.fn();
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { bookmark: 'maybe' });
 
@@ -398,9 +354,7 @@ describe('update-agent command', () => {
 	it('rejects an invalid --token-source value before contacting the app', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
 		const sendCommand = vi.fn();
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { tokenSource: 'bogus' });
 
@@ -416,9 +370,7 @@ describe('update-agent command', () => {
 			toolType: 'codex',
 		} as never);
 		const sendCommand = vi.fn();
-		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-			action({ sendCommand } as never)
-		);
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { tokenSource: 'tui' });
 
@@ -825,10 +777,9 @@ describe('update-agent command', () => {
 
 	describe('--codex-transport', () => {
 		const codexAgent = () =>
-			vi.mocked(getSessionById).mockReturnValue({
-				id: 'full-session-id',
-				toolType: 'codex',
-			} as never);
+			vi
+				.mocked(getSessionById)
+				.mockReturnValue({ id: 'full-session-id', toolType: 'codex' } as never);
 
 		const connect = (sendCommand: ReturnType<typeof vi.fn>) =>
 			vi
@@ -838,10 +789,9 @@ describe('update-agent command', () => {
 		it('stores app-server on a Codex agent', async () => {
 			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
 			codexAgent();
-			const sendCommand = vi.fn().mockResolvedValue({
-				type: 'update_session_config_result',
-				success: true,
-			});
+			const sendCommand = vi
+				.fn()
+				.mockResolvedValue({ type: 'update_session_config_result', success: true });
 			connect(sendCommand);
 
 			await updateAgent('agent-1', { codexTransport: 'App-Server' });
@@ -859,10 +809,9 @@ describe('update-agent command', () => {
 		it('stores an explicit exec rather than clearing it (unset now means app-server)', async () => {
 			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
 			codexAgent();
-			const sendCommand = vi.fn().mockResolvedValue({
-				type: 'update_session_config_result',
-				success: true,
-			});
+			const sendCommand = vi
+				.fn()
+				.mockResolvedValue({ type: 'update_session_config_result', success: true });
 			connect(sendCommand);
 
 			await updateAgent('agent-1', { codexTransport: 'exec' });
@@ -917,9 +866,7 @@ describe('update-agent command', () => {
 			success: false,
 			error: 'Native translation is unverified; explicit limitation acceptance required',
 		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-			action({ sendCommand } as never)
-		);
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { provider: 'codex', convert: true });
 
@@ -943,14 +890,10 @@ describe('update-agent command', () => {
 			id: 'full-session-id',
 			toolType: 'claude-code',
 		} as never);
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'provider_translation_result',
-			success: true,
-			notices: [],
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-			action({ sendCommand } as never)
-		);
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'provider_translation_result', success: true, notices: [] });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { provider: 'codex', json: true });
 
@@ -982,13 +925,10 @@ describe('update-agent command', () => {
 				id: 'full-session-id',
 				toolType: 'claude-code',
 			} as never);
-			const sendCommand = vi.fn().mockResolvedValue({
-				type: 'provider_translation_result',
-				success: true,
-			});
-			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-				action({ sendCommand } as never)
-			);
+			const sendCommand = vi
+				.fn()
+				.mockResolvedValue({ type: 'provider_translation_result', success: true });
+			mockMaestroClientWith(withMaestroClient, sendCommand);
 
 			await updateAgent('agent-1', { provider: 'codex', [flag]: true });
 
@@ -1030,9 +970,7 @@ describe('update-agent command', () => {
 			.fn()
 			.mockResolvedValueOnce({ type: 'move_session_to_group_result', success: true })
 			.mockResolvedValueOnce({ type: 'update_session_cwd_result', success: true });
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		await updateAgent('agent-1', { group: 'grp', cwd: '/tmp/foo' });
 
@@ -1067,16 +1005,13 @@ describe('update-agent command', () => {
 			.fn()
 			.mockResolvedValueOnce({ type: 'move_session_to_group_result', success: true })
 			.mockResolvedValueOnce({ type: 'update_session_cwd_result', success: true });
-		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
-			return action({ sendCommand } as never);
-		});
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 
 		// Relative, so the expectation holds on both CI legs: a POSIX absolute
 		// path is kept as typed on Windows (#1940) and resolved elsewhere.
 		await updateAgent('agent-1', { group: 'grp', cwd: 'foo', json: true });
 
-		const output = consoleSpy.mock.calls[0][0];
-		const parsed = JSON.parse(output);
+		const parsed = spies.getJsonOutput();
 		expect(parsed).toMatchObject({
 			success: true,
 			agentId: 'full-session-id',
@@ -1769,8 +1704,7 @@ describe('update-agent command', () => {
 
 		await updateAgent('agent-1', { cwd: '/tmp/foo', json: true });
 
-		const output = consoleSpy.mock.calls[0][0];
-		const parsed = JSON.parse(output);
+		const parsed = spies.getJsonOutput();
 		expect(parsed).toMatchObject({ success: false, error: 'Connection lost' });
 		expect(processExitSpy).toHaveBeenCalledWith(1);
 	});
@@ -1852,9 +1786,7 @@ describe('update-agent command', () => {
 			toolType: 'claude-code',
 		} as never);
 		const sendCommand = vi.fn().mockResolvedValue({ success: true });
-		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-			action({ sendCommand } as never)
-		);
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 		await updateAgent('agent-1', { provider: 'codex', dryRun: true });
 		expect(sendCommand).toHaveBeenLastCalledWith(
 			expect.objectContaining({
@@ -1881,9 +1813,7 @@ describe('update-agent command', () => {
 		async (migration) => {
 			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
 			const sendCommand = vi.fn().mockResolvedValue({ success: true });
-			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-				action({ sendCommand } as never)
-			);
+			mockMaestroClientWith(withMaestroClient, sendCommand);
 			await updateAgent('agent-1', { migration });
 			expect(sendCommand).toHaveBeenCalledWith(
 				expect.objectContaining({
@@ -1897,9 +1827,7 @@ describe('update-agent command', () => {
 	it('carries project resource opt-in and a reviewed operation ID through the dedicated translation request', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
 		const sendCommand = vi.fn().mockResolvedValue({ success: true });
-		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-			action({ sendCommand } as never)
-		);
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 		await updateAgent('agent-1', {
 			provider: 'codex',
 			migrationPlan: ' reviewed-plan ',
@@ -1924,13 +1852,10 @@ describe('update-agent command', () => {
 	});
 	it('refuses an older desktop without falling back to a destructive settings patch', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
-		const sendCommand = vi.fn().mockResolvedValue({
-			type: 'error',
-			message: 'Provider translation is unavailable',
-		});
-		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-			action({ sendCommand } as never)
-		);
+		const sendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'error', message: 'Provider translation is unavailable' });
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 		await updateAgent('agent-1', { provider: 'codex', dryRun: true, json: true });
 		expect(sendCommand).toHaveBeenCalledTimes(1);
 		expect(sendCommand.mock.calls[0][0].type).toBe('provider_translation');
@@ -2095,9 +2020,7 @@ describe('update-agent Grok carry-over', () => {
 		const sendCommand = vi.fn(async (message: { type: string }) =>
 			message.type === 'provider_translation' ? report : { success: true }
 		);
-		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-			action({ sendCommand } as never)
-		);
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 		return sendCommand;
 	}
 	/** No call may write a provider outside the translation verb. */
@@ -2238,16 +2161,11 @@ describe('update-agent Grok agent settings', () => {
 			throw new Error(`process.exit(${code})`);
 		});
 		vi.mocked(resolveAgentId).mockReturnValue('grok-session-id');
-		vi.mocked(getSessionById).mockReturnValue({
-			id: 'grok-session-id',
-			toolType: 'grok',
-		} as never);
+		vi.mocked(getSessionById).mockReturnValue({ id: 'grok-session-id', toolType: 'grok' } as never);
 		sendCommand = vi
 			.fn()
 			.mockResolvedValue({ type: 'update_session_config_result', success: true });
-		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-			action({ sendCommand } as never)
-		);
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 	});
 
 	it('sends the selected model, effort and env as one config patch with no provider change', async () => {
@@ -2300,5 +2218,33 @@ describe('update-agent Grok agent settings', () => {
 		expect(printed.error).toContain('Invalid provider "grok-cli"');
 		expect(printed.error).toMatch(/\bgrok\b/);
 		expect(withMaestroClient).not.toHaveBeenCalled();
+	});
+
+	it('updates sessionKind via --kind (conversation sets, agent clears) and rejects invalid --kind', async () => {
+		await updateAgent('grok', { kind: 'conversation' });
+		expect(sendCommand.mock.calls[0][0].configPatch).toEqual({ sessionKind: 'conversation' });
+
+		sendCommand.mockClear();
+		await updateAgent('grok', { kind: 'agent' });
+		expect(sendCommand.mock.calls[0][0].configPatch).toEqual({ sessionKind: null });
+
+		await expect(updateAgent('grok', { kind: 'invalid', json: true })).rejects.toThrow(
+			'process.exit(1)'
+		);
+		expect(lastJson().error).toContain('--kind expects agent or conversation');
+	});
+
+	it('archives and unarchives Studio threads via --archive / --unarchive and rejects both together', async () => {
+		await updateAgent('grok', { archive: true });
+		expect(sendCommand.mock.calls[0][0].configPatch).toEqual({ archived: true });
+
+		sendCommand.mockClear();
+		await updateAgent('grok', { unarchive: true });
+		expect(sendCommand.mock.calls[0][0].configPatch).toEqual({ archived: false });
+
+		await expect(
+			updateAgent('grok', { archive: true, unarchive: true, json: true })
+		).rejects.toThrow('process.exit(1)');
+		expect(lastJson().error).toContain('Cannot pass both --archive and --unarchive');
 	});
 });

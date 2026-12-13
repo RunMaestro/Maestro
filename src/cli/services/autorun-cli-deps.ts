@@ -11,6 +11,7 @@
 // gap in `Plans/maestro-tui-autorun-engine.md`, F6, not something to fix inside a move).
 
 import type { SessionInfo } from '../../shared/types';
+import { isStationPointer, liftedSendRefusal } from '../../shared/maestro-lib/agents/lift-pointer';
 import type {
 	AutoRunDeps,
 	AutoRunTurnRequest,
@@ -110,6 +111,7 @@ export function createCliAutoRunDeps(session: SessionInfo): AutoRunDeps {
 		resolveAutoTurn: (input) => resolveCliAutoTurn({ ...input, agent: session }),
 		turns: {
 			async prepare() {
+				if (isStationPointer(session.liftedTo)) throw new Error(liftedSendRefusal(session));
 				appendSystemPrompt = await prepareMaestroSystemPromptCli(session);
 			},
 			run(request) {

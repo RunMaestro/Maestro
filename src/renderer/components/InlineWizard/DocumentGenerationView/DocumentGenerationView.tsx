@@ -1,13 +1,10 @@
-import { AustinFactsDisplay } from '../AustinFactsDisplay';
-import {
-	CreatedFilesList,
-	EmptyGenerationState,
-	GenerationActions,
-	GenerationStatus,
-} from './components';
-import { useElapsedGenerationTime } from './hooks/useElapsedGenerationTime';
+import { useMemo } from 'react';
+import { AustinFactTypewriter } from '../../Wizard/shared/AustinFactTypewriter';
+import { CreatedFilesList, type CreatedFileItem } from '../../Wizard/shared/CreatedFilesList';
+import { useElapsedGenerationTime } from '../../Wizard/shared/useElapsedGenerationTime';
+import { EmptyGenerationState, GenerationActions, GenerationStatus } from './components';
 import type { DocumentGenerationViewProps } from './types';
-import { countTotalTasks } from './utils/documentStats';
+import { countTasks, countTotalTasks, extractDocumentDescription } from './utils/documentStats';
 
 export function DocumentGenerationView({
 	theme,
@@ -30,6 +27,17 @@ export function DocumentGenerationView({
 	const totalTasks = countTotalTasks(documents);
 	const elapsedMs = useElapsedGenerationTime(isGenerating, startedAt);
 	const isComplete = !isGenerating && documents.length > 0;
+	const createdFiles = useMemo<CreatedFileItem[]>(
+		() =>
+			documents.map((doc) => ({
+				key: doc.filename,
+				filename: doc.filename,
+				size: new Blob([doc.content]).size,
+				taskCount: countTasks(doc.content),
+				description: extractDocumentDescription(doc.content),
+			})),
+		[documents]
+	);
 
 	if (!isGenerating && documents.length === 0) {
 		return <EmptyGenerationState theme={theme} onCancel={onCancel} />;
@@ -49,7 +57,7 @@ export function DocumentGenerationView({
 					subfolderName={subfolderName}
 				/>
 
-				<CreatedFilesList documents={documents} theme={theme} />
+				<CreatedFilesList files={createdFiles} theme={theme} />
 
 				{isComplete ? (
 					<GenerationActions
@@ -76,7 +84,7 @@ export function DocumentGenerationView({
 						)}
 
 						<div className="mt-8">
-							<AustinFactsDisplay theme={theme} isVisible={true} centered />
+							<AustinFactTypewriter theme={theme} variant="compact" isVisible={true} centered />
 						</div>
 					</>
 				)}

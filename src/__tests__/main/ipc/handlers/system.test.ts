@@ -15,6 +15,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
 import { ipcMain, dialog, shell, clipboard, nativeImage, BrowserWindow, App } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import Store from 'electron-store';
 import {
 	registerSystemHandlers,
@@ -22,60 +23,9 @@ import {
 } from '../../../../main/ipc/handlers/system';
 
 // Mock electron modules
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		on: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	dialog: {
-		showOpenDialog: vi.fn(),
-		showSaveDialog: vi.fn(),
-	},
-	shell: {
-		openExternal: vi.fn(),
-		openPath: vi.fn(),
-		showItemInFolder: vi.fn(),
-		trashItem: vi.fn(),
-	},
-	BrowserWindow: {
-		getFocusedWindow: vi.fn(),
-	},
-	app: {
-		getVersion: vi.fn(),
-		getPath: vi.fn(),
-	},
-	clipboard: {
-		writeImage: vi.fn(),
-		readImage: vi.fn(),
-	},
-	nativeImage: {
-		createFromDataURL: vi.fn(),
-		createFromBuffer: vi.fn(),
-	},
-}));
-
-// Mock logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-		toast: vi.fn(),
-		autorun: vi.fn(),
-		getLogs: vi.fn(),
-		clearLogs: vi.fn(),
-		setLogLevel: vi.fn(),
-		getLogLevel: vi.fn(),
-		setMaxLogBuffer: vi.fn(),
-		getMaxLogBuffer: vi.fn(),
-		getLogFilePath: vi.fn(),
-		isFileLoggingEnabled: vi.fn(),
-		enableFileLogging: vi.fn(),
-		on: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock shell detector
 vi.mock('../../../../main/utils/shellDetector', () => ({
@@ -90,9 +40,6 @@ vi.mock('../../../../main/utils/cliDetection', () => ({
 // Mock execFile utility
 vi.mock('../../../../shared/maestro-lib/launch/getShellPath', () => ({
 	peekShellPath: vi.fn(() => '/opt/homebrew/bin:/usr/bin:/bin'),
-}));
-vi.mock('../../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
 }));
 vi.mock('../../../../main/utils/execFile', () => ({
 	execFileNoThrow: vi.fn(),
@@ -129,23 +76,14 @@ vi.mock('../../../../main/web-server/live-mode', () => ({
 }));
 
 // Mock fs
-vi.mock('fs', () => ({
-	default: {
+vi.mock('fs', async () =>
+	(await import('../../../helpers/mockFs')).createMockFsSync({
 		existsSync: vi.fn(),
-		mkdirSync: vi.fn(),
 		readFileSync: vi.fn(),
-		copyFileSync: vi.fn(),
-	},
-	existsSync: vi.fn(),
-	lstatSync: vi.fn(),
-	mkdirSync: vi.fn(),
-	readFileSync: vi.fn(),
-	copyFileSync: vi.fn(),
-	// The launch guard (openLocalPath) resolves the target and reads its mode.
-	// Default: the path is itself, a regular file with no executable bit.
-	realpathSync: vi.fn((target: string) => target),
-	statSync: vi.fn(() => ({ isFile: () => true, mode: 0o100644 })),
-}));
+		realpathSync: vi.fn((target: string) => target),
+		statSync: vi.fn(() => ({ isFile: () => true, mode: 0o100644 })),
+	})
+);
 
 // shell.openPath never settles on Linux (MAESTRO-QH), so the handlers branch on
 // the platform. Default to "not Linux" so the rest of the suite is platform-neutral
@@ -170,7 +108,8 @@ import * as fsSync from 'fs';
 import { INSTALL_DIR_SYNC_PATH_ERROR } from '../../../../shared/syncPath';
 
 describe('system IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockMainWindow: any;
 	let mockApp: any;
 	let mockSettingsStore: any;
@@ -185,12 +124,7 @@ describe('system IPC handlers', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mockIsLinux.mockReturnValue(false);
-
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Setup mock main window
 		mockMainWindow = {

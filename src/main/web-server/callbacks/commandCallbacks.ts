@@ -3,7 +3,7 @@ import type { WebServerFactoryDependencies } from '../web-server-factory';
 import type { StoredSession } from '../../stores/types';
 import { logger } from '../../utils/logger';
 import { isWebContentsAvailable } from '../../utils/safe-send';
-import { requestFromRenderer } from './remoteRequest';
+import { createRendererBridge } from './remoteRequest';
 import { requestRemoteCommandReceipt } from './remoteCommandReceipt';
 import { REMOTE_COMMAND_CLAIM_TIMEOUT_MS } from '../../../shared/remoteCommandReceipt';
 import type { ConsultAgentResult, ExecuteCommandQueued } from '../types';
@@ -79,12 +79,12 @@ export function registerCommandCallbacks(
 	const { getMainWindow, getWindowForSession, sessionsStore, getProcessManager } = deps;
 	const resolveSessionWindow = (sessionId: string) =>
 		getWindowForSession?.(sessionId) ?? getMainWindow();
+	const sessionBridge = (sessionId: string) =>
+		createRendererBridge(() => resolveSessionWindow(sessionId));
 
-	// Set up callback for web server to execute commands through the desktop
-	// This forwards AI commands to the renderer, ensuring single source of truth
-	// The renderer handles all spawn logic, state management, and broadcasts
-	server.setExecuteCommandCallback(
-		async (
+	server.registerCallbacks({
+		// Forward AI commands to the renderer, ensuring single source of truth.
+		executeCommand: async (
 			sessionId: string,
 			command: string,
 			inputMode?: 'ai' | 'terminal',
@@ -103,15 +103,11 @@ export function registerCommandCallbacks(
 				return false;
 			}
 
-			// Look up the session to get Claude session ID for logging
 			const sessions = sessionsStore.get<StoredSession[]>('sessions', []);
 			const session = sessions.find((s) => s.id === sessionId);
 			const agentSessionId = session?.agentSessionId || 'none';
 
-			// Forward to renderer - it will handle spawn, state, and everything else.
-			// Log metadata only at info level - remote commands can carry secrets,
-			// proprietary code, or PII; the full prompt goes to debug, which is
-			// only enabled by users who have explicitly opted in.
+			// Log metadata only at info level; full prompt goes to debug only.
 			logger.info(
 				`[Web → Renderer] Forwarding command | Maestro: ${sessionId} | Claude: ${agentSessionId} | Mode: ${inputMode || 'auto'} | Tab: ${tabId || 'active'} | Force: ${force ? 'yes' : 'no'} | Focus: ${background ? 'no' : 'yes'} | Images: ${images?.length ?? 0} | CommandLength: ${command.length}`,
 				'WebServer'
@@ -173,160 +169,121 @@ export function registerCommandCallbacks(
 				} satisfies ExecuteCommandQueued;
 			}
 			return receipt.accepted;
-		}
-	);
+		},
 
-	// Cross-agent consult (`maestro-cli ask`). Forwarded to the renderer, which
-	// owns the consult path a typed `@mention` uses - the hidden tab on the
-	// target, the resumed provider session, the History attribution. The wait is
-	// the whole turn, so the timeout is the caller's, not the 3s delivery receipt
-	// the dispatch path uses: here we are waiting for an ANSWER, not for the
-	// renderer to accept a prompt.
-	server.setConsultAgentCallback(async (params) => {
-		const targetWindow = resolveSessionWindow(params.targetSessionId);
-		if (!targetWindow) {
-			logger.warn('No owning window is available for consultAgent', 'WebServer');
-			return { success: false, error: 'No Maestro window is available' };
-		}
-		if (!isWebContentsAvailable(targetWindow)) {
-			logger.warn('webContents is not available for consultAgent', 'WebServer');
-			return { success: false, error: 'No Maestro window is available' };
-		}
-		logger.info(
-			`[Web \u2192 Renderer] Forwarding consult | Target: ${params.targetSessionId} | From: ${params.fromSessionId ?? 'unattributed'} | QuestionLength: ${params.question.length}`,
-			'WebServer'
-		);
-		return requestFromRenderer<ConsultAgentResult>(targetWindow, 'remote:crossAgentAsk', {
-			fallback: {
-				success: false,
-				error: `The consulted agent did not answer within ${Math.round(params.timeoutMs / 1000)}s`,
-			},
-			timeoutMs: params.timeoutMs,
-			parse: parseConsultAgentResult,
-			args: [
-				{
-					targetSessionId: params.targetSessionId,
-					question: params.question,
-					fromSessionId: params.fromSessionId,
-					fromTabId: params.fromTabId,
-					withContext: params.withContext,
-					...(params.consultChain ? { consultChain: params.consultChain } : {}),
-					sideQuestion: params.sideQuestion,
-					targetTabId: params.targetTabId,
-					transcript: params.transcript,
-					fromAgentName: params.fromAgentName,
-					askerKey: params.askerKey,
-					handoffAnswer: params.handoffAnswer,
-				},
-			],
-		});
-	});
-
-	// A dispatch run from an agent's own shell names its caller. The pill goes to
-	// the CALLER's window, not the target's: it belongs to the conversation that
-	// handed the work over.
-	server.setNoteAgentDelegationCallback((notice) => {
-		const callerWindow = resolveSessionWindow(notice.fromSessionId);
-		if (!callerWindow || !isWebContentsAvailable(callerWindow)) {
-			logger.warn('No owning window is available for noteAgentDelegation', 'WebServer');
-			return;
-		}
-		callerWindow.webContents.send('remote:agentDelegation', notice);
-	});
-
-	// Stop a running turn through the desktop's own Stop (`interruptTurn()` in
-	// the renderer), on the window that owns the agent. The renderer answers with
-	// what it stopped; main then waits, bounded, for those processes to leave its
-	// table, so `tab show` and `session list` read idle when the caller returns.
-	server.setInterruptSessionCallback(async (sessionId: string, tabId?: string) => {
-		const scopeTabId = tabId ?? null;
-		const targetWindow = resolveSessionWindow(sessionId);
-		if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
-			logger.warn('No owning window is available for interrupt', 'WebServer');
-			return interruptTurnFailure(
-				sessionId,
-				scopeTabId,
-				'RENDERER_UNAVAILABLE',
-				'No Maestro window owns this agent'
+		// Cross-agent consult (`maestro-cli ask`).
+		consultAgent: async (params) => {
+			logger.info(
+				`[Web \u2192 Renderer] Forwarding consult | Target: ${params.targetSessionId} | From: ${params.fromSessionId ?? 'unattributed'} | QuestionLength: ${params.question.length}`,
+				'WebServer'
 			);
-		}
+			return sessionBridge(params.targetSessionId).request<ConsultAgentResult>(
+				'consultAgent',
+				'remote:crossAgentAsk',
+				{
+					unavailableFallback: { success: false, error: 'No Maestro window is available' },
+					fallback: {
+						success: false,
+						error: `The consulted agent did not answer within ${Math.round(params.timeoutMs / 1000)}s`,
+					},
+					timeoutMs: params.timeoutMs,
+					parse: parseConsultAgentResult,
+					args: [
+						{
+							targetSessionId: params.targetSessionId,
+							question: params.question,
+							fromSessionId: params.fromSessionId,
+							fromTabId: params.fromTabId,
+							withContext: params.withContext,
+							...(params.consultChain ? { consultChain: params.consultChain } : {}),
+							sideQuestion: params.sideQuestion,
+							targetTabId: params.targetTabId,
+							transcript: params.transcript,
+							fromAgentName: params.fromAgentName,
+							askerKey: params.askerKey,
+							handoffAnswer: params.handoffAnswer,
+						},
+					],
+				}
+			);
+		},
 
-		const processManager = getProcessManager();
-		const liveBefore = snapshotAiTurnProcesses(processManager, sessionId, scopeTabId);
-		logger.debug(
-			`Forwarding interrupt to renderer | session=${sessionId} | tab=${tabId ?? 'all'}`,
-			'WebServer'
-		);
-		const result = await requestFromRenderer(targetWindow, 'remote:interrupt', {
-			args: [sessionId, scopeTabId],
-			parse: (raw) => parseInterruptTurnResult(raw, sessionId, scopeTabId),
-			fallback: interruptTurnFailure(
-				sessionId,
-				scopeTabId,
-				'RENDERER_TIMEOUT',
-				'The Maestro window did not answer the interrupt in time'
-			),
-			timeoutMs: INTERRUPT_TURN_RENDERER_TIMEOUT_MS,
-		});
-		if (!result.success) return result;
-		return {
-			...result,
-			exited: await waitForAiTurnsToExit(processManager, liveBefore, INTERRUPT_TURN_EXIT_WAIT_MS),
-		};
-	});
+		// A dispatch run from an agent's own shell names its caller.
+		noteAgentDelegation: (notice) => {
+			sessionBridge(notice.fromSessionId).send(
+				'noteAgentDelegation',
+				'remote:agentDelegation',
+				notice
+			);
+		},
 
-	// Set up callback for web server to switch session mode through the desktop
-	// This forwards to the renderer which handles state updates and broadcasts
-	server.setSwitchModeCallback(
-		async (sessionId: string, mode: 'ai' | 'terminal', background?: boolean) => {
+		// Stop a running turn through the desktop's own Stop (`interruptTurn()`).
+		interruptSession: async (sessionId: string, tabId?: string) => {
+			const scopeTabId = tabId ?? null;
+			const processManager = getProcessManager();
+			const liveBefore = snapshotAiTurnProcesses(processManager, sessionId, scopeTabId);
+			logger.debug(
+				`Forwarding interrupt to renderer | session=${sessionId} | tab=${tabId ?? 'all'}`,
+				'WebServer'
+			);
+			const result = await sessionBridge(sessionId).request('interrupt', 'remote:interrupt', {
+				args: [sessionId, scopeTabId],
+				parse: (raw) => parseInterruptTurnResult(raw, sessionId, scopeTabId),
+				unavailableFallback: interruptTurnFailure(
+					sessionId,
+					scopeTabId,
+					'RENDERER_UNAVAILABLE',
+					'No Maestro window owns this agent'
+				),
+				fallback: interruptTurnFailure(
+					sessionId,
+					scopeTabId,
+					'RENDERER_TIMEOUT',
+					'The Maestro window did not answer the interrupt in time'
+				),
+				timeoutMs: INTERRUPT_TURN_RENDERER_TIMEOUT_MS,
+			});
+			if (!result.success) return result;
+			return {
+				...result,
+				exited: await waitForAiTurnsToExit(processManager, liveBefore, INTERRUPT_TURN_EXIT_WAIT_MS),
+			};
+		},
+
+		switchMode: async (sessionId: string, mode: 'ai' | 'terminal', background?: boolean) => {
 			logger.info(
 				`[Web→Desktop] Mode switch callback invoked: session=${sessionId}, mode=${mode}`,
 				'WebServer'
 			);
+			return sessionBridge(sessionId).send(
+				'switchMode',
+				'remote:switchMode',
+				sessionId,
+				mode,
+				background === true
+			);
+		},
+
+		selectSession: async (sessionId: string, tabId?: string, focus?: boolean) => {
+			logger.info(
+				`[Web→Desktop] Session select callback invoked: session=${sessionId}, tab=${tabId || 'none'}, focus=${focus || false}`,
+				'WebServer'
+			);
 			const targetWindow = resolveSessionWindow(sessionId);
 			if (!targetWindow) {
-				logger.warn('No owning window is available for switchMode', 'WebServer');
+				logger.warn('No owning window is available for selectSession', 'WebServer');
 				return false;
 			}
-
-			// Forward to renderer - it will handle mode switch and broadcasts
-			// This ensures web mode switches go through exact same code path as desktop
-			logger.info(`[Web→Desktop] Sending IPC remote:switchMode to renderer`, 'WebServer');
 			if (!isWebContentsAvailable(targetWindow)) {
-				logger.warn('webContents is not available for switchMode', 'WebServer');
+				logger.warn('webContents is not available for selectSession', 'WebServer');
 				return false;
 			}
-			targetWindow.webContents.send('remote:switchMode', sessionId, mode, background === true);
+			if (focus) {
+				targetWindow.show();
+				targetWindow.focus();
+			}
+			targetWindow.webContents.send('remote:selectSession', sessionId, tabId);
 			return true;
-		}
-	);
-
-	// Set up callback for web server to select/switch to a session in the desktop
-	// This forwards to the renderer which handles state updates and broadcasts
-	// If tabId is provided, also switches to that tab within the session
-	server.setSelectSessionCallback(async (sessionId: string, tabId?: string, focus?: boolean) => {
-		logger.info(
-			`[Web→Desktop] Session select callback invoked: session=${sessionId}, tab=${tabId || 'none'}, focus=${focus || false}`,
-			'WebServer'
-		);
-		const targetWindow = resolveSessionWindow(sessionId);
-		if (!targetWindow) {
-			logger.warn('No owning window is available for selectSession', 'WebServer');
-			return false;
-		}
-
-		// Forward to renderer - it will handle session selection and broadcasts
-		logger.info(`[Web→Desktop] Sending IPC remote:selectSession to renderer`, 'WebServer');
-		if (!isWebContentsAvailable(targetWindow)) {
-			logger.warn('webContents is not available for selectSession', 'WebServer');
-			return false;
-		}
-		// When focus is requested, bring the verified owning window forward.
-		if (focus) {
-			targetWindow.show();
-			targetWindow.focus();
-		}
-		targetWindow.webContents.send('remote:selectSession', sessionId, tabId);
-		return true;
+		},
 	});
 }

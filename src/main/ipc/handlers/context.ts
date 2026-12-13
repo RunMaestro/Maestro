@@ -36,6 +36,7 @@ import {
 	resolveTaskProvider,
 } from '../../../shared/local-models/model-map';
 import { settingsReader } from '../../local-models/sources';
+import type { SessionSshRemoteConfig } from '../../../shared/processConfigTypes';
 
 const LOG_CONTEXT = '[ContextMerge]';
 
@@ -155,11 +156,7 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 				agentType: string,
 				prompt: string,
 				options?: {
-					sshRemoteConfig?: {
-						enabled: boolean;
-						remoteId: string | null;
-						workingDirOverride?: string;
-					};
+					sshRemoteConfig?: SessionSshRemoteConfig;
 					customPath?: string;
 					customArgs?: string;
 					customEnvVars?: Record<string, string>;

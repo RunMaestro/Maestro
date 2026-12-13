@@ -26,6 +26,8 @@ import { isSecretEnvKey } from '../../../shared/agentEnvironment';
 import { containsCredentialToken, redactCredentialTokens } from '../../../shared/agent-run/redact';
 import { resolveClaudeMemoryPath } from '../../../shared/maestro-lib/translation/memory';
 import { hasGitMetadataSegment } from '../../../shared/pathContainment';
+import { isRecord } from '../../../shared/typeGuards';
+import { errorText } from '../../../shared/serializeError';
 import {
 	CUE_BUNDLE_CLAUDE_MEMORY_DIR,
 	type CueBundleClaudeAssetSelection,
@@ -75,10 +77,6 @@ export function isClaudeMemoryFileName(name: string): boolean {
 /** A NUL byte in the first 8 KB means binary, as git decides it. */
 function isBinary(buf: Buffer): boolean {
 	return buf.subarray(0, 8000).includes(0);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** `MCP_<SERVER>_<NAME>`, upper snake case. */
@@ -462,9 +460,7 @@ export function collectClaudeAssets(options: CollectClaudeAssetsOptions): Claude
 				warnings.push(...scrubbed.warnings);
 				if (scrubbed.servers.length > 0) assets.mcpServers = scrubbed.servers;
 			} catch (error) {
-				warnings.push(
-					`Workspace "${key}": ${MCP_CONFIG_FILE} was left out (${error instanceof Error ? error.message : String(error)}).`
-				);
+				warnings.push(`Workspace "${key}": ${MCP_CONFIG_FILE} was left out (${errorText(error)}).`);
 			}
 		}
 	}

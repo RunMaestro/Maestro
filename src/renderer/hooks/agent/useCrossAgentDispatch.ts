@@ -20,7 +20,7 @@
 
 import { useCallback, useEffect, useRef } from 'react';
 import type { AITab, LogEntry, Session, ToolType } from '../../types';
-import { updateSessionWith, useSessionStore } from '../../stores/sessionStore';
+import { mapSessionTab, updateSessionWith, useSessionStore } from '../../stores/sessionStore';
 import { useCrossAgentInFlightStore } from '../../stores/crossAgentInFlightStore';
 import { createTab } from '../../utils/tabHelpers';
 import { consultTabToReplace } from '../../../shared/maestro-lib/agents/rules';
@@ -314,9 +314,10 @@ export function ensureConsultTab(opts: {
 			resumeAgentSessionId = existing.agentSessionId ?? undefined;
 			return {
 				...session,
-				aiTabs: session.aiTabs.map((t) =>
-					t.id === existing.id ? { ...t, logs: [...t.logs, questionEntry] } : t
-				),
+				aiTabs: mapSessionTab(session.aiTabs, existing.id, (t) => ({
+					...t,
+					logs: [...t.logs, questionEntry],
+				})),
 			};
 		}
 
@@ -358,19 +359,14 @@ export function ensureConsultTab(opts: {
 			activeTerminalTabId: session.activeTerminalTabId,
 			activeGroupId: session.activeGroupId,
 			inputMode: session.inputMode,
-			aiTabs: created.session.aiTabs.map((t) =>
-				t.id === created.tab.id
-					? {
-							...t,
-							// Hidden until the user opens it from the attribution header.
-							hidden: true,
-							consultOrigin: {
-								sourceSessionId: opts.sourceSessionId,
-								sourceTabId: opts.sourceTabId,
-							},
-						}
-					: t
-			),
+			aiTabs: mapSessionTab(created.session.aiTabs, created.tab.id, {
+				// Hidden until the user opens it from the attribution header.
+				hidden: true,
+				consultOrigin: {
+					sourceSessionId: opts.sourceSessionId,
+					sourceTabId: opts.sourceTabId,
+				},
+			}),
 		};
 	});
 
@@ -773,11 +769,11 @@ function sendHostedConsult(
 		// as stopped, as main records a local target's.
 		stop: () => {
 			finish({ canceled: true });
-			void cancelMirrorConsult(host.peerId, host.agentId, asker);
+			void cancelMirrorConsult(host.address ?? host.peerId, host.agentId, asker);
 		},
 	});
 
-	return askMirrorConsult(host.peerId, host.agentId, {
+	return askMirrorConsult(host.address ?? host.peerId, host.agentId, {
 		question: opts.userPrompt,
 		...(transcript.length > 0 ? { transcript } : {}),
 		fromAgentName: opts.sourceAgentName,

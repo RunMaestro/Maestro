@@ -9,6 +9,7 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { bindInvoke, subscribeIpc } from './ipc-helpers';
 import type {
 	DataviewChangeEvent,
 	DataviewIndexStatus,
@@ -29,54 +30,45 @@ import type {
 } from '../../shared/dataview/types';
 import type { SandboxSnapshotPayload } from '../../shared/dataview/sandboxProtocol';
 
+const invoke = bindInvoke('dataview');
+
 /** Creates the Dataview API object for contextBridge exposure. */
 export function createDataviewApi() {
 	return {
 		/** Run one `dataview` block with `this` bound to the note at `request.filePath`. */
-		query: (request: DataviewQueryRequest): Promise<DataviewQueryResponse<DataviewResult>> =>
-			ipcRenderer.invoke('dataview:query', request),
+		query: invoke<[request: DataviewQueryRequest], DataviewQueryResponse<DataviewResult>>('query'),
 		/** Evaluate one inline `` `= expr` ``. */
-		queryInline: (
-			request: DataviewInlineQueryRequest
-		): Promise<DataviewQueryResponse<DataviewInlineResult>> =>
-			ipcRenderer.invoke('dataview:queryInline', request),
+		queryInline: invoke<
+			[request: DataviewInlineQueryRequest],
+			DataviewQueryResponse<DataviewInlineResult>
+		>('queryInline'),
 		/** The named open root, or every open root. Never opens one. */
 		status: (request?: DataviewStatusRequest): Promise<DataviewIndexStatus[]> =>
 			ipcRenderer.invoke('dataview:status', request ?? {}),
 		/** Drop a root's cache and index it again; resolves once the full scan has finished. */
-		rebuild: (request: DataviewRebuildRequest): Promise<DataviewIndexStatus> =>
-			ipcRenderer.invoke('dataview:rebuild', request),
+		rebuild: invoke<[request: DataviewRebuildRequest], DataviewIndexStatus>('rebuild'),
 		/** The index snapshot a DataviewJS run reads, as JSON text for the guest (D4). Refused unless DataviewJS is on and the root trusted. */
-		jsSnapshot: (
-			request: DataviewJsSnapshotRequest
-		): Promise<DataviewQueryResponse<SandboxSnapshotPayload>> =>
-			ipcRenderer.invoke('dataview:jsSnapshot', request),
+		jsSnapshot: invoke<
+			[request: DataviewJsSnapshotRequest],
+			DataviewQueryResponse<SandboxSnapshotPayload>
+		>('jsSnapshot'),
 		/** Read a text file inside the note's vault root for a DataviewJS script (`dv.io.load`, D4). */
-		readInRoot: (request: DataviewReadInRootRequest): Promise<DataviewReadInRootResponse> =>
-			ipcRenderer.invoke('dataview:readInRoot', request),
+		readInRoot: invoke<[request: DataviewReadInRootRequest], DataviewReadInRootResponse>(
+			'readInRoot'
+		),
 		/** The vault root of a note with a `dataviewjs` block, as the trust list compares it (D3). */
-		jsRoot: (request: DataviewJsRootRequest): Promise<DataviewJsRoot> =>
-			ipcRenderer.invoke('dataview:jsRoot', request),
+		jsRoot: invoke<[request: DataviewJsRootRequest], DataviewJsRoot>('jsRoot'),
 		/** "Run once": let main answer DataviewJS in the note's vault for this app session (D3). */
-		jsRunOnce: (request: DataviewJsRootRequest): Promise<DataviewJsRoot> =>
-			ipcRenderer.invoke('dataview:jsRunOnce', request),
+		jsRunOnce: invoke<[request: DataviewJsRootRequest], DataviewJsRoot>('jsRunOnce'),
 		/** The trusted vault roots (`dataviewJsTrustedRoots`), cleaned. */
-		trustedRoots: (): Promise<string[]> => ipcRenderer.invoke('dataview:trustedRoots'),
+		trustedRoots: invoke<[], string[]>('trustedRoots'),
 		/** Trust a vault root: its DataviewJS blocks run without asking (D3). */
-		trust: (request: DataviewTrustRequest): Promise<DataviewTrustResponse> =>
-			ipcRenderer.invoke('dataview:trust', request),
+		trust: invoke<[request: DataviewTrustRequest], DataviewTrustResponse>('trust'),
 		/** Stop trusting a vault root, and revoke its "Run once" grants. */
-		untrust: (request: DataviewTrustRequest): Promise<DataviewTrustResponse> =>
-			ipcRenderer.invoke('dataview:untrust', request),
+		untrust: invoke<[request: DataviewTrustRequest], DataviewTrustResponse>('untrust'),
 		/** Fires when an open index changes (DV-7). Returns the unsubscribe function. */
-		onChanged: (handler: (event: DataviewChangeEvent) => void): (() => void) => {
-			const wrapped = (_event: Electron.IpcRendererEvent, change: DataviewChangeEvent) =>
-				handler(change);
-			ipcRenderer.on('dataview:changed', wrapped);
-			return () => {
-				ipcRenderer.removeListener('dataview:changed', wrapped);
-			};
-		},
+		onChanged: (handler: (event: DataviewChangeEvent) => void): (() => void) =>
+			subscribeIpc('dataview:changed', handler),
 	};
 }
 
