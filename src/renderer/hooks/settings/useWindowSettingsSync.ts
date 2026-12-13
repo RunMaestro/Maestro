@@ -86,16 +86,64 @@ export function usePublishTypographyVars(): void {
 }
 
 /**
+ * Settings keys that live in other Zustand stores or require custom merging /
+ * sanitization in `loadAllSettings()`. Any other plain `settingsStore` key
+ * received via `settings:externalChange` applies in O(1) without calling
+ * `settings:getAll`.
+ */
+const COMPLEX_EXTERNAL_SETTINGS_KEYS = new Set([
+	'customAICommands',
+	'usageStats',
+	'autoRunStats',
+	'modalSizes',
+	'textareaHeights',
+	'delegationMilestone',
+	'shortcuts',
+	'tabShortcuts',
+	'encoreFeatures',
+	'logLevel',
+	'maxLogBuffer',
+	'bookmarksCollapsed',
+	'hiddenQuotaAccounts',
+	'hiddenPluginPanels',
+	'usageRefreshIntervals',
+	'snoozeHistory',
+	'mediaFloat',
+	'mediaQueue',
+	'mediaModelDirectory',
+	'globalStats',
+	'headingTypography',
+	'typographySnapshot',
+]);
+
+function tryApplySingleSettingChange(change: { key: string; value: unknown } | undefined): boolean {
+	if (!change || typeof change.key !== 'string' || !change.key) return false;
+	if (COMPLEX_EXTERNAL_SETTINGS_KEYS.has(change.key)) return false;
+	const state = useSettingsStore.getState() as unknown as Record<string, unknown>;
+	if (!(change.key in state) || typeof state[change.key] === 'function') return false;
+	useSettingsStore.setState({ [change.key]: change.value } as Partial<SettingsStore>);
+	return true;
+}
+
+/**
  * Reload settings when they change outside this window: `maestro-cli settings
  * set`, a hand edit of the file, or a write from another window (main notifies
  * every peer window, never the writer itself).
+ *
+ * Peer-window writes carry `{ key, value }` so simple settings apply in O(1)
+ * without a full `settings:getAll` round-trip. External file-watcher edits omit
+ * the payload and trigger a full `loadAllSettings()`.
  */
 export function useReloadSettingsOnExternalChange(): void {
 	useEffect(() => {
 		if (!window.maestro?.settings?.onExternalChange) {
 			return;
 		}
-		const cleanup = window.maestro.settings.onExternalChange(() => {
+		const cleanup = window.maestro.settings.onExternalChange((change) => {
+			if (tryApplySingleSettingChange(change)) {
+				logger.debug(`[Settings] Applied external setting update: ${change!.key}`);
+				return;
+			}
 			logger.info('[Settings] External settings change detected, reloading');
 			loadAllSettings();
 		});

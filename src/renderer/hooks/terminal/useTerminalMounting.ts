@@ -1,25 +1,44 @@
 import { useState, useEffect, useRef } from 'react';
 import type { Session } from '../../types';
-import type { TerminalViewHandle } from '../../components/TerminalView';
+import {
+	pickTerminalViewSessionSlice,
+	type TerminalViewHandle,
+	type TerminalViewSessionSlice,
+} from '../../components/TerminalView';
 import { useSessionStore } from '../../stores/sessionStore';
+
+/**
+ * Maximum number of background terminal sessions kept mounted simultaneously.
+ * Active and tiled sessions are never evicted; oldest idle background sessions
+ * are evicted LRU when this cap is exceeded so xterm buffers stay bounded.
+ */
+export const MAX_MOUNTED_TERMINAL_SESSIONS = 6;
+
+function isSessionTiled(session: Session | undefined): boolean {
+	if (!session?.activeGroupId || !session.tabGroups?.length) return false;
+	return session.tabGroups.some((g) => g.id === session.activeGroupId);
+}
 
 /**
  * Manages terminal session mounting lifecycle.
  *
  * Tracks which sessions have had their TerminalView mounted so switching
- * away and back doesn't destroy the xterm.js buffer contents. Also handles
- * cleanup when sessions are deleted from the store or terminal tabs are closed.
+ * away and back doesn't destroy the xterm.js buffer contents. Stores only a
+ * narrow `TerminalViewSessionSlice` per mounted session (never full `Session`
+ * objects with `fileTree` or `aiTabs[].logs`), enforces an LRU cap on mounted
+ * background terminals, and cleans up deleted sessions or closed terminal tabs.
  */
 export function useTerminalMounting(activeSession: Session | null) {
-	// Map of sessionId → TerminalViewHandle for each mounted terminal session.
+	// Map of sessionId -> TerminalViewHandle for each mounted terminal session.
 	// Using a Map instead of a single ref so we can keep terminals alive for all sessions,
 	// not just the currently active one.
 	const terminalViewRefs = useRef<Map<string, TerminalViewHandle>>(new Map());
 
-	// Tracks which sessions have had their TerminalView mounted (by session ID).
-	// Once a session's terminals are mounted we keep them hidden (visibility:hidden) so that
-	// switching away and back doesn't destroy the xterm.js buffer contents.
-	const mountedTerminalSessionsRef = useRef<Map<string, Session>>(new Map());
+	// Tracks which sessions have had their TerminalView mounted (by session ID)
+	// in LRU order (oldest first, most recently active last).
+	// Stores ONLY the narrow TerminalViewSessionSlice so switching away never
+	// retains stale `fileTree` or `aiTabs[].logs` snapshots in RAM.
+	const mountedTerminalSessionsRef = useRef<Map<string, TerminalViewSessionSlice>>(new Map());
 	const [mountedTerminalSessionIds, setMountedTerminalSessionIds] = useState<string[]>([]);
 
 	const [terminalSearchOpen, setTerminalSearchOpen] = useState(false);
@@ -29,23 +48,66 @@ export function useTerminalMounting(activeSession: Session | null) {
 	const allSessionIds = useSessionStore((s) => s.sessions.map((ses) => ses.id).join(','));
 
 	// Add session to the mounted set when it becomes active and has terminal tabs.
+	// Refresh its narrow slice and LRU recency when terminal-relevant fields change.
 	// Remove it when its terminal tabs are all closed.
-	// Deliberately depend only on id and terminalTabs.length to avoid running on every AI message.
+	// Deliberately omits streaming fields (aiTabs, aiLogs, usageStats, fileTree) so
+	// AI output streaming never re-runs this effect.
 	useEffect(() => {
 		if (!activeSession) return;
+		const mountedMap = mountedTerminalSessionsRef.current;
 		const hasTerminalTabs = (activeSession.terminalTabs?.length ?? 0) > 0;
+
 		if (hasTerminalTabs) {
-			// Always update the snapshot so we have the latest when this session becomes non-active.
-			mountedTerminalSessionsRef.current.set(activeSession.id, activeSession);
+			const slice = pickTerminalViewSessionSlice(activeSession);
+			// Refresh LRU position (delete + set moves key to the end of Map iteration order).
+			mountedMap.delete(activeSession.id);
+			mountedMap.set(activeSession.id, slice);
+
+			// Enforce LRU cap by evicting oldest idle background sessions while
+			// skipping the active session and any session with an active tiled group.
+			const evictedIds = new Set<string>();
+			if (mountedMap.size > MAX_MOUNTED_TERMINAL_SESSIONS) {
+				const sessionsById = new Map(useSessionStore.getState().sessions.map((s) => [s.id, s]));
+				for (const candidateId of mountedMap.keys()) {
+					if (mountedMap.size <= MAX_MOUNTED_TERMINAL_SESSIONS) break;
+					if (candidateId === activeSession.id) continue;
+					if (isSessionTiled(sessionsById.get(candidateId))) continue;
+					mountedMap.delete(candidateId);
+					terminalViewRefs.current.delete(candidateId);
+					evictedIds.add(candidateId);
+				}
+			}
+
 			setMountedTerminalSessionIds((prev) => {
-				return prev.includes(activeSession.id) ? prev : [...prev, activeSession.id];
+				const hasCurrent = prev.includes(activeSession.id);
+				if (hasCurrent && evictedIds.size === 0) return prev;
+				const next = evictedIds.size > 0 ? prev.filter((id) => !evictedIds.has(id)) : prev.slice();
+				if (!hasCurrent) {
+					next.push(activeSession.id);
+				}
+				return next;
 			});
-		} else if (mountedTerminalSessionsRef.current.has(activeSession.id)) {
+		} else if (mountedMap.has(activeSession.id)) {
 			// Last terminal tab was closed - remove from mounted set.
-			mountedTerminalSessionsRef.current.delete(activeSession.id);
+			mountedMap.delete(activeSession.id);
+			terminalViewRefs.current.delete(activeSession.id);
 			setMountedTerminalSessionIds((prev) => prev.filter((id) => id !== activeSession.id));
 		}
-	}, [activeSession?.id, activeSession?.terminalTabs?.length]);
+	}, [
+		activeSession?.id,
+		activeSession?.cwd,
+		activeSession?.remoteCwd,
+		activeSession?.shellCwd,
+		activeSession?.fullPath,
+		activeSession?.projectRoot,
+		activeSession?.toolType,
+		activeSession?.inputMode,
+		activeSession?.terminalTabs,
+		activeSession?.activeTerminalTabId,
+		activeSession?.sshRemoteId,
+		activeSession?.sessionSshRemoteConfig,
+		activeSession?.customEnvVars,
+	]);
 
 	// Evict sessions that were deleted entirely from the store.
 	useEffect(() => {
@@ -53,13 +115,16 @@ export function useTerminalMounting(activeSession: Session | null) {
 		setMountedTerminalSessionIds((prev) => {
 			const filtered = prev.filter((id) => liveIds.has(id));
 			if (filtered.length !== prev.length) {
-				// Also clean up the snapshot ref.
+				// Also clean up the snapshot and handle refs.
 				prev
 					.filter((id) => !liveIds.has(id))
-					.forEach((id) => mountedTerminalSessionsRef.current.delete(id));
+					.forEach((id) => {
+						mountedTerminalSessionsRef.current.delete(id);
+						terminalViewRefs.current.delete(id);
+					});
 				return filtered;
 			}
-			return prev; // Same reference → no re-render
+			return prev; // Same reference -> no re-render
 		});
 	}, [allSessionIds]);
 

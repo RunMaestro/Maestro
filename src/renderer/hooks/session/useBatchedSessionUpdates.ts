@@ -265,12 +265,13 @@ export function useBatchedSessionUpdates(
 								// ThinkingMode. The matching exit-time clear lives in
 								// useAgentListeners -> cleanupExitedTabLogs.
 								const hasStdout = logChannels.some((log) => !log.isStderr);
-								const updatedLogs = tab.logs.filter((log) => {
-									if (hasStdout && log.source === 'thinking') {
-										return tab.showThinking === 'sticky';
-									}
-									return true;
-								});
+								const shouldDropThinking =
+									hasStdout &&
+									tab.showThinking !== 'sticky' &&
+									tab.logs.some((log) => log.source === 'thinking');
+								const updatedLogs = shouldDropThinking
+									? tab.logs.filter((log) => log.source !== 'thinking')
+									: tab.logs.slice();
 								for (const logData of logChannels) {
 									const lastLog = updatedLogs[updatedLogs.length - 1];
 
@@ -516,18 +517,22 @@ export function useBatchedSessionUpdates(
 							if (!acc.deliveredTabs?.has(tab.id)) return tab;
 
 							// Find the last undelivered user message and mark it delivered
-							const lastUserIndex = tab.logs
-								.map((log, i) => ({ log, i }))
-								.filter(({ log }) => log.source === 'user' && !log.delivered)
-								.pop()?.i;
+							let lastUserIndex = -1;
+							for (let i = tab.logs.length - 1; i >= 0; i--) {
+								const log = tab.logs[i];
+								if (log.source === 'user' && !log.delivered) {
+									lastUserIndex = i;
+									break;
+								}
+							}
 
-							if (lastUserIndex === undefined) return tab;
+							if (lastUserIndex === -1) return tab;
 
+							const nextLogs = tab.logs.slice();
+							nextLogs[lastUserIndex] = { ...tab.logs[lastUserIndex], delivered: true };
 							return {
 								...tab,
-								logs: tab.logs.map((log, i) =>
-									i === lastUserIndex ? { ...log, delivered: true } : log
-								),
+								logs: nextLogs,
 							};
 						}),
 					};

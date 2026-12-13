@@ -8,11 +8,30 @@ import type {
 	LiveSessionInfo,
 	MessageHandlerCallbacks,
 	MessageHandlerContext,
+	SessionDetailForHandler,
 	WebClient,
 	WebClientMessage,
 } from './types';
 
 export const LOG_CONTEXT = 'WebServer';
+
+/**
+ * Read session metadata for WS handlers without resolving tab logs or
+ * synchronously base64-encoding screenshot refs from disk.
+ */
+export function getSessionMetadata(
+	ctx: MessageHandlerContext,
+	sessionId: string
+): SessionDetailForHandler | null {
+	const fn = ctx.callbacks.getSessionDetail as
+		| ((
+				sessionId: string,
+				tabId?: string,
+				options?: { includeLogs?: boolean }
+		  ) => SessionDetailForHandler | null)
+		| undefined;
+	return fn ? fn(sessionId, undefined, { includeLogs: false }) : null;
+}
 
 export type MessageHandlerFn = (
 	ctx: MessageHandlerContext,
@@ -185,7 +204,7 @@ export function createDomainCommandHandler<
 		logger.info(spec.logLine(request), LOG_CONTEXT);
 
 		const sessionId = spec.getSessionId?.(request);
-		if (sessionId && !ctx.callbacks.getSessionDetail?.(sessionId)) {
+		if (sessionId && !getSessionMetadata(ctx, sessionId)) {
 			sendResult({ success: false, error: `Session not found: ${sessionId}` });
 			return;
 		}

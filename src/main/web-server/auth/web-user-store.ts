@@ -28,6 +28,13 @@ import {
 } from '../../../shared/webLogin';
 import { hashPassword, verifyPassword } from './password';
 
+const AUTH_POLICY_VERSION_KEY = Symbol.for('maestro.authPolicyVersion');
+
+function bumpAuthPolicyVersion(): void {
+	const store = globalThis as unknown as Record<symbol, number | undefined>;
+	store[AUTH_POLICY_VERSION_KEY] = (store[AUTH_POLICY_VERSION_KEY] ?? 1) + 1;
+}
+
 const LOG_CONTEXT = 'WebLogin';
 
 export const WEB_USERS_FILE = 'web-users.json';
@@ -76,11 +83,38 @@ function toActing(u: WebUserRecord): WebActingUser {
 
 export class WebUserStore {
 	private data: WebUsersFile = { ...EMPTY, users: [], sessions: [] };
+	private usersById = new Map<string, WebUserRecord>();
+	private usersByUsername = new Map<string, WebUserRecord>();
+	private sessionsById = new Map<string, WebSessionRecord>();
+	private version = 0;
 	private loaded = false;
 	private writeChain: Promise<void> = Promise.resolve();
 	private readonly listeners = new Set<() => void>();
 
 	constructor(private readonly filePath: string) {}
+
+	/** Monotonic mutation version for O(1) WebSocket session auth caching. */
+	getVersion(): number {
+		return this.version;
+	}
+
+	private bumpVersion(): void {
+		this.version += 1;
+		bumpAuthPolicyVersion();
+	}
+
+	private rebuildIndexes(): void {
+		this.usersById.clear();
+		this.usersByUsername.clear();
+		this.sessionsById.clear();
+		for (const u of this.data.users) {
+			this.usersById.set(u.id, u);
+			this.usersByUsername.set(u.username, u);
+		}
+		for (const s of this.data.sessions) {
+			this.sessionsById.set(s.id, s);
+		}
+	}
 
 	/** Read the file once. Missing or unreadable reads as empty; a corrupt file is kept aside. */
 	load(): void {
@@ -95,6 +129,8 @@ export class WebUserStore {
 				sessions: Array.isArray(raw.sessions) ? raw.sessions : [],
 			};
 			this.pruneExpired();
+			this.rebuildIndexes();
+			this.bumpVersion();
 		} catch (err) {
 			logger.error(`Could not read ${this.filePath}; starting with no accounts`, LOG_CONTEXT, err);
 		}
@@ -107,6 +143,7 @@ export class WebUserStore {
 	}
 
 	private persist(): Promise<void> {
+		this.bumpVersion();
 		const snapshot: WebUsersFile = {
 			version: 1,
 			users: this.data.users.map((u) => ({ ...u })),
@@ -128,14 +165,36 @@ export class WebUserStore {
 
 	private pruneExpired(): void {
 		const now = Date.now();
-		this.data.sessions = this.data.sessions.filter((s) => s.expiresAt > now);
+		if (this.data.sessions.length === 0) return;
+		let kept: WebSessionRecord[] | null = null;
+		for (let i = 0; i < this.data.sessions.length; i++) {
+			const s = this.data.sessions[i];
+			if (s.expiresAt <= now) {
+				this.sessionsById.delete(s.id);
+				if (!kept) kept = this.data.sessions.slice(0, i);
+			} else if (kept) {
+				kept.push(s);
+			}
+		}
+		if (kept) this.data.sessions = kept;
+	}
+
+	private removeSessionsForUser(userId: string): void {
+		if (this.data.sessions.length === 0) return;
+		this.data.sessions = this.data.sessions.filter((s) => {
+			if (s.userId === userId) {
+				this.sessionsById.delete(s.id);
+				return false;
+			}
+			return true;
+		});
 	}
 
 	// ---- accounts ----
 
 	hasUsers(): boolean {
 		this.load();
-		return this.data.users.length > 0;
+		return this.usersById.size > 0;
 	}
 
 	listUsers(): WebUserPublic[] {
@@ -145,13 +204,13 @@ export class WebUserStore {
 
 	getUser(id: string): WebUserPublic | undefined {
 		this.load();
-		const u = this.data.users.find((x) => x.id === id);
+		const u = this.usersById.get(id);
 		return u ? toPublic(u) : undefined;
 	}
 
 	private findByUsername(username: string): WebUserRecord | undefined {
 		const norm = normalizeWebUsername(username);
-		return this.data.users.find((u) => u.username === norm);
+		return this.usersByUsername.get(norm);
 	}
 
 	/** Throws with a user-facing message on a bad username, password, or duplicate. */
@@ -176,6 +235,8 @@ export class WebUserStore {
 			passwordHash: await hashPassword(input.password),
 		};
 		this.data.users.push(record);
+		this.usersById.set(record.id, record);
+		this.usersByUsername.set(record.username, record);
 		await this.persist();
 		return toPublic(record);
 	}
@@ -184,17 +245,17 @@ export class WebUserStore {
 		this.load();
 		const passwordError = validateWebPassword(password);
 		if (passwordError) throw new Error(passwordError);
-		const u = this.data.users.find((x) => x.id === id);
+		const u = this.usersById.get(id);
 		if (!u) throw new Error('No such account.');
 		u.passwordHash = await hashPassword(password);
 		// A reset ends every browser session for the account.
-		this.data.sessions = this.data.sessions.filter((s) => s.userId !== id);
+		this.removeSessionsForUser(id);
 		await this.persist();
 	}
 
 	async setDisplayName(id: string, displayName: string): Promise<WebUserPublic> {
 		this.load();
-		const u = this.data.users.find((x) => x.id === id);
+		const u = this.usersById.get(id);
 		if (!u) throw new Error('No such account.');
 		u.displayName = normalizeWebDisplayName(displayName, u.username);
 		await this.persist();
@@ -203,11 +264,11 @@ export class WebUserStore {
 
 	async setDisabled(id: string, disabled: boolean): Promise<WebUserPublic> {
 		this.load();
-		const u = this.data.users.find((x) => x.id === id);
+		const u = this.usersById.get(id);
 		if (!u) throw new Error('No such account.');
 		if (disabled) {
 			u.disabled = true;
-			this.data.sessions = this.data.sessions.filter((s) => s.userId !== id);
+			this.removeSessionsForUser(id);
 		} else {
 			delete u.disabled;
 		}
@@ -217,10 +278,12 @@ export class WebUserStore {
 
 	async deleteUser(id: string): Promise<void> {
 		this.load();
-		const before = this.data.users.length;
+		const existing = this.usersById.get(id);
+		if (!existing) throw new Error('No such account.');
+		this.usersById.delete(id);
+		this.usersByUsername.delete(existing.username);
 		this.data.users = this.data.users.filter((u) => u.id !== id);
-		if (this.data.users.length === before) throw new Error('No such account.');
-		this.data.sessions = this.data.sessions.filter((s) => s.userId !== id);
+		this.removeSessionsForUser(id);
 		await this.persist();
 	}
 
@@ -233,7 +296,7 @@ export class WebUserStore {
 	 */
 	async login(username: string, password: string): Promise<WebLoginResult> {
 		this.load();
-		if (this.data.users.length === 0) return { ok: false, reason: 'no-users' };
+		if (this.usersById.size === 0) return { ok: false, reason: 'no-users' };
 		const u = this.findByUsername(username);
 		const hash = u?.passwordHash ?? DUMMY_HASH;
 		const matches = await verifyPassword(typeof password === 'string' ? password : '', hash);
@@ -249,22 +312,24 @@ export class WebUserStore {
 		u.lastLoginAt = now;
 		this.pruneExpired();
 		this.data.sessions.push(session);
+		this.sessionsById.set(session.id, session);
 		await this.persist();
 		return { ok: true, user: toActing(u), sessionId: session.id };
 	}
 
 	/**
-	 * The account behind a session id, or `undefined` when the session is
-	 * unknown, expired, or its account is gone or disabled. Slides the expiry
-	 * forward without waiting on the write.
+	 * Resolve a session id together with its expiry timestamp for O(1) cached
+	 * authorization checks on long-lived WebSocket connections.
 	 */
-	resolveSession(sessionId: string | undefined): WebActingUser | undefined {
+	resolveSessionWithExpiry(
+		sessionId: string | undefined
+	): { user: WebActingUser; expiresAt: number } | undefined {
 		if (!sessionId) return undefined;
 		this.load();
 		const now = Date.now();
-		const s = this.data.sessions.find((x) => x.id === sessionId);
+		const s = this.sessionsById.get(sessionId);
 		if (!s || s.expiresAt <= now) return undefined;
-		const u = this.data.users.find((x) => x.id === s.userId);
+		const u = this.usersById.get(s.userId);
 		if (!u || u.disabled) return undefined;
 		const slid = now + WEB_SESSION_TTL_MS;
 		// Persist the slide at most once a day per session; the file is not
@@ -273,21 +338,34 @@ export class WebUserStore {
 			s.expiresAt = slid;
 			void this.persist();
 		}
-		return toActing(u);
+		return { user: toActing(u), expiresAt: s.expiresAt };
+	}
+
+	/**
+	 * The account behind a session id, or `undefined` when the session is
+	 * unknown, expired, or its account is gone or disabled. Slides the expiry
+	 * forward without waiting on the write.
+	 */
+	resolveSession(sessionId: string | undefined): WebActingUser | undefined {
+		return this.resolveSessionWithExpiry(sessionId)?.user;
 	}
 
 	async logout(sessionId: string | undefined): Promise<void> {
 		if (!sessionId) return;
 		this.load();
-		const before = this.data.sessions.length;
+		if (!this.sessionsById.delete(sessionId)) return;
 		this.data.sessions = this.data.sessions.filter((s) => s.id !== sessionId);
-		if (this.data.sessions.length !== before) await this.persist();
+		await this.persist();
 	}
 
 	/** Test seam. */
 	resetForTests(): void {
 		this.data = { version: 1, users: [], sessions: [] };
+		this.usersById.clear();
+		this.usersByUsername.clear();
+		this.sessionsById.clear();
 		this.loaded = true;
+		this.bumpVersion();
 	}
 }
 

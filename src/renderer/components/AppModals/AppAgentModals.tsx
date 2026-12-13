@@ -29,7 +29,10 @@ const ProviderInstallModal = lazy(() =>
 );
 import { useAgentStore } from '../../stores/agentStore';
 import { replayAfterAuth } from '../../stores/retryStore';
-import { SshUnreachableModal } from '../SshUnreachableModal';
+import { useSshOutageStore } from '../../stores/sshOutageStore';
+const SshUnreachableModal = lazy(() =>
+	import('../SshUnreachableModal').then((m) => ({ default: m.SshUnreachableModal }))
+);
 const MergeSessionModal = lazy(() =>
 	import('../MergeSessionModal').then((m) => ({ default: m.MergeSessionModal }))
 );
@@ -181,6 +184,7 @@ export const AppAgentModals = memo(function AppAgentModals({
 	// flag in the session store, and must not be offered while the flag is off.
 	const pianolaEnabled = useSettingsStore((st) => st.encoreFeatures?.pianola);
 	const transferTargets = filterSessionsVisibleInSidebar(sessions, { pianolaEnabled });
+	const hasSshOutages = useSshOutageStore((s) => Object.keys(s.outages).length > 0);
 	// Self-sourced (Tier 1B): the re-authentication modal is opened from the
 	// agent-error listener and from Cue pipeline failures, neither of which
 	// routes through App.tsx's modal props. It is keyed by PROVIDER - the roster
@@ -311,9 +315,11 @@ export const AppAgentModals = memo(function AppAgentModals({
 			)}
 
 			{/* --- SSH REMOTE UNREACHABLE (one per remote, self-sourced) --- */}
-			<LazyBoundary>
-				<SshUnreachableModal theme={theme} sessions={sessions} />
-			</LazyBoundary>
+			{hasSshOutages && (
+				<LazyBoundary>
+					<SshUnreachableModal theme={theme} sessions={sessions} />
+				</LazyBoundary>
+			)}
 
 			{/* --- AGENT ERROR MODAL (group chats) --- */}
 			{groupChatError && (

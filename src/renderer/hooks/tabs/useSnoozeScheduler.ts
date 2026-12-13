@@ -38,8 +38,10 @@ import {
 import { logger } from '../../utils/logger';
 import type { Session, SnoozedGroupMember, SnoozedTabEntry } from '../../types';
 
-/** How often to check for due snoozes. */
-const SWEEP_INTERVAL_MS = 15_000;
+/** Maximum delay before re-checking the earliest upcoming snooze wake time. */
+const MAX_SNOOZE_TIMER_MS = 60_000;
+/** Past-due threshold for logging that a wake fired late after app restart. */
+const OVERDUE_LOG_THRESHOLD_MS = 30_000;
 
 /** A wake that happened, pending its notification. */
 interface PendingWake {
@@ -134,7 +136,7 @@ export function useSnoozeScheduler(): void {
 		);
 
 		for (const wake of pending) {
-			const wasOverdue = now - wake.wakeAt > SWEEP_INTERVAL_MS * 2;
+			const wasOverdue = now - wake.wakeAt > OVERDUE_LOG_THRESHOLD_MS;
 			logger.info(
 				`[snooze] woke tab ${wake.tabId} in session ${wake.sessionId}${
 					wasOverdue ? ' (overdue - fired late after app restart)' : ''
@@ -250,15 +252,79 @@ export function useSnoozeScheduler(): void {
 		).then((results) => applyWakes(new Set(results.filter((id): id is string => id !== null))));
 	}, [applyWakes]);
 
-	useEffect(() => {
-		// Immediate sweep catches wakes missed while the app was closed.
-		sweep();
-		const timer = window.setInterval(sweep, SWEEP_INTERVAL_MS);
-		return () => window.clearInterval(timer);
-	}, [sweep]);
+	const timerRef = useRef<number | null>(null);
 
-	// The interval stalls while the machine is asleep, so re-sweep whenever the
-	// window regains focus - otherwise a wake due overnight waits for the next
-	// tick after wake-from-sleep.
-	useEventListener('focus', sweep);
+	const clearScheduledTimer = useCallback(() => {
+		if (timerRef.current !== null) {
+			window.clearTimeout(timerRef.current);
+			timerRef.current = null;
+		}
+	}, []);
+
+	/**
+	 * Arm a single `setTimeout` for the earliest pending `wakeAt` across live
+	 * agents (capped at 60s so clock skew/sleep gaps stay bounded). When zero
+	 * tabs are snoozed, no timer is scheduled at all.
+	 */
+	const scheduleNextRef = useRef<() => void>(() => {});
+
+	const scheduleNext = useCallback(() => {
+		clearScheduledTimer();
+		const sessions = filterLiveAgents(
+			useSessionStore.getState().sessions,
+			useSettingsStore.getState().encoreFeatures
+		);
+		let earliestWakeAt: number | null = null;
+		for (const session of sessions) {
+			const snoozed = session.snoozedTabs;
+			if (!snoozed || snoozed.length === 0) continue;
+			for (const entry of snoozed) {
+				if (wokenRef.current.has(entry.id)) continue;
+				if (earliestWakeAt === null || entry.wakeAt < earliestWakeAt) {
+					earliestWakeAt = entry.wakeAt;
+				}
+			}
+		}
+		if (earliestWakeAt === null) return;
+		const delay = Math.min(MAX_SNOOZE_TIMER_MS, Math.max(1, earliestWakeAt - Date.now()));
+		timerRef.current = window.setTimeout(() => {
+			timerRef.current = null;
+			sweep();
+			scheduleNextRef.current();
+		}, delay);
+	}, [clearScheduledTimer, sweep]);
+	scheduleNextRef.current = scheduleNext;
+
+	const sweepAndReschedule = useCallback(() => {
+		sweep();
+		scheduleNext();
+	}, [sweep, scheduleNext]);
+
+	useEffect(() => {
+		// Immediate sweep catches wakes missed while the app was closed, then arms
+		// a single timeout only if any snoozed tabs remain.
+		sweepAndReschedule();
+
+		// Re-arm whenever sessions or encoreFeatures change (e.g., user snoozes a
+		// tab, wakes one manually, or toggles a dormant agent live). Never calls
+		// sweep() synchronously so mutations stay pure and focus-recovery tests
+		// observe async scheduling.
+		const unsubSessions = useSessionStore.subscribe(() => {
+			scheduleNext();
+		});
+		const unsubSettings = useSettingsStore.subscribe(() => {
+			scheduleNext();
+		});
+
+		return () => {
+			unsubSessions();
+			unsubSettings();
+			clearScheduledTimer();
+		};
+	}, [sweepAndReschedule, scheduleNext, clearScheduledTimer]);
+
+	// Timers stall while the machine is asleep, so re-sweep whenever the window
+	// regains focus - otherwise a wake due overnight waits for the next tick
+	// after wake-from-sleep.
+	useEventListener('focus', sweepAndReschedule);
 }

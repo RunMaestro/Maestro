@@ -35,6 +35,7 @@
  * is not a boundary against a signed-in client that sets out to get around it.
  */
 
+import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
@@ -80,6 +81,226 @@ let contextProvider: () => BridgeGuardContext = defaultContext;
 /** Test seam. Pass null to restore the Electron-backed default. */
 export function setBridgeGuardContextProvider(provider: (() => BridgeGuardContext) | null): void {
 	contextProvider = provider ?? defaultContext;
+	protectedPathsSnapshot = null;
+	realpathLru.clear();
+}
+
+const PROTECTED_PATHS_TTL_MS = 2_000;
+const REALPATH_LRU_TTL_MS = 2_000;
+const REALPATH_LRU_MAX = 256;
+
+interface ProtectedPathsSnapshot {
+	key: string;
+	cachedAt: number;
+	protectedRoots: Array<{ raw: string; folded: string }>;
+	protectedFiles: Array<{ raw: string; folded: string }>;
+	protectedBasenames: Set<string>;
+	protectedSegments: Set<string>;
+	cwdReal: string;
+	cwdFolded: string;
+	cwdMtimeMs: number | null;
+	cwdIsInsideProtected: boolean;
+	cwdIsAncestorOfProtected: boolean;
+	cwdSymlinkNames: Set<string> | null;
+}
+
+let protectedPathsSnapshot: ProtectedPathsSnapshot | null = null;
+const realpathLru = new Map<string, { real: string; at: number }>();
+
+function getCachedRealpath(p: string, now: number): string | undefined {
+	const entry = realpathLru.get(p);
+	if (!entry) return undefined;
+	if (now - entry.at >= REALPATH_LRU_TTL_MS) {
+		realpathLru.delete(p);
+		return undefined;
+	}
+	// Refresh LRU order.
+	realpathLru.delete(p);
+	realpathLru.set(p, entry);
+	return entry.real;
+}
+
+function setCachedRealpath(p: string, real: string, now: number): void {
+	if (realpathLru.has(p)) {
+		realpathLru.delete(p);
+	} else if (realpathLru.size >= REALPATH_LRU_MAX) {
+		const oldestKey = realpathLru.keys().next().value;
+		if (oldestKey !== undefined) realpathLru.delete(oldestKey);
+	}
+	realpathLru.set(p, { real, at: now });
+}
+
+/**
+ * Resolve symlinks through the nearest existing ancestor, consulting a short-TTL
+ * positive-only LRU cache so repeated directory/cwd lookups do not repeat syscalls.
+ * Negative (ENOENT) results are never cached so newly created symlinks are seen immediately.
+ */
+function cachedRealpathThroughAncestor(resolved: string, now: number): string {
+	const directHit = getCachedRealpath(resolved, now);
+	if (directHit !== undefined) return directHit;
+
+	let current = resolved;
+	const rest: string[] = [];
+	while (true) {
+		const cached = getCachedRealpath(current, now);
+		if (cached !== undefined) {
+			return rest.length > 0 ? path.join(cached, ...rest.reverse()) : cached;
+		}
+		try {
+			const real = fs.realpathSync.native(current);
+			setCachedRealpath(current, real, now);
+			return rest.length > 0 ? path.join(real, ...rest.reverse()) : real;
+		} catch {
+			const parent = path.dirname(current);
+			if (parent === current) return resolved;
+			rest.push(path.basename(current));
+			current = parent;
+		}
+	}
+}
+
+function statCwdMtime(cwd: string): number | null {
+	try {
+		return fs.statSync(cwd).mtimeMs;
+	} catch {
+		return null;
+	}
+}
+
+function readCwdSymlinkNames(cwd: string, platform: NodeJS.Platform): Set<string> | null {
+	try {
+		const entries = fs.readdirSync(cwd, { withFileTypes: true });
+		const symlinks = new Set<string>();
+		for (const entry of entries) {
+			if (entry.isSymbolicLink()) {
+				symlinks.add(foldPathCase(entry.name, platform));
+			}
+		}
+		return symlinks;
+	} catch {
+		return null;
+	}
+}
+
+function addPathSegments(target: Set<string>, p: string, platform: NodeJS.Platform): void {
+	const folded = foldPathCase(p, platform);
+	for (const part of folded.split(/[/\\]+/)) {
+		if (part) target.add(part);
+	}
+}
+
+function getProtectedPathsSnapshot(ctx: BridgeGuardContext, now: number): ProtectedPathsSnapshot {
+	const cliInfo = cliServerInfoPath();
+	const cwd = process.cwd();
+	const key = `${ctx.userDataDir ?? ''}\0${cliInfo}\0${ctx.platform}\0${cwd}`;
+	if (
+		protectedPathsSnapshot &&
+		protectedPathsSnapshot.key === key &&
+		now - protectedPathsSnapshot.cachedAt < PROTECTED_PATHS_TTL_MS
+	) {
+		const mtimeMs = statCwdMtime(cwd);
+		if (mtimeMs !== null && mtimeMs === protectedPathsSnapshot.cwdMtimeMs) {
+			return protectedPathsSnapshot;
+		}
+	}
+
+	const roots: string[] = [];
+	const files: string[] = [cliInfo];
+	if (ctx.userDataDir) {
+		roots.push(path.join(ctx.userDataDir, COMPUTER_HISTORY_DIR_NAME));
+		files.push(path.join(ctx.userDataDir, 'cli-server.json'));
+	}
+	for (const f of [...files]) files.push(`${f}.tmp`);
+	const fold = (p: string) => foldPathCase(realpathThroughAncestor(path.resolve(p)), ctx.platform);
+	const protectedRoots = roots.map((r) => ({ raw: r, folded: fold(r) }));
+	const protectedFiles = files.map((f) => ({ raw: f, folded: fold(f) }));
+
+	const protectedBasenames = new Set<string>();
+	const protectedSegments = new Set<string>();
+	for (const root of protectedRoots) {
+		protectedBasenames.add(foldPathCase(path.basename(root.raw), ctx.platform));
+		protectedBasenames.add(foldPathCase(path.basename(root.folded), ctx.platform));
+		addPathSegments(protectedSegments, root.raw, ctx.platform);
+		addPathSegments(protectedSegments, root.folded, ctx.platform);
+	}
+	for (const file of protectedFiles) {
+		protectedBasenames.add(foldPathCase(path.basename(file.raw), ctx.platform));
+		protectedBasenames.add(foldPathCase(path.basename(file.folded), ctx.platform));
+		addPathSegments(protectedSegments, file.raw, ctx.platform);
+		addPathSegments(protectedSegments, file.folded, ctx.platform);
+	}
+
+	const cwdReal = realpathThroughAncestor(cwd);
+	const cwdFolded = foldPathCase(cwdReal, ctx.platform);
+	setCachedRealpath(cwd, cwdReal, now);
+
+	let cwdIsInsideProtected = false;
+	let cwdIsAncestorOfProtected = false;
+	for (const root of protectedRoots) {
+		if (isPathWithin(cwdFolded, root.folded)) cwdIsInsideProtected = true;
+		if (isPathWithin(root.folded, cwdFolded)) cwdIsAncestorOfProtected = true;
+	}
+	for (const file of protectedFiles) {
+		if (cwdFolded === file.folded) cwdIsInsideProtected = true;
+		if (isPathWithin(file.folded, cwdFolded)) cwdIsAncestorOfProtected = true;
+	}
+
+	const snapshot: ProtectedPathsSnapshot = {
+		key,
+		cachedAt: now,
+		protectedRoots,
+		protectedFiles,
+		protectedBasenames,
+		protectedSegments,
+		cwdReal,
+		cwdFolded,
+		cwdMtimeMs: statCwdMtime(cwd),
+		cwdIsInsideProtected,
+		cwdIsAncestorOfProtected,
+		cwdSymlinkNames: readCwdSymlinkNames(cwd, ctx.platform),
+	};
+	protectedPathsSnapshot = snapshot;
+	return snapshot;
+}
+
+/**
+ * True when a trimmed single-segment string is provably unable to resolve to a
+ * protected path (or an ancestor of one on destructive channels), avoiding
+ * `path.resolve` + `realpathSync.native` syscalls on plain object keys, UUIDs,
+ * status labels, and prose.
+ */
+function canFastRejectSingleSegment(
+	v: string,
+	snapshot: ProtectedPathsSnapshot,
+	platform: NodeJS.Platform,
+	destructive: boolean
+): boolean {
+	if (snapshot.cwdIsInsideProtected || snapshot.cwdSymlinkNames === null) return false;
+	if (v === '.' || v === '..' || v.startsWith('~') || v.startsWith('file://')) return false;
+	if (v.includes('/') || v.includes('\\')) return false;
+	const colonIdx = v.indexOf(':');
+	if (colonIdx >= 0) {
+		if (colonIdx === 1) return false;
+		if (platform === 'win32') {
+			const baseBeforeColon = foldPathCase(v.slice(0, colonIdx), platform);
+			if (
+				snapshot.protectedBasenames.has(baseBeforeColon) ||
+				snapshot.cwdSymlinkNames.has(baseBeforeColon) ||
+				(destructive &&
+					snapshot.cwdIsAncestorOfProtected &&
+					snapshot.protectedSegments.has(baseBeforeColon))
+			) {
+				return false;
+			}
+		}
+	}
+	const folded = foldPathCase(v, platform);
+	if (snapshot.protectedBasenames.has(folded)) return false;
+	if (snapshot.cwdSymlinkNames.has(folded)) return false;
+	if (destructive && snapshot.cwdIsAncestorOfProtected && snapshot.protectedSegments.has(folded)) {
+		return false;
+	}
+	return true;
 }
 
 /**
@@ -160,16 +381,9 @@ export function findProtectedPathArg(
 	args: readonly unknown[],
 	ctx: BridgeGuardContext
 ): ProtectedPathHit | null {
-	const roots: string[] = [];
-	const files: string[] = [cliServerInfoPath()];
-	if (ctx.userDataDir) {
-		roots.push(path.join(ctx.userDataDir, COMPUTER_HISTORY_DIR_NAME));
-		files.push(path.join(ctx.userDataDir, 'cli-server.json'));
-	}
-	for (const f of [...files]) files.push(`${f}.tmp`);
-	const fold = (p: string) => foldPathCase(realpathThroughAncestor(path.resolve(p)), ctx.platform);
-	const protectedRoots = roots.map((r) => ({ raw: r, folded: fold(r) }));
-	const protectedFiles = files.map((f) => ({ raw: f, folded: fold(f) }));
+	const now = Date.now();
+	const snapshot = getProtectedPathsSnapshot(ctx, now);
+	const { protectedRoots, protectedFiles } = snapshot;
 	const destructive = TREE_CHANNEL_RE.test(channel);
 
 	const strings: string[] = [];
@@ -177,10 +391,16 @@ export function findProtectedPathArg(
 	if (!complete && STRICT_SCAN_CHANNEL_RE.test(channel) && protectedRoots.length > 0) {
 		return { argument: '(arguments too large to check)', protectedPath: protectedRoots[0].raw };
 	}
+	const checked = new Set<string>();
 	for (const s of strings) {
-		const resolved = toPath(s);
+		if (checked.has(s)) continue;
+		checked.add(s);
+		const trimmed = s.trim();
+		if (!trimmed || trimmed.length > MAX_PATH_CHARS || trimmed.includes('\0')) continue;
+		if (canFastRejectSingleSegment(trimmed, snapshot, ctx.platform, destructive)) continue;
+		const resolved = toPath(trimmed);
 		if (!resolved) continue;
-		const candidate = foldPathCase(realpathThroughAncestor(resolved), ctx.platform);
+		const candidate = foldPathCase(cachedRealpathThroughAncestor(resolved, now), ctx.platform);
 		for (const root of protectedRoots) {
 			if (isPathWithin(candidate, root.folded)) return { argument: s, protectedPath: root.raw };
 			if (destructive && isPathWithin(root.folded, candidate)) {

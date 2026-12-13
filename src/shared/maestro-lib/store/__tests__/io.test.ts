@@ -198,6 +198,60 @@ describe('store I/O', () => {
 				)
 			).resolves.toBeDefined();
 		});
+
+		it('refuses a newer schema marker at the end of a large conf-layout file without full read', async () => {
+			const large = {
+				sessions: Array.from({ length: 40 }, (_, i) => ({
+					id: `session-${i}`,
+					name: `Long session name number ${i} for padding beyond 512 bytes`,
+				})),
+				[STORE_SCHEMA_KEY]: 7,
+			};
+			const text = JSON.stringify(large, null, '\t');
+			expect(Buffer.byteLength(text, 'utf-8')).toBeGreaterThan(1024);
+			fs.writeFileSync(sessionsFile, text);
+
+			await expect(
+				writeStoreDocument(sessionsFile, { sessions: [{ id: 'a' }] })
+			).rejects.toBeInstanceOf(StoreWriteError);
+		});
+
+		it('falls back to full read for a large non-conf minified file with marker at the end', async () => {
+			const large = {
+				sessions: Array.from({ length: 40 }, (_, i) => ({
+					id: `session-${i}`,
+					name: `Session ${i} padding to exceed 512 byte schema prefix window`,
+				})),
+				[STORE_SCHEMA_KEY]: 8,
+			};
+			const minified = JSON.stringify(large);
+			expect(Buffer.byteLength(minified, 'utf-8')).toBeGreaterThan(1024);
+			fs.writeFileSync(sessionsFile, minified);
+
+			await expect(
+				writeStoreDocument(sessionsFile, { sessions: [{ id: 'a' }] })
+			).rejects.toBeInstanceOf(StoreWriteError);
+		});
+
+		it('writes a large conf-layout file and still backs up when emptied', async () => {
+			const large = {
+				sessions: Array.from({ length: 40 }, (_, i) => ({
+					id: `session-${i}`,
+					name: `Session ${i} padding to exceed 512 byte schema prefix window`,
+				})),
+			};
+			fs.writeFileSync(sessionsFile, JSON.stringify(large, null, '\t'));
+
+			const kept = await writeStoreDocument(sessionsFile, large, { registry: SESSIONS_REGISTRY });
+			expect(kept.backup).toEqual({ status: 'skipped' });
+
+			const wiped = await writeStoreDocument(
+				sessionsFile,
+				{ sessions: [] },
+				{ registry: SESSIONS_REGISTRY }
+			);
+			expect(wiped.backup).toMatchObject({ status: 'backed-up', count: 40 });
+		});
 	});
 
 	describe('wipe backup', () => {

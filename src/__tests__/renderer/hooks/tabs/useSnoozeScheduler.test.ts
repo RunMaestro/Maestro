@@ -229,18 +229,36 @@ describe('useSnoozeScheduler', () => {
 		expect(notifyToast).toHaveBeenCalledTimes(1);
 	});
 
-	it('does no work and touches no store when nothing is snoozed', () => {
+	it('does no work, schedules zero timers, and touches no store when nothing is snoozed', () => {
 		seedSession();
 		const setSessionsSpy = spyOnSetSessions();
 
 		renderHook(() => useSnoozeScheduler());
+		expect(vi.getTimerCount()).toBe(0);
 		act(() => {
 			vi.advanceTimersByTime(SWEEP_INTERVAL_MS * 4);
 		});
 
+		expect(vi.getTimerCount()).toBe(0);
 		expect(setSessionsSpy).not.toHaveBeenCalled();
 		expect(notifyToast).not.toHaveBeenCalled();
 		setSessionsSpy.mockRestore();
+	});
+
+	it('schedules a single timer only while snoozed tabs exist and clears it once all wake', () => {
+		seedSession();
+		snoozeInStore('b', Date.now() + 25_000, 'soon');
+
+		renderHook(() => useSnoozeScheduler());
+		expect(vi.getTimerCount()).toBe(1);
+
+		act(() => {
+			vi.advanceTimersByTime(25_000);
+		});
+
+		expect(currentSession().snoozedTabs).toHaveLength(0);
+		expect(notifyToast).toHaveBeenCalledTimes(1);
+		expect(vi.getTimerCount()).toBe(0);
 	});
 
 	it('releases the transcript mirror when a tab wakes', () => {

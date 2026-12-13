@@ -18,6 +18,7 @@ import { describe, it, expect } from 'vitest';
 import {
 	sidebarSessionEquality,
 	activeSessionChromeEquality,
+	rightPanelSessionEquality,
 } from '../../../renderer/stores/sessionEquality';
 import { agentModeFields, createMockSession } from '../../helpers/mockSession';
 import type { AITab, Session } from '../../../renderer/types';
@@ -271,5 +272,78 @@ describe('mode pill fields', () => {
 			],
 		};
 		expect(activeSessionChromeEquality(base, withHandoff)).toBe(false);
+	});
+});
+
+describe('rightPanelSessionEquality', () => {
+	it('returns true for identical references and both null', () => {
+		const s = createMockSession({ id: 'rp-1' });
+		expect(rightPanelSessionEquality(s, s)).toBe(true);
+		expect(rightPanelSessionEquality(null, null)).toBe(true);
+		expect(rightPanelSessionEquality(s, null)).toBe(false);
+		expect(rightPanelSessionEquality(null, s)).toBe(false);
+	});
+
+	it('ignores streaming, usage, queue, and fileExplorerScrollPos updates', () => {
+		const base = createMockSession({
+			id: 'rp-1',
+			aiTabs: [tab({ id: 't1', logs: [] })],
+			fileExplorerScrollPos: 0,
+		});
+		const streamed: Session = {
+			...base,
+			aiTabs: [
+				tab({
+					id: 't1',
+					logs: [{ id: 'l1', timestamp: 1, source: 'stdout', text: 'streaming token' }],
+				}),
+			],
+			aiLogs: [{ id: 'l2', timestamp: 2, source: 'stdout', text: 'ai' }],
+			shellLogs: [{ id: 'l3', timestamp: 3, source: 'stdout', text: 'sh' }],
+			usageStats: {
+				inputTokens: 100,
+				outputTokens: 50,
+				cacheReadInputTokens: 0,
+				cacheCreationInputTokens: 0,
+				totalCostUsd: 0.01,
+				contextWindow: 200_000,
+			},
+			contextUsage: 65,
+			currentCycleBytes: 4096,
+			currentCycleTokens: 1024,
+			executionQueue: [
+				{ id: 'q1', type: 'message', text: 'queued', timestamp: 1, tabId: 't1' } as any,
+			],
+			fileExplorerScrollPos: 420,
+		};
+		expect(rightPanelSessionEquality(base, streamed)).toBe(true);
+	});
+
+	it('returns false when RightPanel, FileExplorerPanel, HistoryPanel, or AutoRun fields change', () => {
+		const base = createMockSession({
+			id: 'rp-1',
+			name: 'Agent',
+			state: 'idle',
+			autoRunFolderPath: '/docs',
+			autoRunSelectedFile: 'Plan',
+			autoRunContent: '# Plan',
+			autoRunContentVersion: 1,
+			autoRunMode: 'edit',
+			fileTree: [],
+			fileExplorerExpanded: [],
+			changedFiles: [],
+		});
+
+		expect(rightPanelSessionEquality(base, { ...base, state: 'busy' })).toBe(false);
+		expect(rightPanelSessionEquality(base, { ...base, autoRunContent: '# Updated' })).toBe(false);
+		expect(rightPanelSessionEquality(base, { ...base, autoRunContentVersion: 2 })).toBe(false);
+		expect(rightPanelSessionEquality(base, { ...base, autoRunMode: 'preview' })).toBe(false);
+		expect(rightPanelSessionEquality(base, { ...base, fileTree: [] })).toBe(false);
+		expect(rightPanelSessionEquality(base, { ...base, fileExplorerExpanded: ['src'] })).toBe(false);
+		expect(rightPanelSessionEquality(base, { ...base, changedFiles: ['a.ts'] })).toBe(false);
+		expect(rightPanelSessionEquality(base, { ...base, fileTreeLoading: true })).toBe(false);
+		expect(rightPanelSessionEquality(base, { ...base, activeFileTabId: 'ft-1' })).toBe(false);
+		expect(rightPanelSessionEquality(base, { ...base, cwd: '/other' })).toBe(false);
+		expect(rightPanelSessionEquality(base, { ...base, sshRemoteId: 'remote-1' })).toBe(false);
 	});
 });

@@ -42,3 +42,59 @@ describe('thinking-chunk forwarding', () => {
 		]);
 	});
 });
+
+describe('stderr coalescing', () => {
+	let processManager: EventEmitter;
+	let safeSend: ReturnType<typeof vi.fn>;
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		processManager = new EventEmitter();
+		safeSend = vi.fn();
+		setupForwardingListeners(
+			processManager as never,
+			{
+				safeSend,
+				getWebServer: () => null,
+				patterns: { REGEX_AI_SUFFIX: /-ai$/, REGEX_AI_TAB_ID: /-ai-(.+)$/ },
+			} as never
+		);
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	const stderrCalls = () => safeSend.mock.calls.filter((call) => call[0] === 'process:stderr');
+
+	it('coalesces stderr chunks within the 16ms window and flushes early at 64 KB', () => {
+		processManager.emit('stderr', 's1', 'err1\n');
+		processManager.emit('stderr', 's1', 'err2\n');
+		expect(stderrCalls()).toHaveLength(0);
+
+		vi.advanceTimersByTime(16);
+		expect(stderrCalls()).toEqual([['process:stderr', 's1', 'err1\nerr2\n']]);
+
+		// Large burst >= 64 KB flushes immediately without waiting for timer
+		const big = 'x'.repeat(64 * 1024);
+		processManager.emit('stderr', 's1', big);
+		expect(stderrCalls()).toHaveLength(2);
+		expect(stderrCalls()[1][2]).toBe(big);
+	});
+
+	it('flushes buffered stderr immediately on command-exit and exit', () => {
+		processManager.emit('stderr', 'cmd-1', 'warning: ');
+		processManager.emit('stderr', 'cmd-1', 'bad flag\n');
+		processManager.emit('command-exit', 'cmd-1', 1);
+		expect(stderrCalls()).toEqual([['process:stderr', 'cmd-1', 'warning: bad flag\n']]);
+
+		processManager.emit('stderr', 'proc-2', 'fatal');
+		processManager.emit('exit', 'proc-2', 1);
+		expect(stderrCalls()).toHaveLength(2);
+		expect(stderrCalls()[1]).toEqual(['process:stderr', 'proc-2', 'fatal']);
+
+		// Advancing timers must not re-send already-flushed stderr
+		vi.advanceTimersByTime(100);
+		expect(stderrCalls()).toHaveLength(2);
+	});
+});

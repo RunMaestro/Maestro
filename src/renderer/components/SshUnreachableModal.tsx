@@ -29,7 +29,7 @@ import { Users } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { Modal } from './ui/Modal';
-import { getErrorIcon } from './AgentErrorModal';
+import { getErrorIcon } from './agentErrorIcons';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import {
 	agentsStoppedBy,

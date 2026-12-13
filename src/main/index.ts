@@ -304,7 +304,11 @@ import { startMainRuntimeDiagnostics } from './utils/main-runtime-diagnostics';
 // Extracted modules (Phase 1 refactoring)
 import { wireProcessListeners } from './process-listeners-wiring';
 // Phase 2 refactoring - dependency injection
-import { createSafeSend, isWebContentsAvailable } from './utils/safe-send';
+import {
+	createSafeSend,
+	isWebContentsAvailable,
+	setSafeSendRecipientFilter,
+} from './utils/safe-send';
 import { capabilitySnapshots, createSnapshotBroadcaster } from './agents/capability-snapshot';
 import { discoverAgentModels, setModelsRefreshedBroadcaster } from './agents/model-discovery';
 import type {
@@ -499,9 +503,11 @@ const { syncPath, bootstrapStore } = initializeStores({ productionDataPath });
 // inline as base64 inside maestro-sessions.json.
 configureImageStore(syncPath);
 
-// Get early settings before Sentry init (for crash reporting and GPU acceleration)
+// Get early settings before Sentry init (for crash reporting and GPU acceleration),
+// reusing the already-initialized settingsStore instead of opening a duplicate Store.
+const store = getSettingsStore();
 const { crashReportingEnabled, disableGpuAcceleration, useNativeTitleBar, autoHideMenuBar } =
-	getEarlySettings(syncPath);
+	getEarlySettings(syncPath, store);
 
 // Disable GPU hardware acceleration if user has opted out or in WSL environment
 // Must be called before app.ready event
@@ -513,7 +519,6 @@ if (disableGpuAcceleration) {
 
 // Generate installation ID on first run (one-time generation)
 // This creates a unique identifier per Maestro installation for telemetry differentiation
-const store = getSettingsStore();
 nativeCurrentTurns.setEnabled(isEncoreFeatureEnabled(store, 'pianola'));
 let installationId = store.get('installationId');
 // An installationId already on disk means this settings store existed before
@@ -880,6 +885,23 @@ const windowRegistry = new WindowRegistry();
 setSessionLifecycleRecipientFilter(
 	(window) => !isHostBrowserPageWindow(window) && !windowRegistry.isFeatureWindow(window)
 );
+// Offscreen host browser pages never subscribe to any Maestro IPC channel.
+// UI feature windows (Quick Chat, Cadenza HUD, Floating Widgets) only subscribe
+// to settings/theme/plugin-contribution/dataview invalidation broadcasts via
+// useWindowSettingsSync, useResolvedTheme, and useMarkdownDataview - never
+// high-volume app channels like process:data, stats:updated, or history changes.
+const FEATURE_WINDOW_ALLOWED_CHANNELS = new Set<string>([
+	'settings:externalChange',
+	'plugins:changed',
+	'dataview:changed',
+]);
+setSafeSendRecipientFilter((window, channel) => {
+	if (isHostBrowserPageWindow(window)) return false;
+	if (windowRegistry.isFeatureWindow(window)) {
+		return FEATURE_WINDOW_ALLOWED_CHANNELS.has(channel) || channel.startsWith('theme:');
+	}
+	return true;
+});
 const getWindowForSession = (sessionId: string): BrowserWindow | null => {
 	const ownerId = windowRegistry.getWindowForSession(sessionId);
 	const owner = ownerId ? windowRegistry.get(ownerId) : windowRegistry.getPrimary();
@@ -1402,9 +1424,16 @@ app
 					const data = await readFile(resolved);
 					const ext = path.extname(resolved).toLowerCase();
 					const contentType = mimeByExt[ext] ?? 'application/octet-stream';
+					const normalizedRel = rel.replace(/\\/g, '/');
+					const cacheControl = normalizedRel.startsWith('assets/')
+						? 'public, max-age=31536000, immutable'
+						: 'no-cache';
 					return new Response(new Uint8Array(data), {
 						status: 200,
-						headers: { 'content-type': contentType },
+						headers: {
+							'content-type': contentType,
+							'cache-control': cacheControl,
+						},
 					});
 				} catch (err) {
 					// Only swallow "file not found" - surface every other fs error
@@ -1595,67 +1624,71 @@ app
 			},
 		});
 
-		// Initialize core prompts from disk (must happen before features that use them).
+		// Initialize core prompts concurrently so disk reads overlap with IPC setup
+		// and `restoreWindows()` instead of blocking window creation. Prompt IPC
+		// handlers await readiness lazily via `waitForPromptsReady()`.
 		// A customizations file that is not valid JSON never reaches the catch below: the prompt
 		// manager moves it aside and starts from the bundled prompts. What does reach it is a
 		// missing BUNDLED prompt (a broken install, which a reinstall fixes) or a customizations
 		// file that cannot be read at all (permissions, disk).
-		try {
-			await initializePrompts();
-		} catch (error) {
-			logger.error(`Critical: Failed to initialize prompts: ${error}`, 'Startup');
-			await captureException(error instanceof Error ? error : new Error(String(error)), {
-				operation: 'startup:initializePrompts',
-			});
-			const { dialog } = await import('electron');
-			dialog.showErrorBox(
-				'Startup Error',
-				'Failed to load system prompts. Please reinstall the application.'
-			);
-			app.quit();
-			return;
-		}
+		const promptsReadyPromise = initializePrompts()
+			.then(async () => {
+				// One-time migration: bake standing instructions into moderator prompt customization
+				const standingInstructions =
+					(store.get('moderatorStandingInstructions', '') as string) || '';
+				const migratedKey = 'moderatorStandingInstructionsMigrated';
 
-		// One-time migration: bake standing instructions into moderator prompt customization
-		const standingInstructions = (store.get('moderatorStandingInstructions', '') as string) || '';
-		const migratedKey = 'moderatorStandingInstructionsMigrated';
+				if (standingInstructions && !store.get(migratedKey, false)) {
+					try {
+						const currentPrompt = getPrompt('group-chat-moderator-system');
 
-		if (standingInstructions && !store.get(migratedKey, false)) {
-			try {
-				const currentPrompt = getPrompt('group-chat-moderator-system');
+						// Only migrate if the exact standing instructions content isn't already in the prompt
+						if (!currentPrompt.includes(standingInstructions)) {
+							const sectionHeader = '## Standing Instructions';
+							const newSection = `${sectionHeader}\n\nThe following instructions apply to ALL group chat sessions. Follow them consistently:\n\n${standingInstructions}`;
 
-				// Only migrate if the exact standing instructions content isn't already in the prompt
-				if (!currentPrompt.includes(standingInstructions)) {
-					const sectionHeader = '## Standing Instructions';
-					const newSection = `${sectionHeader}\n\nThe following instructions apply to ALL group chat sessions. Follow them consistently:\n\n${standingInstructions}`;
-
-					let migratedPrompt: string;
-					if (currentPrompt.includes(sectionHeader)) {
-						migratedPrompt = currentPrompt.replace(
-							/## Standing Instructions[\s\S]*?(?=\n## |\s*$)/,
-							newSection
+							let migratedPrompt: string;
+							if (currentPrompt.includes(sectionHeader)) {
+								migratedPrompt = currentPrompt.replace(
+									/## Standing Instructions[\s\S]*?(?=\n## |\s*$)/,
+									newSection
+								);
+							} else {
+								migratedPrompt = `${currentPrompt}\n\n${newSection}`;
+							}
+							await savePrompt('group-chat-moderator-system', migratedPrompt);
+							logger.info(
+								'Migrated moderator standing instructions into prompt customization',
+								'Startup'
+							);
+						}
+						store.set(migratedKey, true);
+					} catch (err) {
+						await captureException(err instanceof Error ? err : new Error(String(err)), {
+							migratedKey,
+							standingInstructionsSlice: standingInstructions.slice(0, 200),
+						});
+						logger.warn(
+							'Failed to persist migrated moderator standing instructions, will retry next launch',
+							'Startup'
 						);
-					} else {
-						migratedPrompt = `${currentPrompt}\n\n${newSection}`;
 					}
-					await savePrompt('group-chat-moderator-system', migratedPrompt);
-					logger.info(
-						'Migrated moderator standing instructions into prompt customization',
-						'Startup'
-					);
 				}
-				store.set(migratedKey, true);
-			} catch (err) {
-				await captureException(err instanceof Error ? err : new Error(String(err)), {
-					migratedKey,
-					standingInstructionsSlice: standingInstructions.slice(0, 200),
+				return true;
+			})
+			.catch(async (error) => {
+				logger.error(`Critical: Failed to initialize prompts: ${error}`, 'Startup');
+				await captureException(error instanceof Error ? error : new Error(String(error)), {
+					operation: 'startup:initializePrompts',
 				});
-				logger.warn(
-					'Failed to persist migrated moderator standing instructions, will retry next launch',
-					'Startup'
+				const { dialog } = await import('electron');
+				dialog.showErrorBox(
+					'Startup Error',
+					'Failed to load system prompts. Please reinstall the application.'
 				);
-			}
-		}
+				app.quit();
+				return false;
+			});
 
 		// Load custom agent paths from settings
 		const customPaths = customPathsFromAgentConfigs(agentConfigsStore.get('configs', {}));
@@ -2249,10 +2282,22 @@ app
 			// [L3MaestroCue] cue engine lifecycle: reconcile (re)starts when the
 			// flag+grants hold; stopAll halts every watcher/poller/heartbeat without
 			// constructing a CueEngine when none exists yet.
-			maestroCue: createCueSupervisorHooks(
-				() => getOrCreateCueEngine(),
-				() => cueEngine
-			),
+			maestroCue: (() => {
+				const cueHooks = createCueSupervisorHooks(
+					() => getOrCreateCueEngine(),
+					() => cueEngine
+				);
+				return {
+					reconcile: () => {
+						timeZoneWatcher.start();
+						return cueHooks.reconcile();
+					},
+					stopAll: () => {
+						timeZoneWatcher.stop();
+						return cueHooks.stopAll();
+					},
+				};
+			})(),
 			// L5 usage-stats: `stats.sampler` - the background provider-quota
 			// sampling loop (UsageRefreshScheduler). Marketplace disable/revoke
 			// stops the timers; enable re-arms from the persisted intervals
@@ -4052,7 +4097,14 @@ app
 			);
 		}
 		installApplicationMenu();
-		store.onDidChange('encoreFeatures', (value) => setMenuEncoreFeatures(value));
+		store.onDidChange('encoreFeatures', (value) => {
+			setMenuEncoreFeatures(value);
+			if (isEncoreFeatureEnabled(store, 'maestroCue')) {
+				timeZoneWatcher.start();
+			} else {
+				timeZoneWatcher.stop();
+			}
+		});
 
 		logger.info('Restoring window layout', 'Startup');
 		restoreWindows();
@@ -4204,10 +4256,13 @@ app
 			}
 		});
 
-		void waitForRendererLoad.then((shouldStart) => {
+		void waitForRendererLoad.then(async (shouldStart) => {
 			if (!shouldStart || quitHandler?.isQuitConfirmed()) return;
-			// Start Cue engine if the Encore Feature flag is enabled
+			const promptsReady = await promptsReadyPromise;
+			if (!promptsReady || quitHandler?.isQuitConfirmed()) return;
+			// Start Cue engine and timezone watcher only if Maestro Cue is enabled
 			if (isEncoreFeatureEnabled(store, 'maestroCue')) {
+				timeZoneWatcher.start();
 				const engine = getOrCreateCueEngine();
 				if (engine) {
 					logger.info('Maestro Cue Encore Feature enabled - starting Cue engine', 'Startup');
@@ -4388,8 +4443,9 @@ app
 		// Start settings file watcher for external changes (e.g., maestro-cli settings set)
 		settingsWatcher.start();
 
-		// Start watching for system timezone changes (laptop crossing zones).
-		timeZoneWatcher.start();
+		// Note: timeZoneWatcher is started lazily only while Maestro Cue is enabled
+		// (see waitForRendererLoad, maestroCue lifecycle hooks, and encoreFeatures
+		// change listener). powerMonitor.on('resume') still calls timeZoneWatcher.check().
 
 		app.on('activate', () => {
 			// A floating widget left on screen is not an app window: the dock click
@@ -4450,10 +4506,15 @@ app
 			);
 			gpuWakeRecovery.onResume();
 			wakeStallGuard?.noteResume(sleptMs);
-			// Broadcast: every window runs its own Auto Run timers, so a secondary
-			// window must hear about the sleep too.
+			// Broadcast: every app window runs its own Auto Run timers, so a secondary
+			// app window must hear about the sleep too. Feature windows and offscreen
+			// host browser pages do not listen to app:systemResume.
 			for (const win of BrowserWindow.getAllWindows()) {
-				if (isWebContentsAvailable(win)) {
+				if (
+					isWebContentsAvailable(win) &&
+					!isHostBrowserPageWindow(win) &&
+					!windowRegistry.isFeatureWindow(win)
+				) {
 					win.webContents.send('app:systemResume', { sleptMs });
 				}
 			}

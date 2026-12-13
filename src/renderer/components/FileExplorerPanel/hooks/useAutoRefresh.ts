@@ -5,6 +5,7 @@ import type { FileTreeChanges } from '../../../utils/fileExplorer';
 import { logger } from '../../../utils/logger';
 import { captureException } from '../../../utils/sentry';
 import { useEventListener } from '../../../hooks/utils/useEventListener';
+import { useUIStore } from '../../../stores/uiStore';
 import {
 	isBridgeTransportReady,
 	isExpectedBridgeError,
@@ -69,6 +70,20 @@ export function useAutoRefresh({
 	const autoRefreshTimerRef = useRef<NodeJS.Timeout | null>(null);
 	const autoRefreshSpinTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const autoRefreshInFlightRef = useRef(false);
+	const lastRefreshAtRef = useRef<number>(Date.now());
+	const rightPanelOpen = useUIStore((s) => s.rightPanelOpen);
+	const [isDocumentHidden, setIsDocumentHidden] = useState(
+		() => typeof document !== 'undefined' && document.hidden
+	);
+
+	useEffect(() => {
+		if (typeof document === 'undefined') return;
+		const onVisibilityChange = () => {
+			setIsDocumentHidden(document.hidden);
+		};
+		document.addEventListener('visibilitychange', onVisibilityChange);
+		return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+	}, []);
 
 	// Use refs to avoid recreating the timer when callbacks change
 	const refreshFileTreeRef = useRef(refreshFileTree);
@@ -85,6 +100,7 @@ export function useAutoRefresh({
 	// Handle refresh with animation and flash notification
 	const handleRefresh = useCallback(async () => {
 		if (!isBridgeTransportReady()) return;
+		lastRefreshAtRef.current = Date.now();
 		setIsRefreshing(true);
 
 		try {
@@ -114,6 +130,7 @@ export function useAutoRefresh({
 		// Skip if a previous auto-refresh is still in flight
 		if (autoRefreshInFlightRef.current || !isBridgeTransportReady()) return;
 		autoRefreshInFlightRef.current = true;
+		lastRefreshAtRef.current = Date.now();
 
 		// Brief spin animation so user can see auto-refresh is active
 		setIsRefreshing(true);
@@ -135,22 +152,30 @@ export function useAutoRefresh({
 			}, 500);
 		}
 	}, []);
+	const shouldPoll = autoRefreshInterval > 0 && rightPanelOpen && !isDocumentHidden;
+
 	useEventListener(WEB_BRIDGE_STATE_EVENT, () => void autoRefresh(), {
-		enabled: autoRefreshInterval > 0,
+		enabled: shouldPoll,
 	});
 
-	// Auto-refresh timer - uses refs to avoid resetting timer when callbacks change
+	// Auto-refresh timer - pauses when the window is hidden or the right panel
+	// is closed, and performs a catch-up refresh on return if overdue.
+	const wasPollingRef = useRef(shouldPoll);
 	useEffect(() => {
 		if (autoRefreshTimerRef.current) {
 			clearInterval(autoRefreshTimerRef.current);
 			autoRefreshTimerRef.current = null;
 		}
 
-		if (autoRefreshInterval > 0) {
-			autoRefreshTimerRef.current = setInterval(
-				() => void autoRefresh(),
-				autoRefreshInterval * 1000
-			);
+		const wasPolling = wasPollingRef.current;
+		wasPollingRef.current = shouldPoll;
+
+		if (shouldPoll) {
+			const intervalMs = autoRefreshInterval * 1000;
+			if (!wasPolling && Date.now() - lastRefreshAtRef.current >= intervalMs) {
+				void autoRefresh();
+			}
+			autoRefreshTimerRef.current = setInterval(() => void autoRefresh(), intervalMs);
 		}
 
 		return () => {
@@ -164,7 +189,7 @@ export function useAutoRefresh({
 			}
 			autoRefreshInFlightRef.current = false;
 		};
-	}, [autoRefreshInterval, autoRefresh]);
+	}, [autoRefreshInterval, autoRefresh, shouldPoll]);
 
 	// Hover handlers for refresh button overlay
 	const handleRefreshMouseEnter = useCallback(() => {

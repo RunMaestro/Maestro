@@ -83,10 +83,10 @@ describe('useWindowSettingsSync', () => {
 		expect(document.documentElement.style.fontSize).toBe('18px');
 	});
 
-	it('reloads settings when another window or the CLI changes them', async () => {
-		let notify: (() => void) | undefined;
+	it('reloads settings when another window or the CLI changes them without a key payload', async () => {
+		let notify: ((change?: { key: string; value: unknown }) => void) | undefined;
 		vi.mocked(window.maestro.settings.onExternalChange).mockImplementation(
-			(handler: () => void) => {
+			(handler: (change?: { key: string; value: unknown }) => void) => {
 				notify = handler;
 				return () => {};
 			}
@@ -100,5 +100,25 @@ describe('useWindowSettingsSync', () => {
 		act(() => notify?.());
 
 		await waitFor(() => expect(document.documentElement.style.fontSize).toBe('20px'));
+	});
+
+	it('applies a single changed key in O(1) without calling settings:getAll when payload is provided', async () => {
+		let notify: ((change?: { key: string; value: unknown }) => void) | undefined;
+		vi.mocked(window.maestro.settings.onExternalChange).mockImplementation(
+			(handler: (change?: { key: string; value: unknown }) => void) => {
+				notify = handler;
+				return () => {};
+			}
+		);
+
+		renderHook(() => useWindowSettingsSync());
+		await waitFor(() => expect(document.documentElement.style.fontSize).toBe('16px'));
+		vi.mocked(window.maestro.settings.getAll).mockClear();
+
+		act(() => notify?.({ key: 'fontSize', value: 22 }));
+
+		expect(useSettingsStore.getState().fontSize).toBe(22);
+		expect(document.documentElement.style.fontSize).toBe('22px');
+		expect(window.maestro.settings.getAll).not.toHaveBeenCalled();
 	});
 });

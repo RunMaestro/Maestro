@@ -47,6 +47,82 @@ const rootRuntimeFields = [
 ] as const;
 const fieldsFor = (row: Session | AITab) => ('aiTabs' in row ? rootRuntimeFields : runtimeFields);
 
+/** Coalesce streaming transcript updates per (sessionId, tabId) before IPC. */
+const TRANSCRIPT_COALESCE_MS = 150;
+
+/** Runtime fields whose transitions flush immediately (excludes streaming counters). */
+const immediateRuntimeFields = [
+	'state',
+	'thinkingStartTime',
+	'busySource',
+	'statusMessage',
+	'agentSessionId',
+	'awaitingSessionId',
+	'agentError',
+	'agentErrorPaused',
+	'agentErrorTabId',
+	'pid',
+] as const;
+const immediateRootRuntimeFields = [
+	...immediateRuntimeFields,
+	'browserTabs',
+	'terminalTabs',
+	'claudeInteractive',
+] as const;
+
+function hasImmediateRuntimeTransition(row: Session | AITab, previous: Session | AITab): boolean {
+	const fields = 'aiTabs' in row ? immediateRootRuntimeFields : immediateRuntimeFields;
+	const curr = row as unknown as Record<string, unknown>;
+	const prev = previous as unknown as Record<string, unknown>;
+	for (let i = 0; i < fields.length; i++) {
+		const f = fields[i];
+		if (curr[f] !== prev[f]) return true;
+	}
+	return false;
+}
+
+function hasUserRowChange(logs: LogEntry[], previousLogs: LogEntry[]): boolean {
+	if (logs === previousLogs) return false;
+	if (
+		logs.length > 0 &&
+		logs.length === previousLogs.length &&
+		logs[logs.length - 1]?.source !== 'user' &&
+		previousLogs[previousLogs.length - 1]?.source !== 'user'
+	) {
+		let prefixEqual = true;
+		for (let i = 0; i < logs.length - 1; i++) {
+			if (logs[i] !== previousLogs[i]) {
+				prefixEqual = false;
+				break;
+			}
+		}
+		if (prefixEqual) return false;
+	}
+	if (logs.length === previousLogs.length + 1 && logs[logs.length - 1]?.source !== 'user') {
+		let prefixEqual = true;
+		for (let i = 0; i < previousLogs.length; i++) {
+			if (logs[i] !== previousLogs[i]) {
+				prefixEqual = false;
+				break;
+			}
+		}
+		if (prefixEqual) return false;
+	}
+	const prevUsersById = new Map<string, LogEntry>();
+	for (let i = 0; i < previousLogs.length; i++) {
+		const row = previousLogs[i];
+		if (row.source === 'user') prevUsersById.set(row.id, row);
+	}
+	for (let i = 0; i < logs.length; i++) {
+		const row = logs[i];
+		if (row.source !== 'user') continue;
+		const prev = prevUsersById.get(row.id);
+		if (prev !== row) return true;
+		prevUsersById.delete(row.id);
+	}
+	return prevUsersById.size > 0;
+}
+
 function runtimeOf(row: Session | AITab): Record<string, unknown> {
 	const source = row as unknown as Record<string, unknown>;
 	return Object.fromEntries(
@@ -169,9 +245,57 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 		const sourceGeneration = generateUUID();
 		const sequences = new Map<string, number>();
 		const publications = new Map<string, { logs: LogEntry[]; ack: Promise<boolean> }>();
+		const lastStreamPublishedAt = new Map<string, number>();
+		// Default true so unit test mocks that omit `hasTranscriptSubscribers` keep receiving patches.
+		let subscribersActive = true;
+		let hasSubscriberPush = false;
+		const pendingPublishes = new Map<
+			string,
+			{
+				session: Session;
+				row: Session | AITab;
+				baseline: Session | AITab;
+				field: SessionTranscriptPatch['field'];
+				tabId?: string;
+				timer: ReturnType<typeof setTimeout>;
+			}
+		>();
+		const clearPendingPublish = (key: string) => {
+			const entry = pendingPublishes.get(key);
+			if (!entry) return;
+			clearTimeout(entry.timer);
+			pendingPublishes.delete(key);
+		};
+		const clearPendingPublishes = () => {
+			for (const entry of pendingPublishes.values()) clearTimeout(entry.timer);
+			pendingPublishes.clear();
+		};
+		const unsubscribeSubscribers = api.onTranscriptSubscribersChanged?.((active) => {
+			if (disposed || typeof active !== 'boolean') return;
+			hasSubscriberPush = true;
+			subscribersActive = active;
+			if (!active) clearPendingPublishes();
+		});
+		if (typeof api.hasTranscriptSubscribers === 'function') {
+			void Promise.resolve(api.hasTranscriptSubscribers())
+				.then((active) => {
+					if (disposed || hasSubscriberPush || typeof active !== 'boolean') return;
+					subscribersActive = active;
+					if (!active) clearPendingPublishes();
+				})
+				.catch(() => {});
+		}
+		const unsubscribeExitFlush = window.maestro.process?.onExit?.((processSessionId) => {
+			if (disposed) return;
+			flushPendingPublish(processSessionId);
+			const baseId = getBaseSessionId(processSessionId);
+			flushPendingPublish(`${baseId}-aiLogs`);
+			flushPendingPublish(`${baseId}-shellLogs`);
+		});
 		registerSessionTranscriptFlush(async (sessionId, tabId, boundaryId) => {
 			if (disposed || !ownsTranscript.current?.(sessionId))
 				throw new Error('DispatchTranscriptOwnerUnavailable');
+			flushPendingPublish(`${sessionId}-ai-${tabId}`);
 			const tab = useSessionStore
 				.getState()
 				.sessions.find((session) => session.id === sessionId)
@@ -237,7 +361,7 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 			.then(acceptPendingPermissions)
 			.catch((error) => logger.warn('Pending permission runtime unavailable', 'Sessions', error));
 
-		const publish = (
+		const publishNow = (
 			session: Session,
 			row: Session | AITab,
 			previous: Session | AITab | undefined,
@@ -328,6 +452,94 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 				logger.error('Failed to publish owning host transcript', 'Sessions', error)
 			);
 		};
+		const flushPendingPublish = (key: string) => {
+			const entry = pendingPublishes.get(key);
+			if (!entry) return;
+			clearTimeout(entry.timer);
+			pendingPublishes.delete(key);
+			if (!disposed && subscribersActive) {
+				lastStreamPublishedAt.set(key, Date.now());
+				publishNow(entry.session, entry.row, entry.baseline, entry.field, entry.tabId);
+			}
+		};
+		const publish = (
+			session: Session,
+			row: Session | AITab,
+			previous: Session | AITab | undefined,
+			field: SessionTranscriptPatch['field'],
+			tabId?: string,
+			requestId?: string,
+			metadataOnly = false,
+			forceBinding = false
+		) => {
+			const key = tabId ? `${session.id}-ai-${tabId}` : `${session.id}-${field}`;
+			if (requestId) {
+				flushPendingPublish(key);
+				publishNow(session, row, previous, field, tabId, requestId, metadataOnly, forceBinding);
+				return;
+			}
+			if (!subscribersActive) return;
+			const logs = (row as unknown as Record<string, LogEntry[]>)[field] ?? [];
+			const previousLogs = previous
+				? ((previous as unknown as Record<string, LogEntry[]>)[field] ?? [])
+				: [];
+			const runtime = tabId || field === 'shellLogs' ? runtimeOf(row) : undefined;
+			const runtimeChanged =
+				runtime &&
+				fieldsFor(row).some(
+					(runtimeField) =>
+						(row as unknown as Record<string, unknown>)[runtimeField] !==
+						(previous as unknown as Record<string, unknown> | undefined)?.[runtimeField]
+				);
+			if (logs === previousLogs && !runtimeChanged && !forceBinding) return;
+			// Flush immediately on initial snapshots, provider bindings, and user-row boundaries.
+			// Flush any prior coalesced streaming patch first so user-row boundaries land cleanly,
+			// and reset the streaming throttle window so the new turn's first output ships promptly.
+			if (!previous || forceBinding || hasUserRowChange(logs, previousLogs)) {
+				flushPendingPublish(key);
+				lastStreamPublishedAt.delete(key);
+				publishNow(session, row, previous, field, tabId, undefined, false, forceBinding);
+				return;
+			}
+			// Flush immediately on discrete lifecycle/runtime transitions (idle/busy, session ID, etc.).
+			if (hasImmediateRuntimeTransition(row, previous)) {
+				const existing = pendingPublishes.get(key);
+				if (existing) {
+					clearTimeout(existing.timer);
+					pendingPublishes.delete(key);
+					publishNow(session, row, existing.baseline, field, tabId);
+				} else {
+					publishNow(session, row, previous, field, tabId);
+				}
+				return;
+			}
+			// Streaming log chunks and high-frequency cycle counters coalesce per (sessionId, tabId)
+			// using leading+trailing 150ms throttling: the first chunk after idle/turn-start ships
+			// immediately, and bursts within 150ms collapse into a single trailing patch.
+			const existing = pendingPublishes.get(key);
+			if (existing) {
+				existing.session = session;
+				existing.row = row;
+				return;
+			}
+			const now = Date.now();
+			const lastAt = lastStreamPublishedAt.get(key);
+			const remainingMs =
+				lastAt === undefined ? 0 : Math.max(0, TRANSCRIPT_COALESCE_MS - (now - lastAt));
+			if (remainingMs === 0) {
+				lastStreamPublishedAt.set(key, now);
+				publishNow(session, row, previous, field, tabId);
+				return;
+			}
+			pendingPublishes.set(key, {
+				session,
+				row,
+				baseline: previous,
+				field,
+				tabId,
+				timer: setTimeout(() => flushPendingPublish(key), remainingMs),
+			});
+		};
 		const unsubscribeRequest = api.onTranscriptRequest?.(
 			({ sessionId, tabId, requestId, metadataOnly }) => {
 				if (!ownsTranscript.current?.(sessionId)) return;
@@ -372,7 +584,10 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 				const openTabIds = new Set(session.aiTabs.map((tab) => tab.id));
 				for (const old of previous?.aiTabs ?? []) {
 					if (openTabIds.has(old.id)) continue;
-					publications.delete(`${session.id}-ai-${old.id}`);
+					const tabKey = `${session.id}-ai-${old.id}`;
+					flushPendingPublish(tabKey);
+					publications.delete(tabKey);
+					if (!subscribersActive) continue;
 					const sequence = (sequences.get(old.id) ?? 0) + 1;
 					sequences.set(old.id, sequence);
 					void api
@@ -409,12 +624,25 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 						);
 				}
 			}
-			for (const removed of previousById.values())
-				for (const tab of removed.aiTabs) publications.delete(`${removed.id}-ai-${tab.id}`);
+			for (const removed of previousById.values()) {
+				clearPendingPublish(`${removed.id}-aiLogs`);
+				clearPendingPublish(`${removed.id}-shellLogs`);
+				lastStreamPublishedAt.delete(`${removed.id}-aiLogs`);
+				lastStreamPublishedAt.delete(`${removed.id}-shellLogs`);
+				for (const tab of removed.aiTabs) {
+					const tabKey = `${removed.id}-ai-${tab.id}`;
+					clearPendingPublish(tabKey);
+					lastStreamPublishedAt.delete(tabKey);
+					publications.delete(tabKey);
+				}
+			}
 		});
 		return () => {
 			disposed = true;
+			clearPendingPublishes();
 			registerSessionTranscriptFlush(null);
+			unsubscribeSubscribers?.();
+			unsubscribeExitFlush?.();
 			unsubscribeSync();
 			unsubscribeRequest?.();
 			unsubscribePending?.();

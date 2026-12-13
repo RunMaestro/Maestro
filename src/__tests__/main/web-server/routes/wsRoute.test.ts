@@ -217,7 +217,7 @@ describe('WsRoute', () => {
 				const packet = JSON.stringify({
 					type: 'bridge.event',
 					channel: 'large-event',
-					args: ['x'.repeat(40_000)],
+					args: ['x'.repeat(80_000)],
 				});
 				vi.mocked(callbacks.onClientConnect).mockImplementation((client) => {
 					sendBounded(client.socket, packet);

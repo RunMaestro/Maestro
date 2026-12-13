@@ -14,7 +14,7 @@ import {
 	wantsDispatchCallback,
 } from './dispatchCallbacks';
 import { noteDispatchDelegation } from './agentDelegation';
-import { LOG_CONTEXT, type MessageHandlerFn } from './shared';
+import { getSessionMetadata, LOG_CONTEXT, type MessageHandlerFn } from './shared';
 import { interruptTurnFailure } from '../../../../shared/turnInterrupt';
 import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
 import {
@@ -234,7 +234,7 @@ export function handleSendCommand(
 	const mentionRouting = routingField.routing;
 
 	// Get session details to check state and determine how to handle
-	const sessionDetail = ctx.callbacks.getSessionDetail?.(sessionId);
+	const sessionDetail = getSessionMetadata(ctx, sessionId);
 	if (!sessionDetail) {
 		reject(`Session not found: ${sessionId}`, 'SESSION_NOT_FOUND');
 		return;
@@ -516,7 +516,7 @@ export function handleSwitchMode(
 			// Spawn or kill the web terminal PTY based on mode
 			if (success && mode === 'terminal') {
 				// Look up session CWD for the terminal working directory
-				const sessionDetail = ctx.callbacks.getSessionDetail?.(sessionId);
+				const sessionDetail = getSessionMetadata(ctx, sessionId);
 				const cwd = sessionDetail?.cwd || process.cwd();
 				try {
 					const spawnResult = await ctx.callbacks.spawnTerminalForWeb?.(sessionId, { cwd });
@@ -736,7 +736,7 @@ export function handleCrossAgentAsk(
 		reply({ success: false, error: 'Missing target agent or question' });
 		return;
 	}
-	if (!ctx.callbacks.getSessionDetail?.(targetSessionId)) {
+	if (!getSessionMetadata(ctx, targetSessionId)) {
 		reply({ success: false, error: 'Agent not found' });
 		return;
 	}

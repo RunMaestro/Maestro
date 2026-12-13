@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
-import { useAgentToolExecutionListener } from '../../../../../renderer/hooks/agent/internal/useAgentToolExecutionListener';
+import {
+	TOOL_PROGRESS_COALESCE_MS,
+	useAgentToolExecutionListener,
+} from '../../../../../renderer/hooks/agent/internal/useAgentToolExecutionListener';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
 import { createMockSession } from '../../../../helpers/mockSession';
 import { createMockAITab } from '../../../../helpers/mockTab';
@@ -275,5 +278,108 @@ describe('useAgentToolExecutionListener', () => {
 
 		const log = useSessionStore.getState().sessions[0].aiTabs[0].logs[0];
 		expect(log.renderStyle).toBeUndefined();
+	});
+
+	it('coalesces rapid non-terminal running updates per toolCallId over 80ms and flushes immediately on terminal state', () => {
+		vi.useFakeTimers();
+		try {
+			const tab = createMockAITab({ id: 'tab-1', showThinking: 'on', state: 'busy' });
+			const session = createMockSession({ id: 'sess-1', aiTabs: [tab], state: 'busy' });
+			useSessionStore.setState({ sessions: [session] } as any);
+
+			const setSessionsSpy = vi.spyOn(useSessionStore.getState(), 'setSessions');
+			renderHook(() => useAgentToolExecutionListener());
+
+			// First running event commits immediately (leading edge).
+			handler!('sess-1-ai-tab-1', {
+				toolName: 'Bash',
+				state: { status: 'running', input: { cmd: 'ls' }, output: 'part-1' },
+				timestamp: 1,
+				toolCallId: 'c-stream',
+			});
+			expect(setSessionsSpy).toHaveBeenCalledTimes(1);
+			expect(
+				useSessionStore.getState().sessions[0].aiTabs[0].logs[0].metadata?.toolState?.output
+			).toBe('part-1');
+
+			// Subsequent rapid running progress updates within 80ms coalesce into one store write.
+			handler!('sess-1-ai-tab-1', {
+				toolName: 'Bash',
+				state: { status: 'running', output: 'part-2' },
+				timestamp: 2,
+				toolCallId: 'c-stream',
+			});
+			handler!('sess-1-ai-tab-1', {
+				toolName: 'Bash',
+				state: { status: 'running', output: 'part-3' },
+				timestamp: 3,
+				toolCallId: 'c-stream',
+			});
+			expect(setSessionsSpy).toHaveBeenCalledTimes(1);
+
+			vi.advanceTimersByTime(TOOL_PROGRESS_COALESCE_MS);
+			expect(setSessionsSpy).toHaveBeenCalledTimes(2);
+			const midState = useSessionStore.getState().sessions[0].aiTabs[0].logs[0].metadata?.toolState;
+			expect(midState?.output).toBe('part-3');
+			expect(midState?.input).toEqual({ cmd: 'ls' });
+
+			// Queue another running progress update, then finalize immediately -> merges & commits synchronously.
+			handler!('sess-1-ai-tab-1', {
+				toolName: 'Bash',
+				state: { status: 'running', output: 'part-4' },
+				timestamp: 4,
+				toolCallId: 'c-stream',
+				parentToolUseId: 'parent-1',
+			});
+			expect(setSessionsSpy).toHaveBeenCalledTimes(2);
+
+			handler!('sess-1-ai-tab-1', {
+				toolName: 'Bash',
+				state: { status: 'completed', output: 'final' },
+				timestamp: 5,
+				toolCallId: 'c-stream',
+			});
+			expect(setSessionsSpy).toHaveBeenCalledTimes(3);
+			const finalLog = useSessionStore.getState().sessions[0].aiTabs[0].logs[0];
+			expect(finalLog.metadata?.toolState?.status).toBe('completed');
+			expect(finalLog.metadata?.toolState?.output).toBe('final');
+			expect(finalLog.metadata?.parentToolUseId).toBe('parent-1');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('flushes pending coalesced running tool updates on unmount', () => {
+		vi.useFakeTimers();
+		try {
+			const tab = createMockAITab({ id: 'tab-1', showThinking: 'on', state: 'busy' });
+			const session = createMockSession({ id: 'sess-1', aiTabs: [tab], state: 'busy' });
+			useSessionStore.setState({ sessions: [session] } as any);
+
+			const { unmount } = renderHook(() => useAgentToolExecutionListener());
+			handler!('sess-1-ai-tab-1', {
+				toolName: 'Bash',
+				state: { status: 'running', output: 'initial' },
+				timestamp: 1,
+				toolCallId: 'c-unmount',
+			});
+			handler!('sess-1-ai-tab-1', {
+				toolName: 'Bash',
+				state: { status: 'running', output: 'buffered-before-unmount' },
+				timestamp: 2,
+				toolCallId: 'c-unmount',
+			});
+
+			expect(
+				useSessionStore.getState().sessions[0].aiTabs[0].logs[0].metadata?.toolState?.output
+			).toBe('initial');
+
+			unmount();
+			expect(
+				useSessionStore.getState().sessions[0].aiTabs[0].logs[0].metadata?.toolState?.output
+			).toBe('buffered-before-unmount');
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

@@ -341,8 +341,77 @@ const RESTORED_SCROLLBACK_MARKER =
 /**
  * Output held back by a terminal that unmounted (snooze or close) before its saved
  * scrollback loaded. The next mount of the same tab writes it after the snapshot it loads.
+ * Bounded FIFO by both entry count (16) and total UTF-16 byte footprint (512 KB) so
+ * permanently closed tabs that unmounted mid-restore never leak memory.
  */
-const orphanedRestoreWrites = new Map<string, string[]>();
+export const MAX_ORPHANED_RESTORE_ENTRIES = 16;
+export const MAX_ORPHANED_RESTORE_BYTES = 512 * 1024;
+
+interface OrphanedRestoreEntry {
+	writes: string[];
+	bytes: number;
+}
+
+const orphanedRestoreWrites = new Map<string, OrphanedRestoreEntry>();
+let orphanedRestoreTotalBytes = 0;
+
+function deleteOrphanedRestoreWrites(sessionId: string): void {
+	const existing = orphanedRestoreWrites.get(sessionId);
+	if (!existing) return;
+	orphanedRestoreTotalBytes -= existing.bytes;
+	orphanedRestoreWrites.delete(sessionId);
+}
+
+function takeOrphanedRestoreWrites(sessionId: string): string[] {
+	const existing = orphanedRestoreWrites.get(sessionId);
+	if (!existing) return [];
+	orphanedRestoreTotalBytes -= existing.bytes;
+	orphanedRestoreWrites.delete(sessionId);
+	return existing.writes;
+}
+
+function setOrphanedRestoreWrites(sessionId: string, writes: string[]): void {
+	deleteOrphanedRestoreWrites(sessionId);
+	if (writes.length === 0) return;
+
+	// Trim from the front if this single session's held output exceeds the global byte cap,
+	// keeping the most recent tail chunks that fit within MAX_ORPHANED_RESTORE_BYTES.
+	let totalBytes = 0;
+	let startIdx = writes.length;
+	for (let i = writes.length - 1; i >= 0; i--) {
+		const chunkBytes = writes[i].length * 2;
+		if (totalBytes + chunkBytes > MAX_ORPHANED_RESTORE_BYTES) {
+			break;
+		}
+		totalBytes += chunkBytes;
+		startIdx = i;
+	}
+	const boundedWrites = startIdx === 0 ? writes : writes.slice(startIdx);
+	if (boundedWrites.length === 0) return;
+
+	// Evict oldest entries FIFO until both entry count and byte caps hold.
+	while (
+		orphanedRestoreWrites.size >= MAX_ORPHANED_RESTORE_ENTRIES ||
+		orphanedRestoreTotalBytes + totalBytes > MAX_ORPHANED_RESTORE_BYTES
+	) {
+		const oldestKey = orphanedRestoreWrites.keys().next().value;
+		if (oldestKey === undefined) break;
+		deleteOrphanedRestoreWrites(oldestKey);
+	}
+
+	orphanedRestoreWrites.set(sessionId, { writes: boundedWrites, bytes: totalBytes });
+	orphanedRestoreTotalBytes += totalBytes;
+}
+
+/** Test-only helpers to inspect and reset the bounded orphanedRestoreWrites buffer. */
+export function __getOrphanedRestoreStatsForTests(): { entries: number; bytes: number } {
+	return { entries: orphanedRestoreWrites.size, bytes: orphanedRestoreTotalBytes };
+}
+
+export function __resetOrphanedRestoreWritesForTests(): void {
+	orphanedRestoreWrites.clear();
+	orphanedRestoreTotalBytes = 0;
+}
 
 // ============================================================================
 // Component
@@ -505,7 +574,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 				if (pendingWritesRef.current) {
 					pendingWritesRef.current = [];
 					restoreClearedRef.current = true;
-					orphanedRestoreWrites.delete(sessionId);
+					deleteOrphanedRestoreWrites(sessionId);
 				}
 				// Without a save here, the pre-clear snapshot on disk would come back on restart.
 				scheduleScrollbackSave();
@@ -1060,12 +1129,11 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 				// live terminal and finishes the restore itself, so only a real unmount hands off.
 				const held = pendingWritesRef.current ?? [];
 				if (!terminalRef.current && held.length > 0) {
-					orphanedRestoreWrites.set(sessionId, held);
+					setOrphanedRestoreWrites(sessionId, held);
 				}
 				return;
 			}
-			const carried = orphanedRestoreWrites.get(sessionId) ?? [];
-			orphanedRestoreWrites.delete(sessionId);
+			const carried = takeOrphanedRestoreWrites(sessionId);
 			const pending = [...carried, ...(pendingWritesRef.current ?? [])];
 			pendingWritesRef.current = null;
 			const term = terminalRef.current;

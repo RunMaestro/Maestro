@@ -281,26 +281,33 @@ describe('Database VACUUM functionality', () => {
 	});
 
 	describe('initialize with vacuumIfNeeded integration', () => {
-		it('should call vacuumIfNeededWeekly during initialization', async () => {
-			const { logger } = await import('../../../main/utils/logger');
+		it('should call vacuumIfNeededWeekly via deferred maintenance timer after initialization', async () => {
+			vi.useFakeTimers();
+			try {
+				const { logger } = await import('../../../main/utils/logger');
 
-			// Clear logger mocks before test
-			vi.mocked(logger.debug).mockClear();
+				// Clear logger mocks before test
+				vi.mocked(logger.debug).mockClear();
 
-			// Mock timestamp file as old (0 = epoch, triggers vacuum check)
-			mockFs.readFileSync.mockReturnValue('0');
+				// Mock timestamp file as old (0 = epoch, triggers vacuum check)
+				mockFs.readFileSync.mockReturnValue('0');
 
-			const { StatsDB } = await import('../../../main/stats');
-			const db = new StatsDB();
+				const { StatsDB } = await import('../../../main/stats');
+				const db = new StatsDB();
 
-			db.initialize();
+				db.initialize();
+				await vi.advanceTimersByTimeAsync(10_000);
 
-			// With old timestamp, vacuumIfNeededWeekly should proceed to call vacuumIfNeeded
-			// which logs "below vacuum threshold" for small databases (mocked as 1024 bytes)
-			expect(logger.debug).toHaveBeenCalledWith(
-				expect.stringContaining('below vacuum threshold'),
-				expect.any(String)
-			);
+				// With old timestamp, vacuumIfNeededWeekly should proceed to call vacuumIfNeeded
+				// which logs "below vacuum threshold" for small databases (mocked as 1024 bytes)
+				expect(logger.debug).toHaveBeenCalledWith(
+					expect.stringContaining('below vacuum threshold'),
+					expect.any(String)
+				);
+				db.close();
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it('should complete initialization even if vacuum would fail', async () => {

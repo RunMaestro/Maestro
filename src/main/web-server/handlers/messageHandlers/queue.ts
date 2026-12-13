@@ -16,7 +16,12 @@ import {
 	wantsDispatchCallback,
 } from './dispatchCallbacks';
 import { noteDispatchDelegation } from './agentDelegation';
-import { invokeCallbackReply, LOG_CONTEXT, type MessageHandlerFn } from './shared';
+import {
+	getSessionMetadata,
+	invokeCallbackReply,
+	LOG_CONTEXT,
+	type MessageHandlerFn,
+} from './shared';
 import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
 import type {
 	WebClient,
@@ -141,7 +146,7 @@ export function handleEnqueueCommand(
 		const targetTabId =
 			requestedTabId ??
 			pianolaStore.readDispatchAdmission(dispatchId)?.targetTabId ??
-			ctx.callbacks.getSessionDetail?.(sessionId)?.activeTabId;
+			getSessionMetadata(ctx, sessionId)?.activeTabId;
 		if (!targetTabId) {
 			sendErrorResult('DispatchTargetUnavailable');
 			return;
@@ -233,7 +238,7 @@ export function handleEnqueueCommand(
 		return;
 	}
 
-	if (!ctx.callbacks.getSessionDetail?.(sessionId)) {
+	if (!getSessionMetadata(ctx, sessionId)) {
 		sendErrorResult('Session not found');
 		return;
 	}

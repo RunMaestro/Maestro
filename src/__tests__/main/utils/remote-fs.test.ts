@@ -31,6 +31,7 @@ import {
 	strictListingFailure,
 	deleteManyRemote,
 	__resetHostLimitersForTest,
+	__resetGitignoreCacheForTest,
 	type RemoteFsDeps,
 } from '../../../main/utils/remote-fs';
 import type { SshRemoteConfig } from '../../../shared/types';
@@ -193,9 +194,54 @@ describe('remote-fs', () => {
 			const deps = depsOk('file.txt\n');
 			await readDirRemote('/some/dir', baseConfig, deps);
 			const cmd = lastRemoteCmd(deps);
-			expect(cmd).toMatch(/-exec test -d \{\} \\;/);
-			expect(cmd).toMatch(/-exec basename \{\} \\;/);
+			expect(cmd).toMatch(/-exec sh -c /);
+			expect(cmd).toContain('if [ -d "$p" ]');
+			expect(cmd).toContain('elif [ -f "$p" ]');
+			expect(cmd).toContain('exit 0');
 			expect(cmd).not.toMatch(/while IFS= read/);
+		});
+
+		it('classifies symlink targets (directory, file, broken) in a single round trip', async () => {
+			const stdout =
+				'dir-link@\nfile-link@\nbroken-link@\nplain.txt\n__SYMDIR__\nD dir-link\nF file-link\n';
+			const result = await readDirRemote('/some/dir', baseConfig, depsOk(stdout));
+			expect(result.success).toBe(true);
+			expect(result.data).toEqual([
+				{ name: 'dir-link', isDirectory: true, isSymlink: true, symlinkTarget: 'directory' },
+				{ name: 'file-link', isDirectory: false, isSymlink: true, symlinkTarget: 'file' },
+				{ name: 'broken-link', isDirectory: false, isSymlink: true, symlinkTarget: 'broken' },
+				{ name: 'plain.txt', isDirectory: false, isSymlink: false },
+			]);
+		});
+
+		it('caches .gitignore reads for 10s per (sshRemoteId, path) and invalidates on write', async () => {
+			__resetGitignoreCacheForTest();
+			vi.mocked(execFileNoThrow).mockResolvedValue({
+				stdout: 'node_modules/\n',
+				stderr: '',
+				exitCode: 0,
+			});
+			try {
+				const first = await readFileRemote('/srv/repo/.gitignore', baseConfig);
+				const second = await readFileRemote('/srv/repo/.gitignore', baseConfig);
+				expect(first).toEqual({ success: true, data: 'node_modules/\n' });
+				expect(second).toEqual({ success: true, data: 'node_modules/\n' });
+				expect(execFileNoThrow).toHaveBeenCalledTimes(1);
+
+				await writeFileRemote('/srv/repo/.gitignore', 'dist/\n', baseConfig);
+				vi.mocked(execFileNoThrow).mockResolvedValueOnce({
+					stdout: 'dist/\n',
+					stderr: '',
+					exitCode: 0,
+				});
+				const third = await readFileRemote('/srv/repo/.gitignore', baseConfig);
+				expect(third).toEqual({ success: true, data: 'dist/\n' });
+			} finally {
+				__resetGitignoreCacheForTest();
+				vi.mocked(execFileNoThrow).mockImplementation(() => {
+					throw new Error('Unexpected real transport in remote-fs tests');
+				});
+			}
 		});
 
 		it('expands remote home-relative paths before executing over SSH', async () => {
@@ -393,8 +439,8 @@ describe('remote-fs', () => {
 			expect(result.error).toContain('not found or not accessible');
 		});
 
-		it('builds a single SSH command containing both find invocations and a head cap', async () => {
-			const deps = depsOk(`${SEP}\n`);
+		it('builds a single SSH command with one single-pass find invocation and server-side file cap', async () => {
+			const deps = depsOk('__MAESTRO_FIND_V2__\n');
 
 			await listTreeRemote(
 				'/project',
@@ -410,10 +456,11 @@ describe('remote-fs', () => {
 
 			const call = (deps.execSsh as any).mock.calls[0][1];
 			const remoteCommand = call[call.length - 1] as string;
-			// Two find calls split by the marker echo.
-			expect(remoteCommand).toContain('-type d -print');
-			expect(remoteCommand).toContain('-type f -print');
-			expect(remoteCommand).toContain(`echo "${SEP}"`);
+			// Single find -L traversal emitting tagged directory and file lines.
+			expect(remoteCommand.match(/find -L /g)?.length).toBe(1);
+			expect(remoteCommand).toContain("-type d -exec printf 'D\\t%s\\n' {} +");
+			expect(remoteCommand).toContain("-type f -exec printf 'F\\t%s\\n' {} +");
+			expect(remoteCommand).toContain('echo "__MAESTRO_FIND_V2__"');
 			// Depth is plumbed through.
 			expect(remoteCommand).toMatch(/-maxdepth 4/);
 			// Ignore patterns turn into -name prunes.
@@ -421,10 +468,34 @@ describe('remote-fs', () => {
 			expect(remoteCommand).toContain("-name '.git'");
 			// excludePaths turn into -path prunes (relative to the cd'd root).
 			expect(remoteCommand).toContain("-path './.maestro'");
-			// File cap goes to head with cap+1 to detect overflow.
-			expect(remoteCommand).toContain('| head -n 1001');
-			// Symlinks followed so symlinks-to-dirs appear as their target.
-			expect(remoteCommand).toContain('find -L');
+			// File cap is enforced server-side in awk (allowing cap+1 to detect overflow).
+			expect(remoteCommand).toContain('if (fc <= 1000)');
+		});
+
+		it('parses single-pass V2 output with directories, files, sizes, and truncation', async () => {
+			const stdout = [
+				'__MAESTRO_FIND_V2__',
+				'D\t./src',
+				'F\t./a.md',
+				'S\t42\t./a.md',
+				'F\t./src/b.md',
+				'S\t128\t./src/b.md',
+				'F\t./src/c.md',
+				'S\t99\t./src/c.md',
+			].join('\n');
+			const result = await listTreeRemote(
+				'/project',
+				{ maxDepth: 5, maxFiles: 2, withSizes: true },
+				baseConfig,
+				depsOk(stdout)
+			);
+			expect(result.success).toBe(true);
+			expect(result.data).toEqual({
+				directories: ['src'],
+				files: ['a.md', 'src/b.md'],
+				truncated: true,
+				fileSizes: [42, 128],
+			});
 		});
 
 		it('skips ignore patterns containing slashes (find -name matches base names only)', async () => {
@@ -485,11 +556,13 @@ describe('remote-fs', () => {
 			);
 			// A path-bearing pattern cannot work with -name.
 			expect(remoteCommand).not.toContain('dist/cache');
-			// One stat line per entry, GNU first then BSD, summed by awk: never a path.
-			expect(remoteCommand).toContain('-type d -exec stat -L "$__o" "$__f" {} +');
+			// Single-pass find -L: counts directories without stat -L, and stats files only.
+			expect(remoteCommand.match(/find -L /g)?.length).toBe(1);
+			expect(remoteCommand).not.toContain('-type d -exec stat');
+			expect(remoteCommand).toContain('-type d -exec sh -c');
 			expect(remoteCommand).toContain('-type f -exec stat -L "$__o" "$__f" {} +');
-			expect(remoteCommand).toContain('__o=-c; __f=%s');
-			expect(remoteCommand).toContain('__o=-f; __f=%z');
+			expect(remoteCommand).toContain("__o=-c; __f='F %s'");
+			expect(remoteCommand).toContain("__o=-f; __f='F %z'");
 			expect(remoteCommand).not.toContain('-print');
 			expect(remoteCommand).toContain('%.0f');
 		});

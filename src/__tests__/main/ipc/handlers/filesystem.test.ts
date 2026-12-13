@@ -1113,6 +1113,47 @@ describe('filesystem handlers', () => {
 			expect(result[0].name).toBe(nfcName);
 			expect(result[0].name.normalize('NFC')).toBe(result[0].name);
 		});
+
+		it('resolves remote symlink targets directly from readDirRemote without calling statRemote', async () => {
+			const mockSshConfig = { id: 'remote-1', host: 'server.com', username: 'user' };
+			vi.mocked(getSshRemoteById).mockReturnValue(mockSshConfig as any);
+			vi.mocked(readDirRemote).mockResolvedValue({
+				success: true,
+				data: [
+					{ name: 'dir-link', isDirectory: true, isSymlink: true, symlinkTarget: 'directory' },
+					{ name: 'file-link', isDirectory: false, isSymlink: true, symlinkTarget: 'file' },
+					{ name: 'broken-link', isDirectory: false, isSymlink: true, symlinkTarget: 'broken' },
+				],
+			});
+
+			const handler = registeredHandlers.get('fs:readDir');
+			const result = await handler!({}, '/remote/path', 'remote-1');
+
+			expect(statRemote).not.toHaveBeenCalled();
+			expect(result).toEqual([
+				{
+					name: 'dir-link',
+					isDirectory: true,
+					isFile: false,
+					isSymlink: true,
+					path: '/remote/path/dir-link',
+				},
+				{
+					name: 'file-link',
+					isDirectory: false,
+					isFile: true,
+					isSymlink: true,
+					path: '/remote/path/file-link',
+				},
+				{
+					name: 'broken-link',
+					isDirectory: false,
+					isFile: false,
+					isSymlink: true,
+					path: '/remote/path/broken-link',
+				},
+			]);
+		});
 	});
 
 	describe('fs:readFile', () => {

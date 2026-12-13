@@ -17,6 +17,13 @@ import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 
+const AUTH_POLICY_VERSION_KEY = Symbol.for('maestro.authPolicyVersion');
+
+function bumpAuthPolicyVersion(): void {
+	const store = globalThis as unknown as Record<symbol, number | undefined>;
+	store[AUTH_POLICY_VERSION_KEY] = (store[AUTH_POLICY_VERSION_KEY] ?? 1) + 1;
+}
+
 const EXPECTED_CONSENT_WRITE_CODES = new Set(['EACCES', 'EPERM', 'ENOSPC', 'EROFS']);
 
 interface Consent {
@@ -51,6 +58,8 @@ export class DirectLanHost {
 	private resumeGraceUntil = 0;
 	private resumeTimers: NodeJS.Timeout[] = [];
 	private activePort: number;
+	/** Cached result of `lanInterface(consent.address)`, refreshed on timer/refresh/resume instead of per WS frame. */
+	private cachedInterface?: ReturnType<typeof lanInterface>;
 	private readonly file: string;
 	private readonly store: PrivateJsonStore;
 	/** Associate consent with this Maestro host and defer listener creation until activation. */
@@ -72,12 +81,32 @@ export class DirectLanHost {
 			durable: false,
 		});
 	}
+	/** Probe `os.networkInterfaces()` once and update the cached consented interface binding. */
+	private refreshInterface(): ReturnType<typeof lanInterface> {
+		const consent = this.consent;
+		const selected = consent && lanInterface(consent.address);
+		const matched =
+			selected && selected.name === consent.name && selected.netmask === consent.netmask
+				? selected
+				: undefined;
+		const prev = this.cachedInterface;
+		const changed =
+			prev?.address !== matched?.address ||
+			prev?.name !== matched?.name ||
+			prev?.netmask !== matched?.netmask;
+		this.cachedInterface = matched;
+		if (changed) bumpAuthPolicyVersion();
+		return matched;
+	}
 	/** Require the saved address, interface name and netmask to still identify the consented network. */
 	private currentInterface() {
 		const consent = this.consent;
-		const selected = consent && lanInterface(consent.address);
-		return selected && selected.name === consent.name && selected.netmask === consent.netmask
-			? selected
+		const cached = this.cachedInterface;
+		if (!consent || !cached) return undefined;
+		return cached.address === consent.address &&
+			cached.name === consent.name &&
+			cached.netmask === consent.netmask
+			? cached
 			: undefined;
 	}
 	private clearResumeTimers(): void {
@@ -116,6 +145,7 @@ export class DirectLanHost {
 			finalizeHandle.unref?.();
 			this.resumeTimers.push(finalizeHandle);
 		}
+		this.refreshInterface();
 		void this.refresh();
 	}
 	/** Expose pairing only while consent, listener readiness and the current interface all remain valid. */
@@ -184,7 +214,7 @@ export class DirectLanHost {
 			try {
 				if (!this.canActivate())
 					throw new Error('Disable direct Tailscale or HTTPS access before enabling LAN access.');
-				const selected = this.currentInterface();
+				const selected = this.refreshInterface();
 				if (!selected)
 					throw new Error(
 						'The selected LAN interface or network changed. Disable and review LAN access.'
@@ -249,7 +279,7 @@ export class DirectLanHost {
 						this.stopListener = undefined;
 						return;
 					}
-					if (!this.currentInterface()) {
+					if (!this.refreshInterface()) {
 						host.dispose();
 						throw new Error(
 							'The selected LAN interface or network changed. Disable and review LAN access.'
@@ -370,6 +400,7 @@ export class DirectLanHost {
 	/** Immediately revoke admissions and supersede pending activation before asynchronous listener cleanup. */
 	private invalidate(): void {
 		this.revision++;
+		this.cachedInterface = undefined;
 		this.permanentFailure = false;
 		this.resumeGraceUntil = 0;
 		this.clearResumeTimers();
@@ -378,6 +409,7 @@ export class DirectLanHost {
 		this.currentHost = undefined;
 		this.advertiser.stop();
 		this.advertising = false;
+		bumpAuthPolicyVersion();
 	}
 	/** Revoke access immediately, drain pending work and persist disabled consent while retaining paired devices. */
 	async disable(): Promise<void> {

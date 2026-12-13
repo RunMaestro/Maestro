@@ -46,6 +46,7 @@ vi.mock('electron', () => ({
 import {
 	broadcastBridgeEvent,
 	broadcastBridgeEventToSessionSubscribers,
+	hasBridgeSubscribers,
 	isBridgeSessionOwner,
 	handleBridgeInvoke,
 	installWebContentsBridgeHook,
@@ -1190,5 +1191,34 @@ describe('Pianola memory over the bridge', () => {
 		);
 		expect(receivedArgs).toEqual(['antigravity', undefined, 'session-1', undefined]);
 		expect(send.mock.calls[0][1]).toMatchObject({ requestId: 'undef-1', ok: true });
+	});
+
+	it('reports hasBridgeSubscribers accurately and bypasses lifecycle sanitization with 0 clients', () => {
+		uninstallWebContentsBridgeHook();
+		expect(hasBridgeSubscribers()).toBe(false);
+
+		const service = new BroadcastService();
+		const clients = new Map();
+		service.setGetWebClientsCallback(() => clients);
+		installWebContentsBridgeHook(service);
+		try {
+			expect(hasBridgeSubscribers()).toBe(false);
+			// A throwing getter inside the payload proves sanitizeRemoteConfiguration was skipped.
+			const guardedPayload = [
+				{
+					get secret() {
+						throw new Error('should not be visited with 0 subscribers');
+					},
+				},
+			];
+			expect(() => broadcastBridgeEvent('sessions:lifecycleSync', guardedPayload)).not.toThrow();
+			expect(service.getBridgeSeq()).toBe(1);
+
+			clients.set('c1', makeClient());
+			expect(hasBridgeSubscribers()).toBe(true);
+		} finally {
+			uninstallWebContentsBridgeHook();
+		}
+		expect(hasBridgeSubscribers()).toBe(false);
 	});
 });

@@ -5,10 +5,12 @@ import React, {
 	forwardRef,
 	useState,
 	useCallback,
+	useMemo,
 	lazy,
 	memo,
 	Suspense,
 } from 'react';
+import { useStoreWithEqualityFn } from 'zustand/traditional';
 import {
 	PanelRightClose,
 	PanelRightOpen,
@@ -50,6 +52,7 @@ import { useFileExplorerStore } from '../stores/fileExplorerStore';
 import { useBatchStore } from '../stores/batchStore';
 import { useThoughtStreamStore, selectActivityCount } from '../stores/thoughtStreamStore';
 import { useSessionStore, selectActiveSession } from '../stores/sessionStore';
+import { rightPanelSessionEquality } from '../stores/sessionEquality';
 import { useWindowOwnsSession } from '../contexts/WindowContext';
 import { notifyToast } from '../stores/notificationStore';
 import { isAutoRunDocumentLocked, reconcileDiskContent } from '../utils/autoRunDraft';
@@ -171,10 +174,109 @@ interface RightPanelProps {
 	onOpenBrowserTabAt?: (url: string, options?: { title?: string }) => void;
 }
 
+export const FILE_EXPLORER_SCROLL_DEBOUNCE_MS = 300;
+
+interface AutoRunElapsedBadgeProps {
+	theme: Theme;
+	batchState: BatchRunState;
+	halted: boolean;
+	errorPaused: boolean;
+	rightPanelOpen: boolean;
+	activeRightTab: RightPanelTab;
+}
+
+/**
+ * Isolated 1s elapsed-time ticker for the Auto Run progress card so ticking
+ * does not re-render RightPanel, FileExplorerPanel, HistoryPanel, or AutoRun.
+ * Pauses its interval when the window is hidden, the right panel is collapsed,
+ * or the user is viewing a different right-panel tab.
+ */
+const AutoRunElapsedBadge = memo(function AutoRunElapsedBadge({
+	theme,
+	batchState,
+	halted,
+	errorPaused,
+	rightPanelOpen,
+	activeRightTab,
+}: AutoRunElapsedBadgeProps) {
+	const runStartTime = batchState.startTime;
+	const runAccumulatedMs = batchState.accumulatedElapsedMs;
+	const runActiveSince = batchState.lastActiveTimestamp;
+	const isRunning = batchState.isRunning;
+
+	const computeElapsed = useCallback((): number | null => {
+		if (!isRunning || !runStartTime) return null;
+		return autoRunActiveElapsedMs({
+			startTime: runStartTime,
+			accumulatedElapsedMs: runAccumulatedMs,
+			lastActiveTimestamp: runActiveSince,
+		});
+	}, [isRunning, runStartTime, runAccumulatedMs, runActiveSince]);
+
+	const [elapsedMs, setElapsedMs] = useState<number | null>(computeElapsed);
+
+	useEffect(() => {
+		if (!isRunning || !runStartTime) {
+			setElapsedMs(null);
+			return;
+		}
+
+		// Always compute immediately so the stat strip stays fresh on state/tab changes.
+		setElapsedMs(computeElapsed());
+
+		const shouldTick = () => rightPanelOpen && activeRightTab === 'autorun' && !document.hidden;
+
+		let interval: ReturnType<typeof setInterval> | null = null;
+		const startTimer = () => {
+			if (interval === null && shouldTick()) {
+				interval = setInterval(() => {
+					setElapsedMs(computeElapsed());
+				}, 1000);
+			}
+		};
+		const stopTimer = () => {
+			if (interval !== null) {
+				clearInterval(interval);
+				interval = null;
+			}
+		};
+
+		const handleVisibilityChange = () => {
+			if (shouldTick()) {
+				setElapsedMs(computeElapsed());
+				startTimer();
+			} else {
+				stopTimer();
+			}
+		};
+
+		startTimer();
+		document.addEventListener('visibilitychange', handleVisibilityChange);
+		return () => {
+			stopTimer();
+			document.removeEventListener('visibilitychange', handleVisibilityChange);
+		};
+	}, [isRunning, runStartTime, computeElapsed, rightPanelOpen, activeRightTab]);
+
+	return (
+		<AutoRunProgressStats
+			theme={theme}
+			batchState={batchState}
+			elapsedMs={elapsedMs}
+			halted={halted}
+			errorPaused={errorPaused}
+		/>
+	);
+});
+
 export const RightPanel = memo(
 	forwardRef<RightPanelHandle, RightPanelProps>(function RightPanel(props, ref) {
 		// === State from stores (direct subscriptions - no prop drilling) ===
-		const session = useSessionStore(selectActiveSession);
+		const session = useStoreWithEqualityFn(
+			useSessionStore,
+			selectActiveSession,
+			rightPanelSessionEquality
+		);
 		const setSessions = useSessionStore((s) => s.setSessions);
 		// Multi-window scoping: only surface an agent this window owns. If the active
 		// agent lives in (or has moved to) another window, render nothing - the same
@@ -294,8 +396,37 @@ export const RightPanel = memo(
 			side: 'right',
 		});
 
-		// Elapsed time for Auto Run display - active run time, excluding sleep and pauses
-		const [elapsedMs, setElapsedMs] = useState<number | null>(null);
+		// Buffer fileExplorerScrollPos in a ref and debounce-commit after 300ms idle
+		// (flushing on session switch or unmount) instead of calling setSessions at 60Hz.
+		const pendingScrollPosRef = useRef<Map<string, number>>(new Map());
+		const scrollCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+		const flushPendingScrollPositions = useCallback(() => {
+			if (scrollCommitTimerRef.current !== null) {
+				clearTimeout(scrollCommitTimerRef.current);
+				scrollCommitTimerRef.current = null;
+			}
+			const pending = pendingScrollPosRef.current;
+			if (pending.size === 0) return;
+			const toCommit = new Map(pending);
+			pending.clear();
+			useSessionStore.getState().setSessions((prev) => {
+				let changed = false;
+				const next = prev.map((s) => {
+					const pos = toCommit.get(s.id);
+					if (pos === undefined || s.fileExplorerScrollPos === pos) return s;
+					changed = true;
+					return { ...s, fileExplorerScrollPos: pos };
+				});
+				return changed ? next : prev;
+			});
+		}, []);
+
+		useEffect(() => {
+			return () => {
+				flushPendingScrollPositions();
+			};
+		}, [session?.id, flushPendingScrollPositions]);
 
 		// Kill confirmation modal for force-killing during Auto Run stop
 		const [showKillConfirm, setShowKillConfirm] = useState(false);
@@ -400,36 +531,6 @@ export const RightPanel = memo(
 			});
 		}, []);
 
-		// Update elapsed time display from the run's tracker fields, so the live
-		// counter matches the duration the run actually records: machine sleep and
-		// paused spans (error, HITL gate) are excluded, and a paused run's clock stops.
-		// Uses an interval to update every second while running
-		const runStartTime = currentSessionBatchState?.startTime;
-		const runAccumulatedMs = currentSessionBatchState?.accumulatedElapsedMs;
-		const runActiveSince = currentSessionBatchState?.lastActiveTimestamp;
-		useEffect(() => {
-			if (!currentSessionBatchState?.isRunning || !runStartTime) {
-				setElapsedMs(null);
-				return;
-			}
-
-			// Calculate elapsed immediately
-			const updateElapsed = () => {
-				setElapsedMs(
-					autoRunActiveElapsedMs({
-						startTime: runStartTime,
-						accumulatedElapsedMs: runAccumulatedMs,
-						lastActiveTimestamp: runActiveSince,
-					})
-				);
-			};
-
-			updateElapsed();
-			const interval = setInterval(updateElapsed, 1000);
-
-			return () => clearInterval(interval);
-		}, [currentSessionBatchState?.isRunning, runStartTime, runAccumulatedMs, runActiveSince]);
-
 		// Expose methods to parent
 		useImperativeHandle(
 			ref,
@@ -504,58 +605,113 @@ export const RightPanel = memo(
 		const studio = useSettingsStore(selectStudioEnabled);
 		const isPhone = usePhoneLayout();
 
-		if (!session || !ownsActiveSession) return null;
+		// Shared props for AutoRun and AutoRunExpandedModal to avoid duplication;
+		// memoized so unrelated RightPanel renders do not churn AutoRun props.
+		const sessionSshRemoteId = session ? getSessionSshRemoteId(session) : undefined;
+		const projectFileTree = session ? workingDirectoryFileTree(session) : undefined;
+		const projectRoot = session ? workingDirectoryOf(session) : '';
+		const sessionAutoRunFolderPath = session?.autoRunFolderPath || null;
+		const sessionAutoRunSelectedFile = session?.autoRunSelectedFile || null;
+		const sessionAutoRunMode = session?.autoRunMode || ('edit' as const);
+		const sessionAutoRunCursorPosition = session?.autoRunCursorPosition || 0;
+		const sessionAutoRunEditScrollPos = session?.autoRunEditScrollPos || 0;
+		const sessionAutoRunPreviewScrollPos = session?.autoRunPreviewScrollPos || 0;
+		const sessionState = session?.state;
 
-		// Shared props for AutoRun and AutoRunExpandedModal to avoid duplication
-		const autoRunSharedProps = {
+		const autoRunSharedProps = useMemo(() => {
+			if (!sessionId || !sessionState) return null;
+			return {
+				theme,
+				sessionId,
+				sshRemoteId: sessionSshRemoteId,
+				folderPath: sessionAutoRunFolderPath,
+				selectedFile: sessionAutoRunSelectedFile,
+				documentList: autoRunDocumentList,
+				documentTree: autoRunDocumentTree,
+				// A playbook links to notes all over the project, not just to its
+				// sibling playbooks - resolve both, and hand project hits to the same
+				// handler the Files panel uses so they open as preview tabs.
+				// Only while the tree describes the working directory: when the Files
+				// panel browses an additional directory, its tree would resolve these
+				// project links against the wrong folder.
+				projectFileTree,
+				projectRoot,
+				onOpenProjectFile: onFileClick,
+				content: autoRunContent,
+				contentVersion: autoRunContentVersion,
+				onContentChange: onAutoRunContentChange,
+				externalLocalContent: sharedLocalContent,
+				onExternalLocalContentChange: setSharedLocalContent,
+				externalSavedContent: sharedSavedContent,
+				onExternalSavedContentChange: setSharedSavedContent,
+				mode: sessionAutoRunMode,
+				onModeChange: onAutoRunModeChange,
+				initialCursorPosition: sessionAutoRunCursorPosition,
+				initialEditScrollPos: sessionAutoRunEditScrollPos,
+				initialPreviewScrollPos: sessionAutoRunPreviewScrollPos,
+				onStateChange: onAutoRunStateChange,
+				onOpenSetup: onAutoRunOpenSetup,
+				onRefresh: onAutoRunRefresh,
+				onSelectDocument: onAutoRunSelectDocument,
+				onCreateDocument: onAutoRunCreateDocument,
+				isLoadingDocuments: autoRunIsLoadingDocuments,
+				documentTaskCounts: autoRunDocumentTaskCounts,
+				batchRunState: currentSessionBatchState || undefined,
+				onOpenBatchRunner,
+				onStopBatchRun,
+				onSkipCurrentDocument,
+				onAbortBatchOnError,
+				onResumeAfterError,
+				sessionState,
+				shortcuts,
+				onOpenMarketplace,
+				onLaunchWizard,
+				onShowFlash,
+				autoFollowEnabled,
+			};
+		}, [
 			theme,
-			sessionId: session.id,
-			sshRemoteId: getSessionSshRemoteId(session),
-			folderPath: session.autoRunFolderPath || null,
-			selectedFile: session.autoRunSelectedFile || null,
-			documentList: autoRunDocumentList,
-			documentTree: autoRunDocumentTree,
-			// A playbook links to notes all over the project, not just to its
-			// sibling playbooks - resolve both, and hand project hits to the same
-			// handler the Files panel uses so they open as preview tabs.
-			// Only while the tree describes the working directory: when the Files
-			// panel browses an additional directory, its tree would resolve these
-			// project links against the wrong folder.
-			projectFileTree: workingDirectoryFileTree(session),
-			projectRoot: workingDirectoryOf(session),
-			onOpenProjectFile: onFileClick,
-			content: autoRunContent,
-			contentVersion: autoRunContentVersion,
-			onContentChange: onAutoRunContentChange,
-			externalLocalContent: sharedLocalContent,
-			onExternalLocalContentChange: setSharedLocalContent,
-			externalSavedContent: sharedSavedContent,
-			onExternalSavedContentChange: setSharedSavedContent,
-			mode: session.autoRunMode || ('edit' as const),
-			onModeChange: onAutoRunModeChange,
-			initialCursorPosition: session.autoRunCursorPosition || 0,
-			initialEditScrollPos: session.autoRunEditScrollPos || 0,
-			initialPreviewScrollPos: session.autoRunPreviewScrollPos || 0,
-			onStateChange: onAutoRunStateChange,
-			onOpenSetup: onAutoRunOpenSetup,
-			onRefresh: onAutoRunRefresh,
-			onSelectDocument: onAutoRunSelectDocument,
-			onCreateDocument: onAutoRunCreateDocument,
-			isLoadingDocuments: autoRunIsLoadingDocuments,
-			documentTaskCounts: autoRunDocumentTaskCounts,
-			batchRunState: currentSessionBatchState || undefined,
+			sessionId,
+			sessionSshRemoteId,
+			sessionAutoRunFolderPath,
+			sessionAutoRunSelectedFile,
+			autoRunDocumentList,
+			autoRunDocumentTree,
+			projectFileTree,
+			projectRoot,
+			onFileClick,
+			autoRunContent,
+			autoRunContentVersion,
+			onAutoRunContentChange,
+			sharedLocalContent,
+			sharedSavedContent,
+			sessionAutoRunMode,
+			onAutoRunModeChange,
+			sessionAutoRunCursorPosition,
+			sessionAutoRunEditScrollPos,
+			sessionAutoRunPreviewScrollPos,
+			onAutoRunStateChange,
+			onAutoRunOpenSetup,
+			onAutoRunRefresh,
+			onAutoRunSelectDocument,
+			onAutoRunCreateDocument,
+			autoRunIsLoadingDocuments,
+			autoRunDocumentTaskCounts,
+			currentSessionBatchState,
 			onOpenBatchRunner,
 			onStopBatchRun,
 			onSkipCurrentDocument,
 			onAbortBatchOnError,
 			onResumeAfterError,
-			sessionState: session.state,
+			sessionState,
 			shortcuts,
 			onOpenMarketplace,
 			onLaunchWizard,
 			onShowFlash,
 			autoFollowEnabled,
-		};
+		]);
+
+		if (!session || !ownsActiveSession || !autoRunSharedProps) return null;
 
 		return (
 			<div
@@ -691,10 +847,13 @@ export const RightPanel = memo(
 						// Only track scroll position for file explorer tab
 						if (activeRightTab === 'files') {
 							const scrollTop = e.currentTarget.scrollTop;
-							setSessions((prev) =>
-								prev.map((s) =>
-									s.id === session.id ? { ...s, fileExplorerScrollPos: scrollTop } : s
-								)
+							pendingScrollPosRef.current.set(session.id, scrollTop);
+							if (scrollCommitTimerRef.current !== null) {
+								clearTimeout(scrollCommitTimerRef.current);
+							}
+							scrollCommitTimerRef.current = setTimeout(
+								flushPendingScrollPositions,
+								FILE_EXPLORER_SCROLL_DEBOUNCE_MS
 							);
 						}
 					}}
@@ -862,12 +1021,13 @@ export const RightPanel = memo(
 
 						{/* Progress / Elapsed / Remaining. Elapsed lived in this header row
 						    before; it moved into the strip beside the ETA it feeds. */}
-						<AutoRunProgressStats
+						<AutoRunElapsedBadge
 							theme={theme}
 							batchState={currentSessionBatchState}
-							elapsedMs={elapsedMs}
 							halted={currentSessionBatchState.isStopping || errorPaused}
 							errorPaused={errorPaused}
+							rightPanelOpen={rightPanelOpen}
+							activeRightTab={activeRightTab}
 						/>
 
 						{/* Overall progress bar - same percent as the strip above it */}

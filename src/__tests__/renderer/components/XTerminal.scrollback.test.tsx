@@ -1,7 +1,14 @@
 import { createRef } from 'react';
 import { render, act } from '@testing-library/react';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { XTerminal, type XTerminalHandle } from '../../../renderer/components/XTerminal';
+import {
+	XTerminal,
+	MAX_ORPHANED_RESTORE_ENTRIES,
+	MAX_ORPHANED_RESTORE_BYTES,
+	__getOrphanedRestoreStatsForTests,
+	__resetOrphanedRestoreWritesForTests,
+	type XTerminalHandle,
+} from '../../../renderer/components/XTerminal';
 import type { Theme } from '../../../shared/theme-types';
 import {
 	TERMINAL_SCROLLBACK_MAX_SAVE_WAIT_MS,
@@ -108,6 +115,7 @@ async function flushPromises() {
 describe('XTerminal scrollback persistence', () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
+		__resetOrphanedRestoreWritesForTests();
 		mockTerminalInstances.length = 0;
 		mockSerialize.mockReset();
 		mockSerialize.mockReturnValue('SNAPSHOT');
@@ -283,5 +291,44 @@ describe('XTerminal scrollback persistence', () => {
 		expect(writtenText()).toEqual(['output']);
 		expect(window.maestro.terminalScrollback.load).not.toHaveBeenCalled();
 		expect(window.maestro.terminalScrollback.save).not.toHaveBeenCalled();
+	});
+
+	it('caps orphanedRestoreWrites FIFO by max 16 entries and 512 KB total bytes', async () => {
+		const loads: Array<(value: string | null) => void> = [];
+		window.maestro.terminalScrollback.load = vi.fn(
+			() => new Promise<string | null>((resolve) => loads.push(resolve))
+		);
+
+		// Create 20 terminals that each unmount mid-restore with held writes -> FIFO cap to 16 entries
+		for (let i = 0; i < MAX_ORPHANED_RESTORE_ENTRIES + 4; i++) {
+			const sid = `agent-${i}-terminal-tab-1`;
+			const view = render(
+				<XTerminal sessionId={sid} theme={theme} fontFamily="Menlo" persistScrollback />
+			);
+			act(() => emitPtyData(sid, `held-${i}`));
+			act(() => view.unmount());
+			loads[i](null);
+			await flushPromises();
+		}
+
+		expect(__getOrphanedRestoreStatsForTests().entries).toBe(MAX_ORPHANED_RESTORE_ENTRIES);
+
+		// Now push large 100 KB chunks (50,000 UTF-16 chars = 100,000 bytes) across 8 terminals -> stays <= 512 KB
+		const bigChunk = 'a'.repeat(50_000);
+		for (let i = 0; i < 8; i++) {
+			const sid = `big-${i}-terminal-tab-1`;
+			const view = render(
+				<XTerminal sessionId={sid} theme={theme} fontFamily="Menlo" persistScrollback />
+			);
+			act(() => emitPtyData(sid, bigChunk));
+			act(() => view.unmount());
+			loads[loads.length - 1](null);
+			await flushPromises();
+		}
+
+		const stats = __getOrphanedRestoreStatsForTests();
+		expect(stats.bytes).toBeLessThanOrEqual(MAX_ORPHANED_RESTORE_BYTES);
+		expect(stats.entries).toBeLessThanOrEqual(MAX_ORPHANED_RESTORE_ENTRIES);
+		expect(stats.entries).toBeGreaterThan(0);
 	});
 });

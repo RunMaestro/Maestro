@@ -21,6 +21,11 @@ import { sshRemoteManager } from '../ssh-remote-manager';
 import { logger } from './logger';
 import { resolveSshPath } from './cliDetection';
 import { describeSshUnreachable, isSshConnectionFailure } from '../../shared/sshConnection';
+import {
+	DEFAULT_SSH_CONTROL_PERSIST,
+	getSshControlPath,
+	withSshControlPool,
+} from '../../shared/sshControlPool';
 import { noteSshExit } from '../ssh-reachability';
 import { ConcurrencyLimiter } from './concurrency';
 
@@ -34,6 +39,12 @@ export interface RemoteDirEntry {
 	isDirectory: boolean;
 	/** Whether this entry is a symbolic link */
 	isSymlink: boolean;
+	/**
+	 * Resolved target kind for symbolic links, populated directly by
+	 * `readDirRemote` in its single SSH round trip so callers do not need a
+	 * follow-up `statRemote` per symlink.
+	 */
+	symlinkTarget?: 'directory' | 'file' | 'broken';
 }
 
 /**
@@ -210,6 +221,65 @@ function withConnectionFailureMessage(result: ExecResult, config: SshRemoteConfi
 }
 
 /**
+ * Splice OpenSSH ControlMaster options before the destination argument when a
+ * POSIX control socket is available and `sshArgs` came from the real
+ * `buildSshConnectionArgs` builder (starts with `-T`).
+ */
+function withControlMasterArgs(sshArgs: string[], controlPath: string | undefined): string[] {
+	if (!controlPath || sshArgs.length === 0 || sshArgs[0] !== '-T') return sshArgs;
+	const insertAt = sshArgs.length - 1;
+	return [
+		...sshArgs.slice(0, insertAt),
+		'-o',
+		'ControlMaster=auto',
+		'-o',
+		`ControlPath=${controlPath}`,
+		'-o',
+		`ControlPersist=${DEFAULT_SSH_CONTROL_PERSIST}`,
+		sshArgs[insertAt],
+	];
+}
+
+/**
+ * Short-lived cache for remote `.gitignore` reads keyed by `(remoteId, filePath)`.
+ * Tree loads and directory-size queries frequently read the same `.gitignore`
+ * back-to-back within a single refresh cycle.
+ */
+const REMOTE_GITIGNORE_CACHE_TTL_MS = 10_000;
+const remoteGitignoreCache = new Map<
+	string,
+	{ expiresAt: number; promise: Promise<RemoteFsResult<string>> }
+>();
+
+function isGitignorePath(filePath: string): boolean {
+	return filePath === '.gitignore' || filePath.endsWith('/.gitignore');
+}
+
+function invalidateGitignoreCache(sshRemoteId: string, targetPath?: string): void {
+	if (!targetPath) {
+		const prefix = `${sshRemoteId}\0`;
+		for (const key of remoteGitignoreCache.keys()) {
+			if (key.startsWith(prefix)) remoteGitignoreCache.delete(key);
+		}
+		return;
+	}
+	if (isGitignorePath(targetPath)) {
+		remoteGitignoreCache.delete(`${sshRemoteId}\0${targetPath}`);
+	} else {
+		// Renaming/deleting a parent folder could invalidate a nested `.gitignore`.
+		const dirPrefix = `${sshRemoteId}\0${targetPath.replace(/\/+$/, '')}/`;
+		for (const key of remoteGitignoreCache.keys()) {
+			if (key.startsWith(dirPrefix)) remoteGitignoreCache.delete(key);
+		}
+	}
+}
+
+/** Test-only: clear the remote `.gitignore` TTL cache. */
+export function __resetGitignoreCacheForTest(): void {
+	remoteGitignoreCache.clear();
+}
+
+/**
  * Execute a command on a remote host via SSH with automatic retry for transient errors.
  *
  * Implements exponential backoff with jitter for recoverable SSH errors like
@@ -246,12 +316,18 @@ async function execRemoteCommand(
 	const limiter = getHostLimiter(config);
 	await limiter.acquire();
 
+	const runOnce = (controlPath: string | undefined): Promise<ExecResult> => {
+		const sshArgs = withControlMasterArgs(deps.buildSshArgs(config), controlPath);
+		sshArgs.push(remoteCommand);
+		return deps.execSsh(sshPath, sshArgs, input);
+	};
+
 	try {
 		for (let attempt = 0; attempt <= maxRetries; attempt++) {
-			const sshArgs = deps.buildSshArgs(config);
-			sshArgs.push(remoteCommand);
-
-			const result = await deps.execSsh(sshPath, sshArgs, input);
+			const result =
+				deps === defaultDeps
+					? await withSshControlPool(config, runOnce, { retryOnStale: retry })
+					: await runOnce(undefined);
 			lastResult = result;
 
 			// Success - return immediately
@@ -334,9 +410,13 @@ export async function readDirRemote(
 	// Both `-mindepth`/`-maxdepth` and the POSIX `-exec … {} \;` form are
 	// supported by GNU and BSD (macOS) find.
 	const escapedPath = shellEscapeRemotePath(dirPath);
+	// Classify every symlink in one batched sh invocation (D = directory target,
+	// F = regular-file target, omitted = broken/inaccessible). Using `-exec ... +`
+	// avoids spawning a process per symlink and eliminates follow-up `statRemote`
+	// SSH round trips in `fs:readDir`.
 	const symlinkScan =
 		`find ${escapedPath} -mindepth 1 -maxdepth 1 -type l ` +
-		`-exec test -d {} \\; -exec basename {} \\; 2>/dev/null`;
+		`-exec sh -c 'for p; do b=\${p##*/}; if [ -d "$p" ]; then printf "D %s\\n" "$b"; elif [ -f "$p" ]; then printf "F %s\\n" "$b"; fi; done; exit 0' _ {} + 2>/dev/null`;
 	const remoteCommand =
 		`ls -1AF --color=never ${escapedPath} 2>/dev/null || echo "__LS_ERROR__"; ` +
 		`echo "__SYMDIR__"; ` +
@@ -351,10 +431,23 @@ export async function readDirRemote(
 		};
 	}
 
-	// Split output at the marker to separate ls output from symlink-dir list
+	// Split output at the marker to separate ls output from symlink-target list
 	const parts = result.stdout.split('__SYMDIR__');
+	const hasSymdirSection = parts.length > 1;
 	const lsOutput = parts[0].trim();
-	const symlinkDirNames = new Set((parts[1] || '').trim().split('\n').filter(Boolean));
+	const symlinkDirNames = new Set<string>();
+	const symlinkFileNames = new Set<string>();
+	for (const symLine of (parts[1] || '').trim().split('\n')) {
+		if (!symLine) continue;
+		if (symLine.startsWith('D ')) {
+			symlinkDirNames.add(symLine.slice(2));
+		} else if (symLine.startsWith('F ')) {
+			symlinkFileNames.add(symLine.slice(2));
+		} else {
+			// Legacy format: bare directory symlink name.
+			symlinkDirNames.add(symLine);
+		}
+	}
 
 	// Check for our error marker
 	if (lsOutput === '__LS_ERROR__') {
@@ -373,6 +466,7 @@ export async function readDirRemote(
 		let name = line;
 		let isDirectory = false;
 		let isSymlink = false;
+		let symlinkTarget: RemoteDirEntry['symlinkTarget'];
 
 		// Parse the indicator suffix from -F flag
 		if (name.endsWith('/')) {
@@ -381,9 +475,14 @@ export async function readDirRemote(
 		} else if (name.endsWith('@')) {
 			name = name.slice(0, -1);
 			isSymlink = true;
-			// Resolve symlink: if the target is a directory, mark it as such
+			// Resolve symlink target kind directly from the batched scan
 			if (symlinkDirNames.has(name)) {
 				isDirectory = true;
+				if (hasSymdirSection) symlinkTarget = 'directory';
+			} else if (symlinkFileNames.has(name)) {
+				if (hasSymdirSection) symlinkTarget = 'file';
+			} else if (hasSymdirSection) {
+				symlinkTarget = 'broken';
 			}
 		} else if (name.endsWith('*')) {
 			// Executable file - remove the indicator
@@ -399,7 +498,11 @@ export async function readDirRemote(
 		// Skip empty names (shouldn't happen, but be safe)
 		if (!name) continue;
 
-		entries.push({ name, isDirectory, isSymlink });
+		entries.push(
+			symlinkTarget !== undefined
+				? { name, isDirectory, isSymlink, symlinkTarget }
+				: { name, isDirectory, isSymlink }
+		);
 	}
 
 	return {
@@ -804,6 +907,47 @@ export async function observePathRemote(
  * // => '# My Project\n...'
  */
 export async function readFileRemote(
+	filePath: string,
+	sshRemote: SshRemoteConfig,
+	deps: RemoteFsDeps = defaultDeps,
+	options?: {
+		maxBytes?: number;
+		expectedIdentity?: RemotePathIdentity;
+		expectedPaths?: Array<{ path: string; identity: RemotePathIdentity }>;
+	}
+): Promise<RemoteFsResult<string>> {
+	// Cache plain `.gitignore` reads per (sshRemoteId, filePath) for 10s so
+	// concurrent file-tree + directory-size refreshes share one SSH round trip.
+	if (!options && deps === defaultDeps && isGitignorePath(filePath)) {
+		const cacheKey = `${sshRemote.id}\0${filePath}`;
+		const now = Date.now();
+		const cached = remoteGitignoreCache.get(cacheKey);
+		if (cached && cached.expiresAt > now) {
+			return cached.promise;
+		}
+		const promise = readFileRemoteUncached(filePath, sshRemote, deps, options).then((res) => {
+			// Do not cache transient SSH/transport failures; keep successes and "File not found".
+			if (!res.success && !res.error?.startsWith('File not found:')) {
+				remoteGitignoreCache.delete(cacheKey);
+			}
+			return res;
+		});
+		remoteGitignoreCache.set(cacheKey, {
+			expiresAt: now + REMOTE_GITIGNORE_CACHE_TTL_MS,
+			promise,
+		});
+		// Opportunistic expiry prune so long sessions stay bounded.
+		if (remoteGitignoreCache.size > 64) {
+			for (const [k, entry] of remoteGitignoreCache) {
+				if (entry.expiresAt <= now) remoteGitignoreCache.delete(k);
+			}
+		}
+		return promise;
+	}
+	return readFileRemoteUncached(filePath, sshRemote, deps, options);
+}
+
+async function readFileRemoteUncached(
 	filePath: string,
 	sshRemote: SshRemoteConfig,
 	deps: RemoteFsDeps = defaultDeps,
@@ -1288,7 +1432,10 @@ export async function readFileRemoteAbortable(
 	const remoteCommand = `cat ${escapedPath}`;
 
 	const sshPath = await resolveSshPath();
-	const sshArgs = sshRemoteManager.buildSshArgs(sshRemote);
+	const sshArgs = withControlMasterArgs(
+		sshRemoteManager.buildSshArgs(sshRemote),
+		getSshControlPath(sshRemote)
+	);
 	sshArgs.push(remoteCommand);
 
 	const limiter = getHostLimiter(sshRemote);
@@ -1583,6 +1730,7 @@ export async function writeFileRemote(
 		);
 	}
 
+	invalidateGitignoreCache(sshRemote.id, filePath);
 	return { success: true };
 }
 
@@ -1734,7 +1882,10 @@ export async function replaceFileRemoteIfUnchanged(
 		content.toString('base64'),
 		{ retry: false }
 	);
-	if (result.exitCode === 0) return { success: true };
+	if (result.exitCode === 0) {
+		invalidateGitignoreCache(sshRemote.id, filePath);
+		return { success: true };
+	}
 	if (result.exitCode === REPLACE_IF_UNCHANGED_CHANGED) {
 		return { success: false, changed: true, error: `The remote file changed: ${filePath}` };
 	}
@@ -1838,6 +1989,8 @@ export async function renameRemote(
 		return remoteFsFailure(result.stderr, oldPath, `Failed to rename: ${oldPath}`, 'path-mutate');
 	}
 
+	invalidateGitignoreCache(sshRemote.id, oldPath);
+	invalidateGitignoreCache(sshRemote.id, newPath);
 	return { success: true };
 }
 
@@ -1873,6 +2026,7 @@ export async function deleteRemote(
 		);
 	}
 
+	invalidateGitignoreCache(sshRemote.id, targetPath);
 	return { success: true };
 }
 
@@ -1964,6 +2118,7 @@ export async function deleteManyRemote(
 
 		if (result.exitCode === 0) {
 			for (const index of chunkIndices) {
+				invalidateGitignoreCache(sshRemote.id, targetPaths[index]);
 				results[index] = { success: true };
 			}
 			continue;
@@ -2244,32 +2399,39 @@ export async function listTreeRemote(
 	const escapedRoot = shellEscapeRemotePath(rootPath);
 	const pruneClause = findPruneClause(rawIgnore, rawExclude);
 
-	// Both finds walk the same tree with the same prune and depth, so the directory walk's
-	// errors are every unreadable folder. A strict walk keeps them (in a remote temp file, so they
-	// never mix into the listing) and prints them after the files; `LC_ALL=C` keeps the wording
-	// the loop filter reads. A file that cannot be read is not the walk's to find: the read fails.
+	// Single-pass `find -L` traversal emitting tagged lines (`D\t./...` for
+	// directories, `F\t./...` for files, and optionally `S\t<bytes>\t./...` for
+	// sizes). Eliminates the second/third full tree walk while staying 100%
+	// POSIX-portable across GNU and BSD find (no GNU-only `-printf`).
 	const strict = options.strict === true;
-	const dirErrors = strict ? '2>"$__maestro_err"' : '2>/dev/null';
-	const dirFind = `${strict ? 'LC_ALL=C ' : ''}find -L . -mindepth 1 -maxdepth ${maxDepth} ${pruneClause} -type d -print ${dirErrors}`;
-
-	const headTail = maxFiles !== undefined ? ` | head -n ${maxFiles + 1}` : '';
-	const fileFind = `find -L . -mindepth 1 -maxdepth ${maxDepth} ${pruneClause} -type f -print 2>/dev/null${headTail}`;
-
+	const withSizes = options.withSizes === true;
+	const findErrors = strict ? '2>"$__maestro_err"' : '2>/dev/null';
+	const V2_MARKER = '__MAESTRO_FIND_V2__';
 	const SEP = '__MAESTRO_FIND_SEP__';
 	const ERR_SEP = '__MAESTRO_FIND_ERR__';
 	const SIZE_SEP = '__MAESTRO_FIND_SIZES__';
-	// Sizes: GNU `stat -c` first, then BSD `stat -f` (macOS), as `listFilesWithStatsRemote()`.
-	const withSizes = options.withSizes === true;
-	const sizeFind =
-		`if stat -c %s . >/dev/null 2>&1; then __o=-c; __f='%s %n'; else __o=-f; __f='%z %N'; fi; ` +
-		`find -L . -mindepth 1 -maxdepth ${maxDepth} ${pruneClause} -type f -exec stat -L "$__o" "$__f" {} + 2>/dev/null${headTail}`;
+
+	const sizeSetup = withSizes
+		? `if stat -c %s . >/dev/null 2>&1; then __o=-c; __f='S\t%s\t%n'; else __o=-f; __f='S\t%z\t%N'; fi; `
+		: '';
+	const fileAction = withSizes
+		? `-type f -exec printf 'F\\t%s\\n' {} + -exec stat -L "$__o" "$__f" {} +`
+		: `-type f -exec printf 'F\\t%s\\n' {} +`;
+	const singleFind =
+		`${strict ? 'LC_ALL=C ' : ''}find -L . -mindepth 1 -maxdepth ${maxDepth} ${pruneClause} ` +
+		`\\( -type d -exec printf 'D\\t%s\\n' {} + -o ${fileAction} \\) ${findErrors}`;
+	// Cap files server-side at maxFiles + 1 while never capping directories.
+	const capPipe =
+		maxFiles !== undefined
+			? ` | awk -F '\\t' '$1=="D" { print } $1=="F" { if (fc <= ${maxFiles}) { fc++; seen[$2]=1; print } } $1=="S" { if ($3 in seen) print }'`
+			: '';
+
 	const remoteCommand =
 		`cd ${escapedRoot} 2>/dev/null || { echo "__CD_ERROR__"; exit 0; }; ` +
 		(strict ? `__maestro_err=$(mktemp 2>/dev/null) || { echo "__TMP_ERROR__"; exit 0; }; ` : '') +
-		`${dirFind}; ` +
-		`echo "${SEP}"; ` +
-		`${fileFind}` +
-		(withSizes ? `; echo "${SIZE_SEP}"; ${sizeFind}` : '') +
+		sizeSetup +
+		`echo "${V2_MARKER}"; ` +
+		`${singleFind}${capPipe}` +
 		(strict ? `; echo "${ERR_SEP}"; cat "$__maestro_err"; rm -f "$__maestro_err"` : '');
 
 	const result = await execRemoteCommand(sshRemote, remoteCommand, deps);
@@ -2290,7 +2452,8 @@ export async function listTreeRemote(
 
 	let stdout = result.stdout;
 	if (strict) {
-		// Every listed line starts with `./`, so the first marker line is the real one.
+		// Every listed line starts with `D\t./`, `F\t./`, `S\t`, or `./`, so the
+		// first bare marker line is always the real error delimiter.
 		const errLine = `\n${ERR_SEP}\n`;
 		const errIdx = `\n${stdout}`.indexOf(errLine);
 		if (errIdx < 0) {
@@ -2304,16 +2467,49 @@ export async function listTreeRemote(
 		stdout = `\n${stdout}`.slice(1, errIdx + 1);
 	}
 
-	// A root with no subdirectories prints the separator as the FIRST line, with
-	// no newline before it. Prefix one so the separator is always found;
-	// otherwise every file lands in the directory section and the file list is
-	// empty (a flat Auto Run playbook folder showed no documents over SSH).
+	const stripPrefix = (line: string): string => (line.startsWith('./') ? line.slice(2) : line);
+
+	// Single-pass tagged format emitted by the current remote script.
+	if (stdout.startsWith(`${V2_MARKER}\n`) || stdout.startsWith(`${V2_MARKER}\r\n`)) {
+		const body = stdout.slice(stdout.indexOf('\n') + 1);
+		const directories: string[] = [];
+		const fileLinesRaw: string[] = [];
+		const sizeOf = withSizes ? new Map<string, number>() : undefined;
+		for (const rawLine of body.split('\n')) {
+			const line = rawLine.replace(/\r$/, '');
+			if (!line) continue;
+			if (line.startsWith('D\t')) {
+				const dir = stripPrefix(line.slice(2));
+				if (dir) directories.push(dir);
+			} else if (line.startsWith('F\t')) {
+				const file = stripPrefix(line.slice(2));
+				if (file) fileLinesRaw.push(file);
+			} else if (sizeOf && line.startsWith('S\t')) {
+				const secondTab = line.indexOf('\t', 2);
+				if (secondTab > 2) {
+					const bytes = parseInt(line.slice(2, secondTab), 10);
+					const file = stripPrefix(line.slice(secondTab + 1));
+					if (file && Number.isFinite(bytes)) sizeOf.set(file, bytes);
+				}
+			}
+		}
+		let truncated = false;
+		let files = fileLinesRaw;
+		if (maxFiles !== undefined && fileLinesRaw.length > maxFiles) {
+			truncated = true;
+			files = fileLinesRaw.slice(0, maxFiles);
+		}
+		if (!withSizes) return { success: true, data: { directories, files, truncated } };
+		const fileSizes = files.map((file) => sizeOf!.get(file) ?? null);
+		return { success: true, data: { directories, files, truncated, fileSizes } };
+	}
+
+	// Legacy two-pass separator format (kept for fixture compatibility).
 	const output = `\n${stdout}`;
 	const sepLine = `\n${SEP}\n`;
 	const sepIdx = output.indexOf(sepLine);
 	const dirSection = sepIdx >= 0 ? output.slice(0, sepIdx) : output;
 	let fileSection = sepIdx >= 0 ? output.slice(sepIdx + sepLine.length) : '';
-	// Every listed line starts with `./`, so the first marker line is the real one.
 	let sizeSection = '';
 	if (withSizes) {
 		const sizeLine = `\n${SIZE_SEP}\n`;
@@ -2324,8 +2520,6 @@ export async function listTreeRemote(
 			fileSection = padded.slice(1, sizeIdx + 1);
 		}
 	}
-
-	const stripPrefix = (line: string): string => (line.startsWith('./') ? line.slice(2) : line);
 
 	const directories = dirSection.split('\n').filter(Boolean).map(stripPrefix).filter(Boolean);
 
@@ -2376,15 +2570,17 @@ export async function treeTotalsRemote(
 ): Promise<RemoteFsResult<RemoteTreeTotals>> {
 	const maxDepth = options.maxDepth ?? 5;
 	const prune = findPruneClause(options.ignorePatterns ?? [], [], { foldCase: true });
-	const walk = (type: 'd' | 'f') =>
-		`find -L . -mindepth 1 -maxdepth ${maxDepth} ${prune} -type ${type} -exec stat -L "$__o" "$__f" {} + 2>/dev/null`;
 	const DIRS = '__MAESTRO_TREE_DIRS__';
 	const FILES = '__MAESTRO_TREE_FILES__';
+	// Single-pass `find -L` walk: directories are counted by argument batch count
+	// (`$#`, zero `stat` syscalls on directories, safe for names with newlines),
+	// and files are `stat -L`'d for byte sizes.
 	const remoteCommand =
 		`cd ${shellEscapeRemotePath(rootPath)} 2>/dev/null || { echo "__CD_ERROR__"; exit 0; }; ` +
-		`if stat -c %s . >/dev/null 2>&1; then __o=-c; __f=%s; else __o=-f; __f=%z; fi; ` +
-		`${walk('d')} | awk 'END { printf "${DIRS} %d\\n", NR }'; ` +
-		`${walk('f')} | awk '{ n++; s += $1 } END { printf "${FILES} %d %.0f\\n", n, s }'`;
+		`if stat -c %s . >/dev/null 2>&1; then __o=-c; __f='F %s'; else __o=-f; __f='F %z'; fi; ` +
+		`find -L . -mindepth 1 -maxdepth ${maxDepth} ${prune} ` +
+		`\\( -type d -exec sh -c 'printf "D %d\\n" "$#"' _ {} + -o -type f -exec stat -L "$__o" "$__f" {} + \\) 2>/dev/null | ` +
+		`awk '$1=="D" { d += $2 } $1=="F" { n++; s += $2 } END { printf "${DIRS} %d\\n${FILES} %d %.0f\\n", d, n, s }'`;
 
 	const result = await execRemoteCommand(sshRemote, remoteCommand, deps);
 

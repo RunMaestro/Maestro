@@ -57,34 +57,16 @@ function normalizeShikiModule(mod: unknown): ShikiApi {
 	throw new Error('shiki module did not expose createHighlighter');
 }
 
-/** Languages preloaded with the highlighter to cover the common cases hot. */
+/** Core languages preloaded with the highlighter; all others load lazily on demand. */
 export const PRELOADED_LANGUAGES = [
 	'javascript',
 	'typescript',
 	'tsx',
-	'jsx',
 	'json',
-	'python',
 	'bash',
-	'shell',
-	'sh',
-	'html',
-	'css',
-	'scss',
+	'python',
 	'markdown',
-	'md',
-	'yaml',
-	'yml',
-	'rust',
-	'go',
-	'java',
-	'c',
-	'cpp',
-	'sql',
-	'xml',
 	'diff',
-	'toml',
-	'docker',
 ] as const;
 
 /**
@@ -96,7 +78,11 @@ export const LANGUAGE_ALIASES: Record<string, string> = {
 	js: 'javascript',
 	...Object.fromEntries(DATAVIEW_JS_LANGUAGE_IDS.map((id) => [id, 'javascript'])),
 	py: 'python',
+	sh: 'bash',
+	shell: 'bash',
 	zsh: 'bash',
+	md: 'markdown',
+	yml: 'yaml',
 	dockerfile: 'docker',
 	plaintext: 'text',
 	'': 'text',

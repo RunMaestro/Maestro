@@ -581,6 +581,7 @@ export class WebServer {
 					threshold: 1024,
 					serverNoContextTakeover: true,
 					clientNoContextTakeover: true,
+					zlibDeflateOptions: { level: 1 },
 				},
 			},
 		});
@@ -758,6 +759,7 @@ export class WebServer {
 			isSessionLive: (sessionId) => this.liveSessionManager.isSessionLive(sessionId),
 			onClientConnect: (client) => {
 				this.webClients.set(client.id, client);
+				this.broadcastService.noteClientConnected(client);
 				logger.info(`Client connected: ${client.id} (total: ${this.webClients.size})`, LOG_CONTEXT);
 			},
 			onClientDisconnect: (clientId) => {
@@ -815,7 +817,9 @@ export class WebServer {
 	}
 
 	private async releaseWebClient(clientId: string): Promise<void> {
+		const client = this.webClients.get(clientId);
 		if (!this.webClients.delete(clientId)) return;
+		this.broadcastService.noteClientDisconnected(client);
 		closeBrowserRelayClient(clientId);
 		try {
 			const [autorun, documentGraph] = await Promise.all([
@@ -843,6 +847,17 @@ export class WebServer {
 	private setupMessageHandlerCallbacks(): void {
 		this.messageHandler.setCallbacks({
 			...this.callbackRegistry.toMessageHandlerCallbacks(),
+			// Message handlers only inspect session metadata (state, inputMode, cwd, activeTabId,
+			// agentSessionId), never aiLogs - skip synchronous image-ref base64 reads.
+			getSessionDetail: (sessionId: string) =>
+				(
+					this.callbackRegistry.call as (
+						key: 'getSessionDetail',
+						id: string,
+						tabId?: string,
+						options?: { includeLogs?: boolean }
+					) => ReturnType<NonNullable<WebServerCallbacks['getSessionDetail']>>
+				)('getSessionDetail', sessionId, undefined, { includeLogs: false }),
 			getAutoRunState: (sessionId: string) => this.liveSessionManager.getAutoRunState(sessionId),
 			getLiveSessionInfo: (sessionId: string) =>
 				this.liveSessionManager.getLiveSessionInfo(sessionId),
@@ -1155,6 +1170,11 @@ export class WebServer {
 
 	getWebClientCount(): number {
 		return this.webClients.size;
+	}
+
+	/** True when at least one open legacy/CLI (non-bridge) WebSocket client is connected. */
+	hasNonBridgeClients(): boolean {
+		return this.broadcastService.hasNonBridgeClients();
 	}
 
 	/**

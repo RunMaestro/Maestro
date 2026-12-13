@@ -34,6 +34,13 @@ describe('shared cwd Cue health', () => {
 	let activeSessions = sessions;
 	const refresh = vi.fn((id: string, cwd: string) => runtime.refreshSession(id, cwd));
 
+	const realSetTimeout = globalThis.setTimeout;
+	const tickReconcile = async (ms = 33_000) => {
+		await vi.advanceTimersByTimeAsync(ms);
+		await new Promise<void>((resolve) => realSetTimeout(resolve, 25));
+		await vi.advanceTimersByTimeAsync(1_000);
+	};
+
 	beforeEach(() => {
 		vi.useFakeTimers();
 		intervals = vi.spyOn(globalThis, 'setInterval');
@@ -68,19 +75,19 @@ describe('shared cwd Cue health', () => {
 
 	it.each([2, 4])(
 		'heals repeated missed edits for %i agents without health notifications',
-		(agentCount) => {
+		async (agentCount) => {
 			for (const session of sessions.slice(0, agentCount)) {
-				runtime.initSession(session, { reason: 'discovery' });
+				await runtime.initSession(session, { reason: 'discovery' });
 			}
 			for (let edit = 0; edit < 2; edit++) {
 				// Cross the sticky-toast bridge's five-minute coalescing window.
-				vi.advanceTimersByTime(12 * 30_000);
+				await tickReconcile(12 * 30_000);
 				expect(refresh).toHaveBeenCalledTimes(edit * agentCount);
 				writeCueYamlAtomicSync(configPath, `subscriptions: []\n# edit ${edit}\n`);
-				vi.advanceTimersByTime(31_000);
+				await tickReconcile();
 				expect(refresh).toHaveBeenCalledTimes((edit + 1) * agentCount);
 			}
-			vi.advanceTimersByTime(12 * 30_000);
+			await tickReconcile(12 * 30_000);
 			expect(refresh).toHaveBeenCalledTimes(2 * agentCount);
 			expect(
 				onLog.mock.calls.filter(([, , data]) => data?.type === 'triggerHealthWarning')
@@ -88,7 +95,7 @@ describe('shared cwd Cue health', () => {
 		}
 	);
 
-	it('replaces real interval timers for every target and ignores late native events', () => {
+	it('replaces real interval timers for every target and ignores late native events', async () => {
 		const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
 		for (const minutes of [15, 20, 25]) {
 			writeCueYamlAtomicSync(
@@ -101,9 +108,9 @@ describe('shared cwd Cue health', () => {
 					.join('')}`
 			);
 			if (minutes === 15) {
-				for (const session of sessions) runtime.initSession(session, { reason: 'discovery' });
+				for (const session of sessions) await runtime.initSession(session, { reason: 'discovery' });
 			} else {
-				vi.advanceTimersByTime(31_000);
+				await tickReconcile();
 			}
 			expect(dispatch).toHaveBeenCalledTimes(((minutes - 15) / 5 + 1) * 4);
 			const currentTimers = intervals.mock.calls.flatMap(([callback, delay], index) =>
@@ -118,7 +125,7 @@ describe('shared cwd Cue health', () => {
 			}
 			const refreshCount = refresh.mock.calls.length;
 			for (const result of vi.mocked(watch).mock.results) result.value.emit('change', configPath);
-			vi.advanceTimersByTime(1000 + 12 * 30_000);
+			await tickReconcile(1000 + 12 * 30_000);
 			expect(refresh).toHaveBeenCalledTimes(refreshCount);
 			for (const { timer } of currentTimers)
 				expect(clearIntervalSpy).not.toHaveBeenCalledWith(timer);
@@ -127,7 +134,7 @@ describe('shared cwd Cue health', () => {
 			delay === 15 * 60_000 || delay === 20 * 60_000 ? [intervals.mock.results[index].value] : []
 		);
 		for (const timer of oldTimers) expect(clearIntervalSpy).toHaveBeenCalledWith(timer);
-		expect(vi.getTimerCount()).toBe(8); // Four health polls and four current intervals.
+		expect(vi.getTimerCount()).toBe(5); // One shared health poll and four current intervals.
 		dispatch.mockClear();
 		for (const [callback, delay] of intervals.mock.calls) {
 			if (delay === 25 * 60_000) (callback as () => void)();
@@ -146,7 +153,7 @@ describe('shared cwd Cue health', () => {
 	])('alarms on failed subscriptions in an otherwise loadable config: %s', async (subscription) => {
 		for (const session of sessions) await runtime.initSession(session, { reason: 'discovery' });
 		writeCueYamlAtomicSync(configPath, `subscriptions:\n${subscription}`);
-		await vi.advanceTimersByTimeAsync(31_000);
+		await tickReconcile();
 		expect(registry.size()).toBe(4);
 		expect(
 			onLog.mock.calls
@@ -168,7 +175,7 @@ describe('shared cwd Cue health', () => {
 			onLog.mockClear();
 			const paused = `subscriptions:\n  - name: paused\n    enabled: false\n    ${fields}\n`;
 			writeCueYamlAtomicSync(configPath, paused);
-			await vi.advanceTimersByTimeAsync(31_000);
+			await tickReconcile();
 			expect(registry.size()).toBe(4);
 			const warnings = onLog.mock.calls.filter(
 				([level, message]) =>
@@ -182,10 +189,10 @@ describe('shared cwd Cue health', () => {
 				undefined,
 			]);
 			onLog.mockClear();
-			await vi.advanceTimersByTimeAsync(12 * 30_000);
+			await tickReconcile(12 * 30_000);
 			expect(onLog).not.toHaveBeenCalled();
 			writeCueYamlAtomicSync(configPath, paused.replace('enabled: false', 'enabled: true'));
-			await vi.advanceTimersByTimeAsync(31_000);
+			await tickReconcile();
 			expect(
 				onLog.mock.calls
 					.filter(([level, , data]) => level === 'warn' && data?.type === 'triggerHealthWarning')
@@ -196,15 +203,15 @@ describe('shared cwd Cue health', () => {
 
 	it.each(['claude', 'Claude'])(
 		'retains the configured owner %s across parse failures, recovery and owner removal',
-		(owner) => {
+		async (owner) => {
 			writeCueYamlAtomicSync(
 				configPath,
 				`settings:\n  owner_agent_id: ${owner}\nsubscriptions: []\n`
 			);
-			for (const session of sessions) runtime.initSession(session, { reason: 'system-boot' });
+			for (const session of sessions) await runtime.initSession(session, { reason: 'system-boot' });
 			onLog.mockClear();
 			writeCueYamlAtomicSync(configPath, 'subscriptions: [');
-			vi.advanceTimersByTime(31_000);
+			await tickReconcile();
 			expect(onLog.mock.calls.filter(([level]) => level === 'error')).toHaveLength(4);
 			expect(
 				onLog.mock.calls
@@ -212,14 +219,14 @@ describe('shared cwd Cue health', () => {
 					.map(([, , data]) => data.sessionId)
 			).toEqual(['claude']);
 			onLog.mockClear();
-			vi.advanceTimersByTime(12 * 30_000);
+			await tickReconcile(12 * 30_000);
 			expect(onLog).not.toHaveBeenCalled();
 
 			activeSessions = sessions.filter((session) => session.id !== 'claude');
 			runtime.removeSession('claude');
 			onLog.mockClear();
 			writeCueYamlAtomicSync(configPath, 'subscriptions: [ # another invalid save');
-			vi.advanceTimersByTime(31_000);
+			await tickReconcile();
 			expect(onLog.mock.calls.filter(([level]) => level === 'error')).toHaveLength(3);
 			expect(
 				onLog.mock.calls
@@ -231,10 +238,10 @@ describe('shared cwd Cue health', () => {
 				configPath,
 				'settings:\n  owner_agent_id: copilot\nsubscriptions: []\n'
 			);
-			vi.advanceTimersByTime(31_000);
+			await tickReconcile();
 			onLog.mockClear();
 			writeCueYamlAtomicSync(configPath, 'subscriptions: [');
-			vi.advanceTimersByTime(31_000);
+			await tickReconcile();
 			expect(
 				onLog.mock.calls
 					.filter(([, , data]) => data?.type === 'triggerHealthWarning')
@@ -283,16 +290,16 @@ subscriptions:
 
 	it.each(['null', '[]', 'false', '{ owner_agent_id: 42 }', '{ owner_agent_id: "" }'])(
 		'keeps the last readable owner through invalid settings %s and later parse errors',
-		(settings) => {
+		async (settings) => {
 			writeCueYamlAtomicSync(
 				configPath,
 				'settings:\n  owner_agent_id: claude\nsubscriptions: []\n'
 			);
-			for (const session of sessions) runtime.initSession(session, { reason: 'discovery' });
+			for (const session of sessions) await runtime.initSession(session, { reason: 'discovery' });
 			for (const broken of [`settings: ${settings}\nsubscriptions: []\n`, 'subscriptions: [']) {
 				onLog.mockClear();
 				writeCueYamlAtomicSync(configPath, broken);
-				vi.advanceTimersByTime(31_000);
+				await tickReconcile();
 				expect(onLog.mock.calls.filter(([level]) => level === 'error')).toHaveLength(4);
 				expect(
 					onLog.mock.calls
@@ -303,13 +310,13 @@ subscriptions:
 		}
 	);
 
-	it('retains the owner for absent invalid settings until a valid save removes ownership', () => {
+	it('retains the owner for absent invalid settings until a valid save removes ownership', async () => {
 		writeCueYamlAtomicSync(configPath, 'settings:\n  owner_agent_id: claude\nsubscriptions: []\n');
-		for (const session of sessions) runtime.initSession(session, { reason: 'discovery' });
+		for (const session of sessions) await runtime.initSession(session, { reason: 'discovery' });
 		for (const broken of ['subscriptions: false\n', 'subscriptions: [']) {
 			onLog.mockClear();
 			writeCueYamlAtomicSync(configPath, broken);
-			vi.advanceTimersByTime(31_000);
+			await tickReconcile();
 			expect(onLog.mock.calls.filter(([level]) => level === 'error')).toHaveLength(4);
 			expect(
 				onLog.mock.calls
@@ -318,10 +325,10 @@ subscriptions:
 			).toEqual(['claude']);
 		}
 		writeCueYamlAtomicSync(configPath, 'subscriptions: []\n');
-		vi.advanceTimersByTime(31_000);
+		await tickReconcile();
 		onLog.mockClear();
 		writeCueYamlAtomicSync(configPath, 'subscriptions: false\n');
-		vi.advanceTimersByTime(31_000);
+		await tickReconcile();
 		expect(
 			onLog.mock.calls
 				.filter(([, , data]) => data?.type === 'triggerHealthWarning')
@@ -360,10 +367,10 @@ subscriptions:
 
 	it.each(['subscriptions: [', 'subscriptions: false\n'])(
 		'alarms on genuine YAML errors and recovers after correction: %s',
-		(invalidYaml) => {
-			for (const session of sessions) runtime.initSession(session, { reason: 'discovery' });
+		async (invalidYaml) => {
+			for (const session of sessions) await runtime.initSession(session, { reason: 'discovery' });
 			writeCueYamlAtomicSync(configPath, invalidYaml);
-			vi.advanceTimersByTime(31_000);
+			await tickReconcile();
 			expect(registry.size()).toBe(0);
 			expect(onLog.mock.calls.filter(([level]) => level === 'error')).toHaveLength(4);
 			expect(
@@ -372,10 +379,10 @@ subscriptions:
 					.map(([, , data]) => data.sessionId)
 			).toEqual(['mira']);
 			onLog.mockClear();
-			vi.advanceTimersByTime(12 * 30_000);
+			await tickReconcile(12 * 30_000);
 			expect(onLog).not.toHaveBeenCalled();
 			writeCueYamlAtomicSync(configPath, 'subscriptions: []\n');
-			vi.advanceTimersByTime(31_000);
+			await tickReconcile();
 			expect(registry.size()).toBe(4);
 			expect(
 				onLog.mock.calls.filter(([, , data]) => data?.type === 'triggerHealthWarning')

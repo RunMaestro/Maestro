@@ -144,6 +144,8 @@ export class StatsDB {
 	private initialized = false;
 	/** Set when `initialize()` had to replace a damaged database; see getInitializationResult. */
 	private initializationResult: StatsInitializationResult | null = null;
+	/** Unref'd deferred maintenance timer for daily backup and weekly VACUUM. */
+	private maintenanceTimer: ReturnType<typeof setTimeout> | null = null;
 
 	constructor() {
 		this.dbPath = path.join(app.getPath('userData'), 'stats.db');
@@ -197,8 +199,12 @@ export class StatsDB {
 				this.db = new Database(this.dbPath);
 			}
 
-			// Enable WAL mode for better concurrent access
+			// Enable WAL mode and tuned pragmas for lower latency and bounded memory
 			this.db.pragma('journal_mode = WAL');
+			this.db.pragma('synchronous = NORMAL');
+			this.db.pragma('busy_timeout = 5000');
+			this.db.pragma('temp_store = MEMORY');
+			this.db.pragma('cache_size = -16000');
 
 			// Create the _meta table for internal key-value storage
 			this.db.prepare(CREATE_META_TABLE_SQL).run();
@@ -209,12 +215,11 @@ export class StatsDB {
 			this.initialized = true;
 			logger.info(`Stats database initialized at ${this.dbPath}`, LOG_CONTEXT);
 
-			// Create daily backup (keeps last 7 days)
-			this.createDailyBackupIfNeeded();
-
-			// Schedule VACUUM to run weekly instead of on every startup
-			this.vacuumIfNeededWeekly();
+			// Defer daily backup (incremental async db.backup) and weekly VACUUM off
+			// synchronous startup so app launch never blocks on full DB copy/vacuum I/O.
+			this.scheduleDeferredMaintenance();
 		} catch (error) {
+			this.cancelDeferredMaintenance();
 			// Close directly without flushing: the schema may be missing or half-migrated.
 			const closing = this.db;
 			if (closing) {
@@ -230,6 +235,35 @@ export class StatsDB {
 			logger.error(`Failed to initialize stats database: ${error}`, LOG_CONTEXT);
 			throw error;
 		}
+	}
+
+	private cancelDeferredMaintenance(): void {
+		if (this.maintenanceTimer) {
+			clearTimeout(this.maintenanceTimer);
+			this.maintenanceTimer = null;
+		}
+	}
+
+	private scheduleDeferredMaintenance(): void {
+		this.cancelDeferredMaintenance();
+		const timer = setTimeout(() => {
+			if (this.maintenanceTimer === timer) {
+				this.maintenanceTimer = null;
+			}
+			if (!this.initialized || !this.db) return;
+			void this.runDeferredMaintenance();
+		}, 10_000);
+		if (typeof timer.unref === 'function') {
+			timer.unref();
+		}
+		this.maintenanceTimer = timer;
+	}
+
+	private async runDeferredMaintenance(): Promise<void> {
+		if (!this.initialized || !this.db) return;
+		await this.createDailyBackupIfNeeded();
+		if (!this.initialized || !this.db) return;
+		this.vacuumIfNeededWeekly();
 	}
 
 	private clearStatementCaches(db?: Database.Database | null): void {
@@ -254,6 +288,7 @@ export class StatsDB {
 	 * is corrupt would just turn one fault into two.
 	 */
 	close(): void {
+		this.cancelDeferredMaintenance();
 		if (this.db) {
 			flushQueryEventsSync();
 
@@ -479,11 +514,15 @@ export class StatsDB {
 
 	/**
 	 * Create a daily backup if one hasn't been created today.
+	 * Uses better-sqlite3's incremental async `db.backup()` when available so
+	 * large databases do not block the main process event loop, falling back to
+	 * `safeBackupCopy()` when unavailable (e.g. mocked handles).
 	 * Automatically rotates old backups to keep only the last 7 days.
 	 */
-	private createDailyBackupIfNeeded(): void {
+	private async createDailyBackupIfNeeded(): Promise<void> {
 		try {
-			if (!fs.existsSync(this.dbPath)) {
+			const db = this.db;
+			if (!this.initialized || !db || !fs.existsSync(this.dbPath)) {
 				return;
 			}
 
@@ -496,8 +535,12 @@ export class StatsDB {
 				return;
 			}
 
-			// Create today's backup (checkpoint WAL first so the copy is self-contained)
-			this.safeBackupCopy(dailyBackupPath);
+			if (typeof db.backup === 'function') {
+				await db.backup(dailyBackupPath);
+			} else {
+				// Fallback when db.backup is unavailable (e.g. mocked DB handles)
+				this.safeBackupCopy(dailyBackupPath);
+			}
 			logger.info(`Created daily backup: ${dailyBackupPath}`, LOG_CONTEXT);
 
 			// Rotate old backups (keep last 7 days)
@@ -604,6 +647,7 @@ export class StatsDB {
 			}
 
 			// Close current database if open
+			this.cancelDeferredMaintenance();
 			if (this.db) {
 				try {
 					this.db.close();
@@ -647,6 +691,7 @@ export class StatsDB {
 
 		try {
 			// Close current database if open
+			this.cancelDeferredMaintenance();
 			if (this.db) {
 				try {
 					this.db.close();
@@ -782,6 +827,20 @@ export class StatsDB {
 		let db: Database.Database | null = null;
 		try {
 			db = new Database(this.dbPath);
+
+			// Fast startup check: quick_check(1) validates B-tree structure in O(pages)
+			// without scanning every index cross-reference; fall back to full
+			// integrity_check only on anomaly (or when a mock stub does not model quick_check).
+			const quickResult = db.pragma('quick_check(1)') as
+				| Array<{ quick_check?: string }>
+				| undefined;
+			if (
+				Array.isArray(quickResult) &&
+				quickResult.length === 1 &&
+				quickResult[0]?.quick_check === 'ok'
+			) {
+				return db;
+			}
 
 			const result = db.pragma('integrity_check') as Array<{ integrity_check: string }>;
 			if (result.length === 1 && result[0].integrity_check === 'ok') {

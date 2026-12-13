@@ -5110,7 +5110,10 @@ describe('persistence IPC handlers', () => {
 			await invokeWith('settings:set', { sender: { id: 1 } }, 'fontSize', 16);
 
 			expect(writer.webContents.send).not.toHaveBeenCalled();
-			expect(peer.webContents.send).toHaveBeenCalledWith('settings:externalChange');
+			expect(peer.webContents.send).toHaveBeenCalledWith('settings:externalChange', {
+				key: 'fontSize',
+				value: 16,
+			});
 		});
 
 		it('should cascade every settings change to peer windows (settings are global)', async () => {
@@ -5118,11 +5121,17 @@ describe('persistence IPC handlers', () => {
 			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([peer] as any);
 
 			await invokeWith('settings:set', { sender: { id: 1 } }, 'activeThemeId', 'light');
-			expect(peer.webContents.send).toHaveBeenCalledWith('settings:externalChange');
+			expect(peer.webContents.send).toHaveBeenCalledWith('settings:externalChange', {
+				key: 'activeThemeId',
+				value: 'light',
+			});
 
 			peer.webContents.send.mockClear();
 			await invokeWith('settings:set', { sender: { id: 1 } }, 'fontSize', 16);
-			expect(peer.webContents.send).toHaveBeenCalledWith('settings:externalChange');
+			expect(peer.webContents.send).toHaveBeenCalledWith('settings:externalChange', {
+				key: 'fontSize',
+				value: 16,
+			});
 		});
 
 		it('should not cascade when the settings write fails', async () => {
@@ -7420,6 +7429,105 @@ describe('persistence IPC handlers', () => {
 			} finally {
 				setSessionLifecycleRecipientFilter(() => true);
 			}
+		});
+
+		it('sends sparse updated/baselines deltas to peer desktop windows too', async () => {
+			const sender = makeWindow(1);
+			const peer = makeWindow(2);
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([sender, peer] as any);
+			const existing = makeSession({
+				id: 'desktop-sparse',
+				name: 'Before',
+				aiTabs: [{ id: 't1', name: 'Heavy Tab', logs: [{ id: 'l1', text: 'unchanged' }] }],
+			});
+			mockSessionsStore.get.mockReturnValue([existing]);
+			await invokeWith('sessions:setMany', { sender: sender.webContents }, [
+				{ ...existing, name: 'After' },
+			]);
+			expect(peer.webContents.send).toHaveBeenCalledWith(SESSION_LIFECYCLE_SYNC_CHANNEL, {
+				added: [],
+				removedIds: [],
+				updated: [{ id: 'desktop-sparse', name: 'After' }],
+				baselines: [{ id: 'desktop-sparse', name: 'Before' }],
+			});
+		});
+
+		it('filters sessions:transcriptSync with the session lifecycle recipient filter', async () => {
+			const sender = makeWindow(1);
+			const appWindow = makeWindow(2);
+			const featureWindow = makeWindow(3);
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([
+				sender,
+				appWindow,
+				featureWindow,
+			] as any);
+			setSessionLifecycleRecipientFilter((win) => win !== (featureWindow as any));
+			try {
+				const patch = {
+					sessionId: 's1',
+					tabId: 't1',
+					field: 'logs',
+					upserts: [],
+					removedIds: [],
+					orderIds: [],
+				};
+				await invokeWith('sessions:publishTranscript', { sender: sender.webContents }, patch);
+				expect(appWindow.webContents.send).toHaveBeenCalledWith('sessions:transcriptSync', patch);
+				expect(featureWindow.webContents.send).not.toHaveBeenCalledWith(
+					'sessions:transcriptSync',
+					expect.anything()
+				);
+			} finally {
+				setSessionLifecycleRecipientFilter(() => true);
+			}
+		});
+
+		it('tracks transcript subscriber activity across peer windows, web clients, and Pianola', async () => {
+			const appWindow = makeWindow(10);
+			const peerWindow = makeWindow(11);
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([appWindow] as any);
+			mockWebServer.getWebClientCount.mockReturnValue(0);
+			mockSettingsStore.get.mockReturnValue(undefined);
+
+			await expect(
+				invokeWith('sessions:hasTranscriptSubscribers', { sender: appWindow.webContents })
+			).resolves.toBe(false);
+
+			// Opening a peer app window flips window 10 to active.
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([appWindow, peerWindow] as any);
+			await expect(
+				invokeWith('sessions:hasTranscriptSubscribers', { sender: peerWindow.webContents })
+			).resolves.toBe(true);
+			expect(appWindow.webContents.send).toHaveBeenCalledWith(
+				'sessions:transcriptSubscribersChanged',
+				true
+			);
+
+			// Turning Pianola on while single-window also flips active to true.
+			appWindow.webContents.send.mockClear();
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([appWindow] as any);
+			mockSettingsStore.get.mockImplementation((key: string) =>
+				key === 'encoreFeatures' ? { pianola: false } : undefined
+			);
+			await invokeWith('settings:set', { sender: appWindow.webContents }, 'encoreFeatures', {
+				pianola: false,
+			});
+			expect(appWindow.webContents.send).toHaveBeenCalledWith(
+				'sessions:transcriptSubscribersChanged',
+				false
+			);
+
+			appWindow.webContents.send.mockClear();
+			mockSettingsStore.get.mockImplementation((key: string) =>
+				key === 'encoreFeatures' ? { pianola: true } : undefined
+			);
+			await invokeWith('settings:set', { sender: appWindow.webContents }, 'encoreFeatures', {
+				pianola: true,
+			});
+			expect(appWindow.webContents.send).toHaveBeenCalledWith(
+				'sessions:transcriptSubscribersChanged',
+				true
+			);
 		});
 
 		it('tells peers about an agent another client just closed', async () => {

@@ -17,9 +17,14 @@ import { EventEmitter } from 'events';
 
 // ── Mocks ──────────────────────────────────────────────────────────────────
 
-vi.mock('../../../../main/process-manager/utils/bufferUtils', () => ({
-	appendToBuffer: vi.fn((buf: string, data: string) => buf + data),
-}));
+vi.mock('../../../../main/process-manager/utils/bufferUtils', async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import('../../../../main/process-manager/utils/bufferUtils')>();
+	return {
+		...actual,
+		appendToBuffer: vi.fn((buf: string, data: string) => buf + data),
+	};
+});
 
 vi.mock('../../../../shared/maestro-lib/parsers/usage-aggregator', () => ({
 	aggregateModelUsage: vi.fn(() => ({
@@ -3211,5 +3216,50 @@ describe('token speed timed off the live stream', () => {
 			sendJsonLine(handler, sessionId, { type: 'user', message: { content: [] } });
 			expect(samples).toEqual([{ agentType: 'claude-code', durationMs: 2_000, outputTokens: 40 }]);
 		});
+	});
+});
+
+describe('StdoutHandler.handleParsedJsonEvent and RingStringBuffer', () => {
+	it('dispatches already-parsed JSON objects without calling JSON.parse and materializes stdoutBuffer lazily', () => {
+		const { handler, emitter, sessionId, proc } = createStreamContext({
+			outputParser: new ClaudeOutputParser(),
+			stdoutBuffer: '',
+		});
+		const sessionIds: string[] = [];
+		emitter.on('session-id', (_sid: string, agentSessionId: string) => {
+			sessionIds.push(agentSessionId);
+		});
+
+		const parseSpy = vi.spyOn(JSON, 'parse');
+		handler.handleParsedJsonEvent(sessionId, {
+			type: 'system',
+			subtype: 'init',
+			session_id: 'native-sdk-session-1',
+		});
+
+		expect(parseSpy).not.toHaveBeenCalled();
+		expect(sessionIds).toEqual(['native-sdk-session-1']);
+		expect(proc.stdoutBuffer).toContain('native-sdk-session-1');
+		parseSpy.mockRestore();
+	});
+
+	it('bounds RingStringBuffer tail length and handles reset cleanly', async () => {
+		const { RingStringBuffer } = await import('../../../../main/process-manager/utils/bufferUtils');
+		const ring = new RingStringBuffer(16);
+		for (let i = 0; i < 100; i++) {
+			ring.append(`line-${String(i).padStart(3, '0')}\n`);
+		}
+		const tail = ring.toString();
+		expect(tail.length).toBe(16);
+		expect(tail.endsWith('line-099\n')).toBe(true);
+
+		ring.appendLazyJson({ ok: true });
+		expect(ring.toString()).toContain('{"ok":true}');
+		expect(ring.toString().length).toBeLessThanOrEqual(16);
+
+		ring.reset('abc');
+		expect(ring.toString()).toBe('abc');
+		ring.clear();
+		expect(ring.toString()).toBe('');
 	});
 });

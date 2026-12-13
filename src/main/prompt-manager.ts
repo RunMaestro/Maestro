@@ -84,15 +84,25 @@ interface StoredData {
 interface CacheEntry {
 	content: string;
 	isModified: boolean;
-	bundledHash: string;
+	/** Unmodified bundled content so SHA-256 `bundledHash` can be computed lazily. */
+	bundledContent: string;
+	bundledHash?: string;
 	originalHash?: string;
 }
 
 const promptCache = new Map<string, CacheEntry>();
 let initialized = false;
+let initPromise: Promise<void> | null = null;
 
 function hashContent(content: string): string {
 	return crypto.createHash('sha256').update(content, 'utf-8').digest('hex');
+}
+
+function ensureBundledHash(entry: CacheEntry): string {
+	if (entry.bundledHash === undefined) {
+		entry.bundledHash = hashContent(entry.bundledContent);
+	}
+	return entry.bundledHash;
 }
 
 // Serialize disk writes to prevent concurrent read-modify-write races
@@ -208,73 +218,109 @@ export async function initializePrompts(): Promise<void> {
 		logger.warn('Prompts already initialized, skipping', LOG_CONTEXT);
 		return;
 	}
+	if (initPromise) {
+		return initPromise;
+	}
 
-	const promptsPath = getBundledPromptsPath();
-	const customizations = await loadUserCustomizations();
+	const run = (async () => {
+		const promptsPath = getBundledPromptsPath();
+		const customizations = await loadUserCustomizations();
 
-	logger.info(`Loading ${CORE_PROMPTS.length} prompts from: ${promptsPath}`, LOG_CONTEXT);
+		logger.info(`Loading ${CORE_PROMPTS.length} prompts from: ${promptsPath}`, LOG_CONTEXT);
 
-	let customizedCount = 0;
-	let driftedCount = 0;
-	let backfilled = false;
-	const workingCustomizations: StoredData = customizations ?? { prompts: {} };
+		let customizedCount = 0;
+		let driftedCount = 0;
+		let backfilled = false;
+		const workingCustomizations: StoredData = customizations ?? { prompts: {} };
 
-	// Read all bundled prompt files in parallel instead of 62 sequential awaits.
-	const bundledContents = await Promise.all(
-		CORE_PROMPTS.map(async (prompt) => {
-			const filePath = path.join(promptsPath, prompt.filename);
-			try {
-				return await fs.readFile(filePath, 'utf-8');
-			} catch (error) {
-				logger.error(`Failed to load prompt ${prompt.id} from ${filePath}: ${error}`, LOG_CONTEXT);
-				throw new Error(`Failed to load required prompt: ${prompt.id}`);
+		// Read all bundled prompt files in parallel instead of 62 sequential awaits.
+		const bundledContents = await Promise.all(
+			CORE_PROMPTS.map(async (prompt) => {
+				const filePath = path.join(promptsPath, prompt.filename);
+				try {
+					return await fs.readFile(filePath, 'utf-8');
+				} catch (error) {
+					logger.error(
+						`Failed to load prompt ${prompt.id} from ${filePath}: ${error}`,
+						LOG_CONTEXT
+					);
+					throw new Error(`Failed to load required prompt: ${prompt.id}`);
+				}
+			})
+		);
+
+		for (let i = 0; i < CORE_PROMPTS.length; i++) {
+			const prompt = CORE_PROMPTS[i];
+			const bundledContent = bundledContents[i];
+
+			// Check for user customization
+			const customPrompt = workingCustomizations.prompts?.[prompt.id];
+			const isModified = customPrompt?.isModified ?? false;
+			const content = isModified && customPrompt ? customPrompt.content : bundledContent;
+
+			// Compute SHA-256 lazily: unmodified prompts never need a hash at startup.
+			// Only customized prompts need it now (to backfill missing legacy
+			// `originalHash` baselines and report drifted counts).
+			let bundledHash: string | undefined;
+			let originalHash = customPrompt?.originalHash;
+			if (isModified && customPrompt) {
+				bundledHash = hashContent(bundledContent);
+				// Backfill legacy customizations (saved before drift tracking existed) with
+				// the current bundled hash. Without a baseline we can't detect drift - the
+				// honest choice is "treat current bundled state as the baseline going
+				// forward" rather than false-flag every legacy entry as drifted.
+				if (!originalHash) {
+					originalHash = bundledHash;
+					customPrompt.originalHash = bundledHash;
+					backfilled = true;
+				}
+				customizedCount++;
+				if (originalHash && originalHash !== bundledHash) driftedCount++;
 			}
-		})
-	);
-
-	for (let i = 0; i < CORE_PROMPTS.length; i++) {
-		const prompt = CORE_PROMPTS[i];
-		const bundledContent = bundledContents[i];
-		const bundledHash = hashContent(bundledContent);
-
-		// Check for user customization
-		const customPrompt = workingCustomizations.prompts?.[prompt.id];
-		const isModified = customPrompt?.isModified ?? false;
-		const content = isModified && customPrompt ? customPrompt.content : bundledContent;
-
-		// Backfill legacy customizations (saved before drift tracking existed) with
-		// the current bundled hash. Without a baseline we can't detect drift - the
-		// honest choice is "treat current bundled state as the baseline going
-		// forward" rather than false-flag every legacy entry as drifted.
-		let originalHash = customPrompt?.originalHash;
-		if (isModified && customPrompt && !originalHash) {
-			originalHash = bundledHash;
-			customPrompt.originalHash = bundledHash;
-			backfilled = true;
+			promptCache.set(prompt.id, {
+				content,
+				isModified,
+				bundledContent,
+				bundledHash,
+				originalHash,
+			});
 		}
 
-		if (isModified) {
-			customizedCount++;
-			if (originalHash && originalHash !== bundledHash) driftedCount++;
+		if (backfilled) {
+			try {
+				await saveUserCustomizations(workingCustomizations);
+			} catch (error) {
+				// Backfill is best-effort. If the write fails, drift detection just
+				// won't activate for legacy entries - they keep working as before.
+				logger.warn(`Failed to backfill originalHash on customizations: ${error}`, LOG_CONTEXT);
+			}
 		}
-		promptCache.set(prompt.id, { content, isModified, bundledHash, originalHash });
-	}
 
-	if (backfilled) {
-		try {
-			await saveUserCustomizations(workingCustomizations);
-		} catch (error) {
-			// Backfill is best-effort. If the write fails, drift detection just
-			// won't activate for legacy entries - they keep working as before.
-			logger.warn(`Failed to backfill originalHash on customizations: ${error}`, LOG_CONTEXT);
+		initialized = true;
+		logger.info(
+			`Successfully loaded ${promptCache.size} prompts (${customizedCount} customized, ${driftedCount} drifted)`,
+			LOG_CONTEXT
+		);
+	})();
+
+	initPromise = run;
+	try {
+		await run;
+	} finally {
+		if (initPromise === run) {
+			initPromise = null;
 		}
 	}
+}
 
-	initialized = true;
-	logger.info(
-		`Successfully loaded ${promptCache.size} prompts (${customizedCount} customized, ${driftedCount} drifted)`,
-		LOG_CONTEXT
-	);
+/**
+ * Wait for an in-flight `initializePrompts()` call to complete.
+ * Resolves immediately when prompts are already initialized or when startup
+ * has not started initialization yet (preserving uninitialized checks).
+ */
+export async function waitForPromptsReady(): Promise<void> {
+	if (initialized || !initPromise) return;
+	await initPromise;
 }
 
 /**
@@ -313,7 +359,9 @@ export function getAllPrompts(): CorePrompt[] {
 	return CORE_PROMPTS.map((def) => {
 		const cached = promptCache.get(def.id)!;
 		const hasDefaultDrifted =
-			cached.isModified && !!cached.originalHash && cached.originalHash !== cached.bundledHash;
+			cached.isModified &&
+			!!cached.originalHash &&
+			cached.originalHash !== ensureBundledHash(cached);
 		return {
 			id: def.id,
 			filename: def.filename,
@@ -330,6 +378,7 @@ export function getAllPrompts(): CorePrompt[] {
  * Save user's edit to a prompt. Updates both disk and in-memory cache immediately.
  */
 export async function savePrompt(id: string, content: string): Promise<void> {
+	await waitForPromptsReady();
 	const def = CORE_PROMPTS.find((p) => p.id === id);
 	if (!def) {
 		throw new Error(`Unknown prompt ID: ${id}`);
@@ -339,7 +388,8 @@ export async function savePrompt(id: string, content: string): Promise<void> {
 	// future drift detection: if the bundled file changes after the user saves,
 	// future getAllPrompts() calls will report hasDefaultDrifted = true.
 	const cached = promptCache.get(id);
-	const bundledHash = cached?.bundledHash ?? hashContent(await readBundledContent(def.filename));
+	const bundledContent = cached?.bundledContent ?? (await readBundledContent(def.filename));
+	const bundledHash = cached ? ensureBundledHash(cached) : hashContent(bundledContent);
 
 	await withWriteLock(async () => {
 		const customizations = (await loadUserCustomizations()) || { prompts: {} };
@@ -353,7 +403,13 @@ export async function savePrompt(id: string, content: string): Promise<void> {
 	});
 
 	// Update in-memory cache immediately
-	promptCache.set(id, { content, isModified: true, bundledHash, originalHash: bundledHash });
+	promptCache.set(id, {
+		content,
+		isModified: true,
+		bundledContent,
+		bundledHash,
+		originalHash: bundledHash,
+	});
 
 	logger.info(`Saved and applied customization for ${id}`, LOG_CONTEXT);
 }
@@ -363,6 +419,7 @@ export async function savePrompt(id: string, content: string): Promise<void> {
  * Returns the bundled content for UI confirmation.
  */
 export async function resetPrompt(id: string): Promise<string> {
+	await waitForPromptsReady();
 	const def = CORE_PROMPTS.find((p) => p.id === id);
 	if (!def) {
 		throw new Error(`Unknown prompt ID: ${id}`);
@@ -384,7 +441,8 @@ export async function resetPrompt(id: string): Promise<string> {
 	promptCache.set(id, {
 		content: bundledContent,
 		isModified: false,
-		bundledHash: hashContent(bundledContent),
+		bundledContent,
+		bundledHash: undefined,
 		originalHash: undefined,
 	});
 
@@ -398,6 +456,7 @@ export async function resetPrompt(id: string): Promise<string> {
  * what shipped after a drift indicator appears.
  */
 export async function getBundledDefault(id: string): Promise<string> {
+	await waitForPromptsReady();
 	const def = CORE_PROMPTS.find((p) => p.id === id);
 	if (!def) {
 		throw new Error(`Unknown prompt ID: ${id}`);

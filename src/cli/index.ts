@@ -169,6 +169,7 @@ import {
 	readEncoreFlagsForHelp,
 	requireEncoreForOptions,
 } from './utils/encore-gate';
+import { resolveEncoreFeatures } from '../shared/encoreFeatureDefaults';
 import { logger } from '../main/utils/logger';
 import { registerLiteCommands } from './commands/lite';
 import { registerGitCommands } from './commands/git';
@@ -186,9 +187,31 @@ logger.routeConsoleToStderr();
 
 const program = new Command();
 
+function needsEncoreFlagsForHelp(argv: readonly string[]): boolean {
+	const args = argv.slice(2);
+	if (args.length === 0) return true;
+	if (args.some((arg) => arg === '-h' || arg === '--help')) return true;
+	if (args.some((arg) => arg === '-V' || arg === '--version')) return false;
+	let sawPositional = false;
+	for (const arg of args) {
+		if (arg === 'help' || arg === 'reference' || arg === 'completions') {
+			return true;
+		}
+		if (!arg.startsWith('-')) {
+			sawPositional = true;
+		}
+	}
+	return !sawPositional;
+}
+
 // A switched-off Encore Feature's verbs are registered hidden (absent from
 // --help, `reference` and `completions`) and refuse to run; see encoreCommand.
-const encoreFlags = readEncoreFlagsForHelp();
+// Only read maestro-settings.json during command registration when help,
+// reference, or completions is requested; gated commands still check live
+// settings fresh in their preAction hooks.
+const encoreFlags = needsEncoreFlagsForHelp(process.argv)
+	? readEncoreFlagsForHelp()
+	: resolveEncoreFeatures(undefined);
 
 program.name('maestro-cli').description('Command-line interface for Maestro').version(cliVersion);
 

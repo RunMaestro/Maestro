@@ -33,9 +33,11 @@ export function createSettingsApi() {
 			ipcRenderer.invoke('settings:markDidYouKnowTipSeen', id),
 		/** Read-only host diagnostic; does not execute media tools or require a plugin grant. */
 		getMediaStatus: (): Promise<MediaToolStatus> => ipcRenderer.invoke('settings:mediaStatus'),
-		/** Listen for external settings file changes (e.g., from maestro-cli) */
-		onExternalChange: (handler: () => void) =>
-			subscribeIpc('settings:externalChange', () => handler()),
+		/** Listen for external settings file changes (e.g., from maestro-cli or peer windows) */
+		onExternalChange: (handler: (change?: { key: string; value: unknown }) => void) =>
+			subscribeIpc('settings:externalChange', (change?: { key: string; value: unknown }) =>
+				handler(change)
+			),
 	};
 }
 
@@ -62,6 +64,10 @@ export function createSessionsApi() {
 		setActiveSessionId: (id: string) => ipcRenderer.invoke('sessions:setActiveSessionId', id),
 		publishTranscript: (patch: SessionTranscriptPatch, requestId?: string) =>
 			ipcRenderer.invoke('sessions:publishTranscript', patch, requestId),
+		hasTranscriptSubscribers: (): Promise<boolean> =>
+			ipcRenderer.invoke('sessions:hasTranscriptSubscribers'),
+		onTranscriptSubscribersChanged: (handler: (active: boolean) => void) =>
+			subscribeIpc('sessions:transcriptSubscribersChanged', handler),
 		onTranscriptSync: (handler: (patch: SessionTranscriptPatch) => void) =>
 			subscribeIpc('sessions:transcriptSync', handler),
 		onTranscriptRequest: (

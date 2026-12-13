@@ -901,38 +901,77 @@ describe('Daily backup system', () => {
 	});
 
 	describe('daily backup creation on initialize', () => {
-		it('should attempt to create daily backup on initialization', async () => {
-			const today = new Date().toISOString().split('T')[0];
-			// existsSync returns false for today's daily backup so createDailyBackupIfNeeded proceeds
-			mockFs.existsSync.mockImplementation((p: unknown) => {
-				if (typeof p === 'string' && p.includes(`daily.${today}`)) return false;
-				return true;
-			});
+		it('should defer daily backup off synchronous initialize and run it on timer', async () => {
+			vi.useFakeTimers();
+			try {
+				const today = new Date().toISOString().split('T')[0];
+				// existsSync returns false for today's daily backup so createDailyBackupIfNeeded proceeds
+				mockFs.existsSync.mockImplementation((p: unknown) => {
+					if (typeof p === 'string' && p.includes(`daily.${today}`)) return false;
+					return true;
+				});
 
-			const { StatsDB } = await import('../../../main/stats');
-			const db = new StatsDB();
-			db.initialize();
+				const { StatsDB } = await import('../../../main/stats');
+				const db = new StatsDB();
+				db.initialize();
 
-			// Should have attempted to copy the database for backup
-			expect(mockFs.copyFileSync).toHaveBeenCalled();
+				// Synchronous startup must not block on backup copy
+				expect(mockFs.copyFileSync).not.toHaveBeenCalled();
+
+				await vi.advanceTimersByTimeAsync(10_000);
+
+				// Deferred maintenance timer should have run the backup
+				expect(mockFs.copyFileSync).toHaveBeenCalled();
+				db.close();
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it('should skip backup creation if today backup already exists', async () => {
-			const today = new Date().toISOString().split('T')[0];
-			mockFs.existsSync.mockImplementation((p: unknown) => {
-				if (typeof p === 'string' && p.includes(`daily.${today}`)) return true;
-				return true;
-			});
+			vi.useFakeTimers();
+			try {
+				const today = new Date().toISOString().split('T')[0];
+				mockFs.existsSync.mockImplementation((p: unknown) => {
+					if (typeof p === 'string' && p.includes(`daily.${today}`)) return true;
+					return true;
+				});
 
-			const { StatsDB } = await import('../../../main/stats');
-			const db = new StatsDB();
-			db.initialize();
+				const { StatsDB } = await import('../../../main/stats');
+				const db = new StatsDB();
+				db.initialize();
+				await vi.advanceTimersByTimeAsync(10_000);
 
-			// copyFileSync should not be called for daily backup (might be called for other reasons)
-			const dailyBackupCalls = mockFs.copyFileSync.mock.calls.filter(
-				(call) => typeof call[1] === 'string' && call[1].includes('daily')
-			);
-			expect(dailyBackupCalls).toHaveLength(0);
+				// copyFileSync should not be called for daily backup (might be called for other reasons)
+				const dailyBackupCalls = mockFs.copyFileSync.mock.calls.filter(
+					(call) => typeof call[1] === 'string' && call[1].includes('daily')
+				);
+				expect(dailyBackupCalls).toHaveLength(0);
+				db.close();
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('should cancel deferred daily backup if closed before timer fires', async () => {
+			vi.useFakeTimers();
+			try {
+				const today = new Date().toISOString().split('T')[0];
+				mockFs.existsSync.mockImplementation((p: unknown) => {
+					if (typeof p === 'string' && p.includes(`daily.${today}`)) return false;
+					return true;
+				});
+
+				const { StatsDB } = await import('../../../main/stats');
+				const db = new StatsDB();
+				db.initialize();
+				db.close();
+
+				await vi.advanceTimersByTimeAsync(10_000);
+				expect(mockFs.copyFileSync).not.toHaveBeenCalled();
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 	});
 
@@ -975,19 +1014,26 @@ describe('Daily backup system', () => {
 	});
 
 	describe('WAL checkpoint before backup', () => {
-		it('should checkpoint WAL before creating daily backup', async () => {
-			const today = new Date().toISOString().split('T')[0];
-			mockFs.existsSync.mockImplementation((p: unknown) => {
-				if (typeof p === 'string' && p.includes(`daily.${today}`)) return false;
-				return true;
-			});
+		it('should checkpoint WAL before creating fallback daily backup when db.backup is unavailable', async () => {
+			vi.useFakeTimers();
+			try {
+				const today = new Date().toISOString().split('T')[0];
+				mockFs.existsSync.mockImplementation((p: unknown) => {
+					if (typeof p === 'string' && p.includes(`daily.${today}`)) return false;
+					return true;
+				});
 
-			const { StatsDB } = await import('../../../main/stats');
-			const db = new StatsDB();
-			db.initialize();
+				const { StatsDB } = await import('../../../main/stats');
+				const db = new StatsDB();
+				db.initialize();
+				await vi.advanceTimersByTimeAsync(10_000);
 
-			// Should have called wal_checkpoint(TRUNCATE) before copyFileSync
-			expect(mockDb.pragma).toHaveBeenCalledWith('wal_checkpoint(TRUNCATE)');
+				// Should have called wal_checkpoint(TRUNCATE) before copyFileSync
+				expect(mockDb.pragma).toHaveBeenCalledWith('wal_checkpoint(TRUNCATE)');
+				db.close();
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it('should checkpoint WAL before creating manual backup', async () => {
@@ -1025,6 +1071,25 @@ describe('Daily backup system', () => {
 			db.backupDatabase();
 
 			expect(callOrder).toEqual(['checkpoint', 'copy']);
+		});
+
+		it('uses quick_check(1) fast path without running full integrity_check when healthy', async () => {
+			mockDb.pragma.mockImplementation((pragmaStr: string) => {
+				if (pragmaStr === 'quick_check(1)') return [{ quick_check: 'ok' }];
+				return [{ user_version: 16 }];
+			});
+
+			const { StatsDB } = await import('../../../main/stats');
+			const db = new StatsDB();
+			db.initialize();
+
+			expect(mockDb.pragma).toHaveBeenCalledWith('quick_check(1)');
+			expect(mockDb.pragma).not.toHaveBeenCalledWith('integrity_check');
+			expect(mockDb.pragma).toHaveBeenCalledWith('synchronous = NORMAL');
+			expect(mockDb.pragma).toHaveBeenCalledWith('busy_timeout = 5000');
+			expect(mockDb.pragma).toHaveBeenCalledWith('temp_store = MEMORY');
+			expect(mockDb.pragma).toHaveBeenCalledWith('cache_size = -16000');
+			db.close();
 		});
 	});
 });

@@ -73,9 +73,11 @@ import { isAutoRunRunDocument } from '../../utils/autoRunDraft';
 import { useAutoRunErrorPaused } from '../../hooks/batch/useAutoRunPause';
 import { useAutoRunContentSync } from '../../hooks/batch/useAutoRunContentSync';
 import { useAutoRunSearch } from '../../hooks/batch/useAutoRunSearch';
-import type { DataviewDocumentScope } from '../Markdown/components/DataviewDocumentContext';
+import {
+	useDataviewEnabled,
+	type DataviewDocumentScope,
+} from '../Markdown/components/DataviewDocumentContext';
 import { DataviewDocumentProvider } from '../Markdown/components/DataviewDocumentProvider';
-import { useDataviewEnabled } from '../Markdown/components/dataviewSurface';
 import { normalizeWorktreePath } from '../../../shared/worktreePaths';
 import { joinPath } from '../../../shared/formatters';
 import { useAutoRunKeyboard } from '../../hooks/batch/useAutoRunKeyboard';

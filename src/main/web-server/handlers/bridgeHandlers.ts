@@ -77,12 +77,23 @@ let broadcastSink:
 	  ) => void)
 	| null = null;
 
+let bridgeSubscribersCheck: (() => boolean) | null = null;
+let bridgeSkipRecorder: ((audience: BridgeAudience) => void) | null = null;
+
 interface SessionBridge {
 	broadcast: (channel: string, args: unknown[], sessionId: string) => boolean;
 	isOwner: (clientId: string, sessionId: string) => boolean;
 }
 
 let sessionBridge: SessionBridge | null = null;
+
+/**
+ * True when the bridge fanout is installed and at least one client is active
+ * or within the post-disconnect resume grace window.
+ */
+export function hasBridgeSubscribers(): boolean {
+	return bridgeSubscribersCheck ? bridgeSubscribersCheck() : false;
+}
 
 /**
  * Wire the bridge's main→renderer fanout to the live BroadcastService.
@@ -98,6 +109,8 @@ let sessionBridge: SessionBridge | null = null;
  * fanout explicitly from `safeSend` removes that race.
  */
 export function installWebContentsBridgeHook(broadcastService: BroadcastService): void {
+	bridgeSubscribersCheck = () => broadcastService.hasActiveOrResumableClients?.() ?? true;
+	bridgeSkipRecorder = (audience) => broadcastService.recordSkippedBroadcast?.(audience, true);
 	broadcastSink = (channel, args, sparseArgs, audience) => {
 		const frame = {
 			type: 'bridge.event',
@@ -133,6 +146,8 @@ export function uninstallWebContentsBridgeHook(): void {
 		broadcastSink = null;
 		logger.info('Bridge event fanout removed', LOG_CONTEXT);
 	}
+	bridgeSubscribersCheck = null;
+	bridgeSkipRecorder = null;
 	sessionBridge = null;
 }
 
@@ -153,6 +168,10 @@ export function broadcastBridgeEvent(
 	audience: BridgeAudience = 'all'
 ): void {
 	if (!broadcastSink || !isRemoteEventAllowed(channel) || isDesktopOnlyChannel(channel)) return;
+	if (!hasBridgeSubscribers()) {
+		bridgeSkipRecorder?.(audience);
+		return;
+	}
 	try {
 		const isLifecycle = channel === 'sessions:lifecycleSync';
 		broadcastSink(

@@ -180,6 +180,7 @@ describe('shared host browser page', () => {
 			expect(ipc.native.debugger.sendCommand).toHaveBeenCalledWith('Input.insertText', {
 				text: 'continue form',
 			});
+			ipc.native.emit('did-start-navigation', {}, 'https://example.com/form2', false, true);
 			pixelRatioRead.mockRejectedValueOnce(new Error('Navigation interrupted the ratio read'));
 			await expect(invoke('browser:relayFrame', remote, lease, remoteSize)).rejects.toThrow(
 				'Navigation interrupted'
@@ -328,5 +329,68 @@ describe('shared host browser page', () => {
 		window.webContents.emit('destroyed');
 		await expect(invoke('browser:pageClose', native, target)).resolves.toBeUndefined();
 		expect(window.destroy).toHaveBeenCalledTimes(1);
+	});
+
+	it('caches devicePixelRatio per guest and returns unchanged: true when frameRevision matches', async () => {
+		const pixelRatioRead = vi.fn().mockResolvedValue(2);
+		let jpegPayload = Buffer.from('same-frame');
+		const capturePage = vi.fn().mockImplementation(async () => ({
+			isEmpty: () => false,
+			getSize: () => nativeSize,
+			toJPEG: () => jpegPayload,
+		}));
+		ipc.native = Object.assign(new EventEmitter(), {
+			id: 42,
+			hostWebContents: owner.webContents,
+			session: ipc.nativeSession,
+			getType: () => 'webview',
+			isDestroyed: () => false,
+			getURL: () => 'https://example.com/steady',
+			getTitle: () => 'Steady',
+			isLoading: () => false,
+			navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+			capturePage,
+			executeJavaScriptInIsolatedWorld: pixelRatioRead,
+			loadURL: vi.fn(),
+			debugger: { isAttached: () => true, sendCommand: vi.fn().mockResolvedValue(undefined) },
+		});
+		const lease = await invoke('browser:relayOpen', remote, target, remoteSize);
+		const first = (await invoke('browser:relayFrame', remote, lease, remoteSize)) as {
+			frameRevision: number;
+			dataUrl: string;
+			unchanged?: boolean;
+		};
+		expect(first.frameRevision).toBe(1);
+		expect(first.dataUrl).toContain('data:image/jpeg;base64,');
+		expect(first.unchanged).toBeUndefined();
+		expect(pixelRatioRead).toHaveBeenCalledTimes(1);
+
+		// Identical bytes + matching lastFrameRevision -> unchanged: true, no re-query of DPR.
+		const second = (await invoke(
+			'browser:relayFrame',
+			remote,
+			lease,
+			remoteSize,
+			first.frameRevision
+		)) as { frameRevision: number; dataUrl: string; unchanged?: boolean };
+		expect(second.frameRevision).toBe(1);
+		expect(second.unchanged).toBe(true);
+		expect(second.dataUrl).toBe('');
+		expect(pixelRatioRead).toHaveBeenCalledTimes(1);
+
+		// Changing bytes bumps frameRevision and returns fresh dataUrl; zoom-changed invalidates DPR cache.
+		jpegPayload = Buffer.from('updated-frame');
+		ipc.native.emit('zoom-changed');
+		const third = (await invoke(
+			'browser:relayFrame',
+			remote,
+			lease,
+			remoteSize,
+			first.frameRevision
+		)) as { frameRevision: number; dataUrl: string; unchanged?: boolean };
+		expect(third.frameRevision).toBe(2);
+		expect(third.unchanged).toBeUndefined();
+		expect(third.dataUrl).toContain('data:image/jpeg;base64,');
+		expect(pixelRatioRead).toHaveBeenCalledTimes(2);
 	});
 });

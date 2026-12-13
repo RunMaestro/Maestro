@@ -3,7 +3,7 @@
 import { EventEmitter } from 'events';
 import { logger } from '../../utils/logger';
 import { stripAllAnsiCodes } from '../../utils/terminalFilter';
-import { appendToBuffer } from '../utils/bufferUtils';
+import { appendManagedStdout, appendManagedStdoutJson } from '../utils/bufferUtils';
 import { settleProvisionalAgentError } from '../utils/provisionalAgentError';
 import { emitAgentErrorAfterOutput } from '../utils/agentErrorEmit';
 import { emitParsedEvent } from '../utils/parsedEvent';
@@ -535,6 +535,19 @@ export class StdoutHandler {
 		}
 	}
 
+	/**
+	 * Handle an already-parsed JSON event from native/SDK/RPC spawners.
+	 * Skips `JSON.stringify -> stripAllAnsiCodes -> split -> JSON.parse` and records
+	 * tail diagnostics lazily only if `managedProcess.stdoutBuffer` is read.
+	 */
+	handleParsedJsonEvent(sessionId: string, parsed: unknown): void {
+		const managedProcess = this.processes.get(sessionId);
+		if (!managedProcess || parsed === null || parsed === undefined) return;
+
+		appendManagedStdoutJson(managedProcess, parsed);
+		this.processParsedOrRawLine(sessionId, managedProcess, parsed);
+	}
+
 	/** Process stdout data in stream-JSON mode. Handles Copilot concatenated JSON and standard newline-delimited JSON. */
 	private handleStreamJsonData(
 		sessionId: string,
@@ -586,10 +599,7 @@ export class StdoutHandler {
 			resetOversizedCopilotJsonBuffer(sessionId, managedProcess);
 
 			for (const message of messages) {
-				managedProcess.stdoutBuffer = appendToBuffer(
-					managedProcess.stdoutBuffer || '',
-					message + '\n'
-				);
+				appendManagedStdout(managedProcess, message + '\n');
 				this.processLine(sessionId, managedProcess, message);
 			}
 			return;
@@ -601,7 +611,7 @@ export class StdoutHandler {
 		for (const line of lines) {
 			if (!line.trim()) continue;
 
-			managedProcess.stdoutBuffer = appendToBuffer(managedProcess.stdoutBuffer || '', line + '\n');
+			appendManagedStdout(managedProcess, line + '\n');
 
 			this.processLine(sessionId, managedProcess, line);
 		}
@@ -609,10 +619,8 @@ export class StdoutHandler {
 
 	/** Parse a single JSON line: detect errors, extract session IDs, and dispatch to the event handler. */
 	private processLine(sessionId: string, managedProcess: ManagedProcess, line: string): void {
-		const { outputParser, toolType } = managedProcess;
-
-		// ── Single JSON parse for the entire line ──
-		// Previously JSON.parse was called up to 3× per line (detectErrorFromLine,
+		// Single JSON parse for the entire line.
+		// Previously JSON.parse was called up to 3x per line (detectErrorFromLine,
 		// outer parse, parseJsonLine). Now we parse once and pass the object downstream.
 		let parsed: unknown = null;
 		try {
@@ -620,6 +628,18 @@ export class StdoutHandler {
 		} catch {
 			// Not valid JSON - handled in the else branch below
 		}
+
+		this.processParsedOrRawLine(sessionId, managedProcess, parsed, line);
+	}
+
+	/** Dispatch either an already-parsed JSON object or a raw non-JSON line. */
+	private processParsedOrRawLine(
+		sessionId: string,
+		managedProcess: ManagedProcess,
+		parsed: unknown,
+		line?: string
+	): void {
+		const { outputParser, toolType } = managedProcess;
 
 		// Chat steering: maestro-p reports what became of a steer on stdout, long
 		// after the socket answered `delivered` (see SteeringVerdict). It is
@@ -630,7 +650,7 @@ export class StdoutHandler {
 			toolType === 'claude-code' &&
 			(parsed as { type?: unknown }).type === 'steering'
 		) {
-			const verdict = parseSteeringResult(line);
+			const verdict = parseSteeringResult(line ?? JSON.stringify(parsed));
 			if (verdict) this.emitter.emit('steering-verdict', sessionId, verdict);
 			return;
 		}
@@ -674,7 +694,9 @@ export class StdoutHandler {
 			const agentError =
 				parsed !== null
 					? outputParser.detectErrorFromParsed(parsed)
-					: outputParser.detectErrorFromLine(line);
+					: line !== undefined
+						? outputParser.detectErrorFromLine(line)
+						: null;
 			if (agentError) {
 				// Capture the PROVIDER's session id off this line before anything else:
 				// the branch returns without reaching `handleParsedEvent`, so this is the
@@ -786,7 +808,8 @@ export class StdoutHandler {
 			!managedProcess.errorEmitted &&
 			!managedProcess.interrupted &&
 			managedProcess.sshRemoteId &&
-			parsed === null
+			parsed === null &&
+			line !== undefined
 		) {
 			const sshError = matchSshErrorPattern(line);
 			if (sshError) {
@@ -823,7 +846,7 @@ export class StdoutHandler {
 			} else {
 				this.handleLegacyMessage(sessionId, managedProcess, parsed);
 			}
-		} else if (!outputParser) {
+		} else if (!outputParser && line !== undefined) {
 			// Only emit raw non-JSON lines when there's no output parser.
 			// JSONL agents (copilot-cli, codex, opencode, factory-droid) may output
 			// non-JSON noise from shell profiles or MCP server startup that should

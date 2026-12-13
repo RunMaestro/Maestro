@@ -23,6 +23,8 @@ import { app } from 'electron';
 import { logger } from './utils/logger';
 import { captureException } from './utils/sentry';
 import { atomicWriteFile, createKeyedWriteQueue } from './utils/atomic-json-store';
+import { mapWithConcurrency } from './utils/concurrency';
+import { readFirstJsonlLine } from './utils/jsonl-stream';
 import { parseJsonWithBom, stripJsonBom } from '../shared/jsonUtils';
 import { corruptStorePath, parseStoreJson } from '../shared/maestro-lib/store/corrupt-store';
 import { HistoryEntry } from '../shared/types';
@@ -57,6 +59,57 @@ import {
  * which is invisible to readers because they trim on the way out.
  */
 const ROTATION_CHECK_APPENDS = 500;
+const HISTORY_READ_CONCURRENCY = 6;
+const MAX_CACHED_SESSIONS = 24;
+const MAX_CACHED_BYTES = 32 * 1024 * 1024;
+const MAX_PROJECT_PATH_INDEX_ENTRIES = 2048;
+
+interface FileStamp {
+	mtimeMs: number;
+	ctimeMs: number;
+	size: number;
+	ino: number;
+}
+
+interface CachedSessionHistory {
+	stamp: FileStamp;
+	bytes: number;
+	entries: HistoryEntry[];
+}
+
+interface IndexedSessionProject {
+	stamp: FileStamp;
+	projectPath: string | null;
+}
+
+function sameFileStamp(a: FileStamp, b: FileStamp): boolean {
+	return a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs && a.size === b.size && a.ino === b.ino;
+}
+
+async function statIfSupported(filePath: string): Promise<FileStamp | 'ENOENT' | null> {
+	let statFn: typeof fsp.stat | undefined;
+	try {
+		statFn = fsp.stat;
+	} catch {
+		return null;
+	}
+	if (typeof statFn !== 'function') return null;
+	try {
+		const stat = await statFn(filePath);
+		if (!stat || typeof stat.mtimeMs !== 'number' || typeof stat.size !== 'number') {
+			return null;
+		}
+		return {
+			mtimeMs: stat.mtimeMs,
+			ctimeMs: typeof stat.ctimeMs === 'number' ? stat.ctimeMs : stat.mtimeMs,
+			size: stat.size,
+			ino: typeof stat.ino === 'number' ? stat.ino : 0,
+		};
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'ENOENT';
+		throw error;
+	}
+}
 
 const LOG_CONTEXT = '[HistoryManager]';
 
@@ -136,6 +189,11 @@ export class HistoryManager {
 	 * rotation check, and persisting it would reintroduce a per-append write.
 	 */
 	private appendsSinceRotationCheck = new Map<string, number>();
+	/** Stat-validated bounded LRU cache of normalized newest-first entries per session. */
+	private sessionCache = new Map<string, CachedSessionHistory>();
+	private sessionCacheBytes = 0;
+	/** Bounded LRU index from sessionId to its projectPath (derived from first JSONL line). */
+	private projectPathIndex = new Map<string, IndexedSessionProject>();
 	private initPromise: Promise<void> | null = null;
 	private initialized = false;
 
@@ -530,6 +588,119 @@ export class HistoryManager {
 		return entries;
 	}
 
+	private invalidateSessionCache(sessionId: string): void {
+		const existing = this.sessionCache.get(sessionId);
+		if (existing) {
+			this.sessionCacheBytes -= existing.bytes;
+			this.sessionCache.delete(sessionId);
+		}
+		this.projectPathIndex.delete(sessionId);
+	}
+
+	private setSessionCache(
+		sessionId: string,
+		stamp: FileStamp,
+		bytes: number,
+		entries: HistoryEntry[]
+	): void {
+		const prev = this.sessionCache.get(sessionId);
+		if (prev) {
+			this.sessionCacheBytes -= prev.bytes;
+			this.sessionCache.delete(sessionId);
+		}
+		if (bytes > MAX_CACHED_BYTES) {
+			return;
+		}
+		this.sessionCache.set(sessionId, { stamp, bytes, entries });
+		this.sessionCacheBytes += bytes;
+		while (
+			this.sessionCache.size > MAX_CACHED_SESSIONS ||
+			this.sessionCacheBytes > MAX_CACHED_BYTES
+		) {
+			const oldestKey = this.sessionCache.keys().next().value;
+			if (oldestKey === undefined || oldestKey === sessionId) break;
+			const oldest = this.sessionCache.get(oldestKey);
+			if (oldest) {
+				this.sessionCacheBytes -= oldest.bytes;
+			}
+			this.sessionCache.delete(oldestKey);
+		}
+	}
+
+	private setProjectPathIndex(
+		sessionId: string,
+		stamp: FileStamp,
+		projectPath: string | null
+	): void {
+		this.projectPathIndex.delete(sessionId);
+		this.projectPathIndex.set(sessionId, { stamp, projectPath });
+		while (this.projectPathIndex.size > MAX_PROJECT_PATH_INDEX_ENTRIES) {
+			const oldestKey = this.projectPathIndex.keys().next().value;
+			if (oldestKey === undefined || oldestKey === sessionId) break;
+			this.projectPathIndex.delete(oldestKey);
+		}
+	}
+
+	/**
+	 * Determine whether a session belongs to `projectPath` without reading its
+	 * entire JSONL file when a stat-validated cache entry or first-line read suffices.
+	 */
+	private async sessionMatchesProjectPath(
+		sessionId: string,
+		projectPath: string
+	): Promise<boolean> {
+		const filePath = this.getSessionFilePath(sessionId);
+		let stamp: FileStamp | 'ENOENT' | null = null;
+		try {
+			stamp = await statIfSupported(filePath);
+		} catch {
+			// Fall back to full read path which handles logging/Sentry consistently
+			stamp = null;
+		}
+
+		if (stamp && stamp !== 'ENOENT') {
+			const cached = this.sessionCache.get(sessionId);
+			if (cached && sameFileStamp(cached.stamp, stamp)) {
+				this.sessionCache.delete(sessionId);
+				this.sessionCache.set(sessionId, cached);
+				return cached.entries.length > 0 && cached.entries[0].projectPath === projectPath;
+			}
+
+			const indexed = this.projectPathIndex.get(sessionId);
+			if (indexed && sameFileStamp(indexed.stamp, stamp)) {
+				this.projectPathIndex.delete(sessionId);
+				this.projectPathIndex.set(sessionId, indexed);
+				return indexed.projectPath === projectPath;
+			}
+
+			let hasOpen = false;
+			try {
+				hasOpen = typeof fsp.open === 'function';
+			} catch {
+				hasOpen = false;
+			}
+			if (hasOpen) {
+				try {
+					const firstLine = await readFirstJsonlLine(filePath);
+					if (firstLine === null) {
+						this.setProjectPathIndex(sessionId, stamp, null);
+						return false;
+					}
+					const parsed = JSON.parse(stripJsonBom(firstLine)) as { projectPath?: unknown };
+					if (typeof parsed?.projectPath === 'string' && parsed.projectPath) {
+						this.setProjectPathIndex(sessionId, stamp, parsed.projectPath);
+						return parsed.projectPath === projectPath;
+					}
+				} catch {
+					// Malformed first line or unexpected read failure: fall through to full read
+				}
+			}
+		}
+
+		const entries = await this.getEntries(sessionId);
+		return entries.length > 0 && entries[0].projectPath === projectPath;
+	}
+
 	/**
 	 * Read history for a specific session, newest first.
 	 *
@@ -539,13 +710,44 @@ export class HistoryManager {
 	 */
 	async getEntries(sessionId: string): Promise<HistoryEntry[]> {
 		await this.waitForInitialization();
+
+		const filePath = this.getSessionFilePath(sessionId);
+		let stamp: FileStamp | 'ENOENT' | null = null;
+		try {
+			stamp = await statIfSupported(filePath);
+		} catch (error) {
+			logger.warn(`Failed to read history for session ${sessionId}: ${error}`, LOG_CONTEXT);
+			captureException(error, { operation: 'history:read', sessionId });
+			return [];
+		}
+
+		if (stamp === 'ENOENT') {
+			this.invalidateSessionCache(sessionId);
+		} else if (stamp) {
+			const cached = this.sessionCache.get(sessionId);
+			if (cached && sameFileStamp(cached.stamp, stamp)) {
+				this.sessionCache.delete(sessionId);
+				this.sessionCache.set(sessionId, cached);
+				return cached.entries.slice();
+			}
+		}
+
 		const entries = await this.readEntriesInFileOrder(sessionId);
 		// Re-map legacy cross-agent consults (written as AUTO before the AGENT
 		// type existed) so no consumer has to special-case them. Applied here
 		// rather than in the file-order reader because the trim/prune paths write
 		// what they read back to disk, and a read is not the moment to rewrite
 		// entries the user has not touched.
-		return normalizeHistoryEntries(entries.reverse());
+		const normalized = normalizeHistoryEntries(entries.reverse());
+
+		if (stamp && stamp !== 'ENOENT') {
+			const bytes = Math.max(0, stamp.size);
+			this.setSessionCache(sessionId, stamp, bytes, normalized);
+			this.setProjectPathIndex(sessionId, stamp, normalized[0]?.projectPath ?? null);
+			return normalized.slice();
+		}
+
+		return normalized;
 	}
 
 	/**
@@ -586,6 +788,7 @@ export class HistoryManager {
 				// removes the cross-process lost-update race the old
 				// read-modify-write had.
 				await fsp.appendFile(filePath, serializeHistoryEntryLine(record), 'utf-8');
+				this.invalidateSessionCache(sessionId);
 				logger.debug(`Added history entry for session ${sessionId}`, LOG_CONTEXT);
 			} catch (error) {
 				logger.error(`Failed to write history for session ${sessionId}: ${error}`, LOG_CONTEXT);
@@ -658,6 +861,7 @@ export class HistoryManager {
 			}
 
 			await atomicWriteFile(filePath, trimmed.map(serializeHistoryEntryLine).join(''));
+			this.invalidateSessionCache(sessionId);
 			logger.debug(
 				`Rotated history for session ${sessionId}: ${entries.length} -> ${trimmed.length}`,
 				LOG_CONTEXT
@@ -752,6 +956,7 @@ export class HistoryManager {
 					this.getSessionFilePath(sessionId),
 					next.map(serializeHistoryEntryLine).join('')
 				);
+				this.invalidateSessionCache(sessionId);
 				return true;
 			} catch (writeError) {
 				logger.error(
@@ -777,6 +982,7 @@ export class HistoryManager {
 		// pending append and its rotation check (which would resurrect the file).
 		await this.writeQueue.enqueue(sessionId, async () => {
 			this.appendsSinceRotationCheck.delete(sessionId);
+			this.invalidateSessionCache(sessionId);
 			// Remove the legacy file too, or the next read would "migrate" the
 			// history the user just cleared back into place.
 			const paths = [this.getSessionFilePath(sessionId), this.getLegacySessionFilePath(sessionId)];
@@ -840,8 +1046,9 @@ export class HistoryManager {
 	 */
 	async getAllEntries(limit?: number): Promise<HistoryEntry[]> {
 		const sessions = await this.listSessionsWithHistory();
-		// Parallel reads - independent files.
-		const allEntriesArrays = await Promise.all(sessions.map((sid) => this.getEntries(sid)));
+		const allEntriesArrays = await mapWithConcurrency(sessions, HISTORY_READ_CONCURRENCY, (sid) =>
+			this.getEntries(sid)
+		);
 		const allEntries = allEntriesArrays.flat();
 		const sorted = sortEntriesByTimestamp(allEntries);
 		return limit ? sorted.slice(0, limit) : sorted;
@@ -855,7 +1062,9 @@ export class HistoryManager {
 		options?: PaginationOptions
 	): Promise<PaginatedResult<HistoryEntry>> {
 		const sessions = await this.listSessionsWithHistory();
-		const allEntriesArrays = await Promise.all(sessions.map((sid) => this.getEntries(sid)));
+		const allEntriesArrays = await mapWithConcurrency(sessions, HISTORY_READ_CONCURRENCY, (sid) =>
+			this.getEntries(sid)
+		);
 		const allEntries = allEntriesArrays.flat();
 		const sorted = sortEntriesByTimestamp(allEntries);
 		return paginateEntries(sorted, options);
@@ -867,9 +1076,15 @@ export class HistoryManager {
 	 */
 	async getEntriesByProjectPath(projectPath: string): Promise<HistoryEntry[]> {
 		const sessions = await this.listSessionsWithHistory();
-		const allEntriesArrays = await Promise.all(sessions.map((sid) => this.getEntries(sid)));
+		const matches = await mapWithConcurrency(sessions, HISTORY_READ_CONCURRENCY, async (sid) =>
+			(await this.sessionMatchesProjectPath(sid, projectPath)) ? sid : null
+		);
+		const matchingIds = matches.filter((sid): sid is string => sid !== null);
+		const matchingArrays = await mapWithConcurrency(matchingIds, HISTORY_READ_CONCURRENCY, (sid) =>
+			this.getEntries(sid)
+		);
 		const entries: HistoryEntry[] = [];
-		for (const sessionEntries of allEntriesArrays) {
+		for (const sessionEntries of matchingArrays) {
 			if (sessionEntries.length > 0 && sessionEntries[0].projectPath === projectPath) {
 				entries.push(...sessionEntries);
 			}
@@ -943,6 +1158,7 @@ export class HistoryManager {
 							this.getSessionFilePath(sessionId),
 							entries.map(serializeHistoryEntryLine).join('')
 						);
+						this.invalidateSessionCache(sessionId);
 						updatedCount += perSessionUpdates;
 						logger.debug(
 							`Updated ${perSessionUpdates} entries for agentSessionId ${agentSessionId} in session ${sessionId}`,
@@ -967,16 +1183,11 @@ export class HistoryManager {
 	 */
 	async clearByProjectPath(projectPath: string): Promise<void> {
 		const sessions = await this.listSessionsWithHistory();
-		// Read all in parallel, then clear matching ones in parallel.
-		const allEntriesArrays = await Promise.all(sessions.map((sid) => this.getEntries(sid)));
-		const toDelete: string[] = [];
-		sessions.forEach((sid, i) => {
-			const entries = allEntriesArrays[i];
-			if (entries.length > 0 && entries[0].projectPath === projectPath) {
-				toDelete.push(sid);
-			}
-		});
-		await Promise.all(toDelete.map((sid) => this.clearSession(sid)));
+		const matches = await mapWithConcurrency(sessions, HISTORY_READ_CONCURRENCY, async (sid) =>
+			(await this.sessionMatchesProjectPath(sid, projectPath)) ? sid : null
+		);
+		const toDelete = matches.filter((sid): sid is string => sid !== null);
+		await mapWithConcurrency(toDelete, HISTORY_READ_CONCURRENCY, (sid) => this.clearSession(sid));
 	}
 
 	/**
@@ -984,7 +1195,7 @@ export class HistoryManager {
 	 */
 	async clearAll(): Promise<void> {
 		const sessions = await this.listSessionsWithHistory();
-		await Promise.all(sessions.map((sid) => this.clearSession(sid)));
+		await mapWithConcurrency(sessions, HISTORY_READ_CONCURRENCY, (sid) => this.clearSession(sid));
 		logger.info('Cleared all history', LOG_CONTEXT);
 	}
 
@@ -1015,6 +1226,7 @@ export class HistoryManager {
 					const sessionId = filename.endsWith(HISTORY_JSONL_EXT)
 						? filename.slice(0, -HISTORY_JSONL_EXT.length)
 						: filename.slice(0, -HISTORY_LEGACY_JSON_EXT.length);
+					this.invalidateSessionCache(sessionId);
 					logger.debug(`History file changed: ${filename}`, LOG_CONTEXT);
 					onExternalChange(sessionId);
 				}

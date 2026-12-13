@@ -47,6 +47,10 @@ interface Page {
 	remoteRetained: boolean;
 	image: NativeImage | null;
 	encodedJPEG: string | null;
+	lastJpegBytes: Buffer | null;
+	frameRevision: number;
+	cachedPixelRatio: number | null;
+	cachedPhysicalSize: BrowserRelayViewport | null;
 	inputQueue: Promise<void>;
 	waiters: Set<{
 		resolve: (image: NativeImage) => void;
@@ -54,6 +58,11 @@ interface Page {
 		timer: ReturnType<typeof setTimeout>;
 	}>;
 }
+
+export type BrowserRelayVersionedFrame = BrowserRelayFrame & {
+	frameRevision: number;
+	unchanged?: boolean;
+};
 
 function key(target: BrowserRelayTarget): string {
 	if (
@@ -173,6 +182,9 @@ export class HostBrowserPages {
 		if (page.viewport.width === size.width && page.viewport.height === size.height) return;
 		page.viewport = { ...size };
 		page.image = null;
+		page.encodedJPEG = null;
+		page.lastJpegBytes = null;
+		page.cachedPixelRatio = null;
 		page.window.setContentSize(size.width, size.height);
 		if (this.painting(page)) page.guest.invalidate();
 	}
@@ -241,6 +253,10 @@ export class HostBrowserPages {
 				remoteRetained: false,
 				image: null,
 				encodedJPEG: null,
+				lastJpegBytes: null,
+				frameRevision: 0,
+				cachedPixelRatio: null,
+				cachedPhysicalSize: null,
 				inputQueue: Promise.resolve(),
 				waiters: new Set(),
 			};
@@ -257,6 +273,8 @@ export class HostBrowserPages {
 					if (image.isEmpty()) return;
 					page.image = image;
 					page.encodedJPEG = null;
+					page.lastJpegBytes = null;
+					page.frameRevision += 1;
 					for (const waiter of page.waiters) {
 						clearTimeout(waiter.timer);
 						waiter.resolve(image);
@@ -269,10 +287,19 @@ export class HostBrowserPages {
 				this.publish(page, 'dom-ready');
 			});
 			guest.on('did-start-navigation', (_event, url, _inPlace, isMainFrame) => {
-				if (isMainFrame) page.ready = false;
+				if (isMainFrame) {
+					page.ready = false;
+					page.cachedPixelRatio = null;
+				}
 				this.publish(page, 'did-start-navigation', { url, isMainFrame });
 			});
-			guest.on('did-navigate', (_event, url) => this.publish(page, 'did-navigate', { url }));
+			guest.on('did-navigate', (_event, url) => {
+				page.cachedPixelRatio = null;
+				this.publish(page, 'did-navigate', { url });
+			});
+			guest.on('zoom-changed', () => {
+				page.cachedPixelRatio = null;
+			});
 			guest.on('did-navigate-in-page', (_event, url, isMainFrame) =>
 				this.publish(page, 'did-navigate-in-page', { url, isMainFrame })
 			);
@@ -368,23 +395,50 @@ export class HostBrowserPages {
 		page.remoteActive = false;
 		this.updatePainting(page);
 	}
-	async frame(target: BrowserRelayTarget, size: BrowserRelayViewport): Promise<BrowserRelayFrame> {
+	async frame(
+		target: BrowserRelayTarget,
+		size: BrowserRelayViewport,
+		lastFrameRevision?: number
+	): Promise<BrowserRelayVersionedFrame> {
 		// A native guest follows the desktop keep-alive policy. If it was unmounted,
 		// an attached remote view can reopen this still-registered tab offscreen.
 		const page = await this.ensure(target, size);
 		if (!this.nativeActive(page)) this.resize(page, size);
+		if (
+			page.window &&
+			page.image &&
+			typeof lastFrameRevision === 'number' &&
+			lastFrameRevision === page.frameRevision
+		) {
+			return {
+				...this.state(page),
+				dataUrl: '',
+				frameRevision: page.frameRevision,
+				unchanged: true,
+			};
+		}
 		let image = await this.image(page);
 		if (!page.window) {
 			if (image.isEmpty()) throw new Error('Native browser did not paint a frame');
-			// capturePage returns physical pixels, but CDP input uses CSS pixels.
-			// An isolated world reads the real ratio (including page zoom) even if
-			// page scripts replace window.devicePixelRatio in their own world.
-			const pixelRatio: unknown = await page.guest.executeJavaScriptInIsolatedWorld(1004, [
-				{ code: 'window.devicePixelRatio' },
-			]);
-			if (typeof pixelRatio !== 'number' || !Number.isFinite(pixelRatio) || pixelRatio <= 0)
-				throw new Error('Native browser pixel ratio is unavailable');
 			const physicalSize = image.getSize();
+			const sizeChanged =
+				!page.cachedPhysicalSize ||
+				page.cachedPhysicalSize.width !== physicalSize.width ||
+				page.cachedPhysicalSize.height !== physicalSize.height;
+			let pixelRatio = !sizeChanged ? page.cachedPixelRatio : null;
+			if (pixelRatio === null) {
+				// capturePage returns physical pixels, but CDP input uses CSS pixels.
+				// An isolated world reads the real ratio (including page zoom) even if
+				// page scripts replace window.devicePixelRatio in their own world.
+				const read: unknown = await page.guest.executeJavaScriptInIsolatedWorld(1004, [
+					{ code: 'window.devicePixelRatio' },
+				]);
+				if (typeof read !== 'number' || !Number.isFinite(read) || read <= 0)
+					throw new Error('Native browser pixel ratio is unavailable');
+				pixelRatio = read;
+				page.cachedPixelRatio = pixelRatio;
+				page.cachedPhysicalSize = { width: physicalSize.width, height: physicalSize.height };
+			}
 			page.nativeSize = {
 				width: Math.max(1, Math.round(physicalSize.width / pixelRatio)),
 				height: Math.max(1, Math.round(physicalSize.height / pixelRatio)),
@@ -396,10 +450,36 @@ export class HostBrowserPages {
 					height: Math.max(1, Math.floor(physicalSize.height * scale)),
 				});
 			page.viewport = image.getSize();
-			page.encodedJPEG = null;
+			const jpeg = image.toJPEG(75);
+			const bytesUnchanged = page.lastJpegBytes !== null && page.lastJpegBytes.equals(jpeg);
+			if (!bytesUnchanged) {
+				page.lastJpegBytes = jpeg;
+				page.frameRevision += 1;
+				page.encodedJPEG = 'data:image/jpeg;base64,' + jpeg.toString('base64');
+			} else if (
+				typeof lastFrameRevision === 'number' &&
+				lastFrameRevision === page.frameRevision
+			) {
+				return {
+					...this.state(page),
+					dataUrl: '',
+					frameRevision: page.frameRevision,
+					unchanged: true,
+				};
+			}
+			page.encodedJPEG ??= 'data:image/jpeg;base64,' + jpeg.toString('base64');
+			return {
+				...this.state(page),
+				dataUrl: page.encodedJPEG,
+				frameRevision: page.frameRevision,
+			};
 		}
 		page.encodedJPEG ??= 'data:image/jpeg;base64,' + image.toJPEG(75).toString('base64');
-		return { ...this.state(page), dataUrl: page.encodedJPEG };
+		return {
+			...this.state(page),
+			dataUrl: page.encodedJPEG,
+			frameRevision: page.frameRevision,
+		};
 	}
 	async input(
 		target: BrowserRelayTarget,
@@ -546,14 +626,15 @@ export class HostBrowserPages {
 				event: IpcMainInvokeEvent,
 				target: BrowserRelayTarget,
 				viewId: string,
-				size: BrowserRelayViewport
+				size: BrowserRelayViewport,
+				lastFrameRevision?: number
 			) => {
 				const page = this.owned(event, target);
 				if (!page.nativeViews.has(viewId)) throw new Error('Native browser presentation closed');
 				page.nativeViews.set(viewId, true);
 				this.resize(page, size);
 				this.updatePainting(page);
-				return this.frame(target, page.viewport);
+				return this.frame(target, page.viewport, lastFrameRevision);
 			}
 		);
 		ipcMain.handle(

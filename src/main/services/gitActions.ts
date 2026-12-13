@@ -1,6 +1,8 @@
 import { normalizeRootRelativePath } from '../../shared/pathContainment';
 import type { SshRemoteConfig } from '../../shared/types';
-import { execGit } from '../utils/remote-git';
+import { execGit, execShellRemote } from '../utils/remote-git';
+import { mapWithConcurrency } from '../utils/concurrency';
+import { shellEscape } from '../utils/shell-escape';
 
 export interface GitActionTarget {
 	cwd: string;
@@ -166,44 +168,124 @@ export async function commitGitAll(
 	};
 }
 
+const LOCAL_UNTRACKED_DIFF_CONCURRENCY = 6;
+const REMOTE_DIFF_BATCH_MAX_BYTES = 24 * 1024;
+
+function chunkFilesByShellBytes(files: string[], maxBytes: number): string[][] {
+	const chunks: string[][] = [];
+	let current: string[] = [];
+	let bytes = 0;
+	for (const file of files) {
+		const cost = Buffer.byteLength(shellEscape(file), 'utf8') + 1;
+		if (current.length > 0 && bytes + cost > maxBytes) {
+			chunks.push(current);
+			current = [];
+			bytes = 0;
+		}
+		current.push(file);
+		bytes += cost;
+	}
+	if (current.length > 0) chunks.push(current);
+	return chunks;
+}
+
 /** Studio reviews the entire pending tree, not only the unstaged subset Classic shows. */
 export async function getGitReviewDiff(
 	target: GitActionTarget
 ): Promise<{ stdout: string; error?: string }> {
-	const head = await run(target, ['rev-parse', '--verify', '--quiet', 'HEAD']);
-	if (head.exitCode !== 0 && head.exitCode !== 1)
-		return { stdout: '', error: failure(head, 'rev-parse').error };
-	const diff =
-		head.exitCode === 0
-			? await run(target, [
-					'diff',
-					'--no-color',
-					'--relative',
-					'--no-ext-diff',
-					'--no-renames',
-					'--src-prefix=a/',
-					'--dst-prefix=b/',
-					'HEAD',
-					'--',
-					'.',
-				])
-			: { exitCode: 0, stdout: '', stderr: '' };
-	if (diff.exitCode !== 0) return { stdout: '', error: failure(diff, 'diff').error };
-	const files = await run(target, [
-		'ls-files',
-		...(head.exitCode === 0 ? [] : ['--cached']),
-		'--others',
-		'--exclude-standard',
-		'-z',
-		'--',
-		'.',
+	// Run `diff HEAD` and `ls-files --others` in parallel right away to avoid
+	// serializing 3 git spawns in the common case where HEAD already exists.
+	const [diffAttempt, othersResult] = await Promise.all([
+		run(target, [
+			'diff',
+			'--no-color',
+			'--relative',
+			'--no-ext-diff',
+			'--no-renames',
+			'--src-prefix=a/',
+			'--dst-prefix=b/',
+			'HEAD',
+			'--',
+			'.',
+		]),
+		run(target, ['ls-files', '--others', '--exclude-standard', '-z', '--', '.']),
 	]);
-	if (files.exitCode !== 0) return { stdout: '', error: failure(files, 'ls-files').error };
-	const patches = [diff.stdout];
-	for (const file of new Set(files.stdout.split('\0').filter(Boolean))) {
+
+	let headDiffStdout = '';
+	let extraCachedFilesStdout = '';
+
+	if (diffAttempt.exitCode === 0) {
+		headDiffStdout = diffAttempt.stdout;
+	} else {
+		// Distinguish an unborn HEAD (new repo before first commit) from a real error.
+		const head = await run(target, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+		if (head.exitCode === 1) {
+			const cachedFiles = await run(target, ['ls-files', '--cached', '-z', '--', '.']);
+			if (cachedFiles.exitCode !== 0) {
+				return { stdout: '', error: failure(cachedFiles, 'ls-files').error };
+			}
+			extraCachedFilesStdout = cachedFiles.stdout;
+		} else if (head.exitCode !== 0) {
+			return { stdout: '', error: failure(head, 'rev-parse').error };
+		} else {
+			return { stdout: '', error: failure(diffAttempt, 'diff').error };
+		}
+	}
+
+	if (othersResult.exitCode !== 0) {
+		return { stdout: '', error: failure(othersResult, 'ls-files').error };
+	}
+
+	const newFiles = [
+		...new Set([
+			...extraCachedFilesStdout.split('\0').filter(Boolean),
+			...othersResult.stdout.split('\0').filter(Boolean),
+		]),
+	];
+	const patches = [headDiffStdout];
+
+	if (newFiles.length === 0) {
+		return { stdout: patches.join('\n') };
+	}
+
+	if (target.sshRemote) {
+		// Over SSH, batch all untracked file diffs into 1 shell loop per chunk
+		// instead of N sequential SSH dials.
+		const remoteCwd = target.remoteCwd || target.cwd;
+		for (const chunk of chunkFilesByShellBytes(newFiles, REMOTE_DIFF_BATCH_MAX_BYTES)) {
+			const escapedList = chunk.map(shellEscape).join(' ');
+			const script = [
+				'__err=$(mktemp 2>/dev/null || printf "/tmp/maestro-git-diff-err-%s" "$$")',
+				'trap \'rm -f "$__err"\' EXIT',
+				`for f in ${escapedList}; do`,
+				'  out=$(git --literal-pathspecs diff --no-color --no-ext-diff --no-index --src-prefix=a/ --dst-prefix=b/ -- /dev/null "$f" 2>"$__err")',
+				'  rc=$?',
+				'  if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then',
+				'    cat "$__err" >&2',
+				'    exit "$rc"',
+				'  fi',
+				'  if [ "$rc" -eq 1 ] && [ -z "$out" ] && [ -s "$__err" ]; then',
+				'    cat "$__err" >&2',
+				'    exit 2',
+				'  fi',
+				'  printf "%s\\n" "$out"',
+				'done',
+			].join('\n');
+			const batchResult = await execShellRemote(script, target.sshRemote, { cwd: remoteCwd });
+			if (batchResult.exitCode !== 0) {
+				return { stdout: '', error: failure(batchResult, 'diff').error };
+			}
+			patches.push(batchResult.stdout);
+		}
+		return { stdout: patches.join('\n') };
+	}
+
+	// Local: parallelize untracked file diffs with bounded concurrency while
+	// preserving deterministic file order.
+	const diffResults = await mapWithConcurrency(newFiles, LOCAL_UNTRACKED_DIFF_CONCURRENCY, (file) =>
 		// Git recognizes /dev/null on Windows too. --no-index returns 1 when
 		// there is a difference, which is the expected result for a new file.
-		const patch = await run(target, [
+		run(target, [
 			'diff',
 			'--no-color',
 			'--no-ext-diff',
@@ -213,7 +295,9 @@ export async function getGitReviewDiff(
 			'--',
 			'/dev/null',
 			file,
-		]);
+		])
+	);
+	for (const patch of diffResults) {
 		// Git returns exit code 1 with stdout for a normal diff, but can also return
 		// exit code 1 with empty stdout and stderr (e.g. an untracked directory symlink).
 		if (

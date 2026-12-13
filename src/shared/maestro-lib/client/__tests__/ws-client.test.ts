@@ -2445,6 +2445,34 @@ describe('createWsMaestroClient', () => {
 			);
 			expect(bridge.invoked('sessions:getBootstrap').length).toBeGreaterThanOrEqual(1);
 		});
+
+		it('sends ifNoneMatchVersion on reconcile get_sessions and handles unchanged replies', async () => {
+			client = makeClient({ reconcileIntervalMs: 20 });
+			const seenVersions: Array<unknown> = [];
+			bridge.typed.set('get_sessions', (msg) => {
+				seenVersions.push(msg.ifNoneMatchVersion);
+				if (msg.ifNoneMatchVersion === 'v1') {
+					return { type: 'sessions_list', unchanged: true, version: 'v1' };
+				}
+				return {
+					type: 'sessions_list',
+					version: 'v1',
+					sessions: [
+						{
+							id: A1,
+							name: 'Agent 1',
+							state: 'idle',
+							groupId: 'g1',
+							aiTabs: [{ id: A1_TAB, name: 'main' }],
+						},
+					],
+				};
+			});
+			await client.connection.connect();
+			await vi.waitFor(() => expect(seenVersions.length).toBeGreaterThanOrEqual(2));
+			expect(seenVersions[0]).toBeUndefined();
+			expect(seenVersions[1]).toBe('v1');
+		});
 	});
 
 	// -----------------------------------------------------------------------

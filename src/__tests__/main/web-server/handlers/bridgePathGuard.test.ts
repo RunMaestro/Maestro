@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -145,6 +145,26 @@ describe('findProtectedPathArg', () => {
 				ctx
 			)
 		).not.toBeNull();
+	});
+
+	it('avoids realpath syscalls for non-path strings and memoizes protected paths across calls', () => {
+		const sessionsPayload = Array.from({ length: 100 }, (_, i) => ({
+			id: `550e8400-e29b-41d4-a716-44665544${String(i).padStart(4, '0')}`,
+			name: `Agent session ${i}`,
+			state: 'idle',
+			inputMode: 'ai',
+			timestamp: '2026-12-13T18:16:01.000Z',
+		}));
+		// Warm snapshot once.
+		expect(findProtectedPathArg('sessions:setMany', [sessionsPayload], ctx)).toBeNull();
+
+		const realpathSpy = vi.spyOn(fs.realpathSync, 'native');
+		try {
+			expect(findProtectedPathArg('sessions:setMany', [sessionsPayload], ctx)).toBeNull();
+			expect(realpathSpy).not.toHaveBeenCalled();
+		} finally {
+			realpathSpy.mockRestore();
+		}
 	});
 });
 

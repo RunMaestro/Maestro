@@ -38,7 +38,7 @@ describe('bounded WebSocket output', () => {
 			}) as unknown as WebSocket;
 			try {
 				enableWebSocketChunks(socket);
-				const payload = 'a😀漢'.repeat(300_000);
+				const payload = 'a😀漢'.repeat(500_000);
 				expect(sendBounded(socket, payload)).toBe(true);
 				expect(frames).toHaveLength(16);
 				expect(continuations).toHaveLength(1);
@@ -92,7 +92,7 @@ describe('bounded WebSocket output', () => {
 			terminate: vi.fn(),
 		}) as unknown as WebSocket;
 		enableWebSocketChunks(socket);
-		const payload = 'a😀漢'.repeat(600_000);
+		const payload = 'a😀漢'.repeat(1_000_000);
 		const sentinel = new Promise<void>((resolve) => setImmediate(resolve));
 		expect(sendBounded(socket, payload)).toBe(true);
 		await sentinel;
@@ -145,7 +145,7 @@ describe('bounded WebSocket output', () => {
 			terminate: vi.fn(),
 		}) as unknown as WebSocket;
 		enableWebSocketChunks(socket);
-		expect(sendBounded(socket, 'x'.repeat(100_000))).toBe(true);
+		expect(sendBounded(socket, 'x'.repeat(200_000))).toBe(true);
 		const first = JSON.parse(vi.mocked(socket.send).mock.calls[0][0] as string);
 		completion(new Error('write failed'));
 		acknowledgeWebSocketChunk(socket, first.offset + first.data.length);
@@ -239,7 +239,7 @@ describe('bounded WebSocket output', () => {
 		}) as unknown as WebSocket;
 		try {
 			enableWebSocketChunks(socket);
-			expect(sendBounded(socket, 'x'.repeat(1024 * 1024))).toBe(true);
+			expect(sendBounded(socket, 'x'.repeat(2 * 1024 * 1024))).toBe(true);
 			const initial = vi.mocked(socket.send).mock.calls;
 			const count = initial.length;
 			expect(count).toBeGreaterThan(1);
@@ -283,7 +283,7 @@ describe('bounded WebSocket output', () => {
 		}) as unknown as WebSocket;
 		try {
 			enableWebSocketChunks(socket);
-			const payload = '\u0000'.repeat(100_000) + '😀';
+			const payload = '\u0000'.repeat(350_000) + '😀';
 			expect(sendBounded(socket, payload)).toBe(true);
 			const initial = vi
 				.mocked(socket.send)
@@ -338,8 +338,8 @@ describe('bounded WebSocket output', () => {
 				const packet = JSON.parse(data.toString());
 				if (packet.type === 'bridge.chunkAck') acknowledgeWebSocketChunk(peer, packet.offset);
 			});
-			// The pair straddles the chunk boundary unless the sender preserves it.
-			const payload = 'a'.repeat(16_384 - 1) + '😀' + '\\"\n'.repeat(10_000);
+			// The pair straddles the 64 KiB chunk boundary unless the sender preserves it.
+			const payload = 'a'.repeat(65_536 - 1) + '😀' + '\\"\n'.repeat(10_000);
 			const reply = JSON.stringify({ type: 'bridge.response', requestId: 4, ok: true });
 			expect(sendBounded(peer, payload)).toBe(true);
 			expect(sendBounded(peer, 'following event')).toBe(true);
@@ -423,5 +423,23 @@ describe('bounded WebSocket output', () => {
 			peer.terminate();
 			await new Promise<void>((resolve) => server.close(() => resolve()));
 		}
+	});
+
+	it('disables per-message compression on already-compressed JPEG frames', () => {
+		const socket = Object.assign(new EventEmitter(), {
+			readyState: WebSocket.OPEN,
+			bufferedAmount: 0,
+			send: vi.fn(),
+			close: vi.fn(),
+			terminate: vi.fn(),
+		}) as unknown as WebSocket;
+		const jpegFrame = JSON.stringify({
+			type: 'bridge.response',
+			requestId: 1,
+			ok: true,
+			result: { dataUrl: 'data:image/jpeg;base64,/9j/4AAQ' },
+		});
+		expect(sendBounded(socket, jpegFrame)).toBe(true);
+		expect(socket.send).toHaveBeenCalledWith(jpegFrame, { compress: false });
 	});
 });

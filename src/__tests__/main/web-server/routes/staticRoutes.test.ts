@@ -455,7 +455,7 @@ describe('StaticRoutes', () => {
 	 */
 	describe('Web Login gate', () => {
 		/** Serve the index from a throwaway bundle and return the mock reply. */
-		function serveIndex(request: unknown = { headers: {} }) {
+		async function serveIndex(request: unknown = { headers: {} }) {
 			const tempRoot = mkdtempSync(path.join(tmpdir(), 'maestro-login-gate-'));
 			const tempDesktopPath = path.join(tempRoot, 'web-desktop');
 			mkdirSync(tempDesktopPath, { recursive: true });
@@ -474,7 +474,7 @@ describe('StaticRoutes', () => {
 				const fastify = createMockFastify();
 				routes.registerRoutes(fastify as any);
 				const reply = createMockReply();
-				void fastify
+				await fastify
 					.getRoute('GET', `/${securityToken}/session/:sessionId`)!
 					.handler(request, reply);
 				return reply;
@@ -483,11 +483,11 @@ describe('StaticRoutes', () => {
 			}
 		}
 
-		it('redirects an unauthorized document request to the login page, carrying the URL it asked for', () => {
+		it('redirects an unauthorized document request to the login page, carrying the URL it asked for', async () => {
 			webLogin.required = true;
 			const asked = `/${securityToken}/session/abc`;
 
-			const reply = serveIndex({ headers: {}, url: asked });
+			const reply = await serveIndex({ headers: {}, url: asked });
 
 			expect(reply.redirect).toHaveBeenCalledWith(
 				`/${securityToken}/${WEB_LOGIN_PATHS.page}?next=${encodeURIComponent(asked)}`,
@@ -497,42 +497,42 @@ describe('StaticRoutes', () => {
 			expect(reply.send).not.toHaveBeenCalled();
 		});
 
-		it('serves the bundle to maestro-cli with no session', () => {
+		it('serves the bundle to maestro-cli with no session', async () => {
 			webLogin.required = true;
 			webLogin.cli = true;
 
-			const reply = serveIndex();
+			const reply = await serveIndex();
 
 			expect(reply.redirect).not.toHaveBeenCalled();
 			expect(reply.send).toHaveBeenCalled();
 		});
 
-		it('injects who the page was served to so the renderer can draw it', () => {
+		it('injects who the page was served to so the renderer can draw it', async () => {
 			webLogin.required = true;
 			webLogin.user = { id: 'u1', username: 'ada', displayName: 'Ada L' };
 
-			const html = serveIndex().send.mock.calls[0][0] as string;
+			const html = (await serveIndex()).send.mock.calls[0][0] as string;
 
 			expect(html).toContain('webLoginRequired: true');
 			expect(html).toContain('"username":"ada"');
 			expect(html).toContain('"displayName":"Ada L"');
 		});
 
-		it('reports a null user and a false flag when Web Login is off', () => {
-			const html = serveIndex().send.mock.calls[0][0] as string;
+		it('reports a null user and a false flag when Web Login is off', async () => {
+			const html = (await serveIndex()).send.mock.calls[0][0] as string;
 
 			expect(html).toContain('webLoginRequired: false');
 			expect(html).toContain('webLoginUser: null');
 		});
 
-		it('escapes a display name that would close the config script element', () => {
+		it('escapes a display name that would close the config script element', async () => {
 			// The only value in the injected config a person types. JSON.stringify
 			// does not escape `<`, so without the guard this ends the <script> and
 			// the rest lands in the document as markup.
 			webLogin.required = true;
 			webLogin.user = { id: 'u1', username: 'ada', displayName: '</script><img src=x>' };
 
-			const html = serveIndex().send.mock.calls[0][0] as string;
+			const html = (await serveIndex()).send.mock.calls[0][0] as string;
 
 			expect(html).not.toContain('</script><img src=x>');
 			expect(html).toContain('\\u003c/script>');

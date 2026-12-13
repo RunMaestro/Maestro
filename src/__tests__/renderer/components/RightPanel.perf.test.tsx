@@ -1,0 +1,219 @@
+import React from 'react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, fireEvent, act } from '@testing-library/react';
+import {
+	RightPanel,
+	FILE_EXPLORER_SCROLL_DEBOUNCE_MS,
+} from '../../../renderer/components/RightPanel';
+import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useUIStore } from '../../../renderer/stores/uiStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { createMockSession } from '../../helpers/mockSession';
+import { createMockTheme } from '../../helpers/mockTheme';
+import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
+import type { BatchRunState } from '../../../renderer/types';
+
+let fileExplorerRenderCount = 0;
+
+vi.mock('../../../renderer/components/FileExplorerPanel', () => ({
+	FileExplorerPanel: vi.fn(({ session }) => {
+		fileExplorerRenderCount++;
+		return <div data-testid="file-explorer-panel">{session?.name}</div>;
+	}),
+}));
+
+vi.mock('../../../renderer/components/HistoryPanel', () => ({
+	HistoryPanel: vi.fn(() => <div data-testid="history-panel" />),
+}));
+
+vi.mock('../../../renderer/components/AutoRun', () => ({
+	AutoRun: vi.fn(() => <div data-testid="autorun-panel" />),
+}));
+
+vi.mock('../../../renderer/components/AutoRun/AutoRunExpandedModal', () => ({
+	AutoRunExpandedModal: vi.fn(() => <div data-testid="autorun-modal" />),
+}));
+
+vi.mock('../../../renderer/components/plugins/PluginUiItemsSlot', () => ({
+	PluginUiItemsSlot: () => null,
+}));
+
+function buildRightPanelProps(overrides: Record<string, unknown> = {}) {
+	return {
+		theme: createMockTheme(),
+		setActiveRightTab: vi.fn(),
+		fileTreeContainerRef: React.createRef<HTMLDivElement>(),
+		fileTreeFilterInputRef: React.createRef<HTMLInputElement>(),
+		toggleFolder: vi.fn(),
+		toggleFolderRecursive: vi.fn(),
+		handleFileClick: vi.fn(async () => {}),
+		expandAllFolders: vi.fn(),
+		collapseAllFolders: vi.fn(),
+		updateSessionWorkingDirectory: vi.fn(async () => {}),
+		refreshFileTree: vi.fn(async () => undefined),
+		cancelFileTreeLoad: vi.fn(),
+		onAutoRunContentChange: vi.fn(),
+		onAutoRunModeChange: vi.fn(),
+		onAutoRunStateChange: vi.fn(),
+		onAutoRunSelectDocument: vi.fn(),
+		onAutoRunCreateDocument: vi.fn(async () => true),
+		onAutoRunRefresh: vi.fn(),
+		onAutoRunOpenSetup: vi.fn(),
+		...overrides,
+	};
+}
+
+describe('RightPanel performance isolation', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		fileExplorerRenderCount = 0;
+		useUIStore.setState({
+			rightPanelOpen: true,
+			activeRightTab: 'files',
+			activeFocus: 'main',
+		} as any);
+		useSettingsStore.setState({
+			rightPanelWidth: 320,
+			autoRunDisabled: false,
+		} as any);
+		const s1 = createMockSession({ id: 'sess-1', name: 'Agent 1', fileExplorerScrollPos: 0 });
+		const s2 = createMockSession({ id: 'sess-2', name: 'Agent 2', fileExplorerScrollPos: 0 });
+		useSessionStore.setState({
+			sessions: [s1, s2],
+			activeSessionId: 'sess-1',
+		} as any);
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	it('does not re-render RightPanel on streaming log/usage updates', () => {
+		const props = buildRightPanelProps();
+		render(
+			<LayerStackProvider>
+				<RightPanel {...props} />
+			</LayerStackProvider>
+		);
+		const rendersAfterMount = fileExplorerRenderCount;
+
+		act(() => {
+			useSessionStore.getState().setSessions((prev) =>
+				prev.map((s) =>
+					s.id === 'sess-1'
+						? {
+								...s,
+								contextUsage: 55,
+								currentCycleBytes: 12345,
+								currentCycleTokens: 999,
+								aiTabs: s.aiTabs.map((t) => ({
+									...t,
+									logs: [
+										...t.logs,
+										{ id: 'log-1', timestamp: Date.now(), source: 'stdout' as const, text: 'hi' },
+									],
+								})),
+							}
+						: s
+				)
+			);
+		});
+
+		expect(fileExplorerRenderCount).toBe(rendersAfterMount);
+	});
+
+	it('debounces fileExplorerScrollPos commits by 300ms and flushes on session switch and unmount', () => {
+		const props = buildRightPanelProps();
+		const { unmount } = render(
+			<LayerStackProvider>
+				<RightPanel {...props} />
+			</LayerStackProvider>
+		);
+
+		const scrollContainer = props.fileTreeContainerRef.current!;
+		expect(scrollContainer).toBeTruthy();
+
+		const setSessionsSpy = vi.spyOn(useSessionStore.getState(), 'setSessions');
+
+		// Simulate rapid 60Hz scroll events
+		for (let i = 1; i <= 10; i++) {
+			scrollContainer.scrollTop = i * 25;
+			fireEvent.scroll(scrollContainer);
+		}
+		expect(setSessionsSpy).not.toHaveBeenCalled();
+
+		// Still buffered before 300ms
+		act(() => {
+			vi.advanceTimersByTime(FILE_EXPLORER_SCROLL_DEBOUNCE_MS - 1);
+		});
+		expect(setSessionsSpy).not.toHaveBeenCalled();
+
+		// Commits once after 300ms idle
+		act(() => {
+			vi.advanceTimersByTime(1);
+		});
+		expect(setSessionsSpy).toHaveBeenCalledTimes(1);
+		expect(useSessionStore.getState().sessions[0].fileExplorerScrollPos).toBe(250);
+
+		// Scroll again and switch sessions immediately -> flushes old session's scroll pos
+		scrollContainer.scrollTop = 480;
+		fireEvent.scroll(scrollContainer);
+		act(() => {
+			useSessionStore.setState({ activeSessionId: 'sess-2' } as any);
+		});
+		expect(useSessionStore.getState().sessions[0].fileExplorerScrollPos).toBe(480);
+
+		// Scroll on sess-2 and unmount -> flushes sess-2's scroll pos
+		scrollContainer.scrollTop = 190;
+		fireEvent.scroll(scrollContainer);
+		unmount();
+		expect(useSessionStore.getState().sessions[1].fileExplorerScrollPos).toBe(190);
+	});
+
+	it('isolates the 1s Auto Run elapsed ticker from RightPanel renders and pauses when inactive', () => {
+		useUIStore.setState({
+			rightPanelOpen: true,
+			activeRightTab: 'autorun',
+			activeFocus: 'main',
+		} as any);
+
+		const batchState: BatchRunState = {
+			isRunning: true,
+			isStopping: false,
+			documents: ['Phase 1'],
+			currentDocumentIndex: 0,
+			currentDocTasksTotal: 5,
+			currentDocTasksCompleted: 1,
+			totalTasksAcrossAllDocs: 5,
+			completedTasksAcrossAllDocs: 1,
+			initialCompletedTasks: 0,
+			loopEnabled: false,
+			loopIteration: 0,
+			startTime: Date.now() - 5000,
+			accumulatedElapsedMs: 0,
+			lastActiveTimestamp: Date.now() - 5000,
+		} as BatchRunState;
+
+		const props = buildRightPanelProps({ currentSessionBatchState: batchState });
+		render(
+			<LayerStackProvider>
+				<RightPanel {...props} />
+			</LayerStackProvider>
+		);
+
+		const rendersAfterMount = fileExplorerRenderCount;
+
+		// Advance 5 seconds: AutoRunElapsedBadge ticks, but RightPanel / FileExplorerPanel do NOT re-render
+		act(() => {
+			vi.advanceTimersByTime(5000);
+		});
+		expect(fileExplorerRenderCount).toBe(rendersAfterMount);
+
+		// Switch away from autorun tab -> interval pauses (no active 1s timers left for badge)
+		act(() => {
+			useUIStore.setState({ activeRightTab: 'files' } as any);
+		});
+		expect(vi.getTimerCount()).toBe(0);
+	});
+});

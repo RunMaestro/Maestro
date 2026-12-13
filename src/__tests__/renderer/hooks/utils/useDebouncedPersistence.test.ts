@@ -2471,11 +2471,19 @@ describe('bridge persistence recovery', () => {
 			expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
 			const [changes, , baselines] = vi.mocked(window.maestro.sessions.setMany).mock.calls[0];
 			expect(changes[0]).toMatchObject({
+				id: 'rebase-unsent',
+				name: 'Unsent name',
+				bookmarked: true,
+			});
+			// Unchanged host field (`cwd`) is omitted from the sparse desktop delta, and
+			// merging against `host` preserves the host's `cwd` alongside local edits.
+			expect(changes[0]).not.toHaveProperty('cwd');
+			expect(baselines?.[0]).toMatchObject({ id: 'rebase-unsent', name: 'Saved' });
+			expect(mergeSessionPersistenceChanges(changes[0], host, baselines?.[0])).toMatchObject({
 				name: 'Unsent name',
 				cwd: '/host-progressed',
 				bookmarked: true,
 			});
-			expect(baselines?.[0]).toEqual(host);
 			expect(view.result.current.isPending).toBe(false);
 		} finally {
 			view.unmount();
@@ -2517,7 +2525,17 @@ describe('bridge persistence recovery', () => {
 				await vi.advanceTimersByTimeAsync(0);
 			});
 			expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(2);
-			expect(vi.mocked(window.maestro.sessions.setMany).mock.calls[1][0][0]).toMatchObject({
+			const [retryChanges, , retryBaselines] = vi.mocked(window.maestro.sessions.setMany).mock
+				.calls[1];
+			expect(retryChanges[0]).toMatchObject({
+				id: 'rebase-uncertain',
+				bookmarked: true,
+			});
+			// Unchanged authoritative `name` is omitted from the sparse delta and preserved on merge.
+			expect(retryChanges[0]).not.toHaveProperty('name');
+			expect(
+				mergeSessionPersistenceChanges(retryChanges[0], host, retryBaselines?.[0])
+			).toMatchObject({
 				name: 'Authoritative name',
 				bookmarked: true,
 			});
@@ -2685,6 +2703,56 @@ describe('bridge persistence recovery', () => {
 			});
 			expect(detail2.accepted.get(dirtyModified)).toBe(secondDehydrated);
 			expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+		} finally {
+			view.unmount();
+		}
+	});
+
+	it('ships sparse desktop deltas for existing sessions and omits runtime-only/fileTree-only mutations', async () => {
+		const initial = makeSession({
+			id: 'sparse-desktop',
+			name: 'Before',
+			fileTree: [{ name: 'big.ts', type: 'file', path: '/big.ts' }],
+			aiTabs: [
+				createMockAITab({
+					id: 'tab-1',
+					logs: [{ id: 'l1', timestamp: 1, source: 'user', text: 'unchanged transcript' }],
+				}),
+			],
+		});
+		seedSessions([initial]);
+		const view = renderPersistence(makeInitialLoadRef(true));
+		try {
+			await act(async () => {
+				await view.result.current.flushNow([initial]);
+			});
+			vi.mocked(window.maestro.sessions.setMany).mockClear();
+
+			// Runtime-only + fileTree-only mutation: nothing persisted changed -> no IPC
+			const runtimeOnly: Session = {
+				...initial,
+				state: 'busy',
+				thinkingStartTime: Date.now(),
+				fileTree: [],
+				fileTreeStats: { totalFiles: 0, totalFolders: 0, totalSize: 0 },
+			};
+			await act(async () => {
+				seedSessions([runtimeOnly]);
+				await vi.advanceTimersByTimeAsync(DEFAULT_DEBOUNCE_DELAY + 10);
+			});
+			expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+
+			// Persisted field change ships ONLY the sparse delta (omitting unchanged aiTabs)
+			await act(async () => {
+				seedSessions([{ ...runtimeOnly, name: 'After' }]);
+				await vi.advanceTimersByTimeAsync(DEFAULT_DEBOUNCE_DELAY + 10);
+			});
+			expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+			const [updates, removeIds, baselines] = vi.mocked(window.maestro.sessions.setMany).mock
+				.calls[0];
+			expect(removeIds).toEqual([]);
+			expect(updates).toEqual([{ id: 'sparse-desktop', name: 'After' }]);
+			expect(baselines).toEqual([{ id: 'sparse-desktop', name: 'Before' }]);
 		} finally {
 			view.unmount();
 		}

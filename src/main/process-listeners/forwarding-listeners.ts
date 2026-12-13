@@ -12,6 +12,10 @@ import type { SteeringResultFrame } from '../../shared/chatSteering';
 const THINKING_CHUNK_FLUSH_INTERVAL_MS = 50;
 /** Hard cap on buffered thinking chunk size - flush early if exceeded. */
 const THINKING_CHUNK_FLUSH_SIZE = 8 * 1024;
+/** Coalesce process:stderr chunks for one frame before flushing to the renderer. */
+const STDERR_FLUSH_INTERVAL_MS = 16;
+/** Hard cap on buffered process:stderr size - flush early if exceeded. */
+const STDERR_FLUSH_SIZE = 64 * 1024;
 
 /**
  * Best-effort lifecycle string for a tool execution (running / completed /
@@ -103,9 +107,17 @@ export function setupForwardingListeners(
 	// the final tail isn't held back by the 50ms timer.
 	processManager.on('query-complete', (sessionId: string) => {
 		flushThinking(sessionId);
+		flushStderr(sessionId);
 	});
 	processManager.on('exit', (sessionId: string) => {
 		flushThinking(sessionId);
+		flushStderr(sessionId);
+	});
+	processManager.on('command-exit', (sessionId: string) => {
+		flushStderr(sessionId);
+	});
+	processManager.on('agent-error', (sessionId: string) => {
+		flushStderr(sessionId);
 	});
 
 	// Per-call usage feeds only the Throughput Gauge's live reading. Sent at once,
@@ -137,9 +149,14 @@ export function setupForwardingListeners(
 			});
 		}
 
-		// Broadcast to web clients for UX parity with desktop thinking stream
+		// Broadcast to legacy non-bridge web clients for UX parity with desktop thinking stream
 		const webServer = getWebServer();
-		if (webServer) {
+		if (
+			webServer &&
+			(typeof webServer.hasNonBridgeClients === 'function'
+				? webServer.hasNonBridgeClients()
+				: webServer.getWebClientCount() > 0)
+		) {
 			const baseSessionId = sessionId.replace(REGEX_AI_SUFFIX, '');
 			const tabIdMatch = sessionId.match(REGEX_AI_TAB_ID);
 			const tabId = tabIdMatch ? tabIdMatch[1] : '';
@@ -169,9 +186,44 @@ export function setupForwardingListeners(
 		safeSend('process:steering-verdict', sessionId, verdict);
 	});
 
+	// Per-session stderr coalescing buffers (16ms / 64 KB). Flushed before
+	// `command-exit`, `exit`, `query-complete`, and `agent-error` (this module
+	// registers ahead of data/error/exit listeners in process-listeners/index.ts).
+	const stderrBuffers = new Map<
+		string,
+		{ content: string; timer: ReturnType<typeof setTimeout> | null }
+	>();
+
+	const flushStderr = (sessionId: string) => {
+		const entry = stderrBuffers.get(sessionId);
+		if (!entry) return;
+		if (entry.timer) {
+			clearTimeout(entry.timer);
+			entry.timer = null;
+		}
+		const content = entry.content;
+		stderrBuffers.delete(sessionId);
+		if (content) {
+			safeSend('process:stderr', sessionId, content);
+		}
+	};
+
 	// Handle stderr separately from runCommand (for clean command execution)
 	processManager.on('stderr', (sessionId: string, data: string) => {
-		safeSend('process:stderr', sessionId, data);
+		if (!data) return;
+		let entry = stderrBuffers.get(sessionId);
+		if (!entry) {
+			entry = { content: '', timer: null };
+			stderrBuffers.set(sessionId, entry);
+		}
+		entry.content += data;
+		if (entry.content.length >= STDERR_FLUSH_SIZE) {
+			flushStderr(sessionId);
+			return;
+		}
+		if (!entry.timer) {
+			entry.timer = setTimeout(() => flushStderr(sessionId), STDERR_FLUSH_INTERVAL_MS);
+		}
 	});
 
 	// NOTE: `command-exit` is deliberately NOT forwarded here. It has to be sent

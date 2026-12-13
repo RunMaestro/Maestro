@@ -14,8 +14,6 @@ import ReactMarkdown from 'react-markdown';
 import { urlTransformAllowingMaestro } from '../../utils/markdownUrlTransform';
 import rehypeRaw from 'rehype-raw';
 import rehypeSlug from 'rehype-slug';
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
-import { getSyntaxStyle } from '../../utils/syntaxTheme';
 import {
 	FileCode,
 	AlertTriangle,
@@ -134,17 +132,14 @@ import {
 	domScrollToLineByAttr,
 } from './lineSync';
 import { rehypeSourceLine } from '../Markdown/rehypeSourceLine';
-import type { DataviewDocumentScope } from '../Markdown/components/DataviewDocumentContext';
-import { DataviewDocumentProvider } from '../Markdown/components/DataviewDocumentProvider';
 import {
-	DATAVIEW_LANGUAGE_RENDERERS,
-	dataviewInlineCodeRenderer,
 	useDataviewEnabled,
-	withDataviewLanguageRenderers,
-} from '../Markdown/components/dataviewSurface';
+	type DataviewDocumentScope,
+} from '../Markdown/components/DataviewDocumentContext';
+import { DataviewDocumentProvider } from '../Markdown/components/DataviewDocumentProvider';
 import type { PluggableList } from 'unified';
 import { useFileReview } from './useFileReview';
-import { previewLinesAtPoint, sourceLineProps, type PreviewLineSource } from './previewLineSpan';
+import { previewLinesAtPoint, type PreviewLineSource } from './previewLineSpan';
 import { formatCommentOnLinesLabel } from '../../utils/fileReviewComments';
 import { useStableCallback } from '../../hooks/utils/useStableCallback';
 import { toggleTaskCheckboxAtLine } from '../../utils/markdownTasks';
@@ -177,6 +172,33 @@ const TextPreviewFast = lazy(() => import('./textFast'));
 // million-line files where even the Fast tiers would struggle to parse +
 // render. CM6 is ~300 KB gz so we keep it well off the main bundle.
 const GiantPreview = lazy(() => import('./giantPreview'));
+
+// Lazy-loaded Prism syntax highlighter for code files (~600 KB - 2 MB of
+// Refractor grammars). Opening Markdown/JSONL/CSV/images never parses it.
+const CodeSyntaxPreview = lazy(() =>
+	import('./CodeSyntaxPreview').then((m) => ({ default: m.CodeSyntaxPreview }))
+);
+
+type DataviewSurfaceModule = typeof import('../Markdown/components/dataviewSurface');
+let cachedDataviewSurface: DataviewSurfaceModule | null = null;
+let dataviewSurfacePromise: Promise<DataviewSurfaceModule> | null = null;
+
+function loadDataviewSurface(): Promise<DataviewSurfaceModule> {
+	dataviewSurfacePromise ??= import('../Markdown/components/dataviewSurface').then(
+		(mod) => {
+			cachedDataviewSurface = mod;
+			return mod;
+		},
+		(err) => {
+			dataviewSurfacePromise = null;
+			throw err;
+		}
+	);
+	return dataviewSurfacePromise;
+}
+
+const FILE_STAT_POLL_LOCAL_MS = 3_000;
+const FILE_STAT_POLL_SSH_MS = 10_000;
 
 // Font-zoom persistence key. Shared by every file preview tab: the size a user
 // reads at is a property of their eyes, not of the file they opened.
@@ -492,20 +514,29 @@ export const FilePreview = React.memo(
 			setFileMissingOnDisk(false);
 		}, [file?.path]);
 
-		// Poll file stat to detect external changes (every 3s for the active file)
+		// Poll file stat to detect external changes (3s local, 10s SSH).
+		// Pauses while the window is hidden, guards against overlapping in-flight
+		// stats, and runs an immediate check when the window becomes visible again.
 		useEffect(() => {
 			if (!file?.path || !lastModified || fileChangedOnDisk || fileMissingOnDisk) return;
 
-			const interval = setInterval(async () => {
+			let cancelled = false;
+			let inFlight = false;
+
+			const checkFileStat = async () => {
+				if (cancelled || inFlight) return;
+				if (typeof document !== 'undefined' && document.hidden) return;
 				if (!isBridgeTransportReady()) return;
+				inFlight = true;
 				try {
 					const stat = await window.maestro?.fs?.stat(file.path, sshRemoteId);
-					if (!stat?.modifiedAt) return;
+					if (cancelled || !stat?.modifiedAt) return;
 					const currentMtime = new Date(stat.modifiedAt).getTime();
 					if (currentMtime > (lastModifiedRef.current ?? 0)) {
 						setFileChangedOnDisk(true);
 					}
 				} catch (err) {
+					if (cancelled) return;
 					// Transient mobile/web WebSocket disconnects must never falsely mark
 					// an open file as deleted on disk.
 					if (isExpectedBridgeError(err) || isBridgeTransportError(err)) return;
@@ -513,10 +544,29 @@ export const FilePreview = React.memo(
 					// or moved/renamed out from under the open tab. Surface it so the user
 					// knows their edits would no longer save in place.
 					setFileMissingOnDisk(true);
+				} finally {
+					inFlight = false;
 				}
-			}, 3000);
+			};
 
-			return () => clearInterval(interval);
+			const pollMs = sshRemoteId ? FILE_STAT_POLL_SSH_MS : FILE_STAT_POLL_LOCAL_MS;
+			const interval = setInterval(() => void checkFileStat(), pollMs);
+			const handleVisibilityChange = () => {
+				if (!document.hidden) {
+					void checkFileStat();
+				}
+			};
+			if (typeof document !== 'undefined') {
+				document.addEventListener('visibilitychange', handleVisibilityChange);
+			}
+
+			return () => {
+				cancelled = true;
+				clearInterval(interval);
+				if (typeof document !== 'undefined') {
+					document.removeEventListener('visibilitychange', handleVisibilityChange);
+				}
+			};
 		}, [file?.path, lastModified, sshRemoteId, fileChangedOnDisk, fileMissingOnDisk]);
 
 		// Adopt the mtime of a write we just made, so the poller above does not
@@ -1189,6 +1239,22 @@ export const FilePreview = React.memo(
 		// while the Encore Feature is off, for an untitled buffer, or without an
 		// agent, so nothing of Dataview mounts and fences stay plain code.
 		const dataviewEnabled = useDataviewEnabled();
+		const [dataviewSurface, setDataviewSurface] = useState<DataviewSurfaceModule | null>(
+			cachedDataviewSurface
+		);
+		useEffect(() => {
+			if (!dataviewEnabled || dataviewSurface) return;
+			let live = true;
+			loadDataviewSurface().then(
+				(mod) => {
+					if (live) setDataviewSurface(mod);
+				},
+				(err) => logger.warn('Dataview surface failed to load for FilePreview', 'Dataview', err)
+			);
+			return () => {
+				live = false;
+			};
+		}, [dataviewEnabled, dataviewSurface]);
 		const dataviewFilePath = file?.path;
 		const dataviewScope = useMemo<DataviewDocumentScope | null>(() => {
 			if (!dataviewEnabled || !sessionId || !dataviewFilePath) return null;
@@ -1213,13 +1279,21 @@ export const FilePreview = React.memo(
 		// The img component was causing loops because MarkdownImage useEffect sets state,
 		// which triggers parent re-render, creating new components object, remounting MarkdownImage
 		const markdownComponents = useMemo(() => {
+			const baseRenderers = {
+				mermaid: ({ code, theme: t }: { code: string; theme: Theme }) => (
+					<MermaidRenderer chart={code} theme={t} />
+				),
+			};
 			const components = createMarkdownComponents({
 				theme,
-				customLanguageRenderers: withDataviewLanguageRenderers(
-					{ mermaid: ({ code, theme: t }) => <MermaidRenderer chart={code} theme={t} /> },
-					dataviewEnabled
-				),
-				renderInlineCode: dataviewInlineCodeRenderer(theme, dataviewEnabled),
+				customLanguageRenderers:
+					dataviewEnabled && dataviewSurface
+						? dataviewSurface.withDataviewLanguageRenderers(baseRenderers, true)
+						: baseRenderers,
+				renderInlineCode:
+					dataviewEnabled && dataviewSurface
+						? dataviewSurface.dataviewInlineCodeRenderer(theme, true)
+						: undefined,
 				onFileClick: (filePath, options) => onFileClick?.(filePath, options),
 				onExternalLinkClick: handleExternalLinkClick,
 				containerRef: markdownContainerRef,
@@ -1279,6 +1353,7 @@ export const FilePreview = React.memo(
 			bionifyIntensity,
 			bionifyAlgorithm,
 			dataviewEnabled,
+			dataviewSurface,
 		]);
 
 		// Extract directory path without filename
@@ -2921,7 +2996,11 @@ export const FilePreview = React.memo(
 									filePath={file.path}
 									onFileClick={onFileClick}
 									onExternalLinkClick={handleExternalLinkClick}
-									fenceRenderers={dataviewScope ? DATAVIEW_LANGUAGE_RENDERERS : undefined}
+									fenceRenderers={
+										dataviewScope && dataviewSurface
+											? dataviewSurface.DATAVIEW_LANGUAGE_RENDERERS
+											: undefined
+									}
 								/>
 							</DataviewDocumentProvider>
 						</Suspense>
@@ -3026,24 +3105,29 @@ export const FilePreview = React.memo(
 									onLoadFull={() => setShowFullContent(true)}
 								/>
 							)}
-							<SyntaxHighlighter
-								language={language}
-								style={getSyntaxStyle(theme.mode)}
-								customStyle={{
-									margin: 0,
-									padding: '24px',
-									background: 'transparent',
-									fontSize: `${CODE_BASE_FONT_PX * fontScale}px`,
-								}}
-								showLineNumbers
-								// One tagged span per source line, so a right-click maps to
-								// its line ("Comment on line", see previewLineSpan).
-								wrapLines
-								lineProps={sourceLineProps}
-								PreTag="div"
+							<Suspense
+								fallback={
+									<pre
+										style={{
+											margin: 0,
+											padding: '24px',
+											background: 'transparent',
+											fontSize: `${CODE_BASE_FONT_PX * fontScale}px`,
+											color: theme.colors.textMain,
+											whiteSpace: 'pre-wrap',
+										}}
+									>
+										{displayContent}
+									</pre>
+								}
 							>
-								{displayContent}
-							</SyntaxHighlighter>
+								<CodeSyntaxPreview
+									content={displayContent}
+									language={language}
+									themeMode={theme.mode}
+									fontSizePx={CODE_BASE_FONT_PX * fontScale}
+								/>
+							</Suspense>
 						</div>
 					)}
 

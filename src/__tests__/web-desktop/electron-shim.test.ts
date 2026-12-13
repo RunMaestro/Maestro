@@ -382,11 +382,77 @@ describe('web-desktop electron-shim chunked transfers', () => {
 			socket.sent
 				.map((data) => JSON.parse(data))
 				.filter((packet) => packet.type === 'bridge.chunkAck')
-		).toEqual([
-			{ type: 'bridge.chunkAck', offset: splitAt },
-			{ type: 'bridge.chunkAck', offset: event.length },
-		]);
+		).toEqual([{ type: 'bridge.chunkAck', offset: event.length }]);
 		expect(socket.closeCodes).toEqual([]);
+	});
+
+	it('coalesces bridge.chunkAck by chunk count, byte threshold, 50ms fallback timer, and immediate final flush', () => {
+		const socket = InertWebSocket.instances[0];
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		socket.emit('message', frame({ type: 'connected', bridgeEpoch: 'ack-run', bridgeSeq: 0 }));
+		socket.sent.length = 0;
+
+		const payload = JSON.stringify({
+			type: 'bridge.event',
+			channel: 'test:coalesce',
+			args: ['a'.repeat(100)],
+			seq: 1,
+		});
+		const total = payload.length;
+		// Send 2 small chunks (<4 chunks, <256 KiB): no immediate ACK yet.
+		socket.emit(
+			'message',
+			frame({ type: 'bridge.chunk', data: payload.slice(0, 10), offset: 0, total, final: false })
+		);
+		socket.emit(
+			'message',
+			frame({ type: 'bridge.chunk', data: payload.slice(10, 20), offset: 10, total, final: false })
+		);
+		expect(
+			socket.sent.map((d) => JSON.parse(d)).filter((p) => p.type === 'bridge.chunkAck')
+		).toEqual([]);
+
+		// 50ms fallback timer flushes one cumulative ACK at offset 20.
+		vi.advanceTimersByTime(50);
+		expect(
+			socket.sent.map((d) => JSON.parse(d)).filter((p) => p.type === 'bridge.chunkAck')
+		).toEqual([{ type: 'bridge.chunkAck', offset: 20 }]);
+
+		// 4 more small chunks trigger immediate coalesced ACK at the 4th chunk.
+		socket.sent.length = 0;
+		for (let i = 0; i < 4; i++) {
+			const start = 20 + i * 5;
+			socket.emit(
+				'message',
+				frame({
+					type: 'bridge.chunk',
+					data: payload.slice(start, start + 5),
+					offset: start,
+					total,
+					final: false,
+				})
+			);
+		}
+		expect(
+			socket.sent.map((d) => JSON.parse(d)).filter((p) => p.type === 'bridge.chunkAck')
+		).toEqual([{ type: 'bridge.chunkAck', offset: 40 }]);
+
+		// Final chunk flushes immediately.
+		socket.sent.length = 0;
+		socket.emit(
+			'message',
+			frame({
+				type: 'bridge.chunk',
+				data: payload.slice(40),
+				offset: 40,
+				total,
+				final: true,
+			})
+		);
+		expect(
+			socket.sent.map((d) => JSON.parse(d)).filter((p) => p.type === 'bridge.chunkAck')
+		).toEqual([{ type: 'bridge.chunkAck', offset: total }]);
 	});
 
 	it('resumes before the incomplete sequence and starts its replay from a clean assembly', async () => {
@@ -561,7 +627,7 @@ describe('web-desktop electron-shim chunked transfers', () => {
 			socket.sent
 				.map((packet) => JSON.parse(packet))
 				.filter((packet) => packet.type === 'bridge.chunkAck')
-		).toHaveLength(start ? 1 : 0);
+		).toHaveLength(0);
 		expect((window as any).__MAESTRO_BRIDGE_STATE__).toBe('reconnecting');
 	});
 	it('closes malformed JSON frames with valid application code 4003 without throwing', () => {

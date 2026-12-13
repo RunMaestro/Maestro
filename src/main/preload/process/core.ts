@@ -166,6 +166,16 @@ export function createProcessCoreApi() {
 		 */
 		spawn: async (config: ProcessConfig): Promise<ProcessSpawnResponse> => {
 			if (config.toolType === 'terminal') return ipcRenderer.invoke('process:spawn', config);
+			if (!Number.isSafeInteger(++nativeSessionRequestSequence)) {
+				throw new Error('Process spawn request sequence exhausted');
+			}
+			const nativeSessionRequestId = `${generateUUID()}-${nativeSessionRequestSequence}`;
+			// Fast path: when no spawn-attempt listeners are mounted and no queued
+			// delivery is active, skip deep structuredClone(config) since Electron's
+			// ipcRenderer.invoke clones the payload synchronously on entry anyway.
+			if (spawnAttemptListeners.size === 0 && !deliveringSpawns) {
+				return ipcRenderer.invoke('process:spawn', { ...config, nativeSessionRequestId });
+			}
 			// Capture before notifying renderer callbacks, which can change their own
 			// settings or request object. No caller-supplied correlation token survives.
 			let captured: ProcessConfig | undefined;
@@ -175,10 +185,6 @@ export function createProcessCoreApi() {
 			} catch (error) {
 				captureError = error;
 			}
-			if (!Number.isSafeInteger(++nativeSessionRequestSequence)) {
-				throw new Error('Process spawn request sequence exhausted');
-			}
-			const nativeSessionRequestId = `${generateUUID()}-${nativeSessionRequestSequence}`;
 			// Even a request with uncloneable payload must fence its predecessor.
 			// The primitive notification can be delivered, but that request never invokes IPC.
 			const source = captured ?? config;

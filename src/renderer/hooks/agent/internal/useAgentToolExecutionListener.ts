@@ -15,6 +15,7 @@
  * lazily per-event so the closure stays small.
  */
 
+import { useEffect, useRef } from 'react';
 import { getSessionById, updateSessionWith } from '../../../stores/sessionStore';
 import { noteRetryProgress } from '../../../stores/retryStore';
 import { noteLiveTabOutput } from './helpers/liveTabOutput';
@@ -22,7 +23,155 @@ import { REGEX_AI_TAB } from '../../../utils/sessionIdParser';
 import { useOwnedProcessEvent } from './useOwnedSessionGate';
 import type { LogEntry } from '../../../types';
 
+export const TOOL_PROGRESS_COALESCE_MS = 80;
+
+type ToolExecutionCallback = Parameters<
+	NonNullable<Window['maestro']['process']['onToolExecution']>
+>[0];
+type ToolExecutionEvent = Parameters<ToolExecutionCallback>[1];
+
+interface PendingToolUpdate {
+	actualSessionId: string;
+	tabId: string;
+	event: ToolExecutionEvent;
+}
+
+interface ToolThrottleEntry {
+	timer: ReturnType<typeof setTimeout>;
+	pending: PendingToolUpdate | null;
+}
+
+function mergePendingToolEvent(
+	prev: ToolExecutionEvent,
+	next: ToolExecutionEvent
+): ToolExecutionEvent {
+	const prevState = prev.state as NonNullable<LogEntry['metadata']>['toolState'] | undefined;
+	const nextState = next.state as NonNullable<LogEntry['metadata']>['toolState'] | undefined;
+	const mergedState =
+		prevState || nextState
+			? {
+					...prevState,
+					...nextState,
+					input: nextState?.input ?? prevState?.input,
+				}
+			: undefined;
+	const prevParent = (prev as { parentToolUseId?: string }).parentToolUseId;
+	const nextParent = (next as { parentToolUseId?: string }).parentToolUseId;
+	const mergedParent = nextParent ?? prevParent;
+	return {
+		...prev,
+		...next,
+		state: mergedState as ToolExecutionEvent['state'],
+		...(mergedParent ? { parentToolUseId: mergedParent } : {}),
+	} as ToolExecutionEvent;
+}
+
+function applyToolEventToStore(
+	actualSessionId: string,
+	tabId: string,
+	toolEvent: ToolExecutionEvent
+): void {
+	const logId = toolEvent.toolCallId
+		? `tool-${toolEvent.toolCallId}`
+		: `tool-${Date.now()}-${toolEvent.toolName}`;
+
+	updateSessionWith(actualSessionId, (s) => {
+		const targetTab = s.aiTabs.find((t) => t.id === tabId);
+		if (!targetTab) return s;
+
+		const newState = toolEvent.state as NonNullable<LogEntry['metadata']>['toolState'] | undefined;
+		const isInteractive = s.claudeInteractive?.mode === 'interactive';
+		const isFinalizing =
+			newState?.status === 'completed' ||
+			newState?.status === 'failed' ||
+			newState?.status === 'error';
+
+		let existingIdx = -1;
+		if (toolEvent.toolCallId) {
+			for (let i = targetTab.logs.length - 1; i >= 0; i--) {
+				if (targetTab.logs[i].id === logId) {
+					existingIdx = i;
+					break;
+				}
+			}
+		} else if (isFinalizing) {
+			for (let i = targetTab.logs.length - 1; i >= 0; i--) {
+				const log = targetTab.logs[i];
+				if (
+					log.source === 'tool' &&
+					log.text === toolEvent.toolName &&
+					log.metadata?.toolState?.status === 'running'
+				) {
+					existingIdx = i;
+					break;
+				}
+			}
+		}
+
+		const parentToolUseId = (toolEvent as { parentToolUseId?: string }).parentToolUseId;
+		let updatedLogs: LogEntry[];
+		if (existingIdx >= 0) {
+			const existing = targetTab.logs[existingIdx];
+			const existingState = existing.metadata?.toolState;
+			const mergedState: NonNullable<LogEntry['metadata']>['toolState'] = {
+				...existingState,
+				...newState,
+				input: newState?.input ?? existingState?.input,
+			};
+			const mergedParentToolUseId = parentToolUseId ?? existing.metadata?.parentToolUseId;
+			const mergedLog: LogEntry = {
+				...existing,
+				metadata: {
+					...existing.metadata,
+					toolState: mergedState,
+					...(mergedParentToolUseId ? { parentToolUseId: mergedParentToolUseId } : {}),
+				},
+				...(isInteractive ? { renderStyle: 'text-stream' as const } : {}),
+			};
+			updatedLogs = targetTab.logs.slice();
+			updatedLogs[existingIdx] = mergedLog;
+		} else {
+			const toolLog: LogEntry = {
+				id: logId,
+				timestamp: toolEvent.timestamp,
+				source: 'tool',
+				text: toolEvent.toolName,
+				metadata: {
+					toolState: newState,
+					...(parentToolUseId ? { parentToolUseId } : {}),
+				},
+				...(isInteractive ? { renderStyle: 'text-stream' as const } : {}),
+			};
+			updatedLogs = [...targetTab.logs, toolLog];
+		}
+
+		return {
+			...s,
+			aiTabs: s.aiTabs.map((tab) => (tab.id === tabId ? { ...tab, logs: updatedLogs } : tab)),
+		};
+	});
+}
+
 export function useAgentToolExecutionListener(): void {
+	const throttleMapRef = useRef<Map<string, ToolThrottleEntry>>(new Map());
+
+	useEffect(() => {
+		const throttleMap = throttleMapRef.current;
+		return () => {
+			for (const entry of throttleMap.values()) {
+				clearTimeout(entry.timer);
+				if (entry.pending) {
+					applyToolEventToStore(
+						entry.pending.actualSessionId,
+						entry.pending.tabId,
+						entry.pending.event
+					);
+				}
+			}
+			throttleMap.clear();
+		};
+	}, []);
+
 	useOwnedProcessEvent(
 		'onToolExecution',
 		(sessionId: string, toolEvent) => {
@@ -38,84 +187,67 @@ export function useAgentToolExecutionListener(): void {
 			noteRetryProgress(actualSessionId, tabId);
 			noteLiveTabOutput(actualSessionId, tabId);
 
-			const logId = toolEvent.toolCallId
-				? `tool-${toolEvent.toolCallId}`
-				: `tool-${Date.now()}-${toolEvent.toolName}`;
+			const newState = toolEvent.state as
+				| NonNullable<LogEntry['metadata']>['toolState']
+				| undefined;
+			const status = newState?.status;
+			const toolCallId = toolEvent.toolCallId;
+			const throttleMap = throttleMapRef.current;
 
-			updateSessionWith(actualSessionId, (s) => {
-				const targetTab = s.aiTabs.find((t) => t.id === tabId);
-				if (!targetTab) return s;
-
-				const newState = toolEvent.state as
-					| NonNullable<LogEntry['metadata']>['toolState']
-					| undefined;
-				const isInteractive = s.claudeInteractive?.mode === 'interactive';
-				const isFinalizing =
-					newState?.status === 'completed' ||
-					newState?.status === 'failed' ||
-					newState?.status === 'error';
-
-				let existingIdx = -1;
-				if (toolEvent.toolCallId) {
-					existingIdx = targetTab.logs.findIndex((l) => l.id === logId);
-				} else if (isFinalizing) {
-					for (let i = targetTab.logs.length - 1; i >= 0; i--) {
-						const log = targetTab.logs[i];
-						if (
-							log.source === 'tool' &&
-							log.text === toolEvent.toolName &&
-							log.metadata?.toolState?.status === 'running'
-						) {
-							existingIdx = i;
-							break;
+			if (!toolCallId || status !== 'running') {
+				let eventToApply = toolEvent;
+				if (toolCallId) {
+					const throttleKey = `${actualSessionId}:${tabId}:${toolCallId}`;
+					const existing = throttleMap.get(throttleKey);
+					if (existing) {
+						clearTimeout(existing.timer);
+						if (existing.pending) {
+							eventToApply = mergePendingToolEvent(existing.pending.event, toolEvent);
 						}
+						throttleMap.delete(throttleKey);
 					}
 				}
+				applyToolEventToStore(actualSessionId, tabId, eventToApply);
+				return;
+			}
 
-				const parentToolUseId = (toolEvent as { parentToolUseId?: string }).parentToolUseId;
-				let updatedLogs: LogEntry[];
-				if (existingIdx >= 0) {
-					const existing = targetTab.logs[existingIdx];
-					const existingState = existing.metadata?.toolState;
-					const mergedState: NonNullable<LogEntry['metadata']>['toolState'] = {
-						...existingState,
-						...newState,
-						input: newState?.input ?? existingState?.input,
-					};
-					const mergedParentToolUseId = parentToolUseId ?? existing.metadata?.parentToolUseId;
-					const mergedLog: LogEntry = {
-						...existing,
-						metadata: {
-							...existing.metadata,
-							toolState: mergedState,
-							...(mergedParentToolUseId ? { parentToolUseId: mergedParentToolUseId } : {}),
-						},
-						...(isInteractive ? { renderStyle: 'text-stream' as const } : {}),
-					};
-					updatedLogs = [
-						...targetTab.logs.slice(0, existingIdx),
-						mergedLog,
-						...targetTab.logs.slice(existingIdx + 1),
-					];
-				} else {
-					const toolLog: LogEntry = {
-						id: logId,
-						timestamp: toolEvent.timestamp,
-						source: 'tool',
-						text: toolEvent.toolName,
-						metadata: {
-							toolState: newState,
-							...(parentToolUseId ? { parentToolUseId } : {}),
-						},
-						...(isInteractive ? { renderStyle: 'text-stream' as const } : {}),
-					};
-					updatedLogs = [...targetTab.logs, toolLog];
-				}
-
-				return {
-					...s,
-					aiTabs: s.aiTabs.map((tab) => (tab.id === tabId ? { ...tab, logs: updatedLogs } : tab)),
+			// Non-terminal running update with a toolCallId: leading-edge immediate
+			// commit so the tool card appears immediately, followed by 80ms trailing
+			// coalescing for subsequent running progress updates on the same toolCallId.
+			const throttleKey = `${actualSessionId}:${tabId}:${toolCallId}`;
+			const existing = throttleMap.get(throttleKey);
+			if (existing) {
+				existing.pending = {
+					actualSessionId,
+					tabId,
+					event: existing.pending
+						? mergePendingToolEvent(existing.pending.event, toolEvent)
+						: toolEvent,
 				};
+				return;
+			}
+
+			applyToolEventToStore(actualSessionId, tabId, toolEvent);
+
+			const scheduleCooldown = () => {
+				const timer = setTimeout(() => {
+					const current = throttleMap.get(throttleKey);
+					if (!current) return;
+					if (current.pending) {
+						const pending = current.pending;
+						current.pending = null;
+						applyToolEventToStore(pending.actualSessionId, pending.tabId, pending.event);
+						current.timer = scheduleCooldown();
+					} else {
+						throttleMap.delete(throttleKey);
+					}
+				}, TOOL_PROGRESS_COALESCE_MS);
+				return timer;
+			};
+
+			throttleMap.set(throttleKey, {
+				timer: scheduleCooldown(),
+				pending: null,
 			});
 		},
 		{ sideEffectOnly: true }

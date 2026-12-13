@@ -105,7 +105,8 @@ export class ExitHandler {
 				resultEmitted: managedProcess.resultEmitted,
 				streamedTextLength: managedProcess.streamedText?.length || 0,
 				streamedTextPreview: managedProcess.streamedText?.substring(0, 200) || '(empty)',
-				stdoutBufferLength: managedProcess.stdoutBuffer?.length || 0,
+				stdoutBufferLength:
+					managedProcess.stdoutRingBuffer?.length ?? managedProcess.stdoutBuffer?.length ?? 0,
 				stderrBufferLength: managedProcess.stderrBuffer?.length || 0,
 				stderrPreview: managedProcess.stderrBuffer?.substring(0, 200) || '(empty)',
 			});

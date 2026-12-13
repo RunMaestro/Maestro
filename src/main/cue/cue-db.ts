@@ -159,7 +159,10 @@ const CREATE_CUE_EVENTS_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS idx_cue_events_created ON cue_events(created_at);
   CREATE INDEX IF NOT EXISTS idx_cue_events_session ON cue_events(session_id);
   CREATE INDEX IF NOT EXISTS idx_cue_events_pipeline ON cue_events(pipeline_id);
-  CREATE INDEX IF NOT EXISTS idx_cue_events_chain_root ON cue_events(chain_root_id)
+  CREATE INDEX IF NOT EXISTS idx_cue_events_chain_root ON cue_events(chain_root_id);
+  CREATE INDEX IF NOT EXISTS idx_cue_events_session_created ON cue_events(session_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_cue_events_visible_session_created ON cue_events(session_id, created_at DESC) WHERE output_excerpt IS NOT NULL OR status != 'completed';
+  CREATE INDEX IF NOT EXISTS idx_cue_events_running ON cue_events(status) WHERE status = 'running'
 `;
 
 const CREATE_CUE_HEARTBEAT_SQL = `
@@ -436,6 +439,27 @@ const WEBHOOK_DELIVERY_PRUNE_INTERVAL_MS = 60 * 1000;
 let db: Database.Database | null = null;
 let logFn: ((level: string, message: string) => void) | null = null;
 
+/**
+ * Per-connection cache of compiled SQLite prepared statements for fixed-SQL
+ * hot queries. Keyed by `Database` instance via WeakMap so closed handles and
+ * fresh test databases are automatically garbage-collected without leaks.
+ */
+const statementCache = new WeakMap<Database.Database, Map<string, Database.Statement>>();
+
+function prepareCached(database: Database.Database, sql: string): Database.Statement {
+	let cache = statementCache.get(database);
+	if (!cache) {
+		cache = new Map<string, Database.Statement>();
+		statementCache.set(database, cache);
+	}
+	let stmt = cache.get(sql);
+	if (!stmt) {
+		stmt = database.prepare(sql);
+		cache.set(sql, stmt);
+	}
+	return stmt;
+}
+
 function log(level: string, message: string): void {
 	if (logFn) {
 		logFn(level, `${LOG_CONTEXT} ${message}`);
@@ -500,6 +524,10 @@ function prepareCueDb(database: Database.Database, dbPath: string): void {
 	}
 
 	database.pragma('journal_mode = WAL');
+	database.pragma('synchronous = NORMAL');
+	database.pragma('busy_timeout = 5000');
+	database.pragma('temp_store = MEMORY');
+	database.pragma('cache_size = -16000');
 
 	// Create tables
 	database.prepare(CREATE_CUE_EVENTS_SQL).run();
@@ -641,6 +669,7 @@ export function getCueDbHandle(): Database.Database | null {
  */
 export function closeCueDb(): void {
 	if (db) {
+		statementCache.delete(db);
 		db.close();
 		db = null;
 		log('info', 'Cue database closed');
@@ -673,6 +702,7 @@ export function isCueDbReady(): boolean {
  */
 export function quarantineCorruptCueDb(dbPathOverride?: string): string | null {
 	if (db) {
+		statementCache.delete(db);
 		try {
 			db.close();
 		} catch {
@@ -1081,26 +1111,25 @@ export function recordCueEvent(event: {
 	policyReceiptId?: string | null;
 	policyId?: string | null;
 }): void {
-	getDb()
-		.prepare(
-			`INSERT OR REPLACE INTO cue_events (id, type, trigger_name, session_id, subscription_name, status, created_at, payload, pipeline_id, chain_root_id, parent_event_id, policy_receipt_id, policy_id)
+	prepareCached(
+		getDb(),
+		`INSERT OR REPLACE INTO cue_events (id, type, trigger_name, session_id, subscription_name, status, created_at, payload, pipeline_id, chain_root_id, parent_event_id, policy_receipt_id, policy_id)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-		)
-		.run(
-			event.id,
-			event.type,
-			event.triggerName,
-			event.sessionId,
-			event.subscriptionName,
-			event.status,
-			Date.now(),
-			event.payload ?? null,
-			event.pipelineId ?? null,
-			event.chainRootId ?? null,
-			event.parentEventId ?? null,
-			event.policyReceiptId ?? null,
-			event.policyId ?? null
-		);
+	).run(
+		event.id,
+		event.type,
+		event.triggerName,
+		event.sessionId,
+		event.subscriptionName,
+		event.status,
+		Date.now(),
+		event.payload ?? null,
+		event.pipelineId ?? null,
+		event.chainRootId ?? null,
+		event.parentEventId ?? null,
+		event.policyReceiptId ?? null,
+		event.policyId ?? null
+	);
 }
 
 /**
@@ -1180,9 +1209,7 @@ export function updateCueEventStatus(
 	}
 
 	values.push(id);
-	getDb()
-		.prepare(`UPDATE cue_events SET ${columns.join(', ')} WHERE id = ?`)
-		.run(...values);
+	prepareCached(getDb(), `UPDATE cue_events SET ${columns.join(', ')} WHERE id = ?`).run(...values);
 }
 
 function runSafeCueDbWrite(
@@ -1262,7 +1289,7 @@ export function countCueEvents(): number {
 }
 
 function countCueEventsIn(database: Database.Database): number {
-	const row = database.prepare(`SELECT COUNT(*) AS c FROM cue_events`).get() as
+	const row = prepareCached(database, `SELECT COUNT(*) AS c FROM cue_events`).get() as
 		| { c: number }
 		| undefined;
 	return row?.c ?? 0;
@@ -1385,7 +1412,7 @@ export function getCueEventsForHistory(options: {
 		params.push(options.limit);
 	}
 
-	const rows = db.prepare(sql).all(...params) as CueEventRow[];
+	const rows = prepareCached(db, sql).all(...params) as CueEventRow[];
 	return rows.map(rowToCueEventRecord);
 }
 
@@ -1451,7 +1478,7 @@ export function getCueEventGroupCounts(options: {
 		GROUP BY pipeline_id, subscription_name
 		ORDER BY last_run_at DESC`;
 
-	const rows = db.prepare(sql).all(...params) as Array<
+	const rows = prepareCached(db, sql).all(...params) as Array<
 		CueEventRow & { run_count: number; failure_count: number }
 	>;
 	return rows.map((row) => ({
@@ -1499,16 +1526,15 @@ const CUE_EVENT_DROPPED_FROM_QUEUE_SQL = `(payload IS NOT NULL AND json_valid(pa
  */
 export function getCueSubscriptionTriggerStats(): CueSubscriptionTriggerStat[] {
 	if (!db) return [];
-	const rows = db
-		.prepare(
-			`SELECT session_id, subscription_name,
+	const rows = prepareCached(
+		db,
+		`SELECT session_id, subscription_name,
 				COUNT(*) AS trigger_count,
 				MAX(created_at) AS last_triggered
 			FROM cue_events
 			WHERE NOT ${CUE_EVENT_DROPPED_FROM_QUEUE_SQL}
 			GROUP BY session_id, subscription_name`
-		)
-		.all() as Array<{
+	).all() as Array<{
 		session_id: string;
 		subscription_name: string;
 		trigger_count: number;
@@ -1542,16 +1568,15 @@ export function getCueSubscriptionTriggerStats(): CueSubscriptionTriggerStat[] {
  */
 export function getCueRunTotals(sinceMs = 0): { count: number; durationMs: number } {
 	if (!db) return { count: 0, durationMs: 0 };
-	const row = db
-		.prepare(
-			`SELECT COUNT(*) AS count, COALESCE(SUM(completed_at - created_at), 0) AS duration_ms
+	const row = prepareCached(
+		db,
+		`SELECT COUNT(*) AS count, COALESCE(SUM(completed_at - created_at), 0) AS duration_ms
 			 FROM cue_events
 			 WHERE status = 'completed'
 			   AND completed_at IS NOT NULL
 			   AND completed_at >= created_at
 			   AND created_at >= ?`
-		)
-		.get(sinceMs) as { count: number; duration_ms: number } | undefined;
+	).get(sinceMs) as { count: number; duration_ms: number } | undefined;
 	return { count: row?.count ?? 0, durationMs: Math.max(0, row?.duration_ms ?? 0) };
 }
 
@@ -1567,9 +1592,9 @@ export function getCueRunTotalsByDay(
 	sinceMs = 0
 ): Array<{ date: string; count: number; durationMs: number }> {
 	if (!db) return [];
-	const rows = db
-		.prepare(
-			`SELECT date(created_at / 1000, 'unixepoch', 'localtime') AS date,
+	const rows = prepareCached(
+		db,
+		`SELECT date(created_at / 1000, 'unixepoch', 'localtime') AS date,
 			        COUNT(*) AS count,
 			        COALESCE(SUM(completed_at - created_at), 0) AS duration_ms
 			 FROM cue_events
@@ -1579,8 +1604,7 @@ export function getCueRunTotalsByDay(
 			   AND created_at >= ?
 			 GROUP BY date(created_at / 1000, 'unixepoch', 'localtime')
 			 ORDER BY date ASC`
-		)
-		.all(sinceMs) as Array<{ date: string; count: number; duration_ms: number }>;
+	).all(sinceMs) as Array<{ date: string; count: number; duration_ms: number }>;
 	return rows.map((row) => ({
 		date: row.date,
 		count: row.count,
@@ -1635,7 +1659,7 @@ export function getCueEventBucketCounts(options: {
 		GROUP BY bucket_start
 		ORDER BY bucket_start ASC`;
 
-	const rows = db.prepare(sql).all(...params) as Array<{
+	const rows = prepareCached(db, sql).all(...params) as Array<{
 		bucket_start: number;
 		run_count: number;
 	}>;
@@ -1667,17 +1691,14 @@ export function getCueEventHistoryStamp(sessionId?: string): CueEventHistoryStam
 
 	const scope = sessionId !== undefined ? `session_id = ? AND ` : '';
 	const params = sessionId !== undefined ? [sessionId] : [];
-	const row = db
-		.prepare(
-			`SELECT COUNT(*) AS run_count,
+	const row = prepareCached(
+		db,
+		`SELECT COUNT(*) AS run_count,
 				COALESCE(MAX(created_at), 0) AS max_created,
 				COALESCE(MAX(completed_at), 0) AS max_completed
 			FROM cue_events
 			WHERE ${scope}${CUE_EVENT_WORTH_SHOWING_SQL}`
-		)
-		.get(...params) as
-		| { run_count: number; max_created: number; max_completed: number }
-		| undefined;
+	).get(...params) as { run_count: number; max_created: number; max_completed: number } | undefined;
 
 	return {
 		count: row?.run_count ?? 0,
@@ -1711,7 +1732,7 @@ function recentCueEventsIn(
 		: `SELECT * FROM cue_events WHERE created_at >= ? ORDER BY created_at DESC`;
 
 	const rows = (
-		limit ? database.prepare(sql).all(since, limit) : database.prepare(sql).all(since)
+		limit ? prepareCached(database, sql).all(since, limit) : prepareCached(database, sql).all(since)
 	) as CueEventRow[];
 
 	return rows.map(rowToCueEventRecord);
@@ -1758,17 +1779,16 @@ export function getCueEventsForStats(
 	orphanedMessage: string
 ): CueStatsEventRecord[] {
 	if (!db) return [];
-	const rows = db
-		.prepare(
-			`SELECT id, type, session_id, subscription_name, status, created_at, completed_at,
+	const rows = prepareCached(
+		db,
+		`SELECT id, type, session_id, subscription_name, status, created_at, completed_at,
 			        pipeline_id, chain_root_id, parent_event_id, provider_session_id,
 			        stream_usage_json,
 			        CASE WHEN error_message = ? THEN 1 ELSE 0 END AS orphaned
 			 FROM cue_events
 			 WHERE created_at >= ?
 			 ORDER BY created_at DESC`
-		)
-		.all(orphanedMessage, since) as Array<
+	).all(orphanedMessage, since) as Array<
 		Pick<
 			CueEventRow,
 			| 'id'
@@ -1842,9 +1862,9 @@ export function getCueFailureStreakRecords(orphanedMessage: string): CueFailureS
 	if (!db) return [];
 	// CASE, not AND: SQLite does not promise to short-circuit AND, and
 	// json_extract raises on a malformed payload.
-	const rows = db
-		.prepare(
-			`WITH runs AS (
+	const rows = prepareCached(
+		db,
+		`WITH runs AS (
 			   SELECT rowid AS seq, session_id, subscription_name, status, error_message,
 			          COALESCE(completed_at, created_at) AS ended_at
 			   FROM cue_events
@@ -1878,8 +1898,7 @@ export function getCueFailureStreakRecords(orphanedMessage: string): CueFailureS
 			 SELECT session_id, subscription_name, status, error_message, ended_at, failures, first_at
 			 FROM streak
 			 WHERE newest = 1`
-		)
-		.all(orphanedMessage) as Array<{
+	).all(orphanedMessage) as Array<{
 		session_id: string;
 		subscription_name: string;
 		status: 'failed' | 'timeout';
@@ -1920,15 +1939,14 @@ export function getCueFailureStreakRecords(orphanedMessage: string): CueFailureS
  */
 export function getHistoricalConductorCreditMs(): number {
 	if (!db) return 0;
-	const row = db
-		.prepare(
-			`SELECT COALESCE(SUM((completed_at - created_at) / 60000), 0) AS whole_minutes
+	const row = prepareCached(
+		db,
+		`SELECT COALESCE(SUM((completed_at - created_at) / 60000), 0) AS whole_minutes
 			 FROM cue_events
 			 WHERE status = 'completed'
 			   AND completed_at IS NOT NULL
 			   AND completed_at >= created_at`
-		)
-		.get() as { whole_minutes: number } | undefined;
+	).get() as { whole_minutes: number } | undefined;
 	// Integer division in SQL already floors each run to whole minutes; scale the
 	// summed minutes back to ms here rather than summing ms and flooring once,
 	// which would credit sub-minute runs the live path drops.
@@ -1944,9 +1962,9 @@ export function getHistoricalConductorCreditMs(): number {
  * single-row heartbeat table (id = 1).
  */
 export function updateHeartbeat(): void {
-	getDb()
-		.prepare(`INSERT OR REPLACE INTO cue_heartbeat (id, last_seen) VALUES (1, ?)`)
-		.run(Date.now());
+	prepareCached(getDb(), `INSERT OR REPLACE INTO cue_heartbeat (id, last_seen) VALUES (1, ?)`).run(
+		Date.now()
+	);
 }
 
 /**
@@ -1957,7 +1975,7 @@ export function getLastHeartbeat(): number | null {
 }
 
 function lastHeartbeatIn(database: Database.Database): number | null {
-	const row = database.prepare(`SELECT last_seen FROM cue_heartbeat WHERE id = 1`).get() as
+	const row = prepareCached(database, `SELECT last_seen FROM cue_heartbeat WHERE id = 1`).get() as
 		| { last_seen: number }
 		| undefined;
 	return row?.last_seen ?? null;
@@ -1972,7 +1990,7 @@ function lastHeartbeatIn(database: Database.Database): number | null {
  */
 export function pruneCueEvents(olderThanMs: number): void {
 	const cutoff = Date.now() - olderThanMs;
-	const result = getDb().prepare(`DELETE FROM cue_events WHERE created_at < ?`).run(cutoff);
+	const result = prepareCached(getDb(), `DELETE FROM cue_events WHERE created_at < ?`).run(cutoff);
 	if (result.changes > 0) {
 		log('info', `Pruned ${result.changes} old Cue event(s)`);
 	}
@@ -1988,11 +2006,10 @@ export function pruneCueEvents(olderThanMs: number): void {
  * status. Returns how many rows were settled.
  */
 export function failOrphanedRunningEvents(message: string): number {
-	const result = getDb()
-		.prepare(
-			`UPDATE cue_events SET status = 'failed', completed_at = ?, error_message = COALESCE(error_message, ?) WHERE status = 'running'`
-		)
-		.run(Date.now(), message);
+	const result = prepareCached(
+		getDb(),
+		`UPDATE cue_events SET status = 'failed', completed_at = ?, error_message = COALESCE(error_message, ?) WHERE status = 'running'`
+	).run(Date.now(), message);
 	return result.changes;
 }
 
@@ -2005,9 +2022,10 @@ export function failOrphanedRunningEvents(message: string): number {
  */
 export function isGitHubItemSeen(subscriptionId: string, itemKey: string): boolean {
 	if (!db) return true;
-	const row = getDb()
-		.prepare(`SELECT 1 FROM cue_github_seen WHERE subscription_id = ? AND item_key = ?`)
-		.get(subscriptionId, itemKey);
+	const row = prepareCached(
+		getDb(),
+		`SELECT 1 FROM cue_github_seen WHERE subscription_id = ? AND item_key = ?`
+	).get(subscriptionId, itemKey);
 	return row !== undefined;
 }
 
@@ -2030,12 +2048,11 @@ export function markGitHubItemSeen(
 		);
 		return;
 	}
-	getDb()
-		.prepare(
-			`INSERT OR IGNORE INTO cue_github_seen (subscription_id, item_key, seen_at, last_revision, fire_count)
+	prepareCached(
+		getDb(),
+		`INSERT OR IGNORE INTO cue_github_seen (subscription_id, item_key, seen_at, last_revision, fire_count)
 			 VALUES (?, ?, ?, ?, 0)`
-		)
-		.run(subscriptionId, itemKey, Date.now(), lastRevision ?? null);
+	).run(subscriptionId, itemKey, Date.now(), lastRevision ?? null);
 }
 
 export interface CueGitHubItemState {
@@ -2055,11 +2072,10 @@ export function getGitHubItemState(
 	itemKey: string
 ): CueGitHubItemState | null {
 	if (!db) return null;
-	const row = getDb()
-		.prepare(
-			`SELECT last_revision, fire_count FROM cue_github_seen WHERE subscription_id = ? AND item_key = ?`
-		)
-		.get(subscriptionId, itemKey) as
+	const row = prepareCached(
+		getDb(),
+		`SELECT last_revision, fire_count FROM cue_github_seen WHERE subscription_id = ? AND item_key = ?`
+	).get(subscriptionId, itemKey) as
 		| { last_revision: string | null; fire_count: number }
 		| undefined;
 	if (!row) return null;
@@ -2091,14 +2107,13 @@ export function setGitHubItemRevision(
 		);
 		return;
 	}
-	getDb()
-		.prepare(
-			`INSERT INTO cue_github_seen (subscription_id, item_key, seen_at, last_revision, fire_count)
+	prepareCached(
+		getDb(),
+		`INSERT INTO cue_github_seen (subscription_id, item_key, seen_at, last_revision, fire_count)
 			 VALUES (?, ?, ?, ?, 0)
 			 ON CONFLICT(subscription_id, item_key)
 			 DO UPDATE SET last_revision = excluded.last_revision, seen_at = excluded.seen_at`
-		)
-		.run(subscriptionId, itemKey, Date.now(), revision);
+	).run(subscriptionId, itemKey, Date.now(), revision);
 }
 
 /**
@@ -2118,13 +2133,12 @@ export function recordGitHubRetrigger(
 		);
 		return;
 	}
-	getDb()
-		.prepare(
-			`UPDATE cue_github_seen
+	prepareCached(
+		getDb(),
+		`UPDATE cue_github_seen
 			 SET fire_count = fire_count + 1, last_revision = ?, seen_at = ?
 			 WHERE subscription_id = ? AND item_key = ?`
-		)
-		.run(newRevision, Date.now(), subscriptionId, itemKey);
+	).run(newRevision, Date.now(), subscriptionId, itemKey);
 }
 
 /**
@@ -2133,9 +2147,10 @@ export function recordGitHubRetrigger(
  */
 export function hasAnyGitHubSeen(subscriptionId: string): boolean {
 	if (!db) return true;
-	const row = getDb()
-		.prepare(`SELECT 1 FROM cue_github_seen WHERE subscription_id = ? LIMIT 1`)
-		.get(subscriptionId);
+	const row = prepareCached(
+		getDb(),
+		`SELECT 1 FROM cue_github_seen WHERE subscription_id = ? LIMIT 1`
+	).get(subscriptionId);
 	return row !== undefined;
 }
 
@@ -2145,7 +2160,9 @@ export function hasAnyGitHubSeen(subscriptionId: string): boolean {
 export function pruneGitHubSeen(olderThanMs: number): void {
 	if (!db) return;
 	const cutoff = Date.now() - olderThanMs;
-	const result = getDb().prepare(`DELETE FROM cue_github_seen WHERE seen_at < ?`).run(cutoff);
+	const result = prepareCached(getDb(), `DELETE FROM cue_github_seen WHERE seen_at < ?`).run(
+		cutoff
+	);
 	if (result.changes > 0) {
 		log('info', `Pruned ${result.changes} old GitHub seen record(s)`);
 	}
@@ -2155,7 +2172,9 @@ export function pruneGitHubSeen(olderThanMs: number): void {
  * Delete all GitHub seen records for a subscription.
  */
 export function clearGitHubSeenForSubscription(subscriptionId: string): void {
-	getDb().prepare(`DELETE FROM cue_github_seen WHERE subscription_id = ?`).run(subscriptionId);
+	prepareCached(getDb(), `DELETE FROM cue_github_seen WHERE subscription_id = ?`).run(
+		subscriptionId
+	);
 }
 
 // ============================================================================
@@ -2179,19 +2198,17 @@ export function claimWebhookDelivery(path: string, deliveryId: string): boolean 
 	const now = Date.now();
 	const cutoff = now - WEBHOOK_DELIVERY_RETENTION_MS;
 	const database = getDb();
-	database
-		.prepare(
-			`DELETE FROM cue_webhook_deliveries WHERE path = ? AND delivery_id = ? AND received_at < ?`
-		)
-		.run(path, deliveryId, cutoff);
-	const result = database
-		.prepare(
-			`INSERT OR IGNORE INTO cue_webhook_deliveries (path, delivery_id, received_at) VALUES (?, ?, ?)`
-		)
-		.run(path, deliveryId, now);
+	prepareCached(
+		database,
+		`DELETE FROM cue_webhook_deliveries WHERE path = ? AND delivery_id = ? AND received_at < ?`
+	).run(path, deliveryId, cutoff);
+	const result = prepareCached(
+		database,
+		`INSERT OR IGNORE INTO cue_webhook_deliveries (path, delivery_id, received_at) VALUES (?, ?, ?)`
+	).run(path, deliveryId, now);
 	if (now - lastWebhookDeliveryPruneAt >= WEBHOOK_DELIVERY_PRUNE_INTERVAL_MS) {
 		lastWebhookDeliveryPruneAt = now;
-		database.prepare(`DELETE FROM cue_webhook_deliveries WHERE received_at < ?`).run(cutoff);
+		prepareCached(database, `DELETE FROM cue_webhook_deliveries WHERE received_at < ?`).run(cutoff);
 	}
 	return result.changes > 0;
 }
@@ -2205,11 +2222,10 @@ export function claimWebhookDelivery(path: string, deliveryId: string): boolean 
  */
 export function isWebhookDeliveryClaimed(path: string, deliveryId: string): boolean {
 	if (!db) return false;
-	const row = getDb()
-		.prepare(
-			`SELECT 1 FROM cue_webhook_deliveries WHERE path = ? AND delivery_id = ? AND received_at >= ?`
-		)
-		.get(path, deliveryId, Date.now() - WEBHOOK_DELIVERY_RETENTION_MS);
+	const row = prepareCached(
+		getDb(),
+		`SELECT 1 FROM cue_webhook_deliveries WHERE path = ? AND delivery_id = ? AND received_at >= ?`
+	).get(path, deliveryId, Date.now() - WEBHOOK_DELIVERY_RETENTION_MS);
 	return row !== undefined;
 }
 

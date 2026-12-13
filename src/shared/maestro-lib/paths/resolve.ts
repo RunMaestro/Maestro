@@ -22,7 +22,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { parseJsonWithBom } from '../../jsonUtils';
-import { resolveSyncDir } from '../../syncPath';
+import { BOOTSTRAP_STORE_FILE, isValidSyncPath } from '../../syncPath';
 import {
 	resolveProductionDataDir,
 	resolveUserDataDir,
@@ -70,31 +70,31 @@ export interface MaestroPaths {
 }
 
 /**
- * The `customSyncPath` the bootstrap file names, as written, or undefined.
- *
- * Read only to explain a fallback. It decides nothing: `resolveSyncDir` has
- * already chosen the directory, and thrown on a read error worth reporting.
+ * Read `maestro-bootstrap.json` once and extract its `customSyncPath` (if any).
+ * Missing bootstrap file (`ENOENT`) or a `userDataDir` that traverses a regular
+ * file (`ENOTDIR`) means no custom path; other I/O errors are rethrown to match
+ * `resolveSyncDir`. Unparseable JSON is ignored (treated as no custom path).
  */
-function readCustomSyncPath(bootstrapFile: string): string | undefined {
+function readBootstrapCustomSyncPath(bootstrapFile: string): string | undefined {
+	let raw: string;
 	try {
-		const bootstrap: unknown = parseJsonWithBom(fs.readFileSync(bootstrapFile, 'utf-8'));
+		raw = fs.readFileSync(bootstrapFile, 'utf-8');
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === 'ENOENT' || code === 'ENOTDIR') {
+			return undefined;
+		}
+		throw error;
+	}
+
+	try {
+		const bootstrap: unknown = parseJsonWithBom(raw);
 		const customSyncPath = (bootstrap as { customSyncPath?: unknown } | null)?.customSyncPath;
-		return typeof customSyncPath === 'string' && customSyncPath ? customSyncPath : undefined;
+		return typeof customSyncPath === 'string' && customSyncPath.length > 0
+			? customSyncPath
+			: undefined;
 	} catch {
 		return undefined;
-	}
-}
-
-/**
- * Where the synced stores are, by the shared rule. A user data path that runs
- * through a file has no bootstrap file to read, which is "no custom path".
- */
-function chooseSyncDir(userDataDir: string): string {
-	try {
-		return resolveSyncDir(userDataDir);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') return userDataDir;
-		throw error;
 	}
 }
 
@@ -107,24 +107,27 @@ function customSyncPathFallbackReason(customSyncPath: string): string {
 }
 
 /**
- * Resolve every Maestro data path, honoring `customSyncPath` exactly as `resolveSyncDir` does.
+ * Resolve every Maestro data path, honoring `customSyncPath` exactly as `resolveSyncDir` does,
+ * while reading `maestro-bootstrap.json` only once.
  */
 export function resolveMaestroPaths(options: ResolveMaestroPathsOptions = {}): MaestroPaths {
 	const userDataDir = resolveUserDataDir(options);
 	const productionDataDir = options.productionDataPath ?? resolveProductionDataDir(userDataDir);
-	const bootstrapFile = path.join(userDataDir, 'maestro-bootstrap.json');
+	const bootstrapFile = path.join(userDataDir, BOOTSTRAP_STORE_FILE);
 
-	const syncDir = chooseSyncDir(userDataDir);
-	const customSyncPath = readCustomSyncPath(bootstrapFile);
-	// The source is the custom path only when that is the directory in use.
-	const syncDirSource: SyncDirSource =
-		customSyncPath !== undefined && syncDir === customSyncPath && syncDir !== userDataDir
-			? 'customSyncPath'
-			: 'userData';
-	const customSyncPathRejection =
-		customSyncPath !== undefined && syncDir !== customSyncPath
-			? customSyncPathFallbackReason(customSyncPath)
-			: undefined;
+	const customSyncPath = readBootstrapCustomSyncPath(bootstrapFile);
+	let syncDir = userDataDir;
+	let syncDirSource: SyncDirSource = 'userData';
+	let customSyncPathRejection: string | undefined;
+
+	if (customSyncPath !== undefined) {
+		if (isValidSyncPath(customSyncPath) && fs.existsSync(customSyncPath)) {
+			syncDir = customSyncPath;
+			syncDirSource = syncDir !== userDataDir ? 'customSyncPath' : 'userData';
+		} else {
+			customSyncPathRejection = customSyncPathFallbackReason(customSyncPath);
+		}
+	}
 
 	return {
 		userDataDir,

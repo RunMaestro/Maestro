@@ -9,6 +9,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain } from 'electron';
 import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerGitHandlers } from '../../../../main/ipc/handlers/git';
+import { invalidateGitRemoteCache } from '../../../../main/ipc/handlers/git/read';
 import * as execFile from '../../../../main/utils/execFile';
 import * as remoteGit from '../../../../main/utils/remote-git';
 import * as remoteFs from '../../../../main/utils/remote-fs';
@@ -220,6 +221,45 @@ describe('Git IPC handlers', () => {
 		};
 		return { watcher, listeners };
 	};
+	const buildRevParseOutput = (
+		args: readonly string[] | undefined,
+		cwdStr: string,
+		config: {
+			isInside?: boolean;
+			toplevel?: string | ((cwd: string) => string);
+			branch?: string | null;
+			gitDir?: string;
+			gitCommonDir?: string;
+			onCheck?: (cwd: string) => void;
+		}
+	): ExecResult => {
+		const lines: string[] = [];
+		if (args?.includes('--is-inside-work-tree')) {
+			config.onCheck?.(cwdStr);
+			if (config.isInside === false) return fail('fatal: not a git repository');
+			lines.push('true');
+		}
+		if (args?.includes('--show-toplevel')) {
+			const top =
+				typeof config.toplevel === 'function'
+					? config.toplevel(cwdStr)
+					: (config.toplevel ?? cwdStr);
+			lines.push(top);
+		}
+		if (args?.includes('--git-dir')) lines.push((config.gitDir ?? '.git').trim());
+		if (args?.includes('--git-common-dir')) lines.push((config.gitCommonDir ?? '.git').trim());
+		if (args?.includes('--abbrev-ref')) {
+			if (config.branch === null) {
+				return fail(
+					"fatal: ambiguous argument 'HEAD'",
+					128,
+					lines.length ? `${lines.join('\n')}\n` : ''
+				);
+			}
+			lines.push(config.branch ?? 'feature');
+		}
+		return lines.length > 0 ? ok(`${lines.join('\n')}\n`) : ok();
+	};
 	const mockWorktreeProbe = (
 		config: {
 			isInside?: boolean;
@@ -230,28 +270,11 @@ describe('Git IPC handlers', () => {
 			onCheck?: (cwd: string) => void;
 		} = {}
 	) =>
-		vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
-			const cwdStr = String(cwd);
-			if (args?.includes('--is-inside-work-tree')) {
-				config.onCheck?.(cwdStr);
-				return config.isInside === false ? fail('fatal: not a git repository') : ok('true\n');
-			}
-			if (args?.includes('--show-toplevel')) {
-				const top =
-					typeof config.toplevel === 'function'
-						? config.toplevel(cwdStr)
-						: (config.toplevel ?? cwdStr);
-				return ok(top);
-			}
-			if (args?.includes('--git-dir')) return ok(config.gitDir ?? '.git');
-			if (args?.includes('--git-common-dir')) return ok(config.gitCommonDir ?? '.git');
-			if (args?.includes('--abbrev-ref')) {
-				return config.branch === null
-					? fail('fatal: ambiguous argument')
-					: ok(`${config.branch ?? 'feature'}\n`);
-			}
-			return ok();
-		});
+		vi
+			.mocked(execFile.execFileNoThrow)
+			.mockImplementation(async (_cmd, args, cwd) =>
+				buildRevParseOutput(args, String(cwd), config)
+			);
 	const withFakeTimers = async (fn: () => Promise<void>) => {
 		vi.useFakeTimers();
 		try {
@@ -268,6 +291,7 @@ describe('Git IPC handlers', () => {
 		// The "Maestro created this worktree" registry is module-level process
 		// state; a mark left by one test would suppress another's discovery event.
 		clearWorktreeCreationMarks();
+		invalidateGitRemoteCache();
 
 		// Reset hoisted settings store mock to a clean state for each test
 		mockSettingsStore.get.mockReturnValue([]);
@@ -357,9 +381,9 @@ describe('Git IPC handlers', () => {
 	describe('background read-only polls (#1739)', () => {
 		const timedOut = fail('ETIMEDOUT: process timed out after 20000ms', 'ETIMEDOUT');
 
-		it('routes status, numstat, branch and info through the read-only runner', async () => {
+		it('routes status, numstat, branch, isRepo and info through the read-only runner', async () => {
 			mockGit(ok());
-			for (const channel of ['git:status', 'git:numstat', 'git:branch', 'git:info']) {
+			for (const channel of ['git:status', 'git:numstat', 'git:branch', 'git:isRepo', 'git:info']) {
 				await invoke(channel, '/test/repo');
 			}
 
@@ -369,8 +393,9 @@ describe('Git IPC handlers', () => {
 					['status', '--porcelain'],
 					['diff', '--numstat'],
 					['rev-parse', '--abbrev-ref', 'HEAD'],
+					['rev-parse', '--is-inside-work-tree'],
+					['status', '--porcelain=v1', '-b'],
 					['remote', 'get-url', 'origin'],
-					['rev-list', '--left-right', '--count', '@{upstream}...HEAD'],
 				])
 			);
 			expect(remoteGit.execGit).not.toHaveBeenCalled();
@@ -388,7 +413,7 @@ describe('Git IPC handlers', () => {
 		});
 
 		it('marks git:info when any one of its queries timed out', async () => {
-			mockGitOnce(ok('main\n'), ok('git@github.com:u/r.git\n'), ok(' M a.ts\n'), timedOut);
+			mockGitOnce(ok('## main...origin/main\n M a.ts\n'), timedOut);
 			expect(await invoke('git:info', '/icloud/repo')).toEqual(
 				expect.objectContaining({ branch: 'main', ahead: 0, behind: 0, timedOut: true })
 			);
@@ -729,10 +754,10 @@ describe('Git IPC handlers', () => {
 			{
 				label: 'should return combined git info object with all fields',
 				responses: [
-					ok('main\n'),
+					ok(
+						'## main...origin/main [ahead 5, behind 3]\nM  file1.ts\nA  file2.ts\n?? untracked.txt\n'
+					),
 					ok('git@github.com:user/repo.git\n'),
-					ok('M  file1.ts\nA  file2.ts\n?? untracked.txt\n'),
-					ok('3\t5\n'),
 				],
 				expected: {
 					branch: 'main',
@@ -740,15 +765,14 @@ describe('Git IPC handlers', () => {
 					behind: 3,
 					ahead: 5,
 					uncommittedChanges: 3,
+					statusStdout: 'M  file1.ts\nA  file2.ts\n?? untracked.txt\n',
 				},
 			},
 			{
 				label: 'should return partial info when remote command fails',
 				responses: [
-					ok('feature/my-branch\n'),
+					ok('## feature/my-branch...origin/feature/my-branch [ahead 2]\n'),
 					fail("fatal: No such remote 'origin'", 2),
-					ok(),
-					ok('0\t2\n'),
 				],
 				expected: {
 					branch: 'feature/my-branch',
@@ -756,54 +780,70 @@ describe('Git IPC handlers', () => {
 					behind: 0,
 					ahead: 2,
 					uncommittedChanges: 0,
+					statusStdout: '',
 				},
 			},
 			{
 				label: 'should return zero behind/ahead when upstream is not set',
-				responses: [
-					ok('new-branch\n'),
-					ok('https://github.com/user/repo.git\n'),
-					ok('M  changed.ts\n'),
-					fail("fatal: no upstream configured for branch 'new-branch'"),
-				],
+				responses: [ok('## new-branch\nM  changed.ts\n'), ok('https://github.com/user/repo.git\n')],
 				expected: {
 					branch: 'new-branch',
 					remote: 'https://github.com/user/repo.git',
 					behind: 0,
 					ahead: 0,
 					uncommittedChanges: 1,
+					statusStdout: 'M  changed.ts\n',
 				},
 			},
 			{
 				label: 'should handle clean repo with no changes and in sync with upstream',
-				responses: [ok('main\n'), ok('git@github.com:user/repo.git\n'), ok(), ok('0\t0\n')],
+				responses: [ok('## main...origin/main\n'), ok('git@github.com:user/repo.git\n')],
 				expected: {
 					branch: 'main',
 					remote: 'git@github.com:user/repo.git',
 					behind: 0,
 					ahead: 0,
 					uncommittedChanges: 0,
+					statusStdout: '',
 				},
 			},
 			{
 				label: 'should handle detached HEAD state',
-				responses: [
-					ok('HEAD\n'),
-					ok('git@github.com:user/repo.git\n'),
-					ok(),
-					fail('fatal: HEAD does not point to a branch'),
-				],
+				responses: [ok('## HEAD (no branch)\n'), ok('git@github.com:user/repo.git\n')],
 				expected: {
 					branch: 'HEAD',
 					remote: 'git@github.com:user/repo.git',
 					behind: 0,
 					ahead: 0,
 					uncommittedChanges: 0,
+					statusStdout: '',
 				},
 			},
 		])('$label', async ({ responses, expected }) => {
 			mockGitOnce(...responses);
 			expect(await invoke('git:info', '/test/repo')).toEqual(expected);
+		});
+
+		it('caches origin remote URL for 5 minutes so steady-state polls run only 1 git command', async () => {
+			mockGitOnce(
+				ok('## main...origin/main\n'),
+				ok('git@github.com:user/repo.git\n'),
+				ok('## main...origin/main [ahead 1]\n M a.ts\n')
+			);
+			const first = await invoke('git:info', '/cached/repo');
+			expect(first).toMatchObject({ branch: 'main', remote: 'git@github.com:user/repo.git' });
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+
+			const second = await invoke('git:info', '/cached/repo');
+			expect(second).toMatchObject({
+				branch: 'main',
+				remote: 'git@github.com:user/repo.git',
+				ahead: 1,
+				uncommittedChanges: 1,
+				statusStdout: ' M a.ts\n',
+			});
+			// Only 1 additional git call (`status --porcelain=v1 -b`) on steady state.
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(3);
 		});
 	});
 
@@ -1016,6 +1056,37 @@ describe('Git IPC handlers', () => {
 				exitCode: 0,
 				cancelled: false,
 				error: undefined,
+			});
+		});
+
+		it('coalesces adjacent same-stream git:commandOutput chunks and flushes on stream switch and completion', async () => {
+			mockStreaming(
+				[
+					['Counting objects: 10%\r', 'stderr'],
+					['Counting objects: 50%\r', 'stderr'],
+					['Counting objects: 100%\n', 'stderr'],
+					['Fast-forward\n', 'stdout'],
+					[' 1 file changed\n', 'stdout'],
+				],
+				{ exitCode: 0 }
+			);
+			const event = mockEvent();
+			const result = await runCmd(
+				{ runId: 'run-coalesce', operation: 'pull', cwd: '/test/repo' },
+				event
+			);
+
+			expect(result.success).toBe(true);
+			expect(event.sender.send).toHaveBeenCalledTimes(2);
+			expect(event.sender.send).toHaveBeenNthCalledWith(1, 'git:commandOutput', {
+				runId: 'run-coalesce',
+				stream: 'stderr',
+				chunk: 'Counting objects: 10%\rCounting objects: 50%\rCounting objects: 100%\n',
+			});
+			expect(event.sender.send).toHaveBeenNthCalledWith(2, 'git:commandOutput', {
+				runId: 'run-coalesce',
+				stream: 'stdout',
+				chunk: 'Fast-forward\n 1 file changed\n',
 			});
 		});
 
@@ -2626,7 +2697,7 @@ describe('Git IPC handlers', () => {
 	});
 
 	describe('git:getDefaultBranch', () => {
-		it('should detect the default branch on the SSH remote', async () => {
+		it('should detect the default branch on the SSH remote using zero-network symbolic-ref first', async () => {
 			mockSettingsStore.get.mockReturnValue([
 				{
 					id: 'ssh-remote-123',
@@ -2636,38 +2707,56 @@ describe('Git IPC handlers', () => {
 					port: 22,
 				},
 			]);
-			vi.mocked(remoteGit.execGitRemote).mockResolvedValueOnce(
-				ok('* remote origin\n  HEAD branch: master\n')
-			);
+			vi.mocked(remoteGit.execGitRemote).mockResolvedValueOnce(ok('origin/master\n'));
 
 			const result = await invoke('git:getDefaultBranch', '/home/dev/repo', 'ssh-remote-123');
 
-			expect(remoteGit.execGitRemote).toHaveBeenCalledWith(['remote', 'show', 'origin'], {
-				sshRemote: expect.objectContaining({ id: 'ssh-remote-123' }),
-				remoteCwd: '/home/dev/repo',
-			});
+			expect(remoteGit.execGitRemote).toHaveBeenCalledWith(
+				['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
+				{
+					sshRemote: expect.objectContaining({ id: 'ssh-remote-123' }),
+					remoteCwd: '/home/dev/repo',
+				}
+			);
 			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
 			expect(result).toEqual({ success: true, branch: 'master' });
 		});
 
 		it.each([
 			{
-				label: 'should return branch from remote when HEAD branch is available',
+				label: 'should return branch from local zero-network symbolic-ref when available',
+				responses: [ok('origin/main\n')],
+				expectedCalls: [['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']],
+				expected: { success: true, branch: 'main' },
+			},
+			{
+				label: 'should fall back to remote show origin when symbolic-ref is unset',
 				responses: [
+					fail('fatal: ref refs/remotes/origin/HEAD is not a symbolic ref'),
 					ok('* remote origin\n  HEAD branch: main\n  Remote branches:\n    main tracked'),
 				],
-				expectedCalls: [['remote', 'show', 'origin']],
+				expectedCalls: [
+					['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
+					['remote', 'show', 'origin'],
+				],
 				expected: { success: true, branch: 'main' },
 			},
 			{
 				label: 'should return master when remote reports master as HEAD branch',
-				responses: [ok('* remote origin\n  HEAD branch: master\n')],
+				responses: [
+					fail('fatal: not a symbolic ref'),
+					ok('* remote origin\n  HEAD branch: master\n'),
+				],
 				expectedCalls: [['remote', 'show', 'origin']],
 				expected: { success: true, branch: 'master' },
 			},
 			{
 				label: 'should fallback to main branch when remote check fails but main exists locally',
-				responses: [fail('fatal: unable to access remote'), ok('abc123def456\n')],
+				responses: [
+					fail('fatal: not a symbolic ref'),
+					fail('fatal: unable to access remote'),
+					ok('abc123def456\n'),
+				],
 				expectedCalls: [
 					['remote', 'show', 'origin'],
 					['rev-parse', '--verify', 'main'],
@@ -2677,6 +2766,7 @@ describe('Git IPC handlers', () => {
 			{
 				label: 'should fallback to master branch when remote fails and main does not exist',
 				responses: [
+					fail('fatal: not a symbolic ref'),
 					fail('fatal: unable to access remote'),
 					fail('fatal: Needed a single revision'),
 					ok('abc123def456\n'),
@@ -2690,6 +2780,7 @@ describe('Git IPC handlers', () => {
 			{
 				label: 'should return error when neither main nor master exist and remote fails',
 				responses: [
+					fail('fatal: not a symbolic ref'),
 					fail('fatal: no remote'),
 					fail('fatal: Needed a single revision'),
 					fail('fatal: Needed a single revision'),
@@ -2699,13 +2790,20 @@ describe('Git IPC handlers', () => {
 			},
 			{
 				label: 'should handle custom default branch names from remote',
-				responses: [ok('* remote origin\n  HEAD branch: develop\n')],
+				responses: [
+					fail('fatal: not a symbolic ref'),
+					ok('* remote origin\n  HEAD branch: develop\n'),
+				],
 				expectedCalls: [['remote', 'show', 'origin']],
 				expected: { success: true, branch: 'develop' },
 			},
 			{
 				label: 'should fallback when remote output does not contain HEAD branch line',
-				responses: [ok('* remote origin\n  Remote branches:\n    main tracked'), ok('abc123\n')],
+				responses: [
+					fail('fatal: not a symbolic ref'),
+					ok('* remote origin\n  Remote branches:\n    main tracked'),
+					ok('abc123\n'),
+				],
 				expectedCalls: [
 					['remote', 'show', 'origin'],
 					['rev-parse', '--verify', 'main'],
@@ -3141,14 +3239,12 @@ describe('Git IPC handlers', () => {
 				gitCommonDir = '.git',
 			}: { branch?: string | null; gitDir?: string; gitCommonDir?: string } = {}
 		) {
-			if (args?.includes('--is-inside-work-tree')) return ok('true\n');
-			if (args?.includes('--show-toplevel')) return ok(workPath);
-			if (args?.includes('--git-dir')) return ok(gitDir);
-			if (args?.includes('--git-common-dir')) return ok(gitCommonDir);
-			if (args?.includes('--abbrev-ref')) {
-				return branch === null ? fail('fatal: ambiguous argument') : ok(`${branch}\n`);
-			}
-			return ok();
+			return buildRevParseOutput(args, workPath, {
+				toplevel: workPath,
+				branch,
+				gitDir,
+				gitCommonDir,
+			});
 		}
 
 		it.each(['identity', 'dirent', 'group-read'])(
@@ -3644,8 +3740,9 @@ describe('Git IPC handlers', () => {
 					});
 				}
 				if (['build', 'src'].includes(path.basename(cwdStr))) {
-					if (args?.includes('--is-inside-work-tree')) return ok('true\n');
-					if (args?.includes('--show-toplevel')) return ok(path.join('/parent', 'actual-worktree'));
+					return respondAsWorktreeAt(args, path.join('/parent', 'actual-worktree'), {
+						branch: 'feature-branch',
+					});
 				}
 				return fail('fatal: not a git repository');
 			});
@@ -3667,8 +3764,7 @@ describe('Git IPC handlers', () => {
 					});
 				}
 				if (path.basename(cwdStr) === 'broken-repo') {
-					if (args?.includes('--is-inside-work-tree')) return ok('true\n');
-					if (args?.includes('--show-toplevel')) return fail('fatal: unable to read tree');
+					return fail('fatal: unable to read tree');
 				}
 				return fail('fatal: not a git repository');
 			});
@@ -3813,7 +3909,7 @@ describe('Git IPC handlers', () => {
 					repoRoot: '/remote/repo',
 				},
 			]);
-			expect(remoteGit.execGit).toHaveBeenCalledTimes(5);
+			expect(remoteGit.execGit).toHaveBeenCalledTimes(1);
 			for (const call of vi.mocked(remoteGit.execGit).mock.calls) {
 				expect(call[3]).toBe(remotePath);
 			}
@@ -3922,13 +4018,10 @@ describe('Git IPC handlers', () => {
 							) {
 								return { stdout: null as any, stderr: '', exitCode: 0 };
 							}
-							return ok(
-								args?.includes('--is-inside-work-tree')
-									? 'true'
-									: args?.includes('--show-toplevel')
-										? String(cwd)
-										: path.basename(String(cwd))
-							);
+							return buildRevParseOutput(args, String(cwd), {
+								toplevel: String(cwd),
+								branch: path.basename(String(cwd)),
+							});
 						});
 						await invoke('git:watchWorktreeDirectory', `watch-failure-${failure}`, parent);
 						await listeners.addDir!(broken);
