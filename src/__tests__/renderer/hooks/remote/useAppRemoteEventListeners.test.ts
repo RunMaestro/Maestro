@@ -625,6 +625,11 @@ describe('useAppRemoteEventListeners - Session and worktree creation', () => {
 
 	beforeEach(() => {
 		mockGeneratedId = 'new-id';
+		// The real store always holds `sessions`: a create ends by asking the group's
+		// Onboarding (`startGroupOnboarding`), which looks the new agent up there.
+		vi.mocked(useSessionStore.getState).mockImplementation(
+			() => ({ ...storeState, sessions: [] }) as never
+		);
 		(window as any).maestro = {
 			agents: { get: vi.fn(async (id: string) => ({ id })) },
 			stats: { recordSessionCreated: vi.fn() },

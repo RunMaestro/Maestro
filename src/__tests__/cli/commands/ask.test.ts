@@ -214,7 +214,7 @@ describe('ask command', () => {
 
 		await ask('laptop', 'q', { json: true });
 
-		const output = JSON.parse(logSpy.mock.calls[0][0]);
+		const output = JSON.parse(spies.consoleSpy.mock.calls[0][0]);
 		expect(output).toMatchObject({ success: false, code: 'TARGET_OFF_HOST' });
 		expect(output.error).toContain('"laptop" is not an agent on this host');
 		expect(sendCommand).not.toHaveBeenCalled();
@@ -227,7 +227,7 @@ describe('ask command', () => {
 			throw new Error('Agent not found');
 		});
 		await ask('laptop-box:agent-1', 'q', { json: true });
-		const output = JSON.parse(logSpy.mock.calls[0][0]);
+		const output = JSON.parse(spies.consoleSpy.mock.calls[0][0]);
 		expect(output.code).toBe('TARGET_OFF_HOST');
 	});
 
@@ -438,10 +438,10 @@ describe('ask command', () => {
 
 			await ask('pedtome', 'q', {});
 
-			expect(errorSpy).toHaveBeenCalledWith(`Error: ${refusal.message}`);
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(`Error: ${refusal.message}`);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 			// An empty answer would read as a peer with nothing to say.
-			expect(logSpy).not.toHaveBeenCalled();
+			expect(spies.consoleSpy).not.toHaveBeenCalled();
 			expect(withMaestroClient).not.toHaveBeenCalled();
 			expect(sendCommand).not.toHaveBeenCalled();
 		});
@@ -452,12 +452,12 @@ describe('ask command', () => {
 
 			await ask('pedtome', 'q', { json: true });
 
-			expect(JSON.parse(logSpy.mock.calls[0][0] as string)).toEqual({
+			expect(JSON.parse(spies.consoleSpy.mock.calls[0][0] as string)).toEqual({
 				success: false,
 				error: refusal.message,
 				code: CONSULT_BUDGET_EXHAUSTED_CODE,
 			});
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('spends once per ask, from the environment the command runs in', async () => {
@@ -496,7 +496,7 @@ describe('ask command', () => {
 
 			await ask('pedtome', '   ', { json: true });
 
-			expect(JSON.parse(logSpy.mock.calls[0][0] as string)).toEqual({
+			expect(JSON.parse(spies.consoleSpy.mock.calls[0][0] as string)).toEqual({
 				success: false,
 				error: 'question cannot be empty',
 			});

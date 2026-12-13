@@ -145,7 +145,7 @@ describe('gist create command', () => {
 			await gistCreate('agent-1', {});
 
 			// stdout stays one JSON document a script can parse.
-			const output = JSON.parse(consoleSpy.mock.calls[0][0] as string);
+			const output = JSON.parse(spies.consoleSpy.mock.calls[0][0] as string);
 			expect(output).toEqual({
 				success: false,
 				error: refusal.error,
@@ -153,7 +153,7 @@ describe('gist create command', () => {
 				secretFindings: refusal.secretFindings,
 			});
 			expect(output.gistUrl).toBeUndefined();
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 
 			const printed = errorSpy.mock.calls.map(([line]) => line).join('\n');
 			expect(printed).toContain('GitHub token ••••••••abcd (agent_context.md, line 12)');

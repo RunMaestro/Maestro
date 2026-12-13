@@ -83,6 +83,11 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'federation station unlink': ['maestro-cli federation station unlink <remote-id>'],
 	'federation station collapse': ['maestro-cli federation station collapse <remote-id>'],
 	'federation station expand': ['maestro-cli federation station expand <remote-id> --json'],
+	'git status': ['maestro-cli git status <agent> --json'],
+	'git stage': ['maestro-cli git stage <agent> src/index.ts docs/readme.md'],
+	'git unstage': ['maestro-cli git unstage <agent> src/index.ts'],
+	'git revert': ['maestro-cli git revert <agent> src/scratch.ts --yes'],
+	'git commit': ['maestro-cli git commit <agent> -m "Fix the login test"'],
 	// Prompt Links and the Claude TUI canary, also introduced by RC.
 	'prompt-link create': [
 		'maestro-cli prompt-link create <agent-id> "Summarize what changed today"',

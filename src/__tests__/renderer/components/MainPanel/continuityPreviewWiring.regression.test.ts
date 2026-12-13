@@ -108,7 +108,7 @@ describe('Context: Preview Continuity in the tiled pane menu', () => {
 		);
 		// A pane whose only context action is the preview still gets its divider.
 		const divider =
-			/kind === 'ai' &&\s*\(actions\?\.onCopyContext \|\|[\s\S]*?\) && <PaneMenuDivider/.exec(
+			/kind === 'ai' &&\s*\(actions\?\.onCopyContext \|\|[\s\S]*?\) && <ContextMenuDivider/.exec(
 				TILED_LAYOUT
 			)?.[0];
 		expect(divider).toContain('actions?.onPreviewContinuity');

@@ -1,6 +1,5 @@
 import {
 	listCodexSessionFiles,
-	findCodexSessionFile,
 	extractSessionIdFromFilename,
 } from '../../shared/maestro-lib/codex/session-files';
 import { parseNativeLines } from '../../shared/maestro-lib/translation/native-records';
@@ -836,15 +835,11 @@ export class CodexSessionStorage extends BaseSessionStorage {
 		accountDir?: string,
 		sshConfig?: SshRemoteConfig
 	): Promise<string | null> {
+		// A local walk goes through the shared lister (`findAllSessionFiles`) and
+		// caches every filename-encoded id it passes, so the next lookup is a hit.
 		if (!sshConfig) {
 			const cached = await this.lookupCachedSessionFilePath(sessionId, accountDir);
 			if (cached) return cached;
-			const found = await findCodexSessionFile(
-				sessionId,
-				path.dirname(this.getSessionsDir(accountDir))
-			);
-			if (found) this.cacheSessionFilePath(sessionId, found, accountDir);
-			return found;
 		}
 
 		const storageFs = createStorageFs(sshConfig);
@@ -861,7 +856,9 @@ export class CodexSessionStorage extends BaseSessionStorage {
 
 			// Fallback: inspect only the first line for metadata session ID.
 			try {
-				const firstLine = (await storageFs.readFile(filePath))?.split('\n')[0];
+				const firstLine = storageFs.isRemote
+					? (await storageFs.readFile(filePath))?.split('\n')[0]
+					: await readFirstJsonlLine(filePath);
 				if (firstLine) {
 					const metadata = JSON.parse(firstLine) as CodexSessionMetadata;
 					const metadataId = metadata?.payload?.id || metadata.id;

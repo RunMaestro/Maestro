@@ -11,6 +11,7 @@ import {
 	modalOpener,
 	modalCloser,
 	modalSetter,
+	getModalActions,
 	openConfirmModal,
 	type ModalId,
 	type SettingsModalData,

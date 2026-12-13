@@ -151,7 +151,7 @@ describe('timeline filters', () => {
 			success: false,
 			error: expect.stringContaining('--global'),
 		});
-		log.mockClear();
+		spies.consoleSpy.mockClear();
 		await timeline({ agent: alpha.id, json: true });
 		expect(jsonOutput().success).toBe(true);
 	});
@@ -160,7 +160,7 @@ describe('timeline filters', () => {
 		vi.stubEnv(CALLER_AGENT_ID_ENV_VAR, 'missing-agent');
 		await timeline({ json: true });
 		expect(jsonOutput().success).toBe(false);
-		log.mockClear();
+		spies.consoleSpy.mockClear();
 		await timeline({ global: true, json: true });
 		expect(jsonOutput().events?.some((event) => event.agentId === beta.id)).toBe(true);
 	});
@@ -339,7 +339,7 @@ describe('timeline show', () => {
 	it("does not show another agent's entry unless explicitly scoped", async () => {
 		await timelineShow('h-beta', { json: true });
 		expect(showJson().success).toBe(false);
-		log.mockClear();
+		spies.consoleSpy.mockClear();
 		await timelineShow('h-beta', { agent: beta.id, json: true });
 		expect(showJson()).toMatchObject({ success: true, agentId: beta.id });
 	});
@@ -348,7 +348,7 @@ describe('timeline show', () => {
 		vi.stubEnv(CALLER_AGENT_ID_ENV_VAR, '');
 		await timelineShow('h-alpha', { json: true });
 		expect(showJson().error).toContain('Caller agent is unknown');
-		log.mockClear();
+		spies.consoleSpy.mockClear();
 		await timelineShow('h-alpha', { agent: alpha.id, global: true, json: true });
 		expect(showJson().error).toContain('cannot be combined');
 	});

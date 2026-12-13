@@ -157,8 +157,13 @@ describe('_maestro-cli.md names the verbs of this branch', () => {
 	});
 
 	test('every verb path in a code span resolves to a registered subcommand', () => {
+		// The prompt also names the system `git` (a commit's `git show`, a bare
+		// `git worktree add`), which shares its first word with `maestro-cli git`.
+		// Those spans are shell commands, not verb paths.
+		const SHELL_GIT_SPANS = new Set(['git show <commit>', 'git worktree add']);
 		const unresolved: string[] = [];
 		for (const span of spans) {
+			if (SHELL_GIT_SPANS.has(span.trim())) continue;
 			const words = span.trim().split(/\s+/);
 			const { command, rest } = descendCommandTree(words);
 			if (command === program || command.commands.length === 0) continue;

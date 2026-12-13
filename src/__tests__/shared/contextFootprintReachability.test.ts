@@ -108,14 +108,7 @@ describe('who reaches the context footprint audit', () => {
 
 	it('has its rules imported only by the collector, verb and typed on-demand app boundary', () => {
 		expect(filesWhere(importing('contextFootprint'))).toEqual(
-			[
-				COMMAND,
-				COLLECTOR,
-				SERVICE,
-				'main/preload/context.ts',
-				'renderer/global.d.ts',
-				AUDIT_VIEW,
-			].sort()
+			[COMMAND, COLLECTOR, SERVICE, 'main/preload/context.ts', AUDIT_VIEW].sort()
 		);
 	});
 

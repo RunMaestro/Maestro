@@ -68,6 +68,7 @@ vi.mock('../../../../main/local-models/task-router', () => ({
 
 vi.mock('../../../../main/prompt-manager', () => ({
 	getPrompt: vi.fn((id: string) => `mock prompt for ${id}`),
+	waitForPromptsReady: vi.fn(async () => {}),
 }));
 
 // Mock group-chat-log

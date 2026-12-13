@@ -72,7 +72,7 @@ describe('encore commands', () => {
 	it('omits the retired Ensemble plugin from the feature list', () => {
 		vi.mocked(readSettingValue).mockReturnValue({ ensemble: true });
 		encoreList({ json: true });
-		expect(JSON.parse(consoleSpy.mock.calls[0][0]).features).not.toHaveProperty('ensemble');
+		expect(JSON.parse(spies.consoleSpy.mock.calls[0][0]).features).not.toHaveProperty('ensemble');
 	});
 
 	// A Cappella is an Encore tile like the others. Until it was listed here the
@@ -80,7 +80,7 @@ describe('encore commands', () => {
 	// `encoreFeatures` object, which `encore enable` exists to prevent.
 	it('lists A Cappella, off until it is switched on', () => {
 		encoreList({ json: true });
-		expect(JSON.parse(consoleSpy.mock.calls[0][0]).features.aCappella).toBe(false);
+		expect(JSON.parse(spies.consoleSpy.mock.calls[0][0]).features.aCappella).toBe(false);
 	});
 
 	it.each(['aCappella', 'voice', 'a-cappella', 'acappella'])(

@@ -25,7 +25,7 @@ import {
 	getProxyRequestUsage,
 	recordProxyRequest,
 } from '../../../main/stats/proxy-requests';
-import { clearQueryEventCache, insertQueryEvent } from '../../../main/stats/query-events';
+import { insertQueryEvent } from '../../../main/stats/query-events';
 import {
 	clearSystemOneDecisionsCache,
 	insertSystemOneDecision,
@@ -149,7 +149,6 @@ describe.skipIf(!canLoadNodeSqlite())('getModelUsage', () => {
 		vi.setSystemTime(NOW);
 		clearLocalModelRunsCache();
 		clearProxyRequestsCache();
-		clearQueryEventCache();
 		clearSystemOneDecisionsCache();
 		db = openDb();
 		runMigrations(db);

@@ -1,3 +1,8 @@
+// Load first, on purpose: the notificationStore mock below runs importOriginal, and that
+// original graph reaches localAgentRemoval (sessionStore -> ... -> federationStations). A
+// module first loaded inside the factory binds the ORIGINAL notifyToast, so the station
+// removal refusal toast would bypass the mock. Loaded here, it requests the mock itself.
+import '../../../renderer/services/localAgentRemoval';
 import { requestProviderTranslation } from '../../../renderer/services/providerTranslation';
 import { commitTranslationSession } from '../../../shared/maestro-lib/translation/session';
 vi.mock('../../../renderer/services/providerTranslation', async (importOriginal) => ({

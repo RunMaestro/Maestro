@@ -366,12 +366,11 @@ describe('feedback commands', () => {
 
 			it('refuses, exits non-zero, and prints the masked findings', async () => {
 				mockBridge({ feedback_submit: refusal });
-				const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
 				await expect(feedbackSubmit({ ...baseSubmit, force: true })).rejects.toThrow('__exit__');
 
-				expect(exitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
-				const printed = errorSpy.mock.calls.map(([line]) => line).join('\n');
+				expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
+				const printed = spies.consoleErrorSpy.mock.calls.map(([line]) => line).join('\n');
 				expect(printed).toContain(refusal.error);
 				expect(printed).toContain('Anthropic API key ••••••••AbCd (Actual, line 2)');
 				expect(printed).toContain('--allow-secrets');
@@ -384,7 +383,7 @@ describe('feedback commands', () => {
 					'__exit__'
 				);
 
-				expect(JSON.parse(logSpy.mock.calls[0][0])).toEqual({
+				expect(JSON.parse(spies.consoleSpy.mock.calls[0][0])).toEqual({
 					success: false,
 					error: refusal.error,
 					code: 'SECRETS_FOUND',
@@ -509,12 +508,11 @@ describe('feedback commands', () => {
 					],
 				},
 			});
-			const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
 			await expect(feedbackSubscribe('7', { comment: 'token ...' })).rejects.toThrow('__exit__');
 
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
-			const printed = errorSpy.mock.calls.map(([line]) => line).join('\n');
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
+			const printed = spies.consoleErrorSpy.mock.calls.map(([line]) => line).join('\n');
 			expect(printed).toContain('Slack token ••••••••wxyz (Comment, line 1)');
 			expect(printed).toContain('--allow-secrets');
 		});

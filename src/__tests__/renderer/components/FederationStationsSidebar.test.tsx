@@ -611,11 +611,14 @@ it('shows read-only station ownership in Edit Agent and retains Move Back for a 
 	);
 	const view = render(edit(station));
 	expect(await screen.findByPlaceholderText('Select directory...')).toBeDisabled();
+	// Station ownership and hosting live on the SSH tab of the tabbed Edit Agent form.
+	fireEvent.click(screen.getByRole('tab', { name: /^SSH/ }));
 	expect(screen.queryByTestId('hosted-agent-section')).toBeNull();
 	expect(screen.getByText(/Change its SSH settings there/)).toBeInTheDocument();
 
 	view.rerender(edit(lifted));
 	expect(await screen.findByPlaceholderText('Select directory...')).toBeEnabled();
+	fireEvent.click(screen.getByRole('tab', { name: /^SSH/ }));
 	const hosting = await screen.findByRole('switch', { name: /Run on Lab/ });
 	expect(hosting).toHaveAttribute('aria-checked', 'true');
 	fireEvent.click(hosting);

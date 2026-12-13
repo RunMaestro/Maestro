@@ -92,12 +92,11 @@ describe('support-package command', () => {
 
 		it('refuses, exits non-zero, and prints the masked findings', async () => {
 			mockSend(refusal);
-			const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
 			await expect(supportPackage({ output: '/tmp' })).rejects.toThrow('__exit__');
 
-			expect(exitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
-			const printed = errorSpy.mock.calls.map(([line]) => line).join('\n');
+			expect(spies.processExitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
+			const printed = spies.consoleErrorSpy.mock.calls.map(([line]) => line).join('\n');
 			expect(printed).toContain(refusal.error);
 			expect(printed).toContain('Slack token ••••••••wxyz (logs.json, line 40)');
 			expect(printed).toContain(refusal.secretScreenNote);
@@ -106,11 +105,10 @@ describe('support-package command', () => {
 
 		it('carries the findings in --json', async () => {
 			mockSend(refusal);
-			const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 
 			await expect(supportPackage({ output: '/tmp', json: true })).rejects.toThrow('__exit__');
 
-			expect(JSON.parse(logSpy.mock.calls[0][0] as string)).toEqual({
+			expect(JSON.parse(spies.consoleSpy.mock.calls[0][0] as string)).toEqual({
 				success: false,
 				error: refusal.error,
 				code: 'SECRETS_FOUND',

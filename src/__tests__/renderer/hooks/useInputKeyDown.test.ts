@@ -595,7 +595,7 @@ describe('Tab completion trigger', () => {
 			setActiveSession({ inputMode: 'ai' });
 			const deps = createMockDeps();
 			const { result } = renderHook(() => useInputKeyDown(deps));
-			const e = createKeyEvent('Tab');
+			const e = createMockKeyEvent('Tab');
 
 			act(() => {
 				result.current.handleInputKeyDown(e);
@@ -613,7 +613,7 @@ describe('Tab completion trigger', () => {
 				getTabCompletionSuggestions: vi.fn().mockReturnValue(suggestions),
 			});
 			const { result } = renderHook(() => useInputKeyDown(deps));
-			const e = createKeyEvent('Tab');
+			const e = createMockKeyEvent('Tab');
 
 			act(() => {
 				result.current.handleInputKeyDown(e);
