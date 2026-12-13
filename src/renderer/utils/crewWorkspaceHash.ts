@@ -34,6 +34,10 @@ function normalizeHostWorkspaceHash(hash: string | null | undefined): string | u
 	return trimmed;
 }
 
+export function crewWorkspaceHashCacheKey(normalizedPath: string, isRemote: boolean): string {
+	return `${isRemote ? 'remote' : 'local'}::${normalizedPath}`;
+}
+
 /**
  * Normalize an absolute POSIX or Windows path lexically.
  * Folds Windows drive letters to lowercase to match `hashWorkspacePath()`.

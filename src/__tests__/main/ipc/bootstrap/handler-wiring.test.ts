@@ -31,6 +31,8 @@ const REPO_ROOT = path.resolve(SRC, '../../..');
 const INTENTIONALLY_OMITTED: Record<string, string> = {
 	'registerCrewHandlers.getRegisteredWorkspaces':
 		'test seam; absent, the handler reads registered workspaces from getSessionsStore()',
+	'registerCrewHandlers.getService':
+		'lazy Encore seam; absent, the handler loads CrewService on demand via ensureCrewServiceAsync() only when Crew is enabled',
 	'registerCrewHandlers.getSshRemoteById':
 		'test seam; absent, the handler looks up live SSH remotes via getSshRemoteById() from stores',
 	'registerCrewHandlers.resolveRepoFilePathRemote':

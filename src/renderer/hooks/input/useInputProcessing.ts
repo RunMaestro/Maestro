@@ -590,7 +590,9 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					? capturedCrewCandidate.preamble
 					: null;
 			};
-			const capturedCrewDraftPreamble = await resolveVerifiedCrewDraftPreamble(activeSession);
+			const capturedCrewDraftPreamble = capturedCrewCandidate
+				? await resolveVerifiedCrewDraftPreamble(activeSession)
+				: null;
 			/**
 			 * Clear, on the tab a submit came from, only the draft fields that are still the ones it
 			 * sent: text typed or images staged since belong to the next message. For a composer that
@@ -1697,7 +1699,9 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				});
 
 				if (shouldQueue) {
-					const verifiedQueuedCrewPreamble = await resolveVerifiedCrewDraftPreamble(liveSession);
+					const verifiedQueuedCrewPreamble = capturedCrewCandidate
+						? await resolveVerifiedCrewDraftPreamble(liveSession)
+						: null;
 					const queuedItem: QueuedItem = {
 						id: generateId(),
 						timestamp: Date.now(),
@@ -2047,7 +2051,9 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			const liveSessionAtDispatch =
 				sessionsRef.current.find((s) => s.id === resolvedSessionId) ?? activeSession;
 			const crewDraftPreamble =
-				currentMode === 'ai' ? await resolveVerifiedCrewDraftPreamble(liveSessionAtDispatch) : null;
+				currentMode === 'ai' && capturedCrewCandidate
+					? await resolveVerifiedCrewDraftPreamble(liveSessionAtDispatch)
+					: null;
 			const rawInputHadText = effectiveInputValue.trim().length > 0;
 			const promptWithCrew = crewDraftPreamble
 				? prependCrewDraftPreamble(effectiveInputValue, crewDraftPreamble)

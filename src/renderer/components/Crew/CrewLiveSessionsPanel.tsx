@@ -59,6 +59,7 @@ import { useBatchStore } from '../../stores/batchStore';
 import { useThoughtStreamStore, type ThoughtBuffer } from '../../stores/thoughtStreamStore';
 import { useCrewStore } from '../../stores/crewStore';
 import {
+	crewWorkspaceHashCacheKey,
 	getCachedCrewWorkspaceHash,
 	normalizeWorkspacePathForHash,
 	resolveCrewWorkspaceHash,
@@ -367,7 +368,7 @@ export function CrewLiveSessionsPanel({
 			const normalizedPath = normalizeWorkspacePathForHash(session.cwd || session.projectRoot);
 			if (!normalizedPath) continue;
 			const isRemote = isSessionRemote(session);
-			const cacheKey = `${isRemote ? 'remote' : 'local'}::${normalizedPath}`;
+			const cacheKey = crewWorkspaceHashCacheKey(normalizedPath, isRemote);
 			const cached = getCachedCrewWorkspaceHash(normalizedPath, { isRemote });
 			if (cached) {
 				immediate[cacheKey] = cached;
@@ -418,7 +419,7 @@ export function CrewLiveSessionsPanel({
 				const summary = summarizeLiveSession(session, batch, buffer, roster);
 				const normalizedWsPath = normalizeWorkspacePathForHash(session.cwd || session.projectRoot);
 				const isRemote = isSessionRemote(session);
-				const cacheKey = `${isRemote ? 'remote' : 'local'}::${normalizedWsPath}`;
+				const cacheKey = crewWorkspaceHashCacheKey(normalizedWsPath, isRemote);
 				const sessionWsHash = normalizedWsPath
 					? (getCachedCrewWorkspaceHash(normalizedWsPath, { isRemote }) ??
 						workspaceHashesByPath[cacheKey])

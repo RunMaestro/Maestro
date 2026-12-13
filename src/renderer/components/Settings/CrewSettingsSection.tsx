@@ -221,7 +221,7 @@ const inputStyleFor = (theme: Theme, surface: 'bgMain' | 'bgSidebar' = 'bgSideba
 
 function SettingSegmentedCard<T extends string>(p: {
 	theme: Theme;
-	settingId: string;
+	'data-setting-id': string;
 	title: string;
 	description: string;
 	value: T;
@@ -233,7 +233,7 @@ function SettingSegmentedCard<T extends string>(p: {
 	return (
 		<SectionCard
 			theme={p.theme}
-			data-setting-id={p.settingId}
+			data-setting-id={p['data-setting-id']}
 			className="flex flex-wrap items-center justify-between gap-3"
 		>
 			<div className="min-w-0 flex-1">
@@ -940,7 +940,7 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 
 			<SettingSegmentedCard<CrewWorkspaceScope>
 				theme={theme}
-				settingId="encore-crew-workspace-scope"
+				data-setting-id="encore-crew-workspace-scope"
 				title="Default Workspace Scope"
 				description="Scope Crew Stage and Dossiers to the active workspace by default, or opt into cross-workspace rollups."
 				value={settings?.workspaceScope ?? 'current'}
@@ -955,7 +955,7 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 
 			<SettingSegmentedCard<CrewBanterLevel>
 				theme={theme}
-				settingId="encore-crew-banter-level"
+				data-setting-id="encore-crew-banter-level"
 				title="Watercooler Banter Level"
 				description="Controls optional $0 telemetry banter (Desk Pokes, Diff Roasts, Mock PIP Cards). Strictly isolated from Verified Value (Non-VV)."
 				value={settings?.defaultBanterLevel ?? 'playful'}

@@ -186,7 +186,7 @@ describe('Crew UI_SURFACES registration', () => {
 			modal: 'crewHq',
 			encore: 'crew',
 		});
-		expect(surfaceTabIds(crew!)).toEqual(['stage', 'roster', 'watercooler']);
+		expect(surfaceTabIds(crew!)).toEqual(['stage', 'roster', 'models', 'watercooler']);
 
 		for (const alias of ['crew-hq', 'flashmob', 'dossier', 'roster', 'crew-stage']) {
 			expect(resolveUiSurface(alias)?.id, alias).toBe('crew');
