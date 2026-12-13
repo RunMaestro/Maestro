@@ -19,6 +19,7 @@ import { useModalStore } from '../../stores/modalStore';
 import {
 	externalSyncTabKey,
 	selectOmpRuntimeForTab,
+	selectRunningWorkCount,
 	useOmpWorkbenchStore,
 } from '../../stores/ompWorkbenchStore';
 import { refreshTabFromExternalSession } from '../../services/ompSessionImporter';
@@ -57,18 +58,7 @@ export const OmpMobileStudioNav = memo(function OmpMobileStudioNav({
 	const outOfSync = useOmpWorkbenchStore((s) =>
 		tabSyncKey ? Boolean(s.externalSyncByTab[tabSyncKey]?.outOfSync) : false
 	);
-	const runningCount = useOmpWorkbenchStore((s) => {
-		let count = 0;
-		for (const item of Object.values(s.sessions)) {
-			for (const job of item.jobs) {
-				if (job.status === 'running') count += 1;
-			}
-			for (const sub of item.subagents) {
-				if (sub.status === 'running') count += 1;
-			}
-		}
-		return count;
-	});
+	const runningCount = useOmpWorkbenchStore((s) => (toolsOpen ? selectRunningWorkCount(s) : 0));
 
 	if (!studio || !ompWorkbenchEnabled || !isPhone || isMobileLandscape || !toolsOpen) {
 		return null;
@@ -145,6 +135,34 @@ export const OmpMobileStudioNav = memo(function OmpMobileStudioNav({
 
 					<button
 						type="button"
+						onClick={() => runTool(() => useOmpWorkbenchStore.getState().setBgJobsOpen(true))}
+						className="w-full min-h-[50px] px-3 py-2 rounded-xl flex items-center gap-3 text-left active:bg-[var(--studio-active,var(--bg-hover-wash))] transition-colors"
+						style={{ color: theme.colors.textMain }}
+					>
+						<Terminal className="w-4 h-4 shrink-0" style={{ color: theme.colors.textDim }} />
+						<div className="flex-1 min-w-0">
+							<div className="text-sm font-medium leading-snug">Background Jobs</div>
+							<div className="text-xs opacity-65 truncate">
+								{runningCount > 0
+									? `${runningCount} active background task${runningCount === 1 ? '' : 's'}`
+									: 'Inspect background jobs and workers'}
+							</div>
+						</div>
+						{runningCount > 0 && (
+							<span
+								className="px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums shrink-0"
+								style={{
+									backgroundColor: `${theme.colors.warning}22`,
+									color: theme.colors.warning,
+								}}
+							>
+								{runningCount}
+							</span>
+						)}
+					</button>
+
+					<button
+						type="button"
 						onClick={() =>
 							runTool(() => useOmpWorkbenchStore.getState().setImportSessionsOpen(true))
 						}
@@ -173,36 +191,6 @@ export const OmpMobileStudioNav = memo(function OmpMobileStudioNav({
 							<div className="text-sm font-medium leading-snug">New Scratchpad</div>
 							<div className="text-xs opacity-65 truncate">Start an isolated scratchpad thread</div>
 						</div>
-					</button>
-
-					<button
-						type="button"
-						onClick={() =>
-							runTool(() => useOmpWorkbenchStore.getState().setBgJobsOpen(true, 'jobs'))
-						}
-						className="w-full min-h-[50px] px-3 py-2 rounded-xl flex items-center gap-3 text-left active:bg-[var(--studio-active,var(--bg-hover-wash))] transition-colors"
-						style={{ color: theme.colors.textMain }}
-					>
-						<Terminal className="w-4 h-4 shrink-0" style={{ color: theme.colors.textDim }} />
-						<div className="flex-1 min-w-0">
-							<div className="text-sm font-medium leading-snug">Background Jobs</div>
-							<div className="text-xs opacity-65 truncate">
-								{runningCount > 0
-									? `${runningCount} active background task${runningCount === 1 ? '' : 's'}`
-									: 'Inspect background jobs and workers'}
-							</div>
-						</div>
-						{runningCount > 0 && (
-							<span
-								className="px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums shrink-0"
-								style={{
-									backgroundColor: `${theme.colors.warning}22`,
-									color: theme.colors.warning,
-								}}
-							>
-								{runningCount}
-							</span>
-						)}
 					</button>
 
 					<button

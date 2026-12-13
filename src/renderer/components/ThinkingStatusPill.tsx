@@ -6,7 +6,7 @@
  * When AutoRun is active, shows a special AutoRun pill with total elapsed time instead.
  */
 import { memo, useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { GitBranch, Compass } from 'lucide-react';
+import { ChevronUp, GitBranch, Compass } from 'lucide-react';
 import type {
 	Theme,
 	AITab,
@@ -21,9 +21,13 @@ import { autoRunActiveElapsedMs } from '../hooks/batch/useTimeTracking';
 import { formatElapsedTicker } from '../../shared/duration';
 import { autoRunTaskCounts } from '../../shared/autorunProgress';
 import { StopTurnButton } from './ui/StopTurnButton';
+import { Spinner } from './ui/Spinner';
 import { useBackgroundAutoRuns } from '../hooks/batch/useBackgroundAutoRuns';
 import { useIsMirroredBatchRun } from '../hooks/batch/useAutoRunStateMirror';
 import { useWindowContextOptional } from '../contexts/WindowContext';
+import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
+import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
+import { interruptTurnFromUI } from '../services/turnInterrupt';
 import { goalLoopInFlight } from '../../shared/goalDriven/goalExitEvaluator';
 import {
 	selectPendingSteeringNotes,
@@ -134,11 +138,15 @@ const ThinkingItemRow = memo(
 		theme,
 		namedSessions,
 		onSessionClick,
+		hideUnnamedTab,
+		showSpinner,
 	}: {
 		item: ThinkingItem;
 		theme: Theme;
 		namedSessions?: Record<string, string>;
 		onSessionClick?: (sessionId: string, tabId?: string) => void;
+		hideUnnamedTab?: boolean;
+		showSpinner?: boolean;
 	}) => {
 		const { session, tab } = item;
 		const tabDisplayName = getItemDisplayName(session, tab, namedSessions);
@@ -153,19 +161,23 @@ const ThinkingItemRow = memo(
 				style={{ color: theme.colors.textMain }}
 			>
 				<div className="flex items-center gap-2 min-w-0">
-					{/* Yellow live dot (static halo, see activeStatusHalo) */}
-					<div
-						className="w-2 h-2 rounded-full shrink-0"
-						style={{
-							backgroundColor: theme.colors.warning,
-							boxShadow: activeStatusHalo(theme.colors.warning),
-						}}
-					/>
+					{showSpinner ? (
+						<Spinner size={13} color={theme.colors.accent} ariaLabel="Running" />
+					) : (
+						<div
+							className="w-2 h-2 rounded-full shrink-0"
+							style={{
+								backgroundColor: theme.colors.warning,
+								boxShadow: activeStatusHalo(theme.colors.warning),
+							}}
+						/>
+					)}
 					{/* Maestro session name (from left bar) + Tab name */}
 					<span className="text-xs truncate">
 						<span className="font-medium">{maestroName}</span>
-						<span style={{ color: theme.colors.textDim }}> / </span>
-						<span style={{ color: theme.colors.textDim }}>{tabDisplayName}</span>
+						{!hideUnnamedTab && tabDisplayName !== maestroName && (
+							<span style={{ color: theme.colors.textDim }}> / {tabDisplayName}</span>
+						)}
 					</span>
 				</div>
 				<div
@@ -634,9 +646,12 @@ function ThinkingStatusPillInner({
 	onInterrupt,
 }: ThinkingStatusPillProps) {
 	const [isExpanded, setIsExpanded] = useState(false);
+	const phone = usePhoneLayout();
+	const studio = useSettingsStore(selectStudioEnabled);
 	// Forwarded exactly as called: some rows name a tab, an Auto Run row does not.
 	const onSessionClick = useCallback(
 		(...args: [sessionId: string, tabId?: string]) => {
+			setIsExpanded(false);
 			onLocalSessionClick?.(...args);
 		},
 		[onLocalSessionClick]
@@ -748,16 +763,31 @@ function ThinkingStatusPillInner({
 			)) ||
 		thinkingItems.find((item) => item.session.id === activeSessionId);
 	const primaryItem = activeItem || thinkingItems[0];
-	const additionalItems = thinkingItems.filter((item) => item !== primaryItem);
+	const desktopStudio = studio && !phone;
 	// The dropdown lists every other running process. A demoted AutoRun counts as one entry, so the
 	// +N badge and dropdown appear even when the focused tab is the only thinking item. Auto Runs
 	// on other agents count too: they never mark a tab busy, so they are not thinking items.
-	const extraCount = additionalItems.length + (demotedAutoRun ? 1 : 0) + backgroundAutoRuns.length;
+	const extraCount =
+		thinkingItems.length - 1 + (demotedAutoRun ? 1 : 0) + backgroundAutoRuns.length;
 	const hasMultiple = extraCount > 0;
+	const mobileStudio = phone && studio;
+	const showRunList = hasMultiple || desktopStudio;
+	const turnsByAgent = studio && showRunList && isExpanded ? new Map<string, number>() : null;
+	if (turnsByAgent) {
+		for (const { session } of thinkingItems) {
+			turnsByAgent.set(session.id, (turnsByAgent.get(session.id) ?? 0) + 1);
+		}
+	}
 
 	const { session: primarySession, tab: primaryTab } = primaryItem;
-	// Stop acts on the entry the pill names (a hosted agent's reaches its host in `interruptTurn()`).
-	const stopPrimary = onInterrupt;
+	// Studio desktop filters out the current tab. Its Stop belongs to the
+	// composer, never to a different turn in the background list.
+	const stopPrimary =
+		desktopStudio || !onInterrupt
+			? undefined
+			: mobileStudio
+				? () => void interruptTurnFromUI(primarySession.id, primaryTab?.id)
+				: onInterrupt;
 
 	// Get tokens for current thinking cycle only (not cumulative context)
 	const primaryTokens = primarySession.currentCycleTokens || 0;
@@ -792,7 +822,60 @@ function ThinkingStatusPillInner({
 		// Thinking Pill - centered container with negative top margin to offset parent padding.
 		// `status-pill-container` enables the container queries in index.css that drop
 		// non-essential segments on narrow widths so the Stop button never bleeds off-screen.
-		<div className="status-pill-container relative flex justify-center pb-2 -mt-2 min-w-0 px-2">
+		<div
+			className="status-pill-container relative flex justify-center pb-2 -mt-2 min-w-0 px-2"
+			data-studio-turn-controls={mobileStudio || undefined}
+			data-studio-background-runs={desktopStudio || undefined}
+			onBlur={
+				desktopStudio
+					? (event) => {
+							if (!event.currentTarget.contains(event.relatedTarget)) setIsExpanded(false);
+						}
+					: undefined
+			}
+			data-current-turn={(mobileStudio && focusedTabBusy) || undefined}
+			onKeyDown={
+				studio
+					? (event) => {
+							if (event.key === 'Escape' && isExpanded) {
+								event.preventDefault();
+								event.stopPropagation();
+								setIsExpanded(false);
+								event.currentTarget
+									.querySelector<HTMLButtonElement>('[data-studio-other-runs]')
+									?.focus();
+							}
+							if (!desktopStudio || event.altKey || event.ctrlKey || event.metaKey) return;
+							if (event.key === 'Enter' || event.key === ' ') {
+								event.stopPropagation();
+								return;
+							}
+							if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+							event.preventDefault();
+							event.stopPropagation();
+							const root = event.currentTarget;
+							const step = event.key === 'ArrowDown' ? 1 : -1;
+							if (!isExpanded) setIsExpanded(true);
+							requestAnimationFrame(() => {
+								const buttons = Array.from(
+									root.querySelectorAll<HTMLButtonElement>(
+										'[data-running-list] button:not(:disabled)'
+									)
+								);
+								if (!buttons.length) return;
+								const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
+								const next =
+									current < 0
+										? step > 0
+											? 0
+											: buttons.length - 1
+										: (current + step + buttons.length) % buttons.length;
+								buttons[next].focus();
+							});
+						}
+					: undefined
+			}
+		>
 			{/* Thinking Pill - shrinks to fit content; `relative` anchors the expanded dropdown to the pill's full width.
 			    `max-w-full min-w-0` bounds the pill to the available width so the session name and an
 			    over-long tab name truncate instead of wrapping the whole pill to a second line. */}
@@ -803,119 +886,150 @@ function ThinkingStatusPillInner({
 					border: `1px solid ${theme.colors.border}`,
 				}}
 			>
-				{/* Thinking Pill - yellow live dot (static halo, see activeStatusHalo) */}
-				<div
-					className="w-2.5 h-2.5 rounded-full shrink-0"
-					style={{
-						backgroundColor: theme.colors.warning,
-						boxShadow: activeStatusHalo(theme.colors.warning),
-					}}
-				/>
+				{!desktopStudio && !(mobileStudio && focusedTabBusy) && (
+					<>
+						{/* Thinking Pill - yellow live dot (static halo, see activeStatusHalo) */}
+						<div
+							className="w-2.5 h-2.5 rounded-full shrink-0"
+							style={{
+								backgroundColor: theme.colors.warning,
+								boxShadow: activeStatusHalo(theme.colors.warning),
+							}}
+						/>
 
-				{/* Maestro session name - always visible, truncates on narrow widths. Clickable:
+						{/* Maestro session name - always visible, truncates on narrow widths. Clickable:
 				    it jumps to the thinking tab, same as the tab-name segment. The tab-name
 				    segment is the first thing container queries drop on narrow widths, so the
 				    name has to carry the jump too or the pill loses its only affordance. */}
-				<button
-					onClick={() => onSessionClick?.(primarySession.id, primaryTab?.id)}
-					className="text-xs font-medium truncate min-w-0 hover:underline cursor-pointer"
-					style={{ color: theme.colors.textMain }}
-					title={`Jump to this tab · ${fullTooltip}`}
-				>
-					{maestroSessionName}
-				</button>
-
-				{/* Token info / Thinking placeholder - carries its own divider so hiding the
-				    segment on narrow widths (pill-seg-tokens) takes the divider with it */}
-				<div
-					className="pill-seg-tokens flex items-center gap-2 shrink-0 text-xs"
-					style={{ color: theme.colors.textDim }}
-				>
-					<div className="w-px h-4" style={{ backgroundColor: theme.colors.border }} />
-					{primaryTokens > 0 ? (
-						<div className="flex items-center gap-1">
-							<span>Tokens:</span>
-							<span className="font-medium" style={{ color: theme.colors.textMain }}>
-								{formatTokensCompact(primaryTokens)}
-							</span>
-						</div>
-					) : (
-						<span>Thinking...</span>
-					)}
-				</div>
-
-				{/* Elapsed time - prefer tab's time for accurate parallel tracking.
-				    The "Elapsed:" label word drops on very narrow widths (pill-label). */}
-				{(primaryTab?.thinkingStartTime || primarySession.thinkingStartTime) && (
-					<div
-						className="flex items-center gap-2 shrink-0 text-xs"
-						style={{ color: theme.colors.textDim }}
-					>
-						<div className="w-px h-4" style={{ backgroundColor: theme.colors.border }} />
-						<div className="flex items-center gap-1">
-							<span className="pill-label">Elapsed:</span>
-							<ElapsedTimeDisplay
-								startTime={primaryTab?.thinkingStartTime || primarySession.thinkingStartTime!}
-								textColor={theme.colors.textMain}
-							/>
-						</div>
-					</div>
-				)}
-
-				{/* Thinking Pill - Claude session ID / tab name.
-				    First segment to drop on narrow widths (pill-seg-claude-id); still in the tooltip. */}
-				{displayClaudeId && (
-					<div className="pill-seg-claude-id flex items-center gap-2 min-w-0">
-						<div className="w-px h-4 shrink-0" style={{ backgroundColor: theme.colors.border }} />
 						<button
 							onClick={() => onSessionClick?.(primarySession.id, primaryTab?.id)}
-							className={`text-xs hover:underline cursor-pointer truncate min-w-0${
-								displayIsSessionId ? ' font-mono' : ''
-							}`}
-							style={{ color: theme.colors.accent }}
-							title={
-								agentSessionId
-									? `Jump to this tab · Claude Session: ${agentSessionId}`
-									: 'Jump to this tab'
-							}
+							className="text-xs font-medium truncate min-w-0 hover:underline cursor-pointer"
+							style={{ color: theme.colors.textMain }}
+							title={`Jump to this tab · ${fullTooltip}`}
 						>
-							{displayClaudeId}
+							{maestroSessionName}
 						</button>
-					</div>
+
+						{/* Token info / Thinking placeholder - carries its own divider so hiding the
+				    segment on narrow widths (pill-seg-tokens) takes the divider with it */}
+						<div
+							className="pill-seg-tokens flex items-center gap-2 shrink-0 text-xs"
+							style={{ color: theme.colors.textDim }}
+						>
+							<div className="w-px h-4" style={{ backgroundColor: theme.colors.border }} />
+							{primaryTokens > 0 ? (
+								<div className="flex items-center gap-1">
+									<span>Tokens:</span>
+									<span className="font-medium" style={{ color: theme.colors.textMain }}>
+										{formatTokensCompact(primaryTokens)}
+									</span>
+								</div>
+							) : (
+								<span>Thinking...</span>
+							)}
+						</div>
+
+						{/* Elapsed time - prefer tab's time for accurate parallel tracking.
+				    The "Elapsed:" label word drops on very narrow widths (pill-label). */}
+						{(primaryTab?.thinkingStartTime || primarySession.thinkingStartTime) && (
+							<div
+								className="flex items-center gap-2 shrink-0 text-xs"
+								style={{ color: theme.colors.textDim }}
+							>
+								<div className="w-px h-4" style={{ backgroundColor: theme.colors.border }} />
+								<div className="flex items-center gap-1">
+									<span className="pill-label">Elapsed:</span>
+									<ElapsedTimeDisplay
+										startTime={primaryTab?.thinkingStartTime || primarySession.thinkingStartTime!}
+										textColor={theme.colors.textMain}
+									/>
+								</div>
+							</div>
+						)}
+
+						{/* Thinking Pill - Claude session ID / tab name.
+				    First segment to drop on narrow widths (pill-seg-claude-id); still in the tooltip. */}
+						{displayClaudeId && (
+							<div className="pill-seg-claude-id flex items-center gap-2 min-w-0">
+								<div
+									className="w-px h-4 shrink-0"
+									style={{ backgroundColor: theme.colors.border }}
+								/>
+								<button
+									onClick={() => onSessionClick?.(primarySession.id, primaryTab?.id)}
+									className={`text-xs hover:underline cursor-pointer truncate min-w-0${
+										displayIsSessionId ? ' font-mono' : ''
+									}`}
+									style={{ color: theme.colors.accent }}
+									title={
+										agentSessionId
+											? `Jump to this tab · Claude Session: ${agentSessionId}`
+											: 'Jump to this tab'
+									}
+								>
+									{displayClaudeId}
+								</button>
+							</div>
+						)}
+					</>
 				)}
 
 				{/* Additional thinking items indicator */}
-				{hasMultiple && (
-					<div
-						onMouseEnter={handleHoverEnter}
-						onMouseLeave={handleHoverLeave}
-						className="w-5 h-5 rounded-full flex items-center justify-center cursor-pointer hover:scale-110 transition-transform"
-						style={{
-							backgroundColor: theme.colors.warning + '40',
-							border: `1px solid ${theme.colors.warning}60`,
-						}}
-						title={`+${extraCount} more running`}
-					>
-						<span className="text-2xs font-bold" style={{ color: theme.colors.warning }}>
-							+{extraCount}
-						</span>
-					</div>
-				)}
+				{showRunList &&
+					(studio ? (
+						<button
+							type="button"
+							data-studio-other-runs
+							title={desktopStudio ? 'Switch to a turn running in another tab or agent' : undefined}
+							aria-expanded={isExpanded}
+							onClick={() => setIsExpanded((open) => !open)}
+						>
+							{desktopStudio ? (
+								<>
+									<span data-running-count>{extraCount + 1}</span>
+									{extraCount === 0 ? 'turn running elsewhere' : 'turns running elsewhere'}
+								</>
+							) : (
+								`${extraCount + 1} running`
+							)}
+							<ChevronUp size={14} aria-hidden="true" className={isExpanded ? 'rotate-180' : ''} />
+						</button>
+					) : (
+						<div
+							onMouseEnter={handleHoverEnter}
+							onMouseLeave={handleHoverLeave}
+							className="w-5 h-5 rounded-full flex items-center justify-center cursor-pointer hover:scale-110 transition-transform"
+							style={{
+								backgroundColor: theme.colors.warning + '40',
+								border: `1px solid ${theme.colors.warning}60`,
+							}}
+							title={`+${extraCount} more running`}
+						>
+							<span className="text-2xs font-bold" style={{ color: theme.colors.warning }}>
+								+{extraCount}
+							</span>
+						</div>
+					))}
 
 				{/* Stop/Interrupt button */}
 				{stopPrimary && (
 					<>
 						<div className="w-px h-4 shrink-0" style={{ backgroundColor: theme.colors.border }} />
-						<StopTurnButton theme={theme} onClick={stopPrimary} />
+						<StopTurnButton
+							theme={theme}
+							onClick={stopPrimary}
+							label={mobileStudio && focusedTabBusy ? 'Stop this turn' : undefined}
+						/>
 					</>
 				)}
 
 				{/* Expanded dropdown - anchored to the pill so its width matches the pill. */}
-				{hasMultiple && isExpanded && (
+				{showRunList && isExpanded && (
 					<div
+						data-running-list
 						className="absolute inset-x-0 bottom-full pb-1 z-50"
-						onMouseEnter={handleHoverEnter}
-						onMouseLeave={handleHoverLeave}
+						onMouseEnter={studio ? undefined : handleHoverEnter}
+						onMouseLeave={studio ? undefined : handleHoverLeave}
 					>
 						<div
 							className="rounded-lg shadow-xl overflow-hidden"
@@ -931,9 +1045,13 @@ function ThinkingStatusPillInner({
 									backgroundColor: theme.colors.bgActivity,
 								}}
 							>
-								{demotedAutoRun || backgroundAutoRuns.length > 0
-									? 'Running Processes'
-									: 'All Thinking Sessions'}
+								{studio
+									? desktopStudio
+										? 'Switch to a running turn'
+										: 'Running now'
+									: demotedAutoRun || backgroundAutoRuns.length > 0
+										? 'Running Processes'
+										: 'All Thinking Sessions'}
 							</div>
 							{demotedAutoRun && (
 								<AutoRunRow
@@ -950,6 +1068,15 @@ function ThinkingStatusPillInner({
 									item={item}
 									theme={theme}
 									namedSessions={namedSessions}
+									showSpinner={desktopStudio}
+									hideUnnamedTab={
+										studio &&
+										!item.tab?.name &&
+										!namedSessions?.[
+											item.tab?.agentSessionId || item.session.agentSessionId || ''
+										] &&
+										turnsByAgent?.get(item.session.id) === 1
+									}
 									onSessionClick={onSessionClick}
 								/>
 							))}

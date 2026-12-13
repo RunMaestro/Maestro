@@ -1576,6 +1576,8 @@ export interface Session {
 	 * reports the actual limit and Load more raises past it.
 	 */
 	fileTreeMaestroTruncatedCap?: number;
+	/** The initial walk was stopped before a complete tree arrived. */
+	fileTreeLoadStopped?: boolean;
 	/** Loading progress for file tree (shown during slow SSH connections) */
 	fileTreeLoadingProgress?: {
 		directoriesScanned: number;

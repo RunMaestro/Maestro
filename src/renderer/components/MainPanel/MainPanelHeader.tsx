@@ -79,6 +79,7 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { refreshTabFromExternalSession } from '../../services/ompSessionImporter';
 import { OmpStudioHeaderIndicators } from '../OmpWorkbench/OmpStudioHeaderIndicators';
+import { SkeletonBox } from '../ui/SkeletonBox';
 import { getHarnessWorkbenchCapabilities } from '../../../shared/ompWorkbench';
 
 /** Snapshot an element's viewport rect as plain numbers for the timeline anchor. */
@@ -95,11 +96,11 @@ function rectOf(el: HTMLElement): TimelineAnchorRect {
 }
 
 /**
- * How long the pointer must rest on the git pill before the menu opens. Long
+ * How long the pointer must rest on a header control before opening it. Long
  * enough that crossing the header on the way elsewhere doesn't trigger it,
  * short enough to feel immediate when aimed at.
  */
-const GIT_MENU_OPEN_DELAY_MS = 150;
+const HEADER_HOVER_OPEN_DELAY_MS = 150;
 
 /**
  * Grace period after the pointer leaves the pill or the menu. Covers the gap
@@ -251,7 +252,12 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	// pills (SSH host + branch) means either one opens the menu, and it also
 	// excludes them from click-outside so clicking a pill can't close it.
 	const gitPillRef = useRef<HTMLDivElement>(null);
-	const contextTooltip = useHoverTooltip(CONTEXT_SURFACE_CLOSE_DELAY_MS);
+	// When the Right Bar closes the meter can pass under a stationary
+	// pointer. Only deliberate hover should cover the conversation.
+	const contextTooltip = useHoverTooltip(
+		CONTEXT_SURFACE_CLOSE_DELAY_MS,
+		studio ? HEADER_HOVER_OPEN_DELAY_MS : 0
+	);
 
 	// The gauge has two surfaces - Context Details on hover, the Context Timeline
 	// on click - and they are alternatives for one spot, never a stack. The popover
@@ -296,7 +302,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	// The git menu opens on hover. The open delay keeps it from popping up while
 	// the pointer merely crosses the header on its way somewhere else; the close
 	// delay covers the gap between the pill and the menu below it.
-	const gitMenu = useHoverTooltip(GIT_MENU_CLOSE_DELAY_MS, GIT_MENU_OPEN_DELAY_MS);
+	const gitMenu = useHoverTooltip(GIT_MENU_CLOSE_DELAY_MS, HEADER_HOVER_OPEN_DELAY_MS);
 	const gitMenuOpen = activeSession.isGitRepo && gitMenu.isOpen;
 
 	// Hover/focus handlers, suppressed entirely for non-git agents, which draw no
@@ -420,12 +426,8 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	// capability gates and shortcut hints from here so the two cannot drift.
 	const showMemoryViewer = hasCapability('supportsProjectMemory');
 	const showAgentSessions = hasCapability('supportsSessionStorage');
-	const memoryViewerKeys = shortcuts.openMemoryViewer
-		? formatShortcutKeys(shortcuts.openMemoryViewer.keys)
-		: formatShortcutKeys(['Meta', 'Shift', 'm']);
-	const agentSessionsKeys = shortcuts.agentSessions
-		? formatShortcutKeys(shortcuts.agentSessions.keys)
-		: formatShortcutKeys(['Meta', 'Shift', 'l']);
+	const memoryViewerKeys = shortcuts.openMemoryViewer?.keys ?? ['Meta', 'Shift', 'm'];
+	const agentSessionsKeys = shortcuts.agentSessions?.keys ?? ['Meta', 'Shift', 'l'];
 	const openAgentSessions = () => {
 		setActiveAgentSessionId(null);
 		setAgentSessionsOpen(true);
@@ -507,10 +509,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					label: 'Roles, Modes & Agents',
 					description: isPhone ? 'Switch model roles and agent modes' : undefined,
 					icon: Layers,
-					hint:
-						!isPhone && shortcuts.ompStackSwitcher?.keys?.length
-							? formatShortcutKeys(shortcuts.ompStackSwitcher.keys)
-							: undefined,
+					hint: shortcuts.ompStackSwitcher?.keys,
 					onSelect: () => useOmpWorkbenchStore.getState().setStackPopoverOpen(true),
 				});
 			}
@@ -520,10 +519,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					label: 'Session Tree',
 					description: isPhone ? 'Inspect branches and fork turns' : undefined,
 					icon: Network,
-					hint:
-						!isPhone && shortcuts.ompSessionTree?.keys?.length
-							? formatShortcutKeys(shortcuts.ompSessionTree.keys)
-							: undefined,
+					hint: shortcuts.ompSessionTree?.keys,
 					onSelect: () => useOmpWorkbenchStore.getState().setTreeModalOpen(true),
 				});
 			}
@@ -532,10 +528,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 				label: 'Background Jobs & Workers',
 				description: isPhone ? 'Inspect background jobs and workers' : undefined,
 				icon: Terminal,
-				hint:
-					!isPhone && shortcuts.ompBackgroundJobs?.keys?.length
-						? formatShortcutKeys(shortcuts.ompBackgroundJobs.keys)
-						: undefined,
+				hint: shortcuts.ompBackgroundJobs?.keys,
 				onSelect: () => useOmpWorkbenchStore.getState().setBgJobsOpen(true, 'jobs'),
 			});
 			studioMoreItems.push({
@@ -677,14 +670,19 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 									className="flex items-center gap-1.5 text-xs px-2 py-0.5 rounded-full border min-w-0 cursor-pointer outline-none border-orange-500/30 text-orange-500 bg-orange-500/10 hover:bg-orange-500/20"
 									onClick={handleGitPillClick}
 									title={gitInfo?.branch || undefined}
+									aria-label={gitInfo?.branch ? `Git menu: ${gitInfo.branch}` : 'Git menu'}
 									aria-haspopup="menu"
 									aria-expanded={gitMenuOpen}
 								>
 									<GitBranch className="w-3 h-3 shrink-0" />
 									{/* Hide branch name text at narrow widths via CSS container query */}
-									<span className="header-git-branch-text truncate">
-										{gitInfo?.branch || 'GIT'}
-									</span>
+									{studio && !gitInfo ? (
+										<SkeletonBox theme={theme} className="w-24 h-3" />
+									) : (
+										<span className="header-git-branch-text truncate">
+											{gitInfo?.branch || 'GIT'}
+										</span>
+									)}
 								</button>
 							)}
 							{gitPillMenu}
@@ -875,6 +873,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 									>
 										<div
 											ref={contextDetailsRef}
+											data-context-details
 											className="border rounded-lg p-3 shadow-xl"
 											style={{
 												backgroundColor: theme.colors.bgSidebar,
@@ -1265,19 +1264,27 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 								title={`Context ${activeTabContextUsage}%${(activeTab?.usageStats?.totalCostUsd ?? 0) > 0 ? ` · ${formatCost(activeTab?.usageStats?.totalCostUsd ?? 0)}` : ''}`}
 								aria-label={`Context usage ${activeTabContextUsage} percent`}
 							>
-								<span
-									className="w-1.5 h-1.5 rounded-full shrink-0"
-									style={{
-										backgroundColor:
-											contextLevel === 'high'
-												? theme.colors.error
-												: contextLevel === 'warn'
-													? theme.colors.warning
-													: theme.colors.accent,
-									}}
-									aria-hidden="true"
-								/>
-								<span>{activeTabContextUsage}% ctx</span>
+								<svg aria-hidden="true" width="36" height="36" viewBox="0 0 36 36" fill="none">
+									<circle
+										cx="18"
+										cy="18"
+										r="16"
+										stroke="currentColor"
+										strokeWidth="2"
+										opacity="0.18"
+									/>
+									<circle
+										cx="18"
+										cy="18"
+										r="16"
+										pathLength="100"
+										stroke={contextLevel === 'ok' ? theme.colors.accent : 'currentColor'}
+										strokeWidth="2"
+										strokeDasharray={`${Math.min(100, Math.max(0, activeTabContextUsage))} 100`}
+										transform="rotate(-90 18 18)"
+									/>
+								</svg>
+								<span className="absolute">{activeTabContextUsage}%</span>
 							</button>
 							<PhoneBottomSheet
 								open={mobileContextSheetOpen}
@@ -1422,7 +1429,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 								onClick={() => setMemoryViewerOpen(true)}
 								className="header-secondary-btn p-2 rounded hover:bg-white/5"
 								data-header-tool="memory"
-								title={`Memory Viewer (${memoryViewerKeys})`}
+								title={`Memory Viewer (${formatShortcutKeys(memoryViewerKeys)})`}
 								aria-label="Memory Viewer"
 								data-tour="memory-viewer-button"
 							>
@@ -1436,7 +1443,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 								onClick={openAgentSessions}
 								className="header-secondary-btn p-2 rounded hover:bg-white/5"
 								data-header-tool="sessions"
-								title={`Agent Sessions (${agentSessionsKeys})`}
+								title={`Agent Sessions (${formatShortcutKeys(agentSessionsKeys)})`}
 								aria-label="Agent Sessions"
 								data-tour="agent-sessions-button"
 							>

@@ -8,7 +8,7 @@ import { passesHiddenGroupFilter, resolveHiddenGroupIds } from '../../utils/side
 import {
 	groupConversationsByProject,
 	isArchivedConversation,
-	isConversationSession,
+	isStudioProjectThread,
 } from '../../utils/studioThreads';
 
 /**
@@ -154,16 +154,9 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 		}
 	};
 
-	const isStandaloneStudioThread = (s: Session): boolean =>
-		!!studio &&
-		isConversationSession(s) &&
-		!s.groupId &&
-		!s.parentSessionId &&
-		!worktreeChildrenByParent.has(s.id);
-
 	const studioThreadGroups = studio
 		? groupConversationsByProject(
-				sessions.filter(isStandaloneStudioThread),
+				sessions.filter(isStudioProjectThread),
 				showUnreadAgentsOnly ? [] : (studioProjectFolders ?? [])
 			)
 		: [];
@@ -196,8 +189,7 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 	// Studio project-grouped Threads render above Groups/Agents; follow the same
 	// project order and skip collapsed projects so arrow-key nav matches screen order.
 	for (const thread of visibleStudioThreads) {
-		navSessions.push(thread);
-		navIndexMap.set(`flat:${thread.id}`, idx++);
+		addWithWorktrees(thread, 'ungrouped');
 	}
 
 	for (const group of sortedGroups) {
@@ -215,7 +207,7 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 			(s) =>
 				!s.groupId &&
 				!s.parentSessionId &&
-				!isStandaloneStudioThread(s) &&
+				!(studio && isStudioProjectThread(s)) &&
 				!isArchivedConversation(s)
 		)
 		.sort((a, b) => compareNamesIgnoringEmojis(a.name, b.name));
@@ -259,7 +251,7 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 
 	const groupAndUngrouped = sortedSessions.filter((session) => {
 		if (session.parentSessionId) return false;
-		if (isStandaloneStudioThread(session)) return false;
+		if (studio && isStudioProjectThread(session)) return false;
 		if (isArchivedConversation(session)) return false;
 		if (!passesUnreadFilter(session)) return false;
 		if (!session.groupId) return true;

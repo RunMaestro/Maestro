@@ -6,6 +6,7 @@ import { AnchoredMenuPopover } from '../ui/AnchoredMenuPopover';
 export interface StudioTabOverflowItem {
 	id: string;
 	label: string;
+	unread: boolean;
 }
 
 interface StudioTabOverflowMenuProps {
@@ -21,7 +22,7 @@ interface StudioTabOverflowMenuProps {
 const MENU_MIN_WIDTH = 200;
 
 /**
- * Studio only: the "+N" button beside the new-tab "+" and its menu of the tabs
+ * Studio only: the hidden-tab count beside the new-tab "+" and its menu of the tabs
  * the strip cannot show. Without it a tab past the strip's edge is only
  * reachable by scrolling a strip that has no scrollbar, so it is effectively
  * undiscoverable (Claude Code and Codex expose the same menu).
@@ -36,7 +37,8 @@ export const StudioTabOverflowMenu = memo(function StudioTabOverflowMenu({
 	const btnRef = useRef<HTMLButtonElement>(null);
 
 	const count = items.length;
-	const label = count === 1 ? '1 more tab' : `${count} more tabs`;
+	const hasUnread = items.some((item) => item.unread);
+	const label = `${count} more ${count === 1 ? 'tab' : 'tabs'}${hasUnread ? ', including unread' : ''}`;
 	const close = useCallback(() => setOpen(false), []);
 	const toggle = useCallback(() => setOpen((wasOpen) => !wasOpen), []);
 
@@ -60,7 +62,8 @@ export const StudioTabOverflowMenu = memo(function StudioTabOverflowMenu({
 					aria-haspopup="menu"
 					aria-expanded={open}
 				>
-					+{count}
+					{hasUnread && <span data-tab-unread className="rounded-full" aria-hidden="true" />}
+					{count} hidden
 				</button>
 			</div>
 
@@ -89,6 +92,9 @@ export const StudioTabOverflowMenu = memo(function StudioTabOverflowMenu({
 								onSelect(item.id);
 							}}
 						>
+							{item.unread && (
+								<span data-tab-unread className="mr-2 shrink-0 rounded-full" aria-label="Unread" />
+							)}
 							<span className="truncate">{item.label}</span>
 						</button>
 					))}

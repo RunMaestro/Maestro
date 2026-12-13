@@ -13,6 +13,7 @@ import {
 	Terminal,
 } from 'lucide-react';
 import { GhostIconButton } from './ui/GhostIconButton';
+import { revealActiveProps } from '../hooks/ui/useRevealActiveItem';
 import { LongPressable, longPressMouseEvent } from './shared/LongPressable';
 import { WorktreePill } from './ui/WorktreePill';
 import { CueIndicator } from './SessionList/CueIndicator';
@@ -32,15 +33,15 @@ import { COLORBLIND_STATUS_COLORS } from '../constants/colorblindPalettes';
 import { activeStatusHalo, getConnectingColor } from '../utils/theme';
 import { isImeComposing } from '../utils/ime';
 import { getTabDisplayName, hasUnreadVisibleTab } from '../utils/tabHelpers';
-import { abbreviateGroupName, formatRelativeTime } from '../../shared/formatters';
+import { abbreviateGroupName } from '../../shared/formatters';
+import { studioActivityAge } from '../utils/studioThreads';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { inlineErrorText } from '../../shared/failureScreen';
 import type { Session, Group, Theme } from '../types';
 
 /**
- * Studio's second line for an agent row: the tab it is on and when its
- * conversation last moved, so the Left Bar reads like the reference apps'
- * session lists. Null when the agent has no AI tab.
+ * The active tab and the most recent activity for a Studio agent row.
+ * Null when the agent has no AI tab.
  */
 function studioRecent(session: Session): { tabName: string; at: number | null } | null {
 	const tabs = session.aiTabs ?? [];
@@ -392,6 +393,7 @@ export const SessionItem = memo(function SessionItem({
 		<LongPressable
 			key={`${variant}-${groupId || ''}-${session.id}`}
 			data-nav-key={navDomKey}
+			{...revealActiveProps(studio && isActive)}
 			// Styling hook only (studio.css); the inline style below stays the source of truth.
 			data-row-active={isActive || undefined}
 			draggable={!dragDisabled}
@@ -605,8 +607,10 @@ export const SessionItem = memo(function SessionItem({
 				)}
 				{studio && recent && variant !== 'worktree' && !phone && (
 					<div className="row-recent text-2xs" data-row-recent>
-						<span data-row-recent-tab>{recent.tabName}</span>
-						{recent.at !== null && <span data-row-recent-at>{formatRelativeTime(recent.at)}</span>}
+						<span data-row-recent-tab title={recent.tabName}>
+							{recent.tabName}
+						</span>
+						{recent.at !== null && <span data-row-recent-at>{studioActivityAge(recent.at)}</span>}
 					</div>
 				)}
 				{/* Host-owned secondary actions stay outside session identity and SSH/status indicators. */}

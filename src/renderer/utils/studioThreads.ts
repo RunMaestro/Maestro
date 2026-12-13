@@ -10,6 +10,7 @@
 import type { AgentConfig, LogEntry, Session, ToolType } from '../types';
 import { AGENT_AUTOSELECT_ORDER, getAgentDisplayName } from '../../shared/agentMetadata';
 import { getBasename, truncateAtWordBoundary } from '../../shared/formatters';
+import { humanizeDuration } from '../../shared/duration';
 import { normalizeWorktreePath } from '../../shared/worktreePaths';
 import { isSessionRemote } from './sessionHelpers';
 import { safeStorageGet, safeStorageSet } from './safeLocalStorage';
@@ -28,6 +29,8 @@ export interface ProjectFolderOption {
 	path: string;
 	/** Folder basename (or path root). */
 	name: string;
+	/** A checkout managed as a branch of another agent or thread. */
+	isWorktree?: boolean;
 	/** Number of single conversations in this folder. */
 	threadCount: number;
 	/** Number of long-lasting agents in this folder. */
@@ -60,6 +63,11 @@ export function isConversationSession(
 	return session?.sessionKind === 'conversation';
 }
 
+/** Worktrees belong under the thread. Only an explicit group changes its placement. */
+export function isStudioProjectThread(session: Session): boolean {
+	return isConversationSession(session) && !session.groupId && !session.parentSessionId;
+}
+
 /** True when a lightweight single-conversation thread has been archived. */
 export function isArchivedConversation(
 	session: Pick<Session, 'sessionKind' | 'archivedAt'> | null | undefined
@@ -86,6 +94,15 @@ export function projectFolderDisplayName(folderPath: string): string {
 	const trimmed = folderPath.trim().replace(/[\\/]+$/, '');
 	if (!trimmed) return 'Workspace';
 	return getBasename(trimmed) || trimmed;
+}
+
+/** Compact ages share the same column for project threads and agents. */
+export function studioActivityAge(timestamp: number): string {
+	return humanizeDuration(Math.max(0, Date.now() - timestamp), {
+		units: ['year', 'month', 'week', 'day', 'hour', 'minute'],
+		maxUnits: 1,
+		fallback: 'now',
+	});
 }
 
 /** Most recent activity timestamp for a session (last log message or creation time). */
@@ -271,6 +288,7 @@ export function collectProjectFolders(
 		if (!root) continue;
 		const entry = ensureEntry(root, false);
 		if (!entry) continue;
+		if (session.parentSessionId) entry.isWorktree = true;
 		if (isConversationSession(session)) {
 			if (!isArchivedConversation(session)) {
 				entry.threadCount += 1;

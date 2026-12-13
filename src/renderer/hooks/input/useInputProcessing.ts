@@ -67,7 +67,6 @@ import { hasPendingRetry, noteDirectDispatch } from '../../stores/retryStore';
 import { resolveForceParallel, useSettingsStore } from '../../stores/settingsStore';
 import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { refreshTabFromExternalSession } from '../../services/ompSessionImporter';
-import { getHarnessWorkbenchCapabilities } from '../../../shared/ompWorkbench';
 import {
 	useSessionStore,
 	getActiveSession,
@@ -85,7 +84,7 @@ import { isBridgeNotSentError } from '../../../shared/bridgeError';
 import { steerHostedSentMessage, steerQueuedItemOrExplain } from '../../services/chatSteering';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { notifyToast } from '../../stores/notificationStore';
-import { admitGrokNativeCommand } from '../../slashCommands';
+import { admitGrokNativeCommand, resolveWorkbenchCommand } from '../../slashCommands';
 import { hostedTargetOf, hostingEnabled, sendHostedTurn } from '../../services/hostedTurns';
 import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { inHostTabOrder, keepTurnForHost } from '../../services/hostedQueuedTurn';
@@ -304,21 +303,21 @@ function tryHandleWorkbenchSlashCommand(
 	clearComposerText: () => void
 ): boolean {
 	if (useSettingsStore.getState().encoreFeatures.ompWorkbench !== true) return false;
-	const lowerCmd = commandText.toLowerCase();
-	const caps = getHarnessWorkbenchCapabilities(activeSession.toolType);
+	const workbench = resolveWorkbenchCommand(commandText, activeSession);
+	if (!workbench) return false;
 	const wb = useOmpWorkbenchStore.getState();
 
-	if (lowerCmd === '/bgjobs' || lowerCmd === '/jobs') {
+	if (workbench === '/bgjobs') {
 		clearComposerText();
 		wb.setBgJobsOpen(true, 'jobs');
 		return true;
 	}
-	if (lowerCmd === '/import-sessions' || lowerCmd === '/import') {
+	if (workbench === '/import-sessions') {
 		clearComposerText();
 		wb.setImportSessionsOpen(true);
 		return true;
 	}
-	if (lowerCmd === '/sync' || lowerCmd === '/refresh-session') {
+	if (workbench === '/sync') {
 		clearComposerText();
 		const currentTab = getActiveTab(activeSession);
 		if (currentTab?.id) {
@@ -326,23 +325,17 @@ function tryHandleWorkbenchSlashCommand(
 		}
 		return true;
 	}
-	if (lowerCmd === '/tree' && caps.sessionTree) {
+	if (workbench === '/tree') {
 		clearComposerText();
 		wb.setTreeModalOpen(true);
 		return true;
 	}
-	if (
-		(lowerCmd === '/stack' || lowerCmd === '/roles') &&
-		(caps.stackConfig || caps.liveModes || caps.liveConfigOptions)
-	) {
+	if (workbench === '/stack') {
 		clearComposerText();
 		wb.setStackPopoverOpen(true);
 		return true;
 	}
-	if (
-		lowerCmd === '/compact' &&
-		(activeSession.toolType === 'omp' || activeSession.toolType === 'pi')
-	) {
+	if (workbench === '/compact') {
 		const runtime = selectOmpRuntimeForTab(wb.sessions, activeSession.id, targetTab?.id);
 		if (runtime?.warm) {
 			clearComposerText();

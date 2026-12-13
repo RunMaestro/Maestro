@@ -5,6 +5,7 @@ import type { AITab, Session, ToolType } from './types';
 import type { GrokCommandDiscoveryResult } from '../main/agents/grok-skills';
 import type { GrokAcpNativeCommandIntent } from '../shared/maestro-lib/grok/acp-turn';
 import { getHarnessWorkbenchCapabilities, type OmpSlashCommand } from '../shared/ompWorkbench';
+import { hostedTargetOf } from './services/hostedTurns';
 import { isSessionRemote } from './utils/sessionHelpers';
 import { logger } from './utils/logger';
 
@@ -216,6 +217,34 @@ const OMP_WORKBENCH_BUILTIN_COMMANDS: SlashCommand[] = [
 	},
 ];
 
+/** Completion asks about a harness; dispatch asks which commands this client owns. */
+export function resolveWorkbenchCommand(text: string, target: ToolType | Session) {
+	if (typeof target !== 'string' && hostedTargetOf(target)) return null;
+	const toolType = typeof target === 'string' ? target : target.toolType;
+	switch (text.toLowerCase()) {
+		case '/jobs':
+		case '/bgjobs':
+			return '/bgjobs';
+		case '/import':
+		case '/import-sessions':
+			return '/import-sessions';
+		case '/refresh-session':
+		case '/sync':
+			return '/sync';
+		case '/tree':
+			return getHarnessWorkbenchCapabilities(toolType).sessionTree ? '/tree' : null;
+		case '/roles':
+		case '/stack': {
+			const caps = getHarnessWorkbenchCapabilities(toolType);
+			return caps.stackConfig || caps.liveModes || caps.liveConfigOptions ? '/stack' : null;
+		}
+		case '/compact':
+			return toolType === 'omp' || toolType === 'pi' ? '/compact' : null;
+		default:
+			return null;
+	}
+}
+
 /** Existing completion order: Maestro, custom/bundled macros, then provider entries. */
 export function assembleSlashCommandCompletions({
 	toolType,
@@ -253,19 +282,9 @@ export function assembleSlashCommandCompletions({
 	];
 
 	if (toolType && ompWorkbenchCommands) {
-		const caps = getHarnessWorkbenchCapabilities(toolType);
 		const seen = new Set(candidates.map((c) => c.command.toLowerCase()));
 		for (const builtin of OMP_WORKBENCH_BUILTIN_COMMANDS) {
-			if (builtin.command === '/tree' && !caps.sessionTree) continue;
-			if (builtin.command === '/compact' && toolType !== 'omp' && toolType !== 'pi') continue;
-			if (
-				builtin.command === '/stack' &&
-				!caps.stackConfig &&
-				!caps.liveModes &&
-				!caps.liveConfigOptions
-			) {
-				continue;
-			}
+			if (!resolveWorkbenchCommand(builtin.command, toolType)) continue;
 			if (!seen.has(builtin.command.toLowerCase())) {
 				seen.add(builtin.command.toLowerCase());
 				candidates.push(builtin);
