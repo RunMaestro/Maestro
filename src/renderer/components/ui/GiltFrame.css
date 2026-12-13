@@ -1,22 +1,24 @@
 /* ---- The gilt frame -----------------------------------------------------
- * The ornate gold picture frame of the Did You Know art, cut into twelve
+ * The ornate gold picture frame of the Did You Know art, cut into sixteen
  * pieces so it fits any size without stretching an ornament: four corners, a
- * cartouche in the middle of each edge, and a one-bead rail tile per edge that
- * rounds to fill whatever is left. Every seam lands between two beads.
+ * cartouche in the middle of each edge, and a rail tile on each side of each
+ * cartouche that rounds to fill whatever is left.
  *
- * Sizes are the source painting's pixels times --gilt-s, which follows
- * --gilt-fr, the TOP rail's thickness on screen. The other rails keep the
- * painting's proportions (left and right are about 1.3x the top). Ported from
- * runmaestro.ai (src/components/v2/GiltFrame.tsx, "The gilt frame" in v2.css).
+ * The pieces come from scripts/cut-gilt-frame.py, which explains how they
+ * join without a seam. They are cut at the device pixels of a 24px top rail
+ * on a 2x display: a 48px master. Every size below is a master pixel count
+ * times --gilt-s, so at --gilt-fr: 24px each image is drawn 1:1 on a 2x
+ * screen and every piece lands on whole CSS pixels. Keep those counts in step
+ * with the script.
  */
 
 .gilt,
 .gilt-frame {
-	--gilt-s: calc(var(--gilt-fr, 22px) / 419);
-	--gilt-fr-t: var(--gilt-fr, 22px);
-	--gilt-fr-l: calc(551 * var(--gilt-s));
-	--gilt-fr-r: calc(547 * var(--gilt-s));
-	--gilt-fr-b: calc(421 * var(--gilt-s));
+	--gilt-s: calc(var(--gilt-fr, 22px) / 48);
+	--gilt-fr-t: calc(48 * var(--gilt-s));
+	--gilt-fr-l: calc(64 * var(--gilt-s));
+	--gilt-fr-r: calc(64 * var(--gilt-s));
+	--gilt-fr-b: calc(48 * var(--gilt-s));
 }
 
 /* The wrapper form: the frame takes room inside the element, the body sits in
@@ -85,72 +87,92 @@
 	background-size: 100% 100%;
 }
 
+/* The two rails of an edge split what the corners and the cartouche leave.
+   Each repeats its own tile (cut next to its own joins), rounded to a whole
+   number of tiles so both ends meet their neighbours at the same phase. */
 .gilt-edge > .gilt-rail {
 	flex: 1 1 0;
 	min-width: 0;
 	min-height: 0;
+	background-repeat: round;
+}
+.gilt-edge--t > .gilt-rail,
+.gilt-edge--b > .gilt-rail {
+	background-size: calc(8 * var(--gilt-s)) 100%;
+}
+.gilt-edge--l > .gilt-rail,
+.gilt-edge--r > .gilt-rail {
+	background-size: 100% calc(11 * var(--gilt-s));
 }
 
 /* Top: corner spacer, rail, cartouche, rail, corner spacer. */
 .gilt-edge--t > .gilt-sp:first-child {
-	width: calc(940 * var(--gilt-s));
+	width: calc(98 * var(--gilt-s));
 }
 .gilt-edge--t > .gilt-sp:last-child {
-	width: calc(934 * var(--gilt-s));
+	width: calc(104 * var(--gilt-s));
 }
 .gilt-edge--t > .gilt-orn {
-	width: calc(878 * var(--gilt-s));
+	width: calc(100 * var(--gilt-s));
 	background-image: url('../../assets/gilt-frame/e-t.webp');
 }
-.gilt-edge--t > .gilt-rail {
-	background: url('../../assets/gilt-frame/r-t.webp') 0 0 / calc(35 * var(--gilt-s)) 100% round;
+.gilt-edge--t > .gilt-rail:nth-child(2) {
+	background-image: url('../../assets/gilt-frame/r-t-a.webp');
+}
+.gilt-edge--t > .gilt-rail:nth-child(4) {
+	background-image: url('../../assets/gilt-frame/r-t-b.webp');
 }
 
 .gilt-edge--b > .gilt-sp:first-child {
-	width: calc(927 * var(--gilt-s));
+	width: calc(96 * var(--gilt-s));
 }
 .gilt-edge--b > .gilt-sp:last-child {
-	width: calc(936 * var(--gilt-s));
+	width: calc(102 * var(--gilt-s));
 }
 .gilt-edge--b > .gilt-orn {
-	width: calc(889 * var(--gilt-s));
+	width: calc(104 * var(--gilt-s));
 	background-image: url('../../assets/gilt-frame/e-b.webp');
 }
-.gilt-edge--b > .gilt-rail {
-	background: url('../../assets/gilt-frame/r-b.webp') 0 0 / calc(35 * var(--gilt-s)) 100% round;
+.gilt-edge--b > .gilt-rail:nth-child(2) {
+	background-image: url('../../assets/gilt-frame/r-b-a.webp');
+}
+.gilt-edge--b > .gilt-rail:nth-child(4) {
+	background-image: url('../../assets/gilt-frame/r-b-b.webp');
 }
 
-.gilt-edge--l > .gilt-sp:first-child {
-	height: calc(616 * var(--gilt-s));
+/* Sides: the corners reach 70 down (and up) each side, the cartouche is 36. */
+.gilt-edge--l > .gilt-sp,
+.gilt-edge--r > .gilt-sp {
+	height: calc(70 * var(--gilt-s));
 }
-.gilt-edge--l > .gilt-sp:last-child {
-	height: calc(594 * var(--gilt-s));
+.gilt-edge--l > .gilt-orn,
+.gilt-edge--r > .gilt-orn {
+	height: calc(36 * var(--gilt-s));
 }
 .gilt-edge--l > .gilt-orn {
-	height: calc(326 * var(--gilt-s));
 	background-image: url('../../assets/gilt-frame/e-l.webp');
 }
-.gilt-edge--l > .gilt-rail {
-	background: url('../../assets/gilt-frame/r-l.webp') 0 0 / 100% calc(32 * var(--gilt-s)) round;
-}
-
-.gilt-edge--r > .gilt-sp:first-child {
-	height: calc(615 * var(--gilt-s));
-}
-.gilt-edge--r > .gilt-sp:last-child {
-	height: calc(602 * var(--gilt-s));
-}
 .gilt-edge--r > .gilt-orn {
-	height: calc(319 * var(--gilt-s));
 	background-image: url('../../assets/gilt-frame/e-r.webp');
 }
-.gilt-edge--r > .gilt-rail {
-	background: url('../../assets/gilt-frame/r-r.webp') 0 0 / 100% calc(32 * var(--gilt-s)) round;
+.gilt-edge--l > .gilt-rail:nth-child(2) {
+	background-image: url('../../assets/gilt-frame/r-l-a.webp');
+}
+.gilt-edge--l > .gilt-rail:nth-child(4) {
+	background-image: url('../../assets/gilt-frame/r-l-b.webp');
+}
+.gilt-edge--r > .gilt-rail:nth-child(2) {
+	background-image: url('../../assets/gilt-frame/r-r-a.webp');
+}
+.gilt-edge--r > .gilt-rail:nth-child(4) {
+	background-image: url('../../assets/gilt-frame/r-r-b.webp');
 }
 
-/* The corners sit over the edges; their inner quarter is the opening, kept clear. */
+/* The corners sit over the edges' spacers; their inner quarter is the
+   opening, kept clear. */
 .gilt-corner {
 	position: absolute;
+	height: calc(70 * var(--gilt-s));
 	background-repeat: no-repeat;
 	background-size: 100% 100%;
 }
@@ -158,28 +180,24 @@
 .gilt-corner--tl {
 	left: 0;
 	top: 0;
-	width: calc(940 * var(--gilt-s));
-	height: calc(616 * var(--gilt-s));
+	width: calc(98 * var(--gilt-s));
 	background-image: url('../../assets/gilt-frame/c-tl.webp');
 }
 .gilt-corner--tr {
 	right: 0;
 	top: 0;
-	width: calc(934 * var(--gilt-s));
-	height: calc(615 * var(--gilt-s));
+	width: calc(104 * var(--gilt-s));
 	background-image: url('../../assets/gilt-frame/c-tr.webp');
 }
 .gilt-corner--bl {
 	left: 0;
 	bottom: 0;
-	width: calc(927 * var(--gilt-s));
-	height: calc(594 * var(--gilt-s));
+	width: calc(96 * var(--gilt-s));
 	background-image: url('../../assets/gilt-frame/c-bl.webp');
 }
 .gilt-corner--br {
 	right: 0;
 	bottom: 0;
-	width: calc(936 * var(--gilt-s));
-	height: calc(602 * var(--gilt-s));
+	width: calc(102 * var(--gilt-s));
 	background-image: url('../../assets/gilt-frame/c-br.webp');
 }

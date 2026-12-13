@@ -36,7 +36,8 @@ import { GlobalStatsMeta } from './GlobalStatsMeta';
 const ABOUT_DEFAULT_SIZE = { width: 640, height: 690 };
 
 /** Top rail of the gold frame, px: well under the Did You Know frame, so the
-    card keeps its room. The side rails come out about 1.3x this. */
+    card keeps its room. The side rails come out 4/3 of this, and at 24 the
+    pieces draw 1:1 on a 2x screen. */
 const ABOUT_FRAME_THICKNESS = 24;
 
 interface AboutModalProps {
