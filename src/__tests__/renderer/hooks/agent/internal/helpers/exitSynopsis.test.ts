@@ -20,14 +20,6 @@ vi.mock('../../../../../../shared/synopsis', async (importOriginal) => ({
 	parseSynopsis: vi.fn(),
 }));
 
-vi.mock('../../../../../../renderer/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 function makeDeps(): RunExitSynopsisDeps & {
 	spawn: ReturnType<typeof vi.fn>;
 	addHistory: ReturnType<typeof vi.fn>;

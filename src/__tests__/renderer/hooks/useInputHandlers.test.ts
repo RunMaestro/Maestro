@@ -21,11 +21,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import type { Session, BatchRunState } from '../../../renderer/types';
-import {
-	AGENT_MODES,
-	agentModeFields,
-	createMockSession as baseCreateMockSession,
-} from '../../helpers/mockSession';
+import { AGENT_MODES, agentModeFields, createMockSessionWithTab } from '../../helpers/mockSession';
 import { resetStores } from '../../helpers/resetStores';
 import { makeGrokCommandObservation } from '../../fixtures/grok-command-observation';
 import type { GrokCommandDiscoveryResult } from '../../../main/agents/grok-skills';
@@ -188,24 +184,17 @@ function createDefaultBatchState(overrides: Partial<BatchRunState> = {}): BatchR
 // Thin wrapper: pre-populates an AI tab so input handlers have a tab to
 // target.
 function createMockSession(overrides: Partial<Session> = {}): Session {
-	return baseCreateMockSession({
-		name: 'Test Agent',
-		cwd: '/test',
-		fullPath: '/test',
-		projectRoot: '/test',
-		aiTabs: [
-			{
-				id: 'tab-1',
-				name: 'Tab 1',
-				inputValue: '',
-				data: [],
-				stagedImages: [],
-			},
-		] as any,
-		activeTabId: 'tab-1',
-		terminalDraftInput: '',
-		...overrides,
-	});
+	return createMockSessionWithTab(
+		{
+			name: 'Test Agent',
+			cwd: '/test',
+			fullPath: '/test',
+			projectRoot: '/test',
+			terminalDraftInput: '',
+			...overrides,
+		},
+		{ name: 'Tab 1', data: [] } as any
+	);
 }
 
 function createMockDeps(overrides: Partial<UseInputHandlersDeps> = {}): UseInputHandlersDeps {

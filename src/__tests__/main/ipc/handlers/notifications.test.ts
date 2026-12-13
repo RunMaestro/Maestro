@@ -41,16 +41,6 @@ vi.mock('electron', async () => {
 	return createMockElectron({ Notification: MockNotification });
 });
 
-// Mock logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 // Mock deep-links module (used by notification click handler)
 vi.mock('../../../../main/deep-links', () => ({
 	parseDeepLink: vi.fn((url: string) => {

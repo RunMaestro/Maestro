@@ -119,16 +119,6 @@ vi.mock('../../../../main/codex-visualization', () => ({
 }));
 import { exportCodexVisualization } from '../../../../main/codex-visualization';
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 vi.mock('../../../../main/plugins/plugin-manager-singleton', () => ({
 	getActivePluginManager: vi.fn(),
 	isPluginsFeatureEnabled: vi.fn(),
@@ -437,17 +427,11 @@ describe('WebSocketMessageHandler', () => {
 							},
 						}),
 			};
-			const server = new Proxy(
-				{},
-				{
-					get: (_target, property) =>
-						property === 'setDeleteSessionCallback'
-							? (callback: MessageHandlerCallbacks['deleteSession']) => {
-									callbacks.deleteSession = callback;
-								}
-							: vi.fn(),
-				}
-			) as WebServer;
+			const server = {
+				registerCallbacks: (partial: Partial<MessageHandlerCallbacks>) => {
+					Object.assign(callbacks, partial);
+				},
+			} as unknown as WebServer;
 			registerSessionCrudCallbacks(server, {
 				getMainWindow: () => ({ webContents, isDestroyed: () => false }) as never,
 				sessionsStore: { get: () => [session] } as never,
@@ -4109,17 +4093,11 @@ describe('WebSocketMessageHandler', () => {
 						responseChannel = args.at(-1)!;
 					},
 				};
-				const server = new Proxy(
-					{},
-					{
-						get: (_target, property) =>
-							property === 'setExecuteCommandCallback'
-								? (executeCommand: MessageHandlerCallbacks['executeCommand']) => {
-										callbacks.executeCommand = executeCommand;
-									}
-								: vi.fn(),
-					}
-				) as WebServer;
+				const server = {
+					registerCallbacks: (partial: Partial<MessageHandlerCallbacks>) => {
+						Object.assign(callbacks, partial);
+					},
+				} as unknown as WebServer;
 				registerCommandCallbacks(server, {
 					getMainWindow: () => ({ isDestroyed: () => false, webContents }) as never,
 					getProcessManager: () => undefined,

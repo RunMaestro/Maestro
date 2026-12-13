@@ -12,7 +12,7 @@
  */
 
 import { create } from 'zustand';
-import { getModalActions, selectModalOpen, useModalStore } from './modalStore';
+import { selectModalOpen, useModalStore } from './modalStore';
 import type {
 	MovementPayload,
 	MovementStateSnapshot,
@@ -94,7 +94,7 @@ export function isConcertoStageOpen(): boolean {
 
 /** Raise the stage so a panel the user (or an agent) just pointed at is visible. */
 export function openConcertoStage(): void {
-	getModalActions().setConcertoStageOpen(true);
+	useModalStore.getState().openModal('concertoStage');
 }
 
 export interface MovementStoreActions {

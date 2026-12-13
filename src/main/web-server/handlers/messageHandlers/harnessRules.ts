@@ -10,6 +10,7 @@
 
 import { getHarnessRulesService } from '../../../harness-rules/harness-rules-service';
 import { HARNESS_RULE_UPDATES_SETTING } from '../../../../shared/harness-rules/status';
+import type { MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 const NOT_RUNNING = 'Harness rules are not available in this session';
@@ -90,3 +91,9 @@ export async function handleHarnessRulesSetEnabled(
 	const service = getHarnessRulesService();
 	reply({ success: true, ...(service ? { status: await service.getStatus() } : {}) });
 }
+
+export const HARNESS_RULES_HANDLERS: Record<string, MessageHandlerFn> = {
+	harness_rules_status: handleHarnessRulesStatus,
+	harness_rules_check: handleHarnessRulesCheck,
+	harness_rules_set_enabled: handleHarnessRulesSetEnabled,
+};

@@ -137,16 +137,6 @@ vi.mock('../../../../main/utils/statsCache', async (importOriginal) => ({
 
 vi.mock('../../../../main/history-manager', () => ({ getHistoryManager: vi.fn() }));
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 const ipc = createIpcMainHarness(ipcMain);
 
 describe('agentSessions IPC handlers', () => {

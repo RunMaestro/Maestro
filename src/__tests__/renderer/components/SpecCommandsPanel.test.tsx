@@ -15,10 +15,6 @@ vi.mock('../../../renderer/utils/openUrl', () => ({
 	openUrl: vi.fn(),
 }));
 
-vi.mock('../../../renderer/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 type CommandNamespace = 'speckit' | 'openspec' | 'bmad';
 
 interface ProviderCase {

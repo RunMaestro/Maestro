@@ -3,13 +3,7 @@ import path from 'path';
 import { walkLocalFileTree } from '../../../main/utils/file-tree-walk';
 import { ALWAYS_VISIBLE_MAX_ENTRIES } from '../../../shared/globUtils';
 
-vi.mock('fs/promises', () => ({
-	default: {
-		readdir: vi.fn(),
-		readFile: vi.fn(),
-		stat: vi.fn(),
-	},
-}));
+vi.mock('fs/promises', async () => (await import('../../helpers/mockFs')).createMockFsPromises());
 
 import fs from 'fs/promises';
 

@@ -461,4 +461,54 @@ describe('Modal', () => {
 			expect(onConfirm).toHaveBeenCalledTimes(1);
 		});
 	});
+
+	describe('backdrop dismissal after interacting inside card', () => {
+		it('closes on the first backdrop click after a click inside the modal card', () => {
+			const onClose = vi.fn();
+			render(
+				<LayerStackProvider>
+					<Modal
+						theme={mockTheme}
+						title="Detail Dialog"
+						priority={100}
+						onClose={onClose}
+						closeOnBackdropClick
+					>
+						<button type="button">Inside Action</button>
+					</Modal>
+				</LayerStackProvider>
+			);
+
+			const insideButton = screen.getByRole('button', { name: 'Inside Action' });
+			fireEvent.mouseDown(insideButton);
+			fireEvent.click(insideButton);
+			expect(onClose).not.toHaveBeenCalled();
+
+			const backdrop = screen.getByRole('dialog');
+			fireEvent.mouseDown(backdrop);
+			fireEvent.click(backdrop);
+			expect(onClose).toHaveBeenCalledTimes(1);
+		});
+
+		it('does not close when a drag starts inside the card and releases on the backdrop', () => {
+			const onClose = vi.fn();
+			render(
+				<LayerStackProvider>
+					<Modal
+						theme={mockTheme}
+						title="Detail Dialog"
+						priority={100}
+						onClose={onClose}
+						closeOnBackdropClick
+					>
+						<div>Selectable text</div>
+					</Modal>
+				</LayerStackProvider>
+			);
+
+			fireEvent.mouseDown(screen.getByText('Selectable text'));
+			fireEvent.click(screen.getByRole('dialog'));
+			expect(onClose).not.toHaveBeenCalled();
+		});
+	});
 });

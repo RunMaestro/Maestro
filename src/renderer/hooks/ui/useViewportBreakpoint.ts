@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { isCoarsePointer } from '../../utils/touch';
+import { useEventListener } from '../utils/useEventListener';
 
 export type Breakpoint = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
 
@@ -92,24 +93,22 @@ export function useViewportBreakpoint() {
 	const [isPhone, setIsPhone] = useState<boolean>(initialPhone);
 	const [isRightDrawer, setIsRightDrawer] = useState<boolean>(initialRightDrawer);
 
-	useEffect(() => {
-		const update = () => {
-			const nextBp = classify(window.innerWidth);
-			const nextPhone = computeIsPhone(window.innerWidth, window.innerHeight);
-			const nextRightDrawer = computeIsRightDrawer(window.innerWidth, nextPhone);
-			setBp((prev) => (prev === nextBp ? prev : nextBp));
-			setIsPhone((prev) => (prev === nextPhone ? prev : nextPhone));
-			setIsRightDrawer((prev) => (prev === nextRightDrawer ? prev : nextRightDrawer));
-			syncDocumentViewportAttrs(nextBp, nextPhone, nextRightDrawer);
-		};
-		update();
-		window.addEventListener('resize', update);
-		window.addEventListener('orientationchange', update);
-		return () => {
-			window.removeEventListener('resize', update);
-			window.removeEventListener('orientationchange', update);
-		};
+	const update = useCallback(() => {
+		const nextBp = classify(window.innerWidth);
+		const nextPhone = computeIsPhone(window.innerWidth, window.innerHeight);
+		const nextRightDrawer = computeIsRightDrawer(window.innerWidth, nextPhone);
+		setBp((prev) => (prev === nextBp ? prev : nextBp));
+		setIsPhone((prev) => (prev === nextPhone ? prev : nextPhone));
+		setIsRightDrawer((prev) => (prev === nextRightDrawer ? prev : nextRightDrawer));
+		syncDocumentViewportAttrs(nextBp, nextPhone, nextRightDrawer);
 	}, []);
+
+	useEffect(() => {
+		update();
+	}, [update]);
+
+	useEventListener('resize', update);
+	useEventListener('orientationchange', update);
 
 	return {
 		bp,

@@ -14,7 +14,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import type { Session, CustomAICommand } from '../../../renderer/types';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { createMockSessionWithTab } from '../../helpers/mockSession';
 import { AGENT_CAPABILITIES } from '../../../shared/maestro-lib/providers/capabilities';
 
 // ============================================================================
@@ -142,26 +142,18 @@ function seedCapabilitiesCache(): void {
 // Thin wrapper: populates an AI tab and terminal draft so remote command
 // dispatching code has state to operate on.
 function createMockSession(overrides: Partial<Session> = {}): Session {
-	return baseCreateMockSession({
-		name: 'Test Agent',
-		cwd: '/test',
-		fullPath: '/test',
-		projectRoot: '/test',
-		aiTabs: [
-			{
-				id: 'tab-1',
-				name: 'Tab 1',
-				inputValue: '',
-				data: [],
-				logs: [],
-				stagedImages: [],
-			},
-		] as any,
-		activeTabId: 'tab-1',
-		shellCwd: '/test',
-		terminalDraftInput: '',
-		...overrides,
-	});
+	return createMockSessionWithTab(
+		{
+			name: 'Test Agent',
+			cwd: '/test',
+			fullPath: '/test',
+			projectRoot: '/test',
+			shellCwd: '/test',
+			terminalDraftInput: '',
+			...overrides,
+		},
+		{ name: 'Tab 1', data: [] } as any
+	);
 }
 
 /** An agent whose target tab (`tab-1`) is itself mid-turn. */

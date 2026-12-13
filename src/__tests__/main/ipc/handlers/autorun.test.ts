@@ -31,28 +31,9 @@ vi.mock('electron', async () =>
 );
 
 // Mock fs/promises - use named exports to match how vitest handles the module
-vi.mock('fs/promises', () => ({
-	readdir: vi.fn(),
-	readFile: vi.fn(),
-	writeFile: vi.fn(),
-	stat: vi.fn(),
-	access: vi.fn(),
-	mkdir: vi.fn(),
-	unlink: vi.fn(),
-	rm: vi.fn(),
-	copyFile: vi.fn(),
-	default: {
-		readdir: vi.fn(),
-		readFile: vi.fn(),
-		writeFile: vi.fn(),
-		stat: vi.fn(),
-		access: vi.fn(),
-		mkdir: vi.fn(),
-		unlink: vi.fn(),
-		rm: vi.fn(),
-		copyFile: vi.fn(),
-	},
-}));
+vi.mock('fs/promises', async () =>
+	(await import('../../../helpers/mockFs')).createMockFsPromises()
+);
 
 // Don't mock path - use the real Node.js implementation
 
@@ -74,14 +55,9 @@ vi.mock('chokidar', () => ({
 }));
 
 // Mock electron-store
-vi.mock('electron-store', () => {
-	return {
-		default: vi.fn().mockImplementation(() => ({
-			get: vi.fn(),
-			set: vi.fn(),
-		})),
-	};
-});
+vi.mock('electron-store', async () =>
+	(await import('../../../helpers/mockElectronStore')).createElectronStoreMock()
+);
 
 // Mock store instances so the real getSshRemoteById() in stores/getters.ts
 // runs against this test's mockSettingsStore.
@@ -125,21 +101,6 @@ vi.mock('../../../../main/utils/remote-fs', () => ({
 	deleteRemote: mockDeleteRemote,
 	listTreeRemote: mockListTreeRemote,
 	statRemote: vi.fn(),
-}));
-
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
-// Mock Sentry so malformed-STATUS.json reporting has no real side effects
-vi.mock('../../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
 }));
 
 describe('autorun IPC handlers', () => {

@@ -9,6 +9,7 @@ import { clearGoalRunLaunches } from '../../../../renderer/hooks/remote/goalRunL
 import { createMockSession } from '../../../helpers/mockSession';
 import type { BatchRunConfig } from '../../../../shared/types';
 import type { AutoRunRemoteResult } from '../../../../shared/autoRunRemote';
+import { createAutoRunDeps } from './autoRunTestHelpers';
 
 const runtime = vi.hoisted(() => ({ web: false }));
 vi.mock('../../../../renderer/utils/runtimeContext', () => ({ isWebDesktop: () => runtime.web }));
@@ -47,20 +48,8 @@ let ownerStart:
 	  ) => void)
 	| undefined;
 const replies = new Map<string, AutoRunRemoteResult>();
-const deps = (startBatchRun = vi.fn()) => ({
-	setSessions: vi.fn(),
-	setAutoRunDocumentList: vi.fn(),
-	setAutoRunTree: vi.fn(),
-	setAutoRunIsLoadingDocuments: vi.fn(),
-	setAutoRunSetupModalOpen: vi.fn(),
-	setBatchRunnerModalOpen: vi.fn(),
-	setActiveRightTab: vi.fn(),
-	setRightPanelOpen: vi.fn(),
-	setActiveFocus: vi.fn(),
-	setSuccessFlashNotification: vi.fn(),
-	autoRunDocumentList: [],
-	startBatchRun,
-});
+const deps = (startBatchRun = vi.fn()) =>
+	createAutoRunDeps({ autoRunDocumentList: [], startBatchRun, setAutoRunTree: vi.fn() }) as any;
 
 beforeEach(() => {
 	vi.clearAllMocks();

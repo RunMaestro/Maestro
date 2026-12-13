@@ -6,16 +6,14 @@
  * by FileExplorerPanel in a future refactor.
  */
 
-import { useEffect, useRef, useCallback } from 'react';
-import { createPortal } from 'react-dom';
+import { useCallback } from 'react';
 import { FileText, Target, ExternalLink, FolderOpen, Copy } from 'lucide-react';
 import type { Theme } from '../types';
-import { useContextMenuPosition } from '../hooks/ui/useContextMenuPosition';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { getRevealLabel } from '../utils/platformUtils';
 import { useFileExplorerStore } from '../stores/fileExplorerStore';
-import { elevatedSurfaceStyle } from '../utils/elevatedSurface';
 import { openFileInDefaultApp, revealInFileManager } from '../services/fileActions';
+import { ContextMenu, ContextMenuDivider, ContextMenuItem } from './ui/ContextMenu';
 
 export interface FileContextMenuState {
 	x: number;
@@ -53,38 +51,12 @@ export function FileContextMenu({
 	projectRoot,
 	sshRemoteId,
 }: FileContextMenuProps) {
-	const menuRef = useRef<HTMLDivElement>(null);
-	const onDismissRef = useRef(onDismiss);
-	onDismissRef.current = onDismiss;
-
-	const { left, top, maxHeight, ready } = useContextMenuPosition(menuRef, menu.x, menu.y);
-
-	// Dismiss on click outside or Escape. The menu is portaled to document.body,
-	// so a click inside it doesn't reach this listener via the React tree - guard
-	// with an explicit contains() check instead of relying on stopPropagation.
-	useEffect(() => {
-		const handleMouseDown = (e: MouseEvent) => {
-			if (menuRef.current?.contains(e.target as Node)) return;
-			onDismissRef.current();
-		};
-		const handleKey = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') onDismissRef.current();
-		};
-		document.addEventListener('mousedown', handleMouseDown);
-		document.addEventListener('keydown', handleKey);
-		return () => {
-			document.removeEventListener('mousedown', handleMouseDown);
-			document.removeEventListener('keydown', handleKey);
-		};
-	}, []);
-
 	const handlePreview = useCallback(() => {
 		onPreview?.(menu.filePath);
 		onDismiss();
 	}, [menu.filePath, onPreview, onDismiss]);
 
 	const handleFocusInGraph = useCallback(() => {
-		// Derive relative path from absolute for the store action
 		const relativePath =
 			projectRoot && menu.filePath.startsWith(projectRoot)
 				? menu.filePath.slice(projectRoot.length + 1)
@@ -115,93 +87,64 @@ export function FileContextMenu({
 
 	const showDocGraph = isMarkdownFile(menu.fileName);
 
-	return createPortal(
-		<div
-			ref={menuRef}
-			className="fixed z-[10000] rounded-lg overflow-hidden whitespace-nowrap"
-			style={{
-				left,
-				top,
-				// A menu taller than the viewport pins to the top edge and runs off
-				// the bottom; the container is overflow-hidden, so those items are
-				// simply unreachable. Scroll instead of clipping.
-				maxHeight,
-				overflowY: 'auto',
-				opacity: ready ? 1 : 0,
-				...elevatedSurfaceStyle(theme),
-				minWidth: '11.25rem',
-			}}
-			onMouseDown={(e) => e.stopPropagation()}
+	return (
+		<ContextMenu
+			x={menu.x}
+			y={menu.y}
+			theme={theme}
+			onDismiss={onDismiss}
+			minWidth="11.25rem"
+			className="rounded-lg overflow-hidden whitespace-nowrap"
 		>
 			<div className="p-1">
-				{/* Preview */}
 				{onPreview && (
-					<button
+					<ContextMenuItem
+						theme={theme}
+						variant="padded"
+						icon={<FileText className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />}
+						label="Preview"
 						onClick={handlePreview}
-						className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-						style={{ color: theme.colors.textMain }}
-					>
-						<FileText className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
-						<span>Preview</span>
-					</button>
+					/>
 				)}
-
-				{/* Document Graph - markdown files only */}
 				{showDocGraph && (
-					<button
+					<ContextMenuItem
+						theme={theme}
+						variant="padded"
+						icon={<Target className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />}
+						label="Document Graph"
 						onClick={handleFocusInGraph}
-						className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-						style={{ color: theme.colors.textMain }}
-					>
-						<Target className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
-						<span>Document Graph</span>
-					</button>
+					/>
 				)}
-
-				{/* Open in Default App - a remote file opens its fetched copy */}
-				<button
+				<ContextMenuItem
+					theme={theme}
+					variant="padded"
+					icon={<ExternalLink className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />}
+					label="Open in Default App"
 					onClick={handleOpenInDefaultApp}
-					className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-					style={{ color: theme.colors.textMain }}
-				>
-					<ExternalLink className="w-3.5 h-3.5" style={{ color: theme.colors.accent }} />
-					<span>Open in Default App</span>
-				</button>
-
-				{/* Divider */}
-				<div className="my-1 border-t" style={{ borderColor: theme.colors.border }} />
-
-				{/* Copy Path */}
-				<button
+				/>
+				<ContextMenuDivider theme={theme} />
+				<ContextMenuItem
+					theme={theme}
+					variant="padded"
+					icon={<Copy className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />}
+					label="Copy Path"
 					onClick={handleCopyPath}
-					className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-					style={{ color: theme.colors.textMain }}
-				>
-					<Copy className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-					<span>Copy Path</span>
-				</button>
-
-				{/* Copy File Name */}
-				<button
+				/>
+				<ContextMenuItem
+					theme={theme}
+					variant="padded"
+					icon={<Copy className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />}
+					label="Copy File Name"
 					onClick={handleCopyFileName}
-					className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-					style={{ color: theme.colors.textMain }}
-				>
-					<Copy className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-					<span>Copy File Name</span>
-				</button>
-
-				{/* Reveal in Finder / Explorer - a remote file reveals its fetched copy */}
-				<button
+				/>
+				<ContextMenuItem
+					theme={theme}
+					variant="padded"
+					icon={<FolderOpen className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />}
+					label={getRevealLabel(window.maestro?.platform ?? '')}
 					onClick={handleRevealInFinder}
-					className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-					style={{ color: theme.colors.textMain }}
-				>
-					<FolderOpen className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-					<span>{getRevealLabel(window.maestro?.platform ?? '')}</span>
-				</button>
+				/>
 			</div>
-		</div>,
-		document.body
+		</ContextMenu>
 	);
 }

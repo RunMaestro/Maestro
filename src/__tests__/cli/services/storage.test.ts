@@ -21,14 +21,7 @@ import type { Group, SessionInfo, HistoryEntry, SshRemoteConfig } from '../../..
 const originalEnv = { ...process.env };
 
 // Mock the fs module
-vi.mock('fs', () => ({
-	readFileSync: vi.fn(),
-	writeFileSync: vi.fn(),
-	appendFileSync: vi.fn(),
-	existsSync: vi.fn(),
-	readdirSync: vi.fn(),
-	mkdirSync: vi.fn(),
-}));
+vi.mock('fs', async () => (await import('../../helpers/mockFs')).createMockFsSync());
 
 // Mock the os module
 vi.mock('os', () => ({

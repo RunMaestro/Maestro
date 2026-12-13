@@ -40,8 +40,6 @@ import {
 import { Spinner } from '../ui/Spinner';
 import type { Theme } from '../../types';
 import { useLayerStack } from '../../contexts/LayerStackContext';
-import { useModalLayer } from '../../hooks/ui/useModalLayer';
-import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { usePersistedPanelWidth } from '../../hooks/ui/usePersistedPanelWidth';
 import { useResizablePanel } from '../../hooks/ui/useResizablePanel';
 import { viewportModalSize } from '../../utils/modalSizing';
@@ -54,7 +52,6 @@ import {
 } from './previewPaneSizing';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { Modal, ModalFooter } from '../ui/Modal';
-import { ResizeHandles } from '../ui/ResizeHandles';
 import { useDebouncedCallback } from '../../hooks/utils';
 import {
 	buildGraphData,
@@ -489,14 +486,6 @@ export function DocumentGraphView({
 		}
 		setShowCloseConfirmation(true);
 	}, [confirmOnClose]);
-
-	/**
-	 * Register with layer stack for Escape handling
-	 */
-	useModalLayer(MODAL_PRIORITIES.DOCUMENT_GRAPH, undefined, handleEscapeRequest, {
-		focusTrap: 'lenient',
-		enabled: isOpen,
-	});
 
 	/**
 	 * Register depth slider dropdown with layer stack when open
@@ -1730,13 +1719,6 @@ export function DocumentGraphView({
 		// which already re-clamps the live size when the viewport changes.
 		[]
 	);
-	const resizableModal = useResizableModal({
-		resizeKey: 'document-graph',
-		defaultSize: defaultModalSize,
-		minSize: { width: 760, height: 500 },
-		enabled: isOpen,
-		externalRef: containerRef,
-	});
 
 	// Preview pane width: dragged by its left edge, remembered across opens.
 	const {
@@ -1791,33 +1773,24 @@ export function DocumentGraphView({
 	const totalNodesCount = documentCount + externalCount;
 
 	return (
-		<div
-			className="fixed inset-0 modal-overlay flex items-center justify-center z-[9999] animate-in fade-in duration-100"
-			onClick={handleEscapeRequest}
-		>
-			<div
-				ref={containerRef}
-				tabIndex={-1}
-				role="dialog"
-				aria-modal="true"
-				aria-label={title}
-				className="relative rounded-xl shadow-2xl border overflow-hidden flex flex-col outline-none"
-				style={{
-					...resizableModal.style,
-					backgroundColor: theme.colors.bgActivity,
-					borderColor: theme.colors.border,
-				}}
-				data-modal-resize-key="document-graph"
-				onClick={(e) => e.stopPropagation()}
+		<>
+			<Modal
+				theme={theme}
+				title={title}
+				priority={MODAL_PRIORITIES.DOCUMENT_GRAPH}
+				onClose={handleEscapeRequest}
+				closeOnBackdropClick
+				showHeader={false}
+				surfaceColor="bgActivity"
+				resizeKey="document-graph"
+				defaultSize={defaultModalSize}
+				minSize={{ width: 760, height: 500 }}
+				layerOptions={{ focusTrap: 'lenient', enabled: isOpen }}
+				cardRef={containerRef}
+				cardClassName="rounded-xl outline-none"
+				contentClassName="flex-1 flex flex-col min-h-0 overflow-hidden"
 				onKeyDown={handleContainerKeyDown}
 			>
-				<ResizeHandles
-					onResizeStart={resizableModal.onResizeStart}
-					accentColor={theme.colors.accent}
-					onResetSize={resizableModal.onResetSize}
-					canReset={resizableModal.canReset}
-				/>
-
 				{/* Header */}
 				<div
 					className="px-6 py-4 border-b flex items-center justify-between flex-shrink-0"
@@ -2765,7 +2738,26 @@ export function DocumentGraphView({
 						)}
 					</div>
 				</div>
-			</div>
+				{/* Click outside dropdowns to close them */}
+				{showLayoutDropdown && (
+					<div
+						className="fixed inset-0 z-40"
+						onClick={(e) => {
+							e.stopPropagation();
+							setShowLayoutDropdown(false);
+						}}
+					/>
+				)}
+				{showDepthSlider && (
+					<div
+						className="fixed inset-0 z-40"
+						onClick={(e) => {
+							e.stopPropagation();
+							setShowDepthSlider(false);
+						}}
+					/>
+				)}
+			</Modal>
 
 			{/* Screenshot Modal */}
 			{showScreenshotModal && (
@@ -2859,27 +2851,7 @@ export function DocumentGraphView({
 					<p style={{ color: theme.colors.textDim }}>Are you sure you want to close the {title}?</p>
 				</Modal>
 			)}
-
-			{/* Click outside dropdowns to close them */}
-			{showLayoutDropdown && (
-				<div
-					className="fixed inset-0 z-40"
-					onClick={(e) => {
-						e.stopPropagation();
-						setShowLayoutDropdown(false);
-					}}
-				/>
-			)}
-			{showDepthSlider && (
-				<div
-					className="fixed inset-0 z-40"
-					onClick={(e) => {
-						e.stopPropagation();
-						setShowDepthSlider(false);
-					}}
-				/>
-			)}
-		</div>
+		</>
 	);
 }
 

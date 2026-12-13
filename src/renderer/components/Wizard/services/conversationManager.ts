@@ -1246,15 +1246,6 @@ export function createAssistantMessage(
 }
 
 /**
- * Helper function to determine if conversation should auto-proceed
- */
-export function shouldAutoProceed(response: ParsedResponse): boolean {
-	return (
-		response.parseSuccess && response.structured !== null && isReadyToProceed(response.structured)
-	);
-}
-
-/**
  * Generate a unique log entry ID
  */
 function generateLogEntryId(): string {
@@ -1288,38 +1279,3 @@ export function convertWizardMessagesToLogEntries(messages: WizardMessage[]): Lo
 		return logEntry;
 	});
 }
-
-/**
- * Create initial log entries for a Project Discovery tab.
- *
- * This prepends a system message indicating the conversation was from the
- * wizard setup, then includes the full conversation history.
- *
- * @param messages The wizard's conversation history
- * @param projectName The project name for the header message
- * @returns LogEntry[] with header and conversation
- */
-export function createProjectDiscoveryLogs(
-	messages: WizardMessage[],
-	projectName: string
-): LogEntry[] {
-	const logs: LogEntry[] = [];
-
-	// Add a system message to indicate this is from the wizard
-	logs.push({
-		id: generateLogEntryId(),
-		timestamp: Date.now(),
-		source: 'system',
-		text: `📋 Project Discovery conversation from setup wizard for "${projectName || 'your project'}"`,
-	});
-
-	// Add the converted conversation history
-	logs.push(...convertWizardMessagesToLogEntries(messages));
-
-	return logs;
-}
-
-/**
- * Default name for the Project Discovery tab
- */
-export const PROJECT_DISCOVERY_TAB_NAME = 'Project Discovery';

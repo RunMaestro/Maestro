@@ -37,10 +37,6 @@ const handlers = ipc.handlers;
 // No SSH remote: every handler runs the local git.
 vi.mock('../../../../../main/stores', () => ({ getSshRemoteById: () => undefined }));
 
-vi.mock('../../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 const gitAvailable = spawnSync('git', ['--version'], { timeout: 5000 }).status === 0;
 
 // Git exports its repository-location variables (GIT_DIR and friends) to hooks,

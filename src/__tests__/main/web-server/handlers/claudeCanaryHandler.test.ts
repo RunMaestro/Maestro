@@ -5,19 +5,10 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 vi.mock('../../../../main/plugins/plugin-manager-singleton', () => ({
 	getPluginManager: () => null,
 	getActivePluginManager: () => null,
 	isPluginsFeatureEnabled: () => false,
-}));
-
-vi.mock('../../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
 }));
 
 const getClaudeTuiCanary = vi.fn();

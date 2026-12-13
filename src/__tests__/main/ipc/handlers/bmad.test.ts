@@ -21,15 +21,6 @@ vi.mock('../../../../main/bmad-manager', () => ({
 	refreshBmadPrompts: vi.fn(),
 }));
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 describe('bmad IPC handlers', () => {
 	const ipc = createIpcMainHarness(ipcMain);
 	const handlers = ipc.handlers;

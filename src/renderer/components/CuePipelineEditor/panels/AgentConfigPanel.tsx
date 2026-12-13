@@ -6,7 +6,7 @@
  * membership display.
  */
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { AlertOctagon, ExternalLink, ShieldAlert } from 'lucide-react';
 import type { CuePermissionMode } from '../../../../shared/cue/policy-contracts';
 import type { Theme } from '../../../types';
@@ -19,8 +19,7 @@ import {
 	type CuePipeline,
 	type IncomingAgentEdgeInfo,
 } from '../../../../shared/cue-pipeline-types';
-import { useDebouncedCallback } from '../../../hooks/utils';
-import { registerPendingEdit } from '../../../hooks/cue/pendingEditsRegistry';
+import { CueStatusBanner } from '../../CueModal/shared';
 import type { IncomingTriggerEdgeInfo } from './NodeConfigPanel';
 import { EdgePromptRow } from './EdgePromptRow';
 import { CueSelect } from './CueSelect';
@@ -28,6 +27,7 @@ import { UpstreamSourcesPanel } from './UpstreamSourcesPanel';
 import { AgentTurnSettings } from './AgentTurnSettings';
 import { computeTransitiveUpstream } from '../utils/transitiveUpstream';
 import { getInputStyle, getLabelStyle } from './triggers/triggerConfigStyles';
+import { useDebouncedNodeField } from './useDebouncedNodeField';
 
 interface AgentConfigPanelProps {
 	node: PipelineNode;
@@ -82,71 +82,32 @@ export function AgentConfigPanel({
 			: null;
 	const inputSourceValue = singleTriggerEdge ? singleTriggerEdge.prompt : (data.inputPrompt ?? '');
 
-	const [localInputPrompt, setLocalInputPrompt] = useState(inputSourceValue);
-	const [localOutputPrompt, setLocalOutputPrompt] = useState(data.outputPrompt ?? '');
-
-	useEffect(() => {
-		setLocalInputPrompt(inputSourceValue);
-	}, [inputSourceValue]);
-
-	useEffect(() => {
-		setLocalOutputPrompt(data.outputPrompt ?? '');
-	}, [data.outputPrompt]);
-
-	const { debouncedCallback: debouncedUpdateInput, flush: flushInput } = useDebouncedCallback(
-		(...args: unknown[]) => {
-			const value = args[0] as string;
+	const { value: localInputPrompt, setValue: setLocalInputPrompt } = useDebouncedNodeField(
+		inputSourceValue,
+		(value) => {
 			if (singleTriggerEdge && onUpdateEdgePrompt) {
 				onUpdateEdgePrompt(singleTriggerEdge.edgeId, value);
 			} else {
 				onUpdateNode(node.id, { inputPrompt: value } as Partial<AgentNodeData>);
 			}
-		},
-		300
+		}
 	);
 
-	const { debouncedCallback: debouncedUpdateOutput, flush: flushOutput } = useDebouncedCallback(
-		(...args: unknown[]) => {
-			const outputPrompt = args[0] as string;
+	const { value: localOutputPrompt, setValue: setLocalOutputPrompt } = useDebouncedNodeField(
+		data.outputPrompt ?? '',
+		(outputPrompt) => {
 			onUpdateNode(node.id, { outputPrompt } as Partial<AgentNodeData>);
-		},
-		300
+		}
 	);
-
-	// Flush any pending prompt writes on unmount. Combined with the `key={node.id}`
-	// applied by the parent, this guarantees the user's last keystrokes commit to
-	// THIS node before the component is torn down on selection change - otherwise
-	// the 300ms debounce would race against React unmount and drop the edit.
-	//
-	// Also register with the pending-edits registry so `handleSave` can flush
-	// this panel's pending writes before it reads pipelineState - clicking Save
-	// within 300ms of a keystroke would otherwise persist stale/empty prompts.
-	useEffect(() => {
-		const unregister = registerPendingEdit(() => {
-			flushInput();
-			flushOutput();
-		});
-		return () => {
-			flushInput();
-			flushOutput();
-			unregister();
-		};
-	}, [flushInput, flushOutput]);
 
 	const handleInputPromptChange = useCallback(
-		(e: React.ChangeEvent<HTMLTextAreaElement>) => {
-			setLocalInputPrompt(e.target.value);
-			debouncedUpdateInput(e.target.value);
-		},
-		[debouncedUpdateInput]
+		(e: React.ChangeEvent<HTMLTextAreaElement>) => setLocalInputPrompt(e.target.value),
+		[setLocalInputPrompt]
 	);
 
 	const handleOutputPromptChange = useCallback(
-		(e: React.ChangeEvent<HTMLTextAreaElement>) => {
-			setLocalOutputPrompt(e.target.value);
-			debouncedUpdateOutput(e.target.value);
-		},
-		[debouncedUpdateOutput]
+		(e: React.ChangeEvent<HTMLTextAreaElement>) => setLocalOutputPrompt(e.target.value),
+		[setLocalOutputPrompt]
 	);
 
 	// Single pass over `pipelines` derives both values we need downstream:
@@ -600,54 +561,37 @@ export function AgentConfigPanel({
 				</div>
 
 				{data.permissionMode === 'full' ? (
-					<div
+					<CueStatusBanner
+						theme={theme}
+						tone={hasExternalTrigger ? 'error' : 'warning'}
 						role="alert"
-						data-testid="agent-permission-full-warning"
-						style={{
-							display: 'flex',
-							alignItems: 'flex-start',
-							justifyContent: 'space-between',
-							gap: 8,
-							padding: '6px 8px',
-							borderRadius: 6,
-							fontSize: 11,
-							backgroundColor: hasExternalTrigger
-								? `${theme.colors.error}15`
-								: `${theme.colors.warning}15`,
-							border: `1px solid ${hasExternalTrigger ? `${theme.colors.error}60` : `${theme.colors.warning}60`}`,
-							color: hasExternalTrigger ? theme.colors.error : theme.colors.warning,
-						}}
+						density="compact"
+						testId="agent-permission-full-warning"
+						icon={hasExternalTrigger ? <AlertOctagon size={13} /> : <ShieldAlert size={13} />}
+						action={
+							<button
+								type="button"
+								onClick={() => onUpdateNode(node.id, { permissionMode: 'standard' })}
+								style={{
+									padding: '2px 8px',
+									borderRadius: 4,
+									fontSize: 10,
+									fontWeight: 600,
+									backgroundColor: theme.colors.bgMain,
+									border: `1px solid ${hasExternalTrigger ? `${theme.colors.error}60` : `${theme.colors.warning}60`}`,
+									color: hasExternalTrigger ? theme.colors.error : theme.colors.warning,
+									cursor: 'pointer',
+									flexShrink: 0,
+								}}
+							>
+								Use Standard
+							</button>
+						}
 					>
-						<span style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 6 }}>
-							{hasExternalTrigger ? (
-								<AlertOctagon size={13} style={{ flexShrink: 0, marginTop: 1 }} />
-							) : (
-								<ShieldAlert size={13} style={{ flexShrink: 0, marginTop: 1 }} />
-							)}
-							<span>
-								{hasExternalTrigger
-									? 'CRITICAL (Tier 3): External triggers can invoke this agent with unattended full filesystem & shell access. Requires a scoped Tier 3 confirmation waiver.'
-									: 'Unattended full access bypasses interactive tool permission prompts during Cue runs.'}
-							</span>
-						</span>
-						<button
-							type="button"
-							onClick={() => onUpdateNode(node.id, { permissionMode: 'standard' })}
-							style={{
-								padding: '2px 8px',
-								borderRadius: 4,
-								fontSize: 10,
-								fontWeight: 600,
-								backgroundColor: theme.colors.bgMain,
-								border: `1px solid ${hasExternalTrigger ? `${theme.colors.error}60` : `${theme.colors.warning}60`}`,
-								color: hasExternalTrigger ? theme.colors.error : theme.colors.warning,
-								cursor: 'pointer',
-								flexShrink: 0,
-							}}
-						>
-							Use Standard
-						</button>
-					</div>
+						{hasExternalTrigger
+							? 'CRITICAL (Tier 3): External triggers can invoke this agent with unattended full filesystem & shell access. Requires a scoped Tier 3 confirmation waiver.'
+							: 'Unattended full access bypasses interactive tool permission prompts during Cue runs.'}
+					</CueStatusBanner>
 				) : hasExternalTrigger && !data.permissionMode ? (
 					<div style={{ fontSize: 10, color: theme.colors.textDim }}>
 						External triggers run under your Cue Safety preset&apos;s default permission mode (never

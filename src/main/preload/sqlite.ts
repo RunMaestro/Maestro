@@ -13,6 +13,7 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import { SQLITE_STATEMENT_LOGGED_CHANNEL } from '../../shared/sqlite/statementLog';
 import type {
 	SqliteBlobRequest,
@@ -167,11 +168,8 @@ export function createSqliteApi() {
 		 * Hear each database whose statement log changed, by path (the one
 		 * `open` reported as `displayPath`). Returns the unsubscribe.
 		 */
-		onStatementLogged: (callback: (databasePath: string) => void): (() => void) => {
-			const handler = (_event: unknown, databasePath: string) => callback(databasePath);
-			ipcRenderer.on(SQLITE_STATEMENT_LOGGED_CHANNEL, handler);
-			return () => ipcRenderer.removeListener(SQLITE_STATEMENT_LOGGED_CHANNEL, handler);
-		},
+		onStatementLogged: (callback: (databasePath: string) => void): (() => void) =>
+			subscribeIpc(SQLITE_STATEMENT_LOGGED_CHANNEL, callback),
 
 		/**
 		 * Write one BLOB cell to `destPath`, whole. The row is named by its rowid

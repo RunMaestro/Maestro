@@ -53,10 +53,6 @@ vi.mock('../../../../main/process-manager/handlers/StdoutHandler', () => ({
 	setUniversalWorkbenchObserver: vi.fn(),
 }));
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 vi.mock('../../../../main/omp-workbench/ompConfigReader', () => ({
 	listScratchpadFolderCandidates: vi.fn().mockResolvedValue([]),
 	normalizeRpcTreeResponse: vi.fn(),

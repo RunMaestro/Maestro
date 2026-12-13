@@ -9,8 +9,6 @@ import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs';
 
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
-
 import { DateTime } from 'luxon';
 import { Link, Transferable } from '../../../shared/dataview';
 import {

@@ -393,6 +393,10 @@ export class ClaudeOutputParser extends BaseOutputParser {
 			// When thinking blocks are present, emit them as partial content for thinking-chunk events
 			const contentToEmit = thinkingText || text;
 			const callUsage = this.newCallUsage(msg);
+			const usage =
+				msg.modelUsage || msg.usage || msg.total_cost_usd !== undefined
+					? this.extractUsageFromRaw(msg)
+					: null;
 
 			return {
 				type: 'text',
@@ -402,6 +406,7 @@ export class ClaudeOutputParser extends BaseOutputParser {
 				isReasoning: thinkingText.length > 0 || undefined,
 				toolUseBlocks: toolUseBlocks.length > 0 ? toolUseBlocks : undefined,
 				parentToolUseId: normalizeParentToolUseId(msg),
+				...(usage ? { usage } : {}),
 				...(callUsage ? { callUsage } : {}),
 				raw: msg,
 			};

@@ -1,4 +1,3 @@
-import { Worker } from 'node:worker_threads';
 import path from 'node:path';
 import { app } from 'electron';
 import type {
@@ -11,54 +10,31 @@ import { memoryApiCredentialPresence } from './memory-provider-discovery';
 import { getActingUser } from '../web-server/auth/acting-user';
 import { getProviderAccountDirs } from '../agents/provider-account-dirs';
 import { defaultHistoryRoots } from '../storage/historical-inventory';
-interface PendingMemoryRequest {
-	resolve: (value: unknown) => void;
-	reject: (error: Error) => void;
-	timer: NodeJS.Timeout;
-}
+import { WorkerRpcClient } from '../utils/worker-rpc';
 export class PianolaMemoryHost {
-	private worker: Worker | null = null;
-	private sequence = 0;
-	private pending = new Map<number, PendingMemoryRequest>();
+	private readonly rpc: WorkerRpcClient;
 	constructor(
 		private readonly enabled: () => boolean,
 		private readonly discoverCliProviders: () => Promise<MemoryCliProviderInfo[]> = async () => [],
 		private readonly cliEnvironments: () => MemoryCliEnvironments = () => ({})
-	) {}
-	reconcile() {
-		this.worker?.postMessage({ featureEnabled: this.enabled() });
-	}
-	private connect() {
-		if (this.worker) return this.worker;
-		const worker = new Worker(path.join(__dirname, 'memory-worker.js'), {
-			workerData: {
+	) {
+		this.rpc = new WorkerRpcClient({
+			scriptPath: path.join(__dirname, 'memory-worker.js'),
+			workerData: () => ({
 				directory: app.getPath('userData'),
 				featureEnabled: this.enabled(),
 				cliEnvironments: this.cliEnvironments(),
-			},
+			}),
+			requestTimeoutMs: 300_000,
+			createTimeoutError: () =>
+				new Error('Memory operation timed out; inspect processing status before retrying'),
+			createUnavailableError: (reason, exitCode) =>
+				reason instanceof Error ? reason : new Error('Memory worker exited: ' + exitCode),
+			createClosedError: () => new Error('Memory worker stopped'),
 		});
-		worker.on('message', (message: { id: number; result?: unknown; error?: string }) => {
-			const pending = this.pending.get(message.id);
-			if (!pending) return;
-			clearTimeout(pending.timer);
-			this.pending.delete(message.id);
-			if (message.error) pending.reject(new Error(message.error));
-			else pending.resolve(message.result);
-		});
-		const fail = (error: Error) => {
-			for (const p of this.pending.values()) {
-				clearTimeout(p.timer);
-				p.reject(error);
-			}
-			this.pending.clear();
-			this.worker = null;
-		};
-		worker.on('error', fail);
-		worker.on('exit', (code) => {
-			if (this.worker === worker) fail(new Error('Memory worker exited: ' + code));
-		});
-		this.worker = worker;
-		return worker;
+	}
+	reconcile() {
+		this.rpc.notify({ featureEnabled: this.enabled() });
 	}
 	/** Forward private requests with request-scoped CLI discovery and environment metadata. */
 	async request(request: MemoryRequest): Promise<unknown> {
@@ -128,29 +104,13 @@ export class PianolaMemoryHost {
 			memoryCliEnvironments: MemoryCliEnvironments;
 		}
 	) {
-		const worker = this.connect();
-		const id = ++this.sequence;
-		return new Promise<unknown>((resolve, reject) => {
-			const timer = setTimeout(() => {
-				this.pending.delete(id);
-				reject(new Error('Memory operation timed out; inspect processing status before retrying'));
-			}, 300000);
-			this.pending.set(id, { resolve, reject, timer });
-			worker.postMessage({ id, request, ...cli });
-		});
+		return this.rpc.call('request', request, cli);
 	}
 	async stop() {
-		if (this.worker) {
-			const worker = this.worker;
+		if (this.rpc.isRunning()) {
 			// A failed/timed-out drain is not permission to kill a sender or claim completion.
 			await this.send({ action: 'transport-drain' });
-			for (const request of this.pending.values()) {
-				clearTimeout(request.timer);
-				request.reject(new Error('Memory worker stopped'));
-			}
-			this.pending.clear();
-			this.worker = null;
-			await worker.terminate();
+			await this.rpc.dispose();
 		}
 	}
 }

@@ -24,16 +24,6 @@ vi.mock('../../main/utils/execFile', () => ({
 	execFileNoThrow: vi.fn(),
 }));
 
-// Mock logger
-vi.mock('../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 // Mock fs
 vi.mock('fs', () => ({
 	default: {

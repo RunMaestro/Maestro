@@ -7,7 +7,7 @@
 import path from 'path';
 import fs from 'fs/promises';
 import { logger } from '../../../utils/logger';
-import { LOG_CONTEXT } from './shared';
+import { LOG_CONTEXT, type MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 /**
@@ -188,3 +188,8 @@ async function buildFileTree(
 		return [];
 	}
 }
+
+export const FILE_TREE_HANDLERS: Record<string, MessageHandlerFn> = {
+	refresh_file_tree: handleRefreshFileTree,
+	get_file_tree: handleGetFileTree,
+};

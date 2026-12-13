@@ -1,15 +1,15 @@
 import { Check, Cloud, ExternalLink, Folder, FolderSync, RotateCcw, X } from 'lucide-react';
-import type { Theme } from '../../../../../types';
 import { getOpenInLabel } from '../../../../../utils/platformUtils';
-import type { SyncStorageState } from '../types';
+import { isWebDesktop } from '../../../../../utils/runtimeContext';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
+import type { SettingsSectionProps } from '../../../settingsSections';
+import { useSyncStorageState } from '../hooks';
 
-interface StorageLocationSectionProps {
-	theme: Theme;
-	syncStorage: SyncStorageState;
-}
+export function StorageLocationSection({ theme, isOpen }: SettingsSectionProps) {
+	const remote = isWebDesktop();
+	const syncStorage = useSyncStorageState({ isOpen: isOpen && !remote });
+	if (remote) return null;
 
-export function StorageLocationSection({ theme, syncStorage }: StorageLocationSectionProps) {
 	const {
 		defaultStoragePath,
 		customSyncPath,

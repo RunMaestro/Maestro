@@ -18,16 +18,7 @@ vi.mock('electron-store', () => {
 });
 
 // Mock fs
-vi.mock('fs', () => ({
-	default: {
-		existsSync: vi.fn(),
-		mkdirSync: vi.fn(),
-		readFileSync: vi.fn(),
-	},
-	existsSync: vi.fn(),
-	mkdirSync: vi.fn(),
-	readFileSync: vi.fn(),
-}));
+vi.mock('fs', async () => (await import('../../helpers/mockFs')).createMockFsSync());
 
 import { getCustomSyncPath, getEarlySettings } from '../../../main/stores/utils';
 import type { BootstrapSettings } from '../../../main/stores/types';

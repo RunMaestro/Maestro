@@ -1,0 +1,200 @@
+/**
+ * CelebrationOverlay - Shared full-screen celebration modal chrome
+ *
+ * Encapsulates the common scaffolding used by Maestro's celebration overlays
+ * (StandingOvationOverlay, FirstRunCelebration, KeyboardMasteryCelebration):
+ * - Dark backdrop with fade-in and click-to-dismiss
+ * - LayerStack registration via useModalLayer
+ * - Confetti launcher honoring `disableConfetti` and `prefers-reduced-motion`,
+ *   with unmount-safe cleanup of all delayed bursts and the delayed close timer
+ * - Escape / optional Enter dismissal (IME-guarded)
+ * - Centered, themed card chrome with zoom-in / fade-out close transition
+ */
+
+import {
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+	type CSSProperties,
+	type ReactNode,
+} from 'react';
+import confetti, { type Options as ConfettiOptions } from 'canvas-confetti';
+import type { Theme } from '../../types';
+import { useModalLayer } from '../../hooks/ui/useModalLayer';
+import { useEventListener } from '../../hooks/utils/useEventListener';
+import { Z_LAYERS } from '../../constants/zLayers';
+import { isImeComposing } from '../../utils/ime';
+
+/** Celebratory confetti color palette shared across celebration overlays. */
+export const CELEBRATION_CONFETTI_COLORS = [
+	'#FFD700', // Gold
+	'#FF6B6B', // Red
+	'#4ECDC4', // Teal
+	'#45B7D1', // Blue
+	'#FFA726', // Orange
+	'#BA68C8', // Purple
+	'#F48FB1', // Pink
+	'#FFEAA7', // Yellow
+];
+
+export type ConfettiLauncher = (options: ConfettiOptions, delayMs?: number) => void;
+
+export interface CelebrationOverlayRenderProps {
+	isClosing: boolean;
+	handleClose: () => void;
+}
+
+export interface CelebrationOverlayProps {
+	theme: Theme;
+	priority: number;
+	layerName: string;
+	ariaLabel?: string;
+	borderColor: string;
+	boxShadow?: string;
+	maxWidthClass?: string;
+	backdropOpacity?: number;
+	transitionDurationClass?: string;
+	cardClassName?: string;
+	cardStyle?: CSSProperties;
+	closeDelayMs?: number;
+	closeOnEnter?: boolean;
+	disableConfetti?: boolean;
+	onFireConfetti?: (launch: ConfettiLauncher) => void;
+	onClose: () => void;
+	children: ReactNode | ((ctx: CelebrationOverlayRenderProps) => ReactNode);
+}
+
+export function CelebrationOverlay({
+	theme,
+	priority,
+	layerName,
+	ariaLabel,
+	borderColor,
+	boxShadow,
+	maxWidthClass = 'max-w-lg',
+	backdropOpacity = 0.85,
+	transitionDurationClass = 'duration-500',
+	cardClassName = '',
+	cardStyle,
+	closeDelayMs = 1000,
+	closeOnEnter = true,
+	disableConfetti = false,
+	onFireConfetti,
+	onClose,
+	children,
+}: CelebrationOverlayProps): JSX.Element {
+	const containerRef = useRef<HTMLDivElement>(null);
+	const onCloseRef = useRef(onClose);
+	onCloseRef.current = onClose;
+	const onFireConfettiRef = useRef(onFireConfetti);
+	onFireConfettiRef.current = onFireConfetti;
+
+	const isClosingRef = useRef(false);
+	const [isClosing, setIsClosing] = useState(false);
+	const timeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+	const scheduleTimeout = useCallback((fn: () => void, delayMs: number) => {
+		const id = setTimeout(fn, delayMs);
+		timeoutsRef.current.push(id);
+		return id;
+	}, []);
+
+	const fireConfetti = useCallback(() => {
+		if (disableConfetti) return;
+		if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
+
+		const launch: ConfettiLauncher = (options, delayMs) => {
+			const trigger = () => {
+				confetti({
+					zIndex: Z_LAYERS.CONFETTI,
+					disableForReducedMotion: true,
+					...options,
+				});
+			};
+			if (delayMs && delayMs > 0) {
+				scheduleTimeout(trigger, delayMs);
+			} else {
+				trigger();
+			}
+		};
+
+		onFireConfettiRef.current?.(launch);
+	}, [disableConfetti, scheduleTimeout]);
+
+	// Fire opening confetti once on mount and clean up all scheduled timers on unmount.
+	useEffect(() => {
+		fireConfetti();
+		return () => {
+			timeoutsRef.current.forEach(clearTimeout);
+			timeoutsRef.current = [];
+		};
+	}, []);
+
+	const handleClose = useCallback(() => {
+		if (isClosingRef.current) return;
+		isClosingRef.current = true;
+		setIsClosing(true);
+
+		fireConfetti();
+
+		scheduleTimeout(() => {
+			onCloseRef.current();
+		}, closeDelayMs);
+	}, [fireConfetti, scheduleTimeout, closeDelayMs]);
+
+	const handleCloseRef = useRef(handleClose);
+	handleCloseRef.current = handleClose;
+
+	useModalLayer(priority, layerName, () => handleCloseRef.current());
+
+	useEventListener('keydown', (e) => {
+		if (!closeOnEnter) return;
+		const ke = e as KeyboardEvent;
+		if (isImeComposing(ke)) return;
+		if (ke.key === 'Enter' || ke.key === 'Escape') {
+			ke.preventDefault();
+			handleCloseRef.current();
+		}
+	});
+
+	useEffect(() => {
+		containerRef.current?.focus();
+	}, []);
+
+	return (
+		<>
+			<div
+				className={`fixed inset-0 z-[99997] animate-in fade-in ${transitionDurationClass}`}
+				onClick={handleClose}
+				style={{
+					backgroundColor: `rgba(0, 0, 0, ${backdropOpacity})`,
+				}}
+			/>
+
+			<div
+				ref={containerRef}
+				className="fixed inset-0 flex items-center justify-center z-[99999] pointer-events-none p-4"
+				role="dialog"
+				aria-modal="true"
+				aria-label={ariaLabel ?? layerName}
+				tabIndex={-1}
+			>
+				<div
+					className={`relative ${maxWidthClass} w-full rounded-2xl shadow-2xl overflow-hidden transition-all ${transitionDurationClass} pointer-events-auto ${
+						isClosing ? 'opacity-0 scale-95' : 'animate-in zoom-in-95'
+					} ${cardClassName}`.trim()}
+					onClick={(e) => e.stopPropagation()}
+					style={{
+						backgroundColor: theme.colors.bgSidebar,
+						border: `2px solid ${borderColor}`,
+						boxShadow: boxShadow ?? `0 0 40px ${borderColor}40`,
+						...cardStyle,
+					}}
+				>
+					{typeof children === 'function' ? children({ isClosing, handleClose }) : children}
+				</div>
+			</div>
+		</>
+	);
+}

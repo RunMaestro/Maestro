@@ -31,7 +31,7 @@
  *   the Agents tab filter and the quota badges.
  */
 
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useMemo } from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, Coins, Database, RefreshCw } from 'lucide-react';
 import { Spinner } from '../ui/Spinner';
 import type { Theme } from '../../types';
@@ -47,14 +47,17 @@ import { parseProviderProfileKey } from '../../../shared/providerProfiles';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import { COLORBLIND_AGENT_PALETTE } from '../../constants/colorblindPalettes';
 import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
-import { BAR_CHART_GRID_CLASS, BAR_CHART_GRID_STYLE, BAR_CHART_ROW_STYLE } from './chartUtils';
 import { ChartErrorBoundary } from './ChartErrorBoundary';
-import { ChartTooltip } from '../widgets';
 import { DashboardPanelState } from './DashboardPanelState';
 import { MetricCard } from './SummaryCards';
-import { ShowMoreButton } from './ShowMoreButton';
 import { formatTokenSlice, TokenSpeedStats } from './TokenSpeedStats';
 import { useTokenUsage } from './useTokenUsage';
+import {
+	HorizontalBarList,
+	VerticalBarChart,
+	type HorizontalBarItem,
+	type VerticalBarItem,
+} from './primitives';
 
 interface TokenStatsProps {
 	timeRange: StatsTimeRange;
@@ -134,119 +137,62 @@ const Breakdown = memo(function Breakdown({
 	testId,
 	rowTitle,
 }: BreakdownProps) {
-	const [hovered, setHovered] = useState<{ group: TokenUsageGroup; x: number; y: number } | null>(
-		null
-	);
-
-	const [visibleCount, setVisibleCount] = useState(BREAKDOWN_PAGE_SIZE);
-	// A new range is a new list: fold back to the first page.
-	useEffect(() => setVisibleCount(BREAKDOWN_PAGE_SIZE), [groups]);
-
-	// Scale against every group, not just the visible page, so a bar keeps its
-	// length when the list expands.
-	const max = useMemo(
+	const items = useMemo<HorizontalBarItem[]>(
 		() =>
-			Math.max(
-				...groups.map((g) => (g.accounting ? (usageCostUsd(g.accounting.cost) ?? 0) : g.costUsd)),
-				0
-			),
-		[groups]
+			groups.map((g, idx) => ({
+				key: g.key,
+				label: g.label,
+				labelTitle: rowTitle ? rowTitle(g) : g.key,
+				value: g.accounting ? usageCostUsd(g.accounting.cost) : g.costUsd,
+				color: colorBlindMode
+					? COLORBLIND_AGENT_PALETTE[idx % COLORBLIND_AGENT_PALETTE.length]
+					: theme.colors.accent,
+				valueLabel: costText(g.costUsd, g.costEstimated, g.accounting),
+			})),
+		[groups, colorBlindMode, theme.colors.accent, rowTitle]
 	);
-
-	if (groups.length === 0) {
-		return (
-			<div data-testid={testId}>
-				<h3 className="text-sm font-semibold mb-3" style={{ color: theme.colors.textMain }}>
-					{title}
-				</h3>
-				<p className="text-xs" style={{ color: theme.colors.textDim }}>
-					{emptyNote}
-				</p>
-			</div>
-		);
-	}
 
 	return (
 		<div data-testid={testId}>
 			<h3 className="text-sm font-semibold mb-3" style={{ color: theme.colors.textMain }}>
 				{title}
 			</h3>
-			<div className={BAR_CHART_GRID_CLASS} style={BAR_CHART_GRID_STYLE}>
-				{groups.slice(0, visibleCount).map((g, idx) => {
-					const color = colorBlindMode
-						? COLORBLIND_AGENT_PALETTE[idx % COLORBLIND_AGENT_PALETTE.length]
-						: theme.colors.accent;
-					// Cost can legitimately be 0 (e.g. an agent with no rate data); fall
-					// back to a hairline so the row still reads as present.
-					// Unknown amounts have no magnitude; known zero keeps a visible hairline.
-					const amount = g.accounting ? usageCostUsd(g.accounting.cost) : g.costUsd;
-					const pct = amount === undefined ? 0 : max > 0 ? Math.max((amount / max) * 100, 1) : 1;
+			<HorizontalBarList
+				items={items}
+				theme={theme}
+				minBarWidthPct={1}
+				barHeight={16}
+				trackColor={`${theme.colors.textDim}14`}
+				valueStyle={{ minWidth: '4.5rem' }}
+				pageSize={BREAKDOWN_PAGE_SIZE}
+				showMoreTestId={`${testId}-show-more`}
+				emptyMessage={emptyNote}
+				emptyClassName="text-xs"
+				renderTooltip={(_item, idx) => {
+					const group = groups[idx];
 					return (
-						<div
-							key={g.key}
-							style={BAR_CHART_ROW_STYLE}
-							onMouseEnter={(e) => setHovered({ group: g, x: e.clientX, y: e.clientY })}
-							onMouseMove={(e) => setHovered({ group: g, x: e.clientX, y: e.clientY })}
-							onMouseLeave={() => setHovered(null)}
-						>
-							<span
-								className="text-xs truncate min-w-0"
-								style={{ color: theme.colors.textDim }}
-								title={rowTitle ? rowTitle(g) : g.key}
-							>
-								{g.label}
-							</span>
-							<div
-								className="h-4 rounded-sm overflow-hidden"
-								style={{ backgroundColor: `${theme.colors.textDim}14` }}
-							>
-								<div
-									className="h-full rounded-sm transition-all"
-									style={{ width: `${pct}%`, backgroundColor: color }}
-								/>
+						<>
+							<div className="font-semibold mb-1">{group.label}</div>
+							<div>
+								API-equivalent cost:{' '}
+								{costText(group.costUsd, group.costEstimated, group.accounting)}
 							</div>
-							<span
-								className="text-xs tabular-nums text-right"
-								style={{ color: theme.colors.textMain, minWidth: '4.5rem' }}
-							>
-								{costText(g.costUsd, g.costEstimated, g.accounting)}
-							</span>
-						</div>
+							<div>Tokens: {formatNumber(allTokens(group))}</div>
+							<div>
+								In {formatTokensCompact(group.inputTokens)} / Out{' '}
+								{formatTokensCompact(group.outputTokens)} / Cache{' '}
+								{formatTokensCompact(group.cacheReadTokens + group.cacheCreationTokens)}
+							</div>
+							<div>Conversations: {formatNumber(group.sessionCount)}</div>
+							{(group.accounting
+								? group.accounting.cost.status === 'estimated'
+								: group.costEstimated) && (
+								<div style={{ color: theme.colors.textDim }}>~ cost estimated from rates</div>
+							)}
+						</>
 					);
-				})}
-			</div>
-			{groups.length > BREAKDOWN_PAGE_SIZE && (
-				<ShowMoreButton
-					hidden={groups.length - Math.min(visibleCount, groups.length)}
-					pageSize={BREAKDOWN_PAGE_SIZE}
-					onShowMore={() => setVisibleCount((n) => n + BREAKDOWN_PAGE_SIZE)}
-					onCollapse={() => setVisibleCount(BREAKDOWN_PAGE_SIZE)}
-					theme={theme}
-					testId={`${testId}-show-more`}
-				/>
-			)}
-
-			{hovered && (
-				<ChartTooltip anchor={{ x: hovered.x, y: hovered.y }} theme={theme}>
-					<div className="font-semibold mb-1">{hovered.group.label}</div>
-					<div>
-						API-equivalent cost:{' '}
-						{costText(hovered.group.costUsd, hovered.group.costEstimated, hovered.group.accounting)}
-					</div>
-					<div>Tokens: {formatNumber(allTokens(hovered.group))}</div>
-					<div>
-						In {formatTokensCompact(hovered.group.inputTokens)} / Out{' '}
-						{formatTokensCompact(hovered.group.outputTokens)} / Cache{' '}
-						{formatTokensCompact(hovered.group.cacheReadTokens + hovered.group.cacheCreationTokens)}
-					</div>
-					<div>Conversations: {formatNumber(hovered.group.sessionCount)}</div>
-					{(hovered.group.accounting
-						? hovered.group.accounting.cost.status === 'estimated'
-						: hovered.group.costEstimated) && (
-						<div style={{ color: theme.colors.textDim }}>~ cost estimated from rates</div>
-					)}
-				</ChartTooltip>
-			)}
+				}}
+			/>
 		</div>
 	);
 });
@@ -288,8 +234,6 @@ const SERIES_VISIBILITY_KEY = 'usageDashboard.tokens.timelineSeries';
  * nobody anything.
  */
 const Timeline = memo(function Timeline({ data, theme, colorBlindMode }: TimelineProps) {
-	const [hovered, setHovered] = useState<{ idx: number; x: number; y: number } | null>(null);
-
 	// Hooks cannot be called from a loop over the series list, so the four keys
 	// are spelled out here and threaded into `series` below.
 	const inputToggle = usePersistedToggle(`${SERIES_VISIBILITY_KEY}.inputTokens`, true);
@@ -330,8 +274,12 @@ const Timeline = memo(function Timeline({ data, theme, colorBlindMode }: Timelin
 	/** The series the chart, the scale, and the tooltip all agree to show. */
 	const visible = useMemo(() => series.filter((s) => s.toggle.value), [series]);
 
-	const max = useMemo(
-		() => Math.max(...data.timeline.map((b) => visible.reduce((sum, s) => sum + b[s.key], 0)), 0),
+	const items = useMemo<VerticalBarItem[]>(
+		() =>
+			data.timeline.map((bucket) => ({
+				key: String(bucket.startMs),
+				segments: visible.map((s) => ({ value: bucket[s.key], color: s.color })),
+			})),
 		[data.timeline, visible]
 	);
 
@@ -340,7 +288,6 @@ const Timeline = memo(function Timeline({ data, theme, colorBlindMode }: Timelin
 	const granularity = data.granularity;
 	const first = data.timeline[0];
 	const last = data.timeline[data.timeline.length - 1];
-	const hoveredBucket = hovered ? data.timeline[hovered.idx] : undefined;
 
 	return (
 		<div data-testid="token-timeline">
@@ -403,66 +350,46 @@ const Timeline = memo(function Timeline({ data, theme, colorBlindMode }: Timelin
 				</div>
 			</div>
 
-			<div className="flex items-end gap-px h-40">
-				{data.timeline.map((bucket, idx) => {
-					const total = visible.reduce((sum, s) => sum + bucket[s.key], 0);
-					const heightPct = max > 0 ? (total / max) * 100 : 0;
+			<VerticalBarChart
+				items={items}
+				theme={theme}
+				ariaLabel={`Token consumption over time per ${granularity}`}
+				height={160}
+				gapClassName="gap-px"
+				stackDirection="top-down"
+				inactiveOpacity={1}
+				dimOthersOpacity={0.55}
+				barRoundedClassName="rounded-t-sm"
+				axisTicks={[
+					{ label: formatTokenSlice(first.startMs, granularity, { span: true }) },
+					{ label: formatTokenSlice(last.startMs, granularity, { span: true }) },
+				]}
+				axisClassName="mt-2 text-2xs"
+				renderTooltip={(idx) => {
+					const hoveredBucket = data.timeline[idx];
 					return (
-						<div
-							key={bucket.startMs}
-							className="flex-1 flex flex-col justify-end h-full min-w-0"
-							onMouseEnter={(e) => setHovered({ idx, x: e.clientX, y: e.clientY })}
-							onMouseMove={(e) => setHovered({ idx, x: e.clientX, y: e.clientY })}
-							onMouseLeave={() => setHovered(null)}
-						>
-							<div
-								className="w-full flex flex-col justify-end rounded-t-sm overflow-hidden transition-opacity"
-								style={{
-									height: `${heightPct}%`,
-									opacity: hovered && hovered.idx !== idx ? 0.55 : 1,
-								}}
-							>
-								{/* Rendered top-down so the visual stack reads Input → Output → Cache. */}
-								{visible.map((s) => {
-									const value = bucket[s.key];
-									const segPct = total > 0 ? (value / total) * 100 : 0;
-									if (segPct === 0) return null;
-									return (
-										<div key={s.key} style={{ height: `${segPct}%`, backgroundColor: s.color }} />
-									);
-								})}
+						<>
+							<div className="font-semibold mb-1">
+								{formatTokenSlice(hoveredBucket.startMs, granularity, { span: true })}
 							</div>
-						</div>
+							{visible.map((s) => (
+								<div key={s.key}>
+									{s.label}: {formatNumber(hoveredBucket[s.key])}
+								</div>
+							))}
+							<div>
+								API-equivalent cost:{' '}
+								{costText(
+									hoveredBucket.costUsd,
+									hoveredBucket.costEstimated,
+									hoveredBucket.accounting
+								)}
+							</div>
+							<div>Conversations: {formatNumber(hoveredBucket.sessionCount)}</div>
+						</>
 					);
-				})}
-			</div>
-
-			<div className="flex justify-between mt-2">
-				<span className="text-2xs" style={{ color: theme.colors.textDim }}>
-					{formatTokenSlice(first.startMs, granularity, { span: true })}
-				</span>
-				<span className="text-2xs" style={{ color: theme.colors.textDim }}>
-					{formatTokenSlice(last.startMs, granularity, { span: true })}
-				</span>
-			</div>
-
-			{hovered && hoveredBucket && (
-				<ChartTooltip anchor={{ x: hovered.x, y: hovered.y }} theme={theme}>
-					<div className="font-semibold mb-1">
-						{formatTokenSlice(hoveredBucket.startMs, granularity, { span: true })}
-					</div>
-					{visible.map((s) => (
-						<div key={s.key}>
-							{s.label}: {formatNumber(hoveredBucket[s.key])}
-						</div>
-					))}
-					<div>
-						API-equivalent cost:{' '}
-						{costText(hoveredBucket.costUsd, hoveredBucket.costEstimated, hoveredBucket.accounting)}
-					</div>
-					<div>Conversations: {formatNumber(hoveredBucket.sessionCount)}</div>
-				</ChartTooltip>
-			)}
+				}}
+			/>
 		</div>
 	);
 });

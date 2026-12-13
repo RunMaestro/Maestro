@@ -119,24 +119,9 @@ vi.mock('fs', async (importOriginal) => ({
 	fsyncSync: vi.fn(),
 }));
 
-vi.mock('fs/promises', () => ({
-	readFile: vi.fn(),
-	writeFile: vi.fn(),
-	mkdir: vi.fn(),
-	access: vi.fn(),
-	realpath: vi.fn(),
-	stat: vi.fn(),
-}));
-
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
+vi.mock('fs/promises', async () =>
+	(await import('../../../helpers/mockFs')).createMockFsPromises()
+);
 
 // The lifecycle push fans out to web-desktop clients through the bridge; mock it
 // so the tests can assert what peers were told without a live WebSocket server.
@@ -289,14 +274,11 @@ describe('persistence IPC handlers', () => {
 				} as BrowserWindow;
 				registerPersistenceHandlers({ ...deps, getWindowForSession: () => owner });
 				const callbacks: Record<string, (...args: unknown[]) => unknown> = {};
-				const server = new Proxy(
-					{},
-					{
-						get: (_target, key: string) => (callback: (...args: unknown[]) => unknown) => {
-							callbacks[key] = callback;
-						},
-					}
-				);
+				const server = {
+					registerCallbacks: (partial: Record<string, (...args: unknown[]) => unknown>) => {
+						Object.assign(callbacks, partial);
+					},
+				};
 				mockSessionsStore.get.mockReturnValue([
 					{
 						id: agentId,
@@ -305,14 +287,14 @@ describe('persistence IPC handlers', () => {
 						aiTabs: [{ id: 'stream-tab', createdAt: 7, logs: [] }],
 					},
 				]);
-				registerSessionCallbacks(server as WebServer, {
+				registerSessionCallbacks(server as unknown as WebServer, {
 					sessionsStore: deps.sessionsStore,
 					groupsStore: deps.groupsStore,
 					getProcessManager: () => ({ get: () => undefined }) as never,
 				});
 				const read = (interest?: string) =>
 					(
-						callbacks.setGetSessionHistoryCallback('stream-tab', {
+						callbacks.getSessionHistory('stream-tab', {
 							currentTurn: true,
 							currentTurnInterest: interest,
 						}) as {
@@ -515,19 +497,17 @@ describe('persistence IPC handlers', () => {
 				},
 			];
 			mockSessionsStore.get.mockReturnValue(sessions);
+			type RegisteredCallbacks = Parameters<WebServer['registerCallbacks']>[0];
 			const callbacks = {} as {
-				setGetSessionHistoryCallback: Parameters<WebServer['setGetSessionHistoryCallback']>[0];
-				setListDesktopSessionsCallback: Parameters<WebServer['setListDesktopSessionsCallback']>[0];
+				getSessionHistory: NonNullable<RegisteredCallbacks['getSessionHistory']>;
+				listDesktopSessions: NonNullable<RegisteredCallbacks['listDesktopSessions']>;
 			};
-			const server = new Proxy(
-				{},
-				{
-					get: (_target, key: string) => (callback: unknown) => {
-						Reflect.set(callbacks, key, callback);
-					},
-				}
-			);
-			registerSessionCallbacks(server as WebServer, {
+			const server = {
+				registerCallbacks: (partial: Record<string, unknown>) => {
+					Object.assign(callbacks, partial);
+				},
+			};
+			registerSessionCallbacks(server as unknown as WebServer, {
 				sessionsStore: deps.sessionsStore,
 				groupsStore: deps.groupsStore,
 				getProcessManager: () => ({ get: () => undefined }) as never,
@@ -535,7 +515,7 @@ describe('persistence IPC handlers', () => {
 			const send = vi.fn();
 			const ctx = {
 				send,
-				callbacks: { getSessionHistory: callbacks.setGetSessionHistoryCallback },
+				callbacks: { getSessionHistory: callbacks.getSessionHistory },
 			} as unknown as MessageHandlerContext;
 			const request = (extra = {}) => {
 				handleGetSessionHistory(ctx, {} as WebClient, {
@@ -574,11 +554,11 @@ describe('persistence IPC handlers', () => {
 					}))
 				)
 			).toMatchObject({ kind: 'question', risk: 'high' });
-			const census = callbacks.setListDesktopSessionsCallback();
+			const census = callbacks.listDesktopSessions();
 			expect(census.sessions[0].supervision.currentTurn.cursor).toEqual(read.currentTurn.cursor);
 			expect(census.sessions[0].supervision.currentTurn).not.toHaveProperty('messages');
 			// Legacy callers still get the same persisted window and tail semantics.
-			expect(callbacks.setGetSessionHistoryCallback('tab', { tail: 1 }).messages).toHaveLength(1);
+			expect(callbacks.getSessionHistory('tab', { tail: 1 }).messages).toHaveLength(1);
 			// A non-owning native renderer cannot revise this observation.
 			const commitCount = committedFrames().length;
 			publish([{ ...output.at(-1)!, text: 'Foreign' }], 43);
@@ -670,7 +650,7 @@ describe('persistence IPC handlers', () => {
 			vi.spyOn(MaestroClient.prototype, 'sendCommand').mockImplementation(async (message) => {
 				if (message.type === 'list_desktop_sessions') {
 					censusCount++;
-					return { success: true, ...callbacks.setListDesktopSessionsCallback() } as never;
+					return { success: true, ...callbacks.listDesktopSessions() } as never;
 				}
 				expect(message).toHaveProperty('currentTurnInterest', 'pianola');
 				handleGetSessionHistory(ctx, {} as WebClient, message as never);
@@ -815,20 +795,10 @@ describe('persistence IPC handlers', () => {
 			);
 			vi.mocked(fs.readFile).mockImplementation(realFs.readFile);
 			await mockFlushSessionWrites();
-			// Real registration and real WebServer host method, transport setters inert.
-			server = Object.create(WebServer.prototype);
-			for (const name of [
-				'setEnqueueCommandCallback',
-				'setListQueueCallback',
-				'setRemoveQueueItemCallback',
-				'setSetQueueItemPausedCallback',
-				'setEditQueueItemCallback',
-				'setMoveQueueItemCallback',
-				'setSendQueueItemNowCallback',
-				'setMergeQueueItemCallback',
-				'setSteerQueueItemCallback',
-			])
-				Object.assign(server, { [name]: vi.fn() });
+			// Real registration and real WebServer host method, transport setter inert.
+			server = Object.assign(Object.create(WebServer.prototype), {
+				registerCallbacks: vi.fn(),
+			});
 			registerQueueCallbacks(server, {
 				getMainWindow: () => null,
 				confirmQueueItem: persistence.confirmQueueItem,
@@ -1186,14 +1156,11 @@ describe('persistence IPC handlers', () => {
 					});
 					const callbacks: Record<string, () => unknown> = {};
 					registerSessionCallbacks(
-						new Proxy(
-							{},
-							{
-								get: (_target, key: string) => (fn: () => unknown) => {
-									callbacks[key] = fn;
-								},
-							}
-						) as WebServer,
+						{
+							registerCallbacks: (partial: Record<string, () => unknown>) => {
+								Object.assign(callbacks, partial);
+							},
+						} as unknown as WebServer,
 						{
 							sessionsStore: deps.sessionsStore,
 							groupsStore: deps.groupsStore,
@@ -1203,7 +1170,7 @@ describe('persistence IPC handlers', () => {
 					const census = () =>
 						pianolaScopeSnapshotFromDesktop({
 							success: true,
-							...(callbacks.setListDesktopSessionsCallback() as object),
+							...(callbacks.listDesktopSessions() as object),
 						});
 					const read = () =>
 						nativeCurrentTurns.read({
@@ -1239,14 +1206,14 @@ describe('persistence IPC handlers', () => {
 							if (message.type === 'list_desktop_sessions')
 								return {
 									success: true,
-									...(callbacks.setListDesktopSessionsCallback() as object),
+									...(callbacks.listDesktopSessions() as object),
 								} as never;
 							expect(message.type).toBe('get_session_history');
 							const send = vi.fn();
 							handleGetSessionHistory(
 								{
 									send,
-									callbacks: { getSessionHistory: callbacks.setGetSessionHistoryCallback },
+									callbacks: { getSessionHistory: callbacks.getSessionHistory },
 								} as unknown as MessageHandlerContext,
 								{} as WebClient,
 								message as never
@@ -6813,14 +6780,11 @@ describe('persistence IPC handlers', () => {
 				});
 				const callbacks: Record<string, () => Record<string, unknown>> = {};
 				registerSessionCallbacks(
-					new Proxy(
-						{},
-						{
-							get: (_target, key: string) => (fn: () => Record<string, unknown>) => {
-								callbacks[key] = fn;
-							},
-						}
-					) as WebServer,
+					{
+						registerCallbacks: (partial: Record<string, () => Record<string, unknown>>) => {
+							Object.assign(callbacks, partial);
+						},
+					} as unknown as WebServer,
 					{
 						sessionsStore: deps.sessionsStore,
 						groupsStore: deps.groupsStore,
@@ -6831,7 +6795,7 @@ describe('persistence IPC handlers', () => {
 				const census = () =>
 					pianolaScopeSnapshotFromDesktop({
 						success: true,
-						...callbacks.setListDesktopSessionsCallback(),
+						...callbacks.listDesktopSessions(),
 					});
 				let sequence = 0;
 				const publish = (
@@ -6936,7 +6900,7 @@ describe('persistence IPC handlers', () => {
 					async (_target, answer, guard) => {
 						return deliverPianolaScopeDecision(
 							{
-								listDesktopSessions: callbacks.setListDesktopSessionsCallback as never,
+								listDesktopSessions: callbacks.listDesktopSessions as never,
 								getSessionHistory: readCurrentTurn as never,
 								executeCommand: async (
 									_agent,
@@ -7104,7 +7068,7 @@ describe('persistence IPC handlers', () => {
 						publish([historical], [historical.id], true);
 						const existing = sessions.find((row) => row.id === agentId)!;
 						existing.aiTabs[0] = { ...existing.aiTabs[0], ...{ logs: [historical] } };
-						const native = callbacks.setListDesktopSessionsCallback() as {
+						const native = callbacks.listDesktopSessions() as {
 							sessions: Array<{ tabId: string; supervision: unknown }>;
 						};
 						expect(native.sessions.find((tab) => tab.tabId === tabId)?.supervision).toMatchObject({

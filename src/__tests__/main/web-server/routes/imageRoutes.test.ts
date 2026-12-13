@@ -18,10 +18,6 @@ import {
 	__resetImageStoreCacheForTests,
 } from '../../../../main/storage/session-image-store';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
 const TOKEN = 'security-token-abc';
 const ROUTE = `/${TOKEN}/api/images/:name`;
 const SHA = 'c'.repeat(64);

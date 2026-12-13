@@ -30,15 +30,6 @@ vi.mock('node-pty', () => ({
 	},
 }));
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 vi.mock('../../../../main/utils/terminalFilter', () => ({
 	stripControlSequences: vi.fn((data: string) => data),
 }));

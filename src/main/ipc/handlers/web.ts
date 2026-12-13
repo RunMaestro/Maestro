@@ -8,10 +8,6 @@
  * - web:takeOrphanedAutoRuns / web:abandonAutoRunReclaim: Hand a reloaded client back its runs
  * - web:broadcastTabsChange: Broadcast tab changes to web clients
  * - web:broadcastSessionState: Broadcast session state changes to web clients
- * - live:toggle: Toggle live mode for a session
- * - live:getStatus: Get live status for a session
- * - live:getDashboardUrl: Get the dashboard URL
- * - live:getLiveSessions: Get all live sessions
  * - live:broadcastActiveSession: Broadcast active session change
  * - live:getState: Read Live mode (on/off, URL, tunnel)
  * - live:set: Turn Live mode on or off (the LIVE pill; idempotent)
@@ -19,7 +15,6 @@
  * - live:stopServer: Stop the web server
  * - live:persistCurrentToken: Persist the running server's token and enable persistent web link
  * - live:clearPersistentToken: Clear the persisted token and disable persistent web link
- * - live:disableAll: Disable all live sessions and stop server
  * - webserver:getUrl: Get the web server URL
  * - webserver:getConnectedClients: Get connected client count
  *
@@ -40,16 +35,6 @@ import { getCliSecret } from '../../web-server/auth/cli-secret';
 import { createLiveModeController, setLiveModeController } from '../../web-server/live-mode';
 import { isWebContentsAvailable } from '../../utils/safe-send';
 import type { tunnelManager } from '../../tunnel-manager';
-
-/**
- * Timeout for waiting for web server to become active (ms)
- */
-const SERVER_STARTUP_TIMEOUT_MS = 5000;
-
-/**
- * Polling interval when waiting for server startup (ms)
- */
-const SERVER_STARTUP_POLL_INTERVAL_MS = 100;
 
 /**
  * Dependencies required for web handlers
@@ -420,77 +405,6 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 		}
 	);
 
-	// Live session management - toggle sessions as live/offline in web interface
-	ipcMain.handle('live:toggle', async (_, sessionId: string, agentSessionId?: string) => {
-		const webServer = getWebServer();
-		if (!webServer) {
-			throw new Error('Web server not initialized');
-		}
-
-		// Ensure web server is running before allowing live toggle
-		if (!webServer.isActive()) {
-			logger.warn('Web server not yet started, waiting...', 'Live');
-			// Wait for server to start (with timeout)
-			const startTime = Date.now();
-			while (!webServer.isActive() && Date.now() - startTime < SERVER_STARTUP_TIMEOUT_MS) {
-				await new Promise((resolve) => setTimeout(resolve, SERVER_STARTUP_POLL_INTERVAL_MS));
-			}
-			if (!webServer.isActive()) {
-				throw new Error('Web server failed to start');
-			}
-		}
-
-		const isLive = webServer.isSessionLive(sessionId);
-
-		if (isLive) {
-			// Turn off live mode
-			webServer.setSessionOffline(sessionId);
-			logger.info(`Session ${sessionId} is now offline`, 'Live');
-			return { live: false, url: null };
-		} else {
-			// Turn on live mode
-			logger.info(
-				`Enabling live mode for session ${sessionId} (claude: ${agentSessionId || 'none'})`,
-				'Live'
-			);
-			webServer.setSessionLive(sessionId, agentSessionId);
-			const url = webServer.getSessionUrl(sessionId);
-			logger.info(`Session ${sessionId} is now live at ${url}`, 'Live');
-			return { live: true, url };
-		}
-	});
-
-	ipcMain.handle('live:getStatus', async (_, sessionId: string) => {
-		const webServer = getWebServer();
-		if (!webServer) {
-			return { live: false, url: null };
-		}
-		const isLive = webServer.isSessionLive(sessionId);
-		return {
-			live: isLive,
-			url: isLive ? webServer.getSessionUrl(sessionId) : null,
-		};
-	});
-
-	// Only a Live Mode (LAN) server has a dashboard. The loopback CLI server's
-	// URL is not one: auto-start reads a non-null answer as "Live is already
-	// on" and would never open the server to the LAN.
-	ipcMain.handle('live:getDashboardUrl', async () => {
-		const webServer = getWebServer();
-		if (!webServer || !webServer.isActive() || !webServer.isLanAccessible()) {
-			return null;
-		}
-		return webServer.getSecureUrl();
-	});
-
-	ipcMain.handle('live:getLiveSessions', async () => {
-		const webServer = getWebServer();
-		if (!webServer) {
-			return [];
-		}
-		return webServer.getLiveSessions();
-	});
-
 	ipcMain.handle('live:broadcastActiveSession', async (_, sessionId: string) => {
 		const webServer = getWebServer();
 		if (webServer) {
@@ -592,9 +506,6 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 			return { success: false, message: error.message };
 		}
 	});
-
-	// Disable all live sessions and stop the server
-	ipcMain.handle('live:disableAll', async () => liveMode.disableAll());
 
 	// Web server management
 	ipcMain.handle('webserver:openLitePairing', async (event) => {

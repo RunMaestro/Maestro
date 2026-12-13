@@ -36,6 +36,7 @@ import { Spinner } from '../ui/Spinner';
 import { GitDiffViewer } from '../GitDiffViewer';
 import { buildSyntheticGitDiff } from '../../utils/gitDiffParser';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
+import { useExpandableSet } from './shared';
 
 interface BackupTabProps {
 	theme: Theme;
@@ -51,7 +52,7 @@ export function BackupTab({ theme }: BackupTabProps) {
 	const [backups, setBackups] = useState<CueBackupSummary[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [creating, setCreating] = useState(false);
-	const [expanded, setExpanded] = useState<Set<string>>(new Set());
+	const { expanded, toggle: toggleExpandedId } = useExpandableSet();
 	const [diffViewer, setDiffViewer] = useState<DiffViewerState | null>(null);
 	/**
 	 * Per-backup diff status (workspaceId::relativePath -> 'unchanged' |
@@ -267,20 +268,12 @@ export function BackupTab({ theme }: BackupTabProps) {
 
 	const toggleExpanded = useCallback(
 		(filePath: string) => {
-			setExpanded((prev) => {
-				const next = new Set(prev);
-				if (next.has(filePath)) {
-					next.delete(filePath);
-				} else {
-					next.add(filePath);
-				}
-				return next;
-			});
+			toggleExpandedId(filePath);
 			if (!expanded.has(filePath) && diffStatus[filePath] === undefined) {
 				void fetchDiffStatus(filePath);
 			}
 		},
-		[expanded, diffStatus, fetchDiffStatus]
+		[expanded, toggleExpandedId, diffStatus, fetchDiffStatus]
 	);
 
 	const totalBackups = backups.length;

@@ -31,9 +31,6 @@ vi.mock('chokidar', async (original) => {
 		},
 	};
 });
-vi.mock('../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), error: vi.fn() },
-}));
 vi.mock('../../main/process-manager', () => ({ ProcessManager: class {} }));
 vi.mock('../../main/utils/safe-send', () => ({ createSafeSend: () => state.send }));
 import {

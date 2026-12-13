@@ -16,10 +16,6 @@ import {
 	sendBounded,
 } from '../../../../main/web-server/services/socket-send';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
 /** A constrained link, with ordinary TCP backpressure on the producer. */
 class ConstrainedLink extends Transform {
 	limited = false;

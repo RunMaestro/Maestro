@@ -31,3 +31,21 @@ vi.mock('../main/utils/logger', () => ({
 		emit: vi.fn(),
 	},
 }));
+
+// Default main-process Sentry mock for the `node` Vitest project so backend
+// suites do not need to duplicate silent Sentry stubs. Suites testing the real
+// Sentry utilities call `vi.unmock('.../main/utils/sentry')`, and suites
+// needing custom Sentry behavior can override with their own `vi.mock()`.
+vi.mock('../main/utils/sentry', () => ({
+	captureException: vi.fn().mockResolvedValue(undefined),
+	captureMessage: vi.fn().mockResolvedValue(undefined),
+	flushSentry: vi.fn().mockResolvedValue(true),
+	addBreadcrumb: vi.fn().mockResolvedValue(undefined),
+	setSentryScopeTags: vi.fn(),
+	attachSentryScopeTags: vi.fn(),
+	noteSentryAgentInventory: vi.fn(),
+	noteSentryWorkReasons: vi.fn(),
+	resetSentryScopeTagsForTests: vi.fn(),
+	setScopeContext: vi.fn().mockResolvedValue(undefined),
+	startMemoryMonitoring: vi.fn(),
+}));

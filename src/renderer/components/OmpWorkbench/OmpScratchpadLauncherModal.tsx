@@ -3,11 +3,6 @@ import { Folder, FolderGit2, FolderOpen, Home, Sparkles } from 'lucide-react';
 import type { Theme, ToolType } from '../../types';
 import type { OmpScratchpadFolderCandidate } from '../../../shared/ompWorkbench';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
-import {
-	isBridgeTransportReady,
-	WEB_BRIDGE_STATE_EVENT,
-	withBridgeReadRecovery,
-} from '../../../shared/bridgeError';
 import { Modal } from '../ui/Modal';
 import { isImeComposing } from '../../utils/ime';
 import { createScratchpadThread } from '../../services/ompScratchpad';
@@ -16,6 +11,7 @@ import { useAgentStore } from '../../stores/agentStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
+import { useBridgeRecoverableQuery } from './useBridgeRecoverableQuery';
 
 interface OmpScratchpadLauncherModalProps {
 	theme: Theme;
@@ -46,11 +42,9 @@ export function OmpScratchpadLauncherModal({
 	onClose,
 }: OmpScratchpadLauncherModalProps) {
 	const availableAgents = useAgentStore((s) => s.availableAgents);
-	const [candidates, setCandidates] = useState<OmpScratchpadFolderCandidate[]>([]);
 	const [query, setQuery] = useState('');
 	const [selectedIndex, setSelectedIndex] = useState(0);
 	const [selectedProvider, setSelectedProvider] = useState<ToolType | undefined>(defaultToolType);
-	const [loading, setLoading] = useState(false);
 	const inputRef = useRef<HTMLInputElement>(null);
 	const rowRefs = useRef<Array<HTMLButtonElement | null>>([]);
 	const scratchpadShortcut = useSettingsStore((s) => s.shortcuts.newScratchpadThread);
@@ -70,45 +64,17 @@ export function OmpScratchpadLauncherModal({
 				? defaultToolType
 				: (installedHarnesses[0]?.id as ToolType | undefined)
 		);
-		setLoading(true);
-		const controller = new AbortController();
-		let failed = false;
-		const fetchFolders = () => {
-			setLoading(true);
-			void withBridgeReadRecovery(
-				() =>
-					window.maestro?.ompWorkbench?.listScratchpadFolders({ currentCwd }) ??
-					Promise.resolve([]),
-				{ signal: controller.signal }
-			)
-				.then((items) => {
-					if (!controller.signal.aborted) {
-						failed = false;
-						setCandidates(items ?? []);
-					}
-				})
-				.catch(() => {
-					if (!controller.signal.aborted) {
-						failed = true;
-						setCandidates([]);
-					}
-				})
-				.finally(() => {
-					if (!controller.signal.aborted) setLoading(false);
-				});
-		};
-		fetchFolders();
-		const onBridgeState = () => {
-			if (failed && isBridgeTransportReady()) {
-				fetchFolders();
-			}
-		};
-		window.addEventListener(WEB_BRIDGE_STATE_EVENT, onBridgeState);
-		return () => {
-			controller.abort();
-			window.removeEventListener(WEB_BRIDGE_STATE_EVENT, onBridgeState);
-		};
 	}, [isOpen, currentCwd]);
+
+	const { data: candidates, loading } = useBridgeRecoverableQuery<OmpScratchpadFolderCandidate[]>({
+		enabled: isOpen,
+		queryKey: currentCwd ?? '',
+		initialData: [],
+		errorFallback: 'Failed to load scratchpad folders.',
+		retryAnyErrorOnReconnect: true,
+		fetcher: async () =>
+			(await window.maestro?.ompWorkbench?.listScratchpadFolders({ currentCwd })) ?? [],
+	});
 
 	const filtered = useMemo(() => {
 		const q = query.trim().toLowerCase();

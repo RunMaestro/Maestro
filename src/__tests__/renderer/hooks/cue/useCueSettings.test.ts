@@ -11,10 +11,6 @@ vi.mock('../../../../renderer/services/cue', () => ({
 	},
 }));
 
-vi.mock('../../../../renderer/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 describe('useCueSettings', () => {
 	beforeEach(() => {
 		mockGetSettings.mockReset();

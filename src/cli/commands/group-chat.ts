@@ -10,7 +10,7 @@ import * as fs from 'fs';
 import { withMaestroClient, type MaestroClient } from '../services/maestro-client';
 import { resolveAgentId, resolveSshRemoteId } from '../services/storage';
 import type { RemoteGroupChatState } from '../../shared/groupChatRemote';
-import { exitIfMaestroNotRunning } from '../services/session-command';
+import { exitIfMaestroNotRunning, failPlain } from '../services/session-command';
 import { QUEUE_STEER_ROUND_TRIP_TIMEOUT_MS } from '../../shared/chatSteering';
 import type { GroupChatSteerResult } from '../../shared/groupChatSteering';
 import {
@@ -71,26 +71,54 @@ interface WorkflowOptions extends JsonOption {
 
 type BridgeReply = { type: string; success?: boolean; error?: string; message?: string };
 
-function fail(error: string, json?: boolean): never {
-	if (json) console.log(JSON.stringify({ success: false, error }));
-	else console.error(`Error: ${error}`);
-	process.exit(1);
-}
-
 /** A reply of type 'error' is the bridge refusing the request (validation). */
 function bridgeError(reply: BridgeReply): string | undefined {
 	return reply.type === 'error' ? reply.message || 'Request refused' : undefined;
 }
 
+function failChat(error: string, jsonPayload: Record<string, unknown>, json?: boolean): never {
+	if (json) console.log(JSON.stringify({ success: false, error, ...jsonPayload }));
+	else console.error(`Error: ${error}`);
+	return process.exit(1);
+}
+
+/** Run a bridge call, translating connection and transport errors to CLI exit 1/3. */
+async function runChatAction<T>(
+	options: JsonOption & { checkNotRunning?: boolean },
+	action: () => Promise<T>
+): Promise<T> {
+	try {
+		return await action();
+	} catch (error) {
+		if (options.checkNotRunning !== false) exitIfMaestroNotRunning(error, { json: options.json });
+		failPlain(error instanceof Error ? error.message : String(error), options.json);
+	}
+}
+
+/** Resolve a chat reference over a single WS session and run an action against it. */
+async function withResolvedChat<T>(
+	chatRef: string,
+	action: (client: MaestroClient, chatId: string) => Promise<T>
+): Promise<{ chatId: string; reply: T }> {
+	return withMaestroClient(async (client) => {
+		const chatId = resolveChatRef(chatRef, await listChats(client));
+		const reply = await action(client, chatId);
+		return { chatId, reply };
+	});
+}
+
 function readMessage(inline: string | undefined, file: string | undefined, json?: boolean) {
 	if (inline !== undefined && file !== undefined) {
-		fail('Pass the message inline or with --message-file, not both', json);
+		failPlain('Pass the message inline or with --message-file, not both', json);
 	}
 	if (file === undefined) return inline;
 	try {
 		return fs.readFileSync(file, 'utf-8');
 	} catch (error) {
-		fail(`Cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`, json);
+		failPlain(
+			`Cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`,
+			json
+		);
 	}
 }
 
@@ -130,7 +158,7 @@ function stateLabel(chat: RemoteGroupChatState): string {
 
 export async function groupChatStart(name: string, options: StartOptions): Promise<void> {
 	const refs = options.participant ?? [];
-	if (refs.length === 0) fail('At least one --participant is required', options.json);
+	if (refs.length === 0) failPlain('At least one --participant is required', options.json);
 	const message = readMessage(options.message, options.messageFile, options.json);
 	// Refuse a provider that cannot moderate before the desktop is asked for
 	// anything, with the text storage would throw, so nothing is created or spawned.
@@ -139,7 +167,7 @@ export async function groupChatStart(name: string, options: StartOptions): Promi
 			options.moderator,
 			hasCapability(options.moderator, 'supportsGroupChatModeration')
 		);
-		if (refusal) fail(refusal, options.json);
+		if (refusal) failPlain(refusal, options.json);
 	}
 
 	let participantIds: string[];
@@ -150,11 +178,11 @@ export async function groupChatStart(name: string, options: StartOptions): Promi
 			moderatorSshRemoteId = resolveSshRemoteId(options.moderatorSshRemote);
 		}
 	} catch (error) {
-		fail(error instanceof Error ? error.message : String(error), options.json);
+		failPlain(error instanceof Error ? error.message : String(error), options.json);
 	}
 
-	try {
-		const reply = await withMaestroClient((client) =>
+	const reply = await runChatAction(options, () =>
+		withMaestroClient((client) =>
 			client.sendCommand<BridgeReply & { chatId?: string }>(
 				{
 					type: 'start_group_chat',
@@ -167,27 +195,24 @@ export async function groupChatStart(name: string, options: StartOptions): Promi
 				'start_group_chat_result',
 				START_TIMEOUT_MS
 			)
-		);
-		const error = bridgeError(reply) ?? (reply.success ? undefined : reply.error);
-		if (error) {
-			// A chat can exist even when the opening message failed; say which.
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error, chatId: reply.chatId }));
-			} else {
-				console.error(`Error: ${error}`);
-				if (reply.chatId) console.error(`  Chat ID: ${reply.chatId}`);
-			}
-			process.exit(1);
-		}
+		)
+	);
+	const error = bridgeError(reply) ?? (reply.success ? undefined : reply.error);
+	if (error) {
+		// A chat can exist even when the opening message failed; say which.
 		if (options.json) {
-			console.log(JSON.stringify({ success: true, chatId: reply.chatId, name }));
+			console.log(JSON.stringify({ success: false, error, chatId: reply.chatId }));
 		} else {
-			console.log(`Started group chat "${name}"`);
-			console.log(`  ID: ${reply.chatId}`);
+			console.error(`Error: ${error}`);
+			if (reply.chatId) console.error(`  Chat ID: ${reply.chatId}`);
 		}
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		fail(error instanceof Error ? error.message : String(error), options.json);
+		process.exit(1);
+	}
+	if (options.json) {
+		console.log(JSON.stringify({ success: true, chatId: reply.chatId, name }));
+	} else {
+		console.log(`Started group chat "${name}"`);
+		console.log(`  ID: ${reply.chatId}`);
 	}
 }
 
@@ -197,33 +222,24 @@ export async function groupChatSend(
 	options: SendOptions
 ): Promise<void> {
 	const message = readMessage(inline, options.messageFile, options.json);
-	if (!message || !message.trim()) fail('Message must not be empty', options.json);
+	if (!message || !message.trim()) failPlain('Message must not be empty', options.json);
 
-	try {
-		const { chatId, reply } = await withMaestroClient(async (client) => {
-			const id = resolveChatRef(chatRef, await listChats(client));
-			const res = await client.sendCommand<BridgeReply>(
+	const { chatId, reply } = await runChatAction(options, () =>
+		withResolvedChat(chatRef, (client, id) =>
+			client.sendCommand<BridgeReply>(
 				{ type: 'send_group_chat_message', chatId: id, message },
 				'send_group_chat_message_result'
-			);
-			return { chatId: id, reply: res };
-		});
-		const error =
-			bridgeError(reply) ??
-			(reply.success
-				? undefined
-				: 'The chat is busy or its moderator is not running; retry once status reports idle');
-		if (error) {
-			if (options.json) console.log(JSON.stringify({ success: false, error, chatId }));
-			else console.error(`Error: ${error}`);
-			process.exit(1);
-		}
-		if (options.json) console.log(JSON.stringify({ success: true, chatId }));
-		else console.log(`Sent to group chat ${chatId}`);
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		fail(error instanceof Error ? error.message : String(error), options.json);
-	}
+			)
+		)
+	);
+	const error =
+		bridgeError(reply) ??
+		(reply.success
+			? undefined
+			: 'The chat is busy or its moderator is not running; retry once status reports idle');
+	if (error) failChat(error, { chatId }, options.json);
+	if (options.json) console.log(JSON.stringify({ success: true, chatId }));
+	else console.log(`Sent to group chat ${chatId}`);
 }
 
 /**
@@ -243,16 +259,15 @@ export async function groupChatSteer(
 	const message = readMessage(inline, options.messageFile, options.json);
 	const hasText = !!message && message.trim().length > 0;
 	if (hasText === !!options.item) {
-		fail('Pass a message or --item <queued-id>, not both', options.json);
+		failPlain('Pass a message or --item <queued-id>, not both', options.json);
 	}
 	if (options.item && options.readOnly) {
-		fail('--read-only applies to new text; a queued item keeps its own setting', options.json);
+		failPlain('--read-only applies to new text; a queued item keeps its own setting', options.json);
 	}
 
-	try {
-		const { chatId, reply } = await withMaestroClient(async (client) => {
-			const id = resolveChatRef(chatRef, await listChats(client));
-			const res = await client.sendCommand<BridgeReply & { result?: GroupChatSteerResult }>(
+	const { chatId, reply } = await runChatAction({ ...options, checkNotRunning: false }, () =>
+		withResolvedChat(chatRef, (client, id) =>
+			client.sendCommand<BridgeReply & { result?: GroupChatSteerResult }>(
 				{
 					type: 'steer_group_chat',
 					chatId: id,
@@ -261,28 +276,25 @@ export async function groupChatSteer(
 				},
 				'steer_group_chat_result',
 				QUEUE_STEER_ROUND_TRIP_TIMEOUT_MS
-			);
-			return { chatId: id, reply: res };
-		});
-		const error = bridgeError(reply);
-		// A host that cannot steer at all answers with its reason instead of a result.
-		if (error || !reply.result) {
-			fail(error ?? reply.error ?? 'The desktop did not answer', options.json);
-		}
-		const result = reply.result;
-		const taken = result.outcome === 'delivered' || result.outcome === 'settled';
-
-		if (options.json) {
-			console.log(JSON.stringify({ success: taken, chatId, ...result }));
-		} else if (taken) {
-			console.log(`Steered into ${chatId}: ${(result.targets ?? []).join(', ')}`);
-		} else {
-			console.error(`Error: ${result.outcome}${result.detail ? `: ${result.detail}` : ''}`);
-		}
-		if (!taken) process.exit(1);
-	} catch (error) {
-		fail(error instanceof Error ? error.message : String(error), options.json);
+			)
+		)
+	);
+	const error = bridgeError(reply);
+	// A host that cannot steer at all answers with its reason instead of a result.
+	if (error || !reply.result) {
+		failPlain(error ?? reply.error ?? 'The desktop did not answer', options.json);
 	}
+	const result = reply.result;
+	const taken = result.outcome === 'delivered' || result.outcome === 'settled';
+
+	if (options.json) {
+		console.log(JSON.stringify({ success: taken, chatId, ...result }));
+	} else if (taken) {
+		console.log(`Steered into ${chatId}: ${(result.targets ?? []).join(', ')}`);
+	} else {
+		console.error(`Error: ${result.outcome}${result.detail ? `: ${result.detail}` : ''}`);
+	}
+	if (!taken) process.exit(1);
 }
 
 /**
@@ -295,46 +307,45 @@ export async function groupChatEdit(
 	inline: string | undefined,
 	options: EditOptions
 ): Promise<void> {
-	if (!options.item) fail('Pass --item <queued-id> (ids are in group-chat status)', options.json);
+	if (!options.item) {
+		failPlain('Pass --item <queued-id> (ids are in group-chat status)', options.json);
+	}
 	const message = readMessage(inline, options.messageFile, options.json);
-	if (message === undefined) fail('Pass the new text inline or with --message-file', options.json);
+	if (message === undefined) {
+		failPlain('Pass the new text inline or with --message-file', options.json);
+	}
 
-	try {
-		const { chatId, reply } = await withMaestroClient(async (client) => {
-			const id = resolveChatRef(chatRef, await listChats(client));
-			const res = await client.sendCommand<BridgeReply & { outcome?: GroupChatQueueEditOutcome }>(
+	const { chatId, reply } = await runChatAction(options, () =>
+		withResolvedChat(chatRef, (client, id) =>
+			client.sendCommand<BridgeReply & { outcome?: GroupChatQueueEditOutcome }>(
 				{ type: 'edit_group_chat_queued_item', chatId: id, itemId: options.item, message },
 				'edit_group_chat_queued_item_result'
-			);
-			return { chatId: id, reply: res };
-		});
-		const error = bridgeError(reply);
-		// A headless host has no queue and answers with its reason instead of an outcome.
-		if (error || !reply.outcome) {
-			fail(error ?? reply.error ?? 'The desktop did not answer', options.json);
-		}
-		const outcome = reply.outcome;
-		const refusal = outcome === 'saved' ? undefined : groupChatQueueEditRefusal(outcome);
-		if (options.json) {
-			console.log(
-				JSON.stringify({
-					success: !refusal,
-					chatId,
-					itemId: options.item,
-					outcome,
-					...(refusal ? { error: refusal } : {}),
-				})
-			);
-		} else if (refusal) {
-			console.error(`Error: ${refusal}`);
-		} else {
-			console.log(`Edited queued message ${options.item} in ${chatId}`);
-		}
-		if (refusal) process.exit(1);
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		fail(error instanceof Error ? error.message : String(error), options.json);
+			)
+		)
+	);
+	const error = bridgeError(reply);
+	// A headless host has no queue and answers with its reason instead of an outcome.
+	if (error || !reply.outcome) {
+		failPlain(error ?? reply.error ?? 'The desktop did not answer', options.json);
 	}
+	const outcome = reply.outcome;
+	const refusal = outcome === 'saved' ? undefined : groupChatQueueEditRefusal(outcome);
+	if (options.json) {
+		console.log(
+			JSON.stringify({
+				success: !refusal,
+				chatId,
+				itemId: options.item,
+				outcome,
+				...(refusal ? { error: refusal } : {}),
+			})
+		);
+	} else if (refusal) {
+		console.error(`Error: ${refusal}`);
+	} else {
+		console.log(`Edited queued message ${options.item} in ${chatId}`);
+	}
+	if (refusal) process.exit(1);
 }
 
 /**
@@ -351,51 +362,37 @@ export async function groupChatAdd(
 	try {
 		agentId = resolveAgentId(agentRef);
 	} catch (error) {
-		fail(error instanceof Error ? error.message : String(error), options.json);
+		failPlain(error instanceof Error ? error.message : String(error), options.json);
 	}
 
-	try {
-		const { chatId, reply } = await withMaestroClient(async (client) => {
-			const id = resolveChatRef(chatRef, await listChats(client));
-			const res = await client.sendCommand<
-				BridgeReply & { participantName?: string; alreadyMember?: boolean }
-			>(
+	const { chatId, reply } = await runChatAction({ ...options, checkNotRunning: false }, () =>
+		withResolvedChat(chatRef, (client, id) =>
+			client.sendCommand<BridgeReply & { participantName?: string; alreadyMember?: boolean }>(
 				{ type: 'add_group_chat_participant', chatId: id, agentId },
 				'add_group_chat_participant_result'
-			);
-			return { chatId: id, reply: res };
-		});
-		const error =
-			bridgeError(reply) ??
-			(reply.success ? undefined : reply.error || 'Failed to add participant');
-		if (error) {
-			if (options.json) console.log(JSON.stringify({ success: false, error, chatId, agentId }));
-			else console.error(`Error: ${error}`);
-			process.exit(1);
-		}
-		const participantName = reply.participantName;
-		const alreadyMember = reply.alreadyMember === true;
-		if (options.json) {
-			console.log(
-				JSON.stringify({ success: true, chatId, agentId, participantName, alreadyMember })
-			);
-		} else if (alreadyMember) {
-			console.log(`${participantName} (${agentId}) is already in group chat ${chatId}`);
-		} else {
-			console.log(`Added ${participantName} (${agentId}) to group chat ${chatId}`);
-		}
-	} catch (error) {
-		fail(error instanceof Error ? error.message : String(error), options.json);
+			)
+		)
+	);
+	const error =
+		bridgeError(reply) ?? (reply.success ? undefined : reply.error || 'Failed to add participant');
+	if (error) failChat(error, { chatId, agentId }, options.json);
+	const participantName = reply.participantName;
+	const alreadyMember = reply.alreadyMember === true;
+	if (options.json) {
+		console.log(JSON.stringify({ success: true, chatId, agentId, participantName, alreadyMember }));
+	} else if (alreadyMember) {
+		console.log(`${participantName} (${agentId}) is already in group chat ${chatId}`);
+	} else {
+		console.log(`Added ${participantName} (${agentId}) to group chat ${chatId}`);
 	}
 }
 
 export async function groupChatStatus(chatRef: string, options: StatusOptions): Promise<void> {
 	const tail = options.tail === undefined ? 5 : Number(options.tail);
-	if (!Number.isInteger(tail) || tail < 0) fail('--tail must be a whole number', options.json);
+	if (!Number.isInteger(tail) || tail < 0) failPlain('--tail must be a whole number', options.json);
 
-	try {
-		const chat = await withMaestroClient(async (client) => {
-			const id = resolveChatRef(chatRef, await listChats(client));
+	const { reply: chat } = await runChatAction(options, () =>
+		withResolvedChat(chatRef, async (client, id) => {
 			const reply = await client.sendCommand<BridgeReply & { state?: RemoteGroupChatState | null }>(
 				{ type: 'get_group_chat_state', chatId: id },
 				'group_chat_state'
@@ -404,91 +401,72 @@ export async function groupChatStatus(chatRef: string, options: StatusOptions): 
 			if (error) throw new Error(error);
 			if (!reply.state) throw new Error(`Group chat ${id} not found`);
 			return reply.state;
-		});
-		const messages = tail === 0 ? [] : chat.messages.slice(-tail);
+		})
+	);
+	const messages = tail === 0 ? [] : chat.messages.slice(-tail);
 
-		if (options.json) {
-			console.log(JSON.stringify({ success: true, chat: { ...chat, messages } }, null, 2));
-			return;
+	if (options.json) {
+		console.log(JSON.stringify({ success: true, chat: { ...chat, messages } }, null, 2));
+		return;
+	}
+	console.log(`${chat.topic}  (${chat.id})`);
+	console.log(`  State: ${stateLabel(chat)}`);
+	if (chat.unread !== undefined) console.log(`  Unread: ${chat.unread ? 'yes' : 'no'}`);
+	console.log(`  Participants: ${chat.participants.map((p) => p.name).join(', ') || '(none)'}`);
+	console.log(`  Messages: ${chat.messages.length}`);
+	if (chat.queue && chat.queue.length > 0) {
+		console.log(`  Queued: ${chat.queue.length}${chat.queuePaused ? ' (paused)' : ''}`);
+		for (const item of chat.queue) {
+			const flags = [item.sending && 'sending', item.failed && 'failed', item.hasImages && 'images']
+				.filter(Boolean)
+				.join(', ');
+			const preview = item.text.replace(/\s+/g, ' ').slice(0, 60);
+			console.log(`    ${item.id}  ${preview}${flags ? `  [${flags}]` : ''}`);
 		}
-		console.log(`${chat.topic}  (${chat.id})`);
-		console.log(`  State: ${stateLabel(chat)}`);
-		if (chat.unread !== undefined) console.log(`  Unread: ${chat.unread ? 'yes' : 'no'}`);
-		console.log(`  Participants: ${chat.participants.map((p) => p.name).join(', ') || '(none)'}`);
-		console.log(`  Messages: ${chat.messages.length}`);
-		if (chat.queue && chat.queue.length > 0) {
-			console.log(`  Queued: ${chat.queue.length}${chat.queuePaused ? ' (paused)' : ''}`);
-			for (const item of chat.queue) {
-				const flags = [
-					item.sending && 'sending',
-					item.failed && 'failed',
-					item.hasImages && 'images',
-				]
-					.filter(Boolean)
-					.join(', ');
-				const preview = item.text.replace(/\s+/g, ' ').slice(0, 60);
-				console.log(`    ${item.id}  ${preview}${flags ? `  [${flags}]` : ''}`);
-			}
-		}
-		for (const m of messages) {
-			const when = m.timestamp ? new Date(m.timestamp).toISOString() : '';
-			console.log(`\n--- ${m.participantName}  ${when}\n${m.content}`);
-		}
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		fail(error instanceof Error ? error.message : String(error), options.json);
+	}
+	for (const m of messages) {
+		const when = m.timestamp ? new Date(m.timestamp).toISOString() : '';
+		console.log(`\n--- ${m.participantName}  ${when}\n${m.content}`);
 	}
 }
 
 export async function groupChatList(options: ListOptions): Promise<void> {
-	try {
-		const chats = (await withMaestroClient(listChats)).filter((c) => options.all || !c.archived);
-		if (options.json) {
-			console.log(JSON.stringify({ success: true, chats }, null, 2));
-			return;
-		}
-		if (chats.length === 0) {
-			console.log('No group chats.');
-			return;
-		}
-		// One chat per line: state | id | name | participants.
-		for (const chat of chats) {
-			const archived = chat.archived ? '  [archived]' : '';
-			const unread = chat.unread ? '  [unread]' : '';
-			console.log(
-				`${stateLabel(chat).padEnd(18)} ${chat.id}  ${chat.topic}  (${chat.participants
-					.map((p) => p.name)
-					.join(', ')})${unread}${archived}`
-			);
-		}
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		fail(error instanceof Error ? error.message : String(error), options.json);
+	const chats = (await runChatAction(options, () => withMaestroClient(listChats))).filter(
+		(c) => options.all || !c.archived
+	);
+	if (options.json) {
+		console.log(JSON.stringify({ success: true, chats }, null, 2));
+		return;
+	}
+	if (chats.length === 0) {
+		console.log('No group chats.');
+		return;
+	}
+	// One chat per line: state | id | name | participants.
+	for (const chat of chats) {
+		const archived = chat.archived ? '  [archived]' : '';
+		const unread = chat.unread ? '  [unread]' : '';
+		console.log(
+			`${stateLabel(chat).padEnd(18)} ${chat.id}  ${chat.topic}  (${chat.participants
+				.map((p) => p.name)
+				.join(', ')})${unread}${archived}`
+		);
 	}
 }
 
 export async function groupChatStop(chatRef: string, options: JsonOption): Promise<void> {
-	try {
-		const { chatId, reply } = await withMaestroClient(async (client) => {
-			const id = resolveChatRef(chatRef, await listChats(client));
-			const res = await client.sendCommand<BridgeReply>(
+	const { chatId, reply } = await runChatAction(options, () =>
+		withResolvedChat(chatRef, (client, id) =>
+			client.sendCommand<BridgeReply>(
 				{ type: 'stop_group_chat', chatId: id },
 				'stop_group_chat_result'
-			);
-			return { chatId: id, reply: res };
-		});
-		const error = bridgeError(reply) ?? (reply.success ? undefined : 'Failed to stop group chat');
-		if (error) {
-			if (options.json) console.log(JSON.stringify({ success: false, error, chatId }));
-			else console.error(`Error: ${error}`);
-			process.exit(1);
-		}
-		if (options.json) console.log(JSON.stringify({ success: true, chatId }));
-		else console.log(`Stopped group chat ${chatId}`);
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		fail(error instanceof Error ? error.message : String(error), options.json);
-	}
+			)
+		)
+	);
+	const error = bridgeError(reply) ?? (reply.success ? undefined : 'Failed to stop group chat');
+	if (error) failChat(error, { chatId }, options.json);
+	if (options.json) console.log(JSON.stringify({ success: true, chatId }));
+	else console.log(`Stopped group chat ${chatId}`);
 }
 
 /** A workflow run as the terminal reads it: title and status, then one line per stage. */
@@ -519,65 +497,50 @@ export function formatWorkflowRun(run: GroupChatWorkflowRun | null): string {
  * (--cancel): the Stage Strip's Start and Cancel buttons.
  */
 export async function groupChatWorkflow(chatRef: string, options: WorkflowOptions): Promise<void> {
-	if (options.approve && options.cancel) fail('Pass --approve or --cancel, not both', options.json);
+	if (options.approve && options.cancel) {
+		failPlain('Pass --approve or --cancel, not both', options.json);
+	}
 	const action: GroupChatWorkflowAction = options.approve
 		? 'approve'
 		: options.cancel
 			? 'cancel'
 			: 'show';
-	try {
-		const { chatId, reply } = await withMaestroClient(async (client) => {
-			const id = resolveChatRef(chatRef, await listChats(client));
-			const res = await client.sendCommand<BridgeReply & { run?: GroupChatWorkflowRun | null }>(
+	const { chatId, reply } = await runChatAction(options, () =>
+		withResolvedChat(chatRef, (client, id) =>
+			client.sendCommand<BridgeReply & { run?: GroupChatWorkflowRun | null }>(
 				{ type: 'group_chat_workflow', chatId: id, action },
 				'group_chat_workflow_result'
-			);
-			return { chatId: id, reply: res };
-		});
-		const error =
-			bridgeError(reply) ?? (reply.success ? undefined : reply.error || 'Workflow action refused');
-		const run = reply.run ?? null;
-		if (error) {
-			if (options.json) console.log(JSON.stringify({ success: false, error, chatId, action, run }));
-			else console.error(`Error: ${error}`);
-			process.exit(1);
-		}
-		if (options.json) console.log(JSON.stringify({ success: true, chatId, action, run }));
-		else {
-			if (action === 'approve') console.log(`Approved the workflow plan in ${chatId}`);
-			if (action === 'cancel') console.log(`Cancelled the workflow in ${chatId}`);
-			console.log(formatWorkflowRun(run));
-		}
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		fail(error instanceof Error ? error.message : String(error), options.json);
+			)
+		)
+	);
+	const error =
+		bridgeError(reply) ?? (reply.success ? undefined : reply.error || 'Workflow action refused');
+	const run = reply.run ?? null;
+	if (error) failChat(error, { chatId, action, run }, options.json);
+	if (options.json) console.log(JSON.stringify({ success: true, chatId, action, run }));
+	else {
+		if (action === 'approve') console.log(`Approved the workflow plan in ${chatId}`);
+		if (action === 'cancel') console.log(`Cancelled the workflow in ${chatId}`);
+		console.log(formatWorkflowRun(run));
 	}
 }
 
 export async function groupChatArchive(chatRef: string, options: ArchiveOptions): Promise<void> {
 	const archived = !options.restore;
-	try {
-		const { chatId, reply } = await withMaestroClient(async (client) => {
-			const id = resolveChatRef(chatRef, await listChats(client));
-			const res = await client.sendCommand<BridgeReply>(
+	const { chatId, reply } = await runChatAction({ ...options, checkNotRunning: false }, () =>
+		withResolvedChat(chatRef, (client, id) =>
+			client.sendCommand<BridgeReply>(
 				{ type: 'archive_group_chat', chatId: id, archived },
 				'archive_group_chat_result'
-			);
-			return { chatId: id, reply: res };
-		});
-		const error =
-			bridgeError(reply) ??
-			(reply.success ? undefined : `Failed to ${archived ? 'archive' : 'restore'} group chat`);
-		if (error) {
-			if (options.json) console.log(JSON.stringify({ success: false, error, chatId }));
-			else console.error(`Error: ${error}`);
-			process.exit(1);
-		}
-		if (options.json) console.log(JSON.stringify({ success: true, chatId, archived }));
-		else console.log(`${archived ? 'Archived' : 'Restored'} group chat ${chatId}`);
-	} catch (error) {
-		fail(error instanceof Error ? error.message : String(error), options.json);
-	}
+			)
+		)
+	);
+	const error =
+		bridgeError(reply) ??
+		(reply.success ? undefined : `Failed to ${archived ? 'archive' : 'restore'} group chat`);
+	if (error) failChat(error, { chatId }, options.json);
+	if (options.json) console.log(JSON.stringify({ success: true, chatId, archived }));
+	else console.log(`${archived ? 'Archived' : 'Restored'} group chat ${chatId}`);
 }
 
 /**
@@ -590,26 +553,18 @@ export async function groupChatUnread(
 	unread: boolean,
 	options: JsonOption
 ): Promise<void> {
-	try {
-		const { chatId, reply } = await withMaestroClient(async (client) => {
-			const id = resolveChatRef(chatRef, await listChats(client));
-			const res = await client.sendCommand<BridgeReply>(
+	const { chatId, reply } = await runChatAction({ ...options, checkNotRunning: false }, () =>
+		withResolvedChat(chatRef, (client, id) =>
+			client.sendCommand<BridgeReply>(
 				{ type: 'set_group_chat_unread', chatId: id, unread },
 				'set_group_chat_unread_result'
-			);
-			return { chatId: id, reply: res };
-		});
-		const error =
-			bridgeError(reply) ??
-			(reply.success ? undefined : `Failed to mark group chat ${unread ? 'unread' : 'read'}`);
-		if (error) {
-			if (options.json) console.log(JSON.stringify({ success: false, error, chatId }));
-			else console.error(`Error: ${error}`);
-			process.exit(1);
-		}
-		if (options.json) console.log(JSON.stringify({ success: true, chatId, unread }));
-		else console.log(`Marked group chat ${chatId} as ${unread ? 'unread' : 'read'}`);
-	} catch (error) {
-		fail(error instanceof Error ? error.message : String(error), options.json);
-	}
+			)
+		)
+	);
+	const error =
+		bridgeError(reply) ??
+		(reply.success ? undefined : `Failed to mark group chat ${unread ? 'unread' : 'read'}`);
+	if (error) failChat(error, { chatId }, options.json);
+	if (options.json) console.log(JSON.stringify({ success: true, chatId, unread }));
+	else console.log(`Marked group chat ${chatId} as ${unread ? 'unread' : 'read'}`);
 }

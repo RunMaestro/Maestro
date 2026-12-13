@@ -14,6 +14,7 @@ import { ipcRenderer } from 'electron';
  */
 export interface AttachmentResponse {
 	success: boolean;
+	path?: string;
 	error?: string;
 }
 

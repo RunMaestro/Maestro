@@ -66,7 +66,6 @@ vi.mock('../../../main/stores/getters', async () => {
 		},
 	};
 });
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import {
 	COT_CONFIG_STORE_NAME,

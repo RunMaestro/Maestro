@@ -6,18 +6,15 @@
  * and encouraging progression guidance.
  */
 
-import { useEffect, useRef, useCallback, useState, useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { Keyboard, Trophy, Sparkles } from 'lucide-react';
-import confetti from 'canvas-confetti';
 import type { Theme, Shortcut } from '../types';
-import { useEventListener } from '../hooks/utils/useEventListener';
-import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { KEYBOARD_MASTERY_LEVELS } from '../constants/keyboardMastery';
 import { DEFAULT_SHORTCUTS } from '../constants/shortcuts';
 import { isMacOSKeyboard } from '../utils/platformUtils';
 import { formatShortcutKeys } from '../utils/shortcutFormatter';
-import { Z_LAYERS } from '../constants/zLayers';
+import { CelebrationOverlay, type ConfettiLauncher } from './ui/CelebrationOverlay';
 
 interface KeyboardMasteryCelebrationProps {
 	theme: Theme;
@@ -51,17 +48,6 @@ export function KeyboardMasteryCelebration({
 	shortcuts,
 	disableConfetti = false,
 }: KeyboardMasteryCelebrationProps): JSX.Element {
-	const containerRef = useRef<HTMLDivElement>(null);
-	const onCloseRef = useRef(onClose);
-	onCloseRef.current = onClose;
-
-	// Use ref for isClosing to avoid race conditions and stale closures
-	const isClosingRef = useRef(false);
-	const [isClosing, setIsClosing] = useState(false);
-
-	// Track active timeouts for cleanup
-	const timeoutsRef = useRef<NodeJS.Timeout[]>([]);
-
 	// Determine level info
 	const levelInfo = KEYBOARD_MASTERY_LEVELS[level] || KEYBOARD_MASTERY_LEVELS[0];
 	const isMaestro = level === 4;
@@ -75,134 +61,60 @@ export function KeyboardMasteryCelebration({
 		return formatShortcutKeys(helpKeys, isMac ? '' : '+');
 	}, [shortcuts, isMac]);
 
-	// Fire confetti burst - returns timeout ID for cleanup
-	const fireConfetti = useCallback(() => {
-		// Skip if disabled by user preference
-		if (disableConfetti) return;
+	const handleFireConfetti = useCallback(
+		(launch: ConfettiLauncher) => {
+			const intensity = confettiIntensity[level] || confettiIntensity[0];
+			const colors = isMaestro
+				? ['#FFD700', '#FFA500', '#9B59B6', '#E91E63', '#00BCD4'] // Gold-heavy for Maestro
+				: ['#9B59B6', '#E91E63', '#00BCD4', '#4CAF50', '#FF9800']; // Purple-heavy for others
 
-		// Check for reduced motion preference
-		const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-		if (prefersReducedMotion) return;
+			launch({
+				particleCount: intensity.particleCount,
+				spread: intensity.spread,
+				origin: { x: 0.5, y: 0.6 },
+				colors,
+				shapes: ['circle', 'star'] as ('circle' | 'star')[],
+				scalar: 1.2,
+			});
 
-		const intensity = confettiIntensity[level] || confettiIntensity[0];
-
-		// Musical note-inspired colors
-		const colors = isMaestro
-			? ['#FFD700', '#FFA500', '#9B59B6', '#E91E63', '#00BCD4'] // Gold-heavy for Maestro
-			: ['#9B59B6', '#E91E63', '#00BCD4', '#4CAF50', '#FF9800']; // Purple-heavy for others
-
-		confetti({
-			particleCount: intensity.particleCount,
-			spread: intensity.spread,
-			origin: { x: 0.5, y: 0.6 },
-			colors,
-			shapes: ['circle', 'star'] as ('circle' | 'star')[],
-			scalar: 1.2,
-			zIndex: Z_LAYERS.CONFETTI,
-			disableForReducedMotion: true,
-		});
-
-		// Extra burst for Maestro - track timeout for cleanup
-		if (isMaestro) {
-			const burstTimeout = setTimeout(() => {
-				confetti({
-					particleCount: 100,
-					spread: 360,
-					origin: { x: 0.5, y: 0.4 },
-					colors: [goldColor],
-					shapes: ['star'] as 'star'[],
-					scalar: 1.5,
-					zIndex: Z_LAYERS.CONFETTI,
-					disableForReducedMotion: true,
-				});
-			}, 300);
-			timeoutsRef.current.push(burstTimeout);
-		}
-	}, [level, isMaestro, disableConfetti]);
-
-	// Fire confetti on mount with cleanup
-	useEffect(() => {
-		fireConfetti();
-		return () => {
-			// Clear all tracked timeouts on unmount
-			timeoutsRef.current.forEach(clearTimeout);
-			timeoutsRef.current = [];
-		};
-	}, []);
-
-	// Handle close with confetti - use ref to avoid stale state
-	const handleClose = useCallback(() => {
-		if (isClosingRef.current) return;
-		isClosingRef.current = true;
-		setIsClosing(true);
-
-		// Fire closing confetti
-		fireConfetti();
-
-		// Wait then close - track timeout for cleanup
-		const closeTimeout = setTimeout(() => {
-			onCloseRef.current();
-		}, 800);
-		timeoutsRef.current.push(closeTimeout);
-	}, [fireConfetti]);
-
-	// Stable ref for handleClose to avoid re-attaching keyboard listener
-	const handleCloseRef = useRef(handleClose);
-	handleCloseRef.current = handleClose;
-
-	// Handle keyboard events. The hook's internal ref keeps the handler stable
-	// without re-subscribing.
-	useEventListener('keydown', (e) => {
-		const ke = e as KeyboardEvent;
-		if (ke.key === 'Enter' || ke.key === 'Escape') {
-			ke.preventDefault();
-			handleCloseRef.current();
-		}
-	});
-
-	// Register with layer stack
-	useModalLayer(MODAL_PRIORITIES.KEYBOARD_MASTERY, 'Keyboard Mastery Level Up Celebration', () =>
-		handleCloseRef.current()
+			if (isMaestro) {
+				launch(
+					{
+						particleCount: 100,
+						spread: 360,
+						origin: { x: 0.5, y: 0.4 },
+						colors: [goldColor],
+						shapes: ['star'] as 'star'[],
+						scalar: 1.5,
+					},
+					300
+				);
+			}
+		},
+		[level, isMaestro]
 	);
-
-	// Focus container on mount
-	useEffect(() => {
-		containerRef.current?.focus();
-	}, []);
 
 	// Get next level info for encouragement message
 	const nextLevel =
 		level < KEYBOARD_MASTERY_LEVELS.length - 1 ? KEYBOARD_MASTERY_LEVELS[level + 1] : null;
 
 	return (
-		<>
-			{/* Backdrop */}
-			<div
-				className="fixed inset-0 z-[99997] animate-in fade-in duration-300"
-				onClick={handleClose}
-				style={{ backgroundColor: 'rgba(0, 0, 0, 0.8)' }}
-			/>
-
-			{/* Modal */}
-			<div
-				ref={containerRef}
-				className="fixed inset-0 flex items-center justify-center z-[99999] pointer-events-none p-4"
-				role="dialog"
-				aria-modal="true"
-				aria-label="Keyboard Mastery Level Up"
-				tabIndex={-1}
-			>
-				<div
-					className={`relative max-w-md w-full rounded-2xl shadow-2xl overflow-hidden transition-all duration-300 pointer-events-auto ${
-						isClosing ? 'opacity-0 scale-95' : 'animate-in zoom-in-95'
-					}`}
-					onClick={(e) => e.stopPropagation()}
-					style={{
-						backgroundColor: theme.colors.bgSidebar,
-						border: `2px solid ${isMaestro ? goldColor : musicPurple}`,
-						boxShadow: `0 0 40px ${isMaestro ? goldColor : musicPurple}40`,
-					}}
-				>
+		<CelebrationOverlay
+			theme={theme}
+			priority={MODAL_PRIORITIES.KEYBOARD_MASTERY}
+			layerName="Keyboard Mastery Level Up Celebration"
+			ariaLabel="Keyboard Mastery Level Up"
+			borderColor={isMaestro ? goldColor : musicPurple}
+			maxWidthClass="max-w-md"
+			backdropOpacity={0.8}
+			transitionDurationClass="duration-300"
+			closeDelayMs={800}
+			disableConfetti={disableConfetti}
+			onFireConfetti={handleFireConfetti}
+			onClose={onClose}
+		>
+			{({ isClosing, handleClose }) => (
+				<>
 					{/* Header */}
 					<div
 						className="relative px-6 pt-6 pb-4 text-center"
@@ -314,9 +226,9 @@ export function KeyboardMasteryCelebration({
 							Press Enter or Escape to dismiss
 						</p>
 					</div>
-				</div>
-			</div>
-		</>
+				</>
+			)}
+		</CelebrationOverlay>
 	);
 }
 

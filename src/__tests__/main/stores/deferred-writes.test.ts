@@ -30,8 +30,6 @@ import {
 } from '../../../main/stores/deferred-writes';
 import { encodeWithMemoizedArray } from '../../../shared/memoizedJsonSerialize';
 
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
-
 /** How conf itself serializes a store document. */
 const confSerialize = (value: unknown): string => JSON.stringify(value, undefined, '\t');
 
