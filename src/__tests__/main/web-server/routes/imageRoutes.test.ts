@@ -11,6 +11,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { Readable } from 'stream';
 import { ImageRoutes } from '../../../../main/web-server/routes/imageRoutes';
 import {
 	configureImageStore,
@@ -79,7 +80,7 @@ describe('ImageRoutes', () => {
 		expect(mockFastify.getHandler(ROUTE)).toBeDefined();
 	});
 
-	it('serves a stored image with its media type and immutable private caching', async () => {
+	it('serves a stored image as a stream with its media type, ETag, and immutable private caching', async () => {
 		const bytes = Buffer.from('not-really-a-png');
 		fs.writeFileSync(path.join(getImageDir(), `${SHA}.png`), bytes);
 
@@ -87,17 +88,38 @@ describe('ImageRoutes', () => {
 		await mockFastify.getHandler(ROUTE)!({ params: { name: `${SHA}.png` } }, reply);
 
 		expect(reply.state.code).toBeUndefined();
-		expect(Buffer.isBuffer(reply.state.body)).toBe(true);
-		expect((reply.state.body as Buffer).equals(bytes)).toBe(true);
+		expect(reply.state.body).toBeInstanceOf(Readable);
+		const chunks: Buffer[] = [];
+		for await (const chunk of reply.state.body as Readable) {
+			chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+		}
+		expect(Buffer.concat(chunks).equals(bytes)).toBe(true);
 		expect(reply.state.headers?.['content-type']).toBe('image/png');
+		expect(reply.state.headers?.['content-length']).toBe(String(bytes.length));
+		expect(reply.state.headers?.['etag']).toBe(`"${SHA}.png"`);
 		expect(reply.state.headers?.['cache-control']).toBe('private, max-age=31536000, immutable');
 		expect(reply.state.headers?.['x-content-type-options']).toBe('nosniff');
+
+		// Matching If-None-Match returns 304 without reading file body.
+		const cachedReply = createMockReply();
+		await mockFastify.getHandler(ROUTE)!(
+			{ params: { name: `${SHA}.png` }, headers: { 'if-none-match': `"${SHA}.png"` } },
+			cachedReply
+		);
+		expect(cachedReply.state.code).toBe(304);
+		expect(cachedReply.state.body).toBeUndefined();
 	});
 
 	it('uses the real media type for a jpg (never image/jpg)', async () => {
 		fs.writeFileSync(path.join(getImageDir(), `${SHA}.jpg`), Buffer.from('jpg-bytes'));
 		const reply = createMockReply();
 		await mockFastify.getHandler(ROUTE)!({ params: { name: `${SHA}.jpg` } }, reply);
+		const stream = reply.state.body as Readable | undefined;
+		if (stream) {
+			const closed = new Promise<void>((resolve) => stream.once('close', resolve));
+			stream.destroy();
+			await closed;
+		}
 		expect(reply.state.headers?.['content-type']).toBe('image/jpeg');
 	});
 

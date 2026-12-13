@@ -22,6 +22,7 @@ import { noteSentryAgentInventory } from '../../utils/sentry';
 import { isWebContentsAvailable } from '../../utils/safe-send';
 import {
 	broadcastBridgeEvent,
+	hasBridgeSubscribers,
 	isBridgeInvokeEvent,
 	isCliBridgeInvokeEvent,
 } from '../../web-server/handlers/bridgeHandlers';
@@ -64,7 +65,9 @@ import type { SessionTranscriptPatch } from '../../../shared/sessionTranscript';
 import {
 	buildSparseSessionDeltaPair,
 	mergeSessionPersistenceChanges,
+	samePersistedValue,
 } from '../../../shared/sessionPersistenceMerge';
+import { isEncoreFeatureEnabled } from '../../../shared/encoreFeatureDefaults';
 import { canonicalJson } from '../../../shared/canonicalJson';
 import type {
 	ConfirmQueueItem,
@@ -163,11 +166,18 @@ export function undoRefusedSessionsSave<T extends { id: string }>(
  * and snapping the caret to the end. Peer windows still have to hear about it,
  * so route that here - immediately, and only to windows that did not write.
  */
-function notifyPeerWindows(senderWebContentsId: number | undefined): void {
+function notifyPeerWindows(
+	senderWebContentsId: number | undefined,
+	change?: { key: string; value: unknown }
+): void {
 	for (const win of BrowserWindow.getAllWindows()) {
 		if (!isWebContentsAvailable(win)) continue;
 		if (win.webContents.id === senderWebContentsId) continue;
-		win.webContents.send('settings:externalChange');
+		if (change !== undefined) {
+			win.webContents.send('settings:externalChange', change);
+		} else {
+			win.webContents.send('settings:externalChange');
+		}
 	}
 }
 
@@ -245,11 +255,56 @@ export function broadcastSessionLifecycle(
 ): void {
 	if (payload.added.length === 0 && payload.removedIds.length === 0 && !payload.updated?.length)
 		return;
-	for (const win of BrowserWindow.getAllWindows()) {
-		if (!isWebContentsAvailable(win)) continue;
-		if (win.webContents.id === senderWebContentsId) continue;
-		if (!isSessionLifecycleRecipient(win)) continue;
-		win.webContents.send(SESSION_LIFECYCLE_SYNC_CHANNEL, payload);
+	const desktopTargets = BrowserWindow.getAllWindows().filter(
+		(win) =>
+			isWebContentsAvailable(win) &&
+			win.webContents.id !== senderWebContentsId &&
+			isSessionLifecycleRecipient(win)
+	);
+	if (desktopTargets.length > 0) {
+		let desktopPayload: SessionLifecycleSyncPayload | null = payload;
+		if (payload.updated?.length) {
+			const rawBaselineById = new Map(
+				(payload.baselines ?? []).map((session) => [session.id, session])
+			);
+			const sparseDesktopUpdated: StoredSession[] = [];
+			const sparseDesktopBaselines: StoredSession[] = [];
+			for (const session of payload.updated) {
+				const prev = rawBaselineById.get(session.id);
+				if (prev) {
+					const sparse = buildSparseSessionDeltaPair(session, prev);
+					if (!sparse) continue;
+					sparseDesktopUpdated.push(sparse.update);
+					sparseDesktopBaselines.push(sparse.baseline);
+				} else {
+					sparseDesktopUpdated.push(session);
+				}
+			}
+			if (
+				payload.added.length === 0 &&
+				payload.removedIds.length === 0 &&
+				sparseDesktopUpdated.length === 0
+			) {
+				desktopPayload = null;
+			} else {
+				desktopPayload = {
+					added: payload.added,
+					removedIds: payload.removedIds,
+					...(sparseDesktopUpdated.length > 0 && {
+						updated: sparseDesktopUpdated,
+						...(sparseDesktopBaselines.length > 0 && { baselines: sparseDesktopBaselines }),
+					}),
+				};
+			}
+		}
+		if (desktopPayload) {
+			for (const win of desktopTargets) {
+				win.webContents.send(SESSION_LIFECYCLE_SYNC_CHANNEL, desktopPayload);
+			}
+		}
+	}
+	if (typeof hasBridgeSubscribers === 'function' && !hasBridgeSubscribers()) {
+		return;
 	}
 	const projectedAdded = payload.added.map(projectWebSession);
 	let projectedUpdated: StoredSession[] | undefined;
@@ -257,6 +312,9 @@ export function broadcastSessionLifecycle(
 	let sparseUpdated: StoredSession[] | undefined;
 	let sparseBaselines: StoredSession[] | undefined;
 	if (payload.updated?.length) {
+		const rawBaselineById = new Map(
+			(payload.baselines ?? []).map((session) => [session.id, session])
+		);
 		const baselineById = new Map(
 			(payload.baselines ?? []).map((session) => [session.id, projectWebSession(session)])
 		);
@@ -268,6 +326,15 @@ export function broadcastSessionLifecycle(
 			const next = projectWebSession(session);
 			const prev = baselineById.get(session.id);
 			if (prev) {
+				// Avoid a spurious `createdAt` diff if `Date.now()` ticked 1ms between
+				// projecting `baseline` and `session` for a legacy record lacking `createdAt`.
+				if (
+					!session.createdAt &&
+					!rawBaselineById.get(session.id)?.createdAt &&
+					next.createdAt !== prev.createdAt
+				) {
+					next.createdAt = prev.createdAt;
+				}
 				// Skip broadcasts when only host-stripped transcript logs changed.
 				// Ship full projected records to Federation/CLI/older clients and sparse field-only
 				// delta pairs exclusively to bridge clients that advertise `?sparseLifecycle=1`.
@@ -704,9 +771,90 @@ export function registerPersistenceHandlers(
 		}
 	};
 
+	// Track app windows that queried `sessions:hasTranscriptSubscribers` so we can
+	// push `sessions:transcriptSubscribersChanged` only when their active state flips.
+	// When single-window desktop has 0 peer app windows + 0 connected/resumable web clients
+	// + Pianola off, `useSessionTranscriptSync` skips `sessions:publishTranscript` IPC
+	// completely while keeping `onTranscriptRequest` mounted for on-demand snapshots.
+	const transcriptSubscriberWindows = new Map<number, boolean>();
+	const watchedTranscriptSenders = new WeakSet<object>();
+	let webClientDisconnectPoll: ReturnType<typeof setInterval> | null = null;
+	const stopWebClientDisconnectPoll = (): void => {
+		if (webClientDisconnectPoll) {
+			clearInterval(webClientDisconnectPoll);
+			webClientDisconnectPoll = null;
+		}
+	};
+	const hasBridgeOrWebSubscribers = (): boolean => {
+		if (typeof hasBridgeSubscribers === 'function' && hasBridgeSubscribers()) return true;
+		const webServer = getWebServer();
+		return Boolean(webServer && webServer.getWebClientCount() > 0);
+	};
+	const hasTranscriptSubscribersFor = (windowWebContentsId: number | undefined): boolean => {
+		if (isEncoreFeatureEnabled(settingsStore, 'pianola')) return true;
+		if (hasBridgeOrWebSubscribers()) return true;
+		for (const win of BrowserWindow.getAllWindows()) {
+			if (
+				isWebContentsAvailable(win) &&
+				win.webContents.id !== windowWebContentsId &&
+				isSessionLifecycleRecipient(win)
+			) {
+				return true;
+			}
+		}
+		return false;
+	};
+	const syncTranscriptSubscribers = (): void => {
+		if (transcriptSubscriberWindows.size === 0) {
+			stopWebClientDisconnectPoll();
+			return;
+		}
+		const liveById = new Map<number, BrowserWindow>();
+		for (const win of BrowserWindow.getAllWindows()) {
+			if (isWebContentsAvailable(win)) liveById.set(win.webContents.id, win);
+		}
+		let hasWebOnlyActive = false;
+		const pianolaOn = isEncoreFeatureEnabled(settingsStore, 'pianola');
+		const hasWebOrBridge = hasBridgeOrWebSubscribers();
+		for (const [id, lastState] of [...transcriptSubscriberWindows]) {
+			const win = liveById.get(id);
+			if (!win) {
+				transcriptSubscriberWindows.delete(id);
+				continue;
+			}
+			const active = hasTranscriptSubscribersFor(id);
+			if (active !== lastState) {
+				transcriptSubscriberWindows.set(id, active);
+				win.webContents.send('sessions:transcriptSubscribersChanged', active);
+			}
+			if (active && !pianolaOn && hasWebOrBridge) {
+				hasWebOnlyActive = true;
+			}
+		}
+		if (hasWebOnlyActive) {
+			if (!webClientDisconnectPoll) {
+				webClientDisconnectPoll = setInterval(syncTranscriptSubscribers, 5_000);
+				webClientDisconnectPoll.unref?.();
+			}
+		} else {
+			stopWebClientDisconnectPoll();
+		}
+	};
+	app.on('browser-window-created', (_event, win) => {
+		win.once?.('closed', () => {
+			const id = !win.isDestroyed?.() ? win.webContents?.id : undefined;
+			if (id !== undefined) transcriptSubscriberWindows.delete(id);
+			syncTranscriptSubscribers();
+		});
+		syncTranscriptSubscribers();
+	});
+
 	// Guarantee the last focus is persisted on a normal quit. before-quit fires
 	// before windows close; the write is synchronous so it completes in-line.
-	app.on('before-quit', flushActiveSessionId);
+	app.on('before-quit', () => {
+		stopWebClientDisconnectPoll();
+		flushActiveSessionId();
+	});
 
 	// Metadata-only `session.activated` for subscribed plugins (events:subscribe).
 	// Its own debounce, deliberately much shorter than the 400ms disk debounce
@@ -783,7 +931,7 @@ export function registerPersistenceHandlers(
 		const next = markTipSeen(seenIds, id);
 		if (next !== seenIds) {
 			settingsStore.set('didYouKnowSeenTipIds', next);
-			notifyPeerWindows(event?.sender?.id);
+			notifyPeerWindows(event?.sender?.id, { key: 'didYouKnowSeenTipIds', value: next });
 		}
 		return next;
 	});
@@ -838,7 +986,10 @@ export function registerPersistenceHandlers(
 		// This is the deterministic in-app path; the settings file watcher handles
 		// external (maestro-cli) edits. The sender is skipped deliberately - see
 		// notifyPeerWindows.
-		notifyPeerWindows(event?.sender?.id);
+		notifyPeerWindows(event?.sender?.id, { key, value: toPersist });
+		if (key === 'encoreFeatures') {
+			syncTranscriptSubscribers();
+		}
 
 		// Pointing at a different gh binary invalidates every cached gh fact:
 		// detection, resolved path, and auth status were all reached against the
@@ -1030,6 +1181,26 @@ export function registerPersistenceHandlers(
 				});
 			}
 		});
+	ipcMain.handle('sessions:hasTranscriptSubscribers', async (event) => {
+		const senderId = senderWebContentsIdOf(event);
+		const active = hasTranscriptSubscribersFor(senderId);
+		if (senderId !== undefined) {
+			transcriptSubscriberWindows.set(senderId, active);
+			const sender = (
+				event as { sender?: { once?: (ev: string, fn: () => void) => void } } | undefined
+			)?.sender;
+			if (sender && !watchedTranscriptSenders.has(sender)) {
+				watchedTranscriptSenders.add(sender);
+				sender.once?.('destroyed', () => {
+					transcriptSubscriberWindows.delete(senderId);
+					syncTranscriptSubscribers();
+				});
+			}
+			// A new app window registering may turn an existing peer window from inactive to active.
+			syncTranscriptSubscribers();
+		}
+		return active;
+	});
 	ipcMain.handle(
 		'sessions:publishTranscript',
 		(event, patch: SessionTranscriptPatch, requestId?: string) => {
@@ -1062,7 +1233,11 @@ export function registerPersistenceHandlers(
 				if (committed) broadcastBridgeEvent('sessions:transcriptCommitted', [committed]);
 			}
 			for (const win of BrowserWindow.getAllWindows()) {
-				if (isWebContentsAvailable(win) && win.webContents.id !== senderWebContentsIdOf(event)) {
+				if (
+					isWebContentsAvailable(win) &&
+					win.webContents.id !== senderWebContentsIdOf(event) &&
+					isSessionLifecycleRecipient(win)
+				) {
 					win.webContents.send('sessions:transcriptSync', patch);
 				}
 			}
@@ -1076,6 +1251,7 @@ export function registerPersistenceHandlers(
 			isCliBridgeInvokeEvent(event) ? stored.filter((s) => !isStationPointer(s.liftedTo)) : stored
 		).map(projectWebSession);
 		if (!isBridgeInvokeEvent(event)) return sessions;
+		syncTranscriptSubscribers();
 		return Promise.all(
 			sessions.map(async (session) => {
 				const live = await readOwningTranscript(session.id, '', true).catch((error: unknown) => {
@@ -1132,6 +1308,7 @@ export function registerPersistenceHandlers(
 		async (event, sessionId: string, tabId: string | null, includeCommands: boolean) => {
 			const stored = sessionsStore.get('sessions', []).find((item) => item.id === sessionId);
 			if (isBridgeInvokeEvent(event)) {
+				syncTranscriptSubscribers();
 				// A newly acknowledged tab can exist in the owner before its disk write.
 				const content = readDeferredContent(stored, sessionId, null, includeCommands);
 				const [tab, shell] = await Promise.all([
@@ -1443,20 +1620,19 @@ export function registerPersistenceHandlers(
 				// The User Journey log belongs to the agent; it goes with it.
 				// Fire-and-forget: deleteJourney reports its own failures.
 				for (const id of removedIds) void deleteJourney(id);
-				const updatedSessions = sessionsToPersist.filter(
-					(session) =>
-						touchedIds.has(session.id) &&
-						previousMap.has(session.id) &&
-						JSON.stringify(session) !== JSON.stringify(previousMap.get(session.id))
-				);
+				const updatedSessions = sessionsToPersist.filter((session) => {
+					if (!touchedIds.has(session.id)) return false;
+					const prev = previousMap.get(session.id);
+					return prev !== undefined && session !== prev && !samePersistedValue(session, prev);
+				});
 				broadcastSessionLifecycle(senderWebContentsIdOf(event), {
 					added: sessionsToPersist.filter((s) => !previousMap.has(s.id) && !removeSet.has(s.id)),
 					removedIds,
 					...(updatedSessions.length > 0 && {
 						updated: updatedSessions,
-						baselines: previousSessions.filter((session) =>
-							updatedSessions.some((update) => update.id === session.id)
-						),
+						baselines: updatedSessions
+							.map((update) => previousMap.get(update.id))
+							.filter((session): session is StoredSession => session !== undefined),
 					}),
 				});
 
@@ -1614,12 +1790,11 @@ export function registerPersistenceHandlers(
 
 			// Opening snapshots may add/update observed agents but never infer a
 			// deletion from an omitted id. Explicit removes arrive through setMany.
-			const updatedSessions = sessionsToPersist.filter(
-				(session) =>
-					incomingIds.has(session.id) &&
-					previousSessionMap.has(session.id) &&
-					JSON.stringify(session) !== JSON.stringify(previousSessionMap.get(session.id))
-			);
+			const updatedSessions = sessionsToPersist.filter((session) => {
+				if (!incomingIds.has(session.id)) return false;
+				const prev = previousSessionMap.get(session.id);
+				return prev !== undefined && session !== prev && !samePersistedValue(session, prev);
+			});
 			// Tell the other clients about agents this bootstrap flush introduced.
 			await onSessionsPersisted?.(
 				sessionsToPersist.filter((s) => !previousSessionMap.has(s.id)),
@@ -1631,9 +1806,9 @@ export function registerPersistenceHandlers(
 				removedIds: [],
 				...(updatedSessions.length > 0 && {
 					updated: updatedSessions,
-					baselines: previousSessions.filter((session) =>
-						updatedSessions.some((update) => update.id === session.id)
-					),
+					baselines: updatedSessions
+						.map((update) => previousSessionMap.get(update.id))
+						.filter((session): session is StoredSession => session !== undefined),
 				}),
 			});
 

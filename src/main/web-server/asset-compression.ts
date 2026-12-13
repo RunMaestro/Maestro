@@ -19,7 +19,7 @@ const MAX_CACHE_ENTRIES = 64;
 const MAX_CACHE_BYTES = 16 * 1024 * 1024;
 const COMPRESSIBLE_CONTENT_TYPE =
 	/^(?:text\/|application\/(?:javascript|ecmascript|json|wasm|xml)|image\/svg\+xml)/i;
-const CONTENT_HASHED_ASSET = /-[A-Za-z0-9_-]{8}\.(?:js|css)$/i;
+const CONTENT_HASHED_ASSET = /-[A-Za-z0-9_-]{8}\.(?:js|css|svg|wasm|json)$/i;
 
 // Shared bounded LRU cache across web-desktop and Maestro Lite static asset
 // scopes so identical immutable hashed assets are compressed once per process.

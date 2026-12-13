@@ -57,6 +57,8 @@ export interface TimeZoneWatcher {
 	currentZone(): string;
 	/** True when the watcher is inert because `TZ` was pinned before launch. */
 	isPinned(): boolean;
+	/** True while the polling interval is actively running. */
+	isRunning(): boolean;
 }
 
 export interface TimeZoneWatcherOptions {
@@ -235,6 +237,7 @@ export function createTimeZoneWatcher(options: TimeZoneWatcherOptions = {}): Tim
 		check,
 		currentZone: () => appliedZone,
 		isPinned: () => pinned,
+		isRunning: () => timer !== null,
 	};
 }
 

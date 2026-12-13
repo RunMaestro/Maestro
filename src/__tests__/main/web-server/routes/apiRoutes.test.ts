@@ -196,6 +196,30 @@ describe('ApiRoutes', () => {
 			expect(result.sessions).toEqual([]);
 			expect(result.count).toBe(0);
 		});
+
+		it('returns ETag and 304 Not Modified when If-None-Match matches sessions payload', async () => {
+			const route = mockFastify.getRoute('GET', `/${securityToken}/api/sessions`);
+			const headers = new Map<string, string>();
+			const reply1: any = {
+				code: vi.fn().mockReturnThis(),
+				send: vi.fn().mockReturnThis(),
+				header: vi.fn((k: string, v: string) => {
+					headers.set(k.toLowerCase(), v);
+					return reply1;
+				}),
+			};
+			await route!.handler({ headers: {} }, reply1);
+			const etag = headers.get('etag');
+			expect(etag).toMatch(/^W\/"[A-Za-z0-9_-]+"$/);
+
+			const reply2: any = {
+				code: vi.fn().mockReturnThis(),
+				send: vi.fn().mockReturnThis(),
+				header: vi.fn().mockReturnThis(),
+			};
+			await route!.handler({ headers: { 'if-none-match': etag } }, reply2);
+			expect(reply2.code).toHaveBeenCalledWith(304);
+		});
 	});
 
 	describe('GET /api/session/:id', () => {
@@ -334,6 +358,30 @@ describe('ApiRoutes', () => {
 			await route!.handler({}, reply);
 
 			expect(reply.code).toHaveBeenCalledWith(503);
+		});
+
+		it('returns ETag and 304 Not Modified when If-None-Match matches theme', async () => {
+			const route = mockFastify.getRoute('GET', `/${securityToken}/api/theme`);
+			const headers = new Map<string, string>();
+			const reply1: any = {
+				code: vi.fn().mockReturnThis(),
+				send: vi.fn().mockReturnThis(),
+				header: vi.fn((k: string, v: string) => {
+					headers.set(k.toLowerCase(), v);
+					return reply1;
+				}),
+			};
+			await route!.handler({ headers: {} }, reply1);
+			const etag = headers.get('etag');
+			expect(etag).toMatch(/^W\/"[A-Za-z0-9_-]+"$/);
+
+			const reply2: any = {
+				code: vi.fn().mockReturnThis(),
+				send: vi.fn().mockReturnThis(),
+				header: vi.fn().mockReturnThis(),
+			};
+			await route!.handler({ headers: { 'if-none-match': etag } }, reply2);
+			expect(reply2.code).toHaveBeenCalledWith(304);
 		});
 	});
 

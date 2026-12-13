@@ -37,6 +37,9 @@ import {
 	sessionJumpSlotDigit,
 } from '../utils/sessionJumpSlots';
 import { useSettingsStore } from '../stores/settingsStore';
+import { useSessionStore } from '../stores/sessionStore';
+import { parseTerminalSessionId } from '../utils/terminalTabHelpers';
+import type { Session } from '../types';
 import type { Shortcut } from '../../shared/shortcut-types';
 import {
 	createCanvasMeasureAdvance,
@@ -341,8 +344,110 @@ const RESTORED_SCROLLBACK_MARKER =
 /**
  * Output held back by a terminal that unmounted (snooze or close) before its saved
  * scrollback loaded. The next mount of the same tab writes it after the snapshot it loads.
+ * Kept lossless for any open, snoozed, or reopenable closed terminal tab; entries are
+ * pruned automatically once their tab or owning session is permanently removed from
+ * `useSessionStore`.
  */
 const orphanedRestoreWrites = new Map<string, string[]>();
+let orphanedRestoreUnsubscribe: (() => void) | null = null;
+
+function isTerminalTabReopenable(terminalSessionId: string, sessions: Session[]): boolean {
+	if (sessions.length === 0) return true;
+	const parsed = parseTerminalSessionId(terminalSessionId);
+	if (!parsed) return true;
+	const session = sessions.find((s) => s.id === parsed.sessionId);
+	if (!session) return false;
+	if (session.terminalTabs?.some((tab) => tab.id === parsed.tabId)) return true;
+	if (
+		session.snoozedTabs?.some((entry) =>
+			entry.type === 'terminal'
+				? entry.tab.id === parsed.tabId
+				: entry.type === 'group'
+					? entry.members.some((m) => m.type === 'terminal' && m.tab.id === parsed.tabId)
+					: false
+		)
+	) {
+		return true;
+	}
+	if (
+		session.unifiedClosedTabHistory?.some(
+			(entry) => entry.type === 'terminal' && entry.tab.id === parsed.tabId
+		)
+	) {
+		return true;
+	}
+	return false;
+}
+
+function stopOrphanedRestoreSubscriptionIfEmpty(): void {
+	if (orphanedRestoreWrites.size === 0 && orphanedRestoreUnsubscribe) {
+		orphanedRestoreUnsubscribe();
+		orphanedRestoreUnsubscribe = null;
+	}
+}
+
+function ensureOrphanedRestoreSubscription(): void {
+	if (orphanedRestoreUnsubscribe || orphanedRestoreWrites.size === 0) return;
+	orphanedRestoreUnsubscribe = useSessionStore.subscribe((state, prevState) => {
+		if (state.sessions === prevState.sessions) return;
+		for (const key of Array.from(orphanedRestoreWrites.keys())) {
+			// When the last session is removed from a previously non-empty store,
+			// state.sessions becomes empty - treat every previously-tracked key as removed.
+			const reopenable =
+				state.sessions.length === 0 && prevState.sessions.length > 0
+					? false
+					: isTerminalTabReopenable(key, state.sessions);
+			if (!reopenable) {
+				orphanedRestoreWrites.delete(key);
+			}
+		}
+		stopOrphanedRestoreSubscriptionIfEmpty();
+	});
+}
+
+function deleteOrphanedRestoreWrites(sessionId: string): void {
+	orphanedRestoreWrites.delete(sessionId);
+	stopOrphanedRestoreSubscriptionIfEmpty();
+}
+
+function takeOrphanedRestoreWrites(sessionId: string): string[] {
+	const existing = orphanedRestoreWrites.get(sessionId);
+	if (!existing) return [];
+	orphanedRestoreWrites.delete(sessionId);
+	stopOrphanedRestoreSubscriptionIfEmpty();
+	return existing;
+}
+
+function setOrphanedRestoreWrites(sessionId: string, writes: string[]): void {
+	if (writes.length === 0) {
+		deleteOrphanedRestoreWrites(sessionId);
+		return;
+	}
+	const sessions = useSessionStore.getState().sessions;
+	if (sessions.length > 0 && !isTerminalTabReopenable(sessionId, sessions)) {
+		deleteOrphanedRestoreWrites(sessionId);
+		return;
+	}
+	const existing = orphanedRestoreWrites.get(sessionId);
+	orphanedRestoreWrites.set(sessionId, existing ? [...existing, ...writes] : [...writes]);
+	ensureOrphanedRestoreSubscription();
+}
+
+/** Test-only helpers to inspect and reset the orphanedRestoreWrites buffer. */
+export function __getOrphanedRestoreStatsForTests(): { entries: number; bytes: number } {
+	let bytes = 0;
+	for (const writes of orphanedRestoreWrites.values()) {
+		for (const chunk of writes) {
+			bytes += chunk.length * 2;
+		}
+	}
+	return { entries: orphanedRestoreWrites.size, bytes };
+}
+
+export function __resetOrphanedRestoreWritesForTests(): void {
+	orphanedRestoreWrites.clear();
+	stopOrphanedRestoreSubscriptionIfEmpty();
+}
 
 // ============================================================================
 // Component
@@ -505,7 +610,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 				if (pendingWritesRef.current) {
 					pendingWritesRef.current = [];
 					restoreClearedRef.current = true;
-					orphanedRestoreWrites.delete(sessionId);
+					deleteOrphanedRestoreWrites(sessionId);
 				}
 				// Without a save here, the pre-clear snapshot on disk would come back on restart.
 				scheduleScrollbackSave();
@@ -1060,12 +1165,11 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 				// live terminal and finishes the restore itself, so only a real unmount hands off.
 				const held = pendingWritesRef.current ?? [];
 				if (!terminalRef.current && held.length > 0) {
-					orphanedRestoreWrites.set(sessionId, held);
+					setOrphanedRestoreWrites(sessionId, held);
 				}
 				return;
 			}
-			const carried = orphanedRestoreWrites.get(sessionId) ?? [];
-			orphanedRestoreWrites.delete(sessionId);
+			const carried = takeOrphanedRestoreWrites(sessionId);
 			const pending = [...carried, ...(pendingWritesRef.current ?? [])];
 			pendingWritesRef.current = null;
 			const term = terminalRef.current;

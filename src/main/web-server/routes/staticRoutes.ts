@@ -20,6 +20,7 @@
 import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import path from 'path';
 import { existsSync, readFileSync } from 'fs';
+import * as fsPromises from 'fs/promises';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 import { OG_IMAGE_ROUTE, buildSocialPreviewTags, resolveRequestOrigin } from '../social-preview';
@@ -42,6 +43,86 @@ interface CachedFile {
 }
 
 const fileCache = new Map<string, CachedFile>();
+
+interface CachedBinaryAsset {
+	data: Buffer;
+	mtimeNs: bigint;
+	ctimeNs: bigint;
+	size: bigint;
+}
+
+interface CachedIndexTemplate {
+	html: string;
+	mtimeNs: bigint;
+	ctimeNs: bigint;
+	size: bigint;
+}
+
+const ogImageCache = new Map<string, CachedBinaryAsset>();
+const indexTemplateCache = new Map<string, CachedIndexTemplate>();
+
+async function readMtimeCachedBuffer(filePath: string): Promise<Buffer | null> {
+	let stat: { mtimeNs: bigint; ctimeNs: bigint; size: bigint };
+	try {
+		stat = await fsPromises.stat(filePath, { bigint: true });
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+			ogImageCache.delete(filePath);
+			return null;
+		}
+		throw err;
+	}
+	const cached = ogImageCache.get(filePath);
+	if (
+		cached &&
+		cached.mtimeNs === stat.mtimeNs &&
+		cached.ctimeNs === stat.ctimeNs &&
+		cached.size === stat.size
+	) {
+		return cached.data;
+	}
+	const data = await fsPromises.readFile(filePath);
+	ogImageCache.set(filePath, {
+		data,
+		mtimeNs: stat.mtimeNs,
+		ctimeNs: stat.ctimeNs,
+		size: stat.size,
+	});
+	return data;
+}
+
+async function readMtimeCachedIndexHtml(indexPath: string, token: string): Promise<string | null> {
+	let stat: { mtimeNs: bigint; ctimeNs: bigint; size: bigint };
+	try {
+		stat = await fsPromises.stat(indexPath, { bigint: true });
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+			indexTemplateCache.delete(`${token}\0${indexPath}`);
+			return null;
+		}
+		throw err;
+	}
+	const cacheKey = `${token}\0${indexPath}`;
+	const cached = indexTemplateCache.get(cacheKey);
+	if (
+		cached &&
+		cached.mtimeNs === stat.mtimeNs &&
+		cached.ctimeNs === stat.ctimeNs &&
+		cached.size === stat.size
+	) {
+		return cached.html;
+	}
+	let html = await fsPromises.readFile(indexPath, 'utf-8');
+	html = html.replace(/\.\/assets\//g, `/${token}/desktop/assets/`);
+	html = html.replace(/="\/assets\//g, `="/${token}/desktop/assets/`);
+	indexTemplateCache.set(cacheKey, {
+		html,
+		mtimeNs: stat.mtimeNs,
+		ctimeNs: stat.ctimeNs,
+		size: stat.size,
+	});
+	return html;
+}
 
 /**
  * Read a file with caching - only reads from disk once per path.
@@ -132,7 +213,7 @@ export class StaticRoutes {
 	 * injected below have to name an ABSOLUTE origin and only the request knows
 	 * which host the page is being reached on.
 	 */
-	private serveDesktopIndex(request: FastifyRequest, reply: FastifyReply): void {
+	private async serveDesktopIndex(request: FastifyRequest, reply: FastifyReply): Promise<void> {
 		// The Web Login gate for the HTML surface. This is a document request, so
 		// it redirects to the form rather than answering 401 - a JSON error body
 		// renders as a wall of text with nothing to click. `next` carries the URL
@@ -156,23 +237,17 @@ export class StaticRoutes {
 		}
 
 		const indexPath = path.join(this.webDesktopPath, 'index.html');
-		if (!existsSync(indexPath)) {
-			reply.code(404).send({
-				error: 'Not Found',
-				message: 'Web-Desktop bundle index.html not found.',
-			});
-			return;
-		}
-
 		try {
-			// Read index.html fresh so rebuilt asset hashes are reflected immediately.
-			let html = readFileSync(indexPath, 'utf-8');
 			const token = this.securityToken;
-
-			// Rewrite the bundle's relative asset references to the absolute
-			// token-prefixed path the asset mount serves from.
-			html = html.replace(/\.\/assets\//g, `/${token}/desktop/assets/`);
-			html = html.replace(/="\/assets\//g, `="/${token}/desktop/assets/`);
+			// Async mtime-cached read so rebuilt asset hashes are reflected immediately without blocking I/O.
+			const baseHtml = await readMtimeCachedIndexHtml(indexPath, token);
+			if (baseHtml === null) {
+				reply.code(404).send({
+					error: 'Not Found',
+					message: 'Web-Desktop bundle index.html not found.',
+				});
+				return;
+			}
 
 			// Inject config so the renderer's electron-shim knows where to open
 			// the WebSocket bridge. The desktop app manages its own session
@@ -215,7 +290,7 @@ export class StaticRoutes {
 			const origin = resolveRequestOrigin(request.headers as Record<string, unknown> | undefined);
 			const socialTags = origin ? buildSocialPreviewTags(origin) : '';
 
-			html = html.replace('</head>', `${socialTags}${configScript}${pwaLinks}</head>`);
+			const html = baseHtml.replace('</head>', `${socialTags}${configScript}${pwaLinks}</head>`);
 
 			reply.type('text/html').send(html);
 		} catch (err) {
@@ -296,18 +371,11 @@ export class StaticRoutes {
 					return reply.code(404).send({ error: 'Not Found' });
 				}
 				const imagePath = path.join(this.webAssetsPath, 'og-image.png');
-				if (!existsSync(imagePath)) {
+				const bytes = await readMtimeCachedBuffer(imagePath);
+				if (!bytes) {
 					return reply.code(404).send({ error: 'Not Found' });
 				}
-				// Not run through getCachedFile: that cache holds utf-8 strings, which
-				// would corrupt a PNG. A crawler fetches this once per share, so the
-				// read is not worth a second cache - but it IS worth a long max-age,
-				// since a brand mark that changes only on rebuild is what immutable
-				// caching is for, and chat clients re-fetch previews aggressively.
-				return reply
-					.type('image/png')
-					.header('Cache-Control', 'public, max-age=86400')
-					.send(readFileSync(imagePath));
+				return reply.type('image/png').header('Cache-Control', 'public, max-age=86400').send(bytes);
 			});
 		}
 		// PWA manifest.json (cached)
@@ -338,21 +406,21 @@ export class StaticRoutes {
 
 		// Web-desktop interface - the default UI at the token root.
 		server.get(`/${token}`, async (request, reply) => {
-			this.serveDesktopIndex(request, reply);
+			await this.serveDesktopIndex(request, reply);
 		});
 
 		// Token root with trailing slash
 		server.get(`/${token}/`, async (request, reply) => {
-			this.serveDesktopIndex(request, reply);
+			await this.serveDesktopIndex(request, reply);
 		});
 
 		// Legacy /desktop alias - kept so URLs from before the desktop bundle
 		// became the default (when it lived at /<token>/desktop) still resolve.
 		server.get(`/${token}/desktop`, async (request, reply) => {
-			this.serveDesktopIndex(request, reply);
+			await this.serveDesktopIndex(request, reply);
 		});
 		server.get(`/${token}/desktop/`, async (request, reply) => {
-			this.serveDesktopIndex(request, reply);
+			await this.serveDesktopIndex(request, reply);
 		});
 
 		// The A Cappella reference client. Registered before the `/:token`
@@ -367,7 +435,7 @@ export class StaticRoutes {
 		// Deprecated single-session deep link. The desktop app manages its own
 		// session selection, so this just serves the full interface.
 		server.get(`/${token}/session/:sessionId`, async (request, reply) => {
-			this.serveDesktopIndex(request, reply);
+			await this.serveDesktopIndex(request, reply);
 		});
 
 		if (prefixOnly) return;
@@ -378,7 +446,7 @@ export class StaticRoutes {
 				return reply.redirect(REDIRECT_URL, 302);
 			}
 			// Valid token but no specific route - serve the desktop interface
-			this.serveDesktopIndex(request, reply);
+			await this.serveDesktopIndex(request, reply);
 		});
 
 		logger.debug('Static routes registered', LOG_CONTEXT);

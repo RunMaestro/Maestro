@@ -14,18 +14,18 @@ import * as os from 'os';
 
 import {
 	createMaestroRuntime,
-	createPromptLoaderFor,
-	deleteCliServerInfoFrom,
-	hostHasWork,
-	resolveRuntimeTurnOptions,
-	startRuntimeServer,
-	writeCliServerInfoTo,
-	type HostWork,
-	type MaestroPaths,
 	type MaestroRuntime,
 	type RuntimeRefusal,
-	type RuntimeServer,
-} from '../../shared/maestro-lib';
+} from '../../shared/maestro-lib/runtime/index';
+import { resolveRuntimeTurnOptions } from '../../shared/maestro-lib/runtime/turn-options';
+import { startRuntimeServer, type RuntimeServer } from '../../shared/maestro-lib/runtime/server';
+import { createPromptLoaderFor } from '../../shared/maestro-lib/prompts/load';
+import {
+	deleteCliServerInfoFrom,
+	writeCliServerInfoTo,
+} from '../../shared/maestro-lib/client/discovery';
+import { hostHasWork, type HostWork } from '../../shared/maestro-lib/client/host-control';
+import type { MaestroPaths } from '../../shared/maestro-lib/paths/resolve';
 import { PROMPT_IDS } from '../../shared/promptDefinitions';
 import { hostSharedHistoryLabel } from '../../shared/maestro-lib/store/shared-history';
 import { cueEngineLockOwnerToken } from '../../main/cue/cue-engine-lock';

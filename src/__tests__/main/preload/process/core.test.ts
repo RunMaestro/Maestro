@@ -105,6 +105,30 @@ describe('Process Core Preload API', () => {
 
 			expect(result.sshRemote).toEqual({ id: 'remote-1', name: 'My Server', host: 'example.com' });
 		});
+
+		it('skips structuredClone when no spawn-attempt listeners are registered', async () => {
+			const cloneSpy = vi.spyOn(globalThis, 'structuredClone');
+			try {
+				const config: ProcessConfig = {
+					sessionId: 'session-fast-path',
+					toolType: 'claude-code',
+					cwd: '/home/user/project',
+					command: 'claude',
+					args: ['--json'],
+				};
+				mockInvoke.mockResolvedValue({ pid: 4321, success: true });
+
+				await api.spawn(config);
+
+				expect(cloneSpy).not.toHaveBeenCalled();
+				expect(mockInvoke).toHaveBeenCalledWith('process:spawn', {
+					...config,
+					nativeSessionRequestId: expect.stringMatching(/^colliding-uuid-\d+$/),
+				});
+			} finally {
+				cloneSpy.mockRestore();
+			}
+		});
 	});
 
 	describe('native spawn attempts', () => {

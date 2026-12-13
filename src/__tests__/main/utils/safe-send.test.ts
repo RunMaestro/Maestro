@@ -18,6 +18,7 @@ import {
 	createSafeSend,
 	isWebContentsAvailable,
 	sendToInvoker,
+	setSafeSendRecipientFilter,
 	type GetBroadcastWindows,
 	type SafeSendFn,
 } from '../../../main/utils/safe-send';
@@ -45,6 +46,7 @@ describe('utils/safe-send', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		setSafeSendRecipientFilter(null);
 
 		// Create mock WebContents
 		mockWebContents = {
@@ -167,6 +169,41 @@ describe('utils/safe-send', () => {
 					'IPC',
 					expect.objectContaining({ error: expect.any(String) })
 				);
+			});
+
+			it('respects setSafeSendRecipientFilter per window and channel while still fanning out to the bridge', () => {
+				const appWin = makeMockWindow();
+				const featureWin = makeMockWindow();
+				const hostBrowserWin = makeMockWindow();
+
+				setSafeSendRecipientFilter((win, channel) => {
+					if (win === hostBrowserWin.window) return false;
+					if (win === featureWin.window) {
+						return channel === 'settings:externalChange' || channel.startsWith('theme:');
+					}
+					return true;
+				});
+
+				const broadcast = createSafeSend(() => [
+					appWin.window,
+					featureWin.window,
+					hostBrowserWin.window,
+				]);
+
+				// App-only high-volume channel skips feature + host browser windows.
+				broadcast('process:data', 's1', 'chunk');
+				expect(appWin.webContents.send).toHaveBeenCalledWith('process:data', 's1', 'chunk');
+				expect(featureWin.webContents.send).not.toHaveBeenCalled();
+				expect(hostBrowserWin.webContents.send).not.toHaveBeenCalled();
+				expect(broadcastBridgeEvent).toHaveBeenCalledWith('process:data', ['s1', 'chunk']);
+
+				// Allowed settings/theme channels still reach UI feature windows (never host browser).
+				broadcast('settings:externalChange');
+				expect(appWin.webContents.send).toHaveBeenCalledWith('settings:externalChange');
+				expect(featureWin.webContents.send).toHaveBeenCalledWith('settings:externalChange');
+				expect(hostBrowserWin.webContents.send).not.toHaveBeenCalled();
+
+				setSafeSendRecipientFilter(null);
 			});
 		});
 

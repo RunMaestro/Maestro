@@ -6,21 +6,17 @@ import * as Sentry from '@sentry/electron/renderer';
 import { shouldDropSentryEvent } from '../shared/sentryFilters';
 import { isExpectedBridgeError } from '../shared/bridgeError';
 import { sentryUserForInstallation } from '../shared/sentryContext';
-import MaestroConsole from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { LayerStackProvider } from './contexts/LayerStackContext';
-import { WizardProvider } from './components/Wizard/WizardContext';
 import { logger } from './utils/logger';
 import { startUserLocalModelsSync } from './services/userLocalModels';
 import { installMotionPause } from './utils/motionPause';
 import './index.css';
-// Encore Feature `studio`: every rule is scoped to html[data-studio], inert while off.
-import './studio.css';
 
 const FLOATING_WIDGET_QUERY_PARAM = 'floatingWidget';
 const AudioHostRoot = lazy(() =>
 	import('./acappella-audio').then((m) => ({ default: m.AudioHostRoot }))
 );
+const MainAppRoot = lazy(() => import('./MainAppRoot').then((m) => ({ default: m.MainAppRoot })));
 const CadenzaHudRoot = lazy(() =>
 	import('./cadenzaHud').then((m) => ({ default: m.CadenzaHudRoot }))
 );
@@ -228,13 +224,9 @@ if (isAcappellaAudioHost) {
 	ReactDOM.createRoot(document.getElementById('root')!).render(
 		<React.StrictMode>
 			<ErrorBoundary>
-				<LayerStackProvider>
-					<WizardProvider>
-						<Suspense fallback={null}>
-							<MaestroConsole />
-						</Suspense>
-					</WizardProvider>
-				</LayerStackProvider>
+				<Suspense fallback={null}>
+					<MainAppRoot />
+				</Suspense>
 			</ErrorBoundary>
 		</React.StrictMode>
 	);

@@ -557,6 +557,18 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				.catch(() => {});
 		}
 
+		// Close any pooled POSIX OpenSSH ControlMaster sockets if the pool was loaded.
+		const sshPoolMod = getLoadedModule<typeof import('../../shared/sshControlPool')>(
+			'../../shared/sshControlPool'
+		);
+		if (sshPoolMod) {
+			try {
+				sshPoolMod.closeAllSshControlMasters();
+			} catch {
+				// Best-effort cleanup during shutdown.
+			}
+		}
+
 		// Flush every open starred tab's transcript to Maestro's own mirror. Done
 		// synchronously (not fire-and-forget) because the process is SIGKILLed
 		// shortly after cleanup - async copies could be cut off. Each copy is

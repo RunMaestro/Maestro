@@ -46,6 +46,8 @@ import { GROUP_CHAT_PREFIX } from '../../../shared/maestro-lib/groupchat/session
 import {
 	createThroughputTracker,
 	ZERO_THROUGHPUT_RATES,
+	type ThroughputHistory,
+	type ThroughputRates,
 	type ThroughputSample,
 } from '../../../shared/throughputRate';
 import { useOwnedSessionGate } from '../../hooks/agent/internal/useOwnedSessionGate';
@@ -64,6 +66,18 @@ export const THROUGHPUT_PUBLISH_MS = 250;
  * without losing the window of samples; cleared when the hook unmounts.
  */
 export const throughputTracker = createThroughputTracker();
+
+function isZeroRates(rates: ThroughputRates): boolean {
+	return rates.in === 0 && rates.out === 0 && rates.combined === 0;
+}
+
+function hasNonzeroHistory(history: ThroughputHistory): boolean {
+	return (
+		history.in.some((v) => v > 0) ||
+		history.out.some((v) => v > 0) ||
+		history.combined.some((v) => v > 0)
+	);
+}
 
 export function useThroughputCapture(): void {
 	const ownedGate = useOwnedSessionGate();
@@ -94,18 +108,99 @@ export function useThroughputCapture(): void {
 			return provider;
 		};
 
+		// Scope, agent, and window of the last tick. `null` until the first tick,
+		// which has nothing earlier to be incomparable with.
+		let readingRule: string | null = null;
+		let timer: ReturnType<typeof setInterval> | null = null;
+
+		const stopTimer = () => {
+			if (timer !== null) {
+				clearInterval(timer);
+				timer = null;
+			}
+		};
+
+		const currentReadingRule = (): {
+			scope: 'active' | 'all';
+			windowMs: number;
+			activeAgentId: string | null;
+			rule: string;
+		} => {
+			const { scope, windowMs } = useSettingsStore.getState().throughputGaugeSettings;
+			const activeAgentId =
+				scope === 'active' ? (selectActiveSession(useSessionStore.getState())?.id ?? null) : null;
+			return {
+				scope,
+				windowMs,
+				activeAgentId,
+				rule: `${scope}:${activeAgentId ?? ''}:${windowMs}`,
+			};
+		};
+
+		const tick = (): boolean => {
+			const now = performance.now();
+			throughputTracker.prune(now);
+			const { scope, windowMs, activeAgentId, rule } = currentReadingRule();
+			const gauge = useThroughputGaugeStore.getState();
+
+			if (readingRule !== null && rule !== readingRule) gauge.restartReadings();
+			readingRule = rule;
+
+			// Active scope with no agent at all reads zero rather than everything.
+			const filter =
+				scope === 'active'
+					? (sample: ThroughputSample) => sample.agentId === activeAgentId
+					: undefined;
+			const rates = throughputTracker.rates(now, windowMs, filter);
+			gauge.publish(rates);
+
+			// Once live rates, store rates, sparkline history, and all tracked samples
+			// have drained to zero, clear the 250ms timer so an idle app pays 0 CPU.
+			const latest = useThroughputGaugeStore.getState();
+			if (
+				isZeroRates(rates) &&
+				isZeroRates(latest.rates) &&
+				!hasNonzeroHistory(latest.history) &&
+				isZeroRates(throughputTracker.rates(now, windowMs))
+			) {
+				stopTimer();
+				return false;
+			}
+			return true;
+		};
+
+		const ensureTimerRunning = () => {
+			if (timer !== null) return;
+			timer = setInterval(tick, THROUGHPUT_PUBLISH_MS);
+		};
+
+		// If the user switches scope/window/active agent while idle (timer stopped),
+		// run tick() immediately so newly in-window samples appear and restart the
+		// publish interval if a nonzero reading still needs to age out.
+		const syncReadingRuleIfIdle = () => {
+			if (timer !== null || readingRule === null) return;
+			const { rule } = currentReadingRule();
+			if (rule !== readingRule && tick()) {
+				ensureTimerRunning();
+			}
+		};
+		const unsubSettings = useSettingsStore.subscribe(syncReadingRuleIfIdle);
+		const unsubSessions = useSessionStore.subscribe(syncReadingRuleIfIdle);
+
 		const unsubscribers = [
 			processApi.onThinkingChunk?.((sessionId: string, content: string) => {
 				const agentId = agentTurnOf(sessionId);
 				if (agentId === null) return;
 				providerOf(sessionId);
 				throughputTracker.recordStreamedText(sessionId, agentId, content, performance.now());
+				ensureTimerRunning();
 			}),
 			processApi.onData((sessionId: string, data: string) => {
 				const agentId = agentTurnOf(sessionId);
 				if (agentId === null) return;
 				providerOf(sessionId);
 				throughputTracker.recordReplyText(sessionId, agentId, data, performance.now());
+				ensureTimerRunning();
 			}),
 			processApi.onCallUsage?.((sessionId, usage) => {
 				const agentId = agentTurnOf(sessionId);
@@ -117,6 +212,7 @@ export function useThroughputCapture(): void {
 					performance.now(),
 					providerOf(sessionId)
 				);
+				ensureTimerRunning();
 			}),
 			processApi.onUsage((sessionId, usageStats) => {
 				const agentId = agentTurnOf(sessionId);
@@ -128,6 +224,7 @@ export function useThroughputCapture(): void {
 					performance.now(),
 					providerOf(sessionId)
 				);
+				ensureTimerRunning();
 			}),
 			processApi.onExit((sessionId: string) => {
 				// Not gated: forgetting a source this window never tracked is a no-op.
@@ -136,33 +233,11 @@ export function useThroughputCapture(): void {
 			}),
 		];
 
-		// Scope, agent, and window of the last tick. `null` until the first tick,
-		// which has nothing earlier to be incomparable with.
-		let readingRule: string | null = null;
-
-		const timer = setInterval(() => {
-			const now = performance.now();
-			throughputTracker.prune(now);
-			const { scope, windowMs } = useSettingsStore.getState().throughputGaugeSettings;
-			const activeAgentId =
-				scope === 'active' ? (selectActiveSession(useSessionStore.getState())?.id ?? null) : null;
-			const gauge = useThroughputGaugeStore.getState();
-
-			const rule = `${scope}:${activeAgentId ?? ''}:${windowMs}`;
-			if (readingRule !== null && rule !== readingRule) gauge.restartReadings();
-			readingRule = rule;
-
-			// Active scope with no agent at all reads zero rather than everything.
-			const filter =
-				scope === 'active'
-					? (sample: ThroughputSample) => sample.agentId === activeAgentId
-					: undefined;
-			gauge.publish(throughputTracker.rates(now, windowMs, filter));
-		}, THROUGHPUT_PUBLISH_MS);
-
 		return () => {
 			for (const unsubscribe of unsubscribers) unsubscribe?.();
-			clearInterval(timer);
+			unsubSettings();
+			unsubSessions();
+			stopTimer();
 			throughputTracker.clear();
 			// Drop every reading: a gauge switched off mid-stream must not come back
 			// showing the rate, the peak, or the sparkline trace it had when it left.

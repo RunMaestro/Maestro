@@ -622,29 +622,30 @@ describe('agents IPC handlers', () => {
 				});
 			});
 
-			it("uses POSIX 'command -v' (not 'which') to probe each agent binary", async () => {
+			it("uses POSIX 'command -v' (not 'which') in a single batched sh probe for all agents", async () => {
+				const batchedStdout = agentCapabilities.AGENT_DEFINITIONS.map(
+					(a) => `${a.id}\t/home/dev/.local/bin/${a.binaryName}`
+				).join('\n');
 				vi.mocked(execFileNoThrow).mockResolvedValue({
 					exitCode: 0,
-					stdout: '/home/dev/.local/bin/claude\n',
+					stdout: `${batchedStdout}\n`,
 					stderr: '',
 				});
 				await invoke('agents:detect', 'remote-1');
 				const calls = vi.mocked(buildSshCommand).mock.calls;
 				const hasGrok = agentCapabilities.AGENT_DEFINITIONS.some((a) => a.id === 'grok');
-				expect(calls.length).toBe(
-					agentCapabilities.AGENT_DEFINITIONS.length + 1 + (hasGrok ? 1 : 0)
-				);
-				expect(calls.filter(([, o]) => o.command === 'sh')).toHaveLength(hasGrok ? 1 : 0);
+				// 1 batched agent probe + 1 maestro-p probe + (1 grok context probe if grok is present)
+				expect(calls.length).toBe(1 + 1 + (hasGrok ? 1 : 0));
 				const maestroPProbe = calls.find(([, o]) => o.command === 'maestro-p');
 				expect(maestroPProbe).toBeDefined();
 				expect(maestroPProbe![1].args).toEqual(['--version', '--capabilities']);
-				const agentProbes = calls.filter(
-					([, o]) => o.command !== 'maestro-p' && o.command !== 'sh'
-				);
-				expect(agentProbes.length).toBe(agentCapabilities.AGENT_DEFINITIONS.length);
-				for (const [, options] of agentProbes) {
-					expect(options.command).toBe('command');
-					expect(options.args[0]).toBe('-v');
+				const agentProbe = calls[0][1];
+				expect(agentProbe.command).toBe('sh');
+				expect(agentProbe.args[0]).toBe('-c');
+				const probeScript = agentProbe.args[1];
+				expect(probeScript).not.toContain('which ');
+				for (const agentDef of agentCapabilities.AGENT_DEFINITIONS) {
+					expect(probeScript).toContain(`command -v ${agentDef.binaryName}`);
 				}
 			});
 
@@ -652,11 +653,11 @@ describe('agents IPC handlers', () => {
 				[
 					'available with resolved path',
 					0,
-					'/home/dev/.claude/local/claude\n',
+					'claude-code\t/home/dev/.claude/local/claude\n',
 					true,
 					'/home/dev/.claude/local/claude',
 				],
-				['unavailable when command -v exits non-zero', 1, '', false, undefined],
+				['unavailable when command -v exits non-zero', 0, 'claude-code\t\n', false, undefined],
 			])('marks the agent %s', async (_label, exitCode, stdout, available, expectedPath) => {
 				vi.mocked(execFileNoThrow).mockResolvedValue({ exitCode, stdout, stderr: '' });
 				const result = await invoke('agents:detect', 'remote-1');
@@ -963,9 +964,14 @@ describe('agents IPC handlers', () => {
 					expect(mockAgentDetector.detectAgents).not.toHaveBeenCalled();
 					expect(mockAgentDetector.clearCache).not.toHaveBeenCalled();
 					const probes = vi.mocked(buildSshCommand).mock.calls.map(([, o]) => o);
-					expect(probes).toContainEqual(
-						expect.objectContaining({ command: 'command', args: ['-v', 'claude'] })
-					);
+					expect(
+						probes.some(
+							(o) =>
+								o.command === 'sh' &&
+								o.args?.[0] === '-c' &&
+								String(o.args?.[1] ?? '').includes('command -v claude')
+						)
+					).toBe(true);
 					expect(result.debugInfo).toMatchObject({
 						binaryName: 'claude',
 						platform: 'linux',
@@ -3342,10 +3348,10 @@ describe('agents IPC handlers', () => {
 
 			it('asks a remote Codex once per window, and again after an unreachable answer', async () => {
 				clearRemoteCodexCommandCache();
-				// The remote has no prompt folders (what `ls` answers for a missing folder).
+				// The remote has no prompt folders (batched script reaches DONE with no entries).
 				vi.mocked(execFileNoThrow).mockResolvedValue({
-					exitCode: 1,
-					stdout: '__LS_ERROR__\n__SYMDIR__\n',
+					exitCode: 0,
+					stdout: '___CODEX_DONE___\n',
 					stderr: '',
 				});
 				const handler = handlers.get('agents:discoverSlashCommands');
@@ -3382,13 +3388,52 @@ describe('agents IPC handlers', () => {
 
 				// Folders that are simply missing give a complete list, which is kept.
 				vi.mocked(execFileNoThrow).mockResolvedValue({
-					exitCode: 1,
-					stdout: '__LS_ERROR__\n__SYMDIR__\n',
+					exitCode: 0,
+					stdout: '___CODEX_DONE___\n',
 					stderr: '',
 				});
 				await handler!({} as any, 'codex', '/srv/partial', undefined, 'remote-1');
 				await handler!({} as any, 'codex', '/srv/partial', undefined, 'remote-1');
 				expect(vi.mocked(discoverCodexSkills).mock.calls.length).toBe(calls + 2);
+			});
+
+			it('batches remote Codex skill and prompt discovery into a single SSH invocation with base64 framing', async () => {
+				clearRemoteCodexCommandCache();
+				vi.mocked(discoverCodexSkills).mockRejectedValueOnce(new Error('rpc unavailable'));
+				vi.mocked(execFileNoThrow).mockClear();
+				const encodeEntry = (name: string, body: string) =>
+					[
+						'___CODEX_B64_START___',
+						Buffer.from(name, 'utf-8').toString('base64'),
+						'___CODEX_B64_BODY___',
+						Buffer.from(body, 'utf-8').toString('base64'),
+						'___CODEX_B64_END___',
+					].join('\n');
+				const markerHeavyBody = [
+					'Review the diff carefully',
+					'Literal markers inside docs must survive:',
+					'___CODEX_B64_END___',
+					'___CODEX_ERR___',
+					'___CODEX_DONE___',
+				].join('\n');
+				vi.mocked(execFileNoThrow).mockResolvedValueOnce({
+					exitCode: 0,
+					stdout: [
+						encodeEntry('deploy', '---\ndescription: Deploy app\n---\nRun deploy script'),
+						encodeEntry('review', markerHeavyBody),
+						'___CODEX_DONE___',
+						'',
+					].join('\n'),
+					stderr: '',
+				});
+				const handler = handlers.get('agents:discoverSlashCommands');
+				const result = await handler!({} as any, 'codex', '/srv/batch', undefined, 'remote-1');
+
+				expect(execFileNoThrow).toHaveBeenCalledTimes(1);
+				expect(result).toEqual([
+					{ name: 'deploy', prompt: 'Run deploy script', description: 'Deploy app' },
+					{ name: 'review', prompt: markerHeavyBody, description: undefined },
+				]);
 			});
 
 			it("lets a blank CODEX_HOME cancel the remote's for both Codex and the disk scan", async () => {
@@ -3403,8 +3448,8 @@ describe('agents IPC handlers', () => {
 				});
 				vi.mocked(discoverCodexSkills).mockResolvedValue([]);
 				vi.mocked(execFileNoThrow).mockResolvedValue({
-					exitCode: 1,
-					stdout: '__LS_ERROR__\n__SYMDIR__\n',
+					exitCode: 0,
+					stdout: '___CODEX_DONE___\n',
 					stderr: '',
 				});
 				await handlers.get('agents:discoverSlashCommands')!(

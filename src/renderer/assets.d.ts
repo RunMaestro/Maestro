@@ -49,3 +49,13 @@ interface Window {
 	__splashProgress?: () => number;
 	__splashInterval?: ReturnType<typeof setInterval>;
 }
+
+// Vite's `import.meta.glob`, typed narrowly: the renderer does not load the
+// `vite/client` types. Used for asset sets where any file may be absent
+// (`utils/conductorPortraits.ts`), which a static import cannot express.
+interface ImportMeta {
+	glob<T = unknown>(
+		pattern: string | readonly string[],
+		options?: { eager?: boolean; import?: string; query?: string }
+	): Record<string, T>;
+}

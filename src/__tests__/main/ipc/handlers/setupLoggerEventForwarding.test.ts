@@ -44,10 +44,13 @@ vi.mock('../../../../main/power-manager', () => ({
 	powerManager: { keepAwake: vi.fn(), allowSleep: vi.fn() },
 }));
 
+import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { setupLoggerEventForwarding } from '../../../../main/ipc/handlers/system';
 import { logger } from '../../../../main/utils/logger';
 
 const FLUSH_INTERVAL_MS = 50;
+const ipc = createIpcMainHarness(ipcMain);
 
 describe('setupLoggerEventForwarding', () => {
 	let mainWindow: {
@@ -55,8 +58,26 @@ describe('setupLoggerEventForwarding', () => {
 		webContents: { isDestroyed: () => boolean; send: ReturnType<typeof vi.fn> };
 	};
 
+	const subscribeWindow = (id = 1) => {
+		const destroyedListeners: Array<() => void> = [];
+		const sender = {
+			id,
+			once: vi.fn((event: string, fn: () => void) => {
+				if (event === 'destroyed') destroyedListeners.push(fn);
+			}),
+		};
+		ipc.listeners.get('logger:subscribe')?.({ sender });
+		return {
+			unsubscribe: () => ipc.listeners.get('logger:unsubscribe')?.({ sender }),
+			destroy: () => {
+				for (const fn of destroyedListeners.splice(0)) fn();
+			},
+		};
+	};
+
 	beforeEach(() => {
 		vi.useFakeTimers();
+		ipc.clear();
 		mockBroadcastBridgeEvent.mockClear();
 		mainWindow = {
 			isDestroyed: () => false,
@@ -72,8 +93,44 @@ describe('setupLoggerEventForwarding', () => {
 		(logger as unknown as EventEmitter).removeAllListeners('newLog');
 	});
 
+	it('skips buffering and IPC completely when subscriber count is 0', () => {
+		setupLoggerEventForwarding(() => mainWindow as never);
+
+		(logger as unknown as EventEmitter).emit('newLog', { id: 1 });
+		(logger as unknown as EventEmitter).emit('newLog', { id: 2 });
+		vi.advanceTimersByTime(FLUSH_INTERVAL_MS);
+
+		expect(mainWindow.webContents.send).not.toHaveBeenCalled();
+		expect(mockBroadcastBridgeEvent).not.toHaveBeenCalled();
+	});
+
+	it('stops forwarding after unsubscribe and cleans up on webContents destroyed', () => {
+		setupLoggerEventForwarding(() => mainWindow as never);
+		const sub1 = subscribeWindow(1);
+		const sub2 = subscribeWindow(2);
+
+		(logger as unknown as EventEmitter).emit('newLog', { id: 'live' });
+		vi.advanceTimersByTime(FLUSH_INTERVAL_MS);
+		expect(mainWindow.webContents.send).toHaveBeenCalledTimes(1);
+
+		// Unsubscribing one keeps forwarding while the second is active
+		sub1.unsubscribe();
+		mainWindow.webContents.send.mockClear();
+		(logger as unknown as EventEmitter).emit('newLog', { id: 'still-live' });
+		vi.advanceTimersByTime(FLUSH_INTERVAL_MS);
+		expect(mainWindow.webContents.send).toHaveBeenCalledTimes(1);
+
+		// Destroying the remaining subscriber drops count to 0 and stops forwarding
+		sub2.destroy();
+		mainWindow.webContents.send.mockClear();
+		(logger as unknown as EventEmitter).emit('newLog', { id: 'dropped' });
+		vi.advanceTimersByTime(FLUSH_INTERVAL_MS);
+		expect(mainWindow.webContents.send).not.toHaveBeenCalled();
+	});
+
 	it('coalesces log entries into a single batch send within the flush window', () => {
 		setupLoggerEventForwarding(() => mainWindow as never);
+		subscribeWindow(1);
 
 		(logger as unknown as EventEmitter).emit('newLog', { id: 1 });
 		(logger as unknown as EventEmitter).emit('newLog', { id: 2 });
@@ -95,6 +152,7 @@ describe('setupLoggerEventForwarding', () => {
 
 	it('flushes early once the size threshold (100 entries) is exceeded', () => {
 		setupLoggerEventForwarding(() => mainWindow as never);
+		subscribeWindow(1);
 
 		for (let i = 0; i < 100; i++) {
 			(logger as unknown as EventEmitter).emit('newLog', { id: i });
@@ -109,6 +167,7 @@ describe('setupLoggerEventForwarding', () => {
 
 	it('starts a fresh batch for entries arriving after a flush', () => {
 		setupLoggerEventForwarding(() => mainWindow as never);
+		subscribeWindow(1);
 
 		(logger as unknown as EventEmitter).emit('newLog', { id: 'a' });
 		vi.advanceTimersByTime(FLUSH_INTERVAL_MS);
@@ -128,6 +187,7 @@ describe('setupLoggerEventForwarding', () => {
 	it('skips sending when the main window is destroyed', () => {
 		mainWindow.isDestroyed = () => true;
 		setupLoggerEventForwarding(() => mainWindow as never);
+		subscribeWindow(1);
 
 		(logger as unknown as EventEmitter).emit('newLog', { id: 1 });
 		vi.advanceTimersByTime(FLUSH_INTERVAL_MS);
@@ -137,6 +197,7 @@ describe('setupLoggerEventForwarding', () => {
 
 	it('skips sending when there is no main window', () => {
 		setupLoggerEventForwarding(() => null);
+		subscribeWindow(1);
 
 		(logger as unknown as EventEmitter).emit('newLog', { id: 1 });
 		// Should not throw despite the missing window.
@@ -145,6 +206,7 @@ describe('setupLoggerEventForwarding', () => {
 
 	it('fans the batch out to the web-desktop bridge even when there is no main window', () => {
 		setupLoggerEventForwarding(() => null);
+		subscribeWindow(1);
 
 		(logger as unknown as EventEmitter).emit('newLog', { id: 1 });
 		(logger as unknown as EventEmitter).emit('newLog', { id: 2 });

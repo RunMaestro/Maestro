@@ -285,6 +285,7 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
 					if (!liveIds.has(sess.id)) {
 						useContextTimelineStore.getState().removeSession(sess.id);
 						forgetContextTimelineCaptures(sess.id);
+						pruneInFlightProviderHandoffsForSession(sess.id);
 					}
 				}
 			}
@@ -302,6 +303,7 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
 			// and main's raw capture log with it.
 			useContextTimelineStore.getState().removeSession(id);
 			forgetContextTimelineCaptures(id);
+			pruneInFlightProviderHandoffsForSession(id);
 			return { sessions: filtered };
 		}),
 
@@ -664,6 +666,20 @@ const inFlightProviderHandoffs = new Map<string, NonNullable<AITab['pendingProvi
 
 function handoffKey(sessionId: string, tabId: string): string {
 	return `${sessionId}:${tabId}`;
+}
+
+function pruneInFlightProviderHandoffsForSession(sessionId: string): void {
+	const prefix = `${sessionId}:`;
+	for (const key of inFlightProviderHandoffs.keys()) {
+		if (key.startsWith(prefix)) {
+			inFlightProviderHandoffs.delete(key);
+		}
+	}
+}
+
+/** Test-only helper to inspect in-flight provider handoff map size. */
+export function __getInFlightProviderHandoffCountForTests(): number {
+	return inFlightProviderHandoffs.size;
 }
 
 /**

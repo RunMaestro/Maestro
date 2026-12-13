@@ -10,6 +10,7 @@ import {
 	type GitHandlerDependencies,
 } from './shared';
 import { commitGitAll, getGitReviewDiff, runGitPathAction } from '../../../services/gitActions';
+import { invalidateGitRemoteCache } from './read';
 
 /**
  * Register branch/tag/repo-mutation Git IPC handlers: init, commitAll, branch,
@@ -54,6 +55,7 @@ export function registerBranchHandlers(deps: GitHandlerDependencies): void {
 				error: result.stderr?.trim() || 'git init failed',
 			};
 		}
+		invalidateGitRemoteCache(cwd, sshRemote?.id, effectiveRemoteCwd);
 		return { success: true };
 	});
 
@@ -124,6 +126,9 @@ export function registerBranchHandlers(deps: GitHandlerDependencies): void {
 			}
 			const { sshRemote, effectiveRemoteCwd } = resolveGitContext(cwd, sshRemoteId, remoteCwd);
 			const result = await execGit(['switch', branchName], cwd, sshRemote, effectiveRemoteCwd);
+			if (result.exitCode === 0) {
+				invalidateGitRemoteCache(cwd, sshRemote?.id, effectiveRemoteCwd);
+			}
 			return {
 				success: result.exitCode === 0,
 				stdout: result.stdout,
@@ -169,6 +174,7 @@ export function registerBranchHandlers(deps: GitHandlerDependencies): void {
 				};
 			}
 			// git checkout reports "Switched to branch 'x'" on stderr.
+			invalidateGitRemoteCache(cwd, sshRemote?.id, effectiveRemoteCwd);
 			return { success: true, output: (result.stderr || result.stdout).trim() };
 		}
 	);
@@ -181,13 +187,25 @@ export function registerBranchHandlers(deps: GitHandlerDependencies): void {
 			const git = (args: string[]) =>
 				sshRemote ? execGit(args, cwd, sshRemote, cwd) : execFileNoThrow('git', args, cwd);
 
-			// First try to get the default branch from remote
+			// First query remote HEAD branch so default-branch renames on origin
+			// are picked up immediately (preventing Auto Run PRs from targeting a
+			// stale local origin/HEAD).
 			const remoteResult = await git(['remote', 'show', 'origin']);
 			if (remoteResult.exitCode === 0) {
 				// Parse "HEAD branch: main" from the output
 				const match = remoteResult.stdout.match(/HEAD branch:\s*(\S+)/);
 				if (match) {
 					return { branch: match[1] };
+				}
+			}
+
+			// Fallback when offline or remote query fails: check local symbolic ref
+			const symRefResult = await git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
+			if (symRefResult.exitCode === 0) {
+				const rawRef = symRefResult.stdout.trim();
+				const branch = rawRef.replace(/^origin\//, '');
+				if (branch) {
+					return { branch };
 				}
 			}
 

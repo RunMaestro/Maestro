@@ -48,6 +48,8 @@ export type { PagerProps } from './Pager';
 
 export { HeaderActionButton } from './HeaderActionButton';
 export type { HeaderActionButtonProps } from './HeaderActionButton';
+export { DataSummaryStrip, DataSummaryCount, DataSummaryFacts } from './DataSummaryStrip';
+export type { DataSummaryFact } from './DataSummaryStrip';
 
 export { GhostIconButton } from './GhostIconButton';
 export type { GhostIconButtonProps } from './GhostIconButton';

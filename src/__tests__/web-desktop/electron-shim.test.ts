@@ -388,11 +388,77 @@ describe('web-desktop electron-shim chunked transfers', () => {
 			socket.sent
 				.map((data) => JSON.parse(data))
 				.filter((packet) => packet.type === 'bridge.chunkAck')
-		).toEqual([
-			{ type: 'bridge.chunkAck', offset: splitAt },
-			{ type: 'bridge.chunkAck', offset: event.length },
-		]);
+		).toEqual([{ type: 'bridge.chunkAck', offset: event.length }]);
 		expect(socket.closeCodes).toEqual([]);
+	});
+
+	it('coalesces bridge.chunkAck by chunk count, byte threshold, 50ms fallback timer, and immediate final flush', () => {
+		const socket = InertWebSocket.instances[0];
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		socket.emit('message', frame({ type: 'connected', bridgeEpoch: 'ack-run', bridgeSeq: 0 }));
+		socket.sent.length = 0;
+
+		const payload = JSON.stringify({
+			type: 'bridge.event',
+			channel: 'test:coalesce',
+			args: ['a'.repeat(100)],
+			seq: 1,
+		});
+		const total = payload.length;
+		// Send 2 small chunks (<4 chunks, <256 KiB): no immediate ACK yet.
+		socket.emit(
+			'message',
+			frame({ type: 'bridge.chunk', data: payload.slice(0, 10), offset: 0, total, final: false })
+		);
+		socket.emit(
+			'message',
+			frame({ type: 'bridge.chunk', data: payload.slice(10, 20), offset: 10, total, final: false })
+		);
+		expect(
+			socket.sent.map((d) => JSON.parse(d)).filter((p) => p.type === 'bridge.chunkAck')
+		).toEqual([]);
+
+		// 50ms fallback timer flushes one cumulative ACK at offset 20.
+		vi.advanceTimersByTime(50);
+		expect(
+			socket.sent.map((d) => JSON.parse(d)).filter((p) => p.type === 'bridge.chunkAck')
+		).toEqual([{ type: 'bridge.chunkAck', offset: 20 }]);
+
+		// 4 more small chunks trigger immediate coalesced ACK at the 4th chunk.
+		socket.sent.length = 0;
+		for (let i = 0; i < 4; i++) {
+			const start = 20 + i * 5;
+			socket.emit(
+				'message',
+				frame({
+					type: 'bridge.chunk',
+					data: payload.slice(start, start + 5),
+					offset: start,
+					total,
+					final: false,
+				})
+			);
+		}
+		expect(
+			socket.sent.map((d) => JSON.parse(d)).filter((p) => p.type === 'bridge.chunkAck')
+		).toEqual([{ type: 'bridge.chunkAck', offset: 40 }]);
+
+		// Final chunk flushes immediately.
+		socket.sent.length = 0;
+		socket.emit(
+			'message',
+			frame({
+				type: 'bridge.chunk',
+				data: payload.slice(40),
+				offset: 40,
+				total,
+				final: true,
+			})
+		);
+		expect(
+			socket.sent.map((d) => JSON.parse(d)).filter((p) => p.type === 'bridge.chunkAck')
+		).toEqual([{ type: 'bridge.chunkAck', offset: total }]);
 	});
 
 	it('resumes before the incomplete sequence and starts its replay from a clean assembly', async () => {
@@ -567,7 +633,7 @@ describe('web-desktop electron-shim chunked transfers', () => {
 			socket.sent
 				.map((packet) => JSON.parse(packet))
 				.filter((packet) => packet.type === 'bridge.chunkAck')
-		).toHaveLength(start ? 1 : 0);
+		).toHaveLength(0);
 		expect((window as any).__MAESTRO_BRIDGE_STATE__).toBe('reconnecting');
 	});
 	it('closes malformed JSON frames with valid application code 4003 without throwing', () => {
@@ -1185,6 +1251,68 @@ describe('web-desktop electron-shim bridge heartbeat', () => {
 			args: ['antigravity', null, 'session-2'],
 			undefinedArgIndices: [1],
 		});
+	});
+
+	it('routes logger:log through the guarded local-diagnostic fallback from both send and invoke', async () => {
+		const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const socket = InertWebSocket.instances.at(-1)!;
+			// While disconnected/connecting, neither invoke nor send transmits logger:log over WS.
+			await ipcRenderer.invoke('logger:log', 'warn', 'offline invoke', 'Ctx');
+			ipcRenderer.send('logger:log', 'warn', 'offline send', 'Ctx');
+			await Promise.resolve();
+			expect(socket.sent).toEqual([]);
+			expect(warnSpy).toHaveBeenCalledWith('[bridge:local]', 'offline invoke', 'Ctx', undefined);
+			expect(warnSpy).toHaveBeenCalledWith('[bridge:local]', 'offline send', 'Ctx', undefined);
+			expect(errorSpy).not.toHaveBeenCalled();
+
+			// Once connected, both invoke and send forward logger:log to the host.
+			socket.readyState = InertWebSocket.OPEN;
+			socket.emit('open');
+			socket.emit('message', {
+				data: JSON.stringify({ type: 'connected', bridgeEpoch: 'run-log' }),
+			});
+			const before = socket.sent.length;
+			const p = ipcRenderer.invoke('logger:log', 'info', 'online invoke', 'Ctx');
+			ipcRenderer.send('logger:log', 'info', 'online send', 'Ctx');
+			const frames = socket.sent.slice(before).map((raw) => JSON.parse(raw));
+			expect(frames).toHaveLength(2);
+			expect(frames[0]).toMatchObject({
+				type: 'bridge.invoke',
+				channel: 'logger:log',
+				args: ['info', 'online invoke', 'Ctx'],
+			});
+			expect(frames[1]).toMatchObject({
+				type: 'bridge.invoke',
+				channel: 'logger:log',
+				args: ['info', 'online send', 'Ctx'],
+			});
+
+			// Rejecting a logger:log send falls back to recordLocalDiagnostic without console.error('[bridge] send(...) failed').
+			socket.emit('message', {
+				data: JSON.stringify({
+					type: 'bridge.response',
+					requestId: frames[0].requestId,
+					ok: true,
+					result: undefined,
+				}),
+			});
+			socket.emit('message', {
+				data: JSON.stringify({
+					type: 'bridge.response',
+					requestId: frames[1].requestId,
+					ok: false,
+					error: 'logger busy',
+				}),
+			});
+			await p;
+			await Promise.resolve();
+			expect(errorSpy).not.toHaveBeenCalled();
+		} finally {
+			warnSpy.mockRestore();
+			errorSpy.mockRestore();
+		}
 	});
 });
 

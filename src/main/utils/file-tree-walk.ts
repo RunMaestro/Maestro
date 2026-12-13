@@ -62,6 +62,13 @@ export interface WalkLocalFileTreeOptions {
 	alwaysVisibleMaxEntries?: number | null;
 	/** Ignore patterns. When omitted, {@link LOCAL_IGNORE_DEFAULTS} applies. */
 	ignorePatterns?: string[];
+	/**
+	 * Exact case-sensitive directory names to prune before descending.
+	 * Unlike `ignorePatterns` (which are case-insensitive globs applied to both files
+	 * and directories), these match only directories by exact name so `node_modules`
+	 * or `build` can be skipped without hiding a case-distinct `Build/` folder.
+	 */
+	exactIgnoreDirs?: string[];
 	/** Whether to merge the root `.gitignore` into the ignore patterns. */
 	honorGitignore?: boolean;
 	/**
@@ -104,6 +111,7 @@ interface DirWalkTask {
 
 interface WalkState {
 	ignorePatterns: string[];
+	exactIgnoreDirs: Set<string>;
 	maxDepth: number;
 	expandedPaths: Set<string>;
 	maxEntries: number;
@@ -175,6 +183,7 @@ export async function walkLocalFileTree(
 
 	const state: WalkState = {
 		ignorePatterns,
+		exactIgnoreDirs: new Set(options.exactIgnoreDirs ?? []),
 		maxDepth: options.maxDepth,
 		expandedPaths: new Set(options.expandedPaths ?? []),
 		maxEntries,
@@ -365,6 +374,12 @@ async function scanSingleDirectory(
 		const hasBudget = hasRemainingBudget(state, childUnlimited);
 
 		if (resolved.isDirectory) {
+			if (
+				state.exactIgnoreDirs.size > 0 &&
+				(state.exactIgnoreDirs.has(name) || state.exactIgnoreDirs.has(entry.name))
+			) {
+				continue;
+			}
 			const folderNode: LocalTreeNode = { name, type: 'folder', children: [] };
 			tree.push(folderNode);
 			if (hasBudget) {

@@ -19,6 +19,12 @@
  *   New Memory
  * </HeaderActionButton>
  * ```
+ *
+ * The `ghost` variant is also the quiet toolbar button of the data previews
+ * (Schema, Export, Log, Expand), and with `size="compact"` the action inside a
+ * status line ("Full check", "Count all"), so none of them is a web-style
+ * underlined link. A toggle passes `pressed`, which tints it with the accent
+ * and sets `aria-pressed`.
  */
 
 import React from 'react';
@@ -37,6 +43,13 @@ export interface HeaderActionButtonProps {
 	 * wash, for a secondary action sitting beside a primary one.
 	 */
 	variant?: 'primary' | 'ghost';
+	/**
+	 * `compact` trims the padding and matches the `text-xs-plus` of a status
+	 * line or summary strip, for an action that sits among text.
+	 */
+	size?: 'default' | 'compact';
+	/** For a toggle: whether it is on. Sets `aria-pressed` and the accent tint. */
+	pressed?: boolean;
 	title?: string;
 	ariaLabel?: string;
 	disabled?: boolean;
@@ -50,6 +63,8 @@ export function HeaderActionButton({
 	icon,
 	children,
 	variant = 'primary',
+	size = 'default',
+	pressed,
 	title,
 	ariaLabel,
 	disabled,
@@ -57,23 +72,38 @@ export function HeaderActionButton({
 	testId,
 }: HeaderActionButtonProps): JSX.Element {
 	const isPrimary = variant === 'primary';
+	const compact = size === 'compact';
 	return (
 		<button
+			type="button"
 			onClick={onClick}
 			disabled={disabled}
 			title={title}
 			aria-label={ariaLabel}
+			aria-pressed={pressed}
 			data-testid={testId}
-			className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${
-				isPrimary ? 'hover:opacity-80' : 'hover:bg-white/10'
-			}${className ? ` ${className}` : ''}`}
+			className={`flex items-center font-medium transition-colors shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${
+				compact
+					? 'gap-1 px-1.5 py-0.5 rounded text-xs-plus'
+					: 'gap-1.5 px-2.5 py-1 rounded-lg text-xs'
+			} ${isPrimary ? 'hover:opacity-80' : pressed ? '' : 'hover:bg-white/10'}${
+				className ? ` ${className}` : ''
+			}`}
 			style={
 				isPrimary
 					? { backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }
-					: { color: theme.colors.textDim }
+					: pressed
+						? { color: theme.colors.accentText, backgroundColor: `${theme.colors.accent}22` }
+						: { color: theme.colors.textDim }
 			}
 		>
-			{icon && <span className="shrink-0 [&>svg]:w-3.5 [&>svg]:h-3.5">{icon}</span>}
+			{icon && (
+				<span
+					className={`shrink-0 ${compact ? '[&>svg]:w-3 [&>svg]:h-3' : '[&>svg]:w-3.5 [&>svg]:h-3.5'}`}
+				>
+					{icon}
+				</span>
+			)}
 			{children}
 		</button>
 	);

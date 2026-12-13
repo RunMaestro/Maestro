@@ -47,6 +47,7 @@ import { canAppendToLogEntry } from '../utils/logEntries';
 import { isBridgeNotSentError } from '../../shared/bridgeError';
 import { logger } from '../utils/logger';
 import { flushBatchedOutputNow, flushSessionPersistenceNow } from './sessionPersistenceFlush';
+import { cancelPendingToolUpdates } from '../hooks/agent/internal/useAgentToolExecutionListener';
 import {
 	interruptTurnFailure,
 	isTurnProcessInScope,
@@ -545,6 +546,9 @@ function idleStoppedTab(tab: AITab, note?: LogEntry): AITab {
  */
 function settleStoppedTabs(sessionId: string, tabIds: Iterable<string>, note: LogEntry): void {
 	const ids = new Set(tabIds);
+	for (const id of ids) {
+		cancelPendingToolUpdates(sessionId, id);
+	}
 	updateSessionWith(sessionId, (s) => {
 		if (!s.aiTabs.some((t) => ids.has(t.id))) return s;
 		return syncAgentStateToTabs({
@@ -592,6 +596,9 @@ export async function keepTurnsCutByQuit(): Promise<void> {
 	}
 	let kept = false;
 	for (const [sessionId, tabs] of cut) {
+		for (const tabId of tabs.keys()) {
+			cancelPendingToolUpdates(sessionId, tabId);
+		}
 		updateSessionWith(sessionId, (s) => {
 			if (!s.aiTabs.some((t) => t.state === 'busy' && tabs.has(t.id))) return s;
 			kept = true;
@@ -663,6 +670,7 @@ function settleStoppedAgent(
 	/** Stop ended a turn (not only consults): the active tab gets `note` too. */
 	endedTurn: boolean
 ): void {
+	cancelPendingToolUpdates(sessionId);
 	const dispatch =
 		startQueued && turnInterruptDeps?.ownsQueue(sessionId)
 			? turnInterruptDeps.processQueuedItem

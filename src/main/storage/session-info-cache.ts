@@ -42,6 +42,7 @@ import { withStatsIndexing } from '../stats/stats-indexing';
 import type { AgentSessionInfo } from '../agents/session-storage';
 
 const LOG_CONTEXT = '[SessionInfoCache]';
+const MAX_CACHED_SCOPES = 32;
 
 /**
  * Bump to discard every persisted entry (e.g. when `AgentSessionInfo` gains a
@@ -141,10 +142,23 @@ export class SessionInfoCache {
 		return path.join(this.dir, `${hash}.json`);
 	}
 
+	private setScopeLru(scopeKey: string, entries: Map<string, CachedSessionInfo>): void {
+		this.scopes.delete(scopeKey);
+		this.scopes.set(scopeKey, entries);
+		while (this.scopes.size > MAX_CACHED_SCOPES) {
+			const oldest = this.scopes.keys().next().value;
+			if (oldest === undefined || oldest === scopeKey) break;
+			this.scopes.delete(oldest);
+		}
+	}
+
 	/** Load (once) the entries for a scope. A missing or stale file yields an empty map. */
 	private async loadScope(scopeKey: string): Promise<Map<string, CachedSessionInfo>> {
 		const cached = this.scopes.get(scopeKey);
-		if (cached) return cached;
+		if (cached) {
+			this.setScopeLru(scopeKey, cached);
+			return cached;
+		}
 
 		const inflight = this.loading.get(scopeKey);
 		if (inflight) return inflight;
@@ -175,7 +189,7 @@ export class SessionInfoCache {
 					}
 				}
 			}
-			this.scopes.set(scopeKey, entries);
+			this.setScopeLru(scopeKey, entries);
 			return entries;
 		})();
 
@@ -188,10 +202,13 @@ export class SessionInfoCache {
 	}
 
 	/** Persist one scope to disk. Failures are logged, never thrown at the caller. */
-	private async persistScope(scopeKey: string): Promise<void> {
+	private async persistScope(
+		scopeKey: string,
+		entriesOverride?: Map<string, CachedSessionInfo>
+	): Promise<void> {
 		if (!this.dir) return;
 		const filePath = this.filePathFor(scopeKey);
-		const entries = this.scopes.get(scopeKey);
+		const entries = entriesOverride ?? this.scopes.get(scopeKey);
 		if (!entries || !filePath) return;
 		const payload: SessionInfoCacheFile = {
 			version: SESSION_INFO_CACHE_VERSION,
@@ -249,7 +266,7 @@ export class SessionInfoCache {
 			// a version upgrade) killed part way resumes instead of starting over.
 			// The final write below still runs for whatever the last checkpoint missed.
 			const checkpoint = createCacheCheckpointer(() =>
-				this.writes.enqueue(scopeKey, () => this.persistScope(scopeKey))
+				this.writes.enqueue(scopeKey, () => this.persistScope(scopeKey, entries))
 			);
 			await withStatsIndexing(
 				{
@@ -296,7 +313,7 @@ export class SessionInfoCache {
 		if (dirty) {
 			// Serialized per scope, and awaited so a caller that immediately exits
 			// (CLI, quit) doesn't drop the write.
-			await this.writes.enqueue(scopeKey, () => this.persistScope(scopeKey));
+			await this.writes.enqueue(scopeKey, () => this.persistScope(scopeKey, entries));
 		}
 
 		if (misses.length > 0) {

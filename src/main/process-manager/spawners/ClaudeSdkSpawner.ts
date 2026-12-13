@@ -233,7 +233,7 @@ class ClaudeTurn extends NativeTurnBase {
 				continue;
 			}
 			if (message.type === 'assistant' || message.type === 'user') this.settledByResult = false;
-			this.forwardLine(JSON.stringify(message));
+			this.emitJsonLine(message);
 		}
 		this.completeTurn();
 	}
@@ -244,12 +244,10 @@ class ClaudeTurn extends NativeTurnBase {
 				.map((result) => ('result' in result ? result.result : result.errors.join('\n')))
 				.filter(Boolean)
 				.join('\n\n');
-			this.forwardLine(
-				JSON.stringify(
-					this.lastResult.subtype === 'success'
-						? { ...clearDenialErrorFlag(this.lastResult), result: text }
-						: this.lastResult
-				)
+			this.emitJsonLine(
+				this.lastResult.subtype === 'success'
+					? { ...clearDenialErrorFlag(this.lastResult), result: text }
+					: this.lastResult
 			);
 		}
 		this.finish(this.cancelled ? 0 : this.resultCode);

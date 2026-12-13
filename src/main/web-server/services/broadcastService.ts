@@ -66,6 +66,9 @@ const REPLAY_MAX_BYTES = 8 * 1024 * 1024;
 // resyncs from scratch, and reads the queues again.
 const CLI_REPLAY_MAX_FRAMES = 500;
 const CLI_REPLAY_MAX_BYTES = 2 * 1024 * 1024;
+// Keep replay rings warm for this long after the last client disconnects so a brief
+// mobile lock/network drop still resumes cleanly; once expired, clear the rings to free RAM.
+export const RESUME_GRACE_WINDOW_MS = 10 * 60 * 1000;
 
 /**
  * Who a broadcast frame is for. Recorded beside each buffered frame so a
@@ -137,9 +140,13 @@ function cliAudienceOf(queueChanges: boolean): CliAudience {
 /**
  * The most recent frames, bounded by count and bytes, oldest first. `evictedThrough` is the
  * highest seq it let go: a client that last saw a seq below it may have missed a frame it holds.
+ *
+ * Uses a head-index deque so eviction is amortized O(1) rather than O(N) `Array.prototype.shift`.
  */
 class ReplayBuffer {
-	readonly frames: ReplayFrame[] = [];
+	private buffer: Array<ReplayFrame | undefined> = [];
+	private head = 0;
+	private count = 0;
 	private bytes = 0;
 	evictedThrough = 0;
 
@@ -148,15 +155,67 @@ class ReplayBuffer {
 		private readonly maxBytes: number
 	) {}
 
+	get length(): number {
+		return this.count;
+	}
+
+	get byteLength(): number {
+		return this.bytes;
+	}
+
 	push(frame: ReplayFrame): void {
-		this.frames.push(frame);
-		this.bytes += frame.bytes;
-		while (this.frames.length > this.maxFrames || this.bytes > this.maxBytes) {
-			const dropped = this.frames.shift();
+		const frameBytes = frame.bytes + (frame.sparseBytes ?? 0);
+		this.buffer.push(frame);
+		this.count++;
+		this.bytes += frameBytes;
+		while (this.count > this.maxFrames || this.bytes > this.maxBytes) {
+			const dropped = this.buffer[this.head];
+			this.buffer[this.head] = undefined;
+			this.head++;
+			this.count--;
 			if (!dropped) break;
-			this.bytes -= dropped.bytes;
+			this.bytes -= dropped.bytes + (dropped.sparseBytes ?? 0);
 			this.evictedThrough = dropped.seq;
 		}
+		if (
+			this.head > 0 &&
+			(this.count === 0 || (this.head >= 256 && this.head * 2 >= this.buffer.length))
+		) {
+			this.buffer = this.count === 0 ? [] : this.buffer.slice(this.head);
+			this.head = 0;
+		}
+	}
+
+	/** Drop all buffered frames and record that everything up to `evictThroughSeq` is gone. */
+	clear(evictThroughSeq: number): void {
+		if (this.count > 0) {
+			this.buffer = [];
+			this.head = 0;
+			this.count = 0;
+			this.bytes = 0;
+		}
+		if (evictThroughSeq > this.evictedThrough) {
+			this.evictedThrough = evictThroughSeq;
+		}
+	}
+
+	/** Mark a skipped frame's seq as evicted without buffering it. */
+	noteSkipped(seq: number): void {
+		if (seq > this.evictedThrough) {
+			this.evictedThrough = seq;
+		}
+	}
+
+	forEach(fn: (frame: ReplayFrame) => void): void {
+		for (let i = this.head; i < this.buffer.length; i++) {
+			const frame = this.buffer[i];
+			if (frame) fn(frame);
+		}
+	}
+
+	toArray(): ReplayFrame[] {
+		if (this.count === 0) return [];
+		return this.buffer.slice(this.head) as ReplayFrame[];
 	}
 }
 
@@ -195,6 +254,12 @@ export class BroadcastService {
 	/** Dedicated replay ring for bridge-mode clients (`?bridgeChunks=1`) so legacy unbatched frames cannot evict bridge events. */
 	private bridgeReplay = new ReplayBuffer(REPLAY_MAX_FRAMES, REPLAY_MAX_BYTES);
 	private cliReplay = new ReplayBuffer(CLI_REPLAY_MAX_FRAMES, CLI_REPLAY_MAX_BYTES);
+	/** Wall-clock deadline until which replay rings stay warm after the last client disconnects. */
+	private resumeGraceUntil = 0;
+	/** Wall-clock deadline until which sparse lifecycle wire frames are built. */
+	private sparseResumeGraceUntil = 0;
+	/** Wall-clock deadline until which legacy/CLI (non-bridge) clients remain resumable. */
+	private nonBridgeResumeGraceUntil = 0;
 
 	/**
 	 * Set the callback for getting web clients
@@ -203,15 +268,137 @@ export class BroadcastService {
 		this.getWebClients = callback;
 	}
 
+	/** Mark that a client is connected (opens the resume grace window). */
+	noteClientConnected(client?: Pick<WebClientInfo, 'sparseLifecycle' | 'bridgeClient'>): void {
+		const until = Date.now() + RESUME_GRACE_WINDOW_MS;
+		if (until > this.resumeGraceUntil) this.resumeGraceUntil = until;
+		if (client?.sparseLifecycle === true && until > this.sparseResumeGraceUntil) {
+			this.sparseResumeGraceUntil = until;
+		}
+		if (client?.bridgeClient !== true && until > this.nonBridgeResumeGraceUntil) {
+			this.nonBridgeResumeGraceUntil = until;
+		}
+	}
+
+	/** Mark that a client disconnected (keeps replay warm for the bounded resume grace window). */
+	noteClientDisconnected(client?: Pick<WebClientInfo, 'sparseLifecycle' | 'bridgeClient'>): void {
+		const until = Date.now() + RESUME_GRACE_WINDOW_MS;
+		if (until > this.resumeGraceUntil) this.resumeGraceUntil = until;
+		if (client?.sparseLifecycle === true && until > this.sparseResumeGraceUntil) {
+			this.sparseResumeGraceUntil = until;
+		}
+		if (client?.bridgeClient !== true && until > this.nonBridgeResumeGraceUntil) {
+			this.nonBridgeResumeGraceUntil = until;
+		}
+	}
+
+	/**
+	 * Evaluate whether any client is connected or still inside the post-disconnect
+	 * resume grace window. Once the grace window expires with 0 clients, clear all
+	 * replay rings immediately to return buffered RAM to GC.
+	 */
+	private refreshClientActivity(): {
+		activeOrResumable: boolean;
+		sparseActiveOrResumable: boolean;
+		nonBridgeActiveOrResumable: boolean;
+		hasConnectedClients: boolean;
+	} {
+		const clients = this.getWebClients?.();
+		const now = Date.now();
+		let hasConnectedClients = false;
+		let hasSparse = false;
+		let hasOpenNonBridge = false;
+		if (clients && clients.size > 0) {
+			hasConnectedClients = true;
+			for (const client of clients.values()) {
+				if (client.sparseLifecycle === true) {
+					hasSparse = true;
+				}
+				if (client.socket.readyState === WebSocket.OPEN && client.bridgeClient !== true) {
+					hasOpenNonBridge = true;
+				}
+			}
+		}
+		if (hasConnectedClients) {
+			this.resumeGraceUntil = now + RESUME_GRACE_WINDOW_MS;
+		}
+		if (hasSparse) {
+			this.sparseResumeGraceUntil = now + RESUME_GRACE_WINDOW_MS;
+		}
+		if (hasOpenNonBridge) {
+			this.nonBridgeResumeGraceUntil = now + RESUME_GRACE_WINDOW_MS;
+		}
+		const activeOrResumable = hasConnectedClients || now < this.resumeGraceUntil;
+		const sparseActiveOrResumable = hasSparse || now < this.sparseResumeGraceUntil;
+		const nonBridgeActiveOrResumable = hasOpenNonBridge || now < this.nonBridgeResumeGraceUntil;
+		if (!nonBridgeActiveOrResumable && this.nonBridgeResumeGraceUntil > 0) {
+			this.nonBridgeResumeGraceUntil = 0;
+		}
+		if (!activeOrResumable && this.resumeGraceUntil > 0) {
+			this.replay.clear(this.bridgeSeq);
+			this.bridgeReplay.clear(this.bridgeSeq);
+			this.cliReplay.clear(this.bridgeSeq);
+			this.resumeGraceUntil = 0;
+			this.sparseResumeGraceUntil = 0;
+			this.nonBridgeResumeGraceUntil = 0;
+		}
+		return {
+			activeOrResumable,
+			sparseActiveOrResumable,
+			nonBridgeActiveOrResumable,
+			hasConnectedClients,
+		};
+	}
+
+	/** True while at least one client is connected or within the post-disconnect resume grace window. */
+	hasActiveOrResumableClients(): boolean {
+		return this.refreshClientActivity().activeOrResumable;
+	}
+
+	/** True when at least one legacy/CLI (non-bridge) WebSocket client is open or within its post-disconnect resume grace window. */
+	hasNonBridgeClients(): boolean {
+		return this.refreshClientActivity().nonBridgeActiveOrResumable;
+	}
+
+	/**
+	 * Advance `bridgeSeq` and `evictedThrough` for a broadcast skipped because no
+	 * clients are active or resumable. Ensures fresh clients start at the latest
+	 * seq and stale clients trying to resume across the gap get `null` (clean reload).
+	 */
+	recordSkippedBroadcast(scopeKind: BridgeScope['kind'], bridgeConsumed = false): void {
+		const seq = ++this.bridgeSeq;
+		if (scopeKind === 'cli') {
+			this.cliReplay.noteSkipped(seq);
+		} else {
+			this.replay.noteSkipped(seq);
+			if (bridgeConsumed) {
+				this.bridgeReplay.noteSkipped(seq);
+			}
+		}
+	}
+
 	/**
 	 * Serialize a frame for the wire, stamping it with the next `seq` and
-	 * recording it for {@link resumeBridgeClient}.
+	 * recording it for {@link resumeBridgeClient}. Returns `null` when no clients
+	 * are active or resumable so callers skip serialization and buffering.
 	 */
-	private stampForBridge(message: object, scope: BridgeScope, sparseMessage?: object): ReplayFrame {
+	private stampForBridge(
+		message: object,
+		scope: BridgeScope,
+		sparseMessage?: object
+	): ReplayFrame | null {
+		const activity = this.refreshClientActivity();
+		const bridgeConsumed = isBridgeConsumedMessage(message);
+		if (!activity.activeOrResumable) {
+			this.recordSkippedBroadcast(scope.kind, bridgeConsumed);
+			return null;
+		}
 		const seq = ++this.bridgeSeq;
 		const data = JSON.stringify({ ...message, seq });
-		const bridgeConsumed = isBridgeConsumedMessage(message);
-		const sparseData = sparseMessage ? JSON.stringify({ ...sparseMessage, seq }) : undefined;
+		const sparseData =
+			sparseMessage && activity.sparseActiveOrResumable
+				? JSON.stringify({ ...sparseMessage, seq })
+				: undefined;
 		const sparseBytes = sparseData !== undefined ? Buffer.byteLength(sparseData) : undefined;
 		const frame: ReplayFrame = {
 			seq,
@@ -233,12 +420,14 @@ export class BroadcastService {
 	}
 
 	/** Send a stamped frame to every open client its scope reaches. */
-	private deliver(frame: ReplayFrame): boolean {
-		if (!this.getWebClients) return false;
+	private deliver(frame: ReplayFrame | null): boolean {
+		if (!frame || !this.getWebClients) return false;
+		const clients = this.getWebClients();
+		if (clients.size === 0) return false;
 		// This context expires with this synchronous pass; client authorization remains live.
 		const policy: WebLoginPolicyContext = {};
 		let delivered = false;
-		for (const client of this.getWebClients().values()) {
+		for (const client of clients.values()) {
 			if (client.bridgeClient === true && !frame.bridgeConsumed && frame.scope.kind !== 'cli') {
 				continue;
 			}
@@ -283,6 +472,8 @@ export class BroadcastService {
 		/** Bridge client opted into sparse `sessions:lifecycleSync` deltas. */
 		sparseLifecycle = false
 	): string[] | null {
+		// Expire stale grace windows before answering a resume request.
+		this.refreshClientActivity();
 		if (
 			epoch !== this.bridgeEpoch ||
 			!Number.isInteger(lastSeq) ||
@@ -297,19 +488,25 @@ export class BroadcastService {
 		const primaryReplay = bridgeClient ? this.bridgeReplay : this.replay;
 		if (lastSeq < primaryReplay.evictedThrough) return null;
 		if (cli && lastSeq < this.cliReplay.evictedThrough) return null;
-		const frames = cli
-			? [...primaryReplay.frames, ...this.cliReplay.frames].sort((a, b) => a.seq - b.seq)
-			: primaryReplay.frames;
-		return frames
-			.filter(
-				(frame) =>
-					frame.seq > lastSeq &&
-					(!bridgeClient || frame.bridgeConsumed || frame.scope.kind === 'cli') &&
-					frameReaches(frame.scope, subscribedSessionId, cli, queueChanges)
-			)
-			.map((frame) =>
-				sparseLifecycle && frame.sparseData !== undefined ? frame.sparseData : frame.data
+		const out: string[] = [];
+		const collect = (frame: ReplayFrame) => {
+			if (
+				frame.seq > lastSeq &&
+				(!bridgeClient || frame.bridgeConsumed || frame.scope.kind === 'cli') &&
+				frameReaches(frame.scope, subscribedSessionId, cli, queueChanges)
+			) {
+				out.push(sparseLifecycle && frame.sparseData !== undefined ? frame.sparseData : frame.data);
+			}
+		};
+		if (cli && this.cliReplay.length > 0) {
+			const merged = [...primaryReplay.toArray(), ...this.cliReplay.toArray()].sort(
+				(a, b) => a.seq - b.seq
 			);
+			for (const frame of merged) collect(frame);
+		} else {
+			primaryReplay.forEach(collect);
+		}
+		return out;
 	}
 
 	/**

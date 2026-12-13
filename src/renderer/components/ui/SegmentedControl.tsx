@@ -55,6 +55,11 @@ export interface SegmentedOption<T extends string> {
 	 * stays the accessible name.
 	 */
 	icon?: LucideIcon;
+	/**
+	 * Shown dimmed and not choosable, for an option that exists but does not
+	 * apply right now (say why in `title`). Arrow keys step over it.
+	 */
+	disabled?: boolean;
 }
 
 /** See the file comment. */
@@ -119,9 +124,16 @@ export function SegmentedControl<T extends string>({
 			const index = options.findIndex((o) => o.value === value);
 			e.preventDefault();
 			// No segment is on: Right enters at the first one and Left at the last.
-			const delta = e.key === 'ArrowRight' ? 1 : index === -1 ? 0 : -1;
-			const next = options[(index + delta + options.length) % options.length];
-			onChange(next.value);
+			const delta = e.key === 'ArrowRight' ? 1 : -1;
+			const start = index === -1 ? (delta === 1 ? -1 : 0) : index;
+			const span = index === -1 ? options.length : options.length - 1;
+			for (let step = 1; step <= span; step++) {
+				const next =
+					options[(((start + delta * step) % options.length) + options.length) % options.length];
+				if (next.disabled) continue;
+				onChange(next.value);
+				return;
+			}
 		},
 		[options, value, onChange]
 	);
@@ -166,7 +178,8 @@ export function SegmentedControl<T extends string>({
 						type="button"
 						{...revealActiveProps(isActive)}
 						onClick={() => onChange(opt.value)}
-						className={`shrink-0 flex items-center justify-center gap-1.5 text-xs transition-colors whitespace-nowrap ${
+						disabled={opt.disabled}
+						className={`shrink-0 flex items-center justify-center gap-1.5 text-xs transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
 							pills
 								? `px-2.5 py-1 rounded-full font-medium focus:outline-none focus-visible:ring-2${
 										isActive ? ' shadow-sm' : ' hover:bg-white/10'

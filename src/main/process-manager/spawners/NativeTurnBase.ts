@@ -172,6 +172,11 @@ export abstract class NativeTurnBase<Ctx extends NativeTurnContext = NativeTurnC
 		this.ctx.stdoutHandler.handleData(this.config.sessionId, line + '\n');
 	}
 
+	protected emitJsonLine(parsed: unknown): void {
+		if (this.isSuperseded()) return;
+		this.ctx.stdoutHandler.handleParsedJsonEvent(this.config.sessionId, parsed);
+	}
+
 	protected isSuperseded(): boolean {
 		return isSupersededGeneration(this.config.sessionId, this.managedProcess.spawnGeneration);
 	}

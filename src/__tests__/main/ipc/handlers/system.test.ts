@@ -19,6 +19,7 @@ import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import Store from 'electron-store';
 import {
 	registerSystemHandlers,
+	setupLoggerEventForwarding,
 	SystemHandlerDependencies,
 } from '../../../../main/ipc/handlers/system';
 
@@ -1916,6 +1917,46 @@ describe('system IPC handlers', () => {
 			expect(result.success).toBe(false);
 			expect(result.errors).toBeDefined();
 			expect(result.errors!.length).toBeGreaterThan(0);
+		});
+	});
+
+	describe('setupLoggerEventForwarding', () => {
+		it('removes the exact destroyed listener on logger:unsubscribe so reopen cycles never accumulate listeners', () => {
+			const onListeners = new Map<string, (...args: any[]) => void>();
+			vi.mocked(ipcMain.on).mockImplementation((channel: string, listener: any) => {
+				onListeners.set(channel, listener);
+				return ipcMain;
+			});
+
+			setupLoggerEventForwarding(() => mockMainWindow);
+
+			const subscribe = onListeners.get('logger:subscribe');
+			const unsubscribe = onListeners.get('logger:unsubscribe');
+			expect(subscribe).toBeTypeOf('function');
+			expect(unsubscribe).toBeTypeOf('function');
+
+			const destroyedListeners: Array<() => void> = [];
+			const sender = {
+				id: 42,
+				once: vi.fn((event: string, fn: () => void) => {
+					if (event === 'destroyed') destroyedListeners.push(fn);
+				}),
+				removeListener: vi.fn((event: string, fn: () => void) => {
+					if (event === 'destroyed') {
+						const idx = destroyedListeners.indexOf(fn);
+						if (idx >= 0) destroyedListeners.splice(idx, 1);
+					}
+				}),
+			};
+
+			// Repeated LogViewer open/close cycles must leave 0 leaked destroyed listeners.
+			for (let i = 0; i < 5; i++) {
+				subscribe?.({ sender });
+				expect(destroyedListeners).toHaveLength(1);
+				unsubscribe?.({ sender });
+				expect(destroyedListeners).toHaveLength(0);
+			}
+			expect(sender.removeListener).toHaveBeenCalledTimes(5);
 		});
 	});
 });

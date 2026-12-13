@@ -247,7 +247,7 @@ describe('CLI interval hot reload in a running desktop runtime', SUITE_OPTIONS, 
 			timeout: NATIVE_EVENT_MS,
 		});
 		expect(registry.get('target')?.triggerSources).toHaveLength(1);
-		expect(watcherReady).toHaveLength(2); // Both original watchers survived refresh.
+		expect(watcherReady).toHaveLength(1); // Shared ref-counted watcher survived refresh.
 	});
 
 	it('installs the watcher despite an initial snapshot read error without repeating a loaded interval', async () => {

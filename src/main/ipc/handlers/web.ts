@@ -20,7 +20,8 @@
  *
  * Extracted from main/index.ts to improve code organization.
  */
-import { ipcMain, app, BrowserWindow } from 'electron';
+import { ipcMain, app, BrowserWindow, powerMonitor } from 'electron';
+import * as fs from 'fs/promises';
 import { logger } from '../../utils/logger';
 import { WebServer } from '../../web-server';
 import type { WebServerOptions } from '../../web-server/WebServer';
@@ -30,7 +31,12 @@ import type { AutoRunBroadcastState } from '../../../shared/autoRunBroadcast';
 import type { BatchRunConfig } from '../../../shared/types';
 import type { AutoRunRemoteControl } from '../../../shared/autoRunRemote';
 import type { SettingsStoreInterface } from '../../stores/types';
-import { writeCliServerInfo, readCliServerInfo } from '../../../shared/cli-server-discovery';
+import {
+	writeCliServerInfo,
+	readCliServerInfo,
+	cliServerInfoPath,
+	parseCliServerInfo,
+} from '../../../shared/cli-server-discovery';
 import { getCliSecret } from '../../web-server/auth/cli-secret';
 import { createLiveModeController, setLiveModeController } from '../../web-server/live-mode';
 import { isWebContentsAvailable } from '../../utils/safe-send';
@@ -174,18 +180,33 @@ export async function ensureCliServer(deps: EnsureCliServerDependencies): Promis
 	return false;
 }
 
+/**
+ * Async version of {@link discoveryFileMatches} used by the periodic watchdog
+ * so polling never blocks the main thread with `fs.readFileSync`.
+ */
+async function discoveryFileMatchesAsync(port: number, token: string): Promise<boolean> {
+	try {
+		const raw = await fs.readFile(cliServerInfoPath(), 'utf-8');
+		const info = parseCliServerInfo(raw);
+		return info !== null && info.port === port && info.token === token && info.pid === process.pid;
+	} catch {
+		return false;
+	}
+}
+
 /** Active watchdog timer, if any. */
 let cliDiscoveryWatchdog: ReturnType<typeof setInterval> | null = null;
+/** Active resume/focus listener cleanup for the watchdog, if any. */
+let cliDiscoveryWatchdogCleanup: (() => void) | null = null;
 
 /**
- * Default interval between watchdog checks.
+ * Default interval between periodic watchdog checks.
  *
- * Short on purpose: maestro-cli is the user's hands-off entry point and a 30s
- * window of "command says app isn't running" is enough to retrain muscle
- * memory toward toggling Live Mode. 5s self-heals well before the user gives
- * up and reaches for the UI.
+ * Uses async `fs.promises.readFile` at 30s intervals alongside immediate
+ * re-checks on system resume and window focus so we avoid periodic main-thread
+ * sync I/O while still self-healing promptly when the user returns to the app.
  */
-const CLI_WATCHDOG_INTERVAL_MS = 5_000;
+const CLI_WATCHDOG_INTERVAL_MS = 30_000;
 
 /**
  * Start a periodic watchdog that re-publishes the CLI discovery file whenever
@@ -195,48 +216,80 @@ const CLI_WATCHDOG_INTERVAL_MS = 5_000;
  * Mode toggle, etc.). Also self-heals if the initial ensureCliServer attempt
  * gave up - the next time the server is reachable, the watchdog republishes.
  *
- * Safe to call multiple times - the previous timer is cleared first. Pass
- * `intervalMs` only for tests; production uses the default 5s interval.
+ * Safe to call multiple times - the previous timer and event listeners are
+ * cleared first. Pass `intervalMs` only for tests; production uses the default
+ * 30s interval plus immediate re-checks on resume and focus.
  */
 export function startCliDiscoveryWatchdog(
 	deps: WebHandlerDependencies,
 	intervalMs: number = CLI_WATCHDOG_INTERVAL_MS
 ): void {
 	stopCliDiscoveryWatchdog();
-	cliDiscoveryWatchdog = setInterval(() => {
-		const webServer = deps.getWebServer();
-		if (!webServer) {
-			// No server yet (initial ensureCliServer never succeeded) - try to
-			// bring one up so maestro-cli works without forcing a Live Mode toggle.
-			void ensureCliServer(deps).catch((err: unknown) => {
+	let stopped = false;
+	let checkInFlight = false;
+
+	const runCheck = async (): Promise<void> => {
+		if (stopped || checkInFlight) return;
+		checkInFlight = true;
+		try {
+			const webServer = deps.getWebServer();
+			if (!webServer) {
+				// No server yet (initial ensureCliServer never succeeded) - try to
+				// bring one up so maestro-cli works without forcing a Live Mode toggle.
+				await ensureCliServer(deps).catch((err: unknown) => {
+					logger.error(
+						`Watchdog ensureCliServer failed: ${err instanceof Error ? err.message : String(err)}`,
+						'CliServer'
+					);
+				});
+				return;
+			}
+			if (!webServer.isActive()) {
+				return;
+			}
+			const port = webServer.getPort();
+			const token = webServer.getSecurityToken();
+			if (await discoveryFileMatchesAsync(port, token)) {
+				return;
+			}
+			if (stopped) return;
+			// Re-check live server state after the async read in case the server stopped or restarted.
+			const currentServer = deps.getWebServer();
+			if (!currentServer || !currentServer.isActive()) {
+				return;
+			}
+			const currentPort = currentServer.getPort();
+			const currentToken = currentServer.getSecurityToken();
+			logger.warn('CLI discovery file is missing or stale - watchdog republishing', 'CliServer');
+			try {
+				refreshCliDiscoveryFile(currentPort, currentToken);
+			} catch (err: any) {
 				logger.error(
-					`Watchdog ensureCliServer failed: ${err instanceof Error ? err.message : String(err)}`,
+					`Watchdog failed to refresh CLI discovery file: ${err?.message ?? err}`,
 					'CliServer'
 				);
-			});
-			return;
+			}
+		} finally {
+			checkInFlight = false;
 		}
-		if (!webServer.isActive()) {
-			return;
-		}
-		const port = webServer.getPort();
-		const token = webServer.getSecurityToken();
-		if (discoveryFileMatches(port, token)) {
-			return;
-		}
-		logger.warn('CLI discovery file is missing or stale - watchdog republishing', 'CliServer');
-		try {
-			refreshCliDiscoveryFile(port, token);
-		} catch (err: any) {
-			logger.error(
-				`Watchdog failed to refresh CLI discovery file: ${err?.message ?? err}`,
-				'CliServer'
-			);
-		}
-	}, intervalMs);
+	};
+
+	const triggerCheck = () => {
+		void runCheck();
+	};
+
+	cliDiscoveryWatchdog = setInterval(triggerCheck, intervalMs);
 	// Don't keep the event loop alive just for the watchdog - Electron's
 	// lifecycle owns process exit and we don't want this timer to delay quit.
 	cliDiscoveryWatchdog.unref?.();
+
+	powerMonitor?.on?.('resume', triggerCheck);
+	app?.on?.('browser-window-focus', triggerCheck);
+	cliDiscoveryWatchdogCleanup = () => {
+		stopped = true;
+		powerMonitor?.removeListener?.('resume', triggerCheck);
+		app?.removeListener?.('browser-window-focus', triggerCheck);
+	};
 }
 
 /** Stop the discovery-file watchdog (called on app quit). */
@@ -244,6 +297,10 @@ export function stopCliDiscoveryWatchdog(): void {
 	if (cliDiscoveryWatchdog) {
 		clearInterval(cliDiscoveryWatchdog);
 		cliDiscoveryWatchdog = null;
+	}
+	if (cliDiscoveryWatchdogCleanup) {
+		cliDiscoveryWatchdogCleanup();
+		cliDiscoveryWatchdogCleanup = null;
 	}
 }
 

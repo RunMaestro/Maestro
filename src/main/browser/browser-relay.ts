@@ -25,13 +25,15 @@ interface Lease extends BrowserRelayTarget {
 	viewport: BrowserRelayViewport;
 }
 
+type BrowserRelayInternalRequest = Omit<BrowserRelayRequest, 'requestId'> & {
+	lastFrameRevision?: number;
+};
+
 /** One controller per canonical tab. A lease owns only capture/input, never the host page. */
 export class BrowserRelay {
 	private leases = new Map<string, Lease>();
 	constructor(
-		private request: (
-			request: Omit<BrowserRelayRequest, 'requestId'>
-		) => Promise<BrowserRelayHostResult>,
+		private request: (request: BrowserRelayInternalRequest) => Promise<BrowserRelayHostResult>,
 		private now = Date.now
 	) {}
 
@@ -109,7 +111,8 @@ export class BrowserRelay {
 		id: string,
 		kind: 'frame' | 'resolve' | 'action',
 		viewport?: BrowserRelayViewport,
-		action?: BrowserRelayAction
+		action?: BrowserRelayAction,
+		lastFrameRevision?: number
 	): Promise<BrowserRelayHostResult> {
 		const lease = this.get(clientId, id);
 		if (lease.busy) throw new Error('Browser relay request already in flight');
@@ -135,6 +138,7 @@ export class BrowserRelay {
 				kind,
 				viewport: lease.viewport,
 				action,
+				...(lastFrameRevision !== undefined ? { lastFrameRevision } : {}),
 			});
 			this.get(clientId, id);
 			if (!result.ok) throw new Error(result.error || 'Browser tab is unavailable');
@@ -257,9 +261,7 @@ export function registerBrowserRelayHandlers(deps: {
 		},
 	});
 	pages.registerNativeHandlers();
-	const request = async (
-		payload: Omit<BrowserRelayRequest, 'requestId'>
-	): Promise<BrowserRelayHostResult> => {
+	const request = async (payload: BrowserRelayInternalRequest): Promise<BrowserRelayHostResult> => {
 		const target = { sessionId: payload.sessionId, tabId: payload.tabId };
 		if (payload.kind === 'release') {
 			pages.releaseRemote(target);
@@ -271,7 +273,11 @@ export function registerBrowserRelayHandlers(deps: {
 		}
 		if (payload.kind === 'frame') {
 			await pages.resolveRemote(target, payload.viewport!);
-			return { ok: true, target, frame: await pages.frame(target, payload.viewport!) };
+			return {
+				ok: true,
+				target,
+				frame: await pages.frame(target, payload.viewport!, payload.lastFrameRevision),
+			};
 		}
 		if (!payload.action) throw new Error('Missing browser action');
 		return { ok: true, target, value: await pages.action(target, payload.action) };
@@ -335,8 +341,13 @@ export function registerBrowserRelayHandlers(deps: {
 	);
 	ipcMain.handle(
 		'browser:relayFrame',
-		async (event: RelayEvent, id: string, viewport: BrowserRelayViewport) =>
-			(await relay!.run(client(event), id, 'frame', viewport)).frame
+		async (
+			event: RelayEvent,
+			id: string,
+			viewport: BrowserRelayViewport,
+			lastFrameRevision?: number
+		) =>
+			(await relay!.run(client(event), id, 'frame', viewport, undefined, lastFrameRevision)).frame
 	);
 	ipcMain.handle(
 		'browser:relayAction',

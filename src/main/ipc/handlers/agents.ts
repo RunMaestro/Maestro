@@ -51,7 +51,6 @@ import {
 	RemoteCommandOptions,
 } from '../../utils/ssh-command-builder';
 import { stripAnsiCodes as stripAnsi } from '../../../shared/stringUtils';
-import { readDirRemote, readFileRemote } from '../../utils/remote-fs';
 import { createTtlPromiseCache } from '../../utils/ttl-promise-cache';
 import { shellEscapeRemotePath } from '../../utils/shell-escape';
 import {
@@ -522,37 +521,92 @@ function localCodexCommandFiles(cwd: string, env: NodeJS.ProcessEnv): CodexComma
 	};
 }
 
-function remoteCodexCommandFiles(cwd: string, remote: CodexSkillsRemote): CodexCommandFiles {
+interface RemoteCodexDiskResult {
+	entries: Array<{ name: string; content: string }>;
+	failed: boolean;
+}
+
+/**
+ * Scan Codex skill and prompt markdown files on a remote host in a single SSH
+ * invocation (mirroring `discoverOpenCodeSlashCommandsRemote`).
+ *
+ * Missing directories are normal and leave `failed = false`; unreadable files,
+ * unreadable directories, or SSH transport failures set `failed = true` so
+ * partial lists are not cached.
+ */
+async function discoverCodexDiskRemote(
+	cwd: string,
+	remote: CodexSkillsRemote,
+	includeSkills: boolean
+): Promise<RemoteCodexDiskResult> {
 	// The agent's CODEX_HOME over the remote's (a blank one cancels it), else the
 	// remote's `~/.codex` (expanded by the remote shell).
-	const { env } = agentEnvOverRemote(remote.config, remote.env);
+	const { config: effectiveRemote, env } = agentEnvOverRemote(remote.config, remote.env);
 	const home = env.CODEX_HOME || '~/.codex';
 	const join = path.posix.join;
-	let failed = false;
-	/** A missing entry reads as null; any other failure also marks the scan incomplete. */
-	const unlessMissing = (error: string | undefined, missing: string[]): null => {
-		if (!missing.some((prefix) => error?.startsWith(prefix))) failed = true;
-		return null;
+	const skillDirs = [join(cwd, '.codex', 'skills'), `${home}/skills`];
+	const promptDirs = [join(cwd, '.codex', 'prompts'), `${home}/prompts`];
+
+	// Encode both command name and Markdown body with base64 on the remote so
+	// literal marker text inside filenames or Markdown docs can never truncate
+	// or corrupt a discovered prompt.
+	const scriptParts: string[] = [
+		`__emit() { __n=$(printf '%s' "$1" | base64) || { printf '___CODEX_ERR___\\n'; return; }; __c=$(base64 < "$2") || { printf '___CODEX_ERR___\\n'; return; }; printf '___CODEX_B64_START___\\n%s\\n___CODEX_B64_BODY___\\n%s\\n___CODEX_B64_END___\\n' "$__n" "$__c"; }`,
+	];
+	if (includeSkills) {
+		for (const dir of skillDirs) {
+			const escapedDir = shellEscapeRemotePath(dir);
+			scriptParts.push(
+				`d=${escapedDir}; if [ -d "$d" ]; then if [ ! -r "$d" ]; then printf '___CODEX_ERR___\\n'; else for s in "$d"/*; do [ -d "$s" ] || continue; n=\${s##*/}; case "$n" in .*) continue ;; esac; f="$s/SKILL.md"; if [ -f "$f" ]; then if [ -r "$f" ]; then __emit "$n" "$f"; else printf '___CODEX_ERR___\\n'; fi; fi; done; fi; fi`
+			);
+		}
+	}
+	for (const dir of promptDirs) {
+		const escapedDir = shellEscapeRemotePath(dir);
+		scriptParts.push(
+			`d=${escapedDir}; if [ -d "$d" ]; then if [ ! -r "$d" ]; then printf '___CODEX_ERR___\\n'; else for f in "$d"/*.md; do [ -f "$f" ] || continue; n=\${f##*/}; n=\${n%.md}; if [ -r "$f" ]; then __emit "$n" "$f"; else printf '___CODEX_ERR___\\n'; fi; done; fi; fi`
+		);
+	}
+	scriptParts.push(`printf '___CODEX_DONE___\\n'`);
+
+	const remoteOptions: RemoteCommandOptions = {
+		command: 'sh',
+		args: ['-c', scriptParts.join('; ')],
+		env,
+		includeNodeVersionManagers: false,
 	};
-	const listDir = async (dir: string) => {
-		const result = await readDirRemote(dir, remote.config);
-		if (result.success && result.data) return result.data;
-		return unlessMissing(result.error, ['Directory not found']);
-	};
-	return {
-		skillDirs: [join(cwd, '.codex', 'skills'), `${home}/skills`],
-		promptDirs: [join(cwd, '.codex', 'prompts'), `${home}/prompts`],
-		join,
-		listDirs: async (dir) =>
-			(await listDir(dir))?.filter((entry) => entry.isDirectory).map((entry) => entry.name) ?? null,
-		listNames: async (dir) => (await listDir(dir))?.map((entry) => entry.name) ?? null,
-		readFile: async (file) => {
-			const result = await readFileRemote(file, remote.config);
-			if (result.success && typeof result.data === 'string') return result.data;
-			return unlessMissing(result.error, ['File not found', 'Path is a directory']);
-		},
-		readFailed: () => failed,
-	};
+
+	try {
+		const sshCommand = await buildSshCommand(effectiveRemote, remoteOptions);
+		const result = await execSshWithTimeout(
+			effectiveRemote,
+			sshCommand,
+			SSH_MODEL_TIMEOUT_MS,
+			'SSH Codex slash command discovery timed out'
+		);
+		const output = result.stdout ?? '';
+		const done = /^___CODEX_DONE___\r?$/m.test(output);
+		const failed = result.exitCode !== 0 || !done || /^___CODEX_ERR___\r?$/m.test(output);
+		const entries: Array<{ name: string; content: string }> = [];
+		const b64Regex =
+			/^___CODEX_B64_START___\r?\n([A-Za-z0-9+/=\r\n]*?)\r?\n___CODEX_B64_BODY___\r?\n([A-Za-z0-9+/=\r\n]*?)\r?\n___CODEX_B64_END___\r?$/gm;
+		let match: RegExpExecArray | null;
+		while ((match = b64Regex.exec(output)) !== null) {
+			const name = Buffer.from(match[1].replace(/[\r\n]/g, ''), 'base64').toString('utf-8');
+			const content = Buffer.from(match[2].replace(/[\r\n]/g, ''), 'base64').toString('utf-8');
+			if (name) {
+				entries.push({ name, content });
+			}
+		}
+		return { entries, failed };
+	} catch (error) {
+		logger.warn(
+			`Failed to discover Codex commands on remote ${effectiveRemote.host}`,
+			LOG_CONTEXT,
+			{ error: error instanceof Error ? error.message : String(error) }
+		);
+		return { entries: [], failed: true };
+	}
 }
 
 /** What Codex discovery found, and whether Codex itself answered (its skills/list). */
@@ -595,7 +649,6 @@ async function discoverCodexCommands(
 	remote?: CodexSkillsRemote
 ): Promise<CodexDiscovery> {
 	const commands = new Map<string, DiscoveredCommand>();
-	const files = remote ? remoteCodexCommandFiles(cwd, remote) : localCodexCommandFiles(cwd, env);
 	let nativeSkillsAvailable = false;
 	try {
 		for (const skill of await discoverCodexSkills(command, cwd, env, remote)) {
@@ -621,48 +674,60 @@ async function discoverCodexCommands(
 		commands.set(name, { name, prompt: doc.body, description: doc.description });
 	};
 
-	// Skills: one directory per command, holding a SKILL.md.
-	const addSkillsFromDir = async (dir: string) => {
-		const names = await files.listDirs(dir);
-		if (!names) {
-			logger.debug(`Codex skills directory not found: ${dir}`, LOG_CONTEXT);
-			return;
+	let complete = true;
+	if (remote) {
+		const remoteDisk = await discoverCodexDiskRemote(cwd, remote, !nativeSkillsAvailable);
+		for (const entry of remoteDisk.entries) {
+			addCommand(entry.name, entry.content);
 		}
-		for (const name of names) {
-			// `.system/` holds Codex's own internal skills, and dotted names are
-			// hidden from its picker.
-			if (name.startsWith('.')) continue;
-			if (commands.has(name)) continue;
-			// A directory without a SKILL.md is not a skill.
-			const raw = await files.readFile(files.join(dir, name, 'SKILL.md'));
-			if (raw !== null) addCommand(name, raw);
-		}
-	};
+		complete = !remoteDisk.failed;
+	} else {
+		const files = localCodexCommandFiles(cwd, env);
 
-	// Prompts: one .md file per command.
-	const addPromptsFromDir = async (dir: string) => {
-		const fileNames = await files.listNames(dir);
-		if (!fileNames) {
-			logger.debug(`Codex prompts directory not found: ${dir}`, LOG_CONTEXT);
-			return;
-		}
-		for (const file of fileNames) {
-			if (!file.endsWith('.md')) continue;
-			const name = file.replace(/\.md$/, '');
-			if (commands.has(name)) continue;
-			const content = await files.readFile(files.join(dir, file));
-			if (content !== null) addCommand(name, content);
-		}
-	};
+		// Skills: one directory per command, holding a SKILL.md.
+		const addSkillsFromDir = async (dir: string) => {
+			const names = await files.listDirs(dir);
+			if (!names) {
+				logger.debug(`Codex skills directory not found: ${dir}`, LOG_CONTEXT);
+				return;
+			}
+			for (const name of names) {
+				// `.system/` holds Codex's own internal skills, and dotted names are
+				// hidden from its picker.
+				if (name.startsWith('.')) continue;
+				if (commands.has(name)) continue;
+				// A directory without a SKILL.md is not a skill.
+				const raw = await files.readFile(files.join(dir, name, 'SKILL.md'));
+				if (raw !== null) addCommand(name, raw);
+			}
+		};
 
-	// An authoritative empty result must stay empty (e.g. all skills disabled).
-	if (!nativeSkillsAvailable) {
-		for (const dir of files.skillDirs) {
-			await addSkillsFromDir(dir);
+		// Prompts: one .md file per command.
+		const addPromptsFromDir = async (dir: string) => {
+			const fileNames = await files.listNames(dir);
+			if (!fileNames) {
+				logger.debug(`Codex prompts directory not found: ${dir}`, LOG_CONTEXT);
+				return;
+			}
+			for (const file of fileNames) {
+				if (!file.endsWith('.md')) continue;
+				const name = file.replace(/\.md$/, '');
+				if (commands.has(name)) continue;
+				const content = await files.readFile(files.join(dir, file));
+				if (content !== null) addCommand(name, content);
+			}
+		};
+
+		// An authoritative empty result must stay empty (e.g. all skills disabled).
+		if (!nativeSkillsAvailable) {
+			for (const dir of files.skillDirs) {
+				await addSkillsFromDir(dir);
+			}
 		}
-	}
-	for (const dir of files.promptDirs) {
-		await addPromptsFromDir(dir);
+		for (const dir of files.promptDirs) {
+			await addPromptsFromDir(dir);
+		}
+		complete = !files.readFailed?.();
 	}
 
 	const commandList = Array.from(commands.values());
@@ -670,7 +735,7 @@ async function discoverCodexCommands(
 	return {
 		commands: commandList,
 		authoritative: nativeSkillsAvailable,
-		complete: !files.readFailed?.(),
+		complete,
 	};
 }
 
@@ -940,25 +1005,123 @@ async function detectSingleAgentRemote(
 }
 
 /**
- * Detect agents on a remote SSH host.
- * Uses POSIX 'command -v' over SSH to check for agent binaries.
+ * Detect all agents on a remote SSH host in a single POSIX `sh` invocation.
+ * Uses POSIX `command -v` for every binary in `AGENT_DEFINITIONS` so full
+ * detection costs 1 SSH round-trip instead of N sequential dials.
  * Includes a timeout to handle unreachable hosts gracefully.
  */
 async function detectAgentsRemote(sshRemote: SshRemoteConfig): Promise<any[]> {
-	const agents = [];
+	const SSH_TIMEOUT_MS = 10000;
+	const shellQuoteIfNeeded = (token: string): string =>
+		/^[A-Za-z0-9._/+:-]+$/.test(token) ? token : `'${token.replace(/'/g, "'\\''")}'`;
 
-	// Track if we've had any successful connection to detect unreachable hosts
+	const probeScript = AGENT_DEFINITIONS.map((agentDef) => {
+		const quotedId = shellQuoteIfNeeded(agentDef.id);
+		const quotedBin = shellQuoteIfNeeded(agentDef.binaryName);
+		return `p=$(command -v ${quotedBin} 2>/dev/null) && printf '%s\\t%s\\n' ${quotedId} "$p" || printf '%s\\t\\n' ${quotedId}`;
+	}).join('; ');
+
 	let connectionSucceeded = false;
 	let connectionError: string | undefined;
+	const resolvedById = new Map<string, string>();
+	let thrownError: string | undefined;
 
-	for (const agentDef of AGENT_DEFINITIONS) {
-		const detection = await detectSingleAgentRemote(sshRemote, agentDef, {
-			priorConnectionError: connectionError,
+	try {
+		const sshCommand = await buildSshCommand(sshRemote, {
+			command: 'sh',
+			args: ['-c', probeScript],
 		});
-		if (detection.connectionSucceeded) connectionSucceeded = true;
-		if (detection.connectionError) connectionError = detection.connectionError;
-		agents.push(detection.agent);
+		const result = await execSshWithTimeout(
+			sshRemote,
+			sshCommand,
+			SSH_TIMEOUT_MS,
+			`SSH connection timed out after ${SSH_TIMEOUT_MS / 1000}s`
+		);
+
+		// When a probe exits non-zero with empty stderr, Node's `execFile`
+		// fallback message echoes the full SSH argv (including `remoteEnv`).
+		// Never log or surface that argv echo.
+		const safeStderr = /^Command failed:/i.test(result.stderr)
+			? `SSH detection exited with code ${result.exitCode}`
+			: result.stderr;
+
+		if (
+			safeStderr &&
+			SSH_CONNECTION_ERROR_PATTERNS.some((pattern) => safeStderr.includes(pattern))
+		) {
+			connectionError = safeStderr.trim().split('\n')[0];
+			logger.warn(`SSH connection error for ${sshRemote.host}: ${connectionError}`, LOG_CONTEXT);
+		} else if (result.exitCode === 0 || result.exitCode === 1) {
+			connectionSucceeded = true;
+		}
+
+		if (result.exitCode === 0) {
+			const cleanedOutput = stripAnsi(result.stdout);
+			for (const line of cleanedOutput.split('\n')) {
+				const tabIdx = line.indexOf('\t');
+				if (tabIdx <= 0) continue;
+				const id = line.slice(0, tabIdx).trim();
+				const resolved = line.slice(tabIdx + 1).trim();
+				if (id && resolved) {
+					resolvedById.set(id, resolved);
+				}
+			}
+		}
+	} catch (error) {
+		thrownError = error instanceof Error ? error.message : String(error);
+		connectionError = thrownError;
+		logger.warn(`Failed to detect agents on remote ${sshRemote.host}: ${thrownError}`, LOG_CONTEXT);
 	}
+
+	const agents = AGENT_DEFINITIONS.map((agentDef) => {
+		if (thrownError) {
+			if (agentDef.id !== 'terminal') {
+				capabilitySnapshots.markFailed(agentDef.id, thrownError, sshRemote.id);
+			}
+			return {
+				...agentDef,
+				available: false,
+				capabilities: getAgentCapabilities(agentDef.id),
+				error: `Failed to connect: ${thrownError}`,
+			};
+		}
+
+		const resolvedPath = resolvedById.get(agentDef.id);
+		const available = Boolean(resolvedPath);
+
+		if (available) {
+			logger.info(`Agent "${agentDef.name}" found on remote at: ${resolvedPath}`, LOG_CONTEXT);
+		} else {
+			logger.debug(`Agent "${agentDef.name}" not found on remote`, LOG_CONTEXT);
+		}
+
+		// Mirror remote detection into the snapshot store, keyed by the
+		// stable SSH remote UUID so each host has its own readiness pill.
+		if (agentDef.id !== 'terminal') {
+			const existing = capabilitySnapshots.get(agentDef.id, sshRemote.id);
+			if (available) {
+				if (existing?.status === 'auth_required') {
+					// no-op: reactive auth_required state stays intact
+				} else if (existing?.status !== 'ok' || existing.path !== resolvedPath) {
+					capabilitySnapshots.markOk(agentDef.id, { path: resolvedPath }, sshRemote.id);
+				}
+			} else if (!connectionError) {
+				if (existing?.status !== 'not_installed') {
+					capabilitySnapshots.markNotInstalled(agentDef.id, sshRemote.id);
+				}
+			} else if (existing?.status !== 'failed') {
+				capabilitySnapshots.markFailed(agentDef.id, connectionError, sshRemote.id);
+			}
+		}
+
+		return {
+			...agentDef,
+			available,
+			path: resolvedPath,
+			capabilities: getAgentCapabilities(agentDef.id),
+			error: connectionError,
+		};
+	});
 
 	// If no connection succeeded and we have an error, log a summary
 	if (!connectionSucceeded && connectionError) {
@@ -1044,6 +1207,7 @@ async function discoverOpenCodeSlashCommandsRemote(
 		command: 'sh',
 		args: ['-c', fullScript],
 		env: sshRemote.remoteEnv,
+		includeNodeVersionManagers: false,
 	};
 
 	try {
@@ -2368,11 +2532,11 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 					return capabilitySnapshots.get(agentId, sshRemoteId) ?? null;
 				}
 				capabilitySnapshots.markProbing(agentId, sshRemoteId);
-				// `detectAgentsRemote` enumerates every agent on the remote in
-				// one SSH round-trip per binary. Other agents' snapshots only
-				// flip when their detected state actually changes (see
-				// `markOk` + detector's change-suppression logic) so the
-				// requested agent is the dominant signal.
+				// `detectAgentsRemote` enumerates every agent on the remote in a
+				// single batched SSH probe. Other agents' snapshots only flip when
+				// their detected state actually changes (see `markOk` + detector's
+				// change-suppression logic) so the requested agent is the dominant
+				// signal.
 				await detectAgentsRemote(sshConfig);
 				return capabilitySnapshots.get(agentId, sshRemoteId) ?? null;
 			}

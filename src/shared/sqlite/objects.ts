@@ -87,6 +87,20 @@ export function sqliteObjectTags(object: SqliteObjectSummary): string[] {
 }
 
 /**
+ * The tags every object of a group carries, for the rail to say once in the
+ * group's header instead of on each row (every table STRICT, say). Empty for
+ * a group of fewer than two: one row's tags are already its own. Order follows
+ * `sqliteObjectTags()`.
+ */
+export function sqliteSharedObjectTags(objects: readonly SqliteObjectSummary[]): string[] {
+	if (objects.length < 2) return [];
+	const [first, ...rest] = objects;
+	return sqliteObjectTags(first).filter((tag) =>
+		rest.every((object) => sqliteObjectTags(object).includes(tag))
+	);
+}
+
+/**
  * The order objects are measured in: what the rail shows first, then the
  * internal objects it hides by default. Views and triggers have nothing to
  * measure and are left out.

@@ -53,6 +53,8 @@ export interface LocalTreeScanOptions {
 	alwaysVisibleMaxEntries?: number | null;
 	/** Ignore patterns. Omit to use the local defaults. */
 	ignorePatterns?: string[];
+	/** Exact case-sensitive directory names to prune before descending. */
+	exactIgnoreDirs?: string[];
 	/** Whether to merge the root `.gitignore` into the ignore patterns. */
 	honorGitignore?: boolean;
 	/** Expanded folders (root-relative, `/`-joined) that are read past `maxDepth`. */

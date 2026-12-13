@@ -26,7 +26,7 @@ export function AchievementCard({
 
 	return (
 		<div
-			className="p-4 rounded border"
+			className="p-3 rounded border"
 			style={{
 				borderColor: theme.colors.border,
 				backgroundColor: theme.colors.bgActivity,
@@ -45,14 +45,17 @@ export function AchievementCard({
 				currentBadge={viewModel.currentBadge}
 				currentLevel={viewModel.currentLevel}
 				theme={theme}
-			/>
-
-			<BadgeProgressToNext
-				theme={theme}
-				nextBadge={viewModel.nextBadge}
-				timeRemaining={viewModel.timeRemaining}
-				progressPercent={viewModel.progressPercent}
-			/>
+			>
+				<BadgeProgressToNext
+					theme={theme}
+					nextBadge={viewModel.nextBadge}
+					timeRemaining={viewModel.timeRemaining}
+					progressPercent={viewModel.progressPercent}
+				/>
+				{/* At the top level there is no next badge, so the celebration takes
+				    the progress bar's place beside the portrait. */}
+				{viewModel.hasMaxLevel && <MaxLevelCelebration theme={theme} />}
+			</BadgeHero>
 
 			<BadgeStatsGrid
 				theme={theme}
@@ -75,8 +78,6 @@ export function AchievementCard({
 			/>
 
 			<BadgeHistoryTimeline theme={theme} badgeHistory={autoRunStats.badgeHistory} />
-
-			{viewModel.hasMaxLevel && <MaxLevelCelebration theme={theme} />}
 		</div>
 	);
 }

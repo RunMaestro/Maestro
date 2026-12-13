@@ -3,6 +3,7 @@ import {
 	buildSparseSessionDeltaPair,
 	hasRemotePersistedDiff,
 	mergeSessionPersistenceChanges,
+	samePersistedValue,
 } from '../../shared/sessionPersistenceMerge';
 
 describe('observed session changes', () => {
@@ -599,5 +600,29 @@ describe('sparse delta pairs and remote diff detection', () => {
 				base
 			)
 		).toBe(true);
+	});
+
+	it('preserves stored executionQueue reference untouched when sparse deltas omit executionQueue', () => {
+		const heldQueue = [
+			{
+				id: 'q1',
+				tabId: 't1',
+				pendingAdmissionId: 'hold-1',
+				admissionRelease: { generation: 'gen-1' },
+			},
+		];
+		const stored = { id: 's1', name: 'Before', executionQueue: heldQueue };
+		const delta = buildSparseSessionDeltaPair(
+			{ id: 's1', name: 'After', executionQueue: heldQueue },
+			stored
+		)!;
+		expect(delta.update).toEqual({ id: 's1', name: 'After' });
+		expect(delta.baseline).toEqual({ id: 's1', name: 'Before' });
+
+		const merged = mergeSessionPersistenceChanges(delta.update, stored, delta.baseline);
+		expect(merged.name).toBe('After');
+		expect(merged.executionQueue).toBe(heldQueue);
+		expect(samePersistedValue(merged, { ...stored, name: 'After' })).toBe(true);
+		expect(samePersistedValue(merged, stored)).toBe(false);
 	});
 });

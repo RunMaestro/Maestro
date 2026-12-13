@@ -308,6 +308,7 @@ export const HistoryPanel = React.memo(
 			session.sessionSshRemoteConfig?.remoteId,
 			session.sessionSshRemoteConfig?.syncHistory,
 			session.sessionSshRemoteConfig?.shareHistoryToProjectDir,
+			session.sessionSshRemoteConfig?.workingDirOverride,
 		]);
 		// `projectPath` is what lets the handler merge a non-SSH session's
 		// `<projectPath>/.maestro/history/*.jsonl` files (entries written

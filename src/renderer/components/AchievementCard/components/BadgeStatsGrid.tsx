@@ -62,7 +62,7 @@ export function BadgeStatsGrid({
 	const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures?.maestroCue === true);
 	const showCueTime = maestroCueEnabled || hasCueTime;
 	return (
-		<div className={`grid ${showCueTime ? 'grid-cols-4' : 'grid-cols-3'} gap-2 mb-4`}>
+		<div className={`grid ${showCueTime ? 'grid-cols-4' : 'grid-cols-3'} gap-2 mb-3`}>
 			<StatTile
 				theme={theme}
 				icon={<Clock className="w-3 h-3" style={{ color: theme.colors.textDim }} />}

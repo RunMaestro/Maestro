@@ -1,8 +1,9 @@
-import { lazy, memo, useCallback } from 'react';
+import { lazy, memo, useCallback, useEffect, useMemo } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { LazyBoundary } from '../LazyBoundary';
 import { selectModalData, useModalStore } from '../../stores/modalStore';
 import { selectAuthOutage, useAuthOutageStore } from '../../stores/authOutageStore';
-import { selectSessionById, useSessionStore } from '../../stores/sessionStore';
+import { selectActiveSession, selectSessionById, useSessionStore } from '../../stores/sessionStore';
 import { resolveErrorProvider } from '../../utils/providerTabSessions';
 import { notifyToast } from '../../stores/notificationStore';
 import type {
@@ -30,7 +31,14 @@ const ProviderInstallModal = lazy(() =>
 );
 import { useAgentStore } from '../../stores/agentStore';
 import { replayAfterAuth } from '../../stores/retryStore';
-import { SshUnreachableModal } from '../SshUnreachableModal';
+import {
+	outageScopeOf,
+	selectOpenSshOutages,
+	useSshOutageStore,
+} from '../../stores/sshOutageStore';
+const SshUnreachableModal = lazy(() =>
+	import('../SshUnreachableModal').then((m) => ({ default: m.SshUnreachableModal }))
+);
 const MergeSessionModal = lazy(() =>
 	import('../MergeSessionModal').then((m) => ({ default: m.MergeSessionModal }))
 );
@@ -183,6 +191,24 @@ export const AppAgentModals = memo(function AppAgentModals({
 	// flag in the session store, and must not be offered while the flag is off.
 	const pianolaEnabled = useSettingsStore((st) => st.encoreFeatures?.pianola);
 	const transferTargets = filterSessionsVisibleInSidebar(sessions, { pianolaEnabled });
+	const sshOutages = useSshOutageStore((s) => s.outages);
+	const surfaceSshOutage = useSshOutageStore((s) => s.surface);
+	const activeOutageScope = useSessionStore(
+		useShallow((s) => outageScopeOf(selectActiveSession(s)))
+	);
+	const openSshOutage = useMemo(
+		() => selectOpenSshOutages({ outages: sshOutages }, activeOutageScope)[0],
+		[sshOutages, activeOutageScope]
+	);
+	const openSshOutageRemoteId = openSshOutage?.event.remoteId;
+	// Eagerly surface the outage before the lazy modal UI finishes loading so
+	// switching agents while the dialog chunk loads never drops the alert or
+	// its subsequent recovery toast.
+	useEffect(() => {
+		if (openSshOutageRemoteId) {
+			surfaceSshOutage(openSshOutageRemoteId);
+		}
+	}, [openSshOutageRemoteId, surfaceSshOutage]);
 	// Self-sourced (Tier 1B): the re-authentication modal is opened from the
 	// agent-error listener and from Cue pipeline failures, neither of which
 	// routes through App.tsx's modal props. It is keyed by PROVIDER - the roster
@@ -317,10 +343,12 @@ export const AppAgentModals = memo(function AppAgentModals({
 				</LazyBoundary>
 			)}
 
-			{/* --- SSH REMOTE UNREACHABLE (one per remote, self-sourced) --- */}
-			<LazyBoundary>
-				<SshUnreachableModal theme={theme} sessions={sessions} />
-			</LazyBoundary>
+			{/* --- SSH REMOTE UNREACHABLE (one per remote, eager outage selection, lazy dialog UI) --- */}
+			{openSshOutage && (
+				<LazyBoundary>
+					<SshUnreachableModal theme={theme} sessions={sessions} outage={openSshOutage} />
+				</LazyBoundary>
+			)}
 
 			{/* --- AGENT ERROR MODAL (group chats) --- */}
 			{groupChatError && (

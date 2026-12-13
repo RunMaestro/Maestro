@@ -25,9 +25,11 @@ import * as path from 'path';
 import { app } from 'electron';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
+import { atomicWriteFile } from '../../utils/atomic-json-store';
 import type { SessionTokenBreakdown } from '../../../shared/tokenUsage';
 
 const LOG_CONTEXT = '[TokenUsageCache]';
+const PERSIST_DEBOUNCE_MS = 50;
 
 /**
  * Bump to invalidate every persisted entry (e.g. when the breakdown shape
@@ -74,6 +76,9 @@ export class TokenUsageCache {
 	private readonly filePath: string;
 	private loaded = false;
 	private dirty = false;
+	private persistTimer: ReturnType<typeof setTimeout> | null = null;
+	private pendingWaiters: Array<() => void> = [];
+	private writeInFlight: Promise<void> | null = null;
 
 	constructor(filePath?: string) {
 		this.filePath = filePath ?? path.join(app.getPath('userData'), 'token-usage-cache.json');
@@ -130,19 +135,72 @@ export class TokenUsageCache {
 		return pruned;
 	}
 
-	/** Persist to disk if anything changed since the last write. */
+	/**
+	 * Persist to disk if anything changed since the last write.
+	 * Coalesces bursty callers within a short debounce window into a single
+	 * atomic write; resolves once that write has landed on disk.
+	 */
 	async persist(): Promise<void> {
-		if (!this.dirty) return;
-		const payload: TokenUsageCacheFile = {
-			version: TOKEN_USAGE_CACHE_VERSION,
-			savedAt: Date.now(),
-			sessions: Object.fromEntries(this.mem),
+		if (!this.dirty && !this.persistTimer && !this.writeInFlight) return;
+		if (!this.dirty && this.writeInFlight && !this.persistTimer) {
+			await this.writeInFlight;
+			return;
+		}
+
+		return new Promise<void>((resolve) => {
+			this.pendingWaiters.push(resolve);
+			if (this.persistTimer) {
+				clearTimeout(this.persistTimer);
+			}
+			const timer = setTimeout(() => {
+				if (this.persistTimer === timer) {
+					this.persistTimer = null;
+				}
+				void this.flushPersist();
+			}, PERSIST_DEBOUNCE_MS);
+			if (typeof timer.unref === 'function') {
+				timer.unref();
+			}
+			this.persistTimer = timer;
+		});
+	}
+
+	private async flushPersist(): Promise<void> {
+		const waiters = this.pendingWaiters;
+		this.pendingWaiters = [];
+
+		const run = async (): Promise<void> => {
+			if (this.writeInFlight) {
+				await this.writeInFlight;
+			}
+			while (this.dirty) {
+				this.dirty = false;
+				const payload: TokenUsageCacheFile = {
+					version: TOKEN_USAGE_CACHE_VERSION,
+					savedAt: Date.now(),
+					sessions: Object.fromEntries(this.mem),
+				};
+				try {
+					await atomicWriteFile(this.filePath, JSON.stringify(payload));
+				} catch (error) {
+					this.dirty = true;
+					void captureException(error);
+					break;
+				}
+			}
 		};
+
+		const inFlight = run();
+		this.writeInFlight = inFlight;
 		try {
-			await fsp.writeFile(this.filePath, JSON.stringify(payload), 'utf-8');
-			this.dirty = false;
-		} catch (error) {
-			void captureException(error);
+			await inFlight;
+		} finally {
+			if (this.writeInFlight === inFlight) {
+				this.writeInFlight = null;
+			}
+			for (const resolve of waiters) {
+				resolve();
+			}
 		}
 	}
 }

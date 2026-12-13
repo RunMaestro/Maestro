@@ -190,4 +190,37 @@ describe('app-lifecycle/settings-watcher', () => {
 
 		expect(mockClose).toHaveBeenCalled();
 	});
+
+	it('deduplicates fs.watch handles when settings and agent configs share one directory', async () => {
+		await startWatcher();
+
+		expect(mockWatch).toHaveBeenCalledTimes(1);
+		expect(mockWatch).toHaveBeenCalledWith('/test/sync', expect.any(Function));
+	});
+
+	it('watches both directories separately when settings and agent configs live in different dirs', async () => {
+		const { createSettingsWatcher } = await import('../../../main/app-lifecycle/settings-watcher');
+		const onSettingsChangedExternally = vi.fn();
+		const onAgentConfigsChangedExternally = vi.fn();
+		const watcher = createSettingsWatcher({
+			getBroadcastWindows,
+			getSettingsPath: () => '/test/sync',
+			getAgentConfigsPath: () => '/test/prod',
+			onSettingsChangedExternally,
+			onAgentConfigsChangedExternally,
+		});
+		watcher.start();
+
+		expect(mockWatch).toHaveBeenCalledTimes(2);
+		expect(mockWatch).toHaveBeenCalledWith('/test/sync', expect.any(Function));
+		expect(mockWatch).toHaveBeenCalledWith('/test/prod', expect.any(Function));
+
+		watcherCallbacks[0]('change', 'maestro-settings.json');
+		watcherCallbacks[1]('change', 'maestro-agent-configs.json');
+		vi.advanceTimersByTime(400);
+
+		expect(onSettingsChangedExternally).toHaveBeenCalledTimes(1);
+		expect(onAgentConfigsChangedExternally).toHaveBeenCalledTimes(1);
+		watcher.stop();
+	});
 });

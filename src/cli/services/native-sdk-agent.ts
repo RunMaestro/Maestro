@@ -1,13 +1,10 @@
-import { query, type CanUseTool } from '@anthropic-ai/claude-agent-sdk';
+import type { CanUseTool } from '@anthropic-ai/claude-agent-sdk';
 import { ANTIGRAVITY_EFFORTS, antigravitySdkSelection } from '../../shared/antigravityModels';
-import {
-	CopilotClient,
-	RuntimeConnection,
-	approveAll,
-	type CopilotSession,
-	type ElicitationContext,
-	type PermissionRequest,
-	type SessionEvent,
+import type {
+	CopilotSession,
+	ElicitationContext,
+	PermissionRequest,
+	SessionEvent,
 } from '@github/copilot-sdk';
 import { InteractionBroker } from '../../main/harness-control/InteractionBroker';
 import { TurnCapture } from '../../shared/maestro-lib/run/turn-capture';
@@ -29,7 +26,6 @@ import { readAgentConfig } from './storage';
 import { resolveCopilotRuntimeExecutable } from '../../shared/maestro-lib/providers/copilot-runtime';
 import { findPackagedAppHost } from '../../shared/maestro-lib/launch/interactive-mode';
 import { embedSystemPromptInPrompt } from '../../shared/embeddedSystemPrompt';
-import * as acp from '@agentclientprotocol/sdk';
 import { acpStdioStream } from '../../main/process-manager/spawners/acp-stdio';
 import { AcpEventTranslator } from '../../shared/maestro-lib/harness/acp/events';
 import {
@@ -186,10 +182,13 @@ const NATIVE_TIMEOUT = Symbol('native-timeout');
 const NATIVE_ABORTED = Symbol('native-aborted');
 const NATIVE_TEARDOWN_GRACE_MS = 5_000;
 
-async function withNativeTimeout(
+export async function withNativeTimeout(
 	options: SpawnAgentOptions,
 	run: (options: SpawnAgentOptions) => Promise<AgentResult>
 ): Promise<AgentResult> {
+	if (options.signal?.aborted) {
+		return interruptedResult();
+	}
 	const controller = new AbortController();
 	let resolveAborted!: (value: typeof NATIVE_ABORTED) => void;
 	const abortedResult = new Promise<typeof NATIVE_ABORTED>((resolve) => {
@@ -449,6 +448,7 @@ async function spawnClaudeNative(
 			? { behavior: 'allow', updatedInput: input }
 			: { behavior: 'deny', message: 'Denied by user.' };
 	};
+	const { query } = await import('@anthropic-ai/claude-agent-sdk');
 	const nativeQuery = query({
 		prompt,
 		options: {
@@ -517,6 +517,7 @@ async function spawnCopilotNative(
 	const parser = new AcpOutputParser('copilot-cli', fallback);
 	const capture = new TurnCapture('copilot-cli', parser, { classifyInBandErrors: false });
 	const broker = ownerBroker(options);
+	const { CopilotClient, RuntimeConnection, approveAll } = await import('@github/copilot-sdk');
 	const client = new CopilotClient({
 		connection: RuntimeConnection.forStdio({
 			path: resolveCopilotRuntimeExecutable(
@@ -790,6 +791,7 @@ async function spawnAcpNative(
 	let promptSent = false;
 	let exitCode = 0;
 	let failure: unknown;
+	const acp = await import('@agentclientprotocol/sdk');
 	const abort = () => {
 		if (providerSessionId) {
 			void connection.agent.notify(acp.methods.agent.session.cancel, {

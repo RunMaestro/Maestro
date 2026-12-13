@@ -484,6 +484,15 @@ export function mergeSessionPersistenceChanges<T extends RecordData>(
 		!stored || !baseline
 			? incoming
 			: (mergeRecord(incoming, stored, baseline, preserveClient, preserveLive) as T);
+	// When merging a sparse delta against `stored` and neither `incoming` nor
+	// `baseline` mentions `executionQueue`, `result.executionQueue` is untouched
+	// from `stored` (already holding host admission/hold state) - skip cloning.
+	const queueUntouchedFromStored =
+		stored !== undefined &&
+		baseline !== undefined &&
+		!('executionQueue' in incoming) &&
+		!('executionQueue' in baseline);
+	if (queueUntouchedFromStored || !Array.isArray(result.executionQueue)) return result;
 	if (Array.isArray(result.executionQueue)) {
 		const storedRows = new Map(
 			(Array.isArray(stored?.executionQueue) ? stored.executionQueue : [])

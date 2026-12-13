@@ -1,15 +1,35 @@
 import type { CSSProperties } from 'react';
 import type { Theme } from '../../../types';
-import type { BadgeTooltipPosition } from '../types';
 
 export const BADGE_TOTAL_LEVELS = 11;
 export const GOLD_COLOR = '#FFD700';
 export const ORANGE_COLOR = '#FF6B35';
 
-export function getTooltipPosition(level: number): BadgeTooltipPosition {
-	if (level <= 2) return 'left';
-	if (level >= 10) return 'right';
-	return 'center';
+/** The gap between progression bar segments (`gap-1`). */
+export const PROGRESSION_SEGMENT_GAP = '0.25rem';
+
+/** The level card's width: wide, but never wider than the bar it sits over. */
+export const BADGE_TOOLTIP_WIDTH = 'min(26rem, 100%)';
+
+/**
+ * Where a level's card sits over the progression bar, as CSS lengths against
+ * the bar's width: `arrowLeft` puts the arrow's 12px base under the level's
+ * segment, and `cardLeft` centers the card on that segment, clamped so the
+ * card never leaves the bar. The modal's content area scrolls, so anything
+ * past the bar's edges would be clipped.
+ */
+export function getBadgeTooltipPlacement(
+	level: number,
+	totalLevels: number = BADGE_TOTAL_LEVELS
+): { cardLeft: string; arrowLeft: string } {
+	const gaps = totalLevels - 1;
+	const segmentCenter = `((100% - ${gaps} * ${PROGRESSION_SEGMENT_GAP}) * ${
+		(level - 0.5) / totalLevels
+	} + ${level - 1} * ${PROGRESSION_SEGMENT_GAP})`;
+	return {
+		cardLeft: `clamp(0px, calc(${segmentCenter} - ${BADGE_TOOLTIP_WIDTH} / 2), calc(100% - ${BADGE_TOOLTIP_WIDTH}))`,
+		arrowLeft: `calc(${segmentCenter} - 6px)`,
+	};
 }
 
 function normalizeHexColor(color: string): string | null {
