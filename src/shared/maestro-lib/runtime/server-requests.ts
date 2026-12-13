@@ -25,13 +25,6 @@ import {
 import { parseProcessId } from '../client/bridge-frames';
 import { parseClosedTabCommandRequest } from '../../closedTabCommands';
 import { parseSteeringCommandRequest } from '../../autoRunSteeringCommands';
-import { serializedJsonByteLength } from '../../jsonUtils';
-import {
-	CREW_FEDERATION_MAX_FRAME_BYTES,
-	CREW_MIRROR_REQUEST_TYPE,
-	CREW_MIRROR_RESULT_TYPE,
-} from '../../crew/types';
-import { getCrewMirrorSnapshot, type CrewMirrorProvider } from '../host';
 import type { ThinkingMode, UsageStats } from '../../types';
 import type {
 	AgentCreateInput,
@@ -559,8 +552,6 @@ export type RequestHandler = (message: Request) => Promise<Frame | undefined>;
 export interface RequestHandlerOptions {
 	/** The runtime's live tab state, laid over every agent record a reply carries. */
 	liveTabs?: LiveTabsLookup;
-	/** Optional per-server Crew mirror provider (falls back to host-level provider when omitted). */
-	crewMirrorProvider?: CrewMirrorProvider;
 }
 
 /** Answer the desktop bridge's typed messages with `client`. */
@@ -569,7 +560,7 @@ export function createRequestHandler(
 	options: RequestHandlerOptions = {}
 ): RequestHandler {
 	const sessionId = (message: Request): string => str(message.sessionId) ?? '';
-	const { liveTabs, crewMirrorProvider } = options;
+	const { liveTabs } = options;
 	const live: LiveAgent = liveTabs
 		? (agent) => withLiveTabState(agent, liveTabs(agent.id))
 		: (agent) => agent;
@@ -1196,40 +1187,6 @@ export function createRequestHandler(
 					await cancel({ askerKey: str(message.askerKey) ?? '' }),
 					(value) => ({ canceled: value.canceled })
 				);
-			}
-
-			// Floor #7: Read-only Cross-Machine Federation Crew Mirror snapshot (<= 256 KB, zero write RPCs).
-			case CREW_MIRROR_REQUEST_TYPE: {
-				const maxTasksRaw = num(message.maxTasks);
-				const maxTasks =
-					maxTasksRaw !== undefined
-						? Math.max(1, Math.min(32, Math.floor(maxTasksRaw)))
-						: undefined;
-				const includeRoster = bool(message.includeRoster);
-				const res = crewMirrorProvider
-					? await crewMirrorProvider({ maxTasks, includeRoster })
-					: await getCrewMirrorSnapshot({ maxTasks, includeRoster });
-				if (!res.supported || !res.snapshot) {
-					return refusal(
-						CREW_MIRROR_RESULT_TYPE,
-						res.error ?? 'Crew mirror is not enabled on this host.',
-						{ supported: false }
-					);
-				}
-				const payloadBytes = serializedJsonByteLength(res.snapshot);
-				if (payloadBytes === null || payloadBytes > CREW_FEDERATION_MAX_FRAME_BYTES) {
-					return refusal(
-						CREW_MIRROR_RESULT_TYPE,
-						`Crew mirror snapshot exceeds ${CREW_FEDERATION_MAX_FRAME_BYTES} byte limit.`,
-						{ supported: true }
-					);
-				}
-				return {
-					type: CREW_MIRROR_RESULT_TYPE,
-					success: true,
-					supported: true,
-					snapshot: res.snapshot,
-				};
 			}
 
 			default:

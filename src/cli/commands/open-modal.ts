@@ -148,7 +148,7 @@ export async function openModal(
 					type: 'open_modal',
 					surface: surface.id,
 					tab: tabId,
-					...(persona ? { persona } : {}),
+					...(persona ? { params: { persona } } : {}),
 				},
 				'open_modal_result'
 			)

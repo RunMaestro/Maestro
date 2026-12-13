@@ -30,6 +30,7 @@ import {
 	type RuntimeRefusal,
 	type RuntimeServer,
 } from '../../shared/maestro-lib';
+import { CREW_MIRROR_REQUEST_TYPE } from '../../shared/crew/types';
 import { resolveEncoreFeatures } from '../../shared/encoreFeatureDefaults';
 import { PROMPT_IDS } from '../../shared/promptDefinitions';
 import { hostSharedHistoryLabel } from '../../shared/maestro-lib/store/shared-history';
@@ -169,10 +170,15 @@ function unregisterRuntimeHostCrewMirror(id: symbol): void {
 	syncActiveCrewMirrorProvider();
 }
 
+const CREW_MIRROR_CACHE_TTL_MS = 1_000;
+const CREW_MIRROR_IDLE_DISPOSE_MS = 5 * 60 * 1_000;
+
 /**
  * Floor #7: Lazy, strictly read-only Crew mirror provider for standalone headless `maestro-cli host`
  * peers. Loads `CrewService` only on the first mirror request while `encoreFeatures.crew` is on,
- * keeping zero-footprint when Crew is disabled or never requested, and disposes cleanly on stop.
+ * keeps the read-only `CrewService` warm across polls (throttling snapshot rebuilds with a short
+ * TTL instead of cold-starting SQLite on every poll), releases idle resources automatically, and
+ * disposes cleanly on disable or host stop.
  */
 function createHeadlessCrewMirror(
 	paths: Pick<MaestroPaths, 'userDataDir' | 'settingsFile'>,
@@ -181,11 +187,28 @@ function createHeadlessCrewMirror(
 ): { provider: CrewMirrorProvider; stop: () => void } {
 	let disposed = false;
 	let crewService: import('../../main/crew/crew-service').CrewService | null = null;
+	let idleTimer: ReturnType<typeof setTimeout> | null = null;
 	let latestSettings: Record<string, unknown> = {};
 	let latestWorkspaces: Array<{ workspaceId: string; workspaceRoot: string }> = [];
 	let latestProviders: string[] = [];
+	let cachedSnapshot: {
+		key: string;
+		snapshot: Record<string, unknown>;
+		computedAtMs: number;
+	} | null = null;
+	let inFlight: Promise<import('../../shared/maestro-lib').CrewMirrorProviderResponse> | null =
+		null;
+
+	const clearIdleTimer = (): void => {
+		if (idleTimer !== null) {
+			clearTimeout(idleTimer);
+			idleTimer = null;
+		}
+	};
 
 	const stopCrewService = (): void => {
+		clearIdleTimer();
+		cachedSnapshot = null;
 		if (!crewService) return;
 		try {
 			crewService.stopAll();
@@ -198,7 +221,19 @@ function createHeadlessCrewMirror(
 		}
 	};
 
-	const provider: CrewMirrorProvider = async (opts) => {
+	const touchIdleTimer = (): void => {
+		clearIdleTimer();
+		if (disposed || !crewService) return;
+		idleTimer = setTimeout(() => {
+			idleTimer = null;
+			stopCrewService();
+		}, CREW_MIRROR_IDLE_DISPOSE_MS);
+		if (typeof idleTimer.unref === 'function') {
+			idleTimer.unref();
+		}
+	};
+
+	const computeSnapshot: CrewMirrorProvider = async (opts) => {
 		if (disposed) {
 			return { supported: false, error: 'Host is stopping.' };
 		}
@@ -211,6 +246,21 @@ function createHeadlessCrewMirror(
 		if (!resolveEncoreFeatures(latestSettings.encoreFeatures).crew) {
 			stopCrewService();
 			return { supported: false, error: 'Crew is disabled on this host.' };
+		}
+
+		const cacheKey = `${opts.maxTasks ?? 'default'}:${opts.includeRoster !== false ? '1' : '0'}`;
+		const nowMs = Date.now();
+		if (
+			crewService &&
+			cachedSnapshot &&
+			cachedSnapshot.key === cacheKey &&
+			nowMs - cachedSnapshot.computedAtMs < CREW_MIRROR_CACHE_TTL_MS
+		) {
+			touchIdleTimer();
+			return {
+				supported: true,
+				snapshot: cachedSnapshot.snapshot,
+			};
 		}
 
 		const agentsResult = await runtime.agents.list();
@@ -240,35 +290,57 @@ function createHeadlessCrewMirror(
 		latestProviders = Array.from(providerSet);
 
 		try {
-			const { CrewService } = await import('../../main/crew/crew-service');
-			if (disposed) {
-				return { supported: false, error: 'Host is stopping.' };
-			}
-			stopCrewService();
-			crewService = new CrewService({
-				settingsStore: {
-					get: (key: string) => latestSettings[key],
-					set: () => {
-						// Strictly read-only mirror provider on headless host.
+			if (!crewService) {
+				const { CrewService } = await import('../../main/crew/crew-service');
+				if (disposed) {
+					return { supported: false, error: 'Host is stopping.' };
+				}
+				crewService = new CrewService({
+					settingsStore: {
+						get: (key: string) => latestSettings[key],
+						set: () => {
+							// Strictly read-only mirror provider on headless host.
+						},
 					},
-				},
-				cacheDbPath: path.join(paths.userDataDir, 'crew-cache.sqlite'),
-				userDataDir: paths.userDataDir,
-				statsDbPath: path.join(paths.userDataDir, 'stats.db'),
-				getActiveWorkspaces: () => latestWorkspaces,
-				getDetectedProviders: () => latestProviders,
-				watchLedgerWal: false,
-				readOnly: true,
-			});
+					cacheDbPath: path.join(paths.userDataDir, 'crew-cache.sqlite'),
+					userDataDir: paths.userDataDir,
+					statsDbPath: path.join(paths.userDataDir, 'stats.db'),
+					getActiveWorkspaces: () => latestWorkspaces,
+					getDetectedProviders: () => latestProviders,
+					watchLedgerWal: false,
+					readOnly: true,
+				});
+			}
+			const snapshot = crewService.buildLocalMirrorEgressSnapshot(opts);
+			cachedSnapshot = { key: cacheKey, snapshot, computedAtMs: Date.now() };
+			touchIdleTimer();
 			return {
 				supported: true,
-				snapshot: crewService.buildLocalMirrorEgressSnapshot(opts),
+				snapshot,
 			};
 		} catch (error) {
+			stopCrewService();
 			log(`Crew mirror snapshot failed: ${error instanceof Error ? error.message : String(error)}`);
 			return { supported: false, error: 'Crew mirror is unavailable on this host.' };
+		}
+	};
+
+	const provider: CrewMirrorProvider = async (opts) => {
+		if (inFlight) {
+			try {
+				await inFlight;
+			} catch {
+				// Proceed to evaluate fresh request after prior failure.
+			}
+		}
+		const run = Promise.resolve(computeSnapshot(opts));
+		inFlight = run;
+		try {
+			return await run;
 		} finally {
-			stopCrewService();
+			if (inFlight === run) {
+				inFlight = null;
+			}
 		}
 	};
 
@@ -396,16 +468,26 @@ export async function startRuntimeHost(
 			runtime,
 			onWorkChanged: checkWork,
 		});
+		const answerCrewMirror = async (
+			message: Record<string, unknown>
+		): Promise<
+			import('../../main/crew/federation-crew-mirror').CrewMirrorWireFrame | undefined
+		> => {
+			if (message.type !== CREW_MIRROR_REQUEST_TYPE) return undefined;
+			const { answerCrewMirrorMessage } = await import('../../main/crew/federation-crew-mirror');
+			return answerCrewMirrorMessage(message, crewMirror.provider);
+		};
 		server = await deps.startServer({
 			runtime,
 			token,
 			cliSecret,
 			port: options.port,
 			onStopRequested: () => void stop(),
-			crewMirrorProvider: crewMirror.provider,
 			// `cue list`, `cue activity`, `cue enable|disable`: the host runs the engine they ask about.
 			// A peer's dashboard asks for the token usage of its agents' conversations kept here.
-			answer: async (message) => (await tokenUsage(message)) ?? cue.answer(message),
+			// Federated Crew peers ask for read-only Crew mirror snapshots (`<= 256 KB`).
+			answer: async (message) =>
+				(await tokenUsage(message)) ?? (await answerCrewMirror(message)) ?? cue.answer(message),
 			describe: () => ({
 				cue: cue.state(),
 				cueRuns: cue.activeRuns(),

@@ -22,7 +22,7 @@ import { isLinux, isMacOS } from '../../shared/platformDetection';
 import { flushTranscriptMirrorsSync } from '../storage/starred-transcript-mirror';
 import { flushPendingSessionWritesSync } from '../stores';
 import { flushCotConfigStoreSync } from '../cot-export/config-store';
-import { getCrewService } from '../crew/crew-service';
+import { shutdownCrewIfLoaded } from '../crew/lifecycle';
 
 /**
  * Safety timeout for quit confirmation from the renderer.
@@ -553,8 +553,8 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		}
 
 		// Synchronously tear down Crew watchers, timers, SQLite read handles, live taps,
-		// active setup installs, and cache DB (0 leaked handles).
-		getCrewService()?.stopAll();
+		// active setup installs, and cache DB ONLY if Crew was actually loaded in this session.
+		shutdownCrewIfLoaded();
 
 		// Flush every open starred tab's transcript to Maestro's own mirror. Done
 		// synchronously (not fire-and-forget) because the process is SIGKILLed

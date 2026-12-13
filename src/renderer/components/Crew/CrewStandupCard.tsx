@@ -26,6 +26,12 @@ import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { COLORBLIND_STATUS_COLORS } from '../../constants/colorblindPalettes';
 import { AA_CONTRAST, readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { useCrewStore } from '../../stores/crewStore';
+import { getModalActions } from '../../stores/modalStore';
+import {
+	useResolvedCrewWorkspaceHash,
+	useSyncCrewWorkspaceHash,
+} from '../../utils/crewWorkspaceHash';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { notifyToast } from '../../stores/notificationStore';
 import { Modal } from '../ui/Modal';
@@ -545,5 +551,63 @@ export function CrewStandupModal({
 				/>
 			</div>
 		</Modal>
+	);
+}
+
+export interface CrewDirectorNotesStandupSectionProps {
+	theme: Theme;
+	lookbackDays: number;
+	sectionId: string;
+}
+
+/**
+ * Lazy-loaded Director's Notes wrapper that owns all Crew store and workspace-hash
+ * subscriptions so `RichOverview` keeps zero Crew footprint when `encoreFeatures.crew` is off.
+ */
+export function CrewDirectorNotesStandupSection({
+	theme,
+	lookbackDays,
+	sectionId,
+}: CrewDirectorNotesStandupSectionProps) {
+	const crewWorkspaceScope = useCrewStore((s) => s.workspaceScope);
+	const crewSanitizedShareMode = useCrewStore((s) => s.sanitizedShareMode);
+	const crewStoreWorkspaceHash = useSyncCrewWorkspaceHash({ enabled: true });
+	const {
+		hash: activeSessionWorkspaceHash,
+		pending: activeSessionWorkspaceHashPending,
+		normalizedPath: activeSessionWorkspacePath,
+	} = useResolvedCrewWorkspaceHash({ enabled: true, resolveOnHost: true });
+	const crewWorkspaceHash = activeSessionWorkspacePath
+		? activeSessionWorkspaceHash
+		: crewStoreWorkspaceHash;
+
+	const handleOpenCrewHq = useCallback((pushbackId?: string) => {
+		const crewState = useCrewStore.getState();
+		crewState.setActiveTab('stage');
+		const targetPushbackId =
+			pushbackId ?? crewState.pushbacks.find((pb) => pb.status === 'open')?.pushbackId ?? null;
+		crewState.setFocusedPushbackId(targetPushbackId);
+		if (targetPushbackId) {
+			const matching = crewState.pushbacks.find((pb) => pb.pushbackId === targetPushbackId);
+			if (matching?.taskId) {
+				crewState.setSelectedTaskId(matching.taskId);
+			}
+		}
+		void crewState.loadPushbacks();
+		getModalActions().setDirectorNotesOpen(false);
+		getModalActions().setCrewHqOpen(true);
+	}, []);
+
+	return (
+		<CrewStandupCard
+			theme={theme}
+			lookbackDays={lookbackDays}
+			workspaceScope={crewWorkspaceScope}
+			workspaceHash={crewWorkspaceHash}
+			workspaceHashPending={activeSessionWorkspaceHashPending}
+			sanitized={crewSanitizedShareMode}
+			onOpenCrewHq={handleOpenCrewHq}
+			sectionId={sectionId}
+		/>
 	);
 }

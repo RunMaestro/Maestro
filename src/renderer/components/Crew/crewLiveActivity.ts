@@ -13,12 +13,22 @@
  */
 
 import type { AITab, LogEntry, Session } from '../../types';
-import type { CrewGraphModel, CrewPersonaProfile } from '../../../shared/crew/types';
+import type {
+	CrewGraphModel,
+	CrewPersonaProfile,
+	CrewTaskSession,
+} from '../../../shared/crew/types';
 import { CREW_BUILTIN_PERSONA_CATALOG, isValidCrewPersonaId } from '../../../shared/crew/constants';
-import { formatElapsedTimeColon, truncateAtWordBoundary } from '../../../shared/formatters';
+import {
+	formatElapsedTimeColon,
+	truncateAtWordBoundary,
+	truncateCommand,
+	truncatePath,
+} from '../../../shared/formatters';
 import {
 	describeToolActivity,
 	describeToolActivityStatus,
+	type ToolActivityLabel,
 	type ToolActivityStatus,
 } from '../../../shared/toolActivityLabel';
 import { summarizeToolInput, summarizeToolOutput } from '../TerminalOutput/utils/toolSummaries';
@@ -64,9 +74,28 @@ export interface LiveToolInvocation {
 	isVerifierRole?: boolean;
 }
 
+export type CrewGraphTaskOwner = Pick<
+	CrewTaskSession,
+	'taskId' | 'maestroSessionId' | 'maestroTabId'
+>;
+
 export interface ExtractTabToolInvocationsOptions {
 	roster?: readonly CrewPersonaProfile[];
 	graph?: CrewGraphModel | null;
+	/**
+	 * Optional task/session ownership context for `graph`.
+	 * Scopes Tier 2 `ownedPaths` exact attribution strictly to the task/session that owns `graph`
+	 * so an unrelated session's file read is never marked `exact` for a persona from another graph.
+	 */
+	activeTask?: CrewGraphTaskOwner | null;
+	/** Owning Maestro session ID of the tab being inspected. */
+	sessionId?: string | null;
+	/** Optional explicit task ID expected for `graph`. */
+	taskId?: string | null;
+	/** Optional explicit owning session ID of `graph` when `activeTask` is omitted. */
+	graphSessionId?: string | null;
+	/** Optional explicit owning tab ID of `graph` when `activeTask` is omitted. */
+	graphTabId?: string | null;
 	/** Optional 0-based `tab.logs` index to begin scanning from (overrides the default 120/200 tail window). */
 	logStartIndex?: number;
 }
@@ -110,7 +139,145 @@ const SUBAGENT_SPAWN_TOOLS = new Set([
 	'agent',
 	'subagentinvoked',
 ]);
+const CREW_SUBAGENT_LABEL_TOOLS = new Set([
+	'task',
+	'agent',
+	'dispatchagent',
+	'invokesubagent',
+	'subagentinvoked',
+	'subagent',
+	'spawnsubagent',
+	'spawnagent',
+]);
+const CREW_TOOL_TARGET_MAX_LEN = 72;
 const NON_PERSONA_PLUGIN_SLUGS = new Set(['crew', 'crew-flashmob']);
+
+function firstNonEmptyString(
+	record: Record<string, unknown>,
+	keys: readonly string[]
+): string | undefined {
+	for (const key of keys) {
+		const val = record[key];
+		if (typeof val === 'string' && val.trim().length > 0) {
+			return val.trim();
+		}
+	}
+	return undefined;
+}
+
+/**
+ * Crew-specific enrichment over shared `describeToolActivity`:
+ * - Formats subagent spawn tools (`Task`, `Agent`, `invoke_subagent`, `sub_agent_invoked`, etc.)
+ *   with explicit `Subagent (<Role>)` verb and role/brief target.
+ * - Handles PascalCase `Path` and `toolSummary` / `description` / `summary` fallbacks without
+ *   modifying shared `src/shared/toolActivityLabel.ts`.
+ */
+export function describeCrewToolActivity(toolName: string, input: unknown): ToolActivityLabel {
+	const name = (toolName || '').trim();
+	const normalized = normalizeBareName(name);
+	const record: Record<string, unknown> =
+		input && typeof input === 'object' && !Array.isArray(input)
+			? (input as Record<string, unknown>)
+			: {};
+	const rawInput = typeof input === 'string' && input.trim() ? input.trim() : undefined;
+	const toolSummary = firstNonEmptyString(record, ['toolSummary', 'description', 'summary']);
+
+	if (CREW_SUBAGENT_LABEL_TOOLS.has(normalized)) {
+		const explicitRole = firstNonEmptyString(record, ['Role', 'role']);
+		const fallbackRole = firstNonEmptyString(record, ['subagent_type', 'TypeName', 'typeName']);
+		const brief = firstNonEmptyString(record, [
+			'description',
+			'Prompt',
+			'prompt',
+			'task',
+			'message',
+		]);
+		const targetRaw = brief ?? fallbackRole ?? toolSummary ?? rawInput;
+		return {
+			verb: explicitRole ? `Subagent (${explicitRole})` : 'Delegated to a subagent',
+			target: targetRaw ? truncateCommand(targetRaw, CREW_TOOL_TARGET_MAX_LEN) : '',
+			targetIsCode: false,
+		};
+	}
+
+	const base = describeToolActivity(toolName, input);
+	if (base.target) {
+		return base;
+	}
+
+	const pascalPath = firstNonEmptyString(record, ['Path']);
+	if (pascalPath) {
+		return {
+			verb: base.verb,
+			target: truncatePath(pascalPath, CREW_TOOL_TARGET_MAX_LEN),
+			targetIsCode: true,
+		};
+	}
+
+	if (toolSummary && base.verb.startsWith('Used ')) {
+		return {
+			verb: base.verb,
+			target: truncateCommand(toolSummary, CREW_TOOL_TARGET_MAX_LEN),
+			targetIsCode: false,
+		};
+	}
+
+	return base;
+}
+
+/**
+ * Scope `graph.nodes[].ownedPaths` Tier 2 exact attribution strictly to the task/session/tab
+ * that owns `graph`. Returns `null` when `graph` belongs to another task, session, or tab so
+ * unrelated sessions fall back cleanly to Tier 1 lineage, Tier 3 cursor, or Tier 4 `shared_tab`.
+ */
+function resolveScopedOwnedPathGraph(args: {
+	graph: CrewGraphModel | null | undefined;
+	activeTask?: CrewGraphTaskOwner | null;
+	taskId?: string | null;
+	sessionId?: string | null;
+	tabId?: string | null;
+	graphSessionId?: string | null;
+	graphTabId?: string | null;
+	multiSessionUnbound?: boolean;
+}): CrewGraphModel | null {
+	const {
+		graph,
+		activeTask,
+		taskId,
+		sessionId,
+		tabId,
+		graphSessionId,
+		graphTabId,
+		multiSessionUnbound = false,
+	} = args;
+	if (!graph || graph.nodes.length === 0) return null;
+
+	if (taskId && graph.taskId && graph.taskId !== taskId) {
+		return null;
+	}
+	if (activeTask && activeTask.taskId && graph.taskId && graph.taskId !== activeTask.taskId) {
+		return null;
+	}
+
+	const ownerSessionId = graphSessionId ?? activeTask?.maestroSessionId ?? null;
+	const ownerTabId = graphTabId ?? activeTask?.maestroTabId ?? null;
+
+	if (ownerSessionId !== null) {
+		if (!sessionId || sessionId !== ownerSessionId) {
+			return null;
+		}
+	} else if (activeTask !== undefined && activeTask !== null && sessionId) {
+		return null;
+	} else if (multiSessionUnbound) {
+		return null;
+	}
+
+	if (ownerTabId !== null && tabId && tabId !== ownerTabId) {
+		return null;
+	}
+
+	return graph;
+}
 
 /**
  * Format an elapsed millisecond duration as `m:ss` or `h:mm:ss`.
@@ -518,7 +685,7 @@ function toolLogToInvocation(
 	const toolName = (entry.text || 'tool').trim();
 	const toolState = entry.metadata?.toolState;
 	const input = toolState?.input;
-	const label = describeToolActivity(toolName, input);
+	const label = describeCrewToolActivity(toolName, input);
 	const inputSummary = summarizeToolInput(input);
 	const outputPreview = summarizeToolOutput(toolState?.output);
 	const status = describeToolActivityStatus(toolState);
@@ -575,6 +742,15 @@ export function extractTabToolInvocations(
 ): LiveToolInvocation[] {
 	const roster = options?.roster ?? [];
 	const graph = options?.graph ?? null;
+	const ownedPathGraph = resolveScopedOwnedPathGraph({
+		graph,
+		activeTask: options?.activeTask,
+		taskId: options?.taskId,
+		sessionId: options?.sessionId,
+		tabId: tab.id,
+		graphSessionId: options?.graphSessionId,
+		graphTabId: options?.graphTabId,
+	});
 	const index = buildPersonaLookupIndex(roster, graph);
 	const logs = tab.logs ?? [];
 
@@ -674,7 +850,7 @@ export function extractTabToolInvocations(
 			if (wirePersona) return { personaId: wirePersona, updatesCursor: true };
 		}
 
-		const ownedPersona = extractUniqueOwnedPathPersona(candidatePaths, graph);
+		const ownedPersona = extractUniqueOwnedPathPersona(candidatePaths, ownedPathGraph);
 		if (ownedPersona) return { personaId: ownedPersona, updatesCursor: false };
 
 		return null;
@@ -699,7 +875,7 @@ export function extractTabToolInvocations(
 			const toolName = (entry.text || 'tool').trim();
 			const toolState = entry.metadata?.toolState;
 			const input = toolState?.input;
-			const label = describeToolActivity(toolName, input);
+			const label = describeCrewToolActivity(toolName, input);
 			const inputSummary = summarizeToolInput(input);
 			const target = label.target ? sanitizeBoardDisplayText(label.target) : '';
 			const commandOrDetail = inputSummary?.detail
@@ -875,10 +1051,25 @@ export function extractSessionUnifiedToolInvocations(args: {
 	thoughtBuffers: Record<string, ThoughtBuffer | undefined>;
 	roster?: readonly CrewPersonaProfile[];
 	graph?: CrewGraphModel | null;
+	activeTask?: CrewGraphTaskOwner | null;
+	graphSessionId?: string | null;
+	graphTabId?: string | null;
 	maxItems?: number;
 }): SessionUnifiedToolInvocation[] {
-	const { session, allSessions, thoughtBuffers, roster = [], graph = null, maxItems = 60 } = args;
+	const {
+		session,
+		allSessions,
+		thoughtBuffers,
+		roster = [],
+		graph = null,
+		activeTask,
+		graphSessionId,
+		graphTabId,
+		maxItems = 60,
+	} = args;
 	const targetSessions: readonly Session[] = session ? [session] : (allSessions ?? []);
+	const multiSessionUnbound =
+		targetSessions.length > 1 && !graphSessionId && !activeTask?.maestroSessionId;
 	const deduped = new Map<string, SessionUnifiedToolInvocation>();
 
 	for (const s of targetSessions) {
@@ -911,9 +1102,22 @@ export function extractSessionUnifiedToolInvocations(args: {
 		const sessionName = sanitizeBoardDisplayText(s.name);
 		for (const tab of inspectableTabs) {
 			const tabName = sanitizeBoardDisplayText(tab.name || 'Main Agent');
+			const scopedGraph = resolveScopedOwnedPathGraph({
+				graph,
+				activeTask,
+				sessionId: s.id,
+				tabId: tab.id,
+				graphSessionId,
+				graphTabId,
+				multiSessionUnbound,
+			});
 			const invocations = extractTabToolInvocations(tab, buffer, totalSessionTabs, maxItems, {
 				roster,
-				graph,
+				graph: scopedGraph,
+				activeTask,
+				sessionId: s.id,
+				graphSessionId,
+				graphTabId,
 			});
 			for (const inv of invocations) {
 				const compositeKey = `${s.id}:${tab.id}:${inv.id}`;
@@ -1277,11 +1481,26 @@ export function extractSessionPromptRuns(args: {
 	thoughtBuffers: Record<string, ThoughtBuffer | undefined>;
 	roster?: readonly CrewPersonaProfile[];
 	graph?: CrewGraphModel | null;
+	activeTask?: CrewGraphTaskOwner | null;
+	graphSessionId?: string | null;
+	graphTabId?: string | null;
 	maxPrompts?: number;
 }): SessionPromptRun[] {
-	const { session, allSessions, thoughtBuffers, roster = [], graph = null, maxPrompts = 24 } = args;
+	const {
+		session,
+		allSessions,
+		thoughtBuffers,
+		roster = [],
+		graph = null,
+		activeTask,
+		graphSessionId,
+		graphTabId,
+		maxPrompts = 24,
+	} = args;
 	const targetSessions: readonly Session[] = session ? [session] : (allSessions ?? []);
 	if (targetSessions.length === 0) return [];
+	const multiSessionUnbound =
+		targetSessions.length > 1 && !graphSessionId && !activeTask?.maestroSessionId;
 
 	const index = buildPersonaLookupIndex(roster, graph);
 	const runs: SessionPromptRun[] = [];
@@ -1364,6 +1583,15 @@ export function extractSessionPromptRuns(args: {
 						: userIndices[Math.max(0, userIndices.length - Math.max(1, maxPrompts))]
 					: undefined;
 
+			const scopedGraph = resolveScopedOwnedPathGraph({
+				graph,
+				activeTask,
+				sessionId: s.id,
+				tabId: tab.id,
+				graphSessionId,
+				graphTabId,
+				multiSessionUnbound,
+			});
 			const tabTools = extractTabToolInvocations(
 				tab,
 				buffer,
@@ -1371,7 +1599,11 @@ export function extractSessionPromptRuns(args: {
 				userIndices.length > 0 ? Number.POSITIVE_INFINITY : MAX_TOOLS_PER_PROMPT,
 				{
 					roster,
-					graph,
+					graph: scopedGraph,
+					activeTask,
+					sessionId: s.id,
+					graphSessionId,
+					graphTabId,
 					...(earliestPromptLogIdx !== undefined ? { logStartIndex: earliestPromptLogIdx } : {}),
 				}
 			).map(

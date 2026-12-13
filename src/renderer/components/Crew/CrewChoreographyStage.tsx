@@ -68,6 +68,7 @@ import { CrewStageAtelier } from './CrewStageAtelier';
 import { CrewStagePneumatic } from './CrewStagePneumatic';
 import { CrewStageScore } from './CrewStageScore';
 import { CrewStageDiorama } from './CrewStageDiorama';
+import './crew.css';
 
 export interface CrewStageTooltipContent {
 	title: string;
@@ -685,6 +686,11 @@ export function CrewChoreographyStage({
 	const storeCollapsed = useCrewStore((s) => s.txVisualCollapsed);
 	const setStoreCollapsed = useCrewStore((s) => s.setTxVisualCollapsed);
 	const setSampleRunActive = useCrewStore((s) => s.setSampleRunActive);
+	const hydrateStoredPreferences = useCrewStore((s) => s.hydrateStoredPreferences);
+
+	useEffect(() => {
+		hydrateStoredPreferences();
+	}, [hydrateStoredPreferences]);
 
 	const layout = controlledLayout ?? storeLayout;
 	const collapsed = controlledCollapsed ?? storeCollapsed;

@@ -249,6 +249,7 @@ const mockCrewService = {
 let serviceAvailable = true;
 vi.mock('../../../main/crew/crew-service', () => ({
 	getCrewService: () => (serviceAvailable ? mockCrewService : null),
+	onCrewServiceChanged: () => () => {},
 }));
 
 import {
@@ -287,7 +288,7 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 		handler = new WebSocketMessageHandler();
 	});
 
-	it('dispatches all 22 allowlisted crew_command actions to CrewService for CLI clients', async () => {
+	it('dispatches all allowlisted WS crew_command actions to CrewService for CLI clients while refusing desktop-only chaosDrill', async () => {
 		const cliClient = createMockClient(true);
 
 		for (const action of CREW_WS_ACTIONS) {
@@ -302,10 +303,16 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			const reply = lastReply(cliClient);
 			expect(reply.type, `action ${action}`).toBe('crew_result');
 			expect(reply.requestId, `action ${action}`).toBe(`req-${action}`);
-			expect(reply.success, `action ${action} failed: ${String(reply.error)}`).toBe(true);
-			expect(reply.data).toBeDefined();
+			if (action === 'chaosDrill') {
+				expect(reply.success).toBe(false);
+				expect(reply.code).toBe('DesktopOnlyAction');
+			} else {
+				expect(reply.success, `action ${action} failed: ${String(reply.error)}`).toBe(true);
+				expect(reply.data).toBeDefined();
+			}
 		}
 
+		expect(mockCrewService.runChaosDrill).not.toHaveBeenCalled();
 		expect(mockCrewService.getStatus).toHaveBeenCalledTimes(1);
 		expect(mockCrewService.installCrew).toHaveBeenCalledWith(
 			expect.objectContaining({ preset: 'all', antigravityMode: 'skills' })
@@ -450,7 +457,6 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			CREW_IPC_CHANNELS.banterHistory,
 			CREW_IPC_CHANNELS.settingsGet,
 			CREW_IPC_CHANNELS.settingsSet,
-			CREW_IPC_CHANNELS.chaosDrill,
 			CREW_IPC_CHANNELS.refresh,
 			CREW_IPC_CHANNELS.setupStatus,
 			CREW_IPC_CHANNELS.setupValidate,
@@ -476,9 +482,10 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			expect(isRemoteMethodAllowed(ch), `${ch} should be allowed`).toBe(true);
 		}
 
-		// Host-only lifecycle / installer mutations remain denied on remote web bridge
+		// Host-only lifecycle / installer / self-test mutations remain denied on remote web bridge
 		const deniedChannels = [
 			CREW_IPC_CHANNELS.setVisibility,
+			CREW_IPC_CHANNELS.chaosDrill,
 			CREW_IPC_CHANNELS.setupPreview,
 			CREW_IPC_CHANNELS.setupInstall,
 			CREW_IPC_CHANNELS.setupUpdate,
@@ -515,6 +522,8 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			'modelProfileUpdate',
 			'modelProfileReset',
 			'flashmobConfigSet',
+			'validateRepoFilePath',
+			'chaosDrill',
 		] as const) {
 			handler.handleMessage(agentClient, {
 				type: 'crew_command',
@@ -585,6 +594,8 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			'crew:model-profile-update',
 			'crew:model-profile-reset',
 			'crew:flashmob-config-set',
+			'crew:validate-repo-file-path',
+			'crew:chaos-drill',
 		]) {
 			await handleBridgeInvoke(
 				agentClient,
@@ -592,7 +603,7 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 				sendBridge as never
 			);
 		}
-		expect(bridgeReplies).toHaveLength(8);
+		expect(bridgeReplies).toHaveLength(10);
 		for (const rep of bridgeReplies) {
 			expect(rep).toMatchObject({
 				type: 'bridge.response',
@@ -738,5 +749,110 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 		expect(mockCrewService.resetModelProfile).toHaveBeenLastCalledWith({
 			modelKey: 'claude-opus-4-6',
 		});
+	});
+
+	it('I7 & SSRF guard: attributes WS web vs CLI actors accurately, blocks remote web localInference.endpoint, and refuses unregistered validateRepoFilePath roots', async () => {
+		const webClient = createMockClient(false);
+		const cliClient = createMockClient(true);
+
+		// 1. Audit actor attribution: web client -> 'human-web', cli client -> 'human-cli'
+		handler.handleMessage(webClient, {
+			type: 'crew_command',
+			requestId: 'web-pb',
+			action: 'pushbackResolve',
+			params: { pushbackId: 'PB-1', action: 'approve' },
+		});
+		await flush();
+		handler.handleMessage(cliClient, {
+			type: 'crew_command',
+			requestId: 'cli-pb',
+			action: 'pushbackResolve',
+			params: { pushbackId: 'PB-2', action: 'approve' },
+		});
+		await flush();
+		expect(mockCrewService.resolvePushback).toHaveBeenNthCalledWith(
+			1,
+			expect.objectContaining({ pushbackId: 'PB-1' }),
+			'human-web'
+		);
+		expect(mockCrewService.resolvePushback).toHaveBeenNthCalledWith(
+			2,
+			expect.objectContaining({ pushbackId: 'PB-2' }),
+			'human-cli'
+		);
+
+		handler.handleMessage(webClient, {
+			type: 'crew_command',
+			requestId: 'web-posture',
+			action: 'postureSet',
+			params: { rigor: 'paranoid' },
+		});
+		await flush();
+		handler.handleMessage(webClient, {
+			type: 'crew_command',
+			requestId: 'web-pack-in',
+			action: 'packOptIn',
+			params: { packId: 'com.community/pack' },
+		});
+		await flush();
+		expect(mockCrewService.setPosture).toHaveBeenLastCalledWith(
+			expect.objectContaining({ rigor: 'paranoid' }),
+			'human-web'
+		);
+		expect(mockCrewService.setPersonaPackOptIn).toHaveBeenLastCalledWith(
+			expect.objectContaining({ packId: 'com.community/pack' }),
+			true,
+			'human-web'
+		);
+
+		// 2. Remote web settingsSet blocks localInference.endpoint on BOTH WS and bridgeHandlers
+		handler.handleMessage(webClient, {
+			type: 'crew_command',
+			requestId: 'web-ssrf',
+			action: 'settingsSet',
+			params: { localInference: { endpoint: 'http://127.0.0.1:9999' } },
+		});
+		await flush();
+		expect(lastReply(webClient)).toMatchObject({
+			type: 'crew_result',
+			requestId: 'web-ssrf',
+			success: false,
+		});
+		expect(String(lastReply(webClient).error)).toContain('localInference.endpoint');
+		expect(mockCrewService.updateSettings).not.toHaveBeenCalled();
+
+		const bridgeReplies: Array<Record<string, unknown>> = [];
+		await handleBridgeInvoke(
+			webClient,
+			{
+				type: 'bridge.invoke',
+				requestId: 'bridge-ssrf',
+				channel: CREW_IPC_CHANNELS.settingsSet,
+				args: [{ localInference: { endpoint: 'http://127.0.0.1:9999' } }],
+			},
+			((_c: WebClient, payload: Record<string, unknown>) => bridgeReplies.push(payload)) as never
+		);
+		expect(bridgeReplies[0]).toMatchObject({
+			type: 'bridge.response',
+			requestId: 'bridge-ssrf',
+			ok: false,
+		});
+
+		// 3. Unregistered repoRoot on WS validateRepoFilePath fails closed without touching CrewService
+		mockCrewService.validateRepoFilePath.mockClear();
+		handler.handleMessage(cliClient, {
+			type: 'crew_command',
+			requestId: 'cli-oracle',
+			action: 'validateRepoFilePath',
+			params: { repoRoot: '/etc', relPath: 'passwd' },
+		});
+		await flush();
+		expect(lastReply(cliClient)).toMatchObject({
+			type: 'crew_result',
+			requestId: 'cli-oracle',
+			success: true,
+			data: { ok: false, reason: 'outside_root' },
+		});
+		expect(mockCrewService.validateRepoFilePath).not.toHaveBeenCalled();
 	});
 });

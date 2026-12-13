@@ -13,10 +13,12 @@ import {
 } from '../../../shared/crew/types';
 import { CREW_FEDERATION_IPC_CHANNELS } from '../../../shared/crew/ipc';
 import {
+	answerCrewMirrorMessage,
 	buildLocalCrewMirrorEgressPayload,
 	FederationCrewMirror,
 	isRegulatedEnclaveRecord,
 	parseRawCrewMirrorFrame,
+	sanitizeCrewMirrorPayload,
 } from '../../../main/crew/federation-crew-mirror';
 import { CrewService } from '../../../main/crew/crew-service';
 import { isRemoteMethodAllowed } from '../../../main/web-server/handlers/bridgeDenyList';
@@ -314,17 +316,32 @@ describe('FederationCrewMirror (Floor #7 P0)', () => {
 			// Local tasks list (from local crew-cache.sqlite) remains completely untouched!
 			expect(service.listTasks()).toHaveLength(0);
 
-			// Remote host provider serves bounded DTO over server-requests.ts
+			// Core maestro-lib request handler leaves crew_mirror_request unhandled (handled via RuntimeServerOptions.answer)
+			const coreHandler = createRequestHandler({} as unknown as MaestroClient, () => ({}));
+			expect(
+				await coreHandler({
+					type: CREW_MIRROR_REQUEST_TYPE,
+					maxTasks: 8,
+					includeRoster: false,
+				})
+			).toBeUndefined();
+
+			// Crew mirror handler serves bounded DTO via answerCrewMirrorMessage + host.ts provider
 			setMaestroLibCrewMirrorProvider((opts) => ({
 				supported: true,
 				snapshot: service.buildLocalMirrorEgressSnapshot(opts),
 			}));
-			const handler = createRequestHandler({} as unknown as MaestroClient, () => ({}));
-			const reply = await handler({
-				type: CREW_MIRROR_REQUEST_TYPE,
-				maxTasks: 8,
-				includeRoster: false,
-			});
+			const reply = await answerCrewMirrorMessage(
+				{
+					type: CREW_MIRROR_REQUEST_TYPE,
+					maxTasks: 8,
+					includeRoster: false,
+				},
+				(opts) => ({
+					supported: true,
+					snapshot: service.buildLocalMirrorEgressSnapshot(opts),
+				})
+			);
 			expect(reply).toBeDefined();
 			expect(reply?.type).toBe(CREW_MIRROR_RESULT_TYPE);
 			expect(reply?.success).toBe(true);
@@ -958,12 +975,15 @@ describe('FederationCrewMirror (Floor #7 P0)', () => {
 		}
 
 		// After host.stop(), provider is cleaned up back to unsupported
-		const handlerAfterStop = createRequestHandler({} as unknown as MaestroClient, () => ({}));
-		const replyAfterStop = await handlerAfterStop({
-			type: CREW_MIRROR_REQUEST_TYPE,
-			maxTasks: 8,
-			includeRoster: false,
-		});
+		const { getCrewMirrorSnapshot } = await import('../../../shared/maestro-lib/host');
+		const replyAfterStop = await answerCrewMirrorMessage(
+			{
+				type: CREW_MIRROR_REQUEST_TYPE,
+				maxTasks: 8,
+				includeRoster: false,
+			},
+			getCrewMirrorSnapshot
+		);
 		expect(replyAfterStop?.type).toBe(CREW_MIRROR_RESULT_TYPE);
 		expect(replyAfterStop?.supported).toBe(false);
 	});
@@ -1221,5 +1241,78 @@ describe('FederationCrewMirror (Floor #7 P0)', () => {
 		// Removal with full peerId cleans up cleanly
 		mirror.handlePeerRemoved(longPeerId);
 		expect(mirror.getPeerSnapshot(longPeerId)).toBeNull();
+	});
+
+	it('maps distinct remote task IDs with redactable home paths to distinct opaque IDs across tasks and graphsByTaskId (CodeRabbit O3)', () => {
+		const rawIdA = '/Users/alice/secret-alpha';
+		const rawIdB = '/Users/bob/secret-beta';
+		const payload = {
+			tasks: [
+				{ ...makeValidPayload().tasks[0], taskId: rawIdA, title: 'Alpha Task' },
+				{ ...makeValidPayload().tasks[0], taskId: rawIdB, title: 'Beta Task' },
+			],
+			roster: [],
+			alerts: [],
+			graphsByTaskId: {
+				[rawIdA]: {
+					taskId: rawIdA,
+					activePhaseLabel: 'Alpha Graph',
+					nodes: [{ id: 'node-a', displayName: 'Node A', kind: 'worker', status: 'working' }],
+					edges: [],
+					segments: [],
+					sequenceSteps: [],
+					overflowClusters: [],
+					truncated: { nodesOmitted: 0, edgesOmitted: 0, stepsOmitted: 0 },
+				},
+				[rawIdB]: {
+					taskId: rawIdB,
+					activePhaseLabel: 'Beta Graph',
+					nodes: [{ id: 'node-b', displayName: 'Node B', kind: 'worker', status: 'working' }],
+					edges: [],
+					segments: [],
+					sequenceSteps: [],
+					overflowClusters: [],
+					truncated: { nodesOmitted: 0, edgesOmitted: 0, stepsOmitted: 0 },
+				},
+			},
+		};
+
+		// Ingress sanitization
+		const ingress = sanitizeCrewMirrorPayload('peer-o3', 'O3 Box', payload, {
+			nowMs: 1_710_000_000_000,
+		});
+		expect(ingress).not.toBeNull();
+		expect(ingress!.tasks).toHaveLength(2);
+		const [tA, tB] = ingress!.tasks;
+		expect(tA.taskId).not.toBe(tB.taskId);
+		expect(Object.keys(ingress!.graphsByTaskId)).toHaveLength(2);
+		expect(ingress!.graphsByTaskId[tA.taskId]?.taskId).toBe(tA.taskId);
+		expect(ingress!.graphsByTaskId[tA.taskId]?.activePhaseLabel).toBe('Alpha Graph');
+		expect(ingress!.graphsByTaskId[tB.taskId]?.taskId).toBe(tB.taskId);
+		expect(ingress!.graphsByTaskId[tB.taskId]?.activePhaseLabel).toBe('Beta Graph');
+		const serializedIngress = JSON.stringify(ingress);
+		expect(serializedIngress).not.toContain('/Users/alice');
+		expect(serializedIngress).not.toContain('/Users/bob');
+
+		// Egress sanitization preserves distinct entries too
+		const egress = buildLocalCrewMirrorEgressPayload({
+			tasks: payload.tasks as unknown as import('../../../shared/crew/types').CrewTaskSession[],
+			graphsByTaskId: payload.graphsByTaskId as unknown as Record<
+				string,
+				import('../../../shared/crew/types').CrewGraphModel
+			>,
+		});
+		const egressTasks = egress.tasks as Array<{ taskId: string }>;
+		const egressGraphs = egress.graphsByTaskId as Record<
+			string,
+			{ taskId: string; activePhaseLabel: string }
+		>;
+		expect(egressTasks).toHaveLength(2);
+		expect(egressTasks[0].taskId).not.toBe(egressTasks[1].taskId);
+		expect(Object.keys(egressGraphs)).toHaveLength(2);
+		expect(egressGraphs[egressTasks[0].taskId]?.activePhaseLabel).toBe('Alpha Graph');
+		expect(egressGraphs[egressTasks[1].taskId]?.activePhaseLabel).toBe('Beta Graph');
+		expect(JSON.stringify(egress)).not.toContain('/Users/alice');
+		expect(JSON.stringify(egress)).not.toContain('/Users/bob');
 	});
 });

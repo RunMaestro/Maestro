@@ -25,6 +25,8 @@ import {
 	CREW_FEDERATION_MIN_AGGREGATE_INTERVAL_MS,
 	CREW_FEDERATION_MIN_PEER_INTERVAL_MS,
 	CREW_FEDERATION_STALE_MS,
+	CREW_MIRROR_REQUEST_TYPE,
+	CREW_MIRROR_RESULT_TYPE,
 	type CrewAlterEgo,
 	type CrewBanterLevel,
 	type CrewBoardAuditGates,
@@ -55,7 +57,9 @@ import {
 	type CrewWatchdogRuleId,
 } from '../../shared/crew/types';
 import { FORBIDDEN_CREW_DTO_KEYS, isRegulatedEnclaveValues } from '../../shared/crew/constants';
+import { mediaSubtype, parseBase64DataUrl } from '../../shared/dataUrl';
 import { serializedJsonByteLength } from '../../shared/jsonUtils';
+import type { CrewMirrorProvider } from '../../shared/maestro-lib/host';
 import type { MaestroClient } from '../../shared/maestro-lib/client/types';
 import type { PeerMirrorConnection } from '../../shared/maestro-lib/client/peer-mirror';
 import { redactCrewPayload, redactCrewText } from './dlp-redactor';
@@ -82,7 +86,27 @@ const FORBIDDEN_KEY_SET: ReadonlySet<string> = new Set<string>([
 
 const STRIP_MAX_DEPTH = 16;
 const MAX_REMOTE_AVATAR_BYTES = 64 * 1024;
-const SAFE_REMOTE_RASTER_AVATAR_RE = /^data:image\/(png|webp);base64,[A-Za-z0-9+/=]+$/i;
+
+function isSafeRemoteRasterAvatar(value: unknown): value is string {
+	if (typeof value !== 'string' || value.length > MAX_REMOTE_AVATAR_BYTES) return false;
+	const parsed = parseBase64DataUrl(value);
+	if (!parsed) return false;
+	const subtype = mediaSubtype(parsed.mediaType.toLowerCase(), 'image');
+	if (subtype !== 'png' && subtype !== 'webp') return false;
+	const { base64 } = parsed;
+	for (let i = 0; i < base64.length; i++) {
+		const code = base64.charCodeAt(i);
+		const ok =
+			(code >= 0x41 && code <= 0x5a) ||
+			(code >= 0x61 && code <= 0x7a) ||
+			(code >= 0x30 && code <= 0x39) ||
+			code === 0x2b ||
+			code === 0x2f ||
+			code === 0x3d;
+		if (!ok) return false;
+	}
+	return true;
+}
 
 const ALLOWED_PROVENANCE = new Set<CrewDataProvenance>([
 	'crew_ledger',
@@ -415,11 +439,55 @@ function sanitizeBoardAuditGates(raw: unknown): CrewBoardAuditGates {
 	};
 }
 
+/**
+ * Build a per-snapshot task-ID mapper so distinct raw task IDs that contain redactable data
+ * (e.g. different home paths `/Users/alice/app` vs `/Users/bob/app`) map to distinct opaque
+ * public IDs BEFORE building the DTO, keeping `task.taskId`, `graphsByTaskId` keys, and
+ * `graph.taskId` aligned without key-collision overwrites during DLP redaction.
+ */
+function createPublicTaskIdMapper(prefix: string): {
+	map: (rawCleanId: string) => string;
+	get: (rawCleanId: string) => string | undefined;
+} {
+	const rawToPublic = new Map<string, string>();
+	const usedPublicIds = new Set<string>();
+
+	const map = (rawCleanId: string): string => {
+		const existing = rawToPublic.get(rawCleanId);
+		if (existing !== undefined) return existing;
+
+		const dlpCheck = redactCrewText(rawCleanId, { preserveNewlines: false });
+		let basePublic: string;
+		if (dlpCheck.redacted) {
+			const digest = crypto.createHash('sha256').update(rawCleanId).digest('hex').slice(0, 16);
+			basePublic = `${prefix}redacted-${digest}`;
+		} else {
+			basePublic = `${prefix}${rawCleanId}`;
+		}
+
+		let candidate = basePublic;
+		let suffix = 2;
+		while (usedPublicIds.has(candidate)) {
+			candidate = `${basePublic}-${suffix}`;
+			suffix += 1;
+		}
+		rawToPublic.set(rawCleanId, candidate);
+		usedPublicIds.add(candidate);
+		return candidate;
+	};
+
+	return {
+		map,
+		get: (rawCleanId: string) => rawToPublic.get(rawCleanId),
+	};
+}
+
 function sanitizeRemoteTask(
 	rawTask: Record<string, unknown>,
 	cleanPeerId: string,
 	cleanHostLabel: string,
-	nowMs: number
+	nowMs: number,
+	mapTaskId: (rawCleanId: string) => string
 ): CrewTaskSession | null {
 	const strippedPrefix =
 		typeof rawTask.taskId === 'string' && rawTask.taskId.startsWith(`peer:${cleanPeerId}:`)
@@ -427,7 +495,7 @@ function sanitizeRemoteTask(
 			: rawTask.taskId;
 	const remoteTaskId = sanitizeRemoteTaskId(strippedPrefix);
 	if (!remoteTaskId) return null;
-	const namespacedTaskId = `peer:${cleanPeerId}:${remoteTaskId}`;
+	const namespacedTaskId = mapTaskId(remoteTaskId);
 
 	return {
 		taskId: namespacedTaskId,
@@ -522,12 +590,9 @@ function sanitizeRemotePersona(rawPersona: Record<string, unknown>): CrewPersona
 		pushbackDomain: sanitizeLabel(rawPersona.pushbackDomain, '', 64),
 		alterEgos: sanitizeRemoteAlterEgos(rawPersona.alterEgos),
 		activeAlterEgoId: sanitizeNullableLabel(rawPersona.activeAlterEgoId, 48),
-		avatarDataUrl:
-			typeof rawPersona.avatarDataUrl === 'string' &&
-			rawPersona.avatarDataUrl.length <= MAX_REMOTE_AVATAR_BYTES &&
-			SAFE_REMOTE_RASTER_AVATAR_RE.test(rawPersona.avatarDataUrl)
-				? rawPersona.avatarDataUrl
-				: null,
+		avatarDataUrl: isSafeRemoteRasterAvatar(rawPersona.avatarDataUrl)
+			? rawPersona.avatarDataUrl
+			: null,
 		accentColor: sanitizeLabel(rawPersona.accentColor, '', 32),
 		installed: rawPersona.installed === true,
 		hired: rawPersona.hired === true,
@@ -602,6 +667,7 @@ function sanitizeRemoteAlert(
 function clampGraphs(
 	rawGraphs: unknown,
 	allowedTaskIds: ReadonlySet<string>,
+	resolveMappedTaskId: (rawCleanId: string) => string | undefined,
 	localPeerId: string,
 	nowMs: number
 ): Record<string, CrewGraphModel> {
@@ -622,7 +688,7 @@ function clampGraphs(
 			: rawTaskId;
 		const cleanTaskId = sanitizeRemoteTaskId(unprefixed);
 		if (!cleanTaskId) continue;
-		const namespacedId = `${peerPrefix}${cleanTaskId}`;
+		const namespacedId = resolveMappedTaskId(cleanTaskId) ?? `${peerPrefix}${cleanTaskId}`;
 		if (!allowedTaskIds.has(namespacedId)) continue;
 
 		const rawNodes = Array.isArray(candidate.nodes) ? candidate.nodes : [];
@@ -808,6 +874,7 @@ export function sanitizeCrewMirrorPayload(
 	const rawTasks = Array.isArray(rawPayload.tasks) ? rawPayload.tasks : [];
 	const tasks: CrewTaskSession[] = [];
 	const allowedTaskIds = new Set<string>();
+	const taskIdMapper = createPublicTaskIdMapper(`peer:${cleanPeerId}:`);
 	for (const rawTask of rawTasks) {
 		if (tasks.length >= CREW_FEDERATION_MAX_TASKS) break;
 		if (!isPlainRecord(rawTask)) continue;
@@ -815,7 +882,13 @@ export function sanitizeCrewMirrorPayload(
 			quarantinedEnclaveCount += 1;
 			continue;
 		}
-		const cleanTask = sanitizeRemoteTask(rawTask, cleanPeerId, cleanHostLabel, nowMs);
+		const cleanTask = sanitizeRemoteTask(
+			rawTask,
+			cleanPeerId,
+			cleanHostLabel,
+			nowMs,
+			taskIdMapper.map
+		);
 		if (!cleanTask) continue;
 		allowedTaskIds.add(cleanTask.taskId);
 		tasks.push(cleanTask);
@@ -852,7 +925,13 @@ export function sanitizeCrewMirrorPayload(
 	}
 
 	// Sanitize and clamp graphs (<= 64 nodes / <= 256 edges TOTAL across the snapshot)
-	const graphsByTaskId = clampGraphs(rawPayload.graphsByTaskId, allowedTaskIds, cleanPeerId, nowMs);
+	const graphsByTaskId = clampGraphs(
+		rawPayload.graphsByTaskId,
+		allowedTaskIds,
+		taskIdMapper.get,
+		cleanPeerId,
+		nowMs
+	);
 
 	// Ingress DLP scrubbing (strips secrets, CUI//, PHI:, ITAR markers, paths)
 	const scrubbed = redactCrewPayload({
@@ -933,16 +1012,21 @@ export function buildLocalCrewMirrorEgressPayload(
 	input: LocalCrewMirrorEgressInput
 ): Record<string, unknown> {
 	const maxTasks = Math.max(1, Math.min(CREW_FEDERATION_MAX_TASKS, input.maxTasks ?? 16));
+	const egressTaskIdMapper = createPublicTaskIdMapper('');
+	const rawToPublicTaskId = new Map<string, string>();
 	const commercialTasks = input.tasks
 		.filter((task) => !isRegulatedEnclaveRecord(task))
 		.slice(0, maxTasks)
-		.map((task) => stripForbiddenKeysDeep(task));
-
-	const allowedIds = new Set(
-		commercialTasks
-			.map((t) => (isPlainRecord(t) && typeof t.taskId === 'string' ? t.taskId : ''))
-			.filter(Boolean)
-	);
+		.map((task) => {
+			const stripped = stripForbiddenKeysDeep(task);
+			if (isPlainRecord(stripped) && typeof stripped.taskId === 'string' && stripped.taskId) {
+				const cleanRawId = sanitizeRemoteTaskId(stripped.taskId) || stripped.taskId;
+				const publicId = egressTaskIdMapper.map(cleanRawId);
+				rawToPublicTaskId.set(stripped.taskId, publicId);
+				stripped.taskId = publicId;
+			}
+			return stripped;
+		});
 
 	const commercialRoster =
 		input.includeRoster === false
@@ -962,7 +1046,8 @@ export function buildLocalCrewMirrorEgressPayload(
 	let remainingNodes = CREW_FEDERATION_MAX_NODES;
 	let remainingEdges = CREW_FEDERATION_MAX_EDGES;
 	for (const [taskId, graph] of Object.entries(input.graphsByTaskId ?? {})) {
-		if (!allowedIds.has(taskId) || remainingNodes <= 0) continue;
+		const mappedTaskId = rawToPublicTaskId.get(taskId);
+		if (!mappedTaskId || remainingNodes <= 0) continue;
 		if (isRegulatedEnclaveRecord(graph)) continue;
 		const keptNodes = graph.nodes.slice(0, remainingNodes);
 		remainingNodes -= keptNodes.length;
@@ -971,8 +1056,9 @@ export function buildLocalCrewMirrorEgressPayload(
 			.filter((e) => keptIds.has(e.fromNodeId) && keptIds.has(e.toNodeId))
 			.slice(0, remainingEdges);
 		remainingEdges -= keptEdges.length;
-		graphsByTaskId[taskId] = stripForbiddenKeysDeep({
+		graphsByTaskId[mappedTaskId] = stripForbiddenKeysDeep({
 			...graph,
+			taskId: mappedTaskId,
 			nodes: keptNodes,
 			edges: keptEdges,
 		});
@@ -1002,6 +1088,83 @@ export function buildLocalCrewMirrorEgressPayload(
 	}
 
 	return scrubbed;
+}
+
+// ---------------------------------------------------------------------------
+// Bounded Host Answer Handler (RuntimeServerOptions.answer & Desktop WS)
+// ---------------------------------------------------------------------------
+
+export interface CrewMirrorWireFrame extends Record<string, unknown> {
+	type: typeof CREW_MIRROR_RESULT_TYPE;
+	success: boolean;
+	supported: boolean;
+	snapshot?: Record<string, unknown>;
+	error?: string;
+}
+
+/**
+ * Shared Floor #7 handler for `crew_mirror_request` frames used by both
+ * headless `maestro-cli host` (`RuntimeServerOptions.answer`) and desktop
+ * `WebSocketMessageHandler`. Keeps `maestro-lib` core transport untouched for
+ * non-Crew traffic while strictly enforcing Crew's `<= 256 KB` frame ceiling.
+ */
+export async function answerCrewMirrorMessage(
+	message: Record<string, unknown>,
+	provider: CrewMirrorProvider
+): Promise<CrewMirrorWireFrame | undefined> {
+	if (message.type !== CREW_MIRROR_REQUEST_TYPE) {
+		return undefined;
+	}
+
+	const maxTasksRaw =
+		typeof message.maxTasks === 'number' && Number.isFinite(message.maxTasks)
+			? message.maxTasks
+			: undefined;
+	const maxTasks =
+		maxTasksRaw !== undefined ? Math.max(1, Math.min(32, Math.floor(maxTasksRaw))) : undefined;
+	const includeRoster =
+		typeof message.includeRoster === 'boolean' ? message.includeRoster : undefined;
+
+	try {
+		const res = await provider({ maxTasks, includeRoster });
+		if (!res.supported || !res.snapshot) {
+			return {
+				type: CREW_MIRROR_RESULT_TYPE,
+				success: false,
+				supported: false,
+				error: res.error ?? 'Crew mirror is not enabled on this host.',
+			};
+		}
+		const payloadBytes = serializedJsonByteLength(res.snapshot);
+		const frame: CrewMirrorWireFrame = {
+			type: CREW_MIRROR_RESULT_TYPE,
+			success: true,
+			supported: true,
+			snapshot: res.snapshot,
+		};
+		const frameBytes = serializedJsonByteLength(frame);
+		if (
+			payloadBytes === null ||
+			payloadBytes > CREW_FEDERATION_MAX_FRAME_BYTES ||
+			frameBytes === null ||
+			frameBytes > CREW_FEDERATION_MAX_FRAME_BYTES
+		) {
+			return {
+				type: CREW_MIRROR_RESULT_TYPE,
+				success: false,
+				supported: true,
+				error: `Crew mirror snapshot exceeds ${CREW_FEDERATION_MAX_FRAME_BYTES} byte limit.`,
+			};
+		}
+		return frame;
+	} catch (error) {
+		return {
+			type: CREW_MIRROR_RESULT_TYPE,
+			success: false,
+			supported: false,
+			error: error instanceof Error ? error.message : String(error),
+		};
+	}
 }
 
 // ---------------------------------------------------------------------------

@@ -283,7 +283,12 @@ export async function handleBridgeInvoke<
 			args[0] !== null &&
 			typeof args[0] === 'object' &&
 			('reposDirOverride' in (args[0] as Record<string, unknown>) ||
-				'configDirOverride' in (args[0] as Record<string, unknown>))) ||
+				'configDirOverride' in (args[0] as Record<string, unknown>) ||
+				(!client.cli &&
+					typeof (args[0] as Record<string, unknown>).localInference === 'object' &&
+					(args[0] as Record<string, unknown>).localInference !== null &&
+					'endpoint' in
+						((args[0] as Record<string, unknown>).localInference as Record<string, unknown>)))) ||
 		(channel === 'agents:setConfigValue' &&
 			(typeof args[1] !== 'string' || /[.\[\]]/.test(args[1]) || isRemoteSecretField(args[1])))
 	) {

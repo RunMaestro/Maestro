@@ -23,7 +23,11 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { canonicalJson } from '../../shared/canonicalJson';
-import { PLAYBOOK_UNTRUSTED_HEADER } from '../../shared/crew/constants';
+import {
+	PLAYBOOK_FILENAME_RE,
+	PLAYBOOK_SESSION_ID_RE,
+	PLAYBOOK_UNTRUSTED_HEADER,
+} from '../../shared/crew/constants';
 import {
 	stripHtmlTagsLinear,
 	stripMarkdownImagesAndDangerousLinksLinear,
@@ -36,24 +40,639 @@ import type {
 	CrewPlaybookExportRequest,
 	CrewTaskSession,
 } from '../../shared/crew/types';
-import {
-	createPlaybookRecord,
-	createPlaybookRecordAsync,
-	createPlaybookRecordWhileLocked,
-	isStrictlyContainedPath,
-	isValidPlaybookFilename,
-	isValidPlaybookSessionId,
-	readPlaybooksForSession,
-	resolveSafePlaybookPath,
-	slugifyPlaybookSegment,
-	withPlaybookSessionLock,
-	writePlaybookFileAtomicNoFollow,
-} from '../playbooks/playbook-store';
+import { createKeyedWriteQueue } from '../../shared/keyedWriteQueue';
+import { isPathInsideRoot, normalizeRootRelativePath } from '../../shared/pathContainment';
+import type { Playbook, PlaybookDocumentEntry } from '../../shared/types';
 import { readSessionsStoreFile } from '../stores/sessions-store-file';
-import { foldPathCase, realpathThroughAncestor } from '../utils/real-path-containment';
+import {
+	foldPathCase,
+	isPathWithin,
+	realpathThroughAncestor,
+} from '../utils/real-path-containment';
 import { getSanitizedProjectCodename, redactCrewText } from './dlp-redactor';
 import type { ParsedFlashMobBoard } from './ingestors/board-parser';
 import { sanitizeUntrustedText } from './path-safety';
+
+// ---------------------------------------------------------------------------
+// Playbook Draft Containment & Atomic Storage Helpers (Floor #9)
+// ---------------------------------------------------------------------------
+
+export type PlaybookPathErrorCode =
+	| 'INVALID_SESSION_ID'
+	| 'INVALID_FILENAME'
+	| 'PATH_TRAVERSAL'
+	| 'SYMLINK_REJECTED'
+	| 'IO_ERROR';
+
+export interface PlaybookPathCheckSuccess {
+	ok: true;
+	realRoot: string;
+	realTarget: string;
+	relativePath: string;
+}
+
+export interface PlaybookPathCheckFailure {
+	ok: false;
+	errorCode: PlaybookPathErrorCode;
+	error: string;
+}
+
+export type PlaybookPathCheckResult = PlaybookPathCheckSuccess | PlaybookPathCheckFailure;
+
+export interface CreatePlaybookRecordInput {
+	name: string;
+	documents: PlaybookDocumentEntry[];
+	loopEnabled?: boolean;
+	maxLoops?: number | null;
+	prompt: string;
+	taskSelectionMode?: 'task' | 'document';
+}
+
+/** Validate a Maestro session ID for Draft playbook persistence (`/^[A-Za-z0-9_-]{1,64}$/`). */
+export function isValidPlaybookSessionId(sessionId: unknown): sessionId is string {
+	return typeof sessionId === 'string' && PLAYBOOK_SESSION_ID_RE.test(sessionId);
+}
+
+/** Validate a slugified playbook markdown filename (`/^[a-z0-9][a-z0-9._-]{0,80}\.md$/`). */
+export function isValidPlaybookFilename(filename: unknown): filename is string {
+	return (
+		typeof filename === 'string' && PLAYBOOK_FILENAME_RE.test(filename) && !filename.includes('..')
+	);
+}
+
+/** Deterministically slugify an untrusted string into a safe lowercase path segment. */
+export function slugifyPlaybookSegment(
+	raw: string,
+	fallback = 'crew-playbook',
+	maxLen = 60
+): string {
+	const cleaned = raw
+		.toLowerCase()
+		.replace(/[^a-z0-9._-]+/g, '-')
+		.replace(/\.{2,}/g, '-')
+		.replace(/-{2,}/g, '-')
+		.replace(/^[._-]+|[._-]+$/g, '')
+		.slice(0, maxLen)
+		.replace(/[._-]+$/g, '');
+	if (!cleaned || !/^[a-z0-9]/.test(cleaned)) {
+		return fallback;
+	}
+	return cleaned;
+}
+
+/**
+ * Enforce strict containment using Maestro's canonical `foldPathCase` + `isPathWithin`
+ * plus an explicit separator boundary check blocking sibling prefixes (`/repo-evil` vs `/repo`).
+ */
+export function isStrictlyContainedPath(
+	childPath: string,
+	parentPath: string,
+	platform: NodeJS.Platform = process.platform
+): boolean {
+	const foldedChild = foldPathCase(path.resolve(childPath), platform);
+	const foldedParent = foldPathCase(path.resolve(parentPath), platform);
+	if (!isPathWithin(foldedChild, foldedParent)) {
+		return false;
+	}
+	const sep = platform === 'win32' ? '\\' : path.sep;
+	const normalizedParent =
+		foldedParent.length > 1 && foldedParent.endsWith(sep)
+			? foldedParent.slice(0, -1)
+			: foldedParent;
+	const parentWithSep = normalizedParent.endsWith(sep)
+		? normalizedParent
+		: `${normalizedParent}${sep}`;
+	return foldedChild === normalizedParent || foldedChild.startsWith(parentWithSep);
+}
+
+/** Validate a session ID and resolve `<userDataDir>/playbooks/<sessionId>.json` lexically. */
+export function resolvePlaybooksJsonPathLexical(
+	userDataDir: string,
+	sessionId: string,
+	options: { allowEmptyLegacy?: boolean; platform?: NodeJS.Platform } = {}
+): string {
+	const platform = options.platform ?? process.platform;
+	const allowEmpty = options.allowEmptyLegacy === true && sessionId === '';
+
+	if (!allowEmpty) {
+		if (
+			typeof sessionId !== 'string' ||
+			sessionId.includes('\0') ||
+			sessionId.includes('/') ||
+			sessionId.includes('\\') ||
+			sessionId.includes('..') ||
+			!PLAYBOOK_SESSION_ID_RE.test(sessionId)
+		) {
+			throw new Error(`Invalid playbook sessionId: "${String(sessionId).slice(0, 64)}"`);
+		}
+	}
+
+	const playbooksDir = path.join(userDataDir, 'playbooks');
+	const targetPath = path.join(playbooksDir, `${sessionId}.json`);
+	if (!isStrictlyContainedPath(targetPath, playbooksDir, platform)) {
+		throw new Error(`Playbook path escapes playbooks directory for sessionId "${sessionId}"`);
+	}
+	return targetPath;
+}
+
+/** Validate a relative document path under an Auto Run folder using canonical `pathContainment`. */
+export function resolvePlaybookDocumentPathLexical(
+	autoRunFolderPath: string,
+	relativeDocPath: string,
+	platform: NodeJS.Platform = process.platform
+): string {
+	if (typeof relativeDocPath !== 'string' || relativeDocPath.length === 0) {
+		throw new Error('Invalid playbook document path');
+	}
+	const rawSegments = relativeDocPath.split(/[\\/]+/).filter((s) => s.length > 0);
+	if (rawSegments.length === 0 || rawSegments.some((s) => s === '.' || s === '..')) {
+		throw new Error(`Playbook document path contains traversal segment: "${relativeDocPath}"`);
+	}
+	const normalized = normalizeRootRelativePath(relativeDocPath);
+	if (!normalized || !isPathInsideRoot(relativeDocPath)) {
+		throw new Error(`Invalid playbook document path: "${relativeDocPath}"`);
+	}
+	const targetPath = path.join(autoRunFolderPath, ...normalized.split('/'));
+	if (!isStrictlyContainedPath(targetPath, autoRunFolderPath, platform)) {
+		throw new Error(`Playbook document path escapes Auto Run folder: "${relativeDocPath}"`);
+	}
+	return targetPath;
+}
+
+/**
+ * Resolve and validate a Draft playbook target path beneath `baseDir` using canonical
+ * `normalizeRootRelativePath`, `realpathThroughAncestor`, `isPathWithin`, and a
+ * segment-by-segment `lstatSync` walk rejecting any symlink along the path.
+ */
+export function resolveSafePlaybookPath(
+	baseDir: string,
+	relativeSegments: readonly string[],
+	options: {
+		platform?: NodeJS.Platform;
+		validateLeafFilename?: boolean;
+	} = {}
+): PlaybookPathCheckResult {
+	const platform = options.platform ?? process.platform;
+	if (!baseDir || typeof baseDir !== 'string' || baseDir.includes('\0')) {
+		return {
+			ok: false,
+			errorCode: 'PATH_TRAVERSAL',
+			error: 'Playbook base directory is invalid',
+		};
+	}
+
+	if (!Array.isArray(relativeSegments) || relativeSegments.length === 0) {
+		return {
+			ok: false,
+			errorCode: 'INVALID_FILENAME',
+			error: 'Playbook relative path segments are required',
+		};
+	}
+
+	for (const seg of relativeSegments) {
+		if (
+			typeof seg !== 'string' ||
+			seg.length === 0 ||
+			seg.includes('\0') ||
+			seg.includes('/') ||
+			seg.includes('\\') ||
+			seg === '.' ||
+			seg === '..' ||
+			/^[A-Za-z]:/.test(seg)
+		) {
+			return {
+				ok: false,
+				errorCode: 'PATH_TRAVERSAL',
+				error: `Rejected unsafe playbook path segment: "${String(seg).slice(0, 64)}"`,
+			};
+		}
+	}
+
+	const joinedRel = relativeSegments.join('/');
+	if (!normalizeRootRelativePath(joinedRel)) {
+		return {
+			ok: false,
+			errorCode: 'PATH_TRAVERSAL',
+			error: `Playbook relative path failed containment normalization: "${joinedRel.slice(0, 64)}"`,
+		};
+	}
+
+	const leaf = relativeSegments[relativeSegments.length - 1];
+	if (options.validateLeafFilename !== false && !isValidPlaybookFilename(leaf)) {
+		return {
+			ok: false,
+			errorCode: 'INVALID_FILENAME',
+			error: `Playbook filename must match /^[a-z0-9][a-z0-9._-]{0,80}\\.md$/: "${leaf}"`,
+		};
+	}
+
+	const resolvedBase = path.resolve(baseDir);
+	let realRoot: string;
+	try {
+		realRoot = realpathThroughAncestor(resolvedBase);
+	} catch (err) {
+		return {
+			ok: false,
+			errorCode: 'IO_ERROR',
+			error: err instanceof Error ? err.message : 'Failed to resolve playbook base directory',
+		};
+	}
+
+	const lexicalTarget = path.resolve(resolvedBase, ...relativeSegments);
+	if (!isStrictlyContainedPath(lexicalTarget, resolvedBase, platform)) {
+		return {
+			ok: false,
+			errorCode: 'PATH_TRAVERSAL',
+			error: 'Playbook target path escapes base directory lexically',
+		};
+	}
+
+	let cursor = realRoot;
+	for (let i = 0; i < relativeSegments.length; i++) {
+		const seg = relativeSegments[i];
+		const isIntermediate = i < relativeSegments.length - 1;
+		cursor = path.join(cursor, seg);
+		try {
+			const lst = fs.lstatSync(cursor);
+			if (lst.isSymbolicLink()) {
+				return {
+					ok: false,
+					errorCode: 'SYMLINK_REJECTED',
+					error: `Symlink component rejected inside playbook path: "${seg}"`,
+				};
+			}
+			if (isIntermediate && !lst.isDirectory()) {
+				return {
+					ok: false,
+					errorCode: 'IO_ERROR',
+					error: `Expected directory at "${seg}"`,
+				};
+			}
+		} catch (err) {
+			const code = (err as NodeJS.ErrnoException | null)?.code;
+			if (code === 'ENOENT') {
+				break;
+			}
+			if (code === 'ENOTDIR') {
+				return {
+					ok: false,
+					errorCode: 'IO_ERROR',
+					error: `Playbook path traverses non-directory component before "${seg}"`,
+				};
+			}
+			return {
+				ok: false,
+				errorCode: 'IO_ERROR',
+				error: err instanceof Error ? err.message : 'Failed to inspect playbook path',
+			};
+		}
+	}
+
+	const candidateUnderRealRoot = path.resolve(realRoot, ...relativeSegments);
+	let realTarget: string;
+	try {
+		realTarget = realpathThroughAncestor(candidateUnderRealRoot);
+	} catch (err) {
+		return {
+			ok: false,
+			errorCode: 'IO_ERROR',
+			error: err instanceof Error ? err.message : 'Failed to resolve playbook target path',
+		};
+	}
+
+	if (!isStrictlyContainedPath(realTarget, realRoot, platform)) {
+		return {
+			ok: false,
+			errorCode: 'PATH_TRAVERSAL',
+			error: 'Playbook target escapes base directory after realpath resolution',
+		};
+	}
+
+	const relativePath = path.relative(realRoot, realTarget).split(path.sep).join('/');
+	return {
+		ok: true,
+		realRoot,
+		realTarget,
+		relativePath,
+	};
+}
+
+/**
+ * Atomically write a UTF-8 file inside `baseDir` using `O_NOFOLLOW` temp file
+ * creation (`O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW`), fsync, target symlink
+ * re-check, and atomic rename. Never follows a symlink on write.
+ */
+export function writePlaybookFileAtomicNoFollow(
+	baseDir: string,
+	relativeSegments: readonly string[],
+	content: string,
+	options: {
+		platform?: NodeJS.Platform;
+		validateLeafFilename?: boolean;
+	} = {}
+): PlaybookPathCheckResult {
+	const check = resolveSafePlaybookPath(baseDir, relativeSegments, options);
+	if (!check.ok) {
+		return check;
+	}
+
+	const { realRoot, realTarget } = check;
+	const parentDir = path.dirname(realTarget);
+
+	try {
+		fs.mkdirSync(realRoot, { recursive: true });
+		const relDir = path.relative(realRoot, parentDir);
+		if (relDir && relDir !== '.') {
+			let dirCursor = realRoot;
+			for (const seg of relDir.split(path.sep).filter(Boolean)) {
+				dirCursor = path.join(dirCursor, seg);
+				let exists = false;
+				try {
+					const st = fs.lstatSync(dirCursor);
+					if (st.isSymbolicLink()) {
+						return {
+							ok: false,
+							errorCode: 'SYMLINK_REJECTED',
+							error: `Symlink directory rejected: "${seg}"`,
+						};
+					}
+					if (!st.isDirectory()) {
+						return {
+							ok: false,
+							errorCode: 'IO_ERROR',
+							error: `Expected directory at "${seg}"`,
+						};
+					}
+					exists = true;
+				} catch (err) {
+					if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+						throw err;
+					}
+				}
+				if (!exists) {
+					fs.mkdirSync(dirCursor);
+				}
+			}
+		}
+
+		try {
+			const existing = fs.lstatSync(realTarget);
+			if (existing.isSymbolicLink()) {
+				return {
+					ok: false,
+					errorCode: 'SYMLINK_REJECTED',
+					error: 'Refusing to overwrite symlink target',
+				};
+			}
+			if (existing.isDirectory()) {
+				return {
+					ok: false,
+					errorCode: 'IO_ERROR',
+					error: 'Playbook target path is an existing directory',
+				};
+			}
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+				throw err;
+			}
+		}
+
+		const realParentAfter = fs.realpathSync(parentDir);
+		if (!isStrictlyContainedPath(realParentAfter, realRoot, options.platform)) {
+			return {
+				ok: false,
+				errorCode: 'PATH_TRAVERSAL',
+				error: 'Playbook parent directory escaped root during write',
+			};
+		}
+
+		const tempName = `.maestro-pb-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`;
+		const tempPath = path.join(realParentAfter, tempName);
+		const noFollowFlag = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+		const openFlags =
+			fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | noFollowFlag;
+
+		let fd: number | null = null;
+		try {
+			fd = fs.openSync(tempPath, openFlags, 0o600);
+			const buf = Buffer.from(content, 'utf-8');
+			let offset = 0;
+			while (offset < buf.length) {
+				offset += fs.writeSync(fd, buf, offset, buf.length - offset);
+			}
+			fs.fsyncSync(fd);
+			fs.closeSync(fd);
+			fd = null;
+
+			try {
+				const preRename = fs.lstatSync(realTarget);
+				if (preRename.isSymbolicLink()) {
+					fs.unlinkSync(tempPath);
+					return {
+						ok: false,
+						errorCode: 'SYMLINK_REJECTED',
+						error: 'Destination became a symlink before rename',
+					};
+				}
+			} catch (err) {
+				if ((err as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+					throw err;
+				}
+			}
+
+			fs.renameSync(tempPath, realTarget);
+		} catch (err) {
+			if (fd !== null) {
+				try {
+					fs.closeSync(fd);
+				} catch {
+					// ignore close error during cleanup
+				}
+			}
+			try {
+				if (fs.existsSync(tempPath)) {
+					fs.unlinkSync(tempPath);
+				}
+			} catch {
+				// ignore unlink error during cleanup
+			}
+			throw err;
+		}
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException | null)?.code;
+		if (code === 'ELOOP' || code === 'EMLINK') {
+			return {
+				ok: false,
+				errorCode: 'SYMLINK_REJECTED',
+				error: 'O_NOFOLLOW blocked symlink write',
+			};
+		}
+		return {
+			ok: false,
+			errorCode: 'IO_ERROR',
+			error: err instanceof Error ? err.message : 'Atomic playbook write failed',
+		};
+	}
+
+	return check;
+}
+
+/** Read playbooks for a validated `sessionId` from `<userDataDir>/playbooks/<sessionId>.json`. */
+export function readPlaybooksForSession(userDataDir: string, sessionId: string): Playbook[] {
+	if (!isValidPlaybookSessionId(sessionId)) {
+		throw new Error(`Invalid playbook sessionId: "${String(sessionId).slice(0, 64)}"`);
+	}
+	const check = resolveSafePlaybookPath(userDataDir, ['playbooks', `${sessionId}.json`], {
+		validateLeafFilename: false,
+	});
+	if (!check.ok) {
+		throw new Error(check.error);
+	}
+	try {
+		const raw = fs.readFileSync(check.realTarget, 'utf-8');
+		const parsed = JSON.parse(raw) as { playbooks?: unknown };
+		return Array.isArray(parsed.playbooks) ? (parsed.playbooks as Playbook[]) : [];
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+			return [];
+		}
+		throw err;
+	}
+}
+
+const playbookSessionWriteQueue = createKeyedWriteQueue();
+const activePlaybookSessionLocks = new Map<string, number>();
+
+function sessionQueueKey(userDataDir: string, sessionId: string): string {
+	let canonicalFilePath = path.join(path.resolve(userDataDir), 'playbooks', `${sessionId}.json`);
+	try {
+		canonicalFilePath = realpathThroughAncestor(canonicalFilePath);
+	} catch {
+		// Fall back to resolved path when realpath is unavailable in unit-test mocks.
+	}
+	return foldPathCase(canonicalFilePath);
+}
+
+/** Serialize read-modify-write playbook mutations for `(userDataDir, sessionId)` via `createKeyedWriteQueue()`. */
+export async function withPlaybookSessionLock<T>(
+	userDataDir: string,
+	sessionId: string,
+	operation: () => Promise<T> | T
+): Promise<T> {
+	if (!isValidPlaybookSessionId(sessionId)) {
+		throw new Error(`Invalid playbook sessionId: "${String(sessionId).slice(0, 64)}"`);
+	}
+	const key = sessionQueueKey(userDataDir, sessionId);
+	activePlaybookSessionLocks.set(key, (activePlaybookSessionLocks.get(key) ?? 0) + 1);
+	try {
+		return await playbookSessionWriteQueue.enqueue(key, async () => operation());
+	} finally {
+		const remaining = (activePlaybookSessionLocks.get(key) ?? 1) - 1;
+		if (remaining <= 0) {
+			activePlaybookSessionLocks.delete(key);
+		} else {
+			activePlaybookSessionLocks.set(key, remaining);
+		}
+	}
+}
+
+/** Atomically read, transform, and rewrite a session's playbook list under `createKeyedWriteQueue()`. */
+export async function mutatePlaybooksForSession<T>(
+	userDataDir: string,
+	sessionId: string,
+	mutator: (
+		existing: Playbook[]
+	) => Promise<{ next: Playbook[]; result: T }> | { next: Playbook[]; result: T }
+): Promise<T> {
+	return withPlaybookSessionLock(userDataDir, sessionId, async () => {
+		const existing = readPlaybooksForSession(userDataDir, sessionId);
+		const { next, result } = await mutator([...existing]);
+		const writeResult = writePlaybookFileAtomicNoFollow(
+			userDataDir,
+			['playbooks', `${sessionId}.json`],
+			JSON.stringify({ playbooks: next }, null, 2),
+			{ validateLeafFilename: false }
+		);
+		if (!writeResult.ok) {
+			throw new Error(writeResult.error);
+		}
+		return result;
+	});
+}
+
+function appendPlaybookRecordSync(userDataDir: string, sessionId: string, record: Playbook): void {
+	const existing = readPlaybooksForSession(userDataDir, sessionId);
+	if (existing.some((p) => p.id === record.id)) {
+		return;
+	}
+	const next = [...existing, record];
+	const writeResult = writePlaybookFileAtomicNoFollow(
+		userDataDir,
+		['playbooks', `${sessionId}.json`],
+		JSON.stringify({ playbooks: next }, null, 2),
+		{ validateLeafFilename: false }
+	);
+	if (!writeResult.ok) {
+		throw new Error(writeResult.error);
+	}
+}
+
+/** Single-append variant for callers that already hold `withPlaybookSessionLock`. */
+export function createPlaybookRecordWhileLocked(
+	userDataDir: string,
+	sessionId: string,
+	input: CreatePlaybookRecordInput,
+	nowMs: number = Date.now()
+): Playbook {
+	if (!isValidPlaybookSessionId(sessionId)) {
+		throw new Error(`Invalid playbook sessionId: "${String(sessionId).slice(0, 64)}"`);
+	}
+	const record: Playbook = {
+		id: crypto.randomUUID(),
+		name: input.name,
+		createdAt: nowMs,
+		updatedAt: nowMs,
+		documents: input.documents,
+		loopEnabled: input.loopEnabled ?? false,
+		maxLoops: input.maxLoops ?? null,
+		prompt: input.prompt,
+		taskSelectionMode: input.taskSelectionMode ?? 'task',
+	};
+	appendPlaybookRecordSync(userDataDir, sessionId, record);
+	return record;
+}
+
+/** Create and persist a Draft `Playbook` record in `<userDataDir>/playbooks/<sessionId>.json`. */
+export function createPlaybookRecord(
+	userDataDir: string,
+	sessionId: string,
+	input: CreatePlaybookRecordInput,
+	nowMs: number = Date.now()
+): Playbook {
+	const record = createPlaybookRecordWhileLocked(userDataDir, sessionId, input, nowMs);
+
+	const key = sessionQueueKey(userDataDir, sessionId);
+	if ((activePlaybookSessionLocks.get(key) ?? 0) > 0) {
+		void withPlaybookSessionLock(userDataDir, sessionId, () => {
+			appendPlaybookRecordSync(userDataDir, sessionId, record);
+		}).catch(() => {
+			// Best-effort post-lock reconciliation; primary atomic write already succeeded.
+		});
+	}
+	return record;
+}
+
+/** Async serialized variant of `createPlaybookRecord` via `createKeyedWriteQueue()`. */
+export async function createPlaybookRecordAsync(
+	userDataDir: string,
+	sessionId: string,
+	input: CreatePlaybookRecordInput,
+	nowMs: number = Date.now()
+): Promise<Playbook> {
+	return withPlaybookSessionLock(userDataDir, sessionId, () =>
+		createPlaybookRecordWhileLocked(userDataDir, sessionId, input, nowMs)
+	);
+}
 
 // ---------------------------------------------------------------------------
 // Types
@@ -370,12 +989,46 @@ function renderWaveMarkdown(options: {
 		return res.text;
 	};
 
-	const safePlaybookTitle = cleanText(options.playbookName, { singleLine: true, maxChars: 100 });
+	const sanitizedCodename = getSanitizedProjectCodename(options.task.workspaceHash);
+	const projectSubstitutions: Array<{ needle: string; replacement: string }> = [];
+	if (options.sanitized) {
+		const rawWorkspaceLabel = options.task.workspaceLabel?.trim();
+		if (rawWorkspaceLabel && rawWorkspaceLabel.length >= 2) {
+			projectSubstitutions.push({ needle: rawWorkspaceLabel, replacement: sanitizedCodename });
+		}
+		const rawTaskTitle = options.task.title?.trim();
+		if (rawTaskTitle && rawTaskTitle.length >= 3) {
+			projectSubstitutions.push({ needle: rawTaskTitle, replacement: 'Sanitized Crew Effort' });
+		}
+		const rawSlug = options.board?.slug?.trim();
+		if (rawSlug && rawSlug.length >= 3) {
+			projectSubstitutions.push({ needle: rawSlug, replacement: sanitizedCodename.toLowerCase() });
+		}
+		projectSubstitutions.sort((a, b) => b.needle.length - a.needle.length);
+	}
+
+	const applySanitizedSubstitutions = (text: string): string => {
+		if (!options.sanitized || !text || projectSubstitutions.length === 0) return text;
+		let out = text;
+		for (const sub of projectSubstitutions) {
+			const escaped = sub.needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+			const re = new RegExp(escaped, 'gi');
+			out = out.replace(re, () => {
+				redactedCount += 1;
+				return sub.replacement;
+			});
+		}
+		return out;
+	};
+
+	const safePlaybookTitle = applySanitizedSubstitutions(
+		cleanText(options.playbookName, { singleLine: true, maxChars: 100 })
+	);
 	const safeTaskTitle = options.sanitized
 		? 'Sanitized Crew Effort'
 		: cleanText(options.task.title, { singleLine: true, maxChars: 140 });
 	const safeWorkspace = options.sanitized
-		? getSanitizedProjectCodename(options.task.workspaceHash)
+		? sanitizedCodename
 		: cleanText(options.task.workspaceLabel, { singleLine: true, maxChars: 80 });
 
 	// Build dependency lookup from graph edges.
@@ -412,15 +1065,23 @@ function renderWaveMarkdown(options: {
 		const taskCode = `W${options.wave.waveNumber}-T${String(i + 1).padStart(2, '0')}`;
 		const brief = options.board?.briefs[node.id] ?? null;
 
-		const rawGoal = brief?.goal || `${node.displayName} (${node.role})`;
+		// CodeRabbit I3: In Sanitized Share mode, never reintroduce proprietary project names
+		// from raw board goals/posts; preserve rich board context for normal local drafts.
+		const rawGoal = options.sanitized
+			? `${node.displayName} (${node.role})`
+			: brief?.goal || `${node.displayName} (${node.role})`;
 		const safeTitle =
-			cleanText(rawGoal, { singleLine: true, maxChars: 140 }) ||
-			`Execute ${cleanText(node.displayName, { singleLine: true, maxChars: 64 })}`;
-		const safePersona = cleanText(node.personaId ?? node.displayName, {
-			singleLine: true,
-			maxChars: 48,
-		});
-		const safeRole = cleanText(node.role || node.kind, { singleLine: true, maxChars: 48 });
+			applySanitizedSubstitutions(cleanText(rawGoal, { singleLine: true, maxChars: 140 })) ||
+			`Execute ${applySanitizedSubstitutions(cleanText(node.displayName, { singleLine: true, maxChars: 64 }))}`;
+		const safePersona = applySanitizedSubstitutions(
+			cleanText(node.personaId ?? node.displayName, {
+				singleLine: true,
+				maxChars: 48,
+			})
+		);
+		const safeRole = applySanitizedSubstitutions(
+			cleanText(node.role || node.kind, { singleLine: true, maxChars: 48 })
+		);
 
 		lines.push(`- [ ] **${taskCode}: ${safeTitle}**`);
 		taskCount += 1;
@@ -429,7 +1090,9 @@ function renderWaveMarkdown(options: {
 
 		const deps = depsByNode.get(node.id) ?? [];
 		if (deps.length > 0) {
-			const safeDeps = deps.map((d) => cleanText(d, { singleLine: true, maxChars: 64 })).join(', ');
+			const safeDeps = deps
+				.map((d) => applySanitizedSubstitutions(cleanText(d, { singleLine: true, maxChars: 64 })))
+				.join(', ');
 			lines.push(`  - Depends on: ${safeDeps}`);
 		}
 
@@ -464,27 +1127,29 @@ function renderWaveMarkdown(options: {
 			}
 		}
 
-		const matchingBriefPost = options.board?.posts.find(
-			(post) => post.to === node.id || post.from === node.id
-		);
-		if (matchingBriefPost?.body) {
-			const safeBody = cleanText(matchingBriefPost.body, {
-				singleLine: false,
-				neutralizeCheckboxes: true,
-				maxChars: 500,
-			});
-			if (safeBody) {
-				const indented = safeBody
-					.split('\n')
-					.map((l, idx) => (idx === 0 ? `  - Context notes: ${l}` : `    ${l}`))
-					.join('\n');
-				lines.push(indented);
+		if (!options.sanitized) {
+			const matchingBriefPost = options.board?.posts.find(
+				(post) => post.to === node.id || post.from === node.id
+			);
+			if (matchingBriefPost?.body) {
+				const safeBody = cleanText(matchingBriefPost.body, {
+					singleLine: false,
+					neutralizeCheckboxes: true,
+					maxChars: 500,
+				});
+				if (safeBody) {
+					const indented = safeBody
+						.split('\n')
+						.map((l, idx) => (idx === 0 ? `  - Context notes: ${l}` : `    ${l}`))
+						.join('\n');
+					lines.push(indented);
+				}
 			}
 		}
 
 		if (node.checksHandles.length > 0) {
 			const safeChecks = node.checksHandles
-				.map((h) => cleanText(h, { singleLine: true, maxChars: 48 }))
+				.map((h) => applySanitizedSubstitutions(cleanText(h, { singleLine: true, maxChars: 48 })))
 				.filter(Boolean)
 				.join(', ');
 			if (safeChecks) {

@@ -7,6 +7,7 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import {
 	CREW_IPC_CHANNELS,
 	CREW_IPC_EVENTS,
@@ -320,23 +321,12 @@ export function createCrewApi() {
 			ipcRenderer.invoke(CREW_IPC_CHANNELS.federationSnapshot, req),
 
 		/** Subscribe to coalesced (`<= 4 Hz` / `250ms`) Crew state delta pushes. Returns unsubscribe fn. */
-		onStateChanged: (handler: (delta: CrewStateDelta) => void): (() => void) => {
-			const wrapped = (_event: Electron.IpcRendererEvent, delta: CrewStateDelta) => handler(delta);
-			ipcRenderer.on(CREW_IPC_EVENTS.stateChanged, wrapped);
-			return () => {
-				ipcRenderer.removeListener(CREW_IPC_EVENTS.stateChanged, wrapped);
-			};
-		},
+		onStateChanged: (handler: (delta: CrewStateDelta) => void): (() => void) =>
+			subscribeIpc(CREW_IPC_EVENTS.stateChanged, handler),
 
 		/** Subscribe to phased One-Click Crew setup progress events. Returns unsubscribe fn. */
-		onSetupProgress: (handler: (event: CrewSetupProgressEvent) => void): (() => void) => {
-			const wrapped = (_event: Electron.IpcRendererEvent, progress: CrewSetupProgressEvent) =>
-				handler(progress);
-			ipcRenderer.on(CREW_IPC_EVENTS.setupProgress, wrapped);
-			return () => {
-				ipcRenderer.removeListener(CREW_IPC_EVENTS.setupProgress, wrapped);
-			};
-		},
+		onSetupProgress: (handler: (event: CrewSetupProgressEvent) => void): (() => void) =>
+			subscribeIpc(CREW_IPC_EVENTS.setupProgress, handler),
 	};
 }
 

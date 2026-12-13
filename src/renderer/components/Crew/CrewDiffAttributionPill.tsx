@@ -23,10 +23,62 @@ import {
 	X,
 } from 'lucide-react';
 import type { Theme } from '../../types';
-import type { CrewDiffProvenance, CrewFileAttribution } from '../../../shared/crew/types';
+import type {
+	CrewDiffAttributionMap,
+	CrewDiffProvenance,
+	CrewFileAttribution,
+} from '../../../shared/crew/types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
+import { useCrewStore } from '../../stores/crewStore';
+import { getModalActions } from '../../stores/modalStore';
 import { getCrewSemanticTextColor, sanitizeBoardDisplayText } from './crewTheme';
+
+export interface CrewDiffAttributionLoaderProps {
+	cwd: string;
+	files: readonly string[];
+	requestKey: string;
+	onAttributionStateChange: (state: { key: string; map: CrewDiffAttributionMap } | null) => void;
+}
+
+/**
+ * Headless lazy loader mounted ONLY when Encore Crew is enabled, diff is local (not SSH),
+ * and the user opts into Crew Attribution without a preloaded `crewAttributionMap`.
+ */
+export function CrewDiffAttributionLoader({
+	cwd,
+	files,
+	requestKey,
+	onAttributionStateChange,
+}: CrewDiffAttributionLoaderProps) {
+	const reqSeqRef = useRef(0);
+
+	useEffect(() => {
+		const reqSeq = ++reqSeqRef.current;
+		onAttributionStateChange(null);
+		const bridge = typeof window !== 'undefined' ? window.maestro?.crew : null;
+		if (!bridge?.getDiffAttribution) return;
+		let cancelled = false;
+		void bridge
+			.getDiffAttribution({ cwd, files: [...files] })
+			.then((map) => {
+				if (!cancelled && reqSeqRef.current === reqSeq) {
+					onAttributionStateChange({ key: requestKey, map });
+				}
+			})
+			.catch(() => {
+				if (!cancelled && reqSeqRef.current === reqSeq) {
+					onAttributionStateChange(null);
+				}
+			});
+		return () => {
+			cancelled = true;
+			reqSeqRef.current += 1;
+		};
+	}, [cwd, files, requestKey, onAttributionStateChange]);
+
+	return null;
+}
 
 export interface CrewDiffAttributionPillProps {
 	theme: Theme;
@@ -34,6 +86,8 @@ export interface CrewDiffAttributionPillProps {
 	attribution: CrewFileAttribution | null | undefined;
 	onOpenDossier?: (personaId: string) => void;
 	onJumpToBoardPost?: (flashmobSlug: string, postNumber: number | null) => void;
+	/** When true, fall back to opening Crew HQ directly when no override handler is provided. */
+	enableDefaultNavigation?: boolean;
 }
 
 export function getProvenanceMeta(
@@ -78,6 +132,7 @@ export function CrewDiffAttributionPill({
 	attribution,
 	onOpenDossier,
 	onJumpToBoardPost,
+	enableDefaultNavigation = false,
 }: CrewDiffAttributionPillProps) {
 	const [open, setOpen] = useState(false);
 	const triggerRef = useRef<HTMLButtonElement>(null);
@@ -87,6 +142,25 @@ export function CrewDiffAttributionPill({
 	});
 
 	const closePopover = useCallback(() => setOpen(false), []);
+
+	const resolvedOpenDossier =
+		onOpenDossier ??
+		(enableDefaultNavigation
+			? (personaId: string) => {
+					useCrewStore.getState().setSelectedPersonaId(personaId);
+					useCrewStore.getState().setActiveTab('roster');
+					getModalActions().setCrewHqOpen(true);
+				}
+			: undefined);
+
+	const resolvedJumpToBoardPost =
+		onJumpToBoardPost ??
+		(enableDefaultNavigation
+			? (_flashmobSlug: string, _postNumber: number | null) => {
+					useCrewStore.getState().setActiveTab('stage');
+					getModalActions().setCrewHqOpen(true);
+				}
+			: undefined);
 
 	useModalLayer(
 		MODAL_PRIORITIES.CREW_DIFF_ATTRIBUTION_POPOVER,
@@ -256,12 +330,12 @@ export function CrewDiffAttributionPill({
 							</div>
 
 							<div className="flex flex-wrap items-center gap-2 pt-0.5">
-								{author && onOpenDossier && (
+								{author && resolvedOpenDossier && (
 									<button
 										type="button"
 										onClick={() => {
 											closePopover();
-											onOpenDossier(author);
+											resolvedOpenDossier(author);
 										}}
 										className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-2xs font-medium cursor-pointer"
 										style={{
@@ -274,12 +348,12 @@ export function CrewDiffAttributionPill({
 										Open {author} Dossier
 									</button>
 								)}
-								{attribution.flashmobSlug && onJumpToBoardPost && (
+								{attribution.flashmobSlug && resolvedJumpToBoardPost && (
 									<button
 										type="button"
 										onClick={() => {
 											closePopover();
-											onJumpToBoardPost(
+											resolvedJumpToBoardPost(
 												attribution.flashmobSlug!,
 												attribution.boardPostNumber ?? null
 											);

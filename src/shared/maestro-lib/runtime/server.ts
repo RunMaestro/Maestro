@@ -33,7 +33,7 @@ import {
 	type HostStatusReport,
 	type HostWork,
 } from '../client/host-control';
-import { logger, type CrewMirrorProvider } from '../host';
+import { logger } from '../host';
 import type { MaestroRuntime } from './index';
 import { autoRunStateFrame, createFrameState, framesForEvent, type Frame } from './server-frames';
 import { createRequestHandler } from './server-requests';
@@ -70,8 +70,6 @@ export interface RuntimeServerOptions {
 	 * message nobody serves.
 	 */
 	answer?(message: Record<string, unknown>): Frame | undefined | Promise<Frame | undefined>;
-	/** Optional per-server Crew mirror provider isolating concurrent runtime hosts in one process. */
-	crewMirrorProvider?: CrewMirrorProvider;
 }
 
 export interface RuntimeServer {
@@ -101,10 +99,7 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 	const { runtime } = options;
 	const epoch = crypto.randomUUID();
 	// Every agent record the host sends carries its live tab state, in replies and in pushes alike.
-	const handle = createRequestHandler(runtime, {
-		liveTabs: runtime.liveTabs,
-		crewMirrorProvider: options.crewMirrorProvider,
-	});
+	const handle = createRequestHandler(runtime, { liveTabs: runtime.liveTabs });
 	const frameState = createFrameState(runtime.liveTabs);
 	const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
 	const sockets = new Set<WebSocket>();

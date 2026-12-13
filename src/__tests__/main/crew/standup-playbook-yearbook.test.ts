@@ -3,9 +3,20 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+	createPlaybookRecord,
+	createPlaybookRecordAsync,
 	exportCrewDagAsPlaybook,
 	exportCrewDagAsPlaybookAsync,
+	isStrictlyContainedPath,
+	isValidPlaybookFilename,
+	isValidPlaybookSessionId,
+	mutatePlaybooksForSession,
+	readPlaybooksForSession,
+	resolvePlaybookDocumentPathLexical,
+	resolvePlaybooksJsonPathLexical,
+	resolveSafePlaybookPath,
 	sanitizePlaybookUntrustedText,
+	writePlaybookFileAtomicNoFollow,
 } from '../../../main/crew/playbook-exporter';
 import {
 	escapeUntrustedEventData,
@@ -16,19 +27,6 @@ import {
 	generateExecutiveReview,
 	generateYearbookCard,
 } from '../../../main/crew/yearbook-generator';
-import {
-	createPlaybookRecord,
-	createPlaybookRecordAsync,
-	isStrictlyContainedPath,
-	isValidPlaybookFilename,
-	isValidPlaybookSessionId,
-	mutatePlaybooksForSession,
-	readPlaybooksForSession,
-	resolvePlaybookDocumentPathLexical,
-	resolvePlaybooksJsonPathLexical,
-	resolveSafePlaybookPath,
-	writePlaybookFileAtomicNoFollow,
-} from '../../../main/playbooks/playbook-store';
 import type {
 	CrewLedgerEffortRow,
 	CrewLedgerPersonaStatRow,
@@ -859,6 +857,71 @@ describe('Phase 8A: Playbook Exporter & Path Containment (Floor #9)', () => {
 		});
 		expect(sanitizedExplicit.ok).toBe(true);
 		expect(sanitizedExplicit.playbookName).toBe('Custom Safe Runbook');
+
+		// CodeRabbit I3: Sanitized Share mode does NOT reintroduce project names from board goals/posts,
+		// while normal local drafts preserve rich board goals and context notes.
+		const boardWithProjectName: ParsedFlashMobBoard = {
+			slug: secretTitleTask.flashmobSlug ?? 'demo-slug',
+			boardVersion: 'v1',
+			posts: [
+				{
+					postNumber: 1,
+					from: 'coordinator',
+					to: 'arch-worker',
+					body: 'Context for TopSecretAcmeRepo billing pipeline migration',
+					wireTags: [],
+					timestampMs: NOW_MS,
+				},
+			],
+			briefs: {
+				'arch-worker': {
+					handle: 'arch-worker',
+					goal: 'Refactor TopSecretAcmeRepo billing service',
+					ownedPaths: ['src/billing/acme.ts'],
+					mustNotTouchPaths: ['src/auth/secret.ts'],
+				},
+			},
+			roster: [],
+			auditGates: {
+				disjointOwnership: 'pass',
+				verified1to4: 'pass',
+				idempotentBoard: 'pass',
+			},
+			warnings: [],
+		};
+		const taskForBoard = makePassingTask({
+			workspaceLabel: 'TopSecretAcmeRepo',
+			title: 'TopSecretAcmeRepo Billing Migration',
+			flashmobSlug: boardWithProjectName.slug,
+		});
+		const sanitizedWithBoard = exportCrewDagAsPlaybook({
+			taskId: taskForBoard.taskId,
+			dryRun: true,
+			sanitized: true,
+			task: taskForBoard,
+			graph: makePassingGraph(),
+			board: boardWithProjectName,
+			nowMs: NOW_MS,
+		});
+		expect(sanitizedWithBoard.ok).toBe(true);
+		const sanitizedMd = sanitizedWithBoard.writtenFiles.map((f) => f.previewMarkdown).join('\n');
+		expect(sanitizedMd).not.toContain('TopSecretAcmeRepo');
+		expect(sanitizedMd).not.toContain('src/billing/acme.ts');
+		expect(sanitizedMd).not.toContain('billing pipeline migration');
+
+		const localWithBoard = exportCrewDagAsPlaybook({
+			taskId: taskForBoard.taskId,
+			dryRun: true,
+			sanitized: false,
+			task: taskForBoard,
+			graph: makePassingGraph(),
+			board: boardWithProjectName,
+			nowMs: NOW_MS,
+		});
+		expect(localWithBoard.ok).toBe(true);
+		const localMd = localWithBoard.writtenFiles.map((f) => f.previewMarkdown).join('\n');
+		expect(localMd).toContain('Refactor TopSecretAcmeRepo billing service');
+		expect(localMd).toContain('Context for TopSecretAcmeRepo billing pipeline migration');
 
 		// 3. Reject non-directory intermediate components during dry-run preflight
 		const preflightDir = path.join(tmpRoot, 'preflight-nondir');

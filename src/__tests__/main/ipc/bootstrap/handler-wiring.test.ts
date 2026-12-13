@@ -29,6 +29,8 @@ const REPO_ROOT = path.resolve(SRC, '../../..');
  * wiring drops is a feature quietly turned off in a shipped build.
  */
 const INTENTIONALLY_OMITTED: Record<string, string> = {
+	'registerCrewHandlers.getRegisteredWorkspaces':
+		'test seam; absent, the handler reads registered workspaces from getSessionsStore()',
 	'registerCrewHandlers.getSshRemoteById':
 		'test seam; absent, the handler looks up live SSH remotes via getSshRemoteById() from stores',
 	'registerCrewHandlers.resolveRepoFilePathRemote':

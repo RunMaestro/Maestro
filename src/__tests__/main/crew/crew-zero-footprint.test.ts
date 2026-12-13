@@ -59,6 +59,12 @@ vi.mock('../../../main/utils/logger', () => ({
 	},
 }));
 
+import {
+	configureCrewBootstrap,
+	createLazyCrewSupervisorHooks,
+	resetCrewLifecycleForTests,
+	shutdownCrewIfLoaded,
+} from '../../../main/crew/lifecycle';
 import { registerCrewHandlers } from '../../../main/ipc/handlers/crew';
 
 // ---------------------------------------------------------------------------
@@ -325,5 +331,78 @@ describe('CP-06-01 (P5-A): Crew Zero-Footprint & Synchronous Teardown', () => {
 			deltaTimerActive: false,
 			installInFlight: false,
 		});
+	});
+
+	it('never loads Crew implementation modules at startup or quit while disabled, and loads lazily on first enable', async () => {
+		resetCrewLifecycleForTests();
+		const loadModuleSpy = vi.fn();
+		const stopAllSpy = vi.fn();
+		const startSpy = vi.fn(async () => {});
+		let started = false;
+		const fakeService = {
+			isStarted: () => started,
+			start: async () => {
+				started = true;
+				await startSpy();
+			},
+			stopAll: () => {
+				started = false;
+				stopAllSpy();
+			},
+		};
+		const fakeModule = {
+			getCrewService: () => fakeService,
+			onCrewServiceChanged: () => () => {},
+			createCrewSupervisorHooks: () => ({
+				reconcile: () => {
+					void fakeService.start();
+				},
+				stopAll: () => fakeService.stopAll(),
+			}),
+		};
+		loadModuleSpy.mockReturnValue(fakeModule);
+
+		try {
+			configureCrewBootstrap(() => fakeService as never, {
+				loadModule: loadModuleSpy as never,
+			});
+			const lazyHooks = createLazyCrewSupervisorHooks();
+			const lifecycle = createEncoreFeatureLifecycle({ onError: () => {} });
+			lifecycle.attach({ crew: lazyHooks }, { crew: false });
+			lifecycle.startIfEnabled('crew', { crew: false });
+
+			// Disabled boot + shutdown MUST NOT invoke loadModule or touch Crew
+			expect(loadModuleSpy).not.toHaveBeenCalled();
+			shutdownCrewIfLoaded();
+			expect(loadModuleSpy).not.toHaveBeenCalled();
+			expect(stopAllSpy).not.toHaveBeenCalled();
+
+			// Enabling triggers lazy load + reconcile exactly once
+			lifecycle.apply({ crew: true });
+			expect(loadModuleSpy).toHaveBeenCalledTimes(1);
+			expect(startSpy).toHaveBeenCalledTimes(1);
+
+			// Disabling / shutdown stops the loaded service synchronously
+			lifecycle.apply({ crew: false });
+			expect(stopAllSpy).toHaveBeenCalledTimes(1);
+		} finally {
+			resetCrewLifecycleForTests();
+		}
+
+		// Static source verification: main startup, quit-handler, IPC handler, and WS handler
+		// MUST NOT hold eager runtime imports of `./crew` or `crew-service`.
+		const repoRoot = path.resolve(__dirname, '../../../..');
+		const guardedFiles = [
+			'src/main/index.ts',
+			'src/main/app-lifecycle/quit-handler.ts',
+			'src/main/ipc/handlers/crew.ts',
+			'src/main/web-server/handlers/messageHandlers/crew.ts',
+		];
+		for (const rel of guardedFiles) {
+			const src = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+			expect(src, `${rel} must not statically import ./crew`).not.toMatch(
+				/^\s*import\s+(?!type\b)[^;]*?from\s+['"][^'"]*\/crew(?:\/(?:index|crew-service))?['"]/m
+			);
+		}
 	});
 });

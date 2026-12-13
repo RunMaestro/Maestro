@@ -292,4 +292,68 @@ describe('Crew DLP redactor', () => {
 		expect(uriRes.text).not.toContain("pa'ssword99");
 		expect(uriRes.text).toContain('https://[REDACTED_SECRET]@example.invalid/docs');
 	});
+
+	it('redacts moved Crew token/PGP/URI rules, respects authority terminators, preserves :// with custom placeholder, and preserves colliding redacted keys', () => {
+		// Moved provider keys & PGP block (reverted out of shared/redactSecrets.ts into dlp-redactor.ts)
+		const gcpKey = 'AIzaSyD-1234567890abcdefghijklmnopqrstu';
+		const npmTok = 'npm_abcdefghijklmnopqrstuvwxyz123456';
+		const hfTok = 'hf_abcdefghijklmnopqrstuvwxyz123456';
+		const pypiTok = 'pypi-AgEIcHlwaS5vcmcCJDEyMzQ1Njc4OTA';
+		const pgpBlock =
+			'-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBGP1234567890==\n-----END PGP PRIVATE KEY BLOCK-----';
+
+		expect(redactCrewText(`gcp ${gcpKey}`).text).toBe('gcp [REDACTED_API_KEY]');
+		expect(redactCrewText(`npm ${npmTok}`).text).toBe('npm [REDACTED_API_KEY]');
+		expect(redactCrewText(`hf ${hfTok}`).text).toBe('hf [REDACTED_API_KEY]');
+		expect(redactCrewText(`pypi ${pypiTok}`).text).toBe('pypi [REDACTED_API_KEY]');
+		expect(redactCrewText(`before\n${pgpBlock}\nafter`).text).toBe(
+			'before\n[REDACTED_SECRET]\nafter'
+		);
+
+		// URI credentials including empty-username and JWT password after canonical redactSecrets()
+		expect(redactCrewText('cache redis://:hunter2@localhost:6379/0 ok').text).toBe(
+			'cache redis://[REDACTED_SECRET]@localhost:6379/0 ok'
+		);
+		const longJwtPass = `eyJ${'a'.repeat(40)}.${'b'.repeat(200)}.${'c'.repeat(80)}`;
+		expect(
+			redactCrewText(`connect https://svc:${longJwtPass}@api.internal:8443/v1/items done`).text
+		).toBe('connect https://[REDACTED_SECRET]@api.internal:8443/v1/items done');
+
+		// Authority terminators `, ; ) ] } |` and closing `'` prevent false merges across adjacent text
+		expect(
+			redactCrewText('(http://localhost:3000),user@example.com', { redactEmails: false }).text
+		).toBe('(http://localhost:3000),user@example.com');
+		expect(redactCrewText('(http://localhost:3000),user@example.com').text).toBe(
+			'(http://localhost:3000),[REDACTED_EMAIL]'
+		);
+		expect(
+			redactCrewText('[http://localhost:3000];{http://localhost:4000}|user@example.com', {
+				redactEmails: false,
+			}).text
+		).toBe('[http://localhost:3000];{http://localhost:4000}|user@example.com');
+		expect(
+			redactCrewText("url='https://example.com:8443',email='dev@example.com'", {
+				redactEmails: false,
+			}).text
+		).toBe("url='https://example.com:8443',email='dev@example.com'");
+
+		// Custom placeholder MUST preserve `://` in URI credentials
+		expect(
+			redactCrewText('https://user:pass@db.internal/prod', { placeholder: '[redacted]' }).text
+		).toBe('https://[redacted]@db.internal/prod');
+
+		// Distinct raw object keys that redact to the same placeholder must NOT overwrite each other
+		const colliding = redactCrewPayload({
+			'/Users/alice/app-a': { label: 'alpha' },
+			'/Users/bob/app-b': { label: 'beta' },
+		});
+		const entries = Object.entries(colliding.data);
+		expect(entries).toHaveLength(2);
+		expect(JSON.stringify(colliding.data)).not.toContain('alice');
+		expect(JSON.stringify(colliding.data)).not.toContain('bob');
+		expect(entries.map(([, v]) => (v as { label: string }).label).sort()).toEqual([
+			'alpha',
+			'beta',
+		]);
+	});
 });

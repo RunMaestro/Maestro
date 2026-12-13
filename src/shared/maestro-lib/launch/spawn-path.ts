@@ -38,15 +38,14 @@ export const STANDARD_UNIX_PATHS = '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/b
 export function buildSpawnPath(extraPaths?: string[]): string {
 	const delimiter = path.delimiter;
 	const expanded = buildExpandedPath();
-	// Only absolute paths are safe in PATH - a "." or other relative dir
-	// (such as "node_modules/.bin") would let a binary in the spawn cwd shadow system tools.
-	const isSafeAbsoluteEntry = (p: string): boolean => Boolean(p) && path.isAbsolute(p);
-	const expandedParts = expanded.split(delimiter).filter(isSafeAbsoluteEntry);
+	const expandedParts = expanded.split(delimiter).filter(Boolean);
 
 	const shellPath = peekShellPath();
-	const shellParts = shellPath ? shellPath.split(delimiter).filter(isSafeAbsoluteEntry) : [];
+	const shellParts = shellPath ? shellPath.split(delimiter).filter(Boolean) : [];
 
-	const extras = (extraPaths || []).filter(isSafeAbsoluteEntry);
+	// Only absolute paths are safe to prepend - a "." or other relative dir
+	// would let a binary in the spawn cwd shadow system tools.
+	const extras = (extraPaths || []).filter((p) => Boolean(p) && path.isAbsolute(p));
 
 	const seen = new Set<string>();
 	const result: string[] = [];

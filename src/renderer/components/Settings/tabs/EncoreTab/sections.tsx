@@ -5,10 +5,10 @@
  * while its feature is on - an off Encore Feature has nothing to configure.
  */
 
+import { lazy, Suspense } from 'react';
 import type { EncoreFeatureFlags } from '../../../../types';
 import type { SettingsSectionDef, SettingsSectionProps } from '../../settingsSections';
 import { CoworkingSetup } from '../../CoworkingSetup';
-import { CrewSettingsSection } from '../../CrewSettingsSection';
 import {
 	ComputerHistorySection,
 	CueSettingsSection,
@@ -50,8 +50,16 @@ function encoreSection(
 	};
 }
 
+const LazyCrewSettingsSection = lazy(() =>
+	import('../../CrewSettingsSection').then((m) => ({ default: m.CrewSettingsSection }))
+);
+
 function CrewSettings({ theme, isOpen }: SettingsSectionProps) {
-	return <CrewSettingsSection theme={theme} isOpen={isOpen} />;
+	return (
+		<Suspense fallback={null}>
+			<LazyCrewSettingsSection theme={theme} isOpen={isOpen} />
+		</Suspense>
+	);
 }
 
 /**

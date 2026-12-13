@@ -139,6 +139,7 @@ describe('openUiSurface - discovery', () => {
 
 describe('openUiSurface - crew dossier deep links', () => {
 	const initialEncore = useSettingsStore.getState().encoreFeatures;
+	const originalLoadDossier = useCrewStore.getState().loadDossier;
 
 	beforeEach(() => {
 		useSettingsStore.setState({ encoreFeatures: { ...initialEncore, crew: true } });
@@ -147,10 +148,16 @@ describe('openUiSurface - crew dossier deep links', () => {
 			activeTab: 'stage',
 			selectedPersonaId: null,
 			dossierModalPersonaId: null,
+			selectedPeerId: null,
+			federationSnapshot: null,
+			federationLoading: false,
+			loadDossier: originalLoadDossier,
 		});
 	});
 
 	afterEach(() => {
+		useCrewStore.setState({ loadDossier: originalLoadDossier });
+		vi.restoreAllMocks();
 		useSettingsStore.setState({ encoreFeatures: initialEncore });
 		useModalStore.getState().closeModal('crewHq');
 	});
@@ -165,11 +172,34 @@ describe('openUiSurface - crew dossier deep links', () => {
 		expect(selectModalOpen('crewHq')(useModalStore.getState())).toBe(true);
 	});
 
-	it('opens the floating dossier over a requested non-roster tab so the persona is visible', () => {
+	it('I34: opens the floating dossier over a non-roster tab with a single loadDossier fetch', () => {
+		const loadDossierSpy = vi.fn().mockResolvedValue(undefined);
+		useCrewStore.setState({ loadDossier: loadDossierSpy });
+
 		expect(openUiSurface('crew', 'stage', { persona: 'rainmaker' })).toEqual({ ok: true });
 		expect(useCrewStore.getState().activeTab).toBe('stage');
 		expect(useCrewStore.getState().selectedPersonaId).toBe('rainmaker');
 		expect(useCrewStore.getState().dossierModalPersonaId).toBe('rainmaker');
 		expect(selectModalOpen('crewHq')(useModalStore.getState())).toBe(true);
+		expect(loadDossierSpy).toHaveBeenCalledTimes(1);
+		expect(loadDossierSpy).toHaveBeenCalledWith('rainmaker');
+	});
+
+	it('I33: clears hosted-peer mode when explicit persona is passed, and preserves it otherwise', () => {
+		useCrewStore.setState({ selectedPeerId: 'peer-studio' });
+
+		// Without persona: preserves hosted-peer selection and supports the 'models' tab
+		expect(openUiSurface('crew', 'models')).toEqual({ ok: true });
+		expect(useCrewStore.getState().activeTab).toBe('models');
+		expect(useCrewStore.getState().selectedPeerId).toBe('peer-studio');
+
+		// With explicit persona: clears hosted-peer mode before loading local persona dossier
+		const loadDossierSpy = vi.fn().mockResolvedValue(undefined);
+		useCrewStore.setState({ loadDossier: loadDossierSpy });
+		expect(openUiSurface('crew', 'roster', { persona: 'hipster' })).toEqual({ ok: true });
+		expect(useCrewStore.getState().selectedPeerId).toBeNull();
+		expect(useCrewStore.getState().selectedPersonaId).toBe('hipster');
+		expect(loadDossierSpy).toHaveBeenCalledTimes(1);
+		expect(loadDossierSpy).toHaveBeenCalledWith('hipster');
 	});
 });

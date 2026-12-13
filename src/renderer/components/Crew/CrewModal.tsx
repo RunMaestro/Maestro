@@ -76,6 +76,7 @@ import { CrewYearbookModal } from './CrewYearbookModal';
 import { getCrewSemanticColor } from './crewTheme';
 import { AA_CONTRAST, readableTextOn } from '../../../shared/colorContrast';
 import type { CrewWorkspaceScope } from '../../../shared/crew/types';
+import './crew.css';
 
 export const CREW_HQ_RESIZE_KEY = 'crew-hq';
 const CREW_MIN_SIZE = { width: 640, height: 440 };
@@ -161,7 +162,14 @@ export function CrewModal({
 	const forceRefresh = useCrewStore((s) => s.forceRefresh);
 	const setVisibility = useCrewStore((s) => s.setVisibility);
 	const subscribeToEvents = useCrewStore((s) => s.subscribeToEvents);
+	const hydrateStoredPreferences = useCrewStore((s) => s.hydrateStoredPreferences);
 	const loading = useCrewStore((s) => s.loading);
+
+	useEffect(() => {
+		if (isOpen) {
+			hydrateStoredPreferences();
+		}
+	}, [hydrateStoredPreferences, isOpen]);
 	const workspaceHash = useSyncCrewWorkspaceHash({ enabled: isOpen });
 	const {
 		hash: activeSessionWorkspaceHash,

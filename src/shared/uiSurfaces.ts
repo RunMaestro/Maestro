@@ -112,6 +112,7 @@ export const UI_SURFACES: UiSurface[] = [
 		tabs: [
 			{ id: 'stage', label: 'Live Stage' },
 			{ id: 'roster', label: 'Team & Dossiers' },
+			{ id: 'models', label: 'Model Efficacy' },
 			{ id: 'watercooler', label: 'Management & Watercooler' },
 		],
 		shortcutId: 'openCrew',

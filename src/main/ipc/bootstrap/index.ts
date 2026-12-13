@@ -114,7 +114,6 @@ import {
 } from '../../group-chat/group-chat-router';
 import { mapSessionsForMentions } from './session-mention-mapper';
 import { getPeerMirrorService, noteHostedAgentsChanged } from '../../federation';
-import { getCrewService } from '../../crew/crew-service';
 import { withHostedAgentsNote } from './sessions-persisted';
 import { resolveSessionWindow } from './session-window';
 import { filterLiveAgents } from '../../../shared/agentVisibility';
@@ -192,7 +191,6 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	registerCrewHandlers({
 		settingsStore: deps.settingsStore,
 		safeSend: deps.safeSend,
-		getService: getCrewService,
 	});
 
 	// Prompt Links (`maestro://run/<token>`) - desktop-only, the bridge refuses

@@ -158,87 +158,6 @@ describe('redactSecrets - options', () => {
 		);
 		expect(out.text).toBe('Authorization: Bearer [REDACTED] [REDACTED_GITHUB_TOKEN]');
 	});
-
-	it('redacts GCP, npm, Hugging Face, PyPI, PGP private key blocks, and URI credentials', () => {
-		const gcpKey = 'AIzaSyD-1234567890abcdefghijklmnopqrstu';
-		const npmTok = 'npm_abcdefghijklmnopqrstuvwxyz123456';
-		const hfTok = 'hf_abcdefghijklmnopqrstuvwxyz123456';
-		const pypiTok = 'pypi-AgEIcHlwaS5vcmcCJDEyMzQ1Njc4OTA';
-		const pgpBlock =
-			'-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBGP1234567890==\n-----END PGP PRIVATE KEY BLOCK-----';
-		const uri = 'postgres://admin:SuperSecretPass99@db.internal:5432/prod';
-
-		expect(redactSecrets(`gcp ${gcpKey}`).text).toBe('gcp [REDACTED_API_KEY]');
-		expect(redactSecrets(`npm ${npmTok}`).text).toBe('npm [REDACTED_API_KEY]');
-		expect(redactSecrets(`hf ${hfTok}`).text).toBe('hf [REDACTED_API_KEY]');
-		expect(redactSecrets(`pypi ${pypiTok}`).text).toBe('pypi [REDACTED_API_KEY]');
-		expect(redactSecrets(`before\n${pgpBlock}\nafter`).text).toBe(
-			'before\n[REDACTED_SECRET]\nafter'
-		);
-		expect(redactSecrets(`db ${uri} ok`).text).toBe(
-			'db postgres://[REDACTED_SECRET]@db.internal:5432/prod ok'
-		);
-		// Empty-username URI credentials (`scheme://:password@host`)
-		expect(redactSecrets('cache redis://:hunter2@localhost:6379/0 ok').text).toBe(
-			'cache redis://[REDACTED_SECRET]@localhost:6379/0 ok'
-		);
-		// GCP API key ending with a trailing hyphen
-		const gcpTrailingHyphen = `${['AIza', 'A'.repeat(34)].join('')}-`;
-		expect(redactSecrets(`key ${gcpTrailingHyphen}`).text).toBe('key [REDACTED_API_KEY]');
-		// Ordinary HTTPS URL with port (no @ credentials) must remain untouched
-		expect(redactSecrets('visit https://example.com:8443/docs').redacted).toBe(false);
-
-		// Long URI credentials (>128-char username and >256-char JWT-shaped password) are still redacted
-		const longUser = 'u'.repeat(140);
-		const longJwtPass = `eyJ${'a'.repeat(40)}.${'b'.repeat(200)}.${'c'.repeat(80)}`;
-		expect(
-			redactSecrets(`connect postgres://${longUser}:secretPass@db.internal:5432/prod done`).text
-		).toBe('connect postgres://[REDACTED_SECRET]@db.internal:5432/prod done');
-		expect(
-			redactSecrets(`connect https://svc:${longJwtPass}@api.internal:8443/v1/items done`).text
-		).toBe('connect https://[REDACTED_SECRET]@api.internal:8443/v1/items done');
-		expect(
-			redactSecrets(`connect https://${longUser}:${longJwtPass}@api.internal:8443/v1/items done`)
-				.text
-		).toBe('connect https://[REDACTED_SECRET]@api.internal:8443/v1/items done');
-		// Password containing '@' redacts through the final '@' in the authority
-		expect(redactSecrets('connect https://user:pa@ss@host.internal/path done').text).toBe(
-			'connect https://[REDACTED_SECRET]@host.internal/path done'
-		);
-		// URL with query email but no authority credentials stays unchanged
-		expect(redactSecrets('visit https://example.com:8443?email=dev@example.com').redacted).toBe(
-			false
-		);
-		// RFC 3986 permits apostrophe in URI userinfo; passwords containing `'` are scrubbed
-		expect(redactSecrets("connect https://demo:o'brienSecret@example.invalid/docs done").text).toBe(
-			'connect https://[REDACTED_SECRET]@example.invalid/docs done'
-		);
-		expect(
-			redactSecrets(`connect "postgres://svc:pa'ss'word@db.internal:5432/prod" done`).text
-		).toBe('connect "postgres://[REDACTED_SECRET]@db.internal:5432/prod" done');
-		// Single-quoted URL without credentials still terminates at closing quote without eating later '@'
-		expect(redactSecrets("url='https://example.com:8443',email='dev@example.com'").redacted).toBe(
-			false
-		);
-		// Single-quoted URL WITH credentials still redacts credentials cleanly
-		expect(redactSecrets("url='https://demo:secretPass@example.invalid/docs'").text).toBe(
-			"url='https://[REDACTED_SECRET]@example.invalid/docs'"
-		);
-		// Single-quoted URL with apostrophe(s) inside userinfo/password redacts full password without eating past closing quote
-		expect(redactSecrets("connect 'https://demo:pa'ss@example.invalid/docs' done").text).toBe(
-			"connect 'https://[REDACTED_SECRET]@example.invalid/docs' done"
-		);
-		expect(redactSecrets("connect 'https://demo:pa'ss'word@example.invalid/docs' done").text).toBe(
-			"connect 'https://[REDACTED_SECRET]@example.invalid/docs' done"
-		);
-		expect(redactSecrets("connect 'https://demo:pa'@example.invalid/docs' done").text).toBe(
-			"connect 'https://[REDACTED_SECRET]@example.invalid/docs' done"
-		);
-		expect(
-			redactSecrets("connect 'https://demo:pa'ss@host.invalid:8443',email='dev@example.com'").text
-		).toBe("connect 'https://[REDACTED_SECRET]@host.invalid:8443',email='dev@example.com'");
-		expect(redactSecrets("{'https://example.com:8443':'dev@example.com'}").redacted).toBe(false);
-	});
 });
 
 describe('redactSecrets - passwords in prose (prosePasswords)', () => {
@@ -304,8 +223,6 @@ describe('redactSecrets - adversarial input stays linear (ReDoS)', () => {
 		'your-word chain': 'your code '.repeat(K / 10),
 		'code with no digits': 'verification code '.repeat(K / 18),
 		'digits before is your': '1234 is your '.repeat(K / 13),
-		'repeated URI cred prefix': '://user:pass'.repeat(Math.floor(K / 12)),
-		'repeated PGP header': '-----BEGIN PGP PRIVATE KEY BLOCK-----'.repeat(Math.floor(K / 37)),
 		'password with no value': 'password for the '.repeat(Math.floor(K / 17)),
 		'repeated password is': 'password is '.repeat(Math.floor(K / 12)),
 	};

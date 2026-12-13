@@ -201,6 +201,7 @@ describe('CP-04-01: Crew IPC Handlers, Preload & Encore Lifecycle', () => {
 		cleanupHandlers = registerCrewHandlers({
 			settingsStore: store,
 			safeSend,
+			getRegisteredWorkspaces: () => [{ root: workspaceDir }],
 		});
 		return { store, safeSend, service };
 	}
@@ -386,10 +387,17 @@ describe('CP-04-01: Crew IPC Handlers, Preload & Encore Lifecycle', () => {
 		expect(diffAttr.files['unowned/other.ts']?.provenance).toBe('unattributed');
 
 		const safeCheck = await api.validateRepoFilePath({
-			repoRoot: tmpDir,
+			repoRoot: workspaceDir,
 			relPath: '../escape.txt',
 		});
 		expect(safeCheck).toMatchObject({ ok: false, reason: 'traversal' });
+
+		// Unregistered repoRoot fails closed with outside_root (no arbitrary host-path oracle)
+		const unregisteredCheck = await api.validateRepoFilePath({
+			repoRoot: tmpDir,
+			relPath: 'workspace-alpha/.crew/flashmob/demo-task/board.md',
+		});
+		expect(unregisteredCheck).toMatchObject({ ok: false, reason: 'outside_root' });
 
 		const quadrant = await api.getEfficiencyQuadrant({ horizon: '1m' });
 		expect(quadrant.scope.horizon).toBe('1m');
@@ -573,13 +581,14 @@ describe('CP-04-01: Crew IPC Handlers, Preload & Encore Lifecycle', () => {
 			setCrewService(null);
 			cleanupHandlers = registerCrewHandlers({ settingsStore: store, safeSend });
 
-			// Desktop-only marks on setup + visibility + probe + federation channels
+			// Desktop-only marks on setup + visibility + probe + chaosDrill + federation channels
 			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.setVisibility)).toBe(true);
 			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.setupPreview)).toBe(true);
 			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.setupInstall)).toBe(true);
 			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.setupUpdate)).toBe(true);
 			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.setupCancel)).toBe(true);
 			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.probeLocalInference)).toBe(true);
+			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.chaosDrill)).toBe(true);
 			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.federationPeers)).toBe(true);
 			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.federationSnapshot)).toBe(true);
 			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.modelProfileUpdate)).toBe(true);
@@ -592,6 +601,9 @@ describe('CP-04-01: Crew IPC Handlers, Preload & Encore Lifecycle', () => {
 			const removeCountBefore = ipcRemoveHandlerMock.mock.calls.length;
 			cleanupHandlers = registerCrewHandlers({ settingsStore: store, safeSend });
 			expect(ipcRemoveHandlerMock.mock.calls.length).toBeGreaterThan(removeCountBefore);
+			// Allow async dynamic ESM subscription to attach under Vitest
+			await Promise.resolve();
+			await Promise.resolve();
 
 			// 2. Late CrewService initialization automatically attaches event forwarding
 			const serviceA = new CrewService({
@@ -731,6 +743,7 @@ describe('CP-04-01: Crew IPC Handlers, Preload & Encore Lifecycle', () => {
 			safeSend,
 			getSshRemoteById: (id) => (id === 'ssh-prod-1' ? sshRemote : undefined),
 			resolveRepoFilePathRemote: remoteSpy,
+			getRegisteredWorkspaces: () => [{ root: '/srv/repo', sshRemoteId: 'ssh-prod-1' }],
 		});
 
 		const handler = ipcHandlers.get(CREW_IPC_CHANNELS.validateRepoFilePath);
@@ -747,11 +760,101 @@ describe('CP-04-01: Crew IPC Handlers, Preload & Encore Lifecycle', () => {
 		});
 		expect(remoteSpy).toHaveBeenCalledWith('/srv/repo', 'src/app.ts', sshRemote);
 
+		// Unregistered SSH repoRoot fails closed without invoking SSH
+		remoteSpy.mockClear();
+		const unregisteredRemoteRes = await handler!(
+			{},
+			{ repoRoot: '/etc', relPath: 'passwd', sshRemoteId: 'ssh-prod-1' }
+		);
+		expect(unregisteredRemoteRes).toMatchObject({ ok: false, reason: 'outside_root' });
+		expect(remoteSpy).not.toHaveBeenCalled();
+
 		// Unknown SSH remote fails closed without calling local FS
 		const missingRemoteRes = await handler!(
 			{},
 			{ repoRoot: '/srv/repo', relPath: 'src/app.ts', sshRemoteId: 'ssh-missing' }
 		);
-		expect(missingRemoteRes).toMatchObject({ ok: false, reason: 'io_error' });
+		expect(missingRemoteRes).toMatchObject({ ok: false, reason: 'outside_root' });
+	});
+
+	it('I7 & SSRF guard: derives audit actor from trusted IPC/bridge origin and blocks remote web localInference.endpoint mutations', async () => {
+		const store = makeSettingsStore(true);
+		const safeSend = vi.fn();
+		const resolvePushbackSpy = vi.fn(async () => ({ ok: true, status: 'approved' }));
+		const setPostureSpy = vi.fn(async () => ({
+			workspaceId: 'ws',
+			rigor: 'full',
+			autonomy: 'critical-only',
+		}));
+		const setPackSpy = vi.fn(() => ({ packId: 'p1', optedIn: true }));
+		const updateSettingsSpy = vi.fn(() => ({ defaultBanterLevel: 'playful' }));
+		const mockSvc = {
+			resolvePushback: resolvePushbackSpy,
+			setPosture: setPostureSpy,
+			setPersonaPackOptIn: setPackSpy,
+			updateSettings: updateSettingsSpy,
+			onChange: () => () => {},
+			onSetupProgress: () => () => {},
+		};
+		cleanupHandlers = registerCrewHandlers({
+			settingsStore: store,
+			safeSend,
+			getService: () => mockSvc as unknown as CrewService,
+		});
+
+		const desktopEvent = { sender: { id: 1 } };
+		const webBridgeEvent = { type: 'bridge', cli: false, clientId: 'web-1' };
+		const cliBridgeEvent = { type: 'bridge', cli: true, clientId: 'cli-1' };
+
+		// pushbackResolve actor attribution
+		const pbHandler = ipcHandlers.get(CREW_IPC_CHANNELS.pushbackResolve)!;
+		await pbHandler(desktopEvent, { pushbackId: 'PB-1', action: 'approve' });
+		await pbHandler(webBridgeEvent, { pushbackId: 'PB-1', action: 'approve' });
+		await pbHandler(cliBridgeEvent, { pushbackId: 'PB-1', action: 'approve' });
+		expect(resolvePushbackSpy).toHaveBeenNthCalledWith(1, expect.anything(), 'human-desktop');
+		expect(resolvePushbackSpy).toHaveBeenNthCalledWith(2, expect.anything(), 'human-web');
+		expect(resolvePushbackSpy).toHaveBeenNthCalledWith(3, expect.anything(), 'human-cli');
+
+		// postureSet actor attribution
+		const postureHandler = ipcHandlers.get(CREW_IPC_CHANNELS.postureSet)!;
+		await postureHandler(desktopEvent, { rigor: 'paranoid' });
+		await postureHandler(webBridgeEvent, { rigor: 'paranoid' });
+		await postureHandler(cliBridgeEvent, { rigor: 'paranoid' });
+		expect(setPostureSpy).toHaveBeenNthCalledWith(1, expect.anything(), 'human-desktop');
+		expect(setPostureSpy).toHaveBeenNthCalledWith(2, expect.anything(), 'human-web');
+		expect(setPostureSpy).toHaveBeenNthCalledWith(3, expect.anything(), 'human-cli');
+
+		// packOptIn / packOptOut actor attribution
+		const optInHandler = ipcHandlers.get(CREW_IPC_CHANNELS.packOptIn)!;
+		const optOutHandler = ipcHandlers.get(CREW_IPC_CHANNELS.packOptOut)!;
+		await optInHandler(webBridgeEvent, { packId: 'p1' });
+		await optOutHandler(cliBridgeEvent, { packId: 'p1' });
+		expect(setPackSpy).toHaveBeenNthCalledWith(1, { packId: 'p1' }, true, 'human-web');
+		expect(setPackSpy).toHaveBeenNthCalledWith(2, { packId: 'p1' }, false, 'human-cli');
+
+		// settingsSet blocks remote web localInference.endpoint mutation (loopback SSRF guard)
+		const settingsHandler = ipcHandlers.get(CREW_IPC_CHANNELS.settingsSet)!;
+		await expect(
+			settingsHandler(webBridgeEvent, {
+				localInference: { endpoint: 'http://127.0.0.1:9999' },
+			})
+		).rejects.toThrow(/localInference\.endpoint/);
+		expect(updateSettingsSpy).not.toHaveBeenCalled();
+
+		// Safe remote web settings patch still passes with caller: 'web'
+		await settingsHandler(webBridgeEvent, { defaultBanterLevel: 'muted' });
+		expect(updateSettingsSpy).toHaveBeenLastCalledWith(
+			{ defaultBanterLevel: 'muted' },
+			{ caller: 'web' }
+		);
+
+		// Desktop IPC still allowed to update localInference.endpoint with caller: 'desktop'
+		await settingsHandler(desktopEvent, {
+			localInference: { endpoint: 'http://127.0.0.1:11434' },
+		});
+		expect(updateSettingsSpy).toHaveBeenLastCalledWith(
+			{ localInference: { endpoint: 'http://127.0.0.1:11434' } },
+			{ caller: 'desktop' }
+		);
 	});
 });

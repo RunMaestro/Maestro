@@ -1354,10 +1354,18 @@ export function handleOpenModal(
 	const surfaceName = typeof message.surface === 'string' ? message.surface : '';
 	const tabName =
 		typeof message.tab === 'string' && message.tab.length > 0 ? message.tab : undefined;
-	const personaId =
-		typeof message.persona === 'string' && message.persona.trim().length > 0
-			? message.persona.trim().toLowerCase()
-			: undefined;
+	let modalParams: Record<string, string> | undefined;
+	if (message.params && typeof message.params === 'object' && !Array.isArray(message.params)) {
+		const entries: Array<[string, string]> = [];
+		for (const [key, value] of Object.entries(message.params as Record<string, unknown>)) {
+			if (typeof value === 'string' && value.trim().length > 0) {
+				entries.push([key, value.trim()]);
+			}
+		}
+		if (entries.length > 0) {
+			modalParams = Object.fromEntries(entries);
+		}
+	}
 
 	const sendResult = (success: boolean, error?: string) => {
 		ctx.send(client, {
@@ -1421,7 +1429,7 @@ export function handleOpenModal(
 			cb({
 				surface: surface.id,
 				tab: tabId,
-				...(surface.id === 'crew' && personaId ? { persona: personaId } : {}),
+				...(modalParams ? { params: modalParams } : {}),
 			}),
 		formatReply: (success) => ({
 			success,

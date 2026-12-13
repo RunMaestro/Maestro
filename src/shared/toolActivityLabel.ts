@@ -128,7 +128,6 @@ export function describeToolActivity(toolName: string, input: unknown): ToolActi
 		'notebook_path',
 		'notebookPath',
 		'path',
-		'Path',
 		'file',
 		'target_file',
 		// Antigravity spells its parameters in PascalCase.
@@ -142,7 +141,6 @@ export function describeToolActivity(toolName: string, input: unknown): ToolActi
 		commandString(record.command ?? record.cmd ?? record.script ?? record.CommandLine) ?? rawInput;
 	const pattern = firstString(record, ['pattern', 'regex', 'query', 'search', 'Query', 'Pattern']);
 	const url = firstString(record, ['url', 'uri', 'Url']);
-	const toolSummary = firstString(record, ['toolSummary', 'description', 'summary']);
 
 	const shorten = (value: string | undefined, isPath: boolean): string => {
 		if (!value) return '';
@@ -243,20 +241,11 @@ export function describeToolActivity(toolName: string, input: unknown): ToolActi
 		case 'task':
 		case 'agent':
 		case 'dispatchagent':
-		case 'invokesubagent':
-		case 'subagentinvoked':
-		case 'subagent':
-		case 'spawnsubagent':
-		case 'spawnagent': {
-			const explicitRole = firstString(record, ['Role', 'role']);
-			const fallbackRole = firstString(record, ['subagent_type', 'TypeName', 'typeName']);
-			const brief = firstString(record, ['description', 'Prompt', 'prompt', 'task', 'message']);
 			return {
-				verb: explicitRole ? `Subagent (${explicitRole})` : 'Delegated to a subagent',
-				target: shorten(brief ?? fallbackRole ?? toolSummary ?? rawInput, false),
+				verb: 'Delegated to a subagent',
+				target: shorten(firstString(record, ['description', 'prompt', 'subagent_type']), false),
 				targetIsCode: false,
 			};
-		}
 
 		case 'todowrite':
 		case 'updateplan':
@@ -276,12 +265,12 @@ export function describeToolActivity(toolName: string, input: unknown): ToolActi
 		default: {
 			// Unknown tool: still emit a line. Prefer whichever recognizable field
 			// the payload carried so the user sees more than a bare tool name.
-			const fallback = filePath ?? command ?? pattern ?? url ?? toolSummary;
+			const fallback = filePath ?? command ?? pattern ?? url;
 			return {
 				verb: `Used ${name || 'a tool'}`,
 				target: shorten(fallback, fallback === filePath),
-				// Whatever the fallback found is a path, command, pattern, or URL (prose only when toolSummary matched).
-				targetIsCode: !(toolSummary && fallback === toolSummary),
+				// Whatever the fallback found is a path, command, pattern, or URL.
+				targetIsCode: true,
 			};
 		}
 	}

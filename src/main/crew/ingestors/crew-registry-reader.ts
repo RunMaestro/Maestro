@@ -25,6 +25,7 @@ import {
 	CREW_PERSONA_PACK_LIMITS,
 	CREW_RESERVED_BUILTIN_PERSONA_SLUGS,
 } from '../../../shared/plugins/contributions';
+import { mediaSubtype, parseBase64DataUrl } from '../../../shared/dataUrl';
 import { mergeContributions } from '../../../shared/plugins/contribution-registry';
 import {
 	assertPathContainedInRoot,
@@ -68,13 +69,41 @@ function hasValidRasterMagicBytes(buf: Buffer, mime: 'image/png' | 'image/webp')
 	);
 }
 
+function isStrictBase64Chars(payload: string): boolean {
+	if (!payload) return false;
+	for (let i = 0; i < payload.length; i++) {
+		const code = payload.charCodeAt(i);
+		const ok =
+			(code >= 0x41 && code <= 0x5a) || // A-Z
+			(code >= 0x61 && code <= 0x7a) || // a-z
+			(code >= 0x30 && code <= 0x39) || // 0-9
+			code === 0x2b || // +
+			code === 0x2f || // /
+			code === 0x3d; // =
+		if (!ok) return false;
+	}
+	return true;
+}
+
 function isValidRasterDataUrl(raw: string): boolean {
 	if (raw.length > MAX_ARTWORK_BYTES) return false;
-	const match = /^data:image\/(png|webp);base64,([A-Za-z0-9+/=]+)$/i.exec(raw);
-	if (!match) return false;
-	const mime = match[1].toLowerCase() === 'png' ? 'image/png' : 'image/webp';
-	const headerBuf = Buffer.from(match[2].slice(0, 24), 'base64');
+	const parsed = parseBase64DataUrl(raw);
+	if (!parsed) return false;
+	const subtype = mediaSubtype(parsed.mediaType.toLowerCase(), 'image');
+	if (subtype !== 'png' && subtype !== 'webp') return false;
+	if (!isStrictBase64Chars(parsed.base64)) return false;
+	const mime = subtype === 'png' ? 'image/png' : 'image/webp';
+	const headerBuf = Buffer.from(parsed.base64.slice(0, 24), 'base64');
 	return hasValidRasterMagicBytes(headerBuf, mime);
+}
+
+function isEncodedRasterDataUrl(raw: string): boolean {
+	if (raw.length > MAX_ARTWORK_BYTES) return false;
+	const parsed = parseBase64DataUrl(raw);
+	if (!parsed) return false;
+	const subtype = mediaSubtype(parsed.mediaType.toLowerCase(), 'image');
+	if (subtype !== 'png' && subtype !== 'webp' && subtype !== 'jpeg') return false;
+	return isStrictBase64Chars(parsed.base64);
 }
 
 // ---------------------------------------------------------------------------
@@ -268,11 +297,7 @@ export function resolveSafePersonaArtwork(
 	if (encodeRasterArtwork) {
 		try {
 			const maybe = encodeRasterArtwork(read.buffer, mime);
-			if (
-				typeof maybe === 'string' &&
-				/^data:image\/(png|webp|jpeg);base64,[A-Za-z0-9+/=]+$/i.test(maybe) &&
-				maybe.length <= MAX_ARTWORK_BYTES
-			) {
+			if (typeof maybe === 'string' && isEncodedRasterDataUrl(maybe)) {
 				encoded = maybe;
 			}
 		} catch {
@@ -294,7 +319,11 @@ export function resolveSafePersonaArtwork(
 }
 
 function isRasterAvatarDataUrl(url: string | null | undefined): boolean {
-	return typeof url === 'string' && /^data:image\/(png|webp|jpeg);base64,/i.test(url);
+	if (typeof url !== 'string') return false;
+	const parsed = parseBase64DataUrl(url);
+	if (!parsed) return false;
+	const subtype = mediaSubtype(parsed.mediaType.toLowerCase(), 'image');
+	return subtype === 'png' || subtype === 'webp' || subtype === 'jpeg';
 }
 
 /**
@@ -953,8 +982,9 @@ export function readCrewRegistry(options: CrewRegistryReadOptions = {}): CrewReg
 			const packId = pack.packId?.trim() || `${pluginId}/pack`;
 			const trustStatus: CrewPersonaPackTrustStatus = pack.trustStatus ?? 'unsigned';
 
-			// Floor #8: tampered plugins are fully inert; unsigned/untrusted packs require explicit opt-in
-			// whenever trustStatus/optedIn is provided by the plugin registry loader.
+			// Floor #8: tampered plugins are fully inert; all unsigned/untrusted persona packs
+			// require explicit user opt-in (`optedIn === true`) enforced strictly inside Crew,
+			// keeping PluginManager Tier-0 discovery uniform across plugin types.
 			if (trustStatus === 'invalid') {
 				warnings.push({
 					file: packId,
@@ -965,11 +995,7 @@ export function readCrewRegistry(options: CrewRegistryReadOptions = {}): CrewReg
 			if (pack.optedIn === false) {
 				continue;
 			}
-			if (
-				pack.trustStatus !== undefined &&
-				pack.trustStatus !== 'trusted' &&
-				pack.optedIn !== true
-			) {
+			if (trustStatus !== 'trusted' && pack.optedIn !== true) {
 				warnings.push({
 					file: packId,
 					reason: `Skipped unsigned/untrusted persona "${id}" from "${packId}" (explicit opt-in required)`,

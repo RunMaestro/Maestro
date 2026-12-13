@@ -31,14 +31,10 @@ import { CONTEXT_OPS_HANDLERS } from './contextOps';
 import { CUE_HANDLERS } from './cue';
 import { handleDataviewCommand } from './dataview';
 import { handleCrewCommand } from './crew';
-import {
-	CREW_FEDERATION_MAX_FRAME_BYTES,
-	CREW_MIRROR_REQUEST_TYPE,
-	CREW_MIRROR_RESULT_TYPE,
-} from '../../../../shared/crew/types';
+import { CREW_MIRROR_REQUEST_TYPE, CREW_MIRROR_RESULT_TYPE } from '../../../../shared/crew/types';
 import { isEncoreFeatureEnabled } from '../../../../shared/encoreFeatureDefaults';
-import { serializedJsonByteLength } from '../../../../shared/jsonUtils';
 import { getCrewMirrorSnapshot } from '../../../../shared/maestro-lib/host';
+import { answerCrewMirrorMessage } from '../../../crew/federation-crew-mirror';
 import { getSettingsStore } from '../../../stores';
 import { DOMAIN_COMMAND_HANDLERS } from './domainCommands';
 import { handleFederationCommand } from './federation';
@@ -72,62 +68,25 @@ import { UPDATES_HANDLERS } from './updates';
 import { USAGE_DASHBOARD_HANDLERS } from './usageDashboard';
 
 const handleCrewMirrorRequest: MessageHandlerFn = async (ctx, client, message) => {
-	const reply = (payload: Record<string, unknown>) => {
+	if (!isEncoreFeatureEnabled(getSettingsStore(), 'crew')) {
 		ctx.send(client, {
 			type: CREW_MIRROR_RESULT_TYPE,
-			...payload,
-			requestId: message.requestId,
-		});
-	};
-
-	if (!isEncoreFeatureEnabled(getSettingsStore(), 'crew')) {
-		reply({
 			success: false,
 			supported: false,
 			error: 'Crew is disabled on this host.',
+			requestId: message.requestId,
 		});
 		return;
 	}
 
-	const maxTasksRaw =
-		typeof message.maxTasks === 'number' && Number.isFinite(message.maxTasks)
-			? message.maxTasks
-			: undefined;
-	const maxTasks =
-		maxTasksRaw !== undefined ? Math.max(1, Math.min(32, Math.floor(maxTasksRaw))) : undefined;
-	const includeRoster =
-		typeof message.includeRoster === 'boolean' ? message.includeRoster : undefined;
-
-	try {
-		const res = await getCrewMirrorSnapshot({ maxTasks, includeRoster });
-		if (!res.supported || !res.snapshot) {
-			reply({
-				success: false,
-				supported: false,
-				error: res.error ?? 'Crew mirror is not enabled on this host.',
-			});
-			return;
-		}
-		const payloadBytes = serializedJsonByteLength(res.snapshot);
-		if (payloadBytes === null || payloadBytes > CREW_FEDERATION_MAX_FRAME_BYTES) {
-			reply({
-				success: false,
-				supported: true,
-				error: `Crew mirror snapshot exceeds ${CREW_FEDERATION_MAX_FRAME_BYTES} byte limit.`,
-			});
-			return;
-		}
-		reply({
-			success: true,
-			supported: true,
-			snapshot: res.snapshot,
-		});
-	} catch (error) {
-		const errMessage = error instanceof Error ? error.message : String(error);
-		reply({
-			success: false,
-			supported: false,
-			error: errMessage,
+	const frame = await answerCrewMirrorMessage(
+		message as unknown as Record<string, unknown>,
+		getCrewMirrorSnapshot
+	);
+	if (frame) {
+		ctx.send(client, {
+			...frame,
+			requestId: message.requestId,
 		});
 	}
 };

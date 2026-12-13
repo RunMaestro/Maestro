@@ -267,7 +267,11 @@ export function createTabRemoteApi() {
 		 * the main process.
 		 */
 		onRemoteOpenModal: (
-			callback: (params: { surface: string; tab?: string; persona?: string }) => void
+			callback: (payload: {
+				surface: string;
+				tab?: string;
+				params?: Record<string, string>;
+			}) => void
 		): (() => void) => subscribeIpc('remote:openModal', callback),
 	};
 }

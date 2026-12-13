@@ -43,7 +43,7 @@ export interface OpenUiSurfaceResult {
 export function openUiSurface(
 	surfaceId: string,
 	tabId?: string,
-	options?: { persona?: string }
+	params?: Record<string, string>
 ): OpenUiSurfaceResult {
 	const surface = resolveUiSurface(surfaceId);
 	if (!surface) return { ok: false, error: `Unknown surface "${surfaceId}"` };
@@ -77,27 +77,34 @@ export function openUiSurface(
 			return { ok: true };
 		case 'crew': {
 			const crewStore = useCrewStore.getState();
+			const rawPersona = params?.persona;
+			const persona =
+				typeof rawPersona === 'string' && rawPersona.trim().length > 0
+					? rawPersona.trim().toLowerCase()
+					: undefined;
 			const targetTab: CrewModalTab | null = tab
 				? (tab.id as CrewModalTab)
-				: options?.persona
+				: persona
 					? 'roster'
 					: null;
 			if (targetTab) {
 				crewStore.setActiveTab(targetTab);
 			}
-			if (options?.persona) {
-				// Clear any previously open or parked floating dossier first so an older
-				// persona never obscures the newly requested dossier.
-				if (crewStore.dossierModalPersonaId) {
-					crewStore.setDossierModalPersonaId(null);
+			if (persona) {
+				// CodeRabbit I33: explicit local persona deep-link clears hosted-peer mode
+				// before loading the local dossier (preserve peer selection when no persona is given).
+				if (crewStore.selectedPeerId !== null) {
+					void crewStore.selectFederationPeer(null);
 				}
-				crewStore.setSelectedPersonaId(options.persona);
-				// When a non-roster tab is explicitly requested alongside a persona
-				// (e.g. `--tab stage --persona rainmaker`), open the floating dossier over
-				// that tab so the requested dossier is immediately visible instead of hidden.
-				if (targetTab && targetTab !== 'roster') {
-					crewStore.setDossierModalPersonaId(options.persona);
-				}
+				// CodeRabbit I34: update selectedPersonaId and dossierModalPersonaId atomically
+				// and trigger a single loadDossier() fetch so opening over a non-roster tab
+				// (e.g. `--tab stage --persona rainmaker`) never launches two competing fetches.
+				const openFloatingDossier = Boolean(targetTab && targetTab !== 'roster');
+				useCrewStore.setState({
+					selectedPersonaId: persona,
+					dossierModalPersonaId: openFloatingDossier ? persona : null,
+				});
+				void useCrewStore.getState().loadDossier(persona);
 			}
 			openModal('crewHq');
 			return { ok: true };

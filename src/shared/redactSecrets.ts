@@ -124,143 +124,12 @@ function isCardNumber(match: string): boolean {
 	return passesLuhn(digits);
 }
 
-function isUriSchemeChar(code: number): boolean {
-	return (
-		(code >= 0x61 && code <= 0x7a) || // a-z
-		(code >= 0x41 && code <= 0x5a) || // A-Z
-		(code >= 0x30 && code <= 0x39) || // 0-9
-		code === 0x2b || // +
-		code === 0x2d || // -
-		code === 0x2e // .
-	);
-}
-
-function isUriAuthorityTerminator(code: number): boolean {
-	return (
-		code <= 0x20 ||
-		code === 0x2f || // /
-		code === 0x3f || // ?
-		code === 0x23 || // #
-		code === 0x22 || // "
-		code === 0x3c || // <
-		code === 0x3e || // >
-		code === 0x00a0 ||
-		code === 0xfeff ||
-		(code >= 0x2000 && code <= 0x200a) ||
-		code === 0x2028 ||
-		code === 0x2029
-	);
-}
-
-/**
- * Determine whether a single quote at `quoteIndex` closes a single-quoted URI
- * rather than appearing as an RFC 3986 apostrophe inside URI userinfo
- * (e.g., `'https://demo:pa'ss@example.invalid/docs'`).
- * Runs in O(1) so URI scanning stays strictly linear.
- */
-function isClosingSingleQuote(text: string, quoteIndex: number): boolean {
-	const nextIdx = quoteIndex + 1;
-	if (nextIdx >= text.length) return true;
-	const next = text.charCodeAt(nextIdx);
-	if (
-		isUriAuthorityTerminator(next) ||
-		next === 0x2c || // ,
-		next === 0x3b || // ;
-		next === 0x29 || // )
-		next === 0x5d || // ]
-		next === 0x7d || // }
-		next === 0x7c || // |
-		next === 0x26 // &
-	) {
-		return true;
-	}
-	// Key-value delimiter such as {'https://example.com:8443':'dev@example.com'}
-	if (next === 0x3a) {
-		const afterColonIdx = nextIdx + 1;
-		if (afterColonIdx >= text.length) return true;
-		const afterColon = text.charCodeAt(afterColonIdx);
-		return (
-			isUriAuthorityTerminator(afterColon) ||
-			afterColon === 0x27 || // '
-			afterColon === 0x7b || // {
-			afterColon === 0x5b // [
-		);
-	}
-	return false;
-}
-
-/**
- * Strictly O(n) single-pass scanner for URI embedded credentials (`scheme://user:pass@host`
- * or `scheme://:pass@host`) with no username/password length ceiling, preserving host, port,
- * and path while leaving URLs without credentials untouched.
- */
-function redactUriCredentials(
-	text: string,
-	label: string,
-	replaceWholeMatch: boolean
-): { text: string; redacted: boolean } {
-	let searchPos = 0;
-	let out = '';
-	let lastEmit = 0;
-	let redacted = false;
-
-	while (searchPos < text.length) {
-		const idx = text.indexOf('://', searchPos);
-		if (idx === -1) break;
-
-		// Walk back over RFC 3986 scheme characters to detect a single-quoted URI (`'https://...'`).
-		// Because ':' is not a scheme character, consecutive occurrences never rescan the same bytes.
-		let schemeStart = idx;
-		while (schemeStart > 0 && isUriSchemeChar(text.charCodeAt(schemeStart - 1))) {
-			schemeStart -= 1;
-		}
-		const singleQuoted = schemeStart > 0 && text.charCodeAt(schemeStart - 1) === 0x27;
-
-		const authStart = idx + 3;
-		let colonPos = -1;
-		let atPos = -1;
-		let j = authStart;
-
-		while (j < text.length) {
-			const code = text.charCodeAt(j);
-			if (isUriAuthorityTerminator(code)) break;
-			if (singleQuoted && code === 0x27 && isClosingSingleQuote(text, j)) break;
-			if (code === 0x40) {
-				// Track the final '@' in the authority so passwords containing '@' are redacted completely.
-				atPos = j;
-			}
-			if (code === 0x3a && colonPos === -1) {
-				colonPos = j;
-			}
-			j += 1;
-		}
-
-		if (atPos !== -1 && colonPos !== -1 && atPos > colonPos + 1) {
-			const replaceStart = replaceWholeMatch ? idx : authStart;
-			out += text.slice(lastEmit, replaceStart) + label;
-			lastEmit = atPos;
-			redacted = true;
-			searchPos = atPos + 1;
-		} else {
-			const nextPos =
-				j > authStart && text.charCodeAt(j) === 0x2f && text.charCodeAt(j - 1) === 0x3a
-					? j - 1
-					: Math.max(authStart, j + 1);
-			searchPos = Math.max(authStart, nextPos);
-		}
-	}
-
-	if (!redacted) return { text, redacted: false };
-	out += text.slice(lastEmit);
-	return { text: out, redacted: true };
-}
-
 /**
  * Ordered: wider shapes first so a narrower rule never splits a span a wider
  * one owns (a JWT contains dots a key=value value would stop at; a key=value
  * value may itself look like an `sk-` key).
  */
-const BLOCK_RULES: readonly Rule[] = [
+const RULES: readonly Rule[] = [
 	// PEM private key blocks. A block cut off by a capture cap (no END line)
 	// is redacted through the end of the text.
 	{
@@ -268,15 +137,6 @@ const BLOCK_RULES: readonly Rule[] = [
 		pattern:
 			/-----BEGIN (?:[A-Z0-9]{1,16} ){0,4}PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9]{1,16} ){0,4}PRIVATE KEY-----|$)/g,
 	},
-	// PGP private key blocks.
-	{
-		kind: 'secret',
-		pattern:
-			/-----BEGIN PGP PRIVATE KEY BLOCK-----[\s\S]*?(?:-----END PGP PRIVATE KEY BLOCK-----|$)/g,
-	},
-];
-
-const RULES: readonly Rule[] = [
 	// JSON Web Tokens: three base64url segments, the first a JSON header.
 	// Each segment is matched ATOMICALLY (`(?=(x+))\1`: a lookahead never gives
 	// characters back) and bounded, because the segment class contains `-`,
@@ -316,14 +176,6 @@ const RULES: readonly Rule[] = [
 	{ kind: 'api_key', pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g },
 	// AWS access key ids (long-term AKIA, temporary ASIA).
 	{ kind: 'aws_access_key', pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
-	// Google Cloud / Firebase API keys (`AIza` + 35 base64url chars, including trailing hyphen).
-	{ kind: 'api_key', pattern: /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g },
-	// npm access tokens (`npm_...`).
-	{ kind: 'api_key', pattern: /\bnpm_[A-Za-z0-9]{20,}\b/g },
-	// Hugging Face access tokens (`hf_...`).
-	{ kind: 'api_key', pattern: /\bhf_[A-Za-z0-9]{20,}\b/g },
-	// PyPI API tokens (`pypi-...`).
-	{ kind: 'api_key', pattern: /\bpypi-[A-Za-z0-9_-]{20,}\b/g },
 	// Card numbers: 13-19 digits, optionally grouped by spaces or dashes.
 	{
 		kind: 'credit_card',
@@ -431,11 +283,18 @@ export function redactSecrets(
 	options: RedactSecretsOptions = {}
 ): RedactSecretsResult {
 	if (!text) return { text, redacted: false };
-	const applyRule = (current: string, rule: Rule): { text: string; redacted: boolean } => {
-		let hit = false;
-		const next = current.replace(rule.pattern, (match: string, ...groups: unknown[]) => {
+	const rules = [
+		...RULES,
+		...(options.hexBlobs ? [HEX_BLOB_RULE] : []),
+		...(options.prosePasswords ? [PROSE_PASSWORD_RULE] : []),
+		...(options.oneTimeCodes ? ONE_TIME_CODE_RULES : []),
+	];
+	let out = text;
+	let redacted = false;
+	for (const rule of rules) {
+		out = out.replace(rule.pattern, (match: string, ...groups: unknown[]) => {
 			if (rule.accept && !rule.accept(match, groups)) return match;
-			hit = true;
+			redacted = true;
 			if (options.placeholder !== undefined) return options.placeholder;
 			const label = options.labels?.[rule.kind] ?? SECRET_PLACEHOLDERS[rule.kind];
 			if (rule.keepGroup !== undefined) {
@@ -444,33 +303,6 @@ export function redactSecrets(
 			}
 			return label;
 		});
-		return { text: next, redacted: hit };
-	};
-
-	let out = text;
-	let redacted = false;
-
-	for (const rule of BLOCK_RULES) {
-		const res = applyRule(out, rule);
-		out = res.text;
-		if (res.redacted) redacted = true;
-	}
-
-	const uriLabel = options.placeholder ?? options.labels?.secret ?? SECRET_PLACEHOLDERS.secret;
-	const uriRes = redactUriCredentials(out, uriLabel, options.placeholder !== undefined);
-	out = uriRes.text;
-	if (uriRes.redacted) redacted = true;
-
-	const rules = [
-		...RULES,
-		...(options.hexBlobs ? [HEX_BLOB_RULE] : []),
-		...(options.prosePasswords ? [PROSE_PASSWORD_RULE] : []),
-		...(options.oneTimeCodes ? ONE_TIME_CODE_RULES : []),
-	];
-	for (const rule of rules) {
-		const res = applyRule(out, rule);
-		out = res.text;
-		if (res.redacted) redacted = true;
 	}
 	return { text: out, redacted };
 }

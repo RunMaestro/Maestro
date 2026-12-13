@@ -2,12 +2,17 @@
  * Crew WebSocket Bridge Handler (`crew_command` -> `crew_result`, Phase 3-B).
  *
  * Thin validated pass-through to the single Electron-free `CrewService` facade
- * (`getCrewService()`), ensuring zero duplicated business logic across desktop IPC,
- * web-desktop, and `maestro-cli crew`.
+ * (lazy-loaded via `src/main/crew/lifecycle.ts` so disabled hosts import zero
+ * Crew modules and zero `better-sqlite3` bindings).
  *
  * Security & Lifecycle Enforcements:
  * - Strict action allowlist (`isCrewWsCommandAction` from `src/shared/crew/ipc.ts`).
- * - CLI-only guard on host-mutating setup actions (`setupInstall`, `setupUpdate`, `setupCancel`).
+ * - Agent-spawned CLI caller blocklist (`CREW_AGENT_BLOCKED_WS_ACTIONS`, 403 `POLICY_DENIED`).
+ * - Desktop-only refusal on `chaosDrill` (`DesktopOnlyAction`).
+ * - CLI-only guard on host-mutating setup/config actions (`CliOnlyAction`).
+ * - Remote web refusal on `settingsSet` mutations to `localInference.endpoint`.
+ * - Registered Maestro workspace containment on `validateRepoFilePath`.
+ * - Trusted audit actor derivation (`human-cli` vs `human-web`) on every mutation.
  * - Payload size bound (`<= MAX_IPC_PAYLOAD_BYTES` = 256 KiB).
  * - Live `encoreFeatures.crew` check failing closed with `CrewDisabled`.
  */
@@ -61,9 +66,15 @@ import type {
 	CrewRosterAction,
 	CrewSetupInstallOptions,
 } from '../../../../shared/crew/types';
-import { getCrewService, type CrewService } from '../../../crew/crew-service';
+import type { CrewService } from '../../../crew/crew-service';
+import { ensureCrewServiceAsync, isRegisteredMaestroWorkspaceRoot } from '../../../crew/lifecycle';
 import { LOG_CONTEXT } from './shared';
 import type { MessageHandlerContext, WebClient, WebClientMessage } from './types';
+
+/** Actions strictly desktop-only (never executable over WS `crew_command` or remote web bridge). */
+const DESKTOP_ONLY_ACTIONS: ReadonlySet<CrewWsCommandAction> = new Set<CrewWsCommandAction>([
+	'chaosDrill',
+]);
 
 /** Host setup, Federation mirror, & harness profile write actions that answer authenticated `maestro-cli` clients only (NEVER web-desktop). */
 const CLI_ONLY_ACTIONS: ReadonlySet<CrewWsCommandAction> = new Set<CrewWsCommandAction>([
@@ -78,7 +89,7 @@ const CLI_ONLY_ACTIONS: ReadonlySet<CrewWsCommandAction> = new Set<CrewWsCommand
 	'flashmobConfigSet',
 ]);
 
-/** Floor #6 (P0): Crew mutation actions strictly blocked for agent-spawned CLI callers. */
+/** Floor #6 (P0): Crew mutation / probe actions strictly blocked for agent-spawned CLI callers. */
 const AGENT_BLOCKED_ACTIONS: ReadonlySet<string> = new Set<string>(CREW_AGENT_BLOCKED_WS_ACTIONS);
 
 const DEFAULT_SETUP_INSTALL_OPTIONS: CrewSetupInstallOptions = {
@@ -97,12 +108,19 @@ function readParams(message: WebClientMessage): Record<string, unknown> {
 	return {};
 }
 
+function hasLocalInferenceEndpointMutation(params: Record<string, unknown>): boolean {
+	const localInference = params.localInference;
+	if (!isPlainRecord(localInference)) return false;
+	return 'endpoint' in localInference;
+}
+
 async function dispatchCrewAction(
 	service: CrewService,
 	action: CrewWsCommandAction,
 	params: Record<string, unknown>,
 	caller: 'cli' | 'web'
 ): Promise<unknown> {
+	const actor: 'human-cli' | 'human-web' = caller === 'cli' ? 'human-cli' : 'human-web';
 	switch (action) {
 		case 'status':
 			return service.getStatus(params as unknown as CrewStatusRequest);
@@ -131,16 +149,19 @@ async function dispatchCrewAction(
 		case 'settingsGet':
 			return service.getSettings();
 		case 'settingsSet':
+			if (caller === 'web' && hasLocalInferenceEndpointMutation(params)) {
+				throw new Error('Refused Crew localInference.endpoint mutation from remote web caller');
+			}
 			return service.updateSettings(params as unknown as CrewSettingsPatch, { caller });
 		case 'flashmobConfigGet':
 			return service.getFlashMobConfig();
 		case 'flashmobConfigSet':
 			return service.updateFlashMobConfig(
 				params as unknown as CrewFlashMobRuntimeConfigPatch,
-				'human-cli'
+				actor
 			);
 		case 'chaosDrill':
-			return service.runChaosDrill();
+			throw new Error('Crew chaosDrill is desktop-only and unavailable over WebSocket');
 		case 'refresh':
 			return service.refresh();
 		case 'setupStatus':
@@ -166,21 +187,36 @@ async function dispatchCrewAction(
 		case 'pushbackList':
 			return service.listPushbacks(params as unknown as CrewPushbackListRequest);
 		case 'pushbackResolve':
-			return service.resolvePushback(params as unknown as CrewPushbackResolveRequest, 'human-cli');
+			return service.resolvePushback(params as unknown as CrewPushbackResolveRequest, actor);
 		case 'postureGet':
 			return service.getPosture(params as unknown as CrewPostureGetRequest);
 		case 'postureSet':
 		case 'rigorSet':
 		case 'autonomySet':
-			return service.setPosture(params as unknown as CrewPostureSetRequest, 'human-cli');
+			return service.setPosture(params as unknown as CrewPostureSetRequest, actor);
 		case 'meterGet':
 			return service.getMeter(params as unknown as CrewMeterRequest);
 		case 'watchdogAck':
 			return service.acknowledgeWatchdogAlert(params as unknown as CrewWatchdogAckRequest);
 		case 'diffAttribution':
 			return service.getDiffAttribution(params as unknown as CrewDiffAttributionRequest);
-		case 'validateRepoFilePath':
-			return service.validateRepoFilePath(params as unknown as CrewValidateRepoFilePathRequest);
+		case 'validateRepoFilePath': {
+			const req = params as unknown as CrewValidateRepoFilePathRequest;
+			const relPath = typeof req?.relPath === 'string' ? req.relPath : '';
+			const sshRemoteId =
+				typeof req?.sshRemoteId === 'string' && req.sshRemoteId.trim().length > 0
+					? req.sshRemoteId.trim()
+					: null;
+			if (!isRegisteredMaestroWorkspaceRoot(req?.repoRoot, { sshRemoteId })) {
+				return {
+					ok: false,
+					relPath,
+					reason: 'outside_root' as const,
+					detail: 'Repository root is not a registered Maestro workspace',
+				};
+			}
+			return service.validateRepoFilePath(req);
+		}
 		case 'analyticsQuadrant':
 			return service.getEfficiencyQuadrant(params as unknown as CrewAnalyticsRequest);
 		case 'analyticsChemistry':
@@ -215,13 +251,13 @@ async function dispatchCrewAction(
 			return service.setPersonaPackOptIn(
 				params as unknown as CrewPersonaPackToggleRequest,
 				true,
-				'human-cli'
+				actor
 			);
 		case 'packOptOut':
 			return service.setPersonaPackOptIn(
 				params as unknown as CrewPersonaPackToggleRequest,
 				false,
-				'human-cli'
+				actor
 			);
 		case 'federationPeers':
 			return service.listFederationPeers();
@@ -265,7 +301,7 @@ export async function handleCrewCommand(
 		return;
 	}
 
-	// 3. Enforce live Encore feature flag fail-closed
+	// 3. Enforce live Encore feature flag fail-closed (before loading any Crew modules)
 	if (!isEncoreFeatureEnabled(getSettingsStore(), 'crew')) {
 		reply({
 			success: false,
@@ -275,7 +311,7 @@ export async function handleCrewCommand(
 		return;
 	}
 
-	// 4. Floor #6 (P0): Block agent-spawned CLI callers from pushback/posture mutations
+	// 4. Floor #6 (P0): Block agent-spawned CLI callers from mutations, probes, and self-tests
 	if (AGENT_BLOCKED_ACTIONS.has(action) && hostCallerRuns.isRunClient(client)) {
 		logger.warn(
 			`[Web] Blocked agent-caller Crew mutation action=${action} client=${client.id} (POLICY_DENIED)`,
@@ -290,7 +326,17 @@ export async function handleCrewCommand(
 		return;
 	}
 
-	// 5. Restrict host-mutating setup actions to authenticated CLI clients
+	// 5. Refuse strictly desktop-only actions over WebSocket
+	if (DESKTOP_ONLY_ACTIONS.has(action)) {
+		reply({
+			success: false,
+			error: `Crew ${action} is desktop-only and unavailable over WebSocket`,
+			code: 'DesktopOnlyAction',
+		});
+		return;
+	}
+
+	// 6. Restrict host-mutating setup/config actions to authenticated CLI clients
 	if (CLI_ONLY_ACTIONS.has(action) && client.cli !== true) {
 		reply({
 			success: false,
@@ -300,8 +346,8 @@ export async function handleCrewCommand(
 		return;
 	}
 
-	// 5. Resolve shared CrewService singleton
-	const service = getCrewService();
+	// 7. Lazily resolve shared CrewService singleton
+	const service = await ensureCrewServiceAsync();
 	if (!service) {
 		reply({
 			success: false,

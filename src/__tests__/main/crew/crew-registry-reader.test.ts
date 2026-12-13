@@ -97,6 +97,7 @@ describe('CrewRegistryReader (Source A2 Ingestor)', () => {
 					displayName: 'Fintech Sentinel',
 					squad: 'governance',
 					roleSummary: 'PCI-DSS automated verifier',
+					optedIn: true,
 				},
 			],
 		});
@@ -399,5 +400,40 @@ describe('CrewRegistryReader (Source A2 Ingestor)', () => {
 		expect(persona!.alterEgos.length).toBeLessThanOrEqual(16);
 		expect(persona?.avatarDataUrl).toMatch(/^data:image\/png;base64,/);
 		expect(elapsedMs).toBeLessThan(250);
+	});
+
+	it('enforces explicit opt-in inside readCrewRegistry for all unsigned/untrusted persona packs (including omitted trustStatus)', () => {
+		const snap = readCrewRegistry({
+			configDirOverride: tempDir,
+			pluginPersonaPacks: [
+				{
+					id: 'unopted_default_pack',
+					displayName: 'Unopted Default',
+				},
+				{
+					id: 'unopted_unsigned_pack',
+					displayName: 'Unopted Unsigned',
+					trustStatus: 'unsigned',
+				},
+				{
+					id: 'opted_unsigned_pack',
+					displayName: 'Opted Unsigned',
+					trustStatus: 'unsigned',
+					optedIn: true,
+				},
+				{
+					id: 'trusted_pack',
+					displayName: 'Trusted Pack',
+					trustStatus: 'trusted',
+				},
+			],
+		});
+
+		expect(snap.installedPersonaIds).not.toContain('unopted_default_pack');
+		expect(snap.installedPersonaIds).not.toContain('unopted_unsigned_pack');
+		expect(snap.installedPersonaIds).toContain('opted_unsigned_pack');
+		expect(snap.installedPersonaIds).toContain('trusted_pack');
+		expect(snap.warnings.some((w) => w.reason.includes('unopted_default_pack'))).toBe(true);
+		expect(snap.warnings.some((w) => w.reason.includes('unopted_unsigned_pack'))).toBe(true);
 	});
 });

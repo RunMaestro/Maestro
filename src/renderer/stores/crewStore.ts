@@ -4,7 +4,14 @@
  * Subscribes to `window.maestro.crew.onStateChanged` and `window.maestro.crew.onSetupProgress`,
  * manages active tab, selected task/persona/node, workspace scope (`current` default vs explicit
  * `all` opt-in), Sanitized Share mode, docked/floating pop-out state, time-travel replay `atStep`,
- * sandboxed Sample Run preview, and visibility pause calls (`window.maestro.crew.setVisibility`).
+ * lazily-imported sandboxed Sample Run preview (`crewDemoFixtures.ts`), and visibility pause calls
+ * (`window.maestro.crew.setVisibility`).
+ *
+ * Zero-footprint invariants:
+ * - Zero top-level `localStorage` reads at module import time (preferences hydrate lazily via
+ *   `hydrateStoredPreferences()` when Crew UI mounts).
+ * - Demo fixtures live in `./crewDemoFixtures` and are dynamically imported ONLY when a Sample Run
+ *   is started.
  */
 
 import { create } from 'zustand';
@@ -56,7 +63,6 @@ import type {
 	CrewSetupUpdateOptions,
 	CrewWatchdogAckRequest,
 } from '../../shared/crew/ipc';
-import { CREW_BUILTIN_PERSONA_CATALOG } from '../../shared/crew/constants';
 import type { ModalPosition } from '../utils/modalSizing';
 import { safeStorageGet, safeStorageSet } from '../utils/safeLocalStorage';
 
@@ -87,6 +93,29 @@ export type CrewModelEfficacyDrawerState =
 
 const CREW_FLOATING_KEY = 'maestro.crew.floating';
 const CREW_FLOAT_POS_KEY = 'maestro.crew.floatingPosition';
+const SAMPLE_TASK_ID = 'sample-flashmob-preview';
+
+type CrewBridge = NonNullable<NonNullable<typeof window.maestro>['crew']>;
+type CrewDemoFixturesModule = typeof import('./crewDemoFixtures');
+
+let loadedDemoFixtures: CrewDemoFixturesModule | null = null;
+let demoFixturesPromise: Promise<CrewDemoFixturesModule> | null = null;
+
+function loadDemoFixtures(): Promise<CrewDemoFixturesModule> {
+	if (loadedDemoFixtures) return Promise.resolve(loadedDemoFixtures);
+	if (!demoFixturesPromise) {
+		demoFixturesPromise = import('./crewDemoFixtures')
+			.then((mod) => {
+				loadedDemoFixtures = mod;
+				return mod;
+			})
+			.catch((err) => {
+				demoFixturesPromise = null;
+				throw err;
+			});
+	}
+	return demoFixturesPromise;
+}
 
 // Monotonic request sequence counters so out-of-order IPC responses never overwrite newer state.
 let snapshotReqSeq = 0;
@@ -100,6 +129,15 @@ let postureReqSeq = 0;
 let postureSaveReqSeq = 0;
 let meterReqSeq = 0;
 let draftReqSeq = 0;
+
+// Lazy preference hydration state (avoids any top-level localStorage reads at import time).
+let preferencesHydrated = false;
+const dirtyPreferences = {
+	floating: false,
+	floatingPosition: false,
+	txVisualLayout: false,
+	txVisualCollapsed: false,
+};
 
 /**
  * Deterministic filter signature for a Model Efficacy request/report so UI views can retain
@@ -173,637 +211,50 @@ function readStoredFloatPosition(): ModalPosition | null {
 	return null;
 }
 
-function getCrewBridge() {
+function getCrewBridge(): CrewBridge | null {
 	if (typeof window === 'undefined') return null;
 	return window.maestro?.crew ?? null;
 }
 
-function formatSetupIpcError(err: unknown): string {
+function formatErrorMessage(err: unknown, stripIpcPrefix = false): string {
 	const raw = err instanceof Error ? err.message : String(err);
+	if (!stripIpcPrefix) return raw;
 	return raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '').trim() || raw;
 }
 
-/** Sandboxed sample roster used strictly in the empty-state Sample Run preview. */
-export function buildSampleCrewRoster(
-	liveRoster?: readonly CrewPersonaProfile[]
-): CrewPersonaProfile[] {
-	const sampleIds = [
-		'headhoncho',
-		'rainmaker',
-		'propellerhead',
-		'neckbeard',
-		'hipster',
-		'measureup',
-		'edgelord',
-	];
-	const liveProfileById = new Map<string, CrewPersonaProfile>();
-	if (liveRoster) {
-		for (const p of liveRoster) {
-			liveProfileById.set(p.id.toLowerCase(), p);
-		}
+/**
+ * Unified typed IPC bridge executor for Crew store actions.
+ * Centralizes `window.maestro.crew` availability checks, optional method guards,
+ * `try/catch/finally` error formatting, and fallback returns across all Crew actions.
+ */
+async function withCrewBridge<K extends keyof CrewBridge, R>(
+	method: K | null,
+	run: (bridge: CrewBridge) => Promise<R>,
+	options: {
+		fallback: R | (() => R);
+		onMissing?: () => void;
+		onError?: (err: unknown, message: string) => R | void;
+		stripIpcPrefix?: boolean;
+		onFinally?: () => void;
 	}
-	return CREW_BUILTIN_PERSONA_CATALOG.map((entry, idx) => {
-		const engaged = sampleIds.includes(entry.id);
-		const live = liveProfileById.get(entry.id.toLowerCase());
-		const alterEgos =
-			live && live.alterEgos.length > 0
-				? live.alterEgos.map((a) => ({ ...a }))
-				: entry.alterEgos.map((a) => ({ ...a }));
-		return {
-			id: entry.id,
-			handle: entry.handle,
-			displayName: entry.displayName,
-			version: 'sample',
-			kind: entry.kind,
-			squad: entry.squad,
-			roleSummary: entry.roleSummary,
-			wireEnvelope: entry.wireEnvelope,
-			storeFile: entry.storeFile,
-			skills: [entry.id],
-			gates: [...entry.gates],
-			pushbackDomain: entry.pushbackDomain,
-			alterEgos,
-			activeAlterEgoId: live?.activeAlterEgoId ?? alterEgos[0]?.id ?? null,
-			avatarDataUrl: live?.avatarDataUrl ?? null,
-			accentColor: String(idx),
-			installed: engaged,
-			hired: engaged,
-			engagementStatus:
-				entry.id === 'hipster' || entry.id === 'neckbeard' || entry.id === 'measureup'
-					? 'engaged'
-					: entry.id === 'edgelord'
-						? 'verifying'
-						: engaged
-							? 'hired'
-							: 'idle',
-			rigorLevel: 'full',
-			banterLevel: 'playful',
-			nickname: live?.nickname ?? null,
-			source: 'builtin_fallback',
-		};
-	});
-}
+): Promise<R> {
+	const resolveFallback = (): R =>
+		typeof options.fallback === 'function' ? (options.fallback as () => R)() : options.fallback;
 
-/** Sandboxed sample task used strictly when the user clicks Preview Sample Run. */
-export function buildSampleCrewTask(): CrewTaskSession {
-	const now = Date.now();
-	return {
-		taskId: 'sample-flashmob-preview',
-		workspaceHash: 'sample-workspace',
-		workspaceLabel: 'sample-workspace (Sample)',
-		maestroSessionId: null,
-		maestroTabId: null,
-		flashmobSlug: 'sample-crew-run',
-		effortId: 'sample-effort-1',
-		provenance: 'flashmob_telemetry',
-		title: 'Sample FlashMob: Ship OAuth2 PKCE + Passkey Login',
-		promptPreview:
-			'Replace password-only sign-in with RFC 7636 S256 OAuth2 PKCE and discoverable WebAuthn passkeys across desktop and mobile.',
-		status: 'completed',
-		progressPct: 100,
-		engagedPersonaIds: [
-			'headhoncho',
-			'rainmaker',
-			'propellerhead',
-			'neckbeard',
-			'hipster',
-			'measureup',
-			'edgelord',
-		],
-		hiredPersonaIds: [
-			'headhoncho',
-			'rainmaker',
-			'propellerhead',
-			'neckbeard',
-			'hipster',
-			'measureup',
-			'edgelord',
-		],
-		tokensInput: 38_600,
-		tokensOutput: 15_400,
-		tokensCacheRead: 21_200,
-		tokensCacheWrite: 4_800,
-		costUsd: 0.41,
-		vvProduced: 44,
-		startedAtMs: now - 222_000,
-		updatedAtMs: now - 2_000,
-		endedAtMs: now - 2_000,
-		boardAuditGates: {
-			disjointOwnership: 'pass',
-			verified1to4: 'pass',
-			idempotentBoard: 'pass',
-		},
-		gateLedgerBadge: 'BULLETPROOF',
-	};
-}
-
-/** Sandboxed sample UML graph used strictly for the empty-state Sample Run preview (1-based `atStep`: `1..14`, `null` = live head). */
-export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphModel {
-	const now = Date.now();
-	const allSteps: CrewGraphModel['sequenceSteps'] = [
-		{
-			stepIndex: 1,
-			postNumber: 1,
-			fromNodeId: 'user',
-			toNodeId: 'coordinator',
-			kind: 'brief',
-			wireTag: '[CREW-DRAFT]',
-			summary:
-				'Dispatched mission: Ship OAuth2 PKCE + Passkey Login across desktop and mobile web with zero active-session regression.',
-			verdict: 'info',
-			timestampMs: now - 222_000,
-			latencyMs: 0,
-		},
-		{
-			stepIndex: 2,
-			postNumber: 2,
-			fromNodeId: 'rainmaker',
-			toNodeId: 'coordinator',
-			kind: 'brief',
-			wireTag: '[RAINMAKER-TASK]',
-			summary:
-				'Locked 80% cutline: scoped v1 to PKCE S256 + discoverable WebAuthn passkeys; deferred enterprise SAML linking to v2.',
-			verdict: 'pass',
-			timestampMs: now - 208_000,
-			latencyMs: 14_000,
-		},
-		{
-			stepIndex: 3,
-			postNumber: 3,
-			fromNodeId: 'edgelord',
-			toNodeId: 'propellerhead',
-			kind: 'brief',
-			wireTag: '[EDGELORD-REPORT]',
-			summary:
-				'Set threat floor: mandated RFC 7636 S256 only (reject plain), single-use 120s WebAuthn challenges, and strict RP origin verification.',
-			verdict: 'info',
-			timestampMs: now - 193_000,
-			latencyMs: 15_000,
-		},
-		{
-			stepIndex: 4,
-			postNumber: 4,
-			fromNodeId: 'propellerhead',
-			toNodeId: 'coordinator',
-			kind: 'handoff',
-			wireTag: '[PROPELLERHEAD-SPEC]',
-			summary:
-				'Fractured DAG into 3 disjoint slices (0 overlapping files): S1 Auth Core (pkce.ts, webauthn.ts), S2 Passkey UX (PasskeyCard.tsx), S3 Auth Funnel (authFunnel.ts).',
-			verdict: 'pass',
-			timestampMs: now - 174_000,
-			latencyMs: 19_000,
-		},
-		{
-			stepIndex: 5,
-			postNumber: 5,
-			fromNodeId: 'coordinator',
-			toNodeId: 'neckbeard',
-			kind: 'owns_slice',
-			wireTag: '[HEADHONCHO-DECISION]',
-			summary:
-				'Handed off Slice S1 (src/auth/pkce.ts, src/auth/webauthn.ts, tests/auth.spec.ts) with S256-only and 120s single-use challenge invariants.',
-			verdict: 'info',
-			timestampMs: now - 160_000,
-			latencyMs: 14_000,
-		},
-		{
-			stepIndex: 6,
-			postNumber: 6,
-			fromNodeId: 'coordinator',
-			toNodeId: 'hipster',
-			kind: 'owns_slice',
-			wireTag: '[HEADHONCHO-DECISION]',
-			summary:
-				'Handed off Slice S2 (src/web/login/PasskeyCard.tsx, useWebAuthn.ts) with 1-tap primary passkey CTA and calm biometric-cancel recovery.',
-			verdict: 'info',
-			timestampMs: now - 157_000,
-			latencyMs: 3_000,
-		},
-		{
-			stepIndex: 7,
-			postNumber: 7,
-			fromNodeId: 'coordinator',
-			toNodeId: 'measureup',
-			kind: 'owns_slice',
-			wireTag: '[HEADHONCHO-DECISION]',
-			summary:
-				'Handed off Slice S3 (src/telemetry/authFunnel.ts) to measure PKCE latency and passkey conversion with strict zero-PII assertions.',
-			verdict: 'info',
-			timestampMs: now - 154_000,
-			latencyMs: 3_000,
-		},
-		{
-			stepIndex: 8,
-			postNumber: 8,
-			fromNodeId: 'neckbeard',
-			toNodeId: 'edgelord',
-			kind: 'handoff',
-			wireTag: '[NECKBEARD-DONE]',
-			summary:
-				'Built Slice S1 Auth Core: constant-time S256 PKCE verifier (crypto.timingSafeEqual) and Redis-backed 120s WebAuthn challenges; 18/18 tests green.',
-			verdict: 'pass',
-			timestampMs: now - 126_000,
-			latencyMs: 28_000,
-		},
-		{
-			stepIndex: 9,
-			postNumber: 9,
-			fromNodeId: 'hipster',
-			toNodeId: 'coordinator',
-			kind: 'handoff',
-			wireTag: '[HIPSTER-VERIFIED]',
-			summary:
-				'Shipped Slice S2 Passkey UX: PasskeyCard.tsx with conditional-mediation autofill, keyboard focus ring, clear cancel/retry path, and 0.00 CLS.',
-			verdict: 'pass',
-			timestampMs: now - 111_000,
-			latencyMs: 15_000,
-		},
-		{
-			stepIndex: 10,
-			postNumber: 10,
-			fromNodeId: 'measureup',
-			toNodeId: 'rainmaker',
-			kind: 'handoff',
-			wireTag: '[MEASUREUP-AUDIT]',
-			summary:
-				'Wired Slice S3 Auth Funnel: auth.pkce.complete, auth.passkey.prompt, and auth.passkey.success with p95 latency buckets and zero-PII scrubber test.',
-			verdict: 'pass',
-			timestampMs: now - 98_000,
-			latencyMs: 13_000,
-		},
-		{
-			stepIndex: 11,
-			postNumber: 11,
-			fromNodeId: 'edgelord',
-			toNodeId: 'neckbeard',
-			kind: 'review_reject',
-			wireTag: '[CREW-PUSHBACK]',
-			summary:
-				'HARD-BLOCK on S1: Cross-tab OAuth callback omits SameSite=Lax state cookie binding (CSRF risk) and WebAuthn assertion trusts req.headers.origin without an allowlist.',
-			verdict: 'reject',
-			timestampMs: now - 76_000,
-			latencyMs: 22_000,
-		},
-		{
-			stepIndex: 12,
-			postNumber: 12,
-			fromNodeId: 'neckbeard',
-			toNodeId: 'edgelord',
-			kind: 'handoff',
-			wireTag: '[NECKBEARD-DONE]',
-			summary:
-				'Patched Slice S1: bound encrypted __Host-oauth_state cookie (HttpOnly; Secure; SameSite=Lax), pinned WebAuthn RP origin to ALLOWED_ORIGINS, added 4 hostile tests (22/22 green).',
-			verdict: 'pass',
-			timestampMs: now - 48_000,
-			latencyMs: 28_000,
-		},
-		{
-			stepIndex: 13,
-			postNumber: 13,
-			fromNodeId: 'edgelord',
-			toNodeId: 'coordinator',
-			kind: 'review_pass',
-			wireTag: '[EDGELORD-REPORT]',
-			summary:
-				'Cleared Red-Team Gate on S1: PKCE plain downgrade -> 400, replayed nonce -> 401, forged RP origin -> 403, telemetry PII scan -> 0 hits.',
-			verdict: 'pass',
-			timestampMs: now - 24_000,
-			latencyMs: 24_000,
-		},
-		{
-			stepIndex: 14,
-			postNumber: 14,
-			fromNodeId: 'coordinator',
-			toNodeId: 'user',
-			kind: 'review_pass',
-			wireTag: '[HEADHONCHO-DECISION]',
-			summary:
-				'Verified Ship: 3/3 disjoint slices green, 22/22 tests passing, 1 hard-block pushback resolved pre-merge, all 6 specialist gates signed.',
-			verdict: 'pass',
-			timestampMs: now - 2_000,
-			latencyMs: 22_000,
-		},
-	];
-
-	const clampedStep =
-		atStep === null ? null : Math.max(1, Math.min(allSteps.length, Math.floor(atStep)));
-	const visibleSteps = clampedStep === null ? allSteps : allSteps.slice(0, clampedStep);
-	const progressPct =
-		clampedStep === null ? 100 : Math.round((clampedStep / allSteps.length) * 100);
-	const s1Status =
-		clampedStep === null || clampedStep >= 13
-			? 'verified'
-			: clampedStep === 11
-				? 'changes_requested'
-				: clampedStep === 12
-					? 'in_review'
-					: clampedStep >= 5
-						? 'working'
-						: 'queued';
-	const s2Status =
-		clampedStep === null || clampedStep >= 9 ? 'verified' : clampedStep >= 6 ? 'working' : 'queued';
-	const s3Status =
-		clampedStep === null || clampedStep >= 10
-			? 'verified'
-			: clampedStep >= 7
-				? 'working'
-				: 'queued';
-	const edgeStatus =
-		clampedStep === null || clampedStep >= 13
-			? 'verified'
-			: clampedStep >= 11
-				? 'in_review'
-				: 'working';
-
-	return {
-		taskId: 'sample-flashmob-preview',
-		revision: 1,
-		generatedAtMs: now,
-		overallProgressPct: progressPct,
-		activePhaseLabel: clampedStep === null ? 'Verified Ship' : `Replay Step ${clampedStep}`,
-		atStep: clampedStep,
-		totalSteps: allSteps.length,
-		boardAuditGates: {
-			disjointOwnership: 'pass',
-			verified1to4: 'pass',
-			idempotentBoard: 'pass',
-		},
-		segments: [
-			{
-				nodeId: 'rainmaker',
-				personaId: 'rainmaker',
-				label: 'Cutline (RainMaker)',
-				status: clampedStep !== null && clampedStep < 2 ? 'queued' : 'verified',
-				weight: 1,
-				completionPct: clampedStep !== null && clampedStep < 2 ? 0 : 100,
-			},
-			{
-				nodeId: 'propellerhead',
-				personaId: 'propellerhead',
-				label: 'DAG Blueprint (PropellerHead)',
-				status: clampedStep !== null && clampedStep < 4 ? 'queued' : 'verified',
-				weight: 1,
-				completionPct: clampedStep !== null && clampedStep < 4 ? 0 : 100,
-			},
-			{
-				nodeId: 'neckbeard',
-				personaId: 'neckbeard',
-				label: 'S1 Auth Core (NeckBeard)',
-				status: s1Status,
-				weight: 2,
-				completionPct: s1Status === 'verified' ? 100 : s1Status === 'queued' ? 0 : 75,
-			},
-			{
-				nodeId: 'hipster',
-				personaId: 'hipster',
-				label: 'S2 Passkey UX (Hipster)',
-				status: s2Status,
-				weight: 1,
-				completionPct: s2Status === 'verified' ? 100 : s2Status === 'queued' ? 0 : 65,
-			},
-			{
-				nodeId: 'measureup',
-				personaId: 'measureup',
-				label: 'S3 Auth Funnel (MeasureUp)',
-				status: s3Status,
-				weight: 1,
-				completionPct: s3Status === 'verified' ? 100 : s3Status === 'queued' ? 0 : 65,
-			},
-			{
-				nodeId: 'edgelord',
-				personaId: 'edgelord',
-				label: 'Red-Team Gate (EdgeLord)',
-				status: edgeStatus,
-				weight: 1,
-				completionPct: edgeStatus === 'verified' ? 100 : 60,
-			},
-		],
-		nodes: [
-			{
-				id: 'coordinator',
-				personaId: 'headhoncho',
-				displayName: 'HeadHoncho',
-				role: 'Coordinator',
-				kind: 'coordinator',
-				status: 'verified',
-				progressPct: 100,
-				ownedPaths: ['.crew/flashmob/sample-crew-run/board.md'],
-				checksHandles: ['hipster'],
-				waveNumber: 1,
-				layer: 0,
-				laneIndex: 0,
-				tokensTotal: 4200,
-				costUsd: 0.04,
-				vvProduced: 4,
-				reviewRounds: 1,
-				maxReviewRounds: 3,
-				lastActivityAtMs: now - 2_000,
-				clusterId: null,
-			},
-			{
-				id: 'rainmaker',
-				personaId: 'rainmaker',
-				displayName: 'RainMaker',
-				role: '80% MVP Cutline',
-				kind: 'worker',
-				status: clampedStep !== null && clampedStep < 2 ? 'queued' : 'verified',
-				progressPct: clampedStep !== null && clampedStep < 2 ? 0 : 100,
-				ownedPaths: ['docs/oauth-cutline.md'],
-				checksHandles: ['measureup'],
-				waveNumber: 1,
-				layer: 1,
-				laneIndex: 1,
-				tokensTotal: 5400,
-				costUsd: 0.04,
-				vvProduced: 6,
-				reviewRounds: 1,
-				maxReviewRounds: 3,
-				lastActivityAtMs: now - 208_000,
-				clusterId: null,
-			},
-			{
-				id: 'propellerhead',
-				personaId: 'propellerhead',
-				displayName: 'PropellerHead',
-				role: 'Disjoint DAG Spec',
-				kind: 'worker',
-				status: clampedStep !== null && clampedStep < 4 ? 'queued' : 'verified',
-				progressPct: clampedStep !== null && clampedStep < 4 ? 0 : 100,
-				ownedPaths: ['src/auth/contracts.ts'],
-				checksHandles: [],
-				waveNumber: 1,
-				layer: 1,
-				laneIndex: 2,
-				tokensTotal: 7200,
-				costUsd: 0.06,
-				vvProduced: 8,
-				reviewRounds: 1,
-				maxReviewRounds: 3,
-				lastActivityAtMs: now - 174_000,
-				clusterId: null,
-			},
-			{
-				id: 'neckbeard',
-				personaId: 'neckbeard',
-				displayName: 'NeckBeard',
-				role: 'S1 Auth Core',
-				kind: 'worker',
-				status: s1Status,
-				progressPct: s1Status === 'verified' ? 100 : s1Status === 'queued' ? 0 : 75,
-				ownedPaths: ['src/auth/pkce.ts', 'src/auth/webauthn.ts', 'tests/auth.spec.ts'],
-				checksHandles: [],
-				waveNumber: 2,
-				layer: 2,
-				laneIndex: 3,
-				tokensTotal: 16_800,
-				costUsd: 0.13,
-				vvProduced: 14,
-				reviewRounds: 2,
-				maxReviewRounds: 3,
-				lastActivityAtMs: now - 48_000,
-				clusterId: null,
-			},
-			{
-				id: 'hipster',
-				personaId: 'hipster',
-				displayName: 'Hipster',
-				role: 'S2 Passkey UX',
-				kind: 'worker',
-				status: s2Status,
-				progressPct: s2Status === 'verified' ? 100 : s2Status === 'queued' ? 0 : 65,
-				ownedPaths: ['src/web/login/PasskeyCard.tsx', 'src/web/login/useWebAuthn.ts'],
-				checksHandles: [],
-				waveNumber: 2,
-				layer: 2,
-				laneIndex: 4,
-				tokensTotal: 8400,
-				costUsd: 0.06,
-				vvProduced: 6,
-				reviewRounds: 1,
-				maxReviewRounds: 3,
-				lastActivityAtMs: now - 111_000,
-				clusterId: null,
-			},
-			{
-				id: 'measureup',
-				personaId: 'measureup',
-				displayName: 'MeasureUp',
-				role: 'S3 Auth Funnel',
-				kind: 'worker',
-				status: s3Status,
-				progressPct: s3Status === 'verified' ? 100 : s3Status === 'queued' ? 0 : 65,
-				ownedPaths: ['src/telemetry/authFunnel.ts', 'tests/authFunnel.spec.ts'],
-				checksHandles: [],
-				waveNumber: 2,
-				layer: 2,
-				laneIndex: 5,
-				tokensTotal: 6200,
-				costUsd: 0.04,
-				vvProduced: 4,
-				reviewRounds: 1,
-				maxReviewRounds: 3,
-				lastActivityAtMs: now - 98_000,
-				clusterId: null,
-			},
-			{
-				id: 'edgelord',
-				personaId: 'edgelord',
-				displayName: 'EdgeLord',
-				role: 'Red-Team Gate',
-				kind: 'verifier',
-				status: edgeStatus,
-				progressPct: edgeStatus === 'verified' ? 100 : 60,
-				ownedPaths: [],
-				checksHandles: ['neckbeard'],
-				waveNumber: 2,
-				layer: 3,
-				laneIndex: 6,
-				tokensTotal: 5800,
-				costUsd: 0.04,
-				vvProduced: 2,
-				reviewRounds: 2,
-				maxReviewRounds: 3,
-				lastActivityAtMs: now - 24_000,
-				clusterId: null,
-			},
-		],
-		edges: [
-			{
-				id: 'e-1',
-				fromNodeId: 'coordinator',
-				toNodeId: 'rainmaker',
-				kind: 'brief',
-				label: '[RAINMAKER-TASK]',
-				active: clampedStep === 2,
-				postNumber: 2,
-				timestampMs: now - 208_000,
-			},
-			{
-				id: 'e-2',
-				fromNodeId: 'rainmaker',
-				toNodeId: 'propellerhead',
-				kind: 'handoff',
-				label: '[PROPELLERHEAD-SPEC]',
-				active: clampedStep === 4,
-				postNumber: 4,
-				timestampMs: now - 174_000,
-			},
-			{
-				id: 'e-3',
-				fromNodeId: 'propellerhead',
-				toNodeId: 'neckbeard',
-				kind: 'owns_slice',
-				label: 'S1 Auth Core',
-				active: clampedStep === 5,
-				postNumber: 5,
-				timestampMs: now - 160_000,
-			},
-			{
-				id: 'e-4',
-				fromNodeId: 'propellerhead',
-				toNodeId: 'hipster',
-				kind: 'owns_slice',
-				label: 'S2 Passkey UX',
-				active: clampedStep === 6,
-				postNumber: 6,
-				timestampMs: now - 157_000,
-			},
-			{
-				id: 'e-5',
-				fromNodeId: 'propellerhead',
-				toNodeId: 'measureup',
-				kind: 'owns_slice',
-				label: 'S3 Auth Funnel',
-				active: clampedStep === 7,
-				postNumber: 7,
-				timestampMs: now - 154_000,
-			},
-			{
-				id: 'e-6',
-				fromNodeId: 'edgelord',
-				toNodeId: 'neckbeard',
-				kind: 'review_reject',
-				label: 'R1 Hard-Block',
-				active: clampedStep === 11,
-				postNumber: 11,
-				timestampMs: now - 76_000,
-			},
-			{
-				id: 'e-7',
-				fromNodeId: 'neckbeard',
-				toNodeId: 'edgelord',
-				kind: 'review_pass',
-				label: 'R2 Fail-Closed',
-				active: clampedStep === null || clampedStep >= 13,
-				postNumber: 13,
-				timestampMs: now - 24_000,
-			},
-		],
-		sequenceSteps: visibleSteps,
-		overflowClusters: [],
-		truncated: { nodesOmitted: 0, edgesOmitted: 0, stepsOmitted: 0 },
-		boardParseWarning: null,
-	};
+	const bridge = getCrewBridge();
+	if (!bridge || (method !== null && typeof bridge[method] !== 'function')) {
+		options.onMissing?.();
+		return resolveFallback();
+	}
+	try {
+		return await run(bridge);
+	} catch (err) {
+		const message = formatErrorMessage(err, options.stripIpcPrefix);
+		const handled = options.onError?.(err, message);
+		return handled !== undefined ? handled : resolveFallback();
+	} finally {
+		options.onFinally?.();
+	}
 }
 
 export interface CrewStoreState {
@@ -874,6 +325,7 @@ export interface CrewStoreState {
 	localInferenceError: string | null;
 
 	// UI state mutations
+	hydrateStoredPreferences: () => void;
 	setActiveTab: (tab: CrewModalTab) => void;
 	setSelectedTaskId: (taskId: string | null) => void;
 	setSelectedLiveSessionId: (sessionId: string | null) => void;
@@ -892,6 +344,7 @@ export interface CrewStoreState {
 	setFloatingPosition: (position: ModalPosition | null) => void;
 	setTxVisualLayout: (layout: CrewChoreographyLayout) => void;
 	setTxVisualCollapsed: (collapsed: boolean) => void;
+	startSampleRun: () => Promise<void>;
 	setSampleRunActive: (active: boolean) => void;
 	setBoardFilterQuery: (query: string) => void;
 	setBoardPersonaFilter: (personaId: string | null) => void;
@@ -1045,10 +498,10 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	workspaceScope: 'current',
 	workspaceHash: undefined,
 	sanitizedShareMode: false,
-	floating: readStoredFloating(),
-	floatingPosition: readStoredFloatPosition(),
-	txVisualLayout: readStoredTxVisualLayout(),
-	txVisualCollapsed: readStoredTxVisualCollapsed(),
+	floating: false,
+	floatingPosition: null,
+	txVisualLayout: 'score',
+	txVisualCollapsed: false,
 	sampleRunActive: false,
 	visibilityPaused: false,
 
@@ -1123,6 +576,23 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	modelEfficacyDrawer: null,
 	modelProfileSaving: false,
 
+	hydrateStoredPreferences: () => {
+		if (preferencesHydrated) return;
+		preferencesHydrated = true;
+		set((prev) => ({
+			floating: dirtyPreferences.floating ? prev.floating : readStoredFloating(),
+			floatingPosition: dirtyPreferences.floatingPosition
+				? prev.floatingPosition
+				: readStoredFloatPosition(),
+			txVisualLayout: dirtyPreferences.txVisualLayout
+				? prev.txVisualLayout
+				: readStoredTxVisualLayout(),
+			txVisualCollapsed: dirtyPreferences.txVisualCollapsed
+				? prev.txVisualCollapsed
+				: readStoredTxVisualCollapsed(),
+		}));
+	},
+
 	setActiveTab: (tab) => set({ activeTab: tab }),
 
 	setSelectedLiveSessionId: (sessionId) => set({ selectedLiveSessionId: sessionId }),
@@ -1169,7 +639,15 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		const state = get();
 		set({ atStep: step });
 		if (state.sampleRunActive) {
-			set({ graph: buildSampleCrewGraph(step) });
+			if (loadedDemoFixtures) {
+				set({ graph: loadedDemoFixtures.buildSampleCrewGraph(step) });
+				return;
+			}
+			const reqSeq = ++taskGraphReqSeq;
+			void loadDemoFixtures().then((fixtures) => {
+				if (reqSeq !== taskGraphReqSeq || !get().sampleRunActive) return;
+				set({ graph: fixtures.buildSampleCrewGraph(get().atStep) });
+			});
 			return;
 		}
 		if (state.selectedTaskId) {
@@ -1315,11 +793,13 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	},
 
 	setFloating: (floating) => {
+		dirtyPreferences.floating = true;
 		safeStorageSet(CREW_FLOATING_KEY, String(floating));
 		set({ floating });
 	},
 
 	setFloatingPosition: (position) => {
+		dirtyPreferences.floatingPosition = true;
 		if (position) {
 			safeStorageSet(CREW_FLOAT_POS_KEY, JSON.stringify(position));
 		}
@@ -1327,31 +807,69 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	},
 
 	setTxVisualLayout: (layout) => {
+		dirtyPreferences.txVisualLayout = true;
 		const validated: CrewChoreographyLayout = isCrewChoreographyLayout(layout) ? layout : 'score';
 		safeStorageSet(CREW_TX_VISUAL_LAYOUT_KEY, validated);
 		set({ txVisualLayout: validated });
 	},
 
 	setTxVisualCollapsed: (collapsed) => {
+		dirtyPreferences.txVisualCollapsed = true;
 		safeStorageSet(CREW_TX_VISUAL_COLLAPSED_KEY, String(collapsed));
 		set({ txVisualCollapsed: collapsed });
 	},
 
-	setSampleRunActive: (active) => {
-		if (active) {
-			taskGraphReqSeq += 1;
-			const sampleTask = buildSampleCrewTask();
+	startSampleRun: async () => {
+		const reqSeq = ++taskGraphReqSeq;
+		set({
+			sampleRunActive: true,
+			selectedTaskId: SAMPLE_TASK_ID,
+			atStep: null,
+			selectedNodeId: null,
+			graphLoading: !loadedDemoFixtures,
+			graphError: null,
+		});
+		try {
+			const fixtures = await loadDemoFixtures();
+			if (reqSeq !== taskGraphReqSeq || !get().sampleRunActive) return;
+			const sampleTask = fixtures.buildSampleCrewTask();
 			set({
 				sampleRunActive: true,
 				selectedTaskId: sampleTask.taskId,
-				atStep: null,
-				selectedNodeId: null,
-				graph: buildSampleCrewGraph(null),
+				graph: fixtures.buildSampleCrewGraph(get().atStep),
 				graphSanitized: null,
 				graphLoading: false,
 				graphError: null,
 			});
+		} catch (err) {
+			if (reqSeq !== taskGraphReqSeq || !get().sampleRunActive) return;
+			set({
+				graphLoading: false,
+				graphError: formatErrorMessage(err),
+			});
+		}
+	},
+
+	setSampleRunActive: (active) => {
+		if (active) {
+			if (loadedDemoFixtures) {
+				taskGraphReqSeq += 1;
+				const sampleTask = loadedDemoFixtures.buildSampleCrewTask();
+				set({
+					sampleRunActive: true,
+					selectedTaskId: sampleTask.taskId,
+					atStep: null,
+					selectedNodeId: null,
+					graph: loadedDemoFixtures.buildSampleCrewGraph(null),
+					graphSanitized: null,
+					graphLoading: false,
+					graphError: null,
+				});
+				return;
+			}
+			void get().startSampleRun();
 		} else {
+			taskGraphReqSeq += 1;
 			const tasks = get().tasks;
 			const firstRealId = tasks[0]?.taskId ?? null;
 			set({
@@ -1361,6 +879,8 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 				selectedNodeId: null,
 				graph: null,
 				graphSanitized: null,
+				graphLoading: false,
+				graphError: null,
 			});
 			if (firstRealId) {
 				void get().loadTaskGraph(firstRealId, null);
@@ -1395,11 +915,6 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	setSetupBannerDismissed: (dismissed) => set({ setupBannerDismissed: dismissed }),
 
 	loadSnapshot: async (options) => {
-		const bridge = getCrewBridge();
-		if (!bridge) {
-			set({ loading: false });
-			return;
-		}
 		const reqSeq = ++snapshotReqSeq;
 		const {
 			workspaceScope: initialScope,
@@ -1409,622 +924,670 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 			settings: existingSettings,
 		} = get();
 		const shouldHydrateSettings = existingSettings === null && options?.preserveScope !== true;
-		set({ loading: true, error: null });
-		try {
-			const [initialStatus, initialRoster, initialTasks, settings, banterHistory] =
-				await Promise.all([
-					bridge.getStatus({ workspaceScope: initialScope, workspaceHash }),
-					bridge.getRoster({ workspaceScope: initialScope, workspaceHash }),
-					bridge.listTasks({ workspaceScope: initialScope, workspaceHash, limit: 50 }),
-					bridge.getSettings(),
-					bridge.getBanterHistory({ limit: 25 }),
-				]);
-			if (reqSeq !== snapshotReqSeq) return;
 
-			let status = initialStatus;
-			let roster = initialRoster;
-			let tasks = initialTasks;
-
-			let effectiveScope = initialScope;
-			let hydratedScope = false;
-			let hydratedWindowMode: CrewWindowMode | undefined;
-			if (shouldHydrateSettings && settings) {
-				const liveBeforeHydrate = get();
-				if (
-					!liveBeforeHydrate.userModifiedWorkspaceScope &&
-					(settings.workspaceScope === 'all' || settings.workspaceScope === 'current')
-				) {
-					effectiveScope = settings.workspaceScope;
-					hydratedScope = true;
-				}
-				if (
-					!liveBeforeHydrate.userModifiedDossierWindowMode &&
-					(settings.defaultWindowMode === 'calendar' || settings.defaultWindowMode === 'rolling')
-				) {
-					hydratedWindowMode = settings.defaultWindowMode;
-				}
-				if (effectiveScope !== initialScope) {
-					const reScopedHash = get().workspaceHash;
-					[status, roster, tasks] = await Promise.all([
-						bridge.getStatus({ workspaceScope: effectiveScope, workspaceHash: reScopedHash }),
-						bridge.getRoster({ workspaceScope: effectiveScope, workspaceHash: reScopedHash }),
-						bridge.listTasks({
-							workspaceScope: effectiveScope,
-							workspaceHash: reScopedHash,
-							limit: 50,
-						}),
+		await withCrewBridge(
+			null,
+			async (bridge) => {
+				set({ loading: true, error: null });
+				const [initialStatus, initialRoster, initialTasks, settings, banterHistory] =
+					await Promise.all([
+						bridge.getStatus({ workspaceScope: initialScope, workspaceHash }),
+						bridge.getRoster({ workspaceScope: initialScope, workspaceHash }),
+						bridge.listTasks({ workspaceScope: initialScope, workspaceHash, limit: 50 }),
+						bridge.getSettings(),
+						bridge.getBanterHistory({ limit: 25 }),
 					]);
-					if (reqSeq !== snapshotReqSeq) return;
+				if (reqSeq !== snapshotReqSeq) return;
+
+				let status = initialStatus;
+				let roster = initialRoster;
+				let tasks = initialTasks;
+
+				let effectiveScope = initialScope;
+				let hydratedScope = false;
+				let hydratedWindowMode: CrewWindowMode | undefined;
+				if (shouldHydrateSettings && settings) {
+					const liveBeforeHydrate = get();
+					if (
+						!liveBeforeHydrate.userModifiedWorkspaceScope &&
+						(settings.workspaceScope === 'all' || settings.workspaceScope === 'current')
+					) {
+						effectiveScope = settings.workspaceScope;
+						hydratedScope = true;
+					}
+					if (
+						!liveBeforeHydrate.userModifiedDossierWindowMode &&
+						(settings.defaultWindowMode === 'calendar' || settings.defaultWindowMode === 'rolling')
+					) {
+						hydratedWindowMode = settings.defaultWindowMode;
+					}
+					if (effectiveScope !== initialScope) {
+						const reScopedHash = get().workspaceHash;
+						[status, roster, tasks] = await Promise.all([
+							bridge.getStatus({ workspaceScope: effectiveScope, workspaceHash: reScopedHash }),
+							bridge.getRoster({ workspaceScope: effectiveScope, workspaceHash: reScopedHash }),
+							bridge.listTasks({
+								workspaceScope: effectiveScope,
+								workspaceHash: reScopedHash,
+								limit: 50,
+							}),
+						]);
+						if (reqSeq !== snapshotReqSeq) return;
+					}
 				}
+
+				const liveState = get();
+				statusReqSeq += 1;
+				const effectiveSelectedTaskId = liveState.sampleRunActive
+					? liveState.selectedTaskId
+					: selectedTaskId && tasks.some((t) => t.taskId === selectedTaskId)
+						? selectedTaskId
+						: (tasks[0]?.taskId ?? null);
+
+				set((prev) => {
+					const syncedDossier =
+						prev.dossier && !prev.dossier.sanitized && !prev.sanitizedShareMode
+							? (() => {
+									const refreshed = roster.find(
+										(p) => p.id.toLowerCase() === prev.dossier!.profile.id.toLowerCase()
+									);
+									return refreshed ? { ...prev.dossier, profile: refreshed } : prev.dossier;
+								})()
+							: prev.dossier;
+					return {
+						status,
+						roster,
+						dossier: syncedDossier,
+						tasks,
+						settings,
+						...(hydratedScope && !prev.userModifiedWorkspaceScope
+							? { workspaceScope: effectiveScope }
+							: {}),
+						...(hydratedWindowMode && !prev.userModifiedDossierWindowMode
+							? { dossierWindowMode: hydratedWindowMode }
+							: {}),
+						banterHistory,
+						selectedTaskId: effectiveSelectedTaskId,
+						loading: false,
+						error: null,
+					};
+				});
+
+				if (!sampleRunActive && !get().sampleRunActive && effectiveSelectedTaskId) {
+					await get().loadTaskGraph(effectiveSelectedTaskId, get().atStep);
+				} else if (!sampleRunActive && !get().sampleRunActive) {
+					taskGraphReqSeq += 1;
+					set({ graph: null, graphSanitized: null, graphLoading: false, graphError: null });
+				}
+			},
+			{
+				fallback: undefined,
+				onMissing: () => set({ loading: false }),
+				onError: (_err, message) => {
+					if (reqSeq !== snapshotReqSeq) return;
+					set({ loading: false, error: message });
+				},
 			}
-
-			const liveState = get();
-			statusReqSeq += 1;
-			const effectiveSelectedTaskId = liveState.sampleRunActive
-				? liveState.selectedTaskId
-				: selectedTaskId && tasks.some((t) => t.taskId === selectedTaskId)
-					? selectedTaskId
-					: (tasks[0]?.taskId ?? null);
-
-			set((prev) => {
-				const syncedDossier =
-					prev.dossier && !prev.dossier.sanitized && !prev.sanitizedShareMode
-						? (() => {
-								const refreshed = roster.find(
-									(p) => p.id.toLowerCase() === prev.dossier!.profile.id.toLowerCase()
-								);
-								return refreshed ? { ...prev.dossier, profile: refreshed } : prev.dossier;
-							})()
-						: prev.dossier;
-				return {
-					status,
-					roster,
-					dossier: syncedDossier,
-					tasks,
-					settings,
-					...(hydratedScope && !prev.userModifiedWorkspaceScope
-						? { workspaceScope: effectiveScope }
-						: {}),
-					...(hydratedWindowMode && !prev.userModifiedDossierWindowMode
-						? { dossierWindowMode: hydratedWindowMode }
-						: {}),
-					banterHistory,
-					selectedTaskId: effectiveSelectedTaskId,
-					loading: false,
-					error: null,
-				};
-			});
-
-			if (!sampleRunActive && !get().sampleRunActive && effectiveSelectedTaskId) {
-				await get().loadTaskGraph(effectiveSelectedTaskId, get().atStep);
-			} else if (!sampleRunActive && !get().sampleRunActive) {
-				taskGraphReqSeq += 1;
-				set({ graph: null, graphSanitized: null, graphLoading: false, graphError: null });
-			}
-		} catch (err) {
-			if (reqSeq !== snapshotReqSeq) return;
-			set({
-				loading: false,
-				error: err instanceof Error ? err.message : String(err),
-			});
-		}
+		);
 	},
 
 	loadStatus: async () => {
-		const bridge = getCrewBridge();
-		if (!bridge?.getStatus) return null;
 		const reqSeq = ++statusReqSeq;
-		try {
-			const status = await bridge.getStatus({
-				workspaceScope: get().workspaceScope,
-				workspaceHash: get().workspaceHash,
-			});
-			if (reqSeq !== statusReqSeq) return get().status;
-			set({ status });
-			return status;
-		} catch {
-			return get().status;
-		}
+		return withCrewBridge(
+			'getStatus',
+			async (bridge) => {
+				const status = await bridge.getStatus({
+					workspaceScope: get().workspaceScope,
+					workspaceHash: get().workspaceHash,
+				});
+				if (reqSeq !== statusReqSeq) return get().status;
+				set({ status });
+				return status;
+			},
+			{
+				fallback: null,
+				onError: () => get().status,
+			}
+		);
 	},
 
 	loadTaskGraph: async (taskId, atStep) => {
-		if (get().sampleRunActive && taskId === 'sample-flashmob-preview') {
-			taskGraphReqSeq += 1;
+		if (get().sampleRunActive && taskId === SAMPLE_TASK_ID) {
+			const reqSeq = ++taskGraphReqSeq;
+			const fixtures = await loadDemoFixtures();
+			if (reqSeq !== taskGraphReqSeq || !get().sampleRunActive) return;
 			set({
-				graph: buildSampleCrewGraph(atStep ?? null),
+				graph: fixtures.buildSampleCrewGraph(atStep ?? null),
 				graphSanitized: null,
 				graphLoading: false,
 				graphError: null,
 			});
 			return;
 		}
-		const bridge = getCrewBridge();
-		if (!bridge) return;
 		const reqSeq = ++taskGraphReqSeq;
 		const reqSanitized = get().sanitizedShareMode;
 		const effectiveStep = atStep === undefined ? get().atStep : atStep;
-		const prev = get();
-		const clearIncompatibleGraph =
-			!prev.sampleRunActive &&
-			prev.graph !== null &&
-			(reqSanitized ? prev.graphSanitized !== true : prev.graphSanitized === true);
-		set({
-			graphLoading: true,
-			graphError: null,
-			...(clearIncompatibleGraph ? { graph: null, graphSanitized: null } : {}),
-		});
-		try {
-			const graph = await bridge.getTaskGraph({
-				taskId,
-				atStep: effectiveStep ?? undefined,
-				sanitized: reqSanitized,
-			});
-			if (reqSeq !== taskGraphReqSeq || get().sanitizedShareMode !== reqSanitized) return;
-			set({ graph, graphSanitized: reqSanitized, graphLoading: false, graphError: null });
-		} catch (err) {
-			if (reqSeq !== taskGraphReqSeq) return;
-			set({
-				graphLoading: false,
-				graphError: err instanceof Error ? err.message : String(err),
-			});
-		}
+
+		await withCrewBridge(
+			null,
+			async (bridge) => {
+				const prev = get();
+				const clearIncompatibleGraph =
+					!prev.sampleRunActive &&
+					prev.graph !== null &&
+					(reqSanitized ? prev.graphSanitized !== true : prev.graphSanitized === true);
+				set({
+					graphLoading: true,
+					graphError: null,
+					...(clearIncompatibleGraph ? { graph: null, graphSanitized: null } : {}),
+				});
+				const graph = await bridge.getTaskGraph({
+					taskId,
+					atStep: effectiveStep ?? undefined,
+					sanitized: reqSanitized,
+				});
+				if (reqSeq !== taskGraphReqSeq || get().sanitizedShareMode !== reqSanitized) return;
+				set({ graph, graphSanitized: reqSanitized, graphLoading: false, graphError: null });
+			},
+			{
+				fallback: undefined,
+				onError: (_err, message) => {
+					if (reqSeq !== taskGraphReqSeq) return;
+					set({ graphLoading: false, graphError: message });
+				},
+			}
+		);
 	},
 
 	loadDossier: async (personaId, horizon, windowMode) => {
-		const bridge = getCrewBridge();
-		if (!bridge) return;
 		const reqSeq = ++dossierReqSeq;
 		const state = get();
 		const nextHorizon = horizon ?? state.dossierHorizon;
 		const nextMode = windowMode ?? state.dossierWindowMode;
-		const clearIncompatibleDossier =
-			state.dossier !== null &&
-			(state.dossier.profile.id !== personaId ||
-				state.dossier.sanitized !== state.sanitizedShareMode);
-		set({
-			dossierLoading: true,
-			dossierError: null,
-			...(clearIncompatibleDossier ? { dossier: null } : {}),
-		});
-		try {
-			const dossier = await bridge.getDossier({
-				personaId,
-				horizon: nextHorizon,
-				windowMode: nextMode,
-				workspaceScope: state.workspaceScope,
-				workspaceHash: state.workspaceHash,
-				sanitized: state.sanitizedShareMode,
-			});
-			if (reqSeq !== dossierReqSeq) return;
-			set({
-				dossier,
-				dossierHorizon: nextHorizon,
-				dossierWindowMode: nextMode,
-				dossierLoading: false,
-				dossierError: null,
-			});
-		} catch (err) {
-			if (reqSeq !== dossierReqSeq) return;
-			set({
-				dossierLoading: false,
-				dossierError: err instanceof Error ? err.message : String(err),
-			});
-		}
+
+		await withCrewBridge(
+			null,
+			async (bridge) => {
+				const clearIncompatibleDossier =
+					state.dossier !== null &&
+					(state.dossier.profile.id !== personaId ||
+						state.dossier.sanitized !== state.sanitizedShareMode);
+				set({
+					dossierLoading: true,
+					dossierError: null,
+					...(clearIncompatibleDossier ? { dossier: null } : {}),
+				});
+				const dossier = await bridge.getDossier({
+					personaId,
+					horizon: nextHorizon,
+					windowMode: nextMode,
+					workspaceScope: state.workspaceScope,
+					workspaceHash: state.workspaceHash,
+					sanitized: state.sanitizedShareMode,
+				});
+				if (reqSeq !== dossierReqSeq) return;
+				set({
+					dossier,
+					dossierHorizon: nextHorizon,
+					dossierWindowMode: nextMode,
+					dossierLoading: false,
+					dossierError: null,
+				});
+			},
+			{
+				fallback: undefined,
+				onError: (_err, message) => {
+					if (reqSeq !== dossierReqSeq) return;
+					set({ dossierLoading: false, dossierError: message });
+				},
+			}
+		);
 	},
 
 	refreshHighlight: async (personaId, horizon, ai = false) => {
-		const bridge = getCrewBridge();
-		if (!bridge) return;
 		const state = get();
 		const reqWindowMode = state.dossierWindowMode;
 		const reqWorkspaceScope = state.workspaceScope;
 		const reqWorkspaceHash = state.workspaceHash;
 		const reqSanitized = state.sanitizedShareMode;
-		try {
-			const updated = await bridge.refreshHighlight({
-				personaId,
-				horizon,
-				windowMode: reqWindowMode,
-				ai,
-				workspaceScope: reqWorkspaceScope,
-				workspaceHash: reqWorkspaceHash,
-				sanitized: reqSanitized,
-			});
-			set((prev) => {
-				if (
-					!prev.dossier ||
-					prev.dossier.profile.id !== personaId ||
-					prev.dossierWindowMode !== reqWindowMode ||
-					prev.workspaceScope !== reqWorkspaceScope ||
-					prev.workspaceHash !== reqWorkspaceHash ||
-					prev.sanitizedShareMode !== reqSanitized ||
-					(updated.windowMode && updated.windowMode !== prev.dossierWindowMode)
-				) {
-					return prev;
-				}
-				return {
-					dossier: {
-						...prev.dossier,
-						highlights: {
-							...prev.dossier.highlights,
-							[horizon]: updated,
-						},
-					},
-				};
-			});
-		} catch (err) {
-			const curr = get();
-			if (
-				curr.dossier?.profile.id === personaId &&
-				curr.dossierWindowMode === reqWindowMode &&
-				curr.workspaceScope === reqWorkspaceScope &&
-				curr.workspaceHash === reqWorkspaceHash &&
-				curr.sanitizedShareMode === reqSanitized
-			) {
-				set({ dossierError: err instanceof Error ? err.message : String(err) });
-			}
-		}
-	},
 
-	applyRosterAction: async (action) => {
-		const bridge = getCrewBridge();
-		if (!bridge) return null;
-		try {
-			const state = get();
-			const enrichedAction: CrewRosterAction =
-				action.action === 'pinHighlight'
-					? {
-							...action,
-							windowMode: action.windowMode ?? state.dossierWindowMode,
-							workspaceScope: action.workspaceScope ?? state.workspaceScope,
-							workspaceHash: action.workspaceHash ?? state.workspaceHash,
-							workspaceScopeKey:
-								action.workspaceScopeKey ??
-								(state.workspaceScope === 'all' ? 'all' : (state.workspaceHash ?? 'current')),
-						}
-					: action;
-			const updatedProfile = await bridge.applyRosterAction(enrichedAction);
-			let shouldReloadSanitizedDossier = false;
-			set((prev) => {
-				const matchesOpenDossier =
-					prev.dossier !== null && prev.dossier.profile.id === updatedProfile.id;
-				const isSanitizedDossier = Boolean(prev.dossier?.sanitized || prev.sanitizedShareMode);
-				if (matchesOpenDossier && isSanitizedDossier) {
-					shouldReloadSanitizedDossier = true;
-				}
-				return {
-					roster: prev.roster.some((p) => p.id === updatedProfile.id)
-						? prev.roster.map((p) => (p.id === updatedProfile.id ? updatedProfile : p))
-						: [...prev.roster, updatedProfile],
-					dossier:
-						matchesOpenDossier && !isSanitizedDossier
-							? { ...prev.dossier!, profile: updatedProfile }
-							: prev.dossier,
-				};
-			});
-			if (
-				action.action === 'kudos' ||
-				action.action === 'pinHighlight' ||
-				shouldReloadSanitizedDossier
-			) {
-				const targetId = get().dossierModalPersonaId ?? get().selectedPersonaId;
-				if (targetId === action.personaId) {
-					void get().loadDossier(targetId);
-				}
-			}
-			return updatedProfile;
-		} catch (err) {
-			set({ error: err instanceof Error ? err.message : String(err) });
-			return null;
-		}
-	},
-
-	triggerBanter: async (kind, personaId, targetPersonaId, ai = false, userMessage) => {
-		const bridge = getCrewBridge();
-		if (!bridge) return null;
-		try {
-			const event = await bridge.triggerBanter({
-				kind,
-				personaId,
-				targetPersonaId,
-				workspaceHash: get().workspaceHash,
-				ai,
-				...(userMessage ? { userMessage } : {}),
-			});
-			set((prev) => ({
-				banterHistory: [event, ...prev.banterHistory].slice(0, 50),
-			}));
-			if (kind === 'poke') {
-				const profile = get().roster.find((p) => p.id === event.personaId);
-				set({
-					activePokeBubble: {
-						personaId: event.personaId,
-						displayName: profile?.displayName ?? event.personaId,
-						text: event.reply,
-						createdAtMs: event.createdAtMs,
-					},
+		await withCrewBridge(
+			null,
+			async (bridge) => {
+				const updated = await bridge.refreshHighlight({
+					personaId,
+					horizon,
+					windowMode: reqWindowMode,
+					ai,
+					workspaceScope: reqWorkspaceScope,
+					workspaceHash: reqWorkspaceHash,
+					sanitized: reqSanitized,
 				});
+				set((prev) => {
+					if (
+						!prev.dossier ||
+						prev.dossier.profile.id !== personaId ||
+						prev.dossierWindowMode !== reqWindowMode ||
+						prev.workspaceScope !== reqWorkspaceScope ||
+						prev.workspaceHash !== reqWorkspaceHash ||
+						prev.sanitizedShareMode !== reqSanitized ||
+						(updated.windowMode && updated.windowMode !== prev.dossierWindowMode)
+					) {
+						return prev;
+					}
+					return {
+						dossier: {
+							...prev.dossier,
+							highlights: {
+								...prev.dossier.highlights,
+								[horizon]: updated,
+							},
+						},
+					};
+				});
+			},
+			{
+				fallback: undefined,
+				onError: (_err, message) => {
+					const curr = get();
+					if (
+						curr.dossier?.profile.id === personaId &&
+						curr.dossierWindowMode === reqWindowMode &&
+						curr.workspaceScope === reqWorkspaceScope &&
+						curr.workspaceHash === reqWorkspaceHash &&
+						curr.sanitizedShareMode === reqSanitized
+					) {
+						set({ dossierError: message });
+					}
+				},
 			}
-			return event;
-		} catch (err) {
-			set({ error: err instanceof Error ? err.message : String(err) });
-			return null;
-		}
+		);
 	},
+
+	applyRosterAction: async (action) =>
+		withCrewBridge(
+			null,
+			async (bridge) => {
+				const state = get();
+				const enrichedAction: CrewRosterAction =
+					action.action === 'pinHighlight'
+						? {
+								...action,
+								windowMode: action.windowMode ?? state.dossierWindowMode,
+								workspaceScope: action.workspaceScope ?? state.workspaceScope,
+								workspaceHash: action.workspaceHash ?? state.workspaceHash,
+								workspaceScopeKey:
+									action.workspaceScopeKey ??
+									(state.workspaceScope === 'all' ? 'all' : (state.workspaceHash ?? 'current')),
+							}
+						: action;
+				const updatedProfile = await bridge.applyRosterAction(enrichedAction);
+				let shouldReloadSanitizedDossier = false;
+				set((prev) => {
+					const matchesOpenDossier =
+						prev.dossier !== null && prev.dossier.profile.id === updatedProfile.id;
+					const isSanitizedDossier = Boolean(prev.dossier?.sanitized || prev.sanitizedShareMode);
+					if (matchesOpenDossier && isSanitizedDossier) {
+						shouldReloadSanitizedDossier = true;
+					}
+					return {
+						roster: prev.roster.some((p) => p.id === updatedProfile.id)
+							? prev.roster.map((p) => (p.id === updatedProfile.id ? updatedProfile : p))
+							: [...prev.roster, updatedProfile],
+						dossier:
+							matchesOpenDossier && !isSanitizedDossier
+								? { ...prev.dossier!, profile: updatedProfile }
+								: prev.dossier,
+					};
+				});
+				if (
+					action.action === 'kudos' ||
+					action.action === 'pinHighlight' ||
+					shouldReloadSanitizedDossier
+				) {
+					const targetId = get().dossierModalPersonaId ?? get().selectedPersonaId;
+					if (targetId === action.personaId) {
+						void get().loadDossier(targetId);
+					}
+				}
+				return updatedProfile;
+			},
+			{
+				fallback: null,
+				onError: (_err, message) => {
+					set({ error: message });
+				},
+			}
+		),
+
+	triggerBanter: async (kind, personaId, targetPersonaId, ai = false, userMessage) =>
+		withCrewBridge(
+			null,
+			async (bridge) => {
+				const event = await bridge.triggerBanter({
+					kind,
+					personaId,
+					targetPersonaId,
+					workspaceHash: get().workspaceHash,
+					ai,
+					...(userMessage ? { userMessage } : {}),
+				});
+				set((prev) => ({
+					banterHistory: [event, ...prev.banterHistory].slice(0, 50),
+				}));
+				if (kind === 'poke') {
+					const profile = get().roster.find((p) => p.id === event.personaId);
+					set({
+						activePokeBubble: {
+							personaId: event.personaId,
+							displayName: profile?.displayName ?? event.personaId,
+							text: event.reply,
+							createdAtMs: event.createdAtMs,
+						},
+					});
+				}
+				return event;
+			},
+			{
+				fallback: null,
+				onError: (_err, message) => {
+					set({ error: message });
+				},
+			}
+		),
 
 	loadBanterHistory: async (personaId, limit = 25) => {
-		const bridge = getCrewBridge();
-		if (!bridge) return;
-		try {
-			const history = await bridge.getBanterHistory({ personaId, limit });
-			set({ banterHistory: history });
-		} catch {
-			// Preserve prior history on transient fetch failure.
-		}
+		await withCrewBridge(
+			null,
+			async (bridge) => {
+				const history = await bridge.getBanterHistory({ personaId, limit });
+				set({ banterHistory: history });
+			},
+			{ fallback: undefined }
+		);
 	},
 
 	loadSettings: async () => {
-		const bridge = getCrewBridge();
-		if (!bridge) return;
-		try {
-			const settings = await bridge.getSettings();
-			const prev = get();
-			const isInitialHydration = prev.settings === null;
-			const shouldHydrateScope =
-				isInitialHydration &&
-				!prev.userModifiedWorkspaceScope &&
-				(settings.workspaceScope === 'all' || settings.workspaceScope === 'current');
-			const shouldHydrateWindowMode =
-				isInitialHydration &&
-				!prev.userModifiedDossierWindowMode &&
-				(settings.defaultWindowMode === 'calendar' || settings.defaultWindowMode === 'rolling');
-			const nextScope = shouldHydrateScope ? settings.workspaceScope : prev.workspaceScope;
-			const nextWindowMode = shouldHydrateWindowMode
-				? settings.defaultWindowMode
-				: prev.dossierWindowMode;
-			const scopeChanged = nextScope !== prev.workspaceScope;
-			const windowModeChanged = nextWindowMode !== prev.dossierWindowMode;
+		await withCrewBridge(
+			null,
+			async (bridge) => {
+				const settings = await bridge.getSettings();
+				const prev = get();
+				const isInitialHydration = prev.settings === null;
+				const shouldHydrateScope =
+					isInitialHydration &&
+					!prev.userModifiedWorkspaceScope &&
+					(settings.workspaceScope === 'all' || settings.workspaceScope === 'current');
+				const shouldHydrateWindowMode =
+					isInitialHydration &&
+					!prev.userModifiedDossierWindowMode &&
+					(settings.defaultWindowMode === 'calendar' || settings.defaultWindowMode === 'rolling');
+				const nextScope = shouldHydrateScope ? settings.workspaceScope : prev.workspaceScope;
+				const nextWindowMode = shouldHydrateWindowMode
+					? settings.defaultWindowMode
+					: prev.dossierWindowMode;
+				const scopeChanged = nextScope !== prev.workspaceScope;
+				const windowModeChanged = nextWindowMode !== prev.dossierWindowMode;
 
-			if (scopeChanged) {
-				snapshotReqSeq += 1;
-				statusReqSeq += 1;
-				taskGraphReqSeq += 1;
-				dossierReqSeq += 1;
-				modelEfficacySeq += 1;
-				pushbacksReqSeq += 1;
-				meterReqSeq += 1;
-			} else if (windowModeChanged) {
-				dossierReqSeq += 1;
-			}
+				if (scopeChanged) {
+					snapshotReqSeq += 1;
+					statusReqSeq += 1;
+					taskGraphReqSeq += 1;
+					dossierReqSeq += 1;
+					modelEfficacySeq += 1;
+					pushbacksReqSeq += 1;
+					meterReqSeq += 1;
+				} else if (windowModeChanged) {
+					dossierReqSeq += 1;
+				}
 
-			set((current) => ({
-				settings,
-				...(shouldHydrateScope ? { workspaceScope: nextScope } : {}),
-				...(shouldHydrateWindowMode ? { dossierWindowMode: nextWindowMode } : {}),
-				...(scopeChanged
-					? {
-							status: null,
-							tasks: [],
-							selectedTaskId: current.sampleRunActive ? current.selectedTaskId : null,
-							selectedNodeId: current.sampleRunActive ? current.selectedNodeId : null,
-							atStep: current.sampleRunActive ? current.atStep : null,
-							graph: current.sampleRunActive ? current.graph : null,
-							graphSanitized: current.sampleRunActive ? current.graphSanitized : null,
-							graphLoading: false,
-							graphError: null,
-							dossier: null,
-							dossierLoading: false,
-							dossierError: null,
-							pushbacks: [],
-							pushbacksLoading: false,
-							meterSnapshot: null,
-							modelEfficacy: current.activeTab === 'models' ? current.modelEfficacy : null,
-							modelEfficacyFilterKey:
-								current.activeTab === 'models' ? current.modelEfficacyFilterKey : null,
-							modelEfficacyLoading: false,
-							modelEfficacyError: null,
-						}
-					: windowModeChanged
+				set((current) => ({
+					settings,
+					...(shouldHydrateScope ? { workspaceScope: nextScope } : {}),
+					...(shouldHydrateWindowMode ? { dossierWindowMode: nextWindowMode } : {}),
+					...(scopeChanged
 						? {
+								status: null,
+								tasks: [],
+								selectedTaskId: current.sampleRunActive ? current.selectedTaskId : null,
+								selectedNodeId: current.sampleRunActive ? current.selectedNodeId : null,
+								atStep: current.sampleRunActive ? current.atStep : null,
+								graph: current.sampleRunActive ? current.graph : null,
+								graphSanitized: current.sampleRunActive ? current.graphSanitized : null,
+								graphLoading: false,
+								graphError: null,
 								dossier: null,
 								dossierLoading: false,
 								dossierError: null,
+								pushbacks: [],
+								pushbacksLoading: false,
+								meterSnapshot: null,
+								modelEfficacy: current.activeTab === 'models' ? current.modelEfficacy : null,
+								modelEfficacyFilterKey:
+									current.activeTab === 'models' ? current.modelEfficacyFilterKey : null,
+								modelEfficacyLoading: false,
+								modelEfficacyError: null,
 							}
-						: {}),
-			}));
+						: windowModeChanged
+							? {
+									dossier: null,
+									dossierLoading: false,
+									dossierError: null,
+								}
+							: {}),
+				}));
 
-			const next = get();
-			const dossierId = next.dossierModalPersonaId ?? next.selectedPersonaId;
-			if (scopeChanged) {
-				void next.loadSnapshot({ preserveScope: true });
-				if (dossierId) {
-					void next.loadDossier(dossierId);
+				const next = get();
+				const dossierId = next.dossierModalPersonaId ?? next.selectedPersonaId;
+				if (scopeChanged) {
+					void next.loadSnapshot({ preserveScope: true });
+					if (dossierId) {
+						void next.loadDossier(dossierId);
+					}
+					if (next.activeTab === 'models') {
+						void next.loadModelEfficacy();
+					}
+					void next.loadPushbacks();
+					void next.loadMeter();
+				} else if (windowModeChanged && dossierId) {
+					void next.loadDossier(dossierId, next.dossierHorizon, nextWindowMode);
 				}
-				if (next.activeTab === 'models') {
-					void next.loadModelEfficacy();
-				}
-				void next.loadPushbacks();
-				void next.loadMeter();
-			} else if (windowModeChanged && dossierId) {
-				void next.loadDossier(dossierId, next.dossierHorizon, nextWindowMode);
-			}
-		} catch {
-			// Keep existing settings if IPC is unavailable.
-		}
+			},
+			{ fallback: undefined }
+		);
 	},
 
-	updateSettings: async (patch) => {
-		const bridge = getCrewBridge();
-		if (!bridge) return null;
-		try {
-			const prev = get();
-			const updated = await bridge.updateSettings(patch);
-			const scopeChanged = updated.workspaceScope !== prev.workspaceScope;
-			const windowModeChanged = updated.defaultWindowMode !== prev.dossierWindowMode;
-			if (scopeChanged) {
-				taskGraphReqSeq += 1;
-				dossierReqSeq += 1;
-				modelEfficacySeq += 1;
-				pushbacksReqSeq += 1;
-				meterReqSeq += 1;
-			} else if (windowModeChanged) {
-				dossierReqSeq += 1;
-			}
-			set((current) => ({
-				settings: updated,
-				workspaceScope: updated.workspaceScope,
-				dossierWindowMode: updated.defaultWindowMode,
-				...(scopeChanged
-					? {
-							selectedNodeId: null,
-							atStep: null,
-							graph: current.sampleRunActive ? current.graph : null,
-							graphSanitized: current.sampleRunActive ? current.graphSanitized : null,
-							graphLoading: false,
-							graphError: null,
-							dossier: null,
-							dossierLoading: false,
-							dossierError: null,
-							pushbacks: [],
-							pushbacksLoading: false,
-							meterSnapshot: null,
-							modelEfficacy: current.activeTab === 'models' ? current.modelEfficacy : null,
-							modelEfficacyFilterKey:
-								current.activeTab === 'models' ? current.modelEfficacyFilterKey : null,
-							modelEfficacyLoading: false,
-							modelEfficacyError: null,
-						}
-					: windowModeChanged
+	updateSettings: async (patch) =>
+		withCrewBridge(
+			null,
+			async (bridge) => {
+				const prev = get();
+				const updated = await bridge.updateSettings(patch);
+				const scopeChanged = updated.workspaceScope !== prev.workspaceScope;
+				const windowModeChanged = updated.defaultWindowMode !== prev.dossierWindowMode;
+				if (scopeChanged) {
+					taskGraphReqSeq += 1;
+					dossierReqSeq += 1;
+					modelEfficacySeq += 1;
+					pushbacksReqSeq += 1;
+					meterReqSeq += 1;
+				} else if (windowModeChanged) {
+					dossierReqSeq += 1;
+				}
+				set((current) => ({
+					settings: updated,
+					workspaceScope: updated.workspaceScope,
+					dossierWindowMode: updated.defaultWindowMode,
+					...(scopeChanged
 						? {
+								selectedNodeId: null,
+								atStep: null,
+								graph: current.sampleRunActive ? current.graph : null,
+								graphSanitized: current.sampleRunActive ? current.graphSanitized : null,
+								graphLoading: false,
+								graphError: null,
 								dossier: null,
 								dossierLoading: false,
 								dossierError: null,
+								pushbacks: [],
+								pushbacksLoading: false,
+								meterSnapshot: null,
+								modelEfficacy: current.activeTab === 'models' ? current.modelEfficacy : null,
+								modelEfficacyFilterKey:
+									current.activeTab === 'models' ? current.modelEfficacyFilterKey : null,
+								modelEfficacyLoading: false,
+								modelEfficacyError: null,
 							}
-						: {}),
-			}));
-			const next = get();
-			const dossierId = next.dossierModalPersonaId ?? next.selectedPersonaId;
-			if (scopeChanged) {
-				void next.loadSnapshot({ preserveScope: true });
-				if (dossierId) {
-					void next.loadDossier(dossierId);
+						: windowModeChanged
+							? {
+									dossier: null,
+									dossierLoading: false,
+									dossierError: null,
+								}
+							: {}),
+				}));
+				const next = get();
+				const dossierId = next.dossierModalPersonaId ?? next.selectedPersonaId;
+				if (scopeChanged) {
+					void next.loadSnapshot({ preserveScope: true });
+					if (dossierId) {
+						void next.loadDossier(dossierId);
+					}
+					if (next.activeTab === 'models') {
+						void next.loadModelEfficacy();
+					}
+					void next.loadPushbacks();
+					void next.loadMeter();
+				} else if (windowModeChanged && dossierId) {
+					void next.loadDossier(dossierId, next.dossierHorizon, updated.defaultWindowMode);
 				}
-				if (next.activeTab === 'models') {
-					void next.loadModelEfficacy();
-				}
-				void next.loadPushbacks();
-				void next.loadMeter();
-			} else if (windowModeChanged && dossierId) {
-				void next.loadDossier(dossierId, next.dossierHorizon, updated.defaultWindowMode);
+				return updated;
+			},
+			{
+				fallback: null,
+				onError: (_err, message) => {
+					set({ error: message });
+				},
 			}
-			return updated;
-		} catch (err) {
-			set({ error: err instanceof Error ? err.message : String(err) });
-			return null;
-		}
-	},
+		),
 
-	exportDiagram: async (taskId, format) => {
-		const bridge = getCrewBridge();
-		if (!bridge) return null;
-		try {
-			return await bridge.exportDiagram({
-				taskId,
-				view: get().diagramView,
-				format,
-				atStep: get().atStep ?? undefined,
-				sanitized: get().sanitizedShareMode,
-			});
-		} catch (err) {
-			set({ graphError: err instanceof Error ? err.message : String(err) });
-			return null;
-		}
-	},
+	exportDiagram: async (taskId, format) =>
+		withCrewBridge(
+			null,
+			(bridge) =>
+				bridge.exportDiagram({
+					taskId,
+					view: get().diagramView,
+					format,
+					atStep: get().atStep ?? undefined,
+					sanitized: get().sanitizedShareMode,
+				}),
+			{
+				fallback: null,
+				onError: (_err, message) => {
+					set({ graphError: message });
+				},
+			}
+		),
 
-	exportDossier: async (personaId, format = 'md', includeBanter = false) => {
-		const bridge = getCrewBridge();
-		if (!bridge) return null;
-		const state = get();
-		try {
-			return await bridge.exportDossier({
-				personaId,
-				horizon: state.dossierHorizon,
-				windowMode: state.dossierWindowMode,
-				workspaceScope: state.workspaceScope,
-				workspaceHash: state.workspaceHash,
-				format,
-				includeBanter,
-				sanitized: state.sanitizedShareMode,
-			});
-		} catch (err) {
-			set({ dossierError: err instanceof Error ? err.message : String(err) });
-			return null;
-		}
-	},
+	exportDossier: async (personaId, format = 'md', includeBanter = false) =>
+		withCrewBridge(
+			null,
+			(bridge) => {
+				const state = get();
+				return bridge.exportDossier({
+					personaId,
+					horizon: state.dossierHorizon,
+					windowMode: state.dossierWindowMode,
+					workspaceScope: state.workspaceScope,
+					workspaceHash: state.workspaceHash,
+					format,
+					includeBanter,
+					sanitized: state.sanitizedShareMode,
+				});
+			},
+			{
+				fallback: null,
+				onError: (_err, message) => {
+					set({ dossierError: message });
+				},
+			}
+		),
 
-	runChaosDrill: async () => {
-		const bridge = getCrewBridge();
-		if (!bridge) return null;
-		try {
-			const report = await bridge.runChaosDrill();
-			set({ chaosDrillReport: report });
-			return report;
-		} catch (err) {
-			set({ error: err instanceof Error ? err.message : String(err) });
-			return null;
-		}
-	},
+	runChaosDrill: async () =>
+		withCrewBridge(
+			null,
+			async (bridge) => {
+				const report = await bridge.runChaosDrill();
+				set({ chaosDrillReport: report });
+				return report;
+			},
+			{
+				fallback: null,
+				onError: (_err, message) => {
+					set({ error: message });
+				},
+			}
+		),
 
-	probeLocalInference: async (req) => {
-		const bridge = getCrewBridge();
-		if (!bridge?.probeLocalInference) return null;
-		set({ localInferenceProbing: true, localInferenceError: null });
-		try {
-			const result = await bridge.probeLocalInference(req);
-			set({
-				localInferenceProbe: result,
-				localInferenceProbing: false,
-				localInferenceError: result.reachable ? null : (result.error ?? null),
-			});
-			return result;
-		} catch (err) {
-			set({
-				localInferenceProbe: null,
-				localInferenceProbing: false,
-				localInferenceError: formatSetupIpcError(err),
-			});
-			return null;
-		}
-	},
+	probeLocalInference: async (req) =>
+		withCrewBridge(
+			'probeLocalInference',
+			async (bridge) => {
+				set({ localInferenceProbing: true, localInferenceError: null });
+				const result = await bridge.probeLocalInference!(req);
+				set({
+					localInferenceProbe: result,
+					localInferenceProbing: false,
+					localInferenceError: result.reachable ? null : (result.error ?? null),
+				});
+				return result;
+			},
+			{
+				fallback: null,
+				stripIpcPrefix: true,
+				onError: (_err, message) => {
+					set({
+						localInferenceProbe: null,
+						localInferenceProbing: false,
+						localInferenceError: message,
+					});
+				},
+			}
+		),
 
 	forceRefresh: async () => {
-		const bridge = getCrewBridge();
-		if (!bridge) return;
-		set({ loading: true, error: null });
-		try {
-			await bridge.refresh();
-			await get().loadSnapshot();
-			if (get().activeTab === 'models') {
-				await get().loadModelEfficacy();
+		await withCrewBridge(
+			null,
+			async (bridge) => {
+				set({ loading: true, error: null });
+				await bridge.refresh();
+				await get().loadSnapshot();
+				if (get().activeTab === 'models') {
+					await get().loadModelEfficacy();
+				}
+			},
+			{
+				fallback: undefined,
+				onError: (_err, message) => {
+					set({ loading: false, error: message });
+				},
 			}
-		} catch (err) {
-			set({
-				loading: false,
-				error: err instanceof Error ? err.message : String(err),
-			});
-		}
+		);
 	},
 
 	setVisibility: async (paused, options) => {
 		const wasPaused = get().visibilityPaused;
 		set({ visibilityPaused: paused });
-		const bridge = getCrewBridge();
-		if (!bridge?.setVisibility) return;
-		try {
-			await bridge.setVisibility({ paused });
-		} catch {
-			// Ignore when Crew is disabled or preload lacks setVisibility.
-		}
+		const dispatched = await withCrewBridge(
+			'setVisibility',
+			async (bridge) => {
+				await bridge.setVisibility!({ paused });
+				return true;
+			},
+			{ fallback: false }
+		);
+		if (!dispatched) return;
 		if (wasPaused && !paused && !get().visibilityPaused && options?.skipRefresh !== true) {
 			// Refresh stale caches upon resuming from hidden/blurred visibility pause.
 			const state = get();
@@ -2041,162 +1604,165 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		}
 	},
 
-	loadSetupStatus: async () => {
-		const bridge = getCrewBridge();
-		if (!bridge?.getSetupStatus) return null;
-		set({ setupLoading: true, setupError: null });
-		try {
-			const readiness = await bridge.getSetupStatus();
-			set({ setupReadiness: readiness, setupLoading: false, setupError: null });
-			return readiness;
-		} catch (err) {
-			set({
-				setupLoading: false,
-				setupError: formatSetupIpcError(err),
-			});
-			return null;
-		}
-	},
-
-	previewSetupInstall: async (opts) => {
-		const bridge = getCrewBridge();
-		if (!bridge?.previewSetupInstall) return null;
-		set({ setupLoading: true, setupError: null });
-		try {
-			const plan = await bridge.previewSetupInstall(opts);
-			set({ setupPlan: plan, setupLoading: false, setupError: null });
-			return plan;
-		} catch (err) {
-			set({
-				setupLoading: false,
-				setupError: formatSetupIpcError(err),
-			});
-			return null;
-		}
-	},
-
-	installCrew: async (opts) => {
-		const bridge = getCrewBridge();
-		if (!bridge?.installCrew) return null;
-		set({
-			setupInstalling: true,
-			setupError: null,
-			setupLastOperation: 'install',
-			setupLastUpdateOpts: null,
-			setupBannerDismissed: false,
-		});
-		try {
-			const receipt = await bridge.installCrew(opts);
-			set({
-				setupValidation: receipt,
-				setupReadiness: receipt.readiness,
-				setupInstalling: false,
-				setupError: receipt.passed ? null : receipt.summary,
-				...(receipt.passed ? { setupLastOperation: null } : {}),
-			});
-			void get().loadSnapshot();
-			return receipt;
-		} catch (err) {
-			set({
-				setupInstalling: false,
-				setupError: formatSetupIpcError(err),
-			});
-			return null;
-		}
-	},
-
-	updateCrew: async (opts) => {
-		const bridge = getCrewBridge();
-		if (!bridge?.updateCrew) return null;
-		set({
-			setupInstalling: true,
-			setupError: null,
-			setupLastOperation: 'update',
-			setupLastUpdateOpts: opts ? { ...opts } : null,
-			setupBannerDismissed: false,
-		});
-		try {
-			const receipt = await bridge.updateCrew(opts);
-			set({
-				setupValidation: receipt,
-				setupReadiness: receipt.readiness,
-				setupInstalling: false,
-				setupError: receipt.passed ? null : receipt.summary,
-				...(receipt.passed ? { setupLastOperation: null, setupLastUpdateOpts: null } : {}),
-			});
-			void get().loadSnapshot();
-			return receipt;
-		} catch (err) {
-			set({
-				setupInstalling: false,
-				setupError: formatSetupIpcError(err),
-			});
-			return null;
-		}
-	},
-
-	validateCrewSetup: async () => {
-		const bridge = getCrewBridge();
-		if (!bridge?.validateCrewSetup) return null;
-		set({ setupLoading: true, setupError: null });
-		try {
-			const receipt = await bridge.validateCrewSetup();
-			set({
-				setupValidation: receipt,
-				setupReadiness: receipt.readiness,
-				setupLoading: false,
-				setupError: receipt.passed ? null : receipt.summary,
-			});
-			return receipt;
-		} catch (err) {
-			set({
-				setupLoading: false,
-				setupError: formatSetupIpcError(err),
-			});
-			return null;
-		}
-	},
-
-	cancelSetupInstall: async () => {
-		const bridge = getCrewBridge();
-		if (!bridge?.cancelSetupInstall) return false;
-		try {
-			const res = await bridge.cancelSetupInstall();
-			if (res.cancelled) {
-				set({ setupInstalling: false });
+	loadSetupStatus: async () =>
+		withCrewBridge(
+			'getSetupStatus',
+			async (bridge) => {
+				set({ setupLoading: true, setupError: null });
+				const readiness = await bridge.getSetupStatus!();
+				set({ setupReadiness: readiness, setupLoading: false, setupError: null });
+				return readiness;
+			},
+			{
+				fallback: null,
+				stripIpcPrefix: true,
+				onError: (_err, message) => {
+					set({ setupLoading: false, setupError: message });
+				},
 			}
-			return res.cancelled;
-		} catch {
-			return false;
-		}
-	},
+		),
+
+	previewSetupInstall: async (opts) =>
+		withCrewBridge(
+			'previewSetupInstall',
+			async (bridge) => {
+				set({ setupLoading: true, setupError: null });
+				const plan = await bridge.previewSetupInstall!(opts);
+				set({ setupPlan: plan, setupLoading: false, setupError: null });
+				return plan;
+			},
+			{
+				fallback: null,
+				stripIpcPrefix: true,
+				onError: (_err, message) => {
+					set({ setupLoading: false, setupError: message });
+				},
+			}
+		),
+
+	installCrew: async (opts) =>
+		withCrewBridge(
+			'installCrew',
+			async (bridge) => {
+				set({
+					setupInstalling: true,
+					setupError: null,
+					setupLastOperation: 'install',
+					setupLastUpdateOpts: null,
+					setupBannerDismissed: false,
+				});
+				const receipt = await bridge.installCrew!(opts);
+				set({
+					setupValidation: receipt,
+					setupReadiness: receipt.readiness,
+					setupInstalling: false,
+					setupError: receipt.passed ? null : receipt.summary,
+					...(receipt.passed ? { setupLastOperation: null } : {}),
+				});
+				void get().loadSnapshot();
+				return receipt;
+			},
+			{
+				fallback: null,
+				stripIpcPrefix: true,
+				onError: (_err, message) => {
+					set({ setupInstalling: false, setupError: message });
+				},
+			}
+		),
+
+	updateCrew: async (opts) =>
+		withCrewBridge(
+			'updateCrew',
+			async (bridge) => {
+				set({
+					setupInstalling: true,
+					setupError: null,
+					setupLastOperation: 'update',
+					setupLastUpdateOpts: opts ? { ...opts } : null,
+					setupBannerDismissed: false,
+				});
+				const receipt = await bridge.updateCrew!(opts);
+				set({
+					setupValidation: receipt,
+					setupReadiness: receipt.readiness,
+					setupInstalling: false,
+					setupError: receipt.passed ? null : receipt.summary,
+					...(receipt.passed ? { setupLastOperation: null, setupLastUpdateOpts: null } : {}),
+				});
+				void get().loadSnapshot();
+				return receipt;
+			},
+			{
+				fallback: null,
+				stripIpcPrefix: true,
+				onError: (_err, message) => {
+					set({ setupInstalling: false, setupError: message });
+				},
+			}
+		),
+
+	validateCrewSetup: async () =>
+		withCrewBridge(
+			'validateCrewSetup',
+			async (bridge) => {
+				set({ setupLoading: true, setupError: null });
+				const receipt = await bridge.validateCrewSetup!();
+				set({
+					setupValidation: receipt,
+					setupReadiness: receipt.readiness,
+					setupLoading: false,
+					setupError: receipt.passed ? null : receipt.summary,
+				});
+				return receipt;
+			},
+			{
+				fallback: null,
+				stripIpcPrefix: true,
+				onError: (_err, message) => {
+					set({ setupLoading: false, setupError: message });
+				},
+			}
+		),
+
+	cancelSetupInstall: async () =>
+		withCrewBridge(
+			'cancelSetupInstall',
+			async (bridge) => {
+				const res = await bridge.cancelSetupInstall!();
+				if (res.cancelled) {
+					set({ setupInstalling: false });
+				}
+				return res.cancelled;
+			},
+			{ fallback: false }
+		),
 
 	// Phase 6 Control Loop & Watchdog actions
 	requestDraftSquad: async (req) => {
 		const reqSeq = ++draftReqSeq;
-		const bridge = getCrewBridge();
-		if (!bridge?.draftSquad) {
-			set({ draftLoading: false, draftError: null, draftIntentSeq: reqSeq });
-			return null;
-		}
-		set({ draftLoading: true, draftError: null, draftIntentSeq: reqSeq });
-		try {
-			const draft = await bridge.draftSquad({
-				workspaceHash: get().workspaceHash,
-				...req,
-			});
-			if (reqSeq !== draftReqSeq) return null;
-			set({ activeDraft: draft, draftLoading: false, draftError: null });
-			return draft;
-		} catch (err) {
-			if (reqSeq !== draftReqSeq) return null;
-			set({
-				activeDraft: null,
-				draftLoading: false,
-				draftError: err instanceof Error ? err.message : String(err),
-			});
-			return null;
-		}
+		return withCrewBridge(
+			'draftSquad',
+			async (bridge) => {
+				set({ draftLoading: true, draftError: null, draftIntentSeq: reqSeq });
+				const draft = await bridge.draftSquad!({
+					workspaceHash: get().workspaceHash,
+					...req,
+				});
+				if (reqSeq !== draftReqSeq) return null;
+				set({ activeDraft: draft, draftLoading: false, draftError: null });
+				return draft;
+			},
+			{
+				fallback: null,
+				onMissing: () => set({ draftLoading: false, draftError: null, draftIntentSeq: reqSeq }),
+				onError: (_err, message) => {
+					if (reqSeq !== draftReqSeq) return null;
+					set({ activeDraft: null, draftLoading: false, draftError: message });
+					return null;
+				},
+			}
+		);
 	},
 
 	setActiveDraft: (draft) => {
@@ -2213,235 +1779,254 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	},
 
 	loadPushbacks: async (includeResolved = false) => {
-		const bridge = getCrewBridge();
-		if (!bridge?.listPushbacks) return [];
 		const reqSeq = ++pushbacksReqSeq;
-		set({ pushbacksLoading: true });
-		try {
-			const items = await bridge.listPushbacks({
-				workspaceHash: get().workspaceHash,
-				workspaceScope: get().workspaceScope,
-				includeResolved,
-			});
-			if (reqSeq !== pushbacksReqSeq) return get().pushbacks;
-			set({ pushbacks: items, pushbacksLoading: false });
-			return items;
-		} catch {
-			if (reqSeq !== pushbacksReqSeq) return get().pushbacks;
-			set({ pushbacksLoading: false });
-			return get().pushbacks;
-		}
+		return withCrewBridge(
+			'listPushbacks',
+			async (bridge) => {
+				set({ pushbacksLoading: true });
+				const items = await bridge.listPushbacks!({
+					workspaceHash: get().workspaceHash,
+					workspaceScope: get().workspaceScope,
+					includeResolved,
+				});
+				if (reqSeq !== pushbacksReqSeq) return get().pushbacks;
+				set({ pushbacks: items, pushbacksLoading: false });
+				return items;
+			},
+			{
+				fallback: () => [],
+				onError: () => {
+					if (reqSeq === pushbacksReqSeq) {
+						set({ pushbacksLoading: false });
+					}
+					return get().pushbacks;
+				},
+			}
+		);
 	},
 
-	resolvePushback: async (req) => {
-		const bridge = getCrewBridge();
-		if (!bridge?.resolvePushback) return null;
-		const resolvingKey = `${req.workspaceHash ?? ''}:${req.pushbackId}`;
-		set({ resolvingPushbackId: resolvingKey });
-		try {
-			const receipt = await bridge.resolvePushback(req);
-			set((state) => {
-				if (!receipt.ok) {
-					return { resolvingPushbackId: null, lastPushbackReceipt: receipt };
-				}
-				const matchesTarget = (pb: CrewPushbackItem): boolean =>
-					pb.pushbackId === req.pushbackId &&
-					(!req.workspaceHash || !pb.workspaceHash || pb.workspaceHash === req.workspaceHash);
-				const nextPushbacks = state.pushbacks.map((pb) =>
-					matchesTarget(pb)
-						? {
-								...pb,
-								status: receipt.status,
-								resolutionReason: receipt.reasonRedacted,
-								resolutionSource: receipt.persistedTo === 'none' ? null : receipt.persistedTo,
-								resolvedAtMs: receipt.resolvedAtMs,
-							}
-						: pb
-				);
-				// Optimistic live UML node flip from blocked -> verified (approve) or working (override)
-				// Strictly limited to the resolved pushback's live task graph (never replay or another task).
-				let nextGraph = state.graph;
-				const matchedPushback = state.pushbacks.find(matchesTarget);
-				const targetTaskId = receipt.item?.taskId ?? matchedPushback?.taskId ?? null;
-				const isLiveMatchingGraph =
-					Boolean(state.graph) &&
-					!state.sampleRunActive &&
-					state.atStep === null &&
-					targetTaskId !== null &&
-					state.graph!.taskId === targetTaskId &&
-					(state.selectedTaskId === null || state.selectedTaskId === targetTaskId);
-				if (isLiveMatchingGraph && state.graph) {
-					const targetPersona =
-						receipt.item?.personaId ?? matchedPushback?.personaId ?? req.personaId;
-					if (targetPersona) {
-						nextGraph = {
-							...state.graph,
-							nodes: state.graph.nodes.map((node) =>
-								node.personaId === targetPersona && node.status === 'blocked'
-									? { ...node, status: req.action === 'approve' ? 'verified' : 'working' }
-									: node
-							),
-						};
+	resolvePushback: async (req) =>
+		withCrewBridge(
+			'resolvePushback',
+			async (bridge) => {
+				const resolvingKey = `${req.workspaceHash ?? ''}:${req.pushbackId}`;
+				set({ resolvingPushbackId: resolvingKey });
+				const receipt = await bridge.resolvePushback!(req);
+				set((state) => {
+					if (!receipt.ok) {
+						return { resolvingPushbackId: null, lastPushbackReceipt: receipt };
 					}
-				}
-				return {
-					resolvingPushbackId: null,
-					lastPushbackReceipt: receipt,
-					pushbacks: nextPushbacks,
-					graph: nextGraph,
-				};
-			});
-			return receipt;
-		} catch (err) {
-			set({ resolvingPushbackId: null });
-			return {
-				ok: false,
-				journalId: null,
-				pushbackId: req.pushbackId,
-				action: req.action,
-				status: 'open',
-				persistedTo: 'none',
-				crewCliSynced: false,
-				cliExitCode: null,
-				reasonRedacted: null,
-				actor: 'human-desktop',
-				resolvedAtMs: Date.now(),
-				item: null,
-				errorCode: 'CLI_ERROR',
-				error: err instanceof Error ? err.message : String(err),
-			};
-		}
-	},
+					const matchesTarget = (pb: CrewPushbackItem): boolean =>
+						pb.pushbackId === req.pushbackId &&
+						(!req.workspaceHash || !pb.workspaceHash || pb.workspaceHash === req.workspaceHash);
+					const nextPushbacks = state.pushbacks.map((pb) =>
+						matchesTarget(pb)
+							? {
+									...pb,
+									status: receipt.status,
+									resolutionReason: receipt.reasonRedacted,
+									resolutionSource: receipt.persistedTo === 'none' ? null : receipt.persistedTo,
+									resolvedAtMs: receipt.resolvedAtMs,
+								}
+							: pb
+					);
+					// Optimistic live UML node flip from blocked -> verified (approve) or working (override)
+					// Strictly limited to the resolved pushback's live task graph (never replay or another task).
+					let nextGraph = state.graph;
+					const matchedPushback = state.pushbacks.find(matchesTarget);
+					const targetTaskId = receipt.item?.taskId ?? matchedPushback?.taskId ?? null;
+					const isLiveMatchingGraph =
+						Boolean(state.graph) &&
+						!state.sampleRunActive &&
+						state.atStep === null &&
+						targetTaskId !== null &&
+						state.graph!.taskId === targetTaskId &&
+						(state.selectedTaskId === null || state.selectedTaskId === targetTaskId);
+					if (isLiveMatchingGraph && state.graph) {
+						const targetPersona =
+							receipt.item?.personaId ?? matchedPushback?.personaId ?? req.personaId;
+						if (targetPersona) {
+							nextGraph = {
+								...state.graph,
+								nodes: state.graph.nodes.map((node) =>
+									node.personaId === targetPersona && node.status === 'blocked'
+										? { ...node, status: req.action === 'approve' ? 'verified' : 'working' }
+										: node
+								),
+							};
+						}
+					}
+					return {
+						resolvingPushbackId: null,
+						lastPushbackReceipt: receipt,
+						pushbacks: nextPushbacks,
+						graph: nextGraph,
+					};
+				});
+				return receipt;
+			},
+			{
+				fallback: null,
+				onError: (_err, message) => {
+					set({ resolvingPushbackId: null });
+					return {
+						ok: false,
+						journalId: null,
+						pushbackId: req.pushbackId,
+						action: req.action,
+						status: 'open',
+						persistedTo: 'none',
+						crewCliSynced: false,
+						cliExitCode: null,
+						reasonRedacted: null,
+						actor: 'human-desktop',
+						resolvedAtMs: Date.now(),
+						item: null,
+						errorCode: 'CLI_ERROR',
+						error: message,
+					};
+				},
+			}
+		),
 
 	setFocusedPushbackId: (pushbackId) => set({ focusedPushbackId: pushbackId }),
 
 	loadPosture: async (workspaceId) => {
-		const bridge = getCrewBridge();
-		if (!bridge?.getPosture) return null;
 		const reqSeq = ++postureReqSeq;
 		const targetWorkspaceId = workspaceId ?? get().workspaceHash;
-		set((prev) => ({
-			postureLoading: true,
-			postureError: null,
-			...(prev.posture &&
-			targetWorkspaceId !== undefined &&
-			prev.posture.workspaceId !== targetWorkspaceId
-				? { posture: null }
-				: {}),
-		}));
-		try {
-			const posture = await bridge.getPosture({
-				workspaceId: targetWorkspaceId,
-			});
-			if (reqSeq !== postureReqSeq) return get().posture;
-			if (workspaceId === undefined && targetWorkspaceId !== get().workspaceHash) {
-				return get().posture;
+		return withCrewBridge(
+			'getPosture',
+			async (bridge) => {
+				set((prev) => ({
+					postureLoading: true,
+					postureError: null,
+					...(prev.posture &&
+					targetWorkspaceId !== undefined &&
+					prev.posture.workspaceId !== targetWorkspaceId
+						? { posture: null }
+						: {}),
+				}));
+				const posture = await bridge.getPosture!({
+					workspaceId: targetWorkspaceId,
+				});
+				if (reqSeq !== postureReqSeq) return get().posture;
+				if (workspaceId === undefined && targetWorkspaceId !== get().workspaceHash) {
+					return get().posture;
+				}
+				set({ posture, postureLoading: false, postureError: null });
+				return posture;
+			},
+			{
+				fallback: null,
+				onError: (_err, message) => {
+					if (reqSeq !== postureReqSeq) return get().posture;
+					if (workspaceId === undefined && targetWorkspaceId !== get().workspaceHash) {
+						return null;
+					}
+					set({ postureLoading: false, postureError: message });
+					return null;
+				},
 			}
-			set({ posture, postureLoading: false, postureError: null });
-			return posture;
-		} catch (err) {
-			if (reqSeq !== postureReqSeq) return get().posture;
-			if (workspaceId === undefined && targetWorkspaceId !== get().workspaceHash) {
-				return null;
-			}
-			set({
-				postureLoading: false,
-				postureError: err instanceof Error ? err.message : String(err),
-			});
-			return null;
-		}
+		);
 	},
 
 	setPosture: async (req) => {
-		const bridge = getCrewBridge();
-		if (!bridge?.setPosture) return null;
 		const targetWorkspaceId = req.workspaceId ?? get().workspaceHash;
 		const saveSeq = ++postureSaveReqSeq;
 		const startReadSeq = postureReqSeq;
-		set({ postureSaving: true, postureError: null });
-		try {
-			const updated = await bridge.setPosture({
-				...req,
-				workspaceId: targetWorkspaceId,
-			});
-			const isSameWorkspace = get().workspaceHash === targetWorkspaceId;
-			if (isSameWorkspace) {
-				// Only invalidate older reads for the same workspace; never cancel a newer read.
-				if (postureReqSeq === startReadSeq) {
-					postureReqSeq += 1;
-				}
-				if (saveSeq === postureSaveReqSeq) {
-					set({ posture: updated, postureSaving: false, postureError: null });
-				}
-			} else if (saveSeq === postureSaveReqSeq) {
-				set({ postureSaving: false });
-			}
-			return updated;
-		} catch (err) {
-			const isSameWorkspace = get().workspaceHash === targetWorkspaceId;
-			if (saveSeq === postureSaveReqSeq) {
-				set({
-					postureSaving: false,
-					...(isSameWorkspace
-						? { postureError: err instanceof Error ? err.message : String(err) }
-						: {}),
+		return withCrewBridge(
+			'setPosture',
+			async (bridge) => {
+				set({ postureSaving: true, postureError: null });
+				const updated = await bridge.setPosture!({
+					...req,
+					workspaceId: targetWorkspaceId,
 				});
+				const isSameWorkspace = get().workspaceHash === targetWorkspaceId;
+				if (isSameWorkspace) {
+					// Only invalidate older reads for the same workspace; never cancel a newer read.
+					if (postureReqSeq === startReadSeq) {
+						postureReqSeq += 1;
+					}
+					if (saveSeq === postureSaveReqSeq) {
+						set({ posture: updated, postureSaving: false, postureError: null });
+					}
+				} else if (saveSeq === postureSaveReqSeq) {
+					set({ postureSaving: false });
+				}
+				return updated;
+			},
+			{
+				fallback: null,
+				onError: (_err, message) => {
+					const isSameWorkspace = get().workspaceHash === targetWorkspaceId;
+					if (saveSeq === postureSaveReqSeq) {
+						set({
+							postureSaving: false,
+							...(isSameWorkspace ? { postureError: message } : {}),
+						});
+					}
+					return null;
+				},
 			}
-			return null;
-		}
+		);
 	},
 
 	loadMeter: async () => {
-		const bridge = getCrewBridge();
-		if (!bridge?.getMeter) return null;
 		const reqSeq = ++meterReqSeq;
-		try {
-			const snapshot = await bridge.getMeter({
-				workspaceId: get().workspaceHash,
-				workspaceScope: get().workspaceScope,
-			});
-			if (reqSeq !== meterReqSeq) return get().meterSnapshot;
-			set({ meterSnapshot: snapshot });
-			return snapshot;
-		} catch {
-			return get().meterSnapshot;
-		}
-	},
-
-	acknowledgeWatchdogAlert: async (req) => {
-		const bridge = getCrewBridge();
-		if (!bridge?.acknowledgeWatchdogAlert) return false;
-		try {
-			const res = await bridge.acknowledgeWatchdogAlert(req);
-			if (res.acknowledged) {
-				set((state) => ({
-					meterSnapshot: state.meterSnapshot
-						? {
-								...state.meterSnapshot,
-								alerts: state.meterSnapshot.alerts.map((a) =>
-									a.alertId === req.alertId ? { ...a, acknowledged: true } : a
-								),
-							}
-						: null,
-				}));
+		return withCrewBridge(
+			'getMeter',
+			async (bridge) => {
+				const snapshot = await bridge.getMeter!({
+					workspaceId: get().workspaceHash,
+					workspaceScope: get().workspaceScope,
+				});
+				if (reqSeq !== meterReqSeq) return get().meterSnapshot;
+				set({ meterSnapshot: snapshot });
+				return snapshot;
+			},
+			{
+				fallback: null,
+				onError: () => get().meterSnapshot,
 			}
-			return res.acknowledged;
-		} catch {
-			return false;
-		}
+		);
 	},
 
-	loadFederationPeers: async () => {
-		const bridge = getCrewBridge();
-		if (!bridge?.listFederationPeers) return [];
-		try {
-			const peers = await bridge.listFederationPeers();
-			set({ federationPeers: peers });
-			return peers;
-		} catch {
-			return get().federationPeers;
-		}
-	},
+	acknowledgeWatchdogAlert: async (req) =>
+		withCrewBridge(
+			'acknowledgeWatchdogAlert',
+			async (bridge) => {
+				const res = await bridge.acknowledgeWatchdogAlert!(req);
+				if (res.acknowledged) {
+					set((state) => ({
+						meterSnapshot: state.meterSnapshot
+							? {
+									...state.meterSnapshot,
+									alerts: state.meterSnapshot.alerts.map((a) =>
+										a.alertId === req.alertId ? { ...a, acknowledged: true } : a
+									),
+								}
+							: null,
+					}));
+				}
+				return res.acknowledged;
+			},
+			{ fallback: false }
+		),
+
+	loadFederationPeers: async () =>
+		withCrewBridge(
+			'listFederationPeers',
+			async (bridge) => {
+				const peers = await bridge.listFederationPeers!();
+				set({ federationPeers: peers });
+				return peers;
+			},
+			{
+				fallback: () => [],
+				onError: () => get().federationPeers,
+			}
+		),
 
 	selectFederationPeer: async (peerId) => {
 		const reqSeq = ++federationPeerReqSeq;
@@ -2455,23 +2040,29 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 			federationSnapshot: peerChanged ? null : prev.federationSnapshot,
 			federationLoading: true,
 		}));
-		const bridge = getCrewBridge();
-		if (!bridge?.getFederationSnapshot) {
-			if (reqSeq === federationPeerReqSeq) {
-				set({ federationLoading: false });
+		return withCrewBridge(
+			'getFederationSnapshot',
+			async (bridge) => {
+				const snapshot = await bridge.getFederationSnapshot!({ peerId });
+				if (reqSeq !== federationPeerReqSeq) return get().federationSnapshot;
+				set({ federationSnapshot: snapshot, federationLoading: false });
+				return snapshot;
+			},
+			{
+				fallback: null,
+				onMissing: () => {
+					if (reqSeq === federationPeerReqSeq) {
+						set({ federationLoading: false });
+					}
+				},
+				onError: () => {
+					if (reqSeq === federationPeerReqSeq) {
+						set({ federationLoading: false });
+					}
+					return get().federationSnapshot;
+				},
 			}
-			return null;
-		}
-		try {
-			const snapshot = await bridge.getFederationSnapshot({ peerId });
-			if (reqSeq !== federationPeerReqSeq) return get().federationSnapshot;
-			set({ federationSnapshot: snapshot, federationLoading: false });
-			return snapshot;
-		} catch {
-			if (reqSeq !== federationPeerReqSeq) return get().federationSnapshot;
-			set({ federationLoading: false });
-			return get().federationSnapshot;
-		}
+		);
 	},
 
 	setModelEfficacyLens: (lens) => {
@@ -2527,129 +2118,120 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 			modelEfficacyError: null,
 		});
 
-		const bridge = getCrewBridge();
-		if (!bridge?.getModelEfficacy) {
-			if (reqSeq === modelEfficacySeq) {
-				set({ modelEfficacyLoading: false });
+		return withCrewBridge(
+			'getModelEfficacy',
+			async (bridge) => {
+				const report = await bridge.getModelEfficacy!({
+					...overrides,
+					lens,
+					horizon,
+					groupVersions,
+					workspaceScope,
+					workspaceHash,
+				});
+				if (reqSeq !== modelEfficacySeq) return get().modelEfficacy;
+				modelEfficacyReportFilterKeys.set(report, requestFilterKey);
+				set({
+					modelEfficacy: report,
+					modelEfficacyFilterKey: requestFilterKey,
+					modelEfficacyLoading: false,
+					modelEfficacyError: null,
+				});
+				return report;
+			},
+			{
+				fallback: null,
+				stripIpcPrefix: true,
+				onMissing: () => {
+					if (reqSeq === modelEfficacySeq) {
+						set({ modelEfficacyLoading: false });
+					}
+				},
+				onError: (_err, message) => {
+					if (reqSeq !== modelEfficacySeq) return null;
+					set({ modelEfficacyLoading: false, modelEfficacyError: message });
+					return null;
+				},
 			}
-			return null;
-		}
-
-		try {
-			const report = await bridge.getModelEfficacy({
-				...overrides,
-				lens,
-				horizon,
-				groupVersions,
-				workspaceScope,
-				workspaceHash,
-			});
-			if (reqSeq !== modelEfficacySeq) return get().modelEfficacy;
-			modelEfficacyReportFilterKeys.set(report, requestFilterKey);
-			set({
-				modelEfficacy: report,
-				modelEfficacyFilterKey: requestFilterKey,
-				modelEfficacyLoading: false,
-				modelEfficacyError: null,
-			});
-			return report;
-		} catch (err) {
-			if (reqSeq !== modelEfficacySeq) return null;
-			set({
-				modelEfficacyLoading: false,
-				modelEfficacyError: formatSetupIpcError(err),
-			});
-			return null;
-		}
+		);
 	},
 
 	updateModelProfile: async (req) => {
-		const bridge = getCrewBridge();
-		if (!bridge?.updateModelProfile) {
-			const error = 'Model profile updates are only available on desktop.';
-			set({ modelProfileSaving: false, modelEfficacyError: error });
-			return {
-				ok: false,
-				action: 'update',
-				modelKey: req.modelKey,
-				profile: null,
-				previousProfile: null,
-				updatedAt: new Date().toISOString(),
-				error,
-			};
-		}
-		set({ modelProfileSaving: true, modelEfficacyError: null });
-		try {
-			const receipt = await bridge.updateModelProfile(req);
-			if (!receipt.ok) {
-				set({ modelEfficacyError: receipt.error ?? null });
+		const missingError = 'Model profile updates are only available on desktop.';
+		const makeErrorReceipt = (error: string): CrewModelProfileMutationReceipt => ({
+			ok: false,
+			action: 'update',
+			modelKey: req.modelKey,
+			profile: null,
+			previousProfile: null,
+			updatedAt: new Date().toISOString(),
+			error,
+		});
+		return withCrewBridge(
+			'updateModelProfile',
+			async (bridge) => {
+				set({ modelProfileSaving: true, modelEfficacyError: null });
+				const receipt = await bridge.updateModelProfile!(req);
+				if (!receipt.ok) {
+					set({ modelEfficacyError: receipt.error ?? null });
+					return receipt;
+				}
+				set({ modelEfficacyError: null });
+				await get().loadModelEfficacy();
 				return receipt;
+			},
+			{
+				fallback: () => makeErrorReceipt(missingError),
+				stripIpcPrefix: true,
+				onMissing: () => set({ modelProfileSaving: false, modelEfficacyError: missingError }),
+				onError: (_err, message) => {
+					set({ modelEfficacyError: message });
+					return makeErrorReceipt(message);
+				},
+				onFinally: () => set({ modelProfileSaving: false }),
 			}
-			set({ modelEfficacyError: null });
-			await get().loadModelEfficacy();
-			return receipt;
-		} catch (err) {
-			const error = formatSetupIpcError(err);
-			set({ modelEfficacyError: error });
-			return {
-				ok: false,
-				action: 'update',
-				modelKey: req.modelKey,
-				profile: null,
-				previousProfile: null,
-				updatedAt: new Date().toISOString(),
-				error,
-			};
-		} finally {
-			set({ modelProfileSaving: false });
-		}
+		);
 	},
 
 	resetModelProfile: async (req) => {
 		const normalizedReq: CrewModelProfileResetRequest =
 			typeof req === 'string' ? { modelKey: req } : req;
 		const modelKey = normalizedReq.modelKey;
-		const bridge = getCrewBridge();
-		if (!bridge?.resetModelProfile) {
-			const error = 'Model profile resets are only available on desktop.';
-			set({ modelProfileSaving: false, modelEfficacyError: error });
-			return {
-				ok: false,
-				action: 'reset',
-				modelKey,
-				profile: null,
-				previousProfile: null,
-				removed: false,
-				updatedAt: new Date().toISOString(),
-				error,
-			};
-		}
-		set({ modelProfileSaving: true, modelEfficacyError: null });
-		try {
-			const receipt = await bridge.resetModelProfile(normalizedReq);
-			if (!receipt.ok) {
-				set({ modelEfficacyError: receipt.error ?? null });
+		const missingError = 'Model profile resets are only available on desktop.';
+		const makeErrorReceipt = (error: string): CrewModelProfileMutationReceipt => ({
+			ok: false,
+			action: 'reset',
+			modelKey,
+			profile: null,
+			previousProfile: null,
+			removed: false,
+			updatedAt: new Date().toISOString(),
+			error,
+		});
+		return withCrewBridge(
+			'resetModelProfile',
+			async (bridge) => {
+				set({ modelProfileSaving: true, modelEfficacyError: null });
+				const receipt = await bridge.resetModelProfile!(normalizedReq);
+				if (!receipt.ok) {
+					set({ modelEfficacyError: receipt.error ?? null });
+					return receipt;
+				}
+				set({ modelEfficacyError: null });
+				await get().loadModelEfficacy();
 				return receipt;
+			},
+			{
+				fallback: () => makeErrorReceipt(missingError),
+				stripIpcPrefix: true,
+				onMissing: () => set({ modelProfileSaving: false, modelEfficacyError: missingError }),
+				onError: (_err, message) => {
+					set({ modelEfficacyError: message });
+					return makeErrorReceipt(message);
+				},
+				onFinally: () => set({ modelProfileSaving: false }),
 			}
-			set({ modelEfficacyError: null });
-			await get().loadModelEfficacy();
-			return receipt;
-		} catch (err) {
-			const error = formatSetupIpcError(err);
-			set({ modelEfficacyError: error });
-			return {
-				ok: false,
-				action: 'reset',
-				modelKey,
-				profile: null,
-				previousProfile: null,
-				removed: false,
-				updatedAt: new Date().toISOString(),
-				error,
-			};
-		} finally {
-			set({ modelProfileSaving: false });
-		}
+		);
 	},
 
 	handleStateDelta: (delta) => {
@@ -2728,3 +2310,11 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		};
 	},
 }));
+
+// Tree-shakable pure re-exports so lazy views and existing tests keep working without
+// pulling demo fixtures into bundles that only import `useCrewStore`.
+export {
+	buildSampleCrewGraph,
+	buildSampleCrewRoster,
+	buildSampleCrewTask,
+} from './crewDemoFixtures';
