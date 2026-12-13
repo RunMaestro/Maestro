@@ -617,6 +617,8 @@ it('shows read-only station ownership in Edit Agent and retains Move Back for a 
 	expect(screen.getByText(/Change its SSH settings there/)).toBeInTheDocument();
 
 	view.rerender(edit(lifted));
+	// Edit Agent reopens on the last tab used (SSH here); the directory is on General.
+	fireEvent.click(await screen.findByRole('tab', { name: /^General/ }));
 	expect(await screen.findByPlaceholderText('Select directory...')).toBeEnabled();
 	fireEvent.click(screen.getByRole('tab', { name: /^SSH/ }));
 	const hosting = await screen.findByRole('switch', { name: /Run on Lab/ });
