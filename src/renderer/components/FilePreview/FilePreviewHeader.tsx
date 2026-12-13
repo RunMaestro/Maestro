@@ -140,7 +140,12 @@ function HistoryNavButton({
 
 	const isBack = direction === 'back';
 	const Icon = isBack ? ChevronLeft : ChevronRight;
-	const entries = isBack && history ? history.slice().reverse() : (history ?? []);
+	const entries =
+		showPopup && history && history.length > 0
+			? isBack
+				? history.slice().reverse()
+				: history
+			: [];
 
 	return (
 		<div

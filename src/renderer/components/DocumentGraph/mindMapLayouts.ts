@@ -271,7 +271,9 @@ export function calculateNodeHeight(
 /**
  * Build an adjacency map from links for efficient neighbor lookups.
  */
-export function buildAdjacencyMap(links: MindMapLink[]): Map<string, Set<string>> {
+export function buildAdjacencyMap(
+	links: readonly Pick<MindMapLink, 'source' | 'target'>[]
+): Map<string, Set<string>> {
 	const adjacency = new Map<string, Set<string>>();
 	for (const link of links) {
 		if (!adjacency.has(link.source)) adjacency.set(link.source, new Set());

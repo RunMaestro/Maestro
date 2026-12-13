@@ -209,11 +209,14 @@ function withRecallEntry(
 	typed: string,
 	maxLength?: number
 ): string[] {
-	const current = history ? [...history] : [];
 	const text = typed.trim();
-	if (!text || current[current.length - 1] === text) return current;
-	const next = [...current, text];
-	return maxLength !== undefined ? next.slice(-maxLength) : next;
+	if (!text) return (history as string[] | undefined) ?? [];
+	if (history && history[history.length - 1] === text) return history as string[];
+	const base =
+		maxLength !== undefined && history && history.length >= maxLength
+			? history.slice(-(maxLength - 1))
+			: (history ?? []);
+	return [...base, text];
 }
 
 function appendUniqueHistory(history: readonly string[] | undefined, entry: string): string[] {
@@ -346,16 +349,23 @@ function tryHandleWorkbenchSlashCommand(
 	return false;
 }
 
-/** Resolve and verify `cd` directory changes in terminal mode (local or SSH). */
-async function resolveTerminalCwdChange(
-	session: Session,
-	trimmedInput: string
-): Promise<{
+interface TerminalCwdResolution {
 	newShellCwd: string;
 	newRemoteCwd: string | undefined;
 	cwdChanged: boolean;
 	remoteCwdChanged: boolean;
-}> {
+}
+
+/**
+ * Resolve `cd` directory changes in terminal mode (local or SSH).
+ * Returns synchronously for bare `cd` and non-`cd` commands so back-to-back
+ * submissions commit updated CWD without yielding a microtask; returns a
+ * Promise only when `cd <path>` needs `fs.readDir` verification.
+ */
+function resolveTerminalCwdChange(
+	session: Session,
+	trimmedInput: string
+): TerminalCwdResolution | Promise<TerminalCwdResolution> {
 	const remote = isRemoteSession(session);
 	let newShellCwd = session.shellCwd || session.cwd;
 	let newRemoteCwd = session.remoteCwd;
@@ -374,53 +384,61 @@ async function resolveTerminalCwdChange(
 			cwdChanged = true;
 			newShellCwd = session.cwd;
 		}
+		return { newShellCwd, newRemoteCwd, cwdChanged, remoteCwdChanged };
 	}
 
 	const cdMatch = trimmedInput.match(/^cd\s+(.+)$/);
-	if (cdMatch) {
-		const currentCwd = getEffectiveTerminalCwd(session);
-		const targetPath = cdMatch[1].trim().replace(/^['"]|['"]$/g, '');
-		let candidatePath: string;
-
-		if (targetPath === '~' || targetPath.startsWith('~/')) {
-			candidatePath =
-				targetPath === '~'
-					? basePath
-					: basePath + (basePath.endsWith('/') ? '' : '/') + targetPath.slice(2);
-		} else if (targetPath.startsWith('/')) {
-			candidatePath = targetPath;
-		} else if (targetPath === '..') {
-			const parts = currentCwd.split('/').filter(Boolean);
-			parts.pop();
-			candidatePath = '/' + parts.join('/');
-		} else if (targetPath.startsWith('../')) {
-			const parts = currentCwd.split('/').filter(Boolean);
-			const upCount = targetPath.split('/').filter((p) => p === '..').length;
-			for (let i = 0; i < upCount; i++) parts.pop();
-			const remainingPath = targetPath
-				.split('/')
-				.filter((p) => p !== '..')
-				.join('/');
-			candidatePath = '/' + [...parts, ...remainingPath.split('/').filter(Boolean)].join('/');
-		} else {
-			candidatePath = currentCwd + (currentCwd.endsWith('/') ? '' : '/') + targetPath;
-		}
-
-		try {
-			await window.maestro.fs.readDir(candidatePath, getSessionSshId(session));
-			if (remote) {
-				remoteCwdChanged = true;
-				newRemoteCwd = candidatePath;
-			} else {
-				cwdChanged = true;
-				newShellCwd = candidatePath;
-			}
-		} catch {
-			// Directory does not exist; keep current CWD and let the shell report its error.
-		}
+	if (!cdMatch) {
+		return { newShellCwd, newRemoteCwd, cwdChanged, remoteCwdChanged };
 	}
 
-	return { newShellCwd, newRemoteCwd, cwdChanged, remoteCwdChanged };
+	const currentCwd = getEffectiveTerminalCwd(session);
+	const targetPath = cdMatch[1].trim().replace(/^['"]|['"]$/g, '');
+	let candidatePath: string;
+
+	if (targetPath === '~' || targetPath.startsWith('~/')) {
+		candidatePath =
+			targetPath === '~'
+				? basePath
+				: basePath + (basePath.endsWith('/') ? '' : '/') + targetPath.slice(2);
+	} else if (targetPath.startsWith('/')) {
+		candidatePath = targetPath;
+	} else if (targetPath === '..') {
+		const parts = currentCwd.split('/').filter(Boolean);
+		parts.pop();
+		candidatePath = '/' + parts.join('/');
+	} else if (targetPath.startsWith('../')) {
+		const parts = currentCwd.split('/').filter(Boolean);
+		const upCount = targetPath.split('/').filter((p) => p === '..').length;
+		for (let i = 0; i < upCount; i++) parts.pop();
+		const remainingPath = targetPath
+			.split('/')
+			.filter((p) => p !== '..')
+			.join('/');
+		candidatePath = '/' + [...parts, ...remainingPath.split('/').filter(Boolean)].join('/');
+	} else {
+		candidatePath = currentCwd + (currentCwd.endsWith('/') ? '' : '/') + targetPath;
+	}
+
+	return window.maestro.fs.readDir(candidatePath, getSessionSshId(session)).then(
+		() => {
+			if (remote) {
+				return {
+					newShellCwd,
+					newRemoteCwd: candidatePath,
+					cwdChanged: false,
+					remoteCwdChanged: true,
+				};
+			}
+			return {
+				newShellCwd: candidatePath,
+				newRemoteCwd,
+				cwdChanged: true,
+				remoteCwdChanged: false,
+			};
+		},
+		() => ({ newShellCwd, newRemoteCwd, cwdChanged: false, remoteCwdChanged: false })
+	);
 }
 
 /**
@@ -1518,15 +1536,17 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				...(isForceParallel && { forceParallel: true }),
 			} satisfies LogEntry;
 
-			const { newShellCwd, newRemoteCwd, cwdChanged, remoteCwdChanged } =
+			const cwdResultOrPromise =
 				currentMode === 'terminal'
-					? await resolveTerminalCwdChange(activeSession, effectiveInputValue.trim())
+					? resolveTerminalCwdChange(activeSession, effectiveInputValue.trim())
 					: {
 							newShellCwd: activeSession.shellCwd || activeSession.cwd,
 							newRemoteCwd: activeSession.remoteCwd,
 							cwdChanged: false,
 							remoteCwdChanged: false,
 						};
+			const { newShellCwd, newRemoteCwd, cwdChanged, remoteCwdChanged } =
+				cwdResultOrPromise instanceof Promise ? await cwdResultOrPromise : cwdResultOrPromise;
 
 			updateSessionWith(resolvedSessionId, (s) => {
 				const historyKey = currentMode === 'ai' ? 'aiCommandHistory' : 'shellCommandHistory';

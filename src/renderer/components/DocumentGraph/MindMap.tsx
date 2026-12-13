@@ -1070,13 +1070,7 @@ export function convertToMindMapData(
 	previewCharLimit: number = 100
 ): { nodes: MindMapNode[]; links: MindMapLink[] } {
 	// Build neighbor map for connection counting
-	const neighborMap = buildAdjacencyMap(
-		graphEdges.map((edge) => ({
-			source: edge.source,
-			target: edge.target,
-			type: edge.type === 'external' ? 'external' : 'internal',
-		}))
-	);
+	const neighborMap = buildAdjacencyMap(graphEdges);
 
 	// Use Map for deduplication - prevents duplicate nodes with same ID
 	const nodeMap = new Map<string, MindMapNode>();

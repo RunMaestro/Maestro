@@ -1145,12 +1145,12 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 		}
 	}
 
-	const agentSettingsById = new Map<string, CueBundleAgentSettings>();
+	const parsedAgentSettings: CueBundleAgentSettings[] = [];
 	for (const agent of manifest.agents) {
 		const settings = JSON.parse(
 			entries.get(agent.settings)!.toString('utf-8')
 		) as CueBundleAgentSettings;
-		agentSettingsById.set(agent.id, settings);
+		parsedAgentSettings.push(settings);
 		if (!isValidAgentId(settings.toolType)) {
 			unknownTypes.push(`"${settings.name}" (${settings.toolType})`);
 			continue;
@@ -1362,7 +1362,7 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 		declaredPromptFilesByWorkspace.set(ws.key, prompts);
 	}
 	const declaredAutoRunFoldersByWorkspace = new Map<string, string[]>();
-	for (const settings of agentSettingsById.values()) {
+	for (const settings of parsedAgentSettings) {
 		if (
 			isRecord(settings.autoRun) &&
 			'workspace' in settings.autoRun &&
@@ -1516,7 +1516,7 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 		if (!secretUsers.has(name)) secretUsers.set(name, new Set());
 		secretUsers.get(name)!.add(user);
 	};
-	for (const settings of agentSettingsById.values()) {
+	for (const settings of parsedAgentSettings) {
 		for (const name of asStringList(settings.env?.required)) {
 			addSecretUser(name, `agent:${settings.name}`);
 			agentSecretNames.add(name);

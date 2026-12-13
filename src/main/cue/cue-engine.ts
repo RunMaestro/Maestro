@@ -610,8 +610,21 @@ export class CueEngine {
 				: undefined,
 			getGlobalMaxConcurrent: () => this.strictestPositiveSetting((s) => s?.max_global_concurrent),
 			getDailyBudgetLimits: () => {
-				const maxCostUsdPerDay = this.strictestPositiveSetting((s) => s?.max_cost_usd_per_day);
-				const maxTokensPerDay = this.strictestPositiveSetting((s) => s?.max_tokens_per_day);
+				let maxCostUsdPerDay: number | undefined;
+				let maxTokensPerDay: number | undefined;
+				for (const state of this.registry.snapshot().values()) {
+					const settings = state.config.settings;
+					const cost = settings?.max_cost_usd_per_day;
+					if (typeof cost === 'number' && Number.isFinite(cost) && cost > 0) {
+						maxCostUsdPerDay =
+							maxCostUsdPerDay === undefined ? cost : Math.min(maxCostUsdPerDay, cost);
+					}
+					const tokens = settings?.max_tokens_per_day;
+					if (typeof tokens === 'number' && Number.isFinite(tokens) && tokens > 0) {
+						maxTokensPerDay =
+							maxTokensPerDay === undefined ? tokens : Math.min(maxTokensPerDay, tokens);
+					}
+				}
 				if (maxCostUsdPerDay === undefined && maxTokensPerDay === undefined) return undefined;
 				return { maxCostUsdPerDay, maxTokensPerDay };
 			},

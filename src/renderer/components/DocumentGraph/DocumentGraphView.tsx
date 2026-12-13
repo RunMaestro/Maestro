@@ -1651,9 +1651,11 @@ export function DocumentGraphView({
 		handlePreviewClose();
 	}, [rootPath, sshRemoteId, handlePreviewClose]);
 
+	const clampedPreviewHistoryIndex = Math.min(previewHistoryIndex, previewHistory.length - 1);
+
 	const navigatePreviewHistory = useCallback(
 		(delta: -1 | 1) => {
-			const nextIndex = previewHistoryIndex + delta;
+			const nextIndex = clampedPreviewHistoryIndex + delta;
 			if (nextIndex < 0 || nextIndex >= previewHistory.length) return;
 			setPreviewHistoryIndex(nextIndex);
 			setPreviewFile(previewHistory[nextIndex]);
@@ -1661,7 +1663,7 @@ export function DocumentGraphView({
 				previewContentRef.current?.focus();
 			});
 		},
-		[previewHistoryIndex, previewHistory]
+		[clampedPreviewHistoryIndex, previewHistory]
 	);
 	const handlePreviewBack = useCallback(() => navigatePreviewHistory(-1), [navigatePreviewHistory]);
 	const handlePreviewForward = useCallback(
@@ -1670,8 +1672,9 @@ export function DocumentGraphView({
 	);
 
 	// Can navigate back/forward?
-	const canGoBack = previewHistoryIndex > 0;
-	const canGoForward = previewHistoryIndex < previewHistory.length - 1;
+	const canGoBack = clampedPreviewHistoryIndex > 0;
+	const canGoForward =
+		clampedPreviewHistoryIndex >= 0 && clampedPreviewHistoryIndex < previewHistory.length - 1;
 
 	/**
 	 * Handle keyboard navigation in preview panel (left/right arrow keys)
