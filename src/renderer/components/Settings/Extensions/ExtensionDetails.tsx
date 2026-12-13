@@ -44,7 +44,7 @@ import type { PluginRecord } from '../../../../shared/plugins/plugin-registry';
 import { CATEGORY_LABELS, extensionBadge, type UnifiedExtension } from './extensionModel';
 import { FIRST_PARTY_PLUGINS } from '../../../../shared/plugins/first-party';
 import { pluginSettingsId } from '../../../../shared/plugins/panel-host';
-import { getModalActions, useModalStore } from '../../../stores/modalStore';
+import { useModalStore } from '../../../stores/modalStore';
 import { useSettingsStore } from '../../../stores/settingsStore';
 import { launchFromSettings } from '../../../utils/launchFromSettings';
 import type { EncoreTileRequest } from '../tabs/EncoreTab/types';
@@ -953,7 +953,7 @@ export function ExtensionDetails({
 								type="button"
 								data-testid="extension-open-pianola"
 								onClick={() =>
-									launchFromSettings(() => getModalActions().setPianolaModalOpen(true))
+									launchFromSettings(() => useModalStore.getState().openModal('pianolaModal'))
 								}
 								className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-sm transition-colors hover:bg-white/5"
 								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}

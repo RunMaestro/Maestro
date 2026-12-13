@@ -1421,18 +1421,6 @@ export interface GitDiffResult {
 }
 
 /**
- * Notification preferences configuration.
- */
-export interface NotificationPreferences {
-	agentComplete: boolean;
-	agentError: boolean;
-	autoRunComplete: boolean;
-	autoRunTaskComplete: boolean;
-	contextWarning: boolean;
-	soundEnabled: boolean;
-}
-
-/**
  * Notification broadcast payload.
  */
 export interface NotificationEvent {
@@ -1617,11 +1605,6 @@ export type UpdatePlaybookCallback = (
 	}>
 ) => Promise<WebPlaybook | null>;
 export type DeletePlaybookCallback = (sessionId: string, playbookId: string) => Promise<boolean>;
-export type GetFileTreeCallback = (sessionId: string, subPath?: string) => Promise<FileTreeNode[]>;
-export type GetFileContentCallback = (
-	sessionId: string,
-	filePath: string
-) => Promise<FileContentResult>;
 export type GetGitStatusCallback = (sessionId: string) => Promise<GitStatusResult>;
 export type GetGitDiffCallback = (sessionId: string, filePath?: string) => Promise<GitDiffResult>;
 

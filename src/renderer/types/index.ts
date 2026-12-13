@@ -1,24 +1,59 @@
 import type { IpcProcessConfig as ProcessConfig } from '../../shared/processConfigTypes';
-export type { ProcessConfig };
-export type {
-	LeaderboardRankingInfo,
-	LeaderboardSubmitResponse,
-} from '../../shared/ipcContractTypes';
 import type {
 	ProviderMigrationState,
 	HistoryTranslationMapping,
 } from '../../shared/maestro-lib/translation/types';
-// Type definitions for Maestro renderer
 import type { BrowserTab } from '../../shared/browserPage';
+import type { SymphonySessionMetadata } from '../../shared/symphony-types';
+import type { LogEntrySource } from '../../shared/maestro-lib/store/transcript';
+import type {
+	ProviderAgentOverrides,
+	ProviderTabSession,
+} from '../../shared/maestro-lib/agents/providerSwap';
+import type {
+	AdditionalDirectory,
+	AgentError,
+	HistoryEntry as BaseHistoryEntry,
+	PeerAccess,
+	PeerAgent,
+	PlaybookStatus,
+	SessionCliActivity,
+	SessionWorktreeConfig,
+	ThinkingMode,
+	ToolType,
+	UsageStats,
+} from '../../shared/types';
+import type { AgentDelegationKind } from '../../shared/agentDelegation';
+import type { MentionRouting } from '../../shared/crossAgentContext';
+import type { CodexTransport } from '../../shared/codexTransport';
+import type { HarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
+import type { LiftedToPointer } from '../../shared/maestro-lib/agents/lift-pointer';
+import type { HostCopyLeft } from '../../shared/maestro-lib/agents/lift-return-record';
+import type { DesignPickKind } from '../../shared/designPickCommands';
+import type { QueuedTurnSettingsWire as QueuedTurnSettings } from '../../shared/maestro-lib/client/types';
+import type { AgentRecordState as SessionState } from '../../shared/maestro-lib/store/records';
+import type { EncoreFeatureDefaults } from '../../shared/encoreFeatureDefaults';
+import type { ComposerCommandMode } from '../utils/shellCommandInput';
+import type { MindMapLayoutType } from '../components/DocumentGraph/layoutTypes';
 
 // Re-export context merge types
 export * from './contextMerge';
 
-// Re-export theme types from shared location
+// Re-export canonical types from shared modules
+export type { ProcessConfig, ProviderAgentOverrides, ProviderTabSession, SymphonySessionMetadata };
+export type { QueuedTurnSettings, SessionState, SessionWorktreeConfig };
+export type {
+	LeaderboardRankingInfo,
+	LeaderboardSubmitResponse,
+} from '../../shared/ipcContractTypes';
 export type { Theme, ThemeId, ThemeMode, ThemeColors } from '../../shared/theme-types';
 export { isValidThemeId } from '../../shared/theme-types';
-
-// Re-export types from shared location
+export type { Shortcut } from '../../shared/shortcut-types';
+export type {
+	BadgeUnlock as BadgeUnlockRecord,
+	MergeableAutoRunStats as AutoRunStats,
+} from '../../shared/autoRunStatsMerge';
+export type { UsagePeaks as MaestroUsageStats } from '../../shared/usagePeaks';
 export type {
 	AdditionalDirectory,
 	AgentError,
@@ -28,6 +63,7 @@ export type {
 	AgentConfig,
 	AgentConfigOption,
 	DirectoryEntry,
+	HistoryEntryType,
 	ShellInfo,
 	UpdateStatus,
 	ToolType,
@@ -43,31 +79,6 @@ export type {
 	BatchRunConfig,
 	WorktreeConfig,
 } from '../../shared/types';
-
-// Re-export Symphony types for session metadata
-export type { SymphonySessionMetadata } from '../../shared/symphony-types';
-// Import Symphony types for use in this file
-import type { SymphonySessionMetadata } from '../../shared/symphony-types';
-import type { LogEntrySource } from '../../shared/maestro-lib/store/transcript';
-import type {
-	ProviderAgentOverrides,
-	ProviderTabSession,
-} from '../../shared/maestro-lib/agents/providerSwap';
-
-// Provider swap parking types, defined beside the swap itself in maestro-lib
-export type { ProviderAgentOverrides, ProviderTabSession };
-
-// Import for extension in this file
-import type {
-	AdditionalDirectory,
-	SessionWorktreeConfig,
-	UsageStats,
-	ToolType,
-	ThinkingMode,
-	PlaybookStatus,
-} from '../../shared/types';
-
-// Re-export group chat types from shared location
 export type {
 	GroupChat,
 	GroupChatParticipant,
@@ -77,19 +88,7 @@ export type {
 	GroupChatHistoryEntryType,
 	ModeratorConfig,
 } from '../../shared/group-chat-types';
-// Import AgentError for use within this file
-import type { AgentError, SessionCliActivity } from '../../shared/types';
-import type { AgentDelegationKind } from '../../shared/agentDelegation';
-import type { MentionRouting } from '../../shared/crossAgentContext';
-import type { CodexTransport } from '../../shared/codexTransport';
-import type { HarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
-import type { LiftedToPointer } from '../../shared/maestro-lib/agents/lift-pointer';
-import type { HostCopyLeft } from '../../shared/maestro-lib/agents/lift-return-record';
-import type { DesignPickKind } from '../../shared/designPickCommands';
-import type { ComposerCommandMode } from '../utils/shellCommandInput';
-import type { MindMapLayoutType } from '../components/DocumentGraph/layoutTypes';
 
-export type SessionState = 'idle' | 'busy' | 'waiting_input' | 'connecting' | 'error';
 export type FileChangeType = 'modified' | 'added' | 'deleted';
 export type RightPanelTab = 'files' | 'history' | 'autorun';
 /**
@@ -233,8 +232,6 @@ export interface SessionWizardState {
 	/** Tool execution events during conversation (shows what agent is doing) */
 	toolExecutions?: Array<{ toolName: string; state?: unknown; timestamp: number }>;
 }
-
-export type { Shortcut } from '../../shared/shortcut-types';
 
 export interface FileArtifact {
 	path: string;
@@ -498,27 +495,7 @@ export interface LogEntry {
 // Supports both messages and slash commands, processed sequentially
 export type QueuedItemType = 'message' | 'command';
 
-/**
- * The model and effort a queued item was queued WITH.
- *
- * Settings are codified at send, and queuing is the send: a user who queues one
- * message on a cheap model, flips to a big one, and queues another expects each
- * to run - and to be labeled - with what was in force when they hit Enter. The
- * live tab/agent values at dispatch time belong to whatever the user has since
- * selected, so they cannot answer that.
- *
- * The whole object is optional but its FIELDS are meaningfully undefined:
- * `undefined` model/effort means "the agent's own default was in force". So the
- * presence of the object is the capture flag - never fall back with
- * `item.model ?? liveModel`, or an item queued on the default would inherit a
- * model the user picked afterwards.
- */
-export interface QueuedTurnSettings {
-	/** Model in force when the item was queued, or undefined for the default. */
-	model?: string;
-	/** Effort in force when the item was queued, or undefined for the default. */
-	effort?: string;
-}
+// QueuedTurnSettings is re-exported from shared/maestro-lib/client/types above
 
 /**
  * What an edit to a queued message writes back.
@@ -740,24 +717,10 @@ export interface WorkLogItem {
 	relatedFiles?: number;
 }
 
-// History entry types for the History panel
-// Re-export from shared types for convenience
-export type { HistoryEntryType } from '../../shared/types';
-
-// Import base HistoryEntry from shared types
-import { HistoryEntry as BaseHistoryEntry } from '../../shared/types';
-
 // Renderer-specific HistoryEntry extends the shared base with UI-specific fields
 export interface HistoryEntry extends BaseHistoryEntry {
 	achievementAction?: 'openAbout'; // If set, this entry has an action button to open the About/achievements panel
 }
-
-// Per-agent worktree settings, stored on parent sessions as `worktreeConfig`.
-// Distinct from `WorktreeConfig` above, which describes a single batch run's
-// worktree. The shape lives in shared/types so the CLI (`list agents --json`,
-// `show agent`) and the system prompt ({{WORKTREE_BASE_PATH}}) read the same
-// field the desktop writes.
-export type { SessionWorktreeConfig };
 
 // Worktree path validation state (used by useWorktreeValidation hook)
 export interface WorktreeValidationState {
@@ -883,12 +846,6 @@ export interface BatchRunState {
 	playbookStatus?: PlaybookStatus;
 }
 
-// Badge unlock record for history tracking
-export interface BadgeUnlockRecord {
-	level: number;
-	unlockedAt: number; // Timestamp when badge was unlocked
-}
-
 /**
  * Which autonomous surface credited a block of Conductor time. Both accrue into
  * `AutoRunStats.cumulativeTimeMs`; 'cue' additionally accrues into `cueTimeMs`
@@ -896,34 +853,8 @@ export interface BadgeUnlockRecord {
  */
 export type AchievementTimeSource = 'autoRun' | 'cue';
 
-// Auto-run achievement statistics (survives app restarts)
-export interface AutoRunStats {
-	cumulativeTimeMs: number; // Total cumulative AutoRun time across all sessions
-	/**
-	 * Subset of `cumulativeTimeMs` credited by autonomous Maestro Cue runs
-	 * (the remainder came from Auto Run). Optional because it was added after
-	 * Cue credit already existed: stats persisted before this field report
-	 * `undefined`, which reads as 0 and attributes all prior time to Auto Run.
-	 */
-	cueTimeMs?: number;
-	longestRunMs: number; // Longest single AutoRun session
-	longestRunTimestamp: number; // When the longest run occurred
-	totalRuns: number; // Total number of AutoRun sessions completed
-	currentBadgeLevel: number; // Current badge level (1-11)
-	lastBadgeUnlockLevel: number; // Last badge level that triggered unlock notification
-	lastAcknowledgedBadgeLevel: number; // Last badge level user clicked "Take a Bow" on
-	badgeHistory: BadgeUnlockRecord[]; // History of badge unlocks with timestamps
-}
-
-// Maestro usage peak statistics (survives app restarts)
-// These track maximum usage peaks for achievement display
-export interface MaestroUsageStats {
-	maxAgents: number; // Maximum number of agents active at once
-	maxDefinedAgents: number; // Maximum number of defined agents (ever configured)
-	maxSimultaneousAutoRuns: number; // Maximum concurrent Auto Run sessions
-	maxSimultaneousQueries: number; // Maximum concurrent AI queries
-	maxQueueDepth: number; // Maximum number of queued queries at once
-}
+// BadgeUnlockRecord, AutoRunStats, and MaestroUsageStats are re-exported from
+// shared/autoRunStatsMerge and shared/usagePeaks above.
 
 // Onboarding analytics statistics (survives app restarts)
 // These are stored locally only - no data is sent externally
@@ -1549,9 +1480,9 @@ export interface PendingSteer {
 
 export interface Session {
 	/** Named exclusions override the group and worktree grants. */
-	peerAgents?: import('../../shared/types').PeerAgent[];
-	groupPeerAccess?: import('../../shared/types').PeerAccess;
-	worktreePeerAccess?: import('../../shared/types').PeerAccess;
+	peerAgents?: PeerAgent[];
+	groupPeerAccess?: PeerAccess;
+	worktreePeerAccess?: PeerAccess;
 	providerMigration?: ProviderMigrationState;
 	providerTranslationQueuedOrigins?: Record<string, ToolType>;
 	providerTranslationHistoryMappings?: HistoryTranslationMapping[];
@@ -1967,59 +1898,29 @@ export interface CustomAICommand {
 	isBuiltIn?: boolean; // If true, cannot be deleted (only edited)
 }
 
-// Spec Kit command definition (bundled from github/spec-kit)
-export interface SpecKitCommand {
-	id: string; // e.g., 'constitution'
-	command: string; // e.g., '/speckit.constitution'
+// Shared shape for bundled slash command packs (Spec Kit, OpenSpec, BMAD)
+interface BundledSlashCommand {
+	id: string;
+	command: string;
 	description: string;
 	prompt: string;
-	isCustom: boolean; // true only for 'implement' (our Maestro-specific version)
-	isModified: boolean; // true if user has edited
+	isCustom: boolean;
+	isModified: boolean;
 }
 
-// Spec Kit metadata for tracking version and refresh status
-export interface SpecKitMetadata {
+interface BundledCommandMetadata {
 	lastRefreshed: string; // ISO date
 	commitSha: string; // Git commit SHA or version tag
 	sourceVersion: string; // Semantic version (e.g., '0.0.90')
 	sourceUrl: string; // GitHub repo URL
 }
 
-// OpenSpec command definition (bundled from Fission-AI/OpenSpec)
-export interface OpenSpecCommand {
-	id: string; // e.g., 'proposal'
-	command: string; // e.g., '/openspec.proposal'
-	description: string;
-	prompt: string;
-	isCustom: boolean; // true for 'help' and 'implement' (Maestro-specific)
-	isModified: boolean; // true if user has edited
-}
-
-// OpenSpec metadata for tracking version and refresh status
-export interface OpenSpecMetadata {
-	lastRefreshed: string; // ISO date
-	commitSha: string; // Git commit SHA or version tag
-	sourceVersion: string; // Semantic version
-	sourceUrl: string; // GitHub repo URL
-}
-
-// BMAD command definition (bundled from bmad-code-org/BMAD-METHOD)
-export interface BmadCommand {
-	id: string; // e.g., 'create-prd'
-	command: string; // e.g., '/bmad-bmm-create-prd'
-	description: string;
-	prompt: string;
-	isCustom: boolean; // BMAD currently ships only upstream commands
-	isModified: boolean; // true if user has edited
-}
-
-// BMAD metadata for tracking version and refresh status
-export interface BmadMetadata {
-	lastRefreshed: string; // ISO date
-	commitSha: string; // Git commit SHA or version tag
-	sourceVersion: string; // Semantic version
-	sourceUrl: string; // GitHub repo URL
-}
+export type SpecKitCommand = BundledSlashCommand;
+export type SpecKitMetadata = BundledCommandMetadata;
+export type OpenSpecCommand = BundledSlashCommand;
+export type OpenSpecMetadata = BundledCommandMetadata;
+export type BmadCommand = BundledSlashCommand;
+export type BmadMetadata = BundledCommandMetadata;
 
 // Leaderboard registration data for runmaestro.ai integration
 export interface LeaderboardRegistration {
@@ -2059,76 +1960,21 @@ export interface KeyboardMasteryStats {
 
 // LeaderboardSubmitResponse is re-exported from shared/ipcContractTypes above
 
-// Encore Features - capabilities behind a single toggle. The four graduated
-// ones ship ON by default (see ENCORE_FEATURE_DEFAULTS in
-// src/shared/encoreFeatureDefaults.ts); the rest start off.
-// Each key is a feature ID, value indicates whether it's enabled
-export interface EncoreFeatureFlags {
-	directorNotes: boolean;
-	usageStats: boolean;
-	symphony: boolean;
-	maestroCue: boolean;
-	pianola: boolean;
-	plugins: boolean;
-	// Coworking - agents can read terminal scrollback via per-agent MCP server.
-	// Off by default. Optional so existing literals (older test fixtures, persisted
-	// settings without the key) continue to type-check.
-	coworking?: boolean;
-	// OpenCode Server - run local interactive OpenCode via a shared `opencode
-	// serve` process (SDK) instead of a per-prompt CLI spawn. Off by default.
-	// Optional so existing literals (older fixtures, persisted settings without
-	// the key) continue to type-check.
-	opencodeServer?: boolean;
-	// Concerto - agents compose native movement panels + cadenza HUD cards.
-	// Off by default. Optional so existing literals (older test fixtures, persisted
-	// settings without the key) continue to type-check.
-	concerto?: boolean;
-	// Groups+ - nested groups, standard folder icons, and label colors.
-	// Off by default. Optional so older fixtures and persisted settings remain valid.
-	groupsPlus?: boolean;
-	// Web Login - require a username and password on the web interface, with
-	// per-account attribution on History and stats. Off by default. Optional so
-	// older fixtures and persisted settings remain valid.
-	webLogin?: boolean;
-	// Computer History - local accessibility-based record of what the user reads
-	// and types, exposed to every agent. Off by default. Optional so older
-	// fixtures and persisted settings remain valid.
-	computerHistory?: boolean;
-	// Quick Chat - a floating chat window summoned by a system-wide hotkey. ON by
-	// default. Optional so older fixtures and persisted settings remain valid.
-	quickChat?: boolean;
-	// MaestroRun - installs the signed macOS launcher that holds Full Disk Access
-	// for scheduled scripts. macOS only, off by default. Optional so older
-	// fixtures and persisted settings remain valid.
-	maestroRun?: boolean;
-	// Throughput Gauge - a floating dial showing live tokens per second across
-	// agents. Off by default. Optional so older fixtures and persisted settings
-	// remain valid.
-	throughputGauge?: boolean;
-	// Dataview - render Obsidian Dataview queries in File Preview and the Auto
-	// Run preview. Off by default. Optional so older fixtures and persisted
-	// settings remain valid.
-	dataview?: boolean;
-	// Prompt Links - maestro://run/<token> URLs that open a new tab in an agent
-	// and send a stored prompt. Off by default. Optional so older fixtures and
-	// persisted settings remain valid.
-	promptLinks?: boolean;
-	// Maestro Crew - live FlashMob stage, UML handoff diagrams, audited VV
-	// dossiers, 5-horizon spotlights, and One-Click Crew setup. Off by default.
-	// Optional so older fixtures and persisted settings remain valid.
-	crew?: boolean;
-	// Recall - one search over every agent's conversations (Opt+Cmd+A). Off by
-	// default. Optional so older fixtures and persisted settings remain valid.
-	recall?: boolean;
-	// Studio - a calmer, conversation-first presentation of the main window:
-	// quiet Left Bar, centered transcript, floating composer. Presentation only.
-	// Off by default. Optional so older fixtures and persisted settings remain valid.
-	studio?: boolean;
-	// OMP Workbench - experimental power-user harness integration (persistent warm OMP RPC,
-	// non-destructive abort, live jobs drawer, editable todos, lean wrapper, delete safety,
-	// scratchpad threads, and >100 MB transcript streaming). Off by default.
-	ompWorkbench?: boolean;
-}
+// Encore Features - derived from ENCORE_FEATURE_DEFAULTS in shared/encoreFeatureDefaults.
+// The original six flags are required; newer flags stay optional so older fixtures and
+// persisted settings without those keys continue to type-check.
+type RequiredEncoreFeatureKey =
+	| 'directorNotes'
+	| 'usageStats'
+	| 'symphony'
+	| 'maestroCue'
+	| 'pianola'
+	| 'plugins';
+
+export interface EncoreFeatureFlags
+	extends
+		Pick<EncoreFeatureDefaults, RequiredEncoreFeatureKey>,
+		Partial<Omit<EncoreFeatureDefaults, RequiredEncoreFeatureKey>> {}
 
 // Director's Notes settings for synopsis generation
 export interface DirectorNotesSettings {

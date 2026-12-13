@@ -31,7 +31,7 @@ import type {
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useCrewStore } from '../../stores/crewStore';
-import { getModalActions } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { getCrewSemanticTextColor, sanitizeBoardDisplayText } from './crewTheme';
 
 export interface CrewDiffAttributionLoaderProps {
@@ -149,7 +149,7 @@ export function CrewDiffAttributionPill({
 			? (personaId: string) => {
 					useCrewStore.getState().setSelectedPersonaId(personaId);
 					useCrewStore.getState().setActiveTab('roster');
-					getModalActions().setCrewHqOpen(true);
+					useModalStore.getState().openModal('crewHq');
 				}
 			: undefined);
 
@@ -158,7 +158,7 @@ export function CrewDiffAttributionPill({
 		(enableDefaultNavigation
 			? (_flashmobSlug: string, _postNumber: number | null) => {
 					useCrewStore.getState().setActiveTab('stage');
-					getModalActions().setCrewHqOpen(true);
+					useModalStore.getState().openModal('crewHq');
 				}
 			: undefined);
 

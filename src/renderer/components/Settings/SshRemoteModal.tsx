@@ -23,6 +23,7 @@
  */
 
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import { Server, CheckCircle, XCircle, FileCode, ChevronDown } from 'lucide-react';
 import { Spinner } from '../ui/Spinner';
 import type { Theme } from '../../types';
@@ -177,15 +178,15 @@ export function SshRemoteModal({
 	}, [isOpen, initialConfig]);
 
 	// Close dropdown when clicking outside
-	useEffect(() => {
-		const handleClickOutside = (event: MouseEvent) => {
+	useEventListener(
+		'mousedown',
+		(event) => {
 			if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
 				setShowSshConfigDropdown(false);
 			}
-		};
-		document.addEventListener('mousedown', handleClickOutside);
-		return () => document.removeEventListener('mousedown', handleClickOutside);
-	}, []);
+		},
+		{ target: document }
+	);
 
 	// Reset filter and highlight when dropdown opens, focus filter input
 	useEffect(() => {

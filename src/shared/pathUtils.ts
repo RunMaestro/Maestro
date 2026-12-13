@@ -84,7 +84,8 @@ const MISSING_PATH_COMPONENT_CODES = new Set(['ENOENT', 'ENOTDIR']);
 function walkRealpathThroughAncestor(startPath: string, strictMissingOnly: boolean): string | null {
 	let current = startPath;
 	const rest: string[] = [];
-	for (let i = 0; i < 64; i++) {
+	const maxSteps = strictMissingOnly ? 64 : Number.POSITIVE_INFINITY;
+	for (let i = 0; i < maxSteps; i++) {
 		try {
 			const real = fs.realpathSync.native(current);
 			return rest.length > 0 ? path.join(real, ...rest.reverse()) : real;

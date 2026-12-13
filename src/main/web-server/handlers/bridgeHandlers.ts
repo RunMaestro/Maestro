@@ -453,10 +453,6 @@ export async function invokeAsBridge(channel: string, ...args: unknown[]): Promi
 	return handler(FAKE_EVENT, ...args);
 }
 
-export function isBridgeInvokeMessage(message: { type: string }): message is InvokeMessage {
-	return message.type === 'bridge.invoke';
-}
-
 /**
  * True when an `ipcMain` handler was reached from a web-desktop client
  * through {@link handleBridgeInvoke} rather than from an Electron window.

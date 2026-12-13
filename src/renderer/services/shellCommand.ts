@@ -98,11 +98,6 @@ export async function cancelShellCommand(logId: string): Promise<boolean> {
 	return window.maestro.process.cancelCommand(run.runSessionId);
 }
 
-/** True while the given output entry's command is still running. */
-export function isShellCommandRunning(logId: string): boolean {
-	return activeRuns.has(logId);
-}
-
 export interface RunShellCommandOptions {
 	session: Session;
 	/** AI tab the `!command` was typed in - where the card lands. */

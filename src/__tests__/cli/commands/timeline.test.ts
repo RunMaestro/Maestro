@@ -11,7 +11,8 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import type { SessionInfo } from '../../../shared/types';
 import type { TimelineEvent } from '../../../shared/timeline';
 
@@ -41,9 +42,6 @@ const beta = { id: 'agent-beta', name: 'Beta', cwd: '/nonexistent/beta' } as Ses
 
 let dataDir: string;
 let priorDataDir: string | undefined;
-let log: ReturnType<typeof vi.spyOn>;
-let errorLog: ReturnType<typeof vi.spyOn>;
-let exit: ReturnType<typeof vi.spyOn>;
 
 function writeJsonl(file: string, rows: unknown[]): void {
 	fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -51,7 +49,7 @@ function writeJsonl(file: string, rows: unknown[]): void {
 }
 
 function output(): string {
-	return log.mock.calls.map((c: unknown[]) => String(c[0])).join('\n');
+	return spies.consoleSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n');
 }
 
 function jsonOutput(): {
@@ -60,10 +58,10 @@ function jsonOutput(): {
 	notes?: string[];
 	error?: string;
 } {
-	return JSON.parse(String(log.mock.calls[0]?.[0]));
+	return JSON.parse(String(spies.consoleSpy.mock.calls[0]?.[0]));
 }
 
-beforeEach(() => {
+const spies = useCliProcessSpies({ exitBehavior: 'noop' }, () => {
 	dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'timeline-cli-'));
 	priorDataDir = process.env.MAESTRO_USER_DATA;
 	process.env.MAESTRO_USER_DATA = dataDir;
@@ -100,9 +98,6 @@ beforeEach(() => {
 	writeJsonl(path.join(dataDir, 'journey', `${alpha.id}.jsonl`), [
 		{ ts: NOW - 10 * MIN, agentId: alpha.id, kind: 'file.save', target: `${alpha.cwd}/src/a.ts` },
 	]);
-	log = vi.spyOn(console, 'log').mockImplementation(() => {});
-	errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
-	exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
 });
 
 afterEach(() => {
@@ -144,7 +139,7 @@ describe('timeline filters', () => {
 		await timeline({ agent: alpha.id, since: '15m', json: true });
 		expect(jsonOutput().events?.map((e) => e.source)).toEqual(['journey']);
 
-		log.mockClear();
+		spies.consoleSpy.mockClear();
 		await timeline({ agent: alpha.id, since: '1w', json: true });
 		expect(jsonOutput().events?.map((e) => e.ref)).toEqual(['h-old', 'h-alpha', undefined]);
 	});
@@ -153,15 +148,15 @@ describe('timeline filters', () => {
 		await timeline({ until: '25m', json: true });
 		expect(jsonOutput().events?.map((e) => e.ref)).toEqual(['h-alpha']);
 
-		log.mockClear();
+		spies.consoleSpy.mockClear();
 		await timeline({ sources: 'journey', json: true });
 		expect(jsonOutput().events?.map((e) => e.source)).toEqual(['journey']);
 
-		log.mockClear();
+		spies.consoleSpy.mockClear();
 		await timeline({ grep: 'AUTH', json: true });
 		expect(jsonOutput().events?.map((e) => e.ref)).toEqual(['h-alpha']);
 
-		log.mockClear();
+		spies.consoleSpy.mockClear();
 		await timeline({ tail: '1', json: true });
 		expect(jsonOutput().events?.map((e) => e.source)).toEqual(['journey']);
 	});
@@ -181,20 +176,20 @@ describe('timeline filters', () => {
 		expect(result.error).toContain('transcripts');
 		expect(result.error).toContain('history, journey, git');
 		expect(result.error).not.toContain('computer');
-		expect(exit).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('rejects a malformed --since or --tail', async () => {
 		await timeline({ since: 'yesterday-ish', json: true });
 		expect(jsonOutput().error).toContain('Invalid --since');
 
-		log.mockClear();
+		spies.consoleSpy.mockClear();
 		await timeline({ tail: '5abc' });
-		expect(String(errorLog.mock.calls[0]?.[0])).toContain('Invalid --tail');
+		expect(String(spies.consoleErrorSpy.mock.calls[0]?.[0])).toContain('Invalid --tail');
 
 		await timeline({ perSource: '-1' });
-		expect(String(errorLog.mock.calls[1]?.[0])).toContain('Invalid --per-source');
-		expect(exit).toHaveBeenCalledTimes(3);
+		expect(String(spies.consoleErrorSpy.mock.calls[1]?.[0])).toContain('Invalid --per-source');
+		expect(spies.processExitSpy).toHaveBeenCalledTimes(3);
 	});
 });
 
@@ -259,7 +254,7 @@ describe('timeline show', () => {
 		entry?: { id: string; fullResponse?: string };
 		error?: string;
 	} {
-		return JSON.parse(String(log.mock.calls[0]?.[0]));
+		return JSON.parse(String(spies.consoleSpy.mock.calls[0]?.[0]));
 	}
 
 	it('finds an entry by an id prefix across every agent', async () => {
@@ -298,16 +293,16 @@ describe('timeline show', () => {
 		await timelineShow('h-', { json: true });
 		expect(showJson().error).toContain('too short');
 
-		log.mockClear();
+		spies.consoleSpy.mockClear();
 		await timelineShow('5e621726', { json: true });
 		expect(showJson().error).toContain('git show 5e621726');
 
-		log.mockClear();
+		spies.consoleSpy.mockClear();
 		writeJsonl(path.join(dataDir, 'history', `${beta.id}.jsonl`), [
 			{ id: 'h-alpha-copy', type: 'USER', timestamp: NOW, summary: 'copy', projectPath: beta.cwd },
 		]);
 		await timelineShow('h-alpha', { json: true });
 		expect(showJson().error).toContain('matches 2 entries');
-		expect(exit).toHaveBeenCalledTimes(3);
+		expect(spies.processExitSpy).toHaveBeenCalledTimes(3);
 	});
 });

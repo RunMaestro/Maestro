@@ -672,13 +672,3 @@ export async function reopenMirrorClosedTab(
 		? { tabId: result.tabId, ...(result.wasDuplicate ? { wasDuplicate: true } : {}) }
 		: null;
 }
-
-/** Star or unstar a mirrored tab on its host. */
-export async function starMirrorTab(
-	peerId: MirroredPeerAddress,
-	agentId: string,
-	tabId: string,
-	starred: boolean
-): Promise<void> {
-	await actOnMirroredAgent(peerId, agentId, { kind: 'star-tab', tabId, starred });
-}

@@ -392,7 +392,12 @@ describe('useAppRemoteEventListeners - Browser and terminal tabs', () => {
 	const openAck = vi.fn();
 	const closeAck = vi.fn();
 	const terminalAck = vi.fn();
-	const setup = (sessions: Session[]) => mountRemoteEventListeners(sessions);
+	const setup = (sessions: Session[]) => {
+		const res = mountRemoteEventListeners(sessions);
+		activeSessionsRef = res.sessionsRef;
+		activeSetSessions = res.setSessions;
+		return res;
+	};
 	const dispatchOpen = (detail: Record<string, unknown>) =>
 		dispatchRemoteEvent('maestro:openBrowserTab', detail);
 	const dispatchClose = (detail: Record<string, unknown>) =>
@@ -1705,7 +1710,12 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 
 describe('useAppRemoteEventListeners - Session CWD relocation', () => {
 	const ack = vi.fn();
-	const setup = (sessions: Session[]) => mountRemoteEventListeners(sessions);
+	const setup = (sessions: Session[]) => {
+		const res = mountRemoteEventListeners(sessions);
+		activeSessionsRef = res.sessionsRef;
+		activeSetSessions = res.setSessions;
+		return res;
+	};
 	const dispatchCwd = (sessionId: string, newCwd: string) =>
 		dispatchRemoteEvent('maestro:remoteUpdateSessionCwd', {
 			sessionId,

@@ -27,7 +27,7 @@ import { COLORBLIND_STATUS_COLORS } from '../../constants/colorblindPalettes';
 import { AA_CONTRAST, readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useCrewStore } from '../../stores/crewStore';
-import { getModalActions } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { useCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { notifyToast } from '../../stores/notificationStore';
@@ -673,8 +673,8 @@ export function CrewDirectorNotesStandupSection({
 			}
 		}
 		void crewState.loadPushbacks();
-		getModalActions().setDirectorNotesOpen(false);
-		getModalActions().setCrewHqOpen(true);
+		useModalStore.getState().closeModal('directorNotes');
+		useModalStore.getState().openModal('crewHq');
 	}, []);
 
 	return (

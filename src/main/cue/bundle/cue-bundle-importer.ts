@@ -507,6 +507,20 @@ const LOCAL_FIELD_SHAPES: Record<CueBundleLocalAgentField, (value: unknown) => b
 	bookmarked: (v) => typeof v === 'boolean',
 };
 
+function sanitizeAgentEnv(
+	values: Record<string, string> | undefined,
+	agentName: string,
+	warnings: string[]
+) {
+	const result = sanitizeCustomEnvVars(values);
+	if (result.droppedNames.length > 0) {
+		warnings.push(
+			`Agent "${agentName}": dropped environment variable${result.droppedNames.length === 1 ? '' : 's'} ${result.droppedNames.join(', ')} (invalid name or blocked).`
+		);
+	}
+	return result;
+}
+
 /**
  * Every field an exact copy sets on one agent: all of
  * {@link CUE_BUNDLE_LOCAL_AGENT_FIELDS}, an absent one as `undefined` so it
@@ -527,12 +541,7 @@ function localAgentFields(
 			out[field] = undefined;
 			warnings.push(`Agent "${agentName}": the exact copy's ${field} is not valid; left out.`);
 		} else if (field === 'customEnvVars' || field === 'customEnvVarsDisabled') {
-			const { sanitized, droppedNames } = sanitizeCustomEnvVars(value as Record<string, string>);
-			if (droppedNames.length > 0) {
-				warnings.push(
-					`Agent "${agentName}": dropped environment variable${droppedNames.length === 1 ? '' : 's'} ${droppedNames.join(', ')} (invalid name or blocked).`
-				);
-			}
+			const { sanitized } = sanitizeAgentEnv(value as Record<string, string>, agentName, warnings);
 			out[field] = Object.keys(sanitized).length > 0 ? sanitized : undefined;
 		} else {
 			out[field] = value;
@@ -1136,10 +1145,12 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 		}
 	}
 
+	const parsedAgentSettings: CueBundleAgentSettings[] = [];
 	for (const agent of manifest.agents) {
 		const settings = JSON.parse(
 			entries.get(agent.settings)!.toString('utf-8')
 		) as CueBundleAgentSettings;
+		parsedAgentSettings.push(settings);
 		if (!isValidAgentId(settings.toolType)) {
 			unknownTypes.push(`"${settings.name}" (${settings.toolType})`);
 			continue;
@@ -1185,7 +1196,7 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 		}
 		if (autoRunFolderPath) autoRunFolders.set(agent.id, autoRunFolderPath);
 
-		const sanitized = sanitizeCustomEnvVars(settings.env?.values);
+		const sanitized = sanitizeAgentEnv(settings.env?.values, settings.name, warnings);
 		envReports.push({
 			agentId: agent.id,
 			agentName: settings.name,
@@ -1193,11 +1204,6 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 			dropped: sanitized.droppedNames,
 			machineSpecific: settings.env?.machineSpecific ?? [],
 		});
-		if (sanitized.droppedNames.length > 0) {
-			warnings.push(
-				`Agent "${settings.name}": dropped environment variable${sanitized.droppedNames.length === 1 ? '' : 's'} ${sanitized.droppedNames.join(', ')} (invalid name or blocked).`
-			);
-		}
 		const customEnvVars =
 			Object.keys(sanitized.sanitized).length > 0 ? sanitized.sanitized : undefined;
 
@@ -1336,10 +1342,12 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 	const cueConfigPaths = new Set(
 		manifest.workspaces.flatMap((ws) => (ws.cueConfig ? [ws.cueConfig] : []))
 	);
+	const cueDocsByWorkspace = new Map<string, Record<string, unknown>>();
 	const declaredPromptFilesByWorkspace = new Map<string, Set<string>>();
 	for (const ws of manifest.workspaces) {
 		if (!ws.cueConfig) continue;
 		const doc = yaml.load(entries.get(ws.cueConfig)!.toString('utf-8')) as Record<string, unknown>;
+		cueDocsByWorkspace.set(ws.key, doc);
 		const subs = (Array.isArray(doc.subscriptions) ? doc.subscriptions : []).filter(isRecord);
 		const prompts = new Set<string>();
 		for (const sub of subs) {
@@ -1354,10 +1362,7 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 		declaredPromptFilesByWorkspace.set(ws.key, prompts);
 	}
 	const declaredAutoRunFoldersByWorkspace = new Map<string, string[]>();
-	for (const agent of manifest.agents) {
-		const settings = JSON.parse(
-			entries.get(agent.settings)!.toString('utf-8')
-		) as CueBundleAgentSettings;
+	for (const settings of parsedAgentSettings) {
 		if (
 			isRecord(settings.autoRun) &&
 			'workspace' in settings.autoRun &&
@@ -1511,10 +1516,7 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 		if (!secretUsers.has(name)) secretUsers.set(name, new Set());
 		secretUsers.get(name)!.add(user);
 	};
-	for (const agent of manifest.agents) {
-		const settings = JSON.parse(
-			entries.get(agent.settings)!.toString('utf-8')
-		) as CueBundleAgentSettings;
+	for (const settings of parsedAgentSettings) {
 		for (const name of asStringList(settings.env?.required)) {
 			addSecretUser(name, `agent:${settings.name}`);
 			agentSecretNames.add(name);
@@ -1528,7 +1530,7 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 	for (const ws of manifest.workspaces) {
 		if (!ws.cueConfig) continue;
 		const root = roots.get(ws.key)!;
-		const doc = yaml.load(entries.get(ws.cueConfig)!.toString('utf-8')) as Record<string, unknown>;
+		const doc = cueDocsByWorkspace.get(ws.key)!;
 		const subs = (Array.isArray(doc.subscriptions) ? doc.subscriptions : []).filter(isRecord);
 
 		const effectiveSubs: Record<string, unknown>[] = [];
@@ -1964,44 +1966,26 @@ function verifyTargetContainmentAtApply(
 	const realTarget = realpathThroughAncestor(resolvedTarget);
 	const foldedRealRoot = foldPathCase(realRoot);
 	const foldedRealTarget = foldPathCase(realTarget);
+	const escapeError = (message: string) =>
+		new CueBundleImportError('PATH_ESCAPE', message, { root: realRoot, target });
 	if (foldedRealTarget === foldedRealRoot || !isPathWithin(foldedRealTarget, foldedRealRoot)) {
-		throw new CueBundleImportError(
-			'PATH_ESCAPE',
-			`Target escapes its root at apply time: ${target}`,
-			{
-				root: realRoot,
-				target,
-			}
-		);
+		throw escapeError(`Target escapes its root at apply time: ${target}`);
 	}
 	const anchoredTarget = anchorTargetToRealRoot(resolvedRoot, realRoot, resolvedTarget);
 	if (!anchoredTarget || foldPathCase(anchoredTarget) === foldedRealRoot) {
-		throw new CueBundleImportError(
-			'PATH_ESCAPE',
-			`Target escapes its root at apply time: ${target}`,
-			{
-				root: realRoot,
-				target,
-			}
-		);
+		throw escapeError(`Target escapes its root at apply time: ${target}`);
 	}
 	try {
 		assertNoSymlinkOnPath(realRoot, anchoredTarget);
 	} catch (error) {
-		throw new CueBundleImportError(
-			'PATH_ESCAPE',
-			`Refusing to write through a symlink introduced before apply: ${errorText(error)}`,
-			{ root: realRoot, target }
+		throw escapeError(
+			`Refusing to write through a symlink introduced before apply: ${errorText(error)}`
 		);
 	}
 	try {
 		const targetStat = fs.lstatSync(anchoredTarget);
 		if (targetStat.isSymbolicLink()) {
-			throw new CueBundleImportError(
-				'PATH_ESCAPE',
-				`Refusing to write through symlink target at apply time: ${target}`,
-				{ root: realRoot, target }
-			);
+			throw escapeError(`Refusing to write through symlink target at apply time: ${target}`);
 		}
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -2009,11 +1993,7 @@ function verifyTargetContainmentAtApply(
 	if (parentMustExist) {
 		const realParent = realpathThroughAncestor(path.dirname(anchoredTarget));
 		if (!isPathWithin(foldPathCase(realParent), foldedRealRoot)) {
-			throw new CueBundleImportError(
-				'PATH_ESCAPE',
-				`Target parent directory resolved outside root at apply time: ${target}`,
-				{ root: realRoot, target }
-			);
+			throw escapeError(`Target parent directory resolved outside root at apply time: ${target}`);
 		}
 	}
 }
@@ -2065,32 +2045,55 @@ export async function importCueBundle(
 	}
 	if (options.dryRun) return { plan, applied: false };
 
-	const refuseShellCommands = options.refuseShellCommands ?? !(options.allowShellCommands === true);
-	if (refuseShellCommands && plan.shellCommands.length > 0) {
+	const assertRiskPermitted = <T>(
+		allowed: boolean,
+		items: T[],
+		code: CueBundleImportErrorCode,
+		detailKey: string,
+		describe: (count: number) => string,
+		labelOf: (item: T) => string,
+		optInHint: string
+	) => {
+		if (allowed || items.length === 0) return;
 		throw new CueBundleImportError(
-			'SHELL_COMMANDS_REFUSED',
-			`The bundle runs ${plan.shellCommands.length} shell command${plan.shellCommands.length === 1 ? '' : 's'}: ${plan.shellCommands.map((c) => `"${c.subscription}"`).join(', ')}. Pass --allow-shell (allowShellCommands: true) to permit them.`,
-			{ shellCommands: plan.shellCommands, bundleSha256: plan.bundleSha256 }
+			code,
+			`The bundle ${describe(items.length)}: ${items.map((item) => `"${labelOf(item)}"`).join(', ')}. Pass ${optInHint} to permit them.`,
+			{ [detailKey]: items, bundleSha256: plan.bundleSha256 }
 		);
-	}
+	};
+
+	const refuseShellCommands = options.refuseShellCommands ?? !(options.allowShellCommands === true);
+	assertRiskPermitted(
+		!refuseShellCommands,
+		plan.shellCommands,
+		'SHELL_COMMANDS_REFUSED',
+		'shellCommands',
+		(n) => `runs ${n} shell command${n === 1 ? '' : 's'}`,
+		(c) => c.subscription,
+		'--allow-shell (allowShellCommands: true)'
+	);
 
 	const allowMcpCommands = options.allowMcpCommands === true;
-	if (!allowMcpCommands && plan.mcpServers.length > 0) {
-		throw new CueBundleImportError(
-			'MCP_COMMANDS_REFUSED',
-			`The bundle configures ${plan.mcpServers.length} MCP server${plan.mcpServers.length === 1 ? '' : 's'} in .mcp.json: ${plan.mcpServers.map((m) => `"${m.name}"`).join(', ')}. Pass --allow-mcp (allowMcpCommands: true) to permit them.`,
-			{ mcpServers: plan.mcpServers, bundleSha256: plan.bundleSha256 }
-		);
-	}
+	assertRiskPermitted(
+		allowMcpCommands,
+		plan.mcpServers,
+		'MCP_COMMANDS_REFUSED',
+		'mcpServers',
+		(n) => `configures ${n} MCP server${n === 1 ? '' : 's'} in .mcp.json`,
+		(m) => m.name,
+		'--allow-mcp (allowMcpCommands: true)'
+	);
 
 	const allowExecutables = options.allowExecutables === true;
-	if (!allowExecutables && plan.executables.length > 0) {
-		throw new CueBundleImportError(
-			'EXECUTABLES_REFUSED',
-			`The bundle contains ${plan.executables.length} executable file${plan.executables.length === 1 ? '' : 's'}: ${plan.executables.map((e) => `"${e.source}"`).join(', ')}. Pass --allow-executables (allowExecutables: true) to permit them.`,
-			{ executables: plan.executables, bundleSha256: plan.bundleSha256 }
-		);
-	}
+	assertRiskPermitted(
+		allowExecutables,
+		plan.executables,
+		'EXECUTABLES_REFUSED',
+		'executables',
+		(n) => `contains ${n} executable file${n === 1 ? '' : 's'}`,
+		(e) => e.source,
+		'--allow-executables (allowExecutables: true)'
+	);
 
 	if (plan.conflicts.length > 0 && !options.force) {
 		throw new CueBundleImportError(

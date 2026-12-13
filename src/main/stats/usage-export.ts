@@ -13,8 +13,8 @@
 
 import fs from 'fs';
 import path from 'path';
-import type ArchiverModule from 'archiver';
 import type Database from 'better-sqlite3';
+import { writeZipArchive } from '../utils/zip-archive';
 import type { StatsDB } from './stats-db';
 import { getStatsDB } from './singleton';
 import { mapAutoRunTaskRow, type AutoRunTaskRow } from './row-mappers';
@@ -797,23 +797,6 @@ export function usageExportToCsvFiles(bundle: UsageExportBundle): UsageExportFil
 	return files;
 }
 
-function writeZip(filePath: string, files: UsageExportFile[]): Promise<void> {
-	return new Promise((resolve, reject) => {
-		const output = fs.createWriteStream(filePath);
-		const archiverMod = require('archiver') as typeof ArchiverModule & {
-			default?: typeof ArchiverModule;
-		};
-		const archiver = archiverMod.default ?? archiverMod;
-		const archive = archiver('zip', { zlib: { level: 9 } });
-		output.on('close', () => resolve());
-		output.on('error', reject);
-		archive.on('error', reject);
-		archive.pipe(output);
-		for (const file of files) archive.append(file.content, { name: file.name });
-		archive.finalize().catch(reject);
-	});
-}
-
 export async function writeUsageExport(
 	filePath: string,
 	format: UsageExportFormat,
@@ -823,7 +806,10 @@ export async function writeUsageExport(
 		await fs.promises.writeFile(filePath, JSON.stringify(bundle, null, 2), 'utf8');
 		return;
 	}
-	await writeZip(filePath, usageExportToCsvFiles(bundle));
+	const files = usageExportToCsvFiles(bundle);
+	await writeZipArchive(filePath, (archive) => {
+		for (const file of files) archive.append(file.content, { name: file.name });
+	});
 }
 
 // ============================================================================

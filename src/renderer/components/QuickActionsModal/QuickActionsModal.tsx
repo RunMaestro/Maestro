@@ -14,7 +14,7 @@ import {
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { captureException } from '../../utils/sentry';
-import { getModalActions, selectModalOpen, useModalStore } from '../../stores/modalStore';
+import { modalOpener, selectModalOpen, useModalStore } from '../../stores/modalStore';
 import { toggleAllCadenzas, useCadenzaStore } from '../../stores/cadenzaStore';
 import { buildConcertoCommands } from './commands/concertoCommands';
 import { buildCrewCommands } from './commands/crewCommands';
@@ -312,20 +312,20 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		if (tab) {
 			useCrewStore.getState().setActiveTab(tab);
 		}
-		getModalActions().setCrewHqOpen(true);
+		useModalStore.getState().openModal('crewHq');
 	}, []);
 	const openCrewStandup = useCallback(() => {
-		getModalActions().setCrewHqOpen(true);
+		useModalStore.getState().openModal('crewHq');
 		useCrewStore.getState().setStandupModalOpen(true);
 	}, []);
 	const openCrewYearbook = useCallback(() => {
-		getModalActions().setCrewHqOpen(true);
+		useModalStore.getState().openModal('crewHq');
 		useCrewStore.getState().setYearbookModalOpen(true);
 	}, []);
 	const toggleCrewFloating = useCallback(() => {
 		const crewState = useCrewStore.getState();
 		crewState.setFloating(!crewState.floating);
-		getModalActions().setCrewHqOpen(true);
+		useModalStore.getState().openModal('crewHq');
 	}, []);
 	const runCrewChaosDrill = useCallback(() => {
 		void useCrewStore
@@ -354,7 +354,10 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	const cadenzasHidden = useCadenzaStore((s) => s.hidden);
 	const concertoStageFloating = useSettingsStore((s) => s.concertoStageFloating);
 	const setConcertoStageFloating = useSettingsStore((s) => s.setConcertoStageFloating);
-	const toggleConcertoStage = useCallback(() => getModalActions().toggleConcertoStage(), []);
+	const toggleConcertoStage = useCallback(
+		() => useModalStore.getState().toggleModal('concertoStage'),
+		[]
+	);
 	const throughputGaugeEnabled = useSettingsStore((s) => s.encoreFeatures.throughputGauge === true);
 	const throughputGaugeVisible = useThroughputGaugeStore((s) => s.visible);
 	const throughputGaugeSettings = useSettingsStore((s) => s.throughputGaugeSettings);
@@ -369,7 +372,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	const computerHistoryAvailable = useSettingsStore((s) =>
 		canOpenComputerHistory(s.encoreFeatures)
 	);
-	const openComputerHistory = useCallback(() => getModalActions().setComputerHistoryOpen(true), []);
+	const openComputerHistory = modalOpener('computerHistory');
 	const toggleConcertoStageFloating = useCallback(
 		() => setConcertoStageFloating(!concertoStageFloating),
 		[concertoStageFloating, setConcertoStageFloating]

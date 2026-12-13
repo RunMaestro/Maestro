@@ -44,7 +44,7 @@ import {
 import { formatRelativeTime } from '../../../shared/formatters';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { useCrewStore } from '../../stores/crewStore';
-import { getModalActions } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { CrewKudosAwardForm, type CrewKudosTaskOption } from './CrewKudosAwardForm';
 import {
 	CrewAvatar,
@@ -454,7 +454,10 @@ export function CrewWatercoolerView({
 								<button
 									type="button"
 									onClick={() =>
-										getModalActions().openSettings('encore', 'encore-crew-local-inference')
+										useModalStore.getState().openModal('settings', {
+											tab: 'encore',
+											settingId: 'encore-crew-local-inference',
+										})
 									}
 									className="text-2xs hover:underline"
 									style={{ color: accentText }}

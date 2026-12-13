@@ -4,7 +4,7 @@
  * toggle. Used as the body of the Activity Log tab.
  */
 
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import {
 	AlertTriangle,
 	ChevronDown,
@@ -19,6 +19,7 @@ import {
 import type { Theme } from '../../types';
 import { FilterInput } from '../ui/FilterInput';
 import { useExpandableSet } from './shared';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import type { CueRunResult } from '../../hooks/useCue';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 import {
@@ -125,17 +126,14 @@ export function ActivityLog({
 	);
 
 	// Cmd/Ctrl+F focuses the search box.
-	useEffect(() => {
-		const handleKeyDown = (e: KeyboardEvent) => {
-			if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
-			if (e.key !== 'f' && e.key !== 'F') return;
-			e.preventDefault();
-			searchInputRef.current?.focus();
-			searchInputRef.current?.select();
-		};
-		window.addEventListener('keydown', handleKeyDown);
-		return () => window.removeEventListener('keydown', handleKeyDown);
-	}, [searchInputRef]);
+	useEventListener('keydown', (event) => {
+		const e = event as KeyboardEvent;
+		if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+		if (e.key !== 'f' && e.key !== 'F') return;
+		e.preventDefault();
+		searchInputRef.current?.focus();
+		searchInputRef.current?.select();
+	});
 
 	// Sort newest-first by startedAt; the engine's ring buffer hands us oldest→newest.
 	const sorted = useMemo(() => {

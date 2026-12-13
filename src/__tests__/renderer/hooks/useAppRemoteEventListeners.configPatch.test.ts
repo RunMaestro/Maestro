@@ -112,7 +112,10 @@ describe('remoteUpdateSessionConfig - a Move Back restore (#2195)', () => {
 	beforeEach(() => vi.mocked(window.maestro.sessions.setMany).mockClear());
 
 	async function dispatchRestore(session: Session, configPatch: Record<string, unknown>) {
-		const { setSessions } = mountRemoteEventListeners([session], {
+		useSessionStore.setState({ sessions: [session] });
+		const updateSpy = vi.spyOn(useSessionStore.getState(), 'updateSession');
+		updateSpy.mockClear();
+		mountRemoteEventListeners([session], {
 			startBatchRun: vi.fn().mockResolvedValue(undefined),
 		});
 		await act(async () => {
@@ -130,13 +133,13 @@ describe('remoteUpdateSessionConfig - a Move Back restore (#2195)', () => {
 			}
 		).sendRemoteUpdateSessionConfigResponse;
 		return {
-			setSessions,
+			updateSpy,
 			reply: respond.mock.calls.at(-1)?.[1] as { success: boolean; error?: string },
 		};
 	}
 
 	it('refuses a restore that reaches the window after its deadline, and applies nothing', async () => {
-		const { setSessions, reply } = await dispatchRestore(moved(), {
+		const { updateSpy, reply } = await dispatchRestore(moved(), {
 			returnedFromHost: { tabs: [] },
 			restoreBy: Date.now() - 1,
 		});
@@ -144,7 +147,7 @@ describe('remoteUpdateSessionConfig - a Move Back restore (#2195)', () => {
 			success: false,
 			error: 'The move back reached this window after Maestro stopped waiting for it',
 		});
-		expect(setSessions).not.toHaveBeenCalled();
+		expect(updateSpy).not.toHaveBeenCalled();
 		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
 	});
 
@@ -160,12 +163,12 @@ describe('remoteUpdateSessionConfig - a Move Back restore (#2195)', () => {
 			}
 		).sendRemoteUpdateSessionConfigResponse;
 		const answersBefore = respond.mock.calls.length;
-		const { setSessions } = await dispatchRestore(moved(), {
+		const { updateSpy } = await dispatchRestore(moved(), {
 			returnedFromHost: { tabs: [] },
 			restoreBy: Date.now() + 60_000,
 		});
 		expect(window.maestro.sessions.setMany).toHaveBeenCalledOnce();
-		expect(setSessions).not.toHaveBeenCalled();
+		expect(updateSpy).not.toHaveBeenCalled();
 		expect(respond.mock.calls.length).toBe(answersBefore);
 		await act(async () => {
 			landSave(true);
@@ -173,30 +176,30 @@ describe('remoteUpdateSessionConfig - a Move Back restore (#2195)', () => {
 			await Promise.resolve();
 		});
 		expect(respond.mock.calls.at(-1)?.[1]).toEqual({ success: true });
-		expect(setSessions).toHaveBeenCalled();
-		const updater = setSessions.mock.calls[0][0] as (prev: Session[]) => Session[];
-		expect((updater([moved()])[0] as unknown as { liftedTo?: unknown }).liftedTo).toBeUndefined();
+		expect(updateSpy).toHaveBeenCalled();
+		const updated = useSessionStore.getState().sessions[0] as unknown as { liftedTo?: unknown };
+		expect(updated.liftedTo).toBeUndefined();
 	});
 
 	it('a save that fails applies nothing here, so the host may run what it held', async () => {
 		vi.mocked(window.maestro.sessions.setMany).mockRejectedValueOnce(new Error('disk full'));
-		const { setSessions, reply } = await dispatchRestore(moved(), {
+		const { updateSpy, reply } = await dispatchRestore(moved(), {
 			returnedFromHost: { tabs: [] },
 		});
 		expect(reply).toEqual({ success: false, error: 'Could not save the agent: disk full' });
-		expect(setSessions).not.toHaveBeenCalled();
+		expect(updateSpy).not.toHaveBeenCalled();
 	});
 
 	it('a save that answers false (the write did not happen) is refused the same way (#2197)', async () => {
 		vi.mocked(window.maestro.sessions.setMany).mockResolvedValueOnce(false as never);
-		const { setSessions, reply } = await dispatchRestore(moved(), {
+		const { updateSpy, reply } = await dispatchRestore(moved(), {
 			returnedFromHost: { tabs: [] },
 		});
 		expect(reply).toEqual({
 			success: false,
 			error: 'Could not save the agent: the write did not reach the disk',
 		});
-		expect(setSessions).not.toHaveBeenCalled();
+		expect(updateSpy).not.toHaveBeenCalled();
 	});
 });
 

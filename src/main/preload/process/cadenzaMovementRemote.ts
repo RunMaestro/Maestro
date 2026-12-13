@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron';
+import { invokeChannel, subscribeIpc } from '../ipc-helpers';
 import type { CadenzaPayload } from '../../../shared/cadenza-types';
 import type { MovementPayload, MovementStateSnapshot } from '../../../shared/movement-types';
 import type {
@@ -15,11 +16,8 @@ export function createCadenzaMovementRemoteApi() {
 		 * the CLI/web interface. Cadenzas are small agent-opened panels that
 		 * display or track work.
 		 */
-		onRemoteCadenza: (callback: (params: CadenzaPayload) => void): (() => void) => {
-			const handler = (_: unknown, params: CadenzaPayload) => callback(params);
-			ipcRenderer.on('remote:cadenza', handler);
-			return () => ipcRenderer.removeListener('remote:cadenza', handler);
-		},
+		onRemoteCadenza: (callback: (params: CadenzaPayload) => void): (() => void) =>
+			subscribeIpc('remote:cadenza', callback),
 
 		/**
 		 * Subscribe to a cadenza "flash" pulse (from a chat "point" chip). The main
@@ -27,22 +25,16 @@ export function createCadenzaMovementRemoteApi() {
 		 * or the in-app fallback layer - so the card pulses even though cadenzas
 		 * normally live in the separate HUD renderer.
 		 */
-		onRemoteCadenzaFlash: (callback: (id: string) => void): (() => void) => {
-			const handler = (_: unknown, id: string) => callback(id);
-			ipcRenderer.on('remote:cadenzaFlash', handler);
-			return () => ipcRenderer.removeListener('remote:cadenzaFlash', handler);
-		},
+		onRemoteCadenzaFlash: (callback: (id: string) => void): (() => void) =>
+			subscribeIpc('remote:cadenzaFlash', callback),
 
 		/**
 		 * Subscribe to the "stash all cadenzas" toggle. Cadenzas normally live in
 		 * the HUD window, but the hotkey and command palette that flip the stash
 		 * are in the main window, so main forwards the new value here.
 		 */
-		onRemoteCadenzaHidden: (callback: (hidden: boolean) => void): (() => void) => {
-			const handler = (_: unknown, hidden: boolean) => callback(hidden);
-			ipcRenderer.on('remote:cadenzaHidden', handler);
-			return () => ipcRenderer.removeListener('remote:cadenzaHidden', handler);
-		},
+		onRemoteCadenzaHidden: (callback: (hidden: boolean) => void): (() => void) =>
+			subscribeIpc('remote:cadenzaHidden', callback),
 
 		/**
 		 * Subscribe to remote movement operations and Concerto progress reports from
@@ -51,12 +43,7 @@ export function createCadenzaMovementRemoteApi() {
 		 */
 		onRemoteMovement: (
 			callback: (params: MovementPayload, responseChannel?: string) => void
-		): (() => void) => {
-			const handler = (_: unknown, params: MovementPayload, responseChannel?: string) =>
-				callback(params, responseChannel);
-			ipcRenderer.on('remote:movement', handler);
-			return () => ipcRenderer.removeListener('remote:movement', handler);
-		},
+		): (() => void) => subscribeIpc('remote:movement', callback),
 
 		/** Ack a movement mutation after the renderer has committed it. */
 		sendMovementAppliedResponse: (responseChannel: string, applied: boolean): void => {
@@ -69,22 +56,18 @@ export function createCadenzaMovementRemoteApi() {
 		},
 
 		/** Restore a recently closed isolated document before recreating its view. */
-		restoreConcertoHtmlDocument: (
-			surface: ConcertoHtmlSurface,
-			id: string,
-			html: string
-		): Promise<number> => ipcRenderer.invoke('concerto-html:restore', surface, id, html),
+		restoreConcertoHtmlDocument: invokeChannel<
+			[surface: ConcertoHtmlSurface, id: string, html: string],
+			number
+		>('concerto-html:restore'),
 
 		/**
 		 * Subscribe to `movement state` reads: the main process sends a request with a
 		 * response channel; the renderer replies via sendMovementStateResponse with the
 		 * current movement snapshot (so an agent can compose around what's there).
 		 */
-		onRequestMovementState: (callback: (responseChannel: string) => void): (() => void) => {
-			const handler = (_: unknown, responseChannel: string) => callback(responseChannel);
-			ipcRenderer.on('remote:getMovementState', handler);
-			return () => ipcRenderer.removeListener('remote:getMovementState', handler);
-		},
+		onRequestMovementState: (callback: (responseChannel: string) => void): (() => void) =>
+			subscribeIpc('remote:getMovementState', callback),
 
 		/** Reply to a `movement state` read with the current snapshot. */
 		sendMovementStateResponse: (
@@ -97,12 +80,7 @@ export function createCadenzaMovementRemoteApi() {
 		/** Ask the renderer for a live HTML Movement frame's crop and diagnostics. */
 		onRequestMovementDesignerInspection: (
 			callback: (id: string, expectedRevision: number, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (_: unknown, id: string, expectedRevision: number, responseChannel: string) =>
-				callback(id, expectedRevision, responseChannel);
-			ipcRenderer.on('remote:getMovementDesignerInspection', handler);
-			return () => ipcRenderer.removeListener('remote:getMovementDesignerInspection', handler);
-		},
+		): (() => void) => subscribeIpc('remote:getMovementDesignerInspection', callback),
 
 		/** Reply with frame geometry and runtime diagnostics for screenshot capture. */
 		sendMovementDesignerInspectionResponse: (
@@ -120,17 +98,7 @@ export function createCadenzaMovementRemoteApi() {
 				expectedRevision: number,
 				responseChannel: string
 			) => void
-		): (() => void) => {
-			const handler = (
-				_: unknown,
-				id: string,
-				action: ConcertoDesignerAction,
-				expectedRevision: number,
-				responseChannel: string
-			) => callback(id, action, expectedRevision, responseChannel);
-			ipcRenderer.on('remote:interactMovementDesigner', handler);
-			return () => ipcRenderer.removeListener('remote:interactMovementDesigner', handler);
-		},
+		): (() => void) => subscribeIpc('remote:interactMovementDesigner', callback),
 
 		/** Reply with the outcome of a sandboxed designer action. */
 		sendMovementDesignerInteractionResponse: (

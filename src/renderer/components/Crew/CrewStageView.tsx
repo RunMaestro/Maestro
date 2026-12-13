@@ -45,7 +45,7 @@ import type {
 import { formatCost, formatRelativeTime, formatTokensCompact } from '../../../shared/formatters';
 import { FilterInput } from '../ui/FilterInput';
 import { buildSampleCrewRoster, buildSampleCrewTask, useCrewStore } from '../../stores/crewStore';
-import { getModalActions } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useTabStore } from '../../stores/tabStore';
 import { useThoughtStreamStore } from '../../stores/thoughtStreamStore';
@@ -1312,7 +1312,11 @@ export function CrewStageView({
 							setSelectedNodeId(matchingNode.id);
 						}
 					}}
-					onOpenSetup={() => getModalActions().openSettings('encore', 'encore-crew-setup')}
+					onOpenSetup={() =>
+						useModalStore
+							.getState()
+							.openModal('settings', { tab: 'encore', settingId: 'encore-crew-setup' })
+					}
 				/>
 			)}
 

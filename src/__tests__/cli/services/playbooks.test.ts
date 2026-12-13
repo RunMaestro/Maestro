@@ -4,8 +4,6 @@
  *
  * Tests all functionality of the playbooks service including:
  * - readPlaybooks: Reading playbooks for a session
- * - getPlaybook: Getting a specific playbook by ID
- * - resolvePlaybookId: Resolving partial playbook IDs
  * - findPlaybookById: Finding playbooks across all agents
  * - listAllPlaybooks: Listing all playbooks from all sessions
  */
@@ -23,13 +21,7 @@ vi.mock('../../../cli/services/storage', () => ({
 	getConfigDirectory: vi.fn(() => '/mock/config'),
 }));
 
-import {
-	readPlaybooks,
-	getPlaybook,
-	resolvePlaybookId,
-	findPlaybookById,
-	listAllPlaybooks,
-} from '../../../cli/services/playbooks';
+import { readPlaybooks, findPlaybookById, listAllPlaybooks } from '../../../cli/services/playbooks';
 
 describe('playbooks service', () => {
 	const mockPlaybook = (overrides: Partial<Playbook> = {}): Playbook => ({
@@ -121,139 +113,6 @@ describe('playbooks service', () => {
 			expect(result).toHaveLength(3);
 			expect(result[0].name).toBe('First');
 			expect(result[2].name).toBe('Third');
-		});
-	});
-
-	describe('getPlaybook', () => {
-		it('should return playbook by exact ID match', () => {
-			const playbook = mockPlaybook({ id: 'exact-id-123' });
-			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ playbooks: [playbook] }));
-
-			const result = getPlaybook('session-1', 'exact-id-123');
-
-			expect(result).toEqual(playbook);
-		});
-
-		it('should return playbook by prefix match when single match', () => {
-			const playbooks = [mockPlaybook({ id: 'abc-123-xyz' }), mockPlaybook({ id: 'def-456-xyz' })];
-			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ playbooks }));
-
-			const result = getPlaybook('session-1', 'abc');
-
-			expect(result?.id).toBe('abc-123-xyz');
-		});
-
-		it('should return undefined when no match found', () => {
-			const playbook = mockPlaybook({ id: 'playbook-123' });
-			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ playbooks: [playbook] }));
-
-			const result = getPlaybook('session-1', 'nonexistent');
-
-			expect(result).toBeUndefined();
-		});
-
-		it('should return undefined when multiple prefix matches exist', () => {
-			const playbooks = [mockPlaybook({ id: 'test-123' }), mockPlaybook({ id: 'test-456' })];
-			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ playbooks }));
-
-			const result = getPlaybook('session-1', 'test');
-
-			expect(result).toBeUndefined();
-		});
-
-		it('should prefer exact match over prefix match', () => {
-			const playbooks = [
-				mockPlaybook({ id: 'test', name: 'Exact Match' }),
-				mockPlaybook({ id: 'test-extended', name: 'Prefix Match' }),
-			];
-			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ playbooks }));
-
-			const result = getPlaybook('session-1', 'test');
-
-			expect(result?.name).toBe('Exact Match');
-		});
-
-		it('should return undefined when playbooks is empty', () => {
-			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ playbooks: [] }));
-
-			const result = getPlaybook('session-1', 'any-id');
-
-			expect(result).toBeUndefined();
-		});
-	});
-
-	describe('resolvePlaybookId', () => {
-		it('should return exact match ID', () => {
-			const playbook = mockPlaybook({ id: 'exact-playbook-id' });
-			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ playbooks: [playbook] }));
-
-			const result = resolvePlaybookId('session-1', 'exact-playbook-id');
-
-			expect(result).toBe('exact-playbook-id');
-		});
-
-		it('should return ID from single prefix match', () => {
-			const playbooks = [
-				mockPlaybook({ id: 'unique-prefix-123' }),
-				mockPlaybook({ id: 'different-456' }),
-			];
-			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ playbooks }));
-
-			const result = resolvePlaybookId('session-1', 'unique');
-
-			expect(result).toBe('unique-prefix-123');
-		});
-
-		it('should throw error when playbook not found', () => {
-			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ playbooks: [] }));
-
-			expect(() => resolvePlaybookId('session-1', 'nonexistent')).toThrow(
-				'Playbook not found: nonexistent'
-			);
-		});
-
-		it('should throw error with match list when ambiguous', () => {
-			const playbooks = [
-				mockPlaybook({ id: 'test-playbook-1', name: 'First Playbook' }),
-				mockPlaybook({ id: 'test-playbook-2', name: 'Second Playbook' }),
-			];
-			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ playbooks }));
-
-			expect(() => resolvePlaybookId('session-1', 'test')).toThrow(/Ambiguous playbook ID 'test'/);
-		});
-
-		it('should include playbook names and truncated IDs in ambiguous error', () => {
-			const playbooks = [
-				mockPlaybook({ id: 'test-abcdefgh-1', name: 'Alpha Playbook' }),
-				mockPlaybook({ id: 'test-ijklmnop-2', name: 'Beta Playbook' }),
-			];
-			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ playbooks }));
-
-			try {
-				resolvePlaybookId('session-1', 'test');
-				expect.fail('Should have thrown');
-			} catch (error) {
-				expect((error as Error).message).toContain('test-abc');
-				expect((error as Error).message).toContain('Alpha Playbook');
-				expect((error as Error).message).toContain('test-ijk');
-				expect((error as Error).message).toContain('Beta Playbook');
-			}
-		});
-
-		it('should show Unknown when playbook name is missing in ambiguous error', () => {
-			const playbooks = [
-				{ ...mockPlaybook({ id: 'test-123' }), name: undefined as unknown as string },
-				mockPlaybook({ id: 'test-456', name: 'Has Name' }),
-			];
-			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ playbooks }));
-
-			try {
-				resolvePlaybookId('session-1', 'test');
-				expect.fail('Should have thrown');
-			} catch (error) {
-				expect((error as Error).message).toContain('Unknown');
-				expect((error as Error).message).toContain('Has Name');
-			}
 		});
 	});
 
@@ -507,22 +366,26 @@ describe('playbooks service', () => {
 
 	describe('edge cases', () => {
 		it('should handle playbooks with special characters in IDs', () => {
+			vi.mocked(fs.existsSync).mockReturnValue(true);
+			vi.mocked(fs.readdirSync).mockReturnValue(['session-1.json'] as unknown as fs.Dirent[]);
 			const playbook = mockPlaybook({ id: 'playbook_with-special.chars!123' });
 			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ playbooks: [playbook] }));
 
-			const result = getPlaybook('session-1', 'playbook_with-special.chars!123');
+			const result = findPlaybookById('playbook_with-special.chars!123');
 
-			expect(result).toEqual(playbook);
+			expect(result.playbook.id).toBe(playbook.id);
 		});
 
 		it('should handle very long playbook IDs', () => {
+			vi.mocked(fs.existsSync).mockReturnValue(true);
+			vi.mocked(fs.readdirSync).mockReturnValue(['session-1.json'] as unknown as fs.Dirent[]);
 			const longId = 'a'.repeat(200);
 			const playbook = mockPlaybook({ id: longId });
 			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ playbooks: [playbook] }));
 
-			const result = resolvePlaybookId('session-1', longId);
+			const result = findPlaybookById(longId);
 
-			expect(result).toBe(longId);
+			expect(result.playbook.id).toBe(longId);
 		});
 
 		it('should handle unicode in playbook names', () => {

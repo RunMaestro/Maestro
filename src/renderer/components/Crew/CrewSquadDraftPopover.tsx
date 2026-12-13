@@ -25,7 +25,7 @@ import { renderCrewDirectiveLine } from '../../../shared/crew/promptGuardrails';
 import type { CrewSquadDraft, CrewSquadDraftPreset } from '../../../shared/crew/types';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useCrewStore } from '../../stores/crewStore';
-import { getModalActions } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useClickOutside } from '../../hooks/ui/useClickOutside';
@@ -658,7 +658,9 @@ export function CrewSquadDraftPopover({
 
 	const handleOpenPowerUserSettings = useCallback(() => {
 		setOpen(false);
-		getModalActions().openSettings('encore', 'encore-crew-power-user');
+		useModalStore
+			.getState()
+			.openModal('settings', { tab: 'encore', settingId: 'encore-crew-power-user' });
 	}, []);
 
 	if (!enabled) return null;

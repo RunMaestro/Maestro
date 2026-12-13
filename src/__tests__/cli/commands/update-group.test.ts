@@ -5,7 +5,8 @@
  * reporting success when the desktop silently ignored a field.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies, mockMaestroClientReply } from '../helpers/cliCommandHarness';
 import type { Group } from '../../../shared/types';
 
 vi.mock('../../../cli/services/maestro-client', () => ({ withMaestroClient: vi.fn() }));
@@ -15,28 +16,17 @@ vi.mock('../../../cli/services/storage', () => ({
 	readActiveAgentId: vi.fn(() => undefined),
 	readGroups: vi.fn(() => [] as Group[]),
 }));
-vi.mock('../../../cli/output/formatter', () => ({
-	formatError: vi.fn((msg) => `Error: ${msg}`),
-	formatSuccess: vi.fn((msg) => `Success: ${msg}`),
-}));
+vi.mock('../../../cli/output/formatter', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliFormatter()
+);
 
 import { updateGroup } from '../../../cli/commands/update-group';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { readGroups, resolveGroupId } from '../../../cli/services/storage';
 import { formatError, formatSuccess } from '../../../cli/output/formatter';
 
-function mockSend(result: Record<string, unknown>) {
-	let captured: Record<string, unknown> = {};
-	vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-		action({
-			sendCommand: vi.fn().mockImplementation((payload: Record<string, unknown>) => {
-				captured = payload;
-				return Promise.resolve(result);
-			}),
-		} as never)
-	);
-	return () => captured;
-}
+const mockSend = (result: Record<string, unknown>) =>
+	mockMaestroClientReply(withMaestroClient, result).getLastPayload;
 
 function persisted(group: Partial<Group> & { id: string }): void {
 	vi.mocked(readGroups).mockReturnValue([
@@ -45,16 +35,9 @@ function persisted(group: Partial<Group> & { id: string }): void {
 }
 
 describe('update-group command', () => {
-	let consoleSpy: MockInstance;
-	let processExitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
+	const spies = useCliProcessSpies({ exitBehavior: 'noop' }, () => {
 		vi.mocked(resolveGroupId).mockImplementation((id: string) => id);
 		vi.mocked(readGroups).mockReturnValue([]);
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
 	});
 
 	describe('setting fields', () => {
@@ -68,7 +51,7 @@ describe('update-group command', () => {
 			expect(payload().groupId).toBe('g1');
 			expect(payload().name).toBe('New Name');
 			expect(formatSuccess).toHaveBeenCalledWith('Updated group g1');
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('should normalize icon case and color case before sending', async () => {
@@ -79,7 +62,7 @@ describe('update-group command', () => {
 
 			expect(payload().icon).toBe('briefcase');
 			expect(payload().color).toBe('#A855F7');
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('should resolve a partial parent group ID', async () => {
@@ -92,7 +75,7 @@ describe('update-group command', () => {
 			await updateGroup('g1', { parent: 'comp' });
 
 			expect(payload().parentGroupId).toBe('group-company');
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('should output the persisted group when --json is set', async () => {
@@ -101,7 +84,7 @@ describe('update-group command', () => {
 
 			await updateGroup('g1', { json: true, icon: 'zap', color: '#eab308' });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.success).toBe(true);
 			expect(parsed.groupId).toBe('g1');
 			expect(parsed.group).toMatchObject({ icon: 'zap', color: '#EAB308' });
@@ -116,7 +99,7 @@ describe('update-group command', () => {
 			await updateGroup('g1', { clearIcon: true, clearColor: true });
 
 			expect(payload().clear).toEqual(['icon', 'color']);
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('should promote to top level when --clear-parent is passed', async () => {
@@ -126,7 +109,7 @@ describe('update-group command', () => {
 			await updateGroup('g1', { clearParent: true });
 
 			expect(payload().clear).toEqual(['parent']);
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('should accept a cleared emoji that fell back to the default folder', async () => {
@@ -135,7 +118,7 @@ describe('update-group command', () => {
 
 			await updateGroup('g1', { clearEmoji: true });
 
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('should fail when a cleared field is still stored', async () => {
@@ -145,7 +128,7 @@ describe('update-group command', () => {
 			await updateGroup('g1', { clearColor: true });
 
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('color is still #EF4444'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 
@@ -157,7 +140,7 @@ describe('update-group command', () => {
 			await updateGroup('g1', { hide: true });
 
 			expect(payload()).toMatchObject({ type: 'update_group', groupId: 'g1', hidden: true });
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('should send hidden: false for --show', async () => {
@@ -168,7 +151,7 @@ describe('update-group command', () => {
 			await updateGroup('g1', { show: true });
 
 			expect(payload().hidden).toBe(false);
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('should report the hidden state in --json output', async () => {
@@ -177,7 +160,7 @@ describe('update-group command', () => {
 
 			await updateGroup('g1', { hide: true, json: true });
 
-			const output = JSON.parse(consoleSpy.mock.calls[0][0] as string);
+			const output = spies.getJsonOutput();
 			expect(output.group.hidden).toBe(true);
 		});
 
@@ -185,7 +168,7 @@ describe('update-group command', () => {
 			await updateGroup('g1', { hide: true, show: true });
 
 			expect(formatError).toHaveBeenCalledWith('Cannot pass both --hide and --show');
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
 
@@ -198,7 +181,7 @@ describe('update-group command', () => {
 			expect(formatError).toHaveBeenCalledWith(
 				expect.stringContaining('group is visible, expected hidden')
 			);
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 
@@ -210,7 +193,7 @@ describe('update-group command', () => {
 			await updateGroup('g1', { collapse: true });
 
 			expect(payload()).toMatchObject({ type: 'update_group', groupId: 'g1', collapsed: true });
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('should send collapsed: false for --expand', async () => {
@@ -220,7 +203,7 @@ describe('update-group command', () => {
 			await updateGroup('g1', { expand: true });
 
 			expect(payload().collapsed).toBe(false);
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('should accept --expand on a group stored with no collapsed key', async () => {
@@ -231,7 +214,7 @@ describe('update-group command', () => {
 
 			await updateGroup('g1', { expand: true });
 
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('should report the collapsed state in --json output', async () => {
@@ -240,7 +223,7 @@ describe('update-group command', () => {
 
 			await updateGroup('g1', { collapse: true, json: true });
 
-			const output = JSON.parse(consoleSpy.mock.calls[0][0] as string);
+			const output = spies.getJsonOutput();
 			expect(output.group.collapsed).toBe(true);
 		});
 
@@ -248,7 +231,7 @@ describe('update-group command', () => {
 			await updateGroup('g1', { collapse: true, expand: true });
 
 			expect(formatError).toHaveBeenCalledWith('Cannot pass both --collapse and --expand');
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
 
@@ -261,7 +244,7 @@ describe('update-group command', () => {
 			expect(formatError).toHaveBeenCalledWith(
 				expect.stringContaining('group is expanded, expected collapsed')
 			);
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 
@@ -270,7 +253,7 @@ describe('update-group command', () => {
 			await updateGroup('g1', {});
 
 			expect(formatError).toHaveBeenCalledWith('Nothing to update');
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
 
@@ -278,7 +261,7 @@ describe('update-group command', () => {
 			await updateGroup('g1', { emoji: '🚀', icon: 'rocket' });
 
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('not both'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
 
@@ -286,7 +269,7 @@ describe('update-group command', () => {
 			await updateGroup('g1', { color: '#EF4444', clearColor: true });
 
 			expect(formatError).toHaveBeenCalledWith('Cannot both set and clear color');
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
 
@@ -294,7 +277,7 @@ describe('update-group command', () => {
 			await updateGroup('g1', { icon: 'sparkle-pony' });
 
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('Unknown icon'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
 
@@ -306,7 +289,7 @@ describe('update-group command', () => {
 			await updateGroup('zz', { name: 'X' });
 
 			expect(formatError).toHaveBeenCalledWith('Group not found: zz');
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
 	});
@@ -319,7 +302,7 @@ describe('update-group command', () => {
 			await updateGroup('g1', { color: '#EF4444' });
 
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('not stored as requested'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('should fail when the reparent did not take', async () => {
@@ -329,7 +312,7 @@ describe('update-group command', () => {
 			await updateGroup('g1', { parent: 'group-company' });
 
 			expect(formatError).toHaveBeenCalledWith(expect.stringContaining('parent is (top level)'));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 
@@ -340,7 +323,7 @@ describe('update-group command', () => {
 			await updateGroup('g1', { name: 'X' });
 
 			expect(formatError).toHaveBeenCalledWith('Group not found');
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('should name an illegal reparent instead of the bare boolean', async () => {
@@ -364,7 +347,7 @@ describe('update-group command', () => {
 			expect(vi.mocked(formatError).mock.calls[0][0]).toContain('nest one level deep');
 			// The request never reaches the desktop: nothing to half-apply.
 			expect(payload()).toEqual({});
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('should still send a legal reparent', async () => {
@@ -377,7 +360,7 @@ describe('update-group command', () => {
 			await updateGroup('g1', { parent: 'g3' });
 
 			expect(payload().parentGroupId).toBe('g3');
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('should report a connection failure in JSON mode', async () => {
@@ -385,7 +368,7 @@ describe('update-group command', () => {
 
 			await updateGroup('g1', { name: 'X', json: true });
 
-			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.success).toBe(false);
 			expect(parsed.error).toBe('Connection refused');
 		});

@@ -37,13 +37,7 @@ describe('notification inbox operations', () => {
 			notificationCenterDetails: false,
 			notificationCenterEnabled: true,
 		});
-		useNotificationStore.setState({ notificationCenterExpandedId: null });
-		useNotificationStore.setState({
-			history: [],
-			toasts: [],
-			notificationCenterOpen: false,
-			historyPersistenceFailed: false,
-		});
+		resetStore(useNotificationStore);
 		useNotificationStore.getState().setDefaultDuration(-1);
 		useNotificationStore.getState().setOsNotifications(false);
 		useNotificationStore.getState().setHistoryEnabled(true);

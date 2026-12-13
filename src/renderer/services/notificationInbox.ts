@@ -16,7 +16,7 @@ import {
 } from '../stores/notificationStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useSessionStore } from '../stores/sessionStore';
-import { getModalActions } from '../stores/modalStore';
+import { useModalStore } from '../stores/modalStore';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { logger } from '../utils/logger';
 import { jumpToAgent } from './agentNavigation';
@@ -68,7 +68,7 @@ async function tryOpenCrewStageNotification(
 			crew.setFocusedPushbackId(pushbackId);
 		}
 		useNotificationStore.getState().setNotificationCenterOpen(false);
-		getModalActions().setCrewHqOpen(true);
+		useModalStore.getState().openModal('crewHq');
 		return 'handled';
 	} catch {
 		return 'refused';

@@ -20,7 +20,7 @@ import type { Shortcut, Theme } from '../../types';
 import type { CrewBurnAnomalyAlert, CrewLiveMeter } from '../../../shared/crew/types';
 import { formatTokensCompact } from '../../../shared/formatters';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
-import { getModalActions } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { useCrewStore } from '../../stores/crewStore';
 import { CornerDot } from '../ui/CornerDot';
 import {
@@ -311,13 +311,13 @@ export function CrewSidebarFooterSlot({
 					compact
 					onInspect={() => {
 						useCrewStore.getState().setActiveTab('stage');
-						getModalActions().setCrewHqOpen(true);
+						useModalStore.getState().openModal('crewHq');
 					}}
 				/>
 			)}
 			<button
 				type="button"
-				onClick={() => getModalActions().setCrewHqOpen(true)}
+				onClick={() => useModalStore.getState().openModal('crewHq')}
 				data-testid="sidebar-footer-crew-trigger"
 				className="relative flex items-center justify-center p-2 rounded transition-colors w-8 h-8 shrink-0 hover:bg-white/5"
 				style={{ color: theme.colors.textDim }}

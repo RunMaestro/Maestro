@@ -11,13 +11,12 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
 	UnsupportedCommandError: class UnsupportedCommandError extends Error {},
 }));
-vi.mock('../../../cli/services/storage', () => ({
-	resolveAgentId: vi.fn((id: string) => id),
-	getSessionById: vi.fn(() => undefined),
-	readSettingValue: vi.fn(() => undefined),
-	readLiveSessions: vi.fn(() => []),
-	readGroups: vi.fn(() => []),
-}));
+vi.mock('../../../cli/services/storage', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage({
+		getSessionById: vi.fn(() => undefined),
+		readSettingValue: vi.fn(() => undefined),
+	})
+);
 
 import { applyAutoRunDispatchDefaults, runDispatch } from '../../../cli/commands/dispatch';
 import { withMaestroClient } from '../../../cli/services/maestro-client';

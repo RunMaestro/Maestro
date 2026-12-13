@@ -31,60 +31,11 @@ const { created, WORK_AREA, workspaceSubscriptions } = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', async () => {
-	// vi.mock is hoisted above the file's imports, so the factory imports its own.
-	const { EventEmitter } = await import('events');
-	class MockBrowserWindow extends EventEmitter {
-		visible = false;
-		destroyed = false;
-		bounds: { x: number; y: number; width: number; height: number };
-		minimumSize = [0, 0];
-		maximumSize = [0, 0];
-		webContents = Object.assign(new EventEmitter(), {
-			send: vi.fn(),
-			setWindowOpenHandler: vi.fn(),
-			getZoomFactor: vi.fn(() => 1),
-		});
-		show = vi.fn(() => {
-			this.visible = true;
-		});
-		hide = vi.fn(() => {
-			this.visible = false;
-			this.emit('hide');
-		});
-		focus = vi.fn();
-		loadURL = vi.fn();
-		setAlwaysOnTop = vi.fn();
-		setVisibleOnAllWorkspaces = vi.fn();
-		setMinimumSize = vi.fn((w: number, h: number) => {
-			this.minimumSize = [w, h];
-		});
-		setMaximumSize = vi.fn((w: number, h: number) => {
-			this.maximumSize = [w, h];
-		});
-		// Like Electron, a programmatic setBounds fires move and resize (never will-move).
-		setBounds = vi.fn((b) => {
-			this.bounds = { ...b };
-			this.emit('move');
-			this.emit('resize');
-		});
-		getBounds = () => ({ ...this.bounds });
-		isVisible = () => this.visible;
-		isFocused = () => this.visible;
-		isDestroyed = () => this.destroyed;
-		close = () => {
-			this.emit('close');
-			this.destroyed = true;
-			this.emit('closed');
-		};
-		constructor(opts: { x: number; y: number; width: number; height: number }) {
-			super();
-			this.bounds = { x: opts.x, y: opts.y, width: opts.width, height: opts.height };
-			created.push(this);
-		}
-	}
+	const { createMockElectron, createEventBrowserWindowClass } =
+		await import('../../helpers/mockElectron');
 	let nextSubscriptionId = 1;
-	return {
-		BrowserWindow: MockBrowserWindow,
+	return createMockElectron({
+		BrowserWindow: createEventBrowserWindowClass(created),
 		systemPreferences: {
 			subscribeWorkspaceNotification: (event: string, callback: () => void) => {
 				const id = nextSubscriptionId++;
@@ -101,7 +52,7 @@ vi.mock('electron', async () => {
 			getDisplayMatching: () => ({ workArea: WORK_AREA }),
 			getPrimaryDisplay: () => ({ workArea: WORK_AREA }),
 		},
-	};
+	});
 });
 
 vi.mock('../../../shared/platformDetection', () => ({

@@ -8,6 +8,7 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { bindInvoke, subscribeIpc } from './ipc-helpers';
 import type {
 	BrowserConfirmPolicy,
 	BrowserOp,
@@ -90,51 +91,23 @@ export interface CoworkingApi {
 	sendBrowserOpResponse(responseChannel: string, result: BrowserOpResult): void;
 }
 
+const invoke = bindInvoke('coworking');
+
 export function createCoworkingApi(): CoworkingApi {
 	return {
-		getInstallStatus: () => ipcRenderer.invoke('coworking:getInstallStatus'),
-		install: (agentId) => ipcRenderer.invoke('coworking:install', agentId),
-		uninstall: (agentId) => ipcRenderer.invoke('coworking:uninstall', agentId),
-		installAll: () => ipcRenderer.invoke('coworking:installAll'),
-
-		syncSessionTerminals: (sessionId, records) =>
-			ipcRenderer.invoke('coworking:syncSessionTerminals', sessionId, records),
-		removeSession: (sessionId) => ipcRenderer.invoke('coworking:removeSession', sessionId),
-
-		onRequestBuffer: (callback) => {
-			const handler = (_: unknown, tabUuid: string, sessionId: string, responseChannel: string) =>
-				callback(tabUuid, sessionId, responseChannel);
-			ipcRenderer.on('coworking:requestBuffer', handler);
-			return () => ipcRenderer.removeListener('coworking:requestBuffer', handler);
-		},
+		getInstallStatus: invoke('getInstallStatus'),
+		install: invoke('install'),
+		uninstall: invoke('uninstall'),
+		installAll: invoke('installAll'),
+		syncSessionTerminals: invoke('syncSessionTerminals'),
+		removeSession: invoke('removeSession'),
+		onRequestBuffer: (callback) => subscribeIpc('coworking:requestBuffer', callback),
 		sendBufferResponse: (responseChannel, content, ok) => {
 			ipcRenderer.send(responseChannel, content, ok);
 		},
-
-		syncSessionBrowsers: (sessionId, inputs, interactionEnabled, agentType, confirmPolicy) =>
-			ipcRenderer.invoke(
-				'coworking:syncSessionBrowsers',
-				sessionId,
-				inputs,
-				interactionEnabled,
-				agentType,
-				confirmPolicy
-			),
-		getBrowserId: (sessionId, tabUuid) =>
-			ipcRenderer.invoke('coworking:getBrowserId', sessionId, tabUuid),
-
-		onRequestBrowserOp: (callback) => {
-			const handler = (
-				_: unknown,
-				tabUuid: string,
-				sessionId: string,
-				op: BrowserOp,
-				responseChannel: string,
-				needsConfirm?: boolean
-			) => callback(tabUuid, sessionId, op, responseChannel, needsConfirm);
-			ipcRenderer.on('coworking:requestBrowserOp', handler);
-			return () => ipcRenderer.removeListener('coworking:requestBrowserOp', handler);
-		},
+		syncSessionBrowsers: invoke('syncSessionBrowsers'),
+		getBrowserId: invoke('getBrowserId'),
+		onRequestBrowserOp: (callback) => subscribeIpc('coworking:requestBrowserOp', callback),
 		sendBrowserOpResponse: (responseChannel, result) => {
 			ipcRenderer.send(responseChannel, result);
 		},

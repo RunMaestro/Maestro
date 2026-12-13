@@ -26,7 +26,12 @@ import { useMediaPlaybackStore } from '../../stores/mediaPlaybackStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
 import { stepMediaItem } from '../../utils/mediaItems';
 import { resolveSnoozeTarget } from '../../utils/snoozeHelpers';
-import { selectActiveSession, useSessionStore } from '../../stores/sessionStore';
+import {
+	mapSessionById,
+	mapSessionTab,
+	selectActiveSession,
+	useSessionStore,
+} from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { FONT_ZOOM_DEFAULT, FONT_ZOOM_STEP, clampFontZoom } from '../../../shared/typography';
 import { useUIStore } from '../../stores/uiStore';
@@ -1366,7 +1371,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					const result = ctx.navigateToClosestTerminalTab(activeSession);
 					if (result) {
 						ctx.setSessions((prev: Session[]) =>
-							prev.map((s: Session) => (s.id === activeSession!.id ? result.session : s))
+							mapSessionById(prev, activeSession!.id, () => result.session)
 						);
 						// Focus the terminal after switching
 						setTimeout(() => ctx.mainPanelRef?.current?.focusActiveTerminal(), 100);
@@ -1674,7 +1679,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 						const result = ctx.reopenUnifiedClosedTab(activeSession);
 						if (result) {
 							ctx.setSessions((prev: Session[]) =>
-								prev.map((s: Session) => (s.id === activeSession!.id ? result.session : s))
+								mapSessionById(prev, activeSession!.id, () => result.session)
 							);
 							trackShortcut('reopenClosedTab');
 						}
@@ -1708,12 +1713,32 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 						trackShortcut('renameTabGroup');
 					}
 				}
+				const updateActiveSessionAiTab = (updater: (tab: AITab) => AITab) => {
+					ctx.setSessions((prev: Session[]) =>
+						mapSessionById(prev, activeSession!.id, (s) => ({
+							...s,
+							aiTabs: mapSessionTab(s.aiTabs, s.activeTabId, updater),
+						}))
+					);
+				};
+				const applyUnifiedTabNavigation = (
+					navigate: (
+						current: Session
+					) => { session: Session; type?: string; id?: string } | null | undefined
+				) => {
+					ctx.setSessions((prev: Session[]) =>
+						mapSessionById(prev, activeSession.id, (current) => {
+							const result = navigate(current);
+							if (!result) return current;
+							if (result.type === 'ai' && result.id && !isWebDesktop()) {
+								noteDesktopAiTabSelection(current.id, result.id);
+							}
+							return result.session;
+						})
+					);
+				};
 				// AI-tab-specific metadata toggles (read-only, save-to-history,
-				// show-thinking). These only make sense when an AI chat tab is the
-				// active tab. inputMode alone is insufficient: file and browser tabs
-				// keep inputMode 'ai' (only terminal flips it), so without also
-				// excluding active file/browser tabs these shortcuts would silently
-				// mutate the last-visited AI tab while the user is looking at a file.
+				// show-thinking). Only apply when an AI chat tab is active.
 				const isAiChatTabActive =
 					activeSession.inputMode === 'ai' &&
 					!activeSession.activeFileTabId &&
@@ -1721,32 +1746,12 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				if (isAiChatTabActive) {
 					if (ctx.isTabShortcut(e, 'toggleReadOnlyMode')) {
 						e.preventDefault();
-						ctx.setSessions((prev: Session[]) =>
-							prev.map((s: Session) => {
-								if (s.id !== activeSession!.id) return s;
-								return {
-									...s,
-									aiTabs: s.aiTabs.map((tab: AITab) =>
-										tab.id === s.activeTabId ? { ...tab, ...toggleReadOnlyModeFields(tab) } : tab
-									),
-								};
-							})
-						);
+						updateActiveSessionAiTab((tab) => ({ ...tab, ...toggleReadOnlyModeFields(tab) }));
 						trackShortcut('toggleReadOnlyMode');
 					}
 					if (ctx.isTabShortcut(e, 'toggleSaveToHistory')) {
 						e.preventDefault();
-						ctx.setSessions((prev: Session[]) =>
-							prev.map((s: Session) => {
-								if (s.id !== activeSession!.id) return s;
-								return {
-									...s,
-									aiTabs: s.aiTabs.map((tab: AITab) =>
-										tab.id === s.activeTabId ? { ...tab, saveToHistory: !tab.saveToHistory } : tab
-									),
-								};
-							})
-						);
+						updateActiveSessionAiTab((tab) => ({ ...tab, saveToHistory: !tab.saveToHistory }));
 						trackShortcut('toggleSaveToHistory');
 					}
 					if (ctx.isTabShortcut(e, 'toggleShowThinking')) {
@@ -1755,26 +1760,19 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 							(tab: AITab) => tab.id === activeSession!.activeTabId
 						);
 						if (thinkingTab?.wizardState?.isActive) {
-							ctx.setSessions((prev: Session[]) =>
-								prev.map((s: Session) => {
-									if (s.id !== activeSession!.id) return s;
-									return {
-										...s,
-										aiTabs: s.aiTabs.map((tab: AITab) => {
-											if (tab.id !== s.activeTabId || !tab.wizardState) return tab;
-											return {
-												...tab,
-												wizardState: {
-													...tab.wizardState,
-													showWizardThinking: !tab.wizardState.showWizardThinking,
-													thinkingContent: !tab.wizardState.showWizardThinking
-														? ''
-														: tab.wizardState.thinkingContent,
-												},
-											};
-										}),
-									};
-								})
+							updateActiveSessionAiTab((tab) =>
+								tab.wizardState
+									? {
+											...tab,
+											wizardState: {
+												...tab.wizardState,
+												showWizardThinking: !tab.wizardState.showWizardThinking,
+												thinkingContent: !tab.wizardState.showWizardThinking
+													? ''
+													: tab.wizardState.thinkingContent,
+											},
+										}
+									: tab
 							);
 						} else if (thinkingTab) {
 							// The same write the Thinking pill makes, so a hosted tab's host gets it too.
@@ -1795,80 +1793,48 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					trackShortcut('toggleTabUnread');
 				}
 				// Cmd+Shift+] / Cmd+Shift+[ - Navigate tabs in unified order
-				// Cycles through ALL tab types (AI, file, terminal) via unifiedTabOrder
 				if (ctx.isTabShortcut(e, 'nextTab')) {
 					e.preventDefault();
-					ctx.setSessions((prev: Session[]) => {
-						const current = prev.find((s: Session) => s.id === activeSession.id);
-						if (!current) return prev;
-						const result = ctx.navigateToNextUnifiedTab(current, ctx.showUnreadOnly);
-						if (!result) return prev;
-						if (result.type === 'ai' && !isWebDesktop()) {
-							noteDesktopAiTabSelection(current.id, result.id);
-						}
-						return prev.map((s: Session) => (s.id === current.id ? result.session : s));
-					});
+					applyUnifiedTabNavigation((current) =>
+						ctx.navigateToNextUnifiedTab(current, ctx.showUnreadOnly)
+					);
 					trackShortcut('nextTab');
 				}
 				if (ctx.isTabShortcut(e, 'prevTab')) {
 					e.preventDefault();
-					ctx.setSessions((prev: Session[]) => {
-						const current = prev.find((s: Session) => s.id === activeSession.id);
-						if (!current) return prev;
-						const result = ctx.navigateToPrevUnifiedTab(current, ctx.showUnreadOnly);
-						if (!result) return prev;
-						if (result.type === 'ai' && !isWebDesktop()) {
-							noteDesktopAiTabSelection(current.id, result.id);
-						}
-						return prev.map((s: Session) => (s.id === current.id ? result.session : s));
-					});
+					applyUnifiedTabNavigation((current) =>
+						ctx.navigateToPrevUnifiedTab(current, ctx.showUnreadOnly)
+					);
 					trackShortcut('prevTab');
 				}
-				// Cmd+Shift+Left / Cmd+Shift+Right - Move the active tab to the first /
-				// last position. Works for ALL tab kinds (AI, file, browser, terminal)
-				// since it reorders unifiedTabOrder directly.
+				// Cmd+Shift+Left / Cmd+Shift+Right - Move active tab to start / end
 				if (ctx.isTabShortcut(e, 'moveTabToStart')) {
 					e.preventDefault();
-					ctx.setSessions((prev: Session[]) => {
-						const current = prev.find((s: Session) => s.id === activeSession.id);
-						if (!current) return prev;
-						const updated = moveActiveUnifiedTabToEdge(current, 'start');
-						if (updated === current) return prev;
-						return prev.map((s: Session) => (s.id === current.id ? updated : s));
-					});
+					ctx.setSessions((prev: Session[]) =>
+						mapSessionById(prev, activeSession.id, (current) =>
+							moveActiveUnifiedTabToEdge(current, 'start')
+						)
+					);
 					trackShortcut('moveTabToStart');
 				}
 				if (ctx.isTabShortcut(e, 'moveTabToEnd')) {
 					e.preventDefault();
-					ctx.setSessions((prev: Session[]) => {
-						const current = prev.find((s: Session) => s.id === activeSession.id);
-						if (!current) return prev;
-						const updated = moveActiveUnifiedTabToEdge(current, 'end');
-						if (updated === current) return prev;
-						return prev.map((s: Session) => (s.id === current.id ? updated : s));
-					});
+					ctx.setSessions((prev: Session[]) =>
+						mapSessionById(prev, activeSession.id, (current) =>
+							moveActiveUnifiedTabToEdge(current, 'end')
+						)
+					);
 					trackShortcut('moveTabToEnd');
 				}
 				// Cmd+1-9, Cmd+0 - Jump to tab by index in unified order.
-				// In unread-only mode, index into the filtered/visible tabs so Cmd+N matches
-				// the Nth tab currently shown in the tab bar (not the Nth tab overall).
-				// When useCmd0AsLastTab is off, fall back to browser-style mapping:
-				// Cmd+1-8 jump to tabs 1-8, Cmd+9 jumps to the last tab, Cmd+0 is unused.
 				const useCmd0AsLastTab = useSettingsStore.getState().useCmd0AsLastTab;
 				const maxNumberedTab = useCmd0AsLastTab ? 9 : 8;
 				for (let i = 1; i <= maxNumberedTab; i++) {
 					if (ctx.isTabShortcut(e, `goToTab${i}`)) {
 						e.preventDefault();
-						ctx.setSessions((prev: Session[]) => {
-							const current = prev.find((s: Session) => s.id === activeSession.id);
-							if (!current) return prev;
-							const result = ctx.navigateToUnifiedTabByIndex(current, i - 1, ctx.showUnreadOnly);
-							if (!result) return prev;
-							if (result.type === 'ai' && !isWebDesktop()) {
-								noteDesktopAiTabSelection(current.id, result.id);
-							}
-							return prev.map((s: Session) => (s.id === current.id ? result.session : s));
-						});
+						applyUnifiedTabNavigation((current) =>
+							ctx.navigateToUnifiedTabByIndex(current, i - 1, ctx.showUnreadOnly)
+						);
 						trackShortcut(`goToTab${i}`);
 						break;
 					}
@@ -1876,16 +1842,9 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				const lastTabActionId = useCmd0AsLastTab ? 'goToLastTab' : 'goToTab9';
 				if (ctx.isTabShortcut(e, lastTabActionId)) {
 					e.preventDefault();
-					ctx.setSessions((prev: Session[]) => {
-						const current = prev.find((s: Session) => s.id === activeSession.id);
-						if (!current) return prev;
-						const result = ctx.navigateToLastUnifiedTab(current, ctx.showUnreadOnly);
-						if (!result) return prev;
-						if (result.type === 'ai' && !isWebDesktop()) {
-							noteDesktopAiTabSelection(current.id, result.id);
-						}
-						return prev.map((s: Session) => (s.id === current.id ? result.session : s));
-					});
+					applyUnifiedTabNavigation((current) =>
+						ctx.navigateToLastUnifiedTab(current, ctx.showUnreadOnly)
+					);
 					trackShortcut('goToLastTab');
 				}
 			}

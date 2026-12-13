@@ -13,6 +13,7 @@ import React, { useEffect, useRef, useState, type ReactNode, type RefObject } fr
 import { createPortal } from 'react-dom';
 import type { Theme } from '../../types';
 import { useClickOutside } from '../../hooks/ui/useClickOutside';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import { useContextMenuPosition } from '../../hooks/ui/useContextMenuPosition';
 import {
 	useAnchoredMenuPosition,
@@ -94,15 +95,15 @@ function ContextMenuSurface({
 	const clickOutsideRefs = excludeRefs ? [menuRef, ...excludeRefs] : menuRef;
 	useClickOutside(clickOutsideRefs, () => onDismissRef.current());
 
-	useEffect(() => {
-		const handleKeyDown = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') {
+	useEventListener(
+		'keydown',
+		(e) => {
+			if ((e as KeyboardEvent).key === 'Escape') {
 				onDismissRef.current();
 			}
-		};
-		document.addEventListener('keydown', handleKeyDown);
-		return () => document.removeEventListener('keydown', handleKeyDown);
-	}, []);
+		},
+		{ target: document }
+	);
 
 	const content = (
 		<>

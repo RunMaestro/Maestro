@@ -60,7 +60,7 @@ import { ToggleSwitchTrack } from '../ui/ToggleSwitch';
 import { Spinner } from '../ui/Spinner';
 import { SectionCard, ToggleSettingRow } from './primitives';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { getModalActions } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { useCrewStore } from '../../stores/crewStore';
 import { launchFromSettings } from '../../utils/launchFromSettings';
 import { CrewSetupCard } from '../Crew/CrewSetupCard';
@@ -865,7 +865,7 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 				</div>
 				<button
 					type="button"
-					onClick={() => launchFromSettings(() => getModalActions().setCrewHqOpen(true))}
+					onClick={() => launchFromSettings(() => useModalStore.getState().openModal('crewHq'))}
 					className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium shrink-0"
 					style={{ backgroundColor: theme.colors.accent, color: theme.colors.accentForeground }}
 					data-testid="crew-settings-open-hq-btn"

@@ -96,10 +96,18 @@ const mockSetMergeSessionModalOpen = vi.fn();
 const mockSetSendToAgentModalOpen = vi.fn();
 
 vi.mock('../../../renderer/stores/modalStore', () => ({
-	getModalActions: () => ({
-		setMergeSessionModalOpen: mockSetMergeSessionModalOpen,
-		setSendToAgentModalOpen: mockSetSendToAgentModalOpen,
-	}),
+	useModalStore: {
+		getState: () => ({
+			openModal: (id: string) => {
+				if (id === 'mergeSession') mockSetMergeSessionModalOpen(true);
+				if (id === 'sendToAgent') mockSetSendToAgentModalOpen(true);
+			},
+			closeModal: (id: string) => {
+				if (id === 'mergeSession') mockSetMergeSessionModalOpen(false);
+				if (id === 'sendToAgent') mockSetSendToAgentModalOpen(false);
+			},
+		}),
+	},
 }));
 
 // Mock notificationStore

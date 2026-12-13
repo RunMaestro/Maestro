@@ -11,7 +11,7 @@ import {
 const mockShowConfirmation = vi.fn();
 
 vi.mock('../../../../renderer/stores/modalStore', () => ({
-	getModalActions: () => ({ showConfirmation: mockShowConfirmation }),
+	openConfirmModal: (...args: unknown[]) => mockShowConfirmation(...args),
 }));
 
 function makePipeline(id: string, name: string, color = '#06b6d4', nodeCount = 0): CuePipeline {

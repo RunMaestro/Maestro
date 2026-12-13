@@ -3,7 +3,8 @@
  * @description Tests for the remove-ssh-remote CLI command
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import type { SshRemoteConfig } from '../../../shared/types';
 
 // Mock storage
@@ -15,10 +16,9 @@ vi.mock('../../../cli/services/storage', () => ({
 }));
 
 // Mock formatter
-vi.mock('../../../cli/output/formatter', () => ({
-	formatError: vi.fn((msg) => `Error: ${msg}`),
-	formatSuccess: vi.fn((msg) => `Success: ${msg}`),
-}));
+vi.mock('../../../cli/output/formatter', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliFormatter()
+);
 
 import { removeSshRemote } from '../../../cli/commands/remove-ssh-remote';
 import {
@@ -48,16 +48,7 @@ const mockRemote = (overrides: Partial<SshRemoteConfig> = {}): SshRemoteConfig =
 });
 
 describe('remove-ssh-remote command', () => {
-	let consoleSpy: MockInstance;
-	let consoleErrorSpy: MockInstance;
-	let processExitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
-	});
+	const spies = useCliProcessSpies({ exitBehavior: 'noop' });
 
 	it('should remove a remote successfully', () => {
 		vi.mocked(resolveSshRemoteId).mockReturnValue('remote-1');
@@ -93,7 +84,7 @@ describe('remove-ssh-remote command', () => {
 
 		removeSshRemote('remote-1', { json: true });
 
-		const output = consoleSpy.mock.calls[0][0];
+		const output = spies.consoleSpy.mock.calls[0][0];
 		const parsed = JSON.parse(output);
 		expect(parsed.success).toBe(true);
 		expect(parsed.id).toBe('remote-1');
@@ -108,7 +99,7 @@ describe('remove-ssh-remote command', () => {
 		removeSshRemote('xyz', {});
 
 		expect(formatError).toHaveBeenCalledWith('SSH remote not found: xyz');
-		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('should only remove the target remote from the list', () => {
