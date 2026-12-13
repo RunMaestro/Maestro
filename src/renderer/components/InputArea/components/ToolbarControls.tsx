@@ -19,7 +19,7 @@ import {
 import type { Session, Shortcut, Theme, ThinkingMode } from '../../../types';
 import { formatEnterToSend, formatEnterToSendTooltip } from '../../../utils/shortcutFormatter';
 import { formatModelDisplayName } from '../../../utils/modelFamily';
-import { useOmpWorkbenchStore } from '../../../stores/ompWorkbenchStore';
+import { selectRunningWorkCount, useOmpWorkbenchStore } from '../../../stores/ompWorkbenchStore';
 import {
 	getAgentDisplayName,
 	getPermissionModeLabel,
@@ -27,6 +27,7 @@ import {
 } from '../../../../shared/agentMetadata';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { shortcutSuffix } from '../../ui/ShortcutHint';
+import { SkeletonBox } from '../../ui/SkeletonBox';
 import { isCoarsePointer } from '../../../utils/touch';
 import { useViewportBreakpoint } from '../../../hooks/ui';
 import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
@@ -119,6 +120,7 @@ export interface ToolbarControlsProps {
 	lastReportedModel?: string;
 	availableModels?: string[];
 	availableEfforts?: string[];
+	loadingModelOptions?: boolean;
 	onModelChange?: (model: string) => void;
 	onEffortChange?: (effort: string) => void;
 	onRefreshModels?: () => void;
@@ -180,6 +182,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 	lastReportedModel,
 	availableModels = NO_OPTIONS,
 	availableEfforts = NO_OPTIONS,
+	loadingModelOptions,
 	onModelChange,
 	onEffortChange,
 	onRefreshModels,
@@ -208,6 +211,9 @@ export const ToolbarControls = memo(function ToolbarControls({
 	// (640-767px), secondary toggles already live in StudioComposerMenu ("+"), so
 	// keep the permission mode pill visible without an orphan "..." toggle.
 	const studio = useSettingsStore(selectStudioEnabled);
+	const runningCount = useOmpWorkbenchStore((s) =>
+		phone && studio ? selectRunningWorkCount(s) : 0
+	);
 	const showToggleGroup = !phone && (studio || !isNarrowViewport || toolbarExpanded);
 	const fileUploadControl =
 		capabilities.upload && isWebDesktop() && onUploadFiles ? (
@@ -413,12 +419,15 @@ export const ToolbarControls = memo(function ToolbarControls({
 						<button
 							type="button"
 							onClick={() => useOmpWorkbenchStore.getState().setMobileToolsSheetOpen(true)}
-							className="flex h-9 w-9 items-center justify-center rounded opacity-70 active:bg-white/10"
+							className="relative flex h-9 w-9 items-center justify-center rounded active:bg-white/10"
 							title="Studio tools"
 							aria-label="Studio tools"
 							data-testid="studio-mobile-tools-expanded-trigger"
 						>
 							<SlidersHorizontal className="w-4 h-4" />
+							{runningCount > 0 && (
+								<span data-studio-work-count={runningCount}>{runningCount}</span>
+							)}
 						</button>
 					)}
 					{isTerminalMode && (
@@ -663,39 +672,47 @@ export const ToolbarControls = memo(function ToolbarControls({
 					</button>
 				)}
 				{imageFileInput}
-				{showProviderPicker && (
-					<ProviderPickerPill
+				<div data-composer-pickers className="contents">
+					{showProviderPicker && (
+						<ProviderPickerPill
+							theme={theme}
+							session={session}
+							isTerminalMode={isTerminalMode}
+							onMenuOpen={() => {
+								setModelMenuOpen(false);
+								setEffortMenuOpen(false);
+							}}
+						/>
+					)}
+					{loadingModelOptions && capabilities.modelEffort && (
+						<div data-picker-loading role="status" aria-label="Loading model and effort">
+							<SkeletonBox theme={theme} className="h-4 flex-[5]" />
+							<SkeletonBox theme={theme} className="h-4 flex-[3]" />
+						</div>
+					)}
+					<ModelEffortPills
+						isVisible={capabilities.modelEffort}
 						theme={theme}
-						session={session}
-						isTerminalMode={isTerminalMode}
-						onMenuOpen={() => {
-							setModelMenuOpen(false);
-							setEffortMenuOpen(false);
-						}}
+						shortcutKeys={modelEffortKeys}
+						currentModel={currentModel}
+						currentEffort={currentEffort}
+						provider={session?.toolType ?? agentId}
+						providerShownBeside={showProviderPicker}
+						lastReportedModel={lastReportedModel}
+						availableModels={availableModels}
+						availableEfforts={availableEfforts}
+						onModelChange={onModelChange}
+						onEffortChange={onEffortChange}
+						onRefreshModels={onRefreshModels}
+						refreshingModels={refreshingModels}
+						modelMenuOpen={modelMenuOpen}
+						setModelMenuOpen={setModelMenuOpen}
+						modelMenuRef={modelMenuRef}
+						effortMenuOpen={effortMenuOpen}
+						setEffortMenuOpen={setEffortMenuOpen}
+						effortMenuRef={effortMenuRef}
 					/>
-				)}
-				<ModelEffortPills
-					isVisible={capabilities.modelEffort}
-					theme={theme}
-					shortcutKeys={modelEffortKeys}
-					currentModel={currentModel}
-					currentEffort={currentEffort}
-					provider={session?.toolType ?? agentId}
-					providerShownBeside={showProviderPicker}
-					lastReportedModel={lastReportedModel}
-					availableModels={availableModels}
-					availableEfforts={availableEfforts}
-					onModelChange={onModelChange}
-					onEffortChange={onEffortChange}
-					onRefreshModels={onRefreshModels}
-					refreshingModels={refreshingModels}
-					modelMenuOpen={modelMenuOpen}
-					setModelMenuOpen={setModelMenuOpen}
-					modelMenuRef={modelMenuRef}
-					effortMenuOpen={effortMenuOpen}
-					setEffortMenuOpen={setEffortMenuOpen}
-					effortMenuRef={effortMenuRef}
-				/>
+				</div>
 				{studio && !isTerminalMode && session && (
 					<OmpStudioComposerChips theme={theme} session={session} />
 				)}
@@ -790,6 +807,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 					<button
 						onClick={onToggleTabShowThinking}
 						data-composer-toggle="thinking"
+						aria-label="Thinking"
 						data-thinking-active={tabShowThinking !== 'off' ? 'true' : undefined}
 						data-thinking-mode={tabShowThinking}
 						aria-pressed={tabShowThinking !== 'off'}

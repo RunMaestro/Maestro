@@ -1,9 +1,19 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+	Fragment,
+	memo,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from 'react';
 import {
 	Check,
 	ChevronDown,
 	Folder,
 	FolderPlus,
+	GitBranch,
 	MessageSquarePlus,
 	Plus,
 	Search,
@@ -244,23 +254,27 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 			<button
 				type="button"
 				onClick={onNewAgent}
+				title="New agent"
+				aria-label="New agent"
 				data-studio-sidebar-action
 				className="mx-3 px-3 py-1.5 rounded flex items-center gap-2 text-sm text-left transition-colors"
 				style={{ color: theme.colors.textMain }}
 			>
 				<Plus className="w-4 h-4 shrink-0" style={{ color: theme.colors.textDim }} />
-				New agent
+				<span>New agent</span>
 			</button>
 
 			<button
 				type="button"
 				onClick={onSearch}
+				title="Search threads and agents"
+				aria-label="Search threads and agents"
 				data-studio-sidebar-action
 				className="mx-3 px-3 py-1.5 rounded flex items-center gap-2 text-sm text-left transition-colors"
 				style={{ color: theme.colors.textMain }}
 			>
 				<Search className="w-4 h-4 shrink-0" style={{ color: theme.colors.textDim }} />
-				Search agents
+				<span>Search threads and agents</span>
 			</button>
 
 			{pickerOpen && (
@@ -303,6 +317,7 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 						{filteredProjects.map((project, index) => {
 							const isHighlighted = index === highlightedIndex;
 							const parentDir = getParentDir(project.path);
+							const Icon = project.isWorktree ? GitBranch : Folder;
 							return (
 								<button
 									key={project.key}
@@ -317,15 +332,20 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 									}}
 									title={project.path}
 								>
-									<Folder
-										className="w-3.5 h-3.5 shrink-0"
-										style={{ color: theme.colors.textDim }}
-									/>
+									<Icon className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.textDim }} />
 									<span className="min-w-0 flex-1 flex flex-col">
 										<span className="text-xs font-medium truncate">{project.name}</span>
 										{parentDir && (
 											<span className="text-2xs truncate" style={{ color: theme.colors.textDim }}>
-												{truncatePath(parentDir, 34)}
+												{project.isWorktree && 'Worktree · '}
+												{truncatePath(parentDir, 34)
+													.split(/(?<=[\\/])/)
+													.map((part, i) => (
+														<Fragment key={i}>
+															{part}
+															<wbr />
+														</Fragment>
+													))}
 											</span>
 										)}
 									</span>

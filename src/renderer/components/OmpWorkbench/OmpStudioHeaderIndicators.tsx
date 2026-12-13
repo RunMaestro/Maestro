@@ -1,8 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Activity, Bot, GitPullRequest, RefreshCw, Zap } from 'lucide-react';
+import { GitPullRequest, RefreshCw, Zap } from 'lucide-react';
 import type { AITab, Session, Theme } from '../../types';
 import type { OmpBranchPrInfo } from '../../../shared/ompWorkbench';
-import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
+import {
+	selectOmpRuntimeForTab,
+	selectRunningWorkCount,
+	useOmpWorkbenchStore,
+} from '../../stores/ompWorkbenchStore';
 import { useExternalSessionSync } from '../../hooks/omp/useExternalSessionSync';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -40,6 +44,8 @@ export const OmpStudioHeaderIndicators = React.memo(function OmpStudioHeaderIndi
 	const [branchPr, setBranchPr] = useState<OmpBranchPrInfo | null>(null);
 	const isPhone = usePhoneLayout();
 	const externalSync = useExternalSessionSync(ompWorkbenchEnabled, session, activeTab);
+	const showJobs = powerStatusBar && !isPhone;
+	const runningCount = useOmpWorkbenchStore((s) => (showJobs ? selectRunningWorkCount(s) : 0));
 
 	useEffect(() => {
 		if (isPhone || !ompWorkbenchEnabled || !powerStatusBar || !session.cwd || !gitBranch) {
@@ -64,8 +70,6 @@ export const OmpStudioHeaderIndicators = React.memo(function OmpStudioHeaderIndi
 	if (!powerStatusBar && !externalSync.outOfSync && !externalSync.refreshing) return null;
 
 	const liveState = runtime?.liveState;
-	const runningJobs = runtime?.jobs.filter((j) => j.status === 'running').length ?? 0;
-	const runningSubagents = runtime?.subagents.filter((s) => s.status === 'running').length ?? 0;
 
 	const usage = activeTab?.usageStats ?? session.usageStats;
 	const inputTokens = usage?.inputTokens ?? 0;
@@ -99,8 +103,7 @@ export const OmpStudioHeaderIndicators = React.memo(function OmpStudioHeaderIndi
 				Boolean(liveState?.fastModeActive) ||
 				Boolean(liveState?.currentModeId && liveState.currentModeId !== 'default') ||
 				Boolean(branchPr) ||
-				runningJobs > 0 ||
-				runningSubagents > 0 ||
+				showJobs ||
 				costUsd > 0));
 
 	if (!hasAnyIndicator) return null;
@@ -189,6 +192,7 @@ export const OmpStudioHeaderIndicators = React.memo(function OmpStudioHeaderIndi
 
 			{!isPhone && branchPr && (
 				<button
+					data-studio-branch-pr
 					type="button"
 					onClick={() => void window.maestro?.shell?.openExternal(branchPr.url)}
 					className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover-wash)] transition-colors cursor-pointer"
@@ -200,33 +204,17 @@ export const OmpStudioHeaderIndicators = React.memo(function OmpStudioHeaderIndi
 				</button>
 			)}
 
-			{runningJobs > 0 && (
+			{showJobs && (
 				<button
 					type="button"
-					onClick={() => setBgJobsOpen(true, 'jobs')}
-					className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover-wash)] transition-colors cursor-pointer"
-					style={{ color: theme.colors.warning }}
-					title={`Inspect running background jobs${bgJobsHint}`}
+					data-studio-jobs
+					onClick={() => setBgJobsOpen(true)}
+					className="inline-flex items-center justify-center gap-1.5 rounded-md hover:bg-[var(--studio-hover)]"
+					aria-label={`Background jobs and workers: ${runningCount} running`}
+					title={`Background jobs and workers across all agents: ${runningCount} running${bgJobsHint}`}
 				>
-					<Activity className="w-3.5 h-3.5 animate-pulse" />
-					<span>
-						{runningJobs} job{runningJobs === 1 ? '' : 's'}
-					</span>
-				</button>
-			)}
-
-			{runningSubagents > 0 && (
-				<button
-					type="button"
-					onClick={() => setBgJobsOpen(true, 'subagents')}
-					className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-[var(--bg-hover-wash)] transition-colors cursor-pointer"
-					style={{ color: theme.colors.accent }}
-					title={`Inspect active subagents${bgJobsHint}`}
-				>
-					<Bot className="w-3.5 h-3.5" />
-					<span>
-						{runningSubagents} worker{runningSubagents === 1 ? '' : 's'}
-					</span>
+					Jobs
+					<span data-studio-work-count={runningCount || undefined}>{runningCount}</span>
 				</button>
 			)}
 

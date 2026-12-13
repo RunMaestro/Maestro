@@ -67,7 +67,6 @@ import { hasPendingRetry, noteDirectDispatch } from '../../stores/retryStore';
 import { resolveForceParallel, useSettingsStore } from '../../stores/settingsStore';
 import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { refreshTabFromExternalSession } from '../../services/ompSessionImporter';
-import { getHarnessWorkbenchCapabilities } from '../../../shared/ompWorkbench';
 import {
 	useSessionStore,
 	getActiveSession,
@@ -84,7 +83,7 @@ import { isBridgeNotSentError } from '../../../shared/bridgeError';
 import { steerHostedSentMessage, steerQueuedItemOrExplain } from '../../services/chatSteering';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { notifyToast } from '../../stores/notificationStore';
-import { admitGrokNativeCommand } from '../../slashCommands';
+import { admitGrokNativeCommand, resolveWorkbenchCommand } from '../../slashCommands';
 import { hostedTargetOf, hostingEnabled, sendHostedTurn } from '../../services/hostedTurns';
 import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { inHostTabOrder, keepTurnForHost } from '../../services/hostedQueuedTurn';
@@ -918,19 +917,18 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 
 				// Workbench interactive slash commands across all harnesses (gated on encoreFeatures.ompWorkbench)
 				if (!isTerminalMode && useSettingsStore.getState().encoreFeatures.ompWorkbench === true) {
-					const lowerCmd = commandText.toLowerCase();
-					const caps = getHarnessWorkbenchCapabilities(activeSession.toolType);
-					if (lowerCmd === '/bgjobs' || lowerCmd === '/jobs') {
+					const workbench = resolveWorkbenchCommand(commandText, activeSession);
+					if (workbench === '/bgjobs') {
 						clearComposerText();
 						useOmpWorkbenchStore.getState().setBgJobsOpen(true, 'jobs');
 						return;
 					}
-					if (lowerCmd === '/import-sessions' || lowerCmd === '/import') {
+					if (workbench === '/import-sessions') {
 						clearComposerText();
 						useOmpWorkbenchStore.getState().setImportSessionsOpen(true);
 						return;
 					}
-					if (lowerCmd === '/sync' || lowerCmd === '/refresh-session') {
+					if (workbench === '/sync') {
 						clearComposerText();
 						const currentTab = getActiveTab(activeSession);
 						if (currentTab?.id) {
@@ -938,23 +936,17 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						}
 						return;
 					}
-					if (lowerCmd === '/tree' && caps.sessionTree) {
+					if (workbench === '/tree') {
 						clearComposerText();
 						useOmpWorkbenchStore.getState().setTreeModalOpen(true);
 						return;
 					}
-					if (
-						(lowerCmd === '/stack' || lowerCmd === '/roles') &&
-						(caps.stackConfig || caps.liveModes || caps.liveConfigOptions)
-					) {
+					if (workbench === '/stack') {
 						clearComposerText();
 						useOmpWorkbenchStore.getState().setStackPopoverOpen(true);
 						return;
 					}
-					if (
-						lowerCmd === '/compact' &&
-						(activeSession.toolType === 'omp' || activeSession.toolType === 'pi')
-					) {
+					if (workbench === '/compact') {
 						const activeTab = resolveTargetTab(activeSession);
 						const runtime = selectOmpRuntimeForTab(
 							useOmpWorkbenchStore.getState().sessions,

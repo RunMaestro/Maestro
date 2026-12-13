@@ -18,7 +18,7 @@ import {
 import { getBrowserTabLabel } from '../../utils/browserTabPersistence';
 import { getTerminalTabDisplayName } from '../../utils/terminalTabHelpers';
 import { updateSessionWith } from '../../stores/sessionStore';
-import { promotePaneToStandalone } from '../../utils/panelLayout';
+import { collectLeafTabRefs, promotePaneToStandalone } from '../../utils/panelLayout';
 import {
 	writeTabTilePayload,
 	readTabTilePayload,
@@ -212,13 +212,18 @@ function TabBarInner({
 	const getVisibleSpan = useCallback(
 		(container: HTMLElement) => {
 			const containerRect = container.getBoundingClientRect();
-			const left = containerRect.left + (stickyLeftRef.current?.offsetWidth ?? 0);
+			let left = containerRect.left + (stickyLeftRef.current?.offsetWidth ?? 0);
 			if (!studio) return { left, right: containerRect.right - STICKY_RIGHT_WIDTH };
 			let right = containerRect.right;
 			const overflowGroup = container.querySelector(':scope > [data-studio-tab-overflow]');
 			for (const group of [overflowGroup, container.lastElementChild]) {
 				if (group && group !== stickyLeftRef.current) {
-					right = Math.min(right, group.getBoundingClientRect().left);
+					const bounds = group.getBoundingClientRect();
+					if (group === overflowGroup && container.hasAttribute('data-tabs-at-end')) {
+						left = bounds.right;
+					} else {
+						right = Math.min(right, bounds.left);
+					}
 				}
 			}
 			return { left, right };
@@ -388,8 +393,14 @@ function TabBarInner({
 	// a reorder can reach tabs that are off screen instead of stopping at the
 	// last visible one. The bands start where the scrolling tabs actually are:
 	// the sticky search/filter cluster and the sticky "+" are painted over them.
-	const dragScrollStartInset = useCallback(() => stickyLeftRef.current?.offsetWidth ?? 0, []);
-	const dragScrollEndInset = useCallback(() => STICKY_RIGHT_WIDTH, []);
+	const dragScrollStartInset = useCallback(() => {
+		const bar = tabBarRef.current;
+		return bar ? getVisibleSpan(bar).left - bar.getBoundingClientRect().left : 0;
+	}, [getVisibleSpan]);
+	const dragScrollEndInset = useCallback(() => {
+		const bar = tabBarRef.current;
+		return bar ? bar.getBoundingClientRect().right - getVisibleSpan(bar).right : STICKY_RIGHT_WIDTH;
+	}, [getVisibleSpan]);
 	useDragAutoScroll(tabBarRef, {
 		active: draggingTabId !== null,
 		startInset: dragScrollStartInset,
@@ -669,14 +680,26 @@ function TabBarInner({
 		const container = tabBarRef.current;
 		if (!container) return;
 		const { left, right } = getVisibleSpan(container);
+		const menu = container.querySelector<HTMLElement>(':scope > [data-studio-tab-overflow]');
+		const gap = parseFloat(getComputedStyle(container).columnGap);
+		// The counter takes space itself. Drop it once the strip would fit without it.
+		const fits = menu && container.scrollWidth - menu.offsetWidth - gap <= container.clientWidth;
+		const atEnd =
+			!fits &&
+			container.scrollLeft > 0 &&
+			container.scrollLeft + container.clientWidth >= container.scrollWidth - gap;
 		const hidden: string[] = [];
+		const changed: HTMLElement[] = [];
 		container.querySelectorAll<HTMLElement>('[data-tab-id]').forEach((chip) => {
 			const rect = chip.getBoundingClientRect();
 			// The 1px slack absorbs fractional layout positions.
-			if (rect.width > 0 && (rect.left < left - 1 || rect.right > right + 1)) {
-				const id = chip.dataset.tabId;
-				if (id) hidden.push(id);
+			const clipped = !fits && rect.width > 0 && (rect.left < left - 1 || rect.right > right + 1);
+			// Keep the measured space for scrolling and reveal, but don't paint a
+			// label fragment, unread dot or shortcut under the sticky controls.
+			if (chip.hasAttribute('data-studio-clipped') !== (clipped && rect.width <= right - left)) {
+				changed.push(chip);
 			}
+			if (clipped && chip.dataset.tabId) hidden.push(chip.dataset.tabId);
 		});
 		setHiddenTabIds((prev) =>
 			prev.length === hidden.length && prev.every((id, i) => id === hidden[i]) ? prev : hidden
@@ -684,6 +707,9 @@ function TabBarInner({
 		// The "+" group is the strip's last child (its popover portals out).
 		const newTabGroup = container.lastElementChild;
 		if (newTabGroup instanceof HTMLElement) setNewTabGroupWidth(newTabGroup.offsetWidth);
+		// Finish all geometry reads before changing any chip's visibility.
+		container.toggleAttribute('data-tabs-at-end', atEnd);
+		for (const chip of changed) chip.toggleAttribute('data-studio-clipped');
 	}, [getVisibleSpan]);
 
 	// Changes only when the chips themselves come or go, not on every update to
@@ -693,11 +719,8 @@ function TabBarInner({
 		[displayedUnifiedTabs, displayedTabs]
 	);
 
-	// Studio: re-measure on scroll, on any strip or chip resize, and when the tab
-	// list changes. A docked Git Diff pane narrows the strip without resizing the
-	// window, so only a ResizeObserver sees it; the same width change re-reveals
-	// the active tab so it is never left clipped. A chip resize alone (a rename)
-	// does not, so it never yanks the strip away from where the user scrolled.
+	// Resizing the strip always reveals the selection. A chip resize should only
+	// restore a previously visible selection, not undo a deliberate scroll.
 	const stripWidthRef = useRef<number | null>(null);
 	const measureFrameRef = useRef(0);
 	const scheduleMeasure = useCallback(() => {
@@ -709,35 +732,84 @@ function TabBarInner({
 		enabled: studio,
 		passive: true,
 	});
-	useEffect(() => {
-		if (!studio) return;
+	const showOverflowMenu = studio && hiddenTabIds.length > 0;
+	useLayoutEffect(() => {
+		if (!studio || isPhone) return;
 		const container = tabBarRef.current;
 		if (!container) return;
-		let observer: ResizeObserver | null = null;
+		const chips = container.querySelectorAll<HTMLElement>(':scope > [data-tab-id]');
+		const search = stickyLeftRef.current;
+		const add = container.lastElementChild;
+		const overflow = container.querySelector<HTMLElement>(':scope > [data-studio-tab-overflow]');
+		const selected = container.querySelector<HTMLElement>(
+			':scope > [data-tab-id][aria-selected="true"]'
+		);
+		const label = selected?.querySelector<HTMLElement>('[data-tab-label]');
+		const layout = () => {
+			const width = container.clientWidth;
+			if (search) container.style.setProperty('--studio-search-width', `${search.offsetWidth}px`);
+			// Fit a whole number of readable chips between the sticky groups.
+			// First check whether we can drop the hidden-count control entirely.
+			if (chips.length > 3 && search && add instanceof HTMLElement) {
+				const gap = parseFloat(getComputedStyle(container).columnGap);
+				const room = width - search.offsetWidth - add.offsetWidth - gap;
+				// Keep the slot count independent of the title. Spend the extra
+				// allowance only on text that needs it, not a short selected tab.
+				const allowance = activeChipId ? 52 : 0;
+				const minSlot = 112 + gap;
+				const needsMenu = chips.length * minSlot + allowance > room;
+				const span = needsMenu && overflow ? room - overflow.offsetWidth - gap : room;
+				const slots = Math.max(1, Math.min(chips.length, Math.floor((span - allowance) / minSlot)));
+				const share = span / slots - gap;
+				// Measure the label, not its flexible trailing space. Otherwise
+				// every resize feeds the last allocation back into the next one.
+				// Include the close control, gap and border. DOM text widths
+				// are integer pixels, but a fractional overflow still ellipsizes.
+				const natural = label ? label.offsetLeft + label.scrollWidth + 25 : share;
+				const extra =
+					slots > 1
+						? Math.min(allowance, Math.max(0, ((natural - share) * slots) / (slots - 1)))
+						: 0;
+				const chipWidth = Math.max(0, (span - extra) / slots - gap);
+				container.style.setProperty('--studio-active-width', `${chipWidth + extra}px`);
+				container.style.setProperty('--studio-packed-width', `${chipWidth}px`);
+			}
+			setIsOverflowing(container.scrollWidth > width);
+			if (
+				stripWidthRef.current !== width ||
+				(selected && !selected.hasAttribute('data-studio-clipped'))
+			) {
+				stripWidthRef.current = width;
+				revealTab(activeChipId);
+			}
+			scheduleMeasure();
+		};
+		// When the count appears or disappears, repack before reveal measures
+		// the new strip. Waiting for ResizeObserver lets the natural-width
+		// chips briefly put the count back, oscillating at the fit threshold.
+		layout();
+		let observer: ResizeObserver | undefined;
 		if (typeof ResizeObserver !== 'undefined') {
-			const resizeObserver = new ResizeObserver(() => {
-				const width = container.clientWidth;
-				setIsOverflowing(container.scrollWidth > width);
-				if (stripWidthRef.current !== width) {
-					stripWidthRef.current = width;
-					revealTab(activeChipId);
-				}
-				scheduleMeasure();
-			});
+			const resizeObserver = new ResizeObserver(layout);
 			resizeObserver.observe(container);
-			container.querySelectorAll('[data-tab-id]').forEach((chip) => resizeObserver.observe(chip));
+			chips.forEach((chip) => resizeObserver.observe(chip));
+			if (search) resizeObserver.observe(search);
+			if (add) resizeObserver.observe(add);
+			if (overflow) resizeObserver.observe(overflow);
 			observer = resizeObserver;
 		}
-		scheduleMeasure();
 		return () => {
 			cancelAnimationFrame(measureFrameRef.current);
 			observer?.disconnect();
+			container.style.removeProperty('--studio-packed-width');
+			container.style.removeProperty('--studio-active-width');
+			container.style.removeProperty('--studio-search-width');
+			container.removeAttribute('data-tabs-at-end');
 		};
-	}, [studio, chipIdsKey, activeChipId, scheduleMeasure, revealTab]);
+	}, [studio, isPhone, chipIdsKey, activeChipId, showOverflowMenu, scheduleMeasure, revealTab]);
 
 	// The overflow button narrows the visible span when it appears: measure
 	// again against it, and keep the active tab clear of it.
-	const showOverflowMenu = studio && hiddenTabIds.length > 0;
 	useLayoutEffect(() => {
 		if (!showOverflowMenu) return;
 		revealTab(activeChipId);
@@ -764,16 +836,34 @@ function TabBarInner({
 		return hiddenTabIds.flatMap((id) => {
 			if (displayedUnifiedTabs) {
 				const unifiedTab = displayedUnifiedTabs.find((ut) => ut.id === id);
-				return unifiedTab ? [{ id, label: labelOf(unifiedTab) }] : [];
+				return unifiedTab
+					? [
+							{
+								id,
+								label: labelOf(unifiedTab),
+								unread:
+									unifiedTab.type === 'group'
+										? collectLeafTabRefs(unifiedTab.data.layout).some(
+												(ref) =>
+													ref.type === 'ai' &&
+													tabs.some((tab) => tab.id === ref.id && tab.hasUnread)
+											)
+										: unifiedTab.type === 'ai' && !!unifiedTab.data.hasUnread,
+							},
+						]
+					: [];
 			}
 			const tab = displayedTabs.find((t) => t.id === id);
-			return tab ? [{ id, label: getTabDisplayName(tab, sessionAgentSessionId) }] : [];
+			return tab
+				? [{ id, label: getTabDisplayName(tab, sessionAgentSessionId), unread: !!tab.hasUnread }]
+				: [];
 		});
 	}, [
 		showOverflowMenu,
 		hiddenTabIds,
 		displayedUnifiedTabs,
 		displayedTabs,
+		tabs,
 		sessionAgentSessionId,
 		fileTabDisplayNames,
 		terminalIndexById,

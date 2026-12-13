@@ -220,24 +220,20 @@ export const MainPanel = React.memo(
 		// beside it, so the floor made the panel 10px wider than the screen and
 		// pushed the header's last button past the edge.
 		const phone = usePhoneLayout();
-		// Studio's unified header: the tab strip moves into the header row (title,
-		// tabs, controls on one line) when every tab fits there; otherwise it keeps
-		// its own row so the active tab stays in view. The key re-measures when
-		// the tab list or its names change.
+		// A rename (including automatic naming mid-turn) isn't a layout change.
 		const studio = useSettingsStore(selectStudioEnabled);
-		const headerTabsKey = useSessionStore((s) => {
-			if (!studio) return '';
-			const session = s.sessions.find((x) => x.id === s.activeSessionId);
-			if (!session) return '';
-			return [
-				session.aiTabs.map((t) => t.name ?? t.id).join('|'),
-				session.filePreviewTabs?.length ?? 0,
-				session.terminalTabs?.length ?? 0,
-				session.browserTabs?.length ?? 0,
-			].join('#');
-		});
-		const headerFits = useStudioHeaderFit(studio && !isMobileLandscape, headerTabsKey);
-		const unifyHeader = studio && headerFits && !isMobileLandscape;
+		const headerTabsKey =
+			studio && activeSession
+				? [
+						activeSession.id,
+						activeSession.unifiedTabOrder?.length,
+						activeSession.aiTabs.length,
+						activeSession.filePreviewTabs?.length,
+						activeSession.terminalTabs?.length,
+						activeSession.browserTabs?.length,
+					].join(':')
+				: '';
+		const unifyHeader = useStudioHeaderFit(studio && !phone && !isMobileLandscape, headerTabsKey);
 
 		// Phase 3C: Direct store subscriptions (migrated from props)
 		const logLevel = useSettingsStore((s) => s.logLevel);
@@ -1452,11 +1448,13 @@ export const MainPanel = React.memo(
 									activeTab={activeTab ?? undefined}
 									gitBranch={gitInfo?.branch}
 								/>
-								<OmpFleetRail
-									theme={theme}
-									session={activeSession}
-									activeTab={activeTab ?? undefined}
-								/>
+								{!studio && (
+									<OmpFleetRail
+										theme={theme}
+										session={activeSession}
+										activeTab={activeTab ?? undefined}
+									/>
+								)}
 							</>
 						)}
 
@@ -1661,6 +1659,7 @@ export const MainPanel = React.memo(
 									currentEffort={resolvedEffort}
 									availableModels={pillModels}
 									availableEfforts={pillEfforts}
+									loadingModelOptions={studio && !phone && !discoveryLoaded}
 									onModelChange={handleModelChange}
 									onEffortChange={handleEffortChange}
 									onRefreshModels={refreshPillModels}

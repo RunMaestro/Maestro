@@ -74,6 +74,7 @@ export function FileTreeTruncatedBanner({
 
 	return (
 		<div
+			data-file-scan-warning
 			className="flex items-start gap-2 px-3 py-2 rounded border mb-2"
 			style={{
 				borderColor: theme.colors.warning,
@@ -86,9 +87,13 @@ export function FileTreeTruncatedBanner({
 				style={{ color: theme.colors.warning }}
 			/>
 			<div className="flex-1 min-w-0">
-				<div className="text-xs font-medium">Unable to load all files into the file panel.</div>
-				<div className="text-xs-plus opacity-70 mt-0.5">{detailText}</div>
-				<div className="flex gap-2 mt-1.5">
+				<div data-scan-title className="text-xs font-medium">
+					File scan limit reached
+				</div>
+				<div data-scan-detail className="text-xs-plus opacity-70 mt-0.5">
+					{detailText}
+				</div>
+				<div data-scan-actions className="flex gap-2 mt-1.5">
 					<button
 						type="button"
 						onClick={onLoadMore}

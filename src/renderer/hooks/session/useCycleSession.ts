@@ -177,10 +177,10 @@ export function cycleSession(dir: 'next' | 'prev', deps: CycleSessionDeps): void
 
 	const visualOrder: VisualOrderItem[] = [];
 
-	// The rows the expanded Left Bar is drawing right now. When present they ARE
+	// The rows the Left Bar or compact rail is drawing right now. When present they ARE
 	// the visual order: the filters below were already applied by the render path,
 	// and re-deriving them here is how the cycle used to drift from the list.
-	const publishedRows = leftSidebarOpen ? nav.visibleRows : null;
+	const publishedRows = nav.visibleRows;
 
 	// Helper to get worktree children for a session.
 	// Sort by `name` to match the agent name shown in the Left Bar (SessionItem

@@ -3,7 +3,8 @@ import { createPortal } from 'react-dom';
 import { Brain, Check, History, ImageIcon, Keyboard, PenLine, Plus } from 'lucide-react';
 import type { Shortcut, Theme, ThinkingMode } from '../../../types';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
-import { formatShortcutKeys } from '../../../utils/shortcutFormatter';
+import { formatEnterToSend } from '../../../utils/shortcutFormatter';
+import { ShortcutKeys } from '../../ui/ShortcutHint';
 import { useEventListener } from '../../../hooks/utils/useEventListener';
 import { useAnchoredMenuPosition } from '../../../hooks/ui/useAnchoredMenuPosition';
 
@@ -30,6 +31,7 @@ function ComposerMenuPortal({
 		<div
 			ref={menuRef}
 			role="menu"
+			data-studio-composer-options
 			className="fixed min-w-[15rem] rounded-lg py-1 z-[100] overflow-y-auto"
 			style={{
 				left,
@@ -105,10 +107,6 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 		{ target: document, enabled: open, capture: true }
 	);
 
-	const keys = (id: string) => {
-		const k = shortcuts?.[id]?.keys;
-		return k?.length ? formatShortcutKeys(k) : undefined;
-	};
 	const run = (action: () => void) => () => {
 		action();
 		setOpen(false);
@@ -121,7 +119,7 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 		onClick: () => void;
 		checked?: boolean;
 		badge?: { text: string; tone: 'muted' | 'accent' | 'warning' };
-		hint?: string;
+		hint?: string[];
 	}[] = [];
 	if (onAttachImage) {
 		items.push({
@@ -137,7 +135,7 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 			label: 'Open Prompt Composer',
 			icon: PenLine,
 			onClick: run(onOpenPromptComposer),
-			hint: keys('openPromptComposer'),
+			hint: shortcuts?.openPromptComposer?.keys,
 		});
 	}
 	if (onToggleSaveToHistory) {
@@ -147,7 +145,7 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 			icon: History,
 			onClick: onToggleSaveToHistory,
 			checked: saveToHistory,
-			hint: keys('toggleSaveToHistory'),
+			hint: shortcuts?.toggleSaveToHistory?.keys,
 		});
 	}
 	if (onToggleShowThinking) {
@@ -163,12 +161,16 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 					: showThinking === 'on'
 						? { text: 'Live', tone: 'accent' }
 						: { text: 'Off', tone: 'muted' },
-			hint: keys('toggleShowThinking'),
+			hint: shortcuts?.toggleShowThinking?.keys,
 		});
 	}
 	items.push({
 		id: 'enter',
-		label: enterToSend ? 'Enter sends' : 'Ctrl+Enter sends',
+		label: 'Send shortcut',
+		badge: {
+			text: formatEnterToSend(enterToSend),
+			tone: 'accent',
+		},
 		icon: Keyboard,
 		onClick: onToggleEnterToSend,
 	});
@@ -228,20 +230,16 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 									{badge.text}
 								</span>
 							)}
-							{hint && (
-								<span
-									className="text-2xs whitespace-nowrap"
-									style={{ color: theme.colors.textDim }}
-								>
-									{hint}
-								</span>
-							)}
-							{checked !== undefined && !badge && (
-								<Check
-									className="w-3.5 h-3.5 shrink-0"
-									style={{ color: theme.colors.accent, visibility: checked ? 'visible' : 'hidden' }}
-								/>
-							)}
+							{hint && <ShortcutKeys theme={theme} keys={hint} />}
+							{checked !== undefined &&
+								!badge &&
+								(checked ? (
+									<Check className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.accent }} />
+								) : (
+									<span className="text-2xs" style={{ color: theme.colors.textDim }}>
+										Off
+									</span>
+								))}
 						</button>
 					))}
 				</ComposerMenuPortal>
