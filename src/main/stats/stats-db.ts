@@ -1135,4 +1135,21 @@ export class StatsDB {
 	clearInitializationResult(): void {
 		this.initializationResult = null;
 	}
+
+	/**
+	 * The earliest time any event was recorded (ms): a query, an agent created, an
+	 * Auto Run. Null when the database holds none. Indexed MIN reads, so cheap.
+	 */
+	getEarliestActivityMs(): number | null {
+		const row = this.database
+			.prepare(
+				`SELECT MIN(t) AS earliest FROM (
+					SELECT MIN(start_time) AS t FROM query_events
+					UNION ALL SELECT MIN(created_at) FROM session_lifecycle
+					UNION ALL SELECT MIN(start_time) FROM auto_run_sessions
+				) WHERE t > 0`
+			)
+			.get() as { earliest: number | null } | undefined;
+		return typeof row?.earliest === 'number' ? row.earliest : null;
+	}
 }

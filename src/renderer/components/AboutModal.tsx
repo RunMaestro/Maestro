@@ -25,6 +25,7 @@ import { openUrl } from '../utils/openUrl';
 import { useGlobalAgentStats } from '../hooks/stats/useGlobalAgentStats';
 import { MaestroFlags } from './ui/MaestroFlags';
 import { GiltFrameBorder } from './ui/GiltFrame';
+import { GlobalStatsMeta } from './GlobalStatsMeta';
 
 /**
  * The About card's size when nothing is saved: tall enough for every section
@@ -204,6 +205,7 @@ export function AboutModal({
 							Global Statistics
 						</span>
 						{!isStatsComplete && <Spinner size={12} color={theme.colors.textDim} />}
+						<GlobalStatsMeta theme={theme} stats={globalStats} />
 					</div>
 					{loading ? (
 						<div className="flex items-center justify-center py-4 gap-2">

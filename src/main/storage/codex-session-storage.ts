@@ -47,7 +47,13 @@ import {
 } from './base-session-storage';
 import { createStorageFs } from './storage-fs';
 import { fileFingerprint, getSessionInfoCache, type SessionFileRef } from './session-info-cache';
-import { readFirstJsonlLine } from '../utils/jsonl-stream';
+import {
+	isZstdTranscript,
+	readFirstJsonlLine,
+	readTranscriptText,
+	transcriptFileStem,
+	uniqueTranscriptFiles,
+} from '../utils/jsonl-stream';
 import {
 	LOCAL_SESSION_READ_CONCURRENCY,
 	REMOTE_SESSION_READ_CONCURRENCY,
@@ -92,14 +98,17 @@ interface CodexToolUseEntry {
 
 /**
  * Extract the session ID (UUID) from a Codex session filename
- * Format: rollout-TIMESTAMP-UUID.jsonl
+ * Format: rollout-TIMESTAMP-UUID.jsonl, or rollout-TIMESTAMP-UUID.jsonl.zst once
+ * Codex compressed it (the same session, so the same ID).
  */
 function extractSessionIdFromFilename(filename: string): string | null {
-	const match = filename.match(/rollout-[\d_]+-([a-f0-9-]+)\.jsonl$/i);
+	// Match pattern: rollout-YYYYMMDD_HHMMSS_MMM-UUID.jsonl or similar
+	const match = filename.match(/rollout-[\d_]+-([a-f0-9-]+)\.jsonl(?:\.zst)?$/i);
 	if (match) {
 		return match[1];
 	}
-	return filename.replace('.jsonl', '');
+	// Fallback: use filename without extension
+	return transcriptFileStem(filename) ?? filename;
 }
 
 /**
@@ -312,13 +321,15 @@ export class CodexSessionStorage extends BaseSessionStorage {
 					const files = await storageFs.listDir(dayDir, missed);
 					if (!files) continue;
 
-					for (const fileEntry of files) {
-						if (!fileEntry.isDirectory && fileEntry.name.endsWith('.jsonl')) {
-							sessionFiles.push({
-								filePath: storageFs.pathJoin(dayDir, fileEntry.name),
-								filename: fileEntry.name,
-							});
-						}
+					// Plain rollouts, and locally the ones Codex compressed (`.jsonl.zst`),
+					// one per rollout. A remote one is read as text over SSH, so only
+					// its plain rollouts are listed.
+					const names = files.filter((entry) => !entry.isDirectory).map((entry) => entry.name);
+					const rollouts = storageFs.isRemote
+						? names.filter((name) => name.endsWith('.jsonl'))
+						: uniqueTranscriptFiles(names);
+					for (const name of rollouts) {
+						sessionFiles.push({ filePath: storageFs.pathJoin(dayDir, name), filename: name });
 					}
 				}
 			}
@@ -796,7 +807,10 @@ export class CodexSessionStorage extends BaseSessionStorage {
 		const storageFs = createStorageFs(sshConfig);
 		const sessionFilePath = await this.findSessionFile(sessionId, undefined, sshConfig);
 		if (!sessionFilePath) return [];
-		const content = await storageFs.readFile(sessionFilePath);
+		// A local rollout Codex compressed (`.jsonl.zst`) is read decompressed.
+		const content = storageFs.isRemote
+			? await storageFs.readFile(sessionFilePath)
+			: await readTranscriptText(sessionFilePath).catch(() => null);
 		if (!content) return [];
 
 		const searchableMessages: SearchableMessage[] = [];
@@ -908,6 +922,14 @@ export class CodexSessionStorage extends BaseSessionStorage {
 		if (!sessionFilePath) {
 			logger.warn('Codex session file not found for deletion', LOG_CONTEXT, { sessionId });
 			return { success: false, error: 'Session file not found' };
+		}
+
+		// Codex compressed this rollout as finished history: it is read, never rewritten.
+		if (isZstdTranscript(sessionFilePath)) {
+			return {
+				success: false,
+				error: 'This session is archived (compressed) and cannot be edited',
+			};
 		}
 
 		try {

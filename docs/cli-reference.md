@@ -4381,6 +4381,14 @@ Show token usage, cost, and tokens per second (average and peak) per provider an
 | `--refresh`           | Re-read changed transcripts instead of the app's cached result   | -       |
 | `--json`              | Output the full token usage object as JSON                       | -       |
 
+## `maestro-cli stats-lifetime`
+
+Show lifetime usage (About's Global Statistics): cost, tokens and sessions per provider and source, and the first-use date
+
+| Option   | Description                                   | Default |
+| -------- | --------------------------------------------- | ------- |
+| `--json` | Output the full lifetime usage object as JSON | -       |
+
 ## `maestro-cli stats-project-tokens`
 
 Show the token usage this machine's host answers a peer for projects kept here (SSH and hosted agents)
