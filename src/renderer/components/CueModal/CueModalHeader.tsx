@@ -25,6 +25,7 @@ import type {
 import type { Theme } from '../../types';
 import { ToggleSwitchTrack } from '../ui/ToggleSwitch';
 import { EscCloseButton } from '../ui/EscCloseButton';
+import { CountBadge } from '../ui/CountBadge';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 import { CueSafetyHeaderPill } from './CueSafetyHeaderPill';
 
@@ -73,6 +74,10 @@ export interface CueModalHeaderProps {
 	safetyNowMs?: number;
 	susFactorFailOpen?: boolean;
 	onOpenEscalations?: () => void;
+	/** Open safety items, shown as a count on the Safety tab. 0 or omitted hides it. */
+	safetyAttentionCount?: number;
+	/** True when one of the open items is critical (the count turns red). */
+	safetyAttentionCritical?: boolean;
 }
 
 function CueModalHeaderInner({
@@ -90,7 +95,10 @@ function CueModalHeaderInner({
 	safetyNowMs,
 	susFactorFailOpen,
 	onOpenEscalations,
+	safetyAttentionCount = 0,
+	safetyAttentionCritical = false,
 }: CueModalHeaderProps) {
+	const attentionColor = safetyAttentionCritical ? theme.colors.error : theme.colors.warning;
 	return (
 		<div className="shrink-0">
 			{/* Title row */}
@@ -178,6 +186,20 @@ function CueModalHeaderInner({
 						>
 							<Icon className="w-3.5 h-3.5" />
 							{label}
+							{id === 'safety' && safetyAttentionCount > 0 && (
+								<CountBadge
+									count={safetyAttentionCount}
+									theme={theme}
+									label="open safety item"
+									max={99}
+									style={{
+										backgroundColor: `${attentionColor}25`,
+										border: `1px solid ${attentionColor}70`,
+										color: attentionColor,
+									}}
+									data-testid="cue-safety-tab-badge"
+								/>
+							)}
 						</button>
 					);
 				})}
