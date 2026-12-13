@@ -360,10 +360,6 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 
 	const findSession = (sessionId: string) => sessionsRef.current.find((s) => s.id === sessionId);
 
-	const updateSession = (sessionId: string, updater: (s: Session) => Session) => {
-		setSessions((prev) => prev.map((s) => (s.id === sessionId ? updater(s) : s)));
-	};
-
 	/** Switch active agent and log origin at info level for focus-jump tracing. */
 	const switchActiveSession = (sessionId: string, origin: string) => {
 		logger.info('[Remote] active agent switched', undefined, { origin, sessionId });
@@ -572,7 +568,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				isLoading: true,
 				favicon: null,
 			};
-			updateSession(sessionId, (s) => {
+			updateSessionWith(sessionId, (s) => {
 				const withTab = {
 					...s,
 					browserTabs: [...(s.browserTabs || []), newBrowserTab],
@@ -612,7 +608,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				ack(false);
 				return;
 			}
-			updateSession(owner.id, (s) => ({
+			updateSessionWith(owner.id, (s) => ({
 				...s,
 				browserTabs: (s.browserTabs || []).filter((t) => t.id !== tabId),
 				activeBrowserTabId: s.activeBrowserTabId === tabId ? null : s.activeBrowserTabId,
@@ -659,7 +655,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			);
 			const command = config?.command?.trim();
 			const tab = command ? { ...baseTab, startupCommand: command } : baseTab;
-			updateSession(sessionId, (s) =>
+			updateSessionWith(sessionId, (s) =>
 				background
 					? addTerminalTabHelper(s, tab, { activate: false })
 					: { ...addTerminalTabHelper(s, tab), inputMode: 'terminal' as const }
@@ -888,7 +884,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					}
 				}
 
-				updateSession(sessionId, (s) => ({
+				updateSessionWith(sessionId, (s) => ({
 					...s,
 					autoRunFolderPath: folderPath,
 					autoRunSelectedFile: firstFile,
@@ -1279,7 +1275,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 						sshRemoteId
 					);
 					if (writeResult?.success && session.autoRunSelectedFile + '.md' === detail.filename) {
-						updateSession(detail.sessionId, (s) => ({
+						updateSessionWith(detail.sessionId, (s) => ({
 							...s,
 							autoRunContent: reset,
 							autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
@@ -1496,7 +1492,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				reply.fail(blocker);
 				return;
 			}
-			updateSession(sessionId, (s) => withWorkingDirectory(s, newCwd));
+			updateSessionWith(sessionId, (s) => withWorkingDirectory(s, newCwd));
 			reply.ok();
 		},
 
@@ -1525,7 +1521,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				enabled: merged.enabled ?? false,
 				remoteId: merged.remoteId ?? null,
 			};
-			updateSession(sessionId, (s) => ({ ...s, sessionSshRemoteConfig: normalized }));
+			updateSessionWith(sessionId, (s) => ({ ...s, sessionSshRemoteConfig: normalized }));
 			await persistSessionBestEffort(
 				{ ...session, sessionSshRemoteConfig: normalized },
 				'session SSH config'
@@ -1624,7 +1620,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					hostedOptOut: undefined,
 					executionQueue: (s.executionQueue ?? []).filter((item) => !moved.has(item.id)),
 				});
-				updateSession(sessionId, applyLift);
+				updateSessionWith(sessionId, applyLift);
 				await persistSessionBestEffort(applyLift(session), 'lift pointer');
 				reply.ok();
 				return;
@@ -1662,7 +1658,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					reply.fail(`Could not save the agent: ${saveError}`);
 					return;
 				}
-				updateSession(sessionId, applyReturn);
+				updateSessionWith(sessionId, applyReturn);
 				reply.ok();
 				return;
 			}
@@ -1681,7 +1677,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					reply.fail(errorMessage(err));
 					return;
 				}
-				updateSession(sessionId, (s) => {
+				updateSessionWith(sessionId, (s) => {
 					try {
 						return withFileTreeRoot(s, requested);
 					} catch {
@@ -1742,7 +1738,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					}),
 				});
 
-				if (Object.keys(tabPatch).length > 0) updateSession(sessionId, applyTabPatch);
+				if (Object.keys(tabPatch).length > 0) updateSessionWith(sessionId, applyTabPatch);
 				if (thinking !== undefined) setTabThinkingMode(sessionId, targetTabId, thinking);
 				if (typeof tabPatch.starred === 'boolean') {
 					starHostedTab(session, targetTabId, tabPatch.starred);
